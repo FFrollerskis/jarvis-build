@@ -281,14 +281,14 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
       for (const near of [`${dir}-x/a.ts`, `${dir}x`, `${dir}_old/a.ts`, `x/${dir}/a.ts`, `${dir}s/a.ts`, `${dir}.bak/a.ts`]) asE2(near);
     }
     for (const p of [
-      // MC8a: resten av `modules/core/src/testing/` er testhjelpere, ikke linten
-      "modules/core/src/testing/index.ts", "modules/core/src/testing/embedded-postgres.ts", "modules/core/src/testing/port-lease.ts", "modules/core/src/testing/ephemeral-range.ts", "modules/core/src/testing/schema-classes.ts",
-      "modules/core/src/testing/other/rules.ts", "modules/core/test/mc8a-schema-classes-cli.test.ts", "modules/core/test/mc8a-schema-classes-db.test.ts", "modules/core/src/index.ts",
+      // MC8a: resten av `modules/core/src/testing/` er testhjelpere, ikke linten (barrel-filene `testing/index.ts` og `src/index.ts` re-eksporterer E3-filer og ble E3 i WP-E3PP)
+      "modules/core/src/testing/embedded-postgres.ts", "modules/core/src/testing/port-lease.ts", "modules/core/src/testing/ephemeral-range.ts", "modules/core/src/testing/schema-classes.ts",
+      "modules/core/src/testing/other/rules.ts", "modules/core/test/mc8a-schema-classes-cli.test.ts", "modules/core/test/mc8a-schema-classes-db.test.ts",
       // MCE0: testene, pakkeoppsettet utenom package.json og filer utenfor src/
       "modules/empire/test/tiers.test.ts", "modules/empire/test/tier-change.test.ts", "modules/empire/test/public-surface.test.ts", "modules/empire/test/support/fixtures.ts", "modules/empire/tsconfig.json", "modules/empire/README.md", "modules/empire/src.md",
       "modules/empire/src-notes/a.ts", "modules/empire2/src/a.ts", "modules/other/src/verify-grant.ts", "docs/runbooks/WPMCE0_EMPIRE_CORE.md",
-      // MC1a: resten av provider-adapters og testene
-      "packages/provider-adapters/src/index.ts", "packages/provider-adapters/src/scripted.ts", "packages/provider-adapters/src/oidc.ts", "packages/provider-adapters/src/oidc-extra/jws.ts",
+      // MC1a: resten av provider-adapters og testene (barrel-filen `src/index.ts` ble E3 i WP-E3PP)
+      "packages/provider-adapters/src/scripted.ts", "packages/provider-adapters/src/oidc.ts", "packages/provider-adapters/src/oidc-extra/jws.ts",
       "packages/provider-adapters/test/wpmc1a-oidc-http.test.ts", "packages/provider-adapters/test/wpmc1a-oidc-jwks-cache.test.ts", "packages/provider-adapters/test/support/oidc-harness.ts", "packages/provider-adapters/tsconfig.json",
       "packages/other/src/oidc/jws.ts", "modules/core/src/oidc/jws.ts",
       // MC5a: testene og testhjelperne ved siden av, og nære katalognavn (entall, uten `-secrets`)
@@ -361,8 +361,8 @@ describe("D: DEFERRED (bevisst E2, fix4): filer som ligner håndheving men ikke 
   const DEFERRED_FILES = [
     // WP-DX1a: hendelseskonvolutt, korrelasjon og utboks (transport/observabilitet; DORMANT; DB-vaktene i migrasjon 250 er E3 via katalogen)
     "modules/core/src/services/event-outbox.ts", "packages/contracts/src/event-v2.ts", "packages/contracts/src/event-types.ts", "packages/contracts/src/correlation.ts", "packages/contracts/src/trace-context.ts",
-    // WP-T1/HARD1: tekstdeling, feiltekst og rutelim (selve nøkkel-/avstemmingsvaktene er E3)
-    "modules/tool-gateway/src/text-chunks.ts", "modules/tool-gateway/src/thrown-text.ts", "apps/api/src/tool-ledger-routes.ts",
+    // WP-T1/HARD1: tekstdeling og rutelim (selve nøkkel-/avstemmingsvaktene er E3; feilteksten `thrown-text.ts` redigerer hemmeligheter før logg og revisjon og ble E3 i WP-E3PP)
+    "modules/tool-gateway/src/text-chunks.ts", "apps/api/src/tool-ledger-routes.ts",
     // WP-MC2: eier-kjørt administrasjons-CLI og feilklassifisering (håndhevingen ligger i org-lifecycle/membership-service og DB-vaktene)
     "apps/api/src/org-admin-cli.ts", "apps/api/src/org-admin-main.ts", "modules/tool-gateway/src/tool-failure.ts",
     // WP-OPS2a (`watchdog-heartbeat`, `watchdog-status`, `heartbeat-sender`) sto her som overvåking, men ble E3 i fix5 (uavhengig review av fix4, F-2: dead man's switch for sikkerhetsalarmen): se `ev0-fix5-enforcement.test.ts` A.
@@ -392,8 +392,8 @@ describe("D: DEFERRED (bevisst E2, fix4): filer som ligner håndheving men ikke 
     const gates = files.filter((f) => /-gate\.ts$/.test(f));
     expect(gates).toEqual(["modules/expertise/src/compile-gate.ts", "modules/expertise/src/eval-gate.ts", "modules/expertise/src/publication-gate.ts"]);
     for (const f of gates) asE3(f);
-    // Løftet til E3 i WP-E3PP (strammere): kilderettighetene (`rights.ts`) avgjør hva som kan lagres og deles videre.
-    const lifted = ["modules/expertise/src/rights.ts"];
+    // Løftet til E3 i WP-E3PP (strammere): kilderettighetene (`rights.ts`), det portene og injeksjonsporten henter verdier fra (nøkler, kanonisk form, bevis, skjema, proveniens, omfang) og barrel-filene som re-eksporterer E3-filer.
+    const lifted = ["authority-keys", "canonical", "evidence", "index", "injection-port", "pack-schema", "primitives", "provenance", "rights", "scope"].map((n) => `modules/expertise/src/${n}.ts`);
     for (const f of lifted) asE3(f);
     for (const f of files.filter((x) => !gates.includes(x) && !lifted.includes(x))) {
       expect(byPatterns(f), `mønstre alene: ${f}`).toBe(false);

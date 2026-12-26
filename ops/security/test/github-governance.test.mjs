@@ -54,7 +54,7 @@ describe("A: CODEOWNERS-utkastet", () => {
   it("A4: vanlig kode dekkes IKKE (ellers ville enhver PR kreve eier-review)", () => {
     const patterns = patternsOf(draft()).map(([p]) => p);
     // Hele ops/evolution/ er E3 (WP-E3PP), så den vanlige ops-fila i listen er en driftsprøve under ops/acceptance/.
-    for (const path of ["apps/api/src/server.ts", "modules/memory/src/x.ts", "docs/ARCHITECTURE.md", "apps/web/index.html", "modules/tool-gateway/src/live-transports.ts", "ops/acceptance/nas-jx-baseline.sh"]) {
+    for (const path of ["apps/api/src/server.ts", "modules/memory/src/x.ts", "docs/ARCHITECTURE.md", "apps/web/index.html", "modules/tool-gateway/src/memory-transport.ts", "ops/acceptance/nas-jx-baseline.sh"]) {
       expect(patterns.some((p) => matches(p, path)), path).toBe(false);
     }
   });

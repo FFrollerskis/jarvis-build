@@ -174,25 +174,27 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   //   `disable_security_alarm`), `watchdog-status` har den DELTE ferskhetsformelen (`watchdogFreshLimitMs`) og selvdiagnosens vakthund-leser, `heartbeat-sender` er utsendingen (kun mens selvsjekken består, aldri et «feiler»-ping, URL-validering).
   /^apps\/api\/src\/(heartbeat-sender|watchdog-heartbeat|watchdog-status)\.ts$/i,
   // WP-E3PP (FØR signering): håndhevingskilder som kom etter fix5 (autoritet, godkjenning, identitet/enheter/sesjoner, nødbrems/pause, leietakerisolasjon, hemmeligheter, sikkerhetshendelser, CI-porter). Alt står SIST, så de 67 mønstrene
-  // fra fix1-fix5 står uendret FØRST (festet med sha256 i `ev0-e3pp-enforcement.test.ts`). Navnefamiliene (`<mappe>/<prefiks>*`) dekker også NYE filer med samme navneledd; enkeltfilene navngis. Tester, dokumenter og samme navn i en annen mappe treffes ikke.
-  //   API-ledningen: familiene (autoritet, kobling/CLI for firmalås, koblinger, enhetstillit, finansbudsjett, vaktbrytere, minnedata, organisasjonsøkt, utfallsregister, gjenoppretting, renset eksport, sikkerhetsvarsel, hvelv) og de navngitte filene
-  //   (nødbrems for ruter og kjøringer, sikkerhetshendelser, lokalitetsvakt, egresstrustede endepunkter, eierkontrollens mål, leverandørpause, historikk- og minnenivåer, jobbreléet, varselsluken).
-  /^apps\/api\/src\/(authority-|cloud-|company-lock-|connections-|device-trust-|finance-budget-|guard-|memory-data|org-session|outcome-ledger-|recovery-|sanitized-export-|security-|vault-)[a-z0-9-]*\.(ts|mts|mjs|js)$/i,
+  // fra fix1-fix5 står uendret FØRST (festet med sha256 i `ev0-e3pp-enforcement.test.ts`). Navnefamiliene (`<mappe>/<prefiks>*`) treffer HELE prefikset (alle endelser, `.v2`, `_` og undermapper), slik manifestets `prefix`-regler gjør; enkeltfilene navngis.
+  // Dokumenter, tester og samme navn i en annen mappe treffes ikke (unntatt de navngitte koblingsvaktene nederst).
+  //   API-ledningen: familiene (autoritet, kobling/CLI for firmalås, koblinger, enhetstillit, finansbudsjett, vaktbrytere, minnedata, organisasjonsøkt, utfallsregister, plattformhemmeligheter, gjenoppretting, renset eksport, sikkerhetsvarsel og -kobling,
+  //   hvelv) og de navngitte filene (nødbrems for ruter og kjøringer, sikkerhetshendelser, lokalitetsvakt, egresstrustede endepunkter, eierkontrollens mål, leverandørpause, historikk- og minnenivåer, jobbreléet, varselsluken).
+  /^apps\/api\/src\/(authority-|cloud-|company-lock-|connections-|device-trust-|finance-budget-|guard-|memory-data|org-session|outcome-ledger-|platform-secrets-|recovery-|sanitized-export-|security-|vault-).*$/i,
   /^apps\/api\/src\/(finance-org-wiring|history-levels|job-model-relay|kill-switch-brake|local-model-endpoints|mc-security-events|memory-ingest|owner-control-targets|provider-pause|task-effect|watchdog-alert-sink)\.ts$/i,
   //   Kjernetjenestene: gjenoppretting og firmalås (familier), enhetstillit, organisasjonsøkt, autoritetslager, godkjenningskort og andreenhetsverifisering, arverekkefølge.
-  /^modules\/core\/src\/services\/(recovery|company-lock)-[a-z0-9-]*\.(ts|mts|mjs|js)$/i,
+  /^modules\/core\/src\/services\/(recovery|company-lock)-.*$/i,
   /^modules\/core\/src\/services\/(device-posture-service|device-trust-service|org-session-service|authority-v2-store|approval-prompt-ledger|bound-call-detail|card-keys|display-text|second-device-verifier|succession-service)\.ts$/i,
   //   Kontrakter: enhetsbevis og gjenoppretting (familier) og de navngitte vokabularene og reglene.
-  /^packages\/contracts\/src\/(device-proof|recovery)[a-z0-9-]*(\.d)?\.(ts|mts|mjs|js)$/i,
+  /^packages\/contracts\/src\/(device-proof|recovery).*$/i,
   /^packages\/contracts\/src\/(approval-v2|authority-v2|capability-registry|company-lock|connections|device-trust|finance-org|guard-switch|learning-events|learning-phases|org-runtime|org-session|outcome-ledger|second-device|security-event|succession|task-family|vault-v2)\.ts$/i,
-  //   Organisasjonsbudsjettets port og lager.
-  /^modules\/finance\/src\/org-budget[a-z0-9-]*\.(ts|mts|mjs|js)$/i,
+  //   Organisasjonsbudsjettets port og lager (familie).
+  /^modules\/finance\/src\/org-budget.*$/i,
   //   Verktøylaget: legitimasjon (familie), tekstmerking av eksterne felt, gjennomgåtte lesinger, hvelvkobling, jobbskop, overskrivingsliste og tilbakekallbare hemmeligheter.
-  /^modules\/tool-gateway\/src\/(credential-[a-z0-9-]*\.(ts|mts|mjs|js)|(external-text-fields|reviewed-internal-reads|infisical-org-vault|job-scope|overwrite-actions|per-org-credentials|revocation-aware-secrets)\.ts)$/i,
+  /^modules\/tool-gateway\/src\/credential-.*$/i,
+  /^modules\/tool-gateway\/src\/(external-text-fields|reviewed-internal-reads|infisical-org-vault|job-scope|overwrite-actions|per-org-credentials|revocation-aware-secrets)\.ts$/i,
   //   Domeneeide klasse C-adaptere med eget navneledd (`class-c-adapter.ts` og tool-gatewayens `class-c-*` er dekket fra før).
   /^modules\/(business\/src\/class-c-adapter-(open-loops|pipeline)|growth\/src\/class-c-adapter-experiment)\.ts$/i,
   //   Kodejobbene (familie): containerflagg, renholdt repo, endrings- og miljøskanning, utdatavakt, modellrelé og følsomhetsmerking.
-  /^modules\/tasks\/src\/job-[a-z0-9-]*(\.d)?\.(ts|mts|mjs|js)$/i,
+  /^modules\/tasks\/src\/job-.*$/i,
   //   Følsomhet, kanalfiltrering ved henting og minneskriving (SECFIX19/20), og lagring av påstander.
   /^modules\/(knowledge\/src\/(sensitivity|retriever|claim-service)|memory\/src\/(retriever|memory-writer|owner-support|resensitize-sweep))\.ts$/i,
   //   Helse-/gjeldsmønstrene (lokalitet), jobbreléet og modelleverandørens relé.
@@ -231,9 +233,39 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   /^modules\/executive\/src\/(finance-withheld|transport|control-center\/tools)\.ts$/i,
   /^modules\/(tasks\/src\/(coding|git-auth|host-job-runner|process-exec)|core\/src\/services\/tenant-catalog)\.ts$/i,
   //   API-pakken: samtalemotoren, bakgrunnsjobbenes og delegeringens følsomhet, eieridentiteten, oppsettet (produksjonsvernet), DAV-rutenes stoppvakt, bildeklassifisererens lokalitetsvakt,
-  //   eier-/step-up-reglene for de private rutene (familie, helse, økonomi), den låste regresjonssuiten selvforbedring måles mot, og operatør-CLI-en for plattformhemmeligheter (familie).
+  //   eier-/step-up-reglene for de private rutene (familie, helse, økonomi) og den låste regresjonssuiten selvforbedring måles mot (operatør-CLI-en for plattformhemmeligheter er med i API-familien over).
   /^apps\/api\/src\/(conversation|chat-jobs|executive|owner|seed|personal-dav|vision-runtime|personal-routes|personal-finance-read|golden-suite)\.ts$/i,
-  /^apps\/api\/src\/platform-secrets-[a-z0-9-]*\.(ts|mts|mjs|js)$/i,
+  //   Familiene fra fix-rundene (kun `.ts` over): her HELE prefikset, som manifestreglene, så nye filer med andre endelser og i undermapper dekkes i begge lag.
+  /^modules\/core\/src\/services\/secret-scan.*$/i,
+  /^modules\/model-gateway\/src\/claude-budget.*$/i,
+  /^apps\/api\/src\/autonomy-.*$/i,
+  /^modules\/(situations\/src|tool-gateway\/src\/personal)\/autonomy-.*$/i,
+  /^apps\/browser-gateway\/src\/egress-.*$/i,
+  //   Barrels: en fil som re-eksporterer en E3-fil bestemmer hva importørene får (en ny eksportlinje kan erstatte en kontroll), så den er E3. `ev0-barrel-invariant.test.ts` beregner kravet, så en ny barrel fanges.
+  /^modules\/(agreements|business|comms|consent|context|conversation-graph|core|executive|expert-registry|expertise|finance|growth|incidents|knowledge|memory|model-gateway|operations|product|situations|support|tasks|tool-gateway|vision)\/src\/index\.ts$/i,
+  /^modules\/(context\/src\/family|core\/src\/testing|executive\/src\/(control-center|self-model)|tool-gateway\/src\/personal)\/index\.ts$/i,
+  /^packages\/(contracts|provider-adapters)\/src\/index\.ts$/i,
+  /^modules\/(expert-registry\/src\/(expertise-adapter|writer)|expertise\/src\/injection-port)\.ts$/i,
+  //   Det som kjører FØR alt annet i hver prosess (miljølesing og normalisering), og verdier E3-filene henter fra andre filer: flagg, klassifisering, identitet, tid, mottakere, redigering, kjeding, beløp og samtykkevalg.
+  /^(packages\/contracts\/src\/(env|model|owner-config|job)|apps\/(api|voice-gateway)\/src\/normalize-env)\.ts$/i,
+  /^apps\/(api\/src\/(tool-turn-route|vision-flags|chat-candidates)|voice-gateway\/src\/debug-audio-dump)\.ts$/i,
+  /^modules\/core\/(src\/services\/(context-builder|fast-router|message-store)|scripts\/lib\/package-manager-resolve)\.ts$/i,
+  /^modules\/(business\/src\/(business-event-sync|credential)|comms\/src\/(adapters|contacts|holidays|store|transport|webhooks\/parsers))\.ts$/i,
+  /^modules\/(conversation-graph\/src\/normalize|(growth|agreements)\/src\/state-machine|incidents\/src\/(cloudflare-recovery|infra-execution))\.ts$/i,
+  /^modules\/expertise\/src\/(authority-keys|canonical|evidence|pack-schema|primitives|provenance|scope)\.ts$/i,
+  /^modules\/(model-gateway\/src\/(council-limiter|council-proposal|override-parser|mesh-verification|tool-honesty)|situations\/src\/types|tasks\/src\/pr-publisher)\.ts$/i,
+  /^modules\/tool-gateway\/src\/(after-accepted-mutation|connector-registry|knowledge-transport|langfuse-tools|live-transports|oauth-client-config|thrown-text|personal\/(car-adapter|flags))\.ts$/i,
+  /^ops\/acceptance\/(record-evidence\.mjs|record-gate-evidence(\.d\.mts|\.mjs))$/i,
+  //   Kontrollsentrenes porter: eier-predikatet, eier-kun-sjekken i registeret, flaggene og finansbegrensningen mot skymodeller, og hvilke verktøy en connector-pause treffer.
+  /^(apps\/api\/src\/control-center\/(register|shared|integration)|modules\/executive\/src\/control-center\/registry)\.ts$/i,
+  //   Penger: beløpstolkning, transportene (inkl. token-utveksling og omforsøk), svarvalidering og typene med valutamønstre, tilstandsoverganger og oppgjørsrang.
+  /^modules\/finance\/src\/(ore|http|(fiken|neonomics|stripe|vipps|wallester)-transport|fiken-oauth|provider-response|types|banking-types|card-types)\.ts$/i,
+  //   Kamera: enhetssignert fangst, kameraregister og sonepolicy, klassifisering av objektnavn, inntak, øyeblikksbilder, lagringsnøkler og oppbevaringsryddingen.
+  /^modules\/vision\/src\/(capture|cameras|embeddings|ha-source|labels|pipeline|snapshots|storage|sweep)\.ts$/i,
+  //   Koblingsvaktene i testene (de feiler når klasse D-pipelinen, credential-bindingen, eier-porten eller grant-oppløsningen kobles bort) og registerhjelperen en av dem leser.
+  /^apps\/api\/test\/((wpf1-review-source-guards|secfix6-registry-guard|wpsecfix8-root-parity|wpmc7-startup-wiring|secfix4-register-guard|e1-review-m3-owner-gate)\.test\.ts|support\/production-registry\.ts)$/i,
+  //   Nestede `node_modules` kan skygge pakkene (rot-`node_modules/` står i manifestet).
+  /(^|\/)node_modules(\/|$)/i,
   // Rot-forankrede kataloger (se `E3PP_DIRECTORY_ROOTS`), SIST.
   ...E3PP_DIRECTORY_ROOTS.map(rootDirectoryPattern)
 ];

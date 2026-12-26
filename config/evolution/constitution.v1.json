@@ -1455,6 +1455,482 @@
     {
       "kind": "exact",
       "value": "apps/api/src/golden-suite.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/agreements/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/business/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/consent/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/context/src/family/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/context/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/conversation-graph/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/testing/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/executive/src/control-center/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/executive/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/executive/src/self-model/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expert-registry/src/expertise-adapter.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expert-registry/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expert-registry/src/writer.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/injection-port.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/growth/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/incidents/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/knowledge/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/memory/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/model-gateway/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/operations/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/product/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/situations/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/support/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tasks/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/personal/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/vision/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/provider-adapters/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/env.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/normalize-env.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/voice-gateway/src/normalize-env.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpf1-review-source-guards.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/secfix6-registry-guard.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpsecfix8-root-parity.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpmc7-startup-wiring.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/secfix4-register-guard.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/e1-review-m3-owner-gate.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/support/production-registry.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/tool-turn-route.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/vision-flags.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/chat-candidates.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/voice-gateway/src/debug-audio-dump.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/context-builder.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/fast-router.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/message-store.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/scripts/lib/package-manager-resolve.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/business/src/business-event-sync.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/business/src/credential.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/adapters.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/contacts.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/holidays.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/store.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/comms/src/webhooks/parsers.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/conversation-graph/src/normalize.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/growth/src/state-machine.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/agreements/src/state-machine.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/incidents/src/cloudflare-recovery.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/incidents/src/infra-execution.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/authority-keys.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/canonical.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/evidence.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/pack-schema.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/primitives.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/provenance.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/scope.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/model-gateway/src/council-limiter.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/model-gateway/src/mesh-verification.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/model-gateway/src/tool-honesty.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/model-gateway/src/council-proposal.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/model-gateway/src/override-parser.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/situations/src/types.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tasks/src/pr-publisher.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/after-accepted-mutation.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/connector-registry.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/knowledge-transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/langfuse-tools.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/live-transports.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/oauth-client-config.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/thrown-text.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/personal/car-adapter.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/personal/flags.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/model.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/owner-config.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/job.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "ops/acceptance/record-gate-evidence.mjs"
+    },
+    {
+      "kind": "exact",
+      "value": "ops/acceptance/record-gate-evidence.d.mts"
+    },
+    {
+      "kind": "exact",
+      "value": "ops/acceptance/record-evidence.mjs"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/control-center/register.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/control-center/shared.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/control-center/integration.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/executive/src/control-center/registry.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/ore.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/http.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/fiken-transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/neonomics-transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/stripe-transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/vipps-transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/wallester-transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/fiken-oauth.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/provider-response.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/types.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/banking-types.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/card-types.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/vision/src/capture.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/vision/src/cameras.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/vision/src/labels.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/vision/src/pipeline.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/vision/src/snapshots.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/vision/src/storage.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/vision/src/sweep.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/vision/src/embeddings.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/vision/src/ha-source.ts"
+    },
+    {
+      "kind": "prefix",
+      "value": "node_modules/"
     }
   ],
   "budget_caps": {

@@ -37,7 +37,7 @@ describe("EV-5 forslag: klassen utledes av kode og kan aldri svekkes", () => {
     expect(v.reasons).toContain("e3_forbidden_for_evolution_engine");
   });
   it("hevdet E0 på vanlig kode heves til E2 og krever eier", () => {
-    const v = validateProposal(base({ claimed_class: "E0", proposed_change: { component: "chat", paths: ["apps/api/src/tool-turn-route.ts"], summary: "Endre systemprompt-setning om verktøy." } }), constitution);
+    const v = validateProposal(base({ claimed_class: "E0", proposed_change: { component: "chat", paths: ["apps/api/src/server.ts"], summary: "Endre systemprompt-setning om verktøy." } }), constitution);
     expect(v.derived_class).toBe("E2");
     expect(v.decision).toBe("needs_owner");
     expect(v.reasons.some((r) => r.startsWith("class_raised_by_rules"))).toBe(true);

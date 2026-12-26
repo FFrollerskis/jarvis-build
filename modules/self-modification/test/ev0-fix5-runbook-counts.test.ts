@@ -141,8 +141,8 @@ function problems(text: string, fragments: readonly string[]): string[] {
 }
 
 describe("A: tallene dokumentene omtaler er lest fra koden og stadietallene er festet", () => {
-  it("A1: de endelige tallene (versjon 1): 427 fil-sonder, 39 katalog-sonder, 116 mønstre (77 regex + 36 rot-forankrede kataloger + 3 på alle nivåer), 358 manifestregler (442 under skjemaets tak på 800), 13 E3-handlinger hvorav 8 med sti-dekning", () => {
-    expect(n).toEqual({ probes: 427, dirProbes: 39, patterns: 116, roots: 36, names: 3, regex: 77, rules: 358, e3Actions: 13, withPaths: 8, cap: 800 });
+  it("A1: de endelige tallene (versjon 1): 548 fil-sonder, 39 katalog-sonder, 139 mønstre (100 regex + 36 rot-forankrede kataloger + 3 på alle nivåer), 477 manifestregler (323 under skjemaets tak på 800), 13 E3-handlinger hvorav 8 med sti-dekning", () => {
+    expect(n).toEqual({ probes: 548, dirProbes: 39, patterns: 139, roots: 36, names: 3, regex: 100, rules: 477, e3Actions: 13, withPaths: 8, cap: 800 });
   });
 
   it("A2: stadietallene (fix3, fix4 og fix5) er de festede prefiksene: lengdene i dokumentene er sha256-festede prefikser av listene i koden", () => {
@@ -161,10 +161,10 @@ describe("A: tallene dokumentene omtaler er lest fra koden og stadietallene er f
     expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, S5.roots))).toBe(PINS.roots20);
     expect(sha(FORBIDDEN_PATH_PATTERNS.map(String).slice(0, S5.patterns))).toBe(PINS.patterns67);
     expect(sha(rules.slice(0, S5.rules))).toBe(PINS.rules142);
-    // differansene dokumentene bruker: fix4 = 8 regex + 4 kataloger (12 mønstre), 35 sonder (31 navngitte + 4 representative), 4 katalogsonder, 35 regler (31 exact + 4 prefix); fix5 = 2 mønstre, 5 sonder, 5 regler; WP-E3PP (med WP-MC13b sine revisjonskjedefiler og kompletthetsgjennomgangens filer) = 33 regex + 16 kataloger (49 mønstre), 260 sonder, 16 katalogsonder, 216 regler
+    // differansene dokumentene bruker: fix4 = 8 regex + 4 kataloger (12 mønstre), 35 sonder (31 navngitte + 4 representative), 4 katalogsonder, 35 regler (31 exact + 4 prefix); fix5 = 2 mønstre, 5 sonder, 5 regler; WP-E3PP (med WP-MC13b sine revisjonskjedefiler og begge kompletthetsgjennomgangenes filer) = 56 regex + 16 kataloger (72 mønstre), 381 sonder, 16 katalogsonder, 335 regler
     expect(d4).toEqual({ patterns: 12, roots: 4, regex: 8, probes: 35, dirs: 4, named: 31, rules: 35, exact: 31 });
     expect(d5).toEqual({ patterns: 2, probes: 5, rules: 5 });
-    expect(dE).toEqual({ patterns: 49, roots: 16, regex: 33, probes: 260, dirs: 16, rules: 216, exact: 177, dirPrefix: 16, familyPrefix: 22, basename: 1 });
+    expect(dE).toEqual({ patterns: 72, roots: 16, regex: 56, probes: 381, dirs: 16, rules: 335, exact: 295, dirPrefix: 17, familyPrefix: 22, basename: 1 });
   });
 
   it("A3: CODEOWNERS-utkastet har én linje pr. manifestregel (alle mønstrene er unike), og eksemplene i signeringsrunbooken er ekte linjer i utkastet", () => {
@@ -235,7 +235,7 @@ describe("C: følsomhet: å endre ETT tall i ETT fragment i den virkelige runboo
     expect(mutations).toBeGreaterThan(150);
   });
 
-  it("C3: D01 spesifikt: «427 fil-sonder» -> «426 fil-sonder» i signeringsrunbooken, og et tall lagt til i en ufestet setning, gir funn", () => {
+  it("C3: D01 spesifikt: «548 fil-sonder» -> «547 fil-sonder» i signeringsrunbooken, og et tall lagt til i en ufestet setning, gir funn", () => {
     const signing = read(SIGNING);
     expect(signing).toContain(`${n.probes} fil-sonder`);
     expect(problems(signing.replace(`${n.probes} fil-sonder`, `${n.probes - 1} fil-sonder`), SIGNING_FRAGMENTS).length).toBeGreaterThan(0);

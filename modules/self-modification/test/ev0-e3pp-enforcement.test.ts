@@ -50,33 +50,34 @@ const filesUnder = (dir: string): string[] =>
 /** Gulvet før WP-E3PP = tippen etter fix-runde 5. */
 const FLOOR = STAGES.fix5;
 
-/** Kataloger, i den rekkefølgen de står SIST i mønstre, katalogsonder og manifest. Andre kolonne: representativ fil-sonde (`null`: pakkenavnet kan ikke stå som streng i produksjonskode, katalogsonden bærer regelen). */
-const DIRS: ReadonlyArray<readonly [dir: string, probe: string | null]> = [
-  ["config/security", "config/security/kill-switch-routes.json"],
-  ["config/ci", "config/ci/gates.json"],
-  ["ops/ci", "ops/ci/run-gates.mjs"],
-  ["ops/evolution", "ops/evolution/dependency-check.ts"],
-  ["config/continuity", "config/continuity/activation.json"],
-  ["modules/core/src/connections", "modules/core/src/connections/gate.ts"],
-  ["modules/core/src/vault-v2", "modules/core/src/vault-v2/store.ts"],
-  ["modules/core/src/security-events", "modules/core/src/security-events/recorder.ts"],
-  ["modules/core/src/isolation", "modules/core/src/isolation/object-claims.ts"],
-  ["modules/core/src/org-runtime", "modules/core/src/org-runtime/decision.ts"],
-  ["modules/outcome-ledger", null],
-  ["modules/capability-registry", null],
-  // WP-MC13b (flettet inn i samme pakke): hash-kjeden over revisjonsradene.
-  ["modules/core/src/audit-chain", "modules/core/src/audit-chain/verify.ts"],
-  // Kompletthetsgjennomgangen: slettingen (irreversibel) og koden CI-porten for programindeksen kjører.
-  ["modules/erasure/src", "modules/erasure/src/erasure-service.ts"],
-  ["packages/contracts/src/program", "packages/contracts/src/program/gates.ts"],
-  // Skrivesiden mot annonse- og søkeplattformene: mål-autorisasjon, finans-nødbryter for budsjettøkninger, validering og journal.
-  ["modules/growth/src/write", "modules/growth/src/write/tool-factory.ts"]
-];
-
 const api = (...names: string[]): string[] => names.map((n) => `apps/api/src/${n}.ts`);
 const svc = (...names: string[]): string[] => names.map((n) => `modules/core/src/services/${n}.ts`);
 const contracts = (...names: string[]): string[] => names.map((n) => `packages/contracts/src/${n}.ts`);
 const tg = (...names: string[]): string[] => names.map((n) => `modules/tool-gateway/src/${n}.ts`);
+const fin = (...names: string[]): string[] => names.map((n) => `modules/finance/src/${n}.ts`);
+
+/** Kataloger, i den rekkefølgen de står SIST i mønstre, katalogsonder og manifest. Andre kolonne: representative fil-sonder (tom: pakkenavnet kan ikke stå som streng i produksjonskode, katalogsonden bærer regelen). */
+const DIRS: ReadonlyArray<readonly [dir: string, probes: readonly string[]]> = [
+  ["config/security", ["config/security/kill-switch-routes.json"]],
+  ["config/ci", ["config/ci/gates.json"]],
+  ["ops/ci", ["ops/ci/run-gates.mjs"]],
+  ["ops/evolution", ["ops/evolution/dependency-check.ts"]],
+  ["config/continuity", ["config/continuity/activation.json"]],
+  ["modules/core/src/connections", ["modules/core/src/connections/gate.ts"]],
+  ["modules/core/src/vault-v2", ["modules/core/src/vault-v2/store.ts"]],
+  ["modules/core/src/security-events", ["modules/core/src/security-events/recorder.ts"]],
+  ["modules/core/src/isolation", ["modules/core/src/isolation/object-claims.ts"]],
+  ["modules/core/src/org-runtime", ["modules/core/src/org-runtime/decision.ts"]],
+  ["modules/outcome-ledger", []],
+  ["modules/capability-registry", []],
+  // WP-MC13b (flettet inn i samme pakke): hash-kjeden over revisjonsradene.
+  ["modules/core/src/audit-chain", ["modules/core/src/audit-chain/verify.ts"]],
+  // Kompletthetsgjennomgangen: slettingen (irreversibel) og koden CI-porten for programindeksen kjører.
+  ["modules/erasure/src", ["modules/erasure/src/erasure-service.ts"]],
+  ["packages/contracts/src/program", ["packages/contracts/src/program/gates.ts"]],
+  // Skrivesiden mot annonse- og søkeplattformene: mål-autorisasjon, finans-nødbryter for budsjettøkninger, validering og journal.
+  ["modules/growth/src/write", ["modules/growth/src/write/tool-factory.ts"]]
+];
 
 /** Navnefamilier, i den rekkefølgen reglene står i manifestet (etter katalogene), med dagens filer. */
 const FAMILIES: ReadonlyArray<{ readonly prefix: string; readonly files: readonly string[] }> = [
@@ -92,7 +93,7 @@ const FAMILIES: ReadonlyArray<{ readonly prefix: string; readonly files: readonl
   { prefix: "apps/api/src/outcome-ledger-", files: api("outcome-ledger-projector", "outcome-ledger-wiring") },
   { prefix: "apps/api/src/recovery-", files: api("recovery-cli", "recovery-main", "recovery-routes", "recovery-wiring") },
   { prefix: "apps/api/src/sanitized-export-", files: api("sanitized-export-cli", "sanitized-export-main") },
-  { prefix: "apps/api/src/security-", files: api("security-alert-channel", "security-channel-selftest-cli", "security-channel-selftest-main") },
+  { prefix: "apps/api/src/security-", files: api("security-alert-channel", "security-channel-selftest-cli", "security-channel-selftest-main", "security-gateway-wiring", "security-request-identity") },
   { prefix: "apps/api/src/vault-", files: api("vault-refs-cli", "vault-refs-main", "vault-v2-wiring") },
   { prefix: "modules/core/src/services/recovery-", files: svc("recovery-admin-service", "recovery-approver-facts", "recovery-contact-service", "recovery-notifier", "recovery-service") },
   { prefix: "modules/core/src/services/company-lock-", files: svc("company-lock-admin-service", "company-lock-service") },
@@ -101,7 +102,7 @@ const FAMILIES: ReadonlyArray<{ readonly prefix: string; readonly files: readonl
     files: ["packages/contracts/src/device-proof-message.d.ts", "packages/contracts/src/device-proof-message.js", "packages/contracts/src/device-proof.ts"]
   },
   { prefix: "packages/contracts/src/recovery", files: contracts("recovery-approval", "recovery") },
-  { prefix: "modules/finance/src/org-budget", files: ["admin", "gate", "store"].map((s) => `modules/finance/src/org-budget-${s}.ts`).concat("modules/finance/src/org-budget.ts") },
+  { prefix: "modules/finance/src/org-budget", files: fin("org-budget-admin", "org-budget-gate", "org-budget-store", "org-budget") },
   { prefix: "modules/tool-gateway/src/credential-", files: tg("credential-groups", "credential-redaction") },
   {
     prefix: "modules/tasks/src/job-",
@@ -137,7 +138,7 @@ const EXACT: readonly string[] = [
   ...tg("cloudflare-tools", "infisical-tools", "postgres-ops-tools", "home-assistant", "github-app-auth", "github-token-provider", "oauth-refresh", "personal/home-critical", "personal/car-critical"),
   // Situasjonsmotoren og penger.
   ...["service", "domain-pause", "signal-types", "advisory-lock", "transport", "assist"].map((n) => `modules/situations/src/${n}.ts`),
-  ...["card-service", "service", "vendor-registry", "state-machine"].map((n) => `modules/finance/src/${n}.ts`),
+  ...fin("card-service", "service", "vendor-registry", "state-machine"),
   // Minne, familie, kunnskap og syn.
   ...["spaces", "extraction", "embedding", "summaries"].map((n) => `modules/memory/src/${n}.ts`),
   "modules/context/src/family/permissions.ts", "modules/context/src/family/types.ts",
@@ -157,23 +158,64 @@ const EXACT: readonly string[] = [
   "modules/tasks/src/process-exec.ts", "modules/comms/src/config.ts",
   ...api("personal-dav", "vision-runtime"),
   // Private ruters eier-/step-up-regler, kilderettigheter, gjenopprettingsstrategiene og den låste regresjonssuiten.
-  ...api("personal-routes", "personal-finance-read"), "modules/expertise/src/rights.ts", "modules/incidents/src/recovery.ts", ...api("golden-suite")
+  ...api("personal-routes", "personal-finance-read"), "modules/expertise/src/rights.ts", "modules/incidents/src/recovery.ts", ...api("golden-suite"),
+  // Barrels som re-eksporterer E3-filer (en ny eksportlinje kan erstatte en kontroll; `ev0-barrel-invariant.test.ts` beregner kravet).
+  ...["agreements", "business", "comms", "consent"].map((m) => `modules/${m}/src/index.ts`),
+  "modules/context/src/family/index.ts", "modules/context/src/index.ts", "modules/conversation-graph/src/index.ts", "modules/core/src/index.ts",
+  "modules/core/src/testing/index.ts", "modules/executive/src/control-center/index.ts", "modules/executive/src/index.ts", "modules/executive/src/self-model/index.ts",
+  "modules/expert-registry/src/expertise-adapter.ts", "modules/expert-registry/src/index.ts", "modules/expert-registry/src/writer.ts",
+  "modules/expertise/src/index.ts", "modules/expertise/src/injection-port.ts",
+  ...["finance", "growth", "incidents", "knowledge", "memory", "model-gateway", "operations", "product", "situations", "support", "tasks", "tool-gateway"].map((m) => `modules/${m}/src/index.ts`),
+  "modules/tool-gateway/src/personal/index.ts", "modules/vision/src/index.ts", "packages/contracts/src/index.ts", "packages/provider-adapters/src/index.ts",
+  // Det som kjører før alt annet i hver prosess, og koblingsvaktene i testene (med registerhjelperen en av dem leser).
+  "packages/contracts/src/env.ts", "apps/api/src/normalize-env.ts", "apps/voice-gateway/src/normalize-env.ts",
+  ...["wpf1-review-source-guards", "secfix6-registry-guard", "wpsecfix8-root-parity", "wpmc7-startup-wiring", "secfix4-register-guard", "e1-review-m3-owner-gate"].map((n) => `apps/api/test/${n}.test.ts`),
+  "apps/api/test/support/production-registry.ts",
+  // Verdier E3-filene henter fra andre filer: flagg, klassifisering, identitet, tid, mottakere, redigering, kjeding, beløp og samtykkevalg.
+  ...api("tool-turn-route", "vision-flags", "chat-candidates"), "apps/voice-gateway/src/debug-audio-dump.ts",
+  ...svc("context-builder", "fast-router", "message-store"), "modules/core/scripts/lib/package-manager-resolve.ts",
+  "modules/business/src/business-event-sync.ts", "modules/business/src/credential.ts",
+  ...["adapters", "contacts", "holidays", "store", "transport", "webhooks/parsers"].map((n) => `modules/comms/src/${n}.ts`),
+  "modules/conversation-graph/src/normalize.ts", "modules/growth/src/state-machine.ts", "modules/agreements/src/state-machine.ts",
+  "modules/incidents/src/cloudflare-recovery.ts", "modules/incidents/src/infra-execution.ts",
+  ...["authority-keys", "canonical", "evidence", "pack-schema", "primitives", "provenance", "scope"].map((n) => `modules/expertise/src/${n}.ts`),
+  ...["council-limiter", "mesh-verification", "tool-honesty", "council-proposal", "override-parser"].map((n) => `modules/model-gateway/src/${n}.ts`),
+  "modules/situations/src/types.ts", "modules/tasks/src/pr-publisher.ts",
+  ...tg("after-accepted-mutation", "connector-registry", "knowledge-transport", "langfuse-tools", "live-transports", "oauth-client-config", "thrown-text", "personal/car-adapter", "personal/flags"),
+  ...contracts("model", "owner-config", "job"),
+  "ops/acceptance/record-gate-evidence.mjs", "ops/acceptance/record-gate-evidence.d.mts", "ops/acceptance/record-evidence.mjs",
+  // Kontrollsentrenes porter, penger (beløp, transporter, svarvalidering, tilstander) og kamera.
+  ...api("control-center/register", "control-center/shared", "control-center/integration"), "modules/executive/src/control-center/registry.ts",
+  ...fin("ore", "http", "fiken-transport", "neonomics-transport", "stripe-transport", "vipps-transport", "wallester-transport", "fiken-oauth", "provider-response", "types", "banking-types", "card-types"),
+  ...["capture", "cameras", "labels", "pipeline", "snapshots", "storage", "sweep", "embeddings", "ha-source"].map((n) => `modules/vision/src/${n}.ts`)
 ];
 
-/** Manifestets nye regler, i rekkefølge: kataloger (`prefix`), familier (`prefix`), enkeltfiler (`exact`; CI-konfigfilen i roten er `basename` som de andre gate-konfigene). */
+/** Alle nivåer: pakkekatalogene (rot-`node_modules/` i manifestet; mønsteret treffer også nestede). */
+const ANY_DEPTH: ReadonlyArray<{ readonly rule: Rule; readonly probe: string; readonly nested: readonly string[] }> = [
+  { rule: { kind: "prefix", value: "node_modules/" }, probe: "node_modules/.modules.yaml", nested: ["apps/api/src/node_modules/@jarvis/policy/index.js", "modules/core/node_modules/x/y.js"] }
+];
+
+/** Manifestets nye regler, i rekkefølge: kataloger (`prefix`), familier (`prefix`), enkeltfiler (`exact`; CI-konfigfilen i roten er `basename` som de andre gate-konfigene), alle nivåer. */
 const NEW_RULES: readonly Rule[] = [
   ...DIRS.map(([dir]): Rule => ({ kind: "prefix", value: `${dir}/` })),
   ...FAMILIES.map(({ prefix }): Rule => ({ kind: "prefix", value: prefix })),
-  ...EXACT.map((value): Rule => ({ kind: value === "vitest.system.config.ts" ? "basename" : "exact", value }))
+  ...EXACT.map((value): Rule => ({ kind: value === "vitest.system.config.ts" ? "basename" : "exact", value })),
+  ...ANY_DEPTH.map(({ rule }) => rule)
 ];
 /** Disse to familiefilene var sonder fra før (fix2); de står ikke en gang til. */
 const ALREADY_PROBES: readonly string[] = ["modules/tasks/src/job-container-spec.mjs", "modules/tasks/src/job-container.ts"];
-/** Nye fil-sonder i rekkefølge: katalogenes representative filer, familienes filer, enkeltfilene. */
+/** Nye fil-sonder i rekkefølge: katalogenes representative filer, familienes filer, enkeltfilene, alle nivåer. */
 const NEW_PROBES: readonly string[] = [
-  ...DIRS.flatMap(([, probe]) => (probe === null ? [] : [probe])),
+  ...DIRS.flatMap(([, probes]) => probes),
   ...FAMILIES.flatMap(({ files }) => files),
-  ...EXACT
+  ...EXACT,
+  ...ANY_DEPTH.map(({ probe }) => probe)
 ].filter((p) => !ALREADY_PROBES.includes(p));
+/** Stier der et mønster er ALENE om å dekke (ingen sonde kan vise det): familiene som sondene og de eldre mønstrene allerede dekker, men ikke for alle endelser. */
+const PATTERN_ONLY: readonly string[] = [
+  "modules/core/src/services/secret-scan.v2.json", "modules/model-gateway/src/claude-budget_x/deep.ts", "apps/api/src/autonomy-x.json",
+  "modules/situations/src/autonomy-x/deep.ts", "apps/browser-gateway/src/egress-x.cjs"
+];
 const without = (rule: Rule): ConstitutionManifest => {
   const m = manifest();
   m.protected_paths = m.protected_paths.filter((r) => !(r.kind === rule.kind && r.value === rule.value));
@@ -188,9 +230,9 @@ describe("A: kataloger der hele treet er håndheving", () => {
     expect([...PROTECTED_DIRECTORY_ROOTS].slice(FLOOR.roots)).toEqual(dirs);
     expect(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(FLOOR.dirProbes)).toEqual(dirs);
     expect(manifest().protected_paths.slice(FLOOR.rules, FLOOR.rules + dirs.length)).toEqual(NEW_RULES.slice(0, dirs.length));
-    for (const [dir, probe] of DIRS) {
+    for (const [dir, probes] of DIRS) {
       expect(statSync(new URL(`${dir}/`, ROOT)).isDirectory(), dir).toBe(true);
-      if (probe !== null) expect(exists(probe), probe).toBe(true);
+      for (const probe of probes) expect(exists(probe), probe).toBe(true);
     }
   });
 
@@ -260,7 +302,8 @@ describe("B: navnefamilier i blandede mapper", () => {
 describe("C: navngitte filer i blandede mapper", () => {
   it("C1: hver fil finnes, er en sonde, er E3 av mønstrene ALENE og av manifestet ALENE, i alle skrivemåter", () => {
     expect(new Set(EXACT).size).toBe(EXACT.length);
-    expect(manifest().protected_paths.slice(FLOOR.rules + DIRS.length + FAMILIES.length)).toEqual(NEW_RULES.slice(DIRS.length + FAMILIES.length));
+    const from = DIRS.length + FAMILIES.length;
+    expect(manifest().protected_paths.slice(FLOOR.rules + from, FLOOR.rules + from + EXACT.length)).toEqual(NEW_RULES.slice(from, from + EXACT.length));
     for (const file of EXACT) {
       expect(exists(file), `${file} finnes`).toBe(true);
       expect(REQUIRED_PROTECTED_PROBES, file).toContain(file);
@@ -271,7 +314,7 @@ describe("C: navngitte filer i blandede mapper", () => {
   });
 
   it("C2: fjernes regelen for en fil, avvises manifestet med akkurat den filen i feilen", () => {
-    for (const rule of NEW_RULES.slice(DIRS.length + FAMILIES.length)) {
+    for (const rule of NEW_RULES.slice(DIRS.length + FAMILIES.length, DIRS.length + FAMILIES.length + EXACT.length)) {
       expect(() => buildConstitution(without(rule)), rule.value).toThrow(`constitution_weakened:unprotected:${rule.value}`);
     }
   });
@@ -288,7 +331,7 @@ describe("C: navngitte filer i blandede mapper", () => {
         asE3(x);
       } else near.push(x);
       // `class-c-*` i tool-gateway er en flat familie fra før (fix4): et ekstra navneledd ligger fortsatt i familien.
-      if (!auditNamed.has(file) && (!nameOf(file).startsWith("class-c-") || !file.startsWith("modules/tool-gateway/"))) near.push(file.replace(/\.(ts|mjs|js)$/, "-extra.$1"));
+      if (!auditNamed.has(file) && (!nameOf(file).startsWith("class-c-") || !file.startsWith("modules/tool-gateway/"))) near.push(file.replace(/\.(ts|mts|mjs|js)$/, "-extra.$1"));
       // gate-konfigen i roten er `basename` (alle nivåer), de andre gjelder kun sin mappe
       if (file !== "vitest.system.config.ts") near.push(`zz/${file}`);
       for (const p of near) asE2(p);
@@ -329,9 +372,10 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
 
   it("D4: hvert nytt hardkodet mønster er nødvendig (minst én sonde dekkes av det alene) og er forankret; hver ny manifestregel er nødvendig (manifestet avvises uten den)", () => {
     const probes = [...REQUIRED_PROTECTED_PROBES, ...REQUIRED_PROTECTED_DIRECTORY_PROBES].map(protectionKey);
+    const witnesses = [...probes, ...PATTERN_ONLY.map(protectionKey)];
     for (const rx of FORBIDDEN_PATH_PATTERNS.slice(FLOOR.patterns)) {
       const others = FORBIDDEN_PATH_PATTERNS.filter((o) => o !== rx);
-      expect(probes.filter((p) => rx.test(p) && !others.some((o) => o.test(p))).length, String(rx)).toBeGreaterThan(0);
+      expect(witnesses.filter((p) => rx.test(p) && !others.some((o) => o.test(p))).length, String(rx)).toBeGreaterThan(0);
       expect(rx.source.startsWith("^") || rx.source.startsWith("(^|\\/)"), String(rx)).toBe(true);
       expect(rx.source.endsWith("$") || rx.source.endsWith("(\\/|$)"), String(rx)).toBe(true);
       expect(rx.flags, String(rx)).toBe("i");
@@ -342,19 +386,50 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
   it("D5: BEVISST vanlig kode (E2): ledning, visning, hvilende register, domenelogikk som kaller en E3-port og tidligere utsatte filer (se runbooken)", () => {
     for (const p of [
       "apps/api/src/server.ts", "apps/api/src/main.ts", "apps/api/src/worker-main.ts", "apps/api/src/finance-actions.ts", "apps/web/index.html",
-      "apps/voice-gateway/src/server.ts", "apps/voice-gateway/src/limits.ts", "modules/core/src/services/message-store.ts", "modules/tool-gateway/src/knowledge-transport.ts",
-      "modules/memory/src/export-json.ts", "modules/core/src/services/context-builder.ts",
+      "apps/voice-gateway/src/server.ts", "apps/voice-gateway/src/limits.ts", "modules/memory/src/export-json.ts",
       "modules/knowledge/src/sync-state.ts", "modules/model-gateway/src/collaboration.ts", "modules/executive/src/service.ts", "modules/tool-gateway/src/personal/action-executor.ts",
       "modules/situations/src/subscriptions.ts", "modules/conversation-graph/src/service.ts",
       "apps/voice-gateway/src/session.ts", "apps/api/src/owner-ui/routes.ts", "apps/api/src/voice-gateway-hosts.ts", "modules/core/src/services/signal-drain.ts",
-      "modules/core/src/services/session-service.ts", "modules/tool-gateway/src/memory-transport.ts",
-      // Transportene utfører handlinger som alt er godkjent; visning, datakatalog og oppsett avgjør ingen rettighet.
-      "modules/tool-gateway/src/live-transports.ts", "modules/tool-gateway/src/connector-registry.ts", "apps/api/src/tool-turn-route.ts",
-      "modules/tool-gateway/src/personal/flags.ts", "packages/contracts/src/job.ts", "packages/contracts/src/model.ts",
-      "packages/provider-adapters/src/index.ts", "packages/provider-adapters/src/scripted.ts"
+      "modules/core/src/services/session-service.ts", "modules/tool-gateway/src/memory-transport.ts", "packages/provider-adapters/src/scripted.ts",
+      // Visnings- og avstemmingskode, spørretjenester og helsemerking ved siden av de beskyttede filene i samme mapper.
+      "apps/api/src/control-center/finance.ts", "apps/api/src/control-center/security.ts", "modules/finance/src/reconciliation.ts", "modules/vision/src/service.ts",
+      "modules/tool-gateway/src/policy-denied.ts",
+      "ops/acceptance/test/skip-guard.mjs", "ops/acceptance/test/ci-skip-guard.mjs"
     ]) {
       expect(exists(p), `${p} finnes`).toBe(true);
       asE2(p);
+    }
+  });
+});
+
+describe("E: alle nivåer", () => {
+  it("E1: `node_modules` på alle nivåer er E3, og regelen for rot-katalogen står sist", () => {
+    expect(manifest().protected_paths.slice(FLOOR.rules + DIRS.length + FAMILIES.length + EXACT.length)).toEqual(ANY_DEPTH.map(({ rule }) => rule));
+    for (const { rule, probe, nested } of ANY_DEPTH) {
+      for (const p of [probe, ...nested]) for (const v of variants(p)) expect(classifySelfModification([v]), v).toBe("forbidden");
+      // `node_modules/` i manifestet er rot-forankret; de nestede dekkes av mønsteret.
+      expect(constitution.classify([probe]), probe).toBe("E3");
+      expect(() => buildConstitution(without(rule)), rule.value).toThrow(`constitution_weakened:unprotected:${probe}`);
+    }
+    for (const p of ["apps/api/src/node_modules.ts", "apps/api/src/node_modules_old/a.js", "modules/core/xnode_modules/a.js"]) asE2(p);
+  });
+});
+
+describe("F: familiene treffer hele prefikset i begge lag", () => {
+  /** Alle `prefix`-regler uten avsluttende skråstrek, i hele manifestet (gulvet medregnet). */
+  const families = manifest().protected_paths.filter((r) => r.kind === "prefix" && !r.value.endsWith("/")).map((r) => r.value);
+  const variantsOf = (prefix: string): string[] => {
+    const base = prefix.endsWith("-") ? `${prefix}zz` : prefix;
+    return [`${base}.v2.ts`, `${base}_x.ts`, `${base}.json`, `${base}.tsx`, `${base}.cjs`, `${base}.d.mts`, `${base}/sub/deep.ts`, `${base}zz.ts`];
+  };
+
+  it("F1: en ny fil i en familie med en annen endelse, et annet navneledd eller i en undermappe er E3 av mønstrene ALENE og av manifestet ALENE", () => {
+    expect(families.length).toBeGreaterThan(25);
+    for (const prefix of families) {
+      for (const p of variantsOf(prefix)) {
+        expect(byPatterns(p), `mønstre alene: ${p}`).toBe(true);
+        expect(byManifest(p), `manifest alene: ${p}`).toBe(true);
+      }
     }
   });
 });

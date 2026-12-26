@@ -316,7 +316,16 @@ const PACKAGE_NAME_MENTIONS: Readonly<Record<string, string>> = {
   "apps/api/test/wpex0b-expert-registry-cli.test.ts": "kildevakt: leser CLI-ens og inngangens tekst og asserterer at kun CLI-en importerer skrive-flaten (importlinjen som tekst); laster aldri pakken selv",
   "modules/expertise/test/guards-repo.test.ts": "bibliotekets importørvakt (ALLOWED_IMPORTERS/ALLOWED_DECLARERS) lister den ene adapterfilen og den ene pakken som får bruke `@jarvis/expertise`; laster aldri registeret",
   "ops/security/check-containment.mjs": "containment-vakten: den eksakte listen over filer som får nevne testharnessen har denne testen som en sti (tekst); laster aldri pakken",
-  "ops/security/test/check-containment.test.mjs": "containment-vaktens test låser den eksakte listen over filer som får nevne testharnessen; denne testen står der som en sti (tekst); laster aldri pakken"
+  "ops/security/test/check-containment.test.mjs": "containment-vaktens test låser den eksakte listen over filer som får nevne testharnessen; denne testen står der som en sti (tekst); laster aldri pakken",
+  "modules/self-modification/src/constitution.ts": "beskyttelseslisten for selvmodifikasjon: tre filstier i pakken (de re-eksporterer E3-filer) står som sonder (tekst); laster aldri pakken",
+  "modules/self-modification/test/ev0-e3pp-enforcement.test.ts": "testen for beskyttelseslisten: de tre samme filstiene (tekst); laster aldri pakken",
+  "ops/security/sign-constitution.mjs": "speilet av beskyttelseslisten i signeringsverktøyet: de tre samme filstiene (tekst); laster aldri pakken"
+};
+/** For beskyttelseslistene er antallet nevninger festet: en ny nevning i en av filene feller vakten. */
+const PINNED_PACKAGE_MENTIONS: Readonly<Record<string, number>> = {
+  "modules/self-modification/src/constitution.ts": 3,
+  "modules/self-modification/test/ev0-e3pp-enforcement.test.ts": 3,
+  "ops/security/sign-constitution.mjs": 3
 };
 /**
  * Filene utenfor pakken som får ha de åtte TABELLNAVNENE som strengliteral. Ingen av dem er en skrivesti inn i registeret: slettingsplanen når radene kun via erasure-GUC-en og egne SQL-setninger (aldri via pakken), vaktene i `modules/expertise/test` lister
@@ -384,6 +393,7 @@ describe("skjulte veier inn: strengverdier med registerets navn og beregnet last
     const { scanned } = repo();
     expect(filesOf(escapesIn(["spelling_table"], scanned))).toEqual(Object.keys(TABLE_NAME_MENTIONS).sort());
     expect(filesOf(escapesIn(["spelling_package"], scanned.filter((f) => !importerFiles.has(f.path))))).toEqual(Object.keys(PACKAGE_NAME_MENTIONS).sort());
+    for (const [path, mentions] of Object.entries(PINNED_PACKAGE_MENTIONS)) expect(escapesIn(["spelling_package"], scanned.filter((f) => f.path === path)), path).toHaveLength(mentions);
     // importørene selv har pakkenavnet som streng (importlinjen): skanningen ser dem alle når de ikke unntas
     expect(filesOf(escapesIn(["spelling_package"], scanned.filter((f) => importerFiles.has(f.path))))).toEqual([...importerFiles].sort());
   }, 60_000);

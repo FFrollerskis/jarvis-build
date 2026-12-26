@@ -167,7 +167,8 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "apps/api/src/outcome-ledger-wiring.ts", "apps/api/src/recovery-cli.ts", "apps/api/src/recovery-main.ts",
   "apps/api/src/recovery-routes.ts", "apps/api/src/recovery-wiring.ts", "apps/api/src/sanitized-export-cli.ts",
   "apps/api/src/sanitized-export-main.ts", "apps/api/src/security-alert-channel.ts", "apps/api/src/security-channel-selftest-cli.ts",
-  "apps/api/src/security-channel-selftest-main.ts", "apps/api/src/vault-refs-cli.ts", "apps/api/src/vault-refs-main.ts",
+  "apps/api/src/security-channel-selftest-main.ts", "apps/api/src/security-gateway-wiring.ts", "apps/api/src/security-request-identity.ts",
+  "apps/api/src/vault-refs-cli.ts", "apps/api/src/vault-refs-main.ts",
   "apps/api/src/vault-v2-wiring.ts", "modules/core/src/services/recovery-admin-service.ts", "modules/core/src/services/recovery-approver-facts.ts",
   "modules/core/src/services/recovery-contact-service.ts", "modules/core/src/services/recovery-notifier.ts", "modules/core/src/services/recovery-service.ts",
   "modules/core/src/services/company-lock-admin-service.ts", "modules/core/src/services/company-lock-service.ts", "packages/contracts/src/device-proof-message.d.ts",
@@ -235,7 +236,49 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "modules/support/src/email-ingress.ts", "modules/core/src/services/erasure-ledger.ts",
   "modules/tasks/src/process-exec.ts", "modules/comms/src/config.ts",
   "apps/api/src/personal-dav.ts", "apps/api/src/vision-runtime.ts",
-  "apps/api/src/personal-routes.ts", "apps/api/src/personal-finance-read.ts", "modules/expertise/src/rights.ts", "modules/incidents/src/recovery.ts", "apps/api/src/golden-suite.ts"
+  "apps/api/src/personal-routes.ts", "apps/api/src/personal-finance-read.ts", "modules/expertise/src/rights.ts", "modules/incidents/src/recovery.ts", "apps/api/src/golden-suite.ts",
+  // Barrels som re-eksporterer E3-filer
+  "modules/agreements/src/index.ts", "modules/business/src/index.ts", "modules/comms/src/index.ts", "modules/consent/src/index.ts",
+  "modules/context/src/family/index.ts", "modules/context/src/index.ts", "modules/conversation-graph/src/index.ts", "modules/core/src/index.ts",
+  "modules/core/src/testing/index.ts", "modules/executive/src/control-center/index.ts", "modules/executive/src/index.ts", "modules/executive/src/self-model/index.ts",
+  "modules/expert-registry/src/expertise-adapter.ts", "modules/expert-registry/src/index.ts", "modules/expert-registry/src/writer.ts",
+  "modules/expertise/src/index.ts", "modules/expertise/src/injection-port.ts", "modules/finance/src/index.ts", "modules/growth/src/index.ts", "modules/incidents/src/index.ts",
+  "modules/knowledge/src/index.ts", "modules/memory/src/index.ts", "modules/model-gateway/src/index.ts", "modules/operations/src/index.ts",
+  "modules/product/src/index.ts", "modules/situations/src/index.ts", "modules/support/src/index.ts", "modules/tasks/src/index.ts",
+  "modules/tool-gateway/src/index.ts", "modules/tool-gateway/src/personal/index.ts", "modules/vision/src/index.ts", "packages/contracts/src/index.ts", "packages/provider-adapters/src/index.ts",
+  // Det som kjører før alt annet i hver prosess, og koblingsvaktene i testene (med registerhjelperen en av dem leser)
+  "packages/contracts/src/env.ts", "apps/api/src/normalize-env.ts", "apps/voice-gateway/src/normalize-env.ts",
+  "apps/api/test/wpf1-review-source-guards.test.ts", "apps/api/test/secfix6-registry-guard.test.ts", "apps/api/test/wpsecfix8-root-parity.test.ts",
+  "apps/api/test/wpmc7-startup-wiring.test.ts", "apps/api/test/secfix4-register-guard.test.ts", "apps/api/test/e1-review-m3-owner-gate.test.ts",
+  "apps/api/test/support/production-registry.ts",
+  // Verdier E3-filene henter fra andre filer
+  "apps/api/src/tool-turn-route.ts", "apps/api/src/vision-flags.ts", "apps/api/src/chat-candidates.ts", "apps/voice-gateway/src/debug-audio-dump.ts",
+  "modules/core/src/services/context-builder.ts", "modules/core/src/services/fast-router.ts",
+  "modules/core/src/services/message-store.ts", "modules/core/scripts/lib/package-manager-resolve.ts",
+  "modules/business/src/business-event-sync.ts", "modules/business/src/credential.ts",
+  "modules/comms/src/adapters.ts", "modules/comms/src/contacts.ts", "modules/comms/src/holidays.ts", "modules/comms/src/store.ts", "modules/comms/src/transport.ts", "modules/comms/src/webhooks/parsers.ts",
+  "modules/conversation-graph/src/normalize.ts", "modules/growth/src/state-machine.ts", "modules/agreements/src/state-machine.ts",
+  "modules/incidents/src/cloudflare-recovery.ts", "modules/incidents/src/infra-execution.ts",
+  "modules/expertise/src/authority-keys.ts", "modules/expertise/src/canonical.ts", "modules/expertise/src/evidence.ts", "modules/expertise/src/pack-schema.ts",
+  "modules/expertise/src/primitives.ts", "modules/expertise/src/provenance.ts", "modules/expertise/src/scope.ts",
+  "modules/model-gateway/src/council-limiter.ts", "modules/model-gateway/src/mesh-verification.ts", "modules/model-gateway/src/tool-honesty.ts",
+  "modules/model-gateway/src/council-proposal.ts", "modules/model-gateway/src/override-parser.ts",
+  "modules/situations/src/types.ts", "modules/tasks/src/pr-publisher.ts",
+  "modules/tool-gateway/src/after-accepted-mutation.ts", "modules/tool-gateway/src/connector-registry.ts", "modules/tool-gateway/src/knowledge-transport.ts",
+  "modules/tool-gateway/src/langfuse-tools.ts", "modules/tool-gateway/src/live-transports.ts", "modules/tool-gateway/src/oauth-client-config.ts",
+  "modules/tool-gateway/src/thrown-text.ts", "modules/tool-gateway/src/personal/car-adapter.ts",
+  "modules/tool-gateway/src/personal/flags.ts",
+  "packages/contracts/src/model.ts", "packages/contracts/src/owner-config.ts", "packages/contracts/src/job.ts",
+  "ops/acceptance/record-gate-evidence.mjs", "ops/acceptance/record-gate-evidence.d.mts", "ops/acceptance/record-evidence.mjs",
+  // Kontrollsentrenes porter, penger og kamera (se constitution.ts)
+  "apps/api/src/control-center/register.ts", "apps/api/src/control-center/shared.ts", "apps/api/src/control-center/integration.ts", "modules/executive/src/control-center/registry.ts",
+  "modules/finance/src/ore.ts", "modules/finance/src/http.ts", "modules/finance/src/fiken-transport.ts", "modules/finance/src/neonomics-transport.ts",
+  "modules/finance/src/stripe-transport.ts", "modules/finance/src/vipps-transport.ts", "modules/finance/src/wallester-transport.ts", "modules/finance/src/fiken-oauth.ts",
+  "modules/finance/src/provider-response.ts", "modules/finance/src/types.ts", "modules/finance/src/banking-types.ts", "modules/finance/src/card-types.ts",
+  "modules/vision/src/capture.ts", "modules/vision/src/cameras.ts", "modules/vision/src/labels.ts", "modules/vision/src/pipeline.ts",
+  "modules/vision/src/snapshots.ts", "modules/vision/src/storage.ts", "modules/vision/src/sweep.ts", "modules/vision/src/embeddings.ts", "modules/vision/src/ha-source.ts",
+  // Alle nivåer: pakkekatalogene (rot-`node_modules/`)
+  "node_modules/.modules.yaml"
 ]);
 
 /** MÅ være identisk med `REQUIRED_PROTECTED_DIRECTORY_PROBES` i constitution.ts (testet): katalogene SELV. */

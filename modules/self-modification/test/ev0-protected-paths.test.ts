@@ -19,9 +19,12 @@ const msg = (fn: () => unknown): string => {
 };
 type Rule = ConstitutionManifest["protected_paths"][number];
 /** Dekker regelen stien? Samme semantikk som konstitusjonen (foldet nøkkel), skrevet på nytt her så testen ikke deler en feil med koden. */
+// Nøklene mellomlagres: C5 sammenligner hver sonde mot hver regel for hver sonde, og normaliseringen dominerer ellers kjøretiden når listene vokser.
+const keys = new Map<string, string>();
+const keyOf = (s: string): string => keys.get(s) ?? keys.set(s, protectionKey(s)).get(s)!;
 const ruleCovers = (r: Rule, probe: string): boolean => {
-  const key = protectionKey(probe);
-  const v = protectionKey(r.value);
+  const key = keyOf(probe);
+  const v = keyOf(r.value);
   return r.kind === "prefix" ? key.startsWith(v) : r.kind === "exact" ? key === v : r.kind === "suffix" ? key.endsWith(v) : key === v || key.endsWith(`/${v}`);
 };
 
@@ -41,10 +44,11 @@ const NEW_PROTECTED_FILES = [
 
 /** Ting som LIGNER på beskyttede filer, men ikke er det: skal fortsatt være E2 (ikke E3) - ellers er mønstrene for brede. */
 const NEAR_MISSES = [
-  "modules/tool-gateway/src/live-transports.ts", "modules/tool-gateway/src/class-d-pipeline.test.ts", "apps/api/src/step-up-helper.ts",
-  "apps/api/src/server.ts", "modules/core/src/services/message-store.ts", "modules/core/src/services/audit-writer.ts.bak", "modules/core/src/db/pool.tsx",
+  // WP-E3PP: transportene, meldingslageret og evidensopptakeren ble E3 (se `ev0-e3pp-enforcement.test.ts`), så andre vanlige filer står her.
+  "modules/tool-gateway/src/memory-transport.ts", "modules/tool-gateway/src/class-d-pipeline.test.ts", "apps/api/src/step-up-helper.ts",
+  "apps/api/src/server.ts", "modules/core/src/services/session-service.ts", "modules/core/src/services/audit-writer.ts.bak", "modules/core/src/db/pool.tsx",
   // WP-E3PP: hele `ops/evolution/` er nå E3 (selvendringsverktøyene), så den nære bommen er en søskenmappe med samme filnavn.
-  "modules/executive/src/self-model/diagnosis.ts", "modules/executive/src/slo/definitions.ts", "ops/evolution-x/dependency-check.ts", "ops/acceptance/record-evidence.mjs",
+  "modules/executive/src/self-model/diagnosis.ts", "modules/executive/src/slo/definitions.ts", "ops/evolution-x/dependency-check.ts", "ops/acceptance/jx-matrix-report.mjs",
   "docs/runbooks/WPP3_SMALL_FIXES.md", "docs/ARCHITECTURE.md", "docs/SECURITY_MODEL.md.bak", "config/charlie-personality.json.bak", "apps/web/index.html"
 ];
 
