@@ -221,7 +221,8 @@ describe(`${flow.id} kilder synkes til kunnskapslaget og spørres fra samtalen, 
     // Leseverktøyene tilbys (ellers beviser fraværet av skriveverktøyene ingenting).
     expect(offered).toContain("knowledge__search");
     expect(offered.filter((tool) => /register_claim|claim_evidence|claim_promotion/.test(tool))).toEqual([]);
-    expect(envelopeOf(toolMessages(turn[1]).at(-1))).toMatchObject({ success: false });
+    // Argumentene er gyldige for handlingen: kallet avvises fordi verktøyet ikke finnes for modellen, ikke på grunn av innholdet.
+    expect(envelopeOf(toolMessages(turn[1]).at(-1))).toMatchObject({ success: false, error_category: "TOOL_NOT_FOUND" });
     expect(await system.rows.of("claim_verifications", owner.tenantId)).toEqual([]);
   }, 90_000);
 

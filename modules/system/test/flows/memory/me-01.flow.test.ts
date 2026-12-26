@@ -211,7 +211,9 @@ describe(`${flow.id} «husk at»: uttrekk, lagring med proveniens, gjenfinning i
     system.vendors.model.script({ kind: "reply", text: ANSWER });
     const asked = await deviceB.chat(QUESTION);
     expect(asked.status, asked.text).toBe(200);
-    for (const call of system.vendors.model.chatCalls.slice(beforeB)) {
+    const callsB = system.vendors.model.chatCalls.slice(beforeB);
+    expect(callsB.length).toBeGreaterThan(0);
+    for (const call of callsB) {
       expect(textOf(call)).not.toContain("jasminte");
       expect(memoryBlock(call)).toBe("");
     }

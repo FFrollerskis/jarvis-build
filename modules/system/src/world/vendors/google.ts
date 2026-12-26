@@ -245,7 +245,7 @@ export class GoogleFake {
     if (file === undefined) return apiError(404, "sys_fake_google_drive_file_not_found");
     const params = new URLSearchParams(request.query);
     const native = file.mimeType.startsWith("application/vnd.google-apps.");
-    const mime = exported ? params.get("mimeType") : params.get("alt") === "media" ? file.mimeType : null;
+    const mime = exported ? params.get("mimeType") : file.mimeType;
     if (mime === null || exported !== native) return apiError(400, "sys_fake_google_drive_read_not_modelled");
     return { status: 200, headers: { "content-type": mime }, body: file.content };
   }
@@ -282,7 +282,10 @@ export function registerGoogle(world: FakeWorld): GoogleFake {
         if (request.path === CALENDAR_EVENTS_PATH) return GoogleFake.unauthorized(request) ?? fake.calendarList(request);
         if (request.path === DRIVE_FILES_PATH) return GoogleFake.unauthorized(request) ?? fake.driveList(request);
         const file = DRIVE_FILE_PATH.exec(request.path);
-        if (file !== null) return GoogleFake.unauthorized(request) ?? fake.driveRead(request, decodeURIComponent(file[1] as string), file[2] !== undefined);
+        // Kun innholdslesing er modellert: en metadata-GET (verken `/export` eller `alt=media`) er uventet utgående trafikk som alt annet umodellert.
+        if (file !== null && (file[2] !== undefined || new URLSearchParams(request.query).get("alt") === "media")) {
+          return GoogleFake.unauthorized(request) ?? fake.driveRead(request, decodeURIComponent(file[1] as string), file[2] !== undefined);
+        }
         return undefined;
       }
       if (request.originalHost === GOOGLE_PEOPLE_HOST && request.path === PEOPLE_CONNECTIONS_PATH) return GoogleFake.unauthorized(request) ?? fake.peopleConnections(request);

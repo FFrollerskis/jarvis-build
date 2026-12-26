@@ -120,14 +120,15 @@ describe("Google-fake: Calendar", () => {
     expect(page2.nextPageToken).toBeUndefined();
   });
 
-  it("skriving (Calendar insert/patch/delete, Drive opplasting/sletting) og alt annet på www.googleapis.com er uhåndtert og teller som uventet utgående trafikk", async () => {
+  it("skriving (Calendar insert/patch/delete, Drive opplasting/sletting), Drive-metadata og alt annet på www.googleapis.com er uhåndtert og teller som uventet utgående trafikk", async () => {
     const before = world.unexpectedEgress().length;
     expect((await call(API, "/calendar/v3/calendars/primary/events", { method: "POST", body: "{}" })).status).toBe(404);
     expect((await call(API, "/calendar/v3/calendars/primary/events/e1", { method: "DELETE" })).status).toBe(404);
     expect((await call(API, "/upload/drive/v3/files?uploadType=multipart", { method: "POST", body: "{}" })).status).toBe(404);
     expect((await call(API, "/drive/v3/files/f1", { method: "DELETE" })).status).toBe(404);
     expect((await call(API, "/drive/v3/files/f1/permissions")).status).toBe(404);
-    expect(world.unexpectedEgress().length - before).toBe(5);
+    expect((await call(API, "/drive/v3/files/f1?fields=id%2Cname&supportsAllDrives=true")).status).toBe(404);
+    expect(world.unexpectedEgress().length - before).toBe(6);
   });
 
   it("autorisasjonsheaderen lagres aldri i klartekst i forespørselsloggen", async () => {
@@ -166,7 +167,6 @@ describe("Google-fake: Drive (kun lesing)", () => {
     expect([media.status, await media.text()]).toEqual([200, "rå tekst"]);
     expect((await call(API, "/drive/v3/files/doc1?alt=media")).status).toBe(400);
     expect((await call(API, "/drive/v3/files/txt1/export?mimeType=text%2Fplain")).status).toBe(400);
-    expect((await call(API, "/drive/v3/files/txt1")).status).toBe(400);
     expect((await call(API, "/drive/v3/files/finnes-ikke?alt=media")).status).toBe(404);
     expect((await call(API, "/drive/v3/files/txt1?alt=media", { auth: false })).status).toBe(401);
   });
