@@ -27,6 +27,8 @@ const REPO = resolve(import.meta.dirname, "../../..");
 const codeOf = (source: string): string => source.split("\n").filter((line) => !line.trim().startsWith("//") && !line.trim().startsWith("*") && !line.trim().startsWith("/**")).join("\n");
 const MAIN = codeOf(readFileSync(resolve(REPO, "apps/api/src/main.ts"), "utf8"));
 const WORKER = codeOf(readFileSync(resolve(REPO, "apps/api/src/worker-main.ts"), "utf8"));
+// Klasse D-valget og credential-bindingen settes i den beskyttede `security-gateway-wiring.ts`; rotfilene sender `authorityV2.classD` inn der.
+const GATEWAY_WIRING = codeOf(readFileSync(resolve(REPO, "apps/api/src/security-gateway-wiring.ts"), "utf8"));
 const count = (source: string, re: RegExp): number => (source.match(re) ?? []).length;
 const FLAG = "JARVIS_MC_AUTHORITY_V2";
 const OWNER = "p-mc7w-owner";
@@ -45,7 +47,8 @@ describe("A: kildevakter", () => {
     // WP-MC4b: `...companyLock.grants` (tomt uten `JARVIS_MC_COMPANY_LOCK`) er sist i grants-listen, etter authority v2.
     expect(count(MAIN, /\.\.\.deviceTrust\.grants, \.\.\.authorityV2\.grants, \.\.\.companyLock\.grants \}\)/g)).toBe(1);
     expect(count(MAIN, /\.\.\.authorityV2\.policy,/g)).toBe(1);
-    expect(count(MAIN, /classDPipeline: \{ enforce: true, \.\.\.authorityV2\.classD \}/g)).toBe(1);
+    expect(count(MAIN, /\.\.\.securityGatewayOptions\(\{ classD: authorityV2\.classD, /g)).toBe(1);
+    expect(count(GATEWAY_WIRING, /classDPipeline: \{ enforce: true, \.\.\.input\.classD \}/g)).toBe(1);
     expect(count(MAIN, /authorityV2\.applyToDevices\(deviceRegistry\);/g)).toBe(1);
     expect(MAIN.indexOf("new PgDeviceRegistry(pool, owner.tenant_id, mcMembership.identity)")).toBeLessThan(MAIN.indexOf("authorityV2.applyToDevices(deviceRegistry);"));
     // grants, policy, classD, applyToDevices + WP-MC7b sin signeringsinngang (kun modusen, kun `enforce`) - ingen annen bruk (ingen rå lesing av delene andre steder)
@@ -59,7 +62,7 @@ describe("A: kildevakter", () => {
     expect(count(WORKER, /owner_tenants:\s*ownerTenants\b/g)).toBe(2);
     expect(WORKER.indexOf("deviceTrustConfigOrExit(process.env);")).toBeLessThan(WORKER.indexOf("const authorityV2 = await authorityV2ForProcess("));
     expect(count(WORKER, /\.\.\.authorityV2\.policy,/g)).toBe(1);
-    expect(count(WORKER, /classDPipeline: \{ enforce: true, \.\.\.authorityV2\.classD \}/g)).toBe(1);
+    expect(count(WORKER, /\.\.\.securityGatewayOptions\(\{ classD: authorityV2\.classD, /g)).toBe(1);
     expect(count(WORKER, /authorityV2\.applyToDevices\(deviceRegistry\);/g)).toBe(1);
     // policy, classD, applyToDevices (workeren utsteder aldri grants)
     expect(count(WORKER, /authorityV2\./g)).toBe(3);

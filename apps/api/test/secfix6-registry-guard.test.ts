@@ -240,8 +240,16 @@ describe("C. kobling av eier-kun-flagget til produksjonsgatewayen (R1)", () => {
     const code = codeOf(file);
     expect(code.match(/new ToolGateway\(/g) ?? []).toHaveLength(1);
     const options = blockAfter(code, "new ToolGateway(");
-    expect(options.match(/credentialBinding:/g) ?? []).toHaveLength(1);
-    expect(options).toMatch(/credentialBinding:\s*\{\s*owner_person_id:\s*owner\.owner_person_id,\s*owner_tenants:\s*ownerTenants,\s*internalRefs:\s*new Set\(\[BUSINESS_INTERNAL_CREDENTIAL_REF\]\)\s*\}/);
+    // bindingen settes i den beskyttede `security-gateway-wiring.ts`; rotfilen sender eierens person og tenanter inn og har ingen egen `credentialBinding`
+    expect(options.match(/credentialBinding/g) ?? []).toHaveLength(0);
+    expect(options.match(/\.\.\.securityGatewayOptions\(/g) ?? []).toHaveLength(1);
+    expect(options).toMatch(/\.\.\.securityGatewayOptions\(\{\s*classD:\s*authorityV2\.classD,\s*owner_person_id:\s*owner\.owner_person_id,\s*owner_tenants:\s*ownerTenants\s*\}\)/);
+  });
+
+  it("security-gateway-wiring.ts: nøyaktig én credentialBinding, med NØYAKTIG ÉN intern ref (business-refen)", () => {
+    const code = codeOf("security-gateway-wiring.ts");
+    expect(code.match(/credentialBinding:\s*\{/g) ?? []).toHaveLength(1);
+    expect(code).toMatch(/credentialBinding:\s*\{\s*owner_person_id:\s*input\.owner_person_id,\s*owner_tenants:\s*input\.owner_tenants,\s*internalRefs:\s*new Set\(\[BUSINESS_INTERNAL_CREDENTIAL_REF\]\)\s*\}/);
   });
 
   it("executive-, owner-controls- og run-rate-definisjonene registreres i additionalTools og den ene register-løkken", () => {

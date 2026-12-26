@@ -399,10 +399,14 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     expect(calls.length).toBeGreaterThanOrEqual(15);
     for (const args of calls) expect(args.length, args.join(",")).toBe(3);
     for (const args of calls) expect(args[2], args.join(",")).toBe("res");
-    const start = server.indexOf("async function resolveFromGrant(");
-    const body = server.slice(start, server.indexOf("\nfunction json(", start));
+    // selve funksjonen bor i den beskyttede `security-request-identity.ts`; server.ts henter den derfra og definerer den ikke selv
+    expect(server.includes("function resolveFromGrant("), "server.ts har ingen egen resolveFromGrant").toBe(false);
+    expect(has(server, /const \{ resolveFromGrant, requireOwner \} = makeRequestIdentity\(/), "server.ts: resolveFromGrant hentes fra makeRequestIdentity").toBe(true);
+    const identity = code("apps/api/src/security-request-identity.ts");
+    const start = identity.indexOf("async function resolveFromGrant(");
+    const body = identity.slice(start, identity.indexOf("async function requireOwner(", start));
     expect(start, "resolveFromGrant finnes").toBeGreaterThan(0);
-    expect(has(body, /routeBrake\(/), "server.ts: resolveFromGrant kaller routeBrake").toBe(true);
+    expect(has(body, /routeBrake\(/), "resolveFromGrant kaller routeBrake").toBe(true);
     expect(body.indexOf("routeBrake("), "routeBrake kommer ETTER verifisering av grant").toBeGreaterThan(body.indexOf("grants.verify("));
   });
 

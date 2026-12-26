@@ -50,6 +50,25 @@ const unwrap = (node: ts.Expression): ts.Expression => {
 
 const propName = (name: ts.PropertyName | undefined): string | undefined => (name !== undefined && (ts.isIdentifier(name) || ts.isStringLiteral(name)) ? name.text : undefined);
 
+/** Funksjonen som setter klasse D-pipelinen og credential-bindingen (beskyttet fil); nøklene leses fra returobjektet, aldri skrevet av her. */
+const WIRING = "securityGatewayOptions";
+const WIRING_KEYS: readonly string[] | null = (() => {
+  const sf = ts.createSourceFile("security-gateway-wiring.ts", read("security-gateway-wiring.ts"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  let keys: string[] | null = null;
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === WIRING) {
+      const last = node.body?.statements.at(-1);
+      if (last !== undefined && ts.isReturnStatement(last) && last.expression !== undefined && ts.isObjectLiteralExpression(last.expression)) {
+        const names = last.expression.properties.map((p) => (ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) ? p.name.text : null));
+        if (names.every((n): n is string => n !== null)) keys = names;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return keys;
+})();
+
 /** Alle nøkler en objekt-literal kan sette, med teksten som setter dem. */
 function entriesOf(object: ts.ObjectLiteralExpression, sf: ts.SourceFile): { entries: Entry[]; unreadable: string[] } {
   const text = (n: ts.Node): string => n.getText(sf).replace(/\s+/g, " ");
@@ -66,6 +85,7 @@ function entriesOf(object: ts.ObjectLiteralExpression, sf: ts.SourceFile): { ent
     }
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return spreadKeys(e.right, whole);
     if (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e)) return [`...${text(e)}`];
+    if (ts.isCallExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === WIRING) return WIRING_KEYS === null ? null : [...WIRING_KEYS];
     return null;
   };
   for (const property of object.properties) {
@@ -192,14 +212,21 @@ describe("vakten er selv prøvd: hver minnemutant MÅ felle den", () => {
     return out;
   };
   const LOCK_LINE = /\n[ \t]*\.\.\.\(restrictedContextGuard\.enabled \? \{ financeExecutionLock: FINANCE_EXECUTION_LOCK \} : \{\}\),/;
+  const WIRING_LINE = /\n[ \t]*\.\.\.securityGatewayOptions\([^\n]*/;
+
+  it("koblingen leses fra den beskyttede filen: klasse D-pipelinen og credential-bindingen", () => {
+    expect(WIRING_KEYS).toEqual(["classDPipeline", "credentialBinding"]);
+    expect(gatewayOf(MAIN, "main.ts")[0]!.entries.map((e) => e.key)).toEqual(expect.arrayContaining(["classDPipeline", "credentialBinding"]));
+  });
 
   it.each<[string, (w: string) => string]>([
     ["finanslåsen fjernet i worker", (w) => swap(w, LOCK_LINE, "")],
     ["finanslåsen alltid av i worker", (w) => swap(w, "restrictedContextGuard.enabled ? { financeExecutionLock", "false ? { financeExecutionLock")],
     ["finanslåsen kun en kommentar i worker", (w) => swap(w, LOCK_LINE, "\n  // financeExecutionLock: FINANCE_EXECUTION_LOCK,")],
-    ["klasse D-pipelinen svekket i worker", (w) => swap(w, "classDPipeline: { enforce: true, ...authorityV2.classD }", "classDPipeline: { enforce: false, ...authorityV2.classD }")],
-    ["credential-bindingen fjernet i worker", (w) => swap(w, /\n[ \t]*credentialBinding: \{[^\n]*\},/, "")],
-    ["klasse C-opsjonene fjernet i worker", (w) => swap(w, /\n[ \t]*\.\.\.classCWiring\.options/, "")]
+    ["klasse D-valget endret i worker", (w) => swap(w, "classD: authorityV2.classD", "classD: {}")],
+    ["eier-tenantene i bindingen endret i worker", (w) => swap(w, "owner_tenants: ownerTenants })", "owner_tenants: [] })")],
+    ["klasse D-pipelinen og credential-bindingen fjernet i worker", (w) => swap(w, WIRING_LINE, "")],
+    ["klasse C-opsjonene fjernet i worker", (w) => swap(w, /\n[ \t]*\.\.\.classCWiring\.options,?/, "")]
   ])("gateway: %s", (_label, mutate) => {
     expect(gatewayFindings(MAIN, mutate(WORKER))).not.toEqual([]);
   });
@@ -213,8 +240,8 @@ describe("vakten er selv prøvd: hver minnemutant MÅ felle den", () => {
   });
 
   it.each<[string, (a: string) => string]>([
-    ["credential-bindingen fjernet i api (bare worker har den)", (a) => swap(a, /\n[ \t]*credentialBinding: \{[^\n]*\},/, "")],
-    ["klasse C-opsjonene fjernet i api (bare worker har dem)", (a) => swap(a, /\n[ \t]*\.\.\.classCWiring\.options/, "")]
+    ["klasse D-pipelinen og credential-bindingen fjernet i api (bare worker har dem)", (a) => swap(a, WIRING_LINE, "")],
+    ["klasse C-opsjonene fjernet i api (bare worker har dem)", (a) => swap(a, /\n[ \t]*\.\.\.classCWiring\.options,?/, "")]
   ])("gateway: %s", (_label, mutate) => {
     expect(gatewayFindings(mutate(MAIN), WORKER)).not.toEqual([]);
   });

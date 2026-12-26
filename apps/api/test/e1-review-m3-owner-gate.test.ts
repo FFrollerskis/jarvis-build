@@ -36,6 +36,7 @@ import { generateDeviceKey, mintGrant, type TestDeviceKey } from "./support/gran
  */
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const SERVER = readFileSync(join(REPO_ROOT, "apps/api/src/server.ts"), "utf8");
+const IDENTITY = readFileSync(join(REPO_ROOT, "apps/api/src/security-request-identity.ts"), "utf8");
 const MAIN = readFileSync(join(REPO_ROOT, "apps/api/src/main.ts"), "utf8");
 /** `server.ts` uten kommentarer: de negative vaktene gjelder KODEN, ikke forklaringene (samme grep som `wph0-control-wiring.test.ts`). */
 const SERVER_CODE = SERVER.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/[^\n]*/g, "$1");
@@ -64,7 +65,10 @@ describe("A: kildevakt - eier-porten kan ikke glippe ut av rutene eller ut av ma
   });
 
   it("server.ts: `requireOwner` leser KUN `deps.ownerGate`, er fail-closed (mangler den, eller kaster den, nektes alle) og svarer 403 `owner_required` med `tool.denied`-revisjon", () => {
-    const fn = SERVER.slice(SERVER.indexOf("async function requireOwner("), SERVER.indexOf("function fieldString("));
+    // funksjonen bor i den beskyttede `security-request-identity.ts`; server.ts henter den derfra og definerer den ikke selv
+    expect(SERVER_CODE).not.toContain("function requireOwner(");
+    expect(SERVER_CODE).toMatch(/const \{ resolveFromGrant, requireOwner \} = makeRequestIdentity\(/);
+    const fn = IDENTITY.slice(IDENTITY.indexOf("async function requireOwner("), IDENTITY.indexOf("return { resolveFromGrant, requireOwner };"));
     expect(fn).toContain("deps.ownerGate !== undefined && deps.ownerGate(identity) === true");
     expect(fn).toMatch(/catch \{\s*allowed = false;/);
     expect(fn).toContain('"owner_gate_not_configured"');

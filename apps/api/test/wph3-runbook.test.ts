@@ -187,7 +187,7 @@ describe("B: dokumentet følger koden", () => {
   });
 
   it("hver svarkode runbooken nevner finnes i koden, og hver avslagskode ruten gir finnes i runbooken", () => {
-    const code = ["memory-data.ts", "memory-data-routes.ts", "server.ts"].map((f) => read(`apps/api/src/${f}`)).join("\n");
+    const code = ["memory-data.ts", "memory-data-routes.ts", "server.ts", "security-request-identity.ts"].map((f) => read(`apps/api/src/${f}`)).join("\n");
     const mentioned = ["confirmation_required", "plan_changed", "idempotency_key_scope_mismatch", "request_in_progress", "export_in_progress", "audit_unavailable", "include_health_required", "policy_denied", "step_up_required", "owner_required", "owner_gate_not_configured", "field_not_allowed_for_action", "space_not_allowed"];
     for (const c of mentioned) {
       expect(doc, c).toContain(`\`${c}\``);
