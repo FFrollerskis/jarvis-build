@@ -138,6 +138,8 @@ describe("seksjonene og eier-/delegert autoritet", () => {
     const a = r.actions.find((x) => x.id === "authority.revoke_device:dev-delegate")!;
     expect(a).toMatchObject({ endpoint: "/executive/mutate", body: { action: "revoke_device", parameters: { device_id: "dev-delegate" } }, risk_class: "C", requires_step_up: true, reversible: false, section_id: "devices", item_id: "dev-delegate" });
     expect(a.rollback_no).toContain("Kan ikke angres");
+    expect(a.description_no).toContain("lagt til ved godkjenning fra den, tas med (og videre i kjeden)");
+    expect(a.rollback_no).toContain("enhetene som tas med");
   });
 
   it("enhetsoversikt som ikke kan leses er en egen UKJENT-seksjon (measured:false), og delegat-tellingen blir ukjent (null), ikke 0", async () => {
