@@ -46,6 +46,7 @@ const embeddings = new LocalHashEmbedding();
 let stop: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
 let app: pg.Pool;
+let appConfig: Parameters<typeof createPool>[0];
 let retriever: MemoryRetriever;
 let knowledge: KnowledgeRetriever;
 let gateway: ToolGateway;
@@ -62,7 +63,8 @@ beforeAll(async () => {
   admin.on("error", () => undefined);
   await runMigrations(admin);
   await admin.query("CREATE ROLE jarvis_secfix19c LOGIN PASSWORD 'pw2'; GRANT jarvis_app TO jarvis_secfix19c;");
-  app = createPool({ ...base, user: "jarvis_secfix19c", password: "pw2" });
+  appConfig = { ...base, user: "jarvis_secfix19c", password: "pw2" };
+  app = createPool(appConfig);
   await seedRetrievalWorld(admin, app);
   // En eier uten noen lagrede data, til sammenligningen «skjult eller ingenting».
   await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1,'tom','person')", [EMPTY_TENANT]);
@@ -826,6 +828,16 @@ describe("WP-SECFIX19 K: tak og rekkefølge etter at beskyttede rader er tatt ut
   const WORD = "tranebær";
   const tmpIds = (rows: ReadonlyArray<{ memory_item_id: string }>): string[] => rows.map((r) => r.memory_item_id).filter((id) => id.includes("-tmp-"));
   const pad = (n: number): string => String(n).padStart(2, "0");
+  /** Samme søk på tale uten planer som gir rader i nøkkelrekkefølge (sortering, indeks, merge): utvalget må da følge spørringens egen rekkefølge. */
+  const searchUnordered = async (options: Partial<Parameters<MemoryRetriever["search"]>[1]>) => {
+    const pool = createPool(appConfig);
+    pool.on("connect", (client) => void client.query("SET enable_sort = off; SET enable_indexscan = off; SET enable_indexonlyscan = off; SET enable_bitmapscan = off; SET enable_mergejoin = off"));
+    try {
+      return await new MemoryRetriever(pool, embeddings).search(identityFor("voice", "personal"), { spaces: ["personal"], query: WORD, limit: 8, kinds: ["item"], touch: false, ...options });
+    } finally {
+      await pool.end();
+    }
+  };
 
   it("hvert søkebein har fortsatt den vanlige grensen (40), også med flere åpne kandidater", async () => {
     try {
@@ -846,6 +858,8 @@ describe("WP-SECFIX19 K: tak og rekkefølge etter at beskyttede rader er tatt ut
       }
       const linked = (await search("voice", "personal", { query: WORD, limit: 8, kinds: ["item"] })).filter((r) => r.via === "link");
       expect(linked.map((r) => r.memory_item_id).sort()).toEqual([0, 1, 2, 3, 4, 5].map((n) => `mi19-tmp-l${n}`));
+      const unordered = await searchUnordered({});
+      expect(unordered.filter((r) => r.via === "link").map((r) => r.memory_item_id).sort()).toEqual([0, 1, 2, 3, 4, 5].map((n) => `mi19-tmp-l${n}`));
     } finally {
       await removeTmp();
     }
@@ -857,8 +871,11 @@ describe("WP-SECFIX19 K: tak og rekkefølge etter at beskyttede rader er tatt ut
         await addItem(`mi19-tmp-h${pad(n)}`, `Notat nummer ${pad(n)}.`, { vector: false });
         await addVersion(`mi19-tmp-h${pad(n)}`, `Gammel tekst ${pad(n)} om ${WORD}.`, "superseded");
       }
-      const rows = await search("voice", "personal", { query: WORD, limit: 20, timeref: new Date(Date.now() - 15 * 86_400_000) });
-      expect(rows.filter((r) => r.source.ref.endsWith("(v1)")).map((r) => r.memory_item_id).sort()).toEqual(Array.from({ length: 10 }, (_, n) => `mi19-tmp-h${pad(n)}`));
+      const timeref = new Date(Date.now() - 15 * 86_400_000);
+      const rows = await search("voice", "personal", { query: WORD, limit: 20, timeref });
+      for (const found of [rows, await searchUnordered({ limit: 20, timeref })]) {
+        expect(found.filter((r) => r.source.ref.endsWith("(v1)")).map((r) => r.memory_item_id).sort()).toEqual(Array.from({ length: 10 }, (_, n) => `mi19-tmp-h${pad(n)}`));
+      }
     } finally {
       await removeTmp();
     }
