@@ -104,6 +104,7 @@ function harness(options: HarnessOptions = {}) {
       if (row) row.restricted = true;
       return row !== undefined;
     },
+    markTurnRestricted: async (_identity: unknown, id: string) => rows.some((r) => r.id === id),
     history: async () => rows.map((r) => ({ message_id: r.id, role: r.role, content: r.content, restricted: r.restricted }))
   } as unknown as ConversationDeps["messages"];
   const context = { build: async () => ({ history: rows.map((r) => ({ message_id: r.id, role: r.role, content: r.content, restricted: r.restricted })), open_tasks: [] }) } as unknown as ConversationDeps["context"];

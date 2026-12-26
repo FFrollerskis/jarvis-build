@@ -218,7 +218,7 @@ describe("D: history(…, { acrossReset: true }) - kun for låser: «som om gren
     expect(await contents(identity, 3, { acrossReset: true })).toEqual(["før 2", "etter 1", "etter 2"]);
     expect(await contents(identity)).toEqual(["Ny samtale startet.", "etter 1", "etter 2"]);
     const rows = await store.history(identity, 20, { acrossReset: true });
-    expect(Object.keys(rows[0]!).sort()).toEqual(["content", "created_at", "message_id", "restricted", "role", "spoken", "taint_sources", "tainted"]);
+    expect(Object.keys(rows[0]!).sort()).toEqual(["channel", "connector_data", "content", "created_at", "message_id", "restricted", "role", "spoken", "taint_sources", "tainted", "turn_restricted"]); // WP-SECFIX16: tre nye kolonner; `context_reset` lekker fortsatt ikke ut
   });
 
   it("en merket eller begrenset rad rett etter kommandoen (f.eks. en jobblevering) er ingen kvittering og tas med; flere grenser etter hverandre tar ikke plass i vinduet", async () => {

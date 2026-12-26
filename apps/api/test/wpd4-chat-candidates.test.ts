@@ -87,6 +87,8 @@ function pool(saved: string[]): pg.Pool {
   const query = async (sql: string, params?: unknown[]) => {
     if (typeof sql === "string" && sql.includes("FROM cost_events")) return { rows: [{ spent: 0 }], rowCount: 1 };
     if (typeof sql === "string" && sql.includes("INSERT INTO messages") && params && params[3] === "assistant") saved.push(String(params[4]));
+    // WP-SECFIX16: brukerraden i en begrenset tur merkes (raden finnes).
+    if (typeof sql === "string" && sql.includes("SET turn_restricted")) return { rows: [], rowCount: 1 };
     return { rows: [], rowCount: 0 };
   };
   return { connect: async () => ({ query, release: () => undefined }), query } as unknown as pg.Pool;

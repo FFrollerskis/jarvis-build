@@ -171,7 +171,8 @@ describe("Q-51 D: skyturen sendes uten de enkelte følsomme meldingene (og paren
 
   it("ikke på tale: samme skyvariant og logg, men ingen merknad i det som leses opp", async () => {
     const lines = capture();
-    const t = build({ prior: [CLEAN_Q, CLEAN_A, FIN_Q, FIN_A] });
+    // WP-SECFIX16: radene er skrevet på talekanalen (andre kanalers begrensede rader tas ut før ruting, se `wpsecfix16-history-levels.test.ts`).
+    const t = build({ prior: [CLEAN_Q, CLEAN_A, FIN_Q, FIN_A].map((row) => ({ ...row, channel: "voice" })) });
     const tokens: string[] = [];
     const result = await t.engine.handle({ ...base, channel: "voice" }, PR_ASK, (token) => { tokens.push(token); });
     expect(t.captured[0]!.providerPreference).toEqual(["anthropic"]);

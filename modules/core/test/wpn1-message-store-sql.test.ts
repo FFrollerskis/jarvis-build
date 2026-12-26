@@ -64,12 +64,12 @@ describe("flagg AV: lagringssetningene er identiske med main", () => {
 
   const sel = (l: Array<{ text: string }>): string => l.find((x) => x.text.startsWith("SELECT message_id"))!.text;
 
-  it("history(): SQL-teksten avviker fra main KUN med kolonnene restricted, tainted, taint_sources, spoken og context_reset (migrasjon 140, 304 og 314); WHERE, ORDER BY/LIMIT og parametrene er uendret (grensen kuttes i koden, ingen delspørring)", async () => {
+  it("history(): SQL-teksten avviker fra main KUN med kolonnene restricted, tainted, taint_sources, spoken, context_reset, channel, connector_data og turn_restricted (migrasjon 140, 304, 314 og 315); WHERE, ORDER BY/LIMIT og parametrene er uendret (grensen kuttes i koden, ingen delspørring)", async () => {
     const a = recorder();
     const b = recorder();
     await new MessageStore(a.pool).history(identity, 20);
     await new MainMessageStore(b.pool).history(identity, 20);
-    expect(sel(a.log)).toBe(sel(b.log).replace("created_at FROM", "created_at, restricted, tainted, taint_sources, spoken, context_reset FROM"));
+    expect(sel(a.log)).toBe(sel(b.log).replace("created_at FROM", "created_at, restricted, tainted, taint_sources, spoken, context_reset, channel, connector_data, turn_restricted FROM"));
     expect(a.log.map((l) => l.params)).toEqual(b.log.map((l) => l.params)); // parametrene er like
   });
 
@@ -91,7 +91,7 @@ describe("flagg AV: lagringssetningene er identiske med main", () => {
     const b = recorder();
     await new MessageStore(a.pool).history(identity, 20, { acrossReset: true });
     await new MainMessageStore(b.pool).history(identity, 20);
-    expect(sel(a.log)).toBe(sel(b.log).replace("created_at FROM", "created_at, restricted, tainted, taint_sources, spoken, context_reset FROM"));
+    expect(sel(a.log)).toBe(sel(b.log).replace("created_at FROM", "created_at, restricted, tainted, taint_sources, spoken, context_reset, channel, connector_data, turn_restricted FROM"));
     expect(a.log.find((l) => l.text.startsWith("SELECT message_id"))!.params).toEqual(["s1", 40]);
     const c = recorder();
     await new MessageStore(c.pool).history(identity, 20, { acrossReset: false });

@@ -11,7 +11,8 @@ import { localOnlyNote, stripSystemNotes } from "../src/tool-turn-route.ts";
  * D-447 (NAS-test 2026-10-08): en verktøytur som ellers ville gått til sky, men som sensitivitetsregelen (D-378) tvinger til den lokale modellen,
  * SKAL si det i svaret (ikke på tale) og i loggen (kun kategorier, aldri innhold). Selve regelen er uendret og låses av de eksisterende testene.
  */
-const fakePool = (): pg.Pool => ({ connect: async () => ({ query: async () => ({ rows: [], rowCount: 0 }), release: () => undefined }) }) as unknown as pg.Pool;
+// WP-SECFIX16: brukerraden i en begrenset tur merkes (raden finnes).
+const fakePool = (): pg.Pool => ({ connect: async () => ({ query: async (sql: string) => ({ rows: [], rowCount: typeof sql === "string" && sql.includes("SET turn_restricted") ? 1 : 0 }), release: () => undefined }) }) as unknown as pg.Pool;
 const identity: IdentityContext = { person_id: "p1", tenant_id: "t1", memory_space_id: "personal", session_id: "s1", device_id: "d1", channel: "web", auth_strength: "active" };
 const LIMITS = { max_tools_per_round: 8, max_schema_tokens: 1500, max_rounds: 4, max_calls_per_round: 4, max_total_calls: 16 };
 const def = (name: string) => ({ name, description: name, input_schema: { type: "object", properties: {}, additionalProperties: false } });

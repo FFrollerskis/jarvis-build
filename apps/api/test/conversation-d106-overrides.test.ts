@@ -40,6 +40,8 @@ function fakePool(): pg.Pool {
   const client = {
     query: async (sql: string) => {
       if (typeof sql === "string" && sql.includes("FROM tasks")) return { rows: [] };
+      // WP-SECFIX16: brukerraden i en begrenset tur merkes (raden finnes).
+      if (typeof sql === "string" && sql.includes("SET turn_restricted")) return { rows: [], rowCount: 1 };
       return { rows: [], rowCount: 0 };
     },
     release: () => undefined

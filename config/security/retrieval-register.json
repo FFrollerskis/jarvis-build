@@ -669,8 +669,8 @@
     {
       "file": "modules/core/src/services/message-store.ts",
       "reason_code": "WRITE_PATH",
-      "justification": "markRestricted oppdaterer en melding (restricted-flagg) etter oppslag; returnerer ingen rad.",
-      "symbols": ["MessageStore.markRestricted"]
+      "justification": "markRestricted og markTurnRestricted oppdaterer ett flagg på en melding etter oppslag; returnerer ingen rad.",
+      "symbols": ["MessageStore.markRestricted", "MessageStore.markTurnRestricted"]
     },
     {
       "file": "modules/memory/src/memory-writer.ts",

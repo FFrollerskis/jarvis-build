@@ -16,7 +16,8 @@ import { parseCouncilProposals } from "../src/council-proposals.ts";
  *  - legger forslaget frem KUN via porten (`submit`), med en ærlig «IKKE utført»-merknad og kortet i `confirmations`, og sier fra hvis det ikke lot seg gjøre.
  */
 function fakePool(): pg.Pool {
-  const client = { query: async () => ({ rows: [], rowCount: 0 }), release: () => undefined };
+  // WP-SECFIX16: brukerraden i en begrenset tur merkes (raden finnes).
+  const client = { query: async (sql: string) => ({ rows: [], rowCount: typeof sql === "string" && sql.includes("SET turn_restricted") ? 1 : 0 }), release: () => undefined };
   return { connect: async () => client } as unknown as pg.Pool;
 }
 const identity: IdentityContext = { person_id: "p", tenant_id: "tenant-1", memory_space_id: "personal", session_id: "s", device_id: "d", channel: "web", auth_strength: "active" };

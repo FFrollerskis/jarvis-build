@@ -73,8 +73,8 @@ describe("ÆRLIG RLS: org A ser aldri org B (begge retninger)", () => {
   it.each(DIRECTIONS)("%s -> %s: historikk og kontekst gir kun egne meldinger og oppgaver, med kjent radform (SECFIX5: pluss proveniens-merkene)", async (from, to) => {
     const history = await store.history(identity(from));
     expect(history.map((m) => m.message_id)).toEqual([0, 1, 2].map((i) => `msg-${from}-${i}`));
-    // WP-SECFIX5: raden bærer proveniens-merkene (`spoken`, `taint_sources`, `tainted`); fortsatt ingen tenant-kolonne (isolasjonen er RLS + sesjonsfilteret).
-    expect(Object.keys(history[0] as object).sort()).toEqual(["content", "created_at", "message_id", "restricted", "role", "spoken", "taint_sources", "tainted"]);
+    // WP-SECFIX5: raden bærer proveniens-merkene (`spoken`, `taint_sources`, `tainted`); WP-SECFIX16: og nivå-/kanalmerkene (`channel`, `connector_data`, `turn_restricted`). Fortsatt ingen tenant-kolonne (isolasjonen er RLS + sesjonsfilteret).
+    expect(Object.keys(history[0] as object).sort()).toEqual(["channel", "connector_data", "content", "created_at", "message_id", "restricted", "role", "spoken", "taint_sources", "tainted", "turn_restricted"]);
     const ctx = await builder.build(identity(from));
     expect(ctx.history.map((m) => m.message_id)).toEqual(history.map((m) => m.message_id));
     expect(ctx.open_tasks.map((t) => t.task_id).sort()).toEqual([`task-${from}-0`, `task-${from}-1`]);
