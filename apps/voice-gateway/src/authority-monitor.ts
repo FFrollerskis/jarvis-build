@@ -29,7 +29,8 @@ export class VoiceAuthorityMonitor {
     private readonly validate: () => Promise<VoiceAuthorityStatus>,
     private readonly onLost: (status: Exclude<VoiceAuthorityStatus, "ok">) => void,
     maxAgeMs: number = AUTHORITY_MAX_AGE_CAP_MS,
-    private readonly now: () => number = Date.now
+    // Monoton klokke: et hopp i veggklokken (NTP, manuell justering) skal ikke kunne gjøre en gammel bekreftelse «fersk».
+    private readonly now: () => number = () => performance.now()
   ) {
     this.maxAgeMs = Math.min(maxAgeMs, AUTHORITY_MAX_AGE_CAP_MS);
     // Grantet ble nettopp utstedt (autorisasjonen ER en bekreftelse).

@@ -1,12 +1,12 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUTHORITY_MAX_AGE_CAP_MS, VoiceAuthorityMonitor, type VoiceAuthorityStatus } from "../src/authority-monitor.ts";
 import { HttpCoreClient } from "../src/server.ts";
 import { VoiceSession, type CoreClient, type CoreReply, type SessionEvents, type VoiceIdentity } from "../src/session.ts";
 import { MarkerStt, type SttAdapter, type SttStream } from "../src/stt.ts";
 import type { TtsAdapter, TtsPlayback } from "../src/tts.ts";
-import type { VadAdapter, VadEvent } from "../src/vad.ts";
+import { EnergyVad, type VadAdapter, type VadEvent } from "../src/vad.ts";
 import { IDENTITY, LOCAL, PROOF, ScriptedCore, TestClient, silenceFrame, sleep, speechFrame, startGateway, type RunningGateway } from "./wpv2-harness.ts";
 
 /**
@@ -265,6 +265,55 @@ describe("tilbakekalt eller ubekreftet grant river sesjonen", () => {
   });
 });
 
+describe("talepauser måles fra når lyden KOM, ikke fra når den ble behandlet (VAD bak en treg revalidering)", () => {
+  async function energyRig(): Promise<Rig> {
+    const core = new CountingCore();
+    const stt = new RecordingStt();
+    gateway = await startGateway({ core, stt, vad: () => new EnergyVad(), limits: { authorityMaxAgeMs: 100 } });
+    const client = await new TestClient(gateway.url).connect();
+    clients.push(client);
+    await client.startProven();
+    return { core, stt, client };
+  }
+  const releaseAll = (core: CountingCore): void => {
+    core.holding = false;
+    for (const resolve of core.hold.splice(0)) resolve("ok");
+  };
+
+  it("en kort pause som ventet på en treg sjekk avslutter ikke ytringen", async () => {
+    const { core, stt, client } = await energyRig();
+    audio(client, speechFrame("hei "));
+    await waitUntil(() => stt.frames > 0);
+    await sleep(150); // bekreftelsen er nå eldre enn grensen
+    core.holding = true;
+    audio(client, silenceFrame()); // kort pause: rammen venter på den trege bekreftelsen
+    await waitUntil(() => core.hold.length === 1);
+    audio(client, speechFrame("igjen")); // talen fortsetter straks
+    await sleep(800); // lenger enn VAD-ens 700 ms
+    releaseAll(core);
+    await sleep(150);
+    expect([stt.streams, stt.ends, stt.frames], "samme ytring, ikke avsluttet").toEqual([1, 0, 3]);
+    await sleep(750);
+    audio(client, silenceFrame()); // en ekte pause avslutter den
+    expect((await client.waitFor((m) => m.type === "reply"))["reply"]).toBe("svar:hei igjen");
+    expect([stt.streams, stt.ends]).toEqual([1, 1]);
+  });
+
+  it("en ekte pause som kom mens vi ventet avslutter fortsatt ytringen (rammene limes ikke sammen)", async () => {
+    const { core, stt, client } = await energyRig();
+    await sleep(150);
+    core.holding = true;
+    audio(client, speechFrame("hei")); // første ramme venter på bekreftelsen
+    await waitUntil(() => core.hold.length === 1);
+    await sleep(800);
+    audio(client, silenceFrame()); // 800 ms etter talen
+    await sleep(50);
+    releaseAll(core);
+    expect((await client.waitFor((m) => m.type === "reply"))["reply"]).toBe("svar:hei");
+    expect([stt.streams, stt.ends]).toEqual([1, 1]);
+  });
+});
+
 describe("VoiceAuthorityMonitor", () => {
   function monitorWithClock(status: () => VoiceAuthorityStatus, maxAgeMs?: number) {
     const clock = { now: 1_000 };
@@ -315,6 +364,21 @@ describe("VoiceAuthorityMonitor", () => {
     clock.now = 1_000;
     void monitor.ensureFresh();
     expect(calls).toBe(2);
+  });
+
+  it("et hopp i veggklokken utsetter ikke revalideringen (intervallene måles monotont)", async () => {
+    let wall = 1_700_000_000_000;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => wall);
+    try {
+      let calls = 0;
+      const monitor = new VoiceAuthorityMonitor(async () => { calls += 1; return "ok"; }, () => undefined, 30);
+      wall -= 3_600_000; // klokken stilles en time tilbake
+      await sleep(60);
+      await monitor.ensureFresh();
+      expect(calls).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("samtidige periodiske spørsmål deler ett kall", async () => {

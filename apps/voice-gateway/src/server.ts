@@ -865,7 +865,7 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
       return null;
     };
 
-    const handleMessage = async (message: Record<string, unknown>): Promise<void> => {
+    const handleMessage = async (message: Record<string, unknown>, receivedAtMs: number): Promise<void> => {
       switch (message["type"]) {
         case "start":
           return handleStart(message);
@@ -889,7 +889,7 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
           if (socketClosed || session !== active) {
             return;
           }
-          active.pushAudio(frame);
+          active.pushAudio(frame, receivedAtMs);
           return;
         }
         case "voice_settings": {
@@ -1024,6 +1024,8 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
         return;
       }
       idleTimer.refresh();
+      // WP-SECFIX20: VAD-en skal måle talepauser på når rammene KOM, ikke på når de ble behandlet: en treg revalidering foran køen ville ellers se ut som stillhet (eller slå sammen pauser) og kutte eller lime ytringer.
+      const receivedAtMs = Date.now();
       let message: Record<string, unknown>;
       try {
         const parsed: unknown = JSON.parse(String(raw));
@@ -1062,7 +1064,7 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
           queued -= 1;
           return;
         }
-        return handleMessage(message)
+        return handleMessage(message, receivedAtMs)
           .catch((err: Error) => {
             console.error(JSON.stringify({ msg: "voice_message_error", error: err.message.slice(0, 200) }));
             send({ type: "error", error: "internal_error" });
