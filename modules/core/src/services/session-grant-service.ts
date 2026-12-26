@@ -398,7 +398,11 @@ export class SessionGrantService {
    * selv kan ikke testes deterministisk (samme begrunnelse som
    * `voiceAuthorityFromGrant`).
    */
-  async verify(rawToken: unknown, nowMs: number = Date.now()): Promise<SessionGrantVerification> {
+  /**
+   * WP-SECFIX20: `passive` = en ren statuslesing (talegatewayens revalidering). Samme nektelser (og samme revisjon av dem), men ingen sideeffekt av et JA: «sist brukt» oppdateres ikke (en åpen mikrofon skal ikke holde en sesjon
+   * aktiv for bedriftslåsen) og ingen observe-rader skrives.
+   */
+  async verify(rawToken: unknown, nowMs: number = Date.now(), options: { passive?: boolean } = {}): Promise<SessionGrantVerification> {
     if (typeof rawToken !== "string" || rawToken.length === 0) {
       return { ok: false, reason: "grant_malformed" };
     }
@@ -508,7 +512,7 @@ export class SessionGrantService {
             await writeAudit(client, subject, { type: DEVICE_TRUST_AUDIT_TYPES.denied, decision: "DENY", reason: check.reason, payload: check.payload });
             return deny(check.reason);
           }
-          if (this.trustDedupe.shouldWrite(`${tenantId}|${row.device_id}|${check.cls}|${check.reason}`, nowMs)) {
+          if (options.passive !== true && this.trustDedupe.shouldWrite(`${tenantId}|${row.device_id}|${check.cls}|${check.reason}`, nowMs)) {
             // Fiks-runde 1 (B-L2): best effort i et savepoint (observe endrer aldri svaret, heller ikke når revisjonsskrivingen feiler).
             await writeTrustObservation(client, subject, { type: DEVICE_TRUST_AUDIT_TYPES.would_deny, decision: "ALLOW", reason: check.reason, payload: check.payload });
           }
@@ -565,7 +569,7 @@ export class SessionGrantService {
       if (lock !== undefined) {
         const outcome = await lock.checkVerifyOn(client, {
           grant_id: grantId, tenant_id: tenantId, person_id: row.person_id, device_id: row.device_id, session_id: row.session_id, auth_strength: row.auth_strength, channel: row.channel, expires_at_ms: expiresAtMs
-        }, nowMs);
+        }, nowMs, { passive: options.passive === true });
         if (!outcome.allowed) return deny(outcome.reason, outcome.detail);
       }
       return {

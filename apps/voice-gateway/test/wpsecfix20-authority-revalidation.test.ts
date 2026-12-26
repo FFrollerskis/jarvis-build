@@ -1,0 +1,404 @@
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, describe, expect, it } from "vitest";
+import { AUTHORITY_MAX_AGE_CAP_MS, VoiceAuthorityMonitor, type VoiceAuthorityStatus } from "../src/authority-monitor.ts";
+import { HttpCoreClient } from "../src/server.ts";
+import type { CoreClient, CoreReply, VoiceIdentity } from "../src/session.ts";
+import { MarkerStt, type SttAdapter, type SttStream } from "../src/stt.ts";
+import type { VadAdapter, VadEvent } from "../src/vad.ts";
+import { IDENTITY, LOCAL, PROOF, ScriptedCore, TestClient, silenceFrame, sleep, speechFrame, startGateway, type RunningGateway } from "./wpv2-harness.ts";
+
+/**
+ * WP-SECFIX20: en bevist talesesjon revalideres mot Core mens lyd flyter og før lyd går til STT. Ekte gateway og WebSocket, skriptet Core og opptaks-STT (ingen nettverk utover loopback).
+ */
+
+/** Deterministisk VAD: en ramme med energi starter/holder en tur, stillhet avslutter den. */
+function scriptedVad(): VadAdapter {
+  let speaking = false;
+  return {
+    push(frame: Buffer): VadEvent {
+      if (frame.readInt16LE(0) !== 0) {
+        if (!speaking) {
+          speaking = true;
+          return "speech_start";
+        }
+        return "speech";
+      }
+      if (!speaking) return "silence";
+      speaking = false;
+      return "end_of_turn";
+    },
+    reset(): void {
+      speaking = false;
+    }
+  };
+}
+
+/** Teller hva STT-adapteren (og dermed en ekstern behandler) faktisk får. */
+class RecordingStt implements SttAdapter {
+  readonly name = "recording-test";
+  readonly processor = LOCAL;
+  streams = 0;
+  frames = 0;
+  ends = 0;
+
+  available(): boolean {
+    return true;
+  }
+
+  startStream(): SttStream {
+    this.streams += 1;
+    const inner = new MarkerStt().startStream();
+    return {
+      pushAudio: (frame) => {
+        this.frames += 1;
+        inner.pushAudio(frame);
+      },
+      end: async () => {
+        this.ends += 1;
+        return inner.end();
+      },
+      onPartial: (cb) => inner.onPartial(cb)
+    };
+  }
+}
+
+/** Core som teller revalideringer og kan holde dem tilbake. */
+class CountingCore extends ScriptedCore {
+  validations = 0;
+  hold: Array<(status: VoiceAuthorityStatus) => void> = [];
+  holding = false;
+
+  override async validateSession(): Promise<VoiceAuthorityStatus> {
+    this.validations += 1;
+    if (this.holding) return new Promise((resolve) => this.hold.push(resolve));
+    return super.validateSession();
+  }
+}
+
+let gateway: RunningGateway | null = null;
+const clients: TestClient[] = [];
+const servers: Server[] = [];
+afterEach(async () => {
+  for (const client of clients.splice(0)) client.close();
+  if (gateway) await gateway.close();
+  gateway = null;
+  for (const server of servers.splice(0)) {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+interface Rig {
+  core: CountingCore;
+  stt: RecordingStt;
+  client: TestClient;
+}
+
+async function provenRig(options: { core?: CountingCore; limits?: { authorityMaxAgeMs: number } } = {}): Promise<Rig> {
+  const core = options.core ?? new CountingCore();
+  const stt = new RecordingStt();
+  gateway = await startGateway({ core, stt, vad: scriptedVad, ...(options.limits ? { limits: options.limits } : {}) });
+  const client = await new TestClient(gateway.url).connect();
+  clients.push(client);
+  await client.startProven();
+  return { core, stt, client };
+}
+
+const audio = (client: TestClient, data: string): void => client.send({ type: "audio", data });
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) throw new Error("timeout i waitUntil");
+    await sleep(5);
+  }
+}
+
+describe("friskt grant", () => {
+  it("ytringen transkriberes og besvares, og revalideres før STT (ved start og før avslutning)", async () => {
+    const { core, stt, client } = await provenRig();
+    audio(client, speechFrame("hei"));
+    audio(client, silenceFrame());
+    const reply = await client.waitFor((m) => m.type === "reply");
+    expect(reply["reply"]).toBe("svar:hei");
+    expect(client.errors()).toEqual([]);
+    expect(core.validations).toBe(2);
+    expect([stt.streams, stt.ends]).toEqual([1, 1]);
+  });
+
+  it("en ubevist sesjon revalideres aldri (intet grant å spørre om)", async () => {
+    const core = new CountingCore();
+    gateway = await startGateway({ core, stt: new RecordingStt(), vad: scriptedVad });
+    const client = await new TestClient(gateway.url).connect();
+    clients.push(client);
+    await client.startUnproven();
+    audio(client, speechFrame("hei"));
+    audio(client, silenceFrame());
+    await client.waitFor((m) => m.type === "final");
+    expect(core.validations).toBe(0);
+  });
+
+  it("revalideringen er periodisk: eldre enn grensen fornyes før neste ramme, ellers ikke", async () => {
+    const { core, client } = await provenRig({ limits: { authorityMaxAgeMs: 800 } });
+    for (let i = 0; i < 10; i += 1) audio(client, silenceFrame());
+    await sleep(100);
+    expect(core.validations).toBe(0);
+    await sleep(850);
+    audio(client, silenceFrame());
+    await waitUntil(() => core.validations === 1);
+    for (let i = 0; i < 10; i += 1) audio(client, silenceFrame());
+    await sleep(100);
+    expect(core.validations).toBe(1);
+    expect(client.errors()).toEqual([]);
+  });
+});
+
+describe("tilbakekalt eller ubekreftet grant river sesjonen", () => {
+  it("midt i tale: feilkode, ingen flere rammer til STT, ingen avslutning og ingen tur", async () => {
+    const { core, stt, client } = await provenRig({ limits: { authorityMaxAgeMs: 100 } });
+    audio(client, speechFrame("hemmelig"));
+    await waitUntil(() => stt.frames > 0);
+    core.validation = "denied";
+    await sleep(150);
+    audio(client, speechFrame("mer"));
+    await client.waitFor((m) => m.type === "error" && m["error"] === "voice_authority_revoked");
+    const before = stt.frames;
+    audio(client, speechFrame("enda mer"));
+    audio(client, silenceFrame());
+    await client.waitFor((m) => m.type === "error" && m["error"] === "no_session");
+    expect(stt.frames).toBe(before);
+    expect(stt.ends).toBe(0);
+    expect(core.chatCalls).toEqual([]);
+    expect(client.messages.some((m) => m.type === "final" || m.type === "reply")).toBe(false);
+  });
+
+  it("før en ytring: STT får aldri en strøm", async () => {
+    const { core, stt, client } = await provenRig();
+    core.validation = "denied";
+    audio(client, speechFrame("hemmelig"));
+    await client.waitFor((m) => m.type === "error" && m["error"] === "voice_authority_revoked");
+    audio(client, silenceFrame());
+    await client.waitFor((m) => m.type === "error" && m["error"] === "no_session");
+    expect([stt.streams, stt.frames, stt.ends]).toEqual([0, 0, 0]);
+    expect(core.chatCalls).toEqual([]);
+  });
+
+  it("mellom tale og avslutning: den ferdige ytringen sendes ikke til STT-avslutningen og gir ingen tur", async () => {
+    const { core, stt, client } = await provenRig();
+    audio(client, speechFrame("hemmelig"));
+    await waitUntil(() => stt.frames > 0);
+    core.validation = "denied";
+    audio(client, silenceFrame());
+    await client.waitFor((m) => m.type === "error" && m["error"] === "voice_authority_revoked");
+    await sleep(100);
+    expect(stt.ends).toBe(0);
+    expect(core.chatCalls).toEqual([]);
+    expect(client.messages.some((m) => m.type === "final" || m.type === "reply")).toBe(false);
+    expect(client.errors()).toEqual(["voice_authority_revoked"]);
+  });
+
+  it("Core utilgjengelig: samme riving med egen feilkode", async () => {
+    const { core, stt, client } = await provenRig();
+    core.validation = "unavailable";
+    audio(client, speechFrame("hei"));
+    await client.waitFor((m) => m.type === "error" && m["error"] === "voice_authority_unavailable");
+    expect([stt.streams, stt.frames]).toEqual([0, 0]);
+  });
+
+  it("en revalidering som kaster regnes som utilgjengelig", async () => {
+    const core = new CountingCore();
+    core.validateSession = async () => {
+      throw new Error("socket hang up");
+    };
+    const { stt, client } = await provenRig({ core });
+    audio(client, speechFrame("hei"));
+    await client.waitFor((m) => m.type === "error" && m["error"] === "voice_authority_unavailable");
+    expect([stt.streams, stt.frames]).toEqual([0, 0]);
+  });
+
+  it("en Core-klient som ikke kan revalidere gir ingen bevist sesjon", async () => {
+    const scripted = new ScriptedCore();
+    const core: CoreClient = {
+      authorizeVoiceSession: (evidence) => scripted.authorizeVoiceSession(evidence),
+      chat: (identity: VoiceIdentity, message: string): Promise<CoreReply> => scripted.chat(identity, message)
+    };
+    gateway = await startGateway({ core });
+    const client = await new TestClient(gateway.url).connect();
+    clients.push(client);
+    client.send({ type: "start", identity: IDENTITY, device_proof: PROOF });
+    await client.waitFor((m) => m.type === "error" && m["error"] === "voice_authority_unavailable");
+    expect(client.messages.some((m) => m.type === "started")).toBe(false);
+    expect(scripted.authorizeCalls).toEqual([]);
+  });
+
+  it("et sent svar fra forrige sesjon river ikke den nye på samme forbindelse", async () => {
+    const { core, stt, client } = await provenRig();
+    core.holding = true;
+    audio(client, speechFrame("gammel"));
+    await waitUntil(() => core.hold.length === 1);
+    client.send({ type: "start", identity: IDENTITY, device_proof: PROOF });
+    await waitUntil(() => client.messages.filter((m) => m.type === "started").length === 2);
+    core.holding = false;
+    for (const resolve of core.hold.splice(0)) resolve("denied");
+    await sleep(100);
+    expect(client.errors()).toEqual([]);
+    audio(client, speechFrame("ny"));
+    audio(client, silenceFrame());
+    const reply = await client.waitFor((m) => m.type === "reply");
+    expect(reply["reply"]).toBe("svar:ny");
+    expect([stt.streams, stt.ends]).toEqual([1, 1]);
+  });
+
+  it("forbindelsen lukkes mens bekreftelsen er underveis: ingen STT-strøm åpnes etterpå", async () => {
+    const { core, stt, client } = await provenRig();
+    core.holding = true;
+    audio(client, speechFrame("hei"));
+    await waitUntil(() => core.hold.length === 1);
+    client.close();
+    await client.waitClosed();
+    await sleep(50);
+    for (const resolve of core.hold.splice(0)) resolve("ok");
+    await sleep(100);
+    expect([stt.streams, stt.frames]).toEqual([0, 0]);
+  });
+});
+
+describe("VoiceAuthorityMonitor", () => {
+  function monitorWithClock(status: () => VoiceAuthorityStatus, maxAgeMs?: number) {
+    const clock = { now: 1_000 };
+    const calls: number[] = [];
+    const lost: string[] = [];
+    const monitor = new VoiceAuthorityMonitor(
+      async () => {
+        calls.push(clock.now);
+        return status();
+      },
+      (reason) => lost.push(reason),
+      maxAgeMs,
+      () => clock.now
+    );
+    return { clock, calls, lost, monitor };
+  }
+
+  it("maksimal alder kan ikke settes løsere enn taket, og er strengere når den settes lavere", async () => {
+    expect(AUTHORITY_MAX_AGE_CAP_MS).toBeLessThanOrEqual(10_000);
+    for (const [configured, effective] of [[60_000, AUTHORITY_MAX_AGE_CAP_MS], [1_000, 1_000]] as const) {
+      const { clock, calls, monitor } = monitorWithClock(() => "ok", configured);
+      clock.now += effective - 1;
+      await monitor.ensureFresh();
+      expect(calls).toEqual([]);
+      clock.now += 1;
+      await monitor.ensureFresh();
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  it("ferskheten måles fra kallets START, ikke fra svaret", async () => {
+    const clock = { now: 0 };
+    let resolveFirst!: (s: VoiceAuthorityStatus) => void;
+    let calls = 0;
+    const monitor = new VoiceAuthorityMonitor(
+      () => {
+        calls += 1;
+        return new Promise<VoiceAuthorityStatus>((resolve) => (resolveFirst = resolve));
+      },
+      () => undefined,
+      1_000,
+      () => clock.now
+    );
+    const pending = monitor.confirm();
+    clock.now = 900;
+    resolveFirst("ok");
+    await pending;
+    clock.now = 1_000;
+    void monitor.ensureFresh();
+    expect(calls).toBe(2);
+  });
+
+  it("samtidige periodiske spørsmål deler ett kall", async () => {
+    const clock = { now: 0 };
+    const resolvers: Array<(s: VoiceAuthorityStatus) => void> = [];
+    const monitor = new VoiceAuthorityMonitor(() => new Promise((resolve) => resolvers.push(resolve)), () => undefined, 100, () => clock.now);
+    clock.now = 200;
+    const first = monitor.ensureFresh();
+    const second = monitor.ensureFresh();
+    expect(resolvers).toHaveLength(1);
+    resolvers[0]?.("ok");
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+  });
+
+  it("et nei varsles én gang, og deretter spørres ingen", async () => {
+    let status: VoiceAuthorityStatus = "denied";
+    const { clock, calls, lost, monitor } = monitorWithClock(() => status, 100);
+    expect(await Promise.all([monitor.confirm(), monitor.confirm()])).toEqual([false, false]);
+    expect(lost).toEqual(["denied"]);
+    status = "ok";
+    clock.now += 1_000;
+    const before = calls.length;
+    expect(await monitor.ensureFresh()).toBe(false);
+    expect(await monitor.confirm()).toBe(false);
+    expect(calls).toHaveLength(before);
+  });
+});
+
+describe("HttpCoreClient.validateSession", () => {
+  async function fakeCore(handler: (req: IncomingMessage, body: string) => { status: number; body?: string; headers?: Record<string, string> } | "hang") {
+    const seen: Array<{ url: string; method: string; body: string }> = [];
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => (body += String(chunk)));
+      req.on("end", () => {
+        seen.push({ url: req.url ?? "", method: req.method ?? "", body });
+        const answer = handler(req, body);
+        if (answer === "hang") return;
+        res.writeHead(answer.status, { "content-type": "application/json", ...answer.headers });
+        res.end(answer.body ?? "");
+      });
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen };
+  }
+
+  it("sender kun grantet til validate-ruten", async () => {
+    const { url, seen } = await fakeCore(() => ({ status: 200, body: JSON.stringify({ ok: true, expires_at_ms: 1 }) }));
+    expect(await new HttpCoreClient(url).validateSession("tok-x")).toBe("ok");
+    expect(seen).toEqual([{ url: "/voice/session/validate", method: "POST", body: JSON.stringify({ grant_token: "tok-x" }) }]);
+  });
+
+  it.each([
+    [200, JSON.stringify({ ok: false }), "unavailable"],
+    [200, "ikke json", "unavailable"],
+    [200, "{}", "unavailable"],
+    [401, "{}", "denied"],
+    [403, "{}", "denied"],
+    [404, "{}", "unavailable"],
+    [429, "{}", "unavailable"],
+    [500, "{}", "unavailable"]
+  ] as const)("status %i (%s) gir %s", async (status, body, expected) => {
+    const { url } = await fakeCore(() => ({ status, body }));
+    expect(await new HttpCoreClient(url).validateSession("tok-x")).toBe(expected);
+  });
+
+  it("en hengende Core gir unavailable innen fristen", async () => {
+    const { url } = await fakeCore(() => "hang");
+    const started = Date.now();
+    expect(await new HttpCoreClient(url, { validateTimeoutMs: 200 }).validateSession("tok-x")).toBe("unavailable");
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it("en omdirigering følges ikke (grantet forlater aldri Core-verten)", async () => {
+    const target = await fakeCore(() => ({ status: 200, body: JSON.stringify({ ok: true }) }));
+    const { url } = await fakeCore(() => ({ status: 307, headers: { location: `${target.url}/voice/session/validate` } }));
+    expect(await new HttpCoreClient(url).validateSession("tok-x")).toBe("unavailable");
+    expect(target.seen).toEqual([]);
+  });
+
+  it("ingen tilkobling gir unavailable", async () => {
+    const { url } = await fakeCore(() => "hang");
+    const server = servers.pop() as Server;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    expect(await new HttpCoreClient(url, { validateTimeoutMs: 500 }).validateSession("tok-x")).toBe("unavailable");
+  });
+});

@@ -18,6 +18,7 @@ import type { SpeechCallContext } from "./speech-context.ts";
 import { sanitizeForSpeech } from "./text-sanitize.ts";
 import type { VoiceHealth } from "./health.ts";
 import type { SttAdapter, SttStream } from "./stt.ts";
+import type { VoiceAuthorityStatus } from "./authority-monitor.ts";
 import {
   DEFAULT_TTS_SAMPLE_RATE,
   DEFAULT_VOICE_SETTINGS,
@@ -94,6 +95,11 @@ export interface CoreClient {
    * gyldige og deterministisk havner i den fail-closed grenen.
    */
   authorizeVoiceSession?(evidence: unknown): Promise<VoiceAuthorizationResult>;
+  /**
+   * WP-SECFIX20: gjelder grantet FORTSATT? Ren lesing i Core (ingen ny autoritet). Uten denne kan ingen sesjon bevises (fail closed, se `server.ts`).
+   * `denied` = Core sier nei; `unavailable` = intet svar/uventet svar. Begge river sesjonen.
+   */
+  validateSession?(grantToken: string): Promise<VoiceAuthorityStatus>;
   chat(identity: VoiceIdentity, message: string): Promise<CoreReply>;
   /**
    * BO-12 §12-§13: streaming-variant - tokens driver setningschunking → TTS
@@ -416,6 +422,8 @@ export class VoiceSession {
 
   /** Mater én lydramme inn i kjeden. Full duplex: mottas også mens Jarvis snakker. */
   pushAudio(rawFrame: Buffer, atMs: number = Date.now()): void {
+    // WP-SECFIX20: en revet sesjon tar ikke imot mer lyd (heller ikke rammer som ventet på en bekreftelse).
+    if (this.closed) return;
     // D-122: FØR filtre, VAD og adapter. Er STT-behandleren ikke kvalifisert
     // for denne sesjonens memory space, skal IKKE ÉN lydramme nå adapteren.
     // Ingen stille fallback til en annen behandler: sesjonen feiler synlig, og
@@ -596,6 +604,8 @@ export class VoiceSession {
           "stt_end_timeout"
         );
       } catch (err) {
+        // WP-SECFIX20: en revet sesjon (tilbakekalt autoritet, utløp, frakobling) melder ingenting mer - årsaken er allerede sendt av transporten.
+        if (this.closed) return;
         // §35: STT-feil → normalisert feil til klienten, ALDRI modellkjøring på
         // manglende transkript. D-254: den tekniske detaljen (whisper.cpp
         // exit code/stderr, OpenAI-status osv.) ble tidligere KUN lagret i
@@ -614,6 +624,8 @@ export class VoiceSession {
         this.setState("listening");
         return;
       }
+      // WP-SECFIX20: en sesjon som ble revet mens STT kjørte, sender verken transkript eller tur videre.
+      if (this.closed) return;
       metrics.t_final_transcript = Date.now();
       // D-262: KUN lengde, ALDRI selve transkriptet (§22-personvernsdisiplinen
       // gjelder også diagnostikk) - avslører presist om STT-en returnerte tomt

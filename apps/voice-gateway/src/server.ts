@@ -11,6 +11,7 @@ import {
   type VoiceAuthorizationResult,
   type VoiceSessionGrant
 } from "@jarvis/contracts";
+import { VoiceAuthorityMonitor, gateSttByAuthority, type VoiceAuthorityStatus } from "./authority-monitor.ts";
 import { debugDumpEnabled } from "./debug-audio-dump.ts";
 import { classifyFetchFailure } from "./core-errors.ts";
 import { deadlineSignal } from "./deadline.ts";
@@ -40,11 +41,15 @@ import type { VadAdapter } from "./vad.ts";
 /** WP-V2 (K4): total turfrist mot Core (ms). En tur kan kjøre flere verktøy og en stor modell, men aldri uendelig. */
 export const DEFAULT_CORE_TURN_TIMEOUT_MS = 120_000;
 const DEFAULT_AUTHORIZE_TIMEOUT_MS = 10_000;
+/** WP-SECFIX20: fristen for revalidering. Kort: lydrammene står i kø mens den pågår, og en hengende Core skal rive sesjonen, ikke holde den i limbo. */
+const DEFAULT_VALIDATE_TIMEOUT_MS = 3_000;
+/** WP-SECFIX20: Core-ruten for revalidering (ren lesing). */
+const VALIDATE_PATH = "/voice/session/validate";
 
 export class HttpCoreClient implements CoreClient {
   constructor(
     private readonly baseUrl: string,
-    private readonly timeouts: { turnTimeoutMs?: number; authorizeTimeoutMs?: number } = {}
+    private readonly timeouts: { turnTimeoutMs?: number; authorizeTimeoutMs?: number; validateTimeoutMs?: number } = {}
   ) {}
 
   /**
@@ -102,6 +107,27 @@ export class HttpCoreClient implements CoreClient {
       throw new Error(`voice_authority_${response.status}`);
     }
     return VoiceAuthorizationResultSchema.parse(await response.json());
+  }
+
+  /** WP-SECFIX20: ren lesing - gjelder grantet fortsatt? Alt annet enn et klart ja eller nei er `unavailable` (fail closed hos kalleren). Kaster ikke. */
+  async validateSession(grantToken: string): Promise<VoiceAuthorityStatus> {
+    try {
+      const response = await fetch(`${this.baseUrl}${VALIDATE_PATH}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ grant_token: grantToken }),
+        redirect: "error",
+        signal: AbortSignal.timeout(this.timeouts.validateTimeoutMs ?? DEFAULT_VALIDATE_TIMEOUT_MS)
+      });
+      if (response.status === 200) {
+        const body = (await response.json()) as { ok?: unknown };
+        return body.ok === true ? "ok" : "unavailable";
+      }
+      await response.body?.cancel();
+      return response.status === 401 || response.status === 403 ? "denied" : "unavailable";
+    } catch {
+      return "unavailable";
+    }
   }
 
   async chat(identity: VoiceIdentity, message: string): Promise<CoreReply> {
@@ -504,6 +530,8 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
      * ikke skal kunne «forhandle» det underveis.
      */
     let grant: VoiceSessionGrant | null = null;
+    /** WP-SECFIX20: revaliderer `grant` mot Core mens lyd flyter og før lyd går til STT. `null` i den ubeviste stien. */
+    let authorityMonitor: VoiceAuthorityMonitor | null = null;
     /** D-405: stemmeinnstillinger fra klienten (ubetrodd; valideres i `VoiceSession.setVoiceSettings`). */
     let pendingVoiceSettings: unknown = undefined;
     /** Lukker tilkoblingen definert: stopper TTS/tur, sender close-ramme, og terminerer hvis motparten ikke svarer. Idempotent. */
@@ -582,11 +610,11 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
     const startTimer = setTimeout(() => closeConnection(1000, "start_timeout"), limits.startTimeoutMs);
     startTimer.unref();
 
-    const startSession = (identity: VoiceIdentity, authority: MemorySpaceAuthority): void => {
+    const startSession = (identity: VoiceIdentity, authority: MemorySpaceAuthority, stt: SttAdapter = options.stt): void => {
       session = new VoiceSession(
         identity,
         options.core,
-        options.stt,
+        stt,
         options.tts,
         {
           onState: (state) => send({ type: "state", state }),
@@ -674,6 +702,7 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
         session.disconnect();
         session = null;
         grant = null;
+        authorityMonitor = null;
       }
 
       if (proof === undefined) {
@@ -715,8 +744,9 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
         return;
       }
 
-      if (!options.core.authorizeVoiceSession) {
-        // Gatewayen er konfigurert mot en Core-klient som ikke kan autorisere.
+      if (!options.core.authorizeVoiceSession || !options.core.validateSession) {
+        // Gatewayen er konfigurert mot en Core-klient som ikke kan autorisere
+        // (eller ikke kan revalidere, WP-SECFIX20).
         // Fail-closed og SYNLIG: vi starter ikke en sesjon som later som den
         // er bevist, og vi degraderer heller ikke stille til den ubeviste
         // stien - klienten forsøkte faktisk å bevise seg.
@@ -769,6 +799,22 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
 
       grant = result.grant;
       tracker.markProven(ticket); // FIX-2: nå vernet mot utkasting og ikke lenger regnet som ubevist
+      // WP-SECFIX20: grantet revalideres mot Core mens lyd flyter og før lyd går til STT; nei eller intet svar river sesjonen. Overvåkeren tilhører NØYAKTIG denne sesjonen (et sent svar river aldri en nyere).
+      const grantToken = result.grant.grant_token;
+      const validate = options.core.validateSession.bind(options.core);
+      const monitor: VoiceAuthorityMonitor = new VoiceAuthorityMonitor(
+        () => validate(grantToken),
+        (status) => {
+          if (authorityMonitor !== monitor) return;
+          session?.disconnect();
+          session = null;
+          grant = null;
+          authorityMonitor = null;
+          send({ type: "error", error: status === "denied" ? "voice_authority_revoked" : "voice_authority_unavailable" });
+        },
+        limits.authorityMaxAgeMs
+      );
+      authorityMonitor = monitor;
       startSession(
         {
           // HVERT identitetsfelt kommer fra grant-en. Klientens påstand er nå
@@ -788,7 +834,8 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
           // `session_id` er samtalekontinuitet og sendes IKKE til `/chat`.
           grant_token: grant.grant_token
         },
-        voiceAuthorityFromGrant(grant, Date.now())
+        voiceAuthorityFromGrant(grant, Date.now()),
+        gateSttByAuthority(options.stt, monitor, () => !socketClosed && !closing && authorityMonitor === monitor)
       );
     };
 
@@ -813,6 +860,7 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
       session.disconnect();
       session = null;
       grant = null;
+      authorityMonitor = null;
       send({ type: "error", error: "voice_authority_expired" });
       return null;
     };
@@ -832,6 +880,13 @@ export function createVoiceGateway(options: VoiceGatewayOptions): Server {
           const frame = decodeAudioFrame(message["data"], limits.maxAudioFrameBytes);
           if (frame === null) {
             send({ type: "error", error: "malformed_message" });
+            return;
+          }
+          // WP-SECFIX20: en bekreftelse som er eldre enn grensen fornyes FØR rammen mates videre. Nei/intet svar har allerede revet sesjonen (`onLost`).
+          if (authorityMonitor !== null && !(await authorityMonitor.ensureFresh())) {
+            return;
+          }
+          if (socketClosed || session !== active) {
             return;
           }
           active.pushAudio(frame);

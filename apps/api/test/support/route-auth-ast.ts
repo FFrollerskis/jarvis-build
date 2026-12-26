@@ -8,7 +8,7 @@ import ts from "typescript";
  *  - eier:   kall til `requireOwner`/`assertOwner`, eller en innebygd sammenligning mot den konfigurerte eieren (`deps.owner.person_id`) som også ser på `delegation_id`.
  *            En ren `ownerGate`-lesing teller IKKE (den brukes også til å filtrere svar og merke opphav uten å avvise noen).
  *  - step-up: kall til `stepUpDenial`/`ownerStepUpDenial`/`actionRequiresStepUp`.
- *  - grant:  kall som løser et grant (`authedRequest`/`resolveFromGrant`/`grantBodyOrReject`/`authed`).
+ *  - grant:  kall som løser et grant (`authedRequest`/`resolveFromGrant`/`grantBodyOrReject`/`authed`/`validateVoiceGrant`).
  * Kjent grense: analysen ser kall i blokken, ikke hva som håndheves i funksjonene de kaller; kravet som håndheves i gatewayen/tjenesten må derfor stå i registerets `route_auth_by`.
  */
 export interface BlockFacts {
@@ -24,7 +24,8 @@ export interface BlockFacts {
 
 const OWNER_CALLS: ReadonlySet<string> = new Set(["requireOwner", "assertOwner"]);
 const STEP_UP_CALLS: ReadonlySet<string> = new Set(["stepUpDenial", "ownerStepUpDenial", "actionRequiresStepUp"]);
-const GRANT_CALLS: ReadonlySet<string> = new Set(["authedRequest", "resolveFromGrant", "grantBodyOrReject", "authed"]);
+// `validateVoiceGrant` (WP-SECFIX20): løser og avgjør et talegrant i `VoiceSessionAuthority` uten å utstede noe (ren lesing for Voice Gateway).
+const GRANT_CALLS: ReadonlySet<string> = new Set(["authedRequest", "resolveFromGrant", "grantBodyOrReject", "authed", "validateVoiceGrant"]);
 /** Innebygd eier-sammenligning: konfigurert eier OG `delegation_id` i samme blokk. */
 const INLINE_OWNER = /\bdeps\.owner!?\.person_id\b[\s\S]*\bdelegation_id\b/;
 

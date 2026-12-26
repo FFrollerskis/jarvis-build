@@ -43,7 +43,7 @@ describe("R8b register: form og dekning", () => {
   it("antall per klasse er festet (en endring er en bevisst omklassifisering)", () => {
     const counts: Record<string, number> = {};
     for (const value of Object.values(AUTH)) counts[value] = (counts[value] ?? 0) + 1;
-    expect(counts).toEqual({ "anonym": 18, "grant": 48, "eier": 36, "eier+step-up": 33 });
+    expect(counts).toEqual({ "anonym": 18, "grant": 49, "eier": 36, "eier+step-up": 33 });
   });
 });
 

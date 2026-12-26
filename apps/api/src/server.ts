@@ -807,14 +807,23 @@ export interface ApiRateLimits {
   authPerIpPerMinute: number;
   /** Grant-beskyttede kontrollruter per enhet per minutt. */
   perDevicePerMinute: number;
+  /**
+   * WP-SECFIX20: revalidering av talegrant (`VOICE_VALIDATE_PATH`) per klient-IP per minutt, i EGEN bøtte: trafikken verken spiser av eller sultes av gatewayens øvrige kall. Romslig for maks antall
+   * taleforbindelser (16) som snakker uavbrutt: ett kall per ~7 s per forbindelse og to per ytring.
+   */
+  voiceValidatePerIpPerMinute: number;
 }
 
-const DEFAULT_RATE_LIMITS: ApiRateLimits = { perIpPerMinute: 600, authPerIpPerMinute: 30, perDevicePerMinute: 120 };
+const DEFAULT_RATE_LIMITS: ApiRateLimits = { perIpPerMinute: 600, authPerIpPerMinute: 30, perDevicePerMinute: 120, voiceValidatePerIpPerMinute: 1_200 };
+
+/** WP-SECFIX20: ren lese-rute for Voice Gateway (se `VoiceSessionAuthority.validateVoiceGrant`). */
+const VOICE_VALIDATE_PATH = "/voice/session/validate";
 
 interface RateLimiters {
   ip: RateLimiter;
   auth: RateLimiter;
   device: RateLimiter;
+  voiceValidate: RateLimiter;
 }
 
 const AUTH_ROUTES: ReadonlySet<string> = new Set([
@@ -864,7 +873,8 @@ function limitersFor(limits: ApiRateLimits): RateLimiters {
   return {
     ip: new RateLimiter(limits.perIpPerMinute, minute),
     auth: new RateLimiter(limits.authPerIpPerMinute, minute),
-    device: new RateLimiter(limits.perDevicePerMinute, minute)
+    device: new RateLimiter(limits.perDevicePerMinute, minute),
+    voiceValidate: new RateLimiter(limits.voiceValidatePerIpPerMinute, minute)
   };
 }
 
@@ -886,10 +896,12 @@ export function createApiServer(deps?: ApiDeps): Server {
     const peer = clientKey(req);
     const path = normalizedRequestPath(req.url);
     registerBrakeRoute(res, req.method, path);
-    const allowed = limiters.ip.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path) || oidcStrict.has(path) || orgSessionStrict.has(path) || recoveryStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
+    // WP-SECFIX20: talegatewayens revalidering har egen bøtte (bare når talerutene er koblet; ellers er stien en vanlig 404 innenfor den generelle grensen).
+    const general = deps?.voiceAuthority !== undefined && path === VOICE_VALIDATE_PATH ? limiters.voiceValidate : limiters.ip;
+    const allowed = general.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path) || oidcStrict.has(path) || orgSessionStrict.has(path) || recoveryStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
     if (!allowed) {
       req.resume();
-      res.setHeader("retry-after", String(limiters.ip.retryAfterSeconds(peer)));
+      res.setHeader("retry-after", String(general.retryAfterSeconds(peer)));
       return json(res, 429, { error: "rate_limited", request_id: requestId });
     }
     void route(req, res, deps).catch((err: Error) => {
@@ -2095,6 +2107,21 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const body: unknown = await readBodyOrUndefined(req);
     const result = await deps.voiceAuthority.authorize(body);
     return json(res, result.ok ? 200 : 403, result);
+  }
+
+  if (deps.voiceAuthority && req.method === "POST" && url.pathname === "/voice/session/validate") {
+    // WP-SECFIX20: Voice Gateway spør om et talegrant FORTSATT gjelder (mens lyd flyter og før STT). Ren lesing i Core: ingen ny sesjon, intet grant, ingen «sist brukt»; identiteten kommer KUN fra grantet.
+    const body = await readBodyOrUndefined(req);
+    const record = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;
+    const token = record?.["grant_token"];
+    if (typeof token !== "string" || token.length === 0) {
+      return json(res, 401, { error: "grant_required", request_id: requestIdOf(res) });
+    }
+    if (Object.keys(record ?? {}).length !== 1) {
+      return json(res, 400, { error: "malformed_request", reason: "unknown_field", request_id: requestIdOf(res) });
+    }
+    const result = await deps.voiceAuthority.validateVoiceGrant(token);
+    return json(res, result.ok ? 200 : 403, result.ok ? result : { ok: false, reason: clientSafeGrantReason(result.reason) });
   }
 
   if (deps.tasks && req.method === "POST" && url.pathname === "/tasks/submit") {

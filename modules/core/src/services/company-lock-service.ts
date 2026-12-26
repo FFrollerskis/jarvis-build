@@ -280,7 +280,7 @@ export class CompanyLockService {
    * Vurderer et grant som `verify` ellers har godtatt (kalles på verify-transaksjonen, etter alle de eldre kontrollene). `standard`: ingenting mer leses eller skrives. Ellers: grant-tider og enhetens tillit leses (ÉN setning), risikoen leses (porten), og
    * `evaluateCompanyLock` avgjør. `enforce` nekter (revisjon `company_lock.denied`, signal, og «sist brukt» røres IKKE: en låst sesjon forblir låst); `observe` skriver `company_lock.would_deny` (dedupet, best effort) og fortsetter; en tillatt vurdering oppdaterer «sist brukt».
    */
-  async checkVerifyOn(client: pg.PoolClient, grant: VerifyLockGrant, nowMs: number): Promise<VerifyLockOutcome> {
+  async checkVerifyOn(client: pg.PoolClient, grant: VerifyLockGrant, nowMs: number, options: { passive?: boolean } = {}): Promise<VerifyLockOutcome> {
     const context = await this.readContextOn(client, grant.tenant_id);
     const tier = normalizeSecurityTier(context.tier_raw);
     if (tier.tier === "standard" && !tier.unknown) return { allowed: true };
@@ -291,7 +291,7 @@ export class CompanyLockService {
     if (row === undefined || row.issued_ms === null || row.issued_ms === undefined) return this.verifyDenied(client, grant, nowMs, evaluateCompanyLock({
       tier: context.tier_raw, event: "request", auth_strength: grant.auth_strength, step_up_age_s: null, idle_s: Number.NaN, session_age_s: null, device_trust: null, risk: NO_COMPANY_LOCK_RISK,
       thresholds: thresholdsFor(tier.tier, context.policy), step_up_satisfied: false
-    }), "request");
+    }), "request", options.passive === true);
     const times = lockTimesFromGrant({
       now_ms: nowMs, expires_at_ms: grant.expires_at_ms, issued_at_ms: Number(row.issued_ms), last_seen_ms: row.last_seen_ms === null || row.last_seen_ms === undefined ? null : Number(row.last_seen_ms), auth_strength: grant.auth_strength
     });
@@ -304,16 +304,18 @@ export class CompanyLockService {
       device_trust: row.trust_state, risk, thresholds: thresholdsFor(tier.tier, context.policy), step_up_satisfied: ownerStepUpSatisfied({ auth_strength: grant.auth_strength, channel: grant.channel })
     });
     if (decision.decision === "allow") {
-      await this.touch(client, grant, nowMs);
+      if (options.passive !== true) await this.touch(client, grant, nowMs);
       return { allowed: true };
     }
-    return this.verifyDenied(client, grant, nowMs, decision, event);
+    return this.verifyDenied(client, grant, nowMs, decision, event, options.passive === true);
   }
 
-  private async verifyDenied(client: pg.PoolClient, grant: VerifyLockGrant, nowMs: number, decision: CompanyLockDecision, event: CompanyLockEvent): Promise<VerifyLockOutcome> {
+  private async verifyDenied(client: pg.PoolClient, grant: VerifyLockGrant, nowMs: number, decision: CompanyLockDecision, event: CompanyLockEvent, passive = false): Promise<VerifyLockOutcome> {
     const subject: AuditSubject = { tenant_id: grant.tenant_id, person_id: grant.person_id, session_id: grant.session_id, device_id: grant.device_id };
     const payload = companyLockAuditPayload({ mode: this.mode, surface: "verify", event, decision });
     if (this.mode === "observe") {
+      // WP-SECFIX20: en passiv lesing skriver ingenting når den slipper gjennom (verken «ville nektet»-rad eller «sist brukt»).
+      if (passive) return { allowed: true };
       if (this.dedupe.shouldWrite(`${grant.tenant_id}|${grant.device_id}|verify|${decision.reason}`, nowMs)) {
         await writeTrustObservation(client, subject, { type: COMPANY_LOCK_AUDIT_TYPES.would_deny, decision: "ALLOW", reason: decision.reason, payload });
       }

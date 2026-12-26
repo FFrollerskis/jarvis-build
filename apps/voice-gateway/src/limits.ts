@@ -68,6 +68,10 @@ export interface VoiceLimits {
   idleTimeoutMs: number;
   /** Maks varighet (ms) for en tilkobling uten bevist enhet (en bevist sesjon har grant-levetiden, 15 min). */
   maxUnprovenSessionMs: number;
+  /**
+   * WP-SECFIX20: mens lyd flyter i en bevist sesjon er Cores bekreftelse av grantet aldri eldre enn dette (ms); tilbakekall og nektelse river strømmen innen omtrent det pluss Core-fristen. Kan bare gjøres STRENGERE (klemt til 7 000 ms).
+   */
+  authorityMaxAgeMs: number;
   /** Ping-intervall (ms); et uteblitt pong innen neste intervall terminerer tilkoblingen (halvåpne tilkoblinger). */
   pingIntervalMs: number;
   /** `ws.bufferedAmount` over dette (byte) = langsom forbruker: TTS avbrytes og tilkoblingen lukkes med 1013. */
@@ -110,6 +114,7 @@ export const DEFAULT_VOICE_LIMITS: Readonly<VoiceLimits> = Object.freeze({
   pingPongBurst: 10,
   idleTimeoutMs: 120_000,
   maxUnprovenSessionMs: 30 * 60_000,
+  authorityMaxAgeMs: 7_000,
   pingIntervalMs: 30_000,
   maxBufferedBytes: 1024 * 1024,
   maxQueuedMessages: 256,
