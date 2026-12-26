@@ -33,6 +33,11 @@ export const PRIVILEGED_LOGIN_BASELINE = Object.freeze([]);
  * `trustedPolicyRoles` (en drift-test i modules/core/test/mc8b-restore-isolation-drift.test.ts feller en avvikende liste). Settes ALLTID eksplisitt i preamblen, aldri overlatt til en omgivelsesinnstilling i databasen.
  */
 export const TRUSTED_ROLES = Object.freeze(["jarvis_definer"]);
+/**
+ * Append-only bevistabeller uten FK til `tenants` (WP-MC13b: revisjonsrader kan ha en tenant uten rad, D-537). Unntaket fra `tenant_fk_missing` gjelder KUN så lenge ingen runtime-rolle kan endre, slette eller tømme tabellen.
+ * SAMME liste som MC8a `appendOnlyEvidenceTables` (drift-testen feller en avvikende liste). Settes ALLTID eksplisitt i preamblen.
+ */
+export const APPEND_ONLY_EVIDENCE_TABLES = Object.freeze(["audit_chain_genesis", "audit_checkpoints", "audit_event_chain"]);
 /** Skriptet avbryter med `JARVIS_RESTORE_ISOLATION_ABORT:<stage>:` før det har lest noe; stagen blir en egen rød dom. */
 const ABORT_STAGE = /JARVIS_RESTORE_ISOLATION_ABORT:([a-z_]{1,40}):/;
 const CLASSES = ["ORG_OWNED", "USER_OWNED", "PLATFORM", "GLOBAL"];
@@ -113,7 +118,7 @@ export function loadIsolationClasses({ manifestPath = SCHEMA_MANIFEST_PATH, migr
  * `SET jarvis_restore.<navn> = '...'`-linjene som mater SQL-skriptet. Alle verdier er validerte identifikatorer (ingen sitering å lure). ALLE innstillingene skriptet leser settes her (en test sammenligner listene):
  * en omgivelsesinnstilling (`ALTER DATABASE .. SET jarvis_restore.<navn>`) i den gjenopprettede databasen kan dermed aldri endre dommen. En tom `trustedRoles` avvises: en tom verdi ville blitt standarden i SQL-et.
  */
-export function buildIsolationPreamble({ classes, runtimeRole = "jarvis_app", parentAllowlist = [], definerAllowlist = [], eventTriggerBaseline = EVENT_TRIGGER_BASELINE, privilegedLoginBaseline = PRIVILEGED_LOGIN_BASELINE, trustedRoles = TRUSTED_ROLES }) {
+export function buildIsolationPreamble({ classes, runtimeRole = "jarvis_app", parentAllowlist = [], definerAllowlist = [], eventTriggerBaseline = EVENT_TRIGGER_BASELINE, privilegedLoginBaseline = PRIVILEGED_LOGIN_BASELINE, trustedRoles = TRUSTED_ROLES, appendOnlyEvidence = APPEND_ONLY_EVIDENCE_TABLES }) {
   if (!NAME.test(runtimeRole)) throw new IsolationConfigError("ugyldig runtime-rolle");
   if (!Array.isArray(trustedRoles) || trustedRoles.length === 0) throw new IsolationConfigError("trusted_roles må ha minst én rolle");
   const list = (values) => {
@@ -135,6 +140,7 @@ export function buildIsolationPreamble({ classes, runtimeRole = "jarvis_app", pa
     `SET jarvis_restore.definer_allowlist = '${signatures(definerAllowlist)}';`,
     `SET jarvis_restore.event_trigger_baseline = '${list(eventTriggerBaseline)}';`,
     `SET jarvis_restore.privileged_login_baseline = '${list(privilegedLoginBaseline)}';`,
+    `SET jarvis_restore.append_only_evidence = '${list(appendOnlyEvidence)}';`,
     ""
   ].join("\n");
 }

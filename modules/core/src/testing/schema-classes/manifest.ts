@@ -166,8 +166,11 @@ export function baselineTables(manifest: Manifest): Set<string> {
   return new Set(baselineClassMap(manifest).keys());
 }
 
-/** Strukturell validering av selve manifestfilen (uavhengig av databasen). Tom liste = gyldig. */
-export function validateManifest(manifest: Manifest, knownRules: ReadonlySet<string>): string[] {
+/**
+ * Strukturell validering av selve manifestfilen (uavhengig av databasen). Tom liste = gyldig. `classifiedTables` er tabellene nye migrasjoner har klassifisert
+ * (`-- jarvis-class:`): kun `definer_access` kan navngi dem i tillegg til baseline-tabellene (katalogsjekken krever fortsatt eksakt samsvar med databasen).
+ */
+export function validateManifest(manifest: Manifest, knownRules: ReadonlySet<string>, classifiedTables: ReadonlySet<string> = new Set()): string[] {
   const shape = manifestShapeProblems(manifest);
   if (shape.length > 0) return shape;
   const problems: string[] = [];
@@ -224,7 +227,7 @@ export function validateManifest(manifest: Manifest, knownRules: ReadonlySet<str
     if (entry.reason.trim().length < 10) problems.push(`manifest_definer_reason_missing:${entry.signature}`);
   }
   for (const [table, entry] of Object.entries(manifest.definer_access)) {
-    if (!seen.has(table)) problems.push(`manifest_definer_access_unknown_table:${table}`);
+    if (!seen.has(table) && !classifiedTables.has(table)) problems.push(`manifest_definer_access_unknown_table:${table}`);
     if (entry.reason.trim().length < 10) problems.push(`manifest_definer_access_reason_missing:${table}`);
     if (entry.privileges.length + entry.policies.length === 0) problems.push(`manifest_definer_access_empty:${table}`);
     for (const [label, list] of [["privileges", entry.privileges], ["policies", entry.policies]] as const) {

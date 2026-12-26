@@ -45,6 +45,9 @@ const failure = <T>(r: MemoryDataResult<T>): Extract<MemoryDataResult<T>, { ok: 
 };
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** WP-MC13b: hver revisjonsrad får nøyaktig ett ledd i revisjonskjeden (migrasjon 180), så de to tabellene vokser likt. */
+const auditRows = (n: number): { audit_events: number; audit_event_chain: number } => ({ audit_events: n, audit_event_chain: n });
+
 /** Radantall per tabell med `tenant_id` for én tenant (kun > 0), lest som superbruker i ÉN spørring. */
 async function snapshot(tenant: string): Promise<Record<string, number>> {
   const sql = tables.map((t) => `SELECT '${t}' AS t, count(*)::int AS n FROM "${t}" WHERE tenant_id = $1`).join(" UNION ALL ");
@@ -168,7 +171,7 @@ describe("plan = utførelse: det planen teller er NØYAKTIG det som slettes og s
     expect(r.retainedChanged, "tabeller planen sier beholdes har mistet rader").toEqual([]);
     expect(r.receiptVsLost, "kvitteringen sier noe annet enn det som ble borte").toEqual([]);
     expect(r.receiptVsPlan, "kvitteringen sier noe annet enn planen").toEqual([]);
-    expect(r.gained, "kun kvitteringen og de to revisjonsradene kommer til").toEqual({ erasure_requests: 1, audit_events: 2 });
+    expect(r.gained, "kun kvitteringen og de to revisjonsradene kommer til").toEqual({ erasure_requests: 1, ...auditRows(2) });
     expect(r.bystanderUnchanged).toBe(true);
   };
 
@@ -314,7 +317,7 @@ describe("kvitteringsnøkkelen: samme nøkkel + annet omfang avvises uansett sta
     const first = await service.erase(idOf(w), BUSINESS, eraseParams(KEY("re"), plan));
     expect(first).toEqual({ ok: false, status: 500, error: "erasure_failed" });
     // alt er rullet tilbake: kun kvitteringen og de to revisjonsradene er kommet til
-    expect(diff(before, await snapshot(w.tenant))).toEqual({ lost: {}, gained: { erasure_requests: 1, audit_events: 2 } });
+    expect(diff(before, await snapshot(w.tenant))).toEqual({ lost: {}, gained: { erasure_requests: 1, ...auditRows(2) } });
     const failed = await receipt(w.tenant, KEY("re"));
     expect(failed).toMatchObject({ status: "failed", scope_type: "memory_space", scope_summary: { type: "memory_space", tenant_id: w.tenant, memory_space_id: "business" } });
     expect(failed?.error).toContain("intern feil");
@@ -366,7 +369,7 @@ describe("det bekreftede antallet er det som slettes: en endring mellom forhånd
     expect(res.plan?.deleted.find((d) => d.table === "memory_items")?.count).toBe(2);
     expect(res.plan?.plan_digest).not.toBe(plan.plan_digest);
     // INGENTING er slettet: kun raden som kom inn, kvitteringen og de to revisjonsradene
-    expect(diff(before, await snapshot(w.tenant))).toEqual({ lost: {}, gained: { memory_items: 1, erasure_requests: 1, audit_events: 2 } });
+    expect(diff(before, await snapshot(w.tenant))).toEqual({ lost: {}, gained: { memory_items: 1, erasure_requests: 1, ...auditRows(2) } });
     expect(await countOf("memory_items", w.tenant, "AND space = 'business'")).toBe(2);
     expect(await receipt(w.tenant, KEY("to"))).toMatchObject({ status: "failed", error: ERASURE_PLAN_CHANGED, scope_type: "memory_space" });
     const rows = await audits(w.tenant);
@@ -395,7 +398,7 @@ describe("det bekreftede antallet er det som slettes: en endring mellom forhånd
     expect(res).toMatchObject({ status: 409, error: "plan_changed" });
     expect(res.plan?.deleted.find((d) => d.table === "deadlines")).toBeUndefined();
     // kun raden som ble fjernet utenfra er borte; slettingen rullet alt annet tilbake
-    expect(diff(before, await snapshot(w.tenant))).toEqual({ lost: { deadlines: 1 }, gained: { erasure_requests: 1, audit_events: 2 } });
+    expect(diff(before, await snapshot(w.tenant))).toEqual({ lost: { deadlines: 1 }, gained: { erasure_requests: 1, ...auditRows(2) } });
     expect(await countOf("memory_items", w.tenant, "AND space = 'business'")).toBe(1);
     expect(await receipt(w.tenant, KEY("le"))).toMatchObject({ status: "failed", error: "plan_changed" });
   });

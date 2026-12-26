@@ -118,6 +118,19 @@ export async function listAllTenantIds(pool: pg.Pool, limit = 200, options: { qu
 }
 
 /**
+ * WP-MC13b: revisjonskjedens tenant-oppramsing: `tenants` pluss tenant-id-ene i revisjonsradene (en rad kan bære en tenant uten rad i `tenants`), keyset-sidedelt (`after` = siste id i forrige side; `null` = fra start).
+ * Kun for kjedens runder og eierens sink-kvittering: andre sveip bruker `listAllTenantIds`.
+ */
+export async function listAuditTenantIds(pool: pg.Pool, after: string | null, limit: number): Promise<string[]> {
+  try {
+    const result = await pool.query<{ tenant_id: string }>("SELECT tenant_id FROM jarvis_list_audit_tenant_ids($1, $2)", [after, limit]);
+    return result.rows.map((row) => row.tenant_id);
+  } catch (err) {
+    throw new AllTenantEnumerationError(err);
+  }
+}
+
+/**
  * UA-8 (D-130): hvilke memory spaces en gitt tenant faktisk har - trengs for
  * å vite hvilke (tenant, space)-par en space-skopet sveip (f.eks.
  * `location`/`health`-retensjon) skal kjøre for. `memory_spaces` selv har

@@ -52,7 +52,7 @@ export interface ErasureRetainedEntry {
 /** Katalogen over det som BEHOLDES etter en bekreftet sletting, og hvorfor. Fast og lukket (se filhodet). */
 export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
   {
-    id: "append_only_evidence", tables: ["audit_events", "events", "approvals", "action_confirmations", "cost_events", "policy_decisions"],
+    id: "append_only_evidence", tables: ["audit_events", "audit_event_chain", "audit_checkpoints", "audit_chain_genesis", "events", "approvals", "action_confirmations", "cost_events", "policy_decisions"],
     reason_no: "Revisjons- og bevisspor er append-only i bruk: runtime-rollen har ikke DELETE-rettighet på noen av dem (kontrollert i dekningsvakten), og audit_events og events har i tillegg en trigger som forbyr endring og sletting også for administrator; unntaket er policy_decisions, som en egen retensjonsfunksjon rydder etter 90 dager (standard). De slettes ikke av noe omfang; nyttelasten kan inneholde identifikatorer. Listen er ikke uttømmende: dette er den navngitte «ikke uttømmende»-gruppen, og alle append-only bevistabeller i den begrunnede baselinen i dekningsvakten (APPEND_ONLY_EVIDENCE) beholdes. Vakten feiler hvis en baseline-tabell verken står i en liste her eller hører til denne gruppen. Pseudonymisering ved sletting er en åpen eierbeslutning.",
     doc: "docs/DATA_ERASURE.md §2 D; modules/erasure/test/d395-erasure-coverage.test.ts (APPEND_ONLY_EVIDENCE)"
   },

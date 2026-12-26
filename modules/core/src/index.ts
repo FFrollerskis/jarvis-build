@@ -76,3 +76,5 @@ export * from "./security-events/index.ts";
 export * from "./isolation/index.ts";
 // WP-SECFIX8: den felles parseren for boolske vernebrytere (`@jarvis/contracts`); re-eksportert fordi `apps/api/src/platform-vault-wiring.ts` kun importerer `@jarvis/core`.
 export { GuardSwitchInvalidError, assertGuardSwitches, guardSwitchState, type GuardSwitchSpec, type GuardSwitchState } from "@jarvis/contracts";
+// WP-MC13b (HF3 MC-13 TA1-TA3): manipulasjonssikker revisjonslogg (hash-kjede i migrasjon 180, sjekkpunkter, verifisering, filsink og monitor). Jobbene er DORMANT bak JARVIS_MC_AUDIT_CHAIN (worker); kjeden bygges alltid av databasen.
+export * from "./audit-chain/index.ts";

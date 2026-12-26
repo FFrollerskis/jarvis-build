@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { EXCEPTION_ELIGIBLE_RULES, exceptionKey, loadManifest, validateManifest, type Manifest, type SchemaClass } from "@jarvis/core/testing";
+import { EXCEPTION_ELIGIBLE_RULES, analyzeMigrations, exceptionKey, loadManifest, readMigrationFiles, resolveClasses, validateManifest, type Manifest, type SchemaClass } from "@jarvis/core/testing";
 
 /**
  * WP-MC8a fiks-runde 1 (M4): BASELINE-RATCHET - de PINNEDE tallene står her, i TESTKODEN (samme mønster som `scope-fk-baseline`), ikke i manifest-JSON-en.
@@ -59,6 +60,7 @@ const PINNED = {
   definerAllowlist: [
     "claim_next_task(text,integer,text[])",
     "jarvis_list_all_tenant_ids(integer)",
+    "jarvis_list_audit_tenant_ids(text,integer)",
     "jarvis_list_business_tenant_ids(integer)",
     "jarvis_session_grant_tenant(text)",
     "prune_operational_data(integer,integer,integer,integer,integer,integer)",
@@ -66,6 +68,11 @@ const PINNED = {
   ],
   /** `jarvis_definer` sin tilgang per tabell: hvert privilegium/hver policy i manifestet må stå her (nøyaktig tekst, så en svekket policy er rød). */
   definerAccess: {
+    // WP-MC13b (180): kun tenant_id, kun for revisjonskjedens tenant-oppramsing (revisjonsradene, og kjede/sjekkpunkter/genesis: hver kan være det eneste sporet etter en tenant)
+    audit_events: { privileges: ["SELECT(tenant_id)"], policies: ["audit_events_definer_tenant_ids|P|SELECT|using=true|check=-"] },
+    audit_event_chain: { privileges: ["SELECT(tenant_id)"], policies: ["audit_event_chain_definer_tenant_ids|P|SELECT|using=true|check=-"] },
+    audit_checkpoints: { privileges: ["SELECT(tenant_id)"], policies: ["audit_checkpoints_definer_tenant_ids|P|SELECT|using=true|check=-"] },
+    audit_chain_genesis: { privileges: ["SELECT(tenant_id)"], policies: ["audit_chain_genesis_definer_tenant_ids|P|SELECT|using=true|check=-"] },
     approvals: {
       privileges: ["DELETE", "SELECT(expires_at,nonce)"],
       policies: [
@@ -179,22 +186,24 @@ function mutated(change: (m: Draft) => void): Manifest {
   return copy as unknown as Manifest;
 }
 const REASON = "En lang nok begrunnelse for testen";
+/** Tabellene `definer_access` kan navngi: baseline + det nye migrasjoner har klassifisert (samme sett som `runSchemaClassChecks` bruker). */
+const CLASSIFIED = new Set(resolveClasses(MANIFEST, analyzeMigrations(readMigrationFiles(fileURLToPath(new URL("../src/db/migrations", import.meta.url))), MANIFEST), null).classes.keys());
 /** Mutanten er et GYLDIG manifest for `validateManifest` (så `pnpm check:schema-classes` ville vært grønn), men rødt for ratchet. */
-const passesManifestValidation = (m: Manifest): boolean => validateManifest(m, EXCEPTION_ELIGIBLE_RULES).length === 0;
+const passesManifestValidation = (m: Manifest): boolean => validateManifest(m, EXCEPTION_ELIGIBLE_RULES, CLASSIFIED).length === 0;
 
 describe("M4: baseline-ratchet pinnet i TESTKODE (utvidelse krever endring av denne filen, synlig i diffen)", () => {
   it("det ekte manifestet er innenfor alle pinnede grenser (ingen problemer)", () => {
     expect(ratchetProblems(MANIFEST)).toEqual([]);
   });
 
-  it("de pinnede verdiene stemmer med faktiske tall i dag (183 tabeller [2,1,173,7], 148-grensen, 121 frosne filer, 27 unntak (29 ved fryseskillet), 6 DEFINER-funksjoner, tomme foreldre-/lese-lister)", () => {
+  it("de pinnede verdiene stemmer med faktiske tall i dag (183 tabeller [2,1,173,7], 148-grensen, 121 frosne filer, 27 unntak (29 ved fryseskillet), 7 DEFINER-funksjoner, tomme foreldre-/lese-lister)", () => {
     expect(PINNED.frozenThroughMigration).toBe(148);
     expect(Object.keys(MANIFEST.frozen_migrations)).toHaveLength(121);
     expect(MANIFEST.exceptions.length).toBeLessThanOrEqual(27);
     expect(MANIFEST.exceptions.length).toBe(PINNED.exceptions.length);
     expect(MANIFEST.exception_ceiling).toEqual({ total: 27, per_rule: PINNED.exceptionCeiling.perRule });
     expect(PINNED.baselineTableCount).toBe(Object.values(PINNED.baselineClassCounts).reduce((a, b) => a + b, 0));
-    expect(MANIFEST.definer_allowlist).toHaveLength(6);
+    expect(MANIFEST.definer_allowlist).toHaveLength(7);
     expect(Object.keys(MANIFEST.definer_access).sort()).toEqual(Object.keys(PINNED.definerAccess).sort());
     expect(MANIFEST.runtime_parent_allowlist).toEqual([]);
     expect(MANIFEST.isolation_read_exceptions).toEqual([]);

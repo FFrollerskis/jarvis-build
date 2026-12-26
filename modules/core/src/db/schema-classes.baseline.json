@@ -343,6 +343,10 @@
       "reason": "Tenant-katalog for sveip uten tenant-kontekst (052, Q-27/D-65): returnerer kun tenant_id."
     },
     {
+      "signature": "jarvis_list_audit_tenant_ids(text,integer)",
+      "reason": "Revisjonskjedens tenant-oppramsing (180, WP-MC13b): tenants pluss tenant-id-er i revisjonsradene (også uten rad i tenants), keyset-sidedelt; returnerer kun tenant_id."
+    },
+    {
       "signature": "jarvis_list_business_tenant_ids(integer)",
       "reason": "Katalog over business-tenants for sveip uten tenant-kontekst (023): returnerer kun tenant_id."
     },
@@ -362,6 +366,42 @@
   "runtime_parent_allowlist": [],
   "isolation_read_exceptions": [],
   "definer_access": {
+    "audit_events": {
+      "reason": "Revisjonskjedens tenant-oppramsing (180, WP-MC13b): jarvis_list_audit_tenant_ids leser kun tenant_id, sidedelt over indeksen.",
+      "privileges": [
+        "SELECT(tenant_id)"
+      ],
+      "policies": [
+        "audit_events_definer_tenant_ids|P|SELECT|using=true|check=-"
+      ]
+    },
+    "audit_event_chain": {
+      "reason": "Revisjonskjedens tenant-oppramsing (180, WP-MC13b): kjederaden kan være det eneste sporet etter en tenant uten rad i tenants og uten revisjonsrader; kun tenant_id leses.",
+      "privileges": [
+        "SELECT(tenant_id)"
+      ],
+      "policies": [
+        "audit_event_chain_definer_tenant_ids|P|SELECT|using=true|check=-"
+      ]
+    },
+    "audit_checkpoints": {
+      "reason": "Revisjonskjedens tenant-oppramsing (180, WP-MC13b): sjekkpunktet kan være det eneste sporet etter en tenant uten rad i tenants, uten revisjonsrader og uten kjede; kun tenant_id leses.",
+      "privileges": [
+        "SELECT(tenant_id)"
+      ],
+      "policies": [
+        "audit_checkpoints_definer_tenant_ids|P|SELECT|using=true|check=-"
+      ]
+    },
+    "audit_chain_genesis": {
+      "reason": "Revisjonskjedens tenant-oppramsing (180, WP-MC13b): genesis kan være det eneste sporet etter en tenant uten rad i tenants med kun rader eldre enn kjeden; kun tenant_id leses.",
+      "privileges": [
+        "SELECT(tenant_id)"
+      ],
+      "policies": [
+        "audit_chain_genesis_definer_tenant_ids|P|SELECT|using=true|check=-"
+      ]
+    },
     "approvals": {
       "reason": "Retensjon (073, D-395 JARVIS-074): prune_operational_data leser nonce/expires_at og sletter utløpte godkjenninger (policyene begrenser til rader eldre enn 7 dager).",
       "privileges": [
