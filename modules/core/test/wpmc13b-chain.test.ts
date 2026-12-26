@@ -287,15 +287,19 @@ describe("D: runtime-rollen kan ikke endre eller forfalske kjeden", () => {
     await expect(insert(1, Number(last.chain_seq), last.event_hash)).rejects.toThrow(/audit_checkpoint_range/);
   });
 
-  it("append-only gjelder også admin under session_replication_role = replica", async () => {
+  it("append-only gjelder også admin, i vanlig økt og under session_replication_role = replica (alle fire tabeller, alle tre operasjonene)", async () => {
+    const tables = ["audit_events", "audit_event_chain", "audit_checkpoints", "audit_chain_genesis"];
+    for (const table of tables) expect((await db.admin.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n, table).toBeGreaterThan(0);
     const client = await db.admin.connect();
     try {
-      await client.query("SET session_replication_role = replica");
-      await expect(client.query("UPDATE audit_events SET reason = 'x' WHERE tenant_id = $1", [T_A])).rejects.toThrow(/append_only_table/);
-      await expect(client.query("DELETE FROM audit_event_chain WHERE tenant_id = $1", [T_A])).rejects.toThrow(/append_only_table/);
-      await expect(client.query("DELETE FROM audit_checkpoints")).rejects.toThrow(/append_only_table/);
-      await expect(client.query("TRUNCATE audit_events CASCADE")).rejects.toThrow(/append_only_table/);
-      await expect(client.query("TRUNCATE audit_chain_genesis")).rejects.toThrow(/append_only_table/);
+      for (const mode of ["origin", "replica"]) {
+        await client.query(`SET session_replication_role = ${mode}`);
+        for (const table of tables) {
+          for (const sql of [`UPDATE ${table} SET tenant_id = tenant_id`, `DELETE FROM ${table}`, `TRUNCATE ${table} CASCADE`]) {
+            await expect(client.query(sql), `${mode}: ${sql}`).rejects.toThrow(/append_only_table/);
+          }
+        }
+      }
     } finally {
       client.release(true);
     }
