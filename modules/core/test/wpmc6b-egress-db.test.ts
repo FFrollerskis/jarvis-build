@@ -167,6 +167,15 @@ describe("B: organisasjonens modellpolicy", () => {
     await expect(appendOrgModelPolicy(kit.db.app, { tenant_id: t, provider_id: "anthropic", decision: "allow", reason_code: "owner_decision", actor_person_id: OWNER, source: "owner_route" })).rejects.toMatchObject({ code: "open_requires_admin" });
   });
 
+  it("en leverandør som ikke finnes i registeret kan ikke få en policyrad (verken admin eller runtime); ingenting skrives", async () => {
+    const t = await freshTenant();
+    for (const [pool, source] of [[kit.db.admin, "owner_cli"], [kit.db.app, "owner_route"]] as const) {
+      await expect(appendOrgModelPolicy(pool, { tenant_id: t, provider_id: "antropic", decision: "deny", reason_code: "owner_decision", actor_person_id: OWNER, source })).rejects.toMatchObject({ code: "unknown_provider" });
+    }
+    expect(await listOrgModelPolicies(kit.db.app, t)).toEqual([]);
+    expect(await kit.auditCount(t, "ai_egress.")).toBe(0);
+  });
+
   it("to samtidige endringer får hver sin versjon (serialisert)", async () => {
     const t = await freshTenant();
     const make = (provider: string) => appendOrgModelPolicy(kit.db.admin, { tenant_id: t, provider_id: provider, decision: "deny", reason_code: "owner_decision", actor_person_id: OWNER, source: "owner_cli" });

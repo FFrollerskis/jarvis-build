@@ -4,7 +4,7 @@ import {
   AI_ORG_POLICY_WILDCARD, PROVIDER_SLUG_RE, effectiveAiOrgPolicy, evaluateAiEgress,
   type AiEgressActiveMode, type DataSensitivity, type IdentityContext
 } from "@jarvis/contracts";
-import { appendOrgModelPolicy, listAiProviderRegistry, readAiEgressFacts, withTenantTransaction } from "@jarvis/core";
+import { AiEgressStoreError, appendOrgModelPolicy, listAiProviderRegistry, readAiEgressFacts, withTenantTransaction } from "@jarvis/core";
 
 /**
  * WP-MC6b (HF3 §7): eierens rute for AI-grensen (stien står i `server.ts`; den finnes KUN når `deps.aiEgressOwner` er satt, dvs. med `JARVIS_MC_AI_EGRESS=observe|enforce` - ellers 404, identisk med main).
@@ -76,8 +76,14 @@ export async function handleAiEgressRoute(deps: AiEgressRouteDeps, h: AiEgressRo
   }
   const provider = body["provider"];
   if (typeof provider !== "string" || (provider !== AI_ORG_POLICY_WILDCARD && !PROVIDER_SLUG_RE.test(provider))) return bad("provider");
-  const record = await appendOrgModelPolicy(deps.pool, {
-    tenant_id: identity.tenant_id, provider_id: provider, decision: "deny", reason_code: "owner_decision", actor_person_id: identity.person_id, source: "owner_route", session_id: identity.session_id
-  });
-  h.json(200, { ok: true, data: { policy_version: record.policy_version, provider_id: record.provider_id, decision: record.decision } }, NO_STORE);
+  try {
+    const record = await appendOrgModelPolicy(deps.pool, {
+      tenant_id: identity.tenant_id, provider_id: provider, decision: "deny", reason_code: "owner_decision", actor_person_id: identity.person_id, source: "owner_route", session_id: identity.session_id
+    });
+    h.json(200, { ok: true, data: { policy_version: record.policy_version, provider_id: record.provider_id, decision: record.decision } }, NO_STORE);
+  } catch (err) {
+    // En leverandør som ikke finnes i registeret (skrivefeil) gir en tydelig feil i stedet for en nekt-rad som ikke treffer noen.
+    if (err instanceof AiEgressStoreError && err.code === "unknown_provider") return bad("provider_unknown");
+    throw err;
+  }
 }

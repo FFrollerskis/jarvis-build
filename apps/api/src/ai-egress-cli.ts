@@ -262,7 +262,8 @@ export async function runAiEgressCli(argv: readonly string[], rawCtx: AiEgressCl
     }
   } catch (err) {
     if (err instanceof AiEgressStoreError) {
-      ctx.io.err(`avvist: ${err.code}${err.problems.length > 0 ? ` (${err.problems.join(", ")})` : ""} - ingenting er endret`);
+      const hint = err.code === "unknown_provider" ? " (leverandøren finnes ikke i registeret; se status)" : "";
+      ctx.io.err(`avvist: ${err.code}${hint}${err.problems.length > 0 ? ` (${err.problems.join(", ")})` : ""} - ingenting er endret`);
       return 3;
     }
     // En databasefeil kan bære verdier: skann FØRST, kutt etterpå.

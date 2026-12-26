@@ -113,6 +113,21 @@ describe("CLI mot databasen", () => {
     expect((await cli(["status", "--tenant", ORG])).out).toContain("openai/stt: S1: tillatt; S2: nektet (data_class_above_org_policy)");
   });
 
+  it("policy-set med en leverandør som ikke finnes i registeret (skrivefeil) avvises med tydelig kode, også som dry-run, og skriver ingenting", async () => {
+    const before = await snapshot();
+    const audits = await auditTypes(ORG);
+    const args = ["policy-set", "--tenant", ORG, "--provider", "antropic", "--decision", "deny", "--reason", "incident"];
+    for (const argv of [args, [...args, "--confirm", ORG]]) {
+      const result = await cli(argv);
+      expect(result.code, argv.join(" ")).toBe(3);
+      expect(result.err).toContain("unknown_provider");
+      expect(result.err).toContain("finnes ikke i registeret");
+      expect(result.out).toBe("");
+    }
+    expect(await snapshot()).toBe(before);
+    expect(await auditTypes(ORG)).toEqual(audits);
+  });
+
   it("registry-set: VERIFIED skriver ny versjon og revisjon i eierens tenant; noe som ligner en hemmelighet avvises uten spor", async () => {
     const before = await snapshot();
     const secretLike = ["sk", "ant", "x".repeat(40)].join("-");
@@ -208,6 +223,15 @@ describe("eierruten (runtime-rollen)", () => {
     expect((await route({})).status).toBe(400);
     for (const provider of [undefined, "", "OpenAI", "a", "x".repeat(60), 7]) expect((await route({ action: "deny", provider })).body, String(provider)).toMatchObject({ reason: "provider" });
     expect((await route({ action: "status", provider: "openai" })).body).toMatchObject({ reason: "provider_not_allowed" });
+  });
+
+  it("deny av en leverandør som ikke finnes i registeret (skrivefeil) gir 400 og skriver ingenting", async () => {
+    const before = (await listOrgModelPolicies(kit.db.admin, ORG)).length;
+    const result = await route({ action: "deny", provider: "antropic" });
+    expect(result.status).toBe(400);
+    expect(result.body).toMatchObject({ error: "malformed_request", reason: "provider_unknown" });
+    expect(result.headers).toEqual({ "cache-control": "no-store" });
+    expect(await listOrgModelPolicies(kit.db.admin, ORG)).toHaveLength(before);
   });
 
   it("deny skriver en nekt-rad (kilde eierrute, sesjon), status viser den, og ingen rute kan åpne", async () => {

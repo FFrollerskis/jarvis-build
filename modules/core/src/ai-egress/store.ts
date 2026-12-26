@@ -30,7 +30,7 @@ import { containsSecret } from "../services/secret-scan.ts";
 import { writeAudit } from "../services/audit-writer.ts";
 
 export class AiEgressStoreError extends Error {
-  constructor(readonly code: "invalid_row" | "invalid_input" | "unknown_entry" | "version_conflict" | "open_requires_admin", readonly problems: readonly string[] = []) {
+  constructor(readonly code: "invalid_row" | "invalid_input" | "unknown_entry" | "unknown_provider" | "version_conflict" | "open_requires_admin", readonly problems: readonly string[] = []) {
     super(`ai_egress_store:${code}${problems.length > 0 ? `:${problems.join(",")}` : ""}`);
     this.name = "AiEgressStoreError";
   }
@@ -396,7 +396,7 @@ export interface OrgPolicyAppend {
 
 /**
  * Ny policyrad med neste `policy_version` (serialisert per tenant med en rådgivende lås, så to samtidige endringer aldri gir samme versjon). Kjøres som `jarvis_app` (eierruten) eller admin (CLI); en ikke-admin kan kun legge til `deny`
- * (håndheves av databasen, ikke bare her). Revisjon skrives i SAMME transaksjon.
+ * (håndheves av databasen, ikke bare her). Revisjon skrives i SAMME transaksjon. Leverandøren må være `*` eller finnes i registeret (alle tjenester teller): en skrivefeil skal aldri se ut som en virksom nekt mens den ekte leverandøren fortsatt er tillatt.
  */
 export async function appendOrgModelPolicy(pool: pg.Pool, input: OrgPolicyAppend): Promise<OrgModelPolicyRecord> {
   if (input.provider_id !== AI_ORG_POLICY_WILDCARD && !PROVIDER_SLUG_RE.test(input.provider_id)) throw new AiEgressStoreError("invalid_input", ["provider_invalid"]);
@@ -406,6 +406,10 @@ export async function appendOrgModelPolicy(pool: pg.Pool, input: OrgPolicyAppend
   if (!(AI_ORG_POLICY_REASON_CODES as readonly string[]).includes(input.reason_code)) throw new AiEgressStoreError("invalid_input", ["reason_code_invalid"]);
   return inTransaction(pool, input.tenant_id, input.dry_run === true, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`jarvis.org_model_policies:${input.tenant_id}`]);
+    if (input.provider_id !== AI_ORG_POLICY_WILDCARD) {
+      const known = await client.query("SELECT 1 FROM model_provider_registry WHERE provider_id = $1 LIMIT 1", [input.provider_id]);
+      if (known.rows.length === 0) throw new AiEgressStoreError("unknown_provider");
+    }
     const latest = await client.query("SELECT COALESCE(max(policy_version), 0) AS v FROM org_model_policies WHERE tenant_id = $1", [input.tenant_id]);
     const version = Number((latest.rows[0] as { v: number | string }).v) + 1;
     const inserted = await client.query(
