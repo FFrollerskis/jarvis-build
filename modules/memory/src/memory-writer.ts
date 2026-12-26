@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
-import type { IdentityContext, MemorySpace, TrustLevel } from "@jarvis/contracts";
+import { channelShowsProtectedData, type IdentityContext, type MemorySpace, type TrustLevel } from "@jarvis/contracts";
 import { containsSecret, writeAudit } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { classifyContentSensitivity } from "@jarvis/model-gateway";
@@ -111,6 +111,8 @@ function contentHash(text: string): string {
 const PROPOSAL_MAX_SUBJECT = 120;
 /** WP-SECFIX5: flest ÅPNE (karantene-)forslag per tenant og minneområde. Over taket droppes nye kandidater (det eieren selv sier, aktivt og betrodd, rammes ikke). Konstant, ikke miljøvariabel. */
 export const MAX_OPEN_PROPOSALS = 100;
+/** Så mange forslag vises om gangen i listen. */
+const PROPOSALS_SHOWN = 50;
 /** Kildeslag som havner i eierens forslagsliste (og dermed teller mot taket). */
 const PROPOSAL_SOURCE_KINDS: ReadonlyArray<SourceRef["kind"]> = ["tool", "conversation"];
 /** Sammenligningsform for «samme innhold»: Unicode-normalisert, uten store bokstaver og overflødig luft. */
@@ -670,21 +672,31 @@ export class MemoryWriter {
   }
 
   /** Åpne (karantene-)forslag fra `memory.propose` for eierens space - kun lesing, kun forslag (kilde `tool`). */
-  async listProposals(identity: IdentityContext): Promise<Array<{ memory_item_id: string; subject: string; content: string; type: string; proposed_at: string; total_open: number }>> {
+  async listProposals(
+    identity: IdentityContext,
+    options: { onHiddenOnChannel?: (count: number) => void } = {}
+  ): Promise<Array<{ memory_item_id: string; subject: string; content: string; type: string; proposed_at: string; total_open: number }>> {
     const space = identity.memory_space_id as MemorySpace;
+    // WP-SECFIX19: utenfor eierens kanaler listes aldri beskyttede forslag (helse-rommet, `special` eller slik tekst), og `total_open` teller bare dem som kan vises (hele den begrensede køen leses da, så tallet stemmer).
+    const restricted = !channelShowsProtectedData(identity.channel);
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
       const result = await client.query(
         // `total_open`: antallet ÅPNE forslag for personen (ikke bare de 50 som vises).
-        `SELECT m.memory_item_id, m.subject, m.content, m.type, m.observed_at, count(*) OVER ()::int AS total_open
+        `SELECT m.memory_item_id, m.subject, m.content, m.type, m.observed_at, count(*) OVER ()::int AS total_open, m.keywords, m.sensitivity
            FROM memory_items m JOIN memory_sources s ON s.source_id = m.source_id
           WHERE m.tenant_id = $1 AND m.space = $2 AND m.owner_person_id = $3
             AND m.status = 'quarantined' AND s.kind IN ('tool', 'conversation')
-          ORDER BY m.observed_at DESC LIMIT 50`,
+          ORDER BY m.observed_at DESC LIMIT ${restricted ? MAX_OPEN_PROPOSALS : PROPOSALS_SHOWN}`,
         [identity.tenant_id, space, identity.person_id]
       );
-      return result.rows.map((r: { memory_item_id: string; subject: string; content: string; type: string; observed_at: Date | string; total_open: number }) => ({
+      type Row = { memory_item_id: string; subject: string; content: string; type: string; observed_at: Date | string; total_open: number; keywords: string[] | null; sensitivity: ItemSensitivity };
+      const rows = result.rows as Row[];
+      const isOpen = (r: Row): boolean => stricterItemSensitivity(r.sensitivity, itemSensitivity(space, { subject: r.subject, content: [r.content, ...(r.keywords ?? [])].join("\n") })) !== "special";
+      const shown = restricted ? rows.filter(isOpen) : rows;
+      if (shown.length < rows.length) options.onHiddenOnChannel?.(rows.length - shown.length);
+      return shown.slice(0, PROPOSALS_SHOWN).map((r) => ({
         memory_item_id: r.memory_item_id, subject: r.subject, content: r.content, type: r.type,
-        proposed_at: new Date(r.observed_at).toISOString(), total_open: r.total_open
+        proposed_at: new Date(r.observed_at).toISOString(), total_open: restricted ? shown.length : r.total_open
       }));
     });
   }

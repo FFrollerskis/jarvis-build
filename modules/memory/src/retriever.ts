@@ -1,8 +1,10 @@
 import type pg from "pg";
-import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
+import { PROTECTED_DATA_HIDDEN_NOTE, channelShowsProtectedData, type IdentityContext, type MemorySpace } from "@jarvis/contracts";
 import { RetrievalGuard, type RetrievalScope } from "@jarvis/core";
 import { assertLocalEmbedding, type EmbeddingProvider } from "./embedding.ts";
+import type { ItemSensitivity } from "./memory-writer.ts";
 import { estimateTokens, orTsQuery, queryTerms } from "./query-terms.ts";
+import { excludedFromSummaries } from "./resensitize-sweep.ts";
 import { withMemoryTransaction } from "./spaces.ts";
 import { hasPgVector, similaritySql, vectorArg } from "./vectors.ts";
 
@@ -49,6 +51,8 @@ export interface SearchOptions {
   touch?: boolean;
   /** WP-SECFIX5b: hold verbatim-episoder fra ÉN samtale til og med et tidspunkt ute (eierens «ny samtale»). Andre lag og andre samtaler berøres ikke. */
   excludeEpisodes?: { session_id: string; up_to: string };
+  /** WP-SECFIX19: kalles med ANTALLET rader (aldri innhold) som ble holdt unna fordi kanalen ikke får beskyttede data (`channelShowsProtectedData`). Aldri på eierens kanaler. */
+  onHiddenOnChannel?: (count: number) => void;
 }
 
 export interface ContextOptions {
@@ -88,6 +92,18 @@ interface Scored extends RetrievedItem {
   last_accessed_at: string | null;
   /** WP-MC8b: raden sin tenant (kun internt, for validering FØR retur; fjernes før svaret forlater retrieveren). */
   tenant_id: string;
+}
+
+/** WP-SECFIX19: det et minneelement vurderes på når det avgjøres om det kan vises utenfor eierens kanaler. */
+interface ProtectionRow {
+  memory_item_id: string;
+  tenant_id: string;
+  space: string;
+  subject: string;
+  content: string;
+  keywords: string[] | null;
+  sensitivity: ItemSensitivity;
+  previous: string[] | null;
 }
 
 /** WP-MC8b: valgfrie avhengigheter. Utelatt = standardvakten (konsoll + revisjonsrad) på samme pool. */
@@ -144,6 +160,42 @@ export class MemoryRetriever {
       console.error(JSON.stringify({ msg: "memory_conversation_boundary_failed", error: err instanceof Error ? err.name : "unknown" }));
       return { session_id: identity.session_id, up_to: "infinity" };
     }
+  }
+
+  /**
+   * WP-SECFIX19: hvilke minne-id-er som kan vises på en kanal utenfor eierens. Beskyttet = helse-rommet, merket `special` eller slik tekst etter dagens ordforråd, regnet over emne, innhold, nøkkelord og ALLE tidligere versjoner
+   * (samme definisjon som sammendragene og sveipet bruker, `excludedFromSummaries`). En id er åpen kun når raden faktisk ble lest og vurdert åpen (fail-closed: manglende rad regnes som beskyttet).
+   */
+  private async openItemIds(client: pg.PoolClient, scope: RetrievalScope, ids: readonly string[]): Promise<Set<string>> {
+    if (ids.length === 0) return new Set();
+    const result = await client.query(
+      `SELECT m.memory_item_id, m.tenant_id, m.space, m.subject, m.content, m.keywords, m.sensitivity,
+              (SELECT array_agg(v.subject || ' ' || v.content) FROM memory_versions v WHERE v.memory_item_id = m.memory_item_id) AS previous
+         FROM memory_items m WHERE m.memory_item_id = ANY($1)`,
+      [ids]
+    );
+    const rows = this.guard.admit(result.rows as ProtectionRow[], { ...scope, entry: "memory:MemoryRetriever.search#protected_items" });
+    return new Set(rows.filter((r) => !excludedFromSummaries(r.space as MemorySpace, r)).map((r) => r.memory_item_id));
+  }
+
+  /**
+   * WP-SECFIX19: hvilke kandidater (minner, ytringer, sammendrag) som kan vises utenfor eierens kanaler. Et sammendrag bygger på minner: det vises bare når teksten er åpen OG alle kildene er kjent og åpne
+   * (kan opphavet ikke utelukke noe beskyttet, holdes det unna).
+   */
+  private async openCandidates(client: pg.PoolClient, scope: RetrievalScope, candidates: readonly Scored[]): Promise<Set<string>> {
+    const summaryIds = candidates.filter((c) => c.kind === "summary").map((c) => c.memory_item_id);
+    const evidence = new Map<string, string[]>();
+    if (summaryIds.length > 0) {
+      const result = await client.query("SELECT summary_id, tenant_id, space, evidence_item_ids FROM summaries WHERE summary_id = ANY($1)", [summaryIds]);
+      const rows = this.guard.admit(result.rows as Array<{ summary_id: string; tenant_id: string; space: string; evidence_item_ids: string[] }>, { ...scope, entry: "memory:MemoryRetriever.search#protected_summaries" });
+      for (const row of rows) evidence.set(row.summary_id, row.evidence_item_ids);
+    }
+    const itemIds = candidates.filter((c) => c.kind === "item").map((c) => c.memory_item_id);
+    const open = await this.openItemIds(client, scope, [...new Set([...itemIds, ...[...evidence.values()].flat()])]);
+    const textIsOpen = (c: Scored): boolean => !excludedFromSummaries(c.space as MemorySpace, { subject: "", content: c.content, keywords: [], previous: [], sensitivity: (c.sensitivity ?? "normal") as ItemSensitivity });
+    const sourcesAreOpen = (ids: readonly string[]): boolean => ids.length > 0 && ids.every((id) => open.has(id));
+    const shown = candidates.filter((c) => (c.kind === "item" ? open.has(c.memory_item_id) : textIsOpen(c) && (c.kind === "episode" || sourcesAreOpen(evidence.get(c.memory_item_id) ?? []))));
+    return new Set(shown.map((c) => c.memory_item_id));
   }
 
   /** Spørringsvektor - en feil i embedding-tjenesten (f.eks. Ollama nede) skal aldri velte søket; da brukes kun fulltekst. */
@@ -324,7 +376,13 @@ export class MemoryRetriever {
         const trustBonus = entry.source.trust_level === "trusted" ? 0.05 : 0;
         entry.score = 0.6 * relevance + 0.2 * recency + 0.2 * (entry.importance / 10) + trustBonus;
       }
-      let ranked: Scored[] = [...byId.values()].sort((a, b) => b.score - a.score).slice(0, limit);
+      // WP-SECFIX19: utenfor eierens kanaler rangeres og utvides det aldri med beskyttede rader, så de verken tar plassen til de åpne, vises eller regnes som brukt. `hidden` teller dem som ellers var blitt vist.
+      const restricted = !channelShowsProtectedData(identity.channel);
+      let hidden = 0;
+      const sorted = [...byId.values()].sort((a, b) => b.score - a.score);
+      const open = restricted ? await this.openCandidates(client, scope, sorted) : undefined;
+      if (open) hidden += sorted.slice(0, limit).filter((e) => !open.has(e.memory_item_id)).length;
+      let ranked: Scored[] = (open ? sorted.filter((e) => open.has(e.memory_item_id)) : sorted).slice(0, limit);
 
       // ---- Relasjons- og lenkeutvidelse (1 hopp): items som deler entiteter eller er lenket til topptreffene ----
       const topItemIds = ranked.filter((r) => r.kind === "item").slice(0, 3).map((r) => r.memory_item_id);
@@ -355,9 +413,15 @@ export class MemoryRetriever {
             LIMIT 6`,
           [topItemIds]
         );
-        for (const row of this.guard.admit(related.rows as Row[], scope)) {
+        const linked = this.guard.admit(related.rows as Row[], scope);
+        const openLinked = restricted ? await this.openItemIds(client, scope, linked.map((r) => String(r["id"]))) : undefined;
+        for (const row of linked) {
           const id = String(row["id"]);
           if (!byId.has(id) && ranked.length < limit + 3) {
+            if (openLinked && !openLinked.has(id)) {
+              hidden += 1;
+              continue;
+            }
             upsert(row, "item");
             const entry = byId.get(id) as Scored;
             entry.score = 0.15;
@@ -384,7 +448,12 @@ export class MemoryRetriever {
         );
         // Både versjonsraden (innholdet) og item-raden (metadata) må tilhøre forespurt tenant og et autorisert space.
         const ownVersions = this.guard.admit(this.guard.admit(versions.rows as Row[], { ...scope, entry: "memory:MemoryRetriever.search#versions" }, { spaceOf: (r) => r["version_space"] }), { ...scope, entry: "memory:MemoryRetriever.search#versions_item" }, { tenantOf: (r) => r["item_tenant_id"] });
+        const openVersioned = restricted ? await this.openItemIds(client, scope, ownVersions.map((r) => String(r["memory_item_id"]))) : undefined;
         for (const row of ownVersions) {
+          if (openVersioned && !openVersioned.has(String(row["memory_item_id"]))) {
+            hidden += 1;
+            continue;
+          }
           ranked.push({
             tenant_id: String(row["tenant_id"]),
             memory_item_id: String(row["memory_item_id"]),
@@ -442,6 +511,7 @@ export class MemoryRetriever {
         );
       }
 
+      if (hidden > 0) options.onHiddenOnChannel?.(hidden);
       return ranked.map((entry) => {
         const { rrf: _rrf, last_accessed_at: _la, tenant_id: _tenant, ...item } = entry;
         void _rrf; void _la; void _tenant;
@@ -467,12 +537,15 @@ export class MemoryRetriever {
     const minScore = options.restrictedMinScore ?? RESTRICTED_MEMORY_MIN_SCORE;
     const space = identity.memory_space_id;
     const excludeEpisodes = await this.episodesBehindBoundary(identity);
-    const items = await this.search(identity, { spaces: [space], query: userText, limit: 12, ...(options.touch === false ? { touch: false } : {}), ...(excludeEpisodes ? { excludeEpisodes } : {}) });
+    // WP-SECFIX19: utenfor eierens kanaler holdes beskyttede rader unna hele blokken (søket gjør det selv og melder antallet).
+    const restricted = !channelShowsProtectedData(identity.channel);
+    let hidden = 0;
+    const items = await this.search(identity, { spaces: [space], query: userText, limit: 12, ...(options.touch === false ? { touch: false } : {}), ...(excludeEpisodes ? { excludeEpisodes } : {}), onHiddenOnChannel: (count) => { hidden += count; } });
 
     // WP-MC8b (DA2): også profil, kommende forpliktelser og sensitivitetsoppslag valideres mot forespurt tenant + space før de brukes i kontekstblokken.
     const scope: RetrievalScope = { entry: "memory:MemoryRetriever.contextWithMeta", tenantId: identity.tenant_id, spaces: [space], actorPersonId: identity.person_id, sessionId: identity.session_id };
-    const { profile, upcoming, sensitivityById } = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
-      const prof = await client.query("SELECT tenant_id, space, content FROM memory_profiles WHERE tenant_id = $1 AND space = $2", [identity.tenant_id, space]);
+    const { profile, upcoming, sensitivityById, openIds, profileHidden } = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
+      const prof = await client.query("SELECT tenant_id, space, content, source_item_ids FROM memory_profiles WHERE tenant_id = $1 AND space = $2", [identity.tenant_id, space]);
       const up = await client.query(
         `SELECT tenant_id, memory_item_id, content, valid_from, type, space, sensitivity FROM memory_items
           WHERE tenant_id = $1 AND space = $2 AND status = 'active' AND type IN ('commitment', 'decision')
@@ -484,12 +557,23 @@ export class MemoryRetriever {
       const sens = ids.length === 0
         ? { rows: [] as Array<{ tenant_id: string; space: string; memory_item_id: string; sensitivity: string }> }
         : await client.query("SELECT tenant_id, space, memory_item_id, sensitivity FROM memory_items WHERE memory_item_id = ANY($1)", [ids]);
+      const profileRow = this.guard.admit(prof.rows as Array<{ tenant_id: string; space: string; content: string; source_item_ids: string[] }>, { ...scope, entry: "memory:MemoryRetriever.contextWithMeta#profile" })[0];
+      const upcomingRows = this.guard.admit(up.rows as Array<{ tenant_id: string; memory_item_id: string; content: string; valid_from: Date; type: string; space: string; sensitivity: string }>, { ...scope, entry: "memory:MemoryRetriever.contextWithMeta#upcoming" });
+      // WP-SECFIX19: utenfor eierens kanaler vurderes forpliktelsene rad for rad, og profilen vises bare når teksten er åpen OG alle kildene er kjent og åpne (opphavet må kunne utelukke noe beskyttet).
+      const openIds = restricted ? await this.openItemIds(client, scope, [...upcomingRows.map((u) => u.memory_item_id), ...(profileRow?.source_item_ids ?? [])]) : undefined;
+      const profileHidden = openIds !== undefined && profileRow !== undefined && (
+        excludedFromSummaries(space, { subject: "", content: profileRow.content, keywords: [], previous: [], sensitivity: "normal" }) ||
+        profileRow.source_item_ids.length === 0 || !profileRow.source_item_ids.every((id) => openIds.has(id))
+      );
       return {
-        profile: (this.guard.admit(prof.rows as Array<{ tenant_id: string; space: string; content: string }>, { ...scope, entry: "memory:MemoryRetriever.contextWithMeta#profile" })[0])?.content ?? "",
-        upcoming: this.guard.admit(up.rows as Array<{ tenant_id: string; memory_item_id: string; content: string; valid_from: Date; type: string; space: string; sensitivity: string }>, { ...scope, entry: "memory:MemoryRetriever.contextWithMeta#upcoming" }),
-        sensitivityById: new Map(this.guard.admit(sens.rows as Array<{ tenant_id: string; space: string; memory_item_id: string; sensitivity: string }>, { ...scope, entry: "memory:MemoryRetriever.contextWithMeta#sensitivity" }).map((r) => [r.memory_item_id, r.sensitivity]))
+        profile: profileHidden ? "" : profileRow?.content ?? "",
+        upcoming: upcomingRows,
+        sensitivityById: new Map(this.guard.admit(sens.rows as Array<{ tenant_id: string; space: string; memory_item_id: string; sensitivity: string }>, { ...scope, entry: "memory:MemoryRetriever.contextWithMeta#sensitivity" }).map((r) => [r.memory_item_id, r.sensitivity])),
+        openIds,
+        profileHidden
       };
     });
+    if (profileHidden) hidden += 1;
 
     // D-384-regelen, uendret i ånd: helse-rom eller special KUN ved direkte treff. Episoder i helse-rommet følger samme regel.
     const isRestricted = (item: RetrievedItem): boolean =>
@@ -519,6 +603,10 @@ export class MemoryRetriever {
     let upcomingWithheld = 0;
     for (const u of upcoming) {
       if (kept.some((k) => k.memory_item_id === u.memory_item_id)) continue;
+      if (openIds && !openIds.has(u.memory_item_id)) {
+        hidden += 1;
+        continue;
+      }
       if (u.space === "health" || u.sensitivity === "special") {
         upcomingWithheld += 1;
         continue;
@@ -540,16 +628,19 @@ export class MemoryRetriever {
         ...upcomingShown.map((u) => u.sensitivity ?? "normal")
       ])
     ];
+    // WP-SECFIX19: den nøytrale linjen står i stedet for det som ble holdt unna kanalen; rom og sensitivitet oppgis kun for det som faktisk vises.
+    const hiddenNote = hidden > 0 ? PROTECTED_DATA_HIDDEN_NOTE : "";
+    const withheldTotal = withheld + upcomingWithheld + hidden;
     if (lines.length === 0 && hitLines.length === 0) {
-      return { text: "", spaces: [], sensitivities: [], withheld_restricted: withheld + upcomingWithheld, profile_included: false, item_count: 0 };
+      return { text: hiddenNote, spaces: [], sensitivities: [], withheld_restricted: withheldTotal, profile_included: false, item_count: 0 };
     }
     const header = hitLines.length > 0 ? `Relevant minne (med kilde):\n${hitLines.join("\n")}` : "";
-    const text = [lines.join("\n"), header].filter((s) => s.length > 0).join("\n\n");
+    const text = [lines.join("\n"), header, hiddenNote].filter((s) => s.length > 0).join("\n\n");
     return {
       text,
       spaces: profileIncluded && spaces.length === 0 ? [space] : spaces,
       sensitivities,
-      withheld_restricted: withheld + upcomingWithheld,
+      withheld_restricted: withheldTotal,
       profile_included: profileIncluded,
       item_count: hitLines.length
     };

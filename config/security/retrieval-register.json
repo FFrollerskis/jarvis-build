@@ -23,11 +23,11 @@
       "id": "memory:MemoryRetriever.search",
       "kind": "retriever",
       "file": "modules/memory/src/retriever.ts",
-      "symbols": ["MemoryRetriever.search"],
-      "guard_entries": ["memory:MemoryRetriever.search", "memory:MemoryRetriever.search#versions", "memory:MemoryRetriever.search#versions_item", "memory:MemoryRetriever.search#conflict_versions", "memory:MemoryRetriever.search#final"],
+      "symbols": ["MemoryRetriever.search", "MemoryRetriever.openItemIds", "MemoryRetriever.openCandidates"],
+      "guard_entries": ["memory:MemoryRetriever.search", "memory:MemoryRetriever.search#versions", "memory:MemoryRetriever.search#versions_item", "memory:MemoryRetriever.search#conflict_versions", "memory:MemoryRetriever.search#final", "memory:MemoryRetriever.search#protected_items", "memory:MemoryRetriever.search#protected_summaries"],
       "scope": ["tenant", "space", "person"],
       "status": "WIRED",
-      "tests": ["modules/memory/test/mc8b-memory-retrieval-isolation.test.ts", "modules/memory/test/mc8b-memory-retrieval-legs.test.ts"]
+      "tests": ["modules/memory/test/mc8b-memory-retrieval-isolation.test.ts", "modules/memory/test/mc8b-memory-retrieval-legs.test.ts", "apps/api/test/wpsecfix19-channel-retrieval.test.ts"]
     },
     {
       "id": "memory:MemoryRetriever.contextWithMeta",

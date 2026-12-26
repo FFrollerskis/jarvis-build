@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { JsonValue } from "@jarvis/contracts";
+import { PROTECTED_DATA_HIDDEN_NOTE, type JsonValue } from "@jarvis/contracts";
 import type { MemoryRetriever, MemoryWriter, MemoryType } from "@jarvis/memory";
 import type { ToolDefinition, ToolInvocationContext, ToolTransport } from "./gateway.ts";
 
@@ -59,12 +59,15 @@ export class MemorySearchTransport implements ToolTransport {
         const query = parameters["query"];
         if (typeof query !== "string" || query.length === 0) throw new Error("missing_parameter:query");
         const limit = parameters["limit"];
+        // WP-SECFIX19: utenfor eierens kanaler holder søket beskyttede rader unna; da følger den nøytrale linjen med resultatet.
+        let hidden = 0;
         const items = await this.retriever.search(identity, {
           spaces: [identity.memory_space_id],
           query,
-          ...(typeof limit === "number" ? { limit } : {})
+          ...(typeof limit === "number" ? { limit } : {}),
+          onHiddenOnChannel: (count) => { hidden += count; }
         });
-        return { data: items as unknown as JsonValue };
+        return { data: (hidden > 0 ? { results: items, note: PROTECTED_DATA_HIDDEN_NOTE } : items) as unknown as JsonValue };
       }
       case "propose": {
         if (!this.writer) throw new Error("memory_proposals_not_configured");
@@ -94,7 +97,9 @@ export class MemorySearchTransport implements ToolTransport {
       }
       case "list_proposals": {
         if (!this.writer) throw new Error("memory_proposals_not_configured");
-        return { data: (await this.writer.listProposals(identity)) as unknown as JsonValue };
+        let hidden = 0;
+        const proposals = await this.writer.listProposals(identity, { onHiddenOnChannel: (count) => { hidden += count; } });
+        return { data: (hidden > 0 ? { results: proposals, note: PROTECTED_DATA_HIDDEN_NOTE } : proposals) as unknown as JsonValue };
       }
       case "approve_proposal":
       case "reject_proposal": {
