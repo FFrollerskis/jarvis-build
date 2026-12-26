@@ -51,7 +51,8 @@ describe("A: modell-skopet settes ett sted og leses kun av kjente filer", () => 
     expect(index).toMatch(/export\s*\{\s*currentModelScope,\s*currentServingModel,\s*withholdFinanceFromCurrentModel\s*\}\s*from\s*"\.\/model-scope\.ts";/);
     expect(index).toMatch(/export\s+type\s*\{\s*ModelScope,\s*ScopedServingModel\s*\}\s*from\s*"\.\/model-scope\.ts";/);
     // ingen `export *` fra pakker/filer som kan eksportere setteren videre, og ingen annen fil importerer fra `model-scope.ts` enn gatewayen (setteren + leseren), leverandør-innpakningen (kun leseren) og indeksen
-    expect(Object.keys(countBy(/model-scope\.ts/g, [SCOPE_FILE])).sort()).toEqual(["modules/tool-gateway/src/finance-withheld.ts", "modules/tool-gateway/src/gateway.ts", "modules/tool-gateway/src/index.ts"]);
+    // WP-E3PP: `constitution.ts` nevner stien kun som beskyttet sonde (en tekststreng i listen over filer selvendring ikke får røre), ikke som import.
+    expect(Object.keys(countBy(/model-scope\.ts/g, [SCOPE_FILE])).sort()).toEqual(["modules/self-modification/src/constitution.ts", "modules/tool-gateway/src/finance-withheld.ts", "modules/tool-gateway/src/gateway.ts", "modules/tool-gateway/src/index.ts"]);
   });
 
   it("de SENTRALE LESERNE (`currentModelScope`, `currentServingModel`, `withholdFinanceFromCurrentModel`): ALLE forekomster (import, alias, re-eksport, kall) er pinnet per fil - en ny leser, en alias-import eller en ny gjenbruk må vurderes (aldri i delt arbeid som deles av flere kallere)", () => {
@@ -311,6 +312,8 @@ describe("G: ÉN lokalitetsregel (fiks-runde 1, FIX-7/A80): ingen ny leverandør
     "apps/api/src/run-rate.ts": 1, "apps/api/src/self-model-readers.ts": 1, "apps/api/src/vision-runtime.ts": 1, "apps/api/src/worker-main.ts": 1, "modules/executive/src/ai-mesh/report.ts": 1, "modules/memory/src/embedding.ts": 3,
     "modules/model-gateway/src/capability-registry.ts": 6, "modules/model-gateway/src/council.ts": 3, "modules/model-gateway/src/mesh-smoke.ts": 3, "modules/model-gateway/src/model-gateway.ts": 1,
     "modules/model-gateway/src/override-parser.ts": 1, "modules/model-gateway/src/pricing.ts": 5, "modules/situations/src/assist.ts": 3, "modules/tasks/src/coding.ts": 1, "modules/vision/src/classifier.ts": 1,
+    // WP-E3PP: kun filnavnet `ollama.ts` i listene over beskyttede stier (mønster og sonde), ingen lokalitetsavgjørelse.
+    "modules/self-modification/src/constitution.ts": 1, "modules/self-modification/src/policy.ts": 1,
     "packages/provider-adapters/src/index.ts": 2, "packages/provider-adapters/src/local-llm.ts": 1, "packages/provider-adapters/src/ollama.ts": 1, "packages/provider-adapters/src/scripted.ts": 3
   };
 
