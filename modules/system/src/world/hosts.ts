@@ -43,7 +43,7 @@ export const VENDOR_HOSTS: Readonly<Record<string, KnownHost>> = {
   "gmail.googleapis.com": google("Gmail messages.list/get (lesing)"),
   "sheets.googleapis.com": todo("Sheets"),
   "maps.googleapis.com": todo("Maps"),
-  "people.googleapis.com": todo("People/Contacts"),
+  "people.googleapis.com": google("People connections.list (lesing); søk og skriving er ikke modellert"),
   "googleads.googleapis.com": todo("Google Ads (growth)"),
   "searchconsole.googleapis.com": todo("Search Console (growth)"),
   "analyticsadmin.googleapis.com": todo("Analytics Admin (growth)"),

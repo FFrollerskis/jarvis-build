@@ -11,7 +11,7 @@ import { registerAllVendors, VENDOR_REGISTRARS } from "../../src/world/vendors/i
  * og senker tallet her i samme commit). Å heve tallet krever en bevisst beslutning. Testen under bruker `toBe`, ikke `<=`: reell fremgang
  * MÅ senke tallet her, så luften ikke blir stående igjen som plass for en senere regresjon.
  */
-const UNFAKED_HOSTS_MAX = 46;
+const UNFAKED_HOSTS_MAX = 45;
 
 function productionSourceFiles(): string[] {
   const roots: string[] = [join(REPO_ROOT, "apps", "api", "src"), join(REPO_ROOT, "apps", "voice-gateway", "src"), join(REPO_ROOT, "apps", "browser-gateway", "src")];
