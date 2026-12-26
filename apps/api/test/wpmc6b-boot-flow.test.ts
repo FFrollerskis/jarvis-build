@@ -10,15 +10,17 @@ import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { signDeviceProof } from "@jarvis/contracts";
-import { ProviderVerificationService, runMigrations } from "@jarvis/core";
+import { signDeviceProof, type JobContract } from "@jarvis/contracts";
+import { ConfirmationStore, ProviderVerificationService, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { PgTaskQueue } from "@jarvis/tasks";
 
 /**
  * WP-MC6b FLYTTESTEN med EKTE prosesser: `main.ts` (api), `worker-main.ts` og eier-CLI-en `ai-egress-main.ts` startes som i drift, mot ekte Postgres (runtime-rollen er et NOSUPERUSER-medlem av `jarvis_app`), med `JARVIS_MC_AI_EGRESS`.
  * Den eneste forfalskningen er leverandøren: en HTTPS-server på loopback som `JARVIS_KIMI_URL` peker på (selvsignert sertifikat generert ved kjøring, betrodd via `NODE_EXTRA_CA_CERTS`). Den teller nøyaktig hva som faktisk forlater prosessen.
  *  A. ukjent flaggverdi: api og worker nekter å starte (kode 1), verdien logges aldri.          B. worker starter med enforce og logger porten.
  *  C. enforce: chat til en ikke-registrert vert nektes FØR noe sendes (0 kall hos leverandøren); eieren godkjenner gjennom den ekte CLI-en + provider-verifisering -> samme chat går ut; `policy-set deny` stenger den igjen - uten omstart.
+ *     Et bildekall (api-prosessens ToolGateway) nektes. C2. workerens modellkall og kodejobb nektes. Workerens ToolGateway har ingen produktvei til et medieverktøy og dekkes av strukturvakten (`wpmc6b-ai-callsites`).
  *  D. observe: kallet går ut, «ville nektet» revideres.                                             E. AV: identisk atferd som uten porten (kallet går ut, ingen revisjon, ingen linje).
  * Talesesjonen (`/voice/session/authorize` + `/validate`) bærer Core sin avgjørelse (`egress`) i de samme fasene. IKKE bevist her: tale-gatewayens håndheving (egen test), ekte leverandører (BLOCKED_EXTERNAL), NAS.
  */
@@ -323,9 +325,44 @@ describe("WP-MC6b: ekte prosesser", () => {
     expect((await voiceValidate(base, voiceAfter.body)).body).toMatchObject({ ok: true, egress: { mode: "enforce", allowed: [] } });
     expect((await egressAudit()).length).toBe(rowsAfterDeny);
     expect(rowsBeforeValidate).toBeGreaterThan(0);
+
+    // (5) et bildekall (eierens bekreftelse, utført i api-prosessens ToolGateway) nektes FØR hemmeligheten hentes: nekt av `openai` gjelder også underproduktet. Uten porten ville kallet stoppet på manglende nøkkel i stedet.
+    const call = { tool_id: "openai_images", action: "generate_image", parameters: { prompt: "et rolig fjellvann" } };
+    const card = await new ConfirmationStore(admin).requestPending(call, { tenant_id: TENANT, person_id: PERSON }, ["owner_request"]);
+    const image = await post(base, "/confirmations", { grant_token: await mintGrant(base), action: "decide", parameters: { confirmation_id: card.confirmation_id, decision: "approve" } });
+    expect(image.status).toBe(409);
+    expect(image.body["data"]).toMatchObject({ result: { ok: false, reason: "ai_egress_denied" } });
+    expect((await egressAudit()).at(-1)).toMatchObject({ type: "ai_egress.denied", reason: "org_policy_deny", action: "tool_gateway", payload: { provider_id: "openai_images", service: "image" } });
+    expect(received).toHaveLength(1);
     expect(api.getLog()).not.toContain(FAKE_KEY);
     await killAndWait(api.child);
   }, 600_000);
+
+  it("C2. enforce: modellkallet og kodejobbens direkte nøkkelvei nektes i den EKTE worker-prosessen; ingenting forlater den", async () => {
+    const contract = (task_id: string, agent_profile: "executive" | "coding", data: Record<string, string>): JobContract => ({
+      task_id, owner_person_id: PERSON, tenant_id: TENANT, goal: "Flytttest", acceptance_criteria: ["utført"], input: { data, trust_level: "trusted", provenance: "boot-flow" },
+      allowed_tools: [], allowed_memory_spaces: [], allowed_network_targets: [], agent_profile, model_budget_ore: 100, retry_policy: { max_attempts: 1, backoff_seconds: 0 }, max_steps: 5
+    });
+    const queue = new PgTaskQueue(admin);
+    const before = (await egressAudit()).length;
+    const sent = received.length;
+    const worker = await startAndWait("worker-main.ts", envFor({ [FLAG]: "enforce", JARVIS_GIT_ALLOWED_REPOS: "acme/widget" }), "jarvis-worker started");
+    await queue.enqueue(TENANT, contract("task-egress-exec", "executive", { prompt: MESSAGE }));
+    await queue.enqueue(TENANT, contract("task-egress-code", "coding", { repo_url: "https://github.com/acme/widget" }));
+    const finished = async (): Promise<Array<{ task_id: string; status: string; last_error: string | null }>> => (await admin.query("SELECT task_id, status, last_error FROM tasks ORDER BY task_id")).rows;
+    const deadline = Date.now() + 120_000;
+    while ((await finished()).some((t) => t.status !== "failed" && t.status !== "completed") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 500));
+    const tasks = await finished();
+    expect(tasks.map((t) => [t.task_id, t.status]), worker.getLog().slice(-2500)).toEqual([["task-egress-code", "failed"], ["task-egress-exec", "failed"]]);
+    expect(tasks[0]?.last_error).toContain("ai_egress_denied");
+    const rows = (await egressAudit()).slice(before);
+    expect(rows.every((r) => r.type === "ai_egress.denied")).toBe(true);
+    expect(rows).toContainEqual(expect.objectContaining({ action: "model_gateway", reason: "org_policy_deny", payload: expect.objectContaining({ provider_id: "kimi", service: "llm" }) }));
+    expect(rows).toContainEqual(expect.objectContaining({ action: "coding_agent", payload: expect.objectContaining({ provider_id: "anthropic", service: "llm" }) }));
+    expect(received).toHaveLength(sent);
+    expect(worker.getLog()).not.toContain(FAKE_KEY);
+    await killAndWait(worker.child);
+  }, 300_000);
 
   it("D. observe: kallet går ut som før, «ville nektet» revideres", async () => {
     const port = await freePort();
