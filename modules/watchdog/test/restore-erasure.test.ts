@@ -8,7 +8,7 @@ import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
-import { createPool, runMigrations, verifyAuditTenant } from "@jarvis/core";
+import { createPool, runMigrations, verifyAuditTenant, withTenantTransaction, writeAudit } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { ErasureService, type ErasureScope } from "@jarvis/erasure";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
@@ -67,6 +67,8 @@ const identity = (tenant: string): IdentityContext => ({
 
 async function erase(scope: ErasureScope): Promise<string> {
   const requestId = `req-re-${randomUUID()}`;
+  // Slik produktets sletterute: intensjonen revideres før noe slettes. Journalkontrollen i gjenanvendelsen sammenligner revisjonsradene.
+  await withTenantTransaction(admin, scope.tenant_id, (client) => writeAudit(client, identity(scope.tenant_id), { type: "memory_data.erase_requested", payload: { ledger_id: requestId } }));
   const result = await svc.executeErasure({ scope, requestId, identity: identity(scope.tenant_id) });
   expect(result.status, result.error).toBe("completed");
   return requestId;
@@ -355,5 +357,86 @@ describe("reapply-erasures for en database gjenopprettet med pg_dump", () => {
     expect(done.stdout).toContain('"msg":"restore_erasures_reapplied"');
     await expectErasuresReapplied(target);
     expect((await auditTrace(target, T)).map((r) => r.reason)).toEqual(["ledger_none", "ledger_database"]);
+  });
+
+  /** Gjenoppretter `dirBackup` uten journal i en ny base: det en databasedump gir (basen er ikke registrert). */
+  async function restoredDump(name: string): Promise<pg.Pool> {
+    const target = await freshDatabase(name);
+    await restore(dirBackup, target, { kind: "none" });
+    await target.query("DELETE FROM database_registration");
+    return target;
+  }
+  const registered = (pool: pg.Pool): Promise<number> => count(pool, "SELECT count(*)::int AS n FROM database_registration");
+  const done = (pool: pg.Pool): Promise<number> => count(pool, "SELECT count(*)::int AS n FROM erasure_requests WHERE status = 'completed'");
+
+  it("en journal som ikke går forbi basen (tom, samme kopi eller en annen historie) avvises uten å endre noe, med begge tidspunktene", async () => {
+    const target = await restoredDump("jarvis_t_journal");
+    const before = await marked(target, "zzre-person");
+    const completed = await done(target); // kun slettingen fra før sikkerhetskopien
+    const empty = await freshDatabase("jarvis_t_journal_empty");
+    const same = await restoredDump("jarvis_t_journal_same");
+    for (const [database, code] of [["jarvis_t_journal_empty", "restore_erasure_ledger_missing_newest_row"], ["jarvis_t_journal_same", "restore_erasure_ledger_not_newer"]] as const) {
+      const refused = run("jarvis_t_journal", ["--ledger-db", database]);
+      expect(refused.status, database).toBe(1);
+      const report = JSON.parse(refused.stderr.trim().split("\n").pop()!) as { reason: string; ledger_newest_at: string | null; target_newest_at: string | null };
+      expect(report.reason, database).toBe(code);
+      expect(report.target_newest_at).not.toBeNull();
+      expect(report.ledger_newest_at === null).toBe(database === "jarvis_t_journal_empty");
+    }
+    const older = run("jarvis_t_journal", ["--ledger-backup", dirBefore]);
+    expect(older.status).toBe(1);
+    expect(older.stderr).toContain("restore_erasure_ledger_missing_newest_row");
+    expect(await marked(target, "zzre-person")).toBe(before);
+    expect(await done(target)).toBe(completed);
+    expect(await registered(target)).toBe(0);
+    await empty.query("SELECT 1");
+    await same.query("SELECT 1");
+  });
+
+  it("en base uten revisjonsrader eller fra før migrasjon 317 avvises", async () => {
+    const blank = await freshDatabase("jarvis_t_blank");
+    const refused = run("jarvis_t_blank", ["--ledger-db", "jarvis_source"]);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("restore_target_has_no_audit_rows");
+    expect(await registered(blank)).toBe(0);
+    await blank.query("DROP TABLE database_registration");
+    const old = run("jarvis_t_blank", ["--ledger-db", "jarvis_source"]);
+    expect(old.status).toBe(1);
+    expect(old.stderr).toContain("restore_target_not_migrated");
+  });
+
+  it("en nyere logisk sikkerhetskopi godtas, basen registreres og det skrives ut hvor ny journalen var", async () => {
+    const target = await restoredDump("jarvis_t_cli_backup");
+    const accepted = run("jarvis_t_cli_backup", ["--ledger-backup", dirNewer]);
+    expect(accepted.status, accepted.stderr).toBe(0);
+    const report = JSON.parse(accepted.stdout.trim().split("\n").pop()!) as { ledger_newest_at: string; target_newest_at: string };
+    expect(Date.parse(report.ledger_newest_at)).toBeGreaterThan(Date.parse(report.target_newest_at));
+    await expectErasuresReapplied(target);
+    expect(await registered(target)).toBe(1);
+  });
+
+  it("uten nyere journal (uttrykkelig erklært) registreres basen uten at noe gjenanvendes", async () => {
+    const target = await restoredDump("jarvis_t_cli_none");
+    const accepted = run("jarvis_t_cli_none", ["--no-newer-ledger"]);
+    expect(accepted.status, accepted.stderr).toBe(0);
+    expect(accepted.stdout).toContain('"erasures_reapplied":0');
+    expect(await marked(target, "zzre-person")).toBeGreaterThan(0);
+    expect(await registered(target)).toBe(1);
+  });
+
+  it("en gjenanvendelse som feiler etter at noe er slettet, etterlater ingenting: basen er uendret og ikke registrert", async () => {
+    const target = await restoredDump("jarvis_t_late");
+    const before = await marked(target, "zzre-person");
+    await target.query("CREATE FUNCTION keep_rows() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$");
+    await target.query("CREATE TRIGGER keep_rows BEFORE DELETE ON memory_items FOR EACH ROW EXECUTE FUNCTION keep_rows()");
+    const messages = await count(target, "SELECT count(*)::int AS n FROM messages");
+    const completed = await done(target);
+    const failed = run("jarvis_t_late", ["--ledger-db", "jarvis_source"]);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain("restore_erasure_incomplete");
+    expect(await marked(target, "zzre-person")).toBe(before);
+    expect(await count(target, "SELECT count(*)::int AS n FROM messages")).toBe(messages);
+    expect(await done(target)).toBe(completed);
+    expect(await registered(target)).toBe(0);
   });
 });
