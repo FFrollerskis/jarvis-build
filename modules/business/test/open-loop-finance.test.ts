@@ -151,6 +151,39 @@ describe("D: runSweep inkluderer finans-reglene (Q-27-trygg full sveip)", () => 
   });
 });
 
+describe("F: avsluttet intensjon med avvik - neste handling viser ikke til en ny innsending", () => {
+  const PENDING = (id: string) => `Løs avvik før innsending for betalingsintensjon ${id}`;
+  const CLOSED = (id: string) => `Kontroller avviket hos leverandøren for avsluttet betalingsintensjon ${id}`;
+  const loopOf = async (id: string) => (await openLoops.listOpenLoops(TENANT_A, "business", "open")).find((l) => l.payment_intent_id === id);
+  const close = (id: string) => withMemoryTransaction(appPool, TENANT_A, ["business"], (client) =>
+    client.query(`UPDATE payment_intents SET state = 'cancelled', cancelled_at = now() WHERE payment_intent_id = $1`, [id])
+  );
+
+  it.each(["cancelled", "failed", "settled"])("%s: loopen beholdes, med tekst for en avsluttet intensjon", async (state) => {
+    const id = await insertPaymentIntent(TENANT_A, { state, anomalyFlags: ["SUBMIT_OUTCOME_UNKNOWN"] });
+    await openLoops.detectPaymentAnomalies(TENANT_A, "business");
+    expect((await loopOf(id))?.next_action).toBe(CLOSED(id));
+  });
+
+  it.each(["draft", "submitted", "provider_acknowledged"])("%s: teksten er uendret", async (state) => {
+    const id = await insertPaymentIntent(TENANT_A, { state, anomalyFlags: ["SUBMIT_OUTCOME_UNKNOWN"] });
+    await openLoops.detectPaymentAnomalies(TENANT_A, "business");
+    expect((await loopOf(id))?.next_action).toBe(PENDING(id));
+  });
+
+  it("teksten oppdateres når en ventende intensjon lukkes; en tekst eieren har satt selv beholdes", async () => {
+    const generated = await insertPaymentIntent(TENANT_A, { anomalyFlags: ["SUBMIT_OUTCOME_UNKNOWN"] });
+    const edited = await insertPaymentIntent(TENANT_A, { anomalyFlags: ["SUBMIT_OUTCOME_UNKNOWN"] });
+    await openLoops.detectPaymentAnomalies(TENANT_A, "business");
+    await openLoops.setNextAction(TENANT_A, "business", (await loopOf(edited))!.open_loop_id, "Ring leverandøren på mandag");
+    await close(generated);
+    await close(edited);
+    await openLoops.detectPaymentAnomalies(TENANT_A, "business");
+    expect((await loopOf(generated))?.next_action).toBe(CLOSED(generated));
+    expect((await loopOf(edited))?.next_action).toBe("Ring leverandøren på mandag");
+  });
+});
+
 describe("E: tenant-isolasjon", () => {
   it("TENANT_B faar ALDRI et open loop for TENANT_A sin betalingsintensjon", async () => {
     const id = await insertPaymentIntent(TENANT_A, { anomalyFlags: ["vendor_provider_ref_missing_at_creation"] });

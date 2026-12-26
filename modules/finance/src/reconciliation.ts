@@ -28,6 +28,7 @@ export type ReconciliationFindingKind =
   | "provider_currency_mismatch"
   | "provider_ref_missing"
   | "submit_outcome_unknown"
+  | "closed_intent_provider_activity"
   | "over_refunded"
   | "over_captured"
   | "possible_duplicate_payment"
@@ -40,7 +41,7 @@ export type ReconciliationFindingKind =
 
 /** Funn som beregnes av den LOKALE delen (alltid, ingen credentials). */
 export const LOCAL_FINDING_KINDS: readonly ReconciliationFindingKind[] = [
-  "provider_amount_mismatch", "provider_currency_mismatch", "provider_ref_missing", "submit_outcome_unknown", "over_refunded", "over_captured",
+  "provider_amount_mismatch", "provider_currency_mismatch", "provider_ref_missing", "submit_outcome_unknown", "closed_intent_provider_activity", "over_refunded", "over_captured",
   "possible_duplicate_payment", "settled_unreconciled", "webhook_rejected", "webhook_unprocessed"
 ];
 /** Funn som krever Fiken-lesing. `fiken_posting_missing` krever dessuten en bevist komplett liste. */
@@ -273,8 +274,18 @@ export function detectIntentFindings(rows: readonly IntentRow[], options: Detect
     if (flaggedUnknown || staleReservation) {
       drafts.push({
         ...base, kind: "submit_outcome_unknown", severity: "critical",
-        summary: `Innsending av intensjon ${r.payment_intent_id} (${money} via ${r.provider}) har ukjent utfall - sjekk hos leverandøren FØR noe prøves på nytt`,
+        summary: r.state === "cancelled"
+          ? `Intensjon ${r.payment_intent_id} (${money} via ${r.provider}) er lukket lokalt, men utfallet hos leverandøren er fortsatt ukjent - sjekk der FØR en ny betaling lages`
+          : `Innsending av intensjon ${r.payment_intent_id} (${money} via ${r.provider}) har ukjent utfall - sjekk hos leverandøren FØR noe prøves på nytt`,
         expected: { outcome: "confirmed_or_rejected_by_provider" }, observed: { state: r.state, flagged: flaggedUnknown, reservation_stale: staleReservation }
+      });
+    }
+    // WP-FINFIX1: en avbrutt rad med leverandørkonflikt (flagget settes av webhook-innhentingen og av capture-/avbrytelsesstiene; tilstanden røres aldri).
+    if (r.state === "cancelled" && r.anomaly_flags.includes("PROVIDER_STATE_CONFLICT")) {
+      drafts.push({
+        ...base, kind: "closed_intent_provider_activity", severity: "critical",
+        summary: `Intensjon ${r.payment_intent_id} (${money} via ${r.provider}) er avbrutt i Jarvis, men leverandøren har meldt noe som ikke stemmer med det - sjekk hos leverandøren`,
+        expected: { provider_activity: "consistent_with_cancel" }, observed: { state: r.state, flagged: true }
       });
     }
     if (r.state === "settled" && r.reconciliation_state === "unreconciled" && r.settled_age_days !== null && r.settled_age_days >= options.settledUnreconciledDays) {
@@ -446,7 +457,8 @@ export class FinanceReconciliationService {
                 (EXTRACT(EPOCH FROM (clock_timestamp() - settled_at)) / 86400.0)::float8 AS settled_age_days
            FROM payment_intents
           WHERE tenant_id = $1 AND memory_space_id = $2
-            AND (state IN ('submitted', 'provider_acknowledged', 'settled') OR (state = 'draft' AND anomaly_flags ? 'SUBMIT_OUTCOME_UNKNOWN'))`,
+            AND (state IN ('submitted', 'provider_acknowledged', 'settled') OR (state = 'draft' AND anomaly_flags ? 'SUBMIT_OUTCOME_UNKNOWN')
+                 OR (state = 'cancelled' AND anomaly_flags ?| ARRAY['SUBMIT_OUTCOME_UNKNOWN', 'PROVIDER_STATE_CONFLICT']))`,
         [tenantId, memorySpace]
       );
       drafts.push(...detectIntentFindings((intentRows as Array<Record<string, unknown>>).map((r): IntentRow => ({

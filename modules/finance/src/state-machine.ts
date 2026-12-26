@@ -15,6 +15,8 @@ import type { PaymentIntent, PaymentIntentState, PaymentProvider } from "./types
  * faktisk har rørt en ekstern leverandør - en feilaktig postering
  * korrigeres ved en NY, separat intent, aldri ved å gjenåpne den gamle).
  *
+ * `submitted -> cancelled` (WP-FINFIX1): kun den lokale lukkingen av en innkreving uten leverandørsvar etter nytt-forsøk-vinduet (`localCancelBasis`); ingen annen kaller avbryter en reservert rad.
+ *
  * `provider_acknowledged -> cancelled` lagt til for D-109 (UA-6 Slice 3,
  * Stripe): Stripe sin egen `canceled`-status representerer en BEVISST
  * avbrutt intensjon (ikke et mislykket forsøk) og kan inntreffe ETTER at
@@ -25,7 +27,7 @@ import type { PaymentIntent, PaymentIntentState, PaymentProvider } from "./types
  */
 export const PAYMENT_INTENT_TRANSITIONS: Readonly<Record<PaymentIntentState, readonly PaymentIntentState[]>> = {
   draft: ["submitted", "cancelled"],
-  submitted: ["provider_acknowledged", "failed"],
+  submitted: ["provider_acknowledged", "failed", "cancelled"],
   provider_acknowledged: ["settled", "failed", "cancelled"],
   settled: [],
   failed: [],
@@ -72,8 +74,8 @@ export const LOCAL_CANCEL_SUMMARIES: Readonly<Record<LocalCancelBasis, string>> 
 
 /**
  * Når en ikke-avsluttet intensjon kan avbrytes LOKALT (`null` = avslå, feil lukket). Et utkast som aldri er forsøkt sendt, og en bekreftet betaling leverandøren selv har meldt avsluttet: ingen penger kan flyttes. To bevisste unntak:
- * en innkreving (penger INN, telles aldri) med ukjent utfall og uten referanse, ETTER nytt-forsøk-vinduet (den kan da verken sendes på nytt eller avstemmes), og en bekreftet Fiken-postering (Fiken melder ingen sluttstatus; raden
- * teller fortsatt i budsjettet). Motstridende leverandørmelding (`WEBHOOK_STATE_CONFLICT`/`PROVIDER_STATE_CONFLICT`) avslås alltid.
+ * en innkreving (penger INN, telles aldri) med ukjent utfall og uten referanse, ETTER nytt-forsøk-vinduet (den kan da verken sendes på nytt eller avstemmes) - både som utkast og som reservert uten svar - og en bekreftet Fiken-postering
+ * (Fiken melder ingen sluttstatus; raden teller fortsatt i budsjettet). Motstridende leverandørmelding (`WEBHOOK_STATE_CONFLICT`/`PROVIDER_STATE_CONFLICT`) avslås alltid.
  */
 export function localCancelBasis(
   intent: Pick<PaymentIntent, "state" | "provider" | "provider_ref" | "provider_status" | "first_submit_attempt_at" | "anomaly_flags">,
@@ -81,11 +83,13 @@ export function localCancelBasis(
 ): LocalCancelBasis | null {
   const flags: readonly string[] = intent.anomaly_flags ?? [];
   if (flags.includes("WEBHOOK_STATE_CONFLICT") || flags.includes("PROVIDER_STATE_CONFLICT")) return null;
+  const unansweredCollection = retryWindowExpired && intent.provider_ref === null && (FINANCE_ORG_COLLECTION_PROVIDERS as readonly string[]).includes(intent.provider);
   if (intent.state === "draft") {
     if (intent.provider_ref !== null) return null;
     if (intent.first_submit_attempt_at === null && !flags.includes("SUBMIT_OUTCOME_UNKNOWN")) return "never_sent";
-    return retryWindowExpired && (FINANCE_ORG_COLLECTION_PROVIDERS as readonly string[]).includes(intent.provider) ? "collection_outcome_unknown" : null;
+    return unansweredCollection ? "collection_outcome_unknown" : null;
   }
+  if (intent.state === "submitted") return unansweredCollection ? "collection_outcome_unknown" : null;
   if (intent.state !== "provider_acknowledged" || intent.provider_ref === null) return null;
   if (PROVIDER_TERMINAL_NO_MONEY_STATUSES.includes(intent.provider_status ?? "")) return "provider_closed";
   return intent.provider === "fiken" ? "fiken_posting" : null;

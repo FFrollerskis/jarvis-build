@@ -26,9 +26,9 @@ Koblet:
 - et utkast som aldri er forsøkt sendt;
 - en bekreftet betaling leverandøren selv har meldt avsluttet (`canceled`, `CANC`, `RJCT`, `CANCELLED`, `TERMINATED`, `EXPIRED`, `ABORTED`; Vipps-captures stopper likevel);
 - en bekreftet Fiken-postering: Fiken melder ingen sluttstatus, bilaget består og håndteres i Fiken, og raden teller fortsatt i budsjettet;
-- et Stripe/Vipps-utkast med ukjent utfall og uten leverandørreferanse, ETTER nytt-forsøk-vinduet (23 t fra første forsøk): hendelsen sier at utfallet er ukjent og må kontrolleres hos leverandøren, og flagget beholdes.
+- en Stripe/Vipps-betaling med ukjent utfall og uten leverandørreferanse (utkast, eller reservert uten svar, WPFINFIX1), ETTER nytt-forsøk-vinduet (23 t fra første forsøk): hendelsen sier at utfallet er ukjent og må kontrolleres hos leverandøren, og flagget beholdes.
 
-Alt annet avvises (`kan_ikke_avbryte: ...`), blant annet sendt/reservert, ukjent utfall ellers og motstridende leverandørmelding. Gjentatt avbrytelse av en kansellert intensjon gjør ingenting. `finance_vipps` har egen avbrytelse hos leverandøren.
+Alt annet avvises (`kan_ikke_avbryte: ...`), blant annet sendt/reservert innenfor vinduet, ukjent utfall ellers og motstridende leverandørmelding. Gjentatt avbrytelse av en kansellert intensjon gjør ingenting. `finance_vipps.cancel_payment` følger de samme reglene når intensjonen ikke har leverandørreferanse; med referanse avbrytes den hos leverandøren.
 
 Skript som bygger `FinanceService` uten porten (`modules/finance/scripts/*-live.ts`, `modules/finance/scripts/stripe-real-payment-acceptance.ts`, `modules/executive/scripts/d174-executive-control-surface-live.ts`) håndhever ikke budsjettet: de er manuelle verifiseringsskript, ikke produksjonsveier.
 
@@ -157,7 +157,7 @@ PARTIAL:
 - Historikk i en annen valuta eller med uleselig kategori telles ikke i forbruket.
 - Refusjoner reduserer ikke forbruket.
 - Intensjoner uten noen av tidsstemplene i punkt 4 telles i hver inneværende periode.
-- En sendt/reservert intensjon og et ukjent utfall hos Fiken/Neonomics kan ikke avbrytes lokalt (avvises; ingen egen lukkekommando i del a). Den teller i perioden den ble forsøkt sendt til leverandøren har meldt utfallet. En Stripe/Vipps-intensjon som står igjen i `submitted` etter et avbrutt kall har heller ingen lokal utvei.
+- En sendt/reservert intensjon og et ukjent utfall hos Fiken/Neonomics kan ikke avbrytes lokalt (avvises; ingen egen lukkekommando i del a). Den teller i perioden den ble forsøkt sendt til leverandøren har meldt utfallet. En Stripe/Vipps-intensjon som står igjen i `submitted` kan lukkes etter nytt-forsøk-vinduet (`WPFINFIX1_BETALINGSREGLER.md`).
 - Signalene er kun logglinjer (ingen hendelse i Security Event Plane).
 
 DEFERRED:
