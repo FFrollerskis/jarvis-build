@@ -4,6 +4,7 @@
  */
 import type pg from "pg";
 import {
+  AI_DATA_CLASSES,
   AI_ENDPOINT_HOST_RE,
   AI_EGRESS_SERVICES,
   AI_ORG_POLICY_DECISIONS,
@@ -287,8 +288,29 @@ export interface AdminWriteContext {
   readonly now?: Date | undefined;
 }
 
+/** Lister sammenlignes uten hensyn til rekkefølge: kun en EKTE endring teller. */
+const sameValues = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
+
+const scalarChanged = (pairs: ReadonlyArray<readonly [string | null | undefined, string | null]>): boolean => pairs.some(([next, before]) => next !== undefined && next !== before);
+
+/** En godkjenning som ikke lenger gjelder: ingen gammel evidens skal se ut som en gjeldende. */
+const RESET_VERIFICATION = { verification_status: "NOT_VERIFIED", verified_at: null, verification_expires_at: null, verification_owner: null, evidence_ref: null } as const;
+
+/**
+ * Vilkårene en godkjenning gjelder for. Endres ett av dem (eller økes taket) i en versjon UTEN ny verifisering, gjelder den gamle evidensen ikke lenger: raden blir NOT_VERIFIED (kun strammere). Aktivering, deaktivering og lavere tak rører ikke godkjenningen.
+ */
+function registryTermsChanged(change: RegistryChange, previous: AiProviderRegistryRecord): boolean {
+  return scalarChanged([
+    [change.legal_entity, previous.legal_entity], [change.dpa_status, previous.dpa_status], [change.transfer_basis, previous.transfer_basis], [change.training_use, previous.training_use],
+    [change.retention_terms, previous.retention_terms], [change.zero_retention, previous.zero_retention]
+  ])
+    || (change.regions !== undefined && !sameValues(change.regions, previous.regions))
+    || (change.endpoint_hosts !== undefined && !sameValues(change.endpoint_hosts, previous.endpoint_hosts))
+    || (change.max_data_class !== undefined && AI_DATA_CLASSES.indexOf(change.max_data_class) > AI_DATA_CLASSES.indexOf(previous.max_data_class));
+}
+
 /** ADMIN: ny versjon av en registerrad (aldri UPDATE). Kun leverandører/tjenester som allerede finnes; en ny leverandør kommer med kode og migrasjon (D-64). */
-export async function publishRegistryVersion(pool: pg.Pool, change: RegistryChange, context: AdminWriteContext): Promise<{ readonly version: number; readonly record: AiProviderRegistryRecord }> {
+export async function publishRegistryVersion(pool: pg.Pool, change: RegistryChange, context: AdminWriteContext): Promise<{ readonly version: number; readonly record: AiProviderRegistryRecord; readonly verification_reset: boolean }> {
   if (!PROVIDER_SLUG_RE.test(change.provider_id) || !(AI_EGRESS_SERVICES as readonly string[]).includes(change.service)) throw new AiEgressStoreError("invalid_input", ["provider_or_service_invalid"]);
   if (!REASON_RE.test(context.change_reason)) throw new AiEgressStoreError("invalid_input", ["change_reason_invalid"]);
   for (const host of change.endpoint_hosts ?? []) if (!AI_ENDPOINT_HOST_RE.test(host)) throw new AiEgressStoreError("invalid_input", ["endpoint_host_invalid"]);
@@ -301,7 +323,8 @@ export async function publishRegistryVersion(pool: pg.Pool, change: RegistryChan
     const raw = latest.rows[0] as Record<string, unknown> | undefined;
     if (raw === undefined) throw new AiEgressStoreError("unknown_entry");
     const previous = toRegistryRecord(raw);
-    const v = verificationFields(change.verification, previous, now);
+    const reset = change.verification === undefined && previous.verification_status === "VERIFIED" && registryTermsChanged(change, previous);
+    const v = reset ? RESET_VERIFICATION : verificationFields(change.verification, previous, now);
     const version = previous.registry_version + 1;
     const inserted = await client.query(
       `INSERT INTO model_provider_registry (${REGISTRY_COLUMNS.replace(", created_at", "")})
@@ -321,9 +344,9 @@ export async function publishRegistryVersion(pool: pg.Pool, change: RegistryChan
     const record = toRegistryRecord(inserted.rows[0] as Record<string, unknown>);
     await writeAudit(client, { tenant_id: context.audit_tenant_id, person_id: context.actor_person_id }, {
       type: "ai_egress.registry_changed", tool_id: "ai_egress", action: "registry_publish", reason: context.change_reason,
-      payload: { provider_id: record.provider_id, service: record.service, version, verification_status: record.verification_status, max_data_class: record.max_data_class, enabled: record.enabled }
+      payload: { provider_id: record.provider_id, service: record.service, version, verification_status: record.verification_status, max_data_class: record.max_data_class, enabled: record.enabled, ...(reset ? { verification_reset: true } : {}) }
     });
-    return { version, record };
+    return { version, record, verification_reset: reset };
   });
 }
 
@@ -337,8 +360,8 @@ export interface SubprocessorChange {
   readonly verification?: VerificationChange | undefined;
 }
 
-/** ADMIN: ny versjon av en underdatabehandler (eller en ny; da kreves navn og rolle). */
-export async function publishSubprocessorVersion(pool: pg.Pool, change: SubprocessorChange, context: AdminWriteContext): Promise<{ readonly version: number; readonly record: SubprocessorRecord }> {
+/** ADMIN: ny versjon av en underdatabehandler (eller en ny; da kreves navn og rolle). Endres leverandør, rolle, sted eller overføringsvurdering uten ny verifisering, blir en `VERIFIED` rad `NOT_VERIFIED`. */
+export async function publishSubprocessorVersion(pool: pg.Pool, change: SubprocessorChange, context: AdminWriteContext): Promise<{ readonly version: number; readonly record: SubprocessorRecord; readonly verification_reset: boolean }> {
   if (!PROVIDER_SLUG_RE.test(change.subprocessor_id)) throw new AiEgressStoreError("invalid_input", ["subprocessor_id_invalid"]);
   if (change.provider_id !== undefined && change.provider_id !== null && !PROVIDER_SLUG_RE.test(change.provider_id)) throw new AiEgressStoreError("invalid_input", ["provider_invalid"]);
   if (!REASON_RE.test(context.change_reason)) throw new AiEgressStoreError("invalid_input", ["change_reason_invalid"]);
@@ -350,8 +373,10 @@ export async function publishSubprocessorVersion(pool: pg.Pool, change: Subproce
     const raw = latest.rows[0] as Record<string, unknown> | undefined;
     const previous = raw === undefined ? null : toSubprocessorRecord(raw);
     if (previous === null && (change.display_name === undefined || change.role === undefined)) throw new AiEgressStoreError("invalid_input", ["new_subprocessor_needs_name_and_role"]);
-    const base = previous ?? { verification_status: "NOT_VERIFIED", verified_at: null, verification_expires_at: null, verification_owner: null, evidence_ref: null };
-    const v = verificationFields(change.verification, base, now);
+    const base = previous ?? RESET_VERIFICATION;
+    const reset = change.verification === undefined && previous !== null && previous.verification_status === "VERIFIED"
+      && scalarChanged([[change.provider_id, previous.provider_id], [change.role, previous.role], [change.processing_location, previous.processing_location], [change.transfer_review, previous.transfer_review]]);
+    const v = reset ? RESET_VERIFICATION : verificationFields(change.verification, base, now);
     const version = (previous?.version ?? 0) + 1;
     const inserted = await client.query(
       `INSERT INTO subprocessors (${SUBPROCESSOR_COLUMNS.replace(", created_at", "")})
@@ -370,9 +395,9 @@ export async function publishSubprocessorVersion(pool: pg.Pool, change: Subproce
     const record = toSubprocessorRecord(inserted.rows[0] as Record<string, unknown>);
     await writeAudit(client, { tenant_id: context.audit_tenant_id, person_id: context.actor_person_id }, {
       type: "ai_egress.subprocessor_changed", tool_id: "ai_egress", action: "subprocessor_publish", reason: context.change_reason,
-      payload: { subprocessor_id: record.subprocessor_id, provider_id: record.provider_id, version, verification_status: record.verification_status }
+      payload: { subprocessor_id: record.subprocessor_id, provider_id: record.provider_id, version, verification_status: record.verification_status, ...(reset ? { verification_reset: true } : {}) }
     });
-    return { version, record };
+    return { version, record, verification_reset: reset };
   });
 }
 

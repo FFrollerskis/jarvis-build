@@ -258,6 +258,58 @@ describe("C: porten mot databasen (runtime-rollen)", () => {
     expect(await verdictReason(llm(t, "kimi", { ...low, endpoint_host: "kimi.proxy.example" }))).toBe("endpoint_not_registered");
   });
 
+  it("vert, trening, DPA, region og andre vilkår (eller høyere tak) endret uten ny verifisering nullstiller godkjenningen; uendrede vilkår, aktivering og lavere tak beholder den", async () => {
+    type Change = Omit<Parameters<typeof publishRegistryVersion>[1], "provider_id" | "service">;
+    const publish = (change: Change) => publishRegistryVersion(kit.db.admin, { provider_id: "runway", service: "video", ...change }, admin());
+    const approval = (evidence: string) => ({ status: "VERIFIED" as const, evidence_ref: evidence, verification_owner: "platform_owner" });
+    const verify = () => publish({
+      verification: approval("doc:terms"), max_data_class: "S1", legal_entity: "Vendor Inc.", regions: ["eu", "us"], dpa_status: "APPROVED", transfer_basis: "EU_PROCESSING", training_use: "NONE",
+      retention_terms: "DAYS_30", zero_retention: "AVAILABLE", endpoint_hosts: ["api.vendor.example"]
+    });
+    await verify();
+    const unchanged: Change[] = [{ enabled: false }, { enabled: true }, { endpoint_hosts: ["api.vendor.example"] }, { regions: ["us", "eu"] }, { dpa_status: "APPROVED" }, { training_use: "NONE" }, { legal_entity: "Vendor Inc." }, { max_data_class: "S1" }, { max_data_class: "S0" }];
+    for (const change of unchanged) {
+      const out = await publish(change);
+      expect(out.verification_reset, JSON.stringify(change)).toBe(false);
+      expect(out.record, JSON.stringify(change)).toMatchObject({ verification_status: "VERIFIED", evidence_ref: "doc:terms" });
+    }
+    const changed: Change[] = [
+      { endpoint_hosts: ["other.example"] }, { endpoint_hosts: [] }, { regions: ["us"] }, { dpa_status: "NOT_APPLICABLE" }, { transfer_basis: "SCC" }, { training_use: "ALLOWED" }, { retention_terms: "DAYS_90" },
+      { zero_retention: "NOT_AVAILABLE" }, { legal_entity: "Other Inc." }, { legal_entity: null }, { max_data_class: "S2" }
+    ];
+    for (const change of changed) {
+      await verify();
+      const out = await publish(change);
+      expect(out.verification_reset, JSON.stringify(change)).toBe(true);
+      expect(out.record, JSON.stringify(change)).toMatchObject({ verification_status: "NOT_VERIFIED", evidence_ref: null, verified_at: null, verification_owner: null, verification_expires_at: null });
+    }
+    await verify();
+    const renewed = await publish({ endpoint_hosts: ["new.example"], verification: approval("doc:new") });
+    expect(renewed.verification_reset).toBe(false);
+    expect(renewed.record).toMatchObject({ verification_status: "VERIFIED", evidence_ref: "doc:new", endpoint_hosts: ["new.example"] });
+    const audit = await kit.auditRows(A, "ai_egress.registry_changed");
+    expect(audit.filter((r) => (r.payload as Record<string, unknown>)["verification_reset"] === true)).toHaveLength(changed.length);
+  });
+
+  it("underdatabehandler: leverandør, rolle, sted eller overføringsvurdering endret uten ny verifisering nullstiller godkjenningen; navn og uendrede verdier ikke", async () => {
+    type Change = Omit<Parameters<typeof publishSubprocessorVersion>[1], "subprocessor_id">;
+    const publish = (change: Change) => publishSubprocessorVersion(kit.db.admin, { subprocessor_id: "runway_sub", ...change }, admin());
+    const approval = { status: "VERIFIED" as const, evidence_ref: "doc:sub", verification_owner: "platform_owner" };
+    const verify = () => publish({ provider_id: "runway", display_name: "Sub", role: "model_subprocessor", processing_location: "eu", transfer_review: "REVIEWED", verification: approval });
+    await verify();
+    for (const change of [{}, { display_name: "Sub New" }, { processing_location: "eu" }, { provider_id: "runway" }, { role: "model_subprocessor" }] as Change[]) {
+      const out = await publish(change);
+      expect(out.verification_reset, JSON.stringify(change)).toBe(false);
+      expect(out.record.verification_status, JSON.stringify(change)).toBe("VERIFIED");
+    }
+    for (const change of [{ processing_location: "us" }, { transfer_review: "NOT_VERIFIED" }, { role: "infrastructure" }, { provider_id: null }] as Change[]) {
+      await verify();
+      const out = await publish(change);
+      expect(out.verification_reset, JSON.stringify(change)).toBe(true);
+      expect(out.record, JSON.stringify(change)).toMatchObject({ verification_status: "NOT_VERIFIED", evidence_ref: null, verified_at: null });
+    }
+  });
+
   it("publisering avviser hemmelighets-lignende evidens, ukjent leverandør og manglende bevis", async () => {
     const run = (change: Parameters<typeof publishRegistryVersion>[1]) => publishRegistryVersion(kit.db.admin, change, admin()).then(() => "ok", (e: AiEgressStoreError) => `${e.code}:${e.problems.join(",")}`);
     const secretLike = ["sk", "live", "x".repeat(40)].join("_");

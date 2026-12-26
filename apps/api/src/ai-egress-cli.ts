@@ -7,7 +7,7 @@ import {
 } from "@jarvis/contracts";
 import {
   AI_ORG_POLICY_REASON_CODES, AiEgressStoreError, appendOrgModelPolicy, listAiProviderRegistry, listOrgModelPolicies, listSubprocessors, publishRegistryVersion, publishSubprocessorVersion, readAiEgressFacts, redactForLog, withTenantTransaction,
-  type AiOrgPolicyReasonCode, type AiProviderRegistryRecord, type VerificationChange
+  type AiOrgPolicyReasonCode, type AiProviderRegistryRecord, type SubprocessorRecord, type VerificationChange
 } from "@jarvis/core";
 import { terminalSafe } from "./device-trust-cli.ts";
 
@@ -118,19 +118,30 @@ const PROBES: ReadonlyArray<{ readonly cls: AiDataClass; readonly sensitivity: D
   { cls: "S2", sensitivity: "PRIVATE" }
 ];
 
-function registryLine(r: AiProviderRegistryRecord): string {
-  return `  ${r.provider_id}/${r.service} v${r.registry_version}: ${r.locality}, tak ${r.max_data_class}, ${r.verification_status}${r.verification_expires_at === null ? "" : ` (utløper ${r.verification_expires_at})`}, ${r.enabled ? "aktiv" : "DEAKTIVERT"}${r.endpoint_hosts.length > 0 ? `, verter ${r.endpoint_hosts.join(",")}` : ""}`;
+const orDash = (value: string | null): string => (value === null || value === "" ? "-" : value);
+
+/** To linjer per rad: avgjørende felt, og alle vilkårsfeltene en godkjenning gjelder for. */
+function registryLines(r: AiProviderRegistryRecord): readonly string[] {
+  return [
+    `  ${r.provider_id}/${r.service} v${r.registry_version}: ${r.locality}, tak ${r.max_data_class}, ${r.verification_status}${r.verification_expires_at === null ? "" : ` (utløper ${r.verification_expires_at})`}, ${r.enabled ? "aktiv" : "DEAKTIVERT"}${r.endpoint_hosts.length > 0 ? `, verter ${r.endpoint_hosts.join(",")}` : ""}`,
+    `      selskap ${orDash(r.legal_entity)}; regioner ${orDash(r.regions.join(","))}; DPA ${r.dpa_status}; overføring ${r.transfer_basis}; trening ${r.training_use}; oppbevaring ${r.retention_terms}; zero-retention ${r.zero_retention}; evidens ${orDash(r.evidence_ref)}; ansvarlig ${orDash(r.verification_owner)}`
+  ];
 }
+
+const subprocessorLine = (s: SubprocessorRecord): string =>
+  `${s.subprocessor_id} v${s.version}: ${s.provider_id ?? "plattform"}, ${s.role}, ${s.verification_status}${s.verification_expires_at === null ? "" : ` (utløper ${s.verification_expires_at})`}; sted ${s.processing_location}; overføringsvurdering ${s.transfer_review}; evidens ${orDash(s.evidence_ref)}; ansvarlig ${orDash(s.verification_owner)}`;
+
+const RESET_NOTE = "MERK: vilkårene endres uten ny verifisering, så den gamle godkjenningen nullstilles til NOT_VERIFIED. Legg til --verification VERIFIED --evidence <ref> --owner <ref> hvis du har kontrollert de nye vilkårene.";
 
 async function status(ctx: AiEgressCliContext, tenantId: string | undefined): Promise<number> {
   const problems = aiEgressConfigProblems(ctx.env);
   ctx.io.out(`${MC_AI_EGRESS_ENV}: ${problems.length > 0 ? "UGYLDIG verdi (api, worker og voice nekter å starte)" : aiEgressMode(ctx.env)}`);
   const registry = await listAiProviderRegistry(ctx.pool);
   ctx.io.out(`Leverandørregisteret (${registry.length}):`);
-  for (const row of registry) ctx.io.out(registryLine(row));
+  for (const row of registry) for (const line of registryLines(row)) ctx.io.out(line);
   const subprocessors = await listSubprocessors(ctx.pool);
   ctx.io.out(`Underdatabehandlere (${subprocessors.length}):`);
-  for (const s of subprocessors) ctx.io.out(`  ${s.subprocessor_id} v${s.version}: ${s.provider_id ?? "plattform"}, ${s.role}, ${s.verification_status}`);
+  for (const s of subprocessors) ctx.io.out(`  ${subprocessorLine(s)}`);
   if (tenantId === undefined) return 0;
   const now = (ctx.now ?? (() => new Date()))();
   ctx.io.out(`Avgjørelse nå for ${tenantId} (S1 = lavsensitivt, S2 = personlig/forretningsmessig; S3 går aldri ut):`);
@@ -212,7 +223,8 @@ async function registrySet(ctx: AiEgressCliContext, flags: Record<string, string
     ...(flags["legal-entity"] !== undefined ? { legal_entity: flags["legal-entity"] } : {})
   }, writeContext(ctx, flags["reason"] as string, mode === "dry_run"));
   ctx.io.out(`${mode === "dry_run" ? "DRY-RUN" : "Skrevet"}:`);
-  ctx.io.out(registryLine(result.record));
+  for (const line of registryLines(result.record)) ctx.io.out(line);
+  if (result.verification_reset) ctx.io.out(RESET_NOTE);
   if (mode === "dry_run") ctx.io.out(`Ingenting er endret. Utfør med: --confirm ${provider}/${service}`);
   return 0;
 }
@@ -231,7 +243,8 @@ async function subprocessorSet(ctx: AiEgressCliContext, flags: Record<string, st
     ...(flags["transfer-review"] !== undefined ? { transfer_review: flags["transfer-review"] } : {}),
     ...(verification !== undefined ? { verification } : {})
   }, writeContext(ctx, flags["reason"] as string, mode === "dry_run"));
-  ctx.io.out(`${mode === "dry_run" ? "DRY-RUN" : "Skrevet"}: ${result.record.subprocessor_id} v${result.version}: ${result.record.provider_id ?? "plattform"}, ${result.record.role}, ${result.record.verification_status}`);
+  ctx.io.out(`${mode === "dry_run" ? "DRY-RUN" : "Skrevet"}: ${subprocessorLine(result.record)}`);
+  if (result.verification_reset) ctx.io.out(RESET_NOTE);
   if (mode === "dry_run") ctx.io.out(`Ingenting er endret. Utfør med: --confirm ${id}`);
   return 0;
 }

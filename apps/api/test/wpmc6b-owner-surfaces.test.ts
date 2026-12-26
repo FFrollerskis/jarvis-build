@@ -164,6 +164,34 @@ describe("CLI mot databasen", () => {
     expect((await listSubprocessors(kit.db.admin)).find((s) => s.subprocessor_id === "edge_x")).toMatchObject({ version: 1, provider_id: "anthropic", verification_status: "VERIFIED" });
   });
 
+  it("registry-set uten --verification nullstiller godkjenningen når et vilkår endres; dry-run og status viser alle vilkårsfeltene", async () => {
+    const reg = (extra: string[], confirm = false) => cli(["registry-set", "--provider", "deepgram", "--service", "stt", "--reason", "terms_changed", ...extra, ...(confirm ? ["--confirm", "deepgram/stt"] : [])]);
+    const verify = () => reg(["--verification", "VERIFIED", "--evidence", "doc-dg-1", "--owner", "platform_operator", "--endpoint-hosts", "api.vendor.example", "--regions", "eu", "--dpa", "APPROVED", "--training", "NONE"], true);
+    expect((await verify()).code).toBe(0);
+    const before = await snapshot();
+    const dry = await reg(["--training", "ALLOWED"]);
+    expect(dry.code).toBe(0);
+    expect(dry.out).toContain("DRY-RUN");
+    expect(dry.out).toContain("deepgram/stt v");
+    expect(dry.out).toContain("NOT_VERIFIED");
+    expect(dry.out).toContain("MERK: vilkårene endres uten ny verifisering");
+    for (const term of ["selskap -", "regioner eu", "DPA APPROVED", "overføring NOT_VERIFIED", "trening ALLOWED", "oppbevaring NOT_VERIFIED", "zero-retention UNKNOWN", "evidens -", "ansvarlig -", "verter api.vendor.example"]) expect(dry.out, term).toContain(term);
+    expect(await snapshot()).toBe(before);
+    const done = await reg(["--endpoint-hosts", "other.example"], true);
+    expect(done.out).toContain("MERK");
+    expect((await listAiProviderRegistry(kit.db.admin)).find((r) => r.provider_id === "deepgram")).toMatchObject({ verification_status: "NOT_VERIFIED", evidence_ref: null, endpoint_hosts: ["other.example"] });
+    // uten vilkårsendring beholdes godkjenningen, og det sies ingenting om nullstilling
+    expect((await verify()).code).toBe(0);
+    const same = await reg(["--regions", "eu", "--enabled", "true"], true);
+    expect(same.code).toBe(0);
+    expect(same.out).not.toContain("MERK");
+    expect((await listAiProviderRegistry(kit.db.admin)).find((r) => r.provider_id === "deepgram")).toMatchObject({ verification_status: "VERIFIED", evidence_ref: "doc-dg-1" });
+    const status = await cli(["status"]);
+    for (const term of ["regioner eu", "DPA APPROVED", "trening NONE", "evidens doc-dg-1", "ansvarlig platform_operator"]) expect(status.out, term).toContain(term);
+    expect(status.out).toContain("sted ");
+    expect(status.out).toContain("overføringsvurdering ");
+  });
+
   it("en databasefeil gir kode 3 og ingen rå verdier (ukjent tenant)", async () => {
     const result = await cli(["policy-set", "--tenant", "tenant-finnes-ikke", "--provider", "openai", "--decision", "deny", "--reason", "incident", "--confirm", "tenant-finnes-ikke"]);
     expect(result.code).toBe(3);
