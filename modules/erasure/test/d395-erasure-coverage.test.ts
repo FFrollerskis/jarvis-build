@@ -79,6 +79,10 @@ const BASELINE_REASON: Record<string, string> = {
   // APPEND_ONLY_EVIDENCE: revisjons-/bevistabeller (append-only eller replay-vern); sletting er en eierbeslutning om oppbevaring/juridisk grunnlag (JARVIS-074/030), ikke en teknisk lapp
   action_confirmations: "APPEND_ONLY_EVIDENCE",
   approvals: "APPEND_ONLY_EVIDENCE",
+  // WP-MC13b (migrasjon 180): kjede, sjekkpunkter og genesis er bevis for integriteten til `audit_events` og inneholder ingen innhold eller personreferanser.
+  audit_chain_genesis: "APPEND_ONLY_EVIDENCE",
+  audit_checkpoints: "APPEND_ONLY_EVIDENCE",
+  audit_event_chain: "APPEND_ONLY_EVIDENCE",
   audit_events: "APPEND_ONLY_EVIDENCE",
   // WP-EV18 (migrasjon 284, HF2 EV-18 del a): registeret over lærte evner. Alle fire tabellene er append-only (trigger; `jarvis_app` har kun SELECT og INSERT) og ligger i en hash-kjede per tenant: å slette en rad bryter kjeden
   // (`capability_registry_verify` og TypeScript-verifiseringen melder bruddet). PRESIS: tabellene er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`) -

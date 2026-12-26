@@ -105,6 +105,11 @@ export interface LintConfig {
   readonly tenantSetting: string;
   /** Innstillingen en USER_OWNED-policy avgrenses mot (`person_id = current_setting(..)`). */
   readonly personSetting: string;
+  /**
+   * D-537 (WP-MC13b): append-only bevistabeller som MED VILJE har `tenant_id` uten FK mot `tenants` (revisjonsbevis skal verken blokkeres av eller kaskadere med sletting av en tenant). Unntaket gjelder KUN
+   * så lenge runtime-rollen verken kan endre, slette eller tømme tabellen (heller ikke per kolonne); ellers melder `tenant_fk_missing` som før.
+   */
+  readonly appendOnlyEvidenceTables: ReadonlySet<string>;
 }
 
 export const DEFAULT_LINT_CONFIG: LintConfig = {
@@ -112,7 +117,8 @@ export const DEFAULT_LINT_CONFIG: LintConfig = {
   definerRole: "jarvis_definer",
   trustedPolicyRoles: new Set(["jarvis_definer"]),
   tenantSetting: "jarvis.tenant_id",
-  personSetting: "jarvis.person_id"
+  personSetting: "jarvis.person_id",
+  appendOnlyEvidenceTables: new Set(["audit_event_chain", "audit_checkpoints", "audit_chain_genesis"])
 };
 
 export interface LintInput {
@@ -413,7 +419,8 @@ export function lintCatalog(input: LintInput): Violation[] {
           add("org_no_tenant_id", table, "", `ORG_OWNED-tabellen ${table} har ingen tenant_id-kolonne.`);
         } else {
           if (!tenantCol.notNull) add("tenant_id_nullable", table, "", `${table}.tenant_id er ikke NOT NULL: en rad uten tenant er usynlig for alle policyer men kan likevel eksistere.`);
-          if (table !== "tenants" && !isAnchored(table)) add("tenant_fk_missing", table, "", `${table}.tenant_id har ingen FK til tenants (direkte eller via sammensatt FK til en forankret ORG_OWNED-tabell).`);
+          const evidence = cfg.appendOnlyEvidenceTables.has(table) && priv !== undefined && !priv.update && !priv.delete && !priv.truncate && !cols.some((c) => c.runtime.update);
+          if (table !== "tenants" && !isAnchored(table) && !evidence) add("tenant_fk_missing", table, "", `${table}.tenant_id har ingen FK til tenants (direkte eller via sammensatt FK til en forankret ORG_OWNED-tabell).`);
           const indexed = catalog.indexes.some((i) => i.table === table && i.valid && !i.partial && !i.hasExpressions && i.method === "btree" && i.columns[0] === "tenant_id");
           if (!indexed) add("tenant_index_missing", table, "", `${table} har ingen gyldig btree-indeks med tenant_id som første kolonne (RLS-filteret gir seq-scan).`);
         }
