@@ -4,16 +4,17 @@ import {
   type ApiHandle, type ModelCall, type Row, type TenantSeed
 } from "../../../src/index.ts";
 import { extractionReply, memoryBlock, modelIdle, runtimeRows, textOf } from "../../support/memory-flow.ts";
+import { backupDatabase, queryDatabase, reapplyErasuresCli, restoreDatabase, tablesContaining } from "../../support/restore-flow.ts";
 
 /**
- * ME-05 (DELBEVIS): eierens eksport og sletting av minne over den ekte ruten `POST /owner/memory-data` (klasse D). Ekte api-prosess, ekte Postgres under RLS; minnene
- * lages gjennom den vanlige samtaleveien (modellen er FakeWorld).
+ * ME-05: eierens eksport og sletting av minne over den ekte ruten `POST /owner/memory-data` (klasse D), og gjenoppretting etterpå. Ekte api-prosess, ekte Postgres under RLS; minnene lages gjennom den vanlige
+ * samtaleveien (modellen er FakeWorld). Gjenopprettingen er ekte `pg_dump`/`pg_restore` (verten må ha `postgresql-client`) og eier-CLI-en `reapply-erasures`.
  *
- * Bevist: eksporten inneholder eierens minner (aldri en annen tenants); uten eier, gyldig grant, step-up (talekanal nektes) og bekreftet slettplan skjer ingenting;
- * med planens digest slettes minneområdet (`memory_space` personal: minner, vektorer, episoder, profil), med kvittering og revisjon uten innhold; et spørsmål i en ny
- * samtale finner ingenting, samme nøkkel sletter ikke på nytt, og en annen tenant er urørt.
- * IKKE bevist (radtittelen dekker mer): re-applisering av sletting etter restore er ikke koblet inn i noen prosess. Person-omfanget har kjente hull som slettplanen selv
- * oppgir til eieren (`person_scope_memory_gaps`), og bevises derfor ikke her. Samtalemeldingene har ikke noe minneområde og beholdes ved dette omfanget.
+ * Bevist: eksporten inneholder eierens minner (aldri en annen tenants); uten eier, gyldig grant, step-up (talekanal nektes) og bekreftet slettplan skjer ingenting; med planens digest slettes minneområdet
+ * (`memory_space` personal); samme nøkkel sletter ikke på nytt. En plan som ikke lenger stemmer godkjennes ikke. Personomfanget sletter nøyaktig det planen lister (samtaler, episoder, vektorer, graf og kilder
+ * med), ingen rad i basen bærer innholdet etterpå, og en ny samtale finner ingenting. En kopi tatt før slettingen inneholder innholdet til CLI-en har utført slettingen på nytt og registrert det; uten journalvalg
+ * eller med en eldre journal endres ingenting. En annen tenant er urørt, også i den gjenopprettede basen.
+ * IKKE bevist: kopiering og gjenoppretting på NAS-en, og den logiske restoren (`BackupService`, dekket av modultester). Ved `pg_dump` er gjenanvendelsen et eget eierskritt. Tenant-omfanget kjøres ikke her.
  */
 const flow = defineFlow("ME-05");
 
@@ -26,8 +27,20 @@ const B_REMEMBER = "husk at jeg drikker sort kaffe hver morgen";
 const B_FACT = "Jeg drikker sort kaffe hver morgen.";
 const QUESTION = "hva drikker jeg hver morgen, og hvilket fjell liker jeg?";
 const KEY = "sys-me05-erase-0001";
-/** Sletteomfanget i denne flyten: hele minneområdet «personal». */
+/** Det første sletteomfanget: hele minneområdet «personal». Det andre: alt om eieren. */
 const SPACE = { scope: "memory_space", space: "personal" } as const;
+const PERSON = { scope: "person" } as const;
+const KEY_PERSON = "sys-me05-erase-person-0001";
+/** Tekster som bare eierens innhold bærer (tenant B bruker andre ord): søkes etter i alle tabeller. */
+const MARKERS = ["jasminte", "Galdhøpiggen"] as const;
+/** Tabeller der eierens innhold ligger før person-slettingen og ingen rader skal stå etterpå. */
+const PERSON_TABLES = ["memory_items", "memory_vectors", "memory_episodes", "memory_profiles", "memory_item_entities", "entities", "messages", "sessions"] as const;
+
+interface PlanView {
+  readonly plan_digest: string;
+  readonly deleted: ReadonlyArray<{ readonly table: string; readonly count: number }>;
+  readonly retained: ReadonlyArray<{ readonly id: string }>;
+}
 
 describe(`${flow.id} eksport og bekreftet sletting av eierens minne over eierruten (klasse D)`, () => {
   let system: System;
@@ -36,14 +49,18 @@ describe(`${flow.id} eksport og bekreftet sletting av eierens minne over eierrut
   let tenantB: TenantSeed;
   let deviceA: OwnerDevice;
   let deviceB: OwnerDevice;
+  const backups: { early: string; beforePerson: string } = { early: "", beforePerson: "" };
+
+  const planOf = (res: { body: unknown }): PlanView => (res.body as { data: PlanView }).data;
+  const ownerCount = async (table: string): Promise<number> => (await system.rows.of(table, owner.tenantId)).length;
 
   const items = (tenant: TenantSeed): Promise<Row[]> => system.rows.of("memory_items", tenant.tenantId);
   const auditTypes = async (tenant: TenantSeed, prefix: string): Promise<Row[]> => (await system.rows.audit(tenant.tenantId)).filter((r) => String(r["type"]).startsWith(prefix));
   const data = (device: OwnerDevice, body: Record<string, unknown>) => device.post(ROUTE, { grant_token: device.grantToken, ...body });
 
-  async function remember(device: OwnerDevice, message: string, subject: string, content: string, tenant: TenantSeed): Promise<void> {
+  async function remember(device: OwnerDevice, message: string, subject: string, content: string, tenant: TenantSeed, entities: ReadonlyArray<{ kind: string; name: string }> = []): Promise<void> {
     await modelIdle(system);
-    system.vendors.model.scriptStructured(extractionReply({ type: "preference", subject, content }));
+    system.vendors.model.scriptStructured(extractionReply({ type: "preference", subject, content, entities }));
     const res = await device.chat(message);
     expect(res.status, res.text).toBe(200);
     await until(`minne ${subject}`, async () => (await items(tenant)).find((r) => r["subject"] === subject), 30_000, 200);
@@ -66,6 +83,8 @@ describe(`${flow.id} eksport og bekreftet sletting av eierens minne over eierrut
     await deviceA.authorize({ channel: "web" });
     deviceB = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant: tenantB, deviceId: "dev-me05-b" });
     await deviceB.authorize();
+    // En tidlig kopi, før noen sletting: brukes som «for gammel journal» i gjenopprettingen.
+    backups.early = await backupDatabase(system, "early");
   }, 180_000);
 
   afterAll(async () => {
@@ -180,8 +199,96 @@ describe(`${flow.id} eksport og bekreftet sletting av eierens minne over eierrut
     expect((await system.rows.of("erasure_requests", owner.tenantId)).length).toBe(1);
   }, 60_000);
 
-  flow.tenantProbe("en annen tenants minne er urørt av eierens sletting og gjenfinnes av den tenanten", async () => {
+  flow.negative("en slettplan som ikke lenger stemmer godkjennes ikke: kommer det noe nytt etter planen, slettes ingenting før en ny plan er bekreftet", async () => {
+    await modelIdle(system);
+    await deviceA.authorize({ channel: "web" });
+    const res = await data(deviceA, { action: "erasure_plan", ...PERSON });
+    expect(res.status, res.text).toBe(200);
+    const digest = planOf(res).plan_digest;
+    await remember(deviceA, MOUNTAIN_REMEMBER, "eier.favorittfjell", MOUNTAIN_FACT, owner, [{ kind: "sted", name: "Galdhøpiggen" }]);
+    const before = await Promise.all(PERSON_TABLES.map(ownerCount));
+
+    const stale = await data(deviceA, { action: "erase", ...PERSON, idempotency_key: KEY_PERSON, confirm: true, confirm_plan_digest: digest });
+    expect([stale.status, (stale.body as { error?: string }).error]).toEqual([409, "plan_changed"]);
+    expect(await Promise.all(PERSON_TABLES.map(ownerCount))).toEqual(before);
+    expect((await system.rows.of("erasure_requests", owner.tenantId)).length).toBe(1);
+  }, 90_000);
+
+  flow.step("personomfanget sletter nøyaktig det planen lister, ingen rad bærer innholdet etterpå, og en ny samtale finner ingenting", async () => {
+    await modelIdle(system);
+    backups.beforePerson = await backupDatabase(system, "before-person");
+    // Positiv kontroll: innholdet finnes i flere lag før slettingen.
+    expect(await tablesContaining(system, system.db.database, MARKERS)).toEqual(expect.arrayContaining(["memory_episodes", "memory_items", "messages"]));
+    for (const table of PERSON_TABLES) expect(await ownerCount(table), table).toBeGreaterThan(0);
+
+    const planRes = await data(deviceA, { action: "erasure_plan", ...PERSON });
+    expect(planRes.status, planRes.text).toBe(200);
+    const plan = planOf(planRes);
+    const planned = Object.fromEntries(plan.deleted.map((d) => [d.table, d.count]));
+    expect(Object.keys(planned)).toEqual(expect.arrayContaining([...PERSON_TABLES]));
+    expect(plan.retained.map((r) => r.id)).toEqual(
+      expect.arrayContaining(["person_scope_knowledge", "person_scope_tasks", "person_scope_unlinked", "person_scope_shared_data", "memory_source_pointers", "append_only_evidence", "deletion_ledger", "backups"])
+    );
+
+    const res = await data(deviceA, { action: "erase", ...PERSON, idempotency_key: KEY_PERSON, confirm: true, confirm_plan_digest: plan.plan_digest });
+    expect(res.status, res.text).toBe(200);
+    const done = (res.body as { data: { status: string; record_counts: Record<string, number>; retained: Array<{ id: string }> } }).data;
+    expect(done.status).toBe("completed");
+    // Kvitteringen er nøyaktig planen: ingen stille utvidelse og ingen stille hull.
+    expect(Object.fromEntries(Object.entries(done.record_counts).filter(([, n]) => n > 0))).toEqual(planned);
+    expect(done.retained.map((r) => r.id)).toEqual(plan.retained.map((r) => r.id));
+    expect(await tablesContaining(system, system.db.database, MARKERS)).toEqual([]);
+    for (const table of PERSON_TABLES) expect(await ownerCount(table), table).toBe(0);
+
+    // Øktene er slettet: eieren logger inn på nytt, og en ny samtale finner verken minne, episode eller historikk.
+    await deviceA.authorize({ channel: "web" });
+    expect((await deviceA.chat("ny samtale")).body).toMatchObject({ routed: "fast" });
+    const callsBefore = system.vendors.model.chatCalls.length;
+    const asked = await deviceA.chat(QUESTION);
+    expect(asked.status, asked.text).toBe(200);
+    const later = system.vendors.model.chatCalls.slice(callsBefore) as ModelCall[];
+    expect(later).toHaveLength(1);
+    expect(memoryBlock(later[0])).toBe("");
+    expect(textOf(later[0])).not.toContain("jasminte");
+    expect(textOf(later[0])).not.toContain("Galdhøpiggen er");
+    expect(textOf(later[0], "user")).toBe(QUESTION);
+  }, 120_000);
+
+  flow.step("en gjenoppretting fra kopien tatt før slettingen utfører slettingen på nytt før basen tas i bruk (pg_dump, pg_restore og eier-CLI-en)", async () => {
+    await modelIdle(system);
+    await restoreDatabase(system, backups.beforePerson, "jarvis_restored");
+    // Positiv kontroll: kopien har fortsatt det slettede.
+    expect(await tablesContaining(system, "jarvis_restored", MARKERS)).toEqual(expect.arrayContaining(["memory_episodes", "memory_items", "messages"]));
+
+    const done = await reapplyErasuresCli(system, "jarvis_restored", ["--ledger-db", system.db.database]);
+    expect(done.code, done.output).toBe(0);
+    expect(done.output).toContain('"msg":"restore_erasures_reapplied"');
+    // Minneområde-slettingen er alt med i kopien; kun person-slettingen utføres på nytt.
+    expect(done.output).toContain('"erasures_reapplied":1');
+    expect(await tablesContaining(system, "jarvis_restored", MARKERS)).toEqual([]);
+    expect((await queryDatabase(system, "jarvis_restored", "SELECT status FROM erasure_requests WHERE tenant_id = $1", [owner.tenantId])).map((r) => r["status"])).toEqual(["completed", "completed"]);
+    const trace = await queryDatabase(system, "jarvis_restored", "SELECT reason FROM audit_events WHERE tenant_id = $1 AND type = 'security.restore_erasures_reapplied'", [owner.tenantId]);
+    expect(trace.map((r) => r["reason"])).toEqual(["ledger_database"]);
+  }, 150_000);
+
+  flow.negative("uten et journalvalg, eller med en journal eldre enn kopien, gjennomføres ingenting og den gjenopprettede basen står som før", async () => {
+    await modelIdle(system);
+    await restoreDatabase(system, backups.beforePerson, "jarvis_restored_stale");
+    await restoreDatabase(system, backups.early, "jarvis_ledger_old");
+    const missing = await reapplyErasuresCli(system, "jarvis_restored_stale", []);
+    expect(missing.code, missing.output).toBe(2);
+    const older = await reapplyErasuresCli(system, "jarvis_restored_stale", ["--ledger-db", "jarvis_ledger_old"]);
+    expect(older.code, older.output).toBe(1);
+    expect(older.output).toContain('"reason":"restore_erasure_ledger_older_than_backup"');
+    for (const refused of [missing, older]) system.allowRefusedCli(refused.name, "eier-CLI-en skal avvise et manglende eller eldre journalvalg");
+
+    expect(await tablesContaining(system, "jarvis_restored_stale", MARKERS)).toEqual(expect.arrayContaining(["memory_episodes", "memory_items", "messages"]));
+    expect(await queryDatabase(system, "jarvis_restored_stale", "SELECT 1 FROM audit_events WHERE type = 'security.restore_erasures_reapplied'")).toEqual([]);
+  }, 150_000);
+
+  flow.tenantProbe("en annen tenants minne er urørt av eierens sletting (også i den gjenopprettede basen) og gjenfinnes av den tenanten", async () => {
     expect((await items(tenantB)).map((r) => r["content"])).toEqual([B_FACT]);
+    expect((await queryDatabase(system, "jarvis_restored", "SELECT content FROM memory_items WHERE tenant_id = $1", [tenantB.tenantId])).map((r) => r["content"])).toEqual([B_FACT]);
     expect((await runtimeRows(system, tenantB, "memory_items")).map((r) => r["tenant_id"])).toEqual([tenantB.tenantId]);
     await modelIdle(system);
     const before = system.vendors.model.chatCalls.length;
