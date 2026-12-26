@@ -147,9 +147,29 @@ describe("B: organisasjonens modellpolicy", () => {
     expect(await sql(kit.db.admin, "DELETE FROM org_model_policies WHERE tenant_id = $1", [t])).toBe("23514");
     expect(await sql(kit.db.app, "UPDATE org_model_policies SET decision = 'allow'")).toBe("42501");
     expect(await sql(kit.db.app, "DELETE FROM org_model_policies")).toBe("42501");
+    // Vaktene gjelder også under `session_replication_role = replica` (restore-/replikaveien) og ved TRUNCATE.
+    for (const statement of ["UPDATE org_model_policies SET decision = 'allow'", "DELETE FROM org_model_policies", "TRUNCATE org_model_policies"]) {
+      await expect(kit.txn((c) => c.query(statement), true), `${statement} replica`).rejects.toMatchObject({ code: "23514" });
+    }
+    expect(await sql(kit.db.admin, "TRUNCATE org_model_policies")).toBe("23514");
     const seen = await withTenantTransaction(kit.db.app, B, (c) => c.query("SELECT count(*)::int AS n FROM org_model_policies WHERE tenant_id = $1", [t]));
     expect((seen.rows[0] as { n: number }).n).toBe(0);
     expect((await listOrgModelPolicies(kit.db.app, t)).map((p) => p.policy_version)).toEqual([1]);
+  });
+
+  it("porten og visningen leser KUN tenantens egne policy- og verifiseringsrader, også med en rolle som går utenom RLS (admin/CLI)", async () => {
+    const mine = await freshTenant();
+    const other = await freshTenant();
+    await appendOrgModelPolicy(kit.db.admin, { tenant_id: other, provider_id: "anthropic", decision: "deny", reason_code: "owner_decision", actor_person_id: OWNER, source: "owner_cli" });
+    await appendOrgModelPolicy(kit.db.admin, { tenant_id: other, provider_id: "*", decision: "deny", reason_code: "owner_decision", actor_person_id: OWNER, source: "owner_cli" });
+    await kit.providers.seedForOrganization(other, ["anthropic"], "person:owner-1");
+    await kit.passProvider(other, "anthropic");
+    const facts = await new PgAiEgressReader(kit.db.admin).facts({ tenant_id: mine, provider_id: "anthropic", service: "llm" });
+    expect([facts.org_policy, facts.verification_rows]).toEqual([[], []]);
+    expect(await listOrgModelPolicies(kit.db.admin, mine)).toEqual([]);
+    const theirs = await new PgAiEgressReader(kit.db.admin).facts({ tenant_id: other, provider_id: "anthropic", service: "llm" });
+    expect(theirs.org_policy.map((p) => p.provider_id).sort()).toEqual(["*", "anthropic"]);
+    expect(theirs.verification_rows.length).toBeGreaterThan(0);
   });
 
   it("appendOrgModelPolicy skriver revisjon i samme transaksjon; tørrkjøring etterlater ingenting", async () => {
