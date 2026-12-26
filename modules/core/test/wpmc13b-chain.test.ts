@@ -1,4 +1,4 @@
-import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +35,17 @@ beforeAll(async () => {
 afterAll(async () => {
   await db?.stop();
 });
+
+/** Slår av en vernetrigger rundt `fn` og gjenoppretter NØYAKTIG den tilstanden migrasjonen ga, så senere tester ser migrasjonens egne triggere. */
+async function withoutTrigger(table: string, trigger: string, fn: () => Promise<unknown>): Promise<void> {
+  const state = (await db.admin.query<{ e: string }>("SELECT tgenabled::text AS e FROM pg_trigger WHERE tgrelid = $1::regclass AND tgname = $2", [table, trigger])).rows[0]!.e;
+  await db.admin.query(`ALTER TABLE ${table} DISABLE TRIGGER ${trigger}`);
+  try {
+    await fn();
+  } finally {
+    await db.admin.query(`ALTER TABLE ${table} ${state === "A" ? "ENABLE ALWAYS" : "ENABLE"} TRIGGER ${trigger}`);
+  }
+}
 
 /** Feltene verifiseringen leser, slik den leser dem. */
 async function hashFields(auditId: string): Promise<AuditHashFields> {
@@ -83,14 +94,7 @@ describe("A: oppgradering fra en database med rader fra før", () => {
 describe("A2: rader eldre enn kjeden er forankret i genesis", () => {
   const legacyIds = async (): Promise<string[]> =>
     (await db.admin.query("SELECT audit_id::text AS id FROM audit_events WHERE tenant_id = $1 AND audit_id <= (SELECT legacy_max_audit_id FROM audit_chain_genesis WHERE tenant_id = $1) ORDER BY audit_events.audit_id", [LEGACY_TENANT])).rows.map((r) => r.id as string);
-  const withoutGuard = async (sql: string, values: unknown[]): Promise<void> => {
-    await db.admin.query("ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only");
-    try {
-      await db.admin.query(sql, values);
-    } finally {
-      await db.admin.query("ALTER TABLE audit_events ENABLE ALWAYS TRIGGER audit_events_append_only");
-    }
-  };
+  const withoutGuard = (sql: string, values: unknown[]): Promise<void> => withoutTrigger("audit_events", "audit_events_append_only", () => db.admin.query(sql, values));
   const codes = async (options: Parameters<typeof verifyAuditTenant>[2] = {}): Promise<string[]> => (await verifyAuditTenant(db.app, LEGACY_TENANT, options)).violations.map((v) => v.code);
 
   it("endret, slettet og tillagt rad eldre enn kjeden meldes (antall og digest), også når porsjonene er små", async () => {
@@ -140,12 +144,7 @@ describe("B: domener, sekvenser og hash", () => {
     await writeRows(db, tenant, ["memory.add"]);
     const id = (await chainRows(db.admin, tenant))[0]!.audit_id;
     const before = (await db.admin.query<{ f: string }>("SELECT to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') AS f FROM audit_events WHERE audit_id = $1", [id])).rows[0]!.f;
-    await db.admin.query("ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only");
-    try {
-      await db.admin.query("UPDATE audit_events SET at = $2::timestamptz WHERE audit_id = $1", [id, `${before}+00 BC`]);
-    } finally {
-      await db.admin.query("ALTER TABLE audit_events ENABLE ALWAYS TRIGGER audit_events_append_only");
-    }
+    await withoutTrigger("audit_events", "audit_events_append_only", () => db.admin.query("UPDATE audit_events SET at = $2::timestamptz WHERE audit_id = $1", [id, `${before}+00 BC`]));
     expect((await verifyAuditTenant(db.app, tenant)).violations.map((v) => v.code)).toEqual(["event_hash_mismatch"]);
   });
 
@@ -331,6 +330,25 @@ describe("C: samtidighet (mange skrivere, ingen hull, ingen gafler)", () => {
     }
   });
 
+  it("under REPEATABLE READ meldes et sammenstøt ved COMMIT som serialiseringsfeil (40001), og et nytt forsøk går gjennom", async () => {
+    const tenant = "t-repeatable";
+    await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'R', 'person')", [tenant]);
+    await writeRows(db, tenant, ["memory.add"]);
+    const client = await db.app.connect();
+    try {
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+      await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenant]);
+      await writeAudit(client, { tenant_id: tenant, person_id: P_A }, { type: "memory.add" });
+      await writeRows(db, tenant, ["memory.add"]);
+      await expect(client.query("COMMIT")).rejects.toMatchObject({ code: "40001" });
+    } finally {
+      client.release(true);
+    }
+    await writeRows(db, tenant, ["memory.add"]);
+    expect((await verifyAuditTenant(db.app, tenant)).violation_count).toBe(0);
+    expect((await chainRows(db.admin, tenant)).length).toBe(3);
+  });
+
   it("antall leste revisjonsrader vokser lineært med antall skrevne i en transaksjon", async () => {
     const tenant = "t-linear";
     await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'L', 'person')", [tenant]);
@@ -402,9 +420,7 @@ describe("D: runtime-rollen kan ikke endre eller forfalske kjeden", () => {
     const chained = (await chainRows(db.admin, T_A))[0]!;
     await expect(AS_APP(T_A, "INSERT INTO audit_event_chain VALUES ($1, $2, 'security', 1, $3, $3, now())", [chained.audit_id, T_A, AUDIT_GENESIS_PREV_HASH])).rejects.toThrow(/duplicate key|unique/);
     // en rad uten kjede (triggeren slått av av admin) kan «kjedes» av runtime, men kun med den sanne hashen
-    await db.admin.query("ALTER TABLE audit_events DISABLE TRIGGER audit_events_chain_trg");
-    await writeRows(db, T_A, ["memory.add"]);
-    await db.admin.query("ALTER TABLE audit_events ENABLE TRIGGER audit_events_chain_trg");
+    await withoutTrigger("audit_events", "audit_events_chain_trg", () => writeRows(db, T_A, ["memory.add"]));
     const orphan = (await db.admin.query("SELECT e.audit_id::text AS id FROM audit_events e LEFT JOIN audit_event_chain c USING (audit_id) WHERE e.tenant_id = $1 AND c.audit_id IS NULL", [T_A])).rows[0].id as string;
     await AS_APP(T_A, "INSERT INTO audit_event_chain VALUES ($1, $2, 'platform', 777, $3, $3, '2000-01-01')", [orphan, T_A, "f".repeat(64)]);
     const added = (await chainRows(db.admin, T_A)).find((r) => r.audit_id === orphan)!;
@@ -457,6 +473,18 @@ describe("D: runtime-rollen kan ikke endre eller forfalske kjeden", () => {
     } finally {
       one.release(true);
       two.release(true);
+    }
+  });
+
+  it("migrasjon 180 stopper selv, før noe opprettes, for en rolle som ikke ser alle revisjonsrader", async () => {
+    const sql = await readFile(join(MIGRATIONS, "180_audit_chain.sql"), "utf8");
+    const client = await db.app.connect();
+    try {
+      await client.query("BEGIN");
+      await expect(client.query(sql)).rejects.toThrow(/audit_chain_genesis_requires_rls_bypass/);
+      await client.query("ROLLBACK");
+    } finally {
+      client.release(true);
     }
   });
 
