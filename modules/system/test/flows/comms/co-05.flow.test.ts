@@ -221,6 +221,10 @@ describe(`${flow.id} signerte innkommende meldinger: innboks, idempotens, 401 ve
   }, 60_000);
 
   flow.step("ubesvart etter fristen: sveipet lager oppfølginger og varselet går til eierens Telegram, uten meldingsinnholdet", async () => {
+    // Før fristen (1 t) lager sveipet ingenting.
+    expect((await api.proc.fireIntervals(SWEEP_MS)).errors).toBe(0);
+    await system.db.adminPool.query("SELECT pg_sleep(1.5)");
+    expect(await followups(owner)).toEqual([]);
     await system.db.adminPool.query("UPDATE comms_inbound_events SET received_at = now() - interval '2 hours'");
     expect((await api.proc.fireIntervals(SWEEP_MS)).errors).toBe(0);
     const created = await until("fire oppfølginger", async () => {
