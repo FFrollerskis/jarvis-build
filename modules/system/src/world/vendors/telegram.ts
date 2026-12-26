@@ -32,7 +32,7 @@ export class TelegramFake {
   #updates: FakeTelegramUpdate[] = [];
   #nextUpdateId = 1000;
   #nextMessageId = 1;
-  #failNext: number | undefined;
+  #failNext: { readonly status: number; readonly method?: string } | undefined;
 
   /** Legger en innkommende melding i køen `getUpdates` leverer. */
   enqueueUpdate(input: { readonly chatId: number; readonly fromId: number; readonly text: string; readonly chatType?: FakeTelegramChatType }): FakeTelegramUpdate {
@@ -50,15 +50,16 @@ export class TelegramFake {
     return update;
   }
 
-  /** Neste kall (uansett metode) svarer med denne HTTP-statusen (f.eks. 429/500). */
-  failNext(status: number): void {
-    this.#failNext = status;
+  /** Neste kall svarer med denne HTTP-statusen (f.eks. 429/500). Med `method` gjelder det neste kall av den metoden (polleren kaller `getUpdates` hele tiden). */
+  failNext(status: number, method?: "getMe" | "getUpdates" | "sendMessage"): void {
+    this.#failNext = { status, ...(method === undefined ? {} : { method }) };
   }
 
-  takeFailure(): number | undefined {
-    const status = this.#failNext;
+  takeFailure(method: string): number | undefined {
+    const failure = this.#failNext;
+    if (failure === undefined || (failure.method !== undefined && failure.method !== method)) return undefined;
     this.#failNext = undefined;
-    return status;
+    return failure.status;
   }
 
   deliver(offset: number | undefined): FakeTelegramUpdate[] {
@@ -92,7 +93,7 @@ export function registerTelegram(world: FakeWorld): TelegramFake {
       const method = match[1] as string;
       if (method !== "getMe" && method !== "getUpdates" && method !== "sendMessage") return undefined;
       fake.methods.push(method);
-      const failure = fake.takeFailure();
+      const failure = fake.takeFailure(method);
       if (failure !== undefined) return { status: failure, body: JSON.stringify({ ok: false, error_code: failure, description: "sys_fake_telegram_failure" }) };
       if (method === "getMe") return ok({ id: 4242, is_bot: true, first_name: "SysFake", username: "sys_fake_bot" });
       if (method === "getUpdates") {
