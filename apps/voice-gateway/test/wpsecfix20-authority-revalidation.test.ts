@@ -420,7 +420,7 @@ describe("en revet sesjon (etter disconnect) behandler ingen lyd og melder ingen
   const speech = (): Buffer => Buffer.alloc(640, 1);
   const silence = (): Buffer => Buffer.alloc(640);
   const voiceSession = (core: CountingCore, stt: SttAdapter, events: SessionEvents): VoiceSession =>
-    new VoiceSession({ ...IDENTITY }, core, stt, tts, events, undefined, scriptedVad());
+    new VoiceSession({ ...IDENTITY, channel: "voice" }, core, stt, tts, events, undefined, scriptedVad());
 
   it("lyd som kommer etter disconnect når verken VAD eller STT", () => {
     const stt = new RecordingStt();
