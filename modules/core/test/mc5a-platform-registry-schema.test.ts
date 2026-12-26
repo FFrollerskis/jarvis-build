@@ -262,13 +262,23 @@ describe("C: K2 - runtime-rollen har INGEN tilgang (verken direkte, via kolonne,
     }
   });
 
-  it("ingen SECURITY DEFINER-funksjon kan nå tabellene: jarvis_definer har ingen rettighet, og DEFINER-listen er uendret (6)", async () => {
+  it("ingen SECURITY DEFINER-funksjon kan nå tabellene: jarvis_definer har ingen rettighet, og DEFINER-listen er nøyaktig den pinnede", async () => {
     const fns = await admin.query(
-      `SELECT p.oid::regprocedure::text AS fn, pg_get_functiondef(p.oid) AS def FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef ORDER BY 1`
+      `SELECT p.proname AS name, p.oid::regprocedure::text AS fn, pg_get_functiondef(p.oid) AS def FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef ORDER BY 1`
     );
-    expect(fns.rows).toHaveLength(6);
+    // Navneliste, ikke bare antall: en ny, fjernet eller omdøpt DEFINER-funksjon må bevisst føres inn her.
+    expect((fns.rows as Array<{ name: string }>).map((f) => f.name).sort()).toEqual([
+      "claim_next_task", "jarvis_list_all_tenant_ids", "jarvis_list_audit_tenant_ids", "jarvis_list_business_tenant_ids",
+      "jarvis_session_grant_tenant", "prune_operational_data", "prune_policy_decisions"
+    ]);
     for (const f of fns.rows as Array<{ fn: string; def: string }>) {
       for (const t of TABLES) expect(f.def, `${f.fn} nevner ${t}`).not.toContain(t);
+    }
+    for (const t of TABLES) {
+      const held = await admin.query(
+        `SELECT has_table_privilege('jarvis_definer', $1, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS tab, has_any_column_privilege('jarvis_definer', $1, 'SELECT,INSERT,UPDATE,REFERENCES') AS col`, [t]
+      );
+      expect(held.rows[0], `jarvis_definer på ${t}`).toEqual({ tab: false, col: false });
     }
   });
 

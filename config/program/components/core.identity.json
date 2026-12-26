@@ -43,7 +43,7 @@
       "modules/core/src/services/voice-session-authority.ts"
     ],
     "fingerprint": "sha256:7c1804c7f011c378029eaf1e7adb7bd6a9f272d314d69f8d4b29c53005b24c49",
-    "changed_at": "2026-12-26T12:45:30.515Z"
+    "changed_at": "2026-12-26T14:42:48.820Z"
   },
   "code_paths": [
     "modules/core/src/services/approval-prompt-ledger.ts",

@@ -76,6 +76,7 @@ function faultySink(inner: FileCheckpointSink, fail: { append?: () => boolean; s
     scopes: async () => (fail.scopes?.() === true ? boom() : inner.scopes()),
     isAcknowledged: () => inner.isAcknowledged(),
     acknowledge: () => inner.acknowledge(),
+    revokeAcknowledgement: () => inner.revokeAcknowledgement(),
     checkWritable: () => inner.checkWritable()
   };
 }

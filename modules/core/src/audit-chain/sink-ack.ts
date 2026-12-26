@@ -8,8 +8,10 @@ import { verifyAuditTenant } from "./verify.ts";
 
 /**
  * WP-MC13b: EIERENS KVITTERING for en ny eller tapt sjekkpunktsink. Alle tenanter verifiseres først (database mot sink). Uten `apply` gjøres ingenting. Har en tenant brudd, eller sinken en advarsel (`sink_...`),
- * skrives ingenting med mindre eieren eksplisitt godtar det (`acceptViolations`); en tenant som ikke kan verifiseres stopper alltid. Ved skriving tilføyes manglende sjekkpunkter, hver berørt tenant får en
- * revisjonsrad, og sinken kvitteres til slutt (en avbrutt kjøring kan kjøres på nytt). Poster sinken alt har overskrives aldri: en sink som motsier databasen må flyttes til side (den er bevis), ikke «rettes».
+ * skrives ingenting med mindre eieren eksplisitt godtar det (`acceptViolations`); en tenant som ikke kan verifiseres stopper alltid.
+ * Ved skriving får tenanten en revisjonsrad FØR noe tilføyes (raden sier at kvitteringen er startet, aldri at den lyktes); en ny kvittering sporer i alle tenanter. Merket skrives etter tilføyingene, og
+ * deretter etterfylles sjekkpunkter worker lagret mens merket manglet (senere sjekkpunkter skriver worker selv). Feiler noe etter at merket er satt, fjernes det igjen. Poster sinken alt har overskrives
+ * aldri: en sink som motsier databasen må flyttes til side (den er bevis), ikke «rettes».
  */
 export interface SinkAcknowledgement {
   readonly tenants: number;
@@ -64,21 +66,39 @@ export async function acknowledgeCheckpointSink(pool: pg.Pool, sink: CheckpointS
 
   let written = 0;
   let traces = 0;
-  for (const [tenantId, records] of missing) {
+  /** Sporet skrives FØR tilføyingen: kvitteringen skriver aldri til sinken uten en rad i loggen. */
+  const fill = async (tenantId: string, records: readonly CheckpointRecord[]): Promise<void> => {
     const accepted = violations.find((v) => v.tenant_id === tenantId);
     const warned = warnings.find((w) => w.tenant_id === tenantId);
-    if (records.length === 0 && !accepted && !warned) continue;
-    const count = await sink.append(records);
-    written += count;
     await withTenantTransaction(pool, tenantId, (client) => writeAudit(client, { tenant_id: tenantId, person_id: options.personId ?? "system" }, {
-      type: "security.audit_sink_acknowledged",
-      reason: "audit_sink_acknowledged",
-      payload: { checkpoints_written: count, ...(accepted ? { accepted_violation_codes: accepted.codes } : {}), ...(warned ? { accepted_warning_codes: warned.codes } : {}) }
+      type: "security.audit_sink_acknowledgement_started",
+      reason: "audit_sink_acknowledgement_started",
+      payload: { checkpoints_to_write: records.length, ...(accepted ? { accepted_violation_codes: accepted.codes } : {}), ...(warned ? { accepted_warning_codes: warned.codes } : {}) }
     }));
     traces += 1;
+    written += await sink.append(records);
+  };
+  for (const [tenantId, records] of missing) {
+    const noted = violations.some((v) => v.tenant_id === tenantId) || warnings.some((w) => w.tenant_id === tenantId);
+    // en ny kvittering sporer i ALLE tenanter (også uten noe å skrive); en alt kvittert sink kun der noe skrives eller godtas
+    if (!wasAcknowledged || records.length > 0 || noted) await fill(tenantId, records);
   }
-  // Kvitteringsmerket skrives SIST: feiler eller avbrytes en tilføying, er sinken fortsatt ukvittert, og neste kjøring trenger ikke --accept-violations for det som mangler.
-  if (!wasAcknowledged) await sink.acknowledge();
+  if (!wasAcknowledged) {
+    // Merket skrives etter tilføyingene: feiler en av dem, er sinken fortsatt ukvittert, og neste kjøring trenger ikke --accept-violations for det som mangler.
+    try {
+      await sink.acknowledge();
+      // Sjekkpunkter worker lagret mens merket manglet har worker ikke skrevet: etterfyll dem.
+      const late = await enumerateAuditTenants(pool, sink);
+      if (late.truncated || late.errors.length > 0) throw Object.assign(new Error("tenant_list_incomplete"), { code: "tenant_list_incomplete" });
+      for (const tenantId of late.tenants) {
+        const records = await checkpointsMissingFromSink(pool, tenantId, sink);
+        if (records.length > 0) await fill(tenantId, records);
+      }
+    } catch (err) {
+      await sink.revokeAcknowledgement().catch(() => undefined);
+      throw err;
+    }
+  }
   return { ...summary, written, acknowledged: true, applied: !wasAcknowledged || written > 0 || traces > 0 };
 }
 

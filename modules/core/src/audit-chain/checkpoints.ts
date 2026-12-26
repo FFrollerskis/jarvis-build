@@ -57,9 +57,9 @@ function isRace(err: unknown): boolean {
 
 /**
  * Lager sjekkpunkter for alle scope med nye, verifiserte rader. Signerer hvis en signerer er satt; en feil hos signereren kaster (ingen usignert erstatning). Med `sink` skrives hvert NYE sjekkpunkt dit straks det er
- * lagret (kalleren gir kun en kvittert sink); eldre poster skrives ALDRI herfra, så en tapt sink fylles ikke stille igjen.
+ * lagret (runden sperrer for en ukvittert sink ved hver tilføying); eldre poster skrives ALDRI herfra, så en tapt sink fylles ikke stille igjen.
  */
-export async function createCheckpoints(pool: pg.Pool, tenantId: string, options: { signer?: CheckpointSigner; sink?: CheckpointSink; lockTimeout?: string } = {}): Promise<CreateCheckpointsResult> {
+export async function createCheckpoints(pool: pg.Pool, tenantId: string, options: { signer?: CheckpointSigner; sink?: Pick<CheckpointSink, "append">; lockTimeout?: string } = {}): Promise<CreateCheckpointsResult> {
   const findings = new Findings();
   const created: CheckpointRecord[] = [];
   let raced = 0;

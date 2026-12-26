@@ -76,7 +76,9 @@ Statusmeldingene: «revisjonskjeden har avvik (...)» (kritisk), «revisjonsveri
    docker compose exec worker node --experimental-transform-types apps/api/src/audit-sink-ack-main.ts --confirm
    ```
 
-   Kvitteringen verifiserer alle tenanter, tilføyer manglende sjekkpunkter, skriver en revisjonsrad `security.audit_sink_acknowledged` i hver tenant den rørte, og skriver markørfilen (`.jarvis-audit-sink.json`) til slutt: en kjøring som feiler eller avbrytes, etterlater sinken ukvittert og kan kjøres på nytt. Den stopper ved feil, og ved brudd eller sinkadvarsler (`sink_missing`, `sink_unreadable`): disse godtas bare med `--accept-violations` etter at de er undersøkt (godtatte koder per tenant står i revisjonsraden; et ukjent filnavn gir ingen rad, så flytt fila til side som bevis). `applied` er `true` bare når noe faktisk ble skrevet eller kvittert. Kode 0 = kjørt, 1 = stoppet, 2 = konfigurasjonsfeil.
+   Kvitteringen verifiserer alle tenanter, skriver en revisjonsrad `security.audit_sink_acknowledgement_started` FØR den tilføyer manglende sjekkpunkter (ved ny kvittering i alle tenanter, ellers der noe skrives eller godtas), skriver markørfilen (`.jarvis-audit-sink.json`) og etterfyller det worker lagret underveis. Raden sier at en kvittering ble startet, ikke at den lyktes: det viser markørfilen (uten den varsler worker `sink_unacknowledged`). Feiler en ny kvittering, er sinken fortsatt ukvittert (var merket skrevet, fjernes det igjen), og kvitteringen kan kjøres på nytt. Unntak: en halv linje fra en avbrutt skriving gir `sink_unreadable` og stopper gjentaket (§6); avbrytes etterfyllingen av en alt kvittert sink, eller drepes prosessen etter at merket er skrevet, gir det som mangler `sink_missing`, og `--accept-violations` kreves. Feiler også fjerningen av merket, står sinken kvittert med mangler, og neste kjøring krever `--accept-violations` etter at det er undersøkt.
+
+   Kvitteringen stopper ved feil, og ved brudd eller sinkadvarsler (`sink_missing`, `sink_unreadable`): disse godtas bare med `--accept-violations` etter at de er undersøkt (godtatte koder per tenant står i revisjonsraden; et ukjent filnavn står ikke i noen rad, så flytt fila til side som bevis). `applied` er `true` bare når noe faktisk ble skrevet eller kvittert. Kode 0 = kjørt, 1 = stoppet, 2 = konfigurasjonsfeil.
 5. **Håndhev** (`enforce`) først etter noen døgn uten uforklarte funn.
 6. **Tilbake:** sett flagget til `off` (kjeden bygges fortsatt; det er ufarlig). Migrasjonen rulles ikke tilbake. Skulle selve kjedetriggeren hindre skriving (skal ikke skje), er nødtiltaket som admin `ALTER TABLE audit_events DISABLE TRIGGER audit_events_chain_trg;`.
    Rader skrevet mens den er av, meldes varig som `unchained_event`; slå den på igjen med `ENABLE TRIGGER` og dokumenter hvorfor. Isolasjonsbeviset (§7) melder `audit_guard_missing` så lenge en vernetrigger er av; append-only-triggerne må slås på med `ENABLE ALWAYS TRIGGER`.
@@ -102,7 +104,7 @@ Advarsler:
 | Kode | Betyr |
 |---|---|
 | `sink_unacknowledged` | Sinken er ny eller mistet markørfilen: ingenting skrives dit før eierens kvittering (§5 punkt 4) |
-| `sink_missing` | En kvittert sink mangler sjekkpunkter databasen har (avkortet eller slettet) |
+| `sink_missing` | En kvittert sink mangler sjekkpunkter databasen har (avkortet eller slettet, eller en skriving dit feilet eller ble avbrutt) |
 | `sink_unreadable` | En linje eller et filnavn kan ikke leses (ugyldig innhold, symlenke, feil filtype eller usikker mappe) |
 | `signature_unverifiable` | Signert, men uten signerer, eller signert av en annen enn den konfigurerte |
 | `signature_missing` | Med signerer: sjekkpunkter nyere enn det nyeste gyldig signerte er usignerte |

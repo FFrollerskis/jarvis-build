@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  FileCheckpointSink, SINK_MARKER, VERIFY_LOCK_TIMEOUT, acknowledgeCheckpointSink, acknowledgementNotices, checkpointMessage, createCheckpoints, verifyAuditTenant, withTenantTransaction, type CheckpointSigner,
-  type CheckpointSink
+  FileCheckpointSink, SINK_MARKER, VERIFY_LOCK_TIMEOUT, acknowledgeCheckpointSink, acknowledgementNotices, checkpointMessage, createCheckpoints, runAuditChainCycle, verifyAuditTenant, withTenantTransaction,
+  type CheckpointSigner, type CheckpointSink
 } from "@jarvis/core";
 import { chainRows, startMc13bDb, writeRows, type Mc13bDb } from "./support/mc13b-db.ts";
 
@@ -71,6 +71,7 @@ function delegating(inner: FileCheckpointSink, over: Partial<CheckpointSink>): C
     scopes: () => inner.scopes(),
     isAcknowledged: () => inner.isAcknowledged(),
     acknowledge: () => inner.acknowledge(),
+    revokeAcknowledgement: () => inner.revokeAcknowledgement(),
     checkWritable: () => inner.checkWritable(),
     ...over
   };
@@ -428,7 +429,7 @@ describe("E: filsinken", () => {
     await createCheckpoints(db.app, tenant);
     await writeRows(db, tenant, ["memory.add"]);
     await createCheckpoints(db.app, tenant);
-    const rows = async (): Promise<number> => (await db.admin.query("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = 'security.audit_sink_acknowledged'", [tenant])).rows[0].n;
+    const rows = async (): Promise<number> => (await db.admin.query("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = 'security.audit_sink_acknowledgement_started'", [tenant])).rows[0].n;
 
     const dry = await acknowledgeCheckpointSink(db.app, sink, { apply: false });
     expect(dry).toMatchObject({ errors: [], written: 0, was_acknowledged: false, acknowledged: false });
@@ -450,9 +451,9 @@ describe("E: filsinken", () => {
     expect(accepted).toMatchObject({ errors: [], acknowledged: true, blocked: false, applied: true });
     expect(accepted.written).toBeGreaterThanOrEqual(2);
     expect((await sink.list(tenant, "tenant")).records.map((r) => r.to_seq)).toEqual(["2", "3"]);
-    const trace = (await db.admin.query("SELECT person_id, payload FROM audit_events WHERE tenant_id = $1 AND type = 'security.audit_sink_acknowledged'", [tenant])).rows;
+    const trace = (await db.admin.query("SELECT person_id, payload FROM audit_events WHERE tenant_id = $1 AND type = 'security.audit_sink_acknowledgement_started'", [tenant])).rows;
     expect(trace).toHaveLength(1);
-    expect(trace[0]).toMatchObject({ person_id: "p-eier", payload: { checkpoints_written: 2, accepted_violation_codes: ["event_hash_mismatch"] } });
+    expect(trace[0]).toMatchObject({ person_id: "p-eier", payload: { checkpoints_to_write: 2, accepted_violation_codes: ["event_hash_mismatch"] } });
 
     // på nytt: ingenting å skrive; godtar eieren bruddet igjen, spores det
     const again = await acknowledgeCheckpointSink(db.app, sink, { apply: true, acceptViolations: true });
@@ -471,7 +472,7 @@ describe("E: filsinken", () => {
       const sink = new FileCheckpointSink(dir);
       const file = join(dir, `${Buffer.from(tenant).toString("base64url")}.tenant.jsonl`);
       const traces = async (): Promise<unknown[]> =>
-        (await own.admin.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = 'security.audit_sink_acknowledged' ORDER BY audit_id", [tenant])).rows.map((r) => r.payload);
+        (await own.admin.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = 'security.audit_sink_acknowledgement_started' ORDER BY audit_id", [tenant])).rows.map((r) => r.payload);
 
       expect(await acknowledgeCheckpointSink(own.app, sink, { apply: true })).toMatchObject({ blocked: false, applied: true, written: 1, warnings: [] });
       // alt på plass: ingenting skrives, og det meldes ærlig
@@ -487,7 +488,7 @@ describe("E: filsinken", () => {
       }
       expect(await traces()).toHaveLength(1);
       expect(await acknowledgeCheckpointSink(own.app, sink, { apply: true, acceptViolations: true })).toMatchObject({ blocked: false, applied: true });
-      expect((await traces()).at(-1)).toEqual({ checkpoints_written: 0, accepted_warning_codes: ["sink_unreadable"] });
+      expect((await traces()).at(-1)).toEqual({ checkpoints_to_write: 0, accepted_warning_codes: ["sink_unreadable"] });
 
       // tapt fil på en kvittert sink: varsles, og fylles kun etter eksplisitt godtakelse
       await unlink(join(dir, "notat.jsonl"));
@@ -534,6 +535,219 @@ describe("E: filsinken", () => {
         expect(await inner.isAcknowledged()).toBe(true);
         for (const tenant of tenants) expect((await verifyAuditTenant(own.app, tenant, { sink: inner })).warnings).toEqual([]);
       }
+    } finally {
+      await own.stop();
+    }
+  }, 120_000);
+
+  /** Egen database med kvitteringstenantene, hver med ett sjekkpunkt. */
+  async function ackDb(tenants: readonly string[], run: (own: Mc13bDb) => Promise<void>): Promise<void> {
+    const own = await startMc13bDb("mc13b-ack-run");
+    try {
+      for (const tenant of tenants) {
+        await own.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'K', 'person')", [tenant]);
+        await writeRows(own, tenant, ["memory.add"]);
+        await createCheckpoints(own.app, tenant);
+      }
+      await run(own);
+    } finally {
+      await own.stop();
+    }
+  }
+
+  const sinkRows = async (own: Mc13bDb, tenant: string): Promise<string[]> =>
+    (await own.admin.query("SELECT type FROM audit_events WHERE tenant_id = $1 AND type LIKE 'security.audit_sink%' ORDER BY audit_id", [tenant])).rows.map((r) => r.type as string);
+
+  it("sjekkpunkter worker lagrer mens eieren kvitterer, etterfylles av kvitteringen", async () => {
+    const tenant = "t-mc13b-late";
+    await ackDb([tenant], async (own) => {
+      const inner = new FileCheckpointSink(await sinkDir());
+      let ran = false;
+      // en hel worker-runde midt i tilføyingen: merket finnes ikke ennå, så worker skriver ingenting selv
+      const busy = delegating(inner, {
+        append: async (records) => {
+          if (!ran && records.length > 0) {
+            ran = true;
+            await writeRows(own, tenant, ["memory.add"]);
+            expect((await runAuditChainCycle(own.app, { full: false, sink: inner })).checkpoints_created).toBeGreaterThan(0);
+          }
+          return inner.append(records);
+        }
+      });
+      expect(await acknowledgeCheckpointSink(own.app, busy, { apply: true })).toMatchObject({ blocked: false, acknowledged: true });
+      expect((await verifyAuditTenant(own.app, tenant, { sink: inner })).warnings).toEqual([]);
+      for (const domain of ["tenant", "security"] as const) {
+        const stored = (await own.admin.query("SELECT to_seq::text AS to_seq FROM audit_checkpoints WHERE tenant_id = $1 AND audit_domain = $2 ORDER BY audit_checkpoints.to_seq", [tenant, domain])).rows.map((r) => r.to_seq);
+        expect(stored.length, domain).toBeGreaterThan(0);
+        expect((await inner.list(tenant, domain)).records.map((r) => r.to_seq), domain).toEqual(stored);
+      }
+    });
+  }, 120_000);
+
+  it("worker-runden spør om kvitteringen ved hver tilføying, ikke bare ved starten", async () => {
+    const tenant = "t-mc13b-gate";
+    await ackDb([tenant], async (own) => {
+      const sink = new FileCheckpointSink(await sinkDir());
+      const signer = testSigner();
+      /** Signereren kalles mellom verifisering og innsetting: her endrer kvitteringen seg mens runden går. */
+      const during = (change: () => Promise<void>): CheckpointSigner => ({ ...signer, sign: async (message) => { await change(); return signer.sign(message); } });
+      const written = async (): Promise<string[]> => (await sink.list(tenant, "tenant")).records.map((r) => r.to_seq);
+      // kvitteringen kommer etter at runden startet: det nye sjekkpunktet skrives
+      await writeRows(own, tenant, ["memory.add"]);
+      expect(await runAuditChainCycle(own.app, { full: false, sink, signer: during(() => sink.acknowledge()) })).toMatchObject({ errors: [], checkpoints_created: 1 });
+      expect(await written()).toEqual(["2"]);
+      // merket forsvinner etter at runden startet: ingenting skrives
+      await writeRows(own, tenant, ["memory.add"]);
+      expect(await runAuditChainCycle(own.app, { full: false, sink, signer: during(() => sink.revokeAcknowledgement()) })).toMatchObject({ errors: [], checkpoints_created: 1 });
+      expect(await written()).toEqual(["2"]);
+    });
+  }, 120_000);
+
+  it("feiler noe etter at merket er satt, fjernes det igjen: kjøringen kan gjentas uten --accept-violations", async () => {
+    const tenant = "t-mc13b-undo";
+    await ackDb([tenant], async (own) => {
+      // tenantlisten kan ikke leses til etterfyllingen
+      const unlistedInner = new FileCheckpointSink(await sinkDir());
+      let listable = true;
+      const unlisted = delegating(unlistedInner, {
+        acknowledge: async () => { await unlistedInner.acknowledge(); listable = false; },
+        scopes: async () => { if (!listable) throw Object.assign(new Error("x"), { code: "EIO" }); return unlistedInner.scopes(); }
+      });
+      await expect(acknowledgeCheckpointSink(own.app, unlisted, { apply: true })).rejects.toMatchObject({ code: "tenant_list_incomplete" });
+      expect(await unlistedInner.isAcknowledged()).toBe(false);
+
+      // etterfyllingen av et sjekkpunkt worker lagret underveis feiler
+      const inner = new FileCheckpointSink(await sinkDir());
+      let marked = false;
+      let ran = false;
+      const failing = delegating(inner, {
+        acknowledge: async () => { await inner.acknowledge(); marked = true; },
+        append: async (records) => {
+          if (records.length > 0 && marked) throw Object.assign(new Error("x"), { code: "EIO" });
+          if (records.length > 0 && !ran) {
+            ran = true;
+            await writeRows(own, tenant, ["memory.add"]);
+            await runAuditChainCycle(own.app, { full: false, sink: inner });
+          }
+          return inner.append(records);
+        }
+      });
+      await expect(acknowledgeCheckpointSink(own.app, failing, { apply: true })).rejects.toMatchObject({ code: "EIO" });
+      expect(marked).toBe(true);
+      expect(await inner.isAcknowledged()).toBe(false);
+
+      // merket skrives, men skrivingen meldes mislykket (som når synk til disk feiler)
+      const unsyncedInner = new FileCheckpointSink(await sinkDir());
+      const unsynced = delegating(unsyncedInner, { acknowledge: async () => { await unsyncedInner.acknowledge(); throw Object.assign(new Error("x"), { code: "EIO" }); } });
+      await expect(acknowledgeCheckpointSink(own.app, unsynced, { apply: true })).rejects.toMatchObject({ code: "EIO" });
+      expect(await unsyncedInner.isAcknowledged()).toBe(false);
+
+      for (const sink of [unlistedInner, inner, unsyncedInner]) {
+        expect(await acknowledgeCheckpointSink(own.app, sink, { apply: true })).toMatchObject({ blocked: false, acknowledged: true, warnings: [] });
+        expect((await verifyAuditTenant(own.app, tenant, { sink })).warnings).toEqual([]);
+      }
+    });
+  }, 120_000);
+
+  it("en alt kvittert sink som kvitteres på nytt mister aldri merket, heller ikke når noe feiler", async () => {
+    const tenant = "t-mc13b-keep";
+    await ackDb([tenant], async (own) => {
+      const dir = await sinkDir();
+      const inner = new FileCheckpointSink(dir);
+      await acknowledgeCheckpointSink(own.app, inner, { apply: true });
+      await unlink(join(dir, `${Buffer.from(tenant).toString("base64url")}.tenant.jsonl`));
+      let listings = 0;
+      const touched: string[] = [];
+      // merket skal verken skrives på nytt eller fjernes, og en andre tenantliste (som ville feilet) skal aldri leses
+      const watched = (append: CheckpointSink["append"]): CheckpointSink => delegating(inner, {
+        append,
+        scopes: async () => { if (++listings > 1) throw Object.assign(new Error("x"), { code: "EIO" }); return inner.scopes(); },
+        acknowledge: async () => { touched.push("acknowledge"); await inner.acknowledge(); },
+        revokeAcknowledgement: async () => { touched.push("revoke"); await inner.revokeAcknowledgement(); }
+      });
+      const failing = watched(async () => { throw Object.assign(new Error("x"), { code: "EIO" }); });
+      await expect(acknowledgeCheckpointSink(own.app, failing, { apply: true, acceptViolations: true })).rejects.toMatchObject({ code: "EIO" });
+      expect(await inner.isAcknowledged()).toBe(true);
+      listings = 0;
+      expect(await acknowledgeCheckpointSink(own.app, watched((records) => inner.append(records)), { apply: true, acceptViolations: true })).toMatchObject({ blocked: false, acknowledged: true, written: 1 });
+      expect(touched).toEqual([]);
+      expect(await inner.isAcknowledged()).toBe(true);
+    });
+  }, 120_000);
+
+  it("feiler også fjerningen av merket, meldes den opprinnelige feilen, og neste kjøring må godta det som mangler", async () => {
+    const tenant = "t-mc13b-stuck";
+    await ackDb([tenant], async (own) => {
+      const inner = new FileCheckpointSink(await sinkDir());
+      let marked = false;
+      let ran = false;
+      const stuck = delegating(inner, {
+        acknowledge: async () => { await inner.acknowledge(); marked = true; },
+        append: async (records) => {
+          if (records.length > 0 && marked) throw Object.assign(new Error("x"), { code: "EIO" });
+          if (records.length > 0 && !ran) {
+            ran = true;
+            await writeRows(own, tenant, ["memory.add"]);
+            await runAuditChainCycle(own.app, { full: false, sink: inner });
+          }
+          return inner.append(records);
+        },
+        revokeAcknowledgement: async () => { throw Object.assign(new Error("x"), { code: "EROFS" }); }
+      });
+      await expect(acknowledgeCheckpointSink(own.app, stuck, { apply: true })).rejects.toMatchObject({ code: "EIO" });
+      expect(await inner.isAcknowledged()).toBe(true);
+      const next = await acknowledgeCheckpointSink(own.app, inner, { apply: true });
+      expect(next).toMatchObject({ blocked: true, written: 0 });
+      expect(next.warnings).toContainEqual({ tenant_id: tenant, codes: ["sink_missing"] });
+      expect(await acknowledgeCheckpointSink(own.app, inner, { apply: true, acceptViolations: true })).toMatchObject({ blocked: false, acknowledged: true });
+      expect((await verifyAuditTenant(own.app, tenant, { sink: inner })).warnings).toEqual([]);
+    });
+  }, 120_000);
+
+  it("sporet skrives før tilføyingen og sier aldri at sinken er kvittert: feiler merket eller et spor, kan alt gjentas", async () => {
+    const tenants = ["t-mc13b-w1", "t-mc13b-w2"];
+    await ackDb(tenants, async (own) => {
+      const started = "security.audit_sink_acknowledgement_started";
+      const unmarkableInner = new FileCheckpointSink(await sinkDir());
+      const unmarkable = delegating(unmarkableInner, { acknowledge: async () => { throw Object.assign(new Error("x"), { code: "ENOSPC" }); } });
+      await expect(acknowledgeCheckpointSink(own.app, unmarkable, { apply: true })).rejects.toMatchObject({ code: "ENOSPC" });
+      expect(await unmarkableInner.isAcknowledged()).toBe(false);
+      for (const tenant of tenants) expect(await sinkRows(own, tenant)).toEqual([started]);
+
+      // sporet feiler for én tenant (først den første, så den siste i rekken): intet merke, og intet er tilføyd uten spor
+      await own.admin.query(`CREATE FUNCTION public.mc13b_fail_trace() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN IF NEW.type = '${started}' AND NEW.tenant_id = TG_ARGV[0] THEN RAISE EXCEPTION 'mc13b_trace_fail'; END IF; RETURN NEW; END $f$`);
+      for (const broken of tenants) {
+        const sink = new FileCheckpointSink(await sinkDir());
+        const before = (await sinkRows(own, broken)).length;
+        await own.admin.query(`CREATE TRIGGER mc13b_fail_trace BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION public.mc13b_fail_trace('${broken}')`);
+        try {
+          await expect(acknowledgeCheckpointSink(own.app, sink, { apply: true })).rejects.toThrow(/mc13b_trace_fail/);
+        } finally {
+          await own.admin.query("DROP TRIGGER mc13b_fail_trace ON audit_events");
+        }
+        expect(await sink.isAcknowledged()).toBe(false);
+        expect((await sink.list(broken, "tenant")).records).toEqual([]);
+        expect(await acknowledgeCheckpointSink(own.app, sink, { apply: true })).toMatchObject({ blocked: false, acknowledged: true, warnings: [] });
+        expect(await sinkRows(own, broken)).toHaveLength(before + 1);
+        for (const tenant of tenants) expect((await verifyAuditTenant(own.app, tenant, { sink })).warnings).toEqual([]);
+      }
+
+      // merket borte, filene urørt: ingenting å skrive, men den nye kvitteringen spores i alle tenanter
+      const kept = new FileCheckpointSink(await sinkDir());
+      await acknowledgeCheckpointSink(own.app, kept, { apply: true });
+      await kept.revokeAcknowledgement();
+      const before = await Promise.all(tenants.map(async (tenant) => (await sinkRows(own, tenant)).length));
+      expect(await acknowledgeCheckpointSink(own.app, kept, { apply: true })).toMatchObject({ was_acknowledged: false, missing: 0, written: 0, applied: true, acknowledged: true });
+      expect(await Promise.all(tenants.map(async (tenant) => (await sinkRows(own, tenant)).length))).toEqual(before.map((n) => n + 1));
+    });
+  }, 120_000);
+
+  it("en tom installasjon (ingen tenanter) kan kvitteres, og kjøringen melder at noe ble skrevet", async () => {
+    const own = await startMc13bDb("mc13b-ack-empty", { seed: false });
+    try {
+      const sink = new FileCheckpointSink(await sinkDir());
+      expect(await acknowledgeCheckpointSink(own.app, sink, { apply: true })).toMatchObject({ tenants: 0, written: 0, applied: true, acknowledged: true });
+      expect(await sink.isAcknowledged()).toBe(true);
     } finally {
       await own.stop();
     }
