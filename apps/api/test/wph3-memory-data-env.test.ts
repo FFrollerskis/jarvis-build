@@ -111,7 +111,12 @@ describe("ikke et modellverktøy, ingen fil, ingen utgående kall", () => {
   it("ingen modul under modules/ kjenner ruten eller tjenesten, og ingen verktøydefinisjon bruker verktøy-id-en `memory_data` (kun eier-porten og revisjonen gjør det)", () => {
     const modulesFiles = walk(join(ROOT, "modules")).filter((f) => !f.includes("/test/"));
     for (const file of modulesFiles) {
-      const text = code(readFileSync(file, "utf8"));
+      const raw = code(readFileSync(file, "utf8"));
+      // WP-E3PP: `constitution.ts` nevner tjenestefilen kun som beskyttet sonde (en tekststreng i listen over filer selvendring ikke får røre, ingen import og intet kall); nøyaktig den ene strengen tas bort.
+      const isProtectedPathList = file.endsWith("/modules/self-modification/src/constitution.ts");
+      const probe = '"apps/api/src/memory-data.ts"';
+      if (isProtectedPathList) expect(raw.split(probe).length - 1, "kun selve sonden").toBe(1);
+      const text = isProtectedPathList ? raw.replace(probe, '""') : raw;
       expect(text, file.slice(ROOT.length)).not.toMatch(/memory-data\.ts|MemoryDataService|MEMORY_DATA_PATH|MEMORY_DATA_TOOL_ID|\/owner\/memory-data/);
       expect(text, file.slice(ROOT.length)).not.toMatch(/tool_id:\s*"memory_data"/);
     }

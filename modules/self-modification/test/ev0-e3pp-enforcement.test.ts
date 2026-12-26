@@ -343,7 +343,7 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
     for (const p of [
       "apps/api/src/server.ts", "apps/api/src/main.ts", "apps/api/src/worker-main.ts", "apps/api/src/finance-actions.ts", "apps/web/index.html",
       "apps/voice-gateway/src/server.ts", "apps/voice-gateway/src/limits.ts", "modules/core/src/services/message-store.ts", "modules/tool-gateway/src/knowledge-transport.ts",
-      "modules/expert-registry/src/service.ts", "modules/expert-registry/src/scope-resolver.ts", "modules/memory/src/export-json.ts", "modules/core/src/services/context-builder.ts",
+      "modules/memory/src/export-json.ts", "modules/core/src/services/context-builder.ts",
       "modules/knowledge/src/sync-state.ts", "modules/model-gateway/src/collaboration.ts", "modules/executive/src/service.ts", "modules/tool-gateway/src/personal/action-executor.ts",
       "modules/situations/src/subscriptions.ts", "modules/conversation-graph/src/service.ts",
       "apps/voice-gateway/src/session.ts", "apps/api/src/owner-ui/routes.ts", "apps/api/src/voice-gateway-hosts.ts", "modules/core/src/services/signal-drain.ts",
