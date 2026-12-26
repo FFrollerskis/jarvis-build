@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { JsonValue, MemorySpace } from "@jarvis/contracts";
 import type { BusinessService } from "@jarvis/business";
-import { scanForSecrets } from "@jarvis/core";
+import { assertOrgDirectWrite, scanForSecrets } from "@jarvis/core";
 import type { ConversationGraphService } from "@jarvis/conversation-graph";
 import { optOutHash, recipientHash, recipientHint, sha256Hex, type CommsChannel } from "../channels.ts";
 import type { CommsConfig, CommsWebhookProvider } from "../config.ts";
@@ -196,6 +196,9 @@ export class CommsWebhookService {
       if (body === undefined) return this.reject(400, "malformed");
       outcome = parseTelnyxBody(body);
     }
+
+    // WP-MC9 del d: signaturen er bekreftet; uten skrivetilgang behandles ingenting (kaster; ruten svarer 503 så leverandøren prøver igjen). Håndtrykk og utfordringer over skriver ingenting.
+    await assertOrgDirectWrite(config.webhook_tenant_id, "comms_webhook");
 
     const summary = emptySummary();
     summary.ignored += outcome.ignored;

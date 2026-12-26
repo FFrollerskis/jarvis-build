@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
-import { BusinessTenantProvisioningError, ChallengeLimitError, clipRedacted, previewBusinessTenant, provisionBusinessTenant, withTenantTransaction, writeAudit, type ConfirmationStore } from "@jarvis/core";
+import { BusinessTenantProvisioningError, ChallengeLimitError, OrgDirectWriteDeniedError, clipRedacted, previewBusinessTenant, provisionBusinessTenant, withTenantTransaction, writeAudit, type ConfirmationStore } from "@jarvis/core";
 import type {
   ChannelSessionAuthority, DeviceEnrollmentService, DeviceService, IdentityService, OrgWriteGate,
   SessionGrantService, SessionService, VerifiedSessionGrant, VoiceSessionAuthority
@@ -192,8 +192,8 @@ export interface ApiDeps {
    * WP-MC2 (HF3 MC-2, OS10/PC-2): medlemskap v2 for `POST /owner/business-tenants`. DORMANT: uten verdien er ruten NØYAKTIG som før (samme tillatte kroppsfelt, ingen organisasjonsprofil); `main.ts` setter den KUN når
    * `JARVIS_MC_MEMBERSHIP_V2=true`. Med verdien tar ruten imot to ekstra, valgfrie felt (`tenant_owner`, `legal`), skriver organisasjonsprofilen i samme transaksjon, og avviser en EKSTERN tenant som allerede står i
    * `ownerTenants` (prosessens owner_tenants) FØR noe skrives. Verdien gjør ikke ruten tilgjengelig av seg selv: `businessTenants` må også være satt.
-   * Fiks-runde 1 (M2): `orgWriteGate` (samme port som ToolGateway) stenger `POST /tasks/submit` for en organisasjon som ikke har skrivetilgang (403 `task_rejected` med årsaken); uten porten er ruten som før. Webhook-rutene er IKKE
-   * stengt av livssyklusen (tenanten avgjøres først inne i tjenestene etter signaturen): DEFERRED til MC-9, se runbook §4 og §13.
+   * Fiks-runde 1 (M2): `orgWriteGate` (samme port som ToolGateway) stenger `POST /tasks/submit` for en organisasjon som ikke har skrivetilgang (403 `task_rejected` med årsaken); uten porten er ruten som før. Webhook-rutene (WP-MC9 del d)
+   * stenges inne i tjenestene, ETTER signaturen (tenanten avgjøres der), av core-porten `assertOrgDirectWrite`; svaret er 503 fra den sentrale feilhåndtereren.
    */
   orgMembershipV2?: { ownerTenants: readonly string[]; orgWriteGate?: OrgWriteGate };
   /**
@@ -921,6 +921,13 @@ export function createApiServer(deps?: ApiDeps): Server {
         }
         return;
       }
+      // WP-MC9 del d: en direkte skriving (webhook, chat, minne) i en organisasjon uten skrivetilgang. Webhooks får 503 uten org-tilstand i svaret (leverandøren prøver igjen, V7); øvrige ruter 403 med den lukkede koden.
+      if (err instanceof OrgDirectWriteDeniedError) {
+        if (res.headersSent) res.end();
+        else if (path.startsWith("/webhooks/")) json(res, 503, { error: "temporarily_unavailable", request_id: requestId });
+        else json(res, 403, { error: err.code, reason: err.reason, request_id: requestId });
+        return;
+      }
       console.error(JSON.stringify({ msg: "route_unhandled_error", request_id: requestId, path, error: err.message }));
       if (!res.headersSent) {
         json(res, 500, { error: "internal_error", request_id: requestId });
@@ -1383,7 +1390,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         console.error(JSON.stringify({
           msg: "chat_stream_error", session_id: sessionId, error: (err as Error).message
         }));
-        send("error", isModelNotConfigured(err, deps.conversation)
+        // WP-MC9 del d: organisasjon uten skrivetilgang (meldingen ble ikke lagret): lukket kode i stedet for den generiske teksten.
+        send("error", err instanceof OrgDirectWriteDeniedError ? { error: err.code, reason: err.reason, message: "Organisasjonen har ikke skrivetilgang nå." } : isModelNotConfigured(err, deps.conversation)
           ? { error: MODEL_NOT_CONFIGURED, message: MODEL_NOT_CONFIGURED_MESSAGE }
           : { message: "Noe gikk galt under generering. Prøv igjen." });
       }

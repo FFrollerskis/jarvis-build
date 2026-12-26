@@ -29,7 +29,7 @@ import {
   NEONOMICS_STATUS_TO_JARVIS_STATE
 } from "./banking-types.ts";
 import type { BankAccount, BankConsent } from "./banking-types.ts";
-import { clipRedacted, redactForLog } from "@jarvis/core";
+import { assertOrgDirectWrite, clipRedacted, redactForLog } from "@jarvis/core";
 import {
   createVendor, getVendor, listVendors, bindVendorProvider, revokeVendorProviderBinding, listVendorBindings, assertValidVendorBinding,
   VendorNotFoundError,
@@ -1547,6 +1547,7 @@ export class FinanceService {
 
     const stripeTenantId = this.stripeTenantResolver();
     if (!stripeTenantId) throw new StripeTenantNotConfiguredError();
+    await assertOrgDirectWrite(stripeTenantId, "stripe_webhook"); // WP-MC9 del d: org uten skrivetilgang behandles ikke (kaster; ruten svarer 503 så leverandøren prøver igjen).
 
     let envelope: ReturnType<typeof parseStripeEventEnvelope>;
     try {
@@ -2259,6 +2260,7 @@ export class FinanceService {
 
     const vippsTenantId = this.vippsTenantResolver();
     if (!vippsTenantId) throw new VippsTenantNotConfiguredError();
+    await assertOrgDirectWrite(vippsTenantId, "vipps_webhook"); // WP-MC9 del d: org uten skrivetilgang behandles ikke (kaster; ruten svarer 503 så leverandøren prøver igjen).
 
     let envelope: ReturnType<typeof parseVippsEventEnvelope>;
     try {
@@ -3063,6 +3065,7 @@ export class FinanceService {
 
     const neonomicsTenantId = this.neonomicsTenantResolver();
     if (!neonomicsTenantId) throw new NeonomicsTenantNotConfiguredError();
+    await assertOrgDirectWrite(neonomicsTenantId, "neonomics_webhook"); // WP-MC9 del d: org uten skrivetilgang behandles ikke (kaster; ruten svarer 503 så leverandøren prøver igjen).
 
     let envelope: ReturnType<typeof parseNeonomicsEventEnvelope>;
     try {

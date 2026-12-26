@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { channelShowsProtectedData, type IdentityContext, type MemorySpace, type TrustLevel } from "@jarvis/contracts";
-import { containsSecret, writeAudit } from "@jarvis/core";
+import { assertOrgDirectWrite, containsSecret, writeAudit } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { classifyContentSensitivity } from "@jarvis/model-gateway";
 import { assertLocalEmbedding, type EmbeddingProvider } from "./embedding.ts";
@@ -154,6 +154,8 @@ export class MemoryWriter {
     // Del 3 (JARVIS-013): tekst med en kjent hemmelighet lagres ALDRI i minnet (kallere redigerer først; dette er siste forsvar).
     if (containsSecret(text)) return [];
     if (isTrivialUtterance(text)) return [];
+    // WP-MC9 del d: en organisasjon uten skrivetilgang får ikke nytt minne (tilbaketrekking og avvisning er ikke berørt).
+    await assertOrgDirectWrite(identity.tenant_id, "memory");
     const observedAt = new Date().toISOString();
     const space = identity.memory_space_id as MemorySpace;
     // WP-SECFIX15: en begrenset tur (`sensitivity_floor`, satt av betrodd kode) lagrer aldri episoden eller faktaene lavere enn gulvet.
@@ -351,6 +353,7 @@ export class MemoryWriter {
     candidate: MemoryCandidate,
     meta: { observedAt?: string; evidenceEpisodeId?: string; utteranceEpisodeId?: string; reason?: string } = {}
   ): Promise<ApplyOutcome> {
+    await assertOrgDirectWrite(identity.tenant_id, "memory"); // WP-MC9 del d: en organisasjon uten skrivetilgang får ikke nytt minne (tilbaketrekking og avvisning er ikke berørt).
     const space = candidate.space;
     let raisedToSpecial = false;
     const write = async (client: pg.PoolClient): Promise<ApplyOutcome> => {
@@ -725,6 +728,7 @@ export class MemoryWriter {
    * Går gjennom Policy Gateway (klasse B) - aldri automatisk.
    */
   async promoteFromQuarantine(identity: IdentityContext, space: MemorySpace, itemId: string): Promise<boolean> {
+    await assertOrgDirectWrite(identity.tenant_id, "memory"); // WP-MC9 del d: en organisasjon uten skrivetilgang får ikke nytt minne (tilbaketrekking og avvisning er ikke berørt).
     const decision = await this.policy.authorize({
       identity,
       toolCall: {
