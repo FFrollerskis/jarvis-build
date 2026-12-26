@@ -63,10 +63,16 @@ export class ScriptedCore implements CoreClient {
   chatError: Error | null = null;
   grantOverrides: Partial<VoiceSessionGrant> = {};
   chatStream?: NonNullable<CoreClient["chatStream"]>;
+  /** WP-SECFIX20: svaret på revalidering av grantet (standard: gjelder fortsatt). */
+  validation: "ok" | "denied" | "unavailable" = "ok";
 
   async authorizeVoiceSession(evidence: unknown): Promise<VoiceAuthorizationResult> {
     this.authorizeCalls.push(evidence);
     return { ok: true, grant: grantFor(evidence as Record<string, unknown>, this.grantOverrides) };
+  }
+
+  async validateSession(): Promise<"ok" | "denied" | "unavailable"> {
+    return this.validation;
   }
 
   async chat(identity: VoiceIdentity, message: string): Promise<CoreReply> {

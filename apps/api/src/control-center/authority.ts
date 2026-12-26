@@ -265,8 +265,8 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
               id: `authority.revoke_device:${d.device_id}`, label: `Tilbakekall enhet ${d.device_id}`, endpoint: "/executive/mutate",
               body: { action: "revoke_device", parameters: { device_id: d.device_id, reason: "Tilbakekalt av eier fra kontrollsenteret" } },
               risk_class: riskOf(deps.toolGateway, "executive", "revoke_device"), requires_step_up: actionRequiresStepUp("revoke_device"), reversible: false,
-              description_no: `Tilbakekaller ALLE aktive grants for enheten «${d.device_id}» og fjerner nøkkelen PERMANENT - enheten må rulles inn på nytt for ny tilgang.`,
-              rollback_no: "Kan ikke angres: enheten må re-rulles inn (enrollment).", section_id: "devices", item_id: d.device_id
+              description_no: `Tilbakekaller ALLE aktive grants for enheten «${d.device_id}» og fjerner nøkkelen PERMANENT - enheten må rulles inn på nytt for ny tilgang. Enheter som er lagt til ved godkjenning fra den, tas med (og videre i kjeden).`,
+              rollback_no: "Kan ikke angres: enheten, og enhetene som tas med, må re-rulles inn (enrollment).", section_id: "devices", item_id: d.device_id
             }));
           }
         }

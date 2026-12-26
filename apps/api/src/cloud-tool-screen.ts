@@ -1,4 +1,5 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
+import { PROTECTED_DATA_HIDDEN_NOTE } from "@jarvis/contracts";
 import { DEFAULT_PROFILES, classifyContentSensitivity, type ToolExecutor } from "@jarvis/model-gateway";
 import type { ToolCallRequest, ToolResultMessage } from "@jarvis/provider-adapters";
 import { screenKnowledgeClaimResult, screenKnowledgeSearchResult } from "./cloud-knowledge-screen.ts";
@@ -114,12 +115,15 @@ export function screenToolResultForCloud(out: ToolResultMessage, toolName?: stri
   if (out.source === SCREENED_CLAIM_SOURCE || (out.source === undefined && toolName === SCREENED_CLAIM_TOOL_NAME)) return screenKnowledgeClaimResult(out);
   const isMemorySearch = out.source === SCREENED_MEMORY_SOURCE || (out.source === undefined && toolName === SCREENED_MEMORY_TOOL_NAME);
   if (!isMemorySearch || out.output === null || out.output === undefined) return { result: out, withheld: 0 };
+  // WP-SECFIX19: utenfor eierens kanaler er søket alt filtrert, og listen står da sammen med den nøytrale linjen (nøyaktig den formen; andre objekter holdes tilbake).
+  const withNote = isRecord(out.output) && Object.keys(out.output).length === 2 && out.output["note"] === PROTECTED_DATA_HIDDEN_NOTE;
+  const items: unknown = withNote ? (out.output as Record<string, unknown>)["results"] : out.output;
   if (!out.success) {
-    return Array.isArray(out.output) ? { result: { ...out, output: { withheld_count: 1, note: WITHHELD_ALL_NOTE } }, withheld: 1 } : { result: out, withheld: 0 };
+    return Array.isArray(items) ? { result: { ...out, output: { withheld_count: 1, note: WITHHELD_ALL_NOTE } }, withheld: 1 } : { result: out, withheld: 0 };
   }
-  if (!Array.isArray(out.output)) return { result: { ...out, output: { withheld_count: 1, note: WITHHELD_ALL_NOTE } }, withheld: 1 };
-  const kept = out.output.filter(memoryItemIsCloudSafe);
-  const withheld = out.output.length - kept.length;
+  if (!Array.isArray(items)) return { result: { ...out, output: { withheld_count: 1, note: WITHHELD_ALL_NOTE } }, withheld: 1 };
+  const kept = items.filter(memoryItemIsCloudSafe);
+  const withheld = items.length - kept.length;
   if (withheld === 0) return { result: out, withheld: 0 };
   return {
     result: {

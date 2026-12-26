@@ -614,6 +614,16 @@
           stopConversation();
           break;
         }
+        if (error === "voice_authority_revoked") {
+          statusEl.textContent = "Tilgangen til denne taleøkten er trukket tilbake - samtalen er stoppet.";
+          stopConversation();
+          break;
+        }
+        if (error === "voice_authority_unavailable") {
+          statusEl.textContent = "Kunne ikke bekrefte tilgangen - samtalen er stoppet. Prøv igjen om litt.";
+          stopConversation();
+          break;
+        }
         if (error.startsWith("utterance_already_completed:")) break;
         statusEl.textContent = "Feil: " + error;
         break;

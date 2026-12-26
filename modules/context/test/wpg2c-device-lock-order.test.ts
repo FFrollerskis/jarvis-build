@@ -6,7 +6,7 @@ import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { deviceKeyDigestFromPem, signDeviceProof } from "@jarvis/contracts";
-import { createPool, DeviceEnrollmentService, DeviceService, fingerprintPem, runMigrations, SessionGrantService, type DeviceEnrollmentResult } from "@jarvis/core";
+import { createPool, DeviceEnrollmentService, DeviceService, fingerprintPem, runMigrations, SessionGrantService, withTenantTransaction, type DeviceEnrollmentResult } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { FamilyService, type FamilyActor } from "../src/index.ts";
 
@@ -85,10 +85,10 @@ async function mkCircle(): Promise<Circle> {
 
 interface Keyed { id: string; keys: { publicKey: KeyObject; privateKey: KeyObject } }
 const pemOf = (k: { publicKey: KeyObject }): string => k.publicKey.export({ type: "spki", format: "pem" }).toString();
-/** En enhet med en ekte Ed25519-nøkkel hvis private del testen har (kan signere en `device_proof`). */
+/** En enhet med en ekte Ed25519-nøkkel hvis private del testen har (kan signere en `device_proof`). WP-SECFIX20: verifisert type med step-up-kanal, ellers kan den ikke godkjenne en ny enhet. */
 async function mkKeyed(c: Circle, id: string, withGrant = false): Promise<Keyed> {
   const keys = generateKeyPairSync("ed25519");
-  await admin.query(`INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem) VALUES ($1, $2, $3, 'mobile', $4)`, [id, c.tenant, c.adult, pemOf(keys)]);
+  await admin.query(`INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem, device_kind, device_kind_source) VALUES ($1, $2, $3, 'mobile', $4, 'iphone', 'trusted_provisioning')`, [id, c.tenant, c.adult, pemOf(keys)]);
   if (withGrant) {
     // Et utestående grant (som `revokeForDeviceOn` oppdaterer under fjerningen): radene brukes av testen til å STOPPE fjerningen midt mellom to enheter.
     await admin.query(`INSERT INTO sessions (session_id, tenant_id, person_id, status, last_channel, last_device_id) VALUES ($1, $2, $3, 'closed', 'api', $4)`, [`sess-grant-${id}`, c.tenant, c.adult, id]);
@@ -295,4 +295,68 @@ describe("C: DeviceService.lockDeviceRowsOn - enhetsradene låses (FOR UPDATE) i
     expect(enrollmentSource.indexOf("lockDeviceRowsOn(")).toBeGreaterThan(-1);
     expect(enrollmentSource.indexOf("lockDeviceRowsOn("), "radlåsene tas FØR den autoriserende nøkkelen leses").toBeLessThan(enrollmentSource.indexOf("lockDeviceKeyOn(client"));
   });
+});
+
+describe("WP-SECFIX20: en godkjent enhet og godkjenneren i samme fjerning telles én gang hver", () => {
+  const removedRow = async (c: Circle): Promise<Record<string, unknown>> =>
+    (await admin.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = 'family.member_removed'", [c.tenant])).rows[0].payload as Record<string, unknown>;
+
+  it.each([
+    ["godkjenneren sorterer FØR den godkjente (kaskaden tar den først)", "a", "z"],
+    ["godkjenneren sorterer ETTER den godkjente (listingen tar den først)", "z", "a"]
+  ])("%s: 2 enheter og 2 grants, begge tilbakekalt", async (_title, phoneRank, watchRank) => {
+    const c = await mkCircle();
+    const phone = await mkKeyed(c, `dev-cc-${phoneRank}-phone-${c.n}`, true);
+    const target = `dev-cc-${watchRank}-watch-${c.n}`;
+    const { gated, enrollment } = rig();
+    expect(verdict(await enrollment.enroll(proof(gated, c, phone, target)))).toBe("ok");
+    const watchPem = ((await admin.query("SELECT public_key_pem FROM devices WHERE device_id = $1", [target])).rows[0] as { public_key_pem: string }).public_key_pem;
+    await admin.query(`INSERT INTO sessions (session_id, tenant_id, person_id, status, last_channel, last_device_id) VALUES ($1, $2, $3, 'closed', 'api', $4)`, [`sess-watch-${c.n}`, c.tenant, c.adult, target]);
+    await admin.query(
+      `INSERT INTO session_grants (grant_id, tenant_id, person_id, device_id, session_id, memory_space, channel, auth_strength, device_key_fingerprint, expires_at) VALUES ($1, $2, $3, $4, $5, 'shared', 'api', 'signed', $6, now() + interval '1 hour')`,
+      [`grant-watch-${c.n}`, c.tenant, c.adult, target, `sess-watch-${c.n}`, fingerprintPem(watchPem)]
+    );
+    await svc.removeMember(act(c, c.owner), c.adult);
+    expect([await isActive(phone.id), await isActive(target)]).toEqual([false, false]);
+    expect(await removedRow(c)).toMatchObject({ devices_revoked: 2, grants_revoked: 2 });
+  });
+
+  it("en enhet innrullert MENS fjerningen venter på godkjenneren kommer ikke i listingen, tas via kaskaden og telles med", async () => {
+    const c = await mkCircle();
+    const d1 = await mkKeyed(c, `dev-cc-b-auth-${c.n}`);
+    const target = `dev-cc-a-new-${c.n}`;
+    const { gated, enrollment } = rig();
+    const gate = gated.arm();
+    const enrolling = settle(enrollment.enroll(proof(gated, c, d1, target)), verdict as never);
+    await within(gate.reached, 15_000, "innrulleringen nådde ikke låsepunktet");
+    const removing = settle(svc.removeMember(act(c, c.owner), c.adult));
+    await waitBlocked(1);
+    gate.release();
+    expect(await within(Promise.all([enrolling, removing]), 40_000, "hengende")).toEqual(["ok", "ok"]);
+    expect([await isActive(d1.id), await isActive(target)]).toEqual([false, false]);
+    expect(await removedRow(c)).toMatchObject({ devices_revoked: 2 });
+  }, 90_000);
+
+  it("en samtidig tilbakekalling av en av enhetene: fjerningen venter på radlåsen og teller ikke den allerede tilbakekalte", async () => {
+    const c = await mkCircle();
+    const gone = await mkKeyed(c, `dev-cc-a-gone-${c.n}`);
+    const kept = await mkKeyed(c, `dev-cc-b-kept-${c.n}`);
+    const devices = new DeviceService(app);
+    let commit!: () => void;
+    let held!: () => void;
+    const committing = new Promise<void>((resolve) => { commit = resolve; });
+    const locked = new Promise<void>((resolve) => { held = resolve; });
+    const other = settle(withTenantTransaction(app, c.tenant, async (client) => {
+      await devices.revokeDeviceWithDependentsOn(client, { tenant_id: c.tenant, device_id: gone.id }, "owner");
+      held();
+      await committing;
+    }));
+    await within(locked, 15_000, "den andre tilbakekallingen tok aldri radlåsen");
+    const removing = settle(svc.removeMember(act(c, c.owner), c.adult));
+    await waitBlocked(1);
+    commit();
+    expect(await within(Promise.all([other, removing]), 40_000, "hengende")).toEqual(["ok", "ok"]);
+    expect([await isActive(gone.id), await isActive(kept.id)]).toEqual([false, false]);
+    expect(await removedRow(c)).toMatchObject({ devices_revoked: 1 });
+  }, 90_000);
 });

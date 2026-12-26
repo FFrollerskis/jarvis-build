@@ -596,17 +596,21 @@ describe("E: kildevakt - rekkefølgen i rutene er låst (step-up FØR lesing/opp
     expect(block).not.toMatch(/checkAndConsume\(/);
   });
 
-  it("/confirmations: step-up for step_up_required-handlinger kommer FØR bekreftelsen forbrukes (approveAndTake)", () => {
+  it("/confirmations: eierens step-up for ENHVER godkjenning kommer FØR bekreftelsen forbrukes (approveAndTake) eller merkes godkjent (decide)", () => {
     const start = server.indexOf('url.pathname === "/confirmations"');
     const end = server.indexOf('url.pathname === "/finance/actions"');
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const block = server.slice(start, end);
-    const gate = block.indexOf("step_up_required === true");
+    const gate = block.indexOf("stepUpDenial(resolved.identity");
     const take = block.indexOf("approveAndTake(");
+    const marked = block.indexOf(".decide(resolved.identity");
     expect(gate).toBeGreaterThan(-1);
     expect(take).toBeGreaterThan(gate);
-    expect(block.indexOf("stepUpDenial(")).toBeLessThan(take);
+    expect(marked).toBeGreaterThan(gate);
+    // WP-SECFIX20: kravet gjelder godkjenning (ikke avslag/liste) og avhenger ikke av verktøyets eget step-up-krav.
+    expect(block.slice(0, gate)).toMatch(/if \(decision === "approve"\) \{[^{}]*$/);
+    expect(block).not.toContain("step_up_required ===");
   });
 });
 

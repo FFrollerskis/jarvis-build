@@ -1,5 +1,5 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
-import { MemorySpaceSchema } from "@jarvis/contracts";
+import { MemorySpaceSchema, PROTECTED_DATA_HIDDEN_NOTE } from "@jarvis/contracts";
 import { CLAIM_REPORT_CLAIM_FIELDS, CLAIM_REPORT_EVIDENCE_FIELDS, CLAIM_REPORT_FIELDS, CLAIM_STATUSES, KNOWLEDGE_HIT_FIELDS } from "@jarvis/knowledge";
 import { classifyContentSensitivity } from "@jarvis/model-gateway";
 import type { ToolResultMessage } from "@jarvis/provider-adapters";
@@ -158,7 +158,8 @@ export function screenKnowledgeClaimResult(out: ToolResultMessage): KnowledgeScr
     return isRecord(out.output) && ("claim" in out.output || "found" in out.output) ? whole() : { result: out, withheld: 0 };
   }
   const output = out.output;
-  // Idempotent: KUN vår egen allerede-skjermede form (nøyaktig disse to feltene med nøyaktig denne merknaden) slipper gjennom - en vilkårlig `note` er ukjent tekst og holdes tilbake.
-  if (isRecord(output) && Object.keys(output).length === 2 && output["withheld_count"] === 1 && output["note"] === WITHHELD_CLAIM_NOTE) return { result: out, withheld: 0 };
+  // Idempotent: KUN vår egen allerede-skjermede form (nøyaktig disse to feltene med nøyaktig en av disse merknadene) slipper gjennom - en vilkårlig `note` er ukjent tekst og holdes tilbake.
+  // WP-SECFIX19: den samme formen leveres av påstandstjenesten utenfor eierens kanaler.
+  if (isRecord(output) && Object.keys(output).length === 2 && output["withheld_count"] === 1 && (output["note"] === WITHHELD_CLAIM_NOTE || output["note"] === PROTECTED_DATA_HIDDEN_NOTE)) return { result: out, withheld: 0 };
   return claimReportIsCloudSafe(output) ? { result: out, withheld: 0 } : whole();
 }

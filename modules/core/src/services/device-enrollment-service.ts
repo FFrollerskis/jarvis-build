@@ -61,6 +61,8 @@ import type { SessionGrantService } from "./session-grant-service.ts";
  *      krever eierens billett (`enrollment_ticket_required`), uansett modus: en enhet kan ikke bytte nøkkel uten eierens billett, og tillit (grants, step-up) følger aldri med en ny nøkkel uten eierens handling. En billett bundet
  *      til én rad (`--device`) gjelder bare den raden; en billett uten `--device` gjelder personen (eierens bærer-token) og kan brukes mot enhver rad hos personen. R-B alene (kun `enforce`) var ikke nok i `observe`. Når R-B også
  *      ville nektet, skrives `device.enrollment_would_deny` sammen med avslaget.
+ *   5. WP-SECFIX20, ALLE moduser: et bevis oppretter bare en NY enhet når den godkjennende enhetens type har step-up-kanal og typekilden er verifisert (`authorizing_device_kind_not_allowed`). Godkjenneren registreres på
+ *      den nye raden (`approved_by_device_id`), og tilbakekalles den, tilbakekalles også enhetene den har godkjent (`DeviceService.revokeDeviceWithDependentsOn`). En ny eierbillett på en slik enhet bryter lenken.
  */
 
 /**
@@ -197,7 +199,7 @@ export interface EnrollmentVouchInput {
 
 /**
  * WP-S1 regel R-B (utvidet i fiks-runde 1, A-L2): kan den autoriserende enheten vitne for en `device_proof`-innrulling av enheten `target`? `null` = tillatt, ellers hvilken del av regelen som avslo.
- *  - R-B har ingen innvending mot at en enhet vitner for seg selv (regel E1 i `enroll()` avslår likevel enhver eksisterende rad uten billett), og en ny enhet (`target_kind === null`) blir `legacy_unknown` og gir ingen step-up-evne, så den er tillatt.
+ *  - R-B har ingen innvending mot at en enhet vitner for seg selv (regel E1 i `enroll()` avslår likevel enhver eksisterende rad uten billett), eller mot en ny enhet (`target_kind === null`): hvem som kan opprette en ny enhet avgjøres av WP-SECFIX20-regelen i `enroll()`.
  *  - (a) En enhet UTEN step-up-kanal kan ikke re-nøkle NOEN eksisterende annen enhet (heller ikke en nøkkelløs seed-rad eller en annen lavtillits-enhet).
  *  - (b) For et mål MED step-up-kanal kreves i tillegg en verifisert kilde hos den autoriserende (`deviceKindSourceIsVerified`; ukjent kilde = uverifisert, fail-closed).
  */
@@ -389,7 +391,7 @@ export class DeviceEnrollmentService {
 
         // WP-S1 regel R-B (se filhodet, utvidet i fiks-runde 1, A-L2): en enhet uten step-up-kanal kan kun re-nøkle seg selv eller opprette nye enheter, og å vitne for et step-up-mål krever en verifisert kilde.
         // Regelen alene tillater re-nøkling av seg selv; men etter WP-SECFIX2 (E1, rett under) avslås ethvert bevis mot en EKSISTERENDE rad uansett (`enrollment_ticket_required`), så via et bevis kan bare en NY enhet lykkes.
-        // En NY enhet blir `legacy_unknown` og er ufarlig.
+        // Hvem som kan opprette en NY enhet (den blir `legacy_unknown`) avgjøres av WP-SECFIX20-regelen lenger ned.
         let wouldDeny: Record<string, unknown> | null = null;
         const vouchRule = request.enrollment.kind === "device_proof" && authorizingKind !== null && authorizingSource !== null
           ? enrollmentVouchDenialRule({
@@ -424,6 +426,19 @@ export class DeviceEnrollmentService {
           }, undefined, wouldDeny ?? undefined);
         }
 
+        // WP-SECFIX20, I ALLE MODUSER: et bevis kan bare opprette en NY enhet når den godkjennende enhetens type har step-up-kanal OG typekilden er verifisert. En enhet som ikke selv kan godkjenne på eierens vegne, kan ikke
+        // legge til nye enheter. Avslaget kommer FØR noe skrives. (Regelen leses fra raden som er låst over, aldri fra forespørselen.)
+        const vouching = request.enrollment.kind === "device_proof" ? request.enrollment : null;
+        if (vouching !== null && !(deviceKindHoldsStepUpChannel(authorizingKind) && deviceKindSourceIsVerified(authorizingSource))) {
+          throw new EnrollmentDenial("authorizing_device_kind_not_allowed", {
+            rule: deviceKindHoldsStepUpChannel(authorizingKind) ? "authorizer_source_unverified" : "authorizer_without_step_up_channel",
+            mode: bindingMode,
+            authorizing_device_id: vouching.authorizing_device_id,
+            authorizing_device_kind: displayKindLabel(authorizingKind),
+            authorizing_device_kind_source: displayKindLabel(authorizingSource)
+          });
+        }
+
         // A-M1 (fiks-runde 1): den påståtte etiketten (ubetrodd tekst) sammenlignes FØRST ETTER regel R-B, så et avslått forsøk aldri koster arbeid over den. Selve avbildningen er lineær og etiketten er begrenset til 256
         // tegn i kontrakten, men rekkefølgen er en bevisst andre forsvarslinje: radlåsene er holdt hele tiden her, og et avslag skal slippe dem så fort som mulig.
         const claimedMatches = claimed === undefined ? null : deviceKindFromLegacyLabel(claimed).device_kind === decided.device_kind;
@@ -436,6 +451,8 @@ export class DeviceEnrollmentService {
           written = await this.deps.devices.registerDeviceOn(client, request, {
             device_id: request.device.device_id, kind: label, public_key_pem: request.device.public_key_pem,
             device_kind: decided.device_kind, device_kind_source: decided.device_kind_source,
+            // WP-SECFIX20: hvem som godkjente enheten (tilbakekall følger lenken). En billett gir `null`, som også bryter en eldre lenke.
+            approved_by_device_id: vouching?.authorizing_device_id ?? null,
             // Enheten fantes ikke da reglene ble vurdert (ingen låst målrad): skrivingen er en ren innsetting. En rad som dukket opp i mellomtiden (samtidig innrulling av samme `device_id`) overskrives ALDRI med en
             // type/nøkkel reglene ikke er vurdert mot (samtidig kappløp kunne ellers omgått «device_proof endrer aldri typen» og «lavtillits-enhet kan ikke re-nøkle høytillits-enhet»); den taper med `device_owned_by_other_principal`.
             ...(target === null ? { insert_only: true } : {})

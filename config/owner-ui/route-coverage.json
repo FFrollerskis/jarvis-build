@@ -133,6 +133,7 @@
     { "key": "POST /vision/status", "category": "deferred", "session": "UI1b", "reason": "Syn og verktøy-ledger bygges i UI1b" },
     { "key": "GET /voice", "category": "client", "evidence": ["apps/web/voice.html"] },
     { "key": "POST /voice/session/authorize", "category": "client", "evidence": ["apps/voice-gateway/src/server.ts", "apps/voice-gateway/src/session.ts"] },
+    { "key": "POST /voice/session/validate", "category": "client", "evidence": ["apps/voice-gateway/src/server.ts"] },
     { "key": "POST /webhooks/comms/meta", "category": "webhook", "reason": "innkommende leverandør-webhook (maskin til maskin), ingen UI" },
     { "key": "POST /webhooks/comms/slack", "category": "webhook", "reason": "innkommende leverandør-webhook (maskin til maskin), ingen UI" },
     { "key": "POST /webhooks/comms/telnyx", "category": "webhook", "reason": "innkommende leverandør-webhook (maskin til maskin), ingen UI" },
