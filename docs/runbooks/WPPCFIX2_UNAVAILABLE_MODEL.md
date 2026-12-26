@@ -28,7 +28,7 @@ Ingen påkrevde. Valgfri kontroll (`NOT VERIFIED`):
 - Er tekst alt strømmet eller et verktøy utført når den lokale modellen feiler, gjelder dagens feil- og avbruddsveier (et ferdig svar ville vært usant).
 - Reserven etter en feilet skyrute for verktøy prøver kun `gemma_local`/`gemma_hosted` (D-431, uendret): med bare `local_llm` får en slik begrenset tur det norske svaret selv om `local_llm` kunne svart.
 - Feiler forslagsutvalget, fanges kun finansordene (helse og annet klassifiseres på innholdet, som før).
-- Med begrenset-vakten av følger finanslåsen verken med til minneuttrekket eller neste tur (som før).
+- Med begrenset-vakten av følger finanslåsen ikke med til neste tur (som før). Minneuttrekket fulgte heller ikke med da pakken ble bygget; det er rettet i D-577 (uttrekket går aldri lavere enn turens nivå).
 
 ## 4. NOT VERIFIED
 
