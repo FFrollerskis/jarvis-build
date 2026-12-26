@@ -1,0 +1,384 @@
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import EmbeddedPostgres from "embedded-postgres";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { IdentityContext, JsonValue, MemorySpace } from "@jarvis/contracts";
+import { ContextBuilder, MessageStore, createPool, runMigrations } from "@jarvis/core";
+import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { ErasureService } from "@jarvis/erasure";
+import { ClaimVerificationService, KnowledgeRetriever, createKnowledgeClaimsPort } from "@jarvis/knowledge";
+import { LocalHashEmbedding, MemoryRetriever, MemoryWriter, RuleBasedExtractor } from "@jarvis/memory";
+import { MemoryTraceSink, ModelGateway, classifyContentSensitivity } from "@jarvis/model-gateway";
+import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
+import type { ModelProviderAdapter, ModelRequest, ModelResult } from "@jarvis/provider-adapters";
+import type { InProcessWorker, TaskService } from "@jarvis/tasks";
+import {
+  KnowledgeSearchTransport, MemorySearchTransport, MeshToolExecutor, ToolGateway, buildToolManifest, knowledgeToolDefinitions, memoryToolDefinitions, resolveModelToolSurface, selectSurfaceTools,
+  type SecretProvider, type Surface, type ToolDefinition, type TurnContext
+} from "@jarvis/tool-gateway";
+import { ConversationEngine } from "../src/conversation.ts";
+import { screenToolResultForCloud } from "../src/cloud-tool-screen.ts";
+import { CLAIMS19, MARK19, OTHER_CHANNELS19, OWNER19, T19, identityFor, resetAccess, seedRetrievalWorld, type Channel19 } from "./support/secfix19-world.ts";
+
+/**
+ * WP-SECFIX19: minne- og kunnskapshenting per kanal. Utenfor eierens egne kanaler hentes ALDRI rader i helse-rommet eller merket `special` (også beskyttet tekst i tidligere versjoner, sammendrag og profil bygget på
+ * slike rader), verken til kontekstblokken, verktøysvar eller hurtigsvar. Modellen får en kort, nøytral linje. Ekte ConversationEngine, ModelGateway, MessageStore, MemoryRetriever, KnowledgeRetriever, påstandstjeneste og
+ * verktøy gjennom ToolGateway/MeshToolExecutor mot embedded Postgres; bare modellleverandøren er skriptet. Syntetiske data (`support/secfix19-world.ts`).
+ */
+const NOTE = "Noe lagret informasjon vises ikke på denne kanalen. Ikke gjett hva den inneholder.";
+
+/** Tekst fra beskyttede rader, alle lag. Ingen av dem skal forekomme utenfor eierens kanaler. */
+const PROTECTED_TEXTS = [
+  "medisin for søvnen", "ADHD", "psykolog", "blodprøve", "Time hos legen", "om trening", "hodepine", "tur i skogen", "en rolig dag", "uten kilder", "kilden er borte", "diagnose",
+  "Rolig tekst", "Nøytral tekst", "Generell tekst", "Kontonummer", "ny medisin"
+];
+const leaked = (value: unknown): string[] => PROTECTED_TEXTS.filter((t) => JSON.stringify(value ?? null).includes(t));
+
+/** Det åpne i eierens personlige rom: det en annen kanal skal få med (og bare det). */
+const OPEN_MEMORY = ["ep19-coffee", "mi19-client", "mi19-coffee", "mi19-press", "sum19-open"];
+const OPEN_DOCS = ["kd19-client", "kd19-coffee", "kd19-entity"];
+
+let stop: (() => Promise<void>) | undefined;
+let admin: pg.Pool;
+let app: pg.Pool;
+let retriever: MemoryRetriever;
+let knowledge: KnowledgeRetriever;
+let gateway: ToolGateway;
+let defs: ToolDefinition[];
+let sessionNumber = 0;
+
+beforeAll(async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-secfix19c-"));
+  const leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port, persistent: false }));
+  stop = leased.stop;
+  await leased.postgres.createDatabase("jarvis_test");
+  const base = { host: "127.0.0.1", port: leased.port, database: "jarvis_test" };
+  admin = new pg.Pool({ ...base, user: "postgres", password: "pw" });
+  admin.on("error", () => undefined);
+  await runMigrations(admin);
+  await admin.query("CREATE ROLE jarvis_secfix19c LOGIN PASSWORD 'pw2'; GRANT jarvis_app TO jarvis_secfix19c;");
+  app = createPool({ ...base, user: "jarvis_secfix19c", password: "pw2" });
+  await seedRetrievalWorld(admin, app);
+  const embeddings = new LocalHashEmbedding();
+  retriever = new MemoryRetriever(app, embeddings);
+  knowledge = new KnowledgeRetriever(app, embeddings);
+  const policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch() });
+  const writer = new MemoryWriter(app, embeddings, new RuleBasedExtractor(), policy);
+  const secrets: SecretProvider = { name: "test", async get() { return "secret"; } };
+  gateway = new ToolGateway(app, policy, secrets);
+  const claims = createKnowledgeClaimsPort(new ClaimVerificationService(app));
+  defs = [...memoryToolDefinitions(new MemorySearchTransport(retriever, writer)), ...knowledgeToolDefinitions(new KnowledgeSearchTransport(knowledge, claims))];
+  for (const def of defs) gateway.register(def);
+}, 240_000);
+
+afterAll(async () => {
+  await app?.end();
+  await admin?.end();
+  await stop?.();
+}, 120_000);
+
+const quiet = async <T>(run: () => Promise<T>): Promise<T> => {
+  const spies = [vi.spyOn(console, "log").mockImplementation(() => undefined), vi.spyOn(console, "error").mockImplementation(() => undefined), vi.spyOn(console, "warn").mockImplementation(() => undefined)];
+  try { return await run(); } finally { for (const s of spies) s.mockRestore(); }
+};
+
+const idsOf = (rows: ReadonlyArray<{ memory_item_id: string }>): string[] => rows.map((r) => r.memory_item_id).sort();
+const docIds = (rows: ReadonlyArray<{ document_id?: string; knowledge_document_id?: string }>): string[] => rows.map((r) => (r.document_id ?? r.knowledge_document_id) as string).sort();
+
+async function tool(identity: IdentityContext, tool_id: string, action: string, parameters: Record<string, JsonValue>): Promise<unknown> {
+  const result = await gateway.execute({ identity, tool_id, action, parameters });
+  if (!result.ok) throw new Error(`tool_failed:${tool_id}.${action}:${result.reason}`);
+  return result.data;
+}
+
+const search = (channel: Channel19, space: MemorySpace, options: Partial<Parameters<MemoryRetriever["search"]>[1]> = {}) =>
+  retriever.search(identityFor(channel, space), { spaces: [space], query: MARK19, limit: 40, touch: false, ...options });
+const context = (channel: Channel19, space: MemorySpace = "personal", text = MARK19) => retriever.contextWithMeta(identityFor(channel, space), text, { touch: false });
+const level = (text: string, meta: { text: string; spaces: string[]; sensitivities: string[] }) =>
+  classifyContentSensitivity({ texts: [text, meta.text], memory_spaces: meta.spaces, memory_sensitivities: meta.sensitivities }).sensitivity;
+
+describe("WP-SECFIX19 B: minnesøket og kontekstblokken utenfor eierens kanaler", () => {
+  it.each(OTHER_CHANNELS19)("%s: personlig rom gir bare de åpne radene, helse-rommet ingenting, forretningsrommet det åpne", async (channel) => {
+    const personal = await search(channel, "personal");
+    expect(idsOf(personal)).toEqual(OPEN_MEMORY);
+    expect(leaked(personal)).toEqual([]);
+    expect(await search(channel, "health")).toEqual([]);
+    expect(idsOf(await search(channel, "business"))).toEqual(["mi19-biz"]);
+  });
+
+  it.each(OTHER_CHANNELS19)("%s: kontekstblokken har det åpne, den nøytrale linjen og ingen beskyttet tekst; nivået følger innholdet", async (channel) => {
+    const meta = await context(channel);
+    expect(meta.text).toContain("Eieren liker svart kaffe");
+    expect(meta.text).toContain("Profil (");
+    expect(meta.text.endsWith(NOTE)).toBe(true);
+    expect(leaked(meta)).toEqual([]);
+    expect(meta.spaces).toEqual(["personal"]);
+    expect(meta.sensitivities).not.toContain("special");
+    expect(meta.withheld_restricted).toBeGreaterThan(0);
+    // Nivået følger det som faktisk vises (den åpne kundeteksten), ikke det som ble holdt unna.
+    expect(level(MARK19, meta)).toBe("BUSINESS_CONFIDENTIAL");
+    const health = await context(channel, "health");
+    expect(health).toMatchObject({ text: NOTE, spaces: [], sensitivities: [], profile_included: false, item_count: 0 });
+  });
+
+  it("kommende forpliktelser: bare den åpne; merket `special` og helsetekst lagret som `normal` holdes ute", async () => {
+    for (const channel of ["voice", "telegram"] as const) {
+      const meta = await context(channel, "personal", "hva har jeg avtalt fremover");
+      expect(meta.text).toContain("Møte om prosjektplanen");
+      expect(leaked(meta)).toEqual([]);
+      expect(meta.text.endsWith(NOTE)).toBe(true);
+    }
+  });
+
+  it("tidssøk: verken den gamle beskyttede versjonen eller raden med den i historikken", async () => {
+    const rows = await search("voice", "personal", { query: "kolibri psykolog tirsdager", timeref: new Date(Date.now() - 15 * 86_400_000), limit: 8 });
+    expect(rows.map((r) => r.memory_item_id)).not.toContain("mi19-history");
+    expect(leaked(rows)).toEqual([]);
+  });
+
+  it("et eksakt søk på en beskyttet tekst gir den ikke, heller ikke via vektorgrenen eller lenker", async () => {
+    for (const query of ["Eieren har ADHD og en kolibri-rutine.", "Eieren tar medisin for søvnen, kolibri.", "Jeg tok blodprøve i går, kolibri."]) {
+      expect(leaked(await search("telegram", "personal", { query, limit: 8 }))).toEqual([]);
+    }
+  });
+
+  it("beskyttede rader tar ikke plasser fra de åpne, og de regnes aldri som brukt", async () => {
+    await resetAccess(admin);
+    const rows = await retriever.search(identityFor("voice"), { spaces: ["personal"], query: MARK19, limit: 2 });
+    expect(rows.filter((r) => r.via === "search").map((r) => r.memory_item_id).sort()).toEqual(["mi19-client", "mi19-coffee"]);
+    const touched = (await admin.query("SELECT memory_item_id FROM memory_items WHERE tenant_id = $1 AND access_count > 0 ORDER BY memory_item_id", [T19])).rows as Array<{ memory_item_id: string }>;
+    expect(touched.map((r) => r.memory_item_id)).toEqual(["mi19-client", "mi19-coffee", "mi19-press"]);
+    await resetAccess(admin);
+  });
+
+  it("uten noe beskyttet å utelate: ingen linje og uendret form", async () => {
+    const meta = await context("voice", "business");
+    expect(meta.text).toContain("Prosjektmøte");
+    expect(meta.text).not.toContain(NOTE);
+    expect(meta.withheld_restricted).toBe(0);
+    expect(Array.isArray(await tool(identityFor("voice", "business"), "memory", "search", { query: MARK19 }))).toBe(true);
+  });
+
+  it("eierens kanaler ser alt som før (beviset på at dataene finnes) og får aldri linjen", async () => {
+    const meta = await context("web");
+    expect(meta.text).toContain("medisin for søvnen");
+    expect(meta.text).not.toContain(NOTE);
+    expect(level(MARK19, meta)).toBe("SECRET_RESTRICTED");
+    expect(idsOf(await search("mobile", "health")).length).toBeGreaterThan(2);
+  });
+
+  it("linjen er nøytral for klassifiseringen", () => {
+    expect(classifyContentSensitivity({ texts: [NOTE] }).sensitivity).toBe("PUBLIC_OR_LOW_SENSITIVITY");
+  });
+});
+
+describe("WP-SECFIX19 C: profilen utelates når opphavet ikke kan utelukkes", () => {
+  const setProfile = (content: string, sources: string[]) => admin.query("UPDATE memory_profiles SET content = $1, source_item_ids = $2 WHERE tenant_id = $3 AND space = 'personal'", [content, sources, T19]);
+  const OPEN = { content: "- [preferanse] Eieren liker svart kaffe, kolibri.", sources: ["mi19-coffee", "mi19-client"] };
+  const VARIANTS: Array<[string, string, string[]]> = [
+    ["en kilde merket special", "- [fakta] Rolig profiltekst.", ["mi19-coffee", "mi19-meds"]],
+    ["en kilde med helsetekst lagret som normal", "- [fakta] Rolig profiltekst.", ["mi19-stale"]],
+    ["en kilde med beskyttet tidligere versjon", "- [fakta] Rolig profiltekst.", ["mi19-history"]],
+    ["en kilde som ikke finnes", "- [fakta] Rolig profiltekst.", ["mi19-coffee", "mi19-gone"]],
+    ["ingen kilder", "- [fakta] Rolig profiltekst.", []],
+    ["helsetekst i selve profilen", "- [fakta] Eieren har ADHD. Rolig profiltekst.", ["mi19-coffee"]]
+  ];
+  it.each(VARIANTS)("%s: ikke på tale, men uendret på web", async (_name, content, sources) => {
+    try {
+      await setProfile(content, sources);
+      const voice = await context("voice");
+      expect(voice.text).not.toContain("Rolig profiltekst");
+      expect(voice.profile_included).toBe(false);
+      expect(voice.text.endsWith(NOTE)).toBe(true);
+      expect((await context("web")).text).toContain("Rolig profiltekst");
+    } finally {
+      await setProfile(OPEN.content, OPEN.sources);
+    }
+  });
+
+  it("en profil bare av åpne kilder er med også på tale", async () => {
+    expect((await context("voice")).profile_included).toBe(true);
+  });
+});
+
+describe("WP-SECFIX19 D: kunnskap, påstander og forslag gjennom ToolGateway", () => {
+  it.each(["voice", "telegram"] as const)("%s: minnesøket som verktøy gir de åpne radene og den nøytrale linjen", async (channel) => {
+    const data = (await tool(identityFor(channel), "memory", "search", { query: MARK19, limit: 20 })) as { results: Array<{ memory_item_id: string }>; note: string };
+    expect(data.note).toBe(NOTE);
+    expect(idsOf(data.results)).toEqual(OPEN_MEMORY);
+    expect(leaked(data)).toEqual([]);
+    expect(await tool(identityFor(channel, "health"), "memory", "search", { query: MARK19 })).toEqual({ results: [], note: NOTE });
+  });
+
+  it("kunnskapssøket: bare åpne dokumenter, ingen beskyttede entitetsnavn, linjen med; helse-rommet tomt; `mentions` like tett", async () => {
+    const data = (await tool(identityFor("voice"), "knowledge", "search", { query: MARK19, limit: 10 })) as { results: Array<{ document_id: string; entities?: Array<{ name: string }> }>; notice: string; note?: string };
+    expect(docIds(data.results)).toEqual(OPEN_DOCS);
+    expect(data.note).toBe(NOTE);
+    expect(data.results.find((r) => r.document_id === "kd19-entity")?.entities?.map((e) => e.name)).toEqual(["Eksempel AS"]);
+    expect(leaked(data)).toEqual([]);
+    const health = (await tool(identityFor("voice", "health"), "knowledge", "search", { query: MARK19 })) as { results: unknown[]; note?: string };
+    expect(health).toMatchObject({ results: [], note: NOTE });
+    const mentions = (await tool(identityFor("telegram"), "knowledge", "search", { query: MARK19, mentions: "Eksempel AS" })) as { results: Array<{ document_id: string }>; note?: string };
+    expect(docIds(mentions.results)).toEqual(["kd19-entity"]);
+    expect(mentions.note).toBe(NOTE);
+  });
+
+  it("kunnskapssøket: beskyttede treff tar ikke plasser fra de åpne", async () => {
+    const hits = await knowledge.searchHits(identityFor("voice"), { query: MARK19, spaces: ["personal"], limit: 2 });
+    expect(docIds(hits)).toEqual(["kd19-client", "kd19-coffee"]);
+    expect(docIds(await knowledge.search(identityFor("voice"), { query: MARK19, spaces: ["personal"], limit: 10 }))).toEqual(OPEN_DOCS);
+  });
+
+  it("påstandsstatus: den åpne uendret, den beskyttede som den nøytrale formen - aldri «ukjent»", async () => {
+    const open = (await tool(identityFor("voice"), "knowledge", "get_claim_status", { claim: CLAIMS19.open })) as { found: boolean; claim: { claim_text: string } };
+    expect(open.found).toBe(true);
+    expect(open.claim.claim_text).toContain("Kaffe gir");
+    expect(await tool(identityFor("voice"), "knowledge", "get_claim_status", { claim: CLAIMS19.protected })).toEqual({ withheld_count: 1, note: NOTE });
+    const web = (await tool(identityFor("web"), "knowledge", "get_claim_status", { claim: CLAIMS19.protected })) as { claim: { claim_text: string } };
+    expect(web.claim.claim_text).toContain("diagnosen");
+  });
+
+  it("påstandsstatus: en harmløs påstand med beskyttet kildeutdrag vises heller ikke utenfor eierens kanaler", async () => {
+    const service = new ClaimVerificationService(app);
+    const { claim } = await service.registerClaim(identityFor("web"), "personal", { claim_text: "Kolibri er en liten fugl." });
+    await service.startResearch(identityFor("web"), "personal", claim.claim_id);
+    await service.addEvidence(identityFor("web"), "personal", claim.claim_id, { stance: "supports", source_ref: "https://eksempel.invalid/artikkel-1", excerpt: "Eieren nevnte en blodprøve i samme notat." });
+    expect(await tool(identityFor("telegram"), "knowledge", "get_claim_status", { claim_id: claim.claim_id })).toEqual({ withheld_count: 1, note: NOTE });
+    expect(JSON.stringify(await tool(identityFor("desktop"), "knowledge", "get_claim_status", { claim_id: claim.claim_id }))).toContain("blodprøve");
+  });
+
+  it("sammendrag med blandede kilder (én beskyttet) holdes unna", async () => {
+    const setEvidence = (ids: string[]) => admin.query("UPDATE summaries SET evidence_item_ids = $1 WHERE summary_id = 'sum19-open' AND tenant_id = $2", [ids, T19]);
+    try {
+      await setEvidence(["mi19-coffee", "mi19-meds"]);
+      expect(idsOf(await search("voice", "personal"))).toEqual(OPEN_MEMORY.filter((id) => id !== "sum19-open"));
+      expect(idsOf(await search("web", "personal"))).toContain("sum19-open");
+    } finally {
+      await setEvidence(["mi19-coffee", "mi19-client"]);
+    }
+  });
+
+  it("forslagslisten: bare åpne forslag, og tallet teller bare dem", async () => {
+    const data = (await tool(identityFor("voice"), "memory", "list_proposals", {})) as { results: Array<{ memory_item_id: string; total_open: number }>; note: string };
+    expect(data.note).toBe(NOTE);
+    expect(data.results).toEqual([expect.objectContaining({ memory_item_id: "mi19-prop-open", total_open: 1 })]);
+    expect(leaked(data)).toEqual([]);
+    expect((await tool(identityFor("web"), "memory", "list_proposals", {})) as unknown[]).toHaveLength(3);
+  });
+
+  it("forslagslisten: mange nyere beskyttede forslag skjuler ikke et åpent", async () => {
+    try {
+      await admin.query(
+        `INSERT INTO memory_items (memory_item_id, tenant_id, space, owner_person_id, type, subject, content, source_id, observed_at, valid_from, trust_level, sensitivity, importance, status)
+         SELECT 'mi19-bulk-' || n, $1, 'personal', $2, 'semantic', 'emne ' || n, 'Forslag nummer ' || n, 'src19-conv', now(), now(), 'untrusted', 'special', 5, 'quarantined' FROM generate_series(1, 60) n`,
+        [T19, OWNER19]
+      );
+      const data = (await tool(identityFor("voice"), "memory", "list_proposals", {})) as { results: Array<{ memory_item_id: string; total_open: number }> };
+      expect(data.results).toEqual([expect.objectContaining({ memory_item_id: "mi19-prop-open", total_open: 1 })]);
+      expect((await tool(identityFor("web"), "memory", "list_proposals", {})) as unknown[]).toHaveLength(50);
+    } finally {
+      await admin.query("DELETE FROM memory_items WHERE tenant_id = $1 AND memory_item_id LIKE 'mi19-bulk-%'", [T19]);
+    }
+  });
+
+  it("slettekontrollen ser rester også fra en annen kanal (den teller bare)", async () => {
+    const service = new ErasureService(app, {} as never, new LocalHashEmbedding());
+    const result = await service.verifyErasure({ identity: identityFor("voice"), spaces: ["health"], sentinel: "Generell" });
+    expect(result.memory_hits).toBeGreaterThan(0);
+    expect(result.hybrid_hits).toBeGreaterThan(0);
+  });
+
+  it("skyskjermen godtar den nye formen og holder fortsatt tilbake alt ukjent", () => {
+    const result = (source: string, output: unknown) => screenToolResultForCloud({ tool_call_id: "c", tool_name: "t", execution_id: "e", success: true, output, at: new Date().toISOString(), source });
+    const item = { memory_item_id: "m", kind: "item", subject: "s", content: "Liker kaffe", type: "semantic", space: "personal", sensitivity: "normal" };
+    expect(result("memory.search", { results: [item], note: NOTE }).withheld).toBe(0);
+    expect(result("memory.search", { results: [{ ...item, sensitivity: "special" }], note: NOTE })).toMatchObject({ withheld: 1, result: { output: { results: [] } } });
+    expect(result("memory.search", { results: [item], note: "annet" }).result.output).toMatchObject({ withheld_count: 1 });
+    expect(result("memory.search", { results: [item], note: NOTE, extra: 1 }).result.output).toMatchObject({ withheld_count: 1 });
+    expect(result("knowledge.get_claim_status", { withheld_count: 1, note: NOTE }).withheld).toBe(0);
+    expect(result("knowledge.get_claim_status", { withheld_count: 1, note: "annet" }).withheld).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// E. Gjennom samtalemotoren
+
+interface Turn { seen: string; reply: string }
+
+/** Én tur gjennom den ekte motoren; den lokale modellen får alt (ingen skyskjerm), så bare hentingen kan holde noe unna. */
+async function converse(channel: Channel19, text: string, opts: { space?: MemorySpace; tool?: { name: string; args: Record<string, unknown> } } = {}): Promise<Turn> {
+  sessionNumber += 1;
+  const session = `s19-e-${sessionNumber}`;
+  await admin.query("INSERT INTO sessions (session_id, tenant_id, person_id, status, last_channel, last_device_id) VALUES ($1,$2,$3,'closed','web','d19')", [session, T19, OWNER19]);
+  const requests: string[] = [];
+  const usage = { input_tokens: 1, output_tokens: 1 };
+  const next = (req: ModelRequest): ModelResult => {
+    requests.push(JSON.stringify(req));
+    const offered = opts.tool ? req.tools?.find((t) => t.name === opts.tool?.name) : undefined;
+    if (opts.tool && offered && (req.tool_exchanges ?? []).length === 0) {
+      return { text: "", provider: "gemma_local", model: "gemma-local", usage, latency_ms: 1, tool_calls: [{ tool_call_id: "c1", tool_name: opts.tool.name, arguments: opts.tool.args, provider: "gemma_local", model: "gemma-local" }] } as unknown as ModelResult;
+    }
+    return { text: "ok", provider: "gemma_local", model: "gemma-local", usage, latency_ms: 1 } as unknown as ModelResult;
+  };
+  const adapter = { name: "gemma_local", model: "gemma-local", available: () => true, complete: async (r: ModelRequest) => next(r), stream: async (r: ModelRequest) => next(r) } as unknown as ModelProviderAdapter;
+  const fakeCostPool = { connect: async () => ({ query: async () => ({ rows: [{ spent: 0 }] }), release: () => undefined }) } as unknown as pg.Pool;
+  const mappings = resolveModelToolSurface({ list: () => defs } as unknown as ToolGateway, { onlyRegistered: true, includeChatReadTier: true, includeChatActTier: true, includeChatDelegateTier: true });
+  const manifest = buildToolManifest(defs);
+  const engine = new ConversationEngine({
+    messages: new MessageStore(app), context: new ContextBuilder(app), gateway: new ModelGateway({ pool: fakeCostPool, trace: new MemoryTraceSink(), providers: [adapter] }),
+    tasks: {} as unknown as TaskService, worker: {} as unknown as InProcessWorker, trace: new MemoryTraceSink(),
+    memory: {
+      contextFor: (i: IdentityContext, userText: string) => retriever.contextFor(i, userText),
+      contextWithMeta: (i: IdentityContext, userText: string, options?: Parameters<MemoryRetriever["contextWithMeta"]>[2]) => retriever.contextWithMeta(i, userText, options),
+      ingest: async () => undefined
+    },
+    tools: {
+      definitions: mappings.map((m) => m.def),
+      executorFor: (i: IdentityContext, turn?: unknown) => new MeshToolExecutor(gateway, i, 20_000, mappings, turn as TurnContext, { manifest }),
+      catalog: () => "",
+      select: ({ surface, text: userText, recent_owner_messages }: { surface: Surface; text: string; recent_owner_messages?: readonly string[] }) => {
+        const s = selectSurfaceTools(surface, userText, mappings, { recent_owner_messages: recent_owner_messages ?? [] });
+        return { definitions: s.selected.map((m) => m.def), limits: s.limits, tool_ids: s.selected.map((m) => m.tool_id), ...(s.min_sensitivity ? { min_sensitivity: s.min_sensitivity } : {}) };
+      }
+    }
+  } as never);
+  const result = await quiet(() => engine.handle(identityFor(channel, opts.space ?? "personal", session), text));
+  return { seen: requests.join("\n"), reply: result.reply };
+}
+
+describe("WP-SECFIX19 E: samtalemotoren med ekte minne, kunnskap og verktøy", () => {
+  it.each(["voice", "telegram"] as const)("%s: verken systemprompten eller verktøysvaret bærer beskyttet tekst; det åpne og den nøytrale linjen er med", async (channel) => {
+    const turn = await converse(channel, "Hva vet du om kolibri?", { tool: { name: "search_my_memory", args: { query: MARK19 } } });
+    expect(turn.seen).toContain("tool_exchanges");
+    expect(turn.seen).toContain("Eieren liker svart kaffe");
+    expect(turn.seen).toContain(NOTE);
+    expect(PROTECTED_TEXTS.filter((t) => turn.seen.includes(t))).toEqual([]);
+  });
+
+  it("voice: kunnskapsverktøyet og påstandsstatusen gir heller ikke beskyttet tekst", async () => {
+    const hits = await converse("voice", "Hva står i notatene om kolibri, vet du?", { tool: { name: "knowledge__search", args: { query: MARK19 } } });
+    expect(hits.seen).toContain("Kundeavtale");
+    expect(PROTECTED_TEXTS.filter((t) => hits.seen.includes(t))).toEqual([]);
+    // Påstanden slås opp med id, så teksten kan kun komme fra verktøysvaret.
+    const { claim_id } = (await admin.query("SELECT claim_id FROM claim_verifications WHERE tenant_id = $1 AND claim_text LIKE 'Legen sier%'", [T19])).rows[0] as { claim_id: string };
+    const claim = await converse("voice", "Er det bekreftet at kolibri virker?", { tool: { name: "knowledge__get_claim_status", args: { claim_id } } });
+    expect(claim.seen).toContain("withheld_count");
+    expect(claim.seen).not.toContain("diagnosen er mild");
+    const web = await converse("web", "Er det bekreftet at kolibri virker?", { tool: { name: "knowledge__get_claim_status", args: { claim_id } } });
+    expect(web.seen).toContain("diagnosen er mild");
+  });
+
+  it("telegram i et helse-rom: modellen får bare linjen, ingen rader", async () => {
+    const turn = await converse("telegram", "Hva vet du om kolibri?", { space: "health", tool: { name: "search_my_memory", args: { query: MARK19 } } });
+    expect(turn.seen).toContain(NOTE);
+    expect(PROTECTED_TEXTS.filter((t) => turn.seen.includes(t))).toEqual([]);
+  });
+
+  it("web (eierflate): systemprompt og verktøysvar er uendret, med beskyttet tekst og uten linjen", async () => {
+    const turn = await converse("web", "Hva vet du om kolibri?", { tool: { name: "search_my_memory", args: { query: MARK19 } } });
+    expect(turn.seen).toContain("medisin for søvnen");
+    expect(turn.seen).not.toContain(NOTE);
+  });
+});
