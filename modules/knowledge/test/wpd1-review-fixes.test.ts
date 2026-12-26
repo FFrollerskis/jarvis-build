@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ModelGatewayVisionExtractor, ocrSensitivityForSource } from "../src/ocr-provider.ts";
 import { evaluateEvidence, normalizeVerificationPolicy, type ClaimEvidence } from "../src/claim-verification.ts";
 import { FilesystemKnowledgeSource, readWalkedFile, walkAllowlistedFiles } from "../src/filesystem-source.ts";
+import { classificationVariants } from "@jarvis/model-gateway";
 import { neutralizeUntrustedText, stripControlAndInvisible } from "../src/knowledge-hits.ts";
 import { KnowledgeSourceRegistry } from "../src/registry.ts";
 import { KnowledgeSourcesConfigError, parseKnowledgeSources, type ConfiguredKnowledgeSource } from "../src/source-config.ts";
@@ -244,6 +245,17 @@ describe("funn 1: usynlige tegn fjernes fra det som vises til modellen", () => {
   ])("%s fjernes", (_name, invisible) => {
     expect(stripControlAndInvisible(`ab${invisible}cd`)).toBe("abcd");
     expect(neutralizeUntrustedText(`ab${invisible}cd`)).toBe("abcd");
+  });
+
+  it("klassifisereren leser minst det modellen får se: alt som fjernes eller blir blankt i utdraget, gjør den også", () => {
+    const missed: string[] = [];
+    for (let code = 0; code <= 0x10ffff; code += 1) {
+      if (code >= 0xd800 && code <= 0xdfff) continue;
+      const input = `a${String.fromCodePoint(code)}b`;
+      const shown = stripControlAndInvisible(input);
+      if (shown !== input && !classificationVariants(input).includes(shown)) missed.push(code.toString(16));
+    }
+    expect(missed).toEqual([]);
   });
 });
 
