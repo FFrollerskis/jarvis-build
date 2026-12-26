@@ -3,7 +3,7 @@ import {
   MC_AUTHORITY_V2_ENV, MC_COMPANY_LOCK_ENV, MC_CONNECTIONS_ENV, MC_DEVICE_TRUST_ENV, MC_FINANCE_ORG_ENV, MC_MEMBERSHIP_V2_SWITCH, MC_ORG_SESSIONS_SWITCH, MC_RECOVERY_ENV, MC_VAULT_V2_ENV, STEPUP_CHANNEL_BINDING_ENV,
   assertGuardSwitches, authorityV2Mode, companyLockMode, connectionsMode, deviceTrustMode, financeOrgMode, guardSwitchState, parseStepUpBindingMode, recoveryMode, vaultV2Mode, type GuardSwitchSpec
 } from "@jarvis/contracts";
-import { policyAuditSinkConfigFromEnv } from "@jarvis/core";
+import { AUDIT_CHAIN_ENV, auditChainMode, policyAuditSinkConfigFromEnv } from "@jarvis/core";
 import { budgetConfigFromEnv, claudeBudgetConfigFromEnv } from "@jarvis/model-gateway";
 import {
   CLASS_C_PIPELINE_FLAG, PERSONAL_HOME_CRITICAL_SWITCH, REQUEST_DIGEST_MODES, githubReposUnlocked, ledgerReconcileFlagOn, parseClassCMode, requestDigestMode, toolCallAbortEnabled
@@ -47,6 +47,7 @@ export interface GuardModeRow {
 
 const BOTH: readonly GuardProcess[] = Object.freeze(["api", "worker"]);
 const API_ONLY: readonly GuardProcess[] = Object.freeze(["api"]);
+const WORKER_ONLY: readonly GuardProcess[] = Object.freeze(["worker"]);
 const exactOn = (env: Env, name: string): string => (env[name] === "on" ? "on" : "off");
 const fromSpec = (spec: GuardSwitchSpec, processes: readonly GuardProcess[]): GuardModeRow => ({ name: spec.name, processes, mode: (env) => guardSwitchState(env, spec) });
 const fromMode = (name: string, read: (env: Env) => string): GuardModeRow => ({ name, processes: BOTH, mode: (env) => modeOrInvalid(env, name, read(env)) });
@@ -71,6 +72,8 @@ export const GUARD_MODE_ROWS: readonly GuardModeRow[] = Object.freeze([
   fromMode(MC_CONNECTIONS_ENV, connectionsMode),
   fromMode(MC_RECOVERY_ENV, recoveryMode),
   fromMode(MC_FINANCE_ORG_ENV, financeOrgMode),
+  // WP-MC13b: revisjonskjedens jobber (kun worker; api leser ikke flagget).
+  { name: AUDIT_CHAIN_ENV, processes: WORKER_ONLY, mode: (env) => modeOrInvalid(env, AUDIT_CHAIN_ENV, auditChainMode(env)) },
   fromSpec(PLATFORM_VAULT_SWITCH, BOTH),
   fromSpec(LOCAL_MODEL_URL_GUARD_SWITCH, BOTH),
   // Løsninger av en vakt (kun eksakt `on`; alt annet gir den strenge oppførselen): vises fordi «på» betyr at vakten er svakere.

@@ -581,7 +581,10 @@ export const SERVICE_ENV = {
     // WP-H3 (HF1-rest): worker-registeret - samme variabler som i api (API/worker-parity) + `JARVIS_BUILD_SHA` (bygg-/commit-feltet i registeret; api har den fra før). AV som standard; ingen hemmeligheter.
     "JARVIS_WORKER_REGISTRY", "JARVIS_WORKER_REGISTRY_INTERVAL_MS", "JARVIS_DISK_PROBE_PATHS", "JARVIS_BUILD_SHA",
     // WP-SECFIX8 (H4): samme finanslås i workerens ToolGateway som i api (API/worker-parity) - uten linjen her nådde en `on` i `.env` aldri workeren. Flagget, ingen hemmelighet.
-    "JARVIS_RESTRICTED_CONTEXT_GUARD"],
+    "JARVIS_RESTRICTED_CONTEXT_GUARD",
+    // WP-MC13b (HF3 MC-13 TA2): jobbene for revisjonskjeden (sjekkpunkter, verifisering, varsler). `off` (standard; tom/usatt = off), `observe` eller `enforce` (krever en skrivbar mappe). En ukjent verdi stopper workeren (kun koden i meldingen).
+    // Mappen er valgfri i observe; en montert, skrivbar mappe for workeren er et eiersteg (docs/runbooks/WPMC13B_AUDIT_CHAIN.md). Ingen hemmeligheter; ingen privatnøkkel.
+    "JARVIS_MC_AUDIT_CHAIN", "JARVIS_MC_AUDIT_CHECKPOINT_DIR"],
   // migrate: engangs-jobb med ADMIN-rollen (CREATE ROLE/EXTENSION/RLS) - IKKE en runtime-tjeneste. Får den distinkte
   // runtime-rollens passord for å opprette rollen, men ingen connector-/modellnøkler.
   // WP-MC5a: + bryteren og plattformens EGNE nøkler (`PLATFORM_ENV`) - kun her, aldri i en runtime-tjeneste. Uten `JARVIS_PLATFORM_VAULT=on` gjør migrate ingenting av det og leser ingen av nøklene.

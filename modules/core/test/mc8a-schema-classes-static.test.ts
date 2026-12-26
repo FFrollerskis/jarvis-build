@@ -22,6 +22,7 @@ import {
   normalizeSignature,
   parseDirectives,
   readMigrationFiles,
+  resolveClasses,
   scanSql,
   splitStatements,
   validateManifest,
@@ -47,6 +48,8 @@ const MANIFEST = loadManifest();
  * bruker prefikset 900, som aldri kolliderer med en ekte migrasjon (HF-områdene ender på 319).
  */
 const REAL = ALL_REAL.filter((f) => Number.parseInt(f.name, 10) <= MANIFEST.frozen_through_migration);
+/** Tabellene `definer_access` kan navngi: baseline + det nye migrasjoner har klassifisert (samme sett som `runSchemaClassChecks` bruker). */
+const CLASSIFIED = new Set(resolveClasses(MANIFEST, analyzeMigrations(ALL_REAL, MANIFEST), null).classes.keys());
 
 interface Draft {
   version: number;
@@ -419,7 +422,7 @@ describe("D3: sitert identifikator (N3, fiks-runde 2): tokenizeren kjenner ikke 
 
 describe("E: manifestet (frosset baseline) er gyldig, og hver manifest-mutant avvises", () => {
   it("det ekte manifestet er gyldig; klassene dekker nøyaktig de frosne tabellene (183), og reglene er registrert", () => {
-    expect(validateManifest(MANIFEST, EXCEPTION_ELIGIBLE_RULES)).toEqual([]);
+    expect(validateManifest(MANIFEST, EXCEPTION_ELIGIBLE_RULES, CLASSIFIED)).toEqual([]);
     expect(baselineTables(MANIFEST).size).toBe(183);
     expect(SCHEMA_CLASSES.map((c) => MANIFEST.classes[c].length)).toEqual([2, 1, 173, 7]);
     expect(MANIFEST.frozen_through_migration).toBe(148);
@@ -468,10 +471,16 @@ describe("E: manifestet (frosset baseline) er gyldig, og hver manifest-mutant av
   ];
   for (const [name, change, expected] of mutants) {
     it(`manifest-mutant avvises: ${name}`, () => {
-      const problems = validateManifest(mutated(change), EXCEPTION_ELIGIBLE_RULES);
+      const problems = validateManifest(mutated(change), EXCEPTION_ELIGIBLE_RULES, CLASSIFIED);
       expect(problems.join("\n")).toMatch(expected);
     });
   }
+
+  it("definer_access kan navngi en tabell en ny migrasjon har klassifisert (ikke bare baseline-tabeller); uten klassifiseringen avvises den", () => {
+    expect(baselineTables(MANIFEST).has("audit_event_chain")).toBe(false);
+    expect(validateManifest(MANIFEST, EXCEPTION_ELIGIBLE_RULES)).toEqual(expect.arrayContaining(["manifest_definer_access_unknown_table:audit_event_chain"]));
+    expect(validateManifest(MANIFEST, EXCEPTION_ELIGIBLE_RULES, CLASSIFIED)).toEqual([]);
+  });
 
   it("manifestShapeProblems: hver påkrevde nøkkel som mangler gir `manifest_shape:<nøkkel>` (klar melding i stedet for en TypeError langt inne i analysen); også fra validateManifest", () => {
     const keys = [
@@ -830,7 +839,7 @@ describe("H: CLI (statisk modus) - `pnpm check:schema-classes --static`", () => 
 
   it("exit 1 med regel-ID og fil:linje når en ny migrasjon mangler klasse (kopi av mappen + én ny fil)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "jarvis-mc8a-cli-"));
-    for (const f of REAL) await writeFile(join(dir, f.name), f.sql);
+    for (const f of ALL_REAL) await writeFile(join(dir, f.name), f.sql); // hele mappen: `definer_access` kan navngi tabeller fra nye migrasjoner
     await writeFile(join(dir, "900_cli_probe.sql"), "CREATE TABLE cli_probe (id text PRIMARY KEY);\n");
     const r = run("--static", "--migrations-dir", dir);
     expect(r.status).toBe(1);

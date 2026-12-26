@@ -14,6 +14,7 @@
 --     trusted_roles     roller en `true`-policy kan være rettet mot uten brudd, og roller hvis SECURITY DEFINER-funksjoner utenfor baselinen flagges selv uten superuser/BYPASSRLS (default jarvis_definer; samme som MC8a
 --                       `trustedPolicyRoles`). Preamblen setter den ALLTID selv: en omgivelsesinnstilling (`ALTER DATABASE .. SET`) i den gjenopprettede databasen skal aldri kunne endre dommen.
 --     parent_allowlist  roller runtime-rollen har lov til å være medlem av (default ingen; MC8a `runtime_parent_allowlist`)
+--     append_only_evidence  append-only bevistabeller unntatt `tenant_fk_missing` så lenge ingen runtime-rolle har UPDATE (heller ikke per kolonne), DELETE eller TRUNCATE på dem (MC8a `appendOnlyEvidenceTables`; default ingen)
 --
 -- Regelnavnene er MC8a-lintens (modules/core/src/testing/schema-classes/rules.ts) der regelen finnes der, med samme `table`/`detail`-format, slik at manifestets
 -- baseline-unntak (`exceptions`) kan brukes uendret av kalleren. Eneste regel som ikke finnes i MC8a-linten: `cross_tenant_read` (ATFERD, ikke struktur).
@@ -244,10 +245,37 @@ INSERT INTO iso_v
 SELECT 'tenant_fk_missing', t.tbl, ''
 FROM iso_tbl t JOIN pg_attribute a ON a.attrelid = t.oid AND a.attname = 'tenant_id' AND a.attnum > 0 AND NOT a.attisdropped
 WHERE t.cls = 'ORG_OWNED' AND t.tbl <> 'tenants'
+  AND NOT (t.tbl = ANY (coalesce(string_to_array(nullif(current_setting('jarvis_restore.append_only_evidence', true), ''), ','), ARRAY[]::text[]))
+    AND NOT EXISTS (SELECT 1 FROM iso_roles r WHERE NOT r.rolsuper AND (has_any_column_privilege(r.oid, t.oid, 'UPDATE') OR has_table_privilege(r.oid, t.oid, 'DELETE') OR has_table_privilege(r.oid, t.oid, 'TRUNCATE'))))
   AND NOT EXISTS (
     SELECT 1 FROM pg_constraint k
     WHERE k.conrelid = t.oid AND k.contype = 'f' AND a.attnum = ANY (k.conkey)
       AND (k.confrelid = to_regclass('public.tenants') OR (cardinality(k.conkey) > 1 AND EXISTS (SELECT 1 FROM iso_tbl r WHERE r.oid = k.confrelid AND r.cls = 'ORG_OWNED'))));
+
+-- ---- 5b. revisjonskjedens vern (WP-MC13b, migrasjon 180): er migrasjon 180 anvendt (står i schema_migrations), eller finnes kjeden, skal vernetriggerne finnes og være på (append-only-vernet også under replica,
+-- altså ENABLE ALWAYS): en droppet kjedetabell skjuler ikke vernet. schema_migrations leses kun når den er en vanlig tabell (en visning kunne kjørt kode som superbruker). ------------------------------------------
+CREATE TEMP TABLE iso_chain (expected boolean NOT NULL) ON COMMIT DROP;
+DO $iso$
+DECLARE
+  v_applied boolean := false;
+BEGIN
+  IF to_regclass('public.schema_migrations') IS NOT NULL AND (SELECT c.relkind FROM pg_class c WHERE c.oid = to_regclass('public.schema_migrations')) IN ('r', 'p') THEN
+    EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.schema_migrations WHERE name = ''180_audit_chain.sql'')' INTO v_applied;
+  END IF;
+  INSERT INTO iso_chain VALUES (v_applied OR to_regclass('public.audit_event_chain') IS NOT NULL);
+END
+$iso$;
+INSERT INTO iso_v
+SELECT 'audit_guard_missing', x.tbl, x.name || CASE WHEN t.oid IS NULL THEN ':missing' ELSE ':weakened' END
+FROM (VALUES
+  ('audit_events', 'audit_events_append_only', true), ('audit_events', 'audit_events_no_truncate', true), ('audit_events', 'audit_events_chain_trg', false), ('audit_events', 'audit_events_chain_note_trg', false),
+  ('audit_event_chain', 'audit_event_chain_stamp_trg', false), ('audit_event_chain', 'audit_event_chain_no_update_delete', true), ('audit_event_chain', 'audit_event_chain_no_truncate', true),
+  ('audit_checkpoints', 'audit_checkpoints_guard_trg', false), ('audit_checkpoints', 'audit_checkpoints_no_update_delete', true), ('audit_checkpoints', 'audit_checkpoints_no_truncate', true),
+  ('audit_chain_genesis', 'audit_chain_genesis_no_update_delete', true), ('audit_chain_genesis', 'audit_chain_genesis_no_truncate', true)
+) AS x(tbl, name, always)
+LEFT JOIN pg_trigger t ON t.tgrelid = to_regclass(format('public.%I', x.tbl)) AND t.tgname = x.name AND NOT t.tgisinternal
+WHERE (SELECT expected FROM iso_chain)
+  AND (t.oid IS NULL OR t.tgenabled::text <> ALL (CASE WHEN x.always THEN ARRAY['A'] ELSE ARRAY['O', 'A'] END));
 
 -- ---- 6. ATFERD: som runtime-rollen, med ekte tenant-kontekster, en tenant som ikke finnes og en tom kontekst -------------------------------------------------
 CREATE TEMP TABLE iso_counts (k text PRIMARY KEY, v bigint NOT NULL) ON COMMIT DROP;

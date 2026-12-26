@@ -45,7 +45,11 @@ const UNPINNED_ALLOWED: Readonly<Record<string, string>> = {
   [ADMIN_ONLY_HELPERS[2]]: "migrasjonshjelper (REVOKE ALL FROM PUBLIC, ikke kjørbar for runtime: assertert under): kjøres kun av admin under migrering",
   [ADMIN_ONLY_HELPERS[3]]: "migrasjonshjelper (REVOKE ALL FROM PUBLIC, ikke kjørbar for runtime: assertert under): kjøres kun av admin under migrering",
   "ledger_at_text(timestamp with time zone)": "ren SQL-funksjon (IMMUTABLE, ingen relasjoner), brukes i hash-formelen",
-  "ledger_entry_hash(text,bigint,text,text,text,text,text,text[],text,text,text,text,text)": "ren SQL-funksjon (IMMUTABLE, ingen relasjoner), brukes i hash-formelen"
+  "ledger_entry_hash(text,bigint,text,text,text,text,text,text[],text,text,text,text,text)": "ren SQL-funksjon (IMMUTABLE, ingen relasjoner), brukes i hash-formelen",
+  "jarvis_audit_domain(text)": "ren SQL-funksjon (WP-MC13b, 180): skjemakvalifiserte navn og ingen relasjoner; uten SET kan den innlines, og den kalles for hver revisjonsrad",
+  "jarvis_audit_chain_field(text)": "ren SQL-funksjon (WP-MC13b, 180): skjemakvalifiserte navn og ingen relasjoner; uten SET kan den innlines, og den kalles for hvert hashet felt",
+  "jarvis_audit_at_text(timestamp with time zone)": "ren SQL-funksjon (WP-MC13b, 180): skjemakvalifiserte navn og ingen relasjoner; uten SET kan den innlines, og den kalles for hver revisjonsrad",
+  "jarvis_audit_event_hash(text,bigint,text,audit_events)": "ren SQL-funksjon (WP-MC13b, 180): skjemakvalifiserte navn og kun rad-argumentet; uten SET kan den innlines, og den kalles for hver revisjonsrad"
 };
 
 interface FunctionRow {
@@ -288,7 +292,11 @@ describe("A. katalogvakt: alle triggerfunksjoner og alle DEFINER-funksjoner har 
       "jarvis_scope_fk_preflight(): finnes ikke",
       "jarvis_knowledge_space_preflight(): finnes ikke",
       "ledger_at_text(timestamp with time zone): er allerede låst, fjern den fra listen",
-      "ledger_entry_hash(text,bigint,text,text,text,text,text,text[],text,text,text,text,text): er DEFINER"
+      "ledger_entry_hash(text,bigint,text,text,text,text,text,text[],text,text,text,text,text): er DEFINER",
+      "jarvis_audit_domain(text): finnes ikke",
+      "jarvis_audit_chain_field(text): finnes ikke",
+      "jarvis_audit_at_text(timestamp with time zone): finnes ikke",
+      "jarvis_audit_event_hash(text,bigint,text,audit_events): finnes ikke"
     ]);
     expect(staleAllowed(await catalog(), UNPINNED_ALLOWED)).toEqual([]);
   });

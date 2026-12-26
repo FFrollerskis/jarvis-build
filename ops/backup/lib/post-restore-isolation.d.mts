@@ -46,6 +46,8 @@ export declare const EVENT_TRIGGER_BASELINE: readonly string[];
 export declare const PRIVILEGED_LOGIN_BASELINE: readonly string[];
 /** Rollene beviset stoler på (samme som MC8a `trustedPolicyRoles`). */
 export declare const TRUSTED_ROLES: readonly string[];
+/** Append-only bevistabeller unntatt `tenant_fk_missing` så lenge runtime-rollen ikke kan endre/slette/tømme dem (samme som MC8a `appendOnlyEvidenceTables`). */
+export declare const APPEND_ONLY_EVIDENCE_TABLES: readonly string[];
 export declare function buildIsolationPreamble(opts: {
   classes: IsolationClasses["classes"];
   runtimeRole?: string;
@@ -55,6 +57,8 @@ export declare function buildIsolationPreamble(opts: {
   privilegedLoginBaseline?: readonly string[];
   /** Minst én rolle; standard `TRUSTED_ROLES`. */
   trustedRoles?: readonly string[];
+  /** Standard `APPEND_ONLY_EVIDENCE_TABLES`. */
+  appendOnlyEvidence?: readonly string[];
 }): string;
 export declare function parseIsolationReport(stdout: string): Record<string, unknown> | null;
 export declare function runPostRestoreIsolation(
