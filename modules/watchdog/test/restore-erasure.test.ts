@@ -393,6 +393,23 @@ describe("reapply-erasures for en database gjenopprettet med pg_dump", () => {
     await same.query("SELECT 1");
   });
 
+  it("en annen historie med de samme radnumrene (annet tidspunkt eller annen type) godtas ikke som journal", async () => {
+    const target = await restoredDump("jarvis_t_fork_target");
+    const fork = await restoredDump("jarvis_t_fork");
+    const shared = (await count(fork, "SELECT max(audit_id)::int AS n FROM audit_events WHERE type <> 'security.restore_erasures_reapplied'"));
+    await withTenantTransaction(fork, T, (client) => writeAudit(client, identity(T), { type: "memory_data.erase_requested", payload: {} }));
+    // Revisjonsraden kan ikke endres, heller ikke av superbrukeren: vakten slås av for akkurat denne kladdebasen.
+    await fork.query("ALTER TABLE audit_events DISABLE TRIGGER USER");
+    const rewrite = (set: string): Promise<unknown> => fork.query(`UPDATE audit_events SET ${set} WHERE audit_id = $1`, [shared]);
+    for (const set of ["at = at - interval '1 hour'", "at = at + interval '1 hour', type = type || '.annen'"]) {
+      await rewrite(set);
+      const refused = run("jarvis_t_fork_target", ["--ledger-db", "jarvis_t_fork"]);
+      expect(refused.status, set).toBe(1);
+      expect(refused.stderr, set).toContain("restore_erasure_ledger_missing_newest_row");
+    }
+    expect(await registered(target)).toBe(0);
+  });
+
   it("en base uten revisjonsrader eller fra før migrasjon 317 avvises", async () => {
     const blank = await freshDatabase("jarvis_t_blank");
     const refused = run("jarvis_t_blank", ["--ledger-db", "jarvis_source"]);

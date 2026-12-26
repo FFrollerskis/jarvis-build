@@ -22,7 +22,7 @@ import type { ErasureScope } from "../src/scope.ts";
 const T = "tenant-cc";
 const T2 = "tenant-cc-b";
 const OWNER = "person-cc-owner";
-const PEOPLE = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"].map((x) => `person-cc-${x}`);
+const PEOPLE = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s"].map((x) => `person-cc-${x}`);
 
 /** Lokal embedding som kan stoppe ETT kall, så en skriver står midt i transaksjonen så lenge testen trenger. */
 class GatedEmbedding implements EmbeddingProvider {
@@ -56,6 +56,7 @@ let admin: pg.Pool;
 let app: pg.Pool;
 let svc: ErasureService;
 let writer: MemoryWriter;
+let policy: PolicyGateway;
 const embeddings = new GatedEmbedding();
 
 const identity = (person: string, tenant = T, space: MemorySpace = "personal"): IdentityContext => ({
@@ -120,6 +121,32 @@ async function lockRow(sql: string, params: unknown[]): Promise<() => Promise<vo
   };
 }
 
+type Step = (text: string, run: () => Promise<pg.QueryResult>) => Promise<pg.QueryResult>;
+/** En skriver der hver spørring går gjennom `step`, så testen kan legge en annen skriving eller en sletting akkurat imellom to av skriverens spørringer. */
+function steppedWriter(step: Step): MemoryWriter {
+  const pool = {
+    connect: async () => {
+      const client = await app.connect();
+      return { query: (text: string, values?: unknown[]) => step(text, () => client.query(text, values)), release: (err?: Error) => client.release(err) } as unknown as pg.PoolClient;
+    }
+  } as unknown as pg.Pool;
+  return new MemoryWriter(pool, embeddings, extractor, policy);
+}
+/** `other` kjøres én gang, rett før den første spørringen som inneholder `match`. */
+function writerWithOtherBefore(match: string, other: () => Promise<unknown>): MemoryWriter {
+  let pending: (() => Promise<unknown>) | undefined = other;
+  return steppedWriter(async (text, run) => {
+    if (pending && text.includes(match)) {
+      const hook = pending;
+      pending = undefined;
+      await hook();
+    }
+    return run();
+  });
+}
+const conversation = (person: string, trust: "trusted" | "internal" = "internal") => ({ kind: "conversation" as const, ref: `ses-${person}`, trust });
+const itemsOf = async (person: string) => (await admin.query("SELECT status, content FROM memory_items WHERE owner_person_id = $1 ORDER BY content", [person])).rows;
+
 /** Kjører `work` mens vernet holdes slik en sletting holder det: skriveren skal stå og vente, og fullføre når vernet slippes. */
 async function waitsForErasure<Result>(work: () => Promise<Result>): Promise<Result> {
   const client = await admin.connect();
@@ -164,7 +191,7 @@ beforeAll(async () => {
   }
   await admin.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1, $2)", [OWNER, T2]);
   app = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_cc", password: "pw2" });
-  const policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch(), authority: { owner_person_id: OWNER, owner_tenants: [T, T2] } });
+  policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch(), authority: { owner_person_id: OWNER, owner_tenants: [T, T2] } });
   svc = new ErasureService(app, policy, new LocalHashEmbedding());
   writer = new MemoryWriter(app, embeddings, extractor, policy);
 }, 240_000);
@@ -321,6 +348,39 @@ describe("sletting og pågående skriving", { timeout: 120_000 }, () => {
     expect(await count("SELECT count(*)::int AS n FROM memory_items WHERE memory_item_id = $1 AND status = 'active'", [itemId])).toBe(1);
   });
 
+  it("en avkreftelse sagt før en sletting trekker ikke det som læres etter den", async () => {
+    await say("person-cc-l", "zzccneg");
+    const negation = "Jeg har sluttet med det om morgenen.";
+    FACTS.set(negation, [{ type: "preference", subject: "vane zzccneg", content: "Bruker ikke zzccneg lenger.", confidence: 0.9, entities: [], op: "INVALIDATE" }]);
+    duringExtraction = async () => {
+      expect((await erasePerson("person-cc-l")).status).toBe("completed");
+      expect((await say("person-cc-l", "zzccneg")).map((o) => o.op)).toEqual(["ADD"]);
+    };
+    expect(await writer.ingestText(identity("person-cc-l"), conversation("person-cc-l"), negation)).toEqual([]);
+    expect((await itemsOf("person-cc-l")).map((r) => r.status)).toEqual(["active"]);
+  });
+
+  it("et nytt forsøk etter et samtidig innlegg skriver ingenting når en sletting ble fullført imellom", async () => {
+    let state: "armed" | "failed" | "erased" = "armed";
+    const retrying = steppedWriter(async (text, run) => {
+      if (state === "armed" && text.startsWith("INSERT INTO memory_items")) {
+        state = "failed";
+        throw Object.assign(new Error("samtidig innlegg"), { code: "23505" });
+      }
+      const result = await run();
+      if (state === "failed" && text === "ROLLBACK") {
+        state = "erased";
+        expect((await erasePerson("person-cc-m")).status).toBe("completed");
+      }
+      return result;
+    });
+    const text = "Jeg bruker alltid zzccretry om morgenen.";
+    FACTS.set(text, [{ type: "preference", subject: "vane zzccretry", content: "Bruker zzccretry om morgenen.", confidence: 0.9, entities: [] }]);
+    expect(await retrying.ingestText(identity("person-cc-m"), conversation("person-cc-m"), text)).toEqual([]);
+    expect(state).toBe("erased");
+    expect(await traces("zzccretry")).toBe(0);
+  });
+
   it("de øvrige skriverne venter også til slettingen er ferdig", async () => {
     const who = identity("person-cc-e");
     const itemId = (await admin.query<{ id: string }>("SELECT memory_item_id AS id FROM memory_items WHERE owner_person_id = 'person-cc-e' AND status = 'active'")).rows[0]!.id;
@@ -350,5 +410,33 @@ describe("sletting og pågående skriving", { timeout: 120_000 }, () => {
       for (const kind of ["item", "episode", "summary", "vision_event"] as const) await upsertVector(client, app, { kind, id: `finnes-ikke-${kind}`, tenantId: T, space: "personal" }, provider, vector);
     });
     expect(await count("SELECT count(*)::int AS n FROM memory_vectors WHERE ref_id LIKE 'finnes-ikke-%'")).toBe(0);
+  });
+});
+
+describe("samtidige skrivinger rører bare egne rader", { timeout: 120_000 }, () => {
+  it("en annens forslag med samme emne som kommer imellom, aktiveres ikke", async () => {
+    const racing = writerWithOtherBefore("SELECT memory_item_id, content, subject, version", () =>
+      writer.apply(identity("person-cc-n"), { kind: "tool", ref: "tool:cc-n", trust: "untrusted" }, { space: "personal", type: "semantic", subject: "felles emne ett", content: "Drikker te zzccraceone.", confidence: 0.9 }));
+    const text = "Jeg drikker te zzccraceone.";
+    FACTS.set(text, [{ type: "semantic", subject: "felles emne ett", content: "Drikker te zzccraceone.", confidence: 0.9, entities: [] }]);
+    expect((await racing.ingestText(identity("person-cc-o"), conversation("person-cc-o", "trusted"), text)).map((o) => o.op)).toEqual(["ADD"]);
+    expect(await itemsOf("person-cc-n")).toEqual([{ status: "quarantined", content: "Drikker te zzccraceone." }]);
+    expect(await itemsOf("person-cc-o")).toEqual([{ status: "active", content: "Drikker te zzccraceone." }]);
+  });
+
+  it("en annens minne med samme emne som kommer imellom, trekkes ikke av en avkreftelse", async () => {
+    const racing = writerWithOtherBefore("SELECT memory_item_id FROM memory_items WHERE tenant_id", () =>
+      writer.apply(identity("person-cc-p"), conversation("person-cc-p"), { space: "personal", type: "preference", subject: "felles emne to", content: "Løper zzccracetwo.", confidence: 0.9 }));
+    const text = "Jeg løper ikke lenger om kvelden.";
+    FACTS.set(text, [{ type: "preference", subject: "felles emne to", content: "Løper ikke.", confidence: 0.9, entities: [], op: "INVALIDATE" }]);
+    expect(await racing.ingestText(identity("person-cc-q"), conversation("person-cc-q"), text)).toEqual([]);
+    expect(await itemsOf("person-cc-p")).toEqual([{ status: "active", content: "Løper zzccracetwo." }]);
+  });
+
+  it("en annens aktive minne med samme innhold regnes ikke som en duplikat", async () => {
+    await writer.apply(identity("person-cc-r"), conversation("person-cc-r"), { space: "personal", type: "semantic", subject: "drikk hos r", content: "Drikker kakao zzccdup.", confidence: 0.9 });
+    const own = await writer.apply(identity("person-cc-s"), conversation("person-cc-s"), { space: "personal", type: "semantic", subject: "drikk hos s", content: "Drikker kakao zzccdup.", confidence: 0.9 });
+    expect(own).toMatchObject({ op: "ADD", status: "active" });
+    expect(await itemsOf("person-cc-s")).toEqual([{ status: "active", content: "Drikker kakao zzccdup." }]);
   });
 });

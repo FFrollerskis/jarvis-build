@@ -132,12 +132,14 @@ describe("person-omfanget tømmer og sletter også det som ikke er minnerader", 
       await admin.query("INSERT INTO risks (risk_id, tenant_id, memory_space_id, title, description, severity, probability, owner_person_id, created_by) VALUES ($1, $2, $3, 't', 'b', 'low', 'low', $4, $4)", [`r-${suffix}`, T, space, owner]);
       await admin.query("INSERT INTO scenarios (scenario_id, tenant_id, memory_space_id, title, assumptions, projected_outcome, owner_person_id, created_by) VALUES ($1, $2, $3, 't', 'a', 'o', $4, $4)", [`s-${suffix}`, T, space, owner]);
     }
-    // Uten eier, men opprettet av personen: fortsatt personens eget.
+    // Uten eier, men opprettet av personen: fortsatt personens eget. Med en ANNEN eier er det den andres, selv om personen opprettet det.
     await admin.query("INSERT INTO goals (goal_id, tenant_id, memory_space_id, title, created_by) VALUES ('g-p-created', $1, 'home', 't', $2)", [T, P]);
+    await admin.query("INSERT INTO goals (goal_id, tenant_id, memory_space_id, title, owner_person_id, created_by) VALUES ('g-q-owned', $1, 'home', 't', $2, $3)", [T, Q, P]);
     const { result } = await eraseAsPreviewed(P);
     expect(result).toMatchObject({ goals: 2, goal_key_results: 1, decision_log: 1, risks: 1, scenarios: 1 });
     for (const [table, column, prefix] of [["goals", "goal_id", "g"], ["goal_key_results", "key_result_id", "k"], ["decision_log", "decision_id", "d"], ["risks", "risk_id", "r"], ["scenarios", "scenario_id", "s"]] as const) {
-      expect((await rows<{ id: string }>(`SELECT ${column} AS id FROM ${table} ORDER BY 1`)).map((x) => x.id), table).toEqual([`${prefix}-p-biz`, `${prefix}-q-home`]);
+      const kept = table === "goals" ? [`${prefix}-p-biz`, `${prefix}-q-home`, `${prefix}-q-owned`] : [`${prefix}-p-biz`, `${prefix}-q-home`];
+      expect((await rows<{ id: string }>(`SELECT ${column} AS id FROM ${table} ORDER BY 1`)).map((x) => x.id), table).toEqual(kept);
     }
   });
 

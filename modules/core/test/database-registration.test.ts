@@ -76,6 +76,11 @@ describe("registrering av databasen", { timeout: 180_000 }, () => {
     expect(await requireRegisteredDatabase(old)).toBe("not_applicable");
   });
 
+  it("klyngeidentiteten kan leses uten superbruker (migrate trenger ikke mer enn eierskap til basen)", async () => {
+    const pool = poolFor("jarvis_reg");
+    expect((await pool.query("SELECT has_function_privilege('public', 'pg_control_system()', 'EXECUTE') AS everyone")).rows).toEqual([{ everyone: true }]);
+  });
+
   it("kjøretidsrollene har ingen tilgang til registreringen", async () => {
     const pool = poolFor("jarvis_reg");
     for (const role of ["jarvis_app", "jarvis_definer"]) {

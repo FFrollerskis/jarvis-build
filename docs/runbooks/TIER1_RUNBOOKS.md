@@ -10,6 +10,9 @@ finnes). Failover-beskrivelser under. RTO/RPO: se DEPLOYMENT_STRATEGY §4. Sist 
 - **Tiltak:** (1) restart databasetjenesten (reversibelt, maks 2 forsøk via watchdog-action);
   (2) ved korrupsjon: restore fra siste backup (BackupService/pg_dump) i FERSK instans, verifiser
   audit-antall, pek Jarvis om. **Aldri** slett datamapper uten godkjenning.
+- **Etter restore:** slettingene MÅ gjenanvendes før api/worker startes (`migrate`, så `reapply-erasures`,
+  så `docker compose --env-file .env ... up -d`). `migrate` stopper med `restored_database_not_registered`
+  på en ny database til det er gjort. Kommandoer og grenser: [DATA_ERASURE.md](../DATA_ERASURE.md) §8.
 - **Failover:** NAS-instans er primær (D-20); dev-PC kan kjøre midlertidig kopi fra backup.
 
 ## core-api
