@@ -79,6 +79,27 @@ describe("scanFrozenSurface: rene regler er lov, utførende deler gir funn", () 
   });
 });
 
+describe("slettingens ene unntak for forespørselstabellen", () => {
+  const PLAN = "modules/erasure/src/plan.ts";
+  const CATALOGUE = "modules/erasure/src/memory-data-plan.ts";
+  const redaction = "await rewrite(client, mode, `UPDATE self_modification_requests SET summary = '${REDACTED_TASK_GOAL}'`, where, values);\n";
+  const listed = '{ id: "self_modification_history", tables: ["self_modification_requests"], }\n';
+
+  it("tømmingen av sammendraget og katalograden er tillatt, hver i sin fil", () => {
+    expect(scan(source(PLAN, redaction), source(CATALOGUE, listed)).findings).toEqual([]);
+  });
+
+  it("alt annet er fortsatt funn: en annen kolonne, en lesing, den samme setningen i en annen fil eller en annen katalograd", () => {
+    const widened = "await rewrite(client, mode, `UPDATE self_modification_requests SET summary = '${REDACTED_TASK_GOAL}', status = 'approved'`, where, values);\n";
+    expect(scan(source(PLAN, widened)).findings).toEqual([`request_table:${PLAN}`]);
+    expect(scan(source(PLAN, `${redaction}await client.query("SELECT summary FROM self_modification_requests");\n`)).findings).toEqual([`request_table:${PLAN}`]);
+    expect(scan(source("modules/erasure/src/other.ts", redaction)).findings).toEqual(["request_table:modules/erasure/src/other.ts"]);
+    expect(scan(source(CATALOGUE, redaction)).findings).toEqual([`request_table:${CATALOGUE}`]);
+    expect(scan(source(PLAN, listed)).findings).toEqual([`request_table:${PLAN}`]);
+    expect(scan(source(CATALOGUE, `${listed}const extra = { tables: ["self_modification_requests"] };\n`)).findings).toEqual([`request_table:${CATALOGUE}`]);
+  });
+});
+
 /**
  * Avgrensningen, låst slik den er i dag: hva skanneren finner og ikke finner. Listen over det den IKKE finner er blindsonene i runbooken («Kjente hull (SYS2a)»); endres skanneren, skal denne listen og
  * runbooken endres sammen, så ingen tror den dekker mer (eller mindre) enn den gjør. Hver variant er en syntetisk kodebit i en api-fil.

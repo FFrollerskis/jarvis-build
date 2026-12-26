@@ -81,7 +81,16 @@ const TOOL_REGISTRATION = /\btool_id\s*:\s*["'`]self_modification["'`]/;
  * Lesing av endringsregisteret er lovlig (kontrollsenteret og selvmodellen leser det) og er ikke et funn. Navnene settes sammen av biter, så skanneren ikke flagger sin egen kilde
  * (`modules/system/src` er også produksjonskilde).
  */
-const REQUESTS_TABLE = new RegExp(`\\b${["self", "modification", "requests"].join("_")}\\b`);
+const REQUESTS = ["self", "modification", "requests"].join("_");
+const REQUESTS_TABLE = new RegExp(`\\b${REQUESTS}\\b`);
+/**
+ * Den ENE bruken utenfor modulen: slettingen (docs/DATA_ERASURE.md §3) tømmer fritekstsammendraget til en slettet person, og slettekatalogen navngir tabellen. Unntaket gjelder nøyaktig disse hele literalene i nøyaktig disse
+ * filene; enhver annen omtale (en annen kolonne, en lesing, den samme setningen i en annen fil) er fortsatt et funn.
+ */
+const ERASURE_MENTIONS: ReadonlyMap<string, string> = new Map([
+  ["modules/erasure/src/plan.ts", `\`UPDATE ${REQUESTS} SET summary = '\${REDACTED_TASK_GOAL}'\``],
+  ["modules/erasure/src/memory-data-plan.ts", `id: "self_modification_history", tables: ["${REQUESTS}"],`]
+]);
 const LEDGER_WRITE = new RegExp(`\\b(?:INSERT\\s+INTO|UPDATE|DELETE\\s+FROM|TRUNCATE(?:\\s+TABLE)?)\\s+(?:ONLY\\s+)?(?:"?\\w+"?\\.)?"?${["evolution", "change", "ledger"].join("_")}\\b`, "i");
 
 export function scanFrozenSurface(files: readonly ScannedSource[], mutators: readonly string[]): FrozenScan {
@@ -92,7 +101,8 @@ export function scanFrozenSurface(files: readonly ScannedSource[], mutators: rea
     if (file.startsWith(SELF_MODIFICATION_MODULE_DIR)) continue;
     if (CONSTRUCT.test(text)) findings.push(`construct:${file}`);
     if (TOOL_REGISTRATION.test(text)) findings.push(`tool_registration:${file}`);
-    if (REQUESTS_TABLE.test(text)) findings.push(`request_table:${file}`);
+    const allowed = ERASURE_MENTIONS.get(file);
+    if (REQUESTS_TABLE.test(allowed === undefined ? text : text.split(allowed).join(""))) findings.push(`request_table:${file}`);
     if (LEDGER_WRITE.test(text)) findings.push(`ledger_write:${file}`);
     if (file.startsWith("apps/") && POLLER_HANDLER.test(text)) findings.push(`poller_handler:${file}`);
     let imports = false;
