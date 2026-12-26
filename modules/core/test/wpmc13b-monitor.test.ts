@@ -5,7 +5,7 @@ import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   AuditChainConfigError, AuditChainMonitor, FileCheckpointSink, acknowledgeCheckpointSink, auditChainConfigFromEnv, auditChainMode, auditTenantLabel, createCheckpoints, enumerateAuditTenants,
-  runAuditChainCycle, verifyAuditTenant, type CheckpointSink, type TenantViolations
+  runAuditChainCycle, verifyAuditTenant, withTenantTransaction, type CheckpointSink, type TenantViolations
 } from "@jarvis/core";
 import { chainRows, startMc13bDb, writeRows, type Mc13bDb, T_A, T_B } from "./support/mc13b-db.ts";
 
@@ -343,6 +343,26 @@ describe("B: runden over alle tenanter", () => {
         "t-only-checkpoint:checkpoint_beyond_head",
         "t-only-genesis:legacy_mismatch"
       ]);
+    });
+  });
+
+  it("tom tenant-id finnes også når den bare står i genesis- eller sjekkpunktraden", async () => {
+    await isolated("t-mc13b-empty", async (own) => {
+      const listed = async (): Promise<readonly string[]> => (await enumerateAuditTenants(own.app, undefined, { pageSize: 1 })).tenants;
+      expect(await listed()).not.toContain("");
+      await own.admin.query("INSERT INTO audit_chain_genesis (tenant_id, legacy_max_audit_id, legacy_count, legacy_digest, source) VALUES ('', 5, 1, repeat('a', 64), 'restore')");
+      expect(await listed()).toContain("");
+      await own.admin.query("ALTER TABLE audit_chain_genesis DISABLE TRIGGER audit_chain_genesis_no_update_delete");
+      await own.admin.query("DELETE FROM audit_chain_genesis WHERE tenant_id = ''");
+      expect(await listed()).not.toContain("");
+
+      await withTenantTransaction(own.app, "", (client) => client.query("INSERT INTO audit_events (tenant_id, person_id, type) VALUES ('', 'p', 'memory.add')"));
+      await createCheckpoints(own.app, "");
+      await own.admin.query("ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only");
+      await own.admin.query("ALTER TABLE audit_event_chain DISABLE TRIGGER audit_event_chain_no_update_delete");
+      await own.admin.query("DELETE FROM audit_events WHERE tenant_id = ''");
+      await own.admin.query("DELETE FROM audit_event_chain WHERE tenant_id = ''");
+      expect(await listed()).toContain("");
     });
   });
 });
