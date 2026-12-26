@@ -345,7 +345,7 @@ samtaler, transkript er ikke bygget og samtaler gir intet CRM-notat. Det trengs 
 ### Kjente hull (SYS4: minne- og kunnskapsflyter)
 
 ME-01, ME-03, ME-04 og ME-06 er `tested` (hver grønn minst tre ganger på rad). ME-02, ME-05 og KN-01 står `planned` med delbevis (`partialProof`): flytfilene kjører og beviser den
-koblede delen, men radtittelen dekker mer (ME-02: web-innhold er ikke dekket, og at instrukstekst ikke gir verktøykall i det hele tatt er ikke vist, bare at en skriving stopper på
+koblede delen, men radtittelen dekker mer (ME-02: e-postvedlegg og web-innhold er ikke dekket, og at instrukstekst ikke gir verktøykall i det hele tatt er ikke vist, bare at en skriving stopper på
 bekreftelse; ME-05: sletting brukes ikke på nytt etter en gjenoppretting; KN-01: påstandsskriving har ingen nåbar vei). Flytene ligger i `test/flows/memory/`.
 
 - **Ingen klokke-fake (ME-04).** Tidssprang er simulert: rader tilbakedateres, en vektor fjernes og dagens jobbrader slettes, så jobbene kjører ved neste tikk (klokkeslett 0). Flyten tar ca. to
