@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { allFailedText, mustReplaceWithFailureText, partialFailureNote, summarizeToolOutcomes } from "./tool-honesty.ts";
 import type pg from "pg";
 import { withTenantTransaction } from "@jarvis/core";
-import type { AiEgressCheck, AiEgressDenialReason, AiEgressPort, DataSensitivity, ModelPurpose, RouterMode } from "@jarvis/contracts";
+import { aiModelLooksRemote, type AiEgressCheck, type AiEgressDenialReason, type AiEgressPort, type DataSensitivity, type ModelPurpose, type RouterMode } from "@jarvis/contracts";
 import { createHash } from "node:crypto";
 import {
   ProviderError,
@@ -640,7 +640,8 @@ export class ModelGateway {
   }
 
   private egressCheckFor(input: CompleteInput, adapter: ModelProviderAdapter, candidateModel: string): AiEgressCheck {
-    const locality = this.registry.profileOrGeneric(adapter.name, adapter.model ?? candidateModel).locality === "local" ? "local" : "external";
+    // Et sky-modellnavn (på adapteren, kandidaten eller selve kallet) går ut selv fra en «lokal» tjener: regnes som eksternt (kun strengere).
+    const locality = this.registry.profileOrGeneric(adapter.name, adapter.model ?? candidateModel).locality === "local" && ![input.request.model, candidateModel, adapter.model].some(aiModelLooksRemote) ? "local" : "external";
     return { tenant_id: input.tenant_id, provider_id: adapter.name, service: "llm", locality, sensitivity: input.sensitivity, ...(adapter.endpointHost !== undefined ? { endpoint_host: adapter.endpointHost } : {}) };
   }
 

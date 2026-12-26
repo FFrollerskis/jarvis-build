@@ -320,6 +320,18 @@ describe("oppstartskoblingen", () => {
     }
   });
 
+  it("en minne-embedding med sky-modellnavn: enforce nekter å starte, observe sier fra, AV og lokale navn er uendret", async () => {
+    const env = (mode: string, model: string) => ({ JARVIS_MC_AI_EGRESS: mode, JARVIS_EMBEDDING_PROVIDER: "ollama", JARVIS_EMBEDDING_URL: "http://127.0.0.1:11434", JARVIS_EMBEDDING_MODEL: model });
+    const start = (mode: string, model: string, logs: Array<Record<string, unknown>> = []) =>
+      startAiEgress({ pool: kit.db.app as pg.Pool, processKind: "api", env: env(mode, model), lookup: async () => [{ address: "127.0.0.1" }], log: (l) => logs.push(l) });
+    await expect(start("enforce", "bge-m3:cloud")).rejects.toThrow("ai_egress_embedding_model_remote");
+    await expect(start("enforce", "bge-m3")).resolves.toMatchObject({ mode: "enforce" });
+    await expect(start("off", "bge-m3:cloud")).resolves.toMatchObject({ mode: "off" });
+    const logs: Array<Record<string, unknown>> = [];
+    await start("observe", "nomic-embed-text-cloud", logs);
+    expect(logs).toContainEqual({ msg: "ai_egress_observe_would_stop_startup", code: "embedding_model_remote" });
+  });
+
   it("enforce slår på den lokale URL-vakten uansett flagg; observe og AV lar flagget bestemme", () => {
     expect(parseLocalModelEndpointGuard({ JARVIS_MC_AI_EGRESS: "enforce" })).toEqual({ enabled: true, allowTailscale: false });
     expect(parseLocalModelEndpointGuard({ JARVIS_MC_AI_EGRESS: "enforce", JARVIS_LOCAL_MODEL_ALLOW_TAILSCALE: "on" })).toEqual({ enabled: true, allowTailscale: true });

@@ -10,6 +10,7 @@ import {
   aiEgressConfigProblems,
   aiEgressMode,
   aiEgressToolAction,
+  aiModelLooksRemote,
   assertAiEgressConfig,
   effectiveAiOrgPolicy,
   evaluateAiEgress,
@@ -99,6 +100,13 @@ describe("WP-MC6b: låst mapping S0-S3", () => {
     expect(aiDataClassFor(undefined)).toBe("S2");
     expect(aiDataClassFor(null)).toBe("S2");
     expect(aiDataClassFor("public")).toBe("S3");
+  });
+});
+
+describe("WP-MC6b: sky-modellnavn", () => {
+  test("kun et navn som SLUTTER på -cloud/:cloud regnes som eksternt (uansett store bokstaver); alt annet gjør det ikke", () => {
+    for (const model of ["gpt-oss:120b-cloud", "glm-4.6:cloud", "X-CLOUD", "a:Cloud ", "-cloud"]) expect(aiModelLooksRemote(model), model).toBe(true);
+    for (const model of ["gemma3:4b", "cloud", "cloudberry", "cloud-vision", "x-cloud2", "x_cloud", "", undefined, null, 42]) expect(aiModelLooksRemote(model), String(model)).toBe(false);
   });
 });
 

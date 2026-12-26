@@ -1,9 +1,10 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import type pg from "pg";
 import {
-  aiEgressConfigProblems, aiEgressMode, type AiEgressConfigProblem, type AiEgressMode, type AiEgressPort
+  aiEgressConfigProblems, aiEgressMode, aiModelLooksRemote, type AiEgressConfigProblem, type AiEgressMode, type AiEgressPort
 } from "@jarvis/contracts";
 import { AiEgressGate, PgAiEgressAuditSink, PgAiEgressReader, assertAiEgressSchema, redactForLog } from "@jarvis/core";
+import { embeddingEndpointFromEnv, type EmbeddingEnv } from "@jarvis/memory";
 import { DEFAULT_PROFILES } from "@jarvis/model-gateway";
 import type { LocalEndpointDnsLookup } from "./local-endpoint-guard.ts";
 import { LOCAL_MODEL_URL_GUARD_FLAG, enforceLocalModelEndpoints, parseLocalModelEndpointGuard } from "./local-model-endpoints.ts";
@@ -57,6 +58,11 @@ export async function startAiEgress(args: AiEgressStartupArgs): Promise<AiEgress
   if (mode === "off") return OFF;
   const log = args.log ?? ((line: Record<string, unknown>) => console.log(JSON.stringify(line)));
   await assertAiEgressSchema(args.pool);
+  // Minne-embeddingen går utenom modellporten (kun lokale tjenere): et sky-modellnavn ville likevel sendt tekst ut, så `enforce` nekter å starte og `observe` sier fra.
+  if (embeddingEndpointFromEnv(env as EmbeddingEnv) !== null && aiModelLooksRemote(env["JARVIS_EMBEDDING_MODEL"])) {
+    if (mode === "enforce") throw new Error("ai_egress_embedding_model_remote: JARVIS_EMBEDDING_MODEL er et sky-modellnavn");
+    log({ msg: "ai_egress_observe_would_stop_startup", code: "embedding_model_remote" });
+  }
   if (mode === "observe") await observeLocalModelEndpoints(env, args.lookup ?? ((host) => dnsLookup(host, { all: true, verbatim: true })), log);
   const port = new AiEgressGate({ mode, reader: new PgAiEgressReader(args.pool), audit: new PgAiEgressAuditSink(args.pool) });
   log({ msg: "mc_ai_egress_enabled", mode, process: args.processKind });

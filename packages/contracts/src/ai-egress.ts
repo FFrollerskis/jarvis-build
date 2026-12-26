@@ -70,6 +70,13 @@ export const AI_DATA_CLASS_BY_SENSITIVITY: Readonly<Record<DataSensitivity, AiDa
   SECRET_RESTRICTED: "S3"
 });
 
+/**
+ * Modellnavn som slutter på `-cloud`/`:cloud` kjøres etter Ollama sin navnekonvensjon i leverandørens sky, også når tjeneren (og URL-en) er lokal. NOT VERIFIED mot leverandørdokumentasjon; regnes derfor som eksternt (kun strengere).
+ */
+export function aiModelLooksRemote(model: unknown): boolean {
+  return typeof model === "string" && /[-:]cloud\s*$/i.test(model);
+}
+
 /** Udeklarert (eller ukjent) sensitivitet er persondata (S2), aldri offentlig. */
 export function aiDataClassFor(sensitivity: unknown): AiDataClass {
   if (sensitivity === undefined || sensitivity === null) return "S2";

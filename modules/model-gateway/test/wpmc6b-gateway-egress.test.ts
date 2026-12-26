@@ -249,6 +249,27 @@ describe("enforce", () => {
   });
 });
 
+describe("sky-modellnavn hos en lokal leverandør", () => {
+  it.each([
+    ["adapterens modell", "gemma3:27b-cloud"],
+    ["adapterens modell", "glm-4.6:cloud"],
+    ["adapterens modell", "Modell-CLOUD"],
+    ["modellen i selve kallet", "qwen3-coder:480b-cloud"]
+  ])("%s %s regnes som ekstern: nektes i enforce, og adapteren kalles aldri", async (where, model) => {
+    const inCall = where === "modellen i selve kallet";
+    const gateway = gatewayWith([adapter("local_llm", inCall ? {} : { model })], "enforce");
+    await expect(gateway.complete({ ...base, ...chain("local_llm"), ...(inCall ? { request: { ...REQUEST, model } } : {}) })).rejects.toBeInstanceOf(EgressDeniedError);
+    expect(calls).toEqual([]);
+  });
+
+  it("vanlige lokale modellnavn går som før, også når «cloud» bare står inne i navnet", async () => {
+    for (const model of ["gemma3:4b", "cloudberry-7b", "cloud-vision"]) {
+      const gateway = gatewayWith([adapter("local_llm", { model })], "enforce");
+      await expect(gateway.complete({ ...base, ...chain("local_llm") }), model).resolves.toMatchObject({ provider: "local_llm" });
+    }
+  });
+});
+
 describe("observe", () => {
   it("endrer ingenting: skyen kalles, men «ville nektet» revideres", async () => {
     const gateway = gatewayWith([adapter("anthropic")], "observe");
