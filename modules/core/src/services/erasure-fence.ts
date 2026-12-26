@@ -55,29 +55,17 @@ export async function enterErasureFence(client: pg.PoolClient, tenantId: string,
   if (now.completed !== mark.completed) throw new ErasedDuringWriteError();
 }
 
-export interface TaskArtifactRow {
-  artifactId: string;
-  taskId: string;
-  tenantId: string;
-  kind: string;
-  name: string;
-  content: string;
-}
-
 /**
- * Skriver et jobbartefakt, med mindre innholdet til jobben er slettet (jobbraden er tømt av en personsletting, eller tenanten er slettet etter at jobben ble opprettet). `false` = ikke skrevet.
- * Kalles i en tenant-transaksjon; vernet tas først.
+ * Om jobben får skrive et artefakt: `false` når innholdet til jobben er slettet (jobbraden er tømt av en personsletting, eller tenanten er slettet etter at jobben ble opprettet).
+ * Tar vernet FØRST i transaksjonen; skriveren gjør INSERT-en i SAMME transaksjon, så ingen sletting kan komme imellom. Selve skrivingen står hos skriveren (ett skrivested per innholdskilde).
  */
-export async function insertTaskArtifact(client: pg.PoolClient, row: TaskArtifactRow): Promise<boolean> {
-  await lockErasureFenceForWrite(client, row.tenantId);
-  const result = await client.query(
-    `INSERT INTO artifacts (artifact_id, task_id, tenant_id, kind, name, content)
-     SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text
-      WHERE NOT EXISTS (
-        SELECT 1 FROM tasks t WHERE t.task_id = $2::text AND t.tenant_id = $3::text
-           AND (t.contract->>'erased' = 'true'
-                OR EXISTS (SELECT 1 FROM erasure_requests e WHERE e.tenant_id = t.tenant_id AND e.status = 'completed' AND e.scope_type = 'tenant' AND e.completed_at >= t.created_at)))`,
-    [row.artifactId, row.taskId, row.tenantId, row.kind, row.name, row.content]
+export async function mayStoreTaskArtifact(client: pg.PoolClient, tenantId: string, taskId: string): Promise<boolean> {
+  await lockErasureFenceForWrite(client, tenantId);
+  const erased = await client.query(
+    `SELECT 1 FROM tasks t WHERE t.task_id = $1 AND t.tenant_id = $2
+        AND (t.contract->>'erased' = 'true'
+             OR EXISTS (SELECT 1 FROM erasure_requests e WHERE e.tenant_id = t.tenant_id AND e.status = 'completed' AND e.scope_type = 'tenant' AND e.completed_at >= t.created_at))`,
+    [taskId, tenantId]
   );
-  return (result.rowCount ?? 0) > 0;
+  return erased.rows.length === 0;
 }

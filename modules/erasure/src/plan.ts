@@ -33,13 +33,18 @@ async function run(client: pg.PoolClient, mode: Mode, table: string, where: stri
   return r.rowCount ?? 0;
 }
 
-/** Oppdaterer (eller teller) radene som matcher `where`: innhold eller personpeker fjernes fra en rad som BEHOLDES. `set` må gjøre at raden ikke lenger matcher, så tellingen er idempotent. */
-async function rewrite(client: pg.PoolClient, mode: Mode, table: string, set: string, where: string, values: unknown[]): Promise<number> {
+/**
+ * Oppdaterer (eller teller) radene som matcher `where`: innhold eller personpeker fjernes fra en rad som BEHOLDES. `statement` står bokstavelig hos kalleren («UPDATE <tabell> SET …», uten WHERE), så skrivevakten ser tabellen;
+ * den må gjøre at raden ikke lenger matcher, så tellingen er idempotent.
+ */
+async function rewrite(client: pg.PoolClient, mode: Mode, statement: string, where: string, values: unknown[]): Promise<number> {
+  const table = /^UPDATE ([a-z_]+) SET /.exec(statement)?.[1];
+  if (table === undefined) throw new Error("erasure_rewrite_statement_invalid");
   if (mode === "count") {
     const r = await client.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE ${where}`, values);
     return r.rows[0]!.n;
   }
-  const r = await client.query(`UPDATE ${table} SET ${set} WHERE ${where}`, values);
+  const r = await client.query(`${statement} WHERE ${where}`, values);
   return r.rowCount ?? 0;
 }
 
@@ -49,15 +54,15 @@ async function rewrite(client: pg.PoolClient, mode: Mode, table: string, set: st
  */
 async function clearConfirmations(client: pg.PoolClient, mode: Mode, where: string, values: unknown[]): Promise<number> {
   return rewrite(
-    client, mode, "action_confirmations",
-    "status = CASE WHEN status IN ('pending', 'approved') OR (status = 'consumed' AND executed_at IS NULL) THEN 'expired' ELSE status END, summary = '{\"erased\": true}'::jsonb, parameters = NULL, result = NULL",
+    client, mode,
+    "UPDATE action_confirmations SET status = CASE WHEN status IN ('pending', 'approved') OR (status = 'consumed' AND executed_at IS NULL) THEN 'expired' ELSE status END, summary = '{\"erased\": true}'::jsonb, parameters = NULL, result = NULL",
     `${where} AND NOT (summary ? 'erased')`, values
   );
 }
 
 /** Sammendraget i en selvendringsforespørsel er fritekst fra den som ba om den: fjernes (raden, grenen og PR-nummeret beholdes). */
 async function clearSelfModificationSummaries(client: pg.PoolClient, mode: Mode, where: string, values: unknown[]): Promise<number> {
-  return rewrite(client, mode, "self_modification_requests", `summary = '${REDACTED_TASK_GOAL}'`, `${where} AND summary <> '${REDACTED_TASK_GOAL}'`, values);
+  return rewrite(client, mode, `UPDATE self_modification_requests SET summary = '${REDACTED_TASK_GOAL}'`, `${where} AND summary <> '${REDACTED_TASK_GOAL}'`, values);
 }
 
 /** Alle knowledge_documents-identiteter som matcher `where` - trengs FØR sletting for resurrection-protection-fingerprints (§5). */
@@ -712,7 +717,7 @@ async function planPersonDerivedInContext(client: pg.PoolClient, mode: Mode, res
         OR (ref_kind = 'vision_event' AND (ref_id = ANY($5::text[]) OR ${missing("vision_event_observations", "observation_id")})))`;
   const profiles = `tenant_id = $1 AND (source_item_ids && $2::text[] OR cardinality(source_item_ids) = 0
         OR EXISTS (SELECT 1 FROM unnest(source_item_ids) AS u(item) WHERE NOT EXISTS (SELECT 1 FROM memory_items m WHERE m.tenant_id = memory_profiles.tenant_id AND m.memory_item_id = u.item)))`;
-  add(result, "memory_items_reactivated", await rewrite(client, mode, "memory_items", "status = 'active', valid_to = NULL, updated_at = now()", "tenant_id = $1 AND memory_item_id = ANY($2::text[]) AND status = 'invalidated'", [tenantId, derived.reactivateItemIds]));
+  add(result, "memory_items_reactivated", await rewrite(client, mode, "UPDATE memory_items SET status = 'active', valid_to = NULL, updated_at = now()", "tenant_id = $1 AND memory_item_id = ANY($2::text[]) AND status = 'invalidated'", [tenantId, derived.reactivateItemIds]));
   add(result, "memory_vectors", await run(client, mode, "memory_vectors", vectors, [tenantId, derived.itemIds, derived.episodeIds, derived.summaryIds, derived.observationIds]));
   add(result, "memory_profiles", await run(client, mode, "memory_profiles", profiles, [tenantId, derived.itemIds]));
   add(result, "memory_episodes", await run(client, mode, "memory_episodes", "tenant_id = $1 AND episode_id = ANY($2::text[])", [tenantId, derived.episodeIds]));
@@ -725,8 +730,8 @@ async function planPersonDerivedInContext(client: pg.PoolClient, mode: Mode, res
 /** Jobbene til personen: raden beholdes (FK og sporbarhet) uten innhold, og kan ikke fortsette. Telles som `tasks_content`, ikke `tasks`: raden slettes ikke. */
 async function redactTasksOfPerson(client: pg.PoolClient, mode: Mode, tenantId: string, personId: string): Promise<number> {
   return rewrite(
-    client, mode, "tasks",
-    `goal = $3, contract = jsonb_strip_nulls(jsonb_build_object('erased', true, 'agent_profile', contract->'agent_profile')),
+    client, mode,
+    `UPDATE tasks SET goal = $3, contract = jsonb_strip_nulls(jsonb_build_object('erased', true, 'agent_profile', contract->'agent_profile')),
         result = NULL, checkpoint = NULL, last_error = NULL,
         status = CASE WHEN status IN ('completed', 'cancelled') THEN status ELSE 'cancelled' END,
         cancel_requested = cancel_requested OR status IN ('created', 'running', 'paused'),
@@ -850,7 +855,7 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     add(
       result,
       "family_list_items_unlinked",
-      await rewrite(client, mode, "family_list_items", "done_by_person_id = NULL", "tenant_id = $1 AND done_by_person_id = $2 AND added_by_person_id <> $2 AND on_behalf_of_person_id IS DISTINCT FROM $2", ownedValues)
+      await rewrite(client, mode, "UPDATE family_list_items SET done_by_person_id = NULL", "tenant_id = $1 AND done_by_person_id = $2 AND added_by_person_id <> $2 AND on_behalf_of_person_id IS DISTINCT FROM $2", ownedValues)
     );
     const ownList = "tenant_id = $1 AND (created_by_person_id = $2 OR on_behalf_of_person_id = $2)";
     const othersItems = "EXISTS (SELECT 1 FROM family_list_items i WHERE i.tenant_id = family_lists.tenant_id AND i.list_id = family_lists.list_id AND i.added_by_person_id <> $2 AND i.on_behalf_of_person_id IS DISTINCT FROM $2)";
@@ -859,8 +864,8 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
       result,
       "family_lists_anonymized",
       await rewrite(
-        client, mode, "family_lists",
-        "name = 'Slettet liste', created_by_person_id = CASE WHEN created_by_person_id = $2 THEN 'erased-person' ELSE created_by_person_id END, on_behalf_of_person_id = CASE WHEN on_behalf_of_person_id = $2 THEN NULL ELSE on_behalf_of_person_id END",
+        client, mode,
+        "UPDATE family_lists SET name = 'Slettet liste', created_by_person_id = CASE WHEN created_by_person_id = $2 THEN 'erased-person' ELSE created_by_person_id END, on_behalf_of_person_id = CASE WHEN on_behalf_of_person_id = $2 THEN NULL ELSE on_behalf_of_person_id END",
         `${ownList} AND ${othersItems}`, ownedValues
       )
     );
@@ -868,7 +873,7 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     add(
       result,
       "family_events_unlinked",
-      await rewrite(client, mode, "family_events", "cancelled_by_person_id = 'erased-person'", "tenant_id = $1 AND cancelled_by_person_id = $2 AND created_by_person_id <> $2 AND on_behalf_of_person_id IS DISTINCT FROM $2", ownedValues)
+      await rewrite(client, mode, "UPDATE family_events SET cancelled_by_person_id = 'erased-person'", "tenant_id = $1 AND cancelled_by_person_id = $2 AND created_by_person_id <> $2 AND on_behalf_of_person_id IS DISTINCT FROM $2", ownedValues)
     );
     add(result, "family_invitations", await run(client, mode, "family_invitations", "tenant_id = $1 AND (invitee_person_id = $2 OR invited_by_person_id = $2 OR decided_by_person_id = $2)", ownedValues));
     add(result, "family_members", await run(client, mode, "family_members", "tenant_id = $1 AND person_id = $2", ownedValues));
