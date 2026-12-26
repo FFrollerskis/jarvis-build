@@ -183,9 +183,11 @@ export class OwnerControlsService {
       // `WHERE`-leddet under (som likevel beholdes, defense-in-depth).
       const { rows } = await client.query(`SELECT 1 FROM devices WHERE tenant_id = $1 AND device_id = $2`, [tenantId, deviceId]);
       if (rows.length === 0) throw new DeviceNotFoundError(deviceId);
-      // JARVIS-050: permanent - nøkkelen kan ikke autorisere på nytt og kan ikke rulles inn igjen.
-      await devices.revokeDeviceKeyOn(client, { tenant_id: tenantId, device_id: deviceId }, reason);
+      // JARVIS-050: permanent - nøkkelen kan ikke autorisere på nytt og kan ikke rulles inn igjen. WP-SECFIX20: enhetene den har godkjent, tilbakekalles med (egne revisjonsrader) og listes i svaret.
+      const outcome = await devices.revokeDeviceWithDependentsOn(client, { tenant_id: tenantId, device_id: deviceId }, reason);
       const revokedGrants = await grants.revokeForDeviceOn(client, tenantId, deviceId);
+      const alsoRevoked = outcome.dependents.map((d) => d.device_id);
+      const dependents = alsoRevoked.length > 0 ? { also_revoked_device_ids: alsoRevoked } : {};
       await writeAudit(
         client,
         { tenant_id: tenantId, person_id: actorPersonId, device_id: deviceId },
@@ -193,10 +195,10 @@ export class OwnerControlsService {
           type: "owner_controls.device_revoked",
           decision: "ALLOW",
           reason,
-          payload: { revoked_grants: revokedGrants }
+          payload: { revoked_grants: revokedGrants, ...dependents }
         }
       );
-      return { tenant_id: tenantId, device_id: deviceId, revoked_grants: revokedGrants };
+      return { tenant_id: tenantId, device_id: deviceId, revoked_grants: revokedGrants, ...dependents };
     });
   }
 

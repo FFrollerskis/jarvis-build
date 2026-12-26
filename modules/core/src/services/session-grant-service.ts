@@ -23,7 +23,7 @@ import {
 } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
-import { fingerprintPem } from "./device-service.ts";
+import { fingerprintPem, revokeGrantsForDeviceOn } from "./device-service.ts";
 import type { CompanyLockService } from "./company-lock-service.ts";
 import { TrustAuditDedupe, checkTrustOnIssue, postureEvidenceAggSql, trustCheck, writeTrustObservation, type DeviceTrustGate } from "./device-trust-gate.ts";
 
@@ -595,11 +595,6 @@ export class SessionGrantService {
     deviceId: string,
     nowMs: number = Date.now()
   ): Promise<number> {
-    const result = await client.query(
-      `UPDATE session_grants SET revoked_at = to_timestamp($3 / 1000.0)
-        WHERE tenant_id = $1 AND device_id = $2 AND revoked_at IS NULL`,
-      [tenantId, deviceId, nowMs]
-    );
-    return result.rowCount ?? 0;
+    return revokeGrantsForDeviceOn(client, tenantId, deviceId, nowMs);
   }
 }

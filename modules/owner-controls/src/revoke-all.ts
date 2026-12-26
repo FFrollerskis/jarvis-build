@@ -295,7 +295,9 @@ async function revokeInTenant(deps: RevokeAllDeps, client: pg.PoolClient, plan: 
     } else if (!device.keyed) {
       counts.devices_keyless_skipped += 1;
     } else {
-      await deps.devices.revokeDeviceKeyOn(client, { tenant_id: tenantId, device_id: device.device_id }, reason);
+      // Enheter den har godkjent tas med (WP-SECFIX20); de er i omfanget og telles når løkken kommer til dem. Grants de mister her, telles nå (de er borte når per-enhet-settet under kjører).
+      const outcome = await deps.devices.revokeDeviceWithDependentsOn(client, { tenant_id: tenantId, device_id: device.device_id }, reason);
+      for (const dependent of outcome.dependents) counts.grants_revoked += dependent.revoked_grants;
       counts.devices_revoked += 1;
     }
   }

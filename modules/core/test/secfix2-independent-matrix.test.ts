@@ -329,11 +329,13 @@ describe("E1: (autoriserende enhet x målrad x modus) uttømmende, device_proof:
       const after = await rowOf(target.id);
       const enforce = mode === "enforce";
       const rb = target.kind !== null && t !== "own" && rbDenies(a.kind, a.src, target.kind);
+      // WP-SECFIX20: bare en verifisert enhetstype med step-up-kanal kan opprette en ny enhet, i alle moduser.
+      const vouchesNew = STEP.has(a.kind) && VERIFIED.has(a.src);
       let expected: string;
       switch (t) {
-        case "newRow": expected = "OK:new"; break;
+        case "newRow": expected = vouchesNew ? "OK:new" : "FAIL:authorizing_device_kind_not_allowed"; break;
         case "revoked": expected = "FAIL:device_revoked"; break;
-        case "otherPersonRow": case "otherTenantRow": expected = "FAIL:device_owned_by_other_principal"; break;
+        case "otherPersonRow": case "otherTenantRow": expected = vouchesNew ? "FAIL:device_owned_by_other_principal" : "FAIL:authorizing_device_kind_not_allowed"; break;
         default: expected = enforce && rb ? "FAIL:authorizing_device_kind_not_allowed" : "FAIL:enrollment_ticket_required"; // også enhetens EGEN rad
       }
       const got = r.ok ? (r.rotated ? "OK:rotated" : "OK:new") : `FAIL:${r.reason}`;
@@ -341,6 +343,7 @@ describe("E1: (autoriserende enhet x målrad x modus) uttømmende, device_proof:
       if (expected === "OK:new") {
         expect(after?.key).toBe(pemOf(nk).trim());
         expect(after).toMatchObject({ kind: "legacy_unknown", source: "unclassified" });
+        expect((await adminPool.query("SELECT approved_by_device_id FROM devices WHERE device_id = $1", [target.id])).rows[0]?.approved_by_device_id).toBe(authId);
         const enrolled = await auditRows(target.id, "device.enrolled");
         expect(enrolled).toHaveLength(1);
         expect(enrolled[0]?.payload).toMatchObject({

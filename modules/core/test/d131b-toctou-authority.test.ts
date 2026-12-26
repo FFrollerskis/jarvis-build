@@ -262,7 +262,8 @@ describe("D-131b B: innrullering av en NY enhet - autoriserende enhets nøkkel r
   it("B1: gyldig autoriserende bevis mot GJELDENDE nøkkel lar innrullering av en ny enhet lykkes (positiv kontroll)", async () => {
     const vouchKey = generateKeyPairSync("ed25519");
     const newDeviceKey = generateKeyPairSync("ed25519");
-    await devices.registerDeviceTrusted(seedIdentity, { device_id: "dev-b1-vouch", kind: "mobile", public_key_pem: pem(vouchKey) });
+    // WP-SECFIX20: bare en verifisert enhetstype med step-up-kanal kan godkjenne en ny enhet.
+    await devices.registerDeviceTrusted(seedIdentity, { device_id: "dev-b1-vouch", kind: "mobile", public_key_pem: pem(vouchKey), device_kind: "iphone" });
 
     const challenge = devices.issueChallenge("dev-b1-vouch", "enroll");
     const signature = signDeviceProof(vouchKey.privateKey, { purpose: "enroll", challenge, enrolled_key_sha256: deviceKeyDigestFromPem(pem(newDeviceKey)) });

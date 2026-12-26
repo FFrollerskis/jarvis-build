@@ -124,7 +124,8 @@
       "167_recovery_succession.sql",
       "168_company_lock_prompt_ledger.sql",
       "170_identity_provider_links.sql",
-      "171_oidc_login_attempts.sql"
+      "171_oidc_login_attempts.sql",
+      "316_device_approval_lineage.sql"
     ],
     "services": [],
     "files": []
