@@ -164,7 +164,9 @@
       { "id": "modules/self-modification/src/service.ts::SelfModificationService.loggedBlocked", "key": "request_id (og :budget)" },
       { "id": "modules/tool-gateway/src/github-app-auth.ts::GitHubAppAuth.#lastLogAt", "key": "rateKey" },
       { "id": "modules/tool-gateway/src/github-token-provider.ts::AppCredentialCore.#lastLogAt", "key": "rateKey" },
-      { "id": "apps/api/src/kill-switch-brake.ts::<module>.lastSkipLog", "key": "jobbnavn (demper loggen for en hoppet planlagt kjøring; WP-SECFIX4)" }
+      { "id": "apps/api/src/kill-switch-brake.ts::<module>.lastSkipLog", "key": "jobbnavn (demper loggen for en hoppet planlagt kjøring; WP-SECFIX4)" },
+      { "id": "apps/voice-gateway/src/session.ts::VoiceSession.egressDenialReported", "key": "stt eller tts (én melding per tjeneste; WP-MC6b)" },
+      { "id": "apps/voice-gateway/src/speech-egress.ts::VoiceEgressHolder.#noticed", "key": "behandlernavn og fast grunnkode (én loggmelding; WP-MC6b)" }
     ] },
     { "reason_code": "IP_OR_PATH_KEYED", "justification": "Nøkkelen er klientadresse/rute og verdien er en teller; ingen org-data.", "stores": [
       { "id": "apps/api/src/http-guard.ts::RateLimiter.buckets", "key": "klientnøkkel (adresse/rute)" },

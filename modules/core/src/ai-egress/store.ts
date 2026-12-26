@@ -293,6 +293,8 @@ export async function publishRegistryVersion(pool: pg.Pool, change: RegistryChan
   if (!REASON_RE.test(context.change_reason)) throw new AiEgressStoreError("invalid_input", ["change_reason_invalid"]);
   for (const host of change.endpoint_hosts ?? []) if (!AI_ENDPOINT_HOST_RE.test(host)) throw new AiEgressStoreError("invalid_input", ["endpoint_host_invalid"]);
   if (change.legal_entity !== undefined && change.legal_entity !== null && valueLike(change.legal_entity)) throw new AiEgressStoreError("invalid_input", ["legal_entity_invalid"]);
+  if ((change.regions ?? []).some((region) => valueLike(region))) throw new AiEgressStoreError("invalid_input", ["regions_invalid"]);
+  if (change.retention_terms !== undefined && valueLike(change.retention_terms)) throw new AiEgressStoreError("invalid_input", ["retention_invalid"]);
   const now = context.now ?? new Date();
   return inTransaction(pool, context.audit_tenant_id, context.dry_run, async (client) => {
     const latest = await client.query(`SELECT ${REGISTRY_COLUMNS} FROM model_provider_registry WHERE provider_id = $1 AND service = $2 ORDER BY registry_version DESC LIMIT 1`, [change.provider_id, change.service]);
@@ -341,6 +343,7 @@ export async function publishSubprocessorVersion(pool: pg.Pool, change: Subproce
   if (change.provider_id !== undefined && change.provider_id !== null && !PROVIDER_SLUG_RE.test(change.provider_id)) throw new AiEgressStoreError("invalid_input", ["provider_invalid"]);
   if (!REASON_RE.test(context.change_reason)) throw new AiEgressStoreError("invalid_input", ["change_reason_invalid"]);
   if (change.display_name !== undefined && valueLike(change.display_name)) throw new AiEgressStoreError("invalid_input", ["display_name_invalid"]);
+  if (change.processing_location !== undefined && valueLike(change.processing_location)) throw new AiEgressStoreError("invalid_input", ["location_invalid"]);
   const now = context.now ?? new Date();
   return inTransaction(pool, context.audit_tenant_id, context.dry_run, async (client) => {
     const latest = await client.query(`SELECT ${SUBPROCESSOR_COLUMNS} FROM subprocessors WHERE subprocessor_id = $1 ORDER BY version DESC LIMIT 1`, [change.subprocessor_id]);

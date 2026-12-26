@@ -14,20 +14,24 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.0",
+    "version": "0.2.0",
     "schema_version": "0.1.0",
     "files": [
-      "modules/model-gateway/src/index.ts"
+      "modules/model-gateway/src/index.ts",
+      "packages/contracts/src/ai-egress.ts"
     ],
-    "fingerprint": "sha256:8875ed972f19a032f7e65aa0181dfd184f2024134922b86e1927e55632181a18",
-    "changed_at": "2026-12-23T22:50:24.718Z"
+    "fingerprint": "sha256:6be62e710f8c947a0c6aae977491ef1ae692205a015e665298e28c0a145637f7",
+    "changed_at": "2026-12-26T19:12:20.645Z"
   },
   "code_paths": [
     "modules/model-gateway"
   ],
   "state_store": {
     "tables": [
-      "cost_events"
+      "cost_events",
+      "model_provider_registry",
+      "org_model_policies",
+      "subprocessors"
     ],
     "planned_tables": [],
     "runtime_tables": [],
@@ -37,7 +41,10 @@
       "015_cost_events_mesh.sql",
       "016_cost_events_stream_metrics.sql",
       "073_operational_retention.sql",
-      "115_cost_events_provider_at_idx.sql"
+      "115_cost_events_provider_at_idx.sql",
+      "181_ai_provider_registry.sql",
+      "182_org_model_policies.sql",
+      "183_ai_provider_registry_seed.sql"
     ],
     "services": [
       "langfuse"

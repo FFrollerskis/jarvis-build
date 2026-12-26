@@ -141,6 +141,9 @@ const BASELINE_REASON: Record<string, string> = {
   // FK mot `tenants` uten `ON DELETE CASCADE`; aktørreferansen står i klartekst) - dette er en oppføring i GJELDSREGISTERET, ikke en løsning. Sletting av en tenant sammen med revisjonsbevis er en åpen eierbeslutning (sammen med `audit_events`).
   service_connection_events: "APPEND_ONLY_EVIDENCE",
   provider_verification_events: "APPEND_ONLY_EVIDENCE",
+  // WP-MC6b (migrasjon 182): organisasjonens AI-policy er en append-only revisjonshistorikk (hver endring en ny versjon; kun koder, leverandør-id, aktørreferanse og korrelasjons-id, aldri innhold). Runtime-rollen kan bare sette inn nekt-rader (eierens rute) og har verken UPDATE eller DELETE.
+  // PRESIS: ikke dekket av noen erasure-plan og slettes ikke av en kaskade (FK mot `tenants` uten `ON DELETE CASCADE`; aktørreferansen i klartekst) - et GJELDSREGISTER-valg sammen med `audit_events`, ikke en løsning.
+  org_model_policies: "APPEND_ONLY_EVIDENCE",
   tool_executions: "APPEND_ONLY_EVIDENCE",
   // IDENTITY_SCAFFOLD: identitets-/strukturrader som følger tenant-/person-slettingen på høyere nivå (tenants/people), ikke en datainnholds-sletting per scope
   device_enrollment_tickets: "IDENTITY_SCAFFOLD",

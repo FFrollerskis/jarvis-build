@@ -18,8 +18,9 @@ function egressModeOrExit() {
   try {
     assertAiEgressConfig(process.env);
     return aiEgressMode(process.env);
-  } catch (err) {
-    console.error(JSON.stringify({ msg: "jarvis-voice-gateway startup_failed", error: (err as Error).message }));
+  } catch {
+    // Eneste mulige feil er en ugyldig flaggverdi: en fast kode (verdien gjengis aldri).
+    console.error(JSON.stringify({ msg: "jarvis-voice-gateway startup_failed", error: "ai_egress_config_invalid" }));
     process.exit(1);
   }
 }
