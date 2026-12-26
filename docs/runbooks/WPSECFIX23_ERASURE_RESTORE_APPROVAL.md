@@ -13,7 +13,9 @@ beslutninger, risikoer og scenarier utenfor virksomhetsrommene, det personen la 
 Innholdet i personens jobber, i bekreftelseskort og i selvendringsforespørsler tømmes (radene står igjen).
 
 - Planen lister nøyaktig det som slettes og tømmes, og kvitteringen er den samme listen. Endres data mellom plan og bekreftelse, svarer ruten `409 plan_changed`.
-- Et dagssammendrag erstatter minnene det bygger på: når sammendraget slettes, gjøres andres konsoliderte minner i det aktive igjen (planen viser dem som `restored`).
+- Et dagssammendrag erstatter minnene det bygger på: når sammendraget slettes, gjøres andres konsoliderte minner i det aktive igjen (planen viser dem som `restored`). Et konsolidert faktum eieren senere har glemt, gjøres
+  aldri aktivt igjen. Et felles mål uten eier utenfor virksomhetsrommene slettes med alle nøkkelresultatene.
+- Delte rom (`business`, `project`, `shared`, `home`): motstridende fakta fra to personer merkes på begge radene, og «glem» uten egen rad merker den andres faktum uten å ugyldiggjøre det (`docs/DATA_ERASURE.md` §3).
 - Bekreftelseskort som fortsatt ventet på svar utløper.
 - Det som BEHOLDES står i planen og i kvitteringen (`retained`) med begrunnelse: delte virksomhetsdata (også mål, beslutninger, risikoer og scenarier i virksomhetsrommene), kunnskapsdokumenter, beslutninger,
   forpliktelser og frister uten sporbar personkilde, jobbradene og verktøyjournalen, kildepekere, revisjon (også AI-rådets spørsmål og svar i `events`), kvitteringer, identitetsrader og sikkerhetskopier. En gjentatt
@@ -52,8 +54,9 @@ Innholdet i personens jobber, i bekreftelseskort og i selvendringsforespørsler 
 - Den logiske sikkerhetskopien (`BackupService`) har fortsatt ikke episoder, vektorer, profiler eller minnelenker. Den planlagte kopien (`pg_dump`) har alt.
 - Slettinger gjort etter den nyeste journalen du har, kan ikke gjenanvendes.
 - Personomfanget beholder det planen lister under «beholdes». Sletting på tenant-omfang tømmer ikke teksten i jobbradene (oppfølging).
-- Bekreftelseskort som opprettes av en tur som allerede pågår mens slettingen utføres, kan bli stående til de utløper. Et forslag (`memory.propose`) senere i en pågående tur etter at slettingen er ferdig, er nye data og
-  lagres i karantene. Nye sensordata (syn, helse, posisjon) som kommer inn etter slettingen, er nye data.
+- Bekreftelseskort som opprettes av en tur som allerede pågår mens slettingen utføres, kan bli stående til de utløper. Et forslag (`memory.propose`) senere i en pågående tur etter at slettingen er ferdig, er nye data:
+  det lagres i karantene, men det eieren uttrykkelig har bedt om å huske (`owner_stated`, avgjort av betrodd kode) blir aktivt minne med en gang. Nye sensordata (syn, helse, posisjon) som kommer inn etter slettingen,
+  er nye data.
 - Sirkelens rader hos andre medlemmer (`added_by_person_id`/`invited_by_person_id`) peker fortsatt på sirkelens eier og fjernes først med sirkel-tenanten.
 
 ## 4. Rollback
