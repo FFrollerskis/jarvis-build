@@ -24,13 +24,19 @@ Status `WIRED` (koden står i verktøyløkken for chat, tale og jobber; ikke kj�
 
 ## Hva eieren merker
 
-Disse gjelder i turer med ubetrodd innhold (også når innholdet kom tidligere i samme samtale). En ren tur er uendret.
+Disse gjelder i turer med ubetrodd innhold (også når innholdet kom tidligere i samme samtale). En ren skrevet tur er uendret. Talte turer regnes alltid som turer med ubetrodd inndata, så reglene gjelder
+alle talte oppslag.
 
 - Tale: det du sier i samme tur teller omtrent som skrevne ord. Oppslaget venter likevel på godkjenning (i chatten eller dashbordet) når ordene har sifre eller tallord, lenker, e-postadresser eller
-  stier, når et innholdsord også sto i Jarvis' forrige svar, når meldingen er avspilt på nytt, eller når ekkovakten er av (`JARVIS_VOICE_ECHO_WINDOW_MS=0`).
+  stier, når et innholdsord også kan ha blitt lest opp i forrige talte tur (alt Jarvis sendte, ikke bare sluttsvaret; usynlige tegn, emoji og formatering inne i ord teller ikke), når meldingen er avspilt på
+  nytt, eller når ekkovakten er av (`JARVIS_VOICE_ECHO_WINDOW_MS=0`).
+- Tale: det samme gjelder når det ikke kan avgjøres hva som ble lest opp i forrige tur: etter omstart av API-et (eller på en annen instans), etter en skrevet melding i samme samtale (også «ny samtale»),
+  etter en avbrutt eller ufullført tur, etter at en bakgrunnsjobb har levert et svar i samtalen, eller etter en tur med over 40 000 tegn. Det huskes bare i API-ets minne, for et begrenset antall samtaler.
+  Det gjelder bare den turen: når den er fullført, virker tale som vanlig igjen.
 - Restrisiko ved tale: talegjenkjenningen kan ta feil, og transkripsjonen viser ikke hvem som snakket.
 - Ord som ikke står i meldingen, sitert tekst, andre tall eller en nektelse du ikke skrev, gir bekreftelse. Det samme gjør en melding på over 600 tegn.
-- På et godkjenningskort er linjeskift og doble mellomrom slått sammen til ett, og parenteser, klammer, `<`, `>`, bakfnutter og usynlige tegn er fjernet; det er slik teksten sendes.
+- På et godkjenningskort er linjeskift og doble mellomrom slått sammen til ett, og parenteser, klammer, `<`, `>` og bakfnutter er byttet med mellomrom; det er slik teksten sendes. Tekst med usynlige tegn
+  avvises uten kort. Det gjelder også lenker: en lenke med parentes (`.../Alfa_(beta)`) som Jarvis foreslår, sendes uten parentesene. Skriver du lenken selv i meldingen, går den hel og uten kort.
 - Oppfølging med en ID eller lenke fra et tidligere treff (stedsdetaljer, lignende sider) venter på godkjenning, fordi verdien ikke er dine egne ord.
 - Med `JARVIS_MEMORY_AUTO_APPROVE=false` får verktøyløkken ikke eierens ord, så alle slike oppslag venter på godkjenning.
 - Et oppslag nummer to i samme runde vurderes etter at det første har gitt svar, og kan derfor kreve bekreftelse.
