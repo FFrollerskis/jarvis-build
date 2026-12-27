@@ -31,7 +31,7 @@ alle talte oppslag.
   stier, når et innholdsord også kan ha blitt lest opp i forrige talte tur (alt Jarvis sendte, ikke bare sluttsvaret; usynlige tegn, emoji og formatering inne i ord teller ikke), når meldingen er avspilt på
   nytt, eller når ekkovakten er av (`JARVIS_VOICE_ECHO_WINDOW_MS=0`).
 - Tale: det samme gjelder når det ikke kan avgjøres hva som ble lest opp i forrige tur: etter omstart av API-et (eller på en annen instans), etter en skrevet melding i samme samtale (også «ny samtale»),
-  etter en avbrutt eller ufullført tur, etter at en bakgrunnsjobb har levert et svar i samtalen, eller etter en tur med over 40 000 tegn. Det huskes bare i API-ets minne, for et begrenset antall samtaler.
+  etter en avbrutt eller ufullført tur, etter at en bakgrunnsjobb har levert et svar i samtalen, eller etter et svært langt svar. Det huskes bare i API-ets minne, for et begrenset antall samtaler.
   Det gjelder bare den turen: når den er fullført, virker tale som vanlig igjen.
 - Restrisiko ved tale: talegjenkjenningen kan ta feil, og transkripsjonen viser ikke hvem som snakket.
 - Ord som ikke står i meldingen, sitert tekst, andre tall eller en nektelse du ikke skrev, gir bekreftelse. Det samme gjør en melding på over 600 tegn.

@@ -113,13 +113,13 @@ const LETTERS = /^\p{L}+$/u;
 const occurrences = (text: string, char: string): number => text.split(char).length - 1;
 
 /** Tegnsettingen til slutt fjernes ett tegn om gangen; en `)` som hører til en `(` i samme ord, beholdes (lenker som `.../Alfa_(beta)`). */
-function trimEnd(token: string): string {
+function withoutTrailingPunctuation(token: string): string {
   let out = token;
   while (TRAILING.test(out) && !(out.endsWith(")") && occurrences(out, "(") >= occurrences(out, ")"))) out = out.slice(0, -1);
   return out;
 }
 
-const tokens = (text: string): string[] => text.split(/\s+/u).map((token) => trimEnd(token.replace(LEADING, ""))).filter((token) => token.length > 0);
+const tokens = (text: string): string[] => text.split(/\s+/u).map((token) => withoutTrailingPunctuation(token.replace(LEADING, ""))).filter((token) => token.length > 0);
 
 /** Sammenligningsform (NFKC, små bokstaver; en lenke uten avsluttende skråstrek). Brukes bare til å finne eierens ord - det som sendes er eierens egen skrivemåte. */
 function comparable(token: string): string {
@@ -161,7 +161,7 @@ export function ownerWordsOnly(value: string, ownerMessage: string | undefined):
 
 // WP-SECFIX29: transkripsjon er et svakere bevis enn skrevne ord (feiltolkning, andre stemmer, opplesning, ekko). Sifre, lenker, adresser og stier teller aldri fra tale ...
 const NEVER_FROM_SPEECH = /[\p{N}@/\\]|\p{L}\.\p{L}/u;
-// ... og heller ikke ord fra assistentens forrige svar. Småordene står i nesten hvert svar og bærer ikke innhold, så de regnes ikke.
+// ... og heller ikke ord som kan ha blitt lest opp i forrige tur. Småordene står i nesten hvert svar og bærer ikke innhold, så de regnes ikke.
 const FUNCTION_WORDS: ReadonlySet<string> = new Set("og i på en et ei er det den de til for med om av som å at fra ved eller men ikke the a an of in on and or for is with".split(" "));
 const contentParts = (text: string): string[] => text.normalize("NFKC").toLocaleLowerCase("nb").split(/[^\p{L}\p{N}]+/u).filter((part) => part.length > 0 && !FUNCTION_WORDS.has(part));
 // Tegn som ikke leses opp (usynlige tegn, emoji og formatering) deler ikke et ord i det eieren hører (U+FE0F er blant de usynlige).
@@ -171,7 +171,7 @@ const comparedParts = (text: string): string[] => [...new Set([...contentParts(t
 
 /**
  * Som `ownerWordsOnly`, men for transkripsjonen av eierens tale i gjeldende tur. Kravene er strengere: ingen sifre eller tallord, ingen lenker, e-postadresser eller stier, og ingen ord (heller ikke bøyd) fra
- * assistentens forrige svar. `undefined` = bekreftelse.
+ * det som kan ha blitt lest opp i forrige tur (`last_reply`). `undefined` = bekreftelse.
  */
 export function spokenWordsOnly(value: string, spoken: SpokenLookup | undefined): string | undefined {
   if (spoken === undefined) return undefined;
