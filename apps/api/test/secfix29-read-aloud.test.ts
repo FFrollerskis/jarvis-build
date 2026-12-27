@@ -112,11 +112,12 @@ function world(rows: Row[] = []) {
   });
 
   /** En talt tur fra tale-gatewayen (merket som live transkripsjon), med eller uten strømming til klienten. */
-  const say = (text: string, turn: Step[], options: { identity?: IdentityContext; stream?: boolean; signal?: AbortSignal; heard?: string[] } = {}) => {
+  const say = (text: string, turn: Step[], options: { identity?: IdentityContext; stream?: boolean; signal?: AbortSignal; heard?: string[]; tools?: string[] } = {}) => {
     steps.length = 0;
     steps.push(...turn);
     const onToken = options.stream === false ? undefined : (token: string) => void options.heard?.push(token);
-    return conversation.handle(options.identity ?? voice, text, onToken, options.signal, undefined, undefined, { live_transcript: true });
+    const onToolCall = options.stream === false ? undefined : (name: string) => void options.tools?.push(name);
+    return conversation.handle(options.identity ?? voice, text, onToken, options.signal, undefined, onToolCall, { live_transcript: true });
   };
   const searches = () => executed.filter((e) => e.key === "brave_search.web_search").map((e) => e.parameters);
   const cards = () => asked.filter((a) => a.key === "brave_search.web_search").map((a) => a.parameters);
@@ -153,6 +154,14 @@ describe("ord fra det som ble lest opp i forrige tur", () => {
     await w.say("les e-posten fra naboen", reading("Naboen bor i Storgata. ", "Det var alt."), { heard });
     expect(heard.join("")).toContain("Storgata");
     expect(w.rows.filter((r) => r.role === "assistant").map((r) => r.content).join(" ")).not.toContain("Storgata");
+    expect(await needsApproval(w, "Storgata")).toBe(true);
+  });
+
+  it("to runder uten skilletegn mellom seg: siste ord i den første regnes fortsatt for seg", async () => {
+    const w = world();
+    const tools: string[] = [];
+    await w.say("les e-posten fra naboen", reading("Naboen bor i Storgata", "Dette var alt."), { tools });
+    expect(tools).toEqual([mapped("email.read_inbox").def.name, mapped("calendar.read_events").def.name]);
     expect(await needsApproval(w, "Storgata")).toBe(true);
   });
 

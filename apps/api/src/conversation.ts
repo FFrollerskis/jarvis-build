@@ -485,13 +485,15 @@ export class ConversationEngine {
     // WP-SECFIX29: alt klienten får i turen samles (hver modellrunde, merknader og tillegg), så neste talte tur vet hva som kan ha blitt lest opp.
     const sent: string[] = [];
     const relay = onToken === undefined ? undefined : (token: string) => { sent.push(token); onToken(token); };
+    // Et verktøykall skiller to modellrunder: uten skilletegn ville siste ord i den ene og første i den neste blitt stående som ett.
+    const relayToolCall = (toolName: string) => { sent.push("\n"); onToolCall?.(toolName); };
     if (scan.findings.length === 0) {
       // WP-N1: turen kan bli låst etter at minneuttrekket er klart til å starte, så uttrekket venter på utfallet (`true` = turen fullførte).
       let settle!: (completed: boolean) => void;
       const turnDone = new Promise<boolean>((resolve) => { settle = resolve; });
       try {
         const flags: TurnFlags = { secretsFound: false, live: options?.live_transcript === true };
-        const reply = await this.handleScanned(identity, text, flags, relay, signal, provider, onToolCall, turnDone);
+        const reply = await this.handleScanned(identity, text, flags, relay, signal, provider, relayToolCall, turnDone);
         settle(true);
         this.rememberReadAloud(identity, flags, sent, reply, signal);
         return reply;
@@ -500,7 +502,7 @@ export class ConversationEngine {
       }
     }
     const flags: TurnFlags = { secretsFound: true };
-    const result = await this.handleScanned(identity, scan.text, flags, relay, signal, provider, onToolCall);
+    const result = await this.handleScanned(identity, scan.text, flags, relay, signal, provider, relayToolCall);
     const notice =
       `\n\n⚠️ Meldingen din så ut til å inneholde en hemmelighet (${describeSecretFindings(scan.findings)}). ` +
       "Jeg har fjernet den før den ble lagret eller sendt til noen modell, og den huskes ikke. " +
