@@ -364,7 +364,7 @@ bekreftelse; KN-01: påstandsskriving har ingen nåbar vei). Flytene ligger i `t
 
 ### Kjente hull (SYS7: policy-flyter)
 
-PO-01, PO-03 og PO-04 er `tested` (hver grønn tre ganger på rad). PO-06 og PO-07 står `planned` med delbevis (`partialProof`): flytfilene kjører og beviser den koblede delen, men radtittelen dekker mer (under).
+PO-01, PO-03, PO-04 og PO-06 er `tested` (hver grønn tre ganger på rad). PO-07 står `planned` med delbevis (`partialProof`): flytfilen kjører og beviser den koblede delen, men radtittelen dekker mer (under).
 Flytene ligger i `test/flows/policy/`.
 
 - **PO-01.** Signerte godkjenningsobjekter har bare en inngang med `JARVIS_MC_AUTHORITY_V2=enforce`. Uten flagget avvises en ikke-suveren uten vei videre, og suveren eier utfører uten godkjenning (D-41).
@@ -372,7 +372,7 @@ Flytene ligger i `test/flows/policy/`.
 - **PO-04.** Verktøyportens `idempotency_key_required` har ingen HTTP-flate (ruten avviser før gatewayen). Sveipets alder er simulert ved å datere raden tilbake (ingen klokke-fake), og utfallet
   `not_executed` er ikke dekket.
 - **PO-06.** Død policy-journal endrer ikke utfall og etterfylles. Død revisjonsjournal avviser hvert kall før verktøyet (identitetsoppslaget revideres). Feil som bare rammer etterføringen av en utført
-  handling er vist for lesing og et nøklet klasse B-kall; andre kall er ikke vist.
+  handling er vist (WP-SECFIX25) for lesing, klasse B uten kallers nøkkel og nøstede klasse C- og D-kall; nøklede kall og klasse C/D-pipelinene bevises mot ekte Postgres i `modules/tool-gateway/test`.
 - **PO-07.** En autonomi-binding har ingen produktvei: `situations` er ikke på modellflaten, det finnes ingen rute, og executive videresender bare tilbakekallingen. Flyten legger bindingene og
   situasjonene i stadiet `suggest` inn som databaseadministrator (`suggest` nås ellers bare fra hjemmesignaler og de daglige sveipene). Tilbakekalling gjelder kallerens eget minnerom.
 - **Fakene** er utvidet med Drive-navnebytte (Google) og et tilbakeholdt svar (Slack); begge er `NOT VERIFIED` mot leverandørenes dokumentasjon.
