@@ -339,6 +339,24 @@ describe("B: flagg PÅ - porten installert av startMcMembershipV2", () => {
     }
   });
 
+  it("suspendert org, STOP fra en KJENT identitet: registreres uten identitetsoppslag (identity_id er NULL)", async () => {
+    const n = unique();
+    const from = `4794${n}0001`;
+    const link = await new ConversationGraphService(app).linkChannelIdentity(T_ORG, "business", { channel: "whatsapp", channel_identifier: `+${from}`, confidence: 1, match_method: "exact_phone_e164", display_name: "Kunde" });
+    const rowFor = async (id: string): Promise<unknown[]> =>
+      (await admin.query("SELECT kind, identity_id FROM comms_inbound_events WHERE tenant_id = $1 AND event_key = $2", [T_ORG, `wa:msg:sha256:${createHash("sha256").update(id).digest("hex")}`])).rows;
+    // kontroll: en aktiv org løser identiteten (ellers ville NULL under ikke bevise noe)
+    expect((await send(on, metaBatch([[from, `wamid-mc9d-known-${n}-a`, "mc9d hei"]]))).status).toBeLessThan(300);
+    expect(await rowFor(`wamid-mc9d-known-${n}-a`)).toEqual([{ kind: "message", identity_id: link.identity_id }]);
+    await move("suspended");
+    try {
+      expect((await send(on, metaBatch([[from, `wamid-mc9d-known-${n}-b`, "STOP"]]))).status).toBe(503);
+      expect(await rowFor(`wamid-mc9d-known-${n}-b`)).toEqual([{ kind: "opt_out", identity_id: null }]);
+    } finally {
+      await move("active");
+    }
+  });
+
   it("rekkefølgen holder: en START mottatt før en STOP (begge mens org-en var suspendert) opphever den ikke når START-en leveres på nytt", async () => {
     // tie-margin 0, så KUN mottaksrekkefølgen avgjør (ellers ville marginen skjule en tapt rekkefølge i en rask test)
     const service = new CommsWebhookService({

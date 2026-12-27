@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { SweepFailureCollector } from "@jarvis/contracts";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { SweepFailureCollector, failOnSweepFailures } from "@jarvis/contracts";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { withMemoryTransaction } from "@jarvis/memory";
 import { firstWaveTools } from "@jarvis/tool-gateway";
 import {
+  FinanceAlertChannelNotConfiguredError,
   FinanceReconciliationService,
   FinanceService,
   FinanceTransport,
@@ -442,18 +443,30 @@ describe("D: lokale funn - registrert, flagget, varslet én gang, idempotent, au
     expect([await pendingOf(first.run_id), await pendingOf(second.run_id)]).toEqual([null, null]); // det lukkede funnet fjernes fra listen (den vokser ikke)
   });
 
-  it("sveipet: et ulevert varsel gjør sveipet mislykket (nytt forsøk), en eierpause gjør det ikke, og neste forsøk leverer det", async () => {
+  it("sveipet: et ulevert varsel gjør sveipet mislykket (nytt forsøk), en eierpause og en kanal som ikke er satt opp gjør det ikke, og neste forsøk leverer det", async () => {
     const notifier = new FakeNotifier();
     const svc = new FinanceReconciliationService(appPool, { notifier });
     await badIntent("pi_sweep");
-    const failing = async (message: string) => {
-      notifier.notify = async () => { throw new Error(message); };
-      const failures = new SweepFailureCollector();
-      const results = await runFinanceReconciliationForAllTenants(appPool, svc, failures);
-      return { notified: results[TENANT_C]!.notified, failed: failures.failures.filter((f) => f.tenant_id === TENANT_C), skipped: failures.skipped.filter((f) => f.tenant_id === TENANT_C) };
+    const own = <T extends { tenant_id: string }>(list: readonly T[]): T[] => list.filter((f) => f.tenant_id === TENANT_C);
+    const failing = async (error: Error) => {
+      notifier.notify = async () => { throw error; };
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      try {
+        const failures = new SweepFailureCollector();
+        const result = (await runFinanceReconciliationForAllTenants(appPool, svc, failures))[TENANT_C]!;
+        expect(await pendingOf(result.run_id)).toHaveLength(1); // aldri regnet som sendt
+        const booked = log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("\"finance_reconcile_alert_skipped_not_configured\"")).map((l) => JSON.parse(l) as { tenant_id: string; reason: string });
+        return { notified: result.notified, failed: own(failures.failures), skipped: own(failures.skipped), notConfigured: own(booked).map((b) => b.reason) };
+      } finally { log.mockRestore(); }
     };
-    expect(await failing("notify_failed:telegram_down")).toEqual({ notified: false, failed: [{ tenant_id: TENANT_C, scope: "notify", error: "notify_failed:telegram_down" }], skipped: [] });
-    expect(await failing("notify_failed:kill_switch_active")).toMatchObject({ notified: false, failed: [], skipped: [{ tenant_id: TENANT_C }] });
+    for (const message of ["notify_failed:telegram_down", "notify_failed:tool_failed:telegram_error_403"]) {
+      expect(await failing(new Error(message))).toEqual({ notified: false, failed: [{ tenant_id: TENANT_C, scope: "notify", error: message }], skipped: [], notConfigured: [] });
+    }
+    expect(await failing(new Error("notify_failed:kill_switch_active"))).toMatchObject({ notified: false, failed: [], skipped: [{ tenant_id: TENANT_C }], notConfigured: [] });
+    const unconfigured = new FinanceAlertChannelNotConfiguredError("notify_not_configured:credential_unavailable");
+    expect(await failing(unconfigured)).toEqual({ notified: false, failed: [], skipped: [], notConfigured: [unconfigured.message] });
+    // det DailyScheduler ser: ingen kast (dagen er fullført, ingen nytt forsøk og ingen hendelse)
+    await expect(failOnSweepFailures("finance-reconcile-sweep", (f) => runFinanceReconciliationForAllTenants(appPool, svc, f))).resolves.toBeUndefined();
     const sent: string[] = [];
     notifier.notify = async (a) => { if (a.tenant_id === TENANT_C) sent.push(a.text); };
     const failures = new SweepFailureCollector();

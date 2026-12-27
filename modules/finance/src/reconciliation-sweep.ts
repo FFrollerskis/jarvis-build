@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { SweepFailureCollector } from "@jarvis/contracts";
 import { inOrgRuntime, listBusinessTenantIds, redactForLog, sweepTargets } from "@jarvis/core";
-import type { FinanceReconciliationService, ReconciliationReport } from "./reconciliation.ts";
+import { FinanceAlertChannelNotConfiguredError, type FinanceReconciliationService, type ReconciliationReport } from "./reconciliation.ts";
 
 /**
  * WP-F1 (D-462, UA-6 akseptanse): planlagt avstemmingssveip for ALLE bedrifts-tenants - SAMME reboot-durable `DailyScheduler`-mekanisme og «for-alle-tenants»-mønster
@@ -33,10 +33,12 @@ export async function runFinanceReconciliationForAllTenants(
         findings_reopened: report.findings_reopened, findings_resolved: report.findings_resolved, notified: report.notified
       };
       // Varselet går til EIEREN med eierens identitet, ikke på vegne av organisasjonen: det leveres ETTER og UTENFOR org-konteksten (porten nekter ellers et kall med en annen tenants identitet).
-      // Et ulevert varsel er en feil i kjøringen (nytt forsøk); det blir stående til det kommer frem.
+      // Et ulevert varsel er en feil i kjøringen (nytt forsøk), unntatt når kanalen ikke er satt opp (hoppet over: et nytt forsøk kan ikke lykkes). Det blir uansett stående til det kommer frem.
       const delivery = await service.deliverPendingAlert(tenantId, "business", report.run_id);
       results[tenantId] = { ...results[tenantId]!, notified: delivery.notified };
-      if (delivery.error !== undefined) failures?.record(tenantId, delivery.error, "notify");
+      if (delivery.error instanceof FinanceAlertChannelNotConfiguredError) {
+        console.log(JSON.stringify({ msg: "finance_reconcile_alert_skipped_not_configured", tenant_id: tenantId, reason: redactForLog(delivery.error.message, 120) }));
+      } else if (delivery.error !== undefined) failures?.record(tenantId, delivery.error, "notify");
     } catch (err) {
       // Én tenant sin feil skal aldri velte sveipet for andre tenants - isolasjonen er uendret, kun stillheten var feilen (D-227).
       console.error(JSON.stringify({

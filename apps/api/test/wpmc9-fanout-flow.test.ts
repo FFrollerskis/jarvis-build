@@ -3,11 +3,11 @@ import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { BusinessEventSyncService, BusinessService, OpenLoopService, runBusinessEventSyncForAllTenants, runBusinessWeeklyBriefForAllTenants } from "@jarvis/business";
 import { ConversationGraphService, ConversationGraphSyncService, runConversationGraphSyncForAllTenants } from "@jarvis/conversation-graph";
 import { ConnectionRegistry, SecretRefRegistry, currentOrgRuntime, inOrgRuntime, setBusinessTenantCatalogFilter } from "@jarvis/core";
-import { FinanceReconciliationService, runFinanceReconciliationForAllTenants } from "@jarvis/finance";
+import { FinanceAlertChannelNotConfiguredError, FinanceReconciliationService, runFinanceReconciliationForAllTenants } from "@jarvis/finance";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { DomainPauseRegistry, SituationEngine, runSituationSweepForAllTenants } from "@jarvis/situations";
 import { SupportEmailService, SupportService, runSupportInboxSyncForAllTenants } from "@jarvis/support";
-import { DailyScheduler, ToolGateway, type ToolDefinition, type ToolResult, type ToolTransport } from "@jarvis/tool-gateway";
+import { DailyScheduler, TelegramTransport, ToolGateway, firstWaveTools, type ToolDefinition, type ToolResult, type ToolTransport } from "@jarvis/tool-gateway";
 import { startMc3Db, type Mc3Db } from "../../../modules/core/test/support/wpmc3-fix1-db.ts";
 import { RecordingVaultSignalSink } from "../../../modules/core/test/support/vault-v2-fakes.ts";
 import { connectorCatalogFromRegistry } from "../src/connections-catalog.ts";
@@ -251,6 +251,35 @@ describe("finansavstemmingens varsel: eieren varsles også for andre orger enn p
     ok = true;
     await expect(alert.notify({ run_id: "run-2", text: "kort" } as never)).resolves.toBeUndefined();
     expect(calls.map((c) => [c.tool_id, c.idempotency_key, (c.parameters as { message: string }).message.length])).toEqual([["telegram", "finance-reconcile:run-1", 3900], ["telegram", "finance-reconcile:run-2", 4]]);
+  });
+});
+
+describe("finansvarselet når kanalen ikke er satt opp: ekte gateway og ekte TelegramTransport", () => {
+  it("bare en MÅLT «finnes ikke» er «ikke satt opp»; en hemmelighet som ikke kan leses nå er en vanlig feil", async () => {
+    const values = new Map<string, string>();
+    const unreachable = new Set<string>();
+    const secrets = {
+      name: "t",
+      get: async (ref: string): Promise<string | null> => (unreachable.has(ref) ? null : values.get(ref) ?? null),
+      presence: async (ref: string): Promise<"present" | "absent" | "unknown"> => (unreachable.has(ref) ? "unknown" : values.has(ref) ? "present" : "absent")
+    };
+    const policy = new PolicyGateway({ devices: { approverFor: async () => undefined }, nonces: { consume: async () => true }, killSwitch: new KillSwitch(), authority: { owner_person_id: OWNER, owner_tenants: OWNER_TENANTS } });
+    const gateway = new ToolGateway(db.app, policy, secrets);
+    gateway.register(firstWaveTools({ telegram: new TelegramTransport(() => secrets.get("JARVIS_TELEGRAM_CHAT_ID")) }).find((d) => d.tool_id === "telegram" && d.action === "notify")!);
+    const alert = financeAlertNotifier(gateway, () => ownerIdentity);
+    let run = 0;
+    const outcome = async (): Promise<[boolean, string]> => {
+      const error = await alert.notify({ tenant_id: A, run_id: `run-channel-${++run}`, text: "syntetisk" }).then(() => undefined, (e: Error) => e);
+      return [error instanceof FinanceAlertChannelNotConfiguredError, error?.message ?? "sendt"];
+    };
+    expect(await outcome()).toEqual([true, "notify_not_configured:credential_unavailable"]);
+    unreachable.add("JARVIS_TELEGRAM_TOKEN");
+    expect(await outcome()).toEqual([false, "notify_failed:credential_unavailable"]);
+    unreachable.clear();
+    values.set("JARVIS_TELEGRAM_TOKEN", "syntetisk-verdi");
+    expect(await outcome()).toEqual([true, "notify_not_configured:tool_failed:telegram_chat_id_not_configured"]);
+    unreachable.add("JARVIS_TELEGRAM_CHAT_ID");
+    expect(await outcome()).toEqual([false, "notify_failed:tool_failed:telegram_chat_id_not_configured"]);
   });
 });
 

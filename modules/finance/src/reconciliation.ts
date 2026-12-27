@@ -371,11 +371,14 @@ export function detectWebhookFindings(rows: readonly WebhookRow[]): Reconciliati
 
 /**
  * Varsler eieren out-of-band (Telegram i produksjon). Feil her gjøres synlig (`summary.notified = false`) - de ruller aldri tilbake funnene, og varselet regnes aldri som sendt: det blir stående
- * (`summary.pending_alert`) til en senere kjøring faktisk får det frem. `notify` KASTER når det ikke ble levert (også et nektet kall).
+ * (`summary.pending_alert`) til en senere kjøring faktisk får det frem. `notify` KASTER når det ikke ble levert (også et nektet kall), og `FinanceAlertChannelNotConfiguredError` når kanalen ikke er satt opp.
  */
 export interface FinanceAlertNotifier {
   notify(alert: { tenant_id: string; run_id: string; text: string }): Promise<void>;
 }
+
+/** Varslingskanalen er MÅLT ikke satt opp (ikke «kunne ikke spørres»): varselet blir stående til den er det, men sveipet har ikke feilet - et nytt forsøk kan ikke lykkes. */
+export class FinanceAlertChannelNotConfiguredError extends Error {}
 
 /** Utfallet av en levering: `notified: null` = ingenting å varsle; `error` er leveringsfeilen når en koblet varsler kastet. */
 export interface AlertDelivery {
