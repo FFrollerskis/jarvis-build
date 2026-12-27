@@ -27,6 +27,8 @@ export interface StartOptions {
   readonly name?: string;
   /** Start denne prosessen med en ANNEN profil enn systemets (tilbakerulling: samme database, færre flagg). Profilens faste stderr-tillatelser legges til. */
   readonly profile?: string;
+  /** Klokkeforskyvningen installeres før applikasjonen lastes, så `shiftTime` også flytter rategrensene (de fanger `Date.now` ved oppstart). */
+  readonly earlyClock?: boolean;
 }
 
 export interface ApiHandle {
@@ -166,7 +168,7 @@ export class System {
     const cwd = join(this.tmp, `cwd-${name}`);
     await mkdir(cwd, { recursive: true });
     const proc = await this.procs.spawn({
-      name, service: "api", entry: "main.ts", env: envFor(port), cwd, readiness: readinessFor(port),
+      name, service: "api", entry: "main.ts", env: envFor(port), cwd, readiness: readinessFor(port), ...(options.earlyClock === true ? { earlyClock: true } : {}),
       perAttempt: async (attempt) => {
         if (attempt > 0) port = await freePort();
         return { env: envFor(port), readiness: readinessFor(port) };
@@ -188,7 +190,7 @@ export class System {
     });
     const cwd = join(this.tmp, `cwd-${name}`);
     await mkdir(cwd, { recursive: true });
-    const proc = await this.procs.spawn({ name, service: "worker", entry: "worker-main.ts", env, cwd, readiness: { phrase: "jarvis-worker started" } });
+    const proc = await this.procs.spawn({ name, service: "worker", entry: "worker-main.ts", env, cwd, readiness: { phrase: "jarvis-worker started" }, ...(options.earlyClock === true ? { earlyClock: true } : {}) });
     this.timings[`${name}_boot_ms`] = Date.now() - started;
     return proc;
   }

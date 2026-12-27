@@ -2,6 +2,8 @@
 // og kan starte et barnebarn (`--grandchild`) for å bevise at hele prosessgruppen dør.
 import { spawn } from "node:child_process";
 
+// Referansen fanges ved oppstart (slik rategrensene i api-et gjør): den følger bare tidsflyttet når forskyvningen er installert FØR modulene lastes.
+const capturedNow = Date.now;
 setInterval(() => console.log("INTERVAL_FIRED"), 60_000);
 // Et langt intervall som ryddes med en gang skal ikke bli stående i preloadens register: `clearInterval` fjerner det (registered forblir 1).
 clearInterval(setInterval(() => console.log("CLEARED_INTERVAL_FIRED"), 61_000));
@@ -9,7 +11,7 @@ setInterval(() => undefined, 1_000);
 process.on("message", (message) => {
   if (message && message.type === "PROBE_NOW" && typeof process.send === "function") {
     // `now` = Date.now(), `ctor` = new Date(): begge skal følge tidsflyttet.
-    process.send({ type: "PROBE_NOW_RESULT", id: message.id, now: Date.now(), ctor: new Date().getTime(), real: performance.timeOrigin + performance.now() });
+    process.send({ type: "PROBE_NOW_RESULT", id: message.id, now: Date.now(), ctor: new Date().getTime(), captured: capturedNow(), real: performance.timeOrigin + performance.now() });
   }
   // Et ekte, blokkert utgående forsøk på forespørsel: skal loggføres som egress (ikke som probe), også ETTER at selvtesten har kjørt.
   if (message && message.type === "PROBE_EGRESS" && typeof process.send === "function") {
