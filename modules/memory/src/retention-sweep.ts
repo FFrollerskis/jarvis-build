@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, readErasureMark, sweepTargets, withTenantTransaction } from "@jarvis/core";
+import { inOrgRuntime, listAllTenantIds, listSweepSpaces, orgRuntimeFailure, readErasureMark, sweepTargets, withTenantTransaction } from "@jarvis/core";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import { withMemoryTransaction } from "./spaces.ts";
 import type { ItemSensitivity, MemoryWriter } from "./memory-writer.ts";
@@ -73,7 +73,8 @@ async function findEpisodicCandidates(
  * samtale-minner - SAMME reboot-durable `DailyScheduler`-mekanisme/mønster
  * som `runLocationRetentionSweepForAllTenants`/`runHealthRetentionSweepForAllTenants`/
  * `runVisionRetentionSweepForAllTenants` (multi-space, som vision - bruker
- * derfor `listTenantMemorySpaces` per tenant, ikke ett hardkodet space).
+ * derfor `listSweepSpaces` per tenant: rommene med `memory_spaces`-rad og
+ * rommene uten rad der det ligger minner, ikke ett hardkodet space).
  *
  * BEVISST SNEVER SCOPE (KUN `type = 'episodic'`, KUN `source.kind =
  * 'conversation'`): `preference`/`decision`/`relation`/`semantic`/
@@ -122,7 +123,7 @@ export async function runMemoryRetentionSweepForAllTenants(
       await inOrgRuntime("memory-retention-sweep", tenantId, async () => {
         let spaces: string[];
         try {
-          spaces = await listTenantMemorySpaces(pool, tenantId);
+          spaces = await listSweepSpaces(pool, tenantId, ["memory_items"]);
         } catch (err) {
           const failure: MemoryRetentionSweepFailure = {
             tenant_id: tenantId,
