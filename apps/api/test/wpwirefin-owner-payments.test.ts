@@ -16,6 +16,7 @@ import {
   runNeonomicsSweepForAllTenants, runStripePaymentSyncForAllTenants, runVippsPaymentSyncForAllTenants, runWallesterSweepForAllTenants, withOwnerFinanceTenant, type FinanceSweepOptions, type StripePaymentWriter
 } from "@jarvis/finance";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
+import { financeOwnerPaymentsEnabled } from "../src/finance-actions.ts";
 import { OWNER_INTENT_TARGET_TOOLS, createOwnerIntentTargetResolver } from "../src/finance-owner-wiring.ts";
 import { createApiServer, type ApiDeps } from "../src/server.ts";
 
@@ -148,6 +149,12 @@ const create = (token: string | undefined, over: Json = {}, base = urlOn): Promi
 const rowCount = async (): Promise<number> => (await adminPool.query("SELECT count(*)::int AS n FROM payment_intents")).rows[0].n as number;
 const data = (r: Reply): Json => r.body["data"] as Json;
 
+describe("flagget er kun eksakt `on` (etter trim)", () => {
+  it.each([["on", true], [" on ", true], ["ON", false], ["true", false], ["1", false], ["off", false], ["onn", false], ["", false], [undefined, false]] as const)("%j -> %s", (value, expected) => {
+    expect(financeOwnerPaymentsEnabled(value === undefined ? {} : { JARVIS_FINANCE_OWNER_PAYMENTS: value })).toBe(expected);
+  });
+});
+
 describe("flagg AV: handlingen finnes ikke - samme svar som en ukjent action, før grant og uten skriving", () => {
   it("create_payment_intent er action_not_allowed for alle, også eieren, og identisk med en ukjent action", async () => {
     const before = await rowCount();
@@ -236,6 +243,7 @@ describe("validering: identitet kommer aldri fra klienten, og beløp/valuta/mott
     [{ vendor_name: "x".repeat(121) }, "vendor_name_invalid"],
     [{ vendor_name: "A\u202Eki" }, "vendor_name_invalid"],
     [{ vendor_name: "linje\nskift" }, "vendor_name_invalid"],
+    [{ vendor_name: "Bygg \u{1F468}\u200D\u{1F469}" }, "vendor_name_invalid"],
     [{ purpose: "a\u200bb" }, "purpose_invalid"],
     [{ purpose: "x".repeat(201) }, "purpose_invalid"],
     [{ provider: "paypal" }, "provider_invalid"],
@@ -253,6 +261,11 @@ describe("validering: identitet kommer aldri fra klienten, og beløp/valuta/mott
     const res = await create("owner-web", over);
     expect([res.status, res.body["error"], res.body["reason"]], JSON.stringify(over)).toEqual([400, "malformed_request", reason]);
     expect(await rowCount()).toBe(before);
+  });
+
+  it("en emoji satt sammen med nullbredde-binder er lov i formålet, men aldri i mottakernavnet (strengere regel for den eieren skal kjenne igjen)", async () => {
+    const res = await create("owner-web", { purpose: "Familietur \u{1F468}\u200D\u{1F469}" });
+    expect([res.status, res.body["ok"]], JSON.stringify(res.body)).toEqual([200, true]);
   });
 
   it("domenets egne regler gjelder fortsatt: Fiken krever sitt kontoformat (400, ingen rad), og en ukjent leverandør-id er 404", async () => {
@@ -378,6 +391,11 @@ describe("hull 3: oppslaget av eierens egen intensjon", () => {
     expect(await find(business, ["personal"])).toEqual([]);
     expect(await find(foreign, ["business", "personal"])).toEqual([]);
     expect(await find("fin-pi-finnes-ikke", ["business", "personal"])).toEqual([]);
+    // Dybdeforsvar uten radsikkerhet (admin-poolen omgår RLS): spørringens egne rom- og tenant-filtre holder alene.
+    const findRaw = (id: string, spaces: MemorySpace[]) => findPaymentIntentSpaces(adminPool, TENANT, id, spaces);
+    expect(await findRaw(business, ["business"])).toEqual(["business"]);
+    expect(await findRaw(business, ["personal"])).toEqual([]);
+    expect(await findRaw(foreign, ["business", "personal"])).toEqual([]);
   });
 
   const ownerIdentity = (over: Partial<IdentityContext> = {}): IdentityContext => ({
