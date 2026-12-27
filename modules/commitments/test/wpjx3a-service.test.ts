@@ -122,6 +122,12 @@ describe("opprettelse", () => {
     expect(await totals()).toEqual(counts);
   });
 
+  it("en tittel med et NUL-tegn gir et fast avslag (aldri en databasefeil) og skriver ingenting", async () => {
+    const counts = await totals();
+    expect(await service.create(owner(), base({ title: `Ring${String.fromCharCode(0)}tilbake` }))).toEqual({ ok: false, code: "invalid_input" });
+    expect(await totals()).toEqual(counts);
+  });
+
   it("en hemmelighetsformet nøkkel, referanse eller korrelasjons-id avvises uten at noe skrives (historikken kan ikke endres etterpå)", async () => {
     const id = await make(owner());
     const counts = await totals();

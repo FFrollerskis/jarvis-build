@@ -214,11 +214,14 @@ const IdempotencyKey = z.string().regex(COMMITMENT_IDEMPOTENCY_KEY_FORMAT);
 const CommitmentId = z.string().regex(COMMITMENT_ID_FORMAT);
 const Channel = z.enum(COMMITMENT_CHANNELS);
 
+// PostgreSQL cannot store a NUL character: refused here, so that the command answers with a code instead of a database error.
+const NUL = String.fromCharCode(0);
 const Title = z
   .string()
   .min(1)
   .max(COMMITMENT_TITLE_MAX_LENGTH)
-  .refine((v) => v.trim().length > 0, { message: "title_blank" });
+  .refine((v) => v.trim().length > 0, { message: "title_blank" })
+  .refine((v) => !v.includes(NUL), { message: "title_has_nul" });
 
 export const CreateCommitmentSchema = z
   .object({
