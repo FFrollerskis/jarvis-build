@@ -6,6 +6,9 @@ import { describe, expect, it } from "vitest";
 import { STEPUP_BOUND_FLAG_GROUPS } from "../../../../packages/contracts/src/stepup-binding.ts";
 import { GUARD_MODE_ROWS, RUNTIME_GUARD_SWITCHES } from "../../../../apps/api/src/guard-modes.ts";
 import { MIGRATE_GUARD_SWITCHES } from "../../../../apps/api/src/guard-switches.ts";
+import { CONTROL_CENTER_FLAGS, CONTROL_FEATURE_FLAGS } from "../../../../apps/api/src/control-center/shared.ts";
+import { SITUATION_FLAG_NAMES } from "../../../situations/src/flags.ts";
+import { PERSONAL_FLAG_NAMES } from "../../../tool-gateway/src/personal/flags.ts";
 import type { System } from "../../src/index.ts";
 import { REPO_ROOT, SERVICE_ENV_PATH } from "../../src/paths.ts";
 import { loadProfile } from "../../src/profile.ts";
@@ -17,11 +20,14 @@ const gates = JSON.parse(readFileSync(join(REPO_ROOT, "config/system/gates.json"
 const serviceEnv = ((await import(pathToFileURL(SERVICE_ENV_PATH).href)) as { SERVICE_ENV: Record<string, readonly string[]> }).SERVICE_ENV;
 const readSites = collectReadSites(REPO_ROOT, new Set(Object.values(serviceEnv).flat()));
 
+/** Flaggene produksjonskoden erklærer i konstant-kart: lesestedene bruker kartnøkkelen, så navnet alene viser ingen bryter. */
+const DECLARED_FLAG_MAPS = [CONTROL_CENTER_FLAGS, CONTROL_FEATURE_FLAGS, SITUATION_FLAG_NAMES, PERSONAL_FLAG_NAMES].flatMap((map): string[] => Object.values(map));
+
 const input: GateInput = {
   gates,
   serviceEnv,
   vendorIds: Object.keys(VENDOR_REGISTRARS),
-  registrySwitches: [...GUARD_MODE_ROWS.map((row) => row.name), ...RUNTIME_GUARD_SWITCHES.map((spec) => spec.name), ...MIGRATE_GUARD_SWITCHES.map((spec) => spec.name)],
+  registrySwitches: [...GUARD_MODE_ROWS.map((row) => row.name), ...RUNTIME_GUARD_SWITCHES.map((spec) => spec.name), ...MIGRATE_GUARD_SWITCHES.map((spec) => spec.name), ...DECLARED_FLAG_MAPS],
   stepUpFlags: STEPUP_BOUND_FLAG_GROUPS.flatMap((group) => group.flags.map((flag) => flag.name)),
   readSites,
   full: loadProfile("full").sections
@@ -104,6 +110,17 @@ describe("flaggregisteret: selvtest (vakten kan bli rød)", () => {
       copy.readSites.set("JARVIS_SYS_HIDDEN_SWITCH", ['const on = process.env["JARVIS_SYS_HIDDEN_SWITCH"] === "on";']);
     });
     expect(problems).toContain("flag_classified_as_config:JARVIS_SYS_HIDDEN_SWITCH");
+  });
+
+  it("et flagg fra konstant-kartene som føres som konfigurasjon oppdages, selv uten et lesested som ser ut som en bryter", () => {
+    for (const name of ["JARVIS_CONTROL_CENTER_FINANCE", "JARVIS_CONTROL_GOLDEN_SUITE", "JARVIS_SITUATION_HOME", "JARVIS_PERSONAL_CAR"]) {
+      const problems = mutated((copy) => {
+        delete copy.gates.flags[name];
+        (copy.gates.config as string[]).push(name);
+        copy.readSites.set(name, [`x: "${name}",`]);
+      });
+      expect(problems, name).toContain(`flag_classified_as_config:${name}`);
+    }
   });
 
   it("et flagg som mangler i full-profilen, eller har annen verdi der, oppdages", () => {
