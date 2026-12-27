@@ -173,7 +173,7 @@ describe("B: publish, retire og show", () => {
     const bad: Array<[string[], RegExp]> = [
       [["publish", "--tenant", "t-xx", "--budget", "b", "--kind", "payout_cap", "--period", "day", "--currency", "NOK", "--hard", "1"], /--kind må være budget eller payout-cap/],
       [["publish", "--tenant", "t-xx", "--budget", "b", "--kind", "constructor", "--period", "day", "--currency", "NOK", "--hard", "1"], /--kind må være/],
-      [cap([], "quarter"), /--period må være day, month$/], [cap([], "year"), /--period må være day, month$/],
+      [cap([], "quarter"), /--period må være day, month$/m], [cap([], "year"), /--period må være day, month$/m],
       [cap(["--provider", "fiken"]), /--provider støttes ikke/], [cap(["--category", "6300"]), /--category støttes ikke/], [cap(["--soft", "1"]), /--soft støttes ikke/]
     ];
     for (const [argv, pattern] of bad) {
@@ -217,6 +217,10 @@ describe("B: publish, retire og show", () => {
     expect(swap.err).toContain("av en annen type (payout-cap)");
     expect((await cli(publish(id, ["--confirm", id]))).code).toBe(0);
     expect((await cli(capArgs("drift", "month", "1", ["--confirm", id]))).err).toContain("av en annen type (budget)");
+    // Også publiseringsfunksjonen selv avviser typebytte (ikke bare CLI-en): ellers kunne en senere publisering stille fjerne en grense.
+    expect(await publishFinanceBudgetVersion(admin, {
+      tenant_id: id, budget_id: "utbetaling-dag", provider: null, category: null, period: "month", currency: "NOK", hard_limit_minor: 1n, soft_limit_minor: null, status: "active", actor_person_id: OWNER
+    })).toEqual({ ok: false, code: "kind_conflict" });
 
     const retireDry = await cli(["retire", "--tenant", id, "--budget", "utbetaling-dag"]);
     expect(retireDry.out).toContain("uten dagsgrense nektes ALLE utbetalinger i NOK");

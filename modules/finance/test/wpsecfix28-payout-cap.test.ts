@@ -428,6 +428,41 @@ describe("hva som teller: ukjent utfall ja, entydig avvisning nei", () => {
   });
 });
 
+describe("hva som teller: hver forpliktet tilstand", () => {
+  it("bekreftet, oppgjort, utkast med forsøk eller flagg og avbrutt med levende leverandørreferanse teller; avsluttet uten pengeflyt teller ikke", async () => {
+    const tenant = await freshTenant("states");
+    const w = wire(tenant);
+    await putPayoutCap(admin, tenant, { hard: 1_000 });
+    const put = async (set: string): Promise<void> => {
+      const intent = await makeIntent(w, 100);
+      await admin.query(`UPDATE payment_intents SET ${set} WHERE payment_intent_id = $1`, [intent.payment_intent_id]);
+    };
+    await put("state = 'provider_acknowledged', first_submit_attempt_at = now()");
+    await put("state = 'settled', first_submit_attempt_at = now(), settled_at = now()");
+    await put("state = 'draft', first_submit_attempt_at = now()");
+    await put(`state = 'draft', anomaly_flags = '["SUBMIT_OUTCOME_UNKNOWN"]'::jsonb`); // uten tidsstempel: telles i dag
+    await put("state = 'cancelled', provider_ref = 'ref-' || payment_intent_id, provider_status = 'PDNG', first_submit_attempt_at = now()");
+    await put("state = 'cancelled', provider_ref = 'ref-' || payment_intent_id, provider_status = 'RJCT', first_submit_attempt_at = now()");
+    await put("state = 'draft'");
+    expect(await verdictOf(pay(w, 501))).toBe("payout_cap_exceeded");
+    expect(await verdictOf(pay(w, 500))).toBe("ok");
+  });
+
+  it("gjenopptakelse av en reservert refusjon uten svar veies på nytt: uten gjeldende grense sendes den ikke, og egen rad telles ikke to ganger", async () => {
+    const tenant = await freshTenant("resume");
+    const w = wire(tenant);
+    await putPayoutCap(admin, tenant, { hard: 1_000 });
+    const refund = await stripeRefund(w, 800);
+    await admin.query("UPDATE stripe_refunds SET state = 'submitted', submitted_at = now() - interval '1 hour', first_submit_attempt_at = now() - interval '1 hour' WHERE refund_id = $1", [refund.refund_id]);
+    await putPayoutCap(admin, tenant, { hard: 1_000, status: "retired" });
+    expect(await verdictOf(sendStripeRefund(w, refund.refund_id))).toBe("payout_cap_missing");
+    expect(w.stripe.refundCalls).toHaveLength(0);
+    await putPayoutCap(admin, tenant, { hard: 800 });
+    expect(await verdictOf(sendStripeRefund(w, refund.refund_id))).toBe("ok");
+    expect(w.stripe.refundCalls).toHaveLength(1);
+  });
+});
+
 describe("tidsvinduet: UTC-døgn og -kalendermåned", () => {
   it("gårsdagen teller ikke; døgnets første øyeblikk teller", async () => {
     const tenant = await freshTenant("window");
