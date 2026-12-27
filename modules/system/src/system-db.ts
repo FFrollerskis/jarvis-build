@@ -10,7 +10,7 @@ import pg from "pg";
 import type { SecretSink } from "./log-scanner.ts";
 import { killPostmasterOf } from "./proc-table.ts";
 import { ManagedProcess, onHardExit, type ProcessManager } from "./process-manager.ts";
-import { buildServiceEnv, type Profile } from "./profile.ts";
+import { buildServiceEnv, loadProfile, type Profile } from "./profile.ts";
 import type { FakeWorld } from "./world/fake-world.ts";
 
 const SUPERUSER = "postgres";
@@ -136,10 +136,10 @@ export class SystemDb {
     return { JARVIS_DB_USER: this.runtimeUser, JARVIS_DB_PASSWORD: this.runtimePassword };
   }
 
-  #cliEnv(owner: { tenantId: string; personId: string; name: string }, flags: Readonly<Record<string, string>> = {}): Record<string, string> {
+  #cliEnv(owner: { tenantId: string; personId: string; name: string }, flags: Readonly<Record<string, string>> = {}, profile: Profile = this.#deps.profile): Record<string, string> {
     return buildServiceEnv({
       service: "migrate",
-      profile: this.#deps.profile,
+      profile,
       infra: this.infraEnv(),
       serviceEnv: {
         JARVIS_DB_ADMIN_USER: this.adminUser,
@@ -153,13 +153,13 @@ export class SystemDb {
     });
   }
 
-  async #runCli(entry: string, args: readonly string[], owner: { tenantId: string; personId: string; name: string }, flags: Readonly<Record<string, string>> = {}): Promise<string> {
+  async #runCli(entry: string, args: readonly string[], owner: { tenantId: string; personId: string; name: string }, flags: Readonly<Record<string, string>> = {}, profile?: Profile): Promise<string> {
     this.#cliCount += 1;
     const name = `${entry.replace(/-main\.ts$/, "")}-${this.#cliCount}`;
     const cwd = join(this.#deps.tmp, `cwd-${name}`);
     await mkdir(cwd, { recursive: true });
     await mkdir(join(this.#deps.tmp, "home"), { recursive: true });
-    const proc: ManagedProcess = this.#deps.procs.create({ name, service: "migrate", entry, args, env: this.#cliEnv(owner, flags), cwd });
+    const proc: ManagedProcess = this.#deps.procs.create({ name, service: "migrate", entry, args, env: this.#cliEnv(owner, flags, profile), cwd });
     await proc.start();
     let exit: { code: number | null; signal: NodeJS.Signals | null };
     try {
@@ -177,9 +177,10 @@ export class SystemDb {
   /**
    * En av de ekte eier-CLI-ene (`apps/api/src/<entry>`) med nøyaktig den env-en eieren har på NAS (migrate-tjenesten: admin-database + eier-konfig), pluss radens flagg.
    * `buildServiceEnv` nekter alt som ikke står i `SERVICE_ENV.migrate`. Returnerer utdataene; en annen avslutningskode enn 0 kaster med halen av utdataene.
+   * `profile` kjører CLI-en med en ANNEN profil enn systemets (tilbakerulling: samme database, færre flagg).
    */
-  async runAdminCli(input: { entry: string; args: readonly string[]; flags?: Readonly<Record<string, string>> }): Promise<string> {
-    return this.#runCli(input.entry, input.args, this.owner, input.flags ?? {});
+  async runAdminCli(input: { entry: string; args: readonly string[]; flags?: Readonly<Record<string, string>>; profile?: string }): Promise<string> {
+    return this.#runCli(input.entry, input.args, this.owner, input.flags ?? {}, input.profile === undefined ? undefined : loadProfile(input.profile));
   }
 
   /** Den ekte `migrate`-tjenesten: migrasjoner, eier-seed (tenant/person/enheter/memory space) og runtime-rolle. */

@@ -59,6 +59,30 @@ export function allowQ48(system: System, org: string): void {
   for (const [job_name, error] of Object.entries(summaries)) system.allowStderr({ msg: "daily_scheduler_tick_failed", match: { job_name, error }, reason });
 }
 
+const GATES_PATH = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "config", "system", "gates.json");
+
+/** Miljøet etter tilbakerulling: hvert FLAGG (etter flaggregisteret) er fjernet; tilkoblinger, nøkler, konfigurasjon og infrastruktur står igjen. */
+export function withoutFlags(env: Readonly<Record<string, string>>): Record<string, string> {
+  const flags = new Set(Object.keys((JSON.parse(readFileSync(GATES_PATH, "utf8")) as { flags: Record<string, unknown> }).flags));
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !flags.has(name)));
+}
+
+/**
+ * Destruktive setninger i en migrering (kommentarer fjernet): sletting eller omdøping av en tabell, kolonne, skjema, type eller visning, tømming av en tabell og typeendring av en kolonne.
+ * `DELETE FROM` i funksjonskropper (oppbevaringsjobbene) kjører ikke under migrering og regnes ikke.
+ */
+export function destructiveStatements(sql: string): string[] {
+  const code = sql.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
+  const patterns = [
+    /\bDROP\s+(?:TABLE|COLUMN|SCHEMA|TYPE|VIEW|MATERIALIZED\s+VIEW|DATABASE)\b/gi,
+    /\bRENAME\s+(?:TO|COLUMN|CONSTRAINT|VALUE)\b/gi,
+    /(?:^|;)\s*TRUNCATE\s+(?:TABLE\s+)?[A-Za-z_"]/gim,
+    /\bALTER\s+COLUMN\s+[A-Za-z_"0-9]+\s+(?:SET\s+DATA\s+)?TYPE\b/gi,
+    /\bALTER\s+TABLE\s+[^;]*?\bDROP\s+(?!CONSTRAINT|NOT\s+NULL|DEFAULT)[A-Za-z_"]+/gi
+  ];
+  return patterns.flatMap((pattern) => [...code.matchAll(pattern)].map((match) => match[0].trim().replace(/\s+/g, " ")));
+}
+
 /** Klokkeslettet (time) i Oslo, slik de daglige jobbene leser det. */
 const osloHour = (): number => Number(new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Oslo", hour12: false, hour: "2-digit" }).format(new Date()));
 
