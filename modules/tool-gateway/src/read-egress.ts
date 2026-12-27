@@ -161,7 +161,7 @@ export function ownerWordsOnly(value: string, ownerMessage: string | undefined):
 
 // WP-SECFIX29: transkripsjon er et svakere bevis enn skrevne ord (feiltolkning, andre stemmer, opplesning, ekko). Sifre, lenker, adresser og stier teller aldri fra tale ...
 const NEVER_FROM_SPEECH = /[\p{N}@/\\]|\p{L}\.\p{L}/u;
-// ... og heller ikke ord som kan ha blitt lest opp i forrige tur. Småordene står i nesten hvert svar og bærer ikke innhold, så de regnes ikke.
+// ... og heller ikke ord som kan ha blitt lest opp i de siste turene. Småordene står i nesten hvert svar og bærer ikke innhold, så de regnes ikke.
 const FUNCTION_WORDS: ReadonlySet<string> = new Set("og i på en et ei er det den de til for med om av som å at fra ved eller men ikke the a an of in on and or for is with".split(" "));
 const contentParts = (text: string): string[] => text.normalize("NFKC").toLocaleLowerCase("nb").split(/[^\p{L}\p{N}]+/u).filter((part) => part.length > 0 && !FUNCTION_WORDS.has(part));
 // Det tale-gatewayen ikke leser opp (`sanitizeForSpeech`) deler ikke et ord i det eieren hører: først usynlige tegn (også U+FE0F) og emoji, så formatering, lenkesyntaks og adresser.
@@ -171,16 +171,93 @@ const asRead = (text: string): string => text.normalize("NFKC").replace(UNSEEN, 
 // Ordene både slik de står og slik de leses, så et ord aldri faller ut av sammenligningen ved at to slås sammen.
 const comparedParts = (text: string): string[] => [...new Set([...contentParts(text), ...contentParts(asRead(text))])];
 
+// I tillegg en grovere sammenligningsform for begge sider, så orddeling, tall og tegn inne i et ord ikke skiller det som ble lest opp fra det talegjenkjenningen skriver: uten aksenter og andre kombinasjonstegn,
+// med bokstaver fra andre alfabeter som ser ut som latinske byttet ut, delt på alt som ikke er en bokstav - og sammenlignet som enheter (hvert ord og hver sammenskriving av to og tre naboord).
+/** Kyrilliske og greske bokstaver (kodepunkter) som ser ut som den latinske bokstaven foran. */
+const LOOK_ALIKES: Readonly<Record<string, ReadonlyArray<number>>> = {
+  a: [0x410, 0x430, 0x391, 0x3b1], b: [0x412, 0x432, 0x42c, 0x44c, 0x392, 0x3b2], c: [0x421, 0x441], d: [0x500, 0x501], e: [0x415, 0x435, 0x395, 0x3b5], h: [0x41d, 0x43d, 0x4ba, 0x4bb, 0x397],
+  i: [0x406, 0x456, 0x399, 0x3b9], j: [0x408, 0x458, 0x3f3], k: [0x41a, 0x43a, 0x39a, 0x3ba], l: [0x4c0, 0x4cf], m: [0x41c, 0x43c, 0x39c], n: [0x39d, 0x3b7], o: [0x41e, 0x43e, 0x39f, 0x3bf],
+  p: [0x420, 0x440, 0x3a1, 0x3c1], q: [0x51a, 0x51b], r: [0x433], s: [0x405, 0x455], t: [0x422, 0x442, 0x3a4, 0x3c4], u: [0x3bc, 0x3c5], v: [0x474, 0x475, 0x3bd], w: [0x51c, 0x51d, 0x3c9],
+  x: [0x425, 0x445, 0x3a7, 0x3c7], y: [0x423, 0x443, 0x4ae, 0x4af, 0x3a5, 0x3b3], z: [0x396]
+};
+const LATIN_FOR: ReadonlyMap<string, string> = new Map(Object.entries(LOOK_ALIKES).flatMap(([latin, points]) => points.map((point): [string, string] => [String.fromCodePoint(point), latin])));
+const fold = (text: string): string => text.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[\p{Script=Cyrillic}\p{Script=Greek}]/gu, (letter) => LATIN_FOR.get(letter) ?? letter).toLocaleLowerCase("nb");
+/** Alt som ikke er en bokstav skiller, og det gjør også modifikatorbokstaver (apostrofer og lignende) og usynlige fylltegn. */
+const BETWEEN_WORDS = /[\P{L}\p{Lm}\p{Default_Ignorable_Code_Point}]+/u;
+const FOLDED_FUNCTION_WORDS: ReadonlySet<string> = new Set([...FUNCTION_WORDS].map(fold));
+
+const wordsOf = (text: string): string[] => fold(text).split(BETWEEN_WORDS).filter((word) => word.length > 0);
+/** Ordene slik de står og slik de leses. */
+const wordListsOf = (text: string): string[][] => [wordsOf(text), wordsOf(asRead(text))];
+
+/** Hvert ord og hver sammenskriving av to og tre naboord; en enhet som bare består av småord bærer ikke innhold og regnes ikke. */
+function unitsOf(words: ReadonlyArray<string>): string[] {
+  return words.flatMap((_, at) =>
+    [1, 2, 3]
+      .filter((size) => at + size <= words.length)
+      .map((size) => words.slice(at, at + size))
+      .filter((run) => !run.every((word) => FOLDED_FUNCTION_WORDS.has(word)))
+      .map((run) => run.join(""))
+  );
+}
+const comparedUnits = (wordLists: ReadonlyArray<ReadonlyArray<string>>): string[] => [...new Set(wordLists.flatMap(unitsOf))];
+
+/** Sant når en av enhetene er fire eller flere naboord skrevet sammen (to og tre er alt enheter), for eksempel et ord som er lest opp stavet bokstav for bokstav. */
+function spelledOut(units: ReadonlyArray<string>, words: ReadonlyArray<string>): boolean {
+  const boundary = new Map<number, number>(); // plassen i den sammenskrevne teksten -> ordnummeret som begynner der (og slutten)
+  let length = 0;
+  words.forEach((word, at) => { boundary.set(length, at); length += word.length; });
+  boundary.set(length, words.length);
+  const text = words.join("");
+  return units.some((unit) => {
+    if (unit.length < 4) return false; // fire ord er minst fire tegn
+    for (let from = text.indexOf(unit); from >= 0; from = text.indexOf(unit, from + 1)) {
+      const first = boundary.get(from);
+      const after = boundary.get(from + unit.length);
+      if (first !== undefined && after !== undefined && after - first >= 4) return true;
+    }
+    return false;
+  });
+}
+
+/** Fra så mange tegn teller det at en enhet står inne i en annen; kortere enheter må være samme ord eller en bøyning av det. */
+const MIN_INSIDE = 4;
+
+/** Alle sammenhengende biter av enheten på minst `MIN_INSIDE` tegn, også hele enheten. */
+function piecesOf(unit: string): string[] {
+  const pieces: string[] = [];
+  for (let from = 0; from + MIN_INSIDE <= unit.length; from += 1) for (let to = from + MIN_INSIDE; to <= unit.length; to += 1) pieces.push(unit.slice(from, to));
+  return pieces;
+}
+
+/** Sant når en enhet hos eieren og en i det opplest er samme ord eller en bøyning av det, eller - fra `MIN_INSIDE` tegn - den ene står inne i den andre. */
+function overlaps(said: ReadonlyArray<string>, heard: ReadonlyArray<string>): boolean {
+  const whole = new Set(heard);
+  const joined = heard.join(" "); // enhetene er bare bokstaver, så et treff kan aldri gå over en grense
+  const short = heard.filter((unit) => unit.length < MIN_INSIDE);
+  return said.some((unit) =>
+    unit.length < MIN_INSIDE
+      ? heard.some((other) => sameWord(unit, other) !== null)
+      : joined.includes(unit) || piecesOf(unit).some((piece) => whole.has(piece)) || short.some((other) => sameWord(unit, other) !== null)
+  );
+}
+
 /**
- * Som `ownerWordsOnly`, men for transkripsjonen av eierens tale i gjeldende tur. Kravene er strengere: ingen sifre eller tallord, ingen lenker, e-postadresser eller stier, og ingen ord (heller ikke bøyd) fra
- * det som kan ha blitt lest opp i forrige tur (`last_reply`). `undefined` = bekreftelse.
+ * Som `ownerWordsOnly`, men for transkripsjonen av eierens tale i gjeldende tur. Kravene er strengere: ingen sifre eller tallord, ingen lenker, e-postadresser eller stier, og ingen ord (heller ikke bøyd, delt,
+ * slått sammen eller inne i et annet ord) fra det som kan ha blitt lest opp i de siste turene (`last_reply`). `undefined` = bekreftelse.
  */
 export function spokenWordsOnly(value: string, spoken: SpokenLookup | undefined): string | undefined {
   if (spoken === undefined) return undefined;
   const words = ownerWordsOnly(value, spoken.transcript);
   if (words === undefined || NEVER_FROM_SPEECH.test(words) || containsNumberWord(words)) return undefined;
   const heard = comparedParts(spoken.last_reply);
-  return comparedParts(words).some((part) => heard.some((other) => sameWord(part, other) !== null)) ? undefined : words;
+  const said = comparedUnits(wordListsOf(words));
+  const heardWords = wordListsOf(spoken.last_reply);
+  const readAloud =
+    comparedParts(words).some((part) => heard.some((other) => sameWord(part, other) !== null)) ||
+    overlaps(said, comparedUnits(heardWords)) ||
+    heardWords.some((list) => spelledOut(said, list));
+  return readAloud ? undefined : words;
 }
 
 /**

@@ -542,4 +542,122 @@ describe("tale: eierens tale i gjeldende tur", () => {
     const stored = sent(w.executed, "memory.propose")[0]!;
     expect(stored["owner_stated"]).toBeUndefined();
   });
+
+  /** `query` er det eieren sa (og modellen søker på); `lastReply` er det som ble lest opp før. */
+  const afterReply = (query: string, lastReply: string) => spokenSearch(voiceTurn(`søk etter ${query}`, lastReply), query);
+  async function expectConfirmation(query: string, lastReply: string): Promise<void> {
+    const { out, queries } = await afterReply(query, lastReply);
+    expect(out.error_category).toBe("CONFIRMATION_REQUIRED");
+    expect(queries).toEqual([]);
+  }
+  async function expectSent(query: string, lastReply: string): Promise<void> {
+    const { out, queries } = await afterReply(query, lastReply);
+    expect(out.success, JSON.stringify(out.output)).toBe(true);
+    expect(queries).toEqual([{ query }]);
+  }
+
+  it.each<[string, string, string]>([
+    ["delt i to av talegjenkjenningen", "blå bærlia", "Møt i Blåbærlia."],
+    ["slått sammen av talegjenkjenningen", "blåbærlia", "Møt i Blå bærlia."],
+    ["bindestrek", "blåbærlia", "Møt i Blå-bærlia."],
+    ["hard bindestrek", "blåbærlia", `Møt i Blå${cp(0x2011)}bærlia.`],
+    ["apostrof", "blåbærlia", "Møt i Blå'bærlia."],
+    ["apostrof som regnes som bokstav", "blåbærlia", `Møt i Blå${cp(0x2bc)}bærlia.`],
+    ["midtprikk", "blåbærlia", "Møt i Blå·bærlia."],
+    ["omvendt skråstrek", "blåbærlia", "Møt i Blå\\bærlia."],
+    ["eieren sier det med bindestrek", "blå-bærlia", "Møt i Blåbærlia."],
+    ["korte deler slått sammen", "sofa", "Det ligger på so-faen."],
+    ["korte deler hos eieren", "sol bær", "Det står solbærsaft der."],
+    ["tre deler", "sol", "Bokstavene S-O-L."],
+    ["stavet bokstav for bokstav i det opplest", "Storgata", "Det staves S-T-O-R-G-A-T-A."],
+    ["delt der den ene delen er et småord", "avis", "Det står Av-is der."],
+    ["usynlig fyllbokstav mellom et kort ord og neste", "Lom", `Møt i Lom${cp(0x3164)}gata.`],
+    ["kort ord med aksent foran et usynlig tegn", "Lom", `Møt i L${cp(0xf3)}m${cp(0x200b)}gata.`]
+  ])("orddeling, %s: bekreftelse", async (_label, query, lastReply) => {
+    await expectConfirmation(query, lastReply);
+  });
+
+  it.each<[string, string, string]>([
+    ["e-postadresse", "Hansen", "Naboen har e-post kari.hansen84@example.org."],
+    ["gateadresse", "Storgata", "Adressen står som Storgata12 i brevet."],
+    ["brukernavn", "Lillestrand", "Brukernavnet er lillestrand2."],
+    ["årstall limt til", "Fjellheim", "Nettet heter Fjellheim2019."],
+    ["store bokstaver", "storgata", "Merket STORGATA12."]
+  ])("tall i det som ble lest opp, %s: bekreftelse", async (_label, query, lastReply) => {
+    await expectConfirmation(query, lastReply);
+  });
+
+  it.each<[string, string]>([
+    ["kombinerende understrek", `Stor${cp(0x332)}gata`],
+    ["kombinerende gjennomstreking", `Stor${cp(0x336)}gata`],
+    ["kontrolltegn", `Stor${cp(0x7)}gata`],
+    ["tegn for privat bruk", `Stor${cp(0xe000)}gata`],
+    ["blank punktskrift", `Stor${cp(0x2800)}gata`],
+    ["bindestrek inne i ordet", "Stor-gata"],
+    ["hard bindestrek inne i ordet", `Stor${cp(0x2011)}gata`],
+    ["HTML-kommentar", "Stor<!-- x -->gata"],
+    ["usynlig fyllbokstav sammen med tall", `Stor${cp(0x3164)}gata12`],
+    ["lenkesyntaks mellom mange korte biter", "S[to](u)r[ga](v)ta12"],
+    ["adressen til en lenke", "[Se her](https://example.org/storgata12)"]
+  ])("%s: ordet regnes fortsatt som lest opp", async (_label, written) => {
+    await expectConfirmation("Storgata", `Naboen bor i ${written}.`);
+  });
+
+  /** Kyrilliske og greske bokstaver som ser ut som latinske: kodepunktene i hver rad byttes mot bokstaven først i raden. */
+  const LOOK_ALIKES: ReadonlyArray<[string, number[]]> = [
+    ["a", [0x410, 0x430, 0x391, 0x3b1]],
+    ["b", [0x412, 0x432, 0x42c, 0x44c, 0x392, 0x3b2]],
+    ["c", [0x421, 0x441]],
+    ["d", [0x500, 0x501]],
+    ["e", [0x415, 0x435, 0x395, 0x3b5]],
+    ["h", [0x41d, 0x43d, 0x4ba, 0x4bb, 0x397]],
+    ["i", [0x406, 0x456, 0x399, 0x3b9]],
+    ["j", [0x408, 0x458, 0x3f3]],
+    ["k", [0x41a, 0x43a, 0x39a, 0x3ba]],
+    ["l", [0x4c0, 0x4cf]],
+    ["m", [0x41c, 0x43c, 0x39c]],
+    ["n", [0x39d, 0x3b7]],
+    ["o", [0x41e, 0x43e, 0x39f, 0x3bf]],
+    ["p", [0x420, 0x440, 0x3a1, 0x3c1]],
+    ["q", [0x51a, 0x51b]],
+    ["r", [0x433]],
+    ["s", [0x405, 0x455]],
+    ["t", [0x422, 0x442, 0x3a4, 0x3c4]],
+    ["u", [0x3bc, 0x3c5]],
+    ["v", [0x474, 0x475, 0x3bd]],
+    ["w", [0x51c, 0x51d, 0x3c9]],
+    ["x", [0x425, 0x445, 0x3a7, 0x3c7]],
+    ["y", [0x423, 0x443, 0x4ae, 0x4af, 0x3a5, 0x3b3]],
+    ["z", [0x396]]
+  ];
+  it.each(LOOK_ALIKES.flatMap(([latin, points]) => points.map((point): [string, string, number] => [latin, point.toString(16).toUpperCase(), point])))(
+    "bokstav som ser ut som «%s» (U+%s): ordet regnes som lest opp",
+    async (latin, _hex, point) => {
+      await expectConfirmation(`q${latin}zq`, `Det står Q${cp(point)}ZQ her.`);
+    }
+  );
+
+  it.each<[string, string, string]>([
+    ["aksent i det opplest", "blåbærlia", "Møt i Blåbærlía."],
+    ["aksent hos eieren", "blåbærlía", "Møt i Blåbærlia."],
+    ["aksent i ett ord, ikke i det andre", "allé", "Møt i Alle-gaten."],
+    ["en del av et lengre ord, fra fire tegn", "berg", "Turen går til Bergensbanen."],
+    ["et opplest ord inne i eierens ord", "Bergensbanen", "Vi møtes ved Berg."],
+    ["et opplest ord inne i en sammenskriving hos eieren", "te kopper", "Det står en tekopp der."],
+    ["kort ord, bøyd", "vår", "Det heter Vå-rt."],
+    ["kort opplest ord, bøyd hos eieren", "kaia", "Vi går ut på Ka-i."]
+  ])("%s: bekreftelse", async (_label, query, lastReply) => {
+    await expectConfirmation(query, lastReply);
+  });
+
+  it.each<[string, string, string]>([
+    ["tre tegn inne i et ord teller ikke", "vær", "Det er svært fint."],
+    ["tre tegn fra det opplest inne i eierens ord teller ikke", "Hvaler", "Han drakk ale."],
+    ["småord slått sammen regnes ikke", "Skogen", "Det er en fin tur, og en lang."],
+    ["et langt småord regnes ikke", "ikkevoldssenteret", "Det går ikke."],
+    ["småord med å regnes ikke", "pizza på torget", "Det ligger på bordet."],
+    ["en bit midt i flere ord teller ikke", "terentu", "Det er en tur i dag."]
+  ])("%s: uten bekreftelse", async (_label, query, lastReply) => {
+    await expectSent(query, lastReply);
+  });
 });
