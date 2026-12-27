@@ -1582,12 +1582,14 @@ export class ConversationEngine {
       const at = rows.findIndex((row) => row.id === userMessageId);
       const before = at === -1 ? rows : rows.slice(Math.max(0, at - RECENT_TURN_ROWS), at);
       const textOf = (row: LockRow): string => (row.role === "assistant" ? stripSystemNotes(row.content) : row.content);
-      // WP-SECFIX27 (WP-SECFIX21): en rad i vinduet fra en begrenset tur (merket, uferdig eller bygd på en annens uferdige rad) holder uttrekket på det strengeste, enten raden sendes med eller ikke.
-      if (before.some((row) => row.fromRestrictedTurn === true)) return "SECRET_RESTRICTED";
-      const unseen = before.filter((row) => row.behind || (row.role === "assistant" && row.tainted === true) || textOf(row).length > RECENT_TURN_CHARS);
+      // WP-SECFIX27: en rad i gjeldende samtale (etter en eventuell «ny samtale»-grense) fra en begrenset tur holder uttrekket på det strengeste, uansett vakt - den kan sendes med. Rader bak grensen sendes aldri og følger regelen under.
+      if (before.some((row) => !row.behind && row.fromRestrictedTurn === true)) return "SECRET_RESTRICTED";
+      // WP-SECFIX21: en uferdig rad (en annen turs som pågår eller ble avbrutt) har ukjent nivå og regnes som begrenset.
+      const unseen = before.filter((row) => row.behind || row.restricted === true || row.pending === true || (row.role === "assistant" && row.tainted === true) || textOf(row).length > RECENT_TURN_CHARS);
       // WP-SECFIX16: et svar bygget på data fra en tilkoblet tjeneste i vinduet holder uttrekket på minst PRIVATE.
       const connector: DataSensitivity | undefined = before.some((row) => row.connector_data === true) ? "PRIVATE" : undefined;
       if (unseen.length === 0) return connector;
+      if (unseen.some((row) => row.restricted === true || row.pending === true)) return "SECRET_RESTRICTED";
       return maxSensitivity(classifyContentSensitivity({ texts: unseen.map(textOf) }).sensitivity, connector);
     } catch {
       return "SECRET_RESTRICTED";

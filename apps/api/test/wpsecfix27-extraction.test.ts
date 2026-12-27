@@ -194,16 +194,14 @@ describe("uttrekket etter en begrenset tur", () => {
     expect(s.extractionsFor(FOLLOW_UP)).toEqual([]);
   });
 
-  it("bak «ny samtale»: radene sendes ikke med, men nivået deres gjelder", async () => {
-    const session = await newSession();
-    const s = harness(session);
+  it("bak «ny samtale»: radene sendes aldri til uttrekket, og nivået der følger samme regel som chatten (WP-SECFIX5b)", async () => {
+    const s = harness(await newSession());
     await s.restrictedTurn();
     await s.say("ny samtale", {}, false);
-    await s.say(FOLLOW_UP, { localDown: true });
-    expect(s.levelOf(FOLLOW_UP)).toEqual([SECRET]);
-    expect(s.cloudExtractions()).toEqual([]);
-    await s.say("Noter at hytta har rødt tak, merke-etter.");
-    for (const e of s.extractionsFor("Noter at hytta har rødt tak, merke-etter.")) expect(e.body).not.toContain(MARKER);
+    await s.say(FOLLOW_UP);
+    expect(s.extractionsFor(FOLLOW_UP)).toHaveLength(1);
+    expect(s.extractionsFor(FOLLOW_UP)[0]!.body).not.toContain(MARKER);
+    expect(s.levelOf(FOLLOW_UP)).toEqual(["PRIVATE"]);
   });
 
   it.each([

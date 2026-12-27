@@ -315,7 +315,8 @@ describe("A: svar bygget på en tilkoblet tjeneste holder nivået i senere turer
       const turn = await s.say("takk");
       expect(providersOf(turn.calls)).toEqual(["anthropic"]);
       await vi.waitFor(() => expect(s.ingests).toHaveLength(2));
-      expect(s.ingests[1]!.opts.min_sensitivity).toBe("PRIVATE");
+      // WP-SECFIX27: minnetreffet i turen kan ikke kontrolleres for skyen, så turen er begrenset og svaret merket; uttrekket som får svaret holdes strengest (før: PRIVATE, med et begrenset svar i konteksten til en skymodell).
+      expect(s.ingests[1]!.opts.min_sensitivity).toBe("SECRET_RESTRICTED");
     });
   });
 
