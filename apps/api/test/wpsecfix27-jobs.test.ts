@@ -303,6 +303,19 @@ describe("bekreftelseskortet: utførelsen flytter til `/confirmations`", () => {
     expect(c.saved).toEqual([{ ...LEVEL[kind], taint: DELIVERY }]);
   });
 
+  it("andre handlingskort i en slik tur får ingen historikkgrunn (masseinnhold vises fortsatt som sammendrag)", async () => {
+    const reasons: string[][] = [];
+    const confirmations = { checkAndConsume: async (_call: unknown, _who: unknown, given: string[]) => { reasons.push(given); return { ok: false as const, reason: "confirmation_required", confirmation_id: "c-1" }; } };
+    const executor = new MeshToolExecutor(
+      { get: () => undefined, execute: async () => { throw new Error("skal ikke utføres"); } } as never, identityOf("s-27-j-annet"), 20_000,
+      [{ def: { name: "drive__create_file", description: "t", parameters: { type: "object", properties: {} } }, tool_id: "drive", action: "create_file" }] as never,
+      { history_marked: true } as TurnContext, { manifest: { get: () => ({}) } as never, confirmations: confirmations as never }
+    );
+    const result = await executor.execute({ tool_call_id: "c-annet", tool_name: "drive__create_file", arguments: { name: "notat.txt", content: "linje ".repeat(2000) }, provider: "p", model: "m" }, { tenant_id: T, idempotency_key: "k-annet" });
+    expect(result.output).toMatchObject({ confirmation_required: true });
+    expect(reasons).toEqual([["owner_action_tier"]]);
+  });
+
   it("kun delegeringen får noe fra kortets grunner", () => {
     const reasons = ["history_marked_turn", "history_unsettled_turn"];
     expect(confirmationHistoryOrigin({ tool_id: "tasks", action: "delegate_background_task", taint_reasons: reasons })).toEqual({ historyOrigin: "marked" });

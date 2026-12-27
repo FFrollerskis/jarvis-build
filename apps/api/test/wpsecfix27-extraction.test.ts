@@ -273,6 +273,15 @@ describe("nivået på det som lagres etter en begrenset tur", () => {
     expect(own.keywords ?? []).toContain("porten");
   });
 
+  it("en uferdig rad i samtalen: det uttrekket lagrer som ikke er eierens ord, lagres strengest", async () => {
+    const session = await newSession();
+    await new MessageStore(app).save(identityOf(session), "user", RESTRICTED_REPLY, { turnPending: true });
+    const s = harness(session);
+    s.facts.set(said("runde-tre"), facts("runde-tre"));
+    await s.say(said("runde-tre"));
+    expect((await items("runde-tre")).map((r) => r.sensitivity)).toEqual(["normal", "special", "special", "normal"]);
+  });
+
   it("kontroll uten begrenset tur: nivå, emne og nøkkelord som før", async () => {
     const s = harness(await newSession());
     await s.say("hva synes du om grønn te?");
