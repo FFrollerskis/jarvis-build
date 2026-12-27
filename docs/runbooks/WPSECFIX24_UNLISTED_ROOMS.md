@@ -5,19 +5,30 @@
 `ErasureService` (forhåndsvisning, utførelse og gjenanvendelse etter gjenoppretting) går nå gjennom alle rom, ikke bare rommene tenanten har en `memory_spaces`-rad for. Ingen romskopet tabell har fremmednøkkel til katalogen, og en tenant
 får normalt rad bare for noen av rommene. Hva hvert omfang dekker står i `docs/DATA_ERASURE.md` §3.
 
-- `tenant`: hvert rom, ett per RLS-kontekst; grafens entiteter til slutt, etter lenkene i alle rom.
+- `tenant`: hvert rom, ett per RLS-kontekst (rommene med rad først); grafens entiteter til slutt, etter lenkene i alle rom.
 - `person`, `knowledge_document`, `knowledge_source`: rommene med rad som før (uten `health` samlet, `health` for seg), deretter hvert rom uten rad, alene.
 - `memory_space`: uendret (rommet oppgis eksplisitt).
 - Strukturvakt: `modules/erasure/test/d395-erasure-coverage.test.ts` blokk D feiler når en ny romskopet tabell verken står i per-rom-planen eller i en begrunnet unntaksliste.
 
 ## Flagg
 
-Ingen. Endringen gjelder alltid.
+Ingen nye. Eierens slettevei (`POST /owner/memory-data`) finnes som før bare med `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`; selve dekningen gjelder alltid, også ved gjenanvendelse etter gjenoppretting. Tabeller og migrasjoner: ingen.
+Autoritet: uendret (klasse D, `PolicyGateway`, RLS per rom; `health` aldri i samme kontekst som andre rom).
+
+## Slik verifiserer du på NAS-en (`NOT VERIFIED`)
+
+1. Bruk en testtenant med data i et rom uten `memory_spaces`-rad (for eksempel helsemålinger uten `health`-rad). Aldri ekte data til testing.
+2. Be om `erasure_plan` for `person` eller `tenant`: tallene skal omfatte radene i det rommet.
+3. Utfør `erase` med planens digest: kvitteringen skal ha de samme tallene, og en ny `erasure_plan` skal gi 0.
 
 ## Eierhandlinger
 
-Ingen for selve utrullingen (ingen migrasjon, ingen konfigurasjon). En tenant-, person- eller kunnskapssletting som ble utført FØR denne endringen kan ha latt rader ligge i rom uten rad. Vil du være sikker på at de er borte, kjør den samme slettingen
-på nytt med en NY `request_id`: forhåndsvisningen viser hva som gjenstår (0 betyr ingenting), og utførelsen fjerner det.
+Ingen for selve utrullingen. En tenant-, person- eller kunnskapssletting som ble utført FØR denne endringen kan ha latt rader ligge i rom uten rad. Vil du være sikker på at de er borte, kjør den samme slettingen på nytt som en NY forespørsel
+(ny `idempotency_key`): forhåndsvisningen viser hva som gjenstår (0 betyr ingenting), og utførelsen fjerner det.
+
+## Kjente grenser (`DEFERRED`)
+
+`docs/DATA_ERASURE.md` §10: et `memory_space`-omfang kan feile når en entitet i rommet lenkes fra et annet rom (ingenting slettes da).
 
 ## `NOT VERIFIED`
 
