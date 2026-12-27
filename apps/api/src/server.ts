@@ -51,6 +51,8 @@ import { FINANCE_ACTION_ROUTE_ACTIONS, FINANCE_CREATE_ROUTE_ACTION, createOwnerP
 import { channelJobViewOptions, submittedContractHasReservedKey, type ChatJobs } from "./chat-jobs.ts";
 import { taskContractExternalEffect } from "./task-effect.ts";
 import { confirmationRestrictsOrigin } from "./restricted-context-guard.ts";
+// WP-SECFIX27: samme flytting til godkjenningsruten for jobbens `history_origin` (egen importlinje).
+import { confirmationHistoryOrigin } from "./restricted-context-guard.ts";
 import { ExternalTenantInOwnerTenantsError, clientSafeGrantReason, type AiEgressPort, type IdentityContext, type JsonValue, type StepUpBindingLiveStatus, type StepUpBindingStatus } from "@jarvis/contracts";
 import { makeRequestIdentity } from "./security-request-identity.ts";
 // WP-SECFIX2 (F1-5): enhetsbeviset utstedes for ET formål; ruten krever det og validerer mot det lukkede settet (egen importlinje).
@@ -1756,7 +1758,9 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         ...given,
         // WP-N1 (F2-A1): en delegert bakgrunnsjobb godkjent fra en kort opprettet i en LÅST tur utføres med `restrictedOrigin` (kortets `restricted_turn`, satt av trusted kode) - ellers mister kontrakten `restricted_origin` og leveringen lagres umerket.
         // Kort uten grunnen (alle kort med begrenset-vakten AV) gir NØYAKTIG kallet fra før N1.
-        ...(confirmationRestrictsOrigin(taken) ? { restrictedOrigin: true as const } : {})
+        ...(confirmationRestrictsOrigin(taken) ? { restrictedOrigin: true as const } : {}),
+        // WP-SECFIX27: en delegering foreslått i en tur med merkede eller uferdige rader utføres med samme nivå (kortets grunn, satt av trusted kode).
+        ...confirmationHistoryOrigin(taken)
       });
       // WP-MC7b: manglet en signert godkjenning, er INGENTING utført. Da brennes ikke bekreftelsen: den settes tilbake til ventende, og kalleren (som eier den) får det som skal signeres.
       // Kan den ikke settes tilbake (avvist, sveipet eller enheten tilbakekalt i mellomtiden), skrives verken resultat eller utførelsestid: svaret er det vanlige «ikke lenger ventende».

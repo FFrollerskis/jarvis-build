@@ -88,8 +88,17 @@ describe("Stripe-fake: refusjoner", () => {
     expect(world.unexpectedEgress().length).toBe(egressBefore);
   });
 
+  it("saldoproben (helsesveipet) svarer med en tom saldo og krever authorization; kun GET", async () => {
+    const egress = world.unexpectedEgress().length;
+    expect(await (await call("GET", "/v1/balance")).json()).toMatchObject({ object: "balance" });
+    expect((await call("GET", "/v1/balance", { auth: false })).status).toBe(401);
+    expect(world.unexpectedEgress().length).toBe(egress);
+    expect((await call("POST", "/v1/balance", { body: "a=1" })).status).toBe(404);
+    expect(world.unexpectedEgress().length).toBe(egress + 1);
+  });
+
   it("alt annet er uhåndtert og teller som uventet utgående trafikk", async () => {
-    expect((await call("GET", "/v1/balance")).status).toBe(404);
+    expect((await call("GET", "/v1/balance_transactions")).status).toBe(404);
     expect((await call("POST", "/v1/payment_intents/pi_sys_1/confirm", { body: "amount=1", key: "k9" })).status).toBe(404);
     expect((await call("DELETE", "/v1/refunds/re_sys_1")).status).toBe(404);
     expect(world.unexpectedEgress().length).toBe(egressBefore + 3);

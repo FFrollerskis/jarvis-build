@@ -568,12 +568,17 @@ describe("minneuttrekket får samme lås som chatten (radene bak grensen sendes 
     await runTurn(other, FOLLOW, [], { memory: benign.memory });
     expect((await benign.extractionFor(FOLLOW)).sensitivity).toBe("PRIVATE");
 
-    // Nye turer etter grensen skyver raden bak den ut av vinduet på fire.
+    // Nye turer etter grensen skyver raden bak den ut av vinduet på fire. WP-SECFIX27: turen rett etter grensen ble holdt begrenset av raden bak den (WP-SECFIX5b) og svarene arver merket (WP-SECFIX16); uttrekket får
+    // disse radene, så nivået holdes strengest (før: PRIVATE). En ny grense legger også dem bak seg.
     const pushed = recordingMemory();
     const moved = identityOf("s-extract-pushed");
     for (const text of [PAY, "ny samtale", "vi ses på torsdag", "boken er lest ferdig"]) await runTurn(moved, text, [], { memory: pushed.memory });
     await runTurn(moved, FOLLOW, [], { memory: pushed.memory });
-    expect((await pushed.extractionFor(FOLLOW)).sensitivity).toBe("PRIVATE");
+    expect((await pushed.extractionFor(FOLLOW)).sensitivity).toBe("SECRET_RESTRICTED");
+    await runTurn(moved, "ny samtale", [], { memory: pushed.memory });
+    const later = "Det er 45 000 mer enn i forfjor";
+    await runTurn(moved, later, [], { memory: pushed.memory });
+    expect((await pushed.extractionFor(later)).sensitivity).toBe("PRIVATE");
   }, 90_000);
 
   it("en lønnsmelding fire rader bak (lønn, svar, ufarlig melding, svar) holder fortsatt oppfølgingen etter grensen lokalt", async () => {
@@ -641,7 +646,8 @@ describe("minneuttrekket får samme lås som chatten (radene bak grensen sendes 
 
   it.each([
     ["en merket rad uten stikkord, ingen grense", "s-win-mark", RESTRICTED_PAIR, true, "SECRET_RESTRICTED"],
-    ["vakten av: merket leses ikke (uendret)", "s-win-mark-off", RESTRICTED_PAIR, false, "PRIVATE"],
+    // WP-SECFIX27: uttrekket får aldri en rad fra en begrenset tur uten strengeste nivå, heller ikke med vakten av (før: PRIVATE). Chatten er uendret.
+    ["vakten av: en merket rad som sendes med holder uttrekket strengest", "s-win-mark-off", RESTRICTED_PAIR, false, "SECRET_RESTRICTED"],
     ["merkede rader eldre enn de fire siste hever ikke", "s-win-mark-old", [...RESTRICTED_PAIR, ...BENIGN_PAIRS], true, "PRIVATE"]
   ])("uttrekkets vindu uten grense, %s", async (_name, session, rows, guard, level) => {
     const { memory, extractionFor } = recordingMemory();
@@ -676,7 +682,8 @@ describe("minneuttrekket får samme lås som chatten (radene bak grensen sendes 
 
   it.each([
     ["vakten på: en merket rad i vinduet (uten stikkord) gir samme nivå, også når rådsturen selv ikke låses", "s-council-mark", true, "SECRET_RESTRICTED"],
-    ["vakten av: merket leses ikke (uendret)", "s-council-mark-off", false, "PRIVATE"]
+    // WP-SECFIX27: samme regel for rådsturen: raden sendes med til uttrekket, så nivået holdes strengest (før: PRIVATE).
+    ["vakten av: en merket rad som sendes med holder uttrekket strengest", "s-council-mark-off", false, "SECRET_RESTRICTED"]
   ])("rådstur, %s", async (_name, session, guard, level) => {
     const { memory, extractionFor } = recordingMemory();
     const { council, runs } = fakeCouncil();

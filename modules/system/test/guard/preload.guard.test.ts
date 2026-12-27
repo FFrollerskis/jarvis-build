@@ -215,6 +215,21 @@ describe("preload: leverandørruting, selvtest, kanaler og håndtrykk", () => {
     await p.stop();
   }, 60_000);
 
+  it("earlyClock: en `Date.now` fanget ved oppstart følger tidsflyttet (ellers ikke), og uten flytt er klokken urørt", async () => {
+    const captured = async (p: ManagedProcess): Promise<number> => {
+      const r = await p.request("PROBE_NOW", "PROBE_NOW_RESULT", {}, 5_000);
+      return Number(r["captured"]) - Number(r["real"]);
+    };
+    for (const [name, early, expected] of [["clock-late", false, 0], ["clock-early", true, 3_600_000]] as const) {
+      const p = probe(name, "idle-probe.mjs", [], early ? { earlyClock: true } : {});
+      await p.start();
+      expect(Math.abs(await captured(p)), `${name} før flytt`).toBeLessThan(2_000);
+      await p.shiftTime(3_600_000);
+      expect(Math.abs((await captured(p)) - expected), `${name} etter flytt`).toBeLessThan(2_000);
+      await p.stop();
+    }
+  }, 60_000);
+
   it("to preload-installasjoner i samme prosess gir nøyaktig ÉN hendelse per blokkert kall (dobbeltinstallasjon avvises)", async () => {
     const logFile = join(tmp, "direct-double.egress.jsonl");
     const run = await runDirect({ script: "direct-egress-probe.mjs", args: ["double"], imports: [{ name: "first", log: logFile }, { name: "second", log: logFile }], ipc: false, logFile });
