@@ -2,6 +2,7 @@ import type { ToolCallRequest, ToolDefinition as MeshToolDefinition, ToolResultM
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { MEMORY_SCOPED_TOOL_IDS, isUnknownOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
 import { ownerStatedMemory } from "./owner-stated-memory.ts";
+import { decideTaintedRead } from "./read-egress.ts";
 import type { JobContract, JsonValue, MemorySpace } from "@jarvis/contracts";
 import { bulkContentKeys, describeBoundCall, turnIsClean } from "@jarvis/core";
 import { SURFACE_TOOL_GRANTS, requiresConfirmationWhenTainted, scopeFieldsOf, type ToolManifest } from "./tool-manifest.ts";
@@ -380,6 +381,9 @@ export function chatReadTierMeshTools(
  */
 export const RESTRICTED_TURN_REASON = "restricted_turn";
 
+/** WP-SECFIX29: grunnen et kort får når det er et lesekall med tekst til en tredjepart som stoppes i en urent tur. Nøytral intern kode (aldri innhold). */
+export const OUTBOUND_READ_REASON = "outbound_read";
+
 /**
  * Del 3 (JARVIS-002/014): bekreftelsesport (strukturell grensesnitt - implementert av `ConfirmationStore` i @jarvis/core). Executoren bruker den
  * KUN i en tainted tur for handlinger som krever ny bekreftelse. Modellen når aldri denne porten.
@@ -587,12 +591,24 @@ export class MeshToolExecutor {
       // D-382: handlingsnivået krever ALLTID eierens bundne bekreftelse (ikke bare i en tainted tur) - godkjenningen utfører kallet
       // i trusted lag (/confirmations), så modellen skal aldri kalle verktøyet på nytt.
       const isAct = CHAT_ACT_TIER_KEYS.has(key);
-      const taintedNeeds = turn?.taint?.tainted === true && requiresConfirmationWhenTainted(entry);
-      if (isAct || taintedNeeds) {
+      const tainted = turn?.taint?.tainted === true;
+      const taintedNeeds = tainted && requiresConfirmationWhenTainted(entry);
+      // WP-SECFIX29 (SECURITY_MODEL §2): i en urent tur er et lesekall med modellvalgt tekst til en tredjepart utgående. Uten bekreftelse går bare eierens egne skrevne ord (se `read-egress.ts`).
+      let outboundRead = false;
+      if (tainted && entry.effect === "read") {
+        const read = decideTaintedRead({
+          key, parameters: parameters as Record<string, JsonValue>,
+          ownerMessage: turn?.message_origin === "owner_typed" ? turn.user_message : undefined,
+          boundFields: mapped.scope_bindings ?? []
+        });
+        if (read.kind === "owner_words") parameters = read.parameters;
+        outboundRead = read.kind === "confirm";
+      }
+      if (isAct || taintedNeeds || outboundRead) {
         const gate = this.guards.confirmations;
         const identity = this.identity as { tenant_id: string; person_id: string; device_id?: string; session_id?: string };
         // WP-N1 (F2-A1): en bekreftelse opprettet i en begrenset tur bærer `restricted_turn`, så godkjenningsruten kan utføre en delegert jobb med `restrictedOrigin`. Begrenset = låst tur eller minnegulv (WP-SECFIX13, uansett vakt).
-        const reasons = [...(turn?.taint?.reasons ?? []), ...(isAct ? ["owner_action_tier"] : []), ...(turn?.restricted === true || turn?.memory_floor === "special" ? [RESTRICTED_TURN_REASON] : [])];
+        const reasons = [...(turn?.taint?.reasons ?? []), ...(isAct ? ["owner_action_tier"] : []), ...(outboundRead ? [OUTBOUND_READ_REASON] : []), ...(turn?.restricted === true || turn?.memory_floor === "special" ? [RESTRICTED_TURN_REASON] : [])];
         // WP-SECFIX1 (F1-1, L1/L2): det eieren godkjenner bygges HER, av trusted kode, fra de BUNDNE parameterne (samme `describeBoundCall` som rådets forslagsvei og det lagrede kortet). Kan settet ikke vises i sin helhet (for stort) eller inneholder
         // det usynlige tegn, avvises kallet med en egen kode FØR en bekreftelse opprettes - aldri en kuttet eller «renset» visning. Sjekken står foran porten, så et avvist sett heller ikke kan forbruke en eksisterende bekreftelse.
         // WP-SECFIX1 (F9): masseinnhold (filinnhold, regnearkverdier) kan vises som sammendragslinje KUN i en REN tur. I en tur med ubetrodd innhold er det strenge kortet det eneste som finnes.
@@ -623,6 +639,8 @@ export class MeshToolExecutor {
                 ? "Det er sendt for mange godkjenningsforespørsler nylig (eller denne ble nylig avvist eller ikke besvart), så ingen ny forespørsel er sendt. Ikke prøv igjen nå - spør hva eieren vil i stedet."
                 : check.reason === "confirmation_rejected"
                 ? "Eieren avviste denne handlingen. Ikke prøv igjen - spør hva eieren vil i stedet."
+                : outboundRead
+                ? "Oppslaget venter på eierens godkjenning (knapp i chatten/dashbordet): kortet viser nøyaktig hva som sendes ut. Ingenting er sendt. Si kort at det venter, og kall IKKE verktøyet på nytt. Etter godkjenning vises resultatet for eieren."
                 : "Handlingen er lagt til bekreftelse. Si kort at den venter på eierens godkjenning (knapp i chatten/dashbordet). Kortet viser eieren de bundne detaljene (mottaker, mål, beløp og alle felt), så ikke beskriv dem selv. Når eieren godkjenner, utføres handlingen automatisk - kall IKKE verktøyet på nytt.",
               // WP-SECFIX1 (L1, L10): det kortet viser eieren er bygd av trusted kode fra de bundne parameterne (`detail`), og taint-grunnen (`taint_note`) navngir kun verktøy-id-er. `conversation.ts` flytter begge til klienten og holder dem UTE av det modellen ser.
               ...(promptBlocked ? {} : { detail: bound.detail, ...(taintNoteFor(turn?.taint?.reasons ?? []) ?? {}) })

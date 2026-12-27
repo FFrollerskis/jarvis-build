@@ -4,6 +4,7 @@ import { CHAT_READ_TIER, CHAT_READ_TIER_KEYS, OPTIONAL_TIER_KEYS } from "./chat-
 import { CHAT_DELEGATE_TIER, CHAT_DELEGATE_TIER_KEYS, DELEGATE_WRITE_KEYS } from "./chat-delegate-tier.ts";
 import { CHAT_ACT_TIER, CHAT_ACT_TIER_KEYS } from "./chat-act-tier.ts";
 import { AUTONOMY_REASON_MIN_CHARS, autonomyBindabilityOf } from "./autonomy-bindable.ts";
+import { readEgressOf } from "./read-egress.ts";
 
 /**
  * Del 3 (JARVIS-002/015/028): ÉTT sentralt capability-/tool-manifest. Hver registrert handling får en manifest-oppføring AVLEDET fra
@@ -468,6 +469,8 @@ export function assertManifestInvariants(manifest: ToolManifest, options: { igno
       // WP-SECFIX9 (T3): risikoklassen styrer HVORDAN en handling utføres (godkjenning, preflight, readback), og en autonom ACT har ikke et menneske i løkka. Klasse C (utgående/ekstern effekt) og D (kritisk) kan derfor
       // aldri erklæres bindbare, uavhengig av effekt og navnerom; kun A og B. Effekt «send» på klasse B (eierens egen varslingskanal, `MIN_RISK_EXCEPTIONS`) er uendret tillatt.
       if (entry.risk !== "A" && entry.risk !== "B") violations.push(`${entry.key}: autonomy_bindable er kun tillatt for risikoklasse A eller B (er ${entry.risk}); klasse C/D styres av godkjenning og kan aldri utføres autonomt`);
+      // WP-SECFIX29: et lesekall som sender tekst til en tredjepart (eller en ukjent ekstern lesing) har ingen eier i løkka når det kjører autonomt.
+      if (entry.effect === "read" && entry.network !== "none" && readEgressOf(entry.key) !== "owner_service") violations.push(`${entry.key}: et oppslag som sender tekst til en tredjepart kan aldri erklæres bindbart til autonom ACT`);
     }
   }
   if (!options.ignoreUnregisteredGrants) {
