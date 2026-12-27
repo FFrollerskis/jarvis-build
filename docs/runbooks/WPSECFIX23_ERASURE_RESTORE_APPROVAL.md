@@ -53,7 +53,9 @@ Innholdet i personens jobber, i bekreftelseskort og i selvendringsforespørsler 
   `reapply-erasures --no-newer-ledger`).
 - Den logiske sikkerhetskopien (`BackupService`) har fortsatt ikke episoder, vektorer, profiler eller minnelenker. Den planlagte kopien (`pg_dump`) har alt.
 - «Glem» av et faktum som alt er lagt inn i et dagssammendrag, er beste forsøk (vilkårene står i `docs/DATA_ERASURE.md` §3). Arkivsøket kjører i bakgrunnen for hver ytring med innhold: målt lokalt ca. 0,25 s ved 4000
-  arkiverte fakta, 400 sammendrag og 200 000 revisjonsrader når mange treffer, ca. 10 ms uten treff. Oppslaget i revisjonen har ingen indeks på radens id; ingen ny migrasjon nå.
+  arkiverte fakta, 400 sammendrag og 200 000 revisjonsrader når mange treffer, ca. 10 ms uten treff, og ca. 0,5 s (inntil 1 s) for en svært lang ytring (rundt 450 ulike ord). Oppslaget i revisjonen har ingen indeks
+  på radens id; ingen ny migrasjon nå.
+- «Sist brukt» (`last_accessed_at`, `access_count`) er beste forsøk: søket hopper over låste rader, og får det ikke låsen innen 100 ms, hoppes hele oppdateringen over.
 - Slettinger gjort etter den nyeste journalen du har, kan ikke gjenanvendes.
 - Personomfanget beholder det planen lister under «beholdes». Sletting på tenant-omfang tømmer ikke teksten i jobbradene (oppfølging).
 - Bekreftelseskort som opprettes av en tur som allerede pågår mens slettingen utføres, kan bli stående til de utløper. Et forslag (`memory.propose`) senere i en pågående tur etter at slettingen er ferdig, er nye data:
