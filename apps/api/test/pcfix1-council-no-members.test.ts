@@ -70,6 +70,7 @@ function harness(options: { cloud?: boolean; local?: boolean; guard?: boolean; c
       return row !== undefined;
     },
     markTurnRestricted: async (_identity: unknown, id: string) => rows.some((r) => r.id === id),
+    settleTurn: async () => true,
     // Samme form som den ekte historikken (med message_id), ellers regnes hver rad som «bak grensen» og testene av skyvarianten sier ingenting.
     history: async () => rows.map((r) => ({ message_id: r.id, role: r.role, content: r.content, restricted: r.restricted }))
   } as unknown as ConversationDeps["messages"];

@@ -105,7 +105,8 @@ describe("kilder: hver tabellkilde finnes i programindeksen hos riktig eier, og 
   /** WP-SECFIX5 (migrasjon 304): `messages.tainted/taint_sources/spoken` er proveniens (sikkerhetsmetadata), ikke læringsdata - standard avslag til CI-/HF6-eieren BEVISST gjør dem til features (det endrer kontrakten `task-family.ts`). */
   /** WP-SECFIX5b (migrasjon 314): `messages.context_reset` er samtalestyring (kontekstgrensen), ikke læringsdata - samme standard avslag. */
   /** WP-SECFIX16 (migrasjon 315): `messages.channel/connector_data/turn_restricted` er nivå- og kanalmetadata (personvern), ikke læringsdata - samme standard avslag. */
-  const DELIBERATELY_UNREAD: Readonly<Record<string, readonly string[]>> = { events: ["seq", "source", "tx_id"], incidents: ["created_at", "updated_at"], messages: ["channel", "connector_data", "context_reset", "spoken", "taint_sources", "tainted", "turn_restricted"], scheduler_state: ["claimed_by"], tasks: ["lease_expires_at"] };
+  /** WP-SECFIX21 (migrasjon 318): `messages.turn_pending` er en intern mellomtilstand for turen og `messages.unsettled_context` et personvernmerke, ikke læringsdata - samme standard avslag. */
+  const DELIBERATELY_UNREAD: Readonly<Record<string, readonly string[]>> = { events: ["seq", "source", "tx_id"], incidents: ["created_at", "updated_at"], messages: ["channel", "connector_data", "context_reset", "spoken", "taint_sources", "tainted", "turn_pending", "turn_restricted", "unsettled_context"], scheduler_state: ["claimed_by"], tasks: ["lease_expires_at"] };
   const unlistedOf = (def: Pick<CiSourceDef, "scope_columns" | "ref_columns" | "feature_columns" | "raw_columns">, columns: readonly string[]): string[] => {
     const listed = new Set([...def.scope_columns, ...def.ref_columns, ...def.feature_columns, ...def.raw_columns]);
     return columns.filter((c) => !listed.has(c)).sort();

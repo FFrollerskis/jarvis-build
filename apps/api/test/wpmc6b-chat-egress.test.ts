@@ -56,7 +56,7 @@ function harness(mode: "observe" | "enforce", opts: { local?: boolean; verified?
   const rows: Saved[] = [];
   const messages = {
     save: async (_identity: unknown, role: string, content: string) => { rows.push({ role, content }); return `m${rows.length}`; },
-    markRestricted: async () => true, markTurnRestricted: async () => true,
+    markRestricted: async () => true, markTurnRestricted: async () => true, settleTurn: async () => true,
     history: async () => rows.map((r, i) => ({ message_id: `m${i + 1}`, role: r.role, content: r.content, restricted: false }))
   } as unknown as ConversationDeps["messages"];
   const context = { build: async () => ({ history: rows.map((r, i) => ({ message_id: `m${i + 1}`, role: r.role, content: r.content, restricted: false })), open_tasks: [] }) } as unknown as ConversationDeps["context"];
