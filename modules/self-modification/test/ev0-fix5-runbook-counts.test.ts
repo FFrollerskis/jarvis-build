@@ -141,8 +141,8 @@ function problems(text: string, fragments: readonly string[]): string[] {
 }
 
 describe("A: tallene dokumentene omtaler er lest fra koden og stadietallene er festet", () => {
-  it("A1: de endelige tallene (versjon 1): 549 fil-sonder, 39 katalog-sonder, 139 mønstre (100 regex + 36 rot-forankrede kataloger + 3 på alle nivåer), 478 manifestregler (322 under skjemaets tak på 800), 13 E3-handlinger hvorav 8 med sti-dekning", () => {
-    expect(n).toEqual({ probes: 549, dirProbes: 39, patterns: 139, roots: 36, names: 3, regex: 100, rules: 478, e3Actions: 13, withPaths: 8, cap: 800 });
+  it("A1: de endelige tallene (versjon 1): 567 fil-sonder, 40 katalog-sonder, 141 mønstre (101 regex + 37 rot-forankrede kataloger + 3 på alle nivåer), 492 manifestregler (308 under skjemaets tak på 800), 13 E3-handlinger hvorav 8 med sti-dekning", () => {
+    expect(n).toEqual({ probes: 567, dirProbes: 40, patterns: 141, roots: 37, names: 3, regex: 101, rules: 492, e3Actions: 13, withPaths: 8, cap: 800 });
   });
 
   it("A2: stadietallene (fix3, fix4 og fix5) er de festede prefiksene: lengdene i dokumentene er sha256-festede prefikser av listene i koden", () => {
@@ -161,10 +161,10 @@ describe("A: tallene dokumentene omtaler er lest fra koden og stadietallene er f
     expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, S5.roots))).toBe(PINS.roots20);
     expect(sha(FORBIDDEN_PATH_PATTERNS.map(String).slice(0, S5.patterns))).toBe(PINS.patterns67);
     expect(sha(rules.slice(0, S5.rules))).toBe(PINS.rules142);
-    // differansene dokumentene bruker: fix4 = 8 regex + 4 kataloger (12 mønstre), 35 sonder (31 navngitte + 4 representative), 4 katalogsonder, 35 regler (31 exact + 4 prefix); fix5 = 2 mønstre, 5 sonder, 5 regler; WP-E3PP (med WP-MC13b sine revisjonskjedefiler og begge kompletthetsgjennomgangenes filer) = 56 regex + 16 kataloger (72 mønstre), 382 sonder, 16 katalogsonder, 336 regler
+    // differansene dokumentene bruker: fix4 = 8 regex + 4 kataloger (12 mønstre), 35 sonder (31 navngitte + 4 representative), 4 katalogsonder, 35 regler (31 exact + 4 prefix); fix5 = 2 mønstre, 5 sonder, 5 regler; WP-E3PP (med WP-MC13b sine revisjonskjedefiler, begge kompletthetsgjennomgangenes filer og håndhevingsfilene fra WP-MC6b og WP-MC9) = 57 regex + 17 kataloger (74 mønstre), 400 sonder, 17 katalogsonder, 350 regler
     expect(d4).toEqual({ patterns: 12, roots: 4, regex: 8, probes: 35, dirs: 4, named: 31, rules: 35, exact: 31 });
     expect(d5).toEqual({ patterns: 2, probes: 5, rules: 5 });
-    expect(dE).toEqual({ patterns: 72, roots: 16, regex: 56, probes: 382, dirs: 16, rules: 336, exact: 296, dirPrefix: 17, familyPrefix: 22, basename: 1 });
+    expect(dE).toEqual({ patterns: 74, roots: 17, regex: 57, probes: 400, dirs: 17, rules: 350, exact: 308, dirPrefix: 18, familyPrefix: 23, basename: 1 });
   });
 
   it("A3: CODEOWNERS-utkastet har én linje pr. manifestregel (alle mønstrene er unike), og eksemplene i signeringsrunbooken er ekte linjer i utkastet", () => {

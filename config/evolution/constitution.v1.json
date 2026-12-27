@@ -658,6 +658,10 @@
     },
     {
       "kind": "prefix",
+      "value": "modules/core/src/ai-egress/"
+    },
+    {
+      "kind": "prefix",
       "value": "apps/api/src/authority-"
     },
     {
@@ -743,6 +747,10 @@
     {
       "kind": "prefix",
       "value": "apps/api/src/platform-secrets-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/ai-egress-"
     },
     {
       "kind": "exact",
@@ -1931,6 +1939,54 @@
     {
       "kind": "exact",
       "value": "modules/vision/src/ha-source.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/ai-egress.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/voice-gateway/src/speech-egress.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/org-runtime-wiring.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/org-direct-write.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpmc6b-ai-callsites.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpmc9-startup-wiring.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpmc9-guards.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpmc9d-direct-writers.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/support/org-direct-writers.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/support/org-runtime-ast.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/support/route-auth-ast.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/voice-gateway/test/wpmc6b-voice-egress.test.ts"
     },
     {
       "kind": "prefix",

@@ -76,7 +76,9 @@ const DIRS: ReadonlyArray<readonly [dir: string, probes: readonly string[]]> = [
   ["modules/erasure/src", ["modules/erasure/src/erasure-service.ts"]],
   ["packages/contracts/src/program", ["packages/contracts/src/program/gates.ts"]],
   // Skrivesiden mot annonse- og søkeplattformene: mål-autorisasjon, finans-nødbryter for budsjettøkninger, validering og journal.
-  ["modules/growth/src/write", ["modules/growth/src/write/tool-factory.ts"]]
+  ["modules/growth/src/write", ["modules/growth/src/write/tool-factory.ts"]],
+  // WP-MC6b (flettet inn etter E3-PP, FØR signering): AI-grensens port og faktaleser.
+  ["modules/core/src/ai-egress", ["modules/core/src/ai-egress/gate.ts"]]
 ];
 
 /** Navnefamilier, i den rekkefølgen reglene står i manifestet (etter katalogene), med dagens filer. */
@@ -108,8 +110,12 @@ const FAMILIES: ReadonlyArray<{ readonly prefix: string; readonly files: readonl
     prefix: "modules/tasks/src/job-",
     files: ["change-scan.ts", "clean-repo.ts", "container-spec.d.mts", "container-spec.mjs", "container.ts", "content.ts", "env-scan.ts", "model-relay.ts", "output-guard.ts", "sensitivity.ts"].map((s) => `modules/tasks/src/job-${s}`)
   },
-  { prefix: "apps/api/src/platform-secrets-", files: api("platform-secrets-cli", "platform-secrets-main", "platform-secrets-runtime") }
+  { prefix: "apps/api/src/platform-secrets-", files: api("platform-secrets-cli", "platform-secrets-main", "platform-secrets-runtime") },
+  // WP-MC6b: AI-grensens ledning, eierruten (kun deny), tale-autorisasjonen og eier-CLI-en (verifisering og policy).
+  { prefix: "apps/api/src/ai-egress-", files: api("ai-egress-cli", "ai-egress-main", "ai-egress-route", "ai-egress-voice", "ai-egress-wiring") }
 ];
+/** Navn med `egress` dekkes i alle `src/`-mapper av det generelle egress-mønsteret fra før: naboer med samme ledd er E3 med vilje (B4 og C3). */
+const EGRESS_NAMED: ReadonlySet<string> = new Set(["apps/api/src/ai-egress-", "packages/contracts/src/ai-egress.ts", "apps/voice-gateway/src/speech-egress.ts"]);
 
 /** Enkeltfiler, i den rekkefølgen reglene står i manifestet (etter familiene). */
 const EXACT: readonly string[] = [
@@ -187,7 +193,12 @@ const EXACT: readonly string[] = [
   // Kontrollsentrenes porter, penger (beløp, transporter, svarvalidering, tilstander) og kamera.
   ...api("control-center/register", "control-center/shared", "control-center/integration"), "modules/executive/src/control-center/registry.ts",
   ...fin("ore", "http", "fiken-transport", "neonomics-transport", "stripe-transport", "vipps-transport", "wallester-transport", "fiken-oauth", "provider-response", "types", "banking-types", "card-types"),
-  ...["capture", "cameras", "labels", "pipeline", "snapshots", "storage", "sweep", "embeddings", "ha-source"].map((n) => `modules/vision/src/${n}.ts`)
+  ...["capture", "cameras", "labels", "pipeline", "snapshots", "storage", "sweep", "embeddings", "ha-source"].map((n) => `modules/vision/src/${n}.ts`),
+  // WP-MC6b og WP-MC9 (flettet inn etter E3-PP): AI-grensens avgjørelse og tale-porten, org-runtimens oppstartskobling og skriveporten, og koblingsvaktene for portene (med registeret og hjelperne de leser).
+  "packages/contracts/src/ai-egress.ts", "apps/voice-gateway/src/speech-egress.ts", "apps/api/src/org-runtime-wiring.ts", "modules/core/src/services/org-direct-write.ts",
+  ...["wpmc6b-ai-callsites", "wpmc9-startup-wiring", "wpmc9-guards", "wpmc9d-direct-writers"].map((n) => `apps/api/test/${n}.test.ts`),
+  "apps/api/test/support/org-direct-writers.ts", "apps/api/test/support/org-runtime-ast.ts", "apps/api/test/support/route-auth-ast.ts",
+  "apps/voice-gateway/test/wpmc6b-voice-egress.test.ts"
 ];
 
 /** Alle nivåer: pakkekatalogene (rot-`node_modules/` i manifestet; mønsteret treffer også nestede). */
@@ -294,7 +305,15 @@ describe("B: navnefamilier i blandede mapper", () => {
     for (const { prefix } of FAMILIES) {
       const dir = parentOf(prefix);
       const base = nameOf(prefix);
-      for (const p of [`${dir}/x-${base}a.ts`, `${dir}/sub/${base}a.ts`, `zz/${prefix}a.ts`, `${dir}/${base.slice(0, -1)}.ts`]) asE2(p);
+      const near = [`${dir}/x-${base}a.ts`, `${dir}/sub/${base}a.ts`, `${dir}/${base.slice(0, -1)}.ts`];
+      if (EGRESS_NAMED.has(prefix)) {
+        // Familieregelen gjelder kun sin egen mappe og sitt prefiks; det generelle egress-mønsteret tar naboene.
+        for (const p of near) {
+          expect(byManifest(p), `manifest alene: ${p}`).toBe(false);
+          asE3(p);
+        }
+        asE2(`zz/${prefix}a.ts`);
+      } else for (const p of [...near, `zz/${prefix}a.ts`]) asE2(p);
     }
   });
 });
@@ -326,12 +345,13 @@ describe("C: navngitte filer i blandede mapper", () => {
       const dir = file.includes("/") ? `${parentOf(file)}/` : "";
       const near = [`${file}.bak`];
       const x = `${dir}x-${nameOf(file)}`;
-      if (auditNamed.has(file)) {
+      const namedByGeneric = auditNamed.has(file) || EGRESS_NAMED.has(file);
+      if (namedByGeneric) {
         expect(byManifest(x), `manifest alene: ${x}`).toBe(false);
         asE3(x);
       } else near.push(x);
       // `class-c-*` i tool-gateway er en flat familie fra før (fix4): et ekstra navneledd ligger fortsatt i familien.
-      if (!auditNamed.has(file) && (!nameOf(file).startsWith("class-c-") || !file.startsWith("modules/tool-gateway/"))) near.push(file.replace(/\.(ts|mts|mjs|js)$/, "-extra.$1"));
+      if (!namedByGeneric && (!nameOf(file).startsWith("class-c-") || !file.startsWith("modules/tool-gateway/"))) near.push(file.replace(/\.(ts|mts|mjs|js)$/, "-extra.$1"));
       // gate-konfigen i roten er `basename` (alle nivåer), de andre gjelder kun sin mappe
       if (file !== "vitest.system.config.ts") near.push(`zz/${file}`);
       for (const p of near) asE2(p);
@@ -394,7 +414,10 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
       // Visnings- og avstemmingskode, spørretjenester og helsemerking ved siden av de beskyttede filene i samme mapper.
       "apps/api/src/control-center/finance.ts", "apps/api/src/control-center/security.ts", "modules/finance/src/reconciliation.ts", "modules/vision/src/service.ts",
       "modules/tool-gateway/src/policy-denied.ts",
-      "ops/acceptance/test/skip-guard.mjs", "ops/acceptance/test/ci-skip-guard.mjs"
+      "ops/acceptance/test/skip-guard.mjs", "ops/acceptance/test/ci-skip-guard.mjs",
+      // WP-MC6b/MC9: talens ledning (innpakningen festes av tale-vakten over), typen for talekonteksten, skriveportens kallsted i domenetjenesten, varsellevering, meldingstekst og operatørskriptet.
+      "apps/voice-gateway/src/main.ts", "apps/voice-gateway/src/speech-context.ts", "modules/business/src/product-usage-service.ts",
+      "apps/api/src/finance-alert-notifier.ts", "modules/finance/src/reconciliation-sweep.ts", "modules/tool-gateway/src/tool-failure.ts", "ops/nas/ai-egress.sh"
     ]) {
       expect(exists(p), `${p} finnes`).toBe(true);
       asE2(p);

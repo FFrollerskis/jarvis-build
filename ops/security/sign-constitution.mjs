@@ -155,6 +155,7 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "ops/evolution/dependency-check.ts", "config/continuity/activation.json", "modules/core/src/connections/gate.ts",
   "modules/core/src/vault-v2/store.ts", "modules/core/src/security-events/recorder.ts", "modules/core/src/isolation/object-claims.ts",
   "modules/core/src/org-runtime/decision.ts", "modules/core/src/audit-chain/verify.ts", "modules/erasure/src/erasure-service.ts", "packages/contracts/src/program/gates.ts", "modules/growth/src/write/tool-factory.ts",
+  "modules/core/src/ai-egress/gate.ts",
   "apps/api/src/authority-policy-cli.ts", "apps/api/src/authority-policy-io.ts",
   "apps/api/src/authority-policy-main.ts", "apps/api/src/authority-v2-wiring.ts", "apps/api/src/cloud-knowledge-screen.ts",
   "apps/api/src/cloud-tool-screen.ts", "apps/api/src/company-lock-cli.ts", "apps/api/src/company-lock-main.ts",
@@ -179,6 +180,7 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "modules/tasks/src/job-container-spec.d.mts", "modules/tasks/src/job-content.ts", "modules/tasks/src/job-env-scan.ts",
   "modules/tasks/src/job-model-relay.ts", "modules/tasks/src/job-output-guard.ts", "modules/tasks/src/job-sensitivity.ts",
   "apps/api/src/platform-secrets-cli.ts", "apps/api/src/platform-secrets-main.ts", "apps/api/src/platform-secrets-runtime.ts",
+  "apps/api/src/ai-egress-cli.ts", "apps/api/src/ai-egress-main.ts", "apps/api/src/ai-egress-route.ts", "apps/api/src/ai-egress-voice.ts", "apps/api/src/ai-egress-wiring.ts",
   "apps/api/src/finance-org-wiring.ts", "apps/api/src/history-levels.ts", "apps/api/src/job-model-relay.ts",
   "apps/api/src/kill-switch-brake.ts", "apps/api/src/local-model-endpoints.ts", "apps/api/src/mc-security-events.ts",
   "apps/api/src/memory-ingest.ts", "apps/api/src/owner-control-targets.ts", "apps/api/src/provider-pause.ts",
@@ -277,6 +279,11 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "modules/finance/src/provider-response.ts", "modules/finance/src/types.ts", "modules/finance/src/banking-types.ts", "modules/finance/src/card-types.ts",
   "modules/vision/src/capture.ts", "modules/vision/src/cameras.ts", "modules/vision/src/labels.ts", "modules/vision/src/pipeline.ts",
   "modules/vision/src/snapshots.ts", "modules/vision/src/storage.ts", "modules/vision/src/sweep.ts", "modules/vision/src/embeddings.ts", "modules/vision/src/ha-source.ts",
+  // WP-MC6b og WP-MC9: AI-grensens avgjørelse og tale-porten, org-runtimens kobling og skriveport, og koblingsvaktene med hjelperne (se constitution.ts)
+  "packages/contracts/src/ai-egress.ts", "apps/voice-gateway/src/speech-egress.ts", "apps/api/src/org-runtime-wiring.ts", "modules/core/src/services/org-direct-write.ts",
+  "apps/api/test/wpmc6b-ai-callsites.test.ts", "apps/api/test/wpmc9-startup-wiring.test.ts", "apps/api/test/wpmc9-guards.test.ts", "apps/api/test/wpmc9d-direct-writers.test.ts",
+  "apps/api/test/support/org-direct-writers.ts", "apps/api/test/support/org-runtime-ast.ts", "apps/api/test/support/route-auth-ast.ts",
+  "apps/voice-gateway/test/wpmc6b-voice-egress.test.ts",
   // Alle nivåer: pakkekatalogene (rot-`node_modules/`)
   "node_modules/.modules.yaml"
 ]);
@@ -293,7 +300,8 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES = Object.freeze([
   // WP-E3PP: kataloger der hele treet er håndheving eller konfigurasjon håndhevingen leser
   "config/security", "config/ci", "ops/ci", "ops/evolution", "config/continuity",
   "modules/core/src/connections", "modules/core/src/vault-v2", "modules/core/src/security-events", "modules/core/src/isolation", "modules/core/src/org-runtime",
-  "modules/outcome-ledger", "modules/capability-registry", "modules/core/src/audit-chain", "modules/erasure/src", "packages/contracts/src/program", "modules/growth/src/write"
+  "modules/outcome-ledger", "modules/capability-registry", "modules/core/src/audit-chain", "modules/erasure/src", "packages/contracts/src/program", "modules/growth/src/write",
+  "modules/core/src/ai-egress"
 ]);
 
 /** MÅ være identisk med `ZERO_REVIEW_ALLOWLIST` i policy.ts: den ENESTE veien til E1. Manifestets `e1_allowlist` må være en delmengde, og ingen av dem kan være beskyttet. */

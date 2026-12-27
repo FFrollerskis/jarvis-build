@@ -48,11 +48,13 @@ const FIX4_DIRECTORY_ROOTS: readonly string[] = Object.freeze(["modules/core/src
  *   - `modules/erasure/src` (kompletthetsgjennomgangen): slettingen (omfang, plan, leietakerkontekst og utførelse; irreversibel).
  *   - `packages/contracts/src/program`: koden CI-porten for programindeksen kjører.
  *   - `modules/growth/src/write`: skrivesiden mot annonse- og søkeplattformene (mål-autorisasjon, finans-nødbryter for budsjettøkninger, validering og journal).
+ *   - `modules/core/src/ai-egress` (WP-MC6b, flettet inn etter pakken): AI-grensens port, faktaleser og revisjon (hva som får sendes til en modell-/AI-leverandør).
  */
 const E3PP_DIRECTORY_ROOTS: readonly string[] = Object.freeze([
   "config/security", "config/ci", "ops/ci", "ops/evolution", "config/continuity",
   "modules/core/src/connections", "modules/core/src/vault-v2", "modules/core/src/security-events", "modules/core/src/isolation", "modules/core/src/org-runtime",
-  "modules/outcome-ledger", "modules/capability-registry", "modules/core/src/audit-chain", "modules/erasure/src", "packages/contracts/src/program", "modules/growth/src/write"
+  "modules/outcome-ledger", "modules/capability-registry", "modules/core/src/audit-chain", "modules/erasure/src", "packages/contracts/src/program", "modules/growth/src/write",
+  "modules/core/src/ai-egress"
 ]);
 
 /** Alle rot-forankrede beskyttede kataloger: fix1 først, så fix4, E3PP sist (hver MÅ ha en sonde i `REQUIRED_PROTECTED_DIRECTORY_PROBES`, i samme rekkefølge). */
@@ -178,11 +180,12 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   // Dokumenter, tester og samme navn i en annen mappe treffes ikke (unntatt de navngitte koblingsvaktene nederst).
   //   API-ledningen: familiene (autoritet, kobling/CLI for firmalås, koblinger, enhetstillit, finansbudsjett, vaktbrytere, minnedata, organisasjonsøkt, utfallsregister, plattformhemmeligheter, gjenoppretting, renset eksport, sikkerhetsvarsel og -kobling,
   //   hvelv) og de navngitte filene (nødbrems for ruter og kjøringer, sikkerhetshendelser, lokalitetsvakt, egresstrustede endepunkter, eierkontrollens mål, leverandørpause, historikk- og minnenivåer, jobbreléet, varselsluken).
-  /^apps\/api\/src\/(authority-|cloud-|company-lock-|connections-|device-trust-|finance-budget-|guard-|memory-data|org-session|outcome-ledger-|platform-secrets-|recovery-|sanitized-export-|security-|vault-).*$/i,
-  /^apps\/api\/src\/(finance-org-wiring|history-levels|job-model-relay|kill-switch-brake|local-model-endpoints|mc-security-events|memory-ingest|owner-control-targets|provider-pause|task-effect|watchdog-alert-sink)\.ts$/i,
+  //   Lagt til med MC-6b/MC-9: AI-grensens familie og org-runtimens oppstartskobling.
+  /^apps\/api\/src\/(ai-egress-|authority-|cloud-|company-lock-|connections-|device-trust-|finance-budget-|guard-|memory-data|org-session|outcome-ledger-|platform-secrets-|recovery-|sanitized-export-|security-|vault-).*$/i,
+  /^apps\/api\/src\/(finance-org-wiring|history-levels|job-model-relay|kill-switch-brake|local-model-endpoints|mc-security-events|memory-ingest|org-runtime-wiring|owner-control-targets|provider-pause|task-effect|watchdog-alert-sink)\.ts$/i,
   //   Kjernetjenestene: gjenoppretting og firmalås (familier), enhetstillit, organisasjonsøkt, autoritetslager, godkjenningskort og andreenhetsverifisering, arverekkefølge.
   /^modules\/core\/src\/services\/(recovery|company-lock)-.*$/i,
-  /^modules\/core\/src\/services\/(device-posture-service|device-trust-service|org-session-service|authority-v2-store|approval-prompt-ledger|bound-call-detail|card-keys|display-text|second-device-verifier|succession-service)\.ts$/i,
+  /^modules\/core\/src\/services\/(device-posture-service|device-trust-service|org-session-service|authority-v2-store|approval-prompt-ledger|bound-call-detail|card-keys|display-text|second-device-verifier|succession-service|org-direct-write)\.ts$/i,
   //   Kontrakter: enhetsbevis og gjenoppretting (familier) og de navngitte vokabularene og reglene.
   /^packages\/contracts\/src\/(device-proof|recovery).*$/i,
   /^packages\/contracts\/src\/(approval-v2|authority-v2|capability-registry|company-lock|connections|device-trust|finance-org|guard-switch|learning-events|learning-phases|org-runtime|org-session|outcome-ledger|second-device|security-event|succession|task-family|vault-v2)\.ts$/i,
@@ -262,8 +265,9 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   /^modules\/finance\/src\/(ore|http|(fiken|neonomics|stripe|vipps|wallester)-transport|fiken-oauth|provider-response|types|banking-types|card-types)\.ts$/i,
   //   Kamera: enhetssignert fangst, kameraregister og sonepolicy, klassifisering av objektnavn, inntak, øyeblikksbilder, lagringsnøkler og oppbevaringsryddingen.
   /^modules\/vision\/src\/(capture|cameras|embeddings|ha-source|labels|pipeline|snapshots|storage|sweep)\.ts$/i,
-  //   Koblingsvaktene i testene (de feiler når klasse D-pipelinen, credential-bindingen, eier-porten eller grant-oppløsningen kobles bort) og registerhjelperen en av dem leser.
-  /^apps\/api\/test\/((wpf1-review-source-guards|secfix6-registry-guard|wpsecfix8-root-parity|wpmc7-startup-wiring|secfix4-register-guard|e1-review-m3-owner-gate)\.test\.ts|support\/production-registry\.ts)$/i,
+  //   Koblingsvaktene i testene (de feiler når klasse D-pipelinen, credential-bindingen, eier-porten, grant-oppløsningen, AI-grensen, org-runtimen eller skriveporten kobles bort) og register-/hjelpefilene de leser.
+  /^apps\/api\/test\/((wpf1-review-source-guards|secfix6-registry-guard|wpsecfix8-root-parity|wpmc7-startup-wiring|secfix4-register-guard|e1-review-m3-owner-gate|wpmc6b-ai-callsites|wpmc9-startup-wiring|wpmc9-guards|wpmc9d-direct-writers)\.test\.ts|support\/(production-registry|org-direct-writers|org-runtime-ast|route-auth-ast)\.ts)$/i,
+  /^apps\/voice-gateway\/test\/wpmc6b-voice-egress\.test\.ts$/i,
   //   Nestede `node_modules` kan skygge pakkene (rot-`node_modules/` står i manifestet).
   /(^|\/)node_modules(\/|$)/i,
   // Rot-forankrede kataloger (se `E3PP_DIRECTORY_ROOTS`), SIST.
