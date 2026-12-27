@@ -422,6 +422,8 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "apps/voice-gateway/test/wpmc6b-voice-egress.test.ts",
   // Skriveporten på oppgaveinnsending (koblingsvakten) og gateway-harnesset talevakten leser.
   "apps/api/test/wpmc2-fix1-tasks-gate.test.ts", "apps/voice-gateway/test/wpv2-harness.ts",
+  // WP-SECFIX29: porten for lesekall med tekst til en tredjepart i en tur med ubetrodd innhold (klassifiseringen og hva som sendes).
+  "modules/tool-gateway/src/read-egress.ts",
   // Alle nivåer: pakkekatalogene (rot-`node_modules/`; mønsteret i policy.ts treffer også nestede).
   "node_modules/.modules.yaml"
 ];
