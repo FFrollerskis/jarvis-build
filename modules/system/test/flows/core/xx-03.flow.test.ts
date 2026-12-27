@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect } from "vitest";
 import { OwnerDevice, System, defineFlow, until, type ApiHandle, type HttpResult, type ManagedProcess, type TenantSeed } from "../../../src/index.ts";
-import { allowProbeRefusals, allowQ48, approveCloudAi, platformAlertPath, runDailyJobs, sourcedRoutes } from "../../support/full-flow.ts";
+import { allowProbeRefusals, allowQ48, approveCloudAi, gitStatus, platformAlertPath, runDailyJobs, sourcedRoutes } from "../../support/full-flow.ts";
 import { platformDbFlags, prepareFullRuntime, type FullRuntime } from "../../support/full-runtime.ts";
 import { extractionReply, modelIdle, runtimeRows, textOf } from "../../support/memory-flow.ts";
 import { PROBES, PROBE_SLACK_CHANNEL, PROBE_SLACK_TEAM, PROBE_TIME, type ProbeBody, type ProbeId, type Victim } from "../../support/tenant-probes.ts";
@@ -95,6 +95,7 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
   let actorA: Actor;
   let actorOrg: Actor;
   let actorB: Actor;
+  let treeBefore = "";
 
   /**
    * Grensene (120 per enhet og 600 per adresse i minuttet, 30 for DAV) er ekte: når en nås, flyttes klokken i api-et forbi vinduet og forespørselen sendes på nytt (grantene lever 15 min, så de holder).
@@ -335,6 +336,7 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
   }
 
   beforeAll(async () => {
+    treeBefore = gitStatus();
     const platform = platformDbFlags();
     system = await System.create({ label: "xx03", profile: "full", migrateFlags: platform.flags });
     runtime = await prepareFullRuntime(system, { platformPassword: platform.password, kbFiles: { "alfa.md": `# Notat\nTidevannsmåleren står ved brygga (${KNOWLEDGE_A}).\n` } });
@@ -516,10 +518,11 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
     }
   }, 60_000);
 
-  flow.step("til slutt: databasen isolerer hver tabell, alle prosesser lever, ingen uventet utgående trafikk, ingen hemmeligheter i logg og bare forventede feillinjer", async () => {
+  flow.step("til slutt: databasen isolerer hver tabell, alle prosesser lever, arbeidstreet er urørt, ingen uventet utgående trafikk, ingen hemmeligheter i logg og bare forventede feillinjer", async () => {
     await modelIdle(system);
     expect(api.proc.alive()).toBe(true);
     expect(worker.alive()).toBe(true);
+    expect(gitStatus()).toBe(treeBefore);
     const report = await system.rows.isolationReport([actorA.tenantId, actorOrg.tenantId, actorB.tenantId]);
     console.log(`XX-03 isolasjon: ${report.checked.length} RLS-tabeller, ${report.proven.length} bevist, ${report.blind.length} blinde`);
     expect(report.violations).toEqual([]);
