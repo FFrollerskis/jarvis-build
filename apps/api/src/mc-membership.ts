@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { ExternalTenantInOwnerTenantsError, MC_MEMBERSHIP_V2_SWITCH, assertGuardSwitches, membershipV2Enabled } from "@jarvis/contracts";
 import {
-  assertOwnerTenantsNotExternal, createOrgWriteGate, findBusinessTenantsWithoutOrgProfile, setBusinessTenantCatalogFilter, type IdentityServiceOptions, type OrgWriteGate
+  assertOwnerTenantsNotExternal, createOrgWriteGate, findBusinessTenantsWithoutOrgProfile, setBusinessTenantCatalogFilter, setOrgDirectWritePort, type IdentityServiceOptions, type OrgWriteGate
 } from "@jarvis/core";
 
 /**
@@ -16,8 +16,9 @@ import {
  *   3. `identity`: medlemskap v2 i `IdentityService` (status/gyldighet/livssyklus i autorisasjonssjekken) og i klasse D-godkjenneren og enhetsregistreringen (`PgDeviceRegistry`, `DeviceEnrollmentService`; main.ts og worker-main.ts spreder det samme objektet).
  *   4. `gateway`: skriveporten (`orgWriteGate`) i `ToolGateway` - en suspendert/under avvikling organisasjon har ikke skrivetilgang.
  *   5. `api`: åpner de to ekstra feltene i provisjoneringsruten, gir den prosessens owner_tenants til vakten, og gir `/tasks/submit` SAMME skriveport.
- *   6. Tenant-katalogen (`listBusinessTenantIds`, M2b): et filter med samme avgjørelse som skriveporten utelater organisasjoner uten skrivetilgang fra business-sveipene (som skriver direkte uten om ToolGateway). Webhooks, chat-/minnepersistens
- *      og andre direkte skrivere stenges IKKE av livssyklusen før MC-9 (runbook §4 og §13).
+ *   6. Tenant-katalogen (`listBusinessTenantIds`, M2b): et filter med samme avgjørelse som skriveporten utelater organisasjoner uten skrivetilgang fra business-sveipene (som skriver direkte uten om ToolGateway). Webhooks, chat- og minnepersistens
+ *      stenges av punkt 7; øvrige direkte skrivere (uten port) står i inventaret.
+ *   7. Direkte skrivere (WP-MC9 del d): en prosessglobal skriveport i core (`setOrgDirectWritePort`) med samme avgjørelse, for webhooks, chat- og minnepersistens (runbook WPMC9; inventaret i `wpmc9d-direct-writers`).
  */
 export interface McMembershipRuntime {
   readonly enabled: boolean;
@@ -52,6 +53,8 @@ export async function startMcMembershipV2(args: McMembershipStartupArgs): Promis
   // ÉN port (samme avgjørelse) for verktøykall, `/tasks/submit` og tenant-katalogen: en organisasjon uten skrivetilgang, eller en tilstand som ikke kan leses (fail closed), utelates fra sveipene.
   const orgWriteGate = createOrgWriteGate(args.pool);
   setBusinessTenantCatalogFilter(async (tenantId) => !(await orgWriteGate(tenantId)).denied);
+  // WP-MC9 del d: SAMME port for de direkte skriverne (webhooks, chat- og minnepersistens), som ikke går gjennom ToolGateway.
+  setOrgDirectWritePort({ pool: args.pool, gate: orgWriteGate });
   return {
     enabled: true,
     identity: { membershipV2: true },

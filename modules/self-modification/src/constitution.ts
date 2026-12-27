@@ -271,6 +271,8 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "ops/evolution/dependency-check.ts", "config/continuity/activation.json", "modules/core/src/connections/gate.ts",
   "modules/core/src/vault-v2/store.ts", "modules/core/src/security-events/recorder.ts", "modules/core/src/isolation/object-claims.ts",
   "modules/core/src/org-runtime/decision.ts", "modules/core/src/audit-chain/verify.ts", "modules/erasure/src/erasure-service.ts", "packages/contracts/src/program/gates.ts", "modules/growth/src/write/tool-factory.ts",
+  // WP-MC6b: AI-grensens katalog.
+  "modules/core/src/ai-egress/gate.ts",
   // Navnefamiliene: API-ledningen (autoritet, sky-screening, firmalås, koblinger, enhetstillit, finansbudsjett, vaktbrytere, minnedata, organisasjonsøkt, utfallsregister, gjenoppretting, renset eksport, sikkerhetsvarsel, hvelv).
   "apps/api/src/authority-policy-cli.ts", "apps/api/src/authority-policy-io.ts", "apps/api/src/authority-policy-main.ts",
   "apps/api/src/authority-v2-wiring.ts", "apps/api/src/cloud-knowledge-screen.ts", "apps/api/src/cloud-tool-screen.ts",
@@ -300,6 +302,8 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   // (`job-container.ts` og `job-container-spec.mjs` er sonder fra før (fix2); familien dekker dem fortsatt.)
   // Operatør-CLI-en for plattformhemmeligheter (familie; kompletthetsgjennomgangen).
   "apps/api/src/platform-secrets-cli.ts", "apps/api/src/platform-secrets-main.ts", "apps/api/src/platform-secrets-runtime.ts",
+  // WP-MC6b: AI-grensens ledning, eierrute, tale-autorisasjon og eier-CLI (familie).
+  "apps/api/src/ai-egress-cli.ts", "apps/api/src/ai-egress-main.ts", "apps/api/src/ai-egress-route.ts", "apps/api/src/ai-egress-voice.ts", "apps/api/src/ai-egress-wiring.ts",
   // Enkeltfiler: API-ledningen (finansorganisasjon, historikknivåer, jobbrelé, nødbrems, lokale endepunkter, sikkerhetshendelser, minneinntak, eierkontrollmål, leverandørpause, oppgaveeffekt, varselsluk).
   "apps/api/src/finance-org-wiring.ts", "apps/api/src/history-levels.ts", "apps/api/src/job-model-relay.ts",
   "apps/api/src/kill-switch-brake.ts", "apps/api/src/local-model-endpoints.ts", "apps/api/src/mc-security-events.ts",
@@ -411,6 +415,11 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "modules/finance/src/provider-response.ts", "modules/finance/src/types.ts", "modules/finance/src/banking-types.ts", "modules/finance/src/card-types.ts",
   "modules/vision/src/capture.ts", "modules/vision/src/cameras.ts", "modules/vision/src/labels.ts", "modules/vision/src/pipeline.ts",
   "modules/vision/src/snapshots.ts", "modules/vision/src/storage.ts", "modules/vision/src/sweep.ts", "modules/vision/src/embeddings.ts", "modules/vision/src/ha-source.ts",
+  // WP-MC6b og WP-MC9: AI-grensens avgjørelse og tale-porten, org-runtimens oppstartskobling og skriveporten, og koblingsvaktene for portene med registeret og hjelperne de leser.
+  "packages/contracts/src/ai-egress.ts", "apps/voice-gateway/src/speech-egress.ts", "apps/api/src/org-runtime-wiring.ts", "modules/core/src/services/org-direct-write.ts",
+  "apps/api/test/wpmc6b-ai-callsites.test.ts", "apps/api/test/wpmc9-startup-wiring.test.ts", "apps/api/test/wpmc9-guards.test.ts", "apps/api/test/wpmc9d-direct-writers.test.ts",
+  "apps/api/test/support/org-direct-writers.ts", "apps/api/test/support/org-runtime-ast.ts", "apps/api/test/support/route-auth-ast.ts",
+  "apps/voice-gateway/test/wpmc6b-voice-egress.test.ts",
   // Alle nivåer: pakkekatalogene (rot-`node_modules/`; mønsteret i policy.ts treffer også nestede).
   "node_modules/.modules.yaml"
 ];
@@ -462,7 +471,9 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES: readonly string[] = [
   "modules/core/src/audit-chain",
   "modules/erasure/src",
   "packages/contracts/src/program",
-  "modules/growth/src/write"
+  "modules/growth/src/write",
+  // WP-MC6b: AI-grensens port.
+  "modules/core/src/ai-egress"
 ];
 
 /**

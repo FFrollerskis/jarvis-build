@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { OWNER_STEP_UP_CHANNELS, channelShowsProtectedData, type IdentityContext, type MemorySpace, type TrustLevel } from "@jarvis/contracts";
-import { ErasedDuringWriteError, containsSecret, enterErasureFence, readErasureMark, withTenantTransaction, writeAudit, type ErasureMark } from "@jarvis/core";
+import { ErasedDuringWriteError, assertOrgDirectWrite, containsSecret, enterErasureFence, readErasureMark, withTenantTransaction, writeAudit, type ErasureMark } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { classifyContentSensitivity } from "@jarvis/model-gateway";
 import { assertLocalEmbedding, type EmbeddingProvider } from "./embedding.ts";
@@ -168,6 +168,8 @@ export class MemoryWriter {
     // Del 3 (JARVIS-013): tekst med en kjent hemmelighet lagres ALDRI i minnet (kallere redigerer først; dette er siste forsvar).
     if (containsSecret(text)) return [];
     if (isTrivialUtterance(text)) return [];
+    // WP-MC9 del d: en organisasjon uten skrivetilgang får ikke nytt minne (tilbaketrekking og avvisning er ikke berørt).
+    await assertOrgDirectWrite(identity.tenant_id, "memory");
     const observedAt = new Date().toISOString();
     const space = identity.memory_space_id as MemorySpace;
     // Merket tas FØR noe leses (eller gis av kalleren, tatt da turen startet): en sletting som fullføres etterpå gjør at verken ytringen eller fakta fra den lagres.
@@ -509,6 +511,7 @@ export class MemoryWriter {
     candidate: MemoryCandidate,
     meta: { observedAt?: string; evidenceEpisodeId?: string; utteranceEpisodeId?: string; reason?: string; erasureMark?: ErasureMark } = {}
   ): Promise<ApplyOutcome> {
+    await assertOrgDirectWrite(identity.tenant_id, "memory"); // WP-MC9 del d: en organisasjon uten skrivetilgang får ikke nytt minne (tilbaketrekking og avvisning er ikke berørt).
     const space = candidate.space;
     const mark = meta.erasureMark ?? (await this.erasureMark(identity));
     // Vektoren beregnes FØR skrivetransaksjonen (se `tryEmbed`); personsuffikset på et emne tas ikke med i teksten.
@@ -905,6 +908,7 @@ export class MemoryWriter {
   async promoteFromQuarantine(identity: IdentityContext, space: MemorySpace, itemId: string): Promise<boolean> {
     // Godkjenning kun fra eierens skriftlige flater (samme kanalliste som step-up). Verktøygatewayen avslår og reviderer; dette er det andre, uavhengige vernet.
     if (!OWNER_STEP_UP_CHANNELS.has(identity.channel)) return false;
+    await assertOrgDirectWrite(identity.tenant_id, "memory"); // WP-MC9 del d: en organisasjon uten skrivetilgang får ikke nytt minne (tilbaketrekking og avvisning er ikke berørt).
     const decision = await this.policy.authorize({
       identity,
       toolCall: {

@@ -733,6 +733,12 @@
       "symbols": ["assertTenantRuntimeIsolatedFromPlatform"]
     },
     {
+      "file": "apps/api/src/org-runtime-wiring.ts",
+      "reason_code": "SCHEMA_PROBE",
+      "justification": "SCHEMA_PROBES er LIMIT 0-prober ved oppstart som sjekker at migrasjon 160/175 og lesetilgangen finnes (WP-MC9 del b); returnerer ingen rader.",
+      "symbols": ["SCHEMA_PROBES"]
+    },
+    {
       "file": "apps/api/src/org-admin-cli.ts",
       "reason_code": "AUTHZ_OR_WRITE_PATH",
       "justification": "Operator-CLI (kjoert av plattformoperatoeren, ikke av en tenant-kaller) leser organisasjon/medlem for aa autorisere og vise status; returnerer ikke lagret innhold til en kontekst.",

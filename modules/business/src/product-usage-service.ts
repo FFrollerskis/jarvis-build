@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { MemorySpace } from "@jarvis/contracts";
-import { writeAudit } from "@jarvis/core";
+import { assertOrgDirectWrite, writeAudit } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import {
   fileUsageSource, isPseudonymousRef, parseWebhookUsagePayload, verifyUsageWebhookSignature, type UsageFileFormat
@@ -231,6 +231,7 @@ export class ProductUsageService {
     if (!tenantId) throw new ProductUsageError("not_configured", "tenant");
     const verification = verifyUsageWebhookSignature(rawBody, signatureHeader, secret, nowSeconds);
     if (!verification.valid) throw new ProductUsageError("invalid_signature", verification.reason ?? "unknown");
+    await assertOrgDirectWrite(tenantId, "product_usage_webhook"); // WP-MC9 del d: org uten skrivetilgang behandles ikke (kaster; ruten svarer 503 så leverandøren prøver igjen).
     const batch = parseWebhookUsagePayload(rawBody, nowSeconds * 1000);
     return this.ingest(tenantId, { source_id: "webhook" }, batch, { via: "webhook", actor_person_id: null });
   }

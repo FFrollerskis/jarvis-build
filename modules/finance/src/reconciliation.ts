@@ -369,9 +369,32 @@ export function detectWebhookFindings(rows: readonly WebhookRow[]): Reconciliati
 // Tjenesten
 // ---------------------------------------------------------------------------------------------------------------------------------------------------
 
-/** Varsler eieren out-of-band (Telegram i produksjon). Feil her gjøres synlig (`summary.notified = false`) - de ruller aldri tilbake funnene. */
+/**
+ * Varsler eieren out-of-band (Telegram i produksjon). Feil her gjøres synlig (`summary.notified = false`) - de ruller aldri tilbake funnene, og varselet regnes aldri som sendt: det blir stående
+ * (`summary.pending_alert`) til en senere kjøring faktisk får det frem. `notify` KASTER når det ikke ble levert (også et nektet kall), og `FinanceAlertChannelNotConfiguredError` når kanalen ikke er satt opp.
+ */
 export interface FinanceAlertNotifier {
   notify(alert: { tenant_id: string; run_id: string; text: string }): Promise<void>;
+}
+
+/** Varslingskanalen er MÅLT ikke satt opp (ikke «kunne ikke spørres»): varselet blir stående til den er det, men sveipet har ikke feilet - et nytt forsøk kan ikke lykkes. */
+export class FinanceAlertChannelNotConfiguredError extends Error {}
+
+/** Utfallet av en levering: `notified: null` = ingenting å varsle; `error` er leveringsfeilen når en koblet varsler kastet. */
+export interface AlertDelivery {
+  readonly notified: boolean | null;
+  readonly error?: unknown;
+}
+
+export interface ReconcileOptions {
+  /** `true`: ikke send varselet her. Kalleren leverer det med `deliverPendingAlert` (sveipet gjør det utenfor org-konteksten). */
+  readonly deferAlert?: boolean;
+}
+
+interface AlertItem {
+  readonly severity: ReconciliationSeverity;
+  readonly summary: string;
+  readonly reopened: boolean;
 }
 
 export interface FinanceReconciliationOptions {
@@ -544,9 +567,9 @@ export class FinanceReconciliationService {
 
   /**
    * Kjører avstemmingen for én tenant. Idempotent og samtidighetstrygg (rådgivende lås per tenant i skrivefasen). Registrerer funn, setter/fjerner `RECONCILE_*`-flagg på
-   * intensjoner, lukker funn som ikke lenger gjelder (kun innenfor sjekkene som faktisk kjørte) og varsler eieren om NYE/gjenåpnede funn.
+   * intensjoner, lukker funn som ikke lenger gjelder (kun innenfor sjekkene som faktisk kjørte) og varsler eieren om NYE/gjenåpnede funn (og funn hvis varsel ennå ikke har kommet frem).
    */
-  async reconcileFinance(tenantId: string, memorySpace: MemorySpace = "business", trigger: "sweep" | "manual" = "sweep"): Promise<ReconciliationReport> {
+  async reconcileFinance(tenantId: string, memorySpace: MemorySpace = "business", trigger: "sweep" | "manual" = "sweep", options: ReconcileOptions = {}): Promise<ReconciliationReport> {
     const runId = `fin-rec-${randomUUID()}`;
     await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       // En kjøring som døde midt i (prosessen drept) står igjen som `running` - merk eldre enn en time som forlatt, slik at rapporten aldri viser en evig «pågående» kjøring.
@@ -580,7 +603,7 @@ export class FinanceReconciliationService {
           checks["fiken"] = `failed:${errorCode(err)}`;
         }
       }
-      return await this.persist(tenantId, memorySpace, runId, drafts, covered, checks);
+      return await this.persist(tenantId, memorySpace, runId, drafts, covered, checks, options);
     } catch (err) {
       await withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) =>
         client.query(`UPDATE finance_reconciliation_runs SET status = 'failed', finished_at = now(), error_message = $3 WHERE run_id = $1 AND tenant_id = $2`, [runId, tenantId, errorCode(err)])
@@ -591,7 +614,7 @@ export class FinanceReconciliationService {
 
   private async persist(
     tenantId: string, memorySpace: MemorySpace, runId: string, drafts: readonly ReconciliationFindingDraft[],
-    covered: ReadonlySet<ReconciliationFindingKind>, checks: Record<string, CheckStatus>
+    covered: ReadonlySet<ReconciliationFindingKind>, checks: Record<string, CheckStatus>, options: ReconcileOptions
   ): Promise<ReconciliationReport> {
     // Samme nøkkel kan komme fra flere detektorer (f.eks. samme bilag i to funn) - siste vinner, deterministisk rekkefølge.
     const byKey = new Map<string, ReconciliationFindingDraft>();
@@ -606,10 +629,10 @@ export class FinanceReconciliationService {
       )).rows as Array<{ finding_key: string; status: string }>;
       const priorStatus = new Map(existing.map((r) => [r.finding_key, r.status]));
 
-      const fresh: Array<{ draft: ReconciliationFindingDraft; reopened: boolean }> = [];
+      const fresh: Array<{ draft: ReconciliationFindingDraft; reopened: boolean; findingId: string }> = [];
       for (const [key, d] of byKey) {
         const prior = priorStatus.get(key);
-        await client.query(
+        const upserted = await client.query(
           `INSERT INTO finance_reconciliation_findings
              (finding_id, tenant_id, memory_space_id, finding_key, kind, severity, subject_type, subject_id, payment_intent_id, summary, expected, observed, first_seen_run_id, last_seen_run_id)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13, $13)
@@ -617,12 +640,14 @@ export class FinanceReconciliationService {
              severity = EXCLUDED.severity, summary = EXCLUDED.summary, expected = EXCLUDED.expected, observed = EXCLUDED.observed,
              payment_intent_id = EXCLUDED.payment_intent_id, last_seen_run_id = EXCLUDED.last_seen_run_id, last_seen_at = now(),
              status = 'open', resolved_at = NULL,
-             reopen_count = finance_reconciliation_findings.reopen_count + CASE WHEN finance_reconciliation_findings.status = 'resolved' THEN 1 ELSE 0 END`,
+             reopen_count = finance_reconciliation_findings.reopen_count + CASE WHEN finance_reconciliation_findings.status = 'resolved' THEN 1 ELSE 0 END
+           RETURNING finding_id`,
           [`fin-fnd-${randomUUID()}`, tenantId, memorySpace, key, d.kind, d.severity, d.subject_type, d.subject_id, d.payment_intent_id, d.summary.slice(0, 500),
             JSON.stringify(d.expected), JSON.stringify(d.observed), runId]
         );
-        if (prior === undefined) fresh.push({ draft: d, reopened: false });
-        else if (prior === "resolved") fresh.push({ draft: d, reopened: true });
+        const findingId = String((upserted.rows[0] as { finding_id: string }).finding_id);
+        if (prior === undefined) fresh.push({ draft: d, reopened: false, findingId });
+        else if (prior === "resolved") fresh.push({ draft: d, reopened: true, findingId });
       }
 
       // Lukk funn innenfor sjekkene som faktisk kjørte og som ikke lenger gjelder.
@@ -641,35 +666,75 @@ export class FinanceReconciliationService {
         findings_open: counts.n, findings_new: fresh.filter((f) => !f.reopened).length, findings_reopened: fresh.filter((f) => f.reopened).length,
         findings_resolved: resolved.rowCount ?? 0
       };
+      // Kun nye/gjenåpnede funn (warning/critical) varsles - samme funn varsles ikke hver natt. Listen bokføres i SAMME transaksjon, så den overlever at prosessen dør før sendingen.
+      const pending = await this.takePendingAlert(client, tenantId, memorySpace, fresh.filter((f) => f.draft.severity !== "info").map((f) => f.findingId));
       await client.query(
         `UPDATE finance_reconciliation_runs SET status = 'completed', finished_at = now(), checks = $3::jsonb, summary = $4::jsonb WHERE run_id = $1 AND tenant_id = $2`,
-        [runId, tenantId, JSON.stringify(checks), JSON.stringify(summary)]
+        [runId, tenantId, JSON.stringify(checks), JSON.stringify(pending.length === 0 ? summary : { ...summary, pending_alert: pending })]
       );
-      return { fresh, summary };
+      return { fresh, summary, pending: pending.length };
     });
 
-    // Varsling UTENFOR transaksjonen. Kun nye/gjenåpnede funn (warning/critical) varsles - samme funn varsles ikke hver natt.
-    const alertable = result.fresh.filter((f) => f.draft.severity !== "info");
-    let notified: boolean | null = null;
-    if (alertable.length > 0 && this.deps.notifier) {
-      try {
-        await this.deps.notifier.notify({ tenant_id: tenantId, run_id: runId, text: renderAlert(tenantId, alertable) });
-        notified = true;
-      } catch (err) {
-        notified = false;
-        console.error(JSON.stringify({ msg: "finance_reconcile_notify_failed", tenant_id: tenantId, run_id: runId, error: errorCode(err) }));
-      }
-      await withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) =>
-        client.query(`UPDATE finance_reconciliation_runs SET summary = summary || $3::jsonb WHERE run_id = $1 AND tenant_id = $2`, [runId, tenantId, JSON.stringify({ notified })])
-      ).catch(() => undefined);
-    } else if (alertable.length > 0) {
-      notified = false; // funn som skulle vært varslet, men ingen varsler er koblet - synlig i rapporten, ikke stille
-    }
+    // Varsling UTENFOR transaksjonen.
+    const notified = result.pending === 0 || options.deferAlert === true ? null : (await this.deliverPendingAlert(tenantId, memorySpace, runId)).notified;
 
     return {
       run_id: runId, tenant_id: tenantId, status: "completed", checks, ...result.summary, notified,
       new_findings: result.fresh.map((f) => ({ kind: f.draft.kind, severity: f.draft.severity, summary: f.draft.summary, reopened: f.reopened }))
     };
+  }
+
+  /**
+   * Varsler som ennå ikke har kommet frem (feilet, nektet eller avbrutt mellom skriving og sending) tas over av DENNE kjøringen: listen flyttes fra eldre kjøringsrader (rekkefølgen mellom samtidige
+   * kjøringer spiller ingen rolle), slås sammen med kjøringens egne nye funn og begrenses til funn som fortsatt er åpne og skal varsles.
+   */
+  private async takePendingAlert(client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, freshIds: readonly string[]): Promise<string[]> {
+    const { rows: earlier } = await client.query(
+      `WITH old AS (SELECT run_id, summary->'pending_alert' AS ids FROM finance_reconciliation_runs WHERE tenant_id = $1 AND memory_space_id = $2 AND summary ? 'pending_alert' FOR UPDATE)
+       UPDATE finance_reconciliation_runs r SET summary = r.summary - 'pending_alert' FROM old WHERE r.tenant_id = $1 AND r.run_id = old.run_id RETURNING old.ids AS ids`,
+      [tenantId, memorySpace]
+    );
+    const candidates = new Set<string>(freshIds);
+    for (const row of earlier as Array<{ ids: string[] }>) for (const id of row.ids) candidates.add(id);
+    if (candidates.size === 0) return [];
+    const { rows } = await client.query(
+      `SELECT finding_id FROM finance_reconciliation_findings
+        WHERE tenant_id = $1 AND memory_space_id = $2 AND status = 'open' AND severity <> 'info' AND finding_id = ANY($3::text[]) ORDER BY finding_id`,
+      [tenantId, memorySpace, [...candidates]]
+    );
+    return (rows as Array<{ finding_id: string }>).map((r) => r.finding_id);
+  }
+
+  /**
+   * Sender det varselet kjøringen `runId` har til gode og bokfører utfallet. Et feilet eller nektet varsel blir STÅENDE (`summary.pending_alert`) og tas over av neste kjøring: det regnes aldri
+   * som sendt. Varselet går til EIEREN, ikke på vegne av organisasjonen: kalles utenfor enhver org-kontekst (se `reconciliation-sweep.ts`).
+   */
+  async deliverPendingAlert(tenantId: string, memorySpace: MemorySpace, runId: string): Promise<AlertDelivery> {
+    const items = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => (await client.query(
+      `SELECT f.severity, f.summary, (f.reopen_count > 0) AS reopened
+         FROM finance_reconciliation_runs r
+         JOIN finance_reconciliation_findings f ON f.tenant_id = r.tenant_id AND f.memory_space_id = r.memory_space_id AND (r.summary->'pending_alert') ? f.finding_id
+        WHERE r.tenant_id = $1 AND r.memory_space_id = $2 AND r.run_id = $3 AND f.status = 'open'
+        ORDER BY f.first_seen_at, f.finding_key`, [tenantId, memorySpace, runId]
+    )).rows as AlertItem[]);
+    if (items.length === 0) return { notified: null };
+
+    let failure: unknown;
+    if (this.deps.notifier) {
+      try {
+        await this.deps.notifier.notify({ tenant_id: tenantId, run_id: runId, text: renderAlert(tenantId, items) });
+      } catch (err) {
+        failure = err;
+        console.error(JSON.stringify({ msg: "finance_reconcile_notify_failed", tenant_id: tenantId, run_id: runId, error: errorCode(err) }));
+      }
+    }
+    // uten koblet varsler: notified=false (funnene skulle vært varslet - synlig i rapporten, ikke stille), og listen blir stående
+    const delivered = this.deps.notifier !== undefined && failure === undefined;
+    await withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => client.query(
+      `UPDATE finance_reconciliation_runs SET summary = (CASE WHEN $3::boolean THEN summary - 'pending_alert' ELSE summary END) || jsonb_build_object('notified', $3::boolean)
+        WHERE run_id = $1 AND tenant_id = $2`, [runId, tenantId, delivered]
+    )).catch(() => undefined);
+    return { notified: delivered, ...(failure === undefined ? {} : { error: failure }) };
   }
 
   /** Setter `RECONCILE_*`-flagg på intensjoner med åpne funn (warning/critical) og fjerner dem fra intensjoner uten. Rører aldri andre flagg. */
@@ -761,10 +826,10 @@ function errorCode(err: unknown): string {
   return raw.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, 80);
 }
 
-function renderAlert(tenantId: string, items: ReadonlyArray<{ draft: ReconciliationFindingDraft; reopened: boolean }>): string {
-  const sorted = [...items].sort((a, b) => SEVERITY_RANK[b.draft.severity] - SEVERITY_RANK[a.draft.severity]);
-  const critical = sorted.filter((i) => i.draft.severity === "critical").length;
-  const lines = sorted.slice(0, 10).map((i) => `- [${i.draft.severity === "critical" ? "KRITISK" : "advarsel"}${i.reopened ? ", gjenåpnet" : ""}] ${i.draft.summary}`);
+function renderAlert(tenantId: string, items: ReadonlyArray<AlertItem>): string {
+  const sorted = [...items].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
+  const critical = sorted.filter((i) => i.severity === "critical").length;
+  const lines = sorted.slice(0, 10).map((i) => `- [${i.severity === "critical" ? "KRITISK" : "advarsel"}${i.reopened ? ", gjenåpnet" : ""}] ${i.summary}`);
   // WP-HARD1 (review A, L1): kuttet uten å dele et surrogatpar (en emoji over grense 3 800 ga et ensomt surrogat og `request_digest_invalid:lone_surrogate` i `enforce`).
   return clipUtf16Safe([
     `Finansavstemming (${tenantId}): ${items.length} nye/gjenåpnede funn (${critical} kritiske)`,

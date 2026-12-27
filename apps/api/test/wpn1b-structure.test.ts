@@ -138,9 +138,17 @@ describe("C: ingen produksjonskode overstyrer eller fjerner modellen på et nøs
 });
 
 describe("D: hvem kan nå finansmodulens kjøretid uten om ToolGateway-låsen", () => {
-  it("kun komposisjonsroten, eierens ruter, workeren, personlig-økonomi-ledningen, Finans-senteret og org-budsjettets oppstartskobling og eier-CLI importerer VERDIER fra `@jarvis/finance` (typeimporter er fri); ingen modellnåbar modul gjør det", () => {
+  /** Verdinavnene en fil importerer fra `@jarvis/finance` (typeimporter er utelatt). */
+  const names = (rel: string): string[] =>
+    [...code(read(rel)).matchAll(/import\s+(?!type\b)\{([^}]*)\}\s*from\s*"@jarvis\/finance"/g)]
+      .flatMap((m) => (m[1] as string).split(",").map((part) => part.trim()).filter((part) => part !== "" && !part.startsWith("type ")))
+      .sort();
+
+  it("kun komposisjonsroten, eierens ruter, workeren, personlig-økonomi-ledningen, Finans-senteret, org-budsjettets oppstartskobling og eier-CLI og avstemmingsvarslet importerer VERDIER fra `@jarvis/finance` (typeimporter er fri); ingen modellnåbar modul gjør det", () => {
     expect(countBy(/import\s+(?!type\b)[^;]*?from\s+"@jarvis\/finance"/gs)).toEqual({
       "apps/api/src/control-center/finance.ts": 1,
+      // WP-F1/MC-9: avstemmingsvarslet (kun komposisjonsroten) kaster finans-modulens «kanal ikke satt opp»-feil - hva det får importere er låst i testen under
+      "apps/api/src/finance-alert-notifier.ts": 1,
       // WP-MC10: eier-CLI-en (egen prosess via `migrate`, ingen modell) og oppstartskoblingen (kun komposisjonsroten) - hva de får importere er låst i testen under
       "apps/api/src/finance-budget-cli.ts": 1,
       "apps/api/src/finance-org-wiring.ts": 1,
@@ -151,11 +159,12 @@ describe("D: hvem kan nå finansmodulens kjøretid uten om ToolGateway-låsen", 
     });
   });
 
+  it("avstemmingsvarslet importerer kun feiltypen for «kanal ikke satt opp» (ingen tjeneste eller transport som kan utføre en pengehandling), og brukes kun av komposisjonsroten", () => {
+    expect(names("apps/api/src/finance-alert-notifier.ts")).toEqual(["FinanceAlertChannelNotConfiguredError"]);
+    expect(Object.keys(countBy(/from\s+"\.\/finance-alert-notifier\.ts"/g))).toEqual(["apps/api/src/main.ts"]);
+  });
+
   it("WP-MC10: org-budsjettets CLI og kobling importerer kun budsjettets admin-, revisjons- og probefunksjoner (ingen tjeneste eller transport som kan utføre en pengehandling), og brukes kun av sine inngangspunkter", () => {
-    const names = (rel: string): string[] =>
-      [...code(read(rel)).matchAll(/import\s+(?!type\b)\{([^}]*)\}\s*from\s*"@jarvis\/finance"/g)]
-        .flatMap((m) => (m[1] as string).split(",").map((part) => part.trim()).filter((part) => part !== "" && !part.startsWith("type ")))
-        .sort();
     expect(names("apps/api/src/finance-budget-cli.ts")).toEqual(["financeBudgetTenantExists", "listFinanceBudgets", "publishFinanceBudgetVersion"]);
     expect(names("apps/api/src/finance-org-wiring.ts")).toEqual(["PgFinanceOrgAuditSink", "probeFinanceBudgetSchema"]);
     expect(Object.keys(countBy(/from\s+"\.\/finance-budget-cli\.ts"/g))).toEqual(["apps/api/src/finance-budget-main.ts"]);

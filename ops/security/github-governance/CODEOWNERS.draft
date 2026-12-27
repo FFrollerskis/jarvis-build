@@ -162,6 +162,7 @@ policy.ts @PLATFORM-OPERATOR
 /modules/erasure/src/ @PLATFORM-OPERATOR
 /packages/contracts/src/program/ @PLATFORM-OPERATOR
 /modules/growth/src/write/ @PLATFORM-OPERATOR
+/modules/core/src/ai-egress/ @PLATFORM-OPERATOR
 /apps/api/src/authority-* @PLATFORM-OPERATOR
 /apps/api/src/cloud-* @PLATFORM-OPERATOR
 /apps/api/src/company-lock-* @PLATFORM-OPERATOR
@@ -184,6 +185,7 @@ policy.ts @PLATFORM-OPERATOR
 /modules/tool-gateway/src/credential-* @PLATFORM-OPERATOR
 /modules/tasks/src/job-* @PLATFORM-OPERATOR
 /apps/api/src/platform-secrets-* @PLATFORM-OPERATOR
+/apps/api/src/ai-egress-* @PLATFORM-OPERATOR
 /apps/api/src/finance-org-wiring.ts @PLATFORM-OPERATOR
 /apps/api/src/history-levels.ts @PLATFORM-OPERATOR
 /apps/api/src/job-model-relay.ts @PLATFORM-OPERATOR
@@ -481,4 +483,16 @@ vitest.system.config.ts @PLATFORM-OPERATOR
 /modules/vision/src/sweep.ts @PLATFORM-OPERATOR
 /modules/vision/src/embeddings.ts @PLATFORM-OPERATOR
 /modules/vision/src/ha-source.ts @PLATFORM-OPERATOR
+/packages/contracts/src/ai-egress.ts @PLATFORM-OPERATOR
+/apps/voice-gateway/src/speech-egress.ts @PLATFORM-OPERATOR
+/apps/api/src/org-runtime-wiring.ts @PLATFORM-OPERATOR
+/modules/core/src/services/org-direct-write.ts @PLATFORM-OPERATOR
+/apps/api/test/wpmc6b-ai-callsites.test.ts @PLATFORM-OPERATOR
+/apps/api/test/wpmc9-startup-wiring.test.ts @PLATFORM-OPERATOR
+/apps/api/test/wpmc9-guards.test.ts @PLATFORM-OPERATOR
+/apps/api/test/wpmc9d-direct-writers.test.ts @PLATFORM-OPERATOR
+/apps/api/test/support/org-direct-writers.ts @PLATFORM-OPERATOR
+/apps/api/test/support/org-runtime-ast.ts @PLATFORM-OPERATOR
+/apps/api/test/support/route-auth-ast.ts @PLATFORM-OPERATOR
+/apps/voice-gateway/test/wpmc6b-voice-egress.test.ts @PLATFORM-OPERATOR
 /node_modules/ @PLATFORM-OPERATOR
