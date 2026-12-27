@@ -398,6 +398,10 @@ FakeWorld og embedded Postgres. Ikke bevist:
   delegerte ruter.
 - **Tid:** api-ets rategrenser holder en referanse til `Date.now` fra oppstart. En flyt som flytter klokken og sender flere forespørsler bruker
   `earlyClock: true` (forskyvningen lastes før applikasjonen) eller starter api-et på nytt etter tidsflyttet.
+- **Strukturerte modellkall:** kunnskapssynken går av seg selv ca. 20 s etter at workeren starter, og entitetspasset er et strukturert kall som spiser
+  neste manussteg. En flyt som setter opp `scriptStructured` for minneuttrekket venter den ut først (`firstKnowledgeSync` i `test/support/full-flow.ts`).
+- **XX-03 og eierhandlinger:** `/infra/pause|degrade|resume` er bundet til personen (D-41): eieren får utføre dem også fra bedriftstenanten; en annen
+  person nektes. `/recovery/*` prøves alltid sist, fordi en egen forespørsel nedgraderer avsenderens enheter.
 
 ### Kjente hull (ruter)
 
