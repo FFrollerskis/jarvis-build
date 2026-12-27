@@ -57,7 +57,9 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
   (`vendors/google.ts`: OAuth-token, Gmail- og Kalender-lesing) og GitHub (`vendors/github.ts`: repo, pull requests og issues, kun GET). WP-MC7b la til Stripe
   (`vendors/stripe.ts`: kun `POST`/`GET /v1/refunds`). WP-SYS5 la til Slack (`vendors/slack.ts`: `chat.postMessage`, `chat.delete`, `conversations.history`/`replies`),
   Twilio (`vendors/twilio.ts`: kun `POST .../Messages.json`), Google Contacts-listing (People API, i `vendors/google.ts`) og en feilbryter i Telegram-fakeen
-  (`failNext`). Hver fake modellerer KUN det
+  (`failNext`). WP-SYS9 la til Home Assistant (`vendors/homeassistant.ts`: `GET /ha/api/states/<id>` og tjenestekallene for lås, alarm og port, med brytere for feil, fastkjøring og overgangstilstander;
+  brukes via `JARVIS_HA_BASE_URL=<world>/ha`), Brave-websøk (`vendors/brave.ts`: kun `GET /res/v1/web/search`, verten rutes av preloaden, fake-id `WS`) og tekstvedlegg i Gmail-meldinger
+  (i `vendors/google.ts`). Hver fake modellerer KUN det
   produksjonskodens egen transport sender og leser; filhodet sier hva som er lest i koden, hva som er sitert fra leverandørens dokumentasjon (med URL, lesedato og
   ordrett sitat) og hva som er `NOT VERIFIED`. En fake beviser vår side av kontrakten, aldri leverandørens oppførsel.
 - Utgående trafikk fra api og worker blokkeres og logges av preloaden, **per vektor og bevist per vektor** (ikke «alt»): `fetch`, sockets
@@ -344,8 +346,7 @@ samtaler, transkript er ikke bygget og samtaler gir intet CRM-notat. Det trengs 
 ### Kjente hull (SYS4: minne- og kunnskapsflyter)
 
 ME-01, ME-03, ME-04, ME-05 og ME-06 er `tested` (hver grønn minst tre ganger på rad). ME-02 og KN-01 står `planned` med delbevis (`partialProof`): flytfilene kjører og beviser den
-koblede delen, men radtittelen dekker mer (ME-02: e-postvedlegg og web-innhold er ikke dekket, og at instrukstekst ikke gir verktøykall i det hele tatt er ikke vist, bare at en skriving stopper på
-bekreftelse; KN-01: påstandsskriving har ingen nåbar vei). Flytene ligger i `test/flows/memory/`.
+koblede delen, men radtittelen dekker mer (ME-02: se «Kjente hull (SYS9: hjemmekritisk og ubetrodd innhold)»; KN-01: påstandsskriving har ingen nåbar vei). Flytene ligger i `test/flows/memory/`.
 
 - **Gjenoppretting (ME-05)** bruker ekte `pg_dump`/`pg_restore` (verten må ha `postgresql-client`, hovedversjon 16 eller nyere), den ekte `migrate`-inngangen og eier-CLI-en `modules/watchdog/scripts/reapply-erasures.ts`,
   startet av harnessen. Etter en `pg_dump`-gjenoppretting til en ny database stopper `migrate` til slettingene er gjenanvendt (et EGET eierskritt, `docs/DATA_ERASURE.md` §8). Gjenoppretting over samme database, en fysisk
@@ -376,6 +377,17 @@ Flytene ligger i `test/flows/policy/`.
 - **PO-07.** En autonomi-binding har ingen produktvei: `situations` er ikke på modellflaten, det finnes ingen rute, og executive videresender bare tilbakekallingen. Flyten legger bindingene og
   situasjonene i stadiet `suggest` inn som databaseadministrator (`suggest` nås ellers bare fra hjemmesignaler og de daglige sveipene). Tilbakekalling gjelder kallerens eget minnerom.
 - **Fakene** er utvidet med Drive-navnebytte (Google) og et tilbakeholdt svar (Slack); begge er `NOT VERIFIED` mot leverandørenes dokumentasjon.
+
+### Kjente hull (SYS9: hjemmekritisk og ubetrodd innhold)
+
+ME-02 og PE-01 står `planned` med delbevis (`partialProof`). ME-02 ligger i `test/flows/memory/`, PE-01 i `test/flows/personal/`.
+
+- **PE-01.** Lås, alarm og port går gjennom forhåndsvisning, klasse D med step-up, readback og avstemming mot Home Assistant-faken. Bil har ingen valgt leverandør (D-64-porten) og feiler lukket: den
+  delen av raden er ikke bevist. De gamle `home-assistant`-handlingene `lock_set`/`alarm_set` krever step-up (D-534 b); ingen produksjonsinngang når dem, så det er bevist ved verktøyporten (enhetstest)
+  og register-vakten, ikke i flyten.
+- **ME-02.** E-post (kropp og tekstvedlegg), websøk og innlimt tekst blir ubetrodde data eller karantene. Ikke vist: at instrukstekst aldri gir noe verktøykall i det hele tatt (bare at skriving stopper
+  på bekreftelse og at lås- og alarmverktøy ikke finnes for modellen), webinnhold hentet via browser-gateway (browser er ikke på modellflaten) og radmerking av innlimt tekst (PARTIAL).
+- **Fakene** (Home Assistant, Brave, Gmail-vedlegg) følger adapternes egen transport; Brave-faken og vedleggene er `NOT VERIFIED` mot leverandørenes dokumentasjon.
 
 ### Kjente hull (ruter)
 
