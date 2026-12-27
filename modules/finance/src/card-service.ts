@@ -210,13 +210,13 @@ export class CardService {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const existing = await client.query(`SELECT * FROM provider_cards WHERE tenant_id = $1 AND idempotency_key = $2`, [tenantId, input.idempotency_key]);
       if (existing.rows.length > 0) return rowToCard(existing.rows[0] as Record<string, unknown>);
-      // Koblinger må ligge i kortets eget område (RLS viser kun det): fremmednøkkelen har ingen rom-kolonne, så en kobling til et annet område ville blitt godtatt av databasen og stå i veien for slettingen av det området.
+      // Koblinger må ligge i kortets eget område: fremmednøkkelen har ingen rom-kolonne, så en kobling til et annet område ville blitt godtatt av databasen og stå i veien for slettingen av det området.
       if (input.commitment_id) {
-        const commitment = await client.query(`SELECT 1 FROM finance_recurring_commitments WHERE tenant_id = $1 AND commitment_id = $2`, [tenantId, input.commitment_id]);
+        const commitment = await client.query(`SELECT 1 FROM finance_recurring_commitments WHERE tenant_id = $1 AND commitment_id = $2 AND memory_space_id = $3`, [tenantId, input.commitment_id, memorySpace]);
         if (commitment.rows.length === 0) throw new CommitmentNotFoundError(input.commitment_id);
       }
       if (input.campaign_id) {
-        const campaign = await client.query(`SELECT 1 FROM marketing_campaigns WHERE tenant_id = $1 AND campaign_id = $2`, [tenantId, input.campaign_id]);
+        const campaign = await client.query(`SELECT 1 FROM marketing_campaigns WHERE tenant_id = $1 AND campaign_id = $2 AND memory_space_id = $3`, [tenantId, input.campaign_id, memorySpace]);
         if (campaign.rows.length === 0) throw new Error("campaign_not_found");
       }
       const cardId = `card-${randomUUID()}`;

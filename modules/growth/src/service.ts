@@ -507,8 +507,8 @@ export class GrowthService {
 
   async createExperiment(tenantId: string, memorySpace: MemorySpace, input: CreateExperimentInput): Promise<Experiment> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      // Kampanjen må ligge i eksperimentets eget område (RLS viser kun det): fremmednøkkelen har ingen rom-kolonne.
-      if (input.campaign_id && !(await this.readForUpdate(client, tenantId, input.campaign_id, false))) throw new Error("campaign_not_found");
+      // Kampanjen må ligge i eksperimentets eget område: fremmednøkkelen har ingen rom-kolonne.
+      if (input.campaign_id) await assertCampaignInRoom(client, tenantId, memorySpace, input.campaign_id);
       const experiment_id = `grw-ex-${randomUUID()}`;
       const { rows } = await client.query(
         `INSERT INTO marketing_experiments (experiment_id, tenant_id, memory_space_id, campaign_id, name, hypothesis, owner_person_id)
@@ -714,10 +714,10 @@ export class GrowthService {
     }
   ): Promise<CampaignActionRecommendation> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      // Kampanjen og sløyfen må ligge i anbefalingens eget område (RLS viser kun det): fremmednøklene har ingen rom-kolonne.
-      if (!(await this.readForUpdate(client, tenantId, input.campaign_id, false))) throw new Error("campaign_not_found");
+      // Kampanjen og sløyfen må ligge i anbefalingens eget område: fremmednøklene har ingen rom-kolonne.
+      await assertCampaignInRoom(client, tenantId, memorySpace, input.campaign_id);
       if (input.open_loop_id !== null) {
-        const loop = await client.query(`SELECT 1 FROM business_open_loops WHERE tenant_id = $1 AND open_loop_id = $2`, [tenantId, input.open_loop_id]);
+        const loop = await client.query(`SELECT 1 FROM business_open_loops WHERE tenant_id = $1 AND open_loop_id = $2 AND memory_space_id = $3`, [tenantId, input.open_loop_id, memorySpace]);
         if (loop.rows.length === 0) throw new Error("open_loop_not_found");
       }
       const { recommendation } = await upsertActionRecommendationRow(client, tenantId, memorySpace, input);
@@ -1278,6 +1278,12 @@ function canonicalJson(value: unknown): string {
     return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`).join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+/** En oppgitt kampanje må ligge i samme område som raden som kobles til den. */
+async function assertCampaignInRoom(client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, campaignId: string): Promise<void> {
+  const { rows } = await client.query(`SELECT 1 FROM marketing_campaigns WHERE tenant_id = $1 AND campaign_id = $2 AND memory_space_id = $3`, [tenantId, campaignId, memorySpace]);
+  if (rows.length === 0) throw new Error("campaign_not_found");
 }
 
 async function insertCampaign(client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, input: CreateCampaignInput): Promise<Campaign> {

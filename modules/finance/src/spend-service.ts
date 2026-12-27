@@ -23,9 +23,9 @@ import type {
   SpendSyncResult
 } from "./spend-types.ts";
 
-/** En oppgitt betalingsintensjon må ligge i samme område som raden som kobles til den (RLS viser kun det): fremmednøkkelen har ingen rom-kolonne. */
-async function assertPaymentIntentInRoom(client: pg.PoolClient, tenantId: string, paymentIntentId: string): Promise<void> {
-  const { rows } = await client.query(`SELECT 1 FROM payment_intents WHERE tenant_id = $1 AND payment_intent_id = $2`, [tenantId, paymentIntentId]);
+/** En oppgitt betalingsintensjon må ligge i samme område som raden som kobles til den: fremmednøkkelen har ingen rom-kolonne. */
+async function assertPaymentIntentInRoom(client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, paymentIntentId: string): Promise<void> {
+  const { rows } = await client.query(`SELECT 1 FROM payment_intents WHERE tenant_id = $1 AND payment_intent_id = $2 AND memory_space_id = $3`, [tenantId, paymentIntentId, memorySpace]);
   if (rows.length === 0) throw new PaymentIntentNotFoundError(paymentIntentId);
 }
 
@@ -114,7 +114,7 @@ export class SpendService {
   async createCommitment(tenantId: string, memorySpace: MemorySpace, input: CreateRecurringCommitmentInput): Promise<FinanceRecurringCommitment> {
     this.validateCommitmentInput(input);
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      if (input.payment_intent_id) await assertPaymentIntentInRoom(client, tenantId, input.payment_intent_id);
+      if (input.payment_intent_id) await assertPaymentIntentInRoom(client, tenantId, memorySpace, input.payment_intent_id);
       const commitmentId = `fin-rc-${randomUUID()}`;
       const { rows } = await client.query(
         `INSERT INTO finance_recurring_commitments
@@ -214,7 +214,7 @@ export class SpendService {
   async createProcurementItem(tenantId: string, memorySpace: MemorySpace, input: CreateProcurementItemInput): Promise<FinanceProcurementItem> {
     this.validateProcurementInput(input);
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      if (input.payment_intent_id) await assertPaymentIntentInRoom(client, tenantId, input.payment_intent_id);
+      if (input.payment_intent_id) await assertPaymentIntentInRoom(client, tenantId, memorySpace, input.payment_intent_id);
       const procurementItemId = `fin-pr-${randomUUID()}`;
       const { rows } = await client.query(
         `INSERT INTO finance_procurement_items

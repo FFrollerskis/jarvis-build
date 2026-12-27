@@ -115,6 +115,15 @@ async function planDocumentDerivedRows(
   add(result, "claim_evidence", await run(client, mode, "claim_evidence", tenantAnd, values));
 }
 
+/**
+ * Uttrykkene `business_open_loops` slettes med når et rom slettes (ett smalt per kobling, se kommentarene ved hvert kall). En sløyfe som ikke treffer noen av dem (en ren CRM-sløyfe) blir stående, så en peker til den
+ * fra et annet rom beholdes også (`planCrossRoomLinks`). Typen binder kallene til listen: et nytt uttrykk må inn her.
+ */
+const OPEN_LOOP_DELETIONS = [
+  "ticket_id IS NOT NULL", "contract_id IS NOT NULL", "product_item_id IS NOT NULL", "campaign_id IS NOT NULL", "finance_spend_record_id IS NOT NULL", "finance_recurring_commitment_id IS NOT NULL",
+  "finance_procurement_item_id IS NOT NULL", "payment_intent_id IS NOT NULL", "operations_task_id IS NOT NULL", "loop_type = 'customer_churn_risk'"
+] as const;
+
 /** Ét memory_space (allerede satt som RLS-kontekst av kalleren) - alle tabeller filtrert direkte på (tenant_id, space). */
 async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenantId: string, space: string): Promise<ScopePlanResult> {
   const result = empty();
@@ -124,7 +133,7 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // for de neste, så slettingen teller den ÉN gang. Tellemodus må gjøre det samme: ellers teller forhåndsvisningen raden flere ganger og avviker fra det som faktisk slettes (og kontrollen mot det bekreftede antallet,
   // `expectedCounts` i `executeErasure`, ville avvist en helt vanlig sletting).
   const loopPredicates: string[] = [];
-  const openLoops = async (predicate: string): Promise<void> => {
+  const openLoops = async (predicate: (typeof OPEN_LOOP_DELETIONS)[number]): Promise<void> => {
     const earlier = mode === "count" ? loopPredicates.map((p) => ` AND NOT (${p})`).join("") : "";
     add(result, "business_open_loops", await run(client, mode, "business_open_loops", `tenant_id = $1 AND memory_space_id = $2 AND ${predicate}${earlier}`, tv));
     loopPredicates.push(predicate);
@@ -619,10 +628,10 @@ async function entitiesToEraseWithSpace(client: pg.PoolClient, tenantId: string,
     if (other === space) continue;
     await setSpaceContext(client, tenantId, [other]);
     const used = await client.query<{ entity_id: string }>(
-      `SELECT entity_id FROM memory_item_entities WHERE tenant_id = $1 AND entity_id = ANY($2::text[])
-       UNION SELECT from_entity FROM relations WHERE tenant_id = $1 AND from_entity = ANY($2::text[])
-       UNION SELECT to_entity FROM relations WHERE tenant_id = $1 AND to_entity = ANY($2::text[])`,
-      [tenantId, unused]
+      `SELECT entity_id FROM memory_item_entities WHERE tenant_id = $1 AND entity_id = ANY($2::text[]) AND space = $3
+       UNION SELECT from_entity FROM relations WHERE tenant_id = $1 AND from_entity = ANY($2::text[]) AND space = $3
+       UNION SELECT to_entity FROM relations WHERE tenant_id = $1 AND to_entity = ANY($2::text[]) AND space = $3`,
+      [tenantId, unused, other]
     );
     const taken = new Set(used.rows.map((r) => r.entity_id));
     unused = unused.filter((id) => !taken.has(id));
@@ -634,7 +643,7 @@ async function entitiesToEraseWithSpace(client: pg.PoolClient, tenantId: string,
 async function planEntitiesById(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, ids: readonly string[]): Promise<void> {
   for (const room of everyRoom(await tenantSpaces(client, tenantId))) {
     await setSpaceContext(client, tenantId, [room]);
-    add(result, "entities", await run(client, mode, "entities", "tenant_id = $1 AND entity_id = ANY($2::text[])", [tenantId, ids]));
+    add(result, "entities", await run(client, mode, "entities", "tenant_id = $1 AND entity_id = ANY($2::text[]) AND space = $3", [tenantId, ids, room]));
   }
 }
 
@@ -666,7 +675,9 @@ async function planCrossRoomLinks(client: pg.PoolClient, mode: Mode, result: Sco
   for (const room of removed) {
     await setSpaceContext(client, tenantId, [room]);
     for (const [parent, column] of new Map(CROSS_ROOM_LINKS.map((link) => [link.parent, link.column]))) {
-      const found = await client.query<{ id: string }>(`SELECT ${column} AS id FROM ${parent} WHERE tenant_id = $1 AND memory_space_id = $2`, [tenantId, room]);
+      // Mål er bare radene slettingen faktisk tar: av sløyfene kun dem uttrykkene over treffer.
+      const taken = parent === "business_open_loops" ? ` AND (${OPEN_LOOP_DELETIONS.join(" OR ")})` : "";
+      const found = await client.query<{ id: string }>(`SELECT ${column} AS id FROM ${parent} WHERE tenant_id = $1 AND memory_space_id = $2${taken}`, [tenantId, room]);
       targets.push({ room, parent, ids: found.rows.map((r) => r.id) });
     }
   }

@@ -155,6 +155,8 @@ beforeAll(async () => {
     const source = await bareEntity(tenant, "home", "Relasjonskilde");
     await relate(tenant, "personal", await entityId(tenant, "Kun Personlig"), target);
     await relate(tenant, "personal", source, await entityId(tenant, "Kun Personlig"));
+    // En entitet rommet eier uten en eneste lenke eller relasjon: bare raden selv knytter den til rommet.
+    await bareEntity(tenant, "personal", "Foreldreløs");
   }
 }, 240_000);
 
@@ -170,7 +172,7 @@ describe("sletting av ett minneområde når entiteter deles med andre rom", () =
 
   it("oppsettet: entitetene ligger i rommet de først ble nevnt i og brukes på tvers", async () => {
     expect(await names(A)).toEqual([
-      { name: "Dagboka", space: "personal" }, { name: "Delt Verksted", space: "personal" }, { name: "Felles Rørlegger", space: "home" }, { name: "Hjemmeklubben", space: "home" },
+      { name: "Dagboka", space: "personal" }, { name: "Delt Verksted", space: "personal" }, { name: "Felles Rørlegger", space: "home" }, { name: "Foreldreløs", space: "personal" }, { name: "Hjemmeklubben", space: "home" },
       { name: "Kun Personlig", space: "personal" }, { name: "Legesenteret", space: "health" }, { name: "Notatboka", space: "personal" }, { name: "Relasjonskilde", space: "home" }, { name: "Relasjonsmål", space: "home" }
     ]);
     bystander = await names(B);
@@ -184,10 +186,25 @@ describe("sletting av ett minneområde når entiteter deles med andre rom", () =
     for (const room of ["personal", "home", "health", "project", "business", "guest", "shared"]) expect(contexts, room).toContain(room);
   });
 
+  it("oppslagene bærer rommet selv: entitetene som telles er de samme uten radsikkerhet", async () => {
+    const counted = async (pool: pg.Pool): Promise<number | undefined> => {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        return (await planScope(client, "count", { type: "memory_space", tenant_id: B, memory_space_id: "personal" })).recordCounts.entities;
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+    };
+    expect(await counted(app)).toBe(4);
+    expect(await counted(admin)).toBe(4);
+  });
+
   it("`personal`: fullfører; delte entiteter beholdes med lenkene i de andre rommene, entiteter ingen andre bruker forsvinner (også de som ligger i `home`)", async () => {
     const before = { home: await roomRows(A, "home"), health: await roomRows(A, "health"), project: await roomRows(A, "project") };
     const counts = await eraseRoom(A, "personal");
-    expect(counts.entities).toBe(3); // «Kun Personlig», «Relasjonskilde» og «Relasjonsmål»
+    expect(counts.entities).toBe(4); // «Foreldreløs», «Kun Personlig», «Relasjonskilde» og «Relasjonsmål»
     expect(await names(A)).toEqual([
       { name: "Dagboka", space: "personal" }, { name: "Delt Verksted", space: "personal" }, { name: "Felles Rørlegger", space: "home" }, { name: "Hjemmeklubben", space: "home" },
       { name: "Legesenteret", space: "health" }, { name: "Notatboka", space: "personal" }

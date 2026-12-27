@@ -29,7 +29,8 @@ const OWNER = "person-s26l-owner";
 const A = "s26l-a";
 const B = "s26l-b";
 const C = "s26l-c";
-const TENANTS = [A, B, C] as const;
+const D = "s26l-d";
+const TENANTS = [A, B, C, D] as const;
 const PROVENANCE = { source: "owner" as const, actor_person_id: OWNER };
 
 let stop: (() => Promise<void>) | undefined;
@@ -240,6 +241,23 @@ describe("skrivestiene godtar bare en kobling til en rad i samme område", () =>
     await growth.upsertActionRecommendation(A, "business", { ...input, campaign_id: business.campaign, open_loop_id: `ol-${A}`, detection_key: "r3" });
     expect(await count("marketing_campaign_action_recommendations WHERE tenant_id = $1", [A])).toBe(1);
   });
+
+  it("sjekkene bærer området selv: også en forbindelse utenom radsikkerheten avviser en kobling til et annet område", async () => {
+    const own = await parentsIn(A, "personal");
+    const loop = await openLoopIn(A, "business", business.campaign);
+    const open = { cards: new CardService(admin), spend: new SpendService(admin), growth: new GrowthService(admin), experiments: new ExperimentRegistryService(admin) };
+    const card = (key: string, link: { campaign_id?: string; commitment_id?: string }) => open.cards.createCard(A, "personal", { idempotency_key: key, name: "Kort", purpose: "Verktoy", card_type: "virtual", ...link });
+    const recommendation = { recommendation_type: "investigate" as const, rationale: "r", evidence: {} };
+    const before = await rowsPerRoom(A);
+    await expect(card("u-forpliktelse", { commitment_id: business.commitment })).rejects.toThrow("finance_recurring_commitment_not_found");
+    await expect(card("u-kampanje", { campaign_id: business.campaign })).rejects.toThrow("campaign_not_found");
+    await expect(open.spend.createCommitment(A, "personal", { vendor_name: "V", description: "D", cadence: "monthly", expected_amount_ore: 1, start_date: "2026-01-01", payment_intent_id: business.intent })).rejects.toThrow("payment_intent_not_found");
+    await expect(open.growth.createExperiment(A, "personal", { name: "U", campaign_id: business.campaign })).rejects.toThrow("campaign_not_found");
+    await expect(open.growth.upsertActionRecommendation(A, "personal", { ...recommendation, campaign_id: business.campaign, open_loop_id: null, detection_key: "u1" })).rejects.toThrow("campaign_not_found");
+    await expect(open.growth.upsertActionRecommendation(A, "personal", { ...recommendation, campaign_id: own.campaign, open_loop_id: loop, detection_key: "u2" })).rejects.toThrow("open_loop_not_found");
+    await expect(open.experiments.addVariant(A, "personal", personal.experiment, { variant_key: "u", label: "U", variant_kind: "creative", campaign_id: business.campaign }, PROVENANCE)).rejects.toThrow("experiment_campaign_not_found");
+    expect(await rowsPerRoom(A)).toEqual(before);
+  });
 });
 
 describe("koblinger som finnes fra før hindrer ikke slettingen", () => {
@@ -280,6 +298,22 @@ describe("koblinger som finnes fra før hindrer ikke slettingen", () => {
     for (const table of TABLES) expect(await count(`${table} WHERE tenant_id = $1 AND memory_space_id = 'business'`, [C]), table).toBe(0);
     expect(await rowsPerRoom(B)).toEqual(bystander.rows);
     expect(await linksOf(B, bystanderChildren)).toEqual(bystander.links);
+  });
+
+  it("minneområde: en ren CRM-sløyfe blir stående i det slettede området, og pekeren til den fra et annet område beholdes", async () => {
+    const target = await parentsIn(D, "business");
+    const own = await parentsIn(D, "personal");
+    const crmLoop = `ol-crm-${randomUUID()}`; // ingen typet kobling: ingen av sletteuttrykkene treffer den
+    await admin.query("INSERT INTO business_open_loops (open_loop_id, tenant_id, memory_space_id, loop_type, detection_key, reason) VALUES ($1, $2, 'business', 'overdue_followup', $1, 'r')", [crmLoop, D]);
+    const campaignLoop = await openLoopIn(D, "business", target.campaign);
+    const keepsPointer = await recommendationIn(D, "personal", own.campaign, crmLoop);
+    const losesPointer = await recommendationIn(D, "personal", own.campaign, campaignLoop);
+
+    const counts = await erase({ type: "memory_space", tenant_id: D, memory_space_id: "business" });
+
+    expect(counts.cross_room_links_removed).toBe(1);
+    expect(await recommendationsOf(D)).toEqual({ [keepsPointer]: crmLoop, [losesPointer]: null });
+    expect((await admin.query("SELECT open_loop_id AS id FROM business_open_loops WHERE tenant_id = $1 AND memory_space_id = 'business'", [D])).rows).toEqual([{ id: crmLoop }]);
   });
 
   it("tenant: koblinger i begge retninger og fra et område uten `memory_spaces`-rad", async () => {

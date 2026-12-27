@@ -42,6 +42,7 @@ let admin: pg.Pool;
 let app: pg.Pool;
 let stop: (() => Promise<void>) | undefined;
 let storage: LocalFsStorageAdapter;
+let runtimeConfig: pg.PoolConfig;
 const embeddings = new LocalHashEmbedding();
 /** Hver `jarvis.memory_spaces`-kontekst runtime-poolen har satt. */
 const contexts: string[] = [];
@@ -98,6 +99,7 @@ beforeAll(async () => {
   await runMigrations(admin);
   await admin.query("CREATE ROLE jarvis_s26 LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS");
   await admin.query("GRANT jarvis_app TO jarvis_s26");
+  runtimeConfig = { ...connection, user: "jarvis_s26", password: "pw2" };
   app = spyContexts(createPool({ ...connection, user: "jarvis_s26", password: "pw2" }));
   storage = new LocalFsStorageAdapter(await mkdtemp(join(tmpdir(), "jarvis-s26-objects-")));
 }, 300_000);
@@ -135,6 +137,17 @@ describe("lokasjonssveipet", () => {
     expect(await rooms(B)).toEqual(["guest", "personal"]);
     expect(await rooms(C)).toEqual(["shared"]);
     expect(await rooms("s26-loc-unknown")).toEqual([]);
+  });
+
+  it("romkonteksten varer bare i oppslagets egen transaksjon: forbindelsen i poolen beholder ingen", async () => {
+    const single = new pg.Pool({ ...runtimeConfig, max: 1 }); // én forbindelse, så spørringen etterpå går på den samme
+    try {
+      expect(await listSweepSpaces(single, A, ["location_observations"])).toContain("home");
+      const { rows } = await single.query<{ rooms: string | null }>("SELECT current_setting('jarvis.memory_spaces', true) AS rooms");
+      expect(rows[0]!.rooms ?? "").toBe("");
+    } finally {
+      await single.end();
+    }
   });
 
   it("fjerner utløpte rader i alle rom med rader, også uten `memory_spaces`-rad, og lar resten stå", async () => {
