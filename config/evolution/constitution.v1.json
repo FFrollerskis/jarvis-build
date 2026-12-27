@@ -1989,6 +1989,14 @@
       "value": "apps/voice-gateway/test/wpmc6b-voice-egress.test.ts"
     },
     {
+      "kind": "exact",
+      "value": "apps/api/test/wpmc2-fix1-tasks-gate.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/voice-gateway/test/wpv2-harness.ts"
+    },
+    {
       "kind": "prefix",
       "value": "node_modules/"
     }
