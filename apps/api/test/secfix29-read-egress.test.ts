@@ -658,7 +658,9 @@ describe("tale: eierens tale i gjeldende tur", () => {
     ["småord med å regnes ikke", "pizza på torget", "Det ligger på bordet."],
     ["en bit midt i flere ord teller ikke", "terentu", "Det er en tur i dag."],
     ["norske pronomen, hjelpeverb og spørreord", "hvor kan jeg kjøpe ski", "Det kan jeg ikke vite, men hvor du er nå vet vi."],
-    ["engelske pronomen, hjelpeverb og spørreord", "how would you fix a bike", "Here is what you could do, and how they would help."]
+    ["engelske pronomen, hjelpeverb og spørreord", "how would you fix a bike", "Here is what you could do, and how they would help."],
+    ["æ er ikke a: «været» etter «var»", "været", "Det var en fin tur."],
+    ["æ er ikke a: «klær» etter «klar»", "klær", "Nå er den klar."]
   ])("%s: uten bekreftelse", async (_label, query, lastReply) => {
     await expectSent(query, lastReply);
   });
@@ -674,14 +676,13 @@ describe("tale: eierens tale i gjeldende tur", () => {
     await expectSent(`${word} sykkelverksted`, `Og ${word}.`);
   });
 
-  /** Innholdsord gir fortsatt kort, også de som foldes likt med et vanlig kort ord. Derfor er «har», «skal», «han» og «bare» ikke småord («var» og «alle» heller ikke, se radene over). */
+  /** Innholdsord gir fortsatt kort, også de som foldes likt med et vanlig kort ord. Derfor er «har», «skal» og «han» ikke småord («var» og «alle» heller ikke, se radene over). */
   it.each<[string, string, string]>([
     ["innholdsord mellom småord", "sykkel", "Du kan ha en sykkel her."],
     ["småord slått sammen med et innholdsord", "herberge", "Det er her Berge ligger."],
     ["engelsk innholdsord mellom småord", "bike shop", "You could buy a bike there."],
     ["«hår» delt i det opplest", "hår", "Det heter Hå-r."],
     ["«skål» inne i et lengre ord", "skål", "Det står en drikkeskål her."],
-    ["«bære» inne i et lengre ord", "bære", "Det handler om bærekraft."],
     ["«hån» bøyd i det opplest", "hån", "Der står hanen."]
   ])("%s: bekreftelse", async (_label, query, lastReply) => {
     await expectConfirmation(query, lastReply);
@@ -692,10 +693,7 @@ describe("tale: eierens tale i gjeldende tur", () => {
     ["ø lest opp, ö hos eieren", "Göteborg", "Toget går til Gøteborg."],
     ["ø hos eieren, ö lest opp i en sammenskriving", "Malmø", "Neste tog går fra Malmö-terminalen."],
     ["ø lest opp, o hos eieren", "Tromso", "Vi flyr til Tromsø."],
-    ["æ hos eieren, ä lest opp", "Jæmtland", "Hytta ligger i Jämtland."],
-    ["ä hos eieren, æ lest opp", "Jämtland", "Hytta ligger i Jæmtland."],
-    ["stor Ø i det opplest", "Goteborg", "Toget går til GØTEBORG."],
-    ["stor Æ i det opplest", "Jamtland", "Hytta ligger i JÆMTLAND."]
+    ["stor Ø i det opplest", "Goteborg", "Toget går til GØTEBORG."]
   ])("bokstavfolding, %s: bekreftelse", async (_label, query, lastReply) => {
     await expectConfirmation(query, lastReply);
   });

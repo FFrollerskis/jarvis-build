@@ -162,7 +162,7 @@ export function ownerWordsOnly(value: string, ownerMessage: string | undefined):
 // WP-SECFIX29: transkripsjon er et svakere bevis enn skrevne ord (feiltolkning, andre stemmer, opplesning, ekko). Sifre, lenker, adresser og stier teller aldri fra tale ...
 const NEVER_FROM_SPEECH = /[\p{N}@/\\]|\p{L}\.\p{L}/u;
 // ... og heller ikke ord som kan ha blitt lest opp i de siste turene. Småordene står i nesten hvert svar og bærer ikke innhold, så de regnes ikke.
-// «var», «alle», «har», «skal», «han» og «bare» mangler med vilje: etter foldingen er de like innholdsord («vår», «allé», «hår», «skål», «hån», «bære»).
+// «var», «alle», «har», «skal» og «han» mangler med vilje: etter foldingen er de like innholdsord («vår», «allé», «hår», «skål», «hån»).
 const FUNCTION_WORDS: ReadonlySet<string> = new Set(
   [
     "og i på en et ei er det den de til for med om av som å at fra ved eller men ikke the a an of in on and or for is with",
@@ -182,8 +182,8 @@ const asRead = (text: string): string => text.normalize("NFKC").replace(UNSEEN, 
 const comparedParts = (text: string): string[] => [...new Set([...contentParts(text), ...contentParts(asRead(text))])];
 
 // I tillegg en grovere sammenligningsform for begge sider, så orddeling, tall og tegn inne i et ord ikke skiller det som ble lest opp fra det talegjenkjenningen skriver: uten aksenter og andre kombinasjonstegn,
-// med ø som o og æ som a (så svensk og norsk skrivemåte av et navn teller likt), med bokstaver fra andre alfabeter som ser ut som latinske byttet ut, delt på alt som ikke er en bokstav - og sammenlignet som enheter
-// (hvert ord og hver sammenskriving av to og tre naboord).
+// med ø som o (så «Göteborg», «Gøteborg» og «Goteborg» teller likt; æ beholdes, ellers ga «været» kort etter «var»), med bokstaver fra andre alfabeter som ser ut som latinske byttet ut, delt på alt som ikke er en
+// bokstav - og sammenlignet som enheter (hvert ord og hver sammenskriving av to og tre naboord).
 /** Kyrilliske og greske bokstaver (kodepunkter) som ser ut som den latinske bokstaven foran. */
 const LOOK_ALIKES: Readonly<Record<string, ReadonlyArray<number>>> = {
   a: [0x410, 0x430, 0x391, 0x3b1], b: [0x412, 0x432, 0x42c, 0x44c, 0x392, 0x3b2], c: [0x421, 0x441], d: [0x500, 0x501], e: [0x415, 0x435, 0x395, 0x3b5], h: [0x41d, 0x43d, 0x4ba, 0x4bb, 0x397],
@@ -192,7 +192,7 @@ const LOOK_ALIKES: Readonly<Record<string, ReadonlyArray<number>>> = {
   x: [0x425, 0x445, 0x3a7, 0x3c7], y: [0x423, 0x443, 0x4ae, 0x4af, 0x3a5, 0x3b3], z: [0x396]
 };
 const LATIN_FOR: ReadonlyMap<string, string> = new Map(Object.entries(LOOK_ALIKES).flatMap(([latin, points]) => points.map((point): [string, string] => [String.fromCodePoint(point), latin])));
-const fold = (text: string): string => text.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[\p{Script=Cyrillic}\p{Script=Greek}]/gu, (letter) => LATIN_FOR.get(letter) ?? letter).toLocaleLowerCase("nb").replace(/ø/gu, "o").replace(/æ/gu, "a");
+const fold = (text: string): string => text.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[\p{Script=Cyrillic}\p{Script=Greek}]/gu, (letter) => LATIN_FOR.get(letter) ?? letter).toLocaleLowerCase("nb").replace(/ø/gu, "o");
 /** Alt som ikke er en bokstav skiller, og det gjør også modifikatorbokstaver (apostrofer og lignende) og usynlige fylltegn. */
 const BETWEEN_WORDS = /[\P{L}\p{Lm}\p{Default_Ignorable_Code_Point}]+/u;
 const FOLDED_FUNCTION_WORDS: ReadonlySet<string> = new Set([...FUNCTION_WORDS].map(fold));
