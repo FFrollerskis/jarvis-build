@@ -8,7 +8,7 @@ import { ownerStepUpDenial, type MeshToolGuards } from "@jarvis/tool-gateway";
  * `payment_intent_not_found`. Her slås målet opp server-side FØR kortet lages:
  *  - kun for de fem handlingene som retter seg mot en EKSISTERENDE intensjon,
  *  - kun for den autentiserte eieren (person + tenant, ingen delegasjon) med step-up (signert enhetsøkt fra en eier-kanal), ellers uendret oppførsel,
- *  - kun i eierens egen tenant og i øktens rom + `business` + `personal` (aldri gjeste-/delte rom eller andres tenant),
+ *  - kun i eierens egen tenant og i øktens rom + `business` + `personal` (ingen andre rom enn disse, aldri andres tenant),
  *  - ukjent eller flertydig id gir ingen bekreftelse og en tydelig melding.
  */
 export const OWNER_INTENT_TARGET_TOOLS: ReadonlySet<string> = new Set([
