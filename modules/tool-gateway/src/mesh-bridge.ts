@@ -599,6 +599,7 @@ export class MeshToolExecutor {
         const read = decideTaintedRead({
           key, parameters: parameters as Record<string, JsonValue>,
           ownerMessage: turn?.message_origin === "owner_typed" ? turn.user_message : undefined,
+          spoken: turn?.message_origin === "spoken" ? turn.spoken_lookup : undefined,
           boundFields: mapped.scope_bindings ?? []
         });
         if (read.kind === "owner_words") parameters = read.parameters;

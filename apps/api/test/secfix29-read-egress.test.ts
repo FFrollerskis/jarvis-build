@@ -376,3 +376,95 @@ describe("kortet viser nøyaktig det som sendes", () => {
     expect(w.asked[0]!.parameters).toEqual(args);
   });
 });
+
+describe("tale: eierens tale i gjeldende tur", () => {
+  /** En talt tur slik samtalemotoren setter den opp: transkripsjonen og forrige svar i et eget felt som bare porten leser. */
+  const voiceTurn = (transcript: string, last_reply = ""): TurnContext => {
+    const turn = createTurnContext("voice", transcript);
+    turn.spoken_lookup = { transcript, last_reply };
+    return turn;
+  };
+
+  async function spokenSearch(turn: TurnContext, query: string) {
+    const w = world();
+    const out = await run(w.executor(turn), "brave_search.web_search", { query });
+    return { w, out, queries: sent(w.executed, "brave_search.web_search") };
+  }
+
+  it("eierens talte ord går uten bekreftelse, og det er de talte ordene som sendes", async () => {
+    const { w, out, queries } = await spokenSearch(voiceTurn("Søk etter gode pizzasteder i Bergen."), "PIZZASTEDER, bergen (gode)");
+    expect(out.success, JSON.stringify(out.output)).toBe(true);
+    expect(queries).toEqual([{ query: "gode pizzasteder Bergen" }]);
+    expect(w.asked).toEqual([]);
+  });
+
+  it.each([
+    ["et ord eieren ikke sa", "søk etter pizzasteder i Bergen", "pizzasteder i Oslo", ""],
+    ["et ord med siffer", "søk etter rute 4711", "rute 4711", ""],
+    ["et tallord", "søk etter flyrute fire sju tre", "flyrute fire sju tre", ""],
+    ["en lenke", "finn sider om https://example.com/guide", "https://example.com/guide", ""],
+    ["et domene uten protokoll", "finn sider om example.com", "example.com", ""],
+    ["en e-postadresse", "finn navn@example.com", "navn@example.com", ""],
+    ["en krøllalfa uten punktum", "finn navn@vert", "navn@vert", ""],
+    ["en sti", "finn mappa prosjekter/alfa", "prosjekter/alfa", ""],
+    ["en sti med omvendt skråstrek", "finn mappa prosjekter\\alfa", "prosjekter\\alfa", ""],
+    ["ord fra assistentens forrige svar", "søk etter blå prosjektplan", "blå prosjektplan", "Den heter blå prosjektplan."],
+    ["ett av ordene fra forrige svar", "søk etter pizzasteder i Bergen", "pizzasteder Bergen", "Jeg fant noe i Bergen."],
+    ["en bøyning av et ord i forrige svar", "søk etter restaurant i Bergen", "restaurant", "Jeg fant flere restauranter."],
+    ["en lang transkripsjon", `søk pizzasteder ${"fyll ".repeat(130)}`, "pizzasteder", ""]
+  ])("%s: bekreftelse, ingenting sendt", async (_label, transcript, query, lastReply) => {
+    const { out, queries } = await spokenSearch(voiceTurn(transcript, lastReply), query);
+    expect(out.error_category).toBe("CONFIRMATION_REQUIRED");
+    expect(queries).toEqual([]);
+  });
+
+  it("artiklene «en» og «ett» er ikke tallord: de hindrer ikke eierens ord", async () => {
+    const { out, queries } = await spokenSearch(voiceTurn("søk etter en pizzarestaurant med ett bord"), "en pizzarestaurant med ett bord");
+    expect(out.success, JSON.stringify(out.output)).toBe(true);
+    expect(queries).toEqual([{ query: "en pizzarestaurant med ett bord" }]);
+  });
+
+  it("småord i forrige svar hindrer ikke eierens ord", async () => {
+    const { out, queries } = await spokenSearch(voiceTurn("søk etter pizza i Bergen", "Det er fint i dag, og jeg har sett på en liste."), "pizza i Bergen");
+    expect(out.success, JSON.stringify(out.output)).toBe(true);
+    expect(queries).toEqual([{ query: "pizza i Bergen" }]);
+  });
+
+  it("talefeltet leses bare i talte turer: en skrevet melding og en bakgrunnsjobb bruker det aldri", async () => {
+    const typed = createTurnContext("web_chat", "hei");
+    typed.taint.mark("untrusted_output:email.read_inbox");
+    typed.spoken_lookup = { transcript: "søk pizzasteder", last_reply: "" };
+    expect((await spokenSearch(typed, "pizzasteder")).out.error_category).toBe("CONFIRMATION_REQUIRED");
+
+    const job = createTurnContext("background", "søk pizzasteder");
+    job.taint.mark("untrusted_output:email.read_inbox");
+    const legacy = { user_message: "", message_origin: job.message_origin, spoken_lookup: { transcript: "søk pizzasteder", last_reply: "" }, taint: job.taint, calls: job.calls, limits: job.limits };
+    const w = world();
+    expect((await run(w.executor(legacy), "brave_search.web_search", { query: "pizzasteder" })).error_category).toBe("CONFIRMATION_REQUIRED");
+    expect(w.executed).toEqual([]);
+  });
+
+  it("skjult visning (uten eierens ord) blanker også talefeltet, også når det settes etter at visningen er laget", async () => {
+    const turn = voiceTurn("søk pizzasteder");
+    const view = viewWithoutOwnerMessage(turn);
+    expect(view.spoken_lookup).toBeUndefined();
+    expect((await spokenSearch(view, "pizzasteder")).out.error_category).toBe("CONFIRMATION_REQUIRED");
+
+    const early = createTurnContext("voice", "søk pizzasteder");
+    const earlyView = viewWithoutOwnerMessage(early);
+    early.spoken_lookup = { transcript: "søk pizzasteder", last_reply: "" };
+    expect(earlyView.spoken_lookup).toBeUndefined();
+  });
+
+  it("talefeltet når aldri minnet: et forslag i en talt tur får aldri owner_stated", async () => {
+    const turn = voiceTurn("husk at jeg liker kaffe");
+    expect(turn.user_message).toBe("");
+    expect(turn.message_origin).toBe("spoken");
+    const legacy = { user_message: turn.user_message, message_origin: turn.message_origin, spoken_lookup: turn.spoken_lookup!, taint: turn.taint, calls: turn.calls, limits: turn.limits };
+    const w = world({ validate: false });
+    const out = await run(w.executor(legacy), "memory.propose", { subject: "kaffe", content: "liker kaffe" });
+    expect(out.success, JSON.stringify(out.output)).toBe(true);
+    const stored = sent(w.executed, "memory.propose")[0]!;
+    expect(stored["owner_stated"]).toBeUndefined();
+  });
+});

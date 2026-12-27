@@ -35,6 +35,15 @@ export class TurnTaint {
  */
 export type MessageOrigin = "owner_typed" | "spoken" | "job_prompt";
 
+/**
+ * WP-SECFIX29: eierens tale i DENNE turen (transkripsjonen etter tale-gatewayens ekkovakt) og teksten assistenten svarte med rett før. Et eget felt som KUN porten for utgående oppslag (`decideTaintedRead`) leser:
+ * en transkripsjon er ikke skrevne ord og går aldri i `user_message` (som minnet bygger på) eller `message_origin`.
+ */
+export interface SpokenLookup {
+  readonly transcript: string;
+  readonly last_reply: string;
+}
+
 export interface TurnContext {
   /**
    * Eierens RÅ melding (redigert for hemmeligheter) - trusted: kommer fra grant-autentisert kanal, aldri fra modell/verktøy. WP-SECFIX5 (P3): fylt KUN når `message_origin === "owner_typed"` (eieren skrev den selv);
@@ -43,6 +52,8 @@ export interface TurnContext {
   user_message: string;
   /** WP-SECFIX5 (P3/P10): hvem skrev teksten turen kjører på. Utelatt (eldre/feilkoblede turer) regnes ikke som eierens ord (fail-closed i `owner_stated`). */
   message_origin: MessageOrigin;
+  /** WP-SECFIX29: settes KUN av samtalemotoren, for en talt tur med live transkripsjon (se `SpokenLookup`). */
+  spoken_lookup?: SpokenLookup;
   surface: Surface;
   taint: TurnTaint;
   limits: SurfaceLimits;
@@ -111,10 +122,29 @@ export function taintProvenanceOf(turn: Pick<TurnContext, "taint">): { sources: 
 /**
  * WP-SECFIX5 (P6): en LEVENDE visning av turen uten eierens ord (`JARVIS_MEMORY_AUTO_APPROVE=false`: da skal executoren aldri kunne regne noe som «eierens uttrykte ønske»). Visningen DELER alt med originalen via prototypen
  * (taint, tellere, grenser og - viktigst - en `restricted`-lås som settes ETTER at executoren er laget): den gamle kopien `{ ...turn, user_message: "" }` tok et øyeblikksbilde, så en lås satt senere i turen (jobbresultat fra en låst tur,
- * `RestrictedTurnMarker.lock`) nådde aldri executoren. `user_message` er skrivebeskyttet tom.
+ * `RestrictedTurnMarker.lock`) nådde aldri executoren. `user_message` er skrivebeskyttet tom, og WP-SECFIX29: eierens tale (`spoken_lookup`) er skjult på samme måte, også når den settes etterpå.
  */
 export function viewWithoutOwnerMessage(turn: TurnContext): TurnContext {
-  return Object.create(turn, { user_message: { value: "", enumerable: true, writable: false, configurable: false } }) as TurnContext;
+  return Object.create(turn, {
+    user_message: { value: "", enumerable: true, writable: false, configurable: false },
+    spoken_lookup: { value: undefined, enumerable: true, writable: false, configurable: false }
+  }) as TurnContext;
+}
+
+/**
+ * WP-SECFIX29: teksten assistenten svarte med rett før brukerraden `userMessageId` (det som kan være lest opp), eller `undefined` når det ikke kan avgjøres (raden finnes ikke, eller forrige brukermelding har
+ * ikke fått noe svar ennå): da teller ingen talte ord for utgående oppslag. Ingen tidligere rader gir tom tekst.
+ */
+export function lastReplyBefore(rows: ReadonlyArray<{ readonly message_id?: string; readonly role: string; readonly content: string }>, userMessageId: string): string | undefined {
+  const at = rows.findIndex((row) => row.message_id === userMessageId);
+  if (at < 0) return undefined;
+  const replies: string[] = [];
+  for (let i = at - 1; i >= 0; i -= 1) {
+    const row = rows[i]!;
+    if (row.role === "user") return replies.length > 0 ? replies.join("\n") : undefined;
+    if (row.role === "assistant") replies.push(row.content);
+  }
+  return replies.join("\n");
 }
 
 /**

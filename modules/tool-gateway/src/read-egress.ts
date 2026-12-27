@@ -1,14 +1,16 @@
 import type { JsonValue } from "@jarvis/contracts";
 import { BOUND_DETAIL_MAX_CHARS, cardWouldRedact, sanitizeParameterValue } from "@jarvis/core";
-import { ownerTextSupports } from "@jarvis/memory";
+import { containsNumberWord, ownerTextSupports } from "@jarvis/memory";
 import { unquoted } from "./owner-stated-memory.ts";
+import type { SpokenLookup } from "./turn-context.ts";
 
 /**
  * WP-SECFIX29 (SECURITY_MODEL §2): i en tur med ubetrodd innhold er et lesekall som sender modellvalgt tekst til en tredjepart som ikke alt har dataene, en utgående handling.
  * Denne filen avgjør det deterministisk (ingen LLM):
  *  - hvert leseverktøy på en modellflate er klassifisert i `READ_EGRESS` (strukturelt låst av `apps/api/test/secfix29-read-egress-guard.test.ts`; en ukjent lesing krever bekreftelse), og
- *  - et slikt kall går uten bekreftelse bare når teksten består av eierens egne skrevne ord (samme strenge regel som minneforslag i en slik tur). Da sendes EIERENS ord - i eierens rekkefølge og
- *    skrivemåte - ikke modellens tekst, og tallene modellen valgte sendes ikke. Ellers: bundet eierbekreftelse som viser nøyaktig det som sendes (`MeshToolExecutor`).
+ *  - et slikt kall går uten bekreftelse bare når teksten består av eierens egne ord (samme strenge regel som minneforslag i en slik tur): skrevne ord, eller transkripsjonen av eierens tale i gjeldende tur med
+ *    strengere vilkår (`spokenWordsOnly`). Da sendes EIERENS ord - i eierens rekkefølge og skrivemåte - ikke modellens tekst, og tallene modellen valgte sendes ikke. Ellers: bundet eierbekreftelse som viser
+ *    nøyaktig det som sendes (`MeshToolExecutor`).
  *
  * `third_party`   teksten når en tjeneste utenfor eierens egne data (søk, kart, steder, ruter).
  * `owner_service` eierens egen tilkoblede tjeneste, som alt har innholdet. Uendret.
@@ -148,6 +150,24 @@ export function ownerWordsOnly(value: string, ownerMessage: string | undefined):
   return sent.length > 0 ? sent.join(" ") : undefined;
 }
 
+// WP-SECFIX29: transkripsjon er et svakere bevis enn skrevne ord (feiltolkning, andre stemmer, opplesning, ekko). Sifre, lenker, adresser og stier teller aldri fra tale ...
+const NEVER_FROM_SPEECH = /[\p{N}@/\\]|\p{L}\.\p{L}/u;
+// ... og heller ikke ord fra assistentens forrige svar. Småordene står i nesten hvert svar og bærer ikke innhold, så de regnes ikke.
+const FUNCTION_WORDS: ReadonlySet<string> = new Set("og i på en et ei er det den de til for med om av som å at fra ved eller men ikke the a an of in on and or for is with".split(" "));
+const contentParts = (text: string): string[] => text.normalize("NFKC").toLocaleLowerCase("nb").split(/[^\p{L}\p{N}]+/u).filter((part) => part.length > 0 && !FUNCTION_WORDS.has(part));
+
+/**
+ * Som `ownerWordsOnly`, men for transkripsjonen av eierens tale i gjeldende tur. Kravene er strengere: ingen sifre eller tallord, ingen lenker, e-postadresser eller stier, og ingen ord (heller ikke bøyd) fra
+ * assistentens forrige svar. `undefined` = bekreftelse.
+ */
+export function spokenWordsOnly(value: string, spoken: SpokenLookup | undefined): string | undefined {
+  if (spoken === undefined) return undefined;
+  const words = ownerWordsOnly(value, spoken.transcript);
+  if (words === undefined || NEVER_FROM_SPEECH.test(words) || containsNumberWord(words)) return undefined;
+  const heard = contentParts(spoken.last_reply);
+  return contentParts(words).some((part) => heard.some((other) => sameWord(part, other) !== null)) ? undefined : words;
+}
+
 /**
  * WP-SECFIX29: det kortet viser er det som sendes. Hver tekst (også nøstet, og feltnavnene) får NØYAKTIG kortets rensing (`sanitizeParameterValue`: linjeskift og doble mellomrom blir ett, `()<>[]` og backtick blir borte), og den rensede
  * teksten er den som bindes og senere sendes. `undefined` = kortet ville skjult noe som hemmelighetsskanneren gjenkjenner (godkjenningen ville da sendt verdien uten at eieren så den): ingenting sendes og det lages ikke noe kort.
@@ -183,6 +203,8 @@ export function decideTaintedRead(input: {
   parameters: Record<string, JsonValue>;
   /** Eierens skrevne melding i turen (kun `message_origin === "owner_typed"`), ellers `undefined`. */
   ownerMessage: string | undefined;
+  /** Eierens tale i turen (kun `message_origin === "spoken"`, live transkripsjon), ellers `undefined`. Se `spokenWordsOnly`. */
+  spoken?: SpokenLookup | undefined;
   /** Felt trusted lag binder fra identiteten (aldri modellvalgt). */
   boundFields?: ReadonlyArray<string>;
 }): TaintedReadDecision {
@@ -199,7 +221,7 @@ export function decideTaintedRead(input: {
     // Antall og brytere er modellvalgte og sendes ikke uten bekreftelse (leverandørens standard gjelder).
     if (typeof value === "number" || typeof value === "boolean") continue;
     if (typeof value !== "string") return { kind: "confirm" };
-    const words = ownerWordsOnly(value, input.ownerMessage);
+    const words = ownerWordsOnly(value, input.ownerMessage) ?? spokenWordsOnly(value, input.spoken);
     if (words === undefined) return { kind: "confirm" };
     parameters[name] = words;
     texts += 1;

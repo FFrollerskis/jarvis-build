@@ -33,7 +33,7 @@ import {
 import { ProviderError, type StreamEvent, type ToolDefinition } from "@jarvis/provider-adapters";
 import { DEFAULT_PERSONALITY_CONFIG, type PersonalityConfig } from "@jarvis/self-modification";
 import type { TaskService, InProcessWorker } from "@jarvis/tasks";
-import { HISTORY_TAINT_PREFIX, createTurnContext, financeToolIntent, isExecutorConfirmationCard, markHistoryTaint, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
+import { HISTORY_TAINT_PREFIX, createTurnContext, financeToolIntent, isExecutorConfirmationCard, lastReplyBefore, markHistoryTaint, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
 import { randomUUID } from "node:crypto";
 import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, screenToolResultForCloud, servedByCloudModel } from "./cloud-tool-screen.ts";
 import { financeIntentOptions } from "./control-center/shared.ts";
@@ -211,6 +211,12 @@ type HistoryRow = {
 
 /** Turbildet med det eneste tillegget motoren selv bruker: `history_marked` = noe av det som ble sendt til modellen var begrenset. */
 type LevelledTurn = TurnContext & { history_marked?: true };
+
+/** WP-SECFIX29: opplysninger den autentiserte klienten (tale-gatewayen) gir om turen. */
+export interface ChatTurnOptions {
+  /** Meldingen er den live transkripsjonen av eierens tale i denne turen, etter ekkovakten. Virker kun i talte turer. */
+  readonly live_transcript?: true;
+}
 
 /** WP-N1: kun `role` og `content` går til modellen. Et `restricted`-merke er intern tilstand og skal aldri krysse grensen til en leverandør (verken som felt eller som innhold). */
 const wireMessages = (rows: ReadonlyArray<HistoryRow>): Array<{ role: HistoryRow["role"]; content: string }> => rows.map(({ role, content }) => ({ role, content }));
@@ -460,7 +466,9 @@ export class ConversationEngine {
     onToken?: (t: string) => void,
     signal?: AbortSignal,
     provider?: string,
-    onToolCall?: (toolName: string) => void
+    onToolCall?: (toolName: string) => void,
+    /** WP-SECFIX29: se `ChatTurnOptions`. */
+    options?: ChatTurnOptions
   ): Promise<ChatReply> {
     const scan = scanForSecrets(text);
     if (scan.findings.length === 0) {
@@ -468,7 +476,7 @@ export class ConversationEngine {
       let settle!: (completed: boolean) => void;
       const turnDone = new Promise<boolean>((resolve) => { settle = resolve; });
       try {
-        const reply = await this.handleScanned(identity, text, { secretsFound: false }, onToken, signal, provider, onToolCall, turnDone);
+        const reply = await this.handleScanned(identity, text, { secretsFound: false, live: options?.live_transcript === true }, onToken, signal, provider, onToolCall, turnDone);
         settle(true);
         return reply;
       } finally {
@@ -509,7 +517,8 @@ export class ConversationEngine {
   private async handleScanned(
     identity: IdentityContext,
     text: string,
-    flags: { secretsFound: boolean },
+    /** `live` (WP-SECFIX29): live transkripsjon av talen i turen; settes aldri for en melding med en hemmelighet. */
+    flags: { secretsFound: boolean; live?: boolean },
     onToken?: (t: string) => void,
     /** BO-11.1 §6: klient-disconnect propagerer helt til provider-upstream. */
     signal?: AbortSignal,
@@ -687,6 +696,11 @@ export class ConversationEngine {
     let toolsExecuted = false;
     try {
       const context = await this.deps.context.build(identity);
+      // WP-SECFIX29: eierens tale i DENNE turen (merket av tale-gatewayen etter ekkovakten, kun talte turer) med forrige svar i et eget felt som bare porten for utgående oppslag leser - aldri `user_message`, minne eller historikk.
+      if (flags.live === true && turn.message_origin === "spoken") {
+        const lastReply = lastReplyBefore(context.history, userMessageId);
+        if (lastReply !== undefined) turn.spoken_lookup = { transcript: text, last_reply: lastReply };
+      }
       // WP-SECFIX16: på en annen kanal enn eierflatene tas begrensede meldinger skrevet andre steder ut FØR noe klassifiseres eller sendes (eierflatene: uendret).
       const visible = rowsVisibleOnChannel(identity.channel, context.history);
       // WP-SECFIX5b: historikken er kun det etter den nyeste «ny samtale»-grensen; radene fra før grensen sendes aldri, men de løfter ingen lås (se `lockRows` i `resolveTurnRouting`).
