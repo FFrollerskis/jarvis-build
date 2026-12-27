@@ -272,9 +272,8 @@ minnerom-policyen på `memory_episodes`/`memory_vectors`), færre enn to tenante
 ### Kjente hull (SYS2a: kjerneflyter)
 
 CH-03, CH-07, PO-02, PO-05 og EV-02 er `tested` (hver grønn tre ganger på rad). MC-04 (WP-MC7b) er `tested`: signert godkjenning v2 gjennom ekte api-prosesser i `enforce` (se
-`docs/runbooks/WPMC7_AUTHORITY_V2.md` §7.1). PO-01 står fortsatt `planned`: raden gjelder profilen uten flagg, og der har de ekte prosessene ingen produksjonsinngang for signerte
-godkjenningsobjekter til klasse D (inngangen fra WP-MC7b finnes bare med `JARVIS_MC_AUTHORITY_V2=enforce`; uten flagg er `approval` et ukjent felt). At klasse D uten godkjenning og step-up
-nektes, og at den signerte veien for eieren virker, er bevist i PO-02 og PO-05; samme egenskaper for godkjenning v2 i `enforce` er bevist i MC-04.
+`docs/runbooks/WPMC7_AUTHORITY_V2.md` §7.1). PO-01 ble `tested` i WP-SYS7 (se «Kjente hull (SYS7: policy-flyter)»): inngangen for signerte godkjenningsobjekter til klasse D finnes bare med
+`JARVIS_MC_AUTHORITY_V2=enforce`, så raden beviser signaturveien med flagget og viser hva som skjer uten det.
 
 - **Daglige jobber og klokkeslett.** Api-et har rundt 28 `DailyScheduler`-jobber som tar igjen dagens kjøringer ved første tikk, 60 s etter oppstart. En flyt som varer lenger enn ett minutt
   får da støy som avhenger av klokkeslettet (stderr og utgående kall). CH-07, EV-02 og PO-05 kaller derfor `settleDailySchedulers(system.db.adminPool)` før `startApi()` (rader i `scheduler_state` markert
@@ -360,7 +359,23 @@ bekreftelse; KN-01: påstandsskriving har ingen nåbar vei). Flytene ligger i `t
 - **Skyverktøyruten er av i ME-03.** Verktøyturer går til skymodellen som standard, men ME-03 setter `JARVIS_TOOL_TURN_MODEL=off` (også ME-02, ME-06 og KN-01): at beskyttet innhold holdes unna sky
   på verktøyruten er ikke bevist av disse flytene.
 - **To lag, ett bevis.** Nivået på det som læres i en helsetur settes både av turen og av minneteksten selv: en feil i bare ett av lagene gir fortsatt riktig resultat her. Lagene er enhetstestet hver for seg.
-- **Google-fakens Drive** modellerer kun lesing (listing med to `q`-former, eksport og `alt=media`) og er `NOT VERIFIED` mot dokumentasjonen; skriving og deling er umodellert (uventet egress).
+- **Google-fakens Drive** modellerer lesing (listing med to `q`-former, eksport og `alt=media`) og, kun for filer merket `editable` (PO-03), metadata-oppslag og navnebytte; annen skriving og deling er
+  umodellert (uventet egress). `NOT VERIFIED` mot dokumentasjonen.
+
+### Kjente hull (SYS7: policy-flyter)
+
+PO-01, PO-03, PO-04 og PO-06 er `tested` (hver grønn tre ganger på rad). PO-07 står `planned` med delbevis (`partialProof`): tilbakekallingen er bevist, men forutsetningene settes i databasen.
+Flytene ligger i `test/flows/policy/`.
+
+- **PO-01.** Signerte godkjenningsobjekter har bare en inngang med `JARVIS_MC_AUTHORITY_V2=enforce`. Uten flagget avvises en ikke-suveren uten vei videre, og suveren eier utfører uten godkjenning (D-41).
+- **PO-03.** Bevist med `drive.rename` bedt om i chatten, i `observe` og `enforce`. De øvrige klasse C-adapterne har ingen prosess-flyt.
+- **PO-04.** Verktøyportens `idempotency_key_required` har ingen HTTP-flate (ruten avviser før gatewayen). Sveipets alder er simulert ved å datere raden tilbake (ingen klokke-fake), og utfallet
+  `not_executed` er ikke dekket.
+- **PO-06.** Død policy-journal endrer ikke utfall og etterfylles. Død revisjonsjournal avviser hvert kall før verktøyet (identitetsoppslaget revideres). Feil bare i etterføringen av en utført
+  handling er vist for et nøklet klasse B-kall; andre kall er ikke vist.
+- **PO-07.** En autonomi-binding har ingen produktvei: `situations` er ikke på modellflaten, det finnes ingen rute, og executive videresender bare tilbakekallingen. Flyten legger bindingene og
+  situasjonene i stadiet `suggest` inn som databaseadministrator (`suggest` nås ellers bare fra hjemmesignaler og de daglige sveipene). Tilbakekalling gjelder kallerens eget minnerom.
+- **Fakene** er utvidet med Drive-navnebytte (Google) og et tilbakeholdt svar (Slack); begge er `NOT VERIFIED` mot leverandørenes dokumentasjon.
 
 ### Kjente hull (ruter)
 
