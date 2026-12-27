@@ -148,6 +148,56 @@ describe("GitHub-fake: kontroller (feil og hold)", () => {
   });
 });
 
+describe("GitHub-fake: Actions-kjøringer (kun for repoer med runs)", () => {
+  const RUNS_SLUG = "sys/actions";
+  beforeEach(() => {
+    vendors.github.setRepo(RUNS_SLUG, {
+      runs: [
+        { id: 1000, conclusion: "success", createdAt: "2026-01-01T10:00:00Z" },
+        { id: 1001, conclusion: "failure", createdAt: "2026-01-02T10:00:00Z" },
+        { id: 1002, conclusion: "success", headBranch: "feature", createdAt: "2026-01-03T10:00:00Z" }
+      ]
+    });
+  });
+
+  it("lister kjøringer nyeste først med feltene transporten leser, filtrert på branch og status", async () => {
+    const all = await call(`/repos/${RUNS_SLUG}/actions/runs?per_page=20`);
+    expect(all.status).toBe(200);
+    const body = (await all.json()) as { total_count: number; workflow_runs: Array<Record<string, unknown>> };
+    expect([body.total_count, body.workflow_runs.map((r) => r["id"])]).toEqual([3, [1002, 1001, 1000]]);
+    expect(body.workflow_runs[1]).toMatchObject({ name: "ci", status: "completed", conclusion: "failure", head_branch: "main", html_url: `https://github.com/${RUNS_SLUG}/actions/runs/1001`, created_at: "2026-01-02T10:00:00Z" });
+    const main = (await (await call(`/repos/${RUNS_SLUG}/actions/runs?branch=main&status=success`)).json()) as { workflow_runs: Array<{ id: number }> };
+    expect(main.workflow_runs.map((r) => r.id)).toEqual([1000]);
+    expect(vendors.github.requests.map((r) => r.route)).toEqual(["runs", "runs"]);
+  });
+
+  it("gir én kjøring, og 404 (håndtert) for en ukjent kjøring", async () => {
+    const found = await call(`/repos/${RUNS_SLUG}/actions/runs/1001`);
+    expect([found.status, ((await found.json()) as { conclusion: string }).conclusion]).toEqual([200, "failure"]);
+    const before = world.unexpectedEgress().length;
+    expect((await call(`/repos/${RUNS_SLUG}/actions/runs/9999`)).status).toBe(404);
+    expect(world.unexpectedEgress().length).toBe(before);
+    expect(vendors.github.requests.map((r) => r.route)).toEqual(["run", "run"]);
+  });
+
+  it("gir commit for en kjørings head_sha (proveniens), og 404 for en ukjent sha", async () => {
+    const sha = `${"b".repeat(36)}1001`;
+    const found = await call(`/repos/${RUNS_SLUG}/commits/${sha}`);
+    expect(found.status).toBe(200);
+    expect(await found.json()).toMatchObject({ sha, commit: { message: "sys commit for run 1001", author: { name: "sys-fake", date: "2026-01-02T10:00:00Z" } } });
+    expect((await call(`/repos/${RUNS_SLUG}/commits/${"c".repeat(40)}`)).status).toBe(404);
+    expect(vendors.github.requests.map((r) => r.route)).toEqual(["commit", "commit"]);
+  });
+
+  it("jobber, skrivekall og ukjente parametre er fortsatt uhåndtert", async () => {
+    const before = world.unexpectedEgress().length;
+    expect((await call(`/repos/${RUNS_SLUG}/actions/runs/1001/jobs`)).status).toBe(404);
+    expect((await call(`/repos/${RUNS_SLUG}/actions/runs/1001`, { method: "DELETE" })).status).toBe(404);
+    expect((await call(`/repos/${RUNS_SLUG}/actions/runs?page=2`)).status).toBe(404);
+    expect(world.unexpectedEgress().length - before).toBe(3);
+  });
+});
+
 describe("GitHub-fake: alt annet er uhåndtert", () => {
   it("skrivekall, ukjente repoer, ukjente ruter og ukjente query-parametre gir 404 og uventet utgående trafikk", async () => {
     const before = world.unexpectedEgress().length;
