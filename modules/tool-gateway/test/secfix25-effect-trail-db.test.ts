@@ -382,8 +382,9 @@ describe("en lik skriving uten nøkkel", () => {
   it("feiler den levende kontrollen før leverandørkallet (avslag eller unntak), frigis raden", async () => {
     const p = new Provider();
     const controls = new OwnerControls(killSwitch);
+    const toolId = "s25-live";
     const adapter: ClassCAdapter = {
-      key: "s25-live.mutate", validate: () => null,
+      key: `${toolId}.mutate`, validate: () => null,
       before: { reads: () => [{ id: "s", action: "read_state", parameters: {} }], judge: () => ({ block: null }), snapshot: () => ({ state: { v: 1 }, context: {} }) },
       after: { reads: () => [{ id: "s", action: "read_state", parameters: {} }], snapshot: () => ({ state: { v: 2 }, context: {} }) },
       expect: () => [], rollback: () => ({ kind: "compensating_action", steps: [], note: "manuelt" })
