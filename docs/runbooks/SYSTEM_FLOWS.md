@@ -311,8 +311,8 @@ CH-03, CH-07, PO-02, PO-05 og EV-02 er `tested` (hver grønn tre ganger på rad)
 - **Skyruta for verktøyturer, `cost_events` og trace er ikke dekket.** CH-03, CH-07 og PO-05 setter `JARVIS_TOOL_TURN_MODEL=off`: standardruta for en verktøytur er en skymodell uten fake, så den kjøres ikke, bare den lokale
   ruta. Ingen av de fem kjerneflytene leser `cost_events` eller trace (CH-02 leser dem for en vanlig modellsamtale, CH-01 trace for hurtigbanen), så kostnadsføringen og sporingen av en verktøytur er ikke vist.
 - **EV-02 viser ikke eierens egne coding-jobber.** En coding-jobb eieren selv starter mot repoet (git-kall og pull request) ligger utenfor det flyten viser; EV-02 viser bare at selvendring ikke har noen kodevei.
-- **Fakenes `Authorization`-verdi er maskert (`<masked>`).** FakeWorld skjuler `authorization`, `proxy-authorization`, `x-api-key`, `x-goog-api-key`, `cookie` og `api-key` før en fake ser dem, så en fake kan bare kreve at headeren
-  ER til stede. For Google er «riktig kredensial i Authorization» derfor bare bevist som tilstedeværelse (OAuth-utvekslingen sjekkes i kroppen: klient-id, secret og refresh-token); et feil token i selve bærer-headeren ville ikke blitt oppdaget.
+- **Fakenes `Authorization`-verdi er maskert (`<masked>`).** FakeWorld skjuler `authorization`, `proxy-authorization`, `x-api-key`, `x-goog-api-key`, `cookie`, `api-key` og `x-subscription-token` før en fake ser dem. Fakene for Home Assistant (`expectToken`),
+  Brave (`expectKey`) og Google (`expectOAuth`: et access token faken selv har utstedt) kan i tillegg sette en forventet verdi: FakeWorld sammenligner den råe headeren før maskering, svarer 401 ved feil og logger `<rejected>`. Alle andre fakes, og disse uten forventning, krever bare at headeren ER til stede.
 - **Hva fakene ikke dekker (`NOT VERIFIED`).** Google: Gmail-spørringen (`q`) tolkes ikke, `metadataHeaders` filtreres ikke, sidetokener er fakens egne, og feilkoder og fornyelse av OAuth-token er ikke modellert.
   GitHub: `page`, rate-limit-headere, betingede svar (304) og 422 er ikke modellert, og feilkroppene for 401, 403 og 404 er ikke bekreftet mot dokumentasjonen. Modellens verktøykall følger transportens eget format,
   ikke en ekte lokal modell.
@@ -385,8 +385,8 @@ ME-02 og PE-01 står `planned` med delbevis (`partialProof`). ME-02 ligger i `te
 - **PE-01.** Lås, alarm og port går gjennom forhåndsvisning, klasse D med step-up, readback og avstemming mot Home Assistant-faken. Bil har ingen valgt leverandør (D-64-porten) og feiler lukket: den
   delen av raden er ikke bevist. De gamle `home-assistant`-handlingene `lock_set`/`alarm_set` krever step-up (D-534 b); ingen produksjonsinngang når dem, så det er bevist ved verktøyporten (enhetstest)
   og register-vakten, ikke i flyten.
-- **ME-02.** E-post (kropp og tekstvedlegg), websøk og innlimt tekst blir ubetrodde data eller karantene. Ikke vist: at instrukstekst aldri gir noe verktøykall i det hele tatt (bare at skriving stopper
-  på bekreftelse og at lås- og alarmverktøy ikke finnes for modellen), webinnhold hentet via browser-gateway (browser er ikke på modellflaten) og radmerking av innlimt tekst (PARTIAL).
+- **ME-02.** E-post (kropp og tekstvedlegg), websøk og innlimt tekst blir ubetrodde data eller karantene, også når modellen selv foreslår innholdet som minne (`suggest_memory` på vedlegg og websøk). Ikke vist: at instrukstekst aldri gir noe verktøykall i det hele tatt (bare at skriving stopper
+  på bekreftelse og at lås- og alarmverktøy ikke finnes for modellen), webinnhold hentet via browser-gateway (browser er ikke på modellflaten), verktøyruten for innlimt tekst og radmerking av innlimt tekst (PARTIAL).
 - **Fakene** (Home Assistant, Brave, Gmail-vedlegg) følger adapternes egen transport; Brave-faken og vedleggene er `NOT VERIFIED` mot leverandørenes dokumentasjon.
 
 ### Kjente hull (ruter)

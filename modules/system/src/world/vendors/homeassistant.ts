@@ -1,5 +1,5 @@
 import type { FakeWorld } from "../fake-world.ts";
-import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
+import type { ExpectedCredential, Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
 
 /**
  * Home Assistant REST API, KUN formen `HomeAssistantCriticalTransport` (modules/tool-gateway/src/personal/home-critical-transport.ts) bruker: `GET /api/states/<entity_id>` og `POST /api/services/<domain>/<service>`.
@@ -8,7 +8,7 @@ import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
  * Basis-URL-en er FakeWorld direkte (`JARVIS_HA_BASE_URL=<world>/ha`), så leverandøren kjennes på stiprefikset `/ha/` (ingen ekstern vert: Home Assistant er eierens egen enhetsbuss).
  *
  * Modellert:
- * - Hvert kall må ha `authorization` (maskert av FakeWorld: en fake kan bare kreve at den ER til stede); uten: 401 og ingenting endres.
+ * - Hvert kall må ha `authorization`; uten: 401 og ingenting endres. Med `expectToken(token)` må verdien være nøyaktig `Bearer <token>` (FakeWorld sammenligner den råe verdien før maskering), ellers 401. Uten forventning kreves bare at den finnes.
  * - `GET /ha/api/states/<entity_id>`: `{entity_id, state, attributes, last_changed}`; ukjent entitet: 404 (slik ekte HA svarer, ikke uhåndtert).
  * - `POST /ha/api/services/<domain>/<service>` med `{entity_id, ...}` for en kjent entitet: lock (`lock`/`unlock`), alarm_control_panel (`alarm_arm_{away,home,night,vacation}`/`alarm_disarm`) og cover (`open_cover`/`close_cover`); 200 `[]`.
  * - Neste tjenestekall kan styres: `ignoreNextService()` (kvitteres, men ingenting skjer: utstyr som henger), `jamNextService(tilstand)` (ender i en ANNEN sluttilstand), `failNextService(status, {apply})` (feilsvar; `apply: true` utfører
@@ -57,6 +57,17 @@ export class HomeAssistantFake {
   readonly reads: string[] = [];
   readonly #entities = new Map<string, Entity>();
   #next: NextService | undefined;
+  #token: string | undefined;
+
+  /** Krever at hvert kall bærer nøyaktig `Bearer <token>` (holdes bare i minnet). */
+  expectToken(token: string): this {
+    this.#token = token;
+    return this;
+  }
+
+  expectedCredential(): ExpectedCredential | undefined {
+    return this.#token === undefined ? undefined : { header: "authorization", values: [`Bearer ${this.#token}`] };
+  }
 
   /** Sett (eller lag) en entitet. `lastChanged` er når tilstandsVERDIEN sist endret seg (standard: nå). */
   set(entityId: string, state: string, options: { readonly lastChanged?: Date; readonly attributes?: Record<string, unknown> } = {}): this {
@@ -95,6 +106,7 @@ export class HomeAssistantFake {
     this.reads.length = 0;
     this.#entities.clear();
     this.#next = undefined;
+    this.#token = undefined;
   }
 
   /** Lesing slik klienten ser den; en overgang i flukt teller ned per lesing. */
@@ -169,7 +181,7 @@ export function registerHomeAssistant(world: FakeWorld): HomeAssistantFake {
     fake.calls.push({ service: `${domain}.${service}`, data });
     return status === 200 ? reply(200, []) : reply(status, { message: "sys_fake_home_assistant_error" });
   };
-  const vendor: Vendor = { id: "homeassistant", hosts: [], pathPrefixes: [`${HA_PATH_PREFIX}/`], handle };
+  const vendor: Vendor = { id: "homeassistant", hosts: [], pathPrefixes: [`${HA_PATH_PREFIX}/`], handle, expectedCredential: () => fake.expectedCredential() };
   world.addVendor(vendor);
   return fake;
 }

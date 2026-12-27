@@ -34,6 +34,14 @@ export interface WorldResponse {
   readonly destroy?: boolean;
 }
 
+/** Legitimasjonen en forespørsel MÅ bære. FakeWorld sammenligner den RÅE headeren (før maskering) med `values`. */
+export interface ExpectedCredential {
+  /** Header-navnet med små bokstaver. */
+  readonly header: string;
+  /** Godtatte verdier nøyaktig slik de står på wire, f.eks. `Bearer <token>`. */
+  readonly values: readonly string[];
+}
+
 export interface Vendor {
   readonly id: string;
   /** Verter preloaden ruter hit (må stå i `VENDOR_HOSTS` med samme leverandør-id). */
@@ -42,6 +50,11 @@ export interface Vendor {
   readonly pathPrefixes: readonly string[];
   /** undefined = leverandøren kjenner ikke forespørselen: FakeWorld svarer 404 og teller den som uventet. */
   handle(request: WorldRequest): WorldResponse | Promise<WorldResponse | undefined> | undefined;
+  /**
+   * Forventet legitimasjon for denne forespørselen; `undefined` = ingen forventning (leverandøren kan da bare sjekke at headeren finnes). Bærer forespørselen en ANNEN verdi, får `handle` den UTEN headeren (og skal svare 401, slik den
+   * gjør når headeren mangler), og forespørselsloggen viser `<rejected>` i stedet for `<masked>`.
+   */
+  expectedCredential?(request: WorldRequest): ExpectedCredential | undefined;
 }
 
 export interface LoggedRequest {

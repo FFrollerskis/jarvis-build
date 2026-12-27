@@ -5,7 +5,7 @@ import { registerAllVendors, type WorldVendors } from "../../src/world/vendors/i
 /**
  * Google-fakens kontrakt (SYS2a): formen er den modules/tool-gateway/src/live-transports.ts sender og leser (token-utveksling, Gmail messages.list/get,
  * Calendar events.list), og ALT annet er uhåndtert (404 + uventet utgående trafikk). Autorisasjonsheaderen er maskert av FakeWorld før leverandøren
- * ser den: fakes krever kun at den er til stede. Verdiene her er komponert i testen og ligner ikke en ekte leverandør-nøkkel.
+ * ser den: uten `expectOAuth` kreves kun at den er til stede, med `expectOAuth` må den være et access token faken har utstedt. Verdiene her er komponert i testen og ligner ikke en ekte leverandør-nøkkel.
  */
 let world: FakeWorld;
 let vendors: WorldVendors;
@@ -57,6 +57,26 @@ describe("Google-fake: token-utveksling", () => {
     expect(((await wrongToken.json()) as { error: string }).error).toBe("invalid_grant");
     expect((await call(OAUTH, "/token", { method: "POST", body: refreshForm() })).status).toBe(200);
     expect(vendors.google.accessTokensIssued).toBe(1);
+  });
+
+  it("med forventning må lesingene bære et utstedt access token: refresh-tokenet, en annen verdi og et token fra før reset er 401, og skriving er fortsatt uventet utgående trafikk", async () => {
+    vendors.google.expectOAuth({ clientId: "cid-sys", clientSecret: "csec-sys", refreshToken: "rt-sys" }).setMailbox({ id: "m1", from: "a@sys.invalid", subject: "S" });
+    const before = world.unexpectedEgress().length;
+    const read = (bearer: string) => fetch(`${world.url}/gmail/v1/users/me/messages?maxResults=1`, { headers: { "x-sys-original-host": GMAIL, authorization: `Bearer ${bearer}` } });
+    // Ingen utveksling ennå: ingen verdi er gyldig.
+    expect((await read("composed-at-runtime")).status).toBe(401);
+    const { access_token: issued } = (await (await call(OAUTH, "/token", { method: "POST", body: refreshForm() })).json()) as { access_token: string };
+    for (const wrong of ["rt-sys", "composed-at-runtime", `${issued}x`, issued.toUpperCase()]) expect((await read(wrong)).status, wrong).toBe(401);
+    expect(world.requests("google").at(-1)?.headers["authorization"]).toBe("<rejected>");
+    expect((await read(issued)).status).toBe(200);
+    expect(world.requests("google").at(-1)?.headers["authorization"]).toBe("<masked>");
+    expect((await call(GMAIL, "/gmail/v1/users/me/messages/send", { method: "POST", body: "{}" })).status).toBe(404);
+    expect(world.unexpectedEgress().length).toBe(before + 1);
+    vendors.google.reset();
+    vendors.google.setMailbox({ id: "m1", from: "a@sys.invalid", subject: "S" });
+    expect((await read("composed-at-runtime")).status).toBe(200);
+    vendors.google.expectOAuth({ clientId: "cid-sys", clientSecret: "csec-sys", refreshToken: "rt-sys" });
+    expect((await read(issued)).status).toBe(401);
   });
 });
 
