@@ -140,7 +140,7 @@ describe("Google-fake: Calendar", () => {
   });
 });
 
-describe("Google-fake: Drive (kun lesing)", () => {
+describe("Google-fake: Drive", () => {
   const files = [
     { id: "doc1", name: "Notat", mimeType: "application/vnd.google-apps.document", modifiedTime: "2026-01-05T09:00:00.000Z", parentId: "folder-a", content: "Innhold i dokumentet" },
     { id: "txt1", name: "notes.txt", mimeType: "text/plain", modifiedTime: "2026-01-06T09:00:00.000Z", parentId: "folder-a", content: "rå tekst" },
@@ -169,5 +169,34 @@ describe("Google-fake: Drive (kun lesing)", () => {
     expect((await call(API, "/drive/v3/files/txt1/export?mimeType=text%2Fplain")).status).toBe(400);
     expect((await call(API, "/drive/v3/files/finnes-ikke?alt=media")).status).toBe(404);
     expect((await call(API, "/drive/v3/files/txt1?alt=media", { auth: false })).status).toBe(401);
+  });
+
+  it("metadata og navnebytte finnes kun for `editable`-filer; manus avviser uten å endre, og et holdt svar har alt endret filen", async () => {
+    vendors.google.setDrive(...files, { id: "edit1", name: "gammelt", mimeType: "text/plain", modifiedTime: "2026-01-08T09:00:00.000Z", parentId: "folder-b", content: "x", editable: true });
+    const meta = "/drive/v3/files/edit1?fields=id%2Cname&supportsAllDrives=true";
+    const rename = (body: string, auth = true) => call(API, "/drive/v3/files/edit1?fields=id,name", { method: "PATCH", body, auth });
+    const before = world.unexpectedEgress().length;
+    expect((await call(API, "/drive/v3/files/txt1?fields=id")).status).toBe(404);
+    expect((await call(API, "/drive/v3/files/txt1", { method: "PATCH", body: "{\"name\":\"nytt\"}" })).status).toBe(404);
+    expect((await call(API, "/drive/v3/files/edit1", { method: "DELETE" })).status).toBe(404);
+    expect(world.unexpectedEgress().length).toBe(before + 3);
+    expect((await call(API, meta, { auth: false })).status).toBe(401);
+    expect(vendors.google.driveCalls).toEqual([]);
+
+    expect(await (await call(API, meta)).json()).toMatchObject({ id: "edit1", name: "gammelt", trashed: false, parents: ["folder-b"], capabilities: { canTrash: true, canUntrash: true } });
+    vendors.google.scriptDrive("metadata", "ok", 500).scriptDrive("rename", 503);
+    expect([(await call(API, meta)).status, (await call(API, meta)).status, (await call(API, meta)).status]).toEqual([200, 500, 200]);
+    expect((await rename("{\"name\":\"avvist\"}")).status).toBe(503);
+    expect((await rename("{}")).status).toBe(400);
+    expect(vendors.google.driveFile("edit1")?.name).toBe("gammelt");
+
+    vendors.google.holdNextRename(200);
+    const started = Date.now();
+    const held = await rename("{\"name\":\"nytt\"}");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(190);
+    expect(await held.json()).toEqual({ id: "edit1", name: "nytt" });
+    expect(vendors.google.driveFile("edit1")?.name).toBe("nytt");
+    expect(vendors.google.driveCalls.filter((c) => c.op === "rename").map((c) => c.name)).toEqual(["avvist", "nytt"]);
+    expect(() => vendors.google.holdNextRename(70_000)).toThrow("google_hold_out_of_range");
   });
 });
