@@ -114,6 +114,31 @@ function requiresClosure(gates: GatesFile, name: string, seen = new Set<string>(
   return out;
 }
 
+/**
+ * Kjøretidsverdiene `full` får utenom profilfilen (per tjeneste): kun runtime-flagg, konfigurasjon, infrastruktur og fakede eller interne koblinger (aldri en waivet kobling eller et fast flagg,
+ * som hører hjemme i profilen), og hvert runtime-flagg er satt for tjenesten som leser det.
+ */
+export function checkRuntimeEnv(gates: GatesFile, env: Readonly<Record<string, Readonly<Record<string, string>>>>): string[] {
+  const problems: string[] = [];
+  const connectorOf = new Map(Object.values(gates.connectors).flatMap((connector) => connector.vars.map((name) => [name, connector] as const)));
+  for (const [service, values] of Object.entries(env)) {
+    for (const name of Object.keys(values)) {
+      const flag = gates.flags[name];
+      const connector = connectorOf.get(name);
+      if (flag !== undefined) {
+        if (flag.full !== "runtime") problems.push(`runtime_env_sets_static_or_waived_flag:${service}:${name}`);
+      } else if (connector !== undefined) {
+        if (connector.waiver !== undefined) problems.push(`runtime_env_sets_waived_connector:${service}:${name}`);
+      } else if (!gates.config.includes(name) && !gates.infra.includes(name)) problems.push(`runtime_env_unclassified:${service}:${name}`);
+    }
+  }
+  for (const [name, flag] of Object.entries(gates.flags)) {
+    if (flag.full !== "runtime") continue;
+    for (const service of flag.services) if (env[service] !== undefined && env[service][name] === undefined) problems.push(`runtime_flag_not_set:${service}:${name}`);
+  }
+  return problems;
+}
+
 /** Alle brudd, som korte maskinlesbare strenger. Tom liste = registeret er komplett og stemmer. */
 export function checkGates(input: GateInput): string[] {
   const { gates, serviceEnv, full } = input;

@@ -1,14 +1,17 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { STEPUP_BOUND_FLAG_GROUPS } from "../../../../packages/contracts/src/stepup-binding.ts";
 import { GUARD_MODE_ROWS, RUNTIME_GUARD_SWITCHES } from "../../../../apps/api/src/guard-modes.ts";
 import { MIGRATE_GUARD_SWITCHES } from "../../../../apps/api/src/guard-switches.ts";
+import type { System } from "../../src/index.ts";
 import { REPO_ROOT, SERVICE_ENV_PATH } from "../../src/paths.ts";
 import { loadProfile } from "../../src/profile.ts";
 import { VENDOR_REGISTRARS } from "../../src/world/vendors/index.ts";
-import { BOOTABLE_SERVICES, checkGates, codeDerivedFlags, collectReadSites, type GateInput, type GatesFile } from "../support/gates-rules.ts";
+import { platformDbFlags, prepareFullRuntime } from "../support/full-runtime.ts";
+import { BOOTABLE_SERVICES, checkGates, checkRuntimeEnv, codeDerivedFlags, collectReadSites, type GateInput, type GatesFile } from "../support/gates-rules.ts";
 
 const gates = JSON.parse(readFileSync(join(REPO_ROOT, "config/system/gates.json"), "utf8")) as GatesFile;
 const serviceEnv = ((await import(pathToFileURL(SERVICE_ENV_PATH).href)) as { SERVICE_ENV: Record<string, readonly string[]> }).SERVICE_ENV;
@@ -50,6 +53,41 @@ describe("flaggregisteret config/system/gates.json", () => {
     // Ett navn fra hver kilde til utledningen: modusrad, step-up-gruppe, navnemønster og lesested.
     for (const name of ["JARVIS_MC_COMPANY_LOCK", "JARVIS_PERSONAL_FAMILY", "JARVIS_V2_PUSH_ENABLED", "JARVIS_CONNECTOR_DEBT_SECTION"]) expect(derived.has(name), name).toBe(true);
     for (const service of BOOTABLE_SERVICES) expect(Object.keys(input.full), service).toContain(service);
+  });
+});
+
+/** Kjøretidsverdiene `full` faktisk får, komponert uten et kjørende system (kun en stubb: ingen prosesser, ingen nettverk). */
+async function runtimeEnv(): Promise<Record<string, Record<string, string>>> {
+  const tmp = mkdtempSync(join(tmpdir(), "jarvis-flags-"));
+  const noop = (): void => undefined;
+  const stub = {
+    tmp, scanner: { addCanary: noop }, world: { url: "http://127.0.0.1:1", addVendor: noop }, vendors: { github: { setRepo: noop }, google: { expectOAuth: noop } },
+    db: { owner: { tenantId: "tenant-stub" }, runAdminCli: async (): Promise<string> => "" }
+  } as unknown as System;
+  try {
+    const platform = platformDbFlags();
+    const runtime = await prepareFullRuntime(stub, { platformPassword: platform.password });
+    return { api: runtime.api, worker: runtime.worker, migrate: platform.flags };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+describe("kjøretidsverdiene til full (test/support/full-runtime.ts)", () => {
+  it("setter kun det registeret forventer, og hvert runtime-flagg for tjenesten som leser det", async () => {
+    const env = await runtimeEnv();
+    expect(Object.keys(env["api"] ?? {}).length).toBeGreaterThan(20);
+    expect(checkRuntimeEnv(gates, env)).toEqual([]);
+  });
+
+  it("selvtest: et fast flagg, en waivet kobling, et ukjent navn og et manglende runtime-flagg oppdages", async () => {
+    const env = await runtimeEnv();
+    Object.assign(env["api"] ?? {}, { JARVIS_OIDC: "on", JARVIS_NOTION_API_KEY: "x", JARVIS_SYS_UNKNOWN: "x" });
+    delete env["worker"]?.["JARVIS_WATCHDOG_HEARTBEAT_URL"];
+    expect(checkRuntimeEnv(gates, env)).toEqual([
+      "runtime_env_sets_static_or_waived_flag:api:JARVIS_OIDC", "runtime_env_sets_waived_connector:api:JARVIS_NOTION_API_KEY", "runtime_env_unclassified:api:JARVIS_SYS_UNKNOWN",
+      "runtime_flag_not_set:worker:JARVIS_WATCHDOG_HEARTBEAT_URL"
+    ]);
   });
 });
 
