@@ -17,17 +17,33 @@ const STOPWORDS = new Set([
 
 const MAX_TERMS = 12;
 
+/** Latinske bokstaver som ikke står i alfabetet her (é, ñ, ç ...). å, ä, ö, ü, æ og ø er egne bokstaver. */
+const ACCENTED = /(?![åäöüæø])(?=\p{Script=Latin})[^a-z]/gu;
+
+/**
+ * Formene som søkes i TILLEGG til et ord med aksent, så tekst lagret uten aksenten også finnes: aksenten tatt av bokstaven («crème» -> «creme») og aksentbokstaven strøket
+ * («kaféen» -> «kafen», som stemmer likt som «kafe»). Ord uten aksent får ingen.
+ */
+function unaccentedForms(term: string): string[] {
+  const folded = term.replace(ACCENTED, (letter) => letter.normalize("NFD").replace(/\p{M}/gu, ""));
+  return folded === term ? [] : [folded, term.replace(/[^a-zæøåäöü0-9]/gu, "")];
+}
+
 export function queryTerms(text: string, maxTerms = MAX_TERMS): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  for (const raw of text.normalize("NFKC").toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
-    // Bare bokstaver og sifre (også é, ñ osv.): ingen av dem har betydning i tsquery-syntaksen.
-    const term = raw.replace(/[^\p{L}\p{N}]/gu, "");
-    if (term.length < 2 || STOPWORDS.has(term) || seen.has(term)) continue;
+  const add = (term: string): void => {
+    if (term.length < 2 || STOPWORDS.has(term) || seen.has(term)) return;
     seen.add(term);
     out.push(term);
+  };
+  for (const raw of text.normalize("NFKC").toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+    // Bare bokstaver og sifre (også é, ñ osv.): ingen av dem har betydning i tsquery-syntaksen.
+    add(raw.replace(/[^\p{L}\p{N}]/gu, ""));
     if (out.length >= maxTerms) break;
   }
+  // Ekstraformene teller ikke mot taket, så de skyver aldri ut et ord.
+  for (const term of [...out]) unaccentedForms(term).forEach(add);
   return out;
 }
 
