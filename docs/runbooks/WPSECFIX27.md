@@ -21,6 +21,7 @@ Status: **BYGGET OG KOBLET (`WIRED`)**, ikke verifisert på NAS/host (`NOT VERIF
 - Modellens egne minneforslag og bakgrunnsjobber merkes fortsatt så lenge merkede rader følger med i historikken, også arvede, normalt til «ny samtale». Holdt radene bak grensen den første turen etterpå lokal, trengs en ny «ny samtale» senere.
 - Arvede svar sendes ikke med i uttrekket, så der ser det bare eierens meldinger og uttrekket kan tolke korte svar («ja, gjør det») dårligere.
 - Omskrivninger etter en slik tur kan lagres `special` og brukes da ikke i skyflatene.
+- DEFERRED: uavklarte turer gir ikke samme gulv i alle veier som i minneuttrekket (følger «arves ikke»-regelen fra WP-SECFIX21).
 - Skymodellen i chatten på eierflatene får fortsatt historikkradene slik WP-SECFIX16 bestemte; denne pakken endrer minneuttrekket og bakgrunnsjobbene, ikke chatten.
 - Tilbakeføring: rull tilbake API-koden. Ingen data må ryddes. Eldre kode leser ikke `history_origin`; leveringer som alt er lagret, har merkene `turn_restricted`/`unsettled_context` som eldre kode leser.
 
