@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { withMemoryTransaction } from "@jarvis/memory";
 import { financeOrgActionClass, type MemorySpace } from "@jarvis/contracts";
-import type { SubmitChildCheck, SubmitIntentCheck } from "@jarvis/tool-gateway";
+import { isSupportedPaymentCurrency, type SubmitChildCheck, type SubmitIntentCheck } from "@jarvis/tool-gateway";
 import { buildSubmitChildCheck, buildSubmitIntentCheck, lockAndFindUnacknowledgedDuplicate } from "./class-d-checks.ts";
 import { FinanceOrgBudgetDeniedError, orgBudgetSubject, preflightOrgBudget, reportingOrgBudget, reserveAgainstOrgBudget, type FinanceOrgPort } from "./org-budget-gate.ts";
 import type { BudgetJudgement } from "./org-budget.ts";
@@ -43,6 +43,7 @@ import {
   InvalidAccountCodeError,
   InvalidAmountError,
   InvalidCurrencyError,
+  UnsupportedCurrencyError,
   MissingCounterAccountError,
   MissingVendorProviderRefError,
   PaymentIntentAlreadySubmittedError,
@@ -72,6 +73,7 @@ import {
   ProviderOutcomeUnknownError,
   PossibleDuplicatePaymentError,
   CancelBlockedByCapturesError,
+  ProviderTenantMismatchError,
   VIPPS_STATUS_TO_JARVIS_STATE,
   VIPPS_MODIFICATION_EVENTS
 } from "./types.ts";
@@ -304,8 +306,10 @@ function unknownDetail(err: unknown): string {
  * `createVippsCapture` og `createVippsRefund`. Rekkefølgen på feltene er fast (`payment_intent_id`, `amount_ore`, `currency`, `reason`).
  */
 function resolveChildIdempotency<T extends { payment_intent_id: string; amount_ore: number | string; currency: string; reason?: string | null }>(
-  existing: T, requested: { payment_intent_id: string; amount_ore: number; currency: string; reason?: string | null }, idempotencyKey: string
+  existing: T | undefined, requested: { payment_intent_id: string; amount_ore: number; currency: string; reason?: string | null }, idempotencyKey: string
 ): T {
+  // Nøkkelen er unik per tenant (på tvers av rom): finnes ikke raden i kallets rom, hører den til en annen betaling.
+  if (existing === undefined) throw new IdempotencyKeyConflictError(idempotencyKey, ["memory_space"]);
   const mismatched = [
     existing.payment_intent_id !== requested.payment_intent_id ? "payment_intent_id" : null,
     Number(existing.amount_ore) !== requested.amount_ore ? "amount_ore" : null,
@@ -402,6 +406,7 @@ export class FinanceService {
     if (!Number.isInteger(input.amount_ore) || input.amount_ore <= 0) throw new InvalidAmountError(input.amount_ore);
     const currency = input.currency ?? "NOK";
     if (!CURRENCY_PATTERN.test(currency)) throw new InvalidCurrencyError(currency);
+    if (!isSupportedPaymentCurrency(currency)) throw new UnsupportedCurrencyError(currency);
     // D-109: Fiken sitt strenge kontoformat (`NNNN`/`NNNN:NNNNN`) håndheves
     // KUN for provider='fiken' - SAMME betingelse som 040_stripe.sql sin
     // CHECK-constraint (applikasjonslaget og DB-en må være enige). Andre
@@ -416,6 +421,16 @@ export class FinanceService {
     } else if (input.account_code.trim().length === 0) {
       throw new InvalidAccountCodeError(input.account_code);
     }
+  }
+
+  /**
+   * WP-WIRE-FIN (leverandørbinding): nekter når leverandøren er knyttet til en ANNEN tenant enn `tenantId` (samme sammenligning som avviksdetektoren; tom verdi = ikke satt).
+   * Kalles av den felles opprettelsesveien (gateway-transporten), ikke av `createPaymentIntent`, som detektorens egne prøver bruker til å lage nettopp slike rader.
+   */
+  assertProviderBoundToTenant(tenantId: string, provider: PaymentProvider): void {
+    const resolver = provider === "stripe" ? this.stripeTenantResolver : provider === "vipps" ? this.vippsTenantResolver : provider === "neonomics" ? this.neonomicsTenantResolver : undefined;
+    const configured = resolver?.();
+    if (configured && configured !== tenantId) throw new ProviderTenantMismatchError(provider);
   }
 
   /**
@@ -457,7 +472,9 @@ export class FinanceService {
       );
       if (rows.length === 0) {
         const existing = await client.query(`SELECT * FROM payment_intents WHERE tenant_id = $1 AND idempotency_key = $2`, [tenantId, input.idempotency_key]);
-        const prior = existing.rows[0] as PaymentIntent;
+        const prior = existing.rows[0] as PaymentIntent | undefined;
+        // Nøkkelen er unik per tenant (på tvers av rom): finnes ikke raden her, hører den til en betaling i et annet rom - en konflikt, aldri en retry.
+        if (prior === undefined) throw new IdempotencyKeyConflictError(input.idempotency_key, ["memory_space"]);
         // D-392 (JARVIS-072): samme nøkkel + andre parametre er en NY intensjon, ikke en retry - aldri returner en annen betaling stille.
         const mismatched = [
           Number(prior.amount_ore) !== input.amount_ore ? "amount_ore" : null,

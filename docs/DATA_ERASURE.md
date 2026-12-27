@@ -30,6 +30,7 @@ Kartlagt ved lesing av faktisk skjema (`modules/core/src/db/migrations/*.sql`), 
 | `summaries.content` | Genererte oppsummeringer |
 | `decisions.content` | Beslutningstekst |
 | `commitments.content` | Forpliktelsestekst |
+| `commitment_items.title` | Tittel i forpliktelsesmotoren (WP-JX3a, migrasjon 220): kort fritekst. Hendelser, kildelenker og idempotensnøkler har ingen fritekst |
 | `deadlines.title` | Fristtittel |
 | `knowledge_documents.title`, `knowledge_documents.content` | Ingestert dokumentinnhold (UA-2 P0) |
 | `artifacts.content` | Jobb-genererte artefakter (tekst/kode/filinnhold) |
@@ -53,6 +54,7 @@ Se D-358 i DECISIONS_AND_ASSUMPTIONS.md.
 | `memory_items.fts`, `knowledge_documents.fts` | GENERATED-kolonner — forsvinner automatisk med raden, ingen egen sletting nødvendig |
 | `entities`, `relations`, `memory_item_entities` | Utledet minnegraf, space-skopet |
 | `memory_versions` | Historiske snapshots av en `memory_item` |
+| `commitment_events`, `commitment_source_links`, `commitment_command_keys` | Historikk, kildelenker og huskede svar per idempotensnøkkel for en `commitment_items`-rad; slettes sammen med den |
 | `expert_claims`, `expert_sources` | Projeksjoner av en ekspertversjons kanoniske tekst (`expert_versions`); slettes sammen med versjonen |
 | `expert_evals`, `expert_recall_events`, `expert_usage_events`, `expert_version_transitions` | Bevis- og loggrader knyttet til ekspertversjonen (eval-dossier, tilbakekalling, bruk, hash-kjedet overgangslogg). Slettes som HELE kjeder: én eksperts kjede ligger helt i ett minnerom, så en sletting etterlater aldri en kjede med hull |
 
@@ -125,12 +127,17 @@ håndhevelse som resten av systemet (Q-21), ALDRI en superbruker/BYPASSRLS-tilko
 |---|---|
 | `knowledge_document` | Én `knowledge_documents`-rad + tilhørende `knowledge_embeddings`-rad |
 | `knowledge_source` | Alle `knowledge_documents`/`knowledge_embeddings` for én (tenant, source_type, source_instance_id) |
-| `memory_space` | Alt minneinnhold (`memory_items`+avledet) OG alle knowledge-dokumenter i det spacet (samme tenant) OG alle ekspertregister-tabeller (WP-EX0b: `experts` med versjoner, projeksjoner, eval-, tilbakekallings-, bruks- og overgangsrader) i spacet. Samtaler (`messages`/`sessions`) har ikke noe område og beholdes; planen sier det (`conversation_history`) |
+| `memory_space` | Alt minneinnhold (`memory_items`+avledet) OG alle knowledge-dokumenter i det spacet (samme tenant) OG alle ekspertregister-tabeller (WP-EX0b: `experts` med versjoner, projeksjoner, eval-, tilbakekallings-, bruks- og overgangsrader) i spacet, og forpliktelsesmotorens fire tabeller (WP-JX3a). Samtaler (`messages`/`sessions`) har ikke noe område og beholdes; planen sier det (`conversation_history`) |
 | `conversation` | `messages` + `sessions`-raden for én session |
-| `person` | Alt gjenfinnbart om personen i alle spaces: `memory_items` med versjoner, lenker, koblinger og vektorer; episoder; sammendrag og profiler som bygger på personens minner; entiteter og relasjoner ingen andres minner bruker; beslutninger og forpliktelser med kilde i personens samtaler eller minner; conversations (sessions+messages); innholdet i personens oppgaver (raden står) og deres artefakter; innholdet i bekreftelseskort og selvendringsforespørsler; personens egne mål, beslutninger, risikoer og scenarier utenfor virksomhetsrommene (`business`/`project`); det personen la til eller opprettet i familiesirkelen; personkoblede domenedata; personens PRIVATE ekspertpakker (`experts.owner_person_id`, hele kjeder) |
+| `person` | Alt gjenfinnbart om personen i alle spaces: `memory_items` med versjoner, lenker, koblinger og vektorer; episoder; sammendrag og profiler som bygger på personens minner; entiteter og relasjoner ingen andres minner bruker; beslutninger og forpliktelser med kilde i personens samtaler eller minner; conversations (sessions+messages); innholdet i personens oppgaver (raden står) og deres artefakter; innholdet i bekreftelseskort og selvendringsforespørsler; personens egne mål, beslutninger, risikoer og scenarier utenfor virksomhetsrommene (`business`/`project`); det personen la til eller opprettet i familiesirkelen; personkoblede domenedata; personens PRIVATE ekspertpakker (`experts.owner_person_id`, hele kjeder); personens egne forpliktelser utenfor virksomhetsrommene (`commitment_items.owner_person_id`, med historikk, lenker og idempotensnøkler); virksomhetens (`business`/`project`) beholdes |
 | `tenant` | Union av alt over for hele tenanten + `artifacts` (se residual-notat §2) |
 
-**Person-omfanget:** planen og kvitteringen lister det som slettes per tabell, og `retained` lister det som beholdes med begrunnelse (kunnskapsdokumenter, oppgaveradene og verktøyjournalen, delte domenedata, entiteter andres minner bruker, beslutninger, forpliktelser og frister uten sporbar personkilde, revisjon og sikkerhetskopier). Et sammendrag eller en profil som bygger på minst ett av personens minner slettes helt. Innholdet i personens oppgaver (mål, kontrakt, resultat, sjekkpunkt, feiltekst) tømmes og telles som `tasks_content`; en ikke fullført oppgave avbrytes. Et dagssammendrag erstatter minnene det bygger på, så andres minner i et slettet sammendrag gjøres aktive igjen (`memory_items_reactivated`; vises som gjenopprettet, ikke slettet) - bare når det siste ugyldiggjøringssporet deres er konsolideringen, aldri når eieren senere har glemt eller avvist dem. Et bekreftelseskort som fortsatt kunne godkjennes eller utføres settes `expired`. I en familiesirkel beholdes andres elementer i en liste personen opprettet (listen anonymiseres), og andres avkryssinger og avlysninger mister bare personpekeren. Et felles mål uten eier utenfor virksomhetsrommene regnes som opprettet-av sitt: det slettes sammen med ALLE nøkkelresultatene, også dem andre har lagt til. Detaljer: `docs/runbooks/WPH3_MEMORY_CENTER.md`.
+**Rom uten `memory_spaces`-rad (WP-SECFIX24):** ingen romskopet tabell har fremmednøkkel til `memory_spaces`, og en tenant får normalt rad bare for noen av rommene. Slettingen henter derfor ikke rommene fra katalogen alene. `tenant` går gjennom
+HVERT rom, ett per RLS-kontekst (først rommene med rad, så resten; grafens entiteter til slutt, etter lenkene i alle rom). `person`, `knowledge_document` og `knowledge_source` går gjennom rommene med rad (uten `health` samlet, `health` for seg) og deretter hvert rom uten rad,
+alene. `memory_space` tar alltid rommet som oppgis. Alle tabeller i per-rom-planen dekkes dermed i alle rom, med samme tall i forhåndsvisning og utførelse. En strukturvakt (`modules/erasure/test/d395-erasure-coverage.test.ts`, blokk D) feiler når en
+ny romskopet tabell verken står i per-rom-planen eller i en begrunnet unntaksliste (CRM-kjernen, `events`, romkatalogen `memory_spaces`, arbeidskøen `vision_snapshot_tombstones`, eierkonfigurerte policyer og kaskadeslettede tabeller): unntakene slettes ikke av per-rom-planen, uansett rom.
+
+**Person-omfanget:** planen og kvitteringen lister det som slettes per tabell, og `retained` lister det som beholdes med begrunnelse (kunnskapsdokumenter, oppgaveradene og verktøyjournalen, delte domenedata, entiteter andres minner bruker, beslutninger, forpliktelser og frister uten sporbar personkilde, virksomhetens forpliktelser i forpliktelsesmotoren, revisjon og sikkerhetskopier). Et sammendrag eller en profil som bygger på minst ett av personens minner slettes helt. Innholdet i personens oppgaver (mål, kontrakt, resultat, sjekkpunkt, feiltekst) tømmes og telles som `tasks_content`; en ikke fullført oppgave avbrytes. Et dagssammendrag erstatter minnene det bygger på, så andres minner i et slettet sammendrag gjøres aktive igjen (`memory_items_reactivated`; vises som gjenopprettet, ikke slettet) - bare når det siste ugyldiggjøringssporet deres er konsolideringen, aldri når eieren senere har glemt eller avvist dem. Et bekreftelseskort som fortsatt kunne godkjennes eller utføres settes `expired`. I en familiesirkel beholdes andres elementer i en liste personen opprettet (listen anonymiseres), og andres avkryssinger og avlysninger mister bare personpekeren. Et felles mål uten eier utenfor virksomhetsrommene regnes som opprettet-av sitt: det slettes sammen med ALLE nøkkelresultatene, også dem andre har lagt til. Detaljer: `docs/runbooks/WPH3_MEMORY_CENTER.md`.
 
 **Delte rom (`business`, `project`, `shared`, `home`):** en persons minnerad endres eller trekkes aldri av en annens utsagn (ellers ville den enes tekst overlevd den enes sletting inne i den andres rad). Sier to personers aktive fakta om samme emne noe forskjellig, merkes BEGGE radene som omstridt (`has_conflict`) og det revideres med bare id-er (`memory.cross_person_conflict`). Et forslag i karantene (innlimt tekst, `memory.propose`, lav konfidens) merker ingen andres rad; merkingen skjer når det godkjennes. «Glem» gjelder eierens hovedrad om emnet og godkjente forslag om samme emne: de gjeldende ugyldiggjøres, og de som alt var ugyldiggjort (f.eks. arkivert), får glemselen ført. Svarer uttrekket med emnet til ett godkjent forslag, gjelder «glem» bare det forslaget. «Glem» uten egen aktiv rad ugyldiggjør ingen andres: andres faktum om emnet merkes og revideres (`memory.cross_person_negation`), og svaret er et eget utfall (`CONFLICT_FLAGGED`), ikke tomt. Merket er et flagg uten innhold og blir stående om den andre senere slettes. Personlige rom (`personal`, `health`, `guest`) merker aldri andres rader.
 
@@ -167,8 +174,9 @@ en ny arkitektur-stil.
 Transaksjonell, FK-trygg rekkefølge per scope (barn før foreldre):
 
 - **memory_space**: `memory_versions` → `memory_item_entities` → `embeddings` → `relations` →
-  `entities` → `summaries`/`decisions`/`commitments`/`deadlines` → `memory_items` →
-  `knowledge_embeddings` → `knowledge_documents`.
+  `summaries`/`decisions`/`commitments`/`deadlines` → `memory_items` →
+  `knowledge_embeddings` → `knowledge_documents` → … → `entities` (etter lenkene og relasjonene; i `tenant`-omfanget
+  først når ALLE rom er gått gjennom, fordi en entitet lenkes fra minner i andre rom og fremmednøkkelen har ingen kaskade).
 - **conversation**: `messages` → `sessions`.
 - **knowledge_document**/**knowledge_source**: `knowledge_embeddings` → `knowledge_documents`.
 - **ekspertregisteret** (WP-EX0b, del av `memory_space`/`person`/`tenant`): `expert_version_transitions` →
@@ -177,6 +185,10 @@ Transaksjonell, FK-trygg rekkefølge per scope (barn før foreldre):
   unntaksvei som `memory_versions`); enhver annen sletting (og enhver endring) nektes av trigger, også for
   `jarvis_app`. Utenfor riktig romkontekst finner en sletting 0 rader (RLS-blind): testet at radene faktisk forsvinner
   og at andre eksperters kjeder fortsatt verifiserer.
+
+- **forpliktelsesmotoren** (WP-JX3a, del av `memory_space`/`person`/`tenant`): `commitment_source_links` → `commitment_command_keys` →
+  `commitment_events` → `commitment_items`. `DELETE` er kun tillatt i slettetransaksjonen (trigger, samme GUC som over), også for `jarvis_app`. Kildene lenkene
+  peker på slettes av sine egne regler, ikke herfra. Rom uten `memory_spaces`-rad er dekket som for alle andre tabeller (se §3).
 
 Feiler ett steg: HELE transaksjonen rulles tilbake (ingen delvis sletting), request markeres `failed`
 med en TRYGG (ikke-payload) feilmelding, og resultatet rapporteres ALDRI som `COMPLETE`.
@@ -299,6 +311,10 @@ dette gjelder også hvis samme SCOPE kjøres med en NY `request_id` etter at inn
 - `tasks`-innhold tømmes av `person`-omfanget (via eieren av oppgaven); `tenant`-omfanget og `tool_executions` tømmes ikke, se §2 residual-notat.
 - Langfuse/lokal trace-fil: ingen purge-integrasjon bygget.
 - `person`-scope dekker ikke knowledge-dokumenter (mangler person-kolonne i skjema).
+- `memory_space`-omfanget: en entitet som bor i rommet, men lenkes eller refereres fra et annet rom, kan ikke slettes uten å røre det andre rommet. Utførelsen feiler da (status `failed`, transaksjonen rulles tilbake, ingenting slettes) selv om
+  forhåndsvisningen gikk gjennom. `tenant`- og `person`-omfanget er ikke berørt.
+- Fremmednøkler på tvers av rom uten rom-kolonne (utenom grafen): peker en rad i et rom som behandles sent på en rad i et rom som behandles tidligere, feiler `tenant`-slettingen lukket (ingenting slettes); rommene med `memory_spaces`-rad behandles først. Rom uten rad ble tidligere ikke slettet i det hele tatt, så en slik kobling kan gjøre at en sletting som før ble meldt fullført, nå feiler.
+- Vedlikeholdssveipene (blant annet oppbevaring) går bare gjennom rom med `memory_spaces`-rad; rader og arbeidskøer i andre rom ryddes ikke av dem (`DEFERRED`).
 - Full juridisk GDPR-vurdering (dataminimering, lovlig grunnlag, DPIA utover dette tekniske notatet) er
   IKKE gjort — dette er en teknisk foundation, ikke en juridisk sertifisering.
 
@@ -308,7 +324,7 @@ Tobias har kjørt `q20-erasure-live.ts`.
 ## 11. Samtidighet: skriving mens en sletting pågår
 
 En sletting av tenant, person eller minneområde tar en rådgivende lås per tenant før den sletter noe. Hver skriver av gjenfinnbart innhold tar den samme låsen delt som første setning i skrivetransaksjonen (minner,
-episoder, godkjenning og avvisning, dagssammendrag, konsolideringssveipet, profiler, vektorer og jobbartefakter). En skriving kommer derfor enten helt FØR slettingen (og slettes av den) eller helt ETTER den.
+episoder, godkjenning og avvisning, dagssammendrag, konsolideringssveipet, profiler, vektorer, jobbartefakter og forpliktelsesmotorens kommandoer). En skriving kommer derfor enten helt FØR slettingen (og slettes av den) eller helt ETTER den.
 
 En skriving som bygger på innhold lest FØR slettingen (uttrekket i en pågående samtaletur, et sammendrag modellen arbeider med, et forslag) har i tillegg et merke: antall fullførte slettinger som gjelder, tatt før
 innholdet ble lest. Er det endret når skriveren har låsen, skrives ingenting (`erasure_completed`). Et jobbartefakt skrives ikke når jobbens innhold er slettet. En vektor skrives bare når raden den gjelder fortsatt finnes.

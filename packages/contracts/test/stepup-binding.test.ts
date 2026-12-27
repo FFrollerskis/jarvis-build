@@ -23,7 +23,9 @@ const EXPECTED_FLAGS: Record<string, readonly string[]> = {
   // WP-MC1a fiks-runde 1 (B-M2): en IdP-kobling er stien til innlogging som en person, og koblingsruten bruker step-up; flagget er bundet til kanalbindingen som de fire eldre familiene.
   oidc_identity_links: ["JARVIS_OIDC"],
   // WP-UI1 (UI1a): eier-flaten (hovedbryteren og flatelisten) er bundet til kanalbindingen: skriving fra flaten krever step-up fra en eier-kanal.
-  owner_ui: ["JARVIS_OWNER_UI", "JARVIS_OWNER_UI_SURFACES"]
+  owner_ui: ["JARVIS_OWNER_UI", "JARVIS_OWNER_UI_SURFACES"],
+  // WP-WIRE-FIN: eierbetalinger (opprettelse av betalingsintensjoner og oppslag av eierens egne intensjoner) er bundet til kanalbindingen: kanalen `web` og step-up må være sanne.
+  finance_owner_payments: ["JARVIS_FINANCE_OWNER_PAYMENTS"]
 };
 const ALL_FLAGS = Object.values(EXPECTED_FLAGS).flat();
 
@@ -309,5 +311,24 @@ describe("WP-UI1 (UI1a): JARVIS_OWNER_UI og JARVIS_OWNER_UI_SURFACES er bundet t
     const gate = applyStepUpBindingGate({ [MAIN]: "on", [SURFACES]: "situations" });
     expect(describeStepUpBinding(gate).blocked.map((b) => b.flag)).toEqual([MAIN, SURFACES]);
     expect(stepUpBindingStatusLine(describeStepUpBinding(gate))).toBe("stepup: observe; 2 flagg uten effekt fordi enforce mangler: JARVIS_OWNER_UI, JARVIS_OWNER_UI_SURFACES");
+  });
+});
+
+describe("WP-WIRE-FIN: JARVIS_FINANCE_OWNER_PAYMENTS er bundet til kanalbindingen (gruppen finance_owner_payments)", () => {
+  const FLAG = "JARVIS_FINANCE_OWNER_PAYMENTS";
+
+  it("observe og skrivefeil i modusen: flagget blokkeres med stepup_binding_not_enforced og finnes ikke i den effektive kopien; enforce slipper det gjennom", () => {
+    for (const mode of [undefined, "observe", "enforced", "ENFORCE", "on"]) {
+      const gate = applyStepUpBindingGate({ [STEPUP_CHANNEL_BINDING_ENV]: mode, [FLAG]: "on" });
+      expect(gate.blocked, String(mode)).toEqual([{ flag: FLAG, group: "finance_owner_payments", reason: STEPUP_BINDING_NOT_ENFORCED }]);
+      expect(FLAG in gate.env, String(mode)).toBe(false);
+    }
+    const enforced = applyStepUpBindingGate({ [STEPUP_CHANNEL_BINDING_ENV]: "enforce", [FLAG]: "on" });
+    expect(enforced.blocked).toEqual([]);
+    expect(enforced.env[FLAG]).toBe("on");
+  });
+
+  it("flagget AV krever ikke enforce: usatt, tom, `off`, `true`, `ON`, `1` og blank gir ingen blokkering", () => {
+    for (const value of [undefined, "", "off", "true", "ON", "1", "   "]) expect(applyStepUpBindingGate({ [FLAG]: value }).blocked, String(value)).toEqual([]);
   });
 });

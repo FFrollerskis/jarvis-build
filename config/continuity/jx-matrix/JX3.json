@@ -6,17 +6,18 @@
       "id": "JX3-01",
       "label_no": "Forpliktelsesmotoren eier tilstand og ansvar; minnet forklarer og er en kilde",
       "plan_ref": "JX-3, D-JX-04",
-      "status": "NOT_BUILT",
+      "status": "PARTIAL",
       "owner_component": "jx.commitments",
       "owner_gap": null,
       "evidence": [
         "modules/core/src/db/migrations/008_memory.sql",
-        "modules/memory/src/extraction.ts"
+        "modules/memory/src/extraction.ts",
+        "modules/core/src/db/migrations/220_commitment_core.sql",
+        "modules/commitments/src/service.ts",
+        "modules/commitments/src/machine.ts",
+        "modules/commitments/test/wpjx3a-service.test.ts"
       ],
-      "absence_terms": [
-        "commitment_state_machine",
-        "commitment_events"
-      ],
+      "absence_terms": [],
       "wp": "WP-JX3a",
       "gates": [],
       "flags": [
@@ -74,15 +75,19 @@
       "id": "JX3-04",
       "label_no": "Tilstandsmaskin med ni tilstander fra pending til failed, inkludert utsatt og bekreftet",
       "plan_ref": "JX-3",
-      "status": "NOT_BUILT",
+      "status": "PARTIAL",
       "owner_component": "jx.commitments",
       "owner_gap": null,
       "evidence": [
-        "apps/api/src/follow-up-push.ts"
+        "apps/api/src/follow-up-push.ts",
+        "modules/core/src/db/migrations/220_commitment_core.sql",
+        "modules/commitments/src/contract.ts",
+        "modules/commitments/src/machine.ts",
+        "modules/commitments/test/wpjx3a-machine.test.ts",
+        "modules/commitments/test/wpjx3a-schema-db.test.ts"
       ],
       "absence_terms": [
-        "reminder_deliveries",
-        "snoozed"
+        "reminder_deliveries"
       ],
       "wp": "WP-JX3a",
       "gates": [],
@@ -125,7 +130,9 @@
       "evidence": [
         "modules/conversation-graph/src/service.ts",
         "modules/business/src/service.ts",
-        "modules/conversation-graph/test/service.test.ts"
+        "modules/conversation-graph/test/service.test.ts",
+        "modules/commitments/src/service.ts",
+        "modules/commitments/test/wpjx3a-service.test.ts"
       ],
       "absence_terms": [],
       "wp": "WP-JX3a",
@@ -201,16 +208,15 @@
       "id": "JX3-10",
       "label_no": "Utsettelse, avbrudd og fullføring tåler gjentakelse fra nett, mobil, klokke og tale",
       "plan_ref": "JX-3",
-      "status": "NOT_BUILT",
+      "status": "PARTIAL",
       "owner_component": "jx.commitments",
       "owner_gap": null,
       "evidence": [
-        "modules/business/src/transport.ts"
+        "modules/business/src/transport.ts",
+        "modules/commitments/src/service.ts",
+        "modules/commitments/test/wpjx3a-service.test.ts"
       ],
-      "absence_terms": [
-        "commitment_snooze",
-        "snoozed"
-      ],
+      "absence_terms": [],
       "wp": "WP-JX3a",
       "gates": [],
       "flags": [],

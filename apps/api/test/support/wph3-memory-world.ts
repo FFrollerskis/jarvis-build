@@ -34,7 +34,7 @@ export const LONG_CONTENT_CHARS = 25_000;
 export async function seedMemoryWorld(admin: pg.Pool, world: MemoryWorld): Promise<void> {
   const { tenant: t, owner, other, ids, secrets } = world;
   const tag = t.replace(/[^a-z0-9]/gi, "");
-  // Slettetjenesten finner person-/tenant-omfanget via tenantens REGISTRERTE rom (`memory_spaces`), akkurat som i drift: uten disse radene matcher person-planen ingenting.
+  // Alle rom registreres (`memory_spaces`), slik en fullt oppsatt tenant har dem. Slettingen tar også rom uten rad.
   for (const space of ["personal", "business", "project", "home", "guest", "shared", "health"]) {
     await admin.query("INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [`msp-${tag}-${space}`, t, space]);
   }

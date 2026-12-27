@@ -76,12 +76,13 @@ describe("kilder: hver tabellkilde finnes i programindeksen hos riktig eier, og 
     }
   });
 
-  it("den planlagte kilden er en planlagt komponent (finnes ikke som bygd), og de lokale forpliktelsestabellene er IKKE kilder (JX eier forpliktelsene)", () => {
+  it("den planlagte kilden leverer ikke ennå (komponenten er ikke koblet), og de lokale forpliktelsestabellene er IKKE kilder (JX eier forpliktelsene)", () => {
+    // NØYAKTIG tilstand per planlagt kilde: JX-kjernen er bygget, men ukoblet (ingen produsent). Kobles den, må kildekartet (kind/fact_model) revideres her.
+    const expectedState: Record<string, string> = { "jx.commitments": "built_unwired" };
     for (const s of CI_SOURCE_MAP.filter((x) => x.kind === "planned")) {
       const c = component(s.ref);
       expect(c, s.id).toBeDefined();
-      expect(c?.runtime_state, s.id).toBe("planned");
-      expect(c?.state_store.tables, s.id).toEqual([]);
+      expect(c?.runtime_state, s.id).toBe(expectedState[s.ref]);
       expect(s.owner_component, s.id).toBe(s.ref);
     }
     const refs = new Set(CI_SOURCE_MAP.map((s) => s.ref));

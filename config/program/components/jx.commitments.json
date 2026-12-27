@@ -2,51 +2,82 @@
   "schema_version": "1.0.0",
   "component_id": "jx.commitments",
   "title": "Forpliktelser og påminnelser",
-  "summary": "Planlagt eneste sannhetskilde for forpliktelser, levering og påminnelser.",
-  "kind": "planned",
+  "summary": "Forpliktelseskjernen: tilstandsmaskin, append-only hendelseshistorikk, kildepekere og lesemodeller; eneste sannhetskilde for forpliktelser. Bygd (WP-JX3a a1), ikke koblet.",
+  "kind": "module",
   "canonical_owner": {
     "plan": "HF5",
     "subsystem": "JX-3",
     "d_refs": []
   },
-  "runtime_state": "planned",
+  "runtime_state": "built_unwired",
   "verification": "NOT_VERIFIED",
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": null,
-    "schema_version": null,
-    "files": [],
-    "fingerprint": null,
-    "changed_at": null
+    "version": "0.1.0",
+    "schema_version": "1.0.0",
+    "files": [
+      "modules/commitments/src/index.ts"
+    ],
+    "fingerprint": "sha256:5eeadb1fe02e62aa630921974867617a574367f7aed771b8519575ecb6979840",
+    "changed_at": "2026-12-27T05:09:09.698Z"
   },
-  "code_paths": [],
+  "code_paths": [
+    "modules/commitments"
+  ],
   "state_store": {
-    "tables": [],
+    "tables": [
+      "commitment_command_keys",
+      "commitment_events",
+      "commitment_items",
+      "commitment_source_links"
+    ],
     "planned_tables": [],
     "runtime_tables": [],
-    "migrations": [],
+    "migrations": [
+      "220_commitment_core.sql"
+    ],
     "services": [],
     "files": []
   },
   "events_out": [
     {
       "type": "CommitmentClosed",
-      "schema_version": null,
-      "status": "planned",
-      "idempotency": null,
-      "contract_ref": null
+      "schema_version": "1.0.0",
+      "status": "contract_only",
+      "idempotency": "EventEnvelope v2 (contract_only, ingen utgiver koblet): dedupe_key er `commitment_closed:<commitment_id>`; en forpliktelse lukkes høyst en gang",
+      "contract_ref": "packages/contracts/src/event-types.ts"
     },
     {
       "type": "ReminderMissed",
-      "schema_version": null,
-      "status": "planned",
-      "idempotency": null,
-      "contract_ref": null
+      "schema_version": "1.0.0",
+      "status": "contract_only",
+      "idempotency": "Kun typen (contract_only): produsenten kommer i påminnelsesdelen; a1 sender den aldri",
+      "contract_ref": "packages/contracts/src/event-types.ts"
     }
   ],
   "events_in": [],
   "dependencies": [
+    {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.event-transport",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.memory",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
     {
       "component_id": "ua.conversation-graph",
       "min": "0.1.0",
@@ -62,13 +93,15 @@
   "owner": {
     "role": "owner",
     "escalation": "eier",
-    "runbook": null
+    "runbook": "docs/runbooks/WPJX3A_COMMITMENTS.md"
   },
   "pending_work": [
     {
       "wp": "WP-JX3a",
-      "note": "Planlagt: forpliktelsesmotor med egen tilstand (tilstandsmaskin, levering, utløsere) og projeksjoner av oppfølginger, åpne løkker, møteforpliktelser og minne. Ingen antatte detaljer. Migrasjonsnummer (220-249) tildeles av lead.",
-      "reserved_migrations": []
+      "note": "Del a1 bygd (skjema, tilstandsmaskin, lesemodeller; BUILT_UNWIRED). Gjenstår: a2 kildeadaptere og import (ingen migrasjon) og a3 påminnelser og levering (egen migrasjon).",
+      "reserved_migrations": [
+        "222"
+      ]
     },
     {
       "wp": "WP-JX3b",
@@ -77,8 +110,8 @@
     }
   ],
   "notes": [
-    "PC-3: forpliktelsesmotoren eier tilstanden; oppfølginger, åpne løkker, møteforpliktelser og minne blir kilder og projeksjoner, og motoren blir eneste kandidatkilde for V2-push. Forholdet til commitments (core.memory) avgjøres av en navngitt beslutning før bygging.",
+    "PC-3: forpliktelsesmotoren eier tilstanden; oppfølginger, åpne løkker, møteforpliktelser og minne blir kilder og projeksjoner, og motoren blir eneste kandidatkilde for V2-push. Den eldre `commitments`-tabellen (core.memory) er kun importkilde; motoren skriver den aldri.",
     "Tre eksisterende tabeller har ordet commitment i navnet og eies av andre: commitments (core.memory), comms_meeting_commitments (ua.comms, kandidater fra møter) og finance_recurring_commitments (ua.finance, gjentakende betalinger).",
-    "Eksklusivitetsregelen (entall og flertall) flagger tabeller som heter commitment(s) eller har prefikset commitment(s)_ hos andre enn jx.*; den ene eksisterende, commitments hos core.memory, er et eksplisitt, eierbundet unntak i manifestet, og de to andre matcher ikke mønsteret (ikke prefiks). Forholdet til de tre må avklares med en navngitt beslutning før denne komponenten bygges."
+    "Eksklusivitetsregelen (entall og flertall) flagger tabeller som heter commitment(s) eller har prefikset commitment(s)_ hos andre enn jx.*; den ene eksisterende, commitments hos core.memory, er et eksplisitt, eierbundet unntak i manifestet, og de to andre matcher ikke mønsteret (ikke prefiks). Forholdet til de tre: se runbook WPJX3A_COMMITMENTS."
   ]
 }

@@ -3,6 +3,7 @@ import type { SweepFailureCollector } from "@jarvis/contracts";
 import { inOrgRuntime, listBusinessTenantIds, redactForLog, sweepTargets } from "@jarvis/core";
 import type { FinanceService } from "./service.ts";
 import type { StripeProviderAnomalyDetectionResult } from "./types.ts";
+import { withOwnerFinanceTenant, type FinanceSweepOptions } from "./owner-scope.ts";
 
 export interface StripePaymentSyncResult {
   sync: { synced: number; failed: number };
@@ -21,9 +22,9 @@ export interface StripePaymentSyncResult {
  * ferske Stripe-utfall er tilgjengelige når resten av finans-sveipet
  * kjører samme morgen.
  */
-export async function runStripePaymentSyncForAllTenants(pool: pg.Pool, financeService: FinanceService, failures?: SweepFailureCollector): Promise<Record<string, StripePaymentSyncResult>> {
+export async function runStripePaymentSyncForAllTenants(pool: pg.Pool, financeService: FinanceService, failures?: SweepFailureCollector, options: FinanceSweepOptions = {}): Promise<Record<string, StripePaymentSyncResult>> {
   // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
-  const tenantIds = await sweepTargets("stripe-payment-sync", () => listBusinessTenantIds(pool, 200));
+  const tenantIds = await sweepTargets("stripe-payment-sync", async () => withOwnerFinanceTenant(await listBusinessTenantIds(pool, 200), options.ownerFinanceTenantId));
   const results: Record<string, StripePaymentSyncResult> = {};
   for (const tenantId of tenantIds) {
     try {

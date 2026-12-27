@@ -3,8 +3,8 @@ import { FakeWorld } from "../../src/world/fake-world.ts";
 import { registerAllVendors, type WorldVendors } from "../../src/world/vendors/index.ts";
 
 /**
- * Stripe-fakens kontrakt (WP-MC7b): kun refusjonsveien StripeTransport i modules/finance/src/stripe-transport.ts sender og leser. Samme idempotensnøkkel gir samme
- * svar (aldri en ny refusjon), en annen kropp på samme nøkkel avvises, og alt annet enn de to rutene er uhåndtert (404 + uventet utgående trafikk).
+ * Stripe-fakens kontrakt (WP-MC7b, WP-SYS6): kun betalings- og refusjonsveien StripeTransport i modules/finance/src/stripe-transport.ts sender og leser. Samme
+ * idempotensnøkkel gir samme svar (aldri en ny refusjon eller betaling), en annen kropp på samme nøkkel avvises, og alt annet er uhåndtert (404 + uventet utgående trafikk).
  */
 let world: FakeWorld;
 let vendors: WorldVendors;
@@ -64,9 +64,33 @@ describe("Stripe-fake: refusjoner", () => {
     expect(vendors.stripe.refunds.map((r) => r.idempotencyKey)).toEqual(["k1", "k5"]);
   });
 
+  it("PaymentIntent: én per idempotensnøkkel, metadata gjentas, lesingen følger leverandørens endringer og failNext gjelder kun neste POST", async () => {
+    const body = "amount=45000&currency=nok&automatic_payment_methods[enabled]=true&metadata[jarvis_payment_intent_id]=fin-pi-sys-guard";
+    const first = await call("POST", "/v1/payment_intents", { body, key: "stripe-submit:sys-guard" });
+    expect(first.status).toBe(200);
+    const intent = (await first.json()) as Record<string, unknown>;
+    expect(intent).toEqual({ id: "pi_sys_1", object: "payment_intent", amount: 45000, currency: "nok", status: "requires_payment_method", metadata: { jarvis_payment_intent_id: "fin-pi-sys-guard" } });
+    expect(await (await call("POST", "/v1/payment_intents", { body, key: "stripe-submit:sys-guard" })).json()).toEqual(intent);
+    expect((await call("POST", "/v1/payment_intents", { body: `${body}1`, key: "stripe-submit:sys-guard" })).status).toBe(400);
+    expect((await call("POST", "/v1/payment_intents", { body })).status).toBe(400);
+    expect((await call("POST", "/v1/payment_intents", { body: "amount=0&currency=nok", key: "k2" })).status).toBe(400);
+    expect((await call("POST", "/v1/payment_intents", { body: "amount=1&currency=NOK", key: "k3" })).status).toBe(400);
+    expect((await call("POST", "/v1/payment_intents", { body, key: "k4", auth: false })).status).toBe(401);
+    expect(vendors.stripe.intents).toHaveLength(1);
+    expect(vendors.stripe.intentPosts.map((p) => p.idempotencyKey)).toEqual(["stripe-submit:sys-guard", "stripe-submit:sys-guard", "stripe-submit:sys-guard", "", "k2", "k3"]);
+    vendors.stripe.setIntentState("pi_sys_1", { status: "succeeded", amount: 44000 });
+    expect(await (await call("GET", "/v1/payment_intents/pi_sys_1")).json()).toMatchObject({ status: "succeeded", amount: 44000 });
+    expect((await call("GET", "/v1/payment_intents/pi_sys_9")).status).toBe(404);
+    vendors.stripe.failNext(500);
+    expect((await call("POST", "/v1/payment_intents", { body: "amount=1&currency=nok", key: "k5" })).status).toBe(500);
+    expect((await call("POST", "/v1/payment_intents", { body: "amount=1&currency=nok", key: "k5" })).status).toBe(200);
+    expect(vendors.stripe.intents.map((i) => i.idempotencyKey)).toEqual(["stripe-submit:sys-guard", "k5"]);
+    expect(world.unexpectedEgress().length).toBe(egressBefore);
+  });
+
   it("alt annet er uhåndtert og teller som uventet utgående trafikk", async () => {
     expect((await call("GET", "/v1/balance")).status).toBe(404);
-    expect((await call("POST", "/v1/payment_intents", { body: "amount=1", key: "k9" })).status).toBe(404);
+    expect((await call("POST", "/v1/payment_intents/pi_sys_1/confirm", { body: "amount=1", key: "k9" })).status).toBe(404);
     expect((await call("DELETE", "/v1/refunds/re_sys_1")).status).toBe(404);
     expect(world.unexpectedEgress().length).toBe(egressBefore + 3);
   });

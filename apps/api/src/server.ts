@@ -47,7 +47,7 @@ import { brakeExpandingAction, brakeRegister, registerBrakeRoute, routeBrake, wi
 import { OIDC_LINKS_PATH, OIDC_STRICT_PATHS, handleOidcRoute, type OidcApiDeps } from "./oidc-routes.ts";
 import { MY_MEMBERSHIPS_PATH, ORG_SESSION_STRICT_PATHS, SWITCH_ORG_PATH, handleOrgSessionRoute, type OrgSessionsApiDeps } from "./org-session-routes.ts";
 import { RECOVERY_CANCEL_PATH, RECOVERY_CONFIRM_PATH, RECOVERY_CONTACT_CANCEL_PATH, RECOVERY_REQUEST_PATH, RECOVERY_STRICT_PATHS, handleRecoveryRoute, type RecoveryApiDeps } from "./recovery-routes.ts";
-import { FINANCE_ACTION_ROUTE_ACTIONS, moneyActionParameters, parseFinanceActionRequest, previewFinanceAction, readReconciliationStatus } from "./finance-actions.ts";
+import { FINANCE_ACTION_ROUTE_ACTIONS, FINANCE_CREATE_ROUTE_ACTION, createOwnerPaymentIntent, moneyActionParameters, parseFinanceActionRequest, parseOwnerPaymentCreate, previewFinanceAction, readReconciliationStatus } from "./finance-actions.ts";
 import { channelJobViewOptions, submittedContractHasReservedKey, type ChatJobs } from "./chat-jobs.ts";
 import { taskContractExternalEffect } from "./task-effect.ts";
 import { confirmationRestrictsOrigin } from "./restricted-context-guard.ts";
@@ -134,6 +134,8 @@ export interface ApiDeps {
    * aldri modellen. Uten verdien svarer ruten 404.
    */
   confirmations?: ConfirmationStore;
+  /** WP-WIRE-FIN: eierens opprettelse av betalingsintensjoner på `/finance/actions` (`JARVIS_FINANCE_OWNER_PAYMENTS=on` med kanalbinding). Utelatt/false = handlingen finnes ikke. */
+  financeOwnerPayments?: boolean;
   /**
    * WP-MC7b: inngangen for signerte godkjenninger (authority v2 i `enforce`). Med den tar `/executive/query`, `/executive/mutate` og godkjenningen i `/confirmations` et valgfritt `approval` (videresendt uendret til ToolGateway), og en manglende godkjenning
    * svares med `approval_request`. Utelatt (standard): kroppen og svarene er som før (`approval` er et ukjent felt).
@@ -1780,16 +1782,22 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const parsedBody = grantBodyOrReject(res, raw, EXECUTIVE_QUERY_BODY_KEYS);
     if (!parsedBody) return;
     const action = parsedBody["action"];
-    if (typeof action !== "string" || !(FINANCE_ACTION_ROUTE_ACTIONS as readonly string[]).includes(action)) {
+    // WP-WIRE-FIN: `create_payment_intent` finnes kun når eierbetalinger er slått på (flagg + kanalbinding); ellers er den en ukjent action som før.
+    const createAllowed = deps.financeOwnerPayments === true && action === FINANCE_CREATE_ROUTE_ACTION;
+    if (typeof action !== "string" || !((FINANCE_ACTION_ROUTE_ACTIONS as readonly string[]).includes(action) || createAllowed)) {
       return json(res, 400, { error: "malformed_request", reason: "action_not_allowed" });
     }
     const rawParameters = parsedBody["parameters"];
     const parameterObject = typeof rawParameters === "object" && rawParameters !== null && !Array.isArray(rawParameters) ? (rawParameters as Record<string, unknown>) : {};
     // `reconciliation_status` er en ren LESING av avstemmingsrapporten (klasse A, `finance.get_reconciliation_status`) og tar INGEN parametre (tenant kommer fra grantet).
     let parsedRequest: ReturnType<typeof parseFinanceActionRequest> = { ok: false, reason: "not_applicable" };
+    let parsedCreate: ReturnType<typeof parseOwnerPaymentCreate> = { ok: false, reason: "not_applicable" };
     if (action === "reconciliation_status") {
       const extra = Object.keys(parameterObject)[0];
       if (extra !== undefined) return json(res, 400, { error: "malformed_request", reason: `unknown_parameter:${extra.slice(0, 40).replace(/[^A-Za-z0-9_.:-]/g, "_")}` });
+    } else if (createAllowed) {
+      parsedCreate = parseOwnerPaymentCreate(parameterObject);
+      if (!parsedCreate.ok) return json(res, 400, { error: "malformed_request", reason: parsedCreate.reason });
     } else {
       parsedRequest = parseFinanceActionRequest(parameterObject);
       if (!parsedRequest.ok) return json(res, 400, { error: "malformed_request", reason: parsedRequest.reason });
@@ -1806,6 +1814,13 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const stepUp = stepUpDenial(resolved.identity, `finance_${action}`);
     if (stepUp) {
       return json(res, 403, { error: "step_up_required", reason: stepUp });
+    }
+    if (createAllowed) {
+      // Opprettelsen er KUN den skriftlige eierflaten i nettleseren (aldri skrivebordsapp, mobil, API-økt, tale eller Telegram), selv om de tre første ellers kan godkjenne.
+      if (resolved.identity.channel !== "web") return json(res, 403, { error: "channel_not_allowed", reason: "finance_create_requires_web_channel" });
+      if (!parsedCreate.ok) return json(res, 400, { error: "malformed_request", reason: parsedCreate.reason });
+      const created = await createOwnerPaymentIntent(deps.executive.gateway, resolved.identity, parsedCreate.input);
+      return created.ok ? json(res, 200, { ok: true, data: created.view }) : json(res, created.status, { error: created.error, reason: created.reason });
     }
     if (action === "reconciliation_status") {
       const status = await readReconciliationStatus(deps.executive.gateway, resolved.identity);
