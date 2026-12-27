@@ -57,6 +57,7 @@ sammenligner dem, og prøver hele kryssproduktet). Tilbake til `scheduled` er en
   ingen hendelse skrives.
 - **Avslag** er faste koder, aldri tekst fra inndata: `invalid_input`, `invalid_context`, `actor_not_allowed`, `space_not_authorized`, `not_found`,
   `illegal_transition`, `commitment_terminal`, `idempotency_key_reused`, `title_contains_secret`, `invalid_time`.
+  En uventet databasefeil ved skriving kastes som `CommitmentStorageError` med bare SQLSTATE og betingelsesnavn (driverfeilen kan bære hele raden, med tittelen).
 - **Grenser:** utsettelse høyst 366 døgn fram; lister 100 som standard og høyst 200.
 - **Hemmeligheter:** tittelen skannes og avvises (`title_contains_secret`, aldri lagret redigert). Nøkkel, person-, referanse-, oppgave- og økt-id
   skannes også (`invalid_input`), fordi historikken ikke kan endres etterpå.

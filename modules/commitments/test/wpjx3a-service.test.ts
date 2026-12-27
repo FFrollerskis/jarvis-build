@@ -1,7 +1,8 @@
+import { inspect } from "node:util";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { EVENT_TYPE_REGISTRY, EventEnvelopeV2Schema, parseCiEventFromEnvelope } from "@jarvis/contracts";
-import { CommitmentService, type CommandResult, type CommitmentContext, type CommitmentEventDraft, type CommitmentEventPublisher } from "@jarvis/commitments";
+import { CommitmentService, CommitmentStorageError, type CommandResult, type CommitmentContext, type CommitmentEventDraft, type CommitmentEventPublisher } from "@jarvis/commitments";
 import { inContext, seedTenants, startCommitmentsDb, waitForLockWaiters, type CommitmentsDb } from "./support/db.ts";
 
 /**
@@ -126,6 +127,23 @@ describe("opprettelse", () => {
     const counts = await totals();
     expect(await service.create(owner(), base({ title: `Ring${String.fromCharCode(0)}tilbake` }))).toEqual({ ok: false, code: "invalid_input" });
     expect(await totals()).toEqual(counts);
+  });
+
+  it("en uventet databasefeil ved skriving bærer bare SQLSTATE og betingelsesnavn, aldri raden med tittelen", async () => {
+    await admin.query("ALTER TABLE commitment_items ADD CONSTRAINT jx3a_probe_ck CHECK (title <> 'feilvei-probe') NOT VALID");
+    try {
+      const counts = await totals();
+      const error = await service.create(owner(), base({ title: "feilvei-probe" })).then(
+        () => undefined,
+        (thrown: unknown) => thrown
+      );
+      expect(error).toBeInstanceOf(CommitmentStorageError);
+      expect(error).toMatchObject({ code: "23514", constraint: "jx3a_probe_ck" });
+      expect(inspect(error, { depth: 8 })).not.toContain("feilvei");
+      expect(await totals()).toEqual(counts);
+    } finally {
+      await admin.query("ALTER TABLE commitment_items DROP CONSTRAINT jx3a_probe_ck");
+    }
   });
 
   it("en hemmelighetsformet nøkkel, referanse eller korrelasjons-id avvises uten at noe skrives (historikken kan ikke endres etterpå)", async () => {

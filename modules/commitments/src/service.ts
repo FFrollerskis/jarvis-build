@@ -45,7 +45,7 @@ import {
 } from "./contract.ts";
 import { COMMAND_ACTORS, decide, type CommitmentCommand } from "./machine.ts";
 import { NOOP_COMMITMENT_PUBLISHER, SYSTEM_COMMITMENT_CLOCK, SYSTEM_COMMITMENT_IDS, type CommitmentClock, type CommitmentEventDraft, type CommitmentEventPublisher, type CommitmentIds } from "./ports.ts";
-import { CommitmentStore, SecretShapedMetadataError, TitleContainsSecretError, type CommitmentRow } from "./store.ts";
+import { CommitmentStorageError, CommitmentStore, SecretShapedMetadataError, TitleContainsSecretError, type CommitmentRow } from "./store.ts";
 
 export interface CommitmentServiceDeps {
   readonly pool: pg.Pool;
@@ -82,6 +82,13 @@ function instant(value: string): string | null {
 
 /** The fingerprint of a request (channel and key excluded: a retry from another channel is the same request). Only the hash is stored. */
 const requestDigest = (command: CommitmentCommand, actorKind: string, fields: unknown): string => createHash("sha256").update(JSON.stringify([command, actorKind, fields]), "utf8").digest("hex");
+
+/** A driver error (node-postgres `DatabaseError`, recognized by `severity`) is replaced by one that carries only the SQLSTATE and the constraint name. */
+const withoutRowData = (error: unknown): unknown => {
+  if (typeof error !== "object" || error === null || !("severity" in error)) return error;
+  const { code, constraint } = error as { code?: unknown; constraint?: unknown };
+  return new CommitmentStorageError(typeof code === "string" ? code : "unknown", typeof constraint === "string" ? constraint : null);
+};
 
 const isKeyConflict = (error: unknown): boolean =>
   typeof error === "object" && error !== null && (error as { code?: unknown }).code === "23505" && (error as { constraint?: unknown }).constraint === "commitment_events_idempotency_key";
@@ -467,7 +474,7 @@ export class CommitmentService {
       } catch (error) {
         if (error instanceof TitleContainsSecretError) return refused("title_contains_secret");
         if (error instanceof SecretShapedMetadataError) return refused("invalid_input");
-        if (!isKeyConflict(error)) throw error;
+        if (!isKeyConflict(error)) throw withoutRowData(error);
         if (attempt > 0) return refused("idempotency_key_reused");
       }
     }

@@ -117,6 +117,20 @@ export class SecretShapedMetadataError extends Error {
   }
 }
 
+/**
+ * An unexpected database refusal, reduced to codes and identifiers: PostgreSQL puts the whole failing row (the title included) in the `detail` of a CHECK violation, so the driver error is never
+ * passed on, not even as `cause`.
+ */
+export class CommitmentStorageError extends Error {
+  constructor(
+    readonly code: string,
+    readonly constraint: string | null
+  ) {
+    super(`commitment_storage_error:${code}`);
+    this.name = "CommitmentStorageError";
+  }
+}
+
 /** Refuses the write on a finding and never echoes the value. */
 function assertNoSecretShapedMetadata(values: readonly (string | null)[]): void {
   if (values.some((value) => value !== null && containsSecret(value))) throw new SecretShapedMetadataError();
