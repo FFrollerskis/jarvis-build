@@ -10,14 +10,17 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { OwnerControlsTransport, ownerControlsToolDefinitions } from "@jarvis/owner-controls";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
-import { ToolGateway, applyIdempotencyDecisions } from "@jarvis/tool-gateway";
-import { KEYLESS_BLOCK_WINDOW_MINUTES } from "../../../modules/tool-gateway/src/ledger-trail.ts";
+import {
+  HOME_CRITICAL_DOMAINS, ToolGateway, applyIdempotencyDecisions, carCriticalConfigFromEnv, homeCriticalConfigFromEnv, parseHomeSettleByDomain
+} from "@jarvis/tool-gateway";
+import { KEYLESS_BLOCK_WINDOW_FLOOR_MINUTES, keylessBlockWindowMinutes } from "../../../modules/tool-gateway/src/ledger-trail.ts";
 import { createApiServer } from "../src/server.ts";
+import { productionClassCUniverse } from "./support/class-c-universe.ts";
 import { productionDefinitions } from "./support/wpt1-production-definitions.ts";
 
 /**
  * WP-SECFIX25: en hemmelighet eieren bytter, må alltid gå igjennom, også rett etter en skriving uten ferdigstilt spor, og uten avstemmingen (standard) finnes ingen rute for å avklare. Ekte definisjoner,
- * ekte rute, ekte database. Under festes forutsetningene: alle handlinger med utelatt hemmelighet er idempotente hos leverandøren, og intet verktøy kan være under utførelse så lenge som sperren kan slippes.
+ * ekte rute, ekte database. Under festes forutsetningene: alle handlinger med utelatt hemmelighet er idempotente hos leverandøren, og vinduet en sperre slippes etter er lengre enn det ett kall kan vare.
  */
 let stop: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
@@ -119,7 +122,25 @@ describe("forutsetningene for reglene, mot produksjonsregisteret", () => {
     for (const d of secretWrites) expect(d.idempotent_external, `${d.tool_id}.${d.action}`).toBe(true);
   });
 
-  it("intet verktøy har et tidsavbrudd som når vinduet en sperre slippes etter", () => {
-    for (const d of productionDefinitions()) expect(d.timeout_ms, `${d.tool_id}.${d.action}`).toBeLessThan(KEYLESS_BLOCK_WINDOW_MINUTES * 60_000);
+  it("vinduet er lengre enn kall og tilbakelesing til sammen for hver definisjon, også med høyeste ventetid for hjem og bil", () => {
+    /** Høyeste ventetid konfigurasjonen godtar: ett millisekund over gir standarden, aldri en stille klemming. */
+    const highest = 300_000;
+    const perDomain = (ms: number): string => HOME_CRITICAL_DOMAINS.map((d) => `${d}=${ms}`).join(",");
+    const home = homeCriticalConfigFromEnv({ JARVIS_PERSONAL_HOME_SETTLE_BY_DOMAIN: perDomain(highest) });
+    const car = carCriticalConfigFromEnv({ JARVIS_PERSONAL_CAR_SETTLE_MS: String(highest) });
+    expect(home.settleMsByDomain).toEqual(Object.fromEntries(HOME_CRITICAL_DOMAINS.map((d) => [d, highest])));
+    expect(car.settleMs).toBe(highest);
+    expect(parseHomeSettleByDomain(perDomain(highest + 1))).toEqual({});
+    expect(carCriticalConfigFromEnv({ JARVIS_PERSONAL_CAR_SETTLE_MS: String(highest + 1) }).settleMs).toBeLessThan(highest);
+
+    const aboveFloor: string[] = [];
+    for (const d of productionClassCUniverse({ home, car })) {
+      const window = keylessBlockWindowMinutes(d.timeout_ms);
+      expect(window, `${d.tool_id}.${d.action}`).toBeGreaterThanOrEqual(KEYLESS_BLOCK_WINDOW_FLOOR_MINUTES);
+      expect(window * 60_000, `${d.tool_id}.${d.action}`).toBeGreaterThan(2 * d.timeout_ms);
+      if (window > KEYLESS_BLOCK_WINDOW_FLOOR_MINUTES) aboveFloor.push(`${d.tool_id}.${d.action}`);
+    }
+    // Vinduet per definisjon har noe å gjøre: bil, hjem og vacuum går forbi gulvet.
+    expect(aboveFloor).toEqual(expect.arrayContaining(["car.lock", "home-assistant.critical_script", "postgres_ops.vacuum_analyze"]));
   });
 });

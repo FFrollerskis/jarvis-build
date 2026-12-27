@@ -19,16 +19,23 @@ export const newKeylessReservationKey = (): string => `${KEYLESS_KEY_PREFIX}${ra
 export const BLOCKING_KEYLESS_ROWS = "(status IN ('reserved', 'unknown_outcome') OR (keyless_block_unverified AND status IN ('unverified', 'needs_resolution')))";
 
 /**
- * Uten avstemmingen har eieren ingen vei til å avklare en rad uten ført utfall, så sperren får ikke vare evig: etter dette vinduet slippes avtrykket. Statusen røres ikke (utfallet er fortsatt ukjent).
- * Samme gulv som en reservasjon tidligst kan avstemmes ved (migrasjon 154): intet kall er under utførelse så lenge (verktøyenes tidsavbrudd er kortere, festet av en test). Databasen (migrasjon 319) håndhever gulvet.
+ * Uten avstemmingen har eieren ingen vei til å avklare, så en sperre får ikke vare evig: etter et vindu slippes avtrykket. Statusen røres ikke (utfallet er fortsatt ukjent).
+ * Gulvet er det samme som en reservasjon tidligst kan avstemmes ved (migrasjon 154), og databasen (migrasjon 319) håndhever det. En definisjon med lang frist får et lengre vindu, se `keylessBlockWindowMinutes`.
  */
-export const KEYLESS_BLOCK_WINDOW_MINUTES = LEDGER_RESERVED_FLOOR_MINUTES;
+export const KEYLESS_BLOCK_WINDOW_FLOOR_MINUTES = LEDGER_RESERVED_FLOOR_MINUTES;
 
-/** Slipper sperrene med dette avtrykket som er eldre enn vinduet. Må kjøres i SAMME transaksjon som den nye reservasjonen: den delvis unike indeksen gir da fortsatt høyst én effekt. */
-export async function releaseStaleKeylessBlocks(client: pg.PoolClient, tenantId: string, fingerprint: string): Promise<Array<{ idempotency_key: string; status: string }>> {
+/**
+ * Vinduet for én definisjon, i hele minutter. Kallet og tilbakelesingen kan hver bruke hele `timeout_ms` mens raden står `reserved`, så vinduet dekker begge (rundet opp) pluss ett minutt til ferdigstillingen, og er aldri under gulvet.
+ */
+export function keylessBlockWindowMinutes(timeoutMs: number): number {
+  return Math.max(KEYLESS_BLOCK_WINDOW_FLOOR_MINUTES, Math.ceil((2 * timeoutMs) / 60_000) + 1);
+}
+
+/** Slipper sperrene med dette avtrykket som er eldre enn definisjonens vindu. Må kjøres i SAMME transaksjon som den nye reservasjonen: den delvis unike indeksen gir da fortsatt høyst én effekt. */
+export async function releaseStaleKeylessBlocks(client: pg.PoolClient, tenantId: string, fingerprint: string, timeoutMs: number): Promise<Array<{ idempotency_key: string; status: string }>> {
   const released = await client.query(
     "UPDATE tool_executions SET keyless_fingerprint = NULL WHERE tenant_id = $1 AND keyless_fingerprint = $2 AND executed_at < now() - make_interval(mins => $3::int) RETURNING idempotency_key, status",
-    [tenantId, fingerprint, KEYLESS_BLOCK_WINDOW_MINUTES]
+    [tenantId, fingerprint, keylessBlockWindowMinutes(timeoutMs)]
   );
   return released.rows as Array<{ idempotency_key: string; status: string }>;
 }

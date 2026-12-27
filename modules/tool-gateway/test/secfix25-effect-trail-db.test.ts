@@ -14,7 +14,7 @@ import {
   ToolGateway, createClassCPipeline, isUnrecordedOutcomeReason, listLedgerQueue, resolveLedgerEntry, sweepLedgerTenant,
   type ClassCAdapter, type ToolDefinition, type ToolTransport
 } from "../src/index.ts";
-import { keylessFingerprint } from "../src/ledger-trail.ts";
+import { keylessBlockWindowMinutes, keylessFingerprint } from "../src/ledger-trail.ts";
 
 /**
  * WP-SECFIX25: en skrivende handling (klasse B, C, D) får aldri effekt uten at et holdbart spor finnes FØR den, med eller uten idempotensnøkkel, og en lik skriving utføres ikke mens utfallet av forrige forsøk er uavklart.
@@ -499,6 +499,23 @@ describe("sperren etter en uavklart skriving får aldri stå uten eierens vei ut
     expect(await auditCount("tool.keyless_block_released", "s25-win")).toBe(released + 1);
   });
 
+  it.each([
+    { name: "to steg à 340 s (lengste ventetid for bil)", tool: "s25-long-car", timeoutMs: 340_000, window: 13 },
+    { name: "to steg à 300 s (vacuum)", tool: "s25-long-vac", timeoutMs: 300_000, window: 11 }
+  ])("uten avstemming: en lang frist forlenger vinduet, $name: eldre enn 10 minutter men yngre enn vinduet avvises, eldre går", async ({ tool, timeoutMs, window }) => {
+    const p = new Provider();
+    const g = gateway([def(tool, "B", p, { timeout_ms: timeoutMs })]);
+    await lose(g, tool, { n: 1 });
+    for (const minutes of [10, window - 1]) {
+      await age(tool, `${minutes} minutes 30 seconds`);
+      expect(await run(g, tool, { n: 1 }), `${minutes} min 30 s`).toEqual(refused);
+    }
+    expect(p.effects).toBe(1);
+    await age(tool, `${window} minutes 30 seconds`);
+    expect(await run(g, tool, { n: 1 })).toMatchObject({ ok: true });
+    expect(p.effects).toBe(2);
+  });
+
   it("etter vinduet gir to samtidige like kall fortsatt nøyaktig én effekt", async () => {
     const p = new Provider();
     const g = gateway([def("s25-race", "B", p)]);
@@ -569,7 +586,7 @@ describe("sperren etter en uavklart skriving får aldri stå uten eierens vei ut
     expect((await rows(tool)).map((r) => r.keyless_fingerprint)).toEqual([null, null, null]);
   });
 
-  it("databasen: appen kan bare fjerne avtrykket, og bare fra en rad eldre enn vinduet", async () => {
+  it("databasen: appen kan bare fjerne avtrykket, og bare fra en rad eldre enn gulvet på 10 minutter", async () => {
     await lose(gateway([def("s25-guard", "B", new Provider())]), "s25-guard", { n: 1 });
     const [row] = await rows("s25-guard");
     const asApp = (value: string | null) => withTenantTransaction(app, TENANT, (client) =>
@@ -684,6 +701,10 @@ describe("avtrykket og svarkodene", () => {
     const first = keylessFingerprint({ ...base, parameters: loop as Record<string, JsonValue> }, undefined);
     expect(first).toMatch(/^[0-9a-f]{64}$/);
     expect(keylessFingerprint({ ...base, parameters: { big: 1n as unknown as JsonValue } }, undefined)).toBe(first);
+  });
+
+  it("vinduet: begge fristene rundet opp til hele minutter pluss ett, aldri under gulvet", () => {
+    expect([1, 60_000, 270_000, 270_001, 300_000, 325_000, 340_000, 600_000].map((ms) => keylessBlockWindowMinutes(ms))).toEqual([10, 10, 10, 11, 11, 12, 13, 21]);
   });
 
   it("sikkerhetsbrytere har ikke avtrykk", () => {

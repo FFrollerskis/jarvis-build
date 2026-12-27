@@ -1501,9 +1501,9 @@ export class ToolGateway {
           [tenantId, reservationKey, request.tool_id, request.action, JSON.stringify(redactFreeText(beforeState)), fingerprint, blockUnverified]
         );
         let inserted = await reserve();
-        // Uten avstemming har eieren ingen vei til å avklare: en sperre eldre enn vinduet slippes (statusen står urørt, utfallet er fortsatt ukjent) og reservasjonen prøves igjen i samme transaksjon.
+        // Uten avstemming har eieren ingen vei til å avklare: en sperre eldre enn definisjonens vindu slippes (statusen står urørt, utfallet er fortsatt ukjent) og reservasjonen prøves igjen i samme transaksjon.
         if (inserted.rowCount !== 1 && fingerprint !== null && !reconcile) {
-          const released = await releaseStaleKeylessBlocks(client, tenantId, fingerprint);
+          const released = await releaseStaleKeylessBlocks(client, tenantId, fingerprint, definition.timeout_ms);
           for (const row of released) {
             await writeAudit(client, request.identity, { ...corr,
               type: "tool.keyless_block_released", decision: "ALLOW", reason: "unconfirmed_outcome_window_elapsed", tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class,
