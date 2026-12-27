@@ -103,8 +103,8 @@ const PERSON_SUFFIX = /#person-[0-9a-f]{12}$/;
 const SUBJECT_SUFFIXES = /(?:#person-[0-9a-f]{12}|#quarantined-[0-9a-f]{8})+$/;
 /** Flest arkiverte (konsoliderte) egne fakta uttrekket får se når ytringen nevner dem. */
 const ARCHIVED_HINT_LIMIT = 6;
-/** Arkivsøket bruker alle innholdsordene i ytringen, ikke bare søkets første få. */
-const ARCHIVE_TERM_LIMIT = 48;
+/** Arkivsøket bruker alle innholdsordene i ytringen, ikke bare søkets første få (taket er satt godt over en lang tale-ytring). */
+const ARCHIVE_TERM_LIMIT = 500;
 
 const TRIVIAL_WORD = /^(hei+|hallo|heisann|hey|yo|takk|tusen|skal|du|ha|ok+|okei|okay|ja|nei|jepp|nope|greit|flott|bra|supert|perfekt|fint|hade|det|god|natt|morgen|morn|stopp|avbryt|hm+|æh+|eh+|mm+|ja+|nei+|jo)$/iu;
 
@@ -301,30 +301,40 @@ export class MemoryWriter {
   }
 
   /**
-   * D-386: eierens negasjon («glem at …», «ikke lenger …») invaliderer de egne aktive minnene for (type, subject): hovedraden og godkjente forslag om samme emne (`#quarantined-`-søsken), som gjelder like mye.
-   * Uten egen aktiv hovedrad: se `forgetWithoutActiveRow`. Null når det ikke finnes noe å gjøre.
+   * D-386: eierens negasjon («glem at …», «ikke lenger …») gjelder de egne minnene for (type, subject): hovedraden og godkjente forslag om samme emne (`#quarantined-`-søsken), som gjelder like mye.
+   * De aktive ugyldiggjøres; de som alt er ugyldiggjort, får glemselen ført (`forgetWithoutActiveRow`). Null når det ikke finnes noe å gjøre.
    */
   async invalidateBySubject(identity: IdentityContext, space: MemorySpace, type: MemoryType, subject: string, reason: string, opts: { utteranceEpisodeId?: string; erasureMark?: ErasureMark } = {}): Promise<ApplyOutcome | null> {
     const current = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
       const own = await this.ownSubject(client, identity, space, type, subject);
       return (await client.query(
-        `SELECT memory_item_id, subject = $4 AS main FROM memory_items
+        `SELECT memory_item_id FROM memory_items
           WHERE tenant_id = $1 AND space = $2 AND type = $3 AND owner_person_id = $5 AND status = 'active' AND (subject = $4 OR starts_with(subject, $4 || '#quarantined-'))
           ORDER BY subject = $4 DESC, created_at`,
         [identity.tenant_id, space, type, own, identity.person_id]
-      )).rows as Array<{ memory_item_id: string; main: boolean }>;
+      )).rows as Array<{ memory_item_id: string }>;
     });
+    // Før de aktive ugyldiggjøres, så bare radene som alt var det føres her. Andres rader merkes bare når personen ikke hadde noe gjeldende om emnet.
+    const recorded = await this.forgetWithoutActiveRow(identity, space, type, subject, reason, { ...opts, flagOthers: current.length === 0 });
     const outcomes: ApplyOutcome[] = [];
-    for (const row of current) outcomes.push(await this.invalidate(identity, space, row.memory_item_id, reason, opts));
-    if (current.some((r) => r.main)) return outcomes[0]!;
-    // Hovedraden kan alt være ugyldiggjort (arkivert): glemselen føres på den også. Andres rader merkes bare når personen ikke hadde noe gjeldende om emnet.
-    const rest = await this.forgetWithoutActiveRow(identity, space, type, subject, reason, { ...opts, flagOthers: current.length === 0 });
-    return outcomes[0] ?? rest;
+    let archivedMeanwhile = false;
+    for (const row of current) {
+      try {
+        outcomes.push(await this.invalidate(identity, space, row.memory_item_id, reason, opts));
+      } catch (err) {
+        if ((err as Error).message !== "memory_item_not_found") throw err;
+        archivedMeanwhile = true;
+      }
+    }
+    // En rad som ble arkivert etter oppslaget (av konsolideringen), er nå inaktiv: glemselen føres på den som på de andre inaktive radene.
+    const late = archivedMeanwhile ? await this.forgetWithoutActiveRow(identity, space, type, subject, reason, { ...opts, flagOthers: false }) : null;
+    return outcomes[0] ?? late ?? recorded;
   }
 
   /**
-   * «Glem» uten egen aktiv rad. Har personen en egen rad som allerede er ugyldiggjort (f.eks. konsolidert inn i et dagssammendrag), revideres glemselen, så en senere sletting av andre i samme sammendrag aldri reaktiverer den.
-   * I et delt rom merkes andres aktive fakta om emnet som omstridt - de ugyldiggjøres aldri herfra. Begge deler er synlig utfall og revisjon, aldri et stille tomt svar.
+   * «Glem» på egne rader som ikke er aktive. Har personen rader om emnet (hovedraden eller forslag) som allerede er ugyldiggjort (f.eks. konsolidert inn i et dagssammendrag), revideres glemselen på hver av dem,
+   * så en senere sletting av andre i samme sammendrag aldri reaktiverer dem. I et delt rom merkes andres aktive fakta om emnet som omstridt når `flagOthers` er satt - de ugyldiggjøres aldri herfra.
+   * Begge deler er synlig utfall og revisjon, aldri et stille tomt svar.
    */
   private async forgetWithoutActiveRow(identity: IdentityContext, space: MemorySpace, type: MemoryType, subject: string, reason: string, opts: { utteranceEpisodeId?: string; erasureMark?: ErasureMark; flagOthers: boolean }): Promise<ApplyOutcome | null> {
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
@@ -332,22 +342,24 @@ export class MemoryWriter {
       await this.lockSharedSubject(client, identity.tenant_id, space, type, subject);
       const own = await this.ownSubject(client, identity, space, type, subject);
       const gone = (await client.query(
-        "SELECT memory_item_id, sensitivity FROM memory_items WHERE tenant_id = $1 AND space = $2 AND type = $3 AND subject = $4 AND owner_person_id = $5 AND status = 'invalidated'",
+        `SELECT memory_item_id, sensitivity FROM memory_items
+          WHERE tenant_id = $1 AND space = $2 AND type = $3 AND owner_person_id = $5 AND status = 'invalidated' AND (subject = $4 OR starts_with(subject, $4 || '#quarantined-'))
+          ORDER BY subject = $4 DESC, created_at`,
         [identity.tenant_id, space, type, own, identity.person_id]
-      )).rows[0] as { memory_item_id: string; sensitivity: ItemSensitivity } | undefined;
+      )).rows as Array<{ memory_item_id: string; sensitivity: ItemSensitivity }>;
       const others = opts.flagOthers ? await this.rowsOfOthers(client, identity, space, type, subject) : [];
-      if (gone) await writeAudit(client, identity, { type: "memory.invalidate", payload: { memory_item_id: gone.memory_item_id, reason } });
+      for (const row of gone) await writeAudit(client, identity, { type: "memory.invalidate", payload: { memory_item_id: row.memory_item_id, reason } });
       if (others.length > 0) {
         await this.markContested(client, identity.tenant_id, others.map((o) => o.memory_item_id));
         for (const other of others) await writeAudit(client, identity, { type: "memory.cross_person_negation", payload: { memory_item_id: other.memory_item_id, reason } });
       }
       // «Glem»-ytringen gjengir det glemte: episoden av den får minst nivået til radene den gjelder.
-      const levels = [...(gone ? [gone.sensitivity] : []), ...others.map((o) => o.sensitivity)];
+      const levels = [...gone, ...others].map((r) => r.sensitivity);
       if (opts.utteranceEpisodeId !== undefined && levels.length > 0) {
         await this.lockEpisodeFloor(client, identity, space);
         await this.raiseEpisodes(client, identity, space, [opts.utteranceEpisodeId], levels.reduce(stricterItemSensitivity, "normal"));
       }
-      if (gone) return { op: "INVALIDATE", memory_item_id: gone.memory_item_id };
+      if (gone[0]) return { op: "INVALIDATE", memory_item_id: gone[0].memory_item_id };
       return others[0] ? { op: "CONFLICT_FLAGGED", memory_item_id: others[0].memory_item_id } : null;
     });
   }

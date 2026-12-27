@@ -134,6 +134,9 @@ describe("A: embedding-laget er lokalt, modellbevisst og fail-closed", () => {
     expect(orTsQuery(queryTerms("Hva heter egentlig hunden min?"))).toBe("heter | hunden");
     expect(queryTerms("x' OR 1=1 --")).toEqual(["or"]);
     expect(queryTerms("hei")).toEqual([]);
+    // Aksentbokstaver beholdes; tegn med betydning i tsquery-syntaksen gjør det ikke.
+    expect(queryTerms("Kaféen ved alléen? Crème brûlée!")).toEqual(["kaféen", "alléen", "crème", "brûlée"]);
+    expect(queryTerms("kaf'é | (allé:*) & !entré <-> idé\\")).toEqual(["kaf", "allé", "entré", "idé"]);
   });
 
   it("itemSensitivity: helseinnhold i personal-rommet => special; forretning => sensitive; helse-rommet alltid special", () => {
@@ -208,6 +211,14 @@ describe("C: gjenfinning v2 - ELLER-fulltekst, nøkkelord, fusjon, episoder, sam
     expect(hits[0]?.content).toContain("Mons");
     expect(hits[0]?.kind).toBe("item");
     expect(hits[0]?.via).toBe("search");
+  });
+
+  it("ord med aksent finnes i fulltekstsøket", async () => {
+    const out = await writer.apply(id, TRUSTED, candidate("personal", "sted.treff", "Vi møtes på kaféen i alléen."));
+    // Uten vektorbeinet: bare fulltekstsøket avgjør.
+    const noVectors: EmbeddingProvider = { model: "ingen", dim: 1, locality: "local", minSimilarity: 1, embed: async () => { throw new Error("ingen_vektor"); }, embedBatch: async () => [] };
+    const hits = await new MemoryRetriever(appPool, noVectors).search(id, { spaces: ["personal"], query: "kafé" });
+    expect(hits.map((h) => h.memory_item_id)).toContain(out.memory_item_id);
   });
 
   it("nøkkelord (keywords) gir eksakt-navn-treff selv når innholdet er omformulert", async () => {
