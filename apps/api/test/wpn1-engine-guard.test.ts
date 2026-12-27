@@ -22,6 +22,9 @@ const run = (scenario: Omit<Scenario, "id">, channel: ChannelName = "web", optio
 const off = (scenario: Omit<Scenario, "id">, channel: ChannelName = "web"): Promise<Observation> => runScenario({ id: "t", ...scenario }, channel, {});
 const text = (o: Observation, call = 0): string => o.gateway[call]!.messages.join("\n");
 const savedAssistant = (o: Observation): Array<{ content: string; restricted: boolean }> => o.saved.filter((s) => s.role === "assistant").map((s) => ({ content: s.content, restricted: s.restricted }));
+/** WP-SECFIX21: hele opsjonsobjektet brukerraden(e) ble lagret med. */
+const userOptions = (o: Observation): Array<Record<string, unknown> | undefined> => o.saved.filter((s) => s.role === "user").map((s) => s.user_options);
+const PENDING_ONLY = { turnPending: true };
 /** De merkede radene (uten rutemerknaden Jarvis selv legger bak et svar, D-447). */
 const marked = (o: Observation): string[] => o.rows_after.filter((r) => r.restricted === true).map((r) => `${r.role}: ${r.content.split("\n\n(")[0]}`);
 
@@ -43,6 +46,7 @@ describe("A: JARVIS-101 - feilen og rettelsen", () => {
     expect(first.gateway[0]!.preference).toEqual(["gemma_local", "gemma_hosted"]);
     expect(first.saved.every((s) => !s.restricted)).toBe(true);
     expect(first.saved.map((s) => s.argc)).toEqual([4, 4]); // WP-SECFIX16: svaret bærer turens nivå til kanalregelen; det er ikke vaktens merke, og eierflaten leser det ikke. WP-SECFIX21: brukerraden lagres uferdig (fjerde argument)
+    expect(userOptions(first)).toEqual([PENDING_ONLY]);
     expect(first.marks).toBe(0);
     const second = await off({ text: CLOUD_ASK, prior: first.rows_after });
     expect(second.gateway[0]!.preference).toEqual(["anthropic"]);
@@ -268,6 +272,21 @@ describe("B: hvert lagringssted merkes riktig", () => {
     const flagOff = await off({ text: phrase, prior: HISTORIES["clean"]! }); // vakten AV: ingen markør, vanlig jobb, tre-argument lagring av svaret (= main; WP-SECFIX21: brukerraden har i tillegg uferdig-merket)
     expect(flagOff.marks).toBe(0);
     expect(flagOff.saved.every((x) => !x.restricted && x.argc === (x.role === "user" ? 4 : 3))).toBe(true);
+    expect(userOptions(flagOff)).toEqual([PENDING_ONLY]);
+  });
+
+  it("WP-SECFIX21: brukerraden lagres med NØYAKTIG uferdig-merket i hvert scenario (begge flater, vakten av og på); «ny samtale» har i tillegg grensen", async () => {
+    for (const scenario of SCENARIOS) {
+      for (const channel of ["web", "voice"] as const) {
+        for (const guard of [false, true]) {
+          const o = await runScenario(scenario, channel, guard ? { guard: true } : {});
+          expect(userOptions(o), `${scenario.id}/${channel}/${String(guard)}`).toEqual([PENDING_ONLY]);
+        }
+      }
+    }
+    const phrase = { id: "t", text: "ny samtale", prior: HISTORIES["clean"]! };
+    expect(userOptions(await runScenario(phrase, "web", { newConversation: true }))).toEqual([{ turnPending: true, contextReset: true }]);
+    expect(userOptions(await runScenario(phrase, "web", {}))).toEqual([PENDING_ONLY]); // avslått: ingen grense
   });
 
   it("hurtigbanens bakgrunnsjobb: låst ruteavgjørelse (finansord) merkes; en jobb chatten ville latt gå til skyen (eventuelt via skyvarianten) merkes ikke; eierens egen modellvalg-instruks er ikke en lås", async () => {
@@ -349,6 +368,7 @@ describe("C: historikkens merker leses", () => {
     expect(o.gateway[0]!.sensitivity).toBe("PUBLIC_OR_LOW_SENSITIVITY"); // merket ignoreres helt: ren prat uten minne er PUBLIC, som på main
     // WP-SECFIX16 (uten flagg, kun lagring): svaret gitt med en merket rad i historikken arver nivået (fjerde argument), aldri `restricted`; brukerraden har kun uferdig-merket (WP-SECFIX21) og rutingen er uendret.
     expect(o.saved.map((s) => [s.role, s.argc, s.restricted])).toEqual([["user", 4, false], ["assistant", 4, false]]);
+    expect(userOptions(o)).toEqual([PENDING_ONLY]);
     expect(o.turn_marks).toBeUndefined();
   });
 });
@@ -406,16 +426,17 @@ describe("E: smitten (kjent begrensning) er målt, og strukturvaktene mot nye la
   it("strukturvakt: ALLE assistentlagringer i samtalemotoren går via `saveAssistant` (ingen rå messages.save(... \"assistant\" ...) utenom den), og brukermeldingen lagres ÉN gang", () => {
     const source = readFileSync(join(fileURLToPath(new URL("../src/", import.meta.url)), "conversation.ts"), "utf8");
     const rawAssistantSaves = [...source.matchAll(/messages\.save\(identity, "assistant"/g)].length;
-    expect(rawAssistantSaves).toBe(2); // saveAssistant sine to grener: med opsjoner (restricted, taint, connectorData, turnRestricted - WP-SECFIX16), ellers tre argumenter.
+    expect(rawAssistantSaves).toBe(2); // saveAssistant sine to grener: med opsjoner (restricted, taint, connectorData, turnRestricted - WP-SECFIX16; unsettledContext - WP-SECFIX21), ellers tre argumenter.
     expect([...source.matchAll(/messages\.save\(identity, "user"/g)]).toHaveLength(1);
     const body = source.slice(source.indexOf("private async saveAssistant"));
-    expect(body.slice(0, 2100)).toContain("...(restricted ? { restricted: true as const } : {})");
-    expect(body.slice(0, 2100)).toContain("...(taint ? { taint } : {})");
-    expect(body.slice(0, 2100)).toContain("...(turn.connector_data === true ? { connectorData: true as const } : {})");
-    expect(body.slice(0, 2100)).toContain("const levelled = turn.memory_floor === \"special\" || turn.history_marked === true;");
-    expect(body.slice(0, 2100)).toContain("...(!restricted && levelled ? { turnRestricted: true as const } : {})");
-    expect(body.slice(0, 2100)).toContain("if (Object.keys(options).length > 0) await this.deps.messages.save(identity, \"assistant\", content, options);");
-    expect(body.slice(0, 2100)).toContain("else await this.deps.messages.save(identity, \"assistant\", content);");
+    expect(body.slice(0, 2400)).toContain("...(restricted ? { restricted: true as const } : {})");
+    expect(body.slice(0, 2400)).toContain("...(taint ? { taint } : {})");
+    expect(body.slice(0, 2400)).toContain("...(turn.connector_data === true ? { connectorData: true as const } : {})");
+    expect(body.slice(0, 2400)).toContain("const levelled = turn.memory_floor === \"special\" || turn.history_marked === true;");
+    expect(body.slice(0, 2400)).toContain("...(!restricted && levelled ? { turnRestricted: true as const } : {})");
+    expect(body.slice(0, 2400)).toContain("...(!restricted && !levelled && turn.history_unsettled === true ? { unsettledContext: true as const } : {})");
+    expect(body.slice(0, 2400)).toContain("if (Object.keys(options).length > 0) await this.deps.messages.save(identity, \"assistant\", content, options);");
+    expect(body.slice(0, 2400)).toContain("else await this.deps.messages.save(identity, \"assistant\", content);");
     expect([...source.matchAll(/this\.saveAssistant\(/g)]).toHaveLength(9); // hurtigbane, svar, budsjettstopp, Claude-kreditten, AI-grensen (WP-MC6b), avbrutt, strøm avbrutt, råd (ikke konfigurert), råd
     for (const line of source.split("\n").filter((l) => l.includes("this.saveAssistant("))) expect(line.trim(), line).toMatch(/, marker, turn\);$/); // hvert kall gir markøren og turen (taint, SECFIX5 P1) videre
   });

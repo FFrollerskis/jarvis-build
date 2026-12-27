@@ -76,7 +76,8 @@ export interface GatewayCall {
 export interface Observation {
   result: { reply: string; routed: string; cancelled?: boolean; interrupted?: boolean; confirmations?: number; task_id?: string } | { thrown: string };
   gateway: GatewayCall[];
-  saved: Array<{ role: string; content: string; argc: number; restricted: boolean }>;
+  /** `user_options`: hele opsjonsobjektet brukerraden ble lagret med (utelatt når kallet hadde tre argumenter, og for andre roller). */
+  saved: Array<{ role: string; content: string; argc: number; restricted: boolean; user_options?: Record<string, unknown> }>;
   /** Rekkefølgen av lagring, merking og modellkall (f.eks. `save:user`, `mark`, `gateway`, `save:assistant`). */
   events: string[];
   /** Hele historikken etter turen (som neste tur ville lest den), med merker. */
@@ -159,6 +160,8 @@ export interface RunOptions {
    * `omit` = feilkoblet motor uten `jobOrigin` (fail-closed med vakten på: turen låses).
    */
   jobOrigin?: "unrestricted" | "restricted" | "omit";
+  /** WP-SECFIX5b: eieren får starte «ny samtale» (standard: predikatet er ikke koblet). */
+  newConversation?: boolean;
 }
 
 /** Kjører ÉN tur og returnerer alt som kan observeres utenfra. Samme kode kjøres mot main (baseline) og mot dette treet. */
@@ -183,7 +186,7 @@ export async function runScenario(scenario: Scenario, channel: ChannelName, opti
       const [, role, content, extra] = args as [unknown, "user" | "assistant", string, { restricted?: boolean } | undefined];
       const id = `new-${nextId++}`;
       store.push({ id, role, content, restricted: extra?.restricted === true });
-      saved.push({ role, content, argc: args.length, restricted: extra?.restricted === true });
+      saved.push({ role, content, argc: args.length, restricted: extra?.restricted === true, ...(role === "user" && extra !== undefined ? { user_options: { ...extra } } : {}) });
       events.push(`save:${role}${extra?.restricted === true ? ":restricted" : ""}`);
       return id;
     },
@@ -327,7 +330,8 @@ export async function runScenario(scenario: Scenario, channel: ChannelName, opti
       select: toolsDeps.select
     },
     ...guardOptions,
-    ...jobOriginOptions
+    ...jobOriginOptions,
+    ...(options.newConversation ? { newConversationAllowed: () => true } : {})
   } as unknown as ConstructorParameters<typeof ConversationEngine>[0]);
 
   let tokens = "";

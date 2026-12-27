@@ -205,12 +205,14 @@ type HistoryRow = {
   taint_sources?: ReadonlyArray<string>;
   /** WP-SECFIX16: svaret bygger på data fra en tilkoblet tjeneste (`messages.connector_data`). Krysser aldri til modellen. */
   connector_data?: true;
-  /** WP-SECFIX16: raden er begrenset (`restricted` eller `turn_restricted`, eller, WP-SECFIX21, en annen turs uferdige rad), uansett vakt. Påvirker KUN hvordan svaret lagres (se `saveAssistant`), aldri ruten. Krysser aldri til modellen. */
+  /** WP-SECFIX16: raden er begrenset (`restricted` eller `turn_restricted`), uansett vakt. Arves av svaret. Påvirker KUN hvordan svaret lagres (se `saveAssistant`), aldri ruten. Krysser aldri til modellen. */
   marked?: true;
+  /** WP-SECFIX21: en ANNEN turs uferdige rad (nivået er ikke kjent ennå). Skjuler svaret for andre kanaler, men arves ikke av senere svar. Krysser aldri til modellen. */
+  unsettled?: true;
 };
 
-/** Turbildet med det eneste tillegget motoren selv bruker: `history_marked` = noe av det som ble sendt til modellen var begrenset. */
-type LevelledTurn = TurnContext & { history_marked?: true };
+/** Turbildet med det motoren selv legger til: `history_marked` = noe av det som ble sendt til modellen var begrenset; `history_unsettled` (WP-SECFIX21) = det hadde en annen turs uferdige rad. */
+type LevelledTurn = TurnContext & { history_marked?: true; history_unsettled?: true };
 /** WP-SECFIX21: frigjøringen av turens brukerrad, satt når raden er lagret. */
 type OpenUserRow = { release?: () => Promise<void> };
 
@@ -956,6 +958,7 @@ export class ConversationEngine {
       const callGateway = (callInput: typeof input, view: TurnView = primaryView) => {
         lastSensitivity = callInput.sensitivity;
         if (view.history.some((m) => m.marked === true)) turn.history_marked = true;
+        if (view.history.some((m) => m.unsettled === true)) turn.history_unsettled = true;
         return this.deps.tools && view.toolDefinitions.length > 0
           ? this.deps.gateway.completeWithTools(callInput, {
               tools: view.toolDefinitions,
@@ -1306,7 +1309,9 @@ export class ConversationEngine {
       ...(restricted ? { restricted: true as const } : {}),
       ...(taint ? { taint } : {}),
       ...(turn.connector_data === true ? { connectorData: true as const } : {}),
-      ...(!restricted && levelled ? { turnRestricted: true as const } : {})
+      ...(!restricted && levelled ? { turnRestricted: true as const } : {}),
+      // WP-SECFIX21: en annen turs uferdige rad var i konteksten - svaret holdes unna andre kanaler, men merket arves ikke (se `resolveTurnRouting`).
+      ...(!restricted && !levelled && turn.history_unsettled === true ? { unsettledContext: true as const } : {})
     };
     if (Object.keys(options).length > 0) await this.deps.messages.save(identity, "assistant", content, options);
     else await this.deps.messages.save(identity, "assistant", content);
@@ -1346,8 +1351,9 @@ export class ConversationEngine {
         ...(readsRestrictedMark(m, guardOn) ? { restricted: true as const } : {}),
         ...(m.tainted === true ? { tainted: true as const, taint_sources: Array.isArray(m.taint_sources) ? m.taint_sources : [] } : {}),
         ...(m.connector_data === true ? { connector_data: true as const } : {}),
-        // WP-SECFIX21: en ANNEN turs uferdige rad teller som merket - nivået er ikke kjent ennå, og svaret kan gjengi den.
-        ...(m.restricted === true || m.turn_restricted === true || (m.turn_pending === true && m.message_id !== input.ownMessageId) ? { marked: true as const } : {})
+        ...(m.restricted === true || m.turn_restricted === true ? { marked: true as const } : {}),
+        // WP-SECFIX21: svaret kan gjengi en ANNEN turs uferdige rad. Et tidligere svars `unsettled_context` teller ikke, så merket arves ikke.
+        ...(m.turn_pending === true && m.message_id !== input.ownMessageId ? { unsettled: true as const } : {})
       }];
     });
     // WP-SECFIX5 (P2): ligger det en MERKET rad blant radene som kan sendes til modellen (hele det siste vinduet, før D-384-oppdelingen - en lokal reserve får hele historikken), starter turen tainted.

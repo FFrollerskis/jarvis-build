@@ -81,7 +81,7 @@ describe("A: migrasjon 140 - skjema, rettigheter og vakter", () => {
     expect(await colPriv("restricted")).toBe(true);
     expect(await colPriv("turn_restricted")).toBe(true); // migrasjon 315 (WP-SECFIX16), også enveis
     expect(await colPriv("turn_pending")).toBe(true); // migrasjon 318 (WP-SECFIX21), enveis motsatt vei (true -> false)
-    for (const column of ["content", "role", "session_id", "tenant_id", "message_id", "created_at", "channel", "connector_data"]) expect(await colPriv(column), column).toBe(false);
+    for (const column of ["content", "role", "session_id", "tenant_id", "message_id", "created_at", "channel", "connector_data", "unsettled_context"]) expect(await colPriv(column), column).toBe(false);
     const table = async (priv: string): Promise<boolean> => (await admin.query("SELECT has_table_privilege('jarvis_app', 'messages', $1) AS ok", [priv])).rows[0].ok as boolean;
     expect(await table("UPDATE")).toBe(false); // tabell-nivå UPDATE finnes ikke - kun kolonne-nivå
     expect(await table("DELETE")).toBe(true); // fra 018 (erasure) - IKKE endret av 140; en begrenset melding kan fortsatt slettes (se testen under)

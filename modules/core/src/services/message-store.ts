@@ -35,6 +35,8 @@ export interface StoredMessage {
   turn_restricted?: boolean;
   /** WP-SECFIX21: brukerraden hører til en tur som ikke er ferdig avgjort (migrasjon 318). Behandles som begrenset på andre kanaler enn eierflatene. */
   turn_pending?: boolean;
+  /** WP-SECFIX21: svaret hadde en annen turs uferdige rad i konteksten (migrasjon 318). Behandles som begrenset på andre kanaler enn eierflatene, men arves ikke av senere svar. */
+  unsettled_context?: boolean;
 }
 
 /** WP-SECFIX5: proveniens ved lagring. `sources` er verktøy-id-ene som taintet turen (formen sjekkes i `save`; alt annet droppes - aldri rå tekst). Selve tilstedeværelsen av `taint` merker raden. */
@@ -74,8 +76,9 @@ export class MessageStore {
    * (eierflatene har SQL og revisjonsrad NØYAKTIG som før; `NULL` = eierflate).
    *
    * WP-SECFIX21 (migrasjon 318): `opts.turnPending` (fail-closed som over) lagrer brukerraden som «ikke ferdig avgjort» til `settleTurn`. Kun samtalemotoren setter den. Den står ikke i revisjonsraden (en mellomtilstand).
+   * `opts.unsettledContext` (fail-closed som over) merker et assistentsvar som hadde en annen turs uferdige rad i konteksten.
    */
-  async save(identity: IdentityContext, role: MessageRole, content: string, opts: { restricted?: boolean; taint?: MessageTaint; contextReset?: boolean; connectorData?: boolean; turnRestricted?: boolean; turnPending?: boolean } = {}): Promise<string> {
+  async save(identity: IdentityContext, role: MessageRole, content: string, opts: { restricted?: boolean; taint?: MessageTaint; contextReset?: boolean; connectorData?: boolean; turnRestricted?: boolean; turnPending?: boolean; unsettledContext?: boolean } = {}): Promise<string> {
     // WP-MC9 del d: en organisasjon uten skrivetilgang får ingen nye meldinger (lesing og økt er uendret); markeringene under (restricted m.m.) på allerede lagrede rader er ikke berørt.
     await assertOrgDirectWrite(identity.tenant_id, "chat_message");
     // Fiks-runde 1 (F-B4/I2): FAIL-CLOSED normalisering for JS-kallere uten TS-typer - ALT som ikke er `undefined`/`false` lagres begrenset (`"true"`, `1`, `null`, `{}` ...). Kun et eksplisitt valg om å IKKE begrense gir en vanlig rad.
@@ -89,6 +92,7 @@ export class MessageStore {
     const connectorData = opts?.connectorData !== undefined && opts.connectorData !== false;
     const turnRestricted = opts?.turnRestricted !== undefined && opts.turnRestricted !== false;
     const turnPending = opts?.turnPending !== undefined && opts.turnPending !== false;
+    const unsettledContext = opts?.unsettledContext !== undefined && opts.unsettledContext !== false;
     const channel = OWNER_STEP_UP_CHANNELS.has(identity.channel) ? null : identity.channel;
     // WP-SEC2 (K7b, JARVIS-013): ALL meldingstekst (også assistent-/verktøy-/systemrader, ikke bare eierens) skannes før den lagres. Brukermeldingen er allerede redigert av samtalemotoren (idempotent); uten funn lagres teksten BYTE-IDENTISK.
     const scanned = scanForSecrets(content);
@@ -96,7 +100,7 @@ export class MessageStore {
     const redactedKinds = scanned.findings.map((f) => f.kind);
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
       const messageId = `msg-${randomUUID()}`;
-      if (tainted || spoken || contextReset || channel !== null || connectorData || turnRestricted || turnPending) {
+      if (tainted || spoken || contextReset || channel !== null || connectorData || turnRestricted || turnPending || unsettledContext) {
         // Kolonnelisten bygges av FASTE tekststykker (aldri av data); `restricted`-stykket er det samme som i den begrensede grenen under.
         const columns = ["message_id", "tenant_id", "session_id", "role", "content"];
         const values = ["$1", "$2", "$3", "$4", "$5"];
@@ -109,12 +113,13 @@ export class MessageStore {
         if (connectorData) { columns.push("connector_data"); values.push("true"); }
         if (turnRestricted) { columns.push("turn_restricted"); values.push("true"); }
         if (turnPending) { columns.push("turn_pending"); values.push("true"); }
+        if (unsettledContext) { columns.push("unsettled_context"); values.push("true"); }
         await client.query(`INSERT INTO messages (${columns.join(", ")}) VALUES (${values.join(", ")})`, params);
         await writeAudit(client, identity, {
           type: "message.saved",
           payload: {
             role, ...(restricted ? { restricted: true } : {}), ...(tainted ? { tainted: true, taint_sources: taintSources } : {}), ...(spoken ? { spoken: true } : {}),
-            ...(connectorData ? { connector_data: true } : {}), ...(turnRestricted ? { turn_restricted: true } : {}),
+            ...(connectorData ? { connector_data: true } : {}), ...(turnRestricted ? { turn_restricted: true } : {}), ...(unsettledContext ? { unsettled_context: true } : {}),
             ...(redactedKinds.length > 0 ? { secret_redacted: redactedKinds } : {})
           }
         });
@@ -211,7 +216,7 @@ export class MessageStore {
     if (opts.acrossReset === true) return this.historyAcrossResets(identity, limit);
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
       const result = await client.query(
-        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset, channel, connector_data, turn_restricted, turn_pending FROM messages
+        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset, channel, connector_data, turn_restricted, turn_pending, unsettled_context FROM messages
          WHERE session_id = $1 ORDER BY created_at DESC, message_id DESC LIMIT $2`,
         [identity.session_id, limit]
       );
@@ -225,7 +230,7 @@ export class MessageStore {
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
       // Dobbelt vindu: hver «ny samtale» tar to rader (kommando og kvittering) som fjernes. Det holder for inntil `limit`/2 slike utvekslinger blant de nyeste radene; flere gir færre eldre rader, og etter `limit` på rad er ingen igjen.
       const result = await client.query(
-        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset, channel, connector_data, turn_restricted, turn_pending FROM messages
+        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset, channel, connector_data, turn_restricted, turn_pending, unsettled_context FROM messages
          WHERE session_id = $1 ORDER BY created_at DESC, message_id DESC LIMIT $2`,
         [identity.session_id, limit * 2]
       );

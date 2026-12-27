@@ -108,11 +108,22 @@ async function newSession(): Promise<string> {
 interface UserRow { content: string; turn_pending: boolean; turn_restricted: boolean }
 const userRows = async (session: string): Promise<UserRow[]> =>
   (await admin.query("SELECT content, turn_pending, turn_restricted FROM messages WHERE session_id = $1 AND role = 'user' ORDER BY created_at, message_id", [session])).rows as UserRow[];
-const assistantRows = async (session: string): Promise<Array<{ content: string; turn_restricted: boolean; turn_pending: boolean }>> =>
-  (await admin.query("SELECT content, turn_restricted, turn_pending FROM messages WHERE session_id = $1 AND role = 'assistant' ORDER BY created_at, message_id", [session])).rows as Array<{ content: string; turn_restricted: boolean; turn_pending: boolean }>;
+interface AssistantRow { content: string; turn_restricted: boolean; turn_pending: boolean; unsettled_context: boolean }
+const assistantRows = async (session: string): Promise<AssistantRow[]> =>
+  (await admin.query("SELECT content, turn_restricted, turn_pending, unsettled_context FROM messages WHERE session_id = $1 AND role = 'assistant' ORDER BY created_at, message_id", [session])).rows as AssistantRow[];
+/** Merkene på svaret som begynner med `start`. */
+const replyMarks = async (session: string, start: string): Promise<{ turn_restricted: boolean; unsettled_context: boolean }> => {
+  const row = (await assistantRows(session)).find((r) => r.content.startsWith(start));
+  if (!row) throw new Error(`fant ikke svaret ${start}`);
+  return { turn_restricted: row.turn_restricted, unsettled_context: row.unsettled_context };
+};
+const CLEAN = { turn_restricted: false, unsettled_context: false };
+const HIDDEN_ONLY_ITSELF = { turn_restricted: false, unsettled_context: true };
 
 interface Call { provider: string; system: string; messages: Array<{ role: string; content: string }> }
 const seen = (calls: Call[]): string => calls.map((c) => `${c.system}\n${c.messages.map((m) => m.content).join("\n")}`).join("\n");
+
+const releaseLogs = (): string[] => vi.mocked(console.error).mock.calls.map((c) => c.join(" ")).filter((line) => line.includes("secfix21_turn_release_failed"));
 
 /** Porter: `hold(nøkkel)` stopper det første anropet med nøkkelen til `release()`; `reached` er løst når det er kommet dit. */
 function gateBook() {
@@ -143,6 +154,12 @@ interface Options {
   /** `markTurnRestricted` svarer nei så mange ganger før den virker. */
   markFailures?: number;
   releaseFails?: boolean;
+  /** `settleTurn` svarer nei (raden finnes ikke i egen tenant og sesjon). */
+  releaseRefuses?: boolean;
+  /** Feilteksten `settleTurn` kaster. */
+  releaseError?: string;
+  /** Begrenset-vakten (WP-N1) på. */
+  guard?: boolean;
   /** Minnet feiler for meldinger som inneholder denne teksten. */
   memoryFails?: string;
   contextFails?: boolean;
@@ -220,7 +237,8 @@ function chat(session: string, opts: Options = {}) {
     let left = opts.markFailures;
     store.markTurnRestricted = async (identity, id) => (left-- > 0 ? false : real(identity, id));
   }
-  if (opts.releaseFails) store.settleTurn = async () => { throw new Error("syntetisk feil ved frigjøring"); };
+  if (opts.releaseFails) store.settleTurn = async () => { throw new Error(opts.releaseError ?? "syntetisk feil ved frigjøring"); };
+  if (opts.releaseRefuses) store.settleTurn = async () => false;
   const builder = new ContextBuilder(app);
   const engine = new ConversationEngine({
     messages: store,
@@ -238,6 +256,9 @@ function chat(session: string, opts: Options = {}) {
     ...(opts.council ? { council: councilStub(opts.council) } : {}),
     toolTurnRoute: ROUTE,
     newConversationAllowed: () => true,
+    // Som `main.ts`: opprinnelsen til en bakgrunnsjobb kan slås opp uansett vakt (uten den regner vakten jobben som begrenset).
+    jobOrigin: { isRestricted: async () => false },
+    ...(opts.guard ? { restrictedContextGuard: true } : {}),
     costReport: { run: async () => "Rapport klar, merke-2126." },
     memory: {
       contextFor: async () => "",
@@ -372,12 +393,12 @@ describe("raden holdes unna andre kanaler til turen er ferdig", () => {
       const session = await newSession();
       const s = chat(session);
       await s.say("hei på deg", { reply: "hei" });
-      expect((await assistantRows(session))[0]).toEqual({ content: "hei", turn_restricted: false, turn_pending: false });
+      expect((await assistantRows(session))[0]).toEqual({ content: "hei", turn_restricted: false, turn_pending: false, unsettled_context: false });
       const gate = s.gates.hold(`routing:${PLAIN}`);
       const first = s.say(PLAIN);
       await gate.reached;
       await s.say("hva mente jeg nå?", { reply: "svar-merke-2101" });
-      expect((await assistantRows(session)).find((r) => r.content.startsWith("svar-merke-2101"))?.turn_restricted).toBe(true);
+      expect(await replyMarks(session, "svar-merke-2101")).toEqual(HIDDEN_ONLY_ITSELF);
       gate.release();
       await first;
       expect(seen((await s.say("takk", { channel: "voice" })).calls)).not.toContain("svar-merke-2101");
@@ -427,11 +448,181 @@ describe("avbrutt før turen er avgjort: raden blir stående skjult", () => {
       const session = await newSession();
       const s = chat(session, { releaseFails: true });
       expect((await s.say(PLAIN)).reply).toBe("ok");
-      const logged = vi.mocked(console.error).mock.calls.map((c) => c.join(" ")).filter((line) => line.includes("secfix21_turn_release_failed"));
+      const logged = releaseLogs();
       expect(logged).toHaveLength(1);
       expect(logged[0]).not.toContain(PLAIN);
       expect((await userRows(session))[0]).toEqual({ content: PLAIN, turn_pending: true, turn_restricted: false });
       expect(seen((await s.say("takk", { channel: "voice" })).calls)).not.toContain(PLAIN);
+    });
+  });
+
+  it("svarer lageret nei på frigjøringen, logges det og raden blir stående skjult", async () => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session, { releaseRefuses: true });
+      expect((await s.say(PLAIN)).reply).toBe("ok");
+      const logged = releaseLogs();
+      expect(logged).toHaveLength(1);
+      expect(logged[0]).toContain("turn_release_failed\"");
+      expect((await userRows(session))[0]).toEqual({ content: PLAIN, turn_pending: true, turn_restricted: false });
+      expect(seen((await s.say("takk", { channel: "voice" })).calls)).not.toContain(PLAIN);
+    });
+  });
+
+  it("feilteksten fra lageret redigeres før den logges", async () => {
+    await quiet(async () => {
+      const session = await newSession();
+      const secret = ["ghp", "_", "a1b2".repeat(9)].join("");
+      await chat(session, { releaseFails: true, releaseError: `syntetisk feil med ${secret}` }).say(PLAIN);
+      const logged = releaseLogs();
+      expect(logged).toHaveLength(1);
+      expect(logged[0]).toContain("syntetisk feil med");
+      expect(logged[0]).not.toContain(secret);
+    });
+  });
+});
+
+/** Det en tur på `channel` får av historikken (samme filter som motoren bruker), uten å skrive noe. */
+const visibleTo = async (session: string, channel: Channel): Promise<string> =>
+  rowsVisibleOnChannel(channel, await new MessageStore(app).history(identityOf(session, channel))).rows.map((r) => r.content).join("\n");
+
+describe("uferdig rad fra en ikke-eierkanal", () => {
+  const LATER = "og kaffe, da?";
+
+  it.each([["telegram", "voice"], ["voice", "watch"], ["watch", "telegram"]] as const)("rad skrevet på %s skjules for %s; eierens svar holdes unna andre kanaler og uttrekket holdes strengt", async (writer, reader) => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session);
+      const gate = s.gates.hold(`routing:${PLAIN}`);
+      const first = s.say(PLAIN, { channel: writer, reply: "svar-merke-3200" });
+      await gate.reached;
+      await s.say(LATER, { reply: "svar-merke-3201" });
+      expect((await s.ingested(LATER)).level).toBe("SECRET_RESTRICTED");
+      expect(await replyMarks(session, "svar-merke-3201")).toEqual(HIDDEN_ONLY_ITSELF);
+      const during = seen((await s.say("takk", { channel: reader })).calls);
+      expect(during).not.toContain(PLAIN);
+      expect(during).not.toContain("svar-merke-3201");
+      gate.release();
+      await first;
+      expect(await replyMarks(session, "svar-merke-3200")).toEqual(CLEAN);
+    });
+  });
+});
+
+describe("merket på et svar med en uferdig rad i konteksten arves ikke av senere svar", () => {
+  const SECOND = "hva er en kaktus?";
+
+  it("samtidig web+web: bare svaret som hadde den uferdige raden skjules, senere svar er rene og synlige", async () => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session);
+      const gate = s.gates.hold(`routing:${PLAIN}`);
+      const first = s.say(PLAIN, { reply: "svar-merke-3101" });
+      await gate.reached;
+      await s.say(SECOND, { reply: "svar-merke-3102" });
+      gate.release();
+      await first;
+      await s.say("og en aloe?", { reply: "svar-merke-3103" });
+      await s.say("takk for det", { reply: "svar-merke-3104" });
+      expect(await replyMarks(session, "svar-merke-3101")).toEqual(CLEAN);
+      expect(await replyMarks(session, "svar-merke-3102")).toEqual(HIDDEN_ONLY_ITSELF);
+      expect(await replyMarks(session, "svar-merke-3103")).toEqual(CLEAN);
+      expect(await replyMarks(session, "svar-merke-3104")).toEqual(CLEAN);
+      for (const channel of NON_OWNER) {
+        const view = await visibleTo(session, channel);
+        for (const shown of [PLAIN, "svar-merke-3101", "og en aloe?", "svar-merke-3103", "takk for det", "svar-merke-3104"]) expect(view, `${channel}: ${shown}`).toContain(shown);
+        for (const hidden of [SECOND, "svar-merke-3102"]) expect(view, `${channel}: ${hidden}`).not.toContain(hidden);
+      }
+    });
+  });
+
+  it("tale pågår mens web svarer: bare web-svaret skjules", async () => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session);
+      const gate = s.gates.hold(`routing:${PLAIN}`);
+      const voice = s.say(PLAIN, { channel: "voice", reply: "svar-merke-3111" });
+      await gate.reached;
+      await s.say(SECOND, { reply: "svar-merke-3112" });
+      gate.release();
+      await voice;
+      await s.say("og en aloe?", { reply: "svar-merke-3113" });
+      await s.say("takk for det", { reply: "svar-merke-3114" });
+      expect(await replyMarks(session, "svar-merke-3111")).toEqual(CLEAN);
+      expect(await replyMarks(session, "svar-merke-3112")).toEqual(HIDDEN_ONLY_ITSELF);
+      expect(await replyMarks(session, "svar-merke-3113")).toEqual(CLEAN);
+      expect(await replyMarks(session, "svar-merke-3114")).toEqual(CLEAN);
+      const view = await visibleTo(session, "telegram");
+      for (const shown of [PLAIN, "svar-merke-3111", "svar-merke-3113", "svar-merke-3114"]) expect(view, shown).toContain(shown);
+      expect(view).not.toContain("svar-merke-3112");
+    });
+  });
+
+  it("tale-innbrudd (ny ytring mens forrige svar lages, som så avbrytes): bare svaret på den nye ytringen skjules", async () => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session);
+      const gate = s.gates.hold(`model:${PLAIN}`);
+      const interrupted = s.say(PLAIN, { channel: "voice", cancel: true });
+      await gate.reached;
+      await s.say(SECOND, { channel: "voice", reply: "svar-merke-3122" });
+      // Uferdig rad på samme kanal: uttrekket av den nye ytringen holdes likevel på strengeste nivå.
+      expect((await s.ingested(SECOND)).level).toBe("SECRET_RESTRICTED");
+      gate.release();
+      await interrupted;
+      await s.say("og en aloe?", { channel: "voice", reply: "svar-merke-3123" });
+      await s.say("takk for det", { reply: "svar-merke-3124" });
+      expect((await userRows(session)).map((r) => r.turn_pending)).toEqual([false, false, false, false]);
+      expect(await replyMarks(session, "svar-merke-3122")).toEqual(HIDDEN_ONLY_ITSELF);
+      expect(await replyMarks(session, "svar-merke-3123")).toEqual(CLEAN);
+      expect(await replyMarks(session, "svar-merke-3124")).toEqual(CLEAN);
+      const view = await visibleTo(session, "telegram");
+      for (const shown of [PLAIN, "svar-merke-3123", "svar-merke-3124"]) expect(view, shown).toContain(shown);
+      expect(view).not.toContain("svar-merke-3122");
+    });
+  });
+
+  it("avbrutt tur: svarene skjules så lenge den uferdige raden er i historikken (de 20 nyeste radene), deretter er de synlige igjen", async () => {
+    await quiet(async () => {
+      const session = await newSession();
+      await expect(chat(session, { memoryFails: PLAIN }).say(PLAIN)).rejects.toThrow("syntetisk minnefeil");
+      const s = chat(session);
+      const numbers = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, "0"));
+      for (const n of numbers) {
+        await s.say(`spørsmål ${n}`, { reply: `svar-nr-${n}` });
+        if (n === "02") expect(await visibleTo(session, "telegram")).toBe("");
+      }
+      // Før tur k står den avbrutte raden og k-1 utvekslinger; med turens egen rad er det 2k rader, så raden er med til og med tur 10.
+      for (const n of numbers.slice(0, 10)) expect(await replyMarks(session, `svar-nr-${n}`), n).toEqual(HIDDEN_ONLY_ITSELF);
+      for (const n of numbers.slice(10)) expect(await replyMarks(session, `svar-nr-${n}`), n).toEqual(CLEAN);
+      const view = seen((await s.say("hva nå?", { channel: "telegram" })).calls);
+      for (const shown of ["spørsmål 11", "svar-nr-11", "spørsmål 12", "svar-nr-12"]) expect(view, shown).toContain(shown);
+      for (const hidden of [PLAIN, "svar-nr-09", "svar-nr-10", "spørsmål 10"]) expect(view, hidden).not.toContain(hidden);
+      expect((await userRows(session))[0]).toEqual({ content: PLAIN, turn_pending: true, turn_restricted: false });
+    });
+  });
+
+  it("«ny samtale» tar en avbrutt rad ut av konteksten: neste svar er rent, men uttrekket holdes fortsatt strengt mens raden er blant de fire foran", async () => {
+    await quiet(async () => {
+      const session = await newSession();
+      await expect(chat(session, { memoryFails: PLAIN }).say(PLAIN)).rejects.toThrow("syntetisk minnefeil");
+      const s = chat(session);
+      await s.say("ny samtale");
+      await s.say("og kaffe, da?", { reply: "svar-merke-3301" });
+      expect(await replyMarks(session, "svar-merke-3301")).toEqual(CLEAN);
+      expect((await s.ingested("og kaffe, da?")).level).toBe("SECRET_RESTRICTED");
+      expect((await s.ingested("og kaffe, da?")).recent).not.toContain(PLAIN);
+    });
+  });
+
+  it("kjent begrensede rader arves fortsatt: en begrenset tur gjør de senere svarene begrenset", async () => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session);
+      await s.say(MEMORY_ASK, { reply: "svar-merke-3401" });
+      await s.say("og en aloe?", { reply: "svar-merke-3402" });
+      await s.say("takk for det", { reply: "svar-merke-3403" });
+      for (const marker of ["svar-merke-3401", "svar-merke-3402", "svar-merke-3403"]) expect((await replyMarks(session, marker)).turn_restricted, marker).toBe(true);
     });
   });
 });
@@ -516,15 +707,15 @@ const ENDINGS: ReadonlyArray<readonly [string, Ending]> = [
   ["rådet feiler uventet", { ask: COUNCIL_ASK, options: { council: "throws" } }]
 ];
 
-describe("hver avslutningsvei frigjør raden", () => {
+describe.each([["uten begrenset-vakten", false], ["med begrenset-vakten", true]] as const)("hver avslutningsvei frigjør raden, %s", (_label, guard) => {
   it.each(ENDINGS)("%s", async (_name, c) => {
     await quiet(async () => {
       const session = await newSession();
-      const s = chat(session, c.options);
+      const s = chat(session, { ...c.options, guard });
       if (c.routed === undefined) await expect(s.say(c.ask, c.turn)).rejects.toThrow();
       else expect((await s.say(c.ask, c.turn)).routed).toBe(c.routed);
       expect(await userRows(session)).toEqual([{ content: c.ask, turn_pending: false, turn_restricted: c.restricted === true }]);
-      expect((await assistantRows(session)).every((r) => r.turn_pending === false)).toBe(true);
+      expect((await assistantRows(session)).every((r) => r.turn_pending === false && r.unsettled_context === false)).toBe(true);
     });
   });
 
@@ -532,7 +723,7 @@ describe("hver avslutningsvei frigjør raden", () => {
     await quiet(async () => {
       const session = await newSession();
       const secret = ["ghp", "_", "a1b2".repeat(9)].join("");
-      await chat(session).say(`nøkkelen er ${secret}`);
+      await chat(session, { guard }).say(`nøkkelen er ${secret}`);
       const rows = await userRows(session);
       expect(rows.map((r) => r.turn_pending)).toEqual([false]);
       expect(rows[0]!.content).not.toContain(secret);
@@ -547,12 +738,19 @@ describe("kanalfilteret", () => {
     { role: "user", content: "uferdig spørsmål", turn_pending: true },
     { role: "assistant", content: "svaret etterpå" }
   ];
-  const contents = (channel: Channel, list: Array<{ role: string; content: string; turn_pending?: boolean; channel?: string }>): string[] => rowsVisibleOnChannel(channel, list).rows.map((r) => r.content);
+  const contents = (channel: Channel, list: Array<{ role: string; content: string; turn_pending?: boolean; unsettled_context?: boolean; channel?: string }>): string[] => rowsVisibleOnChannel(channel, list).rows.map((r) => r.content);
 
   it("en uferdig rad skrevet et annet sted utelates med det som kommer etter; samme kanal og eierflatene er uendret", () => {
     for (const channel of NON_OWNER) expect(contents(channel, rows), channel).toEqual(["eldre spørsmål", "eldre svar"]);
     for (const channel of ["web", "api", "desktop", "mobile"] as const) expect(contents(channel, rows), channel).toEqual(rows.map((r) => r.content));
     expect(contents("voice", rows.map((r) => ({ ...r, channel: "voice" })))).toEqual(rows.map((r) => r.content));
+  });
+
+  it("et svar med en uferdig rad i konteksten utelates med paret; samme kanal og eierflatene er uendret", () => {
+    const list = [rows[0]!, rows[1]!, { role: "user", content: "spørsmål midt i" }, { role: "assistant", content: "skjult svar", unsettled_context: true }];
+    for (const channel of NON_OWNER) expect(contents(channel, list), channel).toEqual(["eldre spørsmål", "eldre svar"]);
+    for (const channel of ["web", "api", "desktop", "mobile"] as const) expect(contents(channel, list), channel).toEqual(list.map((r) => r.content));
+    expect(contents("voice", list.map((r) => ({ ...r, channel: "voice" })))).toEqual(list.map((r) => r.content));
   });
 });
 
@@ -574,6 +772,34 @@ describe("migrasjon 318 og lageret", () => {
     const privilege = async (column: string): Promise<boolean> => (await admin.query("SELECT has_column_privilege('jarvis_app', 'messages', $1, 'UPDATE') AS ok", [column])).rows[0].ok as boolean;
     expect(await privilege("turn_pending")).toBe(true);
     expect(await privilege("content")).toBe(false);
+  });
+
+  it("unsettled_context gjelder kun assistentrader og kan ikke endres av app-rollen etter INSERT", async () => {
+    const col = await admin.query("SELECT data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'messages' AND column_name = 'unsettled_context'");
+    expect(col.rows).toEqual([{ data_type: "boolean", is_nullable: "NO", column_default: "false" }]);
+    const session = await newSession();
+    const unsettled = (id: string, role: string): Promise<pg.QueryResult> => admin.query("INSERT INTO messages (message_id, tenant_id, session_id, role, content, unsettled_context) VALUES ($1,$2,$3,$4,'x',true)", [id, T, session, role]);
+    await expect(unsettled(`${session}-u`, "user")).rejects.toThrow(/messages_unsettled_context_assistant_only/);
+    await unsettled(`${session}-a`, "assistant");
+    await expect(withTenantTransaction(app, T, (c) => c.query("UPDATE messages SET unsettled_context = false WHERE message_id = $1", [`${session}-a`]))).rejects.toThrow(/permission denied/);
+    expect((await admin.query("SELECT has_column_privilege('jarvis_app', 'messages', 'unsettled_context', 'UPDATE') AS ok")).rows[0].ok).toBe(false);
+  });
+
+  it("save merker svaret fail-closed, begge historikkspørringene bærer merket, og revisjonen har det uten innhold", async () => {
+    const store = new MessageStore(app);
+    const session = await newSession();
+    const identity = identityOf(session, "web");
+    const marked = await store.save(identity, "assistant", "svar-merke-3501", { unsettledContext: true });
+    await store.save(identity, "assistant", "b", { unsettledContext: "nei" as unknown as boolean });
+    await store.save(identity, "assistant", "c");
+    await store.save(identity, "assistant", "d", { unsettledContext: false });
+    expect((await store.history(identity)).map((m) => m.unsettled_context)).toEqual([true, true, false, false]);
+    expect((await store.history(identity, 20, { acrossReset: true })).map((m) => m.unsettled_context)).toEqual([true, true, false, false]);
+    expect(marked).toMatch(/^msg-/);
+    const audits = (await admin.query("SELECT payload FROM audit_events WHERE type = 'message.saved' AND session_id = $1", [session])).rows.map((r) => (r as { payload: Record<string, unknown> }).payload);
+    expect(audits).toHaveLength(4);
+    expect(audits.filter((p) => p["unsettled_context"] === true)).toEqual([{ role: "assistant", unsettled_context: true }, { role: "assistant", unsettled_context: true }]);
+    expect(JSON.stringify(audits)).not.toContain("svar-merke-3501");
   });
 
   it("save merker raden fail-closed og bare når det er bedt om; settleTurn gjelder kun egen tenant og sesjon", async () => {

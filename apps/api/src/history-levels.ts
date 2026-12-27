@@ -2,7 +2,7 @@
  * WP-SECFIX16: nivå og kanal for samtalehistorikken. To regler, begge uten flagg (personvern, ikke bare vakten):
  *  1. På en annen kanal enn eierflatene får modellen ikke begrensede meldinger som er skrevet et annet sted.
  *  2. Et svar bygget på data fra en tilkoblet tjeneste holder senere turer på minst PRIVATE (se `toolResultCarriesOwnerData`).
- * WP-SECFIX21: en brukerrad i en tur som ikke er ferdig avgjort (`turn_pending`) regnes som begrenset i regel 1.
+ * WP-SECFIX21: en brukerrad i en tur som ikke er ferdig avgjort (`turn_pending`), og et svar som hadde en annen turs slik rad i konteksten (`unsettled_context`), regnes som begrenset i regel 1.
  */
 import { channelShowsProtectedData, type IdentityContext } from "@jarvis/contracts";
 import { redactForLog, type MessageStore } from "@jarvis/core";
@@ -21,12 +21,14 @@ export interface ChannelRow {
   turn_restricted?: boolean;
   /** `messages.turn_pending` (WP-SECFIX21): turen brukerraden hører til er ikke ferdig avgjort. */
   turn_pending?: boolean;
+  /** `messages.unsettled_context` (WP-SECFIX21): svaret hadde en annen turs uferdige rad i konteksten. */
+  unsettled_context?: boolean;
   /** `messages.channel`: kanalen raden ble skrevet på. `null` = eierflate (eller eldre rad). */
   channel?: string | null;
 }
 
 /**
- * Radene en tur på `channel` får bruke. Eierflatene får alt, uendret. Andre kanaler får ikke begrensede meldinger skrevet et annet sted (merket rad, turen var begrenset eller er ikke ferdig avgjort, eller teksten selv), sammen med paret og halen (samme regel som
+ * Radene en tur på `channel` får bruke. Eierflatene får alt, uendret. Andre kanaler får ikke begrensede meldinger skrevet et annet sted (merket rad, turen var begrenset eller er ikke ferdig avgjort, svaret hadde en uferdig rad i konteksten, eller teksten selv), sammen med paret og halen (samme regel som
  * `withholdSensitiveMessages`), så et utelatt svar aldri kan gjengis delvis. Meldinger skrevet på samme kanal beholdes alltid og starter ingen utelatelse.
  */
 export function rowsVisibleOnChannel<T extends ChannelRow>(channel: IdentityContext["channel"], rows: ReadonlyArray<T>): { rows: T[]; hidden: number } {
@@ -35,7 +37,7 @@ export function rowsVisibleOnChannel<T extends ChannelRow>(channel: IdentityCont
   const view = rows.map((row) => ({
     role: row.role,
     content: own(row) ? "" : row.role === "assistant" ? stripSystemNotes(row.content) : row.content,
-    restricted: !own(row) && (row.restricted === true || row.turn_restricted === true || row.turn_pending === true),
+    restricted: !own(row) && (row.restricted === true || row.turn_restricted === true || row.turn_pending === true || row.unsettled_context === true),
     row
   }));
   const withheld = new Set<T>(withholdSensitiveMessages(view).withheld.map((m) => m.row));
@@ -49,7 +51,7 @@ export function rowsVisibleOnChannel<T extends ChannelRow>(channel: IdentityCont
  *    eller andre rader lander mellom spørsmål og svar. Fail-closed: kan raden ikke merkes, feiler turen.
  *  - `turn_pending` (WP-SECFIX21): raden lagres uferdig og frigjøres av `release` når turen er ferdig; til da får andre kanaler enn eierflatene den ikke. Ble turen avbrutt før nivået var avgjort (`decide` er ikke kalt), eller kan raden ikke
  *    merkes eller frigjøres, blir den stående skjult.
- * Eierflatene ser raden som før. Eneste virkning der er at en ANNEN turs uferdige rad gjør svaret `turn_restricted` og holder minneuttrekket på strengeste nivå.
+ * Eierflatene ser raden som før. Eneste virkning der er at en ANNEN turs uferdige rad gjør svaret `unsettled_context` (skjult for andre kanaler, men ikke arvet av senere svar) og holder minneuttrekk med raden i vinduet på strengeste nivå.
  */
 export class UserRowRestriction {
   private marked = false;
