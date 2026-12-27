@@ -35,6 +35,8 @@ export interface StderrAllow {
   readonly match?: Readonly<Record<string, string | number | boolean | null>>;
   /** Hvorfor linjen er forventet (minst 12 tegn): leses av de som gjennomgår flyten. */
   readonly reason: string;
+  /** Kun for produksjonslinjer som ikke er JSON: `msg` er da HELE linjen, sammenlignet tegn for tegn (aldri prefiks eller mønster). */
+  readonly wholeLine?: true;
 }
 
 function parseObject(line: string): Record<string, unknown> | undefined {
@@ -48,9 +50,10 @@ function parseObject(line: string): Record<string, unknown> | undefined {
 }
 
 function allowed(line: string, rules: readonly StderrAllow[]): boolean {
+  if (rules.some((rule) => rule.wholeLine === true && rule.msg === line)) return true;
   const parsed = parseObject(line);
   if (parsed === undefined || typeof parsed["msg"] !== "string") return false;
-  return rules.some((rule) => rule.msg === parsed["msg"] && Object.entries(rule.match ?? {}).every(([key, value]) => parsed[key] === value));
+  return rules.some((rule) => rule.wholeLine !== true && rule.msg === parsed["msg"] && Object.entries(rule.match ?? {}).every(([key, value]) => parsed[key] === value));
 }
 
 export interface CanaryOptions {
