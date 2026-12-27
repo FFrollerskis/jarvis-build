@@ -29,7 +29,8 @@ function unaccentedForms(term: string): string[] {
   return folded === term ? [] : [folded, term.replace(/[^a-zæøåäöü0-9]/gu, "")];
 }
 
-export function queryTerms(text: string, maxTerms = MAX_TERMS): string[] {
+/** `forms = false` gir bare ytringens egne ord, uten formene uten aksent. */
+export function queryTerms(text: string, maxTerms = MAX_TERMS, forms = true): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   const add = (term: string): void => {
@@ -43,7 +44,7 @@ export function queryTerms(text: string, maxTerms = MAX_TERMS): string[] {
     if (out.length >= maxTerms) break;
   }
   // Ekstraformene teller ikke mot taket, så de skyver aldri ut et ord.
-  for (const term of [...out]) unaccentedForms(term).forEach(add);
+  for (const term of forms ? [...out] : []) unaccentedForms(term).forEach(add);
   return out;
 }
 
