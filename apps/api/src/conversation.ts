@@ -205,7 +205,7 @@ type HistoryRow = {
   taint_sources?: ReadonlyArray<string>;
   /** WP-SECFIX16: svaret bygger på data fra en tilkoblet tjeneste (`messages.connector_data`). Krysser aldri til modellen. */
   connector_data?: true;
-  /** WP-SECFIX16: raden er begrenset (`restricted` eller `turn_restricted`), uansett vakt. Påvirker KUN hvordan svaret lagres (se `saveAssistant`), aldri ruten. Krysser aldri til modellen. */
+  /** WP-SECFIX16: raden er begrenset (`restricted` eller `turn_restricted`, eller, WP-SECFIX21, en annen turs uferdige rad), uansett vakt. Påvirker KUN hvordan svaret lagres (se `saveAssistant`), aldri ruten. Krysser aldri til modellen. */
   marked?: true;
 };
 

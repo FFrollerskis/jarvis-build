@@ -589,6 +589,8 @@ describe("migrasjon 318 og lageret", () => {
     expect((await store.history(identity)).map((m) => m.turn_pending)).toEqual([true, true, false, false]);
     expect(await store.settleTurn(identityOf(other, "web"), marked)).toBe(false);
     expect(await store.settleTurn({ ...identity, tenant_id: `${T}-b` }, marked)).toBe(false);
+    // Også uten RLS (superbruker) gjelder det eksplisitte tenant-filteret: en annen tenants identitet kan ikke frigjøre raden.
+    expect(await new MessageStore(admin).settleTurn({ ...identity, tenant_id: `${T}-b` }, marked)).toBe(false);
     expect(await pendingOf(marked)).toBe(true);
     expect(await store.settleTurn(identity, marked)).toBe(true);
     expect(await pendingOf(marked)).toBe(false);

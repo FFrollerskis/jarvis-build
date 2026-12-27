@@ -14,6 +14,7 @@ En brukermelding i samtalen får andre kanaler enn eierflatene (tale, Telegram, 
 ## 2. Følger å kjenne til
 
 - En rad som ble stående uferdig (for eksempel etter en omstart midt i en tur) oppfører seg som en begrenset rad: svar gitt med den i konteksten vises ikke på andre kanaler før eieren skriver «ny samtale».
+- Går to turer samtidig i samme samtale (for eksempel tale mens en web-tur pågår), merkes svaret i den seneste turen også om den første ender ubegrenset. Det vises da ikke på andre kanaler.
 - Loggkoden `secfix21_turn_release_failed` betyr at merket ikke kunne fjernes (for eksempel databasefeil). Raden blir stående skjult; ingen handling er nødvendig utover å finne årsaken.
 - Antall uferdige rader (kun lesing, utenom turer som pågår akkurat nå):
   `SELECT count(*) FROM messages WHERE turn_pending AND created_at < now() - interval '1 hour';`
