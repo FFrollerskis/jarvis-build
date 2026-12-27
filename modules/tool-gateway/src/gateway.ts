@@ -633,8 +633,8 @@ export function isUnknownOutcomeReason(reason: string): boolean {
 const UNCONFIRMED_IN_REASON = new RegExp(`(^|: ?)(postcondition_unverified:ledger_finalize_failed|execution_in_flight_or_outcome_unknown|${OUTCOME_UNKNOWN_PREFIX}:nested_call)($|:)`);
 
 /**
- * WP-SECFIX25: svaret for en SKRIVING som kan være utført uten ført bekreftelse (direkte eller i et nøstet kall). HTTP-rutene svarer `outcome_unconfirmed` på disse, aldri «nektet» og aldri «utført».
- * Lesende kall (klasse A) kan gi samme kode uten at noe har skjedd, så ruten skiller på kapabilitetsklassen.
+ * WP-SECFIX25: kodene for en SKRIVING som kan være utført: etterføringen i sporet feilet, et gjentak mens forrige forsøk mangler et ført utfall, eller et nøstet kall med et slikt utfall. HTTP-rutene svarer `outcome_unconfirmed` på disse,
+ * aldri «nektet» og aldri «utført». Et ført tidsavbrudd (`tool_failed:tool_timeout`) er ikke med (runbooken WPSECFIX25 §5). Lesende kall (klasse A) kan gi samme kode uten at noe har skjedd, så ruten skiller på kapabilitetsklassen.
  */
 export function isUnrecordedOutcomeReason(reason: string): boolean {
   return UNCONFIRMED_IN_REASON.test(reason);

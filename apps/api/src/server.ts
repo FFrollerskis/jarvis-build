@@ -745,7 +745,7 @@ function requestIdOf(res: ServerResponse): string {
 }
 
 /**
- * WP-SECFIX25: en skriving der verktøyet kan ha utført, men sporet ikke kunne ferdigstilles, er UBEKREFTET (409 `outcome_unconfirmed`), aldri «nektet». Reservasjonen står igjen til den er avklart.
+ * WP-SECFIX25: en skriving der verktøyet kan ha utført, men sporet ikke kunne ferdigstilles, er UBEKREFTET (409 `outcome_unconfirmed`), aldri «nektet». Reservasjonen blir stående (hva den sperrer: runbooken WPSECFIX25 §1).
  * Lesinger (klasse A) og alle andre avslag svarer uendret; en handling uten kjent definisjon behandles som skrivende. Returnerer `true` når svaret er sendt.
  */
 function answeredUnconfirmed(res: ServerResponse, result: { readonly ok: boolean; readonly reason?: string }, gateway: Pick<ToolGateway, "get">, toolId: string, action: string): boolean {
@@ -1466,7 +1466,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       if (resolved.responded) return;
       return json(res, 403, { error: "identity_denied", reason: resolved.reason });
     }
-    // WP-SECFIX25: ingen tilfeldig nøkkel per forespørsel: gatewayen reserverer selv et spor, og en lik skriving stoppes mens utfallet av den forrige er uavklart.
+    // WP-SECFIX25: ingen tilfeldig nøkkel per forespørsel: gatewayen reserverer selv et spor, og en lik skriving stoppes mens den forrige mangler et ført utfall (runbooken WPSECFIX25 §1).
     const result = await deps.executive.gateway.execute({ identity: resolved.identity, tool_id: "run_rate", action, parameters });
     if (answeredUnconfirmed(res, result, deps.executive.gateway, "run_rate", action)) return;
     if (!result.ok) return json(res, 403, { error: "tool_denied", reason: result.reason });

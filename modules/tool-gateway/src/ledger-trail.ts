@@ -1,6 +1,6 @@
 /**
  * WP-SECFIX25: sporet som går foran en effekt (se migrasjon 319). Hver skrivende handling (klasse B, C og D) reserverer en ledger-rad FØR leverandørkallet, med eller uten kallers idempotensnøkkel. Her ligger det som hører til
- * raden: den genererte nøkkelen for et kall uten egen nøkkel, stempelet om hvem som reserverte, og avtrykket som hindrer at en lik skriving utføres mens utfallet av forrige forsøk er uavklart.
+ * raden: den genererte nøkkelen for et kall uten egen nøkkel, stempelet om hvem som reserverte, og avtrykket som hindrer at en lik skriving utføres så lenge raden etter forrige forsøk sperrer (`BLOCKING_KEYLESS_ROWS`).
  */
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";

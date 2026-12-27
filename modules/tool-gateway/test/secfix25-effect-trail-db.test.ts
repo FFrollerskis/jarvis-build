@@ -17,7 +17,7 @@ import {
 import { keylessBlockWindowMinutes, keylessFingerprint } from "../src/ledger-trail.ts";
 
 /**
- * WP-SECFIX25: en skrivende handling (klasse B, C, D) får aldri effekt uten at et holdbart spor finnes FØR den, med eller uten idempotensnøkkel, og en lik skriving utføres ikke mens utfallet av forrige forsøk er uavklart.
+ * WP-SECFIX25: en skrivende handling (klasse B, C, D) får aldri effekt uten at et holdbart spor finnes FØR den, med eller uten idempotensnøkkel, og en lik skriving utføres ikke mens forrige forsøk mangler et ført utfall (uten avstemming: innenfor vinduet).
  * Feilene settes inn i databasen (triggere styrt av `test_faults`), så ingen test venter på tid.
  */
 let stop: (() => Promise<void>) | undefined;

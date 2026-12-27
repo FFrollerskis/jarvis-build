@@ -4,11 +4,11 @@
 --  - `actor_person_id`, `actor_session_id`, `actor_kind` (`person` eller `system`), `task_id`, `trace_id`: stemples av en trigger fra transaksjonslokale innstillinger (`jarvis.ledger_*`, samme mønster som enhetstillits-historikken i 163) ved
 --    reservasjonen og ved re-arm (`failed` -> `reserved`, en NY utførelse). Setningene gatewayen kjører mot ledgeren er uendret for rader med kallers nøkkel. Appen har ingen UPDATE-rett på kolonnene, så sporet kan ikke skrives om etterpå.
 --  - `keyless_fingerprint`: satt KUN for en rad uten kallers nøkkel (`idempotency_key` er da en generert `keyless:<uuid>`). Avtrykket (SHA-256 av verktøy, handling, tenant, person og parametre) gjør at en LIK skriving ikke kan utføres
---    så lenge forrige forsøk mangler et ført utfall (`reserved`: pågår, eller ferdigstillingen feilet; `unknown_outcome`: det samme etter utløpssveipet). Sikkerhetsbrytere får aldri avtrykk.
+--    så lenge forrige forsøk mangler et ført utfall (`reserved`: pågår, eller ferdigstillingen feilet; `unknown_outcome`: det samme etter utløpssveipet). Sikkerhetsbrytere, hemmelighetsskrivinger og kall med domenenøkkel får aldri avtrykk.
 --  - `keyless_block_unverified`: settes når en gjentakelse kan gi en NY effekt (ikke idempotent hos leverandøren) OG eieren har en vei til å avklare (`JARVIS_TOOL_LEDGER_RECONCILE` på ved reservasjonen). Da blokkerer også et ført, men
 --    ubekreftet utfall (`unverified`/`needs_resolution`). En avgjort rad (`succeeded`/`failed`) blokkerer ingenting, og avtrykket fjernes fra den (dataminimering).
--- Uten avstemmingen (flagg av) har eieren ingen vei til å avklare, så gatewayen slipper avtrykket fra en rad eldre enn 10 minutter når samme skriving kommer igjen (statusen står). Appen får derfor UPDATE på KUN avtrykket, og triggeren
--- `tool_executions_fingerprint_guard` tillater bare å fjerne det, og aldri fra en rad yngre enn 10 minutter (samme gulv som reservasjonens i 154): en skriving som kan være under utførelse mister aldri sperren.
+-- Uten avstemmingen (flagg av) har eieren ingen vei til å avklare, så gatewayen slipper avtrykket fra en rad eldre enn definisjonens vindu (minst 10 minutter) når samme skriving kommer igjen (statusen står). Appen får derfor UPDATE på KUN
+-- avtrykket, og triggeren `tool_executions_fingerprint_guard` tillater bare å fjerne det, og aldri fra en rad yngre enn 10 minutter (samme gulv som reservasjonens i 154). Et lengre vindu enn gulvet håndheves av gatewayen.
 -- Rollback: eldre kode ignorerer kolonnene. Forover-kun, som alle migrasjoner.
 
 ALTER TABLE tool_executions
