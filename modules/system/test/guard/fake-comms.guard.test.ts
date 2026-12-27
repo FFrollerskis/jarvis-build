@@ -56,6 +56,12 @@ describe("Slack-fake: meldinger", () => {
     expect(world.unexpectedEgress().length).toBe(egressBefore);
   });
 
+  it("auth.test (helsesveipets probe) svarer med bot-identiteten, og krever authorization", async () => {
+    expect(await slack("auth.test", {})).toMatchObject({ ok: true, team_id: "T0SYSFAKE01" });
+    expect(await slack("auth.test", {}, false)).toEqual({ ok: false, error: "not_authed" });
+    expect(world.unexpectedEgress().length).toBe(egressBefore);
+  });
+
   it("uten authorization utføres ingenting, og en umodellert metode er uhåndtert", async () => {
     expect(await slack("chat.postMessage", { channel: "C0SYS000001", text: "hei" }, false)).toEqual({ ok: false, error: "not_authed" });
     expect(vendors.slack.posted).toEqual([]);
@@ -99,6 +105,15 @@ describe("Twilio-fake: SMS", () => {
     expect((await sms(path, { To: "+4700000001" })).status).toBe(400);
     expect(vendors.twilio.messages.map((m) => [m.accountSid, m.to, m.from, m.body])).toEqual([[ACCOUNT, "+4700000001", "+4700000000", "hei"]]);
     expect(vendors.twilio.requests).toBe(4);
+    expect(world.unexpectedEgress().length).toBe(egressBefore);
+  });
+
+  it("kontoen (helsesveipets probe) kan leses med authorization, og teller ikke som SMS-kall", async () => {
+    const before = vendors.twilio.requests;
+    const account = await call("api.twilio.com", "GET", `/2010-04-01/Accounts/${ACCOUNT}.json`);
+    expect(((await account.json()) as { sid: string }).sid).toBe(ACCOUNT);
+    expect((await call("api.twilio.com", "GET", `/2010-04-01/Accounts/${ACCOUNT}.json`, { auth: false })).status).toBe(401);
+    expect(vendors.twilio.requests).toBe(before);
     expect(world.unexpectedEgress().length).toBe(egressBefore);
   });
 
