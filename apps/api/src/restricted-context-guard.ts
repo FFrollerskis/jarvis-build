@@ -122,11 +122,14 @@ export function createDeliverySaver(
   store: Pick<MessageStore, "save">
 ): (identity: IdentityContext, role: "assistant", content: string, opts?: { restricted?: true; turnRestricted?: true; unsettledContext?: true; taint?: MessageTaint }) => Promise<unknown> {
   return (identity, role, content, opts) => {
-    const restricted = opts?.restricted === true;
-    const level = { ...(opts?.turnRestricted === true ? { turnRestricted: true as const } : {}), ...(opts?.unsettledContext === true ? { unsettledContext: true as const } : {}) };
+    const marks = {
+      ...(opts?.restricted === true ? { restricted: true as const } : {}),
+      ...(opts?.turnRestricted === true ? { turnRestricted: true as const } : {}),
+      ...(opts?.unsettledContext === true ? { unsettledContext: true as const } : {})
+    };
     // WP-SECFIX5 (P1): taint-merket (en levering er alltid data fra jobben) sendes videre uendret.
-    if (opts?.taint !== undefined) return store.save(identity, role, content, { ...(restricted ? { restricted: true as const } : {}), ...level, taint: opts.taint });
-    return restricted ? store.save(identity, role, content, { restricted: true }) : store.save(identity, role, content);
+    if (opts?.taint !== undefined) return store.save(identity, role, content, { ...marks, taint: opts.taint });
+    return Object.keys(marks).length > 0 ? store.save(identity, role, content, marks) : store.save(identity, role, content);
   };
 }
 
