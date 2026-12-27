@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { statfs } from "node:fs/promises";
 import { envInt } from "@jarvis/contracts";
 import {
-  WORKER_BUILD_PATTERN, WORKER_DEFAULT_INTERVAL_MS, WORKER_DISK_LABEL_PATTERN, WORKER_EXPECTED_ROLES, WORKER_INTERVAL_BOUNDS, WORKER_MAX_DISK_READINGS, WORKER_PRUNE_EVERY_BEATS, WORKER_REGISTRY_CONTRACT_VERSION, WorkerCounters, registerSignalDrain, setSecretScanObserver,
+  WORKER_BUILD_PATTERN, WORKER_DEFAULT_INTERVAL_MS, WORKER_DISK_LABEL_PATTERN, WORKER_INTERVAL_BOUNDS, WORKER_MAX_DISK_READINGS, WORKER_PRUNE_EVERY_BEATS, WORKER_REGISTRY_CONTRACT_VERSION, WorkerCounters, registerSignalDrain, setSecretScanObserver,
   type DiskReading, type SignalDrainProc, type WorkerRegistryPort, type WorkerSelfStatus
 } from "@jarvis/core";
 import { setCloudScreenObserver } from "./cloud-tool-screen.ts";
@@ -19,8 +19,6 @@ import { setCloudScreenObserver } from "./cloud-tool-screen.ts";
  */
 export const WORKER_REGISTRY_FLAG = "JARVIS_WORKER_REGISTRY";
 export const WORKER_REGISTRY_ENV = { intervalMs: "JARVIS_WORKER_REGISTRY_INTERVAL_MS", diskPaths: "JARVIS_DISK_PROBE_PATHS", build: "JARVIS_BUILD_SHA" } as const;
-/** Rollene registeret forventer (definert i kjernen, så kontrollsentrene ikke importerer denne filen). */
-export { WORKER_EXPECTED_ROLES };
 /** Hvor ofte disken måles (uavhengig av hjerteslaget), og hvor lenge en måling får vare før den regnes som tidsavbrudd. */
 export const DISK_PROBE_EVERY_MS = 300_000;
 export const DISK_PROBE_TIMEOUT_MS = 2_000;

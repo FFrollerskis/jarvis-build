@@ -56,6 +56,7 @@
     { "key": "POST /observability/docker/status", "category": "deferred", "session": "UI1h", "reason": "Drift og hendelser bygges i UI1h" },
     { "key": "GET /owner", "category": "owner_ui", "surface": "framework" },
     { "key": "POST /owner-controls/connector-credentials", "category": "client", "evidence": ["apps/web/control.html", "apps/web/dashboard.html"] },
+    { "key": "POST /owner/ai-egress", "category": "deferred", "session": "UNASSIGNED", "reason": "AI-grensen (status og innstramming): ingen klient bygget, CLI-en dekker eierens behov i dag" },
     { "key": "POST /owner/business-tenants", "category": "deferred", "session": "MC11", "reason": "Multi-tenant-ruter (MC11), ikke en eierflate i UI1" },
     { "key": "POST /owner/identity-links", "category": "deferred", "session": "MC11", "reason": "Multi-tenant-ruter (MC11), ikke en eierflate i UI1" },
     { "key": "POST /owner/memory-data", "category": "deferred", "session": "UI1g", "reason": "Minne (eksport/sletteplan/sletting) bygges i UI1g, kun etter at H3 er merget" },

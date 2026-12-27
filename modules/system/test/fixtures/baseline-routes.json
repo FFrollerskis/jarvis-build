@@ -54,6 +54,7 @@
     { "method": "POST", "path": "/observability/docker/status", "status": 401, "error": "grant_required" },
     { "method": "GET", "path": "/owner", "status": 404, "error": "not_found", "gate": "JARVIS_OWNER_UI" },
     { "method": "POST", "path": "/owner-controls/connector-credentials", "status": 401, "error": "grant_required" },
+    { "method": "POST", "path": "/owner/ai-egress", "status": 404, "error": "not_found", "gate": "JARVIS_MC_AI_EGRESS" },
     { "method": "POST", "path": "/owner/business-tenants", "status": 404, "error": "not_found", "gate": "JARVIS_BUSINESS_TENANT_PROVISIONING" },
     { "method": "POST", "path": "/owner/identity-links", "status": 404, "error": "not_found", "gate": "JARVIS_OIDC" },
     { "method": "POST", "path": "/owner/surfaces", "status": 404, "error": "not_found", "gate": "JARVIS_OWNER_UI" },

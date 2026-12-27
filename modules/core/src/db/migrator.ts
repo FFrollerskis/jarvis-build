@@ -3,6 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
+import { requireRegisteredDatabase } from "./database-registration.ts";
 import { adminConfigFromEnv, createPool } from "./pool.ts";
 
 /**
@@ -172,7 +173,10 @@ export async function runMigrationsAsAdmin(env: NodeJS.ProcessEnv = process.env,
   }
   const pool = createPool(config);
   try {
-    return await runMigrations(pool, dir);
+    const applied = await runMigrations(pool, dir);
+    // En base gjenopprettet til en ny klynge/database er ikke registrert: ingen tjeneste starter mot den før slettingene er gjenanvendt.
+    await requireRegisteredDatabase(pool);
+    return applied;
   } finally {
     await pool.end();
   }

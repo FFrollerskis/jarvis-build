@@ -71,8 +71,11 @@ brukerinnhold (f.eks. en jobbs mål-tekst, eller et verktøykalls faktiske param
 disse har en stabil, strukturert kobling til et konkret `memory_item`/`knowledge_document`/`session_id`
 som denne foundation-versjonen kan bruke til å målrettet slette KUN det relevante innholdet uten å
 risikere å slette urelatert operasjonell historikk. **Ikke dekket av hard-delete i v1** — reelt residual
-gap, dokumentert eksplisitt fremfor skjult. Eneste unntak: full `tenant`-skopet purge sletter
-`artifacts` (som HAR en direkte `tenant_id`-kolonne og et rendyrket `content`-felt, se §3).
+gap, dokumentert eksplisitt fremfor skjult. Unntak: `person`-scope tømmer innholdet i oppgavene personen
+eier (mål, kontrakt, resultat, sjekkpunkt, feiltekst; raden står) og sletter deres `artifacts`, `person`- og
+`tenant`-omfanget tømmer i tillegg sammendraget i selvendringsforespørsler og (med `conversation`) innholdet i
+bekreftelseskort (`action_confirmations`; raden står), og full `tenant`-skopet purge sletter `artifacts` (som HAR en direkte `tenant_id`-kolonne og et rendyrket
+`content`-felt, se §3).
 
 ### D. SECURITY/AUDIT (append-only — strukturelt BLOKKERT for hard-delete i v1)
 
@@ -86,6 +89,7 @@ fra Ingestion Zone). **BLOKKERT, ikke fake COMPLETE:** disse to feltene inngår 
 sti i denne versjonen. Dokumentert som en eksplisitt, kjent begrensning (se §6/§9 nedenfor og
 `docs/OPEN_QUESTIONS.md` for videre oppfølging — en fremtidig løsning krever en bevisst
 arkitekturbeslutning om selektiv payload-redaksjon uten å svekke append-only-garantien for selve raden).
+Det gjelder blant annet AI-rådets spørsmål og svar, som ligger som hendelser i `events`.
 
 ### Observability (§11 i BO-en)
 
@@ -121,10 +125,16 @@ håndhevelse som resten av systemet (Q-21), ALDRI en superbruker/BYPASSRLS-tilko
 |---|---|
 | `knowledge_document` | Én `knowledge_documents`-rad + tilhørende `knowledge_embeddings`-rad |
 | `knowledge_source` | Alle `knowledge_documents`/`knowledge_embeddings` for én (tenant, source_type, source_instance_id) |
-| `memory_space` | Alt minneinnhold (`memory_items`+avledet) OG alle knowledge-dokumenter i det spacet (samme tenant) OG alle ekspertregister-tabeller (WP-EX0b: `experts` med versjoner, projeksjoner, eval-, tilbakekallings-, bruks- og overgangsrader) i spacet |
+| `memory_space` | Alt minneinnhold (`memory_items`+avledet) OG alle knowledge-dokumenter i det spacet (samme tenant) OG alle ekspertregister-tabeller (WP-EX0b: `experts` med versjoner, projeksjoner, eval-, tilbakekallings-, bruks- og overgangsrader) i spacet. Samtaler (`messages`/`sessions`) har ikke noe område og beholdes; planen sier det (`conversation_history`) |
 | `conversation` | `messages` + `sessions`-raden for én session |
-| `person` | `memory_items` eid av personen (alle spaces) + alle personens conversations (sessions+messages) + personens PRIVATE ekspertpakker (`experts.owner_person_id`, hele kjeder) |
+| `person` | Alt gjenfinnbart om personen i alle spaces: `memory_items` med versjoner, lenker, koblinger og vektorer; episoder; sammendrag og profiler som bygger på personens minner; entiteter og relasjoner ingen andres minner bruker; beslutninger og forpliktelser med kilde i personens samtaler eller minner; conversations (sessions+messages); innholdet i personens oppgaver (raden står) og deres artefakter; innholdet i bekreftelseskort og selvendringsforespørsler; personens egne mål, beslutninger, risikoer og scenarier utenfor virksomhetsrommene (`business`/`project`); det personen la til eller opprettet i familiesirkelen; personkoblede domenedata; personens PRIVATE ekspertpakker (`experts.owner_person_id`, hele kjeder) |
 | `tenant` | Union av alt over for hele tenanten + `artifacts` (se residual-notat §2) |
+
+**Person-omfanget:** planen og kvitteringen lister det som slettes per tabell, og `retained` lister det som beholdes med begrunnelse (kunnskapsdokumenter, oppgaveradene og verktøyjournalen, delte domenedata, entiteter andres minner bruker, beslutninger, forpliktelser og frister uten sporbar personkilde, revisjon og sikkerhetskopier). Et sammendrag eller en profil som bygger på minst ett av personens minner slettes helt. Innholdet i personens oppgaver (mål, kontrakt, resultat, sjekkpunkt, feiltekst) tømmes og telles som `tasks_content`; en ikke fullført oppgave avbrytes. Et dagssammendrag erstatter minnene det bygger på, så andres minner i et slettet sammendrag gjøres aktive igjen (`memory_items_reactivated`; vises som gjenopprettet, ikke slettet) - bare når det siste ugyldiggjøringssporet deres er konsolideringen, aldri når eieren senere har glemt eller avvist dem. Et bekreftelseskort som fortsatt kunne godkjennes eller utføres settes `expired`. I en familiesirkel beholdes andres elementer i en liste personen opprettet (listen anonymiseres), og andres avkryssinger og avlysninger mister bare personpekeren. Et felles mål uten eier utenfor virksomhetsrommene regnes som opprettet-av sitt: det slettes sammen med ALLE nøkkelresultatene, også dem andre har lagt til. Detaljer: `docs/runbooks/WPH3_MEMORY_CENTER.md`.
+
+**Delte rom (`business`, `project`, `shared`, `home`):** en persons minnerad endres eller trekkes aldri av en annens utsagn (ellers ville den enes tekst overlevd den enes sletting inne i den andres rad). Sier to personers aktive fakta om samme emne noe forskjellig, merkes BEGGE radene som omstridt (`has_conflict`) og det revideres med bare id-er (`memory.cross_person_conflict`). Et forslag i karantene (innlimt tekst, `memory.propose`, lav konfidens) merker ingen andres rad; merkingen skjer når det godkjennes. «Glem» gjelder eierens hovedrad om emnet og godkjente forslag om samme emne. «Glem» uten egen aktiv rad ugyldiggjør ingen andres: andres faktum om emnet merkes og revideres (`memory.cross_person_negation`), og svaret er et eget utfall (`CONFLICT_FLAGGED`), ikke tomt. Merket er et flagg uten innhold og blir stående om den andre senere slettes. Personlige rom (`personal`, `health`, `guest`) merker aldri andres rader.
+
+**«Glem» etter dagskonsolideringen:** et faktum konsolideringen har lagt inn i et dagssammendrag, står ugyldiggjort, og en senere sletting av en annen i samme sammendrag gjør det aktivt igjen - med mindre eieren har «glemt» det og glemselen er ført på den arkiverte raden. Det er beste forsøk, ikke en garanti: uttrekket får se inntil seks av eierens egne arkiverte fakta som deler ordstammer med ytringen (norsk fulltekstsøk i emne og innhold, de beste treffene først), og det er modellen som svarer «glem» eller ikke. Ingen glemsel føres når ytringen ikke nevner faktumet med ord det inneholder («glem den», synonymer), når seks andre arkiverte fakta treffer minst like godt, når modellen ikke svarer «glem», eller når ytringen kommer fra en ubetrodd kilde. Nevn derfor det som skal glemmes med navn. Det finnes i dag ingen egen flate for å peke ut en arkivert rad. Teksten i selve sammendraget endres ikke.
 
 **Kjent gap:** `knowledge_documents` har ingen person-/subject-kolonne i dagens skjema — `person`-scope
 kan derfor IKKE målrettet slette en gitt persons knowledge-dokumenter (kun kilde-/dokument-/space-nivå).
@@ -241,18 +251,38 @@ det spesifikke recovery-snapshot-steget som ville vært kontraproduktivt for net
 fikset her), samt `erasure_requests`/`erasure_fingerprints` (ledgeren MÅ overleve en restore for at
 suppresjon skal fortsette å virke).
 
-**Teknisk restore-erasure-kontrakt:** en `pg_dump`/logisk backup tatt FØR en purge inneholder fortsatt
-det opprinnelig slettede innholdet. Ren restore fra en slik backup ville gjenopplive slettet data.
-Løsning (minimal, ikke overengineert): `reapplyErasuresAfterRestore(pool)`
-(`modules/watchdog/src/backup.ts`) leser HELE `erasure_fingerprints`-ledgeren fra den restorede
-databasen og kjører `DELETE FROM knowledge_embeddings/knowledge_documents WHERE fingerprint MATCHES`
-på nytt FØR systemet regnes som klart til bruk — idempotent (ingen feil om raden allerede mangler).
-Dette dekker knowledge-erasure (den eneste kategorien med et gjenoppstår-scenario via sync, §5). For
-memory/conversation-scoped purges finnes ingen tilsvarende risiko for automatisk gjenoppliving (ingen
-sync-løkke leser dem tilbake fra en ekstern kilde) — en restore fra FØR purgen ville riktignok
-midlertidig vise innholdet igjen inntil purgen kjøres på nytt manuelt; dette er en kjent, dokumentert
-begrensning av logisk backup/restore generelt (ikke unik for Q-20), og eksplisitt utenfor "ikke bygg et
-enormt backup-system nå"-instruksen i BO-en.
+**Restore-erasure-kontrakt:** en `pg_dump` eller logisk sikkerhetskopi tatt FØR en sletting inneholder fortsatt det slettede innholdet. Etter lasting utfører gjenopprettingen derfor alle FULLFØRTE slettinger i den **nyeste slettejournalen**
+(`erasure_requests`/`erasure_fingerprints`) som sikkerhetskopien ikke allerede har med, og kopierer journalen inn (`modules/watchdog/src/restore-erasure.ts`, `modules/erasure/src/restore-reapply.ts`):
+
+- **Logisk restore (`BackupService.restore`)** krever valget `erasureLedger`: `{ kind: "database", pool }` (den gjeldende/gamle basen, admin-rolle), `{ kind: "backup", dir }` (mappen til en nyere sikkerhetskopi) eller `{ kind: "none" }` (uttrykkelig: ingen nyere journal finnes). Gjenanvendelsen skjer i restorens egen transaksjon.
+- **pg_dump-restore (NAS):** kjør `modules/watchdog/scripts/reapply-erasures.ts` mot den gjenopprettede basen FØR appen startes (rekkefølgen under). Exit 0 = gjennomført og basen registrert; 1 = ikke fullført (ingenting endret); 2 = feil bruk.
+- **Journalen må gå forbi basen (gjelder CLI-veien `reapply-erasures`):** den logiske restoren krever bare at journalen har sikkerhetskopiens egne fullførte slettinger, så kopiens egen journal (eller en tom, når kopien ingen har) godtas (`DEFERRED`: ingen tilsvarende kontroll der ennå). For CLI-en må kilden (`--ledger-db` eller `--ledger-backup`) inneholde den gjenopprettede basens nyeste revisjonsrad (samme id, tenant, type og tidspunkt) og ha minst én nyere (rader migreringen og gjenanvendelsen selv skriver teller ikke). Ellers nektes den (`restore_target_has_no_audit_rows`, `restore_erasure_ledger_missing_newest_row`, `restore_erasure_ledger_not_newer`), og CLI-en skriver ut journalens og basens nyeste tidspunkt. Sletteruten skriver alltid en revisjonsrad før den sletter, så en journal med en senere sletting går forbi basen.
+- **`migrate` stopper på en gjenopprettet base:** `migrate` registrerer hvilken Postgres-klynge og database den kjører mot (`database_registration`, migrasjon 317). En databasedump lastet inn i en NY database eller klynge har en annen identitet, og `migrate` avslutter med `restored_database_not_registered` (api og worker venter på `migrate` og starter ikke) til `reapply-erasures` har gjennomført og registrert basen.
+- Samme plan som ved den opprinnelige slettingen (`planScope`), kjørt som `jarvis_app` (RLS begrenser omfanget), og etterpå skal omfanget være tomt. Kunnskapsdokumenter fjernes i tillegg på slette-fingeravtrykk (`reapplyErasuresAfterRestore`).
+- **Fail-closed:** kan journalen ikke leses, er den eldre enn sikkerhetskopiens egen, har den en ugyldig rad, eller går en sletting ikke gjennom, rulles hele gjenopprettingen tilbake og den er IKKE fullført.
+- **Registrering:** en rad per tenant i revisjonsloggen, `security.restore_erasures_reapplied` (hvilken journal, antall, id-er og tellinger; aldri innhold).
+- **Rekkefølge i sikkerhetskopien:** slettejournalen leses før dataene, så en sletting som står som fullført i kopien alltid er utført i dataene i samme kopi.
+
+**Rekkefølge etter en gjenoppretting** (stopp api og worker først; alle kommandoer fra repoets rot):
+
+```bash
+# 1. Last dumpen (pg_restore). Behold den gamle basen under et annet navn hvis den finnes: den er den beste journalen.
+# 2. Kjør migreringen. For en ny database eller klynge FEILER den med restored_database_not_registered (forventet; skjemaet er da oppgradert).
+docker compose --env-file .env -f infra/local/docker-compose.yml run --rm migrate
+# 3. Gjenanvend slettingene (velg ÉN kilde).
+docker compose --env-file .env -f infra/local/docker-compose.yml run --rm -v /sti/til/nyere-sikkerhetskopi:/ledger:ro migrate \
+  node --experimental-transform-types modules/watchdog/scripts/reapply-erasures.ts --ledger-backup /ledger
+#    eller, med den gamle/nyere basen på samme Postgres-server: ... reapply-erasures.ts --ledger-db <databasenavn>
+#    eller, uttrykkelig uten nyere journal:                     ... reapply-erasures.ts --no-newer-ledger
+# 4. Start tjenestene.
+docker compose --env-file .env -f infra/local/docker-compose.yml up -d
+```
+
+**Trinn 3 gjelder etter ENHVER gjenoppretting, også når trinn 2 lykkes.** `migrate` oppdager bare en NY identitet. Den oppdager IKKE: en gjenoppretting over samme database (`pg_restore --clean` inn i den eksisterende basen), en fysisk kopi av datamappen, en dump tatt før migrasjon 317 (den første `migrate` registrerer basen), eller tjenester startet uten `compose up` (en container som startes på nytt kjører ikke `migrate`). `pg_upgrade` gir ny klyngeidentitet: kjør da `reapply-erasures` med `--no-newer-ledger`.
+
+`NOT VERIFIED`: kommandoene er ikke kjørt i en container på NAS-en (testet mot ekte Postgres uten Docker).
+
+**Grense:** slettinger gjort etter den nyeste journalen du har (f.eks. hele basen er tapt og nyeste sikkerhetskopi er eldre) kan ikke gjenanvendes og må utføres på nytt. `none` registreres i loggen som `ledger_none`.
 
 ## 9. Idempotency
 
@@ -265,7 +295,8 @@ dette gjelder også hvis samme SCOPE kjøres med en NY `request_id` etter at inn
 ## 10. Kjent begrensning / videre arbeid
 
 - `events`/`audit_events`-payload: strukturelt blokkert (append-only trigger), se §2/§10.
-- `tasks`/`tool_executions`-innhold: ikke pålitelig adresserbart, se §2 residual-notat.
+- Bekreftelseskort som opprettes av en tur som allerede pågår mens slettingen utføres, kan bli stående til de utløper (kort levetid).
+- `tasks`-innhold tømmes av `person`-omfanget (via eieren av oppgaven); `tenant`-omfanget og `tool_executions` tømmes ikke, se §2 residual-notat.
 - Langfuse/lokal trace-fil: ingen purge-integrasjon bygget.
 - `person`-scope dekker ikke knowledge-dokumenter (mangler person-kolonne i skjema).
 - Full juridisk GDPR-vurdering (dataminimering, lovlig grunnlag, DPIA utover dette tekniske notatet) er
@@ -273,3 +304,14 @@ dette gjelder også hvis samme SCOPE kjøres med en NY `request_id` etter at inn
 
 Se `docs/OPEN_QUESTIONS.md` (Q-20) for status og `docs/RUNTIME_GATES.md` for host-akseptansebevis når
 Tobias har kjørt `q20-erasure-live.ts`.
+
+## 11. Samtidighet: skriving mens en sletting pågår
+
+En sletting av tenant, person eller minneområde tar en rådgivende lås per tenant før den sletter noe. Hver skriver av gjenfinnbart innhold tar den samme låsen delt som første setning i skrivetransaksjonen (minner,
+episoder, godkjenning og avvisning, dagssammendrag, konsolideringssveipet, profiler, vektorer og jobbartefakter). En skriving kommer derfor enten helt FØR slettingen (og slettes av den) eller helt ETTER den.
+
+En skriving som bygger på innhold lest FØR slettingen (uttrekket i en pågående samtaletur, et sammendrag modellen arbeider med, et forslag) har i tillegg et merke: antall fullførte slettinger som gjelder, tatt før
+innholdet ble lest. Er det endret når skriveren har låsen, skrives ingenting (`erasure_completed`). Et jobbartefakt skrives ikke når jobbens innhold er slettet. En vektor skrives bare når raden den gjelder fortsatt finnes.
+
+Grenser: en ny melding eller et nytt forslag etter at slettingen er ferdig er nye data og lagres; sensordata (syn, helse, lokasjon) som kommer inn etter slettingen er nye data.
+Kode: `modules/core/src/services/erasure-fence.ts`.

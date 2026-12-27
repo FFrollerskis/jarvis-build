@@ -423,7 +423,8 @@ describe("minneepisoder (eierens egne tidligere setninger) i kontekstblokken", (
     const here = identityOf("s-memory-fail");
     await runTurn(here, "Fjellbo-prosjektet starter mandag", [], { memory });
     await runTurn(identityOf("s-memory-b"), "Fjellbo har fått ny leder", [], { memory });
-    await vi.waitFor(async () => expect(await episodes("s-memory-fail")).toBe(1), { timeout: 10_000 });
+    // Begge episodene må være skrevet før spørringen (skrivingen skjer etter svaret).
+    await vi.waitFor(async () => expect((await admin.query("SELECT count(*)::int AS n FROM memory_episodes WHERE content IN ('Fjellbo-prosjektet starter mandag', 'Fjellbo har fått ny leder')")).rows[0]).toEqual({ n: 2 }), { timeout: 10_000 });
     const broken = memoryOf(async () => { throw new Error("database nede"); });
     const run = await runTurn(here, "hva vet du om Fjellbo?", [], { memory: broken });
     const system = run.calls[0]!.request.system ?? "";

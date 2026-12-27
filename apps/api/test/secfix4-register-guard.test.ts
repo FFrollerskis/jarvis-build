@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -16,6 +17,24 @@ const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
 /** Fjerner hele kommentarlinjer (`//`, `/*`, ` *`), slik at omtale i kommentarer aldri teller som kode. */
 const code = (rel: string): string => read(rel).split("\n").filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join("\n");
+
+/** Alle bindinger av `name` i filen: en import som `import:<modul>` (`:<eksportnavn>` ved omdøping), ellers nodetypen (variabel, parameter, destrukturering, funksjon, klasse). Et annet enn det forventede er en skygge. */
+function bindingsOf(rel: string, name: string): string[] {
+  const sf = ts.createSourceFile(rel, read(rel), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const out: string[] = [];
+  const visit = (node: ts.Node): void => {
+    const named = (node as { name?: ts.Node }).name;
+    if (named !== undefined && ts.isIdentifier(named) && named.text === name) {
+      if (ts.isImportSpecifier(node)) out.push(`import:${(node.parent.parent.parent.moduleSpecifier as ts.StringLiteral).text}${node.propertyName === undefined ? "" : `:${node.propertyName.getText(sf)}`}`);
+      else if (ts.isBindingElement(node) && ts.isVariableDeclaration(node.parent.parent)) { const init = node.parent.parent.initializer; out.push(`BindingElement:${init !== undefined && ts.isCallExpression(init) ? init.expression.getText(sf) : "?"}`); }
+      else if (ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node) || ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassDeclaration(node) || ts.isClassExpression(node)
+        || ts.isImportClause(node) || ts.isNamespaceImport(node) || ts.isImportEqualsDeclaration(node)) out.push(ts.SyntaxKind[node.kind] as string);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
 
 /** Én .dockerignore-regel som regulært uttrykk (forenklet nok for denne filen): `**` = alt (`**` + skråstrek = null eller flere mapper), `*` = alt untatt skråstrek, `?` = ett tegn. */
 function dockerRule(rule: string): RegExp {
@@ -116,7 +135,7 @@ describe("SECFIX4 register: form og innhold", () => {
 /** Rute-literaler: alle sti-lignende strenger i filene som definerer ruter. Alt som ikke er en ren GET-side MÅ stå i registeret som POST. */
 const ROUTE_FILES = [
   "apps/api/src/server.ts", "apps/api/src/vision-routes.ts", "apps/api/src/situation-signal-routes.ts", "apps/api/src/tool-ledger-routes.ts", "apps/api/src/memory-data-routes.ts", "apps/api/src/memory-data.ts",
-  "apps/api/src/oidc-routes.ts", "apps/api/src/org-session-routes.ts", "apps/api/src/recovery-routes.ts", "apps/api/src/personal-routes.ts", "apps/api/src/personal-dav.ts"
+  "apps/api/src/oidc-routes.ts", "apps/api/src/org-session-routes.ts", "apps/api/src/recovery-routes.ts", "apps/api/src/personal-routes.ts", "apps/api/src/personal-dav.ts", "apps/api/src/ai-egress-route.ts"
 ];
 // WP-UI1 (UI1a): `/owner` er eier-flatens side (GET); katalogen `POST /owner/surfaces` står i registeret (klasse read).
 const GET_ONLY = new Set(["/control", "/dashboard", "/health", "/live", "/ready", "/voice", "/owner", "/me/memberships", "/auth/oidc/callback", "/auth/oidc/start"]);
@@ -295,6 +314,8 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
       "apps/api/src/finance-org-wiring.ts": ["startFinanceOrg"],
       // WP-MC9: oppstartskoblingen for org-runtime (prober og porter); ingen planlagt kjøring
       "apps/api/src/org-runtime-wiring.ts": ["startOrgRuntime"],
+      // WP-MC6b: oppstartskoblingen for AI-grensen (flagg, migrasjonssjekk og bygging av porten); ingen planlagt kjøring
+      "apps/api/src/ai-egress-wiring.ts": ["startAiEgress"],
       // ikke jobber: en dato-hjelper, et varselsfelt og en CLI-rotasjon
       "apps/api/src/personal-family-readers.ts": ["startOfLocalDayMs"], "apps/api/src/recovery-routes.ts": ["startNotification"], "apps/api/src/vault-refs-cli.ts": ["startRotation"],
       "apps/api/src/recovery-wiring.ts": ["startRecovery"], "apps/api/src/vault-v2-wiring.ts": ["startVaultV2"], "apps/api/src/vision-runtime.ts": ["startVisionPoller"],
@@ -402,10 +423,17 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     expect(calls.length).toBeGreaterThanOrEqual(15);
     for (const args of calls) expect(args.length, args.join(",")).toBe(3);
     for (const args of calls) expect(args[2], args.join(",")).toBe("res");
-    const start = server.indexOf("async function resolveFromGrant(");
-    const body = server.slice(start, server.indexOf("\nfunction json(", start));
+    // selve funksjonen bor i den beskyttede `security-request-identity.ts`; server.ts henter den derfra og definerer den ikke selv
+    expect(server.includes("function resolveFromGrant("), "server.ts har ingen egen resolveFromGrant").toBe(false);
+    expect(has(server, /const \{ resolveFromGrant, requireOwner \} = makeRequestIdentity\(/), "server.ts: resolveFromGrant hentes fra makeRequestIdentity").toBe(true);
+    // makeRequestIdentity er importen fra den beskyttede filen, og ingen annen binding i server.ts kan skygge for den eller for det den gir
+    expect(bindingsOf("apps/api/src/server.ts", "makeRequestIdentity"), "server.ts: makeRequestIdentity importeres fra security-request-identity.ts").toEqual(["import:./security-request-identity.ts"]);
+    for (const name of ["resolveFromGrant", "requireOwner"]) expect(bindingsOf("apps/api/src/server.ts", name), `server.ts: ${name} bindes kun av destruktureringen`).toEqual(["BindingElement:makeRequestIdentity"]);
+    const identity = code("apps/api/src/security-request-identity.ts");
+    const start = identity.indexOf("async function resolveFromGrant(");
+    const body = identity.slice(start, identity.indexOf("async function requireOwner(", start));
     expect(start, "resolveFromGrant finnes").toBeGreaterThan(0);
-    expect(has(body, /routeBrake\(/), "server.ts: resolveFromGrant kaller routeBrake").toBe(true);
+    expect(has(body, /routeBrake\(/), "resolveFromGrant kaller routeBrake").toBe(true);
     expect(body.indexOf("routeBrake("), "routeBrake kommer ETTER verifisering av grant").toBeGreaterThan(body.indexOf("grants.verify("));
   });
 

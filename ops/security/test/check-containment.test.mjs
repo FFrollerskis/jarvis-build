@@ -333,7 +333,8 @@ describe("SYS1a: hver flate i produksjonen skannes (plantet referanse per flate)
       "modules/core/test/support/mc8b-cache-scan.ts",
       "modules/core/test/mc8b-cache-register.test.ts",
       "apps/api/test/secfix2-client-guard.test.ts",
-      "modules/expert-registry/test/importgraph.test.ts"
+      "modules/expert-registry/test/importgraph.test.ts",
+      "modules/tool-gateway/test/wpauth2b-fix3-drive-shared-drives.test.ts"
     ]);
     const named = Object.fromEntries(HARNESS_CONFIG_FILES.map((rel) => [rel, `exclude: ["modules/system/test/flows/**"]\n`]));
     expect(violationsFor(named)).toEqual([]);

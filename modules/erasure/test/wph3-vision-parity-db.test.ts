@@ -278,17 +278,18 @@ describe("forhåndsvisning == kvittering == faktisk tap (ErasureService med bekr
     expect(row?.error).toBeNull();
   }, 180_000);
 
-  it("PARTIAL (dokumentert som person_scope_memory_gaps): personens vision_event-vektorer forsvinner med hendelsene (trigger), men står hverken i planen eller kvitteringen i person-omfang; den andres er urørt", async () => {
+  it("person: personens vision_event-vektorer står i planen og kvitteringen (memory_vectors) og slettes eksplisitt, ikke bare av triggeren; den andres er urørt", async () => {
     const w = await seedWorld("pvec");
     const scope: ErasureScope = { type: "person", tenant_id: w.tenant, person_id: SUBJECT };
     const mine = [...w.obs.subjectHome, ...w.obs.subjectPersonal];
     expect(await vectors(mine)).toBe(3);
     const preview = await erasure.previewErasure(scope);
-    expect(preview.affected.memory_vectors).toBeUndefined(); // person-omfanget har ingen memory_vectors-oppføring (ni minnetabeller mangler, se katalogen `person_scope_memory_gaps`)
+    expect(preview.affected.memory_vectors).toBe(3);
     const result = await erasure.executeErasure({ scope, requestId: `req-vpar-pvec-${randomUUID()}`, identity: identityOf("pvec"), expectedCounts: preview.affected });
-    expect(result.status).toBe("completed"); // et udekket tap er ikke et avvik mellom plan og kvittering: ingen falsk plan_changed
-    expect(result.record_counts.memory_vectors).toBeUndefined();
-    expect(await vectors(mine)).toBe(0); // ... men triggeren `vision_observations_release_vector` tok dem med hendelsene
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe("completed");
+    expect(result.record_counts.memory_vectors).toBe(3); // telt FØR hendelsene slettes, så kvittering == faktisk tap
+    expect(await vectors(mine)).toBe(0);
     expect(await vectors(w.obs.otherHome)).toBe(1);
   }, 180_000);
 

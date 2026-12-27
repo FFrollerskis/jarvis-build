@@ -20,7 +20,8 @@ export interface ModelToolCall {
 }
 
 export type ModelStep =
-  | { readonly kind: "reply"; readonly text: string; readonly promptTokens?: number; readonly completionTokens?: number; readonly delayMs?: number }
+  /** `echoLines`: svaret får i tillegg hver linje modellen mottok som inneholder en av strengene, så innhold som nådde modellen også ses i det som sendes ut (f.eks. på Telegram). */
+  | { readonly kind: "reply"; readonly text: string; readonly echoLines?: readonly string[]; readonly promptTokens?: number; readonly completionTokens?: number; readonly delayMs?: number }
   /** Modellen svarer med ett eller flere verktøykall (valgfri tekst foran): wire `message.tool_calls` uten strøm, `delta.tool_calls` med strøm, `finish_reason: "tool_calls"`. */
   | { readonly kind: "tool_calls"; readonly calls: readonly ModelToolCall[]; readonly text?: string; readonly promptTokens?: number; readonly completionTokens?: number; readonly delayMs?: number }
   | { readonly kind: "error"; readonly status: number; readonly message?: string; readonly delayMs?: number }
@@ -161,7 +162,9 @@ function respond(request: WorldRequest, call: ModelCall, step: ModelStep): World
       }
     };
   }
-  const text = step.kind === "tool_calls" ? (step.text ?? "") : step.text;
+  const marks = step.kind === "reply" ? (step.echoLines ?? []) : [];
+  const echoed = marks.length === 0 ? [] : promptText(call.messages).split("\n").filter((line) => marks.some((mark) => line.includes(mark)));
+  const text = step.kind === "tool_calls" ? (step.text ?? "") : [step.text, ...echoed].join("\n");
   const promptTokens = step.promptTokens ?? estimateTokens(promptText(call.messages));
   const completionTokens = step.completionTokens ?? estimateTokens(text);
   const usage = { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: promptTokens + completionTokens };

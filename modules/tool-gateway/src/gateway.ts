@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { z } from "zod";
-import { ORG_RUNTIME_GATE_AUDIT_TYPE, isVaultEnvironment, type ApprovalRequestV2, type CapabilityClass, type IdentityContext, type JobContract, type JsonValue, type TrustLevel } from "@jarvis/contracts";
+import { ORG_RUNTIME_GATE_AUDIT_TYPE, aiEgressToolAction, isVaultEnvironment, type AiEgressPort, type ApprovalRequestV2, type CapabilityClass, type IdentityContext, type JobContract, type JsonValue, type TrustLevel } from "@jarvis/contracts";
 import { clipRedacted, orgRuntimeGateFailure, redactForLog, withTenantTransaction, writeAudit, type OrgCredentialOutcome, type OrgCredentialResolver, type OrgRuntimeGate, type OrgRuntimeGateVerdict, type OrgWriteGate } from "@jarvis/core";
 import { UnsafeVendorUrlError, guardedFetch } from "./url-safety.ts";
 import { currentCallSignal, detachFromCallSignal, invokeWithCallSignal, toolCallAbortEnabled } from "./call-signal.ts";
@@ -752,6 +752,11 @@ export interface ToolGatewayOptions {
   connections?: ConnectionGate;
   /** WP-MC9 del b (HF3 MC-9; KUN med JARVIS_MC_PER_ORG_FANOUT=observe|enforce): org-runtimens port, se `modules/core/src/org-runtime/gate.ts`. Utelatt (flagg AV) = ingen kodevei. */
   orgRuntime?: OrgRuntimeGate;
+  /**
+   * WP-MC6b (HF3 §7; KUN med JARVIS_MC_AI_EGRESS=observe|enforce): AI-grensen for verktøyhandlinger som sender innhold til en AI-leverandør (`AI_EGRESS_TOOL_ACTIONS`: bilde- og videogenerering). Spørres etter tilkoblingsporten og FØR
+   * hemmelighetsoppløsningen og godkjenningens nonce: et nei i `enforce` leser ingen hemmelighet, brenner ingen godkjenning og kaller aldri leverandøren. Utelatt (flagg AV) = ingen ekstra kode: identisk med main.
+   */
+  aiEgress?: AiEgressPort;
   /** WP-T1 (K3/K4): modus for forespørselsavtrykk og nøkkelkrav. Utelatt = leses fra `JARVIS_TOOL_REQUEST_DIGEST` ved hvert kall (standard `off` = identisk med main). Tester kan sette den eksplisitt. */
   requestDigestMode?: RequestDigestMode;
   /**
@@ -1248,6 +1253,16 @@ export class ToolGateway {
         correlation: { ...corr, ...(policyDecisionId !== undefined ? { policy_decision_id: policyDecisionId } : {}) }
       });
       if (connectionDenied !== null) return deny(connectionDenied);
+    }
+    // WP-MC6b: innholdet (ledetekst, bildereferanse) sendes til en AI-leverandør. Uten deklarert sensitivitet regnes det som S2 (`aiDataClassFor`), og en begrenset opprinnelse som S3.
+    const egressTarget = this.options?.aiEgress === undefined ? null : aiEgressToolAction(request.tool_id, request.action);
+    if (egressTarget !== null) {
+      const verdict = await this.options!.aiEgress!.authorize(
+        { tenant_id: request.identity.tenant_id, provider_id: egressTarget.provider_id, service: egressTarget.service, locality: "external", sensitivity: request.restrictedOrigin === true ? "SECRET_RESTRICTED" : undefined },
+        { tenant_id: request.identity.tenant_id, person_id: request.identity.person_id, session_id: request.identity.session_id, device_id: request.identity.device_id, ...corr },
+        { surface: "tool_gateway", purpose: `${request.tool_id}.${request.action}` }
+      );
+      if (verdict.block) return deny("ai_egress_denied");
     }
     // WP-MC5b: uten `orgSecrets` (flagg AV) er dette NØYAKTIG den gamle lesingen; med den går refen gjennom per-org-oppløsningen (`resolveCredentialV2`), der et avslag er `null` og dermed samme `credential_unavailable` som en manglende verdi.
     const resolvedV2 = this.options?.orgSecrets === undefined ? undefined : await this.resolveCredentialV2(this.options.orgSecrets, credentialRef, request, binding, corr);

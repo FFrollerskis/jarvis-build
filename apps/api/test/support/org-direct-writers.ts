@@ -78,6 +78,8 @@ export const ORG_DIRECT_WRITERS: readonly OrgWriterEntry[] = [
     "/devices/challenge", "/devices/register", "/owner/identity-links"
   ]),
   ...group("owner_platform", ["/infra/pause", "/infra/resume", "/infra/degrade", "/owner/business-tenants", "/owner/memory-data"]),
+  // WP-MC6b: AI-grensen. Ruten kan bare stramme inn (legge til `deny` i orgens modellpolicy; `status` er lesing), så den er eierens nødhandling og MÅ virke også for suspenderte org-er. Beviset feller en utvidelse av skrivingen.
+  post("/owner/ai-egress", "owner_platform", { file: "apps/api/src/ai-egress-route.ts", needle: "tenant_id: identity.tenant_id, provider_id: provider, decision: \"deny\"" }),
   ...group("dev", ["/worker/tick", "/tools/critical-demo"]),
 
   ...group("ungated", [

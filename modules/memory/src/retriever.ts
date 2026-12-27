@@ -531,8 +531,10 @@ export class MemoryRetriever {
       // ---- Sist brukt: ting eieren vender tilbake til holder seg varme (Generative Agents-mønsteret) ----
       const touched = ranked.filter((r) => r.kind === "item").map((r) => r.memory_item_id);
       if (options.touch !== false && touched.length > 0) {
+        // Søket venter aldri på en radlås: rader en skriving holder, hoppes over. Ellers kan søket og en skriving som låser to rader i motsatt rekkefølge, vranglåse hverandre.
         await client.query(
-          "UPDATE memory_items SET last_accessed_at = now(), access_count = access_count + 1 WHERE memory_item_id = ANY($1)",
+          `UPDATE memory_items SET last_accessed_at = now(), access_count = access_count + 1
+            WHERE memory_item_id IN (SELECT memory_item_id FROM memory_items WHERE memory_item_id = ANY($1) FOR NO KEY UPDATE SKIP LOCKED)`,
           [touched]
         );
       }

@@ -10,6 +10,7 @@
     "@jarvis/business": "workspace:*",
     "@jarvis/contracts": "workspace:*",
     "@jarvis/core": "workspace:*",
+    "@jarvis/erasure": "workspace:*",
     "@jarvis/owner-controls": "workspace:*",
     "@jarvis/policy": "workspace:*",
     "@jarvis/tool-gateway": "workspace:*",

@@ -1,10 +1,11 @@
 import { OWNER_STEP_UP_CHANNELS, channelShowsProtectedData, envInt, type DataSensitivity, type IdentityContext } from "@jarvis/contracts";
-import { ContextBuilder, MessageStore, delegationRequestVariants, describeSecretFindings, fastRoute, redactForLog, scanForSecrets, spokenDelegationAtEdge } from "@jarvis/core";
+import { ContextBuilder, MessageStore, type ErasureMark, delegationRequestVariants, describeSecretFindings, fastRoute, redactForLog, scanForSecrets, spokenDelegationAtEdge } from "@jarvis/core";
 import {
   BudgetExceededError,
   ClaudeBudgetBlockedError,
   CouncilAutoTriggerLimiter,
   CouncilSynthesisError,
+  EgressDeniedError,
   IncompleteCouncilError,
   LocalModelUnavailableError,
   classifyContentSensitivity,
@@ -96,8 +97,10 @@ export interface ConversationDeps {
     ingest?(
       identity: IdentityContext,
       text: string,
-      opts?: { pasted?: boolean; /** WP-SECFIX5 (P10): meldingen er TALT (STT) - ikke eierens skrevne ord; uttrekket behandler den som ubetrodd (karantene). Kun satt for tale. */ spoken?: boolean; recent_turns?: Array<{ role: "user" | "assistant"; content: string }>; /** WP-SECFIX5b: nivået rader bak «ny samtale» ville gitt (radene sendes ikke). Kun satt når slike rader teller. */ min_sensitivity?: DataSensitivity }
+      opts?: { pasted?: boolean; /** WP-SECFIX5 (P10): meldingen er TALT (STT) - ikke eierens skrevne ord; uttrekket behandler den som ubetrodd (karantene). Kun satt for tale. */ spoken?: boolean; recent_turns?: Array<{ role: "user" | "assistant"; content: string }>; /** WP-SECFIX5b: nivået rader bak «ny samtale» ville gitt (radene sendes ikke). Kun satt når slike rader teller. */ min_sensitivity?: DataSensitivity; /** Slettingene som var fullført da turen startet: er en ny fullført før skrivingen, skrives ingenting. */ erasure_mark?: ErasureMark }
     ): Promise<unknown>;
+    /** Leses når turen starter og sendes til `ingest`, så en sletting mens turen pågår ikke etterlater nytt minne fra den. */
+    erasureMark?(identity: IdentityContext): Promise<ErasureMark>;
   };
   /**
    * D-30 live-funn: mesh-verktøy for samtalebanen (tekst OG voice går via /chat).
@@ -238,6 +241,9 @@ const JOB_CONTEXT_NO_LOCAL_REPLY = "Samtalen inneholder et svar fra en bakgrunns
 
 /** WP-SECFIX16: det samme når historikken inneholder svar bygget på data fra tilkoblede tjenester. Samme krav som over. */
 const CONNECTOR_CONTEXT_NO_LOCAL_REPLY = "Samtalen inneholder svar bygget på tilkoblede tjenester, så den sendes ikke til gratis skymodell, og ingen modell kunne ta denne forespørselen. Prøv igjen om litt uten å velge en bestemt modell, eller skriv «ny samtale» for å fortsette uten dem.";
+
+/** WP-MC6b: AI-grensen (egress-porten i enforce) stoppet den eksterne modellen og ingen annen svarte. Samme krav som over (teksten lagres i samtalen; uten leverandørnavn og kategoriord). */
+export const AI_EGRESS_DENIED_REPLY = "Reglene for AI-grensen tillater ikke å sende dette til en ekstern modell, og ingen annen modell kunne ta forespørselen. Eieren kan se og endre reglene i AI-registeret.";
 
 /**
  * PCFIX1/PCFIX2: et automatisk råd uten brukbar vurdering (ingen medlemmer, syntesen feilet eller var ugyldig, eller budsjettstopp) faller gjennom til vanlig samtale. Kun SECRET_RESTRICTED (meldingen eller forslagsveiens finanslås) bæres videre i `floor`, så
@@ -549,8 +555,10 @@ export class ConversationEngine {
       const pasted = looksLikePastedContent(text);
       const recentTurns = pasted ? Promise.resolve([]) : this.recentTurnsBefore(identity, text, userMessageId);
       // WP-SECFIX5b: radene uttrekket ikke får se i sin helhet (bak «ny samtale», merkede, ubetrodde, avkortede) sendes ikke med, men nivået deres gjør det (`extractionFloor`).
-      Promise.all([recentTurns, this.extractionFloor(identity, userMessageId)])
-        .then(async ([recent_turns, floor]) => {
+      // Slettemerket leses NÅ (før modellkallet). Kan det ikke leses, læres ingenting av turen.
+      const mark = this.deps.memory.erasureMark ? this.deps.memory.erasureMark(identity) : Promise.resolve(undefined);
+      Promise.all([recentTurns, this.extractionFloor(identity, userMessageId), mark])
+        .then(async ([recent_turns, floor, erasure_mark]) => {
           // WP-N1, WP-SECFIX15: turen kan bli låst ETTER at uttrekket er klart (verktøyvalg, minnetreff, råd, verktøyutdata, historikk). Uttrekket venter til turen er ferdig og går aldri lavere enn den, med eller uten vakten.
           // En tur som feilet før nivået var avgjort (og enhver feilet tur med vakten på) regnes som SECRET_RESTRICTED.
           const completed = await turnDone;
@@ -560,7 +568,7 @@ export class ConversationEngine {
           // WP-SECFIX5 (P10): en talt melding (STT) er ikke eierens SKREVNE ord - uttrekket får `spoken` og legger alt i karantene til eieren bekrefter på en skriftlig flate. Nøyaktig som før for alt annet (ingen ny nøkkel).
           // WP-SECFIX15: det som læres i en begrenset tur lagres som `special` (samme regel som `memory.propose` i turen, se `MeshToolExecutor`).
           return this.deps.memory?.ingest?.(identity, text, {
-            pasted, recent_turns, ...(surface === "voice" ? { spoken: true } : {}), ...(min_sensitivity ? { min_sensitivity } : {}), ...(locked ? { sensitivity_floor: "special" as const } : {})
+            pasted, recent_turns, ...(surface === "voice" ? { spoken: true } : {}), ...(min_sensitivity ? { min_sensitivity } : {}), ...(locked ? { sensitivity_floor: "special" as const } : {}), ...(erasure_mark ? { erasure_mark } : {})
           });
         })
         .catch((err: unknown) => {
@@ -809,6 +817,7 @@ export class ConversationEngine {
       // WP-D4 (JARVIS-033): standardkjeden (hard liste, failover inne i gatewayen - hver port gjelder per medlem) og sporet over hvem som feilet før noen svarte, til merknaden bak svaret.
       const chat = this.deps.chatCandidates ?? DEFAULT_CHAT_CANDIDATES;
       const reserveFailed = new Set<string>();
+      const egressRefused = new Set<string>(); // WP-MC6b: de av dem porten nektet (merknaden sier «nektet», ikke «ikke tilgjengelig»)
       const input: CompleteInput = {
         tenant_id: identity.tenant_id,
         session_id: identity.session_id,
@@ -820,7 +829,7 @@ export class ConversationEngine {
           : usingDefaultGemmaPreference
             ? { providerPreference: toolsToCloud && toolRoute ? [toolRoute.provider] : [...chat.chain], preferenceFailover: true }
             : {}),
-        onAttemptFailed: (failure: AttemptFailure) => { reserveFailed.add(failure.provider); },
+        onAttemptFailed: (failure: AttemptFailure) => { reserveFailed.add(failure.provider); if (failure.kind === "egress_denied") egressRefused.add(failure.provider); },
         ...(provider === undefined && override?.mode !== undefined ? { mode: override.mode } : {}),
         ...(override?.paid_models_allowed !== undefined ? { paid_models_allowed: override.paid_models_allowed } : {}),
         // D-382: tale skal være kort (TTS-latens og muntlig form) - teksten styres av prompten, taket er et sikkerhetsnett.
@@ -1054,7 +1063,7 @@ export class ConversationEngine {
       const earlierCloud = (Array.isArray(roundProviders) ? roundProviders.filter((p): p is string => typeof p === "string") : []).filter((name) => name !== result.provider && servedByCloudModel({ provider: name }));
       const reserveFailedBeforeAnswer = [...reserveFailed].filter((name) => name !== result.provider);
       const reserveUsed = reserveFailedBeforeAnswer.length > 0 || (reserveFailed.size > 0 && earlierCloud.length > 0);
-      const reserveNote = reserveUsed && surface !== "voice" ? reserveModelNote([...reserveFailed], result.provider, servedByCloudModel(result), earlierCloud) : "";
+      const reserveNote = reserveUsed && surface !== "voice" ? reserveModelNote([...reserveFailed], result.provider, servedByCloudModel(result), earlierCloud, egressRefused) : "";
       if (reserveUsed) console.log(JSON.stringify({ msg: "wpd4_chat_reserve_used", failed: reserveFailedBeforeAnswer.length > 0 ? reserveFailedBeforeAnswer : [...reserveFailed], served: result.provider, cloud: servedByCloudModel(result), ...(earlierCloud.length > 0 ? { earlier_cloud: earlierCloud } : {}) }));
       // WP-B4 (D-476): svaret kom fra lokal modell fordi Claude-kreditten stengte Anthropic - sagt rett ut (aldri en usynlig nedgradering). Da droppes den generelle «Reservemodell brukt: anthropic var ikke tilgjengelig»-merknaden,
       // som ville vært misvisende (Anthropic var tilgjengelig, men stengt av kreditten). Uten Claude-kreditten er `budgetNote` alltid tom og strengen under er identisk med før.
@@ -1082,6 +1091,13 @@ export class ConversationEngine {
         await this.saveAssistant(identity, noLocalReply, marker, turn);
         onToken?.(noLocalReply);
         return { reply: noLocalReply, routed: "blocked" };
+      }
+      // WP-MC6b: AI-grensen sa nei (enforce) og ingen annen modell svarte: et tydelig svar, aldri en 500. Kun når ingenting er strømmet eller utført (ellers behandles feilen som før).
+      if (err instanceof EgressDeniedError && signal?.aborted !== true && partial.trim() === "" && !toolsExecuted) {
+        console.warn(JSON.stringify({ msg: "ai_egress_chat_denied", provider: err.provider, reason: err.egress_reason }));
+        await this.saveAssistant(identity, AI_EGRESS_DENIED_REPLY, marker, turn);
+        onToken?.(AI_EGRESS_DENIED_REPLY);
+        return { reply: AI_EGRESS_DENIED_REPLY, routed: "blocked" };
       }
       if (err instanceof ProviderError && err.kind === "cancelled") {
         // §6: rent avbrudd - delvis tekst persisteres med eksplisitt markør,

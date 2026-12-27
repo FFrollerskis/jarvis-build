@@ -136,7 +136,7 @@ describe("rutefixturen (test/fixtures/baseline-routes.json) er internt konsisten
  * konstruksjon) ga uendret trekkerutdata og dermed ingen feil. Vakten har tre ledd som til sammen dekker det: (1) trekkeren gir nøyaktig fixturens
  * ruter, (2) antall forekomster av rutetokenene i `server.ts` er pinnet, (3) stilvarianter prøvd mot den ekte filen viser hva som fanges hvor.
  */
-const PINNED_SERVER_TOKENS: Readonly<Record<string, number>> = { pathname: 93, "req.url": 2, COMMS_WEBHOOK_ROUTES: 3 };
+const PINNED_SERVER_TOKENS: Readonly<Record<string, number>> = { pathname: 94, "req.url": 2, COMMS_WEBHOOK_ROUTES: 3 };
 
 const ROUTE_ANCHOR = '  if (req.method === "GET" && url.pathname === "/live") {';
 
@@ -170,7 +170,7 @@ describe("rask rutevakt: den ekte server.ts mot rutefixturen", () => {
     expect(code.filter((key) => !fixtureKeys.has(key))).toEqual([]);
     expect([...fixtureKeys].filter((key) => !code.includes(key))).toEqual([]);
     expect(code.length).toBe(fixtureKeys.size);
-    expect(fixtureKeys.size).toBe(85);
+    expect(fixtureKeys.size).toBe(86);
   });
 
   it("antall forekomster av rutetokenene i server.ts er pinnet (en stilendring i rutingen flytter minst ett tall)", () => {
