@@ -24,11 +24,13 @@ const FAMILY_RUNBOOKS: Readonly<Record<string, { file: string; flags: RegExp[] }
   // WP-MC1a fiks-runde 1 (B-M2): den femte gruppen, OIDC-innloggingen og eierens IdP-koblinger
   oidc_identity_links: { file: "docs/runbooks/WPMC1A_OIDC_ADAPTER.md", flags: [/JARVIS_OIDC/] },
   // WP-UI1 (UI1a): den sjette gruppen, eier-flaten (hovedbryteren og flatelisten)
-  owner_ui: { file: "docs/runbooks/WPUI1_OWNER_UI.md", flags: [/JARVIS_OWNER_UI\b/, /JARVIS_OWNER_UI_SURFACES/] }
+  owner_ui: { file: "docs/runbooks/WPUI1_OWNER_UI.md", flags: [/JARVIS_OWNER_UI\b/, /JARVIS_OWNER_UI_SURFACES/] },
+  // WP-WIRE-FIN: den sjuende gruppen, eierbetalinger (opprettelsesruten og oppslag av eierens egne intensjoner)
+  finance_owner_payments: { file: "docs/runbooks/WPWIREFIN_OWNER_PAYMENTS.md", flags: [/JARVIS_FINANCE_OWNER_PAYMENTS/] }
 };
 
 describe("A: hver familie-runbook sier at flaggene krever enforce, og hva eieren ser uten", () => {
-  it("registeret har akkurat de seks gruppene denne vakten dekker (de fire eldre familiene, OIDC-koblingene og eier-flaten)", () => {
+  it("registeret har akkurat de sju gruppene denne vakten dekker (de fire eldre familiene, OIDC-koblingene, eier-flaten og eierbetalinger)", () => {
     expect(STEPUP_BOUND_FLAG_GROUPS.map((g) => g.id).sort()).toEqual(Object.keys(FAMILY_RUNBOOKS).sort());
   });
 
@@ -53,7 +55,9 @@ describe("B: trinnene som slår flagget på setter enforce FØRST", () => {
     // WP-MC1a fiks-runde 1 (B-M2): pkt 0 i utrullingen setter enforce før flagget (flagget selv slås på i pkt 3, og pkt 0 viser til det)
     { file: "docs/runbooks/WPMC1A_OIDC_ADAPTER.md", line: /^0\. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST/m, flag: "JARVIS_OIDC=on" },
     // WP-UI1 (UI1a): aktiveringstrinn 1 i WPUI1_OWNER_UI.md §4 setter enforce før hovedbryteren
-    { file: "docs/runbooks/WPUI1_OWNER_UI.md", line: /^1\. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST/m, flag: "JARVIS_OWNER_UI=on" }
+    { file: "docs/runbooks/WPUI1_OWNER_UI.md", line: /^1\. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST/m, flag: "JARVIS_OWNER_UI=on" },
+    // WP-WIRE-FIN: aktiveringstrinn 1 i WPWIREFIN_OWNER_PAYMENTS.md §4 setter enforce før flagget
+    { file: "docs/runbooks/WPWIREFIN_OWNER_PAYMENTS.md", line: /^1\. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST/m, flag: "JARVIS_FINANCE_OWNER_PAYMENTS=on" }
   ];
   for (const { file, line, flag } of ORDERED) {
     it(`${file}: «${flag}» står etter «${ENFORCE}» i samme trinn`, () => {

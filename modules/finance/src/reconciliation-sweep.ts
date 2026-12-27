@@ -2,6 +2,7 @@ import type pg from "pg";
 import type { SweepFailureCollector } from "@jarvis/contracts";
 import { inOrgRuntime, listBusinessTenantIds, redactForLog, sweepTargets } from "@jarvis/core";
 import { FinanceAlertChannelNotConfiguredError, type FinanceReconciliationService, type ReconciliationReport } from "./reconciliation.ts";
+import { withOwnerFinanceTenant, type FinanceSweepOptions } from "./owner-scope.ts";
 
 /**
  * WP-F1 (D-462, UA-6 akseptanse): planlagt avstemmingssveip for ALLE bedrifts-tenants - SAMME reboot-durable `DailyScheduler`-mekanisme og «for-alle-tenants»-mønster
@@ -12,10 +13,10 @@ import { FinanceAlertChannelNotConfiguredError, type FinanceReconciliationServic
  * Observasjon og varsel - ALDRI en korreksjon eller en pengehandling.
  */
 export async function runFinanceReconciliationForAllTenants(
-  pool: pg.Pool, service: FinanceReconciliationService, failures?: SweepFailureCollector
+  pool: pg.Pool, service: FinanceReconciliationService, failures?: SweepFailureCollector, options: FinanceSweepOptions = {}
 ): Promise<Record<string, Pick<ReconciliationReport, "run_id" | "checks" | "findings_open" | "findings_new" | "findings_reopened" | "findings_resolved" | "notified">>> {
   // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
-  const tenantIds = await sweepTargets("finance-reconcile-sweep", () => listBusinessTenantIds(pool, 200));
+  const tenantIds = await sweepTargets("finance-reconcile-sweep", async () => withOwnerFinanceTenant(await listBusinessTenantIds(pool, 200), options.ownerFinanceTenantId));
   const results: Record<string, Pick<ReconciliationReport, "run_id" | "checks" | "findings_open" | "findings_new" | "findings_reopened" | "findings_resolved" | "notified">> = {};
   for (const tenantId of tenantIds) {
     try {
