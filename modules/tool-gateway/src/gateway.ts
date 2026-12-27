@@ -16,6 +16,7 @@ import { isPolicyDenied } from "./policy-denied.ts";
 import { errorText, NON_ERROR_THROWN, settle, thrownMessage } from "./thrown-text.ts";
 import { isFinancialNamespace } from "./tool-manifest.ts";
 import type { AutonomyBindability } from "./autonomy-bindable.ts";
+import type { HistoryOrigin } from "./turn-context.ts";
 import {
   IDEMPOTENCY_KEY_INVALID_PREFIX, IDEMPOTENCY_KEY_REQUIRED, IDEMPOTENCY_KEY_REUSE_MISMATCH, REQUEST_DIGEST_INVALID_PREFIX, digestForRequest, idempotencyKeyProblem, judgeKeyReuse, requestDigestMode, shortFingerprint, type RequestDigestMode
 } from "./request-digest-gate.ts";
@@ -365,6 +366,11 @@ export interface ToolInvocationContext {
    * har avgjort at ruten er låst), (2) `MeshToolExecutor` (videreformidler `TurnContext.restricted`, satt av samtalemotoren når turen er låst). Uten dem (vakten AV) er det aldri satt, og alt er som før N1.
    */
   restrictedOrigin?: true;
+  /**
+   * WP-SECFIX27: innholdet i `parameters` kommer fra en tur med merkede eller uferdige rader i samtalen (se `HistoryOrigin`). En transport som oppretter varig tilstand (i dag bare delegeringen av en bakgrunnsjobb,
+   * jobbkontraktens `history_origin`) må bære det videre, så leveringen får samme nivå som turens eget svar. Svakere enn `restrictedOrigin`: endrer ingen ruting. Settes KUN av trusted kode (`MeshToolExecutor` og `/confirmations`).
+   */
+  historyOrigin?: HistoryOrigin;
   /**
    * WP-K (D-471, JARVIS-054): korrelasjons-ID-ene fra det YTRE kallet (`ToolGateway.execute({ task_id, trace_id })`), slik at en transport som gjør NØSTEDE gateway-kall (f.eks. `business.sync_business_events`,
    * som leser Gmail/Calendar som `person_id: "system"`) kan bære dem videre til revisjonsradene og policy-avgjørelsene det nøstede kallet gir. Settes KUN av gatewayen, aldri fra `parameters`.
@@ -787,6 +793,8 @@ export interface ToolExecuteRequest {
   contentOrigin?: "owner_direct";
   /** WP-N1 (F-A2): se `ToolInvocationContext.restrictedOrigin` (kun trusted kode setter den). */
   restrictedOrigin?: true;
+  /** WP-SECFIX27: se `ToolInvocationContext.historyOrigin` (kun trusted kode setter den). */
+  historyOrigin?: HistoryOrigin;
   /** D-394 (JARVIS-054): korrelasjons-ID-er som følger HVER audit-rad for dette kallet. */
   task_id?: string;
   trace_id?: string;
@@ -1211,6 +1219,7 @@ export class ToolGateway {
       ...(request.servingModel !== undefined ? { servingModel: request.servingModel } : {}),
       ...(request.contentOrigin !== undefined ? { contentOrigin: request.contentOrigin } : {}),
       ...(request.restrictedOrigin === true ? { restrictedOrigin: true as const } : {}),
+      ...(request.historyOrigin !== undefined ? { historyOrigin: request.historyOrigin } : {}),
       ...(request.idempotency_key !== undefined ? { idempotency_key: request.idempotency_key } : {}),
       ...(definition.owner_aware === true && isOwner ? { callerIsOwner: true as const } : {}),
       // WP-K (JARVIS-054): nøstede kall fra transporten (system-synk via `business.sync_business_events`) bærer samme korrelasjon videre.
