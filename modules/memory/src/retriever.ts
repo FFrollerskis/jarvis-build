@@ -92,6 +92,10 @@ const VERSION_LEG_LIMIT = 10;
  * kan de fortsatt gjøre det (runbook WPSECFIX5 §4d).
  */
 const RESTRICTED_CANDIDATE_FACTOR = 10;
+/** Lengste ventetid på en lås i «sist brukt»-oppdateringen. Den er bare statistikk: utløper fristen, hoppes hele oppdateringen over. */
+const LAST_USED_LOCK_TIMEOUT = "100ms";
+/** Feilene som betyr at oppdateringen ikke fikk låsen (`lock_timeout`, vranglås). Alt annet kastes videre. */
+const LOCK_WAIT_ERRORS: ReadonlySet<string> = new Set(["55P03", "40P01"]);
 
 const TYPE_LABEL: Readonly<Record<string, string>> = {
   semantic: "fakta", episodic: "hendelse", preference: "preferanse", procedure: "rutine", relation: "relasjon",
@@ -137,6 +141,26 @@ function isoDate(value: string | Date): string {
 function isoMinute(value: string | Date): string {
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? String(value) : d.toISOString().slice(0, 16).replace("T", " ");
+}
+
+/**
+ * «Sist brukt» er statistikk og skal verken velte søket eller en skriving. `SKIP LOCKED` hopper over rader andre holder, men stanser ikke all venting: er en rad
+ * endret mens setningen kjørte og har en nøkkellås på, venter Postgres på den nyeste versjonen, og da kan søket og en skriving vente på hverandre. Derfor går
+ * oppdateringen bak et lagringspunkt med kort `lock_timeout`; får den ikke låsen, rulles bare den tilbake. Etter en vellykket oppdatering settes fristen tilbake
+ * til forrige verdi, og tilbakerullingen gjør det samme selv: den korte fristen gjelder ingen senere setning i transaksjonen.
+ */
+async function bestEffortLastUsed(client: pg.PoolClient, update: () => Promise<unknown>): Promise<void> {
+  await client.query("SAVEPOINT last_used");
+  try {
+    const previous = (await client.query<{ value: string }>("SELECT current_setting('lock_timeout') AS value")).rows[0]?.value ?? "0";
+    await client.query("SELECT set_config('lock_timeout', $1, true)", [LAST_USED_LOCK_TIMEOUT]);
+    await update();
+    await client.query("SELECT set_config('lock_timeout', $1, true)", [previous]);
+    await client.query("RELEASE SAVEPOINT last_used");
+  } catch (err) {
+    if (!LOCK_WAIT_ERRORS.has((err as { code?: string }).code ?? "")) throw err;
+    await client.query("ROLLBACK TO SAVEPOINT last_used");
+  }
 }
 
 /**
@@ -531,9 +555,12 @@ export class MemoryRetriever {
       // ---- Sist brukt: ting eieren vender tilbake til holder seg varme (Generative Agents-mønsteret) ----
       const touched = ranked.filter((r) => r.kind === "item").map((r) => r.memory_item_id);
       if (options.touch !== false && touched.length > 0) {
-        await client.query(
-          "UPDATE memory_items SET last_accessed_at = now(), access_count = access_count + 1 WHERE memory_item_id = ANY($1)",
-          [touched]
+        await bestEffortLastUsed(client, () =>
+          client.query(
+            `UPDATE memory_items SET last_accessed_at = now(), access_count = access_count + 1
+              WHERE memory_item_id IN (SELECT memory_item_id FROM memory_items WHERE memory_item_id = ANY($1) FOR NO KEY UPDATE SKIP LOCKED)`,
+            [touched]
+          )
         );
       }
 

@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
 import { EXECUTIVE_OWNER_ONLY_READS } from "@jarvis/executive";
+import type { IdentityContext } from "@jarvis/contracts";
 import type { ToolDefinition } from "@jarvis/tool-gateway";
 import { productionDefinitions } from "./support/production-registry.ts";
 
@@ -127,6 +128,9 @@ const AUTHORIZER_GATED: readonly string[] = [
   "executive.get_privacy_center", "executive.get_security_center", "executive.get_evolution_center", "executive.get_infra_status", "executive.cancel_task", "executive.run_golden_suite"
 ];
 
+/** Autorisatorer som KUN begrenser flaten (kanalen), ikke personen: handlingen nås fortsatt av en ikke-eier og telles derfor med i familietabellen. */
+const CHANNEL_GATED: readonly string[] = ["memory.approve_proposal"];
+
 type Tag = "i" | "iii";
 interface Family { readonly tag: Tag; readonly count: number; readonly note: string }
 
@@ -161,7 +165,7 @@ const NON_OWNER_FAMILIES: Readonly<Record<string, Family>> = {
 const reachableByNonOwner = (d: ToolDefinition): boolean =>
   (d.capability_class === "A" || d.capability_class === "B") &&
   (d.credential_ref === "" || d.credential_ref === BUSINESS_INTERNAL_CREDENTIAL_REF) &&
-  d.owner_only !== true && d.parameterAuthorizer === undefined;
+  d.owner_only !== true && (d.parameterAuthorizer === undefined || CHANNEL_GATED.includes(key(d)));
 
 describe("B (R15): hvert verktøy en ikke-eier når er klassifisert, og (ii) er eier-kun", () => {
   it("(ii) eierens opplysninger og eier-handlinger er klasse A/B med `owner_only`", () => {
@@ -185,6 +189,15 @@ describe("B (R15): hvert verktøy en ikke-eier når er klassifisert, og (ii) er 
       expect(def, k).toBeDefined();
       expect(typeof def?.parameterAuthorizer, k).toBe("function");
       expect(def?.owner_only, `${k} er ikke samtidig flagget`).not.toBe(true);
+    }
+  });
+
+  it("kanalgitte verktøy begrenser kun flaten: en skriftlig kanal slipper gjennom uansett person, tale gjør det ikke", () => {
+    for (const k of CHANNEL_GATED) {
+      const gate = ALL.find((d) => key(d) === k)?.parameterAuthorizer;
+      expect(typeof gate, k).toBe("function");
+      expect(gate?.({}, { channel: "web" } as IdentityContext).allowed, k).toBe(true);
+      expect(gate?.({}, { channel: "voice" } as IdentityContext).allowed, k).toBe(false);
     }
   });
 

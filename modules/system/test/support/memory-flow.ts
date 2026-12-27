@@ -43,6 +43,8 @@ export interface ScriptedCandidate {
   readonly confidence?: number;
   readonly keywords?: readonly string[];
   readonly importance?: number;
+  /** Entiteter til grafen (kind: person, organisasjon, sted, prosjekt eller ting). */
+  readonly entities?: ReadonlyArray<{ readonly kind: string; readonly name: string }>;
 }
 
 /** Modellsvaret uttrekket får (`response_format`): samme form som produksjonsskjemaet (alle felt satt). */
@@ -52,7 +54,7 @@ export function extractionReply(...candidates: readonly ScriptedCandidate[]): { 
     text: JSON.stringify({
       candidates: candidates.map((c) => ({
         type: c.type, subject: c.subject, content: c.content, confidence: c.confidence ?? 0.9, keywords: [...(c.keywords ?? [])], importance: c.importance ?? 6,
-        event_time: "", event_time_raw: "", op: "ADD", contradicts: false, entities: []
+        event_time: "", event_time_raw: "", op: "ADD", contradicts: false, entities: [...(c.entities ?? [])]
       }))
     })
   };

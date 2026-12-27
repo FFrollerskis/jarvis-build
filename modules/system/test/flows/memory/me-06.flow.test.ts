@@ -10,7 +10,8 @@ import { extractionReply, memoryBlock, modelIdle } from "../../support/memory-fl
  * eller avvisning endrer `memory_items.status` slik at gjenfinningen følger valget. Ekte api-prosess mot ekte Postgres (RLS); modellen er FakeWorld.
  *
  * Bevist: et forslag er verken aktivt eller gjenfinnbart før godkjenning; godkjent forslag blir aktivt og kommer i neste samtales minneblokk, avvist forslag blir
- * trukket og kommer aldri; et avgjort forslag kan ikke avgjøres på nytt; modellen har ikke godkjenningsverktøy; en annen tenant kan verken se eller godkjenne eierens forslag.
+ * trukket og kommer aldri; et avgjort forslag kan ikke avgjøres på nytt; modellen har ikke godkjenningsverktøy; godkjenning kan ikke gis over tale eller Telegram (403 med årsak, revidert);
+ * en annen tenant kan verken se eller godkjenne eierens forslag.
  */
 const flow = defineFlow("ME-06");
 
@@ -40,10 +41,12 @@ describe(`${flow.id} eieren godkjenner eller avviser karanteneforslag, og gjenfi
   let tenantB: TenantSeed;
   let deviceA: OwnerDevice;
   let deviceB: OwnerDevice;
+  let telegramDevice: OwnerDevice;
   const ids: Record<string, string> = {};
 
   const items = (tenant: TenantSeed = owner): Promise<Row[]> => system.rows.of("memory_items", tenant.tenantId);
   const item = async (id: string, tenant: TenantSeed = owner): Promise<Row | undefined> => (await items(tenant)).find((r) => r["memory_item_id"] === id);
+  const state = async (): Promise<unknown[]> => (await items()).map((r) => [r["memory_item_id"], r["status"], r["trust_level"]]).sort();
   const vectorsFor = async (id: string): Promise<Row[]> => (await system.rows.of("memory_vectors", owner.tenantId)).filter((v) => v["ref_id"] === id);
   const audit = async (type: string): Promise<string[]> =>
     (await system.rows.audit(owner.tenantId)).filter((r) => r["type"] === type).map((r) => String((r["payload"] as { memory_item_id?: string }).memory_item_id));
@@ -98,6 +101,8 @@ describe(`${flow.id} eieren godkjenner eller avviser karanteneforslag, og gjenfi
     await deviceA.authorize({ channel: "web" });
     deviceB = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant: tenantB, deviceId: "dev-me06-b" });
     await deviceB.authorize();
+    telegramDevice = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant: owner, deviceId: "dev-me06-tg", kind: "telegram_gateway" });
+    await telegramDevice.authorize({ channel: "telegram" });
   }, 180_000);
 
   afterAll(async () => {
@@ -160,7 +165,6 @@ describe(`${flow.id} eieren godkjenner eller avviser karanteneforslag, og gjenfi
   flow.negative("et avgjort forslag kan ikke avgjøres på nytt, ukjente handlinger og falske grant nektes, og modellen har ikke godkjenningsverktøy", async () => {
     const boat = await extracted(deviceA, BOAT_TALK, "eier.seilbaat", BOAT_FACT, owner);
     ids["boat"] = String(boat["memory_item_id"]);
-    const state = async (): Promise<unknown[]> => (await items()).map((r) => [r["memory_item_id"], r["status"], r["trust_level"]]).sort();
     const before = await state();
 
     expect(await decide(deviceA, "approve_proposal", ids["tea"] as string)).toBe(false);
@@ -187,6 +191,24 @@ describe(`${flow.id} eieren godkjenner eller avviser karanteneforslag, og gjenfi
     expect(await item(ids["boat"] as string)).toMatchObject({ status: "quarantined" });
     expect(await audit("memory.promoted")).toEqual([ids["tea"]]);
   }, 120_000);
+
+  flow.negative("tale og Telegram kan ikke godkjenne: 403 med årsak, forslaget blir stående og avslaget revideres", async () => {
+    await modelIdle(system);
+    const before = await state();
+    await deviceA.authorize({ channel: "voice" });
+    for (const [device, channel] of [[deviceA, "voice"], [telegramDevice, "telegram"]] as const) {
+      const res = await proposals(device, "approve_proposal", { memory_item_id: ids["boat"] });
+      expect([res.status, res.body], channel).toEqual([403, { error: "tool_denied", reason: `written_surface_required:channel_${channel}_not_allowed` }]);
+    }
+    await deviceA.authorize({ channel: "web" });
+
+    expect(await state()).toEqual(before);
+    expect(await item(ids["boat"] as string)).toMatchObject({ status: "quarantined" });
+    expect(await vectorsFor(ids["boat"] as string)).toEqual([]);
+    expect(await audit("memory.promoted")).toEqual([ids["tea"]]);
+    const denied = (await system.rows.audit(owner.tenantId)).filter((r) => r["type"] === "tool.denied" && String(r["reason"]).startsWith("written_surface_required:"));
+    expect(denied.map((r) => r["reason"])).toEqual(["written_surface_required:channel_voice_not_allowed", "written_surface_required:channel_telegram_not_allowed"]);
+  }, 60_000);
 
   flow.tenantProbe("en annen tenant ser ikke eierens forslag og kan ikke godkjenne dem, men avgjør sine egne", async () => {
     expect(await list(deviceB)).toEqual([]);

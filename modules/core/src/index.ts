@@ -1,5 +1,6 @@
 export * from "./db/pool.ts";
 export * from "./db/migrator.ts";
+export * from "./db/database-registration.ts";
 export * from "./db/pg-date.ts";
 export * from "./services/audit-writer.ts";
 export * from "./services/confirmation-store.ts";
@@ -50,6 +51,7 @@ export * from "./connections/index.ts";
 // WP-MC9 (HF3 MC-9 del a): agent-runtime per organisasjon og miljø (OrgRuntimeContext, avgjørelsestabell, sveipregister, planlegger, `sweepTargets`/`inOrgRuntime`). BUILT_UNWIRED bak JARVIS_MC_PER_ORG_FANOUT (wiring i del b).
 export * from "./org-runtime/index.ts";
 export * from "./services/erasure-ledger.ts";
+export * from "./services/erasure-fence.ts";
 export * from "./services/operational-retention.ts";
 // WP-H3 (HF1-rest, migrasjon 300): ÉN felles worker-register + måletabell for permanent-ukjente (DORMANT bak JARVIS_WORKER_REGISTRY=on).
 export * from "./services/worker-registry.ts";

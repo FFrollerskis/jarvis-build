@@ -1,5 +1,5 @@
 import { OWNER_STEP_UP_CHANNELS, channelShowsProtectedData, envInt, type DataSensitivity, type IdentityContext } from "@jarvis/contracts";
-import { ContextBuilder, MessageStore, delegationRequestVariants, describeSecretFindings, fastRoute, redactForLog, scanForSecrets, spokenDelegationAtEdge } from "@jarvis/core";
+import { ContextBuilder, MessageStore, type ErasureMark, delegationRequestVariants, describeSecretFindings, fastRoute, redactForLog, scanForSecrets, spokenDelegationAtEdge } from "@jarvis/core";
 import {
   BudgetExceededError,
   ClaudeBudgetBlockedError,
@@ -96,8 +96,10 @@ export interface ConversationDeps {
     ingest?(
       identity: IdentityContext,
       text: string,
-      opts?: { pasted?: boolean; /** WP-SECFIX5 (P10): meldingen er TALT (STT) - ikke eierens skrevne ord; uttrekket behandler den som ubetrodd (karantene). Kun satt for tale. */ spoken?: boolean; recent_turns?: Array<{ role: "user" | "assistant"; content: string }>; /** WP-SECFIX5b: nivået rader bak «ny samtale» ville gitt (radene sendes ikke). Kun satt når slike rader teller. */ min_sensitivity?: DataSensitivity }
+      opts?: { pasted?: boolean; /** WP-SECFIX5 (P10): meldingen er TALT (STT) - ikke eierens skrevne ord; uttrekket behandler den som ubetrodd (karantene). Kun satt for tale. */ spoken?: boolean; recent_turns?: Array<{ role: "user" | "assistant"; content: string }>; /** WP-SECFIX5b: nivået rader bak «ny samtale» ville gitt (radene sendes ikke). Kun satt når slike rader teller. */ min_sensitivity?: DataSensitivity; /** Slettingene som var fullført da turen startet: er en ny fullført før skrivingen, skrives ingenting. */ erasure_mark?: ErasureMark }
     ): Promise<unknown>;
+    /** Leses når turen starter og sendes til `ingest`, så en sletting mens turen pågår ikke etterlater nytt minne fra den. */
+    erasureMark?(identity: IdentityContext): Promise<ErasureMark>;
   };
   /**
    * D-30 live-funn: mesh-verktøy for samtalebanen (tekst OG voice går via /chat).
@@ -549,8 +551,10 @@ export class ConversationEngine {
       const pasted = looksLikePastedContent(text);
       const recentTurns = pasted ? Promise.resolve([]) : this.recentTurnsBefore(identity, text, userMessageId);
       // WP-SECFIX5b: radene uttrekket ikke får se i sin helhet (bak «ny samtale», merkede, ubetrodde, avkortede) sendes ikke med, men nivået deres gjør det (`extractionFloor`).
-      Promise.all([recentTurns, this.extractionFloor(identity, userMessageId)])
-        .then(async ([recent_turns, floor]) => {
+      // Slettemerket leses NÅ (før modellkallet). Kan det ikke leses, læres ingenting av turen.
+      const mark = this.deps.memory.erasureMark ? this.deps.memory.erasureMark(identity) : Promise.resolve(undefined);
+      Promise.all([recentTurns, this.extractionFloor(identity, userMessageId), mark])
+        .then(async ([recent_turns, floor, erasure_mark]) => {
           // WP-N1, WP-SECFIX15: turen kan bli låst ETTER at uttrekket er klart (verktøyvalg, minnetreff, råd, verktøyutdata, historikk). Uttrekket venter til turen er ferdig og går aldri lavere enn den, med eller uten vakten.
           // En tur som feilet før nivået var avgjort (og enhver feilet tur med vakten på) regnes som SECRET_RESTRICTED.
           const completed = await turnDone;
@@ -560,7 +564,7 @@ export class ConversationEngine {
           // WP-SECFIX5 (P10): en talt melding (STT) er ikke eierens SKREVNE ord - uttrekket får `spoken` og legger alt i karantene til eieren bekrefter på en skriftlig flate. Nøyaktig som før for alt annet (ingen ny nøkkel).
           // WP-SECFIX15: det som læres i en begrenset tur lagres som `special` (samme regel som `memory.propose` i turen, se `MeshToolExecutor`).
           return this.deps.memory?.ingest?.(identity, text, {
-            pasted, recent_turns, ...(surface === "voice" ? { spoken: true } : {}), ...(min_sensitivity ? { min_sensitivity } : {}), ...(locked ? { sensitivity_floor: "special" as const } : {})
+            pasted, recent_turns, ...(surface === "voice" ? { spoken: true } : {}), ...(min_sensitivity ? { min_sensitivity } : {}), ...(locked ? { sensitivity_floor: "special" as const } : {}), ...(erasure_mark ? { erasure_mark } : {})
           });
         })
         .catch((err: unknown) => {

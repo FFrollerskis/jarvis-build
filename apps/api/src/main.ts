@@ -1662,7 +1662,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       // SVELGES av kalleren (`conversation.ts` sin `.catch()`) - en
       // minnefeil skal ALDRI ødelegge selve samtalesvaret.
       // WP-SECFIX5: valget av tillit (innlimt/talt tekst er ikke eierens skrevne ord) bor i `memory-ingest.ts` så det kan testes mot den ekte skriveveien.
-      ingest: createMemoryIngest(memoryWriter)
+      ingest: createMemoryIngest(memoryWriter),
+      erasureMark: (identity) => memoryWriter.erasureMark(identity)
     },
     council: aiCouncil,
     ...(councilProposalGate

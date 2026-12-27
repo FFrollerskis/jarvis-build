@@ -8,7 +8,7 @@
 // samme kjøring den ekte runtime-LOGIN-rollen api/worker skal koble til med, slik at
 // de aldri trenger/kan falle tilbake til admin-tilkoblingen.
 import "./normalize-env.ts";
-import { adminConfigFromEnv, configFromEnv, createPool, ensureRuntimeRole, planMigrations, runMigrations } from "@jarvis/core";
+import { DatabaseNotRegisteredError, adminConfigFromEnv, configFromEnv, createPool, ensureRuntimeRole, planMigrations, requireRegisteredDatabase, runMigrations } from "@jarvis/core";
 import { MIGRATE_GUARD_SWITCHES, guardModesOrExit, guardSwitchesOrExit, migrateGuardModes } from "./guard-switches.ts";
 import { ownerConfigOrExit } from "./owner.ts";
 import { bootstrapPlatformRole } from "./platform-vault-wiring.ts";
@@ -36,6 +36,18 @@ const adminPool = createPool(resolvedAdminConfig);
 async function migrateAndBootstrap(): Promise<void> {
   const applied = await runMigrations(adminPool);
   console.log(JSON.stringify({ msg: "migrations_applied", count: applied.length, files: applied }));
+  // WP-SECFIX23: en base gjenopprettet til en ny klynge/database stopper her (api og worker venter på denne jobben), FØR noe seedes eller tjenestene startes mot gjenopprettede data.
+  try {
+    console.log(JSON.stringify({ msg: "database_registration", state: await requireRegisteredDatabase(adminPool) }));
+  } catch (err) {
+    if (!(err instanceof DatabaseNotRegisteredError)) throw err;
+    console.error(JSON.stringify({
+      msg: "restored_database_not_registered",
+      action_no: "Basen er ikke den som sist ble migrert (ny klynge eller database). Gjenanvend slettingene før tjenestene startes: modules/watchdog/scripts/reapply-erasures.ts (docs/DATA_ERASURE.md §8)."
+    }));
+    process.exitCode = 1;
+    return;
+  }
   // Owner-seed (BO-08 + D-30 voice-device): idempotent, delt funksjon (testes
   // direkte) - fjerner det manuelle one-time-SQL-steget fra BO-07.
   await seedOwner(adminPool, owner);

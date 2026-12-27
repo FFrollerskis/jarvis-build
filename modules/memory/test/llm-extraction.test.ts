@@ -193,6 +193,19 @@ describe("F: D-373 eksisterende minner gjenbrukes (ingen duplikat-emner)", () =>
     const out = await new LlmExtractionAdapter(fake).extract("Pappa heter Henrik Hansen", identity("personal"), "trusted", existing);
     expect(out[0]).toMatchObject({ type: "relation", subject: "far.navn", content: "Pappa heter Henrik Hansen." });
   });
+
+  it("et gjeldende minne vinner over et arkivert med samme innhold; arkiverte står i egen blokk", async () => {
+    const fake = new FakeCompleter(() => ({ text: "", structured_output: { candidates: [{ type: "preference", subject: "nytt.emne", content: "Liker te.", confidence: 0.9 }] } }));
+    const out = await new LlmExtractionAdapter(fake).extract("Jeg liker te.", identity("personal"), "trusted", [
+      { type: "preference", subject: "drikke.naa", content: "Liker te." },
+      { type: "preference", subject: "drikke.gammel", content: "Liker te.", archived: true }
+    ]);
+    expect(out).toMatchObject([{ subject: "drikke.naa" }]);
+    const system = fake.calls[0]!.request.system as string;
+    const heading = system.indexOf("ARKIVERTE MINNER");
+    expect(system.indexOf("drikke.gammel")).toBeGreaterThan(heading);
+    expect(system.indexOf("drikke.naa")).toBeLessThan(heading);
+  });
 });
 
 describe("E (D-386): utvidet uttrekk - observasjonsdato, foregående turer, nøkkelord, viktighet, hendelsestid, negasjon, entiteter", () => {

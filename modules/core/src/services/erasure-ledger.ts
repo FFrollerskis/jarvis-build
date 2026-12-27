@@ -73,6 +73,8 @@ export interface ErasureRequestRow {
   scope_summary: Record<string, unknown>;
   status: ErasureRequestStatus;
   record_counts: Record<string, number>;
+  /** Det som ble beholdt da slettingen ble utført (317); `null` for kvitteringer fra før kolonnen fantes. */
+  retained?: unknown[] | null;
   started_at: string;
   completed_at: string | null;
 }
@@ -104,12 +106,13 @@ export async function insertPendingErasureRequest(
 export async function completeErasureRequest(
   client: pg.PoolClient,
   requestId: string,
-  recordCounts: Record<string, number>
+  recordCounts: Record<string, number>,
+  retained?: readonly unknown[]
 ): Promise<void> {
   // WP-H3 fiksrunde 1 (review A-L1): `error = NULL` - en kvittering som feilet først og lyktes ved et nytt forsøk med samme nøkkel skal ikke beholde den gamle feilkoden ved siden av `status = completed`.
   await client.query(
-    `UPDATE erasure_requests SET status = 'completed', record_counts = $2, error = NULL, completed_at = now() WHERE request_id = $1`,
-    [requestId, JSON.stringify(recordCounts)]
+    `UPDATE erasure_requests SET status = 'completed', record_counts = $2, retained = $3, error = NULL, completed_at = now() WHERE request_id = $1`,
+    [requestId, JSON.stringify(recordCounts), retained === undefined ? null : JSON.stringify(retained)]
   );
 }
 

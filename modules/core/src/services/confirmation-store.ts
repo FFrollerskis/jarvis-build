@@ -452,9 +452,10 @@ export class ConfirmationStore {
    */
   async recordResult(decider: Pick<IdentityContext, "tenant_id">, confirmationId: string, result: JsonValue): Promise<void> {
     await withTenantTransaction(this.pool, decider.tenant_id, async (client) => {
+      // Et kort en sletting har tømt (`summary ? 'erased'`, se sletteplanen) får aldri nytt innhold tilbake: resultatet av et kall som kjørte mens slettingen ble utført lagres ikke.
       await client.query(
         `UPDATE action_confirmations
-            SET result = $2, executed_at = now(), status = CASE WHEN ($2::jsonb ->> 'ok') = 'true' AND status IN ('rejected', 'expired') THEN 'consumed' ELSE status END
+            SET result = CASE WHEN summary ? 'erased' THEN NULL ELSE $2::jsonb END, executed_at = now(), status = CASE WHEN ($2::jsonb ->> 'ok') = 'true' AND status IN ('rejected', 'expired') THEN 'consumed' ELSE status END
           WHERE confirmation_id = $1 AND tenant_id = $3`,
         [confirmationId, JSON.stringify(result), decider.tenant_id]
       );

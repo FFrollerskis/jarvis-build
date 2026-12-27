@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PROTECTED_DATA_HIDDEN_NOTE, channelShowsProtectedData, type IdentityContext, type JsonValue } from "@jarvis/contracts";
+import { OWNER_STEP_UP_CHANNELS, PROTECTED_DATA_HIDDEN_NOTE, channelShowsProtectedData, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import type { MemoryRetriever, MemoryWriter, MemoryType } from "@jarvis/memory";
 import type { ToolDefinition, ToolInvocationContext, ToolTransport } from "./gateway.ts";
 
@@ -92,7 +92,9 @@ export class MemorySearchTransport implements ToolTransport {
           quarantined: "Lagret som FORSLAG i karantene. Det brukes ikke som minne før eieren godkjenner det i dashbordet.",
           already_known: "Dette er allerede lagret.",
           previously_rejected: "Dette er avvist tidligere og foreslås ikke på nytt.",
-          dropped: "Forslagskøen er full - ingenting er lagret. Eieren må godkjenne eller avvise forslag i dashbordet først."
+          dropped: outcome.op === "DROPPED" && outcome.reason === "erasure_completed"
+            ? "Ingenting er lagret: en sletting ble fullført mens forslaget ble behandlet."
+            : "Forslagskøen er full - ingenting er lagret. Eieren må godkjenne eller avvise forslag i dashbordet først."
         };
         return {
           external_id: outcome.memory_item_id || undefined,
@@ -121,6 +123,15 @@ export class MemorySearchTransport implements ToolTransport {
 }
 
 const record = (shape: z.ZodRawShape) => z.object(shape).strict() as unknown as z.ZodType<Record<string, JsonValue>>;
+
+/**
+ * Godkjenning gir et forslag autoritet: kun eierens skriftlige flater (samme kanalliste som step-up). Tale, Telegram og andre kanaler avslås av gatewayen (403 på ruten) og revideres.
+ * Avvisning tar autoritet bort og er derfor ikke begrenset.
+ */
+const writtenSurfaceAuthorizer: NonNullable<ToolDefinition["parameterAuthorizer"]> = (_parameters, identity) => ({
+  allowed: OWNER_STEP_UP_CHANNELS.has(identity.channel),
+  reason: `written_surface_required:channel_${identity.channel}_not_allowed`
+});
 
 export function memoryToolDefinitions(transport: MemorySearchTransport): ToolDefinition[] {
   return [
@@ -182,7 +193,8 @@ export function memoryToolDefinitions(transport: MemorySearchTransport): ToolDef
       description: "Eier-handling (kun dashbord-grant, ikke modellflaten): godkjenn et karantene-forslag så det blir aktivt minne.",
       input_schema: record({ memory_item_id: z.string().min(1) }), capability_class: "B", scopes: ["memory.approve"], reversible: true,
       rollback_procedure: "invalider minnet (memory.invalidate)", idempotent_external: true,
-      credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN", output_trust: "internal", transport, timeout_ms: 15_000, rate_limit_per_minute: 30
+      credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN", output_trust: "internal", transport, timeout_ms: 15_000, rate_limit_per_minute: 30,
+      parameterAuthorizer: writtenSurfaceAuthorizer
     },
     {
       tool_id: "memory", action: "reject_proposal",
