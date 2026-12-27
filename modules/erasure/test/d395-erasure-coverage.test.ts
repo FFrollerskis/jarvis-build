@@ -77,7 +77,6 @@ describe("A: sesjon med enhets-grant kan slettes", () => {
  */
 const BASELINE_REASON: Record<string, string> = {
   // APPEND_ONLY_EVIDENCE: revisjons-/bevistabeller (append-only eller replay-vern); sletting er en eierbeslutning om oppbevaring/juridisk grunnlag (JARVIS-074/030), ikke en teknisk lapp
-  action_confirmations: "APPEND_ONLY_EVIDENCE",
   approvals: "APPEND_ONLY_EVIDENCE",
   // WP-MC13b (migrasjon 180): kjede, sjekkpunkter og genesis er bevis for integriteten til `audit_events` og inneholder ingen innhold eller personreferanser.
   audit_chain_genesis: "APPEND_ONLY_EVIDENCE",
@@ -214,7 +213,6 @@ const BASELINE_REASON: Record<string, string> = {
   // av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`) - dette er en oppføring i GJELDSREGISTERET, ikke en løsning; de er tomme til en prosess startes med JARVIS_WORKER_REGISTRY=on (DORMANT).
   worker_measurements: "OPERATIONAL",
   worker_registry: "OPERATIONAL",
-  tasks: "OPERATIONAL",
 };
 
 describe("B: dekningsvakt", () => {

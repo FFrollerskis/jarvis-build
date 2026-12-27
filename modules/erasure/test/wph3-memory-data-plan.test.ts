@@ -70,7 +70,17 @@ describe("buildErasurePlanView: kontrakt og klassifisering", () => {
   it("bærer kun tabellnavn, antall og fast tekst - ingen innhold, ingen identitet utover omfanget", () => {
     const text = JSON.stringify(plan);
     expect(text).not.toMatch(/Eieren liker/);
-    expect(Object.keys(plan).sort()).toEqual(["blockers", "catalogue_version", "checked_empty", "contract_version", "deleted", "derived_note_no", "explanation_no", "kind", "plan_digest", "retained", "scope", "totals", "writes"]);
+    expect(Object.keys(plan).sort()).toEqual(["blockers", "catalogue_version", "checked_empty", "contract_version", "deleted", "derived_note_no", "explanation_no", "kind", "plan_digest", "restored", "retained", "scope", "totals", "writes"]);
+  });
+
+  it("andres data som gjøres aktive igjen vises for seg: ikke som slettet, ikke i summene og ikke som «sjekket tom»; digesten dekker dem", () => {
+    const view = buildErasurePlanView(PERSON, { affected: { memory_items: 2, memory_items_reactivated: 3, messages: 0 }, blockers: [] });
+    expect(view.restored).toEqual([{ table: "memory_items_reactivated", count: 3 }]);
+    expect(view.deleted.map((d) => d.table)).toEqual(["memory_items"]);
+    expect(view.totals).toEqual({ tables_with_rows: 1, content_rows: 2, derived_rows: 0 });
+    expect(view.checked_empty).toEqual(["messages"]);
+    expect(view.plan_digest).not.toBe(buildErasurePlanView(PERSON, { affected: { memory_items: 2, messages: 0 }, blockers: [] }).plan_digest);
+    expect(buildErasurePlanView(PERSON, { affected: { memory_items_reactivated: 0 }, blockers: [] })).toMatchObject({ restored: [], deleted: [], checked_empty: [] });
   });
 });
 
@@ -129,19 +139,24 @@ describe("katalogen over det som beholdes", () => {
     }
   });
 
-  it("filtreres på omfang: person-omfang har kunnskapsgapet, tenant-omfang har tenant-raden, minneområde har ingen av dem - og alt annet gjelder alle", () => {
+  it("filtreres på omfang: person-omfang har sine egne grupper, tenant-omfang har tenant-raden, minneområde har ingen av dem - og alt annet gjelder alle", () => {
     const ids = (scope: ErasureScope): string[] => buildErasurePlanView(scope, { affected, blockers: [] }).retained.map((r) => r.id);
-    expect(ids(PERSON)).toContain("person_scope_knowledge");
-    expect(ids(PERSON)).toContain("person_scope_memory_gaps");
+    const personOnly = ["person_scope_knowledge", "person_scope_tasks", "person_scope_unlinked", "person_scope_shared_data"];
+    for (const id of personOnly) {
+      expect(ids(PERSON), id).toContain(id);
+      expect(ids(TENANT_SCOPE), id).not.toContain(id);
+      expect(ids(SPACE_SCOPE), id).not.toContain(id);
+    }
+    // Samtaler har ikke noe minneområde: minneområde-planen sier at de beholdes; person og tenant sletter dem.
+    expect(ids(SPACE_SCOPE)).toContain("conversation_history");
+    for (const scope of [PERSON, TENANT_SCOPE]) expect(ids(scope), scope.type).not.toContain("conversation_history");
     expect(ids(PERSON)).not.toContain("tenant_row");
     expect(ids(TENANT_SCOPE)).toContain("tenant_row");
-    expect(ids(TENANT_SCOPE)).not.toContain("person_scope_knowledge");
-    expect(ids(TENANT_SCOPE)).not.toContain("person_scope_memory_gaps");
     expect(ids(SPACE_SCOPE)).not.toContain("tenant_row");
-    expect(ids(SPACE_SCOPE)).not.toContain("person_scope_knowledge");
-    expect(ids(SPACE_SCOPE)).not.toContain("person_scope_memory_gaps");
+    expect(ids(PERSON)).not.toContain("tasks_and_tool_state"); // person-omfanget fjerner jobbinnholdet og har sin egen oppføring
+    for (const scope of [TENANT_SCOPE, SPACE_SCOPE]) expect(ids(scope), scope.type).toContain("tasks_and_tool_state");
     for (const always of [
-      "append_only_evidence", "deletion_ledger", "identity_scaffold", "memory_source_pointers", "tasks_and_tool_state", "external_traces", "backups", "crm_core",
+      "append_only_evidence", "deletion_ledger", "identity_scaffold", "memory_source_pointers", "external_traces", "backups", "crm_core",
       "identity_links_and_devices", "secret_pointers_and_recovery", "infra_and_deploy_journal", "owner_policies_and_markers", "short_lived_operational_state"
     ]) {
       for (const scope of [PERSON, TENANT_SCOPE, SPACE_SCOPE]) expect(ids(scope), `${always}/${scope.type}`).toContain(always);
@@ -154,11 +169,16 @@ describe("katalogen over det som beholdes", () => {
     expect(byId.get("external_traces")?.reason_no).toMatch(/ikke berørt|ingen slettevei/);
     expect(byId.get("append_only_evidence")?.reason_no).toMatch(/append-only/);
     expect(byId.get("deletion_ledger")?.reason_no).toMatch(/kvittering/);
-    // person-omfanget er smalere enn minneområde-omfanget, og planen sier det med navn på tabellene (aldri stille utelatt)
-    const gaps = byId.get("person_scope_memory_gaps");
-    expect([...(gaps?.tables ?? [])].sort()).toEqual(["commitments", "deadlines", "decisions", "entities", "memory_episodes", "memory_profiles", "memory_vectors", "relations", "summaries"]);
-    expect(gaps?.reason_no).toMatch(/IKKE/);
-    expect(gaps?.reason_no).toMatch(/minneområde- eller tenant-omfanget/);
+  });
+
+  it("person-omfanget: minnelagene står ikke som beholdt - det som står igjen er navngitt med begrunnelse", () => {
+    const retained = buildErasurePlanView(PERSON, { affected, blockers: [] }).retained;
+    const named = new Set(retained.flatMap((r) => r.tables));
+    for (const gone of ["memory_items", "memory_versions", "memory_episodes", "memory_vectors", "summaries", "memory_profiles", "messages", "sessions", "artifacts"]) expect(named.has(gone), gone).toBe(false);
+    const unlinked = retained.find((r) => r.id === "person_scope_unlinked");
+    expect([...(unlinked?.tables ?? [])].sort()).toEqual(["commitments", "deadlines", "decisions", "entities", "relations"]);
+    expect(retained.find((r) => r.id === "person_scope_tasks")?.reason_no).toContain("tasks_content");
+    expect(retained.find((r) => r.id === "person_scope_shared_data")?.reason_no).toMatch(/minneområde- eller tenant-omfanget/);
   });
 });
 

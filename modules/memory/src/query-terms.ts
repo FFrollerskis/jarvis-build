@@ -17,7 +17,7 @@ const STOPWORDS = new Set([
 
 const MAX_TERMS = 12;
 
-export function queryTerms(text: string): string[] {
+export function queryTerms(text: string, maxTerms = MAX_TERMS): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of text.normalize("NFKC").toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
@@ -25,7 +25,7 @@ export function queryTerms(text: string): string[] {
     if (term.length < 2 || STOPWORDS.has(term) || seen.has(term)) continue;
     seen.add(term);
     out.push(term);
-    if (out.length >= MAX_TERMS) break;
+    if (out.length >= maxTerms) break;
   }
   return out;
 }

@@ -56,7 +56,7 @@
       "packages/contracts/src/voice-authority.ts"
     ],
     "fingerprint": "sha256:00616c698318cb4b262b58755d2f374d3df12980b084637664c0a5d657acde25",
-    "changed_at": "2026-12-26T12:48:22.417Z"
+    "changed_at": "2026-12-26T14:42:13.812Z"
   },
   "code_paths": [
     "packages/contracts"
