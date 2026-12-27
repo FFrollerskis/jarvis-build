@@ -6,12 +6,11 @@ import {
 } from "../../../src/index.ts";
 
 /**
- * FI-01: en pengehandling gjennom en ekte api-prosess: klasse D med step-up, leverandør (Stripe-faken), tilbakelesing, journal og varsel, og at en gjentakelse aldri
- * betaler to ganger. Beviset går på det leverandøren faktisk mottok (`POST /v1/payment_intents` og `POST /v1/refunds`) og på radene, aldri bare på statuskoder.
+ * FI-01: en pengehandling gjennom en ekte api-prosess: eieren oppretter intensjonen på den skriftlige eierflaten (`/finance/actions create_payment_intent`), klasse D med step-up, leverandør (Stripe-faken), tilbakelesing,
+ * journal og varsel, og at en gjentakelse aldri betaler to ganger. Refusjonen bes om fra chatten i en `personal`-økt og finner intensjonen i eierens `business`-rom. Beviset går på det leverandøren faktisk mottok
+ * (`POST /v1/payment_intents` og `POST /v1/refunds`) og på radene, aldri bare på statuskoder.
  *
- * IKKE bevist her, og derfor står raden som `planned` (delbevis): INGEN produksjonsvei oppretter en betalingsintensjon (`finance.create_payment_intent` finnes kun som
- * verktøy uten rute, modellflate eller jobb som kaller det), så intensjonen såes her med den samme INSERT-en `createPaymentIntent` gjør. Kun Stripe-veien er dekket
- * (Vipps-, Neonomics- og Wallester-innsendingen er ikke bevist).
+ * IKKE bevist her: kun Stripe-veien (Vipps-, Neonomics- og Wallester-innsendingen er ikke bevist; ingen leverandør-fake for dem). Tenant b sin ene rad såes direkte: eierruten er lukket for alle andre enn eieren.
  */
 const flow = defineFlow("FI-01");
 
@@ -24,17 +23,27 @@ describe(`${flow.id} pengehandling: klasse D med step-up, leverandør, tilbakele
   let owner: TenantSeed;
   let tenantB: TenantSeed;
   let web: OwnerDevice;
-  /** Samme enhet med en økt i business-rommet: finanstabellene ligger der, og chattens verktøy bindes til øktens rom. */
-  let webBusiness: OwnerDevice;
   let telegramBridge: OwnerDevice;
   let voiceGateway: OwnerDevice;
   let bWeb: OwnerDevice;
   let webhookSecret: string;
   let chatId: string;
+  /** Tenant b sin egen intensjon (sådd direkte): aldri synlig for eieren, og aldri tilgjengelig fra eierens chat. */
+  let bForeign: string;
   /** Betalingen de positive stegene bygger videre på: innsendt, oppgjort og delvis refundert. */
   let paid: { readonly intentId: string; readonly confirmationId: string };
 
-  const seedIntent = async (label: string, amountOre: number, tenant: TenantSeed = owner): Promise<string> => {
+  const createIntent = (device: OwnerDevice, label: string, amountOre: number): Promise<HttpResult> =>
+    device.post("/finance/actions", {
+      grant_token: device.grantToken, action: "create_payment_intent",
+      parameters: { idempotency_key: `sys-fi01-${label}`, purpose: "sys-fi01", amount_ore: amountOre, currency: "NOK", vendor_name: "Syntetisk mottaker", account_code: "6540", provider: "stripe" }
+    });
+  const newIntent = async (label: string, amountOre: number): Promise<string> => {
+    const res = await createIntent(web, label, amountOre);
+    expect(res.status, res.text).toBe(200);
+    return (res.body as { data: { payment_intent_id: string } }).data.payment_intent_id;
+  };
+  const seedForeignIntent = async (label: string, amountOre: number, tenant: TenantSeed): Promise<string> => {
     const id = `fin-pi-sys-fi01-${label}`;
     await system.db.adminPool.query(
       `INSERT INTO payment_intents (payment_intent_id, tenant_id, idempotency_key, purpose, amount_ore, currency, vendor_name, account_code, provider, owner_person_id)
@@ -43,6 +52,7 @@ describe(`${flow.id} pengehandling: klasse D med step-up, leverandør, tilbakele
     );
     return id;
   };
+  const intentCount = async (tenant: TenantSeed = owner): Promise<number> => (await system.rows.of("payment_intents", tenant.tenantId)).length;
   const rowsBy = (table: string, column: string, value: string, tenant: TenantSeed = owner): Promise<Row[]> => system.rows.of(table, tenant.tenantId, { column, value });
   const intent = async (id: string): Promise<Row> => (await rowsBy("payment_intents", "payment_intent_id", id))[0] as Row;
   const eventTypes = async (id: string): Promise<string[]> =>
@@ -98,6 +108,7 @@ describe(`${flow.id} pengehandling: klasse D med step-up, leverandør, tilbakele
     api = await system.startApi({
       flags: {
         JARVIS_STEPUP_CHANNEL_BINDING: "enforce",
+        JARVIS_FINANCE_OWNER_PAYMENTS: "on",
         JARVIS_STRIPE_SECRET_KEY: stripeKey,
         JARVIS_STRIPE_TENANT_ID: owner.tenantId,
         JARVIS_STRIPE_WEBHOOK_SECRET: webhookSecret,
@@ -113,10 +124,7 @@ describe(`${flow.id} pengehandling: klasse D med step-up, leverandør, tilbakele
     voiceGateway = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant: owner, deviceId: "dev-fi01-voice", kind: "voice_gateway" });
     bWeb = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant: tenantB, deviceId: "dev-fi01-b-web", kind: "web_browser" });
     await web.authorize({ channel: "web" });
-    // Seeden oppretter bare `personal`-rommet; en business-økt krever raden (samme forutsetning som i CO-05).
-    await system.db.adminPool.query("INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ('business', $1, 'business') ON CONFLICT DO NOTHING", [owner.tenantId]);
-    webBusiness = web.via(api.baseUrl);
-    await webBusiness.authorize({ channel: "web", memorySpace: "business" });
+    bForeign = await seedForeignIntent("b-own", 1_000, tenantB);
     await telegramBridge.authorize({ channel: "telegram" });
     await voiceGateway.authorize({ channel: "voice" });
     await bWeb.authorize({ channel: "web" });
@@ -130,8 +138,11 @@ describe(`${flow.id} pengehandling: klasse D med step-up, leverandør, tilbakele
     }
   });
 
-  flow.step("eieren forhåndsviser, ber om og godkjenner innsendingen med step-up: nøyaktig én PaymentIntent hos leverandøren med idempotensnøkkel og beløp, og rad, hendelser, journal og Telegram-varsel", async () => {
-    const id = await seedIntent("pay", 45_000);
+  flow.step("eieren oppretter intensjonen, forhåndsviser, ber om og godkjenner innsendingen med step-up: nøyaktig én PaymentIntent hos leverandøren med idempotensnøkkel og beløp, og rad, hendelser, journal og Telegram-varsel", async () => {
+    const id = await newIntent("pay", 45_000);
+    expect(await intent(id)).toMatchObject({ state: "draft", memory_space_id: "business", provider: "stripe", provider_ref: null, owner_person_id: owner.personId });
+    expect(await eventTypes(id)).toEqual(["anomaly_flagged", "intent_created"]);
+    expect((await audit("finance", "create_payment_intent")).map((r) => r["type"])).toContain("tool.executed");
     const preview = await money(web, "preview", { tool: SUBMIT, payment_intent_id: id });
     expect(preview.status, preview.text).toBe(200);
     expect(preview.body).toMatchObject({ ok: true, data: { tool: SUBMIT, target_id: id, allowed: true, binding: { expected_amount_ore: 45_000, expected_currency: "NOK" } } });
@@ -167,7 +178,12 @@ describe(`${flow.id} pengehandling: klasse D med step-up, leverandør, tilbakele
     paid = { intentId: id, confirmationId };
   });
 
-  flow.step("gjentakelse er idempotent: samme bekreftelse på nytt finnes ikke, en ny forespørsel er ikke innsendbar, og leverandøren har fortsatt nøyaktig én PaymentIntent", async () => {
+  flow.step("gjentakelse er idempotent: samme opprettelse gir samme intensjon (annet beløp på samme nøkkel nektes), samme bekreftelse finnes ikke, en ny forespørsel er ikke innsendbar, og leverandøren har fortsatt nøyaktig én PaymentIntent", async () => {
+    const count = await intentCount();
+    expect(await newIntent("pay", 45_000)).toBe(paid.intentId);
+    const conflict = await createIntent(web, "pay", 45_001);
+    expect([conflict.status, conflict.body], conflict.text).toEqual([409, expect.objectContaining({ error: "idempotency_conflict" })]);
+    expect(await intentCount()).toBe(count);
     const again = await decide(web, paid.confirmationId);
     expect(again.status, again.text).toBe(404);
     expect(again.body).toMatchObject({ error: "not_pending" });
@@ -196,19 +212,21 @@ describe(`${flow.id} pengehandling: klasse D med step-up, leverandør, tilbakele
     expect(await rowsBy("stripe_webhook_events", "stripe_event_id", event.id)).toHaveLength(1);
   });
 
-  flow.step("refusjon av samme betaling går hele kjeden: chat i business-rommet (modellverktøy) gir en bekreftelse, eieren godkjenner utkastet, ber om innsending og godkjenner klasse D: én refusjon hos leverandøren og ett varsel", async () => {
+  flow.step("refusjon av samme betaling går hele kjeden: chat i en personal-økt (modellverktøy) finner intensjonen i business-rommet og gir en bekreftelse, eieren godkjenner utkastet, ber om innsending og godkjenner klasse D: én refusjon hos leverandøren og ett varsel", async () => {
     system.vendors.model.script(
       { kind: "tool_calls", calls: [{ name: "finance_stripe__request_refund", arguments: { idempotency_key: `refusjon-${paid.intentId}`, payment_intent_id: paid.intentId, amount_ore: 10_000, reason: "requested_by_customer" } }] },
       { kind: "reply", text: "Jeg har lagt refusjonen til bekreftelse (sys-fake)." }
     );
     const before = system.vendors.model.chatCalls.length;
-    const chat = await webBusiness.chat("Lag en refusjon på 100 kroner av den siste stripe-betalingen.");
+    const chat = await web.chat("Lag en refusjon på 100 kroner av den siste stripe-betalingen.");
     expect(chat.status, chat.text).toBe(200);
     const turn = system.vendors.model.chatCalls.slice(before);
     expect(turn[0]?.identity).toBe("gemma-local");
     expect(turn[0]?.tools).toContain("finance_stripe__request_refund");
     const card = (chat.body as { confirmations?: Array<{ confirmation_id: string; tool: string }> }).confirmations ?? [];
     expect(card.map((c) => c.tool)).toEqual(["finance_stripe.request_refund"]);
+    const bound = await system.db.adminPool.query("SELECT parameters FROM action_confirmations WHERE confirmation_id = $1", [card[0]?.confirmation_id]);
+    expect(bound.rows[0]?.parameters).toMatchObject({ payment_intent_id: paid.intentId, memory_space: "business", tenant_id: owner.tenantId });
     expect(await rowsBy("stripe_refunds", "payment_intent_id", paid.intentId), "chatten alene lager ingen refusjon").toEqual([]);
     const draft = await decide(web, card[0]?.confirmation_id as string);
     expect(draft.status, draft.text).toBe(200);
@@ -238,8 +256,15 @@ describe(`${flow.id} pengehandling: klasse D med step-up, leverandør, tilbakele
     expect(wire()).toEqual({ intents: 1, refunds: 1 });
   });
 
-  flow.negative("uten step-up sendes ingenting: Telegram- og talekanalen får verken be om eller godkjenne, og en talegateway kan ikke påstå å være web (kanalbinding håndhevet)", async () => {
-    const id = await seedIntent("no-stepup", 12_300);
+  flow.negative("uten step-up opprettes og sendes ingenting: Telegram- og talekanalen får verken opprette, be om eller godkjenne, og en talegateway kan ikke påstå å være web (kanalbinding håndhevet)", async () => {
+    const id = await newIntent("no-stepup", 12_300);
+    const eventsAtCreation = await eventTypes(id);
+    const count = await intentCount();
+    for (const [device, channel] of [[telegramBridge, "telegram"], [voiceGateway, "voice"]] as const) {
+      const res = await createIntent(device, `no-stepup-${channel}`, 100);
+      expect([res.status, res.body], `opprette fra ${channel}`).toEqual([403, expect.objectContaining({ error: "step_up_required", reason: `step_up_required:channel_${channel}_not_allowed` })]);
+    }
+    expect(await intentCount()).toBe(count);
     const before = wire();
     for (const [device, channel] of [[telegramBridge, "telegram"], [voiceGateway, "voice"]] as const) {
       for (const action of ["preview", "request"] as const) {
@@ -263,12 +288,54 @@ describe(`${flow.id} pengehandling: klasse D med step-up, leverandør, tilbakele
     expect(await pendingIds(web), "et avslag forbruker ikke bekreftelsen").toContain(confirmationId);
     expect(wire()).toEqual(before);
     expect(await intent(id)).toMatchObject({ state: "draft", provider_ref: null });
-    expect(await eventTypes(id)).toEqual([]);
+    expect(await eventTypes(id)).toEqual(eventsAtCreation);
     expect((await decide(web, confirmationId, "reject")).status).toBe(200);
   });
 
+  flow.negative("nødbrems og fryst finance stopper opprettelsen før noe skrives, og den virker igjen når eieren slår dem av", async () => {
+    const control = async (action: string, parameters: Record<string, string>): Promise<void> => {
+      const res = await web.post("/executive/mutate", { grant_token: web.grantToken, action, parameters });
+      expect(res.status, `${action}: ${res.text}`).toBe(200);
+    };
+    const count = await intentCount();
+    for (const [on, onParameters, off, offParameters, reason] of [
+      ["activate_kill_switch", { reason: "sys-fi01" }, "deactivate_kill_switch", {}, "kill_switch_active"],
+      ["freeze_connector", { connector_id: "finance", reason: "sys-fi01" }, "unfreeze_connector", { connector_id: "finance" }, "connector_frozen"]
+    ] as const) {
+      await control(on, onParameters);
+      try {
+        const res = await createIntent(web, `braked-${reason}`, 1_000);
+        expect([res.status, res.body], `${reason}: ${res.text}`).toEqual([403, expect.objectContaining({ error: "tool_denied", reason })]);
+      } finally {
+        await control(off, offParameters);
+      }
+    }
+    expect(await intentCount()).toBe(count);
+    await newIntent("after-controls", 1_000);
+    expect(await intentCount()).toBe(count + 1);
+  });
+
+  flow.negative("chatten kan ikke lage en bekreftelse for en ukjent eller fremmed intensjon: tydelig avslag til modellen, ingen kort, ingen rad og ingenting til leverandøren", async () => {
+    const before = wire();
+    for (const [label, id] of [["ukjent", "fin-pi-sys-fi01-finnes-ikke"], ["fremmed", bForeign]] as const) {
+      system.vendors.model.script(
+        { kind: "tool_calls", calls: [{ name: "finance_stripe__request_refund", arguments: { idempotency_key: `refusjon-${label}`, payment_intent_id: id, amount_ore: 100, reason: "requested_by_customer" } }] },
+        { kind: "reply", text: "Jeg fant ikke betalingen (sys-fake)." }
+      );
+      const callsBefore = system.vendors.model.chatCalls.length;
+      const chat = await web.chat("Lag en refusjon på 1 krone av en stripe-betaling.");
+      expect(chat.status, chat.text).toBe(200);
+      expect((chat.body as { confirmations?: unknown[] }).confirmations ?? []).toEqual([]);
+      const toolMessage = system.vendors.model.chatCalls[callsBefore + 1]?.messages.find((m) => m.role === "tool");
+      expect(String(toolMessage?.content), label).toContain("ingen bekreftelse er laget");
+      expect(await rowsBy("stripe_refunds", "payment_intent_id", id), label).toEqual([]);
+    }
+    expect((await system.db.adminPool.query("SELECT 1 FROM action_confirmations WHERE parameters->>'payment_intent_id' = ANY($1)", [["fin-pi-sys-fi01-finnes-ikke", bForeign]])).rowCount).toBe(0);
+    expect(wire()).toEqual(before);
+  });
+
   flow.negative("eieren avslår: ingenting sendes, raden står som utkast, og en senere godkjenning av den avslåtte bekreftelsen finnes ikke", async () => {
-    const id = await seedIntent("rejected", 22_200);
+    const id = await newIntent("rejected", 22_200);
     const before = wire();
     const telegramBefore = system.vendors.telegram.sent.length;
     const confirmationId = await requestMoney({ tool: SUBMIT, payment_intent_id: id });
@@ -282,9 +349,12 @@ describe(`${flow.id} pengehandling: klasse D med step-up, leverandør, tilbakele
     expect(system.vendors.telegram.sent.length).toBe(telegramBefore);
   });
 
-  flow.tenantProbe("tenant b kan ikke se eller utløse eierens pengehandling: avvist som ikke-eier, ukjent bekreftelse, ingen rader hos b og ingenting til leverandøren", async () => {
-    const id = await seedIntent("tenant", 33_300);
-    const bOwn = await seedIntent("b-own", 1_000, tenantB);
+  flow.tenantProbe("tenant b kan ikke opprette, se eller utløse eierens pengehandling: avvist som ikke-eier, ukjent bekreftelse, ingen rader hos b og ingenting til leverandøren", async () => {
+    const id = await newIntent("tenant", 33_300);
+    const counts = [await intentCount(), await intentCount(tenantB)];
+    const create = await createIntent(bWeb, "b-takeover", 100);
+    expect([create.status, create.body], create.text).toEqual([403, expect.objectContaining({ error: "owner_only", reason: "finance_actions_require_owner" })]);
+    expect([await intentCount(), await intentCount(tenantB)]).toEqual(counts);
     const confirmationId = await requestMoney({ tool: SUBMIT, payment_intent_id: id });
     const before = wire();
     for (const action of ["preview", "request"] as const) {
@@ -297,7 +367,7 @@ describe(`${flow.id} pengehandling: klasse D med step-up, leverandør, tilbakele
     expect(takeover.status, takeover.text).toBe(404);
     expect(wire()).toEqual(before);
     expect(await intent(id)).toMatchObject({ state: "draft" });
-    expect((await seenByRuntime(tenantB, "payment_intents")).map((r) => r["payment_intent_id"])).toEqual([bOwn]);
+    expect((await seenByRuntime(tenantB, "payment_intents")).map((r) => r["payment_intent_id"])).toEqual([bForeign]);
     expect((await seenByRuntime(owner, "payment_intents")).map((r) => r["payment_intent_id"])).toEqual(expect.arrayContaining([id, paid.intentId]));
     for (const table of ["payment_intent_events", "stripe_refunds", "stripe_webhook_events", "tool_executions"]) {
       expect((await seenByRuntime(owner, table)).length, `eieren ser ${table}`).toBeGreaterThan(0);

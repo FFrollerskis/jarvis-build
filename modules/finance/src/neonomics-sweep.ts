@@ -4,6 +4,7 @@ import { inOrgRuntime, listBusinessTenantIds, orgRuntimeFailure, redactForLog, s
 import type { BankingService } from "./banking-service.ts";
 import { BankConsentNotActiveError } from "./banking-types.ts";
 import type { FinanceService } from "./service.ts";
+import { withOwnerFinanceTenant, type FinanceSweepOptions } from "./owner-scope.ts";
 
 export interface NeonomicsSweepResult {
   consents_verified: number;
@@ -38,9 +39,9 @@ const EMPTY_RESULT: NeonomicsSweepResult = {
  * fanges per steg) mens de RENT LOKALE stegene (avstemming/avvik) fortsatt
  * kjører - passiv integritet er aldri credential-gated.
  */
-export async function runNeonomicsSweepForAllTenants(pool: pg.Pool, banking: BankingService, finance: FinanceService, failures?: SweepFailureCollector): Promise<Record<string, NeonomicsSweepResult>> {
+export async function runNeonomicsSweepForAllTenants(pool: pg.Pool, banking: BankingService, finance: FinanceService, failures?: SweepFailureCollector, options: FinanceSweepOptions = {}): Promise<Record<string, NeonomicsSweepResult>> {
   // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
-  const tenantIds = await sweepTargets("neonomics-sweep", () => listBusinessTenantIds(pool, 200));
+  const tenantIds = await sweepTargets("neonomics-sweep", async () => withOwnerFinanceTenant(await listBusinessTenantIds(pool, 200), options.ownerFinanceTenantId));
   const results: Record<string, NeonomicsSweepResult> = {};
   for (const tenantId of tenantIds) {
     const result: NeonomicsSweepResult = structuredClone(EMPTY_RESULT);

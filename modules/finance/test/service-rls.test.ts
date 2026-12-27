@@ -9,9 +9,11 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import {
   FikenCredentialsUnavailableError,
   FinanceKillSwitchActiveError,
+  IdempotencyKeyConflictError,
   InvalidAccountCodeError,
   InvalidAmountError,
   InvalidCurrencyError,
+  UnsupportedCurrencyError,
   MissingCounterAccountError,
   MissingVendorProviderRefError,
   PaymentIntentAlreadySubmittedError,
@@ -118,6 +120,14 @@ describe("A: idempotent opprettelse (akseptansekriterium 1 - retry can never dou
     const all = await service.listPaymentIntents(TENANT_A, "business");
     expect(all.filter((i) => i.idempotency_key === key)).toHaveLength(1);
   });
+  it("en nøkkel som bare finnes i et annet rom er en konflikt (aldri en intern feil, aldri den andre raden)", async () => {
+    const key = `idem-other-room-${Math.random()}`;
+    await service.createPaymentIntent(TENANT_A, "personal", baseInput({ idempotency_key: key }));
+    const err = await service.createPaymentIntent(TENANT_A, "business", baseInput({ idempotency_key: key })).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(IdempotencyKeyConflictError);
+    expect((err as IdempotencyKeyConflictError).mismatchedFields).toEqual(["memory_space"]);
+    expect((await service.listPaymentIntents(TENANT_A, "business")).filter((i) => i.idempotency_key === key)).toHaveLength(0);
+  });
   it("oppretter et intent_created-event kun ved den FØRSTE (ekte) opprettelsen", async () => {
     const key = `idem-events-${Math.random()}`;
     const intent = await service.createPaymentIntent(TENANT_A, "business", baseInput({ idempotency_key: key }));
@@ -138,6 +148,17 @@ describe("B: deterministisk validering (akseptansekriterium 3 - feil format fang
   it("ugyldig valutakode kaster InvalidCurrencyError", async () => {
     await expect(service.createPaymentIntent(TENANT_A, "business", baseInput({ currency: "nok" }))).rejects.toThrow(InvalidCurrencyError);
     await expect(service.createPaymentIntent(TENANT_A, "business", baseInput({ currency: "NOKX" }))).rejects.toThrow(InvalidCurrencyError);
+  });
+  it("kun todesimalvalutaer godtas, for alle kallere (typet feil, ingen rad)", async () => {
+    const rows = async (): Promise<number> => (await adminPool.query("SELECT count(*)::int AS n FROM payment_intents")).rows[0]!["n"] as number;
+    for (const currency of ["NOK", "SEK", "DKK", "EUR", "USD", "GBP", "CHF"]) {
+      expect((await service.createPaymentIntent(TENANT_A, "business", baseInput({ currency }))).currency).toBe(currency);
+    }
+    const before = await rows();
+    for (const currency of ["JPY", "ISK", "KWD", "BHD", "PLN"]) {
+      await expect(service.createPaymentIntent(TENANT_A, "business", baseInput({ currency })), currency).rejects.toThrow(UnsupportedCurrencyError);
+    }
+    expect(await rows()).toBe(before);
   });
   it("ugyldig kontokode kaster InvalidAccountCodeError", async () => {
     await expect(service.createPaymentIntent(TENANT_A, "business", baseInput({ account_code: "abc" }))).rejects.toThrow(InvalidAccountCodeError);

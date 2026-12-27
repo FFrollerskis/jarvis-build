@@ -7,9 +7,9 @@ import {
 
 /**
  * FI-03: leverandørsynk -> avstemming -> avvik -> varsel til eierens Telegram, som de planlagte jobbene i en ekte api-prosess mot FakeWorld (Stripe, Telegram) og
- * ekte Postgres. Virksomhet A har en innsendt betaling leverandøren oppgir med et annet beløp, virksomhet B en som stemmer. Innsendingen er sådd (ingen HTTP-vei sender
- * inn betalinger for en virksomhets-tenant; FI-01 beviser eierens innsending). Klokken styres med `..._HOUR=0` og en slettet `scheduler_state`-rad per jobb; tidtakeren
- * fyres med `fireIntervals` og ventetiden etter en feilet kjøring kortes ved å flytte `retry_after`.
+ * ekte Postgres. Virksomhet A har en innsendt betaling leverandøren oppgir med et annet beløp, virksomhet B en som stemmer. Virksomhetenes innsendinger er sådd (ingen HTTP-vei sender
+ * inn betalinger for en virksomhets-tenant); eierens egen betaling (persontenanten) opprettes og sendes inn av eieren selv på `/finance/actions` (`JARVIS_FINANCE_OWNER_PAYMENTS=on`) og tas av de samme jobbene. Klokken styres
+ * med `..._HOUR=0` og en slettet `scheduler_state`-rad per jobb; tidtakeren fyres med `fireIntervals` og ventetiden etter en feilet kjøring kortes ved å flytte `retry_after`.
  *
  * Ikke bevist her: synkene mot Vipps, Neonomics og Wallester (ingen leverandør-fake).
  */
@@ -115,6 +115,8 @@ describe(`${flow.id} avstemming og utgiftsintegritet: planlagte jobber finner av
     await settleDailySchedulers(system.db.adminPool);
     api = await system.startApi({
       flags: {
+        JARVIS_STEPUP_CHANNEL_BINDING: "enforce",
+        JARVIS_FINANCE_OWNER_PAYMENTS: "on",
         JARVIS_STRIPE_SECRET_KEY: stripeKey,
         JARVIS_TELEGRAM_TOKEN: telegramToken,
         JARVIS_TELEGRAM_CHAT_ID: chatId,
@@ -202,6 +204,37 @@ describe(`${flow.id} avstemming og utgiftsintegritet: planlagte jobber finner av
     expect(alerts(), "et uendret åpent funn varsles ikke på nytt").toHaveLength(1);
     expect(await findings(bizA)).toHaveLength(1);
   }, 60_000);
+
+  flow.step("eierens egen betaling i persontenanten: opprettet, godkjent og sendt inn av eieren, synket og avstemt av de samme jobbene, med avvik til eierens Telegram", async () => {
+    const post = async (path: string, body: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      const res = await device.post(path, { grant_token: grant, ...body });
+      expect(res.status, res.text).toBe(200);
+      return (res.body as { data: Record<string, unknown> }).data;
+    };
+    const created = await post("/finance/actions", {
+      action: "create_payment_intent",
+      parameters: { idempotency_key: `sys-${flow.id.toLowerCase()}-eier`, purpose: "sys-fi03", amount_ore: 8_000, currency: "NOK", vendor_name: "Syntetisk mottaker", account_code: "6540", provider: "stripe" }
+    });
+    const intentId = String(created["payment_intent_id"]);
+    const requested = await post("/finance/actions", { action: "request", parameters: { tool: "finance.submit_payment_intent", payment_intent_id: intentId } });
+    await post("/confirmations", { action: "decide", parameters: { confirmation_id: requested["confirmation_id"], decision: "approve" } });
+    const [submittedRow] = await system.rows.of("payment_intents", owner.tenantId);
+    expect(submittedRow).toMatchObject({ payment_intent_id: intentId, state: "provider_acknowledged" });
+    const providerRef = String(submittedRow?.["provider_ref"]);
+    system.vendors.stripe.setIntentState(providerRef, { status: "succeeded", amount: 7_500 });
+    const alertsBefore = alerts().length;
+
+    completedNormally(await runJob(SYNC));
+    expect(providerReads()).toContain(`/v1/payment_intents/${providerRef}`);
+    expect(await intentRows(owner.tenantId)).toEqual([[intentId, "settled", "7500"]]);
+    completedNormally(await runJob(RECONCILE));
+    expect(await findings(owner.tenantId)).toEqual([["provider_amount_mismatch", "critical", "open", intentId]]);
+    const sent = alerts().slice(alertsBefore);
+    expect(sent.map((a) => a.chatId)).toEqual([chatId]);
+    expect(sent[0]?.text).toContain(`Finansavstemming (${owner.tenantId}): 1 nye/gjenåpnede funn (1 kritiske)`);
+    expect(sent[0]?.text).toContain(intentId);
+    for (const table of ["payment_intents", "finance_reconciliation_findings"]) expect((await seenByRuntime(bizB, table)).filter((r) => r["tenant_id"] === owner.tenantId), table).toEqual([]);
+  }, 90_000);
 
   flow.tenantProbe("virksomhet B er upåvirket og ser aldri A sitt: ingen funn eller varsel for B, A sine funn og utgiftsposter er usynlige under B sin RLS-kontekst", async () => {
     expect(await findings(bizB)).toEqual([]);

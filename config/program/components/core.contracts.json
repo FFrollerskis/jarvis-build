@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.25.0",
+    "version": "0.26.0",
     "schema_version": null,
     "files": [
       "packages/contracts/src/approval-v2.ts",
@@ -55,8 +55,8 @@
       "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:cb3d73aac1a981c49ab2e7b08b3c6e31bd774380c39733ddeaf681c3da39b5e8",
-    "changed_at": "2026-12-27T02:38:26.457Z"
+    "fingerprint": "sha256:02bb5fc3f06f3272b709b71d546e85bdbe091ee075a64d53b26a0434ce016c1b",
+    "changed_at": "2026-12-27T06:56:41.971Z"
   },
   "code_paths": [
     "packages/contracts"
@@ -88,6 +88,7 @@
     "Hendelseskonvolutt og korrelasjon ligger i core.event-contracts, feilkoder i dx.error-codes og programindeksen i program.canonical-index (alle i samme pakke).",
     "0.23.0: enhetstype-kontrakten (device-kind) fikk kanalregelen for hvilke kanaler som viser lagrede beskyttede data (WP-SECFIX19); ingen andre kontraktfiler er endret siden forrige fingeravtrykk.",
     "0.24.0: AI-grensens typer eksporteres fra pakken, og svaret på taleautorisasjonen kan bære grensens avgjørelse (WP-MC6b).",
-    "0.25.0: org-runtimens portkoder og revisjonstype (WP-MC9 del b) er flettet inn sammen med AI-grensens typer."
+    "0.25.0: org-runtimens portkoder og revisjonstype (WP-MC9 del b) er flettet inn sammen med AI-grensens typer.",
+    "0.26.0: step-up-bindingen fikk en syvende flagg-gruppe for eierens betalingsflyt (WP-WIRE-FIN); ingen eksisterende grupper er endret."
   ]
 }
