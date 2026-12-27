@@ -4,8 +4,8 @@ import { autonomyBindabilityOf } from "@jarvis/tool-gateway";
  * WP-G4 (D-466) fiks-runde, A-HIGH-1: EN delt, deterministisk og FAIL-CLOSED regel for hvilke handlinger eierens autonomi-binding (og dermed autonom ACT) aldri kan peke på: FYSISKE/kritiske handlinger.
  *
  * Bakgrunn: den autonome sveipe-identiteten (eier, api/active) har ikke en enhetssignert økt. G2s `critical_*`-handlinger nektes derfor av step-up, men de GAMLE klasse D-verktøyene `home-assistant.lock_set`/`alarm_set`
- * (registrert så lenge `JARVIS_PERSONAL_HOME_CRITICAL` er AV) har verken step-up, eier-krav eller mål-allowlist: en binding `home -> lock_set` ble utført autonomt og kunne låse opp døren. G4 gjør `suggest` i domenet `home`
- * nåbart (lekkasje, alarm, åpen port), så regelen må stå i koden - ikke i en antakelse om hvilke verktøy som er registrert.
+ * (registrert så lenge `JARVIS_PERSONAL_HOME_CRITICAL` er AV) hadde da verken step-up, eier-krav eller mål-allowlist: en binding `home -> lock_set` ble utført autonomt og kunne låse opp døren. De har step-up fra D-534 (b)
+ * (JARVIS-142), men fortsatt ikke eier-krav eller mål-allowlist. G4 gjør `suggest` i domenet `home` nåbart (lekkasje, alarm, åpen port), så regelen må stå i koden - ikke i en antakelse om hvilke verktøy som er registrert.
  *
  * WP-G4b fiks-runde 1 (FIX-9, review A LOW-2): ENHVER handling i de fysiske navnerommene (`home-assistant`, `car`) er stengt - også en LESE-handling. Tidligere sluppet navnerom-vakten kjente lese-handlinger gjennom (en egen allowlist), og da var
  * det kun K1-egenskapen (`autonomy_bindable`) og manifest-invarianten ved oppstart som stengte dem: en feilmerket `home-assistant.list_states` med `autonomy_bindable` kunne bindes og utføres. En lesing er aldri en autonom ACT, så det finnes

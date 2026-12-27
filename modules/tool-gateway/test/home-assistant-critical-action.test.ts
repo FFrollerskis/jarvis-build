@@ -30,7 +30,9 @@ import { ToolGateway, homeAssistantTools, type SecretProvider, type ToolTranspor
  * her brukes derfor en OWNER SOVEREIGN-identitet (ingen delegation_id, eier-
  * tenant i PolicyGateway sin authority-konfig) slik at hver test isolert kan
  * bevise preflight/readback-beviset uten å måtte generere en ny signert
- * godkjenning per scenario.
+ * godkjenning per scenario. D-534 (b) (JARVIS-142): handlingene har i tillegg
+ * eierens step-up, så identiteten er en ENHETSSIGNERT økt (step-up-avslagene
+ * selv bevises i wpsys9-legacy-home-step-up.test.ts).
  */
 
 let PORT = 0;
@@ -48,7 +50,7 @@ const ownerIdentity: IdentityContext = {
   session_id: "sess-ha-critical",
   device_id: "dev-pc",
   channel: "api",
-  auth_strength: "active"
+  auth_strength: "signed"
 };
 
 const secrets: SecretProvider = { name: "test", async get() { return "ha-token"; } };

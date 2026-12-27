@@ -8,7 +8,7 @@ import type { ToolDefinition, ToolTransport } from "./gateway.ts";
  * samtalemotor. Sikkerhetsautomasjoner (frostsikring, lekkasje, alarm) ligger
  * deterministisk i HA og virker uten sky/Jarvis/LLM - derfor tåler huset
  * skybrudd/romfeil (verifiseres fysisk mot ekte HA-instans, se D-37/status).
- * Lås/alarm er klasse D: signert godkjenning kreves UANSETT kanal, også tale.
+ * Lås/alarm er klasse D med step-up (D-534 (b), JARVIS-142): gatewayen nekter alt annet enn eierens enhetssignerte økt fra web, desktop, api eller mobil FØR preflight og kommando - også eierens tale-økt, bakgrunnsjobber og svakere økter. Eieren trenger ikke i tillegg et signert godkjenningsobjekt; delegater gjør det (uendret). Handlingene beholdes (D-41).
  */
 const record = (shape: z.ZodRawShape) => z.object(shape).strict() as unknown as z.ZodType<Record<string, JsonValue>>;
 const room = { site_id: z.string(), room_id: z.string() };
@@ -58,7 +58,7 @@ export function homeAssistantTools(transport: ToolTransport = new UnconfiguredHt
       // `postcondition_predicate` krever at readback FAKTISK viser den
       // tiltenkte `locked`-verdien.
       ...base, action: "lock_set", description: "Lås/lås opp dør (KRITISK)",
-      input_schema: record({ ...room, entity: z.string(), locked: z.boolean() }), capability_class: "D",
+      input_schema: record({ ...room, entity: z.string(), locked: z.boolean() }), capability_class: "D", step_up_required: true,
       preflight_action: "read_state", preflight_requires_target: true,
       postcondition_predicate: (after, parameters) => (after as { locked?: boolean } | null)?.locked === parameters["locked"],
       scopes: ["lock:call"], reversible: true, rollback_procedure: "sett motsatt låstilstand + varsle",
@@ -66,7 +66,7 @@ export function homeAssistantTools(transport: ToolTransport = new UnconfiguredHt
     },
     {
       ...base, action: "alarm_set", description: "Alarm av/på (KRITISK)",
-      input_schema: record({ ...room, armed: z.boolean() }), capability_class: "D",
+      input_schema: record({ ...room, armed: z.boolean() }), capability_class: "D", step_up_required: true,
       preflight_action: "read_state", preflight_requires_target: true,
       postcondition_predicate: (after, parameters) => (after as { armed?: boolean } | null)?.armed === parameters["armed"],
       scopes: ["alarm:call"], reversible: true, rollback_procedure: "sett forrige alarmtilstand + varsle",
