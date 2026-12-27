@@ -561,6 +561,15 @@ describe("modellens minneforslag: en ordrett gjentakelse og nivået", () => {
     expect(await items(content)).toMatchObject([{ sensitivity: "special", status: "active" }]);
   });
 
+  it("har eierens eget ønske mellomnivået (her en kontrakt), heves minnet fortsatt selv om emneordet ikke er eierens", async () => {
+    const session = await newSession();
+    const content = "kontrakten med kunden signeres fredag merke-v1";
+    await writerFor().propose(identityOf(session), { subject: "eieren.avtale.v1", content, owner_stated: true });
+    expect(await items(content)).toMatchObject([{ sensitivity: "sensitive", status: "active" }]);
+    await suggest(session, `husk at ${content}`, { subject: `eieren.${MARKER}.v1`, content }, history);
+    expect(await items(content)).toMatchObject([{ sensitivity: "special", status: "active" }]);
+  });
+
   it.each([["den vanlige mappingen", "m1", false], ["en mapping som sender modellens felt videre", "m2", true]])("modellen kan ikke selv be om at gjentakelsen beholder nivået (%s)", async (_name, tag, passthrough) => {
     const session = await newSession();
     const content = `porten er grønn merke-${tag}`;
