@@ -1,4 +1,5 @@
 import type { JsonValue } from "@jarvis/contracts";
+import { BOUND_DETAIL_MAX_CHARS, cardWouldRedact, sanitizeParameterValue } from "@jarvis/core";
 import { ownerTextSupports } from "@jarvis/memory";
 import { unquoted } from "./owner-stated-memory.ts";
 
@@ -145,6 +146,26 @@ export function ownerWordsOnly(value: string, ownerMessage: string | undefined):
   }
   const sent = words.filter((_, i) => picked[i]);
   return sent.length > 0 ? sent.join(" ") : undefined;
+}
+
+/**
+ * WP-SECFIX29: det kortet viser er det som sendes. Hver tekst (også nøstet, og feltnavnene) får NØYAKTIG kortets rensing (`sanitizeParameterValue`: linjeskift og doble mellomrom blir ett, `()<>[]` og backtick blir borte), og den rensede
+ * teksten er den som bindes og senere sendes. `undefined` = kortet ville skjult noe som hemmelighetsskanneren gjenkjenner (godkjenningen ville da sendt verdien uten at eieren så den): ingenting sendes og det lages ikke noe kort.
+ */
+export function asShownOnCard(parameters: Record<string, JsonValue>): Record<string, JsonValue> | undefined {
+  let hidden = false;
+  const text = (value: string, max: number): string => {
+    if (cardWouldRedact(value)) hidden = true;
+    return sanitizeParameterValue(value, max);
+  };
+  const walk = (value: JsonValue): JsonValue => {
+    if (typeof value === "string") return text(value, BOUND_DETAIL_MAX_CHARS + 1);
+    if (Array.isArray(value)) return value.map(walk);
+    if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([name, item]) => [text(name, 80), walk(item as JsonValue)]));
+    return value;
+  };
+  const shown = walk(parameters) as Record<string, JsonValue>;
+  return hidden ? undefined : shown;
 }
 
 export type TaintedReadDecision =

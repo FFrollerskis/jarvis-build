@@ -176,6 +176,12 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
         message: `${svc}${act} inneholder usynlige eller styrende tegn, og da kan ikke eieren se nøyaktig hva som godkjennes, så ingen forespørsel er sendt. Prøv én gang til med ren tekst uten slike tegn.`,
         retry: "with_corrected_parameters"
       };
+    // WP-SECFIX29: teksten i et utgående oppslag ser ut til å inneholde en hemmelighet. Kortet ville skjult den, så eieren kunne ikke sett hva som sendes: intet kort, ingenting sendt.
+    case "OUTBOUND_READ_SECRET_TEXT":
+      return {
+        message: `${svc}${act} inneholder noe som ser ut som en hemmelighet (for eksempel et passord, en nøkkel eller et kortnummer). Slikt sendes ikke til en ekstern tjeneste: ingen godkjenningsforespørsel er laget, og ingenting er sendt. Prøv uten den delen, eller si det til eieren.`,
+        retry: "with_corrected_parameters"
+      };
     case "TOOL_NOT_IN_MANIFEST":
       return { message: `${svc}${act} mangler i verktøymanifestet (intern konfigurasjonsfeil). Si det til Tobias; ikke prøv igjen.`, retry: "never" };
     case "credential_unavailable":

@@ -299,3 +299,80 @@ describe("utgående lesekall i en tur med ubetrodd innhold", () => {
     expect(w.asked).toEqual([]);
   });
 });
+
+describe("kortet viser nøyaktig det som sendes", () => {
+  // Fixturene bygges ved kjøring: ingen ekte-lignende verdier ligger i kildeteksten.
+  const run36 = (ch: string): string => ch.repeat(36);
+  const withSecret: ReadonlyArray<[string, string, () => Record<string, unknown>, () => string]> = [
+    ["en tokenlignende tekst i søket", "brave_search.web_search", () => ({ query: `feil ghp_${run36("b")}` }), () => run36("b")],
+    ["et passord i klartekst", "tavily.web_search", () => ({ query: `passord er ${"Sommer" + "2026!ekstra"}` }), () => "Sommer" + "2026"],
+    ["en lenke med nøkkel", "exa.find_similar", () => ({ url: `https://example.test/x?token=${"A1b2C3d4".repeat(5)}` }), () => "A1b2C3d4"],
+    ["en verdi som bare kortets rensing setter sammen", "brave_search.web_search", () => ({ query: `ghp_${"c".repeat(18)}()${"c".repeat(18)}` }), () => "c".repeat(18)],
+    // Skanneren treffer råteksten (kode på egen linje), men ikke den sammenslåtte linjen («123 kr» ser ut som et beløp): avslag likevel.
+    ["en sikkerhetskode som bare råteksten viser", "brave_search.web_search", () => ({ query: `CVC: ${"12" + "3"}\nkr` }), () => "CVC"],
+    ["en tokenlignende tekst i et feltnavn", "google_places.search_places", () => ({ query: "alfa", [`ghp_${run36("d")}`]: "x" }), () => run36("d")],
+    ["en tokenlignende tekst nøstet i en liste", "google_places.search_places", () => ({ query: "alfa", extra: [{ note: `ghp_${run36("e")}` }] }), () => run36("e")]
+  ];
+
+  it.each(withSecret)("%s: avslag uten kort, ingenting sendt", async (_label, key, make, marker) => {
+    const w = world();
+    const { executor } = await taintedTurn(w, "hva er nytt?");
+    const out = await run(executor, key, make());
+    expect(out.success).toBe(false);
+    expect(out.error_category).toBe("OUTBOUND_READ_SECRET_TEXT");
+    expect(w.asked).toEqual([]);
+    expect(sent(w.executed, key)).toEqual([]);
+    expect((out.output as { message: string }).message).toContain("hemmelighet");
+    expect(JSON.stringify(out)).not.toContain(marker());
+  });
+
+  it("linjeskift, ekstra mellomrom og ()<>[] og backtick: kortet viser den normaliserte teksten, og nøyaktig den bindes", async () => {
+    const w = world();
+    const { executor } = await taintedTurn(w, "hva er nytt?");
+    const out = await run(executor, "google_routes.get_directions", { origin: "alfa\n\nbeta   (gamma) [delta]", destination: "<epsilon>\t`zeta`" });
+    expect(out.error_category).toBe("CONFIRMATION_REQUIRED");
+    expect(w.asked[0]!.parameters).toEqual({ origin: "alfa beta gamma delta", destination: "epsilon zeta" });
+    expect((out.output as { detail: string }).detail).toBe("destination: epsilon zeta\norigin: alfa beta gamma delta");
+    expect(w.executed.filter((e) => e.tool_id === "google_routes")).toEqual([]);
+  });
+
+  it("etter godkjenning utføres det viste: samme kall igjen går gjennom med den normaliserte teksten", async () => {
+    const approved = new Set<string>();
+    const gate: ConfirmationGate = {
+      checkAndConsume: async (call) => {
+        const key = JSON.stringify(call.parameters);
+        if (approved.has(key)) return { ok: true, confirmation_id: "conf-1" };
+        approved.add(key);
+        return { ok: false, reason: "confirmation_required", confirmation_id: "conf-1" };
+      }
+    };
+    const w = world();
+    const turn = createTurnContext("web_chat", "hva er nytt?");
+    turn.taint.mark("untrusted_output:email.read_inbox");
+    const executor = w.executor(turn, gate);
+    const args = { query: "linje en\n  linje (to)" };
+    expect((await run(executor, "brave_search.web_search", args)).error_category).toBe("CONFIRMATION_REQUIRED");
+    expect((await run(executor, "brave_search.web_search", args)).success).toBe(true);
+    expect(sent(w.executed, "brave_search.web_search")).toEqual([{ query: "linje en linje to" }]);
+  });
+
+  it("uendret: usynlige tegn gir fortsatt sitt eget avslag, aldri en stille renset tekst", async () => {
+    const w = world();
+    const { executor } = await taintedTurn(w, "hva er nytt?");
+    const out = await run(executor, "brave_search.web_search", { query: `alfa${String.fromCodePoint(0x200b)}beta` });
+    expect(out.error_category).toBe("CONFIRMATION_HIDDEN_CHARACTERS");
+    expect(w.asked).toEqual([]);
+  });
+
+  it("gjelder bare utgående oppslag: en skrivehandling beholder linjeskift og parenteser i parameterne", async () => {
+    const w = world({ validate: false });
+    const slack: MeshToolMapping = { def: { name: "slack__notify", description: "x", input_schema: {} }, tool_id: "slack", action: "notify" };
+    const turn = createTurnContext("web_chat", "hei");
+    turn.taint.mark("untrusted_output:email.read_inbox");
+    const args = { channel: "#alfa", message: "linje en\n\nlinje (to)" };
+    const executor = w.executor(turn, undefined, [...surface, slack]);
+    const out = await executor.execute({ tool_call_id: "c-slack", tool_name: "slack__notify", arguments: args, provider: "scripted", model: "s" }, { tenant_id: "tenant-a", idempotency_key: "k-slack" });
+    expect(out.error_category).toBe("CONFIRMATION_REQUIRED");
+    expect(w.asked[0]!.parameters).toEqual(args);
+  });
+});

@@ -2,7 +2,7 @@ import type { ToolCallRequest, ToolDefinition as MeshToolDefinition, ToolResultM
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { MEMORY_SCOPED_TOOL_IDS, isUnknownOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
 import { ownerStatedMemory } from "./owner-stated-memory.ts";
-import { decideTaintedRead } from "./read-egress.ts";
+import { asShownOnCard, decideTaintedRead } from "./read-egress.ts";
 import type { JobContract, JsonValue, MemorySpace } from "@jarvis/contracts";
 import { bulkContentKeys, describeBoundCall, turnIsClean } from "@jarvis/core";
 import { SURFACE_TOOL_GRANTS, requiresConfirmationWhenTainted, scopeFieldsOf, type ToolManifest } from "./tool-manifest.ts";
@@ -614,12 +614,22 @@ export class MeshToolExecutor {
         // WP-SECFIX1 (F9): masseinnhold (filinnhold, regnearkverdier) kan vises som sammendragslinje KUN i en REN tur. I en tur med ubetrodd innhold er det strenge kortet det eneste som finnes.
         // Fiksrunde 2 (F6): to ledd som hvert for seg må holde: turen er ikke tainted, OG hver grunn i listen er kjent ren (`turnIsClean` er en positiv liste, så en ukjent grunn gir det strenge kortet).
         const cleanTurn = turn?.taint?.tainted !== true && turnIsClean(reasons);
-        const bound = describeBoundCall(parameters as Record<string, JsonValue>, { allowBulkDigest: cleanTurn, tool_id: mapped.tool_id, action: mapped.action });
-        if (!bound.ok) {
-          if (bound.reason === "hidden_characters") return this.failure(call, "CONFIRMATION_HIDDEN_CHARACTERS", at, failCtx);
-          if (bound.reason === "too_complex_for_card") return this.failure(call, "CONFIRMATION_TOO_COMPLEX_FOR_CARD", at, failCtx);
+        const describe = () => describeBoundCall(parameters as Record<string, JsonValue>, { allowBulkDigest: cleanTurn, tool_id: mapped.tool_id, action: mapped.action });
+        const cardDenied = (reason: "hidden_characters" | "too_complex_for_card" | "too_large_for_card") => {
+          if (reason === "hidden_characters") return this.failure(call, "CONFIRMATION_HIDDEN_CHARACTERS", at, failCtx);
+          if (reason === "too_complex_for_card") return this.failure(call, "CONFIRMATION_TOO_COMPLEX_FOR_CARD", at, failCtx);
           const blockedByTaint = !cleanTurn && bulkContentKeys(mapped.tool_id, mapped.action).some((k) => k in (parameters as Record<string, unknown>));
           return this.failure(call, "CONFIRMATION_TOO_LARGE_FOR_CARD", at, blockedByTaint ? { ...failCtx, bulk_blocked_by_taint: true } : failCtx);
+        };
+        let bound = describe();
+        if (!bound.ok) return cardDenied(bound.reason);
+        // WP-SECFIX29: et utgående oppslag binder og sender NØYAKTIG det kortet viser. Tekst kortet ville skjult (en hemmelighet) sendes aldri.
+        if (outboundRead) {
+          const shown = asShownOnCard(parameters as Record<string, JsonValue>);
+          if (shown === undefined) return this.failure(call, "OUTBOUND_READ_SECRET_TEXT", at, failCtx);
+          parameters = shown;
+          bound = describe();
+          if (!bound.ok) return cardDenied(bound.reason);
         }
         const check = gate
           ? await gate.checkAndConsume({ tool_id: mapped.tool_id, action: mapped.action, parameters: parameters as Record<string, JsonValue> }, identity, reasons, { allowBulkDigest: cleanTurn })
