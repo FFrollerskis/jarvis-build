@@ -30,8 +30,9 @@ alle talte oppslag.
 - Tale: det du sier i samme tur teller omtrent som skrevne ord. Oppslaget venter likevel på godkjenning (i chatten eller dashbordet) når ordene har sifre eller tallord, lenker, e-postadresser eller
   stier, når et innholdsord også kan ha blitt lest opp i en av de tre siste talte turene i samtalen (alt Jarvis sendte, ikke bare sluttsvaret), når meldingen er avspilt på nytt, eller når ekkovakten er av
   (`JARVIS_VOICE_ECHO_WINDOW_MS=0`).
-- Sammenligningen er med vilje romslig. Den ser bort fra aksenter, usynlige tegn, emoji, formatering og bokstaver som ligner latinske, deler ord ved tall, bindestrek og andre tegn, og tar med naboord skrevet
-  sammen og ord stavet bokstav for bokstav. Et ord fra fire tegn teller også når det står inne i et annet ord, og omvendt. Derfor kan det av og til komme et kort for et vanlig ord.
+- Sammenligningen er med vilje romslig. Den ser bort fra aksenter, usynlige tegn, emoji, formatering og bokstaver som ligner latinske, regner ø som o og æ som a, deler ord ved tall, bindestrek og andre tegn, og
+  tar med naboord skrevet sammen og ord stavet bokstav for bokstav. Et ord fra fire tegn teller også når det står inne i et annet ord, og omvendt. Derfor får også oppslag som ikke har noe med de siste svarene å
+  gjøre, av og til et kort.
 - Tale: det samme gjelder når det ikke kan avgjøres hva som ble lest opp: etter omstart av API-et (eller på en annen instans), etter en skrevet melding i samme samtale (også «ny samtale»), etter en avbrutt
   eller ufullført tur, etter at en bakgrunnsjobb har levert et svar i samtalen, eller når et av de tre siste talte svarene var svært langt. Det huskes bare i API-ets minne, for et begrenset antall samtaler.
   Når en tur er fullført, virker tale som vanlig igjen (etter et svært langt svar først når det ikke lenger er blant de tre siste).

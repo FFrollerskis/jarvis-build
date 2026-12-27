@@ -656,8 +656,47 @@ describe("tale: eierens tale i gjeldende tur", () => {
     ["småord slått sammen regnes ikke", "Skogen", "Det er en fin tur, og en lang."],
     ["et langt småord regnes ikke", "ikkevoldssenteret", "Det går ikke."],
     ["småord med å regnes ikke", "pizza på torget", "Det ligger på bordet."],
-    ["en bit midt i flere ord teller ikke", "terentu", "Det er en tur i dag."]
+    ["en bit midt i flere ord teller ikke", "terentu", "Det er en tur i dag."],
+    ["norske pronomen, hjelpeverb og spørreord", "hvor kan jeg kjøpe ski", "Det kan jeg ikke vite, men hvor du er nå vet vi."],
+    ["engelske pronomen, hjelpeverb og spørreord", "how would you fix a bike", "Here is what you could do, and how they would help."]
   ])("%s: uten bekreftelse", async (_label, query, lastReply) => {
     await expectSent(query, lastReply);
+  });
+
+  /** Hvert småord for seg: står bare det (og «og») både hos eieren og i det opplest, hindrer det ikke oppslaget. */
+  const SMALL_WORDS = [
+    "jeg du hun vi dere dem meg deg seg oss henne hennes deres min din mitt ditt selv denne dette disse noe noen ingen alt",
+    "hva hvor hvordan hvorfor når hvem hvilken hvilket hvilke kan kunne vil skulle må burde hadde vært blir ble blitt bli her der nå også etter ut opp",
+    "you he she we they me them him my your his its our their what where when why how which whom whose this that these those there here",
+    "was were been had did does could would shall should"
+  ].join(" ").split(" ");
+  it.each(SMALL_WORDS)("«%s» er et småord: uten bekreftelse", async (word) => {
+    await expectSent(`${word} sykkelverksted`, `Og ${word}.`);
+  });
+
+  /** Innholdsord gir fortsatt kort, også de som foldes likt med et vanlig kort ord. Derfor er «har», «skal», «han» og «bare» ikke småord («var» og «alle» heller ikke, se radene over). */
+  it.each<[string, string, string]>([
+    ["innholdsord mellom småord", "sykkel", "Du kan ha en sykkel her."],
+    ["småord slått sammen med et innholdsord", "herberge", "Det er her Berge ligger."],
+    ["engelsk innholdsord mellom småord", "bike shop", "You could buy a bike there."],
+    ["«hår» delt i det opplest", "hår", "Det heter Hå-r."],
+    ["«skål» inne i et lengre ord", "skål", "Det står en drikkeskål her."],
+    ["«bære» inne i et lengre ord", "bære", "Det handler om bærekraft."],
+    ["«hån» bøyd i det opplest", "hån", "Der står hanen."]
+  ])("%s: bekreftelse", async (_label, query, lastReply) => {
+    await expectConfirmation(query, lastReply);
+  });
+
+  it.each<[string, string, string]>([
+    ["ö lest opp, ø hos eieren", "Gøteborg", "Toget går til Göteborg."],
+    ["ø lest opp, ö hos eieren", "Göteborg", "Toget går til Gøteborg."],
+    ["ø hos eieren, ö lest opp i en sammenskriving", "Malmø", "Neste tog går fra Malmö-terminalen."],
+    ["ø lest opp, o hos eieren", "Tromso", "Vi flyr til Tromsø."],
+    ["æ hos eieren, ä lest opp", "Jæmtland", "Hytta ligger i Jämtland."],
+    ["ä hos eieren, æ lest opp", "Jämtland", "Hytta ligger i Jæmtland."],
+    ["stor Ø i det opplest", "Goteborg", "Toget går til GØTEBORG."],
+    ["stor Æ i det opplest", "Jamtland", "Hytta ligger i JÆMTLAND."]
+  ])("bokstavfolding, %s: bekreftelse", async (_label, query, lastReply) => {
+    await expectConfirmation(query, lastReply);
   });
 });
