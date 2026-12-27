@@ -493,7 +493,8 @@ export class LlmExtractionAdapter implements ExtractionAdapter {
     return parsed.data.candidates.flatMap((c): MemoryCandidate[] => {
       const same = byContent.get(normalizeContent(c.content));
       const type = same?.type ?? c.type;
-      const subject = same?.subject ?? normalizeSubject(c.subject, c.content);
+      // Et emne modellen gjentar tegn for tegn fra hintene beholdes: normaliseringen ville ødelagt suffikset til et forslag (`#quarantined-`).
+      const subject = same?.subject ?? existing.find((e) => e.type === type && e.subject === c.subject.trim())?.subject ?? normalizeSubject(c.subject, c.content);
       // D-386: INVALIDATE er kun gyldig mot et EKSISTERENDE minne (deterministisk sjekk - modellen kan ikke «glemme» noe som ikke finnes).
       if (c.op === "INVALIDATE" && !existingKeys.has(`${type}\u0000${subject}`)) return [];
       // D-428: ADD-kandidater må kunne spores til eierens egne ord i den siste ytringen (ikke assistentens tidligere svar).

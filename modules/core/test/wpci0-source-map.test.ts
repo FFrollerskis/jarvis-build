@@ -259,11 +259,16 @@ describe("sletteflate: hver kilde peker på det som faktisk finnes i sletteplane
     expect(baseline.get("audit_events")).toBe("APPEND_ONLY_EVIDENCE");
   });
 
+  /** Plan-rader der planen tømmer raden i stedet for å slette den: tabellen navngis bare i en bokstavelig `UPDATE <tabell> SET` (skrivevakten krever bokstavelig SQL). */
+  const CLEARED_IN_PLAN: ReadonlySet<string> = new Set(["tasks"]);
+  const handledByPlan = (table: string): boolean =>
+    CLEARED_IN_PLAN.has(table) ? [...planLiterals].some((l) => l.startsWith(`UPDATE ${table} SET `)) : planLiterals.has(table);
+
   it("plan_row: tabellen er en eksakt streng i sletteplanen; append_only_debt og operational_debt: ført som gjeld i d395 og IKKE i planen; not_tenant_scoped: ingen tenant_id", () => {
     for (const s of tableSources) {
       switch (s.erasure) {
         case "plan_row":
-          expect(planLiterals.has(s.ref), `${s.ref} i plan.ts`).toBe(true);
+          expect(handledByPlan(s.ref), `${s.ref} i plan.ts`).toBe(true);
           expect(baseline.has(s.ref), `${s.ref} skal ikke også stå som gjeld`).toBe(false);
           break;
         case "append_only_debt":

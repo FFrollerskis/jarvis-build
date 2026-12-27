@@ -288,6 +288,27 @@ function pausedWriter(): { writer: MemoryWriter; reached: Promise<void>; release
   return { writer: new MemoryWriter(pool, embeddings, extractor, policy), reached, release };
 }
 
+/** En skriver der `between` kjøres rett før ugyldiggjøringen leser raden `itemId`, altså etter at «glem» har slått opp de gjeldende radene. */
+function interruptedWriter(itemId: string, between: () => Promise<unknown>): { writer: MemoryWriter; interrupted: () => boolean } {
+  let fired = false;
+  const pool = {
+    connect: async () => {
+      const client = await app.connect();
+      return {
+        query: async (text: string, values?: unknown[]) => {
+          if (!fired && values?.[0] === itemId && text.includes("SELECT version, subject, content, valid_from, sensitivity FROM memory_items")) {
+            fired = true;
+            await between();
+          }
+          return client.query(text, values);
+        },
+        release: (err?: Error) => client.release(err)
+      } as unknown as pg.PoolClient;
+    }
+  } as unknown as pg.Pool;
+  return { writer: new MemoryWriter(pool, embeddings, extractor, policy), interrupted: () => fired };
+}
+
 /** Venter til en lås av denne typen ikke er gitt: `advisory` = skrivingen står i kø, `transactionid` = den venter på en radlås. */
 async function untilWaiting(locktype: "advisory" | "transactionid"): Promise<void> {
   const deadline = Date.now() + 20_000;
@@ -350,7 +371,7 @@ describe("delte rom: samtidige skrivinger av samme emne", { timeout: 120_000 }, 
     expect(active.length).toBe(kind === "glemsel" ? 1 : 2);
   });
 
-  it("søkets «sist brukt»-oppdatering venter aldri på en rad en skriving holder, så søket og skrivingen kan ikke låse hverandre", async () => {
+  it("søkets «sist brukt»-oppdatering hopper over en rad en skriving holder, så søket og skrivingen ikke låser hverandre", async () => {
     await tell(A, "home", "kokeplate", "Kokeplata står på fire.");
     await tell(B, "home", "kokeplate", "Kokeplata står på fem.");
     const counted = async (): Promise<number[]> =>
@@ -378,6 +399,83 @@ describe("delte rom: samtidige skrivinger av samme emne", { timeout: 120_000 }, 
     expect((await searching!).map((r) => r.content)).toEqual(expect.arrayContaining(["Kokeplata står på fire.", "Kokeplata står på fem."]));
     // Bare raden ingen skriving holdt ble talt.
     expect((await counted()).map((n, i) => n - before[i]!)).toEqual([1, 0]);
+  });
+
+  /**
+   * En gjenfinning der transaksjonen har egen, lang `lock_timeout` («61s», lengre enn testens frist), og der «sist brukt» kan sove før raden låses (så andre rekker
+   * å endre den etter at setningen har tatt øyeblikksbildet sitt). Noterer fristen rett før COMMIT.
+   */
+  function watchedSearch(sleepSeconds = 0): { retriever: MemoryRetriever; timeoutAtCommit: () => string | undefined } {
+    let atCommit: string | undefined;
+    let slowed = sleepSeconds === 0;
+    const pool = {
+      connect: async () => {
+        const client = await app.connect();
+        return {
+          query: async (text: string, values?: unknown[]) => {
+            if (text === "BEGIN") {
+              await client.query(text);
+              return client.query("SET LOCAL lock_timeout = '61s'");
+            }
+            if (text === "COMMIT") atCommit = (await client.query<{ value: string }>("SELECT current_setting('lock_timeout') AS value")).rows[0]!.value;
+            if (sleepSeconds > 0 && text.includes("FOR NO KEY UPDATE")) {
+              const slow = text.replace("= ANY($1) FOR NO KEY UPDATE", `= ANY($1) AND pg_sleep(${sleepSeconds}) IS NOT NULL FOR NO KEY UPDATE`);
+              slowed = slow !== text;
+              return client.query(slow, values);
+            }
+            return client.query(text, values);
+          },
+          release: (err?: Error) => client.release(err)
+        } as unknown as pg.PoolClient;
+      }
+    } as unknown as pg.Pool;
+    return { retriever: new MemoryRetriever(pool, embeddings), timeoutAtCommit: () => (slowed ? atCommit : "setningen ble ikke forsinket") };
+  }
+
+  const accessCount = async (id: string): Promise<number> => (await rows<{ n: number }>("SELECT access_count AS n FROM memory_items WHERE memory_item_id = $1", [id]))[0]!.n;
+
+  it("en vellykket «sist brukt»-oppdatering lar transaksjonens `lock_timeout` stå", async () => {
+    const row = await tell(A, "home", "frist", "Zzfristen gjelder fortsatt.");
+    const search = watchedSearch();
+    const found = await search.retriever.search(identity(A, "home"), { spaces: ["home"], query: "Zzfristen", kinds: ["item"], limit: 1 });
+    expect(found.map((r) => r.memory_item_id)).toEqual([row.memory_item_id]);
+    expect(await accessCount(row.memory_item_id)).toBe(1);
+    expect(search.timeoutAtCommit()).toBe("61s");
+  });
+
+  it("har raden fått en oppdateringskjede underveis, gir søket opp «sist brukt» i stedet for å vente på skrivingen", async () => {
+    const row = await tell(A, "home", "kjede", "Zzkjeden henger i boden.");
+    const search = watchedSearch(2);
+    const holder = await admin.connect();
+    const writing = await admin.connect();
+    let waited: NodeJS.Timeout | undefined;
+    let searching: Promise<Array<{ memory_item_id: string }>> | undefined;
+    try {
+      searching = search.retriever.search(identity(A, "home"), { spaces: ["home"], query: "Zzkjeden", kinds: ["item"], limit: 1 });
+      searching.catch(() => undefined);
+      const deadline = Date.now() + 20_000;
+      while ((await rows<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND query LIKE '%last_accessed_at%'"))[0]!.n === 0) {
+        if (Date.now() > deadline) throw new Error("søket kom aldri til «sist brukt»");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      // En nøkkellås (slik fremmednøkkelsjekken tar), en fullført endring og en pågående endring: raden har nå en oppdateringskjede.
+      await holder.query("BEGIN");
+      await holder.query("SELECT 1 FROM memory_items WHERE memory_item_id = $1 FOR KEY SHARE", [row.memory_item_id]);
+      await admin.query("UPDATE memory_items SET has_conflict = true WHERE memory_item_id = $1", [row.memory_item_id]);
+      await writing.query("BEGIN");
+      await writing.query("UPDATE memory_items SET has_conflict = false WHERE memory_item_id = $1", [row.memory_item_id]);
+      const found = await Promise.race([searching, new Promise<never>((_, reject) => { waited = setTimeout(() => reject(new Error("søket venter på skrivingen")), 15_000); })]);
+      expect(found.map((r) => r.memory_item_id)).toEqual([row.memory_item_id]);
+    } finally {
+      clearTimeout(waited);
+      await writing.query("ROLLBACK");
+      await holder.query("ROLLBACK");
+      writing.release();
+      holder.release();
+      await searching?.catch(() => undefined);
+    }
+    expect(await accessCount(row.memory_item_id)).toBe(0);
+    expect(search.timeoutAtCommit()).toBe("61s");
   });
 });
 
@@ -500,9 +598,20 @@ describe("«glem» etter dagskonsolideringen", { timeout: 120_000 }, () => {
     const named = "Glem navnet på hunden.";
     forgetting(named, "Balder");
     expect(await say(A, "home", named)).toEqual([{ op: "INVALIDATE", memory_item_id: dog }]);
-    const long = "I går kveld ryddet vi lenge i garasjen sammen med naboene, ungene lekte ute, middagen ble sen, det regnet, og forresten: sykkelen er solgt, så glem den.";
+    // En svært lang tale-ytring: det viktige kommer etter mange andre innholdsord.
+    const filler = Array.from({ length: 80 }, (_, n) => `småprat${n}`).join(" ");
+    const long = `I går kveld ryddet vi lenge i garasjen sammen med naboene, ungene lekte ute, middagen ble sen, det regnet, ${filler}, og forresten: sykkelen er solgt, så glem den.`;
     forgetting(long, "sykkel");
     expect(await say(A, "home", long)).toEqual([{ op: "INVALIDATE", memory_item_id: bike }]);
+  });
+
+  it("ord med aksent finnes i arkivsøket", async () => {
+    const day = "2026-02-18";
+    const avenue = await episodic(A, "home", day, "tur", "Vi går tur i en allé.");
+    await consolidate("home", day);
+    const line = "Glem det med alléen, den er felt.";
+    forgetting(line, "allé");
+    expect(await say(A, "home", line)).toEqual([{ op: "INVALIDATE", memory_item_id: avenue }]);
   });
 
   it("«glem» tar med et godkjent forslag om emnet og føres på den arkiverte hovedraden, uten å merke andre", async () => {
@@ -522,6 +631,120 @@ describe("«glem» etter dagskonsolideringen", { timeout: 120_000 }, () => {
     expect(result.status, result.error).toBe("completed");
     const state = await rows<{ id: string; status: string }>("SELECT memory_item_id AS id, status FROM memory_items WHERE memory_item_id = ANY($1)", [[painted, proposal.memory_item_id]]);
     expect(Object.fromEntries(state.map((x) => [x.id, x.status]))).toEqual({ [painted]: "invalidated", [proposal.memory_item_id]: "invalidated" });
+  });
+
+  /** Et forslag om emnet (ubetrodd kilde) som eieren har godkjent: et aktivt søsken av hovedraden, datert til `day`. */
+  const approved = async (space: MemorySpace, day: string, subject: string, content: string, type: "semantic" | "episodic" = "episodic"): Promise<string> => {
+    const proposal = await writer.apply(identity(A, space), { kind: "tool", ref: `memory.propose:ses-${A}`, trust: "untrusted" }, { space, type, subject, content, confidence: 0.9, entities: [] }, { observedAt: `${day}T12:00:00Z` });
+    expect(await writer.promoteFromQuarantine(identity(A, space), space, proposal.memory_item_id)).toBe(true);
+    return proposal.memory_item_id;
+  };
+  const statuses = async (ids: string[]): Promise<Record<string, string>> =>
+    Object.fromEntries((await rows<{ id: string; status: string }>("SELECT memory_item_id AS id, status FROM memory_items WHERE memory_item_id = ANY($1)", [ids])).map((x) => [x.id, x.status]));
+  const eraseB = async (): Promise<void> => {
+    const result = await svc.executeErasure({ scope: { type: "person", tenant_id: T, person_id: B }, requestId: `req-rom-${randomUUID()}`, identity: identity(A, "personal") });
+    expect(result.status, result.error).toBe("completed");
+  };
+
+  it("«glem» føres på hver egne arkiverte rad om emnet, også et godkjent forslag", async () => {
+    const day = "2026-02-20";
+    const main = await episodic(A, "business", day, "gjerde", "Jeg har malt gjerdet blått.");
+    const sibling = await approved("business", day, "gjerde", "Gjerdet er malt grønt.");
+    await episodic(B, "business", day, "besok.gjerde", "Jeg var innom og så gjerdet.");
+    await consolidate("business", day);
+    expect(await forget(A, "business", "gjerde", "episodic")).toEqual({ op: "INVALIDATE", memory_item_id: main });
+    for (const id of [main, sibling]) expect(await lastInvalidation(id)).toBe("owner_negation");
+    await eraseB();
+    expect(await statuses([main, sibling])).toEqual({ [main]: "invalidated", [sibling]: "invalidated" });
+  });
+
+  it("«glem» med en gjeldende hovedrad føres også på et arkivert forslag om emnet", async () => {
+    const day = "2026-02-22";
+    const main = await episodic(A, "business", day, "portmaling", "Jeg har malt porten rød.");
+    const sibling = await approved("business", day, "portmaling", "Porten er malt gul.");
+    await episodic(B, "business", day, "besok.port", "Jeg var innom og så porten.");
+    await consolidate("business", day);
+    // Hovedraden sies på nytt og er gjeldende igjen; forslaget står fortsatt arkivert.
+    expect(await writer.apply(identity(A, "business"), { kind: "conversation", ref: `ses-${A}`, trust: "trusted" }, { space: "business", type: "episodic", subject: "portmaling", content: "Porten er malt rød på nytt.", confidence: 0.9, entities: [] })).toMatchObject({ memory_item_id: main });
+    expect(await statuses([main, sibling])).toEqual({ [main]: "active", [sibling]: "invalidated" });
+    expect(await forget(A, "business", "portmaling", "episodic")).toEqual({ op: "INVALIDATE", memory_item_id: main });
+    expect(await lastInvalidation(sibling)).toBe("owner_negation");
+    await eraseB();
+    expect(await statuses([main, sibling])).toEqual({ [main]: "invalidated", [sibling]: "invalidated" });
+  });
+
+  const archive = (space: MemorySpace, id: string) => writer.invalidate(identity("system-memory-retention", space), space, id, "consolidated_into_daily_summary");
+
+  it("arkiveres en rad mens «glem» pågår, føres glemselen på den likevel, og de andre radene tas med", async () => {
+    const day = "2026-03-04";
+    const main = await episodic(A, "business", day, "lykt", "Vi har en lykt i boden.");
+    const sibling = await approved("business", day, "lykt", "Lykta er blå.");
+    const door = await episodic(B, "business", day, "lykt", "Jeg har en lykt i gangen.");
+    // Konsolideringen tar hovedraden etter oppslaget, før den ugyldiggjøres.
+    const racing = interruptedWriter(main, async () => {
+      await summaries.generateDaily(identity("system-memory-retention", "business"), "business", day);
+      await archive("business", main);
+    });
+    expect(await racing.writer.invalidateBySubject(identity(A, "business"), "business", "episodic", "lykt", "owner_negation")).toEqual({ op: "INVALIDATE", memory_item_id: sibling });
+    expect(racing.interrupted()).toBe(true);
+    for (const id of [main, sibling]) expect(await lastInvalidation(id)).toBe("owner_negation");
+    expect((await crossAudit(door)).map((a) => a.type)).not.toContain("memory.cross_person_negation");
+    await eraseB();
+    expect(await statuses([main, sibling])).toEqual({ [main]: "invalidated", [sibling]: "invalidated" });
+  });
+
+  it("er den eneste gjeldende raden arkivert underveis, svarer «glem» likevel at den er glemt", async () => {
+    const only = (await tell(A, "home", "stige", "Stigen henger i boden.")).memory_item_id;
+    const racing = interruptedWriter(only, () => archive("home", only));
+    expect(await racing.writer.invalidateBySubject(identity(A, "home"), "home", "semantic", "stige", "owner_negation")).toEqual({ op: "INVALIDATE", memory_item_id: only });
+    expect(racing.interrupted()).toBe(true);
+    expect(await lastInvalidation(only)).toBe("owner_negation");
+  });
+
+  it("andre feil under «glem» kastes videre, og resten av radene røres ikke", async () => {
+    const main = (await tell(A, "home", "bøtte", "Bøtta står i gangen.")).memory_item_id;
+    const sibling = await approved("home", "2026-03-06", "bøtte", "Bøtta er rød.", "semantic");
+    const failing = interruptedWriter(main, () => Promise.reject(new Error("lageret svarer ikke")));
+    await expect(failing.writer.invalidateBySubject(identity(A, "home"), "home", "semantic", "bøtte", "owner_negation")).rejects.toThrow("lageret svarer ikke");
+    expect(await statuses([main, sibling])).toEqual({ [main]: "active", [sibling]: "active" });
+  });
+
+  it("«glem» om ett emne tar ikke egne emner som bare begynner likt", async () => {
+    const day = "2026-02-24";
+    const canoe = await episodic(A, "business", day, "kano", "Vi har en kano på land.");
+    const colour = await episodic(A, "business", day, "kano.farge", "Kanoen er grønn.");
+    const plural = await episodic(A, "business", day, "kanoer", "Vi padler med to kanoer.");
+    await episodic(B, "business", day, "besok.kano", "Jeg var innom og så kanoen.");
+    await consolidate("business", day);
+    const weight = await episodic(A, "business", day, "kano.vekt", "Kanoen veier tjue kilo.");
+    expect(await forget(A, "business", "kano", "episodic")).toEqual({ op: "INVALIDATE", memory_item_id: canoe });
+    for (const id of [colour, plural]) expect(await lastInvalidation(id)).toBe("consolidated_into_daily_summary");
+    await eraseB();
+    const state = await statuses([canoe, colour, plural, weight]);
+    expect({ canoe: state[canoe], colour: state[colour], plural: state[plural], weight: state[weight] }).toEqual({ canoe: "invalidated", colour: "active", plural: "active", weight: "active" });
+  });
+
+  it("svarer modellen «glem» med det viste emnet til et godkjent forslag, glemmes nettopp forslaget", async () => {
+    const main = await tell(A, "home", "port.farge", "Porten er rød.");
+    const sibling = await approved("home", "2026-02-26", "port.farge", "Porten er oransje.", "semantic");
+    const line = "Glem at porten er oransje.";
+    script.set(line, (find) => [{ type: "semantic", subject: find("oransje").subject, content: "Oransje port.", confidence: 0.9, op: "INVALIDATE" }]);
+    expect(await say(A, "home", line)).toEqual([{ op: "INVALIDATE", memory_item_id: sibling }]);
+    expect(seen.get(line)!.find((h) => h.content.includes("oransje"))!.subject).toMatch(/#quarantined-[0-9a-f]{8}$/);
+    expect(await statuses([main.memory_item_id, sibling])).toEqual({ [main.memory_item_id]: "active", [sibling]: "invalidated" });
+  });
+
+  it("det samme gjelder når det godkjente forslaget alt er arkivert: det glemmes, og bare det", async () => {
+    const day = "2026-02-28";
+    const main = await episodic(A, "home", day, "skjerm.farge", "Skjermen er hvit.");
+    const sibling = await approved("home", day, "skjerm.farge", "Skjermen er svart.");
+    await episodic(B, "home", day, "besok.skjerm", "Jeg var innom og så skjermen.");
+    await consolidate("home", day);
+    const line = "Glem at skjermen er svart.";
+    forgetting(line, "svart");
+    expect(await say(A, "home", line)).toEqual([{ op: "INVALIDATE", memory_item_id: sibling }]);
+    await eraseB();
+    expect(await statuses([main, sibling])).toEqual({ [main]: "active", [sibling]: "invalidated" });
   });
 });
 
