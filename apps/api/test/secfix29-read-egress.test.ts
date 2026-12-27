@@ -283,6 +283,25 @@ describe("utgående lesekall i en tur med ubetrodd innhold", () => {
     expect(decide("google_routes.get_directions", { origin: "pizzasteder", destination: "Oslo" })).toEqual({ kind: "confirm" });
   });
 
+  const PAREN = "https://example.org/wiki/Alfa_(beta)";
+  it.each<[string, string, string]>([
+    ["en lenke med parentes til slutt", `finn sider som ligner ${PAREN}`, PAREN],
+    ["en lenke med parentes og punktum etter", `finn sider som ligner ${PAREN}.`, PAREN],
+    ["en lenke med parentes inne i en parentes", `finn noe lignende (se ${PAREN})`, PAREN],
+    ["en lenke uten parentes inne i en parentes", "finn noe lignende (se https://example.org/guide)", "https://example.org/guide"]
+  ])("eierens skrevne %s sendes hel, uten tegnsettingen rundt", (_label, ownerMessage, url) => {
+    expect(decideTaintedRead({ key: "exa.find_similar", parameters: { url }, ownerMessage, boundFields: [] })).toEqual({ kind: "owner_words", parameters: { url } });
+  });
+
+  it("eierens lenke med parentes går gjennom executoren uten bekreftelse og uendret", async () => {
+    const w = world();
+    const { executor } = await taintedTurn(w, `finn sider som ligner ${PAREN}`);
+    const out = await run(executor, "exa.find_similar", { url: PAREN });
+    expect(out.success, JSON.stringify(out.output)).toBe(true);
+    expect(w.asked).toEqual([]);
+    expect(sent(w.executed, "exa.find_similar")).toEqual([{ url: PAREN }]);
+  });
+
   it.each([
     ["email.list_messages", { query: "fra:noen referanse", max: 5 }],
     ["drive.list_files", { folder_id: "mappe-1234567890" }],

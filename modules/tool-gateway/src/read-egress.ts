@@ -107,10 +107,19 @@ const MAX_OWNER_MESSAGE_CHARS = 600;
 const MAX_VALUE_CHARS = 400;
 const MAX_INFLECTION = 3;
 const LEADING = /^[("'«“‘„[{¿¡]+/u;
-const TRAILING = /[)\]}"'»”’.,;:!?…]+$/u;
+const TRAILING = /[)\]}"'»”’.,;:!?…]$/u;
 const LETTERS = /^\p{L}+$/u;
 
-const tokens = (text: string): string[] => text.split(/\s+/u).map((token) => token.replace(LEADING, "").replace(TRAILING, "")).filter((token) => token.length > 0);
+const occurrences = (text: string, char: string): number => text.split(char).length - 1;
+
+/** Tegnsettingen til slutt fjernes ett tegn om gangen; en `)` som hører til en `(` i samme ord, beholdes (lenker som `.../Alfa_(beta)`). */
+function trimEnd(token: string): string {
+  let out = token;
+  while (TRAILING.test(out) && !(out.endsWith(")") && occurrences(out, "(") >= occurrences(out, ")"))) out = out.slice(0, -1);
+  return out;
+}
+
+const tokens = (text: string): string[] => text.split(/\s+/u).map((token) => trimEnd(token.replace(LEADING, ""))).filter((token) => token.length > 0);
 
 /** Sammenligningsform (NFKC, små bokstaver; en lenke uten avsluttende skråstrek). Brukes bare til å finne eierens ord - det som sendes er eierens egen skrivemåte. */
 function comparable(token: string): string {
