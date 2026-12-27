@@ -807,7 +807,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // credentials (`checks.fiken = skipped_no_credentials`); varsler eieren via den eksisterende Telegram-banen i ToolGateway (feil gjøres synlig, rulles aldri tilbake).
   const financeReconciliation = new FinanceReconciliationService(pool, {
     fiken: createFikenPostingReader(fikenCredentialsProvider),
-    notifier: financeAlertNotifier(toolGateway, () => ownerIdentity as never)
+    notifier: financeAlertNotifier(toolGateway, () => ownerIdentity as never, vaultV2.mode)
   });
   // D-97: sentralisert GitHub rate-limit-kontroller - Postgres-baaret delt
   // tilstand (SHARED_RUNTIME, deles med worker-main.ts sin egen instans over
