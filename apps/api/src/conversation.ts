@@ -33,7 +33,7 @@ import {
 import { ProviderError, type StreamEvent, type ToolDefinition } from "@jarvis/provider-adapters";
 import { DEFAULT_PERSONALITY_CONFIG, type PersonalityConfig } from "@jarvis/self-modification";
 import type { TaskService, InProcessWorker } from "@jarvis/tasks";
-import { HISTORY_TAINT_PREFIX, createTurnContext, financeToolIntent, isExecutorConfirmationCard, lastReplyBefore, markHistoryTaint, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
+import { HISTORY_TAINT_PREFIX, ReadAloudMemory, createTurnContext, financeToolIntent, isExecutorConfirmationCard, markHistoryTaint, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
 import { randomUUID } from "node:crypto";
 import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, screenToolResultForCloud, servedByCloudModel } from "./cloud-tool-screen.ts";
 import { financeIntentOptions } from "./control-center/shared.ts";
@@ -207,6 +207,14 @@ type HistoryRow = {
   connector_data?: true;
   /** WP-SECFIX16: raden er begrenset (`restricted` eller `turn_restricted`), uansett vakt. Påvirker KUN hvordan svaret lagres (se `saveAssistant`), aldri ruten. Krysser aldri til modellen. */
   marked?: true;
+};
+
+/** Det `handle()` gir videre om turen. `userRow` settes av `handleScanned` når brukermeldingen er lagret. */
+type TurnFlags = {
+  readonly secretsFound: boolean;
+  /** WP-SECFIX29: live transkripsjon av talen i turen; settes aldri for en melding med en hemmelighet. */
+  readonly live?: boolean;
+  userRow?: string;
 };
 
 /** Turbildet med det eneste tillegget motoren selv bruker: `history_marked` = noe av det som ble sendt til modellen var begrenset. */
@@ -437,6 +445,9 @@ export class ConversationEngine {
   /** D-395 (JARVIS-078): tak for AUTOMATISK råd-trigger (eksplisitt eier-bestilling er aldri begrenset). Default 3 per time per tenant. */
   private readonly councilAutoLimiter: CouncilAutoTriggerLimiter;
 
+  /** WP-SECFIX29: det talte turer har sendt til klienten, så ord fra forrige tur ikke teller som eierens ord i neste (se `ReadAloudMemory`). */
+  private readonly readAloud = new ReadAloudMemory();
+
   constructor(private readonly deps: ConversationDeps) {
     this.councilAutoLimiter = deps.councilAutoLimiter ?? new CouncilAutoTriggerLimiter(envInt("JARVIS_COUNCIL_AUTO_MAX_PER_HOUR", 3, { min: 1, max: 100 }));
   }
@@ -471,25 +482,40 @@ export class ConversationEngine {
     options?: ChatTurnOptions
   ): Promise<ChatReply> {
     const scan = scanForSecrets(text);
+    // WP-SECFIX29: alt klienten får i turen samles (hver modellrunde, merknader og tillegg), så neste talte tur vet hva som kan ha blitt lest opp.
+    const sent: string[] = [];
+    const relay = onToken === undefined ? undefined : (token: string) => { sent.push(token); onToken(token); };
     if (scan.findings.length === 0) {
       // WP-N1: turen kan bli låst etter at minneuttrekket er klart til å starte, så uttrekket venter på utfallet (`true` = turen fullførte).
       let settle!: (completed: boolean) => void;
       const turnDone = new Promise<boolean>((resolve) => { settle = resolve; });
       try {
-        const reply = await this.handleScanned(identity, text, { secretsFound: false, live: options?.live_transcript === true }, onToken, signal, provider, onToolCall, turnDone);
+        const flags: TurnFlags = { secretsFound: false, live: options?.live_transcript === true };
+        const reply = await this.handleScanned(identity, text, flags, relay, signal, provider, onToolCall, turnDone);
         settle(true);
+        this.rememberReadAloud(identity, flags, sent, reply, signal);
         return reply;
       } finally {
         settle(false); // uten virkning når turen alt har meldt at den fullførte
       }
     }
-    const result = await this.handleScanned(identity, scan.text, { secretsFound: true }, onToken, signal, provider, onToolCall);
+    const flags: TurnFlags = { secretsFound: true };
+    const result = await this.handleScanned(identity, scan.text, flags, relay, signal, provider, onToolCall);
     const notice =
       `\n\n⚠️ Meldingen din så ut til å inneholde en hemmelighet (${describeSecretFindings(scan.findings)}). ` +
       "Jeg har fjernet den før den ble lagret eller sendt til noen modell, og den huskes ikke. " +
       "Legg inn nøkler og passord via «Koble til» i dashbordet - aldri i samtalen.";
-    onToken?.(notice);
-    return { ...result, reply: result.reply + notice };
+    relay?.(notice);
+    const reply = { ...result, reply: result.reply + notice };
+    this.rememberReadAloud(identity, flags, sent, reply, signal);
+    return reply;
+  }
+
+  /** WP-SECFIX29: kun talte turer, og aldri en avbrutt eller ufullført tur (klienten borte, avbrutt eller brutt strøm): da er det ukjent hva som ble lest opp. */
+  private rememberReadAloud(identity: IdentityContext, flags: TurnFlags, sent: ReadonlyArray<string>, reply: ChatReply, signal: AbortSignal | undefined): void {
+    if (surfaceForChannel(identity.channel) !== "voice" || flags.userRow === undefined) return;
+    if (signal?.aborted === true || reply.cancelled === true || reply.interrupted === true) return;
+    this.readAloud.remember(identity, flags.userRow, `${sent.join("")}\n${reply.reply}`);
   }
 
   /** D-386: de siste turene FØR meldingen som nettopp ble lagret (ekskluderer selve meldingen). Fail-soft: tom liste ved feil. */
@@ -517,8 +543,7 @@ export class ConversationEngine {
   private async handleScanned(
     identity: IdentityContext,
     text: string,
-    /** `live` (WP-SECFIX29): live transkripsjon av talen i turen; settes aldri for en melding med en hemmelighet. */
-    flags: { secretsFound: boolean; live?: boolean },
+    flags: TurnFlags,
     onToken?: (t: string) => void,
     /** BO-11.1 §6: klient-disconnect propagerer helt til provider-upstream. */
     signal?: AbortSignal,
@@ -546,6 +571,7 @@ export class ConversationEngine {
     const resetApplied = intent?.kind === "new_conversation" && turn.message_origin === "owner_typed" && this.deps.newConversationAllowed?.(identity) === true;
     const saveOptions: [options?: { contextReset: true }] = resetApplied ? [{ contextReset: true }] : [];
     const userMessageId = await this.deps.messages.save(identity, "user", text, ...saveOptions);
+    flags.userRow = userMessageId;
     // WP-N1: markøren finnes KUN med vakten på. Brukermeldingen lagres før rutingen er kjent og merkes først når turen er avgjort låst (`lock()`).
     const marker = this.deps.restrictedContextGuard === true ? new RestrictedTurnMarker(this.deps.messages, identity, userMessageId) : undefined;
     marker?.attachTurn(turn); // WP-N1 (F-A2): en turbilde-markering `restricted` følger låsen (kun med vakten på)
@@ -696,10 +722,11 @@ export class ConversationEngine {
     let toolsExecuted = false;
     try {
       const context = await this.deps.context.build(identity);
-      // WP-SECFIX29: eierens tale i DENNE turen (merket av tale-gatewayen etter ekkovakten, kun talte turer) med forrige svar i et eget felt som bare porten for utgående oppslag leser - aldri `user_message`, minne eller historikk.
+      // WP-SECFIX29: eierens tale i DENNE turen (merket av tale-gatewayen etter ekkovakten, kun talte turer) og det som kan være lest opp i forrige, i et eget felt som bare porten for utgående oppslag leser -
+      // aldri `user_message`, minne eller historikk. Er det ukjent hva som ble lest opp, settes ingenting (bekreftelse).
       if (flags.live === true && turn.message_origin === "spoken") {
-        const lastReply = lastReplyBefore(context.history, userMessageId);
-        if (lastReply !== undefined) turn.spoken_lookup = { transcript: text, last_reply: lastReply };
+        const heard = this.readAloud.heardBefore(identity, context.history, userMessageId);
+        if (heard !== undefined) turn.spoken_lookup = { transcript: text, last_reply: heard };
       }
       // WP-SECFIX16: på en annen kanal enn eierflatene tas begrensede meldinger skrevet andre steder ut FØR noe klassifiseres eller sendes (eierflatene: uendret).
       const visible = rowsVisibleOnChannel(identity.channel, context.history);

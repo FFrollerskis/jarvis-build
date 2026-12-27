@@ -36,8 +36,8 @@ export class TurnTaint {
 export type MessageOrigin = "owner_typed" | "spoken" | "job_prompt";
 
 /**
- * WP-SECFIX29: eierens tale i DENNE turen (transkripsjonen etter tale-gatewayens ekkovakt) og teksten assistenten svarte med rett før. Et eget felt som KUN porten for utgående oppslag (`decideTaintedRead`) leser:
- * en transkripsjon er ikke skrevne ord og går aldri i `user_message` (som minnet bygger på) eller `message_origin`.
+ * WP-SECFIX29: eierens tale i DENNE turen (transkripsjonen etter tale-gatewayens ekkovakt) og alt som kan ha blitt lest opp i forrige tur (`last_reply`, se `ReadAloudMemory`). Et eget felt som KUN porten for
+ * utgående oppslag (`decideTaintedRead`) leser: en transkripsjon er ikke skrevne ord og går aldri i `user_message` (som minnet bygger på) eller `message_origin`.
  */
 export interface SpokenLookup {
   readonly transcript: string;
@@ -131,20 +131,48 @@ export function viewWithoutOwnerMessage(turn: TurnContext): TurnContext {
   }) as TurnContext;
 }
 
+/** Grensene for `ReadAloudMemory`: antall samtaler og lengden på en turs tekst. Over grensen er turen ukjent (bekreftelse). */
+export const READ_ALOUD_LIMITS = Object.freeze({ conversations: 100, chars: 40_000 });
+
+/** Det som skiller en samtale fra en annen (historikken følger sesjonen). */
+export interface ConversationRef {
+  readonly tenant_id: string;
+  readonly person_id: string;
+  readonly session_id: string;
+}
+
 /**
- * WP-SECFIX29: teksten assistenten svarte med rett før brukerraden `userMessageId` (det som kan være lest opp), eller `undefined` når det ikke kan avgjøres (raden finnes ikke, eller forrige brukermelding har
- * ikke fått noe svar ennå): da teller ingen talte ord for utgående oppslag. Ingen tidligere rader gir tom tekst.
+ * WP-SECFIX29: alt en talt tur sendte til klienten (hver modellrunde og merknadene, ikke bare det lagrede sluttsvaret), per samtale og bundet til turens brukerrad. Kun i minnet og avgrenset. Etter omstart, på en
+ * annen instans, etter en avbrutt eller ufullført tur, eller når en annen tur har kommet imellom, finnes ingen passende oppføring: da teller ingen talte ord for utgående oppslag (bekreftelse).
  */
-export function lastReplyBefore(rows: ReadonlyArray<{ readonly message_id?: string; readonly role: string; readonly content: string }>, userMessageId: string): string | undefined {
-  const at = rows.findIndex((row) => row.message_id === userMessageId);
-  if (at < 0) return undefined;
-  const replies: string[] = [];
-  for (let i = at - 1; i >= 0; i -= 1) {
-    const row = rows[i]!;
-    if (row.role === "user") return replies.length > 0 ? replies.join("\n") : undefined;
-    if (row.role === "assistant") replies.push(row.content);
+export class ReadAloudMemory {
+  private readonly latest = new Map<string, { readonly user_row: string; readonly text: string }>();
+
+  private keyOf(conversation: ConversationRef): string {
+    return JSON.stringify([conversation.tenant_id, conversation.person_id, conversation.session_id]);
   }
-  return replies.join("\n");
+
+  /** `userRow` er turens egen brukerrad, `text` alt klienten fikk. Erstatter det samtalen hadde fra før; for lang tekst huskes ikke. */
+  remember(conversation: ConversationRef, userRow: string, text: string): void {
+    this.latest.delete(this.keyOf(conversation));
+    if (text.length > READ_ALOUD_LIMITS.chars) return;
+    this.latest.set(this.keyOf(conversation), { user_row: userRow, text });
+    if (this.latest.size > READ_ALOUD_LIMITS.conversations) this.latest.delete(this.latest.keys().next().value!);
+  }
+
+  /**
+   * Det som kan være lest opp rett før brukerraden `userMessageId`, eller `undefined` når det ikke kan avgjøres: forrige brukermelding i historikken er ikke den huskede turens (ingen oppføring, en annen rad
+   * eller en ukjent `userMessageId`), eller den har ikke nøyaktig ett lagret svar. Ingen rader før gir tom tekst: ingenting er lest opp i samtalen.
+   */
+  heardBefore(conversation: ConversationRef, rows: ReadonlyArray<{ readonly message_id?: string; readonly role: string }>, userMessageId: string): string | undefined {
+    const at = rows.findIndex((row) => row.message_id === userMessageId);
+    if (at === 0) return "";
+    let replies = 0;
+    let previous = at - 1;
+    for (; previous >= 0 && rows[previous]!.role !== "user"; previous -= 1) if (rows[previous]!.role === "assistant") replies += 1;
+    const entry = this.latest.get(this.keyOf(conversation));
+    return replies === 1 && entry !== undefined && entry.user_row === rows[previous]?.message_id ? entry.text : undefined;
+  }
 }
 
 /**
