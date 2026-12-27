@@ -162,6 +162,15 @@ export class InvalidCurrencyError extends Error {
   }
 }
 
+/** Gyldig valutakode, men ikke en betalingsvaluta (`SUPPORTED_PAYMENT_CURRENCIES` i tool-gateway): beløpet ville blitt vist feil for eieren. */
+export class UnsupportedCurrencyError extends InvalidCurrencyError {
+  constructor(currency: string) {
+    super(currency);
+    this.name = "UnsupportedCurrencyError";
+    this.message = `invalid_currency_unsupported:${currency}`;
+  }
+}
+
 /** Akseptansekriterium 5 ("Finance kill switch stops new transactions immediately"): deterministisk, ALDRI kun en promptregel (CLAUDE.md regel 2). */
 export class FinanceKillSwitchActiveError extends Error {
   constructor(readonly tenantId: string) {

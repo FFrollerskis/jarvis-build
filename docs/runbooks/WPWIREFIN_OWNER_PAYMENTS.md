@@ -8,7 +8,7 @@ Tre hull mellom eierens betaling og de eksisterende finansdelene, alle bak `JARV
 
 1. **Opprette betalingsintensjon:** `POST /finance/actions` med `action: "create_payment_intent"` (kun eier, kun web-kanalen, step-up). Bruker den eksisterende `finance.create_payment_intent` i ToolGateway og lager kun et utkast. Ingenting sendes til leverandøren.
 2. **Daglige finansjobber:** synk (Stripe, Vipps, Neonomics, Wallester), utgiftssveip og avstemming tar også eierens tenant (`kind = 'person'`), ikke bare bedriftstenanter.
-3. **Chat og bekreftelse finner intensjonen:** refusjon, trekk, kansellering og bankoppfriskning bedt om i chatten slår opp intensjonen i eierens egne rom (øktens rom, `business`, `personal`) FØR bekreftelseskortet lages.
+3. **Chat og bekreftelse finner intensjonen:** refusjon, trekk, kansellering og bankoppfriskning bedt om i chatten slår opp intensjonen i eierens egne rom (øktens rom, `business`, `personal`) FØR bekreftelseskortet lages. En økt i `guest`- eller `shared`-rommet slår aldri opp i `business` eller `personal`.
 
 Uten flagget er alt som før: handlingen `create_payment_intent` finnes ikke (`action_not_allowed`), jobbene tar kun bedriftstenanter, og chatten binder øktens rom.
 
@@ -19,11 +19,13 @@ Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØR `JARVIS_FINANCE_OWNER_PAYMENTS
 ## 3. Autoritet og grenser
 
 * **Opprettelse:** kun den autentiserte eieren (person og tenant, aldri delegat), kun kanalen `web` (desktop, mobil, API, tale og Telegram får 403), kun signert enhetsøkt. Modellen har ingen vei: `finance` er forbudt på modellflaten, og ruten tar aldri `tenant_id`, rom eller eier fra klienten.
-* **Validering:** beløp i øre (1 til 1 000 000 000), valuta (tre store bokstaver), mottaker og formål uten usynlige tegn, leverandør (`fiken`, `stripe`, `vipps`, `neonomics`), konto og idempotensnøkkel (8 til 100 tegn). Alle er påkrevd; ingen stille standardverdier.
+* **Validering:** beløp i øre (1 til 1 000 000 000), valuta (kun `NOK`, `SEK`, `DKK`, `EUR`, `USD`, `GBP`, `CHF`, ellers `currency_invalid`), mottaker og formål uten usynlige tegn, leverandør (`fiken`, `stripe`, `vipps`, `neonomics`), konto og idempotensnøkkel (8 til 100 tegn). Alle er påkrevd; ingen stille standardverdier.
 * **Idempotens:** samme nøkkel og samme parametre gir samme intensjon; samme nøkkel med andre parametre gir 409 `idempotency_conflict` og ingen ny rad.
 * **Nødbrems og frys:** global nødbrems og fryst `finance` stopper opprettelsen FØR noe skrives. Finansens egen nødbryter stopper innsendingen (forhåndsvisning og forespørsel nekter), ikke utkastet, for et utkast sender ingenting.
+* **Valutaer:** kun valutaer med to desimaler. Domenet (`createPaymentIntent`) avviser andre for alle kallere, og klasse D-preflight nekter en eksisterende intensjon eller refusjon/capture med annen valuta (`currency_not_supported`), så intet kort eller varsel viser et beløp i feil skala. Null- og tredesimalvalutaer (JPY, ISK, KWD, BHD m.fl.) er `DEFERRED`; andre todesimalvalutaer legges til i `SUPPORTED_PAYMENT_CURRENCIES` ved behov.
+* **Idempotensnøkkel fra et annet rom:** nøkkelen er unik per tenant; finnes den bare i et rom kallet ikke ser, gir det `idempotency_conflict`.
 * **Innsending er uendret:** klasse D med bundet, engangs bekreftelse og step-up (`docs/runbooks/FINANCE_D_CHAIN.md`). Ingen ny vei forbi Policy Gateway eller Finance Gateway.
-* **Chat-oppslaget:** kun for eieren med signert økt fra en eier-kanal, aldri i delegerte jobber, aldri utover eierens egen tenant og de tre rommene. Ukjent eller fremmed id gir ingen bekreftelse og en tydelig melding.
+* **Chat-oppslaget:** kun for eieren med signert økt fra en eier-kanal, aldri i delegerte jobber, aldri utover eierens egen tenant og de tre rommene, og aldri fra `guest` eller `shared`. Ukjent eller fremmed id gir ingen bekreftelse og en tydelig melding.
 
 ## 4. Aktivering (NAS, `NOT VERIFIED`)
 
@@ -55,3 +57,4 @@ Sett `JARVIS_FINANCE_OWNER_PAYMENTS=off` (eller fjern linjen) og start api-conta
 * Ingen knapp i dashbordet for opprettelse; eieren kaller ruten fra egen klient.
 * Chatten kan ikke liste intensjoner (`finance` er forbudt på modellflaten); eieren må oppgi id-en.
 * Utgiftssveipet for eierens tenant teller tenantens modellkostnad på samme måte som for en bedrift.
+* Null- og tredesimalvalutaer: `DEFERRED` (avvises). Avstemmingsrapportens tekster deler fortsatt på 100 (kun rapport, ikke et godkjenningskort) og kan vise feil skala for et leverandørsvar i en slik valuta.

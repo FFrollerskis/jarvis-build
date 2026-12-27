@@ -16,7 +16,7 @@ import {
   runNeonomicsSweepForAllTenants, runStripePaymentSyncForAllTenants, runVippsPaymentSyncForAllTenants, runWallesterSweepForAllTenants, withOwnerFinanceTenant, type FinanceSweepOptions, type StripePaymentWriter
 } from "@jarvis/finance";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
-import { financeOwnerPaymentsEnabled } from "../src/finance-actions.ts";
+import { financeOwnerPaymentsEnabled, parseOwnerPaymentCreate } from "../src/finance-actions.ts";
 import { OWNER_INTENT_TARGET_TOOLS, createOwnerIntentTargetResolver } from "../src/finance-owner-wiring.ts";
 import { createApiServer, type ApiDeps } from "../src/server.ts";
 
@@ -238,6 +238,9 @@ describe("validering: identitet kommer aldri fra klienten, og beløp/valuta/mott
     [{ currency: "nok" }, "currency_invalid"],
     [{ currency: "NOKK" }, "currency_invalid"],
     [{ currency: undefined }, "currency_invalid"],
+    [{ currency: "JPY" }, "currency_invalid"],
+    [{ currency: "KWD" }, "currency_invalid"],
+    [{ currency: "PLN" }, "currency_invalid"],
     [{ vendor_name: "" }, "vendor_name_invalid"],
     [{ vendor_name: "   " }, "vendor_name_invalid"],
     [{ vendor_name: "x".repeat(121) }, "vendor_name_invalid"],
@@ -312,6 +315,53 @@ describe("idempotens: samme nøkkel gir samme intensjon, aldri en ekstra, og ald
     expect(first.status, JSON.stringify(first.body)).toBe(200);
     const res = await fin("owner-web", "create_payment_intent", { ...params, vendor_id: undefined });
     expect([res.status, res.body["error"]], JSON.stringify(res.body)).toEqual([409, "idempotency_conflict"]);
+  });
+});
+
+describe("valuta og rom: kun todesimalvalutaer, og en nøkkel fra et annet rom er en konflikt", () => {
+  it("ruten godtar nøyaktig todesimalvalutaene (ren tolking - hver valuta som lagres er bevist i tjenestetestene)", () => {
+    for (const currency of ["NOK", "SEK", "DKK", "EUR", "USD", "GBP", "CHF"]) expect(parseOwnerPaymentCreate(input({ currency })).ok, currency).toBe(true);
+    for (const currency of ["JPY", "ISK", "KWD", "BHD", "PLN", "nok", ""]) {
+      expect(parseOwnerPaymentCreate(input({ currency })), currency).toEqual({ ok: false, reason: "currency_invalid" });
+    }
+  });
+
+  it("en sådd JPY-rad gir verken kort eller leverandørkall: ingen beløp i feil skala, ingen bekreftelse, og direkte innsending stoppes i preflight", async () => {
+    const id = `fin-pi-wirefin-jpy-${++keyCounter}`;
+    await adminPool.query(
+      `INSERT INTO payment_intents (payment_intent_id, tenant_id, memory_space_id, idempotency_key, purpose, amount_ore, currency, vendor_name, account_code, provider)
+       VALUES ($1, $2, 'business', $3, 'Syntetisk', 12500, 'JPY', 'Syntetisk mottaker', 'kategori', 'stripe')`,
+      [id, TENANT, `wirefin-jpy-${keyCounter}`]
+    );
+    const cards = async (): Promise<number> => (await adminPool.query("SELECT count(*)::int AS n FROM action_confirmations")).rows[0].n as number;
+    const before = await cards();
+    const target = { tool: "finance.submit_payment_intent", payment_intent_id: id };
+    const preview = await fin("owner-web", "preview", target);
+    expect(data(preview), JSON.stringify(preview.body)).toMatchObject({ allowed: false, reason: "currency_not_supported" });
+    expect(String(data(preview)["summary"])).toContain("beløp ikke vist");
+    expect(String(data(preview)["summary"])).not.toContain("125,00");
+    const request = await fin("owner-web", "request", target);
+    expect([request.status, request.body["error"], request.body["reason"]], JSON.stringify(request.body)).toEqual([409, "not_submittable", "currency_not_supported"]);
+    expect(await cards()).toBe(before);
+    const direct = await gateway.execute({
+      identity: { person_id: OWNER, tenant_id: TENANT, memory_space_id: "business", session_id: "s-web", device_id: "dev-own", channel: "web", auth_strength: "signed" } as IdentityContext,
+      tool_id: "finance", action: "submit_payment_intent", parameters: { tenant_id: TENANT, memory_space: "business", payment_intent_id: id }, idempotency_key: `wirefin-direct-${keyCounter}`
+    });
+    expect([direct.ok, direct.ok ? "" : direct.reason]).toEqual([false, "preflight_invalid:currency_not_supported"]);
+    expect((await adminPool.query("SELECT state FROM payment_intents WHERE payment_intent_id = $1", [id])).rows[0].state).toBe("draft");
+    expect(providerCalls).toEqual([]);
+  });
+
+  it("en nøkkel som bare finnes i et annet rom gir 409 idempotency_conflict uten intern feiltekst og uten ny rad", async () => {
+    const key = `wirefin-other-room-${++keyCounter}`;
+    await finance.createPaymentIntent(TENANT, "personal", {
+      idempotency_key: key, purpose: "Syntetisk formål", amount_ore: 12_500, currency: "NOK", vendor_name: "Syntetisk mottaker", account_code: "kategori", provider: "stripe"
+    });
+    const before = await rowCount();
+    const res = await create("owner-web", { idempotency_key: key });
+    expect([res.status, res.body["error"], res.body["reason"]], JSON.stringify(res.body)).toEqual([409, "idempotency_conflict", "idempotency_key_already_used_for_another_payment"]);
+    expect(JSON.stringify(res.body)).not.toMatch(/TypeError|Cannot read|undefined|memory_space/);
+    expect(await rowCount()).toBe(before);
   });
 });
 
@@ -442,7 +492,9 @@ describe("hull 3: oppslaget av eierens egen intensjon", () => {
     ["en annen person", ownerIdentity({ person_id: GUEST })],
     ["en annen tenant", ownerIdentity({ tenant_id: TENANT_B })],
     ["en delegert", ownerIdentity({ delegation_id: "deleg-x" } as Partial<IdentityContext>)],
-    ["uten identitet", undefined]
+    ["uten identitet", undefined],
+    ["fra gjesterommet", ownerIdentity({ memory_space_id: "guest" })],
+    ["fra delt rom", ownerIdentity({ memory_space_id: "shared" })]
   ] as const)("%s: uendret oppførsel og INGEN oppslag", async (_name, identity) => {
     const { calls, resolve } = recorded(["business"]);
     await expect(resolve("finance_stripe.request_refund", { ...params }, identity)).resolves.toBeUndefined();

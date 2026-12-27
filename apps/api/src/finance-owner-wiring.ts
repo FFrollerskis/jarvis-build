@@ -9,6 +9,7 @@ import { ownerStepUpDenial, type MeshToolGuards } from "@jarvis/tool-gateway";
  *  - kun for de fem handlingene som retter seg mot en EKSISTERENDE intensjon,
  *  - kun for den autentiserte eieren (person + tenant, ingen delegasjon) med step-up (signert enhetsøkt fra en eier-kanal), ellers uendret oppførsel,
  *  - kun i eierens egen tenant og i øktens rom + `business` + `personal` (ingen andre rom enn disse, aldri andres tenant),
+ *  - aldri fra en økt i `guest`- eller `shared`-rommet (uendret oppførsel: intet oppslag inn i eierens `business`/`personal`),
  *  - ukjent eller flertydig id gir ingen bekreftelse og en tydelig melding.
  */
 export const OWNER_INTENT_TARGET_TOOLS: ReadonlySet<string> = new Set([
@@ -27,6 +28,7 @@ export function createOwnerIntentTargetResolver(deps: OwnerIntentTargetDeps): No
     const who = identity as Partial<IdentityContext> | undefined;
     if (who?.person_id !== deps.owner.person_id || who.tenant_id !== deps.owner.tenant_id || who.delegation_id !== undefined) return undefined;
     if (ownerStepUpDenial({ auth_strength: who.auth_strength ?? "passive", channel: who.channel ?? "system" }) !== undefined) return undefined;
+    if (who.memory_space_id === "guest" || who.memory_space_id === "shared") return undefined; // delte rom åpner aldri eierens egne rom
     const intentId = parameters["payment_intent_id"];
     if (typeof intentId !== "string" || intentId === "") return undefined; // skjemaet avviser kallet
     const spaces = [...new Set<MemorySpace>([...(who.memory_space_id !== undefined ? [who.memory_space_id] : []), "business", "personal"])];

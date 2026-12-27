@@ -2,6 +2,7 @@
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { findCardCharacterProblem } from "@jarvis/core";
 import {
+  isSupportedPaymentCurrency,
   parseSubmitChildCheck,
   parseSubmitIntentCheck,
   summarizeSubmitChild,
@@ -217,7 +218,7 @@ export function parseOwnerPaymentCreate(parameters: Record<string, unknown>): { 
   const amount = parameters["amount_ore"];
   if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_OWNER_PAYMENT_AMOUNT_ORE) return { ok: false, reason: "amount_ore_invalid" };
   const currency = parameters["currency"];
-  if (typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency)) return { ok: false, reason: "currency_invalid" };
+  if (!isSupportedPaymentCurrency(currency)) return { ok: false, reason: "currency_invalid" };
   const purpose = visibleText(parameters["purpose"], 200);
   if (purpose === null) return { ok: false, reason: "purpose_invalid" };
   const vendorName = visibleText(parameters["vendor_name"], 120, true);
