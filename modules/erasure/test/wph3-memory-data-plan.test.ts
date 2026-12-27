@@ -38,8 +38,8 @@ describe("buildErasurePlanView: kontrakt og klassifisering", () => {
     ]);
     expect(plan.checked_empty).toEqual(["decisions", "summaries"]);
     expect(plan.totals).toEqual({ tables_with_rows: 5, content_rows: 19, derived_rows: 4 });
-    for (const t of ["embeddings", "memory_versions", "summaries", "memory_profiles", "memory_links", "entities"]) expect(ERASURE_DERIVED_TABLES.has(t), t).toBe(true);
-    for (const t of ["memory_items", "messages", "sessions", "decisions"]) expect(ERASURE_DERIVED_TABLES.has(t), t).toBe(false);
+    for (const t of ["embeddings", "memory_versions", "summaries", "memory_profiles", "memory_links", "entities", "commitment_events", "commitment_source_links", "commitment_command_keys"]) expect(ERASURE_DERIVED_TABLES.has(t), t).toBe(true);
+    for (const t of ["memory_items", "messages", "sessions", "decisions", "commitment_items"]) expect(ERASURE_DERIVED_TABLES.has(t), t).toBe(false);
   });
 
   it("forklarer omfanget og sier tydelig at øktene slettes (person og tenant) - og at området sletter mer enn minner", () => {

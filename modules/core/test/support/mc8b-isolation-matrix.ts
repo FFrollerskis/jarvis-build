@@ -157,7 +157,7 @@ export function liveTablesReferenced(candidates: ReadonlySet<string>): (paths: r
 const VITEST_INCLUDE = [/^(?:apps|packages|modules)\/[^/]+\/test\/.+\.test\.ts$/, /^ops\/[^/]+\/test\/.+\.test\.mjs$/];
 const TEST_CASE = /\b(?:it|test)\s*\(|\b(?:it|test)\.each\b/;
 const UNCONDITIONAL_SKIP = /\b(?:it|test|describe)\.(?:skip|todo)\b|\b(?:xit|xtest|xdescribe)\s*\(/;
-const RETRIEVAL_ID_FORM = /^(?:memory|knowledge|vision|conversation-graph|core|context|tool|app):/;
+const RETRIEVAL_ID_FORM = /^(?:memory|knowledge|vision|conversation-graph|core|context|commitments|tool|app):/;
 const CACHE_ID_FORM = /^[A-Za-z0-9_./-]+\.ts::/;
 const SURFACE_KEYS = new Set(["id", "title", "owner_wp", "status", "wiring", "proof", "tests", "registers", "retrieval", "tables", "gaps", "limits", "not_verified"]);
 const TOP_KEYS = new Set(["schema", "wp", "description", "runbook", "statuses", "surfaces"]);

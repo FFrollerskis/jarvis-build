@@ -29,8 +29,8 @@ Tabellen er generert fra katalogen og programindeksen og leses av `modules/core/
 | Hendelse | Eier (komponent) | Konsumenter | Rolle | Status |
 |---|---|---|---|---|
 | `TaskCompleted` | `core.event-transport` | `ci.experience-ledger` | konsument-minimum | contract_only |
-| `CommitmentClosed` | `jx.commitments` | `ci.experience-ledger` | konsument-minimum | planned |
-| `ReminderMissed` | `jx.commitments` | `ci.experience-ledger` | konsument-minimum | planned |
+| `CommitmentClosed` | `jx.commitments` | `ci.experience-ledger` | konsument-minimum | contract_only |
+| `ReminderMissed` | `jx.commitments` | `ci.experience-ledger` | konsument-minimum | contract_only |
 | `CallCompleted` | `jx.crm-calls` | `ci.experience-ledger` | konsument-minimum | planned |
 | `CRMOutcome` | `jx.crm-calls` | `ci.experience-ledger` | konsument-minimum | planned |
 | `CorrectionReceived` | `core.event-transport` | `ci.experience-ledger` | konsument-minimum | contract_only |

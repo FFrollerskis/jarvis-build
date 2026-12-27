@@ -69,14 +69,16 @@ describe("hendelsestype-registeret stemmer med programindeksen (config/program/c
   const shards = loadShards();
   const fileExists = (p: string): boolean => existsSync(join(ROOT, p));
 
-  it("selve indeksen er lest: skjerver finnes, og de tolv ikke-planlagte hendelsestypene (de åtte eksisterende, de to DX1-eide App B-typene, OperationalGateChanged og CapabilityStateChanged) er med", () => {
+  it("selve indeksen er lest: skjerver finnes, og de fjorten ikke-planlagte hendelsestypene (de åtte eksisterende, de to DX1-eide App B-typene, OperationalGateChanged, CapabilityStateChanged, CommitmentClosed og ReminderMissed) er med", () => {
     expect(shards.length).toBeGreaterThan(50);
     const nonPlanned = shards.flatMap((s) => s.events_out.filter((e) => e.status !== "planned").map((e) => e.type)).sort();
     expect(nonPlanned).toEqual(
       [
         "CapabilityStateChanged",
+        "CommitmentClosed",
         "CorrectionReceived",
         "OperationalGateChanged",
+        "ReminderMissed",
         "TaskCompleted",
         "collaboration_contributions",
         "collaboration_result",
@@ -157,7 +159,7 @@ describe("hendelsestype-registeret stemmer med programindeksen (config/program/c
 
     // (h) et annet register enn standard (en eksplisitt tom) feller ALT som er deklarert
     const empty = new EventTypeRegistry([] as EventTypeDefInput[]);
-    expect(mismatches(shards, empty, fileExists).length).toBe(12);
+    expect(mismatches(shards, empty, fileExists).length).toBe(14);
   });
 
   // K4 er lukket: CI0 (`packages/contracts/src/learning-events.ts`, `CI_EVENT_CATALOG`) er flettet, og konformiteten TaskCompleted/CorrectionReceived mot konsument-minimum bevises i `packages/contracts/test/wpci0-conformance.test.ts`
