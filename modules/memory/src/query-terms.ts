@@ -21,7 +21,8 @@ export function queryTerms(text: string, maxTerms = MAX_TERMS): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of text.normalize("NFKC").toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
-    const term = raw.replace(/[^a-zæøåäöü0-9]/g, "");
+    // Bare bokstaver og sifre (også é, ñ osv.): ingen av dem har betydning i tsquery-syntaksen.
+    const term = raw.replace(/[^\p{L}\p{N}]/gu, "");
     if (term.length < 2 || STOPWORDS.has(term) || seen.has(term)) continue;
     seen.add(term);
     out.push(term);

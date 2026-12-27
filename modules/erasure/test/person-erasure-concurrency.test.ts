@@ -410,7 +410,7 @@ describe("samtidige skrivinger rører bare egne rader", { timeout: 120_000 }, ()
   });
 
   it("en annens minne med samme emne som kommer imellom, trekkes ikke av en avkreftelse", async () => {
-    const racing = writerWithOtherBefore("SELECT memory_item_id, subject = $4 AS main FROM memory_items", () =>
+    const racing = writerWithOtherBefore("status = 'active' AND (subject = $4 OR", () =>
       writer.apply(identity("person-cc-p"), conversation("person-cc-p"), { space: "personal", type: "preference", subject: "felles emne to", content: "Løper zzccracetwo.", confidence: 0.9 }));
     const text = "Jeg løper ikke lenger om kvelden.";
     FACTS.set(text, [{ type: "preference", subject: "felles emne to", content: "Løper ikke.", confidence: 0.9, entities: [], op: "INVALIDATE" }]);
