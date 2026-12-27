@@ -239,7 +239,9 @@ const DERIVED_NOTE_NO = "Avledet data (vektorer, entitetsgrafer, versjonshistori
 
 /** Nøkler i tellingene som er INNHOLD eller en personpeker fjernet fra en rad som beholdes (ikke en slettet rad). */
 export const ERASURE_CONTENT_REMOVAL_KEYS: ReadonlySet<string> = new Set([
-  "tasks_content", "confirmations_content", "self_modification_requests_content", "family_list_items_unlinked", "family_lists_anonymized", "family_events_unlinked"
+  "tasks_content", "confirmations_content", "self_modification_requests_content", "family_list_items_unlinked", "family_lists_anonymized", "family_events_unlinked",
+  // WP-SECFIX26: pekere (i rader som beholdes) til en rad i et slettet område.
+  "cross_room_links_removed"
 ]);
 
 /** Nøkler i tellingene som GJØR andres data aktive igjen (et dagssammendrag som erstattet dem slettes): ingen sletting. */

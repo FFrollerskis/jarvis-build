@@ -228,6 +228,11 @@ export class ExperimentRegistryService {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const experiment = await lockExperiment(client, tenantId, experimentId);
       assertOpen(experiment);
+      // Kampanjen må ligge i variantens eget område (RLS viser kun det): fremmednøkkelen har ingen rom-kolonne.
+      if (input.campaign_id) {
+        const campaign = await client.query(`SELECT 1 FROM marketing_campaigns WHERE tenant_id = $1 AND campaign_id = $2`, [tenantId, input.campaign_id]);
+        if (campaign.rows.length === 0) throw new Error("experiment_campaign_not_found");
+      }
       const variantId = `grw-xv-${randomUUID()}`;
       let variant: ExperimentVariant;
       try {

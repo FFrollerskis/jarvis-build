@@ -638,10 +638,61 @@ async function planEntitiesById(client: pg.PoolClient, mode: Mode, result: Scope
   }
 }
 
+/**
+ * Koblinger fra en rad i ett område til en rad i et annet (fremmednøklene har ingen rom-kolonne). Skrivestiene avviser dem nå; de som finnes fra før ville ellers veltet slettingen av området det pekes til.
+ * `statement` tømmer pekeren i raden; `null` = kolonnen kan ikke tømmes (en hendelse i kampanjens tidslinje og en anbefaling om den slettes med kampanjen). `column` heter det samme i `parent`, der den er nøkkelen.
+ */
+const CROSS_ROOM_LINKS: ReadonlyArray<{ table: string; column: string; parent: string; statement: string | null }> = [
+  { table: "provider_cards", column: "campaign_id", parent: "marketing_campaigns", statement: "UPDATE provider_cards SET campaign_id = NULL" },
+  { table: "provider_cards", column: "commitment_id", parent: "finance_recurring_commitments", statement: "UPDATE provider_cards SET commitment_id = NULL" },
+  { table: "finance_recurring_commitments", column: "payment_intent_id", parent: "payment_intents", statement: "UPDATE finance_recurring_commitments SET payment_intent_id = NULL" },
+  { table: "finance_procurement_items", column: "payment_intent_id", parent: "payment_intents", statement: "UPDATE finance_procurement_items SET payment_intent_id = NULL" },
+  { table: "marketing_experiments", column: "campaign_id", parent: "marketing_campaigns", statement: "UPDATE marketing_experiments SET campaign_id = NULL" },
+  { table: "marketing_experiment_variants", column: "campaign_id", parent: "marketing_campaigns", statement: "UPDATE marketing_experiment_variants SET campaign_id = NULL" },
+  { table: "marketing_campaign_action_recommendations", column: "open_loop_id", parent: "business_open_loops", statement: "UPDATE marketing_campaign_action_recommendations SET open_loop_id = NULL" },
+  // Slettingene står SIST: en rad som både mister en peker og slettes, telles likt i forhåndsvisning og utførelse.
+  { table: "marketing_campaign_events", column: "campaign_id", parent: "marketing_campaigns", statement: null },
+  { table: "marketing_campaign_action_recommendations", column: "campaign_id", parent: "marketing_campaigns", statement: null }
+];
+
+/**
+ * Fjerner (eller teller) koblingene INN i områdene `removed` fra andre områder, før målene slettes. En rad i et område som beholdes telles her. En rad i et område som selv slettes mister bare pekeren (den telles i sin tabell når området gås
+ * gjennom, derfor ingenting i tellemodus); en hendelse som slettes her telles her, siden den er borte når området gås gjennom. Ett område per RLS-kontekst.
+ */
+async function planCrossRoomLinks(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, removed: readonly string[]): Promise<void> {
+  const visit = everyRoom(await tenantSpaces(client, tenantId)).filter((room) => mode === "delete" || !removed.includes(room));
+  if (visit.length === 0) return;
+  const targets: Array<{ room: string; parent: string; ids: string[] }> = [];
+  for (const room of removed) {
+    await setSpaceContext(client, tenantId, [room]);
+    for (const [parent, column] of new Map(CROSS_ROOM_LINKS.map((link) => [link.parent, link.column]))) {
+      const found = await client.query<{ id: string }>(`SELECT ${column} AS id FROM ${parent} WHERE tenant_id = $1 AND memory_space_id = $2`, [tenantId, room]);
+      targets.push({ room, parent, ids: found.rows.map((r) => r.id) });
+    }
+  }
+  for (const room of visit) {
+    await setSpaceContext(client, tenantId, [room]);
+    for (const link of CROSS_ROOM_LINKS) {
+      const ids = targets.filter((t) => t.parent === link.parent && t.room !== room).flatMap((t) => t.ids);
+      if (ids.length === 0) continue;
+      const where = `tenant_id = $1 AND memory_space_id = $2 AND ${link.column} = ANY($3::text[])`;
+      if (link.statement === null) {
+        add(result, link.table, await run(client, mode, link.table, where, [tenantId, room, ids]));
+        continue;
+      }
+      const changed = await rewrite(client, mode, link.statement, where, [tenantId, room, ids]);
+      if (!removed.includes(room)) add(result, "cross_room_links_removed", changed);
+    }
+  }
+}
+
 export async function planMemorySpace(client: pg.PoolClient, mode: Mode, tenantId: string, space: string): Promise<ScopePlanResult> {
   const entityIds = await entitiesToEraseWithSpace(client, tenantId, space);
+  const links = empty();
+  await planCrossRoomLinks(client, mode, links, tenantId, [space]);
   await setSpaceContext(client, tenantId, [space]);
   const result = await planMemorySpaceInContext(client, mode, tenantId, space);
+  for (const [table, n] of Object.entries(links.recordCounts)) add(result, table, n);
   await planEntitiesById(client, mode, result, tenantId, entityIds);
   return result;
 }
@@ -999,6 +1050,7 @@ export async function planTenant(client: pg.PoolClient, mode: Mode, tenantId: st
   const combined = empty();
   // ALLE rommene, ett per RLS-kontekst, også de uten `memory_spaces`-rad: ingen romskopet tabell har fremmednøkkel dit, så et rom uten rad kan ha rader, og slettingen skal ikke melde «completed» med dem liggende igjen.
   const spaces = everyRoom(await tenantSpaces(client, tenantId));
+  await planCrossRoomLinks(client, mode, combined, tenantId, spaces);
   for (const space of spaces) {
     await setSpaceContext(client, tenantId, [space]);
     const partial = await planMemorySpaceInContext(client, mode, tenantId, space);

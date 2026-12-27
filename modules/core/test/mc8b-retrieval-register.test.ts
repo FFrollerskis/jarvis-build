@@ -29,8 +29,8 @@ const PINNED = {
   // 161 etter WP-SECFIX23 fiksrunde: tellingen for radene som tømmes i stedet for å slettes (`rewrite`) og to skriveveier som leser for å avgjøre skrivingen (`MemoryWriter.ownSubject`: kun emnenavn; `upsertVector`: finnes raden fortsatt).
   // 164 etter WP-SECFIX23 fiksrunde 2: merking av motstrid i delte rom og glemsel uten egen aktiv rad (`rowsOfOthers`, `forgetWithoutActiveRow`: kun sammenligning og id-er) og eierens egne arkiverte rader som hint til uttrekket (`archivedHints`).
   // 165 etter flettingen av MC-9 og SECFIX23: unionen av radene over (SECFIX23 sine ni symboler og MC-9 sitt ene).
-  // 166 etter WP-SECFIX26: romslettingen velger hvilke entiteter som skal slettes (`entitiesToEraseWithSpace`): kun id-mengder til slettplanleggeren.
-  allowlistSymbolCeiling: 166,
+  // 167 etter WP-SECFIX26: romslettingen velger hvilke entiteter som skal slettes (`entitiesToEraseWithSpace`) og leser id-ene til målene for koblinger fra andre områder (`planCrossRoomLinks`): kun id-mengder til slettplanleggeren.
+  allowlistSymbolCeiling: 167,
   /** Skanneomfanget kan bare vokse: disse rotene/filene må alltid være med. */
   scanRoots: ["modules/memory/src", "modules/knowledge/src", "modules/vision/src", "modules/conversation-graph/src", "modules/context/src", "apps/api/src", "modules/erasure/src", "modules/commitments/src"],
   scanFiles: ["modules/core/src/services/context-builder.ts", "modules/core/src/services/message-store.ts", "apps/api/src/control-center/memory.ts"]

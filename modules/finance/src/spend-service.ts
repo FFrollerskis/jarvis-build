@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { MemorySpace } from "@jarvis/contracts";
-import { CURRENCY_PATTERN, InvalidAmountError, InvalidCurrencyError } from "./types.ts";
+import { CURRENCY_PATTERN, InvalidAmountError, InvalidCurrencyError, PaymentIntentNotFoundError } from "./types.ts";
 import {
   assertValidCommitmentTransition,
   assertValidProcurementTransition
@@ -22,6 +22,12 @@ import type {
   SpendAnomalyDetectionResult,
   SpendSyncResult
 } from "./spend-types.ts";
+
+/** En oppgitt betalingsintensjon må ligge i samme område som raden som kobles til den (RLS viser kun det): fremmednøkkelen har ingen rom-kolonne. */
+async function assertPaymentIntentInRoom(client: pg.PoolClient, tenantId: string, paymentIntentId: string): Promise<void> {
+  const { rows } = await client.query(`SELECT 1 FROM payment_intents WHERE tenant_id = $1 AND payment_intent_id = $2`, [tenantId, paymentIntentId]);
+  if (rows.length === 0) throw new PaymentIntentNotFoundError(paymentIntentId);
+}
 
 /** §12: fast, dokumentert nådeperiode for "forventet belastning uteblir" (§8D/recurring) - IKKE en konfigurerbar AI-vurdering, samme prinsipp som payment_intents sine faste CHECK-terskler. */
 const MISSING_CHARGE_GRACE_DAYS = 3;
@@ -108,6 +114,7 @@ export class SpendService {
   async createCommitment(tenantId: string, memorySpace: MemorySpace, input: CreateRecurringCommitmentInput): Promise<FinanceRecurringCommitment> {
     this.validateCommitmentInput(input);
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      if (input.payment_intent_id) await assertPaymentIntentInRoom(client, tenantId, input.payment_intent_id);
       const commitmentId = `fin-rc-${randomUUID()}`;
       const { rows } = await client.query(
         `INSERT INTO finance_recurring_commitments
@@ -207,6 +214,7 @@ export class SpendService {
   async createProcurementItem(tenantId: string, memorySpace: MemorySpace, input: CreateProcurementItemInput): Promise<FinanceProcurementItem> {
     this.validateProcurementInput(input);
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      if (input.payment_intent_id) await assertPaymentIntentInRoom(client, tenantId, input.payment_intent_id);
       const procurementItemId = `fin-pr-${randomUUID()}`;
       const { rows } = await client.query(
         `INSERT INTO finance_procurement_items

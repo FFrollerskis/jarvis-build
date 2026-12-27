@@ -19,6 +19,7 @@ import {
   type CardType,
   type ProviderCard
 } from "./card-types.ts";
+import { CommitmentNotFoundError } from "./spend-types.ts";
 import { AmbiguousProviderResponseError, FinanceKillSwitchActiveError, InvalidWebhookSignatureError, ProviderOutcomeUnknownError, SubmitInFlightError } from "./types.ts";
 import { SUBMIT_INFLIGHT_LEASE_MS, classifyProviderFailure, type ProviderFailureClass } from "./submit-guard.ts";
 import { malformedWebhookKey, rejectionCode } from "./webhook-guard.ts";
@@ -209,6 +210,15 @@ export class CardService {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const existing = await client.query(`SELECT * FROM provider_cards WHERE tenant_id = $1 AND idempotency_key = $2`, [tenantId, input.idempotency_key]);
       if (existing.rows.length > 0) return rowToCard(existing.rows[0] as Record<string, unknown>);
+      // Koblinger må ligge i kortets eget område (RLS viser kun det): fremmednøkkelen har ingen rom-kolonne, så en kobling til et annet område ville blitt godtatt av databasen og stå i veien for slettingen av det området.
+      if (input.commitment_id) {
+        const commitment = await client.query(`SELECT 1 FROM finance_recurring_commitments WHERE tenant_id = $1 AND commitment_id = $2`, [tenantId, input.commitment_id]);
+        if (commitment.rows.length === 0) throw new CommitmentNotFoundError(input.commitment_id);
+      }
+      if (input.campaign_id) {
+        const campaign = await client.query(`SELECT 1 FROM marketing_campaigns WHERE tenant_id = $1 AND campaign_id = $2`, [tenantId, input.campaign_id]);
+        if (campaign.rows.length === 0) throw new Error("campaign_not_found");
+      }
       const cardId = `card-${randomUUID()}`;
       const { rows } = await client.query(
         `INSERT INTO provider_cards (card_id, tenant_id, memory_space_id, idempotency_key, name, purpose, card_type, currency, cardholder_person_id, commitment_id, campaign_id, vendor_name)
