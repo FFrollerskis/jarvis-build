@@ -5,19 +5,20 @@ import { PgApprovalStore } from "@jarvis/core";
 import { LocalHashEmbedding } from "@jarvis/memory";
 import { CommitmentService, SYSTEM_COMMITMENT_IDS } from "@jarvis/commitments";
 import { ErasureService } from "../../erasure/src/erasure-service.ts";
+import { buildErasurePlanView } from "../../erasure/src/memory-data-plan.ts";
 // Relative imports of the neighbours' sources (same precedent as the erasure tests): no new package dependency only for a test.
 import { InMemoryDeviceRegistry, KillSwitch, PolicyGateway } from "../../policy/src/index.ts";
 import { seedTenants, startCommitmentsDb, type CommitmentsDb } from "./support/db.ts";
 
 /**
- * WP-JX3a: erasure of the three commitment tables through the REAL `ErasureService`. Space, person and tenant scope delete commitments (with their history and source links) children first, with honest
- * counts, and leave other persons, spaces and tenants alone. Commitments of the business and project spaces are company data and survive a person erasure.
+ * WP-JX3a: erasure of the four commitment tables through the REAL `ErasureService`. Space, person and tenant scope delete commitments (with their history, remembered keys and source links) children first,
+ * with honest counts, and leave other persons, spaces and tenants alone. Commitments of the business and project spaces are company data and survive a person erasure, and the plan says so.
  */
 const A = "jx3a-era-a";
 const B = "jx3a-era-b";
 const OWNER = "p-era-owner";
 const OTHER = "p-era-other";
-const TABLES = ["commitment_items", "commitment_events", "commitment_source_links"] as const;
+const TABLES = ["commitment_items", "commitment_events", "commitment_source_links", "commitment_command_keys"] as const;
 
 let db: CommitmentsDb;
 let erasure: ErasureService;
@@ -44,7 +45,7 @@ afterAll(async () => {
   await db?.stop();
 }, 60_000);
 
-/** One commitment with a second history event and one source link; returns its id. */
+/** One commitment with a second history event, the two remembered keys and one source link; returns its id. */
 async function seed(tenant: string, space: MemorySpace, person: string, name: string): Promise<string> {
   const context = { tenant_id: tenant, memory_spaces: [space], actor_kind: "owner" as const, actor_person_id: person };
   const created = await service.create(context, { idempotency_key: `era-${name}`, channel: "web", memory_space_id: space, kind: "commitment", title: `Tittel ${name}` });
@@ -60,8 +61,8 @@ async function seed(tenant: string, space: MemorySpace, person: string, name: st
 
 const rowsOf = async (id: string): Promise<number[]> =>
   Promise.all(TABLES.map(async (table) => (await db.adminPool.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE commitment_id = $1`, [id])).rows[0]!.n));
-const FULL = [1, 2, 1];
-const GONE = [0, 0, 0];
+const FULL = [1, 2, 1, 2];
+const GONE = [0, 0, 0, 0];
 const identity = (tenant: string, person: string = OWNER): IdentityContext => ({
   person_id: person, tenant_id: tenant, memory_space_id: "personal", session_id: "sess-era", device_id: "jarvis-core", channel: "api", auth_strength: "active"
 });
@@ -73,9 +74,9 @@ describe("sletting av forpliktelser", () => {
     const kept = [await seed(A, "personal", OWNER, "s3"), await seed(B, "business", OWNER, "s4")];
     const scope = { type: "memory_space" as const, tenant_id: A, memory_space_id: "business" as const };
     const preview = await erasure.previewErasure(scope);
-    expect(preview.affected).toMatchObject({ commitment_items: 2, commitment_events: 4, commitment_source_links: 2 });
+    expect(preview.affected).toMatchObject({ commitment_items: 2, commitment_events: 4, commitment_source_links: 2, commitment_command_keys: 4 });
     const result = await erase(A, scope);
-    expect(result).toMatchObject({ status: "completed", record_counts: { commitment_items: 2, commitment_events: 4, commitment_source_links: 2 } });
+    expect(result).toMatchObject({ status: "completed", record_counts: { commitment_items: 2, commitment_events: 4, commitment_source_links: 2, commitment_command_keys: 4 } });
     for (const id of gone) expect(await rowsOf(id)).toEqual(GONE);
     for (const id of kept) expect(await rowsOf(id)).toEqual(FULL);
   });
@@ -88,6 +89,16 @@ describe("sletting av forpliktelser", () => {
     expect(result.status).toBe("completed");
     for (const id of gone) expect(await rowsOf(id), id).toEqual(GONE);
     for (const id of kept) expect(await rowsOf(id), id).toEqual(FULL);
+  });
+
+  it("personplanen sier at virksomhetens forpliktelser beholdes, med begrunnelse (aldri stille utelatt)", async () => {
+    const id = await seed(A, "business", OWNER, "v1");
+    const scope = { type: "person" as const, tenant_id: A, person_id: OWNER };
+    const plan = buildErasurePlanView(scope, await erasure.previewErasure(scope));
+    const entry = plan.retained.find((r) => r.id === "person_scope_business_governance");
+    for (const table of TABLES) expect(entry?.tables, table).toContain(table);
+    expect(entry?.reason_no).toMatch(/forpliktelse/);
+    expect(await rowsOf(id)).toEqual(FULL);
   });
 
   it("tenant: alt i tenanten forsvinner, den andre tenanten består", async () => {

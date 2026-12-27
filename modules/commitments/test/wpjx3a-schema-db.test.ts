@@ -37,7 +37,7 @@ import { failureOf, inContext, seedTenants, startCommitmentsDb, type Commitments
 const MIGRATION = readFileSync(fileURLToPath(new URL("../../core/src/db/migrations/220_commitment_core.sql", import.meta.url)), "utf8");
 const A = "jx3a-a";
 const B = "jx3a-b";
-const TABLES = ["commitment_items", "commitment_events", "commitment_source_links"] as const;
+const TABLES = ["commitment_items", "commitment_events", "commitment_source_links", "commitment_command_keys"] as const;
 
 let db: CommitmentsDb;
 let app: pg.Client;
@@ -108,6 +108,13 @@ const insertEvent = (client: pg.ClientBase, o: EventOptions): Promise<pg.QueryRe
     [SYSTEM_COMMITMENT_IDS.eventId(), o.tenant ?? A, o.id, o.space ?? "business", o.from, o.to, o.type, o.actor ?? "system", o.person ?? null, o.reason ?? "system_action", o.key ?? newKey(), DIGEST]
   );
 
+const insertKey = (client: pg.ClientBase, id: string, key: string = newKey(), tenant = A, space = "business"): Promise<pg.QueryResult> =>
+  client.query(
+    `INSERT INTO commitment_command_keys (tenant_id, idempotency_key, commitment_id, memory_space_id, request_digest, outcome, state, version, actor_kind, channel)
+     VALUES ($1, $2, $3, $4, $5, 'applied', 'pending', 1, 'system', 'system')`,
+    [tenant, key, id, space, DIGEST]
+  );
+
 /** A committed `pending` commitment with its `created` event. */
 async function create(id: string, tenant = A, space = "business"): Promise<void> {
   await inContext(app, tenant, [space], async () => {
@@ -172,7 +179,11 @@ describe("CHECK-ene i databasen er lik TypeScript-vokabularet", () => {
       ["commitment_items_space_ck", MemorySpaceSchema.options],
       ["commitment_source_links_kind_ck", COMMITMENT_SOURCE_KINDS],
       ["commitment_source_links_role_ck", COMMITMENT_SOURCE_ROLES],
-      ["commitment_source_links_projection_ck", COMMITMENT_PROJECTION_STATES]
+      ["commitment_source_links_projection_ck", COMMITMENT_PROJECTION_STATES],
+      ["commitment_command_keys_state_ck", COMMITMENT_STATES],
+      ["commitment_command_keys_actor_ck", COMMITMENT_ACTOR_KINDS],
+      ["commitment_command_keys_channel_ck", COMMITMENT_CHANNELS],
+      ["commitment_command_keys_outcome_ck", ["applied", "already_done"]]
     ];
     for (const [name, values] of lists) expect(sorted([...new Set(await literalsOf(name))]), name).toEqual(sorted(values));
     const subject = (await literalsOf("commitment_items_subject_ck")).filter((v) => /^[a-z_]+$/.test(v));
@@ -259,10 +270,10 @@ describe("databasen håndhever historikken (runtime-rollen)", () => {
     await move(id, "delivered", "acknowledged", "acknowledged", 5);
   });
 
-  it("identiteten er uforanderlig", async () => {
+  it("identiteten er uforanderlig, også eieren (den styrer hvem en personsletting treffer)", async () => {
     const id = newId();
     await create(id);
-    for (const change of ["memory_space_id = 'personal'", "kind = 'standalone_reminder'", "created_by_person_id = 'p-b'", "created_at = now() - interval '1 day'", "task_id = 't-9'", "session_id = 's-9'"]) {
+    for (const change of ["memory_space_id = 'personal'", "kind = 'standalone_reminder'", "owner_person_id = 'p-b'", "created_by_person_id = 'p-b'", "created_at = now() - interval '1 day'", "task_id = 't-9'", "session_id = 's-9'"]) {
       const failed = await failureOf(() => inContext(app, A, ["business", "personal"], () => app.query(`UPDATE commitment_items SET ${change} WHERE commitment_id = $1`, [id])));
       expect(failed?.message, change).toContain("commitment_identity_is_immutable");
     }
@@ -274,7 +285,7 @@ describe("databasen håndhever historikken (runtime-rollen)", () => {
     await move(id, "pending", "completed", "completed", 2, ", closed_reason = 'owner_completed'");
     const { rows } = await db.adminPool.query<{ closed_at: Date | null }>("SELECT closed_at FROM commitment_items WHERE commitment_id = $1", [id]);
     expect(rows[0]?.closed_at).toBeInstanceOf(Date);
-    for (const change of ["title = 'Endret'", "state = 'pending', closed_reason = NULL, closed_at = NULL", "priority = 'high'", "closed_reason = 'source_completed'", "due_at = now()", "owner_person_id = 'p-b'"]) {
+    for (const change of ["title = 'Endret'", "state = 'pending', closed_reason = NULL, closed_at = NULL", "priority = 'high'", "closed_reason = 'source_completed'", "due_at = now()", "subject_kind = 'project', subject_id = 'x-1'"]) {
       const failed = await failureOf(() => inA(() => app.query(`UPDATE commitment_items SET ${change}, version = 3 WHERE commitment_id = $1`, [id])));
       expect(failed?.message, change).toContain("commitment_is_terminal");
     }
@@ -293,24 +304,28 @@ describe("databasen håndhever historikken (runtime-rollen)", () => {
     expect(failed).toMatchObject({ message: expect.stringContaining("commitment_must_be_created_pending") });
   });
 
-  it("hendelser er append-only: UPDATE nektes (grant og trigger), DELETE og TRUNCATE også utenfor erasure", async () => {
+  it("hendelser og nøkler er append-only: UPDATE nektes (grant og trigger), DELETE og TRUNCATE også utenfor erasure", async () => {
     const id = newId();
     await create(id);
+    await inA(() => insertKey(app, id));
+    expect(await failureOf(() => inA(() => app.query("UPDATE commitment_command_keys SET outcome = 'already_done' WHERE commitment_id = $1", [id])))).toMatchObject({ code: "42501" });
+    expect(await failureOf(() => admin.query("UPDATE commitment_command_keys SET outcome = 'already_done' WHERE commitment_id = $1", [id]))).toMatchObject({ message: expect.stringContaining("commitment_change_forbidden") });
     expect(await failureOf(() => inA(() => app.query("UPDATE commitment_events SET reason_code = 'owner_request' WHERE commitment_id = $1", [id])))).toMatchObject({ code: "42501" });
     expect(await failureOf(() => admin.query("UPDATE commitment_events SET reason_code = 'owner_request' WHERE commitment_id = $1", [id]))).toMatchObject({ message: expect.stringContaining("commitment_change_forbidden") });
     for (const table of TABLES) {
       expect(await failureOf(() => admin.query(`TRUNCATE ${table} CASCADE`)), table).toMatchObject({ message: expect.stringContaining("commitment_change_forbidden") });
       expect(await failureOf(() => inA(() => app.query(`TRUNCATE ${table}`))), table).toMatchObject({ code: "42501" });
     }
-    for (const table of ["commitment_events", "commitment_items"]) {
+    for (const table of ["commitment_command_keys", "commitment_events", "commitment_items"]) {
       expect(await failureOf(() => inA(() => app.query(`DELETE FROM ${table} WHERE commitment_id = $1`, [id]))), table).toMatchObject({ message: expect.stringContaining("commitment_delete_forbidden") });
       expect(await failureOf(() => admin.query(`DELETE FROM ${table} WHERE commitment_id = $1`, [id])), table).toMatchObject({ message: expect.stringContaining("commitment_delete_forbidden") });
     }
   });
 
-  it("erasure-transaksjonen kan slette lenker, hendelser og forpliktelsen (barn først)", async () => {
+  it("erasure-transaksjonen kan slette lenker, nøkler, hendelser og forpliktelsen (barn først)", async () => {
     const id = newId();
     await create(id);
+    await inA(() => insertKey(app, id));
     await inA(async () => {
       await app.query("INSERT INTO commitment_source_links (link_id, tenant_id, commitment_id, memory_space_id, source_kind, source_id, role) VALUES ($1, $2, $3, 'business', 'business_followup', 'biz-fu-erasure', 'state_source')", [
         SYSTEM_COMMITMENT_IDS.eventId().replace("cme_", "cml_"), A, id
@@ -319,11 +334,60 @@ describe("databasen håndhever historikken (runtime-rollen)", () => {
     expect(await failureOf(() => inA(() => app.query("DELETE FROM commitment_source_links WHERE commitment_id = $1", [id])))).toMatchObject({ message: expect.stringContaining("commitment_delete_forbidden") });
     await inA(async () => {
       await app.query("SELECT set_config('jarvis.erasure_in_progress', 'true', true)");
-      for (const table of ["commitment_source_links", "commitment_events", "commitment_items"]) {
+      for (const table of ["commitment_source_links", "commitment_command_keys", "commitment_events", "commitment_items"]) {
         const r = await app.query(`DELETE FROM ${table} WHERE commitment_id = $1`, [id]);
         expect(r.rowCount, table).toBe(1);
       }
     });
+  });
+
+  it("kildelenker: bare projeksjonsfeltene kan oppdateres; en lenke kan aldri pekes om (kolonnegrant)", async () => {
+    const id = newId();
+    const other = newId();
+    await create(id);
+    await create(other);
+    const linkId = SYSTEM_COMMITMENT_IDS.eventId().replace("cme_", "cml_");
+    await inA(() => app.query("INSERT INTO commitment_source_links (link_id, tenant_id, commitment_id, memory_space_id, source_kind, source_id, role) VALUES ($1, $2, $3, 'business', 'business_followup', 'fu-repoint', 'state_source')", [linkId, A, id]));
+    for (const change of [`commitment_id = '${other}'`, "source_id = 'fu-andre'", "source_kind = 'manual'", "role = 'provenance'", "memory_space_id = 'personal'", `tenant_id = '${B}'`, "link_id = link_id", "created_at = now()"]) {
+      const failed = await failureOf(() => inContext(app, A, ["business", "personal"], () => app.query(`UPDATE commitment_source_links SET ${change} WHERE link_id = $1`, [linkId])));
+      expect(failed?.code, change).toBe("42501");
+    }
+    await inA(() => app.query("UPDATE commitment_source_links SET projection_state = 'writeback_pending', last_seen_status = 'open', last_seen_at = now(), updated_at = now() WHERE link_id = $1", [linkId]));
+    const { rows } = await db.adminPool.query("SELECT commitment_id, source_id, role, projection_state, last_seen_status FROM commitment_source_links WHERE link_id = $1", [linkId]);
+    expect(rows).toEqual([{ commitment_id: id, source_id: "fu-repoint", role: "state_source", projection_state: "writeback_pending", last_seen_status: "open" }]);
+  });
+
+  it("en endring kan ikke smyges forbi konsistenskontrollen ved å bytte rom eller tenant før commit", async () => {
+    const id = newId();
+    await create(id);
+    for (const [setting, value] of [["jarvis.memory_spaces", "personal"], ["jarvis.tenant_id", B]] as const) {
+      const hidden = async (change: () => Promise<unknown>): Promise<void> => {
+        const failed = await failureOf(() => inA(async () => {
+          await change();
+          await app.query("SELECT set_config($1, $2, true)", [setting, value]);
+        }));
+        expect(failed, setting).toMatchObject({ code: "23514", message: expect.stringContaining("commitment_not_visible_at_commit") });
+      };
+      // A due date without a history row (items trigger), and a history row without a version step (events trigger).
+      await hidden(() => app.query("UPDATE commitment_items SET due_at = now(), version = 2 WHERE commitment_id = $1", [id]));
+      await hidden(() => insertEvent(app, { id, from: "pending", to: "pending", type: "conflict_recorded" }));
+    }
+    const { rows } = await db.adminPool.query("SELECT version, due_at, (SELECT count(*)::int FROM commitment_events e WHERE e.commitment_id = i.commitment_id) AS events FROM commitment_items i WHERE commitment_id = $1", [id]);
+    expect(rows).toEqual([{ version: 1, due_at: null, events: 1 }]);
+  });
+
+  it("en slettetransaksjon kan endre og så slette samme forpliktelse (raden er borte ved commit, og det er ventet)", async () => {
+    const id = newId();
+    await create(id);
+    await inA(async () => {
+      await app.query("UPDATE commitment_items SET due_at = now(), version = 2 WHERE commitment_id = $1", [id]);
+      await insertEvent(app, { id, from: "pending", to: "pending", type: "source_rescheduled" });
+      await app.query("SELECT set_config('jarvis.erasure_in_progress', 'true', true)");
+      await app.query("DELETE FROM commitment_events WHERE commitment_id = $1", [id]);
+      await app.query("DELETE FROM commitment_items WHERE commitment_id = $1", [id]);
+    });
+    const { rows } = await db.adminPool.query("SELECT count(*)::int AS n FROM commitment_items WHERE commitment_id = $1", [id]);
+    expect(rows).toEqual([{ n: 0 }]);
   });
 });
 
@@ -410,9 +474,10 @@ describe("RLS: tenant og memory space", () => {
   it("B ser ingenting av A, ingen kontekst ser ingenting, og romregelen er restriktiv", async () => {
     const id = newId();
     await create(id);
+    await inA(() => insertKey(app, id));
     const count = async (tenant: string | null, spaces: string[] | null, table: string): Promise<number> =>
       inContext(app, tenant, spaces, async () => (await app.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE commitment_id = $1`, [id])).rows[0]!.n);
-    for (const table of ["commitment_items", "commitment_events"]) {
+    for (const table of ["commitment_items", "commitment_events", "commitment_command_keys"]) {
       expect(await count(A, ["business"], table), table).toBe(1);
       expect(await count(B, ["business"], table), table).toBe(0);
       expect(await count(A, ["personal"], table), table).toBe(0);
@@ -440,9 +505,11 @@ describe("RLS: tenant og memory space", () => {
         SYSTEM_COMMITMENT_IDS.eventId().replace("cme_", "cml_"), A, id
       ])))
     ).toMatchObject({ code: "42501" });
+    expect(await failureOf(() => inA(() => insertKey(app, id, newKey(), B)))).toMatchObject({ code: "42501" });
+    expect(await failureOf(() => inA(() => insertKey(app, id, newKey(), A, "personal")))).toMatchObject({ code: "42501" });
   });
 
-  it("assertTenantIsolation (MC8a-harnisken) beviser A/B for alle tre tabellene", async () => {
+  it("assertTenantIsolation (MC8a-harnisken) beviser A/B for alle fire tabellene", async () => {
     await admin.query("CREATE DATABASE jx3a_iso");
     const isoAdmin = new pg.Pool({ host: "127.0.0.1", port: db.port, database: "jx3a_iso", user: "postgres", password: "pw" });
     isoAdmin.on("error", () => undefined);

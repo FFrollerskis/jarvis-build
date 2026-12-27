@@ -538,11 +538,11 @@
       "tests": ["modules/commitments/test/wpjx3a-retrieval-isolation.test.ts"]
     },
     {
-      "id": "commitments:CommitmentStore.readEventByKey",
+      "id": "commitments:CommitmentStore.readCommandKey",
       "kind": "service",
       "file": "modules/commitments/src/store.ts",
-      "symbols": ["CommitmentStore.readEventByKey"],
-      "guard_entries": ["commitments:CommitmentStore.readEventByKey"],
+      "symbols": ["CommitmentStore.readCommandKey"],
+      "guard_entries": ["commitments:CommitmentStore.readCommandKey"],
       "scope": ["tenant", "space"],
       "status": "WIRED",
       "tests": ["modules/commitments/test/wpjx3a-retrieval-isolation.test.ts"]

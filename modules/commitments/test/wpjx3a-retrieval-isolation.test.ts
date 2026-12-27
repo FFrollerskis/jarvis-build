@@ -82,16 +82,16 @@ const row = (tenant: string | undefined, space = "business"): Record<string, unk
 const foreign = (): Array<Record<string, unknown>> => [row(B), row(A, "personal"), row(undefined)];
 
 describe("vakten (skriptet pool som gir fremmede rader tilbake)", () => {
-  it("readItem, readEventByKey og readOpenItems slipper bare gjennom egne rader og rapporterer hver lesing", async () => {
+  it("readItem, readCommandKey og readOpenItems slipper bare gjennom egne rader og rapporterer hver lesing", async () => {
     for (const rows of foreign().map((r) => [r])) {
       const { guard, reports } = collectingGuard();
       const store = new CommitmentStore(scriptedPool(() => rows), { guard });
       await store.transaction(A, ["business"], async (client) => {
         expect(await store.readItem(client, A, ["business"], "cmt_x", true)).toBeNull();
-        expect(await store.readEventByKey(client, A, ["business"], "k")).toBeNull();
+        expect(await store.readCommandKey(client, A, ["business"], "k")).toBeNull();
         expect(await store.readOpenItems(client, A, ["business"], 10)).toEqual([]);
       });
-      expect(reports.map((r) => r.entry).sort()).toEqual(["commitments:CommitmentStore.readEventByKey", "commitments:CommitmentStore.readItem", "commitments:CommitmentStore.readOpenItems"]);
+      expect(reports.map((r) => r.entry).sort()).toEqual(["commitments:CommitmentStore.readCommandKey", "commitments:CommitmentStore.readItem", "commitments:CommitmentStore.readOpenItems"]);
     }
   });
 

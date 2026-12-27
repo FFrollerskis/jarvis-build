@@ -2,7 +2,7 @@ import { inspect } from "node:util";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { EVENT_TYPE_REGISTRY, EventEnvelopeV2Schema, parseCiEventFromEnvelope } from "@jarvis/contracts";
-import { CommitmentService, CommitmentStorageError, type CommandResult, type CommitmentContext, type CommitmentEventDraft, type CommitmentEventPublisher } from "@jarvis/commitments";
+import { CommitmentService, CommitmentStorageError, CommitmentStore, type CommandResult, type CommitmentContext, type CommitmentEventDraft, type CommitmentEventPublisher } from "@jarvis/commitments";
 import { inContext, seedTenants, startCommitmentsDb, waitForLockWaiters, type CommitmentsDb } from "./support/db.ts";
 
 /**
@@ -65,6 +65,8 @@ const rows = async <T extends pg.QueryResultRow>(sql: string, params: unknown[] 
 const itemOf = async (id: string): Promise<Record<string, unknown>> => (await rows("SELECT * FROM commitment_items WHERE commitment_id = $1", [id]))[0] as Record<string, unknown>;
 const eventsOf = (id: string): Promise<Array<Record<string, unknown>>> =>
   rows("SELECT seq, from_state, to_state, event_type, actor_kind, actor_person_id, channel, reason_code, idempotency_key, task_id, session_id, request_digest FROM commitment_events WHERE commitment_id = $1 ORDER BY seq", [id]);
+const keysOf = (id: string): Promise<Array<Record<string, unknown>>> =>
+  rows("SELECT outcome, state, version, memory_space_id, actor_kind, actor_person_id, channel, task_id, session_id FROM commitment_command_keys WHERE commitment_id = $1 ORDER BY version, outcome, idempotency_key", [id]);
 const auditsOf = (id: string): Promise<Array<Record<string, unknown>>> =>
   rows("SELECT tenant_id, person_id, session_id, task_id, trace_id, type, action, decision, actor_kind, payload FROM audit_events WHERE payload->>'commitment_ref' = $1 ORDER BY audit_id", [id]);
 const totals = async (): Promise<unknown> =>
@@ -87,6 +89,9 @@ describe("opprettelse", () => {
         tenant_id: A, person_id: "p-a", session_id: "sess-7", task_id: "task-7", trace_id: "a".repeat(32), type: "commitment_event", action: "create", decision: "allow", actor_kind: "person",
         payload: { commitment_ref: result.commitment_id, event_type: "created", from_state: null, to_state: "pending", version: 1, channel: "phone", actor_kind: "owner" }
       }
+    ]);
+    expect(await keysOf(result.commitment_id)).toEqual([
+      { outcome: "applied", state: "pending", version: 1, memory_space_id: "business", actor_kind: "owner", actor_person_id: "p-a", channel: "phone", task_id: "task-7", session_id: "sess-7" }
     ]);
   });
 
@@ -114,6 +119,20 @@ describe("opprettelse", () => {
     expect(await totals()).toEqual(counts);
     const health = await make(owner({ memory_spaces: ["health"] }), { memory_space_id: "health" });
     expect(await itemOf(health)).toMatchObject({ memory_space_id: "health" });
+  });
+
+  it("hver skrivemetode i historikken og nøkkelregnskapet skanner selv, før noe når databasen (radene kan ikke endres etterpå)", async () => {
+    const secret = ["AK", "IA"].join("") + "Q".repeat(16);
+    const untouched = { query: async () => { throw new Error("the database must not be reached"); } } as unknown as pg.PoolClient;
+    const store = new CommitmentStore(db.appPool);
+    const row = {
+      tenant_id: A, commitment_id: "cmt_x", memory_space_id: "business", request_digest: "0".repeat(64), channel: "web" as const, actor_kind: "owner" as const, actor_person_id: "p-a", task_id: null, session_id: null,
+      idempotency_key: "k"
+    };
+    for (const field of ["actor_person_id", "idempotency_key", "task_id", "session_id"] as const) {
+      await expect(store.insertEvent(untouched, { ...row, event_id: "cme_x", from_state: null, to_state: "pending", event_type: "created", reason_code: "owner_request", [field]: secret }), field).rejects.toThrow("secret_shaped_metadata");
+      await expect(store.insertCommandKey(untouched, { ...row, outcome: "applied", state: "pending", version: 1, [field]: secret }), field).rejects.toThrow("secret_shaped_metadata");
+    }
   });
 
   it("en tittel med en hemmelighet avvises (aldri lagret, heller ikke redigert)", async () => {
@@ -159,6 +178,12 @@ describe("opprettelse", () => {
     expect(await service.complete(owner({ session_id: secret }), cmd(id))).toEqual(refusedCall);
     expect(await totals()).toEqual(counts);
     expect(await itemOf(id)).toMatchObject({ state: "pending", version: 1 });
+    // The same holds where only the key is written (`already_done`).
+    ok(await service.complete(owner(), cmd(id)));
+    const remembered = await keysOf(id);
+    expect(await service.complete(owner(), cmd(id, { idempotency_key: secret }))).toEqual(refusedCall);
+    expect(await service.complete(owner({ task_id: secret }), cmd(id))).toEqual(refusedCall);
+    expect(await keysOf(id)).toEqual(remembered);
   });
 });
 
@@ -380,6 +405,57 @@ describe("idempotens", () => {
     }
   });
 
+  it("en nøkkel som svarte already_done huskes: samme forespørsel utføres aldri senere (forfallet settes ikke tilbake)", async () => {
+    const id = await make();
+    ok(await service.schedule(owner(), cmd(id, { due_at: at(5) })));
+    const again = cmd(id, { due_at: at(5) });
+    const answer = await service.schedule(owner(), again);
+    expect(answer).toEqual({ ok: true, outcome: "already_done", commitment_id: id, state: "scheduled", version: 2 });
+    ok(await service.schedule(owner(), cmd(id, { due_at: at(9) })));
+    const counts = await totals();
+    expect(await service.schedule(owner(), { ...again, channel: "voice" })).toEqual(answer);
+    expect(await totals()).toEqual(counts);
+    expect(((await itemOf(id))["due_at"] as Date).toISOString()).toBe(at(9));
+    expect((await keysOf(id)).filter((k) => k["outcome"] === "already_done")).toEqual([expect.objectContaining({ state: "scheduled", version: 2, actor_kind: "owner" })]);
+  });
+
+  it("... og en ny forekomst bekreftes aldri av en gammel nøkkel", async () => {
+    const id = await make();
+    const occurrence = async (days: number): Promise<void> => {
+      ok(await service.schedule(owner(), cmd(id, { due_at: at(days) })));
+      ok(await service.markTriggered(system(), cmd(id)));
+      ok(await service.markDelivered(system(), cmd(id)));
+    };
+    await occurrence(1);
+    ok(await service.acknowledge(owner(), cmd(id)));
+    const again = cmd(id);
+    const answer = await service.acknowledge(owner(), again);
+    expect(answer).toMatchObject({ ok: true, outcome: "already_done", state: "acknowledged" });
+    await occurrence(2);
+    expect(await service.acknowledge(owner(), again)).toEqual(answer);
+    expect(await itemOf(id)).toMatchObject({ state: "delivered" });
+  });
+
+  it("nøkkelen til et already_done-svar er brukt: annet innhold, annen forpliktelse, opprettelse og et usynlig rom avvises", async () => {
+    const id = await make();
+    ok(await service.complete(owner(), cmd(id)));
+    const used = cmd(id);
+    expect(await service.complete(owner(), used)).toMatchObject({ outcome: "already_done" });
+    const other = await make();
+    const counts = await totals();
+    expect(await service.cancel(owner(), used)).toEqual({ ok: false, code: "idempotency_key_reused" });
+    expect(await service.complete(owner(), { ...used, commitment_id: other })).toEqual({ ok: false, code: "idempotency_key_reused" });
+    expect(await service.create(owner(), base({ idempotency_key: used["idempotency_key"] }))).toEqual({ ok: false, code: "idempotency_key_reused" });
+    expect(await totals()).toEqual(counts);
+
+    const elsewhere = owner({ memory_spaces: ["personal"] });
+    const hidden = await make(elsewhere, { memory_space_id: "personal" });
+    ok(await service.complete(elsewhere, cmd(hidden)));
+    const hiddenKey = cmd(hidden);
+    expect(await service.complete(elsewhere, hiddenKey)).toMatchObject({ outcome: "already_done" });
+    expect(await service.complete(owner(), { ...hiddenKey, commitment_id: id })).toEqual({ ok: false, code: "idempotency_key_reused" });
+  });
+
   it("en nøkkel brukt i et rom kalleren ikke ser er fortsatt brukt; en annen tenant har sitt eget nøkkelrom", async () => {
     const shared = key();
     ok(await service.create(owner({ memory_spaces: ["personal"] }), base({ memory_space_id: "personal", idempotency_key: shared })));
@@ -442,6 +518,19 @@ describe("samtidige kommandoer", () => {
     ]);
     expect(results.map((r) => (r.ok ? r.outcome : r.code)).sort()).toEqual(["applied", "idempotency_key_reused"]);
     expect(await rows("SELECT count(*)::int AS n FROM commitment_events WHERE tenant_id = $1 AND idempotency_key = $2", [A, shared])).toEqual([{ n: 1 }]);
+  });
+
+  it("samme nøkkel på to already_done samtidig: én får svaret, den andre avvises", async () => {
+    const first = await make();
+    const second = await make();
+    ok(await service.complete(owner(), cmd(first)));
+    ok(await service.complete(owner(), cmd(second)));
+    const shared = key();
+    const results = await overlapping("LOCK TABLE commitment_command_keys IN EXCLUSIVE MODE", [], () => [
+      service.complete(owner(), { idempotency_key: shared, channel: "web", commitment_id: first }),
+      service.complete(owner(), { idempotency_key: shared, channel: "web", commitment_id: second })
+    ]);
+    expect(results.map((r) => (r.ok ? r.outcome : r.code)).sort()).toEqual(["already_done", "idempotency_key_reused"]);
   });
 
   it("samme nøkkel på to forpliktelser samtidig: én vinner, den andre er uendret", async () => {

@@ -1,16 +1,17 @@
 -- WP-JX3a del a1 (HF5 JX-3): forpliktelseskjernen: skjema og databasevakter for forpliktelsesmotoren. EXPAND-ONLY (forover-only: kun nye tabeller og funksjoner; ingen DROP/RENAME/TRUNCATE/DELETE av eksisterende data).
 -- Status: BUILT_UNWIRED. Ingen flagg, ingen komposisjonsrot og ingen importør i apps/*: tabellene står ubrukt til en senere del kobler motoren inn.
 --
--- HVA: `commitment_items` er motorens tilstand (ni tilstander), `commitment_events` den append-only historikken (en rad per hendelse, med (fra > til : type) i en lukket liste) og `commitment_source_links` pekerne til kildene
--- forpliktelsen kommer fra (ingen fremmednøkkel til kildetabellene: en slettet kilde blir en markert lenke, aldri en tapt forpliktelse). Tittelen er persondata og står KUN i `commitment_items.title`; hendelser og lenker har ingen
--- fritekstkolonner.
+-- HVA: `commitment_items` er motorens tilstand (ni tilstander), `commitment_events` den append-only historikken (en rad per hendelse, med (fra > til : type) i en lukket liste), `commitment_source_links` pekerne til kildene
+-- forpliktelsen kommer fra (ingen fremmednøkkel til kildetabellene: en slettet kilde blir en markert lenke, aldri en tapt forpliktelse) og `commitment_command_keys` idempotensregnskapet (svaret hver nøkkel har fått).
+-- Tittelen er persondata og står KUN i `commitment_items.title`; de andre tre tabellene har ingen fritekstkolonner.
 --
--- Klassifisering (MC8a): alle tre ORG_OWNED (tenant + memory space). RLS FORCE med WITH CHECK på tenant og en RESTRICTIVE romregel (`jarvis.memory_spaces`). Ingen SECURITY DEFINER; hver funksjon har sin EGEN `SET search_path` (WP-SHADOW1).
--- Rettigheter (minste privilegium): items SELECT/INSERT/UPDATE/DELETE; events SELECT/INSERT/DELETE (aldri UPDATE); links SELECT/INSERT/UPDATE/DELETE. DELETE er nektet av trigger utenom en erasure-transaksjon
--- (`jarvis.erasure_in_progress = 'true'`, samme mønster som 190); TRUNCATE nektes. Vernet stopper utilsiktet og feilaktig sletting: en forbindelse med fri SQL kan selv sette GUC-en (dokumentert avgrensning).
+-- Klassifisering (MC8a): alle fire ORG_OWNED (tenant + memory space). RLS FORCE med WITH CHECK på tenant og en RESTRICTIVE romregel (`jarvis.memory_spaces`). Ingen SECURITY DEFINER; hver funksjon har sin EGEN `SET search_path` (WP-SHADOW1).
+-- Rettigheter (minste privilegium): items SELECT/INSERT/UPDATE/DELETE; events og command_keys SELECT/INSERT/DELETE (aldri UPDATE); links SELECT/INSERT/DELETE og UPDATE kun av projeksjonsfeltene (en lenke kan aldri pekes om).
+-- DELETE er nektet av trigger utenom en erasure-transaksjon (`jarvis.erasure_in_progress = 'true'`, samme mønster som 190); TRUNCATE nektes. Vernet stopper utilsiktet og feilaktig sletting: en forbindelse med fri SQL kan selv sette GUC-en (dokumentert avgrensning).
 --
 -- Konsistens (utsatt til commit): hver opprettelse og hvert tilstandsskifte krever en hendelsesrad fra SAMME transaksjon, og `commitment_items.version`/`state` er alltid lik siste hendelses `seq`/`to_state`. Endring av
 -- `state`, `due_at` eller `snoozed_until` krever at versjonen øker (dermed en ny hendelse): ingen omplanlegging uten historikk. `completed` og `cancelled` er terminale (kun versjon og `updated_at` kan endres).
+-- Er forpliktelsen usynlig når kontrollen kjører (tenant- eller romkonteksten byttet i transaksjonen), avvises den; bare en slettetransaksjon er unntatt.
 --
 -- Den lukkede overgangstabellen speiler `COMMITMENT_TRANSITIONS` i `modules/commitments/src/contract.ts` (en test genererer CHECK-teksten fra TS og sammenligner). En endring kommer som en ny migrasjon, aldri som redigering av denne.
 --
@@ -211,6 +212,41 @@ CREATE TABLE commitment_source_links (
 CREATE UNIQUE INDEX commitment_source_links_one_state_source ON commitment_source_links (tenant_id, commitment_id) WHERE role = 'state_source';
 CREATE INDEX commitment_source_links_item_idx ON commitment_source_links (tenant_id, commitment_id, memory_space_id);
 
+-- Idempotensregnskapet: en rad per nøkkel som har fått et vellykket svar, med svaret. `already_done` skriver ingen hendelse, men nøkkelen må huskes: ellers kunne samme nøkkel bli UTFØRT senere, når tilstanden er en annen
+-- (L10). Avslag huskes ikke. Ingen fritekst; aldri UPDATE; DELETE bare i en slettetransaksjon.
+-- jarvis-class: commitment_command_keys ORG_OWNED
+CREATE TABLE commitment_command_keys (
+  tenant_id       text        NOT NULL REFERENCES tenants (tenant_id),
+  idempotency_key text        NOT NULL,
+  commitment_id   text        NOT NULL,
+  memory_space_id text        NOT NULL,
+  request_digest  text        NOT NULL,
+  outcome         text        NOT NULL,
+  -- Svaret kalleren fikk (tilstand og versjon da), ikke dagens tilstand.
+  state           text        NOT NULL,
+  version         integer     NOT NULL,
+  actor_kind      text        NOT NULL,
+  actor_person_id text,
+  channel         text        NOT NULL,
+  task_id         text,
+  session_id      text,
+  created_at      timestamptz NOT NULL DEFAULT clock_timestamp(),
+  CONSTRAINT commitment_command_keys_pkey PRIMARY KEY (tenant_id, idempotency_key),
+  CONSTRAINT commitment_command_keys_item_fk FOREIGN KEY (tenant_id, commitment_id, memory_space_id) REFERENCES commitment_items (tenant_id, commitment_id, memory_space_id),
+  CONSTRAINT commitment_command_keys_key_ck CHECK (idempotency_key ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$'),
+  CONSTRAINT commitment_command_keys_digest_ck CHECK (request_digest ~ '^[0-9a-f]{64}$'),
+  CONSTRAINT commitment_command_keys_outcome_ck CHECK (outcome IN ('applied', 'already_done')),
+  CONSTRAINT commitment_command_keys_state_ck CHECK (state IN ('pending', 'scheduled', 'triggered', 'delivered', 'acknowledged', 'snoozed', 'completed', 'cancelled', 'failed')),
+  CONSTRAINT commitment_command_keys_version_ck CHECK (version >= 1),
+  CONSTRAINT commitment_command_keys_actor_ck CHECK (actor_kind IN ('owner', 'system', 'source_sync')),
+  CONSTRAINT commitment_command_keys_person_ck CHECK (actor_person_id IS NULL OR actor_person_id ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'),
+  CONSTRAINT commitment_command_keys_owner_person_ck CHECK (actor_kind <> 'owner' OR actor_person_id IS NOT NULL),
+  CONSTRAINT commitment_command_keys_channel_ck CHECK (channel IN ('web', 'phone', 'watch', 'voice', 'telegram', 'system')),
+  CONSTRAINT commitment_command_keys_task_ck CHECK (task_id IS NULL OR task_id ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'),
+  CONSTRAINT commitment_command_keys_session_ck CHECK (session_id IS NULL OR session_id ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$')
+);
+CREATE INDEX commitment_command_keys_item_idx ON commitment_command_keys (tenant_id, commitment_id, memory_space_id);
+
 -- RLS: tenant (USING + WITH CHECK) og en RESTRICTIVE romregel.
 ALTER TABLE commitment_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE commitment_items FORCE ROW LEVEL SECURITY;
@@ -239,6 +275,15 @@ CREATE POLICY commitment_source_links_space ON commitment_source_links AS RESTRI
   USING (memory_space_id = ANY (string_to_array(current_setting('jarvis.memory_spaces', true), ',')))
   WITH CHECK (memory_space_id = ANY (string_to_array(current_setting('jarvis.memory_spaces', true), ',')));
 
+ALTER TABLE commitment_command_keys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE commitment_command_keys FORCE ROW LEVEL SECURITY;
+CREATE POLICY commitment_command_keys_tenant ON commitment_command_keys
+  USING (tenant_id = current_setting('jarvis.tenant_id', true))
+  WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
+CREATE POLICY commitment_command_keys_space ON commitment_command_keys AS RESTRICTIVE
+  USING (memory_space_id = ANY (string_to_array(current_setting('jarvis.memory_spaces', true), ',')))
+  WITH CHECK (memory_space_id = ANY (string_to_array(current_setting('jarvis.memory_spaces', true), ',')));
+
 REVOKE ALL ON TABLE commitment_items FROM PUBLIC;
 REVOKE ALL ON TABLE commitment_items FROM jarvis_app, jarvis_definer;
 GRANT SELECT, INSERT, UPDATE, DELETE ON commitment_items TO jarvis_app;
@@ -247,9 +292,14 @@ REVOKE ALL ON TABLE commitment_events FROM jarvis_app, jarvis_definer;
 GRANT SELECT, INSERT, DELETE ON commitment_events TO jarvis_app;
 REVOKE ALL ON TABLE commitment_source_links FROM PUBLIC;
 REVOKE ALL ON TABLE commitment_source_links FROM jarvis_app, jarvis_definer;
-GRANT SELECT, INSERT, UPDATE, DELETE ON commitment_source_links TO jarvis_app;
+GRANT SELECT, INSERT, DELETE ON commitment_source_links TO jarvis_app;
+-- Kun projeksjonsfeltene: en lenke kan aldri flyttes til en annen forpliktelse, kilde eller rolle (kolonnegrant).
+GRANT UPDATE (projection_state, last_seen_status, last_seen_at, updated_at) ON commitment_source_links TO jarvis_app;
+REVOKE ALL ON TABLE commitment_command_keys FROM PUBLIC;
+REVOKE ALL ON TABLE commitment_command_keys FROM jarvis_app, jarvis_definer;
+GRANT SELECT, INSERT, DELETE ON commitment_command_keys TO jarvis_app;
 
--- DELETE kun i en erasure-transaksjon (transaksjonslokal GUC satt av ErasureService). TRUNCATE og UPDATE av hendelser aldri.
+-- DELETE kun i en erasure-transaksjon (transaksjonslokal GUC satt av ErasureService). TRUNCATE og UPDATE av hendelser og nøkler aldri.
 CREATE FUNCTION jarvis_commitment_delete_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF pg_catalog.current_setting('jarvis.erasure_in_progress', true) = 'true' THEN
@@ -270,13 +320,19 @@ CREATE TRIGGER commitment_events_delete_guard BEFORE DELETE ON commitment_events
   FOR EACH ROW EXECUTE FUNCTION jarvis_commitment_delete_guard();
 CREATE TRIGGER commitment_source_links_delete_guard BEFORE DELETE ON commitment_source_links
   FOR EACH ROW EXECUTE FUNCTION jarvis_commitment_delete_guard();
+CREATE TRIGGER commitment_command_keys_delete_guard BEFORE DELETE ON commitment_command_keys
+  FOR EACH ROW EXECUTE FUNCTION jarvis_commitment_delete_guard();
 CREATE TRIGGER commitment_events_no_update BEFORE UPDATE ON commitment_events
+  FOR EACH ROW EXECUTE FUNCTION jarvis_commitment_forbid();
+CREATE TRIGGER commitment_command_keys_no_update BEFORE UPDATE ON commitment_command_keys
   FOR EACH ROW EXECUTE FUNCTION jarvis_commitment_forbid();
 CREATE TRIGGER commitment_items_no_truncate BEFORE TRUNCATE ON commitment_items
   FOR EACH STATEMENT EXECUTE FUNCTION jarvis_commitment_forbid();
 CREATE TRIGGER commitment_events_no_truncate BEFORE TRUNCATE ON commitment_events
   FOR EACH STATEMENT EXECUTE FUNCTION jarvis_commitment_forbid();
 CREATE TRIGGER commitment_source_links_no_truncate BEFORE TRUNCATE ON commitment_source_links
+  FOR EACH STATEMENT EXECUTE FUNCTION jarvis_commitment_forbid();
+CREATE TRIGGER commitment_command_keys_no_truncate BEFORE TRUNCATE ON commitment_command_keys
   FOR EACH STATEMENT EXECUTE FUNCTION jarvis_commitment_forbid();
 ALTER TABLE commitment_items ENABLE ALWAYS TRIGGER commitment_items_delete_guard;
 ALTER TABLE commitment_events ENABLE ALWAYS TRIGGER commitment_events_delete_guard;
@@ -285,6 +341,9 @@ ALTER TABLE commitment_events ENABLE ALWAYS TRIGGER commitment_events_no_update;
 ALTER TABLE commitment_items ENABLE ALWAYS TRIGGER commitment_items_no_truncate;
 ALTER TABLE commitment_events ENABLE ALWAYS TRIGGER commitment_events_no_truncate;
 ALTER TABLE commitment_source_links ENABLE ALWAYS TRIGGER commitment_source_links_no_truncate;
+ALTER TABLE commitment_command_keys ENABLE ALWAYS TRIGGER commitment_command_keys_delete_guard;
+ALTER TABLE commitment_command_keys ENABLE ALWAYS TRIGGER commitment_command_keys_no_update;
+ALTER TABLE commitment_command_keys ENABLE ALWAYS TRIGGER commitment_command_keys_no_truncate;
 
 -- En forpliktelse opprettes ALLTID som `pending` med versjon 1 og uten utsettelse/lukking; tidsstemplene settes av databasen.
 CREATE FUNCTION jarvis_commitment_items_insert_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
@@ -300,12 +359,12 @@ $$;
 CREATE TRIGGER commitment_items_insert_guard BEFORE INSERT ON commitment_items
   FOR EACH ROW EXECUTE FUNCTION jarvis_commitment_items_insert_guard();
 
--- Oppdatering: (1) identiteten er uforanderlig; (2) en terminal forpliktelse endres aldri (kun versjon og `updated_at`); (3) versjonen øker med høyst 1, og endring av tilstand, forfall eller utsettelse KREVER at den øker;
+-- Oppdatering: (1) identiteten er uforanderlig (også eieren: den styrer hvem en personsletting treffer); (2) en terminal forpliktelse endres aldri (kun versjon og `updated_at`); (3) versjonen øker med høyst 1, og endring av tilstand, forfall eller utsettelse KREVER at den øker;
 -- (4) `closed_at` er databasens (satt ved overgang til terminal).
 CREATE FUNCTION jarvis_commitment_items_update_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
-  IF (NEW.commitment_id, NEW.tenant_id, NEW.memory_space_id, NEW.kind, NEW.created_by_person_id, NEW.created_at, NEW.task_id, NEW.session_id)
-     IS DISTINCT FROM (OLD.commitment_id, OLD.tenant_id, OLD.memory_space_id, OLD.kind, OLD.created_by_person_id, OLD.created_at, OLD.task_id, OLD.session_id) THEN
+  IF (NEW.commitment_id, NEW.tenant_id, NEW.memory_space_id, NEW.kind, NEW.owner_person_id, NEW.created_by_person_id, NEW.created_at, NEW.task_id, NEW.session_id)
+     IS DISTINCT FROM (OLD.commitment_id, OLD.tenant_id, OLD.memory_space_id, OLD.kind, OLD.owner_person_id, OLD.created_by_person_id, OLD.created_at, OLD.task_id, OLD.session_id) THEN
     RAISE EXCEPTION 'commitment_identity_is_immutable: %', OLD.commitment_id USING ERRCODE = '23514';
   END IF;
   IF NEW.version IS DISTINCT FROM OLD.version AND NEW.version IS DISTINCT FROM OLD.version + 1 THEN
@@ -380,7 +439,11 @@ BEGIN
   END IF;
   SELECT i.state, i.version INTO cur_state, cur_version FROM commitment_items i WHERE i.tenant_id = NEW.tenant_id AND i.commitment_id = NEW.commitment_id;
   IF cur_state IS NULL THEN
-    RETURN NULL;
+    -- Raden er enten slettet av en slettetransaksjon, eller usynlig fordi tenant- eller romkonteksten er byttet: det siste ville sluppet endringen forbi kontrollen.
+    IF pg_catalog.current_setting('jarvis.erasure_in_progress', true) = 'true' THEN
+      RETURN NULL;
+    END IF;
+    RAISE EXCEPTION 'commitment_not_visible_at_commit: %', NEW.commitment_id USING ERRCODE = '23514';
   END IF;
   SELECT e.to_state, e.seq INTO last_to, last_seq FROM commitment_events e WHERE e.tenant_id = NEW.tenant_id AND e.commitment_id = NEW.commitment_id ORDER BY e.seq DESC LIMIT 1;
   IF last_to IS DISTINCT FROM cur_state OR last_seq IS DISTINCT FROM cur_version THEN

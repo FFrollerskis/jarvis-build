@@ -8,8 +8,8 @@ Motoren eier tilstand og ansvar for forpliktelser og påminnelser. Minnet forkla
 
 ## 1. Hva som er koblet og hva som ikke er det
 
-**Koblet (virker uten at motoren brukes):** migrasjon 220 kjøres sammen med de andre migrasjonene; erasure sletter de tre tabellene (rom, person,
-tenant); behandlingsoversikten, hemmelighetssink-vakten og MC8b-registrene dekker tabellene og lesingene; hendelsestypene `CommitmentClosed` og
+**Koblet (virker uten at motoren brukes):** migrasjon 220 kjøres sammen med de andre migrasjonene; erasure sletter de fire tabellene (rom, person,
+tenant; personsletting beholder virksomhetens forpliktelser, og planen sier det); behandlingsoversikten, hemmelighetssink-vakten og MC8b-registrene dekker tabellene og lesingene; hendelsestypene `CommitmentClosed` og
 `ReminderMissed` er registrert i DX1-registeret (`contract_only`).
 
 **Ikke koblet:** ingen kaller tjenesten (hverken API, verktøy eller jobb); ingen kildesynk og ingen import; ingen påminnelser, leveringsposter eller
@@ -21,11 +21,13 @@ push; ingen hendelser sendes (publiser-porten gjør ingenting, og ingen komposis
 |---|---|---|
 | `commitment_items` | Sannhetsraden: tittel, frist, tilstand, prioritet, opphav og konfidens, emne, eier, versjon | Identitet uforanderlig; terminal rad kan bare få historikk; tittelen 1-300 tegn |
 | `commitment_events` | Append-only historikk: fra/til, hendelsestype, aktør, kanal, årsakskode, idempotensnøkkel, sekvens | UPDATE alltid avvist; DELETE bare i en slettetransaksjon; TRUNCATE avvist; ingen fritekst |
-| `commitment_source_links` | Kildelenker (type, id, rolle `state_source`/`provenance`, projeksjonsstatus) | Minne er aldri tilstandskilde; høyst én tilstandskilde per forpliktelse; a1 skriver ingen lenker |
+| `commitment_source_links` | Kildelenker (type, id, rolle `state_source`/`provenance`, projeksjonsstatus) | Minne er aldri tilstandskilde; høyst én tilstandskilde per forpliktelse; runtime-rollen kan bare oppdatere projeksjonsfeltene (en lenke kan aldri pekes om); a1 skriver ingen lenker |
+| `commitment_command_keys` | Svaret hver idempotensnøkkel har fått (`applied` eller `already_done`): tilstand, versjon, request-digest, aktør, kanal | Unik nøkkel per tenant; append-only som historikken |
 
-Alle er `ORG_OWNED`, har `FORCE ROW LEVEL SECURITY` med tenant-policy (USING og WITH CHECK) og en `RESTRICTIVE` memory-space-policy, og runtime-rollen
-har bare de rettighetene den trenger. En tilstands- eller versjonsendring uten tilhørende hendelse i samme transaksjon avvises ved commit, og en
-ulovlig overgang avvises av en CHECK selv om koden skulle feile. Avgrensning: en forbindelse med fri SQL kan selv sette slette-GUC-en.
+Alle fire er `ORG_OWNED`, har `FORCE ROW LEVEL SECURITY` med tenant-policy (USING og WITH CHECK) og en `RESTRICTIVE` memory-space-policy, og runtime-rollen
+har bare de rettighetene den trenger. En tilstands- eller versjonsendring uten tilhørende hendelse i samme transaksjon avvises ved commit (også
+om tenant- eller romkonteksten byttes før commit), og en ulovlig overgang avvises av en CHECK selv om koden skulle feile. Identiteten, også eieren,
+er uforanderlig. Avgrensning: en forbindelse med fri SQL kan selv sette slette-GUC-en.
 
 ## 3. Tilstandsmaskin og kommandoer
 
@@ -54,7 +56,8 @@ sammenligner dem, og prøver hele kryssproduktet). Tilbake til `scheduled` er en
 
 - **Idempotens:** hver kommando har en `idempotency_key`, unik per tenant. Samme nøkkel og samme forespørsel gir samme svar uten ny rad (også fra en
   annen kanal); samme nøkkel med annet innhold gir `idempotency_key_reused`. Står forpliktelsen allerede i måltilstanden, er svaret `already_done` og
-  ingen hendelse skrives.
+  ingen hendelse skrives, men nøkkelen og svaret huskes: samme nøkkel utføres aldri senere. Et **avslag** huskes ikke, så samme forespørsel kan lykkes
+  senere.
 - **Avslag** er faste koder, aldri tekst fra inndata: `invalid_input`, `invalid_context`, `actor_not_allowed`, `space_not_authorized`, `not_found`,
   `illegal_transition`, `commitment_terminal`, `idempotency_key_reused`, `title_contains_secret`, `invalid_time`.
   En uventet databasefeil ved skriving kastes som `CommitmentStorageError` med bare SQLSTATE og betingelsesnavn (driverfeilen kan bære hele raden, med tittelen).

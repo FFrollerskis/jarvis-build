@@ -20,8 +20,12 @@ import type {
   CommitmentReasonCode,
   CommitmentState,
   CommitmentSubjectKind,
-  CommitmentView
+  CommitmentView,
+  CommandResult
 } from "./contract.ts";
+
+/** The two ways a command can succeed. */
+export type CommitmentOutcome = Extract<CommandResult, { ok: true }>["outcome"];
 
 export interface CommitmentRow {
   readonly commitment_id: string;
@@ -47,15 +51,24 @@ export interface CommitmentRow {
   readonly updated_at: Date;
 }
 
-/** What a replay needs from the event that already carries an idempotency key. */
+/** The answer an idempotency key has already been given: what a replay says again. */
 export interface CommitmentKeyRow {
   readonly tenant_id: string;
   readonly memory_space_id: string;
   readonly commitment_id: string;
-  readonly seq: number;
-  readonly to_state: CommitmentState;
-  readonly event_type: CommitmentEventType;
   readonly request_digest: string;
+  readonly outcome: CommitmentOutcome;
+  readonly state: CommitmentState;
+  readonly version: number;
+}
+
+export interface NewCommandKey extends CommitmentKeyRow {
+  readonly idempotency_key: string;
+  readonly actor_kind: CommitmentActorKind;
+  readonly actor_person_id: string | null;
+  readonly channel: CommitmentChannel;
+  readonly task_id: string | null;
+  readonly session_id: string | null;
 }
 
 export interface NewCommitment {
@@ -163,13 +176,38 @@ export class CommitmentStore {
     return this.guard.admit(rows, { entry: "commitments:CommitmentStore.readItem", tenantId, spaces })[0] ?? null;
   }
 
-  /** The event that already used this idempotency key in this tenant, if the caller may see it. */
-  async readEventByKey(client: pg.PoolClient, tenantId: string, spaces: readonly MemorySpace[], idempotencyKey: string): Promise<CommitmentKeyRow | null> {
+  /** The answer this idempotency key already got in this tenant, if the caller may see it. */
+  async readCommandKey(client: pg.PoolClient, tenantId: string, spaces: readonly MemorySpace[], idempotencyKey: string): Promise<CommitmentKeyRow | null> {
     const { rows } = await client.query<CommitmentKeyRow>(
-      `SELECT tenant_id, memory_space_id, commitment_id, seq, to_state, event_type, request_digest FROM commitment_events WHERE tenant_id = $1 AND idempotency_key = $2 AND memory_space_id = ANY($3::text[])`,
+      `SELECT tenant_id, memory_space_id, commitment_id, request_digest, outcome, state, version FROM commitment_command_keys WHERE tenant_id = $1 AND idempotency_key = $2 AND memory_space_id = ANY($3::text[])`,
       [tenantId, idempotencyKey, [...spaces]]
     );
-    return this.guard.admit(rows, { entry: "commitments:CommitmentStore.readEventByKey", tenantId, spaces })[0] ?? null;
+    return this.guard.admit(rows, { entry: "commitments:CommitmentStore.readCommandKey", tenantId, spaces })[0] ?? null;
+  }
+
+  /** Remembers the answer of a successful command (`applied` or `already_done`), so the key can never do anything else afterwards. */
+  async insertCommandKey(client: pg.PoolClient, key: NewCommandKey): Promise<void> {
+    assertNoSecretShapedMetadata([key.actor_person_id, key.idempotency_key, key.task_id, key.session_id]);
+    await client.query(
+      `INSERT INTO commitment_command_keys
+         (tenant_id, idempotency_key, commitment_id, memory_space_id, request_digest, outcome, state, version, actor_kind, actor_person_id, channel, task_id, session_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+      [
+        key.tenant_id,
+        key.idempotency_key,
+        key.commitment_id,
+        key.memory_space_id,
+        key.request_digest,
+        key.outcome,
+        key.state,
+        key.version,
+        key.actor_kind,
+        key.actor_person_id,
+        key.channel,
+        key.task_id,
+        key.session_id
+      ]
+    );
   }
 
   /** Open commitments of this tenant in these spaces in one deterministic order: due (soonest first, undated last), priority, age, id. */

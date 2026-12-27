@@ -2,8 +2,9 @@
  * The commitment engine's commands and read models (WP-JX3a a1, HF5 JX-3). The engine owns state and responsibility; memory explains and is a source.
  *
  * Every command runs in ONE transaction: the state change, its event row and its audit row commit together or not at all. Order inside it: take the row lock, look the idempotency key up (a replay answers
- * exactly as the first call did, without a new row; the same key with another request is refused), decide (`machine.ts`), write. `already_done` writes nothing. The learning event is handed to the publisher
- * only after the commit (a failing publisher never changes the outcome).
+ * exactly as the first call did, without a new row; the same key with another request is refused), decide (`machine.ts`), write. `already_done` changes nothing and writes no event, but its key and answer
+ * are remembered like an applied one, so the same key can never be carried out later. A refusal remembers nothing. The learning event is handed to the publisher only after the commit (a failing publisher
+ * never changes the outcome).
  *
  * Who is acting (`actor_kind`) comes from the caller's context, set by trusted composition code; command input cannot carry it (strict schemas). The title never leaves `commitment_items`: events, audit
  * rows, payloads and logs carry only ids, enums, counters and timestamps.
@@ -45,7 +46,7 @@ import {
 } from "./contract.ts";
 import { COMMAND_ACTORS, decide, type CommitmentCommand } from "./machine.ts";
 import { NOOP_COMMITMENT_PUBLISHER, SYSTEM_COMMITMENT_CLOCK, SYSTEM_COMMITMENT_IDS, type CommitmentClock, type CommitmentEventDraft, type CommitmentEventPublisher, type CommitmentIds } from "./ports.ts";
-import { CommitmentStorageError, CommitmentStore, SecretShapedMetadataError, TitleContainsSecretError, type CommitmentRow } from "./store.ts";
+import { CommitmentStorageError, CommitmentStore, SecretShapedMetadataError, TitleContainsSecretError, type CommitmentOutcome, type CommitmentRow } from "./store.ts";
 
 export interface CommitmentServiceDeps {
   readonly pool: pg.Pool;
@@ -90,8 +91,10 @@ const withoutRowData = (error: unknown): unknown => {
   return new CommitmentStorageError(typeof code === "string" ? code : "unknown", typeof constraint === "string" ? constraint : null);
 };
 
+/** Both uniqueness rules on a key: the history's (brief L10) and the remembered answers' (which also covers `already_done`). */
+const KEY_CONSTRAINTS: readonly string[] = ["commitment_events_idempotency_key", "commitment_command_keys_pkey"];
 const isKeyConflict = (error: unknown): boolean =>
-  typeof error === "object" && error !== null && (error as { code?: unknown }).code === "23505" && (error as { constraint?: unknown }).constraint === "commitment_events_idempotency_key";
+  typeof error === "object" && error !== null && (error as { code?: unknown }).code === "23505" && KEY_CONSTRAINTS.includes((error as { constraint?: unknown }).constraint as string);
 
 function toView(row: CommitmentRow): CommitmentView {
   return {
@@ -178,11 +181,9 @@ export class CommitmentService {
     const tenant = ctx.data.tenant_id;
 
     return this.commit(async (client) => {
-      const replay = await this.store.readEventByKey(client, tenant, spaces, data.idempotency_key);
-      if (replay !== null) {
-        if (replay.event_type !== "created" || replay.request_digest !== digest) return { result: refused("idempotency_key_reused") };
-        return { result: answered("applied", replay.commitment_id, replay.to_state, replay.seq) };
-      }
+      const known = await this.store.readCommandKey(client, tenant, spaces, data.idempotency_key);
+      // The digest includes the command name, so a key used by another command never matches.
+      if (known !== null) return { result: known.request_digest !== digest ? refused("idempotency_key_reused") : answered(known.outcome, known.commitment_id, known.state, known.version) };
       const commitmentId = this.ids.commitmentId();
       await this.store.insertItem(client, {
         commitment_id: commitmentId,
@@ -320,10 +321,10 @@ export class CommitmentService {
     return this.commit(async (client) => {
       const row = await this.store.readItem(client, tenant, spaces, commitmentId, true);
       if (row === null) return { result: refused("not_found") };
-      const replay = await this.store.readEventByKey(client, tenant, spaces, data.idempotency_key);
-      if (replay !== null) {
-        if (replay.commitment_id !== commitmentId || replay.request_digest !== digest) return { result: refused("idempotency_key_reused") };
-        return { result: answered("applied", commitmentId, replay.to_state, replay.seq) };
+      const known = await this.store.readCommandKey(client, tenant, spaces, data.idempotency_key);
+      if (known !== null) {
+        if (known.commitment_id !== commitmentId || known.request_digest !== digest) return { result: refused("idempotency_key_reused") };
+        return { result: answered(known.outcome, commitmentId, known.state, known.version) };
       }
       if (command === "snooze" && until !== undefined) {
         const now = this.clock.now().getTime();
@@ -335,7 +336,11 @@ export class CommitmentService {
         ...(until !== undefined ? { until } : {})
       });
       if (decision.kind === "refuse") return { result: refused(decision.code) };
-      if (decision.kind === "already_done") return { result: answered("already_done", commitmentId, row.state, row.version) };
+      if (decision.kind === "already_done") {
+        // Nothing changes and no event is written, but the key is remembered: the same request must never be carried out later.
+        await this.rememberKey(client, ctx.data, { key: data.idempotency_key, commitmentId, memorySpace: row.memory_space_id, digest, outcome: "already_done", state: row.state, version: row.version, channel: data.channel });
+        return { result: answered("already_done", commitmentId, row.state, row.version) };
+      }
 
       const version = row.version + 1;
       const closing = isTerminalState(decision.to);
@@ -383,7 +388,30 @@ export class CommitmentService {
     }, spaces, tenant);
   }
 
-  /** One event row and one audit row, in the caller's transaction. Returns the event's time (the database's). */
+  /** The answer of a successful command, under its idempotency key, in the caller's transaction. */
+  private rememberKey(
+    client: pg.PoolClient,
+    ctx: Context,
+    answer: { key: string; commitmentId: string; memorySpace: string; digest: string; outcome: CommitmentOutcome; state: CommitmentState; version: number; channel: CommitmentChannel }
+  ): Promise<void> {
+    return this.store.insertCommandKey(client, {
+      tenant_id: ctx.tenant_id,
+      idempotency_key: answer.key,
+      commitment_id: answer.commitmentId,
+      memory_space_id: answer.memorySpace,
+      request_digest: answer.digest,
+      outcome: answer.outcome,
+      state: answer.state,
+      version: answer.version,
+      actor_kind: ctx.actor_kind,
+      actor_person_id: ctx.actor_person_id ?? null,
+      channel: answer.channel,
+      task_id: ctx.task_id ?? null,
+      session_id: ctx.session_id ?? null
+    });
+  }
+
+  /** One event row, the remembered key and one audit row, in the caller's transaction. Returns the event's time (the database's). */
   private async writeHistory(
     client: pg.PoolClient,
     ctx: Context,
@@ -419,6 +447,7 @@ export class CommitmentService {
       session_id: ctx.session_id ?? null
     });
     if (written.seq !== write.version) throw new Error("commitment_history_out_of_step");
+    await this.rememberKey(client, ctx, { key: write.key, commitmentId: write.commitmentId, memorySpace: write.memorySpace, digest: write.digest, outcome: "applied", state: write.to, version: write.version, channel: write.channel });
     await writeAudit(
       client,
       { tenant_id: ctx.tenant_id, person_id: ctx.actor_kind === "owner" ? (ctx.actor_person_id as string) : "system", ...(ctx.session_id !== undefined ? { session_id: ctx.session_id } : {}) },
