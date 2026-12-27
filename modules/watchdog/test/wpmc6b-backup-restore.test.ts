@@ -55,7 +55,7 @@ const onlyTables = async (tables: readonly string[]): Promise<string> => {
 describe("Tier-1 restore: AI-grensen", () => {
   it("backup + restore i en fersk database med startradene: senere versjoner, underdatabehandlere og organisasjonens nekt kommer tilbake, uten kollisjon", async () => {
     for (const table of ["model_provider_registry", "subprocessors", "org_model_policies"]) expect((await readFile(join(dir, `${table}.ndjson`), "utf8")).length, table).toBeGreaterThan(0);
-    await new BackupService(src.db.admin).restore(dir, dst.db.admin);
+    await new BackupService(src.db.admin).restore(dir, dst.db.admin, { erasureLedger: { kind: "none" } });
 
     expect(await registryKeys(dst)).toEqual(await registryKeys(src));
     expect((await listAiProviderRegistry(dst.db.admin)).find((r) => r.provider_id === "anthropic" && r.service === "llm")).toMatchObject({ registry_version: 2, verification_status: "VERIFIED", evidence_ref: "doc:terms" });
@@ -71,14 +71,14 @@ describe("Tier-1 restore: AI-grensen", () => {
 
   it("målet har en egen nyere versjon: restoren stopper og skriver ingenting (backupens versjon hoppes aldri stille over)", async () => {
     await seedSecondVersion(taken, true);
-    await expect(new BackupService(src.db.admin).restore(await onlyTables(["org_model_policies", "model_provider_registry"]), taken.db.admin)).rejects.toMatchObject({ code: "23505" });
+    await expect(new BackupService(src.db.admin).restore(await onlyTables(["org_model_policies", "model_provider_registry"]), taken.db.admin, { erasureLedger: { kind: "none" } })).rejects.toMatchObject({ code: "23505" });
     expect((await listOrgModelPolicies(taken.db.admin, A))).toEqual([]);
     expect((await listAiProviderRegistry(taken.db.admin)).find((r) => r.provider_id === "anthropic" && r.service === "llm")?.registry_version).toBe(1);
   });
 
   it("målet har en annen versjon 1 enn en startrad (eierens egen underdatabehandler): restoren stopper og beholder målets rad", async () => {
     await taken.db.admin.query("INSERT INTO subprocessors (subprocessor_id, version, provider_id, display_name, role, changed_by, change_reason) VALUES ('own_sub', 1, NULL, 'Annet navn', 'other', 'system:seed', 'seeded')");
-    await expect(new BackupService(src.db.admin).restore(await onlyTables(["subprocessors"]), taken.db.admin)).rejects.toMatchObject({ code: "23505" });
+    await expect(new BackupService(src.db.admin).restore(await onlyTables(["subprocessors"]), taken.db.admin, { erasureLedger: { kind: "none" } })).rejects.toMatchObject({ code: "23505" });
     const rows = await listSubprocessors(taken.db.admin);
     expect(rows.find((s) => s.subprocessor_id === "own_sub")).toMatchObject({ version: 1, display_name: "Annet navn" });
     expect(rows.find((s) => s.subprocessor_id === "telegram")?.version).toBe(1);

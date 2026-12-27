@@ -17,7 +17,8 @@ import type { FamilyActor } from "../../context/src/family/types.ts";
 
 /**
  * WP-G2 (D-464) P1c: end-to-end-bevis, via den EKTE `ErasureService.executeErasure()`, at sletting fjerner familiesirkel-dataene (migrasjon 126/127) fullstendig og uten FK-brudd:
- *  A: person-scope fjerner ALT om personen (medlemskap, delinger begge veier, delegasjoner begge veier, felles innhold personen har opprettet/gjelder, invitasjoner) uten å røre andre medlemmer sine rader.
+ *  A: person-scope fjerner ALT om personen (medlemskap, delinger begge veier, delegasjoner begge veier, felles innhold personen har opprettet/gjelder, invitasjoner) uten å røre andre medlemmer sine rader: andres elementer i personens lister og
+ *     andres hendelser personen har avlyst beholdes uten peker til personen.
  *  B: memory space-scope (`shared`) fjerner hele sirkelen i tenanten og lar en annen sirkel stå urørt.
  */
 let stop: (() => Promise<void>) | undefined;
@@ -106,6 +107,8 @@ describe("A: person-scope erasure fjerner personens sirkel-avtrykk uten å røre
     const listA = await family.createList(actor(TENANT, A), { name: "A sin liste" });
     await family.addListItem(actor(TENANT, B), listA.list_id, { body: "fra B i A sin liste" });
     await family.addListItem(actor(TENANT, C), listA.list_id, { body: "fra C i A sin liste" });
+    const soloA = await family.createList(actor(TENANT, A), { name: "Bare A sine" });
+    await family.addListItem(actor(TENANT, A), soloA.list_id, { body: "kun fra A" });
     const listB = await family.createList(actor(TENANT, B), { name: "B sin liste" });
     const itemFromA = await family.addListItem(actor(TENANT, A), listB.list_id, { body: "fra A i B sin liste" });
     await family.addListItem(actor(TENANT, C), listB.list_id, { body: "fra C i B sin liste" });
@@ -122,8 +125,8 @@ describe("A: person-scope erasure fjerner personens sirkel-avtrykk uten å røre
     expect(before["family_shares"]).toBe(4);
     expect(before["family_delegations"]).toBe(4);
     expect(before["family_invitations"]).toBe(3);
-    expect(before["family_lists"]).toBe(2);
-    expect(before["family_list_items"]).toBe(6);
+    expect(before["family_lists"]).toBe(3);
+    expect(before["family_list_items"]).toBe(7);
     expect(before["family_events"]).toBe(4);
 
     const service = new ErasureService(app, policy, embedding);
@@ -145,12 +148,18 @@ describe("A: person-scope erasure fjerner personens sirkel-avtrykk uten å røre
     expect(after["family_members"]).toBe(3);
     expect(after["family_shares"]).toBe(1); // kun B -> eier (helse)
     expect(after["family_delegations"]).toBe(1); // kun B -> eier (lister): A som prinsipal (to) og som agent (en) er slettet
-    expect(after["family_lists"]).toBe(1); // B sin; A sin liste tok sine elementer med seg
-    expect(after["family_list_items"]).toBe(1); // kun «fra C i B sin liste»
-    expect(after["family_events"]).toBe(1); // B sin hendelse (den avlyste ble avlyst av A: peker på A og slettes; «Eier for A» gjelder A)
+    expect(after["family_lists"]).toBe(2); // B sin, og A sin (anonymisert) som fortsatt bærer B og C sine elementer; listen med bare A sine elementer er borte
+    expect(after["family_list_items"]).toBe(4);
+    expect(after["family_events"]).toBe(2); // B sine to: den ene avlyst av A beholdes avlyst, uten peker til A; «Eier for A» gjelder A og er slettet
     expect(after["family_invitations"]).toBe(2); // kun invitasjonene til B og C; invitasjonen til A er slettet (eierens øvrige er urørt)
     const { rows: items } = await admin.query(`SELECT body FROM family_list_items WHERE tenant_id = $1`, [TENANT]);
-    expect((items as Array<{ body: string }>).map((r) => r.body)).toEqual(["fra C i B sin liste"]);
+    expect((items as Array<{ body: string }>).map((r) => r.body).sort()).toEqual(["B sitt element utført av A", "fra B i A sin liste", "fra C i A sin liste", "fra C i B sin liste"]);
+    const { rows: lists } = await admin.query(`SELECT name, created_by_person_id, on_behalf_of_person_id FROM family_lists WHERE tenant_id = $1 ORDER BY name`, [TENANT]);
+    expect(lists).toEqual([{ name: "B sin liste", created_by_person_id: B, on_behalf_of_person_id: null }, { name: "Slettet liste", created_by_person_id: "erased-person", on_behalf_of_person_id: null }]);
+    const unchecked = await admin.query(`SELECT done, done_by_person_id FROM family_list_items WHERE tenant_id = $1 AND body = 'B sitt element utført av A'`, [TENANT]);
+    expect(unchecked.rows).toEqual([{ done: true, done_by_person_id: null }]);
+    const events = await admin.query(`SELECT title, cancelled_at IS NOT NULL AS cancelled, cancelled_by_person_id FROM family_events WHERE tenant_id = $1 ORDER BY title`, [TENANT]);
+    expect(events.rows).toEqual([{ title: "B sin avlyste", cancelled: true, cancelled_by_person_id: "erased-person" }, { title: "B sin hendelse", cancelled: false, cancelled_by_person_id: null }]);
     expect(itemFromA.item_id).toBeTruthy();
     // Telleren i resultatet speiler det som ble slettet.
     expect(result.record_counts["family_members"]).toBe(1);
@@ -158,8 +167,11 @@ describe("A: person-scope erasure fjerner personens sirkel-avtrykk uten å røre
     expect(result.record_counts["family_delegations"]).toBe(3);
     expect(result.record_counts["family_invitations"]).toBe(1);
     expect(result.record_counts["family_lists"]).toBe(1);
-    expect(result.record_counts["family_list_items"]).toBe(5);
-    expect(result.record_counts["family_events"]).toBe(3);
+    expect(result.record_counts["family_lists_anonymized"]).toBe(1);
+    expect(result.record_counts["family_list_items"]).toBe(3);
+    expect(result.record_counts["family_list_items_unlinked"]).toBe(1);
+    expect(result.record_counts["family_events"]).toBe(2);
+    expect(result.record_counts["family_events_unlinked"]).toBe(1);
     // Sirkelen fungerer fortsatt for de gjenværende, og A har ingen tilgang lenger.
     expect((await family.getCircle(actor(TENANT, OWNER))).members.map((m) => m.person_id).sort()).toEqual([OWNER, B, C].sort());
     await expect(family.getCircle(actor(TENANT, A))).rejects.toMatchObject({ code: "not_a_member" });

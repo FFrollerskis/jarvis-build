@@ -19,8 +19,8 @@
     "files": [
       "modules/watchdog/src/index.ts"
     ],
-    "fingerprint": "sha256:f129923951816d354bfa924f8fd54b3eeebd2c6a03c70ab408521384b9b3e285",
-    "changed_at": "2026-11-26T19:45:00.000Z"
+    "fingerprint": "sha256:a2349097d7bdbf25994a1e9f02209f96437448e8b4f10be94c8eded7ed8f7050",
+    "changed_at": "2026-12-26T16:56:55.479Z"
   },
   "code_paths": [
     "infra/backup",
@@ -45,6 +45,11 @@
     },
     {
       "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.erasure",
       "min": "0.1.0",
       "max": "0.x"
     },

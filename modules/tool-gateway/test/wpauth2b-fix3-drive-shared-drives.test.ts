@@ -175,11 +175,12 @@ describe("«404 = allerede borte» er beholdt for permanent sletting og sletting
 
 /** Kildevakten: ingen NY Drive-URL i produksjonskoden uten `allDrives(` rundt strengen (eller en eksplisitt, begrunnet unntaksrad). Skanneren (syntakstre, fiksrunde 4) står i `support/drive-url-guard.ts` og er testet nedenfor. */
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
-/** Unntak: (fil, tekst som må stå på den FYSISKE linjen, begrunnelse). Ingenting annet enn disse får en Drive-URL uten `allDrives(` rundt strengen. Listen er pinnet til tre rader og vokser ikke stille. */
+/** Unntak: (fil, tekst som må stå på den FYSISKE linjen, begrunnelse). Ingenting annet enn disse får en Drive-URL uten `allDrives(` rundt strengen. Listen er pinnet til fire rader og vokser ikke stille. */
 const EXCEPTIONS: Array<{ file: string; needle: string; why: string }> = [
   { file: "modules/tool-gateway/src/live-transports.ts", needle: "/export?mimeType=", why: "files.export dokumenterer kun mimeType (ingen supportsAllDrives)" },
   { file: "modules/core/scripts/lib/google-drive-reauth-lib.ts", needle: "files/root?fields=id", why: "rotprobe av brukerens egen disk i reauth-skriptet (ingen fil i en delt stasjon)" },
-  { file: "apps/api/src/control-center/integration.ts", needle: 'needle: "www.googleapis.com/drive/v3/files"', why: "bevisnål for en kildesjekk, ikke et kall" }
+  { file: "apps/api/src/control-center/integration.ts", needle: 'needle: "www.googleapis.com/drive/v3/files"', why: "bevisnål for en kildesjekk, ikke et kall" },
+  { file: "modules/system/src/world/vendors/google.ts", needle: "const DRIVE_FILES_PATH =", why: "testverdenens minnefake av Google: den tar imot kall og kaller aldri Google" }
 ];
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
@@ -222,8 +223,8 @@ describe("kildevakt: en ny Drive-URL i produksjonskoden må gå gjennom allDrive
     expect(unexcused).toEqual([]);
   });
 
-  it("unntakslisten er pinnet til tre rader og er ikke stale: hver rad treffer nøyaktig én feilende linje, og det finnes ingen andre", () => {
-    expect(EXCEPTIONS).toHaveLength(3);
+  it("unntakslisten er pinnet til fire rader og er ikke stale: hver rad treffer nøyaktig én feilende linje, og det finnes ingen andre", () => {
+    expect(EXCEPTIONS).toHaveLength(4);
     for (const e of EXCEPTIONS) {
       const hits = violations.filter((v) => v.file === e.file && v.text.includes(e.needle));
       expect(hits.length, `${e.file}: ${e.needle} (${e.why})`).toBe(1);

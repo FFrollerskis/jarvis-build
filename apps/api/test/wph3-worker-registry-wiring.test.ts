@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WORKER_PRUNE_EVERY_BEATS, WorkerCounters, installPolicyAuditDrain, scanForSecrets, setSecretScanObserver, type WorkerBeat, type WorkerCounterDelta, type WorkerRegistryPort } from "@jarvis/core";
+import { WORKER_EXPECTED_ROLES, WORKER_PRUNE_EVERY_BEATS, WorkerCounters, installPolicyAuditDrain, scanForSecrets, setSecretScanObserver, type WorkerBeat, type WorkerCounterDelta, type WorkerRegistryPort } from "@jarvis/core";
 import type { ToolCallRequest, ToolResultMessage } from "@jarvis/provider-adapters";
 import { cloudScreenedExecutor, setCloudScreenObserver } from "../src/cloud-tool-screen.ts";
 import {
-  DISK_PROBE_EVERY_MS, DISK_PROBE_TIMEOUT_MS, WORKER_EXPECTED_ROLES, WORKER_REGISTRY_DRAIN_DEADLINE_MS, WORKER_REGISTRY_ENV, WORKER_REGISTRY_FLAG, WorkerRegistryConfigError, installWorkerRegistryDrain, parseDiskTargets, probeDisks,
+  DISK_PROBE_EVERY_MS, DISK_PROBE_TIMEOUT_MS, WORKER_REGISTRY_DRAIN_DEADLINE_MS, WORKER_REGISTRY_ENV, WORKER_REGISTRY_FLAG, WorkerRegistryConfigError, installWorkerRegistryDrain, parseDiskTargets, probeDisks,
   startWorkerRegistry, workerRegistryConfigFromEnv, workerRegistryConfigOrExit, type DiskProbe, type DiskProbeInFlight, type StartWorkerRegistryOptions, type WorkerRegistryConfig, type WorkerRegistryTimers
 } from "../src/worker-registry-wiring.ts";
 

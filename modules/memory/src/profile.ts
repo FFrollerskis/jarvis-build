@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { MemorySpace } from "@jarvis/contracts";
-import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
+import { enterErasureFence, inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
 import { withMemoryTransaction } from "./spaces.ts";
 
 /**
@@ -27,6 +27,8 @@ export interface CompiledProfile {
 
 export async function compileMemoryProfile(pool: pg.Pool, tenantId: string, space: MemorySpace): Promise<CompiledProfile> {
   return withMemoryTransaction(pool, tenantId, [space], async (client) => {
+    // Profilen bygges av aktive minner: en sletting som pågår skal være ferdig før de leses, ellers kan profilen bli skrevet med det slettede.
+    await enterErasureFence(client, tenantId);
     const rows = await client.query<{ memory_item_id: string; type: string; content: string }>(
       `SELECT memory_item_id, type, content
          FROM memory_items

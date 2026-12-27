@@ -325,7 +325,7 @@ describe("SECFIX4 hoppemarkørene: runbooken sier at det er to markører med sam
 
 /**
  * DEFERRED-VAKT (fiksrunde 2, F3): HVER oppføring i registerets `deferred` har en gyldig status, en begrunnelse og en rad i runbook §7 som nevner oppføringen og bærer samme status. Nøkkelordet er teksten i `item` før første kolon
- * («nøkkelord: beskrivelse»). De to oppføringene som manglet (volum fra avvisninger, selvmodifikasjonens beskyttede stier) har i tillegg faste fraser i registeret OG i §7, og påstandene deres er sanne i koden. Ren filanalyse.
+ * («nøkkelord: beskrivelse»). Oppføringene om volum fra avvisninger og selvmodifikasjonens beskyttede stier har i tillegg faste fraser i registeret OG i §7, og påstandene deres er sanne i koden. Ren filanalyse.
  */
 describe("SECFIX4 deferred: registeret og §7 følger hverandre", () => {
   const STATUSES = ["DEFERRED", "PARTIAL", "NOT VERIFIED"];
@@ -356,18 +356,18 @@ describe("SECFIX4 deferred: registeret og §7 følger hverandre", () => {
     }
   });
 
-  it("volum fra avvisninger og selvmodifikasjonens beskyttede stier: DEFERRED med faste fraser i registeret OG i §7", () => {
+  it("volum fra avvisninger (DEFERRED) og selvmodifikasjonens beskyttede stier (PARTIAL): faste fraser i registeret OG i §7", () => {
     const PINS = [
-      { keyword: "volum fra avvisninger", phrases: ["SECFIX4b", "ikke av bremsen"] },
-      { keyword: "selvmodifikasjonens beskyttede stier", phrases: ["egen liten pakke", "FØR konstitusjonen signeres"] }
+      { keyword: "volum fra avvisninger", status: "DEFERRED", phrases: ["SECFIX4b", "ikke av bremsen"] },
+      { keyword: "selvmodifikasjonens beskyttede stier", status: "PARTIAL", phrases: ["bevisst E2", "usignert utkast"] }
     ];
-    for (const { keyword, phrases } of PINS) {
+    for (const { keyword, status, phrases } of PINS) {
       const found = entry(keyword);
       expect(found, `registeret har «${keyword}»`).toBeDefined();
-      expect(found?.status, `${keyword}: status i registeret`).toBe("DEFERRED");
+      expect(found?.status, `${keyword}: status i registeret`).toBe(status);
       const row = tableRow(s7(), keyword);
       expect(row, `§7 har en rad for «${keyword}»`).not.toBe("");
-      expect(row, `${keyword}: status i §7`).toContain("**DEFERRED**");
+      expect(row, `${keyword}: status i §7`).toContain(`**${status}**`);
       for (const phrase of phrases) {
         expect(`${found?.item ?? ""} ${found?.why ?? ""}`, `${keyword}: «${phrase}» i registeret`).toContain(phrase);
         expect(row, `${keyword}: «${phrase}» i §7`).toContain(phrase);
@@ -383,13 +383,18 @@ describe("SECFIX4 deferred: registeret og §7 følger hverandre", () => {
     expect(`${entry("volum fra avvisninger")?.item ?? ""}`).toContain("audit_events");
   });
 
-  it("påstanden om beskyttede stier er sann nå: verken config/security/ eller kill-switch-brake.ts står i protected_paths i konstitusjonsutkastet (dekkes de, skal oppføringen og §7-raden fjernes)", () => {
+  it("påstanden om beskyttede stier er sann nå: registeret og bremsemodulen står i protected_paths, kallepunktene gjør det ikke, og konstitusjonen er et usignert utkast", () => {
     const constitution = JSON.parse(read("config/evolution/constitution.v1.json")) as { issued_by: string; protected_paths: Array<{ kind: string; value: string }> };
     const covered = (path: string): boolean => constitution.protected_paths.some(({ kind, value }) =>
       kind === "prefix" ? path.startsWith(value) : kind === "exact" ? path === value : kind === "suffix" ? path.endsWith(value) : kind === "basename" ? path.split("/").pop() === value : false);
-    expect(covered("config/security/kill-switch-routes.json"), "registeret er dekket").toBe(false);
-    expect(covered("config/security/"), "katalogen er dekket").toBe(false);
-    expect(covered("apps/api/src/kill-switch-brake.ts"), "bremsemodulen er dekket").toBe(false);
+    expect(covered("config/security/kill-switch-routes.json"), "registeret er dekket").toBe(true);
+    expect(covered("config/security/"), "katalogen er dekket").toBe(true);
+    expect(covered("apps/api/src/kill-switch-brake.ts"), "bremsemodulen er dekket").toBe(true);
+    for (const callSite of ["server.ts", "main.ts", "worker-main.ts", "comms-wiring.ts", "owner-ui/routes.ts"]) {
+      expect(covered(`apps/api/src/${callSite}`), `kallepunktet ${callSite} er ikke dekket`).toBe(false);
+      expect(read(`apps/api/src/${callSite}`), `${callSite} kobler bremsen inn`).toContain("kill-switch-brake.ts");
+      expect(`${entry("selvmodifikasjonens beskyttede stier")?.why ?? ""}`, `${callSite} nevnt i registeret`).toContain(callSite);
+    }
     expect(constitution.issued_by, "konstitusjonen er et usignert utkast").toMatch(/^UNSIGNED-DRAFT/);
   });
 });

@@ -178,6 +178,7 @@ import { createValueMeasurementSource } from "./value-source.ts";
 import { ChatJobs, MAX_ACTIVE_JOBS, TasksDelegateTransport, tasksDelegateToolDefinitions } from "./chat-jobs.ts";
 import { createMemoryIngest } from "./memory-ingest.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
+import { securityGatewayOptions } from "./security-gateway-wiring.ts";
 import { buildOidcWiring } from "./oidc-wiring.ts";
 import { createOwnerUiWiring } from "./owner-ui/wiring.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
@@ -564,12 +565,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const githubAuth = createGitHubAuth({ secrets: baseSecretProvider, env: process.env });
   // WP-SECFIX3 (L1 b): alle direkte lesinger (webhook-hemmeligheter, varslingsnøkkel, OIDC, transportenes sekundære refs) ser eierens tilbakekall live: en tilbakekalt ref leser som fraværende (fail-closed). Den interne forretnings-tokenen er unntatt (selvgjenoppretting, D-166).
   const readSecretProvider = revocationAwareSecrets(githubAuth.secretProvider(baseSecretProvider), ownerControls, { exemptRefs: [BUSINESS_INTERNAL_CREDENTIAL_REF] });
-  // Del 3 (JARVIS-013/043): klasse D-pipelinen er HÅRD i produksjon (nøkkel + full kjede + out-of-band-varsler; varsleren bindes sent under).
+  // Del 3 (JARVIS-013/043): klasse D-pipelinen er HÅRD i produksjon (se `security-gateway-wiring.ts`; varsleren bindes sent under).
   const toolGateway = new ToolGateway(pool, policy, readSecretProvider, ownerControls, infisicalSecretProvider, {
-    // WP-MC7: `...authorityV2.classD` legger organisasjon/mål/beløp til eier-varselet (kun `enforce`; `{}` ellers = varselet er ordrett som før).
-    classDPipeline: { enforce: true, ...authorityV2.classD },
-    // Del 3 (JARVIS-003/005): eier-tilkoblede leverandør-credentials bindes til den autentiserte eieren i eierens tenant.
-    credentialBinding: { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants, internalRefs: new Set([BUSINESS_INTERNAL_CREDENTIAL_REF]) },
     // WP-N1 (K6): utførelseslås for finance/finance_* mot skymodeller. Lokalitet fra leverandørregisteret (SAMME `servedByCloudModel` som chattens verktøyskjerm og Finans-senteret); ukjent leverandør regnes som sky (fail-closed).
     // Prediktatet bor i `restricted-context-guard.ts` (F-A1/F-B2) og er testet mot de ekte profilene.
     ...(restrictedContextGuard.enabled ? { financeExecutionLock: FINANCE_EXECUTION_LOCK } : {}),
@@ -581,7 +578,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...connections.gateway,
     // WP-MC6b: AI-grensen for verktøy som sender innhold til en AI-leverandør (tomt objekt med flagget AV).
     ...aiEgress.options,
-    ...classCWiring.options
+    ...classCWiring.options,
+    // Klasse D-pipelinen og eier-bindingen av credentials, SIST (ingen senere oppføring kan erstatte dem).
+    ...securityGatewayOptions({ classD: authorityV2.classD, owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants })
   });
   if (classCWiring.log) console.log(JSON.stringify(classCWiring.log));
   // WP-MC6a (K5): cachene i denne prosessen kobles til invalideringen, og hendelseskøen startes (en no-op med flagget AV).
@@ -1669,7 +1668,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       // SVELGES av kalleren (`conversation.ts` sin `.catch()`) - en
       // minnefeil skal ALDRI ødelegge selve samtalesvaret.
       // WP-SECFIX5: valget av tillit (innlimt/talt tekst er ikke eierens skrevne ord) bor i `memory-ingest.ts` så det kan testes mot den ekte skriveveien.
-      ingest: createMemoryIngest(memoryWriter)
+      ingest: createMemoryIngest(memoryWriter),
+      erasureMark: (identity) => memoryWriter.erasureMark(identity)
     },
     council: aiCouncil,
     ...(councilProposalGate

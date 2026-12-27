@@ -23,6 +23,14 @@ export async function hasPgVector(client: pg.PoolClient, cacheKey: object): Prom
   return has;
 }
 
+/** Raden en vektor peker på. */
+const VECTOR_SOURCE: Readonly<Record<VectorRefKind, readonly [string, string]>> = {
+  item: ["memory_items", "memory_item_id"],
+  episode: ["memory_episodes", "episode_id"],
+  summary: ["summaries", "summary_id"],
+  vision_event: ["vision_event_observations", "observation_id"]
+};
+
 export async function upsertVector(
   client: pg.PoolClient,
   cacheKey: object,
@@ -30,13 +38,16 @@ export async function upsertVector(
   provider: EmbeddingProvider,
   vector: number[]
 ): Promise<void> {
-  await client.query(
+  const [table, column] = VECTOR_SOURCE[ref.kind];
+  // Skrives KUN når raden vektoren gjelder fortsatt finnes: en vektor beregnet utenfor transaksjonen kan ellers bli stående uten eier etter en sletting.
+  const written = await client.query(
     `INSERT INTO memory_vectors (ref_kind, ref_id, tenant_id, space, model, dim, embedding)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::int, $7::real[]
+      WHERE EXISTS (SELECT 1 FROM ${table} r WHERE r.${column} = $2::text AND r.tenant_id = $3::text)
      ON CONFLICT (ref_kind, ref_id, model) DO UPDATE SET dim = EXCLUDED.dim, embedding = EXCLUDED.embedding, created_at = now()`,
     [ref.kind, ref.id, ref.tenantId, ref.space, provider.model, provider.dim, vector]
   );
-  if (await hasPgVector(client, cacheKey)) {
+  if ((written.rowCount ?? 0) > 0 && (await hasPgVector(client, cacheKey))) {
     await client.query(
       "UPDATE memory_vectors SET vec = ($4::text)::vector WHERE ref_kind = $1 AND ref_id = $2 AND model = $3",
       [ref.kind, ref.id, provider.model, JSON.stringify(vector)]
