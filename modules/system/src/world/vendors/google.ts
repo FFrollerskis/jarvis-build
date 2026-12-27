@@ -303,8 +303,8 @@ export class GoogleFake {
 
   driveMetadata(request: WorldRequest, file: FakeDriveFile): WorldResponse {
     this.driveCalls.push({ seq: request.seq, op: "metadata", fileId: file.id });
-    const scripted = this.#driveScript.metadata.shift();
-    if (typeof scripted === "number") return apiError(scripted, "sys_fake_google_drive_scripted_failure");
+    const queued = this.#driveScript.metadata.shift();
+    if (typeof queued === "number") return apiError(queued, "sys_fake_google_drive_scripted_failure");
     if ((new URLSearchParams(request.query).get("fields") ?? "") === "") return apiError(400, "sys_fake_google_drive_missing_fields");
     return json(200, {
       id: file.id, name: file.name, mimeType: file.mimeType, trashed: false, parents: [file.parentId], headRevisionId: "sys-rev-1", modifiedTime: file.modifiedTime,
@@ -316,8 +316,8 @@ export class GoogleFake {
     const name = (request.json as { name?: unknown } | undefined)?.name;
     if (typeof name !== "string" || name === "") return apiError(400, "sys_fake_google_drive_rename_needs_name");
     this.driveCalls.push({ seq: request.seq, op: "rename", fileId: file.id, name });
-    const scripted = this.#driveScript.rename.shift();
-    if (typeof scripted === "number") return apiError(scripted, "sys_fake_google_drive_scripted_failure");
+    const queued = this.#driveScript.rename.shift();
+    if (typeof queued === "number") return apiError(queued, "sys_fake_google_drive_scripted_failure");
     this.#drive = this.#drive.map((f) => (f.id === file.id ? { ...f, name } : f));
     const delayMs = this.#renameHoldMs;
     this.#renameHoldMs = 0;
