@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   evaluateSpeechRouting,
+  type AiVoiceEgressBlock,
   type MemorySpaceAuthority,
   type SpeechRoutingDecision,
   type VoiceAuthorizationResult
@@ -15,6 +16,7 @@ import { DEFAULT_ECHO_WINDOW_MS, SpokenEchoGuard } from "./echo-guard.ts";
 import { DEFAULT_VOICE_LIMITS, VoiceBusyError } from "./limits.ts";
 import { PlaybackClock } from "./playback-clock.ts";
 import type { SpeechCallContext } from "./speech-context.ts";
+import { VoiceEgressDeniedError, type VoiceEgressView } from "./speech-egress.ts";
 import { sanitizeForSpeech } from "./text-sanitize.ts";
 import type { VoiceHealth } from "./health.ts";
 import type { SttAdapter, SttStream } from "./stt.ts";
@@ -99,7 +101,7 @@ export interface CoreClient {
    * WP-SECFIX20: gjelder grantet FORTSATT? Ren lesing i Core (ingen ny autoritet). Uten denne kan ingen sesjon bevises (fail closed, se `server.ts`).
    * `denied` = Core sier nei; `unavailable` = intet svar/uventet svar. Begge river sesjonen.
    */
-  validateSession?(grantToken: string): Promise<VoiceAuthorityStatus>;
+  validateSession?(grantToken: string, onEgress?: (block: AiVoiceEgressBlock | null) => void): Promise<VoiceAuthorityStatus>;
   chat(identity: VoiceIdentity, message: string): Promise<CoreReply>;
   /**
    * BO-12 §12-§13: streaming-variant - tokens driver setningschunking → TTS
@@ -197,6 +199,8 @@ export interface VoiceSessionOptions {
    * `0` slår av; ugyldig verdi = standard. Se `echo-guard.ts`.
    */
   echoWindowMs?: number;
+  /** WP-MC6b: Core sitt siste egress-svar for denne sesjonen (bevist sti); `undefined` = ubevist/porten ikke i bruk. Gis videre til adapterne. */
+  egress?: VoiceEgressView;
 }
 
 const DEFAULT_STT_END_TIMEOUT_MS = 60_000;
@@ -300,6 +304,7 @@ export class VoiceSession {
   /** Avslaget rapporteres ÉN gang per sesjon per retning - aldri per lydramme. */
   private sttDenialReported = false;
   private ttsDenialReported = false;
+  private readonly egressDenialReported = new Set<"stt" | "tts">();
   /**
    * D-261 (Tobias direkte i chat: en ellers HELT feilfri tilkobling -
    * "started" med SERVER_VERIFIED, ingen krasj, ingen feilmelding noe sted -
@@ -375,7 +380,7 @@ export class VoiceSession {
     // avhenge av den.
     this.sttRouting = evaluateSpeechRouting(sttAdapter.processor, identity.memory_space, memorySpaceAuthority);
     this.ttsRouting = evaluateSpeechRouting(ttsAdapter.processor, identity.memory_space, memorySpaceAuthority);
-    this.speechContext = { memorySpace: identity.memory_space, authority: memorySpaceAuthority };
+    this.speechContext = { memorySpace: identity.memory_space, authority: memorySpaceAuthority, ...(options.egress !== undefined ? { egress: options.egress } : {}) };
     this.maxTurnBytes = positiveOr(options.maxTurnBytes, DEFAULT_VOICE_LIMITS.maxTurnBytes);
     this.maxPendingTurns = positiveOr(options.maxPendingTurns, DEFAULT_VOICE_LIMITS.maxPendingTurns);
     this.maxQueuedTtsChunks = positiveOr(options.maxQueuedTtsChunks, DEFAULT_VOICE_LIMITS.maxQueuedTtsChunks);
@@ -566,7 +571,17 @@ export class VoiceSession {
       utterance_id: `${this.utteranceIdPrefix}-${this.utteranceCounter}`,
       t_speech_start: atMs
     };
-    this.stt = this.sttAdapter.startStream(this.speechContext);
+    try {
+      this.stt = this.sttAdapter.startStream(this.speechContext);
+    } catch (err) {
+      if (!(err instanceof VoiceEgressDeniedError)) throw err;
+      // WP-MC6b: ingen strøm, ingen lyd til behandleren. Ringbufferen og turen forkastes.
+      this.metrics = null;
+      this.preRoll = [];
+      this.preRollBytes = 0;
+      this.reportEgressDenial("stt");
+      return;
+    }
     this.turnBytes = 0;
     // D-390: lyden rett FØR speech_start (ordets begynnelse) går først inn i turen.
     if (this.preRoll.length > 0) {
@@ -613,6 +628,12 @@ export class VoiceSession {
         // reell feil var derfor praktisk udiagnostiserbar uten kildekode-
         // endring + redeploy hver gang. Logg den nå server-side, samme
         // mønster som voice_core_error/voice_message_error under.
+        if (err instanceof VoiceEgressDeniedError) {
+          // WP-MC6b: policynekting, ikke en leverandørfeil (helsen røres ikke).
+          this.reportEgressDenial("stt");
+          this.setState("listening");
+          return;
+        }
         console.error(JSON.stringify({ msg: "voice_stt_error", error: (err as Error).message.slice(0, 200) }));
         if (err instanceof VoiceBusyError) {
           // Overbelastning (alle lokale whisper-plasser opptatt), ikke en leverandørfeil: helsen røres ikke.
@@ -846,6 +867,14 @@ export class VoiceSession {
     }
   }
 
+  /** WP-MC6b: AI-grensen stoppet sendingen. Meldes ÉN gang per retning; aldri `health.recordFailure` (policyavslag, ikke leverandørfeil). */
+  private reportEgressDenial(direction: "stt" | "tts"): void {
+    if (!this.egressDenialReported.has(direction)) {
+      this.egressDenialReported.add(direction);
+      this.events.onError(`speech_egress_denied_${direction}`);
+    }
+  }
+
   /** Sekvensiell TTS-kø med epoch-vern: chunk fra gammel epoch tales aldri (§16). */
   private enqueueTts(chunk: string, turnEpoch: number, metrics?: TurnMetrics): void {
     if (this.epoch !== turnEpoch || chunk.trim().length === 0) {
@@ -918,6 +947,11 @@ export class VoiceSession {
     try {
       primed = item.primed ?? primePlayback(this.ttsAdapter, item.text, this.voiceSettings, this.speechContext);
     } catch (err) {
+      if (err instanceof VoiceEgressDeniedError) {
+        this.clearTtsQueue();
+        this.reportEgressDenial("tts");
+        return;
+      }
       // §36: TTS-feil forkaster ALDRI Jarvis-svaret (teksten er alt levert via onReply).
       this.health?.recordFailure("tts", errorCode(err));
       this.events.onError("tts_error");
@@ -962,7 +996,10 @@ export class VoiceSession {
       // WP-V2 (K4): en chunk som feiler/henger avbrytes ALLTID aktivt (fetch abort / prosessgruppe drept) og HOPPES OVER -
       // neste chunk i køen tas. Før ble en hengende chunk liggende og blokkerte alle senere (ttsWorker er en serie).
       playback.cancel();
-      if (err instanceof VoiceBusyError) {
+      if (err instanceof VoiceEgressDeniedError) {
+        this.clearTtsQueue();
+        this.reportEgressDenial("tts");
+      } else if (err instanceof VoiceBusyError) {
         this.events.onError("voice_busy");
       } else {
         console.error(JSON.stringify({ msg: "voice_tts_error", code: errorCode(err) }));

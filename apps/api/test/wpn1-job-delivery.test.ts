@@ -343,8 +343,8 @@ describe("D: kildevakt - hvem setter `restrictedOrigin` (kun trusted kode)", () 
     const setters = Object.fromEntries(files.flatMap((f) => { const n = (code(readFileSync(f, "utf8")).match(/restrictedOrigin:\s*true/g) ?? []).length; return n > 0 ? [[f.slice(root.length), n]] : []; }));
     expect(setters).toEqual({ "apps/api/src/main.ts": 1, "apps/api/src/server.ts": 1, "modules/tool-gateway/src/gateway.ts": 1, "modules/tool-gateway/src/mesh-bridge.ts": 1 }); // gateway.ts: videreformidlingen `request.restrictedOrigin === true ? { restrictedOrigin: true }`; server.ts: godkjenningsruten (F2-A1)
     const tokens = Object.fromEntries(files.flatMap((f) => { const n = (code(readFileSync(f, "utf8")).match(/\brestrictedOrigin\b/g) ?? []).length; return n > 0 ? [[f.slice(root.length), n]] : []; }));
-    // gateway.ts: to deklarasjoner (kontekst + kall) og videreformidlingen (les + sett); chat-jobs.ts leser konteksten (én); main.ts, server.ts og mesh-bridge.ts setter (én hver). Et nytt sted bryter tallene og må vurderes.
-    expect(tokens).toEqual({ "apps/api/src/chat-jobs.ts": 1, "apps/api/src/main.ts": 1, "apps/api/src/server.ts": 1, "modules/tool-gateway/src/gateway.ts": 4, "modules/tool-gateway/src/mesh-bridge.ts": 1 });
+    // gateway.ts: to deklarasjoner (kontekst + kall), videreformidlingen (les + sett) og WP-MC6b sin LESING i AI-grensen (begrenset opprinnelse = dataklasse S3); chat-jobs.ts leser konteksten (én); main.ts, server.ts og mesh-bridge.ts setter (én hver). Et nytt sted bryter tallene og må vurderes.
+    expect(tokens).toEqual({ "apps/api/src/chat-jobs.ts": 1, "apps/api/src/main.ts": 1, "apps/api/src/server.ts": 1, "modules/tool-gateway/src/gateway.ts": 5, "modules/tool-gateway/src/mesh-bridge.ts": 1 });
     const main = readFileSync(fileURLToPath(new URL("../src/main.ts", import.meta.url)), "utf8");
     expect(main).toMatch(/\.\.\.\(options\?\.restricted === true \? \{ restrictedOrigin: true as const \} : \{\}\)/);
     const mesh = readFileSync(`${root}modules/tool-gateway/src/mesh-bridge.ts`, "utf8");

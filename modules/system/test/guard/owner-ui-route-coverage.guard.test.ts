@@ -12,7 +12,7 @@ import {
  *
  * Ratchetene er eksakte (som `flows.guard`): `DEFERRED_MAX` er pinnen. Når en flate-økt bygger sin flate (en rad går fra `deferred` til `owner_ui`) MÅ den senke pinnen i samme commit.
  */
-const DEFERRED_MAX = 86;
+const DEFERRED_MAX = 87; // WP-MC6b: POST /owner/ai-egress (ingen klient ennå)
 const PAGE_PATH = "/owner";
 
 const files: readonly ApiSourceFile[] = readApiSources();
@@ -114,7 +114,7 @@ describe("rutedekning: negative kontroller (hver regel biter mot en bevisst brut
 
   it("(d) en owner_ui-rad utenfor kontrakten feller vakten, og en kontraktrute som ikke er owner_ui feller også", () => {
     const outside = withRows(replaceRow("POST /brief", { category: "owner_ui", surface: "situations", session: undefined, reason: undefined }));
-    expect(coverageViolations(input({ coverage: outside })).sort()).toEqual(["deferred_pin_stale:85<86", "owner_ui_not_in_contract:POST /brief"]);
+    expect(coverageViolations(input({ coverage: outside })).sort()).toEqual(["deferred_pin_stale:86<87", "owner_ui_not_in_contract:POST /brief"]);
     const demoted = withRows(replaceRow("POST /situations/signals/status", { category: "client", surface: undefined, evidence: ["apps/web/owner.html"] }));
     expect(coverageViolations(input({ coverage: demoted }))).toEqual(["contract_endpoint_not_owner_ui:/situations/signals/status"]);
     const noSurface = withRows(replaceRow("POST /situations/signals/status", { surface: undefined }));
@@ -136,7 +136,7 @@ describe("rutedekning: negative kontroller (hver regel biter mot en bevisst brut
   });
 
   it("en webhook-rad utenfor /webhooks/ feller vakten", () => {
-    expect(coverageViolations(input({ coverage: withRows(replaceRow("POST /brief", { category: "webhook", session: undefined, reason: "påstått webhook uten /webhooks/-sti" })) })).sort()).toEqual(["deferred_pin_stale:85<86", "webhook_path:POST /brief"]);
+    expect(coverageViolations(input({ coverage: withRows(replaceRow("POST /brief", { category: "webhook", session: undefined, reason: "påstått webhook uten /webhooks/-sti" })) })).sort()).toEqual(["deferred_pin_stale:86<87", "webhook_path:POST /brief"]);
   });
 
   it("en feil metode i en rad gir både en rute uten rad og en rad uten rute", () => {

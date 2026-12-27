@@ -21,6 +21,7 @@ import { financeOrgOrExit } from "./finance-org-wiring.ts";
 import { recoveryOrExit } from "./recovery-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
+import { aiEgressOrExit } from "./ai-egress-wiring.ts";
 import { outcomeLedgerOrExit, runOutcomeLedgerSweepForAllTenants } from "./outcome-ledger-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
@@ -445,6 +446,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // Review A-L5/A-INFO-4: vertsnavnene i endepunktene løses ved oppstart og må peke til det lokale nettet (offentlig oppløsning KASTER); embedding-endepunktet som ikke er lokalt gir kun «ingen vision-embedding».
   // WP-G4b K4 (D-484, JARVIS-115 d): «lokal» modell er en etikett i registeret; med `JARVIS_LOCAL_MODEL_URL_GUARD=on` valideres URL-en til `gemma_local`/`local_llm`/`ollama` ved oppstart (G3-vakten, DNS inkludert), og en ugyldig/offentlig
   // URL gjør identiteten IKKE-lokal på SELVE profilen (alle lokalitetsavgjørelser ser det: ruter, gateway-låser, finanslåsen). Flagg AV = ingenting skjer. Kjøres FØR gatewayen bygges (samme i worker-main.ts).
+  // WP-MC6b: AI-grensen (JARVIS_MC_AI_EGRESS; AV = tomme opsjoner). En ukjent verdi eller manglende migrasjon stopper oppstarten. Med `enforce` håndheves URL-vakten under uansett flagg.
+  const aiEgress = await aiEgressOrExit(pool, "api", process.env);
   await enforceLocalModelEndpoints(process.env, { lookup: (host) => dnsLookup(host, { all: true, verbatim: true }) });
   // WP-G4b fiks-runde 1 (FIX-5): med vakten PÅ følger lokale modellkall (local_llm/gemma_local/ollama og minnets embedding) aldri en omdirigering; AV = ingen `redirect`-nøkkel (main-atferd).
   const noRedirect = localModelNoRedirect(process.env);
@@ -512,6 +515,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     providerPause: createProviderPauseSourceFromPool(pool),
     // WP-B4: Claude-kreditten (kun når JARVIS_CLAUDE_BUDGET_USD er satt) - beslutningen tas inne i gatewayen FØR leverandørvalg, for api OG worker (samme miljøvariabler).
     ...(claudeBudget !== undefined ? { claudeBudget } : {}),
+    // WP-MC6b: AI-grensen rett før hvert modellkall (kun med JARVIS_MC_AI_EGRESS=observe/enforce; tomt objekt ellers).
+    ...aiEgress.options,
     // WP-G3 (review A-L3): `local_vision`-PROFILEN (lokal, dedikert til vision) legges til registeret KUN når adapteren registreres - uten JARVIS_VISION_* er registeret byte-identisk med main.
     ...(visionAdapter !== null ? { registry: new CapabilityRegistry(PROFILES_WITH_LOCAL_VISION) } : {})
   });
@@ -571,6 +576,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...vaultV2.gateway,
     // WP-MC6a: org-scopet frys/revoke mot tilkoblingsregisteret (kun med JARVIS_MC_CONNECTIONS=observe/enforce; tomt objekt ellers).
     ...connections.gateway,
+    // WP-MC6b: AI-grensen for verktøy som sender innhold til en AI-leverandør (tomt objekt med flagget AV).
+    ...aiEgress.options,
     ...classCWiring.options,
     // Klasse D-pipelinen og eier-bindingen av credentials, SIST (ingen senere oppføring kan erstatte dem).
     ...securityGatewayOptions({ classD: authorityV2.classD, owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants })
@@ -1795,6 +1802,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(toolLedgerConfig.enabled ? { toolLedger: { pool, gateway: toolGateway } } : {}),
     // WP-H3 (JARVIS-060): eierens eksport/slettplan/sletting (`POST /owner/memory-data`) finnes KUN med JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on (ellers 404, identisk med main). Eier-porten er `ownerGate` over; serveren gir den videre til ruten.
     ...(memoryData ? { memoryData } : {}),
+    // WP-MC6b: eierens rute for AI-grensen (status og innstramming) finnes KUN med JARVIS_MC_AI_EGRESS=observe|enforce. Eier-porten er `ownerGate` over.
+    ...(aiEgress.port !== undefined ? { aiEgressOwner: { pool, mode: aiEgress.port.mode }, aiEgressVoice: aiEgress.port } : {}),
     // WP-D2 (UA-3 «churn/product usage»): produktbruk-webhooken er AV som standard - ruten finnes først når eieren har satt JARVIS_PRODUCT_USAGE_TENANT_ID (en bedrifts-tenant;
     // tjenesten avviser alt annet). Hemmeligheten leses ved HVERT kall via den delte kjeden (Infisical-primær, .env-fallback), slik at rotasjon gjelder umiddelbart; er den
     // borte eller kortere enn 32 tegn svarer ruten 503 (fail closed).

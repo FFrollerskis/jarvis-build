@@ -171,6 +171,7 @@ describe("B/C: RLS-dekning og policyer (JARVIS-076)", () => {
     database_registration: "PLATFORM (migrasjon 317): klyngeidentitet og database-oid for basen slettingene er bekreftet re-anvendt i, ingen tenant-data; verken jarvis_app eller jarvis_definer har tilgang (kun eierrollen: migrate og gjenopprettingsverktøyet)",
     evolution_change_ledger: "globalt append-only endringsregister for selvendring (EV-0, D-408); hash-kjede + trigger, jarvis_app har kun SELECT/INSERT",
     github_rate_limit_state: "global state per GitHub-credential_ref (infrastruktur), ikke tenant-data",
+    model_provider_registry: "globalt leverandør-/modellregister for AI-grensen (WP-MC6b, 181): metadata, ingen tenant-data; jarvis_app har kun SELECT",
     owner_control_state: "global eier-kontroll (kill switch/frys/tilbakekalling, D-164) - eierens egen autoritetstilstand, ikke tenant-data",
     platform_rotation_policy: "PLATFORM (WP-MC5a, 172): rotasjonsintervall per risikoklasse for plattform-hemmeligheter; jarvis_app har INGEN tilgang, kun jarvis_platform (SELECT + UPDATE av max_age_days under planens tak)",
     platform_secret_audit: "PLATFORM (WP-MC5a, 173): append-only revisjon av plattformregisteret (hvem/hva/naar, aldri verdier); jarvis_app har INGEN tilgang, kun jarvis_platform (INSERT/SELECT)",
@@ -179,6 +180,7 @@ describe("B/C: RLS-dekning og policyer (JARVIS-076)", () => {
     schema_migrations: "migrasjonsregister; jarvis_app har kun SELECT",
     self_modification_requests: "globale selvendringsforespørsler (eier-autorisert PR-flyt); `coding_tenant_id` er en peker, ikke tenant-eierskap",
     situation_domain_pauses: "global domene-pause satt av eier (D-163)",
+    subprocessors: "globale underdatabehandlere for AI-grensen (WP-MC6b, 181): metadata, ingen tenant-data; jarvis_app har kun SELECT",
     telegram_poll_state: "global holdbar getUpdates-offset per bot (infrastruktur, D-374), ikke tenant-data"
   };
   /** Klassifiseringens syn (baseline + `-- jarvis-class:`-annotasjoner): GLOBAL/PLATFORM-tabellene med begrunnelse fra manifestets `class_notes`. */

@@ -1,6 +1,7 @@
 import { evaluateSpeechRouting, type SpeechProcessorDeclaration } from "@jarvis/contracts";
 import { errorCode, withDeadline } from "./deadline.ts";
 import type { VoiceHealth } from "./health.ts";
+import { VoiceEgressDeniedError } from "./speech-egress.ts";
 import type { SpeechCallContext } from "./speech-context.ts";
 import type { SttAdapter, SttStream } from "./stt.ts";
 import type { TtsAdapter, TtsOptions, TtsPlayback, VoiceCapabilities } from "./tts.ts";
@@ -17,6 +18,7 @@ import type { TtsAdapter, TtsOptions, TtsPlayback, VoiceCapabilities } from "./t
  *  4. Primærens avslag fra rutingporten er IKKE en feil: sesjonen avviser da all tale (D-122), og reserven brukes aldri som omvei.
  *  5. Etter en primærfeil hoppes primæren over i `cooldownMs` (ellers ventet HVER chunk i et svar på primærens frist først).
  *  6. Hendelser logges som korte KODER (aldri leverandørtekst); `health` skiller primær- og reservefeil (`<x>_primary`/`<x>_reserve`).
+ *  7. En nekting fra AI-grensen (WP-MC6b, `VoiceEgressDeniedError`) er et policyavslag: reserven tar over uten nedkjøling og uten helsefeil.
  * `selectSpeechAdapters` (adapter-selection.ts) er uendret - failover komponeres ETTER utvelgelsen (`main.ts`).
  */
 export interface FailoverOptions {
@@ -81,6 +83,7 @@ class FailoverCore {
   }
 
   primaryFailed(err: unknown): string {
+    if (err instanceof VoiceEgressDeniedError) return "egress_denied";
     const code = errorCode(err);
     this.downUntil = this.now() + this.cooldownMs;
     this.options.health?.recordFailure(`${this.kind}_primary`, code);

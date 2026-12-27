@@ -5,6 +5,7 @@ import {
   ClaudeBudgetBlockedError,
   CouncilAutoTriggerLimiter,
   CouncilSynthesisError,
+  EgressDeniedError,
   IncompleteCouncilError,
   LocalModelUnavailableError,
   classifyContentSensitivity,
@@ -240,6 +241,9 @@ const JOB_CONTEXT_NO_LOCAL_REPLY = "Samtalen inneholder et svar fra en bakgrunns
 
 /** WP-SECFIX16: det samme når historikken inneholder svar bygget på data fra tilkoblede tjenester. Samme krav som over. */
 const CONNECTOR_CONTEXT_NO_LOCAL_REPLY = "Samtalen inneholder svar bygget på tilkoblede tjenester, så den sendes ikke til gratis skymodell, og ingen modell kunne ta denne forespørselen. Prøv igjen om litt uten å velge en bestemt modell, eller skriv «ny samtale» for å fortsette uten dem.";
+
+/** WP-MC6b: AI-grensen (egress-porten i enforce) stoppet den eksterne modellen og ingen annen svarte. Samme krav som over (teksten lagres i samtalen; uten leverandørnavn og kategoriord). */
+export const AI_EGRESS_DENIED_REPLY = "Reglene for AI-grensen tillater ikke å sende dette til en ekstern modell, og ingen annen modell kunne ta forespørselen. Eieren kan se og endre reglene i AI-registeret.";
 
 /**
  * PCFIX1/PCFIX2: et automatisk råd uten brukbar vurdering (ingen medlemmer, syntesen feilet eller var ugyldig, eller budsjettstopp) faller gjennom til vanlig samtale. Kun SECRET_RESTRICTED (meldingen eller forslagsveiens finanslås) bæres videre i `floor`, så
@@ -813,6 +817,7 @@ export class ConversationEngine {
       // WP-D4 (JARVIS-033): standardkjeden (hard liste, failover inne i gatewayen - hver port gjelder per medlem) og sporet over hvem som feilet før noen svarte, til merknaden bak svaret.
       const chat = this.deps.chatCandidates ?? DEFAULT_CHAT_CANDIDATES;
       const reserveFailed = new Set<string>();
+      const egressRefused = new Set<string>(); // WP-MC6b: de av dem porten nektet (merknaden sier «nektet», ikke «ikke tilgjengelig»)
       const input: CompleteInput = {
         tenant_id: identity.tenant_id,
         session_id: identity.session_id,
@@ -824,7 +829,7 @@ export class ConversationEngine {
           : usingDefaultGemmaPreference
             ? { providerPreference: toolsToCloud && toolRoute ? [toolRoute.provider] : [...chat.chain], preferenceFailover: true }
             : {}),
-        onAttemptFailed: (failure: AttemptFailure) => { reserveFailed.add(failure.provider); },
+        onAttemptFailed: (failure: AttemptFailure) => { reserveFailed.add(failure.provider); if (failure.kind === "egress_denied") egressRefused.add(failure.provider); },
         ...(provider === undefined && override?.mode !== undefined ? { mode: override.mode } : {}),
         ...(override?.paid_models_allowed !== undefined ? { paid_models_allowed: override.paid_models_allowed } : {}),
         // D-382: tale skal være kort (TTS-latens og muntlig form) - teksten styres av prompten, taket er et sikkerhetsnett.
@@ -1058,7 +1063,7 @@ export class ConversationEngine {
       const earlierCloud = (Array.isArray(roundProviders) ? roundProviders.filter((p): p is string => typeof p === "string") : []).filter((name) => name !== result.provider && servedByCloudModel({ provider: name }));
       const reserveFailedBeforeAnswer = [...reserveFailed].filter((name) => name !== result.provider);
       const reserveUsed = reserveFailedBeforeAnswer.length > 0 || (reserveFailed.size > 0 && earlierCloud.length > 0);
-      const reserveNote = reserveUsed && surface !== "voice" ? reserveModelNote([...reserveFailed], result.provider, servedByCloudModel(result), earlierCloud) : "";
+      const reserveNote = reserveUsed && surface !== "voice" ? reserveModelNote([...reserveFailed], result.provider, servedByCloudModel(result), earlierCloud, egressRefused) : "";
       if (reserveUsed) console.log(JSON.stringify({ msg: "wpd4_chat_reserve_used", failed: reserveFailedBeforeAnswer.length > 0 ? reserveFailedBeforeAnswer : [...reserveFailed], served: result.provider, cloud: servedByCloudModel(result), ...(earlierCloud.length > 0 ? { earlier_cloud: earlierCloud } : {}) }));
       // WP-B4 (D-476): svaret kom fra lokal modell fordi Claude-kreditten stengte Anthropic - sagt rett ut (aldri en usynlig nedgradering). Da droppes den generelle «Reservemodell brukt: anthropic var ikke tilgjengelig»-merknaden,
       // som ville vært misvisende (Anthropic var tilgjengelig, men stengt av kreditten). Uten Claude-kreditten er `budgetNote` alltid tom og strengen under er identisk med før.
@@ -1086,6 +1091,13 @@ export class ConversationEngine {
         await this.saveAssistant(identity, noLocalReply, marker, turn);
         onToken?.(noLocalReply);
         return { reply: noLocalReply, routed: "blocked" };
+      }
+      // WP-MC6b: AI-grensen sa nei (enforce) og ingen annen modell svarte: et tydelig svar, aldri en 500. Kun når ingenting er strømmet eller utført (ellers behandles feilen som før).
+      if (err instanceof EgressDeniedError && signal?.aborted !== true && partial.trim() === "" && !toolsExecuted) {
+        console.warn(JSON.stringify({ msg: "ai_egress_chat_denied", provider: err.provider, reason: err.egress_reason }));
+        await this.saveAssistant(identity, AI_EGRESS_DENIED_REPLY, marker, turn);
+        onToken?.(AI_EGRESS_DENIED_REPLY);
+        return { reply: AI_EGRESS_DENIED_REPLY, routed: "blocked" };
       }
       if (err instanceof ProviderError && err.kind === "cancelled") {
         // §6: rent avbrudd - delvis tekst persisteres med eksplisitt markør,
