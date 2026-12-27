@@ -485,8 +485,8 @@ export class ConversationEngine {
     // WP-SECFIX29: alt klienten får i turen samles (hver modellrunde, merknader og tillegg), så neste talte tur vet hva som kan ha blitt lest opp.
     const sent: string[] = [];
     const relay = onToken === undefined ? undefined : (token: string) => { sent.push(token); onToken(token); };
-    // Et verktøykall skiller to modellrunder: uten skilletegn ville siste ord i den ene og første i den neste blitt stående som ett.
-    const relayToolCall = (toolName: string) => { sent.push("\n"); onToolCall?.(toolName); };
+    // Et verktøykall skiller to modellrunder. Det usynlige skilletegnet gjør at ordene sammenlignes både hver for seg og sammenskrevet, slik de kan være lest opp.
+    const relayToolCall = (toolName: string) => { sent.push("\u200B"); onToolCall?.(toolName); };
     if (scan.findings.length === 0) {
       // WP-N1: turen kan bli låst etter at minneuttrekket er klart til å starte, så uttrekket venter på utfallet (`true` = turen fullførte).
       let settle!: (completed: boolean) => void;

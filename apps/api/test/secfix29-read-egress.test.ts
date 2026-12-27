@@ -452,7 +452,12 @@ describe("tale: eierens tale i gjeldende tur", () => {
     ["gjennomstreking", "~~Stor~~gata"],
     ["et formattegn som ikke regnes som usynlig", `Stor${cp(0xfff9)}gata`],
     ["et usynlig tegn som ikke er et formattegn", `Stor${cp(0x34f)}gata`],
-    ["fullbredde understrek", `Stor${cp(0xff3f)}gata`]
+    ["fullbredde understrek", `Stor${cp(0xff3f)}gata`],
+    ["lenkesyntaks", "[Stor](x)gata"],
+    ["lenketekst limt til resten", "Stor[gata](x)"],
+    ["lenkesyntaks med usynlig tegn", `[Stor]${cp(0x200b)}(x)gata`],
+    ["kodegjerde med språkmerke", "Stor```x\ngata"],
+    ["en adresse limt til ordet", "Storgatahttps://example.org/a"]
   ])("%s inne i et ord i forrige svar: ordet regnes fortsatt som lest opp", async (_label, written) => {
     const { out, queries } = await spokenSearch(voiceTurn("søk etter Storgata", `Naboen bor i ${written}.`), "Storgata");
     expect(out.error_category).toBe("CONFIRMATION_REQUIRED");

@@ -164,10 +164,12 @@ const NEVER_FROM_SPEECH = /[\p{N}@/\\]|\p{L}\.\p{L}/u;
 // ... og heller ikke ord som kan ha blitt lest opp i forrige tur. Småordene står i nesten hvert svar og bærer ikke innhold, så de regnes ikke.
 const FUNCTION_WORDS: ReadonlySet<string> = new Set("og i på en et ei er det den de til for med om av som å at fra ved eller men ikke the a an of in on and or for is with".split(" "));
 const contentParts = (text: string): string[] => text.normalize("NFKC").toLocaleLowerCase("nb").split(/[^\p{L}\p{N}]+/u).filter((part) => part.length > 0 && !FUNCTION_WORDS.has(part));
-// Tegn som ikke leses opp (usynlige tegn, emoji og formatering) deler ikke et ord i det eieren hører (U+FE0F er blant de usynlige).
-const UNSPOKEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Extended_Pictographic}*_`~]/gu;
-// Ordene både slik de står og uten tegnene over, så et ord aldri faller ut av sammenligningen ved at to slås sammen.
-const comparedParts = (text: string): string[] => [...new Set([...contentParts(text), ...contentParts(text.normalize("NFKC").replace(UNSPOKEN, ""))])];
+// Det tale-gatewayen ikke leser opp (`sanitizeForSpeech`) deler ikke et ord i det eieren hører: først usynlige tegn (også U+FE0F) og emoji, så formatering, lenkesyntaks og adresser.
+const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Extended_Pictographic}]/gu;
+const MARKUP = /```[a-z0-9]*\n?|\[|\]\([^)]*\)|https?:\/\/\S+|[*_`~]/giu;
+const asRead = (text: string): string => text.normalize("NFKC").replace(UNSEEN, "").replace(MARKUP, "");
+// Ordene både slik de står og slik de leses, så et ord aldri faller ut av sammenligningen ved at to slås sammen.
+const comparedParts = (text: string): string[] => [...new Set([...contentParts(text), ...contentParts(asRead(text))])];
 
 /**
  * Som `ownerWordsOnly`, men for transkripsjonen av eierens tale i gjeldende tur. Kravene er strengere: ingen sifre eller tallord, ingen lenker, e-postadresser eller stier, og ingen ord (heller ikke bøyd) fra

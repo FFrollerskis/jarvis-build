@@ -28,7 +28,7 @@ Disse gjelder i turer med ubetrodd innhold (også når innholdet kom tidligere i
 alle talte oppslag.
 
 - Tale: det du sier i samme tur teller omtrent som skrevne ord. Oppslaget venter likevel på godkjenning (i chatten eller dashbordet) når ordene har sifre eller tallord, lenker, e-postadresser eller
-  stier, når et innholdsord også kan ha blitt lest opp i forrige talte tur (alt Jarvis sendte, ikke bare sluttsvaret; usynlige tegn, emoji og formatering inne i ord teller ikke), når meldingen er avspilt på
+  stier, når et innholdsord også kan ha blitt lest opp i forrige talte tur (alt Jarvis sendte, ikke bare sluttsvaret; usynlige tegn, emoji, formatering og lenkesyntaks inne i ord teller ikke), når meldingen er avspilt på
   nytt, eller når ekkovakten er av (`JARVIS_VOICE_ECHO_WINDOW_MS=0`).
 - Tale: det samme gjelder når det ikke kan avgjøres hva som ble lest opp i forrige tur: etter omstart av API-et (eller på en annen instans), etter en skrevet melding i samme samtale (også «ny samtale»),
   etter en avbrutt eller ufullført tur, etter at en bakgrunnsjobb har levert et svar i samtalen, eller etter et svært langt svar. Det huskes bare i API-ets minne, for et begrenset antall samtaler.

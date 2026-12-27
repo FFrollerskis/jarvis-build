@@ -165,6 +165,12 @@ describe("ord fra det som ble lest opp i forrige tur", () => {
     expect(await needsApproval(w, "Storgata")).toBe(true);
   });
 
+  it("et ord delt over to runder regnes også sammenskrevet, slik det leses opp", async () => {
+    const w = world();
+    await w.say("les e-posten fra naboen", reading("Naboen bor i Stor", "gata."));
+    expect(await needsApproval(w, "Storgata")).toBe(true);
+  });
+
   it("et ord fra siste runde krever bekreftelse", async () => {
     const w = world();
     await w.say("les e-posten fra naboen", reading("Jeg ser etter. ", "Naboen bor i Storgata."));
