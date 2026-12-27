@@ -140,6 +140,10 @@ HVERT rom, ett per RLS-kontekst (først rommene med rad, så resten; grafens ent
 alene. `memory_space` tar alltid rommet som oppgis. Alle tabeller i per-rom-planen dekkes dermed i alle rom, med samme tall i forhåndsvisning og utførelse. En strukturvakt (`modules/erasure/test/d395-erasure-coverage.test.ts`, blokk D) feiler når en
 ny romskopet tabell verken står i per-rom-planen eller i en begrunnet unntaksliste (CRM-kjernen, `events`, romkatalogen `memory_spaces`, arbeidskøen `vision_snapshot_tombstones`, eierkonfigurerte policyer og kaskadeslettede tabeller): unntakene slettes ikke av per-rom-planen, uansett rom.
 
+**Koblinger mellom rom (WP-SECFIX26):** fremmednøklene har ingen rom-kolonne. Skrivestiene godtar en kobling (kort → kampanje og fast utgift; fast utgift og anskaffelse → betaling; eksperiment, variant og anbefaling → kampanje; anbefaling → åpen sløyfe) bare til en rad i samme rom. Koblinger
+som finnes fra før, fjernes FØR målene slettes: en rad som beholdes mister pekeren (telles som `cross_room_links_removed`), og en hendelse eller anbefaling om en slettet kampanje slettes med kampanjen. I `memory_space`-omfanget beholdes en entitet i grafen som andre rom fortsatt lenker til eller har
+relasjon til; entiteter bare det slettede rommet brukte, slettes også når de ligger i et annet rom. Forhåndsvisning og utførelse gir samme tall.
+
 **Person-omfanget:** planen og kvitteringen lister det som slettes per tabell, og `retained` lister det som beholdes med begrunnelse (kunnskapsdokumenter, oppgaveradene og verktøyjournalen, delte domenedata, entiteter andres minner bruker, beslutninger, forpliktelser og frister uten sporbar personkilde, virksomhetens forpliktelser i forpliktelsesmotoren, revisjon og sikkerhetskopier). Et sammendrag eller en profil som bygger på minst ett av personens minner slettes helt. Innholdet i personens oppgaver (mål, kontrakt, resultat, sjekkpunkt, feiltekst) tømmes og telles som `tasks_content`; en ikke fullført oppgave avbrytes. Et dagssammendrag erstatter minnene det bygger på, så andres minner i et slettet sammendrag gjøres aktive igjen (`memory_items_reactivated`; vises som gjenopprettet, ikke slettet) - bare når det siste ugyldiggjøringssporet deres er konsolideringen, aldri når eieren senere har glemt eller avvist dem. Et bekreftelseskort som fortsatt kunne godkjennes eller utføres settes `expired`. I en familiesirkel beholdes andres elementer i en liste personen opprettet (listen anonymiseres), og andres avkryssinger og avlysninger mister bare personpekeren. Et felles mål uten eier utenfor virksomhetsrommene regnes som opprettet-av sitt: det slettes sammen med ALLE nøkkelresultatene, også dem andre har lagt til. Detaljer: `docs/runbooks/WPH3_MEMORY_CENTER.md`.
 
 **Delte rom (`business`, `project`, `shared`, `home`):** en persons minnerad endres eller trekkes aldri av en annens utsagn (ellers ville den enes tekst overlevd den enes sletting inne i den andres rad). Sier to personers aktive fakta om samme emne noe forskjellig, merkes BEGGE radene som omstridt (`has_conflict`) og det revideres med bare id-er (`memory.cross_person_conflict`). Et forslag i karantene (innlimt tekst, `memory.propose`, lav konfidens) merker ingen andres rad; merkingen skjer når det godkjennes. «Glem» gjelder eierens hovedrad om emnet og godkjente forslag om samme emne: de gjeldende ugyldiggjøres, og de som alt var ugyldiggjort (f.eks. arkivert), får glemselen ført. Svarer uttrekket med emnet til ett godkjent forslag, gjelder «glem» bare det forslaget. «Glem» uten egen aktiv rad ugyldiggjør ingen andres: andres faktum om emnet merkes og revideres (`memory.cross_person_negation`), og svaret er et eget utfall (`CONFLICT_FLAGGED`), ikke tomt. Merket er et flagg uten innhold og blir stående om den andre senere slettes. Personlige rom (`personal`, `health`, `guest`) merker aldri andres rader.
@@ -176,7 +180,7 @@ en ny arkitektur-stil.
 
 Transaksjonell, FK-trygg rekkefølge per scope (barn før foreldre):
 
-- **memory_space**: `memory_versions` → `memory_item_entities` → `embeddings` → `relations` →
+- **memory_space**: koblinger inn i rommet fra andre rom (§3) → `memory_versions` → `memory_item_entities` → `embeddings` → `relations` →
   `summaries`/`decisions`/`commitments`/`deadlines` → `memory_items` →
   `knowledge_embeddings` → `knowledge_documents` → … → `entities` (etter lenkene og relasjonene; i `tenant`-omfanget
   først når ALLE rom er gått gjennom, fordi en entitet lenkes fra minner i andre rom og fremmednøkkelen har ingen kaskade).
@@ -314,10 +318,9 @@ dette gjelder også hvis samme SCOPE kjøres med en NY `request_id` etter at inn
 - `tasks`-innhold tømmes av `person`-omfanget (via eieren av oppgaven); `tenant`-omfanget og `tool_executions` tømmes ikke, se §2 residual-notat.
 - Langfuse/lokal trace-fil: ingen purge-integrasjon bygget.
 - `person`-scope dekker ikke knowledge-dokumenter (mangler person-kolonne i skjema).
-- `memory_space`-omfanget: en entitet som bor i rommet, men lenkes eller refereres fra et annet rom, kan ikke slettes uten å røre det andre rommet. Utførelsen feiler da (status `failed`, transaksjonen rulles tilbake, ingenting slettes) selv om
-  forhåndsvisningen gikk gjennom. `tenant`- og `person`-omfanget er ikke berørt.
-- Fremmednøkler på tvers av rom uten rom-kolonne (utenom grafen): peker en rad i et rom som behandles sent på en rad i et rom som behandles tidligere, feiler `tenant`-slettingen lukket (ingenting slettes); rommene med `memory_spaces`-rad behandles først. Rom uten rad ble tidligere ikke slettet i det hele tatt, så en slik kobling kan gjøre at en sletting som før ble meldt fullført, nå feiler.
-- Vedlikeholdssveipene (blant annet oppbevaring) går bare gjennom rom med `memory_spaces`-rad; rader og arbeidskøer i andre rom ryddes ikke av dem (`DEFERRED`).
+- Koblinger mellom rom håndteres for skriveveiene i §3 (WP-SECFIX26). Fremmednøklene har fortsatt ingen rom-kolonne: en kobling lagt inn utenom disse veiene (for eksempel direkte i databasen) mellom andre tabeller kan få slettingen til å feile lukket (status `failed`, transaksjonen rulles tilbake, ingenting slettes).
+- CRM-kjernen (selskaper, kontakter, leads, muligheter, aktiviteter, oppfølginger og vurderinger av leads) og åpne sløyfer som bare gjelder den, slettes ikke i noe omfang, heller ikke `tenant` (`DEFERRED`, egen beslutning).
+- Vedlikeholdssveipene går gjennom rom med `memory_spaces`-rad og rom uten rad som har rader i sveipets tabeller (WP-SECFIX26). Innhentingssveipet for syn (`poller`) er uendret og går bare gjennom rom med rad.
 - Full juridisk GDPR-vurdering (dataminimering, lovlig grunnlag, DPIA utover dette tekniske notatet) er
   IKKE gjort — dette er en teknisk foundation, ikke en juridisk sertifisering.
 
