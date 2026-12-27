@@ -79,6 +79,9 @@ eier (mål, kontrakt, resultat, sjekkpunkt, feiltekst; raden står) og sletter d
 bekreftelseskort (`action_confirmations`; raden står), og full `tenant`-skopet purge sletter `artifacts` (som HAR en direkte `tenant_id`-kolonne og et rendyrket
 `content`-felt, se §3).
 
+`tool_executions` bærer siden WP-SECFIX25 (migrasjon 319) også en aktør-referanse (`actor_person_id`, `actor_session_id`, `task_id`, `trace_id`): sporet av hvem som reserverte en skrivende handling. Den er av samme art som
+`audit_events` (pseudonyme id-er, ingen innhold) og slettes ikke av noe omfang.
+
 ### D. SECURITY/AUDIT (append-only — strukturelt BLOKKERT for hard-delete i v1)
 
 `events` og `audit_events` har en ubetinget `forbid_mutation()`-trigger

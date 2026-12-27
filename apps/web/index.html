@@ -534,7 +534,11 @@
         card.classList.add("rejected"); card.querySelector(".title").textContent = "Avvist"; return;
       }
       const r = (body.data && body.data.result) || {};
-      if (r.ok === false) {
+      // WP-SECFIX25: et ubekreftet utfall betyr at handlingen kan være utført - aldri «stoppet».
+      if (r.ok === false && /^postcondition_unverified|outcome_unknown/.test(r.reason || "")) {
+        result.textContent = "Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen (" + r.reason + ").";
+        card.querySelector(".title").textContent = "Utfall ukjent";
+      } else if (r.ok === false) {
         result.textContent = "Godkjent, men utførelsen ble stoppet: " + (r.reason || "ukjent årsak") + ".";
         card.classList.add("rejected");
         card.querySelector(".title").textContent = "Stoppet";

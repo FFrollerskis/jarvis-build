@@ -12,6 +12,7 @@ import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
  * - `chat.delete` (`{channel, ts}`) fjerner meldingen; finnes den ikke: `{ok: false, error: "message_not_found"}`.
  * - `conversations.history` (`{channel, latest, inclusive, limit}`) gir meldingen med `ts === latest` (eller tom liste).
  * - `conversations.replies` (spørrestreng `channel`, `ts`) gir `{ok: true, messages}` for meldingen, ellers `thread_not_found`.
+ * - `auth.test` (POST) gir bot-identiteten: connector-helsesveipets probe (SYSXX, `get_bot_info`).
  *
  * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): `chat.update`, `reactions.add`, brukere, kanaler og alle andre metoder.
  */
@@ -84,11 +85,15 @@ const str = (value: unknown): string | undefined => (typeof value === "string" &
 export function registerSlack(world: FakeWorld): SlackFake {
   const fake = new SlackFake();
   const handle = (request: WorldRequest): WorldResponse | undefined => {
-    const match = /^\/api\/(chat\.postMessage|chat\.delete|conversations\.history|conversations\.replies)$/.exec(request.path);
+    const match = /^\/api\/(chat\.postMessage|chat\.delete|conversations\.history|conversations\.replies|auth\.test)$/.exec(request.path);
     if (!match) return undefined;
     const method = match[1] as string;
     fake.methods.push(method);
     if (request.headers["authorization"] === undefined) return reply({ ok: false, error: "not_authed" });
+    if (method === "auth.test") {
+      if (request.method !== "POST") return undefined;
+      return reply({ ok: true, team: "sys-fake", team_id: "T0SYSFAKE01", user: "sys-bot", user_id: "U0SYSFAKE01", bot_id: "B0SYSFAKE01" });
+    }
     if (method === "conversations.replies") {
       if (request.method !== "GET") return undefined;
       const query = new URLSearchParams(request.query);

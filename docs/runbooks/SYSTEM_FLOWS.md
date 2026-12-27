@@ -43,7 +43,12 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 ## 3. Profiler og flagg
 
 - Profil = `infra/local/profiles/<navn>.env` med seksjonene `[all]`, `[api]`, `[worker]`, `[migrate]`. `baseline` har alle flagg AV
-  (`JARVIS_ENV=dev`). Voice/full-profiler hører til neste pakke.
+  (`JARVIS_ENV=dev`). `full` (WP-SYSXX) har alle flagg i flaggregisteret på, unntatt dem registeret gir et begrunnet unntak; verdier som må
+  komponeres per kjøring (FakeWorld-adresser, midlertidige mapper, falske nøkler) settes av `test/support/full-runtime.ts`. Voice-profil finnes
+  ikke ennå.
+- Flaggregisteret `config/system/gates.json` klassifiserer HVER variabel i `service-env.mjs` (flagg, tilkobling, konfigurasjon, infrastruktur,
+  reservert). Et nytt flagg uten rad gjør `flags.guard` rød; legg det inn med AV-verdien og verdien i `full` (og i `full.env`), eller med en
+  konkret `waiver`.
 - Prosess-env bygges KUN av `buildServiceEnv`: nøklene tjenesten får i produksjon (`SERVICE_ENV[tjeneste]` i `infra/local/service-env.mjs`)
   pluss profil og per-kjøring-verdier. Navn utenfor listen, test-only-nøkler og hemmelighetsnavn avvises. Harnessen arver ingenting
   fra testprosessen, og hver spawnet prosess får `NEVER_IN_RUNTIME` assertert tom.
@@ -159,7 +164,7 @@ ignoreres. En ny hemmelighet en flyt lager (nytt token, ny nøkkel) MÅ registre
 - **Databaseutfall** er bevist for api-et (CH-01: rollen mister LOGIN, `/ready` og `/health` gir 503, `/live` 200, alt er tilbake etterpå); worker og
   bakgrunnsløkker under utfall er ikke kjørt, og feillinjene fra utfallet må flyten tillate eksplisitt (`system.allowStderr`).
 - **Mikrofon, kamera, høyttaler og nettleser:** voice-gateway og browser-gateway startes ikke i SYS1a.
-- **Flagg PÅ:** flyter med kapabilitetsflagg (voice, full profil) er `planned`; SYS1a beviser kun baseline (alle flagg AV) pluss modellflagget i CH-02.
+- **Flagg PÅ:** voice-flytene er `planned`. Profilen `full` er bevist delvis (XX-02..XX-04, se «Kjente hull (SYSXX: full-profilen)»).
 - **Tid:** preloaden har en forberedt tidsflytt og registrerer lange intervaller, men full klokkeakselerasjon er ikke tatt i bruk av noen flyt.
 - **Egress-sperren er i prosessen, ikke i operativsystemet.** Preloaden patcher Node-nivå (`fetch`, sockets, dns, dgram, prosessstart, workers,
   `process.binding`, `listen`) i api- og worker-prosessen selv. Den sendes som `--import` på kommandolinjen (aldri via `NODE_OPTIONS`). Målt
@@ -259,7 +264,7 @@ minnerom-policyen på `memory_episodes`/`memory_vectors`), færre enn to tenante
 
 ### Kjente hull (utvidelse: SYS1b)
 
-- `profile.ts` kjenner kun tjenestene api, worker og migrate (`ServiceName`); profilene `voice` og `full` finnes ikke (`profile_missing`). En ny tjeneste
+- `profile.ts` kjenner kun tjenestene api, worker og migrate (`ServiceName`); profilen `voice` finnes ikke (`profile_missing`). En ny tjeneste
   (voice-gateway, browser-gateway) trenger en ny `ServiceName`, en oppføring i `SERVICE_ENV` og en spawn-vei i `ProcessManager`; flytradene for dem står
   `planned` i `config/system/flows.json` til flyten finnes (ratchetene i `flows.guard.test.ts` pinner det).
 - SYS1a hadde kun to fakes (modell og Telegram), SYS2a la til Google og GitHub, WP-MC7b la til Stripe (kun refusjonsveien), WP-SYS5 la til Slack og Twilio (kun meldinger) og Google Contacts-listing; resten av `world/hosts.ts` står som «uten fake» (ratchet `UNFAKED_HOSTS_MAX`). Klokkehooken flytter ikke Postgres.
@@ -365,7 +370,7 @@ koblede delen, men radtittelen dekker mer (ME-02: se «Kjente hull (SYS9: hjemme
 
 ### Kjente hull (SYS7: policy-flyter)
 
-PO-01, PO-03 og PO-04 er `tested` (hver grønn tre ganger på rad). PO-06 og PO-07 står `planned` med delbevis (`partialProof`): flytfilene kjører og beviser den koblede delen, men radtittelen dekker mer (under).
+PO-01, PO-03, PO-04 og PO-06 er `tested` (hver grønn tre ganger på rad). PO-07 står `planned` med delbevis (`partialProof`): flytfilen kjører og beviser den koblede delen, men radtittelen dekker mer (under).
 Flytene ligger i `test/flows/policy/`.
 
 - **PO-01.** Signerte godkjenningsobjekter har bare en inngang med `JARVIS_MC_AUTHORITY_V2=enforce`. Uten flagget avvises en ikke-suveren uten vei videre, og suveren eier utfører uten godkjenning (D-41).
@@ -373,7 +378,7 @@ Flytene ligger i `test/flows/policy/`.
 - **PO-04.** Verktøyportens `idempotency_key_required` har ingen HTTP-flate (ruten avviser før gatewayen). Sveipets alder er simulert ved å datere raden tilbake (ingen klokke-fake), og utfallet
   `not_executed` er ikke dekket.
 - **PO-06.** Død policy-journal endrer ikke utfall og etterfylles. Død revisjonsjournal avviser hvert kall før verktøyet (identitetsoppslaget revideres). Feil som bare rammer etterføringen av en utført
-  handling er vist for lesing og et nøklet klasse B-kall; andre kall er ikke vist.
+  handling er vist (WP-SECFIX25) for lesing, klasse B uten kallers nøkkel og nøstede klasse C- og D-kall; nøklede kall og klasse C/D-pipelinene bevises mot ekte Postgres i `modules/tool-gateway/test`.
 - **PO-07.** En autonomi-binding har ingen produktvei: `situations` er ikke på modellflaten, det finnes ingen rute, og executive videresender bare tilbakekallingen. Flyten legger bindingene og
   situasjonene i stadiet `suggest` inn som databaseadministrator (`suggest` nås ellers bare fra hjemmesignaler og de daglige sveipene). Tilbakekalling gjelder kallerens eget minnerom.
 - **Fakene** er utvidet med Drive-navnebytte (Google) og et tilbakeholdt svar (Slack); begge er `NOT VERIFIED` mot leverandørenes dokumentasjon.
@@ -388,6 +393,27 @@ ME-02 og PE-01 står `planned` med delbevis (`partialProof`). ME-02 ligger i `te
 - **ME-02.** E-post (kropp og tekstvedlegg), websøk og innlimt tekst blir ubetrodde data eller karantene i uttrekket. Når modellen selv foreslår innholdet som minne (`suggest_memory`), er karantene vist for vedlegg og websøk, ikke for innlimt tekst. Ikke vist: at instrukstekst aldri gir noe verktøykall i det hele tatt (bare at skriving stopper
   på bekreftelse og at lås- og alarmverktøy ikke finnes for modellen), webinnhold hentet via browser-gateway (browser er ikke på modellflaten), verktøyruten for innlimt tekst og radmerking av innlimt tekst (PARTIAL).
 - **Fakene** (Home Assistant, Brave, Gmail-vedlegg) følger adapternes egen transport; Brave-faken og vedleggene er `NOT VERIFIED` mot leverandørenes dokumentasjon.
+
+### Kjente hull (SYSXX: full-profilen)
+
+XX-02 (full boot), XX-03 (kryss-tenant i full) og XX-04 (tilbakerulling) står `planned` med delbevis: de kjører migrering, api og worker mot
+FakeWorld og embedded Postgres. Ikke bevist:
+
+- **Tale- og nettlesergatewayen** startes ikke (harnessen kan bare starte api, worker og migrering), så verken boot, kryss-tenant eller
+  tilbakerulling er prøvd for dem. Flaggene registeret gir `waiver` slås aldri på i noen flyt.
+- **Hvelvet** kjøres kun i `observe` i `full` (ingen kilde til maskinidentiteter hermetisk), og uten Ollama brukes den lokale hash-embeddingen.
+- **XX-03** prøver api-rutene (`test/support/tenant-probes.ts`; `tenant-probes.guard` krever en sonde for hver ny rute) og lesende chat-verktøy i
+  chat-kanalen. Tale, nettleser og Telegram er ikke prøvd kryss-tenant, og rutene i `NOT_TENANT_PROBED` har ingen grant-identitet å prøve med.
+- **XX-04** definerer tilbakerulling etter flaggregisteret (`withoutFlags`): flagg tas ut, tilkoblinger og nøkler står igjen; deretter startes
+  det også helt uten dem. Nedgradering av selve koden (eldre image mot nyere skjema) er ikke prøvd.
+- **Ruteutledningen** i `test/support/full-flow.ts` legger til stiliteraler under delegerte prefikser, fordi trekkeren alene ikke leser alle
+  delegerte ruter.
+- **Tid:** api-ets rategrenser holder en referanse til `Date.now` fra oppstart. En flyt som flytter klokken og sender flere forespørsler bruker
+  `earlyClock: true` (forskyvningen lastes før applikasjonen) eller starter api-et på nytt etter tidsflyttet.
+- **Strukturerte modellkall:** kunnskapssynken går av seg selv ca. 20 s etter at workeren starter, og entitetspasset er et strukturert kall som spiser
+  neste manussteg. En flyt som setter opp `scriptStructured` for minneuttrekket venter den ut først (`firstKnowledgeSync` i `test/support/full-flow.ts`).
+- **XX-03 og eierhandlinger:** `/infra/pause|degrade|resume` er bundet til personen, ikke tenanten (D-438; eiersjekken fra D-164): eieren får utføre dem
+  også fra bedriftstenanten; en annen person nektes. `/recovery/*` prøves alltid sist, fordi en egen forespørsel nedgraderer avsenderens enheter.
 
 ### Kjente hull (ruter)
 

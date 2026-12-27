@@ -162,6 +162,19 @@ describe("LogScanner", () => {
       expect(new LogScanner().failures({ all: line, stderr: line }, [{ msg: "pg_pool_idle_client_error", reason: "provosert av databaseutfallet i flyten" }])).toEqual([]);
     });
 
+    it("en regel for en hel linje tillater KUN nøyaktig den linjen (ikke JSON); alt annet som ligner er fortsatt en feil", () => {
+      const line = "[jarvis] ai_egress.denied surface=model_gateway provider=openai service=llm class=S2 reason=provider_terms_not_approved";
+      const whole = [{ msg: line, wholeLine: true as const, reason: "forventet nektelse før eieren har godkjent vilkårene" }];
+      expect(new LogScanner().failures({ all: line, stderr: line }, whole)).toEqual([]);
+      for (const other of [`${line} extra=1`, line.replace("class=S2", "class=S3"), line.slice(0, -1)]) {
+        expect(new LogScanner().failures({ all: other, stderr: other }, whole)).toEqual([other]);
+      }
+      // En hel-linje-regel matcher aldri på msg-feltet i en JSON-linje, og en msg-regel aldri på en hel tekstlinje.
+      const json = '{"msg":"drain_error","error":"x"}';
+      expect(new LogScanner().failures({ all: json, stderr: json }, [{ msg: "drain_error", wholeLine: true, reason: "hel linje, ikke meldingsnavn" }])).toEqual([json]);
+      expect(new LogScanner().failures({ all: line, stderr: line }, [{ msg: line, reason: "meldingsregel, ikke hel linje" }])).toEqual([line]);
+    });
+
     it("samme linje i begge kanaler meldes én gang, og taket er 20", () => {
       const line = '{"msg":"drain_error","error":"x"}';
       expect(new LogScanner().failures({ all: line, stderr: line })).toEqual([line]);

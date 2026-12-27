@@ -22,7 +22,9 @@ const APPROVAL_REQUIRED = {
   status: 409,
   body: { ok: false, data: { confirmation_id: "c-1", decision: "approve", executed: false, tool: "finance_stripe.submit_refund", result: { ok: false, reason: "approval_required" } }, approval_request: { contract_version: 2 } }
 };
-const rejection = (inProgress: boolean) => ({ status: 200, body: { ok: true, data: { confirmation_id: "c-1", decision: "reject", ...(inProgress ? { approval_in_progress: true } : {}) } } });
+const UNKNOWN_REASONS = ["postcondition_unverified:ledger_finalize_failed", "tool_failed:outcome_unknown:nested_call", "execution_in_flight_or_outcome_unknown"];
+const executed = (reason: string) => ({ status: 409, body: { ok: false, data: { confirmation_id: "c-1", decision: "approve", executed: true, tool: "t.a", result: { ok: false, reason } } } });
+const rejection = (inProgress: boolean) =>({ status: 200, body: { ok: true, data: { confirmation_id: "c-1", decision: "reject", ...(inProgress ? { approval_in_progress: true } : {}) } } });
 type Answer = { status: number; body: unknown };
 const fetchOf = (answer: Answer) => async () => ({ ok: answer.status < 400, status: answer.status, json: async () => answer.body });
 const globals = (answer: Answer) => ({ ensureGrant: async () => ({ grant_token: "g" }), fetch: fetchOf(answer), String, JSON, Object, Error });
@@ -62,6 +64,16 @@ describe("chat-kortet", () => {
     expect(card.buttons.map((b) => b.disabled)).toEqual([false, false]);
     expect(card.classes).toEqual([]);
     expect(card.title).toBe("Venter på din godkjenning");
+  });
+
+  it.each([...UNKNOWN_REASONS])("ubekreftet utfall (%s) sier at handlingen kan være utført - aldri «stoppet»; en vanlig feil er som før", async (reason) => {
+    const card = await chat(executed(reason), "approve");
+    expect(card.text).toBe(`Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen (${reason}).`);
+    expect([card.title, card.classes]).toEqual(["Utfall ukjent", []]);
+    const failed = await chat(executed("tool_failed:avvist"), "approve");
+    expect([failed.text, failed.title]).toEqual(["Godkjent, men utførelsen ble stoppet: tool_failed:avvist.", "Stoppet"]);
+    expect((await board(executed(reason), "approve")).text).toBe(`Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen: ${reason}`);
+    expect((await board(executed("tool_failed:avvist"), "approve")).text).toBe("Feil: decide: 409"); // uendret for en vanlig feil
   });
 
   it("nei under behandling sier at handlingen likevel kan ha blitt utført; et vanlig nei er som før", async () => {

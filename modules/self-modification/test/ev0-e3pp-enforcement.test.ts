@@ -200,7 +200,9 @@ const EXACT: readonly string[] = [
   "apps/api/test/support/org-direct-writers.ts", "apps/api/test/support/org-runtime-ast.ts", "apps/api/test/support/route-auth-ast.ts",
   "apps/voice-gateway/test/wpmc6b-voice-egress.test.ts",
   // Skriveporten på oppgaveinnsending (koblingsvakten) og gateway-harnesset talevakten leser.
-  "apps/api/test/wpmc2-fix1-tasks-gate.test.ts", "apps/voice-gateway/test/wpv2-harness.ts"
+  "apps/api/test/wpmc2-fix1-tasks-gate.test.ts", "apps/voice-gateway/test/wpv2-harness.ts",
+  // Sporet for skrivinger: sperren etter et uavklart utfall og når den slippes.
+  "modules/tool-gateway/src/ledger-trail.ts"
 ];
 
 /** Alle nivåer: pakkekatalogene (rot-`node_modules/` i manifestet; mønsteret treffer også nestede). */

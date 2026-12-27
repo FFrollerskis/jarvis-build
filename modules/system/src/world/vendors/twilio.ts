@@ -9,6 +9,7 @@ import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
  * - Hvert kall må ha `authorization` (verdien er maskert av FakeWorld: fakes kan bare kreve at den ER til stede).
  * - `To`, `From` og `Body` kreves; svaret er `201 {sid: "SM<32 heks>", status: "queued"}`.
  * - `rejectNext(code)`: neste `POST` svarer `400 {code, message, status: 400}` (f.eks. 21610 = mottakeren har meldt STOPP); ingen melding opprettes.
+ * - `GET /2010-04-01/Accounts/{sid}.json` gir kontoen (connector-helsesveipets probe, SYSXX, `get_account_info`); teller ikke i `requests`.
  *
  * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): `Calls.json`, lesing av meldinger, numre og alle andre endepunkter.
  */
@@ -60,6 +61,12 @@ const json = (status: number, body: Record<string, unknown>): WorldResponse => (
 export function registerTwilio(world: FakeWorld): TwilioFake {
   const fake = new TwilioFake();
   const handle = (request: WorldRequest): WorldResponse | undefined => {
+    const account = /^\/2010-04-01\/Accounts\/([A-Za-z0-9]{10,64})\.json$/.exec(request.path);
+    if (account !== null) {
+      if (request.method !== "GET") return undefined;
+      if (request.headers["authorization"] === undefined) return json(401, { code: 20003, message: "sys_fake_twilio_unauthenticated", status: 401 });
+      return json(200, { sid: account[1] as string, friendly_name: "sys-fake", status: "active", type: "Full" });
+    }
     const match = /^\/2010-04-01\/Accounts\/([A-Za-z0-9]{10,64})\/Messages\.json$/.exec(request.path);
     if (!match || request.method !== "POST") return undefined;
     fake.requests += 1;

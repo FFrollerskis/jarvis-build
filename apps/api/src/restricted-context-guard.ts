@@ -1,6 +1,6 @@
 import { OWNER_STEP_UP_CHANNELS, assertGuardSwitches, guardSwitchState, type GuardSwitchSpec, type IdentityContext } from "@jarvis/contracts";
 import type { FastIntent, MessageStore, MessageTaint } from "@jarvis/core";
-import { RESTRICTED_TURN_REASON, type FinanceExecutionLock } from "@jarvis/tool-gateway";
+import { HISTORY_MARKED_TURN_REASON, HISTORY_UNSETTLED_TURN_REASON, RESTRICTED_TURN_REASON, type FinanceExecutionLock, type HistoryOrigin } from "@jarvis/tool-gateway";
 import { servedByCloudModel } from "./cloud-tool-screen.ts";
 
 /**
@@ -70,12 +70,35 @@ export function toolOutputBearsRestrictedJob(source: string | undefined, output:
 }
 
 /**
+ * WP-SECFIX27: bærer en jobblesing (`tasks.get_task_status`) et jobbview med `history_origin` til modellen? Da merkes turen som om de merkede eller uferdige radene sto i konteksten, så svaret og det modellen
+ * gjør videre i turen får samme nivå. En utkuttet output kan ikke avgjøres og regnes som `marked` (fail-closed).
+ */
+export function toolOutputJobHistory(source: string | undefined, output: unknown): HistoryOrigin | undefined {
+  if (source !== "tasks.get_task_status" || typeof output !== "object" || output === null) return undefined;
+  const o = output as { job?: unknown; jobs?: unknown; truncated?: unknown };
+  if (o.truncated === true) return "marked";
+  const origins = [o.job, ...(Array.isArray(o.jobs) ? o.jobs : [])]
+    .map((view) => (typeof view === "object" && view !== null ? (view as { history_origin?: unknown }).history_origin : undefined))
+    .filter((origin) => origin !== undefined && origin !== null);
+  if (origins.length === 0) return undefined;
+  return origins.every((origin) => origin === "unsettled") ? "unsettled" : "marked";
+}
+
+/**
  * WP-N1 (fiks-runde 2, F2-A1): skal en GODKJENT bekreftelse utføres med `restrictedOrigin`? Kun delegeringen av en bakgrunnsjobb (`tasks.delegate_background_task`) som ble foreslått i en begrenset tur: kortet bærer da `restricted_turn`
  * (satt av `MeshToolExecutor` fra turbildet, aldri fra modellen: en låst tur eller turens minnegulv, WP-SECFIX13). Utførelsen flytter fra executoren til `/confirmations` når turen er tainted eller handlingen er på handlingsnivå,
  * og uten dette mistet jobben `restricted_origin` (leveringen ble lagret umerket). Alt annet - andre verktøy, kort uten grunnen - gir `false`, så godkjenningsrutens kall er identisk med før N1.
  */
 export function confirmationRestrictsOrigin(taken: { tool_id: string; action: string; taint_reasons?: readonly string[] }): boolean {
   return taken.tool_id === "tasks" && taken.action === "delegate_background_task" && (taken.taint_reasons ?? []).includes(RESTRICTED_TURN_REASON);
+}
+
+/** WP-SECFIX27: samme flytting til godkjenningsruten for `history_origin`: en delegering foreslått i en tur med merkede eller uferdige rader utføres med samme nivå. Ellers `{}` (kallet er identisk med før). */
+export function confirmationHistoryOrigin(taken: { tool_id: string; action: string; taint_reasons?: readonly string[] }): { historyOrigin?: HistoryOrigin } {
+  if (taken.tool_id !== "tasks" || taken.action !== "delegate_background_task") return {};
+  const reasons = taken.taint_reasons ?? [];
+  if (reasons.includes(HISTORY_MARKED_TURN_REASON)) return { historyOrigin: "marked" };
+  return reasons.includes(HISTORY_UNSETTLED_TURN_REASON) ? { historyOrigin: "unsettled" } : {};
 }
 
 /** Kilden en jobblevering merkes med i samtalen (se `ChatJobs.sweepDeliveries`). Et navn i samme form som en verktøy-id, aldri tekst. */
@@ -93,16 +116,20 @@ export function readsRestrictedMark(row: { restricted?: boolean; taint_sources?:
 
 /**
  * WP-N1 (fiks-runde 1, F-A2): lagringen av en bakgrunnsjobbs LEVERING i samtalen (`ChatJobs.sweepDeliveries` -> `saveMessage`). Flyttet ut av `main.ts` så den kan kjøres av en test.
- * WP-SECFIX13 (D-378): en begrenset jobb (`opts.restricted`) lagres alltid begrenset, også med vakten av; ellers er kallet uendret.
+ * WP-SECFIX13 (D-378): en begrenset jobb (`opts.restricted`) lagres alltid begrenset, også med vakten av; ellers er kallet uendret. WP-SECFIX27: `turnRestricted`/`unsettledContext` (jobbens `history_origin`) sendes videre.
  */
 export function createDeliverySaver(
   store: Pick<MessageStore, "save">
-): (identity: IdentityContext, role: "assistant", content: string, opts?: { restricted?: true; taint?: MessageTaint }) => Promise<unknown> {
+): (identity: IdentityContext, role: "assistant", content: string, opts?: { restricted?: true; turnRestricted?: true; unsettledContext?: true; taint?: MessageTaint }) => Promise<unknown> {
   return (identity, role, content, opts) => {
-    const restricted = opts?.restricted === true;
+    const marks = {
+      ...(opts?.restricted === true ? { restricted: true as const } : {}),
+      ...(opts?.turnRestricted === true ? { turnRestricted: true as const } : {}),
+      ...(opts?.unsettledContext === true ? { unsettledContext: true as const } : {})
+    };
     // WP-SECFIX5 (P1): taint-merket (en levering er alltid data fra jobben) sendes videre uendret.
-    if (opts?.taint !== undefined) return store.save(identity, role, content, { ...(restricted ? { restricted: true as const } : {}), taint: opts.taint });
-    return restricted ? store.save(identity, role, content, { restricted: true }) : store.save(identity, role, content);
+    if (opts?.taint !== undefined) return store.save(identity, role, content, { ...marks, taint: opts.taint });
+    return Object.keys(marks).length > 0 ? store.save(identity, role, content, marks) : store.save(identity, role, content);
   };
 }
 

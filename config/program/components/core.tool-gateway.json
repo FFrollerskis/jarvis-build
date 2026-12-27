@@ -66,7 +66,8 @@
       "173_platform_secret_audit.sql",
       "174_secret_refs.sql",
       "175_service_connections.sql",
-      "176_provider_verifications.sql"
+      "176_provider_verifications.sql",
+      "319_tool_executions_trail.sql"
     ],
     "services": [
       "infisical",

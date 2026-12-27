@@ -6,7 +6,7 @@ import type { IdentityContext, JobContract, JsonValue } from "@jarvis/contracts"
 import { clipUtf16Safe, scanForSecrets, withTenantTransaction, writeAudit, type MessageTaint } from "@jarvis/core";
 import { DEFAULT_PROFILES, classifyContentSensitivity } from "@jarvis/model-gateway";
 import { WITHHELD_JOB_TITLE, holdsRestrictedContent, type TaskService } from "@jarvis/tasks";
-import { financeToolIntent, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
+import { financeToolIntent, type HistoryOrigin, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
 import { financeIntentOptions } from "./control-center/shared.ts";
 import { JOB_DELIVERY_TAINT_SOURCE, showsRestrictedJobContent, withholdsRestrictedJobFromCloud } from "./restricted-context-guard.ts";
 
@@ -113,6 +113,11 @@ export interface DelegatedJobView {
    * ubegrensede jobber og det tilbakeholdte skyviewet har ikke feltet.
    */
   restricted?: true;
+  /**
+   * WP-SECFIX27: TRUSTED. Kun i det modellvendte viewet på en eierflate, for en jobb bestilt i en tur med merkede eller uferdige rader i samtalen: samtalemotoren merker turen som leser den, så svaret
+   * får samme nivå. På andre kanaler holdes jobben tilbake (`withheld`). Utelatt ellers (eierens ruter: uendret).
+   */
+  history_origin?: HistoryOrigin;
 }
 
 interface JobRow {
@@ -127,6 +132,8 @@ interface JobRow {
   delivered_at: Date | string | null;
   /** WP-N1 (F2-B1): `'true'` når jobben ble startet fra en LÅST tur (kontraktens `restricted_origin`). Brukes kun til tilbakehold; `toView` ignorerer feltet. */
   restricted_origin?: string | null;
+  /** WP-SECFIX27: kontraktens `history_origin` (se `historyOriginOfRow`); `toView` ignorerer feltet. */
+  history_origin?: string | null;
   /** WP-SECFIX5: finnes revisjonsraden for en levering som aldri kan lykkes (kun lest av `list` og `get`). */
   undeliverable?: boolean | null;
   /** WP-SECFIX13: jobbkontrakten, lest kun til `holdsRestrictedContent`; `toView` ignorerer feltet. */
@@ -196,13 +203,22 @@ export interface JobViewOptions {
 export function channelJobViewOptions(channel: IdentityContext["channel"]): JobViewOptions | undefined {
   return showsRestrictedJobContent(channel) ? undefined : { withholdRestricted: true, otherChannel: true };
 }
+/** WP-SECFIX27: kontraktens `history_origin`. En ukjent verdi regnes som `marked` (strengest). */
+function historyOriginOfRow(r: Pick<JobRow, "history_origin">): HistoryOrigin | undefined {
+  if (r.history_origin === null || r.history_origin === undefined) return undefined;
+  return r.history_origin === "unsettled" ? "unsettled" : "marked";
+}
+
 /** WP-SECFIX13: hva som er begrenset avgjøres av `holdsRestrictedContent` (`@jarvis/tasks`, delt med dagsbriefen): view til skymodell, varselet ut av maskinen, merket på leveringen i historikken og `jobbstatus`. */
 function present(r: JobRow, opts: JobViewOptions | undefined): DelegatedJobView {
   if ((opts?.withholdRestricted === true || opts?.markRestricted === true) && holdsRestrictedContent(r)) {
     if (opts.withholdRestricted !== true) return { ...toView(r), restricted: true as const };
     return withheldView(r, opts.otherChannel === true ? WITHHELD_JOB_CHANNEL_NOTE_NO : WITHHELD_JOB_NOTE_NO);
   }
-  return toView(r);
+  // WP-SECFIX27: samme kanalregel som samtaleradene turen bygde på; eierens ruter (uten valg) er uendret.
+  const origin = opts === undefined ? undefined : historyOriginOfRow(r);
+  if (origin === undefined) return toView(r);
+  return opts?.otherChannel === true ? withheldView(r, WITHHELD_JOB_CHANNEL_NOTE_NO) : { ...toView(r), history_origin: origin };
 }
 
 const DELEGATED = `contract->'input'->'data'->>'delegated_from_chat' = 'true'`;
@@ -218,8 +234,9 @@ export interface ChatJobsOptions {
   /**
    * Lagrer leveringsmeldingen i opprinnelig økt (samtalehistorikk). `opts.restricted` (WP-N1, F-A2) er kun med for en jobb med begrenset innhold (`holdsRestrictedContent`): leveringen
    * lagres da begrenset (`messages.restricted`), så den ikke følger historikken til en senere skytur - også med begrenset-vakten AV (WP-SECFIX13).
+   * `opts.turnRestricted`/`opts.unsettledContext` (WP-SECFIX27): jobben ble bestilt i en tur med merkede eller uferdige rader (kontraktens `history_origin`), og leveringen får da samme merke som turens eget svar.
    */
-  saveMessage(identity: IdentityContext, role: "assistant", content: string, opts?: { restricted?: true; taint?: MessageTaint }): Promise<unknown>;
+  saveMessage(identity: IdentityContext, role: "assistant", content: string, opts?: { restricted?: true; turnRestricted?: true; unsettledContext?: true; taint?: MessageTaint }): Promise<unknown>;
   /** Valgfritt varsel (Telegram) - best effort, feil stopper aldri leveringen. */
   notify?(text: string): Promise<void>;
   log?(event: Record<string, unknown>): void;
@@ -234,6 +251,7 @@ export class ChatJobs {
       client.query<JobRow>(
         `SELECT task_id, goal, status, result, last_error, created_at, finished_at, delivered_at, contract,
                 contract->'input'->'data'->>'restricted_origin' AS restricted_origin,
+                contract->'input'->'data'->>'history_origin' AS history_origin,
                 EXISTS (SELECT 1 FROM audit_events a WHERE a.tenant_id = tasks.tenant_id AND a.task_id = tasks.task_id AND a.type = 'chat_job.delivery_undeliverable') AS undeliverable
            FROM tasks
           WHERE owner_person_id = $1 AND ${DELEGATED}
@@ -250,6 +268,7 @@ export class ChatJobs {
       client.query<JobRow>(
         `SELECT task_id, goal, status, result, last_error, created_at, finished_at, delivered_at, contract,
                 contract->'input'->'data'->>'restricted_origin' AS restricted_origin,
+                contract->'input'->'data'->>'history_origin' AS history_origin,
                 EXISTS (SELECT 1 FROM audit_events a WHERE a.tenant_id = tasks.tenant_id AND a.task_id = tasks.task_id AND a.type = 'chat_job.delivery_undeliverable') AS undeliverable
            FROM tasks WHERE task_id = $1 AND owner_person_id = $2 AND ${DELEGATED}`,
         [taskId, identity.person_id]
@@ -268,6 +287,14 @@ export class ChatJobs {
       client.query<JobRow>(`SELECT result, last_error, contract, contract->'input'->'data'->>'restricted_origin' AS restricted_origin FROM tasks WHERE task_id = $1`, [taskId])
     );
     return res.rows[0] !== undefined && holdsRestrictedContent(res.rows[0]);
+  }
+
+  /**
+   * WP-SECFIX27: jobbkontraktens `history_origin` for eierens egen delegerte jobb (hurtigbanens `jobbstatus <id>` gjengir resultatet og merker da turen). Leses gjennom `get` (ingen egen lesevei).
+   * En ukjent jobb, eller en jobb med begrenset innhold (den har alt det strengeste nivået), gir `undefined`.
+   */
+  async historyOriginOf(identity: Pick<IdentityContext, "tenant_id" | "person_id">, taskId: string): Promise<HistoryOrigin | undefined> {
+    return (await this.get(identity, taskId, { withholdRestricted: true }))?.history_origin;
   }
 
   async activeCount(identity: Pick<IdentityContext, "tenant_id" | "person_id">): Promise<number> {
@@ -291,7 +318,8 @@ export class ChatJobs {
       client.query<JobRow & { provenance: string | null; restricted_origin: string | null }>(
         `SELECT task_id, goal, status, result, last_error, created_at, finished_at, delivered_at, contract,
                 contract->'input'->>'provenance' AS provenance,
-                contract->'input'->'data'->>'restricted_origin' AS restricted_origin
+                contract->'input'->'data'->>'restricted_origin' AS restricted_origin,
+                contract->'input'->'data'->>'history_origin' AS history_origin
            FROM tasks
           WHERE owner_person_id = $1 AND delivered_at IS NULL AND status IN ('completed', 'failed', 'cancelled') AND ${DELEGATED}
           ORDER BY finished_at NULLS LAST LIMIT ${DELIVERY_WINDOW}`,
@@ -308,15 +336,19 @@ export class ChatJobs {
       const sessionId = row.provenance?.startsWith("chat:") ? row.provenance.slice("chat:".length) : undefined;
       let text: string;
       let restricted: boolean;
+      let origin: HistoryOrigin | undefined;
       try {
         // WP-SECFIX5: også visningen bygges her inne - et kast etter at jobben er tatt skal frigi den, ikke miste leveringen.
         text = renderDelivery(toView(row));
         // WP-N1 (F-A2), WP-SECFIX13: én avgjørelse for både lagringen og varselet. Hele resultatet klassifiseres, ikke bare forhåndsvisningen som leveres, så verken leveringen eller et lokalt svar bygd på den følger historikken til skyen.
         restricted = holdsRestrictedContent(row);
+        // WP-SECFIX27: merkede eller uferdige rader i bestillingsturen gir leveringen samme merke som turens eget svar (skjult på andre kanaler, varslet uten innhold).
+        origin = historyOriginOfRow(row);
+        const level = origin === "marked" ? { turnRestricted: true as const } : origin === "unsettled" ? { unsettledContext: true as const } : {};
         // WP-SECFIX5 (P1): en levering er ALLTID merket (`taint`) - jobbresultatet er data fra en modell/ubetrodd kilde, aldri eierens egne ord.
         if (sessionId) {
           if (restricted) await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { restricted: true, taint: DELIVERY_TAINT });
-          else await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { taint: DELIVERY_TAINT });
+          else await this.options.saveMessage({ ...base, session_id: sessionId }, "assistant", text, { ...level, taint: DELIVERY_TAINT });
         }
         delivered += 1;
         this.options.log?.({ msg: "chat_job_delivered", task_id: row.task_id, status: row.status });
@@ -337,8 +369,8 @@ export class ChatJobs {
         continue;
       }
       if (this.options.notify) {
-        // WP-SECFIX13 (D-378): varselet går ut av maskinen (Telegram). En jobb med begrenset innhold varsles derfor uten innhold.
-        const sent = restricted
+        // WP-SECFIX13 (D-378): varselet går ut av maskinen (Telegram). En jobb med begrenset innhold varsles derfor uten innhold (WP-SECFIX27: også en med `history_origin`).
+        const sent = restricted || origin !== undefined
           ? this.options.notify(restrictedDeliveryNotice(row.status))
           : this.options.notify(clipUtf16Safe(text, 900));
         await sent.catch((error: unknown) =>
@@ -425,7 +457,10 @@ export class TasksDelegateTransport implements ToolTransport {
             ...(cloudToolTurns ? { cloud_tool_turns_allowed: true } : {}),
             // WP-N1 (F-A2): jobben ble delegert fra en tur som er LÅST til SECRET_RESTRICTED (D-378; satt av trusted kode: hurtigbanen eller `MeshToolExecutor`, aldri fra parametere) - leveringen av resultatet lagres da
             // begrenset i samtalen (`ChatJobs.sweepDeliveries`). Settes kun når merket finnes, så en kontrakt uten (vakten AV) er byte-identisk med før N1. Merket kan bare ØKE begrensningen, så det trenger ikke være reservert i `/tasks/submit`.
-            ...(context?.restrictedOrigin === true ? { restricted_origin: true } : {})
+            ...(context?.restrictedOrigin === true ? { restricted_origin: true } : {}),
+            // WP-SECFIX27: jobben ble delegert fra en tur med merkede eller uferdige rader i samtalen (satt av trusted kode, aldri fra parametere). Leveringen får samme merke som turens svar; ingen annen ruting.
+            // Som over: nøkkelen kan bare øke begrensningen, så den er ikke reservert i `/tasks/submit`.
+            ...(context?.historyOrigin !== undefined ? { history_origin: context.historyOrigin } : {})
           },
           trust_level: "internal",
           provenance: `chat:${identity.session_id}`
