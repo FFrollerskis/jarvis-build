@@ -149,17 +149,18 @@ function aiClasses(parsed: Parsed[]): Set<string> {
   return classes;
 }
 
-function constructions(parsed: Parsed[], classes: Set<string>): Record<string, string[]> {
-  const made: Record<string, string[]> = {};
+/** Antall `new` per klasse og fil: en ekstra konstruksjon i en alt listet fil skal også gi funn. */
+function constructions(parsed: Parsed[], classes: Set<string>): Record<string, Record<string, number>> {
+  const made: Record<string, Record<string, number>> = {};
   for (const { file, ast } of parsed) {
     const aliases = aliasesOf(ast);
     visit(ast, (node) => {
       if (!ts.isNewExpression(node)) return;
       const name = nameOf(aliases, node.expression);
-      if (name !== null && classes.has(name)) (made[name] ??= []).push(file);
+      if (name !== null && classes.has(name)) count((made[name] ??= {}), file);
     });
   }
-  return Object.fromEntries(Object.entries(made).sort().map(([k, v]) => [k, [...new Set(v)].sort()]));
+  return Object.fromEntries(Object.entries(made).sort());
 }
 
 /** Underklasser av en AI-klasse (`classes`) eller av en gateway: en underklasse kan omgå porten uten å synes i konstruksjonslisten over. */
@@ -262,6 +263,20 @@ function compositions(parsed: Parsed[]): Array<{ site: string; args: string }> {
   return out;
 }
 
+/** Direkte adapterkall (`complete`/`stream` på noe som heter en adapter eller leverandør, og `relayMessages`): antall per fil og metode. */
+function directCalls(parsed: Parsed[]): Record<string, number> {
+  const found: Record<string, number> = {};
+  for (const { file, ast } of parsed) {
+    visit(ast, (node) => {
+      if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return;
+      const method = node.expression.name.text;
+      const target = node.expression.expression.getText(ast);
+      if (method === "relayMessages" || ((method === "complete" || method === "stream") && /(adapters?|providers?)(\[[^\]]*\])?!?$/i.test(target))) count(found, `${file} ${method}`);
+    });
+  }
+  return found;
+}
+
 const AI_VENDOR_HOSTS = /(api\.openai\.com|openai\.azure\.com|api\.anthropic\.com|api\.moonshot\.(?:ai|cn)|inference-api\.nousresearch\.com|generativelanguage\.googleapis\.com|aiplatform\.googleapis\.com|api\.deepgram\.com|api\.elevenlabs\.io|api\.dev\.runwayml\.com|api\.klingai\.com|(?:api|platform)\.higgsfield\.ai|api\.mistral\.ai|api\.cohere\.(?:com|ai)|api\.groq\.com|openrouter\.ai|api\.together\.(?:xyz|ai)|api\.replicate\.com|fal\.run|api\.stability\.ai|api\.x\.ai|api\.deepseek\.com|api\.perplexity\.ai|bedrock[a-z-]*\.[a-z0-9-]+\.amazonaws\.com|huggingface\.co|(?:speech|vision|translate|translation|texttospeech|language|documentai)\.googleapis\.com|cognitiveservices\.azure\.com|(?:transcribe|polly|textract|comprehend)[a-z-]*\.[a-z0-9-]+\.amazonaws\.com)/g;
 
 const LIVE = (file: string): boolean => file.includes("/scripts/");
@@ -305,36 +320,42 @@ describe("AI-grensen: alle kallsteder er kartlagt", () => {
     });
   });
 
-  it("modell-/tale-/embedding-klasser konstrueres bare på de kjente stedene, og ingen klasse arver en av dem", () => {
+  it("modell-/tale-/embedding-klasser konstrueres bare på de kjente stedene og like mange ganger, og ingen klasse arver en av dem", () => {
     const classes = aiClasses(PARSED);
     for (const name of ["OpenAiAdapter", "AnthropicAdapter", "OpenAiStt", "OpenAiTts", "OpenAiEmbedding", "ClaudeCodeAgent"]) expect(classes, name).toContain(name);
     const sorted = constructions(PARSED, classes);
-    const PROD = ["apps/api/src/main.ts", "apps/api/src/worker-main.ts"];
+    const once = (...files: string[]): Record<string, number> => Object.fromEntries(files.map((file) => [file, 1]));
+    const PROD = once("apps/api/src/main.ts", "apps/api/src/worker-main.ts");
     // Produksjonsstedene (uten operatørskript): adapterne til ModelGateway komponeres kun i api/worker; tale kun i voice-gateway; ingen `OpenAiEmbedding`, Deepgram eller ElevenLabs.
-    const production = Object.fromEntries(Object.entries(sorted).map(([k, v]) => [k, v.filter((f) => !LIVE(f))]).filter(([, v]) => (v as string[]).length > 0));
+    const production = Object.fromEntries(
+      Object.entries(sorted)
+        .map(([k, v]) => [k, Object.fromEntries(Object.entries(v).filter(([f]) => !LIVE(f)))] as const)
+        .filter(([, v]) => Object.keys(v).length > 0)
+    );
     expect(production).toEqual({
       AnthropicAdapter: PROD,
-      ClaudeCodeAgent: ["apps/api/src/worker-main.ts"],
-      FailoverStt: ["apps/voice-gateway/src/failover.ts"],
-      FailoverTts: ["apps/voice-gateway/src/failover.ts"],
-      FakeTts: ["apps/voice-gateway/src/adapter-selection.ts"],
+      ClaudeCodeAgent: once("apps/api/src/worker-main.ts"),
+      FailoverStt: once("apps/voice-gateway/src/failover.ts"),
+      FailoverTts: once("apps/voice-gateway/src/failover.ts"),
+      FakeTts: once("apps/voice-gateway/src/adapter-selection.ts"),
       GeminiAdapter: PROD,
       GemmaHostedAdapter: PROD,
       HermesAdapter: PROD,
       KimiAdapter: PROD,
-      LocalHashEmbedding: ["modules/memory/src/embedding.ts"],
-      LocalOpenAiCompatibleAdapter: ["apps/api/src/main.ts", "apps/api/src/vision-runtime.ts", "apps/api/src/worker-main.ts"],
-      LocalPiperTts: ["apps/voice-gateway/src/main.ts"],
-      LocalWhisperStt: ["apps/voice-gateway/src/main.ts"],
-      MarkerStt: ["apps/voice-gateway/src/adapter-selection.ts"],
+      LocalHashEmbedding: once("modules/memory/src/embedding.ts"),
+      // api og worker: den lokale tekstmodellen og verktøymodellen (to hver); api-ens synsmodell ligger i vision-runtime.
+      LocalOpenAiCompatibleAdapter: { "apps/api/src/main.ts": 2, "apps/api/src/vision-runtime.ts": 1, "apps/api/src/worker-main.ts": 2 },
+      LocalPiperTts: once("apps/voice-gateway/src/main.ts"),
+      LocalWhisperStt: once("apps/voice-gateway/src/main.ts"),
+      MarkerStt: once("apps/voice-gateway/src/adapter-selection.ts"),
       OllamaAdapter: PROD,
-      OllamaEmbedding: ["modules/memory/src/embedding.ts"],
+      OllamaEmbedding: once("modules/memory/src/embedding.ts"),
       OpenAiAdapter: PROD,
-      OpenAiStt: ["apps/voice-gateway/src/main.ts"],
-      OpenAiTts: ["apps/voice-gateway/src/main.ts"],
-      RemoteWhisperStt: ["apps/voice-gateway/src/main.ts"],
+      OpenAiStt: once("apps/voice-gateway/src/main.ts"),
+      OpenAiTts: once("apps/voice-gateway/src/main.ts"),
+      RemoteWhisperStt: once("apps/voice-gateway/src/main.ts"),
       // Live-røyktestens innpakning av allerede konstruerte adaptere (ikke en ny leverandør).
-      TripwireAdapter: ["modules/model-gateway/src/mesh-smoke.ts"]
+      TripwireAdapter: once("modules/model-gateway/src/mesh-smoke.ts")
     });
     expect(sorted["OpenAiEmbedding"]).toBeUndefined();
     expect(sorted["DeepgramStt"]).toBeUndefined();
@@ -360,26 +381,18 @@ describe("AI-grensen: alle kallsteder er kartlagt", () => {
     expect(computedImports(PARSED)).toEqual(["modules/connector-sdk/scripts/report.ts"]);
   });
 
-  it("adaptere kalles direkte bare av ModelGateway, jobbreléet og live-røyktesten", () => {
-    const found = new Set<string>();
-    for (const { file, ast } of PARSED) {
-      visit(ast, (node) => {
-        if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return;
-        const method = node.expression.name.text;
-        const target = node.expression.expression.getText(ast);
-        if (method === "relayMessages" || ((method === "complete" || method === "stream") && /(adapters?|providers?)(\[[^\]]*\])?!?$/i.test(target))) found.add(`${file} ${method}`);
-      });
-    }
-    expect([...found].sort()).toEqual([
+  it("adaptere kalles direkte bare av ModelGateway, jobbreléet og live-røyktesten, like mange ganger som sist vurdert", () => {
+    expect(directCalls(PARSED)).toEqual({
       // Operatørskript (manuelle live-prøver med syntetisk innhold, ikke i drift).
-      "modules/model-gateway/scripts/d106-live-verify.ts complete",
-      "modules/model-gateway/scripts/model-bakeoff-live.ts complete",
-      "modules/model-gateway/src/job-relay.ts relayMessages",
-      "modules/model-gateway/src/mesh-smoke.ts complete",
-      "modules/model-gateway/src/mesh-smoke.ts stream",
-      "modules/model-gateway/src/model-gateway.ts complete",
-      "modules/model-gateway/src/model-gateway.ts stream"
-    ]);
+      "modules/model-gateway/scripts/d106-live-verify.ts complete": 1,
+      "modules/model-gateway/scripts/model-bakeoff-live.ts complete": 1,
+      "modules/model-gateway/src/job-relay.ts relayMessages": 1,
+      "modules/model-gateway/src/mesh-smoke.ts complete": 1,
+      "modules/model-gateway/src/mesh-smoke.ts stream": 1,
+      // Tre `complete`: ikke-strømmende reserve for strømmen, vanlig kall og ett nytt forsøk - alle innenfor kandidatløkken der porten har spurt.
+      "modules/model-gateway/src/model-gateway.ts complete": 3,
+      "modules/model-gateway/src/model-gateway.ts stream": 1
+    });
   });
 
   it("hver `new ModelGateway`/`new ToolGateway`/`createCodingHandler` i apps/*/src har porten (`aiEgress.options`)", () => {
@@ -419,14 +432,17 @@ describe("AI-grensen: alle kallsteder er kartlagt", () => {
     const assigned = probe("assigned", 'import { OllamaAdapter } from "@jarvis/provider-adapters";\nexport const Fallback = OllamaAdapter;');
     const router = probe("router", 'import { ModelGateway as Router } from "@jarvis/model-gateway";\nexport const r = new Router({});\nclass Own extends Router {}');
     const sdk = probe("sdk", 'export const s = () => import("openai");');
+    const twice = probe("twice", 'import { OpenAiAdapter } from "@jarvis/provider-adapters";\nexport const a = new OpenAiAdapter();\nexport const b = () => new OpenAiAdapter().complete();\nexport const c = (adapter: any) => { adapter.complete(); adapter.complete(); };');
     const classes = aiClasses([...PARSED, alias, local, sub, viaInterface]);
 
-    expect(constructions([alias], classes)).toEqual({ OpenAiAdapter: ["apps/probe/src/alias.ts"] });
-    expect(constructions([local], classes)).toEqual({ KimiAdapter: ["apps/probe/src/variable.ts"] });
-    expect(constructions([sub], classes)).toEqual({ Deeper: ["apps/probe/src/subclass.ts"] });
+    expect(constructions([twice], classes)).toEqual({ OpenAiAdapter: { "apps/probe/src/twice.ts": 2 } });
+    expect(directCalls([twice])).toEqual({ "apps/probe/src/twice.ts complete": 2 });
+    expect(constructions([alias], classes)).toEqual({ OpenAiAdapter: { "apps/probe/src/alias.ts": 1 } });
+    expect(constructions([local], classes)).toEqual({ KimiAdapter: { "apps/probe/src/variable.ts": 1 } });
+    expect(constructions([sub], classes)).toEqual({ Deeper: { "apps/probe/src/subclass.ts": 1 } });
     expect(subclasses([sub], classes)).toEqual(["apps/probe/src/subclass.ts Deeper extends Local", "apps/probe/src/subclass.ts Local extends AnthropicAdapter"]);
-    expect(constructions([viaInterface], classes)).toEqual({ Own: ["apps/probe/src/interface.ts"] });
-    expect(constructions([dynamic], classes)).toEqual({ GeminiAdapter: ["apps/probe/src/dynamic.ts"] });
+    expect(constructions([viaInterface], classes)).toEqual({ Own: { "apps/probe/src/interface.ts": 1 } });
+    expect(constructions([dynamic], classes)).toEqual({ GeminiAdapter: { "apps/probe/src/dynamic.ts": 1 } });
     expect(adapterImporters([alias, sub])).toEqual(["apps/probe/src/alias.ts", "apps/probe/src/subclass.ts"]);
     expect(indirectAdapterLoads([dynamic, loader, forward, again, assigned])).toEqual([
       "apps/probe/src/again.ts re-eksport",

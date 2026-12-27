@@ -29,9 +29,9 @@ En **lokal** leverandør forlater ikke maskinen: den nektes bare av en deaktiver
 
 **Underprodukter** (`openai_images` hos `openai`; `google_veo` og `gemma_hosted` hos `gemini`): en `deny` eller et lavere tak for hovedleverandøren gjelder også dem, med mindre underproduktet har en nyere egen rad. Kun strammere.
 
-**Modellnavn:** et navn som slutter på `-cloud`/`:cloud` regnes som eksternt, også hos en «lokal» leverandør (Ollama sin navnekonvensjon for sky-modeller, **NOT VERIFIED** mot leverandørdokumentasjon). For minne-embeddingen nekter `enforce` å starte med et slikt navn (`observe` logger det).
+**Modellnavn:** et navn som slutter på `-cloud`/`:cloud` (også med et `@…`-digest etter) regnes som eksternt, også hos en «lokal» leverandør (Ollama sin navnekonvensjon for sky-modeller, **NOT VERIFIED** mot leverandørdokumentasjon). For minne-embeddingen nekter `enforce` å starte med et slikt navn (`observe` logger det).
 
-Feil i porten (tidsavbrudd, databasefeil, uleselig rad) i `enforce` = nekt for eksterne (`egress_unavailable`). Ventetiden er avgrenset: `enforce` høyst 1,5 s på fakta og 0,5 s på revisjonen (samlet 2 s, under talegatewayens 3 s), `observe` høyst 250 ms på hver; serveren avbryter en ventende faktalesing.
+Feil i porten (tidsavbrudd, databasefeil, uleselig rad) i `enforce` = nekt for eksterne (`egress_unavailable`). Ventetiden er avgrenset: `enforce` høyst 1,5 s på fakta og 0,5 s på revisjonen (samlet 2 s, under talegatewayens 3 s), `observe` høyst 250 ms på hver; serveren avbryter en ventende faktalesing, og en ventende revisjonsskriving (lås 1,5 s, setning 3 s).
 
 ## 3. Flagget
 
@@ -59,7 +59,7 @@ ops/nas/ai-egress.sh status --tenant tenant-<slug>   # hva porten avgjør NÅ fo
      --verification VERIFIED --evidence <referanse> --owner <ansvarlig> [--expires <ISO>]
    ```
 
-   Underdatabehandlere: `subprocessor-set` (en ikke-godkjent rad for leverandøren stopper S2). Endres juridisk enhet, DPA, overføringsgrunnlag, treningsbruk, oppbevaring, nullretensjon, region eller vert (eller heves taket) uten `--verification` i samme kommando, blir en `VERIFIED` rad `NOT_VERIFIED`; det samme for en underdatabehandler når leverandør, rolle, sted eller overføringsvurdering endres. Dry-run og `status` viser alle vilkårsfeltene.
+   Underdatabehandlere: `subprocessor-set` (en ikke-godkjent rad for leverandøren stopper S2; `--provider` må være en leverandør i registeret, ellers `unknown_provider`). Endres juridisk enhet, DPA, overføringsgrunnlag, treningsbruk, oppbevaring, nullretensjon, region eller vert (eller heves taket) uten `--verification` i samme kommando, blir en `VERIFIED` rad `NOT_VERIFIED`; det samme for en underdatabehandler når leverandør, rolle, sted eller overføringsvurdering endres. Dry-run og `status` viser alle vilkårsfeltene.
 2. **For S2** (personlig/forretning) trengs i tillegg organisasjonens provider-verifisering (gjelder også OpenAI tale). Den har to rader, **juridisk og teknisk**, og **begge** må gå `not_started` → `pending` → `passed` (eller eierens uttrykkelige `waived`):
 
    ```bash
@@ -99,12 +99,15 @@ ops/nas/ai-egress.sh status --tenant tenant-<slug>   # hva porten avgjør NÅ fo
 - Voice Gateway-blokken er så fersk som siste revalidering (samme intervall som grantet).
 - **Utgående telefonsamtaler** leses opp av Twilio sin egen talesyntese (`<Say voice="Polly.Liv">` i `modules/comms/src/adapters.ts`): manuset går dit utenom porten.
 - **«Lokal» avgjøres av leverandør og URL.** En loopback-proxy (eller annen videresender på egen maskin eller eget nett) som sender innholdet videre ut, kan porten ikke oppdage; kjør ikke slike foran en «lokal» leverandør. Modellnavnregelen for `-cloud`/`:cloud` (§2) dekker kun den navnekonvensjonen.
+- **Org-nekt av en lokal leverandør** håndheves bare når porten kan lese faktaene: ved lesefeil slipper lokale leverandører gjennom, også i `enforce` (nyttelasten forlater ikke maskinen). Skal en lokal modell være utilgjengelig uansett, må den fjernes fra konfigurasjonen.
+- **Workerens `ToolGateway`** har porten, men ingen jobb i workeren kan i dag nå et medieverktøy (bakgrunnsflaten har dem ikke). Koblingen der er derfor bare bevist av strukturvakten (`wpmc6b-ai-callsites`), ikke av en flyttest.
+- **Revisjonsraden for et nei kan gå tapt** hvis revisjonsloggen er låst lenger enn serverfristen (§2): skrivingen avbrytes og `ai_egress_audit_failed` logges. Selve nektingen står.
 
 ## 8. Tilbakerulling
 
 Sett `JARVIS_MC_AI_EGRESS` tom (eller fjern den) og start api, worker og voice på nytt: ingen kode leser tabellene. Migrasjonene er additive og tabellene kan stå. Ingen data endres av flagget.
 
-**Backup:** de tre tabellene er med i Tier-1-backupen (`modules/watchdog/src/backup.ts`). En restore inn i en fersk database hopper over startradene (versjon 1) migrasjon 183 alt har lagt, og laster senere versjoner og organisasjonenes regler.
+**Backup:** de tre tabellene er med i Tier-1-backupen (`modules/watchdog/src/backup.ts`). En restore inn i en fersk database hopper over startradene (versjon 1, `system:seed`) migrasjon 183 alt har lagt, og laster senere versjoner og organisasjonenes regler. Kolliderer noe annet (målet har egne rader), stopper restoren uten å skrive noe.
 
 ## 9. Verifisering på NAS (NOT VERIFIED)
 

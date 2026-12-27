@@ -71,10 +71,11 @@ export const AI_DATA_CLASS_BY_SENSITIVITY: Readonly<Record<DataSensitivity, AiDa
 });
 
 /**
- * Modellnavn som slutter på `-cloud`/`:cloud` kjøres etter Ollama sin navnekonvensjon i leverandørens sky, også når tjeneren (og URL-en) er lokal. NOT VERIFIED mot leverandørdokumentasjon; regnes derfor som eksternt (kun strengere).
+ * Modellnavn som slutter på `-cloud`/`:cloud` (også med et `@…`-digest etter) kjøres etter Ollama sin navnekonvensjon i leverandørens sky, også når tjeneren (og URL-en) er lokal. NOT VERIFIED mot leverandørdokumentasjon;
+ * regnes derfor som eksternt (kun strengere).
  */
 export function aiModelLooksRemote(model: unknown): boolean {
-  return typeof model === "string" && /[-:]cloud\s*$/i.test(model);
+  return typeof model === "string" && /[-:]cloud(?:@\S*)?\s*$/i.test(model);
 }
 
 /** Udeklarert (eller ukjent) sensitivitet er persondata (S2), aldri offentlig. */
