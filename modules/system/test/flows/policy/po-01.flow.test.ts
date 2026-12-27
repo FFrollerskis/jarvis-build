@@ -93,8 +93,8 @@ describe(`${flow.id} klasse D: uten godkjenning nektet, signert tillatt, gjenbru
     expect(res.body).toMatchObject({ ok: false, data: { executed: false, result: { ok: false, reason: "approval_required" } } });
     return (res.body as { approval_request: ApprovalRequestV2 }).approval_request;
   };
-  /** v2: nyttelasten bygges KUN av `approval_request` pluss egen enhet, nonce og tid. */
-  const signV2 = (request: ApprovalRequestV2): SignedApprovalV2 => {
+  /** v2: nyttelasten bygges KUN av `approval_request` pluss egen enhet, nonce og tid. `key` er enhetens egen nøkkel, med mindre en test vil vise at en fremmed nøkkel nektes. */
+  const signV2 = (request: ApprovalRequestV2, key: KeyObject = phone.key.privateKey): SignedApprovalV2 => {
     const issued = Date.now();
     const payload: ApprovalV2Payload = {
       contract_version: APPROVAL_V2_CONTRACT_VERSION,
@@ -115,7 +115,7 @@ describe(`${flow.id} klasse D: uten godkjenning nektet, signert tillatt, gjenbru
       expires_at: new Date(issued + 60_000).toISOString(),
       nonce: `sys-po01-v2-${randomBytes(16).toString("hex")}`
     };
-    const signature = sign(null, approvalV2SigningBytes(payload), phone.key.privateKey).toString("base64");
+    const signature = sign(null, approvalV2SigningBytes(payload), key).toString("base64");
     system.scanner.addCanary(`approval_signature:${(signatures += 1)}`, signature);
     return { ...payload, signature };
   };
@@ -193,7 +193,7 @@ describe(`${flow.id} klasse D: uten godkjenning nektet, signert tillatt, gjenbru
     await decided(owner, "finance_stripe", "submit_refund", "ALLOW", "class_d_sovereign_authority");
   });
 
-  flow.negative("enforce med approval_only: uten signatur er ingenting utført, serveren sier hva som skal signeres og bekreftelsen står", async () => {
+  flow.negative("enforce med approval_only: uten gyldig signatur er ingenting utført; serveren sier hva som skal signeres, og en signatur med fremmed nøkkel nektes", async () => {
     const refundId = await seed("unsigned", 2_000);
     const confirmationId = await requestRefund(web.enforce, refundId);
     const before = posts();
@@ -203,6 +203,16 @@ describe(`${flow.id} klasse D: uten godkjenning nektet, signert tillatt, gjenbru
     expect(await refund(refundId)).toMatchObject({ state: "draft", provider_ref: null });
     expect(await pendingIds(web.enforce)).toContain(confirmationId);
     await decided(owner, "finance_stripe", "submit_refund", "DENY", "authority_v2_policy_approval_only");
+
+    // Riktig nyttelast fra riktig enhet, men signert med en FREMMED nøkkel: signaturen må holde mot enhetens registrerte nøkkel.
+    const forged = signV2(request, generateKeyPairSync("ed25519").privateKey);
+    const rejected = await approve(web.enforce, confirmationId, forged);
+    expect(rejected.status, rejected.text).toBe(409);
+    expect(rejected.body).toMatchObject({ ok: false, data: { result: { ok: false, reason: "approval_invalid" } } });
+    expect((await audit("authority.denied")).at(-1)?.["reason"]).toBe("class_d_v2_invalid_signature");
+    expect(posts()).toBe(before);
+    expect(await refund(refundId)).toMatchObject({ state: "draft", provider_ref: null });
+    expect(await consumed(forged.nonce)).toEqual([]);
   });
 
   flow.step("signert v2-godkjenning fra eierens iPhone gir ALLOW: ett leverandørkall, og engangs-ID-en står forbrukt i databasen", async () => {

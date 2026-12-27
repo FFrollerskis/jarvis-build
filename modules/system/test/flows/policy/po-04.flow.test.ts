@@ -13,9 +13,9 @@ import {
  * Krasjet (SIGKILL) skjer etter at Slack har tatt imot meldingen og før svaret når fram: journalraden står `reserved`. Sveipet kaller aldri
  * leverandøren; det flytter raden til `unknown_outcome`, og eieren avgjør den etter en sjekk hos leverandøren.
  *
- * TID: sveipet tar bare rader eldre enn levetiden (standard 60 min, databasegulv 10 min), så flyten aldrer raden ved å sette `executed_at` to timer
- * tilbake (som databaseadministrator), og sletter dagens ferdigmerking av sveipejobben slik at api-ets neste tikk (60 s) kjører den. Alle andre daglige
- * jobber står markert kjørt (`settleDailySchedulers`).
+ * TID: sveipet tar bare rader eldre enn levetiden (standard 60 min, databasegulv 10 min), så flyten aldrer raden ved å sette `executed_at` tilbake
+ * (som databaseadministrator): først 30 minutter (over gulvet, under levetiden - sveipet skal la den stå), deretter to timer. Hver gang slettes dagens
+ * ferdigmerking av sveipejobben slik at api-ets neste tikk (60 s) kjører den. Alle andre daglige jobber står markert kjørt (`settleDailySchedulers`).
  */
 const flow = defineFlow("PO-04");
 
@@ -204,17 +204,31 @@ describe(`${flow.id} idempotensnøkkel: avvist uten nøkkel, samme resultat ved 
     expect(posted()).toEqual([CHANNEL_A, CHANNEL_B]);
   }, 180_000);
 
-  flow.step("avstemmingssveipet merker den gamle raden unknown_outcome uten å kalle leverandøren, og den står i eierens kø", async () => {
+  flow.step("avstemmingssveipet lar en rad yngre enn levetiden stå; den gamle merkes unknown_outcome uten leverandørkall og står i eierens kø", async () => {
     const before = system.vendors.slack.methods.length;
-    const aged = await system.db.adminPool.query(
-      "UPDATE tool_executions SET executed_at = now() - interval '2 hours' WHERE tenant_id = $1 AND idempotency_key = $2 AND status = 'reserved'", [owner.tenantId, lostLedgerKey]
-    );
-    expect(aged.rowCount).toBe(1);
-    await system.db.adminPool.query("DELETE FROM scheduler_state WHERE job_name = $1", [SWEEP_JOB]);
-    await until("sveipet har flyttet raden til unknown_outcome", async () => ((await ledgerRow(lostLedgerKey))["status"] === "unknown_outcome" ? true : undefined), 100_000, 1_000);
+    const age = async (interval: string): Promise<void> => {
+      const aged = await system.db.adminPool.query(
+        "UPDATE tool_executions SET executed_at = now() - $3::interval WHERE tenant_id = $1 AND idempotency_key = $2 AND status = 'reserved'", [owner.tenantId, lostLedgerKey, interval]
+      );
+      expect(aged.rowCount).toBe(1);
+    };
+    /** Ett helt sveip: `completed_at` settes først når jobben er ferdig. */
+    const sweepOnce = async (): Promise<void> => {
+      await system.db.adminPool.query("DELETE FROM scheduler_state WHERE job_name = $1", [SWEEP_JOB]);
+      await until("sveipet har kjørt ferdig", async () =>
+        ((await system.db.adminPool.query("SELECT 1 FROM scheduler_state WHERE job_name = $1 AND completed_at IS NOT NULL", [SWEEP_JOB])).rowCount === 1 ? true : undefined), 100_000, 1_000);
+    };
 
+    // Eldre enn databasegulvet (10 min), yngre enn levetiden (60 min): bare sveipets eget aldersfilter holder raden igjen.
+    await age("30 minutes");
+    await sweepOnce();
+    expect(await ledgerRow(lostLedgerKey)).toMatchObject({ status: "reserved", status_before_reconcile: null, reconciled_at: null });
+    expect(await audit("tool.ledger_reconciled")).toEqual([]);
+
+    await age("2 hours");
+    await sweepOnce();
     const row = await ledgerRow(lostLedgerKey);
-    expect(row).toMatchObject({ status_before_reconcile: "reserved", external_id: null, resolution: null });
+    expect(row).toMatchObject({ status: "unknown_outcome", status_before_reconcile: "reserved", external_id: null, resolution: null });
     expect(row["reconciled_at"]).toBeInstanceOf(Date);
     expect(row["reconcile_basis"]).toEqual(expect.stringMatching(/^[a-z][a-z0-9_:.-]{0,79}$/));
     expect(await audit("tool.ledger_reconciled", "comms")).toHaveLength(1);
@@ -235,7 +249,7 @@ describe(`${flow.id} idempotensnøkkel: avvist uten nøkkel, samme resultat ved 
     expect(retry.status, retry.text).toBe(403);
     expect(retry.body).toMatchObject({ error: "tool_denied", reason: "execution_in_flight_or_outcome_unknown" });
     expect(posted()).toEqual([CHANNEL_A, CHANNEL_B]);
-  }, 180_000);
+  }, 300_000);
 
   flow.tenantProbe("tenant b får verken se køen, avgjøre eierens rad eller bruke eierens nøkkel, og ser ingen rad av eierens", async () => {
     for (const res of [await queue(bWeb), await resolve(bWeb, lostLedgerKey), await addVariant(bWeb, "Kontroll A", variantKey), await act(bWeb, "send", message(CHANNEL_B, lostText), lostKey)]) {
