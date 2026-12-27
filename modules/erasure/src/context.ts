@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { MemorySpaceSchema, OUTCOME_LEARNABLE_SPACES, serializeMemorySpaces } from "@jarvis/contracts";
+import { MemorySpaceSchema, serializeMemorySpaces } from "@jarvis/contracts";
 
 /**
  * RLS-kontekst-helpers for erasure (docs/DATA_ERASURE.md §3). Speiler
@@ -44,20 +44,14 @@ export function partitionSpaces(spaces: readonly string[]): { rest: string[]; he
 }
 
 /**
- * WP-EV11 (F-A10): de LÆRBARE rommene tenanten IKKE har en `memory_spaces`-rad for. Utfallslageret har ingen fremmednøkkel til `memory_spaces`, og skriveren sjekker bare at rommet er lærbart (`OUTCOME_LEARNABLE_SPACES`), så lageret kan ha rader i et rom
- * som `tenantSpaces` ikke lister. RLS-konteksten tenant- og person-scope bygger av `tenantSpaces` gir da 0 rader der (ikke en feil), og radene overlevde slettingen. Slettingen tar derfor disse rommene i et eget pass, kun for lagerets fire tabeller og med ÉTT
- * rom per RLS-kontekst (aldri blandet). Et rom er aldri både kjent og med i dette passet, så ingen rad telles to ganger. `health` og `guest` er aldri lærbare og er aldri med.
+ * Rom-gruppene et omfang som går på tvers av rom (person, kunnskapsdokument, kunnskapskilde) må gå gjennom: de kjente rommene uten `health` samlet, `health` alene, og HVERT rom tenanten ikke har en `memory_spaces`-rad for, alene.
+ * Ingen romskopet tabell har fremmednøkkel til `memory_spaces`, og skriverne tar hvert rom kalleren er gitt, så enhver av tabellene kan ha rader i et rom uten rad (en tenant får normalt rad bare for noen av rommene). RLS-konteksten
+ * slippes bare gjennom for rommene den nevner, så uten disse gruppene ville radene stille bli liggende mens slettingen meldte «completed». Et rom er aldri i to grupper, så ingen rad telles to ganger.
  */
-export function ledgerOnlySpaces(knownSpaces: readonly string[]): string[] {
-  return OUTCOME_LEARNABLE_SPACES.filter((space) => !knownSpaces.includes(space));
-}
-
-/**
- * WP-JX3a (samme klasse som F-A10): ALLE rommene tenanten IKKE har en `memory_spaces`-rad for, også `health` og `guest`. Forpliktelsesmotorens fire tabeller har ingen fremmednøkkel til `memory_spaces` og tjenesten tar hvert rom kalleren er gitt,
- * så tenant- og person-scope tar disse rommene i et eget pass, kun for de tabellene og med ÉTT rom per RLS-kontekst (`health` aldri blandet). Et rom er aldri både kjent og med i passet, så ingen rad telles to ganger.
- */
-export function unlistedSpaces(knownSpaces: readonly string[]): string[] {
-  return MemorySpaceSchema.options.filter((space) => !knownSpaces.includes(space));
+export function erasureRoomGroups(knownSpaces: readonly string[]): string[][] {
+  const { rest, health } = partitionSpaces(knownSpaces);
+  const unlisted = MemorySpaceSchema.options.filter((space) => !knownSpaces.includes(space)).map((space) => [space]);
+  return [rest, health, ...unlisted].filter((group) => group.length > 0);
 }
 
 export async function tenantSpaces(client: pg.PoolClient, tenantId: string): Promise<string[]> {

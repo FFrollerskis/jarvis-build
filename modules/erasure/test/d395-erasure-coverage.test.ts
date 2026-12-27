@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { ERASURE_RETAINED, ErasureService } from "../src/index.ts";
+import { planScope } from "../src/plan.ts";
+import type { ErasureScope } from "../src/scope.ts";
 
 /**
  * D-395 (JARVIS-030): erasure-planene dekket 87 av 128 tabeller, og `session_grants` blokkerte sletting av enhver sesjon med et grant.
@@ -16,6 +18,7 @@ import { ERASURE_RETAINED, ErasureService } from "../src/index.ts";
  *     registrering feiler, og en baseline-tabell som blir dekket må fjernes fra listen.
  *  C. (WP-H3 fiksrunde 1, review A-L2) «Beholdes»-katalogen (`ERASURE_RETAINED`) dekker HELE baselinen: hver baseline-tabell står ved navn i katalogen, er bevist kaskade-slettet (CASCADED, kontrollert mot databasen), eller
  *     hører til den ene, navngitte «ikke uttømmende»-gruppen for append-only bevistabeller.
+ *  D. (WP-SECFIX24) Romvakt: hver romskopet tabell står i per-rom-planen (som tenant-omfanget og person-/kunnskapsgruppene kjører for HVERT rom, også rom uten `memory_spaces`-rad) eller i en begrunnet unntaksliste.
  */
 const PLAN_SRC = fileURLToPath(new URL("../src/plan.ts", import.meta.url));
 let stopEmbeddedPostgres: (() => Promise<void>) | undefined;
@@ -332,5 +335,67 @@ describe("C: beholdes-katalogen dekker hele baselinen - ingenting er stille utel
     // 21 tabeller manglet da H3 la til gruppene (den 22. er kaskade-slettet) + 2 fra WP-MC6a (`service_connections`, `provider_verifications`: tilkoblingsregisteret kom på `main` etter at H3 ble reviewet, og
     // d395-baselinen krever at de står i katalogen; de står under `secret_pointers_and_recovery`). Tallet er pinnet slik at en tabell som legges til eller forsvinner uten en bevisst føring feller testen.
     expect(total, "de fem gruppene dekker de 23 tabellene som tidligere manglet (21 fra H3 + 2 fra MC6a; den 24. er kaskade-slettet)").toBe(23);
+  });
+});
+
+/**
+ * Romskopede tabeller som IKKE står i per-rom-planen, hver med grunn. Listen kan bare krympe: en NY romskopet tabell (romkolonne eller rompolicy) feiler til den er registrert i `planMemorySpaceInContext` (da gjelder den alle rom, også uten
+ * `memory_spaces`-rad) eller ført her. `business_contacts` står ikke i BASELINE_REASON fordi blokk B regner omtale i kommentarer som dekning; denne vakten regner bare det planen faktisk går gjennom. `business_open_loops` STÅR i planen, men bare for løkker knyttet til slettede rader (kjent gap for de øvrige).
+ */
+const ROOM_EXCEPTIONS: Record<string, string> = {
+  business_activities: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
+  business_companies: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
+  business_contacts: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
+  business_followups: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
+  business_leads: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
+  business_opportunities: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
+  business_scores: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
+  events: "append-only hendelseslogg (rom er valgfritt); oppbevaring er en eierbeslutning",
+  incident_transitions: "kaskade fra incidents, som planen sletter",
+  memory_spaces: "romkatalogen selv: identitetsstruktur som følger tenant-slettingen på høyere nivå",
+  session_grants: "kaskade fra sessions, som planen sletter",
+  situation_autonomy_policies: "eierkonfigurert policy, ikke hendelses- eller persondata",
+  situation_notification_policies: "eierkonfigurert policy, ikke hendelses- eller persondata",
+  vision_snapshot_tombstones: "arbeidskø for sletting av bildeobjekter (kun lagringsnøkler)"
+};
+
+describe("D: romvakt - ingen romskopet tabell er stille utenfor per-rom-planen", () => {
+  async function planned(scope: ErasureScope): Promise<Set<string>> {
+    const client = await appPool.connect();
+    try {
+      await client.query("BEGIN");
+      const plan = await planScope(client, "count", scope);
+      return new Set(Object.keys(plan.recordCounts));
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  }
+
+  async function roomTables(): Promise<string[]> {
+    const { rows } = await adminPool.query<{ t: string }>(
+      `SELECT c.relname AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+          AND (EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND a.attname IN ('memory_space_id', 'memory_space', 'space'))
+               OR EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = c.relname AND coalesce(p.qual, '') || coalesce(p.with_check, '') LIKE '%jarvis.memory_spaces%'))
+        ORDER BY 1`
+    );
+    return rows.map((r) => r.t);
+  }
+
+  it("hver romskopet tabell er i per-rom-planen eller i den begrunnede unntakslisten, og unntakene kan bare krympe", async () => {
+    const rooms = await roomTables();
+    expect(rooms.length).toBeGreaterThan(100);
+    const perRoom = await planned({ type: "memory_space", tenant_id: "t-room-guard", memory_space_id: "personal" });
+    const exceptions = Object.keys(ROOM_EXCEPTIONS);
+    expect(rooms.filter((t) => !perRoom.has(t) && !exceptions.includes(t)), "NYE romskopede tabeller uten erasure - registrer dem i per-rom-planen (plan.ts) eller i ROOM_EXCEPTIONS med grunn").toEqual([]);
+    expect(exceptions.filter((t) => perRoom.has(t)), "unntak som nå ER i per-rom-planen - fjern dem").toEqual([]);
+    expect(exceptions.filter((t) => !rooms.includes(t)), "unntak som ikke (lenger) er romskopede tabeller - fjern dem").toEqual([]);
+  });
+
+  it("tenant-omfanget planlegger hele per-rom-planen for en tenant uten en eneste `memory_spaces`-rad", async () => {
+    const perRoom = await planned({ type: "memory_space", tenant_id: "t-room-guard", memory_space_id: "personal" });
+    const tenant = await planned({ type: "tenant", tenant_id: "t-room-guard" });
+    expect([...perRoom].filter((t) => !tenant.has(t))).toEqual([]);
   });
 });
