@@ -40,6 +40,8 @@ Prinsipp: **strengeste sikkerhetsregel vinner.** Ingen pengehandling kan nås av
 
 ## 2. Slik godkjenner eieren en pengehandling
 
+0. **Opprett intensjonen** (kun med `JARVIS_FINANCE_OWNER_PAYMENTS=on`, kun web-kanalen): `POST /finance/actions` `create_payment_intent`, se `docs/runbooks/WPWIREFIN_OWNER_PAYMENTS.md`. Den lager bare et utkast; alt under gjelder uendret.
+
 Alle tre trinn krever **step-up** (signert enhetsøkt). Grant får du via `POST /session/authorize` (samme enhetsbevis som resten av eierflaten). `tenant_id` og person kommer alltid fra grantet - aldri fra kroppen.
 
 1. **Forhåndsvisning** (ingen mutasjon) - viser fersk, redigert tilstand, om handlingen kan sendes nå og hvorfor ikke, samt den **bundne forventningen** (beløp, valuta, mottaker-digest):

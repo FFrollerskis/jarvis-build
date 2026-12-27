@@ -286,7 +286,8 @@ describe("D: kildevakt - hvem utfører et finance*-kall selv (et nytt nøstet ka
     const perFile = Object.fromEntries([...new Set(hits)].sort().map((f) => [f, hits.filter((h) => h === f).length]));
     // executive/service.ts: enable/disable/get_kill_switch (eier-handlinger; `executive.get_finance_kill_switch` står IKKE på modellflaten, se under) + de to nøstede avlesningene som holdes tilbake for sky (F-B1).
     // apps/api/src/finance-actions.ts: eierens finansrute (/finance/actions) - kjører uten servingModel, aldri fra en modell.
-    expect(perFile).toEqual({ "apps/api/src/finance-actions.ts": 5, "modules/executive/src/service.ts": 3 });
+    // WP-WIRE-FIN: det sjette kallet er eierens opprettelse (`finance.create_payment_intent`) på samme rute - kun eier, web og step-up, direkte fra ruten (ikke nøstet i en finansutførelse), lager kun et utkast.
+    expect(perFile).toEqual({ "apps/api/src/finance-actions.ts": 6, "modules/executive/src/service.ts": 3 });
   });
 
   it("executive.get_finance_kill_switch / enable / disable står IKKE på web_chat (kun de to nøstede avlesningene gjør det, og de er dekket)", () => {

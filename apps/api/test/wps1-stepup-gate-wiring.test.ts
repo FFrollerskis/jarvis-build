@@ -286,6 +286,9 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
   // WP-UI1 (UI1a): eier-flaten er den sjette gruppen (`owner_ui`) og er koblet på nøyaktig samme måte (`stepUpGate.env`, aldri rått prosessmiljø); parser og wiring nevner aldri `process`.
   const OWNER_UI_WIRING = "apps/api/src/owner-ui/wiring.ts";
   const OWNER_UI_FLAGS = "apps/api/src/owner-ui/flags.ts";
+  // WP-WIRE-FIN: eierbetalinger er den sjuende gruppen (`finance_owner_payments`): flagget leses kun via `financeOwnerPaymentsEnabled(stepUpGate.env)`, og modulene som bruker det nevner aldri `process`.
+  const FINANCE_ACTIONS = "apps/api/src/finance-actions.ts";
+  const FINANCE_OWNER_WIRING = "apps/api/src/finance-owner-wiring.ts";
   const RULES: GateRules = {
     guardedCalls: {
       growthWriteConfigFromEnv: { [MAIN]: 1 },
@@ -299,7 +302,8 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
       personalFlagOn: { [PERSONAL_WIRING]: "some" },
       buildOidcWiring: { [MAIN]: 1 },
       createOwnerUiWiring: { [MAIN]: 1 },
-      parseOwnerUiFlags: { [OWNER_UI_WIRING]: 1 }
+      parseOwnerUiFlags: { [OWNER_UI_WIRING]: 1 },
+      financeOwnerPaymentsEnabled: { [MAIN]: 1 }
     },
     envArgs: [
       { fn: "growthWriteConfigFromEnv", file: MAIN, position: "arg0", allowed: ["stepUpGate.env"] },
@@ -313,9 +317,10 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
       { fn: "situationFlagsFromEnv", file: SITUATION_WIRING, position: "arg0", allowed: ["deps.env"] },
       { fn: "parseGrowthWritePlatforms", file: "modules/growth/src/write/config.ts", position: "arg0", allowed: ['env["JARVIS_GROWTH_WRITE_PLATFORMS"]'] },
       { fn: "situationFlagOn", file: "modules/situations/src/flags.ts", position: "arg0", allowed: ["env"] },
-      { fn: "personalFlagOn", file: PERSONAL_WIRING, position: "arg0", allowed: ["env"] }
+      { fn: "personalFlagOn", file: PERSONAL_WIRING, position: "arg0", allowed: ["env"] },
+      { fn: "financeOwnerPaymentsEnabled", file: MAIN, position: "arg0", allowed: ["stepUpGate.env"] }
     ],
-    envFreeFiles: ["modules/comms/src/config.ts", "modules/growth/src/write/config.ts", "modules/situations/src/flags.ts", "modules/tool-gateway/src/personal/flags.ts", COMMS_WIRING, PERSONAL_WIRING, SITUATION_WIRING, OIDC_WIRING, OWNER_UI_FLAGS, OWNER_UI_WIRING],
+    envFreeFiles: ["modules/comms/src/config.ts", "modules/growth/src/write/config.ts", "modules/situations/src/flags.ts", "modules/tool-gateway/src/personal/flags.ts", COMMS_WIRING, PERSONAL_WIRING, SITUATION_WIRING, OIDC_WIRING, OWNER_UI_FLAGS, OWNER_UI_WIRING, FINANCE_ACTIONS, FINANCE_OWNER_WIRING],
     gateFunction: "applyStepUpBindingGate",
     gateFile: MAIN,
     boundFlagNames: new Set(STEPUP_BOUND_FLAG_GROUPS.flatMap((g) => g.flags.map((f) => f.name)))
@@ -486,6 +491,14 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
     expect(withFile(OWNER_UI_WIRING, mutate(OWNER_UI_WIRING, "parseOwnerUiFlags(options.env)", "parseOwnerUiFlags({})")).some((v) => v.includes("[L2]") && v.includes("parseOwnerUiFlags"))).toBe(true);
   });
 
+  it("WP-WIRE-FIN: `financeOwnerPaymentsEnabled` får KUN det gatede miljøet - rått prosessmiljø feller både L3 og L2, og et tomt objekt feller L2", () => {
+    const original = "financeOwnerPaymentsEnabled(stepUpGate.env)";
+    const found = withFile(MAIN, mutate(MAIN, original, "financeOwnerPaymentsEnabled(process.env)"));
+    expect(found.some((v) => v.includes("[L3]") && v.includes("financeOwnerPaymentsEnabled")), found.join("\n")).toBe(true);
+    expect(found.some((v) => v.includes("[L2]") && v.includes("financeOwnerPaymentsEnabled"))).toBe(true);
+    expect(withFile(MAIN, mutate(MAIN, original, "financeOwnerPaymentsEnabled({})")).some((v) => v.includes("[L2]") && v.includes("financeOwnerPaymentsEnabled"))).toBe(true);
+  });
+
   it("WP-UI1 (UI1a, L5): createOwnerUiWiring og parseOwnerUiFlags har et OBLIGATORISK første parameter uten standardverdi, og begge filene er med i listen over filer som aldri nevner `process`", () => {
     for (const replacement of [
       "export function createOwnerUiWiring(options: OwnerUiWiringOptions = { env: process.env } as never): OwnerUiWiring {",
@@ -556,16 +569,18 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
       "const situationSignals = createSituationSignalsWiring({ env: stepUpGate.env, pool } as never);",
       "const oidcWiring = buildOidcWiring({ env: stepUpGate.env, pool } as never);",
       "const ownerUi = createOwnerUiWiring({ env: stepUpGate.env, situations: null });",
-      "export const used = [port, flag, growthWriteConfig, commsRuntime, personal, situationSignals, oidcWiring, ownerUi];"
+      "const financeOwnerPayments = financeOwnerPaymentsEnabled(stepUpGate.env);",
+      "export const used = [port, flag, growthWriteConfig, commsRuntime, personal, situationSignals, oidcWiring, ownerUi, financeOwnerPayments];"
     ].join("\n");
     expect(violations(MAIN, clean)).toEqual([]);
   });
 
-  it("registeret og analysen deler flaggnavn: alle 17 koblede flagg (14 + JARVIS_OIDC siden MC1a fiks-runde 1 + JARVIS_OWNER_UI og JARVIS_OWNER_UI_SURFACES siden WP-UI1) er under L7, og ingen annen konstant er med", () => {
+  it("registeret og analysen deler flaggnavn: alle 18 koblede flagg (14 + JARVIS_OIDC siden MC1a fiks-runde 1 + JARVIS_OWNER_UI og JARVIS_OWNER_UI_SURFACES siden WP-UI1 + JARVIS_FINANCE_OWNER_PAYMENTS siden WP-WIRE-FIN) er under L7, og ingen annen konstant er med", () => {
     expect([...RULES.boundFlagNames].sort()).toEqual(STEPUP_BOUND_FLAG_GROUPS.flatMap((g) => g.flags.map((f) => f.name)).sort());
-    expect(RULES.boundFlagNames.size).toBe(17);
+    expect(RULES.boundFlagNames.size).toBe(18);
     expect(RULES.boundFlagNames.has("JARVIS_OIDC")).toBe(true);
     expect(RULES.boundFlagNames.has("JARVIS_OWNER_UI")).toBe(true);
     expect(RULES.boundFlagNames.has("JARVIS_OWNER_UI_SURFACES")).toBe(true);
+    expect(RULES.boundFlagNames.has("JARVIS_FINANCE_OWNER_PAYMENTS")).toBe(true);
   });
 });

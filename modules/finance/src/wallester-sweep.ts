@@ -2,6 +2,7 @@ import type pg from "pg";
 import type { SweepFailureCollector } from "@jarvis/contracts";
 import { inOrgRuntime, listBusinessTenantIds, orgRuntimeFailure, redactForLog, sweepTargets } from "@jarvis/core";
 import type { CardService } from "./card-service.ts";
+import { withOwnerFinanceTenant, type FinanceSweepOptions } from "./owner-scope.ts";
 
 export interface WallesterSweepResult {
   cards_state_synced: number;
@@ -31,9 +32,9 @@ const EMPTY_RESULT: WallesterSweepResult = {
  * RENT LOKALE stegene (avstemming/avvik) fortsatt kjører - passiv
  * integritet er aldri credential-gated (§11/§19).
  */
-export async function runWallesterSweepForAllTenants(pool: pg.Pool, cards: CardService, failures?: SweepFailureCollector): Promise<Record<string, WallesterSweepResult>> {
+export async function runWallesterSweepForAllTenants(pool: pg.Pool, cards: CardService, failures?: SweepFailureCollector, options: FinanceSweepOptions = {}): Promise<Record<string, WallesterSweepResult>> {
   // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
-  const tenantIds = await sweepTargets("wallester-sweep", () => listBusinessTenantIds(pool, 200));
+  const tenantIds = await sweepTargets("wallester-sweep", async () => withOwnerFinanceTenant(await listBusinessTenantIds(pool, 200), options.ownerFinanceTenantId));
   const results: Record<string, WallesterSweepResult> = {};
   for (const tenantId of tenantIds) {
     const result: WallesterSweepResult = structuredClone(EMPTY_RESULT);

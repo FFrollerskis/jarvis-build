@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { OUTCOME_LEARNABLE_SPACES, serializeMemorySpaces } from "@jarvis/contracts";
+import { MemorySpaceSchema, OUTCOME_LEARNABLE_SPACES, serializeMemorySpaces } from "@jarvis/contracts";
 
 /**
  * RLS-kontekst-helpers for erasure (docs/DATA_ERASURE.md §3). Speiler
@@ -50,6 +50,14 @@ export function partitionSpaces(spaces: readonly string[]): { rest: string[]; he
  */
 export function ledgerOnlySpaces(knownSpaces: readonly string[]): string[] {
   return OUTCOME_LEARNABLE_SPACES.filter((space) => !knownSpaces.includes(space));
+}
+
+/**
+ * WP-JX3a (samme klasse som F-A10): ALLE rommene tenanten IKKE har en `memory_spaces`-rad for, også `health` og `guest`. Forpliktelsesmotorens fire tabeller har ingen fremmednøkkel til `memory_spaces` og tjenesten tar hvert rom kalleren er gitt,
+ * så tenant- og person-scope tar disse rommene i et eget pass, kun for de tabellene og med ÉTT rom per RLS-kontekst (`health` aldri blandet). Et rom er aldri både kjent og med i passet, så ingen rad telles to ganger.
+ */
+export function unlistedSpaces(knownSpaces: readonly string[]): string[] {
+  return MemorySpaceSchema.options.filter((space) => !knownSpaces.includes(space));
 }
 
 export async function tenantSpaces(client: pg.PoolClient, tenantId: string): Promise<string[]> {

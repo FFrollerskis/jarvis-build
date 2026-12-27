@@ -198,7 +198,9 @@ const EXACT: readonly string[] = [
   "packages/contracts/src/ai-egress.ts", "apps/voice-gateway/src/speech-egress.ts", "apps/api/src/org-runtime-wiring.ts", "modules/core/src/services/org-direct-write.ts",
   ...["wpmc6b-ai-callsites", "wpmc9-startup-wiring", "wpmc9-guards", "wpmc9d-direct-writers"].map((n) => `apps/api/test/${n}.test.ts`),
   "apps/api/test/support/org-direct-writers.ts", "apps/api/test/support/org-runtime-ast.ts", "apps/api/test/support/route-auth-ast.ts",
-  "apps/voice-gateway/test/wpmc6b-voice-egress.test.ts"
+  "apps/voice-gateway/test/wpmc6b-voice-egress.test.ts",
+  // Skriveporten på oppgaveinnsending (koblingsvakten) og gateway-harnesset talevakten leser.
+  "apps/api/test/wpmc2-fix1-tasks-gate.test.ts", "apps/voice-gateway/test/wpv2-harness.ts"
 ];
 
 /** Alle nivåer: pakkekatalogene (rot-`node_modules/` i manifestet; mønsteret treffer også nestede). */

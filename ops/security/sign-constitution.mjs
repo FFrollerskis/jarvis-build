@@ -284,6 +284,8 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "apps/api/test/wpmc6b-ai-callsites.test.ts", "apps/api/test/wpmc9-startup-wiring.test.ts", "apps/api/test/wpmc9-guards.test.ts", "apps/api/test/wpmc9d-direct-writers.test.ts",
   "apps/api/test/support/org-direct-writers.ts", "apps/api/test/support/org-runtime-ast.ts", "apps/api/test/support/route-auth-ast.ts",
   "apps/voice-gateway/test/wpmc6b-voice-egress.test.ts",
+  // Skriveporten på oppgaveinnsending (koblingsvakten) og gateway-harnesset talevakten leser.
+  "apps/api/test/wpmc2-fix1-tasks-gate.test.ts", "apps/voice-gateway/test/wpv2-harness.ts",
   // Alle nivåer: pakkekatalogene (rot-`node_modules/`)
   "node_modules/.modules.yaml"
 ]);

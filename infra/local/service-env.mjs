@@ -563,6 +563,9 @@ export const SERVICE_ENV = {
     // WP-UI1 (UI1a): eier-flaten (`GET /owner` og `POST /owner/surfaces`). DORMANT: `JARVIS_OWNER_UI` er hovedbryter (AV som standard; kun eksakt `on`), `JARVIS_OWNER_UI_SURFACES` er flatelisten (kommaseparerte id-er; tom = ingen flate, ingen `*`).
     // Begge er bundet til step-up-kanalbindingen (gruppen `owner_ui`): ingen effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`. Api-only, ingen hemmeligheter. Uten disse linjene når en verdi i `.env` aldri containeren (vakt: `ui1a-owner-ui-wiring.test.ts`).
     "JARVIS_OWNER_UI", "JARVIS_OWNER_UI_SURFACES",
+    // WP-WIRE-FIN: eierbetalinger - opprettelse på `/finance/actions` (kun eier, kun web, step-up), eierens tenant i de daglige finansjobbene og oppslag av eierens egne intensjoner fra chatten. DORMANT: kun eksakt `on`; bundet til
+    // step-up-kanalbindingen (gruppen `finance_owner_payments`): ingen effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`. Api-only (workeren har ingen av de tre veiene). Ingen hemmelighet.
+    "JARVIS_FINANCE_OWNER_PAYMENTS",
     // WP-MC13a (HF3 MC-13 del a, DV7): Security Event Plane + UAVHENGIG varslingskanal. api-only (workeren er uendret). DORMANT: `JARVIS_MC_SECEVENTS` er bryteren (kun eksakt `true` slår på; tom/usatt/`false` = AV, identisk med main; alt annet
     // nekter oppstart). De fem `JARVIS_SECEVENTS_*` er kanalens kontakt og nøkkel (mottaker, avsender, konto, nøkkel): de ligger BEVISST utenfor tilkoblingsregisteret og leses fra miljøet (eller hemmelighetsleverandøren) ved hver sending, aldri
     // fra databasen. NØKKELEN (`JARVIS_SECEVENTS_CREDENTIAL`) er en hemmelighet og står kun i api (vakt: `wpmc13a-startup-wiring.test.ts`); den gjengis aldri i logg, revisjon eller feilmelding.

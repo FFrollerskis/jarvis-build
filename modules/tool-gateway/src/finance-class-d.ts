@@ -16,6 +16,15 @@ import { FinanceOrgCheckBlockSchema, type JsonValue } from "@jarvis/contracts";
 /** Øvre tak for ett beløp i minste enhet (10 mrd. i hovedenhet). Langt over enhver realistisk enkelttransaksjon, langt under 2^53 (summer forblir eksakte). Speilet i finance/src/ore.ts (låst av test). */
 export const MAX_AMOUNT_MINOR_UNITS = 1_000_000_000_000;
 
+/**
+ * Valutaene betalingsflyten behandler: KUN valutaer med to desimaler. Beløp er heltall i minste enhet og vises for eieren som 1/100 (`formatMinorUnits`), så en null- (JPY, ISK …) eller tredesimalvaluta (KWD, BHD …)
+ * ville gitt et godkjenningskort med et annet beløp enn det leverandøren får. ÉN liste for hele kjeden: eierruten, `FinanceService.createPaymentIntent` og klasse D-preflight. Null- og tredesimalvalutaer er DEFERRED.
+ */
+export const SUPPORTED_PAYMENT_CURRENCIES = Object.freeze(["NOK", "SEK", "DKK", "EUR", "USD", "GBP", "CHF"] as const);
+export function isSupportedPaymentCurrency(currency: unknown): currency is (typeof SUPPORTED_PAYMENT_CURRENCIES)[number] {
+  return (SUPPORTED_PAYMENT_CURRENCIES as readonly unknown[]).includes(currency);
+}
+
 /** Leverandørens credential-referanse per provider (JARVIS-072: kravet bestemmes av intensjonens provider, ikke statisk). */
 export const FINANCE_PROVIDER_CREDENTIAL_REFS: Readonly<Record<string, string>> = {
   fiken: "JARVIS_FIKEN_REFRESH_TOKEN",
@@ -208,6 +217,7 @@ export function validateSubmitPaymentIntent(data: JsonValue, parameters: Record<
   const amount = amountReason(pi.amount_ore);
   if (amount !== null) return amount;
   if (!CURRENCY.test(pi.currency)) return "currency_invalid";
+  if (!isSupportedPaymentCurrency(pi.currency)) return "currency_not_supported";
   if (financeCredentialRefForProvider(pi.provider) === null) return "unknown_provider";
   // Fiken-posteringen har ingen valutadimensjon (beløpet bokføres i selskapets valuta, NOK) - en annen valuta ville bokført feil beløp.
   if (pi.provider === "fiken" && pi.currency !== "NOK") return "currency_not_supported_for_provider:fiken";
@@ -249,8 +259,9 @@ export function submitPaymentIntentPostcondition(after: JsonValue, parameters: R
   return true;
 }
 
-/** `65 234,50 NOK` - heltallsaritmetikk på minste enhet (aldri flyttall). */
+/** `65 234,50 NOK` - heltallsaritmetikk på minste enhet (aldri flyttall). For en valuta utenfor `SUPPORTED_PAYMENT_CURRENCIES` vises INGEN tall (deling på 100 ville vist et annet beløp enn leverandøren får). */
 export function formatMinorUnits(ore: number, currency: string): string {
+  if (!isSupportedPaymentCurrency(currency)) return `beløp ikke vist (valutaen ${currency.slice(0, 10)} støttes ikke)`;
   if (!Number.isSafeInteger(ore) || ore < 0) return `ugyldig beløp ${currency}`;
   const major = Math.floor(ore / 100).toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ");
   return `${major},${String(ore % 100).padStart(2, "0")} ${currency}`;
@@ -287,6 +298,7 @@ function validateChild(
   const amount = amountReason(check.child.amount_ore);
   if (amount !== null) return { reason: amount };
   if (!CURRENCY.test(check.child.currency)) return { reason: "currency_invalid" };
+  if (!isSupportedPaymentCurrency(check.child.currency)) return { reason: "currency_not_supported" };
   const parent = check.parent;
   if (parent === null) return { reason: "parent_payment_not_found" };
   if (parent.payment_intent_id !== check.child.payment_intent_id) return { reason: "parent_mismatch" };

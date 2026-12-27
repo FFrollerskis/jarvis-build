@@ -136,6 +136,19 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
           "og at spørsmålet kan stilles til den lokale modellen eller leses på kontrollsiden (/control). Ikke prøv igjen.",
         retry: "never", fix_location: "owner_message"
       };
+    // WP-WIRE-FIN: målet for en pengehandling ble ikke funnet (eller ikke entydig) i eierens egne rom. Ingen bekreftelse er opprettet og ingenting er sendt.
+    case "OWNER_PAYMENT_TARGET_NOT_FOUND":
+      return {
+        message: `${svc}${act}: fant ingen betalingsintensjon med den id-en i eierens egne rom, så ingen bekreftelse er laget og ingenting er sendt. Si det kort, og be eieren oppgi den nøyaktige id-en (fin-pi-…) fra dashbordet; ikke gjett en annen.`,
+        retry: "with_corrected_parameters", fix_location: "owner_message"
+      };
+    case "OWNER_PAYMENT_TARGET_AMBIGUOUS":
+      return {
+        message: `${svc}${act}: id-en peker på mer enn én betalingsintensjon, så ingen bekreftelse er laget og ingenting er sendt. Si det til eieren og be hen bruke dashbordet; ikke velg selv.`,
+        retry: "never", fix_location: "owner_message"
+      };
+    case "OWNER_PAYMENT_TARGET_UNAVAILABLE":
+      return { message: `${svc}${act}: betalingsintensjonen kunne ikke slås opp akkurat nå, så ingen bekreftelse er laget og ingenting er sendt. Si det ærlig; prøv igjen senere.`, retry: "later" };
     case "TOOL_CALL_LIMIT":
       return {
         message: "Grensen for verktøykall i denne meldingen er nådd. Svar med det du har, og si at du fortsetter i neste melding om Tobias vil.",
