@@ -762,9 +762,10 @@ export class MemoryWriter {
   async invalidate(identity: IdentityContext, space: MemorySpace, itemId: string, reason: string, opts: { utteranceEpisodeId?: string; erasureMark?: ErasureMark } = {}): Promise<ApplyOutcome> {
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
       await enterErasureFence(client, identity.tenant_id, opts.erasureMark);
+      // Raden låses fra den leses: en konsolidering og en «glem» på samme faktum går etter tur, så den som kommer sist ser at raden ikke lenger er aktiv og fører aldri sin grunn oppå den andres.
       const existing = await client.query(
         `SELECT version, subject, content, valid_from, sensitivity FROM memory_items
-         WHERE memory_item_id = $1 AND status = 'active'`,
+         WHERE memory_item_id = $1 AND status = 'active' FOR NO KEY UPDATE`,
         [itemId]
       );
       const row = existing.rows[0] as ItemRow | undefined;
