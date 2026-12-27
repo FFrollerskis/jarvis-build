@@ -52,6 +52,8 @@ Innholdet i personens jobber, i bekreftelseskort og i selvendringsforespørsler 
 - `migrate` oppdager ikke: gjenoppretting over samme database, fysisk kopi av datamappen, dump tatt før migrasjon 317, eller containere startet på nytt uten `compose up`. `pg_upgrade` gir ny identitet (kjør da
   `reapply-erasures --no-newer-ledger`).
 - Den logiske sikkerhetskopien (`BackupService`) har fortsatt ikke episoder, vektorer, profiler eller minnelenker. Den planlagte kopien (`pg_dump`) har alt.
+- «Glem» av et faktum som alt er lagt inn i et dagssammendrag, er beste forsøk (vilkårene står i `docs/DATA_ERASURE.md` §3). Arkivsøket kjører i bakgrunnen for hver ytring med innhold: målt lokalt ca. 0,25 s ved 4000
+  arkiverte fakta, 400 sammendrag og 200 000 revisjonsrader når mange treffer, ca. 10 ms uten treff. Oppslaget i revisjonen har ingen indeks på radens id; ingen ny migrasjon nå.
 - Slettinger gjort etter den nyeste journalen du har, kan ikke gjenanvendes.
 - Personomfanget beholder det planen lister under «beholdes». Sletting på tenant-omfang tømmer ikke teksten i jobbradene (oppfølging).
 - Bekreftelseskort som opprettes av en tur som allerede pågår mens slettingen utføres, kan bli stående til de utløper. Et forslag (`memory.propose`) senere i en pågående tur etter at slettingen er ferdig, er nye data:
