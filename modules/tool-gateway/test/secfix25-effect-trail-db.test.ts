@@ -425,7 +425,9 @@ describe("en lik skriving uten nøkkel", () => {
     p.gate = undefined;
     p.entered = undefined;
     expect((await rows("s25-sweep")).map((r) => r.status)).toEqual(["unknown_outcome"]);
-    expect(await auditCount("tool.ledger_finalize_lost", "s25-sweep")).toBe(1);
+    const lost = await admin.query("SELECT payload FROM audit_events WHERE type = 'tool.ledger_finalize_lost' AND tool_id = 's25-sweep'");
+    // Reservasjonen uten kallers nøkkel bindes til sitt eget tidsstempel på samme måte som en nøklet.
+    expect(lost.rows.map((r) => (r as { payload: Record<string, unknown> }).payload)).toMatchObject([{ reservation_bound: true, stored_status: "unknown_outcome" }]);
     expect(await run(g, "s25-sweep", { n: 1 })).toMatchObject({ ok: false, reason: "execution_in_flight_or_outcome_unknown" });
     const denied = await admin.query("SELECT payload FROM audit_events WHERE type = 'tool.execution_in_flight' AND tool_id = 's25-sweep'");
     expect(denied.rows.map((r) => (r as { payload: { status?: unknown } }).payload.status)).toEqual(["unknown_outcome"]);
@@ -489,7 +491,6 @@ describe("re-arm, avsender og nøstede kall", () => {
   type NestedMode = "message" | "wrapped" | "reason";
   const nested = (mode: NestedMode, outerClass: "A" | "B" = "B") => {
     const inner = new Provider();
-    let g!: ToolGateway;
     const outerTransport: ToolTransport = {
       async invoke() {
         const r = await run(g, "s25-inner", { n: 1 });
@@ -498,7 +499,7 @@ describe("re-arm, avsender og nøstede kall", () => {
         throw new Error(mode === "wrapped" ? `executive_denied:act:${r.reason}` : r.reason);
       }
     };
-    g = gateway([def("s25-outer", outerClass, outerTransport), def("s25-inner", "B", inner)]);
+    const g: ToolGateway = gateway([def("s25-outer", outerClass, outerTransport), def("s25-inner", "B", inner)]);
     return { g, inner };
   };
 
@@ -522,9 +523,8 @@ describe("re-arm, avsender og nøstede kall", () => {
 
   it("en vanlig nøstet avvisning (ingen effekt) er fortsatt en vanlig feil", async () => {
     const inner = new Provider();
-    let g!: ToolGateway;
     const outer: ToolTransport = { async invoke() { const r = await run(g, "s25-none", { n: 1 }, undefined, identity, "gone"); if (!r.ok) throw new Error(r.reason); return {}; } };
-    g = gateway([def("s25-none-outer", "B", outer), def("s25-none", "B", inner)]);
+    const g: ToolGateway = gateway([def("s25-none-outer", "B", outer), def("s25-none", "B", inner)]);
     expect(await run(g, "s25-none-outer", { n: 1 })).toMatchObject({ ok: false, reason: expect.stringMatching(/^tool_failed:(?!outcome_unknown)/) });
   });
 });
