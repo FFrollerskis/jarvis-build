@@ -20,6 +20,7 @@ import {
   IDEMPOTENCY_KEY_INVALID_PREFIX, IDEMPOTENCY_KEY_REQUIRED, IDEMPOTENCY_KEY_REUSE_MISMATCH, REQUEST_DIGEST_INVALID_PREFIX, digestForRequest, idempotencyKeyProblem, judgeKeyReuse, requestDigestMode, shortFingerprint, type RequestDigestMode
 } from "./request-digest-gate.ts";
 import { LEDGER_FINALIZE_LOST, RESERVED_AT_RETURNING, ledgerReconcileFlagOn, reservedAtGuard, reservedAtOf } from "./ledger-reservation.ts";
+import { UNRESOLVED_LEDGER_STATUSES, keylessFingerprint, newKeylessReservationKey, stampLedgerActor } from "./ledger-trail.ts";
 import { isSelfRecoveryAction, type OwnerControls, type PolicyGateway } from "@jarvis/policy";
 import { connectionDenial, type ConnectionGate } from "./connection-gate.ts";
 import { anyConnectorRefRevoked } from "./credential-groups.ts";
@@ -626,6 +627,14 @@ export function isUnknownOutcomeReason(reason: string): boolean {
 }
 
 /**
+ * WP-SECFIX25: svaret for en SKRIVING der sporet ikke lot seg ferdigstille etter kallet (direkte eller i et nøstet kall): handlingen kan være utført. HTTP-rutene svarer `outcome_unconfirmed` på disse, aldri «nektet» og aldri «utført».
+ * Lesende kall (klasse A) kan gi samme kode uten at noe har skjedd, så ruten skiller på kapabilitetsklassen.
+ */
+export function isUnrecordedOutcomeReason(reason: string): boolean {
+  return reason === "postcondition_unverified:ledger_finalize_failed" || reason === `tool_failed:${OUTCOME_UNKNOWN_PREFIX}:nested_call`;
+}
+
+/**
  * WP-T1 K6 (JARVIS-105): leverandøren AKSEPTERTE mutasjonen, men etterbetingelsen kunne ikke bekreftes eller holdt ikke (`postcondition_mismatch`, `postcondition_unverified:readback_failed`/`:target_missing`/`:predicate_error`/
  * `:no_provider_id`, ...): ledgeren står `unverified`. Utfallet er da ikke «feilet» (ingenting skjedde) - handlingen KAN være utført, og tilstanden er ikke bekreftet. Journalen for Docker-mutasjoner (`modules/incidents`)
  * brukte tidligere `isUnknownOutcomeReason` alene og skrev slike utfall som FAILED; den bruker nå denne i tillegg. Endrer ingen `postcondition_reason`-streng og ikke `isUnknownOutcomeReason` (andre forbrukere er festet til den).
@@ -641,6 +650,13 @@ export function isAcceptedButUnverifiedReason(reason: string): boolean {
  */
 function mayDuplicateOnRetry(definition: Pick<ToolDefinition, "capability_class" | "idempotent_external">): boolean {
   return (definition.capability_class === "C" || definition.capability_class === "D") && definition.idempotent_external === false;
+}
+
+/** WP-SECFIX25: en nøstet gateway-avvisning som sier at innerkallet utførte, men at sporet ikke kunne ferdigstilles, direkte som melding eller pakket av en wrapper (`executive_denied:<handling>:...`, `.reason`). */
+const NESTED_UNRECORDED = /(^|:)postcondition_unverified:ledger_finalize_failed($|:)/;
+function isNestedUnrecorded(err: unknown, message: string): boolean {
+  const reason = (err as { reason?: unknown } | null | undefined)?.reason;
+  return NESTED_UNRECORDED.test(message) || (typeof reason === "string" && NESTED_UNRECORDED.test(reason));
 }
 
 /** Årsakskoder fra en validator havner i avslagsårsaken og audit - kun et trygt tegnsett og en kort lengde. */
@@ -1453,15 +1469,40 @@ export class ToolGateway {
 
     let classDOutcome: { outcome: "executed" | "unverified" | "unknown"; external_id: string | null } | undefined;
 
+    // WP-SECFIX25: sporet går foran effekten. En skrivende handling (B, C, D) uten kallers nøkkel får en generert nøkkel, så raden finnes uansett hvem som kalte (klasse A har ingen rad). Kan raden ikke skrives, kalles leverandøren aldri.
+    const reservationKey = dedupeApplies ? (ledgerKey ?? newKeylessReservationKey()) : undefined;
     // WP-T1 fiks-1 (B-F2/B-F3): reservasjonens eget tidsstempel (kun med avstemmingen på: se `ledger-reservation.ts`). `undefined` = ingen binding (SQL-en er da akkurat som før).
     // Holder-objekt (ikke en `let`): tilordningen skjer i transaksjons-closuren, og TypeScript sporer ikke slike tilordninger for en variabel.
     const reservation: { at: string | undefined } = { at: undefined };
-    const returning = ledgerKey !== undefined && (this.options?.ledgerReservationBinding ?? ledgerReconcileFlagOn()) ? RESERVED_AT_RETURNING : "";
+    const returning = reservationKey !== undefined && (this.options?.ledgerReservationBinding ?? ledgerReconcileFlagOn()) ? RESERVED_AT_RETURNING : "";
 
     // D-392 (JARVIS-004/022) fase 1 - RESERVER: raden committes FØR leverandørkallet, og ingen DB-forbindelse holdes åpen over nettverket.
     // Står raden igjen som 'reserved' (krasj/SIGKILL/audit-feil midt i kallet) er utfallet UKJENT og en retry utfører ALDRI en ny mutasjon.
+    if (reservationKey !== undefined && ledgerKey === undefined) {
+      const refused = await withTenantTransaction<ToolResult | null>(this.pool, tenantId, async (client) => {
+        await stampLedgerActor(client, request.identity, corr);
+        const fingerprint = keylessFingerprint(request, definition.digest_exclude_parameters);
+        const inserted = await client.query(
+          `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, before_state, keyless_fingerprint)
+           VALUES ($1, $2, $3, $4, 'reserved', $5, $6) ON CONFLICT DO NOTHING${returning}`,
+          [tenantId, reservationKey, request.tool_id, request.action, JSON.stringify(redactFreeText(beforeState)), fingerprint]
+        );
+        if (inserted.rowCount === 1) {
+          reservation.at = reservedAtOf(inserted);
+          return null;
+        }
+        // En lik skriving er ennå uavklart (den delvis unike indeksen): ingen ny mutasjon, samme svar som for en gjentatt nøkkel.
+        const open = await client.query(
+          `SELECT external_id, status, postcondition_reason FROM tool_executions WHERE tenant_id = $1 AND keyless_fingerprint = $2 AND status IN ${UNRESOLVED_LEDGER_STATUSES}`,
+          [tenantId, fingerprint]
+        );
+        return this.storedOutcome(client, request, definition, open.rows[0] as StoredExecution | undefined, corr, auditPayload);
+      });
+      if (refused !== null) return refused;
+    }
     if (ledgerKey !== undefined) {
       const gate = await withTenantTransaction<ToolResult | "rearmed_unvalidated" | null>(this.pool, tenantId, async (client) => {
+        await stampLedgerActor(client, request.identity, corr);
         // WP-T1 (K3): digesten skrives KUN når modusen er observe/enforce og en digest kunne beregnes; ellers er INSERT/SELECT akkurat som før (modus `off` = main).
         const inserted = requestDigestValue === undefined
           ? await client.query(
@@ -1563,6 +1604,11 @@ export class ToolGateway {
     // WP-F1 (review F8): global kill switch, frys (tool-namespace OG connector) og tilbakekalling av den løste credentialen kan ha slått inn siden start - sjekk dem PÅ NYTT rett
     // FØR leverandørkallet, etter at reservasjonen er tatt (analogt med C3 sin `authorizePush()` rett før push). Feiler det, frigis reservasjonen uten leverandørkall
     // (raden tilbake til `failed` - ingenting er sendt, så dette er ikke et ukjent utfall).
+    // WP-SECFIX25: feiler en av kontrollene her med et unntak, frigis også en rad uten kallers nøkkel: ingenting er sendt, og den skal ikke blokkere en ny, lik skriving.
+    const dropUnsent = async (err: unknown): Promise<never> => {
+      if (ledgerKey === undefined && reservationKey !== undefined) await this.releaseLedgerReservation(tenantId, reservationKey, "pre_invoke_error", reservation.at);
+      throw err;
+    };
     if (classDGoverned && ledgerKey !== undefined) {
       const denial = await this.liveControlDenial(request.tool_id, definition, credentialRef, isCredentialRevocationSelfRecovery);
       if (denial !== null) {
@@ -1570,17 +1616,17 @@ export class ToolGateway {
         return deny(denial);
       }
     }
-    // WP-AUTH2a: samme levende kontroll for klasse C med pipeline - pipelinens lesinger tar tid, og eierens pause/frys/tilbakekall skal gjelde helt frem til leverandørkallet (uten nøkkel finnes ingen reservasjon å frigi).
+    // WP-AUTH2a: samme levende kontroll for klasse C med pipeline - pipelinens lesinger tar tid, og eierens pause/frys/tilbakekall skal gjelde helt frem til leverandørkallet.
     if (classCRun !== null) {
-      const denial = await this.liveControlDenial(request.tool_id, definition, credentialRef, isCredentialRevocationSelfRecovery);
+      const denial = await this.liveControlDenial(request.tool_id, definition, credentialRef, isCredentialRevocationSelfRecovery).catch(dropUnsent);
       if (denial !== null) {
-        if (ledgerKey !== undefined) await this.releaseLedgerReservation(tenantId, ledgerKey, `recheck_${denial}`, reservation.at);
+        if (reservationKey !== undefined) await this.releaseLedgerReservation(tenantId, reservationKey, `recheck_${denial}`, reservation.at);
         return deny(denial, classCAudit());
       }
       // A-F1 (forsvar i dybden): i `enforce` utføres ALDRI en mutasjon uten en preflight som har lest før-tilstanden. Alle veier hit har en baseline (bestått preflight, eller den ferske etter replay-hopp over); skulle en fremtidig vei mangle den,
       // avslås kallet her (reservasjonen frigis) i stedet for å utføre en mutasjon som deretter ender som `unverified class_c_no_baseline`.
       if (classCRun.mode === "enforce" && !classCRun.hasBaseline) {
-        if (ledgerKey !== undefined) await this.releaseLedgerReservation(tenantId, ledgerKey, "class_c_preflight_missing", reservation.at);
+        if (reservationKey !== undefined) await this.releaseLedgerReservation(tenantId, reservationKey, "class_c_preflight_missing", reservation.at);
         return deny("class_c_preflight_missing", classCAudit());
       }
     }
@@ -1592,7 +1638,7 @@ export class ToolGateway {
         correlation: { ...corr, ...(policyDecisionId !== undefined ? { policy_decision_id: policyDecisionId } : {}) }
       });
       if (connectionDenied !== null) {
-        if (ledgerKey !== undefined) await this.releaseLedgerReservation(tenantId, ledgerKey, `recheck_${connectionDenied}`, reservation.at);
+        if (reservationKey !== undefined) await this.releaseLedgerReservation(tenantId, reservationKey, `recheck_${connectionDenied}`, reservation.at);
         return deny(connectionDenied, classCRun !== null ? classCAudit() : undefined);
       }
     }
@@ -1627,6 +1673,8 @@ export class ToolGateway {
       let message = raw;
       if (serverError !== null) message = `${OUTCOME_UNKNOWN_PREFIX}:http_${serverError}`;
       else if (transportUnknown) message = nonError ? `${OUTCOME_UNKNOWN_PREFIX}:${NON_ERROR_THROWN}` : `${OUTCOME_UNKNOWN_PREFIX}:transport_${settle(() => transportErrorKind(err), "network" as const)}`;
+      // WP-SECFIX25: et nøstet gateway-kall som utførte, men ikke fikk ferdigstilt sporet, gjør DETTE kallets utfall ukjent (innerhandlingen KAN være skjedd): aldri «feilet», aldri «nektet» til kalleren, aldri retry-bart.
+      else if (settle(() => isNestedUnrecorded(err, raw), false)) message = `${OUTCOME_UNKNOWN_PREFIX}:nested_call`;
       failure = { message, timedOut: isOutcomeUnknownMessage(message) };
       // WP-G1c (JARVIS-112 g4): et typet policy-avslag (`PolicyDeniedError`) er Jarvis' egen beslutning, ikke en leverandørfeil: connector-helsen røres ikke.
       // WP-SECFIX12 (R2): en 4xx-avvisning av selve forespørselen rører den heller ikke (`failureHealth` gir `null`); en klassifiserer som selv kaster regnes som utilgjengelig.
@@ -1703,17 +1751,17 @@ export class ToolGateway {
       withTenantTransaction<boolean>(this.pool, tenantId, async (client) => {
         let lost = false;
         let storedStatus: string | null = null;
-        if (ledgerKey !== undefined) {
+        if (reservationKey !== undefined) {
           const bound = reservation.at !== undefined;
           const updated = await client.query(
             `UPDATE tool_executions SET status = $2, external_id = $3, after_state = $4, postcondition_reason = $5, executed_at = now()
               WHERE idempotency_key = $1 AND status = 'reserved'${bound ? reservedAtGuard(6) : ""}`,
             bound
-              ? [ledgerKey, finalStatus, external.external_id ?? null, JSON.stringify(redactFreeText(afterState)), finalReason, reservation.at]
-              : [ledgerKey, finalStatus, external.external_id ?? null, JSON.stringify(redactFreeText(afterState)), finalReason]
+              ? [reservationKey, finalStatus, external.external_id ?? null, JSON.stringify(redactFreeText(afterState)), finalReason, reservation.at]
+              : [reservationKey, finalStatus, external.external_id ?? null, JSON.stringify(redactFreeText(afterState)), finalReason]
           );
           if (updated.rowCount === 0) {
-            const stored = (await client.query("SELECT status, external_id FROM tool_executions WHERE idempotency_key = $1", [ledgerKey])).rows[0] as { status: string; external_id: string | null } | undefined;
+            const stored = (await client.query("SELECT status, external_id FROM tool_executions WHERE idempotency_key = $1", [reservationKey])).rows[0] as { status: string; external_id: string | null } | undefined;
             storedStatus = stored?.status ?? null;
             // Uten binding (avstemmingen AV) kan ingen annen enn kallet selv flytte en `reserved`-rad (ingen sveip, ingen avgjørelsesrute): 0 rader betyr da at FØRSTE forsøk av denne ferdigstillingen allerede ble forpliktet (svaret på COMMIT
             // nådde oss aldri) og raden har vårt utfall. Det er ikke et tap, og atferden er akkurat main sin (ok-resultat; kun en ny revisjonsrad). Med bindingen på er sjekken streng: en identisk rad kan også være en annen reservasjons utfall.
@@ -1724,7 +1772,7 @@ export class ToolGateway {
                 type: "tool.ledger_finalize_lost", decision: "ALLOW", reason: LEDGER_FINALIZE_LOST,
                 tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class,
                 payload: auditPayload({
-                  key_fp: shortFingerprint(ledgerKey), external_id: external.external_id ?? null, final_status: finalStatus, stored_status: storedStatus, outcome_unknown: failure?.timedOut ?? false, reservation_bound: bound
+                  key_fp: shortFingerprint(reservationKey), external_id: external.external_id ?? null, final_status: finalStatus, stored_status: storedStatus, outcome_unknown: failure?.timedOut ?? false, reservation_bound: bound
                 })
               });
             }
@@ -1778,7 +1826,8 @@ export class ToolGateway {
       }
       if (!failure) classDOutcome = { outcome: "unverified", external_id: external.external_id ?? null };
       else if (failure.timedOut) classDOutcome = { outcome: "unknown", external_id: null };
-      const unfinalized: ToolResult = failure
+      // WP-SECFIX25: en skriving med ukjent utfall (tidsavbrudd) uten ferdigstilt spor er ubekreftet, ikke «feilet». En avvist skriving og enhver lesing beholder `tool_failed:`.
+      const unfinalized: ToolResult = failure && !(failure.timedOut && dedupeApplies)
         ? { ok: false, reason: `tool_failed:${clipRedacted(failure.message, 80)}` }
         : { ok: false, reason: "postcondition_unverified:ledger_finalize_failed" };
       if (classDGoverned && classDOutcome) return this.notifyClassD(request, definition, classDOutcome, unfinalized, redactFreeText(beforeState), { ...corr, ...(policyDecisionId !== undefined ? { policy_decision_id: policyDecisionId } : {}) });
