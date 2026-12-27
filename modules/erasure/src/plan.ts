@@ -584,8 +584,8 @@ async function planCommitmentsOfSpace(client: pg.PoolClient, mode: Mode, result:
 }
 
 /**
- * Grafens entiteter i ETT rom (kalleren har satt rommets RLS-kontekst). Slettes etter lenkene og relasjonene: en entitet skapes i rommet den først nevnes i og lenkes fra minner i andre rom (fremmednøkkelen har ingen kaskade), så tenant-omfanget
- * tar entitetene til slutt, etter at ALLE rommene er gått gjennom.
+ * Grafens entiteter i ETT rom, for tenant-omfanget (kalleren har satt rommets RLS-kontekst). Slettes etter lenkene og relasjonene: en entitet skapes i rommet den først nevnes i og lenkes fra minner i andre rom (fremmednøkkelen har ingen
+ * kaskade), så tenant-omfanget tar entitetene til slutt, etter at ALLE rommene er gått gjennom. Sletting av ett rom velger entitetene selv (`entitiesToEraseWithSpace`).
  */
 async function planEntitiesOfSpace(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, space: string): Promise<void> {
   add(result, "entities", await run(client, mode, "entities", "tenant_id = $1 AND space = $2", [tenantId, space]));
@@ -600,10 +600,49 @@ async function planOutcomeLedgerOfSpace(client: pg.PoolClient, mode: Mode, resul
   add(result, "outcome_ledger_experiments", await run(client, mode, "outcome_ledger_experiments", "tenant_id = $1 AND memory_space_id = $2", tv));
 }
 
+/**
+ * Entitetene en sletting av ETT rom skal ta: rommets egne og de rommets lenker og relasjoner peker på, minus dem et ANNET rom fortsatt lenker til eller har en relasjon til. En entitet skapes i rommet den først nevnes i og lenkes fra minner i
+ * andre rom (fremmednøklene har ingen rom-kolonne): en delt entitet beholdes derfor (å slette den ville endret det andre rommet eller veltet hele slettingen), og en entitet bare dette rommet brukte tas også når den ligger i et annet rom
+ * (ellers ville navnet overlevd slettingen). Kalles FØR rommets lenker slettes. Hvert rom leses i sin egen RLS-kontekst, og svaret avhenger av andre rom kun gjennom hva de selv lenker til, så forhåndsvisning og utførelse får samme liste.
+ */
+async function entitiesToEraseWithSpace(client: pg.PoolClient, tenantId: string, space: string): Promise<string[]> {
+  await setSpaceContext(client, tenantId, [space]);
+  const candidates = await client.query<{ entity_id: string }>(
+    `SELECT entity_id FROM entities WHERE tenant_id = $1 AND space = $2
+     UNION SELECT entity_id FROM memory_item_entities WHERE tenant_id = $1 AND space = $2
+     UNION SELECT from_entity FROM relations WHERE tenant_id = $1 AND space = $2
+     UNION SELECT to_entity FROM relations WHERE tenant_id = $1 AND space = $2`,
+    [tenantId, space]
+  );
+  let unused = candidates.rows.map((r) => r.entity_id);
+  for (const other of everyRoom(await tenantSpaces(client, tenantId))) {
+    if (other === space) continue;
+    await setSpaceContext(client, tenantId, [other]);
+    const used = await client.query<{ entity_id: string }>(
+      `SELECT entity_id FROM memory_item_entities WHERE tenant_id = $1 AND entity_id = ANY($2::text[])
+       UNION SELECT from_entity FROM relations WHERE tenant_id = $1 AND from_entity = ANY($2::text[])
+       UNION SELECT to_entity FROM relations WHERE tenant_id = $1 AND to_entity = ANY($2::text[])`,
+      [tenantId, unused]
+    );
+    const taken = new Set(used.rows.map((r) => r.entity_id));
+    unused = unused.filter((id) => !taken.has(id));
+  }
+  return unused;
+}
+
+/** Sletter (eller teller) entitetene `ids`, hver i rommet den ligger i (ett rom per RLS-kontekst). */
+async function planEntitiesById(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, ids: readonly string[]): Promise<void> {
+  for (const room of everyRoom(await tenantSpaces(client, tenantId))) {
+    await setSpaceContext(client, tenantId, [room]);
+    add(result, "entities", await run(client, mode, "entities", "tenant_id = $1 AND entity_id = ANY($2::text[])", [tenantId, ids]));
+  }
+}
+
 export async function planMemorySpace(client: pg.PoolClient, mode: Mode, tenantId: string, space: string): Promise<ScopePlanResult> {
+  const entityIds = await entitiesToEraseWithSpace(client, tenantId, space);
   await setSpaceContext(client, tenantId, [space]);
   const result = await planMemorySpaceInContext(client, mode, tenantId, space);
-  await planEntitiesOfSpace(client, mode, result, tenantId, space);
+  await planEntitiesById(client, mode, result, tenantId, entityIds);
   return result;
 }
 

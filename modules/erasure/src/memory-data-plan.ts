@@ -39,7 +39,7 @@ export type ErasureRetainedId =
   | "append_only_evidence" | "deletion_ledger" | "identity_scaffold" | "memory_source_pointers" | "tasks_and_tool_state" | "external_traces" | "backups" | "crm_core"
   | "identity_links_and_devices" | "secret_pointers_and_recovery" | "infra_and_deploy_journal" | "owner_policies_and_markers" | "short_lived_operational_state"
   | "confirmation_cards" | "confirmation_cards_unscoped" | "self_modification_history"
-  | "person_scope_knowledge" | "person_scope_tasks" | "person_scope_unlinked" | "person_scope_business_governance" | "person_scope_shared_data" | "conversation_history" | "tenant_row";
+  | "person_scope_knowledge" | "person_scope_tasks" | "person_scope_unlinked" | "person_scope_business_governance" | "person_scope_shared_data" | "conversation_history" | "memory_space_shared_entities" | "tenant_row";
 
 export interface ErasureRetainedEntry {
   id: ErasureRetainedId;
@@ -143,6 +143,11 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
     doc: "docs/DATA_ERASURE.md §3", scopes: ["memory_space"]
   },
   {
+    id: "memory_space_shared_entities", tables: ["entities"],
+    reason_no: "En entitet i grafen (kun art og navn) skapes i området den først nevnes i og kan lenkes fra minner i andre områder. Bruker et annet område den fortsatt (lenke eller relasjon), beholdes den, ellers ville slettingen endret det andre området. En entitet bare dette området brukte slettes, også når den ligger i et annet område. Tenant-omfanget sletter alle.",
+    doc: "docs/DATA_ERASURE.md §3; modules/erasure/src/plan.ts", scopes: ["memory_space"]
+  },
+  {
     id: "person_scope_knowledge", tables: ["knowledge_documents", "knowledge_embeddings", "knowledge_entities", "knowledge_links", "knowledge_sync_state"],
     reason_no: "Kunnskapsdokumenter (med vektorer, entiteter, lenker og synk-tilstand) har ingen personkolonne: en sletting på person-nivå kan ikke treffe en bestemt persons dokumenter (kun kilde-, dokument- eller områdenivå).",
     doc: "docs/DATA_ERASURE.md §3, §10", scopes: ["person"]
@@ -223,7 +228,7 @@ export interface ErasurePlanView {
 
 const SCOPE_EXPLANATION_NO: Record<ErasureScope["type"], string> = {
   person: "Sletter alt personen har i minnet, i alle områder: minner med versjonshistorikk og lenker, det ordrette som ble sagt (episoder), vektorer, sammendrag og profiler som bygger på personens minner, entiteter i grafen bare personens minner brukte (med relasjonene deres), beslutninger og forpliktelser som kan spores til personens samtaler eller minner, samtalene (økter og meldinger), artefakter fra personens jobber og innholdet i jobbene (raden står igjen tom; telles som «tasks_content»), og personens kontekst-, helse-, posisjons-, syn-, familie- og situasjonsdata, og egne mål, beslutninger, risikoer og scenarier utenfor virksomhetsrommene. Andres minner som et slettet dagssammendrag erstattet, gjøres aktive igjen (vises som gjenopprettet, ikke som slettet). Andres elementer i familielister slettes ikke. Bekreftelseskort tømmes. Virksomhetens delte data, kunnskapsdokumenter, revisjon og sikkerhetskopier slettes IKKE (se «beholdes»). Øktene slettes også: du må logge inn på nytt etterpå.",
-  memory_space: "Sletter ALT i dette minneområdet: minner og avledet data, men også kunnskapsdokumenter og domenedata som bor i området (finans, kontrakter, support, vekst, kommunikasjon, syn m.fl. - se tabellene under). Samtalene (økter og meldinger) hører ikke til noe område og beholdes.",
+  memory_space: "Sletter ALT i dette minneområdet: minner og avledet data, men også kunnskapsdokumenter og domenedata som bor i området (finans, kontrakter, support, vekst, kommunikasjon, syn m.fl. - se tabellene under). Samtalene (økter og meldinger) hører ikke til noe område og beholdes, og entiteter i grafen som andre områder fortsatt bruker beholdes.",
   tenant: "Sletter ALT innhold og alle domenedata i hele tenanten (alle områder), inkludert samtaler og artefakter. Selve tenanten og identitetsradene beholdes. Øktene slettes også: du må logge inn på nytt etterpå.",
   knowledge_source: "Sletter alle dokumenter fra én kunnskapskilde og det som er avledet av dem.",
   knowledge_document: "Sletter ett kunnskapsdokument og det som er avledet av det.",
