@@ -485,6 +485,8 @@ describe("B: ekte skjema og ekte skrivere for en tenant med bare `personal`-rade
     for (const tbl of ["memory_items", "memory_item_entities", "entities", "embeddings", "memory_episodes", "health_metric_observations", "health_retention_policies", "knowledge_documents", "knowledge_embeddings"]) {
       expect(await rowsOf(tbl, tenant), tbl).toBe(0);
     }
+    // Dokumentet i `home` får slettefingeravtrykk også når hele tenanten slettes (ellers kan en ny synk gjenopplive det).
+    expect(await count(realAdmin, "erasure_fingerprints WHERE tenant_id = $1", [tenant])).toBe(1);
     expect(await rowsOf("memory_items", "s24-real-other")).toBe(otherBefore);
   });
 });

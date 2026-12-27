@@ -352,7 +352,7 @@ const ROOM_EXCEPTIONS: Record<string, string> = {
   business_scores: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
   events: "append-only hendelseslogg (rom er valgfritt); oppbevaring er en eierbeslutning",
   incident_transitions: "kaskade fra incidents, som planen sletter",
-  memory_spaces: "romkatalogen selv: identitetsstruktur som følger tenant-slettingen på høyere nivå",
+  memory_spaces: "romkatalogen selv: identitetsstruktur (ikke innhold) som beholdes ved slettingen",
   session_grants: "kaskade fra sessions, som planen sletter",
   situation_autonomy_policies: "eierkonfigurert policy, ikke hendelses- eller persondata",
   situation_notification_policies: "eierkonfigurert policy, ikke hendelses- eller persondata",

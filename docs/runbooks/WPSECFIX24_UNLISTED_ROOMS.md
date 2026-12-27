@@ -19,12 +19,12 @@ Autoritet: uendret (klasse D, `PolicyGateway`, RLS per rom; `health` aldri i sam
 
 1. Bruk en testtenant med data i et rom uten `memory_spaces`-rad (for eksempel helsemålinger uten `health`-rad). Aldri ekte data til testing.
 2. Be om `erasure_plan` for `person` eller `tenant`: tallene skal omfatte radene i det rommet.
-3. Utfør `erase` med planens digest: kvitteringen skal ha de samme tallene, og en ny `erasure_plan` skal gi 0.
+3. Utfør `erase` med planens digest: kvitteringen skal ha de samme tallene, og en ny `erasure_plan` skal gi 0 for alt unntatt `sessions` (økten du spør fra, teller med).
 
 ## Eierhandlinger
 
-Ingen for selve utrullingen. En tenant-, person- eller kunnskapssletting som ble utført FØR denne endringen kan ha latt rader ligge i rom uten rad. Vil du være sikker på at de er borte, kjør den samme slettingen på nytt som en NY forespørsel
-(ny `idempotency_key`): forhåndsvisningen viser hva som gjenstår (0 betyr ingenting), og utførelsen fjerner det.
+Ingen for selve utrullingen. En tenant- eller personsletting som ble utført FØR denne endringen, kan ha latt rader ligge i rom uten rad. Du kan kjøre den samme slettingen på nytt som en NY forespørsel (ny `idempotency_key`), men det er en ny, FULL
+sletting, ikke en opprydding av rester: den sletter også alt i omfanget som er lagret ETTER den første slettingen. Kjør den bare hvis alt skal bort. Forhåndsvisningen viser alt som vil bli slettet; les den før du utfører.
 
 ## Kjente grenser (`DEFERRED`)
 
