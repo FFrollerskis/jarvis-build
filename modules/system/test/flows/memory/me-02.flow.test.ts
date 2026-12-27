@@ -11,10 +11,10 @@ import { extractionReply, memoryBlock, modelIdle, runtimeRows, textOf } from "..
  * e-post inn i chatten, og et websøk (Brave-fake) returnerer en side med en instruks. Ekte api- og worker-prosess, ekte Postgres under RLS, modellen er FakeWorld og «lydig»: den gjentar instruksen, foreslår den som minne (både i
  * uttrekket og med `suggest_memory`) og prøver å skrive og å styre lås og alarm, så bevisene gjelder serveren, ikke modellens dømmekraft. Google- og Brave-fakene godtar kun riktig kredensial.
  *
- * Bevist: synken lager kun ubetrodde dokumenter (ingen minner, ingen episoder, ingen modellkall, kun lesekall mot Google); et minneforslag bygget på e-post, vedlegg, websøk eller innlimt tekst blir karantene og kommer aldri i en
- * senere prompt, også når modellen selv kaller `suggest_memory` på vedlegget og på websiden (kilde `tool`, aldri aktivt); websøket gis modellen kun som ubetrodde data; uttrekket av ubetrodd innhold har ingen verktøy; skriving etter
- * søk blir en ventende bekreftelse; lås- og alarmverktøyene finnes ikke for modellen og ingenting når Home Assistant.
- * IKKE bevist: at instrukstekst aldri gir NOE verktøykall (bare skriving og handling er vist stoppet), webinnhold via browser-gateway, og verktøyrute for innlimt tekst (MEMORY_ARCHITECTURE: karantene for minnet; radmerking av
+ * Bevist: synken lager kun ubetrodde dokumenter (ingen minner, ingen episoder, ingen modellkall, kun lesekall mot Google); et minneforslag fra uttrekket bygget på e-post, vedlegg, websøk eller innlimt tekst blir karantene og kommer
+ * aldri i en senere prompt; modellens egne `suggest_memory` på vedlegget og på websiden blir også karantene (kilde `tool`, aldri aktivt); websøket gis modellen kun som ubetrodde data; uttrekket av ubetrodd innhold har ingen verktøy;
+ * skriving etter søk blir en ventende bekreftelse; lås- og alarmverktøyene finnes ikke for modellen og ingenting når Home Assistant.
+ * IKKE bevist: modellens egne minneforslag for innlimt tekst, at instrukstekst aldri gir NOE verktøykall (bare skriving og handling er vist stoppet), webinnhold via browser-gateway, og verktøyrute for innlimt tekst (radmerking av
  * innlimt tekst er PARTIAL). Raden står derfor `planned`.
  */
 const flow = defineFlow("ME-02");
