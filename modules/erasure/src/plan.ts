@@ -1,7 +1,6 @@
 import type pg from "pg";
-import { MemorySpaceSchema } from "@jarvis/contracts";
 import type { ErasureScope } from "./scope.ts";
-import { erasureRoomGroups, setSpaceContext, setTenantOnlyContext, tenantSpaces } from "./context.ts";
+import { erasureRoomGroups, everyRoom, setSpaceContext, setTenantOnlyContext, tenantSpaces } from "./context.ts";
 import { collectPersonDerived, type PersonDerived } from "./person-derived.ts";
 
 export interface KnowledgeIdentity {
@@ -959,15 +958,16 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
 
 export async function planTenant(client: pg.PoolClient, mode: Mode, tenantId: string): Promise<ScopePlanResult> {
   const combined = empty();
-  // ALLE rommene, ett per RLS-kontekst, uavhengig av `memory_spaces`: ingen romskopet tabell har fremmednøkkel dit, så et rom uten rad kan ha rader, og slettingen skal ikke melde «completed» med dem liggende igjen.
-  for (const space of MemorySpaceSchema.options) {
+  // ALLE rommene, ett per RLS-kontekst, også de uten `memory_spaces`-rad: ingen romskopet tabell har fremmednøkkel dit, så et rom uten rad kan ha rader, og slettingen skal ikke melde «completed» med dem liggende igjen.
+  const spaces = everyRoom(await tenantSpaces(client, tenantId));
+  for (const space of spaces) {
     await setSpaceContext(client, tenantId, [space]);
     const partial = await planMemorySpaceInContext(client, mode, tenantId, space);
     for (const [table, n] of Object.entries(partial.recordCounts)) add(combined, table, n);
     combined.knowledgeIdentities.push(...partial.knowledgeIdentities);
   }
   // Entitetene til slutt, etter lenkene og relasjonene i alle rom (se `planEntitiesOfSpace`).
-  for (const space of MemorySpaceSchema.options) {
+  for (const space of spaces) {
     await setSpaceContext(client, tenantId, [space]);
     await planEntitiesOfSpace(client, mode, combined, tenantId, space);
   }

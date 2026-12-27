@@ -454,6 +454,23 @@ describe("B: ekte skjema og ekte skrivere for en tenant med bare `personal`-rade
     }
   });
 
+  it("tenant: en rad i et kjent rom som peker inn i et rom uten rad slettes før raden den peker på", async () => {
+    const tenant = "s24-real-order";
+    await realAdmin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [tenant]);
+    await realAdmin.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1, $2)", [OWNER, tenant]);
+    await realAdmin.query("INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ($1, $2, 'business')", [`ms-${tenant}`, tenant]);
+    await realAdmin.query("INSERT INTO contracts (contract_id, tenant_id, memory_space_id, title) VALUES ($1, $2, 'personal', 'leie')", [`con-${tenant}`, tenant]);
+    await realAdmin.query("INSERT INTO contract_events (event_id, tenant_id, memory_space_id, contract_id, event_type, summary) VALUES ($1, $2, 'business', $3, 'contract_created', 'opprettet')", [`cev-${tenant}`, tenant, `con-${tenant}`]);
+    const service = new ErasureService(realApp, policy(OWNER, [...tenants, tenant]), embeddings);
+    const scope = { type: "tenant" as const, tenant_id: tenant };
+    const preview = (await service.previewErasure(scope)).affected;
+    expect(preview).toMatchObject({ contracts: 1, contract_events: 1 });
+    const result = await service.executeErasure({ scope, requestId: `req-s24-${randomUUID()}`, identity: identityOf(tenant, OWNER), expectedCounts: preview });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe("completed");
+    for (const tbl of ["contracts", "contract_events"]) expect(await rowsOf(tbl, tenant), tbl).toBe(0);
+  });
+
   it("tenant: alt i rom uten rad er borte, også når en kobling ligger i et annet rom enn entiteten; den andre tenanten står", async () => {
     const tenant = "s24-real-tenant";
     await document(tenant, "home", "Manual: varmepumpen.");

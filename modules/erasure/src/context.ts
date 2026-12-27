@@ -50,8 +50,17 @@ export function partitionSpaces(spaces: readonly string[]): { rest: string[]; he
  */
 export function erasureRoomGroups(knownSpaces: readonly string[]): string[][] {
   const { rest, health } = partitionSpaces(knownSpaces);
-  const unlisted = MemorySpaceSchema.options.filter((space) => !knownSpaces.includes(space)).map((space) => [space]);
-  return [rest, health, ...unlisted].filter((group) => group.length > 0);
+  return [rest, health, ...unlistedRooms(knownSpaces).map((space) => [space])].filter((group) => group.length > 0);
+}
+
+/** Rommene tenanten ikke har en `memory_spaces`-rad for. */
+function unlistedRooms(knownSpaces: readonly string[]): string[] {
+  return MemorySpaceSchema.options.filter((space) => !knownSpaces.includes(space));
+}
+
+/** Hvert rom for seg (tenant-omfanget): de kjente først, i katalogens rekkefølge, deretter rommene uten rad. Rekkefølgen betyr noe for fremmednøkler på tvers av rom: en rad i et kjent rom som peker inn i et rom uten rad, slettes før raden den peker på. */
+export function everyRoom(knownSpaces: readonly string[]): string[] {
+  return [...knownSpaces, ...unlistedRooms(knownSpaces)];
 }
 
 export async function tenantSpaces(client: pg.PoolClient, tenantId: string): Promise<string[]> {
