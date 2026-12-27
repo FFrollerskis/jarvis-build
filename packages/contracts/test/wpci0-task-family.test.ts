@@ -612,7 +612,8 @@ describe("CI_SOURCE_MAP: kilde-/oppbevaringskartet (rene deler)", () => {
       if (s.kind === "table" && s.erasure !== "not_tenant_scoped") expect(s.scope_columns, s.id).toContain("tenant_id");
       if (s.kind === "planned") expect(s.erasure).toBe("planned");
     }
-    expect(CI_SOURCE_MAP.filter((s) => s.erasure === "plan_row").map((s) => s.id)).toEqual(["messages", "situation_signal_log", "incidents"]);
+    // `tasks` er en plan-rad etter WP-SECFIX23 (sletting på person-omfang dekker nå oppgavene).
+    expect(CI_SOURCE_MAP.filter((s) => s.erasure === "plan_row").map((s) => s.id)).toEqual(["messages", "situation_signal_log", "incidents", "tasks"]);
     expect(CI_SOURCE_MAP.filter((s) => s.erasure === "append_only_debt").map((s) => s.id)).toEqual(["tool_executions", "events"]);
   });
 
