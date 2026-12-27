@@ -406,6 +406,9 @@ const TRACE_STOPWORDS: ReadonlySet<string> = new Set([
 ]);
 const tracedBy = (owner: OwnerSupport, content: string): boolean => owner.supports(content, TRACE_STOPWORDS, { strictNumbers: true });
 
+/** WP-SECFIX27: entitetstypene prompten definerer (se systemprompten over); i en begrenset kontekst godtas ingen annen (typen er ellers fritekst). */
+const ENTITY_KINDS: ReadonlySet<string> = new Set(["person", "organisasjon", "sted", "prosjekt", "ting"]);
+
 export function tracesToOwnerText(candidate: { content: string }, ownerText: string): boolean {
   return tracedBy(ownerSupport(ownerText), candidate.content);
 }
@@ -492,9 +495,10 @@ export class LlmExtractionAdapter implements ExtractionAdapter {
     // WP-SECFIX5: eierens tekst leses én gang; tilleggsfeltene lagres og vises sammen med minnet, så de bærer heller ikke verdier eieren ikke skrev.
     const owner = ownerSupport(text);
     const valuesWritten = (value: string): boolean => owner.field(value, { strictNumbers: true });
-    // WP-SECFIX27: bygger konteksten på en begrenset tur, må emne, nøkkelord og entitetsnavn i tillegg være eierens ord.
+    // WP-SECFIX27: bygger konteksten på en begrenset tur, må emne, nøkkelord og entitetsnavn i tillegg være eierens ord, og entitetstypen en av de prompten definerer.
     const restricted = context.restricted_context === true;
     const written = restricted ? (value: string): boolean => owner.field(value, { strictNumbers: true, words: true }) : valuesWritten;
+    const writtenKind = restricted ? (kind: string): boolean => ENTITY_KINDS.has(kind) : valuesWritten;
     return parsed.data.candidates.flatMap((c): MemoryCandidate[] => {
       const same = byContent.get(normalizeContent(c.content));
       const type = same?.type ?? c.type;
@@ -505,7 +509,7 @@ export class LlmExtractionAdapter implements ExtractionAdapter {
       // D-428: ADD-kandidater må kunne spores til eierens egne ord i den siste ytringen (ikke assistentens tidligere svar).
       // WP-SECFIX5 (P4b): en kandidat som ikke kan det, forkastes ikke stille og blir ikke aktivt minne: den merkes og går til karantene (forslag eieren kan godkjenne).
       const untraced = c.op !== "INVALIDATE" && !tracedBy(owner, c.content);
-      // WP-SECFIX27: i en slik kontekst beholder bare et faktum som i sin helhet er eierens egne ord sitt nivå. Alt annet lagres strengest (også forslag i karantene).
+      // WP-SECFIX27: i en slik kontekst beholder bare et faktum som i sin helhet er eierens egne ord sitt nivå. Alt annet lagres strengest (også forslag i karantene; en ordrett gjentakelse av et minne hever det ikke, se skrivelaget).
       const ownWordsOnly = !restricted || owner.supports(c.content, TRACE_STOPWORDS, { requireAll: true });
       // Et nytt emne med verdier eieren ikke skrev byttes (aldri karantene bare på grunn av emnet); et emne som alt finnes, er skrevet før.
       const storedSubject = existingKeys.has(`${type}\u0000${subject}`) || written(subject) ? subject : neutralSubject(c.content);
@@ -516,7 +520,7 @@ export class LlmExtractionAdapter implements ExtractionAdapter {
       const importance = typeof c.importance === "number" && c.importance >= 1 ? Math.min(10, Math.round(c.importance)) : undefined;
       const entities = (c.entities ?? [])
         .map((e) => ({ kind: e.kind.toLowerCase().slice(0, 40), name: e.name.trim().slice(0, 120) }))
-        .filter((e) => valuesWritten(e.kind) && written(e.name));
+        .filter((e) => writtenKind(e.kind) && written(e.name));
       return [{
         space: identity.memory_space_id,
         type,

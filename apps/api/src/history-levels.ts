@@ -36,6 +36,20 @@ export function rowCarriesRestrictedTurn(row: Pick<ChannelRow, "restricted" | "t
 }
 
 /**
+ * WP-SECFIX27: svarene i `rows` (eldste først) som bare har ARVET merket: `turn_restricted` eller `unsettled_context` fordi turen fikk merkede eller uferdige rader i historikken, mens spørsmålet foran er umerket.
+ * Ikke arvet: et svar der spørsmålet foran er merket eller uferdig (turen var selv begrenset, eller ikke avgjort), et `restricted` svar (vakten eller en begrenset jobb) og et svar uten spørsmål foran.
+ */
+export function inheritedReplies<T extends Pick<ChannelRow, "role" | "restricted" | "turn_restricted" | "turn_pending" | "unsettled_context">>(rows: ReadonlyArray<T>): Set<T> {
+  const inherited = new Set<T>();
+  let question: T | undefined;
+  for (const row of rows) {
+    if (row.role === "user") question = row;
+    else if (row.role === "assistant" && row.restricted !== true && (row.turn_restricted === true || row.unsettled_context === true) && question !== undefined && !rowCarriesRestrictedTurn(question)) inherited.add(row);
+  }
+  return inherited;
+}
+
+/**
  * Radene en tur på `channel` får bruke. Eierflatene får alt, uendret. Andre kanaler får ikke begrensede meldinger skrevet et annet sted (merket rad, turen var begrenset eller er ikke ferdig avgjort, svaret hadde en uferdig rad i konteksten, eller teksten selv), sammen med paret og halen (samme regel som
  * `withholdSensitiveMessages`), så et utelatt svar aldri kan gjengis delvis. Meldinger skrevet på samme kanal beholdes alltid og starter ingen utelatelse.
  */

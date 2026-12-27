@@ -202,9 +202,13 @@ export class MemoryWriter {
       const applySource: SourceRef = flagged ? { ...source, ref: `${source.ref}${QUARANTINE_REF_SUFFIX}`, trust: "untrusted" } : source;
       // WP-SECFIX5b: ytringens episode (også for en kandidat i karantene, uten bevis-lenke) får minst faktumets følsomhetsnivå.
       const utterance = episodeId ? { utteranceEpisodeId: episodeId } : {};
-      const meta = flagged
-        ? { observedAt, ...utterance, reason: candidate.quarantine_reason as string }
-        : { observedAt, ...utterance, ...(episodeId ? { evidenceEpisodeId: episodeId } : {}) };
+      const meta = {
+        ...(flagged
+          ? { observedAt, ...utterance, reason: candidate.quarantine_reason as string }
+          : { observedAt, ...utterance, ...(episodeId ? { evidenceEpisodeId: episodeId } : {}) }),
+        // WP-SECFIX27: uttrekkets gulv for en begrenset KONTEKST gjelder nye rader; en ordrett gjentakelse av et minne hever ikke raden av det. Turens eget gulv (`sensitivity_floor`) gjør det fortsatt.
+        ...(opts.restricted_context === true && opts.sensitivity_floor === undefined ? { repeatKeepsLevel: true as const } : {})
+      };
       try {
         if (candidate.op === "INVALIDATE") {
           if (source.trust !== "untrusted") {
@@ -510,9 +514,10 @@ export class MemoryWriter {
     identity: IdentityContext,
     source: SourceRef,
     candidate: MemoryCandidate,
-    meta: { observedAt?: string; evidenceEpisodeId?: string; utteranceEpisodeId?: string; reason?: string; erasureMark?: ErasureMark } = {}
+    meta: { observedAt?: string; evidenceEpisodeId?: string; utteranceEpisodeId?: string; reason?: string; erasureMark?: ErasureMark; /** WP-SECFIX27: en ordrett gjentakelse hever ikke raden med `sensitivity_floor` (utbyttet emnes nivå gjelder fortsatt). */ repeatKeepsLevel?: true } = {}
   ): Promise<ApplyOutcome> {
     await assertOrgDirectWrite(identity.tenant_id, "memory"); // WP-MC9 del d: en organisasjon uten skrivetilgang får ikke nytt minne (tilbaketrekking og avvisning er ikke berørt).
+    const repeat: MemoryCandidate = meta.repeatKeepsLevel === true ? { ...candidate, sensitivity_floor: "normal" } : candidate;
     const space = candidate.space;
     const mark = meta.erasureMark ?? (await this.erasureMark(identity));
     // Vektoren beregnes FØR skrivetransaksjonen (se `tryEmbed`); personsuffikset på et emne tas ikke med i teksten.
@@ -580,7 +585,7 @@ export class MemoryWriter {
           (r) => r.content.trim().toLowerCase() === wantedContent
         );
         if (dup) {
-          raisedToSpecial = await this.raiseToFloor(client, identity.tenant_id, space, dup.memory_item_id, candidate);
+          raisedToSpecial = await this.raiseToFloor(client, identity.tenant_id, space, dup.memory_item_id, repeat);
           await writeAudit(client, identity, { type: "memory.noop", payload: { memory_item_id: dup.memory_item_id, reason: "duplicate_content" } });
           return { op: "NOOP", memory_item_id: dup.memory_item_id } as const;
         }
@@ -615,7 +620,7 @@ export class MemoryWriter {
       const trustedOverride = row.status === "quarantined" && source.trust === "trusted" && candidate.confidence >= CONFIDENCE_MIN_ACTIVE;
       const sameContent = normalized(row.content) === normalized(candidate.content);
       if (row.status !== "invalidated" && sameContent && !trustedOverride) {
-        raisedToSpecial = await this.raiseToFloor(client, identity.tenant_id, space, row.memory_item_id, candidate);
+        raisedToSpecial = await this.raiseToFloor(client, identity.tenant_id, space, row.memory_item_id, repeat);
         await writeAudit(client, identity, { type: "memory.noop", payload: { memory_item_id: row.memory_item_id } });
         return { op: "NOOP", memory_item_id: row.memory_item_id } as const;
       }

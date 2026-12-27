@@ -39,7 +39,7 @@ import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, scr
 import { financeIntentOptions } from "./control-center/shared.ts";
 import { LOCAL_FALLBACK_ERROR_KINDS, chatDayCapNote, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, reserveModelNote, spokenJobNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
 import { DEFAULT_CHAT_CANDIDATES, type ChatCandidates } from "./chat-candidates.ts";
-import { HIDDEN_ON_CHANNEL_NOTE, UserRowRestriction, rowCarriesRestrictedTurn, rowsVisibleOnChannel, toolResultCarriesOwnerData } from "./history-levels.ts";
+import { HIDDEN_ON_CHANNEL_NOTE, UserRowRestriction, inheritedReplies, rowCarriesRestrictedTurn, rowsVisibleOnChannel, toolResultCarriesOwnerData } from "./history-levels.ts";
 import { FAST_INTENT_RESTRICTED, JOB_CONTENT_TAINT_SOURCES, JOB_DELIVERY_TAINT_SOURCE, RestrictedTurnMarker, readsRestrictedMark, showsRestrictedJobContent, toolOutputBearsRestrictedJob, toolOutputJobHistory } from "./restricted-context-guard.ts";
 
 export interface ConversationDeps {
@@ -229,7 +229,7 @@ export const NEW_CONVERSATION_STARTED = "Ny samtale startet. Tidligere meldinger
 export const NEW_CONVERSATION_REFUSED = "Ny samtale kan bare startes ved at eieren skriver «ny samtale» i chatten. Ingenting er endret.";
 
 /** WP-SECFIX5b: en rad i vinduet «som om ny samtale ikke var gitt», kun til låseavgjørelsen. Radene bak grensen (`behind`) sendes aldri til en modell. */
-type LockRow = { id?: string; role: string; content: string; restricted?: boolean; tainted?: boolean; connector_data?: boolean; /** WP-SECFIX21: turen raden hører til er ikke ferdig avgjort, så nivået er ukjent. */ pending?: true; /** WP-SECFIX27: `rowCarriesRestrictedTurn` (brukes kun av minneuttrekket, aldri av rutingen). */ fromRestrictedTurn?: true; behind: boolean };
+type LockRow = { id?: string; role: string; content: string; restricted?: boolean; tainted?: boolean; connector_data?: boolean; /** WP-SECFIX21: turen raden hører til er ikke ferdig avgjort, så nivået er ukjent. */ pending?: true; /** WP-SECFIX27: `rowCarriesRestrictedTurn` (brukes kun av minneuttrekket, aldri av rutingen). */ fromRestrictedTurn?: true; /** WP-SECFIX27: svaret har bare arvet merket (`inheritedReplies`; kun minneuttrekket). */ inherited?: true; behind: boolean };
 
 /** D-386: minneuttrekket får høyst så mange rader foran meldingen, og av hver høyst så mange tegn. */
 const RECENT_TURN_ROWS = 4;
@@ -529,7 +529,9 @@ export class ConversationEngine {
       const recent = withoutCurrent.slice(-RECENT_TURN_ROWS);
       // WP-SECFIX5 (P4c, F3-2): et assistentsvar fra en tur som bygde på ubetrodd innhold, og en jobblevering (alltid lagret merket), er DATA - aldri en kilde uttrekket kan hente «fakta om eieren» fra. De sendes aldri som siste turer.
       // (Kontroll uten flagg: den ubetrodde teksten kan ikke komme til uttrekket via historikken. Eierens egne rader følger fortsatt med.)
-      const unmarked = recent.filter((m) => !(m.role === "assistant" && m.tainted === true));
+      // WP-SECFIX27: et svar som bare har ARVET merket sitt fra historikken (spørsmålet foran er umerket) sendes heller ikke med, så det holder ikke uttrekket lokalt. Turer som selv er begrenset, sendes som før og hever nivået.
+      const inherited = inheritedReplies(rows);
+      const unmarked = recent.filter((m) => !(m.role === "assistant" && m.tainted === true) && !inherited.has(m));
       const sent = this.deps.restrictedContextGuard === true ? unmarked.filter((m) => m.restricted !== true) : unmarked;
       return { turns: sent.map((m) => ({ role: m.role as "user" | "assistant", content: (m.role === "assistant" ? stripSystemNotes(m.content) : m.content).slice(0, RECENT_TURN_CHARS) })), restrictedTurn: sent.some(rowCarriesRestrictedTurn) };
     } catch {
@@ -1567,7 +1569,9 @@ export class ConversationEngine {
     const guardOn = this.deps.restrictedContextGuard === true;
     // `restricted` bæres kun når merket skal leses (samme regel som historikken, `readsRestrictedMark`).
     // WP-SECFIX16: rader som ikke vises på denne kanalen, verken sendes eller låser.
-    return rowsVisibleOnChannel(identity.channel, all).rows.map((row) => ({ id: row.message_id, role: row.role, content: row.content, ...(readsRestrictedMark(row, guardOn) ? { restricted: true } : {}), ...(row.tainted === true ? { tainted: true } : {}), ...(row.connector_data === true ? { connector_data: true } : {}), ...(row.turn_pending === true ? { pending: true as const } : {}), ...(rowCarriesRestrictedTurn(row) ? { fromRestrictedTurn: true as const } : {}), behind: !inContext.has(row.message_id) }));
+    const visible = rowsVisibleOnChannel(identity.channel, all).rows;
+    const inherited = inheritedReplies(visible);
+    return visible.map((row) => ({ id: row.message_id, role: row.role, content: row.content, ...(readsRestrictedMark(row, guardOn) ? { restricted: true } : {}), ...(row.tainted === true ? { tainted: true } : {}), ...(row.connector_data === true ? { connector_data: true } : {}), ...(row.turn_pending === true ? { pending: true as const } : {}), ...(rowCarriesRestrictedTurn(row) ? { fromRestrictedTurn: true as const } : {}), ...(inherited.has(row) ? { inherited: true as const } : {}), behind: !inContext.has(row.message_id) }));
   }
 
   /**
@@ -1583,9 +1587,10 @@ export class ConversationEngine {
       const before = at === -1 ? rows : rows.slice(Math.max(0, at - RECENT_TURN_ROWS), at);
       const textOf = (row: LockRow): string => (row.role === "assistant" ? stripSystemNotes(row.content) : row.content);
       // WP-SECFIX27: en rad i gjeldende samtale (etter en eventuell «ny samtale»-grense) fra en begrenset tur holder uttrekket på det strengeste, uansett vakt - den kan sendes med. Rader bak grensen sendes aldri og følger regelen under.
-      if (before.some((row) => !row.behind && row.fromRestrictedTurn === true)) return "SECRET_RESTRICTED";
+      // Et svar som bare har arvet merket (spørsmålet foran er umerket) sendes ikke med og holder ikke uttrekket lokalt av merket; teksten klassifiseres som de andre radene uttrekket ikke får se.
+      if (before.some((row) => !row.behind && row.inherited !== true && row.fromRestrictedTurn === true)) return "SECRET_RESTRICTED";
       // WP-SECFIX21: en uferdig rad (en annen turs som pågår eller ble avbrutt) har ukjent nivå og regnes som begrenset.
-      const unseen = before.filter((row) => row.behind || row.restricted === true || row.pending === true || (row.role === "assistant" && row.tainted === true) || textOf(row).length > RECENT_TURN_CHARS);
+      const unseen = before.filter((row) => row.behind || row.inherited === true || row.restricted === true || row.pending === true || (row.role === "assistant" && row.tainted === true) || textOf(row).length > RECENT_TURN_CHARS);
       // WP-SECFIX16: et svar bygget på data fra en tilkoblet tjeneste i vinduet holder uttrekket på minst PRIVATE.
       const connector: DataSensitivity | undefined = before.some((row) => row.connector_data === true) ? "PRIVATE" : undefined;
       if (unseen.length === 0) return connector;

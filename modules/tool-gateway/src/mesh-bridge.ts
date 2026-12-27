@@ -2,6 +2,7 @@ import type { ToolCallRequest, ToolDefinition as MeshToolDefinition, ToolResultM
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { MEMORY_SCOPED_TOOL_IDS, isUnknownOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
 import { ownerStatedMemory } from "./owner-stated-memory.ts";
+import { ownerSupport } from "@jarvis/memory";
 import type { JobContract, JsonValue, MemorySpace } from "@jarvis/contracts";
 import { bulkContentKeys, describeBoundCall, turnIsClean } from "@jarvis/core";
 import { SURFACE_TOOL_GRANTS, requiresConfirmationWhenTainted, scopeFieldsOf, type ToolManifest } from "./tool-manifest.ts";
@@ -553,8 +554,13 @@ export class MeshToolExecutor {
       storedOwnWords = stated !== undefined && state.tainted;
       // WP-SECFIX13 (D-378): turens eget gulv gjelder også modellens forslag (og eierens ord): en låst eller SECRET_RESTRICTED tur gir aldri et lavere nivå enn `special`.
       if (this.turn?.restricted === true || this.turn?.memory_floor === "special") parameters = { ...parameters, sensitivity_floor: "special" };
-      // WP-SECFIX27: fikk modellen merkede eller uferdige rader i turen, lagres et forslag som ikke er eierens egne ord strengest (samme regel som minneuttrekket).
-      if (!stated && (this.turn?.history_marked === true || this.turn?.history_unsettled === true)) parameters = { ...parameters, sensitivity_floor: "special" };
+      // WP-SECFIX27: fikk modellen merkede eller uferdige rader i turen, lagres forslaget strengest med mindre det er eierens uttrykte ønske OG både innholdet og emnet modellen foreslo er eierens egne ord, ord for ord (samme regel som minneuttrekket).
+      // Godkjenningen som «uttrykt ønske» (andel av ordene, emnet avgjør ikke) er ikke nok her: nivået krever hvert ord.
+      if (this.turn?.history_marked === true || this.turn?.history_unsettled === true) {
+        const owner = stated !== undefined ? ownerSupport(ownerWords!) : undefined;
+        const ownersOwn = owner !== undefined && owner.supports(String(rest["content"] ?? ""), undefined, { requireAll: true }) && owner.field(String(rest["subject"] ?? ""), { strictNumbers: true, words: true });
+        if (!ownersOwn) parameters = { ...parameters, sensitivity_floor: "special" };
+      }
     }
     if (mapped.scope_bindings && mapped.scope_bindings.length > 0) {
       parameters = bindScopeFields(parameters, mapped.scope_bindings, this.identity as BindableIdentity);

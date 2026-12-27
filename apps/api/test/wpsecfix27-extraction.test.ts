@@ -14,6 +14,7 @@ import type { ModelProviderAdapter, ModelRequest, ModelResult, ToolCallRequest }
 import type { InProcessWorker, TaskService } from "@jarvis/tasks";
 import { MemorySearchTransport, MeshToolExecutor, SURFACE_LIMITS, ToolGateway, buildToolManifest, curatedReadOnlyMeshTools, memoryToolDefinitions, type TurnContext } from "@jarvis/tool-gateway";
 import { ConversationEngine } from "../src/conversation.ts";
+import { inheritedReplies } from "../src/history-levels.ts";
 import { createMemoryIngest } from "../src/memory-ingest.ts";
 
 /**
@@ -73,13 +74,13 @@ async function newSession(): Promise<string> {
 }
 
 interface Extraction { provider: string; said: string; body: string }
-type Candidate = { subject: string; content: string; keywords?: string[] };
+type Candidate = { subject: string; content: string; keywords?: string[]; entities?: Array<{ kind: string; name: string }> };
 interface Ask { channel?: Channel; reply?: string; tool?: { name: string; args: Record<string, unknown> }; localDown?: boolean }
 
 const lastUserText = (req: ModelRequest): string => String([...req.messages].reverse().find((m) => m.role === "user")?.content ?? "");
 
-/** Én økt gjennom den ekte motoren. `strip` tar bort nivåmerkene fra den ene av de to historikklesningene uttrekket bygger på (kun for å vise at hver kontroll bærer alene). */
-function harness(session: string, options: { strip?: "context-read" | "across-read" } = {}) {
+/** Én økt gjennom den ekte motoren. `strip` tar bort nivåmerkene fra den ene av de to historikklesningene uttrekket bygger på (kun for å vise at hver kontroll bærer alene). `diagnosis` kobler selvdiagnosen bak «status». */
+function harness(session: string, options: { strip?: "context-read" | "across-read"; diagnosis?: true } = {}) {
   const extractions: Extraction[] = [];
   const levels: Array<{ said: string; level: string | undefined }> = [];
   const facts = new Map<string, Candidate[]>();
@@ -127,6 +128,7 @@ function harness(session: string, options: { strip?: "context-read" | "across-re
     messages: store, gateway, context: new ContextBuilder(app),
     tasks: {} as unknown as TaskService, worker: {} as unknown as InProcessWorker, trace: new MemoryTraceSink(), toolTurnRoute: ROUTE,
     newConversationAllowed: () => true,
+    ...(options.diagnosis ? { selfDiagnosis: { run: async () => "Alt virker, ingen feil funnet." } } : {}),
     memory: {
       contextFor: async () => "",
       contextWithMeta: async (_who: unknown, said: string) => ({ text: "", spaces: [], sensitivities: said.includes("kapittel sju") ? ["special"] : [] }),
@@ -165,7 +167,7 @@ function harness(session: string, options: { strip?: "context-read" | "across-re
     expect(rows.slice(-2)).toEqual([{ role: "user", turn_restricted: true }, { role: "assistant", turn_restricted: true }]);
   };
   return {
-    say, restrictedTurn, facts, store,
+    say, restrictedTurn, facts, store, writer,
     levelOf: (said: string) => levels.filter((l) => l.said === said).map((l) => l.level),
     extractionsFor: (said: string) => extractions.filter((e) => e.said === said),
     cloudExtractions: () => extractions.filter((e) => e.provider !== "gemma_local")
@@ -205,8 +207,7 @@ describe("uttrekket etter en begrenset tur", () => {
   });
 
   it.each([
-    ["et svar bygd på en annen turs uferdige rad", {}, { unsettledContext: true as const }],
-    ["et svar merket som en begrenset tur", {}, { turnRestricted: true as const }],
+    ["et svar merket som en begrenset tur, der spørsmålet også er merket", { turnRestricted: true as const }, { turnRestricted: true as const }],
     ["en rad merket begrenset, med begrenset-vakten av", {}, { restricted: true as const }],
     ["en brukerrad som fortsatt er uferdig", { turnPending: true as const }, {}]
   ])("%s holder uttrekket på strengeste nivå", async (_name, userMark, replyMark) => {
@@ -218,6 +219,91 @@ describe("uttrekket etter en begrenset tur", () => {
     await s.say(FOLLOW_UP, { localDown: true });
     expect(s.levelOf(FOLLOW_UP)).toEqual([SECRET]);
     expect(s.cloudExtractions()).toEqual([]);
+  });
+
+  it("et svar uten spørsmål foran (bygd på en annen turs uferdige rad) er ikke arvet og holder uttrekket på strengeste nivå", async () => {
+    const session = await newSession();
+    await new MessageStore(app).save(identityOf(session), "assistant", RESTRICTED_REPLY, { unsettledContext: true });
+    const s = harness(session);
+    await s.say(FOLLOW_UP, { localDown: true });
+    expect(s.levelOf(FOLLOW_UP)).toEqual([SECRET]);
+    expect(s.cloudExtractions()).toEqual([]);
+  });
+
+  it.each([
+    ["merket som en begrenset tur", { turnRestricted: true as const }],
+    ["bygd på en annen turs uferdige rad", { unsettledContext: true as const }]
+  ])("et arvet svar (%s, spørsmålet umerket) sendes ikke med og holder ikke uttrekket lokalt", async (_name, replyMark) => {
+    const session = await newSession();
+    const store = new MessageStore(app);
+    await store.save(identityOf(session), "user", "Hva sto det i permen?");
+    await store.save(identityOf(session), "assistant", RESTRICTED_REPLY, replyMark);
+    const s = harness(session);
+    await s.say(FOLLOW_UP);
+    expect(s.levelOf(FOLLOW_UP)).toEqual(["PRIVATE"]);
+    const body = s.extractionsFor(FOLLOW_UP)[0]!.body;
+    expect(body).toContain("Hva sto det i permen?");
+    expect(body).not.toContain(MARKER);
+  });
+
+  it("et arvet svar sendes ikke med, men teksten i det klassifiseres fortsatt", async () => {
+    const session = await newSession();
+    const store = new MessageStore(app);
+    // Svaret er fjerde rad foran meldingen (chatten tar det ut av sitt eget vindu, så bare uttrekkets nivå bærer det).
+    await store.save(identityOf(session), "user", "Hva sto det i permen?");
+    await store.save(identityOf(session), "assistant", `Lønnen står der, ${MARKER}.`, { turnRestricted: true });
+    await store.save(identityOf(session), "user", "Og hva mer?");
+    await store.save(identityOf(session), "assistant", "Ikke mer.");
+    await store.save(identityOf(session), "assistant", "Det var alt.");
+    const s = harness(session);
+    await s.say(FOLLOW_UP, { localDown: true });
+    expect(s.levelOf(FOLLOW_UP)).toEqual([SECRET]);
+    expect(s.cloudExtractions()).toEqual([]);
+  });
+
+  it("etter «status» er nivået normalt igjen etter vinduet, selv om svarene fortsatt arver merket", async () => {
+    const session = await newSession();
+    const s = harness(session, { diagnosis: true });
+    await s.say("status", {}, false);
+    const turns = ["en", "to", "tre", "fire"].map((n) => `jeg liker grønn te, tur ${n}`);
+    for (const [i, text] of turns.entries()) await s.say(text, { reply: `Notert, svarmerke-${i + 1}.`, localDown: i >= 2 });
+    expect(turns.map((t) => s.levelOf(t)[0])).toEqual([SECRET, SECRET, "PRIVATE", "PRIVATE"]);
+    const replies = (await admin.query("SELECT turn_restricted FROM messages WHERE session_id = $1 AND role = 'assistant' ORDER BY created_at, message_id", [session])).rows as Array<{ turn_restricted: boolean }>;
+    expect(replies.map((r) => r.turn_restricted)).toEqual([true, true, true, true, true]); // merkene på radene er som før
+    const last = s.extractionsFor(turns[3]!)[0]!;
+    expect(last.provider).toBe("openai");
+    expect(last.body).toContain("tur tre");
+    expect(last.body).not.toContain("svarmerke");
+  });
+
+  it("etter en følsom melding og «ny samtale» er nivået normalt igjen etter vinduet", async () => {
+    const session = await newSession();
+    const s = harness(session);
+    await s.say("Jeg har fått ny lønn, merke-lønn.");
+    await s.say("ny samtale", {}, false);
+    const turns = [1, 2, 3, 4, 5, 6].map((n) => `jeg liker grønn te, runde ${n}`);
+    for (const [i, text] of turns.entries()) await s.say(text, { reply: `Notert, svarmerke-${i + 1}.`, localDown: i >= 3 });
+    expect(turns.map((t) => s.levelOf(t)[0])).toEqual([SECRET, SECRET, SECRET, "PRIVATE", "PRIVATE", "PRIVATE"]);
+    expect(s.cloudExtractions().map((e) => e.said)).toEqual(turns.slice(3));
+    for (const e of s.cloudExtractions()) expect(e.body).not.toMatch(/merke-lønn|svarmerke/);
+    // Merket på svarene arves videre (modellforslag og jobber følger det), og en senere «ny samtale» stopper arven.
+    const lastReply = async (): Promise<boolean> => ((await admin.query("SELECT turn_restricted FROM messages WHERE session_id = $1 AND role = 'assistant' ORDER BY created_at DESC, message_id DESC LIMIT 1", [session])).rows[0] as { turn_restricted: boolean }).turn_restricted;
+    expect(await lastReply()).toBe(true);
+    await s.say("ny samtale", {}, false);
+    await s.say("jeg liker grønn te, runde 7");
+    expect(await lastReply()).toBe(false);
+  });
+
+  it("arvet er bare et merket svar uten merket eller uferdig spørsmål foran", () => {
+    const q = (extra: object = {}) => ({ role: "user", ...extra });
+    const a = (extra: object) => ({ role: "assistant", ...extra });
+    const inherited = (rows: Array<{ role: string }>): number[] => [...inheritedReplies(rows)].map((row) => rows.indexOf(row));
+    expect(inherited([q(), a({ turn_restricted: true }), q(), a({ unsettled_context: true }), a({ turn_restricted: true })])).toEqual([1, 3, 4]);
+    expect(inherited([q({ turn_restricted: true }), a({ turn_restricted: true })])).toEqual([]);
+    expect(inherited([q({ restricted: true }), a({ turn_restricted: true })])).toEqual([]);
+    expect(inherited([q({ turn_pending: true }), a({ turn_restricted: true })])).toEqual([]);
+    expect(inherited([q(), a({ restricted: true }), a({ restricted: true, turn_restricted: true }), a({})])).toEqual([]);
+    expect(inherited([a({ turn_restricted: true }), q({ turn_restricted: true })])).toEqual([]);
   });
 
   it.each([["bare den ene historikklesningen", "context-read" as const], ["bare den andre", "across-read" as const]])("nivået holdes også når %s bærer merkene", async (_name, strip) => {
@@ -312,6 +398,69 @@ describe("nivået på det som lagres etter en begrenset tur", () => {
     const words = "husk at porten males grønn til sommeren";
     await s.say(words, { tool: { name: "suggest_memory", args: { subject: "eieren.porten", content: "porten males grønn til sommeren", type: "semantic" } } });
     expect((await items("males grønn")).map((r) => r.sensitivity)).toEqual(["normal"]);
+  });
+
+  it.each([
+    ["et ord eieren ikke skrev i innholdet", "innhold", { subject: "eieren.porten", content: `porten males blankt til sommeren ved ${MARKER} innhold` }],
+    ["et ord eieren ikke skrev i emnet", "emne", { subject: `eieren.${MARKER}.porten`, content: "porten males blankt til sommeren emne" }]
+  ])("eierens «husk» i en slik tur, men med %s: lagres strengest, ikke i karantene", async (_name, tag, proposed) => {
+    const s = harness(await newSession());
+    await s.restrictedTurn();
+    await s.say(`husk at porten males blankt til sommeren ${tag}`, { tool: { name: "suggest_memory", args: { ...proposed, type: "semantic" } } });
+    const rows = await items(`til sommeren`);
+    expect(rows.filter((r) => r.content === proposed.content)).toMatchObject([{ sensitivity: "special", status: "active" }]);
+  });
+
+  it("uten «husk» er et forslag med bare eierens ord heller ikke unntatt i en slik tur", async () => {
+    const s = harness(await newSession());
+    await s.restrictedTurn();
+    await s.say("porten males svart til høsten", { tool: { name: "suggest_memory", args: { subject: "eieren.porten", content: "porten males svart til høsten", type: "semantic" } } });
+    expect((await items("males svart")).map((r) => r.sensitivity)).toEqual(["special"]);
+  });
+
+  it("et gjeldende minne uttrekket gjentar ordrett i en slik kontekst beholder nivået sitt; en omskrivning lagres strengest", async () => {
+    const session = await newSession();
+    const s = harness(session);
+    const known = (tag: string): Candidate => ({ subject: `eieren.hage.${tag}`, content: `eierens hage har epler ${tag}` });
+    await s.writer.propose(identityOf(session), { ...known("samme"), owner_stated: true });
+    await s.writer.propose(identityOf(session), { ...known("sensitiv"), owner_stated: true, sensitivity_floor: "sensitive" });
+    await s.restrictedTurn();
+    const next = "ja, eplene i hagen min er gode";
+    s.facts.set(next, [known("samme"), known("sensitiv"), { subject: "eieren.hage.ny", content: "eierens hage er full av epletrær samme" }]);
+    await s.say(next);
+    expect(s.levelOf(next)).toEqual([SECRET]);
+    expect((await items("har epler")).map((r) => [r.content, r.sensitivity])).toEqual([[known("samme").content, "normal"], [known("sensitiv").content, "sensitive"]]);
+    expect((await items("full av epletrær")).map((r) => r.sensitivity)).toEqual(["special"]);
+    // Turens eget gulv (en låst tur) hever likevel raden ved en gjentakelse, som før.
+    s.facts.set(MEMORY_ASK, [known("samme")]);
+    await s.restrictedTurn();
+    expect((await items("har epler samme")).map((r) => r.sensitivity)).toEqual(["special"]);
+  });
+
+  it("gjentakelsen under et annet emne hever heller ikke minnet (uttrekket så det ikke blant hintene)", async () => {
+    const session = await newSession();
+    const s = harness(session);
+    const old = "kjelleren har betonggulv, merke-kjeller";
+    await s.writer.propose(identityOf(session), { subject: "eieren.kjeller.merke", content: old, type: "preference", owner_stated: true });
+    // Nyere minner skyver det gamle ut av hintene uttrekket får, så modellens emne slås ikke sammen med det eksisterende før skrivelaget.
+    for (let i = 0; i < 13; i++) await s.writer.propose(identityOf(session), { subject: `eieren.fyll.${i}`, content: `fyllfakta nummer ${i} fyll`, owner_stated: true });
+    await s.restrictedTurn();
+    const next = "ja, eplene i hagen min er gode i dag";
+    s.facts.set(next, [{ subject: "eieren.hus.annet", content: old }]);
+    await s.say(next);
+    expect(s.levelOf(next)).toEqual([SECRET]);
+    expect((await items("merke-kjeller")).map((r) => [r.sensitivity, r.status])).toEqual([["normal", "active"]]);
+  });
+
+  it("begrenset rad to til fire foran: uttrekket får fortsatt begrenset kontekst, så navn og entitetstype må være gyldige", async () => {
+    const s = harness(await newSession());
+    await s.restrictedTurn();
+    await s.say("hva synes du om grønn te?", { reply: "Den er god." });
+    const words = "vi møtes ved porten på fredag, merke-ent";
+    s.facts.set(words, [{ subject: "eieren.møte.ent", content: words, entities: [{ kind: "sted", name: "porten" }, { kind: `${MARKER} rom`, name: "fredag" }, { kind: "person", name: MARKER }] }]);
+    await s.say(words);
+    const linked = (await admin.query("SELECT e.kind, e.name FROM memory_items m JOIN memory_item_entities l ON l.memory_item_id = m.memory_item_id JOIN entities e ON e.entity_id = l.entity_id WHERE m.tenant_id = $1 AND position('merke-ent' in m.content) > 0 ORDER BY e.kind, e.name", [T])).rows;
+    expect(linked).toEqual([{ kind: "sted", name: "porten" }]);
   });
 
   it("uferdig rad i samtalen: modellforslaget lagres strengest", async () => {
