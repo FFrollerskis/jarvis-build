@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -411,6 +412,32 @@ describe("andre lesere av jobbinnholdet", () => {
     expect(elsewhere[marked]).not.toContain("lyngheia");
     expect(elsewhere[clean]).toContain("myrull");
     expect((await titles({ ownerLocal: true }))[marked]).toContain("lyngheia");
+  });
+
+  it("en ukjent verdi i kontrakten regnes som merket", async () => {
+    const c = chain();
+    const session = await newSession();
+    const taskId = await delegated(c, session, "marked", "Porten lyngheia");
+    await admin.query("UPDATE tasks SET contract = jsonb_set(contract, '{input,data,history_origin}', '\"annet\"') WHERE task_id = $1", [taskId]);
+    await finish(taskId);
+    const who = identityOf(session);
+    expect(await c.jobs.historyOriginOf(who, taskId)).toBe("marked");
+    expect(await c.jobs.get(who, taskId, channelJobViewOptions("watch"))).toMatchObject({ withheld: true, result_text: null });
+  });
+
+  it("leveringsfabrikken lagrer turmerkene også uten taint, og uten merker som før", async () => {
+    const calls: unknown[][] = [];
+    const save = createDeliverySaver({ save: async (...args: Parameters<MessageStore["save"]>) => { calls.push(args.slice(3)); return {} as never; } });
+    const who = identityOf("s-27-j-fabrikk");
+    await save(who, "assistant", "x", { turnRestricted: true });
+    await save(who, "assistant", "x", { unsettledContext: true });
+    await save(who, "assistant", "x");
+    expect(calls).toEqual([[{ turnRestricted: true }], [{ unsettledContext: true }], []]);
+  });
+
+  it("`main.ts` kobler jobbstatus-oppslaget til jobbene", () => {
+    const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+    expect(main).toContain('jobHistory: (identity: Parameters<ChatJobs["historyOriginOf"]>[0], taskId: string) => chatJobs.historyOriginOf(identity, taskId),');
   });
 
   it("en jobblesing som ikke kan avgjøres regnes som merket; andre kilder teller ikke", () => {

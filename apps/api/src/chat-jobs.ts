@@ -289,12 +289,12 @@ export class ChatJobs {
     return res.rows[0] !== undefined && holdsRestrictedContent(res.rows[0]);
   }
 
-  /** WP-SECFIX27: jobbkontraktens `history_origin` (hurtigbanens `jobbstatus <id>` gjengir resultatet og merker da turen). En ukjent jobb har ingen. */
-  async historyOriginOf(identity: Pick<IdentityContext, "tenant_id">, taskId: string): Promise<HistoryOrigin | undefined> {
-    const res = await withTenantTransaction(this.pool, identity.tenant_id, (client) =>
-      client.query<Pick<JobRow, "history_origin">>(`SELECT contract->'input'->'data'->>'history_origin' AS history_origin FROM tasks WHERE task_id = $1`, [taskId])
-    );
-    return res.rows[0] === undefined ? undefined : historyOriginOfRow(res.rows[0]);
+  /**
+   * WP-SECFIX27: jobbkontraktens `history_origin` for eierens egen delegerte jobb (hurtigbanens `jobbstatus <id>` gjengir resultatet og merker da turen). Leses gjennom `get` (ingen egen lesevei).
+   * En ukjent jobb, eller en jobb med begrenset innhold (den har alt det strengeste nivået), gir `undefined`.
+   */
+  async historyOriginOf(identity: Pick<IdentityContext, "tenant_id" | "person_id">, taskId: string): Promise<HistoryOrigin | undefined> {
+    return (await this.get(identity, taskId, { withholdRestricted: true }))?.history_origin;
   }
 
   async activeCount(identity: Pick<IdentityContext, "tenant_id" | "person_id">): Promise<number> {
