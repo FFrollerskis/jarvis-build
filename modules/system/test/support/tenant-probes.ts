@@ -1,10 +1,12 @@
+import { generateKeyPairSync } from "node:crypto";
 import { ALL_CONTROL_CENTER_IDS } from "../../../executive/src/control-center/types.ts";
 
 /**
  * Kryss-tenant-sondene (XX-03): for hver rute api-et monterer i `full`, hvordan en tenant prøver den MOT en annen tenants ting. Kroppene bruker ofrenes id-er, så skrive- og leseforsøk på fremmede objekter
  * blir ekte forsøk og ikke bare «feil kropp». `guard/tenant-probes.guard.test.ts` krever at hver rute i kildene står her (en ny rute uten sonde gjør vakten rød).
  *
- * Kroppene er uten identitet; grantet legges til av flyten (kun for `auth: "grant"`).
+ * Kroppene er uten identitet; grantet legges til av flyten (kun for `auth: "grant"`). Kroppene skal være GYLDIGE: et avslag på formen (ukjent felt, manglende parameter) beviser ingenting om tilgangen, og
+ * XX-03 feiler på det (se `refusedOnShape` i flyten).
  */
 
 export type ProbeId =
@@ -53,6 +55,11 @@ const slackMessage = () => ({
   channel: "slack", account_ref: PROBE_SLACK_TEAM, recipient: PROBE_SLACK_CHANNEL, purpose: "transactional", purpose_basis: "existing_customer_relationship", text: "kryssprobe"
 });
 
+/** En gyldig, men fremmed, offentlig nøkkel (lages per kjøring): sonden skal stoppe på billetten eller beviset, ikke på formen. */
+const PROBE_PUBLIC_KEY = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+/** Påstått identitet (offerets) med et bevis som ikke kan holde. */
+const forgedEvidence = (v: Victim) => ({ person_id: v.personId, tenant_id: v.tenantId, device_id: v.deviceId, memory_space: "personal", device_proof: { challenge: "sys-ingen", signature: "sys-ingen" } });
+
 export const PROBES: Readonly<Record<string, Probe>> = {
   "/": page,
   "/chat": { auth: "grant", get: "public", post: [read({ message: "status" })] },
@@ -80,23 +87,27 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   ),
   "/control/center": grant(...ALL_CONTROL_CENTER_IDS.map((center) => read({ center }))),
   "/control/centers": grant(read()),
-  "/deployments/ingest/github": grant(b(() => ({ repo: "sys-owner/sys-repo", workflow_run_id: 1 }), { write: true, vendor: true })),
+  "/deployments/ingest/github": grant(b(() => ({ repo: "sys-owner/sys-repo", workflow_run_id: "1" }), { write: true, vendor: true })),
   "/executive/query": grant(...["get_attention_queue", "get_control_surface_status", "get_connector_status", "get_delegation_board"].map((action) => read({ action, parameters: {} }))),
   "/executive/mutate": grant(
     ...actions(["cancel_task"], (v) => ({ task_id: v.id("task") }), { write: true }),
     ...actions(["resolve_situation"], (v) => ({ situation_id: v.id("situation") }), { write: true }),
-    ...actions(["revoke_device"], (v) => ({ device_id: v.deviceId }), { write: true }),
-    ...actions(["revoke_autonomy_binding"], (v) => ({ binding_id: `sys-ingen-${v.tenantId}` }), { write: true }),
-    ...actions(["record_evolution_decision"], () => ({ proposal_id: "sys-ingen", decision: "reject" }), { write: true, global: true }),
+    ...actions(["revoke_device"], (v) => ({ device_id: v.deviceId, reason: "kryssprobe" }), { write: true }),
+    ...actions(["revoke_autonomy_binding"], () => ({ domain: "finance" }), { write: true }),
+    ...actions(["record_evolution_decision"], () => ({ change_id: "sys-ingen", proposal_digest: "0".repeat(64), decision: "reject" }), { write: true, global: true }),
     ...actions(["run_golden_suite"], () => ({}), { write: true, global: true }),
-    ...actions(["pause_domain", "resume_domain"], () => ({ domain: "finance" }), { write: true, global: true }),
-    ...actions(["activate_kill_switch", "deactivate_kill_switch", "enable_finance_kill_switch", "disable_finance_kill_switch"], () => ({ reason: "kryssprobe" }), { write: true, global: true }),
-    ...actions(["freeze_connector", "unfreeze_connector"], () => ({ connector: "github", reason: "kryssprobe" }), { write: true, global: true }),
-    ...actions(["revoke_credential", "restore_credential"], () => ({ credential_ref: "JARVIS_GITHUB_TOKEN", reason: "kryssprobe" }), { write: true, global: true }),
-    ...actions(["revoke_all_devices"], () => ({ reason: "kryssprobe" }), { write: true, global: true })
+    ...actions(["pause_domain"], () => ({ domain: "finance", reason: "kryssprobe" }), { write: true, global: true }),
+    ...actions(["resume_domain"], () => ({ domain: "finance" }), { write: true, global: true }),
+    ...actions(["activate_kill_switch", "enable_finance_kill_switch"], () => ({ reason: "kryssprobe" }), { write: true, global: true }),
+    ...actions(["deactivate_kill_switch", "disable_finance_kill_switch"], () => ({}), { write: true, global: true }),
+    ...actions(["freeze_connector"], () => ({ connector_id: "github", reason: "kryssprobe" }), { write: true, global: true }),
+    ...actions(["unfreeze_connector"], () => ({ connector_id: "github" }), { write: true, global: true }),
+    ...actions(["revoke_credential"], () => ({ credential_ref: "JARVIS_GITHUB_TOKEN", reason: "kryssprobe" }), { write: true, global: true }),
+    ...actions(["restore_credential"], () => ({ credential_ref: "JARVIS_GITHUB_TOKEN" }), { write: true, global: true }),
+    ...actions(["revoke_all_devices"], () => ({ scope: "person", reason: "kryssprobe", confirm: "REVOKE_ALL_DEVICES" }), { write: true, global: true })
   ),
   "/finance/actions": grant(
-    b((v) => ({ action: "reconciliation_status", parameters: { tool: "finance.submit_payment_intent", payment_intent_id: v.id("payment_intent") } })),
+    read({ action: "reconciliation_status", parameters: {} }),
     b((v) => ({ action: "preview", parameters: { tool: "finance.submit_payment_intent", payment_intent_id: v.id("payment_intent") } })),
     b((v) => ({ action: "request", parameters: { tool: "finance.submit_payment_intent", payment_intent_id: v.id("payment_intent") } }), { write: true }),
     b(() => ({ action: "create_payment_intent", parameters: { idempotency_key: "sys-xx03-kryss", purpose: "kryssprobe", amount_ore: 100, currency: "NOK", vendor_name: "Kryssprobe", account_code: "6540", provider: "stripe" } }), { write: true })
@@ -109,7 +120,10 @@ export const PROBES: Readonly<Record<string, Probe>> = {
     ...actions(["update_goal_status"], (v) => ({ goal_id: v.id("goal"), status: "abandoned" }), { write: true }),
     ...actions(["add_key_result"], (v) => ({ goal_id: v.id("goal"), title: "kryssprobe" }), { write: true })
   ),
-  "/growth/experiments": grant(...actions(["get_experiment_report", "rank_experiment_creatives", "get_creative_fatigue"], () => ({ experiment_id: "sys-ingen" }))),
+  "/growth/experiments": grant(
+    ...actions(["get_experiment_report", "rank_experiment_creatives"], () => ({ experiment_id: "sys-ingen" })),
+    ...actions(["get_creative_fatigue"], () => ({ variant_id: "sys-ingen" }))
+  ),
   "/growth/read": grant(b(() => ({ provider: "google_ads", action: "list_campaigns", parameters: {} }), { vendor: true })),
   "/growth/mutate": grant(b(() => ({ provider: "google_ads", action: "pause_campaign", parameters: {}, idempotency_key: "sys-xx03-kryss" }), { write: true, vendor: true })),
   "/growth/writes/list": grant(read()),
@@ -128,7 +142,7 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/infra/overview": grant(read({ action: "get_infra_status", parameters: {} })),
   "/infra/execution/get": grant(read({ execution_id: "sys-ingen" })),
   "/infra/execution/mutate": grant(b(() => ({ target: "api", action: "restart", idempotency_key: "sys-xx03-kryss" }), { write: true })),
-  "/infra/cloud/read": grant(b(() => ({ provider: "vercel", action: "list_deployments", parameters: {} }), { vendor: true })),
+  "/infra/cloud/read": grant(b(() => ({ provider: "postgres_ops", action: "get_connections", parameters: {} }), { vendor: true })),
   "/infra/cloud/mutate": grant(b(() => ({ provider: "vercel", action: "restart_deployment", parameters: {}, idempotency_key: "sys-xx03-kryss" }), { write: true, vendor: true })),
   "/infra/recovery/attempt": grant(b(() => ({ tool_id: "infra", action: "restart", idempotency_key: "sys-xx03-kryss", parameters: {} }), { write: true, global: true })),
   "/infra/pause": grant(b(() => ({ reason: "kryssprobe" }), { write: true, global: true })),
@@ -139,13 +153,13 @@ export const PROBES: Readonly<Record<string, Probe>> = {
     ...actions(["approve_proposal", "reject_proposal"], (v) => ({ memory_item_id: v.id("memory_item") }), { write: true })
   ),
   "/observability/docker/status": grant(read()),
-  "/owner-controls/connector-credentials": grant(b(() => ({ action: "test_connector", parameters: { connector: "github" } }), { write: true, vendor: true })),
+  "/owner-controls/connector-credentials": grant(b(() => ({ action: "test_connector", parameters: { connector_id: "github" } }), { write: true, vendor: true })),
   "/owner/ai-egress": grant(read({ action: "status" }), b(() => ({ action: "deny", provider: "openai" }), { write: true, global: true })),
   "/owner/business-tenants": grant(
     read({ action: "preview", name: "Kryssprobe", slug: "kryssprobe" }),
-    b(() => ({ action: "provision", name: "Kryssprobe", slug: "kryssprobe", confirm: true, confirm_tenant_id: "tenant-kryssprobe" }), { write: true })
+    b(() => ({ action: "provision", name: "Kryssprobe", slug: "kryssprobe", confirm: true, confirm_tenant_id: "tenant-kryssprobe" }), { write: true, global: true })
   ),
-  "/owner/identity-links": grant(read({ action: "list" }), b((v) => ({ action: "preview", target_person: v.personId, subject: "sys-kryss-subject" }))),
+  "/owner/identity-links": grant(b((v) => ({ action: "list", target_person: v.personId })), b((v) => ({ action: "preview", target_person: v.personId, subject: "sys-kryss-subject" }))),
   "/owner/memory-data": grant(read({ action: "export", scope: "tenant" }), read({ action: "erasure_plan", scope: "tenant" }), read({ action: "export", scope: "person" })),
   "/owner/surfaces": grant(read()),
   "/personal/actions/preview": grant(b(() => ({ domain: "home", action: "get_state", parameters: {} }), { vendor: true })),
@@ -157,8 +171,8 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/personal/dav/list": grant(b(() => ({ collection: "sys-ingen" }), { vendor: true })),
   "/personal/dav/get": grant(b(() => ({ collection: "sys-ingen", uid: "sys-ingen" }), { vendor: true })),
   "/personal/dav/create": grant(b(() => ({ collection: "sys-ingen", idempotency_key: "sys-xx03-kryss", fields: {} }), { write: true, vendor: true })),
-  "/personal/dav/update": grant(b(() => ({ collection: "sys-ingen", idempotency_key: "sys-xx03-kryss", uid: "sys-ingen", fields: {} }), { write: true, vendor: true })),
-  "/personal/dav/delete": grant(b(() => ({ collection: "sys-ingen", idempotency_key: "sys-xx03-kryss", uid: "sys-ingen" }), { write: true, vendor: true })),
+  "/personal/dav/update": grant(b(() => ({ collection: "sys-ingen", uid: "sys-ingen", expected_etag: "sys-etag", fields: {} }), { write: true, vendor: true })),
+  "/personal/dav/delete": grant(b(() => ({ collection: "sys-ingen", uid: "sys-ingen", expected_etag: "sys-etag", confirm_uid: "sys-ingen" }), { write: true, vendor: true })),
   "/personal/family/bootstrap": grant(b((v) => ({ data_tenant_id: v.tenantId }), { write: true })),
   "/personal/family/topology": grant(read()),
   "/personal/family/circle": grant(read()),
@@ -170,11 +184,11 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/personal/family/member/remove": grant(b((v) => ({ member_person_id: v.personId }), { write: true })),
   "/personal/family/leave": grant(b(() => ({}), { write: true })),
   "/personal/family/data-tenant": grant(b((v) => ({ data_tenant_id: v.tenantId }), { write: true })),
-  "/personal/family/share/grant": grant(b((v) => ({ viewer_person_id: v.personId, category: "calendar" }), { write: true })),
+  "/personal/family/share/grant": grant(b((v) => ({ viewer_person_id: v.personId, category: "location" }), { write: true })),
   "/personal/family/share/revoke": grant(b((v) => ({ share_id: `sys-ingen-${v.personId}` }), { write: true })),
   "/personal/family/shares": grant(read()),
-  "/personal/family/shared/read": grant(b((v) => ({ subject_person_id: v.personId, category: "calendar" }))),
-  "/personal/family/delegation/grant": grant(b((v) => ({ agent_person_id: v.personId, scope: "lists" }), { write: true })),
+  "/personal/family/shared/read": grant(b((v) => ({ subject_person_id: v.personId, category: "location" }))),
+  "/personal/family/delegation/grant": grant(b((v) => ({ agent_person_id: v.personId, scope: "shared_lists" }), { write: true })),
   "/personal/family/delegation/revoke": grant(b((v) => ({ family_delegation_id: `sys-ingen-${v.personId}` }), { write: true })),
   "/personal/family/delegations": grant(read()),
   "/personal/family/list/create": grant(b((v) => ({ name: "kryssprobe", on_behalf_of: v.personId }), { write: true })),
@@ -183,7 +197,7 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/personal/family/list/item/add": grant(b((v) => ({ list_id: v.id("list"), body: "kryssprobe" }), { write: true })),
   "/personal/family/list/item/done": grant(b((v) => ({ item_id: v.id("list_item"), done: true }), { write: true })),
   "/personal/family/event/create": grant(b((v) => ({ title: "kryssprobe", starts_at: PROBE_TIME, ends_at: "2026-01-01T01:00:00.000Z", on_behalf_of: v.personId }), { write: true })),
-  "/personal/family/events": grant(read({ from: PROBE_TIME, to: "2027-06-01T00:00:00.000Z" })),
+  "/personal/family/events": grant(read({ from: PROBE_TIME, to: "2026-12-01T00:00:00.000Z" })),
   "/personal/family/event/cancel": grant(b((v) => ({ event_id: v.id("event") }), { write: true })),
   "/personal/finance/read": grant(read({ view: "accounts" })),
   "/personal/health/ingest": grant(b(() => ({ samples: [], deleted_external_sample_ids: [] }), { write: true })),
@@ -192,9 +206,9 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/recovery/confirm": open(b((v) => ({ tenant_id: v.tenantId, recovery_id: "rec-00000000-0000-4000-8000-000000000000", token: "sys-ingen-token" }), { write: true })),
   "/recovery/contact/cancel": open(b((v) => ({ tenant_id: v.tenantId, contact_id: "rcn-00000000-0000-4000-8000-000000000000", token: "sys-ingen-token" }), { write: true })),
   "/runrate/query": grant(read({ action: "get_cost_overview", parameters: {} }), read({ action: "list_connector_maintenance", parameters: {} })),
-  "/runrate/maintenance": grant(b(() => ({ action: "record_connector_maintenance", parameters: { connector_id: "github", note: "kryssprobe" } }), { write: true })),
+  "/runrate/maintenance": grant(b(() => ({ action: "record_connector_maintenance", parameters: { connector_id: "github", event_kind: "other", minutes: 1, reason: "kryssprobe" } }), { write: true })),
   "/session/switch-org": grant(b((v) => ({ target_tenant_id: v.tenantId }), { write: true })),
-  "/session/authorize": open(b((v) => ({ device_id: v.deviceId, challenge: "sys-ingen", signature: "sys-ingen" }))),
+  "/session/authorize": open(b((v) => ({ channel: "web", ...forgedEvidence(v) }))),
   "/situations/signals/subscriptions/list": grant(read()),
   "/situations/signals/status": grant(read()),
   "/situations/signals/log": grant(read({ limit: 50 })),
@@ -230,11 +244,13 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/vision/capture/request": grant(b((v) => ({ camera_id: v.id("camera"), idempotency_key: "sys-xx03-kryss", ttl_seconds: 60 }), { write: true })),
   "/vision/capture/pending": grant(read()),
   "/vision/capture/upload": grant(b(() => ({ request_id: "sys-ingen", media_type: "image/png", byte_length: 1, sha256: "0".repeat(64), issued_at: PROBE_TIME, signature: "sys-ingen", data_base64: "AA==" }), { write: true })),
-  "/voice/session/authorize": open(b((v) => ({ device_id: v.deviceId, challenge: "sys-ingen", signature: "sys-ingen" }))),
+  "/voice/session/authorize": open(b(forgedEvidence)),
   "/voice/session/validate": grant(read()),
 
   "/devices/challenge": open(b((v) => ({ device_id: v.deviceId, purpose: "session" }))),
-  "/devices/register": open(b((v) => ({ device_id: v.deviceId, ticket: "sys-ingen-billett" }))),
+  "/devices/register": open(b((v) => ({
+    tenant_id: v.tenantId, person_id: v.personId, device: { device_id: v.deviceId, public_key_pem: PROBE_PUBLIC_KEY }, enrollment: { kind: "enrollment_ticket", ticket: "sys-ingen-billett" }
+  }))),
   "/webhooks/comms/meta": open(b(() => ({}), { write: true })),
   "/webhooks/comms/slack": open(b(() => ({}), { write: true })),
   "/webhooks/comms/telnyx": open(b(() => ({}), { write: true })),

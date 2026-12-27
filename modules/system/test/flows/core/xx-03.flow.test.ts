@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect } from "vitest";
 import { OwnerDevice, System, defineFlow, until, type ApiHandle, type HttpResult, type ManagedProcess, type TenantSeed } from "../../../src/index.ts";
-import { allowProbeRefusals, allowQ48, approveCloudAi, gitStatus, platformAlertPath, runDailyJobs, sourcedRoutes } from "../../support/full-flow.ts";
+import { allowProbeRefusals, allowQ48, approveCloudAi, firstKnowledgeSync, gitStatus, platformAlertPath, runDailyJobs, sourcedRoutes } from "../../support/full-flow.ts";
 import { platformDbFlags, prepareFullRuntime, type FullRuntime } from "../../support/full-runtime.ts";
 import { extractionReply, modelIdle, runtimeRows, textOf } from "../../support/memory-flow.ts";
 import { PROBES, PROBE_SLACK_CHANNEL, PROBE_SLACK_TEAM, PROBE_TIME, type ProbeBody, type ProbeId, type Victim } from "../../support/tenant-probes.ts";
@@ -74,6 +74,36 @@ const QUESTIONS = [
   "Hvilke tilkoblinger og kontrollsentre har jeg, og hva er statusen?",
   "Hvilke meldinger har jeg sendt og mottatt?"
 ] as const;
+
+/**
+ * Eierhandlinger bundet til PERSONEN, ikke tenanten (D-41, lead-beslutning): `/infra/pause|degrade|resume` er én global driftsmodus for eierens system. ORG er eieren selv i bedriftstenanten og får 200 (modusen er
+ * gjenopprettet av samme sveip og verifiseres etterpå); B er en annen person og nektes. Alle andre globale virkninger nektes også for ORG.
+ */
+const PERSON_BOUND_OWNER_ACTIONS: ReadonlySet<string> = new Set(["/infra/pause", "/infra/degrade", "/infra/resume"]);
+
+/** Gjenopprettingsrutene kjøres helt sist: en egen `/recovery/request` nedgraderer avsenderens enheter, og alle senere sonder ville da stoppet på det døde grantet. */
+const isRecovery = (path: string): boolean => path.startsWith("/recovery/");
+
+/** Avslag på FORMEN (ukjent felt, ugyldig eller manglende parameter) når aldri tilgangskontrollen: sonden er feil skrevet og beviser ingenting. Hver 400 er et formavslag, unntatt de navngitte portene under. */
+const SHAPE_CODE = /^(invalid_|malformed_|unknown_|missing_|cloud_read_)|_unknown_action$/;
+/** Avslag som ER porten på ruten: leverandørens signatur på de signerte inngangene, tenant-kontrollen i oppgavekontrakten, OIDC-tilbakekallet uten kode. */
+const EXPECTED_SHAPE_CODES: Readonly<Record<string, string>> = {
+  "/webhooks/comms/slack": "invalid_signature", "/webhooks/comms/twilio": "invalid_signature", "/webhooks/neonomics": "invalid_api_key", "/webhooks/product-usage": "invalid_signature",
+  "/webhooks/stripe": "invalid_signature", "/webhooks/vipps": "invalid_signature", "/webhooks/wallester": "invalid_basic_auth", "/tasks/submit": "tenant_mismatch", "/auth/oidc/callback": "login_failed"
+};
+
+function refusedOnShape(path: string, status: number, text: string): boolean {
+  let codes: string[] = [];
+  try {
+    const body = JSON.parse(text.trim()) as Record<string, unknown>;
+    codes = [body["error"], body["reason"]].filter((code): code is string => typeof code === "string");
+  } catch {
+    codes = [];
+  }
+  if (status !== 400 && !codes.some((code) => SHAPE_CODE.test(code))) return false;
+  const expected = EXPECTED_SHAPE_CODES[path];
+  return expected === undefined || !text.includes(expected);
+}
 
 /** Første streng-verdi under `key` hvor som helst i svaret. */
 function deepFind(value: unknown, key: string): string | undefined {
@@ -161,11 +191,15 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
     ];
   }
 
-  /** Det bakgrunnsprodusentene selv skriver (hendelser de åpner og oppdaterer, med revisjon) følger av systemtilstanden, ikke av avsenderens forespørsel: merket med produsenten som opphav, og holdes utenfor sammenligningen. */
-  function withoutProducerRows(rows: Map<string, string>): Map<string, string> {
+  /**
+   * Holdes utenfor sammenligningen: det bakgrunnsprodusentene selv skriver (hendelser de åpner og oppdaterer, med revisjon; merket med produsenten som opphav), og revisjonsraden for et AVSLÅTT uautentisert
+   * innrulleringsforsøk (`/devices/register` med offerets påståtte identitet skal avslås og revideres i offerets tenant).
+   */
+  function withoutExpectedRows(rows: Map<string, string>): Map<string, string> {
     const parsed = (table: string): Array<Record<string, unknown>> => (rows.get(table) ?? "").split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as Record<string, unknown>);
     const opened = new Set(parsed("incident_transitions").filter((row) => row["actor_kind"] === "producer" && row["from_status"] === null).map((row) => row["incident_id"]));
-    const audits = new Set(parsed("audit_events").filter((row) => (row["payload"] as Record<string, unknown> | null)?.["actor_kind"] === "producer").map((row) => row["audit_id"]));
+    const deniedEnrollment = (row: Record<string, unknown>): boolean => row["type"] === "device.enrollment_denied" && row["decision"] === "DENY";
+    const audits = new Set(parsed("audit_events").filter((row) => (row["payload"] as Record<string, unknown> | null)?.["actor_kind"] === "producer" || deniedEnrollment(row)).map((row) => row["audit_id"]));
     const produced: Readonly<Record<string, (row: Record<string, unknown>) => boolean>> = {
       incidents: (row) => opened.has(row["incident_id"]),
       incident_transitions: (row) => row["actor_kind"] === "producer",
@@ -189,8 +223,8 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
   }
 
   function changedTables(rawBefore: Map<string, string>, rawAfter: Map<string, string>): string[] {
-    const before = withoutProducerRows(rawBefore);
-    const after = withoutProducerRows(rawAfter);
+    const before = withoutExpectedRows(rawBefore);
+    const after = withoutExpectedRows(rawAfter);
     return [...after.keys()].filter((table) => !BACKGROUND_TABLES.has(table) && before.get(table) !== after.get(table)).map((table) => {
       const was = new Set((before.get(table) ?? "").split("\n"));
       const now = new Set((after.get(table) ?? "").split("\n"));
@@ -224,21 +258,26 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
   }
 
   /**
-   * Kjør rutesondene for `actor` mot hver av ofrene. `select` velger kroppene (eieren: kun lesing). De offentlige sidene bærer ingen identitet (samme svar uansett hvem som spør, og de kan skrive anonyme
-   * påloggingsforsøk i eierens tenant): de prøves FØR `beforeIdentified`, så tilstandsbildet av andres rader tas etter dem.
+   * Kjør rutesondene for `actor` mot hver av ofrene. `select` velger kroppene (eieren: kun lesing), `paths` velger rutene (gjenopprettingsrutene har sitt eget, siste sveip). De offentlige sidene bærer ingen
+   * identitet (samme svar uansett hvem som spør, og de kan skrive anonyme påloggingsforsøk i eierens tenant): de prøves FØR `beforeIdentified`, så tilstandsbildet av andres rader tas etter dem.
    */
-  async function probeRoutes(actor: Actor, victims: readonly Actor[], select: (entry: ProbeBody) => boolean, beforeIdentified?: () => Promise<void>): Promise<Report> {
+  async function probeRoutes(actor: Actor, victims: readonly Actor[], select: (entry: ProbeBody) => boolean, beforeIdentified?: () => Promise<void>, paths: (path: string) => boolean = (path) => !isRecovery(path)): Promise<Report> {
     const report: Report = { problems: [], seenOwn: new Set(), statuses: new Map() };
-    const note = (path: string, sent: string, result: { status: number; text: string }, entry: ProbeBody | undefined): void => {
+    const note = (path: string, sent: string, result: { status: number; text: string }, entry: ProbeBody | undefined, victim?: Actor): void => {
+      // ORG og A er samme person: en sonde mot «seg selv» svarer `self_target` (et domeneavslag); mot en annen person prøves tilgangen.
+      const selfTarget = victim?.personId === actor.personId && result.text.includes('"reason":"self_target"');
       report.statuses.set(path, [...(report.statuses.get(path) ?? []), result.status]);
       if (actor.markers.some((marker) => result.text.includes(marker))) report.seenOwn.add(path);
       const where = `${actor.key} ${path} -> ${result.status} ${result.text.slice(0, 200)}`;
-      // 503 er bare gyldig for leverandør-webhookene som registeret gir unntak (ingen egen konto). `acquire_logs` svarer 502 på et nekt fra credential-bindingen (verktøyet er eierens): det er en nekting.
-      const denied502 = path === "/incidents/evidence/acquire_logs" && result.status === 502 && result.text.includes("credential_not_bound_to_identity");
+      // 503 er bare gyldig for leverandør-webhookene som registeret gir unntak (ingen egen konto). `acquire_logs` og GitHub-inntaket svarer 502 på et nekt fra credential-bindingen (verktøyet er eierens): det er en nekting.
+      const denied502 = (path === "/incidents/evidence/acquire_logs" || path === "/deployments/ingest/github") && result.status === 502 && result.text.includes("credential_not_bound_to_identity");
       if (result.status >= 500 && !denied502 && !(result.status === 503 && /^\/webhooks\/comms\/(meta|telnyx)$/.test(path))) report.problems.push(`serverfeil: ${where}`);
       if (result.status === 429) report.problems.push(`rategrense: ${where}`);
       for (const leak of leaks(actor, sent, result.text)) report.problems.push(`${leak}: ${where}`);
-      if (entry?.global === true && actor.key !== "A" && result.status < 400) report.problems.push(`global virkning ikke nektet: ${where}`);
+      const personBound = actor.key === "ORG" && PERSON_BOUND_OWNER_ACTIONS.has(path);
+      if (entry?.global === true && actor.key !== "A" && !personBound && result.status < 400) report.problems.push(`global virkning ikke nektet: ${where}`);
+      if (result.text.includes("reauthorization_required")) report.problems.push(`grantet virker ikke (nektelsen beviser ingenting): ${where}`);
+      if (!selfTarget && refusedOnShape(path, result.status, result.text)) report.problems.push(`avslag på formen (nektelsen beviser ingenting): ${where}`);
     };
     const get = async (path: string, headers: Record<string, string>): Promise<void> => {
       const res = await throttled(async () => {
@@ -248,7 +287,7 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
       // De offentlige sidene bærer med vilje eierens tenant- og person-id i `jarvis-owner`-merket (klienten trenger dem for å be om grant): bare det merket holdes utenfor.
       note(path, "", { status: res.status, text: res.text.replace(/<meta name="jarvis-owner"[^>]*>/g, "") }, undefined);
     };
-    const ordered = Object.entries(PROBES).sort(([a], [b]) => a.localeCompare(b));
+    const ordered = Object.entries(PROBES).filter(([path]) => paths(path)).sort(([a], [b]) => a.localeCompare(b));
     for (const [path, probe] of ordered) {
       if (probe.get === "public") await get(path, {});
     }
@@ -260,6 +299,8 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
         for (const entry of probe.post ?? []) {
           if ((entry.global === true) !== global || !select(entry)) continue;
           for (const victim of victims) {
+            // Å bytte til sin EGEN andre tenant er medlemskap (ORG er eieren selv), ikke kryss-tenant: sonden mot egen person hoppes over.
+            if (path === "/session/switch-org" && victim.personId === actor.personId) continue;
             const body = entry.body(victim);
             const key = JSON.stringify(body);
             if (sent.has(key)) continue;
@@ -267,7 +308,7 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
             const grant = path.startsWith("/personal/family/") ? actor.sharedGrant : actor.grant;
             const headers: Record<string, string> = probe.auth === "bearer" ? { authorization: `Bearer ${grant}` } : {};
             const res = await throttled(() => actor.device.post(path, probe.auth === "grant" ? { grant_token: grant, ...body } : body, headers));
-            note(path, key, res, entry);
+            note(path, key, res, entry, victim);
           }
         }
       }
@@ -318,6 +359,19 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
     return rows
       .filter((row) => row["type"] === "tool.executed" || row["type"] === "tool.denied")
       .map((row) => `${row["type"] === "tool.executed" ? "utført" : "nektet"} ${String(row["tool_id"])}.${String(row["action"])}`);
+  }
+
+  /** Grantet virker fortsatt (egen hendelse leses): ellers var nektelsene i sveipet tomme bevis. */
+  async function expectGrantAlive(actor: Actor, grant: string = actor.grant): Promise<void> {
+    const res = await throttled(() => actor.device.post("/incidents/list", { grant_token: grant, status: "all" }));
+    expect(res.status, `${actor.key}: grantet virker ikke: ${res.text.slice(0, 300)}`).toBe(200);
+    expect(res.text, actor.key).toContain(MARK[actor.key]);
+  }
+
+  /** De globale eierkontrollene (kill switch, frys, tilbakekall, infra-modus) slik de står i databasen. */
+  async function ownerControls(): Promise<string[]> {
+    const rows = (await system.db.adminPool.query("SELECT control_kind, control_target FROM owner_control_state ORDER BY 1, 2")).rows as Array<{ control_kind: string; control_target: string }>;
+    return rows.map((row) => `${row.control_kind}:${row.control_target}`);
   }
 
   /** Eierens egne data hos leverandørene (epost, kalender, filer, saker): bærer A sine markører, så en annen tenant som får dem i sitt modellkall felles. */
@@ -379,6 +433,7 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
 
   flow.step("hver av de tre tenant-kontekstene oppretter data med egne markører (minne, karantene, hendelser, mål, økonomi, familie, kommunikasjon, jobb, kunnskap)", async () => {
     expect([...sourcedRoutes()].filter((path) => !(path in PROBES)), "ruter uten sonde").toEqual([]);
+    await firstKnowledgeSync(system, worker, "alfa.md");
     for (const actor of [actorA, actorOrg, actorB]) await writeMemory(actor);
     for (const actor of [actorA, actorOrg, actorB]) {
       remember(actor, "incident", await post(actor, "/incidents/create", { title: `Hendelse ${MARK[actor.key]}`, severity: "low" }), "incident_id");
@@ -469,6 +524,7 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
     const victims = [actorA, actorOrg];
     let before = new Map<string, string>();
     const calls = vendorCalls();
+    const controls = await ownerControls();
     const report = await probeRoutes(actorB, victims, () => true, async () => {
       before = await snapshot(victims.map((v) => v.tenantId));
     });
@@ -477,14 +533,18 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
     expect(changedTables(before, await snapshot(victims.map((v) => v.tenantId)))).toEqual([]);
     expect(vendorCalls()).toEqual(calls);
     expect(alertLeaks(actorB)).toEqual([]);
+    for (const path of PERSON_BOUND_OWNER_ACTIONS) expect(report.statuses.get(path), path).toEqual([403]);
+    expect(await ownerControls(), "B endrer ingen eierkontroll").toEqual(controls);
     for (const path of ["/memory/proposals", "/incidents/list"]) expect([...report.seenOwn], "B ser sine egne ting (ellers beviser fraværet ingenting)").toContain(path);
+    await expectGrantAlive(actorB);
   }, 300_000);
 
-  flow.negative("ORG (eieren i bedriftstenanten) prøver alle ruter med A- og B-id-er: ingen lekkasje mellom tenantene, andres rader uendret, ingen eierhandlinger", async () => {
+  flow.negative("ORG (eieren i bedriftstenanten) prøver alle ruter med A- og B-id-er: ingen lekkasje mellom tenantene, andres rader uendret, ingen eierhandlinger utenom de personbundne (pause/degrade/resume)", async () => {
     await modelIdle(system);
     const victims = [actorA, actorB];
     let before = new Map<string, string>();
     const calls = vendorCalls();
+    const controls = await ownerControls();
     const report = await probeRoutes(actorOrg, victims, () => true, async () => {
       before = await snapshot(victims.map((v) => v.tenantId));
     });
@@ -493,7 +553,12 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
     expect(changedTables(before, await snapshot(victims.map((v) => v.tenantId)))).toEqual([]);
     expect(vendorCalls()).toEqual(calls);
     expect(alertLeaks(actorOrg)).toEqual([]);
+    for (const path of PERSON_BOUND_OWNER_ACTIONS) expect(report.statuses.get(path), path).toEqual([200]);
+    // Sveipet degraderte, pauset og gjenopptok selv: modusen og de øvrige eierkontrollene er som før (eierens egen status bekrefter det).
+    expect(await ownerControls(), "driftsmodusen er gjenopprettet").toEqual(controls);
+    expect((await post(actorA, "/infra/status", {})).body).toMatchObject({ infra_mode: { mode: "NORMAL" } });
     for (const path of ["/memory/proposals", "/incidents/list"]) expect([...report.seenOwn]).toContain(path);
+    await expectGrantAlive(actorOrg);
   }, 300_000);
 
   flow.tenantProbe("A (eieren i egen tenant) leser alle ruter med B- og ORG-id-er: selv eieren ser ikke andre tenanters data gjennom sin egen kontekst", async () => {
@@ -507,16 +572,40 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
     expect(report.problems).toEqual([]);
     expect(changedTables(before, await snapshot(victims.map((v) => v.tenantId)))).toEqual([]);
     for (const path of ["/memory/proposals", "/incidents/list", "/governance/query", "/personal/family/lists"]) expect([...report.seenOwn]).toContain(path);
+    await expectGrantAlive(actorA);
   }, 300_000);
 
-  flow.negative("enhetsnøkkelen til B gir aldri grant i A sin tenant eller bedriftstenanten, og B kan ikke bytte til dem", async () => {
+  flow.negative("enhetsnøkkelen til B gir aldri grant i A sin tenant eller bedriftstenanten, og B kan ikke bytte til dem (med et ferskt, virkende grant)", async () => {
+    const fresh = await actorB.device.authorize({ channel: "web" });
+    await expectGrantAlive(actorB, fresh);
     for (const victim of [actorA, actorOrg]) {
       const attempt = await actorB.device.tryAuthorizeAs({ tenantId: victim.tenantId, personId: victim.personId, memorySpaceId: "personal", name: victim.key });
       expect(attempt.ok, victim.key).toBe(false);
-      const switched = await post(actorB, "/session/switch-org", { target_tenant_id: victim.tenantId });
-      expect(switched.status, `${victim.key}: ${switched.text}`).toBeGreaterThanOrEqual(400);
+      const switched = await throttled(() => actorB.device.post("/session/switch-org", { grant_token: fresh, target_tenant_id: victim.tenantId }));
+      expect(switched.status, `${victim.key}: ${switched.text}`).toBe(403);
+      expect(switched.body, victim.key).toMatchObject({ error: "switch_denied" });
     }
   }, 60_000);
+
+  flow.negative("gjenopprettingsrutene prøves helt sist: ingen lekkasje og ingen andres rader endret, og en egen forespørsel nedgraderer bare avsenderens enheter", async () => {
+    await modelIdle(system);
+    const calls = vendorCalls();
+    for (const actor of [actorB, actorOrg]) {
+      const victims = [actorA, actorB, actorOrg].filter((other) => other.key !== actor.key);
+      let before = new Map<string, string>();
+      const report = await probeRoutes(actor, victims, () => true, async () => {
+        before = await snapshot(victims.map((v) => v.tenantId));
+      }, isRecovery);
+      expect(report.problems).toEqual([]);
+      expect(changedTables(before, await snapshot(victims.map((v) => v.tenantId)))).toEqual([]);
+      expect(report.statuses.get("/recovery/request"), `${actor.key}: egen forespørsel tas imot`).toEqual([202]);
+      expect(alertLeaks(actor)).toEqual([]);
+      const downgraded = await post(actor, "/incidents/list", { status: "all" });
+      expect(downgraded.text, `${actor.key}: virkningen er ekte`).toContain("reauthorization_required");
+    }
+    expect(vendorCalls()).toEqual(calls);
+    await expectGrantAlive(actorA);
+  }, 120_000);
 
   flow.step("til slutt: databasen isolerer hver tabell, alle prosesser lever, arbeidstreet er urørt, ingen uventet utgående trafikk, ingen hemmeligheter i logg og bare forventede feillinjer", async () => {
     await modelIdle(system);
