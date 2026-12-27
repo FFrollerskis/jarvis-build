@@ -245,6 +245,7 @@ export class SlackAdapter implements ChannelAdapter {
 /**
  * Discord REST v10: opprett (`POST /channels/{id}/messages`), rediger (`PATCH`), slett (`DELETE`; egen melding trenger ikke MANAGE_MESSAGES - kun andres), reaksjon (`PUT .../reactions/{emoji}/@me`).
  * Omtale-parsing er ALLTID av (`allowed_mentions: { parse: [] }`): en modellstyrt tekst kan aldri kringkaste @everyone/@here. UVERIFISERT i denne økten: eksakte tillatelsesbit for reaksjon (READ_MESSAGE_HISTORY + ADD_REACTIONS).
+ * WP-SECFIX29: lenkeforhåndsvisning er ALLTID av (`flags` med SUPPRESS_EMBEDS = 4), også ved redigering, så en lenke i teksten ikke hentes av leverandøren (bitverdien og feltet er NOT VERIFIED mot dokumentasjonen).
  */
 export class DiscordAdapter implements ChannelAdapter {
   readonly provider = "discord" as const;
@@ -261,7 +262,7 @@ export class DiscordAdapter implements ChannelAdapter {
   }
 
   async send(request: AdapterSend, token: string): Promise<AdapterResult> {
-    const body: Record<string, unknown> = { content: request.text, allowed_mentions: { parse: [] } };
+    const body: Record<string, unknown> = { content: request.text, allowed_mentions: { parse: [] }, flags: 4 };
     if (request.thread_ref !== null) body["message_reference"] = { message_id: request.thread_ref, fail_if_not_exists: false };
     const res = await this.mutate("POST", `/channels/${encodePathSegment(request.recipient, "channel")}/messages`, token, body);
     const id = res.json?.["id"];
@@ -270,7 +271,7 @@ export class DiscordAdapter implements ChannelAdapter {
   }
 
   async edit(request: AdapterTarget & { target_message_id: string; text: string }, token: string): Promise<AdapterResult> {
-    await this.mutate("PATCH", `/channels/${encodePathSegment(request.recipient, "channel")}/messages/${encodePathSegment(request.target_message_id, "message")}`, token, { content: request.text, allowed_mentions: { parse: [] } });
+    await this.mutate("PATCH", `/channels/${encodePathSegment(request.recipient, "channel")}/messages/${encodePathSegment(request.target_message_id, "message")}`, token, { content: request.text, allowed_mentions: { parse: [] }, flags: 4 });
     return { provider_message_id: request.target_message_id };
   }
 
