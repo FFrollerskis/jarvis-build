@@ -288,6 +288,27 @@ function pausedWriter(): { writer: MemoryWriter; reached: Promise<void>; release
   return { writer: new MemoryWriter(pool, embeddings, extractor, policy), reached, release };
 }
 
+/** En skriver der `between` kjøres rett før ugyldiggjøringen leser raden `itemId`, altså etter at «glem» har slått opp de gjeldende radene. */
+function interruptedWriter(itemId: string, between: () => Promise<unknown>): { writer: MemoryWriter; interrupted: () => boolean } {
+  let fired = false;
+  const pool = {
+    connect: async () => {
+      const client = await app.connect();
+      return {
+        query: async (text: string, values?: unknown[]) => {
+          if (!fired && values?.[0] === itemId && text.includes("SELECT version, subject, content, valid_from, sensitivity FROM memory_items")) {
+            fired = true;
+            await between();
+          }
+          return client.query(text, values);
+        },
+        release: (err?: Error) => client.release(err)
+      } as unknown as pg.PoolClient;
+    }
+  } as unknown as pg.Pool;
+  return { writer: new MemoryWriter(pool, embeddings, extractor, policy), interrupted: () => fired };
+}
+
 /** Venter til en lås av denne typen ikke er gitt: `advisory` = skrivingen står i kø, `transactionid` = den venter på en radlås. */
 async function untilWaiting(locktype: "advisory" | "transactionid"): Promise<void> {
   const deadline = Date.now() + 20_000;
@@ -650,6 +671,42 @@ describe("«glem» etter dagskonsolideringen", { timeout: 120_000 }, () => {
     expect(await lastInvalidation(sibling)).toBe("owner_negation");
     await eraseB();
     expect(await statuses([main, sibling])).toEqual({ [main]: "invalidated", [sibling]: "invalidated" });
+  });
+
+  const archive = (space: MemorySpace, id: string) => writer.invalidate(identity("system-memory-retention", space), space, id, "consolidated_into_daily_summary");
+
+  it("arkiveres en rad mens «glem» pågår, føres glemselen på den likevel, og de andre radene tas med", async () => {
+    const day = "2026-03-04";
+    const main = await episodic(A, "business", day, "lykt", "Vi har en lykt i boden.");
+    const sibling = await approved("business", day, "lykt", "Lykta er blå.");
+    const door = await episodic(B, "business", day, "lykt", "Jeg har en lykt i gangen.");
+    // Konsolideringen tar hovedraden etter oppslaget, før den ugyldiggjøres.
+    const racing = interruptedWriter(main, async () => {
+      await summaries.generateDaily(identity("system-memory-retention", "business"), "business", day);
+      await archive("business", main);
+    });
+    expect(await racing.writer.invalidateBySubject(identity(A, "business"), "business", "episodic", "lykt", "owner_negation")).toEqual({ op: "INVALIDATE", memory_item_id: sibling });
+    expect(racing.interrupted()).toBe(true);
+    for (const id of [main, sibling]) expect(await lastInvalidation(id)).toBe("owner_negation");
+    expect((await crossAudit(door)).map((a) => a.type)).not.toContain("memory.cross_person_negation");
+    await eraseB();
+    expect(await statuses([main, sibling])).toEqual({ [main]: "invalidated", [sibling]: "invalidated" });
+  });
+
+  it("er den eneste gjeldende raden arkivert underveis, svarer «glem» likevel at den er glemt", async () => {
+    const only = (await tell(A, "home", "stige", "Stigen henger i boden.")).memory_item_id;
+    const racing = interruptedWriter(only, () => archive("home", only));
+    expect(await racing.writer.invalidateBySubject(identity(A, "home"), "home", "semantic", "stige", "owner_negation")).toEqual({ op: "INVALIDATE", memory_item_id: only });
+    expect(racing.interrupted()).toBe(true);
+    expect(await lastInvalidation(only)).toBe("owner_negation");
+  });
+
+  it("andre feil under «glem» kastes videre, og resten av radene røres ikke", async () => {
+    const main = (await tell(A, "home", "bøtte", "Bøtta står i gangen.")).memory_item_id;
+    const sibling = await approved("home", "2026-03-06", "bøtte", "Bøtta er rød.", "semantic");
+    const failing = interruptedWriter(main, () => Promise.reject(new Error("lageret svarer ikke")));
+    await expect(failing.writer.invalidateBySubject(identity(A, "home"), "home", "semantic", "bøtte", "owner_negation")).rejects.toThrow("lageret svarer ikke");
+    expect(await statuses([main, sibling])).toEqual({ [main]: "active", [sibling]: "active" });
   });
 
   it("«glem» om ett emne tar ikke egne emner som bare begynner likt", async () => {

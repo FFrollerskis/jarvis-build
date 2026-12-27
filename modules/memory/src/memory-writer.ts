@@ -315,8 +315,18 @@ export class MemoryWriter {
     // Før de aktive ugyldiggjøres, så bare radene som alt var det føres her. Andres rader merkes bare når personen ikke hadde noe gjeldende om emnet.
     const recorded = await this.forgetWithoutActiveRow(identity, space, type, subject, reason, { ...opts, flagOthers: current.length === 0 });
     const outcomes: ApplyOutcome[] = [];
-    for (const row of current) outcomes.push(await this.invalidate(identity, space, row.memory_item_id, reason, opts));
-    return outcomes[0] ?? recorded;
+    let archivedMeanwhile = false;
+    for (const row of current) {
+      try {
+        outcomes.push(await this.invalidate(identity, space, row.memory_item_id, reason, opts));
+      } catch (err) {
+        if ((err as Error).message !== "memory_item_not_found") throw err;
+        archivedMeanwhile = true;
+      }
+    }
+    // En rad som ble arkivert etter oppslaget (av konsolideringen), er nå inaktiv: glemselen føres på den som på de andre inaktive radene.
+    const late = archivedMeanwhile ? await this.forgetWithoutActiveRow(identity, space, type, subject, reason, { ...opts, flagOthers: false }) : null;
+    return outcomes[0] ?? late ?? recorded;
   }
 
   /**
