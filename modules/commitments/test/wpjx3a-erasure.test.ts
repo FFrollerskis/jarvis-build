@@ -1,0 +1,101 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
+import { PgApprovalStore } from "@jarvis/core";
+import { LocalHashEmbedding } from "@jarvis/memory";
+import { CommitmentService, SYSTEM_COMMITMENT_IDS } from "@jarvis/commitments";
+import { ErasureService } from "../../erasure/src/erasure-service.ts";
+// Relative imports of the neighbours' sources (same precedent as the erasure tests): no new package dependency only for a test.
+import { InMemoryDeviceRegistry, KillSwitch, PolicyGateway } from "../../policy/src/index.ts";
+import { seedTenants, startCommitmentsDb, type CommitmentsDb } from "./support/db.ts";
+
+/**
+ * WP-JX3a: erasure of the three commitment tables through the REAL `ErasureService`. Space, person and tenant scope delete commitments (with their history and source links) children first, with honest
+ * counts, and leave other persons, spaces and tenants alone. Commitments of the business and project spaces are company data and survive a person erasure.
+ */
+const A = "jx3a-era-a";
+const B = "jx3a-era-b";
+const OWNER = "p-era-owner";
+const OTHER = "p-era-other";
+const TABLES = ["commitment_items", "commitment_events", "commitment_source_links"] as const;
+
+let db: CommitmentsDb;
+let erasure: ErasureService;
+let service: CommitmentService;
+
+beforeAll(async () => {
+  db = await startCommitmentsDb("jx3a-era");
+  await seedTenants(db.adminPool, [
+    { tenant_id: A, person_id: OWNER },
+    { tenant_id: B, person_id: OWNER },
+    { tenant_id: A, person_id: OTHER }
+  ]);
+  for (const [tenant, space] of [[A, "business"], [A, "personal"], [A, "health"], [B, "business"]] as const) {
+    await db.adminPool.query("INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ($1, $2, $3)", [`ms-${tenant}-${space}`, tenant, space]);
+  }
+  const policy = new PolicyGateway({
+    devices: new InMemoryDeviceRegistry(), nonces: new PgApprovalStore(db.appPool), killSwitch: new KillSwitch(), authority: { owner_person_id: OWNER, owner_tenants: [A, B] }
+  });
+  erasure = new ErasureService(db.appPool, policy, new LocalHashEmbedding());
+  service = new CommitmentService({ pool: db.appPool });
+}, 240_000);
+
+afterAll(async () => {
+  await db?.stop();
+}, 60_000);
+
+/** One commitment with a second history event and one source link; returns its id. */
+async function seed(tenant: string, space: MemorySpace, person: string, name: string): Promise<string> {
+  const context = { tenant_id: tenant, memory_spaces: [space], actor_kind: "owner" as const, actor_person_id: person };
+  const created = await service.create(context, { idempotency_key: `era-${name}`, channel: "web", memory_space_id: space, kind: "commitment", title: `Tittel ${name}` });
+  if (!created.ok) throw new Error(created.code);
+  const done = await service.complete(context, { idempotency_key: `era-${name}-done`, channel: "web", commitment_id: created.commitment_id });
+  if (!done.ok) throw new Error(done.code);
+  await db.adminPool.query(
+    "INSERT INTO commitment_source_links (link_id, tenant_id, commitment_id, memory_space_id, source_kind, source_id, role) VALUES ($1, $2, $3, $4, 'memory_item', $5, 'provenance')",
+    [SYSTEM_COMMITMENT_IDS.eventId().replace("cme_", "cml_"), tenant, created.commitment_id, space, `mem-${name}`]
+  );
+  return created.commitment_id;
+}
+
+const rowsOf = async (id: string): Promise<number[]> =>
+  Promise.all(TABLES.map(async (table) => (await db.adminPool.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE commitment_id = $1`, [id])).rows[0]!.n));
+const FULL = [1, 2, 1];
+const GONE = [0, 0, 0];
+const identity = (tenant: string, person: string = OWNER): IdentityContext => ({
+  person_id: person, tenant_id: tenant, memory_space_id: "personal", session_id: "sess-era", device_id: "jarvis-core", channel: "api", auth_strength: "active"
+});
+const erase = (tenant: string, scope: Parameters<ErasureService["executeErasure"]>[0]["scope"]) => erasure.executeErasure({ scope, requestId: `req-jx3a-${randomUUID()}`, identity: identity(tenant) });
+
+describe("sletting av forpliktelser", () => {
+  it("memory_space: rommets forpliktelser forsvinner (lenker, hendelser, forpliktelse) med tellinger lik forhåndsvisningen; andre rom og tenants består", async () => {
+    const gone = [await seed(A, "business", OWNER, "s1"), await seed(A, "business", OTHER, "s2")];
+    const kept = [await seed(A, "personal", OWNER, "s3"), await seed(B, "business", OWNER, "s4")];
+    const scope = { type: "memory_space" as const, tenant_id: A, memory_space_id: "business" as const };
+    const preview = await erasure.previewErasure(scope);
+    expect(preview.affected).toMatchObject({ commitment_items: 2, commitment_events: 4, commitment_source_links: 2 });
+    const result = await erase(A, scope);
+    expect(result).toMatchObject({ status: "completed", record_counts: { commitment_items: 2, commitment_events: 4, commitment_source_links: 2 } });
+    for (const id of gone) expect(await rowsOf(id)).toEqual(GONE);
+    for (const id of kept) expect(await rowsOf(id)).toEqual(FULL);
+  });
+
+  it("person: egne forpliktelser i private rom (også helse) slettes; virksomhetens, andres og andre tenanters består", async () => {
+    const gone = [await seed(A, "personal", OWNER, "p1"), await seed(A, "health", OWNER, "p2")];
+    const kept = [await seed(A, "business", OWNER, "p3"), await seed(A, "personal", OTHER, "p4"), await seed(B, "business", OWNER, "p5")];
+    const result = await erase(A, { type: "person", tenant_id: A, person_id: OWNER });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe("completed");
+    for (const id of gone) expect(await rowsOf(id), id).toEqual(GONE);
+    for (const id of kept) expect(await rowsOf(id), id).toEqual(FULL);
+  });
+
+  it("tenant: alt i tenanten forsvinner, den andre tenanten består", async () => {
+    const gone = [await seed(A, "business", OWNER, "t1"), await seed(A, "personal", OTHER, "t2")];
+    const kept = [await seed(B, "business", OWNER, "t3")];
+    const result = await erase(A, { type: "tenant", tenant_id: A });
+    expect(result.status).toBe("completed");
+    for (const id of gone) expect(await rowsOf(id)).toEqual(GONE);
+    for (const id of kept) expect(await rowsOf(id)).toEqual(FULL);
+  });
+});

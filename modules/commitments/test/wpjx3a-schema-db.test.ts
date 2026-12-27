@@ -1,4 +1,7 @@
 import { readFileSync } from "node:fs";
+import { copyFile, mkdtemp, readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -120,6 +123,27 @@ async function move(id: string, from: CommitmentState, to: CommitmentState, type
   });
 }
 const inA = <T>(fn: () => Promise<T>): Promise<T> => inContext(app, A, ["business"], fn);
+
+describe("migrasjonen går oppå en eksisterende base (fersk base er dekket av oppsettet)", () => {
+  it("en base med alle andre migrasjoner får kun 220 når den kjøres på nytt", async () => {
+    const source = fileURLToPath(new URL("../../core/src/db/migrations/", import.meta.url));
+    const without = await mkdtemp(join(tmpdir(), "jx3a-migrations-"));
+    for (const name of await readdir(source)) if (name !== "220_commitment_core.sql") await copyFile(join(source, name), join(without, name));
+    await db.adminPool.query("CREATE DATABASE jx3a_upgrade");
+    const pool = new pg.Pool({ host: "127.0.0.1", port: db.port, database: "jx3a_upgrade", user: "postgres", password: "pw" });
+    pool.on("error", () => undefined);
+    try {
+      const first = await runMigrations(pool, without);
+      expect(first.length).toBeGreaterThan(100);
+      expect(first).not.toContain("220_commitment_core.sql");
+      expect(await runMigrations(pool)).toEqual(["220_commitment_core.sql"]);
+      const { rows } = await pool.query<{ present: boolean }>("SELECT to_regclass('commitment_items') IS NOT NULL AS present");
+      expect(rows[0]?.present).toBe(true);
+    } finally {
+      await pool.end();
+    }
+  }, 240_000);
+});
 
 describe("CHECK-ene i databasen er lik TypeScript-vokabularet", () => {
   it("overgangslisten i migrasjonen er generert av tabellen (samme liste, samme rekkefølge)", () => {
