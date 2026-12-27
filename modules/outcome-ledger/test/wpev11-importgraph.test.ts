@@ -199,6 +199,7 @@ const TABLE_NAME_MENTIONS: Readonly<Record<string, string>> = {
   "packages/contracts/test/outcome-ledger.test.ts": "kontraktstestene låser ordforrådet (eksportens kind) og avviser ukjente felt",
   "modules/erasure/src/plan.ts": "sletteplanen (Q-20) navngir de fire tabellene: sletting av rom, tenant og person er den ENESTE andre sletteveien (egen sti, barn før foreldre), og erasure kan aldri importere pakken",
   "modules/erasure/test/wpev11-outcome-ledger-erasure-db.test.ts": "erasure-testen seeder og teller radene med egne SQL-hjelpere mot tabellene (erasure kan aldri importere pakken, så testen kan ikke låne pakkens testhjelpere)",
+  "modules/erasure/test/wpsecfix24-unlisted-rooms-db.test.ts": "testen for sletting på tvers av rom teller radene i slettingens tabeller med egne SQL-oppslag (erasure kan aldri importere pakken)",
   "apps/api/test/support/wpev11-db.ts": "DB-testenes felles hjelpere teller og leser lagerets rader med rå SQL via superbrukeren (omgår RLS med vilje): lageret kan ikke selv bevise at noe IKKE ble skrevet, og tenant-isolasjonen må observeres utenfra"
 };
 /** Produksjonskode (`src`) der beregnet dynamisk lasting (`import(x)`, `require(x)`, `createRequire`) aldri er tillatt, fil -> begrunnelse. TOM. */
