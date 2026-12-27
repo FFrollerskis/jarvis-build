@@ -17,12 +17,16 @@ export interface SystemOptions {
   readonly label: string;
   /** Profil under infra/local/profiles (standard: baseline). */
   readonly profile?: string;
+  /** Ekstra env KUN til den innledende migrate-kjøringen (kun navn i `SERVICE_ENV.migrate`). */
+  readonly migrateFlags?: Readonly<Record<string, string>>;
 }
 
 export interface StartOptions {
   /** Flyt-flagg: kun navn som står i `SERVICE_ENV[service]` (valideres), overstyrer profilen. */
   readonly flags?: Readonly<Record<string, string>>;
   readonly name?: string;
+  /** Start denne prosessen med en ANNEN profil enn systemets (tilbakerulling: samme database, færre flagg). Profilens faste stderr-tillatelser legges til. */
+  readonly profile?: string;
 }
 
 export interface ApiHandle {
@@ -36,13 +40,21 @@ export interface ApiHandle {
  * Stderr-linjer en ren kjøring av profilen alltid har (alt annet på stderr er en feil, se `LogScanner.failures`). Tom standard: en profil uten
  * oppføring tillater ingenting.
  */
+const CONSTITUTION_UNSIGNED: StderrAllow = {
+  msg: "ev0_constitution_boot",
+  match: { status: "not_verified", code: "constitution_unsigned" },
+  reason: "JARVIS_ENV=dev uten signert konstitusjon; oppstarten melder dette som advarsel (stderr), og det er forventet"
+};
+
 const PROFILE_STDERR_ALLOW: Readonly<Record<string, readonly StderrAllow[]>> = {
-  baseline: [
-    {
-      msg: "ev0_constitution_boot",
-      match: { status: "not_verified", code: "constitution_unsigned" },
-      reason: "baseline kjører JARVIS_ENV=dev uten signert konstitusjon; oppstarten melder dette som advarsel (stderr), og det er forventet"
-    }
+  baseline: [CONSTITUTION_UNSIGNED],
+  full: [
+    CONSTITUTION_UNSIGNED,
+    ...["JARVIS_GOOGLE_CLIENT_ID", "JARVIS_GOOGLE_CLIENT_SECRET"].map((ref) => ({
+      msg: "credential_env_fallback_deprecated",
+      match: { ref },
+      reason: "full uten Infisical-hvelv: Google-klienten leses fra miljøet, og den dokumenterte utfasingsmeldingen er forventet"
+    }))
   ]
 };
 
@@ -110,7 +122,7 @@ export class System {
     });
     let db: SystemDb;
     try {
-      db = await SystemDb.start({ world, procs, profile, tmp, secrets: scanner });
+      db = await SystemDb.start({ world, procs, profile, tmp, secrets: scanner, ...(options.migrateFlags === undefined ? {} : { migrateFlags: options.migrateFlags }) });
     } catch (error) {
       await procs.stopAll().catch(() => undefined);
       await world.stop().catch(() => undefined);
@@ -127,15 +139,24 @@ export class System {
     return { JARVIS_TENANT_ID: this.db.owner.tenantId, JARVIS_OWNER_PERSON_ID: this.db.owner.personId, JARVIS_OWNER_NAME: this.db.owner.name };
   }
 
+  /** Profilen en prosess startes med: systemets, eller en annen (da med den profilens faste stderr-tillatelser i tillegg). */
+  #profileFor(name: string | undefined): Profile {
+    if (name === undefined || name === this.profile.name) return this.profile;
+    const profile = loadProfile(name);
+    for (const rule of PROFILE_STDERR_ALLOW[profile.name] ?? []) this.#stderrAllow.push(rule);
+    return profile;
+  }
+
   /** Ekte `main.ts`: `/live`, `/health` og `/ready` svarer 200 og loggfrasen «jarvis-api listening» er sett før start regnes som ferdig. */
   async startApi(options: StartOptions = {}): Promise<ApiHandle> {
     const started = Date.now();
     const name = options.name ?? "api";
     const traceFile = join(this.tmp, `${name}.traces.jsonl`);
+    const profile = this.#profileFor(options.profile);
     const envFor = (port: number): Record<string, string> =>
       buildServiceEnv({
         service: "api",
-        profile: this.profile,
+        profile,
         infra: this.db.infraEnv(),
         serviceEnv: { ...this.db.runtimeServiceEnv(), ...this.#ownerEnv(), JARVIS_API_PORT: String(port), JARVIS_TRACE_FILE: traceFile, ...(options.flags ?? {}) }
       });
@@ -161,7 +182,7 @@ export class System {
     const name = options.name ?? "worker";
     const env = buildServiceEnv({
       service: "worker",
-      profile: this.profile,
+      profile: this.#profileFor(options.profile),
       infra: this.db.infraEnv(),
       serviceEnv: { ...this.db.runtimeServiceEnv(), ...this.#ownerEnv(), JARVIS_TRACE_FILE: join(this.tmp, `${name}.traces.jsonl`), ...(options.flags ?? {}) }
     });

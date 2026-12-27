@@ -32,6 +32,8 @@ export interface SystemDbDeps {
   readonly tmp: string;
   /** Hvor hemmelighetene databasen lager (runtime-passord, engangsbilletter) meldes som kanarier, i samme øyeblikk de lages. */
   readonly secrets: SecretSink;
+  /** Ekstra env KUN til migrate-kjøringen (kun navn i `SERVICE_ENV.migrate`), f.eks. plattformrollens egne credentials i full-profilen. */
+  readonly migrateFlags?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -182,7 +184,7 @@ export class SystemDb {
 
   /** Den ekte `migrate`-tjenesten: migrasjoner, eier-seed (tenant/person/enheter/memory space) og runtime-rolle. */
   async migrate(): Promise<string> {
-    const output = await this.#runCli("migrate-main.ts", [], this.owner);
+    const output = await this.#runCli("migrate-main.ts", [], this.owner, this.#deps.migrateFlags ?? {});
     if (!output.includes("migrations_complete")) throw new Error(`migrate_incomplete\n${output.slice(-1500)}`);
     return output;
   }
