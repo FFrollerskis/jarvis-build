@@ -156,7 +156,8 @@ describe.each(VARIANTS)("klasse $name", ({ cls, keyed }) => {
     expect(p.seen[0]).toMatchObject({ status: "reserved", actor_person_id: OWNER, actor_session_id: "sess-s25", actor_kind: "person", task_id: "task-s25", trace_id: "trace-s25" });
     expect(p.seen[0]!.keyless_fingerprint === null).toBe(keyed);
     expect(p.seen[0]!.idempotency_key.startsWith("keyless:")).toBe(!keyed);
-    expect(await rows(tool)).toMatchObject([{ status: "succeeded", external_id: "ext-1", actor_person_id: OWNER }]);
+    // Avtrykket finnes bare mens raden kan blokkere: det fjernes når utfallet er ført.
+    expect(await rows(tool)).toMatchObject([{ status: "succeeded", external_id: "ext-1", actor_person_id: OWNER, keyless_fingerprint: null }]);
     expect(await auditCount("tool.executed", tool)).toBeGreaterThan(0);
   });
 
@@ -179,6 +180,7 @@ describe.each(VARIANTS)("klasse $name", ({ cls, keyed }) => {
     expect(p.effects).toBe(1);
     const [left] = await rows(tool);
     expect(left).toMatchObject({ status: "reserved", actor_person_id: OWNER });
+    expect(left!.keyless_fingerprint === null, "en blokkerende rad uten kallers nøkkel beholder avtrykket").toBe(keyed);
     expect(await auditCount("tool.executed", tool), "ingen rad om en bekreftet utførelse").toBe(executedBefore);
 
     await heal();
@@ -192,6 +194,7 @@ describe.each(VARIANTS)("klasse $name", ({ cls, keyed }) => {
     const queue = await listLedgerQueue(app, TENANT, g);
     expect(queue.entries.map((e) => e.idempotency_key)).toContain(left!.idempotency_key);
     expect(await resolve(g, left!.idempotency_key, "not_executed")).toMatchObject({ ok: true, to_status: "failed" });
+    expect((await rows(tool))[0]!.keyless_fingerprint, "avgjort rad beholder ikke avtrykket").toBeNull();
     expect(await run(g, tool, { a: 3 }, k)).toMatchObject({ ok: true });
     expect(p.effects).toBe(2);
   });
@@ -207,7 +210,8 @@ describe.each(VARIANTS)("klasse $name", ({ cls, keyed }) => {
     expect(p.effects).toBe(2);
   });
 
-  it("ukjent utfall (leverandøren vet ikke) blokkerer en lik skriving uten ny effekt", async () => {
+  it("ukjent utfall (leverandøren vet ikke) blokkerer en lik skriving uten ny effekt (nøkkelfri: når eieren kan avklare det)", async () => {
+    vi.stubEnv("JARVIS_TOOL_LEDGER_RECONCILE", "on");
     const p = new Provider();
     const g = make(p);
     const k = key();
@@ -253,6 +257,80 @@ describe("en lik skriving uten nøkkel", () => {
     expect(p.effects).toBe(3);
   });
 
+  it("idempotent hos leverandøren: et FØRT, ubekreftet utfall kan gjentas; uten ført utfall (spor tapt) blokkeres det likevel", async () => {
+    vi.stubEnv("JARVIS_TOOL_LEDGER_RECONCILE", "on");
+    const p = new Provider();
+    let mismatch = true;
+    const g = gateway([def("s25-idem", "D", p, { idempotent_external: true, postcondition_predicate: () => !mismatch })]);
+    expect(await run(g, "s25-idem", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    expect((await rows("s25-idem")).map((r) => r.status)).toEqual(["unverified"]);
+    mismatch = false;
+    expect(await run(g, "s25-idem", { n: 1 })).toMatchObject({ ok: true });
+    expect(p.effects).toBe(2);
+
+    await fault("audit:tool.executed");
+    expect(await run(g, "s25-idem", { n: 2 })).toMatchObject({ ok: false, reason: "postcondition_unverified:ledger_finalize_failed" });
+    await heal();
+    expect(await run(g, "s25-idem", { n: 2 })).toMatchObject({ ok: false, reason: "execution_in_flight_or_outcome_unknown" });
+    expect(p.effects).toBe(3);
+  });
+
+  it("ikke idempotent: et ført, ubekreftet utfall gir det lagrede svaret i stedet for en ny effekt, til eieren har avgjort", async () => {
+    vi.stubEnv("JARVIS_TOOL_LEDGER_RECONCILE", "on");
+    const p = new Provider();
+    const g = gateway([def("s25-unsafe", "D", p, { postcondition_predicate: () => false })]);
+    expect(await run(g, "s25-unsafe", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    expect(await run(g, "s25-unsafe", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    expect(p.effects).toBe(1);
+    expect(await auditCount("tool.postcondition_unverified", "s25-unsafe")).toBe(2);
+
+    // Sveipet gjør raden til `needs_resolution`: fortsatt blokkert.
+    await admin.query("UPDATE tool_executions SET executed_at = now() - interval '3 days' WHERE tool_id = 's25-unsafe'");
+    await sweepLedgerTenant(app, TENANT, { reservedTtlMinutes: 60, unverifiedTtlHours: 24 });
+    const [row] = await rows("s25-unsafe");
+    expect(row!.status).toBe("needs_resolution");
+    expect(await run(g, "s25-unsafe", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    expect(p.effects).toBe(1);
+    expect(await resolve(g, row!.idempotency_key, "not_executed")).toMatchObject({ ok: true });
+    expect(await run(g, "s25-unsafe", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    expect(p.effects).toBe(2);
+  });
+
+  it("uten avstemming (ingen vei til avklaring): et ført, ubekreftet utfall blokkerer ikke varig, men tapt spor gjør det", async () => {
+    const p = new Provider();
+    const g = gateway([def("s25-off", "D", p, { postcondition_predicate: () => false })]);
+    expect(await run(g, "s25-off", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    expect(await run(g, "s25-off", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    expect(p.effects).toBe(2);
+
+    await fault("audit:tool.postcondition_unverified");
+    expect(await run(g, "s25-off", { n: 2 })).toMatchObject({ ok: false, reason: "postcondition_unverified:ledger_finalize_failed" });
+    await heal();
+    expect(await run(g, "s25-off", { n: 2 })).toMatchObject({ ok: false, reason: "execution_in_flight_or_outcome_unknown" });
+    expect(p.effects).toBe(3);
+  });
+
+  it("avviser tilkoblingsporten etter reservasjonen, frigis raden", async () => {
+    const p = new Provider();
+    let deny = true;
+    const toolId = "s25-conn";
+    const adapter: ClassCAdapter = {
+      key: `${toolId}.mutate`, validate: () => null,
+      before: { reads: () => [{ id: "s", action: "read_state", parameters: {} }], judge: () => ({ block: null }), snapshot: () => ({ state: { v: 1 }, context: {} }) },
+      after: { reads: () => [{ id: "s", action: "read_state", parameters: {} }], snapshot: () => ({ state: { v: 2 }, context: {} }) },
+      expect: () => [], rollback: () => ({ kind: "compensating_action", steps: [], note: "manuelt" })
+    };
+    const reservedNow = async (): Promise<boolean> => (await rows("s25-conn")).some((r) => r.status === "reserved");
+    const connections = { mode: "enforce" as const, evaluate: async () => (deny && (await reservedNow()) ? { kind: "deny" as const, reason: "connection_unavailable" as const } : { kind: "legacy" as const }) };
+    const g = gateway([def("s25-conn", "A", p, { action: "read_state", idempotent_external: true }), def("s25-conn", "C", p, { idempotent_external: true })], { extra: { connections, classCPipeline: createClassCPipeline({ mode: "observe", adapters: [adapter] }) } });
+    expect(await run(g, "s25-conn", { n: 1 })).toMatchObject({ ok: false, reason: "connection_unavailable" });
+    expect(p.effects).toBe(0);
+    expect((await rows("s25-conn")).map((r) => [r.status, r.postcondition_reason])).toEqual([["failed", "recheck_connection_unavailable"]]);
+    deny = false;
+    expect(await run(g, "s25-conn", { n: 1 })).toMatchObject({ ok: true });
+    expect(p.effects).toBe(1);
+  });
+
   it("parametre definisjonen utelater fra digesten regnes ikke, et parameter som heter idempotency_key regnes", async () => {
     const p = new Provider();
     const g = gateway([def("s25-ex", "C", p, { digest_exclude_parameters: ["at"] })]);
@@ -262,6 +340,31 @@ describe("en lik skriving uten nøkkel", () => {
     expect(await run(g, "s25-ex", { n: 1, at: "b", idempotency_key: "intent-1" })).toMatchObject({ ok: false, reason: "execution_in_flight_or_outcome_unknown" });
     expect(await run(g, "s25-ex", { n: 1, at: "a", idempotency_key: "intent-2" })).toMatchObject({ ok: true });
     expect(p.effects).toBe(2);
+  });
+
+  it("en idempotent handling med domenets egen nøkkel blant parametrene behandles som nøklet: samtidige og gjentatte kall går til domenet", async () => {
+    const p = new Provider();
+    let release!: () => void;
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => { entered = r; });
+    p.gate = new Promise<void>((r) => { release = r; });
+    p.entered = entered;
+    const g = gateway([def("s25-domain", "B", p, { idempotent_external: true })]);
+    const params = { n: 1, idempotency_key: "intent-domain-1" };
+    const first = run(g, "s25-domain", params);
+    await inside;
+    p.entered = undefined;
+    const second = run(g, "s25-domain", params);
+    release();
+    p.gate = undefined;
+    expect(await Promise.all([first, second])).toMatchObject([{ ok: true }, { ok: true }]);
+
+    await fault("audit:tool.executed");
+    expect(await run(g, "s25-domain", params)).toMatchObject({ ok: false, reason: "postcondition_unverified:ledger_finalize_failed" });
+    await heal();
+    expect(await run(g, "s25-domain", params)).toMatchObject({ ok: true });
+    expect(p.effects).toBe(4);
+    expect((await rows("s25-domain")).map((r) => r.keyless_fingerprint)).toEqual([null, null, null, null]);
   });
 
   it("sikkerhetsbrytere blokkeres aldri av et tidligere forsøk", async () => {
@@ -311,7 +414,7 @@ describe("en lik skriving uten nøkkel", () => {
     const inside = new Promise<void>((r) => { entered = r; });
     p.gate = new Promise<void>((r) => { release = r; });
     p.entered = entered;
-    const g = gateway([def("s25-sweep", "B", p)]);
+    const g = gateway([def("s25-sweep", "B", p, { idempotent_external: true })]);
     const first = run(g, "s25-sweep", { n: 1 });
     await inside;
     await admin.query("UPDATE tool_executions SET executed_at = now() - interval '2 hours' WHERE tool_id = 's25-sweep'");
@@ -380,21 +483,29 @@ describe("re-arm, avsender og nøstede kall", () => {
   });
 
   /** Et ytre skrivekall hvis transport kaller gatewayen på nytt og kaster det gatewayen svarte, slik de ekte wrapperne gjør (`new Error(reason)`, eller en feil med `.reason`). */
-  const nested = (mode: "message" | "reason") => {
+  type NestedMode = "message" | "wrapped" | "reason";
+  const nested = (mode: NestedMode, outerClass: "A" | "B" = "B") => {
     const inner = new Provider();
     let g!: ToolGateway;
     const outerTransport: ToolTransport = {
       async invoke() {
         const r = await run(g, "s25-inner", { n: 1 });
-        if (!r.ok) throw mode === "message" ? new Error(r.reason) : Object.assign(new Error(`denied:act:${r.reason}`), { reason: r.reason });
-        return {};
+        if (r.ok) return {};
+        if (mode === "reason") throw Object.assign(new Error("denied"), { reason: r.reason });
+        throw new Error(mode === "wrapped" ? `executive_denied:act:${r.reason}` : r.reason);
       }
     };
-    g = gateway([def("s25-outer", "B", outerTransport), def("s25-inner", "B", inner)]);
+    g = gateway([def("s25-outer", outerClass, outerTransport), def("s25-inner", "B", inner)]);
     return { g, inner };
   };
 
-  it.each(["message", "reason"] as const)("nøstet kall som ikke fikk sporet ferdigstilt (%s) gjør det ytre ubekreftet, aldri «feilet», og utføres ikke på nytt", async (mode) => {
+  it("en lesende wrapper beholder sin vanlige feil", async () => {
+    const { g } = nested("message", "A");
+    await fault("audit:tool.executed:s25-inner");
+    expect(await run(g, "s25-outer", { n: 1 })).toEqual({ ok: false, reason: "tool_failed:postcondition_unverified:ledger_finalize_failed" });
+  });
+
+  it.each(["message", "wrapped", "reason"] as const)("nøstet kall som ikke fikk sporet ferdigstilt (%s) gjør det ytre ubekreftet, aldri «feilet», og utføres ikke på nytt", async (mode) => {
     const { g, inner } = nested(mode);
     await fault("audit:tool.executed:s25-inner");
     const first = await run(g, "s25-outer", { n: 1 }, `outer-${mode}`);

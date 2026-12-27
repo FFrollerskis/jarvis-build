@@ -11,8 +11,11 @@ export const KEYLESS_KEY_PREFIX = "keyless:";
 
 export const newKeylessReservationKey = (): string => `${KEYLESS_KEY_PREFIX}${randomUUID()}`;
 
-/** Statusene der utfallet av forsøket ikke er avklart. Samme liste som den delvise unike indeksen i migrasjon 319. */
-export const UNRESOLVED_LEDGER_STATUSES = "('reserved', 'unverified', 'unknown_outcome', 'needs_resolution')";
+/**
+ * Radene som hindrer en lik skriving uten nøkkel: forsøk uten ført utfall (pågår, eller ferdigstillingen feilet, også etter sveipet), og et ført men ubekreftet utfall når raden ble merket slik (`keyless_block_unverified`:
+ * en gjentakelse kan gi en ny effekt, og avstemmingen er på så eieren kan avklare). Samme predikat som den delvise unike indeksen i migrasjon 319.
+ */
+export const BLOCKING_KEYLESS_ROWS = "(status IN ('reserved', 'unknown_outcome') OR (keyless_block_unverified AND status IN ('unverified', 'needs_resolution')))";
 
 /** Transaksjonslokalt: triggeren på `tool_executions` stempler raden med hvem som reserverte den. Må kjøres i SAMME transaksjon som INSERT eller re-arm. */
 export async function stampLedgerActor(client: pg.PoolClient, identity: IdentityContext, corr: { task_id?: string; trace_id?: string }): Promise<void> {

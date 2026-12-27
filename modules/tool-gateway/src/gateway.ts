@@ -20,7 +20,7 @@ import {
   IDEMPOTENCY_KEY_INVALID_PREFIX, IDEMPOTENCY_KEY_REQUIRED, IDEMPOTENCY_KEY_REUSE_MISMATCH, REQUEST_DIGEST_INVALID_PREFIX, digestForRequest, idempotencyKeyProblem, judgeKeyReuse, requestDigestMode, shortFingerprint, type RequestDigestMode
 } from "./request-digest-gate.ts";
 import { LEDGER_FINALIZE_LOST, RESERVED_AT_RETURNING, ledgerReconcileFlagOn, reservedAtGuard, reservedAtOf } from "./ledger-reservation.ts";
-import { UNRESOLVED_LEDGER_STATUSES, keylessFingerprint, newKeylessReservationKey, stampLedgerActor } from "./ledger-trail.ts";
+import { BLOCKING_KEYLESS_ROWS, keylessFingerprint, newKeylessReservationKey, stampLedgerActor } from "./ledger-trail.ts";
 import { isSelfRecoveryAction, type OwnerControls, type PolicyGateway } from "@jarvis/policy";
 import { connectionDenial, type ConnectionGate } from "./connection-gate.ts";
 import { anyConnectorRefRevoked } from "./credential-groups.ts";
@@ -1481,19 +1481,24 @@ export class ToolGateway {
     if (reservationKey !== undefined && ledgerKey === undefined) {
       const refused = await withTenantTransaction<ToolResult | null>(this.pool, tenantId, async (client) => {
         await stampLedgerActor(client, request.identity, corr);
-        const fingerprint = keylessFingerprint(request, definition.digest_exclude_parameters);
+        // En idempotent handling med domenets egen nøkkel blant parametrene (finans, salgsløpet) er et nøklet kall: domenet gir høyst én effekt per nøkkel, så samtidige og gjentatte kall skal ikke stoppes her.
+        const domainKey = request.parameters["idempotency_key"];
+        const domainDeduped = definition.idempotent_external && typeof domainKey === "string" && domainKey !== "";
+        const fingerprint = domainDeduped ? null : keylessFingerprint(request, definition.digest_exclude_parameters);
+        // Et ført, ubekreftet utfall blokkerer bare der en gjentakelse kan gi en ny effekt OG eieren kan avklare det (avstemmingen på); ellers ville blokken vært varig.
+        const blockUnverified = !definition.idempotent_external && ledgerReconcileFlagOn();
         const inserted = await client.query(
-          `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, before_state, keyless_fingerprint)
-           VALUES ($1, $2, $3, $4, 'reserved', $5, $6) ON CONFLICT DO NOTHING${returning}`,
-          [tenantId, reservationKey, request.tool_id, request.action, JSON.stringify(redactFreeText(beforeState)), fingerprint]
+          `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, before_state, keyless_fingerprint, keyless_block_unverified)
+           VALUES ($1, $2, $3, $4, 'reserved', $5, $6, $7) ON CONFLICT DO NOTHING${returning}`,
+          [tenantId, reservationKey, request.tool_id, request.action, JSON.stringify(redactFreeText(beforeState)), fingerprint, blockUnverified]
         );
         if (inserted.rowCount === 1) {
           reservation.at = reservedAtOf(inserted);
           return null;
         }
-        // En lik skriving er ennå uavklart (den delvis unike indeksen): ingen ny mutasjon, samme svar som for en gjentatt nøkkel.
+        // En lik skriving blokkerer (den delvis unike indeksen): ingen ny mutasjon, samme svar som for en gjentatt nøkkel.
         const open = await client.query(
-          `SELECT external_id, status, postcondition_reason FROM tool_executions WHERE tenant_id = $1 AND keyless_fingerprint = $2 AND status IN ${UNRESOLVED_LEDGER_STATUSES}`,
+          `SELECT external_id, status, postcondition_reason FROM tool_executions WHERE tenant_id = $1 AND keyless_fingerprint = $2 AND ${BLOCKING_KEYLESS_ROWS}`,
           [tenantId, fingerprint]
         );
         return this.storedOutcome(client, request, definition, open.rows[0] as StoredExecution | undefined, corr, auditPayload);
@@ -1674,7 +1679,7 @@ export class ToolGateway {
       if (serverError !== null) message = `${OUTCOME_UNKNOWN_PREFIX}:http_${serverError}`;
       else if (transportUnknown) message = nonError ? `${OUTCOME_UNKNOWN_PREFIX}:${NON_ERROR_THROWN}` : `${OUTCOME_UNKNOWN_PREFIX}:transport_${settle(() => transportErrorKind(err), "network" as const)}`;
       // WP-SECFIX25: et nøstet gateway-kall som utførte, men ikke fikk ferdigstilt sporet, gjør DETTE kallets utfall ukjent (innerhandlingen KAN være skjedd): aldri «feilet», aldri «nektet» til kalleren, aldri retry-bart.
-      else if (settle(() => isNestedUnrecorded(err, raw), false)) message = `${OUTCOME_UNKNOWN_PREFIX}:nested_call`;
+      else if (dedupeApplies && settle(() => isNestedUnrecorded(err, raw), false)) message = `${OUTCOME_UNKNOWN_PREFIX}:nested_call`;
       failure = { message, timedOut: isOutcomeUnknownMessage(message) };
       // WP-G1c (JARVIS-112 g4): et typet policy-avslag (`PolicyDeniedError`) er Jarvis' egen beslutning, ikke en leverandørfeil: connector-helsen røres ikke.
       // WP-SECFIX12 (R2): en 4xx-avvisning av selve forespørselen rører den heller ikke (`failureHealth` gir `null`); en klassifiserer som selv kaster regnes som utilgjengelig.
