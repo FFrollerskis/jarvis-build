@@ -18,6 +18,7 @@ En brukermelding i samtalen får andre kanaler enn eierflatene (tale, Telegram, 
 - Går to turer samtidig i samme samtale, merkes svaret i den turen som hadde den andres uferdige rad i historikken, vanligvis den som startet sist. Eksempel: en tale-tur venter, og web svarer imens. Web-svaret merkes; tale-svaret merkes ikke av den grunn.
 - En rad som blir stående uferdig (for eksempel etter en omstart midt i en tur) skjules for andre kanaler. Så lenge den er blant de 20 nyeste radene i samtalen og turen har den i historikken, merkes hvert nytt svar `unsettled_context`. Deretter, eller etter «ny samtale», merkes nye svar ikke.
 - Restrisiko: et senere svar som har et `unsettled_context`-svar i konteksten, men ikke den uferdige eller begrensede raden det bygde på, merkes ikke. Innhold som bare var begrenset på grunn av konteksten, kan da nå andre kanaler i andre ledd.
+- Merkingen gjelder meldingene i samtalen. Avledet innhold utenfor samtalen følger egne regler og er ikke endret av denne pakken.
 - Loggkoden `secfix21_turn_release_failed` betyr at merket ikke kunne fjernes (for eksempel databasefeil). Raden blir stående skjult; ingen handling er nødvendig utover å finne årsaken.
 - Antall uferdige rader (kun lesing, utenom turer som pågår akkurat nå; merket finnes bare på brukerrader):
   `SELECT count(*) FROM messages WHERE turn_pending AND created_at < now() - interval '1 hour';`
