@@ -62,7 +62,16 @@ export interface TurnContext {
    * WP-SECFIX16: svaret i turen bygger på data fra en tilkoblet tjeneste (et verktøykall i turen, eller et slikt svar i historikken). Lagres på svaret, så senere turer holdes på minst PRIVATE. Settes KUN av samtalemotoren.
    */
   connector_data?: true;
+  /**
+   * WP-SECFIX16/21: noe av det som ble sendt til modellen i turen var merket begrenset (`history_marked`), eller var en annen turs uferdige rad (`history_unsettled`). Arves av svaret, og fra WP-SECFIX27 av det modellen
+   * gjør i turen: et minneforslag som ikke er eierens ord lagres strengest, og en delegert jobb får samme nivå som svaret (`history_origin`). Endrer ikke ruten. Settes KUN av samtalemotoren.
+   */
+  history_marked?: true;
+  history_unsettled?: true;
 }
+
+/** WP-SECFIX27: hva i historikken en delegert bakgrunnsjobb bygger på (jobbkontraktens `history_origin`): merkede rader, eller en annen turs uferdige rad. Leveringen får samme nivå som turens eget svar. */
+export type HistoryOrigin = "marked" | "unsettled";
 
 /** Kanaler der selve inputen er upålitelig fra første stund (tale-transkripsjon: STT-feil, omgivelser, andres stemmer). */
 const UNTRUSTED_INPUT_SURFACES: ReadonlySet<Surface> = new Set(["voice"]);

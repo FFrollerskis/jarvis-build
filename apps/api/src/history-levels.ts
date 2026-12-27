@@ -28,6 +28,28 @@ export interface ChannelRow {
 }
 
 /**
+ * WP-SECFIX27: raden bærer et nivå fra turen sin som ikke kan senkes: merket (`restricted`, `turn_restricted`), uferdig (`turn_pending`) eller bygd på en annen turs uferdige rad (`unsettled_context`). Uansett
+ * begrenset-vakten. Brukes til å skjule raden på andre kanaler og til å holde minneuttrekk som får den på strengeste nivå.
+ */
+export function rowCarriesRestrictedTurn(row: Pick<ChannelRow, "restricted" | "turn_restricted" | "turn_pending" | "unsettled_context">): boolean {
+  return row.restricted === true || row.turn_restricted === true || row.turn_pending === true || row.unsettled_context === true;
+}
+
+/**
+ * WP-SECFIX27: svarene i `rows` (eldste først) som bare har ARVET merket: `turn_restricted` eller `unsettled_context` fordi turen fikk merkede eller uferdige rader i historikken, mens spørsmålet foran er umerket.
+ * Ikke arvet: et svar der spørsmålet foran er merket eller uferdig (turen var selv begrenset, eller ikke avgjort), et `restricted` svar (vakten eller en begrenset jobb) og et svar uten spørsmål foran.
+ */
+export function inheritedReplies<T extends Pick<ChannelRow, "role" | "restricted" | "turn_restricted" | "turn_pending" | "unsettled_context">>(rows: ReadonlyArray<T>): Set<T> {
+  const inherited = new Set<T>();
+  let question: T | undefined;
+  for (const row of rows) {
+    if (row.role === "user") question = row;
+    else if (row.role === "assistant" && row.restricted !== true && (row.turn_restricted === true || row.unsettled_context === true) && question !== undefined && !rowCarriesRestrictedTurn(question)) inherited.add(row);
+  }
+  return inherited;
+}
+
+/**
  * Radene en tur på `channel` får bruke. Eierflatene får alt, uendret. Andre kanaler får ikke begrensede meldinger skrevet et annet sted (merket rad, turen var begrenset eller er ikke ferdig avgjort, svaret hadde en uferdig rad i konteksten, eller teksten selv), sammen med paret og halen (samme regel som
  * `withholdSensitiveMessages`), så et utelatt svar aldri kan gjengis delvis. Meldinger skrevet på samme kanal beholdes alltid og starter ingen utelatelse.
  */
@@ -37,7 +59,7 @@ export function rowsVisibleOnChannel<T extends ChannelRow>(channel: IdentityCont
   const view = rows.map((row) => ({
     role: row.role,
     content: own(row) ? "" : row.role === "assistant" ? stripSystemNotes(row.content) : row.content,
-    restricted: !own(row) && (row.restricted === true || row.turn_restricted === true || row.turn_pending === true || row.unsettled_context === true),
+    restricted: !own(row) && rowCarriesRestrictedTurn(row),
     row
   }));
   const withheld = new Set<T>(withholdSensitiveMessages(view).withheld.map((m) => m.row));
