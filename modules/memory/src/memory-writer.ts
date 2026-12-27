@@ -449,6 +449,7 @@ export class MemoryWriter {
    * Personens egne fakta som nattkonsolideringen har lagt inn i et dagssammendrag, og som deler ord med ytringen. Uttrekket må få se dem: `INVALIDATE` godtas bare for viste emner, så ellers kan et arkivert faktum aldri «glemmes».
    * Bare rader der SISTE ugyldiggjøring var konsolideringen (en glemt eller avvist verdi vises aldri igjen).
    * Søket er norsk fulltekst (ordstammer, så bøyde former treffer) over HELE historikken, med emnets deler søkbare hver for seg; de beste treffene vises først.
+   * Har ytringen ord med aksent, får treff på ytringens egne ord og treff bare på formene uten aksent annenhver plass, så den ene gruppen aldri skyver ut den andre.
    */
   private async archivedHints(identity: IdentityContext, space: MemorySpace, text: string): Promise<ExistingMemoryHint[]> {
     const query = orTsQuery(queryTerms(text, ARCHIVE_TERM_LIMIT));
@@ -461,9 +462,11 @@ export class MemoryWriter {
           WHERE m.tenant_id = $1 AND m.space = $2 AND m.owner_person_id = $3 AND m.status = 'invalidated' AND m.trust_level <> 'untrusted'
             AND d.doc @@ to_tsquery('norwegian', $4)
             AND EXISTS (SELECT 1 FROM summaries s WHERE s.tenant_id = m.tenant_id AND s.space = m.space AND m.memory_item_id = ANY(s.evidence_item_ids))
-          ORDER BY ts_rank(d.doc, to_tsquery('norwegian', $4)) DESC, m.updated_at DESC
+          ORDER BY row_number() OVER (PARTITION BY d.doc @@ to_tsquery('norwegian', $5)
+                     ORDER BY ts_rank(d.doc, to_tsquery('norwegian', $5)) DESC, ts_rank(d.doc, to_tsquery('norwegian', $4)) DESC, m.updated_at DESC),
+                   d.doc @@ to_tsquery('norwegian', $5) DESC
           LIMIT 200`,
-        [identity.tenant_id, space, identity.person_id, query]
+        [identity.tenant_id, space, identity.person_id, query, orTsQuery(queryTerms(text, ARCHIVE_TERM_LIMIT, false))]
       )).rows as Array<ExistingMemoryHint & { memory_item_id: string }>;
       if (rows.length === 0) return [];
       const last = (await client.query(

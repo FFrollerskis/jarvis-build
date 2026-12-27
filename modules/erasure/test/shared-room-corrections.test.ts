@@ -658,6 +658,28 @@ describe("«glem» etter dagskonsolideringen", { timeout: 120_000 }, () => {
     expect(await say(A, "home", line)).toEqual([{ op: "INVALIDATE", memory_item_id: corner }]);
   });
 
+  it("et ord med aksent skyves ikke ut av arkivhintet av nyere rader med det vanlige ordet uten aksent", async () => {
+    const day = "2026-03-12";
+    const tea = await episodic(A, "home", day, "drikke", "Jeg drikker maté hver morgen.");
+    for (let n = 1; n <= 7; n += 1) await episodic(A, "home", day, `middag.${n}`, `Vi lagde mat til gjester, runde ${n}.`);
+    await consolidate("home", day);
+    const line = "Glem det med maté, det er slutt.";
+    forgetting(line, "maté");
+    expect(await say(A, "home", line)).toEqual([{ op: "INVALIDATE", memory_item_id: tea }]);
+    // Raden med ytringens eget ord vises først.
+    expect(seen.get(line)!.filter((h) => h.archived)[0]!.content).toContain("maté");
+  });
+
+  it("et faktum lagret uten aksenten vises selv om mange nyere rader deler andre ord med ytringen", async () => {
+    const day = "2026-03-14";
+    const corner = await episodic(A, "project", day, "hjorne", "Vi har en kafe på hjørnet.");
+    for (let n = 1; n <= 7; n += 1) await episodic(A, "project", day, `runde.${n}`, `Jeg går runde ${n} om kvelden.`);
+    await consolidate("project", day);
+    const line = "Glem det med kaféen, jeg går ikke dit mer.";
+    forgetting(line, "kafe");
+    expect(await say(A, "project", line)).toEqual([{ op: "INVALIDATE", memory_item_id: corner }]);
+  });
+
   it("«glem» tar med et godkjent forslag om emnet og føres på den arkiverte hovedraden, uten å merke andre", async () => {
     const day = "2026-02-16";
     const painted = await episodic(A, "business", day, "maling", "Jeg har malt trappa blå.");
