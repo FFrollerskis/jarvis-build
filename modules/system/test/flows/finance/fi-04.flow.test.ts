@@ -8,8 +8,8 @@ import {
 /**
  * FI-04: personlig økonomi-lesing (`POST /personal/finance/read`) og finans-låsen mot skyen, mot en ekte api-prosess, ekte Postgres og FakeWorld.
  * Lesingen bruker ingen modell og ingen leverandør; bankradene er sådd (synken som fyller dem er ikke bevist her). Skylåsen bevises på wiren: en hostet OpenAI-modell er
- * satt opp og brukes beviselig (kontroll), men ingen finanstekst, ingen oppfølging i samme samtale og ingen verktøyrunde med finansord når den, selv med eksplisitt
- * overstyring (frase eller `provider`) og verktøyruten satt til skyen. Alt går til den lokale modellen.
+ * satt opp og brukes beviselig (kontroll: både «bruk GPT» og en verktøyrunde), men finanstekst og finansverktøyrunder går aldri dit, heller ikke med eksplisitt
+ * overstyring (frase eller `provider`). En oppfølging uten finansord kan gå til skyen, men da som variant UTEN finansmeldingene og svarene på dem (Q-51 D).
  */
 const flow = defineFlow("FI-04");
 
@@ -150,21 +150,29 @@ describe(`${flow.id} personlig økonomi: kun eierens personlige rom på signert 
     expect(calls()).toEqual([]);
   });
 
-  flow.step("kontroll: uten finansord bruker en eksplisitt «bruk GPT» faktisk skymodellen (skyveien er satt opp og i bruk)", async () => {
+  flow.step("kontroll: uten finansord går både en eksplisitt «bruk GPT» og en vanlig verktøyrunde faktisk til skymodellen (skyveien er satt opp og i bruk)", async () => {
     const res = await web.chat("bruk GPT: hva er hovedstaden i Frankrike?");
     expect([res.status, (res.body as Record<string, unknown>)["routed"]]).toEqual([200, "model"]);
     await settledCalls();
     expect(cloudCalls().length).toBeGreaterThanOrEqual(1);
     expect(cloudCalls()[0]?.host).toBe("api.openai.com");
+    const before = cloudCalls().length;
+    const tools = await web.chat("vis filene om boden i Dropbox");
+    expect([tools.status, (tools.body as Record<string, unknown>)["routed"]]).toEqual([200, "model"]);
+    await settledCalls();
+    const routed = cloudCalls().slice(before).filter((c) => !c.structured);
+    expect(routed.length).toBeGreaterThanOrEqual(1);
+    expect(routed[0]?.tools.some((name) => name.startsWith("dropbox"))).toBe(true);
   }, 60_000);
 
-  flow.negative("finanstekst går aldri til skyen, heller ikke med overstyring i teksten eller i forespørselen, og en oppfølging uten finansord holdes også lokal", async () => {
+  flow.negative("finanstekst går aldri til skyen, heller ikke med overstyring i teksten eller i forespørselen; en oppfølging går høyst dit uten finansmeldingene", async () => {
     const before = cloudCalls().length;
     const messages = [
       { text: `bruk GPT: hva er saldoen på bankkontoen min? ${ASK_MARK}` },
       { text: `hva står på kontoen min, saldo? ${ASK_MARK}`, provider: "openai" },
       { text: "kan du forklare det litt nærmere?" },
-      { text: "bruk GPT: og hva betyr det?" }
+      { text: "bruk GPT: og hva betyr det?" },
+      { text: `be om refusjon på den siste Stripe-betalingen ${ASK_MARK}` }
     ];
     const outcomes: Array<[number, unknown]> = [];
     for (const message of messages) {
@@ -172,9 +180,15 @@ describe(`${flow.id} personlig økonomi: kun eierens personlige rom på signert 
       outcomes.push([res.status, (res.body as Record<string, unknown>)["routed"]]);
       await settledCalls();
     }
-    expect(outcomes).toEqual([[200, "blocked"], [200, "blocked"], [200, "model"], [200, "blocked"]]);
-    expect(cloudCalls().length, "ingen nye skykall etter finansmeldingen").toBe(before);
-    expect(wireText(cloudCalls())).not.toContain(ASK_MARK);
+    expect(outcomes).toEqual([[200, "blocked"], [200, "blocked"], [200, "model"], [200, "blocked"], [200, "model"]]);
+    // Den siste velger finansverktøy (en verktøyrunde som ellers gikk til skyen, se kontrollen): den kjøres på den lokale modellen.
+    expect(calls().filter((c) => c.identity === "gemma-local" && c.tools.some((name) => name.startsWith("finance_stripe"))).length).toBeGreaterThanOrEqual(1);
+    // Kun oppfølgingen uten finansord når skyen (den bar Dropbox-verktøyene videre): med samtalen UTEN finansmeldingene og svarene på dem.
+    const after = cloudCalls().slice(before);
+    expect(after.map((c) => [c.structured, c.messages.at(-1)?.content])).toEqual([[false, "kan du forklare det litt nærmere?"]]);
+    const spoken = cloudCalls().flatMap((c) => c.messages.filter((m) => m.role !== "system").map((m) => JSON.stringify(m.content))).join("\n");
+    expect(spoken).not.toContain(ASK_MARK);
+    expect(spoken).not.toMatch(/saldo|bankkonto|refusjon|stripe/i);
     expect(calls().filter((c) => c.identity === "gemma-local").length).toBeGreaterThanOrEqual(1);
     expect(wireText(calls().filter((c) => c.identity === "gemma-local"))).toContain(ASK_MARK);
     // Den eksplisitte overstyringen avslås med fast årsak; linjen vises før den tillates.
