@@ -140,6 +140,10 @@ describe("A: embedding-laget er lokalt, modellbevisst og fail-closed", () => {
     // Ekstraformene teller ikke mot taket; å, ø og ord uten latinske aksenter får ingen.
     expect(queryTerms("kafé bord stol", 2)).toEqual(["kafé", "bord", "kafe", "kaf"]);
     expect(queryTerms("gårdsplassen ørret München 2024 汉字")).toEqual(["gårdsplassen", "ørret", "münchen", "2024", "汉字"]);
+    // Bokstaver uten aksent (også ß) gir ingen former; i et ord med aksent står å og ø i begge formene.
+    expect(queryTerms("straße")).toEqual(["straße"]);
+    expect(queryTerms("ølcafé")).toEqual(["ølcafé", "ølcafe", "ølcaf"]);
+    expect(queryTerms("kåsé")).toEqual(["kåsé", "kåse", "kås"]);
   });
 
   it("itemSensitivity: helseinnhold i personal-rommet => special; forretning => sensitive; helse-rommet alltid special", () => {
