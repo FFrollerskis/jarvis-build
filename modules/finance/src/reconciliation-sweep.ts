@@ -16,12 +16,19 @@ export async function runFinanceReconciliationForAllTenants(
   pool: pg.Pool, service: FinanceReconciliationService, failures?: SweepFailureCollector, options: FinanceSweepOptions = {}
 ): Promise<Record<string, Pick<ReconciliationReport, "run_id" | "checks" | "findings_open" | "findings_new" | "findings_reopened" | "findings_resolved" | "notified">>> {
   // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
-  const tenantIds = await sweepTargets("finance-reconcile-sweep", async () => withOwnerFinanceTenant(await listBusinessTenantIds(pool, 200), options.ownerFinanceTenantId));
+  // WP-WIRE-FIN: en eiertenant som kun er med på grunn av eiervalget avstemmes uten Fiken (legitimasjonen er global og ikke bundet til den). Bedriftstenantene er uendret.
+  const withoutFiken = new Set<string>();
+  const tenantIds = await sweepTargets("finance-reconcile-sweep", async () => {
+    const business = await listBusinessTenantIds(pool, 200);
+    const all = withOwnerFinanceTenant(business, options.ownerFinanceTenantId);
+    for (const id of all) if (!business.includes(id)) withoutFiken.add(id);
+    return all;
+  });
   const results: Record<string, Pick<ReconciliationReport, "run_id" | "checks" | "findings_open" | "findings_new" | "findings_reopened" | "findings_resolved" | "notified">> = {};
   for (const tenantId of tenantIds) {
     try {
       const run = await inOrgRuntime("finance-reconcile-sweep", tenantId, async () => {
-        const report = await service.reconcileFinance(tenantId, "business", "sweep", { deferAlert: true });
+        const report = await service.reconcileFinance(tenantId, "business", "sweep", { deferAlert: true, skipFiken: withoutFiken.has(tenantId) });
         // En Fiken-lesing som feilet er IKKE en fullført dag for den delen av avstemmingen (D-442): meld den til sveip-oppsamleren, men la resten stå.
         const fiken = report.checks["fiken"];
         if (typeof fiken === "string" && fiken.startsWith("failed:")) failures?.record(tenantId, `Fiken-avstemming feilet (${fiken})`, "fiken");

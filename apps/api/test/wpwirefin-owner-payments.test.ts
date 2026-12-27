@@ -12,7 +12,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, OwnerControls, PolicyGateway } from "@jarvis/policy";
 import { FORBIDDEN_MODEL_TOOL_IDS, MeshToolExecutor, ToolGateway, buildToolManifest, chatReadTierMeshTools, firstWaveTools, type MeshToolGuards } from "@jarvis/tool-gateway";
 import {
-  FinanceReconciliationService, FinanceService, FinanceTransport, StripeFinanceTransport, findPaymentIntentSpaces, runFinanceReconciliationForAllTenants, runFinanceSpendIntegritySweepForAllTenants,
+  FinanceReconciliationService, FinanceService, FinanceTransport, StripeFinanceTransport, fikenPostingDescription, findPaymentIntentSpaces, runFinanceReconciliationForAllTenants, runFinanceSpendIntegritySweepForAllTenants,
   runNeonomicsSweepForAllTenants, runStripePaymentSyncForAllTenants, runVippsPaymentSyncForAllTenants, runWallesterSweepForAllTenants, withOwnerFinanceTenant, type FinanceSweepOptions, type StripePaymentWriter
 } from "@jarvis/finance";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
@@ -40,6 +40,9 @@ const TENANT_BIZ = "tenant-wirefin-biz";
 const OWNER = "person-wirefin-owner";
 const GUEST = "person-wirefin-guest";
 const OTHER = "person-wirefin-other";
+
+/** Leverandørenes konfigurerte tenant (`JARVIS_*_TENANT_ID`); en test kan flytte bindingen og setter den tilbake. */
+const providerTenant: { stripe: string | null; vipps: string | null; neonomics: string | null } = { stripe: TENANT, vipps: null, neonomics: null };
 
 const providerCalls: string[] = [];
 const stripe = new Proxy({} as StripePaymentWriter, {
@@ -86,7 +89,8 @@ beforeAll(async () => {
   appPool = createPool({ ...base, user: "jarvis_wirefin", password: "pw2" });
   finance = new FinanceService(
     appPool, () => ({ createGeneralJournalEntry: async () => { throw new Error("nei"); }, listCompanies: async () => [] }),
-    { getCredentials: async () => ({ secretKey: ["sk", "test", "fixture"].join("_") }) }, () => stripe, () => "whsec-fixture", () => TENANT
+    { getCredentials: async () => ({ secretKey: ["sk", "test", "fixture"].join("_") }) }, () => stripe, () => "whsec-fixture", () => providerTenant.stripe,
+    undefined, undefined, undefined, () => providerTenant.vipps, undefined, undefined, undefined, () => providerTenant.neonomics
   );
   const policy = new PolicyGateway({
     devices: { approverFor: async () => undefined }, nonces: { consume: async () => true }, killSwitch,
@@ -271,10 +275,10 @@ describe("validering: identitet kommer aldri fra klienten, og beløp/valuta/mott
     expect([res.status, res.body["ok"]], JSON.stringify(res.body)).toEqual([200, true]);
   });
 
-  it("domenets egne regler gjelder fortsatt: Fiken krever sitt kontoformat (400, ingen rad), og en ukjent leverandør-id er 404", async () => {
+  it("Fiken er ikke tilgjengelig for eierens utkast (400, ingen rad), og domenets egne regler gjelder fortsatt: en ukjent leverandør-id er 404", async () => {
     const before = await rowCount();
-    const fiken = await create("owner-web", { provider: "fiken" });
-    expect([fiken.status, fiken.body["error"], fiken.body["reason"]], JSON.stringify(fiken.body)).toEqual([400, "invalid_input", "invalid_account_code"]);
+    const fiken = await create("owner-web", { provider: "fiken", account_code: "6540" });
+    expect([fiken.status, fiken.body["error"], fiken.body["reason"]], JSON.stringify(fiken.body)).toEqual([400, "malformed_request", "provider_fiken_not_available"]);
     const vendor = await create("owner-web", { vendor_id: "vendor-finnes-ikke" });
     expect([vendor.status, vendor.body["error"]], JSON.stringify(vendor.body)).toEqual([404, "vendor_not_found"]);
     expect(await rowCount()).toBe(before);
@@ -362,6 +366,37 @@ describe("valuta og rom: kun todesimalvalutaer, og en nøkkel fra et annet rom e
     expect([res.status, res.body["error"], res.body["reason"]], JSON.stringify(res.body)).toEqual([409, "idempotency_conflict", "idempotency_key_already_used_for_another_payment"]);
     expect(JSON.stringify(res.body)).not.toMatch(/TypeError|Cannot read|undefined|memory_space/);
     expect(await rowCount()).toBe(before);
+  });
+});
+
+describe("leverandørbindingen: en leverandør knyttet til en annen tenant gir intet eierutkast", () => {
+  const rowsOf = async (tenantId: string): Promise<unknown[]> =>
+    (await adminPool.query("SELECT payment_intent_id, state, provider, anomaly_flags FROM payment_intents WHERE tenant_id = $1 ORDER BY payment_intent_id", [tenantId])).rows;
+
+  it("stripe, vipps og neonomics knyttet til virksomheten: avvist med egen årsak, ingen rad, virksomhetens egne utkast urørt", async () => {
+    await seedIn(TENANT_BIZ, "business");
+    const business = await rowsOf(TENANT_BIZ);
+    const own = await rowsOf(TENANT);
+    Object.assign(providerTenant, { stripe: TENANT_BIZ, vipps: TENANT_BIZ, neonomics: TENANT_BIZ });
+    try {
+      for (const provider of ["stripe", "vipps", "neonomics"]) {
+        const res = await create("owner-web", { provider });
+        expect([res.status, res.body["error"], res.body["reason"]], `${provider} ${JSON.stringify(res.body)}`).toEqual([409, "provider_unavailable", "provider_not_bound_to_tenant"]);
+        expect(JSON.stringify(res.body)).not.toMatch(new RegExp(`${TENANT_BIZ}|tool_failed|provider_tenant_mismatch`));
+      }
+    } finally {
+      Object.assign(providerTenant, { stripe: TENANT, vipps: null, neonomics: null });
+    }
+    expect(await rowsOf(TENANT)).toEqual(own);
+    expect(await rowsOf(TENANT_BIZ)).toEqual(business);
+    expect(providerCalls).toEqual([]);
+  });
+
+  it("tjenesten nekter bare når bindingen peker på en ANNEN tenant; uten binding og for fiken nektes ingenting", () => {
+    const check = (tenantId: string, provider: "fiken" | "stripe" | "vipps" | "neonomics") => () => finance.assertProviderBoundToTenant(tenantId, provider);
+    expect(check(TENANT, "stripe")).not.toThrow();
+    expect(check(TENANT_BIZ, "stripe")).toThrow(/^provider_tenant_mismatch:stripe$/);
+    for (const [tenantId, provider] of [[TENANT, "vipps"], [TENANT_BIZ, "neonomics"], [TENANT_BIZ, "fiken"]] as const) expect(check(tenantId, provider), provider).not.toThrow();
   });
 });
 
@@ -494,7 +529,8 @@ describe("hull 3: oppslaget av eierens egen intensjon", () => {
     ["en delegert", ownerIdentity({ delegation_id: "deleg-x" } as Partial<IdentityContext>)],
     ["uten identitet", undefined],
     ["fra gjesterommet", ownerIdentity({ memory_space_id: "guest" })],
-    ["fra delt rom", ownerIdentity({ memory_space_id: "shared" })]
+    ["fra delt rom", ownerIdentity({ memory_space_id: "shared" })],
+    ["fra helserommet", ownerIdentity({ memory_space_id: "health" })]
   ] as const)("%s: uendret oppførsel og INGEN oppslag", async (_name, identity) => {
     const { calls, resolve } = recorded(["business"]);
     await expect(resolve("finance_stripe.request_refund", { ...params }, identity)).resolves.toBeUndefined();
@@ -581,6 +617,33 @@ describe("hull 2: de daglige finansjobbene tar eierens tenant - og bare den", ()
     const withOwner = new Set<string>();
     await run(withOwner, { ownerFinanceTenantId: TENANT });
     expect([...withOwner].sort()).toEqual([TENANT, TENANT_BIZ].sort());
+  });
+});
+
+describe("hull 2: Fiken-delen av avstemmingen følger ikke med til eierens tenant", () => {
+  it("bedriftens bilag gir ingen funn hos eieren, eierens rader gir ingen hos bedriften, og de eksisterende veiene er uendret", async () => {
+    const biz = await finance.createPaymentIntent(TENANT_BIZ, "business", {
+      idempotency_key: `wirefin-biz-fiken-${++keyCounter}`, purpose: "Syntetisk formål", amount_ore: 12_500, currency: "NOK", vendor_name: "Syntetisk mottaker", account_code: "6540", provider: "fiken"
+    });
+    await adminPool.query("UPDATE payment_intents SET state = 'provider_acknowledged', provider_ref = '4711', submitted_at = now() WHERE payment_intent_id = $1", [biz.payment_intent_id]);
+    await seedIn(TENANT, "business");
+    // Én Fiken-fake for alle tenanter (legitimasjonen er global): ett bilag, bedriftens.
+    const entry = { journalEntryId: "4711", description: fikenPostingDescription("Syntetisk formål", biz.payment_intent_id), date: "2026-01-02", debitTotalOre: 12_500 };
+    const recon = new FinanceReconciliationService(appPool, { fiken: { listPostings: async () => ({ entries: [entry], complete: true }) } });
+    const fikenFindings = async (): Promise<unknown[]> => (await adminPool.query("SELECT tenant_id, kind FROM finance_reconciliation_findings WHERE kind LIKE 'fiken%'")).rows;
+
+    const withOwner = await runFinanceReconciliationForAllTenants(appPool, recon, undefined, { ownerFinanceTenantId: TENANT });
+    expect([withOwner[TENANT]?.checks["fiken"], withOwner[TENANT_BIZ]?.checks["fiken"]]).toEqual(["skipped_no_tenant_binding", "ok"]);
+    const without = await runFinanceReconciliationForAllTenants(appPool, recon);
+    expect([without[TENANT], without[TENANT_BIZ]?.checks["fiken"]]).toEqual([undefined, "ok"]);
+    // Er eiertenanten selv en bedrift, avstemmes den som før.
+    const businessOwner = await runFinanceReconciliationForAllTenants(appPool, recon, undefined, { ownerFinanceTenantId: TENANT_BIZ });
+    expect(businessOwner[TENANT_BIZ]?.checks["fiken"]).toBe("ok");
+    expect(await fikenFindings()).toEqual([]);
+
+    // Motprøve: uten sperren ville eiertenanten fått bedriftens bilag som ukjent.
+    expect((await recon.reconcileFinance(TENANT, "business", "manual")).checks["fiken"]).toBe("ok");
+    expect(await fikenFindings()).toEqual([{ tenant_id: TENANT, kind: "fiken_posting_unlinked" }]);
   });
 });
 

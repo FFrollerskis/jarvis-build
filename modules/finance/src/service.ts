@@ -73,6 +73,7 @@ import {
   ProviderOutcomeUnknownError,
   PossibleDuplicatePaymentError,
   CancelBlockedByCapturesError,
+  ProviderTenantMismatchError,
   VIPPS_STATUS_TO_JARVIS_STATE,
   VIPPS_MODIFICATION_EVENTS
 } from "./types.ts";
@@ -420,6 +421,16 @@ export class FinanceService {
     } else if (input.account_code.trim().length === 0) {
       throw new InvalidAccountCodeError(input.account_code);
     }
+  }
+
+  /**
+   * WP-WIRE-FIN (leverandørbinding): nekter når leverandøren er knyttet til en ANNEN tenant enn `tenantId` (samme sammenligning som avviksdetektoren; tom verdi = ikke satt).
+   * Kalles av den felles opprettelsesveien (gateway-transporten), ikke av `createPaymentIntent`, som detektorens egne prøver bruker til å lage nettopp slike rader.
+   */
+  assertProviderBoundToTenant(tenantId: string, provider: PaymentProvider): void {
+    const resolver = provider === "stripe" ? this.stripeTenantResolver : provider === "vipps" ? this.vippsTenantResolver : provider === "neonomics" ? this.neonomicsTenantResolver : undefined;
+    const configured = resolver?.();
+    if (configured && configured !== tenantId) throw new ProviderTenantMismatchError(provider);
   }
 
   /**

@@ -179,7 +179,8 @@ export async function readReconciliationStatus(
 
 /** 10 millioner NOK: vern mot tastefeil (øre/kroner forvekslet). Øvre grense for EIERENS opprettelse, ikke for domenet. */
 export const MAX_OWNER_PAYMENT_AMOUNT_ORE = 1_000_000_000;
-const CREATE_PROVIDERS = ["fiken", "stripe", "vipps", "neonomics"] as const;
+/** `fiken` er utelatt (`DEFERRED`): Fiken-legitimasjonen er ikke bundet til en tenant, så eierens bilag kan ikke avstemmes adskilt fra bedriftens. */
+const CREATE_PROVIDERS = ["stripe", "vipps", "neonomics"] as const;
 const CREATE_IDEMPOTENCY_KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,99}$/;
 const CREATE_CODE = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,39}$/;
 const CREATE_REF = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
@@ -224,6 +225,7 @@ export function parseOwnerPaymentCreate(parameters: Record<string, unknown>): { 
   const vendorName = visibleText(parameters["vendor_name"], 120, true);
   if (vendorName === null) return { ok: false, reason: "vendor_name_invalid" };
   const provider = parameters["provider"];
+  if (provider === "fiken") return { ok: false, reason: "provider_fiken_not_available" };
   if (typeof provider !== "string" || !(CREATE_PROVIDERS as readonly string[]).includes(provider)) return { ok: false, reason: "provider_invalid" };
   const accountCode = parameters["account_code"];
   if (typeof accountCode !== "string" || !CREATE_CODE.test(accountCode)) return { ok: false, reason: "account_code_invalid" };
@@ -246,6 +248,7 @@ function createFailure(reason: string): OwnerPaymentCreateResult {
   const message = reason.startsWith("tool_failed:") ? reason.slice("tool_failed:".length) : undefined;
   if (message?.startsWith("idempotency_key_conflict")) return { ok: false, status: 409, error: "idempotency_conflict", reason: "idempotency_key_already_used_for_another_payment" };
   if (message?.startsWith("vendor_not_found")) return { ok: false, status: 404, error: "vendor_not_found", reason: "vendor_not_found" };
+  if (message?.startsWith("provider_tenant_mismatch")) return { ok: false, status: 409, error: "provider_unavailable", reason: "provider_not_bound_to_tenant" };
   const invalid = /^(invalid_[a-z_]{1,40})/.exec(message ?? "")?.[1];
   if (invalid !== undefined) return { ok: false, status: 400, error: "invalid_input", reason: invalid };
   return { ok: false, status: 403, error: "tool_denied", reason };

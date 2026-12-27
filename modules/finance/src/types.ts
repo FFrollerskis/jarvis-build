@@ -179,6 +179,17 @@ export class FinanceKillSwitchActiveError extends Error {
   }
 }
 
+/**
+ * WP-WIRE-FIN: leverandørens konfigurerte tenant (`JARVIS_{STRIPE,VIPPS,NEONOMICS}_TENANT_ID`) er en annen enn utkastets. Et slikt utkast ville aldri kunne sendes inn, så det opprettes ikke.
+ * Meldingen bærer bevisst ingen tenant-id.
+ */
+export class ProviderTenantMismatchError extends Error {
+  constructor(readonly provider: PaymentProvider) {
+    super(`provider_tenant_mismatch:${provider}`);
+    this.name = "ProviderTenantMismatchError";
+  }
+}
+
 /** Akseptansekriterium 1 ("Retry cannot double-pay"): submitPaymentIntent() på en intent som allerede har forlatt 'draft' er ALDRI en ny provider-mutasjon. */
 export class PaymentIntentAlreadySubmittedError extends Error {
   constructor(
