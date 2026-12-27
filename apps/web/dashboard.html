@@ -1871,6 +1871,9 @@
     if (res.status === 409 && body.approval_request) return { approval_required: true };
     // WP-SECFIX20: å godkjenne krever en enhetssignert økt fra en eierflate - ingenting er utført, og bekreftelsen venter fortsatt.
     if (res.status === 403 && body.error === "step_up_required") return { step_up_required: true };
+    // WP-SECFIX25: utført, men ubekreftet, skal nå frem som «utfall ukjent», ikke som en generell feil.
+    const outcome = body.data && body.data.executed === true && body.data.result;
+    if (outcome && /^postcondition_unverified|outcome_unknown/.test(outcome.reason || "")) return body.data;
     if (!res.ok || !body.ok) throw new Error(action + ": " + (body.reason || body.error || res.status));
     return body.data;
   }
@@ -2012,8 +2015,9 @@
           return loadConfirmations();
         }
         const r = (data && data.result) || {};
+        // WP-SECFIX25: et ubekreftet utfall betyr at handlingen kan være utført - aldri «feilet».
         confirmationsResultEl.textContent = r.ok === false
-          ? "Godkjent, men utførelsen feilet: " + (r.reason || "ukjent")
+          ? (/^postcondition_unverified|outcome_unknown/.test(r.reason || "") ? "Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen: " : "Godkjent, men utførelsen feilet: ") + (r.reason || "ukjent")
           : "Godkjent og utført" + (data && data.tool ? " (" + data.tool + ")" : "") + (r.external_id ? " · ref " + r.external_id : "") + ".";
         return loadConfirmations();
       })
