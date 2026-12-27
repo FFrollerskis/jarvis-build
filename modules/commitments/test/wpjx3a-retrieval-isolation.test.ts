@@ -50,6 +50,9 @@ describe("de eksplisitte filtrene alene (superbruker, RLS slått av)", () => {
       expect(await service.get(caller, ids[foreign]!)).toEqual({ ok: false, code: "not_found" });
       expect(await service.complete(caller, { idempotency_key: `x-${foreign}`, channel: "web", commitment_id: ids[foreign] })).toEqual({ ok: false, code: "not_found" });
     }
+    // The replay lookup is filtered the same way: a key that only another space holds is invisible to it (the tenant-wide unique key still refuses the reuse), and another tenant's key is simply free here.
+    expect(await service.complete(caller, { idempotency_key: "iso-aPersonal", channel: "web", commitment_id: ids["aBusiness"] })).toEqual({ ok: false, code: "idempotency_key_reused" });
+    expect(await service.complete(caller, { idempotency_key: "iso-bBusiness", channel: "web", commitment_id: ids["aBusiness"] })).toMatchObject({ ok: true, outcome: "applied" });
     // The guard never had to act: the SQL filters are sufficient by themselves.
     expect(reports).toEqual([]);
   });
