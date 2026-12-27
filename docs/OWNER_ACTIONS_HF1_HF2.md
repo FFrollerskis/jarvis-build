@@ -578,3 +578,32 @@ Rekkefølgen mellom radene er ikke bindende, og innen hver rad gjelder rekkeføl
 - **E9 (utvidet):** den nye bryteren `JARVIS_MC_FINANCE_ORG` står `off`; `enforce` slås ikke PÅ i produksjon eller for en ekstern organisasjon før trinnene i N80 er gjort. `JARVIS_MC_AUTHORITY_V2=enforce` slås fortsatt ikke PÅ i produksjon før runbook `WPMC7_AUTHORITY_V2.md` §14 trinn 3 og 4 er gjort, og uten en signeringsklient (`DEFERRED`, D-579) kan en handling som krever v2, i praksis ikke godkjennes i `enforce`.
 - **Bør du vite (atferd som gjelder uten bryter):** svar bygget på data fra tilkoblede tjenester og jobbsvar holdes unna gratis skymodell til «ny samtale», og begrensede meldinger følger ikke med til turer fra andre kanaler (SECFIX15 og SECFIX16); jobbinnhold holdes begrenset hele veien, og kodejobber med begrenset innhold starter ikke (SECFIX13); hemmelighetsskanneren redigerer mer (SECFIX14); et betalingskall uten svar er et ukjent utfall, og lokal avbrytelse av en betaling er strengere (FINFIX1 og MC10a); ditt nei mens et bekreftelseskort utføres, lagres (MC7b); og en tur der AI-rådet eller den lokale modellen ikke kan brukes, får samme vern og et tydelig svar (PCFIX2; valgfri kontroll i `WPPCFIX2_UNAVAILABLE_MODEL.md` §2).
 - **Ingen nye E-id-er:** antallet EIER-punkter som venter, er uendret.
+
+## 19. Bølge 12 (2026-12-27): fem pakker er merget til `main` (`63b9ff37`), og eierens trinn
+
+Alt under er bygget og MERGET til `main` (`63b9ff37`; siste PR er #117) av lead under den stående fullmakten (D-497), og er `NOT VERIFIED`: ingenting er kjørt på din PC, på NAS eller mot ekte leverandører. Pakkene er SYS5, SECFIX20, SECFIX19, SECFIX22 og MC13b (D-581 til D-585). Kjør `migrate` ved oppgradering: migrasjonene 180 og 316 er forover-only. Den ene nye bryteren, `JARVIS_MC_AUDIT_CHAIN`, er `off` som standard; SECFIX19, SECFIX20 og SECFIX22 har ingen bryter. NAS-kjøringer er valgfrie (D-550).
+
+### 19.1 Lead har gjort (ingen handling fra deg)
+
+| # | Hva | Hvor |
+|---|---|---|
+| L41 | Bygget, gjennomgått og merget fem pakker til `main` (PR #113 til #117, 2026-12-26; to-forelder-merge): SYS5, SECFIX20, SECFIX19, SECFIX22 og MC13b. Ingenting er kjørt på din PC eller NAS, og ingen ekte leverandørkonto er brukt. | D-581 til D-585; `docs/CLOSURE_MATRIX_HF1_HF2.md` §20; `docs/remediation/FINDINGS_LEDGER.md` (JARVIS-208 til 211) |
+| L42 | Førte pakkene inn i fellesdokumentene (WP-DOCW12, docs bølge 12): beslutningene D-581 til D-585, JARVIS-208 til JARVIS-211 og oppdaterte rader, spørsmålet Q-122, lukkingsmatrisen §20 og disse radene. | `docs/DECISIONS_AND_ASSUMPTIONS.md`; `docs/OPEN_QUESTIONS.md`; `docs/remediation/FINDINGS_LEDGER.md`; `docs/CLOSURE_MATRIX_HF1_HF2.md` |
+
+### 19.2 Eier må gjøre
+
+Rekkefølgen mellom radene er ikke bindende, og innen hver rad gjelder rekkefølgen i pakkens runbook. PC-verifisering er nok (D-550).
+
+| # | Handling | Type | Låser opp |
+|---|---|---|---|
+| N82 | **WP-SECFIX20 (D-582; JARVIS-208): felles utrulling, og enheter med uverifisert type.** [runbooks/WPSECFIX20.md](runbooks/WPSECFIX20.md) §3: rull ut API og Voice Gateway fra samme versjon (migrasjon 316); start en taleøkt, tilbakekall enheten fra en annen enhet og se at samtalen stopper; kjør SQL-en i trinn 4, og rull inn på nytt med eierbillett de enhetene som skal kunne legge til nye enheter. | HANDLING + VERT | Den strengere autoriteten for godkjenning, innrulling og tale virker, og ingen enhet mister uventet evnen til å legge til en ny |
+| N83 | **WP-MC13b (D-585; JARVIS-160 og JARVIS-211): revisjonskjeden.** [runbooks/WPMC13B_AUDIT_CHAIN.md](runbooks/WPMC13B_AUDIT_CHAIN.md) §5, i denne rekkefølgen: (1) vanlig sikkerhetskopi og `migrate` (180); (2) `JARVIS_MC_AUDIT_CHAIN=observe` og start worker på nytt; (3) filsink på varig lagring utenfor databasen (påkrevd for `enforce`; aldri `tmpfs`); (4) kvitter sinken med `audit:sink-ack`, først uten `--confirm`; (5) `enforce` etter noen døgn uten uforklarte funn. | HANDLING + VERT | At endringer i revisjonsloggen etter at kjeden startet, blir synlige (innenfor grensene i runbook §3) |
+| N84 | **WP-SECFIX19 (D-583; JARVIS-209): valgfri kontroll.** [runbooks/WPSECFIX5_PROVENANCE.md](runbooks/WPSECFIX5_PROVENANCE.md) §9 trinn 12 (oppdiktede data): se at web gjengir et oppdiktet helsefaktum, og at tale og Telegram ikke gjør det. | VERT + GJENNOMGANG | At du har sett på egen maskin at henting fra minne og kunnskap følger kanalen |
+| N85 | **Åpne valg fra bølge 12:** ta stilling til Q-122 pkt 1 til 8. Ingenting blokkeres, og jobbene i MC13b er av til du slår dem på. | BESLUTNING | Neste pakker for kanalvalg, varsler, samtaler og forankring av revisjonskjeden |
+
+### 19.3 Det som gjelder uendret eller utvidet fra tidligere bølger
+
+- **E1 (signering av konstitusjonen) er uendret** fra §16.3: du signerer først etter at utvidelsen av selvmodifikasjonens beskyttede stier er merget; lead bestiller den.
+- **E9 (utvidet):** den nye bryteren `JARVIS_MC_AUDIT_CHAIN` står `off`; `enforce` slås ikke PÅ før trinnene i N83 er gjort.
+- **Bør du vite (atferd som gjelder uten bryter):** å godkjenne en ventende handling krever nå eierens step-up, og en enhet med uverifisert type kan ikke legge til nye enheter (SECFIX20); tale og Telegram henter ikke lenger helseopplysninger eller andre særlig sensitive opplysninger fra minne og kunnskap (SECFIX19); enkelte tekster vurderes nå som mer følsomme (SECFIX22); og skriving til revisjonsloggen går etter hverandre per tenant når migrasjon 180 er anvendt (MC13b).
+- **Ingen nye E-id-er:** antallet EIER-punkter som venter, er uendret.
