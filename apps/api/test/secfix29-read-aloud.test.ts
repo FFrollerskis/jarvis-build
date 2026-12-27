@@ -25,7 +25,7 @@ import { ConversationEngine } from "../src/conversation.ts";
 import { RunRateTransport, runRateToolDefinitions } from "../src/run-rate.ts";
 
 /**
- * WP-SECFIX29: ord fra det som ble lest opp i forrige tur teller ikke som eierens ord. «Lest opp» er alt klienten fikk (hver modellrunde), ikke bare det lagrede sluttsvaret, og kan det ikke avgjøres
+ * WP-SECFIX29: ord fra det som ble lest opp i de siste talte turene teller ikke som eierens ord. «Lest opp» er alt klienten fikk (hver modellrunde), ikke bare det lagrede sluttsvaret, og kan det ikke avgjøres
  * (omstart, en annen tur imellom, avbrutt eller ufullført tur) går ingen talte ord uten bekreftelse. Ekte samtalemotor, ekte modell-løkke og ekte verktøyutfører; bare lagre og leverandør er falske.
  */
 const LIMITS = { max_tools_per_round: 6, max_schema_tokens: 1500, max_rounds: 4, max_calls_per_round: 3, max_total_calls: 8 };
@@ -47,15 +47,18 @@ const surface = resolveModelToolSurface({ list: () => definitions } as unknown a
 const mapped = (key: string) => surface.find((m) => `${m.tool_id}.${m.action}` === key)!;
 
 type Row = { message_id: string; role: "user" | "assistant"; content: string; tainted?: boolean; taint_sources?: string[] };
-/** Én modellrunde: teksten som strømmes, eventuelt et verktøykall, og eventuelt et brudd etter teksten. */
-type Step = { text?: string; call?: [string, Record<string, unknown>]; abort?: AbortController; fail?: "cancelled" | "stream_interrupted" };
+/** Én modellrunde: teksten som strømmes, eventuelt et verktøykall (med `callFirst` meldes kallet før teksten), og eventuelt et brudd etter teksten. */
+type Step = { text?: string; call?: [string, Record<string, unknown>]; callFirst?: boolean; abort?: AbortController; fail?: "cancelled" | "stream_interrupted" };
 
 function world(rows: Row[] = []) {
   const steps: Step[] = [];
   const executed: Array<{ key: string; parameters: Record<string, unknown> }> = [];
   const asked: Array<{ key: string; parameters: Record<string, unknown> }> = [];
+  /** Settes for en tur der lagringen av svaret feiler etter at teksten er sendt. */
+  const faults = { assistantSave: false };
   const messages = {
     save: async (_identity: IdentityContext, role: Row["role"], content: string, options?: { taint?: { sources: string[] } }) => {
+      if (role === "assistant" && faults.assistantSave) throw new Error("fixture: lagringen feilet");
       const message_id = `m-${rows.length}`;
       rows.push({ message_id, role, content, ...(options?.taint ? { tainted: true, taint_sources: options.taint.sources } : {}) });
       return message_id;
@@ -72,8 +75,10 @@ function world(rows: Row[] = []) {
     const step = steps.shift() ?? { text: "Greit." };
     seq += 1;
     const calls: ToolCallRequest[] = step.call ? [{ tool_call_id: `c-${seq}`, tool_name: mapped(step.call[0]).def.name, arguments: step.call[1], provider: "gemma_local", model: "local-model" }] : [];
+    const announce = () => { for (const call of calls) emit?.({ type: "tool_call_complete", call }); };
+    if (step.callFirst) announce();
     if (step.text) emit?.({ type: "text_delta", text: step.text });
-    for (const call of calls) emit?.({ type: "tool_call_complete", call });
+    if (!step.callFirst) announce();
     step.abort?.abort();
     if (step.fail) throw new ProviderError("gemma_local", step.fail, "fixture");
     return { text: step.text ?? "", provider: "gemma_local", model: "local-model", usage: { input_tokens: 1, output_tokens: 1 }, latency_ms: 1, ...(calls.length ? { tool_calls: calls } : {}) } as unknown as ModelResult;
@@ -121,7 +126,7 @@ function world(rows: Row[] = []) {
   };
   const searches = () => executed.filter((e) => e.key === "brave_search.web_search").map((e) => e.parameters);
   const cards = () => asked.filter((a) => a.key === "brave_search.web_search").map((a) => a.parameters);
-  return { rows, say, searches, cards };
+  return { rows, say, searches, cards, faults };
 }
 
 /** En tur som leser e-posten: noe sies før verktøykall nummer to, noe annet til slutt. */
@@ -251,5 +256,80 @@ describe("kan det ikke avgjøres hva som ble lest opp, krever alle talte ord bek
     await w.say("les e-posten fra naboen", reading("Naboen bor i Storgata. ", "Det var alt."));
     w.rows.push({ message_id: "m-delivery", role: "assistant", content: "Jobben er ferdig." });
     expect(await needsApproval(w, "Bergen")).toBe(true);
+  });
+});
+
+/** En kort replikk mellom: «takk» uten verktøy. */
+const thanks = (w: World) => w.say("takk", [{ text: "Vær så god." }]);
+const readNeighbour = (w: World) => w.say("les e-posten fra naboen", reading("Jeg ser etter. ", "Naboen bor i Storgata."));
+
+describe("eldre lyd kan fortsatt spilles: de tre siste talte turene regnes som lest opp", () => {
+  it.each([1, 2])("etter %i korte replikker krever ord fra opplesningen fortsatt bekreftelse", async (between) => {
+    const w = world();
+    await readNeighbour(w);
+    for (let i = 0; i < between; i += 1) await thanks(w);
+    expect(await needsApproval(w, "Storgata")).toBe(true);
+  });
+
+  it("fire turer senere teller opplesningen ikke lenger", async () => {
+    const w = world();
+    await readNeighbour(w);
+    for (let i = 0; i < 3; i += 1) await thanks(w);
+    expect(await needsApproval(w, "Storgata")).toBe(false);
+  });
+
+  it("en avbrutt tur teller med i de siste turene", async () => {
+    const w = world();
+    const abort = new AbortController();
+    await thanks(w);
+    await w.say("les e-posten fra naboen", [{ text: "Naboen bor i Storgata.", abort, fail: "cancelled" }], { signal: abort.signal });
+    await thanks(w);
+    expect(await needsApproval(w, "Storgata")).toBe(true);
+  });
+
+  it("en tur som feilet etter at teksten var sendt teller med i de siste turene", async () => {
+    const w = world();
+    await thanks(w);
+    w.faults.assistantSave = true;
+    await expect(w.say("les e-posten fra naboen", [{ text: "Naboen bor i Storgata." }])).rejects.toThrow("fixture");
+    w.faults.assistantSave = false;
+    await thanks(w);
+    expect(await needsApproval(w, "Storgata")).toBe(true);
+  });
+});
+
+describe("skillet mellom modellrundene settes også når verktøyet utføres", () => {
+  it("meldes kallet før teksten, regnes rundens siste ord fortsatt for seg", async () => {
+    const w = world();
+    await w.say("les e-posten fra naboen", [{ call: ["email.read_inbox", {}] }, { text: "Naboen bor i Lom", call: ["calendar.read_events", {}], callFirst: true }, { text: "Dette var alt." }]);
+    expect(await needsApproval(w, "Lom")).toBe(true);
+  });
+
+  it("et gjentatt kall som ikke utføres på nytt, skiller fortsatt rundene når det meldes", async () => {
+    const w = world();
+    await w.say("les e-posten fra naboen", [{ call: ["email.read_inbox", {}] }, { text: "Naboen bor i Lom", call: ["email.read_inbox", {}] }, { text: "Dette var alt." }]);
+    expect(await needsApproval(w, "Lom")).toBe(true);
+  });
+
+  it("uten ordet i opplesningen går det samme søket uten bekreftelse", async () => {
+    const w = world();
+    await w.say("les e-posten fra naboen", [{ call: ["email.read_inbox", {}] }, { text: "Naboen bor i byen", call: ["calendar.read_events", {}], callFirst: true }, { text: "Dette var alt." }]);
+    expect(await needsApproval(w, "Lom")).toBe(false);
+  });
+});
+
+describe("vanlige talte oppslag etter en opplesning går fortsatt uten bekreftelse", () => {
+  it.each<[string, string]>([
+    ["Du har to nye e-poster fra naboen. Vil du ha detaljene?", "vær i Bergen"],
+    ["Møtet med leverandøren er flyttet til torsdag.", "togtider til Drammen"],
+    ["Jeg har lagt det inn i kalenderen din.", "åpningstider for biblioteket"],
+    ["Det var alt fra innboksen. Vil du at jeg skal svare?", "oppskrift på fiskesuppe"],
+    ["Strømregningen forfaller snart, og den betales med avtalegiro.", "beste turløyper i Nordmarka"],
+    ["Det er en fin dag, og jeg har satt på kaffen til deg.", "konserter i Trondheim i helga"],
+    ["Ja, det stemmer: møtet starter etter lunsj.", "middagsforslag med torsk"]
+  ])("etter «%s»: «%s»", async (reply, query) => {
+    const w = world();
+    await w.say("les e-posten fra naboen", reading("Jeg ser etter. ", reply));
+    expect(await needsApproval(w, query)).toBe(false);
   });
 });

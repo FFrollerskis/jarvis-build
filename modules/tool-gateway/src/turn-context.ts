@@ -36,7 +36,7 @@ export class TurnTaint {
 export type MessageOrigin = "owner_typed" | "spoken" | "job_prompt";
 
 /**
- * WP-SECFIX29: eierens tale i DENNE turen (transkripsjonen etter tale-gatewayens ekkovakt) og alt som kan ha blitt lest opp i forrige tur (`last_reply`, se `ReadAloudMemory`). Et eget felt som KUN porten for
+ * WP-SECFIX29: eierens tale i DENNE turen (transkripsjonen etter tale-gatewayens ekkovakt) og alt som kan ha blitt lest opp i de siste turene (`last_reply`, se `ReadAloudMemory`). Et eget felt som KUN porten for
  * utgående oppslag (`decideTaintedRead`) leser: en transkripsjon er ikke skrevne ord og går aldri i `user_message` (som minnet bygger på) eller `message_origin`.
  */
 export interface SpokenLookup {
@@ -131,8 +131,8 @@ export function viewWithoutOwnerMessage(turn: TurnContext): TurnContext {
   }) as TurnContext;
 }
 
-/** Grensene for `ReadAloudMemory`: antall samtaler og lengden på en turs tekst. Over grensen er turen ukjent (bekreftelse). */
-export const READ_ALOUD_LIMITS = Object.freeze({ conversations: 100, chars: 40_000 });
+/** Grensene for `ReadAloudMemory`: antall samtaler, antall talte turer per samtale og lengden på en turs tekst. Er en av de siste turene for lang, er det ukjent hva som ble lest opp (bekreftelse). */
+export const READ_ALOUD_LIMITS = Object.freeze({ conversations: 100, turns: 3, chars: 40_000 });
 
 /** Det som skiller en samtale fra en annen (historikken følger sesjonen). */
 export interface ConversationRef {
@@ -141,28 +141,37 @@ export interface ConversationRef {
   readonly session_id: string;
 }
 
+/** En talt tur: brukerraden den svarte på, alt klienten fikk (`undefined`: for langt til å huskes) og om turen ble fullført. */
+interface ReadAloudTurn {
+  readonly user_row: string;
+  readonly text: string | undefined;
+  readonly complete: boolean;
+}
+
 /**
- * WP-SECFIX29: alt en talt tur sendte til klienten (hver modellrunde og merknadene, ikke bare det lagrede sluttsvaret), per samtale og bundet til turens brukerrad. Kun i minnet og avgrenset. Etter omstart, på en
- * annen instans, etter en avbrutt eller ufullført tur, eller når en annen tur har kommet imellom, finnes ingen passende oppføring: da teller ingen talte ord for utgående oppslag (bekreftelse).
+ * WP-SECFIX29: alt de siste talte turene i en samtale sendte til klienten (hver modellrunde og merknadene, ikke bare det lagrede sluttsvaret). Alle turene som huskes regnes som lest opp, så eldre lyd som fortsatt
+ * spilles er med, og teksten gjelder bare når den siste av dem er bundet til forrige brukerrad. Kun i minnet og avgrenset. Etter omstart, på en annen instans, etter en avbrutt eller ufullført tur, eller når en
+ * annen tur har kommet imellom, finnes ingen passende oppføring: da teller ingen talte ord for utgående oppslag (bekreftelse).
  */
 export class ReadAloudMemory {
-  private readonly latest = new Map<string, { readonly user_row: string; readonly text: string }>();
+  private readonly recent = new Map<string, ReadonlyArray<ReadAloudTurn>>();
 
   private keyOf(conversation: ConversationRef): string {
     return JSON.stringify([conversation.tenant_id, conversation.person_id, conversation.session_id]);
   }
 
-  /** `userRow` er turens egen brukerrad, `text` alt klienten fikk. Erstatter det samtalen hadde fra før; for lang tekst huskes ikke. */
-  remember(conversation: ConversationRef, userRow: string, text: string): void {
-    this.latest.delete(this.keyOf(conversation));
-    if (text.length > READ_ALOUD_LIMITS.chars) return;
-    this.latest.set(this.keyOf(conversation), { user_row: userRow, text });
-    if (this.latest.size > READ_ALOUD_LIMITS.conversations) this.latest.delete(this.latest.keys().next().value!);
+  /** `userRow` er turens egen brukerrad, `text` alt klienten fikk, `complete: false` for en avbrutt eller feilet tur. Turer ut over `READ_ALOUD_LIMITS.turns` glemmes, de eldste først. */
+  remember(conversation: ConversationRef, userRow: string, text: string, complete = true): void {
+    const turn = { user_row: userRow, text: text.length > READ_ALOUD_LIMITS.chars ? undefined : text, complete };
+    const turns = [...(this.recent.get(this.keyOf(conversation)) ?? []), turn].slice(-READ_ALOUD_LIMITS.turns);
+    this.recent.delete(this.keyOf(conversation));
+    this.recent.set(this.keyOf(conversation), turns);
+    if (this.recent.size > READ_ALOUD_LIMITS.conversations) this.recent.delete(this.recent.keys().next().value!);
   }
 
   /**
-   * Det som kan være lest opp rett før brukerraden `userMessageId`, eller `undefined` når det ikke kan avgjøres: forrige brukermelding i historikken er ikke den huskede turens (ingen oppføring, en annen rad
-   * eller en ukjent `userMessageId`), eller den har ikke nøyaktig ett lagret svar. Ingen rader før gir tom tekst: ingenting er lest opp i samtalen.
+   * Det som kan være lest opp rett før brukerraden `userMessageId`, eller `undefined` når det ikke kan avgjøres: forrige brukermelding i historikken er ikke den sist huskede, fullførte turens (ingen oppføring, en annen
+   * rad eller en ukjent `userMessageId`), den har ikke nøyaktig ett lagret svar, eller en av de huskede turene var for lang. Ingen rader før gir tom tekst: ingenting er lest opp i samtalen.
    */
   heardBefore(conversation: ConversationRef, rows: ReadonlyArray<{ readonly message_id?: string; readonly role: string }>, userMessageId: string): string | undefined {
     const at = rows.findIndex((row) => row.message_id === userMessageId);
@@ -170,8 +179,11 @@ export class ReadAloudMemory {
     let replies = 0;
     let previous = at - 1;
     for (; previous >= 0 && rows[previous]!.role !== "user"; previous -= 1) if (rows[previous]!.role === "assistant") replies += 1;
-    const entry = this.latest.get(this.keyOf(conversation));
-    return replies === 1 && entry !== undefined && entry.user_row === rows[previous]?.message_id ? entry.text : undefined;
+    const turns = this.recent.get(this.keyOf(conversation)) ?? [];
+    const last = turns[turns.length - 1];
+    if (replies !== 1 || last === undefined || !last.complete || last.user_row !== rows[previous]?.message_id) return undefined;
+    const texts = turns.map((turn) => turn.text);
+    return texts.includes(undefined) ? undefined : texts.join("\n");
   }
 }
 

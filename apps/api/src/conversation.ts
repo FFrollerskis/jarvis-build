@@ -209,11 +209,16 @@ type HistoryRow = {
   marked?: true;
 };
 
+/** WP-SECFIX29: usynlig skilletegn mellom to modellrunder i det klienten fikk. */
+const ROUND_BREAK = String.fromCodePoint(0x200b);
+
 /** Det `handle()` gir videre om turen. `userRow` settes av `handleScanned` når brukermeldingen er lagret. */
 type TurnFlags = {
   readonly secretsFound: boolean;
   /** WP-SECFIX29: live transkripsjon av talen i turen; settes aldri for en melding med en hemmelighet. */
   readonly live?: boolean;
+  /** WP-SECFIX29: skiller to modellrunder i det klienten fikk (se `handle`). */
+  readonly roundBreak: () => void;
   userRow?: string;
 };
 
@@ -445,7 +450,7 @@ export class ConversationEngine {
   /** D-395 (JARVIS-078): tak for AUTOMATISK råd-trigger (eksplisitt eier-bestilling er aldri begrenset). Default 3 per time per tenant. */
   private readonly councilAutoLimiter: CouncilAutoTriggerLimiter;
 
-  /** WP-SECFIX29: det talte turer har sendt til klienten, så ord fra forrige tur ikke teller som eierens ord i neste (se `ReadAloudMemory`). */
+  /** WP-SECFIX29: det de siste talte turene har sendt til klienten, så ord derfra ikke teller som eierens ord i neste (se `ReadAloudMemory`). */
   private readonly readAloud = new ReadAloudMemory();
 
   constructor(private readonly deps: ConversationDeps) {
@@ -485,39 +490,46 @@ export class ConversationEngine {
     // WP-SECFIX29: alt klienten får i turen samles (hver modellrunde, merknader og tillegg), så neste talte tur vet hva som kan ha blitt lest opp.
     const sent: string[] = [];
     const relay = onToken === undefined ? undefined : (token: string) => { sent.push(token); onToken(token); };
-    // Et verktøykall skiller to modellrunder. Det usynlige skilletegnet gjør at ordene sammenlignes både hver for seg og sammenskrevet, slik de kan være lest opp.
-    const relayToolCall = (toolName: string) => { sent.push("\u200B"); onToolCall?.(toolName); };
+    // Et verktøykall skiller to modellrunder. Skilletegnet gjør at ordene sammenlignes både hver for seg og sammenskrevet, slik de kan være lest opp. Det settes når kallet meldes og når verktøyet utføres,
+    // siden meldingen kan komme før rundens tekst.
+    const roundBreak = () => { sent.push(ROUND_BREAK); };
+    const relayToolCall = (toolName: string) => { roundBreak(); onToolCall?.(toolName); };
     if (scan.findings.length === 0) {
       // WP-N1: turen kan bli låst etter at minneuttrekket er klart til å starte, så uttrekket venter på utfallet (`true` = turen fullførte).
       let settle!: (completed: boolean) => void;
       const turnDone = new Promise<boolean>((resolve) => { settle = resolve; });
+      const flags: TurnFlags = { secretsFound: false, live: options?.live_transcript === true, roundBreak };
+      let reply: ChatReply | undefined;
       try {
-        const flags: TurnFlags = { secretsFound: false, live: options?.live_transcript === true };
-        const reply = await this.handleScanned(identity, text, flags, relay, signal, provider, relayToolCall, turnDone);
+        reply = await this.handleScanned(identity, text, flags, relay, signal, provider, relayToolCall, turnDone);
         settle(true);
-        this.rememberReadAloud(identity, flags, sent, reply, signal);
         return reply;
       } finally {
         settle(false); // uten virkning når turen alt har meldt at den fullførte
+        this.rememberReadAloud(identity, flags, sent, reply, signal);
       }
     }
-    const flags: TurnFlags = { secretsFound: true };
-    const result = await this.handleScanned(identity, scan.text, flags, relay, signal, provider, relayToolCall);
-    const notice =
-      `\n\n⚠️ Meldingen din så ut til å inneholde en hemmelighet (${describeSecretFindings(scan.findings)}). ` +
-      "Jeg har fjernet den før den ble lagret eller sendt til noen modell, og den huskes ikke. " +
-      "Legg inn nøkler og passord via «Koble til» i dashbordet - aldri i samtalen.";
-    relay?.(notice);
-    const reply = { ...result, reply: result.reply + notice };
-    this.rememberReadAloud(identity, flags, sent, reply, signal);
-    return reply;
+    const flags: TurnFlags = { secretsFound: true, roundBreak };
+    let reply: ChatReply | undefined;
+    try {
+      const result = await this.handleScanned(identity, scan.text, flags, relay, signal, provider, relayToolCall);
+      const notice =
+        `\n\n⚠️ Meldingen din så ut til å inneholde en hemmelighet (${describeSecretFindings(scan.findings)}). ` +
+        "Jeg har fjernet den før den ble lagret eller sendt til noen modell, og den huskes ikke. " +
+        "Legg inn nøkler og passord via «Koble til» i dashbordet - aldri i samtalen.";
+      relay?.(notice);
+      reply = { ...result, reply: result.reply + notice };
+      return reply;
+    } finally {
+      this.rememberReadAloud(identity, flags, sent, reply, signal);
+    }
   }
 
-  /** WP-SECFIX29: kun talte turer, og aldri en avbrutt eller ufullført tur (klienten borte, avbrutt eller brutt strøm): da er det ukjent hva som ble lest opp. */
-  private rememberReadAloud(identity: IdentityContext, flags: TurnFlags, sent: ReadonlyArray<string>, reply: ChatReply, signal: AbortSignal | undefined): void {
+  /** WP-SECFIX29: kun talte turer. En avbrutt eller ufullført tur (klienten borte, avbrutt, brutt strøm eller feil) regnes med i det som kan være lest opp, men neste tur kan ikke avgjøre hva som ble hørt (bekreftelse). */
+  private rememberReadAloud(identity: IdentityContext, flags: TurnFlags, sent: ReadonlyArray<string>, reply: ChatReply | undefined, signal: AbortSignal | undefined): void {
     if (surfaceForChannel(identity.channel) !== "voice" || flags.userRow === undefined) return;
-    if (signal?.aborted === true || reply.cancelled === true || reply.interrupted === true) return;
-    this.readAloud.remember(identity, flags.userRow, `${sent.join("")}\n${reply.reply}`);
+    const complete = reply !== undefined && signal?.aborted !== true && reply.cancelled !== true && reply.interrupted !== true;
+    this.readAloud.remember(identity, flags.userRow, `${sent.join("")}\n${reply?.reply ?? ""}`, complete);
   }
 
   /** D-386: de siste turene FØR meldingen som nettopp ble lagret (ekskluderer selve meldingen). Fail-soft: tom liste ved feil. */
@@ -724,7 +736,7 @@ export class ConversationEngine {
     let toolsExecuted = false;
     try {
       const context = await this.deps.context.build(identity);
-      // WP-SECFIX29: eierens tale i DENNE turen (merket av tale-gatewayen etter ekkovakten, kun talte turer) og det som kan være lest opp i forrige, i et eget felt som bare porten for utgående oppslag leser -
+      // WP-SECFIX29: eierens tale i DENNE turen (merket av tale-gatewayen etter ekkovakten, kun talte turer) og det som kan være lest opp i de siste turene, i et eget felt som bare porten for utgående oppslag leser -
       // aldri `user_message`, minne eller historikk. Er det ukjent hva som ble lest opp, settes ingenting (bekreftelse).
       if (flags.live === true && turn.message_origin === "spoken") {
         const heard = this.readAloud.heardBefore(identity, context.history, userMessageId);
@@ -908,6 +920,7 @@ export class ConversationEngine {
       const confirmations: NonNullable<ChatReply["confirmations"]> = [];
       const trackedExecutor = (inner: { execute: ToolExecutor["execute"] }): ToolExecutor => ({
         execute: async (call, ctx) => {
+          flags.roundBreak(); // WP-SECFIX29: verktøyet utføres etter rundens tekst, også når kallet ble meldt før den
           toolsExecuted = true;
           const out = await inner.execute(call, ctx);
           // WP-SECFIX16: et vellykket kall mot en tjeneste med eierens data gjør at svaret (og senere turer med det) holdes på minst PRIVATE.

@@ -72,7 +72,7 @@ const EARLIER: ReadonlyArray<Omit<Row, "message_id">> = [
 ];
 
 describe("samtalemotoren: eierens tale i gjeldende tur", () => {
-  it("live transkripsjon i en talt tur: transkripsjonen og KUN det forrige talte tur sendte settes i det egne feltet, og user_message forblir tom", async () => {
+  it("live transkripsjon i en talt tur: transkripsjonen og KUN det de siste talte turene sendte settes i det egne feltet, og user_message forblir tom", async () => {
     const turn = await turnFor(voice, SAID, EARLIER, true, "les e-posten igjen");
     expect(turn.spoken_lookup?.transcript).toBe(SAID);
     expect(turn.spoken_lookup?.last_reply).toContain("Nytt svar om gamma.");
@@ -149,8 +149,39 @@ describe("ReadAloudMemory", () => {
     expect(memory.heardBefore(who, twoTurns, "r2")).toBe("lest opp");
     memory.remember(who, "r0", "lest opp igjen");
     memory.remember(other(READ_ALOUD_LIMITS.conversations), "r0", "x");
-    expect(memory.heardBefore(who, twoTurns, "r2")).toBe("lest opp igjen");
+    expect(memory.heardBefore(who, twoTurns, "r2")).toContain("lest opp igjen");
     expect(memory.heardBefore(other(0), twoTurns, "r2")).toBeUndefined();
+  });
+
+  it("de tre siste turene i samtalen regnes sammen, og bindingen gjelder den siste", () => {
+    const memory = new ReadAloudMemory();
+    expect(READ_ALOUD_LIMITS.turns).toBe(3);
+    ["første", "andre", "tredje", "fjerde"].forEach((text, i) => memory.remember(who, `u${i}`, text));
+    const after = (row: string) => memory.heardBefore(who, [{ message_id: row, role: "user" }, { message_id: "a", role: "assistant" }, { message_id: "nå", role: "user" }], "nå");
+    // hver tur for seg: det siste ordet i en tur limes aldri til det første i neste
+    expect(after("u3")!.split("\n")).toEqual(["andre", "tredje", "fjerde"]);
+    expect(after("u2")).toBeUndefined();
+  });
+
+  it("en ufullført siste tur gir ukjent, men teksten dens regnes med når en senere tur er fullført", () => {
+    const memory = new ReadAloudMemory();
+    memory.remember(who, "r0", "halvt svar", false);
+    expect(memory.heardBefore(who, twoTurns, "r2")).toBeUndefined();
+    memory.remember(who, "r2", "helt svar");
+    const heard = memory.heardBefore(who, rows("user", "assistant", "user", "assistant", "user"), "r4")!;
+    expect(heard).toContain("halvt svar");
+    expect(heard).toContain("helt svar");
+  });
+
+  it("er en av de tre siste turene for lang til å huskes, er det ukjent til den ikke lenger teller med", () => {
+    const memory = new ReadAloudMemory();
+    memory.remember(who, "r0", "x".repeat(READ_ALOUD_LIMITS.chars + 1));
+    for (const text of ["en", "to"]) {
+      memory.remember(who, "r0", text);
+      expect(memory.heardBefore(who, twoTurns, "r2")).toBeUndefined();
+    }
+    memory.remember(who, "r0", "tre");
+    expect(memory.heardBefore(who, twoTurns, "r2")).toContain("tre");
   });
 });
 
