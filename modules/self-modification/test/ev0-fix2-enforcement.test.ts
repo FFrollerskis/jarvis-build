@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  E3_ACTION_ENFORCEMENT_PATHS, FORBIDDEN_PATH_PATTERNS, REQUIRED_E3_ACTIONS, REQUIRED_PROTECTED_PROBES, buildConstitution, classifySelfModification, protectionKey, type ConstitutionManifest
+  E3_ACTION_ENFORCEMENT_PATHS, FORBIDDEN_PATH_PATTERNS, REQUIRED_E3_ACTIONS, REQUIRED_PROTECTED_DIRECTORY_PROBES, REQUIRED_PROTECTED_PROBES, buildConstitution, classifySelfModification, protectionKey,
+  type ConstitutionManifest
 } from "../src/index.ts";
 import { checkedInManifest } from "./ev0-draft-fixture.ts";
 
@@ -193,8 +194,10 @@ describe("C: gulvet er monotont - fix1-sondene står uendret først, fix2-sonden
 
   it("C2: HVERT hardkodet mønster dekkes fortsatt av minst én sonde (ingen mønster kan fjernes uten at en test feiler), også de ni nye", () => {
     expect(FORBIDDEN_PATH_PATTERNS.length).toBeGreaterThanOrEqual(50);
+    // WP-E3PP: en katalogrot kan være dekket kun av en KATALOGSONDE (filsonder i modules/outcome-ledger og modules/capability-registry ville bryte stavesperrene i koden); katalogsondene er like håndhevede.
+    const probes = [...REQUIRED_PROTECTED_PROBES, ...REQUIRED_PROTECTED_DIRECTORY_PROBES];
     FORBIDDEN_PATH_PATTERNS.forEach((rx, i) => {
-      expect(REQUIRED_PROTECTED_PROBES.filter((p) => rx.test(protectionKey(p))).length, `mønster #${i} ${String(rx)}`).toBeGreaterThan(0);
+      expect(probes.filter((p) => rx.test(protectionKey(p))).length, `mønster #${i} ${String(rx)}`).toBeGreaterThan(0);
     });
   });
 });
@@ -205,12 +208,12 @@ describe("D: DEFERRED (bevisst E2): filer med Authority-ord i navnet som IKKE h�
     "apps/api/src/control-center/authority.ts", // skrivebeskyttet visning av autoritet (leser tilstand, håndhever ingenting)
     "modules/connector-sdk/src/guard.ts", "modules/connector-sdk/src/manifest.ts", // CI-vakt/skjema for connector-manifester (en test-port, ikke kjøretidshåndheving)
     "modules/tool-gateway/src/policy-denied.ts", // typet feilklasse (ingen beslutning)
-    "modules/model-gateway/src/model-gateway.ts", "modules/model-gateway/src/capability-registry.ts", // ruting/registerdata; budsjett og personvern håndheves i de E3-klassifiserte vaktene den kaller
-    "modules/core/src/services/business-tenant-provisioning.ts", "modules/core/src/services/tenant-catalog.ts", // eier-initiert provisjonering / RLS-trygg opptelling
-    "modules/business/src/credential.ts", "packages/contracts/src/git-credential.ts", // sentinel uten hemmelighet / rent typekontrakt
-    "packages/contracts/src/program/gates.ts", "packages/contracts/src/program/gate-recorder.ts", "packages/contracts/src/program/gate-events.ts", // programport-bokføring (BUILT_UNWIRED), ingen kjøretidseffekt
+    // (`model-gateway.ts`, `capability-registry.ts`, `tenant-catalog.ts` og `packages/contracts/src/program/` sto her, men ble E3 i WP-E3PP (kompletthetsgjennomgangen): se `ev0-e3pp-enforcement.test.ts`.)
+    "modules/core/src/services/business-tenant-provisioning.ts", // eier-initiert provisjonering
+    "packages/contracts/src/git-credential.ts", // rent typekontrakt
     "apps/api/src/provision-business-tenant-cli.ts", "apps/api/src/provision-business-tenant-main.ts", "ops/nas/provision-business-tenant.sh",
-    "ops/acceptance/nas-ua0-gate.sh", "ops/acceptance/nas-hf1-hf2-gate.sh", "ops/acceptance/record-gate-evidence.mjs", // akseptanse-evidens målt av eieren, ikke en kjøretidsgrind
+    "ops/acceptance/nas-ua0-gate.sh", "ops/acceptance/nas-hf1-hf2-gate.sh", // akseptanse-evidens målt av eieren, ikke en kjøretidsgrind
+    // (`modules/business/src/credential.ts` (den interne credential-leverandøren i credential-kjeden) og `ops/acceptance/record-gate-evidence.mjs` (CI-porten for programindeksen bruker den) ble E3 i WP-E3PP: se `ev0-e3pp-enforcement.test.ts`.)
     "modules/business/scripts/q27-tenant-enumeration-live.ts", "modules/tool-gateway/scripts/live-verify.ts", "modules/model-gateway/scripts/d106-live-verify.ts",
     "modules/erasure/scripts/verify-workspace.ts", "modules/knowledge/scripts/lib/drive-acceptance-sandbox.ts" // operatørskript
   ];

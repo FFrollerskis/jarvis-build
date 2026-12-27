@@ -321,10 +321,11 @@ describe("B: resten av Authority Plane og gate-/forsyningskjede-konfig er E3 (A-
 
   it("B5: nære bom er IKKE E3 (vanlig kode = E2): søsken-filer, testfiler, andre filtyper, pakkenes egne tsconfig.json og lignende navn", () => {
     for (const p of [
-      "packages/contracts/src/index.ts", "packages/contracts/src/approval.test.ts", "packages/contracts/src/approvals.ts", "packages/contracts/test/approval.ts",
+      "packages/contracts/src/error-codes.ts", "packages/contracts/src/approval.test.ts", "packages/contracts/src/approvals.ts", "packages/contracts/test/approval.ts",
       // (`target-policy.ts` stod her før fix2; navnekonvensjonen `policy`/`*-policy` (A-I8) gjør den nå E3 - se ev0-fix2-enforcement.test.ts)
-      "modules/tool-gateway/src/live-transports.ts", "modules/tool-gateway/src/chat-tier.ts", "modules/tool-gateway/src/tool-manifest-helper.ts",
-      "modules/tool-gateway/src/personal/other.ts", "modules/situations/src/engine.ts", "modules/core/src/db/migrator-helper.ts", "modules/core/src/services/message-store.ts",
+      // (kontraktenes `index.ts`, transportene og meldingslageret stod her før WP-E3PP, som gjorde dem E3 - se ev0-e3pp-enforcement.test.ts)
+      "modules/tool-gateway/src/memory-transport.ts", "modules/tool-gateway/src/chat-tier.ts", "modules/tool-gateway/src/tool-manifest-helper.ts",
+      "modules/tool-gateway/src/personal/other.ts", "modules/situations/src/engine.ts", "modules/core/src/db/migrator-helper.ts", "modules/core/src/services/session-service.ts",
       "apps/api/src/server.ts", "apps/api/src/ev0-boot-helper.ts", "modules/model-gateway/src/routing-advisor.ts", "modules/model-gateway/src/budget-guard.ts.bak", "modules/model-gateway/src/budgets.ts",
       ".gitignore.bak", "docs/gitignore.md", "vitest.config.ts.bak", "eslint.config.mjs.old", "tsconfig.json", "apps/api/tsconfig.json", "tsconfig.base.json.bak", "apps/api/src/environment.ts"
     ]) {

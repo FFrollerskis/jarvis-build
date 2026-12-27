@@ -3,6 +3,7 @@ import type pg from "pg";
 import { OWNER_STEP_UP_CHANNELS, type IdentityContext } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 import { writeAudit } from "./audit-writer.ts";
+import { assertOrgDirectWrite } from "./org-direct-write.ts";
 import { scanForSecrets } from "./secret-scan.ts";
 
 export type MessageRole = "user" | "assistant" | "system" | "tool";
@@ -71,6 +72,8 @@ export class MessageStore {
    * (eierflatene har SQL og revisjonsrad NØYAKTIG som før; `NULL` = eierflate).
    */
   async save(identity: IdentityContext, role: MessageRole, content: string, opts: { restricted?: boolean; taint?: MessageTaint; contextReset?: boolean; connectorData?: boolean; turnRestricted?: boolean } = {}): Promise<string> {
+    // WP-MC9 del d: en organisasjon uten skrivetilgang får ingen nye meldinger (lesing og økt er uendret); markeringene under (restricted m.m.) på allerede lagrede rader er ikke berørt.
+    await assertOrgDirectWrite(identity.tenant_id, "chat_message");
     // Fiks-runde 1 (F-B4/I2): FAIL-CLOSED normalisering for JS-kallere uten TS-typer - ALT som ikke er `undefined`/`false` lagres begrenset (`"true"`, `1`, `null`, `{}` ...). Kun et eksplisitt valg om å IKKE begrense gir en vanlig rad.
     const restricted = opts?.restricted !== undefined && opts.restricted !== false;
     // WP-SECFIX5: fail-closed på samme måte - ethvert `taint`-valg (også et uten gyldige kilder) merker raden; `spoken` kommer fra kanalen.

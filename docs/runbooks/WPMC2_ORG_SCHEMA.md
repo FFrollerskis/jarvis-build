@@ -26,7 +26,7 @@ Statusord: LUKKET HER / PARTIAL / DEFERRED / NOT VERIFIED.
 
 **Fiks-runde 1 (uavhengig review A og B, 2026-12-02).** Klasse D-godkjenneren og enhetsregistreringen følger medlemskap v2 (delt SQL-fragment, kun flagg PÅ, §3); skriveporten er presisert og utvidet til `/tasks/submit` og tenant-katalogen
 (business-sveipene, §4); INSERT-vaktene, karensen og `lifecycle_changed_at` er håndhevet i databasen (§4 og §11); C1-kontrolltegn, K7e i servicens standardsti og kontrollspørring 3 i §8 er rettet; fire testhull er lukket (`wpmc2-fix1-*`).
-Det livssyklusen fortsatt IKKE stenger (webhooks, chat-/minnepersistens, referanselesere) står eksplisitt i §4 og §13 som DEFERRED, ikke stille. Flagg AV er fortsatt main (ordrett SQL i differensialtestene).
+Det livssyklusen fortsatt IKKE stenger (øvrige direkte skrivere, referanselesere; webhooks, chat og minne er stengt av WP-MC9 del d, 2026-12-26) står eksplisitt i §4 og §13 som DEFERRED, ikke stille. Flagg AV er fortsatt main (ordrett SQL i differensialtestene).
 
 ## 2. Modellen: organisasjon = tenant
 
@@ -92,9 +92,8 @@ Kapabiliteter: `active` = sesjoner og skriving; `suspended` og `offboarding` = s
 - **Hva livssyklusen stenger (flagg PÅ) - og hva den IKKE stenger.** Skriveporten i ToolGateway gjelder KUN verktøykall (klasse B-D). I tillegg stengt: (a) sesjoner/identitet, klasse D-godkjenning og enhetsregistrering (§3); (b) `POST /tasks/submit`
   bruker SAMME port (403 `task_rejected` med årsaken; allerede innsendte oppgaver stoppes av porten når de kaller verktøy); (c) business-sveipene (åpne løkker, scoring, brief, hendelsessynk, situasjoner, samtalegraf, vekst, finans, support) leser
   tenant-katalogen `listBusinessTenantIds`, som med flagget PÅ utelater organisasjoner uten skrivetilgang (et filter med samme avgjørelse som porten, installert av `apps/api/src/mc-membership.ts`; feiler lukket; `listAllTenantIds`, som retensjons-
-  og vedlikeholdssveip bruker, er uendret). **IKKE stengt (DEFERRED til MC-9, ikke stille):** webhook-rutene (`/webhooks/stripe`, `/webhooks/vipps`, `/webhooks/neonomics`, `/webhooks/wallester`, `/webhooks/product-usage`,
-  `/webhooks/comms/*`; tenanten avgjøres først inne i tjenestene etter signaturen), chat- og minnepersistens for en `suspended`/`offboarding` organisasjon (sesjoner er tillatt, så samtalen lagres), og andre direkte skrivere uten om verktøykall.
-  «Suspendert => skriving nektes» gjelder derfor verktøykall, nye oppgaver og sveipene - ikke alle skrivere.
+  og vedlikeholdssveip bruker, er uendret). **Stengt av WP-MC9 del d (`docs/runbooks/WPMC9_ORG_RUNTIME.md` §13):** webhook-rutene (etter signaturen, 503) og chat- og minnepersistens (403 `org_write_denied`), med samme avgjørelse og flagg. **IKKE stengt (DEFERRED, ikke stille):** andre direkte skrivere
+  uten om verktøykall (inventaret i `apps/api/test/support/org-direct-writers.ts`). «Suspendert => skriving nektes» gjelder derfor ikke alle skrivere.
 - **Identitetssjekken** (`IdentityService.checkAuthorizationOn`, flagg PÅ): ett SQL-oppslag leser medlemskapets status og vindu og organisasjonens tilstand. Et avslag bruker FORTSATT grunnen `unknown_membership` (ingen ny verdi i noen
   kontrakt-enum, ingen lekkasje til klienten); hvorfor står kun i audit-radens `payload.detail` (`membership_suspended`, `membership_expired`, `org_archived`, ...).
 
@@ -140,8 +139,8 @@ Rekkefølgen er bevisst: først er alt AV og identisk med main; flagget slås p�
 6. **Verifiser** på en TEST-tenant (ikke produksjon): suspender den (`lifecycle ... --to suspended`), bekreft at lesing virker og at skriving nektes `org_write_denied:suspended` i en chat/verktøykjøring, åpne den igjen (`--to active`).
 7. **Observer**: `audit_events` med `type = 'identity.denied'` og `payload->>'detail'` viser hvorfor en sesjon ble nektet; `tool.denied` med `reason LIKE 'org_write_%'` viser nektet skriving.
 
-**EIERHANDLING - ikke slå flagget PÅ for EKSTERNE organisasjoner i produksjon før MC-9 er levert.** Livssyklusen stenger sesjoner, klasse D-godkjenning, verktøykall (klasse B-D), `/tasks/submit` og business-sveipene, men IKKE webhook-rutene,
-chat-/minnepersistens eller andre direkte skrivere (§4 og §13), og sveipene er ikke per organisasjon (delt credentials). For eier-kontrollerte organisasjoner er dette akseptabelt; for en uavhengig juridisk enhet (`external`) mangler den
+**EIERHANDLING - ikke slå flagget PÅ for EKSTERNE organisasjoner i produksjon før MC-9 er levert.** Livssyklusen stenger sesjoner, klasse D-godkjenning, verktøykall (klasse B-D), `/tasks/submit`, business-sveipene og (WP-MC9 del d) webhooks, chat og minne, men IKKE
+andre direkte skrivere (§4 og §13), og sveipene er ikke per organisasjon (delt credentials; WP-MC9 sin fan-out per org er DORMANT). For eier-kontrollerte organisasjoner er dette akseptabelt; for en uavhengig juridisk enhet (`external`) mangler den
 per-organisasjon-isolasjonen som MC-9 leverer. Provisjoner en ekstern organisasjon kun mot en TEST-tenant til da.
 
 ## 8. Bakfylling og kontroll
@@ -254,8 +253,7 @@ og **S01** (hendelsestabellens CHECK mot ALLE 36 par - `archived>active` slapp i
 - **Sveipene er ikke per organisasjon (MC-9):** en `external` tenant har `kind = 'business'` og står derfor i `jarvis_list_business_tenant_ids()` som alle business-sveipene (åpne løkker, scoring, brief, finans, vekst) går gjennom med DELT credentials.
   Med flagget PÅ utelater katalogen (`listBusinessTenantIds`) organisasjoner uten skrivetilgang (§4), men en AKTIV ekstern organisasjon er fortsatt med. Det er trygt per nå fordi `credentialBinding` nekter eier-tilkoblede credentials for en tenant utenfor
   `owner_tenants`; per-organisasjon-sveip og -credentials er MC-9. Ikke koble connectorer eller persondata for en ekstern organisasjon før MC-9; eierhandlingene for en ekstern tenant sier det. Før persondata kobles inn kreves databehandleravtale (HF3 §1.2).
-- **Hva livssyklusen IKKE stenger (DEFERRED til MC-9; M2):** webhook-rutene (tenanten avgjøres først inne i tjenestene etter signaturen), chat-/minnepersistens for en `suspended`/`offboarding` organisasjon (sesjoner er tillatt) og andre direkte skrivere uten om
-  verktøykall. Skriveporten gjelder KUN verktøykall klasse B-D (pluss `/tasks/submit` og tenant-katalogen, §4). Se også eierhandlingen i §7: ikke slå flagget PÅ for EKSTERNE organisasjoner i produksjon før MC-9.
+- **Hva livssyklusen IKKE stenger (DEFERRED til MC-9; M2):** direkte skrivere uten om verktøykall utover webhooks, chat og minne (de tre er stengt av WP-MC9 del d). Skriveporten i ToolGateway gjelder verktøykall klasse B-D (pluss `/tasks/submit` og tenant-katalogen, §4). Se også eierhandlingen i §7: ikke slå flagget PÅ for EKSTERNE organisasjoner i produksjon før MC-9.
 - **Øvrige `person_tenants`-lesere (DEFERRED til MC-7; F1/L6):** `modules/conversation-graph/src/service.ts` (`linked_person_id`) og `modules/business/src/pipeline-service.ts` (`assertMember`, tildelt person) spør kun «finnes personen som medlem av tenanten?» som REFERANSEKONTROLL
   (de erstatter en tenant-kryssende FK; de avgjør ikke tilgang for den handlende personen) og er ikke endret: et tilbakekalt medlem er fortsatt «referert» (raden beholdes bevisst).
   **`modules/context/src/family/service.ts` er annerledes:** `isEnrolled` (`verifiedDataTenant`, før skriving, og for subjekt-personen ved hver lesing av en delt kategori) er en TILGANGSKONTROLL, og et suspendert eller tilbakekalt medlem passerer den fortsatt (også med flagget PÅ). Det er DEFERRED til MC-7,

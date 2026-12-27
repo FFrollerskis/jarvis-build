@@ -23,7 +23,12 @@ const PINNED = {
   // 151 etter flettingen av WP-EV11: to nye lesinger som ikke er retrieval: `readGrowthSources` (innlesing til den nattlige føringen inn i utfallslageret, kun strukturelle kolonner) og `outcomeLedgerDecisionIdsOfPerson` (id-liste i slettplanen).
   // 154 etter WP-UA2a: tre nye interne lesinger i synk-stien (tilstandsrader: `PgKnowledgeSyncStateStore.selectState`; versjonskartet: `KnowledgeSyncService.loadKnownVersions`; verifisering av et uendret-svar: `KnowledgeSyncService.loadStoredForAnswer`).
   // 155 etter WP-SECFIX16: `MessageStore.markTurnRestricted` (skrivesti som `markRestricted`: merker et flagg etter oppslag, returnerer ingen rad).
-  allowlistSymbolCeiling: 155,
+  // 156 etter WP-MC9 del b: `SCHEMA_PROBES` i apps/api/src/org-runtime-wiring.ts (LIMIT 0-prober av migrasjon 160/175 ved oppstart; ingen rader).
+  // 158 etter WP-SECFIX23: sletting på person-omfang (planPersonDerivedInContext, redactTasksOfPerson, collectPersonDerived): id-mengder og tellinger til slettplanleggeren, aldri innhold til en kaller.
+  // 161 etter WP-SECFIX23 fiksrunde: tellingen for radene som tømmes i stedet for å slettes (`rewrite`) og to skriveveier som leser for å avgjøre skrivingen (`MemoryWriter.ownSubject`: kun emnenavn; `upsertVector`: finnes raden fortsatt).
+  // 164 etter WP-SECFIX23 fiksrunde 2: merking av motstrid i delte rom og glemsel uten egen aktiv rad (`rowsOfOthers`, `forgetWithoutActiveRow`: kun sammenligning og id-er) og eierens egne arkiverte rader som hint til uttrekket (`archivedHints`).
+  // 165 etter flettingen av MC-9 og SECFIX23: unionen av radene over (SECFIX23 sine ni symboler og MC-9 sitt ene).
+  allowlistSymbolCeiling: 165,
   /** Skanneomfanget kan bare vokse: disse rotene/filene må alltid være med. */
   scanRoots: ["modules/memory/src", "modules/knowledge/src", "modules/vision/src", "modules/conversation-graph/src", "modules/context/src", "apps/api/src", "modules/erasure/src"],
   scanFiles: ["modules/core/src/services/context-builder.ts", "modules/core/src/services/message-store.ts", "apps/api/src/control-center/memory.ts"]

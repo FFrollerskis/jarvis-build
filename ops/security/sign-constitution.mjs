@@ -149,7 +149,143 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "modules/tool-gateway/src/infisical-platform-provider.ts", "apps/api/src/platform-vault-wiring.ts",
   // WP-EV0 fix5 («E3-fullføring», siste runde FØR signering): identitets-tillitsrøttene (nøkkelmateriale og enhetsbevis) og dead man's switch for sikkerhetsalarmen (se constitution.ts)
   "modules/core/src/services/device-enrollment-service.ts", "modules/core/src/services/device-service.ts",
-  "apps/api/src/watchdog-heartbeat.ts", "apps/api/src/watchdog-status.ts", "apps/api/src/heartbeat-sender.ts"
+  "apps/api/src/watchdog-heartbeat.ts", "apps/api/src/watchdog-status.ts", "apps/api/src/heartbeat-sender.ts",
+  // WP-E3PP (FØR signering): håndhevingskilder og -konfigurasjon som kom etter fix5 (samme rekkefølge og forklaringer i constitution.ts)
+  "config/security/kill-switch-routes.json", "config/ci/gates.json", "ops/ci/run-gates.mjs",
+  "ops/evolution/dependency-check.ts", "config/continuity/activation.json", "modules/core/src/connections/gate.ts",
+  "modules/core/src/vault-v2/store.ts", "modules/core/src/security-events/recorder.ts", "modules/core/src/isolation/object-claims.ts",
+  "modules/core/src/org-runtime/decision.ts", "modules/core/src/audit-chain/verify.ts", "modules/erasure/src/erasure-service.ts", "packages/contracts/src/program/gates.ts", "modules/growth/src/write/tool-factory.ts",
+  "modules/core/src/ai-egress/gate.ts",
+  "apps/api/src/authority-policy-cli.ts", "apps/api/src/authority-policy-io.ts",
+  "apps/api/src/authority-policy-main.ts", "apps/api/src/authority-v2-wiring.ts", "apps/api/src/cloud-knowledge-screen.ts",
+  "apps/api/src/cloud-tool-screen.ts", "apps/api/src/company-lock-cli.ts", "apps/api/src/company-lock-main.ts",
+  "apps/api/src/company-lock-wiring.ts", "apps/api/src/connections-catalog.ts", "apps/api/src/connections-cli.ts",
+  "apps/api/src/connections-main.ts", "apps/api/src/connections-sinks.ts", "apps/api/src/connections-wiring.ts",
+  "apps/api/src/device-trust-cli.ts", "apps/api/src/device-trust-main.ts", "apps/api/src/device-trust-wiring.ts",
+  "apps/api/src/finance-budget-cli.ts", "apps/api/src/finance-budget-main.ts", "apps/api/src/guard-modes.ts",
+  "apps/api/src/guard-switches.ts", "apps/api/src/memory-data-routes.ts", "apps/api/src/memory-data.ts",
+  "apps/api/src/org-session-routes.ts", "apps/api/src/org-sessions-wiring.ts", "apps/api/src/outcome-ledger-projector.ts",
+  "apps/api/src/outcome-ledger-wiring.ts", "apps/api/src/recovery-cli.ts", "apps/api/src/recovery-main.ts",
+  "apps/api/src/recovery-routes.ts", "apps/api/src/recovery-wiring.ts", "apps/api/src/sanitized-export-cli.ts",
+  "apps/api/src/sanitized-export-main.ts", "apps/api/src/security-alert-channel.ts", "apps/api/src/security-channel-selftest-cli.ts",
+  "apps/api/src/security-channel-selftest-main.ts", "apps/api/src/security-gateway-wiring.ts", "apps/api/src/security-request-identity.ts",
+  "apps/api/src/vault-refs-cli.ts", "apps/api/src/vault-refs-main.ts",
+  "apps/api/src/vault-v2-wiring.ts", "modules/core/src/services/recovery-admin-service.ts", "modules/core/src/services/recovery-approver-facts.ts",
+  "modules/core/src/services/recovery-contact-service.ts", "modules/core/src/services/recovery-notifier.ts", "modules/core/src/services/recovery-service.ts",
+  "modules/core/src/services/company-lock-admin-service.ts", "modules/core/src/services/company-lock-service.ts", "packages/contracts/src/device-proof-message.d.ts",
+  "packages/contracts/src/device-proof-message.js", "packages/contracts/src/device-proof.ts", "packages/contracts/src/recovery-approval.ts",
+  "packages/contracts/src/recovery.ts", "modules/finance/src/org-budget-admin.ts", "modules/finance/src/org-budget-gate.ts",
+  "modules/finance/src/org-budget-store.ts", "modules/finance/src/org-budget.ts", "modules/tool-gateway/src/credential-groups.ts",
+  "modules/tool-gateway/src/credential-redaction.ts", "modules/tasks/src/job-change-scan.ts", "modules/tasks/src/job-clean-repo.ts",
+  "modules/tasks/src/job-container-spec.d.mts", "modules/tasks/src/job-content.ts", "modules/tasks/src/job-env-scan.ts",
+  "modules/tasks/src/job-model-relay.ts", "modules/tasks/src/job-output-guard.ts", "modules/tasks/src/job-sensitivity.ts",
+  "apps/api/src/platform-secrets-cli.ts", "apps/api/src/platform-secrets-main.ts", "apps/api/src/platform-secrets-runtime.ts",
+  "apps/api/src/ai-egress-cli.ts", "apps/api/src/ai-egress-main.ts", "apps/api/src/ai-egress-route.ts", "apps/api/src/ai-egress-voice.ts", "apps/api/src/ai-egress-wiring.ts",
+  "apps/api/src/finance-org-wiring.ts", "apps/api/src/history-levels.ts", "apps/api/src/job-model-relay.ts",
+  "apps/api/src/kill-switch-brake.ts", "apps/api/src/local-model-endpoints.ts", "apps/api/src/mc-security-events.ts",
+  "apps/api/src/memory-ingest.ts", "apps/api/src/owner-control-targets.ts", "apps/api/src/provider-pause.ts",
+  "apps/api/src/task-effect.ts", "apps/api/src/watchdog-alert-sink.ts", "modules/core/src/services/device-posture-service.ts",
+  "modules/core/src/services/device-trust-service.ts", "modules/core/src/services/org-session-service.ts", "modules/core/src/services/authority-v2-store.ts",
+  "modules/core/src/services/approval-prompt-ledger.ts", "modules/core/src/services/bound-call-detail.ts", "modules/core/src/services/card-keys.ts",
+  "modules/core/src/services/display-text.ts", "modules/core/src/services/second-device-verifier.ts",
+  "modules/core/src/services/succession-service.ts", "packages/contracts/src/approval-v2.ts", "packages/contracts/src/authority-v2.ts",
+  "packages/contracts/src/capability-registry.ts", "packages/contracts/src/company-lock.ts", "packages/contracts/src/connections.ts",
+  "packages/contracts/src/device-trust.ts", "packages/contracts/src/finance-org.ts", "packages/contracts/src/guard-switch.ts",
+  "packages/contracts/src/learning-events.ts", "packages/contracts/src/learning-phases.ts", "packages/contracts/src/org-runtime.ts",
+  "packages/contracts/src/org-session.ts", "packages/contracts/src/outcome-ledger.ts", "packages/contracts/src/second-device.ts",
+  "packages/contracts/src/security-event.ts", "packages/contracts/src/succession.ts", "packages/contracts/src/task-family.ts",
+  "packages/contracts/src/vault-v2.ts", "modules/knowledge/src/sensitivity.ts",
+  "modules/knowledge/src/retriever.ts", "modules/knowledge/src/claim-service.ts", "modules/memory/src/retriever.ts",
+  "modules/memory/src/memory-writer.ts", "modules/memory/src/owner-support.ts", "modules/memory/src/resensitize-sweep.ts",
+  "modules/model-gateway/src/health-debt-patterns.ts", "modules/tool-gateway/src/external-text-fields.ts", "modules/tool-gateway/src/reviewed-internal-reads.ts",
+  "modules/tool-gateway/src/infisical-org-vault.ts", "modules/tool-gateway/src/job-scope.ts", "modules/tool-gateway/src/overwrite-actions.ts",
+  "modules/tool-gateway/src/per-org-credentials.ts", "modules/tool-gateway/src/revocation-aware-secrets.ts", "modules/tool-gateway/src/class-c-adapter-status-machine.ts",
+  "modules/tool-gateway/src/class-c-adapter-vercel.ts", "modules/tool-gateway/src/class-c-extension-tools.ts", "modules/tool-gateway/src/class-c-fingerprint.ts",
+  "modules/tool-gateway/src/class-c-note.ts", "modules/agreements/src/class-c-adapter.ts", "modules/comms/src/class-c-adapter.ts",
+  "modules/operations/src/class-c-adapter.ts", "modules/product/src/class-c-adapter.ts", "modules/business/src/class-c-adapter-open-loops.ts",
+  "modules/business/src/class-c-adapter-pipeline.ts", "modules/growth/src/class-c-adapter-experiment.ts", "modules/model-gateway/src/job-relay.ts",
+  "packages/provider-adapters/src/anthropic-relay.ts", "apps/voice-gateway/src/authority-monitor.ts", "apps/voice-gateway/src/echo-normalize.ts",
+  "apps/voice-gateway/src/playback-clock.ts", "apps/web/device-key.js", "modules/context/src/family/service.ts",
+  "modules/situations/src/external-trigger-caps.ts", "vitest.system.config.ts", "ops/acceptance/jx-activation.mjs",
+  // WP-MC13b: revisjonskjedens ledning i api-pakken
+  "apps/api/src/audit-chain-wiring.ts", "apps/api/src/audit-sink-ack-main.ts",
+  // WP-E3PP, fiksrunde etter kompletthetsgjennomgangen: hele filer der en håndhevingsavgjørelse tas (samme rekkefølge og forklaringer i constitution.ts)
+  "modules/model-gateway/src/router.ts", "modules/model-gateway/src/model-gateway.ts", "modules/model-gateway/src/capability-registry.ts", "modules/model-gateway/src/pricing.ts",
+  "packages/provider-adapters/src/types.ts", "packages/provider-adapters/src/anthropic.ts", "packages/provider-adapters/src/gemma.ts", "packages/provider-adapters/src/gemini.ts",
+  "packages/provider-adapters/src/openai.ts", "packages/provider-adapters/src/kimi.ts", "packages/provider-adapters/src/hermes.ts", "packages/provider-adapters/src/hermes-tools.ts",
+  "packages/provider-adapters/src/openai-compat-tools.ts", "packages/provider-adapters/src/local-llm.ts", "packages/provider-adapters/src/ollama.ts", "packages/provider-adapters/src/tool-result-envelope.ts",
+  "apps/voice-gateway/src/stt.ts", "apps/voice-gateway/src/tts.ts", "apps/voice-gateway/src/failover.ts",
+  "packages/contracts/scripts/program-index.ts", "packages/contracts/src/speech.ts", "packages/contracts/src/github-repo.ts",
+  "modules/tool-gateway/src/integrations.ts", "modules/tool-gateway/src/mesh-bridge.ts", "modules/tool-gateway/src/turn-context.ts", "modules/tool-gateway/src/owner-stated-memory.ts",
+  "modules/tool-gateway/src/finance-withheld.ts", "modules/tool-gateway/src/model-scope.ts", "modules/tool-gateway/src/vendor-text.ts", "modules/tool-gateway/src/transport-errors.ts",
+  "modules/tool-gateway/src/github-repo-lock.ts", "modules/tool-gateway/src/cloudflare-tools.ts", "modules/tool-gateway/src/infisical-tools.ts", "modules/tool-gateway/src/postgres-ops-tools.ts",
+  "modules/tool-gateway/src/home-assistant.ts", "modules/tool-gateway/src/github-app-auth.ts", "modules/tool-gateway/src/github-token-provider.ts", "modules/tool-gateway/src/oauth-refresh.ts",
+  "modules/tool-gateway/src/personal/home-critical.ts", "modules/tool-gateway/src/personal/car-critical.ts",
+  "modules/situations/src/service.ts", "modules/situations/src/domain-pause.ts", "modules/situations/src/signal-types.ts", "modules/situations/src/advisory-lock.ts",
+  "modules/situations/src/transport.ts", "modules/situations/src/assist.ts",
+  "modules/finance/src/card-service.ts", "modules/finance/src/service.ts", "modules/finance/src/vendor-registry.ts", "modules/finance/src/state-machine.ts",
+  "modules/memory/src/spaces.ts", "modules/memory/src/extraction.ts", "modules/memory/src/embedding.ts", "modules/memory/src/summaries.ts",
+  "modules/context/src/family/permissions.ts", "modules/context/src/family/types.ts",
+  "modules/knowledge/src/knowledge-hits.ts", "modules/knowledge/src/entity-llm.ts", "modules/knowledge/src/ocr-provider.ts", "modules/vision/src/classifier.ts",
+  "modules/comms/src/funnel.ts", "modules/comms/src/tools.ts", "modules/comms/src/channels.ts", "modules/comms/src/optout.ts", "modules/comms/src/owner-actions.ts", "modules/comms/src/webhooks/ingest.ts",
+  "modules/executive/src/finance-withheld.ts", "modules/executive/src/transport.ts", "modules/executive/src/control-center/tools.ts",
+  "modules/tasks/src/coding.ts", "modules/tasks/src/git-auth.ts", "modules/tasks/src/host-job-runner.ts", "modules/core/src/services/tenant-catalog.ts",
+  "apps/api/src/conversation.ts", "apps/api/src/chat-jobs.ts", "apps/api/src/executive.ts", "apps/api/src/owner.ts", "apps/api/src/seed.ts",
+  "modules/model-gateway/src/model-catalog.ts", "modules/model-gateway/src/council.ts",
+  "modules/tool-gateway/src/call-signal.ts", "modules/tool-gateway/src/control-target-http.ts", "modules/tool-gateway/src/cloud-control-tools.ts", "modules/tool-gateway/src/postgres-ops-transport.ts", "modules/tool-gateway/src/infisical-transport.ts",
+  "modules/knowledge/src/claim-verification.ts", "modules/memory/src/profile.ts",
+  "modules/consent/src/service.ts", "modules/consent/src/types.ts",
+  "modules/support/src/email-ingress.ts", "modules/core/src/services/erasure-ledger.ts",
+  "modules/tasks/src/process-exec.ts", "modules/comms/src/config.ts",
+  "apps/api/src/personal-dav.ts", "apps/api/src/vision-runtime.ts",
+  "apps/api/src/personal-routes.ts", "apps/api/src/personal-finance-read.ts", "modules/expertise/src/rights.ts", "modules/incidents/src/recovery.ts", "apps/api/src/golden-suite.ts",
+  // Barrels som re-eksporterer E3-filer
+  "modules/agreements/src/index.ts", "modules/business/src/index.ts", "modules/comms/src/index.ts", "modules/consent/src/index.ts",
+  "modules/context/src/family/index.ts", "modules/context/src/index.ts", "modules/conversation-graph/src/index.ts", "modules/core/src/index.ts",
+  "modules/core/src/testing/index.ts", "modules/executive/src/control-center/index.ts", "modules/executive/src/index.ts", "modules/executive/src/self-model/index.ts",
+  "modules/expert-registry/src/expertise-adapter.ts", "modules/expert-registry/src/index.ts", "modules/expert-registry/src/writer.ts",
+  "modules/expertise/src/index.ts", "modules/expertise/src/injection-port.ts", "modules/finance/src/index.ts", "modules/growth/src/index.ts", "modules/incidents/src/index.ts",
+  "modules/knowledge/src/index.ts", "modules/memory/src/index.ts", "modules/model-gateway/src/index.ts", "modules/operations/src/index.ts",
+  "modules/product/src/index.ts", "modules/situations/src/index.ts", "modules/support/src/index.ts", "modules/tasks/src/index.ts",
+  "modules/tool-gateway/src/index.ts", "modules/tool-gateway/src/personal/index.ts", "modules/vision/src/index.ts", "packages/contracts/src/index.ts", "packages/provider-adapters/src/index.ts",
+  // Det som kjører før alt annet i hver prosess, og koblingsvaktene i testene (med registerhjelperen en av dem leser)
+  "packages/contracts/src/env.ts", "apps/api/src/normalize-env.ts", "apps/voice-gateway/src/normalize-env.ts",
+  "apps/api/test/wpf1-review-source-guards.test.ts", "apps/api/test/secfix6-registry-guard.test.ts", "apps/api/test/wpsecfix8-root-parity.test.ts",
+  "apps/api/test/wpmc7-startup-wiring.test.ts", "apps/api/test/secfix4-register-guard.test.ts", "apps/api/test/e1-review-m3-owner-gate.test.ts",
+  "apps/api/test/support/production-registry.ts",
+  // Verdier E3-filene henter fra andre filer
+  "apps/api/src/tool-turn-route.ts", "apps/api/src/vision-flags.ts", "apps/api/src/chat-candidates.ts", "apps/voice-gateway/src/debug-audio-dump.ts",
+  "modules/core/src/services/context-builder.ts", "modules/core/src/services/fast-router.ts",
+  "modules/core/src/services/message-store.ts", "modules/core/scripts/lib/package-manager-resolve.ts",
+  "modules/business/src/business-event-sync.ts", "modules/business/src/credential.ts",
+  "modules/comms/src/adapters.ts", "modules/comms/src/contacts.ts", "modules/comms/src/holidays.ts", "modules/comms/src/store.ts", "modules/comms/src/transport.ts", "modules/comms/src/webhooks/parsers.ts",
+  "modules/conversation-graph/src/normalize.ts", "modules/growth/src/state-machine.ts", "modules/agreements/src/state-machine.ts",
+  "modules/incidents/src/cloudflare-recovery.ts", "modules/incidents/src/infra-execution.ts", "modules/memory/src/vectors.ts",
+  "modules/expertise/src/authority-keys.ts", "modules/expertise/src/canonical.ts", "modules/expertise/src/evidence.ts", "modules/expertise/src/pack-schema.ts",
+  "modules/expertise/src/primitives.ts", "modules/expertise/src/provenance.ts", "modules/expertise/src/scope.ts",
+  "modules/model-gateway/src/council-limiter.ts", "modules/model-gateway/src/mesh-verification.ts", "modules/model-gateway/src/tool-honesty.ts",
+  "modules/model-gateway/src/council-proposal.ts", "modules/model-gateway/src/override-parser.ts",
+  "modules/situations/src/types.ts", "modules/tasks/src/pr-publisher.ts",
+  "modules/tool-gateway/src/after-accepted-mutation.ts", "modules/tool-gateway/src/connector-registry.ts", "modules/tool-gateway/src/knowledge-transport.ts",
+  "modules/tool-gateway/src/langfuse-tools.ts", "modules/tool-gateway/src/live-transports.ts", "modules/tool-gateway/src/oauth-client-config.ts",
+  "modules/tool-gateway/src/thrown-text.ts", "modules/tool-gateway/src/personal/car-adapter.ts",
+  "modules/tool-gateway/src/personal/flags.ts",
+  "packages/contracts/src/model.ts", "packages/contracts/src/owner-config.ts", "packages/contracts/src/job.ts",
+  "ops/acceptance/record-gate-evidence.mjs", "ops/acceptance/record-gate-evidence.d.mts", "ops/acceptance/record-evidence.mjs",
+  // Kontrollsentrenes porter, penger og kamera (se constitution.ts)
+  "apps/api/src/control-center/register.ts", "apps/api/src/control-center/shared.ts", "apps/api/src/control-center/integration.ts", "modules/executive/src/control-center/registry.ts",
+  "modules/finance/src/ore.ts", "modules/finance/src/http.ts", "modules/finance/src/fiken-transport.ts", "modules/finance/src/neonomics-transport.ts",
+  "modules/finance/src/stripe-transport.ts", "modules/finance/src/vipps-transport.ts", "modules/finance/src/wallester-transport.ts", "modules/finance/src/fiken-oauth.ts",
+  "modules/finance/src/provider-response.ts", "modules/finance/src/types.ts", "modules/finance/src/banking-types.ts", "modules/finance/src/card-types.ts",
+  "modules/vision/src/capture.ts", "modules/vision/src/cameras.ts", "modules/vision/src/labels.ts", "modules/vision/src/pipeline.ts",
+  "modules/vision/src/snapshots.ts", "modules/vision/src/storage.ts", "modules/vision/src/sweep.ts", "modules/vision/src/embeddings.ts", "modules/vision/src/ha-source.ts",
+  // WP-MC6b og WP-MC9: AI-grensens avgjørelse og tale-porten, org-runtimens kobling og skriveport, og koblingsvaktene med hjelperne (se constitution.ts)
+  "packages/contracts/src/ai-egress.ts", "apps/voice-gateway/src/speech-egress.ts", "apps/api/src/org-runtime-wiring.ts", "modules/core/src/services/org-direct-write.ts",
+  "apps/api/test/wpmc6b-ai-callsites.test.ts", "apps/api/test/wpmc9-startup-wiring.test.ts", "apps/api/test/wpmc9-guards.test.ts", "apps/api/test/wpmc9d-direct-writers.test.ts",
+  "apps/api/test/support/org-direct-writers.ts", "apps/api/test/support/org-runtime-ast.ts", "apps/api/test/support/route-auth-ast.ts",
+  "apps/voice-gateway/test/wpmc6b-voice-egress.test.ts",
+  // Alle nivåer: pakkekatalogene (rot-`node_modules/`)
+  "node_modules/.modules.yaml"
 ]);
 
 /** MÅ være identisk med `REQUIRED_PROTECTED_DIRECTORY_PROBES` i constitution.ts (testet): katalogene SELV. */
@@ -160,7 +296,12 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES = Object.freeze([
   "ops/backup", "ops/job-runner", "ops/claude-worker", "modules/watchdog",
   ".git", ".claude", ".husky",
   // WP-EV0 fix4: kataloger der hele `src/`-treet er håndheving: skjemaklasselinten (MC8a), Empire-verifikasjonskjeden (MCE0), OIDC-klienten (MC1a) og plattformens hemmelighetsgrense (MC5a)
-  "modules/core/src/testing/schema-classes", "modules/empire/src", "packages/provider-adapters/src/oidc", "modules/core/src/platform-secrets"
+  "modules/core/src/testing/schema-classes", "modules/empire/src", "packages/provider-adapters/src/oidc", "modules/core/src/platform-secrets",
+  // WP-E3PP: kataloger der hele treet er håndheving eller konfigurasjon håndhevingen leser
+  "config/security", "config/ci", "ops/ci", "ops/evolution", "config/continuity",
+  "modules/core/src/connections", "modules/core/src/vault-v2", "modules/core/src/security-events", "modules/core/src/isolation", "modules/core/src/org-runtime",
+  "modules/outcome-ledger", "modules/capability-registry", "modules/core/src/audit-chain", "modules/erasure/src", "packages/contracts/src/program", "modules/growth/src/write",
+  "modules/core/src/ai-egress"
 ]);
 
 /** MÅ være identisk med `ZERO_REVIEW_ALLOWLIST` i policy.ts: den ENESTE veien til E1. Manifestets `e1_allowlist` må være en delmengde, og ingen av dem kan være beskyttet. */
@@ -189,9 +330,12 @@ export function protectionKey(rawPath) {
   return `${segments.join("/")}${trailingSlash ? "/" : ""}`.toLowerCase();
 }
 
-/** Speiler `matchesRule` i constitution.ts: en katalog-prefiks (`modules/policy/`) dekker også katalogen SELV (`modules/policy`). */
+/** Speiler `foldRules` i constitution.ts: regelverdiene foldes ÉN gang pr. kontroll (listen har flere hundre oppføringer; folding pr. sammenligning gjorde kontrollen unødig treg). */
+const foldRules = (rules) => rules.map((rule) => ({ kind: rule.kind, value: protectionKey(rule.value) }));
+
+/** Speiler `matchesRule` i constitution.ts: en katalog-prefiks (`modules/policy/`) dekker også katalogen SELV (`modules/policy`). `rule` er foldet (`foldRules`). */
 function matchesRule(rule, key) {
-  const value = protectionKey(rule.value);
+  const value = rule.value;
   if (value === INVALID_PATH_KEY) return false;
   switch (rule.kind) {
     case "prefix": return key.startsWith(value) || (value.endsWith("/") && key === value.slice(0, -1));
@@ -246,12 +390,14 @@ export function validateForSigning(manifest) {
 
   // Beskyttede stier: skjema, så sondene (hver må dekkes av en gyldig regel).
   const rules = manifest.protected_paths;
-  if (!Array.isArray(rules) || rules.length < 1 || rules.length > 200) problems.push("protected_paths_invalid");
+  // samme tak som `ConstitutionManifestSchema.protected_paths` i constitution.ts (testet)
+  if (!Array.isArray(rules) || rules.length < 1 || rules.length > 800) problems.push("protected_paths_invalid");
   else {
     const bad = rules.map((r, i) => (isValidRule(r) ? -1 : i)).filter((i) => i >= 0);
     for (const i of bad) problems.push(`protected_path_rule_invalid:${i}`);
     if (bad.length === 0) {
-      for (const probe of [...REQUIRED_PROTECTED_PROBES, ...REQUIRED_PROTECTED_DIRECTORY_PROBES]) if (!protectedBy(rules, probe)) problems.push(`unprotected:${probe}`);
+      const folded = foldRules(rules);
+      for (const probe of [...REQUIRED_PROTECTED_PROBES, ...REQUIRED_PROTECTED_DIRECTORY_PROBES]) if (!protectedBy(folded, probe)) problems.push(`unprotected:${probe}`);
     }
   }
 
@@ -264,10 +410,10 @@ export function validateForSigning(manifest) {
   const e1 = manifest.e1_allowlist;
   if (!Array.isArray(e1) || e1.length > 20 || !e1.every((p) => isText(p, 1, 200))) problems.push("e1_allowlist_invalid");
   else {
-    const protectionKnown = Array.isArray(rules) && rules.length >= 1 && rules.length <= 200 && rules.every(isValidRule);
+    const protectionKnown = Array.isArray(rules) && rules.length >= 1 && rules.length <= 800 && rules.every(isValidRule);
     for (const path of e1) {
       if (!ZERO_REVIEW_ALLOWLIST.includes(path)) problems.push(`e1_not_in_hardcoded_allowlist:${path}`);
-      else if (protectionKnown && protectedBy(rules, path)) problems.push(`e1_path_is_protected:${path}`);
+      else if (protectionKnown && protectedBy(foldRules(rules), path)) problems.push(`e1_path_is_protected:${path}`);
     }
   }
 
@@ -305,7 +451,7 @@ export function summarize(manifest) {
   const c = manifest.budget_caps ?? {};
   const H = HARD_CEILINGS;
   const catSum = CATEGORY_KEYS.reduce((n, k) => n + (Number.isInteger(c[k]) ? c[k] : 0), 0);
-  const rules = Array.isArray(manifest.protected_paths) && manifest.protected_paths.every(isValidRule) ? manifest.protected_paths : null;
+  const rules = Array.isArray(manifest.protected_paths) && manifest.protected_paths.every(isValidRule) ? foldRules(manifest.protected_paths) : null;
   const probes = [...REQUIRED_PROTECTED_PROBES, ...REQUIRED_PROTECTED_DIRECTORY_PROBES];
   const covered = rules === null ? "?" : String(probes.filter((p) => protectedBy(rules, p)).length);
   const actions = Array.isArray(manifest.e3_actions) ? manifest.e3_actions : null;

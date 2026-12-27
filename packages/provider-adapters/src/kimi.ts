@@ -7,6 +7,7 @@ import {
   extractProviderErrorCode,
   firstNonEmptyEnv,
   ProviderError,
+  egressHostOf,
   sanitizeEndpointForDiagnostics,
   sseLines,
   textOnly,
@@ -66,6 +67,11 @@ export class KimiAdapter implements ModelProviderAdapter {
     private readonly baseUrl: string = envOrDefault("JARVIS_KIMI_URL", "https://api.moonshot.ai"),
     private readonly timeoutMs: number = envPositiveInt("JARVIS_MODEL_TIMEOUT_MS", 60_000)
   ) {}
+
+  /** WP-MC6b: verten nyttelasten går til (JARVIS_KIMI_URL kan overstyre den). */
+  get endpointHost(): string {
+    return egressHostOf(this.baseUrl);
+  }
 
   available(): boolean {
     return Boolean(this.apiKey);

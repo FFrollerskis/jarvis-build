@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { JsonValue, MemorySpace } from "@jarvis/contracts";
 import type { BusinessService } from "@jarvis/business";
-import { scanForSecrets } from "@jarvis/core";
+import { assertOrgDirectWrite, scanForSecrets } from "@jarvis/core";
 import type { ConversationGraphService } from "@jarvis/conversation-graph";
 import { optOutHash, recipientHash, recipientHint, sha256Hex, type CommsChannel } from "../channels.ts";
 import type { CommsConfig, CommsWebhookProvider } from "../config.ts";
@@ -197,6 +197,17 @@ export class CommsWebhookService {
       outcome = parseTelnyxBody(body);
     }
 
+    // WP-MC9 del d: signaturen er bekreftet; uten skrivetilgang skrives ikke noe innhold (kaster; ruten svarer 503 så leverandøren prøver igjen). Håndtrykk og utfordringer over skriver ingenting.
+    // Unntak (regelen over: en STOP registreres ALLTID): kun den beskyttende skrivingen skjer før avslaget går videre uendret.
+    try {
+      await assertOrgDirectWrite(config.webhook_tenant_id, "comms_webhook");
+    } catch (refusal) {
+      await this.registerStopsBeforeRefusal(provider, outcome.events).catch((err: unknown) => {
+        this.deps.warn?.({ msg: "comms_stop_registration_failed", provider, error: err instanceof Error ? err.message.slice(0, 80) : "unknown" });
+      });
+      throw refusal;
+    }
+
     const summary = emptySummary();
     summary.ignored += outcome.ignored;
     const ingestId = `ingest-${randomUUID()}`;
@@ -264,7 +275,28 @@ export class CommsWebhookService {
     }
   }
 
-  private async processEvent(ev: NormalizedInbound, ingestId: string, summary: IngestSummary): Promise<void> {
+  /**
+   * STOP-ene i en forespørsel som ellers avvises: kun dedupe-raden med avmeldingen (pseudonym og hint, aldri tekst, ingen identitetsoppslag, ingen tidslinje). En START anvendes ikke, men får sitt
+   * mottak bokført i rekkefølgen, så et senere nytt forsøk aldri kan la den oppheve en STOP som kom etter den.
+   */
+  private async registerStopsBeforeRefusal(provider: CommsWebhookProvider, events: readonly NormalizedInbound[]): Promise<void> {
+    const { config, store } = this.deps;
+    const tenantId = config.webhook_tenant_id as string;
+    const space: MemorySpace = config.webhook_memory_space;
+    const keywordEvents = events.filter((e) => optKeywordOf(e) !== null);
+    const known = await store.knownEventKeys(tenantId, space, provider, keywordEvents.map((e) => e.event_key));
+    const cap = this.deps.maxEventsPerRequest ?? MAX_EVENTS_PER_REQUEST;
+    const ingestId = `ingest-${randomUUID()}`;
+    const summary = emptySummary();
+    for (const event of keywordEvents) {
+      if (known.has(event.event_key)) continue;
+      if (summary.inserted >= cap) break;
+      if (optKeywordOf(event) === "stop") await this.processEvent(event, ingestId, summary, true);
+      else await store.receiveOptEvent(tenantId, space, { provider: event.provider, event_key: event.event_key, kind: "opt_in", ingest_id: ingestId }, OPT_EVENT_RETENTION_DAYS);
+    }
+  }
+
+  private async processEvent(ev: NormalizedInbound, ingestId: string, summary: IngestSummary, protectiveOnly = false): Promise<void> {
     const { store, config, clock } = this.deps;
     const tenantId = config.webhook_tenant_id as string;
     const space: MemorySpace = config.webhook_memory_space;
@@ -281,7 +313,7 @@ export class CommsWebhookService {
     const hint = ev.reply_to === null ? null : recipientHint(ev.channel, ev.reply_to);
     const kind = keyword === "stop" ? "opt_out" : keyword === "start" ? "opt_in" : ev.kind;
     const excerpt = kind === "opt_out" || kind === "opt_in" ? null : sanitizeInboundText(ev.text);
-    const identity = ev.kind === "message" && ev.sender !== null ? await this.resolveIdentity(tenantId, space, ev.channel, ev.sender) : null;
+    const identity = !protectiveOnly && ev.kind === "message" && ev.sender !== null ? await this.resolveIdentity(tenantId, space, ev.channel, ev.sender) : null;
 
     // B-H2: STOP/START skrives i SAMME transaksjon som dedupe-raden (en feil rulles tilbake sammen og leverandørens retry behandles på nytt - aldri en «duplikat» uten avmelding).
     const optHash = ev.reply_to === null ? null : optOutHash(tenantId, ev.channel, ev.reply_to); // tenant-bredt navnerom (A-M3); `hash` over er den kanalspesifikke avsender-pseudonymen

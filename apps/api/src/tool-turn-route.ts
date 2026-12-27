@@ -178,18 +178,27 @@ export function cloudHistoryNote(withheld: number): string {
  * som betjente en TIDLIGERE runde enn den som ga svaret: de nevnes alltid når noe feilet i turen, også når leverandøren som ga det siste svaret selv var en av dem som feilet (da var det forrige note tomt).
  */
 const PROVIDER_ID = /^[A-Za-z0-9_.-]{1,40}$/;
-export function reserveModelNote(failed: readonly string[], served: string, cloud: boolean, earlierCloud: readonly string[] = []): string {
+export function reserveModelNote(failed: readonly string[], served: string, cloud: boolean, earlierCloud: readonly string[] = [], egressRefused: ReadonlySet<string> = new Set()): string {
   if (!PROVIDER_ID.test(served)) return "";
   const failedAll = [...new Set(failed)].filter((name) => PROVIDER_ID.test(name));
   const names = failedAll.filter((name) => name !== served);
   const earlier = [...new Set(earlierCloud)].filter((name) => name !== served && PROVIDER_ID.test(name));
+  // WP-MC6b: en leverandør AI-egress-porten nektet var ikke «utilgjengelig» - merknaden sier at kallet ble nektet (aldri hvorfor eller hva som lå i kallet). Uten nekt er teksten byte-identisk med før.
+  const causes = (list: readonly string[], plural: boolean, when: string): string => {
+    const down = list.filter((name) => !egressRefused.has(name));
+    const refused = list.filter((name) => egressRefused.has(name));
+    return [
+      ...(down.length > 0 ? [`${joinNo(down)} var ikke tilgjengelig${plural && down.length > 1 ? "e" : ""}${when}`] : []),
+      ...(refused.length > 0 ? [`${refused.length === 1 ? "kallet" : "kallene"} til ${joinNo(refused)} ble nektet av AI-egress-regelen${when}`] : [])
+    ].join(" og ");
+  };
   if (names.length > 0) {
     const where = cloud ? `skymodellen ${served}` : `den lokale modellen ${served}`;
     const rounds = earlier.length > 0 ? ` Tidligere runder i turen ble besvart av skymodellen ${joinNo(earlier)}.` : "";
-    return `\n\n(Reservemodell brukt: ${joinNo(names)} var ikke tilgjengelig${names.length === 1 ? "" : "e"}, så svaret kom fra ${where}.${rounds})`;
+    return `\n\n(Reservemodell brukt: ${causes(names, true, "")}, så svaret kom fra ${where}.${rounds})`;
   }
   if (failedAll.length > 0 && earlier.length > 0) {
-    return `\n\n(Reservemodell brukt: ${joinNo(failedAll)} var ikke tilgjengelig i en runde, så en del av svaret kom fra skymodellen ${joinNo(earlier)}.)`;
+    return `\n\n(Reservemodell brukt: ${causes(failedAll, false, " i en runde")}, så en del av svaret kom fra skymodellen ${joinNo(earlier)}.)`;
   }
   return "";
 }

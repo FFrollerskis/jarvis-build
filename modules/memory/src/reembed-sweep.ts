@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { MemorySpace } from "@jarvis/contracts";
-import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
+import { enterErasureFence, inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
 import { assertLocalEmbedding, type EmbeddingProvider } from "./embedding.ts";
 import { withMemoryTransaction } from "./spaces.ts";
 import { upsertVector, type VectorRefKind } from "./vectors.ts";
@@ -115,6 +115,8 @@ async function reembedSpace(pool: pg.Pool, provider: EmbeddingProvider, tenantId
       // Embedding skjer UTENFOR transaksjonen (kan ta sekunder på en liten GPU) - ingen lange åpne DB-transaksjoner.
       const vectors = await provider.embedBatch(batch.map((r) => r.text));
       await withMemoryTransaction(pool, tenantId, [space], async (client) => {
+        // En sletting som pågår skal være ferdig før vektorene skrives, så ingen blir stående etter den.
+        await enterErasureFence(client, tenantId);
         for (let j = 0; j < batch.length; j++) {
           const row = batch[j] as { id: string; text: string };
           const vector = vectors[j];

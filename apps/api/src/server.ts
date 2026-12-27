@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
-import { BusinessTenantProvisioningError, ChallengeLimitError, clipRedacted, previewBusinessTenant, provisionBusinessTenant, withTenantTransaction, writeAudit, type ConfirmationStore } from "@jarvis/core";
+import { BusinessTenantProvisioningError, ChallengeLimitError, OrgDirectWriteDeniedError, clipRedacted, previewBusinessTenant, provisionBusinessTenant, type ConfirmationStore } from "@jarvis/core";
 import type {
   ChannelSessionAuthority, DeviceEnrollmentService, DeviceService, IdentityService, OrgWriteGate,
   SessionGrantService, SessionService, VerifiedSessionGrant, VoiceSessionAuthority
@@ -37,6 +37,8 @@ import type { ConversationEngine } from "./conversation.ts";
 import { handlePersonalRoute, type PersonalApiDeps } from "./personal-routes.ts";
 import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-routes.ts";
 import { handleMemoryDataRoute, type MemoryDataApiDeps } from "./memory-data-routes.ts";
+import { voiceEgressBlock } from "./ai-egress-voice.ts";
+import { handleAiEgressRoute, type AiEgressRouteDeps } from "./ai-egress-route.ts";
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
 import { handleSituationSignalRoute, type SituationSignalApiDeps } from "./situation-signal-routes.ts";
 import { handleOwnerUiCatalogRoute } from "./owner-ui/routes.ts";
@@ -49,7 +51,8 @@ import { FINANCE_ACTION_ROUTE_ACTIONS, moneyActionParameters, parseFinanceAction
 import { channelJobViewOptions, submittedContractHasReservedKey, type ChatJobs } from "./chat-jobs.ts";
 import { taskContractExternalEffect } from "./task-effect.ts";
 import { confirmationRestrictsOrigin } from "./restricted-context-guard.ts";
-import { ExternalTenantInOwnerTenantsError, IdentityContextSchema, clientSafeGrantReason, orgSessionIdentityFields, type IdentityContext, type JsonValue, type StepUpBindingLiveStatus, type StepUpBindingStatus } from "@jarvis/contracts";
+import { ExternalTenantInOwnerTenantsError, clientSafeGrantReason, type AiEgressPort, type IdentityContext, type JsonValue, type StepUpBindingLiveStatus, type StepUpBindingStatus } from "@jarvis/contracts";
+import { makeRequestIdentity } from "./security-request-identity.ts";
 // WP-SECFIX2 (F1-5): enhetsbeviset utstedes for ET formål; ruten krever det og validerer mot det lukkede settet (egen importlinje).
 import { deviceProofBrowserSource, isDeviceProofPurpose } from "@jarvis/contracts";
 // WP-SECFIX2 (F4-4 d): hvilke verter nettleseren kan nå Voice Gateway på (CSP `connect-src`), uten jokertegn.
@@ -192,8 +195,8 @@ export interface ApiDeps {
    * WP-MC2 (HF3 MC-2, OS10/PC-2): medlemskap v2 for `POST /owner/business-tenants`. DORMANT: uten verdien er ruten NØYAKTIG som før (samme tillatte kroppsfelt, ingen organisasjonsprofil); `main.ts` setter den KUN når
    * `JARVIS_MC_MEMBERSHIP_V2=true`. Med verdien tar ruten imot to ekstra, valgfrie felt (`tenant_owner`, `legal`), skriver organisasjonsprofilen i samme transaksjon, og avviser en EKSTERN tenant som allerede står i
    * `ownerTenants` (prosessens owner_tenants) FØR noe skrives. Verdien gjør ikke ruten tilgjengelig av seg selv: `businessTenants` må også være satt.
-   * Fiks-runde 1 (M2): `orgWriteGate` (samme port som ToolGateway) stenger `POST /tasks/submit` for en organisasjon som ikke har skrivetilgang (403 `task_rejected` med årsaken); uten porten er ruten som før. Webhook-rutene er IKKE
-   * stengt av livssyklusen (tenanten avgjøres først inne i tjenestene etter signaturen): DEFERRED til MC-9, se runbook §4 og §13.
+   * Fiks-runde 1 (M2): `orgWriteGate` (samme port som ToolGateway) stenger `POST /tasks/submit` for en organisasjon som ikke har skrivetilgang (403 `task_rejected` med årsaken); uten porten er ruten som før. Webhook-rutene (WP-MC9 del d)
+   * stenges inne i tjenestene, ETTER signaturen (tenanten avgjøres der), av core-porten `assertOrgDirectWrite`; svaret er 503 fra den sentrale feilhåndtereren.
    */
   orgMembershipV2?: { ownerTenants: readonly string[]; orgWriteGate?: OrgWriteGate };
   /**
@@ -221,6 +224,12 @@ export interface ApiDeps {
    * `main.ts` setter den KUN med `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`. Aldri et modellverktøy.
    */
   memoryData?: MemoryDataApiDeps;
+  /**
+   * WP-MC6b (HF3 §7): eierens rute for AI-grensen (status og innstramming, se `ai-egress-route.ts`). DORMANT: `main.ts` setter den KUN med `JARVIS_MC_AI_EGRESS=observe|enforce`; uten den finnes ikke ruten (404, identisk med main).
+   */
+  aiEgressOwner?: AiEgressRouteDeps;
+  /** WP-MC6b: AI-grensen for talesesjoner (autorisasjon og revalidering bærer `egress`). Kun satt med flagget på. */
+  aiEgressVoice?: AiEgressPort;
   /**
    * WP-D2 (UA-3 «churn/product usage»): innkommende webhook for produktbruk-hendelser fra eierens egne produkter (`POST /webhooks/product-usage`). DORMANT: uten verdien
    * svarer ruten 404; `main.ts` setter den KUN når `JARVIS_PRODUCT_USAGE_TENANT_ID` er satt. Det finnes ingen identitet å oppløse her: autentiseringen ER HMAC-signaturen
@@ -641,68 +650,6 @@ function approvalFromBody(res: ServerResponse, body: Record<string, unknown>): {
 }
 
 
-/**
- * D-131 funn 1: DEN ENE veien fra et framlagt bærer-bevis til en
- * kontraktvalidert `IdentityContext`.
- *
- * To uavhengige porter, i denne rekkefølgen:
- *
- *   1. `grants.verify()` - er beviset selv fortsatt gyldig? (finnes / ikke
- *      utløpt / ikke tilbakekalt / enhetsnøkkelen er fortsatt NØYAKTIG den som
- *      ble bevist da grantet ble utstedt). Det er her tilbakekalling og
- *      nøkkelrotasjon slår inn STRUKTURELT, ved hvert eneste kall.
- *   2. `identity.resolveIdentity()` - er kombinasjonen person↔tenant↔enhet↔
- *      space fortsatt tillatt NÅ? Et grant fryser ikke medlemskap: mister
- *      personen tilgangen, eller slettes enheten/space-en, nektes kallet
- *      umiddelbart selv om grantet ennå ikke er utløpt.
- *
- * Hvert felt kommer fra grant-raden - `auth_strength` inkludert. En transport
- * kan derfor ikke lenger «oppgradere» seg selv: en `active`-autoritet (f.eks.
- * Telegram sin bot-token-baserte sesjon) forblir `active` hele veien, mens
- * kun et enhetssignert grant er `signed`.
- */
-async function resolveFromGrant(
-  deps: ApiDeps,
-  grantToken: string,
-  res: ServerResponse
-): Promise<{ ok: true; identity: IdentityContext; grant?: VerifiedSessionGrant } | { ok: false; reason: string; responded?: true }> {
-  const verified = await deps.grants.verify(grantToken);
-  if (!verified.ok) {
-    // WP-MC3: de tre nye org-grunnene (kun med flagget PÅ) blir `reauthorization_required` mot klienten; alle eldre grunner er uendret.
-    return { ok: false, reason: clientSafeGrantReason(verified.reason) };
-  }
-  const grant = verified.grant;
-  const resolved = await deps.identity.resolveIdentity({
-    person_id: grant.person_id,
-    tenant_id: grant.tenant_id,
-    memory_space: grant.memory_space,
-    session_id: grant.session_id,
-    device_id: grant.device_id,
-    channel: grant.channel,
-    auth_strength: grant.auth_strength
-  });
-  if (!resolved.ok) {
-    return { ok: false, reason: resolved.reason };
-  }
-  // Arkitekt-review (P3): per-enhet rate limit gjelder ALLE grant-beskyttede ruter (ikke bare `authedRequest`-rutene) - et gyldig
-  // grant er det som identifiserer enheten, så grensen tas først ETTER vellykket verifisering. Svaret (429) sendes her.
-  const limiters = limiterRegistry.get(res);
-  if (limiters && !limiters.device.take(`${resolved.identity.tenant_id}|${resolved.identity.device_id}`)) {
-    json(res, 429, { error: "rate_limited", request_id: requestIdOf(res) });
-    return { ok: false, reason: "rate_limited", responded: true };
-  }
-  // WP-SECFIX4: nødbremsen på rutenivå - ETTER autentisering og enhetsgrensen (ingen bremsetilstand lekker til uautentiserte), FØR noen rute har skrevet eller køet noe. `res` er påkrevd: uten den kan ruten ikke slås opp.
-  // Markøren på konfig-ruter settes kun for eieren (`deps.ownerGate`, samme port som `owner_required`); avslaget på effekt-ruter er det samme for alle.
-  const braked = await routeBrake(deps.emergencyBrake, res, resolved.identity, deps.ownerGate);
-  if (braked !== undefined) {
-    json(res, braked.status, braked.body);
-    return { ok: false, reason: braked.body.reason, responded: true };
-  }
-  // WP-MC3 (kun `deps.orgSessions`, dvs. flagg PÅ): epoken og policyversjonen grantet er bundet til følger identiteten (serveren har nettopp verifisert at de fortsatt gjelder) - aldri fra en forespørsel. Uten flagget er svaret NØYAKTIG som før.
-  if (deps.orgSessions === undefined) return { ok: true, identity: resolved.identity };
-  return { ok: true, identity: IdentityContextSchema.parse({ ...resolved.identity, ...orgSessionIdentityFields(grant) }), grant };
-}
-
 const WEB_INDEX = fileURLToPath(new URL("../../web/index.html", import.meta.url));
 /** D-199: samme statiske servering som WEB_INDEX over, egen side for dashboard.html. */
 const WEB_DASHBOARD = fileURLToPath(new URL("../../web/dashboard.html", import.meta.url));
@@ -795,6 +742,15 @@ function requestIdOf(res: ServerResponse): string {
   return typeof header === "string" ? header : "unknown";
 }
 
+/** Skriveporten kan ikke lese organisasjonens tilstand: fortsatt fail-closed, men en MIDLERTIDIG feil (503), aldri «ingen skrivetilgang» (403). */
+const orgWriteUnavailable = (reason: string): boolean => reason === "org_write_gate_unavailable";
+
+/** Avslaget fra skriveporten: 403 med den lukkede koden, eller 503 når tilstanden ikke kan leses. */
+function orgWriteRefusal(res: ServerResponse, reason: string, deniedCode: string, requestId: string): void {
+  if (orgWriteUnavailable(reason)) json(res, 503, { error: "temporarily_unavailable", reason, request_id: requestId });
+  else json(res, 403, { error: deniedCode, reason, request_id: requestId });
+}
+
 /**
  * Rate limits (JARVIS-063). Per-IP FØR autentisering, per-device ETTER at
  * grantet er løst. Tallene er bevisst romslige for én eier med noen få
@@ -868,6 +824,12 @@ export function normalizedRequestPath(rawUrl: string | undefined): string {
 
 const limiterRegistry = new WeakMap<ServerResponse, RateLimiters>();
 
+/** Grant-oppløsningen og eier-porten bor i den beskyttede `security-request-identity.ts`; denne filen gir bare svarhjelperne, enhetsgrensen og loggen for en tapt revisjonsrad. */
+const { resolveFromGrant, requireOwner } = makeRequestIdentity({
+  json, requestIdOf, deviceLimiter: (res) => limiterRegistry.get(res)?.device,
+  logAuditFailure: (subject, err) => console.error(JSON.stringify({ msg: "owner_gate_audit_write_failed", tool_id: subject.tool_id, action: subject.action, error: err instanceof Error ? err.message.slice(0, 80) : "unknown" }))
+});
+
 function limitersFor(limits: ApiRateLimits): RateLimiters {
   const minute = 60_000;
   return {
@@ -919,6 +881,13 @@ export function createApiServer(deps?: ApiDeps): Server {
         } else {
           res.end();
         }
+        return;
+      }
+      // WP-MC9 del d: en direkte skriving (webhook, chat, minne) i en organisasjon uten skrivetilgang. Webhooks får 503 uten org-tilstand i svaret (leverandøren prøver igjen, V7); øvrige ruter 403 med den lukkede koden (503 når tilstanden ikke kan leses).
+      if (err instanceof OrgDirectWriteDeniedError) {
+        if (res.headersSent) res.end();
+        else if (err.source.endsWith("_webhook")) json(res, 503, { error: "temporarily_unavailable", request_id: requestId });
+        else orgWriteRefusal(res, err.reason, err.code, requestId);
         return;
       }
       console.error(JSON.stringify({ msg: "route_unhandled_error", request_id: requestId, path, error: err.message }));
@@ -980,34 +949,6 @@ async function authedRequest(
   const { grant_token: _omit, ...rest } = body;
   void _omit;
   return { identity: resolved.identity, body: rest };
-}
-
-/**
- * Gjennomgang av PR #324 (M3): `authedRequest` bekrefter bare at grantet er gyldig - IKKE at innehaveren er eieren. `/incidents/transition` merket derfor enhver autentisert person som `actor_kind: "owner"` (en
- * delegert/sekundær person i eierens tenant kunne lukke eierens hendelser og dermed dempe produsentene), og `/incidents/repair` og `/infra/overview` hadde ingen eier-sjekk. Denne porten bruker
- * `deps.ownerGate` (= kontrollsentrenes `ownerPredicate`, ingen ny logikk). Avslag: `403 owner_required` og en vanlig `tool.denied`-revisjonsrad (som H0), skrevet i AKTØRENS egen tenant. Fail-closed.
- */
-async function requireOwner(
-  res: ServerResponse, deps: ApiDeps, identity: IdentityContext, subject: { tool_id: string; action: string }
-): Promise<boolean> {
-  let allowed = false;
-  try {
-    allowed = deps.ownerGate !== undefined && deps.ownerGate(identity) === true;
-  } catch {
-    allowed = false;
-  }
-  if (allowed) return true;
-  const reason = deps.ownerGate === undefined ? "owner_gate_not_configured" : "owner_required";
-  const pool = deps.incidents?.pool;
-  if (pool) {
-    await withTenantTransaction(pool, identity.tenant_id, (client) =>
-      writeAudit(client, identity, { type: "tool.denied", decision: "DENY", reason, tool_id: subject.tool_id, action: subject.action })
-    ).catch((err: unknown) => {
-      console.error(JSON.stringify({ msg: "owner_gate_audit_write_failed", tool_id: subject.tool_id, action: subject.action, error: err instanceof Error ? err.message.slice(0, 80) : "unknown" }));
-    });
-  }
-  json(res, 403, { error: "owner_required", reason, request_id: requestIdOf(res) });
-  return false;
 }
 
 function fieldString(body: Record<string, unknown>, key: string): string {
@@ -1383,7 +1324,10 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         console.error(JSON.stringify({
           msg: "chat_stream_error", session_id: sessionId, error: (err as Error).message
         }));
-        send("error", isModelNotConfigured(err, deps.conversation)
+        // WP-MC9 del d: organisasjon uten skrivetilgang (meldingen ble ikke lagret): lukket kode i stedet for den generiske teksten.
+        send("error", err instanceof OrgDirectWriteDeniedError ? (orgWriteUnavailable(err.reason)
+          ? { error: "temporarily_unavailable", reason: err.reason, message: "Midlertidig feil. Prøv igjen." }
+          : { error: err.code, reason: err.reason, message: "Organisasjonen har ikke skrivetilgang nå." }) : isModelNotConfigured(err, deps.conversation)
           ? { error: MODEL_NOT_CONFIGURED, message: MODEL_NOT_CONFIGURED_MESSAGE }
           : { message: "Noe gikk galt under generering. Prøv igjen." });
       }
@@ -1650,6 +1594,18 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       requestId: () => requestIdOf(res)
     });
     if (handled) return;
+  }
+
+  // WP-MC6b: `POST /owner/ai-egress` finnes KUN når `deps.aiEgressOwner` er satt; ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant, eier og step-up (ai-egress-route.ts).
+  if (deps.aiEgressOwner !== undefined && req.method === "POST" && url.pathname === "/owner/ai-egress") {
+    await handleAiEgressRoute(deps.aiEgressOwner, {
+      authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
+      requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
+      stepUp: (identity, action) => stepUpDenial(identity, action),
+      json: (status, body, headers) => json(res, status, body, headers),
+      requestId: () => requestIdOf(res)
+    });
+    return;
   }
 
   // WP-H3 (JARVIS-060): `POST /owner/memory-data` finnes KUN når `deps.memoryData` er satt (JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up/bekreftelse (memory-data-routes.ts).
@@ -2106,6 +2062,12 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     // klient kan bruke til å skille «parseren knakk» fra «beviset holdt ikke».
     const body: unknown = await readBodyOrUndefined(req);
     const result = await deps.voiceAuthority.authorize(body);
+    // WP-MC6b: med AI-grensen på følger Core sin avgjørelse for denne tenanten og dette minneområdet med (Voice Gateway håndhever den før lyd/tekst går ut).
+    if (result.ok && deps.aiEgressVoice !== undefined) {
+      const { grant } = result;
+      const egress = await voiceEgressBlock(deps.aiEgressVoice, { tenant_id: grant.tenant_id, person_id: grant.person_id, device_id: grant.device_id, session_id: grant.session_id }, grant.memory_space, { audit: true });
+      return json(res, 200, { ...result, egress });
+    }
     return json(res, result.ok ? 200 : 403, result);
   }
 
@@ -2125,7 +2087,15 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     if (Object.keys(record ?? {}).length !== 1) {
       return json(res, 400, { error: "malformed_request", reason: "unknown_field", request_id: requestIdOf(res) });
     }
-    const result = await deps.voiceAuthority.validateVoiceGrant(token);
+    let verified: VerifiedSessionGrant | undefined;
+    const result = await deps.voiceAuthority.validateVoiceGrant(token, Date.now(), (grant) => {
+      verified = grant;
+    });
+    // WP-MC6b: fornyet avgjørelse ved hver revalidering (ren lesing, ingen revisjon), så en nekting slår inn i en løpende talesesjon.
+    if (result.ok && verified !== undefined && deps.aiEgressVoice !== undefined) {
+      const egress = await voiceEgressBlock(deps.aiEgressVoice, { tenant_id: verified.tenant_id, person_id: verified.person_id, device_id: verified.device_id }, verified.memory_space, { audit: false });
+      return json(res, 200, { ...result, egress });
+    }
     return json(res, result.ok ? 200 : 403, result.ok ? result : { ok: false, reason: clientSafeGrantReason(result.reason) });
   }
 
@@ -2160,7 +2130,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const orgWriteGate = deps.orgMembershipV2?.orgWriteGate;
     if (orgWriteGate !== undefined) {
       const gate = await orgWriteGate(authed.identity.tenant_id);
-      if (gate.denied) return json(res, 403, { error: "task_rejected", reason: gate.reason, request_id: requestIdOf(res) });
+      if (gate.denied) return orgWriteRefusal(res, gate.reason, "task_rejected", requestIdOf(res));
     }
     const result = await deps.tasks.submit(authed.identity, authed.body["contract"]);
     if (!result.ok) {
@@ -2866,6 +2836,12 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       if (!(await requireOwner(res, deps, authed.identity, { tool_id: "incidents", action: "repair" }))) return;
       const repairStepUp = stepUpDenial(authed.identity, "incident_repair");
       if (repairStepUp) return json(res, 403, { error: "step_up_required", reason: repairStepUp, request_id: requestIdOf(res) });
+      // WP-MC9 del d: samme port som `/tasks/submit` (reparasjonen går rett til `TaskService`): en organisasjon uten skrivetilgang får ingen betalt kodejobb.
+      const orgWriteGate = deps.orgMembershipV2?.orgWriteGate;
+      if (orgWriteGate !== undefined) {
+        const gate = await orgWriteGate(authed.identity.tenant_id);
+        if (gate.denied) return orgWriteRefusal(res, gate.reason, "repair_task_rejected", requestIdOf(res));
+      }
       const incident = await service.getIncident(
         authed.identity.tenant_id, authed.identity.memory_space_id, fieldString(authed.body, "incident_id")
       );

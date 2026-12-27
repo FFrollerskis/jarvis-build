@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
-import type { GitCredentialSource, IdentityContext } from "@jarvis/contracts";
-import { scanForSecrets, withTenantTransaction } from "@jarvis/core";
+import type { AiEgressPort, GitCredentialSource, IdentityContext } from "@jarvis/contracts";
+import { mayStoreTaskArtifact, scanForSecrets, withTenantTransaction } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { createGitAuthHandle, GIT_CREDENTIAL_ISOLATION_ARGS, githubCredentialScope } from "./git-auth.ts";
 import { createCleanRepo, readShallowBoundary } from "./job-clean-repo.ts";
@@ -132,14 +132,19 @@ function parseClaudeCodeCliResult(stdout: string): string | null {
 export class ArtifactStore {
   constructor(private readonly pool: pg.Pool) {}
   async save(tenantId: string, taskId: string, kind: string, name: string, content: string): Promise<void> {
-    await withTenantTransaction(this.pool, tenantId, (client) =>
-      client.query(
+    // D-394 (JARVIS-069): artefakter (testlogger, diff) er fritekst fra en agent/prosess og kan inneholde hemmeligheter - redigeres FØR lagring. WP-SEC2 (K7b): skann FØRST (inntil 4 MiB), kutt til 100 000 tegn ETTERPÅ.
+    const redacted = scanForSecrets(content.length > 4_194_304 ? content.slice(0, 4_194_304) : content).text.slice(0, 100_000);
+    const written = await withTenantTransaction(this.pool, tenantId, async (client) => {
+      if (!(await mayStoreTaskArtifact(client, tenantId, taskId))) return false;
+      await client.query(
         `INSERT INTO artifacts (artifact_id, task_id, tenant_id, kind, name, content)
          VALUES ($1, $2, $3, $4, $5, $6)`,
-        // D-394 (JARVIS-069): artefakter (testlogger, diff) er fritekst fra en agent/prosess og kan inneholde hemmeligheter - redigeres FØR lagring. WP-SEC2 (K7b): skann FØRST (inntil 4 MiB), kutt til 100 000 tegn ETTERPÅ.
-        [`art-${randomUUID()}`, taskId, tenantId, kind, name, scanForSecrets(content.length > 4_194_304 ? content.slice(0, 4_194_304) : content).text.slice(0, 100_000)]
-      )
-    );
+        [`art-${randomUUID()}`, taskId, tenantId, kind, name, redacted]
+      );
+      return true;
+    });
+    // Jobbens innhold er slettet: artefakten fra en kjøring som fortsatt pågikk, lagres ikke.
+    if (!written) console.error(JSON.stringify({ msg: "artifact_skipped_erased_task", task_id: taskId, kind }));
   }
   async list(tenantId: string, taskId: string): Promise<Array<{ kind: string; name: string; content: string }>> {
     const result = await withTenantTransaction(this.pool, tenantId, (client) =>
@@ -256,6 +261,11 @@ export function createCodingHandler(deps: {
    * `claudeCodeCredential.secretProvider` leses ikke, sandboxen må bevise at reléet er eneste vei til modellen FØR agenten kjører, og billetten trekkes tilbake når agenten er ferdig. Uten feltet er oppførselen uendret.
    */
   modelRelay?: CodingModelRelay;
+  /**
+   * WP-MC6b (kun med JARVIS_MC_AI_EGRESS=observe|enforce): AI-grensen for DIREKTE nøkkel i sandboxen (uten `modelRelay`). Koden i repoet går da rett til modell-leverandøren utenom ModelGateway, så porten spørres FØR nøkkelen leses
+   * (`ai_egress_denied` i `enforce`). Med reléet spørres den på hvert kall i gatewayen. Utelatt (flagg AV) = uendret.
+   */
+  aiEgress?: AiEgressPort;
 }): TaskHandler {
   return async (task, ctx) => {
     // WP-SECFIX7 (M6): etter en utløpt lease gir køen ETT forsøk utover `max_attempts` (`claim_next_task`). En kodejobb har ingen trygg gjenopptakelse (arbeidskopien dør med containeren), så det
@@ -346,6 +356,16 @@ export function createCodingHandler(deps: {
     await assertModelKeyNotRevoked();
     // WP-SECFIX7 (M3): uten modellbudsjett er det ingenting å kjøre agenten på - stopp før credential og sandbox.
     if (deps.modelRelay && !(task.contract.model_budget_ore > 0)) throw new Error("coding_job_model_budget_zero");
+
+    // WP-MC6b: udeklarert sensitivitet (repoinnholdet er ikke klassifisert) regnes som S2.
+    if (deps.aiEgress && deps.claudeCodeCredential && !deps.modelRelay) {
+      const egress = await deps.aiEgress.authorize(
+        { tenant_id: task.tenant_id, provider_id: "anthropic", service: "llm", locality: "external", sensitivity: undefined },
+        { tenant_id: task.tenant_id, person_id: task.contract.owner_person_id, task_id: task.task_id },
+        { surface: "coding_agent", purpose: "CODE" }
+      );
+      if (egress.block) throw new Error("ai_egress_denied");
+    }
 
     const jobEnv: Record<string, string> = {};
     if (deps.claudeCodeCredential && !deps.modelRelay) {

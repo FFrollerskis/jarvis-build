@@ -23,7 +23,7 @@ import { AmbiguousProviderResponseError, FinanceKillSwitchActiveError, InvalidWe
 import { SUBMIT_INFLIGHT_LEASE_MS, classifyProviderFailure, type ProviderFailureClass } from "./submit-guard.ts";
 import { malformedWebhookKey, rejectionCode } from "./webhook-guard.ts";
 
-import { clipRedacted, redactForLog } from "@jarvis/core";
+import { assertOrgDirectWrite, clipRedacted, redactForLog } from "@jarvis/core";
 /**
  * UA-6 Slice 6 (D-112): kanonisk programmerbar kort-domenetjeneste
  * (Wallester-adapteret). Egen klasse ved siden av FinanceService/
@@ -979,6 +979,7 @@ export class CardService {
 
     const tenantId = this.tenantResolver();
     if (!tenantId) throw new WallesterTenantNotConfiguredError();
+    await assertOrgDirectWrite(tenantId, "wallester_webhook"); // WP-MC9 del d: org uten skrivetilgang behandles ikke (kaster; ruten svarer 503 så leverandøren prøver igjen).
     const memorySpace: MemorySpace = "business";
 
     let envelope: WallesterEventEnvelope;

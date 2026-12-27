@@ -14,6 +14,8 @@ import { recoveryConfigOrExit } from "./recovery-wiring.ts";
 import { createAuditChainWiring, registerAfterFirstRound, type AuditChainWiring } from "./audit-chain-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
+import { orgRuntimeOrExit } from "./org-runtime-wiring.ts";
+import { aiEgressOrExit } from "./ai-egress-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { createModelKeyBlockedCheck } from "./provider-pause.ts";
@@ -52,6 +54,7 @@ import { ConsentEnforcementService, ConsentService, ConsentTransport } from "@ja
 import { GoogleAdsTransport, GrowthService, GrowthTransport, MetaAdsTransport, marketingMemoryBriefSource } from "@jarvis/growth";
 import { executiveHandler } from "./executive.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
+import { securityGatewayOptions } from "./security-gateway-wiring.ts";
 import { FINANCE_EXECUTION_LOCK, parseRestrictedContextGuard } from "./restricted-context-guard.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
 import { assertRuntimeGuardSwitches, effectiveGuardModes } from "./guard-modes.ts";
@@ -164,6 +167,8 @@ const vaultV2 = await vaultV2OrExit(pool, "worker", process.env);
 // WP-MC6a (HF3 MC-6 del a): API/worker-parity for tilkoblingsregisteret (workeren kjører verktøykall og delegerte jobber, så org-scopet frys/revoke MÅ gjelde der som i api). Samme oppstart som api: en ukjent JARVIS_MC_CONNECTIONS eller et manglende/ukjent JARVIS_ENV (PÅ) stopper workeren,
 // kun koden i meldingen; PÅ krever migrasjon 175/176. AV: ingen databaselesing og tomme objekter (identisk med main).
 const connections = await connectionsOrExit(pool, "worker", process.env);
+// WP-MC9 del b: API/worker-parity for org-runtimens port og sveipkroker (samme oppstart som api; AV = ingenting).
+const orgRuntime = await orgRuntimeOrExit(pool, "worker", process.env, { owner, tenants: ownerTenants, connections, membershipEnabled: mcMembership.enabled });
 // WP-MC13b (HF3 MC-13 TA2): revisjonskjedens jobber (kjeden bygges alltid av databasen). AV (standard) = `null`: ingen jobb, ingen sjekk, ingen filer. En ukjent verdi, eller `enforce` uten skrivbar sjekkpunktmappe, stopper workeren (kun koden i meldingen).
 let auditChain: AuditChainWiring | null;
 try {
@@ -185,6 +190,8 @@ try {
 }
 // WP-G4b K4 (D-484, JARVIS-115 d): samme oppstartsvakt for lokale modell-URL-er som i apps/api/src/main.ts (workeren kjører også begrenset innhold gjennom ModelGateway: minneuttrekk, sammendrag, delegerte jobber). Flagg AV = ingenting skjer.
 // FIX-1: en ikke-lokal embedding-URL for minnet KASTER (`memory_embedding_must_be_local:<kode>`, aldri URL i meldingen) og stopper oppstarten som øvrige konfigurasjonsfeil.
+// WP-MC6b: AI-grensen (API/worker-parity; AV = tomme opsjoner). Med `enforce` håndheves URL-vakten under uansett flagg.
+const aiEgress = await aiEgressOrExit(pool, "worker", process.env);
 try {
   await enforceLocalModelEndpoints(process.env, { lookup: (host) => dnsLookup(host, { all: true, verbatim: true }) });
 } catch (err) {
@@ -225,7 +232,9 @@ const gateway = new ModelGateway({
   // WP-H0 (JARVIS-087): eierens pause/tilbakekall av en modellleverandør, lest LIVE fra `owner_control_state` ved hvert kall - en pause satt via api stanser også workerens modellkall (se provider-pause.ts).
   providerPause: createProviderPauseSourceFromPool(pool),
   // WP-B4: Claude-kreditten (kun når JARVIS_CLAUDE_BUDGET_USD er satt).
-  ...(claudeBudget !== undefined ? { claudeBudget } : {})
+  ...(claudeBudget !== undefined ? { claudeBudget } : {}),
+  // WP-MC6b: AI-grensen rett før hvert modellkall (API/worker-parity; tomt objekt med flagget AV).
+  ...aiEgress.options
 });
 // JARVIS-006: hver konstruert adapter MÅ ha eksplisitt pris - ingen stille `default_rate`.
 try {
@@ -320,11 +329,8 @@ const baseToolSecretProvider = new FallbackSecretProvider(
 const githubAuth = createGitHubAuth({ secrets: baseToolSecretProvider, env: process.env });
 // WP-SECFIX3 (L1 b): samme revokasjonsbevisste leser som i api - en tilbakekalt ref leser som fraværende også her (fail-closed); den interne forretnings-tokenen er unntatt (selvgjenoppretting).
 const toolSecretProvider = revocationAwareSecrets(githubAuth.secretProvider(baseToolSecretProvider), ownerControls, { exemptRefs: [BUSINESS_INTERNAL_CREDENTIAL_REF] });
-// Del 3 (JARVIS-013/043): samme HÅRDE klasse D-pipeline som API-prosessen (API/worker-parity); varsleren bindes rett under.
+// Del 3 (JARVIS-013/043): samme HÅRDE klasse D-pipeline som API-prosessen (API/worker-parity, `security-gateway-wiring.ts`); varsleren bindes rett under.
 const toolGateway = new ToolGateway(pool, policy, toolSecretProvider, ownerControls, infisicalSecretProvider, {
-  // WP-MC7: `...authorityV2.classD` legger organisasjon/mål/beløp til eier-varselet (kun `enforce`; `{}` ellers).
-  classDPipeline: { enforce: true, ...authorityV2.classD },
-  credentialBinding: { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants, internalRefs: new Set([BUSINESS_INTERNAL_CREDENTIAL_REF]) },
   // WP-N1 (K6) + WP-SECFIX8 (H4): utførelseslåsen for finance/finance_* mot skymodeller, ordrett som i main.ts (paritetsvakten i wpsecfix8-root-parity.test.ts).
   ...(restrictedContextGuard.enabled ? { financeExecutionLock: FINANCE_EXECUTION_LOCK } : {}),
   // WP-MC2: skriveporten (suspendert/under avvikling organisasjon har ikke skrivetilgang) - tom uten JARVIS_MC_MEMBERSHIP_V2 (API/worker-parity).
@@ -333,7 +339,11 @@ const toolGateway = new ToolGateway(pool, policy, toolSecretProvider, ownerContr
   ...vaultV2.gateway,
   // WP-MC6a: org-scopet frys/revoke mot tilkoblingsregisteret (kun med JARVIS_MC_CONNECTIONS=observe/enforce; tomt objekt ellers; API/worker-parity).
   ...connections.gateway,
-  ...classCWiring.options
+  ...orgRuntime.gateway,
+  // WP-MC6b: AI-grensen for verktøy som sender innhold til en AI-leverandør (tomt objekt med flagget AV; API/worker-parity).
+  ...aiEgress.options,
+  ...classCWiring.options,
+  ...securityGatewayOptions({ classD: authorityV2.classD, owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants })
 });
 if (classCWiring.log) console.log(JSON.stringify(classCWiring.log));
 // WP-MC6a (K5): cachene i denne prosessen kobles til invalideringen, og hendelseskøen startes (en no-op med flagget AV; API/worker-parity).
@@ -891,7 +901,9 @@ worker.register(
       allowedRepos: allowedReposFromEnv(process.env),
       github: { gateway: toolGateway },
       // WP-SECFIX7 (M1-M3): med reléet på leses modellnøkkelen aldri inn i sandboxen (kun en kortlevd billett på agentens egne kall).
-      ...(jobModelRelay !== undefined ? { modelRelay: jobModelRelay } : {})
+      ...(jobModelRelay !== undefined ? { modelRelay: jobModelRelay } : {}),
+      // WP-MC6b: AI-grensen for den direkte modellnøkkelen (med reléet spørres den per kall i gatewayen).
+      ...aiEgress.options
     }),
     // WP-C3: de to statiske nøklene + EN DYNAMISK kilde - kortlevde installasjonstokens (nye hver time) utstedes etter oppstart og må redigeres ut av feilmeldinger også. Review F12: kilden skjermes
     // for seg i `withSecretRedaction` (kaster `knownTokens()`, hoppes kun den over - de statiske nøklene redigeres likevel).

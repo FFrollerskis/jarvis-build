@@ -51,7 +51,8 @@ describe("A: modell-skopet settes ett sted og leses kun av kjente filer", () => 
     expect(index).toMatch(/export\s*\{\s*currentModelScope,\s*currentServingModel,\s*withholdFinanceFromCurrentModel\s*\}\s*from\s*"\.\/model-scope\.ts";/);
     expect(index).toMatch(/export\s+type\s*\{\s*ModelScope,\s*ScopedServingModel\s*\}\s*from\s*"\.\/model-scope\.ts";/);
     // ingen `export *` fra pakker/filer som kan eksportere setteren videre, og ingen annen fil importerer fra `model-scope.ts` enn gatewayen (setteren + leseren), leverandør-innpakningen (kun leseren) og indeksen
-    expect(Object.keys(countBy(/model-scope\.ts/g, [SCOPE_FILE])).sort()).toEqual(["modules/tool-gateway/src/finance-withheld.ts", "modules/tool-gateway/src/gateway.ts", "modules/tool-gateway/src/index.ts"]);
+    // WP-E3PP: `constitution.ts` nevner stien kun som beskyttet sonde (en tekststreng i listen over filer selvendring ikke får røre), ikke som import.
+    expect(Object.keys(countBy(/model-scope\.ts/g, [SCOPE_FILE])).sort()).toEqual(["modules/self-modification/src/constitution.ts", "modules/tool-gateway/src/finance-withheld.ts", "modules/tool-gateway/src/gateway.ts", "modules/tool-gateway/src/index.ts"]);
   });
 
   it("de SENTRALE LESERNE (`currentModelScope`, `currentServingModel`, `withholdFinanceFromCurrentModel`): ALLE forekomster (import, alias, re-eksport, kall) er pinnet per fil - en ny leser, en alias-import eller en ny gjenbruk må vurderes (aldri i delt arbeid som deles av flere kallere)", () => {
@@ -137,9 +138,17 @@ describe("C: ingen produksjonskode overstyrer eller fjerner modellen på et nøs
 });
 
 describe("D: hvem kan nå finansmodulens kjøretid uten om ToolGateway-låsen", () => {
-  it("kun komposisjonsroten, eierens ruter, workeren, personlig-økonomi-ledningen, Finans-senteret og org-budsjettets oppstartskobling og eier-CLI importerer VERDIER fra `@jarvis/finance` (typeimporter er fri); ingen modellnåbar modul gjør det", () => {
+  /** Verdinavnene en fil importerer fra `@jarvis/finance` (typeimporter er utelatt). */
+  const names = (rel: string): string[] =>
+    [...code(read(rel)).matchAll(/import\s+(?!type\b)\{([^}]*)\}\s*from\s*"@jarvis\/finance"/g)]
+      .flatMap((m) => (m[1] as string).split(",").map((part) => part.trim()).filter((part) => part !== "" && !part.startsWith("type ")))
+      .sort();
+
+  it("kun komposisjonsroten, eierens ruter, workeren, personlig-økonomi-ledningen, Finans-senteret, org-budsjettets oppstartskobling og eier-CLI og avstemmingsvarslet importerer VERDIER fra `@jarvis/finance` (typeimporter er fri); ingen modellnåbar modul gjør det", () => {
     expect(countBy(/import\s+(?!type\b)[^;]*?from\s+"@jarvis\/finance"/gs)).toEqual({
       "apps/api/src/control-center/finance.ts": 1,
+      // WP-F1/MC-9: avstemmingsvarslet (kun komposisjonsroten) kaster finans-modulens «kanal ikke satt opp»-feil - hva det får importere er låst i testen under
+      "apps/api/src/finance-alert-notifier.ts": 1,
       // WP-MC10: eier-CLI-en (egen prosess via `migrate`, ingen modell) og oppstartskoblingen (kun komposisjonsroten) - hva de får importere er låst i testen under
       "apps/api/src/finance-budget-cli.ts": 1,
       "apps/api/src/finance-org-wiring.ts": 1,
@@ -150,11 +159,12 @@ describe("D: hvem kan nå finansmodulens kjøretid uten om ToolGateway-låsen", 
     });
   });
 
+  it("avstemmingsvarslet importerer kun feiltypen for «kanal ikke satt opp» (ingen tjeneste eller transport som kan utføre en pengehandling), og brukes kun av komposisjonsroten", () => {
+    expect(names("apps/api/src/finance-alert-notifier.ts")).toEqual(["FinanceAlertChannelNotConfiguredError"]);
+    expect(Object.keys(countBy(/from\s+"\.\/finance-alert-notifier\.ts"/g))).toEqual(["apps/api/src/main.ts"]);
+  });
+
   it("WP-MC10: org-budsjettets CLI og kobling importerer kun budsjettets admin-, revisjons- og probefunksjoner (ingen tjeneste eller transport som kan utføre en pengehandling), og brukes kun av sine inngangspunkter", () => {
-    const names = (rel: string): string[] =>
-      [...code(read(rel)).matchAll(/import\s+(?!type\b)\{([^}]*)\}\s*from\s*"@jarvis\/finance"/g)]
-        .flatMap((m) => (m[1] as string).split(",").map((part) => part.trim()).filter((part) => part !== "" && !part.startsWith("type ")))
-        .sort();
     expect(names("apps/api/src/finance-budget-cli.ts")).toEqual(["financeBudgetTenantExists", "listFinanceBudgets", "publishFinanceBudgetVersion"]);
     expect(names("apps/api/src/finance-org-wiring.ts")).toEqual(["PgFinanceOrgAuditSink", "probeFinanceBudgetSchema"]);
     expect(Object.keys(countBy(/from\s+"\.\/finance-budget-cli\.ts"/g))).toEqual(["apps/api/src/finance-budget-main.ts"]);
@@ -311,6 +321,8 @@ describe("G: ÉN lokalitetsregel (fiks-runde 1, FIX-7/A80): ingen ny leverandør
     "apps/api/src/run-rate.ts": 1, "apps/api/src/self-model-readers.ts": 1, "apps/api/src/vision-runtime.ts": 1, "apps/api/src/worker-main.ts": 1, "modules/executive/src/ai-mesh/report.ts": 1, "modules/memory/src/embedding.ts": 3,
     "modules/model-gateway/src/capability-registry.ts": 6, "modules/model-gateway/src/council.ts": 3, "modules/model-gateway/src/mesh-smoke.ts": 3, "modules/model-gateway/src/model-gateway.ts": 1,
     "modules/model-gateway/src/override-parser.ts": 1, "modules/model-gateway/src/pricing.ts": 5, "modules/situations/src/assist.ts": 3, "modules/tasks/src/coding.ts": 1, "modules/vision/src/classifier.ts": 1,
+    // WP-E3PP: kun filnavnet `ollama.ts` i listene over beskyttede stier (mønster og sonde), ingen lokalitetsavgjørelse.
+    "modules/self-modification/src/constitution.ts": 1, "modules/self-modification/src/policy.ts": 1,
     "packages/provider-adapters/src/index.ts": 2, "packages/provider-adapters/src/local-llm.ts": 1, "packages/provider-adapters/src/ollama.ts": 1, "packages/provider-adapters/src/scripted.ts": 3
   };
 

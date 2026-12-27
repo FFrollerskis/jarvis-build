@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { RetrievalGuard } from "@jarvis/core";
+import { RetrievalGuard, enterErasureFence } from "@jarvis/core";
 import { assertLocalEmbedding, hasPgVector, similaritySql, upsertVector, vectorArg, withMemoryTransaction, type EmbeddingProvider } from "@jarvis/memory";
 import type { MemorySpace } from "@jarvis/contracts";
 import { describeEventForEmbedding } from "./labels.ts";
@@ -131,7 +131,10 @@ export class VisionEmbeddingService {
     for (const row of rows) {
       try {
         const vector = await this.embed(this.descriptorFor({ event_type: row.event_type, object_label: row.object_label, room_name: row.room_name }));
-        await withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => this.storeInTransaction(client, { observationId: row.observation_id, tenantId, memorySpace }, vector));
+        await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+          await enterErasureFence(client, tenantId);
+          await this.storeInTransaction(client, { observationId: row.observation_id, tenantId, memorySpace }, vector);
+        });
         embedded += 1;
       } catch {
         failed += 1;

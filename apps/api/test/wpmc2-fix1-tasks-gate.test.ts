@@ -15,8 +15,9 @@ import { createApiServer, type ApiDeps } from "../src/server.ts";
  * WP-MC2 fiks-runde 1 (M2): livssyklusen stenger flere skrivere enn ToolGateway når flagget er PÅ.
  *  A. `POST /tasks/submit` bruker SAMME skriveport (`orgWriteGate`): en organisasjon uten skrivetilgang får 403 `task_rejected` FØR oppgaven sendes inn; active og tenant uten profil er uendret.
  *  B. flagg AV (ingen port i `orgMembershipV2`, eller ingen `orgMembershipV2`): ruten er som før, uansett livssyklus.
- *  C. porten feiler LUKKET (`org_write_gate_unavailable`) når livssyklusen ikke kan leses.
+ *  C. porten feiler LUKKET (`org_write_gate_unavailable`) når livssyklusen ikke kan leses; svaret er 503 (midlertidig feil), ikke 403 (WP-MC9).
  *  D. oppstarten (`startMcMembershipV2`) gir samme port til verktøykall og rute og installerer tenant-katalogfilteret KUN med flagget PÅ; AV (`MC_MEMBERSHIP_OFF`) installerer ingenting.
+ *  E. (WP-MC9) `POST /incidents/repair` går rett til `TaskService` og bruker SAMME port: ingen betalt kodejobb for en organisasjon uten skrivetilgang.
  */
 let stop: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
@@ -151,13 +152,48 @@ describe("B: flagg AV - ruten er som før", () => {
 });
 
 describe("C: porten feiler lukket", () => {
-  it("kan livssyklusen ikke leses, nektes oppgaven med org_write_gate_unavailable (403) og ingenting sendes inn", async () => {
+  it("kan livssyklusen ikke leses, nektes oppgaven med 503 temporarily_unavailable (midlertidig feil) og ingenting sendes inn", async () => {
     const t = await tenantWithGrant("active");
     const before = submitted.length;
     const res = await submit(urlBroken, t.token);
-    expect(res.status).toBe(403);
-    expect(await body(res)).toMatchObject({ error: "task_rejected", reason: "org_write_gate_unavailable" });
+    expect(res.status).toBe(503);
+    expect(await body(res)).toMatchObject({ error: "temporarily_unavailable", reason: "org_write_gate_unavailable" });
     expect(submitted.length).toBe(before);
+  });
+});
+
+describe("E: /incidents/repair følger samme port (ingen betalt kodejobb for en organisasjon uten skrivetilgang)", () => {
+  const reads: string[] = [];
+  let urlRepair = "";
+  let urlRepairBroken = "";
+  beforeAll(async () => {
+    const incidents = { service: { getIncident: async (tenantId: string) => { reads.push(tenantId); return null; } }, pool: app };
+    const deps = (pool: pg.Pool): ApiDeps => makeDeps({ orgMembershipV2: { ownerTenants: [], orgWriteGate: createOrgWriteGate(pool) }, ownerGate: () => true, incidents } as unknown as Partial<ApiDeps>);
+    urlRepair = await listen(deps(app));
+    urlRepairBroken = await listen(deps(broken));
+  });
+  const repair = (base: string, token: string): Promise<Response> =>
+    fetch(`${base}/incidents/repair`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_token: token, incident_id: "inc-f1t", repo_url: "https://github.com/example/repo", goal: "g", test_command: ["pnpm", "test"] }) });
+
+  it("suspendert: 403 repair_task_rejected før hendelsen leses og før noen jobb; active slipper gjennom porten (404 siden hendelsen ikke finnes)", async () => {
+    const suspended = await tenantWithGrant("suspended");
+    const active = await tenantWithGrant("active");
+    const before = submitted.length;
+    const refused = await repair(urlRepair, suspended.token);
+    expect(refused.status).toBe(403);
+    expect(await body(refused)).toMatchObject({ error: "repair_task_rejected", reason: "org_write_denied:suspended" });
+    expect(reads).not.toContain(suspended.tenant);
+    expect((await repair(urlRepair, active.token)).status).toBe(404);
+    expect(reads).toContain(active.tenant);
+    expect(submitted.length).toBe(before);
+  });
+
+  it("kan livssyklusen ikke leses: 503 og verken lesing eller jobb", async () => {
+    const t = await tenantWithGrant("active");
+    const res = await repair(urlRepairBroken, t.token);
+    expect(res.status).toBe(503);
+    expect(await body(res)).toMatchObject({ error: "temporarily_unavailable", reason: "org_write_gate_unavailable" });
+    expect(reads).not.toContain(t.tenant);
   });
 });
 

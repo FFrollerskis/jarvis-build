@@ -295,7 +295,7 @@ nektes, og at den signerte veien for eieren virker, er bevist i PO-02 og PO-05; 
 - **Postgres-statistikk er forsinket.** EV-02 bruker `pg_stat_user_tables` som uavhengig vitne til at ingen prosess har lest eller skrevet selvendringens tabell. Tellerne flushes lazily (en ledig
   tilkobling opptil ca. 10 s), så flyten venter 12 s før siste lesing og viser at instrumentet virker med en egen kontrolllesing (`pg_stat_force_next_flush()`). En effekt som kommer senere ses ikke.
 - **Kodeskanneren er en tekstskanning** (`frozen.ts`): den finner import, konstruksjon, verktøyregistrering og handlernøkler (og, utenfor selvendringsmodulen, enhver omtale av forespørselstabellen og skriving til
-  endringsregisteret; å LESE endringsregisteret er lovlig og flagges ikke), men ikke en kodevei bygget av biter eller via `eval`. EV-02 starter heller ikke api-et med alle flagg på (profilen `full` finnes ikke ennå);
+  endringsregisteret; å LESE endringsregisteret er lovlig og flagges ikke; ett smalt unntak: slettingen tømmer fritekstsammendraget til en slettet person og navngir tabellen i slettekatalogen, kun de to literalene i de to filene), men ikke en kodevei bygget av biter eller via `eval`. EV-02 starter heller ikke api-et med alle flagg på (profilen `full` finnes ikke ennå);
   at ingen flaggkombinasjon åpner funksjonen er sluttet fra skanningen.
   Den finner heller ikke: en spesifikator eller verktøy-id som ikke står som én enkel streng-literal (sammensatt, mal-streng, `const`, nøkkel i anførselstegn), konstruksjon via et namespace-medlem eller en omdøpt
   destrukturering etter en import som ikke er literal, en handlernøkkel som ikke er en enkel egenskap eller som står utenfor `apps/`, og filer i mapper som heter `test`, `build`, `dist`, `generated` eller `fixtures`
@@ -341,6 +341,26 @@ samtaler, transkript er ikke bygget og samtaler gir intet CRM-notat. Det trengs 
 - **CO-05:** flyten lager leverandørsignaturene selv (ingen leverandør-fake for inngående trafikk). Varselet går via svarsveipet og oppfølgingsvarselet, begge av som standard; det finnes intet umiddelbart varsel.
 - **CO-07:** møter gir forslag og oppfølginger, ikke minne. Lydtranskripsjon er ikke koblet.
 - **Fakene** (Slack, Twilio, Contacts-listing) følger adapternes egen transport og er `NOT VERIFIED` mot leverandørenes dokumentasjon.
+
+### Kjente hull (SYS4: minne- og kunnskapsflyter)
+
+ME-01, ME-03, ME-04, ME-05 og ME-06 er `tested` (hver grønn minst tre ganger på rad). ME-02 og KN-01 står `planned` med delbevis (`partialProof`): flytfilene kjører og beviser den
+koblede delen, men radtittelen dekker mer (ME-02: e-postvedlegg og web-innhold er ikke dekket, og at instrukstekst ikke gir verktøykall i det hele tatt er ikke vist, bare at en skriving stopper på
+bekreftelse; KN-01: påstandsskriving har ingen nåbar vei). Flytene ligger i `test/flows/memory/`.
+
+- **Gjenoppretting (ME-05)** bruker ekte `pg_dump`/`pg_restore` (verten må ha `postgresql-client`, hovedversjon 16 eller nyere), den ekte `migrate`-inngangen og eier-CLI-en `modules/watchdog/scripts/reapply-erasures.ts`,
+  startet av harnessen. Etter en `pg_dump`-gjenoppretting til en ny database stopper `migrate` til slettingene er gjenanvendt (et EGET eierskritt, `docs/DATA_ERASURE.md` §8). Gjenoppretting over samme database, en fysisk
+  kopi og en dump fra før migrasjon 317 oppdages ikke. Compose-rekkefølgen, den logiske restoren (`BackupService`, modultester) og NAS-kopien kjøres ikke her (`NOT VERIFIED` på NAS).
+
+- **Ingen klokke-fake (ME-04).** Tidssprang er simulert: rader tilbakedateres, en vektor fjernes og dagens jobbrader slettes, så jobbene kjører ved neste tikk (klokkeslett 0). Flyten tar ca. to
+  minutter. Klokkeslettene i drift, sommertid og en annen oppbevaringsfrist enn standarden (60 dager) er ikke bevist.
+- **Modellen og embeddingen er lokale erstatninger.** Uttrekk, sammendrag og verktøykall er skriptet, og embeddingen er den lokale hash-embedderen: kvaliteten på ekte uttrekk, sammendrag og
+  semantisk søk bevises ikke.
+- **Kanalregelen** er vist for web, tale og Telegram (ME-06 viser også at tale og Telegram ikke kan godkjenne et minneforslag). Desktop, mobil og api-kanalen deler listen i kontrakten og dekkes av modultester, ikke av flytene.
+- **Skyverktøyruten er av i ME-03.** Verktøyturer går til skymodellen som standard, men ME-03 setter `JARVIS_TOOL_TURN_MODEL=off` (også ME-02, ME-06 og KN-01): at beskyttet innhold holdes unna sky
+  på verktøyruten er ikke bevist av disse flytene.
+- **To lag, ett bevis.** Nivået på det som læres i en helsetur settes både av turen og av minneteksten selv: en feil i bare ett av lagene gir fortsatt riktig resultat her. Lagene er enhetstestet hver for seg.
+- **Google-fakens Drive** modellerer kun lesing (listing med to `q`-former, eksport og `alt=media`) og er `NOT VERIFIED` mot dokumentasjonen; skriving og deling er umodellert (uventet egress).
 
 ### Kjente hull (ruter)
 

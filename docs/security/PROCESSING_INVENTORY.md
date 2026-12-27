@@ -30,7 +30,7 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Datakategori:** Fritekst fra eieren, avledede fakta, embeddings (kan inneholde særlige kategorier)
 - **Retensjon:** messages: ingen automatisk sletting ennå (prune-funksjonen i 073 rører ikke samtaler). Minne: bitemporalt (`valid_to`), versjoner beholdes; sletting/eksport via `docs/DATA_ERASURE.md` (erasure-inngang ikke koblet i produksjon, JARVIS-060; unntak: eierruten under, kun med `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`).
 - **Eksterne mottakere:** LLM-leverandører ser utdrag per tur etter sensitivitetsregelen (se behandlere); embeddings lokalt (bge-m3 via Ollama) når konfigurert
-- **Merknad (WP-H3, JARVIS-060; ingen ny tabell, DORMANT bak `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`, `NOT VERIFIED`):** eierruten `POST /owner/memory-data` eksporterer minnet som strukturert JSON (versjonert kontrakt, proveniens per rad, ærlig liste over det som IKKE er med), viser en slettplan (tørrkjøring: hva som slettes, hva som beholdes og hvorfor, avledet data) og utfører sletting KUN etter en typet bekreftelse mot en fersk plan (digest) med eier, signert enhet (step-up), idempotens-nøkkel og revisjon (`memory_data.*` i `audit_events`: intensjon før, utfall etter). Eksporten leses i minnet og returneres til eieren (ingen fil, ingen disk, ingen ekstern mottaker), går gjennom hemmelighetsskanneren, og helse-området krever eksplisitt `include_health`. Ruten er aldri et modellverktøy. Kjent gap sagt rett ut: person-omfanget i `ErasureService` dekker ikke `memory_episodes`, vektortabellen, sammendrag, profiler, entitetsgrafen, beslutninger, forpliktelser og frister (kun minneområde- og tenant-omfang gjør det); slettplanen viser det som «beholdes». Se `docs/runbooks/WPH3_MEMORY_CENTER.md`.
+- **Merknad (WP-H3, JARVIS-060; ingen ny tabell, DORMANT bak `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`, `NOT VERIFIED`):** eierruten `POST /owner/memory-data` eksporterer minnet som strukturert JSON (versjonert kontrakt, proveniens per rad, ærlig liste over det som IKKE er med), viser en slettplan (tørrkjøring: hva som slettes, hva som beholdes og hvorfor, avledet data) og utfører sletting KUN etter en typet bekreftelse mot en fersk plan (digest) med eier, signert enhet (step-up), idempotens-nøkkel og revisjon (`memory_data.*` i `audit_events`: intensjon før, utfall etter). Eksporten leses i minnet og returneres til eieren (ingen fil, ingen disk, ingen ekstern mottaker), går gjennom hemmelighetsskanneren, og helse-området krever eksplisitt `include_health`. Ruten er aldri et modellverktøy. Person-omfanget i `ErasureService` sletter hele minnekjeden (episoder, vektorer, sammendrag, profiler, entitetsgraf, sporbare beslutninger og forpliktelser, samtaler og innholdet i personens oppgaver); kunnskapsdokumenter, delte domenedata, oppgaveradene og poster uten sporbar personkilde beholdes og står i slettplanen og kvitteringen med begrunnelse. Se `docs/runbooks/WPH3_MEMORY_CENTER.md`.
 - **Tabeller:** `artifacts`, `brief_seen`, `commitments`, `deadlines`, `decisions`, `embeddings`, `entities`, `events`, `memory_episodes`, `memory_item_entities`, `memory_items`, `memory_links`, `memory_profiles`, `memory_sources`, `memory_spaces`, `memory_vectors`, `memory_versions`, `messages`, `relations`, `summaries`
 
 ### Kunnskapslag (dokumenter, entitetsgraf, påstandsverifisering)
@@ -278,6 +278,15 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Eksterne mottakere:** Ingen
 - **Tabeller:** `erasure_fingerprints`, `erasure_requests`
 
+### Databaseregistrering (systemmetadata, migrasjon 317)
+
+- **Formål:** Hvilken klynge (systemidentifikator) og database (oid) basen er, så `migrate` kan stoppe for en gjenopprettet base til slettingene er gjenanvendt (`docs/DATA_ERASURE.md` §8).
+- **Memory space/tenant:** system (PLATFORM: ingen tenant-skopet innhold; `jarvis_app` og definer-rollen har ingen tilgang)
+- **Datakategori:** Tekniske systemdata (identifikatorer for klynge og database, tidspunkt) - ingen personopplysninger
+- **Retensjon:** Én rad så lenge databasen finnes; skrives om når slettingene er gjenanvendt i en gjenopprettet base
+- **Eksterne mottakere:** Ingen
+- **Tabeller:** `database_registration`
+
 ### Migrasjonsregister (systemmetadata, WP-H2)
 
 - **Formål:** Hvilke databasemigrasjoner som er anvendt (filnavn, sjekksum, tidspunkt). Migratoren (`modules/core/src/db/migrator.ts`) oppretter tabellen selv - den står ikke i en migrasjonsfil, så D-420-vakten (som leser `CREATE TABLE` i migrasjonene) fanger den ikke. Personvern-senteret (WP-H2) sammenligner derfor mot de LEVENDE tabellene og fant dette hullet.
@@ -313,6 +322,15 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Retensjon:** En tilkobling og en verifisering slettes aldri (avvikling er status `retired`; DELETE og TRUNCATE avvises av trigger), og historikken er append-only (UPDATE/DELETE/TRUNCATE avvises). Tabellene er tomme til eieren uttrykkelig registrerer en tilkobling (ingen bakfylling). Personsletting av aktør-id og delegert person-id i historikken er ikke vurdert i WP-MC6a (erasure-dekning `IDENTITY_SCAFFOLD` og `APPEND_ONLY_EVIDENCE`; åpent Q-forslag i runbooken).
 - **Eksterne mottakere:** Ingen (kun eget system). Verdiene bor i leverandørens hvelv (D-35) og leses kun i minnet; ingen av de fire tabellene sendes til en ekstern behandler, og de er ikke med i den sanitære eksporten til staging.
 - **Tabeller:** `provider_verification_events`, `provider_verifications`, `service_connection_events`, `service_connections`
+
+### AI-grensen: leverandørregister, underdatabehandlere og organisasjonens modellpolicy (WP-MC6b, migrasjon 181-183; DORMANT bak `JARVIS_MC_AI_EGRESS`)
+
+- **Formål:** Plattformens metadata om hver modell-/AI-leverandør og tjeneste (lokalitet, juridisk enhet, regioner, DPA-status, overføringsgrunnlag, treningsbruk, oppbevaring, høyeste dataklasse S0-S3, verifiseringsstatus med evidensreferanse, vertene nyttelasten får gå til) og om underdatabehandlere, samt organisasjonens policy (tillat/nekt leverandør og dataklassetak, versjonert). Egress-porten leser den FØR data forlater maskinen til en modell-/AI-leverandør.
+- **Memory space/tenant:** `model_provider_registry` og `subprocessors`: plattformglobalt (klassifisert GLOBAL i MC8a; ingen tenant-/personkolonne, runtime-rollen har kun SELECT). `org_model_policies`: per tenant (ORG_OWNED; FORCE RLS med én FOR ALL-policy; runtime-rollen kan lese og kun legge til `deny`-rader fra eierruten).
+- **Datakategori:** Tekniske systemdata (leverandør-id, tjeneste, regioner, lukkede koder, evidensreferanser, vertsnavn). Eneste persondata er en pseudonym aktør-id (`person:<id>`/`system:<kilde>`) i `changed_by` og, for policyrader, valgfri `session_id`/`task_id`; ingen navn, e-post, avtaletekst eller hemmelighetsverdier.
+- **Retensjon:** Append-only i databasen selv (UPDATE/DELETE/TRUNCATE avvises av trigger, også for admin); registerradene har seedverdier fra migrasjon 183. Personsletting av aktør-id i historikken er ikke vurdert i WP-MC6b (erasure-dekning `APPEND_ONLY_EVIDENCE`).
+- **Eksterne mottakere:** Ingen (kun eget system): registeret selv sendes aldri til en ekstern behandler.
+- **Tabeller:** `model_provider_registry`, `org_model_policies`, `subprocessors`
 
 ## 2. Eksterne behandlere av innhold
 
@@ -439,7 +457,7 @@ En ny funksjon/kilde som treffer minst én trigger MÅ ha (eller oppdatere) tilh
 
 ## 4. Åpne punkter (ikke løst av dette dokumentet)
 1. Eier/jurist må gjennomgå og godkjenne DPIA-ene og vilkårene for skyleverandørene (Q-32) - ingen av dem er flippet til VERIFISERT.
-2. Erasure-inngangen (`ErasureService`) er ikke koblet i produksjon uten flagget `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on` (WP-H3, JARVIS-060: eierruten er bygget og testet hermetisk, NOT VERIFIED på NAS); sletting på tvers av alle tabeller er ikke bevist, og person-omfanget dekker ikke alle minnetabeller (se merknaden under «Samtaler og minne»).
+2. Erasure-inngangen (`ErasureService`) er ikke koblet i produksjon uten flagget `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on` (WP-H3, JARVIS-060: eierruten er bygget og testet hermetisk, NOT VERIFIED på NAS); sletting på tvers av alle tabeller er ikke bevist, og person-omfanget beholder bevisst kunnskapsdokumenter, delte domenedata og oppgaveradene (se merknaden under «Samtaler og minne»).
 3. `messages`, `tasks`, `cost_events` og webhook-tabeller har ingen automatisk sletting ennå (kun indeks/oppbevaringsgrunnlag).
 4. Dokumentet er skrevet ut fra kode og eksisterende DPIA-er; det er ikke kontrollert mot faktisk drift på NAS.
 

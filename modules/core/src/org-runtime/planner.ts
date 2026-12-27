@@ -43,6 +43,14 @@ export interface OrgRuntime {
   contextFor(sweep: string, tenantId: string): OrgRuntimeContext;
 }
 
+/**
+ * Egress-predikatet porten i `ToolGateway` bruker (del b): SAMME bufrede A6-lesing som planleggeren (TTL høyst 60 s), så porten og sveipene aldri kan være uenige om hvem som er ekstern. `false` uten noen lesing for en tenant som ikke står i
+ * owner_tenants; `null` = eierskapet lot seg ikke lese (porten feiler lukket i `enforce`).
+ */
+export interface OrgRuntimeEgress {
+  externalOwnerTenant(tenantId: string): Promise<boolean | null>;
+}
+
 export interface OrgRuntimeSignal {
   readonly kind: OrgRuntimeSignalKind;
   readonly count: number;
@@ -133,7 +141,7 @@ export class OrgRuntimeConfigError extends Error {
 
 const connectionKey = (tenantId: string, environment: string, connectorIds: readonly string[]): string => `${tenantId}|${environment}|${connectorIds.join(",")}`;
 
-class OrgRuntimeImpl implements OrgRuntime {
+class OrgRuntimeImpl implements OrgRuntime, OrgRuntimeEgress {
   readonly mode: "observe" | "enforce";
   readonly environment: VaultEnvironment;
   readonly #ownerTenants: ReadonlySet<string>;
@@ -213,6 +221,12 @@ class OrgRuntimeImpl implements OrgRuntime {
     } catch {
       return null;
     }
+  }
+
+  async externalOwnerTenant(tenantId: string): Promise<boolean | null> {
+    if (!this.#ownerTenants.has(tenantId)) return false;
+    const external = await this.#externalOwnerTenants();
+    return external === null ? null : external.has(tenantId);
   }
 
   async #orgFacts(tenantId: string): Promise<OrgBaseFacts | null> {
@@ -314,6 +328,6 @@ class OrgRuntimeImpl implements OrgRuntime {
 }
 
 /** Bygger runtime-objektet (wiring-modulen i del b kaller denne; testene gjør det samme). Kaster `OrgRuntimeConfigError` ved ugyldig konfigurasjon (modus, miljø, owner_tenants, cache). */
-export function createOrgRuntime(deps: OrgRuntimeDeps): OrgRuntime {
+export function createOrgRuntime(deps: OrgRuntimeDeps): OrgRuntime & OrgRuntimeEgress {
   return new OrgRuntimeImpl(deps);
 }

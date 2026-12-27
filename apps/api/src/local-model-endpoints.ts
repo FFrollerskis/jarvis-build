@@ -1,4 +1,4 @@
-import { assertGuardSwitches, guardSwitchState, type GuardSwitchSpec } from "@jarvis/contracts";
+import { aiEgressMode, assertGuardSwitches, guardSwitchState, type GuardSwitchSpec } from "@jarvis/contracts";
 import { embeddingEndpointFromEnv, type EmbeddingEnv } from "@jarvis/memory";
 import { DEFAULT_PROFILES, demoteLocalProfileToCloud, type ModelProfile } from "@jarvis/model-gateway";
 import {
@@ -8,6 +8,8 @@ import {
 /**
  * WP-G4b K4 (D-484, JARVIS-115 d): «LOKAL» modell er en `locality`-etikett i modellregisteret - til nå uten at URL-en til `gemma_local`, `local_llm` og `ollama` ble sjekket (kun visjonsidentiteten hadde G3-vakten). En URL som
  * peker utenfor det lokale nettet (feiltastet vert, en offentlig tjeneste, en omdirigert DNS-oppføring) ville fortsatt regnes som LOKAL, og SECRET_RESTRICTED-innhold (helse, økonomi, kamera-avledet) ville blitt sendt dit.
+ *
+ * WP-MC6b: `JARVIS_MC_AI_EGRESS=enforce` (AI-grensen) slår vakten PÅ uansett flagg - porten regner «lokale» leverandører som innenfor maskinen/nettet, så etiketten må være bevist.
  *
  * Denne filen er den ENE, flaggstyrte parseren og håndhevelsen:
  *  - `JARVIS_LOCAL_MODEL_URL_GUARD=on` (kun den eksakte verdien; `off`/tom/usatt er AV = identisk med main: ingenting leses, ingenting endres, ingenting logges; ALT annet stopper oppstarten, WP-SECFIX8).
@@ -46,7 +48,7 @@ export const LOCAL_MODEL_URL_GUARD_SWITCH: GuardSwitchSpec = Object.freeze({ nam
  */
 export function parseLocalModelEndpointGuard(env: Readonly<Record<string, string | undefined>> = process.env): LocalModelEndpointGuardConfig {
   assertGuardSwitches(env, [LOCAL_MODEL_URL_GUARD_SWITCH]);
-  return { enabled: guardSwitchState(env, LOCAL_MODEL_URL_GUARD_SWITCH) === "on", allowTailscale: env[LOCAL_MODEL_ALLOW_TAILSCALE_FLAG] === "on" };
+  return { enabled: guardSwitchState(env, LOCAL_MODEL_URL_GUARD_SWITCH) === "on" || aiEgressMode(env) === "enforce", allowTailscale: env[LOCAL_MODEL_ALLOW_TAILSCALE_FLAG] === "on" };
 }
 
 /**

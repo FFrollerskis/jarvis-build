@@ -416,7 +416,7 @@ describe("E: smitten (kjent begrensning) er målt, og strukturvaktene mot nye la
     expect(body.slice(0, 2100)).toContain("...(!restricted && levelled ? { turnRestricted: true as const } : {})");
     expect(body.slice(0, 2100)).toContain("if (Object.keys(options).length > 0) await this.deps.messages.save(identity, \"assistant\", content, options);");
     expect(body.slice(0, 2100)).toContain("else await this.deps.messages.save(identity, \"assistant\", content);");
-    expect([...source.matchAll(/this\.saveAssistant\(/g)]).toHaveLength(8); // hurtigbane, svar, budsjettstopp, Claude-kreditten, avbrutt, strøm avbrutt, råd (ikke konfigurert), råd
+    expect([...source.matchAll(/this\.saveAssistant\(/g)]).toHaveLength(9); // hurtigbane, svar, budsjettstopp, Claude-kreditten, AI-grensen (WP-MC6b), avbrutt, strøm avbrutt, råd (ikke konfigurert), råd
     for (const line of source.split("\n").filter((l) => l.includes("this.saveAssistant("))) expect(line.trim(), line).toMatch(/, marker, turn\);$/); // hvert kall gir markøren og turen (taint, SECFIX5 P1) videre
   });
 

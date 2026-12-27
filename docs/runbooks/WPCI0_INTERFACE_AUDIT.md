@@ -104,7 +104,7 @@ Kartet sier, for hver kilde læringslaget kan lese, hvilke kolonner som er scope
 | `situation_signal_log` | `ua.situations` | 30 d | plan_row | situation.omission |
 | `incidents` | `ua.incidents` | ingen automatisk sletting (eierbeslutning) | plan_row | incident.lifecycle |
 | `scheduler_state` | `core.tool-gateway` | 90 d | not_tenant_scoped | scheduled.briefing, scheduled.maintenance |
-| `tasks` | `core.tasks` | ingen automatisk sletting (eierbeslutning) | operational_debt | agent.readonly, agent.mutating |
+| `tasks` | `core.tasks` | ingen automatisk sletting (eierbeslutning) | plan_row | agent.readonly, agent.mutating |
 | `events` | `core.ledgers` | ingen automatisk sletting (eierbeslutning) | append_only_debt | - |
 | `jx_commitments` | `jx.commitments` | ingen automatisk sletting (eierbeslutning) | planned | commitment.tracking |
 

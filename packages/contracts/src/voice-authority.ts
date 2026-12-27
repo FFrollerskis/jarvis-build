@@ -2,6 +2,7 @@ import { z } from "zod";
 import { AuthStrengthSchema, MemorySpaceSchema } from "./identity.ts";
 import { SESSION_GRANT_TTL_MS } from "./session-grant.ts";
 import { MemorySpaceAuthoritySchema, type MemorySpaceAuthority } from "./speech.ts";
+import { AiVoiceEgressBlockSchema } from "./ai-egress.ts";
 
 /**
  * D-123 (UA-7, FJERDE slice) - Q-32 punkt (2): betrodd server-side
@@ -194,7 +195,8 @@ export type VoiceSessionGrant = z.infer<typeof VoiceSessionGrantSchema>;
 
 /** Resultatet av et autorisasjonsforsøk. Aldri `null` som «kanskje». */
 export const VoiceAuthorizationResultSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), grant: VoiceSessionGrantSchema }).strict(),
+  // WP-MC6b: `egress` finnes KUN når AI-grensen er på i Core (ellers bit-identisk med før).
+  z.object({ ok: z.literal(true), grant: VoiceSessionGrantSchema, egress: AiVoiceEgressBlockSchema.optional() }).strict(),
   z.object({ ok: z.literal(false), reason: VoiceAuthorizationDenialReasonSchema }).strict()
 ]);
 export type VoiceAuthorizationResult = z.infer<typeof VoiceAuthorizationResultSchema>;

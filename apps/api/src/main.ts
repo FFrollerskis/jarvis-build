@@ -18,9 +18,12 @@ import { mcSecurityEventsOrExit } from "./mc-security-events.ts";
 import { orgSessionsOrExit } from "./org-sessions-wiring.ts";
 import { companyLockOrExit } from "./company-lock-wiring.ts";
 import { financeOrgOrExit } from "./finance-org-wiring.ts";
+import { financeAlertNotifier } from "./finance-alert-notifier.ts";
 import { recoveryOrExit } from "./recovery-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
+import { orgRuntimeOrExit, sweepRotationTargets } from "./org-runtime-wiring.ts";
+import { aiEgressOrExit } from "./ai-egress-wiring.ts";
 import { outcomeLedgerOrExit, runOutcomeLedgerSweepForAllTenants } from "./outcome-ledger-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
@@ -177,6 +180,7 @@ import { createValueMeasurementSource } from "./value-source.ts";
 import { ChatJobs, MAX_ACTIVE_JOBS, TasksDelegateTransport, tasksDelegateToolDefinitions } from "./chat-jobs.ts";
 import { createMemoryIngest } from "./memory-ingest.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
+import { securityGatewayOptions } from "./security-gateway-wiring.ts";
 import { buildOidcWiring } from "./oidc-wiring.ts";
 import { createOwnerUiWiring } from "./owner-ui/wiring.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
@@ -278,6 +282,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret (rapportseksjon EV-11 og en nattlig jobb som fører avgjorte vekst-eksperimenter og rydder etter oppbevaringsgrensen) - KUN med JARVIS_EV_OUTCOME_LEDGER=on (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller en ugyldig oppbevaringsverdi stopper oppstarten, kun koden i meldingen).
   // PÅ krever migrasjon 285. AV: ingen databaselesing, ingen jobb, ingen seksjon og ingen logglinje (identisk med main). Lageret er evidens: ingenting her aktiverer læring eller endrer en terskel.
   const outcomeLedger = await outcomeLedgerOrExit(pool, "api", process.env);
+  // WP-MC9 del b (HF3 MC-9): org-runtimen (flagg JARVIS_MC_PER_ORG_FANOUT; AV = ingen lesing, ingen installert runtime og et tomt gateway-objekt), se org-runtime-wiring.ts.
+  const orgRuntime = await orgRuntimeOrExit(pool, "api", process.env, { owner, tenants: ownerTenants, connections, membershipEnabled: mcMembership.enabled });
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
   assertRequestDigestModeValid(process.env);
   // WP-AUTH2a (JARVIS-014) og WP-SECFIX8 (H1): deterministisk klasse C-behandling, samme kobling som i worker-main.ts. Modus AV (standard) sender ingen option = gatewayen er identisk med main; en ukjent verdi kaster HER og stopper oppstarten.
@@ -444,6 +450,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // Review A-L5/A-INFO-4: vertsnavnene i endepunktene løses ved oppstart og må peke til det lokale nettet (offentlig oppløsning KASTER); embedding-endepunktet som ikke er lokalt gir kun «ingen vision-embedding».
   // WP-G4b K4 (D-484, JARVIS-115 d): «lokal» modell er en etikett i registeret; med `JARVIS_LOCAL_MODEL_URL_GUARD=on` valideres URL-en til `gemma_local`/`local_llm`/`ollama` ved oppstart (G3-vakten, DNS inkludert), og en ugyldig/offentlig
   // URL gjør identiteten IKKE-lokal på SELVE profilen (alle lokalitetsavgjørelser ser det: ruter, gateway-låser, finanslåsen). Flagg AV = ingenting skjer. Kjøres FØR gatewayen bygges (samme i worker-main.ts).
+  // WP-MC6b: AI-grensen (JARVIS_MC_AI_EGRESS; AV = tomme opsjoner). En ukjent verdi eller manglende migrasjon stopper oppstarten. Med `enforce` håndheves URL-vakten under uansett flagg.
+  const aiEgress = await aiEgressOrExit(pool, "api", process.env);
   await enforceLocalModelEndpoints(process.env, { lookup: (host) => dnsLookup(host, { all: true, verbatim: true }) });
   // WP-G4b fiks-runde 1 (FIX-5): med vakten PÅ følger lokale modellkall (local_llm/gemma_local/ollama og minnets embedding) aldri en omdirigering; AV = ingen `redirect`-nøkkel (main-atferd).
   const noRedirect = localModelNoRedirect(process.env);
@@ -511,6 +519,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     providerPause: createProviderPauseSourceFromPool(pool),
     // WP-B4: Claude-kreditten (kun når JARVIS_CLAUDE_BUDGET_USD er satt) - beslutningen tas inne i gatewayen FØR leverandørvalg, for api OG worker (samme miljøvariabler).
     ...(claudeBudget !== undefined ? { claudeBudget } : {}),
+    // WP-MC6b: AI-grensen rett før hvert modellkall (kun med JARVIS_MC_AI_EGRESS=observe/enforce; tomt objekt ellers).
+    ...aiEgress.options,
     // WP-G3 (review A-L3): `local_vision`-PROFILEN (lokal, dedikert til vision) legges til registeret KUN når adapteren registreres - uten JARVIS_VISION_* er registeret byte-identisk med main.
     ...(visionAdapter !== null ? { registry: new CapabilityRegistry(PROFILES_WITH_LOCAL_VISION) } : {})
   });
@@ -559,12 +569,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const githubAuth = createGitHubAuth({ secrets: baseSecretProvider, env: process.env });
   // WP-SECFIX3 (L1 b): alle direkte lesinger (webhook-hemmeligheter, varslingsnøkkel, OIDC, transportenes sekundære refs) ser eierens tilbakekall live: en tilbakekalt ref leser som fraværende (fail-closed). Den interne forretnings-tokenen er unntatt (selvgjenoppretting, D-166).
   const readSecretProvider = revocationAwareSecrets(githubAuth.secretProvider(baseSecretProvider), ownerControls, { exemptRefs: [BUSINESS_INTERNAL_CREDENTIAL_REF] });
-  // Del 3 (JARVIS-013/043): klasse D-pipelinen er HÅRD i produksjon (nøkkel + full kjede + out-of-band-varsler; varsleren bindes sent under).
+  // Del 3 (JARVIS-013/043): klasse D-pipelinen er HÅRD i produksjon (se `security-gateway-wiring.ts`; varsleren bindes sent under).
   const toolGateway = new ToolGateway(pool, policy, readSecretProvider, ownerControls, infisicalSecretProvider, {
-    // WP-MC7: `...authorityV2.classD` legger organisasjon/mål/beløp til eier-varselet (kun `enforce`; `{}` ellers = varselet er ordrett som før).
-    classDPipeline: { enforce: true, ...authorityV2.classD },
-    // Del 3 (JARVIS-003/005): eier-tilkoblede leverandør-credentials bindes til den autentiserte eieren i eierens tenant.
-    credentialBinding: { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants, internalRefs: new Set([BUSINESS_INTERNAL_CREDENTIAL_REF]) },
     // WP-N1 (K6): utførelseslås for finance/finance_* mot skymodeller. Lokalitet fra leverandørregisteret (SAMME `servedByCloudModel` som chattens verktøyskjerm og Finans-senteret); ukjent leverandør regnes som sky (fail-closed).
     // Prediktatet bor i `restricted-context-guard.ts` (F-A1/F-B2) og er testet mot de ekte profilene.
     ...(restrictedContextGuard.enabled ? { financeExecutionLock: FINANCE_EXECUTION_LOCK } : {}),
@@ -574,7 +580,12 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...vaultV2.gateway,
     // WP-MC6a: org-scopet frys/revoke mot tilkoblingsregisteret (kun med JARVIS_MC_CONNECTIONS=observe/enforce; tomt objekt ellers).
     ...connections.gateway,
-    ...classCWiring.options
+    ...orgRuntime.gateway,
+    // WP-MC6b: AI-grensen for verktøy som sender innhold til en AI-leverandør (tomt objekt med flagget AV).
+    ...aiEgress.options,
+    ...classCWiring.options,
+    // Klasse D-pipelinen og eier-bindingen av credentials, SIST (ingen senere oppføring kan erstatte dem).
+    ...securityGatewayOptions({ classD: authorityV2.classD, owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants })
   });
   if (classCWiring.log) console.log(JSON.stringify(classCWiring.log));
   // WP-MC6a (K5): cachene i denne prosessen kobles til invalideringen, og hendelseskøen startes (en no-op med flagget AV).
@@ -796,14 +807,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // credentials (`checks.fiken = skipped_no_credentials`); varsler eieren via den eksisterende Telegram-banen i ToolGateway (feil gjøres synlig, rulles aldri tilbake).
   const financeReconciliation = new FinanceReconciliationService(pool, {
     fiken: createFikenPostingReader(fikenCredentialsProvider),
-    notifier: {
-      async notify({ run_id, text }) {
-        const sent = await toolGateway.execute({
-          identity: ownerIdentity as never, tool_id: "telegram", action: "notify", parameters: { message: clipUtf16Safe(text, 3900) }, idempotency_key: `finance-reconcile:${run_id}`
-        });
-        if (!sent.ok) throw new Error(`notify_failed:${sent.reason}`);
-      }
-    }
+    notifier: financeAlertNotifier(toolGateway, () => ownerIdentity as never)
   });
   // D-97: sentralisert GitHub rate-limit-kontroller - Postgres-baaret delt
   // tilstand (SHARED_RUNTIME, deles med worker-main.ts sin egen instans over
@@ -1662,7 +1666,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       // SVELGES av kalleren (`conversation.ts` sin `.catch()`) - en
       // minnefeil skal ALDRI ødelegge selve samtalesvaret.
       // WP-SECFIX5: valget av tillit (innlimt/talt tekst er ikke eierens skrevne ord) bor i `memory-ingest.ts` så det kan testes mot den ekte skriveveien.
-      ingest: createMemoryIngest(memoryWriter)
+      ingest: createMemoryIngest(memoryWriter),
+      erasureMark: (identity) => memoryWriter.erasureMark(identity)
     },
     council: aiCouncil,
     ...(councilProposalGate
@@ -1795,6 +1800,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(toolLedgerConfig.enabled ? { toolLedger: { pool, gateway: toolGateway } } : {}),
     // WP-H3 (JARVIS-060): eierens eksport/slettplan/sletting (`POST /owner/memory-data`) finnes KUN med JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on (ellers 404, identisk med main). Eier-porten er `ownerGate` over; serveren gir den videre til ruten.
     ...(memoryData ? { memoryData } : {}),
+    // WP-MC6b: eierens rute for AI-grensen (status og innstramming) finnes KUN med JARVIS_MC_AI_EGRESS=observe|enforce. Eier-porten er `ownerGate` over.
+    ...(aiEgress.port !== undefined ? { aiEgressOwner: { pool, mode: aiEgress.port.mode }, aiEgressVoice: aiEgress.port } : {}),
     // WP-D2 (UA-3 «churn/product usage»): produktbruk-webhooken er AV som standard - ruten finnes først når eieren har satt JARVIS_PRODUCT_USAGE_TENANT_ID (en bedrifts-tenant;
     // tjenesten avviser alt annet). Hemmeligheten leses ved HVERT kall via den delte kjeden (Infisical-primær, .env-fallback), slik at rotasjon gjelder umiddelbart; er den
     // borte eller kortere enn 32 tegn svarer ruten 503 (fail closed).
@@ -2306,7 +2313,7 @@ porter: se docs/RUNTIME_GATES.md`;
         console.error(JSON.stringify({ msg: "connector_health_sweep_completed_with_failures", failed: result.failed }));
       }
     } finally {
-      await vaultV2.rotationSweep(owner.tenant_id);
+      await sweepRotationTargets(orgRuntime, (tenantId) => vaultV2.rotationSweep(tenantId), owner.tenant_id);
     }
   });
   // WP-E1 (UA-5, JARVIS-068): deterministiske incident-produsenter - bakgrunnsjobber som gir opp, feilede utrullinger, brutte tjenestemål, sviktende tilkoblinger, mislykkede infra-handlinger og

@@ -74,6 +74,9 @@ export const CORE_ENV = [
   "JARVIS_GIT_ALLOWED_REPOS",
   // WP-E1 (JARVIS-068): incident-produsentene (observasjon + registrering). AV som standard; api kjører de fleste, worker kjører vakthund-produsenten - begge leser samme bryter.
   "JARVIS_INCIDENT_PRODUCERS_ENABLED",
+  // WP-MC6b (HF3 §7): AI-grensen (egress-port før hvert kall til en modell-/AI-leverandør). `off` (standard; tom/usatt = off), `observe` (reviderer `ai_egress.would_deny` uten atferdsendring) eller `enforce`. En ukjent verdi stopper api, worker OG voice (kun koden i
+  // meldingen); PÅ krever migrasjon 181-183 (api/worker sjekker). Ingen hemmeligheter - kun flagg.
+  "JARVIS_MC_AI_EGRESS",
   // WP-MC7 (HF3 MC-7): authority v2 (AuthorityResolver, signert godkjenning v2, PC-1 og policy_version-kilden for MC-3). `off` (standard; tom/usatt = off), `observe` (revisjon uten atferdsendring) eller `enforce`. En ukjent verdi stopper api OG worker
   // (kun koden i meldingen); begge bygger en PolicyGateway, så begge leser samme bryter. KREVER migrasjon 160/163/165/166 (oppstarten sjekker). Ingen hemmeligheter - kun flagg.
   "JARVIS_MC_AUTHORITY_V2",
@@ -95,6 +98,9 @@ export const CORE_ENV = [
   // WP-MC3 (HF3 MC-3): org-sesjoner = utvidet `session_grants` (epoke-binding), `POST /session/switch-org` og `GET /me/memberships`. AV som standard (kun eksakt `true` slår på; tom/usatt = identisk med main). KREVER `JARVIS_MC_MEMBERSHIP_V2=true` (ellers
   // nekter api og worker å starte). `JARVIS_MC_SWITCH_STEPUP=always` skjerper step-up til HVER org-switch (ukjent verdi stopper oppstarten når flagget er PÅ). Ingen hemmeligheter - kun flagg.
   "JARVIS_MC_ORG_SESSIONS",
+  // WP-MC9 (HF3 MC-9 del b): org-runtime per organisasjon og miljø (kontekst per sveipiterasjon, sveip-fan-out per org, porten i ToolGateway). AV som standard (tom/usatt/`off` = identisk med main); `observe` reviderer kun hva `enforce` ville utelatt eller nektet;
+  // `enforce` krever JARVIS_MC_MEMBERSHIP_V2=true. En ukjent verdi stopper api OG worker (kun koden). KREVER JARVIS_ENV og migrasjon 160/175. Ingen hemmeligheter - kun flagg.
+  "JARVIS_MC_PER_ORG_FANOUT",
   // WP-MC4b (HF3 MC-4 del b): recovery (tapt enhet, ny passnøkkel, kontogjenoppretting, succession) med uavhengig varsling, nedkjøling og godkjenning. `off` (standard; tom/usatt = off) eller `on`. En ukjent verdi, PÅ uten medlemskap v2/device trust eller en ugyldig nedkjøling
   // (`JARVIS_MC_RECOVERY_COOLING_OFF_S`, 3600 til 2592000) eller en ugyldig bekreftelsesfrist (`JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S`, 3600 til 604800) stopper api OG worker (kun koden i meldingen). KREVER migrasjon 167 (api sjekker). Rutene finnes kun i api.
   // Ingen hemmeligheter - kun flagg og tall (serverhemmeligheten `JARVIS_RECOVERY_SOURCE_KEY` står kun i api, se `SERVICE_ENV.api`).
@@ -597,6 +603,8 @@ export const SERVICE_ENV = {
     // en falsk `vault_infisical_env_missing` med enforce selv om api og worker var riktig satt.
     // WP-MC6a: connections-CLI-en (ops/nas/connections.sh) kjører her; flagget leses kun for å vise modusen og konfigurasjonskontrollen i `status` (registeret kan forberedes også med flagget AV). `JARVIS_ENV` er allerede med. Ingen hemmeligheter.
     "JARVIS_MC_CONNECTIONS",
+    // WP-MC6b: AI-grense-CLI-en (ops/nas/ai-egress.sh) kjører her; flagget leses kun for å vise modusen i `status` (registeret kan forberedes også med flagget AV). Ingen hemmeligheter.
+    "JARVIS_MC_AI_EGRESS",
     // WP-EX0b (HF4 EX-0 del b): ekspertregister-CLI-en (ops/nas/expert-registry.sh) kjører her og leser flagget; det leses KUN av CLI-en (ikke api, worker eller noen annen tjeneste: ingen forbruker finnes før EX1, så de er uendret med flagget av og på). Kun eksakt
     // `true` er PÅ; usatt, tom eller `false` er AV (import og export nektes helt); ALT annet er ugyldig og nektes. Ingen hemmeligheter.
     "JARVIS_EXPERTISE",
@@ -607,6 +615,8 @@ export const SERVICE_ENV = {
     // D-403: egen Whisper-server (privat adresse) med lokal fallback.
     "JARVIS_STT_REMOTE_URL", "JARVIS_STT_REMOTE_MODEL", "JARVIS_STT_REMOTE_TIMEOUT_MS", "JARVIS_WHISPER_LANG",
     // WP-SECFIX10 (G1-G3): Origin-tillatt-liste for tale-WebSocket (eksakte opprinnelser, kommaseparert), betrodde proxy-adresser for X-Forwarded-For og ekko-vinduet (ms, 0 = av). Ingen hemmeligheter; alle tomme/standard uten verdi.
-    "JARVIS_VOICE_ALLOWED_ORIGINS", "JARVIS_VOICE_TRUSTED_PROXIES", "JARVIS_VOICE_ECHO_WINDOW_MS"],
+    "JARVIS_VOICE_ALLOWED_ORIGINS", "JARVIS_VOICE_TRUSTED_PROXIES", "JARVIS_VOICE_ECHO_WINDOW_MS",
+    // WP-MC6b: AI-grensen for tale (ekstern STT/TTS). Voice Gateway leser flagget selv og følger den strengeste av egen modus og modusen Core sender med tillatelsen.
+    "JARVIS_MC_AI_EGRESS"],
   browser: ["JARVIS_BROWSER_GATEWAY_TOKEN_SECRET", "JARVIS_BROWSER_GATEWAY_PORT"]
 };

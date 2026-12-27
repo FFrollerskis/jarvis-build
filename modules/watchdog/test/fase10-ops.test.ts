@@ -135,12 +135,13 @@ describe("Akseptanse 2: backup + restore med målt tid (Tier 1)", () => {
       host: "127.0.0.1", port: PORT, database: "jarvis_restore", user: "postgres", password: "pw"
     });
     await runMigrations(restorePool);
-    const restore = await service.restore(backupDir, restorePool);
+    const restore = await service.restore(backupDir, restorePool, { erasureLedger: { kind: "none" } });
     expect(restore.rows).toBe(backup.rows);
 
     const message = await restorePool.query("SELECT content FROM messages WHERE message_id = 'msg-1'");
     expect(message.rows[0]?.content).toContain("gamma42");
-    const audit = await restorePool.query("SELECT count(*)::int AS n FROM audit_events");
+    // Restoren legger til ett sporrad pr. tenant (gjenanvendelsen av slettinger); resten er uendret.
+    const audit = await restorePool.query("SELECT count(*)::int AS n FROM audit_events WHERE type <> 'security.restore_erasures_reapplied'");
     const original = await adminPool.query("SELECT count(*)::int AS n FROM audit_events");
     expect(audit.rows[0].n).toBe(original.rows[0].n); // audit-integritet bevart
 
