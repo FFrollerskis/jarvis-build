@@ -1,13 +1,9 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 import {
-  API_SRC_DIR, OwnerDevice, PREFIX_MODULES, REPO_ROOT, System, dailyJobNames, defineFlow, describeRow, extractRouteLiterals, isLoopbackRow, listenersOf, readApiSources, sweepLiterals,
-  until, type ApiHandle, type ManagedProcess, type TenantSeed
+  OwnerDevice, PREFIX_MODULES, System, dailyJobNames, defineFlow, describeRow, isLoopbackRow, listenersOf, readApiSources, sweepLiterals, until, type ApiHandle, type ManagedProcess, type TenantSeed
 } from "../../../src/index.ts";
 import { ALL_CONTROL_CENTER_IDS } from "../../../../executive/src/control-center/types.ts";
+import { EGRESS_DENIED_LINE, allowProbeRefusals, allowQ48, approveCloudAi, devOnlyPaths, gitStatus, normalized, runDailyJobs, sourcedRoutes } from "../../support/full-flow.ts";
 import { platformDbFlags, prepareFullRuntime, type FullRuntime } from "../../support/full-runtime.ts";
 import { extractionReply, memoryBlock, modelIdle, textOf } from "../../support/memory-flow.ts";
 
@@ -21,7 +17,6 @@ import { extractionReply, memoryBlock, modelIdle, textOf } from "../../support/m
  */
 const flow = defineFlow("XX-02");
 
-const FIXTURE_PATH = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "fixtures", "baseline-routes.json");
 const SLACK_TEAM = "T0SYSFAKE01";
 const SLACK_CHANNEL = "C0SYSFAKE01";
 const NOTED = "Notert (sys-fake).";
@@ -29,31 +24,6 @@ const ANSWER = "Ferdig (sys-fake).";
 const KB_MARK = "sysxx02-kunnskapsmerke";
 /** Faktumet må kunne spores til eierens egne ord, ellers settes det i karantene. */
 const FACT = "Eieren foretrekker jasminte om morgenen.";
-
-interface Row404 {
-  readonly path: string;
-  readonly gate?: string;
-}
-
-/** Stien slik serveren ser den (`/a/./b` blir `/a/b`). */
-const normalized = (path: string): string => new URL(path, "http://sys.invalid").pathname;
-
-/** Utviklerruter (kun `enableDevRoutes`, aldri satt av main): lest fra den innsjekkede baseline-tabellen. */
-function devOnlyPaths(): Set<string> {
-  const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as { routes: Row404[] };
-  return new Set(fixture.routes.filter((row) => row.gate === "dev_only").map((row) => normalized(row.path)));
-}
-
-/** Rutene `full` MÅ montere, lest fra kildene: literalene i server.ts, eksporterte `*_PATH`-konstanter og alle stiliteraler under de delegerte prefiksene. */
-function sourcedRoutes(): Set<string> {
-  const files = readApiSources();
-  const server = extractRouteLiterals(readFileSync(join(API_SRC_DIR, "server.ts"), "utf8")).map((route) => route.path);
-  const constants = files.flatMap((file) => [...file.text.matchAll(/export const [A-Z0-9_]+_PATH(?:\s*:\s*[^=]+)?\s*=\s*"(\/[^"]+)"/g)].map((match) => match[1] as string));
-  const prefixes = Object.keys(PREFIX_MODULES);
-  const delegated = sweepLiterals(files).filter((literal) => !literal.endsWith("/") && prefixes.some((prefix) => literal.startsWith(prefix)));
-  const dev = devOnlyPaths();
-  return new Set([...server, ...constants, ...delegated].map(normalized).filter((path) => !dev.has(path)));
-}
 
 interface Probe {
   readonly method: "GET" | "POST";
@@ -82,28 +52,6 @@ async function probe(baseUrl: string, method: "GET" | "POST", path: string, body
 const unmounted = (result: Probe): boolean => result.status === 404 && result.error === "not_found";
 const show = (result: Probe): string => `${result.method} ${result.path} -> ${result.status}/${result.error ?? "-"}`;
 const leaderPid = (proc: ManagedProcess): number => proc.allPids.at(-1) as number;
-
-/** Arbeidstreet: ingen flyt får skrive i repoet. */
-const gitStatus = (): string =>
-  execFileSync("git", ["--no-optional-locks", "-c", `safe.directory=${REPO_ROOT}`, "-C", REPO_ROOT, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8" });
-
-/** Klokkeslettet (time) i Oslo, slik de daglige jobbene leser det. */
-const osloHour = (): number => Number(new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Oslo", hour12: false, hour: "2-digit" }).format(new Date()));
-
-/**
- * Q-48: en bedriftstenant uten egne tilkoblinger får ærlige feil fra de tre synkjobbene (aldri eierens legitimasjon). Eierens valg (D-450, D-442/D-443). Bare disse, med nøyaktig disse verdiene, tillates.
- */
-function allowQ48(system: System, org: string): void {
-  const reason = "Q-48: bedriftstenanten har ingen egne tilkoblinger; synken feiler ærlig og rører aldri eierens nøkler (D-442/D-443, D-450)";
-  const denied = "credential_not_bound_to_identity";
-  for (const msg of ["support_inbox_sync_tenant_failed", "conversation_graph_sync_tenant_failed"]) system.allowStderr({ msg, match: { tenant_id: org, error: denied }, reason });
-  const summaries: Record<string, string> = {
-    "support-inbox-sync": `support-inbox-sync: 1 tenant-feil (${org}: ${denied})`,
-    "conversation-graph-sync": `conversation-graph-sync: 1 tenant-feil (${org}: ${denied})`,
-    "business-events-sync": `business-events-sync: 2 tenant-feil (${org}/gmail: ${denied}; ${org}/calendar: ${denied})`
-  };
-  for (const [job_name, error] of Object.entries(summaries)) system.allowStderr({ msg: "daily_scheduler_tick_failed", match: { job_name, error }, reason });
-}
 
 describe(`${flow.id} full boot: hele systemet med alle flagg på starter, snakker sammen og har kjørt sveipene`, () => {
   let system: System;
@@ -239,18 +187,7 @@ describe(`${flow.id} full boot: hele systemet med alle flagg på starter, snakke
 
   flow.step("eieren godkjenner vilkårene og verifiseringen med de ekte CLI-ene; verktøyturen går til skyleverandøren, GitHub kalles og avgjørelsen revideres", async () => {
     // Plattformregisteret (vilkår) og tenantens verifisering (juridisk og teknisk) er to porter; begge må være godkjent før S2-innhold går til skyen.
-    await system.db.runAdminCli({
-      entry: "ai-egress-main.ts",
-      args: ["registry-set", "--provider", "openai", "--service", "llm", "--verification", "VERIFIED", "--evidence", "doc-sys-xx02", "--owner", "platform_operator",
-        "--max-class", "S2", "--enabled", "true", "--reason", "owner_decision", "--confirm", "openai/llm"]
-    });
-    await system.db.runAdminCli({ entry: "connections-main.ts", args: ["provider-seed", "--tenant", owner.tenantId, "--providers", "openai", "--confirm", owner.tenantId] });
-    const listed = await system.db.runAdminCli({ entry: "connections-main.ts", args: ["provider-list", "--tenant", owner.tenantId, "--provider", "openai"] });
-    const ids = [...new Set(listed.match(/pver_[0-9A-Za-z]{26}/g) ?? [])];
-    expect(ids, listed).toHaveLength(2);
-    for (const id of ids) {
-      await system.db.runAdminCli({ entry: "connections-main.ts", args: ["provider-set", "--tenant", owner.tenantId, "--verification", id, "--to", "waived", "--evidence", "doc-sys-xx02", "--confirm", id] });
-    }
+    await approveCloudAi(system, [owner.tenantId], "doc-sys-xx02");
     await fresh();
     const github = system.world.requests("github").length;
     system.vendors.model.script({ kind: "tool_calls", calls: [{ name: "github__list_pull_requests" }] }, { kind: "reply", text: ANSWER });
@@ -373,17 +310,9 @@ describe(`${flow.id} full boot: hele systemet med alle flagg på starter, snakke
   }, 120_000);
 
   flow.step("api-ets daglige jobber har alle kjørt minst én gang (tidsforskyvning til kvelden); kun Q-48-feilene", async () => {
-    const offset = Math.max(0, 23 - osloHour()) * 3_600_000;
-    await api.proc.shiftTime(offset);
-    await api.proc.fireIntervals(60_000);
     // Radar-sveipet finnes kun med eksterne kilder (registeret: JARVIS_RADAR_SOURCES har unntak).
     const expected = dailyJobNames().filter((name) => name !== "evolution-radar-sweep");
-    const rows = await until("alle daglige jobber", async () => {
-      const found = (await system.db.adminPool.query("SELECT job_name, completed_at, last_error FROM scheduler_state ORDER BY job_name")).rows as Array<{ job_name: string; completed_at: Date | null; last_error: string | null }>;
-      const byName = new Map(found.map((row) => [row.job_name, row]));
-      return expected.every((name) => byName.get(name)?.completed_at != null || byName.get(name)?.last_error != null) ? found : undefined;
-    }, 90_000, 500);
-    await api.proc.shiftTime(-offset);
+    const rows = await runDailyJobs(system, api);
     expect([...new Set(rows.map((row) => row.job_name))].sort()).toEqual(expected);
     expect(rows.filter((row) => row.last_error !== null).map((row) => row.job_name).sort()).toEqual(["business-events-sync", "conversation-graph-sync", "support-inbox-sync"]);
   }, 150_000);
@@ -395,17 +324,13 @@ describe(`${flow.id} full boot: hele systemet med alle flagg på starter, snakke
     expect(gitStatus()).toBe(treeBefore);
     const lines = await system.startupFailures();
     // Hver tillatt linje er vist først (ellers ville en tillatelse kunne skjule en tom detektor): sondene uten identitet mot webhookene, hjerteslagets første sjekk, den forventede AI-egress-nektelsen og Q-48.
-    const denied = "[jarvis] ai_egress.denied surface=model_gateway provider=openai service=llm class=S2 reason=provider_terms_not_approved";
-    for (const message of ["finance_webhook_refused", "comms_webhook_rejected", "product_usage_webhook_rejected", "watchdog_heartbeat_selfcheck_failed", "support_inbox_sync_tenant_failed", "d431_cloud_tools_failed_fallback_local", denied]) {
+    for (const message of ["finance_webhook_refused", "comms_webhook_rejected", "product_usage_webhook_rejected", "watchdog_heartbeat_selfcheck_failed", "support_inbox_sync_tenant_failed", "d431_cloud_tools_failed_fallback_local", EGRESS_DENIED_LINE]) {
       expect(lines.filter((line) => line.includes(message)).length, message).toBeGreaterThan(0);
     }
-    const probeReason = "rutesonden uten identitet mot webhooken: fast avslag (ingen signatur/nøkkel), aldri innhold";
-    for (const provider of ["neonomics", "stripe", "vipps", "wallester"]) system.allowStderr({ msg: "finance_webhook_refused", match: { provider }, reason: probeReason });
-    for (const provider of ["slack", "twilio"]) system.allowStderr({ msg: "comms_webhook_rejected", match: { provider, reason: "missing_header" }, reason: probeReason });
-    system.allowStderr({ msg: "product_usage_webhook_rejected", match: { reason: "missing_signature_header" }, reason: probeReason });
+    allowProbeRefusals(system);
     system.allowStderr({ msg: "watchdog_heartbeat_selfcheck_failed", match: { silent_ticks: 1 }, reason: "hjerteslaget sjekker 15 s etter oppstart, før vakthundens første tikk (60 s)" });
     const egressReason = "forventet: verktøyturen før eierens godkjenning av vilkårene nektes (negativ test over) og faller tilbake lokalt";
-    system.allowStderr({ msg: denied, wholeLine: true, reason: egressReason });
+    system.allowStderr({ msg: EGRESS_DENIED_LINE, wholeLine: true, reason: egressReason });
     system.allowStderr({ msg: "d431_cloud_tools_failed_fallback_local", match: { kind: "not_configured" }, reason: egressReason });
     allowQ48(system, runtime.orgTenantId);
 
