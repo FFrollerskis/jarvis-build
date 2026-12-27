@@ -427,6 +427,8 @@ describe("en lik skriving uten nøkkel", () => {
     expect((await rows("s25-sweep")).map((r) => r.status)).toEqual(["unknown_outcome"]);
     expect(await auditCount("tool.ledger_finalize_lost", "s25-sweep")).toBe(1);
     expect(await run(g, "s25-sweep", { n: 1 })).toMatchObject({ ok: false, reason: "execution_in_flight_or_outcome_unknown" });
+    const denied = await admin.query("SELECT payload FROM audit_events WHERE type = 'tool.execution_in_flight' AND tool_id = 's25-sweep'");
+    expect(denied.rows.map((r) => (r as { payload: { status?: unknown } }).payload.status)).toEqual(["unknown_outcome"]);
     const [row] = await rows("s25-sweep");
     expect(await resolve(g, row!.idempotency_key, "executed")).toMatchObject({ ok: true, to_status: "succeeded" });
     expect(await run(g, "s25-sweep", { n: 1 })).toMatchObject({ ok: true });
