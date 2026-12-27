@@ -2,10 +2,11 @@
  * Database access of the commitment engine (WP-JX3a a1). Every statement runs inside a tenant + memory-space transaction (`withMemoryTransaction`, the GUCs RLS reads) AND filters on the caller's tenant and
  * spaces explicitly; every row a read returns passes the retrieval guard (tenant + space) before it leaves this file (MC8b: defence in depth).
  *
- * The title is personal data: it is scanned for secrets before it is stored (refused, never stored redacted) and it is the only free text the engine writes.
+ * The title is personal data: it is scanned for secrets before it is stored (refused, never stored redacted) and it is the only free text the engine writes. The identifiers a caller decides (keys, correlation
+ * ids, references, person ids) are scanned too: the history is append-only, so nothing secret-shaped may reach it.
  */
 import type { MemorySpace } from "@jarvis/contracts";
-import { RetrievalGuard, scanForSecrets } from "@jarvis/core";
+import { containsSecret, RetrievalGuard, scanForSecrets } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type pg from "pg";
 import type {
@@ -109,6 +110,18 @@ export class TitleContainsSecretError extends Error {
   }
 }
 
+export class SecretShapedMetadataError extends Error {
+  constructor() {
+    super("secret_shaped_metadata");
+    this.name = "SecretShapedMetadataError";
+  }
+}
+
+/** Refuses the write on a finding and never echoes the value. */
+function assertNoSecretShapedMetadata(values: readonly (string | null)[]): void {
+  if (values.some((value) => value !== null && containsSecret(value))) throw new SecretShapedMetadataError();
+}
+
 const ITEM_COLUMNS = `commitment_id, tenant_id, memory_space_id, kind, owner_person_id, subject_kind, subject_id, title, due_at, state, priority, provenance, confidence, sensitivity,
   snoozed_until, closed_at, closed_reason, created_by_person_id, version, created_at, updated_at`;
 
@@ -159,6 +172,7 @@ export class CommitmentStore {
 
   async insertItem(client: pg.PoolClient, input: NewCommitment): Promise<void> {
     if (scanForSecrets(input.title).findings.length > 0) throw new TitleContainsSecretError();
+    assertNoSecretShapedMetadata([input.owner_person_id, input.created_by_person_id, input.subject_id, input.task_id, input.session_id]);
     await client.query(
       `INSERT INTO commitment_items
          (commitment_id, tenant_id, memory_space_id, kind, owner_person_id, subject_kind, subject_id, title, due_at, priority, provenance, confidence, sensitivity, created_by_person_id, task_id, session_id)
@@ -195,6 +209,7 @@ export class CommitmentStore {
 
   /** The database assigns `seq` and `occurred_at`, and refuses an event that does not describe the row or does not chain on the previous one. */
   async insertEvent(client: pg.PoolClient, event: NewCommitmentEvent): Promise<{ seq: number; occurred_at: Date }> {
+    assertNoSecretShapedMetadata([event.actor_person_id, event.idempotency_key, event.task_id, event.session_id]);
     const { rows } = await client.query<{ seq: number; occurred_at: Date }>(
       `INSERT INTO commitment_events
          (event_id, tenant_id, commitment_id, memory_space_id, from_state, to_state, event_type, actor_kind, actor_person_id, channel, reason_code, idempotency_key, request_digest, task_id, session_id)

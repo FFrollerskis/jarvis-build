@@ -90,7 +90,7 @@ export function isAllowedTransition(from: CommitmentState | null, to: Commitment
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Closed vocabularies
 
-export const COMMITMENT_KINDS = Object.freeze(["commitment", "standalone_reminder", "legacy_commitment"] as const);
+export const COMMITMENT_KINDS = Object.freeze(["commitment", "standalone_reminder"] as const);
 export type CommitmentKind = (typeof COMMITMENT_KINDS)[number];
 export const COMMITMENT_PRIORITIES = Object.freeze(["low", "normal", "high"] as const);
 export type CommitmentPriority = (typeof COMMITMENT_PRIORITIES)[number];

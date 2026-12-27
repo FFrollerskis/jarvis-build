@@ -45,7 +45,7 @@ import {
 } from "./contract.ts";
 import { COMMAND_ACTORS, decide, type CommitmentCommand } from "./machine.ts";
 import { NOOP_COMMITMENT_PUBLISHER, SYSTEM_COMMITMENT_CLOCK, SYSTEM_COMMITMENT_IDS, type CommitmentClock, type CommitmentEventDraft, type CommitmentEventPublisher, type CommitmentIds } from "./ports.ts";
-import { CommitmentStore, TitleContainsSecretError, type CommitmentRow } from "./store.ts";
+import { CommitmentStore, SecretShapedMetadataError, TitleContainsSecretError, type CommitmentRow } from "./store.ts";
 
 export interface CommitmentServiceDeps {
   readonly pool: pg.Pool;
@@ -466,6 +466,7 @@ export class CommitmentService {
         outcome = await this.store.transaction(tenantId, spaces, work);
       } catch (error) {
         if (error instanceof TitleContainsSecretError) return refused("title_contains_secret");
+        if (error instanceof SecretShapedMetadataError) return refused("invalid_input");
         if (!isKeyConflict(error)) throw error;
         if (attempt > 0) return refused("idempotency_key_reused");
       }

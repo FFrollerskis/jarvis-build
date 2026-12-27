@@ -48,7 +48,7 @@ CREATE TABLE commitment_items (
   CONSTRAINT commitment_items_space_key UNIQUE (tenant_id, commitment_id, memory_space_id),
   CONSTRAINT commitment_items_id_ck CHECK (commitment_id ~ '^cmt_[a-z2-7]{26}$'),
   CONSTRAINT commitment_items_space_ck CHECK (memory_space_id IN ('personal', 'business', 'project', 'health', 'home', 'guest', 'shared')),
-  CONSTRAINT commitment_items_kind_ck CHECK (kind IN ('commitment', 'standalone_reminder', 'legacy_commitment')),
+  CONSTRAINT commitment_items_kind_ck CHECK (kind IN ('commitment', 'standalone_reminder')),
   CONSTRAINT commitment_items_owner_ck CHECK (owner_person_id ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'),
   CONSTRAINT commitment_items_creator_ck CHECK (created_by_person_id ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'),
   -- NULL-sikre CHECK-er (en CHECK består ved NULL): uttrykk over nullbare kolonner er pakket i COALESCE.

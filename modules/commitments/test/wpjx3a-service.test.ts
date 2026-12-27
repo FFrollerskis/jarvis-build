@@ -121,6 +121,21 @@ describe("opprettelse", () => {
     expect(await service.create(owner(), base({ title: `bytt nøkkel ${secret}` }))).toEqual({ ok: false, code: "title_contains_secret" });
     expect(await totals()).toEqual(counts);
   });
+
+  it("en hemmelighetsformet nøkkel, referanse eller korrelasjons-id avvises uten at noe skrives (historikken kan ikke endres etterpå)", async () => {
+    const id = await make(owner());
+    const counts = await totals();
+    const secret = ["AK", "IA"].join("") + "Q".repeat(16);
+    const refusedCall = { ok: false, code: "invalid_input" };
+    expect(await service.create(owner(), base({ idempotency_key: secret }))).toEqual(refusedCall);
+    expect(await service.create(owner(), base({ subject: { kind: "company", id: secret } }))).toEqual(refusedCall);
+    expect(await service.create(owner({ session_id: secret }), base())).toEqual(refusedCall);
+    expect(await service.create(owner({ task_id: secret }), base())).toEqual(refusedCall);
+    expect(await service.complete(owner(), cmd(id, { idempotency_key: secret }))).toEqual(refusedCall);
+    expect(await service.complete(owner({ session_id: secret }), cmd(id))).toEqual(refusedCall);
+    expect(await totals()).toEqual(counts);
+    expect(await itemOf(id)).toMatchObject({ state: "pending", version: 1 });
+  });
 });
 
 describe("livsløp", () => {
