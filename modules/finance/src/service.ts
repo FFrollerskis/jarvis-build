@@ -4,8 +4,9 @@ import { withMemoryTransaction } from "@jarvis/memory";
 import { financeOrgActionClass, type MemorySpace } from "@jarvis/contracts";
 import { isSupportedPaymentCurrency, type SubmitChildCheck, type SubmitIntentCheck } from "@jarvis/tool-gateway";
 import { buildSubmitChildCheck, buildSubmitIntentCheck, lockAndFindUnacknowledgedDuplicate } from "./class-d-checks.ts";
-import { FinanceOrgBudgetDeniedError, orgBudgetSubject, preflightOrgBudget, reportingOrgBudget, reserveAgainstOrgBudget, type FinanceOrgPort } from "./org-budget-gate.ts";
-import type { BudgetJudgement } from "./org-budget.ts";
+import { FinanceOrgBudgetDeniedError, assertPayoutCap, orgBudgetSubject, preflightOrgBudget, reportingOrgBudget, reserveAgainstOrgBudget, type FinanceOrgPort } from "./org-budget-gate.ts";
+import type { PayoutCandidate } from "./org-budget-store.ts";
+import { isPayoutClass, type BudgetJudgement } from "./org-budget.ts";
 import { providerAmountEchoMatches, toOreInteger } from "./ore.ts";
 import { malformedWebhookKey, rejectionCode } from "./webhook-guard.ts";
 import { fikenPostingDescription } from "./reconciliation.ts";
@@ -612,6 +613,11 @@ export class FinanceService {
         throw new AmbiguousProviderResponseError(paymentIntentId, "submit_window_expired_reconcile_required");
       }
       const reserve = async (): Promise<void> => {
+        // WP-SECFIX28 (D-534 b): samlet utbetalingsgrense for UTGÅENDE betalinger (innkreving er penger inn og veies ikke). Siste vakt, rett før reservasjonen og etter alle andre; også ved gjenopptakelse (egen rad er
+        // holdt utenfor summen, så et nytt forsøk nektes aldri av sitt eget beløp). Et avslag kaster: transaksjonen rulles tilbake og ingen leverandør kalles.
+        if (isPayoutClass(financeOrgActionClass("finance", "submit_payment_intent", current.provider))) {
+          await assertPayoutCap(client, tenantId, { kind: "payment_intent", id: paymentIntentId, amountMinor: BigInt(toOreInteger(current.amount_ore)), currency: current.currency });
+        }
         if (resuming) {
           // Fornyer leasen: en tredje samtidig innsending skal også se «pågår».
           await client.query(
@@ -978,14 +984,17 @@ export class FinanceService {
    * (`submit_outcome_unknown_reconcile_required`), eller trygt gjenopptakbar (Stripe/Vipps: samme Idempotency-Key). Leasen fornyes ved gjenopptakelse.
    */
   private async reserveChildSubmit(
-    client: pg.PoolClient, table: Exclude<SubmitTable, "payment_intents">, tenantId: string, id: string, currentState: PaymentIntentState
+    client: pg.PoolClient, table: Exclude<SubmitTable, "payment_intents">, tenantId: string, id: string, currentState: PaymentIntentState, payout?: PayoutCandidate
   ): Promise<void> {
     const idColumn = SUBMIT_TABLE_KEYS[table];
     const ages = await readSubmitAges(client, table, tenantId, id);
+    // WP-SECFIX28: `payout` = refusjonen er en utbetaling og må holde den samlede utbetalingsgrensen. Kalles etter lease-/vinduvurderingen og rett før raden skrives (en capture er penger inn og sender ingen).
+    const assertCap = async (): Promise<void> => { if (payout !== undefined) await assertPayoutCap(client, tenantId, payout); };
     if (currentState === "submitted") {
       const verdict = classifyReservedSubmit(ages, true, this.submitTiming);
       if (verdict === "in_flight") throw new SubmitInFlightError(id);
       if (verdict === "reconcile_required") throw new AmbiguousProviderResponseError(id, "submit_outcome_unknown_reconcile_required");
+      await assertCap();
       await client.query(`UPDATE ${table} SET submitted_at = now(), updated_at = now() WHERE tenant_id = $1 AND ${idColumn} = $2 AND state = 'submitted'`, [tenantId, id]);
       return;
     }
@@ -993,6 +1002,7 @@ export class FinanceService {
       throw new AmbiguousProviderResponseError(id, "submit_window_expired_reconcile_required");
     }
     assertValidPaymentIntentTransition(currentState, "submitted");
+    await assertCap();
     await client.query(
       `UPDATE ${table} SET state = 'submitted', submitted_at = now(), first_submit_attempt_at = COALESCE(first_submit_attempt_at, now()), updated_at = now()
        WHERE tenant_id = $1 AND ${idColumn} = $2 AND state = 'draft'`,
@@ -1784,7 +1794,7 @@ export class FinanceService {
         if (!credentials) throw new StripeCredentialsUnavailableError(tenantId);
         const amountOre = toOreInteger(current.amount_ore); // WP-F1: streng normalisering FØR reservasjon (ugyldig beløp reserverer aldri)
         // WP-F1: RESERVER (`draft -> submitted`, committet FØR leverandørkallet) - en parallell innsending ser «pågår» i stedet for å kalle Stripe på nytt.
-        await this.reserveChildSubmit(client, "stripe_refunds", tenantId, refundId, current.state);
+        await this.reserveChildSubmit(client, "stripe_refunds", tenantId, refundId, current.state, { kind: "stripe_refund", id: refundId, amountMinor: BigInt(amountOre), currency: current.currency });
         return { kind: "call", plan: { current, amountOre, providerRef: intent.provider_ref, transport: this.stripeTransportFactory(credentials) } };
       },
       unresolvedAttempt: ({ current }) => hasUnresolvedAttempt(current),
@@ -2719,7 +2729,7 @@ export class FinanceService {
         if (!credentials) throw new VippsCredentialsUnavailableError(tenantId);
         const amountOre = toOreInteger(current.amount_ore); // WP-F1: streng normalisering FØR reservasjon (ugyldig beløp reserverer aldri)
         // WP-F1: RESERVER (`draft -> submitted`, committet FØR leverandørkallet) - en parallell refusjon ser «pågår» i stedet for å betale tilbake på nytt.
-        await this.reserveChildSubmit(client, "vipps_refunds", tenantId, refundId, current.state);
+        await this.reserveChildSubmit(client, "vipps_refunds", tenantId, refundId, current.state, { kind: "vipps_refund", id: refundId, amountMinor: BigInt(amountOre), currency: current.currency });
         return { kind: "call", plan: { current, amountOre, providerRef: intent.provider_ref, transport: this.vippsTransportFactory(credentials) } };
       },
       unresolvedAttempt: ({ current }) => hasUnresolvedAttempt(current),

@@ -2,7 +2,7 @@
 import type pg from "pg";
 import {
   FINANCE_BUDGET_CATEGORY_RE, FINANCE_BUDGET_CURRENCY_RE, FINANCE_BUDGET_ID_RE, FINANCE_BUDGET_MAX_LIMIT_MINOR, FINANCE_BUDGET_PERIODS, FINANCE_BUDGET_PROVIDERS, FINANCE_ORG_COLLECTION_PROVIDERS, MC_FINANCE_ORG_ENV,
-  type FinanceBudgetPeriod, type FinanceBudgetProvider
+  PAYOUT_CAP_PERIODS, type FinanceBudgetKind, type FinanceBudgetPeriod, type FinanceBudgetProvider, type PayoutCapPeriod
 } from "@jarvis/contracts";
 import {
   financeBudgetTenantExists, listFinanceBudgets, publishFinanceBudgetVersion, type FinanceBudgetRecord, type PublishFinanceBudgetInput
@@ -16,8 +16,10 @@ import { terminalSafe } from "./device-trust-cli.ts";
  * Kommandoer (første argument):
  *   show     --tenant <id>                                                                              les: siste versjon av hvert budsjett (skriver aldri)
  *   publish  --tenant <id> --budget <id> --period month|quarter|year --currency <ABC> --hard <minste enhet> [--soft <n>] [--provider p] [--category <4 sifre>] [--confirm <tenant_id>]
+ *   publish  --tenant <id> --budget <id> --kind payout-cap --period day|month --currency <ABC> --hard <minste enhet> [--confirm <tenant_id>]   samlet utbetalingsgrense (WP-SECFIX28)
  *   retire   --tenant <id> --budget <id> [--confirm <tenant_id>]                                        ny versjon med status `retired` (ingen grense lenger fra budsjettet)
  *
+ * Utbetalingsgrensen håndheves ALLTID, uavhengig av `JARVIS_MC_FINANCE_ORG`, og uten en aktiv dagsgrense i valutaen nektes hver utgående betaling. Den er org-bred: `--provider`, `--category` og `--soft` avvises.
  * Skrivende kommandoer er en DRY-RUN uten `--confirm`, og `--confirm` må være NØYAKTIG tenant-id-en. Ukjente flagg og duplikater avvises; hvert argument er ÉN streng. `--business-unit` avvises (L5: betalingsintensjonene har intet BU-attributt).
  * Modusen (`JARVIS_MC_FINANCE_ORG`) settes kun i api og worker, aldri i `migrate`-tjenesten der CLI-en kjører: den sier ærlig at modusen er ukjent her. Alt som skrives går gjennom `terminalSafe`.
  */
@@ -43,7 +45,7 @@ interface Spec {
 
 const SPECS: Readonly<Record<string, Spec>> = {
   show: { flags: ["tenant"], required: ["tenant"] },
-  publish: { flags: ["tenant", "budget", "period", "currency", "hard", "soft", "provider", "category", "confirm"], required: ["tenant", "budget", "period", "currency", "hard"] },
+  publish: { flags: ["tenant", "budget", "kind", "period", "currency", "hard", "soft", "provider", "category", "confirm"], required: ["tenant", "budget", "period", "currency", "hard"] },
   retire: { flags: ["tenant", "budget", "confirm"], required: ["tenant", "budget"] }
 };
 
@@ -83,11 +85,20 @@ export function parseFinanceBudgetArgs(argv: readonly string[]): FinanceBudgetAr
   return { command, flags };
 }
 
+/** `--kind`-verdiene (kun på kommandolinjen har grensen bindestrek). */
+const KIND_FLAGS: Readonly<Record<string, FinanceBudgetKind>> = { budget: "budget", "payout-cap": "payout_cap" };
+
 function validateValues(flags: Record<string, string>): void {
   const bad = (text: string): never => { throw new FinanceBudgetUsageError(text); };
   if (flags["tenant"] !== undefined && !ID_PATTERN.test(flags["tenant"])) bad("--tenant må være a-z, 0-9, bindestrek og understrek (2-64 tegn)");
   if (flags["budget"] !== undefined && !FINANCE_BUDGET_ID_RE.test(flags["budget"])) bad("--budget må være a-z, 0-9, bindestrek og understrek (1-64 tegn)");
-  if (flags["period"] !== undefined && !(FINANCE_BUDGET_PERIODS as readonly string[]).includes(flags["period"])) bad(`--period må være ${FINANCE_BUDGET_PERIODS.join(", ")}`);
+  if (flags["kind"] !== undefined && !Object.hasOwn(KIND_FLAGS, flags["kind"])) bad(`--kind må være ${Object.keys(KIND_FLAGS).join(" eller ")}`);
+  const cap = flags["kind"] !== undefined && KIND_FLAGS[flags["kind"]] === "payout_cap";
+  const periods: readonly string[] = cap ? PAYOUT_CAP_PERIODS : FINANCE_BUDGET_PERIODS;
+  if (flags["period"] !== undefined && !periods.includes(flags["period"])) bad(`--period må være ${periods.join(", ")}${cap ? "" : " (day gjelder kun --kind payout-cap)"}`);
+  if (cap) {
+    for (const key of ["provider", "category", "soft"]) if (flags[key] !== undefined) bad(`--${key} støttes ikke for en utbetalingsgrense (den gjelder hele org-en og har intet mykt tak)`);
+  }
   if (flags["currency"] !== undefined && !FINANCE_BUDGET_CURRENCY_RE.test(flags["currency"])) bad("--currency må være tre store bokstaver (f.eks. NOK)");
   const provider = flags["provider"];
   if (provider !== undefined && (FINANCE_ORG_COLLECTION_PROVIDERS as readonly string[]).includes(provider)) bad(`--provider ${provider} er innkreving fra kunde (penger inn) og telles aldri mot et forbruksbudsjett; gyldige: ${SPEND_PROVIDERS.join(", ")}`);
@@ -102,11 +113,30 @@ function validateValues(flags: Record<string, string>): void {
 }
 
 const MODE_NOTE = `MERK: ${MC_FINANCE_ORG_ENV} settes kun i api og worker, ikke i denne tjenesten (migrate): modusen er ukjent her. Budsjettet håndheves kun når api/worker kjører med enforce (observe reviderer, uten å endre noe; uten flagget har det ingen virkning). Se docs/runbooks/WPMC10_FINANCE_ORG.md.`;
-const USAGE = `bruk: finance-budget-main.ts <${Object.keys(SPECS).join("|")}> --tenant <id> ... (dry-run uten --confirm; se docs/runbooks/WPMC10_FINANCE_ORG.md)`;
+const CAP_NOTE = "MERK: utbetalingsgrensen håndheves ALLTID av api/worker fra neste utbetaling (uavhengig av JARVIS_MC_FINANCE_ORG). Den gjelder pr UTC-døgn/-måned og teller utgående betalinger og refusjoner (aldri innkreving). Se docs/runbooks/WPSECFIX28_PAYOUT_CAP.md.";
+const USAGE = `bruk: finance-budget-main.ts <${Object.keys(SPECS).join("|")}> --tenant <id> ... (dry-run uten --confirm; se docs/runbooks/WPMC10_FINANCE_ORG.md og WPSECFIX28_PAYOUT_CAP.md)`;
 
 /** Én linje pr budsjett (minste enhet; ingen mottaker eller leverandørreferanse finnes i et budsjett). */
 export function describeBudget(budget: FinanceBudgetRecord): string {
-  return `${budget.budget_id} v${budget.version} [${budget.status === "active" ? "aktiv" : "pensjonert"}] periode=${budget.period} valuta=${budget.currency} hardt=${budget.hard_limit_minor} mykt=${budget.soft_limit_minor ?? "-"} leverandør=${budget.provider ?? "alle"} kategori=${budget.category ?? "alle"}${budget.business_unit_id === null ? "" : " BU-scopet (NEKTER i enforce)"} av ${budget.created_by} ${budget.created_at.toISOString()}`;
+  const cap = budget.kind === "payout_cap" ? " UTBETALINGSGRENSE" : "";
+  return `${budget.budget_id} v${budget.version} [${budget.status === "active" ? "aktiv" : "pensjonert"}]${cap} periode=${budget.period} valuta=${budget.currency} hardt=${budget.hard_limit_minor} mykt=${budget.soft_limit_minor ?? "-"} leverandør=${budget.provider ?? "alle"} kategori=${budget.category ?? "alle"}${budget.business_unit_id === null ? "" : " BU-scopet (NEKTER i enforce)"} av ${budget.created_by} ${budget.created_at.toISOString()}`;
+}
+
+const activeCaps = (current: readonly FinanceBudgetRecord[]): FinanceBudgetRecord[] => current.filter((b) => b.kind === "payout_cap" && b.status === "active");
+
+/** Ren informasjon, aldri en blokkering: hva endringen gjør med utbetalingene i valutaen (siste gjenværende dagsgrense = alt nektes). */
+export function payoutCapWarnings(next: Pick<PublishFinanceBudgetInput, "budget_id" | "period" | "currency" | "hard_limit_minor" | "status">, current: readonly FinanceBudgetRecord[]): string[] {
+  const warnings: string[] = [];
+  const others = activeCaps(current).filter((b) => b.budget_id !== next.budget_id && b.currency === next.currency);
+  const otherDay = others.some((b) => b.period === "day");
+  if (next.status === "active") {
+    if (next.hard_limit_minor === 0n) warnings.push(`ADVARSEL: hardt tak 0 stopper ALLE utbetalinger i ${next.currency}.`);
+    if (next.period !== "day" && !otherDay) warnings.push(`ADVARSEL: uten en dagsgrense (--period day) nektes alle utbetalinger i ${next.currency} uansett.`);
+    if (others.some((b) => b.period === next.period)) warnings.push("MERK: flere aktive grenser for samme periode og valuta: den strengeste gjelder.");
+  } else if (next.period === "day" && !otherDay) {
+    warnings.push(`ADVARSEL: uten dagsgrense nektes ALLE utbetalinger i ${next.currency}.`);
+  }
+  return warnings;
 }
 
 const overlaps = (a: { provider: string | null; category: string | null }, b: { provider: string | null; category: string | null }): boolean =>
@@ -116,7 +146,7 @@ const overlaps = (a: { provider: string | null; category: string | null }, b: { 
 export function budgetWarnings(next: Pick<PublishFinanceBudgetInput, "budget_id" | "provider" | "category" | "currency" | "hard_limit_minor">, current: readonly FinanceBudgetRecord[]): string[] {
   const warnings: string[] = [];
   for (const other of current) {
-    if (other.budget_id === next.budget_id || other.status !== "active" || other.currency === next.currency || !overlaps(other, next)) continue;
+    if (other.kind === "payout_cap" || other.budget_id === next.budget_id || other.status !== "active" || other.currency === next.currency || !overlaps(other, next)) continue;
     warnings.push(`ADVARSEL: budsjettet ${other.budget_id} har valutaen ${other.currency} og overlapper omfanget: i enforce nektes ALLE betalinger i det felles omfanget, uansett valuta (ingen omregning).`);
   }
   if (next.hard_limit_minor === 0n) warnings.push("ADVARSEL: hardt tak 0 stopper ALLE betalinger i omfanget.");
@@ -168,24 +198,31 @@ export async function runFinanceBudgetCli(argv: readonly string[], rawCtx: Finan
       return 3;
     }
     next = {
-      tenant_id: tenant, budget_id: budgetId, provider: latest.provider as FinanceBudgetProvider | null, category: latest.category, period: latest.period, currency: latest.currency,
+      tenant_id: tenant, budget_id: budgetId, kind: latest.kind, provider: latest.provider as FinanceBudgetProvider | null, category: latest.category, period: latest.period, currency: latest.currency,
       hard_limit_minor: latest.hard_limit_minor, soft_limit_minor: latest.soft_limit_minor, status: "retired", actor_person_id: ctx.owner.owner_person_id
     };
   } else {
     const soft = args.flags["soft"];
+    const kind: FinanceBudgetKind = KIND_FLAGS[args.flags["kind"] ?? "budget"] as FinanceBudgetKind;
+    if (latest !== undefined && latest.kind !== kind) {
+      io.err(`${budgetId} er av en annen type (${latest.kind === "payout_cap" ? "payout-cap" : "budget"}); et budsjett-id bytter aldri type - bruk en annen --budget`);
+      return 3;
+    }
     next = {
-      tenant_id: tenant, budget_id: budgetId, provider: (args.flags["provider"] as FinanceBudgetProvider | undefined) ?? null, category: args.flags["category"] ?? null,
-      period: args.flags["period"] as FinanceBudgetPeriod, currency: args.flags["currency"] as string, hard_limit_minor: BigInt(args.flags["hard"] as string),
+      tenant_id: tenant, budget_id: budgetId, kind, provider: (args.flags["provider"] as FinanceBudgetProvider | undefined) ?? null, category: args.flags["category"] ?? null,
+      period: args.flags["period"] as FinanceBudgetPeriod | PayoutCapPeriod, currency: args.flags["currency"] as string, hard_limit_minor: BigInt(args.flags["hard"] as string),
       soft_limit_minor: soft === undefined ? null : BigInt(soft), status: "active", actor_person_id: ctx.owner.owner_person_id
     };
   }
+  const cap = next.kind === "payout_cap";
   const version = (latest?.version ?? 0) + 1;
   io.out("");
-  io.out(`${args.command === "retire" ? "Pensjonering" : "Publisering"} for ${tenant}: budsjett ${budgetId}, versjon ${version} (minste enhet)`);
+  io.out(`${args.command === "retire" ? "Pensjonering" : "Publisering"} for ${tenant}: ${cap ? "utbetalingsgrense" : "budsjett"} ${budgetId}, versjon ${version} (minste enhet)`);
   io.out(`    periode=${next.period} valuta=${next.currency} hardt=${next.hard_limit_minor} mykt=${next.soft_limit_minor ?? "-"} leverandør=${next.provider ?? "alle"} kategori=${next.category ?? "alle"} status=${next.status}`);
   if (latest !== undefined) io.out(`  forrige: ${describeBudget(latest)}`);
-  if (next.status === "active") for (const warning of budgetWarnings(next, current)) io.out(`  ${warning}`);
-  io.out(`  ${MODE_NOTE}`);
+  if (cap) for (const warning of payoutCapWarnings(next, current)) io.out(`  ${warning}`);
+  else if (next.status === "active") for (const warning of budgetWarnings(next, current)) io.out(`  ${warning}`);
+  io.out(`  ${cap ? CAP_NOTE : MODE_NOTE}`);
   if (confirm === undefined) {
     io.out(`  DRY-RUN: ingenting er skrevet. Kjør igjen med --confirm ${tenant} for å utføre.`);
     io.out("");
@@ -193,7 +230,7 @@ export async function runFinanceBudgetCli(argv: readonly string[], rawCtx: Finan
   }
   const outcome = await publishFinanceBudgetVersion(pool, next);
   if (!outcome.ok) {
-    io.err(`avvist: ${outcome.code} (en samtidig publisering vant; kjør show og prøv igjen)`);
+    io.err(`avvist: ${outcome.code} (${outcome.code === "kind_conflict" ? "budsjett-id-en har en annen type" : "en samtidig publisering vant; kjør show og prøv igjen"})`);
     return 3;
   }
   io.out(`  Utført: versjon ${outcome.version}. Revisjon: ${next.status === "retired" ? "finance_org.budget_retired" : "finance_org.budget_published"}.`);
@@ -204,9 +241,10 @@ export async function runFinanceBudgetCli(argv: readonly string[], rawCtx: Finan
 function show(ctx: FinanceBudgetContext, tenant: string, current: readonly FinanceBudgetRecord[]): number {
   const { io } = ctx;
   io.out("");
-  io.out(`Org-budsjetter for ${tenant} (beløp i minste enhet):`);
-  if (current.length === 0) io.out("  ingen budsjett: ingen grense.");
+  io.out(`Org-budsjetter og utbetalingsgrenser for ${tenant} (beløp i minste enhet):`);
+  if (current.length === 0) io.out("  ingen budsjett (og ingen utbetalingsgrense).");
   for (const budget of current) io.out(`  ${describeBudget(budget)}`);
+  if (!activeCaps(current).some((b) => b.period === "day")) io.out("  MERK: ingen aktiv dagsgrense (--kind payout-cap --period day): utgående betalinger nektes (fail closed).");
   io.out(`  ${MODE_NOTE}`);
   io.out("");
   return 0;

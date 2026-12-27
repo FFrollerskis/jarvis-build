@@ -78,7 +78,7 @@ import type { Readable } from "node:stream";
 import type { IdentityContext } from "@jarvis/contracts";
 import { adminConfigFromEnv, assertRuntimeCredentialsConfigured, assertRuntimeRoleSafe, configFromEnv, createPool } from "@jarvis/core";
 import { PolicyGateway, InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch } from "@jarvis/policy";
-import { deleteMoneyRows } from "./lib/money-cleanup.ts";
+import { deleteMoneyRows, deletePayoutCaps, seedPayoutCap } from "./lib/money-cleanup.ts";
 import { EnvSecretProvider, FallbackSecretProvider, ToolGateway, firstWaveTools } from "@jarvis/tool-gateway";
 import { BusinessInternalSecretProvider, OpenLoopService } from "@jarvis/business";
 import {
@@ -196,6 +196,7 @@ async function cleanupTenant(tenantId: string): Promise<void> {
   await adminPool.query("DELETE FROM tool_executions WHERE tenant_id = $1", [tenantId]);
   await adminPool.query("DELETE FROM memory_spaces WHERE tenant_id = $1", [tenantId]);
   await adminPool.query("DELETE FROM person_tenants WHERE tenant_id = $1", [tenantId]);
+  await deletePayoutCaps(adminPool, tenantId);
   await adminPool.query("DELETE FROM tenants WHERE tenant_id = $1", [tenantId]);
 }
 
@@ -288,6 +289,7 @@ async function main(): Promise<void> {
 
   await selfHeal();
   await adminPool.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1,$2,'business')", [TENANT_A, `Stripe Real Acceptance ${runId}`]);
+  await seedPayoutCap(adminPool, TENANT_A);
   await adminPool.query("INSERT INTO people (person_id, display_name) VALUES ($1,$2)", [OWNER_PERSON, "Stripe Real Acceptance Owner"]);
   await adminPool.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1,$2)", [OWNER_PERSON, TENANT_A]);
   await adminPool.query("INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ($1,$2,'business')", [`ms-stripe-real-${runId}`, TENANT_A]);

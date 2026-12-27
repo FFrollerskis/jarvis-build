@@ -1,16 +1,17 @@
 import type pg from "pg";
 import {
   clientSafeFinanceOrgReason,
-  type FinanceOrgCheckBlock, type FinanceOrgDenyCode, type FinanceOrgSignal, type FinanceOrgSignalSink
+  type FinanceOrgCheckBlock, type FinanceOrgDenyCode, type FinanceOrgSignal, type FinanceOrgSignalSink, type PayoutCapDenyCode
 } from "@jarvis/contracts";
 import { withTenantTransaction, writeAudit } from "@jarvis/core";
 import { PolicyDeniedError } from "@jarvis/tool-gateway";
 import type { BudgetJudgement } from "./org-budget.ts";
-import { judgeOrgBudget, lockOrgBudget, type BudgetIntent } from "./org-budget-store.ts";
+import { judgeOrgBudget, judgePayoutCap, lockOrgBudget, lockPayoutCap, type BudgetIntent, type PayoutCandidate } from "./org-budget-store.ts";
 
 /**
  * WP-MC10 del a: PORTEN mellom finanstjenesten og org-budsjettet. Uten porten (flagget `JARVIS_MC_FINANCE_ORG` AV) skjer INGEN spørring, blokk, lås, revisjon eller signal. Dette er ikke en ny pengeport (L1): den sitter inne i den
  * eksisterende reservasjonstransaksjonen i `FinanceService.submitPaymentIntent`, etter nødbryteren og de andre vaktene, og kan bare skjerpe. `observe` vurderer og reviderer, men endrer aldri utfallet.
+ * WP-SECFIX28: utbetalingsgrensen (`assertPayoutCap`) er IKKE bak flagget og gjelder alltid.
  */
 
 /** Revisjonsraden for et avslag (eller et `observe`-avslag): faste felt og koder, ALDRI beløp, grense, mottaker eller leverandørreferanse. */
@@ -65,6 +66,31 @@ export class FinanceOrgBudgetDeniedError extends PolicyDeniedError {
     super(clientSafeFinanceOrgReason(denyCode));
     this.name = "FinanceOrgBudgetDeniedError";
   }
+}
+
+/** Meldingene holdes under gatewayens 80 tegn (`tool_failed:` klipper der). Valutaen er trygg å vise; beløp og grense vises aldri. */
+const PAYOUT_CAP_TEXT: Readonly<Record<PayoutCapDenyCode, (currency: string) => string>> = {
+  payout_cap_missing: (currency) => `payout_cap_missing: ingen dagsgrense for ${currency} - utbetalingen er ikke sendt`,
+  payout_cap_exceeded: (currency) => `payout_cap_exceeded: utbetalingsgrensen for ${currency} er nådd - ikke sendt`,
+  payout_cap_unreadable: () => "payout_cap_unreadable: utbetalingsgrensen kan ikke leses - ikke sendt"
+};
+
+/** WP-SECFIX28: Jarvis' eget avslag av en utbetaling (ikke en leverandørfeil: connector-helsen røres ikke). Kastes INNE i reservasjonstransaksjonen, før noe leverandørkall. */
+export class FinancePayoutCapError extends PolicyDeniedError {
+  constructor(readonly denyCode: PayoutCapDenyCode, readonly currency: string) {
+    super(PAYOUT_CAP_TEXT[denyCode](currency.slice(0, 3)));
+    this.name = "FinancePayoutCapError";
+  }
+}
+
+/**
+ * WP-SECFIX28 (D-534 b): den samlede utbetalingsgrensen, AUTORITATIVT i reservasjonstransaksjonen rett før reservasjonen. Låsen holdes til commit, så to samtidige utbetalinger aldri begge slipper gjennom samme rest.
+ * Kaster ved avslag (transaksjonen rulles tilbake: ingenting reserveres og ingen leverandør kalles). Ingen flagg og ingen `observe`: gjelder alle utgående betalinger.
+ */
+export async function assertPayoutCap(client: pg.PoolClient, tenantId: string, candidate: PayoutCandidate): Promise<void> {
+  await lockPayoutCap(client, tenantId, candidate.currency);
+  const code = await judgePayoutCap(client, tenantId, candidate);
+  if (code !== null) throw new FinancePayoutCapError(code, candidate.currency);
 }
 
 /** Hvem og hva avgjørelsen gjelder (kun pekere). */

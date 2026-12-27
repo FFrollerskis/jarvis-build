@@ -40,7 +40,7 @@ import type { StripeBalanceObject, StripePaymentIntentObject, StripeRefundObject
 import type { VippsPaymentObject, VippsPaymentWriter } from "../src/vipps-transport.ts";
 import { createApiServer } from "../../../apps/api/src/server.ts";
 import { evaluateSecretSafety, type Verdict } from "./lib/fiken-live-lib.ts";
-import { deleteMoneyRows } from "./lib/money-cleanup.ts";
+import { deleteMoneyRows, deletePayoutCaps, seedPayoutCap } from "./lib/money-cleanup.ts";
 
 const results: Record<string, Verdict> = {
   q21_runtime_role_safe: "NOT_RUN",
@@ -125,6 +125,7 @@ async function cleanupTenant(tenantId: string): Promise<void> {
   await adminPool.query("DELETE FROM tool_executions WHERE tenant_id = $1", [tenantId]);
   await adminPool.query("DELETE FROM memory_spaces WHERE tenant_id = $1", [tenantId]);
   await adminPool.query("DELETE FROM person_tenants WHERE tenant_id = $1", [tenantId]);
+  await deletePayoutCaps(adminPool, tenantId);
   await adminPool.query("DELETE FROM tenants WHERE tenant_id = $1", [tenantId]);
 }
 
@@ -201,6 +202,7 @@ async function main(): Promise<void> {
   await adminPool.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1,$2,'business'), ($3,$4,'business')", [
     TENANT_A, `Vipps Live A ${runId}`, TENANT_B, `Vipps Live B ${runId}`
   ]);
+  await seedPayoutCap(adminPool, TENANT_A);
   await adminPool.query("INSERT INTO people (person_id, display_name) VALUES ($1,$2)", [OWNER_PERSON, "Vipps Live Owner"]);
   await adminPool.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1,$2), ($1,$3)", [OWNER_PERSON, TENANT_A, TENANT_B]);
   await adminPool.query(

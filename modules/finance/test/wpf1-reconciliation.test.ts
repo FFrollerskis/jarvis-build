@@ -36,6 +36,7 @@ import {
   type FinanceAlertNotifier,
   type IntentRow
 } from "../src/index.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 import { FikenFake } from "./wpf1-fakes.ts";
 
 /**
@@ -205,6 +206,7 @@ beforeAll(async () => {
   await adminPool.query("CREATE ROLE jarvis_wpf1_rec LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS");
   await adminPool.query("GRANT jarvis_app TO jarvis_wpf1_rec");
   await adminPool.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}', 'WPF1 rec', 'business'), ('${TENANT_B}', 'WPF1 rec B', 'business'), ('${TENANT_EMPTY}', 'WPF1 rec tom', 'business'), ('${TENANT_C}', 'WPF1 rec C', 'business')`);
+  await seedPayoutCaps(adminPool, [TENANT, TENANT_B, TENANT_C]); // WP-SECFIX28: utgående betalinger krever en dagsgrense (den tomme tenanten skal være tom)
   appPool = createPool({ ...base, user: "jarvis_wpf1_rec", password: "pw2" });
   finance = new FinanceService(appPool);
 }, 240_000);
