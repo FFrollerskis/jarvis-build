@@ -8,7 +8,7 @@ import type { ToolDefinition, ToolTransport } from "./gateway.ts";
  * samtalemotor. Sikkerhetsautomasjoner (frostsikring, lekkasje, alarm) ligger
  * deterministisk i HA og virker uten sky/Jarvis/LLM - derfor tåler huset
  * skybrudd/romfeil (verifiseres fysisk mot ekte HA-instans, se D-37/status).
- * Lås/alarm er klasse D med step-up (D-534 (b), JARVIS-142): gatewayen nekter alt annet enn eierens enhetssignerte økt fra web, desktop, api eller mobil FØR preflight og kommando - også eierens tale-økt, bakgrunnsjobber og svakere økter. Eieren trenger ikke i tillegg et signert godkjenningsobjekt; delegater gjør det (uendret). Handlingene beholdes (D-41).
+ * Lås/alarm er klasse D med step-up (D-534 (b), JARVIS-142): gatewayen nekter alt annet enn eierens enhetssignerte økt fra web, desktop, api eller mobil FØR preflight og kommando - også eierens tale-økt, bakgrunnsjobber og svakere økter. Eieren trenger ikke i tillegg et signert godkjenningsobjekt. Delegater og andre personer når dem ikke: eier-bindingen på `JARVIS_HA_TOKEN` nekter dem (`credential_not_bound_to_identity`) før step-up. Handlingene beholdes (D-41).
  */
 const record = (shape: z.ZodRawShape) => z.object(shape).strict() as unknown as z.ZodType<Record<string, JsonValue>>;
 const room = { site_id: z.string(), room_id: z.string() };

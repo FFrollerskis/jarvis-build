@@ -94,7 +94,8 @@ describe(`${flow.id} kritiske fysiske handlinger: preview, mutate (klasse D, ste
     system.scanner.addCanary("alarm_code", alarmCode);
     system.scanner.addCanary("telegram_token", telegramToken);
     system.scanner.addCanary("car_credential", carCredential);
-    ha().set(LOCK, "unlocked").set(BACK_DOOR, "locked").set(ALARM, "disarmed").set(GARAGE, "open");
+    // Faken godtar bare eierens token; en annen verdi gir 401 og står som `<rejected>` i forespørselsloggen.
+    ha().expectToken(haToken).set(LOCK, "unlocked").set(BACK_DOOR, "locked").set(ALARM, "disarmed").set(GARAGE, "open");
     await settleDailySchedulers(system.db.adminPool);
     api = await system.startApi({
       flags: {
@@ -133,11 +134,14 @@ describe(`${flow.id} kritiske fysiske handlinger: preview, mutate (klasse D, ste
 
   flow.step("api-prosessen har de herdede hjemmehandlingene og ikke de gamle lås-/alarmverktøyene, og bil-adapteren er ærlig «ikke konfigurert»", async () => {
     await api.proc.flush();
-    const line = api.proc.allOutput().split("\n").find((l) => l.includes('"msg":"personal_twin"'));
-    expect(JSON.parse(line ?? "{}")).toMatchObject({
-      home_critical: { targets: 3, settle_ms: 4_000, alarm_settle_ms: 4_000, legacy_lock_alarm_removed: true },
+    const lines = api.proc.allOutput().split("\n");
+    const logged = (msg: string): unknown => JSON.parse(lines.find((l) => l.includes(`"msg":"${msg}"`)) ?? "{}");
+    expect(logged("personal_twin")).toMatchObject({
+      home_critical: { targets: 3, settle_ms: 4_000, alarm_settle_ms: 4_000 },
       car: { targets: 1, adapter: "unconfigured", live: "BLOCKED_EXTERNAL" }
     });
+    // Det filteret faktisk fjernet fra verktøyene api-prosessen registrerer (logges der det kjører), ikke en påstand i oppstartsloggen.
+    expect(logged("personal_twin_legacy_removed")).toEqual({ msg: "personal_twin_legacy_removed", removed: ["home-assistant.lock_set", "home-assistant.alarm_set"] });
   });
 
   flow.step("eieren forhåndsviser og låser døra: bindeverdien sendes med, Home Assistant får nøyaktig ett lock.lock, readback viser «locked», journal, ledger, revisjon og varsel stemmer, og samme nøkkel sender aldri en ny kommando", async () => {
@@ -153,7 +157,7 @@ describe(`${flow.id} kritiske fysiske handlinger: preview, mutate (klasse D, ste
     expect(first.action["before_state"]).toMatchObject({ state: "unlocked" });
     expect(first.action["after_state"]).toMatchObject({ state: "locked" });
     expect(posts()).toEqual([["/ha/api/services/lock/lock", { entity_id: LOCK }]]);
-    expect(haRequests().map((r) => r.headers["authorization"]), "hvert kall til Home Assistant er autentisert").toEqual(haRequests().map(() => "<masked>"));
+    expect(haRequests().map((r) => r.headers["authorization"]), "hvert kall til Home Assistant bærer eierens token (ellers <rejected> eller ingen header)").toEqual(haRequests().map(() => "<masked>"));
     expect(ha().stateOf(LOCK)).toBe("locked");
     expect((await ledger("sys-pe01-lock-0001")).map((r) => [r["tool_id"], r["action"], r["status"]])).toEqual([["home-assistant", "critical_lock", "succeeded"]]);
     expect((await audit("critical_lock")).map((r) => r["type"])).toContain("tool.executed");
@@ -309,7 +313,7 @@ describe(`${flow.id} kritiske fysiske handlinger: preview, mutate (klasse D, ste
     }
     expect(haRequests()).toHaveLength(wire);
     await off.proc.flush();
-    expect(off.proc.allOutput()).not.toContain('"msg":"personal_twin"');
+    expect(off.proc.allOutput()).not.toContain('"msg":"personal_twin');
   });
 
   flow.tenantProbe("tenant b får verken se, forhåndsvise, utføre eller avstemme eierens kritiske handlinger: avslått som ikke-eier, ingenting til Home Assistant, og journalen er usynlig for b under RLS", async () => {

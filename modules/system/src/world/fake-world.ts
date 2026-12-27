@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { routesFor } from "./hosts.ts";
 import type { EgressEvent, LoggedRequest, UnexpectedEgress, Vendor, WorldRequest, WorldResponse } from "./vendor.ts";
@@ -6,6 +6,15 @@ import { sleep, until } from "../util.ts";
 
 const MAX_BODY = 4 * 1024 * 1024;
 const MASKED_HEADERS = new Set(["authorization", "proxy-authorization", "x-api-key", "x-goog-api-key", "cookie", "api-key", "x-subscription-token"]);
+
+/** Header-navnet når leverandøren forventer en bestemt legitimasjon og den råe headeren (før maskering) har en annen verdi. En manglende header håndteres av leverandørens egen tilstedeværelsessjekk. */
+function rejectedCredentialHeader(vendor: Vendor, request: WorldRequest, raw: IncomingHttpHeaders): string | undefined {
+  const expected = vendor.expectedCredential?.(request);
+  if (expected === undefined) return undefined;
+  const value = raw[expected.header];
+  if (value === undefined) return undefined;
+  return typeof value === "string" && expected.values.includes(value) ? undefined : expected.header;
+}
 
 /**
  * Loopback-HTTP-server som står i for ALLE ytre grenser (L4). Prosesser når den på to måter: preloaden skriver et kall til en kjent
@@ -134,9 +143,17 @@ export class FakeWorld {
     const vendor = this.#pick(originalHost, url.pathname);
     let response: WorldResponse | undefined;
     let failure: string | undefined;
+    let logged = headers;
     if (vendor !== undefined) {
       try {
-        response = await vendor.handle(request);
+        // En feil verdi når leverandøren som en manglende header (401); leverandøren ser aldri en rå legitimasjon.
+        const rejected = rejectedCredentialHeader(vendor, request, req.headers);
+        let seen = request;
+        if (rejected !== undefined) {
+          seen = { ...request, headers: Object.fromEntries(Object.entries(headers).filter(([name]) => name !== rejected)) };
+          logged = { ...headers, [rejected]: "<rejected>" };
+        }
+        response = await vendor.handle(seen);
       } catch (error) {
         failure = `vendor_error:${(error as Error).message}`;
       }
@@ -144,7 +161,7 @@ export class FakeWorld {
     const handled = response !== undefined && failure === undefined;
     const entry: LoggedRequest = {
       seq, at: Date.now(), vendor: vendor?.id ?? null, method: request.method, path: request.path, query: request.query, originalHost,
-      headers, bodyText: bodyText.slice(0, 64 * 1024), handled, status: handled ? (response as WorldResponse).status : 404
+      headers: logged, bodyText: bodyText.slice(0, 64 * 1024), handled, status: handled ? (response as WorldResponse).status : 404
     };
     this.#log.push(entry);
     if (!handled) {

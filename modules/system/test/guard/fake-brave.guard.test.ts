@@ -33,6 +33,21 @@ describe("Brave-fake", () => {
     expect(world.unexpectedEgress().length).toBe(before);
   });
 
+  it("med forventet nøkkel er bare den rette godtatt: en annen er 401, søket er fortsatt registrert som sendt, og loggen viser <rejected>", async () => {
+    vendors.brave.expectKey("composed-brave-key").setResults({ title: "T", url: "https://eksempel.invalid/a", description: "d" });
+    const before = world.unexpectedEgress().length;
+    expect((await get("/res/v1/web/search?q=feil")).status).toBe(401);
+    expect(world.requests("brave").at(-1)?.headers["x-subscription-token"]).toBe("<rejected>");
+    const right = await fetch(`${world.url}/res/v1/web/search?q=rett`, { headers: { "x-sys-original-host": "api.search.brave.com", "x-subscription-token": "composed-brave-key" } });
+    expect(right.status).toBe(200);
+    expect(world.requests("brave").at(-1)?.headers["x-subscription-token"]).toBe("<masked>");
+    expect(vendors.brave.queries).toEqual(["feil", "rett"]);
+    expect(JSON.stringify(world.requests("brave"))).not.toContain("composed-brave-key");
+    expect(world.unexpectedEgress().length).toBe(before);
+    vendors.brave.reset();
+    expect((await get("/res/v1/web/search?q=etter")).status).toBe(200);
+  });
+
   it("nyhetssøk, skriving og andre stier er uhåndtert: uventet utgående trafikk", async () => {
     const before = world.unexpectedEgress().length;
     expect((await get("/res/v1/news/search?q=x")).status).toBe(404);

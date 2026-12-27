@@ -125,6 +125,7 @@ export function buildEngine(opts: BuildOptions): Built {
       return `u${store.length}`;
     },
     markTurnRestricted: async () => true,
+    settleTurn: async () => true,
     history: async (_id: IdentityContext, limit = 20) => { if (opts.historyThrows) throw new Error("db nede"); return rows(limit); }
   } as unknown as MessageStore;
   const context = { build: async () => ({ history: rows(20), open_tasks: [] }) } as unknown as ContextBuilder;

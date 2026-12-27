@@ -6,7 +6,7 @@ import { GROWTH_WRITE_PROVIDERS, growthExperimentToolDefinitions, growthWriteToo
 import { commsToolDefinitions } from "@jarvis/comms";
 import {
   KnowledgeSearchTransport, MemorySearchTransport, carCriticalToolDefinitions, cloudControlToolDefinitions, firstWaveTools, homeAssistantTools, homeCriticalToolDefinitions,
-  knowledgeToolDefinitions, memoryToolDefinitions, type ToolDefinition, type ToolGateway, type ToolTransport
+  knowledgeToolDefinitions, memoryToolDefinitions, type CarCriticalConfig, type HomeCriticalConfig, type ToolDefinition, type ToolGateway, type ToolTransport
 } from "@jarvis/tool-gateway";
 import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../../src/chat-jobs.ts";
 import { RunRateTransport, runRateToolDefinitions } from "../../src/run-rate.ts";
@@ -16,7 +16,7 @@ import { RunRateTransport, runRateToolDefinitions } from "../../src/run-rate.ts"
  * kunnskapspåstander, alle åtte vekst-skriveplattformer, eksperimentregister, comms med leverandørlesing/kontakter/møter/samtaler, de kontrollerte skymålene, personlige hjem-/bilhandlinger). Ingen transport brukes: kun definisjonene.
  * Dekningsvakten og runbook-drift-testen bruker dette ene settet; en NY handling i en av fabrikkene dukker dermed opp der uten at noen må huske å legge den til.
  */
-export function productionClassCUniverse(): ToolDefinition[] {
+export function productionClassCUniverse(personal: { home?: HomeCriticalConfig; car?: CarCriticalConfig } = {}): ToolDefinition[] {
   const fakeGw = { list: () => [], health: new Map(), hasSecret: async () => true } as unknown as ToolGateway;
   const t = {} as unknown as ToolTransport;
   const growthTransports = Object.fromEntries(GROWTH_WRITE_PROVIDERS.map((p) => [p, t]));
@@ -38,8 +38,9 @@ export function productionClassCUniverse(): ToolDefinition[] {
       ...growthWriteToolDefinitions({ platforms: new Set(GROWTH_WRITE_PROVIDERS), targets: new Map(), creativeHosts: new Set() }, growthTransports as never),
       ...growthExperimentToolDefinitions(t),
       ...commsToolDefinitions({ transport: t, store: {} as never, vendorReads: true, contacts: true, meetings: true, calls: true }),
-      ...homeCriticalToolDefinitions(t, { targets: new Set(), settleMs: 1, pollMs: 1 }),
-      ...carCriticalToolDefinitions(t, { targets: new Set(), settleMs: 1, pollMs: 1 })
+      // Ventetiden (og dermed fristen) kan settes av kalleren (`personal`), ellers 1 ms.
+      ...homeCriticalToolDefinitions(t, personal.home ?? { targets: new Set(), settleMs: 1, pollMs: 1 }),
+      ...carCriticalToolDefinitions(t, personal.car ?? { targets: new Set(), settleMs: 1, pollMs: 1 })
     ]
   });
 }

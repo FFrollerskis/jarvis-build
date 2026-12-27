@@ -463,6 +463,8 @@ function install() {
     });
     globalThis.Date = Shifted;
   }
+  // Valgfritt (`clock=early`): installer før applikasjonen lastes. Kode som fanger `Date.now` ved oppstart (rategrensene) følger da også `shiftTime`; forskyvningen er 0 til testen ber om den.
+  if (cfg.get("clock") === "early") installDateShift();
 
   const LONG_INTERVAL_MS = 30_000;
   const longIntervals = new Map();

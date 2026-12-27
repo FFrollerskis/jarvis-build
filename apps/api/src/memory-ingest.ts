@@ -17,6 +17,8 @@ export interface MemoryIngestOptions {
   recent_turns?: Array<{ role: "user" | "assistant"; content: string }>;
   /** WP-SECFIX5b: nivået uttrekket aldri klassifiseres lavere enn (samtalemotoren: rader bak «ny samtale», turens eget nivå). */
   min_sensitivity?: DataSensitivity;
+  /** WP-SECFIX27: `recent_turns` bærer et nivå fra en begrenset tur (se `ExtractionContext.restricted_context`). */
+  restricted_context?: true;
   /** WP-SECFIX15: turen er begrenset: faktaene og episoden lagres aldri lavere enn dette (samme regel som `memory.propose` i turen). */
   sensitivity_floor?: "special";
   /** Slettingene som var fullført da turen startet: en ny fullført sletting før skrivingen gjør at ingenting lagres. */
@@ -34,6 +36,6 @@ export function createMemoryIngest(writer: Pick<MemoryWriter, "ingestText">): (i
       { kind: "conversation", ref: opts?.spoken === true && opts?.pasted !== true ? `${identity.session_id}${SPOKEN_REF_SUFFIX}` : identity.session_id, trust: opts?.pasted || opts?.spoken === true ? "untrusted" : "trusted" },
       text,
       // D-386: foregående turer som DATA til uttrekket (pronomen/svar på spørsmål) + kanal på episoden.
-      { ...(opts?.recent_turns ? { recent_turns: opts.recent_turns } : {}), ...(opts?.min_sensitivity ? { min_sensitivity: opts.min_sensitivity } : {}), ...(opts?.sensitivity_floor ? { sensitivity_floor: opts.sensitivity_floor } : {}), ...(opts?.erasure_mark ? { erasure_mark: opts.erasure_mark } : {}), channel: identity.channel }
+      { ...(opts?.recent_turns ? { recent_turns: opts.recent_turns } : {}), ...(opts?.min_sensitivity ? { min_sensitivity: opts.min_sensitivity } : {}), ...(opts?.restricted_context ? { restricted_context: true as const } : {}), ...(opts?.sensitivity_floor ? { sensitivity_floor: opts.sensitivity_floor } : {}), ...(opts?.erasure_mark ? { erasure_mark: opts.erasure_mark } : {}), channel: identity.channel }
     );
 }

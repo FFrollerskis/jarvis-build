@@ -17,10 +17,11 @@ import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
  *   `{ id, object: "payment_intent", amount, currency, status: "requires_payment_method", metadata }` (`metadata[...]`-feltene gjentas). `GET` leser den
  *   tilbake; `setIntentState` lar en flyt simulere at leverandøren flytter den (status eller et annet rapportert beløp).
  * - `failNext(status)`: neste `POST` svarer med den statusen (400 er «ikke utført»: tjenesten setter refusjonen tilbake til `draft`); ingen refusjon opprettes.
+ * - `GET /v1/balance` gir en tom saldo: connector-helsesveipets probe (SYSXX, `checkStripeBalance`).
  *
  * NOT VERIFIED: statuskoder og feiltekster; at ekte Stripe svarer `succeeded`/`requires_payment_method` straks; alt annet.
  *
- * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): andre PaymentIntent-handlinger (confirm/cancel/capture), saldo, webhooks
+ * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): andre PaymentIntent-handlinger (confirm/cancel/capture), webhooks
  * (flytene signerer selv) og alle andre endepunkter.
  */
 export const STRIPE_API_HOST = "api.stripe.com";
@@ -167,6 +168,10 @@ export function registerStripe(world: FakeWorld): StripeFake {
     hosts: [STRIPE_API_HOST],
     pathPrefixes: [],
     handle(request) {
+      if (request.path === "/v1/balance" && request.method === "GET") {
+        if ((request.headers["authorization"] ?? "") === "") return refusal(401, "sys_fake_stripe_no_authorization");
+        return json(200, { object: "balance", available: [{ amount: 0, currency: "nok" }], pending: [{ amount: 0, currency: "nok" }] });
+      }
       const single = /^\/v1\/(refunds|payment_intents)\/([A-Za-z0-9_]+)$/.exec(request.path);
       const collection = /^\/v1\/(refunds|payment_intents)$/.exec(request.path);
       if (!(collection !== null && request.method === "POST") && !(single !== null && request.method === "GET")) return undefined;

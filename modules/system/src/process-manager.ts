@@ -89,6 +89,8 @@ export interface ProcessSpec {
   readonly startupTimeoutsMs?: readonly number[];
   /** false = uten preload (kun vaktenes egne prober; flyter bruker alltid preload). */
   readonly preload?: boolean;
+  /** Installer klokkeforskyvningen før applikasjonen lastes (ellers først ved første `shiftTime`), så tidskilder som fanges ved oppstart følger med. */
+  readonly earlyClock?: boolean;
   /** Overstyrer entry-stien (vaktene starter egne småskript); `entry` brukes da kun som navn. */
   readonly entryPath?: string;
   /** Kun vaktene: annen preload-fil / kortere håndtrykkfrist (bevis for at oppstart uten aktiv preload avbrytes). */
@@ -272,6 +274,7 @@ export class ManagedProcess {
     // Unix-sokler er kun tillatt under harnessens rotmappe (forelderen til loggmappen = testens tmp): aldri docker.sock eller verts-sokler.
     loader.searchParams.set("unix", dirname(resolve(this.#logDir)));
     loader.searchParams.set("spawnAllow", JSON.stringify(this.spec.spawnAllow ?? []));
+    if (this.spec.earlyClock === true) loader.searchParams.set("clock", "early");
     const entry = this.spec.entryPath ?? join(API_SRC_DIR, this.spec.entry);
     const argv = [...NODE_FLAGS, ...(preload ? ["--import", loader.href] : []), entry, ...(this.spec.args ?? [])];
     const child = spawn(process.execPath, argv, { env: { ...this.#env }, cwd: this.spec.cwd, detached: true, stdio: ["ignore", "pipe", "pipe", "ipc"] });

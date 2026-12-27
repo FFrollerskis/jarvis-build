@@ -962,7 +962,7 @@
     area.className = "form-msg error";
     area.textContent = "";
     const preview = action.preview_action ? actionById(surface, action.preview_action) : null;
-    area.appendChild(el("span", { text: "Utfall ukjent: forespørselen ble sendt i rommet «" + room + "», men svaret kom ikke fram eller var uleselig. Kontroller tilstanden i det rommet" + (preview ? " under «" + preview.label_no + "» (Oppdater)" : "") + " før du prøver igjen. Handlingen er låst til du har kontrollert den. " }));
+    area.appendChild(el("span", { text: "Utfall ukjent: forespørselen ble sendt i rommet «" + room + "», men utfallet er ikke bekreftet (svaret uteble, var uleselig, eller utførelsen kunne ikke bekreftes). Kontroller tilstanden i det rommet" + (preview ? " under «" + preview.label_no + "» (Oppdater)" : "") + " før du prøver igjen. Handlingen er låst til du har kontrollert den. " }));
     const dismiss = el("button", { class: "btn small", text: "Jeg har kontrollert tilstanden", attrs: { type: "button" } });
     dismiss.addEventListener("click", () => {
       delete locked[action.id];
@@ -1054,6 +1054,8 @@
   function classify(res, body) {
     if (res.ok && body.ok === true) return "ok";
     if (res.ok) return "unknown";
+    // WP-SECFIX25: tjeneren kunne ikke bekrefte utførelsen (handlingen kan ha skjedd) - aldri «ikke utført».
+    if (res.status === 409 && body.error === "outcome_unconfirmed") return "unknown";
     if (res.status >= 500 && body.error !== "effect_blocked" && body.error !== "not_configured") return "unknown";
     return "rejected";
   }

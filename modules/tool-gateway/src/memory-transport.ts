@@ -83,7 +83,9 @@ export class MemorySearchTransport implements ToolTransport {
           // D-369: settes KUN av den trusted executoren (aldri fra modell-args) når eierens egen melding uttrykkelig ba om det.
           ...(parameters["owner_stated"] === true ? { owner_stated: true } : {}),
           // Også satt av executoren: kan bare heve nivået minnet lagres med.
-          ...(floor === "sensitive" || floor === "special" ? { sensitivity_floor: floor } : {})
+          ...(floor === "sensitive" || floor === "special" ? { sensitivity_floor: floor } : {}),
+          // Også satt av executoren: en ordrett gjentakelse hever da ikke et gjeldende minne med dette gulvet.
+          ...(parameters["repeat_keeps_level"] === true ? { repeat_keeps_level: true } : {})
         });
         const approved = (outcome as { auto_approved?: boolean }).auto_approved === true;
         const status = outcome.op === "DROPPED" ? "dropped" : outcome.op === "NOOP" ? (outcome.reason === "previously_rejected" ? "previously_rejected" : "already_known") : approved ? "approved" : "quarantined";
@@ -168,7 +170,9 @@ export function memoryToolDefinitions(transport: MemorySearchTransport): ToolDef
         /** D-369: settes kun av trusted executor (modell-args når aldri hit: mesh-mappingen kopierer bare subject/content/type). */
         owner_stated: z.boolean().optional(),
         /** Settes kun av trusted executor: nivået minnet ikke kan lagres lavere enn. */
-        sensitivity_floor: z.enum(["normal", "sensitive", "special"]).optional()
+        sensitivity_floor: z.enum(["normal", "sensitive", "special"]).optional(),
+        /** Settes kun av trusted executor: gulvet kommer bare av historikken, så en ordrett gjentakelse hever ikke raden. */
+        repeat_keeps_level: z.boolean().optional()
       }),
       capability_class: "B",
       scopes: ["memory.propose"],

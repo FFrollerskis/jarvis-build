@@ -87,7 +87,7 @@ describe("Home Assistant-fake", () => {
   });
 
   it("andre domener, tjenester, entiteter og stier er uhåndtert: uventet utgående trafikk", async () => {
-    vendors.homeassistant.set("lock.a", "locked").set("light.a", "off");
+    vendors.homeassistant.set("lock.a", "locked").set("light.a", "off").set("cover.a", "open");
     expect((await call("light/turn_on", "light.a")).status).toBe(404);
     expect((await call("lock/open", "lock.a")).status).toBe(404);
     expect((await call("lock/unlock", "lock.ukjent")).status).toBe(404);
@@ -95,7 +95,34 @@ describe("Home Assistant-fake", () => {
     expect((await fetch(`${world.url}/ha/api/states`, { headers: AUTH })).status).toBe(404);
     expect((await fetch(`${world.url}/ha/api/services/lock/unlock`, { headers: AUTH })).status).toBe(404);
     expect(vendors.homeassistant.stateOf("lock.a")).toBe("locked");
+    expect(vendors.homeassistant.stateOf("cover.a")).toBe("open");
     expect(vendors.homeassistant.calls).toEqual([]);
     expect(world.unexpectedEgress().length).toBe(egressBefore + 6);
+  });
+
+  it("med forventet token må bæreren være nøyaktig den: en annen verdi er 401 uten virkning og vises som <rejected> (aldri verdien); umodellerte ruter telles fortsatt", async () => {
+    vendors.homeassistant.set("lock.a", "locked").expectToken("composed-ha-token");
+    const right = { authorization: "Bearer composed-ha-token" };
+    for (const wrong of [AUTH, { authorization: "composed-ha-token" }, { authorization: "Bearer composed-ha-token-2" }, { authorization: "bearer composed-ha-token" }]) {
+      expect((await read("lock.a", wrong)).status, wrong.authorization).toBe(401);
+      expect((await call("lock/unlock", "lock.a", wrong)).status, wrong.authorization).toBe(401);
+      expect(world.requests("homeassistant").at(-1)?.headers["authorization"], wrong.authorization).toBe("<rejected>");
+    }
+    expect((await call("lock/unlock", "lock.a", {})).status).toBe(401);
+    expect(vendors.homeassistant.calls).toEqual([]);
+    expect(vendors.homeassistant.reads).toEqual([]);
+    expect(vendors.homeassistant.stateOf("lock.a")).toBe("locked");
+    expect(JSON.stringify(world.requests("homeassistant"))).not.toContain("composed-ha-token");
+    expect((await read("lock.a", right)).status).toBe(200);
+    expect((await call("lock/unlock", "lock.a", right)).status).toBe(200);
+    expect(world.requests("homeassistant").at(-1)?.headers["authorization"]).toBe("<masked>");
+    expect(vendors.homeassistant.stateOf("lock.a")).toBe("unlocked");
+    expect(world.unexpectedEgress().length).toBe(egressBefore);
+    // En umodellert rute skjules ikke bak 401-en, heller ikke med feil token.
+    expect((await fetch(`${world.url}/ha/api/states`, { headers: AUTH })).status).toBe(404);
+    expect(world.unexpectedEgress().length).toBe(egressBefore + 1);
+    // `reset` glemmer forventningen.
+    vendors.homeassistant.reset();
+    expect((await read("lock.a", AUTH)).status).toBe(404);
   });
 });

@@ -288,7 +288,7 @@ describe("B: hurtigbanens `jobbstatus <id>` for en LÅST jobb merker begge raden
     } finally { restore(); }
   });
 
-  it("kontroll: en ikke-låst jobb gir uendret oppførsel (ingen restricted-merke, brukerraden med tre argumenter) og samme svartekst; svaret lagres taint-merket (SECFIX5 P1)", async () => {
+  it("kontroll: en ikke-låst jobb gir uendret oppførsel (ingen restricted-merke, brukerraden kun med uferdig-merket) og samme svartekst; svaret lagres taint-merket (SECFIX5 P1)", async () => {
     const restore = silence();
     try {
       const { gateway, submitted } = chain();
@@ -296,13 +296,14 @@ describe("B: hurtigbanens `jobbstatus <id>` for en LÅST jobb merker begge raden
       await complete(taskId, "Det er to åpne PR-er.");
       const saved: unknown[][] = [];
       const real = new MessageStore(app);
-      const spy = Object.assign(Object.create(real), { save: (...a: unknown[]) => { saved.push(a); return (real.save as (...x: unknown[]) => Promise<string>)(...a); }, markRestricted: real.markRestricted.bind(real), history: real.history.bind(real) }) as MessageStore;
+      const spy = Object.assign(Object.create(real), { save: (...a: unknown[]) => { saved.push(a); return (real.save as (...x: unknown[]) => Promise<string>)(...a); }, markRestricted: real.markRestricted.bind(real), settleTurn: real.settleTurn.bind(real), history: real.history.bind(real) }) as MessageStore;
       const { e, id } = engine("s-fast-plain", { guard: true, store: spy });
       const reply = await e.handle(id, `jobbstatus ${taskId}`);
       expect(reply.reply).toContain("Det er to åpne PR-er.");
       expect((await rows("s-fast-plain")).map((r) => r.restricted)).toEqual([false, false]);
-      // SECFIX5 (P1): brukerraden er uendret (tre argumenter); svaret gjengir et jobbresultat (data fra jobben) og lagres derfor merket - kun taint-opsjonen, ingen restricted-merke.
-      expect(saved.map((a) => a.length)).toEqual([3, 4]);
+      // SECFIX5 (P1): brukerraden har ingen merker (WP-SECFIX21: kun uferdig-merket, fjernet igjen når turen er over); svaret gjengir et jobbresultat (data fra jobben) og lagres derfor merket - kun taint-opsjonen, ingen restricted-merke.
+      expect(saved.map((a) => a.length)).toEqual([4, 4]);
+      expect(saved[0]![3]).toEqual({ turnPending: true });
       // WP-SECFIX16 (uten flagg): jobbresultatet er data fra en tjeneste, så svaret bærer også tjenestemerket.
       expect(saved[1]![3]).toEqual({ taint: { sources: ["tasks.get_task_status"] }, connectorData: true });
     } finally { restore(); }
@@ -552,15 +553,16 @@ describe("E: R3-1 (reviewer B NF-3) - en LOKAL modell i en ULÅST verktøytur f�
       const taskId = await startAndComplete(c, { restricted: false, title: "Vanlig jobb om PR-er", text: "Det er to åpne PR-er." });
       const saved: unknown[][] = [];
       const real = new MessageStore(app);
-      const spy = Object.assign(Object.create(real), { save: (...a: unknown[]) => { saved.push(a); return (real.save as (...x: unknown[]) => Promise<string>)(...a); }, markRestricted: real.markRestricted.bind(real), history: real.history.bind(real) }) as MessageStore;
+      const spy = Object.assign(Object.create(real), { save: (...a: unknown[]) => { saved.push(a); return (real.save as (...x: unknown[]) => Promise<string>)(...a); }, markRestricted: real.markRestricted.bind(real), settleTurn: real.settleTurn.bind(real), history: real.history.bind(real) }) as MessageStore;
       const calls: Call[] = []; const outputs: unknown[] = [];
       const t = toolEngine("s-loc-plain", { chain: c, guard: true, servedBy: "gemma_local", dayCap: true, args: { task_id: taskId }, calls, outputs, store: spy });
       const reply = await t.e.handle(t.id, ASK);
       expect(reply.reply).toContain("Det er to åpne PR-er.");
       expect(Object.keys((outputs[0] as { output: { job: Record<string, unknown> } }).output.job).sort()).toEqual(["created_at", "delivered", "error", "finished_at", "result_text", "status", "task_id", "title"]);
       expect((await rowsOf("s-loc-plain")).map((r) => r.restricted)).toEqual([false, false]);
-      // SECFIX5 (P1): verktøyets jobbresultat er ubetrodd output, så svaret lagres merket (kun taint-opsjonen, ingen restricted-merke); brukerraden er uendret.
-      expect(saved.map((a) => a.length)).toEqual([3, 4]);
+      // SECFIX5 (P1): verktøyets jobbresultat er ubetrodd output, så svaret lagres merket (kun taint-opsjonen, ingen restricted-merke); brukerraden har ingen merker (WP-SECFIX21: kun uferdig-merket).
+      expect(saved.map((a) => a.length)).toEqual([4, 4]);
+      expect(saved[0]![3]).toEqual({ turnPending: true });
       expect(saved[1]![3]).toEqual({ taint: { sources: ["tasks.get_task_status"] }, connectorData: true }); // WP-SECFIX16: jobbresultatet kommer fra et verktøy med eierens data
       expect(await marks("s-loc-plain")).toBe(0);
     } finally { restore(); }

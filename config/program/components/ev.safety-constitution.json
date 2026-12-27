@@ -20,14 +20,14 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.5.0",
+    "version": "0.6.1",
     "schema_version": "0.1.0",
     "files": [
       "config/evolution/constitution.v1.json",
       "modules/self-modification/src/constitution.ts"
     ],
-    "fingerprint": "sha256:08474996dc56985687f1c88fc24cb47c93acf12fb391dfb6cfbec5df0b1ae0a9",
-    "changed_at": "2026-12-27T05:15:50.032Z"
+    "fingerprint": "sha256:d57a7a464db374fab47647aa11f33a09ca7c5a5d387f4bdfedd44744e2385e12",
+    "changed_at": "2026-12-27T21:11:27.947Z"
   },
   "code_paths": [
     "apps/api/src/ev0-boot.ts",

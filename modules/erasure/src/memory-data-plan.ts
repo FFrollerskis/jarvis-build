@@ -149,7 +149,7 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
   },
   {
     id: "person_scope_tasks", tables: ["tasks", "tool_executions"],
-    reason_no: "Personens jobbrader beholdes uten innhold: mål, kontrakt, resultat, sjekkpunkt og feilmelding fjernes og jobben avbrytes (telles som «tasks_content»; artefaktene slettes). Verktøyutførelser har ingen personkobling, er append-only i bruk og beholdes med før- og etter-tilstand, som kan inneholde tekst fra handlingen.",
+    reason_no: "Personens jobbrader beholdes uten innhold: mål, kontrakt, resultat, sjekkpunkt og feilmelding fjernes og jobben avbrytes (telles som «tasks_content»; artefaktene slettes). Verktøyutførelser bærer en aktør-referanse (person- og økt-id, som revisjonssporet), er append-only i bruk og beholdes med før- og etter-tilstand, som kan inneholde tekst fra handlingen.",
     doc: "docs/DATA_ERASURE.md §3, §10", scopes: ["person"]
   },
   {

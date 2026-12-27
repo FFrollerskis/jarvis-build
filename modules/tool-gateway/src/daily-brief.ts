@@ -70,13 +70,14 @@ export function tasksSource(pool: pg.Pool): BriefSource {
       const rows = await withTenantTransaction(pool, identity.tenant_id, (c) =>
         c.query(`SELECT task_id, goal, status, last_error, created_at,
                         (contract->>'deadline') AS deadline,
-                        result, contract, contract->'input'->'data'->>'restricted_origin' AS restricted_origin
+                        result, contract, contract->'input'->'data'->>'restricted_origin' AS restricted_origin,
+                        contract->'input'->'data'->>'history_origin' AS history_origin
                  FROM tasks WHERE owner_person_id = $1 AND status IN ('created','running','failed') ORDER BY created_at DESC LIMIT 50`, [identity.person_id])
       );
-      return (rows.rows as Array<JobContentRow & { task_id: string; goal: string; status: string; deadline: string | null; created_at: Date }>).map((t) => {
+      return (rows.rows as Array<JobContentRow & { task_id: string; goal: string; status: string; deadline: string | null; created_at: Date; history_origin?: string | null }>).map((t) => {
         const overdue = t.deadline !== null && new Date(t.deadline).getTime() < Date.now();
-        // WP-SECFIX15: samme avgjørelse som chattens jobbverktøy og leveringer (`holdsRestrictedContent`).
-        const withheld = view?.ownerLocal !== true && mustWithhold(t);
+        // WP-SECFIX15: samme avgjørelse som chattens jobbverktøy og leveringer (`holdsRestrictedContent`). WP-SECFIX27: en jobb med `history_origin` regnes likt utenfor eierens egne flater.
+        const withheld = view?.ownerLocal !== true && (mustWithhold(t) || (t.history_origin !== null && t.history_origin !== undefined));
         return {
           source: "jarvis-tasks", ref: t.task_id,
           title: `${t.status === "failed" ? "FEILET" : overdue ? "OVERDUE" : t.status}: ${withheld ? WITHHELD_JOB_TITLE : t.goal}`,

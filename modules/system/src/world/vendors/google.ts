@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { FakeWorld } from "../fake-world.ts";
-import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
+import type { ExpectedCredential, Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
 
 /**
  * Google, lesevei (pluss navnebytte for Drive-filer merket `editable`): OAuth-token-utveksling (refresh token -> access token), Gmail-lesing, Calendar-lesing og Contacts-listing (People API). Formen er tatt fra
@@ -26,9 +26,8 @@ import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
  * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): ALLE skrivekall (Gmail send, Calendar insert/patch/delete,
  * Contacts create/update/delete, Drive opplasting/flytting/sletting/deling), Contacts-søk og -enkeltlesing, vedlegg på meldinger uten `attachments`, Drive-metadata og navnebytte for filer uten `editable`, Drive-tillatelser, Sheets, Maps, og Googles søkespråk (Gmails `q` registreres,
  * men postkassen filtreres ikke: hele den skriptede postkassen returneres).
- * Autorisasjonsheaderen er maskert av FakeWorld før leverandøren ser den: fakes kan bare kreve at den ER til stede, ikke hva den inneholder.
- * Grensen for Google: «riktig kredensial i Authorization» er bare bevist som TILSTEDEVÆRELSE (Gmail og Kalender). Et feil token i headeren (for eksempel refresh-tokenet i stedet for access-tokenet) passerer.
- * Det som sjekkes er OAuth-utvekslingen (klient-id, secret og refresh-token i kroppen), ikke hva de neste kallene bærer.
+ * Autorisasjonsheaderen er maskert av FakeWorld før leverandøren ser den. Uten `expectOAuth` kan faken bare kreve at den ER til stede. Med `expectOAuth` må hver lesing bære `Bearer <access token>` med et token denne faken selv har utstedt
+ * (FakeWorld sammenligner den råe verdien før maskering): refresh-tokenet, en annen verdi eller et token fra før `reset` gir 401. Selve utvekslingen sjekkes i kroppen (klient-id, secret og refresh-token).
  */
 export const GOOGLE_OAUTH_HOST = "oauth2.googleapis.com";
 export const GOOGLE_GMAIL_HOST = "gmail.googleapis.com";
@@ -187,10 +186,16 @@ export class GoogleFake {
     return this;
   }
 
-  /** Krever at token-forespørselen bærer nøyaktig disse verdiene (verdiene lagres kun i minnet, aldri i noen logg). */
+  /** Krever at token-forespørselen bærer nøyaktig disse verdiene (verdiene lagres kun i minnet, aldri i noen logg), og at lesingene etterpå bærer et utstedt access token. */
   expectOAuth(expected: GoogleOAuthExpectation): this {
     this.#expected = expected;
     return this;
+  }
+
+  /** Lesingene (ikke token-endepunktet) må bære et utstedt access token når `expectOAuth` er satt. */
+  expectedCredential(request: WorldRequest): ExpectedCredential | undefined {
+    if (this.#expected === undefined || request.originalHost === GOOGLE_OAUTH_HOST) return undefined;
+    return { header: "authorization", values: this.issuedAccessTokens.map((token) => `Bearer ${token}`) };
   }
 
   reset(): void {
@@ -224,7 +229,7 @@ export class GoogleFake {
     return json(200, { access_token: accessToken, expires_in: 3600 });
   }
 
-  /** Alle lese-endepunktene krever en autorisasjonsheader (verdien er maskert; kun tilstedeværelsen kan sjekkes). */
+  /** Alle lese-endepunktene krever en autorisasjonsheader (verdien er maskert; en feil verdi leveres hit som manglende, se `expectedCredential`). */
   static unauthorized(request: WorldRequest): WorldResponse | undefined {
     return request.headers["authorization"] === undefined ? apiError(401, "sys_fake_google_missing_authorization") : undefined;
   }
@@ -367,6 +372,7 @@ export function registerGoogle(world: FakeWorld): GoogleFake {
     id: "google",
     hosts: [GOOGLE_OAUTH_HOST, GOOGLE_GMAIL_HOST, GOOGLE_API_HOST, GOOGLE_PEOPLE_HOST],
     pathPrefixes: [],
+    expectedCredential: (request) => fake.expectedCredential(request),
     handle(request) {
       if (request.originalHost === GOOGLE_OAUTH_HOST) return request.method === "POST" && request.path === "/token" ? fake.exchange(request) : undefined;
       const editable = request.originalHost === GOOGLE_API_HOST ? fake.editableTarget(request) : undefined;

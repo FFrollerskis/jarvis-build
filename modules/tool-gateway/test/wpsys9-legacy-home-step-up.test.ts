@@ -5,7 +5,7 @@ import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { systemIdentity, type IdentityContext, type JsonValue } from "@jarvis/contracts";
+import { JobContractSchema, systemIdentity, type IdentityContext, type JobContract, type JsonValue } from "@jarvis/contracts";
 import { createPool, PgApprovalStore, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { InMemoryDeviceRegistry, KillSwitch, PolicyGateway } from "@jarvis/policy";
@@ -75,6 +75,13 @@ const ACTIONS = [
   { action: "lock_set", parameters: { site_id: "site-1", room_id: "rom-1", entity: "lock.inngang", locked: false }, changed: (ha: Ha) => !ha.locked },
   { action: "alarm_set", parameters: { site_id: "site-1", room_id: "rom-1", armed: false }, changed: (ha: Ha) => !ha.armed }
 ] as const;
+
+/** En gyldig jobbkontrakt for eieren som tillater nøyaktig denne handlingen (kontrakten gir aldri step-up). */
+const contractFor = (action: string): JobContract => JobContractSchema.parse({
+  task_id: "task-sys9", owner_person_id: OWNER, tenant_id: TENANT, goal: "styr hjemmet", acceptance_criteria: ["utført"],
+  input: { data: {}, trust_level: "internal", provenance: "test" }, allowed_tools: [`home-assistant.${action}`], allowed_memory_spaces: ["personal"],
+  allowed_network_targets: [], agent_profile: "executive", model_budget_ore: 0, retry_policy: { max_attempts: 1, backoff_seconds: 0 }, max_steps: 1
+});
 
 function makeGateway(ha: Ha, notifier = new Notifier()): ToolGateway {
   const gateway = new ToolGateway(appPool, policy, secrets, undefined, undefined, {
@@ -148,6 +155,28 @@ describe("D-534 (b): de gamle lås- og alarmhandlingene er klasse D med step-up"
         expect(await deniedAudits(action)).toContain(reason);
       });
     }
+
+    for (const [label, who, reason] of [
+      ["en jobbs identitet", job, "step_up_required:signed_device_session"],
+      ["en signert tale-økt", identity("voice", "signed"), "step_up_required:channel_voice_not_allowed"]
+    ] as const) {
+      it(`${action}: ${label} med jobbkontrakt for handlingen nektes likevel (${reason}) - ingen preflight, ingen kommando, ingen reservasjon`, async () => {
+        const ha = new Ha();
+        const key = `sys9-${action}-${randomUUID()}`;
+        const result = await makeGateway(ha).execute({ identity: who, tool_id: "home-assistant", action, parameters: { ...parameters }, idempotency_key: key, jobContract: contractFor(action) });
+        expect(result).toEqual({ ok: false, reason });
+        expect(ha.calls).toEqual([]);
+        expect(changed(ha)).toBe(false);
+        expect(await ledgerRows(key)).toBe(0);
+      });
+    }
+
+    it(`${action}: eierens enhetssignerte web-økt med samme jobbkontrakt utfører (kontrakten er gyldig; bare step-up skiller)`, async () => {
+      const ha = new Ha();
+      const result = await makeGateway(ha).execute({ identity: identity("web", "signed"), tool_id: "home-assistant", action, parameters: { ...parameters }, idempotency_key: `sys9-${action}-${randomUUID()}`, jobContract: contractFor(action) });
+      expect(result).toMatchObject({ ok: true });
+      expect(changed(ha)).toBe(true);
+    });
 
     it(`${action}: eierens enhetssignerte web-økt utfører uten godkjenningsobjekt (ingen ny sperre): preflight, kommando, readback og varsel`, async () => {
       const ha = new Ha();

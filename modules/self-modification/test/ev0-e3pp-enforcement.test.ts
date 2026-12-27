@@ -201,6 +201,8 @@ const EXACT: readonly string[] = [
   "apps/voice-gateway/test/wpmc6b-voice-egress.test.ts",
   // Skriveporten på oppgaveinnsending (koblingsvakten) og gateway-harnesset talevakten leser.
   "apps/api/test/wpmc2-fix1-tasks-gate.test.ts", "apps/voice-gateway/test/wpv2-harness.ts",
+  // Sporet for skrivinger: sperren etter et uavklart utfall og når den slippes.
+  "modules/tool-gateway/src/ledger-trail.ts",
   // WP-SECFIX29: porten for lesekall med tekst til en tredjepart i en tur med ubetrodd innhold.
   ...tg("read-egress")
 ];

@@ -61,10 +61,21 @@ describe("A: flagg AV - rutene og wiringen finnes ikke", () => {
     expect(wiring.tools.every((t) => t.tool_id === "home-assistant")).toBe(true);
     expect(wiring.deps?.actions?.domains.get("home")).toEqual({ toolId: "home-assistant", readAction: HOME_CRITICAL_READ_ACTION });
     expect([...(wiring.deps?.actions?.domains.keys() ?? [])]).toEqual(["home"]);
+    const logged = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const all = homeAssistantTools();
+    const kept = wiring.filterTools(all);
+    expect(kept.every((d) => all.includes(d)), "filteret slipper gjennom de samme definisjonene, aldri omskrevne kopier").toBe(true);
+    logged.mockClear();
     expect(wiring.filterTools(homeAssistantTools()).map((d) => d.action)).toEqual(["list_states", "read_state", "light_set", "climate_set"]);
-    expect(wiring.describe()).toEqual({ msg: "personal_twin", home_critical: { targets: 0, settle_ms: 20_000, alarm_settle_ms: 90_000, legacy_lock_alarm_removed: true } });
+    // Loggen sier hva som faktisk ble fjernet der filteret kjører, ikke hva oppstartsloggen har til hensikt.
+    expect(logged.mock.calls.map((c) => JSON.parse(String(c[0])))).toEqual([{ msg: "personal_twin_legacy_removed", removed: ["home-assistant.lock_set", "home-assistant.alarm_set"] }]);
+    logged.mockClear();
+    wiring.filterTools(homeAssistantTools().filter((d) => d.action === "light_set"));
+    expect(logged.mock.calls.map((c) => JSON.parse(String(c[0])))).toEqual([{ msg: "personal_twin_legacy_removed", removed: [] }]);
+    logged.mockRestore();
+    expect(wiring.describe()).toEqual({ msg: "personal_twin", home_critical: { targets: 0, settle_ms: 20_000, alarm_settle_ms: 90_000 } });
     const withTargets = createPersonalWiring({ env: { JARVIS_PERSONAL_HOME_CRITICAL: "on", JARVIS_PERSONAL_HOME_TARGETS: "lock.a, cover.b ,bogus", JARVIS_PERSONAL_HOME_SETTLE_MS: "30000" }, pool: {} as never, gateway: {} as never, readSecret: async () => null });
-    expect(withTargets.describe()).toEqual({ msg: "personal_twin", home_critical: { targets: 2, settle_ms: 30_000, alarm_settle_ms: 90_000, legacy_lock_alarm_removed: true } });
+    expect(withTargets.describe()).toEqual({ msg: "personal_twin", home_critical: { targets: 2, settle_ms: 30_000, alarm_settle_ms: 90_000 } });
   });
 });
 
@@ -83,7 +94,7 @@ describe("A2: bil-flagget - verktøy og domene finnes KUN med `JARVIS_PERSONAL_C
     const adapter = { name: "sandbox-x", capabilities: [], readState: async () => null, command: async () => ({ accepted: true }) };
     const wiring = createPersonalWiring({ env: { JARVIS_PERSONAL_CAR: "on", JARVIS_PERSONAL_HOME_CRITICAL: "on" }, pool: {} as never, gateway: {} as never, readSecret: async () => null, carAdapter: adapter });
     expect([...(wiring.deps?.actions?.domains.keys() ?? [])].sort()).toEqual(["car", "home"]);
-    expect(wiring.describe()).toMatchObject({ car: { adapter: "sandbox-x", live: "configured" }, home_critical: { legacy_lock_alarm_removed: true } });
+    expect(wiring.describe()).toMatchObject({ car: { adapter: "sandbox-x", live: "configured" }, home_critical: { targets: 0 } });
     expect(wiring.tools.filter((t) => t.tool_id === "car").length).toBe(5);
     expect(wiring.tools.filter((t) => t.tool_id === "home-assistant").length).toBe(9);
   });
