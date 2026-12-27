@@ -418,6 +418,57 @@ describe("tale: eierens tale i gjeldende tur", () => {
     expect(queries).toEqual([]);
   });
 
+  /** Skriftmåter der et ord i forrige svar er delt av tegn tale-gatewayen ikke leser opp. Usynlige tegn bygges ved kjøring. */
+  const cp = (...points: number[]): string => String.fromCodePoint(...points);
+  it.each<[string, string]>([
+    ["myk bindestrek", `Stor${cp(0xad)}gata`],
+    ["nullbredde mellomrom", `Stor${cp(0x200b)}gata`],
+    ["ord-sammenbinder", `Stor${cp(0x2060)}gata`],
+    ["emoji", `Stor${cp(0x1f642)}gata`],
+    ["emoji med variantvelger", `Stor${cp(0x2764, 0xfe0f)}gata`],
+    ["variantvelger alene", `Stor${cp(0xfe0f)}gata`],
+    ["fet skrift", "Stor**gata**"],
+    ["understrek", "_Stor_gata"],
+    ["bakfnutt", "Stor`gata`"],
+    ["gjennomstreking", "~~Stor~~gata"],
+    ["et formattegn som ikke regnes som usynlig", `Stor${cp(0xfff9)}gata`],
+    ["et usynlig tegn som ikke er et formattegn", `Stor${cp(0x34f)}gata`],
+    ["fullbredde understrek", `Stor${cp(0xff3f)}gata`]
+  ])("%s inne i et ord i forrige svar: ordet regnes fortsatt som lest opp", async (_label, written) => {
+    const { out, queries } = await spokenSearch(voiceTurn("søk etter Storgata", `Naboen bor i ${written}.`), "Storgata");
+    expect(out.error_category).toBe("CONFIRMATION_REQUIRED");
+    expect(queries).toEqual([]);
+  });
+
+  it("det samme gjelder på eierens side av sammenligningen", async () => {
+    const written = `Stor${cp(0x1f642)}gata`;
+    const { out, queries } = await spokenSearch(voiceTurn(`søk etter ${written}`, "Naboen bor i Storgata."), written);
+    expect(out.error_category).toBe("CONFIRMATION_REQUIRED");
+    expect(queries).toEqual([]);
+  });
+
+  it.each<[string, string]>([
+    ["understrek", "Det heter prosjekt_alfa."],
+    ["emoji", `Se prosjekt${cp(0x1f642)}alfa.`]
+  ])("%s mellom to ord i forrige svar: hvert ord regnes fortsatt som lest opp", async (_label, lastReply) => {
+    const { out, queries } = await spokenSearch(voiceTurn("søk etter alfa", lastReply), "alfa");
+    expect(out.error_category).toBe("CONFIRMATION_REQUIRED");
+    expect(queries).toEqual([]);
+  });
+
+  it("et sammensatt ord hos eieren: hver del sammenlignes fortsatt", async () => {
+    const { out, queries } = await spokenSearch(voiceTurn("søk etter prosjekt_alfa", "Det heter alfa."), "prosjekt_alfa");
+    expect(out.error_category).toBe("CONFIRMATION_REQUIRED");
+    expect(queries).toEqual([]);
+  });
+
+  it("formatering i forrige svar hindrer ikke ord som ikke sto der", async () => {
+    const lastReply = `**Viktig:** møte ${cp(0x1f642)} _i dag_ om ~~noe~~ \`annet\`.`;
+    const { out, queries } = await spokenSearch(voiceTurn("søk etter pizzasteder i Bergen", lastReply), "pizzasteder i Bergen");
+    expect(out.success, JSON.stringify(out.output)).toBe(true);
+    expect(queries).toEqual([{ query: "pizzasteder i Bergen" }]);
+  });
+
   it("artiklene «en» og «ett» er ikke tallord: de hindrer ikke eierens ord", async () => {
     const { out, queries } = await spokenSearch(voiceTurn("søk etter en pizzarestaurant med ett bord"), "en pizzarestaurant med ett bord");
     expect(out.success, JSON.stringify(out.output)).toBe(true);

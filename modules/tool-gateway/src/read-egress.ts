@@ -155,6 +155,10 @@ const NEVER_FROM_SPEECH = /[\p{N}@/\\]|\p{L}\.\p{L}/u;
 // ... og heller ikke ord fra assistentens forrige svar. Småordene står i nesten hvert svar og bærer ikke innhold, så de regnes ikke.
 const FUNCTION_WORDS: ReadonlySet<string> = new Set("og i på en et ei er det den de til for med om av som å at fra ved eller men ikke the a an of in on and or for is with".split(" "));
 const contentParts = (text: string): string[] => text.normalize("NFKC").toLocaleLowerCase("nb").split(/[^\p{L}\p{N}]+/u).filter((part) => part.length > 0 && !FUNCTION_WORDS.has(part));
+// Tegn som ikke leses opp (usynlige tegn, emoji og formatering) deler ikke et ord i det eieren hører (U+FE0F er blant de usynlige).
+const UNSPOKEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}\p{Extended_Pictographic}*_`~]/gu;
+// Ordene både slik de står og uten tegnene over, så et ord aldri faller ut av sammenligningen ved at to slås sammen.
+const comparedParts = (text: string): string[] => [...new Set([...contentParts(text), ...contentParts(text.normalize("NFKC").replace(UNSPOKEN, ""))])];
 
 /**
  * Som `ownerWordsOnly`, men for transkripsjonen av eierens tale i gjeldende tur. Kravene er strengere: ingen sifre eller tallord, ingen lenker, e-postadresser eller stier, og ingen ord (heller ikke bøyd) fra
@@ -164,8 +168,8 @@ export function spokenWordsOnly(value: string, spoken: SpokenLookup | undefined)
   if (spoken === undefined) return undefined;
   const words = ownerWordsOnly(value, spoken.transcript);
   if (words === undefined || NEVER_FROM_SPEECH.test(words) || containsNumberWord(words)) return undefined;
-  const heard = contentParts(spoken.last_reply);
-  return contentParts(words).some((part) => heard.some((other) => sameWord(part, other) !== null)) ? undefined : words;
+  const heard = comparedParts(spoken.last_reply);
+  return comparedParts(words).some((part) => heard.some((other) => sameWord(part, other) !== null)) ? undefined : words;
 }
 
 /**
