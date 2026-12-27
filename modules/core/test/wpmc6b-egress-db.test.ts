@@ -486,4 +486,35 @@ describe("D: porten holder aldri noen ventende lenge", () => {
       holder.release();
     }
   }, 60_000);
+
+  it("revisjonskjedens lås tas innenfor serverfristen: en holdt kjedelås avbryter skrivingen (vedtaket står, ingenting henger), og uten lås kjedes raden", async () => {
+    const t = await freshTenant();
+    const log: string[] = [];
+    const record = (): Promise<void> => new PgAiEgressAuditSink(kit.db.app).record({ tenant_id: t }, { type: "ai_egress.denied", surface: "model_gateway", reason: "egress_unavailable", payload: {} });
+    const chained = async (): Promise<number> =>
+      (await kit.db.admin.query("SELECT count(*)::int AS n FROM audit_events e JOIN audit_event_chain c ON c.audit_id = e.audit_id WHERE e.tenant_id = $1 AND e.type = 'ai_egress.denied'", [t])).rows[0]!.n;
+    const holder = await kit.db.admin.connect();
+    try {
+      await holder.query("BEGIN");
+      // Samme advisory-lås som kjedetriggeren tar pr. tenant (migrasjon 180).
+      await holder.query("SELECT pg_advisory_xact_lock(hashtextextended('jarvis_audit_chain:' || $1, 0))", [t]);
+      // Låsen tas av en utsatt trigger. Fyrer den først i COMMIT, gjelder ingen `statement_timeout` der, og triggerens egen `lock_timeout` (30 s) lar skrivingen stå.
+      const write = record().then(() => "written", (e: { code?: string }) => e.code ?? "error");
+      expect(await Promise.race([write, new Promise<string>((r) => setTimeout(() => r("pending"), AI_EGRESS_AUDIT_DB_TIMEOUT_MS + 2_000))])).toBe("57014");
+      const denied = await timed(() => gate("enforce", kit.db.app, log).authorize(llm(t, "hermes"), { tenant_id: t }, { surface: "model_gateway" }));
+      expect(denied.value).toMatchObject({ block: true, reason: "provider_terms_not_approved" });
+      expect(denied.ms).toBeLessThan(2_800);
+      await new Promise((r) => setTimeout(r, AI_EGRESS_AUDIT_DB_TIMEOUT_MS + 500));
+      expect(log.at(-1)).toBe("[jarvis] ai_egress_audit_failed surface=model_gateway provider=hermes");
+      const waiting = await kit.db.admin.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
+      expect(waiting.rows[0]?.n).toBe(0);
+      expect(await kit.auditRows(t, "ai_egress.denied")).toEqual([]);
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
+    await record();
+    expect((await kit.auditRows(t, "ai_egress.denied")).length).toBe(1);
+    expect(await chained()).toBe(1);
+  }, 60_000);
 });

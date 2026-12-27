@@ -31,7 +31,7 @@ En **lokal** leverandør forlater ikke maskinen: den nektes bare av en deaktiver
 
 **Modellnavn:** et navn som slutter på `-cloud`/`:cloud` (også med et `@…`-digest etter) regnes som eksternt, også hos en «lokal» leverandør (Ollama sin navnekonvensjon for sky-modeller, **NOT VERIFIED** mot leverandørdokumentasjon). For minne-embeddingen nekter `enforce` å starte med et slikt navn (`observe` logger det).
 
-Feil i porten (tidsavbrudd, databasefeil, uleselig rad) i `enforce` = nekt for eksterne (`egress_unavailable`). Ventetiden er avgrenset: `enforce` høyst 1,5 s på fakta og 0,5 s på revisjonen (samlet 2 s, under talegatewayens 3 s), `observe` høyst 250 ms på hver; serveren avbryter en ventende faktalesing, og en ventende revisjonsskriving (lås 1,5 s, setning 3 s).
+Feil i porten (tidsavbrudd, databasefeil, uleselig rad) i `enforce` = nekt for eksterne (`egress_unavailable`). Ventetiden er avgrenset: `enforce` høyst 1,5 s på fakta og 0,5 s på revisjonen (samlet 2 s, under talegatewayens 3 s), `observe` høyst 250 ms på hver; serveren avbryter en ventende faktalesing, og en ventende revisjonsskriving (lås 1,5 s, setning 3 s). Revisjonskjedens lås (migrasjon 180) tas i samme transaksjon før COMMIT, så setningsfristen på 3 s gjelder også den; ellers ville den kunnet vente i 30 s i COMMIT.
 
 ## 3. Flagget
 

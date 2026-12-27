@@ -27,7 +27,7 @@ export interface AiEgressAuditSink {
   record(subject: AiEgressSubject, record: AiEgressAuditRecord): Promise<void>;
 }
 
-/** Serverfristen for revisjonsskrivingen: `statement_timeout` = verdien, `lock_timeout` = halvparten. Romslig mot vanlig kø i revisjonskjeden, men aldri evig. */
+/** Serverfristen for revisjonsskrivingen: `statement_timeout` = verdien, `lock_timeout` = halvparten (kjedelåsen tas innenfor `statement_timeout`; se `record`). Romslig mot vanlig kø i revisjonskjeden, men aldri evig. */
 export const AI_EGRESS_AUDIT_DB_TIMEOUT_MS = 3_000;
 
 /** Revisjon via den ENE skriveren (`writeAudit`), i en egen kort tenant-transaksjon med serverfrist. */
@@ -39,8 +39,8 @@ export class PgAiEgressAuditSink implements AiEgressAuditSink {
   }
 
   async record(subject: AiEgressSubject, record: AiEgressAuditRecord): Promise<void> {
-    await withTenantTransaction(this.pool, subject.tenant_id, (client) =>
-      writeAudit(client, { tenant_id: subject.tenant_id, person_id: subject.person_id ?? "system", ...(subject.session_id !== undefined ? { session_id: subject.session_id } : {}), ...(subject.device_id !== undefined ? { device_id: subject.device_id } : {}) }, {
+    await withTenantTransaction(this.pool, subject.tenant_id, async (client) => {
+      await writeAudit(client, { tenant_id: subject.tenant_id, person_id: subject.person_id ?? "system", ...(subject.session_id !== undefined ? { session_id: subject.session_id } : {}), ...(subject.device_id !== undefined ? { device_id: subject.device_id } : {}) }, {
         type: record.type,
         decision: record.type === "ai_egress.denied" ? "deny" : "would_deny",
         reason: record.reason,
@@ -49,8 +49,10 @@ export class PgAiEgressAuditSink implements AiEgressAuditSink {
         payload: { ...record.payload },
         ...(subject.task_id !== undefined ? { task_id: subject.task_id } : {}),
         ...(subject.trace_id !== undefined ? { trace_id: subject.trace_id } : {})
-      })
-    );
+      });
+      // Kjedetriggeren (migrasjon 180) er utsatt til COMMIT og tar kjedelåsen der, med egen `lock_timeout` (30 s). `statement_timeout` gjelder ikke i COMMIT, så den må kjøres her for at serverfristen skal dekke den.
+      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+    });
   }
 }
 
