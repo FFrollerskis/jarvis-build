@@ -3,7 +3,7 @@ import {
   OwnerDevice, PREFIX_MODULES, System, dailyJobNames, defineFlow, describeRow, isLoopbackRow, listenersOf, readApiSources, sweepLiterals, until, type ApiHandle, type ManagedProcess, type TenantSeed
 } from "../../../src/index.ts";
 import { ALL_CONTROL_CENTER_IDS } from "../../../../executive/src/control-center/types.ts";
-import { EGRESS_DENIED_LINE, allowProbeRefusals, allowQ48, approveCloudAi, devOnlyPaths, gitStatus, normalized, runDailyJobs, sourcedRoutes } from "../../support/full-flow.ts";
+import { EGRESS_DENIED_LINE, allowProbeRefusals, allowQ48, approveCloudAi, devOnlyPaths, firstKnowledgeSync, gitStatus, normalized, runDailyJobs, sourcedRoutes } from "../../support/full-flow.ts";
 import { platformDbFlags, prepareFullRuntime, type FullRuntime } from "../../support/full-runtime.ts";
 import { extractionReply, memoryBlock, modelIdle, textOf } from "../../support/memory-flow.ts";
 
@@ -156,6 +156,7 @@ describe(`${flow.id} full boot: hele systemet med alle flagg på starter, snakke
   }, 240_000);
 
   flow.step("chat og minne: «husk at» lagres med betrodd kilde og hentes fram i en ny samtale", async () => {
+    await firstKnowledgeSync(system, worker, "notat.md");
     system.vendors.model.setDefault({ kind: "reply", text: NOTED });
     system.vendors.model.scriptStructured(extractionReply({ type: "preference", subject: "eier.morgendrikk", content: FACT, keywords: ["jasminte"] }));
     const res = await web.chat("husk at jeg foretrekker jasminte om morgenen");

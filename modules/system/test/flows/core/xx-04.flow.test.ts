@@ -5,7 +5,7 @@ import {
   API_SRC_DIR, OwnerDevice, REPO_ROOT, System, defineFlow, extractRouteLiterals, probeRoute, routeKey, until, type ApiHandle, type HttpResult, type ManagedProcess, type TenantSeed
 } from "../../../src/index.ts";
 import {
-  BASELINE_ROUTES_PATH, allowProbeRefusals, allowQ48, approveCloudAi, destructiveStatements, gitStatus, normalized, runDailyJobs, sourcedRoutes, withoutFlags
+  BASELINE_ROUTES_PATH, allowProbeRefusals, allowQ48, approveCloudAi, destructiveStatements, firstKnowledgeSync, gitStatus, normalized, runDailyJobs, sourcedRoutes, withoutFlags
 } from "../../support/full-flow.ts";
 import { platformDbFlags, prepareFullRuntime, type FullRuntime } from "../../support/full-runtime.ts";
 import { extractionReply, modelIdle, textOf } from "../../support/memory-flow.ts";
@@ -195,6 +195,7 @@ describe(`${flow.id} tilbakerulling: full til baseline på samme database`, () =
   });
 
   flow.step("full kjører: eieren skriver data i kjernen og i det bare full har (kommunikasjon, familie, kunnskap), og de daglige jobbene går", async () => {
+    await firstKnowledgeSync(system, worker, "notat.md");
     expect((await web.chat("hva kan du hjelpe meg med?", { grant })).status).toBe(200);
     await modelIdle(system);
     system.vendors.model.scriptStructured(extractionReply({ type: "preference", subject: "owner", content: `Eieren foretrekker ${MARK} om morgenen.`, keywords: [MARK] }));

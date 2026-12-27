@@ -3,7 +3,8 @@ import { join } from "node:path";
 
 /**
  * Reglene for flaggregisteret `config/system/gates.json` (ren logikk, testet av flags.guard.test.ts). Listen over hva som er et flagg utledes fra KODEN, ikke fra registeret:
- * registrene i produksjonskoden (vernebrytere, modusrader, step-up-bundne flagg), navnemønsteret `_ENABLED`/`_MODE` og lesesteder i kilden som sammenligner med en bryterverdi.
+ * registrene i produksjonskoden (vernebrytere, modusrader, step-up-bundne flagg, flaggkart), navnemønsteret `_ENABLED`/`_MODE` og lesesteder i kilden som sammenligner med en bryterverdi.
+ * Utledningen ser ikke alle flagg, så det registeret fører som konfigurasjon og infrastruktur er i tillegg pinnet (`test/fixtures/non-flag-names.json`).
  */
 export interface GateFlag {
   readonly services: readonly string[];
@@ -46,6 +47,8 @@ export interface GateInput {
   readonly readSites: ReadonlyMap<string, readonly string[]>;
   /** `full`-profilen: seksjon (`all`, `api`, `worker`, `migrate`) til nøkkel/verdi. */
   readonly full: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  /** Pinnen: de eneste navnene registeret får føre som konfigurasjon eller infrastruktur. */
+  readonly pinned: { readonly config: readonly string[]; readonly infra: readonly string[] };
 }
 
 /** Tjenestene harnessen kan starte og som profilen derfor må gi flaggene til. */
@@ -181,6 +184,14 @@ export function checkGates(input: GateInput): string[] {
   for (const [name, reason] of Object.entries(gates.notAFlag)) {
     if (reason.trim().length < 20) problems.push(`override_reason_too_short:${name}`);
     if (!derived.has(name) || !(gates.config.includes(name) || gates.infra.includes(name))) problems.push(`override_stale:${name}`);
+  }
+
+  // Et nytt navn som føres som konfigurasjon eller infrastruktur (også et flagg utledningen ikke ser) krever at pinnen endres med vilje.
+  for (const kind of ["config", "infra"] as const) {
+    const pinned = new Set(input.pinned[kind]);
+    const listed = new Set(gates[kind]);
+    for (const name of listed) if (!pinned.has(name)) problems.push(`${kind}_not_pinned:${name}`);
+    for (const name of pinned) if (!listed.has(name)) problems.push(`${kind}_pin_stale:${name}`);
   }
 
   // 4. Profilen `full` gir hvert statisk flagg sin verdi til hver tjeneste som leser det, og setter ingen flagg registeret ikke forventer der.

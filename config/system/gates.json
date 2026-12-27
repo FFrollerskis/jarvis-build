@@ -67,7 +67,7 @@
     "JARVIS_MC_PER_ORG_FANOUT": { "services": ["api", "worker"], "off": "off", "full": "enforce" },
     "JARVIS_MC_RECOVERY": { "services": ["api", "worker"], "off": "off", "full": "on", "requires": ["JARVIS_MC_MEMBERSHIP_V2=true", "JARVIS_MC_DEVICE_TRUST=enforce", "JARVIS_MC_RECOVERY_COOLING_OFF_S", "JARVIS_MC_RECOVERY_CONFIRM_WINDOW_S"] },
     "JARVIS_MC_SECEVENTS": { "services": ["api"], "off": "", "full": "true", "requires": ["JARVIS_SECEVENTS_CHANNEL", "JARVIS_SECEVENTS_RECIPIENT", "JARVIS_SECEVENTS_CREDENTIAL"] },
-    "JARVIS_MC_SWITCH_STEPUP": { "services": ["api", "worker"], "off": "", "full": "default", "requires": ["JARVIS_MC_ORG_SESSIONS=true"] },
+    "JARVIS_MC_SWITCH_STEPUP": { "services": ["api", "worker"], "off": "", "full": "always", "requires": ["JARVIS_MC_ORG_SESSIONS=true"] },
     "JARVIS_MC_VAULT_V2": { "services": ["api", "worker", "migrate"], "off": "off", "full": "observe", "note": "enforce krever registrerte secret-refs i et ekte Infisical-hvelv (ekstern tjeneste); observe er høyeste hermetiske nivå" },
     "JARVIS_MEMORY_AUTO_APPROVE": { "services": ["api", "worker"], "off": "false", "full": "true" },
     "JARVIS_MEMORY_RESENSITIZE": { "services": ["api", "worker"], "off": "off", "full": "apply" },
