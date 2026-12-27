@@ -32,7 +32,7 @@ const identityFor = (source: ConfiguredKnowledgeSource): IdentityContext => ({
 });
 
 async function configure(entries: unknown[]): Promise<ConfiguredKnowledgeSource[]> {
-  return parseKnowledgeSources(JSON.stringify(entries), { tenant_id: TENANT, fs_roots: [base], google_account: "post@tsworkflow.com", github_repo: "tsworkflow/jarvisbuild", github_unlocked: false });
+  return parseKnowledgeSources(JSON.stringify(entries), { tenant_id: TENANT, fs_roots: [base], google_account: "konto@example.test", github_repo: "tsworkflow/jarvisbuild", github_unlocked: false });
 }
 
 function makeRunner(sources: ConfiguredKnowledgeSource[], overrides: Partial<KnowledgeSyncRunnerDeps> = {}): { runner: KnowledgeSyncRunner; logs: Array<Record<string, unknown>>; clock: { now: Date } } {

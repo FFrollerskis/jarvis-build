@@ -196,7 +196,7 @@ async function main(): Promise<void> {
   const { KnowledgeSourceRegistry, KnowledgeSyncService, ModelGatewayVisionExtractor, PdfExtractor, decideExtractionTier } = await import("@jarvis/knowledge");
   const {
     EnvSecretProvider, GmailTransport, ToolGateway, firstWaveTools,
-    isRecoverableGoogleAuthErrorClass, parseGoogleAuthFailureReason
+    googleAccountFromEnv, isRecoverableGoogleAuthErrorClass, parseGoogleAuthFailureReason
   } = await import("@jarvis/tool-gateway");
   const { InMemoryDeviceRegistry, KillSwitch, PolicyGateway } = await import("@jarvis/policy");
   const { ModelGateway, MemoryTraceSink } = await import("@jarvis/model-gateway");
@@ -487,7 +487,7 @@ async function main(): Promise<void> {
         async describeImage() { return ""; }
       };
       const registry = new KnowledgeSourceRegistry([
-        { source_type: "email_attachment", tenant_id: TENANT, memory_space_id: SPACE, source_instance_id: "email:live", account: process.env["JARVIS_GOOGLE_ACCOUNT"] || "post@tsworkflow.com", max: 5 }
+        { source_type: "email_attachment", tenant_id: TENANT, memory_space_id: SPACE, source_instance_id: "email:live", account: googleAccountFromEnv(), max: 5 }
       ]);
       const source = registry.build(TENANT, SPACE, "email:live", { toolGateway, identity: identity(), ocr: noopOcr });
       const sync = new KnowledgeSyncService(pool, embedding);

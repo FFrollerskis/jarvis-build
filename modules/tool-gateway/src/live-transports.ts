@@ -302,6 +302,34 @@ function encodeMimeHeaderValue(value: string): string {
   return `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;
 }
 
+/**
+ * WP-SECFIX28 (D-534 d): Google-kontoen Gmail og Kalender opptrer som kommer KUN fra `JARVIS_GOOGLE_ACCOUNT` - ingen innebygd standardadresse. Uten verdi (også tom streng, slik compose gir en utelatt variabel)
+ * er funksjonene som trenger den AV (fail closed), og api og worker skriver en tydelig WARN ved oppstart.
+ */
+export const GOOGLE_ACCOUNT_NOT_CONFIGURED = "google_account_not_configured";
+
+export function googleAccountFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const value = env["JARVIS_GOOGLE_ACCOUNT"]?.trim();
+  return value ? value : undefined;
+}
+
+export function requireGoogleAccount(account: string | undefined): string {
+  const value = account?.trim();
+  if (!value) throw new Error(GOOGLE_ACCOUNT_NOT_CONFIGURED);
+  return value;
+}
+
+/** Synlig WARN ved oppstart når kontoen mangler (ellers ser en avslått Gmail-/Kalender-vei ut som en uforklarlig feil). Returnerer om den ble skrevet. */
+export function warnIfGoogleAccountMissing(service: "api" | "worker", env: NodeJS.ProcessEnv = process.env, warn: (line: string) => void = console.warn): boolean {
+  if (googleAccountFromEnv(env) !== undefined) return false;
+  warn(JSON.stringify({
+    msg: GOOGLE_ACCOUNT_NOT_CONFIGURED, service, env: "JARVIS_GOOGLE_ACCOUNT",
+    effect_no: "Gmail og Kalender (verktøy, e-post- og kalendersynk, supportinnboks og e-postinntak) er AV til verdien er satt",
+    action_no: "Sett JARVIS_GOOGLE_ACCOUNT til Google-kontoen og start api og worker på nytt"
+  }));
+  return true;
+}
+
 /** D-396 (JARVIS-047): øvre tak for én handling - kalleren styrer fortsatt `max`, men ingen handling skanner en ubegrenset postkasse/kalender. */
 /** En feilkode uten statustall bærer likevel leverandørens status (`failure-health.ts` leser den): meldingen er uendret. */
 const vendorFailure = (message: string, httpStatus: number): Error => Object.assign(new Error(message), { httpStatus });
@@ -334,16 +362,17 @@ async function gmailListIds(auth: Record<string, string>, query: string, max: nu
 }
 
 export class GmailTransport implements ToolTransport {
-  // D-340: JARVIS_GOOGLE_ACCOUNT="" (tom, men til stede i .env) skal falle til defaulten - se D-340 i DECISIONS_AND_ASSUMPTIONS.md.
-  constructor(readonly accountEmail: string = process.env["JARVIS_GOOGLE_ACCOUNT"] || "post@tsworkflow.com") {}
+  // WP-SECFIX28 (D-534 d): ingen innebygd standardadresse. Uten konto (verken argument eller `JARVIS_GOOGLE_ACCOUNT`) feiler hver handling FØR token-utveksling og leverandørkall.
+  constructor(readonly accountEmail: string | undefined = googleAccountFromEnv()) {}
   async invoke(action: string, parameters: Record<string, JsonValue>, credential: string) {
+    const account = requireGoogleAccount(this.accountEmail);
     const token = await googleAccessToken(credential);
     const auth = { authorization: `Bearer ${token}` };
     switch (action) {
       case "read_inbox":
-        return this.readInbox(parameters, auth);
+        return this.readInbox(parameters, auth, account);
       case "list_messages":
-        return this.listMessages(parameters, auth);
+        return this.listMessages(parameters, auth, account);
       case "read_attachment":
         return this.readAttachment(parameters, auth);
       case "send":
@@ -355,7 +384,7 @@ export class GmailTransport implements ToolTransport {
 
   /**
    * D-348 (Tobias direkte i chat, live: Charlie svarte
-   * `gmail_unsupported_action_send` på "send en epost til henrik@ffskis.com").
+   * `gmail_unsupported_action_send` på en bestilling om å sende en e-post).
    * `tool_id: "email", action: "send"` var REGISTRERT i `integrations.ts`
    * (klasse D, `mail.send`-scope) og FULLT testet på policy-/godkjenningsnivå
    * (`fase7-tools.test.ts` sin "email.send uten signert godkjenning..."-test)
@@ -396,7 +425,7 @@ export class GmailTransport implements ToolTransport {
     return { ...(typeof sent.id === "string" ? { external_id: sent.id } : {}), data: sent as JsonValue };
   }
 
-  private async readInbox(parameters: Record<string, JsonValue>, auth: Record<string, string>) {
+  private async readInbox(parameters: Record<string, JsonValue>, auth: Record<string, string>, account: string) {
     const max = boundedMax(parameters["max"], 15);
     const { ids: idList, truncated } = await gmailListIds(auth, "newer_than:2d", max);
     const ids = idList.map((id) => ({ id }));
@@ -412,7 +441,7 @@ export class GmailTransport implements ToolTransport {
         at: msg.internalDate ? new Date(Number(msg.internalDate)).toISOString() : h("Date"),
         unanswered: String(msg.labelIds?.includes("UNREAD") ?? false),
         important: String(msg.labelIds?.includes("IMPORTANT") ?? false),
-        account: this.accountEmail
+        account
       });
     }
     return { data: { messages, truncated, skipped } };
@@ -428,7 +457,7 @@ export class GmailTransport implements ToolTransport {
    * `EmailAttachmentKnowledgeSource`) MÅ selv styre `max`/tidsvindu, ingen
    * ubegrenset full-postkasse-skann her.
    */
-  private async listMessages(parameters: Record<string, JsonValue>, auth: Record<string, string>) {
+  private async listMessages(parameters: Record<string, JsonValue>, auth: Record<string, string>, account: string) {
     const max = boundedMax(parameters["max"], 15);
     const query = parameters["query"] ? String(parameters["query"]) : "newer_than:14d";
     const { ids: idList, truncated } = await gmailListIds(auth, query, max);
@@ -459,7 +488,7 @@ export class GmailTransport implements ToolTransport {
         sent: String(msg.labelIds?.includes("SENT") ?? false),
         body_text: bodyText,
         attachments: attachments as unknown as JsonValue,
-        account: this.accountEmail
+        account
       });
     }
     return { data: { messages, truncated, skipped } };
@@ -507,20 +536,21 @@ async function calendarListPaged<T>(baseUrl: string, token: string, max: number)
 }
 
 export class GoogleCalendarTransport implements ToolTransport {
-  // D-340: JARVIS_GOOGLE_ACCOUNT="" (tom, men til stede i .env) skal falle til defaulten - se D-340 i DECISIONS_AND_ASSUMPTIONS.md.
-  constructor(readonly accountEmail: string = process.env["JARVIS_GOOGLE_ACCOUNT"] || "post@tsworkflow.com") {}
+  // WP-SECFIX28 (D-534 d): ingen innebygd standardadresse; uten konto feiler hver handling FØR token-utveksling og leverandørkall.
+  constructor(readonly accountEmail: string | undefined = googleAccountFromEnv()) {}
   async invoke(action: string, parameters: Record<string, JsonValue>, credential: string) {
+    const account = requireGoogleAccount(this.accountEmail);
     switch (action) {
       case "read_events":
-        return this.readEvents(parameters, credential);
+        return this.readEvents(parameters, credential, account);
       case "list_events":
-        return this.listEvents(parameters, credential);
+        return this.listEvents(parameters, credential, account);
       default:
         throw new Error(`calendar_unsupported_action_${action}`);
     }
   }
 
-  private async readEvents(parameters: Record<string, JsonValue>, credential: string) {
+  private async readEvents(parameters: Record<string, JsonValue>, credential: string, account: string) {
     const token = await googleAccessToken(credential);
     const url = `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&timeMin=${encodeURIComponent(String(parameters["from"]))}&timeMax=${encodeURIComponent(String(parameters["to"]))}`;
     const { items, truncated } = await calendarListPaged<{ id: string; summary?: string; description?: string; location?: string; hangoutLink?: string; attendees?: unknown[]; start?: { dateTime?: string; date?: string }; end?: { dateTime?: string } }>(
@@ -532,7 +562,7 @@ export class GoogleCalendarTransport implements ToolTransport {
       location: e.location ?? e.hangoutLink ?? "",
       attendees: String((e.attendees ?? []).length),
       needs_prep: String(Boolean(e.description && e.description.length > 40)),
-      account: this.accountEmail
+      account
     }));
     return { data: { events, truncated } };
   }
@@ -547,7 +577,7 @@ export class GoogleCalendarTransport implements ToolTransport {
    * møteinnhold inn i en egen tabell) - kun strukturelle felt samme klasse
    * som `read_events` allerede eksponerer (tittel/tid/sted), pluss identitet.
    */
-  private async listEvents(parameters: Record<string, JsonValue>, credential: string) {
+  private async listEvents(parameters: Record<string, JsonValue>, credential: string, account: string) {
     const token = await googleAccessToken(credential);
     const url = `https://www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&timeMin=${encodeURIComponent(String(parameters["from"]))}&timeMax=${encodeURIComponent(String(parameters["to"]))}`;
     const { items, truncated } = await calendarListPaged<{
@@ -562,7 +592,7 @@ export class GoogleCalendarTransport implements ToolTransport {
       html_link: e.htmlLink ?? "",
       organizer: e.organizer?.email ?? "",
       attendees: (e.attendees ?? []).filter((a) => !a.resource && a.email).map((a) => String(a.email)) as unknown as JsonValue,
-      account: this.accountEmail
+      account
     }));
     return { data: { events, truncated } };
   }
@@ -711,8 +741,8 @@ function allDrives(url: string | URL): string | URL {
 }
 
 export class GoogleDriveTransport implements ToolTransport {
-  // D-340: JARVIS_GOOGLE_ACCOUNT="" (tom, men til stede i .env) skal falle til defaulten - se D-340 i DECISIONS_AND_ASSUMPTIONS.md.
-  constructor(readonly accountEmail: string = process.env["JARVIS_GOOGLE_ACCOUNT"] || "post@tsworkflow.com") {}
+  // WP-SECFIX28 (D-534 d): ingen innebygd standardadresse. Kontoen er kun dokumenterende for Drive (tilgangen er gitt av tokenet), så den kreves ikke.
+  constructor(readonly accountEmail: string | undefined = googleAccountFromEnv()) {}
 
   /** Felles status→typet-feil-mapping - IDENTISK klassifisering på tvers av alle Drive-endepunkt. */
   private async assertOk(response: Response, notFoundId?: string): Promise<void> {

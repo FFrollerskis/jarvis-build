@@ -37,7 +37,7 @@ let calendarFake: FakeTransport;
 
 const TENANT_A = "tenant-biz-events-a";
 const TENANT_B = "tenant-biz-events-b";
-const ACCOUNT = "post@tsworkflow.com";
+const ACCOUNT = "konto@example.test";
 const identity = (tenantId: string): IdentityContext => ({
   person_id: "system", tenant_id: tenantId, memory_space_id: "business",
   session_id: `sess-events-${tenantId}`, device_id: "jarvis-core", channel: "api", auth_strength: "active"
