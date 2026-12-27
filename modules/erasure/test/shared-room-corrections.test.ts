@@ -147,7 +147,7 @@ describe("delte rom: motstridende utsagn merkes på begge sider", { timeout: 120
     }
   });
 
-  it("en persons eget forslag mot egen rad er ingen motstrid mellom personer; den andres rad om samme emne merkes av forslaget", async () => {
+  it("et forslag mot egen rad merker bare den egne; den andres rad om samme emne røres ikke", async () => {
     await tell(A, "shared", "noekkelskap", "Nøkkelskapet er tomt.");
     await tell(A, "shared", "noekkelskap", "Nøkkelskapet er fullt.", {}, "untrusted");
     const own = await items("shared", "noekkelskap");
@@ -157,7 +157,9 @@ describe("delte rom: motstridende utsagn merkes på begge sider", { timeout: 120
     await tell(A, "shared", "postkasse", "Postkassa står ved porten.");
     await tell(B, "shared", "postkasse", "Postkassa står ved porten.");
     expect(await tell(B, "shared", "postkasse", "Postkassa står ved døra.", {}, "untrusted")).toMatchObject({ op: "QUARANTINED_CONFLICT" });
-    expect((await items("shared", "postkasse")).map((x) => [x.owner, x.status, x.has_conflict])).toEqual([[A, "active", true], [B, "active", true], [B, "quarantined", true]]);
+    const posted = await items("shared", "postkasse");
+    expect(posted.map((x) => [x.owner, x.status, x.has_conflict])).toEqual([[A, "active", false], [B, "active", true], [B, "quarantined", false]]);
+    for (const row of posted) expect(await crossAudit(row.id)).toEqual([]);
   });
 
   it("en oppdatering av egen rad som går fra enighet til uenighet merker begge, også når den første retter", async () => {
@@ -184,12 +186,21 @@ describe("delte rom: motstridende utsagn merkes på begge sider", { timeout: 120
     expect((await items("shared", "sykkelbod")).map((x) => [x.owner, x.status, x.has_conflict])).toEqual([[A, "active", true], [B, "active", true]]);
   });
 
-  it("et ubetrodd forslag fra den andre merker begge; et forslag som kom før den første skrev, merkes ved godkjenningen", async () => {
+  it("et forslag i karantene merker ingen andres rad, uansett om det kom før eller etter; godkjenningen merker begge", async () => {
     const fact = await tell(A, "project", "parkering", "Parkering koster femti kroner.");
     const proposal = await tell(B, "project", "parkering", "Parkering er gratis for alle.", {}, "untrusted");
     expect(proposal).toMatchObject({ op: "ADD", status: "quarantined" });
-    expect((await items("project", "parkering")).map((x) => [x.owner, x.status, x.has_conflict])).toEqual([[A, "active", true], [B, "quarantined", true]]);
+    expect((await items("project", "parkering")).map((x) => [x.owner, x.has_conflict])).toEqual([[A, false], [B, false]]);
+    expect(await crossAudit(proposal.memory_item_id)).toEqual([]);
+    expect(await writer.promoteFromQuarantine(identity(B, "project"), "project", proposal.memory_item_id)).toBe(true);
+    expect((await items("project", "parkering")).map((x) => [x.owner, x.status, x.has_conflict])).toEqual([[A, "active", true], [B, "active", true]]);
     expect(await crossAudit(proposal.memory_item_id)).toMatchObject([{ payload: { conflicts_with: [fact.memory_item_id] } }]);
+
+    // Lav konfidens er også karantene, uansett kilde; en oppdatering av et ventende forslag merker heller ingen.
+    await tell(A, "project", "lading", "Ladingen er gratis.");
+    expect(await tell(B, "project", "lading", "Ladingen koster kanskje ti kroner.", { confidence: 0.2 })).toMatchObject({ op: "ADD", status: "quarantined" });
+    expect(await tell(B, "project", "lading", "Ladingen koster kanskje tjue kroner.", { confidence: 0.2 })).toMatchObject({ op: "UPDATE" });
+    expect((await items("project", "lading")).map((x) => [x.owner, x.status, x.has_conflict])).toEqual([[A, "active", false], [B, "quarantined", false]]);
 
     const early = await tell(B, "project", "skap", "Skapet er på rommet innerst.", {}, "untrusted");
     await tell(A, "project", "skap", "Skapet er ved inngangen.");
@@ -226,12 +237,16 @@ describe("delte rom: «glem» uten egen rad", { timeout: 120_000 }, () => {
     expect(await lastInvalidation(pending.memory_item_id)).toBeUndefined();
   });
 
-  it("den andres godkjente forslag om emnet merkes også", async () => {
-    await tell(A, "home", "brevlapp", "Lappen ligger på kjøleskapet.");
+  it("et godkjent forslag om emnet gjelder like mye: den andres «glem» merker begge radene, eierens «glem» tar med begge", async () => {
+    const main = await tell(A, "home", "brevlapp", "Lappen ligger på kjøleskapet.");
     const proposal = await tell(A, "home", "brevlapp", "Lappen ligger på benken.", {}, "untrusted");
     expect(await writer.promoteFromQuarantine(identity(A, "home"), "home", proposal.memory_item_id)).toBe(true);
-    expect(await forget(A, "home", "brevlapp")).toMatchObject({ op: "INVALIDATE" });
-    expect(await forget(B, "home", "brevlapp")).toEqual({ op: "CONFLICT_FLAGGED", memory_item_id: proposal.memory_item_id });
+    expect(await forget(B, "home", "brevlapp")).toMatchObject({ op: "CONFLICT_FLAGGED" });
+    expect((await items("home", "brevlapp")).map((x) => [x.status, x.has_conflict])).toEqual([["active", true], ["active", true]]);
+    expect(await forget(A, "home", "brevlapp")).toEqual({ op: "INVALIDATE", memory_item_id: main.memory_item_id });
+    expect((await items("home", "brevlapp")).map((x) => x.status)).toEqual(["invalidated", "invalidated"]);
+    for (const id of [main.memory_item_id, proposal.memory_item_id]) expect(await lastInvalidation(id)).toBe("owner_negation");
+    expect(await forget(B, "home", "brevlapp")).toBeNull();
   });
 
   it("personlige rom: verken motstrid eller «glem» rører andres rader", async () => {
@@ -273,12 +288,40 @@ function pausedWriter(): { writer: MemoryWriter; reached: Promise<void>; release
   return { writer: new MemoryWriter(pool, embeddings, extractor, policy), reached, release };
 }
 
-async function untilQueued(): Promise<void> {
+/** Venter til en lås av denne typen ikke er gitt: `advisory` = skrivingen står i kø, `transactionid` = den venter på en radlås. */
+async function untilWaiting(locktype: "advisory" | "transactionid"): Promise<void> {
   const deadline = Date.now() + 20_000;
-  while ((await rows<{ n: number }>("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"))[0]!.n === 0) {
-    if (Date.now() > deadline) throw new Error("skrivingen står ikke i kø");
+  while ((await rows<{ n: number }>("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = $1 AND NOT granted", [locktype]))[0]!.n === 0) {
+    if (Date.now() > deadline) throw new Error("skrivingen venter ikke på låsen");
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+}
+
+/** En gjenfinning som stopper rett etter «sist brukt»-oppdateringen, altså med de radene den tok fortsatt låst. */
+function pausedSearch(): { retriever: MemoryRetriever; reached: Promise<void>; release: () => void } {
+  let release!: () => void;
+  let arrive!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const reached = new Promise<void>((resolve) => { arrive = resolve; });
+  let held = false;
+  const pool = {
+    connect: async () => {
+      const client = await app.connect();
+      return {
+        query: async (text: string, values?: unknown[]) => {
+          const result = await client.query(text, values);
+          if (!held && text.includes("last_accessed_at = now()")) {
+            held = true;
+            arrive();
+            await released;
+          }
+          return result;
+        },
+        release: (err?: Error) => client.release(err)
+      } as unknown as pg.PoolClient;
+    }
+  } as unknown as pg.Pool;
+  return { retriever: new MemoryRetriever(pool, embeddings), reached, release };
 }
 
 describe("delte rom: samtidige skrivinger av samme emne", { timeout: 120_000 }, () => {
@@ -296,7 +339,7 @@ describe("delte rom: samtidige skrivinger av samme emne", { timeout: 120_000 }, 
         : kind === "godkjenning" ? writer.promoteFromQuarantine(identity(B, "shared"), "shared", proposal!.memory_item_id)
           : forget(B, "shared", subject);
       second.catch(() => undefined);
-      await untilQueued();
+      await untilWaiting("advisory");
     } finally {
       gate.release();
     }
@@ -305,6 +348,36 @@ describe("delte rom: samtidige skrivinger av samme emne", { timeout: 120_000 }, 
     const active = (await items("shared", subject)).filter((x) => x.status === "active");
     expect(active.map((x) => x.has_conflict)).toEqual(active.map(() => true));
     expect(active.length).toBe(kind === "glemsel" ? 1 : 2);
+  });
+
+  it("søkets «sist brukt»-oppdatering venter aldri på en rad en skriving holder, så søket og skrivingen kan ikke låse hverandre", async () => {
+    await tell(A, "home", "kokeplate", "Kokeplata står på fire.");
+    await tell(B, "home", "kokeplate", "Kokeplata står på fem.");
+    const counted = async (): Promise<number[]> =>
+      (await rows<{ n: number }>("SELECT access_count AS n FROM memory_items WHERE tenant_id = $1 AND space = 'home' AND split_part(subject, '#', 1) = 'kokeplate' ORDER BY owner_person_id", [T])).map((r) => r.n);
+    const before = await counted();
+    const gate = pausedWriter();
+    const search = pausedSearch();
+    const writing = gate.writer.apply(identity(B, "home"), { kind: "conversation", ref: `ses-${B}`, trust: "trusted" }, { space: "home", type: "semantic", subject: "kokeplate", content: "Kokeplata står på seks.", confidence: 0.9, entities: [] });
+    writing.catch(() => undefined);
+    let searching: Promise<Array<{ content: string }>> | undefined;
+    let waited: NodeJS.Timeout | undefined;
+    try {
+      await gate.reached; // skrivingen holder nå B sin rad og skal etterpå merke A sin
+      searching = search.retriever.search(identity(A, "home"), { spaces: ["home"], query: "Kokeplata", limit: 20 });
+      searching.catch(() => undefined);
+      await Promise.race([search.reached, new Promise((_, reject) => { waited = setTimeout(() => reject(new Error("søket venter på en rad skrivingen holder")), 10_000); })]);
+      gate.release();
+      await untilWaiting("transactionid"); // skrivingen venter på A sin rad, som søket holder
+    } finally {
+      clearTimeout(waited);
+      gate.release();
+      search.release();
+    }
+    await expect(writing).resolves.toMatchObject({ op: "UPDATE" });
+    expect((await searching!).map((r) => r.content)).toEqual(expect.arrayContaining(["Kokeplata står på fire.", "Kokeplata står på fem."]));
+    // Bare raden ingen skriving holdt ble talt.
+    expect((await counted()).map((n, i) => n - before[i]!)).toEqual([1, 0]);
   });
 });
 
@@ -393,6 +466,62 @@ describe("«glem» etter dagskonsolideringen", { timeout: 120_000 }, () => {
     const line = "Glem at vi har en kano.";
     script.set(line, (find) => [{ type: "episodic", subject: find("kano").subject, content: "Kanoen.", confidence: 0.9, op: "INVALIDATE" }]);
     expect(await say(A, "project", line)).toEqual([{ op: "INVALIDATE", memory_item_id: old }]);
+  });
+
+  /** Et episodisk faktum med fast dag, så et dagssammendrag for dagen tar det med. */
+  const episodic = async (person: string, space: MemorySpace, day: string, subject: string, content: string): Promise<string> =>
+    (await writer.apply(identity(person, space), { kind: "conversation", ref: `ses-${person}`, trust: "trusted" }, { space, type: "episodic", subject, content, confidence: 0.9, entities: [] }, { observedAt: `${day}T12:00:00Z` })).memory_item_id;
+  /** Uttrekket svarer «glem» på det viste faktumet som inneholder `needle`. */
+  const forgetting = (line: string, needle: string): void => {
+    script.set(line, (find) => [{ type: "episodic", subject: find(needle).subject, content: `${needle}.`, confidence: 0.9, op: "INVALIDATE" }]);
+  };
+
+  it("bøyde former finner det arkiverte faktumet, det best passende vises først, og høyst seks vises", async () => {
+    const day = "2026-02-12";
+    const canoe = await episodic(A, "project", day, "farkost", "Jeg har en kano ved brygga.");
+    for (let n = 1; n <= 8; n += 1) await episodic(A, "project", day, `brygge.${n}`, `Brygge nummer ${n} ble malt.`);
+    // Fra en annen dag: ugyldiggjort av konsolideringen, men ikke med i noe sammendrag, så den kan aldri reaktiveres og tar ingen plass.
+    await episodic(A, "project", "2026-02-11", "naust", "Jeg har en kano ved den gamle brygga i naustet.");
+    await consolidate("project", day);
+    const line = "Kanoen ved brygga er solgt, så glem den.";
+    forgetting(line, "kano");
+    expect(await say(A, "project", line)).toEqual([{ op: "INVALIDATE", memory_item_id: canoe }]);
+    const archived = seen.get(line)!.filter((h) => h.archived);
+    expect(archived).toHaveLength(6);
+    expect(archived[0]!.content).toContain("kano");
+    expect(archived.map((h) => h.content).filter((c) => c.includes("naustet"))).toEqual([]);
+  });
+
+  it("emnets deler og ord langt ute i en ytring finner det arkiverte faktumet", async () => {
+    const day = "2026-02-14";
+    const dog = await episodic(A, "home", day, "hund.navn", "Han heter Balder.");
+    const bike = await episodic(A, "home", day, "sykkel", "Jeg har en gul sykkel.");
+    await consolidate("home", day);
+    const named = "Glem navnet på hunden.";
+    forgetting(named, "Balder");
+    expect(await say(A, "home", named)).toEqual([{ op: "INVALIDATE", memory_item_id: dog }]);
+    const long = "I går kveld ryddet vi lenge i garasjen sammen med naboene, ungene lekte ute, middagen ble sen, det regnet, og forresten: sykkelen er solgt, så glem den.";
+    forgetting(long, "sykkel");
+    expect(await say(A, "home", long)).toEqual([{ op: "INVALIDATE", memory_item_id: bike }]);
+  });
+
+  it("«glem» tar med et godkjent forslag om emnet og føres på den arkiverte hovedraden, uten å merke andre", async () => {
+    const day = "2026-02-16";
+    const painted = await episodic(A, "business", day, "maling", "Jeg har malt trappa blå.");
+    await episodic(B, "business", day, "innom", "Jeg var innom i dag.");
+    await consolidate("business", day);
+    const proposal = await writer.apply(identity(A, "business"), { kind: "tool", ref: `memory.propose:ses-${A}`, trust: "untrusted" }, { space: "business", type: "episodic", subject: "maling", content: "Trappa er malt grønn.", confidence: 0.9, entities: [] });
+    expect(await writer.promoteFromQuarantine(identity(A, "business"), "business", proposal.memory_item_id)).toBe(true);
+    const door = await episodic(B, "business", day, "maling", "Jeg har malt døra rød.");
+
+    expect(await forget(A, "business", "maling", "episodic")).toEqual({ op: "INVALIDATE", memory_item_id: proposal.memory_item_id });
+    expect(await lastInvalidation(painted)).toBe("owner_negation");
+    expect((await crossAudit(door)).map((a) => a.type)).not.toContain("memory.cross_person_negation");
+    const scope: ErasureScope = { type: "person", tenant_id: T, person_id: B };
+    const result = await svc.executeErasure({ scope, requestId: `req-rom-${randomUUID()}`, identity: identity(A, "personal") });
+    expect(result.status, result.error).toBe("completed");
+    const state = await rows<{ id: string; status: string }>("SELECT memory_item_id AS id, status FROM memory_items WHERE memory_item_id = ANY($1)", [[painted, proposal.memory_item_id]]);
+    expect(Object.fromEntries(state.map((x) => [x.id, x.status]))).toEqual({ [painted]: "invalidated", [proposal.memory_item_id]: "invalidated" });
   });
 });
 

@@ -9,6 +9,7 @@ import { normalizeKeywords, type ExistingMemoryHint, type ExtractionAdapter, typ
 import { withMemoryTransaction } from "./spaces.ts";
 import { compileMemoryProfile } from "./profile.ts";
 import { ownerSupport } from "./owner-support.ts";
+import { orTsQuery, queryTerms } from "./query-terms.ts";
 import { excludedFromSummaries } from "./resensitize-sweep.ts";
 import { hasPgVector, similaritySql, upsertVector, vectorArg } from "./vectors.ts";
 
@@ -102,6 +103,8 @@ const PERSON_SUFFIX = /#person-[0-9a-f]{12}$/;
 const SUBJECT_SUFFIXES = /(?:#person-[0-9a-f]{12}|#quarantined-[0-9a-f]{8})+$/;
 /** Flest arkiverte (konsoliderte) egne fakta uttrekket får se når ytringen nevner dem. */
 const ARCHIVED_HINT_LIMIT = 6;
+/** Arkivsøket bruker alle innholdsordene i ytringen, ikke bare søkets første få. */
+const ARCHIVE_TERM_LIMIT = 48;
 
 const TRIVIAL_WORD = /^(hei+|hallo|heisann|hey|yo|takk|tusen|skal|du|ha|ok+|okei|okay|ja|nei|jepp|nope|greit|flott|bra|supert|perfekt|fint|hade|det|god|natt|morgen|morn|stopp|avbryt|hm+|æh+|eh+|mm+|ja+|nei+|jo)$/iu;
 
@@ -295,24 +298,33 @@ export class MemoryWriter {
     if ((raised.rowCount ?? 0) > 0) await writeAudit(client, identity, { type: "memory.episode_floor", payload: { episode_ids: ids, sensitivity: level } });
   }
 
-  /** D-386: eierens negasjon («glem at …», «ikke lenger …») invaliderer det aktive minnet for (type, subject). Uten egen aktiv rad: se `forgetWithoutActiveRow`. Null når det ikke finnes noe å gjøre. */
+  /**
+   * D-386: eierens negasjon («glem at …», «ikke lenger …») invaliderer de egne aktive minnene for (type, subject): hovedraden og godkjente forslag om samme emne (`#quarantined-`-søsken), som gjelder like mye.
+   * Uten egen aktiv hovedrad: se `forgetWithoutActiveRow`. Null når det ikke finnes noe å gjøre.
+   */
   async invalidateBySubject(identity: IdentityContext, space: MemorySpace, type: MemoryType, subject: string, reason: string, opts: { utteranceEpisodeId?: string; erasureMark?: ErasureMark } = {}): Promise<ApplyOutcome | null> {
-    const row = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
+    const current = await withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
       const own = await this.ownSubject(client, identity, space, type, subject);
       return (await client.query(
-        "SELECT memory_item_id FROM memory_items WHERE tenant_id = $1 AND space = $2 AND type = $3 AND subject = $4 AND owner_person_id = $5 AND status = 'active'",
+        `SELECT memory_item_id, subject = $4 AS main FROM memory_items
+          WHERE tenant_id = $1 AND space = $2 AND type = $3 AND owner_person_id = $5 AND status = 'active' AND (subject = $4 OR starts_with(subject, $4 || '#quarantined-'))
+          ORDER BY subject = $4 DESC, created_at`,
         [identity.tenant_id, space, type, own, identity.person_id]
-      )).rows[0] as { memory_item_id: string } | undefined;
+      )).rows as Array<{ memory_item_id: string; main: boolean }>;
     });
-    if (row) return this.invalidate(identity, space, row.memory_item_id, reason, opts);
-    return this.forgetWithoutActiveRow(identity, space, type, subject, reason, opts);
+    const outcomes: ApplyOutcome[] = [];
+    for (const row of current) outcomes.push(await this.invalidate(identity, space, row.memory_item_id, reason, opts));
+    if (current.some((r) => r.main)) return outcomes[0]!;
+    // Hovedraden kan alt være ugyldiggjort (arkivert): glemselen føres på den også. Andres rader merkes bare når personen ikke hadde noe gjeldende om emnet.
+    const rest = await this.forgetWithoutActiveRow(identity, space, type, subject, reason, { ...opts, flagOthers: current.length === 0 });
+    return outcomes[0] ?? rest;
   }
 
   /**
    * «Glem» uten egen aktiv rad. Har personen en egen rad som allerede er ugyldiggjort (f.eks. konsolidert inn i et dagssammendrag), revideres glemselen, så en senere sletting av andre i samme sammendrag aldri reaktiverer den.
    * I et delt rom merkes andres aktive fakta om emnet som omstridt - de ugyldiggjøres aldri herfra. Begge deler er synlig utfall og revisjon, aldri et stille tomt svar.
    */
-  private async forgetWithoutActiveRow(identity: IdentityContext, space: MemorySpace, type: MemoryType, subject: string, reason: string, opts: { utteranceEpisodeId?: string; erasureMark?: ErasureMark }): Promise<ApplyOutcome | null> {
+  private async forgetWithoutActiveRow(identity: IdentityContext, space: MemorySpace, type: MemoryType, subject: string, reason: string, opts: { utteranceEpisodeId?: string; erasureMark?: ErasureMark; flagOthers: boolean }): Promise<ApplyOutcome | null> {
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
       await enterErasureFence(client, identity.tenant_id, opts.erasureMark);
       await this.lockSharedSubject(client, identity.tenant_id, space, type, subject);
@@ -321,7 +333,7 @@ export class MemoryWriter {
         "SELECT memory_item_id, sensitivity FROM memory_items WHERE tenant_id = $1 AND space = $2 AND type = $3 AND subject = $4 AND owner_person_id = $5 AND status = 'invalidated'",
         [identity.tenant_id, space, type, own, identity.person_id]
       )).rows[0] as { memory_item_id: string; sensitivity: ItemSensitivity } | undefined;
-      const others = await this.rowsOfOthers(client, identity, space, type, subject);
+      const others = opts.flagOthers ? await this.rowsOfOthers(client, identity, space, type, subject) : [];
       if (gone) await writeAudit(client, identity, { type: "memory.invalidate", payload: { memory_item_id: gone.memory_item_id, reason } });
       if (others.length > 0) {
         await this.markContested(client, identity.tenant_id, others.map((o) => o.memory_item_id));
@@ -365,8 +377,8 @@ export class MemoryWriter {
   }
 
   /**
-   * Etter at en persons rad er skrevet i et delt rom: sier andres aktive fakta om emnet noe annet, merkes BEGGE sider og det revideres (bare id-er). Sier uttrekket uttrykkelig at utsagnet ikke motsier noe
-   * (`contradicts_existing: false`), merkes det ikke - med mindre emnet alt har et merke som ikke er løst.
+   * Etter at en persons rad er skrevet (eller godkjent) som gjeldende i et delt rom: sier andres aktive fakta om emnet noe annet, merkes BEGGE sider og det revideres (bare id-er). Sier uttrekket uttrykkelig at
+   * utsagnet ikke motsier noe (`contradicts_existing: false`), merkes det ikke - med mindre emnet alt har et merke som ikke er løst.
    */
   private async flagAcrossPersons(client: pg.PoolClient, identity: IdentityContext, space: MemorySpace, itemId: string, written: Pick<MemoryCandidate, "type" | "subject" | "content" | "contradicts_existing">): Promise<void> {
     const differing = (await this.rowsOfOthers(client, identity, space, written.type, written.subject)).filter((o) => normalized(o.content) !== normalized(written.content));
@@ -413,42 +425,41 @@ export class MemoryWriter {
       for (const r of await this.semanticNeighbours(identity, space, text)) pick(r);
       for (const x of [...scored].sort((a, b) => b.overlap - a.overlap || a.index - b.index).filter((x) => x.overlap > 0).slice(0, 12)) pick(x.r);
       for (const x of scored.slice(0, 12)) pick(x.r);
-      const named = (r: ExistingMemoryHint): number => [...tokens(`${r.subject} ${r.content}`)].filter((t) => wanted.has(t)).length;
-      return [...[...picked.values()].slice(0, 24), ...(await this.archivedHints(identity, space, wanted, named))];
+      return [...[...picked.values()].slice(0, 24), ...(await this.archivedHints(identity, space, text))];
     } catch {
       return [];
     }
   }
 
   /**
-   * Personens egne fakta som nattkonsolideringen har lagt inn i et dagssammendrag, og som ytringen nevner. Uttrekket må få se dem: `INVALIDATE` godtas bare for viste emner, så ellers kan et arkivert faktum aldri «glemmes».
+   * Personens egne fakta som nattkonsolideringen har lagt inn i et dagssammendrag, og som deler ord med ytringen. Uttrekket må få se dem: `INVALIDATE` godtas bare for viste emner, så ellers kan et arkivert faktum aldri «glemmes».
    * Bare rader der SISTE ugyldiggjøring var konsolideringen (en glemt eller avvist verdi vises aldri igjen).
+   * Søket er norsk fulltekst (ordstammer, så bøyde former treffer) over HELE historikken, med emnets deler søkbare hver for seg; de beste treffene vises først.
    */
-  private async archivedHints(identity: IdentityContext, space: MemorySpace, words: Set<string>, named: (r: ExistingMemoryHint) => number): Promise<ExistingMemoryHint[]> {
-    if (words.size === 0) return [];
-    // Ordene har bare bokstaver og tall (ingen LIKE-jokertegn). Stor forbokstav tas med for baser der `lower()` ikke dekker æøå. Søket går over HELE historikken (ikke bare de nyeste radene).
-    const patterns = [...words].flatMap((w) => [`%${w}%`, `%${w.charAt(0).toUpperCase()}${w.slice(1)}%`]);
+  private async archivedHints(identity: IdentityContext, space: MemorySpace, text: string): Promise<ExistingMemoryHint[]> {
+    const query = orTsQuery(queryTerms(text, ARCHIVE_TERM_LIMIT));
+    if (query === "") return [];
     return withMemoryTransaction(this.pool, identity.tenant_id, [space], async (client) => {
       const rows = (await client.query(
         `SELECT m.memory_item_id, m.type, m.subject, m.content, m.sensitivity, m.keywords, (SELECT array_agg(p.subject || ' ' || p.content) FROM memory_versions p WHERE p.memory_item_id = m.memory_item_id) AS previous
            FROM memory_items m
+          CROSS JOIN LATERAL (SELECT m.fts || to_tsvector('norwegian', translate(m.subject, '._', '  ')) AS doc) AS d
           WHERE m.tenant_id = $1 AND m.space = $2 AND m.owner_person_id = $3 AND m.status = 'invalidated' AND m.trust_level <> 'untrusted'
-            AND lower(m.subject || ' ' || m.content) LIKE ANY($4::text[])
+            AND d.doc @@ to_tsquery('norwegian', $4)
             AND EXISTS (SELECT 1 FROM summaries s WHERE s.tenant_id = m.tenant_id AND s.space = m.space AND m.memory_item_id = ANY(s.evidence_item_ids))
-          ORDER BY (SELECT count(*) FROM unnest($4::text[]) AS w WHERE lower(m.subject || ' ' || m.content) LIKE w) DESC, m.updated_at DESC
+          ORDER BY ts_rank(d.doc, to_tsquery('norwegian', $4)) DESC, m.updated_at DESC
           LIMIT 200`,
-        [identity.tenant_id, space, identity.person_id, patterns]
+        [identity.tenant_id, space, identity.person_id, query]
       )).rows as Array<ExistingMemoryHint & { memory_item_id: string }>;
-      const mentioned = rows.map((r) => ({ r, n: named(r) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n);
-      if (mentioned.length === 0) return [];
+      if (rows.length === 0) return [];
       const last = (await client.query(
         `SELECT DISTINCT ON (payload->>'memory_item_id') payload->>'memory_item_id' AS id, payload->>'reason' AS reason FROM audit_events
           WHERE tenant_id = $1 AND type = 'memory.invalidate' AND payload->>'memory_item_id' = ANY($2::text[])
           ORDER BY payload->>'memory_item_id', audit_id DESC`,
-        [identity.tenant_id, mentioned.map((x) => x.r.memory_item_id)]
+        [identity.tenant_id, rows.map((r) => r.memory_item_id)]
       )).rows as Array<{ id: string; reason: string }>;
       const consolidated = new Set(last.filter((a) => a.reason === "consolidated_into_daily_summary").map((a) => a.id));
-      return mentioned.filter((x) => consolidated.has(x.r.memory_item_id)).slice(0, ARCHIVED_HINT_LIMIT).map(({ r }) => ({
+      return rows.filter((r) => consolidated.has(r.memory_item_id)).slice(0, ARCHIVED_HINT_LIMIT).map((r) => ({
         type: r.type, subject: r.subject.replace(PERSON_SUFFIX, ""), content: r.content,
         ...(r.sensitivity ? { sensitivity: r.sensitivity } : {}), keywords: r.keywords ?? null, previous: r.previous ?? null, archived: true
       }));
@@ -488,6 +499,8 @@ export class MemoryWriter {
     // Vektoren beregnes FØR skrivetransaksjonen (se `tryEmbed`); personsuffikset på et emne tas ikke med i teksten.
     const vector = await this.tryEmbed(`${candidate.subject.replace(PERSON_SUFFIX, "")} ${candidate.content}`);
     let raisedToSpecial = false;
+    // Sann når skrivingen etterlot en GJELDENDE (aktiv) rad. Et forslag i karantene sier ingenting som gjelder ennå.
+    let wroteActive = false;
     const write = async (client: pg.PoolClient): Promise<ApplyOutcome> => {
       // Raden slås opp KUN blant personens egne: en annen persons rad skal aldri oppdateres, aktiveres eller trekkes tilbake herfra. Emnet er unikt per (tenant, rom, type) på tvers av personer, så eier en annen det, får personen sitt eget emne.
       candidate = { ...candidate, subject: await this.ownSubject(client, identity, space, candidate.type, candidate.subject) };
@@ -559,6 +572,7 @@ export class MemoryWriter {
         if (status === "quarantined" && (await queueFull())) return dropped();
         const id = await this.insertItem(client, identity, space, candidate, sourceId, observedAt, source.trust, status, meta.evidenceEpisodeId);
         if (status === "active") {
+          wroteActive = true;
           await this.writeVector(client, identity.tenant_id, space, "item", id, vector);
           await this.linkEntities(client, identity.tenant_id, space, id, candidate);
         }
@@ -643,6 +657,7 @@ export class MemoryWriter {
       // (active/quarantined) beholder sin EKSISTERENDE status UENDRET her - en vanlig oppdatering av et quarantined faktum forfremmer det ALDRI stille til
       // active (§"aldri automatisk" i `promoteFromQuarantine()` sin klassekommentar gjelder identisk for denne grenen, ikke bare den eksplisitte godkjenningsveien).
       const newStatus = row.status === "invalidated" || trustedOverride ? "active" : row.status;
+      wroteActive = newStatus === "active";
       // Bare en AKTIV rad er en gjeldende sannhet som kan motsies: å overstyre en karantenert, avvist eller trukket rad er ingen motstrid, og heller ikke identisk innhold.
       const conflict = row.status !== "active" || sameContent ? false : (candidate.contradicts_existing ?? true);
 
@@ -704,7 +719,8 @@ export class MemoryWriter {
       await enterErasureFence(client, identity.tenant_id, mark);
       await this.lockSharedSubject(client, identity.tenant_id, space, candidate.type, candidate.subject);
       const written = await write(client);
-      if (written.op === "ADD" || written.op === "UPDATE" || written.op === "QUARANTINED_CONFLICT") await this.flagAcrossPersons(client, identity, space, written.memory_item_id, candidate);
+      // Bare en gjeldende rad kan motsi andres: et forslag i karantene merker ingen (godkjenningen gjør det).
+      if (wroteActive) await this.flagAcrossPersons(client, identity, space, written.memory_item_id, candidate);
       // WP-SECFIX5b: episoden av samme ytring får minst faktumets nivå (i SAMME transaksjon), så ordene ikke går til en skymodell etter at faktumet er glemt. Uttrekket oppgir episoden; `memory.propose` finner øktens
       // episoder som støtter innholdet.
       const proposed = source.kind === "tool" && source.ref.startsWith("memory.propose");
