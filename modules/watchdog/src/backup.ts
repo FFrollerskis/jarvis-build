@@ -36,12 +36,20 @@ const TIER1_TABLES = [
   // WP-MC4b (HF3 MC-4 del b, migrasjon 167/168): KONFIGURASJONEN som strammer sikkerheten følger med i backup/restore, ellers ville en restore stille løse den: de versjonerte lock-tersklene (`org_lock_policies`; uten dem faller en skjerpet organisasjon tilbake til kode-standarden),
   // gjenopprettingskontaktene (pekere, aldri verdier) og succession-oppsettet (aktivering og custodians). Selve forløpene (`recovery_requests`, godkjenninger, varsler, `succession_capabilities`, `approval_prompt_events`) er flyktig bevis med revisjonsloggen (`audit_events`) som varig spor: en restore starter uten åpne forløp (fail closed).
   "org_lock_policies", "recovery_contacts", "succession_tenants", "succession_custodians",
-  // WP-MC6b (HF3 §7, migrasjon 181/182): AI-grensen følger med, ellers ville en restore stille åpne igjen det eieren har nektet (`org_model_policies`, append-only) og miste registerets godkjenninger og underdatabehandlerne (se `MIGRATION_SEEDED_TABLES`).
+  // WP-MC6b (HF3 §7, migrasjon 181/182): AI-grensen følger med, ellers ville en restore stille åpne igjen det eieren har nektet (`org_model_policies`, append-only) og miste registerets godkjenninger og underdatabehandlerne (se `isSeededStartRow`).
   "org_model_policies", "model_provider_registry", "subprocessors"
 ];
 
-/** WP-MC6b: startradene (versjon 1) legges av migrasjon 183 også i en fersk database og kan ikke slettes (append-only), så restoren hopper over rader som alt finnes; senere versjoner lastes. Kun disse to tabellene. */
-const MIGRATION_SEEDED_TABLES: ReadonlySet<string> = new Set(["model_provider_registry", "subprocessors"]);
+/**
+ * WP-MC6b: startradene (versjon 1, `changed_by` = `system:seed`) legges av migrasjon 183 også i en fersk database og kan ikke slettes (append-only): restoren hopper over akkurat dem når de alt finnes. Alt annet som
+ * kolliderer (en nyere versjon, en rad eieren selv har lagt) stopper restoren høyt, ellers kunne en tilbakekalling forsvinne stille. En senere migrasjon som legger versjon 2 eller høyere må oppdatere regelen.
+ */
+const SEEDED_VERSION_COLUMNS: ReadonlyMap<string, string> = new Map([["model_provider_registry", "registry_version"], ["subprocessors", "version"]]);
+
+function isSeededStartRow(table: string, row: Record<string, unknown>): boolean {
+  const column = SEEDED_VERSION_COLUMNS.get(table);
+  return column !== undefined && row[column] === 1 && row["changed_by"] === "system:seed";
+}
 
 /** Navn fra katalogen/den faste tabelllisten: kun enkle identifikatorer interpoleres i SQL (aldri data fra backupfilene). */
 const SIMPLE_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
@@ -172,7 +180,7 @@ export class BackupService {
           const cols = Object.keys(row);
           await client.query(
             `INSERT INTO ${table} (${cols.join(",")}) OVERRIDING SYSTEM VALUE
-             VALUES (${cols.map((_, i) => `$${i + 1}`).join(",")})${MIGRATION_SEEDED_TABLES.has(table) ? " ON CONFLICT DO NOTHING" : ""}`,
+             VALUES (${cols.map((_, i) => `$${i + 1}`).join(",")})${isSeededStartRow(table, row) ? " ON CONFLICT DO NOTHING" : ""}`,
             cols.map((c) => {
               const v = row[c];
               if (Array.isArray(v) && arrayColumns.has(c)) return v;
