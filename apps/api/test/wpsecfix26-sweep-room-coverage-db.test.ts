@@ -356,7 +356,8 @@ describe("minnesveipene", () => {
     const stale = await remember(tenant, "business", "preference", "noe.f", "Eieren liker kaffe lima.");
     await admin.query("DELETE FROM memory_profiles WHERE tenant_id = $1 AND space = 'home'", [tenant]);
     await admin.query("UPDATE memory_items SET status = 'invalidated' WHERE memory_item_id = $1", [stale]);
-    await admin.query("INSERT INTO memory_profiles (tenant_id, space, content, version, source_item_ids) VALUES ($1, 'project', 'gammel profil', 1, '{}')", [tenant]);
+    // `business` har både et ugyldiggjort minne og en foreldet profil (to tabeller, ett besøk); `project` har bare profilen.
+    await admin.query("INSERT INTO memory_profiles (tenant_id, space, content, version, source_item_ids) VALUES ($1, 'business', 'gammel profil', 1, '{}'), ($1, 'project', 'gammel profil', 1, '{}')", [tenant]);
     const expected = await pairsToVisit([["memory_items", "space"], ["memory_profiles", "space"]]);
     const summary = await runMemoryProfileSweepForAllTenants(app);
     expect(summary.failed).toEqual([]);
