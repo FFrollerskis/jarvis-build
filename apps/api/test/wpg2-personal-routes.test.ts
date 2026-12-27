@@ -62,6 +62,10 @@ describe("A: flagg AV - rutene og wiringen finnes ikke", () => {
     expect(wiring.deps?.actions?.domains.get("home")).toEqual({ toolId: "home-assistant", readAction: HOME_CRITICAL_READ_ACTION });
     expect([...(wiring.deps?.actions?.domains.keys() ?? [])]).toEqual(["home"]);
     const logged = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const all = homeAssistantTools();
+    const kept = wiring.filterTools(all);
+    expect(kept.every((d) => all.includes(d)), "filteret slipper gjennom de samme definisjonene, aldri omskrevne kopier").toBe(true);
+    logged.mockClear();
     expect(wiring.filterTools(homeAssistantTools()).map((d) => d.action)).toEqual(["list_states", "read_state", "light_set", "climate_set"]);
     // Loggen sier hva som faktisk ble fjernet der filteret kjører, ikke hva oppstartsloggen har til hensikt.
     expect(logged.mock.calls.map((c) => JSON.parse(String(c[0])))).toEqual([{ msg: "personal_twin_legacy_removed", removed: ["home-assistant.lock_set", "home-assistant.alarm_set"] }]);
