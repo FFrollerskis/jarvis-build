@@ -149,6 +149,13 @@ describe("sletting av forpliktelser", () => {
         expect(rows[0]!.n).toBeGreaterThan(0);
       }, { timeout: 10_000, interval: 50 });
       expect(settled).toBe(false);
+      // The fence is the FIRST statement: while waiting, the command holds no write lock on any engine table (a fence taken after the writes would).
+      const writing = await db.adminPool.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_locks l WHERE l.locktype = 'relation' AND l.mode = 'RowExclusiveLock' AND l.relation = ANY($1::regclass[])
+           AND l.pid IN (SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)`,
+        [[...TABLES]]
+      );
+      expect(writing.rows[0]!.n).toBe(0);
       await blocker.query("COMMIT");
       await expect(pending).resolves.toMatchObject({ ok: true });
     } finally {
