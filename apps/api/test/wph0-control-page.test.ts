@@ -342,6 +342,16 @@ describe("atferd: handlinger", () => {
     await page.waitFor(() => page.byId("status").history.some((t) => t.includes("Avvist: enheten/grantet er ikke gyldig (grant_expired)")), "identitetsavslag vises");
   });
 
+  it("ubekreftet utfall (409 outcome_unconfirmed) vises som ukjent, aldri som «ikke utført»", async () => {
+    const page = runPage(SERVED, baseRoute(({ path }) => path === "/executive/mutate" ? { status: 409, body: { error: "outcome_unconfirmed", reason: "postcondition_unverified:ledger_finalize_failed" } } : undefined));
+    await loaded(page);
+    button(page, "integration.freeze:github").dispatch("click");
+    await page.waitFor(() => page.byId("confirm-dialog").open, "dialogen åpnes");
+    closeDialog(page, "ok");
+    await page.waitFor(() => page.byId("status").history.some((t) => t.startsWith("Utfall ukjent")), "ukjent utfall vises");
+    expect(page.byId("status").history.some((t) => t.startsWith("Ikke utført"))).toBe(false);
+  });
+
   it("en handling mot en rute utenfor kontrakten utføres aldri - ingen dialog, ingen fetch", async () => {
     const withRogue = report("integration", "WARN", { actions: [freeze, rogue] });
     const page = runPage(SERVED, baseRoute(({ path, body }) => path === "/control/center" && body["center"] === "integration" ? { body: { ok: true, data: { found: true, summary_no: "s", explanation_no: "e", report: withRogue } } } : undefined));

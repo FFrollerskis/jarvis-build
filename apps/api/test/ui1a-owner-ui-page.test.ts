@@ -484,7 +484,8 @@ describe("EN FORESPØRSEL PER HANDLING: dobbeltklikk, nye nøkler, ingen automat
     ["502 uten kropp", { status: 502, body: {} }],
     ["503 uten kjent årsak", { status: 503, body: { error: "unavailable" } }],
     ["200 uten ok:true", { status: 200, body: {} }],
-    ["200 med ok:false", { status: 200, body: { ok: false } }]
+    ["200 med ok:false", { status: 200, body: { ok: false } }],
+    ["409 outcome_unconfirmed", { status: 409, body: { error: "outcome_unconfirmed", reason: "postcondition_unverified:ledger_finalize_failed" } }]
   ] as Array<[string, FetchAnswer]>)("%s på en skriving regnes som UKJENT utfall (aldri «feilet»): lås og ett kall", async (_name, answer) => {
     const b = await ready({ override: (call) => (call.path === SUBSCRIBE ? answer : undefined) });
     await subscribeAndConfirm(b.page);
