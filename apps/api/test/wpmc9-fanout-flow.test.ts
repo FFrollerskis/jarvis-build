@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { BusinessEventSyncService, BusinessService, OpenLoopService, runBusinessEventSyncForAllTenants, runBusinessWeeklyBriefForAllTenants } from "@jarvis/business";
@@ -44,7 +45,7 @@ const seedFinding = (tenant: string, eventId: string): Promise<unknown> => db.ad
 );
 /** Avstemmingssveipet slik `main.ts` komponerer det: tjenesten med eier-varsleren (eierens identitet på primærtenanten). */
 const reconcileSweep = (gateway: ToolGateway, failures?: Parameters<typeof runFinanceReconciliationForAllTenants>[2]) =>
-  runFinanceReconciliationForAllTenants(db.app, new FinanceReconciliationService(db.app, { notifier: financeAlertNotifier(gateway, () => ownerIdentity) }), failures);
+  runFinanceReconciliationForAllTenants(db.app, new FinanceReconciliationService(db.app, { notifier: financeAlertNotifier(gateway, () => ownerIdentity, "off") }), failures);
 
 let db: Mc3Db;
 const cleanups: Array<() => void> = [];
@@ -246,7 +247,7 @@ describe("finansavstemmingens varsel: eieren varsles også for andre orger enn p
     const calls: Array<{ tool_id: string; parameters: unknown; idempotency_key?: string }> = [];
     let ok = false;
     const gateway = { execute: async (input: { tool_id: string; parameters: unknown; idempotency_key?: string }) => { calls.push(input); return ok ? { ok: true } : { ok: false, reason: "org_runtime_scope_mismatch" }; } };
-    const alert = financeAlertNotifier(gateway as never, () => ownerIdentity);
+    const alert = financeAlertNotifier(gateway as never, () => ownerIdentity, "off");
     await expect(alert.notify({ run_id: "run-1", text: "a".repeat(5000) } as never)).rejects.toThrow("notify_failed:org_runtime_scope_mismatch");
     ok = true;
     await expect(alert.notify({ run_id: "run-2", text: "kort" } as never)).resolves.toBeUndefined();
@@ -266,7 +267,7 @@ describe("finansvarselet når kanalen ikke er satt opp: ekte gateway og ekte Tel
     const policy = new PolicyGateway({ devices: { approverFor: async () => undefined }, nonces: { consume: async () => true }, killSwitch: new KillSwitch(), authority: { owner_person_id: OWNER, owner_tenants: OWNER_TENANTS } });
     const gateway = new ToolGateway(db.app, policy, secrets);
     gateway.register(firstWaveTools({ telegram: new TelegramTransport(() => secrets.get("JARVIS_TELEGRAM_CHAT_ID")) }).find((d) => d.tool_id === "telegram" && d.action === "notify")!);
-    const alert = financeAlertNotifier(gateway, () => ownerIdentity);
+    const alert = financeAlertNotifier(gateway, () => ownerIdentity, "off");
     let run = 0;
     const outcome = async (): Promise<[boolean, string]> => {
       const error = await alert.notify({ tenant_id: A, run_id: `run-channel-${++run}`, text: "syntetisk" }).then(() => undefined, (e: Error) => e);
@@ -280,6 +281,46 @@ describe("finansvarselet når kanalen ikke er satt opp: ekte gateway og ekte Tel
     expect(await outcome()).toEqual([true, "notify_not_configured:tool_failed:telegram_chat_id_not_configured"]);
     unreachable.add("JARVIS_TELEGRAM_CHAT_ID");
     expect(await outcome()).toEqual([false, "notify_failed:tool_failed:telegram_chat_id_not_configured"]);
+  });
+
+  it("med org-hvelvet i enforce er et NEKTET oppslag aldri «ikke satt opp»; chat-id-en måles fortsatt av den eldre leseren (ekte vault v2-resolver)", async () => {
+    const tenant = "t-mc9f-notify";
+    const unregistered = "t-mc9f-notify-legacy";
+    await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'person')", [tenant]);
+    // Registrert ref for Telegram-tokenet der bare planlagte jobber får lese: et interaktivt kall nektes i enforce, og den eldre leseren har ingen verdi (`secretPresence` svarer «mangler»).
+    await new SecretRefRegistry(db.admin).register({
+      tenant_id: tenant, environment: "dev", purpose: "payments", connector_id: "telegram", credential_ref: "JARVIS_TELEGRAM_TOKEN",
+      vault_locator: `orgs/${tenant}/dev/K_TELEGRAM`, risk_class: "B", allowed_job_classes: ["scheduled"], last_rotated_at: new Date().toISOString()
+    }, ACTOR);
+    const values = new Map<string, string>();
+    const secrets = {
+      name: "t",
+      get: async (ref: string): Promise<string | null> => values.get(ref) ?? null,
+      presence: async (ref: string): Promise<"present" | "absent" | "unknown"> => (values.has(ref) ? "present" : "absent")
+    };
+    const vault = await startVaultV2({ pool: db.app, processKind: "api", env: { JARVIS_MC_VAULT_V2: "enforce", JARVIS_ENV: "dev", INFISICAL_ENV: "dev" }, signals: new RecordingVaultSignalSink(), log: () => undefined });
+    cleanups.push(() => vault.dispose());
+    const policy = new PolicyGateway({ devices: { approverFor: async () => undefined }, nonces: { consume: async () => true }, killSwitch: new KillSwitch(), authority: { owner_person_id: OWNER, owner_tenants: [tenant, unregistered] } });
+    const gateway = new ToolGateway(db.app, policy, secrets, undefined, undefined, { ...vault.gateway });
+    gateway.register(firstWaveTools({ telegram: new TelegramTransport(() => secrets.get("JARVIS_TELEGRAM_CHAT_ID")) }).find((d) => d.tool_id === "telegram" && d.action === "notify")!);
+    let run = 0;
+    const outcome = async (mode: "off" | "enforce", as = tenant): Promise<[boolean, string]> => {
+      const alert = financeAlertNotifier(gateway, () => ({ ...ownerIdentity, tenant_id: as }), mode);
+      const error = await alert.notify({ tenant_id: A, run_id: `run-vault-${++run}`, text: "syntetisk" }).then(() => undefined, (e: Error) => e);
+      return [error instanceof FinanceAlertChannelNotConfiguredError, error?.message ?? "sendt"];
+    };
+    expect(await outcome("enforce")).toEqual([false, "notify_failed:credential_unavailable"]);
+    // Kontrast (samme avslag uten modusen): svaret ville vært lest som «ikke satt opp», varselet ville aldri gitt `gave_up`.
+    expect(await outcome("off")).toEqual([true, "notify_not_configured:credential_unavailable"]);
+    // En tenant uten registrert ref (eldre leser) i enforce: token finnes, chat-id mangler -> det er en MÅLT «finnes ikke».
+    values.set("JARVIS_TELEGRAM_TOKEN", "syntetisk-verdi");
+    await db.admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'person')", [unregistered]);
+    expect(await outcome("enforce", unregistered)).toEqual([true, "notify_not_configured:tool_failed:telegram_chat_id_not_configured"]);
+  });
+
+  it("api-komposisjonen gir varsleren hvelvets modus", () => {
+    const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+    expect(main).toContain("notifier: financeAlertNotifier(toolGateway, () => ownerIdentity as never, vaultV2.mode)");
   });
 });
 

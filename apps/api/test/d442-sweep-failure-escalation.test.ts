@@ -324,7 +324,7 @@ describe("D-442: main.ts forkaster aldri et sveipresultat (kildenivå-vakt, main
     expect(calls.length).toBeGreaterThanOrEqual(19);
     const unescalated = calls.filter(({ fn, stmt }) => {
       if (fn === "runBusinessWeeklyBriefForAllTenants") return false; // egen logikk, testet under
-      if (/\bfailures(?:, run)?\)/.test(stmt)) return false; // samleren sendes faktisk inn i sveipet (WP-K: evt. fulgt av kjøringens korrelasjon `run`)
+      if (/\bfailures(?:, run|, financeSweepOptions)?\)/.test(stmt)) return false; // samleren sendes faktisk inn i sveipet (WP-K: evt. fulgt av kjøringens korrelasjon `run`; WP-WIRE-FIN: finansjobbenes eiervalg)
       if (/assertNoSweepFailures\("[a-z-]+", summary\.failed\)/.test(stmt)) return false;
       if (/assertSituationSweepHealthy/.test(stmt)) return false;
       if (fn === "runMemoryReembedSweepForAllTenants" && /\{ maxRows: 500 \}\)\.catch\(/.test(stmt)) return false; // oppstartskick, ikke en DailyScheduler-jobb
@@ -345,7 +345,8 @@ describe("D-442: main.ts forkaster aldri et sveipresultat (kildenivå-vakt, main
     ]);
     for (const [, job, , args] of viaCollector) {
       // WP-K (JARVIS-054): `person_id: "system"`-sveipene tar kjøringens korrelasjon (`run`) som ETTERFØLGENDE valgfritt argument; samleren er fortsatt det siste av de obligatoriske.
-      expect(args, `${job}: samleren må være siste argument (evt. fulgt av korrelasjonen \`run\`)`).toMatch(/, failures(?:, run)?$/);
+      // WP-WIRE-FIN: finansjobbene tar i tillegg eiervalget (`financeSweepOptions`) som etterfølgende valgfritt argument (verifisert i wpwirefin-testen for alle seks).
+      expect(args, `${job}: samleren må være siste argument (evt. fulgt av korrelasjonen \`run\` eller finansjobbenes eiervalg)`).toMatch(/, failures(?:, run|, financeSweepOptions)?$/);
       expect(mainSource, `DailyScheduler for ${job}`).toMatch(new RegExp(`new DailyScheduler\\(\\s*pool, "${job}"`));
     }
   });

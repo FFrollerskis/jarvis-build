@@ -22,6 +22,11 @@ const GATEWAY_EXCEPTIONS: Readonly<Record<string, string>> = {};
 /** Omvendt: opsjoner workeren setter, men ikke api, MED begrunnelse. Tom i dag. */
 const WORKER_ONLY_EXCEPTIONS: Readonly<Record<string, string>> = {};
 
+/** `guards`-nøkler bare api setter, MED begrunnelse. Gjelder KUN så lenge HVER worker-konstruksjon har `jobContract` (verifisert i vakten under). */
+const GUARD_API_ONLY_EXCEPTIONS: Readonly<Record<string, string>> = {
+  resolveTarget: "WP-WIRE-FIN: oppslaget av eierens egen betalingsintensjon fra chatten; kroken kjører aldri når `jobContract` er satt, og workeren bygger bare jobbexecutorer"
+};
+
 /** `new MeshToolExecutor` utenfor røttene. */
 const EXECUTOR_EXCEPTIONS: Readonly<Record<string, string>> = {
   "golden-suite.ts": "gullkontrollen av taint-porten: stub-gateway og stub-bekreftelsesport, ingen prosess, ingen nettverk; bekreftelsene utelates bevisst i den negative grenen"
@@ -172,7 +177,14 @@ function executorFindings(api: string, worker: string): string[] {
       for (const required of ["manifest", "confirmations"]) if (!keys.has(required)) findings.push(`${at}: guards uten ${required}`);
     }
   }
-  for (const key of guardKeys["api"] ?? []) if (!guardKeys["worker"]?.has(key)) findings.push(`guards.${key}: brukes i api, ikke i worker`);
+  const workerOnlyJobs = executorsOf(worker, "worker-main.ts").every((c) => c.entries.some((e) => e.key === "jobContract"));
+  for (const key of guardKeys["api"] ?? []) {
+    if (guardKeys["worker"]?.has(key) || (GUARD_API_ONLY_EXCEPTIONS[key] !== undefined && workerOnlyJobs)) continue;
+    findings.push(`guards.${key}: brukes i api, ikke i worker`);
+  }
+  for (const key of Object.keys(GUARD_API_ONLY_EXCEPTIONS)) {
+    if (!guardKeys["api"]?.has(key) || guardKeys["worker"]?.has(key)) findings.push(`guards.${key}: foreldet unntak`);
+  }
   for (const key of guardKeys["worker"] ?? []) if (!guardKeys["api"]?.has(key)) findings.push(`guards.${key}: brukes i worker, ikke i api`);
   return findings;
 }
@@ -253,6 +265,13 @@ describe("vakten er selv prøvd: hver minnemutant MÅ felle den", () => {
     ["uten turn", (w) => swap(w, /createTurnContext\("background", String\(\(task\.contract\.input\.data as \{ prompt\?: unknown \}\)\["prompt"\] \?\? ""\)\),/, "undefined,")]
   ])("executor: %s", (_label, mutate) => {
     expect(executorFindings(MAIN, mutate(WORKER))).not.toEqual([]);
+  });
+
+  it("executor: unntaket for `resolveTarget` faller når workeren får en konstruksjon uten jobbkontrakt, og er foreldet når workeren får kroken eller api mister den", () => {
+    expect(executorFindings(MAIN, swap(WORKER, ", jobContract: task.contract }", " }"))).toContain("guards.resolveTarget: brukes i api, ikke i worker");
+    expect(executorFindings(MAIN, swap(WORKER, "{ manifest: toolManifest, confirmations", "{ resolveTarget: oppslag, manifest: toolManifest, confirmations"))).toContain("guards.resolveTarget: foreldet unntak");
+    expect(executorFindings(swap(MAIN, "{ resolveTarget: resolveOwnerIntentTarget }", "{}"), WORKER)).toContain("guards.resolveTarget: foreldet unntak");
+    expect(executorFindings(swap(MAIN, "{ resolveTarget: resolveOwnerIntentTarget }", "{ resolveTarget: resolveOwnerIntentTarget, ny: 1 }"), WORKER)).toEqual(["guards.ny: brukes i api, ikke i worker"]);
   });
 
   it("executor: en guard-nøkkel bare i worker blir et funn", () => {

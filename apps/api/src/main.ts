@@ -19,6 +19,8 @@ import { orgSessionsOrExit } from "./org-sessions-wiring.ts";
 import { companyLockOrExit } from "./company-lock-wiring.ts";
 import { financeOrgOrExit } from "./finance-org-wiring.ts";
 import { financeAlertNotifier } from "./finance-alert-notifier.ts";
+import { financeOwnerPaymentsEnabled } from "./finance-actions.ts";
+import { createOwnerIntentTargetResolver } from "./finance-owner-wiring.ts";
 import { recoveryOrExit } from "./recovery-wiring.ts";
 import { vaultV2OrExit } from "./vault-v2-wiring.ts";
 import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.ts";
@@ -146,7 +148,7 @@ import {
   CardService, WallesterFinanceTransport, runWallesterSweepForAllTenants, createRsaJwtSigner,
   type WallesterCredentials, type WallesterCredentialsProvider,
   type NeonomicsCredentials, type NeonomicsCredentialsProvider,
-  runFinanceSpendIntegritySweepForAllTenants, runStripePaymentSyncForAllTenants, runVippsPaymentSyncForAllTenants,
+  runFinanceSpendIntegritySweepForAllTenants, runStripePaymentSyncForAllTenants, runVippsPaymentSyncForAllTenants, findPaymentIntentSpaces,
   FinanceReconciliationService, createFikenPostingReader, runFinanceReconciliationForAllTenants,
   type FikenCredentials, type FikenCredentialsProvider, type StripeCredentials, type StripeCredentialsProvider,
   type VippsCredentials, type VippsCredentialsProvider
@@ -243,6 +245,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const stepUpGate = applyStepUpBindingGate(process.env);
   const stepUpLog = stepUpBindingLogEvent(stepUpGate);
   if (stepUpLog !== null) console.log(JSON.stringify(stepUpLog));
+  // WP-WIRE-FIN: eierbetalinger (`JARVIS_FINANCE_OWNER_PAYMENTS=on`, bundet til kanalbindingen via gruppen `finance_owner_payments`): opprettelse på `/finance/actions`, eierens tenant i de daglige finansjobbene og oppslag
+  // av eierens egne intensjoner fra chatten. AV (standard) = identisk med før: ingen ny handling, kun bedriftstenanter i jobbene og ingen oppslag.
+  const financeOwnerPayments = financeOwnerPaymentsEnabled(stepUpGate.env);
+  const financeSweepOptions = financeOwnerPayments ? { ownerFinanceTenantId: owner.tenant_id } : {};
   const pool = createPool(configFromEnv());
   // Migrasjoner kjøres av admin-bruker i drift (compose: `migrate`-tjenesten); her antas app-bruker å ha skjema fra før.
   // D-395 (JARVIS-075): flagget kjører migratoren med ADMIN-konfig i en egen, kortlivet pool - aldri med runtime-rollen (Q-21) - og feiler
@@ -807,7 +813,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // credentials (`checks.fiken = skipped_no_credentials`); varsler eieren via den eksisterende Telegram-banen i ToolGateway (feil gjøres synlig, rulles aldri tilbake).
   const financeReconciliation = new FinanceReconciliationService(pool, {
     fiken: createFikenPostingReader(fikenCredentialsProvider),
-    notifier: financeAlertNotifier(toolGateway, () => ownerIdentity as never)
+    notifier: financeAlertNotifier(toolGateway, () => ownerIdentity as never, vaultV2.mode)
   });
   // D-97: sentralisert GitHub rate-limit-kontroller - Postgres-baaret delt
   // tilstand (SHARED_RUNTIME, deles med worker-main.ts sin egen instans over
@@ -1466,6 +1472,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   assertManifestInvariants(toolManifest);
   // WP-MC4b (K4): prompt-ledgeren (anti-MFA-fatigue) er en valgfri vakt FØR en bekreftelse opprettes; `undefined` med JARVIS_MC_COMPANY_LOCK AV (butikken er da nøyaktig som før).
   const confirmationStore = new ConfirmationStore(pool, undefined, companyLock.promptGuard);
+  // WP-WIRE-FIN: chattens handlingsnivå finner eierens egen intensjon (rom server-side) FØR bekreftelseskortet. Kun med eierbetalinger på; alle identitets- og step-up-sjekker ligger i oppslaget selv.
+  const resolveOwnerIntentTarget = financeOwnerPayments
+    ? createOwnerIntentTargetResolver({ owner: { tenant_id: owner.tenant_id, person_id: owner.owner_person_id }, findSpaces: (tenantId, paymentIntentId, spaces) => findPaymentIntentSpaces(pool, tenantId, paymentIntentId, spaces) })
+    : undefined;
   // WP-D4 (JARVIS-078): rådets forslagsvei - AV som standard (`JARVIS_COUNCIL_PROPOSALS=on` slår den på). Porten har ingen eksekutor: den velger kun ut hvilke handlinger rådet kan foreslå og legger et gyldig forslag frem som en
   // PENDING bekreftelse i den eksisterende veien; utførelsen skjer først når eieren godkjenner kortet via /confirmations.
   const councilProposalsEnabled = parseCouncilProposals(process.env["JARVIS_COUNCIL_PROPOSALS"]);
@@ -1692,7 +1702,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         toolGateway, identity, 20_000, modelToolSurface,
         // WP-SECFIX5 (P6): en LEVENDE visning (ikke en kopi): en `restricted`-lås satt etter at executoren er laget må nå executoren (se `viewWithoutOwnerMessage`).
         turn && process.env["JARVIS_MEMORY_AUTO_APPROVE"] === "false" ? viewWithoutOwnerMessage(turn) : turn,
-        { manifest: toolManifest, confirmations: confirmationStore }
+        { manifest: toolManifest, confirmations: confirmationStore, ...(resolveOwnerIntentTarget ? { resolveTarget: resolveOwnerIntentTarget } : {}) }
       ),
       // D-383: Charlie vet alltid hvilke tjenester som finnes på flaten (ikke bare de skjemaene som er vedlagt denne runden).
       catalog: (surface) => describeSurfaceCatalog(modelToolSurface, surface).text,
@@ -1736,6 +1746,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // Del 2 (JARVIS-065): den validerte eier-identiteten fyller visningsfeltene i /chat, /dashboard og /voice
     // (aldri autoritet - den kommer fra et verifisert grant). Uten denne svarer sidene 503 `owner_not_configured`.
     owner: { tenant_id: owner.tenant_id, person_id: owner.owner_person_id },
+    financeOwnerPayments,
     // WP-SECFIX2 (F4-4 d): eksakte, konfigurerte verter for Voice Gateway i sidenes CSP (ved siden av sidens egen vert).
     voiceGatewayHosts: voiceGatewayHosts.hosts,
     // WP-E1 review (M3): eier-porten for incident-livssyklus, reparasjon, driftsoversikt og skymutasjoner = DET SAMME predikatet som kontrollsentrene (`ownerPredicate`), bygget fra DEN SAMME `ownerAuthority`
@@ -2020,7 +2031,7 @@ porter: se docs/RUNTIME_GATES.md`;
   // ALDRI påvirket av finance_kill_switch (se spend-service.ts §13-JSDoc).
   new DailyScheduler(
     pool, "finance-spend-integrity-sweep", envHour("JARVIS_FINANCE_SPEND_SWEEP_HOUR", 4)
-  ).start(() => failOnSweepFailures("finance-spend-integrity-sweep", (failures) => runFinanceSpendIntegritySweepForAllTenants(pool, spendService, failures)));
+  ).start(() => failOnSweepFailures("finance-spend-integrity-sweep", (failures) => runFinanceSpendIntegritySweepForAllTenants(pool, spendService, failures, financeSweepOptions)));
   // D-109 (UA-6 Slice 3) §15: periodisk Stripe-utfallssynk (explicit GET-
   // refresh av `provider_acknowledged`-rader) + provider-avviksdeteksjon -
   // SAMME reboot-durable DailyScheduler-mekanisme (eget job_name, egen
@@ -2034,14 +2045,14 @@ porter: se docs/RUNTIME_GATES.md`;
   // WP-SECFIX4 og SECFIX4b: `underBrakeDaily` på hver daglige effekt-jobb gjør at en hoppet dag står som HOPPET OVER i `scheduler_state` (fast markør + `completed_at`; egen markør for «bremsen kunne ikke leses»), ikke som en vanlig fullføring; ingen automatisk innhenting.
   new DailyScheduler(
     pool, "stripe-payment-sync", envHour("JARVIS_STRIPE_SYNC_HOUR", 3)
-  ).start(() => underBrakeDaily(killSwitch, "stripe-payment-sync", () => failOnSweepFailures("stripe-payment-sync", (failures) => runStripePaymentSyncForAllTenants(pool, financeService, failures))));
+  ).start(() => underBrakeDaily(killSwitch, "stripe-payment-sync", () => failOnSweepFailures("stripe-payment-sync", (failures) => runStripePaymentSyncForAllTenants(pool, financeService, failures, financeSweepOptions))));
   // D-110 (UA-6 Slice 4) §14: periodisk Vipps-utfallssynk + provider-
   // avviksdeteksjon - SAMME mekanisme/begrunnelse som stripe-payment-sync
   // over (eget job_name, egen klokkeslett-env, trygt å kjøre uten
   // JARVIS_VIPPS_*-credentials konfigurert).
   new DailyScheduler(
     pool, "vipps-payment-sync", envHour("JARVIS_VIPPS_SYNC_HOUR", 3)
-  ).start(() => underBrakeDaily(killSwitch, "vipps-payment-sync", () => failOnSweepFailures("vipps-payment-sync", (failures) => runVippsPaymentSyncForAllTenants(pool, financeService, failures))));
+  ).start(() => underBrakeDaily(killSwitch, "vipps-payment-sync", () => failOnSweepFailures("vipps-payment-sync", (failures) => runVippsPaymentSyncForAllTenants(pool, financeService, failures, financeSweepOptions))));
   // D-111 (UA-6 Slice 5) §17: periodisk open-banking-sveip (samtykke-
   // verifisering/konto-/transaksjonssynk/betalingsstatus/avstemming/avvik)
   // - SAMME mekanisme/tidsvindu-klasse som Stripe-/Vipps-sveipene. Trygg
@@ -2049,18 +2060,18 @@ porter: se docs/RUNTIME_GATES.md`;
   // rent lokale avstemmings-/avviks-stegene kjører fortsatt).
   new DailyScheduler(
     pool, "neonomics-sweep", envHour("JARVIS_NEONOMICS_SYNC_HOUR", 3)
-  ).start(() => underBrakeDaily(killSwitch, "neonomics-sweep", () => failOnSweepFailures("neonomics-sweep", (failures) => runNeonomicsSweepForAllTenants(pool, bankingService, financeService, failures))));
+  ).start(() => underBrakeDaily(killSwitch, "neonomics-sweep", () => failOnSweepFailures("neonomics-sweep", (failures) => runNeonomicsSweepForAllTenants(pool, bankingService, financeService, failures, financeSweepOptions))));
   // D-112 (UA-6 Slice 6): daglig Wallester-kortsveip (tilstands-/
   // autorisasjons-/transaksjonssynk -> avstemming -> avviksdeteksjon) -
   // SAMME reboot-durable DailyScheduler-mekanisme.
   new DailyScheduler(
     pool, "wallester-sweep", envHour("JARVIS_WALLESTER_SYNC_HOUR", 5)
-  ).start(() => underBrakeDaily(killSwitch, "wallester-sweep", () => failOnSweepFailures("wallester-sweep", (failures) => runWallesterSweepForAllTenants(pool, cardService, failures))));
+  ).start(() => underBrakeDaily(killSwitch, "wallester-sweep", () => failOnSweepFailures("wallester-sweep", (failures) => runWallesterSweepForAllTenants(pool, cardService, failures, financeSweepOptions))));
   // WP-F1 (D-462, UA-6): daglig finansavstemming (kl. 5 - ETTER leverandørsynkene kl. 3 og utgiftssveipet kl. 4, FØR open-loop-sveipet kl. 6). Observasjon + varsel; dormant
   // uten credentials; trygg på en tenant uten betalinger (tom kjøring).
   new DailyScheduler(
     pool, "finance-reconcile-sweep", envHour("JARVIS_FINANCE_RECONCILE_HOUR", 5)
-  ).start(() => underBrakeDaily(killSwitch, "finance-reconcile-sweep", () => failOnSweepFailures("finance-reconcile-sweep", (failures) => runFinanceReconciliationForAllTenants(pool, financeReconciliation, failures))));
+  ).start(() => underBrakeDaily(killSwitch, "finance-reconcile-sweep", () => failOnSweepFailures("finance-reconcile-sweep", (failures) => runFinanceReconciliationForAllTenants(pool, financeReconciliation, failures, financeSweepOptions))));
   // UA-3 next slice (D-53) §19/§20: periodisk open-loop-sveip - gjenbruker SAMME
   // reboot-durable DailyScheduler-mekanisme (eget job_name, egen klokkeslett-env),
   // uavhengig av om Telegram er konfigurert (deteksjon != levering).

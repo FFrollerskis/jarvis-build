@@ -3,6 +3,7 @@ import type { SweepFailureCollector } from "@jarvis/contracts";
 import { inOrgRuntime, listBusinessTenantIds, redactForLog, sweepTargets } from "@jarvis/core";
 import type { SpendService } from "./spend-service.ts";
 import type { SpendAnomalyDetectionResult, SpendSyncResult } from "./spend-types.ts";
+import { withOwnerFinanceTenant, type FinanceSweepOptions } from "./owner-scope.ts";
 
 export interface FinanceSpendIntegritySweepResult {
   marketing: SpendSyncResult;
@@ -24,10 +25,10 @@ export interface FinanceSpendIntegritySweepResult {
 export async function runFinanceSpendIntegritySweepForAllTenants(
   pool: pg.Pool,
   spendService: SpendService,
-  failures?: SweepFailureCollector
+  failures?: SweepFailureCollector, options: FinanceSweepOptions = {}
 ): Promise<Record<string, FinanceSpendIntegritySweepResult>> {
   // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
-  const tenantIds = await sweepTargets("finance-spend-integrity-sweep", () => listBusinessTenantIds(pool, 200));
+  const tenantIds = await sweepTargets("finance-spend-integrity-sweep", async () => withOwnerFinanceTenant(await listBusinessTenantIds(pool, 200), options.ownerFinanceTenantId));
   const results: Record<string, FinanceSpendIntegritySweepResult> = {};
   for (const tenantId of tenantIds) {
     try {

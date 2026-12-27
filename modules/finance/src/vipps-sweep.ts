@@ -3,6 +3,7 @@ import type { SweepFailureCollector } from "@jarvis/contracts";
 import { inOrgRuntime, listBusinessTenantIds, redactForLog, sweepTargets } from "@jarvis/core";
 import type { FinanceService } from "./service.ts";
 import type { VippsProviderAnomalyDetectionResult } from "./types.ts";
+import { withOwnerFinanceTenant, type FinanceSweepOptions } from "./owner-scope.ts";
 
 export interface VippsPaymentSyncResult {
   sync: { synced: number; failed: number };
@@ -17,9 +18,9 @@ export interface VippsPaymentSyncResult {
  * Tenant-katalogen leses via den DELTE, RLS-trygge `listBusinessTenantIds()`
  * (@jarvis/core, Q-27) - ALDRI en rå spørring direkte mot `tenants`.
  */
-export async function runVippsPaymentSyncForAllTenants(pool: pg.Pool, financeService: FinanceService, failures?: SweepFailureCollector): Promise<Record<string, VippsPaymentSyncResult>> {
+export async function runVippsPaymentSyncForAllTenants(pool: pg.Pool, financeService: FinanceService, failures?: SweepFailureCollector, options: FinanceSweepOptions = {}): Promise<Record<string, VippsPaymentSyncResult>> {
   // WP-MC9: fan-out per org (uten installert runtime er begge krokene rene gjennomløp). En policy-ekskludert org er IKKE en feil og får ingen resultatrad.
-  const tenantIds = await sweepTargets("vipps-payment-sync", () => listBusinessTenantIds(pool, 200));
+  const tenantIds = await sweepTargets("vipps-payment-sync", async () => withOwnerFinanceTenant(await listBusinessTenantIds(pool, 200), options.ownerFinanceTenantId));
   const results: Record<string, VippsPaymentSyncResult> = {};
   for (const tenantId of tenantIds) {
     try {
