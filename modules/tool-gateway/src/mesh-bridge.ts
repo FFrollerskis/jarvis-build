@@ -536,9 +536,10 @@ export class MeshToolExecutor {
     if (mapped.tool_id === "memory" && mapped.action === "propose") {
       // D-369: `owner_stated` (og følsomhetsgulvet) settes HER i trusted lag (mappingen over kopierer aldri slike felt fra modell-args), og kun når
       // eierens egen melding uttrykkelig ba om det og dekker innholdet. Ellers (og alltid for modellens egne forslag): karantene.
-      const { owner_stated: _ignored, sensitivity_floor: _floor, ...rest } = parameters;
+      const { owner_stated: _ignored, sensitivity_floor: _floor, repeat_keeps_level: _repeat, ...rest } = parameters;
       void _ignored;
       void _floor;
+      void _repeat;
       // WP-SECFIX5 (P3, P10b): «eierens uttrykte ønske» kan bare komme fra tekst eieren SKREV selv (`message_origin === "owner_typed"`). Talt tekst (en enhet er ikke en taler) og en bakgrunnsjobbs modellskrevne prompt er aldri eierens ord,
       // og en tur uten oppgitt opprinnelse regnes heller ikke som det (fail-closed). `createTurnContext` tømmer i tillegg `user_message` for slike turer: to uavhengige vern.
       const ownerWords = this.turn?.message_origin === "owner_typed" ? this.turn.user_message : undefined;
@@ -559,7 +560,11 @@ export class MeshToolExecutor {
       if (this.turn?.history_marked === true || this.turn?.history_unsettled === true) {
         const owner = stated !== undefined ? ownerSupport(ownerWords!) : undefined;
         const ownersOwn = owner !== undefined && owner.supports(String(rest["content"] ?? ""), undefined, { requireAll: true }) && owner.field(String(rest["subject"] ?? ""), { strictNumbers: true, words: true });
-        if (!ownersOwn) parameters = { ...parameters, sensitivity_floor: "special" };
+        if (!ownersOwn) {
+          // Har verken turen selv eller eierens innhold et nivå over `normal`, kommer gulvet bare av historikken: da hever en ordrett gjentakelse av et minne ikke raden.
+          const historyOnly = parameters["sensitivity_floor"] === undefined || parameters["sensitivity_floor"] === "normal";
+          parameters = { ...parameters, sensitivity_floor: "special", ...(historyOnly ? { repeat_keeps_level: true } : {}) };
+        }
       }
     }
     if (mapped.scope_bindings && mapped.scope_bindings.length > 0) {

@@ -12,7 +12,7 @@ import { MemoryTraceSink, ModelGateway, type CompleteInput } from "@jarvis/model
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import type { ModelProviderAdapter, ModelRequest, ModelResult, ToolCallRequest } from "@jarvis/provider-adapters";
 import type { InProcessWorker, TaskService } from "@jarvis/tasks";
-import { MemorySearchTransport, MeshToolExecutor, SURFACE_LIMITS, ToolGateway, buildToolManifest, curatedReadOnlyMeshTools, memoryToolDefinitions, type TurnContext } from "@jarvis/tool-gateway";
+import { MemorySearchTransport, MeshToolExecutor, SURFACE_LIMITS, ToolGateway, buildToolManifest, createTurnContext, curatedReadOnlyMeshTools, memoryToolDefinitions, type TurnContext } from "@jarvis/tool-gateway";
 import { ConversationEngine } from "../src/conversation.ts";
 import { inheritedReplies } from "../src/history-levels.ts";
 import { createMemoryIngest } from "../src/memory-ingest.ts";
@@ -261,6 +261,22 @@ describe("uttrekket etter en begrenset tur", () => {
     expect(s.cloudExtractions()).toEqual([]);
   });
 
+  it("et arvet svar holdes unna også når spørsmålet det hører til, ligger rett utenfor vinduet", async () => {
+    const session = await newSession();
+    const store = new MessageStore(app);
+    await store.save(identityOf(session), "user", "Hva sto det i permen?");
+    await store.save(identityOf(session), "assistant", RESTRICTED_REPLY, { turnRestricted: true });
+    await store.save(identityOf(session), "user", "Og hva mer?");
+    await store.save(identityOf(session), "assistant", "Ikke mer.");
+    await store.save(identityOf(session), "assistant", "Det var alt.");
+    const s = harness(session);
+    await s.say(FOLLOW_UP);
+    expect(s.levelOf(FOLLOW_UP)).toEqual(["PRIVATE"]);
+    const body = s.extractionsFor(FOLLOW_UP)[0]!.body;
+    expect(body).toContain("Og hva mer?");
+    expect(body).not.toContain(MARKER);
+  });
+
   it("etter «status» er nivået normalt igjen etter vinduet, selv om svarene fortsatt arver merket", async () => {
     const session = await newSession();
     const s = harness(session, { diagnosis: true });
@@ -469,5 +485,119 @@ describe("nivået på det som lagres etter en begrenset tur", () => {
     const s = harness(session);
     await s.say("hva mente du med det siste?", proposal("uferdig"));
     expect(await proposedLevel("uferdig")).toEqual(["special"]);
+  });
+});
+
+describe("modellens minneforslag: en ordrett gjentakelse og nivået", () => {
+  let calls = 0;
+  const writerFor = (): MemoryWriter => new MemoryWriter(app, embeddings, new LlmExtractionAdapter({ complete: async () => ({ text: "", structured_output: { candidates: [] } }) }), policy);
+  const history = (turn: TurnContext): void => { turn.history_marked = true; };
+
+  /** Ett forslag gjennom den ekte executoren, med turmerkene satt direkte. `passthrough`: mappingen sender modellens felt uendret videre, så bare executorens egen filtrering står igjen. */
+  const suggest = async (session: string, said: string, args: Record<string, unknown>, mark: (turn: TurnContext) => void = () => undefined, passthrough = false): Promise<unknown> => {
+    const tools = new ToolGateway(app, policy, { name: "test", async get(ref: string) { return `value-for-${ref}`; } });
+    for (const tool of memoryToolDefinitions(new MemorySearchTransport(retriever, writerFor()))) tools.register(tool);
+    const mappings = surface.map((m) => (passthrough && m.tool_id === "memory" && m.action === "propose" ? { ...m, parameters: (modelArgs: Record<string, unknown>) => modelArgs } : m));
+    const turn = createTurnContext("web_chat", said);
+    mark(turn);
+    const executor = new MeshToolExecutor(tools, identityOf(session), 20_000, mappings, turn, { manifest: buildToolManifest(tools.list()), confirmations });
+    calls += 1;
+    const result = await executor.execute({ tool_call_id: `g-${calls}`, tool_name: "suggest_memory", arguments: args, provider: "gemma_local", model: "m" }, { tenant_id: T, idempotency_key: `k-gjenta-${calls}` });
+    expect(result.success, JSON.stringify(result.output)).toBe(true);
+    return (result.output as { status?: unknown }).status;
+  };
+
+  /** Et gjeldende, betrodd minne på vanlig nivå. */
+  const known = async (session: string, subject: string, content: string): Promise<void> => {
+    await writerFor().propose(identityOf(session), { subject, content, owner_stated: true });
+    expect(await items(content)).toMatchObject([{ sensitivity: "normal", status: "active" }]);
+  };
+
+  it.each([
+    ["uten «husk», samme emne", "e1", (content: string) => content, "eieren.port.e1"],
+    ["eierens «husk» med et emneord eieren ikke skrev", "e2", (content: string) => `husk at ${content}`, `eieren.${MARKER}.e2`]
+  ])("gjennom motoren etter en begrenset tur (%s): forslaget hever ikke minnet det gjentar", async (_name, tag, said, subject) => {
+    const session = await newSession();
+    const s = harness(session);
+    const content = `porten er grønn merke-${tag}`;
+    await known(session, `eieren.port.${tag}`, content);
+    await s.restrictedTurn();
+    await s.say(said(content), { tool: { name: "suggest_memory", args: { subject, content, type: "semantic" } } });
+    expect(await items(content)).toMatchObject([{ sensitivity: "normal", status: "active" }]);
+    const noop = await admin.query("SELECT count(*)::int AS n FROM audit_events a JOIN memory_items m ON a.payload->>'memory_item_id' = m.memory_item_id WHERE a.type = 'memory.noop' AND m.content = $1", [content]);
+    expect(noop.rows).toEqual([{ n: 1 }]);
+  });
+
+  it.each([
+    ["uten «husk», samme emne", "g1", (content: string) => content, "eieren.port.g1", history],
+    ["uten «husk», et annet emne", "g2", (content: string) => content, "eieren.hus.g2", history],
+    ["eierens «husk» med et emneord eieren ikke skrev", "g3", (content: string) => `husk at ${content}`, `eieren.${MARKER}.g3`, history],
+    ["uferdig rad i samtalen", "g4", (content: string) => content, "eieren.port.g4", (turn: TurnContext): void => { turn.history_unsettled = true; }]
+  ])("bare historikken (%s): minnet forslaget gjentar ordrett beholder nivået", async (_name, tag, said, subject, mark) => {
+    const session = await newSession();
+    const content = `porten er grønn merke-${tag}`;
+    await known(session, `eieren.port.${tag}`, content);
+    expect(await suggest(session, said(content), { subject, content }, mark)).toBe("already_known");
+    expect(await items(content)).toMatchObject([{ sensitivity: "normal", status: "active" }]);
+  });
+
+  it.each([
+    ["turens eget minnegulv", "t1", (turn: TurnContext): void => { turn.history_marked = true; turn.memory_floor = "special"; }],
+    ["en låst tur", "t2", (turn: TurnContext): void => { turn.history_marked = true; turn.restricted = true; }],
+    ["en begrenset tur uten merket historikk", "t3", (turn: TurnContext): void => { turn.memory_floor = "special"; }]
+  ])("%s: en ordrett gjentakelse hever fortsatt minnet", async (_name, tag, mark) => {
+    const session = await newSession();
+    const content = `porten er grønn merke-${tag}`;
+    await known(session, `eieren.port.${tag}`, content);
+    await suggest(session, content, { subject: `eieren.port.${tag}`, content }, mark);
+    expect(await items(content)).toMatchObject([{ sensitivity: "special", status: "active" }]);
+  });
+
+  it("har eierens eget ønske selv et nivå (her et helseord i emnet), heves minnet som før", async () => {
+    const session = await newSession();
+    const content = "porten er grønn merke-h1";
+    await known(session, "eieren.port.h1", content);
+    await suggest(session, `husk at ${content}`, { subject: "eieren.migrene.h1", content }, history);
+    expect(await items(content)).toMatchObject([{ sensitivity: "special", status: "active" }]);
+  });
+
+  it.each([["den vanlige mappingen", "m1", false], ["en mapping som sender modellens felt videre", "m2", true]])("modellen kan ikke selv be om at gjentakelsen beholder nivået (%s)", async (_name, tag, passthrough) => {
+    const session = await newSession();
+    const content = `porten er grønn merke-${tag}`;
+    await known(session, `eieren.port.${tag}`, content);
+    await suggest(session, "se på porten", { subject: `eieren.port.${tag}`, content, repeat_keeps_level: true, sensitivity_floor: "normal" }, (turn) => { turn.memory_floor = "special"; }, passthrough);
+    expect(await items(content)).toMatchObject([{ sensitivity: "special", status: "active" }]);
+  });
+
+  it("et endret innhold under samme emne lagres fortsatt strengest", async () => {
+    const session = await newSession();
+    await suggest(session, "se på porten", { subject: "eieren.port.u1", content: "porten er grønn merke-u1" });
+    await suggest(session, "se på porten", { subject: "eieren.port.u1", content: "porten er blå merke-u1" }, history);
+    expect(await items("merke-u1")).toMatchObject([{ content: "porten er blå merke-u1", sensitivity: "special", status: "quarantined" }]);
+  });
+
+  /** Et forslag som motsier et betrodd minne (søsken) på vanlig nivå; `approve` godkjenner det, så det blir et gjeldende minne. */
+  const sibling = async (session: string, tag: string, approve: boolean): Promise<string> => {
+    await known(session, `eieren.port.${tag}`, `porten er grønn merke-${tag}`);
+    const content = `porten er blå merke-${tag}`;
+    await suggest(session, "se på porten", { subject: `eieren.port.${tag}`, content });
+    const [row] = (await admin.query("SELECT memory_item_id, status, sensitivity FROM memory_items WHERE tenant_id = $1 AND content = $2", [T, content])).rows as Array<{ memory_item_id: string; status: string; sensitivity: string }>;
+    expect(row).toMatchObject({ status: "quarantined", sensitivity: "normal" });
+    if (approve) expect(await writerFor().promoteFromQuarantine(identityOf(session), "personal", row!.memory_item_id)).toBe(true);
+    return content;
+  };
+
+  it("et ventende søskenforslag som gjentas i en tur med merket historikk, heves", async () => {
+    const session = await newSession();
+    const content = await sibling(session, "s1", false);
+    await suggest(session, "se på porten", { subject: "eieren.port.s1", content }, history);
+    expect(await items(content)).toMatchObject([{ sensitivity: "special", status: "quarantined" }]);
+  });
+
+  it.each([["merket historikk alene", "s2", history, "normal"], ["turens eget gulv", "s3", (turn: TurnContext): void => { turn.memory_floor = "special"; }, "special"]])("et godkjent søsken er et gjeldende minne (%s)", async (_name, tag, mark, expected) => {
+    const session = await newSession();
+    const content = await sibling(session, tag, true);
+    await suggest(session, "se på porten", { subject: `eieren.port.${tag}`, content }, mark);
+    expect(await items(content)).toMatchObject([{ sensitivity: expected, status: "active" }]);
   });
 });

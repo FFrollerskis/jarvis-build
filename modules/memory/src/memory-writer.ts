@@ -514,7 +514,7 @@ export class MemoryWriter {
     identity: IdentityContext,
     source: SourceRef,
     candidate: MemoryCandidate,
-    meta: { observedAt?: string; evidenceEpisodeId?: string; utteranceEpisodeId?: string; reason?: string; erasureMark?: ErasureMark; /** WP-SECFIX27: en ordrett gjentakelse hever ikke raden med `sensitivity_floor` (utbyttet emnes nivå gjelder fortsatt). */ repeatKeepsLevel?: true } = {}
+    meta: { observedAt?: string; evidenceEpisodeId?: string; utteranceEpisodeId?: string; reason?: string; erasureMark?: ErasureMark; /** WP-SECFIX27: en ordrett gjentakelse av et gjeldende minne hever ikke raden med `sensitivity_floor` (utbyttet emnes nivå gjelder fortsatt). */ repeatKeepsLevel?: true } = {}
   ): Promise<ApplyOutcome> {
     await assertOrgDirectWrite(identity.tenant_id, "memory"); // WP-MC9 del d: en organisasjon uten skrivetilgang får ikke nytt minne (tilbaketrekking og avvisning er ikke berørt).
     const repeat: MemoryCandidate = meta.repeatKeepsLevel === true ? { ...candidate, sensitivity_floor: "normal" } : candidate;
@@ -655,7 +655,8 @@ export class MemoryWriter {
         // Samme innhold ligger allerede som søsken (åpent eller godkjent) - ingen ny rad.
         const sibling = siblingRows.find((r) => normalized(r.content) === normalized(candidate.content));
         if (sibling) {
-          raisedToSpecial = await this.raiseToFloor(client, identity.tenant_id, space, sibling.memory_item_id, candidate);
+          // Et godkjent søsken er et gjeldende minne (som over); et ventende forslag får gulvet.
+          raisedToSpecial = await this.raiseToFloor(client, identity.tenant_id, space, sibling.memory_item_id, sibling.status === "active" ? repeat : candidate);
           await writeAudit(client, identity, { type: "memory.noop", payload: { memory_item_id: sibling.memory_item_id, reason: "duplicate_proposal" } });
           return { op: "NOOP", memory_item_id: sibling.memory_item_id } as const;
         }
@@ -810,7 +811,7 @@ export class MemoryWriter {
    */
   async propose(
     identity: IdentityContext,
-    input: { subject: string; content: string; type?: MemoryType; owner_stated?: boolean; sensitivity_floor?: ItemSensitivity }
+    input: { subject: string; content: string; type?: MemoryType; owner_stated?: boolean; sensitivity_floor?: ItemSensitivity; /** Settes kun av trusted kode (se `apply`). */ repeat_keeps_level?: boolean }
   ): Promise<ApplyOutcome & { auto_approved?: boolean }> {
     const subject = typeof input.subject === "string" ? input.subject.trim() : "";
     const content = typeof input.content === "string" ? input.content.trim() : "";
@@ -829,7 +830,8 @@ export class MemoryWriter {
       ...(floor !== undefined ? { sensitivity_floor: floor } : {})
     };
     // Ble en sletting fullført mens forslaget ble skrevet, lagres ingenting.
-    const applyOrDrop = (from: SourceRef): Promise<ApplyOutcome> => this.apply(identity, from, candidate).catch((err: unknown) => {
+    const meta = input.repeat_keeps_level === true ? { repeatKeepsLevel: true as const } : {};
+    const applyOrDrop = (from: SourceRef): Promise<ApplyOutcome> => this.apply(identity, from, candidate, meta).catch((err: unknown) => {
       if (err instanceof ErasedDuringWriteError) return { op: "DROPPED", memory_item_id: "", reason: "erasure_completed" } as const;
       throw err;
     });
