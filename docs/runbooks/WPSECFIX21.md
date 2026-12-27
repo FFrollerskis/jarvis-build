@@ -8,22 +8,25 @@ En brukermelding i samtalen får andre kanaler enn eierflatene (tale, Telegram, 
 
 - Raden lagres merket «ikke ferdig avgjort» (`messages.turn_pending`) og frigjøres når turen er over (svar, hurtigkommando, «ny samtale», bakgrunnsjobb, råd, budsjettstopp, avslag, avbrudd og feil etter at nivået er avgjort). Ble turen begrenset, er raden da allerede merket `turn_restricted` (WP-SECFIX16).
 - Ble turen avbrutt før nivået var avgjort (feil i minne, kontekst eller ruting, prosessen stoppet), eller kan raden ikke merkes eller frigjøres, blir merket stående. Eierflatene ser raden; andre kanaler gjør ikke det.
-- Eierflatene (web, API, desktop, mobil) er uendret. Meldinger skrevet på samme kanal er synlige der, som for begrensede meldinger.
-- Et svar gitt med en annen turs uferdige rad i konteksten merkes `turn_restricted`, og minneuttrekket av turen holdes på strengeste nivå (lokal behandling).
+- Et svar der en annen turs uferdige rad var i konteksten, merkes `messages.unsettled_context`. Andre kanaler får ikke svaret. Merket arves ikke: senere svar merkes ikke fordi de har et slikt svar i konteksten. Begrensede rader (`restricted`, `turn_restricted`) arves som før.
+- Minneuttrekket holdes på strengeste nivå (lokal behandling) når en uferdig rad er blant de fire radene foran meldingen.
+- Eierflatene (web, API, desktop, mobil) ser det samme som før. Meldinger skrevet på samme kanal er synlige der, som for begrensede meldinger.
 
 ## 2. Følger å kjenne til
 
-- En rad som ble stående uferdig (for eksempel etter en omstart midt i en tur) oppfører seg som en begrenset rad: svar gitt med den i konteksten vises ikke på andre kanaler før eieren skriver «ny samtale».
-- Går to turer samtidig i samme samtale (for eksempel tale mens en web-tur pågår), merkes svaret i den seneste turen også om den første ender ubegrenset. Det vises da ikke på andre kanaler.
+- På andre kanaler behandles et `unsettled_context`-svar som andre begrensede rader: meldingen rett foran holdes også tilbake, og så lenge svaret er blant de fire nyeste, holdes også meldingene etter det tilbake. Deretter vises senere meldinger igjen.
+- Går to turer samtidig i samme samtale, merkes svaret i den turen som hadde den andres uferdige rad i historikken, vanligvis den som startet sist. Eksempel: en tale-tur venter, og web svarer imens. Web-svaret merkes; tale-svaret merkes ikke av den grunn.
+- En rad som blir stående uferdig (for eksempel etter en omstart midt i en tur) skjules for andre kanaler. Så lenge den er blant de 20 nyeste radene i samtalen og turen har den i historikken, merkes hvert nytt svar `unsettled_context`. Deretter, eller etter «ny samtale», merkes nye svar ikke.
+- Restrisiko: et senere svar som har et `unsettled_context`-svar i konteksten, men ikke den uferdige eller begrensede raden det bygde på, merkes ikke. Innhold som bare var begrenset på grunn av konteksten, kan da nå andre kanaler i andre ledd.
 - Loggkoden `secfix21_turn_release_failed` betyr at merket ikke kunne fjernes (for eksempel databasefeil). Raden blir stående skjult; ingen handling er nødvendig utover å finne årsaken.
-- Antall uferdige rader (kun lesing, utenom turer som pågår akkurat nå):
+- Antall uferdige rader (kun lesing, utenom turer som pågår akkurat nå; merket finnes bare på brukerrader):
   `SELECT count(*) FROM messages WHERE turn_pending AND created_at < now() - interval '1 hour';`
 
 ## 3. Rollback
 
-- Tilbakefør API-koden. Migrasjon 318 er additiv; eldre kode ignorerer kolonnen.
-- Eldre kode leser ikke merket. Skal rader som står uferdige fortsatt holdes unna andre kanaler etter tilbakeføringen, merk dem først (kjøres av databaseadministrator; `turn_restricted` er enveis):
-  `UPDATE messages SET turn_restricted = true WHERE turn_pending;`
+- Tilbakefør API-koden. Migrasjon 318 er additiv; eldre kode ignorerer kolonnene.
+- Eldre kode leser ikke merkene. Skal rader og svar med merke fortsatt holdes unna andre kanaler etter tilbakeføringen, merk dem først (kjøres av databaseadministrator; `turn_restricted` er enveis, og eldre kode arver det til senere svar):
+  `UPDATE messages SET turn_restricted = true WHERE turn_pending OR unsettled_context;`
 
 ## 4. Trinn på NAS-en (`NOT VERIFIED`)
 
