@@ -270,13 +270,28 @@ describe("databasen håndhever historikken (runtime-rollen)", () => {
     await move(id, "delivered", "acknowledged", "acknowledged", 5);
   });
 
-  it("identiteten er uforanderlig, også eieren (den styrer hvem en personsletting treffer)", async () => {
+  it("identiteten er uforanderlig, også eieren (den styrer hvem en personsletting treffer): runtime-rollen mangler rettigheten, og triggeren nekter også en forbindelse som har den", async () => {
     const id = newId();
     await create(id);
     for (const change of ["memory_space_id = 'personal'", "kind = 'standalone_reminder'", "owner_person_id = 'p-b'", "created_by_person_id = 'p-b'", "created_at = now() - interval '1 day'", "task_id = 't-9'", "session_id = 's-9'"]) {
-      const failed = await failureOf(() => inContext(app, A, ["business", "personal"], () => app.query(`UPDATE commitment_items SET ${change} WHERE commitment_id = $1`, [id])));
+      const denied = await failureOf(() => inContext(app, A, ["business", "personal"], () => app.query(`UPDATE commitment_items SET ${change} WHERE commitment_id = $1`, [id])));
+      expect(denied?.code, change).toBe("42501");
+      const failed = await failureOf(() => admin.query(`UPDATE commitment_items SET ${change} WHERE commitment_id = $1`, [id]));
       expect(failed?.message, change).toContain("commitment_identity_is_immutable");
     }
+  });
+
+  it("runtime-rollen kan bare oppdatere forløpsfeltene: tittel, sensitivitet og annet innhold har ingen hendelse og kan derfor ikke endres uten historikk (kolonnegrant)", async () => {
+    const id = newId();
+    await create(id);
+    for (const change of ["title = 'Omskrevet'", "sensitivity = 'PUBLIC_OR_LOW_SENSITIVITY'", "priority = 'high'", "subject_kind = 'project', subject_id = 'x-1'", "provenance = 'ai_assisted', confidence = 0.1", "updated_at = now()"]) {
+      const failed = await failureOf(() => inA(() => app.query(`UPDATE commitment_items SET ${change} WHERE commitment_id = $1`, [id])));
+      expect(failed?.code, change).toBe("42501");
+    }
+    const { rows } = await db.adminPool.query<{ attname: string }>(
+      "SELECT a.attname FROM pg_attribute a WHERE a.attrelid = 'commitment_items'::regclass AND a.attnum > 0 AND NOT a.attisdropped AND has_column_privilege('jarvis_app', a.attrelid, a.attnum, 'UPDATE') ORDER BY 1"
+    );
+    expect(rows.map((r) => r.attname)).toEqual(["closed_reason", "due_at", "snoozed_until", "state", "version"]);
   });
 
   it("terminal forpliktelse: closed_at settes av databasen, ingenting annet enn historikk kan endres, ingen gjenåpning", async () => {
@@ -285,7 +300,12 @@ describe("databasen håndhever historikken (runtime-rollen)", () => {
     await move(id, "pending", "completed", "completed", 2, ", closed_reason = 'owner_completed'");
     const { rows } = await db.adminPool.query<{ closed_at: Date | null }>("SELECT closed_at FROM commitment_items WHERE commitment_id = $1", [id]);
     expect(rows[0]?.closed_at).toBeInstanceOf(Date);
+    // The trigger refuses every change, also for a connection that holds the privilege; the runtime role meets it on the columns it may write at all.
     for (const change of ["title = 'Endret'", "state = 'pending', closed_reason = NULL, closed_at = NULL", "priority = 'high'", "closed_reason = 'source_completed'", "due_at = now()", "subject_kind = 'project', subject_id = 'x-1'"]) {
+      const failed = await failureOf(() => admin.query(`UPDATE commitment_items SET ${change}, version = 3 WHERE commitment_id = $1`, [id]));
+      expect(failed?.message, change).toContain("commitment_is_terminal");
+    }
+    for (const change of ["state = 'pending', closed_reason = NULL", "closed_reason = 'source_completed'", "due_at = now()"]) {
       const failed = await failureOf(() => inA(() => app.query(`UPDATE commitment_items SET ${change}, version = 3 WHERE commitment_id = $1`, [id])));
       expect(failed?.message, change).toContain("commitment_is_terminal");
     }
@@ -296,7 +316,8 @@ describe("databasen håndhever historikken (runtime-rollen)", () => {
     });
     const open = newId();
     await create(open);
-    expect(await failureOf(() => inA(() => app.query("UPDATE commitment_items SET closed_at = now() WHERE commitment_id = $1", [open])))).toMatchObject({ message: expect.stringContaining("commitment_closed_at_is_db_owned") });
+    expect(await failureOf(() => inA(() => app.query("UPDATE commitment_items SET closed_at = now() WHERE commitment_id = $1", [open])))).toMatchObject({ code: "42501" });
+    expect(await failureOf(() => admin.query("UPDATE commitment_items SET closed_at = now() WHERE commitment_id = $1", [open]))).toMatchObject({ message: expect.stringContaining("commitment_closed_at_is_db_owned") });
   });
 
   it("opprettes alltid som pending med versjon 1", async () => {
@@ -485,7 +506,7 @@ describe("RLS: tenant og memory space", () => {
       expect(await count(null, ["business"], table), table).toBe(0);
     }
     await inContext(app, B, ["business"], async () => {
-      expect((await app.query("UPDATE commitment_items SET title = 'kapret' WHERE commitment_id = $1", [id])).rowCount).toBe(0);
+      expect((await app.query("UPDATE commitment_items SET due_at = now(), version = 2 WHERE commitment_id = $1", [id])).rowCount).toBe(0);
     });
   });
 

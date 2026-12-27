@@ -182,7 +182,8 @@ Transaksjonell, FK-trygg rekkefølge per scope (barn før foreldre):
 
 - **forpliktelsesmotoren** (WP-JX3a, del av `memory_space`/`person`/`tenant`): `commitment_source_links` → `commitment_command_keys` →
   `commitment_events` → `commitment_items`. `DELETE` er kun tillatt i slettetransaksjonen (trigger, samme GUC som over), også for `jarvis_app`. Kildene lenkene
-  peker på slettes av sine egne regler, ikke herfra.
+  peker på slettes av sine egne regler, ikke herfra. Motoren har ingen fremmednøkkel til `memory_spaces`, så tenant- og person-scope tar også rom uten
+  rad (eget pass, ett rom per RLS-kontekst, kun disse fire tabellene): `completed` betyr at radene er borte.
 
 Feiler ett steg: HELE transaksjonen rulles tilbake (ingen delvis sletting), request markeres `failed`
 med en TRYGG (ikke-payload) feilmelding, og resultatet rapporteres ALDRI som `COMPLETE`.

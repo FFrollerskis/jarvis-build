@@ -6,7 +6,8 @@
 -- Tittelen er persondata og står KUN i `commitment_items.title`; de andre tre tabellene har ingen fritekstkolonner.
 --
 -- Klassifisering (MC8a): alle fire ORG_OWNED (tenant + memory space). RLS FORCE med WITH CHECK på tenant og en RESTRICTIVE romregel (`jarvis.memory_spaces`). Ingen SECURITY DEFINER; hver funksjon har sin EGEN `SET search_path` (WP-SHADOW1).
--- Rettigheter (minste privilegium): items SELECT/INSERT/UPDATE/DELETE; events og command_keys SELECT/INSERT/DELETE (aldri UPDATE); links SELECT/INSERT/DELETE og UPDATE kun av projeksjonsfeltene (en lenke kan aldri pekes om).
+-- Rettigheter (minste privilegium): items SELECT/INSERT/DELETE og UPDATE kun av forløpsfeltene (tittel, sensitivitet og øvrig innhold har ingen hendelsestype og kan ikke endres av runtime-rollen: ingen endring uten historikk);
+-- events og command_keys SELECT/INSERT/DELETE (aldri UPDATE); links SELECT/INSERT/DELETE og UPDATE kun av projeksjonsfeltene (en lenke kan aldri pekes om).
 -- DELETE er nektet av trigger utenom en erasure-transaksjon (`jarvis.erasure_in_progress = 'true'`, samme mønster som 190); TRUNCATE nektes. Vernet stopper utilsiktet og feilaktig sletting: en forbindelse med fri SQL kan selv sette GUC-en (dokumentert avgrensning).
 --
 -- Konsistens (utsatt til commit): hver opprettelse og hvert tilstandsskifte krever en hendelsesrad fra SAMME transaksjon, og `commitment_items.version`/`state` er alltid lik siste hendelses `seq`/`to_state`. Endring av
@@ -286,7 +287,9 @@ CREATE POLICY commitment_command_keys_space ON commitment_command_keys AS RESTRI
 
 REVOKE ALL ON TABLE commitment_items FROM PUBLIC;
 REVOKE ALL ON TABLE commitment_items FROM jarvis_app, jarvis_definer;
-GRANT SELECT, INSERT, UPDATE, DELETE ON commitment_items TO jarvis_app;
+GRANT SELECT, INSERT, DELETE ON commitment_items TO jarvis_app;
+-- Kun forløpsfeltene (de fem tjenesten skriver): en ny tittel eller sensitivitet har ingen hendelse og ville skjedd uten historikk (kolonnegrant). `updated_at` og `closed_at` settes av triggeren.
+GRANT UPDATE (state, due_at, snoozed_until, closed_reason, version) ON commitment_items TO jarvis_app;
 REVOKE ALL ON TABLE commitment_events FROM PUBLIC;
 REVOKE ALL ON TABLE commitment_events FROM jarvis_app, jarvis_definer;
 GRANT SELECT, INSERT, DELETE ON commitment_events TO jarvis_app;

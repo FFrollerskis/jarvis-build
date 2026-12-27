@@ -9,7 +9,7 @@ Motoren eier tilstand og ansvar for forpliktelser og påminnelser. Minnet forkla
 ## 1. Hva som er koblet og hva som ikke er det
 
 **Koblet (virker uten at motoren brukes):** migrasjon 220 kjøres sammen med de andre migrasjonene; erasure sletter de fire tabellene (rom, person,
-tenant; personsletting beholder virksomhetens forpliktelser, og planen sier det); behandlingsoversikten, hemmelighetssink-vakten og MC8b-registrene dekker tabellene og lesingene; hendelsestypene `CommitmentClosed` og
+tenant, også rom uten `memory_spaces`-rad; personsletting beholder virksomhetens forpliktelser, og planen sier det); behandlingsoversikten, hemmelighetssink-vakten og MC8b-registrene dekker tabellene og lesingene; hendelsestypene `CommitmentClosed` og
 `ReminderMissed` er registrert i DX1-registeret (`contract_only`).
 
 **Ikke koblet:** ingen kaller tjenesten (hverken API, verktøy eller jobb); ingen kildesynk og ingen import; ingen påminnelser, leveringsposter eller
@@ -19,7 +19,7 @@ push; ingen hendelser sendes (publiser-porten gjør ingenting, og ingen komposis
 
 | Tabell | Innhold | Regler |
 |---|---|---|
-| `commitment_items` | Sannhetsraden: tittel, frist, tilstand, prioritet, opphav og konfidens, emne, eier, versjon | Identitet uforanderlig; terminal rad kan bare få historikk; tittelen 1-300 tegn |
+| `commitment_items` | Sannhetsraden: tittel, frist, tilstand, prioritet, opphav og konfidens, emne, eier, versjon | Identitet uforanderlig; runtime-rollen kan bare oppdatere forløpsfeltene (tilstand, frist, utsettelse, lukkegrunn, versjon), så tittel og sensitivitet kan ikke endres uten historikk; terminal rad kan bare få historikk; tittelen 1-300 tegn |
 | `commitment_events` | Append-only historikk: fra/til, hendelsestype, aktør, kanal, årsakskode, idempotensnøkkel, sekvens | UPDATE alltid avvist; DELETE bare i en slettetransaksjon; TRUNCATE avvist; ingen fritekst |
 | `commitment_source_links` | Kildelenker (type, id, rolle `state_source`/`provenance`, projeksjonsstatus) | Minne er aldri tilstandskilde; høyst én tilstandskilde per forpliktelse; runtime-rollen kan bare oppdatere projeksjonsfeltene (en lenke kan aldri pekes om); a1 skriver ingen lenker |
 | `commitment_command_keys` | Svaret hver idempotensnøkkel har fått (`applied` eller `already_done`): tilstand, versjon, request-digest, aktør, kanal | Unik nøkkel per tenant; append-only som historikken |
@@ -57,7 +57,8 @@ sammenligner dem, og prøver hele kryssproduktet). Tilbake til `scheduled` er en
 - **Idempotens:** hver kommando har en `idempotency_key`, unik per tenant. Samme nøkkel og samme forespørsel gir samme svar uten ny rad (også fra en
   annen kanal); samme nøkkel med annet innhold gir `idempotency_key_reused`. Står forpliktelsen allerede i måltilstanden, er svaret `already_done` og
   ingen hendelse skrives, men nøkkelen og svaret huskes: samme nøkkel utføres aldri senere. Et **avslag** huskes ikke, så samme forespørsel kan lykkes
-  senere.
+  senere. **Regel for kallere:** ny nøkkel per eierhandling, og aldri automatisk retry av et avslag (en gjentakelse kunne da bli utført senere, i en
+  annen tilstand enn den eieren så).
 - **Avslag** er faste koder, aldri tekst fra inndata: `invalid_input`, `invalid_context`, `actor_not_allowed`, `space_not_authorized`, `not_found`,
   `illegal_transition`, `commitment_terminal`, `idempotency_key_reused`, `title_contains_secret`, `invalid_time`.
   En uventet databasefeil ved skriving kastes som `CommitmentStorageError` med bare SQLSTATE og betingelsesnavn (driverfeilen kan bære hele raden, med tittelen).
@@ -102,6 +103,10 @@ er motoren ute av bruk. Dataene blir liggende. Migrasjon 220 rulles ikke tilbake
 
 - a2: kildesynk, import fra den gamle tabellen, verktøy (lesing A; opprette, utsette, bekrefte B; fullføre og avbryte C), lenkeskriving, kobling bak
   `JARVIS_COMMITMENTS`.
+- Krav til a2: (1) synken bruker **deterministiske** idempotensnøkler (utledet av kilden og kildens versjon eller `updated_at`, aldri en ny per runde):
+  `already_done` skriver en nøkkelrad, så nye nøkler ville gitt vekst per runde og brutt «0 nye rader» ved uendret kilde. (2) Eier og kildelenke er
+  uforanderlige, og en kilde kan bare lenkes én gang: en omfordeling i virksomhetsdomenet (`assignOpenLoop`) kan ikke speiles uten en ny hendelsestype
+  og migrasjon. Det samme gjelder endret tittel eller sensitivitet i kilden.
 - a3: påminnelser, leveringsposter, gjentakelse (`time` og `recurrence` evalueres; de seks andre utløsertypene får skjema og port), kandidatkilde
   for V2-pushen, `ReminderMissed`.
 - Senere: uttrekk av eksplisitte løfter og presisjonsmåling (JX3b); HTTP-ruter, klientflater og Today-senteret (JX2a); deling mellom tenanter eller

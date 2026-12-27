@@ -16,6 +16,8 @@ import { seedTenants, startCommitmentsDb, type CommitmentsDb } from "./support/d
  */
 const A = "jx3a-era-a";
 const B = "jx3a-era-b";
+/** A tenant with a memory_spaces row for `business` only: the other spaces have none. */
+const C = "jx3a-era-c";
 const OWNER = "p-era-owner";
 const OTHER = "p-era-other";
 const TABLES = ["commitment_items", "commitment_events", "commitment_source_links", "commitment_command_keys"] as const;
@@ -29,13 +31,15 @@ beforeAll(async () => {
   await seedTenants(db.adminPool, [
     { tenant_id: A, person_id: OWNER },
     { tenant_id: B, person_id: OWNER },
-    { tenant_id: A, person_id: OTHER }
+    { tenant_id: A, person_id: OTHER },
+    { tenant_id: C, person_id: OWNER },
+    { tenant_id: C, person_id: OTHER }
   ]);
-  for (const [tenant, space] of [[A, "business"], [A, "personal"], [A, "health"], [B, "business"]] as const) {
+  for (const [tenant, space] of [[A, "business"], [A, "personal"], [A, "health"], [B, "business"], [C, "business"]] as const) {
     await db.adminPool.query("INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ($1, $2, $3)", [`ms-${tenant}-${space}`, tenant, space]);
   }
   const policy = new PolicyGateway({
-    devices: new InMemoryDeviceRegistry(), nonces: new PgApprovalStore(db.appPool), killSwitch: new KillSwitch(), authority: { owner_person_id: OWNER, owner_tenants: [A, B] }
+    devices: new InMemoryDeviceRegistry(), nonces: new PgApprovalStore(db.appPool), killSwitch: new KillSwitch(), authority: { owner_person_id: OWNER, owner_tenants: [A, B, C] }
   });
   erasure = new ErasureService(db.appPool, policy, new LocalHashEmbedding());
   service = new CommitmentService({ pool: db.appPool });
@@ -99,6 +103,26 @@ describe("sletting av forpliktelser", () => {
     for (const table of TABLES) expect(entry?.tables, table).toContain(table);
     expect(entry?.reason_no).toMatch(/forpliktelse/);
     expect(await rowsOf(id)).toEqual(FULL);
+  });
+
+  it("person og tenant: også rom uten `memory_spaces`-rad tømmes (motoren har ingen fremmednøkkel dit, så «completed» må bety at radene er borte)", async () => {
+    // C has a row for `business` only; the engine takes any space its caller is granted (`project`, `home`, `health`, `guest` here have none).
+    const gone = [await seed(C, "home", OWNER, "u1"), await seed(C, "health", OWNER, "u2")];
+    const company = await seed(C, "project", OWNER, "u3");
+    const others = await seed(C, "guest", OTHER, "u4");
+    const otherTenant = await seed(B, "project", OWNER, "u5");
+    const two = { commitment_items: 2, commitment_events: 4, commitment_source_links: 2, commitment_command_keys: 4 };
+    const person = { type: "person" as const, tenant_id: C, person_id: OWNER };
+    expect((await erasure.previewErasure(person)).affected).toMatchObject(two);
+    expect(await erase(C, person)).toMatchObject({ status: "completed", record_counts: two });
+    for (const id of gone) expect(await rowsOf(id), id).toEqual(GONE);
+    for (const id of [company, others, otherTenant]) expect(await rowsOf(id), id).toEqual(FULL);
+
+    const tenant = { type: "tenant" as const, tenant_id: C };
+    expect((await erasure.previewErasure(tenant)).affected).toMatchObject(two);
+    expect(await erase(C, tenant)).toMatchObject({ status: "completed", record_counts: two });
+    for (const id of [company, others]) expect(await rowsOf(id), id).toEqual(GONE);
+    expect(await rowsOf(otherTenant)).toEqual(FULL);
   });
 
   it("tenant: alt i tenanten forsvinner, den andre tenanten består", async () => {
