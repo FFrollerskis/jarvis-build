@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { API_SRC_DIR, PREFIX_MODULES, REPO_ROOT, dailyJobNames, extractRouteLiterals, readApiSources, sweepLiterals, until, type ApiHandle, type System } from "../../src/index.ts";
+import { API_SRC_DIR, PREFIX_MODULES, REPO_ROOT, dailyJobNames, extractRouteLiterals, readApiSources, sweepLiterals, until, type ApiHandle, type ManagedProcess, type System } from "../../src/index.ts";
 import type { FullRuntime } from "./full-runtime.ts";
 
 /** Delte hjelpere for flytene som kjører hele systemet (XX-02, XX-03 og XX-04). Ingen produksjonskode: kun lesing av kilder og de ekte CLI-ene. */
@@ -108,6 +108,17 @@ export async function runDailyJobs(system: System, api: ApiHandle): Promise<Sche
   }, 90_000, 500);
   await api.proc.shiftTime(-offset);
   return rows;
+}
+
+/**
+ * Kunnskapssynken går av seg selv ca. 20 s etter at workeren starter, og entitetspasset over `file` er et strukturert modellkall. Ventes det ikke ut, kan det spise et manussteg lagt i køen for minneuttrekket
+ * (fakta og karantene uteblir da tilfeldig).
+ */
+export async function firstKnowledgeSync(system: System, worker: ManagedProcess, file: string): Promise<void> {
+  await until("kunnskapssynken med entitetspasset", async () => {
+    await worker.fireIntervals(25_000);
+    return system.vendors.model.calls.some((call) => call.structured && JSON.stringify(call.messages).includes(file)) ? true : undefined;
+  }, 90_000, 2_000);
 }
 
 /** Den eksakte linjen porten skriver når en skytur nektes før vilkårene er godkjent (ikke JSON: tillates kun som hel linje). */
