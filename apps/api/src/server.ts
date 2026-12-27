@@ -2846,6 +2846,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         identity: authed.identity, tool_id: "growth", action, ...(idempotencyKey !== undefined ? { idempotency_key: idempotencyKey } : {}),
         parameters: (authed.body["parameters"] === undefined ? {} : fieldRecord(authed.body, "parameters")) as Record<string, JsonValue>
       });
+      if (answeredUnconfirmed(res, result, deps.growthWrites.executor.gateway, "growth", action)) return;
       if (!result.ok) return json(res, 200, { ok: false, reason: result.reason.slice(0, 120), request_id: requestIdOf(res) });
       return json(res, 200, { ok: true, output_trust: result.output_trust, data: result.data ?? null });
     }

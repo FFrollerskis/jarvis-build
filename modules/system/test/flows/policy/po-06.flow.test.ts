@@ -211,7 +211,7 @@ describe(`${flow.id} hvert kall journalføres i to journaler; hva en død journa
     await succeed(killSwitch("deactivate_kill_switch"));
     expect(await system.rows.controlState("kill_switch")).toEqual([]);
     const afterEffects = await effects();
-    for (const spec of [maintenance, goal]) expect(code(await send(web, spec)), spec.action).toEqual([403, "execution_in_flight_or_outcome_unknown"]);
+    for (const spec of [maintenance, goal]) expect(code(await send(web, spec)), spec.action).toEqual([409, "execution_in_flight_or_outcome_unknown"]);
     expect((await effects()).slice(0, 2)).toEqual(afterEffects.slice(0, 2));
     await succeed(createGoal("sys-po06 maal fem"));
     await succeed(LIST_GOALS);

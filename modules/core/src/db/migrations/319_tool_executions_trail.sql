@@ -7,6 +7,8 @@
 --    så lenge forrige forsøk mangler et ført utfall (`reserved`: pågår, eller ferdigstillingen feilet; `unknown_outcome`: det samme etter utløpssveipet). Sikkerhetsbrytere får aldri avtrykk.
 --  - `keyless_block_unverified`: settes når en gjentakelse kan gi en NY effekt (ikke idempotent hos leverandøren) OG eieren har en vei til å avklare (`JARVIS_TOOL_LEDGER_RECONCILE` på ved reservasjonen). Da blokkerer også et ført, men
 --    ubekreftet utfall (`unverified`/`needs_resolution`). En avgjort rad (`succeeded`/`failed`) blokkerer ingenting, og avtrykket fjernes fra den (dataminimering).
+-- Uten avstemmingen (flagg av) har eieren ingen vei til å avklare, så gatewayen slipper avtrykket fra en rad eldre enn 10 minutter når samme skriving kommer igjen (statusen står). Appen får derfor UPDATE på KUN avtrykket, og triggeren
+-- `tool_executions_fingerprint_guard` tillater bare å fjerne det, og aldri fra en rad yngre enn 10 minutter (samme gulv som reservasjonens i 154): en skriving som kan være under utførelse mister aldri sperren.
 -- Rollback: eldre kode ignorerer kolonnene. Forover-kun, som alle migrasjoner.
 
 ALTER TABLE tool_executions
@@ -74,3 +76,23 @@ $$;
 CREATE TRIGGER tool_executions_fingerprint_release
   BEFORE UPDATE OF status ON tool_executions
   FOR EACH ROW WHEN (NEW.keyless_fingerprint IS NOT NULL) EXECUTE FUNCTION jarvis_tool_executions_fingerprint_release();
+
+GRANT UPDATE (keyless_fingerprint) ON tool_executions TO jarvis_app;
+
+CREATE FUNCTION jarvis_tool_executions_fingerprint_guard() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF NEW.keyless_fingerprint IS DISTINCT FROM OLD.keyless_fingerprint
+     AND (NEW.keyless_fingerprint IS NOT NULL OR OLD.executed_at > now() - interval '10 minutes') THEN
+    RAISE EXCEPTION 'tool_executions_fingerprint_immutable' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+-- `UPDATE OF` gjelder setninger som SELV setter kolonnen; triggeren over (en statusendring) berøres ikke.
+CREATE TRIGGER tool_executions_fingerprint_guard
+  BEFORE UPDATE OF keyless_fingerprint ON tool_executions
+  FOR EACH ROW EXECUTE FUNCTION jarvis_tool_executions_fingerprint_guard();

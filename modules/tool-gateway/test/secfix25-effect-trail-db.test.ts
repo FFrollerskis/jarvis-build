@@ -7,7 +7,7 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
-import { createPool, runMigrations } from "@jarvis/core";
+import { createPool, runMigrations, withTenantTransaction } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, OwnerControls, PolicyGateway } from "@jarvis/policy";
 import {
@@ -469,6 +469,121 @@ describe("en lik skriving uten nøkkel", () => {
   });
 });
 
+describe("sperren etter en uavklart skriving får aldri stå uten eierens vei ut", () => {
+  /** Alle radene til verktøyet får denne alderen (administrator: kun tid, ikke status eller avtrykk). */
+  const age = (tool: string, interval: string): Promise<unknown> =>
+    admin.query("UPDATE tool_executions SET executed_at = now() - $3::interval WHERE tenant_id = $1 AND tool_id = $2", [TENANT, tool, interval]);
+  /** Kallet lykkes hos leverandøren, men sporet ferdigstilles ikke: raden blir `reserved`. */
+  const lose = async (g: ToolGateway, tool: string, parameters: Record<string, JsonValue>): Promise<void> => {
+    await fault("audit:tool.executed");
+    expect(await run(g, tool, parameters)).toEqual({ ok: false, reason: "postcondition_unverified:ledger_finalize_failed" });
+    await heal();
+  };
+  const refused = { ok: false, reason: "execution_in_flight_or_outcome_unknown" };
+
+  it("uten avstemming: innenfor vinduet avvises den like skrivingen, også etter omstart; etter vinduet går den, og den gamle raden står urørt", async () => {
+    const p = new Provider();
+    const restarted = () => gateway([def("s25-win", "B", p)]);
+    await lose(restarted(), "s25-win", { n: 1 });
+    await age("s25-win", "9 minutes");
+    expect(await run(restarted(), "s25-win", { n: 1 })).toEqual(refused);
+    expect(p.effects).toBe(1);
+    const released = await auditCount("tool.keyless_block_released", "s25-win");
+    await age("s25-win", "11 minutes");
+    expect(await run(restarted(), "s25-win", { n: 1 })).toMatchObject({ ok: true });
+    expect(p.effects).toBe(2);
+    expect(await rows("s25-win")).toMatchObject([
+      { status: "reserved", keyless_fingerprint: null, external_id: null, postcondition_reason: null },
+      { status: "succeeded", external_id: "ext-2" }
+    ]);
+    expect(await auditCount("tool.keyless_block_released", "s25-win")).toBe(released + 1);
+  });
+
+  it("etter vinduet gir to samtidige like kall fortsatt nøyaktig én effekt", async () => {
+    const p = new Provider();
+    const g = gateway([def("s25-race", "B", p)]);
+    for (let n = 0; n < 3; n += 1) {
+      await lose(g, "s25-race", { n });
+      await age("s25-race", "11 minutes");
+      const before = p.effects;
+      let release!: () => void;
+      p.gate = new Promise<void>((r) => { release = r; });
+      const both = [run(g, "s25-race", { n }), run(g, "s25-race", { n })];
+      // Taperen svarer mens vinneren står i leverandørkallet; går begge inn, slipper tidsgrensen dem og tellingen feiler.
+      await Promise.race([...both, new Promise((r) => setTimeout(r, 10_000))]);
+      release();
+      p.gate = undefined;
+      const results = await Promise.all(both);
+      expect(results.filter((r) => r.ok)).toHaveLength(1);
+      expect(results.filter((r) => !r.ok)).toEqual([refused]);
+      expect(p.effects).toBe(before + 1);
+    }
+  });
+
+  it("med avstemmingen på slippes ingenting: eieren avklarer i køen", async () => {
+    vi.stubEnv("JARVIS_TOOL_LEDGER_RECONCILE", "on");
+    const p = new Provider();
+    const g = gateway([def("s25-on", "B", p)]);
+    await lose(g, "s25-on", { n: 1 });
+    await age("s25-on", "3 days");
+    expect(await run(g, "s25-on", { n: 1 })).toEqual(refused);
+    expect(p.effects).toBe(1);
+    expect((await rows("s25-on"))[0]!.keyless_fingerprint).not.toBeNull();
+    expect(await auditCount("tool.keyless_block_released", "s25-on")).toBe(0);
+  });
+
+  it("rader merket mens avstemmingen var på slippes når den er av, med sin ærlige status", async () => {
+    vi.stubEnv("JARVIS_TOOL_LEDGER_RECONCILE", "on");
+    const p = new Provider();
+    const g = gateway([def("s25-marked", "D", p, { postcondition_predicate: () => false }), def("s25-swept", "B", p)]);
+    expect(await run(g, "s25-marked", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    await lose(g, "s25-swept", { n: 1 });
+    await age("s25-swept", "2 hours");
+    await sweepLedgerTenant(app, TENANT, { reservedTtlMinutes: 60, unverifiedTtlHours: 24 });
+    expect((await rows("s25-swept")).map((r) => r.status)).toEqual(["unknown_outcome"]);
+    vi.stubEnv("JARVIS_TOOL_LEDGER_RECONCILE", "off");
+
+    await age("s25-marked", "9 minutes");
+    await age("s25-swept", "9 minutes");
+    expect(await run(g, "s25-marked", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    expect(await run(g, "s25-swept", { n: 1 })).toEqual(refused);
+    expect(p.effects).toBe(2);
+    await age("s25-marked", "11 minutes");
+    await age("s25-swept", "11 minutes");
+    expect(await run(g, "s25-marked", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    expect(await run(g, "s25-swept", { n: 1 })).toMatchObject({ ok: true });
+    expect(p.effects).toBe(4);
+    expect((await rows("s25-marked")).map((r) => [r.status, r.keyless_fingerprint])).toEqual([["unverified", null], ["unverified", null]]);
+    expect((await rows("s25-swept")).map((r) => [r.status, r.keyless_fingerprint])).toEqual([["unknown_outcome", null], ["succeeded", null]]);
+  });
+
+  it.each(["off", "on"])("en ny hemmelighetsverdi sperres aldri, heller ikke rett etter et tapt spor (avstemming %s)", async (flag) => {
+    vi.stubEnv("JARVIS_TOOL_LEDGER_RECONCILE", flag);
+    const p = new Provider();
+    const tool = `s25-secret-${flag}`;
+    const g = gateway([def(tool, "C", p, { idempotent_external: true, digest_exclude_parameters: ["value"] })]);
+    await lose(g, tool, { ref: "r", value: ["hemmelig", "1"].join("-") });
+    expect(await run(g, tool, { ref: "r", value: ["hemmelig", "2"].join("-") })).toMatchObject({ ok: true });
+    expect(await run(g, tool, { ref: "r", value: ["hemmelig", "1"].join("-") })).toMatchObject({ ok: true });
+    expect(p.effects).toBe(3);
+    expect((await rows(tool)).map((r) => r.keyless_fingerprint)).toEqual([null, null, null]);
+  });
+
+  it("databasen: appen kan bare fjerne avtrykket, og bare fra en rad eldre enn vinduet", async () => {
+    await lose(gateway([def("s25-guard", "B", new Provider())]), "s25-guard", { n: 1 });
+    const [row] = await rows("s25-guard");
+    const asApp = (value: string | null) => withTenantTransaction(app, TENANT, (client) =>
+      client.query("UPDATE tool_executions SET keyless_fingerprint = $3 WHERE tenant_id = $1 AND idempotency_key = $2", [TENANT, row!.idempotency_key, value]));
+    await expect(asApp(null)).rejects.toThrow(/tool_executions_fingerprint_immutable/);
+    await age("s25-guard", "9 minutes");
+    await expect(asApp(null)).rejects.toThrow(/tool_executions_fingerprint_immutable/);
+    await age("s25-guard", "11 minutes");
+    await expect(asApp("a".repeat(64))).rejects.toThrow(/tool_executions_fingerprint_immutable/);
+    expect((await asApp(null)).rowCount).toBe(1);
+    expect((await rows("s25-guard"))[0]!.keyless_fingerprint).toBeNull();
+  });
+});
+
 describe("re-arm, avsender og nøstede kall", () => {
   it("et re-arm stempler den NYE avsenderen", async () => {
     const p = new Provider();
@@ -488,7 +603,7 @@ describe("re-arm, avsender og nøstede kall", () => {
   });
 
   /** Et ytre skrivekall hvis transport kaller gatewayen på nytt og kaster det gatewayen svarte, slik de ekte wrapperne gjør (`new Error(reason)`, eller en feil med `.reason`). */
-  type NestedMode = "message" | "wrapped" | "reason";
+  type NestedMode = "message" | "wrapped" | "reason" | "spaced";
   const nested = (mode: NestedMode, outerClass: "A" | "B" = "B") => {
     const inner = new Provider();
     const outerTransport: ToolTransport = {
@@ -496,7 +611,8 @@ describe("re-arm, avsender og nøstede kall", () => {
         const r = await run(g, "s25-inner", { n: 1 });
         if (r.ok) return {};
         if (mode === "reason") throw Object.assign(new Error("denied"), { reason: r.reason });
-        throw new Error(mode === "wrapped" ? `executive_denied:act:${r.reason}` : r.reason);
+        // «spaced» er formen support-transporten bruker (`support_reply_not_sent: <grunn>`).
+        throw new Error(mode === "wrapped" ? `executive_denied:act:${r.reason}` : mode === "spaced" ? `support_reply_not_sent: ${r.reason}` : r.reason);
       }
     };
     const g: ToolGateway = gateway([def("s25-outer", outerClass, outerTransport), def("s25-inner", "B", inner)]);
@@ -509,7 +625,17 @@ describe("re-arm, avsender og nøstede kall", () => {
     expect(await run(g, "s25-outer", { n: 1 })).toEqual({ ok: false, reason: "tool_failed:postcondition_unverified:ledger_finalize_failed" });
   });
 
-  it.each(["message", "wrapped", "reason"] as const)("nøstet kall som ikke fikk sporet ferdigstilt (%s) gjør det ytre ubekreftet, aldri «feilet», og utføres ikke på nytt", async (mode) => {
+  it.each(["message", "wrapped", "reason", "spaced"] as const)("nøstet avvist gjentak (%s) gjør det ytre ubekreftet, aldri «feilet»", async (mode) => {
+    const { g, inner } = nested(mode);
+    await fault("audit:tool.executed:s25-inner");
+    expect(await run(g, "s25-inner", { n: 1 })).toEqual({ ok: false, reason: "postcondition_unverified:ledger_finalize_failed" });
+    await heal();
+    expect(await run(g, "s25-outer", { n: 1 }, `outer-flight-${mode}`)).toEqual({ ok: false, reason: "tool_failed:outcome_unknown:nested_call" });
+    expect((await rows("s25-outer")).map((r) => r.status)).toEqual(["unverified"]);
+    expect(inner.effects).toBe(1);
+  });
+
+  it.each(["message", "wrapped", "reason", "spaced"] as const)("nøstet kall som ikke fikk sporet ferdigstilt (%s) gjør det ytre ubekreftet, aldri «feilet», og utføres ikke på nytt", async (mode) => {
     const { g, inner } = nested(mode);
     await fault("audit:tool.executed:s25-inner");
     const first = await run(g, "s25-outer", { n: 1 }, `outer-${mode}`);
@@ -518,6 +644,16 @@ describe("re-arm, avsender og nøstede kall", () => {
     expect((await rows("s25-outer")).map((r) => r.status)).toEqual(["unverified"]);
     await heal();
     expect(await run(g, "s25-outer", { n: 1 }, `outer-${mode}`)).toMatchObject({ ok: false, reason: "postcondition_unverified:tool_timeout_outcome_unknown" });
+    expect(inner.effects).toBe(1);
+  });
+
+  it("to nivåer: også det ytterste kallet er ubekreftet, aldri «feilet»", async () => {
+    const inner = new Provider();
+    const through = (tool: string): ToolTransport => ({ async invoke() { const r = await run(g, tool, { n: 1 }); if (!r.ok) throw new Error(r.reason); return {}; } });
+    const g: ToolGateway = gateway([def("s25-two-outer", "B", through("s25-two-mid")), def("s25-two-mid", "B", through("s25-two-inner")), def("s25-two-inner", "B", inner)]);
+    await fault("audit:tool.executed:s25-two-inner");
+    expect(await run(g, "s25-two-outer", { n: 1 })).toEqual({ ok: false, reason: "tool_failed:outcome_unknown:nested_call" });
+    expect((await rows()).map((r) => [r.tool_id, r.status]).sort()).toEqual([["s25-two-inner", "reserved"], ["s25-two-mid", "unverified"], ["s25-two-outer", "unverified"]]);
     expect(inner.effects).toBe(1);
   });
 
@@ -555,9 +691,15 @@ describe("avtrykket og svarkodene", () => {
     expect(keylessFingerprint({ ...base, tool_id: "situations", action: "pause_all" }, undefined)).toBeNull();
   });
 
-  it("svarkodene for ubekreftet utførelse er nøyaktig to", () => {
-    expect(isUnrecordedOutcomeReason("postcondition_unverified:ledger_finalize_failed")).toBe(true);
-    expect(isUnrecordedOutcomeReason("tool_failed:outcome_unknown:nested_call")).toBe(true);
-    for (const other of ["execution_in_flight_or_outcome_unknown", "tool_failed:outcome_unknown:transport_reset", "postcondition_mismatch", "kill_switch_active"]) expect(isUnrecordedOutcomeReason(other), other).toBe(false);
+  it("svarkodene for ubekreftet utførelse: tapt spor og avvist gjentak, også pakket av en wrapper, og ingen andre", () => {
+    for (const reason of [
+      "postcondition_unverified:ledger_finalize_failed", "tool_failed:outcome_unknown:nested_call", "execution_in_flight_or_outcome_unknown",
+      "tool_failed:execution_in_flight_or_outcome_unknown", "executive_denied:pause_domain:execution_in_flight_or_outcome_unknown",
+      "tool_failed:support_reply_not_sent: postcondition_unverified:ledger_finalize_failed", "tool_failed:support_reply_not_sent: execution_in_flight_or_outcome_unknown"
+    ]) expect(isUnrecordedOutcomeReason(reason), reason).toBe(true);
+    for (const other of [
+      "tool_failed:outcome_unknown:transport_reset", "postcondition_mismatch", "kill_switch_active", "tool_failed:tool_timeout",
+      "tool_failed:vendor mentions execution_in_flight_or_outcome_unknown", "execution_in_flight_or_outcome_unknown_not", "tool_failed:outcome_unknown:nested_call_x"
+    ]) expect(isUnrecordedOutcomeReason(other), other).toBe(false);
   });
 });

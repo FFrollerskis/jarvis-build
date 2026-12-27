@@ -13,6 +13,9 @@ import { createApiServer } from "../src/server.ts";
 const OWNER: IdentityContext = { person_id: "person-owner", tenant_id: "tenant-owner", memory_space_id: "business", session_id: "s-owner", device_id: "dev-owner", channel: "web", auth_strength: "signed" };
 const LOST = "postcondition_unverified:ledger_finalize_failed";
 const NESTED = "tool_failed:outcome_unknown:nested_call";
+/** En lik skriving som fortsatt er uavklart: heller ikke det er «nektet». */
+const IN_FLIGHT = "execution_in_flight_or_outcome_unknown";
+const IN_FLIGHT_WRAPPED = "tool_failed:execution_in_flight_or_outcome_unknown";
 /** Syntetiske numre settes sammen ved kjøring (ingen ekte-lignende verdier i repoet). */
 const synthetic = (tail: number): string => ["+47", "9", String(tail).padStart(7, "0")].join("");
 
@@ -37,6 +40,9 @@ async function start(result: ToolResult, gatewayExtras: { capabilityClass?: "A" 
     sessions: {} as never, devices: {} as never, channelAuthority: {} as never, policy: {} as never, worker: {} as never, conversation: {} as never,
     executive: { gateway },
     comms: { outbound: { gateway: gateway as never, funnel } },
+    // Vekstrutene ligger under driftsflaten; ingen av feltene den ellers bruker nås av disse rutene.
+    incidents: { gateway, service: {}, deployments: {}, controls: {}, infraGate: {}, pool: {} } as never,
+    growthWrites: { experiments: true, executor: { gateway } },
     ownerGate: (identity: IdentityContext) => identity.person_id === OWNER.person_id,
     rateLimits: { perIpPerMinute: 100_000, authPerIpPerMinute: 100_000, perDevicePerMinute: 100_000 }
   } as never);
@@ -52,17 +58,19 @@ afterEach(async () => {
   for (const s of servers.splice(0)) await new Promise<void>((resolve) => { s.closeAllConnections(); s.close(() => resolve()); });
 });
 
-const WRITE_ROUTES: Array<{ path: string; tool: string; action: string; body: Record<string, JsonValue> }> = [
+/** `denied`: svaret et vanlig avslag gir på ruten; `needsLookup`: ruten krever `gateway.get` for å kjenne handlingen. */
+const WRITE_ROUTES: Array<{ path: string; tool: string; action: string; body: Record<string, JsonValue>; denied?: number; needsLookup?: boolean }> = [
+  { path: "/growth/experiments", tool: "growth", action: "add_experiment_variant", body: { action: "add_experiment_variant", parameters: {} }, denied: 200, needsLookup: true },
   { path: "/runrate/maintenance", tool: "run_rate", action: "record_connector_maintenance", body: { action: "record_connector_maintenance", parameters: {} } },
   { path: "/owner-controls/connector-credentials", tool: "owner_controls", action: "set_connector_credential", body: { action: "set_connector_credential", parameters: {} } },
   { path: "/memory/proposals", tool: "memory", action: "approve_proposal", body: { action: "approve_proposal", parameters: {} } },
   { path: "/executive/mutate", tool: "executive", action: "pause_domain", body: { action: "pause_domain", parameters: {} } },
   { path: "/governance/mutate", tool: "governance", action: "create_decision", body: { action: "create_decision", parameters: {} } },
-  { path: "/comms/action", tool: "comms", action: "send", body: { action: "send", idempotency_key: ["idem", "s25", "route"].join("-"), parameters: { channel: "sms", account_ref: synthetic(1), recipient: synthetic(2), purpose: "transactional", text: "hei" } } }
+  { path: "/comms/action", tool: "comms", action: "send", needsLookup: true, body: { action: "send", idempotency_key: ["idem", "s25", "route"].join("-"), parameters: { channel: "sms", account_ref: synthetic(1), recipient: synthetic(2), purpose: "transactional", text: "hei" } } }
 ];
 
 describe.each(WRITE_ROUTES)("$path", (route) => {
-  it.each([LOST, NESTED])("uten ferdigstilt spor (%s): 409 outcome_unconfirmed, aldri «nektet»", async (reason) => {
+  it.each([LOST, NESTED, IN_FLIGHT, IN_FLIGHT_WRAPPED])("uavklart utfall (%s): 409 outcome_unconfirmed, aldri «nektet»", async (reason) => {
     const { url, sent } = await start({ ok: false, reason });
     const r = await post(url, route.path, route.body);
     expect(r.status).toBe(409);
@@ -70,17 +78,17 @@ describe.each(WRITE_ROUTES)("$path", (route) => {
     expect(sent.map((s) => [s.tool_id, s.action])).toEqual([[route.tool, route.action]]);
   });
 
-  it("et vanlig avslag er uendret: 403 tool_denied", async () => {
+  it("et vanlig avslag er uendret", async () => {
     const { url } = await start({ ok: false, reason: "kill_switch_active" });
     const r = await post(url, route.path, route.body);
-    expect(r.status).toBe(403);
-    expect(r.body).toMatchObject({ error: "tool_denied", reason: "kill_switch_active" });
+    expect(r.status).toBe(route.denied ?? 403);
+    expect(r.body).toMatchObject(route.denied === 200 ? { ok: false, reason: "kill_switch_active" } : { error: "tool_denied", reason: "kill_switch_active" });
   });
 
   it("en lesing (klasse A) er uendret, og en gateway uten definisjonsoppslag behandles som skriving", async () => {
-    if (route.path === "/comms/action") return; // comms-veien krever `get` for å kjenne handlingen (uendret).
     const read = await start({ ok: false, reason: LOST }, { capabilityClass: "A" });
-    expect((await post(read.url, route.path, route.body)).status).toBe(403);
+    expect((await post(read.url, route.path, route.body)).status).toBe(route.denied ?? 403);
+    if (route.needsLookup === true) return; // ruten krever `get` for å kjenne handlingen (uendret).
     const blind = await start({ ok: false, reason: LOST }, { noGet: true });
     expect((await post(blind.url, route.path, route.body)).status).toBe(409);
   });
@@ -103,7 +111,7 @@ describe("eierens betalingsutkast (finance.create_payment_intent)", () => {
   const input = { idempotency_key: "intent-s25-0001", purpose: "Test", amount_ore: 100, currency: "NOK" as const, vendor_name: "V", provider: "stripe" as const, account_code: "4000" };
   const run = (result: ToolResult) => createOwnerPaymentIntent({ execute: async () => result }, OWNER, input);
 
-  it.each([LOST, NESTED])("uten ferdigstilt spor (%s): 409 outcome_unconfirmed", async (reason) => {
+  it.each([LOST, NESTED, IN_FLIGHT, IN_FLIGHT_WRAPPED])("uavklart utfall (%s): 409 outcome_unconfirmed", async (reason) => {
     expect(await run({ ok: false, reason })).toEqual({ ok: false, status: 409, error: "outcome_unconfirmed", reason });
   });
 

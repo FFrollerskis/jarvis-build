@@ -193,8 +193,8 @@ describe(`${flow.id} idempotensnøkkel: avvist uten nøkkel, samme resultat ved 
     await proc.restart();
     await web.authorize({ channel: "web" });
     const retry = await act(web, "send", message(CHANNEL_B, lostText), lostKey);
-    expect(retry.status, retry.text).toBe(403);
-    expect(retry.body).toMatchObject({ error: "tool_denied", reason: "execution_in_flight_or_outcome_unknown" });
+    expect(retry.status, retry.text).toBe(409);
+    expect(retry.body).toMatchObject({ error: "outcome_unconfirmed", reason: "execution_in_flight_or_outcome_unknown" });
     const tooEarly = await resolve(web, lostLedgerKey);
     expect(tooEarly.status, tooEarly.text).toBe(409);
     expect(tooEarly.body).toMatchObject({ error: "ledger_resolve_too_early", ledger_status: "reserved" });
@@ -234,7 +234,7 @@ describe(`${flow.id} idempotensnøkkel: avvist uten nøkkel, samme resultat ved 
     expect(await audit("tool.ledger_reconciled", "comms")).toHaveLength(1);
     // Bare den gamle, uavklarte raden ble flyttet: de avsluttede (bl.a. eiervarselet for klasse D) står urørt.
     expect((await ledger()).map((r) => `${String(r["tool_id"])}.${String(r["action"])}:${String(r["status"])}`).sort()).toEqual([
-      "comms.send:succeeded", "comms.send:unknown_outcome", "growth.add_experiment_variant:succeeded", "telegram.notify:succeeded"
+      "comms.authorize_account:succeeded", "comms.send:succeeded", "comms.send:unknown_outcome", "growth.add_experiment_variant:succeeded", "telegram.notify:succeeded"
     ]);
     expect(system.vendors.slack.methods.length).toBe(before);
 
@@ -246,8 +246,8 @@ describe(`${flow.id} idempotensnøkkel: avvist uten nøkkel, samme resultat ved 
     });
     // Et ukjent utfall utføres aldri automatisk på nytt, heller ikke etter avstemmingen.
     const retry = await act(web, "send", message(CHANNEL_B, lostText), lostKey);
-    expect(retry.status, retry.text).toBe(403);
-    expect(retry.body).toMatchObject({ error: "tool_denied", reason: "execution_in_flight_or_outcome_unknown" });
+    expect(retry.status, retry.text).toBe(409);
+    expect(retry.body).toMatchObject({ error: "outcome_unconfirmed", reason: "execution_in_flight_or_outcome_unknown" });
     expect(posted()).toEqual([CHANNEL_A, CHANNEL_B]);
   }, 300_000);
 

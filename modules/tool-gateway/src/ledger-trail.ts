@@ -5,6 +5,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { canonicalStringify, isSafetySwitchAction, type IdentityContext, type JsonValue } from "@jarvis/contracts";
+import { LEDGER_RESERVED_FLOOR_MINUTES } from "./ledger-reconcile.ts";
 
 /** Forstavelsen på en generert nøkkel (kallet hadde ingen). En rad med kallers egen nøkkel har aldri noe avtrykk, så forstavelsen i en slik nøkkel betyr ingenting. */
 export const KEYLESS_KEY_PREFIX = "keyless:";
@@ -16,6 +17,21 @@ export const newKeylessReservationKey = (): string => `${KEYLESS_KEY_PREFIX}${ra
  * en gjentakelse kan gi en ny effekt, og avstemmingen er på så eieren kan avklare). Samme predikat som den delvise unike indeksen i migrasjon 319.
  */
 export const BLOCKING_KEYLESS_ROWS = "(status IN ('reserved', 'unknown_outcome') OR (keyless_block_unverified AND status IN ('unverified', 'needs_resolution')))";
+
+/**
+ * Uten avstemmingen har eieren ingen vei til å avklare en rad uten ført utfall, så sperren får ikke vare evig: etter dette vinduet slippes avtrykket. Statusen røres ikke (utfallet er fortsatt ukjent).
+ * Samme gulv som en reservasjon tidligst kan avstemmes ved (migrasjon 154): intet kall er under utførelse så lenge (verktøyenes tidsavbrudd er kortere, festet av en test). Databasen (migrasjon 319) håndhever gulvet.
+ */
+export const KEYLESS_BLOCK_WINDOW_MINUTES = LEDGER_RESERVED_FLOOR_MINUTES;
+
+/** Slipper sperrene med dette avtrykket som er eldre enn vinduet. Må kjøres i SAMME transaksjon som den nye reservasjonen: den delvis unike indeksen gir da fortsatt høyst én effekt. */
+export async function releaseStaleKeylessBlocks(client: pg.PoolClient, tenantId: string, fingerprint: string): Promise<Array<{ idempotency_key: string; status: string }>> {
+  const released = await client.query(
+    "UPDATE tool_executions SET keyless_fingerprint = NULL WHERE tenant_id = $1 AND keyless_fingerprint = $2 AND executed_at < now() - make_interval(mins => $3::int) RETURNING idempotency_key, status",
+    [tenantId, fingerprint, KEYLESS_BLOCK_WINDOW_MINUTES]
+  );
+  return released.rows as Array<{ idempotency_key: string; status: string }>;
+}
 
 /** Transaksjonslokalt: triggeren på `tool_executions` stempler raden med hvem som reserverte den. Må kjøres i SAMME transaksjon som INSERT eller re-arm. */
 export async function stampLedgerActor(client: pg.PoolClient, identity: IdentityContext, corr: { task_id?: string; trace_id?: string }): Promise<void> {

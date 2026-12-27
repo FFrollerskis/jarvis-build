@@ -20,7 +20,7 @@ import {
   IDEMPOTENCY_KEY_INVALID_PREFIX, IDEMPOTENCY_KEY_REQUIRED, IDEMPOTENCY_KEY_REUSE_MISMATCH, REQUEST_DIGEST_INVALID_PREFIX, digestForRequest, idempotencyKeyProblem, judgeKeyReuse, requestDigestMode, shortFingerprint, type RequestDigestMode
 } from "./request-digest-gate.ts";
 import { LEDGER_FINALIZE_LOST, RESERVED_AT_RETURNING, ledgerReconcileFlagOn, reservedAtGuard, reservedAtOf } from "./ledger-reservation.ts";
-import { BLOCKING_KEYLESS_ROWS, keylessFingerprint, newKeylessReservationKey, stampLedgerActor } from "./ledger-trail.ts";
+import { BLOCKING_KEYLESS_ROWS, keylessFingerprint, newKeylessReservationKey, releaseStaleKeylessBlocks, stampLedgerActor } from "./ledger-trail.ts";
 import { isSelfRecoveryAction, type OwnerControls, type PolicyGateway } from "@jarvis/policy";
 import { connectionDenial, type ConnectionGate } from "./connection-gate.ts";
 import { anyConnectorRefRevoked } from "./credential-groups.ts";
@@ -627,11 +627,17 @@ export function isUnknownOutcomeReason(reason: string): boolean {
 }
 
 /**
- * WP-SECFIX25: svaret for en SKRIVING der sporet ikke lot seg ferdigstille etter kallet (direkte eller i et nøstet kall): handlingen kan være utført. HTTP-rutene svarer `outcome_unconfirmed` på disse, aldri «nektet» og aldri «utført».
+ * Grunnene som sier at en SKRIVING kan være utført uten ført bekreftelse: sporet lot seg ikke ferdigstille, en lik skriving er fortsatt uavklart, eller et nøstet kall sa en av delene. Direkte, eller pakket av en wrapper
+ * (`tool_failed:...`, `executive_denied:<handling>:...`, `support_reply_not_sent: ...`).
+ */
+const UNCONFIRMED_IN_REASON = new RegExp(`(^|: ?)(postcondition_unverified:ledger_finalize_failed|execution_in_flight_or_outcome_unknown|${OUTCOME_UNKNOWN_PREFIX}:nested_call)($|:)`);
+
+/**
+ * WP-SECFIX25: svaret for en SKRIVING som kan være utført uten ført bekreftelse (direkte eller i et nøstet kall). HTTP-rutene svarer `outcome_unconfirmed` på disse, aldri «nektet» og aldri «utført».
  * Lesende kall (klasse A) kan gi samme kode uten at noe har skjedd, så ruten skiller på kapabilitetsklassen.
  */
 export function isUnrecordedOutcomeReason(reason: string): boolean {
-  return reason === "postcondition_unverified:ledger_finalize_failed" || reason === `tool_failed:${OUTCOME_UNKNOWN_PREFIX}:nested_call`;
+  return UNCONFIRMED_IN_REASON.test(reason);
 }
 
 /**
@@ -652,11 +658,10 @@ function mayDuplicateOnRetry(definition: Pick<ToolDefinition, "capability_class"
   return (definition.capability_class === "C" || definition.capability_class === "D") && definition.idempotent_external === false;
 }
 
-/** WP-SECFIX25: en nøstet gateway-avvisning som sier at innerkallet utførte, men at sporet ikke kunne ferdigstilles, direkte som melding eller pakket av en wrapper (`executive_denied:<handling>:...`, `.reason`). */
-const NESTED_UNRECORDED = /(^|:)postcondition_unverified:ledger_finalize_failed($|:)/;
+/** WP-SECFIX25: en nøstet gateway-avvisning der innerkallet kan være utført (`isUnrecordedOutcomeReason`), direkte som melding eller pakket av en wrapper, eller båret i `.reason`. */
 function isNestedUnrecorded(err: unknown, message: string): boolean {
   const reason = (err as { reason?: unknown } | null | undefined)?.reason;
-  return NESTED_UNRECORDED.test(message) || (typeof reason === "string" && NESTED_UNRECORDED.test(reason));
+  return isUnrecordedOutcomeReason(message) || (typeof reason === "string" && isUnrecordedOutcomeReason(reason));
 }
 
 /** Årsakskoder fra en validator havner i avslagsårsaken og audit - kun et trygt tegnsett og en kort lengde. */
@@ -1484,14 +1489,29 @@ export class ToolGateway {
         // En idempotent handling med domenets egen nøkkel blant parametrene (finans, salgsløpet) er et nøklet kall: domenet gir høyst én effekt per nøkkel, så samtidige og gjentatte kall skal ikke stoppes her.
         const domainKey = request.parameters["idempotency_key"];
         const domainDeduped = definition.idempotent_external && typeof domainKey === "string" && domainKey !== "";
-        const fingerprint = domainDeduped ? null : keylessFingerprint(request, definition.digest_exclude_parameters);
+        // En hemmelighetsskriving (idempotent hos leverandøren, med utelatt felt) får aldri avtrykk: avtrykket utelater nettopp verdien, så en NY verdi ville ellers sett ut som den samme skrivingen.
+        const secretWrite = definition.idempotent_external && (definition.digest_exclude_parameters?.length ?? 0) > 0;
+        const fingerprint = domainDeduped || secretWrite ? null : keylessFingerprint(request, definition.digest_exclude_parameters);
+        const reconcile = ledgerReconcileFlagOn();
         // Et ført, ubekreftet utfall blokkerer bare der en gjentakelse kan gi en ny effekt OG eieren kan avklare det (avstemmingen på); ellers ville blokken vært varig.
-        const blockUnverified = !definition.idempotent_external && ledgerReconcileFlagOn();
-        const inserted = await client.query(
+        const blockUnverified = !definition.idempotent_external && reconcile;
+        const reserve = () => client.query(
           `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, before_state, keyless_fingerprint, keyless_block_unverified)
            VALUES ($1, $2, $3, $4, 'reserved', $5, $6, $7) ON CONFLICT DO NOTHING${returning}`,
           [tenantId, reservationKey, request.tool_id, request.action, JSON.stringify(redactFreeText(beforeState)), fingerprint, blockUnverified]
         );
+        let inserted = await reserve();
+        // Uten avstemming har eieren ingen vei til å avklare: en sperre eldre enn vinduet slippes (statusen står urørt, utfallet er fortsatt ukjent) og reservasjonen prøves igjen i samme transaksjon.
+        if (inserted.rowCount !== 1 && fingerprint !== null && !reconcile) {
+          const released = await releaseStaleKeylessBlocks(client, tenantId, fingerprint);
+          for (const row of released) {
+            await writeAudit(client, request.identity, { ...corr,
+              type: "tool.keyless_block_released", decision: "ALLOW", reason: "unconfirmed_outcome_window_elapsed", tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class,
+              payload: auditPayload({ key_fp: shortFingerprint(row.idempotency_key), status: row.status })
+            });
+          }
+          if (released.length > 0) inserted = await reserve();
+        }
         if (inserted.rowCount === 1) {
           reservation.at = reservedAtOf(inserted);
           return null;
