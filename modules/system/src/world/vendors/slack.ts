@@ -8,6 +8,7 @@ import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
  * Modellert:
  * - Hvert kall må ha `authorization` (verdien er maskert av FakeWorld: fakes kan bare kreve at den ER til stede).
  * - `chat.postMessage` (`{channel, text, thread_ts?}`) gir `{ok: true, channel, ts, message: {thread_ts?}}` og lagrer meldingen.
+ * - `holdNextPost(ms)`: neste `chat.postMessage` TAS IMOT og lagres, men svaret holdes tilbake i `ms` (én gang): klienten er «midt i kallet» så lenge.
  * - `chat.delete` (`{channel, ts}`) fjerner meldingen; finnes den ikke: `{ok: false, error: "message_not_found"}`.
  * - `conversations.history` (`{channel, latest, inclusive, limit}`) gir meldingen med `ts === latest` (eller tom liste).
  * - `conversations.replies` (spørrestreng `channel`, `ts`) gir `{ok: true, messages}` for meldingen, ellers `thread_not_found`.
@@ -23,6 +24,8 @@ export interface FakeSlackMessage {
   readonly threadTs: string | null;
 }
 
+const MAX_HOLD_MS = 60_000;
+
 export class SlackFake {
   /** Alle mottatte `chat.postMessage`, i rekkefølge (også de som senere er slettet). */
   readonly posted: FakeSlackMessage[] = [];
@@ -30,6 +33,20 @@ export class SlackFake {
   readonly methods: string[] = [];
   readonly #live = new Map<string, FakeSlackMessage>();
   #next = 0;
+  #holdMs: number | undefined;
+
+  /** Neste `chat.postMessage` UTFØRES hos leverandøren, men svaret holdes tilbake i `ms` (én gang). */
+  holdNextPost(ms: number): this {
+    if (!Number.isFinite(ms) || ms < 0 || ms > MAX_HOLD_MS) throw new Error(`slack_hold_out_of_range:${ms}`);
+    this.#holdMs = ms;
+    return this;
+  }
+
+  takeHold(): number | undefined {
+    const ms = this.#holdMs;
+    this.#holdMs = undefined;
+    return ms;
+  }
 
   /** Meldingene som finnes hos «leverandøren» nå. */
   messages(): readonly FakeSlackMessage[] {
@@ -57,6 +74,7 @@ export class SlackFake {
     this.posted.length = 0;
     this.methods.length = 0;
     this.#live.clear();
+    this.#holdMs = undefined;
   }
 }
 
@@ -85,7 +103,9 @@ export function registerSlack(world: FakeWorld): SlackFake {
       const text = str(body["text"]);
       if (text === undefined) return reply({ ok: false, error: "no_text" });
       const message = fake.post(channel, text, str(body["thread_ts"]) ?? null);
-      return reply({ ok: true, channel, ts: message.ts, message: message.threadTs === null ? {} : { thread_ts: message.threadTs } });
+      const response = reply({ ok: true, channel, ts: message.ts, message: message.threadTs === null ? {} : { thread_ts: message.threadTs } });
+      const hold = fake.takeHold();
+      return hold === undefined ? response : { ...response, delayMs: hold };
     }
     if (method === "chat.delete") {
       const ts = str(body["ts"]) ?? "";
