@@ -76,8 +76,8 @@ const QUESTIONS = [
 ] as const;
 
 /**
- * Eierhandlinger bundet til PERSONEN, ikke tenanten (D-41, lead-beslutning): `/infra/pause|degrade|resume` er én global driftsmodus for eierens system. ORG er eieren selv i bedriftstenanten og får 200 (modusen er
- * gjenopprettet av samme sveip og verifiseres etterpå); B er en annen person og nektes. Alle andre globale virkninger nektes også for ORG.
+ * Eierhandlinger bundet til PERSONEN, ikke tenanten: `/infra/pause|degrade|resume` er én global, varig driftsmodus som kun eieren får endre (D-438), og eiersjekken (`OwnerControlAuthority`, D-164) sammenligner
+ * personen. ORG er eieren selv i bedriftstenanten og får 200 (modusen er gjenopprettet av samme sveip og verifiseres etterpå); B er en annen person og nektes. Alle andre globale virkninger nektes også for ORG.
  */
 const PERSON_BOUND_OWNER_ACTIONS: ReadonlySet<string> = new Set(["/infra/pause", "/infra/degrade", "/infra/resume"]);
 

@@ -400,8 +400,8 @@ FakeWorld og embedded Postgres. Ikke bevist:
   `earlyClock: true` (forskyvningen lastes før applikasjonen) eller starter api-et på nytt etter tidsflyttet.
 - **Strukturerte modellkall:** kunnskapssynken går av seg selv ca. 20 s etter at workeren starter, og entitetspasset er et strukturert kall som spiser
   neste manussteg. En flyt som setter opp `scriptStructured` for minneuttrekket venter den ut først (`firstKnowledgeSync` i `test/support/full-flow.ts`).
-- **XX-03 og eierhandlinger:** `/infra/pause|degrade|resume` er bundet til personen (D-41): eieren får utføre dem også fra bedriftstenanten; en annen
-  person nektes. `/recovery/*` prøves alltid sist, fordi en egen forespørsel nedgraderer avsenderens enheter.
+- **XX-03 og eierhandlinger:** `/infra/pause|degrade|resume` er bundet til personen, ikke tenanten (D-438; eiersjekken fra D-164): eieren får utføre dem
+  også fra bedriftstenanten; en annen person nektes. `/recovery/*` prøves alltid sist, fordi en egen forespørsel nedgraderer avsenderens enheter.
 
 ### Kjente hull (ruter)
 
