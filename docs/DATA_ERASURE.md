@@ -133,7 +133,7 @@ håndhevelse som resten av systemet (Q-21), ALDRI en superbruker/BYPASSRLS-tilko
 | `tenant` | Union av alt over for hele tenanten + `artifacts` (se residual-notat §2) |
 
 **Rom uten `memory_spaces`-rad (WP-SECFIX24):** ingen romskopet tabell har fremmednøkkel til `memory_spaces`, og en tenant får normalt rad bare for noen av rommene. Slettingen henter derfor ikke rommene fra katalogen alene. `tenant` går gjennom
-HVERT rom, ett per RLS-kontekst (grafens entiteter til slutt, etter lenkene i alle rom). `person`, `knowledge_document` og `knowledge_source` går gjennom rommene med rad (uten `health` samlet, `health` for seg) og deretter hvert rom uten rad,
+HVERT rom, ett per RLS-kontekst (først rommene med rad, så resten; grafens entiteter til slutt, etter lenkene i alle rom). `person`, `knowledge_document` og `knowledge_source` går gjennom rommene med rad (uten `health` samlet, `health` for seg) og deretter hvert rom uten rad,
 alene. `memory_space` tar alltid rommet som oppgis. Alle tabeller i per-rom-planen dekkes dermed i alle rom, med samme tall i forhåndsvisning og utførelse. En strukturvakt (`modules/erasure/test/d395-erasure-coverage.test.ts`, blokk D) feiler når en
 ny romskopet tabell verken står i per-rom-planen eller i en begrunnet unntaksliste (CRM-kjernen, `events`, eierkonfigurerte policyer og kaskadeslettede tabeller): unntakene slettes ikke av per-rom-planen, uansett rom.
 
@@ -311,6 +311,9 @@ dette gjelder også hvis samme SCOPE kjøres med en NY `request_id` etter at inn
 - `tasks`-innhold tømmes av `person`-omfanget (via eieren av oppgaven); `tenant`-omfanget og `tool_executions` tømmes ikke, se §2 residual-notat.
 - Langfuse/lokal trace-fil: ingen purge-integrasjon bygget.
 - `person`-scope dekker ikke knowledge-dokumenter (mangler person-kolonne i skjema).
+- `memory_space`-omfanget: en entitet som bor i rommet, men lenkes eller refereres fra et annet rom, kan ikke slettes uten å røre det andre rommet. Utførelsen feiler da (status `failed`, transaksjonen rulles tilbake, ingenting slettes) selv om
+  forhåndsvisningen gikk gjennom. `tenant`- og `person`-omfanget er ikke berørt.
+- Fremmednøkler på tvers av rom uten rom-kolonne (utenom grafen): peker en rad i et rom som behandles sent på en rad i et rom som behandles tidligere, feiler `tenant`-slettingen lukket (som før); rommene med `memory_spaces`-rad behandles først.
 - Full juridisk GDPR-vurdering (dataminimering, lovlig grunnlag, DPIA utover dette tekniske notatet) er
   IKKE gjort — dette er en teknisk foundation, ikke en juridisk sertifisering.
 
