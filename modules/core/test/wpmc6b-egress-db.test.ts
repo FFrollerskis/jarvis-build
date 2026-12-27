@@ -2,7 +2,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AiEgressCheck } from "@jarvis/contracts";
 import {
-  AI_EGRESS_AUDIT_WAIT_MS, AI_EGRESS_GATE_TIMEOUT_MS, AiEgressGate, AiEgressStoreError, PgAiEgressAuditSink, PgAiEgressReader, appendOrgModelPolicy, listAiProviderRegistry, listOrgModelPolicies, listSubprocessors, publishRegistryVersion,
+  AI_EGRESS_AUDIT_DB_TIMEOUT_MS, AI_EGRESS_AUDIT_WAIT_MS, AI_EGRESS_GATE_TIMEOUT_MS, AiEgressGate, AiEgressStoreError, PgAiEgressAuditSink, PgAiEgressReader, appendOrgModelPolicy, listAiProviderRegistry, listOrgModelPolicies, listSubprocessors, publishRegistryVersion,
   publishSubprocessorVersion, withTenantTransaction
 } from "../src/index.ts";
 import { ConnectionsKit } from "./support/connections-db.ts";
@@ -267,6 +267,22 @@ describe("C: porten mot databasen (runtime-rollen)", () => {
     expect(await verdictReason(llm(t, "gemini"))).toBe("subprocessor_not_approved");
   });
 
+  it("underdatabehandler: en leverandør som ikke finnes i registeret (skrivefeil) avvises, og blokkeringen står", async () => {
+    const t = await freshTenant();
+    await verifyProvider("openai");
+    await kit.providers.seedForOrganization(t, ["openai"], "person:owner-1");
+    await kit.passProvider(t, "openai");
+    await publishSubprocessorVersion(kit.db.admin, { subprocessor_id: "oai_sub", provider_id: "openai", display_name: "Sub", role: "model_subprocessor" }, admin());
+    expect(await verdictReason(llm(t, "openai"))).toBe("subprocessor_not_approved");
+    for (const change of [{ subprocessor_id: "oai_sub", provider_id: "opneai" }, { subprocessor_id: "oai_new", provider_id: "opneai", display_name: "Ny", role: "other" }]) {
+      await expect(publishSubprocessorVersion(kit.db.admin, change, admin()), change.subprocessor_id).rejects.toMatchObject({ code: "unknown_provider" });
+    }
+    expect(await verdictReason(llm(t, "openai"))).toBe("subprocessor_not_approved");
+    expect((await listSubprocessors(kit.db.app)).filter((s) => s.subprocessor_id.startsWith("oai_")).map((s) => [s.subprocessor_id, s.version, s.provider_id])).toEqual([["oai_sub", 1, "openai"]]);
+    // rydder for de øvrige testene: godkjent underdatabehandler stopper ingen
+    await publishSubprocessorVersion(kit.db.admin, { subprocessor_id: "oai_sub", verification: { status: "VERIFIED", evidence_ref: "doc:sub", verification_owner: "platform_owner" } }, admin());
+  });
+
   it("registeret er en ny versjon per endring, og tilbakekalt verifisering nekter igjen", async () => {
     const t = await freshTenant();
     await verifyProvider("openai");
@@ -440,6 +456,29 @@ describe("D: porten holder aldri noen ventende lenge", () => {
       expect(denied.ms).toBeLessThan(2_800);
       // Lås-/setningsgrensen (lock_timeout 750 ms) har avbrutt lesingene: ingen økt står og venter på låsen.
       await new Promise((r) => setTimeout(r, 1_000));
+      const waiting = await kit.db.admin.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
+      expect(waiting.rows[0]?.n).toBe(0);
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
+  }, 60_000);
+
+  it("tabellås på revisjonsloggen: et nei står innen fristen, og serveren avbryter skrivingen (ingen tilkobling holdes)", async () => {
+    const t = await freshTenant();
+    const holder = await kit.db.admin.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("LOCK TABLE audit_events IN EXCLUSIVE MODE");
+      const write = new PgAiEgressAuditSink(kit.db.app)
+        .record({ tenant_id: t }, { type: "ai_egress.denied", surface: "model_gateway", reason: "egress_unavailable", payload: {} })
+        .then(() => "written", (e: { code?: string }) => e.code ?? "error");
+      // lock_timeout (halve revisjonsfristen) avbryter ventingen; uten serverfrist står skrivingen fortsatt og venter.
+      expect(await Promise.race([write, new Promise<string>((r) => setTimeout(() => r("pending"), 6_000))])).toBe("55P03");
+      const denied = await timed(() => gate("enforce").authorize(llm(t, "hermes"), { tenant_id: t }, { surface: "model_gateway" }));
+      expect(denied.value.block).toBe(true);
+      expect(denied.ms).toBeLessThan(2_800);
+      await new Promise((r) => setTimeout(r, AI_EGRESS_AUDIT_DB_TIMEOUT_MS));
       const waiting = await kit.db.admin.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
       expect(waiting.rows[0]?.n).toBe(0);
     } finally {

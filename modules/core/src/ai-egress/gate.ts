@@ -3,12 +3,13 @@
  *  - `enforce`: `block: true` når avgjørelsen er nei. Kan fakta ikke leses (feil, tidsavbrudd), er et kall til en EKSTERN leverandør nektet (`egress_unavailable`, fail closed). Et kall til en lokal leverandør forlater ikke maskinen og slipper da gjennom.
  *  - `observe`: aldri `block`; nektingen revideres og logges som «ville nektet».
  * VENTETID er avgrenset: fakta høyst `AI_EGRESS_GATE_TIMEOUT_MS` og revisjonen høyst `AI_EGRESS_AUDIT_WAIT_MS` i `enforce` (samlet 2 s, under talegatewayens 3 s); i `observe` høyst `AI_EGRESS_OBSERVE_WAIT_MS` for hver, så porten aldri merkes. Et tidsavbrudd forkaster aldri skrivingen:
- * den fullfører i bakgrunnen. Serveren avbryter en hengende faktalesing (`PgAiEgressReader`), så en tabellås holder ikke tilkoblinger.
+ * den fullfører i bakgrunnen. Serveren avbryter en hengende faktalesing (`PgAiEgressReader`) og en hengende revisjonsskriving (`AI_EGRESS_AUDIT_DB_TIMEOUT_MS`), så en tabellås holder ikke tilkoblinger; en avbrutt skriving logges (`ai_egress_audit_failed`).
  * Logg og revisjon bærer kun koder og id-er, aldri innhold.
  */
 import { aiDataClassFor, evaluateAiEgress, type AiEgressActiveMode, type AiEgressCheck, type AiEgressDecision, type AiEgressFacts, type AiEgressPort, type AiEgressService, type AiEgressSubject, type AiEgressSurface, type AiEgressVerdict } from "@jarvis/contracts";
 import type pg from "pg";
 import { withTenantTransaction } from "../db/pool.ts";
+import { orgFactsDbLimits, timeboxedPool } from "../org-runtime/timebox.ts";
 import { writeAudit } from "../services/audit-writer.ts";
 
 export interface AiEgressFactsReader {
@@ -26,9 +27,16 @@ export interface AiEgressAuditSink {
   record(subject: AiEgressSubject, record: AiEgressAuditRecord): Promise<void>;
 }
 
-/** Revisjon via den ENE skriveren (`writeAudit`), i en egen kort tenant-transaksjon. */
+/** Serverfristen for revisjonsskrivingen: `statement_timeout` = verdien, `lock_timeout` = halvparten. Romslig mot vanlig kø i revisjonskjeden, men aldri evig. */
+export const AI_EGRESS_AUDIT_DB_TIMEOUT_MS = 3_000;
+
+/** Revisjon via den ENE skriveren (`writeAudit`), i en egen kort tenant-transaksjon med serverfrist. */
 export class PgAiEgressAuditSink implements AiEgressAuditSink {
-  constructor(private readonly pool: pg.Pool) {}
+  private readonly pool: pg.Pool;
+
+  constructor(pool: pg.Pool) {
+    this.pool = timeboxedPool(pool, orgFactsDbLimits(AI_EGRESS_AUDIT_DB_TIMEOUT_MS));
+  }
 
   async record(subject: AiEgressSubject, record: AiEgressAuditRecord): Promise<void> {
     await withTenantTransaction(this.pool, subject.tenant_id, (client) =>

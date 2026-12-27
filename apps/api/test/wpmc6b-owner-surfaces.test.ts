@@ -164,6 +164,16 @@ describe("CLI mot databasen", () => {
     expect((await listSubprocessors(kit.db.admin)).find((s) => s.subprocessor_id === "edge_x")).toMatchObject({ version: 1, provider_id: "anthropic", verification_status: "VERIFIED" });
   });
 
+  it("subprocessor-set med en leverandør som ikke finnes i registeret (skrivefeil) avvises med tydelig kode, også som dry-run, og skriver ingenting", async () => {
+    for (const confirm of [[], ["--confirm", "edge_typo"]]) {
+      const res = await cli(["subprocessor-set", "--subprocessor", "edge_typo", "--name", "Edge", "--role", "edge_network", "--provider", "antropic", "--reason", "owner_decision", ...confirm]);
+      expect(res.code).toBe(3);
+      expect(res.err).toContain("unknown_provider");
+      expect(res.err).toContain("finnes ikke i registeret");
+    }
+    expect((await listSubprocessors(kit.db.admin)).find((s) => s.subprocessor_id === "edge_typo")).toBeUndefined();
+  });
+
   it("registry-set uten --verification nullstiller godkjenningen når et vilkår endres; dry-run og status viser alle vilkårsfeltene", async () => {
     const reg = (extra: string[], confirm = false) => cli(["registry-set", "--provider", "deepgram", "--service", "stt", "--reason", "terms_changed", ...extra, ...(confirm ? ["--confirm", "deepgram/stt"] : [])]);
     const verify = () => reg(["--verification", "VERIFIED", "--evidence", "doc-dg-1", "--owner", "platform_operator", "--endpoint-hosts", "api.vendor.example", "--regions", "eu", "--dpa", "APPROVED", "--training", "NONE"], true);

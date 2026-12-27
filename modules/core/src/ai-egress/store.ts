@@ -372,7 +372,7 @@ export interface SubprocessorChange {
   readonly verification?: VerificationChange | undefined;
 }
 
-/** ADMIN: ny versjon av en underdatabehandler (eller en ny; da kreves navn og rolle). Endres leverandør, rolle, sted eller overføringsvurdering uten ny verifisering, blir en `VERIFIED` rad `NOT_VERIFIED`. */
+/** ADMIN: ny versjon av en underdatabehandler (eller en ny; da kreves navn og rolle). Leverandøren må finnes i registeret. Endres leverandør, rolle, sted eller overføringsvurdering uten ny verifisering, blir en `VERIFIED` rad `NOT_VERIFIED`. */
 export async function publishSubprocessorVersion(pool: pg.Pool, change: SubprocessorChange, context: AdminWriteContext): Promise<{ readonly version: number; readonly record: SubprocessorRecord; readonly verification_reset: boolean }> {
   if (!PROVIDER_SLUG_RE.test(change.subprocessor_id)) throw new AiEgressStoreError("invalid_input", ["subprocessor_id_invalid"]);
   if (change.provider_id !== undefined && change.provider_id !== null && !PROVIDER_SLUG_RE.test(change.provider_id)) throw new AiEgressStoreError("invalid_input", ["provider_invalid"]);
@@ -381,6 +381,11 @@ export async function publishSubprocessorVersion(pool: pg.Pool, change: Subproce
   if (change.processing_location !== undefined && valueLike(change.processing_location)) throw new AiEgressStoreError("invalid_input", ["location_invalid"]);
   const now = context.now ?? new Date();
   return inTransaction(pool, context.audit_tenant_id, context.dry_run, async (client) => {
+    // Raden stopper S2 bare for leverandøren den peker på: en ukjent (feilskrevet) leverandør ville stille løsnet blokkeringen. Kun leverandører i registeret.
+    if (change.provider_id !== undefined && change.provider_id !== null) {
+      const known = await client.query("SELECT 1 FROM model_provider_registry WHERE provider_id = $1 LIMIT 1", [change.provider_id]);
+      if (known.rows.length === 0) throw new AiEgressStoreError("unknown_provider");
+    }
     const latest = await client.query(`SELECT ${SUBPROCESSOR_COLUMNS} FROM subprocessors WHERE subprocessor_id = $1 ORDER BY version DESC LIMIT 1`, [change.subprocessor_id]);
     const raw = latest.rows[0] as Record<string, unknown> | undefined;
     const previous = raw === undefined ? null : toSubprocessorRecord(raw);
