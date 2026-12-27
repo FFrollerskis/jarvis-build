@@ -43,7 +43,7 @@ const PINNED = {
 };
 
 /** Forkortelsen i flytmatrisen (`fakes`) -> leverandør-id i FakeWorld. En tested flyt kan bare bruke fakes som finnes. */
-const IMPLEMENTED_FAKES: Readonly<Record<string, string>> = { M: "model", TG: "telegram", GM: "google", GH: "github", ST: "stripe", SL: "slack", TW: "twilio", HA: "homeassistant" };
+const IMPLEMENTED_FAKES: Readonly<Record<string, string>> = { M: "model", TG: "telegram", GM: "google", GH: "github", ST: "stripe", SL: "slack", TW: "twilio", HA: "homeassistant", WS: "brave" };
 
 const FLOWS_DIR = join(SYSTEM_PKG_DIR, "test", "flows");
 

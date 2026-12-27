@@ -94,7 +94,21 @@ describe("Google-fake: Gmail", () => {
     expect((await call(GMAIL, "/gmail/v1/users/me/messages/finnes-ikke?format=metadata")).status).toBe(404);
   });
 
-  it("skrivekall og vedlegg er ikke modellert: 404 og uventet utgående trafikk", async () => {
+  it("vedlegg (kun meldinger som har dem): full viser delene, nedlastingen gir base64url; ukjent vedlegg er 404, og uten autorisasjon gis ingenting", async () => {
+    vendors.google.setMailbox({ id: "v1", from: "a@sys.invalid", subject: "Med vedlegg", bodyText: "kropp", attachments: [{ id: "att-1", filename: "notat.txt", mimeType: "text/plain", content: "vedlegg æøå" }] });
+    const before = world.unexpectedEgress().length;
+    const full = (await (await call(GMAIL, "/gmail/v1/users/me/messages/v1?format=full")).json()) as { payload: { mimeType: string; parts: { mimeType: string; filename?: string; body: { data?: string; attachmentId?: string; size: number } }[] } };
+    expect(full.payload.mimeType).toBe("multipart/mixed");
+    expect(full.payload.parts.map((p) => [p.filename ?? "", p.body.attachmentId ?? ""])).toEqual([["", ""], ["notat.txt", "att-1"]]);
+    const file = (await (await call(GMAIL, "/gmail/v1/users/me/messages/v1/attachments/att-1")).json()) as { size: number; data: string };
+    expect(Buffer.from(file.data, "base64url").toString("utf8")).toBe("vedlegg æøå");
+    expect(file.size).toBe(Buffer.byteLength("vedlegg æøå", "utf8"));
+    expect((await call(GMAIL, "/gmail/v1/users/me/messages/v1/attachments/finnes-ikke")).status).toBe(404);
+    expect((await call(GMAIL, "/gmail/v1/users/me/messages/v1/attachments/att-1", { auth: false })).status).toBe(401);
+    expect(world.unexpectedEgress().length).toBe(before);
+  });
+
+  it("skrivekall og vedlegg på meldinger uten vedlegg er ikke modellert: 404 og uventet utgående trafikk", async () => {
     vendors.google.setMailbox(...messages);
     const before = world.unexpectedEgress().length;
     expect((await call(GMAIL, "/gmail/v1/users/me/messages/send", { method: "POST", body: "{}" })).status).toBe(404);

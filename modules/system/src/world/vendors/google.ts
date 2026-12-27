@@ -12,6 +12,8 @@ import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
  * - `POST oauth2.googleapis.com/token` (skjema: client_id, client_secret, grant_type=refresh_token, refresh_token) -> `{ access_token, expires_in }`.
  * - `GET gmail.googleapis.com/gmail/v1/users/me/messages?maxResults&q[&pageToken]` -> `{ messages: [{ id }], nextPageToken? }`, og
  *   `GET .../messages/{id}?format=metadata|full` -> `{ id, threadId, labelIds, internalDate, payload: { headers, ... } }`.
+ * - Vedlegg (WP-SYS9), KUN for meldinger som har `attachments`: `format=full` gir da `multipart/mixed` med tekstdelen og én del per vedlegg (`filename`, `mimeType`, `body.attachmentId`), og
+ *   `GET .../messages/{id}/attachments/{attachmentId}` -> `{ size, data }` (base64url). En annen melding eller et ukjent vedlegg-id behandles som før/404. NOT VERIFIED mot Googles dokumentasjon.
  * - `GET www.googleapis.com/calendar/v3/calendars/primary/events?singleEvents&orderBy&timeMin&timeMax&maxResults[&pageToken]` -> `{ items, nextPageToken? }`.
  * - `GET people.googleapis.com/v1/people/me/connections?personFields&pageSize[&pageToken]` -> `{ connections, nextPageToken? }` (kun feltene koden leser: resourceName,
  *   etag, names.displayName, emailAddresses.value, phoneNumbers.value, organizations.name). NOT VERIFIED mot Googles dokumentasjon.
@@ -22,7 +24,7 @@ import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
  *   og `PATCH .../files/{id}?fields=id,name` med `{ name }` -> `{ id, name }`. `scriptDrive` avviser valgte kall og `holdNextRename` utfører navnebyttet men holder svaret tilbake. NOT VERIFIED mot Googles dokumentasjon.
  *
  * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): ALLE skrivekall (Gmail send, Calendar insert/patch/delete,
- * Contacts create/update/delete, Drive opplasting/flytting/sletting/deling), Contacts-søk og -enkeltlesing, vedlegg, Drive-metadata og navnebytte for filer uten `editable`, Drive-tillatelser, Sheets, Maps, og Googles søkespråk (Gmails `q` registreres,
+ * Contacts create/update/delete, Drive opplasting/flytting/sletting/deling), Contacts-søk og -enkeltlesing, vedlegg på meldinger uten `attachments`, Drive-metadata og navnebytte for filer uten `editable`, Drive-tillatelser, Sheets, Maps, og Googles søkespråk (Gmails `q` registreres,
  * men postkassen filtreres ikke: hele den skriptede postkassen returneres).
  * Autorisasjonsheaderen er maskert av FakeWorld før leverandøren ser den: fakes kan bare kreve at den ER til stede, ikke hva den inneholder.
  * Grensen for Google: «riktig kredensial i Authorization» er bare bevist som TILSTEDEVÆRELSE (Gmail og Kalender). Et feil token i headeren (for eksempel refresh-tokenet i stedet for access-tokenet) passerer.
@@ -35,6 +37,7 @@ export const GOOGLE_PEOPLE_HOST = "people.googleapis.com";
 
 const GMAIL_MESSAGES_PATH = "/gmail/v1/users/me/messages";
 const GMAIL_MESSAGE_PATH = /^\/gmail\/v1\/users\/me\/messages\/([^/]+)$/;
+const GMAIL_ATTACHMENT_PATH = /^\/gmail\/v1\/users\/me\/messages\/([^/]+)\/attachments\/([^/]+)$/;
 const CALENDAR_EVENTS_PATH = "/calendar/v3/calendars/primary/events";
 const PEOPLE_CONNECTIONS_PATH = "/v1/people/me/connections";
 const DRIVE_FILES_PATH = "/drive/v3/files";
@@ -53,6 +56,15 @@ export interface FakeGoogleMessage {
   readonly labelIds?: readonly string[];
   /** Innholdet i text/plain-delen; sendes bare for `format=full`. */
   readonly bodyText?: string;
+  readonly attachments?: readonly FakeGoogleAttachment[];
+}
+
+export interface FakeGoogleAttachment {
+  readonly id: string;
+  readonly filename: string;
+  readonly mimeType: string;
+  /** Innholdet som lastes ned (UTF-8). */
+  readonly content: string;
 }
 
 export interface FakeGoogleContact {
@@ -237,7 +249,9 @@ export class GoogleFake {
     const wanted = new Set(params.getAll("metadataHeaders").map((h) => h.toLowerCase()));
     const rows: [string, string | undefined][] = [["From", message.from], ["To", message.to], ["Subject", message.subject], ["Date", message.date]];
     const headers = rows.flatMap(([name, value]) => (value !== undefined && (format !== "metadata" || wanted.has(name.toLowerCase())) ? [{ name, value }] : []));
-    const body = message.bodyText === undefined ? {} : { mimeType: "text/plain", body: { size: message.bodyText.length, data: Buffer.from(message.bodyText, "utf8").toString("base64url") } };
+    const text = message.bodyText === undefined ? undefined : { mimeType: "text/plain", body: { size: message.bodyText.length, data: Buffer.from(message.bodyText, "utf8").toString("base64url") } };
+    const files = (message.attachments ?? []).map((a) => ({ mimeType: a.mimeType, filename: a.filename, body: { attachmentId: a.id, size: Buffer.byteLength(a.content, "utf8") } }));
+    const body = files.length === 0 ? (text ?? {}) : { mimeType: "multipart/mixed", parts: [...(text ? [text] : []), ...files] };
     return json(200, {
       id: message.id,
       threadId: message.id,
@@ -245,6 +259,16 @@ export class GoogleFake {
       internalDate: String(message.internalDate ?? DEFAULT_INTERNAL_DATE - index * 60_000),
       payload: { headers, ...(format === "full" ? body : {}) }
     });
+  }
+
+  /** `undefined` = ikke modellert (meldingen har ingen vedlegg): uhåndtert, som før. */
+  gmailAttachment(id: string, attachmentId: string): WorldResponse | undefined {
+    const files = this.#mailbox.find((m) => m.id === id)?.attachments;
+    if (files === undefined || files.length === 0) return undefined;
+    const file = files.find((a) => a.id === attachmentId);
+    if (file === undefined) return apiError(404, "Requested entity was not found.");
+    const data = Buffer.from(file.content, "utf8");
+    return json(200, { attachmentId, size: data.length, data: data.toString("base64url") });
   }
 
   peopleConnections(request: WorldRequest): WorldResponse {
@@ -351,6 +375,11 @@ export function registerGoogle(world: FakeWorld): GoogleFake {
       if (request.method !== "GET") return undefined;
       if (request.originalHost === GOOGLE_GMAIL_HOST) {
         if (request.path === GMAIL_MESSAGES_PATH) return GoogleFake.unauthorized(request) ?? fake.gmailList(request);
+        const file = GMAIL_ATTACHMENT_PATH.exec(request.path);
+        if (file !== null) {
+          const found = fake.gmailAttachment(decodeURIComponent(file[1] as string), decodeURIComponent(file[2] as string));
+          return found === undefined ? undefined : (GoogleFake.unauthorized(request) ?? found);
+        }
         const id = GMAIL_MESSAGE_PATH.exec(request.path)?.[1];
         return id === undefined ? undefined : (GoogleFake.unauthorized(request) ?? fake.gmailGet(request, decodeURIComponent(id)));
       }

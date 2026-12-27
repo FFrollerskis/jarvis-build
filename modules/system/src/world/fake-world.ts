@@ -5,7 +5,7 @@ import type { EgressEvent, LoggedRequest, UnexpectedEgress, Vendor, WorldRequest
 import { sleep, until } from "../util.ts";
 
 const MAX_BODY = 4 * 1024 * 1024;
-const MASKED_HEADERS = new Set(["authorization", "proxy-authorization", "x-api-key", "x-goog-api-key", "cookie", "api-key"]);
+const MASKED_HEADERS = new Set(["authorization", "proxy-authorization", "x-api-key", "x-goog-api-key", "cookie", "api-key", "x-subscription-token"]);
 
 /**
  * Loopback-HTTP-server som står i for ALLE ytre grenser (L4). Prosesser når den på to måter: preloaden skriver et kall til en kjent
