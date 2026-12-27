@@ -38,7 +38,8 @@
       "140_messages_restricted.sql",
       "304_messages_provenance.sql",
       "314_messages_context_reset.sql",
-      "315_messages_channel_levels.sql"
+      "315_messages_channel_levels.sql",
+      "318_messages_turn_pending.sql"
     ],
     "services": [],
     "files": []

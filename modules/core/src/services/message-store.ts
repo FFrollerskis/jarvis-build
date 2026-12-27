@@ -33,6 +33,8 @@ export interface StoredMessage {
   connector_data?: boolean;
   /** WP-SECFIX16: svaret ble til i en tur på SECRET_RESTRICTED, uansett begrenset-vakten (migrasjon 315). */
   turn_restricted?: boolean;
+  /** WP-SECFIX21: brukerraden hører til en tur som ikke er ferdig avgjort (migrasjon 318). Behandles som begrenset på andre kanaler enn eierflatene. */
+  turn_pending?: boolean;
 }
 
 /** WP-SECFIX5: proveniens ved lagring. `sources` er verktøy-id-ene som taintet turen (formen sjekkes i `save`; alt annet droppes - aldri rå tekst). Selve tilstedeværelsen av `taint` merker raden. */
@@ -70,8 +72,10 @@ export class MessageStore {
    *
    * WP-SECFIX16 (migrasjon 315): `opts.connectorData` og `opts.turnRestricted` (fail-closed som over) bærer nivået videre i historikken. Kanalen avledes av `identity.channel` og lagres kun for andre kanaler enn eierflatene
    * (eierflatene har SQL og revisjonsrad NØYAKTIG som før; `NULL` = eierflate).
+   *
+   * WP-SECFIX21 (migrasjon 318): `opts.turnPending` (fail-closed som over) lagrer brukerraden som «ikke ferdig avgjort» til `settleTurn`. Kun samtalemotoren setter den. Den står ikke i revisjonsraden (en mellomtilstand).
    */
-  async save(identity: IdentityContext, role: MessageRole, content: string, opts: { restricted?: boolean; taint?: MessageTaint; contextReset?: boolean; connectorData?: boolean; turnRestricted?: boolean } = {}): Promise<string> {
+  async save(identity: IdentityContext, role: MessageRole, content: string, opts: { restricted?: boolean; taint?: MessageTaint; contextReset?: boolean; connectorData?: boolean; turnRestricted?: boolean; turnPending?: boolean } = {}): Promise<string> {
     // WP-MC9 del d: en organisasjon uten skrivetilgang får ingen nye meldinger (lesing og økt er uendret); markeringene under (restricted m.m.) på allerede lagrede rader er ikke berørt.
     await assertOrgDirectWrite(identity.tenant_id, "chat_message");
     // Fiks-runde 1 (F-B4/I2): FAIL-CLOSED normalisering for JS-kallere uten TS-typer - ALT som ikke er `undefined`/`false` lagres begrenset (`"true"`, `1`, `null`, `{}` ...). Kun et eksplisitt valg om å IKKE begrense gir en vanlig rad.
@@ -84,6 +88,7 @@ export class MessageStore {
     // WP-SECFIX16: samme fail-closed normalisering; kanalen kommer fra den autentiserte økten, som `spoken`.
     const connectorData = opts?.connectorData !== undefined && opts.connectorData !== false;
     const turnRestricted = opts?.turnRestricted !== undefined && opts.turnRestricted !== false;
+    const turnPending = opts?.turnPending !== undefined && opts.turnPending !== false;
     const channel = OWNER_STEP_UP_CHANNELS.has(identity.channel) ? null : identity.channel;
     // WP-SEC2 (K7b, JARVIS-013): ALL meldingstekst (også assistent-/verktøy-/systemrader, ikke bare eierens) skannes før den lagres. Brukermeldingen er allerede redigert av samtalemotoren (idempotent); uten funn lagres teksten BYTE-IDENTISK.
     const scanned = scanForSecrets(content);
@@ -91,7 +96,7 @@ export class MessageStore {
     const redactedKinds = scanned.findings.map((f) => f.kind);
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
       const messageId = `msg-${randomUUID()}`;
-      if (tainted || spoken || contextReset || channel !== null || connectorData || turnRestricted) {
+      if (tainted || spoken || contextReset || channel !== null || connectorData || turnRestricted || turnPending) {
         // Kolonnelisten bygges av FASTE tekststykker (aldri av data); `restricted`-stykket er det samme som i den begrensede grenen under.
         const columns = ["message_id", "tenant_id", "session_id", "role", "content"];
         const values = ["$1", "$2", "$3", "$4", "$5"];
@@ -103,6 +108,7 @@ export class MessageStore {
         if (channel !== null) { columns.push("channel"); values.push(`$${params.push(channel)}`); }
         if (connectorData) { columns.push("connector_data"); values.push("true"); }
         if (turnRestricted) { columns.push("turn_restricted"); values.push("true"); }
+        if (turnPending) { columns.push("turn_pending"); values.push("true"); }
         await client.query(`INSERT INTO messages (${columns.join(", ")}) VALUES (${values.join(", ")})`, params);
         await writeAudit(client, identity, {
           type: "message.saved",
@@ -182,6 +188,21 @@ export class MessageStore {
   }
 
   /**
+   * WP-SECFIX21: turen brukerraden hører til er ferdig avgjort (`turn_pending` true -> false; enveis, migrasjon 318). Kun egen tenant og sesjon. Ingen revisjonsrad (merket er en intern mellomtilstand) og ingen lås utover radens.
+   * Returnerer `true` når raden finnes i egen tenant og sesjon.
+   */
+  async settleTurn(identity: IdentityContext, messageId: string): Promise<boolean> {
+    return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
+      const updated = await client.query(
+        `UPDATE messages SET turn_pending = false
+          WHERE message_id = $1 AND tenant_id = $2 AND session_id = $3`,
+        [messageId, identity.tenant_id, identity.session_id]
+      );
+      return (updated.rowCount ?? 0) > 0;
+    });
+  }
+
+  /**
    * De siste `limit` meldingene i sesjonen, eldste først. WP-SECFIX5b: kun rader ETTER den nyeste «ny samtale»-grensen (kommandoraden regnes ikke med); alt kontekstbygging går gjennom denne. Ingenting slettes.
    * `acrossReset: true` (kun til låseavgjørelser, se `HistoryOptions`) leser på tvers av grensene, uten kommandoradene og svaret rett etter hver av dem. Begge former ligger i ÉN setning hver, uten nye utdatakolonner.
    * Grensen kuttes i koden (radene kommer nyeste først), ikke med en delspørring: en delspørring i WHERE måtte lese og forkaste alle radene bak en nylig grense.
@@ -190,7 +211,7 @@ export class MessageStore {
     if (opts.acrossReset === true) return this.historyAcrossResets(identity, limit);
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
       const result = await client.query(
-        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset, channel, connector_data, turn_restricted FROM messages
+        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset, channel, connector_data, turn_restricted, turn_pending FROM messages
          WHERE session_id = $1 ORDER BY created_at DESC, message_id DESC LIMIT $2`,
         [identity.session_id, limit]
       );
@@ -204,7 +225,7 @@ export class MessageStore {
     return withTenantTransaction(this.pool, identity.tenant_id, async (client) => {
       // Dobbelt vindu: hver «ny samtale» tar to rader (kommando og kvittering) som fjernes. Det holder for inntil `limit`/2 slike utvekslinger blant de nyeste radene; flere gir færre eldre rader, og etter `limit` på rad er ingen igjen.
       const result = await client.query(
-        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset, channel, connector_data, turn_restricted FROM messages
+        `SELECT message_id, role, content, created_at, restricted, tainted, taint_sources, spoken, context_reset, channel, connector_data, turn_restricted, turn_pending FROM messages
          WHERE session_id = $1 ORDER BY created_at DESC, message_id DESC LIMIT $2`,
         [identity.session_id, limit * 2]
       );
