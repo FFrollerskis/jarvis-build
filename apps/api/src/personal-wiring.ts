@@ -83,7 +83,7 @@ export function createPersonalWiring(input: PersonalWiringInput): PersonalWiring
     domains.set("home", { toolId: HOME_ASSISTANT_TOOL_ID, readAction: HOME_CRITICAL_READ_ACTION });
     entries.push(...HOME_CRITICAL_OPS.map((op): PersonalActionIndexEntry => ({ domain: "home", toolId: HOME_ASSISTANT_TOOL_ID, op })));
     // `targets: 0` er en gyldig (fail-closed) tilstand: verktøyene finnes, men hver mutasjon nektes til eieren har listet sine egne entiteter.
-    log["home_critical"] = { targets: config.targets.size, settle_ms: config.settleMs, alarm_settle_ms: homeSettleMsFor(config, "alarm_control_panel"), legacy_lock_alarm_removed: true };
+    log["home_critical"] = { targets: config.targets.size, settle_ms: config.settleMs, alarm_settle_ms: homeSettleMsFor(config, "alarm_control_panel") };
   }
 
   if (personalFlagOn(env, PERSONAL_FLAG_NAMES.car)) {
@@ -175,7 +175,13 @@ export function createPersonalWiring(input: PersonalWiringInput): PersonalWiring
       : undefined;
   return {
     tools,
-    filterTools: (all) => (dropLegacyHome ? legacyCriticalActionsToDrop(all) : all),
+    filterTools: (all) => {
+      if (!dropLegacyHome) return all;
+      const kept = legacyCriticalActionsToDrop(all);
+      // Oppstartsbeviset er det som FAKTISK ble fjernet her, ikke hva vi hadde til hensikt.
+      console.log(JSON.stringify({ msg: "personal_twin_legacy_removed", removed: all.filter((d) => !kept.includes(d)).map((d) => `${d.tool_id}.${d.action}`) }));
+      return kept;
+    },
     deps,
     describe: () => (Object.keys(log).length === 0 ? null : { msg: "personal_twin", ...log })
   };

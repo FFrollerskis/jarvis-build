@@ -51,7 +51,7 @@ tom; enhver annen verdi stopper oppstarten.
 | `JARVIS_PERSONAL_APPLE_DAV_USER` / `_APPLE_DAV_APP_PASSWORD` (vault-refs) | tom | Apple-ID og app-spesifikt passord (eieren lager det selv, D-108); leses per forespørsel fra vaulten, aldri i logg/journal/revisjon. Mangler en av dem: `dav_credentials_unavailable` (503) og INGEN nettforespørsel sendes |
 | `JARVIS_PERSONAL_CONTEXT` | AV | **RESERVERT, ingen effekt** (P2g er `BUILT_UNWIRED`, se §8); navnet står i compose slik at en senere pakke ikke trenger en ny kompose-endring |
 
-Flaggene står i `SERVICE_ENV.api` (`infra/local/service-env.mjs`), er generert inn i compose (`node ops/security/generate-compose-env.mjs --write`) og vaktes av `wpg2-flags-wiring.test.ts`. De når IKKE worker/voice/browser. Oppstartsloggen får linjen `personal_twin` KUN når minst ett flagg er på.
+Flaggene står i `SERVICE_ENV.api` (`infra/local/service-env.mjs`), er generert inn i compose (`node ops/security/generate-compose-env.mjs --write`) og vaktes av `wpg2-flags-wiring.test.ts`. De når IKKE worker/voice/browser. Oppstartsloggen får linjen `personal_twin` KUN når minst ett flagg er på. Med `JARVIS_PERSONAL_HOME_CRITICAL=on` logger api-et i tillegg `personal_twin_legacy_removed` med de gamle handlingene som FAKTISK ble fjernet ved registreringen (forventet: `home-assistant.lock_set`, `home-assistant.alarm_set`).
 **Tilbakerulling = flagget AV og restart:** rutene forsvinner (404), verktøyene avregistreres, de gamle `lock_set`/`alarm_set` kommer tilbake. Data (journal, familie, helseprøver) blir stående og er fortsatt tilgjengelig for sletting; migrasjon 125-128 er additive og trenger ikke rulles tilbake.
 
 ## 2. P1a Kritiske hjemmehandlinger (Home Assistant)
