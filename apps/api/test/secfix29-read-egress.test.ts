@@ -660,9 +660,24 @@ describe("tale: eierens tale i gjeldende tur", () => {
     ["norske pronomen, hjelpeverb og spørreord", "hvor kan jeg kjøpe ski", "Det kan jeg ikke vite, men hvor du er nå vet vi."],
     ["engelske pronomen, hjelpeverb og spørreord", "how would you fix a bike", "Here is what you could do, and how they would help."],
     ["æ er ikke a: «været» etter «var»", "været", "Det var en fin tur."],
-    ["æ er ikke a: «klær» etter «klar»", "klær", "Nå er den klar."]
+    ["æ er ikke a: «klær» etter «klar»", "klær", "Nå er den klar."],
+    ["vanlige småordsfraser er ikke delte ord", "er det noen som selger ski", "Er det så viktig?"]
   ])("%s: uten bekreftelse", async (_label, query, lastReply) => {
     await expectSent(query, lastReply);
+  });
+
+  it.each<[string, string, string]>([
+    ["«An-na» lest opp", "Anna", "Det er An-na."],
+    ["«Alt-a» lest opp", "Alta", "Det er Alt-a."],
+    ["linjedelt «Hun-den» lest opp", "hunden", "Der er Hun-\nden."],
+    ["«A-i-de» (tre småord) lest opp", "Aide", "Det er A-i-de."],
+    ["«vil de» sagt etter «Vilde»", "vil de", "Det heter Vilde."],
+    ["«alt an» sagt etter «Altanen»", "alt an", "Møt meg på Altanen."],
+    ["«alt an» sagt etter «Al-tan»", "alt an", "Det heter Al-tan."],
+    ["«ut før» sagt etter «Utfør»", "ut før", "Det står Utfør her."],
+    ["«vil de» sagt etter stavet «V-I-L-D-E»", "vil de", "Det staves V-I-L-D-E."]
+  ])("ord delt i småord, %s: bekreftelse", async (_label, query, lastReply) => {
+    await expectConfirmation(query, lastReply);
   });
 
   /** Hvert småord for seg: står bare det (og «og») både hos eieren og i det opplest, hindrer det ikke oppslaget. */

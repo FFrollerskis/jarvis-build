@@ -201,17 +201,27 @@ const wordsOf = (text: string): string[] => fold(text).split(BETWEEN_WORDS).filt
 /** Ordene slik de står og slik de leses. */
 const wordListsOf = (text: string): string[][] => [wordsOf(text), wordsOf(asRead(text))];
 
+const isSmall = (word: string): boolean => FOLDED_FUNCTION_WORDS.has(word);
+/** Alle naboord-følger av lengdene `sizes`. */
+const runsOf = (words: ReadonlyArray<string>, sizes: ReadonlyArray<number>): string[][] =>
+  words.flatMap((_, at) => sizes.filter((size) => at + size <= words.length).map((size) => words.slice(at, at + size)));
+
 /** Hvert ord og hver sammenskriving av to og tre naboord; en enhet som bare består av småord bærer ikke innhold og regnes ikke. */
-function unitsOf(words: ReadonlyArray<string>): string[] {
-  return words.flatMap((_, at) =>
-    [1, 2, 3]
-      .filter((size) => at + size <= words.length)
-      .map((size) => words.slice(at, at + size))
-      .filter((run) => !run.every((word) => FOLDED_FUNCTION_WORDS.has(word)))
-      .map((run) => run.join(""))
-  );
-}
+const unitsOf = (words: ReadonlyArray<string>): string[] => runsOf(words, [1, 2, 3]).filter((run) => !run.every(isSmall)).map((run) => run.join(""));
 const comparedUnits = (wordLists: ReadonlyArray<ReadonlyArray<string>>): string[] => [...new Set(wordLists.flatMap(unitsOf))];
+
+/** Sammenskrivingene av to og tre småord. De er ikke enheter, men kan være ett ord som er delt: «An-na», eller «vil de» for «Vilde». */
+const smallJoinsOf = (words: ReadonlyArray<string>): string[] => runsOf(words, [2, 3]).filter((run) => run.every(isSmall)).map((run) => run.join(""));
+
+/**
+ * Sant når en småordsammenskriving på den ene siden er en enhet på den andre, eller samme ord bøyd (`sameWord`, aldri delstreng). Bøyning regnes bare mot enkeltord: mot sammenskrivinger ville vanlige
+ * fraser gitt treff («er det» hos eieren mot «er det så» i svaret).
+ */
+function splitWord(joins: ReadonlyArray<string>, units: ReadonlyArray<string>, wordLists: ReadonlyArray<ReadonlyArray<string>>): boolean {
+  const whole = new Set(units);
+  const single = [...new Set(wordLists.flat())].filter((word) => !isSmall(word));
+  return [...new Set(joins)].some((join) => whole.has(join) || single.some((word) => sameWord(join, word) !== null));
+}
 
 /** Sant når en av enhetene er fire eller flere naboord skrevet sammen (to og tre er alt enheter), for eksempel et ord som er lest opp stavet bokstav for bokstav. */
 function spelledOut(units: ReadonlyArray<string>, words: ReadonlyArray<string>): boolean {
@@ -262,12 +272,17 @@ export function spokenWordsOnly(value: string, spoken: SpokenLookup | undefined)
   const words = ownerWordsOnly(value, spoken.transcript);
   if (words === undefined || NEVER_FROM_SPEECH.test(words) || containsNumberWord(words)) return undefined;
   const heard = comparedParts(spoken.last_reply);
-  const said = comparedUnits(wordListsOf(words));
+  const saidWords = wordListsOf(words);
+  const said = comparedUnits(saidWords);
+  const saidJoins = saidWords.flatMap(smallJoinsOf);
   const heardWords = wordListsOf(spoken.last_reply);
+  const heardUnits = comparedUnits(heardWords);
   const readAloud =
     comparedParts(words).some((part) => heard.some((other) => sameWord(part, other) !== null)) ||
-    overlaps(said, comparedUnits(heardWords)) ||
-    heardWords.some((list) => spelledOut(said, list));
+    overlaps(said, heardUnits) ||
+    splitWord(saidJoins, heardUnits, heardWords) ||
+    splitWord(heardWords.flatMap(smallJoinsOf), said, saidWords) ||
+    heardWords.some((list) => spelledOut([...said, ...saidJoins], list));
   return readAloud ? undefined : words;
 }
 

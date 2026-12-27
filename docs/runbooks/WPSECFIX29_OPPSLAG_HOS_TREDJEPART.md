@@ -38,6 +38,7 @@ alle talte oppslag.
   Når en tur er fullført, virker tale som vanlig igjen (etter et svært langt svar først når det ikke lenger er blant de tre siste).
 - Restrisiko ved tale: talegjenkjenningen kan ta feil, og transkripsjonen viser ikke hvem som snakket. Sammenligningen gjelder skrivemåten, ikke uttalen: et ord talegjenkjenningen skriver annerledes enn det sto i
   opplesningen (for eksempel «oe» for «ø», eller «æ» for «ä») fanges ikke, og heller ikke lyd som er eldre enn de tre siste talte turene. To talte turer som pågår samtidig i samme samtale regnes ikke sammen.
+- Restrisiko ved tale: ord på småordslisten går uten kort også når de ble lest opp som innholdsord (for eksempel stedsnavnet «Oss»); dataverdien i slike enkeltord er lav.
 - Ord som ikke står i meldingen, sitert tekst, andre tall eller en nektelse du ikke skrev, gir bekreftelse. Det samme gjør en melding på over 600 tegn.
 - På et godkjenningskort er linjeskift og doble mellomrom slått sammen til ett, og parenteser, klammer, `<`, `>` og bakfnutter er byttet med mellomrom; det er slik teksten sendes. Tekst med usynlige tegn
   avvises uten kort. Det gjelder også lenker: en lenke med parentes (`.../Alfa_(beta)`) som Jarvis foreslår, sendes uten parentesene. Skriver du lenken selv i meldingen, går den hel og uten kort.
