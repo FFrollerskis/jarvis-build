@@ -134,9 +134,16 @@ describe("A: embedding-laget er lokalt, modellbevisst og fail-closed", () => {
     expect(orTsQuery(queryTerms("Hva heter egentlig hunden min?"))).toBe("heter | hunden");
     expect(queryTerms("x' OR 1=1 --")).toEqual(["or"]);
     expect(queryTerms("hei")).toEqual([]);
-    // Aksentbokstaver beholdes; tegn med betydning i tsquery-syntaksen gjør det ikke.
-    expect(queryTerms("Kaféen ved alléen? Crème brûlée!")).toEqual(["kaféen", "alléen", "crème", "brûlée"]);
-    expect(queryTerms("kaf'é | (allé:*) & !entré <-> idé\\")).toEqual(["kaf", "allé", "entré", "idé"]);
+    // Aksentbokstaver beholdes; tegn med betydning i tsquery-syntaksen gjør det ikke. Formene uten aksent legges til etter ordene (stoppord også der utelatt).
+    expect(queryTerms("Kaféen ved alléen? Crème brûlée!")).toEqual(["kaféen", "alléen", "crème", "brûlée", "kafeen", "kafen", "alleen", "allen", "creme", "crme", "brulee", "brle"]);
+    expect(queryTerms("kaf'é | (allé:*) & !entré <-> idé\\")).toEqual(["kaf", "allé", "entré", "idé", "all", "entre", "entr", "ide", "id"]);
+    // Ekstraformene teller ikke mot taket; å, ø og ord uten latinske aksenter får ingen.
+    expect(queryTerms("kafé bord stol", 2)).toEqual(["kafé", "bord", "kafe", "kaf"]);
+    expect(queryTerms("gårdsplassen ørret München 2024 汉字")).toEqual(["gårdsplassen", "ørret", "münchen", "2024", "汉字"]);
+    // Bokstaver uten aksent (også ß) gir ingen former; i et ord med aksent står å og ø i begge formene.
+    expect(queryTerms("straße")).toEqual(["straße"]);
+    expect(queryTerms("ølcafé")).toEqual(["ølcafé", "ølcafe", "ølcaf"]);
+    expect(queryTerms("kåsé")).toEqual(["kåsé", "kåse", "kås"]);
   });
 
   it("itemSensitivity: helseinnhold i personal-rommet => special; forretning => sensitive; helse-rommet alltid special", () => {
@@ -213,12 +220,16 @@ describe("C: gjenfinning v2 - ELLER-fulltekst, nøkkelord, fusjon, episoder, sam
     expect(hits[0]?.via).toBe("search");
   });
 
-  it("ord med aksent finnes i fulltekstsøket", async () => {
+  it("ord med aksent finnes i fulltekstsøket, lagret både med og uten aksenten", async () => {
     const out = await writer.apply(id, TRUSTED, candidate("personal", "sted.treff", "Vi møtes på kaféen i alléen."));
+    const plain = await writer.apply(id, TRUSTED, candidate("personal", "vane.kaffe", "Jeg går på kafe hver tirsdag."));
+    const dessert = await writer.apply(id, TRUSTED, candidate("personal", "mat.dessert", "Vi lager creme til helgen."));
     // Uten vektorbeinet: bare fulltekstsøket avgjør.
     const noVectors: EmbeddingProvider = { model: "ingen", dim: 1, locality: "local", minSimilarity: 1, embed: async () => { throw new Error("ingen_vektor"); }, embedBatch: async () => [] };
-    const hits = await new MemoryRetriever(appPool, noVectors).search(id, { spaces: ["personal"], query: "kafé" });
-    expect(hits.map((h) => h.memory_item_id)).toContain(out.memory_item_id);
+    const found = async (query: string): Promise<string[]> => (await new MemoryRetriever(appPool, noVectors).search(id, { spaces: ["personal"], query })).map((h) => h.memory_item_id);
+    expect(await found("kafé")).toEqual(expect.arrayContaining([out.memory_item_id, plain.memory_item_id]));
+    expect(await found("kaféen")).toContain(plain.memory_item_id);
+    expect(await found("crème")).toContain(dessert.memory_item_id);
   });
 
   it("nøkkelord (keywords) gir eksakt-navn-treff selv når innholdet er omformulert", async () => {
