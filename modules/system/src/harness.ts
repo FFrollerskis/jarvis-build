@@ -178,6 +178,31 @@ export class System {
     return { proc, port, baseUrl: `http://127.0.0.1:${port}`, traceFile };
   }
 
+  /**
+   * Ekte `main.ts` UTEN databasekonfig (verken vert eller passord): «helse-modus», uten avhengigheter. Kun port og sporfil går inn (PATH/HOME som ellers), så prosessen får aldri en tilkobling å prøve. Brukes der en flyt skal
+   * vise at en ukonfigurert api aldri later som den virker (OP-06).
+   */
+  async startApiWithoutDatabase(name = "api-no-db"): Promise<ApiHandle> {
+    const started = Date.now();
+    const traceFile = join(this.tmp, `${name}.traces.jsonl`);
+    const infra = this.db.infraEnv();
+    const envFor = (port: number): Record<string, string> =>
+      buildServiceEnv({ service: "api", profile: this.profile, infra: { PATH: infra["PATH"] as string, HOME: infra["HOME"] as string }, serviceEnv: { JARVIS_API_PORT: String(port), JARVIS_TRACE_FILE: traceFile } });
+    const readinessFor = (port: number) => ({ phrase: "jarvis-api listening", http: { port, paths: ["/live", "/health", "/ready"] } });
+    let port = await freePort();
+    const cwd = join(this.tmp, `cwd-${name}`);
+    await mkdir(cwd, { recursive: true });
+    const proc = await this.procs.spawn({
+      name, service: "api", entry: "main.ts", env: envFor(port), cwd, readiness: readinessFor(port),
+      perAttempt: async (attempt) => {
+        if (attempt > 0) port = await freePort();
+        return { env: envFor(port), readiness: readinessFor(port) };
+      }
+    });
+    this.timings[`${name}_boot_ms`] = Date.now() - started;
+    return { proc, port, baseUrl: `http://127.0.0.1:${port}`, traceFile };
+  }
+
   /** Ekte `worker-main.ts`: logger «jarvis-worker started». */
   async startWorker(options: StartOptions = {}): Promise<ManagedProcess> {
     const started = Date.now();
