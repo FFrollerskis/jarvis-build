@@ -262,8 +262,8 @@ describe("delte rom: «glem» uten egen rad", { timeout: 120_000 }, () => {
   });
 });
 
-/** En skriver som stopper rett før den leser andres rader, altså med egen rad skrevet og transaksjonen åpen. */
-function pausedWriter(): { writer: MemoryWriter; reached: Promise<void>; release: () => void } {
+/** En skriver som stopper rett før første spørring med `before` (standard: den leser andres rader, altså med egen rad skrevet), med transaksjonen åpen. */
+function pausedWriter(before = "owner_person_id <> $4"): { writer: MemoryWriter; reached: Promise<void>; release: () => void } {
   let release!: () => void;
   let arrive!: () => void;
   const released = new Promise<void>((resolve) => { release = resolve; });
@@ -274,7 +274,7 @@ function pausedWriter(): { writer: MemoryWriter; reached: Promise<void>; release
       const client = await app.connect();
       return {
         query: async (text: string, values?: unknown[]) => {
-          if (!held && text.includes("owner_person_id <> $4")) {
+          if (!held && text.includes(before)) {
             held = true;
             arrive();
             await released;
@@ -477,6 +477,41 @@ describe("delte rom: samtidige skrivinger av samme emne", { timeout: 120_000 }, 
     expect(await accessCount(row.memory_item_id)).toBe(0);
     expect(search.timeoutAtCommit()).toBe("61s");
   });
+
+  it("den korte fristen for «sist brukt» blir ikke med forbindelsen videre etter søket", async () => {
+    const row = await tell(A, "home", "lekk", "Zzlekken er tettet.");
+    const client = await app.connect();
+    try {
+      await client.query("SET lock_timeout = '61s'");
+      // Samme forbindelse før, under og etter søket, slik neste bruker av bassenget ville fått den.
+      const pool = { connect: async () => ({ query: (text: string, values?: unknown[]) => client.query(text, values), release: () => undefined }) } as unknown as pg.Pool;
+      const found = await new MemoryRetriever(pool, embeddings).search(identity(A, "home"), { spaces: ["home"], query: "Zzlekken", kinds: ["item"], limit: 1 });
+      expect(found.map((r) => r.memory_item_id)).toEqual([row.memory_item_id]);
+      expect(await accessCount(row.memory_item_id)).toBe(1);
+      expect((await client.query<{ value: string }>("SELECT current_setting('lock_timeout') AS value")).rows[0]!.value).toBe("61s");
+    } finally {
+      await client.query("RESET lock_timeout").catch(() => undefined);
+      client.release();
+    }
+  });
+
+  it.each([["40P01", true], ["42501", false]] as const)("feiler «sist brukt» med %s, gir søket opp bare oppdateringen når det er en låsekonflikt", async (code, givesUp) => {
+    const row = await tell(A, "home", `feilkode.${code}`, `Zzfeil${code.toLowerCase()} står i loggen.`);
+    // En ekte serverfeil med den koden i stedet for selve oppdateringen.
+    const pool = {
+      connect: async () => {
+        const client = await app.connect();
+        return {
+          query: (text: string, values?: unknown[]) => (text.includes("last_accessed_at = now()") ? client.query(`DO $$ BEGIN RAISE EXCEPTION USING ERRCODE = '${code}'; END $$`) : client.query(text, values)),
+          release: (err?: Error) => client.release(err)
+        } as unknown as pg.PoolClient;
+      }
+    } as unknown as pg.Pool;
+    const searching = new MemoryRetriever(pool, embeddings).search(identity(A, "home"), { spaces: ["home"], query: `Zzfeil${code.toLowerCase()}`, kinds: ["item"], limit: 1 });
+    if (givesUp) expect((await searching).map((r) => r.memory_item_id)).toEqual([row.memory_item_id]);
+    else await expect(searching).rejects.toMatchObject({ code });
+    expect(await accessCount(row.memory_item_id)).toBe(0);
+  });
 });
 
 describe("gjennom uttrekket", { timeout: 120_000 }, () => {
@@ -614,6 +649,15 @@ describe("«glem» etter dagskonsolideringen", { timeout: 120_000 }, () => {
     expect(await say(A, "home", line)).toEqual([{ op: "INVALIDATE", memory_item_id: avenue }]);
   });
 
+  it("et ord sagt med aksent finner et arkivert faktum lagret uten den", async () => {
+    const day = "2026-03-10";
+    const corner = await episodic(A, "home", day, "hjorne", "Vi har en kafe på hjørnet.");
+    await consolidate("home", day);
+    const line = "Glem det med kaféen, den er stengt.";
+    forgetting(line, "kafe");
+    expect(await say(A, "home", line)).toEqual([{ op: "INVALIDATE", memory_item_id: corner }]);
+  });
+
   it("«glem» tar med et godkjent forslag om emnet og føres på den arkiverte hovedraden, uten å merke andre", async () => {
     const day = "2026-02-16";
     const painted = await episodic(A, "business", day, "maling", "Jeg har malt trappa blå.");
@@ -693,6 +737,34 @@ describe("«glem» etter dagskonsolideringen", { timeout: 120_000 }, () => {
     expect(await statuses([main, sibling])).toEqual({ [main]: "invalidated", [sibling]: "invalidated" });
   });
 
+  it("har konsolideringen lest raden før «glem» kommer, venter «glem» på den og fører grunnen sin etterpå", async () => {
+    const day = "2026-03-08";
+    const mine = await episodic(A, "business", day, "lampe", "Jeg har en lampe i boden.");
+    await episodic(B, "business", day, "besok.lampe", "Jeg var innom og så lampa.");
+    const system = identity("system-memory-retention", "business");
+    await summaries.generateDaily(system, "business", day);
+    // Konsolideringen har lest raden og stopper før den skriver.
+    const gate = pausedWriter("INSERT INTO memory_versions");
+    const consolidating = gate.writer.invalidate(system, "business", mine, "consolidated_into_daily_summary");
+    consolidating.catch(() => undefined);
+    let negating: Promise<unknown> | undefined;
+    try {
+      await gate.reached;
+      negating = forget(A, "business", "lampe", "episodic");
+      negating.catch(() => undefined);
+      const waiting = untilWaiting("transactionid");
+      waiting.catch(() => undefined);
+      await Promise.race([negating, waiting]);
+    } finally {
+      gate.release();
+    }
+    await expect(consolidating).resolves.toEqual({ op: "INVALIDATE", memory_item_id: mine });
+    expect(await negating).toEqual({ op: "INVALIDATE", memory_item_id: mine });
+    expect(await lastInvalidation(mine)).toBe("owner_negation");
+    await eraseB();
+    expect(await statuses([mine])).toEqual({ [mine]: "invalidated" });
+  });
+
   it("er den eneste gjeldende raden arkivert underveis, svarer «glem» likevel at den er glemt", async () => {
     const only = (await tell(A, "home", "stige", "Stigen henger i boden.")).memory_item_id;
     const racing = interruptedWriter(only, () => archive("home", only));
@@ -724,6 +796,19 @@ describe("«glem» etter dagskonsolideringen", { timeout: 120_000 }, () => {
     expect({ canoe: state[canoe], colour: state[colour], plural: state[plural], weight: state[weight] }).toEqual({ canoe: "invalidated", colour: "active", plural: "active", weight: "active" });
   });
 
+  it("«glem» rører aldri en annens rad, heller ikke et forslag med samme emnebase som har mistet hovedraden sin (eldre eller innflyttede data)", async () => {
+    const base = await tell(B, "home", "lagerplass", "Jeg bruker lagerplassen.");
+    const open = await tell(B, "home", "lagerplass", "Den er full.", {}, "untrusted");
+    const archived = await tell(B, "home", "lagerplass", "Den er tom.", {}, "untrusted");
+    for (const p of [open, archived]) expect(await writer.promoteFromQuarantine(identity(B, "home"), "home", p.memory_item_id)).toBe(true);
+    await admin.query("UPDATE memory_items SET subject = 'lagerplass.eldre' WHERE memory_item_id = $1", [base.memory_item_id]);
+    await archive("home", archived.memory_item_id);
+    const mine = await tell(A, "home", "lagerplass", "Vi har en lagerplass nede.");
+    expect(await forget(A, "home", "lagerplass")).toEqual({ op: "INVALIDATE", memory_item_id: mine.memory_item_id });
+    expect(await statuses([open.memory_item_id])).toEqual({ [open.memory_item_id]: "active" });
+    expect(await lastInvalidation(archived.memory_item_id)).toBe("consolidated_into_daily_summary");
+  });
+
   it("svarer modellen «glem» med det viste emnet til et godkjent forslag, glemmes nettopp forslaget", async () => {
     const main = await tell(A, "home", "port.farge", "Porten er rød.");
     const sibling = await approved("home", "2026-02-26", "port.farge", "Porten er oransje.", "semantic");
@@ -737,7 +822,8 @@ describe("«glem» etter dagskonsolideringen", { timeout: 120_000 }, () => {
   it("det samme gjelder når det godkjente forslaget alt er arkivert: det glemmes, og bare det", async () => {
     const day = "2026-02-28";
     const main = await episodic(A, "home", day, "skjerm.farge", "Skjermen er hvit.");
-    const sibling = await approved("home", day, "skjerm.farge", "Skjermen er svart.");
+    // Kort førsteord med vilje: det tilfeldige søskensuffikset foran lange ord kan ellers leses som et kontonummer, og da blir forslaget «special» og ikke med i sammendraget.
+    const sibling = await approved("home", day, "skjerm.farge", "Den er svart.");
     await episodic(B, "home", day, "besok.skjerm", "Jeg var innom og så skjermen.");
     await consolidate("home", day);
     const line = "Glem at skjermen er svart.";
