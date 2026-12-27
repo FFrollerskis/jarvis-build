@@ -389,6 +389,8 @@ export interface AlertDelivery {
 export interface ReconcileOptions {
   /** `true`: ikke send varselet her. Kalleren leverer det med `deliverPendingAlert` (sveipet gjør det utenfor org-konteksten). */
   readonly deferAlert?: boolean;
+  /** `true`: Fiken-delen hoppes over for denne tenanten, fordi Fiken-legitimasjonen er global og ikke bundet til den. `checks.fiken` sier det. */
+  readonly skipFiken?: boolean;
 }
 
 interface AlertItem {
@@ -414,7 +416,7 @@ export interface FinanceReconciliationDeps {
   readonly options?: FinanceReconciliationOptions;
 }
 
-export type CheckStatus = "ok" | "skipped_no_credentials" | "skipped_not_configured" | "incomplete" | `failed:${string}`;
+export type CheckStatus = "ok" | "skipped_no_credentials" | "skipped_not_configured" | "skipped_no_tenant_binding" | "incomplete" | `failed:${string}`;
 
 export interface ReconciliationReport {
   readonly run_id: string;
@@ -586,7 +588,9 @@ export class FinanceReconciliationService {
       const covered = new Set<ReconciliationFindingKind>(LOCAL_FINDING_KINDS);
 
       // Fiken: leverandørlesing UTENFOR enhver DB-transaksjon (JARVIS-019).
-      if (!this.deps.fiken) {
+      if (options.skipFiken) {
+        checks["fiken"] = "skipped_no_tenant_binding";
+      } else if (!this.deps.fiken) {
         checks["fiken"] = "skipped_not_configured";
       } else {
         try {

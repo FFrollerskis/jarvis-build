@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { OUTCOME_LEARNABLE_SPACES, serializeMemorySpaces } from "@jarvis/contracts";
+import { MemorySpaceSchema, serializeMemorySpaces } from "@jarvis/contracts";
 
 /**
  * RLS-kontekst-helpers for erasure (docs/DATA_ERASURE.md §3). Speiler
@@ -44,12 +44,23 @@ export function partitionSpaces(spaces: readonly string[]): { rest: string[]; he
 }
 
 /**
- * WP-EV11 (F-A10): de LÆRBARE rommene tenanten IKKE har en `memory_spaces`-rad for. Utfallslageret har ingen fremmednøkkel til `memory_spaces`, og skriveren sjekker bare at rommet er lærbart (`OUTCOME_LEARNABLE_SPACES`), så lageret kan ha rader i et rom
- * som `tenantSpaces` ikke lister. RLS-konteksten tenant- og person-scope bygger av `tenantSpaces` gir da 0 rader der (ikke en feil), og radene overlevde slettingen. Slettingen tar derfor disse rommene i et eget pass, kun for lagerets fire tabeller og med ÉTT
- * rom per RLS-kontekst (aldri blandet). Et rom er aldri både kjent og med i dette passet, så ingen rad telles to ganger. `health` og `guest` er aldri lærbare og er aldri med.
+ * Rom-gruppene et omfang som går på tvers av rom (person, kunnskapsdokument, kunnskapskilde) må gå gjennom: de kjente rommene uten `health` samlet, `health` alene, og HVERT rom tenanten ikke har en `memory_spaces`-rad for, alene.
+ * Ingen romskopet tabell har fremmednøkkel til `memory_spaces`, og skriverne tar hvert rom kalleren er gitt, så enhver av tabellene kan ha rader i et rom uten rad (en tenant får normalt rad bare for noen av rommene). RLS-konteksten
+ * slippes bare gjennom for rommene den nevner, så uten disse gruppene ville radene stille bli liggende mens slettingen meldte «completed». Et rom er aldri i to grupper, så ingen rad telles to ganger.
  */
-export function ledgerOnlySpaces(knownSpaces: readonly string[]): string[] {
-  return OUTCOME_LEARNABLE_SPACES.filter((space) => !knownSpaces.includes(space));
+export function erasureRoomGroups(knownSpaces: readonly string[]): string[][] {
+  const { rest, health } = partitionSpaces(knownSpaces);
+  return [rest, health, ...unlistedRooms(knownSpaces).map((space) => [space])].filter((group) => group.length > 0);
+}
+
+/** Rommene tenanten ikke har en `memory_spaces`-rad for. */
+function unlistedRooms(knownSpaces: readonly string[]): string[] {
+  return MemorySpaceSchema.options.filter((space) => !knownSpaces.includes(space));
+}
+
+/** Hvert rom for seg (tenant-omfanget): de kjente først, i katalogens rekkefølge, deretter rommene uten rad. Rekkefølgen betyr noe for fremmednøkler på tvers av rom: en rad i et kjent rom som peker inn i et rom uten rad, slettes før raden den peker på. */
+export function everyRoom(knownSpaces: readonly string[]): string[] {
+  return [...knownSpaces, ...unlistedRooms(knownSpaces)];
 }
 
 export async function tenantSpaces(client: pg.PoolClient, tenantId: string): Promise<string[]> {

@@ -1,6 +1,8 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
+import { findCardCharacterProblem } from "@jarvis/core";
 import {
+  isSupportedPaymentCurrency,
   parseSubmitChildCheck,
   parseSubmitIntentCheck,
   summarizeSubmitChild,
@@ -49,6 +51,14 @@ export const FINANCE_MONEY_ACTIONS: ReadonlyArray<FinanceMoneyActionSpec> = [
 /** Handlingene ruten `POST /finance/actions` tilbyr - hardkodet, aldri «alt finance.* tilbyr». `reconciliation_status` er en ren lesing av avstemmingsrapporten. */
 export const FINANCE_ACTION_ROUTE_ACTIONS = ["preview", "request", "reconciliation_status"] as const;
 export type FinanceActionRouteAction = (typeof FINANCE_ACTION_ROUTE_ACTIONS)[number];
+/** WP-WIRE-FIN: finnes KUN når `JARVIS_FINANCE_OWNER_PAYMENTS=on` med kanalbinding (ellers `action_not_allowed`, som en ukjent action). Krever i tillegg kanalen `web`. */
+export const FINANCE_CREATE_ROUTE_ACTION = "create_payment_intent";
+export const FINANCE_OWNER_PAYMENTS_ENV = "JARVIS_FINANCE_OWNER_PAYMENTS";
+
+/** Flagget er KUN eksakt `on` (etter trim). `env` MÅ være den portstyrte kopien fra `applyStepUpBindingGate`: uten kanalbinding er flagget fjernet derfra. */
+export function financeOwnerPaymentsEnabled(env: Readonly<Record<string, string | undefined>>): boolean {
+  return env[FINANCE_OWNER_PAYMENTS_ENV]?.trim() === "on";
+}
 
 export function financeMoneyActionSpec(tool: string): FinanceMoneyActionSpec | undefined {
   return FINANCE_MONEY_ACTIONS.find((s) => `${s.tool_id}.${s.action}` === tool);
@@ -160,4 +170,119 @@ export async function readReconciliationStatus(
 ): Promise<{ ok: true; data: JsonValue } | { ok: false; reason: string }> {
   const read = await gateway.execute({ identity, tool_id: "finance", action: "get_reconciliation_status", parameters: { tenant_id: identity.tenant_id } });
   return read.ok ? { ok: true, data: read.data ?? null } : { ok: false, reason: read.reason };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// WP-WIRE-FIN (hull 1): eierens OPPRETTELSE av en betalingsintensjon (utkast). Den utfører ingenting: innsending er fortsatt klasse D med bundet bekreftelse (over).
+// Ingen ny domenevei: `finance.create_payment_intent` i ToolGateway (policy, nødbrems, frys, revisjon) -> FinanceService.createPaymentIntent (idempotent på (tenant, nøkkel)).
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/** 10 millioner NOK: vern mot tastefeil (øre/kroner forvekslet). Øvre grense for EIERENS opprettelse, ikke for domenet. */
+export const MAX_OWNER_PAYMENT_AMOUNT_ORE = 1_000_000_000;
+/** `fiken` er utelatt (`DEFERRED`): Fiken-legitimasjonen er ikke bundet til en tenant, så eierens bilag kan ikke avstemmes adskilt fra bedriftens. */
+const CREATE_PROVIDERS = ["stripe", "vipps", "neonomics"] as const;
+const CREATE_IDEMPOTENCY_KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,99}$/;
+const CREATE_CODE = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,39}$/;
+const CREATE_REF = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
+const CREATE_KEYS = new Set(["idempotency_key", "purpose", "amount_ore", "currency", "vendor_name", "provider", "account_code", "counter_account_code", "vendor_provider_ref", "vendor_id"]);
+
+export interface OwnerPaymentCreateInput {
+  readonly idempotency_key: string;
+  readonly purpose: string;
+  readonly amount_ore: number;
+  readonly currency: string;
+  readonly vendor_name: string;
+  readonly provider: (typeof CREATE_PROVIDERS)[number];
+  readonly account_code: string;
+  readonly counter_account_code?: string;
+  readonly vendor_provider_ref?: string;
+  readonly vendor_id?: string;
+}
+
+/**
+ * Fri tekst som eieren senere skal SE på et godkjenningskort: ikke tom, ikke for lang, ingen usynlige/styrende tegn og ingen linjeskift. Mottakeren (`recipient`) har den strengeste regelen
+ * (aldri ZWJ), som på kortet.
+ */
+function visibleText(value: unknown, max: number, recipient = false): string | null {
+  if (typeof value !== "string" || value.length > max || value.trim() === "" || /[\r\n\t\u2028\u2029]/.test(value)) return null;
+  return findCardCharacterProblem(recipient ? { recipient: value } : value) === null ? value : null;
+}
+
+/**
+ * Streng validering av `parameters`: kun de kjente feltene (aldri `tenant_id`/`memory_space`/`owner_person_id`/`actor_person_id` fra klienten), og beløp, valuta, mottaker, leverandør og idempotensnøkkel er PÅKREVD -
+ * ingen standardverdier som eieren ikke har sett.
+ */
+export function parseOwnerPaymentCreate(parameters: Record<string, unknown>): { ok: true; input: OwnerPaymentCreateInput } | { ok: false; reason: string } {
+  for (const key of Object.keys(parameters)) if (!CREATE_KEYS.has(key)) return { ok: false, reason: `unknown_parameter:${key.slice(0, 40).replace(/[^A-Za-z0-9_.:-]/g, "_")}` };
+  const key = parameters["idempotency_key"];
+  if (typeof key !== "string" || !CREATE_IDEMPOTENCY_KEY.test(key)) return { ok: false, reason: "idempotency_key_invalid" };
+  const amount = parameters["amount_ore"];
+  if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_OWNER_PAYMENT_AMOUNT_ORE) return { ok: false, reason: "amount_ore_invalid" };
+  const currency = parameters["currency"];
+  if (!isSupportedPaymentCurrency(currency)) return { ok: false, reason: "currency_invalid" };
+  const purpose = visibleText(parameters["purpose"], 200);
+  if (purpose === null) return { ok: false, reason: "purpose_invalid" };
+  const vendorName = visibleText(parameters["vendor_name"], 120, true);
+  if (vendorName === null) return { ok: false, reason: "vendor_name_invalid" };
+  const provider = parameters["provider"];
+  if (provider === "fiken") return { ok: false, reason: "provider_fiken_not_available" };
+  if (typeof provider !== "string" || !(CREATE_PROVIDERS as readonly string[]).includes(provider)) return { ok: false, reason: "provider_invalid" };
+  const accountCode = parameters["account_code"];
+  if (typeof accountCode !== "string" || !CREATE_CODE.test(accountCode)) return { ok: false, reason: "account_code_invalid" };
+  const optional: Partial<Record<"counter_account_code" | "vendor_provider_ref" | "vendor_id", string>> = {};
+  for (const [name, pattern] of [["counter_account_code", CREATE_CODE], ["vendor_provider_ref", CREATE_REF], ["vendor_id", CREATE_REF]] as const) {
+    const value = parameters[name];
+    if (value === undefined) continue;
+    if (typeof value !== "string" || !pattern.test(value)) return { ok: false, reason: `${name}_invalid` };
+    optional[name] = value;
+  }
+  return { ok: true, input: { idempotency_key: key, purpose, amount_ore: amount, currency, vendor_name: vendorName, provider: provider as OwnerPaymentCreateInput["provider"], account_code: accountCode, ...optional } };
+}
+
+export type OwnerPaymentCreateResult =
+  | { ok: true; view: Record<string, JsonValue> }
+  | { ok: false; status: number; error: string; reason: string };
+
+/** Domenefeil fra gatewayen (`tool_failed:<melding>`) oversettes til et ærlig HTTP-svar; alt annet (nødbrems, frys, policy, takt) er et avslag. */
+function createFailure(reason: string): OwnerPaymentCreateResult {
+  const message = reason.startsWith("tool_failed:") ? reason.slice("tool_failed:".length) : undefined;
+  if (message?.startsWith("idempotency_key_conflict")) return { ok: false, status: 409, error: "idempotency_conflict", reason: "idempotency_key_already_used_for_another_payment" };
+  if (message?.startsWith("vendor_not_found")) return { ok: false, status: 404, error: "vendor_not_found", reason: "vendor_not_found" };
+  if (message?.startsWith("provider_tenant_mismatch")) return { ok: false, status: 409, error: "provider_unavailable", reason: "provider_not_bound_to_tenant" };
+  const invalid = /^(invalid_[a-z_]{1,40})/.exec(message ?? "")?.[1];
+  if (invalid !== undefined) return { ok: false, status: 400, error: "invalid_input", reason: invalid };
+  return { ok: false, status: 403, error: "tool_denied", reason };
+}
+
+/**
+ * Oppretter utkastet gjennom SAMME ToolGateway som all annen utførelse. `tenant_id`/eier/aktør kommer ALLTID fra den autentiserte identiteten; rommet er `business` (finansens rom).
+ * Uten gateway-idempotensnøkkel med hensikt: gatewayens dedup svarer «ok» uten å sammenligne parametre. Domenets (tenant, nøkkel) sammenligner beløp/valuta/formål/mottaker/konto/
+ * leverandør; `vendor_id` sammenlignes her, slik at samme nøkkel aldri stille returnerer en annen betaling.
+ */
+export async function createOwnerPaymentIntent(
+  gateway: Pick<ToolGateway, "execute">, identity: IdentityContext, input: OwnerPaymentCreateInput
+): Promise<OwnerPaymentCreateResult> {
+  const result = await gateway.execute({
+    identity, tool_id: "finance", action: "create_payment_intent",
+    parameters: {
+      tenant_id: identity.tenant_id, memory_space: "business", owner_person_id: identity.person_id, actor_person_id: identity.person_id,
+      idempotency_key: input.idempotency_key, purpose: input.purpose, amount_ore: input.amount_ore, currency: input.currency,
+      vendor_name: input.vendor_name, provider: input.provider, account_code: input.account_code,
+      ...(input.counter_account_code !== undefined ? { counter_account_code: input.counter_account_code } : {}),
+      ...(input.vendor_provider_ref !== undefined ? { vendor_provider_ref: input.vendor_provider_ref } : {}),
+      ...(input.vendor_id !== undefined ? { vendor_id: input.vendor_id } : {})
+    }
+  });
+  if (!result.ok) return createFailure(result.reason);
+  const row = result.data as Record<string, JsonValue> | undefined;
+  if (!row || typeof row["payment_intent_id"] !== "string") return { ok: false, status: 409, error: "create_unverified", reason: "created_row_missing" };
+  if ((row["vendor_id"] ?? null) !== (input.vendor_id ?? null)) return { ok: false, status: 409, error: "idempotency_conflict", reason: "idempotency_key_already_used_for_another_payment" };
+  return {
+    ok: true,
+    view: {
+      tool: "finance.create_payment_intent", payment_intent_id: row["payment_intent_id"] as string, state: row["state"] ?? null, provider: row["provider"] ?? null,
+      amount_ore: Number(row["amount_ore"]), currency: row["currency"] ?? null, vendor_name: row["vendor_name"] ?? null, purpose: row["purpose"] ?? null,
+      next: "preview_and_request_submit_via_finance_actions"
+    }
+  };
 }

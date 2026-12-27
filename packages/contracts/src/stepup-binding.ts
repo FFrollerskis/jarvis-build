@@ -92,6 +92,13 @@ export const STEPUP_BOUND_FLAG_GROUPS: readonly StepUpBoundGroup[] = Object.free
     id: "owner_ui",
     relies_on: "step-up for eierens skrivehandlinger fra eier-flaten (hver rute håndhever selv step-up; flaten kan ikke gi det den ikke har); hovedbryteren og flatelisten (ingen flate uten en navngitt id)",
     flags: [{ name: "JARVIS_OWNER_UI", request: "on" }, { name: "JARVIS_OWNER_UI_SURFACES", request: "list" }]
+  },
+  {
+    // WP-WIRE-FIN: eierens opprettelse av betalingsintensjoner (`POST /finance/actions` `create_payment_intent`) krever step-up OG kanalen `web`, og koblingen lar chat/bekreftelse finne eierens egne intensjoner og lar de daglige finansjobbene
+    // ta eierens tenant. Uten kanalbindingen kan en enhet av en lavtillits-type PÅSTÅ kanalen `web`; flagget har derfor ingen effekt uten `enforce` (som de øvrige familiene).
+    id: "finance_owner_payments",
+    relies_on: "step-up og kanalen web for eierens opprettelse av betalingsintensjoner (`/finance/actions` create_payment_intent), og oppslag av eierens egne intensjoner fra chat/bekreftelse",
+    flags: [{ name: "JARVIS_FINANCE_OWNER_PAYMENTS", request: "on" }]
   }
 ]);
 

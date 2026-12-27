@@ -156,6 +156,25 @@ export const CorrectionReceivedPayloadSchema = z
   .strict();
 export type CorrectionReceivedPayload = z.infer<typeof CorrectionReceivedPayloadSchema>;
 
+/**
+ * WP-JX3a (HF5 JX-3): forpliktelsesmotorens to hendelser (eier `jx.commitments`, `contract_only`: ingen utgiver er injisert). Kun referanser, enum og ingenting annet: tittelen er persondata og finnes aldri her.
+ * `commitment_ref` er motorens egen id; `source_ref` er `<kildeslag>:<kilde-id>` eller `commitment:<id>`. CI0-minimumet (`learning-events.ts`) leser begge; samsvaret er bevist i `wpjx3a-commitment-events.test.ts`.
+ */
+const CommitmentRefSchema = z.string().regex(/^cmt_[a-z2-7]{26}$/);
+const CommitmentSourceRefSchema = z
+  .string()
+  .regex(/^(?:commitment|business_followup|business_open_loop|comms_meeting_commitment|legacy_commitment|memory_item|manual):[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/);
+const commitmentEventShape = {
+  commitment_ref: CommitmentRefSchema,
+  /** En sendt påminnelse er ikke en lukket forpliktelse; uten leveringsbevis er svaret `unknown`. */
+  delivery_state: z.enum(["delivered", "not_delivered", "unknown"]),
+  source_ref: CommitmentSourceRefSchema
+};
+export const CommitmentClosedPayloadSchema = z.object({ ...commitmentEventShape, closure_state: z.enum(["closed", "ignored", "wrongly_created"]) }).strict();
+export type CommitmentClosedPayload = z.infer<typeof CommitmentClosedPayloadSchema>;
+export const ReminderMissedPayloadSchema = z.object({ ...commitmentEventShape, closure_state: z.enum(["open", "delayed"]) }).strict();
+export type ReminderMissedPayload = z.infer<typeof ReminderMissedPayloadSchema>;
+
 export interface EventTypeDefInput {
   type: string;
   /** Komponent-id i programindeksen som eier typen (én eier pr type). */
@@ -296,7 +315,7 @@ const LEGACY = (type: string, source: "ai_council" | "ai_collaboration"): EventT
 
 /**
  * Seed: de 8 EKSISTERENDE aktive typene, DX1s to App B-typer, `OperationalGateChanged` (PG3-eid; kontraktfilen er autoritativ) og `CapabilityStateChanged` (WP-EV18, eier ev.capability-registry; kontraktfilen
- * `capability-registry.ts` er autoritativ, og HF6 leser den som `external`).
+ * `capability-registry.ts` er autoritativ, og HF6 leser den som `external`), og forpliktelsesmotorens `CommitmentClosed`/`ReminderMissed` (WP-JX3a, eier jx.commitments).
  */
 export const DEFAULT_EVENT_TYPES: readonly EventTypeDefInput[] = Object.freeze([
   LEGACY("council_incomplete", "ai_council"),
@@ -310,7 +329,10 @@ export const DEFAULT_EVENT_TYPES: readonly EventTypeDefInput[] = Object.freeze([
   { type: "TaskCompleted", owner: "core.event-transport", payload_schema_version: "1.0.0", kind: "typed", retention_class: "full_evidence", payload_schema: TaskCompletedPayloadSchema },
   { type: "CorrectionReceived", owner: "core.event-transport", payload_schema_version: "1.0.0", kind: "typed", retention_class: "full_evidence", payload_schema: CorrectionReceivedPayloadSchema },
   { type: "OperationalGateChanged", owner: "program.operational-gates", payload_schema_version: "1.0.0", kind: "external", retention_class: "full_evidence", payload_schema: BoundedJsonObjectSchema },
-  { type: "CapabilityStateChanged", owner: "ev.capability-registry", payload_schema_version: "1.0.0", kind: "external", retention_class: "full_evidence", payload_schema: BoundedJsonObjectSchema }
+  { type: "CapabilityStateChanged", owner: "ev.capability-registry", payload_schema_version: "1.0.0", kind: "external", retention_class: "full_evidence", payload_schema: BoundedJsonObjectSchema },
+  // WP-JX3a: forpliktelsens lukking og uteblitt påminnelse er avvik og utfall som alltid beholdes (§25.7).
+  { type: "CommitmentClosed", owner: "jx.commitments", payload_schema_version: "1.0.0", kind: "typed", retention_class: "full_evidence", payload_schema: CommitmentClosedPayloadSchema },
+  { type: "ReminderMissed", owner: "jx.commitments", payload_schema_version: "1.0.0", kind: "typed", retention_class: "full_evidence", payload_schema: ReminderMissedPayloadSchema }
 ]);
 
 /** Standardregisteret (uforanderlig). */

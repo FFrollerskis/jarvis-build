@@ -22,6 +22,7 @@ export * from "./spend-state-machine.ts";
 export * from "./spend-service.ts";
 export * from "./spend-transport.ts";
 export * from "./spend-sweep.ts";
+export * from "./owner-scope.ts";
 export * from "./stripe-sweep.ts";
 export * from "./banking-types.ts";
 export * from "./neonomics-transport.ts";

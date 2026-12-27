@@ -61,6 +61,8 @@ export class FinanceTransport implements ToolTransport {
           // for-byte uendret for enhver eksisterende kaller).
           ...(parameters["provider"] !== undefined ? { provider: String(parameters["provider"]) as NonNullable<CreatePaymentIntentInput["provider"]> } : {})
         };
+        // WP-WIRE-FIN: alle som oppretter går hit (eierruten og verktøyveien). Ingen utkast for en leverandør som er knyttet til en annen tenant.
+        this.service.assertProviderBoundToTenant(tenantId, input.provider ?? "fiken");
         const row = await this.service.createPaymentIntent(tenantId, memorySpace, input);
         return { external_id: row.payment_intent_id, data: row as unknown as JsonValue };
       }

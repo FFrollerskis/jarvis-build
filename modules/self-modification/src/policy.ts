@@ -266,8 +266,8 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   //   Kamera: enhetssignert fangst, kameraregister og sonepolicy, klassifisering av objektnavn, inntak, øyeblikksbilder, lagringsnøkler og oppbevaringsryddingen.
   /^modules\/vision\/src\/(capture|cameras|embeddings|ha-source|labels|pipeline|snapshots|storage|sweep)\.ts$/i,
   //   Koblingsvaktene i testene (de feiler når klasse D-pipelinen, credential-bindingen, eier-porten, grant-oppløsningen, AI-grensen, org-runtimen eller skriveporten kobles bort) og register-/hjelpefilene de leser.
-  /^apps\/api\/test\/((wpf1-review-source-guards|secfix6-registry-guard|wpsecfix8-root-parity|wpmc7-startup-wiring|secfix4-register-guard|e1-review-m3-owner-gate|wpmc6b-ai-callsites|wpmc9-startup-wiring|wpmc9-guards|wpmc9d-direct-writers)\.test\.ts|support\/(production-registry|org-direct-writers|org-runtime-ast|route-auth-ast)\.ts)$/i,
-  /^apps\/voice-gateway\/test\/wpmc6b-voice-egress\.test\.ts$/i,
+  /^apps\/api\/test\/((wpf1-review-source-guards|secfix6-registry-guard|wpsecfix8-root-parity|wpmc7-startup-wiring|secfix4-register-guard|e1-review-m3-owner-gate|wpmc6b-ai-callsites|wpmc9-startup-wiring|wpmc9-guards|wpmc9d-direct-writers|wpmc2-fix1-tasks-gate)\.test\.ts|support\/(production-registry|org-direct-writers|org-runtime-ast|route-auth-ast)\.ts)$/i,
+  /^apps\/voice-gateway\/test\/(wpmc6b-voice-egress\.test|wpv2-harness)\.ts$/i,
   //   Nestede `node_modules` kan skygge pakkene (rot-`node_modules/` står i manifestet).
   /(^|\/)node_modules(\/|$)/i,
   // Rot-forankrede kataloger (se `E3PP_DIRECTORY_ROOTS`), SIST.

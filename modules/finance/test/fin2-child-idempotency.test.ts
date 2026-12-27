@@ -43,8 +43,9 @@ afterAll(async () => {
   await stop?.();
 }, 120_000);
 
-async function intentFor(provider: "stripe" | "vipps", kind: "settled" | "authorized", currency = "NOK", amountOre = 100_000): Promise<PaymentIntent> {
-  const intent = await svc.createPaymentIntent(TENANT, "business", {
+type Room = "business" | "personal";
+async function intentFor(provider: "stripe" | "vipps", kind: "settled" | "authorized", currency = "NOK", amountOre = 100_000, room: Room = "business"): Promise<PaymentIntent> {
+  const intent = await svc.createPaymentIntent(TENANT, room, {
     idempotency_key: `idem-${randomUUID()}`, purpose: "FIN2 barn-idempotens", amount_ore: amountOre, currency, vendor_name: `Kunde ${randomUUID().slice(0, 6)}`, account_code: "kategori", provider
   });
   const state = kind === "settled" ? "settled" : "provider_acknowledged";
@@ -61,32 +62,32 @@ interface Case {
   readonly table: string;
   readonly idColumn: string;
   /** Intensjonen barnet hører til. */
-  readonly parent: (currency?: string) => Promise<PaymentIntent>;
-  readonly create: (input: { key: string; intentId: string; amountOre: number; reason?: string }) => Promise<{ id: string; amount_ore: number | string; payment_intent_id: string }>;
+  readonly parent: (currency?: string, room?: Room) => Promise<PaymentIntent>;
+  readonly create: (input: { key: string; intentId: string; amountOre: number; reason?: string; room?: Room }) => Promise<{ id: string; amount_ore: number | string; payment_intent_id: string }>;
 }
 
 const CASES: readonly Case[] = [
   {
     kind: "stripe_refund", table: "stripe_refunds", idColumn: "refund_id",
-    parent: (currency) => intentFor("stripe", "settled", currency),
+    parent: (currency, room) => intentFor("stripe", "settled", currency, undefined, room),
     create: async (i) => {
-      const row = await svc.createStripeRefund(TENANT, "business", { idempotency_key: i.key, payment_intent_id: i.intentId, amount_ore: i.amountOre, ...(i.reason !== undefined ? { reason: i.reason as never } : {}) });
+      const row = await svc.createStripeRefund(TENANT, i.room ?? "business", { idempotency_key: i.key, payment_intent_id: i.intentId, amount_ore: i.amountOre, ...(i.reason !== undefined ? { reason: i.reason as never } : {}) });
       return { id: row.refund_id, amount_ore: row.amount_ore, payment_intent_id: row.payment_intent_id };
     }
   },
   {
     kind: "vipps_capture", table: "vipps_captures", idColumn: "capture_id",
-    parent: (currency) => intentFor("vipps", "authorized", currency),
+    parent: (currency, room) => intentFor("vipps", "authorized", currency, undefined, room),
     create: async (i) => {
-      const row = await svc.createVippsCapture(TENANT, "business", { idempotency_key: i.key, payment_intent_id: i.intentId, amount_ore: i.amountOre });
+      const row = await svc.createVippsCapture(TENANT, i.room ?? "business", { idempotency_key: i.key, payment_intent_id: i.intentId, amount_ore: i.amountOre });
       return { id: row.capture_id, amount_ore: row.amount_ore, payment_intent_id: row.payment_intent_id };
     }
   },
   {
     kind: "vipps_refund", table: "vipps_refunds", idColumn: "refund_id",
-    parent: (currency) => intentFor("vipps", "settled", currency),
+    parent: (currency, room) => intentFor("vipps", "settled", currency, undefined, room),
     create: async (i) => {
-      const row = await svc.createVippsRefund(TENANT, "business", { idempotency_key: i.key, payment_intent_id: i.intentId, amount_ore: i.amountOre });
+      const row = await svc.createVippsRefund(TENANT, i.room ?? "business", { idempotency_key: i.key, payment_intent_id: i.intentId, amount_ore: i.amountOre });
       return { id: row.refund_id, amount_ore: row.amount_ore, payment_intent_id: row.payment_intent_id };
     }
   }
@@ -142,6 +143,16 @@ for (const c of CASES) {
       expect(err.message).not.toContain(b.payment_intent_id);
       expect(await count(c.table, key)).toBe(1);
       expect((await adminPool.query(`SELECT payment_intent_id FROM ${c.table} WHERE ${c.idColumn} = $1`, [first.id])).rows[0]!["payment_intent_id"]).toBe(a.payment_intent_id);
+    });
+
+    it("nøkkelen finnes bare i et annet rom: konflikt (ikke intern feil) og ingen ny rad", async () => {
+      const elsewhere = await c.parent("NOK", "personal");
+      const key = `fin2-${c.kind}-${randomUUID()}`;
+      await c.create({ key, intentId: elsewhere.payment_intent_id, amountOre: 5_000, room: "personal" });
+      const here = await c.parent();
+      const err = conflict(await c.create({ key, intentId: here.payment_intent_id, amountOre: 5_000 }).catch((e: unknown) => e));
+      expect(err.mismatchedFields).toEqual(["memory_space"]);
+      expect(await count(c.table, key)).toBe(1);
     });
 
     it("annen intensjon i annen valuta: både `payment_intent_id` og `currency` listes", async () => {

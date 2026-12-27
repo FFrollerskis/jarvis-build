@@ -394,10 +394,18 @@ export interface ConfirmationGate {
   ): Promise<{ ok: true; confirmation_id: string } | { ok: false; reason: string; confirmation_id?: string }>;
 }
 
+/** WP-WIRE-FIN: svaret fra et trusted oppslag av målet for en handling: `ok` med de (evt. korrigerte) parameterne, eller en klientsikker avslagskode. */
+export type MeshTargetResolution = { ok: true; parameters: Record<string, JsonValue> } | { ok: false; reason: string };
+
 export interface MeshToolGuards {
   /** Sentralt manifest. Et mappet verktøy uten manifest-oppføring feiler LUKKET. */
   manifest: ToolManifest;
   confirmations?: ConfirmationGate;
+  /**
+   * WP-WIRE-FIN: trusted oppslag av målet (f.eks. rommet en betalingsintensjon ligger i) FØR bekreftelseskortet, så det eieren godkjenner er nøyaktig det som kjøres. Kalles aldri i en delegert jobb.
+   * `undefined` = ikke aktuelt (parameterne uendret). Implementasjonen eier alle identitets- og step-up-sjekker (`apps/api/src/finance-owner-wiring.ts`).
+   */
+  resolveTarget?: (key: string, parameters: Record<string, JsonValue>, identity: unknown) => Promise<MeshTargetResolution | undefined>;
 /** Del 3: delegert jobb - gatewayen håndhever kontraktens `allowed_tools` og eier-/tenant-identitet i tillegg til skjemafilteret. */
   jobContract?: JobContract;
 }
@@ -561,6 +569,14 @@ export class MeshToolExecutor {
     if (mapped.tool_id === "github") {
       const violation = githubRepoLockViolation(mapped.action, parameters["repo"] as JsonValue | undefined);
       if (violation) return this.failure(call, "GITHUB_REPO_LOCKED", at, { ...failCtx, repo_requested: violation.requested, repo_allowed: violation.allowed });
+    }
+    // 2c. WP-WIRE-FIN: finn målet for en handling i eierens egne rom (trusted kode) FØR bekreftelsesporten, så kortet viser - og godkjenningen kjører - de samme parameterne. Aldri i en delegert jobb.
+    if (this.guards?.resolveTarget && !this.guards.jobContract) {
+      const target = await this.guards.resolveTarget(key, parameters as Record<string, JsonValue>, this.identity);
+      if (target !== undefined) {
+        if (!target.ok) return this.failure(call, target.reason, at, failCtx);
+        parameters = target.parameters;
+      }
     }
     // 3. Manifest + taint-port: i en tainted tur krever C/D og utgående/betalt/ekstern skriving en NY, bundet eier-bekreftelse.
     if (this.guards) {

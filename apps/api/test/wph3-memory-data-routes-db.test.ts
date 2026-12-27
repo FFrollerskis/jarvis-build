@@ -30,16 +30,19 @@ const MEMBER = "person-mr-member";
 const STRANGER = "person-mr-stranger";
 const R1 = memoryWorld("tenant-mr-1", OWNER, MEMBER);
 const R2 = memoryWorld("tenant-mr-2", OWNER, MEMBER);
+/** Eierens tenant der bare `personal` har en `memory_spaces`-rad (de andre radene fjernes i testen), med data i flere rom. */
+const R3 = memoryWorld("tenant-mr-3", OWNER, MEMBER);
 /** En tenant eieren er medlem av, men som IKKE er en av eierens tenanter i autoriteten. */
 const NONOWN = memoryWorld("tenant-mr-nonown", OWNER, MEMBER);
 const FOREIGN = memoryWorld("tenant-mr-x", STRANGER, "person-mr-x2");
-const authority = { owner_person_id: OWNER, owner_tenants: [R1.tenant, R2.tenant] };
+const authority = { owner_person_id: OWNER, owner_tenants: [R1.tenant, R2.tenant, R3.tenant] };
 const killSwitch = new KillSwitch();
 
 interface Subject { device_id: string; person_id: string; tenant_id: string; memory_space: string }
 const S = {
   owner: { device_id: "dev-mr-owner", person_id: OWNER, tenant_id: R1.tenant, memory_space: "personal" },
   owner2: { device_id: "dev-mr-owner-2", person_id: OWNER, tenant_id: R2.tenant, memory_space: "personal" },
+  owner3: { device_id: "dev-mr-owner-3", person_id: OWNER, tenant_id: R3.tenant, memory_space: "personal" },
   ownerNonOwn: { device_id: "dev-mr-owner-n", person_id: OWNER, tenant_id: NONOWN.tenant, memory_space: "personal" },
   member: { device_id: "dev-mr-member", person_id: MEMBER, tenant_id: R1.tenant, memory_space: "personal" },
   stranger: { device_id: "dev-mr-stranger", person_id: STRANGER, tenant_id: FOREIGN.tenant, memory_space: "personal" }
@@ -101,11 +104,11 @@ async function startServer(withService: boolean): Promise<string> {
 beforeAll(async () => {
   db = await startH0Db("wph3r");
   const a = db.adminPool;
-  for (const w of [R1, R2, NONOWN, FOREIGN]) await a.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [w.tenant]);
+  for (const w of [R1, R2, R3, NONOWN, FOREIGN]) await a.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [w.tenant]);
   for (const person of [OWNER, MEMBER, STRANGER, "person-mr-x2"]) await a.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1)", [person]);
-  for (const w of [R1, R2, NONOWN]) for (const person of [OWNER, MEMBER]) await a.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, $3)", [person, w.tenant, person === OWNER ? "owner" : "member"]);
+  for (const w of [R1, R2, R3, NONOWN]) for (const person of [OWNER, MEMBER]) await a.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, $3)", [person, w.tenant, person === OWNER ? "owner" : "member"]);
   for (const person of [STRANGER, "person-mr-x2"]) await a.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, 'member')", [person, FOREIGN.tenant]);
-  for (const w of [R1, R2, NONOWN, FOREIGN]) await seedMemoryWorld(a, w);
+  for (const w of [R1, R2, R3, NONOWN, FOREIGN]) await seedMemoryWorld(a, w);
   for (const s of Object.values(S)) await a.query("INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem) VALUES ($1,$2,$3,'api',$4)", [s.device_id, s.tenant_id, s.person_id, keys[s.device_id]?.publicKeyPem]);
   on = await startServer(true);
   off = await startServer(false);
@@ -343,6 +346,19 @@ describe("eierflyt: eksport, slettplan og bekreftet sletting", () => {
     expect(ok.status).toBe(200);
     expect(ok.body).toMatchObject({ ok: true, data: { status: "completed", idempotent_replay: false } });
     expect(await count("memory_items", R2.tenant, "AND space = 'project'")).toBe(0);
+  });
+
+  it("personsletting når tenanten bare har `personal`-raden: planen teller også radene i de andre rommene, og sletting fjerner dem", async () => {
+    await db.adminPool.query("DELETE FROM memory_spaces WHERE tenant_id = $1 AND space <> 'personal'", [R3.tenant]);
+    const owned = (): Promise<number> => count("memory_items", R3.tenant, `AND owner_person_id = '${OWNER}'`);
+    expect(await owned()).toBe(5);
+    const plan = (await call({ action: "erasure_plan", scope: "person" }, S.owner3)).body["data"] as { plan_digest: string; deleted: Array<{ table: string; count: number }> };
+    expect(plan.deleted.find((d) => d.table === "memory_items")?.count).toBe(5);
+    const done = await call({ action: "erase", scope: "person", idempotency_key: KEY("r3"), confirm: true, confirm_plan_digest: plan.plan_digest }, S.owner3);
+    expect(done.status).toBe(200);
+    expect(done.body).toMatchObject({ ok: true, data: { status: "completed", plan_digest: plan.plan_digest } });
+    expect(await owned()).toBe(0);
+    expect(await count("memory_items", R3.tenant, `AND owner_person_id = '${MEMBER}'`)).toBe(1);
   });
 
   it("svarene bærer aldri stack, SQL eller intern feilmelding (heller ikke for en feil i tjenesten)", async () => {

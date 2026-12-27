@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { ErasureScope } from "./scope.ts";
-import { ledgerOnlySpaces, partitionSpaces, setSpaceContext, setTenantOnlyContext, tenantSpaces } from "./context.ts";
+import { erasureRoomGroups, everyRoom, setSpaceContext, setTenantOnlyContext, tenantSpaces } from "./context.ts";
 import { collectPersonDerived, type PersonDerived } from "./person-derived.ts";
 
 export interface KnowledgeIdentity {
@@ -133,7 +133,7 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // ingen FK), memory_episodes (verbatim ytringer) og memory_profiles (kompilert profil) - alle (tenant_id, space)-skopet.
   for (const table of [
     "memory_links", "memory_vectors", "memory_episodes", "memory_profiles",
-    "memory_versions", "memory_item_entities", "embeddings", "relations", "entities", "summaries", "decisions", "commitments", "deadlines", "memory_items"
+    "memory_versions", "memory_item_entities", "embeddings", "relations", "summaries", "decisions", "commitments", "deadlines", "memory_items"
   ]) {
     add(result, table, await run(client, mode, table, `tenant_id = $1 AND ${spaceCol}`, tv));
   }
@@ -569,8 +569,26 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // observasjon i samme beslutningstre), så barna MÅ slettes FØR foreldrene: observasjoner, handlinger, beslutninger, eksperimenter. Alle fire har en RESTRICTIVE memory-space-RLS-policy og slettes derfor HER, INNENFOR rommets RLS-kontekst (etter
   // `setTenantOnlyContext` ville de stille gitt 0 rader, ikke en feil: samme RLS-blind-spørrings-feilklasse som `context_observations` under person-scope). Lageret er kun i rom som kan læres av (aldri `health`/`guest`), og det er en ren
   // evidensmodell uten fritekst: space- og tenant-scope tar ALT i rommet. `session_id`/`task_id` i radene er rene korrelasjons-id-er (ingen FK), så conversation-scope røres bevisst IKKE (se docs/runbooks/WPEV11_OUTCOME_LEDGER.md).
+  await planCommitmentsOfSpace(client, mode, result, tenantId, space);
   await planOutcomeLedgerOfSpace(client, mode, result, tenantId, space);
   return result;
+}
+
+// WP-JX3a (migrasjon 220): forpliktelsesmotoren. Tittelen er persondata; hendelser, kildelenker og idempotensnøkler har ingen fritekst. Alle fire er tenant+space-skopet med RESTRICTIVE memory-space-RLS, og DELETE er kun tillatt i en
+// slettetransaksjon (`jarvis.erasure_in_progress`). Barn før forelder (sammensatte FK-er uten kaskade): lenker, nøkler, hendelser, forpliktelser. Kildene lenkene peker på eies av andre moduler og slettes av deres egne regler.
+/** Forpliktelsene i ÉTT rom, alle eiere. Kalleren har satt rommets RLS-kontekst. */
+async function planCommitmentsOfSpace(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, space: string): Promise<void> {
+  for (const table of ["commitment_source_links", "commitment_command_keys", "commitment_events", "commitment_items"]) {
+    add(result, table, await run(client, mode, table, "tenant_id = $1 AND memory_space_id = $2", [tenantId, space]));
+  }
+}
+
+/**
+ * Grafens entiteter i ETT rom (kalleren har satt rommets RLS-kontekst). Slettes etter lenkene og relasjonene: en entitet skapes i rommet den først nevnes i og lenkes fra minner i andre rom (fremmednøkkelen har ingen kaskade), så tenant-omfanget
+ * tar entitetene til slutt, etter at ALLE rommene er gått gjennom.
+ */
+async function planEntitiesOfSpace(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, space: string): Promise<void> {
+  add(result, "entities", await run(client, mode, "entities", "tenant_id = $1 AND space = $2", [tenantId, space]));
 }
 
 /** WP-EV11: utfallslagerets fire tabeller i ÉTT rom, alle aktører. Kalleren har satt rommets RLS-kontekst (nøyaktig dette rommet). Barn før foreldre (FK-ene har ingen kaskade). */
@@ -584,7 +602,9 @@ async function planOutcomeLedgerOfSpace(client: pg.PoolClient, mode: Mode, resul
 
 export async function planMemorySpace(client: pg.PoolClient, mode: Mode, tenantId: string, space: string): Promise<ScopePlanResult> {
   await setSpaceContext(client, tenantId, [space]);
-  return planMemorySpaceInContext(client, mode, tenantId, space);
+  const result = await planMemorySpaceInContext(client, mode, tenantId, space);
+  await planEntitiesOfSpace(client, mode, result, tenantId, space);
+  return result;
 }
 
 export async function planConversation(client: pg.PoolClient, mode: Mode, tenantId: string, sessionId: string): Promise<ScopePlanResult> {
@@ -598,21 +618,20 @@ export async function planConversation(client: pg.PoolClient, mode: Mode, tenant
 }
 
 /**
- * Kjører `fn` én gang per RLS-space-gruppe (ikke-health samlet, health for
- * seg) - trengs når scopet IKKE selv oppgir hvilket space målet ligger i
- * (knowledge_document/knowledge_source/person). RLS gjør uskyldige forsøk
- * i feil gruppe til et harmløst no-op (0 rader), aldri feil resultat.
+ * Kjører `fn` én gang per RLS-romgruppe (se `erasureRoomGroups`: de kjente
+ * rommene uten health samlet, health for seg, og hvert rom uten
+ * `memory_spaces`-rad for seg) - trengs når scopet IKKE selv oppgir hvilket
+ * rom målet ligger i (knowledge_document/knowledge_source/person). RLS gjør
+ * uskyldige forsøk i feil gruppe til et harmløst no-op (0 rader), aldri feil
+ * resultat.
  */
 async function forEachSpaceGroup(
   client: pg.PoolClient,
   tenantId: string,
   fn: (spacesInContext: readonly string[]) => Promise<ScopePlanResult>
 ): Promise<ScopePlanResult> {
-  const all = await tenantSpaces(client, tenantId);
-  const { rest, health } = partitionSpaces(all);
   const combined = empty();
-  for (const group of [rest, health]) {
-    if (group.length === 0) continue;
+  for (const group of erasureRoomGroups(await tenantSpaces(client, tenantId))) {
     await setSpaceContext(client, tenantId, group);
     const partial = await fn(group);
     for (const [table, n] of Object.entries(partial.recordCounts)) add(combined, table, n);
@@ -742,8 +761,16 @@ async function redactTasksOfPerson(client: pg.PoolClient, mode: Mode, tenantId: 
 }
 
 export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: string, personId: string): Promise<ScopePlanResult> {
-  const { rest, health } = partitionSpaces(await tenantSpaces(client, tenantId));
-  const derived = await collectPersonDerived(client, tenantId, personId, [rest, health].filter((group) => group.length > 0));
+  const derived = await collectPersonDerived(client, tenantId, personId, erasureRoomGroups(await tenantSpaces(client, tenantId)));
+  // WP-JX3a: personens egne forpliktelser (eieren = personen) UTENFOR virksomhetsrommene, innenfor den gjeldende RLS-konteksten; virksomhetens (business/project) er delte data og beholdes. Barn først (hendelser, lenker og nøkler har ingen person-kolonne som eier).
+  const planOwnCommitments = async (result: ScopePlanResult): Promise<void> => {
+    const values = [tenantId, personId];
+    const own = "SELECT commitment_id FROM commitment_items WHERE tenant_id = $1 AND memory_space_id NOT IN ('business', 'project') AND owner_person_id = $2";
+    for (const table of ["commitment_source_links", "commitment_command_keys", "commitment_events"]) {
+      add(result, table, await run(client, mode, table, `tenant_id = $1 AND commitment_id IN (${own})`, values));
+    }
+    add(result, "commitment_items", await run(client, mode, "commitment_items", "tenant_id = $1 AND memory_space_id NOT IN ('business', 'project') AND owner_person_id = $2", values));
+  };
   const memory = await forEachSpaceGroup(client, tenantId, async () => {
     const result = empty();
     await planPersonDerivedInContext(client, mode, result, tenantId, derived);
@@ -900,6 +927,7 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
       add(result, table, await run(client, mode, table, `tenant_id = $1 AND expert_id IN (${ownedExperts})`, ownedValues));
     }
     add(result, "experts", await run(client, mode, "experts", "tenant_id = $1 AND owner_person_id = $2", ownedValues));
+    await planOwnCommitments(result);
     // WP-EV11 (migrasjon 285): utfallslageret er person-merket via `actor_person_id` (RESTRICTIVE memory-space-RLS, derfor HER innenfor `forEachSpaceGroup`). Beslutningstrær slettes som en enhet (se `outcomeLedgerDecisionIdsOfPerson`): observasjoner,
     // handlinger og beslutninger i mengden (hvilken som helst aktør i treet), og deretter personens egne eksperimenter. Eksperimentene sist: alle beslutninger som peker på dem er allerede i mengden (FK uten kaskade). `health`-gruppen har aldri
     // rader her (CHECK forbyr helse og gjest), og gir 0 uten feil.
@@ -913,12 +941,6 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     return result;
   });
   for (const [table, n] of Object.entries(graph.recordCounts)) add(memory, table, n);
-  // WP-EV11 (F-A10): lagerets lærbare rom uten `memory_spaces`-rad er ikke med i `forEachSpaceGroup` (bygd av `tenantSpaces`); de tas her, ett rom per RLS-kontekst, og summeres inn i samme plan.
-  for (const space of ledgerOnlySpaces(await tenantSpaces(client, tenantId))) {
-    await setSpaceContext(client, tenantId, [space]);
-    await planOutcomeLedgerOfPerson(client, mode, memory, tenantId, personId);
-  }
-
   await setTenantOnlyContext(client, tenantId);
   const cv = [tenantId, personId];
   add(memory, "artifacts", await run(client, mode, "artifacts", "tenant_id = $1 AND task_id IN (SELECT task_id FROM tasks WHERE tenant_id = $1 AND owner_person_id = $2)", cv));
@@ -935,18 +957,19 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
 }
 
 export async function planTenant(client: pg.PoolClient, mode: Mode, tenantId: string): Promise<ScopePlanResult> {
-  const spaces = await tenantSpaces(client, tenantId);
   const combined = empty();
+  // ALLE rommene, ett per RLS-kontekst, også de uten `memory_spaces`-rad: ingen romskopet tabell har fremmednøkkel dit, så et rom uten rad kan ha rader, og slettingen skal ikke melde «completed» med dem liggende igjen.
+  const spaces = everyRoom(await tenantSpaces(client, tenantId));
   for (const space of spaces) {
     await setSpaceContext(client, tenantId, [space]);
     const partial = await planMemorySpaceInContext(client, mode, tenantId, space);
     for (const [table, n] of Object.entries(partial.recordCounts)) add(combined, table, n);
     combined.knowledgeIdentities.push(...partial.knowledgeIdentities);
   }
-  // WP-EV11 (F-A10): lagerets lærbare rom uten `memory_spaces`-rad (se `ledgerOnlySpaces`): kun de fire lagertabellene, ett rom per RLS-kontekst.
-  for (const space of ledgerOnlySpaces(spaces)) {
+  // Entitetene til slutt, etter lenkene og relasjonene i alle rom (se `planEntitiesOfSpace`).
+  for (const space of spaces) {
     await setSpaceContext(client, tenantId, [space]);
-    await planOutcomeLedgerOfSpace(client, mode, combined, tenantId, space);
+    await planEntitiesOfSpace(client, mode, combined, tenantId, space);
   }
   await setTenantOnlyContext(client, tenantId);
   add(combined, "messages", await run(client, mode, "messages", "tenant_id = $1", [tenantId]));

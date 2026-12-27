@@ -5,6 +5,7 @@ import {
   boundExpectationReason,
   FINANCE_PROVIDER_CREDENTIAL_REFS,
   MAX_AMOUNT_MINOR_UNITS,
+  SUPPORTED_PAYMENT_CURRENCIES,
   financeCredentialRefForProvider,
   formatMinorUnits,
   parseSubmitChildCheck,
@@ -129,6 +130,13 @@ describe("A: validateSubmitPaymentIntent - gyldig og feilformet tilstand", () =>
     expect(fiken("EUR")).toBe("currency_not_supported_for_provider:fiken");
   });
 
+  it("valuta utenfor todesimallisten nektes (en null- eller tredesimalvaluta kan aldri vises riktig i øre)", () => {
+    expect([...SUPPORTED_PAYMENT_CURRENCIES]).toEqual(["NOK", "SEK", "DKK", "EUR", "USD", "GBP", "CHF"]);
+    const cur = (c: string) => validateSubmitPaymentIntent(intentCheck({ pi: { currency: c } }), params());
+    for (const ok of SUPPORTED_PAYMENT_CURRENCIES) expect(cur(ok), ok).toBeNull();
+    for (const bad of ["JPY", "ISK", "KWD", "BHD", "PLN"]) expect(cur(bad), bad).toBe("currency_not_supported");
+  });
+
   it("konto/motkonto og leverandørreferanse per provider", () => {
     const fiken = (pi: Json) => validateSubmitPaymentIntent(intentCheck({ pi: { provider: "fiken", account_code: "6540", counter_account_code: "1920", vendor_ref_present: true, ...pi } }), params());
     expect(fiken({})).toBeNull();
@@ -241,6 +249,15 @@ describe("C: refusjon/capture - validering mot foreldrebetalingen", () => {
     expect(v({}, { other_active_ore: 1.5 })).toBe("malformed_state");
   });
 
+  it("valuta utenfor todesimallisten nektes for refusjon og capture, også når forelderen har samme valuta", () => {
+    const cases = [
+      ["stripe_refund", validateSubmitStripeRefund, "refund_id"], ["vipps_refund", validateSubmitVippsRefund, "refund_id"], ["vipps_capture", validateSubmitVippsCapture, "capture_id"]
+    ] as const;
+    for (const [kind, validate, idParam] of cases) {
+      expect(validate(childCheck(kind, { child: { currency: "JPY" }, parent: { currency: "JPY" } }), childParams(idParam)), kind).toBe("currency_not_supported");
+    }
+  });
+
   it("Vipps-refusjon: oppgjort Vipps-betaling", () => {
     const v = (over: Parameters<typeof childCheck>[1] = {}) => validateSubmitVippsRefund(childCheck("vipps_refund", over), childParams("refund_id"));
     expect(v()).toBeNull();
@@ -324,6 +341,9 @@ describe("E: kontrakter, sammendrag og credential-oppslag", () => {
     expect(formatMinorUnits(1.5, "NOK")).toBe("ugyldig beløp NOK");
     expect(formatMinorUnits(Number.NaN, "NOK")).toBe("ugyldig beløp NOK");
     expect(formatMinorUnits(Number.MAX_SAFE_INTEGER + 2, "NOK")).toBe("ugyldig beløp NOK");
+    for (const other of ["JPY", "KWD", "PLN"]) expect(formatMinorUnits(12_500, other), other).toBe(`beløp ikke vist (valutaen ${other} støttes ikke)`);
+    const jpy = summarizeSubmitPaymentIntent(intentCheck({ pi: { currency: "JPY" } }));
+    expect(jpy).toBe(`betaling beløp ikke vist (valutaen JPY støttes ikke) via stripe (intensjon ${PI})`);
   });
 
   it("sammendrag til det umiddelbare varselet er redigert (ingen kontonummer/KID/leverandørreferanse) og null ved feilformet tilstand", () => {

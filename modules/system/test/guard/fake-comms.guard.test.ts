@@ -63,6 +63,26 @@ describe("Slack-fake: meldinger", () => {
     expect((await call("slack.com", "POST", "/api/users.list", { body: "{}" })).status).toBe(404);
     expect(world.unexpectedEgress().length).toBe(egressBefore + 2);
   });
+
+  it("holdNextPost tar imot og lagrer meldingen, men holder svaret tilbake én gang; ugyldig varighet kaster", async () => {
+    expect(() => vendors.slack.holdNextPost(-1)).toThrow("slack_hold_out_of_range");
+    expect(() => vendors.slack.holdNextPost(60_001)).toThrow("slack_hold_out_of_range");
+    vendors.slack.holdNextPost(1_500);
+    const started = Date.now();
+    let answered = false;
+    const pending = slack("chat.postMessage", { channel: "C0SYS000001", text: "holdt" }).then((body) => {
+      answered = true;
+      return body;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect([vendors.slack.posted.map((m) => m.text), answered]).toEqual([["holdt"], false]);
+    expect(await pending).toMatchObject({ ok: true, channel: "C0SYS000001" });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_400);
+    const again = Date.now();
+    expect(await slack("chat.postMessage", { channel: "C0SYS000001", text: "ikke holdt" })).toMatchObject({ ok: true });
+    expect(Date.now() - again).toBeLessThan(1_000);
+    expect(world.unexpectedEgress().length).toBe(egressBefore);
+  });
 });
 
 describe("Twilio-fake: SMS", () => {
