@@ -11,7 +11,7 @@
  */
 import { createHash } from "node:crypto";
 import { EVENT_TYPE_REGISTRY, newSpanId, newTraceId, type MemorySpace } from "@jarvis/contracts";
-import { writeAudit, type RetrievalGuard } from "@jarvis/core";
+import { lockErasureFenceForWrite, writeAudit, type RetrievalGuard } from "@jarvis/core";
 import type pg from "pg";
 import type { z } from "zod";
 import {
@@ -499,7 +499,11 @@ export class CommitmentService {
     let outcome: Outcome | undefined;
     for (let attempt = 0; outcome === undefined; attempt += 1) {
       try {
-        outcome = await this.store.transaction(tenantId, spaces, work);
+        outcome = await this.store.transaction(tenantId, spaces, async (client) => {
+          // Write side of the erasure fence, first in the transaction: an erasure waits for this command and this command waits for an erasure, so "completed" cannot leave a concurrent create behind.
+          await lockErasureFenceForWrite(client, tenantId);
+          return work(client);
+        });
       } catch (error) {
         if (error instanceof TitleContainsSecretError) return refused("title_contains_secret");
         if (error instanceof SecretShapedMetadataError) return refused("invalid_input");

@@ -315,7 +315,7 @@ Tobias har kjørt `q20-erasure-live.ts`.
 ## 11. Samtidighet: skriving mens en sletting pågår
 
 En sletting av tenant, person eller minneområde tar en rådgivende lås per tenant før den sletter noe. Hver skriver av gjenfinnbart innhold tar den samme låsen delt som første setning i skrivetransaksjonen (minner,
-episoder, godkjenning og avvisning, dagssammendrag, konsolideringssveipet, profiler, vektorer og jobbartefakter). En skriving kommer derfor enten helt FØR slettingen (og slettes av den) eller helt ETTER den.
+episoder, godkjenning og avvisning, dagssammendrag, konsolideringssveipet, profiler, vektorer, jobbartefakter og forpliktelsesmotorens kommandoer). En skriving kommer derfor enten helt FØR slettingen (og slettes av den) eller helt ETTER den.
 
 En skriving som bygger på innhold lest FØR slettingen (uttrekket i en pågående samtaletur, et sammendrag modellen arbeider med, et forslag) har i tillegg et merke: antall fullførte slettinger som gjelder, tatt før
 innholdet ble lest. Er det endret når skriveren har låsen, skrives ingenting (`erasure_completed`). Et jobbartefakt skrives ikke når jobbens innhold er slettet. En vektor skrives bare når raden den gjelder fortsatt finnes.

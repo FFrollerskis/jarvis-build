@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
-import { PgApprovalStore } from "@jarvis/core";
+import { lockErasureFenceForErasure, PgApprovalStore } from "@jarvis/core";
 import { LocalHashEmbedding } from "@jarvis/memory";
 import { CommitmentService, SYSTEM_COMMITMENT_IDS } from "@jarvis/commitments";
 import { ErasureService } from "../../erasure/src/erasure-service.ts";
@@ -16,7 +16,7 @@ import { seedTenants, startCommitmentsDb, type CommitmentsDb } from "./support/d
  */
 const A = "jx3a-era-a";
 const B = "jx3a-era-b";
-/** A tenant with a memory_spaces row for `business` only: the other spaces have none. */
+/** A tenant with memory_spaces rows for `business` and `personal` only: the other spaces have none. */
 const C = "jx3a-era-c";
 const OWNER = "p-era-owner";
 const OTHER = "p-era-other";
@@ -35,7 +35,7 @@ beforeAll(async () => {
     { tenant_id: C, person_id: OWNER },
     { tenant_id: C, person_id: OTHER }
   ]);
-  for (const [tenant, space] of [[A, "business"], [A, "personal"], [A, "health"], [B, "business"], [C, "business"]] as const) {
+  for (const [tenant, space] of [[A, "business"], [A, "personal"], [A, "health"], [B, "business"], [C, "business"], [C, "personal"]] as const) {
     await db.adminPool.query("INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ($1, $2, $3)", [`ms-${tenant}-${space}`, tenant, space]);
   }
   const policy = new PolicyGateway({
@@ -106,15 +106,17 @@ describe("sletting av forpliktelser", () => {
   });
 
   it("person og tenant: også rom uten `memory_spaces`-rad tømmes (motoren har ingen fremmednøkkel dit, så «completed» må bety at radene er borte)", async () => {
-    // C has a row for `business` only; the engine takes any space its caller is granted (`project`, `home`, `health`, `guest` here have none).
-    const gone = [await seed(C, "home", OWNER, "u1"), await seed(C, "health", OWNER, "u2")];
+    // C has rows for `business` and `personal` only; the engine takes any space its caller is granted (`project`, `home`, `health`, `guest` here have none). The listed `personal` room holds one
+    // commitment too, so counting it twice (as listed AND unlisted) would be visible in the numbers.
+    const gone = [await seed(C, "home", OWNER, "u1"), await seed(C, "health", OWNER, "u2"), await seed(C, "personal", OWNER, "u6")];
     const company = await seed(C, "project", OWNER, "u3");
     const others = await seed(C, "guest", OTHER, "u4");
     const otherTenant = await seed(B, "project", OWNER, "u5");
     const two = { commitment_items: 2, commitment_events: 4, commitment_source_links: 2, commitment_command_keys: 4 };
+    const three = { commitment_items: 3, commitment_events: 6, commitment_source_links: 3, commitment_command_keys: 6 };
     const person = { type: "person" as const, tenant_id: C, person_id: OWNER };
-    expect((await erasure.previewErasure(person)).affected).toMatchObject(two);
-    expect(await erase(C, person)).toMatchObject({ status: "completed", record_counts: two });
+    expect((await erasure.previewErasure(person)).affected).toMatchObject(three);
+    expect(await erase(C, person)).toMatchObject({ status: "completed", record_counts: three });
     for (const id of gone) expect(await rowsOf(id), id).toEqual(GONE);
     for (const id of [company, others, otherTenant]) expect(await rowsOf(id), id).toEqual(FULL);
 
@@ -132,5 +134,26 @@ describe("sletting av forpliktelser", () => {
     expect(result.status).toBe("completed");
     for (const id of gone) expect(await rowsOf(id)).toEqual(GONE);
     for (const id of kept) expect(await rowsOf(id)).toEqual(FULL);
+  });
+
+  it("en kommando venter mens en sletting av tenanten pågår (samme skrivevern som de andre skriverne), så «completed» ikke kan etterlate en samtidig opprettelse", async () => {
+    const blocker = await db.adminPool.connect();
+    try {
+      await blocker.query("BEGIN");
+      await lockErasureFenceForErasure(blocker, B);
+      let settled = false;
+      const context = { tenant_id: B, memory_spaces: ["business" as const], actor_kind: "owner" as const, actor_person_id: OWNER };
+      const pending = service.create(context, { idempotency_key: "era-fence", channel: "web", memory_space_id: "business", kind: "commitment", title: "Tittel fence" }).finally(() => { settled = true; });
+      await vi.waitFor(async () => {
+        const { rows } = await db.adminPool.query<{ n: number }>("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
+        expect(rows[0]!.n).toBeGreaterThan(0);
+      }, { timeout: 10_000, interval: 50 });
+      expect(settled).toBe(false);
+      await blocker.query("COMMIT");
+      await expect(pending).resolves.toMatchObject({ ok: true });
+    } finally {
+      await blocker.query("ROLLBACK").catch(() => undefined);
+      blocker.release();
+    }
   });
 });
