@@ -46,7 +46,8 @@ describe("klassifiseringen (MC8a-manifest + annotasjoner)", () => {
   it("dekker alle klassene, har ingen tabell med to klasser og tar med alle 27 baseline-unntakene", () => {
     const cfg = loadIsolationClasses();
     expect(cfg.classes.USER_OWNED).toEqual(["people"]);
-    expect(cfg.classes.GLOBAL).toEqual(["capabilities", "schema_migrations"]);
+    // WP-MC6b: AI-leverandørregisteret og underdatabehandlerne er plattformbrede metadata uten tenant-/personkolonne (migrasjon 181; appen har kun SELECT).
+    expect(cfg.classes.GLOBAL).toEqual(["capabilities", "model_provider_registry", "schema_migrations", "subprocessors"]);
     expect(cfg.classes.ORG_OWNED.length).toBeGreaterThanOrEqual(173);
     expect(cfg.classes.ORG_OWNED).toContain("tenants");
     expect(cfg.classes.PLATFORM).toContain("scheduler_state");

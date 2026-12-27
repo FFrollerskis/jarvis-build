@@ -10,7 +10,8 @@
       "modules/conversation-graph/src",
       "modules/context/src",
       "apps/api/src",
-      "modules/erasure/src"
+      "modules/erasure/src",
+      "modules/commitments/src"
     ],
     "files": [
       "modules/core/src/services/context-builder.ts",
@@ -525,6 +526,36 @@
       "scope": ["tenant", "space"],
       "status": "WIRED",
       "tests": ["apps/api/test/mc8b-isolation-flow.test.ts"]
+    },
+    {
+      "id": "commitments:CommitmentStore.readItem",
+      "kind": "service",
+      "file": "modules/commitments/src/store.ts",
+      "symbols": ["CommitmentStore.readItem"],
+      "guard_entries": ["commitments:CommitmentStore.readItem"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/commitments/test/wpjx3a-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "commitments:CommitmentStore.readCommandKey",
+      "kind": "service",
+      "file": "modules/commitments/src/store.ts",
+      "symbols": ["CommitmentStore.readCommandKey"],
+      "guard_entries": ["commitments:CommitmentStore.readCommandKey"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/commitments/test/wpjx3a-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "commitments:CommitmentStore.readOpenItems",
+      "kind": "service",
+      "file": "modules/commitments/src/store.ts",
+      "symbols": ["CommitmentStore.readOpenItems"],
+      "guard_entries": ["commitments:CommitmentStore.readOpenItems"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/commitments/test/wpjx3a-retrieval-isolation.test.ts"]
     }
   ],
   "allowlist": [

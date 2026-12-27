@@ -20,8 +20,8 @@
       "packages/contracts/src/event-types.ts",
       "packages/contracts/src/event-v2.ts"
     ],
-    "fingerprint": "sha256:145145583a183bce56e438775fe79fd662e38bb9e7327c488aca85117c06d980",
-    "changed_at": "2026-12-09T14:35:22.903Z"
+    "fingerprint": "sha256:15f18d0f3c8c0b8f2877e92bb65296d53bb0139c92dac8f59658bae815772563",
+    "changed_at": "2026-12-27T05:09:09.953Z"
   },
   "code_paths": [
     "modules/core/src/services/event-outbox.ts",

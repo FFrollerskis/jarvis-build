@@ -21,7 +21,7 @@ import type { ErasureScope } from "./scope.ts";
 export const ERASURE_PLAN_CONTRACT_VERSION = 1;
 export const ERASURE_PLAN_KIND = "jarvis.erasure_plan";
 /** Økes når katalogen under endres på en måte som gjør en tidligere sett plan ugyldig. Inngår i `plan_digest`. */
-export const ERASURE_CATALOGUE_VERSION = 3;
+export const ERASURE_CATALOGUE_VERSION = 4;
 
 /** Tabeller som er AVLEDET av andre rader (slettes sammen med kilden): vektorer, grafer, versjonshistorikk, sammendrag og profiler. Resten med tellinger > 0 er innhold/domenedata. */
 export const ERASURE_DERIVED_TABLES: ReadonlySet<string> = new Set([
@@ -30,7 +30,9 @@ export const ERASURE_DERIVED_TABLES: ReadonlySet<string> = new Set([
   // WP-UA2a (310): synk-tilstanden er avledet av kildene (markør, målepunkt, sjekkpunkt) og bærer aldri innhold.
   "knowledge_sync_state",
   // WP-EX0b (migrasjon 190): claim- og kilde-projeksjonene er rene funksjoner av versjonens kanoniske tekst (`expert_versions.canonical_json`) og slettes sammen med den.
-  "expert_claims", "expert_sources"
+  "expert_claims", "expert_sources",
+  // WP-JX3a (migrasjon 220): historikk, kildelenker og idempotensnøkler hører til en `commitment_items`-rad og slettes sammen med den.
+  "commitment_events", "commitment_source_links", "commitment_command_keys"
 ]);
 
 export type ErasureRetainedId =
@@ -156,8 +158,9 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
     doc: "docs/DATA_ERASURE.md §3, §10", scopes: ["person"]
   },
   {
-    id: "person_scope_business_governance", tables: ["goals", "goal_key_results", "decision_log", "risks", "scenarios"],
-    reason_no: "Mål (med nøkkelresultater), beslutninger, risikoer og scenarier i virksomhetsrommene (business og project) er virksomhetens data og beholdes, også når personen er eier. Rader andre eier beholdes også. Personens egne utenfor disse rommene slettes.",
+    id: "person_scope_business_governance",
+    tables: ["goals", "goal_key_results", "decision_log", "risks", "scenarios", "commitment_items", "commitment_events", "commitment_source_links", "commitment_command_keys"],
+    reason_no: "Mål (med nøkkelresultater), beslutninger, risikoer, scenarier og forpliktelsene i forpliktelsesmotoren (med historikk, kildelenker og idempotensnøkler) i virksomhetsrommene (business og project) er virksomhetens data og beholdes, også når personen er eier. Rader andre eier beholdes også. Personens egne utenfor disse rommene slettes.",
     doc: "docs/DATA_ERASURE.md §3", scopes: ["person"]
   },
   {

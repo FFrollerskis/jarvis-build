@@ -143,14 +143,19 @@ describe("K2 katalogparitet: katalogen mot events_out/events_in i programindekse
 });
 
 describe("K2 konformitetsdekning: hvem som har skrevet produsentkontrakten, og at CI0 har testen", () => {
-  /** Typene DX1 har registrert som typed (produsentkontrakt finnes), og som CI0 har en konformitetstest for (`wpci0-conformance.test.ts`). En ny typed type fra en annen plan krever en ny test og en bevisst endring her. */
-  const CONFORMANCE_COVERED = ["CorrectionReceived", "TaskCompleted"];
+  /** Typene DX1 har registrert som typed (produsentkontrakt finnes), og konformitetstesten for hver (produsentkontrakt mot CI0s konsument-minimum). En ny typed type fra en annen plan krever en ny test og en bevisst endring her. */
+  const CONFORMANCE_TESTS: Record<string, string> = {
+    CommitmentClosed: "packages/contracts/test/wpjx3a-commitment-events.test.ts",
+    CorrectionReceived: "packages/contracts/test/wpci0-conformance.test.ts",
+    ReminderMissed: "packages/contracts/test/wpjx3a-commitment-events.test.ts",
+    TaskCompleted: "packages/contracts/test/wpci0-conformance.test.ts"
+  };
+  const CONFORMANCE_COVERED = Object.keys(CONFORMANCE_TESTS).sort();
 
-  it("de typede App B-typene i DX1-registeret er nøyaktig de som er dekket av konformitetstesten, og testfilen omtaler hver av dem", () => {
+  it("de typede App B-typene i DX1-registeret er nøyaktig de som er dekket av konformitetstestene, og hver testfil omtaler sin type", () => {
     const typed = CI_EVENT_TYPES.filter((t) => EVENT_TYPE_REGISTRY.get(t)?.kind === "typed").sort();
     expect(typed).toEqual(CONFORMANCE_COVERED);
-    const text = read("packages/contracts/test/wpci0-conformance.test.ts");
-    for (const type of CONFORMANCE_COVERED) expect(text.split(type).length - 1, type).toBeGreaterThanOrEqual(3);
+    for (const [type, file] of Object.entries(CONFORMANCE_TESTS)) expect(read(file).split(type).length - 1, type).toBeGreaterThanOrEqual(3);
   });
 
   it("en hendelse står som registrert hos DX1 hvis og bare hvis eier-skjerven har gått forbi `planned`; kontraktfilen finnes, og registerets eier er katalogens eier", () => {
@@ -167,7 +172,7 @@ describe("K2 konformitetsdekning: hvem som har skrevet produsentkontrakten, og a
 
   it("selvtest: en ny typed type i registeret uten konformitetsdekning ville blitt oppdaget (settet av typede typer er ikke tomt, og dekningen er ikke et supersett)", () => {
     const typed = CI_EVENT_TYPES.filter((t) => EVENT_TYPE_REGISTRY.get(t)?.kind === "typed");
-    expect(typed.length).toBe(2);
+    expect(typed.length).toBe(4);
     const withExtra = [...typed, "CapabilityStateChanged"].sort();
     expect(withExtra).not.toEqual(CONFORMANCE_COVERED);
     expect(typed.filter((t) => !CONFORMANCE_COVERED.includes(t))).toEqual([]);
