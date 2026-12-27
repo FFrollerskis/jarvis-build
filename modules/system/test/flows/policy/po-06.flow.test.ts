@@ -5,7 +5,7 @@ import {
 } from "../../../src/index.ts";
 
 /**
- * PO-06: hvert verktøykall gir revisjonsrad og policy-avgjørelse, og en død journal gjør ikke utfallet farligere. Ekte api-prosess, ekte Postgres (RLS).
+ * PO-06 (delbevis): revisjonsrad og policy-avgjørelse per verktøykall, og hva en død journal gjør med utfallet. Ekte api-prosess, ekte Postgres (RLS).
  *
  * To journaler: `audit_events` (skrives i tjenestenes egne transaksjoner) og `policy_decisions` (asynkron sink med kø, slått på her). Journalene tvinges ned som
  * databaseadministrator (rettighet tas bort, eller en avvisende trigger) og settes opp igjen.
@@ -13,7 +13,8 @@ import {
  *  - Død policy-journal: avgjørelsene er de samme (sinken er aldri del av avgjørelsen); hendelsene ligger i kø og skrives når journalen er tilbake.
  *  - Død revisjonsjournal: hver forespørsel avvises før verktøykjøringen (identitetsoppslaget skriver selv i journalen), så ingenting utføres.
  *  - Revisjonsraden for selve utførelsen feiler: kallet er alt gjort (leverandør-/transportkallet ligger utenfor transaksjonen, D-392), så det meldes aldri som
- *    utført, et lesekall gir ingen data, og en nøklet rad blir stående `reserved` (ukjent utfall, PO-04 dekker avstemmingen).
+ *    utført, et lesekall gir ingen data, og en nøklet rad blir stående `reserved` (ukjent utfall, PO-04 dekker avstemmingen). Dette tilfellet er bare vist for
+ *    lesing og ett nøklet klasse B-kall, derfor står raden `planned` med delbevis.
  */
 const flow = defineFlow("PO-06");
 
@@ -36,7 +37,7 @@ const field = (row: Row, name: string): string => String(row[name]);
 const decisionRef = (row: Row): unknown => (row["payload"] as Record<string, unknown>)["policy_decision_id"];
 const code = (res: HttpResult): unknown[] => [res.status, (res.body as { reason?: string; error?: string }).reason ?? (res.body as { error?: string }).error];
 
-describe(`${flow.id} hvert kall journalføres i to journaler, og en død journal gjør aldri utfallet farligere`, () => {
+describe(`${flow.id} hvert kall journalføres i to journaler; hva en død journal gjør med utfallet`, () => {
   let system: System;
   let api: ApiHandle;
   let owner: TenantSeed;
