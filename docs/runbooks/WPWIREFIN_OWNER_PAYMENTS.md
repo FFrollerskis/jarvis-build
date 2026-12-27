@@ -10,13 +10,13 @@ Tre hull mellom eierens betaling og de eksisterende finansdelene, alle bak `JARV
 2. **Daglige finansjobber:** synk (Stripe, Vipps, Neonomics, Wallester), utgiftssveip og avstemming tar også eierens tenant (`kind = 'person'`), ikke bare bedriftstenanter. Avstemmingen av eierens tenant hopper over Fiken-delen (`checks.fiken = skipped_no_tenant_binding`).
 3. **Chat og bekreftelse finner intensjonen:** refusjon, trekk, kansellering og bankoppfriskning bedt om i chatten slår opp intensjonen i eierens egne rom (øktens rom, `business`, `personal`) FØR bekreftelseskortet lages. En økt i `guest`-, `shared`- eller `health`-rommet slår aldri opp i `business` eller `personal`.
 
-Uten flagget er alt som før: handlingen `create_payment_intent` finnes ikke (`action_not_allowed`), jobbene tar kun bedriftstenanter, og chatten binder øktens rom.
+Uten flagget er alt som før: handlingen `create_payment_intent` finnes ikke (`action_not_allowed`), jobbene tar kun bedriftstenanter, og chatten binder øktens rom. To regler gjelder likevel alltid, også uten flagget: leverandørbindingen ved opprettelse (§2) og kravet om todesimalvaluta (§3).
 
 ## 2. Forutsetning (bindende)
 
 Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØR `JARVIS_FINANCE_OWNER_PAYMENTS=on`: flagget er bundet til step-up-kanalbindingen (gruppen `finance_owner_payments`, `docs/runbooks/WPS1_STEPUP_CHANNEL_BINDING.md` §3). Uten `enforce` har det INGEN effekt, og årsaken `stepup_binding_not_enforced` vises i `/infra/status`, Telegram-`/status` og oppstartsloggen. Forbeholdet om at kanalen var påstått av klienten er lukket av WP-S1, men `enforce` er `DORMANT` og `NOT VERIFIED` på NAS-en (rekkefølge og aksepttest i WPS1-runbooken §7).
 
-**Leverandørbinding:** leverandøren må være knyttet til eierens tenant (`JARVIS_STRIPE_TENANT_ID`, `JARVIS_VIPPS_TENANT_ID`, `JARVIS_NEONOMICS_TENANT_ID`). Peker variabelen på en annen tenant (for eksempel virksomheten), er eierbetalinger ikke tilgjengelige for den leverandøren: opprettelsen svarer 409 `provider_unavailable` / `provider_not_bound_to_tenant`, og ingen rad lages. Regelen gjelder alle som oppretter (eierruten og verktøyveien), også uten flagget. Er variabelen usatt, nektes ikke opprettelsen, men leverandørens webhooks avvises.
+**Leverandørbinding:** leverandøren må være knyttet til eierens tenant (`JARVIS_STRIPE_TENANT_ID`, `JARVIS_VIPPS_TENANT_ID`, `JARVIS_NEONOMICS_TENANT_ID`). Peker variabelen på en annen tenant (for eksempel virksomheten), er eierbetalinger ikke tilgjengelige for den leverandøren: opprettelsen svarer 409 `provider_unavailable` / `provider_not_bound_to_tenant`, og ingen rad lages. Regelen gjelder alle som oppretter (eierruten og verktøyveien), også uten flagget. Er variabelen usatt, nektes ikke opprettelsen, men leverandørens webhooks avvises. Innsendingen kontrollerer ikke bindingen på nytt (uendret): endrer du en tenant-variabel, gå gjennom utkastene for den leverandøren før du sender inn (oppfølger: WIRE-FIN2).
 
 ## 3. Autoritet og grenser
 

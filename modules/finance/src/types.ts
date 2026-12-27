@@ -180,8 +180,8 @@ export class FinanceKillSwitchActiveError extends Error {
 }
 
 /**
- * WP-WIRE-FIN: leverandørens konfigurerte tenant (`JARVIS_{STRIPE,VIPPS,NEONOMICS}_TENANT_ID`) er en annen enn utkastets. Et slikt utkast ville aldri kunne sendes inn, så det opprettes ikke.
- * Meldingen bærer bevisst ingen tenant-id.
+ * WP-WIRE-FIN: leverandørens konfigurerte tenant (`JARVIS_{STRIPE,VIPPS,NEONOMICS}_TENANT_ID`) er en annen enn utkastets. Nattsynken ville merket et slikt utkast som tenantkonflikt, så det opprettes
+ * ikke. Innsendingen kontrollerer ikke bindingen på nytt (uendret): et utkast laget før bindingen ble endret kan fortsatt sendes inn med eierens godkjenning. Meldingen bærer bevisst ingen tenant-id.
  */
 export class ProviderTenantMismatchError extends Error {
   constructor(readonly provider: PaymentProvider) {

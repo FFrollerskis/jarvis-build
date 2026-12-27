@@ -398,6 +398,23 @@ describe("leverandørbindingen: en leverandør knyttet til en annen tenant gir i
     expect(check(TENANT_BIZ, "stripe")).toThrow(/^provider_tenant_mismatch:stripe$/);
     for (const [tenantId, provider] of [[TENANT, "vipps"], [TENANT_BIZ, "neonomics"], [TENANT_BIZ, "fiken"]] as const) expect(check(tenantId, provider), provider).not.toThrow();
   });
+
+  it("verktøyveien uten oppgitt leverandør går til fiken (ubundet) og stoppes ikke av en Stripe-binding til en annen tenant", async () => {
+    Object.assign(providerTenant, { stripe: TENANT_BIZ });
+    try {
+      const res = await gateway.execute({
+        identity: { person_id: OWNER, tenant_id: TENANT, memory_space_id: "business", session_id: "s-web", device_id: "dev-own", channel: "web", auth_strength: "signed" } as IdentityContext,
+        tool_id: "finance", action: "create_payment_intent", idempotency_key: `wirefin-default-gw-${++keyCounter}`,
+        parameters: {
+          tenant_id: TENANT, memory_space: "business", owner_person_id: OWNER, actor_person_id: OWNER, idempotency_key: `wirefin-default-${keyCounter}`,
+          purpose: "Syntetisk formål", amount_ore: 12_500, currency: "NOK", vendor_name: "Syntetisk mottaker", account_code: "4000"
+        }
+      });
+      expect([res.ok, res.ok ? (res.data as { provider: string }).provider : res.reason]).toEqual([true, "fiken"]);
+    } finally {
+      Object.assign(providerTenant, { stripe: TENANT });
+    }
+  });
 });
 
 describe("nødbrems og frys: nektet FØR noe skrives, og virker igjen når den slås av", () => {
