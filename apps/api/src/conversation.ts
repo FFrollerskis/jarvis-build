@@ -222,7 +222,7 @@ export const NEW_CONVERSATION_STARTED = "Ny samtale startet. Tidligere meldinger
 export const NEW_CONVERSATION_REFUSED = "Ny samtale kan bare startes ved at eieren skriver «ny samtale» i chatten. Ingenting er endret.";
 
 /** WP-SECFIX5b: en rad i vinduet «som om ny samtale ikke var gitt», kun til låseavgjørelsen. Radene bak grensen (`behind`) sendes aldri til en modell. */
-type LockRow = { id?: string; role: string; content: string; restricted?: boolean; tainted?: boolean; connector_data?: boolean; behind: boolean };
+type LockRow = { id?: string; role: string; content: string; restricted?: boolean; tainted?: boolean; connector_data?: boolean; /** WP-SECFIX21: turen raden hører til er ikke ferdig avgjort, så nivået er ukjent. */ pending?: true; behind: boolean };
 
 /** D-386: minneuttrekket får høyst så mange rader foran meldingen, og av hver høyst så mange tegn. */
 const RECENT_TURN_ROWS = 4;
@@ -1547,7 +1547,7 @@ export class ConversationEngine {
     const guardOn = this.deps.restrictedContextGuard === true;
     // `restricted` bæres kun når merket skal leses (samme regel som historikken, `readsRestrictedMark`).
     // WP-SECFIX16: rader som ikke vises på denne kanalen, verken sendes eller låser.
-    return rowsVisibleOnChannel(identity.channel, all).rows.map((row) => ({ id: row.message_id, role: row.role, content: row.content, ...(readsRestrictedMark(row, guardOn) ? { restricted: true } : {}), ...(row.tainted === true ? { tainted: true } : {}), ...(row.connector_data === true ? { connector_data: true } : {}), behind: !inContext.has(row.message_id) }));
+    return rowsVisibleOnChannel(identity.channel, all).rows.map((row) => ({ id: row.message_id, role: row.role, content: row.content, ...(readsRestrictedMark(row, guardOn) ? { restricted: true } : {}), ...(row.tainted === true ? { tainted: true } : {}), ...(row.connector_data === true ? { connector_data: true } : {}), ...(row.turn_pending === true ? { pending: true as const } : {}), behind: !inContext.has(row.message_id) }));
   }
 
   /**
@@ -1562,11 +1562,12 @@ export class ConversationEngine {
       const at = rows.findIndex((row) => row.id === userMessageId);
       const before = at === -1 ? rows : rows.slice(Math.max(0, at - RECENT_TURN_ROWS), at);
       const textOf = (row: LockRow): string => (row.role === "assistant" ? stripSystemNotes(row.content) : row.content);
-      const unseen = before.filter((row) => row.behind || row.restricted === true || (row.role === "assistant" && row.tainted === true) || textOf(row).length > RECENT_TURN_CHARS);
+      // WP-SECFIX21: en uferdig rad (en annen turs som pågår eller ble avbrutt) har ukjent nivå og regnes som begrenset.
+      const unseen = before.filter((row) => row.behind || row.restricted === true || row.pending === true || (row.role === "assistant" && row.tainted === true) || textOf(row).length > RECENT_TURN_CHARS);
       // WP-SECFIX16: et svar bygget på data fra en tilkoblet tjeneste i vinduet holder uttrekket på minst PRIVATE.
       const connector: DataSensitivity | undefined = before.some((row) => row.connector_data === true) ? "PRIVATE" : undefined;
       if (unseen.length === 0) return connector;
-      if (unseen.some((row) => row.restricted === true)) return "SECRET_RESTRICTED";
+      if (unseen.some((row) => row.restricted === true || row.pending === true)) return "SECRET_RESTRICTED";
       return maxSensitivity(classifyContentSensitivity({ texts: unseen.map(textOf) }).sensitivity, connector);
     } catch {
       return "SECRET_RESTRICTED";

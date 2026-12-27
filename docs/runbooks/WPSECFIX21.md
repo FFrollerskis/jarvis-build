@@ -9,7 +9,7 @@ En brukermelding i samtalen får andre kanaler enn eierflatene (tale, Telegram, 
 - Raden lagres merket «ikke ferdig avgjort» (`messages.turn_pending`) og frigjøres når turen er over (svar, hurtigkommando, «ny samtale», bakgrunnsjobb, råd, budsjettstopp, avslag, avbrudd og feil etter at nivået er avgjort). Ble turen begrenset, er raden da allerede merket `turn_restricted` (WP-SECFIX16).
 - Ble turen avbrutt før nivået var avgjort (feil i minne, kontekst eller ruting, prosessen stoppet), eller kan raden ikke merkes eller frigjøres, blir merket stående. Eierflatene ser raden; andre kanaler gjør ikke det.
 - Eierflatene (web, API, desktop, mobil) er uendret. Meldinger skrevet på samme kanal er synlige der, som for begrensede meldinger.
-- Et svar gitt med en annen turs uferdige rad i konteksten merkes `turn_restricted`.
+- Et svar gitt med en annen turs uferdige rad i konteksten merkes `turn_restricted`, og minneuttrekket av turen holdes på strengeste nivå (lokal behandling).
 
 ## 2. Følger å kjenne til
 

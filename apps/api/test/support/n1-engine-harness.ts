@@ -202,6 +202,8 @@ export async function runScenario(scenario: Scenario, channel: ChannelName, opti
       row.turn_restricted = true;
       return true;
     },
+    // WP-SECFIX21: frigjøringen av turens brukerrad er ingen observasjon (ingen ny hendelse, ingen ny logg); selve oppførselen testes i `wpsecfix21-turn-pending.test.ts`.
+    settleTurn: async () => true,
     history: async (_identity: unknown, limit = 20) => rows(limit)
   } as unknown as ConstructorParameters<typeof ConversationEngine>[0]["messages"];
   const context = { build: async () => ({ history: rows(20), open_tasks: [] }) } as unknown as ConstructorParameters<typeof ConversationEngine>[0]["context"];

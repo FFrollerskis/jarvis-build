@@ -49,6 +49,8 @@ const LOCAL_LOG = "d449_fast_delegate_local";
 /**
  * WP-SECFIX16 (bevisst, uten flagg): svaret bærer nivået videre i historikken (`turnRestricted` i en SECRET_RESTRICTED-tur eller når den sendte historikken har en begrenset rad, `connectorData` etter et verktøykall eller en
  * hurtigrapport med eierens data), så `messages.save` får et fjerde argument. Kun disse web-scenariene (tale er allerede merket); modellkall, innhold, svar, logger, minne, jobber og råd er byte-identiske med main.
+ *
+ * WP-SECFIX21 (bevisst, uten flagg): turens brukerrad lagres «ikke ferdig avgjort», så `messages.save` får et fjerde argument for brukerraden i hvert scenario på begge flater. Alt annet er uendret.
  */
 const LEVELLED_REPLIES: readonly string[] = [
   "empty.finance", "clean.finance", "fin_recent.finance", "fin_recent.memory", "fin_recent.plain", "fin_recent.follow", "fin_old.finance", "fin_tail.finance", "fin_tail.memory", "fin_tail.plain", "fin_tail.follow",
@@ -104,7 +106,9 @@ const expectedFor = (id: string, channel: ChannelName): Observation => {
   const jobs = RESTRICTED_JOBS.includes(id) ? { ...spoken, delegate: spoken.delegate.map((job) => ({ ...job, restricted: true as const })) } : spoken;
   const marked = channel === "voice" || DIAGNOSIS_REPLIES.includes(id) || LEVELLED_REPLIES.includes(id);
   const levelled = marked ? { ...jobs, saved: jobs.saved.map((row) => (row.role === "assistant" ? { ...row, argc: 4 } : row)) } : jobs;
-  return TURN_MARKED.includes(id) ? { ...levelled, turn_marks: 1 } : levelled;
+  // WP-SECFIX21 (uten flagg, bevisst): turens brukerrad lagres uferdig (fjerde argument) og frigjøres etter turen; alt annet er uendret.
+  const pending = { ...levelled, saved: levelled.saved.map((row) => (row.role === "user" ? { ...row, argc: 4 } : row)) };
+  return TURN_MARKED.includes(id) ? { ...pending, turn_marks: 1 } : pending;
 };
 
 afterEach(() => vi.restoreAllMocks());

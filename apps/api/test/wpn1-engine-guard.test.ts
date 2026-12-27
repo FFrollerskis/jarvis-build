@@ -42,7 +42,7 @@ describe("A: JARVIS-101 - feilen og rettelsen", () => {
     expect(first.gateway[0]!.sensitivity).toBe("SECRET_RESTRICTED");
     expect(first.gateway[0]!.preference).toEqual(["gemma_local", "gemma_hosted"]);
     expect(first.saved.every((s) => !s.restricted)).toBe(true);
-    expect(first.saved.map((s) => s.argc)).toEqual([3, 4]); // WP-SECFIX16: svaret bærer turens nivå til kanalregelen; det er ikke vaktens merke, og eierflaten leser det ikke
+    expect(first.saved.map((s) => s.argc)).toEqual([4, 4]); // WP-SECFIX16: svaret bærer turens nivå til kanalregelen; det er ikke vaktens merke, og eierflaten leser det ikke. WP-SECFIX21: brukerraden lagres uferdig (fjerde argument)
     expect(first.marks).toBe(0);
     const second = await off({ text: CLOUD_ASK, prior: first.rows_after });
     expect(second.gateway[0]!.preference).toEqual(["anthropic"]);
@@ -265,9 +265,9 @@ describe("B: hvert lagringssted merkes riktig", () => {
     const miswired = await run({ text: phrase, prior: HISTORIES["clean"]! }, "web", { jobOrigin: "omit" });
     expect(miswired.marks).toBe(1); // fail-closed: kan opprinnelsen ikke avgjøres, regnes jobben som begrenset
     expect(miswired.events).toEqual(["save:user", "mark", "save:assistant:restricted"]);
-    const flagOff = await off({ text: phrase, prior: HISTORIES["clean"]! }); // vakten AV: ingen markør, vanlig jobb, tre-argument lagring (= main)
+    const flagOff = await off({ text: phrase, prior: HISTORIES["clean"]! }); // vakten AV: ingen markør, vanlig jobb, tre-argument lagring av svaret (= main; WP-SECFIX21: brukerraden har i tillegg uferdig-merket)
     expect(flagOff.marks).toBe(0);
-    expect(flagOff.saved.every((x) => !x.restricted && x.argc === 3)).toBe(true);
+    expect(flagOff.saved.every((x) => !x.restricted && x.argc === (x.role === "user" ? 4 : 3))).toBe(true);
   });
 
   it("hurtigbanens bakgrunnsjobb: låst ruteavgjørelse (finansord) merkes; en jobb chatten ville latt gå til skyen (eventuelt via skyvarianten) merkes ikke; eierens egen modellvalg-instruks er ikke en lås", async () => {
@@ -347,8 +347,8 @@ describe("C: historikkens merker leses", () => {
     const o = await runScenario({ id: "t", text: ASKS["plain"]!, prior: HISTORIES["restricted_neutral_recent"]! }, "web", { guard: "explicit-false" });
     expect(o.marks).toBe(0);
     expect(o.gateway[0]!.sensitivity).toBe("PUBLIC_OR_LOW_SENSITIVITY"); // merket ignoreres helt: ren prat uten minne er PUBLIC, som på main
-    // WP-SECFIX16 (uten flagg, kun lagring): svaret gitt med en merket rad i historikken arver nivået (fjerde argument), aldri `restricted`; brukerraden og rutingen er uendret.
-    expect(o.saved.map((s) => [s.role, s.argc, s.restricted])).toEqual([["user", 3, false], ["assistant", 4, false]]);
+    // WP-SECFIX16 (uten flagg, kun lagring): svaret gitt med en merket rad i historikken arver nivået (fjerde argument), aldri `restricted`; brukerraden har kun uferdig-merket (WP-SECFIX21) og rutingen er uendret.
+    expect(o.saved.map((s) => [s.role, s.argc, s.restricted])).toEqual([["user", 4, false], ["assistant", 4, false]]);
     expect(o.turn_marks).toBeUndefined();
   });
 });

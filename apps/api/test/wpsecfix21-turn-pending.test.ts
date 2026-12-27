@@ -140,6 +140,8 @@ interface Ask { channel?: Channel; tool?: string; reply?: string; failAfterTool?
 interface Options {
   outputs?: ReadonlyMap<string, unknown>;
   markFails?: boolean;
+  /** `markTurnRestricted` svarer nei så mange ganger før den virker. */
+  markFailures?: number;
   releaseFails?: boolean;
   /** Minnet feiler for meldinger som inneholder denne teksten. */
   memoryFails?: string;
@@ -172,7 +174,8 @@ function chat(session: string, opts: Options = {}) {
   const gates = gateBook();
   const calls: Call[] = [];
   const plans = new Map<string, Ask>();
-  const ingests: Array<{ text: string; recent: string[] }> = [];
+  const ingests: Array<{ text: string; recent: string[]; level?: string }> = [];
+  const ingestWaiters = new Map<string, () => void>();
   const usage = { input_tokens: 1, output_tokens: 1 };
   const next = (provider: string, model: string, req: ModelRequest, onEvent?: StreamHandler): ModelResult => {
     const plan = plans.get(lastUserText(req)) ?? {};
@@ -212,6 +215,11 @@ function chat(session: string, opts: Options = {}) {
   } as unknown as ToolGateway;
   const store = new MessageStore(app);
   if (opts.markFails) store.markTurnRestricted = async () => false;
+  if (opts.markFailures !== undefined) {
+    const real = store.markTurnRestricted.bind(store);
+    let left = opts.markFailures;
+    store.markTurnRestricted = async (identity, id) => (left-- > 0 ? false : real(identity, id));
+  }
   if (opts.releaseFails) store.settleTurn = async () => { throw new Error("syntetisk feil ved frigjøring"); };
   const builder = new ContextBuilder(app);
   const engine = new ConversationEngine({
@@ -238,7 +246,10 @@ function chat(session: string, opts: Options = {}) {
         if (opts.memoryFails !== undefined && userText.includes(opts.memoryFails)) throw new Error("syntetisk minnefeil");
         return { text: "", spaces: [], sensitivities: userText.includes("kapittel sju") ? ["special"] : [] };
       },
-      ingest: async (_i: unknown, userText: string, o?: { recent_turns?: Array<{ content: string }> }) => { ingests.push({ text: userText, recent: (o?.recent_turns ?? []).map((r) => r.content) }); }
+      ingest: async (_i: unknown, userText: string, o?: { recent_turns?: Array<{ content: string }>; min_sensitivity?: string }) => {
+        ingests.push({ text: userText, recent: (o?.recent_turns ?? []).map((r) => r.content), ...(o?.min_sensitivity ? { level: o.min_sensitivity } : {}) });
+        ingestWaiters.get(userText)?.();
+      }
     },
     delegateBackground: { run: async () => ({ started: true, reply: "Startet.", cloud: false }) },
     tools: {
@@ -253,6 +264,11 @@ function chat(session: string, opts: Options = {}) {
   } as never);
   return {
     gates, ingests,
+    /** Uttrekket går etter svaret (fire-and-forget): venter til det er kalt for akkurat denne meldingen. */
+    async ingested(text: string): Promise<{ text: string; recent: string[]; level?: string }> {
+      if (!ingests.some((i) => i.text === text)) await new Promise<void>((resolve) => ingestWaiters.set(text, resolve));
+      return ingests.find((i) => i.text === text)!;
+    },
     async say(text: string, ask: Ask = {}): Promise<{ reply: string; routed: string; calls: Call[] }> {
       plans.set(text, ask);
       const from = calls.length;
@@ -406,13 +422,73 @@ describe("avbrutt før turen er avgjort: raden blir stående skjult", () => {
     });
   });
 
-  it("kan merket ikke fjernes, får eieren svaret likevel og raden blir stående skjult", async () => {
+  it("kan merket ikke fjernes, får eieren svaret likevel og raden blir stående skjult; loggen har ikke innholdet", async () => {
     await quiet(async () => {
       const session = await newSession();
       const s = chat(session, { releaseFails: true });
       expect((await s.say(PLAIN)).reply).toBe("ok");
+      const logged = vi.mocked(console.error).mock.calls.map((c) => c.join(" ")).filter((line) => line.includes("secfix21_turn_release_failed"));
+      expect(logged).toHaveLength(1);
+      expect(logged[0]).not.toContain(PLAIN);
       expect((await userRows(session))[0]).toEqual({ content: PLAIN, turn_pending: true, turn_restricted: false });
       expect(seen((await s.say("takk", { channel: "voice" })).calls)).not.toContain(PLAIN);
+    });
+  });
+});
+
+describe("minneuttrekket av en annen tur med en uferdig rad foran seg holdes på strengeste nivå", () => {
+  const LATER = "og kaffe, da?";
+
+  it("mens den andre turen ikke er avgjort: uttrekket får SECRET_RESTRICTED (eierflaten ser raden som før)", async () => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session);
+      const gate = s.gates.hold(`routing:${PLAIN}`);
+      const first = s.say(PLAIN);
+      await gate.reached;
+      await s.say(LATER);
+      expect(await s.ingested(LATER)).toMatchObject({ level: "SECRET_RESTRICTED", recent: [PLAIN] });
+      gate.release();
+      await first;
+    });
+  });
+
+  it("ble den andre turen avbrutt før avgjørelsen: nivået holdes strengt", async () => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session, { memoryFails: PLAIN });
+      await expect(s.say(PLAIN)).rejects.toThrow("syntetisk minnefeil");
+      await s.say(LATER);
+      expect((await s.ingested(LATER)).level).toBe("SECRET_RESTRICTED");
+    });
+  });
+
+  it("kontroll: når den andre turen er ferdig og ubegrenset, er uttrekkets nivå som før", async () => {
+    await quiet(async () => {
+      const session = await newSession();
+      const s = chat(session);
+      await s.say(PLAIN);
+      await s.say(LATER);
+      const seenByIngest = await s.ingested(LATER);
+      expect(seenByIngest.level).toBeUndefined();
+      expect(seenByIngest.recent).toContain(PLAIN);
+    });
+  });
+});
+
+describe("turen er avgjort, men begrensningen kunne ikke merkes underveis", () => {
+  const ask = "søk i minnet etter hytta";
+  const late: Options = { outputs: new Map([["memory.search", MEMORY_HIT]]) };
+
+  it.each([
+    ["merkingen lykkes ved frigjøringen: merket og frigjort", 1, { turn_pending: false, turn_restricted: true }],
+    ["merkingen feiler hver gang: raden blir stående skjult", Number.POSITIVE_INFINITY, { turn_pending: true, turn_restricted: false }]
+  ] as const)("%s", async (_name, failures, expected) => {
+    await quiet(async () => {
+      const session = await newSession();
+      await expect(chat(session, { ...late, markFailures: failures }).say(ask, { tool: "memory.search" })).rejects.toThrow("restricted_marking_failed");
+      expect((await userRows(session))[0]).toEqual({ content: ask, ...expected });
+      expect(seen((await chat(session).say("takk", { channel: "voice" })).calls)).not.toContain(ask);
     });
   });
 });

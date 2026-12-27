@@ -49,7 +49,7 @@ export function rowsVisibleOnChannel<T extends ChannelRow>(channel: IdentityCont
  *    eller andre rader lander mellom spørsmål og svar. Fail-closed: kan raden ikke merkes, feiler turen.
  *  - `turn_pending` (WP-SECFIX21): raden lagres uferdig og frigjøres av `release` når turen er ferdig; til da får andre kanaler enn eierflatene den ikke. Ble turen avbrutt før nivået var avgjort (`decide` er ikke kalt), eller kan raden ikke
  *    merkes eller frigjøres, blir den stående skjult.
- * Ingen virkning på eierflatene (verken ruting eller visning leser merkene der).
+ * Eierflatene ser raden som før. Eneste virkning der er at en ANNEN turs uferdige rad gjør svaret `turn_restricted` og holder minneuttrekket på strengeste nivå.
  */
 export class UserRowRestriction {
   private marked = false;
