@@ -502,6 +502,16 @@
     log.appendChild(card);
     scrollDown();
   }
+  const READ_RESULT_MAX = 4000;
+  /** WP-SECFIX29: ekstern tekst vises som REN TEKST (aldri HTML), kuttet med lengden oppgitt. */
+  function showReadResult(container, data) {
+    const full = typeof data === "string" ? data : JSON.stringify(data, null, 1) || "";
+    const box = document.createElement("div");
+    box.className = "meta";
+    box.style.whiteSpace = "pre-wrap";
+    box.textContent = full.length > READ_RESULT_MAX ? full.slice(0, READ_RESULT_MAX) + " … (kuttet, " + full.length + " tegn totalt)" : full;
+    container.appendChild(box);
+  }
   async function decideConfirmation(card, decision) {
     const buttons = card.querySelectorAll("button");
     buttons.forEach((b) => { b.disabled = true; });
@@ -542,6 +552,8 @@
         result.textContent = "Utført" + (r.external_id ? " · ref " + r.external_id : "") + ".";
         card.classList.add("done");
         card.querySelector(".title").textContent = "Utført";
+        // WP-SECFIX29: resultatet av et godkjent oppslag hos en tredjepart vises til eieren.
+        if (body.data && body.data.show_result === true) showReadResult(card, r.data);
       }
     } catch (err) {
       result.textContent = "Feil: " + err.message;

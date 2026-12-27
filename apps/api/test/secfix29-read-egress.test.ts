@@ -7,6 +7,8 @@ import {
   OUTBOUND_READ_REASON,
   buildToolManifest,
   createTurnContext,
+  decideTaintedRead,
+  ownerWordsOnly,
   firstWaveTools,
   homeAssistantTools,
   knowledgeToolDefinitions,
@@ -45,13 +47,13 @@ const EXTERNAL_TEXT = "Tekst fra en ekstern kilde (fixture).";
 interface Executed { tool_id: string; action: string; parameters: Record<string, unknown> }
 interface Asked { tool_id: string; action: string; parameters: Record<string, unknown>; reasons: string[] }
 
-function world() {
+function world({ validate = true }: { validate?: boolean } = {}) {
   const executed: Executed[] = [];
   const asked: Asked[] = [];
   const gateway = {
     execute: async (req: { tool_id: string; action: string; parameters: Record<string, unknown> }) => {
       const definition = definitions.find((d) => d.tool_id === req.tool_id && d.action === req.action);
-      if (definition && !definition.input_schema.safeParse(req.parameters).success) return { ok: false as const, reason: "invalid_parameters" };
+      if (validate && definition && !definition.input_schema.safeParse(req.parameters).success) return { ok: false as const, reason: "invalid_parameters" };
       executed.push({ tool_id: req.tool_id, action: req.action, parameters: req.parameters });
       const external = definition?.output_trust === "untrusted";
       return { ok: true as const, data: external ? [{ text: EXTERNAL_TEXT }] : { fine: true }, output_trust: external ? ("untrusted" as const) : ("internal" as const), deduplicated: false };
@@ -63,8 +65,8 @@ function world() {
       return { ok: false, reason: "confirmation_required", confirmation_id: `conf-${asked.length}` };
     }
   };
-  const executor = (turn: ConstructorParameters<typeof MeshToolExecutor>[4], confirmations: ConfirmationGate | null = gate) =>
-    new MeshToolExecutor(gateway, identity, 20_000, surface, turn, { manifest, ...(confirmations ? { confirmations } : {}) });
+  const executor = (turn: ConstructorParameters<typeof MeshToolExecutor>[4], confirmations: ConfirmationGate | null = gate, tools: MeshToolMapping[] = surface) =>
+    new MeshToolExecutor(gateway, identity, 20_000, tools, turn, { manifest, ...(confirmations ? { confirmations } : {}) });
   return { executed, asked, executor };
 }
 
@@ -170,8 +172,11 @@ describe("utgående lesekall i en tur med ubetrodd innhold", () => {
     ["et sitert uttrykk (andres ord)", 'hva mener de med "blå prosjektplan" i e-posten?', { query: "blå prosjektplan" }],
     ["en sitert linje (andres ord)", "svar på dette:\n> blå prosjektplan\ntakk", { query: "blå prosjektplan" }],
     ["en lang melding (innlimt tekst)", `søk pizzasteder ${"fyll ".repeat(130)}`, { query: "pizzasteder" }],
-    ["en tom tekst uten ord", "finn pizzasteder", { query: "   " }],
-    ["en nektelse eieren ikke skrev", "finn pizzasteder", { query: "pizzasteder uten" }]
+    ["en nektelse eieren ikke skrev", "finn pizzasteder", { query: "pizzasteder uten" }],
+    ["en nektelse eieren skrev, men som er utelatt", "finn hoteller uten frokost", { query: "hoteller frokost" }],
+    ["et ord om eieren selv som ikke står i meldingen", "finn pizzasteder", { query: "eieren pizzasteder" }],
+    ["ord limt sammen med tegn", "finn pizzasteder i Bergen", { query: "pizzasteder,Bergen" }],
+    ["en tekst på over 400 tegn av eierens egne ord", "finn pizzasteder", { query: "pizzasteder ".repeat(40) }]
   ])("%s: bekreftelse", async (_label, ownerMessage, args) => {
     const w = world();
     const { executor } = await taintedTurn(w, ownerMessage);
@@ -201,8 +206,8 @@ describe("utgående lesekall i en tur med ubetrodd innhold", () => {
     const w = world();
     const job = createTurnContext("background", "søk pizzasteder i Bergen");
     job.taint.mark("untrusted_output:email.read_inbox");
-    // Uten flatesjekken (bakgrunnsflaten har ingen søkeverktøy i dag) - porten skal holde også når en slik rettighet legges til.
-    const legacy = { user_message: job.user_message, message_origin: job.message_origin, taint: job.taint, calls: job.calls, limits: job.limits };
+    // Uten flatesjekken (bakgrunnsflaten har ingen søkeverktøy i dag) - porten skal holde også når en slik rettighet legges til. Jobbprompten ligger her som turens tekst: opprinnelsen, ikke teksten, avgjør.
+    const legacy = { user_message: "søk pizzasteder i Bergen", message_origin: job.message_origin, taint: job.taint, calls: job.calls, limits: job.limits };
     const out = await run(w.executor(legacy), "brave_search.web_search", { query: "pizzasteder i Bergen" });
     expect(out.error_category).toBe("CONFIRMATION_REQUIRED");
     expect(w.executed).toEqual([]);
@@ -233,6 +238,49 @@ describe("utgående lesekall i en tur med ubetrodd innhold", () => {
     expect((await run(w.executor(turn), "brave_search.web_search", args)).success).toBe(true);
     expect(sent(w.executed, "brave_search.web_search")).toEqual([args]);
     expect(w.asked).toEqual([]);
+  });
+
+  it("samme ord to ganger sendes to ganger bare når eieren skrev det to ganger", () => {
+    expect(ownerWordsOnly("Paris til Paris", "tog Paris til Paris")).toBe("Paris til Paris");
+    expect(ownerWordsOnly("Paris Paris Paris", "tog til Paris")).toBe("Paris");
+    expect(ownerWordsOnly("Paris", "")).toBeUndefined();
+    expect(ownerWordsOnly("Paris", undefined)).toBeUndefined();
+  });
+
+  it("bøyning velges bare mot et ord som faktisk er en bøyning, ikke et lengre ord som begynner likt", () => {
+    expect(ownerWordsOnly("bergen", "bergensbanen billetter bergens")).toBe("bergens");
+  });
+
+  it("et felt det betrodde laget binder, er ikke modellvalgt: oppslaget går med eierens ord", async () => {
+    const w = world({ validate: false });
+    const bound = surface.map((m) => (m === mapping("brave_search.web_search") ? { ...m, scope_bindings: ["tenant_id"] } : m));
+    const turn = createTurnContext("web_chat", "søk pizzasteder");
+    turn.taint.mark("untrusted_output:email.read_inbox");
+    const out = await run(w.executor(turn, undefined, bound), "brave_search.web_search", { query: "pizzasteder" });
+    expect(out.success).toBe(true);
+    expect(w.asked).toEqual([]);
+    expect(sent(w.executed, "brave_search.web_search")).toEqual([{ query: "pizzasteder", tenant_id: "tenant-a" }]);
+  });
+
+  it("beslutningen: ukjente lesinger, bundne felt, tall, brytere og andre typer", () => {
+    const decide = (key: string, parameters: Record<string, never> | Record<string, unknown>, ownerMessage: string | undefined = "finn pizzasteder", boundFields: string[] = []) =>
+      decideTaintedRead({ key, parameters: parameters as never, ownerMessage, boundFields });
+    // Ukjent lesing: fail-closed så snart noe modellvalgt sendes.
+    expect(decide("brave_search.search_images", { query: "pizzasteder" })).toEqual({ kind: "confirm" });
+    expect(decide("brave_search.search_images", { query: "", tenant_id: "t" }, "x", ["tenant_id"])).toEqual({ kind: "send" });
+    // Eierens egne tjenester og egne data: uendret, også med modellens egen tekst.
+    expect(decide("email.list_messages", { query: "referanse" })).toEqual({ kind: "send" });
+    expect(decide("memory.search", { query: "referanse" })).toEqual({ kind: "send" });
+    // Bundne felt (trusted lag) følger med, teksten bygges av eierens ord, tall og brytere sendes ikke.
+    expect(decide("brave_search.web_search", { tenant_id: "t1", query: "Pizzasteder!", count: 9, safe: true }, "finn pizzasteder", ["tenant_id"]))
+      .toEqual({ kind: "owner_words", parameters: { tenant_id: "t1", query: "pizzasteder" } });
+    expect(decide("brave_search.web_search", { query: "pizzasteder", extra: "", other: null })).toEqual({ kind: "owner_words", parameters: { query: "pizzasteder" } });
+    // Bare tall (ingenting av eierens ord igjen), lister og objekter: bekreftelse.
+    expect(decide("brave_search.web_search", { count: 9 })).toEqual({ kind: "confirm" });
+    expect(decide("brave_search.web_search", { query: ["pizzasteder"] })).toEqual({ kind: "confirm" });
+    expect(decide("brave_search.web_search", { query: "pizzasteder", filter: { site: "annet" } })).toEqual({ kind: "confirm" });
+    // Ett av feltene bruker annet enn eierens ord: bekreftelse, ingenting delvis.
+    expect(decide("google_routes.get_directions", { origin: "pizzasteder", destination: "Oslo" })).toEqual({ kind: "confirm" });
   });
 
   it.each([

@@ -17,7 +17,7 @@ import {
 } from "@jarvis/incidents";
 import { OwnerControlUnauthorizedError, type InfraExecutionGate, type OwnerControls, type PolicyGateway } from "@jarvis/policy";
 import type { InProcessWorker, TaskService } from "@jarvis/tasks";
-import { CLOUD_CONTROL_TOOL_IDS, ownerStepUpDenial, type DockerMutationAction, type ToolGateway } from "@jarvis/tool-gateway";
+import { CLOUD_CONTROL_TOOL_IDS, ownerStepUpDenial, readEgressOf, type DockerMutationAction, type ToolGateway } from "@jarvis/tool-gateway";
 import {
   InvalidWebhookSignatureError, StripeCredentialsUnavailableError, StripeTenantNotConfiguredError,
   VippsCredentialsUnavailableError, VippsTenantNotConfiguredError,
@@ -1759,8 +1759,10 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         ? { ok: true, data: (result.data ?? null) as JsonValue, external_id: result.external_id ?? null }
         : { ok: false, reason: result.reason };
       await deps.confirmations.recordResult(resolved.identity, id, stored);
+      // WP-SECFIX29: et godkjent oppslag hos en tredjepart svarer til eieren (modellen får det ikke i denne turen), så web-flatene viser resultatet som ren tekst.
+      const showResult = result.ok && readEgressOf(`${taken.tool_id}.${taken.action}`) === "third_party";
       return json(res, result.ok ? 200 : 409, {
-        ok: result.ok, data: { confirmation_id: id, decision, executed: true, tool: `${taken.tool_id}.${taken.action}`, result: stored }
+        ok: result.ok, data: { confirmation_id: id, decision, executed: true, tool: `${taken.tool_id}.${taken.action}`, result: stored, ...(showResult ? { show_result: true } : {}) }
       });
     }
     const ok = await deps.confirmations.decide(resolved.identity, id, decision);
