@@ -30,6 +30,7 @@ Kartlagt ved lesing av faktisk skjema (`modules/core/src/db/migrations/*.sql`), 
 | `summaries.content` | Genererte oppsummeringer |
 | `decisions.content` | Beslutningstekst |
 | `commitments.content` | Forpliktelsestekst |
+| `commitment_items.title` | Tittel i forpliktelsesmotoren (WP-JX3a, migrasjon 220): kort fritekst. Hendelser og kildelenker har ingen fritekst |
 | `deadlines.title` | Fristtittel |
 | `knowledge_documents.title`, `knowledge_documents.content` | Ingestert dokumentinnhold (UA-2 P0) |
 | `artifacts.content` | Jobb-genererte artefakter (tekst/kode/filinnhold) |
@@ -53,6 +54,7 @@ Se D-358 i DECISIONS_AND_ASSUMPTIONS.md.
 | `memory_items.fts`, `knowledge_documents.fts` | GENERATED-kolonner — forsvinner automatisk med raden, ingen egen sletting nødvendig |
 | `entities`, `relations`, `memory_item_entities` | Utledet minnegraf, space-skopet |
 | `memory_versions` | Historiske snapshots av en `memory_item` |
+| `commitment_events`, `commitment_source_links` | Historikk og kildelenker for en `commitment_items`-rad; slettes sammen med den |
 | `expert_claims`, `expert_sources` | Projeksjoner av en ekspertversjons kanoniske tekst (`expert_versions`); slettes sammen med versjonen |
 | `expert_evals`, `expert_recall_events`, `expert_usage_events`, `expert_version_transitions` | Bevis- og loggrader knyttet til ekspertversjonen (eval-dossier, tilbakekalling, bruk, hash-kjedet overgangslogg). Slettes som HELE kjeder: én eksperts kjede ligger helt i ett minnerom, så en sletting etterlater aldri en kjede med hull |
 
@@ -125,9 +127,9 @@ håndhevelse som resten av systemet (Q-21), ALDRI en superbruker/BYPASSRLS-tilko
 |---|---|
 | `knowledge_document` | Én `knowledge_documents`-rad + tilhørende `knowledge_embeddings`-rad |
 | `knowledge_source` | Alle `knowledge_documents`/`knowledge_embeddings` for én (tenant, source_type, source_instance_id) |
-| `memory_space` | Alt minneinnhold (`memory_items`+avledet) OG alle knowledge-dokumenter i det spacet (samme tenant) OG alle ekspertregister-tabeller (WP-EX0b: `experts` med versjoner, projeksjoner, eval-, tilbakekallings-, bruks- og overgangsrader) i spacet. Samtaler (`messages`/`sessions`) har ikke noe område og beholdes; planen sier det (`conversation_history`) |
+| `memory_space` | Alt minneinnhold (`memory_items`+avledet) OG alle knowledge-dokumenter i det spacet (samme tenant) OG alle ekspertregister-tabeller (WP-EX0b: `experts` med versjoner, projeksjoner, eval-, tilbakekallings-, bruks- og overgangsrader) i spacet, og forpliktelsesmotorens tre tabeller (WP-JX3a). Samtaler (`messages`/`sessions`) har ikke noe område og beholdes; planen sier det (`conversation_history`) |
 | `conversation` | `messages` + `sessions`-raden for én session |
-| `person` | Alt gjenfinnbart om personen i alle spaces: `memory_items` med versjoner, lenker, koblinger og vektorer; episoder; sammendrag og profiler som bygger på personens minner; entiteter og relasjoner ingen andres minner bruker; beslutninger og forpliktelser med kilde i personens samtaler eller minner; conversations (sessions+messages); innholdet i personens oppgaver (raden står) og deres artefakter; innholdet i bekreftelseskort og selvendringsforespørsler; personens egne mål, beslutninger, risikoer og scenarier utenfor virksomhetsrommene (`business`/`project`); det personen la til eller opprettet i familiesirkelen; personkoblede domenedata; personens PRIVATE ekspertpakker (`experts.owner_person_id`, hele kjeder) |
+| `person` | Alt gjenfinnbart om personen i alle spaces: `memory_items` med versjoner, lenker, koblinger og vektorer; episoder; sammendrag og profiler som bygger på personens minner; entiteter og relasjoner ingen andres minner bruker; beslutninger og forpliktelser med kilde i personens samtaler eller minner; conversations (sessions+messages); innholdet i personens oppgaver (raden står) og deres artefakter; innholdet i bekreftelseskort og selvendringsforespørsler; personens egne mål, beslutninger, risikoer og scenarier utenfor virksomhetsrommene (`business`/`project`); det personen la til eller opprettet i familiesirkelen; personkoblede domenedata; personens PRIVATE ekspertpakker (`experts.owner_person_id`, hele kjeder); personens egne forpliktelser utenfor virksomhetsrommene (`commitment_items.owner_person_id`, med historikk og lenker) |
 | `tenant` | Union av alt over for hele tenanten + `artifacts` (se residual-notat §2) |
 
 **Person-omfanget:** planen og kvitteringen lister det som slettes per tabell, og `retained` lister det som beholdes med begrunnelse (kunnskapsdokumenter, oppgaveradene og verktøyjournalen, delte domenedata, entiteter andres minner bruker, beslutninger, forpliktelser og frister uten sporbar personkilde, revisjon og sikkerhetskopier). Et sammendrag eller en profil som bygger på minst ett av personens minner slettes helt. Innholdet i personens oppgaver (mål, kontrakt, resultat, sjekkpunkt, feiltekst) tømmes og telles som `tasks_content`; en ikke fullført oppgave avbrytes. Et dagssammendrag erstatter minnene det bygger på, så andres minner i et slettet sammendrag gjøres aktive igjen (`memory_items_reactivated`; vises som gjenopprettet, ikke slettet) - bare når det siste ugyldiggjøringssporet deres er konsolideringen, aldri når eieren senere har glemt eller avvist dem. Et bekreftelseskort som fortsatt kunne godkjennes eller utføres settes `expired`. I en familiesirkel beholdes andres elementer i en liste personen opprettet (listen anonymiseres), og andres avkryssinger og avlysninger mister bare personpekeren. Et felles mål uten eier utenfor virksomhetsrommene regnes som opprettet-av sitt: det slettes sammen med ALLE nøkkelresultatene, også dem andre har lagt til. Detaljer: `docs/runbooks/WPH3_MEMORY_CENTER.md`.
@@ -177,6 +179,10 @@ Transaksjonell, FK-trygg rekkefølge per scope (barn før foreldre):
   unntaksvei som `memory_versions`); enhver annen sletting (og enhver endring) nektes av trigger, også for
   `jarvis_app`. Utenfor riktig romkontekst finner en sletting 0 rader (RLS-blind): testet at radene faktisk forsvinner
   og at andre eksperters kjeder fortsatt verifiserer.
+
+- **forpliktelsesmotoren** (WP-JX3a, del av `memory_space`/`person`/`tenant`): `commitment_source_links` → `commitment_events` →
+  `commitment_items`. `DELETE` er kun tillatt i slettetransaksjonen (trigger, samme GUC som over), også for `jarvis_app`. Kildene lenkene
+  peker på slettes av sine egne regler, ikke herfra.
 
 Feiler ett steg: HELE transaksjonen rulles tilbake (ingen delvis sletting), request markeres `failed`
 med en TRYGG (ikke-payload) feilmelding, og resultatet rapporteres ALDRI som `COMPLETE`.

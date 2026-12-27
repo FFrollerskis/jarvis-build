@@ -17,7 +17,8 @@ const PINNED = {
   // 14 etter fiksrunde 1 (F9): utvidet skanning (apps/api/src, modules/erasure/src) fant to RLS-only lesinger til: ChatJobs.list/get/sweepDeliveries og evolution-source memorySection. Ført ærlig som PARTIAL.
   partialCeiling: 14,
   /** Nedre grense for antall WIRED-rader (validering før retur koblet inn). */
-  wiredFloor: 32,
+  // 35 etter WP-JX3a: de tre lesingene i forpliktelsesmotorens store (WIRED fra start).
+  wiredFloor: 35,
   /** Øvre grense for antall hvitelistede symboler (lesinger som ikke er retrieval). */
   // 149 etter fiksrunde 1 (F9): 12 skrivestier (RETURNING) i eksisterende røtter + 76 symboler i apps/api/src og modules/erasure/src (drift, aggregater, operatør-CLI, oppstartskobling).
   // 151 etter flettingen av WP-EV11: to nye lesinger som ikke er retrieval: `readGrowthSources` (innlesing til den nattlige føringen inn i utfallslageret, kun strukturelle kolonner) og `outcomeLedgerDecisionIdsOfPerson` (id-liste i slettplanen).
@@ -30,7 +31,7 @@ const PINNED = {
   // 165 etter flettingen av MC-9 og SECFIX23: unionen av radene over (SECFIX23 sine ni symboler og MC-9 sitt ene).
   allowlistSymbolCeiling: 165,
   /** Skanneomfanget kan bare vokse: disse rotene/filene må alltid være med. */
-  scanRoots: ["modules/memory/src", "modules/knowledge/src", "modules/vision/src", "modules/conversation-graph/src", "modules/context/src", "apps/api/src", "modules/erasure/src"],
+  scanRoots: ["modules/memory/src", "modules/knowledge/src", "modules/vision/src", "modules/conversation-graph/src", "modules/context/src", "apps/api/src", "modules/erasure/src", "modules/commitments/src"],
   scanFiles: ["modules/core/src/services/context-builder.ts", "modules/core/src/services/message-store.ts", "apps/api/src/control-center/memory.ts"]
 };
 

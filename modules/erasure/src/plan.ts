@@ -569,6 +569,11 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // observasjon i samme beslutningstre), så barna MÅ slettes FØR foreldrene: observasjoner, handlinger, beslutninger, eksperimenter. Alle fire har en RESTRICTIVE memory-space-RLS-policy og slettes derfor HER, INNENFOR rommets RLS-kontekst (etter
   // `setTenantOnlyContext` ville de stille gitt 0 rader, ikke en feil: samme RLS-blind-spørrings-feilklasse som `context_observations` under person-scope). Lageret er kun i rom som kan læres av (aldri `health`/`guest`), og det er en ren
   // evidensmodell uten fritekst: space- og tenant-scope tar ALT i rommet. `session_id`/`task_id` i radene er rene korrelasjons-id-er (ingen FK), så conversation-scope røres bevisst IKKE (se docs/runbooks/WPEV11_OUTCOME_LEDGER.md).
+  // WP-JX3a (migrasjon 220): forpliktelsesmotoren. Tittelen er persondata; hendelser og kildelenker har ingen fritekst. Alle tre er tenant+space-skopet med RESTRICTIVE memory-space-RLS, og DELETE er kun tillatt i en slettetransaksjon
+  // (`jarvis.erasure_in_progress`). Barn før forelder (sammensatte FK-er uten kaskade): lenker, hendelser, forpliktelser. Kildene lenkene peker på eies av andre moduler og slettes av deres egne regler.
+  for (const table of ["commitment_source_links", "commitment_events", "commitment_items"]) {
+    add(result, table, await run(client, mode, table, "tenant_id = $1 AND memory_space_id = $2", tv));
+  }
   await planOutcomeLedgerOfSpace(client, mode, result, tenantId, space);
   return result;
 }
@@ -900,6 +905,12 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
       add(result, table, await run(client, mode, table, `tenant_id = $1 AND expert_id IN (${ownedExperts})`, ownedValues));
     }
     add(result, "experts", await run(client, mode, "experts", "tenant_id = $1 AND owner_person_id = $2", ownedValues));
+    // WP-JX3a: personens egne forpliktelser UTENFOR virksomhetsrommene (eieren = personen); virksomhetens (business/project) er delte data og beholdes. Barn først (hendelser og lenker har ingen person-kolonne som eier).
+    const ownCommitments = "SELECT commitment_id FROM commitment_items WHERE tenant_id = $1 AND memory_space_id NOT IN ('business', 'project') AND owner_person_id = $2";
+    for (const table of ["commitment_source_links", "commitment_events"]) {
+      add(result, table, await run(client, mode, table, `tenant_id = $1 AND commitment_id IN (${ownCommitments})`, ownedValues));
+    }
+    add(result, "commitment_items", await run(client, mode, "commitment_items", "tenant_id = $1 AND memory_space_id NOT IN ('business', 'project') AND owner_person_id = $2", ownedValues));
     // WP-EV11 (migrasjon 285): utfallslageret er person-merket via `actor_person_id` (RESTRICTIVE memory-space-RLS, derfor HER innenfor `forEachSpaceGroup`). Beslutningstrær slettes som en enhet (se `outcomeLedgerDecisionIdsOfPerson`): observasjoner,
     // handlinger og beslutninger i mengden (hvilken som helst aktør i treet), og deretter personens egne eksperimenter. Eksperimentene sist: alle beslutninger som peker på dem er allerede i mengden (FK uten kaskade). `health`-gruppen har aldri
     // rader her (CHECK forbyr helse og gjest), og gir 0 uten feil.
