@@ -72,6 +72,16 @@ describe("modell-fake: verktøykall uten strøm", () => {
   });
 });
 
+describe("modell-fake: svar som gjentar det modellen fikk", () => {
+  it("`echoLines` legger til de mottatte linjene som nevner en av strengene, og ingen andre; uten dem er svaret uendret", async () => {
+    vendors.model.script({ kind: "reply", text: "Ok.", echoLines: ["kaffe"] }, { kind: "reply", text: "Ok." });
+    const messages = [{ role: "system", content: "- te om morgenen\n- kaffe om kvelden" }, { role: "user", content: "hva drikker jeg" }];
+    const content = async (): Promise<string> => ((await (await post({ messages })).json()) as { choices: { message: { content: string } }[] }).choices[0]?.message.content as string;
+    expect(await content()).toBe("Ok.\n- kaffe om kvelden");
+    expect(await content()).toBe("Ok.");
+  });
+});
+
 describe("modell-fake: verktøykall med SSE-strøm", () => {
   const frames = async (res: Response) =>
     (await res.text())

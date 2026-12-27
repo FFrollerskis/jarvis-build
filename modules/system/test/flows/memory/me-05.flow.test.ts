@@ -1,0 +1,199 @@
+import { afterAll, beforeAll, describe, expect } from "vitest";
+import {
+  OwnerDevice, System, defineFlow, settleDailySchedulers, until,
+  type ApiHandle, type ModelCall, type Row, type TenantSeed
+} from "../../../src/index.ts";
+import { extractionReply, memoryBlock, modelIdle, runtimeRows, textOf } from "../../support/memory-flow.ts";
+
+/**
+ * ME-05 (DELBEVIS): eierens eksport og sletting av minne over den ekte ruten `POST /owner/memory-data` (klasse D). Ekte api-prosess, ekte Postgres under RLS; minnene
+ * lages gjennom den vanlige samtaleveien (modellen er FakeWorld).
+ *
+ * Bevist: eksporten inneholder eierens minner (aldri en annen tenants); uten eier, gyldig grant, step-up (talekanal nektes) og bekreftet slettplan skjer ingenting;
+ * med planens digest slettes minneområdet (`memory_space` personal: minner, vektorer, episoder, profil), med kvittering og revisjon uten innhold; et spørsmål i en ny
+ * samtale finner ingenting, samme nøkkel sletter ikke på nytt, og en annen tenant er urørt.
+ * IKKE bevist (radtittelen dekker mer): re-applisering av sletting etter restore er ikke koblet inn i noen prosess. Person-omfanget har kjente hull som slettplanen selv
+ * oppgir til eieren (`person_scope_memory_gaps`), og bevises derfor ikke her. Samtalemeldingene har ikke noe minneområde og beholdes ved dette omfanget.
+ */
+const flow = defineFlow("ME-05");
+
+const ROUTE = "/owner/memory-data";
+const TEA_REMEMBER = "husk at jeg drikker grønn jasminte hver morgen";
+const TEA_FACT = "Jeg drikker grønn jasminte hver morgen.";
+const MOUNTAIN_REMEMBER = "husk at favorittfjellet mitt er Galdhøpiggen";
+const MOUNTAIN_FACT = "Favorittfjellet mitt er Galdhøpiggen.";
+const B_REMEMBER = "husk at jeg drikker sort kaffe hver morgen";
+const B_FACT = "Jeg drikker sort kaffe hver morgen.";
+const QUESTION = "hva drikker jeg hver morgen, og hvilket fjell liker jeg?";
+const KEY = "sys-me05-erase-0001";
+/** Sletteomfanget i denne flyten: hele minneområdet «personal». */
+const SPACE = { scope: "memory_space", space: "personal" } as const;
+
+describe(`${flow.id} eksport og bekreftet sletting av eierens minne over eierruten (klasse D)`, () => {
+  let system: System;
+  let api: ApiHandle;
+  let owner: TenantSeed;
+  let tenantB: TenantSeed;
+  let deviceA: OwnerDevice;
+  let deviceB: OwnerDevice;
+
+  const items = (tenant: TenantSeed): Promise<Row[]> => system.rows.of("memory_items", tenant.tenantId);
+  const auditTypes = async (tenant: TenantSeed, prefix: string): Promise<Row[]> => (await system.rows.audit(tenant.tenantId)).filter((r) => String(r["type"]).startsWith(prefix));
+  const data = (device: OwnerDevice, body: Record<string, unknown>) => device.post(ROUTE, { grant_token: device.grantToken, ...body });
+
+  async function remember(device: OwnerDevice, message: string, subject: string, content: string, tenant: TenantSeed): Promise<void> {
+    await modelIdle(system);
+    system.vendors.model.scriptStructured(extractionReply({ type: "preference", subject, content }));
+    const res = await device.chat(message);
+    expect(res.status, res.text).toBe(200);
+    await until(`minne ${subject}`, async () => (await items(tenant)).find((r) => r["subject"] === subject), 30_000, 200);
+  }
+
+  beforeAll(async () => {
+    system = await System.create({ label: "me05" });
+    system.vendors.model.setDefault({ kind: "reply", text: "Notert (sys-fake)." });
+    await settleDailySchedulers(system.db.adminPool);
+    api = await system.startApi({
+      flags: {
+        JARVIS_CONTROL_CENTER_MEMORY_ERASURE: "on",
+        JARVIS_GEMMA_LOCAL_URL: `${system.world.url}/model/gemma-local`,
+        JARVIS_BACKGROUND_YIELD_MAX_MS: "0"
+      }
+    });
+    owner = system.db.owner;
+    tenantB = await system.db.addTenant("b");
+    deviceA = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant: owner, deviceId: "dev-me05-a", kind: "web_browser" });
+    await deviceA.authorize({ channel: "web" });
+    deviceB = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant: tenantB, deviceId: "dev-me05-b" });
+    await deviceB.authorize();
+  }, 180_000);
+
+  afterAll(async () => {
+    try {
+      await system?.stop();
+    } finally {
+      flow.assertObligations();
+    }
+  });
+
+  flow.step("eksporten gir eierens egne minner (aldri en annen tenants) og revideres med tellere, ikke innhold", async () => {
+    await remember(deviceA, TEA_REMEMBER, "eier.morgendrikk", TEA_FACT, owner);
+    await remember(deviceA, MOUNTAIN_REMEMBER, "eier.favorittfjell", MOUNTAIN_FACT, owner);
+    await remember(deviceB, B_REMEMBER, "eier.morgendrikk", B_FACT, tenantB);
+
+    const res = await data(deviceA, { action: "export", scope: "person" });
+    expect(res.status, res.text).toBe(200);
+    expect(res.body).toMatchObject({ ok: true });
+    expect(res.text).toContain(TEA_FACT);
+    expect(res.text).toContain(MOUNTAIN_FACT);
+    expect(res.text).not.toContain("sort kaffe");
+    const audit = await auditTypes(owner, "memory_data.");
+    expect(audit.map((r) => [r["type"], r["decision"], r["capability_class"], r["person_id"]])).toEqual([["memory_data.exported", "ALLOW", "A", owner.personId]]);
+    expect(JSON.stringify(audit[0]?.["payload"])).not.toContain("jasminte");
+  }, 90_000);
+
+  flow.negative("uten eier, gyldig grant, step-up eller bekreftet plan skjer ingenting", async () => {
+    await modelIdle(system);
+    const before = (await items(owner)).length;
+    expect(before).toBeGreaterThanOrEqual(2);
+
+    // Talekanalen kan ikke (heller ikke planen eller eksporten): klasse D krever signert enhet og eierens skjermkanal.
+    await deviceA.authorize({ channel: "voice" });
+    for (const body of [{ action: "erasure_plan", ...SPACE }, { action: "export", scope: "person" }, { action: "erase", ...SPACE, idempotency_key: KEY, confirm: true, confirm_plan_digest: "0".repeat(64) }]) {
+      const res = await data(deviceA, body);
+      expect([res.status, (res.body as { error?: string }).error], body.action).toEqual([403, "step_up_required"]);
+    }
+    await deviceA.authorize({ channel: "web" });
+
+    const unconfirmed = await data(deviceA, { action: "erase", ...SPACE, idempotency_key: KEY });
+    expect([unconfirmed.status, (unconfirmed.body as { error?: string }).error]).toEqual([409, "confirmation_required"]);
+    // Riktig plandigest UTEN uttrykkelig bekreftelse er heller ikke nok.
+    const plan = await data(deviceA, { action: "erasure_plan", ...SPACE });
+    const digestOnly = await data(deviceA, { action: "erase", ...SPACE, idempotency_key: KEY, confirm: false, confirm_plan_digest: (plan.body as { data: { plan_digest: string } }).data.plan_digest });
+    expect([digestOnly.status, (digestOnly.body as { error?: string }).error]).toEqual([409, "confirmation_required"]);
+    const wrongDigest = await data(deviceA, { action: "erase", ...SPACE, idempotency_key: KEY, confirm: true, confirm_plan_digest: "0".repeat(64) });
+    expect([wrongDigest.status, (wrongDigest.body as { error?: string }).error]).toEqual([409, "plan_changed"]);
+
+    const notOwner = await data(deviceB, { action: "export", scope: "person" });
+    expect(notOwner.status).toBe(403);
+    expect(notOwner.text).not.toContain("jasminte");
+    expect((await deviceA.post(ROUTE, { grant_token: "ikke-et-grant", action: "export", scope: "person" })).status).toBe(403);
+
+    expect((await items(owner)).length).toBe(before);
+    expect(await system.rows.of("erasure_requests", owner.tenantId)).toEqual([]);
+    expect((await auditTypes(owner, "memory_data.erase")).length).toBe(0);
+  }, 90_000);
+
+  flow.step("med planens digest slettes minneområdet (minner, vektorer, episoder, profil); kvitteringen og revisjonen bærer kun tellere, og en ny samtale finner ingenting", async () => {
+    const planRes = await data(deviceA, { action: "erasure_plan", ...SPACE });
+    expect(planRes.status, planRes.text).toBe(200);
+    const digest = (planRes.body as { data: { plan_digest: string } }).data.plan_digest;
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    // Planen er en tørrkjøring: ingenting er borte.
+    expect((await items(owner)).length).toBeGreaterThanOrEqual(2);
+    expect((await runtimeRows(system, owner, "memory_episodes")).length).toBeGreaterThanOrEqual(2);
+
+    const res = await data(deviceA, { action: "erase", ...SPACE, idempotency_key: KEY, confirm: true, confirm_plan_digest: digest });
+    expect(res.status, res.text).toBe(200);
+    const done = (res.body as { data: { status: string; rows_deleted: number; record_counts: Record<string, number>; idempotent_replay: boolean } }).data;
+    expect(done).toMatchObject({ status: "completed", idempotent_replay: false });
+    expect(done.record_counts["memory_items"]).toBeGreaterThanOrEqual(2);
+    expect(done.record_counts["memory_episodes"]).toBeGreaterThanOrEqual(2);
+    expect(done.record_counts["memory_vectors"]).toBeGreaterThanOrEqual(4);
+    expect(res.text).not.toContain("jasminte");
+
+    for (const table of ["memory_items", "memory_vectors", "memory_episodes", "memory_profiles"]) expect(await runtimeRows(system, owner, table), table).toEqual([]);
+    const receipts = await system.rows.of("erasure_requests", owner.tenantId);
+    expect(receipts.map((r) => r["status"])).toEqual(["completed"]);
+    const audit = await auditTypes(owner, "memory_data.erase");
+    expect(audit.map((r) => [r["type"], r["decision"], r["capability_class"]])).toEqual([
+      ["memory_data.erase_requested", "ALLOW", "D"],
+      ["memory_data.erase_completed", "ALLOW", "D"]
+    ]);
+    expect(JSON.stringify([audit.map((r) => r["payload"]), receipts])).not.toContain("jasminte");
+
+    // Et spørsmål i en ny samtale finner verken minne, episode eller profil.
+    await modelIdle(system);
+    await deviceA.authorize({ channel: "web" });
+    expect((await deviceA.chat("ny samtale")).body).toMatchObject({ routed: "fast" });
+    const callsBefore = system.vendors.model.chatCalls.length;
+    const asked = await deviceA.chat(QUESTION);
+    expect(asked.status, asked.text).toBe(200);
+    const later = system.vendors.model.chatCalls.slice(callsBefore) as ModelCall[];
+    expect(later).toHaveLength(1);
+    expect(memoryBlock(later[0])).toBe("");
+    expect(textOf(later[0])).not.toContain("jasminte");
+    expect(textOf(later[0])).not.toContain("Galdhøpiggen er");
+    expect(textOf(later[0], "user")).toBe(QUESTION);
+  }, 90_000);
+
+  flow.negative("samme nøkkel sletter ikke på nytt, og samme nøkkel med et annet omfang nektes", async () => {
+    await modelIdle(system);
+    // Noe nytt lagres etter slettingen: en gjentatt nøkkel skal ikke slette det.
+    await remember(deviceA, TEA_REMEMBER, "eier.morgendrikk", TEA_FACT, owner);
+    const replay = await data(deviceA, { action: "erase", ...SPACE, idempotency_key: KEY });
+    expect(replay.status, replay.text).toBe(200);
+    expect((replay.body as { data: { idempotent_replay: boolean } }).data.idempotent_replay).toBe(true);
+    expect((await items(owner)).map((r) => r["content"])).toEqual([TEA_FACT]);
+    const other = await data(deviceA, { action: "erase", scope: "person", idempotency_key: KEY, confirm: true, confirm_plan_digest: "0".repeat(64) });
+    expect([other.status, (other.body as { error?: string }).error]).toEqual([409, "idempotency_key_scope_mismatch"]);
+    expect((await system.rows.of("erasure_requests", owner.tenantId)).length).toBe(1);
+  }, 60_000);
+
+  flow.tenantProbe("en annen tenants minne er urørt av eierens sletting og gjenfinnes av den tenanten", async () => {
+    expect((await items(tenantB)).map((r) => r["content"])).toEqual([B_FACT]);
+    expect((await runtimeRows(system, tenantB, "memory_items")).map((r) => r["tenant_id"])).toEqual([tenantB.tenantId]);
+    await modelIdle(system);
+    const before = system.vendors.model.chatCalls.length;
+    expect((await deviceB.chat(QUESTION)).status).toBe(200);
+    const calls = system.vendors.model.chatCalls.slice(before) as ModelCall[];
+    expect(memoryBlock(calls[0])).toContain(B_FACT);
+    expect(textOf(calls[0])).not.toContain("jasminte");
+    await modelIdle(system);
+    expect((await system.rows.isolationReport([owner.tenantId, tenantB.tenantId])).violations).toEqual([]);
+
+    expect(await system.startupFailures()).toEqual([]);
+    await system.assertClean();
+    console.log(`ME-05 timings ${JSON.stringify(system.timings)} modellkall=${system.vendors.model.callCount}`);
+  }, 120_000);
+});
