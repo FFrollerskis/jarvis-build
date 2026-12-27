@@ -1589,6 +1589,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(restrictedContextGuard.enabled ? { restrictedContextGuard: true } : {}),
     // WP-N1 (F2-B1b), WP-SECFIX13: hurtigbanens `jobbstatus <id>` merker turen når jobben er begrenset - uansett vakt (med vakten på låses også brukermeldingen).
     jobOrigin: { isRestricted: (identity: Parameters<ChatJobs["isRestrictedOrigin"]>[0], taskId: string) => chatJobs.isRestrictedOrigin(identity, taskId) },
+    // WP-SECFIX27: en jobb bestilt fra merkede eller uferdige rader gjengis bare på eierens flater, og svaret merkes likt.
+    jobHistory: (identity: Parameters<ChatJobs["historyOriginOf"]>[0], taskId: string) => chatJobs.historyOriginOf(identity, taskId),
     // EV-1 (D-412): hurtigbanens selvdiagnose går gjennom Tool Gateway (Policy + revisjon) - samme verktøy som modellen kan kalle.
     selfDiagnosis: {
       async run(identity, opts) {

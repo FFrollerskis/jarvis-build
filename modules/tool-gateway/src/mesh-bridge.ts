@@ -5,7 +5,7 @@ import { ownerStatedMemory } from "./owner-stated-memory.ts";
 import type { JobContract, JsonValue, MemorySpace } from "@jarvis/contracts";
 import { bulkContentKeys, describeBoundCall, turnIsClean } from "@jarvis/core";
 import { SURFACE_TOOL_GRANTS, requiresConfirmationWhenTainted, scopeFieldsOf, type ToolManifest } from "./tool-manifest.ts";
-import { jobMemorySpace, type TurnContext } from "./turn-context.ts";
+import { jobMemorySpace, type HistoryOrigin, type TurnContext } from "./turn-context.ts";
 import { CHAT_ACT_TIER_KEYS } from "./chat-act-tier.ts";
 import { explainToolFailure, type ToolFailureContext } from "./tool-failure.ts";
 import { configuredGithubRepo, githubRepoLockViolation } from "./github-repo-lock.ts";
@@ -380,6 +380,20 @@ export function chatReadTierMeshTools(
  */
 export const RESTRICTED_TURN_REASON = "restricted_turn";
 
+/** WP-SECFIX27: kortgrunner for en delegering modellen foreslår i en tur med merkede eller uferdige rader i samtalen (se `historyOriginOf`); `/confirmations` gir da jobben samme `history_origin`. Nøytrale interne koder. */
+export const HISTORY_MARKED_TURN_REASON = "history_marked_turn";
+export const HISTORY_UNSETTLED_TURN_REASON = "history_unsettled_turn";
+
+/**
+ * WP-SECFIX27: bygger turen på merkede eller uferdige rader i samtalen, får en delegert bakgrunnsjobb samme nivå som turens eget svar (`history_origin` i jobbkontrakten). Det er svakere enn `restrictedOrigin`
+ * (ingen annen ruting av jobben). En begrenset tur har alt det strengeste og får ikke noe i tillegg.
+ */
+function historyOriginOf(turn: Partial<TurnContext> | undefined): HistoryOrigin | undefined {
+  if (turn?.restricted === true || turn?.memory_floor === "special") return undefined;
+  if (turn?.history_marked === true) return "marked";
+  return turn?.history_unsettled === true ? "unsettled" : undefined;
+}
+
 /**
  * Del 3 (JARVIS-002/014): bekreftelsesport (strukturell grensesnitt - implementert av `ConfirmationStore` i @jarvis/core). Executoren bruker den
  * KUN i en tainted tur for handlinger som krever ny bekreftelse. Modellen når aldri denne porten.
@@ -539,6 +553,8 @@ export class MeshToolExecutor {
       storedOwnWords = stated !== undefined && state.tainted;
       // WP-SECFIX13 (D-378): turens eget gulv gjelder også modellens forslag (og eierens ord): en låst eller SECRET_RESTRICTED tur gir aldri et lavere nivå enn `special`.
       if (this.turn?.restricted === true || this.turn?.memory_floor === "special") parameters = { ...parameters, sensitivity_floor: "special" };
+      // WP-SECFIX27: fikk modellen merkede eller uferdige rader i turen, lagres et forslag som ikke er eierens egne ord strengest (samme regel som minneuttrekket).
+      if (!stated && (this.turn?.history_marked === true || this.turn?.history_unsettled === true)) parameters = { ...parameters, sensitivity_floor: "special" };
     }
     if (mapped.scope_bindings && mapped.scope_bindings.length > 0) {
       parameters = bindScopeFields(parameters, mapped.scope_bindings, this.identity as BindableIdentity);
@@ -576,7 +592,9 @@ export class MeshToolExecutor {
         const gate = this.guards.confirmations;
         const identity = this.identity as { tenant_id: string; person_id: string; device_id?: string; session_id?: string };
         // WP-N1 (F2-A1): en bekreftelse opprettet i en begrenset tur bærer `restricted_turn`, så godkjenningsruten kan utføre en delegert jobb med `restrictedOrigin`. Begrenset = låst tur eller minnegulv (WP-SECFIX13, uansett vakt).
-        const reasons = [...(turn?.taint?.reasons ?? []), ...(isAct ? ["owner_action_tier"] : []), ...(turn?.restricted === true || turn?.memory_floor === "special" ? [RESTRICTED_TURN_REASON] : [])];
+        // WP-SECFIX27: en delegering fra en tur med merkede eller uferdige rader bærer i tillegg den grunnen, så godkjenningen gir jobben samme `history_origin`.
+        const fromHistory = key === "tasks.delegate_background_task" ? historyOriginOf(turn) : undefined;
+        const reasons = [...(turn?.taint?.reasons ?? []), ...(isAct ? ["owner_action_tier"] : []), ...(turn?.restricted === true || turn?.memory_floor === "special" ? [RESTRICTED_TURN_REASON] : []), ...(fromHistory === "marked" ? [HISTORY_MARKED_TURN_REASON] : fromHistory === "unsettled" ? [HISTORY_UNSETTLED_TURN_REASON] : [])];
         // WP-SECFIX1 (F1-1, L1/L2): det eieren godkjenner bygges HER, av trusted kode, fra de BUNDNE parameterne (samme `describeBoundCall` som rådets forslagsvei og det lagrede kortet). Kan settet ikke vises i sin helhet (for stort) eller inneholder
         // det usynlige tegn, avvises kallet med en egen kode FØR en bekreftelse opprettes - aldri en kuttet eller «renset» visning. Sjekken står foran porten, så et avvist sett heller ikke kan forbruke en eksisterende bekreftelse.
         // WP-SECFIX1 (F9): masseinnhold (filinnhold, regnearkverdier) kan vises som sammendragslinje KUN i en REN tur. I en tur med ubetrodd innhold er det strenge kortet det eneste som finnes.
@@ -616,6 +634,7 @@ export class MeshToolExecutor {
         }
       }
     }
+    const historyOrigin = historyOriginOf(this.turn);
     const result = await this.toolGateway.execute({
       identity: this.identity as never,
       tool_id: mapped.tool_id,
@@ -629,7 +648,9 @@ export class MeshToolExecutor {
       // modell-oppgitte argumenter, SAMME trusted-lag-kanal som identity/approval.
       servingModel: { provider: call.provider, model: call.model },
       // WP-N1 (F-A2): turen er begrenset (satt av samtalemotoren, aldri fra argumentene) - en delegert bakgrunnsjobb får da leveringen sin lagret begrenset. WP-SECFIX13: også turens minnegulv teller, uansett vakt. Ellers ingen ny nøkkel.
-      ...(this.turn?.restricted === true || this.turn?.memory_floor === "special" ? { restrictedOrigin: true as const } : {})
+      ...(this.turn?.restricted === true || this.turn?.memory_floor === "special" ? { restrictedOrigin: true as const } : {}),
+      // WP-SECFIX27: merkede eller uferdige rader i turen (se `historyOriginOf`).
+      ...(historyOrigin !== undefined ? { historyOrigin } : {})
     });
     if (!result.ok) {
       // WP-K (delta-review L-1): ukjent utfall på en HANDLING gir «ikke kjør på nytt» (retry never); en ren lesing (klasse A) har ingenting å ha utført og beholder «prøv igjen senere».

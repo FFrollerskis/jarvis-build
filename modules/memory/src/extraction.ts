@@ -52,6 +52,8 @@ export interface ExtractionContext {
   recent_turns?: ReadonlyArray<{ role: "user" | "assistant"; content: string }>;
   /** WP-SECFIX5b: nivået uttrekket aldri klassifiseres lavere enn (rader bak en «ny samtale»-grense: de sendes ikke, men de løfter ingen lås). Settes bare av betrodd kode, aldri av en modell. */
   min_sensitivity?: DataSensitivity;
+  /** WP-SECFIX27: turene i `recent_turns` bærer et nivå fra en begrenset tur. Bare det eieren har skrevet i selve ytringen beholder sitt nivå, se `LlmExtractionAdapter.extract`. Settes bare av betrodd kode. */
+  restricted_context?: true;
 }
 
 /**
@@ -489,7 +491,10 @@ export class LlmExtractionAdapter implements ExtractionAdapter {
     const existingKeys = new Set(existing.map((e) => `${e.type}\u0000${e.subject}`));
     // WP-SECFIX5: eierens tekst leses én gang; tilleggsfeltene lagres og vises sammen med minnet, så de bærer heller ikke verdier eieren ikke skrev.
     const owner = ownerSupport(text);
-    const written = (value: string): boolean => owner.field(value, { strictNumbers: true });
+    const valuesWritten = (value: string): boolean => owner.field(value, { strictNumbers: true });
+    // WP-SECFIX27: bygger konteksten på en begrenset tur, må emne, nøkkelord og entitetsnavn i tillegg være eierens ord.
+    const restricted = context.restricted_context === true;
+    const written = restricted ? (value: string): boolean => owner.field(value, { strictNumbers: true, words: true }) : valuesWritten;
     return parsed.data.candidates.flatMap((c): MemoryCandidate[] => {
       const same = byContent.get(normalizeContent(c.content));
       const type = same?.type ?? c.type;
@@ -500,6 +505,8 @@ export class LlmExtractionAdapter implements ExtractionAdapter {
       // D-428: ADD-kandidater må kunne spores til eierens egne ord i den siste ytringen (ikke assistentens tidligere svar).
       // WP-SECFIX5 (P4b): en kandidat som ikke kan det, forkastes ikke stille og blir ikke aktivt minne: den merkes og går til karantene (forslag eieren kan godkjenne).
       const untraced = c.op !== "INVALIDATE" && !tracedBy(owner, c.content);
+      // WP-SECFIX27: i en slik kontekst beholder bare et faktum som i sin helhet er eierens egne ord sitt nivå. Alt annet lagres strengest (også forslag i karantene).
+      const ownWordsOnly = !restricted || owner.supports(c.content, TRACE_STOPWORDS, { requireAll: true });
       // Et nytt emne med verdier eieren ikke skrev byttes (aldri karantene bare på grunn av emnet); et emne som alt finnes, er skrevet før.
       const storedSubject = existingKeys.has(`${type}\u0000${subject}`) || written(subject) ? subject : neutralSubject(c.content);
       // Tidsuttrykket er «det rå uttrykket eieren brukte», så ordene må også være eierens. Uten et støttet uttrykk beholdes heller ikke ISO-datoen.
@@ -509,7 +516,7 @@ export class LlmExtractionAdapter implements ExtractionAdapter {
       const importance = typeof c.importance === "number" && c.importance >= 1 ? Math.min(10, Math.round(c.importance)) : undefined;
       const entities = (c.entities ?? [])
         .map((e) => ({ kind: e.kind.toLowerCase().slice(0, 40), name: e.name.trim().slice(0, 120) }))
-        .filter((e) => written(e.kind) && written(e.name));
+        .filter((e) => valuesWritten(e.kind) && written(e.name));
       return [{
         space: identity.memory_space_id,
         type,
@@ -525,6 +532,7 @@ export class LlmExtractionAdapter implements ExtractionAdapter {
         ...(typeof c.contradicts === "boolean" ? { contradicts_existing: c.contradicts } : {}),
         ...(entities.length > 0 ? { entities } : {}),
         ...(untraced ? { quarantine_reason: "untraced_to_owner_text" as const } : {}),
+        ...(ownWordsOnly ? {} : { sensitivity_floor: "special" as const }),
         ...(storedSubject !== subject ? { original_subject: c.subject } : {})
       }];
     });
