@@ -9,7 +9,8 @@ import {
  * FI-04: personlig økonomi-lesing (`POST /personal/finance/read`) og finans-låsen mot skyen, mot en ekte api-prosess, ekte Postgres og FakeWorld.
  * Lesingen bruker ingen modell og ingen leverandør; bankradene er sådd (synken som fyller dem er ikke bevist her). Skylåsen bevises på wiren: en hostet OpenAI-modell er
  * satt opp og brukes beviselig (kontroll: både «bruk GPT» og en verktøyrunde), men finanstekst og finansverktøyrunder går aldri dit, heller ikke med eksplisitt
- * overstyring (frase eller `provider`). En oppfølging uten finansord kan gå til skyen, men da som variant UTEN finansmeldingene og svarene på dem (Q-51 D).
+ * overstyring (frase eller `provider`). En oppfølging uten finansord kan gå til skyen, men da som variant UTEN finansmeldingene og svarene på dem (Q-51 D); etter at den lokale
+ * modellen faktisk har lest transaksjonene, går ingen oppfølging dit.
  */
 const flow = defineFlow("FI-04");
 
@@ -191,6 +192,24 @@ describe(`${flow.id} personlig økonomi: kun eierens personlige rom på signert 
     expect(spoken).not.toMatch(/saldo|bankkonto|refusjon|stripe/i);
     expect(calls().filter((c) => c.identity === "gemma-local").length).toBeGreaterThanOrEqual(1);
     expect(wireText(calls().filter((c) => c.identity === "gemma-local"))).toContain(ASK_MARK);
+    // Den lokale modellen LESER faktisk transaksjonene (verktøykall), og svaret gjengir det den fikk se; en oppfølging til skyen får ingenting av det.
+    system.vendors.model.script(
+      { kind: "tool_calls", calls: [{ name: "finance_neonomics__list_bank_transactions", arguments: { bank_account_id: `a-${OWNER_MARK}` } }] },
+      { kind: "reply", text: "Siste transaksjon (sys-fake):", echoLines: [OWNER_MARK] }
+    );
+    const readTurn = await web.chat("vis de siste transaksjonene på bankkontoen min");
+    expect([readTurn.status, (readTurn.body as Record<string, unknown>)["routed"]]).toEqual([200, "model"]);
+    expect(readTurn.text).toContain(`Motpart ${OWNER_MARK}`);
+    await settledCalls();
+    // Med lest bankdata i samtalen går heller ingen oppfølging til skyen (verken en uten finansord eller en vanlig verktøytur), og ingenting av det leste står i noe skykall.
+    const cloudBeforeFollowUp = cloudCalls().length;
+    for (const text of ["kan du forklare det litt nærmere?", "vis filene om boden i Dropbox"]) {
+      const followUp = await web.chat(text);
+      expect([followUp.status, (followUp.body as Record<string, unknown>)["routed"]]).toEqual([200, "model"]);
+      await settledCalls();
+    }
+    expect(cloudCalls().length, "ingen skykall etter bankavlesningen").toBe(cloudBeforeFollowUp);
+    for (const mark of [OWNER_MARK, ASK_MARK]) expect(wireText(cloudCalls()), mark).not.toContain(mark);
     // Den eksplisitte overstyringen avslås med fast årsak; linjen vises før den tillates.
     const refused = "no_eligible_provider: override_sensitivity_blocked: 'openai' er ikke godkjent for sensitivitet SECRET_RESTRICTED";
     const lines = await until("fi04_overstyring_avslatt", async () => {
@@ -201,7 +220,7 @@ describe(`${flow.id} personlig økonomi: kun eierens personlige rom på signert 
     system.allowStderr({ msg: "pcfix2_restricted_turn_no_local_model", match: { error: refused }, reason: "eksplisitt skyoverstyring på finanstekst skal avslås, og api-et logger avslaget" });
   }, 90_000);
 
-  flow.tenantProbe("tenant b nektes eierruten og ser ingen av eierens rader; eierens data og bankmerker står aldri i noen modellforespørsel", async () => {
+  flow.tenantProbe("tenant b nektes eierruten og ser ingen av eierens rader; bankmerker når aldri en skymodell, og andre tenanters og rom sine aldri noen modell", async () => {
     const res = await read(bWeb, "accounts", grantOf(bWeb));
     expect([res.status, (res.body as Record<string, unknown>)["error"]]).toEqual([403, "owner_required"]);
     expect(res.text).not.toContain(OWNER_MARK);
@@ -216,7 +235,8 @@ describe(`${flow.id} personlig økonomi: kun eierens personlige rom på signert 
     const report = await system.rows.isolationReport([owner.tenantId, tenantB.tenantId]);
     expect(report.violations).toEqual([]);
     expect(report.populated).toContain("bank_accounts");
-    for (const mark of [OWNER_MARK, BUSINESS_MARK, B_MARK]) expect(wireText(calls()), mark).not.toContain(mark);
+    for (const mark of [OWNER_MARK, BUSINESS_MARK, B_MARK]) expect(wireText(cloudCalls()), mark).not.toContain(mark);
+    for (const mark of [BUSINESS_MARK, B_MARK]) expect(wireText(calls()), mark).not.toContain(mark);
     expect(await system.startupFailures()).toEqual([]);
     await system.assertClean();
   });

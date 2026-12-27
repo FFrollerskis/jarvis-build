@@ -200,7 +200,9 @@ describe(`${flow.id} betalings-webhooks: signatur, statusmapping og tilstand for
     const vippsBody = vippsEvent("vipps-sys-fi02-neg", "TERMINATED");
     const neonomicsBody = neonomicsEvent("neo-sys-fi02-neg", "ACSC");
     const wallesterBody = wallesterEvent("authorization", "auth-sys-fi02-neg", "wl-card-sys-fi02-neg", "approved");
-    const wrong = `${secrets.stripe}x`;
+    // Feil verdi med SAMME lengde som den riktige, så en kontroll som bare sammenligner lengden også feller testen.
+    const sameLengthWrong = (value: string): string => `${value.slice(0, -1)}${value.endsWith("x") ? "y" : "x"}`;
+    const wrong = sameLengthWrong(secrets.stripe);
     const attempts: Array<readonly [string, Provider, string, Record<string, string>, number, string]> = [
       ["stripe uten signatur", "stripe", stripeBody, {}, 400, "invalid_signature"],
       ["stripe med feil hemmelighet", "stripe", stripeBody, stripeHeaders(stripeBody, wrong), 400, "invalid_signature"],
@@ -209,9 +211,9 @@ describe(`${flow.id} betalings-webhooks: signatur, statusmapping og tilstand for
       ["vipps med feil hemmelighet", "vipps", vippsBody, vippsHeaders(vippsBody, wrong), 401, "invalid_signature"],
       ["vipps med endret kropp", "vipps", vippsBody.replace("TERMINATED", "AUTHORIZED"), vippsHeaders(vippsBody), 401, "invalid_signature"],
       ["neonomics uten nøkkel", "neonomics", neonomicsBody, {}, 401, "invalid_api_key"],
-      ["neonomics med feil nøkkel", "neonomics", neonomicsBody, neonomicsHeaders(`${secrets.neonomics}x`), 401, "invalid_api_key"],
+      ["neonomics med feil nøkkel", "neonomics", neonomicsBody, neonomicsHeaders(sameLengthWrong(secrets.neonomics)), 401, "invalid_api_key"],
       ["wallester uten autentisering", "wallester", wallesterBody, {}, 401, "invalid_basic_auth"],
-      ["wallester med feil passord", "wallester", wallesterBody, wallesterHeaders(`${secrets.wallesterPassword}x`), 401, "invalid_basic_auth"]
+      ["wallester med feil passord", "wallester", wallesterBody, wallesterHeaders(sameLengthWrong(secrets.wallesterPassword)), 401, "invalid_basic_auth"]
     ];
     for (const [label, provider, body, headers, status, error] of attempts) {
       const answer = await send(provider, body, headers);
