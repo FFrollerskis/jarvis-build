@@ -298,7 +298,9 @@ describe("A-M1: kaller-vakten mot `required`-handlinger uten nøkkel", () => {
     expect(sites.length).toBeGreaterThan(80);
     expect(sites.some((s) => !s.dynamic)).toBe(true);
     expect(sites.some((s) => s.dynamic)).toBe(true);
-    expect(sites.filter((s) => s.file === "apps/api/src/main.ts" && s.tool === "telegram" && s.action === "notify").length).toBeGreaterThanOrEqual(2);
+    expect(sites.filter((s) => s.file === "apps/api/src/main.ts" && s.tool === "telegram" && s.action === "notify").length).toBeGreaterThanOrEqual(1);
+    // WP-MC9: finansavstemmingens varsel er flyttet fra main.ts hit
+    expect(sites.filter((s) => s.file === "apps/api/src/finance-alert-notifier.ts" && s.tool === "telegram" && s.action === "notify")).toHaveLength(1);
     // DA-2: vertsskriptene er med (før: `scripts/` ble aldri skannet).
     expect(sites.filter((s) => s.file.includes("/scripts/")).length).toBeGreaterThan(10);
     expect(sites.some((s) => s.file === "modules/tool-gateway/scripts/live-verify.ts" && s.tool === "telegram" && s.action === "notify")).toBe(true);
