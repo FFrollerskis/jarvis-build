@@ -68,7 +68,9 @@ const JARVIS_CORE_NAMESPACES = new Set([
   "business", "support", "contract", "agreements", "growth", "consent", "finance", "finance_spend", "product", "operations",
   "governance", "situations", "executive", "owner_controls", "memory", "knowledge", "tasks", "incidents", "conversation_graph", "self_modification", "run_rate",
   // WP-E1: Jarvis' EGEN Postgres (drift/diagnostikk mot kjernedatabasen på NAS-en) - ingen ekstern leverandør og ingen utgående nettverkstrafikk.
-  "postgres_ops"
+  "postgres_ops",
+  // WP-EV4: eval-laboratoriet (Jarvis' egne tabeller; modellkallene går gjennom ModelGateway, ikke via dette navnerommet).
+  "eval_lab"
 ]);
 const FINANCIAL_NAMESPACES = /^(finance|finance_[a-z]+)$/;
 
@@ -97,7 +99,9 @@ export const OWNER_ONLY_NAMESPACES: ReadonlySet<string> = new Set([
   // WP-G1 (UA-7, D-463): utgående kommunikasjon til tredjepart (egen felles policy, journal og konto-allowlist) - eier-eksklusivt, aldri en modellflate.
   "comms",
   // WP-G2 (D-464, UA-8): bilhandlingene (`car`) - eier-eksklusivt, aldri på en modellflate.
-  "car"
+  "car",
+  // WP-EV4: eval-laboratoriet - eierens gullstandard, merking og dommer; en modell kan aldri lese, merke eller dømme.
+  "eval_lab"
 ]);
 
 const PAID_MEDIA = new Set(["openai_images", "runway", "kling", "google_veo", "higgsfield"]);
