@@ -170,7 +170,7 @@ describe("rask rutevakt: den ekte server.ts mot rutefixturen", () => {
     expect(code.filter((key) => !fixtureKeys.has(key))).toEqual([]);
     expect([...fixtureKeys].filter((key) => !code.includes(key))).toEqual([]);
     expect(code.length).toBe(fixtureKeys.size);
-    expect(fixtureKeys.size).toBe(86);
+    expect(fixtureKeys.size).toBe(87);
   });
 
   it("antall forekomster av rutetokenene i server.ts er pinnet (en stilendring i rutingen flytter minst ett tall)", () => {
@@ -214,10 +214,11 @@ describe("rask rutevakt: den ekte server.ts mot rutefixturen", () => {
     { id: "V11", code: '  if (\n    req.method === "POST" &&\n    url.pathname === "/sys-probe-v11"\n  ) { return json(res, 200, { ok: true }); }\n', literal: "/sys-probe-v11", fast: true, note: "betingelse over flere linjer" },
     { id: "V12", code: '  if (req.method === "GET" && req.url === "/sys-probe-v12") { return json(res, 200, { ok: true }); }\n', literal: "/sys-probe-v12", fast: true, note: "req.url" },
     { id: "V13", code: '  COMMS_WEBHOOK_ROUTES.set("/webhooks/comms/sys-probe-v13", COMMS_WEBHOOK_ROUTES.get("/webhooks/comms/slack")!);\n', literal: "/webhooks/comms/sys-probe-v13", fast: true, note: "Map.set etter konstruksjon" },
-    { id: "V14", module: { file: "vision-routes.ts", append: '\n  if (path === "/vision/sys-probe-v14" && req.method === "POST") {}\n' }, literal: "/vision/sys-probe-v14", fast: false, note: "ny rute inne i en delegert modul (kjent hull for den raske vakten; alle delegerte moduler er umonterte i baseline)" },
+    { id: "V14", module: { file: "vision-routes.ts", append: '\n  if (path === "/vision/sys-probe-v14" && req.method === "POST") {}\n' }, literal: "/vision/sys-probe-v14", fast: false, note: "ny rute inne i en delegert modul (kjent hull for den raske vakten; modulene utenfor MOUNTED_PREFIXES er umonterte i baseline)" },
     { id: "V15", module: { file: "personal-routes.ts", append: '\n  if (url.pathname === "/personal/sys-probe-v15") {}\n' }, literal: "/personal/sys-probe-v15", fast: false, note: "som V14, i personal-routes" },
     { id: "V16", code: '  if (url.pathname.startsWith("/sys-new-module/")) { return json(res, 200, { ok: true }); }\n', literal: "/sys-new-module/", fast: true, note: "nytt delegert prefiks (høylytt: ukjent prefiks)" },
-    { id: "V17", code: '  if (req.method === "GET" && url.pathname === "/sys-probe-v17") { return json(res, 200, { ok: true }); }\n', literal: "/sys-probe-v17", fast: true, note: "kontroll: den vanlige stilen trekkeren forstår" }
+    { id: "V17", code: '  if (req.method === "GET" && url.pathname === "/sys-probe-v17") { return json(res, 200, { ok: true }); }\n', literal: "/sys-probe-v17", fast: true, note: "kontroll: den vanlige stilen trekkeren forstår" },
+    { id: "V18", module: { file: "tool-ledger-routes.ts", append: '\n  if (path === "/tool-ledger/sys-probe-v18") {}\n' }, literal: "/tool-ledger/sys-probe-v18", fast: true, note: "ny rute inne i en montert delegert modul (MOUNTED_PREFIXES)" }
   ];
 
   for (const variant of VARIANTS) {
