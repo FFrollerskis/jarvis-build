@@ -64,7 +64,8 @@ const audits = async (type: string, tool: string): Promise<Array<{ decision: str
 
 const EXCHANGE = "https://auth.example.com/oauth2/token";
 const API = "https://api.example.com/v1/things";
-type ExchangeMode = "ok" | "reset" | "timeout" | "503" | "hang";
+type ExchangeMode = "ok" | "reset" | "timeout" | "503" | "hang" | "hang-reset";
+const reset = (): Error => Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) });
 interface World { exchange: ExchangeMode; api: "ok" | "hang"; posts: number; release: () => void }
 
 /** Etterlikning av leverandøren: `EXCHANGE` er token-endepunktet, `API` selve handlingen. `hang` på token-endepunktet slippes av `release()`. */
@@ -74,10 +75,14 @@ function vendorWorld(): World {
   const world: World = { exchange: "ok", api: "ok", posts: 0, release };
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit): Promise<Response> => {
     if (url === EXCHANGE) {
-      if (world.exchange === "reset") throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) });
+      if (world.exchange === "reset") throw reset();
       if (world.exchange === "timeout") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
       if (world.exchange === "503") return new Response("{}", { status: 503 });
-      if (world.exchange === "hang") await gate;
+      if (world.exchange === "hang" || world.exchange === "hang-reset") {
+        const fail = world.exchange === "hang-reset";
+        await gate;
+        if (fail) throw reset();
+      }
       return new Response(JSON.stringify({ access_token: "test-access", expires_in: 3600 }), { status: 200 });
     }
     world.posts += 1;
@@ -186,6 +191,51 @@ it("to samtidige kall venter på samme token-henting: begge stopper uten å vær
   world.release();
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(world.posts).toBe(0);
+});
+
+it.each(["den som ikke har sendt venter først", "avsenderen venter først"] as const)("to kall deler en token-henting som brytes (%s): den som har sendt er ukjent og sperres, den andre ikke", async (order) => {
+  const world = vendorWorld();
+  const cache = tokenCache();
+  let proceed: () => void = () => undefined;
+  const allowed = new Promise<void>((resolve) => { proceed = resolve; });
+  let sent: () => void = () => undefined;
+  const posted = new Promise<void>((resolve) => { sent = resolve; });
+  const slow = { timeout_ms: 5_000 };
+  const g = gateway([
+    def("s32a-share-sent", "C", {
+      invoke: async () => {
+        const first = await send(await cache.get("refresh-1"));
+        sent();
+        await allowed;
+        await cache.get("refresh-2");
+        return first;
+      }
+    }, slow),
+    def("s32a-share-nosend", "C", { invoke: async () => send(await cache.get("refresh-2")) }, slow)
+  ]);
+  const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 30));
+  const sender = run(g, "s32a-share-sent", "share-1");
+  await posted;
+  world.exchange = "hang-reset";
+  let other: ReturnType<typeof run>;
+  if (order === "den som ikke har sendt venter først") {
+    other = run(g, "s32a-share-nosend", "share-2");
+    await settle();
+    proceed();
+  } else {
+    proceed();
+    await settle();
+    other = run(g, "s32a-share-nosend", "share-2");
+  }
+  await settle();
+  world.release();
+  const [withSend, withoutSend] = await Promise.all([sender, other]);
+  expect(withSend).toEqual({ ok: false, reason: "tool_failed:outcome_unknown:transport_reset" });
+  expect((await rows("s32a-share-sent"))[0]).toMatchObject({ status: "unverified" });
+  expect(reasonOf(withoutSend)).toMatch(/^tool_failed:/);
+  expect(isUnconfirmedOutcomeReason(reasonOf(withoutSend))).toBe(false);
+  expect((await rows("s32a-share-nosend"))[0]).toMatchObject({ status: "failed" });
+  expect(world.posts).toBe(1);
 });
 
 describe("etter at noe er sendt er utfallet fortsatt ukjent", () => {

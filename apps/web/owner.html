@@ -962,7 +962,7 @@
     area.className = "form-msg error";
     area.textContent = "";
     const preview = action.preview_action ? actionById(surface, action.preview_action) : null;
-    area.appendChild(el("span", { text: "Utfall ukjent: forespørselen ble sendt i rommet «" + room + "», men utfallet er ikke bekreftet (svaret uteble, var uleselig, eller utførelsen kunne ikke bekreftes). Kontroller tilstanden i det rommet" + (preview ? " under «" + preview.label_no + "» (Oppdater)" : "") + " før du prøver igjen. Handlingen er låst til du har kontrollert den. " }));
+    area.appendChild(el("span", { text: "Utfall ukjent: forespørselen ble sendt i rommet «" + room + "», men utfallet er ikke bekreftet (svaret uteble, var uleselig, eller utførelsen kunne ikke bekreftes). Kontroller tilstanden i det rommet" + (preview ? " under «" + preview.label_no + "» (Oppdater)" : "") + " før du prøver igjen. Handlingen er låst til du har kontrollert den. Et likt forsøk kan være sperret til det er avklart under «Uavklarte handlinger» i dashbordet. " }));
     const dismiss = el("button", { class: "btn small", text: "Jeg har kontrollert tilstanden", attrs: { type: "button" } });
     dismiss.addEventListener("click", () => {
       delete locked[action.id];

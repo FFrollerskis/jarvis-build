@@ -33,7 +33,7 @@ Ingen ved utrulling.
 
 1. Se hos leverandøren (eller i tjenesten) om den faktisk skjedde.
 2. Åpne dashbordet, avsnittet **«Uavklarte handlinger»** (lenken «Uavklart» i menyen). Hvert kort viser verktøy.handling, status, alder, eventuell referanse hos tjenesten og hvordan det kan angres.
-3. Trykk **«Jeg har sjekket: utført»** eller **«Jeg har sjekket: ikke utført»**. Knappene sender `provider_checked: true`; trykk derfor bare etter at du har sjekket.
+3. Trykk **«Jeg har sjekket: utført»** eller **«Jeg har sjekket: ikke utført»**. Knappene sender `provider_checked: true`; trykk derfor bare etter at du har sjekket. «Ikke utført» spør en gang til (verktøy.handling og alder), for valget kan ikke angres og handlingen kan da kjøres på nytt; avbryter du, sendes ingenting.
 4. Etter «ikke utført» kan handlingen kjøres igjen. Etter «utført» svarer et likt kall som allerede utført.
 
 Grenser: klasse C/D krever en enhetssignert økt (web, desktop, api eller mobil); uten den sier siden det, og ingenting er endret. En rad som står «startet, men aldri fullført» kan avgjøres først 10 minutter etter start. Køen viser bare `unverified`, `unknown_outcome`, `needs_resolution` og gamle `reserved`-rader; en trygg idempotent handling som står `failed` er ikke sperret og vises ikke. Samme ruter kan brukes direkte (`/tool-ledger/queue`, `/tool-ledger/resolve`).

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runWithCallSignal } from "@jarvis/tool-gateway";
+import { isFromNonMutatingCall, runWithCallSignal, withNoMutationEffect } from "@jarvis/tool-gateway";
+import { FikenApiError, fikenAccessToken } from "../src/fiken-transport.ts";
 import { FikenTransport, NeonomicsTransport, VippsTransport, resetFikenAccessTokenCache } from "../src/index.ts";
 import { classifyProviderFailure } from "../src/submit-guard.ts";
 
@@ -65,6 +66,55 @@ describe.each(calls)("%s: token-hentingen feiler", (_name, call) => {
     expect(classifyProviderFailure(await outcome)).toBe("not_executed");
     expect(mutations).toBe(0);
   });
+});
+
+it("to fiken-kall som deler en utveksling får hver sin merkede kopi av feilen, uten kobling tilbake til den delte", async () => {
+  let exchanges = 0;
+  let release = (): void => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  vi.stubGlobal("fetch", async (): Promise<Response> => {
+    exchanges += 1;
+    await gate;
+    throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) });
+  });
+  const waiting = [1, 2].map(() => failureOf(() => fikenAccessToken(fixtureToken("refresh", "1"))));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  release();
+  const [first, second] = await Promise.all(waiting);
+  expect(exchanges).toBe(1);
+  expect(first).not.toBe(second);
+  for (const err of [first, second]) {
+    expect(err).toBeInstanceOf(TypeError);
+    expect(err).toMatchObject({ message: "fetch failed", cause: { message: "read ECONNRESET", code: "ECONNRESET" } });
+    expect(isFromNonMutatingCall(err)).toBe(true);
+    expect(classifyProviderFailure(err)).toBe("not_executed");
+  }
+});
+
+it("merking endrer aldri originalen, og kopien beholder klasse, egne felt og melding", () => {
+  const shared = new FikenApiError("fiken_api_error_503", 503, true);
+  const marked = withNoMutationEffect(shared);
+  expect(marked).not.toBe(shared);
+  expect(isFromNonMutatingCall(shared)).toBe(false);
+  expect(isFromNonMutatingCall(marked)).toBe(true);
+  expect(marked).toBeInstanceOf(FikenApiError);
+  expect(marked).toMatchObject({ message: "fiken_api_error_503", httpStatus: 503, retryable: true });
+  expect((marked as Error).stack).toBe(shared.stack);
+  const timedOut = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  const copy = withNoMutationEffect(timedOut);
+  expect(copy).not.toBe(timedOut);
+  expect(copy).toBeInstanceOf(DOMException);
+  expect(copy).toMatchObject({ name: "TimeoutError", message: timedOut.message });
+  expect(isFromNonMutatingCall(copy)).toBe(true);
+  expect(isFromNonMutatingCall(timedOut)).toBe(false);
+  const frozen = Object.freeze(new Error("boom"));
+  expect(isFromNonMutatingCall(withNoMutationEffect(frozen))).toBe(true);
+  // Kallets egen avbruddsårsak deles aldri: den merkes på stedet, så den som fanger den kjenner den igjen.
+  const controller = new AbortController();
+  const own = new Error("tool_timeout");
+  controller.abort(own);
+  expect(runWithCallSignal(controller.signal, () => withNoMutationEffect(own))).toBe(own);
+  expect(isFromNonMutatingCall(own)).toBe(true);
 });
 
 it("kontroll: 5xx på selve pengekallet er fortsatt ukjent", async () => {

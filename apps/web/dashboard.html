@@ -1924,6 +1924,8 @@
       button.className = "btn small";
       button.setAttribute("data-ledger-resolution", resolution);
       button.setAttribute("data-ledger-key", entry.idempotency_key);
+      button.setAttribute("data-ledger-what", entry.tool_id + "." + entry.action);
+      button.setAttribute("data-ledger-age", String(entry.age_minutes));
       button.textContent = label;
       card.appendChild(button);
       card.appendChild(document.createTextNode(" "));
@@ -1955,9 +1957,11 @@
   unresolvedEl.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-ledger-resolution]");
     if (!btn) return;
+    const resolution = btn.dataset.ledgerResolution;
+    // «Ikke utført» åpner for en ny kjøring og kan ikke angres: eieren bekrefter. Avbryt sender ingenting.
+    if (resolution === "not_executed" && !confirm("Merke " + btn.dataset.ledgerWhat + " (startet for " + btn.dataset.ledgerAge + " min siden) som ikke utført?\n\nDet kan ikke angres, og handlingen kan da kjøres på nytt.")) return;
     btn.disabled = true;
     unresolvedResultEl.textContent = "";
-    const resolution = btn.dataset.ledgerResolution;
     // Knappeteksten er eierens uttrykkelige bekreftelse på at tjenesten er sjekket.
     ledgerCall("/tool-ledger/resolve", { idempotency_key: btn.dataset.ledgerKey, resolution, provider_checked: true })
       .then((data) => {

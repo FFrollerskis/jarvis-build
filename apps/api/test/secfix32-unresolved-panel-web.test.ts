@@ -42,8 +42,9 @@ const entry = (over: Record<string, unknown> = {}) => ({
   reason: "postcondition_unverified:tool_timeout_outcome_unknown", external_id: "ref-9", executed_at: "2026-12-28T10:00:00Z", reconciled_at: null, age_minutes: 4, recovery: "reopen_task", ...over
 });
 
-function panel(replies: Record<string, Reply[]>) {
+function panel(replies: Record<string, Reply[]>, answer = true) {
   const sent: Sent[] = [];
+  const asked: string[] = [];
   const list = new FakeEl();
   const result = new FakeEl();
   const summary: { unresolved?: number | null } = {};
@@ -54,6 +55,7 @@ function panel(replies: Record<string, Reply[]>) {
       createTextNode: (text: string) => { const e = new FakeEl(); e.textContent = text; return e; }
     },
     ensureGrant: async () => ({ grant_token: "g" }),
+    confirm: (message: string): boolean => { asked.push(message); return answer; },
     fetch: async (url: string, init: { body: string }) => {
       sent.push({ url, body: JSON.parse(init.body) as Record<string, unknown> });
       const reply = replies[url]?.shift() ?? { status: 500, body: {} };
@@ -65,7 +67,7 @@ function panel(replies: Record<string, Reply[]>) {
   vm.runInContext(code, context);
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
   return {
-    sent, list, result, summary,
+    sent, asked, list, result, summary,
     async load(): Promise<void> { await vm.runInContext("loadUnresolved()", context); },
     async click(label: string): Promise<FakeEl> {
       const button = list.find((e) => e.textContent === label && "data-ledger-resolution" in e.attrs)[0];
@@ -115,6 +117,24 @@ describe("panelet «Uavklarte handlinger»", () => {
     expect(p.sent[1]).toEqual({ url: "/tool-ledger/resolve", body: { grant_token: "g", idempotency_key: "key-1", resolution, provider_checked: true } });
     expect(p.result.textContent).toBe(message);
     expect(p.sent.map((s) => s.url)).toEqual(["/tool-ledger/queue", "/tool-ledger/resolve", "/tool-ledger/queue"]);
+  });
+
+  it("«ikke utført» spør først, med handling og alder; avbryter eieren, sendes ingenting", async () => {
+    const p = panel({ "/tool-ledger/queue": [queue(entry())] }, false);
+    await p.load();
+    const button = await p.click("Jeg har sjekket: ikke utført");
+    expect(p.asked).toEqual(["Merke todoist.close_task (startet for 4 min siden) som ikke utført?\n\nDet kan ikke angres, og handlingen kan da kjøres på nytt."]);
+    expect(p.sent).toHaveLength(1);
+    expect(button.disabled).toBe(false);
+    expect(p.result.textContent).toBe("");
+  });
+
+  it("«utført» sendes uten ekstra spørsmål", async () => {
+    const p = panel({ "/tool-ledger/queue": [queue(entry()), queue()], "/tool-ledger/resolve": [resolved()] }, false);
+    await p.load();
+    await p.click("Jeg har sjekket: utført");
+    expect(p.asked).toEqual([]);
+    expect(p.sent[1]?.body).toMatchObject({ resolution: "executed" });
   });
 
   it("step-up: ingenting er endret, og knappen kan brukes igjen", async () => {

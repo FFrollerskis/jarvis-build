@@ -1,6 +1,6 @@
 import { currentCallSignal, throwIfAborted } from "./call-signal.ts";
 import { currentEffectFrame, runAsAuthentication } from "./nested-outcome.ts";
-import { markNoMutationEffect } from "./transport-errors.ts";
+import { withNoMutationEffect } from "./transport-errors.ts";
 
 /** Gatewayens årsakskode når fristen gikk ut i et innloggingssteg før noe var sendt: en vanlig feil (ikke utført), aldri «ukjent». */
 export const LOGIN_TIMEOUT_REASON = "login_timeout";
@@ -24,8 +24,8 @@ export async function authenticationStep<T>(run: () => Promise<T>): Promise<T> {
     throwIfAborted(signal);
     return value;
   } catch (err) {
-    if (frame?.effectPossible !== true) markNoMutationEffect(err);
-    throw err;
+    // Merket settes på en EGEN kopi: feilen kan deles med kall som venter på samme henting og allerede har sendt noe.
+    throw frame?.effectPossible === true ? err : withNoMutationEffect(err);
   } finally {
     signal?.removeEventListener("abort", onAbort);
   }
