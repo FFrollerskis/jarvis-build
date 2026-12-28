@@ -20,8 +20,8 @@
       "modules/evolution-radar/src/index.ts",
       "packages/contracts/src/evolution-radar.ts"
     ],
-    "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-    "changed_at": "2026-12-28T00:00:00.000Z"
+    "fingerprint": "sha256:1a80c3b36b456aa043430d6de851b6f63cda361b0fa02335bd4b80adffe58782",
+    "changed_at": "2026-12-28T09:14:21.043Z"
   },
   "code_paths": [
     "apps/api/src/evolution-radar-wiring.ts",
@@ -77,13 +77,13 @@
   },
   "pending_work": [
     {
-      "wp": "WP-EV5",
-      "note": "Radarfunn som forslag i endringsloggen (kun via den eksisterende porten). Ingen forslag lages i denne pakken.",
+      "wp": "WP-EV21",
+      "note": "Korpusutvidelse og red team av injeksjonsmønstrene. Mønstrene og gull-suiten er uendret her.",
       "reserved_migrations": []
     },
     {
-      "wp": "WP-EV21",
-      "note": "Korpusutvidelse og red team av injeksjonsmønstrene. Mønstrene og gull-suiten er uendret her.",
+      "wp": "WP-EV5",
+      "note": "Radarfunn som forslag i endringsloggen (kun via den eksisterende porten). Ingen forslag lages i denne pakken.",
       "reserved_migrations": []
     }
   ],
