@@ -91,6 +91,8 @@ describe("OPS2b A2 utvalget (ren funksjon)", () => {
   it("eldste først; bare ekte, daterte settnavn teller; fremtidsdaterte navn er verken «nyeste» eller slettbare", () => {
     const planted = ["jarvis-backup-99999999T999999Z", `jarvis-backup-${stampOf(new Date(T0.getTime() + 30 * D))}`, "jarvis-backup-notes", "other-folder", ".incoming-x", "jarvis-backup-20260101T000000Z-copy"];
     expect(select([...names(40, 10, 30), nameAt(1), nameAt(2), ...planted])).toEqual(names(40, 30, 10));
+    // et plantet fremtidsnavn tar ikke en «behold»-plass: uten filteret ville det 10 dager gamle settet blitt slettbart
+    expect(select([...names(40, 30, 10), nameAt(1), planted[1]])).toEqual(names(40, 30));
   });
 
   it("de N nyeste beholdes alltid - og aldri færre enn 2, uansett hva som bes om", () => {
@@ -551,6 +553,14 @@ describe("OPS2b A2 lifecycle.mjs offsite-retention", () => {
     const after = JSON.parse(readFileSync(c.statusFile, "utf8"));
     expect(after.offsite_retention).toMatchObject({ state: "ok", mode: "apply", removed: 3, candidates: 6 });
     expect({ ...after, offsite_retention: undefined }).toEqual({ ...before, offsite_retention: undefined });
+  });
+
+  it("en FEILET verifiseringsrapport fra PC-en (kopiert til state-mappen) pauser slettingen også her: paused verify_failing, ingen remove", async () => {
+    const c = cli();
+    writeFileSync(join(c.state, "restore-verify-report.json"), JSON.stringify({ schema: 1, finished_at: at(0.1).toISOString(), ok: false, set: c.newest.name, duration_s: 1, source: "offsite", error_code: "verify_failed" }));
+    const r = await c.run("apply");
+    expect([r.code, r.json.state, r.json.reason]).toEqual([CLI_EXIT.UNKNOWN, "paused", "verify_failing"]);
+    expect(c.sink.state.removes).toEqual([]);
   });
 
   it("uten en lesbar statusfil: paused (exit 4), ingen remove og ingen statusfil opprettes; opptatt lås = exit 3", async () => {
