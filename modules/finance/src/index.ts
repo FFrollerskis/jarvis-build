@@ -32,6 +32,7 @@ export * from "./banking-service.ts";
 export * from "./neonomics-tool-transport.ts";
 export * from "./neonomics-sweep.ts";
 export * from "./card-types.ts";
+export * from "./wallester-amount.ts";
 export * from "./wallester-transport.ts";
 export * from "./wallester-webhook.ts";
 export * from "./card-service.ts";

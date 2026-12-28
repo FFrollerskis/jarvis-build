@@ -14,6 +14,11 @@ export function wallesterAmountUnit(configured: string | undefined): WallesterAm
   return configured?.trim() === "major" ? "major" : "minor";
 }
 
+/** `JARVIS_WALLESTER_ENVIRONMENT`: bare et uttrykkelig «sandbox» er sandkasse (uten verdi kreves en satt beløpsenhet før en grense skrives). */
+export function wallesterEnvironment(configured: string | undefined): "sandbox" | "production" {
+  return configured === "sandbox" ? "sandbox" : "production";
+}
+
 /** `null` = kortgrenser kan skrives hos leverandøren. Uten verdi går det bare i sandkassen (så enheten kan prøves); en ugyldig verdi går aldri. */
 export function wallesterWriteRefusal(configured: string | undefined, environment: "sandbox" | "production"): WallesterAmountUnitDenyCode | null {
   const value = configured?.trim() ?? "";

@@ -45,7 +45,7 @@ import { OperationsService, OperationsTransport } from "@jarvis/operations";
 import {
   FinanceService, FinanceTransport, SpendService, SpendTransport, StripeFinanceTransport, VippsFinanceTransport,
   BankingService, NeonomicsFinanceTransport,
-  CardService, WallesterFinanceTransport, createRsaJwtSigner, FinanceReconciliationService,
+  CardService, WallesterFinanceTransport, createRsaJwtSigner, wallesterEnvironment, FinanceReconciliationService,
   type WallesterCredentials, type WallesterCredentialsProvider,
   type NeonomicsCredentials, type NeonomicsCredentialsProvider,
   type FikenCredentials, type FikenCredentialsProvider, type StripeCredentials, type StripeCredentialsProvider,
@@ -455,8 +455,7 @@ const wallesterCredentialsProvider: WallesterCredentialsProvider = {
     return {
       baseUrl, apiKey, accountId,
       sign: createRsaJwtSigner(privateKeyPem),
-      // WP-SECFIX34: se main.ts - bare et uttrykkelig «sandbox» regnes som sandkasse.
-      environment: process.env["JARVIS_WALLESTER_ENVIRONMENT"] === "sandbox" ? "sandbox" : "production"
+      environment: wallesterEnvironment(process.env["JARVIS_WALLESTER_ENVIRONMENT"])
     };
   }
 };

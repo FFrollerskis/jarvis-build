@@ -671,7 +671,8 @@ export class CardService {
          sync_state = CASE
            WHEN $15 THEN $16
            WHEN $17 AND sync_state = 'pending' AND requested_transaction_limit_ore IS NOT DISTINCT FROM applied_transaction_limit_ore AND requested_daily_limit_ore IS NOT DISTINCT FROM applied_daily_limit_ore
-             AND requested_weekly_limit_ore IS NOT DISTINCT FROM applied_weekly_limit_ore AND requested_monthly_limit_ore IS NOT DISTINCT FROM applied_monthly_limit_ore THEN 'applied'
+             AND requested_weekly_limit_ore IS NOT DISTINCT FROM applied_weekly_limit_ore AND requested_monthly_limit_ore IS NOT DISTINCT FROM applied_monthly_limit_ore
+             AND requested_atm_enabled = $12::boolean AND requested_online_enabled = $13::boolean AND requested_contactless_enabled = $14::boolean THEN 'applied'
            WHEN NOT $17 AND sync_state <> 'rejected' THEN 'pending'
            ELSE sync_state END,
          applied_at = now(), updated_at = now()

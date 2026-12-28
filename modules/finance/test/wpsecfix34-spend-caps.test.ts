@@ -15,7 +15,7 @@ import { CardService, type UpdateSpendPolicyInput, type WallesterCredentials } f
 import { FinanceService } from "../src/service.ts";
 import { FinancePayoutCapError, createAdSpendCapPort, exposureFrames, exposureIncrease, judgePayoutCap, judgePayoutCaps, minFrames } from "../src/index.ts";
 import { classifyProviderFailure } from "../src/submit-guard.ts";
-import { wallesterAmountUnit, wallesterWriteRefusal } from "../src/wallester-amount.ts";
+import { wallesterAmountUnit, wallesterEnvironment, wallesterWriteRefusal } from "../src/wallester-amount.ts";
 import {
   WallesterApiError, WallesterTransport, createRsaJwtSigner,
   type CreateWallesterCardInput, type WallesterAccountBalance, type WallesterAuthorizationObject, type WallesterCardLimitsApplied, type WallesterCardLimitsInput,
@@ -94,7 +94,9 @@ class CardGateway implements WallesterGateway {
   updateCardLimits(_id: string, limits: WallesterCardLimitsInput, _currency?: string, scope = "all"): Promise<WallesterCardLimitsApplied> {
     this.pushes.push(limits);
     this.scopes.push(scope);
-    return this.updateImpl(limits);
+    const answer = this.updateImpl(limits);
+    // Som den ekte transporten: en ren sikkerhets-push har intet grense-ekko.
+    return scope === "security" ? answer.then((r) => ({ ...r, transactionLimitOre: null, dailyLimitOre: null, weeklyLimitOre: null, monthlyLimitOre: null })) : answer;
   }
   private nope(): never { throw new Error("not_used_in_this_test"); }
   getCard(): Promise<WallesterCardObject> { return this.nope(); }
@@ -453,6 +455,20 @@ describe("update_spend_policy: økningen teller, senking teller ikke", () => {
     expect((failed as { limitsApplied?: boolean }).limitsApplied).toBeUndefined();
   });
 
+  it("den ekte transporten sender bare den delen det bes om, og bekrefter bare den", async () => {
+    const limits: WallesterCardLimitsInput = { transactionLimitOre: null, dailyLimitOre: 300, weeklyLimitOre: null, monthlyLimitOre: null, atmEnabled: false, onlineEnabled: true, contactlessEnabled: true };
+    const transport = new WallesterTransport(creds.baseUrl, creds.apiKey, creds.sign, creds.accountId);
+    const paths: string[] = [];
+    const echo = (url: string): string => (url.endsWith("/security") ? JSON.stringify({ withdrawal_enabled: false, internet_purchase_enabled: true, contactless_enabled: true }) : JSON.stringify({ daily_purchase: 300 }));
+    vi.stubGlobal("fetch", async (url: string) => { paths.push(String(url).split("/").at(-1)!); return new Response(echo(String(url)), { status: 200 }); });
+    await expect(transport.updateCardLimits("wc-1", limits, "NOK", "security")).resolves.toMatchObject({ confirmed: true });
+    await expect(transport.updateCardLimits("wc-1", limits, "NOK", "limits")).resolves.toMatchObject({ confirmed: true, dailyLimitOre: 300 });
+    expect(paths).toEqual(["security", "limits"]);
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 400 }));
+    const failed = await transport.updateCardLimits("wc-1", limits, "NOK", "security").catch((err: unknown) => err);
+    expect((failed as { limitsApplied?: boolean }).limitsApplied).toBeUndefined();
+  });
+
   it("legitimasjonen mangler ved endringen: intet sendt, reservasjonen frigis", async () => {
     const tenant = await freshTenant("nocreds");
     const w = world(tenant);
@@ -742,9 +758,10 @@ describe("strammere går alltid, og et ubekreftet løft blir aldri grunnlag elle
     const tenant = await freshTenant("perkjop");
     const w = world(tenant);
     const id = await submitted(w, { day: 100, tx: 50 });
+    await update(w, id, { requested_daily_limit_ore: 90 });
     await update(w, id, { requested_transaction_limit_ore: null });
     expect(w.gw.pushes.at(-1)).toMatchObject({ transactionLimitOre: null });
-    expect(await policyRow(id)).toMatchObject({ requested_transaction_limit_ore: "50" });
+    expect(await policyRow(id)).toMatchObject({ requested_transaction_limit_ore: "50", applied_transaction_limit_ore: "50" });
     await new FinanceService(poolA).enableKillSwitch(tenant, OWNER, "test");
     await expect(update(w, id, { requested_transaction_limit_ore: 60 })).rejects.toThrow(/kill_switch/);
   });
@@ -759,7 +776,86 @@ describe("strammere går alltid, og et ubekreftet løft blir aldri grunnlag elle
     expect(await policyRow(id)).toMatchObject({ sync_state: "pending", requested_online_enabled: false });
     succeed(w);
     await update(w, id, { requested_contactless_enabled: false });
-    expect(await policyRow(id)).toMatchObject({ sync_state: "applied", applied_online_enabled: false });
+    expect(await policyRow(id)).toMatchObject({ sync_state: "applied", applied_online_enabled: false, applied_daily_limit_ore: "80" });
+  });
+
+  it("en ren kanal-endring sier ikke «anvendt» så lenge en ukjent kanal ble sendt som av mot ønsket", async () => {
+    const tenant = await freshTenant("kanalulik");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 100 });
+    failWith(w, http(429));
+    await expect(update(w, id, { requested_daily_limit_ore: 200 })).rejects.toThrow();
+    await forgetLedger(tenant); // slik koden før pakken etterlot kortet: ingen kanal er ekkoet
+    succeed(w);
+    await update(w, id, { requested_daily_limit_ore: 100 });
+    failWith(w, timeout);
+    await expect(update(w, id, { requested_atm_enabled: false })).rejects.toThrow();
+    await admin.query("UPDATE card_spend_policies SET applied_atm_enabled = NULL, applied_online_enabled = NULL, applied_contactless_enabled = NULL WHERE card_id = $1", [id]);
+    succeed(w);
+    await update(w, id, { requested_online_enabled: false });
+    expect(w.gw.pushes.at(-1)).toMatchObject({ contactlessEnabled: false });
+    expect(await policyRow(id)).toMatchObject({ sync_state: "pending", requested_contactless_enabled: true, applied_contactless_enabled: false });
+  });
+
+  it("en kanal uten ekko på et gammelt kort regnes som av: å slå den på løsner, og endres en annen kanal sendes den som av", async () => {
+    const tenant = await freshTenant("ukjentkanal");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 100 });
+    failWith(w, http(429));
+    await expect(update(w, id, { requested_daily_limit_ore: 200 })).rejects.toThrow();
+    await forgetLedger(tenant);
+    await new FinanceService(poolA).enableKillSwitch(tenant, OWNER, "test");
+    succeed(w);
+    await expect(update(w, id, { requested_online_enabled: true })).rejects.toThrow(/kill_switch/);
+    expect(await verdictOf(update(w, id, { requested_online_enabled: false }))).toBe("ok");
+    expect(w.gw.pushes.at(-1)).toMatchObject({ onlineEnabled: false, contactlessEnabled: false });
+  });
+
+  it("å slå en kanal på står ikke i ønsket policy før leverandøren har bekreftet det", async () => {
+    const tenant = await freshTenant("kanalpaa");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 100 });
+    await update(w, id, { requested_online_enabled: false });
+    failWith(w, timeout);
+    await expect(update(w, id, { requested_online_enabled: true })).rejects.toThrow();
+    expect(await policyRow(id)).toMatchObject({ requested_online_enabled: false });
+  });
+
+  it("leverandøren ekkoet en lavere grense enn det senkede tallet: det laveste er det kortet har", async () => {
+    const tenant = await freshTenant("lavereekko");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 100 });
+    w.gw.updateImpl = async (limits) => ({ ...limits, dailyLimitOre: 30, confirmed: false });
+    await update(w, id, { requested_daily_limit_ore: 50 });
+    await new FinanceService(poolA).enableKillSwitch(tenant, OWNER, "test");
+    succeed(w);
+    await expect(update(w, id, { requested_daily_limit_ore: 40 })).rejects.toThrow(/kill_switch/);
+  });
+
+  it("et ubekreftet utfall blir aldri bekreftede rammer: en senking per kjøp på et ukjent kort skriver ingen rad", async () => {
+    const tenant = await freshTenant("aldribekreftet");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 100 });
+    failWith(w, http(429));
+    await expect(update(w, id, { requested_daily_limit_ore: 200 })).rejects.toThrow();
+    await forgetLedger(tenant);
+    w.gw.updateImpl = async (limits) => ({ ...limits, dailyLimitOre: null, confirmed: true });
+    await update(w, id, { requested_transaction_limit_ore: 50 });
+    failWith(w, timeout);
+    await expect(update(w, id, { requested_daily_limit_ore: 10_000 })).rejects.toThrow();
+    succeed(w);
+    await update(w, id, { requested_transaction_limit_ore: 40 });
+    expect(await ledger(tenant)).toHaveLength(1);
+  });
+
+  it("transporten kan ikke bygges ved endringen: intet sendt, reservasjonen frigis og ønsket policy står", async () => {
+    const tenant = await freshTenant("ingentransport");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 100 });
+    const broken = new CardService(poolA, { getCredentials: async () => ({ ...creds, environment: "sandbox" }) }, () => { throw new Error("signer_init_failed"); }, () => WEBHOOK, () => tenant);
+    await expect(broken.updateSpendPolicy(tenant, "business", id, { requested_daily_limit_ore: 500 }, OWNER)).rejects.toThrow("signer_init_failed");
+    expect((await ledger(tenant)).map((row) => row.state)).toEqual(["confirmed", "released"]);
+    expect(await policyRow(id)).toMatchObject({ requested_daily_limit_ore: "100" });
   });
 
   it("en endring som ikke sender noen periodegrense Jarvis kjenner, skriver ingen rammer (ukjent lagres aldri som «ubegrenset»)", async () => {
@@ -1133,6 +1229,8 @@ describe("beløpsenheten hos Wallester velges av eieren (JARVIS_WALLESTER_AMOUNT
       expect(wallesterWriteRefusal(bad, "production")).toBe("wallester_amount_unit_invalid");
     }
     expect([undefined, "", "Major", "minor", "major", " major "].map((v) => wallesterAmountUnit(v))).toEqual(["minor", "minor", "minor", "minor", "major", "major"]);
+    // Bare et uttrykkelig «sandbox» er sandkasse (uten miljøvariabel kreves enheten).
+    expect([undefined, "", "Sandbox", "production", "sandbox"].map((v) => wallesterEnvironment(v))).toEqual(["production", "production", "production", "production", "sandbox"]);
   });
 
   it("produksjon uten enhet: innsendingen nektes uten leverandørkall, reservasjon eller reservert kort; egen kode i revisjonen, uten beløp", async () => {

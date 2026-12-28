@@ -146,7 +146,7 @@ import { OwnerControlsTransport, ownerControlsToolDefinitions } from "@jarvis/ow
 import {
   FinanceService, FinanceTransport, SpendService, SpendTransport, StripeFinanceTransport, VippsFinanceTransport,
   BankingService, NeonomicsFinanceTransport, runNeonomicsSweepForAllTenants,
-  CardService, WallesterFinanceTransport, runWallesterSweepForAllTenants, createRsaJwtSigner,
+  CardService, WallesterFinanceTransport, runWallesterSweepForAllTenants, createRsaJwtSigner, wallesterEnvironment,
   type WallesterCredentials, type WallesterCredentialsProvider,
   type NeonomicsCredentials, type NeonomicsCredentialsProvider,
   runFinanceSpendIntegritySweepForAllTenants, runStripePaymentSyncForAllTenants, runVippsPaymentSyncForAllTenants, findPaymentIntentSpaces,
@@ -775,8 +775,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       return {
         baseUrl, apiKey, accountId,
         sign: createRsaJwtSigner(privateKeyPem),
-        // WP-SECFIX34: miljøet styrer kun om kortgrenser kan skrives uten `JARVIS_WALLESTER_AMOUNT_UNIT`; bare et uttrykkelig «sandbox» regnes som sandkasse.
-        environment: process.env["JARVIS_WALLESTER_ENVIRONMENT"] === "sandbox" ? "sandbox" : "production"
+        // WP-SECFIX34: miljøet styrer kun om kortgrenser kan skrives uten `JARVIS_WALLESTER_AMOUNT_UNIT`.
+        environment: wallesterEnvironment(process.env["JARVIS_WALLESTER_ENVIRONMENT"])
       };
     }
   };
