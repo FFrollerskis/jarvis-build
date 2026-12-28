@@ -411,10 +411,11 @@ FakeWorld og embedded Postgres. Ikke bevist:
   delegerte ruter.
 - **Tid:** api-ets rategrenser holder en referanse til `Date.now` fra oppstart. En flyt som flytter klokken og sender flere forespørsler bruker
   `earlyClock: true` (forskyvningen lastes før applikasjonen) eller starter api-et på nytt etter tidsflyttet.
-- **Dato:** `runtime.jobsDay` (Oslo-datoen da full-kjøretiden ble satt opp) styrer både ukesbriefens ukedag og tidspunktet `runDailyJobs` kjører de daglige
-  jobbene (kl. 23), så ukesbriefen prøves uansett ukedag og et døgnskifte underveis gir samme resultat. Org-tenanten er ikke suveren (Q-54), så den
-  hoppes bevisst over; levering til en suveren tenant dekkes av `modules/business/test/sysfix-weekly-brief-sovereignty.test.ts`, ikke av flytene. Postgres-klokken
-  flyttes ikke, og en hel flyt med flyttet kalender (f.eks. etter nyttår) er ikke prøvd.
+- **Dato:** `runtime.jobsDay` (Oslo-datoen da full-kjøretiden ble satt opp) er ukesbriefens ukedag. `runDailyJobs` kjører de daglige jobbene kl. 23 den
+  datoen, men fra 23:50 og etter et døgnskifte samme ukedag en uke senere (`jobsRunDay`): klokken skrus aldri bakover til en dato Postgres har passert (da
+  ser hendelsesprodusentene jobbradene som ikke fullført og skriver hendelser midt i XX-03). Org-tenanten er ikke suveren (Q-54), så briefen hoppes bevisst
+  over; levering til en suveren tenant dekkes av `modules/business/test/sysfix-weekly-brief-sovereignty.test.ts`, ikke av flytene. Postgres-klokken flyttes
+  ikke, og en hel flyt med flyttet kalender (f.eks. etter nyttår) er ikke prøvd.
 - **Strukturerte modellkall:** kunnskapssynken går av seg selv ca. 20 s etter at workeren starter, og entitetspasset er et strukturert kall som spiser
   neste manussteg. En flyt som setter opp `scriptStructured` for minneuttrekket venter den ut først (`firstKnowledgeSync` i `test/support/full-flow.ts`).
 - **XX-03 og eierhandlinger:** `/infra/pause|degrade|resume` er bundet til personen, ikke tenanten (D-438; eiersjekken fra D-164): eieren får utføre dem

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { API_SRC_DIR, PREFIX_MODULES, REPO_ROOT, dailyJobNames, extractRouteLiterals, readApiSources, sweepLiterals, until, type ApiHandle, type ManagedProcess, type System } from "../../src/index.ts";
-import { osloEvening } from "../../src/scheduler.ts";
+import { jobsRunDay, osloEvening } from "../../src/scheduler.ts";
 import type { FullRuntime } from "./full-runtime.ts";
 
 /** Delte hjelpere for flytene som kjører hele systemet (XX-02, XX-03 og XX-04). Ingen produksjonskode: kun lesing av kilder og de ekte CLI-ene. */
@@ -91,18 +91,19 @@ export interface SchedulerRow {
 }
 
 /**
- * Kjør api-ets daglige jobber (alle registrerte, radar-sveipet unntatt: det har kun eksterne kilder) ferdig NÅ: klokken flyttes til kl. 23 i Oslo på `runtime.jobsDay`, intervallene fyres, og klokken flyttes tilbake.
- * Datouavhengig: dagen er den ukesbriefen er konfigurert på, og et døgnskifte underveis flytter klokken tilbake, så resultatet er det samme. Returnerer dagens rader i `scheduler_state`, og krever at ukesbriefen faktisk ble
- * prøvd: org-tenanten er ikke suveren i `full` (Q-54), så den hoppes bevisst over. Etterpå kjører jobbene ikke igjen samme døgn, så bakgrunnskall mot leverandørfakene kan ikke blandes inn i senere kontroller.
+ * Kjør api-ets daglige jobber (alle registrerte, radar-sveipet unntatt: det har kun eksterne kilder) ferdig NÅ: klokken flyttes fram til kl. 23 i Oslo på kjøredatoen (aldri bakover), intervallene fyres, og klokken flyttes tilbake.
+ * Kjøredatoen har alltid ukesbriefens ukedag (`jobsRunDay`): `runtime.jobsDay`, eller samme dag en uke senere når døgnet har skiftet (eller nesten) siden oppsettet. Returnerer kjøredatoens rader i `scheduler_state`, og krever at
+ * ukesbriefen faktisk ble prøvd: org-tenanten er ikke suveren i `full` (Q-54), så den hoppes bevisst over. Jobbene kjører ikke igjen for den datoen, så bakgrunnskall mot leverandørfakene blandes ikke inn i senere kontroller.
  */
 export async function runDailyJobs(system: System, api: ApiHandle, runtime: Pick<FullRuntime, "jobsDay" | "orgTenantId">): Promise<SchedulerRow[]> {
+  const day = jobsRunDay(runtime.jobsDay);
   // `shiftTime(0)` gir forskyvningen som allerede ligger på prosessen (flyter flytter klokken for å nullstille rategrenser).
-  const offset = osloEvening(runtime.jobsDay) - (Date.now() + await api.proc.shiftTime(0));
+  const offset = Math.max(0, osloEvening(day) - (Date.now() + await api.proc.shiftTime(0)));
   await api.proc.shiftTime(offset);
   await api.proc.fireIntervals(60_000);
   const expected = dailyJobNames().filter((name) => name !== "evolution-radar-sweep");
   const rows = await until("alle daglige jobber", async () => {
-    const found = (await system.db.adminPool.query("SELECT job_name, completed_at, last_error FROM scheduler_state WHERE run_date = $1::date ORDER BY job_name", [runtime.jobsDay])).rows as SchedulerRow[];
+    const found = (await system.db.adminPool.query("SELECT job_name, completed_at, last_error FROM scheduler_state WHERE run_date = $1::date ORDER BY job_name", [day])).rows as SchedulerRow[];
     const byName = new Map(found.map((row) => [row.job_name, row]));
     return expected.every((name) => byName.get(name)?.completed_at != null || byName.get(name)?.last_error != null) ? found : undefined;
   }, 90_000, 500);
