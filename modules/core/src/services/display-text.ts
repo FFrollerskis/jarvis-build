@@ -1,5 +1,5 @@
 import { CARD_AMOUNT_KEYS, CARD_RECIPIENT_KEYS, CARD_TARGET_KEYS } from "./card-keys.ts";
-import { scanForSecrets } from "./secret-scan.ts";
+import { scanForSecrets, scanSecretSpans } from "./secret-scan.ts";
 
 /**
  * WP-D4 (gjennomgang av PR #315, M4): ÉN renser for tekst som en MODELL har skrevet og som vises til eieren (AI-rådets forventede effekt og risikosammendrag - i bekreftelseskortet og i chat-svaret), og for
@@ -102,10 +102,10 @@ const URL_TOKEN = /[a-z][a-z0-9+.-]{1,20}:\/\/[^\s"'<>`]+/gi;
 /** Omvendt skråstrek, mellomrom og kontroll-/formattegn gjør en adresse uentydig. De to siste har `visibleOnly` alt fjernet før denne koden kjører; sjekken står likevel her så funksjonen er trygg uten den forutsetningen. */
 const UNCLEAR_URL_CHARS = /[\\\s\p{C}]/u;
 /**
- * Verten kortet viser for en adresse som inneholder en hemmelighet, eller `null` når adressen ikke er entydig. Entydig = ingen tegn fra `UNCLEAR_URL_CHARS`, høyst ÉN `@` før første `/` etter skjemaet (påloggingsdelen er aldri med i visningen),
+ * Adressen slik en klient leser den, eller `null` når den ikke er entydig. Entydig = ingen tegn fra `UNCLEAR_URL_CHARS`, høyst ÉN `@` før første `/` etter skjemaet (påloggingsdelen er aldri med i visningen),
  * `new URL` aksepterer adressen, og verten er ikke tom.
  */
-function urlHostForCard(token: string): string | null {
+function unambiguousUrl(token: string): URL | null {
   if (UNCLEAR_URL_CHARS.test(token)) return null;
   const authorityStart = token.indexOf("://") + 3;
   const firstSlash = token.indexOf("/", authorityStart);
@@ -113,10 +113,15 @@ function urlHostForCard(token: string): string | null {
   if (authorityArea.split("@").length > 2) return null;
   try {
     const url = new URL(token);
-    return url.host === "" ? null : `${url.protocol}//${url.host}/REDACTED`;
+    return url.host === "" ? null : url;
   } catch {
     return null;
   }
+}
+/** Verten `sanitizeParameterValue` viser for en adresse som inneholder en hemmelighet, eller `null` når adressen ikke er entydig. */
+function urlHostForCard(token: string): string | null {
+  const url = unambiguousUrl(token);
+  return url === null ? null : `${url.protocol}//${url.host}/REDACTED`;
 }
 function keepUrlHosts(text: string): string {
   return text.replace(URL_TOKEN, (token) => (scanForSecrets(token).findings.length === 0 ? token : (urlHostForCard(token) ?? "REDACTED")));
@@ -160,6 +165,194 @@ export function sanitizeDisplayText(raw: unknown, max: number): string {
 export function sanitizeParameterValue(raw: unknown, max: number): string {
   if (typeof raw !== "string" || !(max > 0)) return "";
   return toFixpoint(raw, max, parameterRound);
+}
+
+/**
+ * WP-SECFIX31: TRO gjengivelse av en bundet tekstverdi på et skrivekort. Kortet er det eieren godkjenner, og verdien utføres UENDRET - derfor fjernes, byttes eller komprimeres ingenting i det stille:
+ *  - linjeskift `⏎`, vognretur `␍`, tabulator `⇥`, mellomrom som ellers ville blitt borte (flere på rad, først og sist) `␣`, hardt mellomrom (vanlig i norske tall) `⍽`; andre mellomromstegn og usynlige tegn `⟦U+XXXX⟧`;
+ *  - klammer, hakeparenteser, vinkler, bakfnutter og HTML-entiteter står som de er (flatene viser kortet som ren tekst, aldri som HTML eller markdown);
+ *  - kortets egne tegn (`⟦ ⟧ ⏎ ␍ ⇥ ␣ ⍽`) i en verdi skrives `⟦U+XXXX⟧`, så alt mellom `⟦` og `⟧` kommer fra kortet, og verdien kan leses tilbake;
+ *  - en del hemmelighetsmønstrene treffer skjules fortsatt, men merkes med lengden og «sendes uendret» på plassen den står.
+ * Gjengivelsen er for kortets visning. Den endrer aldri det som bindes eller sendes.
+ */
+export const CARD_NOTE_OPEN = "⟦";
+export const CARD_NOTE_CLOSE = "⟧";
+export const cardNote = (text: string): string => `${CARD_NOTE_OPEN}${text}${CARD_NOTE_CLOSE}`;
+/** Tegnene kortet selv bruker: en bokstavelig forekomst i en verdi vises med kodepunkt. */
+const CARD_MARKS = "⟦⟧⏎␍⇥␣⍽";
+/** Tegnene som står for blanktegn. Skal kortteksten leses av hemmelighetsskanneren på nytt, leses de som mellomrom (ellers limes ord sammen til én «verdi» skanneren aldri så i originalen). */
+export const CARD_SPACE_MARKS = /[⏎␍⇥␣⍽]/g;
+const SPACE_OR_SEPARATOR = /[\p{Zs}\p{Zl}\p{Zp}]/u;
+const OTHER_CATEGORY = /\p{C}/u;
+const COMBINING = /\p{M}/u;
+const ZERO_WIDTH_JOINER = 0x200d;
+
+export type CardSymbol = "linjeskift" | "vognretur" | "tabulator" | "mellomrom" | "hardt mellomrom" | "tegnkode";
+const LEGEND: ReadonlyArray<readonly [CardSymbol, string]> = [
+  ["linjeskift", "⏎ = linjeskift"], ["vognretur", "␍ = vognretur"], ["tabulator", "⇥ = tabulator"], ["mellomrom", "␣ = mellomrom"], ["hardt mellomrom", "⍽ = hardt mellomrom"], ["tegnkode", "⟦U+…⟧ = tegnet med denne koden"]
+];
+/** Forklaringen på tegnene som faktisk er brukt, eller `null` når kortet bare har vanlig tekst. */
+export function cardLegend(used: ReadonlySet<CardSymbol>): string | null {
+  const parts = LEGEND.filter(([symbol]) => used.has(symbol)).map(([, text]) => text);
+  return parts.length === 0 ? null : `${cardNote("Tegn")} ${parts.join(" · ")}`;
+}
+
+export interface CardMasks {
+  /** Spenn [start, slutt) i UTF-16-enheter som kortet ikke viser; sortert og uten overlapp. */
+  readonly hidden: ReadonlyArray<readonly [number, number]>;
+  /** Merknader som legges inn foran tegnet på posisjonen (verten en klient leser, når den er skrevet annerledes). */
+  readonly notes: ReadonlyArray<{ readonly at: number; readonly text: string }>;
+}
+
+/** Erstatter skjulte spenn med `x` (samme lengde): skanneren og merknadene skal aldri lese noe som alt er skjult. */
+function blankRanges(text: string, ranges: ReadonlyArray<readonly [number, number]>): string {
+  let out = text;
+  for (const [start, end] of ranges) out = `${out.slice(0, start)}${"x".repeat(end - start)}${out.slice(end)}`;
+  return out;
+}
+
+/** Mellomromsløp blir ett mellomrom (slik renseren alltid har skannet), med en indeks tilbake til originalen. */
+function flattenSpaces(text: string): { text: string; map: number[] } {
+  let out = "";
+  const map: number[] = [];
+  let last = 0;
+  for (const match of text.matchAll(SPACE_LIKE)) {
+    for (let i = last; i < match.index; i++) map.push(i);
+    map.push(match.index);
+    out += `${text.slice(last, match.index)} `;
+    last = match.index + match[0].length;
+  }
+  for (let i = last; i < text.length; i++) map.push(i);
+  return { text: out + text.slice(last), map };
+}
+
+function mergeRanges(ranges: Array<readonly [number, number]>): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const [start, end] of [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
+    const previous = out[out.length - 1];
+    if (previous !== undefined && start <= previous[1]) previous[1] = Math.max(previous[1], end);
+    else if (end > start) out.push([start, end]);
+  }
+  return out;
+}
+
+/**
+ * Hva kortet skjuler i en verdi. Samme regler som før (WP-SECFIX1 F11 og fiksrunde 2), men som spenn i originalen i stedet for en omskrevet tekst:
+ *  - en nettadresse med en hemmelighet beholder skjema og vert; påloggingsdelen og alt etter det første tegnet etter verten skjules. Er adressen ikke entydig, skjules hele.
+ *  - et nøkkelhode uten slutt skjuler hodet og nøkkellinjene, ikke resten av feltet;
+ *  - ellers det hemmelighetsskanneren treffer, lest både som skrevet og med mellomromsløp slått sammen.
+ */
+export function cardMasks(raw: string): CardMasks {
+  const hidden: Array<readonly [number, number]> = [];
+  const notes: Array<{ at: number; text: string; host: readonly [number, number] }> = [];
+  for (const match of raw.matchAll(URL_TOKEN)) {
+    const token = match[0];
+    const offset = match.index;
+    if (scanForSecrets(token).findings.length === 0) continue;
+    const url = unambiguousUrl(token);
+    if (url === null) {
+      hidden.push([offset, offset + token.length]);
+      continue;
+    }
+    const authorityStart = token.indexOf("://") + 3;
+    const tail = token.slice(authorityStart).search(/[/?#]/);
+    const authorityEnd = tail === -1 ? token.length : authorityStart + tail;
+    const at = token.lastIndexOf("@", authorityEnd - 1);
+    const hostStart = at >= authorityStart ? at + 1 : authorityStart;
+    if (at > authorityStart) hidden.push([offset + authorityStart, offset + at]);
+    if (token.slice(hostStart, authorityEnd) !== url.host) notes.push({ at: offset + authorityEnd, text: `vert: ${url.host}`, host: [offset + hostStart, offset + authorityEnd] });
+    if (authorityEnd + 1 < token.length) hidden.push([offset + authorityEnd + 1, offset + token.length]);
+  }
+  for (const match of blankRanges(raw, mergeRanges(hidden)).matchAll(PEM_BEGIN)) {
+    const end = match.index + match[0].length;
+    if (!PEM_END.test(raw.slice(end))) hidden.push([match.index, end]);
+  }
+  const copy = blankRanges(raw, mergeRanges(hidden));
+  for (const span of scanSecretSpans(copy)) hidden.push([span.start, span.end]);
+  const flat = flattenSpaces(copy);
+  if (flat.text !== copy) for (const span of scanSecretSpans(flat.text)) hidden.push([flat.map[span.start]!, flat.map[span.end - 1]! + 1]);
+  const merged = mergeRanges(hidden);
+  // En vert som selv er (delvis) skjult gjentas aldri i en merknad.
+  const shownNotes = notes.filter((note) => !merged.some(([start, end]) => start < note.host[1] && end > note.host[0])).map(({ at, text }) => ({ at, text }));
+  return { hidden: merged, notes: shownNotes };
+}
+
+/** Verdien med det skjulte byttet ut med `x`: brukes til merknader om tegn og domener, som aldri skal lese noe skjult. */
+export function cardVisibleText(raw: string, masks: CardMasks = cardMasks(raw)): string {
+  return blankRanges(raw, masks.hidden);
+}
+
+export interface CardText {
+  readonly text: string;
+  /** Antall skjulte tegn (kodepunkter). */
+  readonly hidden_chars: number;
+  readonly symbols: ReadonlySet<CardSymbol>;
+}
+
+export interface CardTextOptions {
+  /** Verdien står i anførselstegn (kalleren legger dem på): `"` og `\` i verdien skrives `\"` og `\\`. */
+  readonly quoted?: boolean;
+  readonly masks?: CardMasks;
+  /** Vis bare tegnene før denne posisjonen (UTF-16); merkingen av en skjult del bruker hele lengden. */
+  readonly end?: number;
+}
+
+export function renderCardText(raw: string, options: CardTextOptions = {}): CardText {
+  const end = Math.min(options.end ?? raw.length, raw.length);
+  const { hidden, notes } = options.masks ?? cardMasks(raw);
+  const symbols = new Set<CardSymbol>();
+  let out = "";
+  let hiddenChars = 0;
+  let range = 0;
+  let note = 0;
+  // Et kombinerende tegn rett etter kortets egne tegn (eller først i verdien) ville smeltet sammen med dem og vises derfor med kode.
+  let afterMark = true;
+  const mark = (symbol: CardSymbol, text: string): void => {
+    symbols.add(symbol);
+    out += text;
+    afterMark = true;
+  };
+  const notesUpTo = (position: number): void => {
+    while (note < notes.length && notes[note]!.at <= position) {
+      out += cardNote(notes[note]!.text);
+      note += 1;
+      afterMark = true;
+    }
+  };
+  for (let i = 0; i < end; ) {
+    notesUpTo(i);
+    const skip = hidden[range];
+    if (skip !== undefined && i >= skip[0]) {
+      const count = Array.from(raw.slice(skip[0], skip[1])).length;
+      out += cardNote(`SKJULT: ${count} tegn, sendes uendret`);
+      hiddenChars += count;
+      afterMark = true;
+      range += 1;
+      i = skip[1];
+      continue;
+    }
+    const code = raw.codePointAt(i)!;
+    const ch = String.fromCodePoint(code);
+    if (ch === " ") {
+      if (i === 0 || i === end - 1 || raw[i - 1] === " " || raw[i + 1] === " ") mark("mellomrom", "␣");
+      else {
+        out += ch;
+        afterMark = false;
+      }
+    } else if (ch === "\u00a0") mark("hardt mellomrom", "⍽");
+    else if (ch === "\n") mark("linjeskift", "⏎");
+    else if (ch === "\r") mark("vognretur", "␍");
+    else if (ch === "\t") mark("tabulator", "⇥");
+    else if (CARD_MARKS.includes(ch) || SPACE_OR_SEPARATOR.test(ch) || (OTHER_CATEGORY.test(ch) && code !== ZERO_WIDTH_JOINER) || (afterMark && COMBINING.test(ch))) {
+      mark("tegnkode", cardNote(`U+${code.toString(16).toUpperCase().padStart(4, "0")}`));
+    } else {
+      out += options.quoted === true && (ch === '"' || ch === "\\") ? `\\${ch}` : ch;
+      afterMark = false;
+    }
+    i += ch.length;
+  }
+  notesUpTo(end);
+  return { text: out, hidden_chars: hiddenChars, symbols };
 }
 
 /**

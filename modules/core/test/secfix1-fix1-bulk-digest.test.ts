@@ -122,7 +122,7 @@ describe("F9: sammendragslinjen", () => {
     const bad = String.fromCodePoint(0x202e);
     expect(describeBoundCall({ path: `/p${bad}`, content }, on("dropbox", "upload_file"))).toEqual({ ok: false, reason: "hidden_characters" });
     const withNote = detailOf(describeBoundCall({ path: "/p", to: `a@${String.fromCodePoint(0x430)}.test`, content }, on("dropbox", "upload_file")));
-    expect(withNote).toContain("[OBS: uvanlige tegn");
+    expect(withNote).toContain("⟦OBS: uvanlige tegn");
   });
 
   it("forhåndsvisningen kontrolleres: usynlige tegn i de første 500 tegnene gir avvisning, men ikke i resten (som ikke vises)", () => {

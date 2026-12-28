@@ -2,17 +2,20 @@ import { createHash } from "node:crypto";
 import { domainToASCII } from "node:url";
 import type { JsonValue } from "@jarvis/contracts";
 import { CARD_AMOUNT_KEYS, CARD_RECIPIENT_KEYS, CARD_TARGET_KEYS } from "./card-keys.ts";
-import { findCardCharacterProblem, sanitizeParameterValue } from "./display-text.ts";
+import { cardLegend, cardMasks, cardNote, cardVisibleText, findCardCharacterProblem, renderCardText, type CardSymbol, type CardTextOptions } from "./display-text.ts";
 
 /**
  * WP-SECFIX1 (F1-1, L1/L2): ÉN ren, delt byggekloss som lager teksten eieren leser når hen godkjenner en bundet handling. Brukes av ALLE flater som viser en bekreftelse: agentveien (`MeshToolExecutor`, chatten), rådets
  * forslagsvei (`CouncilProposalGate`) og kortets lagrede sammendrag (`summarizeCall`, dashbordet). Teksten bygges av TRUSTED kode fra de BUNDNE parameterne (de samme som hashes i bekreftelsen), aldri fra modellens fritekst.
  *
- * Innhold: mottaker, mål og beløp FØRST (alle nøkler i `CARD_*_KEYS`, ikke bare første treff), deretter ALLE øvrige nøkler i sortert rekkefølge, hver med sin FULLE verdi. Hemmeligheter er redigert av den eksisterende skanneren
- * (`sanitizeParameterValue` kjører `scanForSecrets`), verdiene er ren tekst (ingen lenke-/bilde-/HTML-tegn), og linjene er skilt med linjeskift slik at en flate kan folde en lang verdi per linje uten å skjule en annen nøkkel.
+ * Innhold: mottaker, mål og beløp FØRST (alle nøkler i `CARD_*_KEYS`, ikke bare første treff), deretter ALLE øvrige nøkler i sortert rekkefølge, hver med sin FULLE verdi.
+ *
+ * WP-SECFIX31 (det som utføres kan utledes av det kortet viser): verdiene gjengis TRO (`renderCardText`): ingenting fjernes, byttes eller komprimeres i det stille. Linjeskift, tabulator, mellomrom som ellers ville blitt borte og andre
+ * usynlige tegn har egne tegn, en tekst som kunne leses som en annen type eller struktur står i anførselstegn, og alt kortet selv legger til står mellom ⟦ og ⟧. Hemmelighetsmønstre skjules fortsatt, men merkes på plassen de står med lengden
+ * og «sendes uendret», og en linje nederst navngir feltene. Linjene er skilt med linjeskift slik at en flate kan folde en lang verdi per linje uten å skjule en annen nøkkel; flatene viser teksten ordrett (ren tekst, aldri HTML/markdown).
  *
  * INGEN STILLE AVKORTING (L2): kan parametersettet ikke vises i sin helhet innenfor `BOUND_DETAIL_MAX_CHARS`, eller inneholder det usynlige/styrende tegn (da er det eieren leser ikke det som utføres), returneres en AVVISNING med
- * en egen kode i stedet for en kuttet tekst. Kalleren legger ingenting frem for eieren i det tilfellet.
+ * en egen kode i stedet for en kuttet tekst. Kalleren legger ingenting frem for eieren i det tilfellet. Grensen gjelder verdilinjene; merknaden om skjulte deler og tegnforklaringen nederst teller ikke.
  */
 export const BOUND_DETAIL_MAX_CHARS = 4000;
 /** Flater som folder sammen en lang verdi viser høyst så mange tegn av linjen før «N tegn totalt»-merket; hele teksten skal alltid kunne åpnes. */
@@ -43,16 +46,67 @@ export function orderedParameterKeys(parameters: Record<string, JsonValue>): str
   return Object.keys(parameters).sort((a, b) => groupOf(a) - groupOf(b) || (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/** Hvor mye rå tekst som i det hele tatt vurderes: renseren kutter stille over `max × 8`, så et parametersett som er langt større enn taket avvises FØR rensing. */
+/** Hvor mye rå tekst som i det hele tatt vurderes: et parametersett som er langt større enn taket avvises FØR noe leses tegn for tegn. */
 const RAW_INPUT_LIMIT = BOUND_DETAIL_MAX_CHARS * 2;
 
-function valueText(value: JsonValue | undefined): string {
+/** Det som samles opp mens én linje bygges: skjulte tegn og hvilke tegn forklaringen må ha med. */
+interface LineState {
+  hidden: number;
+  readonly symbols: Set<CardSymbol>;
+}
+
+function shownText(raw: string, state: LineState, options: CardTextOptions = {}): string {
+  const built = renderCardText(raw, options);
+  state.hidden += built.hidden_chars;
+  for (const symbol of built.symbols) state.symbols.add(symbol);
+  return built.text;
+}
+
+const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+
+/** En tekst som ser ut som `null`, en boolsk verdi eller et tall: står i anførselstegn, så den aldri leses som den typen. */
+const isLiteralLike = (text: string): boolean => text === "null" || text === "true" || text === "false" || String(Number(text)) === text;
+/** Inne i en liste eller et objekt: skilletegnene i strukturen kan ikke stå uten anførselstegn. */
+const STRUCTURE_CHARS = /[,"[\]{}]/;
+/** En liste i et mottaker-, mål- eller beløpsfelt vises med antallet først: en tekst som ser slik ut står i anførselstegn. */
+const COUNTED_LIST = /^\d+ (?:mottakere?|mål|beløp): \[/;
+
+function needsQuotes(text: string, inner: boolean, group: Group): boolean {
+  if (text === "" || isLiteralLike(text)) return true;
+  if (inner) return STRUCTURE_CHARS.test(text);
+  if (text.startsWith('"')) return true;
+  if ((text.startsWith("[") && text.endsWith("]")) || (text.startsWith("{") && text.endsWith("}"))) return true;
+  return group !== 3 && COUNTED_LIST.test(text);
+}
+
+/** En nøkkel med skilletegn, eller en tom nøkkel, står i anførselstegn (ellers kunne den utgi seg for en etikett eller for en annen nøkkel). */
+const KEY_NEEDS_QUOTES = /[:"()[\]{},`]/;
+const KEY_SHOWN_MAX = 80;
+
+function keyText(key: string, state: LineState): string {
+  const masks = cardMasks(key);
+  const quoted = key === "" || KEY_NEEDS_QUOTES.test(key);
+  const points = Array.from(key);
+  // En lang nøkkel vises med de første 80 tegnene, lengden og sjekksummen (aldri i det stille). En nøkkel med noe skjult vises hel: sjekksummen skal aldri være av en hemmelighet.
+  const cut = masks.hidden.length === 0 && points.length > KEY_SHOWN_MAX;
+  const body = shownText(key, state, { masks, quoted, ...(cut ? { end: points.slice(0, KEY_SHOWN_MAX).join("").length } : {}) });
+  const shown = quoted ? `"${body}"` : body;
+  return cut ? `${shown}${cardNote(`avkortet nøkkelnavn: ${points.length} tegn, sha256 ${sha256(key)}`)}` : shown;
+}
+
+function valueText(value: JsonValue | undefined, state: LineState, inner: boolean, group: Group): string {
   if (value === undefined || value === null) return "null";
-  if (typeof value === "string") return sanitizeParameterValue(value, BOUND_DETAIL_MAX_CHARS + 1);
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  if (Array.isArray(value)) return `[${value.map((item) => valueText(item)).join(", ")}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map((key) => `${sanitizeParameterValue(key, 80)}: ${valueText((value as Record<string, JsonValue>)[key])}`).join(", ")}}`;
+  if (typeof value === "boolean") return String(value);
+  // Et tall uten JSON-form (uendelig) lagres og sendes som `null`.
+  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "null";
+  if (typeof value === "string") {
+    const quoted = needsQuotes(value, inner, group);
+    const body = shownText(value, state, { quoted });
+    return quoted ? `"${body}"` : body;
+  }
+  if (Array.isArray(value)) return `[${value.map((item) => valueText(item, state, true, group)).join(", ")}]`;
+  const object = value as Record<string, JsonValue>;
+  return `{${Object.keys(object).sort().map((key) => `${keyText(key, state)}: ${valueText(object[key], state, true, group)}`).join(", ")}}`;
 }
 
 /** Høyst så mange uvanlige tegn nevnes i merknaden; resten telles. */
@@ -85,13 +139,14 @@ function punycodeDomains(strings: string[]): string[] {
 
 /**
  * WP-SECFIX1 fiksrunde 1 (F8): en mottaker-, mål- eller beløpsverdi med tegn utenfor ASCII og `æøåÆØÅ` (kyrillisk «а» i stedet for latinsk «a», fullbreddetall) ser lik ut men er noe annet. Kortet legger en FAST merknad på SAMME linje
- * (høyst åtte kodepunkter, resten telles), og domenet i en e-postadresse eller nettadresse vises også i punycode-form. Tom streng når verdien ikke har uvanlige tegn og ikke et domene utenfor ASCII.
+ * (høyst åtte kodepunkter, resten telles), og domenet i en e-postadresse eller nettadresse vises også i punycode-form. Tom streng når verdien ikke har uvanlige tegn og ikke et domene utenfor ASCII. Skjulte deler leses aldri her.
  */
 function unusualCharacterNote(value: JsonValue | undefined): string {
   const strings: string[] = [];
   collectStrings(value, strings);
+  const visible = strings.map((text) => cardVisibleText(text));
   const unusual: string[] = [];
-  for (const text of strings) {
+  for (const text of visible) {
     for (const ch of text) {
       const code = ch.codePointAt(0)!;
       if (code < 0x80 || NORWEGIAN_LETTERS.includes(ch)) continue;
@@ -103,10 +158,10 @@ function unusualCharacterNote(value: JsonValue | undefined): string {
   if (unusual.length > 0) {
     const shown = unusual.slice(0, UNUSUAL_SHOWN_MAX).join(", ");
     const more = unusual.length - UNUSUAL_SHOWN_MAX;
-    note += ` [OBS: uvanlige tegn (${unusual.length}): ${shown}${more > 0 ? `, +${more} til` : ""}]`;
+    note += ` ${cardNote(`OBS: uvanlige tegn (${unusual.length}): ${shown}${more > 0 ? `, +${more} til` : ""}`)}`;
   }
-  const domains = punycodeDomains(strings);
-  if (domains.length > 0) note += ` [domene i punycode: ${domains.join(", ")}]`;
+  const domains = punycodeDomains(visible);
+  if (domains.length > 0) note += ` ${cardNote(`domene i punycode: ${domains.join(", ")}`)}`;
   return note;
 }
 
@@ -172,13 +227,24 @@ function codePointCount(text: string): number {
   return n;
 }
 
-function digestLine(key: string, value: JsonValue | undefined): { line: string; preview: string } {
+/** Én linje på kortet, med det den skjuler (nøkkelen står slik den vises, til merknaden nederst). */
+interface CardLine {
+  readonly line: string;
+  readonly key: string;
+  readonly hidden: number;
+}
+
+function digestLine(key: string, value: JsonValue | undefined, symbols: Set<CardSymbol>): CardLine & { preview: string } {
   const text = bulkText(value);
-  const bytes = createHash("sha256").update(text, "utf8").digest("hex");
+  const state: LineState = { hidden: 0, symbols };
+  const shownKey = keyText(key, state);
   const preview = Array.from(text.slice(0, BULK_DIGEST_PREVIEW_CHARS * 2)).slice(0, BULK_DIGEST_PREVIEW_CHARS).join("");
-  const shown = sanitizeParameterValue(preview, BULK_DIGEST_PREVIEW_CHARS);
+  // Hva som skjules avgjøres på HELE verdien, så en hemmelighet som deles av forhåndsvisningens slutt aldri vises halvveis.
+  const shown = shownText(text, state, { end: preview.length });
   return {
-    line: `Innhold (${sanitizeParameterValue(key, 80)}): ${codePointCount(text)} tegn, sha256 ${bytes}. Første ${BULK_DIGEST_PREVIEW_CHARS} tegn: «${shown}». RESTEN VISES IKKE PÅ KORTET.`,
+    line: `Innhold (${shownKey}): ${codePointCount(text)} tegn, sha256 ${sha256(text)}. Første ${BULK_DIGEST_PREVIEW_CHARS} tegn: «${shown}». RESTEN VISES IKKE PÅ KORTET.`,
+    key: shownKey,
+    hidden: state.hidden,
     preview
   };
 }
@@ -186,13 +252,28 @@ function digestLine(key: string, value: JsonValue | undefined): { line: string; 
 /** F10: en liste i et mottaker-, mål- eller beløpsfelt viser ANTALLET først («51 mottakere: [...]»), så en lang liste aldri kan skjule hvor mange som får handlingen. */
 const LIST_NOUN: Record<0 | 1 | 2, readonly [string, string]> = { 0: ["mottaker", "mottakere"], 1: ["mål", "mål"], 2: ["beløp", "beløp"] };
 
-function renderLine(key: string, value: JsonValue | undefined): string {
-  const shownKey = sanitizeParameterValue(key, 80);
+function renderLine(key: string, value: JsonValue | undefined, symbols: Set<CardSymbol>): CardLine {
+  const state: LineState = { hidden: 0, symbols };
+  const shownKey = keyText(key, state);
   const group = groupOf(key);
   const label = GROUP_LABEL[group];
   const note = group === 3 ? "" : unusualCharacterNote(value);
   const count = group !== 3 && Array.isArray(value) ? `${value.length} ${LIST_NOUN[group][value.length === 1 ? 0 : 1]}: ` : "";
-  return `${label !== "" ? `${label} (${shownKey})` : shownKey}: ${count}${valueText(value)}${note}`;
+  const line = `${label !== "" ? `${label} (${shownKey})` : shownKey}: ${count}${valueText(value, state, false, group)}${note}`;
+  return { line, key: shownKey, hidden: state.hidden };
+}
+
+/** Setter sammen kortet: verdilinjene (det grensen gjelder), så merknaden om skjulte deler og tegnforklaringen. */
+function assemble(lines: ReadonlyArray<CardLine>, symbols: ReadonlySet<CardSymbol>): BoundDetailResult {
+  const body = lines.length > 0 ? lines.map((l) => l.line).join("\n") : "(ingen parametere)";
+  if (body.length > BOUND_DETAIL_MAX_CHARS) return { ok: false, reason: "too_large_for_card" };
+  const footer: string[] = [];
+  const hidden = lines.filter((l) => l.hidden > 0);
+  if (hidden.length > 0) footer.push(`${cardNote("OBS")} Skjult på kortet, men sendes uendret: ${hidden.map((l) => `${l.key} (${l.hidden} tegn)`).join(", ")}.`);
+  const legend = cardLegend(symbols);
+  if (legend !== null) footer.push(legend);
+  const detail = [body, ...footer].join("\n");
+  return { ok: true, detail, chars: detail.length };
 }
 
 function normalDetail(parameters: Record<string, JsonValue>): BoundDetailResult {
@@ -205,11 +286,8 @@ function normalDetail(parameters: Record<string, JsonValue>): BoundDetailResult 
   if (serialized === undefined || serialized.length > RAW_INPUT_LIMIT) return { ok: false, reason: "too_large_for_card" };
   const problem = findCardCharacterProblem(parameters);
   if (problem !== null) return { ok: false, reason: problem };
-  const lines: string[] = [];
-  for (const key of orderedParameterKeys(parameters)) lines.push(renderLine(key, parameters[key]));
-  const detail = lines.length > 0 ? lines.join("\n") : "(ingen parametere)";
-  if (detail.length > BOUND_DETAIL_MAX_CHARS) return { ok: false, reason: "too_large_for_card" };
-  return { ok: true, detail, chars: detail.length };
+  const symbols = new Set<CardSymbol>();
+  return assemble(orderedParameterKeys(parameters).map((key) => renderLine(key, parameters[key], symbols)), symbols);
 }
 
 /**
@@ -226,19 +304,14 @@ export function describeBoundCall(parameters: Record<string, JsonValue>, options
   const rest: Record<string, JsonValue> = Object.fromEntries(Object.entries(parameters).filter(([key]) => !registered.includes(key)));
   const restResult = normalDetail(rest);
   if (!restResult.ok) return restResult;
-  const digests = new Map<string, { line: string; preview: string }>();
+  const symbols = new Set<CardSymbol>();
+  const digests = new Map<string, CardLine>();
   for (const key of registered) {
-    const built = digestLine(key, parameters[key]);
+    const built = digestLine(key, parameters[key], symbols);
     const problem = findCardCharacterProblem({ [key]: built.preview });
     if (problem !== null) return { ok: false, reason: problem };
     digests.set(key, built);
   }
-  const lines: string[] = [];
-  for (const key of orderedParameterKeys(parameters)) {
-    const built = digests.get(key);
-    lines.push(built !== undefined ? built.line : renderLine(key, parameters[key]));
-  }
-  const detail = lines.join("\n");
-  if (detail.length > BOUND_DETAIL_MAX_CHARS) return { ok: false, reason: "too_large_for_card" };
-  return { ok: true, detail, chars: detail.length, bulk_digest_keys: registered };
+  const assembled = assemble(orderedParameterKeys(parameters).map((key) => digests.get(key) ?? renderLine(key, parameters[key], symbols)), symbols);
+  return assembled.ok ? { ...assembled, bulk_digest_keys: registered } : assembled;
 }
