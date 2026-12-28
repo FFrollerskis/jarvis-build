@@ -14,6 +14,7 @@ import {
   ToolManifestViolationError, type ToolGateway, type ToolManifestEntry
 } from "@jarvis/tool-gateway";
 import { STEP_UP_CHANNELS, STEP_UP_EXEMPT_ACTIONS, actionRequiresStepUp } from "../step-up.ts";
+import { AUTONOMY_RESTORE_LIST_DAYS, readRevokedAutonomy } from "../autonomy-audit.ts";
 import { parseDailyCapOre } from "../tool-turn-route.ts";
 import {
   bySeverityThenLabel, countsNo, globalRows, joinFact, relativeNo, riskOf, settle, tenantRead, tenantSpaceRead, toIso,
@@ -173,6 +174,11 @@ export interface AuthorityCenterDeps {
    * Knappen tilbys kun for bindinger i den innloggede økta sitt EGET minnerom (`clear_autonomy_policy` virker alltid i identitetens eget rom) - bindinger i andre rom vises med en forklaring i stedet.
    */
   autonomyRevoke?: boolean;
+  /**
+   * WP-AUTONOMY1: tilby «Gjenopprett autonomi» (`executive.restore_autonomy_binding`) for domener i økta sitt EGET rom som har et tilbakekall i revisjonssporet (siste 90 dager) og ingen binding nå. Settes av `main.ts` KUN når
+   * verktøyet er registrert (`JARVIS_CONTROL_AUTONOMY_GRANT=on` med tilbakekallet og kanalbindingen på). Utelatt = senteret er uendret.
+   */
+  autonomyRestore?: boolean;
 }
 
 const kr = (ore: number): string => `${Math.round(ore / 100)} kr`;
@@ -296,6 +302,11 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
       const pausedDomains = new Map<string, DomainPauseRow>();
       if (pausesR.ok) for (const p of pausesR.value) pausedDomains.set(p.domain, p);
       const allPaused = pausedDomains.has("*");
+      // WP-AUTONOMY1: siste tilbakekall pr. domene i økta sitt eget rom (health er isolert og listes aldri); kun med gjenopprettingen på.
+      const space = ctx.identity.memory_space_id;
+      const revokedR = deps.autonomyRestore === true && space !== "health"
+        ? await settle(() => tenantRead(deps.pool, tenantId, (query) => readRevokedAutonomy(query, tenantId, space, null, AUTONOMY_RESTORE_LIST_DAYS)))
+        : null;
       if (autonomyR.ok) {
         // WP-G4b fiks-runde 1 (FIX-2/2b, Q-G4-15): «Tilbakekall autonomi» er et DOMENEBREDT tilbakekall: det fjerner ALLE bindinger i (rom, domene) - den domenebrede OG alle regel-/kategoribindinger - i samme transaksjon
         // (`executive.revoke_autonomy_binding` -> `situations.clear_autonomy_policy` uten skop), så ingen smal binding kan utføre noe etterpå før eieren eksplisitt binder på nytt. Derfor er det ÉN knapp per (rom, domene) med
@@ -335,15 +346,43 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
               body: { action: "revoke_autonomy_binding", parameters: { domain: first.domain } },
               risk_class: riskOf(deps.toolGateway, "executive", "revoke_autonomy_binding"), requires_step_up: actionRequiresStepUp("revoke_autonomy_binding"), reversible: false,
               description_no: `Fjerner ${ordered.length === 1 ? "bindingen" : `ALLE ${ordered.length} bindingene`} i domenet «${first.domain}» (rommet ${first.memory_space_id}): etterpå utfører Jarvis ingenting selv i domenet (fail-closed) før du binder på nytt. Før-bildet (inkl. parametre) skrives til revisjonssporet først. Gjelder: ${ordered.map((r) => (scopeOf(r) === "*" ? "hele domenet" : scopeOf(r))).join(", ")}.`,
-              rollback_no: "Kan ikke angres herfra: bind domenet på nytt med situations.set_autonomy_policy (én gang per skop; handling og parametre står i før-bildet i revisjonsraden `autonomy_binding.revoke_requested`).",
+              rollback_no: deps.autonomyRestore === true
+                ? "Angres med «Gjenopprett autonomi» her (når parametrene ikke er redigert), eller bind domenet på nytt med executive.set_autonomy_binding (verdiene står i før-bildet i revisjonssporet)."
+                : "Kan ikke angres herfra: en ny binding gis med executive.set_autonomy_binding (krever JARVIS_CONTROL_AUTONOMY_GRANT=on; verdiene står i før-bildet i revisjonsraden `autonomy_binding.revoke_requested`).",
               section_id: "autonomy", item_id: hasBroad ? `${first.memory_space_id}:${first.domain}` : `${first.memory_space_id}:${first.domain}:${scopeOf(ordered[0]!)}`
+            }));
+          }
+        }
+        const bindingCount = items.length;
+        let restoreNoteNo = "";
+        if (revokedR !== null) {
+          restoreNoteNo = revokedR.ok ? " «Gjenopprett autonomi» angrer det siste tilbakekallet for et domene." : ` Tilbakekalte bindinger kunne ikke leses (${revokedR.category}).`;
+          const bound = new Set(autonomyR.value.rows.map((r) => `${r.memory_space_id}:${r.domain}`));
+          for (const { domain, image } of revokedR.ok ? revokedR.value : []) {
+            if (bound.has(`${space}:${domain}`)) continue;
+            const id = `revoked:${space}:${domain}`;
+            const shownDomain = domain.length > 60 ? `${domain.slice(0, 60)}…` : domain;
+            const count = image.complete ? image.bindings.length : 0;
+            items.push(controlItem({
+              id, label: `${shownDomain} (${space}) · tilbakekalt`, status: "OK", observed_at: image.revoked_at === "" ? null : image.revoked_at,
+              detail_no: `Autonomien er tilbakekalt ${rel(image.revoked_at)}; Jarvis utfører ingenting selv i domenet. ${image.complete ? `${count === 1 ? "Bindingen" : `${count} bindinger`} kan gjenopprettes: ${image.bindings.map((b) => `${b.tool_id}.${b.action}${b.enabled ? "" : " (av)"}`).join(", ")}.` : "Kan IKKE gjenopprettes herfra (parametrene er redigert eller raden er fra en eldre form): gi bindingen på nytt med executive.set_autonomy_binding."}`,
+              facts: { revoked: true, space, restorable: image.complete, ...(image.complete ? { bindings: count } : {}) }
+            }));
+            if (!image.complete) continue;
+            actions.push(controlAction({
+              id: `authority.restore_autonomy:${space}:${domain}`, label: `Gjenopprett autonomi: ${shownDomain}`, endpoint: "/executive/mutate",
+              body: { action: "restore_autonomy_binding", parameters: { domain } },
+              risk_class: riskOf(deps.toolGateway, "executive", "restore_autonomy_binding"), requires_step_up: actionRequiresStepUp("restore_autonomy_binding"), reversible: true,
+              description_no: `Gjenoppretter ${count === 1 ? "bindingen" : `alle ${count} bindingene`} som ble tilbakekalt i domenet «${shownDomain}» (rommet ${space}), slik de sto (parametre, døgntak og utløp). Jarvis utfører deretter handlingene selv igjen.`,
+              rollback_no: "Tilbakekall autonomi for domenet igjen.",
+              section_id: "autonomy", item_id: id
             }));
           }
         }
         items.sort(bySeverityThenLabel);
         sections.push(controlSection({
           id: "autonomy", title_no: "Delegert autonomi (Jarvis handler selv)", source: "situation_autonomy_policies (tenant + minnerom-RLS; parametre vises aldri)", observed_at: nowIso,
-          summary_no: `${items.length} autonomi-bindinger (${autonomyR.value.rows.filter((p) => p.enabled).length} aktive)${autonomyR.value.health_count > 0 ? `; ${autonomyR.value.health_count} i health-rommet (isolert, ikke listet)` : ""}. Pause domenet under «Pauser og tilbakekall» for å stanse auto-ACT; ${deps.autonomyRevoke === true ? "«Tilbakekall autonomi» fjerner selve bindingen og alle regel-/kategoribindinger i samme domene (kun i økta sitt eget rom; bindinger i health-rommet er isolert og kan ikke tilbakekalles herfra)." : "tilbakekall av selve bindingen er DEFERRED (ingen rute)."}`,
+          summary_no: `${bindingCount} autonomi-bindinger (${autonomyR.value.rows.filter((p) => p.enabled).length} aktive)${autonomyR.value.health_count > 0 ? `; ${autonomyR.value.health_count} i health-rommet (isolert, ikke listet)` : ""}. Pause domenet under «Pauser og tilbakekall» for å stanse auto-ACT; ${deps.autonomyRevoke === true ? "«Tilbakekall autonomi» fjerner selve bindingen og alle regel-/kategoribindinger i samme domene (kun i økta sitt eget rom; bindinger i health-rommet er isolert og kan ikke tilbakekalles herfra)." : "tilbakekall av selve bindingen er DEFERRED (ingen rute)."}${restoreNoteNo}`,
           items
         }));
       } else {

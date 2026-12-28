@@ -216,6 +216,8 @@ export const CONTROL_CENTER_FLAGS = {
  *  - `evolutionApproval`: eierens avgjørelse om et endringsforslag (godkjenn/avvis/utsett) fra Evolusjon-senteret (`executive.record_evolution_decision`). Eier + signert enhet + step-up, klasse C. KUN en registrering i
  *    revisjonssporet - ingen virkning (selvendring er frosset, D-397). Krever i tillegg at Evolusjon-senteret er slått på og koblet inn (`JARVIS_CONTROL_CENTER_EVOLUTION`).
  * WP-H3 (JARVIS-060): en fjerde, samme regler:
+ * WP-AUTONOMY1: en femte, samme regler (men bundet til step-up-kanalbindingen, gruppen `autonomy_grant`):
+ *  - `autonomyGrant`: eierens opprettelse/erstatning og gjenoppretting av autonomi-bindinger (se `autonomyGrantEnabled`).
  *  - `memoryErasure`: eierens eksport av minne, slettplan og bekreftet sletting (`POST /owner/memory-data`, `memory-data-routes.ts`). Eier + signert enhet + typet bekreftelse, klasse D håndheves av `ErasureService`/Policy Gateway.
  *    Ruten er IKKE en kontrollsenter-knapp og ikke et modellverktøy; Minne- og Personvern-senteret viser kun at den er koblet inn og hva som er målt fra revisjonssporet. AV = ingen rute (404) og senterne er uendret.
  */
@@ -223,8 +225,17 @@ export const CONTROL_FEATURE_FLAGS = {
   goldenSuite: "JARVIS_CONTROL_GOLDEN_SUITE",
   autonomyRevoke: "JARVIS_CONTROL_AUTONOMY_REVOKE",
   evolutionApproval: "JARVIS_CONTROL_EVOLUTION_APPROVAL",
-  memoryErasure: "JARVIS_CONTROL_CENTER_MEMORY_ERASURE"
+  memoryErasure: "JARVIS_CONTROL_CENTER_MEMORY_ERASURE",
+  autonomyGrant: "JARVIS_CONTROL_AUTONOMY_GRANT"
 } as const;
+
+/**
+ * WP-AUTONOMY1: eierens vei til å GI og gjenopprette autonomi (`executive.set_autonomy_binding`/`restore_autonomy_binding`). `env` MÅ være den portstyrte kopien fra `applyStepUpBindingGate` (uten kanalbinding i `enforce`
+ * er flagget fjernet derfra = ingen effekt). Krever i tillegg tilbakekallet: gjenopprettingen leser tilbakekallets revisjonsrad, og det som kan gis skal alltid kunne trekkes tilbake i samme flate.
+ */
+export function autonomyGrantEnabled(env: Readonly<Record<string, string | undefined>>): boolean {
+  return flagOn(env, CONTROL_FEATURE_FLAGS.autonomyGrant) && flagOn(env, CONTROL_FEATURE_FLAGS.autonomyRevoke);
+}
 
 /**
  * Gjennomgang M1: sentrene hvis flagg er PÅ (eksakt «on»), i masterplanens rekkefølge. `main.ts` registrerer per-senter lese-verktøyene (`executive.get_<senter>_center`) KUN for disse - med alle flagg AV er

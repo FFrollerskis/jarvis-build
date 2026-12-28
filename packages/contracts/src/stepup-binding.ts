@@ -99,6 +99,13 @@ export const STEPUP_BOUND_FLAG_GROUPS: readonly StepUpBoundGroup[] = Object.free
     id: "finance_owner_payments",
     relies_on: "step-up og kanalen web for eierens opprettelse av betalingsintensjoner (`/finance/actions` create_payment_intent), og oppslag av eierens egne intensjoner fra chat/bekreftelse",
     flags: [{ name: "JARVIS_FINANCE_OWNER_PAYMENTS", request: "on" }]
+  },
+  {
+    // WP-AUTONOMY1: å GI autonomi (opprette/erstatte/gjenopprette en binding) løsner en grense og autoriseres med step-up fra en skriftlig eierflate. Uten kanalbindingen kan en enhet av en lavtillits-type PÅSTÅ kanalen
+    // `web`; flagget har derfor ingen effekt uten `enforce`. Tilbakekallet (strammer inn) er bevisst IKKE bundet.
+    id: "autonomy_grant",
+    relies_on: "step-up fra en skriftlig eierkanal for eierens opprettelse og gjenoppretting av autonomi-bindinger (`executive.set_autonomy_binding`/`restore_autonomy_binding`)",
+    flags: [{ name: "JARVIS_CONTROL_AUTONOMY_GRANT", request: "on" }]
   }
 ]);
 

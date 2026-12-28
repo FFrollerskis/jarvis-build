@@ -21,6 +21,7 @@
     "JARVIS_COMMS_VENDOR_READS": { "services": ["api"], "off": "", "full": "on", "requires": ["JARVIS_COMMS_OUTBOUND=on", "JARVIS_STEPUP_CHANNEL_BINDING=enforce"] },
     "JARVIS_COMMS_WEBHOOKS": { "services": ["api"], "off": "", "full": "slack,meta,twilio,telnyx" },
     "JARVIS_CONNECTOR_DEBT_SECTION": { "services": ["api"], "off": "", "full": "on" },
+    "JARVIS_CONTROL_AUTONOMY_GRANT": { "services": ["api"], "off": "", "full": "on", "requires": ["JARVIS_STEPUP_CHANNEL_BINDING=enforce", "JARVIS_CONTROL_AUTONOMY_REVOKE=on"] },
     "JARVIS_CONTROL_AUTONOMY_REVOKE": { "services": ["api"], "off": "", "full": "on" },
     "JARVIS_CONTROL_CENTER_AGENT": { "services": ["api"], "off": "", "full": "on" },
     "JARVIS_CONTROL_CENTER_EVOLUTION": { "services": ["api"], "off": "", "full": "on" },
