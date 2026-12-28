@@ -6,7 +6,7 @@ import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MemorySpace } from "@jarvis/contracts";
-import { createPool, runMigrations } from "@jarvis/core";
+import { createPool, lockErasureFenceForErasure, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { IncidentService, type IncidentFact } from "@jarvis/incidents";
 import { runDiagnosticProjection, type DiagnosticProjectionResult } from "../src/projector.ts";
@@ -130,6 +130,8 @@ describe("A: avtrykk, treff og revisjon - og idempotens", () => {
     expect(r).toMatchObject({ examined: 1, matched: 0, insufficient: 1 });
     expect(await matchOf(manual.incident_id)).toEqual({ incident_id: manual.incident_id, outcome: "insufficient_features", fingerprint_id: null });
     expect((await auditFor(manual.incident_id)).map((a) => a.type)).toEqual(["diagnostic.fingerprint_insufficient"]);
+    // En vurdert hendelse uten avtrykk vurderes ikke på nytt.
+    expect(await project()).toEqual({ examined: 0, matched: 0, insufficient: 0, edges: 0, failed: 0 });
   });
 
   it("tittel og bevis-sammendrag leses aldri inn i diagnosetabellene eller revisjonssporet", async () => {
@@ -292,8 +294,65 @@ describe("D: tenant, minneområde, samtidighet og feil i én hendelse", () => {
     expect(r.examined).toBe(1);
     expect(await matchOf(first)).toBeDefined();
     expect(await matchOf(second)).toBeUndefined();
-    expect((await project(A, "business", 1)).examined).toBe(1);
+    // En bunke under 1 heves til 1 (aldri «ingenting» og aldri en feil).
+    expect((await project(A, "business", 0)).examined).toBe(1);
     expect(await matchOf(second)).toBeDefined();
+  });
+
+  /** Venter til en av app-rollens forbindelser står og venter på en lås (kjøringen er blokkert, ikke bare treg). */
+  async function waitUntilBlocked(): Promise<void> {
+    for (let i = 0; i < 100; i += 1) {
+      const n = (await admin.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = 'jarvis_dx3a' AND wait_event_type = 'Lock'")).rows[0] as { n: number };
+      if (n.n > 0) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error("kjøringen ble aldri blokkert");
+  }
+
+  it("erasure-vernet tas først: mens en sletting holder den eksklusive låsen, venter kjøringen og skriver ingenting", async () => {
+    const id = await open(A, fact("scheduler", "job-fence"));
+    const holder = await admin.connect();
+    let running: Promise<DiagnosticProjectionResult> | undefined;
+    try {
+      await holder.query("BEGIN");
+      await lockErasureFenceForErasure(holder, A);
+      let settled = false;
+      running = project().then((r) => { settled = true; return r; });
+      await waitUntilBlocked();
+      expect(settled).toBe(false);
+      expect(await matchOf(id)).toBeUndefined();
+      await holder.query("COMMIT");
+      expect((await running).matched).toBe(1);
+      expect(await matchOf(id)).toBeDefined();
+    } finally {
+      await holder.query("ROLLBACK").catch(() => undefined);
+      holder.release();
+      await running?.catch(() => undefined);
+    }
+  });
+
+  it("en annen skriver rakk hendelsen først mens kjøringen pågikk: alt kjøringen skrev for den rulles tilbake (også avtrykket og telleren)", async () => {
+    const id = await open(A, fact("scheduler", "job-race"));
+    const rival = await admin.connect();
+    let running: Promise<DiagnosticProjectionResult> | undefined;
+    try {
+      await rival.query("BEGIN");
+      await rival.query(
+        "INSERT INTO incident_fingerprint_matches (tenant_id, memory_space_id, incident_id, signature_version, outcome) VALUES ($1, 'business', $2, 1, 'insufficient_features')",
+        [A, id]
+      );
+      running = project();
+      await waitUntilBlocked();
+      await rival.query("COMMIT");
+      expect(await running).toEqual({ examined: 1, matched: 0, insufficient: 0, edges: 0, failed: 0 });
+      expect((await admin.query("SELECT count(*)::int AS n FROM fault_fingerprints WHERE subject_ref = 'job-race'")).rows[0]).toEqual({ n: 0 });
+      expect(await matchOf(id)).toEqual({ incident_id: id, outcome: "insufficient_features", fingerprint_id: null });
+      expect(await auditFor(id)).toEqual([]);
+    } finally {
+      await rival.query("ROLLBACK").catch(() => undefined);
+      rival.release();
+      await running?.catch(() => undefined);
+    }
   });
 
   it("én hendelse som feiler ved lagring ruller KUN sin egen del tilbake (også telleren), og de andre fullføres", async () => {
