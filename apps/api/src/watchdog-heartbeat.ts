@@ -108,6 +108,21 @@ export function watchdogHeartbeatSelfCheck(deps: WatchdogHeartbeatSelfCheckDeps)
   };
 }
 
+/**
+ * WP-SYSFIX1: oppstartsvinduet. Før vakthunden har fullført sitt FØRSTE tikk finnes ingen alder å bevise, og hjerteslagets første sjekk (15 s) går før tikket (60 s): da er en feilende sjekk ventet og logges ikke (ping sendes uansett
+ * aldri uten fersk alder). Vinduet er nøyaktig like langt som grensen en hengt vakthund får (`watchdogTickMaxAgeMs`): har intet tikk fullført innen det, er det en ekte feil og logges. Kaster aldri (en leser som feiler er ikke ventet).
+ */
+function watchdogStartupPending(watchdog: Pick<Watchdog, "lastCompletedTickAgeMs">, intervalMs: number, now: () => number): () => boolean {
+  const startedAt = now();
+  return () => {
+    try {
+      return watchdog.lastCompletedTickAgeMs() === null && now() - startedAt < watchdogTickMaxAgeMs(intervalMs);
+    } catch {
+      return false;
+    }
+  };
+}
+
 export interface StartWatchdogHeartbeatOptions {
   env?: NodeJS.ProcessEnv;
   watchdog: Pick<Watchdog, "lastCompletedTickAgeMs">;
@@ -140,6 +155,7 @@ export function startWatchdogHeartbeat(opts: StartWatchdogHeartbeatOptions): Hea
     });
     const sender = new HeartbeatSender({
       url: config.url, origin: config.origin, intervalMs: config.intervalSec * 1000, selfCheck, log, name: "watchdog_heartbeat", userAgent: USER_AGENT,
+      expectedFailure: watchdogStartupPending(opts.watchdog, opts.watchdogIntervalMs, opts.now ?? (() => performance.now())),
       ...(opts.send ? { send: opts.send } : {})
     });
     sender.start();

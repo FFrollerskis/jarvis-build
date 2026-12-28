@@ -110,9 +110,7 @@ describe(`${flow.id} full boot: hele systemet med alle flagg på starter, snakke
     expect(listenersOf(leaderPid(worker)).map((row) => row.port), "modellreléet for kodejobber (enforce) lytter på porten det fikk").toContain(runtime.jobRelayPort);
     expect(api.proc.output()).toContain('"msg":"jarvis-api listening"');
     expect(worker.output()).toContain('"msg":"jarvis-worker started"');
-    // Eneste linje en frisk oppstart kan vise: vakthundens hjerteslag (15 s) går før første vakthund-tikk (60 s). Se steget for workerens sveip.
-    const boot = (await system.startupFailures()).filter((line) => !line.includes("watchdog_heartbeat_selfcheck_failed"));
-    expect(boot).toEqual([]);
+    expect(await system.startupFailures()).toEqual([]);
   }, 120_000);
 
   flow.negative("rutene: hver rute kildene beskriver er montert, ingen annen sti svarer, og ingen montert rute tar identitet fra kroppen", async () => {
@@ -267,14 +265,14 @@ describe(`${flow.id} full boot: hele systemet med alle flagg på starter, snakke
   }, 120_000);
 
   flow.step("workerens sveip og jobbkø: vakthunden tikker og pinger monitoren, kunnskapsmappen synkes, og en jobb kjøres ferdig", async () => {
-    // Hjerteslagets første sjekk (15 s) går før første vakthund-tikk og logger derfor «selfcheck_failed» en gang: vist her før den tillates til slutt.
-    await until("hjerteslagets selvsjekk", async () => (worker.output().includes("watchdog_heartbeat_selfcheck_failed") ? true : undefined), 40_000, 500);
     const pings = (name: string): number => system.world.requests("sys-heartbeat").filter((r) => r.path === `/sys-heartbeat/${name}`).length;
     await worker.shiftTime(30_000);
     await until("vakthundens hjerteslag", async () => {
       await worker.fireIntervals(25_000);
       return pings("watchdog") > 0 ? true : undefined;
     }, 60_000, 2_000);
+    // Hjerteslagets første sjekk (15 s) går før første vakthund-tikk: i oppstartsvinduet logges ingen feil (og pingen kom først etter tikket).
+    expect(worker.output()).not.toContain("watchdog_heartbeat_selfcheck_failed");
     expect(pings("uptime"), "api-ets hjerteslag har gått").toBeGreaterThan(0);
     const documents = await until("kunnskapssynken", async () => {
       const rows = await system.rows.of("knowledge_documents", owner.tenantId);
@@ -324,12 +322,11 @@ describe(`${flow.id} full boot: hele systemet med alle flagg på starter, snakke
     expect(worker.alive()).toBe(true);
     expect(gitStatus()).toBe(treeBefore);
     const lines = await system.startupFailures();
-    // Hver tillatt linje er vist først (ellers ville en tillatelse kunne skjule en tom detektor): sondene uten identitet mot webhookene, hjerteslagets første sjekk, den forventede AI-egress-nektelsen og Q-48.
-    for (const message of ["finance_webhook_refused", "comms_webhook_rejected", "product_usage_webhook_rejected", "watchdog_heartbeat_selfcheck_failed", "support_inbox_sync_tenant_failed", "d431_cloud_tools_failed_fallback_local", EGRESS_DENIED_LINE.msg]) {
+    // Hver tillatt linje er vist først (ellers ville en tillatelse kunne skjule en tom detektor): sondene uten identitet mot webhookene, den forventede AI-egress-nektelsen og Q-48.
+    for (const message of ["finance_webhook_refused", "comms_webhook_rejected", "product_usage_webhook_rejected", "support_inbox_sync_tenant_failed", "d431_cloud_tools_failed_fallback_local", EGRESS_DENIED_LINE.msg]) {
       expect(lines.filter((line) => line.includes(message)).length, message).toBeGreaterThan(0);
     }
     allowProbeRefusals(system);
-    system.allowStderr({ msg: "watchdog_heartbeat_selfcheck_failed", match: { silent_ticks: 1 }, reason: "hjerteslaget sjekker 15 s etter oppstart, før vakthundens første tikk (60 s)" });
     const egressReason = "forventet: verktøyturen før eierens godkjenning av vilkårene nektes (negativ test over) og faller tilbake lokalt";
     system.allowStderr({ ...EGRESS_DENIED_LINE, reason: egressReason });
     system.allowStderr({ msg: "d431_cloud_tools_failed_fallback_local", match: { kind: "egress_denied", reason: "provider_terms_not_approved" }, reason: egressReason });
