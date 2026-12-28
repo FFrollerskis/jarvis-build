@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { domainToASCII } from "node:url";
 import type { JsonValue } from "@jarvis/contracts";
 import { CARD_AMOUNT_KEYS, CARD_RECIPIENT_KEYS, CARD_SHARE_KEYS, CARD_TARGET_KEYS } from "./card-keys.ts";
-import { cardLegend, cardMasks, cardNote, cardVisibleText, findCardCharacterProblem, renderCardText, type CardSymbol, type CardTextOptions } from "./display-text.ts";
+import { cardLegend, cardMasks, cardNote, cardVisibleText, findCardCharacterProblem, renderCardText, type CardMasks, type CardSymbol, type CardTextOptions } from "./display-text.ts";
 import { classifyKey, keyWords } from "./secret-scan-keys.ts";
+import { scanForSecrets } from "./secret-scan.ts";
 
 /**
  * WP-SECFIX1 (F1-1, L1/L2): ÉN ren, delt byggekloss som lager teksten eieren leser når hen godkjenner en bundet handling. Brukes av ALLE flater som viser en bekreftelse: agentveien (`MeshToolExecutor`, chatten), rådets
@@ -13,7 +14,8 @@ import { classifyKey, keyWords } from "./secret-scan-keys.ts";
  *
  * WP-SECFIX31 (det som utføres kan utledes av det kortet viser): verdiene gjengis TRO (`renderCardText`): ingenting fjernes, byttes eller komprimeres i det stille. Linjeskift, tabulator, mellomrom som ellers ville blitt borte og andre
  * usynlige tegn har egne tegn, en tekst som kunne leses som en annen type eller struktur står i anførselstegn, og alt kortet selv legger til står mellom ⟦ og ⟧. Hemmelighetsmønstre skjules fortsatt, men merkes på plassen de står med lengden
- * og «sendes uendret», og en linje nederst navngir feltene. Linjene er skilt med linjeskift slik at en flate kan folde en lang verdi per linje uten å skjule en annen nøkkel; flatene viser teksten ordrett (ren tekst, aldri HTML/markdown).
+ * og «sendes uendret», og en linje nederst navngir feltene. Må noe skjules i et mottakerfelt, lages det ikke noe kort (`recipient_hidden`): to ulike mottakere kunne gitt samme kort. Linjene er skilt med linjeskift slik at en flate kan folde en lang
+ * verdi per linje uten å skjule en annen nøkkel; flatene viser teksten ordrett (ren tekst, aldri HTML/markdown).
  *
  * INGEN STILLE AVKORTING (L2): kan parametersettet ikke vises i sin helhet innenfor `BOUND_DETAIL_MAX_CHARS`, eller inneholder det usynlige/styrende tegn (da er det eieren leser ikke det som utføres), returneres en AVVISNING med
  * en egen kode i stedet for en kuttet tekst. Kalleren legger ingenting frem for eieren i det tilfellet. Grensen gjelder verdilinjene; merknaden om skjulte deler og tegnforklaringen nederst teller ikke.
@@ -22,7 +24,7 @@ export const BOUND_DETAIL_MAX_CHARS = 8000;
 /** Flater som folder sammen en lang verdi viser høyst så mange tegn av linjen før «N tegn totalt»-merket; hele teksten skal alltid kunne åpnes. */
 export const BOUND_DETAIL_FOLD_CHARS = 200;
 
-export type BoundDetailDenial = "too_large_for_card" | "hidden_characters" | "too_complex_for_card";
+export type BoundDetailDenial = "too_large_for_card" | "hidden_characters" | "too_complex_for_card" | "recipient_hidden";
 
 export type BoundDetailResult =
   | { ok: true; detail: string; chars: number; /** Nøklene som vises som sammendragslinje (F9); utelatt for et fullt kort. */ bulk_digest_keys?: string[] }
@@ -42,7 +44,8 @@ const VALUE_TAIL = /^(?:value|text|string|plain|raw|data|content|pem|hex|base64|
 
 /**
  * WP-SECFIX31 (fiksrunde 1): en nøkkel som tydelig bærer en hemmelighet (password, passord, secret, client_secret, api_key, access_token, refresh_token, token, authorization, private_key, også sammensatt som
- * `db_password`, `x-api-key` og `clientSecret`). Verdien under den skjules hel. Tellere og pagineringsmarkører (`token_count`, `page_token`) regnes ikke (`classifyKey`).
+ * `db_password`, `x-api-key` og `clientSecret`). En verdi under den som ligner én legitimasjon (`looksLikeCredential`) skjules hel; alt annet maskeres av skanneren som ellers (modellen velger selv nøkkelnavn i nøstede felt).
+ * Tellere og pagineringsmarkører (`token_count`, `page_token`) regnes ikke (`classifyKey`).
  */
 export function isCardSecretKey(key: string): boolean {
   if (!classifyKey(key).secret) return false;
@@ -53,12 +56,29 @@ export function isCardSecretKey(key: string): boolean {
   return /(?:password|passord|secret|token)$/.test(last) || last === "authorization" || last === "apikey" || last === "privatekey" || (last === "key" && (previous === "api" || previous === "private" || previous === "secret"));
 }
 
-/** Samme regel for forhåndsvisningen i sammendraget: tekst og tall under en hemmelighetsnøkkel vises aldri. */
+/** Høyst så lang kan en verdi være og fortsatt regnes som ÉN legitimasjon. */
+const CREDENTIAL_MAX_CHARS = 2048;
+const URL_OR_EMAIL = /:\/\/|(?:^|[^\p{L}\p{N}])www\.|^(?:mailto|tel|sms|data):|^\/\/|^(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?::\d{1,5})?[/?#]|[\p{L}\p{N}._%+-]@(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}/iu;
+/** «Bearer …» og tilsvarende er én legitimasjon selv om den har et mellomrom. */
+const SCHEME_VALUE = /^(?:bearer|basic|token|apikey|api-key)\s+[A-Za-z0-9._~+/=:-]{8,}$/i;
+
+/** Ligner verdien ÉN legitimasjon: ingen blanke, ingen nettadresse eller e-post og begrenset lengde. Fritekst, adresser og lange tekster skjules ikke hele. */
+function looksLikeCredential(value: string): boolean {
+  const core = value.trim();
+  if (core === "" || core.length > CREDENTIAL_MAX_CHARS) return false;
+  return SCHEME_VALUE.test(core) || (!/\s/.test(core) && !URL_OR_EMAIL.test(core));
+}
+
+/** Mottaker-, delings-, mål- og beløpsfelt arver ikke skjulingen fra en hemmelighetsnøkkel over dem: hvor noe går og hvor mye skal kunne leses (`value` er ikke med: det er vanligvis selve verdien). */
+const SHOWN_UNDER_SECRET: ReadonlySet<string> = new Set([...CARD_RECIPIENT_KEYS, ...CARD_SHARE_KEYS, ...CARD_TARGET_KEYS, ...CARD_AMOUNT_KEYS].filter((key) => key !== "value"));
+const childSecret = (secret: boolean, key: string): boolean => isCardSecretKey(key) || (secret && !SHOWN_UNDER_SECRET.has(key));
+
+/** Samme regel for forhåndsvisningen i sammendraget: en legitimasjon og tall under en hemmelighetsnøkkel vises aldri. */
 export function withoutSecretValues(value: JsonValue, secret: boolean): JsonValue {
-  if (typeof value === "string") return secret && value !== "" ? "REDACTED" : value;
+  if (typeof value === "string") return secret && looksLikeCredential(value) ? "REDACTED" : value;
   if (typeof value === "number") return secret ? "REDACTED" : value;
   if (Array.isArray(value)) return value.map((item) => withoutSecretValues(item, secret));
-  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withoutSecretValues(item as JsonValue, secret || isCardSecretKey(key))]));
+  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withoutSecretValues(item as JsonValue, childSecret(secret, key))]));
   return value;
 }
 
@@ -130,35 +150,43 @@ function keyText(key: string, state: LineState): string {
 /** Hele verdien skjult (under en tydelig hemmelighetsnøkkel); merket sier hvor lang den er. */
 const hiddenWhole = (raw: string, state: LineState): string => shownText(raw, state, { masks: { hidden: [[0, raw.length]], notes: [] } });
 
-/** Mottaker- og målfelt: e-postdomenet og URL-verten vises alltid. */
-const destinationOptions = (group: Group): { keepDestinations: boolean } => ({ keepDestinations: group === 0 || group === 1 });
+/** Mottakerformater som kortnummerregelen kan treffe ved en tilfeldighet (Luhn): telefon (med + eller 00), gruppe-id med minus, id på 17-20 sifre, WhatsApp-adresser og kontonummer (IBAN). */
+const RECIPIENT_IDENTIFIER = /^(?:(?:(?:whatsapp|tel|sms):)?(?:\+|00)[1-9][\d ().-]{4,22}|-\d{5,20}|\d{17,20}|\d{5,20}(?:-\d{5,20})?@(?:g\.us|c\.us|s\.whatsapp\.net)|[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?)$/;
+const NOTHING_HIDDEN: CardMasks = { hidden: [], notes: [] };
 
-/** `secret`: verdien står under en tydelig hemmelighetsnøkkel (eller inne i en slik), og tekst og tall skjules hele. */
+/** Det kortet skjuler i en tekstverdi. Mottaker- og målfelt viser alltid e-postdomenet og URL-verten; en mottaker i et kjent id-format skjules ikke bare fordi sifrene består Luhn-kontrollen. */
+function valueMasks(value: string, group: Group): CardMasks {
+  if (group === 0 && RECIPIENT_IDENTIFIER.test(value.trim()) && scanForSecrets(value).findings.every((finding) => finding.kind === "card_number")) return NOTHING_HIDDEN;
+  return cardMasks(value, { keepDestinations: group === 0 || group === 1 });
+}
+
+/** `secret`: verdien står under en tydelig hemmelighetsnøkkel (eller inne i en slik): en legitimasjon og tall skjules hele. */
 function valueText(value: JsonValue | undefined, state: LineState, inner: boolean, group: Group, secret: boolean): string {
   if (value === undefined || value === null) return "null";
   if (typeof value === "boolean") return String(value);
   // Et tall uten JSON-form (uendelig) lagres og sendes som `null`.
   if (typeof value === "number") return !Number.isFinite(value) ? "null" : secret ? hiddenWhole(String(value), state) : String(value);
   if (typeof value === "string") {
-    if (secret && value !== "") return hiddenWhole(value, state);
+    if (secret && looksLikeCredential(value)) return hiddenWhole(value, state);
     const quoted = needsQuotes(value, inner, group);
-    const body = shownText(value, state, { quoted, masks: cardMasks(value, destinationOptions(group)) });
+    const body = shownText(value, state, { quoted, masks: valueMasks(value, group) });
     return quoted ? `"${body}"` : body;
   }
   if (Array.isArray(value)) return `[${value.map((item) => valueText(item, state, true, group, secret)).join(", ")}]`;
   const object = value as Record<string, JsonValue>;
-  return `{${Object.keys(object).sort().map((key) => `${keyText(key, state)}: ${valueText(object[key], state, true, group, secret || isCardSecretKey(key))}`).join(", ")}}`;
+  return `{${Object.keys(object).sort().map((key) => `${keyText(key, state)}: ${valueText(object[key], state, true, group, childSecret(secret, key))}`).join(", ")}}`;
 }
 
 /** Høyst så mange uvanlige tegn nevnes i merknaden; resten telles. */
 const UNUSUAL_SHOWN_MAX = 8;
 const NORWEGIAN_LETTERS = "æøåÆØÅ";
 
-/** Alle tekstene i verdien, unntatt dem under en hemmelighetsnøkkel (de skjules hele og leses aldri). */
-function collectStrings(value: JsonValue | undefined, out: string[]): void {
-  if (typeof value === "string") out.push(value);
-  else if (Array.isArray(value)) for (const item of value) collectStrings(item, out);
-  else if (typeof value === "object" && value !== null) for (const key of Object.keys(value).sort()) if (!isCardSecretKey(key)) collectStrings((value as Record<string, JsonValue>)[key], out);
+/** Alle tekstene i verdien, unntatt dem som skjules hele under en hemmelighetsnøkkel (de leses aldri). */
+function collectStrings(value: JsonValue | undefined, out: string[], secret: boolean): void {
+  if (typeof value === "string") {
+    if (!(secret && looksLikeCredential(value))) out.push(value);
+  } else if (Array.isArray(value)) for (const item of value) collectStrings(item, out, secret);
+  else if (typeof value === "object" && value !== null) for (const key of Object.keys(value).sort()) collectStrings((value as Record<string, JsonValue>)[key], out, childSecret(secret, key));
 }
 
 /** Domenet (e-post etter siste @, eller vertsnavnet i en nettadresse) i punycode-form, kun når domenet har tegn utenfor ASCII. `bare`: teksten ER et domene (delingsfeltet `domain`). */
@@ -186,8 +214,8 @@ function punycodeDomains(strings: string[], bare: boolean): string[] {
  */
 function unusualCharacterNote(key: string, value: JsonValue | undefined, group: Group): string {
   const strings: string[] = [];
-  collectStrings(value, strings);
-  const visible = strings.map((text) => cardVisibleText(text, cardMasks(text, destinationOptions(group))));
+  collectStrings(value, strings, isCardSecretKey(key));
+  const visible = strings.map((text) => cardVisibleText(text, valueMasks(text, group)));
   const unusual: string[] = [];
   for (const text of visible) {
     for (const ch of text) {
@@ -275,6 +303,8 @@ interface CardLine {
   readonly line: string;
   readonly key: string;
   readonly hidden: number;
+  /** Noe er skjult i et mottakerfelt. */
+  readonly recipientHidden?: boolean;
 }
 
 function digestLine(key: string, value: JsonValue | undefined, symbols: Set<CardSymbol>): CardLine & { preview: string } {
@@ -303,11 +333,12 @@ function renderLine(key: string, value: JsonValue | undefined, symbols: Set<Card
   const note = group === 3 ? "" : unusualCharacterNote(key, value, group);
   const count = group !== 3 && Array.isArray(value) ? `${value.length} ${LIST_NOUN[group][value.length === 1 ? 0 : 1]}: ` : "";
   const line = `${label !== "" ? `${label} (${shownKey})` : shownKey}: ${count}${valueText(value, state, false, group, isCardSecretKey(key))}${note}`;
-  return { line, key: shownKey, hidden: state.hidden };
+  return { line, key: shownKey, hidden: state.hidden, recipientHidden: group === 0 && state.hidden > 0 };
 }
 
 /** Setter sammen kortet: verdilinjene (det grensen gjelder), så merknaden om skjulte deler og tegnforklaringen. */
 function assemble(lines: ReadonlyArray<CardLine>, symbols: ReadonlySet<CardSymbol>): BoundDetailResult {
+  if (lines.some((l) => l.recipientHidden === true)) return { ok: false, reason: "recipient_hidden" };
   const body = lines.length > 0 ? lines.map((l) => l.line).join("\n") : "(ingen parametere)";
   if (body.length > BOUND_DETAIL_MAX_CHARS) return { ok: false, reason: "too_large_for_card" };
   const footer: string[] = [];

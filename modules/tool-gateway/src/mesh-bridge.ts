@@ -650,7 +650,8 @@ export class MeshToolExecutor {
         // Fiksrunde 2 (F6): to ledd som hvert for seg må holde: turen er ikke tainted, OG hver grunn i listen er kjent ren (`turnIsClean` er en positiv liste, så en ukjent grunn gir det strenge kortet).
         const cleanTurn = turn?.taint?.tainted !== true && turnIsClean(reasons);
         const describe = () => describeBoundCall(parameters as Record<string, JsonValue>, { allowBulkDigest: cleanTurn, tool_id: mapped.tool_id, action: mapped.action });
-        const cardDenied = (reason: "hidden_characters" | "too_complex_for_card" | "too_large_for_card") => {
+        const cardDenied = (reason: "hidden_characters" | "too_complex_for_card" | "too_large_for_card" | "recipient_hidden") => {
+          if (reason === "recipient_hidden") return this.failure(call, "CONFIRMATION_RECIPIENT_HIDDEN", at, failCtx);
           if (reason === "hidden_characters") return this.failure(call, "CONFIRMATION_HIDDEN_CHARACTERS", at, failCtx);
           if (reason === "too_complex_for_card") return this.failure(call, "CONFIRMATION_TOO_COMPLEX_FOR_CARD", at, failCtx);
           const blockedByTaint = !cleanTurn && bulkContentKeys(mapped.tool_id, mapped.action).some((k) => k in (parameters as Record<string, unknown>));
