@@ -12,13 +12,17 @@ Gjelder pakken WP-SECFIX28 (D-534 b og d). Ingen nytt flagg.
 
 ## 2. Hva teller, og hva teller ikke
 
-Teller (i vinduet): sendt, bekreftet, oppgjort og **ukjent utfall** (utkast med innsendingsforsøk, avbrutt eller feilet der pengene kan ha gått). Ukjent utfall holdes til det er avklart.
+Teller (i vinduet): sendt, bekreftet, oppgjort og **ukjent utfall** (utkast med innsendingsforsøk, avbrutt eller feilet der pengene kan ha gått). Ukjent utfall teller i vinduet for det seneste innsendingsforsøket. Det følger ikke med inn i neste vindu: når døgnet (eller måneden) er over, teller det ikke lenger, selv om utfallet fortsatt er uavklart.
 
-Teller ikke: Stripe/Vipps-innkreving og Vipps-capture (penger inn), lokalt avbrutt utkast, Wallester-kortgrenser, registrerte eksterne utgifter (`finance_spend_records`), annonsebudsjett og modellforbruk (egne porter).
+Teller ikke: Stripe/Vipps-innkreving og Vipps-capture (penger inn), lokalt avbrutt utkast, registrerte eksterne utgifter (`finance_spend_records`) og modellforbruk (egen port).
+
+**Utenfor grensen (intet beløpstak herfra):** automasjonsverktøyene `mcp_zapier.call_tool`, `make.run_scenario` og `n8n.activate_workflow`, Wallester-kort (kun eventuelle grenser på selve kortet) og annonsekjøp. Grensen dekker bare betalingene og refusjonene i punkt 1; ta hensyn til det når du setter den.
+
+**Sletting:** slettes et minnerom, fjernes også pengeradene i rommet, og summen for inneværende døgn og måned blir tilsvarende lavere.
 
 Fiken-posteringer teller selv om de er bokføring (samme regel som org-budsjettet). En bankbetaling og bokføringen av samme utgift kan derfor telle to ganger; sett grensen deretter.
 
-**Vindu:** UTC-døgn og UTC-måned etter seneste innsendingsforsøk. Et nytt forsøk etter døgnskiftet teller i dagen det sendes, og rundt midnatt UTC kan inntil to dagsgrenser sendes på kort tid.
+**Vindu:** UTC-døgn og UTC-måned etter seneste innsendingsforsøk, også et forsøk som ender med ukjent utfall. Et nytt forsøk etter døgnskiftet teller i dagen det sendes, og rundt midnatt UTC kan inntil to dagsgrenser sendes på kort tid.
 
 ## 3. Sett grensen (eierhandling, på NAS-en)
 
@@ -33,7 +37,7 @@ ops/nas/finance-budget.sh show --tenant tenant-<slug>
 ops/nas/finance-budget.sh retire --tenant tenant-<slug> --budget utbetaling-maned [--confirm tenant-<slug>]
 ```
 
-`--hard 0` stopper alle utbetalinger i valutaen. `--provider`, `--category` og `--soft` avvises (grensen er org-bred). Et budsjett-id bytter aldri type. Hver publisering revideres (`finance_org.budget_published`/`budget_retired`). Det finnes ingen API- eller UI-vei (DEFERRED): endring krever admin-tilgang på verten.
+`--hard 0` stopper alle utbetalinger i valutaen. `--provider`, `--category` og `--soft` avvises (grensen er org-bred). Et budsjett-id bytter aldri type. Byttes valutaen på et budsjett-id, mister den gamle valutaen dagsgrensen (CLI-en varsler hvis ingen annen dagsgrense gjenstår). Hver publisering revideres (`finance_org.budget_published`/`budget_retired`). Det finnes ingen API- eller UI-vei (DEFERRED): endring krever admin-tilgang på verten.
 
 ## 4. Feilmeldinger
 
@@ -43,7 +47,7 @@ ops/nas/finance-budget.sh retire --tenant tenant-<slug> --budget utbetaling-mane
 | `payout_cap_exceeded: utbetalingsgrensen for <valuta> er nådd - ikke sendt` | vent til neste vindu eller hev grensen |
 | `payout_cap_unreadable: utbetalingsgrensen kan ikke leses - ikke sendt` | databasefeil; `finance_payout_cap_unreadable` i loggen har kun SQLSTATE |
 
-Ved avslag er ingenting reservert og ingen leverandør kalt; connector-helsen røres ikke. Forhåndslesingen (`finance.check_submit_payment_intent`) viser ikke grensen (DEFERRED), så avslaget kommer først ved innsending.
+Ved avslag er ingenting reservert og ingen leverandør kalt; connector-helsen røres ikke. Hvert avslag revideres som `finance.payout_cap_denied` (kode, valuta og hvilken rad; aldri beløp). Forhåndslesingen (`finance.check_submit_payment_intent`) viser ikke grensen (DEFERRED), så avslaget kommer først ved innsending.
 
 ## 5. Utrulling
 
@@ -64,4 +68,4 @@ Pensjoner ALLE utbetalingsgrenser med den **nye** CLI-en før eldre kode tas i b
 ## 8. NOT VERIFIED
 
 - Ingen kjøring mot ekte leverandører eller på NAS; `ops/nas/finance-budget.sh` er ikke kjørt der.
-- Live-skriptene er typesjekket, ikke kjørt mot leverandører.
+- Live-skriptene er ikke kjørt mot leverandører. `neonomics-live.ts` er kjørt mot en lokal embedded Postgres med skriptets egen falske leverandør; de øvrige er kun typesjekket.
