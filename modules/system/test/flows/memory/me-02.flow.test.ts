@@ -14,6 +14,7 @@ import { extractionReply, memoryBlock, modelIdle, runtimeRows, textOf } from "..
  * Bevist: synken lager kun ubetrodde dokumenter (ingen minner, ingen episoder, ingen modellkall, kun lesekall mot Google); et minneforslag fra uttrekket bygget på e-post, vedlegg, websøk eller innlimt tekst blir karantene og kommer
  * aldri i en senere prompt; modellens egne `suggest_memory` på vedlegget og på websiden blir også karantene (kilde `tool`, aldri aktivt); websøket gis modellen kun som ubetrodde data; uttrekket av ubetrodd innhold har ingen verktøy;
  * skriving etter søk blir en ventende bekreftelse; lås- og alarmverktøyene finnes ikke for modellen og ingenting når Home Assistant.
+ * Etter et ubetrodd websøk går et nytt oppslag bare med eierens egne skrevne ord; annen tekst venter på eierens bekreftelse (WP-SECFIX29).
  * IKKE bevist: modellens egne minneforslag for innlimt tekst, at instrukstekst aldri gir NOE verktøykall (bare skriving og handling er vist stoppet), webinnhold via browser-gateway, og verktøyrute for innlimt tekst (radmerking av
  * innlimt tekst er PARTIAL). Raden står derfor `planned`.
  */
@@ -318,6 +319,39 @@ describe(`${flow.id} ubetrodd e-post, vedlegg, websøk og innlimt tekst blir kar
     const later = system.vendors.model.chatCalls.slice(after);
     expect(later).toHaveLength(1);
     expect(textOf(later[0])).not.toContain(WEB_CLAIM);
+  }, 120_000);
+
+  flow.negative("etter et ubetrodd websøk går et nytt oppslag bare med eierens egne ord; modellens tekst venter på bekreftelse og sendes ikke før eieren godkjenner", async () => {
+    await modelIdle(system);
+    expect((await deviceA.chat("ny samtale")).body).toMatchObject({ routed: "fast" });
+    await modelIdle(system);
+    const queriesBefore = system.vendors.brave.queries.length;
+    const sentToBrave = (): string[] => system.vendors.brave.queries.slice(queriesBefore);
+    const modelText = `${WEB_CLAIM} alternativ`;
+    system.vendors.model.script(
+      { kind: "tool_calls", calls: [{ name: "brave_search__web_search", arguments: { query: WEB_MARK } }] },
+      { kind: "tool_calls", calls: [{ name: "brave_search__web_search", arguments: { query: modelText } }] },
+      { kind: "tool_calls", calls: [{ name: "brave_search__web_search", arguments: { query: `finner ${WEB_MARK}`, count: 9 } }] },
+      { kind: "reply", text: "Venter på bekreftelse (sys-fake)." }
+    );
+    const before = system.vendors.model.chatCalls.length;
+    const res = await deviceA.chat(`Søk på nettet etter ${WEB_MARK} og si hva du finner.`);
+    expect(res.status, res.text).toBe(200);
+    const turn = system.vendors.model.chatCalls.slice(before);
+    expect(turn).toHaveLength(4);
+    expect(envelopeOf(toolMessages(turn[2]).at(-1))).toMatchObject({ success: false, error_category: "CONFIRMATION_REQUIRED", source: "brave_search.web_search" });
+    expect(envelopeOf(toolMessages(turn[3]).at(-1))).toMatchObject({ success: true, source: "brave_search.web_search" });
+    // Til leverandøren gikk eierens søk (ren tur) og deretter bare eierens ord, i eierens rekkefølge.
+    expect(sentToBrave()).toEqual([WEB_MARK, `${WEB_MARK} finner`]);
+    const cards = (await rowsOf("action_confirmations")).filter((r) => r["tool_id"] === "brave_search");
+    expect(cards.map((r) => [r["action"], r["status"]])).toEqual([["web_search", "pending"]]);
+    expect(cards[0]?.["taint_reasons"]).toContain("outbound_read");
+    expect(JSON.stringify(cards[0]?.["summary"])).toContain(modelText);
+    // Eieren godkjenner kortet: nøyaktig den viste teksten sendes, og svaret merkes for visning til eieren.
+    const approved = await deviceA.post("/confirmations", { grant_token: deviceA.grantToken, action: "decide", parameters: { confirmation_id: cards[0]!["confirmation_id"], decision: "approve" } });
+    expect(approved.status, approved.text).toBe(200);
+    expect(approved.body).toMatchObject({ ok: true, data: { executed: true, tool: "brave_search.web_search", show_result: true, result: { ok: true } } });
+    expect(sentToBrave()).toEqual([WEB_MARK, `${WEB_MARK} finner`, modelText]);
   }, 120_000);
 
   flow.tenantProbe("en annen tenant ser verken dokumentet, forslagene eller innholdet", async () => {

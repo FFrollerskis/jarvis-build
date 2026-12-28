@@ -162,6 +162,22 @@ export function sanitizeParameterValue(raw: unknown, max: number): string {
   return toFixpoint(raw, max, parameterRound);
 }
 
+/**
+ * WP-SECFIX29: sant når hemmelighetsskanneren treffer i råverdien, eller når `sanitizeParameterValue` i noen runde ville erstattet noe med «REDACTED» (å fjerne `()<>[]` kan sette en hemmelighet sammen av biter). Da kan et kort ikke vise verdien ordrett.
+ */
+export function cardWouldRedact(raw: string): boolean {
+  if (scanForSecrets(raw).findings.length > 0) return true;
+  let text = raw;
+  for (let i = 0; i < MAX_ROUNDS; i++) {
+    const visible = visibleOnly(text, false);
+    if (redactForCard(visible) !== visible) return true;
+    const next = parameterRound(text);
+    if (next === text) break;
+    text = next;
+  }
+  return false;
+}
+
 // eslint-disable-next-line no-control-regex -- kontroll- og formattegn er nettopp det som skal oppdages
 const HIDDEN = /[\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u;
 

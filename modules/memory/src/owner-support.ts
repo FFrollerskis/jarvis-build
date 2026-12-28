@@ -122,6 +122,9 @@ const isNumberWord = (word: string): boolean =>
 /** Artiklene («en hytte», «ett år») er også tallord, og kreves ikke for seg. */
 const NUMBER_ARTICLES: ReadonlySet<string> = new Set(["en", "ein", "ett", "eitt"]);
 
+/** WP-SECFIX29: sant når teksten har et tallord (artiklene «en/ett» teller ikke). Et talt tall kan transkriberes med bokstaver i stedet for sifre. */
+export const containsNumberWord = (text: string): boolean => allWords(text).some((t) => !NUMBER_ARTICLES.has(t) && isNumberWord(t));
+
 /** Enkel prefiks-«stamme» så bøyning (barn/barna, liker/likte) ikke gir falske avslag. Tallord beholdes hele. */
 const stem = (t: string): string => (isNumberWord(t) ? t : t.slice(0, Math.min(t.length, 5)));
 

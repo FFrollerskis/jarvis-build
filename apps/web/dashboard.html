@@ -1994,6 +1994,17 @@
     return card;
   }
 
+  const READ_RESULT_MAX = 4000;
+  /** WP-SECFIX29: ekstern tekst vises som REN TEKST (aldri HTML), kuttet med lengden oppgitt. */
+  function showReadResult(container, data) {
+    const full = typeof data === "string" ? data : JSON.stringify(data, null, 1) || "";
+    const box = document.createElement("div");
+    box.className = "meta";
+    box.style.whiteSpace = "pre-wrap";
+    box.textContent = full.length > READ_RESULT_MAX ? full.slice(0, READ_RESULT_MAX) + " … (kuttet, " + full.length + " tegn totalt)" : full;
+    container.appendChild(box);
+  }
+
   async function loadConfirmations() {
     try {
       renderConfirmations(await confirmationsCall("list"));
@@ -2031,6 +2042,8 @@
         confirmationsResultEl.textContent = r.ok === false
           ? (/^postcondition_unverified|outcome_unknown/.test(r.reason || "") ? "Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen: " : "Godkjent, men utførelsen feilet: ") + (r.reason || "ukjent")
           : "Godkjent og utført" + (data && data.tool ? " (" + data.tool + ")" : "") + (r.external_id ? " · ref " + r.external_id : "") + ".";
+        // WP-SECFIX29: resultatet av et godkjent oppslag hos en tredjepart vises til eieren.
+        if (r.ok !== false && data && data.show_result === true) showReadResult(confirmationsResultEl, r.data);
         return loadConfirmations();
       })
       .catch((err) => { confirmationsResultEl.textContent = "Feil: " + err.message; btn.disabled = false; });

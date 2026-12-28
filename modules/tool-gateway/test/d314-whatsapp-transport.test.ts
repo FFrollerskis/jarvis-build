@@ -57,8 +57,9 @@ describe("B: WhatsAppTransport.invoke('notify', ...) - POST /{phone_number_id}/m
     const result = await transport.invoke("notify", { to: "+15559876543", message: "Hei fra Jarvis" }, "test-token");
     expect(calls[0]!.url).toBe("https://graph.facebook.com/v20.0/1234567890/messages");
     expect(calls[0]!.init?.method).toBe("POST");
+    // WP-SECFIX29: preview_url=false (ingen forhåndsvisning); mottaker og tekst sendes som før.
     expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({
-      messaging_product: "whatsapp", to: "+15559876543", type: "text", text: { body: "Hei fra Jarvis" }
+      messaging_product: "whatsapp", to: "+15559876543", type: "text", text: { body: "Hei fra Jarvis", preview_url: false }
     });
     expect(result.external_id).toBe("wamid.abc123");
   });
