@@ -26,7 +26,8 @@ describe("A: SlackTransport.invoke('notify', ...) - chat.postMessage, ekte sidee
     expect(calls).toHaveLength(1);
     expect(calls[0]!.url).toBe("https://slack.com/api/chat.postMessage");
     expect(calls[0]!.init?.headers).toMatchObject({ authorization: "Bearer xoxb-test-token" });
-    expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({ channel: "#general", text: "hei" });
+    // WP-SECFIX29: lenkeforhåndsvisning er slått av; mottaker og tekst sendes som før.
+    expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({ channel: "#general", text: "hei", unfurl_links: false, unfurl_media: false });
     expect(result.external_id).toBe("1234.5678");
   });
 

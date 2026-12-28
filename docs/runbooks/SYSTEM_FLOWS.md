@@ -391,7 +391,8 @@ ME-02 og PE-01 står `planned` med delbevis (`partialProof`). ME-02 ligger i `te
   delen av raden er ikke bevist. De gamle `home-assistant`-handlingene `lock_set`/`alarm_set` krever step-up (D-534 b); ingen produksjonsinngang når dem, så det er bevist ved verktøyporten (enhetstest)
   og register-vakten, ikke i flyten.
 - **ME-02.** E-post (kropp og tekstvedlegg), websøk og innlimt tekst blir ubetrodde data eller karantene i uttrekket. Når modellen selv foreslår innholdet som minne (`suggest_memory`), er karantene vist for vedlegg og websøk, ikke for innlimt tekst. Ikke vist: at instrukstekst aldri gir noe verktøykall i det hele tatt (bare at skriving stopper
-  på bekreftelse og at lås- og alarmverktøy ikke finnes for modellen), webinnhold hentet via browser-gateway (browser er ikke på modellflaten), verktøyruten for innlimt tekst og radmerking av innlimt tekst (PARTIAL).
+  på bekreftelse og at lås- og alarmverktøy ikke finnes for modellen), webinnhold hentet via browser-gateway (browser er ikke på modellflaten), verktøyruten for innlimt tekst og radmerking av innlimt tekst (PARTIAL). WP-SECFIX29:
+  etter et ubetrodd websøk går et nytt søk bare med eierens egne ord, og annen tekst venter på bekreftelse (`docs/runbooks/WPSECFIX29_OPPSLAG_HOS_TREDJEPART.md`).
 - **Fakene** (Home Assistant, Brave, Gmail-vedlegg) følger adapternes egen transport; Brave-faken og vedleggene er `NOT VERIFIED` mot leverandørenes dokumentasjon.
 
 ### Kjente hull (SYSXX: full-profilen)

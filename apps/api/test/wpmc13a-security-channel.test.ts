@@ -153,7 +153,8 @@ describe("B: Telegram over den eksisterende TelegramTransport (stubbet fetch)", 
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe(`https://api.telegram.org/bot${TG_CREDENTIAL}/sendMessage`);
     expect(calls[0]?.init.method).toBe("POST");
-    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ chat_id: CHAT_ID, text: TEXT });
+    // WP-SECFIX29: lenkeforhåndsvisning er slått av også på varslene; mottaker og tekst sendes som før.
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({ chat_id: CHAT_ID, text: TEXT, link_preview_options: { is_disabled: true } });
   });
 
   const failures: Array<[string, typeof fetch, string]> = [

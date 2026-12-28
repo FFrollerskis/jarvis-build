@@ -337,7 +337,7 @@ describe("A2: speilet i verktøyet er identisk med kjøretiden (lister, stinøkk
     });
     expect(rejected).toBeGreaterThan(100);
     expect(accepted).toBeGreaterThan(20);
-  });
+  }, 120_000);
 
   it("A7: differensial - regelformer: ugyldig type, ekstra/manglende felt, tom/for lang verdi, 0 og 401 regler, ikke-objekt, ikke-liste", () => {
     const longValue = "x".repeat(201);

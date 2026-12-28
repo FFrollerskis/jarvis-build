@@ -25,7 +25,8 @@ describe("A: DiscordTransport.invoke('notify', ...) - POST /channels/{id}/messag
     expect(calls).toHaveLength(1);
     expect(calls[0]!.url).toBe("https://discord.com/api/v10/channels/111/messages");
     expect(calls[0]!.init?.headers).toMatchObject({ authorization: "Bot discord-test-token" });
-    expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({ content: "hei" });
+    // WP-SECFIX29: forhåndsvisning av lenker er slått av (flags 4 = SUPPRESS_EMBEDS); teksten sendes som før.
+    expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({ content: "hei", flags: 4 });
     expect(result.external_id).toBe("999888777");
   });
 
