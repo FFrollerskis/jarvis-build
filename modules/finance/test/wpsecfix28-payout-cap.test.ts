@@ -113,6 +113,8 @@ interface WireOpts {
   vipps?: VippsFake;
   /** Leverandørens idempotensvindu (standard 23 t); forlenges der et forsøk flyttes til i går. */
   idempotencyWindowMs?: number;
+  /** Innsendingsleasen; 0 lar en fersk reservasjon gjenopptas. */
+  leaseMs?: number;
 }
 
 function wire(tenant: string, opts: WireOpts = {}): World {
@@ -128,7 +130,7 @@ function wire(tenant: string, opts: WireOpts = {}): World {
     { getCredentials: async () => (off ? null : stripeCreds) }, () => stripe, () => "whsec-fixture", () => tenant,
     { getCredentials: async () => (off ? null : vippsCreds) }, () => vipps, () => "vipps-fixture", () => tenant,
     neoProvider, () => neo, () => "neo-webhook-fixture", () => tenant,
-    opts.idempotencyWindowMs === undefined ? {} : { submitTiming: { idempotencyWindowMs: opts.idempotencyWindowMs } }
+    { submitTiming: { ...(opts.idempotencyWindowMs === undefined ? {} : { idempotencyWindowMs: opts.idempotencyWindowMs }), ...(opts.leaseMs === undefined ? {} : { leaseMs: opts.leaseMs }) } }
   );
   return { tenant, finance, banking: new BankingService(pool, neoProvider, () => neo), stripe, vipps, fiken, neo };
 }
@@ -321,6 +323,13 @@ describe("grenseverdier, valuta og versjoner", () => {
     expect(await verdictOf(pay(w, 300, { currency: "EUR" }))).toBe("ok");
     expect(await verdictOf(pay(w, 1, { currency: "EUR" }))).toBe("payout_cap_exceeded");
     expect(await verdictOf(pay(w, 1))).toBe("payout_cap_exceeded");
+    // en betaling i EUR bruker ingenting av NOK-grensen
+    const other = await freshTenant("cur-eur-first");
+    const o = wire(other);
+    await putPayoutCap(admin, other, { hard: 1_000 });
+    await putPayoutCap(admin, other, { hard: 1_000, currency: "EUR" });
+    expect(await verdictOf(pay(o, 900, { currency: "EUR" }))).toBe("ok");
+    expect(await verdictOf(pay(o, 1_000))).toBe("ok");
   });
 
   it("alle utgående betalinger og refusjoner teller sammen; innkreving teller ikke", async () => {
@@ -448,12 +457,24 @@ describe("hva som teller: hver forpliktet tilstand", () => {
     expect(await verdictOf(pay(w, 500))).toBe("ok");
   });
 
-  it("gjenopptakelse av en reservert refusjon uten svar veies på nytt: uten gjeldende grense sendes den ikke, og egen rad telles ikke to ganger", async () => {
-    const tenant = await freshTenant("resume");
+  it("en intensjon med et tidligere forsøk som sendes på nytt, veies ikke mot sitt eget beløp", async () => {
+    const tenant = await freshTenant("self");
     const w = wire(tenant);
     await putPayoutCap(admin, tenant, { hard: 1_000 });
+    const intent = await makeIntent(w, 800);
+    // `now()`: forsøket må ligge i INNEVÆRENDE døgn uansett klokkeslett, ellers teller det ikke og testen sier ingenting.
+    await admin.query("UPDATE payment_intents SET first_submit_attempt_at = now() WHERE payment_intent_id = $1", [intent.payment_intent_id]);
+    expect(await verdictOf(send(w, intent))).toBe("ok");
+    expect(await verdictOf(pay(w, 201))).toBe("payout_cap_exceeded");
+  });
+
+  it("gjenopptakelse av en reservert refusjon uten svar veies på nytt: uten gjeldende grense sendes den ikke, og egen rad telles ikke to ganger", async () => {
+    const tenant = await freshTenant("resume");
+    // Leasen er satt til 0 så en reservasjon fra «nå» kan gjenopptas: raden må ligge i inneværende døgn uansett klokkeslett.
+    const w = wire(tenant, { leaseMs: 0 });
+    await putPayoutCap(admin, tenant, { hard: 1_000 });
     const refund = await stripeRefund(w, 800);
-    await admin.query("UPDATE stripe_refunds SET state = 'submitted', submitted_at = now() - interval '1 hour', first_submit_attempt_at = now() - interval '1 hour' WHERE refund_id = $1", [refund.refund_id]);
+    await admin.query("UPDATE stripe_refunds SET state = 'submitted', submitted_at = now(), first_submit_attempt_at = now() WHERE refund_id = $1", [refund.refund_id]);
     await putPayoutCap(admin, tenant, { hard: 1_000, status: "retired" });
     expect(await verdictOf(sendStripeRefund(w, refund.refund_id))).toBe("payout_cap_missing");
     expect(w.stripe.refundCalls).toHaveLength(0);
