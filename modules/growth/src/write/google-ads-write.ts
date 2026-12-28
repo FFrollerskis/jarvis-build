@@ -74,7 +74,7 @@ export function googleAdsWriteSpec(config: Pick<GrowthWriteConfig, "creativeHost
 
     {
       action: "set_campaign_budget", risk: "D", spend: "directional", targetParam: "customer_id", stateAction: "get_campaign_state", scopes,
-      description: "Sett kampanjens DAGSBUDSJETT (absolutt, i øre = 1/100 av kontovalutaen). Opp krever åpen finans-nødbryter; ned er alltid tillatt. Delte budsjetter nektes.",
+      description: "Sett kampanjens DAGSBUDSJETT (absolutt, i øre = 1/100 av kontovalutaen). Opp krever åpen finans-nødbryter og plass under den samlede utbetalingsgrensen; ned er alltid tillatt. Delte budsjetter nektes.",
       shape: { ...campaignShape, amount_ore: zOre, expected_amount_ore: zOre.optional() },
       rollback: "set_campaign_budget med forrige beløp (budget_amount_micros i før-tilstanden er journalført) gjenoppretter budsjettet",
       targetCheck: (s) => str(asObj(s)["campaign_id"]) !== null,

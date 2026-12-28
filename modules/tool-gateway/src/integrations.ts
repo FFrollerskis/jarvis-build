@@ -2661,7 +2661,7 @@ export function firstWaveTools(
       output_trust: "internal", transport: transport("finance_wallester")
     },
     {
-      tool_id: "finance_wallester", action: "submit_card", description: "Send kortutkastet til Wallester (oppretter det REELLE kortet - spend-muliggjørende, kill-switch-gated; Jarvis reserverer innsendingen FØR kallet, og en retry etter ukjent utfall blokkeres til eieren har avstemt hos Wallester)",
+      tool_id: "finance_wallester", action: "submit_card", description: "Send kortutkastet til Wallester (oppretter det REELLE kortet - spend-muliggjørende, kill-switch-gated; krever en dag-, uke- eller månedsgrense på kortet og plass under den samlede utbetalingsgrensen; Jarvis reserverer innsendingen FØR kallet, og en retry etter ukjent utfall blokkeres til eieren har avstemt hos Wallester)",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), card_id: z.string() }),
       // WP-FIN2 (D-486, K8): `idempotent_external: false` - Wallesters deduplisering på `external_reference` er `unverified` (transporten sender ingen Idempotency-Key). «Retry duplikerer ikke» er
       // Jarvis' EGEN garanti (reservasjon i `CardService.submitCard` + flagget `CARD_SUBMIT_OUTCOME_UNKNOWN`), ikke leverandørens - gatewayen skal derfor behandle uavklarte transportfeil som ukjent utfall.
@@ -2719,7 +2719,7 @@ export function firstWaveTools(
       output_trust: "internal", transport: transport("finance_wallester")
     },
     {
-      tool_id: "finance_wallester", action: "update_spend_policy", description: "Oppdater kortets spend-grenser/kanaler og push til provider (grense-ØKNINGER er kill-switch-gated; anvendt tilstand settes KUN fra provider-bekreftelse)",
+      tool_id: "finance_wallester", action: "update_spend_policy", description: "Oppdater kortets spend-grenser/kanaler og push til provider (grense-ØKNINGER er kill-switch-gated og holdes i den samlede utbetalingsgrensen; dag-/uke-/månedsgrense kan settes høyere, men ikke fjernes; anvendt tilstand settes KUN fra provider-bekreftelse)",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), card_id: z.string(), transaction_limit_ore: z.number().nullable().optional(), daily_limit_ore: z.number().nullable().optional(), weekly_limit_ore: z.number().nullable().optional(), monthly_limit_ore: z.number().nullable().optional(), atm_enabled: z.boolean().optional(), online_enabled: z.boolean().optional(), contactless_enabled: z.boolean().optional() }),
       capability_class: "C", scopes: ["finance.write", "finance.cards"], reversible: true, rollback_procedure: "sett grensene tilbake (ny update_spend_policy)",
       idempotent_external: true, timeout_ms: 20_000, rate_limit_per_minute: 10, credential_ref: "JARVIS_WALLESTER_PRIVATE_KEY_PEM",

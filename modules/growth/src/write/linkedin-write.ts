@@ -48,7 +48,7 @@ export function linkedinWriteSpec(): ProviderToolSpec {
     }),
     {
       action: "set_campaign_daily_budget", risk: "D", spend: "directional", targetParam: "account_id", stateAction: "get_campaign_state", scopes,
-      description: "Sett kampanjens DAGSBUDSJETT (absolutt, i øre; kun støttede 2-desimal-valutaer). Opp krever åpen finans-nødbryter; ned er alltid tillatt.",
+      description: "Sett kampanjens DAGSBUDSJETT (absolutt, i øre; kun støttede 2-desimal-valutaer). Opp krever åpen finans-nødbryter og plass under den samlede utbetalingsgrensen; ned er alltid tillatt.",
       shape: { ...campaignShape, daily_budget_ore: zOre, expected_daily_budget_ore: zOre.optional() },
       rollback: "set_campaign_daily_budget med forrige dagsbudsjett (daily_budget_ore i før-tilstanden er journalført) gjenoppretter budsjettet",
       validate: (s, p) => {

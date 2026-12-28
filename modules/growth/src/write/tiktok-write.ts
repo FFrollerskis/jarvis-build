@@ -44,7 +44,7 @@ export function tiktokWriteSpec(): ProviderToolSpec {
     }),
     {
       action: "set_campaign_budget", risk: "D", spend: "directional", targetParam: "advertiser_id", stateAction: "get_campaign_state", scopes,
-      description: "Sett kampanjens budsjett (absolutt, i øre; kun støttede 2-desimal-valutaer). Sti og felt er UVERIFISERT mot primærkilde. Opp krever åpen finans-nødbryter; ned er alltid tillatt.",
+      description: "Sett kampanjens budsjett (absolutt, i øre; kun støttede 2-desimal-valutaer). Sti og felt er UVERIFISERT mot primærkilde. Opp krever åpen finans-nødbryter og plass under den samlede utbetalingsgrensen; ned er alltid tillatt.",
       shape: { ...campaignShape, budget_ore: zOre, expected_budget_ore: zOre.optional() },
       rollback: "set_campaign_budget med forrige budsjett (budget_ore i før-tilstanden er journalført) gjenoppretter budsjettet",
       validate: (s, p) => {

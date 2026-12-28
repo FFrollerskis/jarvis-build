@@ -78,7 +78,7 @@ export function metaAdsWriteSpec(config: Pick<GrowthWriteConfig, "creativeHosts"
     }),
     {
       action: "set_ad_set_budget", risk: "D", spend: "directional", targetParam: "ad_account_id", stateAction: "get_ad_set_state", scopes,
-      description: "Sett annonsesettets DAGSBUDSJETT (absolutt, i øre = kontovalutaens minste enhet; kun støttede 2-desimal-valutaer). Opp krever åpen finans-nødbryter; ned er alltid tillatt.",
+      description: "Sett annonsesettets DAGSBUDSJETT (absolutt, i øre = kontovalutaens minste enhet; kun støttede 2-desimal-valutaer). Opp krever åpen finans-nødbryter og plass under den samlede utbetalingsgrensen; ned er alltid tillatt.",
       shape: { ...adSetShape, daily_budget_ore: zOre, expected_daily_budget_ore: zOre.optional() },
       rollback: "set_ad_set_budget med forrige dagsbudsjett (daily_budget_minor i før-tilstanden er journalført) gjenoppretter budsjettet",
       targetCheck: sameAccount,
