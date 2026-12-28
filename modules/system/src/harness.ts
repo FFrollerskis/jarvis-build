@@ -203,6 +203,26 @@ export class System {
     return { proc, port, baseUrl: `http://127.0.0.1:${port}`, traceFile };
   }
 
+  /**
+   * Ekte `main.ts` MED databasekonfig, men mot en port der ingenting lytter (død base ved oppstart): en annen vei enn helse-modus. Prosessen skal aldri komme opp; den avsluttede prosessen returneres
+   * sammen med porten den forsøkte (til en smal stderr-tillatelse). Kaster hvis den likevel startet (OP-06).
+   */
+  async startApiWithDeadDatabase(name = "api-dead-db"): Promise<{ proc: ManagedProcess; dbPort: number }> {
+    const dbPort = await freePort();
+    const port = await freePort();
+    const env = buildServiceEnv({
+      service: "api",
+      profile: this.profile,
+      infra: { ...this.db.infraEnv(), JARVIS_DB_PORT: String(dbPort) },
+      serviceEnv: { ...this.db.runtimeServiceEnv(), ...this.#ownerEnv(), JARVIS_API_PORT: String(port), JARVIS_TRACE_FILE: join(this.tmp, `${name}.traces.jsonl`) }
+    });
+    const cwd = join(this.tmp, `cwd-${name}`);
+    await mkdir(cwd, { recursive: true });
+    const proc = this.procs.create({ name, service: "api", entry: "main.ts", env, cwd, readiness: { phrase: "jarvis-api listening", http: { port, paths: ["/live"] } } });
+    if (await proc.start().then(() => true, () => false)) throw new Error(`api_started_with_dead_database:${name}`);
+    return { proc, dbPort };
+  }
+
   /** Ekte `worker-main.ts`: logger «jarvis-worker started». */
   async startWorker(options: StartOptions = {}): Promise<ManagedProcess> {
     const started = Date.now();

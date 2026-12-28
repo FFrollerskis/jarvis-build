@@ -3,12 +3,15 @@ import { afterAll, beforeAll, describe, expect } from "vitest";
 import { OwnerDevice, System, defineFlow, settleDailySchedulers, sleep, until, type ApiHandle, type StderrAllow, type TenantSeed } from "../../../src/index.ts";
 
 /**
- * OP-06: helse, beredskap og varsling ved degradering. Ekte api-prosess og ekte worker-prosess (vakthunden) mot ekte Postgres; kun Telegram er falsk (FakeWorld).
+ * OP-06: helse, beredskap og varsling ved degradering. Ekte api-prosess og ekte worker-prosess (vakthunden) mot ekte Postgres; kun Telegram er falsk (FakeWorld). Raden står `planned` med delbevis: tittelen lover at
+ * «DB nede gir helse-modus», og det gjør det ikke (se under).
  *
- * Bevist: friskt system svarer 200 på /live, /health og /ready (databasen sjekkes) og vakthunden varsler ingenting; når databasen faller bort (runtime-rollen mister LOGIN) blir /health og /ready 503 uten å lekke passord, vert eller port,
- * /live forblir 200, /chat nektes, og eieren får ett kritisk Telegram-varsel om databasen (ikke ett per tikk) fra vakthunden, som fortsatt virker fordi varselveien leser tilbakekallinger fail-open; etterpå er alt tilbake. En api uten
- * databasekonfig starter i helse-modus: /health 200 (prosessen er sin egen eneste avhengighet), men hver API-rute svarer 503 `not_configured`.
- * IKKE bevist: compose-helsesjekkene og omstartsrekkefølgen, Postgres som faktisk stanses (her mister rollen innlogging), og at Telegram leverer. Ingen kryss-tenant-probe: helse og beredskap er ikke tenant-data.
+ * Bevist: friskt system svarer 200 på /live, /health og /ready (databasen sjekkes) og vakthunden varsler ingenting; når databasen faller bort under drift (runtime-rollen mister LOGIN) blir /health og /ready 503, verken
+ * passord, vert eller port står i noen av de to svarene, /live forblir 200, /chat nektes, og eieren får ett kritisk Telegram-varsel om databasen (ikke ett per tikk) fra vakthunden, som fortsatt virker fordi varselveien leser
+ * tilbakekallinger fail-open; etterpå er alt tilbake. En api UTEN databasekonfig starter i helse-modus: /health 200 (prosessen er sin egen eneste avhengighet), men hver API-rute svarer 503 `not_configured`. En api MED
+ * databasekonfig og død base ved oppstart går ikke i helse-modus: den avslutter fail-closed med kode 1 (compose starter den på nytt).
+ * IKKE bevist/ikke oppfylt: at feilteksten aldri bærer vert eller port (api-et viser driverens feiltekst, kun hemmeligheter redigeres, så ved `ECONNREFUSED` står vert:port i svaret, se SYSTEM_FLOWS), compose-helsesjekkene og
+ * omstartsrekkefølgen, Postgres som faktisk stanses under drift (her mister rollen innlogging), og at Telegram leverer. Ingen kryss-tenant-probe: helse og beredskap er ikke tenant-data.
  */
 const flow = defineFlow("OP-06");
 
@@ -68,27 +71,26 @@ describe(`${flow.id} helse, beredskap, helse-modus og varsling ved databaseutfal
     expect(alerts()).toEqual([]);
   });
 
-  flow.negative("databasen faller bort: /health og /ready blir 503 uten passord, vert eller port i svaret, /live forblir 200, chat nektes, og vakthunden varsler eieren kritisk (én gang) - alt tilbake etterpå", async () => {
-    let during: { ready: Awaited<ReturnType<typeof get>>; health: number; live: number; chat: number };
+  flow.negative("databasen faller bort: /health og /ready blir 503 uten passord, vert eller port i noen av svarene, /live forblir 200, chat nektes, og vakthunden varsler eieren kritisk (én gang) - alt tilbake etterpå", async () => {
+    let during: { ready: Awaited<ReturnType<typeof get>>; health: Awaited<ReturnType<typeof get>>; live: number; chat: number };
     await cutDatabase();
     try {
       await until("ready_503_under_utfall", async () => ((await statusOf("/ready")) === 503 ? true : undefined), 20_000, 250);
       const chat = await device.chat("status");
-      during = { ready: await get(api.baseUrl, "/ready"), health: await statusOf("/health"), live: await statusOf("/live"), chat: chat.status };
+      during = { ready: await get(api.baseUrl, "/ready"), health: await get(api.baseUrl, "/health"), live: await statusOf("/live"), chat: chat.status };
       await until("telegram_varsel_om_databasen", async () => (databaseAlerts().length > 0 ? true : undefined), 30_000, 250);
       // flere tikk mens databasen er borte: identisk varsel undertrykkes (nedkjøling), ikke ett per tikk
       await sleep(4_000);
     } finally {
       await restoreDatabase();
     }
-    expect(during.health).toBe(503);
     expect(during.live).toBe(200);
-    expect(during.ready.status).toBe(503);
-    expect(during.ready.body).toMatchObject({ status: "unavailable" });
-    expect((during.ready.body["checks"] as Record<string, string>)["database"]).toMatch(/^unavailable:/);
-    expect(during.ready.text).not.toContain(system.db.runtimePassword);
-    expect(during.ready.text).not.toContain("127.0.0.1");
-    expect(during.ready.text).not.toContain(String(system.db.port));
+    for (const [path, res] of [["/health", during.health], ["/ready", during.ready]] as const) {
+      expect(res.status, path).toBe(503);
+      expect(res.body, path).toMatchObject({ status: "unavailable" });
+      expect((res.body["checks"] as Record<string, string>)["database"], path).toMatch(/^unavailable:/);
+      for (const hidden of [system.db.runtimePassword, "127.0.0.1", String(system.db.port)]) expect(res.text, `${path} viser ikke ${hidden === system.db.runtimePassword ? "passord" : "vert/port"}`).not.toContain(hidden);
+    }
     expect(during.chat).toBeGreaterThanOrEqual(400);
     const sent = databaseAlerts();
     expect(sent).toHaveLength(1);
@@ -122,6 +124,18 @@ describe(`${flow.id} helse, beredskap, helse-modus og varsling ved databaseutfal
     } finally {
       await bare.proc.stop();
     }
+  });
+
+  flow.negative("api MED databasekonfig og død base ved oppstart går ikke i helse-modus: den avslutter fail-closed med kode 1, logger startfeilen og lytter aldri", async () => {
+    const { proc, dbPort } = await system.startApiWithDeadDatabase();
+    expect(proc.exitInfo()).toEqual({ code: 1, signal: null });
+    const output = proc.allOutput();
+    const failure = `connect ECONNREFUSED 127.0.0.1:${dbPort}`;
+    expect(output).toContain('"msg":"jarvis-api startup_failed"');
+    expect(output).toContain(failure);
+    expect(output).not.toContain("helse-modus");
+    expect(output).not.toContain("jarvis-api listening");
+    system.allowStderr({ msg: "jarvis-api startup_failed", match: { error: failure }, reason: "flyten starter bevisst en api mot en død base og viser at den avslutter fail-closed" });
   });
 
   flow.step("ingen uventet utgående trafikk, ingen hemmeligheter i logg og ingen udekkede feillinjer", async () => {
