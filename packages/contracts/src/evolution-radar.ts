@@ -179,6 +179,10 @@ export interface RadarAdapterResult {
   readonly claims: readonly RadarFacts[];
   /** Grensene kuttet noe: da kan «finnes ikke» aldri tolkes som en motsigelse. */
   readonly truncated: boolean;
+  /** Elementer/oppføringer som ikke ble lest fordi en grense ble nådd (kutt av lange felt teller ikke). Rapporten kan da aldri si «OK». */
+  readonly dropped: number;
+  /** Varsel-ID-er (mønstervaliderte) kilden har merket tilbaketrukket: gir `superseded`, aldri en ny mulighet. */
+  readonly withdrawn: readonly string[];
 }
 
 /** Ren parser per FORMAT. Aldri nettverk, aldri eval, aldri DTD/egne entiteter. */
@@ -194,6 +198,8 @@ export interface RadarPrimaryEvidence {
   readonly ecosystem: string;
   readonly claims: readonly RadarFacts[];
   readonly truncated: boolean;
+  /** Fakta fra elementer holdt i karantene: kun for at fravær eller avvik for AKKURAT det faktumet (varsel + pakke) aldri regnes som motsigelse. Aldri bevis. */
+  readonly withheld?: readonly RadarFacts[];
 }
 
 export interface RadarVerificationSubject {

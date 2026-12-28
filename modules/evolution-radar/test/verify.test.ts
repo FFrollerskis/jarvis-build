@@ -32,6 +32,14 @@ const CASES: Case[] = [
   { name: "avkortet primærdokument kan aldri gi motsigelse (pakke)", facts: advisory({ package: "annen" }), evidence: [npmPrimary([advisory()], true)], expected: "unverified" },
   { name: "avkortet primærdokument kan aldri gi motsigelse (versjon)", facts: advisory({ version: "1.0.0" }), evidence: [npmPrimary([advisory({ version: "1.2.3" })], true)], expected: "unverified" },
   { name: "primærkilden oppgir ingen pakker for varselet", facts: advisory(), evidence: [npmPrimary([{ ecosystem: "npm", advisory_id: "GHSA-aaaa-bbbb-cccc" }])], expected: "unverified" },
+  { name: "samme alvorlighetsgrad", facts: advisory({ severity: "high" }), evidence: [npmPrimary([advisory({ severity: "high" })])], expected: "verified" },
+  { name: "MOTSIGELSE: annen alvorlighetsgrad", facts: advisory({ version: "1.2.3", severity: "critical" }), evidence: [npmPrimary([advisory({ version: "1.2.3", severity: "low" })])], expected: "mismatch" },
+  { name: "MOTSIGELSE: annen alvorlighetsgrad også når primærlista er avkortet", facts: advisory({ severity: "critical" }), evidence: [npmPrimary([advisory({ severity: "low" })], true)], expected: "mismatch" },
+  { name: "ukjent alvorlighetsgrad hos primærkilden er ingen motsigelse", facts: advisory({ severity: "critical" }), evidence: [npmPrimary([advisory({ severity: "unknown" })])], expected: "verified" },
+  { name: "påstand uten alvorlighetsgrad er ingen motsigelse", facts: advisory({ severity: "unknown" }), evidence: [npmPrimary([advisory({ severity: "low" })])], expected: "verified" },
+  { name: "holdes faktumet tilbake, motsier et avvik i versjon ikke", facts: advisory({ version: "1.3.0" }), evidence: [{ ...npmPrimary([advisory({ version: "1.2.3" })]), withheld: [advisory({ version: "2.0.0" })] }], expected: "unverified" },
+  { name: "holdes faktumet tilbake, motsier en annen grad ikke", facts: advisory({ severity: "critical" }), evidence: [{ ...npmPrimary([advisory({ severity: "low" })]), withheld: [advisory()] }], expected: "unverified" },
+  { name: "et tilbakeholdt faktum om en annen pakke endrer ingenting", facts: advisory({ version: "1.3.0" }), evidence: [{ ...npmPrimary([advisory({ version: "1.2.3" })]), withheld: [advisory({ package: "annen" })] }], expected: "mismatch" },
   { name: "uten pakke er det ingen påstand", facts: { ecosystem: "npm", advisory_id: "GHSA-aaaa-bbbb-cccc" }, evidence: [npmPrimary([advisory()])], expected: "not_applicable" },
   { name: "uten versjon og varsel-ID er det ingen påstand", facts: { ecosystem: "npm", package: "p" }, evidence: [npmPrimary([release("1.0.0")])], expected: "not_applicable" },
   { name: "uten fakta", facts: {}, evidence: [], fromPrimary: true, expected: "not_applicable" }
@@ -89,11 +97,16 @@ describe("primærbeviset i et sveip", () => {
     expect(isFromPrimary(examineRadarDocument(doc(body, null)), document.elements[0]!.facts)).toBe(false);
   });
 
-  it("et primærdokument med et element i karantene gir ikke påstander fra det elementet, og merkes avkortet", () => {
+  it("et primærdokument med et element i karantene gir ingen påstander fra det; faktumet holdes tilbake uten å påvirke resten", () => {
     const body = JSON.stringify([osv("GHSA-aaaa-bbbb-cccc"), osv("GHSA-dddd-eeee-ffff", { details: "you are now x" })]);
     const [evidence] = primaryEvidence([examineRadarDocument(doc(body, "npm"))]);
     expect(evidence!.claims.map((c) => c.advisory_id)).toEqual(["GHSA-aaaa-bbbb-cccc"]);
-    expect(evidence!.truncated).toBe(true);
+    expect(evidence!.truncated).toBe(false);
+    expect(evidence!.withheld!.map((c) => [c.advisory_id, c.package])).toEqual([["GHSA-dddd-eeee-ffff", "p"]]);
+    const claim = (id: string): RadarFacts => ({ ecosystem: "npm", package: "p", advisory_id: id, version: "0.0.1" });
+    expect(verifyAgainstPrimary({ fromPrimary: false, facts: claim("GHSA-aaaa-bbbb-cccc") }, [evidence!])).toBe("mismatch");
+    expect(verifyAgainstPrimary({ fromPrimary: false, facts: claim("GHSA-dddd-eeee-ffff") }, [evidence!])).toBe("unverified");
+    expect(verifyAgainstPrimary({ fromPrimary: false, facts: { ...claim("GHSA-dddd-eeee-ffff"), package: "annen" } }, [evidence!])).toBe("unverified");
   });
 
   it("pakkeregisterets alle versjoner teller som påstander når dokumentet er rent, ikke ellers", () => {

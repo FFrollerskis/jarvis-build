@@ -1,7 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { describe, expect, it } from "vitest";
 import type { RadarAdapterResult, RadarSourceAdapter } from "@jarvis/contracts";
-import { atomAdapter, decodeXmlText, jsonDepthExceeds, osvJsonAdapter, registryJsonAdapter, textAdapter, RADAR_MAX_ENTRIES } from "../src/index.ts";
+import { atomAdapter, cutAtWord, decodeXmlText, jsonDepthExceeds, osvJsonAdapter, registryJsonAdapter, textAdapter, RADAR_MAX_ENTRIES } from "../src/index.ts";
 
 /**
  * WP-EV3: adapterne er rene, lineære og begrensede parsere per FORMAT. Alt her er syntetisk. Fiendtlig inndata (mange `<`, dyp nesting, uavsluttede tagger, entitetsbomber, feil typer) skal AVVISES (hele dokumentet)
@@ -31,10 +31,12 @@ describe("tekst-adapteren (dagens oppførsel)", () => {
     expect(r.claims).toEqual([]);
   });
 
-  it("kutter brødteksten til 20 000 tegn og merker det", () => {
-    const r = parse(textAdapter, "a".repeat(30_000));
+  it("kutter brødteksten ved 20 000 tegn uten å dele et ord, og merker det", () => {
+    const r = parse(textAdapter, "ab ".repeat(10_000));
     expect(r.entries[0]!.summary).toHaveLength(20_000);
     expect(r.truncated).toBe(true);
+    const split = parse(textAdapter, `${"ab ".repeat(6_665)}abcdefghij`);
+    expect(split.entries[0]!.summary).toBe("ab ".repeat(6_665));
   });
 
   it("190 000 `<` behandles som tekst i lineær tid, og for store dokumenter avvises", () => {
@@ -76,11 +78,13 @@ describe("Atom-adapteren", () => {
     expect(r.truncated).toBe(true);
   });
 
-  it("kutter lange felt i stedet for å vokse ubegrenset", () => {
-    const r = parse(atomAdapter, atom(`<entry><title>${"t".repeat(5_000)}</title><summary>${"s".repeat(50_000)}</summary></entry>`));
-    expect(r.entries[0]!.title).toHaveLength(1_000);
+  it("kutter lange felt i stedet for å vokse ubegrenset, uten å dele ord, og legger ikke til senere biter", () => {
+    const r = parse(atomAdapter, atom(`<entry><title>${"tt ".repeat(2_000)}</title><summary>${"ss ".repeat(20_000)}</summary></entry>`));
+    expect(r.entries[0]!.title).toBe("tt ".repeat(333).trim());
     expect(r.entries[0]!.summary).toHaveLength(20_000);
     expect(r.truncated).toBe(true);
+    const tail = parse(atomAdapter, atom(`<entry><title>t</title><summary>${"ab ".repeat(6_665)}abcdefghij<b>zz</b></summary></entry>`));
+    expect(tail.entries[0]!.summary).toBe("ab ".repeat(6_665).trim());
   });
 
   const hostile: Array<[string, string, string]> = [
@@ -259,5 +263,53 @@ describe("pakkeregister-adapteren", () => {
     expect(r.claims).toHaveLength(2_000);
     expect(r.claims.at(-1)!.version).toBe("1.0.2999");
     expect(r.truncated).toBe(true);
+  });
+});
+
+describe("kutt ved ordgrense", () => {
+  it("fjerner hele det halve ordet; kort tekst og kutt ved en grense røres ikke", () => {
+    expect(cutAtWord("abc def", 5)).toBe("abc ");
+    expect(cutAtWord("abc def", 4)).toBe("abc ");
+    expect(cutAtWord("abc def", 3)).toBe("abc");
+    expect(cutAtWord("abc def", 7)).toBe("abc def");
+    expect(cutAtWord("abcdef", 3)).toBe("");
+    expect(cutAtWord("", 0)).toBe("");
+  });
+
+  it("skript uten ordmellomrom kuttes som før, og et surrogatpar deles aldri", () => {
+    const han = String.fromCodePoint(0x4e2d).repeat(10);
+    expect(cutAtWord(han, 4)).toBe(han.slice(0, 4));
+    const emoji = String.fromCodePoint(0x1f600);
+    expect(cutAtWord(`a ${emoji}${emoji}`, 3)).toBe("a ");
+  });
+});
+
+describe("det en grense utelater, telles", () => {
+  const record = (i: number, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ id: `GHSA-${i}-aaaa-bbbb`, ...extra });
+  const affected = (packages: number, versions = 1): unknown[] =>
+    Array.from({ length: packages }, (_, p) => ({ package: { ecosystem: "npm", name: `p${p}` }, ranges: [{ type: "SEMVER", events: Array.from({ length: versions }, (_, v) => ({ fixed: `1.${v}.0` })) }] }));
+
+  it("OSV: varsler, pakker, fiksede versjoner og elementer forbi takene telles; tilbaketrukne telles ikke", () => {
+    const many = [...Array.from({ length: 130 }, (_, i) => record(i)), record(999, { withdrawn: "2026-01-01T00:00:00Z" })];
+    expect(parse(osvJsonAdapter, JSON.stringify(many))).toMatchObject({ dropped: 30, truncated: true, withdrawn: ["GHSA-999-aaaa-bbbb"] });
+    expect(parse(osvJsonAdapter, JSON.stringify(record(1, { affected: affected(25) })))).toMatchObject({ dropped: 5, truncated: true });
+    expect(parse(osvJsonAdapter, JSON.stringify(record(1, { affected: affected(1, 12) })))).toMatchObject({ dropped: 2, truncated: true });
+    // 8 varsler med 20 pakker hver: 160 elementer, høyst 100 leses.
+    expect(parse(osvJsonAdapter, JSON.stringify(Array.from({ length: 8 }, (_, i) => record(i, { affected: affected(20) }))))).toMatchObject({ dropped: 60, truncated: true });
+    expect(parse(osvJsonAdapter, JSON.stringify([record(1, { affected: affected(2) })]))).toMatchObject({ dropped: 0, truncated: false, withdrawn: [] });
+  });
+
+  it("OSV: tilbaketrekkinger leses av hele lista, også forbi elementtaket", () => {
+    const list = [...Array.from({ length: 100 }, (_, i) => record(i)), record(500, { withdrawn: "2026-01-01T00:00:00Z" }), record(501, { withdrawn: "2026-01-01T00:00:00Z", id: "ikke en id" })];
+    expect(parse(osvJsonAdapter, JSON.stringify(list))).toMatchObject({ dropped: 0, truncated: false, withdrawn: ["GHSA-500-aaaa-bbbb"] });
+    const huge = Array.from({ length: 2_100 }, (_, i) => ({ id: `GHSA-${i}-x`, withdrawn: "2" }));
+    const r = parse(osvJsonAdapter, JSON.stringify(huge));
+    expect([r.withdrawn.length, r.dropped, r.truncated]).toEqual([2_000, 100, true]);
+  });
+
+  it("Atom: oppføringer forbi taket telles, og en ødelagt hale forkaster hele dokumentet", () => {
+    expect(timed(atomAdapter, atom("<entry><title>t</title></entry>".repeat(150)))).toMatchObject({ error: null, dropped: 50, truncated: true });
+    expect(timed(atomAdapter, atom(`${"<entry><title>t</title></entry>".repeat(150)}<entry/>`))).toMatchObject({ dropped: 51 });
+    expect(timed(atomAdapter, atom(`${"<entry><title>t</title></entry>".repeat(150)}<entry>`)).error).toBe("malformed");
   });
 });

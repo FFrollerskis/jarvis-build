@@ -11,13 +11,15 @@ import {
   type RadarKind,
   type RadarParseError
 } from "@jarvis/contracts";
+import { scanStructuredForSecrets } from "@jarvis/core";
 import { ingestRadarItem, sanitizeUntrustedText } from "@jarvis/self-modification/radar";
-import { failed } from "./adapters/bounded.ts";
+import { cutAtWord, failed } from "./adapters/bounded.ts";
 import { RADAR_ADAPTERS } from "./adapters/index.ts";
 
 /**
  * Fra hentet dokument til vurderte elementer: adapteren (ren parser) trekker ut tekst og fakta, og HVER uttrukne tekst går gjennom sikkerhetssonen (`ingestRadarItem`: sanering + injeksjonsmønstre) FØR noe annet skjer
- * (verifikasjon, lagring). Et element i karantene beholder KUN digest og funnkoder: aldri tittel, sammendrag eller fakta. Ren funksjon: ingen I/O.
+ * (verifikasjon, lagring). Sonen sjekker både det rå uttrekket og NØYAKTIG det som skal lagres (tittel, sammendrag og hver faktaverdi etter all sanering og kutting), også i en inspeksjonsvisning uten usynlige tegn.
+ * Hemmelighetsskanneren får den ukuttede teksten. Et element i karantene beholder KUN digest og funnkoder: aldri tittel, sammendrag eller fakta. Ren funksjon: ingen I/O.
  */
 export interface RadarDocument {
   readonly sourceName: string;
@@ -29,6 +31,8 @@ export interface RadarDocument {
   readonly body: string;
   readonly bytes: number;
   readonly fetchedAt: string;
+  /** Kalleren har allerede kuttet kroppen (tekstkildene): dokumentet er avkortet. */
+  readonly precut?: boolean;
 }
 
 export interface ExaminedElement {
@@ -39,9 +43,13 @@ export interface ExaminedElement {
   readonly quarantined: boolean;
   readonly securityEvent: boolean;
   readonly findings: readonly string[];
+  /** Den ukuttede teksten som skulle vært lagret, har en mulig hemmelighet: elementet lagres ikke. */
+  readonly secret: boolean;
   readonly title: string | null;
   readonly summary: string | null;
   readonly facts: RadarFacts;
+  /** Faktaene til et element i karantene. KUN for at primærbeviset aldri tolker fraværet av akkurat dette faktumet som motsigelse; lagres aldri. */
+  readonly withheld: RadarFacts | null;
 }
 
 export interface ExaminedDocument {
@@ -54,6 +62,10 @@ export interface ExaminedDocument {
   readonly elements: readonly ExaminedElement[];
   readonly claims: readonly RadarFacts[];
   readonly truncated: boolean;
+  /** Elementer en grense utelot. */
+  readonly dropped: number;
+  /** Varsler kilden har trukket tilbake. */
+  readonly withdrawn: readonly string[];
 }
 
 /** Sonen tar høyst så mange tegn brødtekst per kall; lengre uttrekk skannes i overlappende deler (overlappet er større enn det lengste mønstertreffet). */
@@ -69,30 +81,73 @@ export function zoneChunks(text: string): string[] {
   return out;
 }
 
-function examineEntry(document: RadarDocument, entry: RadarAdapterEntry): ExaminedElement {
-  const zoneTitle = (entry.title.trim() === "" ? document.sourceName : entry.title).slice(0, RADAR_TITLE_MAX_CHARS);
-  // Tittelen skannes av sonen selv; kun det som ikke får plass i tittelfeltet legges i brødteksten.
-  const parts = [entry.summary, ...entry.scan, ...(entry.title.length > RADAR_TITLE_MAX_CHARS ? [entry.title] : [])].filter((p) => p !== "");
-  const findings: string[] = [];
-  let quarantined = false;
-  let securityEvent = false;
-  for (const body of zoneChunks(parts.join("\n"))) {
-    const zone = ingestRadarItem({ kind: document.kind, source_url: document.sourceUrl, source_name: document.sourceName, title: zoneTitle, body, fetched_at: document.fetchedAt });
-    quarantined ||= zone.quarantined;
-    securityEvent ||= zone.security_event;
-    for (const finding of zone.findings) if (!findings.includes(finding)) findings.push(finding);
-  }
-  const title = quarantined ? null : sanitizeUntrustedText(entry.title, RADAR_TITLE_MAX_CHARS) || sanitizeUntrustedText(document.sourceName, RADAR_TITLE_MAX_CHARS) || "radar";
-  const summary = quarantined ? null : sanitizeUntrustedText(entry.summary, RADAR_SUMMARY_MAX_CHARS) || null;
+/**
+ * Inspeksjonsvisning for mønstersjekken: usynlige og formaterende tegn fjernes (samme klasse som hemmelighetsskannerens visning i kjernen, som kjernen ikke eksporterer), kompatibilitetstegn foldes (NFKC) og
+ * blanktegn blir vanlige mellomrom. KUN til sjekken, aldri til det som lagres; mønstrene er uendret, og originalen sjekkes også, så visningen kan bare legge til treff.
+ */
+const INVISIBLE = new RegExp(`[\\p{Default_Ignorable_Code_Point}\\p{Cf}\\p{Mn}\\p{Me}\\x80-\\x9f${[0x2800, 0xfffc, 0xfffd].map((cp) => String.fromCodePoint(cp)).join("")}]`, "gu");
+const inspectionView = (text: string): string => sanitizeUntrustedText(text.normalize("NFKC").replace(INVISIBLE, "").replace(/[\p{Zs}\t]+/gu, " "), Number.MAX_SAFE_INTEGER);
+
+interface Verdict {
+  readonly findings: readonly string[];
+  readonly quarantined: boolean;
+  readonly securityEvent: boolean;
+}
+
+/** Sjekkene for ett dokument, husket per TEKST: delte strenger (ett varsels beskrivelse i mange elementer) sjekkes én gang, så arbeidet er lineært i dokumentet. */
+function createInspector(document: RadarDocument) {
+  const sanitized = new Map<string, string>();
+  const zones = new Map<string, Verdict>();
+  const secrets = new Map<string, boolean>();
+  const once = <T>(known: Map<string, T>, key: string, make: () => T): T => {
+    let value = known.get(key);
+    if (value === undefined) known.set(key, (value = make()));
+    return value;
+  };
+  const probe = (text: string): Verdict => {
+    const findings: string[] = [];
+    let quarantined = false;
+    let securityEvent = false;
+    const view = inspectionView(text);
+    for (const candidate of view === text ? [text] : [text, view]) {
+      for (const body of zoneChunks(candidate)) {
+        const zone = ingestRadarItem({ kind: document.kind, source_url: document.sourceUrl, source_name: document.sourceName, title: "-", body, fetched_at: document.fetchedAt });
+        quarantined ||= zone.quarantined;
+        securityEvent ||= zone.security_event;
+        findings.push(...zone.findings);
+      }
+    }
+    return { findings, quarantined, securityEvent };
+  };
+  return {
+    sanitized: (raw: string): string => once(sanitized, raw, () => sanitizeUntrustedText(raw, Number.MAX_SAFE_INTEGER)),
+    zone: (text: string): Verdict => once(zones, text, () => probe(text)),
+    hasSecret: (text: string): boolean => once(secrets, text, () => scanStructuredForSecrets(text).findings.length > 0)
+  };
+}
+
+function examineEntry(document: RadarDocument, entry: RadarAdapterEntry, inspect: ReturnType<typeof createInspector>): ExaminedElement {
+  const fullTitle = inspect.sanitized(entry.title);
+  const fullSummary = inspect.sanitized(entry.summary);
+  // NØYAKTIG det som lagres hvis elementet ikke holdes tilbake.
+  const title = cutAtWord(fullTitle, RADAR_TITLE_MAX_CHARS) || cutAtWord(inspect.sanitized(document.sourceName), RADAR_TITLE_MAX_CHARS) || "radar";
+  const summary = cutAtWord(fullSummary, RADAR_SUMMARY_MAX_CHARS) || null;
+  const factValues = Object.values(entry.facts) as string[];
+  // Det rå uttrekket (også det som aldri lagres), hver del for seg (mønstrene krysser aldri linjeskift), og deretter det som skal lagres.
+  const parts = [entry.title.trim() === "" ? document.sourceName : entry.title, entry.summary, ...entry.scan, title, summary ?? "", ...factValues];
+  const verdicts = parts.filter((part) => part !== "").map((part) => inspect.zone(part));
+  const quarantined = verdicts.some((v) => v.quarantined);
   return {
     digest: sha256(JSON.stringify([document.format, entry.title, entry.summary, entry.scan, entry.facts])),
     subjectKey: sha256(JSON.stringify([document.sourceName, entry.key])),
     quarantined,
-    securityEvent,
-    findings: findings.slice(0, RADAR_MAX_FINDINGS),
-    title,
-    summary,
-    facts: quarantined ? {} : entry.facts
+    securityEvent: verdicts.some((v) => v.securityEvent),
+    findings: [...new Set(verdicts.flatMap((v) => v.findings))].slice(0, RADAR_MAX_FINDINGS),
+    secret: !quarantined && [fullTitle, fullSummary, ...factValues].some((text) => text !== "" && inspect.hasSecret(text)),
+    title: quarantined ? null : title,
+    summary: quarantined ? null : summary,
+    facts: quarantined ? {} : entry.facts,
+    withheld: quarantined ? entry.facts : null
   };
 }
 
@@ -110,10 +165,11 @@ function sourceIsStorable(document: RadarDocument): boolean {
 export function examineRadarDocument(document: RadarDocument): ExaminedDocument {
   const adapter = RADAR_ADAPTERS[document.format];
   const parsed = sourceIsStorable(document) ? adapter.parse({ body: document.body, sourceName: document.sourceName }) : failed("wrong_shape");
+  const inspect = createInspector(document);
   const elements: ExaminedElement[] = [];
   const seen: Record<string, true> = Object.create(null) as Record<string, true>;
   for (const entry of parsed.entries) {
-    const element = examineEntry(document, entry);
+    const element = examineEntry(document, entry, inspect);
     if (seen[element.digest] === true) continue;
     seen[element.digest] = true;
     elements.push(element);
@@ -126,6 +182,8 @@ export function examineRadarDocument(document: RadarDocument): ExaminedDocument 
     parseError: parsed.error,
     elements,
     claims: parsed.claims,
-    truncated: parsed.truncated
+    truncated: parsed.truncated || document.precut === true,
+    dropped: parsed.dropped,
+    withdrawn: parsed.withdrawn
   };
 }

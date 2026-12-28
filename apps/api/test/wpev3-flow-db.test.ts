@@ -247,6 +247,24 @@ describe("WP-EV3 flyt: flagg PÅ - kilde til rapport", () => {
     expect(broken.last()).toMatchObject({ configured: 2, ok: 2 });
   });
 
+  it("elementer forbi en grense telles og gir «ATTENTION»; kuttede lange felt nevnes", async () => {
+    const pages: Readonly<Record<string, { type: string; body: string }>> = {
+      "https://many.example.org/x": { type: "application/json", body: JSON.stringify(Array.from({ length: 130 }, (_, i) => ({ id: `GHSA-${i}-flyt-flyt`, summary: "s" }))) },
+      "https://long.example.org/x": { type: "application/atom+xml", body: `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>1</id><summary>${"ord ".repeat(6_000)}</summary></entry></feed>` }
+    };
+    const radar = createRadarState(
+      { JARVIS_RADAR_SOURCES: JSON.stringify([{ kind: "security", name: "Mange", url: "https://many.example.org/x", format: "osv_json" }, { kind: "model", name: "Lang", url: "https://long.example.org/x", format: "atom" }]) },
+      { lookupImpl: PUBLIC, fetchImpl: async (url) => new Response(pages[url]!.body, { status: 200, headers: { "content-type": pages[url]!.type } }), now: () => NOW },
+      realPersistence()
+    );
+    await sweep(radar);
+    expect(radar.last()).toMatchObject({ ok: 2, quarantined: 0, failed: 0 });
+    const { section } = await radarSectionOf(radar);
+    expect(section.status).toBe("ATTENTION");
+    expect(section.findings).toContain("30 element(er) i siste sveip ble ikke lest fordi en grense ble nådd; bildet er ufullstendig.");
+    expect(section.findings).toContain("1 kilde(r) hadde lange tekster eller versjonslister som ble kuttet.");
+  });
+
   it("kan lageret ikke leses, sier rapporten det uten å påstå noe om innholdet", async () => {
     const unreadable = cleanRadar({ ...realPersistence(), counts: async () => { throw Object.assign(new Error("relation mangler"), { code: "42P01" }); } });
     await sweep(unreadable);

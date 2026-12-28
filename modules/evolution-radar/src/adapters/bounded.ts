@@ -18,12 +18,30 @@ export const RADAR_MAX_RAW_SUMMARY_CHARS = 20_000;
 /** Påstander brukt KUN til primærkilde-verifikasjon (aldri lagret). */
 export const RADAR_MAX_CLAIMS = 2_000;
 
-export const failed = (error: RadarParseError): RadarAdapterResult => Object.freeze({ error, entries: [], claims: [], truncated: false });
+export const failed = (error: RadarParseError): RadarAdapterResult => Object.freeze({ error, entries: [], claims: [], truncated: false, dropped: 0, withdrawn: [] });
 
 export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** En tekst kuttet til `max` tegn; alt som ikke er en tekst blir tomt. */
-export const cut = (value: unknown, max: number): string => (typeof value === "string" ? value.slice(0, max) : "");
+/** Blanktegn (ordgrense). */
+const isBlank = (c: number): boolean => c === 0x20 || (c >= 0x09 && c <= 0x0d) || c === 0x85 || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f;
+/** Skriftsystemer uten ordmellomrom (thai, kinesisk, japansk, koreansk): der finnes det ikke noe «siste halve ord» å fjerne. */
+const isUnspacedScript = (c: number): boolean => (c >= 0x0e00 && c <= 0x0e7f) || (c >= 0x1100 && c <= 0x11ff) || (c >= 0x3000 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7af) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff61 && c <= 0xffdc);
+const isWordPart = (c: number): boolean => !Number.isNaN(c) && !isBlank(c) && !isUnspacedScript(c);
+
+/**
+ * Kutter til `max` tegn. Ville kuttet delt et ord, fjernes HELE det halve ordet: et halvt token kjennes ikke igjen som hemmelighet, men er like fullt det meste av den. Alt som kuttes, kuttes her.
+ */
+export function cutAtWord(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let end = max;
+  while (end > 0 && isWordPart(text.charCodeAt(end - 1)) && isWordPart(text.charCodeAt(end))) end -= 1;
+  // Aldri et løst halvt surrogatpar.
+  const last = text.charCodeAt(end - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end);
+}
+
+/** En tekst kuttet til `max` tegn (ved ordgrense); alt som ikke er en tekst blir tomt. */
+export const cut = (value: unknown, max: number): string => (typeof value === "string" ? cutAtWord(value, max) : "");
 
 const match = (pattern: RegExp, value: unknown, max: number): string | undefined => (typeof value === "string" && value.length <= max && pattern.test(value) ? value : undefined);
 

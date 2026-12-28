@@ -852,16 +852,21 @@ async function storedRadar(ctx: EvolutionContext, radar: RadarState): Promise<{ 
   }
   const open = Object.entries(counts.open_by_type) as Array<[RadarOpportunityType, number]>;
   const total = open.reduce((sum, [, count]) => sum + count, 0);
-  const secrets = stored.lastStorage()?.secret_detected ?? 0;
+  const last = stored.lastStorage();
+  const secrets = last?.secret_detected ?? 0;
+  const dropped = last?.dropped ?? 0;
+  const cut = last?.cut_sources ?? 0;
   const failed = stored.storageFailed();
   return {
     summary: ` Lagret: ${counts.items} element(er), ${counts.quarantined} i karantene, ${total} åpne mulighet(er).`,
     findings: [
       ...(total === 0 ? [] : [`Åpne muligheter: ${open.sort(([a], [b]) => a.localeCompare(b)).map(([type, count]) => `${RADAR_TYPE_LABEL_NO[type]} ${count}`).join(", ")}.`]),
       ...(failed ? ["Siste lagring feilet: ikke alle elementer ble lagret (sveipet prøves på nytt)."] : []),
-      ...(secrets > 0 ? [`${secrets} element(er) i siste sveip inneholdt en mulig hemmelighet og ble ikke lagret.`] : [])
+      ...(secrets > 0 ? [`${secrets} element(er) i siste sveip inneholdt en mulig hemmelighet og ble ikke lagret.`] : []),
+      ...(dropped > 0 ? [`${dropped} element(er) i siste sveip ble ikke lest fordi en grense ble nådd; bildet er ufullstendig.`] : []),
+      ...(cut > 0 ? [`${cut} kilde(r) hadde lange tekster eller versjonslister som ble kuttet.`] : [])
     ],
-    attention: failed || secrets > 0
+    attention: failed || secrets > 0 || dropped > 0
   };
 }
 

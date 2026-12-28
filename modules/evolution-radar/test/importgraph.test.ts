@@ -79,10 +79,16 @@ describe("ingen vei fra radarlageret til modell eller verktøy", () => {
     expect(sql).not.toMatch(/\b(title|summary|facts|source_url|source_name|subject_key|findings)\b/);
   });
 
-  it("skrivelaget leser kun digest-oppslagets koder", () => {
+  it("skrivelaget leser kun koder og id-er (digest-oppslag, køens status og varsel-ID/økosystem ved tilbaketrekking)", () => {
     const store = readFileSync(join(PKG, "src", "store.ts"), "utf8");
-    const selects = [...store.matchAll(/SELECT [A-Za-z_, ]+ FROM evolution_radar_[a-z]+/g)].map((m) => m[0]);
-    expect(selects.sort()).toEqual(["SELECT item_id, trust FROM evolution_radar_items", "SELECT primary_status FROM evolution_radar_opportunities"]);
+    const selects = [...store.matchAll(/SELECT [A-Za-z0-9_, ]+ FROM evolution_radar_[a-z]+/g)].map((m) => m[0]);
+    expect(selects.sort()).toEqual([
+      "SELECT 1 FROM evolution_radar_items",
+      "SELECT item_id, opportunity_type, primary_status, status FROM evolution_radar_opportunities",
+      "SELECT item_id, trust FROM evolution_radar_items"
+    ]);
+    expect([...new Set([...store.matchAll(/facts->>'([a-z_]+)'/g)].map((m) => m[1]))].sort()).toEqual(["advisory_id", "ecosystem"]);
+    expect(store).not.toMatch(/(SELECT|WHERE|AND|OR)[^\n]*\bi\.(title|summary|source_url|findings)\b/);
   });
 
   it("apps/ importerer radarmodulen kun i radar-hentingen og koblingen (ingen annen importør; rapporten får tall via `RadarState`)", () => {

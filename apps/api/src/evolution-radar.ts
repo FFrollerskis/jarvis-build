@@ -1,6 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import { RADAR_ECOSYSTEM_PATTERN, RADAR_FORMATS, type RadarCounts, type RadarFormat } from "@jarvis/contracts";
-import { RADAR_TEXT_MAX_CHARS, examineRadarDocument, htmlToText, type ExaminedDocument, type RadarSweepStorage } from "@jarvis/evolution-radar";
+import { RADAR_TEXT_MAX_CHARS, cutAtWord, examineRadarDocument, htmlToText, type ExaminedDocument, type RadarSweepStorage } from "@jarvis/evolution-radar";
 import { RADAR_KINDS, ingestRadarItem, type RadarKind } from "@jarvis/self-modification";
 import { assertSafeVendorUrl, guardedFetch } from "@jarvis/tool-gateway";
 import { RadarHostBlockedError, assertPublicHost, radarHostRejection, systemLookup, type LookupImpl } from "./radar-url-guard.ts";
@@ -201,8 +201,8 @@ export async function runRadarSweep(deps: RadarSweepDeps): Promise<RadarSweepRes
         } else {
           result.bytes = body.bytes;
           const fetchedAt = now().toISOString();
-          const examine = (text: string): ExaminedDocument =>
-            examineRadarDocument({ sourceName: source.name, sourceUrl: source.url, kind: source.kind, format, primaryFor: source.primaryFor ?? null, body: text, bytes: body.bytes, fetchedAt });
+          const examine = (text: string, precut = false): ExaminedDocument =>
+            examineRadarDocument({ sourceName: source.name, sourceUrl: source.url, kind: source.kind, format, primaryFor: source.primaryFor ?? null, body: text, bytes: body.bytes, fetchedAt, precut });
           if (format === "text") {
             // M1: kuttet gjøres på RÅ tekst, FØR enhver stripping/regex (en kropp på opptil 200 kB skal aldri nå skanneren i full lengde).
             const raw = body.text.slice(0, RADAR_TEXT_MAX_CHARS);
@@ -211,7 +211,17 @@ export async function runRadarSweep(deps: RadarSweepDeps): Promise<RadarSweepRes
             if (ingested.security_event) securityEvents += 1;
             result.status = ingested.quarantined ? "quarantined" : "ok";
             result.findings = ingested.findings;
-            deps.onDocument?.(examine(text));
+            if (deps.onDocument !== undefined) {
+              // Lagring PÅ: det som lagres kuttes aldri midt i et ord (et halvt token kjennes ikke igjen som hemmelighet), og den strengere sjekken av det lagrede vises i statusen.
+              const safe = cutAtWord(body.text, RADAR_TEXT_MAX_CHARS);
+              const examined = examine(/html/i.test(contentType) ? htmlToText(safe) : safe, body.text.length > RADAR_TEXT_MAX_CHARS);
+              deps.onDocument(examined);
+              if (examined.elements.some((element) => element.quarantined)) {
+                result.status = "quarantined";
+                result.findings = [...new Set([...result.findings, ...examined.elements.flatMap((element) => element.findings)])];
+              }
+              if (!ingested.security_event && examined.elements.some((element) => element.securityEvent)) securityEvents += 1;
+            }
           } else {
             // Strukturerte formater leses i sin helhet (byte-taket gjelder) og hvert uttrekk går gjennom sonen i `examineRadarDocument`; et dokument som ikke kan tolkes forkastes i sin helhet.
             const examined = examine(body.text);

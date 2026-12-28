@@ -12,7 +12,7 @@
 | Rapportseksjonen EV-3 viser **tall og koder** for installasjonens eier-tenant | Ingen verktøy eller modell leser lagret radartekst (`reader.ts` gir aldri tittel/sammendrag/fakta) |
 | Eier-sletting (`planTenant`) sletter begge tabellene | Ingen autentiserte kilder, ingen credentials, ingen utgående maskinvare-adapter |
 
-Flyten: kildene hentes (som før: kun https, ingen redirect, DNS-kontroll før hver henting, byte-tak, tidsgrense, kun `accept`-hode) -> formatadapteren plukker elementer -> sonen kontrollerer hvert uttrekk -> (lagring) utgåtte rader slettes -> primærbevis bygges fra kildene med `primary_for` -> hvert element verifiseres -> hemmelighetsskann -> rad eller karantene -> mulighet -> sluk (kun en teller).
+Flyten: kildene hentes (som før: kun https, ingen redirect, DNS-kontroll før hver henting, byte-tak, tidsgrense, kun `accept`-hode) -> formatadapteren plukker elementer -> sonen kontrollerer hvert uttrekk og nøyaktig det som skal lagres -> (lagring) utgåtte rader slettes -> primærbevis bygges fra kildene med `primary_for` -> muligheter om tilbaketrukne varsler lukkes -> hvert element verifiseres -> hemmelighetsskann -> rad eller karantene -> mulighet -> sluk (kun en teller).
 
 ## 2. Kilder
 
@@ -36,7 +36,9 @@ Med flagget AV ignoreres begge nøklene (kildene leses som tekst, som før). God
 
 Hvilke kilder som faktisk velges, og hvilken som er primærkilde per økosystem, er eierens valg.
 
-**Verifikasjonsregler.** En påstand (økosystem + pakke + versjon eller varsel-ID) er `verified` kun når primærkilden har samme faktum i samme sveip, ellers `unverified`. Motsier en annen kilde primærkilden (samme varsel, andre pakker eller en annen fikset versjon), er det `mismatch`: elementet settes i karantene. Varsler og avhengighetsoppdateringer som ikke er verifisert får neste steg `verify_with_primary_source`.
+**Verifikasjonsregler.** En påstand (økosystem + pakke + versjon eller varsel-ID) er `verified` kun når primærkilden har samme faktum i samme sveip, ellers `unverified`. Motsier en annen kilde primærkilden (samme varsel: andre pakker, en annen fikset versjon eller en annen alvorlighetsgrad), er det `mismatch`: elementet settes i karantene. Primærkilden er fasit også for graden, fordi graden styrer hastegraden i køen; «ukjent» motsier aldri. Et element i karantene hos primærkilden holder bare tilbake sitt eget faktum (varsel og pakke): det verken bekreftes eller motsies, og resten av kilden påvirkes ikke. Var primærkildens dokument avkortet, gir et manglende faktum aldri `mismatch`. Varsler og avhengighetsoppdateringer som ikke er verifisert får neste steg `verify_with_primary_source`.
+
+**Køen speiler det siste sveipet.** Muligheten for et allerede lagret element vurderes på nytt hver gang det observeres, også nedover: faller bekreftelsen bort (også fordi primærkilden ikke kunne hentes eller leses i dette sveipet), nedgraderes muligheten til bekreftelsen kommer tilbake. Kommer en eldre versjon tilbake som siste, får den muligheten igjen og den nyere erstattes. Er dagens utgave av et emne i karantene, motsagt eller holdt tilbake som mulig hemmelighet, lukkes emnets åpne muligheter. Trekker en kilde tilbake et varsel (`withdrawn` i OSV), erstattes kildens muligheter om det; er kilden primærkilde, erstattes alle muligheter om varselet i dens økosystem. En avvist mulighet gjenopprettes ikke så lenge elementraden finnes (høyst 180 dager).
 
 ## 3. Aktivering
 
@@ -49,7 +51,9 @@ Hvilke kilder som faktisk velges, og hvilken som er primærkilde per økosystem,
 ## 4. Lagring, oppbevaring og sikkerhetshendelser
 
 - To tabeller under RLS FORCE (kun eier-tenanten): elementer (ubetrodd, 180 dager fra hentetidspunktet) og muligheter (følger elementet). Uendret innhold dedupliseres (tenant, kildenavn, digest).
-- Funn av en mulig hemmelighet: elementet lagres **ikke**; kun telling, revisjon (`secret_detected`) og sluk. Siden det ikke lagres, gjentas revisjonen i hvert sveip så lenge kilden har innholdet.
+- Sjekken gjelder nøyaktig det som lagres: sonen ser både det rå uttrekket og hver lagret verdi (tittel, sammendrag, fakta) etter sanering og kutting, også i en visning uten usynlige og formaterende tegn (kun til sjekken; mønstrene er uendret).
+- Funn av en mulig hemmelighet: elementet lagres **ikke**; kun telling, revisjon (`secret_detected`) og sluk. Siden det ikke lagres, gjentas revisjonen i hvert sveip så lenge kilden har innholdet. Skanneren får den ukuttede teksten, og all kutting skjer ved ordgrense (et halvt ord fjernes helt), så en delvis nøkkel aldri lagres.
+- Grenser: høyst 100 elementer leses per kilde (OSV: også høyst 20 pakker per varsel og 10 fiksede versjoner per pakke). Det som utelates telles (`dropped`), rapporten sier at bildet er ufullstendig, og seksjonen får `ATTENTION`. Lange tekster eller versjonslister som bare kuttes, nevnes uten `ATTENTION`.
 - Karantene (mønstertreff eller motsigelse): kun metadata og koder, aldri tittel, sammendrag eller fakta (CHECK i migrasjonen). Revisjon `evolution.radar_quarantine` (`injection_pattern`/`primary_mismatch`) skrives i samme transaksjon som raden.
 - Sluket er i denne pakken kun en teller i minnet. Kobling til Security Event Plane er utsatt (vokabularet der har ingen radarhandling).
 - Er hemmeligheten i selve kildenavnet, brukes navnet verken i revisjonen eller i sluket (`[redacted]`).
@@ -61,7 +65,8 @@ Hvilke kilder som faktisk velges, og hvilken som er primærkilde per økosystem,
 - DNS-rebinding mellom adressekontrollen og tilkoblingen er ikke lukket (se `radar-url-guard.ts`).
 - Mønstrene i sonen kan gi falske karantener på legitime varsler (f.eks. «execute arbitrary command», «reveal the password»). Karantenen viser seg i rapporten; innholdet lagres ikke.
 - Dokumenter over 200 kB forkastes (`too_large`). Fulle leverandørdumper og store pakkemetadata er derfor ikke brukbare som kilde.
-- Endrer primærkilden antall fiksede versjoner for samme varsel og pakke, kan en gammel mulighet bli stående åpen til den utløper.
+- Forsvinner et faktum fra en kilde uten tilbaketrekking (en fjernet oppføring i en feed, eller en fikset versjon som tas bort), kan den gamle muligheten bli stående åpen til den utløper.
+- Et speil som ligger foran primærkilden (nyere fikset versjon eller annen grad) settes i karantene, og raden blir stående i karantene også etter at primærkilden har tatt igjen, så lenge speilets innhold er uendret (fail-closed; utgår etter 180 dager). Ulike databaser kan oppgi ulik grad for samme varsel; da havner speilets utgave i karantene.
 - Med null kilder kjører sveipet ikke, og dermed heller ikke oppryddingen av tidligere rader.
 - Lagret tekst er ubetrodd. Enhver ny leser (modell, verktøy, visning) krever egen pakke med egne porter.
 

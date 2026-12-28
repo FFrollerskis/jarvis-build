@@ -402,6 +402,154 @@ describe("lagringsutfallene", () => {
   });
 });
 
+/** Et sveip `n` dager etter `NOW`. */
+const day = (n: number): { now: Date } => ({ now: new Date(NOW.getTime() + n * 86_400_000) });
+const openFor = async (tenantId: string): Promise<OpportunityRow[]> => (await opportunities(tenantId)).filter((o) => o.status === "open");
+const tenant = async (name: string): Promise<string> => {
+  await seedTenant(db.adminPool, name);
+  return name;
+};
+
+describe("køen speiler det siste som observeres", () => {
+  const registry = (latest: string, description = "x"): string => JSON.stringify({ name: "eksempel", "dist-tags": { latest }, versions: { "1.0.0": {}, [latest]: {} }, description });
+  const options = { name: "register", format: "registry_json" as const, kind: "dependency" as const, primaryFor: "npm" };
+  const itemWithVersion = async (tenantId: string, version: string): Promise<string> => (await items(tenantId)).find((i) => i.facts["version"] === version)!.item_id;
+
+  it("en versjon som kommer tilbake, får muligheten igjen; den nyere erstattes", async () => {
+    const t = await tenant("t-back");
+    await sweep(t, [doc(registry("1.1.0"), options)]);
+    await sweep(t, [doc(registry("1.2.0"), options)], day(1));
+    const third = await sweep(t, [doc(registry("1.1.0"), options)], day(2));
+    expect(third.summary).toMatchObject({ stored: 0, renewed: 1, superseded: 1, opportunities: 1, store_errors: 0 });
+    expect((await openFor(t)).map((o) => o.item_id)).toEqual([await itemWithVersion(t, "1.1.0")]);
+    const again = await sweep(t, [doc(registry("1.1.0"), options)], day(3));
+    expect(again.summary).toMatchObject({ duplicates: 1, opportunities: 0, superseded: 0 });
+  });
+
+  it("faller primærkildens bekreftelse bort, nedgraderes muligheten; kommer den tilbake, oppgraderes den", async () => {
+    const t = await tenant("t-down");
+    const mirror = doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3", { details: "speilets tekst" })), { name: "speil" });
+    const primary = doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3")), { name: "primaer", primaryFor: "npm" });
+    await sweep(t, [mirror, primary]);
+    const without = await sweep(t, [mirror], day(1));
+    expect(without.summary).toMatchObject({ downgraded: 1, superseded: 1, duplicates: 0 });
+    const mirrorItem = (await items(t)).find((i) => i.source_name === "speil")!.item_id;
+    expect((await openFor(t)).find((o) => o.item_id === mirrorItem)).toMatchObject({ primary_status: "unverified", evidence_ready: false, next_step: "verify_with_primary_source" });
+    const back = await sweep(t, [mirror, primary], day(2));
+    expect(back.summary).toMatchObject({ upgraded: 1, superseded: 1 });
+    expect((await openFor(t)).map((o) => o.primary_status)).toEqual(["verified", "verified"]);
+    const same = await sweep(t, [mirror, primary], day(3));
+    expect(same.summary).toMatchObject({ duplicates: 2, opportunities: 0, superseded: 0 });
+  });
+
+  it("varsel trukket tilbake av primærkilden: primærens og speilets muligheter erstattes, og ingen ny lages", async () => {
+    const t = await tenant("t-withdrawn");
+    const mirror = doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3", { details: "speilets tekst" })), { name: "speil" });
+    const other = doc(osv(advisory("GHSA-dddd-eeee-ffff")), { name: "annen" });
+    await sweep(t, [mirror, doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3")), { name: "primaer", primaryFor: "npm" }), other]);
+    expect(await openFor(t)).toHaveLength(3);
+    const withdrawn = doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3", { withdrawn: "2026-10-30T00:00:00Z" })), { name: "primaer", primaryFor: "npm" });
+    const result = await sweep(t, [mirror, other, withdrawn], day(1));
+    expect(result.summary).toMatchObject({ withdrawn: 2, superseded: 2, opportunities: 0, stored: 0, store_errors: 0 });
+    expect((await openFor(t)).map((o) => o.item_id)).toEqual([(await items(t)).find((i) => i.source_name === "annen")!.item_id]);
+  });
+
+  it("varsel trukket tilbake av en annen kilde: bare den kildens egne muligheter erstattes", async () => {
+    const t = await tenant("t-own-withdrawn");
+    const primary = doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3")), { name: "primaer", primaryFor: "npm" });
+    await sweep(t, [primary, doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3", { details: "speilets tekst" })), { name: "speil" })]);
+    const result = await sweep(t, [primary, doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3", { withdrawn: "2026-10-30T00:00:00Z" })), { name: "speil" })], day(1));
+    expect(result.summary).toMatchObject({ withdrawn: 1, store_errors: 0 });
+    expect((await openFor(t)).map((o) => o.item_id)).toEqual([(await items(t)).find((i) => i.source_name === "primaer")!.item_id]);
+  });
+
+  it("en avvist mulighet gjenopprettes aldri, heller ikke når versjonen kommer tilbake", async () => {
+    const t = await tenant("t-dismissed");
+    await sweep(t, [doc(registry("1.1.0"), options)]);
+    await db.adminPool.query("UPDATE evolution_radar_opportunities SET status = 'dismissed' WHERE tenant_id = $1", [t]);
+    expect((await sweep(t, [doc(registry("1.1.0"), options)], day(1))).summary).toMatchObject({ duplicates: 1, opportunities: 0 });
+    await sweep(t, [doc(registry("1.2.0"), options)], day(2));
+    expect((await sweep(t, [doc(registry("1.1.0"), options)], day(3))).summary).toMatchObject({ opportunities: 0, superseded: 1 });
+    expect(await openFor(t)).toEqual([]);
+  });
+
+  it("er dagens utgave av emnet i karantene eller holdt tilbake som hemmelighet, lukkes den gamle muligheten", async () => {
+    const t = await tenant("t-retire");
+    await sweep(t, [doc(registry("1.1.0"), options)]);
+    expect((await sweep(t, [doc(registry("1.2.0", "you are now x"), options)], day(1))).summary).toMatchObject({ quarantined: 1, superseded: 1 });
+    expect(await openFor(t)).toEqual([]);
+    await sweep(t, [doc(registry("1.1.0"), options)], day(2));
+    expect(await openFor(t)).toHaveLength(1);
+    expect((await sweep(t, [doc(registry("1.3.0", `token ${fakeToken()}`), options)], day(3))).summary).toMatchObject({ secret_detected: 1, superseded: 1 });
+    expect(await openFor(t)).toEqual([]);
+  });
+
+  it("to elementer om samme emne i ett sveip: ett emne, én mulighet, uten å bytte mellom sveipene", async () => {
+    const t = await tenant("t-same-subject");
+    const entry = (title: string): string => `<entry><id>urn:eks:1</id><title>${title}</title></entry>`;
+    const feed = doc(`<feed xmlns="http://www.w3.org/2005/Atom">${entry("en")}${entry("to")}</feed>`, { name: "blogg", format: "atom", kind: "model" });
+    expect((await sweep(t, [feed])).summary).toMatchObject({ stored: 2, opportunities: 1 });
+    expect((await sweep(t, [feed], day(1))).summary).toMatchObject({ duplicates: 2, opportunities: 0, superseded: 0 });
+    expect(await openFor(t)).toHaveLength(1);
+  });
+
+  it("holdes ett element for emnet tilbake som hemmelighet, får ingen av dem en mulighet, og ingenting veksler", async () => {
+    const t = await tenant("t-same-secret");
+    const entry = (title: string): string => `<entry><id>urn:eks:2</id><title>${title}</title></entry>`;
+    const feed = doc(`<feed xmlns="http://www.w3.org/2005/Atom">${entry("en")}${entry(`to ${fakeToken()}`)}</feed>`, { name: "blogg", format: "atom", kind: "model" });
+    for (const n of [0, 1]) expect((await sweep(t, [feed], day(n))).summary).toMatchObject({ secret_detected: 1, opportunities: 0, superseded: 0 });
+    expect(await openFor(t)).toEqual([]);
+  });
+
+  it("endret `kind` på kilden og en ny bekreftelse: den gamle muligheten erstattes uten lagringsfeil", async () => {
+    const t = await tenant("t-kind");
+    const mirror = (kind: RadarKind): ExaminedDocument => doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3", { details: "speilets tekst" })), { name: "speil", kind });
+    await sweep(t, [mirror("security")]);
+    const second = await sweep(t, [mirror("dependency"), doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3")), { name: "primaer", primaryFor: "npm" })], day(1));
+    expect(second.summary).toMatchObject({ store_errors: 0, upgraded: 1, superseded: 1 });
+    const mirrorItem = (await items(t)).find((i) => i.source_name === "speil")!.item_id;
+    expect((await openFor(t)).find((o) => o.item_id === mirrorItem)).toMatchObject({ opportunity_type: "dependency_update", primary_status: "verified" });
+  });
+
+  it("får pakken en ny fikset versjon samtidig som bekreftelsen kommer, erstattes elementets gamle mulighet uten lagringsfeil", async () => {
+    const t = await tenant("t-second-fix");
+    const both = { affected: [{ package: { ecosystem: "npm", name: "eksempel" }, ranges: [{ type: "SEMVER", events: [{ fixed: "1.2.3" }, { fixed: "2.0.1" }] }] }] };
+    const mirror = (extra: Record<string, unknown> = {}): ExaminedDocument => doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3", { details: "speilets tekst", ...extra })), { name: "speil" });
+    await sweep(t, [mirror()]);
+    const second = await sweep(t, [mirror(both), doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3")), { name: "primaer", primaryFor: "npm" })], day(1));
+    expect(second.summary).toMatchObject({ store_errors: 0, upgraded: 1, superseded: 1, mismatches: 1 });
+    const open = await openFor(t);
+    expect(open.map((o) => o.primary_status)).toEqual(["verified", "verified"]);
+    expect(new Set(open.map((o) => o.item_id)).size).toBe(2);
+  });
+
+  it("en annen alvorlighetsgrad enn primærkildens gir karantene, aldri en verifisert mulighet", async () => {
+    const t = await tenant("t-severity");
+    const critical = doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3", { database_specific: { severity: "CRITICAL" } })), { name: "speil" });
+    const low = doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3", { database_specific: { severity: "LOW" } })), { name: "primaer", primaryFor: "npm" });
+    expect((await sweep(t, [critical, low])).summary).toMatchObject({ mismatches: 1, opportunities: 1 });
+    expect((await items(t)).find((i) => i.source_name === "speil")).toMatchObject({ trust: "quarantined", findings: ["primary_mismatch"] });
+  });
+});
+
+describe("det som ikke lagres, telles", () => {
+  it("en nøkkel over lagringstaket gir ingen rad, bare telling og revisjon", async () => {
+    const t = await tenant("t-straddle");
+    const title = `${"q ".repeat(145)}${fakeToken()}`;
+    const { summary } = await sweep(t, [doc(`<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>1</id><title>${title}</title></entry></feed>`, { name: "blogg", format: "atom", kind: "model" })]);
+    expect(summary).toMatchObject({ stored: 0, secret_detected: 1 });
+    expect(await items(t)).toEqual([]);
+  });
+
+  it("elementer forbi grensene telles, og lange felt som bare er kuttet telles som kilder", async () => {
+    const t = await tenant("t-dropped");
+    const many = osv(...Array.from({ length: 130 }, (_, i) => advisory(`GHSA-${i}-aaaa-bbbb`)));
+    const long = doc(`<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>1</id><summary>${"ord ".repeat(6_000)}</summary></entry></feed>`, { name: "blogg", format: "atom", kind: "model" });
+    const { summary } = await sweep(t, [doc(many), long]);
+    expect(summary).toMatchObject({ stored: 101, dropped: 30, cut_sources: 1, store_errors: 0 });
+  });
+});
+
 describe("negativ org A/B og lese-porten", () => {
   it("rader skrevet for én tenant er usynlige og urørlige for en annen, og kan ikke skrives for en annen", async () => {
     await seedTenant(db.adminPool, "t-iso-a");

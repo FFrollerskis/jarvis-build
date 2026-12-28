@@ -13,7 +13,7 @@ export const RADAR_ADAPTERS: Readonly<Record<RadarFormat, RadarSourceAdapter>> =
 });
 
 export { atomAdapter, decodeXmlText } from "./atom.ts";
-export { RADAR_MAX_CLAIMS, RADAR_MAX_DEPTH, RADAR_MAX_ENTRIES, RADAR_MAX_INPUT_CHARS, RADAR_MAX_RAW_SUMMARY_CHARS, buildFacts, jsonDepthExceeds, severityOf } from "./bounded.ts";
+export { RADAR_MAX_CLAIMS, RADAR_MAX_DEPTH, RADAR_MAX_ENTRIES, RADAR_MAX_INPUT_CHARS, RADAR_MAX_RAW_SUMMARY_CHARS, buildFacts, cutAtWord, jsonDepthExceeds, severityOf } from "./bounded.ts";
 export { RADAR_TEXT_MAX_CHARS, htmlToText } from "./markup.ts";
 export { osvJsonAdapter } from "./osv-json.ts";
 export { registryJsonAdapter } from "./registry-json.ts";

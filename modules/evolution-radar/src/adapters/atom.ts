@@ -1,5 +1,5 @@
 import type { RadarAdapterEntry, RadarAdapterInput, RadarAdapterResult, RadarSourceAdapter } from "@jarvis/contracts";
-import { RADAR_MAX_DEPTH, RADAR_MAX_ENTRIES, RADAR_MAX_INPUT_CHARS, RADAR_MAX_RAW_SUMMARY_CHARS, RADAR_MAX_RAW_TITLE_CHARS, buildFacts, failed } from "./bounded.ts";
+import { RADAR_MAX_DEPTH, RADAR_MAX_ENTRIES, RADAR_MAX_INPUT_CHARS, RADAR_MAX_RAW_SUMMARY_CHARS, RADAR_MAX_RAW_TITLE_CHARS, buildFacts, cutAtWord, failed } from "./bounded.ts";
 import { htmlToText } from "./markup.ts";
 
 /**
@@ -94,6 +94,8 @@ interface FieldText {
   /** `type`-attributtet (text | html | xhtml). */
   type: string;
   separate: boolean;
+  /** Feltet er kuttet ved taket: senere biter legges aldri til (ellers limes de inn etter et fjernet halvord). */
+  closed: boolean;
 }
 
 interface EntryFields {
@@ -102,21 +104,28 @@ interface EntryFields {
   truncated: boolean;
 }
 
-const emptyField = (): FieldText => ({ text: "", type: "text", separate: false });
+const emptyField = (): FieldText => ({ text: "", type: "text", separate: false, closed: false });
 const newEntry = (): EntryFields => ({ fields: { title: emptyField(), summary: emptyField(), content: emptyField(), published: emptyField(), updated: emptyField(), id: emptyField() }, categories: [], truncated: false });
 
 const fieldOf = (entry: EntryFields, name: string): FieldText | undefined => (Object.hasOwn(entry.fields, name) ? entry.fields[name as keyof EntryFields["fields"]] : undefined);
 const fieldCap = (name: string): number => (name === "summary" || name === "content" ? RADAR_MAX_RAW_SUMMARY_CHARS : RADAR_MAX_RAW_TITLE_CHARS);
 
-/** Legger tekst til et felt i oppføringen (kuttes ved taket; aldri ubegrenset vekst). */
+/** Legger tekst til et felt i oppføringen (kuttes ved taket, aldri midt i et ord; aldri ubegrenset vekst). */
 function addText(entry: EntryFields, name: string, chunk: string): void {
   const field = fieldOf(entry, name);
-  if (field === undefined || chunk === "") return;
+  if (field === undefined || field.closed || chunk === "") return;
   const cap = fieldCap(name);
   const joined = field.separate && field.text !== "" ? ` ${chunk}` : chunk;
   field.separate = false;
-  if (field.text.length + joined.length > cap) entry.truncated = true;
-  field.text += joined.slice(0, Math.max(0, cap - field.text.length));
+  // Ett tegn forbi taket følger med, så kuttet ser om det deler et ord.
+  const combined = field.text + joined.slice(0, Math.max(0, cap - field.text.length) + 1);
+  if (combined.length <= cap) {
+    field.text = combined;
+    return;
+  }
+  entry.truncated = true;
+  field.closed = true;
+  field.text = cutAtWord(combined, cap);
 }
 
 /** `type="html"` er escapet markup: dekodet én gang over, så taggene strippes. `text`/`xhtml` er allerede ren tekst. */
@@ -149,6 +158,7 @@ export const atomAdapter: RadarSourceAdapter = Object.freeze({
     const entries: RadarAdapterEntry[] = [];
     let rootSeen = false;
     let truncated = false;
+    let dropped = 0;
     let entry: EntryFields | null = null;
     let i = 0;
     while (i < src.length) {
@@ -209,11 +219,11 @@ export const atomAdapter: RadarSourceAdapter = Object.freeze({
         if (!isAtomFeed(tag)) return failed("wrong_shape");
         rootSeen = true;
       } else if (stack.length === 1 && local === "entry") {
+        // Forbi taket leses ingenting mer inn (`entry` er null), men resten av dokumentet skannes: oppføringene TELLES, og en ødelagt hale forkaster dokumentet.
         if (entries.length >= RADAR_MAX_ENTRIES) {
           truncated = true;
-          return { error: null, entries, claims: [], truncated };
-        }
-        entry = newEntry();
+          dropped += 1;
+        } else entry = newEntry();
       } else if (entry !== null && stack.length >= 2) {
         const fieldName = stack.length === 2 ? local : stack[2]!.local;
         const field = fieldOf(entry, fieldName);
@@ -239,6 +249,6 @@ export const atomAdapter: RadarSourceAdapter = Object.freeze({
     }
     if (!rootSeen) return failed("wrong_shape");
     if (stack.length !== 0) return failed("malformed");
-    return { error: null, entries, claims: [], truncated };
+    return { error: null, entries, claims: [], truncated, dropped, withdrawn: [] };
   }
 });

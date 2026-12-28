@@ -65,7 +65,9 @@ export const registryJsonAdapter: RadarSourceAdapter = Object.freeze({
         }
       ],
       claims,
-      truncated: release.versions.length > RADAR_MAX_CLAIMS
+      truncated: release.versions.length > RADAR_MAX_CLAIMS,
+      dropped: 0,
+      withdrawn: []
     };
   }
 });
