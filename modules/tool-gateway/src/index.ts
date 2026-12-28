@@ -127,6 +127,8 @@ export * from "./connector-health-sweep.ts";
 export * from "./owner-stated-memory.ts";
 // WP-SECFIX29: lesekall som sender tekst ut til en tredjepart (klassifisering og eierens-ord-regelen).
 export * from "./read-egress.ts";
+// WP-SECFIX30: innlimt innhold er ikke eierens egne ord.
+export * from "./pasted-content.ts";
 export * from "./tool-manifest.ts";
 // WP-G4b K1 (D-484): bindbarhet til autonom ACT som egenskap per verktøydefinisjon (default-deny).
 export * from "./autonomy-bindable.ts";
