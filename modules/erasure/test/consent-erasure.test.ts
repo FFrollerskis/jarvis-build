@@ -22,10 +22,8 @@ import { ConsentService } from "../../consent/src/service.ts";
  * D-91 PRE-MERGE CLOSEOUT (§26 i lukkingsordren): end-to-end Q-20-bevis for
  * `consent_decisions` mot en EKTE embedded Postgres via den EKTE
  * `ErasureService.executeErasure()`-APIen - IKKE kun en `plan.ts`-kode-
- * lesning. `consent_decisions` har en FK -> `business_contacts.contact_id`,
- * MEN `business_contacts` er FORTSATT IKKE registrert i denne erasure-
- * planen (se `plan.ts`-kommentaren over `add(result, "consent_decisions", ...)`)
- * - INGEN FK-ordringskonflikt å bevise her, kun at raden selv faktisk
+ * lesning. `consent_decisions` har en FK -> `business_contacts.contact_id`
+ * (WP-SECFIX33: kontaktene slettes nå også, etter beslutningene): raden selv
  * forsvinner ved en memory-space-scoped erasure, uten å røre urelaterte
  * kontakter/beslutninger i en annen tenant/space.
  */

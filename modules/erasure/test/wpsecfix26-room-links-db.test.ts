@@ -113,7 +113,7 @@ const TABLES = [
   "marketing_campaign_events", "marketing_campaign_action_recommendations", "business_open_loops"
 ];
 
-/** En sløyfe om en kampanje i samme område (den slettes med området; rene CRM-sløyfer beholdes, se docs/DATA_ERASURE.md §10). */
+/** En sløyfe om en kampanje i samme område (den slettes med området, som alle sløyfer i det). */
 async function openLoopIn(tenant: string, space: MemorySpace, campaign: string): Promise<string> {
   const id = `ol-${randomUUID()}`;
   await admin.query("INSERT INTO business_open_loops (open_loop_id, tenant_id, memory_space_id, loop_type, detection_key, reason, campaign_id) VALUES ($1, $2, $3, 'overdue_followup', $1, 'r', $4)", [id, tenant, space, campaign]);
@@ -300,20 +300,20 @@ describe("koblinger som finnes fra før hindrer ikke slettingen", () => {
     expect(await linksOf(B, bystanderChildren)).toEqual(bystander.links);
   });
 
-  it("minneområde: en ren CRM-sløyfe blir stående i det slettede området, og pekeren til den fra et annet område beholdes", async () => {
+  it("minneområde: en ren CRM-sløyfe slettes med området, og pekeren til den fra et annet område tømmes", async () => {
     const target = await parentsIn(D, "business");
     const own = await parentsIn(D, "personal");
-    const crmLoop = `ol-crm-${randomUUID()}`; // ingen typet kobling: ingen av sletteuttrykkene treffer den
+    const crmLoop = `ol-crm-${randomUUID()}`; // ingen typet kobling: bare det siste sletteuttrykket (alt som står igjen i rommet, WP-SECFIX33) treffer den
     await admin.query("INSERT INTO business_open_loops (open_loop_id, tenant_id, memory_space_id, loop_type, detection_key, reason) VALUES ($1, $2, 'business', 'overdue_followup', $1, 'r')", [crmLoop, D]);
     const campaignLoop = await openLoopIn(D, "business", target.campaign);
-    const keepsPointer = await recommendationIn(D, "personal", own.campaign, crmLoop);
-    const losesPointer = await recommendationIn(D, "personal", own.campaign, campaignLoop);
+    const toCrm = await recommendationIn(D, "personal", own.campaign, crmLoop);
+    const toCampaign = await recommendationIn(D, "personal", own.campaign, campaignLoop);
 
     const counts = await erase({ type: "memory_space", tenant_id: D, memory_space_id: "business" });
 
-    expect(counts.cross_room_links_removed).toBe(1);
-    expect(await recommendationsOf(D)).toEqual({ [keepsPointer]: crmLoop, [losesPointer]: null });
-    expect((await admin.query("SELECT open_loop_id AS id FROM business_open_loops WHERE tenant_id = $1 AND memory_space_id = 'business'", [D])).rows).toEqual([{ id: crmLoop }]);
+    expect(counts.cross_room_links_removed).toBe(2);
+    expect(await recommendationsOf(D)).toEqual({ [toCrm]: null, [toCampaign]: null });
+    expect((await admin.query("SELECT open_loop_id AS id FROM business_open_loops WHERE tenant_id = $1 AND memory_space_id = 'business'", [D])).rows).toEqual([]);
   });
 
   it("tenant: koblinger i begge retninger og fra et område uten `memory_spaces`-rad", async () => {

@@ -116,13 +116,12 @@ async function planDocumentDerivedRows(
 }
 
 /**
- * Uttrykkene `business_open_loops` slettes med når et rom slettes (ett smalt per kobling, se kommentarene ved hvert kall). En sløyfe som ikke treffer noen av dem (en ren CRM-sløyfe) blir stående, så en peker til den
- * fra et annet rom beholdes også (`planCrossRoomLinks`). Typen binder kallene til listen: et nytt uttrykk må inn her.
+ * Uttrykkene `business_open_loops` slettes med når et rom slettes (ett smalt per kobling, se kommentarene ved hvert kall), og til slutt alle som står igjen i rommet (de rene CRM-sløyfene, WP-SECFIX33). Typen binder kallene
+ * til listen: et nytt uttrykk må inn her.
  */
-const OPEN_LOOP_DELETIONS = [
-  "ticket_id IS NOT NULL", "contract_id IS NOT NULL", "product_item_id IS NOT NULL", "campaign_id IS NOT NULL", "finance_spend_record_id IS NOT NULL", "finance_recurring_commitment_id IS NOT NULL",
-  "finance_procurement_item_id IS NOT NULL", "payment_intent_id IS NOT NULL", "operations_task_id IS NOT NULL", "loop_type = 'customer_churn_risk'"
-] as const;
+type OpenLoopDeletion =
+  | "ticket_id IS NOT NULL" | "contract_id IS NOT NULL" | "product_item_id IS NOT NULL" | "campaign_id IS NOT NULL" | "finance_spend_record_id IS NOT NULL" | "finance_recurring_commitment_id IS NOT NULL"
+  | "finance_procurement_item_id IS NOT NULL" | "payment_intent_id IS NOT NULL" | "operations_task_id IS NOT NULL" | "loop_type = 'customer_churn_risk'" | "open_loop_id IS NOT NULL";
 
 /** Ét memory_space (allerede satt som RLS-kontekst av kalleren) - alle tabeller filtrert direkte på (tenant_id, space). */
 async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenantId: string, space: string): Promise<ScopePlanResult> {
@@ -133,7 +132,7 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // for de neste, så slettingen teller den ÉN gang. Tellemodus må gjøre det samme: ellers teller forhåndsvisningen raden flere ganger og avviker fra det som faktisk slettes (og kontrollen mot det bekreftede antallet,
   // `expectedCounts` i `executeErasure`, ville avvist en helt vanlig sletting).
   const loopPredicates: string[] = [];
-  const openLoops = async (predicate: (typeof OPEN_LOOP_DELETIONS)[number]): Promise<void> => {
+  const openLoops = async (predicate: OpenLoopDeletion): Promise<void> => {
     const earlier = mode === "count" ? loopPredicates.map((p) => ` AND NOT (${p})`).join("") : "";
     add(result, "business_open_loops", await run(client, mode, "business_open_loops", `tenant_id = $1 AND memory_space_id = $2 AND ${predicate}${earlier}`, tv));
     loopPredicates.push(predicate);
@@ -160,14 +159,56 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   add(result, "knowledge_documents", await run(client, mode, "knowledge_documents", "tenant_id = $1 AND memory_space_id = $2", tv));
   // WP-UA2a (310): synk-tilstanden (listingmarkør, målepunkt, inntakssjekkpunkt) til kildene i rommet. Den bærer ingen innhold, men er avledet av kildene og hører til rommet: slettes sammen med dokumentene.
   add(result, "knowledge_sync_state", await run(client, mode, "knowledge_sync_state", "tenant_id = $1 AND memory_space_id = $2", tv));
+  // WP-SECFIX33: alt som peker PÅ en åpen sløyfe slettes FØR den første sløyfeslettingen under. FK-ene har ingen kaskade, og hvilken som helst sløyfetype kan ha en situasjon (situasjonsbroen) eller en anbefaling, så med
+  // den gamle rekkefølgen (etter sløyfene) stoppet slettingen av rommet på et fremmednøkkelbrudd. Barn før foreldre: kommandoer -> anbefalinger, beslutninger -> situasjoner, situasjonenes barn -> situasjoner.
+  // D-87 (030_growth_execution_commands.sql): kommando-tabellen har en FK ->
+  // BÅDE marketing_campaigns OG marketing_campaign_action_recommendations -
+  // MÅ derfor slettes FØRST (før BEGGE FK-målene).
+  add(
+    result,
+    "marketing_campaign_execution_commands",
+    await run(client, mode, "marketing_campaign_execution_commands", "tenant_id = $1 AND memory_space_id = $2", tv)
+  );
+  // D-85 (029_growth_action_recommendations.sql): anbefaling-tabellen har en
+  // FK -> business_open_loops.open_loop_id (nullable, men HÅNDHEVET når
+  // satt) - MÅ derfor slettes FØR sløyfene (motsatt
+  // rekkefølge av HOST FIX #1/D-67 sitt "open-loop FØR eier"-mønster, fordi
+  // her er retningen omvendt: business_open_loops er FK-MÅLET, ikke kilden).
+  // Verifisert av en ekte FK-brudd-regresjon i growth-erasure.test.ts FØR
+  // denne rekkefølgen ble rettet.
+  add(
+    result,
+    "marketing_campaign_action_recommendations",
+    await run(client, mode, "marketing_campaign_action_recommendations", "tenant_id = $1 AND memory_space_id = $2", tv)
+  );
+  // UA-11 (059): `decision_log` MÅ slettes FØR `situations` - `decision_log_related_situation_scope_fk` er en vanlig (ikke-kaskaderende) fremmednøkkel, en gjenværende `related_situation_id`-peker ville ellers blokkert
+  // `situations`-slettingen med et fremmednøkkelbrudd.
+  add(result, "decision_log", await run(client, mode, "decision_log", "tenant_id = $1 AND memory_space_id = $2", tv));
+  // UA-10 (056_situations.sql): Proactive Situation Engine. Samme tenant+
+  // space-scoped registrering som `business_open_loops` (dens egen
+  // nærmeste presedens - se der). `situation_notification_policies`
+  // BEVISST utelatt (tenant/space-nivå eier-konfigurert varslingspolicy,
+  // IKKE hendelses-/personeid data - samme "ingen dinglende
+  // konfigurasjonsrad, men ALDRI heller feilaktig fjernet policy for
+  // gjenværende data"-prinsipp som `location_retention_policies`/
+  // `health_retention_policies` under). UA-10 P1 (D-160, 057_situations_
+  // activation.sql): `situation_autonomy_policies` er OGSÅ eier-konfigurert
+  // policy (auto-ACT-binding per domene), IKKE hendelsesdata - BEVISST
+  // utelatt på samme grunnlag. De nye `situations.inform_*`-kolonnene
+  // slettes sammen med raden under.
+  // WP-G4 (D-466, migrasjon 139): signallogg, tilbakemelding og modellvurderinger peker (sammensatt FK, ON DELETE CASCADE) på `situations` og er avledet av eierens egne data; abonnementer og regeltuning er eierens
+  // konfigurasjon for rommet (et helseabonnement bærer personens id, et hjemabonnement eierens entitets-id-er). Alle fem er tenant+space-skopet og slettes sammen med rommet. Registrert FØR `situations` (barna eksplisitt, selv om kaskaden
+  // uansett ville tatt dem) så tellingene i erasure-resultatet er ærlige.
+  add(result, "situation_signal_log", await run(client, mode, "situation_signal_log", "tenant_id = $1 AND memory_space_id = $2", tv));
+  add(result, "situation_feedback", await run(client, mode, "situation_feedback", "tenant_id = $1 AND memory_space_id = $2", tv));
+  add(result, "situation_assessments", await run(client, mode, "situation_assessments", "tenant_id = $1 AND memory_space_id = $2", tv));
+  add(result, "situation_subscriptions", await run(client, mode, "situation_subscriptions", "tenant_id = $1 AND memory_space_id = $2", tv));
+  add(result, "situation_rule_tuning", await run(client, mode, "situation_rule_tuning", "tenant_id = $1 AND memory_space_id = $2", tv));
+  add(result, "situations", await run(client, mode, "situations", "tenant_id = $1 AND memory_space_id = $2", tv));
   // UA-3 Native Jarvis Support Core (D-66) §21 i byggeordren: registrer
   // support-tabellene i erasure-planen (samme mønster som knowledge_*
-  // over). Kjent, dokumentert begrensning (ikke stille utelatt - se
-  // OPEN_QUESTIONS.md Q-25 punkt 9/D-66): øvrige `business_*`-tabeller
-  // (companies/contacts/leads/opportunities/activities/followups) er
-  // FORTSATT ikke registrert i erasure-planen i det hele tatt - dette er en
-  // PRE-EKSISTERENDE gap fra P0 (uendret av denne sliceen), IKKE noe denne
-  // ordren introduserer eller utvider.
+  // over). CRM-kjernen (`business_*`) slettes til slutt i denne funksjonen
+  // (WP-SECFIX33), etter alt som peker på den.
   //
   // HOST FIX #1 (D-67, ekte host-funn run_id 60f0d682/5457c59a):
   // `business_open_loops.ticket_id` (024_support.sql) peker til
@@ -179,10 +220,9 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // OpenLoopService.runSweep()) - Jarvis skal ALDRI beholde en
   // "hengende" derivert rad som peker til en ticket som ikke lenger
   // finnes. Slettes derfor FØRST, SNEVERT avgrenset til
-  // `ticket_id IS NOT NULL` (rører ALDRI andre loop_type-er som
-  // `overdue_followup`/`stalled_opportunity` - generell
-  // business_open_loops-erasure er FORTSATT IKKE registrert her, samme
-  // pre-eksisterende gap som over). Ny, snever `GRANT DELETE ON
+  // `ticket_id IS NOT NULL` (de rene CRM-sløyfene som
+  // `overdue_followup`/`stalled_opportunity` tas til slutt, WP-SECFIX33).
+  // Ny, snever `GRANT DELETE ON
   // business_open_loops` lagt til i `025_business_open_loops_ticket_grant.sql`
   // (egen migrasjon - IKKE en redigering av allerede kjørte 020/024, som
   // ville latt Tobias sin eksisterende host-database mangle GRANTen
@@ -219,27 +259,8 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   add(result, "business_change_log", await run(client, mode, "business_change_log", "tenant_id = $1 AND memory_space_id = $2", tv));
   // UA-4 Native Jarvis Growth Core (D-74, 027_growth.sql): registrer
   // vekst-tabellene i erasure-planen (SAMME mønster/begrunnelse som
-  // support_*/contract_* over).
-  // D-87 (030_growth_execution_commands.sql): kommando-tabellen har en FK ->
-  // BÅDE marketing_campaigns OG marketing_campaign_action_recommendations -
-  // MÅ derfor slettes FØRST av HELE denne blokken (før BEGGE FK-målene under).
-  add(
-    result,
-    "marketing_campaign_execution_commands",
-    await run(client, mode, "marketing_campaign_execution_commands", "tenant_id = $1 AND memory_space_id = $2", tv)
-  );
-  // D-85 (029_growth_action_recommendations.sql): anbefaling-tabellen har en
-  // FK -> business_open_loops.open_loop_id (nullable, men HÅNDHEVET når
-  // satt) - MÅ derfor slettes FØR business_open_loops-raden under (motsatt
-  // rekkefølge av HOST FIX #1/D-67 sitt "open-loop FØR eier"-mønster, fordi
-  // her er retningen omvendt: business_open_loops er FK-MÅLET, ikke kilden).
-  // Verifisert av en ekte FK-brudd-regresjon i growth-erasure.test.ts FØR
-  // denne rekkefølgen ble rettet.
-  add(
-    result,
-    "marketing_campaign_action_recommendations",
-    await run(client, mode, "marketing_campaign_action_recommendations", "tenant_id = $1 AND memory_space_id = $2", tv)
-  );
+  // support_*/contract_* over). Kommandoer og anbefalinger (D-85/D-87) er
+  // slettet allerede før den første sløyfeslettingen øverst.
   // En kampanje-tilknyttet open-loop (samme FK-lærdom som HOST FIX #1/D-67
   // for `ticket_id`) slettes FØRST, SNEVERT avgrenset til `campaign_id IS
   // NOT NULL` (rører aldri andre loop_type-er).
@@ -373,11 +394,8 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // array, ALDRI en ekte fremmednøkkel - bevisst, se 046_conversation_
   // graph.sql sitt filhode), rekkefølgen dem imellom er derfor vilkårlig.
   // `conversation_identities.linked_business_contact_id`/`linked_person_id`
-  // peker til `business_contacts`/`people` - SAMME pre-eksisterende gap som
-  // consent_decisions-kommentaren under dokumenterer (`business_contacts`
-  // er FORTSATT IKKE registrert i denne planen) - INGEN ordringskonflikt
-  // i dag, men MÅ slettes FØR `business_contacts` dersom den noen gang
-  // legges til.
+  // peker til `business_contacts`/`people`: identitetene slettes FØR
+  // `business_contacts` (CRM-blokken til slutt, WP-SECFIX33).
   // WP-G1 (UA-7 resterende deler, D-463, 118_comms_outbound_policy.sql): kommunikasjonstabellene. `comms_inbound_events.identity_id` er en (tenant-sammensatt) FK -> `conversation_identities` -
   // `comms_inbound_events` MÅ derfor slettes FØR `conversation_identities` (under). Mottakers avmelding (`comms_recipient_opt_outs`) slettes også her: en full tenant-/rom-sletting fjerner ALT, også undertrykkelseslisten
   // (en eier som sletter hele rommet har ikke lenger noen avsender som kan sende dit). Øvrige comms_*-tabeller har ingen FK mellom seg.
@@ -397,19 +415,12 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   add(result, "conversation_channel_links", await run(client, mode, "conversation_channel_links", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "conversation_identities", await run(client, mode, "conversation_identities", "tenant_id = $1 AND memory_space_id = $2", tv));
   // D-91 (UA-4 NESTE SLICE, 032_consent_governance.sql): samtykke-
-  // beslutnings-loggen har en FK -> business_contacts.contact_id - MEN
-  // `business_contacts` er FORTSATT IKKE registrert i denne erasure-planen
-  // i det hele tatt (samme PRE-EKSISTERENDE gap som business_open_loops-
-  // kommentaren over dokumenterer, se Q-25 punkt 9). `consent_decisions`
-  // slettes derfor her UAVHENGIG av kontakt-tabellen (INGEN FK-ordrings-
-  // konflikt MED denne planen slik den er i dag) - MEN hvis
-  // `business_contacts` noen gang legges til i denne planen, MÅ
-  // `consent_decisions` slettes FØR den (FK-retningen krever det).
+  // beslutnings-loggen har en FK -> business_contacts.contact_id og slettes
+  // derfor FØR kontaktene (CRM-blokken til slutt, WP-SECFIX33).
   add(result, "consent_decisions", await run(client, mode, "consent_decisions", "tenant_id = $1 AND memory_space_id = $2", tv));
   // D-92 (UA-4 NESTE SLICE, 033_consent_enforcement.sql): `consent_
   // enforcement_events` har SAMME FK-egenskap mot business_contacts som
-  // consent_decisions over (samme pre-eksisterende business_contacts-gap,
-  // ingen ordringskonflikt i dag). `consent_enforcement_policies` har
+  // consent_decisions over. `consent_enforcement_policies` har
   // INGEN kontakt-FK i det hele tatt (ren tenant/space/formål-konfigurasjon,
   // ikke persondata) - registreres likevel her for konsistens: en HEL
   // memory-space-erasure fjerner ALT growth-/consent-relatert domene for
@@ -518,56 +529,35 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   add(result, "family_delegations", await run(client, mode, "family_delegations", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "family_invitations", await run(client, mode, "family_invitations", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "family_members", await run(client, mode, "family_members", "tenant_id = $1 AND memory_space_id = $2", tv));
-  // Rekonsiliering PR #83 mot main (D163/D164): vision-blokken over (055) og
-  // situations-blokken under (056) har INGEN FK seg imellom (055 refererer
-  // kun tenants/people/person_tenants/vision_rooms; 056 refererer kun
-  // tenants/people/person_tenants/business_open_loops) - rekkefølgen dem
-  // imellom er derfor vilkårlig; begge beholdes uendret fra hver sin side.
-  // UA-10 (056_situations.sql): Proactive Situation Engine. Samme tenant+
-  // space-scoped registrering som `business_open_loops` (dens egen
-  // nærmeste presedens - se der). `situation_notification_policies`
-  // BEVISST utelatt (tenant/space-nivå eier-konfigurert varslingspolicy,
-  // IKKE hendelses-/personeid data - samme "ingen dinglende
-  // konfigurasjonsrad, men ALDRI heller feilaktig fjernet policy for
-  // gjenværende data"-prinsipp som `location_retention_policies`/
-  // `health_retention_policies` over). UA-10 P1 (D-160, 057_situations_
-  // activation.sql): `situation_autonomy_policies` er OGSÅ eier-konfigurert
-  // policy (auto-ACT-binding per domene), IKKE hendelsesdata - BEVISST
-  // utelatt på samme grunnlag. De nye `situations.inform_*`-kolonnene
-  // slettes sammen med raden under.
-  // UA-11 Executive Mode "K2" (D-64, 059_governance.sql): registrer de fire
-  // nye governance-tabellene (SAMME "tenant+space-scoped journalpost"-mønster
-  // som `situations`/`business_open_loops` over). `goal_key_results` FØR
-  // `goals` (bærer EGET innhold - tittel/fremdrift, IKKE en tom lenkerad som
-  // `incident_repair_tasks` - registreres derfor EKSPLISITT selv om
-  // `ON DELETE CASCADE` uansett ville fjernet den, SAMME presedens som
-  // `incident_evidence` FØR `incidents` over). `decision_log` MÅ slettes FØR
-  // `situations` under - `decision_log_related_situation_scope_fk` er en
-  // vanlig (ikke-kaskaderende) fremmednøkkel, en gjenværende
-  // `related_situation_id`-peker ville ellers blokkert `situations`-
-  // slettingen med et fremmednøkkelbrudd.
+  // UA-11 Executive Mode "K2" (D-64, 059_governance.sql): governance-tabellene
+  // er tenant+space-skopet. `goal_key_results` FØR `goals` (bærer EGET innhold -
+  // tittel/fremdrift, IKKE en tom lenkerad som `incident_repair_tasks` -
+  // registreres derfor EKSPLISITT selv om `ON DELETE CASCADE` uansett ville
+  // fjernet den, SAMME presedens som `incident_evidence` FØR `incidents`
+  // over). `decision_log` og situasjonene er slettet allerede før den første
+  // sløyfeslettingen øverst.
   add(result, "goal_key_results", await run(client, mode, "goal_key_results", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "goals", await run(client, mode, "goals", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "risks", await run(client, mode, "risks", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "scenarios", await run(client, mode, "scenarios", "tenant_id = $1 AND memory_space_id = $2", tv));
-  add(result, "decision_log", await run(client, mode, "decision_log", "tenant_id = $1 AND memory_space_id = $2", tv));
-  // WP-G4 (D-466, migrasjon 139): signallogg, tilbakemelding og modellvurderinger peker (sammensatt FK, ON DELETE CASCADE) på `situations` og er avledet av eierens egne data; abonnementer og regeltuning er eierens
-  // konfigurasjon for rommet (et helseabonnement bærer personens id, et hjemabonnement eierens entitets-id-er). Alle fem er tenant+space-skopet og slettes sammen med rommet. Registrert FØR `situations` (barna eksplisitt, selv om kaskaden
-  // uansett ville tatt dem) så tellingene i erasure-resultatet er ærlige.
-  add(result, "situation_signal_log", await run(client, mode, "situation_signal_log", "tenant_id = $1 AND memory_space_id = $2", tv));
-  add(result, "situation_feedback", await run(client, mode, "situation_feedback", "tenant_id = $1 AND memory_space_id = $2", tv));
-  add(result, "situation_assessments", await run(client, mode, "situation_assessments", "tenant_id = $1 AND memory_space_id = $2", tv));
-  add(result, "situation_subscriptions", await run(client, mode, "situation_subscriptions", "tenant_id = $1 AND memory_space_id = $2", tv));
-  add(result, "situation_rule_tuning", await run(client, mode, "situation_rule_tuning", "tenant_id = $1 AND memory_space_id = $2", tv));
-  add(result, "situations", await run(client, mode, "situations", "tenant_id = $1 AND memory_space_id = $2", tv));
   // WP-D2 (UA-3 «churn/product usage», 090): produktbruk + churn-vurderinger. Churn-loopen er REN DERIVERT state av bruksdataene (detection_key bærer konto-pseudonymet,
-  // reason bærer tall utledet av dem) og slettes sammen med dem - snevert avgrenset til loop_type = 'customer_churn_risk' (rører aldri andre loops). Plassert ETTER
-  // `situations`: `situations.source_open_loop_id` peker (sammensatt FK, 056) til loopen og ville ellers blokkert slettingen. Vurderinger og hendelser har FK -> kontoer
-  // (ON DELETE CASCADE) men registreres eksplisitt FØR kontoene; kontoene (pseudonym -> selskap-koblingen) slettes sist.
+  // reason bærer tall utledet av dem) og slettes sammen med dem - snevert avgrenset til loop_type = 'customer_churn_risk' (rører aldri andre loops).
+  // Vurderinger og hendelser har FK -> kontoer (ON DELETE CASCADE) men registreres eksplisitt FØR kontoene; kontoene (pseudonym -> selskap-koblingen) slettes sist.
   await openLoops("loop_type = 'customer_churn_risk'");
   add(result, "business_churn_assessments", await run(client, mode, "business_churn_assessments", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "product_usage_events", await run(client, mode, "product_usage_events", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "product_usage_accounts", await run(client, mode, "product_usage_accounts", "tenant_id = $1 AND memory_space_id = $2", tv));
+  // WP-SECFIX33: CRM-kjernen hører til rommet. Sletting av rommet (og tenant-omfanget, rom for rom) tar de rene CRM-sløyfene (alle sløyfer som står igjen etter de snevre slettingene over) og deretter selve radene, barn før
+  // foreldre (fremmednøklene har ingen kaskade): oppfølginger -> aktiviteter -> lead-/mulighetsvurderinger -> muligheter -> leads -> kontakter -> selskaper. Alt som peker hit fra DETTE rommet (saker, avtaler, produktpunkter,
+  // leverandører, brukskontoer, churn-vurderinger, samtykke, samtaleidentiteter) er slettet lenger oppe; pekere fra ANDRE rom fjerner `planCrossRoomLinks` først. Person-omfanget rører ikke CRM.
+  await openLoops("open_loop_id IS NOT NULL");
+  add(result, "business_followups", await run(client, mode, "business_followups", "tenant_id = $1 AND memory_space_id = $2", tv));
+  add(result, "business_activities", await run(client, mode, "business_activities", "tenant_id = $1 AND memory_space_id = $2", tv));
+  add(result, "business_scores", await run(client, mode, "business_scores", "tenant_id = $1 AND memory_space_id = $2", tv));
+  add(result, "business_opportunities", await run(client, mode, "business_opportunities", "tenant_id = $1 AND memory_space_id = $2", tv));
+  add(result, "business_leads", await run(client, mode, "business_leads", "tenant_id = $1 AND memory_space_id = $2", tv));
+  add(result, "business_contacts", await run(client, mode, "business_contacts", "tenant_id = $1 AND memory_space_id = $2", tv));
+  add(result, "business_companies", await run(client, mode, "business_companies", "tenant_id = $1 AND memory_space_id = $2", tv));
   // WP-EX0b (migrasjon 190): ekspertregisteret. Alle åtte tabellene er tenant+space-skopet (private pakker i `personal`, øvrige i `business`) og har en RESTRICTIVE memory-space-policy; DELETE er kun tillatt i en slettetransaksjon
   // (`jarvis.erasure_in_progress`). BARN FØR FORELDRE: overgangene peker på tilbakekallingene og versjonene, bruks-/eval-/tilbakekallingsradene og projeksjonene på versjonene, versjonene på eksperten. Én eksperts kjede ligger helt i ett rom, så
   // en romsletting fjerner hele kjeder og aldri deler av en (andre eksperters kjeder verifiserer uendret).
@@ -649,9 +639,10 @@ async function planEntitiesById(client: pg.PoolClient, mode: Mode, result: Scope
 
 /**
  * Koblinger fra en rad i ett område til en rad i et annet (fremmednøklene har ingen rom-kolonne). Skrivestiene avviser dem nå; de som finnes fra før ville ellers veltet slettingen av området det pekes til.
- * `statement` tømmer pekeren i raden; `null` = kolonnen kan ikke tømmes (en hendelse i kampanjens tidslinje og en anbefaling om den slettes med kampanjen). `column` heter det samme i `parent`, der den er nøkkelen.
+ * `statement` tømmer pekeren i raden; `null` = kolonnen kan ikke tømmes (en hendelse i kampanjens tidslinje og en anbefaling om den slettes med kampanjen; samtykke og churn-vurderinger slettes med kontakten/selskapet).
+ * `column` heter det samme i `parent`, der den er nøkkelen, når `key` ikke er oppgitt.
  */
-const CROSS_ROOM_LINKS: ReadonlyArray<{ table: string; column: string; parent: string; statement: string | null }> = [
+const CROSS_ROOM_LINKS: ReadonlyArray<{ table: string; column: string; parent: string; key?: string; statement: string | null }> = [
   { table: "provider_cards", column: "campaign_id", parent: "marketing_campaigns", statement: "UPDATE provider_cards SET campaign_id = NULL" },
   { table: "provider_cards", column: "commitment_id", parent: "finance_recurring_commitments", statement: "UPDATE provider_cards SET commitment_id = NULL" },
   { table: "finance_recurring_commitments", column: "payment_intent_id", parent: "payment_intents", statement: "UPDATE finance_recurring_commitments SET payment_intent_id = NULL" },
@@ -659,9 +650,45 @@ const CROSS_ROOM_LINKS: ReadonlyArray<{ table: string; column: string; parent: s
   { table: "marketing_experiments", column: "campaign_id", parent: "marketing_campaigns", statement: "UPDATE marketing_experiments SET campaign_id = NULL" },
   { table: "marketing_experiment_variants", column: "campaign_id", parent: "marketing_campaigns", statement: "UPDATE marketing_experiment_variants SET campaign_id = NULL" },
   { table: "marketing_campaign_action_recommendations", column: "open_loop_id", parent: "business_open_loops", statement: "UPDATE marketing_campaign_action_recommendations SET open_loop_id = NULL" },
+  // WP-SECFIX33: koblinger til CRM-kjernen. En rad som beholdes beskriver sitt eget område og mister bare pekeren.
+  { table: "business_contacts", column: "company_id", parent: "business_companies", statement: "UPDATE business_contacts SET company_id = NULL" },
+  { table: "business_leads", column: "company_id", parent: "business_companies", statement: "UPDATE business_leads SET company_id = NULL" },
+  { table: "business_leads", column: "contact_id", parent: "business_contacts", statement: "UPDATE business_leads SET contact_id = NULL" },
+  { table: "business_opportunities", column: "company_id", parent: "business_companies", statement: "UPDATE business_opportunities SET company_id = NULL" },
+  { table: "business_opportunities", column: "contact_id", parent: "business_contacts", statement: "UPDATE business_opportunities SET contact_id = NULL" },
+  { table: "business_opportunities", column: "lead_id", parent: "business_leads", statement: "UPDATE business_opportunities SET lead_id = NULL" },
+  { table: "business_activities", column: "company_id", parent: "business_companies", statement: "UPDATE business_activities SET company_id = NULL" },
+  { table: "business_activities", column: "contact_id", parent: "business_contacts", statement: "UPDATE business_activities SET contact_id = NULL" },
+  { table: "business_activities", column: "lead_id", parent: "business_leads", statement: "UPDATE business_activities SET lead_id = NULL" },
+  { table: "business_activities", column: "opportunity_id", parent: "business_opportunities", statement: "UPDATE business_activities SET opportunity_id = NULL" },
+  { table: "business_followups", column: "company_id", parent: "business_companies", statement: "UPDATE business_followups SET company_id = NULL" },
+  { table: "business_followups", column: "contact_id", parent: "business_contacts", statement: "UPDATE business_followups SET contact_id = NULL" },
+  { table: "business_followups", column: "lead_id", parent: "business_leads", statement: "UPDATE business_followups SET lead_id = NULL" },
+  { table: "business_followups", column: "opportunity_id", parent: "business_opportunities", statement: "UPDATE business_followups SET opportunity_id = NULL" },
+  { table: "business_followups", column: "activity_id", parent: "business_activities", statement: "UPDATE business_followups SET activity_id = NULL" },
+  { table: "business_open_loops", column: "company_id", parent: "business_companies", statement: "UPDATE business_open_loops SET company_id = NULL" },
+  { table: "business_open_loops", column: "contact_id", parent: "business_contacts", statement: "UPDATE business_open_loops SET contact_id = NULL" },
+  { table: "business_open_loops", column: "opportunity_id", parent: "business_opportunities", statement: "UPDATE business_open_loops SET opportunity_id = NULL" },
+  { table: "business_open_loops", column: "lead_id", parent: "business_leads", statement: "UPDATE business_open_loops SET lead_id = NULL" },
+  { table: "business_open_loops", column: "followup_id", parent: "business_followups", statement: "UPDATE business_open_loops SET followup_id = NULL" },
+  { table: "business_open_loops", column: "activity_id", parent: "business_activities", statement: "UPDATE business_open_loops SET activity_id = NULL" },
+  { table: "support_tickets", column: "company_id", parent: "business_companies", statement: "UPDATE support_tickets SET company_id = NULL" },
+  { table: "support_tickets", column: "contact_id", parent: "business_contacts", statement: "UPDATE support_tickets SET contact_id = NULL" },
+  { table: "contracts", column: "company_id", parent: "business_companies", statement: "UPDATE contracts SET company_id = NULL" },
+  { table: "contracts", column: "contact_id", parent: "business_contacts", statement: "UPDATE contracts SET contact_id = NULL" },
+  { table: "product_items", column: "company_id", parent: "business_companies", statement: "UPDATE product_items SET company_id = NULL" },
+  { table: "product_items", column: "contact_id", parent: "business_contacts", statement: "UPDATE product_items SET contact_id = NULL" },
+  { table: "operations_vendors", column: "company_id", parent: "business_companies", statement: "UPDATE operations_vendors SET company_id = NULL" },
+  { table: "operations_vendors", column: "contact_id", parent: "business_contacts", statement: "UPDATE operations_vendors SET contact_id = NULL" },
+  { table: "conversation_identities", column: "linked_business_contact_id", parent: "business_contacts", key: "contact_id", statement: "UPDATE conversation_identities SET linked_business_contact_id = NULL" },
+  // En brukskonto uten selskap er ulenket: `linked_at` og `linked_by` går samme vei (CHECK i databasen, og slik `unlinkAccount` gjør det).
+  { table: "product_usage_accounts", column: "company_id", parent: "business_companies", statement: "UPDATE product_usage_accounts SET company_id = NULL, linked_by = NULL, linked_at = NULL" },
   // Slettingene står SIST: en rad som både mister en peker og slettes, telles likt i forhåndsvisning og utførelse.
   { table: "marketing_campaign_events", column: "campaign_id", parent: "marketing_campaigns", statement: null },
-  { table: "marketing_campaign_action_recommendations", column: "campaign_id", parent: "marketing_campaigns", statement: null }
+  { table: "marketing_campaign_action_recommendations", column: "campaign_id", parent: "marketing_campaigns", statement: null },
+  { table: "business_churn_assessments", column: "company_id", parent: "business_companies", statement: null },
+  { table: "consent_decisions", column: "contact_id", parent: "business_contacts", statement: null },
+  { table: "consent_enforcement_events", column: "contact_id", parent: "business_contacts", statement: null }
 ];
 
 /**
@@ -674,10 +701,8 @@ async function planCrossRoomLinks(client: pg.PoolClient, mode: Mode, result: Sco
   const targets: Array<{ room: string; parent: string; ids: string[] }> = [];
   for (const room of removed) {
     await setSpaceContext(client, tenantId, [room]);
-    for (const [parent, column] of new Map(CROSS_ROOM_LINKS.map((link) => [link.parent, link.column]))) {
-      // Mål er bare radene slettingen faktisk tar: av sløyfene kun dem uttrykkene over treffer.
-      const taken = parent === "business_open_loops" ? ` AND (${OPEN_LOOP_DELETIONS.join(" OR ")})` : "";
-      const found = await client.query<{ id: string }>(`SELECT ${column} AS id FROM ${parent} WHERE tenant_id = $1 AND memory_space_id = $2${taken}`, [tenantId, room]);
+    for (const [parent, key] of new Map(CROSS_ROOM_LINKS.map((link) => [link.parent, link.key ?? link.column]))) {
+      const found = await client.query<{ id: string }>(`SELECT ${key} AS id FROM ${parent} WHERE tenant_id = $1 AND memory_space_id = $2`, [tenantId, room]);
       targets.push({ room, parent, ids: found.rows.map((r) => r.id) });
     }
   }

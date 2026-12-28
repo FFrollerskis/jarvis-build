@@ -156,11 +156,14 @@ describe("katalogen over det som beholdes", () => {
     expect(ids(PERSON)).not.toContain("tasks_and_tool_state"); // person-omfanget fjerner jobbinnholdet og har sin egen oppføring
     for (const scope of [TENANT_SCOPE, SPACE_SCOPE]) expect(ids(scope), scope.type).toContain("tasks_and_tool_state");
     for (const always of [
-      "append_only_evidence", "deletion_ledger", "identity_scaffold", "memory_source_pointers", "external_traces", "backups", "crm_core",
+      "append_only_evidence", "deletion_ledger", "identity_scaffold", "memory_source_pointers", "external_traces", "backups",
       "identity_links_and_devices", "secret_pointers_and_recovery", "infra_and_deploy_journal", "owner_policies_and_markers", "short_lived_operational_state"
     ]) {
       for (const scope of [PERSON, TENANT_SCOPE, SPACE_SCOPE]) expect(ids(scope), `${always}/${scope.type}`).toContain(always);
     }
+    // WP-SECFIX33: CRM slettes med området og tenanten, og står derfor bare som beholdt for omfang som ikke sletter det.
+    expect(ids(PERSON)).toContain("crm_core");
+    for (const scope of [TENANT_SCOPE, SPACE_SCOPE]) expect(ids(scope), scope.type).not.toContain("crm_core");
   });
 
   it("katalogen sier ærlig at sikkerhetskopier og eksterne spor ikke er berørt, og at revisjonssporet beholdes", () => {
