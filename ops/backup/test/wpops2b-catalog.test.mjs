@@ -3,7 +3,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameS
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
-  CATALOG_FILE, CATALOG_KINDS, GENESIS_PREV, appendCatalogEntry, canonicalJson, catalogHealth, catalogSummary, entryHash, headProblem, localFacts, manifestSha256, openCatalogRecorder, parseCatalog, readCatalog,
+  CATALOG_FILE, CATALOG_KINDS, GENESIS_PREV, INVENTORY_FILE, appendCatalogEntry, canonicalJson, catalogHealth, catalogSummary, entryHash, headProblem, localFacts, manifestSha256, openCatalogRecorder, openInventory, parseCatalog, readCatalog,
   rebuildCatalog, restorePoints, setCreatedFields, verifyCatalog
 } from "../lib/catalog.mjs";
 import { manifestProblems } from "../lib/restore-verify.mjs";
@@ -279,6 +279,44 @@ describe("OPS2b katalog: restore-punkter og LKG", () => {
     expect(catalogSummary({ entries: r.entries, broken: false, points, now: new Date(T0), warning: "near_limit" })).toMatchObject({ state: "ok", warning: "near_limit" });
     const unseen = restorePoints(r.entries, { offsite: new Set() }); // verken lokalt eller i målet
     expect(catalogSummary({ entries: r.entries, broken: false, points: unseen, now: new Date(T0) })).toMatchObject({ restore_points: 0, last_known_good: null });
+  });
+
+  it("catalogHealth: hodet i statusen teller - avkortet, byttet eller borte katalog er brutt, aldri ok", () => {
+    const { w, r } = chain();
+    const head = { seq: r.entries.length, hash: r.entries.at(-1).hash };
+    expect(catalogHealth(w.file, head)).toEqual({ state: "ok" });
+    expect(catalogHealth(w.file, { ...head, seq: head.seq + 1 })).toEqual({ state: "broken", problem: "catalog_truncated" });
+    expect(catalogHealth(w.file, { ...head, hash: "0".repeat(64) })).toEqual({ state: "broken", problem: "catalog_head_mismatch" });
+    expect(catalogHealth(join(w.state, "borte.jsonl"), head)).toEqual({ state: "broken", problem: "catalog_missing" });
+  });
+
+  it("PC-kvittering frem i tid føres ikke, og en LOKAL feil i statusen føres aldri via sync (den kan gjelde et annet sett)", () => {
+    const { w, r, mid } = chain();
+    const failures = () => r.entries.filter((e) => e.kind === "restore_failed");
+    const report = { ok: false, set: mid.name, error_code: "verify_integrity", finished_at: new Date(T0.getTime() + H).toISOString() };
+    expect(r.peerVerdict(report, T0.getTime())).toBeNull();
+    const status = emptyStatus();
+    Object.assign(status.restore_verify, { state: "failed", reported_by: "local", source: "local", last_set: mid.name, last_error_code: "verify_integrity", last_attempt_at: new Date(T0).toISOString() });
+    r.sync(status, w.sets());
+    expect(failures()).toEqual([]);
+    Object.assign(status.restore_verify, { reported_by: "external_verifier" });
+    r.sync(status, w.sets());
+    expect(failures().map((e) => [e.set, e.detail])).toEqual([[mid.name, { source: "external", code: "verify_integrity" }]]);
+  });
+
+  it("oversikten over off-site: et avbrutt tikk skriver ingenting, og et merke uten en listing først skriver ingenting", () => {
+    const file = join(tempDir("ops2b-inv-"), INVENTORY_FILE);
+    let gone = false;
+    const inventory = openInventory({ file, target: "mål", now: () => new Date(T0), abandoned: () => gone });
+    const [first, second] = ["jarvis-backup-20261008T020000Z", "jarvis-backup-20261009T020000Z"];
+    inventory.mark(first, true);
+    expect(existsSync(file)).toBe(false);
+    inventory.listed([first]);
+    const before = readFileSync(file, "utf8");
+    gone = true;
+    inventory.listed([second]);
+    inventory.mark(second, true);
+    expect(readFileSync(file, "utf8")).toBe(before);
   });
 });
 

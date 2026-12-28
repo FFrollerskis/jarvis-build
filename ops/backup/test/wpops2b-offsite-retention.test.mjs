@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { CATALOG_FILE, openCatalogRecorder, readCatalog } from "../lib/catalog.mjs";
+import { CATALOG_FILE, INVENTORY_FILE, openCatalogRecorder, readCatalog } from "../lib/catalog.mjs";
 import { loadScheduleConfig } from "../lib/config.mjs";
 import { ConfigError } from "../lib/env.mjs";
 import { acquireLock } from "../lib/lock.mjs";
@@ -25,7 +25,8 @@ const names = (...list) => list.map((d) => nameAt(days(d)));
 
 /** En off-site-adapter i minnet med `remove` (alle kall registreres; ingenting slettes utenfor `state.remote`). `partial` = navn som bare er DELVIS lastet opp (verify avviser, push reparerer). */
 function memorySink({ remote = [], partial = [] } = {}) {
-  const state = { remote: new Set(remote), partial: new Set(partial), verification: "sha256", lists: 0, removes: [], verifies: [], verified: [], pushes: [], failPush: null, failList: false, failVerify: false, failRemove: null, hangRemove: false, release: null };
+  const state = { remote: new Set(remote), partial: new Set(partial), verification: "sha256", sizeOnly: new Set(), unreachable: new Set(), lists: 0, removes: [], verifies: [], verified: [], pushes: [], failPush: null, failList: false, failVerify: false, failRemove: null, hangRemove: false, release: null };
+  const answer = (prepared) => ({ verification: state.sizeOnly.has(prepared.name) ? "size_only" : state.verification, files: prepared.files.length, bytes: prepared.bytes });
   return {
     state, adapter: "local", label: "local:fake",
     list: async () => {
@@ -38,14 +39,14 @@ function memorySink({ remote = [], partial = [] } = {}) {
       state.pushes.push(prepared.name);
       state.remote.add(prepared.name);
       state.partial.delete(prepared.name);
-      return { verification: state.verification, files: prepared.files.length, bytes: prepared.bytes };
+      return answer(prepared);
     },
     verify: async (prepared) => {
       state.verifies.push(prepared.name);
       state.verified.push(prepared);
-      if (state.failVerify) throw new OffsiteError("offsite_failed", "avvik");
+      if (state.failVerify || state.unreachable.has(prepared.name)) throw new OffsiteError("offsite_failed", "avvik");
       if (state.partial.has(prepared.name) || !state.remote.has(prepared.name)) throw new OffsiteError("offsite_verify_failed", "off-site-kopien avviker");
-      return { verification: state.verification, files: prepared.files.length, bytes: prepared.bytes };
+      return answer(prepared);
     },
     remove: async (name) => {
       if (state.hangRemove) await new Promise((resolve) => { state.release = resolve; });
@@ -573,6 +574,9 @@ describe("OPS2b A2 i tikket", () => {
     await h.tick();
     const pruned = readCatalog(join(h.config.stateDir, CATALOG_FILE)).entries.filter((e) => e.kind === "pruned_offsite");
     expect(pruned.map((e) => [e.set, e.detail])).toEqual(names(40, 30, 20).map((n) => [n, { adapter: "local" }]));
+    const seen = JSON.parse(readFileSync(join(h.config.stateDir, INVENTORY_FILE), "utf8")).names;
+    expect(seen).toContain(nameAt(days(10)));
+    expect(seen.filter((n) => names(40, 30, 20).includes(n))).toEqual([]); // slettet = ikke lenger «sett»
   });
 });
 
@@ -806,6 +810,40 @@ describe("OPS2b fiks: bare bekreftet komplette sett teller i «de N nyeste»", (
       expect(s.sink.state.removes, verification).toEqual([]);
       expect(s.sink.state.verifies.length, verification).toBeLessThanOrEqual(2); // nyeste (pliktkontrollen) + ett til: målet kan ikke gi SHA-256
     }
+  });
+
+  it("ett size_only-svar holder: verken det nyeste settet eller et eldre teller uten SHA-256", async () => {
+    for (const days_ of [1, 8]) {
+      const s = scene({ localDays: [1, 8, 9, 10, 20], remoteDays: [40, 30, 20, 10, 9, 8, 1] });
+      s.sink.state.sizeOnly.add(nameAt(days(days_)));
+      await expect(s.run(), `${days_} d`).resolves.toMatchObject({ state: "paused", code: "too_few_confirmed_sets", removed: [] });
+      expect(s.sink.state.removes, `${days_} d`).toEqual([]);
+    }
+  });
+
+  it("i tikket: size_only ved sending, etterfylling eller etterfyllingskontroll bekrefter ikke settet for retensjonen", async () => {
+    const cases = [
+      { what: "sending av det nyeste", keep: "2", local: [1], remote: REMOTE_DAYS, sizeOnly: 0 },
+      { what: "etterfylling av et manglende sett", keep: "3", local: [1, 9], remote: [40, 30, 20, 10, 1], sizeOnly: 9 },
+      { what: "kontroll av et sett som finnes", keep: "3", local: [1, 9], remote: [40, 30, 20, 10, 9, 1], sizeOnly: 9 }
+    ];
+    for (const c of cases) {
+      const sink = memorySink({ remote: c.remote.map((d) => nameAt(days(d))) });
+      sink.state.sizeOnly.add(nameAt(days(c.sizeOnly)));
+      const h = harness({ env: { ...APPLY, JARVIS_BACKUP_OFFSITE_KEEP_NEWEST: c.keep }, sink, local: c.local });
+      await h.tick();
+      expect(h.status().offsite_retention, c.what).toMatchObject({ state: "paused", code: "too_few_confirmed_sets", removed: 0 });
+      expect(sink.state.removes, c.what).toEqual([]);
+    }
+  });
+
+  it("i tikket: en kontroll som feiler av annet enn innholdsavvik (nettverk, frist) gir ingen ny sending", async () => {
+    const sink = remoteOld();
+    sink.state.unreachable.add(nameAt(days(1)));
+    const h = harness({ env: APPLY, sink, local: [1] });
+    await h.tick();
+    expect(sink.state.pushes).toEqual([nameAt(0)]);
+    expect(h.logs).toContainEqual(expect.objectContaining({ event: "offsite_backfill_check_failed", set: nameAt(days(1)) }));
   });
 
   it("uten lokal kopi teller et sett bare med filsummer i katalogen (sendt med SHA-256, ikke slettet siden) - og verifiseres mot dem", async () => {
