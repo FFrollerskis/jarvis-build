@@ -6,6 +6,7 @@ import { CATALOG_FILE, catalogSummary, localFacts, manifestSha256, openCatalogRe
 import { DUE_TOLERANCE_MS, assertRunnable } from "./config.mjs";
 import { createHeartbeat } from "./heartbeat.mjs";
 import { acquireLock } from "./lock.mjs";
+import { offsiteBackfillFilter, offsiteRetentionSection, runOffsiteRetention } from "./offsite-retention.mjs";
 import { OffsiteError, SET_NAME_RE, createOffsiteSink, materializeManifest, prepareSetForOffsite } from "./offsite.mjs";
 import { runProcess } from "./proc.mjs";
 import { makeRedactor } from "./redact.mjs";
@@ -526,7 +527,7 @@ export async function runTick(config, deps, env = process.env) {
     status.created_at ??= iso(t0);
     status.last_tick_at = iso(t0);
     let storeFailed = false;
-    let stage = "other"; // hvilket steg som kjører nå (for vaktbikkja): backup | offsite | verify | other
+    let stage = "other"; // hvilket steg som kjører nå (for vaktbikkja): backup | offsite | verify | offsite_retention | other
     // OPS2b A1: backup-katalogen (kun med flagget PÅ, ellers null: ingen krok rører noe og eksporten er uendret). Krokene kaster aldri og skriver ikke etter at vaktbikkja har gitt opp.
     let catalog = null;
     const cat = (hook) => {
@@ -536,6 +537,13 @@ export async function runTick(config, deps, env = process.env) {
       entries: catalog.entries, broken: catalog.broken, now: now(),
       points: restorePoints(catalog.entries, { local: localFacts(config.out, catalog.entries.map((e) => e.set), sets) })
     });
+    // OPS2b A2: off-site-retensjonen (kun når eieren har satt JARVIS_BACKUP_OFFSITE_RETAIN_DAYS - ellers skrives ingen seksjon og `remove` kalles aldri).
+    const offsiteRetentionConfigured = Boolean(config.offsiteRetention) || Boolean(config.offsiteRetentionError);
+    let offsiteRetentionSummary;
+    const recordOffsiteRetention = (outcome, mode) => {
+      status.offsite_retention = offsiteRetentionSection(status.offsite_retention, outcome, { mode, at: iso(now()) });
+      offsiteRetentionSummary = { state: outcome.state, code: outcome.code, candidates: outcome.candidates, removed: outcome.removed.length };
+    };
 
     const writeAll = () => {
       status.updated_at = iso(now());
@@ -552,7 +560,8 @@ export async function runTick(config, deps, env = process.env) {
           writeExport(config.exportDir, buildExport(status, {
             now: now(), intervalMs: config.intervalMs, verifyIntervalMs: config.verify.intervalMs,
             newest: newest === null ? null : { name: newest.name, createdAt: newest.createdAt, sizeBytes: newest.sizeBytes }, setsOnDisk: sets.length,
-            ...(catalog === null ? {} : { catalog: catalogExport(sets) })
+            ...(catalog === null ? {} : { catalog: catalogExport(sets) }),
+            ...(offsiteRetentionConfigured && status.offsite_retention !== undefined ? { offsiteRetention: status.offsite_retention } : {})
           }));
         } catch (err) {
           storeFailed = true;
@@ -579,6 +588,7 @@ export async function runTick(config, deps, env = process.env) {
       if (status.offsite.state === "not_configured") status.offsite.state = "pending";
     }
     if (status.restore_verify.last_attempt_at === null) status.restore_verify.state = verifyEnabled ? "never_run" : "not_configured";
+    if (config.offsiteRetentionError) recordOffsiteRetention({ state: "failed", code: "offsite_retention_config_invalid", candidates: 0, removed: [] }, null);
     const peerMerged = mergePeerVerifyReport(status, readPeerVerifyReport(config.stateDir), t0);
     if (peerMerged) log("info", "peer_verify_report_merged", { ok: status.restore_verify.state === "ok", set: status.restore_verify.last_set });
 
@@ -589,6 +599,7 @@ export async function runTick(config, deps, env = process.env) {
     const work = decisions.backup.due || decisions.offsite.due || decisions.verify.due;
     if (!work) log("debug", "tick_nothing_due", { decisions });
     if (work && config.catalogError) log("warn", "catalog_flag_invalid", { note: config.catalogError });
+    if (work && config.offsiteRetentionError) log("warn", "offsite_retention_config_invalid", { note: config.offsiteRetentionError });
     if (config.catalog === true) {
       catalog = openCatalogRecorder({
         file: join(config.stateDir, CATALOG_FILE), head: status.catalog_head ?? null, now,
@@ -613,11 +624,14 @@ export async function runTick(config, deps, env = process.env) {
       if (hung === "backup") recordBackupFailure(new ScheduleError("backup_timeout", why));
       else if (hung === "offsite") recordOffsiteFailure(new OffsiteError("offsite_timeout", why));
       else if (hung === "verify") recordVerifyFailure(new ScheduleError("verify_timeout", why), now().getTime());
-      else failed.push("tick");
+      else if (hung === "offsite_retention") {
+        recordOffsiteRetention({ state: "failed", code: "offsite_retention_timeout", candidates: 0, removed: [] }, config.offsiteRetention.mode);
+        failed.push("offsite");
+      } else failed.push("tick");
       await heartbeat.fail();
       recordHeartbeat();
       writeAll();
-      const exitCode = hung === "backup" ? EXIT.BACKUP_FAILED : hung === "offsite" ? EXIT.OFFSITE_FAILED : hung === "verify" ? EXIT.VERIFY_FAILED : EXIT.USAGE;
+      const exitCode = hung === "backup" ? EXIT.BACKUP_FAILED : hung === "offsite" || hung === "offsite_retention" ? EXIT.OFFSITE_FAILED : hung === "verify" ? EXIT.VERIFY_FAILED : EXIT.USAGE;
       return { exitCode, outcome: "failed", actions, failed, decisions, newest_set: readSets().at(-1)?.name ?? null, duration_ms: now().getTime() - startedMs };
     };
     // «start»-pinget sendes ÉN gang, når tikket faktisk skal gjøre noe (også hvis et steg først blir forfalt underveis).
@@ -695,6 +709,13 @@ export async function runTick(config, deps, env = process.env) {
     }
     if (guard.abandoned) return abandonedResult();
 
+    // --- 3b. off-site-retensjon (OPS2b A2; etter verifisering, så dagens resultat er med i pausereglene) -------------------------------------
+    if (config.offsiteRetention && config.roles.has("offsite") && sinkPresent) {
+      await offsiteRetentionStage();
+      commit();
+      if (guard.abandoned) return abandonedResult();
+    }
+
     // --- 4. avslutning -------------------------------------------------------------------------------------------------------------------------
     const sets = readSets();
     const newest = sets.at(-1) ?? null;
@@ -714,7 +735,10 @@ export async function runTick(config, deps, env = process.env) {
     commit();
     if (storeFailed && exitCode === EXIT.OK) exitCode = EXIT.USAGE;
     const outcome = failed.length > 0 ? "failed" : overdue ? "overdue" : actions.length > 0 ? "ok" : "nothing_due";
-    return { exitCode, outcome, actions, failed, decisions, newest_set: newest?.name ?? null, retention: retentionSummary, duration_ms: now().getTime() - startedMs };
+    return {
+      exitCode, outcome, actions, failed, decisions, newest_set: newest?.name ?? null, retention: retentionSummary,
+      ...(offsiteRetentionSummary === undefined ? {} : { offsite_retention: offsiteRetentionSummary }), duration_ms: now().getTime() - startedMs
+    };
 
     function retention() {
       if (guard.abandoned) return;
@@ -829,7 +853,9 @@ export async function runTick(config, deps, env = process.env) {
             log("warn", "offsite_cleanup_failed", { code: err?.code ?? "offsite_failed", error: deps.redact(err?.message ?? "") });
           }
         }
-        const older = remote === null ? [] : sets3.slice(0, -1).reverse().filter((s) => !remote.has(s.name)).slice(0, MAX_OFFSITE_SETS_PER_TICK - 1);
+        // OPS2b A2: med `apply` skal etterfyllingen ikke sende tilbake det retensjonen nettopp slettet.
+        const wanted = config.offsiteRetention?.mode === "apply" ? offsiteBackfillFilter(sets3, { ...config.offsiteRetention, nowMs: now().getTime() }) : () => true;
+        const older = remote === null ? [] : sets3.slice(0, -1).reverse().filter((s) => !remote.has(s.name) && wanted(s)).slice(0, MAX_OFFSITE_SETS_PER_TICK - 1);
         log("info", "offsite_started", { set: newest3.name, adapter: deps.sink.adapter, backfill: older.length });
         const prepared = await deps.prepareSet(newest3.dir, { recipient: deps.recipient });
         const pushed = await deps.sink.push(prepared);
@@ -866,6 +892,28 @@ export async function runTick(config, deps, env = process.env) {
       } finally {
         stage = "other";
       }
+    }
+
+    /** OPS2b A2: plan/apply for off-site-retensjonen. Uten et vellykket off-site-steg i dette tikket evalueres KUN pausereglene (ingen nettverk) og forrige resultat beholdes. Endrer aldri exit-koden. */
+    async function offsiteRetentionStage() {
+      const settings = config.offsiteRetention;
+      const ran = actions.includes("offsite") && !failed.includes("offsite");
+      // Statusen ble oppdaget nullstilt i DETTE tikket: beviset fra dagens kopi holder ikke til å slette noe - heller ett tikk for sent.
+      if (status.retention.status_reset_at === iso(t0)) return recordOffsiteRetention({ state: "paused", code: "status_unusable", candidates: 0, removed: [] }, settings.mode);
+      stage = "offsite_retention";
+      const result = await runOffsiteRetention({
+        retention: settings, sink: deps.sink, status, statusUsable: true, localSets: readSets(), catalogFile: join(config.stateDir, CATALOG_FILE), outDir: config.out,
+        intervalMs: config.intervalMs, now, log, network: ran,
+        prepare: (dir) => deps.prepareSet(dir, { recipient: deps.recipient }),
+        onRemoved: (name) => cat((c) => c.prunedOffsite(name, deps.sink.adapter)),
+        abandoned: () => guard.abandoned
+      });
+      stage = "other";
+      if (result === null || guard.abandoned) return;
+      recordOffsiteRetention(result, settings.mode);
+      if (result.removed.length > 0) log("info", "offsite_retention_pruned", { count: result.removed.length, sets: result.removed });
+      else if (result.state === "failed" || result.state === "unsupported") log("warn", "offsite_retention_not_pruned", { state: result.state, code: result.code });
+      else log("debug", "offsite_retention", { state: result.state, code: result.code, candidates: result.candidates });
     }
 
     /**

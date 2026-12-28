@@ -16,7 +16,7 @@ import { assertAgeRecipient, requireBinary } from "./tools.mjs";
  * og statusen sier ærlig `not_configured`. Valg av faktisk mål er eierens - rclone er et VERKTØY (dekker bucket/sftp/drive/... via eierens egen,
  * ferdig-konfigurerte remote), ikke en leverandør, og bygges ikke inn her.
  *
- * Tre adaptere bak ett grensesnitt (`list` / `push` / `verify` / `fetch`):
+ * Tre adaptere bak ett grensesnitt (`list` / `push` / `verify` / `fetch`, og `remove` der adapteren kan slette trygt: lokal sti og rclone - ikke rsync_ssh):
  *   rclone     JARVIS_BACKUP_OFFSITE_RCLONE_REMOTE=navn:sti
  *   rsync_ssh  JARVIS_BACKUP_OFFSITE_SSH=bruker@vert:/sti  (kun nøkkelbasert: BatchMode=yes, StrictHostKeyChecking=yes)
  *   local      JARVIS_BACKUP_OFFSITE_LOCAL_DIR=/sti        (USB/annen disk; krever markørfil + annen enhet, så en avmontert disk ikke «lykkes»)
@@ -28,8 +28,9 @@ import { assertAgeRecipient, requireBinary } from "./tools.mjs";
  *  - Manifestet (tabellnavn + radtall) sendes IKKE i klartekst: det krypteres med samme offentlige nøkkel til `manifest.json.age`. Krypteringsmodellen er uendret.
  *  - Ingen arbitrær kommando fra konfig (ingen `..._CMD`), ingen shell: alltid `spawn(fil, argv[])`. Verdiene valideres mot et lukket tegnsett, og
  *    kan aldri begynne med `-` (ingen flagginjeksjon). Underprosessene får et MINIMALT miljø - aldri DB-passordet.
- *  - Ingen sletting av fjerndata (`copy`, aldri `sync`/`--delete`). Opprydding av gamle off-site-sett er eierens (leverandørens livssyklusregler). ENESTE unntak: den lokale
- *    adapteren fjerner sine EGNE foreldede `.incoming-<sett>-<hex>`-kataloger (rester etter en kopi som døde midt i), kun nøyaktig det mønsteret og kun ekte kataloger.
+ *  - Ingen sletting av fjerndata i kopieringen (`copy`, aldri `sync`/`--delete`). Unntakene: (1) den lokale adapteren fjerner sine EGNE foreldede `.incoming-<sett>-<hex>`-kataloger (rester etter en
+ *    kopi som døde midt i), kun nøyaktig det mønsteret og kun ekte kataloger; (2) OPS2b: off-site-retensjonen (`offsite-retention.mjs`) kaller `remove(<settnavn>)` på ETT eksakt sett - kun når eieren har
+ *    satt `JARVIS_BACKUP_OFFSITE_RETAIN_DAYS` OG valgt `apply`. Uten det kalles `remove` aldri (leverandørens livssyklusregler er da eierens).
  *  - Den lokale adapteren kopierer fra et ÅPNET håndtak med O_NOFOLLOW (`copyRegularNoFollow`): en fil som byttes ut med en symlenke etter forhåndssjekken følges ikke, og
  *    ingenting skrives til målet før første blokk har age-headeren.
  */
@@ -307,6 +308,14 @@ function joinRemote(remote, ...segments) {
   return remote.endsWith(":") ? `${remote}${tail}` : `${remote}/${tail}`;
 }
 
+/**
+ * OPS2b A2: `rclone purge <remote>/<sett>` - settets katalog med innholdet. Kun et EKSAKT settnavn når hit (se `remove`). Aldri `sync`/`--delete`. NOT VERIFIED mot rclones dokumentasjon
+ * (rclone.org er ikke lesbar herfra) og ikke mot en ekte rclone/leverandør.
+ */
+export function rclonePurgeArgs({ remote, setName }) {
+  return ["purge", "--contimeout", "30s", "--timeout", "10m", "--retries", "3", joinRemote(remote, setName)];
+}
+
 export function rcloneCopyArgs({ remote, setName, srcDir, listFile }) {
   return [
     "copy", "--files-from-raw", listFile, "--checksum", "--contimeout", "30s", "--timeout", "10m", "--retries", "3", "--low-level-retries", "5", "--stats", "0",
@@ -343,6 +352,15 @@ class RcloneSink {
   async verify(prepared) {
     const res = await this.#run(["lsjson", "--hash", "--no-modtime", "--no-mimetype", joinRemote(this.config.remote, prepared.name)], "rclone lsjson");
     return compareRemoteListing(prepared, parseLsjson(res.stdout));
+  }
+
+  /** OPS2b A2 (kun off-site-retensjonen). Et sett som alt er borte (exit 3) er ikke en feil: `removed: false`. */
+  async remove(name) {
+    if (!SET_NAME_RE.test(name)) throw ineligible("ugyldig settnavn");
+    const res = await this.deps.run("rclone", rclonePurgeArgs({ remote: this.config.remote, setName: name }), { timeoutMs: this.config.timeoutMs });
+    if (res.code === 3) return { removed: false };
+    this.deps.check(res, "rclone purge");
+    return { removed: true };
   }
 
   /** `maxBytes`: tak PER FIL (`--max-size`, i KiB med `K`-suffiks). En fil over taket hoppes over av rclone, og settet blir da ufullstendig (feiler integritetssjekken) i stedet for å fylle disken. NOT VERIFIED mot en ekte rclone. */
@@ -632,6 +650,34 @@ class LocalSink {
       if ((await budget.run(`lstat ${n}`, () => this.fs.lstat(join(dir, n)))).isDirectory()) sets.push(n);
     }
     return sets;
+  }
+
+  /**
+   * OPS2b A2 (kun off-site-retensjonen): fjerner ETT sett. Eksakt settnavn, bare en EKTE katalog (lstat: en symlenke eller fil røres aldri) under et mål med markørfilen. Samme forbehold som
+   * den andre rekursive slettingen (BACKUP_RESTORE_RUNBOOK §6.9): Node kan ikke lukke kappløpet mot en annen prosess med skrivetilgang til målet som bytter katalogen mens den slettes.
+   * @returns {Promise<{ removed: boolean }>} false = settet fantes ikke (alt borte)
+   */
+  async remove(name) {
+    if (!SET_NAME_RE.test(name)) throw ineligible("ugyldig settnavn");
+    const budget = this.#budget();
+    const root = await this.#assertTarget(budget);
+    const path = join(root, name);
+    let st;
+    try {
+      st = await budget.run(`lstat ${name}`, () => this.fs.lstat(path));
+    } catch (err) {
+      if (err instanceof OffsiteError) throw err;
+      if (err?.code === "ENOENT") return { removed: false };
+      throw new OffsiteError("offsite_failed", `kunne ikke lese settet i off-site-målet: ${err?.code ?? "feil"}`);
+    }
+    if (!st.isDirectory()) throw ineligible("settet i off-site-målet er ikke en ekte katalog og røres ikke");
+    try {
+      await budget.run(`slette ${name}`, () => this.fs.rm(path, { recursive: true, force: false }));
+    } catch (err) {
+      if (err instanceof OffsiteError) throw err;
+      throw new OffsiteError("offsite_failed", `kunne ikke slette settet i off-site-målet: ${err?.code ?? "feil"}`);
+    }
+    return { removed: true };
   }
 
   /** `.age`-filene i et sett i målet, med størrelsen slik oppslaget (lstat) så den. */

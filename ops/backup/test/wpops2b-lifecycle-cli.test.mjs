@@ -218,9 +218,25 @@ describe("nas-lifecycle.sh", () => {
     expect(log).not.toContain("AGE_RECIPIENT");
   });
 
+  it("offsite-retention: videresendes med --out; kun `apply` uten age på verten bruker engangs-containeren", () => {
+    const { root, seen, run } = setup({ env: "JARVIS_BACKUP_OFFSITE_RETAIN_DAYS=90\n" });
+    writeFileSync(join(root, "bin/docker"), "#!/usr/bin/env bash\nexit 0\n");
+    chmodSync(join(root, "bin/docker"), 0o755);
+    expect(run([join(root, "backups"), "offsite-retention", "plan", "--json"]).status).toBe(0);
+    let log = readFileSync(seen, "utf8");
+    expect(log).toContain(`ARGS:${join(root, "ops/backup/lifecycle.mjs")} offsite-retention plan --out ${join(root, "backups")} --json`);
+    expect(log).toContain("JARVIS_BACKUP_OFFSITE_RETAIN_DAYS=90\n");
+    expect(log).not.toContain("JARVIS_AGE_BIN");
+    rmSync(seen);
+    expect(run([join(root, "backups"), "offsite-retention", "apply"]).status).toBe(0);
+    log = readFileSync(seen, "utf8");
+    expect(log).toContain(`offsite-retention apply --out ${join(root, "backups")}`);
+    expect(log).toContain(`JARVIS_AGE_BIN=${join(root, "ops/backup/age-docker.sh")}\n`);
+  });
+
   it("feilbruk = exit 1 uten å starte noe: manglende argumenter, ukjent kommando, manglende .env", () => {
     const { root, seen, run } = setup();
-    for (const args of [[], [join(root, "b")], [join(root, "b"), "slett-alt"], [join(root, "b"), "catalog"]]) {
+    for (const args of [[], [join(root, "b")], [join(root, "b"), "slett-alt"], [join(root, "b"), "catalog"], [join(root, "b"), "offsite-retention"]]) {
       expect(run(args).status, args.join(" ")).toBe(1);
     }
     expect(existsSync(seen)).toBe(false);

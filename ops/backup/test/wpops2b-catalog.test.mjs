@@ -13,7 +13,6 @@ import { cleanupTempDirs, makeSet, tempDir } from "./helpers.mjs";
 afterAll(cleanupTempDirs);
 const T0 = new Date("2026-10-09T02:00:00.000Z");
 const H = 3_600_000;
-const D = 24 * H;
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 
 /** Et oppsett med ekte filer: backup-mappe, state-mappe og katalogfil. */
@@ -388,7 +387,7 @@ describe("OPS2b katalog: rebuild og verify", () => {
     const r = recorderFor(w);
     for (const s of w.sets()) r.ensureSet(s);
     const head = { seq: r.entries.at(-1).seq, hash: r.entries.at(-1).hash };
-    const run = () => verifyCatalog({ file: w.file, head, outDir: w.out, sets: w.sets(), now: new Date(T0) });
+    const run = () => verifyCatalog({ file: w.file, head, outDir: w.out, sets: w.sets() });
     await expect(run()).resolves.toMatchObject({ ok: true, reason: null, entries: 2, head_seq: 2, problems: [], unrecorded_sets: 0 });
     const dump = join(b.dir, "jarvis.dump.age");
     const body = readFileSync(dump);
@@ -406,7 +405,7 @@ describe("OPS2b katalog: rebuild og verify", () => {
   it("verify: katalogen mangler, avkortet hale og brutt kjede = ok:false, og INGEN LKG påstås", async () => {
     const { w, r } = chain();
     const head = { seq: r.entries.at(-1).seq, hash: r.entries.at(-1).hash };
-    const run = () => verifyCatalog({ file: w.file, head, outDir: w.out, sets: w.sets(), now: new Date(T0) });
+    const run = () => verifyCatalog({ file: w.file, head, outDir: w.out, sets: w.sets() });
     await expect(run()).resolves.toMatchObject({ ok: true });
     writeLines(w.file, linesOf(w.file).slice(0, -1));
     await expect(run()).resolves.toMatchObject({ ok: false, reason: "catalog_truncated", last_known_good: null, lkg_offsite: null });

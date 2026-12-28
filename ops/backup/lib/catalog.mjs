@@ -471,7 +471,7 @@ export function rebuildCatalog({ file, head, outDir, sets, status, now = () => n
  * Lese-kontroll av kjeden, hodet, settene (med full SHA-256 av hver fil på disk) og LKG. Endrer ingenting. `last_known_good`/`lkg_offsite` er null så lenge noe avviker i KJEDEN
  * (et enkelt sett med avvik mister bare sine egne merker).
  */
-export async function verifyCatalog({ file, head, outDir, sets, now = new Date() }) {
+export async function verifyCatalog({ file, head, outDir, sets }) {
   const read = readCatalog(file);
   const chain = read.problems.map((p) => ({ code: p.code, ...(p.line === null ? {} : { line: p.line }) }));
   if (chain.length === 0) {

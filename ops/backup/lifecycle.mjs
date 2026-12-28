@@ -5,21 +5,28 @@
  *   catalog rebuild  --out DIR [--state-dir DIR] [--accept-lost-catalog] [--json]   gjenskaper `<state>/backup-catalog.jsonl` fra settene + statusen (overskriver aldri)
  *   catalog verify   --out DIR [--state-dir DIR] [--json]                          kontrollerer kjede, hode, manifest og filer (leser kun)
  *   catalog show     --out DIR [--state-dir DIR] [--json]                          restore-punktene og siste kjente gode sett (leser kun)
+ *   offsite-retention plan   --out DIR [--state-dir DIR] [--json]                  viser hvilke off-site-sett som VILLE blitt slettet (sletter aldri)
+ *   offsite-retention apply  --out DIR [--state-dir DIR] [--json]                  sletter dem (høyst taket, eldste først, aldri vernede) etter at nyeste fjernsett er verifisert
  *
- * Katalogen føres av tikket KUN med JARVIS_BACKUP_CATALOG=on; disse kommandoene fører/leser den alltid. Hemmeligheter kommer kun fra miljøet - aldri argv.
+ * Off-site-retensjonen krever JARVIS_BACKUP_OFFSITE_RETAIN_DAYS (og en off-site-adapter); uten den gjøres ingenting.
+ *
+ * Katalogen føres av tikket KUN med JARVIS_BACKUP_CATALOG=on; `catalog`-kommandoene fører/leser den alltid, `offsite-retention apply` kun når den er i bruk (flagg på eller filen finnes).
+ * Hemmeligheter kommer kun fra miljøet - aldri argv.
  * Utdata er JSON. Exit-koder: 0 ok · 1 konfig/bruk · 2 kontrollen feilet · 3 opptatt (et annet tikk holder låsen) · 4 kan ikke avgjøres.
  * Se docs/runbooks/WPOPS2B_BACKUP_LIFECYCLE.md.
  */
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { CATALOG_FILE, headProblem, localFacts, readCatalog, rebuildCatalog, restorePoints, verifyCatalog } from "./lib/catalog.mjs";
+import { CATALOG_FILE, headProblem, localFacts, openCatalogRecorder, readCatalog, rebuildCatalog, restorePoints, verifyCatalog } from "./lib/catalog.mjs";
 import { loadScheduleConfig } from "./lib/config.mjs";
 import { ConfigError } from "./lib/env.mjs";
 import { acquireLock } from "./lib/lock.mjs";
+import { offsiteRetentionSection, runOffsiteRetention } from "./lib/offsite-retention.mjs";
+import { createOffsiteSink, prepareSetForOffsite } from "./lib/offsite.mjs";
 import { makeRedactor } from "./lib/redact.mjs";
 import { createLogger, listCompleteSets } from "./lib/schedule.mjs";
-import { readStatusFile, writeJsonAtomic } from "./lib/state.mjs";
+import { mergePeerVerifyReport, readPeerVerifyReport, readStatusFile, writeJsonAtomic } from "./lib/state.mjs";
 import { UsageError, parseArgs } from "./schedule.mjs";
 
 export const EXIT = Object.freeze({ OK: 0, USAGE: 1, CHECK_FAILED: 2, BUSY: 3, UNKNOWN: 4 });
@@ -28,9 +35,11 @@ const BASE_FLAGS = ["out", "state-dir"];
 const SPEC = Object.freeze({
   "catalog rebuild": { value: BASE_FLAGS, bool: ["json", "verbose", "accept-lost-catalog"] },
   "catalog verify": { value: BASE_FLAGS, bool: ["json", "verbose"] },
-  "catalog show": { value: BASE_FLAGS, bool: ["json", "verbose"] }
+  "catalog show": { value: BASE_FLAGS, bool: ["json", "verbose"] },
+  "offsite-retention plan": { value: BASE_FLAGS, bool: ["json", "verbose"] },
+  "offsite-retention apply": { value: BASE_FLAGS, bool: ["json", "verbose"] }
 });
-const USAGE = "usage: lifecycle.mjs catalog rebuild|verify|show --out DIR ... (se filhodet)";
+const USAGE = "usage: lifecycle.mjs catalog rebuild|verify|show | offsite-retention plan|apply --out DIR ... (se filhodet)";
 
 const print = (value) => console.log(JSON.stringify(value, null, 2));
 const report = (command, exitCode, body) => {
@@ -45,7 +54,7 @@ function context(command, argv, env, injected) {
   const now = injected.now ?? (() => new Date());
   const redact = makeRedactor(env);
   const log = injected.log ?? createLogger({ redact, verbose: flags.verbose === true });
-  return { flags, config, env, now, redact, log, catalogFile: join(config.stateDir, CATALOG_FILE) };
+  return { flags, config, env, now, redact, log, injected, catalogFile: join(config.stateDir, CATALOG_FILE) };
 }
 
 /** Kjører `fn` under tikkets lås (ingen samtidig skriving/sletting); opptatt = exit 3 uten å gjøre noe. */
@@ -92,7 +101,7 @@ async function catalogRebuild(ctx) {
 
 async function catalogVerify(ctx) {
   const { status } = loadStatus(ctx); // leses FØR katalogen: en tilføying underveis gjør katalogen lengre enn hodet (lov)
-  const result = await verifyCatalog({ file: ctx.catalogFile, head: status.catalog_head ?? null, outDir: ctx.config.out, sets: completeSets(ctx), now: ctx.now() });
+  const result = await verifyCatalog({ file: ctx.catalogFile, head: status.catalog_head ?? null, outDir: ctx.config.out, sets: completeSets(ctx) });
   return report("catalog verify", result.ok ? EXIT.OK : EXIT.CHECK_FAILED, { ...result, catalog_enabled: ctx.config.catalog });
 }
 
@@ -119,7 +128,47 @@ function catalogShow(ctx) {
   });
 }
 
-const COMMANDS = Object.freeze({ "catalog rebuild": catalogRebuild, "catalog verify": catalogVerify, "catalog show": catalogShow });
+const RETENTION_EXIT = Object.freeze({ ok: EXIT.OK, planned: EXIT.OK, paused: EXIT.UNKNOWN, failed: EXIT.CHECK_FAILED, unsupported: EXIT.USAGE });
+
+/** Off-site-retensjon. Uten fullstendig konfig gjøres INGENTING. `apply` kjører under tikkets lås og fører katalogen + statusseksjonen (aldri en ny statusfil). */
+async function offsiteRetention(command, mode, ctx) {
+  const { config, env, now, redact, injected } = ctx;
+  if (config.offsiteRetentionError !== null) return report(command, EXIT.USAGE, { reason: "offsite_retention_config_invalid", error: redact(config.offsiteRetentionError, 300) });
+  if (config.offsiteRetention === null) return report(command, EXIT.USAGE, { reason: "not_configured", note: "JARVIS_BACKUP_OFFSITE_RETAIN_DAYS er ikke satt: ingenting slettes" });
+  if (config.offsiteError !== null) return report(command, EXIT.USAGE, { reason: "offsite_config_invalid", error: redact(config.offsiteError, 300) });
+  if (config.offsite === null) return report(command, EXIT.USAGE, { reason: "offsite_not_configured" });
+  const { status, usable } = loadStatus(ctx);
+  mergePeerVerifyReport(status, readPeerVerifyReport(config.stateDir), now()); // en feilet verifisering fra PC-en skal pause slettingen her også
+  const sink = injected.sink ?? createOffsiteSink(config.offsite, { redact, sourceDir: config.out });
+  const sets = completeSets(ctx);
+  // Katalogen føres kun når den er i bruk (flagget på, eller filen finnes fra før): en retensjonskjøring skal aldri starte en ny katalog ved et uhell.
+  const recorder = mode === "apply" && usable && (config.catalog === true || existsSync(ctx.catalogFile))
+    ? openCatalogRecorder({ file: ctx.catalogFile, head: status.catalog_head ?? null, log: ctx.log, now, onHead: (head) => { status.catalog_head = head; } })
+    : null;
+  recorder?.sync(status, sets);
+  const result = await runOffsiteRetention({
+    retention: { ...config.offsiteRetention, mode }, sink, status, statusUsable: usable, localSets: sets, catalogFile: ctx.catalogFile, outDir: config.out,
+    intervalMs: config.intervalMs, now, log: ctx.log,
+    prepare: (dir) => (injected.prepareSet ?? prepareSetForOffsite)(dir, { recipient: env.JARVIS_BACKUP_AGE_RECIPIENT }),
+    onRemoved: (name) => recorder?.prunedOffsite(name, sink.adapter)
+  });
+  if (mode === "apply" && usable) {
+    status.offsite_retention = offsiteRetentionSection(status.offsite_retention, result, { mode, at: now().toISOString() });
+    writeJsonAtomic(config.statusFile, status, { mode: 0o600, dirMode: 0o700 });
+  }
+  return report(command, RETENTION_EXIT[result.state], {
+    mode, state: result.state, reason: result.code, candidates: result.candidates, selected: result.selected, removed: result.removed,
+    retain_days: config.offsiteRetention.retainDays, keep_newest: config.offsiteRetention.keepNewest
+  });
+}
+
+const COMMANDS = Object.freeze({
+  "catalog rebuild": catalogRebuild,
+  "catalog verify": catalogVerify,
+  "catalog show": catalogShow,
+  "offsite-retention plan": (ctx) => offsiteRetention("offsite-retention plan", "plan", ctx),
+  "offsite-retention apply": (ctx) => withLock("offsite-retention apply", ctx, () => offsiteRetention("offsite-retention apply", "apply", ctx))
+});
 
 export async function main(argv = process.argv.slice(2), env = process.env, injected = {}) {
   const [group, sub, ...rest] = argv;
