@@ -156,6 +156,8 @@ export interface CompleteInput {
   preferenceFailover?: boolean;
   /** WP-D4 (L6): se `RouteInput.excludeProviders` - leverandører som allerede er forsøkt i turen og ikke skal prøves igjen i den scorede ruten (samtalemotorens siste reserve). Udefinert = uendret. */
   excludeProviders?: readonly string[];
+  /** WP-EV4: aldri rådgiverbytte av modell for dette kallet (en evaluering må måle den modellen den sier den måler). Udefinert = uendret. */
+  pin_model?: boolean;
   /**
    * WP-D4 (JARVIS-033): kalles for HVERT mislykket leverandørforsøk i hovedkallet (aldri critic, aldri brukeravbrudd) - også når en senere kandidat eller retry lykkes, og også når hele planen til slutt feiler.
    * Gir flatene (chatten) synlighet i reservebruk: hvem som ikke svarte før noen gjorde det (hvem som svarte står i resultatet). Gjennom verktøyløkker rapporteres alle runder, ikke bare den siste.
@@ -684,7 +686,7 @@ export class ModelGateway {
    * røres ikke; her velges billigste valgbare katalogmodell som holder for oppgaven. `shadow` logger kun hva som VILLE skjedd. Feil i rådgivningen faller alltid tilbake til ruterens plan.
    */
   private async applyModelAdvice(input: CompleteInput, plan: RoutePlan, budgetLevel: string, traceId: string): Promise<RoutePlan> {
-    if (this.advisorMode === "off") return plan;
+    if (this.advisorMode === "off" || input.pin_model === true) return plan;
     const primary = plan.candidates[0];
     if (!primary) return plan;
     try {

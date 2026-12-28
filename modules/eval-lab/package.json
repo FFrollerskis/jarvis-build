@@ -1,0 +1,27 @@
+{
+  "name": "@jarvis/eval-lab",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WP-EV4 (HF2 EV-4): permanent evalueringslab - gullstandard-oppgaver, suiteversjoner som aldri blir lettere uten eierens godkjenning, menneskemerkede etiketter, kjøring mot modeller via ModelGateway med kostnadstak i NOK, blind A/B og holdout. DORMANT bak JARVIS_EV_EVAL_RUNS.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@jarvis/contracts": "workspace:*",
+    "@jarvis/core": "workspace:*",
+    "@jarvis/model-gateway": "workspace:*",
+    "@jarvis/provider-adapters": "workspace:*",
+    "@jarvis/self-modification": "workspace:*",
+    "@jarvis/tasks": "workspace:*",
+    "pg": "^8.16.3",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.6",
+    "embedded-postgres": "16.14.0-beta.17"
+  }
+}
