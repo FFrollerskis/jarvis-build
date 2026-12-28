@@ -56,6 +56,9 @@ importers:
       '@jarvis/core':
         specifier: workspace:*
         version: link:../../modules/core
+      '@jarvis/diagnostics':
+        specifier: workspace:*
+        version: link:../../modules/diagnostics
       '@jarvis/erasure':
         specifier: workspace:*
         version: link:../../modules/erasure
