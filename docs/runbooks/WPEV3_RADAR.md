@@ -23,6 +23,8 @@ Flyten: kildene hentes (som før: kun https, ingen redirect, DNS-kontroll før h
 | `format` | `text` (standard), `atom`, `osv_json`, `registry_json` | Hvordan dokumentet leses. Ukjent verdi forkaster hele kilden. |
 | `primary_for` | økosystem-slug, f.eks. `npm` eller `pypi` | Kilden er primærkilde for økosystemet. Krever strukturert format (ikke `text`). |
 
+Med lagring PÅ er `name` kildens identitet og må være unikt: navn som bare skiller seg i bokstavstørrelse, blanktegn, usynlige tegn eller kompatibilitetsformer regnes som like, og deles et navn, forkastes **alle** kildene som bruker det (vises i rapporten).
+
 Med flagget AV ignoreres begge nøklene (kildene leses som tekst, som før). Godtatte medietyper: `atom`: `application/atom+xml`, `application/rss+xml`, `application/xml`, `text/xml`; `osv_json`/`registry_json`: `application/json`; `text`: uendret liste.
 
 ```json
@@ -36,7 +38,7 @@ Med flagget AV ignoreres begge nøklene (kildene leses som tekst, som før). God
 
 Hvilke kilder som faktisk velges, og hvilken som er primærkilde per økosystem, er eierens valg.
 
-**Verifikasjonsregler.** En påstand (økosystem + pakke + versjon eller varsel-ID) er `verified` kun når primærkilden har samme faktum i samme sveip, ellers `unverified`. Motsier en annen kilde primærkilden (samme varsel: andre pakker, en annen fikset versjon eller en annen alvorlighetsgrad), er det `mismatch`: elementet settes i karantene. Primærkilden er fasit også for graden, fordi graden styrer hastegraden i køen; «ukjent» motsier aldri. Et element i karantene hos primærkilden holder bare tilbake sitt eget faktum (varsel og pakke): det verken bekreftes eller motsies, og resten av kilden påvirkes ikke. Var primærkildens dokument avkortet, gir et manglende faktum aldri `mismatch`. Varsler og avhengighetsoppdateringer som ikke er verifisert får neste steg `verify_with_primary_source`.
+**Verifikasjonsregler.** En påstand (økosystem + pakke + versjon eller varsel-ID) er `verified` kun når primærkilden har samme faktum i samme sveip, ellers `unverified`. Motsier en annen kilde primærkilden (samme varsel: andre pakker, en annen fikset versjon eller en annen alvorlighetsgrad), er det `mismatch`: elementet settes i karantene. Primærkilden er fasit også for graden, fordi graden styrer hastegraden i køen; «ukjent» motsier aldri, men bekrefter heller ingenting: oppgir primærkilden ingen tekstgrad (f.eks. bare en CVSS-vektor i `severity[]`, som ikke beregnes), forblir en påstand med grad `unverified`. Graden hever hastegraden bare for en bekreftet påstand. Et element i karantene hos primærkilden, og det en grense utelot (flere enn 100 varsler, 20 pakker per varsel eller 10 fiksede versjoner per pakke), holder bare tilbake akkurat de faktaene (varsel og pakke, eller hele varselet): de verken bekreftes ved fravær eller motsies, mens alt som er lest, fortsatt kan gi `mismatch`. Varsler og avhengighetsoppdateringer som ikke er verifisert får neste steg `verify_with_primary_source`.
 
 **Køen speiler det siste sveipet.** Muligheten for et allerede lagret element vurderes på nytt hver gang det observeres, også nedover: faller bekreftelsen bort (også fordi primærkilden ikke kunne hentes eller leses i dette sveipet), nedgraderes muligheten til bekreftelsen kommer tilbake. Kommer en eldre versjon tilbake som siste, får den muligheten igjen og den nyere erstattes. Er dagens utgave av et emne i karantene, motsagt eller holdt tilbake som mulig hemmelighet, lukkes emnets åpne muligheter. Trekker en kilde tilbake et varsel (`withdrawn` i OSV), erstattes kildens muligheter om det; er kilden primærkilde, erstattes alle muligheter om varselet i dens økosystem. En avvist mulighet gjenopprettes ikke så lenge elementraden finnes (høyst 180 dager).
 
@@ -50,9 +52,9 @@ Hvilke kilder som faktisk velges, og hvilken som er primærkilde per økosystem,
 
 ## 4. Lagring, oppbevaring og sikkerhetshendelser
 
-- To tabeller under RLS FORCE (kun eier-tenanten): elementer (ubetrodd, 180 dager fra hentetidspunktet) og muligheter (følger elementet). Uendret innhold dedupliseres (tenant, kildenavn, digest).
+- To tabeller under RLS FORCE (kun eier-tenanten): elementer (ubetrodd, 180 dager fra hentetidspunktet) og muligheter (følger elementet). Uendret innhold dedupliseres (tenant, kildenavn, digest); digesten bygges av hele det uttrukne innholdet, også det som kuttes bort, så en endring forbi et tak oppdages.
 - Sjekken gjelder nøyaktig det som lagres: sonen ser både det rå uttrekket og hver lagret verdi (tittel, sammendrag, fakta) etter sanering og kutting, også i en visning uten usynlige og formaterende tegn (kun til sjekken; mønstrene er uendret).
-- Funn av en mulig hemmelighet: elementet lagres **ikke**; kun telling, revisjon (`secret_detected`) og sluk. Siden det ikke lagres, gjentas revisjonen i hvert sveip så lenge kilden har innholdet. Skanneren får den ukuttede teksten, og all kutting skjer ved ordgrense (et halvt ord fjernes helt), så en delvis nøkkel aldri lagres.
+- Funn av en mulig hemmelighet i tittel, fakta eller det sammendraget som ville blitt lagret: elementet lagres **ikke**; kun telling, revisjon (`secret_detected`) og sluk. Ligger treffet bare i en del av sammendraget som uansett ikke ville blitt lagret (f.eks. en eksempel-tilkoblingsstreng langt ut i teksten), lagres tittel og fakta **uten sammendrag** (ingen fritekst), muligheten beholdes, og treffet telles, revideres og meldes på samme måte. Revisjonen gjentas i hvert sveip så lenge kilden har innholdet. Skanneren får den ukuttede teksten, og all kutting skjer ved ordgrense (et halvt ord fjernes helt), så en delvis nøkkel aldri lagres.
 - Grenser: høyst 100 elementer leses per kilde (OSV: også høyst 20 pakker per varsel og 10 fiksede versjoner per pakke). Det som utelates telles (`dropped`), rapporten sier at bildet er ufullstendig, og seksjonen får `ATTENTION`. Lange tekster eller versjonslister som bare kuttes, nevnes uten `ATTENTION`.
 - Karantene (mønstertreff eller motsigelse): kun metadata og koder, aldri tittel, sammendrag eller fakta (CHECK i migrasjonen). Revisjon `evolution.radar_quarantine` (`injection_pattern`/`primary_mismatch`) skrives i samme transaksjon som raden.
 - Sluket er i denne pakken kun en teller i minnet. Kobling til Security Event Plane er utsatt (vokabularet der har ingen radarhandling).
@@ -67,6 +69,8 @@ Hvilke kilder som faktisk velges, og hvilken som er primærkilde per økosystem,
 - Dokumenter over 200 kB forkastes (`too_large`). Fulle leverandørdumper og store pakkemetadata er derfor ikke brukbare som kilde.
 - Forsvinner et faktum fra en kilde uten tilbaketrekking (en fjernet oppføring i en feed, eller en fikset versjon som tas bort), kan den gamle muligheten bli stående åpen til den utløper.
 - Et speil som ligger foran primærkilden (nyere fikset versjon eller annen grad) settes i karantene, og raden blir stående i karantene også etter at primærkilden har tatt igjen, så lenge speilets innhold er uendret (fail-closed; utgår etter 180 dager). Ulike databaser kan oppgi ulik grad for samme varsel; da havner speilets utgave i karantene.
+- En tilbaketrekking huskes ikke mellom sveip (`DEFERRED`): svikter primærkilden i ett sveip, kan et speil gjenåpne varselet som `unverified` til primærkilden leses igjen.
+- En kilde der noe i innholdet endrer seg ved hver henting (f.eks. et klokkeslett, også forbi takene) gir en ny rad i hvert sveip; en avvisning gjelder bare raden den ble gjort på.
 - Med null kilder kjører sveipet ikke, og dermed heller ikke oppryddingen av tidligere rader.
 - Lagret tekst er ubetrodd. Enhver ny leser (modell, verktøy, visning) krever egen pakke med egne porter.
 
@@ -76,4 +80,4 @@ Formatene (Atom/RFC 4287, OSV-skjemaet, npm- og PyPI-metadata) mot spesifikasjon
 
 ## 7. Utsatt (`DEFERRED`)
 
-Forslagsprodusenter og endringsregister (EV5) · modellkandidater til eval-lab (EV4/EV12) · utvidet korpus/red team (EV21) · MC13a-adapter og nytt vokabular · autentiserte kilder · tilkoblingsfesting mot DNS-rebinding · NOK-tak og eieroppgave ved taket · strukturert maskinvare-adapter · eierens avvisning av muligheter via rute/UI · aktivering på NAS med ekte kilder.
+Forslagsprodusenter og endringsregister (EV5) · modellkandidater til eval-lab (EV4/EV12) · utvidet korpus/red team (EV21) · MC13a-adapter og nytt vokabular · autentiserte kilder · tilkoblingsfesting mot DNS-rebinding · NOK-tak og eieroppgave ved taket · strukturert maskinvare-adapter · eierens avvisning av muligheter via rute/UI · tilbaketrekkinger husket mellom sveip · aktivering på NAS med ekte kilder.

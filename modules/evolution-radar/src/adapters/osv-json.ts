@@ -1,11 +1,12 @@
-import type { RadarAdapterEntry, RadarAdapterInput, RadarAdapterResult, RadarSourceAdapter } from "@jarvis/contracts";
+import type { RadarAdapterEntry, RadarAdapterInput, RadarAdapterResult, RadarFacts, RadarSourceAdapter } from "@jarvis/contracts";
 import { RADAR_MAX_ENTRIES, RADAR_MAX_RAW_SUMMARY_CHARS, RADAR_MAX_RAW_TITLE_CHARS, buildFacts, cut, failed, isRecord, parseBoundedJson, severityOf } from "./bounded.ts";
 
 /**
  * OSV-skjemaet (formatet, ikke en leverandør). NOT VERIFIED mot skjemateksten i dette bygget (verten er ikke nåbar herfra). Feltene som leses og MÅ sjekkes: `id`, `summary`, `details`, `published`, `modified`, `withdrawn`,
  * `affected[].package.{ecosystem,name}`, `affected[].ranges[].type` (`SEMVER`/`ECOSYSTEM`), `.events[].fixed`, `database_specific.severity` (fritt felt i skjemaet) og listeformen `{ "vulns": [...] }`.
  * Ett element per (varsel, pakke, fikset versjon). Ukjente felt ignoreres; feil TYPE i et lest felt avviser hele dokumentet. Et tilbaketrukket varsel (`withdrawn`) gir ingen elementer, men varsel-ID-en meldes (fra HELE
- * lista), så muligheter om det kan erstattes. Alt en grense utelater telles (`dropped`).
+ * lista), så muligheter om det kan erstattes. Alt en grense utelater telles (`dropped`), og hvilke varsler og pakker det gjaldt meldes (`unread`). `severity[]` (CVSS-vektorer) leses ikke og beregnes aldri: oppgir en
+ * kilde bare det, er alvorlighetsgraden `unknown`.
  */
 const MAX_AFFECTED_PER_RECORD = 20;
 const MAX_RANGES = 10;
@@ -22,6 +23,8 @@ interface Pair {
 interface Cap {
   truncated: boolean;
   dropped: number;
+  /** Akkurat det grensene utelot av varselpåstander (nøkkelen fjerner dubletter). */
+  readonly unread: Map<string, RadarFacts>;
 }
 
 function drop(cap: Cap, count: number): void {
@@ -29,6 +32,15 @@ function drop(cap: Cap, count: number): void {
   cap.truncated = true;
   cap.dropped += count;
 }
+
+/** Husker et utelatt varsel (eller én pakke i det). Uten gyldig varsel-ID, eller med en pakke mønstrene avviser, kan ingen påstand peke på det utelatte. */
+function leaveOut(cap: Cap, advisory: unknown, pkg?: { readonly ecosystem: string; readonly name: string }): void {
+  const facts = buildFacts({ advisory_id: advisory, ...(pkg === undefined ? {} : { ecosystem: pkg.ecosystem, package: pkg.name }) });
+  if (facts.advisory_id === undefined || (pkg !== undefined && (facts.ecosystem === undefined || facts.package === undefined))) return;
+  cap.unread.set(`${facts.advisory_id}|${facts.ecosystem ?? ""}|${facts.package ?? ""}`, facts);
+}
+
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
 const isWithdrawn = (record: unknown): record is Record<string, unknown> => isRecord(record) && typeof record["withdrawn"] === "string";
 
@@ -39,9 +51,10 @@ function records(value: unknown): unknown[] | null {
   return typeof value["id"] === "string" ? [value] : null;
 }
 
-/** Fiksede versjoner fra SEMVER-/ECOSYSTEM-områder (GIT-områder er commit-hasher og brukes ikke). */
-function fixedVersions(affected: Record<string, unknown>, cap: Cap): string[] {
+/** Fiksede versjoner fra SEMVER-/ECOSYSTEM-områder (GIT-områder er commit-hasher og brukes ikke). `cut` = lista er ufullstendig. */
+function fixedVersions(affected: Record<string, unknown>, cap: Cap): { versions: string[]; cut: boolean } {
   const out: string[] = [];
+  const before = cap.dropped;
   const all: unknown[] = Array.isArray(affected["ranges"]) ? affected["ranges"] : [];
   const ranges = all.filter((r): r is Record<string, unknown> => isRecord(r) && (r["type"] === "SEMVER" || r["type"] === "ECOSYSTEM"));
   drop(cap, ranges.length - MAX_RANGES);
@@ -55,7 +68,7 @@ function fixedVersions(affected: Record<string, unknown>, cap: Cap): string[] {
       else out.push(fixed);
     }
   }
-  return out;
+  return { versions: out, cut: cap.dropped > before };
 }
 
 /** Pakkene et varsel berører (én per fikset versjon); `null` = feil type i et lest felt. */
@@ -63,6 +76,12 @@ function affectedPairs(record: Record<string, unknown>, cap: Cap): Pair[] | null
   const affected = record["affected"] === undefined ? [] : record["affected"];
   if (!Array.isArray(affected)) return null;
   drop(cap, affected.length - MAX_AFFECTED_PER_RECORD);
+  // Pakkene forbi taket meldes som utelatt; kan en oppføring ikke leses, gjelder utelatelsen hele varselet.
+  for (const item of affected.slice(MAX_AFFECTED_PER_RECORD)) {
+    const pkg = isRecord(item) ? item["package"] : null;
+    if (pkg === undefined) continue;
+    leaveOut(cap, record["id"], isRecord(pkg) && typeof pkg["ecosystem"] === "string" && typeof pkg["name"] === "string" ? { ecosystem: pkg["ecosystem"], name: pkg["name"] } : undefined);
+  }
   const pairs: Pair[] = [];
   for (const item of affected.slice(0, MAX_AFFECTED_PER_RECORD)) {
     if (!isRecord(item)) return null;
@@ -70,7 +89,8 @@ function affectedPairs(record: Record<string, unknown>, cap: Cap): Pair[] | null
     if (pkg === undefined) continue;
     if (!isRecord(pkg) || typeof pkg["ecosystem"] !== "string" || typeof pkg["name"] !== "string") return null;
     const fixed = fixedVersions(item, cap);
-    for (const version of fixed.length === 0 ? [undefined] : fixed) pairs.push({ ecosystem: pkg["ecosystem"], name: pkg["name"], fixed: version });
+    if (fixed.cut) leaveOut(cap, record["id"], { ecosystem: pkg["ecosystem"], name: pkg["name"] });
+    for (const version of fixed.versions.length === 0 ? [undefined] : fixed.versions) pairs.push({ ecosystem: pkg["ecosystem"], name: pkg["name"], fixed: version });
   }
   return pairs;
 }
@@ -84,7 +104,7 @@ export const osvJsonAdapter: RadarSourceAdapter = Object.freeze({
     if (!json.ok) return json.result;
     const list = records(json.value);
     if (list === null) return failed("wrong_shape");
-    const cap: Cap = { truncated: false, dropped: 0 };
+    const cap: Cap = { truncated: false, dropped: 0, unread: new Map() };
     // Tilbaketrekkinger leses av HELE lista (også forbi elementtaket): ellers ville gamle muligheter bli stående.
     const withdrawn = new Set<string>();
     for (const record of list) {
@@ -94,7 +114,11 @@ export const osvJsonAdapter: RadarSourceAdapter = Object.freeze({
       if (withdrawn.size >= MAX_WITHDRAWN) drop(cap, 1);
       else withdrawn.add(advisory);
     }
-    drop(cap, list.slice(RADAR_MAX_ENTRIES).filter((r) => !isWithdrawn(r)).length);
+    for (const record of list.slice(RADAR_MAX_ENTRIES)) {
+      if (isWithdrawn(record)) continue;
+      drop(cap, 1);
+      if (isRecord(record)) leaveOut(cap, record["id"]);
+    }
     const entries: RadarAdapterEntry[] = [];
     for (const record of list.slice(0, RADAR_MAX_ENTRIES)) {
       if (!isRecord(record) || typeof record["id"] !== "string") return failed("wrong_shape");
@@ -117,6 +141,7 @@ export const osvJsonAdapter: RadarSourceAdapter = Object.freeze({
       const all: Array<Pair | null> = pairs.length === 0 ? [null] : pairs;
       const room = Math.max(0, RADAR_MAX_ENTRIES - entries.length);
       drop(cap, all.length - room);
+      for (const pair of all.slice(room)) leaveOut(cap, rawId, pair ?? undefined);
       for (const pair of all.slice(0, room)) {
         const pkg = pair === null ? "" : `${pair.ecosystem}|${pair.name}`;
         entries.push({
@@ -130,10 +155,11 @@ export const osvJsonAdapter: RadarSourceAdapter = Object.freeze({
             published,
             ...(pair === null ? {} : { ecosystem: pair.ecosystem, package: pair.name, version: pair.fixed })
           }),
-          scan: pair === null ? [id] : [id, cut(pair.ecosystem, 80), cut(pair.name, 300)]
+          scan: pair === null ? [id] : [id, cut(pair.ecosystem, 80), cut(pair.name, 300)],
+          uncut: [text(record["summary"]), text(record["details"]), rawId, ...(pair === null ? [] : [pair.ecosystem, pair.name, pair.fixed ?? ""])]
         });
       }
     }
-    return { error: null, entries, claims: [], truncated: cap.truncated, dropped: cap.dropped, withdrawn: [...withdrawn] };
+    return { error: null, entries, claims: [], truncated: cap.truncated, unread: [...cap.unread.values()], dropped: cap.dropped, withdrawn: [...withdrawn] };
   }
 });

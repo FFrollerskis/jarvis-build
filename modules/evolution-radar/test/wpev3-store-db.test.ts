@@ -532,6 +532,51 @@ describe("køen speiler det siste som observeres", () => {
   });
 });
 
+describe("graden teller bare når primærkilden oppgir den samme", () => {
+  it("oppgir primærkilden kun en CVSS-vektor, gir speilets grad verken bekreftelse eller høyere hastegrad", async () => {
+    const t = await tenant("t-cvss");
+    const vector = { severity: [{ type: "CVSS_V3", score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" }], database_specific: undefined };
+    const primary = doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3", vector)), { name: "primaer", primaryFor: "npm" });
+    const mirror = doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3", { database_specific: { severity: "CRITICAL" } })), { name: "speil" });
+    expect((await sweep(t, [primary, mirror])).summary).toMatchObject({ mismatches: 0, opportunities: 2, store_errors: 0 });
+    const stored = await items(t);
+    const urgency = async (name: string): Promise<Record<string, unknown>> =>
+      (await db.adminPool.query("SELECT primary_status, evidence_ready, next_step, security_urgency::float8 AS urgency FROM evolution_radar_opportunities WHERE tenant_id = $1 AND item_id = $2", [t, stored.find((i) => i.source_name === name)!.item_id])).rows[0];
+    expect(await urgency("speil")).toEqual({ primary_status: "unverified", evidence_ready: false, next_step: "verify_with_primary_source", urgency: 0.6 });
+    expect(await urgency("primaer")).toEqual({ primary_status: "verified", evidence_ready: true, next_step: "assess_security_exposure", urgency: 0.6 });
+  });
+});
+
+describe("mulig hemmelighet bare i den ulagrede delen av sammendraget", () => {
+  /** En oppdiktet tilkoblingsstreng satt sammen ved kjøring (aldri en ekte hemmelighet). */
+  const password = (): string => ["Hemmelig", "Passord", "99zz"].join("");
+  const withExample = (): string => osv(advisory("GHSA-aaaa-bbbb-cccc", "1.2.3", { details: `${"ord ".repeat(600)}Eksempel: postgres://tjeneste:${password()}@db.example.org:5432/app` }));
+  const dump = async (tenantId: string): Promise<string> => {
+    const rows = await db.adminPool.query(
+      "SELECT row_to_json(i)::text AS row FROM evolution_radar_items i WHERE tenant_id = $1 UNION ALL SELECT row_to_json(o)::text FROM evolution_radar_opportunities o WHERE tenant_id = $1 UNION ALL SELECT row_to_json(a)::text FROM audit_events a WHERE tenant_id = $1",
+      [tenantId]
+    );
+    return rows.rows.map((r) => (r as { row: string }).row).join("\n");
+  };
+
+  it("fakta og tittel lagres uten sammendrag, muligheten består, og ingen del av hemmeligheten havner i databasen", async () => {
+    const t = await tenant("t-tail");
+    await sweep(t, [doc(osv(advisory("GHSA-aaaa-bbbb-cccc")))]);
+    const second = await sweep(t, [doc(withExample())], day(1));
+    expect(second.summary).toMatchObject({ stored: 1, secret_detected: 1, secret_text_dropped: 1, superseded: 1, opportunities: 1, store_errors: 0 });
+    expect(second.events.map((e) => e.cause)).toEqual(["secret_detected"]);
+    const stored = (await items(t)).find((i) => i.summary === null)!;
+    expect(stored).toMatchObject({ trust: "untrusted", title: "Sårbarhet GHSA-aaaa-bbbb-cccc", facts: { advisory_id: "GHSA-aaaa-bbbb-cccc", package: "eksempel", version: "1.2.3" } });
+    expect((await openFor(t)).map((o) => o.item_id)).toEqual([stored.item_id]);
+    expect((await audits(t)).map((a) => a.reason)).toEqual(["secret_detected"]);
+    const everything = await dump(t);
+    for (const part of [password(), password().slice(0, 8), password().slice(-8), "postgres://", "tjeneste:", "Eksempel:"]) expect(everything, part).not.toContain(part);
+    const third = await sweep(t, [doc(withExample())], day(2));
+    expect(third.summary).toMatchObject({ duplicates: 1, secret_detected: 1, secret_text_dropped: 1, opportunities: 0, superseded: 0 });
+    expect((await openFor(t)).map((o) => o.item_id)).toEqual([stored.item_id]);
+  });
+});
+
 describe("det som ikke lagres, telles", () => {
   it("en nøkkel over lagringstaket gir ingen rad, bare telling og revisjon", async () => {
     const t = await tenant("t-straddle");

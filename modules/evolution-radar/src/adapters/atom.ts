@@ -91,6 +91,8 @@ function isAtomFeed(tag: StartTag): boolean {
 
 interface FieldText {
   text: string;
+  /** Hele feltet uten kutt (aldri større enn dokumentet): KUN til innholdsdigesten. */
+  full: string;
   /** `type`-attributtet (text | html | xhtml). */
   type: string;
   separate: boolean;
@@ -101,11 +103,13 @@ interface FieldText {
 interface EntryFields {
   readonly fields: Readonly<Record<"title" | "summary" | "content" | "published" | "updated" | "id", FieldText>>;
   readonly categories: string[];
+  /** Kategoriene uten kutt (til digesten). */
+  readonly terms: string[];
   truncated: boolean;
 }
 
-const emptyField = (): FieldText => ({ text: "", type: "text", separate: false, closed: false });
-const newEntry = (): EntryFields => ({ fields: { title: emptyField(), summary: emptyField(), content: emptyField(), published: emptyField(), updated: emptyField(), id: emptyField() }, categories: [], truncated: false });
+const emptyField = (): FieldText => ({ text: "", full: "", type: "text", separate: false, closed: false });
+const newEntry = (): EntryFields => ({ fields: { title: emptyField(), summary: emptyField(), content: emptyField(), published: emptyField(), updated: emptyField(), id: emptyField() }, categories: [], terms: [], truncated: false });
 
 const fieldOf = (entry: EntryFields, name: string): FieldText | undefined => (Object.hasOwn(entry.fields, name) ? entry.fields[name as keyof EntryFields["fields"]] : undefined);
 const fieldCap = (name: string): number => (name === "summary" || name === "content" ? RADAR_MAX_RAW_SUMMARY_CHARS : RADAR_MAX_RAW_TITLE_CHARS);
@@ -113,10 +117,12 @@ const fieldCap = (name: string): number => (name === "summary" || name === "cont
 /** Legger tekst til et felt i oppføringen (kuttes ved taket, aldri midt i et ord; aldri ubegrenset vekst). */
 function addText(entry: EntryFields, name: string, chunk: string): void {
   const field = fieldOf(entry, name);
-  if (field === undefined || field.closed || chunk === "") return;
+  if (field === undefined || chunk === "") return;
   const cap = fieldCap(name);
-  const joined = field.separate && field.text !== "" ? ` ${chunk}` : chunk;
+  const joined = field.separate && field.full !== "" ? ` ${chunk}` : chunk;
   field.separate = false;
+  field.full += joined;
+  if (field.closed) return;
   // Ett tegn forbi taket følger med, så kuttet ser om det deler et ord.
   const combined = field.text + joined.slice(0, Math.max(0, cap - field.text.length) + 1);
   if (combined.length <= cap) {
@@ -138,12 +144,17 @@ function finishEntry(entry: EntryFields, sourceName: string): RadarAdapterEntry 
   const content = asText(f.content).trim();
   const id = f.id.text.trim();
   const facts = buildFacts({ published: (f.published.text || f.updated.text).trim() });
+  const whole = (field: FieldText, cut: string): string => (field.closed ? asText({ ...field, text: field.full }).trim() : cut);
+  const fullTitle = whole(f.title, title);
+  const fullId = f.id.full.trim();
   return {
-    key: id !== "" ? id : title !== "" ? title : sourceName,
+    // Nøkkelen lagres kun som digest og bygges av de ukuttede verdiene.
+    key: fullId !== "" ? fullId : fullTitle !== "" ? fullTitle : sourceName,
     title,
     summary: summary !== "" ? summary : content,
     facts,
-    scan: [...(summary !== "" && content !== "" ? [content] : []), ...entry.categories, ...(id === "" ? [] : [id])]
+    scan: [...(summary !== "" && content !== "" ? [content] : []), ...entry.categories, ...(id === "" ? [] : [id])],
+    uncut: [fullTitle, whole(f.summary, summary), whole(f.content, content), fullId, ...entry.terms]
   };
 }
 
@@ -233,7 +244,10 @@ export const atomAdapter: RadarSourceAdapter = Object.freeze({
         }
         if (stack.length === 2 && local === "category" && entry.categories.length < MAX_CATEGORIES) {
           const term = attributeOf(tag, "term");
-          if (term !== undefined) entry.categories.push(term.slice(0, 200));
+          if (term !== undefined) {
+            entry.categories.push(term.slice(0, 200));
+            entry.terms.push(term);
+          }
         }
       }
       if (tag.selfClosing) {
@@ -249,6 +263,6 @@ export const atomAdapter: RadarSourceAdapter = Object.freeze({
     }
     if (!rootSeen) return failed("wrong_shape");
     if (stack.length !== 0) return failed("malformed");
-    return { error: null, entries, claims: [], truncated, dropped, withdrawn: [] };
+    return { error: null, entries, claims: [], truncated, unread: [], dropped, withdrawn: [] };
   }
 });

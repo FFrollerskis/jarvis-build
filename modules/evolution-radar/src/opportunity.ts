@@ -4,7 +4,7 @@ import { radarEvidenceReady } from "./verify.ts";
 
 /**
  * MULIGHETSKØEN: deterministisk kartlegging fra radartype + fakta til (type, neste steg, faktorer, score). Ren funksjon uten modell. Dette er RANGERING, aldri autorisasjon: ingenting her utfører, foreslår eller
- * godkjenner en endring (EV5 gjør det senere, med egne porter). Faktorene er faste standardverdier per type, justert av alvorlighet og primærkildestatus.
+ * godkjenner en endring (EV5 gjør det senere, med egne porter). Faktorene er faste standardverdier per type, justert av primærkildestatus og (kun når den er bekreftet) alvorlighet.
  */
 interface Profile {
   readonly type: RadarOpportunityType;
@@ -52,7 +52,8 @@ export interface RadarOpportunityDraft {
 export function buildOpportunity(kind: RadarKind, facts: RadarFacts, status: RadarPrimaryStatus): RadarOpportunityDraft {
   if (status === "mismatch") throw new Error("radar_opportunity_from_mismatch");
   const profile = PROFILES[kind];
-  const urgency = profile.needsPrimary && facts.severity !== undefined ? URGENCY_BY_SEVERITY[facts.severity] : undefined;
+  // Graden hever hastegraden kun for en påstand primærkilden har bekreftet.
+  const urgency = profile.needsPrimary && status === "verified" && facts.severity !== undefined ? URGENCY_BY_SEVERITY[facts.severity] : undefined;
   const input: OpportunityInput = {
     ...profile.factors,
     ...(urgency === undefined ? {} : { security_urgency: urgency }),

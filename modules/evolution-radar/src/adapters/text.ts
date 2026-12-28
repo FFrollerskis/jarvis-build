@@ -10,9 +10,10 @@ export const textAdapter: RadarSourceAdapter = Object.freeze({
     if (body.length > RADAR_MAX_INPUT_CHARS) return failed("too_large");
     return {
       error: null,
-      entries: [{ key: "page", title: sourceName, summary: cut(body, RADAR_MAX_RAW_SUMMARY_CHARS), facts: {}, scan: [] }],
+      entries: [{ key: "page", title: sourceName, summary: cut(body, RADAR_MAX_RAW_SUMMARY_CHARS), facts: {}, scan: [], uncut: [body] }],
       claims: [],
       truncated: body.length > RADAR_MAX_RAW_SUMMARY_CHARS,
+      unread: [],
       dropped: 0,
       withdrawn: []
     };

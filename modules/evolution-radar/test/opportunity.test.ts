@@ -45,6 +45,13 @@ describe("kartlegging per radartype", () => {
     expect(urgency("hardware", "critical")).toBe(0.1);
   });
 
+  it("graden hever hastegraden bare for en bekreftet påstand", () => {
+    for (const status of ["unverified", "not_applicable"] as const) {
+      expect(buildOpportunity("security", { severity: "critical" }, status).factors.security_urgency).toBe(0.6);
+      expect(buildOpportunity("dependency", { severity: "critical" }, status).factors.security_urgency).toBe(0.4);
+    }
+  });
+
   it("evidenskvaliteten følger primærkildestatusen, og verifisert rangerer høyere enn uverifisert", () => {
     const verified = buildOpportunity("security", { severity: "high" }, "verified");
     const unverified = buildOpportunity("security", { severity: "high" }, "unverified");

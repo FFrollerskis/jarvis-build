@@ -27,7 +27,7 @@ describe("tekst-adapteren (dagens oppførsel)", () => {
   it("hele dokumentet er ETT element med kildens navn som tittel, ingen fakta", () => {
     const r = parse(textAdapter, "Versjon 2 av biblioteket er ute.");
     expect(r.error).toBeNull();
-    expect(r.entries).toEqual([{ key: "page", title: "kilde", summary: "Versjon 2 av biblioteket er ute.", facts: {}, scan: [] }]);
+    expect(r.entries).toEqual([{ key: "page", title: "kilde", summary: "Versjon 2 av biblioteket er ute.", facts: {}, scan: [], uncut: ["Versjon 2 av biblioteket er ute."] }]);
     expect(r.claims).toEqual([]);
   });
 
@@ -225,7 +225,7 @@ describe("pakkeregister-adapteren", () => {
     const r = parse(registryJsonAdapter, JSON.stringify(npm));
     expect(r.error).toBeNull();
     expect(r.entries).toEqual([
-      { key: "npm|eksempel-pakke", title: "eksempel-pakke 2.0.0", summary: "Et eksempel", facts: { ecosystem: "npm", package: "eksempel-pakke", version: "2.0.0", published: "2026-01-01T00:00:00.000Z" }, scan: ["eksempel-pakke", "2.0.0"] }
+      { key: "npm|eksempel-pakke", title: "eksempel-pakke 2.0.0", summary: "Et eksempel", facts: { ecosystem: "npm", package: "eksempel-pakke", version: "2.0.0", published: "2026-01-01T00:00:00.000Z" }, scan: ["eksempel-pakke", "2.0.0"], uncut: ["eksempel-pakke", "2.0.0", "Et eksempel"] }
     ]);
     expect(r.claims.map((c) => c.version)).toEqual(["1.0.0", "2.0.0"]);
   });
@@ -297,6 +297,16 @@ describe("det en grense utelater, telles", () => {
     // 8 varsler med 20 pakker hver: 160 elementer, høyst 100 leses.
     expect(parse(osvJsonAdapter, JSON.stringify(Array.from({ length: 8 }, (_, i) => record(i, { affected: affected(20) }))))).toMatchObject({ dropped: 60, truncated: true });
     expect(parse(osvJsonAdapter, JSON.stringify([record(1, { affected: affected(2) })]))).toMatchObject({ dropped: 0, truncated: false, withdrawn: [] });
+  });
+
+  it("OSV: det utelatte meldes nøyaktig (varselet, og pakken når bare den ble kuttet)", () => {
+    const cut = parse(osvJsonAdapter, JSON.stringify([record(1, { affected: affected(21) }), record(2, { affected: affected(1, 11) })]));
+    expect(cut.unread).toEqual([
+      { advisory_id: "GHSA-1-aaaa-bbbb", ecosystem: "npm", package: "p20" },
+      { advisory_id: "GHSA-2-aaaa-bbbb", ecosystem: "npm", package: "p0" }
+    ]);
+    expect(parse(osvJsonAdapter, JSON.stringify(Array.from({ length: 101 }, (_, i) => record(i)))).unread).toEqual([{ advisory_id: "GHSA-100-aaaa-bbbb" }]);
+    expect(parse(osvJsonAdapter, JSON.stringify([record(1, { affected: affected(2) })])).unread).toEqual([]);
   });
 
   it("OSV: tilbaketrekkinger leses av hele lista, også forbi elementtaket", () => {

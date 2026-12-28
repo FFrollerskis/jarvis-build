@@ -8,12 +8,15 @@ import { RADAR_MAX_CLAIMS, RADAR_MAX_RAW_SUMMARY_CHARS, buildFacts, cut, failed,
  * ETT element (siste versjon); alle kjente versjoner er `claims` (kun til primærkilde-verifikasjon, aldri lagret). Store dokumenter avvises allerede av hentingens bytetak.
  */
 const META_KEYS: readonly string[] = ["created", "modified", "unpublished"];
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
 interface Release {
   readonly ecosystem: "npm" | "pypi";
   readonly name: string;
   readonly latest: string;
   readonly description: string;
+  /** Uten kutt: kun til innholdsdigesten. */
+  readonly fullDescription: string;
   readonly published: unknown;
   readonly versions: readonly string[];
 }
@@ -24,7 +27,7 @@ function npmRelease(doc: Record<string, unknown>): Release | null {
   const time = isRecord(doc["time"]) ? doc["time"] : {};
   const versions = isRecord(doc["versions"]) ? Object.keys(doc["versions"]) : Object.keys(time).filter((k) => !META_KEYS.includes(k));
   const latest = tags["latest"];
-  return { ecosystem: "npm", name: doc["name"], latest, description: cut(doc["description"], RADAR_MAX_RAW_SUMMARY_CHARS), published: Object.hasOwn(time, latest) ? time[latest] : undefined, versions };
+  return { ecosystem: "npm", name: doc["name"], latest, description: cut(doc["description"], RADAR_MAX_RAW_SUMMARY_CHARS), fullDescription: text(doc["description"]), published: Object.hasOwn(time, latest) ? time[latest] : undefined, versions };
 }
 
 const firstUpload = (files: unknown): unknown => (Array.isArray(files) && isRecord(files[0]) ? files[0]["upload_time_iso_8601"] : undefined);
@@ -36,7 +39,7 @@ function pypiRelease(doc: Record<string, unknown>): Release | null {
   const latest = info["version"];
   const uploaded = firstUpload(Object.hasOwn(releases, latest) ? releases[latest] : undefined) ?? firstUpload(doc["urls"]);
   const versions = Object.keys(releases);
-  return { ecosystem: "pypi", name: info["name"], latest, description: cut(info["summary"], RADAR_MAX_RAW_SUMMARY_CHARS), published: uploaded, versions: versions.includes(latest) ? versions : [...versions, latest] };
+  return { ecosystem: "pypi", name: info["name"], latest, description: cut(info["summary"], RADAR_MAX_RAW_SUMMARY_CHARS), fullDescription: text(info["summary"]), published: uploaded, versions: versions.includes(latest) ? versions : [...versions, latest] };
 }
 
 export const registryJsonAdapter: RadarSourceAdapter = Object.freeze({
@@ -57,15 +60,18 @@ export const registryJsonAdapter: RadarSourceAdapter = Object.freeze({
       error: null,
       entries: [
         {
-          key: `${release.ecosystem}|${name}`,
+          // Nøkkelen lagres kun som digest; den bygges av det ukuttede navnet så to emner aldri slås sammen av et kutt.
+          key: `${release.ecosystem}|${release.name}`,
           title: `${name} ${latest}`,
           summary: release.description,
           facts: buildFacts({ ecosystem: release.ecosystem, package: release.name, version: release.latest, published: release.published }),
-          scan: [name, latest]
+          scan: [name, latest],
+          uncut: [release.name, release.latest, release.fullDescription]
         }
       ],
       claims,
       truncated: release.versions.length > RADAR_MAX_CLAIMS,
+      unread: [],
       dropped: 0,
       withdrawn: []
     };

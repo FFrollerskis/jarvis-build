@@ -19,7 +19,8 @@ import { RADAR_ADAPTERS } from "./adapters/index.ts";
 /**
  * Fra hentet dokument til vurderte elementer: adapteren (ren parser) trekker ut tekst og fakta, og HVER uttrukne tekst går gjennom sikkerhetssonen (`ingestRadarItem`: sanering + injeksjonsmønstre) FØR noe annet skjer
  * (verifikasjon, lagring). Sonen sjekker både det rå uttrekket og NØYAKTIG det som skal lagres (tittel, sammendrag og hver faktaverdi etter all sanering og kutting), også i en inspeksjonsvisning uten usynlige tegn.
- * Hemmelighetsskanneren får den ukuttede teksten. Et element i karantene beholder KUN digest og funnkoder: aldri tittel, sammendrag eller fakta. Ren funksjon: ingen I/O.
+ * Hemmelighetsskanneren får den ukuttede teksten: treff i det som ville blitt lagret holder elementet tilbake; treff kun i sammendragets ulagrede hale dropper sammendraget. Et element i karantene beholder KUN digest og
+ * funnkoder: aldri tittel, sammendrag eller fakta. Ren funksjon: ingen I/O.
  */
 export interface RadarDocument {
   readonly sourceName: string;
@@ -33,18 +34,22 @@ export interface RadarDocument {
   readonly fetchedAt: string;
   /** Kalleren har allerede kuttet kroppen (tekstkildene): dokumentet er avkortet. */
   readonly precut?: boolean;
+  /** Hele innholdet når kalleren har kuttet kroppen: KUN til innholdsdigesten (aldri skannet eller lagret). */
+  readonly uncut?: string;
 }
 
 export interface ExaminedElement {
-  /** sha256 over det rå uttrekket: et uendret element gir samme digest (og dermed ingen ny rad). */
+  /** sha256 over uttrekket, også det som er kuttet bort: et uendret element gir samme digest (og dermed ingen ny rad). */
   readonly digest: string;
   /** sha256 over kilde og stabil nøkkel: en nyere vurdering av det samme erstatter den eldre muligheten. */
   readonly subjectKey: string;
   readonly quarantined: boolean;
   readonly securityEvent: boolean;
   readonly findings: readonly string[];
-  /** Den ukuttede teksten som skulle vært lagret, har en mulig hemmelighet: elementet lagres ikke. */
+  /** Tittelen, faktaene eller det sammendraget som ville blitt lagret, har en mulig hemmelighet: elementet lagres ikke. */
   readonly secret: boolean;
+  /** Treff KUN i den delen av sammendraget som ikke ville blitt lagret: tittel og fakta lagres, sammendraget ikke. */
+  readonly secretTail: boolean;
   readonly title: string | null;
   readonly summary: string | null;
   readonly facts: RadarFacts;
@@ -62,6 +67,8 @@ export interface ExaminedDocument {
   readonly elements: readonly ExaminedElement[];
   readonly claims: readonly RadarFacts[];
   readonly truncated: boolean;
+  /** Akkurat de varslene og pakkene en grense utelot. */
+  readonly unread: readonly RadarFacts[];
   /** Elementer en grense utelot. */
   readonly dropped: number;
   /** Varsler kilden har trukket tilbake. */
@@ -99,6 +106,7 @@ function createInspector(document: RadarDocument) {
   const sanitized = new Map<string, string>();
   const zones = new Map<string, Verdict>();
   const secrets = new Map<string, boolean>();
+  const digests = new Map<string, string>();
   const once = <T>(known: Map<string, T>, key: string, make: () => T): T => {
     let value = known.get(key);
     if (value === undefined) known.set(key, (value = make()));
@@ -122,7 +130,8 @@ function createInspector(document: RadarDocument) {
   return {
     sanitized: (raw: string): string => once(sanitized, raw, () => sanitizeUntrustedText(raw, Number.MAX_SAFE_INTEGER)),
     zone: (text: string): Verdict => once(zones, text, () => probe(text)),
-    hasSecret: (text: string): boolean => once(secrets, text, () => scanStructuredForSecrets(text).findings.length > 0)
+    hasSecret: (text: string): boolean => once(secrets, text, () => scanStructuredForSecrets(text).findings.length > 0),
+    digest: (text: string): string => once(digests, text, () => sha256(text))
   };
 }
 
@@ -137,15 +146,21 @@ function examineEntry(document: RadarDocument, entry: RadarAdapterEntry, inspect
   const parts = [entry.title.trim() === "" ? document.sourceName : entry.title, entry.summary, ...entry.scan, title, summary ?? "", ...factValues];
   const verdicts = parts.filter((part) => part !== "").map((part) => inspect.zone(part));
   const quarantined = verdicts.some((v) => v.quarantined);
+  const hit = (text: string): boolean => text !== "" && inspect.hasSecret(text);
+  const secret = !quarantined && [fullTitle, summary ?? "", ...factValues].some(hit);
+  const secretTail = !quarantined && !secret && hit(fullSummary);
+  const uncut = [...entry.uncut, ...(document.uncut === undefined ? [] : [document.uncut])];
   return {
-    digest: sha256(JSON.stringify([document.format, entry.title, entry.summary, entry.scan, entry.facts])),
+    digest: sha256(JSON.stringify([document.format, entry.title, entry.summary, entry.scan, entry.facts, uncut.map(inspect.digest)])),
     subjectKey: sha256(JSON.stringify([document.sourceName, entry.key])),
     quarantined,
     securityEvent: verdicts.some((v) => v.securityEvent),
     findings: [...new Set(verdicts.flatMap((v) => v.findings))].slice(0, RADAR_MAX_FINDINGS),
-    secret: !quarantined && [fullTitle, fullSummary, ...factValues].some((text) => text !== "" && inspect.hasSecret(text)),
+    secret,
+    secretTail,
     title: quarantined ? null : title,
-    summary: quarantined ? null : summary,
+    // Treff i den ulagrede halen: INGENTING av fritekstsammendraget lagres.
+    summary: quarantined || secretTail ? null : summary,
     facts: quarantined ? {} : entry.facts,
     withheld: quarantined ? entry.facts : null
   };
@@ -183,6 +198,7 @@ export function examineRadarDocument(document: RadarDocument): ExaminedDocument 
     elements,
     claims: parsed.claims,
     truncated: parsed.truncated || document.precut === true,
+    unread: parsed.unread,
     dropped: parsed.dropped,
     withdrawn: parsed.withdrawn
   };

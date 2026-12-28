@@ -197,11 +197,18 @@ describe("det som lagres, er nøyaktig det som er kontrollert", () => {
 describe("en mulig hemmelighet vurderes på den ukuttede teksten", () => {
   const filler = (chars: number): string => "q ".repeat(chars / 2);
 
-  it("en nøkkel over lagringstaket for tittel eller sammendrag gjør elementet hemmelig", () => {
-    for (const body of [atomEntry(`<title>${filler(290)}${token()}</title>`), atomEntry(`<title>t</title><summary>${filler(1_980)}${token()}</summary>`)]) {
-      expect(only("atom", body)).toMatchObject({ quarantined: false, secret: true });
-    }
-    expect(only("atom", atomEntry(`<title>${filler(290)}ordet</title>`)).secret).toBe(false);
+  it("en nøkkel over tittelens tak gjør elementet hemmelig; bare i den ulagrede delen av sammendraget beholdes tittel og fakta uten sammendrag", () => {
+    expect(only("atom", atomEntry(`<title>${filler(290)}${token()}</title>`))).toMatchObject({ quarantined: false, secret: true, secretTail: false });
+    const tail = only("atom", atomEntry(`<title>t</title><summary>${filler(1_980)}${token()}</summary>`));
+    expect(tail).toMatchObject({ quarantined: false, secret: false, secretTail: true, title: "t", summary: null });
+    expect(JSON.stringify([tail.title, tail.summary, tail.facts])).not.toContain("ghp_");
+    expect(only("atom", atomEntry(`<title>t</title><summary>${filler(100)}${token()}</summary>`))).toMatchObject({ secret: true, secretTail: false });
+    expect(only("atom", atomEntry(`<title>${filler(290)}ordet</title>`))).toMatchObject({ secret: false, secretTail: false });
+  });
+
+  it("et treff i fakta holder hele elementet tilbake, også når sammendragets ulagrede del har et treff", () => {
+    const body = osvRecord({ details: `${filler(2_400)}${token()}`, affected: [{ package: { ecosystem: "npm", name: token() }, ranges: [{ type: "SEMVER", events: [{ fixed: "1.2.3" }] }] }] });
+    expect(only("osv_json", body)).toMatchObject({ secret: true, secretTail: false });
   });
 
   it("et råkutt deler aldri en nøkkel: det halve ordet fjernes helt", () => {
@@ -215,6 +222,29 @@ describe("en mulig hemmelighet vurderes på den ukuttede teksten", () => {
       expect(`${element.title}|${element.summary}`, format).not.toContain("ghp_");
       expect(element.secret, format).toBe(false);
     }
+  });
+});
+
+describe("digesten bygges av ukuttet innhold", () => {
+  const giant = (c: string): string => c.repeat(30_000);
+
+  it("to ulike kjempeord gir ulik digest selv om ingenting av dem lagres", () => {
+    const cases: Array<[RadarFormat, (text: string) => string]> = [
+      ["osv_json", (t) => osvRecord({ details: t })],
+      ["atom", (t) => atomEntry(`<title>t</title><summary>${t}</summary>`)],
+      ["atom", (t) => atomEntry(`<title>t</title><summary>s</summary><content>${t}</content>`)],
+      ["registry_json", (t) => JSON.stringify({ name: "p", "dist-tags": { latest: "1.0.0" }, description: t })]
+    ];
+    for (const [format, body] of cases) {
+      const [first, second] = [only(format, body(giant("a"))), only(format, body(giant("b")))];
+      expect(first.digest, format).not.toBe(second.digest);
+      expect(only(format, body(giant("a"))).digest, format).toBe(first.digest);
+    }
+  });
+
+  it("en atom-oppføring med et kjempelangt id beholder sin egen identitet", () => {
+    const entry = (c: string): string => atomEntry(`<id>urn:${c.repeat(2_000)}</id><title>t</title>`).replace("<id>1</id>", "");
+    expect(only("atom", entry("a")).subjectKey).not.toBe(only("atom", entry("b")).subjectKey);
   });
 });
 

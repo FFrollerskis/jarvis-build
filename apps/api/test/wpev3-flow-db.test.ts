@@ -265,6 +265,33 @@ describe("WP-EV3 flyt: flagg PÅ - kilde til rapport", () => {
     expect(section.findings).toContain("1 kilde(r) hadde lange tekster eller versjonslister som ble kuttet.");
   });
 
+  it("en mulig hemmelighet lenger ut i teksten: tittel og fakta lagres, og rapporten sier hva som ikke ble lagret", async () => {
+    const example = `${"ord ".repeat(600)}postgres://tjeneste:${["Hemmelig", "Passord", "99zz"].join("")}@db.example.org/app`;
+    const radar = createRadarState(
+      { JARVIS_RADAR_SOURCES: JSON.stringify([{ kind: "integration", name: "Lang veiledning", url: "https://guide.example.org/x" }]) },
+      { lookupImpl: PUBLIC, fetchImpl: async () => new Response(example, { status: 200, headers: { "content-type": "text/plain" } }), now: () => NOW },
+      realPersistence()
+    );
+    await sweep(radar);
+    expect(radar.persisted!.lastStorage()).toMatchObject({ stored: 1, secret_detected: 1, secret_text_dropped: 1 });
+    const { section } = await radarSectionOf(radar);
+    expect(section.status).toBe("ATTENTION");
+    expect(section.findings).toContain("1 element(er) i siste sveip hadde en mulig hemmelighet lenger ut i teksten; kun tittel og fakta ble lagret.");
+    expect(section.findings.some((f) => f.includes("og ble ikke lagret"))).toBe(false);
+  });
+
+  it("to kilder med samme navn: ingen av dem hentes, og rapporten sier det", async () => {
+    const radar = createRadarState(
+      { JARVIS_RADAR_SOURCES: JSON.stringify([{ kind: "api", name: "Lik", url: "https://a.example.org/x" }, { kind: "api", name: "lik ", url: "https://b.example.org/x" }]) },
+      { lookupImpl: PUBLIC, fetchImpl: async () => { throw new Error("skal ikke hentes"); }, now: () => NOW },
+      realPersistence()
+    );
+    expect([radar.configured, radar.rejected]).toEqual([0, 2]);
+    const { section } = await radarSectionOf(radar);
+    expect(section.status).toBe("ATTENTION");
+    expect(section.findings).toContain("2 kilde(r) i konfigurasjonen ble forkastet (må være https mot et vanlig vertsnavn, gyldig type og navn; med lagring PÅ må hvert navn være unikt).");
+  });
+
   it("kan lageret ikke leses, sier rapporten det uten å påstå noe om innholdet", async () => {
     const unreadable = cleanRadar({ ...realPersistence(), counts: async () => { throw Object.assign(new Error("relation mangler"), { code: "42P01" }); } });
     await sweep(unreadable);

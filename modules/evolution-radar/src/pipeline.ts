@@ -20,8 +20,10 @@ export interface RadarSweepStorage {
   /** Nye karantenerader (mønstertreff og motsigelser). */
   quarantined: number;
   mismatches: number;
-  /** Elementer som ikke ble lagret fordi skanneren fant en hemmelighet. */
+  /** Elementer der skanneren fant en mulig hemmelighet (ikke lagret, eller lagret uten sammendrag). */
   secret_detected: number;
+  /** Av `secret_detected`: elementer lagret uten sammendrag fordi treffet lå i en del som aldri ville blitt lagret. */
+  secret_text_dropped: number;
   /** Nye åpne muligheter. */
   opportunities: number;
   superseded: number;
@@ -95,7 +97,7 @@ function isWithdrawn(documents: readonly ExaminedDocument[], document: ExaminedD
 export async function storeRadarDocuments(options: RadarPipelineOptions, documents: readonly ExaminedDocument[]): Promise<RadarSweepStorage> {
   const now = (options.now ?? (() => new Date()))();
   const summary: RadarSweepStorage = {
-    task_id: radarTaskId(now), stored: 0, duplicates: 0, quarantined: 0, mismatches: 0, secret_detected: 0, opportunities: 0, superseded: 0, upgraded: 0, downgraded: 0, renewed: 0, withdrawn: 0, expired: 0,
+    task_id: radarTaskId(now), stored: 0, duplicates: 0, quarantined: 0, mismatches: 0, secret_detected: 0, secret_text_dropped: 0, opportunities: 0, superseded: 0, upgraded: 0, downgraded: 0, renewed: 0, withdrawn: 0, expired: 0,
     security_events: 0, sink_errors: 0, store_errors: 0, parse_errors: 0, dropped: 0, cut_sources: 0
   };
   const emit = async (event: RadarSecurityEvent): Promise<void> => {
@@ -177,11 +179,18 @@ async function storeElement(
   };
   const opportunity = subject.holds && status !== null && !mismatch ? buildOpportunity(document.source.kind, element.facts, status) : null;
   const cause = element.quarantined ? "injection_pattern" : mismatch ? "primary_mismatch" : null;
+  const secretTail = element.secretTail && !quarantined;
   const outcome: RadarSaveOutcome = await saveRadarElement(options.pool, options.tenantId, {
-    item, subject_key: element.subjectKey, opportunity, retire: subject.retire, cause, secret: element.secret && !quarantined
+    item, subject_key: element.subjectKey, opportunity, retire: subject.retire, cause, secret: element.secret && !quarantined, secretTail
   });
 
   summary.superseded += outcome.superseded;
+  // Lagret uten sammendrag: telles og meldes som hemmelighetstreff (den vanlige lagringen telles under).
+  if (secretTail && outcome.kind !== "secret") {
+    summary.secret_detected += 1;
+    summary.secret_text_dropped += 1;
+    await emit({ cause: "secret_detected", source_name: item.source_name, findings: ["secret_detected"], item_id: "item_id" in outcome ? outcome.item_id : null });
+  }
   switch (outcome.kind) {
     case "secret":
       summary.secret_detected += 1;

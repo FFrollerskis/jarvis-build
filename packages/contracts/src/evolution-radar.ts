@@ -169,6 +169,8 @@ export interface RadarAdapterEntry {
   readonly facts: RadarFacts;
   /** Alle andre uttrukne strenger (for mønsterskanning i sonen). */
   readonly scan: readonly string[];
+  /** Feltene FØR kutt: KUN til innholdsdigesten, så en endring forbi et tak oppdages. Skannes og lagres aldri. */
+  readonly uncut: readonly string[];
 }
 
 export interface RadarAdapterResult {
@@ -177,8 +179,10 @@ export interface RadarAdapterResult {
   readonly entries: readonly RadarAdapterEntry[];
   /** Påstander dokumentet fastslår utover elementene (f.eks. alle versjoner i et pakkeregister). Brukes KUN til primærkilde-verifikasjon, aldri lagret. */
   readonly claims: readonly RadarFacts[];
-  /** Grensene kuttet noe: da kan «finnes ikke» aldri tolkes som en motsigelse. */
+  /** Grensene kuttet noe (lange tekster, lister eller elementer). */
   readonly truncated: boolean;
+  /** Akkurat det en grense utelot av varselpåstander (varsel, og pakken når bare den ble kuttet): for disse kan verken fravær eller avvik tolkes som motsigelse. Aldri bevis. */
+  readonly unread: readonly RadarFacts[];
   /** Elementer/oppføringer som ikke ble lest fordi en grense ble nådd (kutt av lange felt teller ikke). Rapporten kan da aldri si «OK». */
   readonly dropped: number;
   /** Varsel-ID-er (mønstervaliderte) kilden har merket tilbaketrukket: gir `superseded`, aldri en ny mulighet. */
@@ -197,8 +201,9 @@ export interface RadarSourceAdapter {
 export interface RadarPrimaryEvidence {
   readonly ecosystem: string;
   readonly claims: readonly RadarFacts[];
+  /** Beviset er ufullstendig på en ukjent måte: ingenting kan regnes som motsagt ved fravær. Kjente utelatelser står i `withheld`. */
   readonly truncated: boolean;
-  /** Fakta fra elementer holdt i karantene: kun for at fravær eller avvik for AKKURAT det faktumet (varsel + pakke) aldri regnes som motsigelse. Aldri bevis. */
+  /** Fakta fra elementer holdt i karantene og fakta en grense utelot: kun for at fravær eller avvik for AKKURAT det faktumet (varsel + pakke, eller hele varselet uten pakke) aldri regnes som motsigelse. Aldri bevis. */
   readonly withheld?: readonly RadarFacts[];
 }
 
@@ -218,7 +223,7 @@ export interface RadarSecurityEvent {
   readonly cause: RadarQuarantineCause;
   readonly source_name: string;
   readonly findings: readonly string[];
-  /** `null` når elementet ikke ble lagret (hemmelighetstreff). */
+  /** `null` når hendelsen ikke peker på en ny rad (f.eks. et element som ikke ble lagret på grunn av et hemmelighetstreff). */
   readonly item_id: string | null;
 }
 

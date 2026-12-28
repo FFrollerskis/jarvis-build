@@ -85,6 +85,9 @@ function sourceExtras(entry: { format?: unknown; primary_for?: unknown }): { ok:
   return { ok: true, ...(format === "text" ? {} : { format: format as RadarFormat }), ...(primaryFor === undefined ? {} : { primaryFor }) };
 }
 
+/** Navnet slik det sammenlignes: navn som bare skiller seg i bokstavstørrelse, blanktegn, usynlige tegn eller kompatibilitetsformer er det samme. */
+const comparableName = (name: string): string => name.normalize("NFKC").replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu, "").replace(/\s+/g, " ").trim().toLowerCase();
+
 export function parseRadarSources(raw: string | undefined, options: { structured?: boolean } = {}): RadarSourcesParse {
   if (raw === undefined || raw.trim() === "") return { sources: [], rejected: 0 };
   let parsed: unknown;
@@ -94,7 +97,7 @@ export function parseRadarSources(raw: string | undefined, options: { structured
     return { sources: [], rejected: 1 };
   }
   if (!Array.isArray(parsed)) return { sources: [], rejected: 1 };
-  const sources: RadarSourceConfig[] = [];
+  const valid: RadarSourceConfig[] = [];
   let rejected = 0;
   for (const entry of parsed) {
     const e = entry as { kind?: unknown; name?: unknown; url?: unknown; format?: unknown; primary_for?: unknown } | null;
@@ -102,13 +105,17 @@ export function parseRadarSources(raw: string | undefined, options: { structured
       e !== null && typeof e === "object" && typeof e.kind === "string" && (RADAR_KINDS as readonly string[]).includes(e.kind) &&
       typeof e.name === "string" && e.name.trim().length > 0 && e.name.length <= 100 && typeof e.url === "string" && isAcceptableRadarUrl(e.url);
     const extras = ok && options.structured === true ? sourceExtras(e) : { ok: true };
-    if (!ok || !extras.ok || sources.length >= MAX_RADAR_SOURCES) {
+    if (!ok || !extras.ok) {
       rejected += 1;
       continue;
     }
-    sources.push({ kind: e.kind as RadarKind, name: (e.name as string).trim(), url: e.url as string, ...("format" in extras ? { format: extras.format } : {}), ...("primaryFor" in extras ? { primaryFor: extras.primaryFor } : {}) });
+    valid.push({ kind: e.kind as RadarKind, name: (e.name as string).trim(), url: e.url as string, ...("format" in extras ? { format: extras.format } : {}), ...("primaryFor" in extras ? { primaryFor: extras.primaryFor } : {}) });
   }
-  return { sources, rejected };
+  // Med lagring er kildenavnet identiteten (lagerets unike nøkkel og emnene): deles et navn, forkastes ALLE kildene som bruker det (lukket feil, aldri «den første vinner»).
+  const uses = new Map<string, number>();
+  if (options.structured === true) for (const s of valid) uses.set(comparableName(s.name), (uses.get(comparableName(s.name)) ?? 0) + 1);
+  const unique = valid.filter((s) => (uses.get(comparableName(s.name)) ?? 0) <= 1);
+  return { sources: unique.slice(0, MAX_RADAR_SOURCES), rejected: rejected + valid.length - Math.min(unique.length, MAX_RADAR_SOURCES) };
 }
 
 export type RadarSourceStatus = "ok" | "quarantined" | "fetch_failed";
@@ -201,8 +208,8 @@ export async function runRadarSweep(deps: RadarSweepDeps): Promise<RadarSweepRes
         } else {
           result.bytes = body.bytes;
           const fetchedAt = now().toISOString();
-          const examine = (text: string, precut = false): ExaminedDocument =>
-            examineRadarDocument({ sourceName: source.name, sourceUrl: source.url, kind: source.kind, format, primaryFor: source.primaryFor ?? null, body: text, bytes: body.bytes, fetchedAt, precut });
+          const examine = (text: string, whole: { readonly precut: boolean; readonly uncut?: string } = { precut: false }): ExaminedDocument =>
+            examineRadarDocument({ sourceName: source.name, sourceUrl: source.url, kind: source.kind, format, primaryFor: source.primaryFor ?? null, body: text, bytes: body.bytes, fetchedAt, ...whole });
           if (format === "text") {
             // M1: kuttet gjøres på RÅ tekst, FØR enhver stripping/regex (en kropp på opptil 200 kB skal aldri nå skanneren i full lengde).
             const raw = body.text.slice(0, RADAR_TEXT_MAX_CHARS);
@@ -213,8 +220,10 @@ export async function runRadarSweep(deps: RadarSweepDeps): Promise<RadarSweepRes
             result.findings = ingested.findings;
             if (deps.onDocument !== undefined) {
               // Lagring PÅ: det som lagres kuttes aldri midt i et ord (et halvt token kjennes ikke igjen som hemmelighet), og den strengere sjekken av det lagrede vises i statusen.
+              const html = /html/i.test(contentType);
               const safe = cutAtWord(body.text, RADAR_TEXT_MAX_CHARS);
-              const examined = examine(/html/i.test(contentType) ? htmlToText(safe) : safe, body.text.length > RADAR_TEXT_MAX_CHARS);
+              // Digesten bygges av HELE teksten (skanneren er lineær), så en endring forbi taket oppdages.
+              const examined = examine(html ? htmlToText(safe) : safe, { precut: body.text.length > RADAR_TEXT_MAX_CHARS, uncut: html ? htmlToText(body.text, body.text.length) : body.text });
               deps.onDocument(examined);
               if (examined.elements.some((element) => element.quarantined)) {
                 result.status = "quarantined";

@@ -7,7 +7,7 @@ import type { RadarOpportunityDraft } from "./opportunity.ts";
 /**
  * SKRIVELAGET (eneste som skriver radarens to tabeller; lesingen ligger i `reader.ts`). ÉN transaksjonsgrense: `inTenant` (RLS FORCE, tenant-kontekst server-side); databasefeil blir en lukket feil (kun SQLSTATE,
  * aldri databasens egen tekst). Hemmelighetsskanneren (`scanStructuredForSecrets`, SEC2: den ENE kilden) kjøres over ALT som ville blitt lagret FØR noe skrives (den ukuttede teksten skannes av vurderingen): et funn
- * betyr at elementet ikke lagres i det hele tatt (kun kode og telling). Karantene lagrer kun metadata (CHECK i migrasjon 286). Revisjonen av en karantene skrives i SAMME transaksjon som raden, så de aldri kan
+ * betyr at elementet ikke lagres i det hele tatt (kun kode og telling); traff vurderingen kun i sammendragets ulagrede hale, skrives raden uten sammendrag og treffet revideres. Karantene lagrer kun metadata (CHECK i migrasjon 286). Revisjonen av en karantene skrives i SAMME transaksjon som raden, så de aldri kan
  * skille lag. Køen speiler det som faktisk observeres: muligheten for et emne vurderes på nytt ved hver observasjon (også nedover), og noe som ikke kan gi en mulighet, lukker de gamle.
  */
 export const RADAR_AUDIT_TYPE = "evolution.radar_quarantine";
@@ -62,8 +62,10 @@ export interface RadarSaveInput {
   readonly retire: boolean;
   /** Årsaken når elementet settes i karantene. */
   readonly cause: Exclude<RadarQuarantineCause, "secret_detected"> | null;
-  /** Den ukuttede teksten hadde en mulig hemmelighet. */
+  /** Noe som ville blitt lagret, hadde en mulig hemmelighet: ingen rad. */
   readonly secret: boolean;
+  /** Kun sammendragets ulagrede hale hadde en mulig hemmelighet: `item` er uten sammendrag, lagres som ellers, og treffet revideres. */
+  readonly secretTail: boolean;
 }
 
 export type RadarSaveOutcome =
@@ -142,6 +144,8 @@ export async function saveRadarElement(pool: pg.Pool, tenantId: string, input: R
     return { kind: "secret", source_name_clean: nameIsClean, superseded };
   }
   return inTenant(pool, tenantId, async (client): Promise<RadarSaveOutcome> => {
+    // Kildenavnet er allerede skannet (inngår i `scanned` over).
+    if (input.secretTail) await auditQuarantine(client, tenantId, "secret_detected", { radar_kind: item.radar_kind, source_format: item.source_format, source_name: item.source_name });
     const auditPayload = (itemId: string): Record<string, unknown> => ({ item_id: itemId, source_name: item.source_name, radar_kind: item.radar_kind, source_format: item.source_format, findings: [...item.findings] });
     const retireSubject = async (): Promise<number> => (retire ? supersede(client, tenantId, subjectKey, null) : 0);
     /** Plasserer muligheten for et NYTT element, eller lukker emnets gamle når elementet ikke kan ha noen. */

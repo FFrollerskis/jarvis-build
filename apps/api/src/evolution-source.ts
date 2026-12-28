@@ -854,6 +854,7 @@ async function storedRadar(ctx: EvolutionContext, radar: RadarState): Promise<{ 
   const total = open.reduce((sum, [, count]) => sum + count, 0);
   const last = stored.lastStorage();
   const secrets = last?.secret_detected ?? 0;
+  const textDropped = last?.secret_text_dropped ?? 0;
   const dropped = last?.dropped ?? 0;
   const cut = last?.cut_sources ?? 0;
   const failed = stored.storageFailed();
@@ -862,7 +863,8 @@ async function storedRadar(ctx: EvolutionContext, radar: RadarState): Promise<{ 
     findings: [
       ...(total === 0 ? [] : [`Åpne muligheter: ${open.sort(([a], [b]) => a.localeCompare(b)).map(([type, count]) => `${RADAR_TYPE_LABEL_NO[type]} ${count}`).join(", ")}.`]),
       ...(failed ? ["Siste lagring feilet: ikke alle elementer ble lagret (sveipet prøves på nytt)."] : []),
-      ...(secrets > 0 ? [`${secrets} element(er) i siste sveip inneholdt en mulig hemmelighet og ble ikke lagret.`] : []),
+      ...(secrets > textDropped ? [`${secrets - textDropped} element(er) i siste sveip inneholdt en mulig hemmelighet og ble ikke lagret.`] : []),
+      ...(textDropped > 0 ? [`${textDropped} element(er) i siste sveip hadde en mulig hemmelighet lenger ut i teksten; kun tittel og fakta ble lagret.`] : []),
       ...(dropped > 0 ? [`${dropped} element(er) i siste sveip ble ikke lest fordi en grense ble nådd; bildet er ufullstendig.`] : []),
       ...(cut > 0 ? [`${cut} kilde(r) hadde lange tekster eller versjonslister som ble kuttet.`] : [])
     ],
@@ -876,7 +878,8 @@ export async function radarSection(ctx: EvolutionContext): Promise<EvolutionSect
     return unknownSection("EV-3", "Radar (eksterne kilder)", "JARVIS_RADAR_SOURCES", "ingen kilder er valgt (radaren er inert; eieren velger kildene)");
   }
   const last = radar.last();
-  const rejected = radar.rejected > 0 ? [`${radar.rejected} kilde(r) i konfigurasjonen ble forkastet (må være https mot et vanlig vertsnavn, gyldig type og navn).`] : [];
+  const uniqueRule = radar.persisted === undefined ? "" : "; med lagring PÅ må hvert navn være unikt";
+  const rejected = radar.rejected > 0 ? [`${radar.rejected} kilde(r) i konfigurasjonen ble forkastet (må være https mot et vanlig vertsnavn, gyldig type og navn${uniqueRule}).`] : [];
   const stored = await storedRadar(ctx, radar);
   if (last === null) {
     return {

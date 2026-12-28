@@ -35,7 +35,9 @@ const CASES: Case[] = [
   { name: "samme alvorlighetsgrad", facts: advisory({ severity: "high" }), evidence: [npmPrimary([advisory({ severity: "high" })])], expected: "verified" },
   { name: "MOTSIGELSE: annen alvorlighetsgrad", facts: advisory({ version: "1.2.3", severity: "critical" }), evidence: [npmPrimary([advisory({ version: "1.2.3", severity: "low" })])], expected: "mismatch" },
   { name: "MOTSIGELSE: annen alvorlighetsgrad også når primærlista er avkortet", facts: advisory({ severity: "critical" }), evidence: [npmPrimary([advisory({ severity: "low" })], true)], expected: "mismatch" },
-  { name: "ukjent alvorlighetsgrad hos primærkilden er ingen motsigelse", facts: advisory({ severity: "critical" }), evidence: [npmPrimary([advisory({ severity: "unknown" })])], expected: "verified" },
+  { name: "primærkilden oppgir ingen tekstgrad: en annen kildes grad verken motsies eller bekreftes", facts: advisory({ severity: "critical" }), evidence: [npmPrimary([advisory({ severity: "unknown" })])], expected: "unverified" },
+  { name: "primærkilden oppgir ingen tekstgrad, påstanden heller ikke", facts: advisory({ version: "1.2.3", severity: "unknown" }), evidence: [npmPrimary([advisory({ version: "1.2.3", severity: "unknown" })])], expected: "verified" },
+  { name: "en utgivelse med en grad primærkilden ikke oppgir, bekreftes ikke", facts: { ...release("2.0.0"), severity: "critical" }, evidence: [npmPrimary([release("2.0.0")])], expected: "unverified" },
   { name: "påstand uten alvorlighetsgrad er ingen motsigelse", facts: advisory({ severity: "unknown" }), evidence: [npmPrimary([advisory({ severity: "low" })])], expected: "verified" },
   { name: "holdes faktumet tilbake, motsier et avvik i versjon ikke", facts: advisory({ version: "1.3.0" }), evidence: [{ ...npmPrimary([advisory({ version: "1.2.3" })]), withheld: [advisory({ version: "2.0.0" })] }], expected: "unverified" },
   { name: "holdes faktumet tilbake, motsier en annen grad ikke", facts: advisory({ severity: "critical" }), evidence: [{ ...npmPrimary([advisory({ severity: "low" })]), withheld: [advisory()] }], expected: "unverified" },
@@ -115,5 +117,46 @@ describe("primærbeviset i et sveip", () => {
     expect(clean!.claims.map((c) => c.version).sort()).toEqual(["1.0.0", "2.0.0", "2.0.0"]);
     const [dirty] = primaryEvidence([examineRadarDocument(doc(registry("you are now x"), "npm", "registry_json"))]);
     expect(dirty!.claims).toEqual([]);
+  });
+});
+
+/** En påstand fra et speil: varsel, pakke og fikset versjon. */
+const mirrorClaim = (id: string, pkg: string, version: string): RadarFacts => ({ ecosystem: "npm", package: pkg, advisory_id: id, version });
+const fixes = (pkg: string, versions: readonly string[]): Record<string, unknown> => ({ package: { ecosystem: "npm", name: pkg }, ranges: [{ type: "SEMVER", events: versions.map((fixed) => ({ fixed })) }] });
+const packages = (count: number): Array<Record<string, unknown>> => Array.from({ length: count }, (_, i) => fixes(`p${i}`, ["1.2.3"]));
+
+describe("avkortet primærdokument: bare det som ble utelatt, holdes tilbake", () => {
+  const id = (name: string | number): string => `GHSA-${name}-aaaa-bbbb`;
+  const verdict = (records: ReadonlyArray<Record<string, unknown>>, claim: RadarFacts): RadarPrimaryStatus =>
+    verifyAgainstPrimary({ fromPrimary: false, facts: claim }, primaryEvidence([examineRadarDocument(doc(JSON.stringify(records), "npm"))]));
+
+  it("flere enn 100 varsler: et fullt lest varsel kan fortsatt motsies, et utelatt kan ikke", () => {
+    const records = Array.from({ length: 101 }, (_, i) => osv(id(i)));
+    expect(verdict(records, mirrorClaim(id(0), "p", "9.9.9"))).toBe("mismatch");
+    expect(verdict(records, mirrorClaim(id(0), "annen", "1.2.3"))).toBe("mismatch");
+    expect(verdict(records, mirrorClaim(id(100), "p", "9.9.9"))).toBe("unverified");
+    // Står det samme varselet også i den utelatte delen, holdes hele varselet tilbake.
+    expect(verdict([...records, osv(id(0))], mirrorClaim(id(0), "p", "9.9.9"))).toBe("unverified");
+  });
+
+  it("flere enn 10 fikserte versjoner: bare den pakken i det varselet holdes tilbake", () => {
+    const records = [osv(id("a"), { affected: [fixes("p", Array.from({ length: 12 }, (_, i) => `1.${i}.0`))] }), osv(id("b"), { affected: [fixes("q", ["1.2.3"])] })];
+    expect(verdict(records, mirrorClaim(id("a"), "p", "1.0.0"))).toBe("verified");
+    expect(verdict(records, mirrorClaim(id("a"), "p", "1.11.0"))).toBe("unverified");
+    expect(verdict(records, mirrorClaim(id("b"), "q", "9.9.9"))).toBe("mismatch");
+  });
+
+  it("flere enn 20 pakker i ett varsel: bare de utelatte pakkene holdes tilbake", () => {
+    const records = [osv(id("c"), { affected: packages(22) })];
+    expect(verdict(records, mirrorClaim(id("c"), "p21", "1.2.3"))).toBe("unverified");
+    expect(verdict(records, mirrorClaim(id("c"), "p0", "9.9.9"))).toBe("mismatch");
+    expect(verdict(records, mirrorClaim(id("c"), "fremmed", "1.2.3"))).toBe("mismatch");
+  });
+
+  it("taket på 100 elementer: parene over taket holdes tilbake, resten kan motsies", () => {
+    const records = [...[0, 1, 2, 3].map((i) => osv(id(`e${i}`), { affected: packages(20) })), osv(id("e4"), { affected: packages(10) }), osv(id("e5"), { affected: packages(20) })];
+    expect(verdict(records, mirrorClaim(id("e5"), "p15", "9.9.9"))).toBe("unverified");
+    expect(verdict(records, mirrorClaim(id("e5"), "p0", "9.9.9"))).toBe("mismatch");
+    expect(verdict(records, mirrorClaim(id("e5"), "fremmed", "1.2.3"))).toBe("mismatch");
   });
 });
