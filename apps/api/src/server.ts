@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
-import { BusinessTenantProvisioningError, ChallengeLimitError, OrgDirectWriteDeniedError, previewBusinessTenant, provisionBusinessTenant, type ConfirmationStore } from "@jarvis/core";
+import { BusinessTenantProvisioningError, ChallengeLimitError, OrgDirectWriteDeniedError, previewBusinessTenant, provisionBusinessTenant, redactForLog, type ConfirmationStore } from "@jarvis/core";
 import type {
   ChannelSessionAuthority, DeviceEnrollmentService, DeviceService, IdentityService, OrgWriteGate,
   SessionGrantService, SessionService, VerifiedSessionGrant, VoiceSessionAuthority
@@ -344,6 +344,22 @@ function readinessFailureCode(err: unknown): string {
   return typeof code === "string" && /^[A-Z0-9_]{2,40}$/.test(code) ? code : "error";
 }
 
+/** WP-SYSFIX1: sondens feiltekst til egen logg (svaret utad bærer den aldri): hemmelighetsskannet, og uten adresser, porter og navn i anførselstegn (rolle, bruker, database, vert). */
+function readinessLogDetail(err: unknown): string {
+  return redactForLog(err, 600)
+    .replace(/[a-z][a-z0-9+.-]{0,20}:\/{2}[^\s]+/gi, "…")
+    .replace(/"[^"]*"|'[^']*'|«[^»]*»/g, "…")
+    .replace(/\b(getaddrinfo [A-Z_]+|connect [A-Z_]+) [^\s]+/g, "$1 …")
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?/g, "…")
+    .replace(/(?:[0-9a-f]{0,4}:){2,}[0-9a-f.]{0,45}/gi, "…")
+    .replace(/\b(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+(?::\d+)?\b/gi, "…")
+    .replace(/(?:\b[a-z0-9_-]{1,63})?:\d{2,5}\b/gi, "…")
+    .slice(0, 200);
+}
+
+/** Høyst én logglinje per sonde i vinduet, så en vaklende avhengighet ikke fyller loggen; et skifte inne i vinduet logges i første runde etter det. */
+const READINESS_LOG_WINDOW_MS = 30_000;
+
 /** Bygger en readiness-sjekk som kjører hver sonde med tidsavbrudd og gjenbruker siste svar kort (ingen sonde-storm fra helsesjekker). */
 export function makeReadiness(
   probes: Record<string, () => Promise<unknown>>,
@@ -352,12 +368,22 @@ export function makeReadiness(
   const timeoutMs = options.timeoutMs ?? 2000;
   const cacheMs = options.cacheMs ?? 3000;
   const now = options.now ?? Date.now;
+  const monotonic = options.now ?? (() => performance.now());
   let cached: { at: number; result: ReadinessResult } | undefined;
+  const reported: Record<string, { state: string; at: number }> = {};
+  const report = (name: string, state: string, failure: unknown): void => {
+    const previous = reported[name];
+    if (state === (previous?.state ?? "ok") || (previous && monotonic() - previous.at < READINESS_LOG_WINDOW_MS)) return;
+    reported[name] = { state, at: monotonic() };
+    if (state === "ok") console.log(JSON.stringify({ msg: "readiness_check_recovered", check: name }));
+    else console.error(JSON.stringify({ msg: "readiness_check_failed", check: name, state, detail: readinessLogDetail(failure) }));
+  };
   return async () => {
     if (cached && now() - cached.at < cacheMs) return cached.result;
     const checks: Record<string, "ok" | string> = {};
     await Promise.all(Object.entries(probes).map(async ([name, probe]) => {
       let timer: NodeJS.Timeout | undefined;
+      let failure: unknown;
       try {
         await Promise.race([
           probe(),
@@ -365,10 +391,12 @@ export function makeReadiness(
         ]);
         checks[name] = "ok";
       } catch (err) {
+        failure = err;
         checks[name] = `unavailable:${readinessFailureCode(err)}`;
       } finally {
         if (timer) clearTimeout(timer);
       }
+      report(name, checks[name]!, failure);
     }));
     const result: ReadinessResult = { ready: Object.values(checks).every((v) => v === "ok"), checks };
     cached = { at: now(), result };
