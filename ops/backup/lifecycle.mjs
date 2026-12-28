@@ -29,7 +29,7 @@ import { ConfigError } from "./lib/env.mjs";
 import { runKeyCheck } from "./lib/key-hygiene.mjs";
 import { acquireLock } from "./lib/lock.mjs";
 import { offsiteRetentionSection, runOffsiteRetention } from "./lib/offsite-retention.mjs";
-import { createOffsiteSink, prepareSetForOffsite } from "./lib/offsite.mjs";
+import { LOCAL_MARKER, createOffsiteSink, prepareSetForOffsite } from "./lib/offsite.mjs";
 import { makeRedactor } from "./lib/redact.mjs";
 import { createLogger, listCompleteSets } from "./lib/schedule.mjs";
 import { mergePeerVerifyReport, readPeerVerifyReport, readStatusFile, writeJsonAtomic } from "./lib/state.mjs";
@@ -197,7 +197,7 @@ async function offsiteRetention(command, mode, ctx) {
     prepare: (dir) => (injected.prepareSet ?? prepareSetForOffsite)(dir, { recipient: env.JARVIS_BACKUP_AGE_RECIPIENT }),
     onListed: inventory.listed,
     onRemoved: (name) => {
-      inventory.copy(name, false);
+      inventory.mark(name, false);
       recorder?.prunedOffsite(name, sink.adapter);
     }
   });
@@ -218,7 +218,7 @@ async function keyCheck(ctx) {
   if (config.stateDir !== config.out) locations.push({ location: "state", dir: config.stateDir });
   if (config.exportDir !== null) locations.push({ location: "export", dir: config.exportDir });
   const localSink = config.offsite?.adapter === "local";
-  if (localSink) locations.push({ location: "offsite_local", dir: config.offsite.dir });
+  if (localSink) locations.push({ location: "offsite_local", dir: config.offsite.dir, marker: LOCAL_MARKER });
   const remoteSink = config.offsite !== null && !localSink ? injected.sink ?? createOffsiteSink(config.offsite, { redact, sourceDir: config.out }) : null;
   const result = await runKeyCheck({
     locations, remoteSink, unreadableOffsite: config.offsiteError !== null, identityFile: config.verify.identityFile,

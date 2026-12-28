@@ -157,6 +157,12 @@ describe("acceptance-ops.sh", () => {
     expect(unknown.status).toBe(3);
     const silent = answer("", 1); // ingen JSON i det hele tatt
     expect(silent.stdout).toMatch(/O09_key_not_colocated\s+UNKNOWN/);
+    // Ingen nøkkel funnet er IKKE nok: uten bekreftet mottaker (ukjent eller fraværende) er det UNKNOWN.
+    for (const recipient_check of ["unknown", undefined, "not_checked"]) {
+      const open = answer({ key_colocation: "none", detected_in: [], coverage: "FULL", ...(recipient_check === undefined ? {} : { recipient_check }) }, 4);
+      expect(open.stdout, String(recipient_check)).toMatch(/O09_key_not_colocated\s+UNKNOWN.*PASS krever match/);
+      expect(open.status, String(recipient_check)).toBe(3);
+    }
     const partial = answer({ key_colocation: "none", detected_in: [], coverage: "PARTIAL", recipient_check: "match" }, 0);
     expect(partial.stdout).toMatch(/O09_key_not_colocated\s+PASS.*PARTIAL/);
   });

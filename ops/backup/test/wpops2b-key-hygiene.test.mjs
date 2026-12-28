@@ -40,7 +40,7 @@ describe("OPS2b A6 innholdssniff", () => {
     expect(scanDirectory(out).suspects).toBe(2);
   });
 
-  it("store filer leses ikke, symlenker følges aldri, og det som ikke kan leses eller avkuttes gir `unknown` (aldri en stille `none`)", () => {
+  it("symlenker følges aldri, store age-filer leses ikke, og det som ikke kan leses, avkuttes eller er for stort gir `unknown` (aldri en stille `none`)", () => {
     const root = tempDir("ops2b-kh2-");
     const dir = join(root, "dir");
     const outside = join(root, "outside");
@@ -50,8 +50,12 @@ describe("OPS2b A6 innholdssniff", () => {
     symlinkSync(join(outside, "key.txt"), join(dir, "link.txt"));
     symlinkSync(outside, join(dir, "linkdir"));
     expect(scanDirectory(dir)).toMatchObject({ result: "none", files_scanned: 0 });
-    withKey(join(dir, "big.bin"));
-    expect(scanDirectory(dir, { maxBytes: 10 })).toMatchObject({ result: "none", files_scanned: 0 });
+    writeFileSync(join(dir, "big.dump.age"), `age-encryption.org/v1\n${IDENTITY_LINE}`);
+    expect(scanDirectory(dir, { maxBytes: 10 })).toMatchObject({ result: "none", files_scanned: 0 }); // chiffertekst
+    writeFileSync(join(dir, "big.bin"), `${"x".repeat(3 * 1024 * 1024 - 5)}${IDENTITY_LINE}`); // nøkkelen ligger over en bitgrense
+    expect(scanDirectory(dir, { maxBytes: 10 })).toMatchObject({ result: "detected", files_scanned: 1 });
+    expect(scanDirectory(dir, { maxBytes: 10, maxStreamBytes: 1024 })).toMatchObject({ result: "unknown", suspects: 0 });
+    expect(scanDirectory(dir, { maxBytes: 10, maxStreamTotal: 1024 })).toMatchObject({ result: "unknown", suspects: 0 });
 
     const deep = tempDir("ops2b-kh3-");
     mkdirSync(join(deep, "a", "b"), { recursive: true });
@@ -70,6 +74,21 @@ describe("OPS2b A6 innholdssniff", () => {
     } finally {
       chmodSync(join(locked, "k"), 0o600);
     }
+  });
+
+  it("UTF-16-kodet identitet oppdages; en nøkkelaktig fil uten synlig nøkkel (kryptert eller ukjent form) gir `unknown`, våre egne settfiler gjør ikke", () => {
+    const wide = tempDir("ops2b-kh5-");
+    writeFileSync(join(wide, "note.txt"), Buffer.from(`\ufeff${IDENTITY_LINE}`, "utf16le"));
+    expect(scanDirectory(wide)).toMatchObject({ result: "detected", suspects: 1 });
+    const be = tempDir("ops2b-kh6-");
+    writeFileSync(join(be, "note.txt"), Buffer.from(IDENTITY_LINE, "utf16le").swap16());
+    expect(scanDirectory(be)).toMatchObject({ result: "detected" });
+    const named = tempDir("ops2b-kh7-");
+    writeFileSync(join(named, "identity.age"), "age-encryption.org/v1\n-> scrypt x\n");
+    expect(scanDirectory(named)).toMatchObject({ result: "unknown", suspects: 0, suspicious_names: 1 });
+    const own = tempDir("ops2b-kh8-");
+    writeFileSync(join(own, "secret.dump.age"), "age-encryption.org/v1\n");
+    expect(scanDirectory(own)).toMatchObject({ result: "none", suspicious_names: 0 });
   });
 
   it("den KONFIGURERTE identitetsfilen inne i en backup-mappe oppdages; utenfor, manglende eller bare en symlenke ut gjør det ikke", () => {
@@ -232,6 +251,14 @@ describe("OPS2b A6 lifecycle.mjs key-check", () => {
     writeFileSync(join(target, "forgotten"), IDENTITY_LINE);
     const local = await w.run({ JARVIS_BACKUP_OFFSITE_LOCAL_DIR: target });
     expect([local.code, local.json.detected_in]).toEqual([EXIT.CHECK_FAILED, ["offsite_local"]]);
+
+    const unmounted = tempDir("ops2b-kc-unmounted-"); // tom mappe uten markør = umontert disk
+    const open = await w.run({ JARVIS_BACKUP_OFFSITE_LOCAL_DIR: unmounted });
+    expect([open.code, open.json.key_colocation, open.json.coverage]).toEqual([EXIT.UNKNOWN, "unknown", "PARTIAL"]);
+    const state = tempDir("ops2b-kc-state-"); // PC-rapporter og katalog ligger her: den sjekkes også
+    writeFileSync(join(state, "forgotten"), IDENTITY_LINE);
+    const inState = await w.run({ JARVIS_BACKUP_STATE_DIR: state });
+    expect([inState.code, inState.json.detected_in]).toEqual([EXIT.CHECK_FAILED, ["state"]]);
 
     const remote = await w.run({ JARVIS_BACKUP_OFFSITE_RCLONE_REMOTE: "mitt-b2:jarvis" }, { sink: { listNames: async () => ({ names: ["x.dump.age"], truncated: false }) } });
     expect([remote.code, remote.json.coverage, remote.json.key_colocation]).toEqual([EXIT.OK, "PARTIAL", "none"]);

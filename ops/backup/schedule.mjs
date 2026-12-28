@@ -179,7 +179,7 @@ async function offsiteCheckCommand(argv, env, injected) {
     return EXIT.OFFSITE_NOT_CONFIGURED;
   }
   const redact = makeRedactor(env);
-  const sink = injected.sink ?? createOffsiteSink(config.offsite, { redact, sourceDir: config.out });
+  const sink = injected.sink ?? createOffsiteSink(config.offsite, { redact, sourceDir: config.out, stateDir: config.stateDir });
   // Review F5: fremtidsdaterte sett (klokkeavvik) er aldri «nyeste lokale sett» - og nevnes eksplisitt i stedet for å se ut som «ingen sett».
   const future = findFutureSets(config.out, nowMs);
   const newest = listCompleteSets(config.out, { nowMs }).at(-1) ?? null;

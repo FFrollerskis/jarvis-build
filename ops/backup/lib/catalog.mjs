@@ -616,7 +616,7 @@ export function openInventory({ file, target, now = () => new Date(), log = () =
       current = { listedAt: now().toISOString(), names: new Set([...names].filter((n) => SET_NAME_RE.test(n))) };
       save();
     },
-    copy(name, present) {
+    mark(name, present) {
       if (current === null || abandoned()) return;
       if (present) current.names.add(name);
       else current.names.delete(name);

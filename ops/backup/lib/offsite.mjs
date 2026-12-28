@@ -3,7 +3,7 @@ import {
   chmodSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync,
   renameSync, rmSync, writeFileSync
 } from "node:fs";
-import { chmod, lstat, mkdir, open as openFile, readdir, rename, rm, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, open as openFile, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { sha256File } from "./backup.mjs";
@@ -602,7 +602,7 @@ class LocalSink {
     this.deps = deps;
     this.label = `local:${basename(config.dir)}`;
     // Filsystem-kallene kan byttes ut i tester (en hengt disk lar seg ikke lage ellers).
-    this.fs = { stat, lstat, readdir, mkdir, copyFile: copyRegularNoFollow, chmod, rename, rm, ...(deps.fs ?? {}) };
+    this.fs = { stat, lstat, readdir, mkdir, copyFile: copyRegularNoFollow, chmod, rename, rm, realpath, ...(deps.fs ?? {}) };
   }
 
   #budget() {
@@ -634,15 +634,26 @@ class LocalSink {
       throw configError(`off-site-målet mangler markørfilen ${LOCAL_MARKER} (opprett den én gang på den riktige disken: touch <sti>/${LOCAL_MARKER}) - er disken montert?`);
     }
     const source = this.deps.sourceDir;
-    if (source !== undefined) {
-      const s = resolve(source);
-      const d = resolve(dir);
-      if (d === s || d.startsWith(`${s}${sep}`)) throw configError("off-site-målet ligger inne i backup-mappen");
-      if (!this.config.allowSameDevice && (await budget.run("stat av backup-mappen", () => this.fs.stat(source))).dev === st.dev) {
-        throw configError("off-site-målet ligger på SAMME enhet som backup-mappen (ingen beskyttelse mot diskfeil) - sett JARVIS_BACKUP_OFFSITE_LOCAL_ALLOW_SAME_DEVICE=true kun hvis det er bevisst");
-      }
+    // Symlenker LØSES på begge sider: en lenke inn i backup-mappen ville ellers gitt off-site-retensjonen adgang til å slette LOKALE sett.
+    const target = await this.#realPath(budget, dir);
+    for (const [label, other] of [["backup-mappen", source], ["state-mappen", this.deps.stateDir]]) {
+      if (other === undefined) continue;
+      const real = await this.#realPath(budget, other);
+      if (target === real || target.startsWith(`${real}${sep}`)) throw configError(`off-site-målet ligger inne i ${label}`);
+    }
+    if (source !== undefined && !this.config.allowSameDevice && (await budget.run("stat av backup-mappen", () => this.fs.stat(source))).dev === st.dev) {
+      throw configError("off-site-målet ligger på SAMME enhet som backup-mappen (ingen beskyttelse mot diskfeil) - sett JARVIS_BACKUP_OFFSITE_LOCAL_ALLOW_SAME_DEVICE=true kun hvis det er bevisst");
     }
     return dir;
+  }
+
+  async #realPath(budget, path) {
+    try {
+      return await budget.run(`sti til ${basename(path)}`, () => this.fs.realpath(path));
+    } catch (err) {
+      if (err instanceof OffsiteError) throw err;
+      return resolve(path); // finnes ikke ennå (f.eks. state-mappen før første kjøring)
+    }
   }
 
   /**
@@ -800,9 +811,10 @@ class LocalSink {
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 /**
  * @param config resultatet av `parseOffsiteConfig` (ikke null)
- * @param options `run` (injiserbar prosesskjører for tester), `redact` (feiltekst), `sourceDir` (backup-mappen, for «annen enhet»-sjekken), `fs`/`cleanupMs` (filsystem-kall og oppryddingsfrist for den lokale adapteren; kun tester)
+ * @param options `run` (injiserbar prosesskjører for tester), `redact` (feiltekst), `sourceDir`/`stateDir` (backup- og state-mappen: et lokalt mål inni dem nektes, og `sourceDir` brukes til «annen enhet»-sjekken),
+ *   `fs`/`cleanupMs` (filsystem-kall og oppryddingsfrist for den lokale adapteren; kun tester)
  */
-export function createOffsiteSink(config, { run, redact = (s) => String(s), sourceDir, fs, cleanupMs } = {}) {
+export function createOffsiteSink(config, { run, redact = (s) => String(s), sourceDir, stateDir, fs, cleanupMs } = {}) {
   const runner = run ?? ((file, args, o) => runProcess(file, args, { env: minimalEnv(), ...o }));
   const check = (res, what) => {
     if (res.spawnError) throw new OffsiteError("offsite_failed", `${what}: kunne ikke starte (${res.spawnError}) - er verktøyet installert og i PATH?`);
@@ -810,7 +822,7 @@ export function createOffsiteSink(config, { run, redact = (s) => String(s), sour
     if (res.code !== 0) throw new OffsiteError("offsite_failed", `${what}: exit ${res.code}: ${redact(String(res.stderr).split("\n").filter(Boolean).slice(-3).join(" "), 200)}`);
     return res;
   };
-  const deps = { run: runner, check, sourceDir, fs, cleanupMs };
+  const deps = { run: runner, check, sourceDir, stateDir, fs, cleanupMs };
   if (config.adapter === "rclone") return new RcloneSink(config, deps);
   if (config.adapter === "rsync_ssh") return new RsyncSshSink(config, deps);
   return new LocalSink(config, deps);

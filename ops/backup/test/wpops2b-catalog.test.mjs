@@ -6,6 +6,7 @@ import {
   CATALOG_FILE, CATALOG_KINDS, GENESIS_PREV, appendCatalogEntry, canonicalJson, catalogHealth, catalogSummary, entryHash, headProblem, localFacts, manifestSha256, openCatalogRecorder, parseCatalog, readCatalog,
   rebuildCatalog, restorePoints, setCreatedFields, verifyCatalog
 } from "../lib/catalog.mjs";
+import { manifestProblems } from "../lib/restore-verify.mjs";
 import { listCompleteSets } from "../lib/schedule.mjs";
 import { emptyStatus } from "../lib/state.mjs";
 import { cleanupTempDirs, makeSet, tempDir } from "./helpers.mjs";
@@ -90,6 +91,7 @@ describe("OPS2b katalog: kanonisk form og kjede", () => {
     for (const s of w.sets()) r.ensureSet(s);
     expect(r.broken).toBe(true);
     expect(readFileSync(target, "utf8")).toBe("");
+    expect(readCatalog(w.file).problems).toEqual([{ code: "catalog_unreadable", line: null }]); // heller ikke LEST gjennom lenken
   });
 
   it("KUN kjente slag finnes, og ukjente/feilformede detaljer skrives aldri (lukket form)", () => {
@@ -199,6 +201,9 @@ describe("OPS2b katalog: restore-punkter og LKG", () => {
     manifest.schema_head = "319 Tool; DROP.sql";
     writeFileSync(join(s.dir, "manifest.json"), JSON.stringify(manifest));
     expect(setCreatedFields(w.sets()[0]).detail).not.toHaveProperty("schema_head");
+    // restore-verifiseringen nekter det samme feltet (manifestet er ubetrodd)
+    expect(manifestProblems(manifest)).toEqual(["schema_head er ikke et migrasjonsfilnavn"]);
+    expect(manifestProblems({ ...manifest, schema_head: "319_tool_executions_trail.sql" })).toEqual([]);
   });
 
   it("LKG = NYESTE sett med bestått verifisering og intakt integritet; lkg_offsite krever i tillegg off-site-bekreftelse og at kopien er sett", () => {
@@ -272,6 +277,8 @@ describe("OPS2b katalog: restore-punkter og LKG", () => {
     expect(catalogSummary({ entries: r.entries, broken: true, points, now: new Date(T0) })).toEqual({ state: "broken", restore_points: null, last_known_good: null, head_seq: null });
     expect(catalogSummary({ entries: r.entries, broken: true, points, now: new Date(T0), problem: "catalog_truncated" })).toMatchObject({ state: "broken", problem: "catalog_truncated" });
     expect(catalogSummary({ entries: r.entries, broken: false, points, now: new Date(T0), warning: "near_limit" })).toMatchObject({ state: "ok", warning: "near_limit" });
+    const unseen = restorePoints(r.entries, { offsite: new Set() }); // verken lokalt eller i målet
+    expect(catalogSummary({ entries: r.entries, broken: false, points: unseen, now: new Date(T0) })).toMatchObject({ restore_points: 0, last_known_good: null });
   });
 });
 

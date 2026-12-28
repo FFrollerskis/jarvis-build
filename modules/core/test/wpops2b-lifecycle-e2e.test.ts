@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -25,6 +26,7 @@ const haveTools = ["pg_dump", "pg_restore", "pg_dumpall", "psql", "age", "age-ke
 type CliJson = { reason?: string | null; state?: string; selected?: string[]; removed: string[]; restore_points?: unknown[] };
 const DB_PASSWORD = "pw";
 const DAY = 86_400_000;
+const BACKUP_CLI = fileURLToPath(new URL("../../../ops/backup/jarvis-backup.mjs", import.meta.url));
 
 let stopSource: (() => Promise<void>) | undefined;
 let stopScratch: (() => Promise<void>) | undefined;
@@ -129,6 +131,14 @@ describe.skipIf(!haveTools)("OPS2b: katalog, off-site-retensjon og nøkkelhygien
   const kinds = (file: string) => readCatalog(file).entries.map((e) => e.kind);
   const remoteSets = () => readdirSync(usb).filter((n) => n.startsWith("jarvis-backup-")).sort();
   const stampName = (daysAgo: number) => `jarvis-backup-${new Date(Date.now() - daysAgo * DAY).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z")}`;
+  /** Snur én byte (samme størrelse) og gir en funksjon som legger den tilbake. */
+  const flipByte = (file: string) => {
+    const original = readFileSync(file);
+    const changed = Buffer.from(original);
+    changed[changed.length - 1] = changed[changed.length - 1]! ^ 0xff;
+    writeFileSync(file, changed);
+    return () => writeFileSync(file, original);
+  };
 
   it("OP-08: tikk med katalog-flagget på -> backup + off-site + restore-verifisering; katalogen kjeder settet, eksporten viser siste kjente gode, verify hasher alt og oppdager en avkortet hale", async () => {
     const { result, cfg, logs } = await tick();
@@ -150,11 +160,31 @@ describe.skipIf(!haveTools)("OPS2b: katalog, off-site-retensjon og nøkkelhygien
     expect(verified.code).toBe(CLI_EXIT.OK);
     expect(verified.json).toMatchObject({ ok: true, entries: 3, last_known_good: set!.name, lkg_offsite: set!.name });
 
+    // samme størrelse, annet innhold: bare hashingen av hver fil kan se det
+    const restoreDump = flipByte(join(set!.dir, "jarvis.dump.age"));
+    expect((await cli(["catalog", "verify"])).code).toBe(CLI_EXIT.CHECK_FAILED);
+    restoreDump();
+
     const full = readFileSync(catalogFile, "utf8");
     writeFileSync(catalogFile, `${full.trimEnd().split("\n").slice(0, -1).join("\n")}\n`);
     const cut = await cli(["catalog", "verify"]);
     expect([cut.code, cut.json["reason"]]).toEqual([CLI_EXIT.CHECK_FAILED, "catalog_truncated"]);
     writeFileSync(catalogFile, full);
+    const saved = readFileSync(cfg.statusFile, "utf8"); // samme lengde, annen hode-linje enn statusen husker
+    const swapped = JSON.parse(saved);
+    swapped.catalog_head.hash = "0".repeat(64);
+    writeFileSync(cfg.statusFile, JSON.stringify(swapped));
+    expect((await cli(["catalog", "verify"])).json["reason"]).toBe("catalog_head_mismatch");
+    writeFileSync(cfg.statusFile, saved);
+
+    // katalogflagget styrer `schema_head` også for den manuelle CLI-en: uten det er manifestet uendret
+    const manual = (name: string, extra: Record<string, string>) => {
+      const dir = join(work, name);
+      execFileSync(process.execPath, [BACKUP_CLI, "backup", "--out", dir, "--mode", "direct", "--host", "127.0.0.1", "--port", String(sourcePort)], { env: { ...env, ...extra }, stdio: "pipe" });
+      return JSON.parse(readFileSync(join(listCompleteSets(dir)[0]!.dir, "manifest.json"), "utf8"));
+    };
+    expect(manual("manual-off", { JARVIS_BACKUP_CATALOG: "" })).not.toHaveProperty("schema_head");
+    expect(manual("manual-on", {}).schema_head).toBe(latestMigration);
 
     const keys = await cli(["key-check"]);
     expect(keys.code, JSON.stringify(keys.json)).toBe(CLI_EXIT.OK);
@@ -162,29 +192,46 @@ describe.skipIf(!haveTools)("OPS2b: katalog, off-site-retensjon og nøkkelhygien
     expect(readStatusFile(cfg.statusFile).status.restore_verify.state).toBe("ok");
   }, 300_000);
 
-  it("OP-09: plan sletter ingenting; apply fjerner de 3 eldste i det ekte lokale off-site-målet etter at nyeste er sha256-verifisert; neste tikk tar resten", async () => {
-    const newest = remoteSets().at(-1)!;
+  it("OP-09: plan sletter ingenting; apply fjerner de 3 eldste i det ekte lokale off-site-målet (aldri et vernet sett, og ikke noe når nyeste kopi er endret); neste tikk tar resten", async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1100)); // settnavnet har sekundoppløsning
+    const second = await tick({ "force-backup": true }); // to ekte sett: KEEP_NEWEST=2 krever to BEKREFTEDE nyere enn det som slettes
+    expect(second.result, second.logs.join(",")).toMatchObject({ exitCode: EXIT.OK });
+    const real = remoteSets();
+    expect(real).toEqual(listCompleteSets(out).map((s) => s.name));
+    const newest = real.at(-1)!;
     const planted = [40, 30, 20, 15, 10].map(stampName);
     for (const name of planted) cpSync(join(usb, newest), join(usb, name), { recursive: true });
     const before = remoteSets();
-    expect(before).toHaveLength(6);
+    expect(before).toHaveLength(7);
+    const cfg = config();
+    const status = JSON.parse(readFileSync(cfg.statusFile, "utf8"));
+    status.restore_verify.last_success_set = planted[1]; // et vernet sett (siste restore-verifiserte) som er gammelt nok til å slettes
+    writeFileSync(cfg.statusFile, JSON.stringify(status));
+    const eligible = [planted[0], planted[2], planted[3], planted[4]];
 
     const plan = await cli(["offsite-retention", "plan"]);
     expect([plan.code, plan.json["state"]]).toEqual([CLI_EXIT.OK, "planned"]);
-    expect(plan.json["selected"]).toEqual([...planted].sort().slice(0, 3));
+    expect(plan.json["selected"]).toEqual(eligible);
     expect(remoteSets()).toEqual(before);
 
-    const applied = await cli(["offsite-retention", "apply"]);
-    expect([applied.code, applied.json["state"], applied.json["removed"]]).toEqual([CLI_EXIT.OK, "ok", [...planted].sort().slice(0, 3)]);
+    const apply = () => cli(["offsite-retention", "apply"], { JARVIS_BACKUP_OFFSITE_PRUNE: "apply" });
+    const restoreRemote = flipByte(join(usb, newest, "jarvis.dump.age"));
+    const tampered = await apply();
+    expect([tampered.code, tampered.json["state"], tampered.json["reason"]]).toEqual([CLI_EXIT.CHECK_FAILED, "failed", "offsite_retention_verify_failed"]);
+    expect(remoteSets()).toEqual(before);
+    restoreRemote();
+
+    const applied = await apply();
+    expect([applied.code, applied.json["state"], applied.json["removed"]]).toEqual([CLI_EXIT.OK, "ok", eligible.slice(0, 3)]);
     expect(remoteSets()).toEqual(before.filter((n) => !applied.json["removed"].includes(n)));
     expect(existsSync(join(usb, newest, "jarvis.dump.age"))).toBe(true);
-    const cfg = config();
     expect(kinds(join(cfg.stateDir, CATALOG_FILE)).filter((k) => k === "pruned_offsite")).toHaveLength(3);
     expect(readStatusFile(cfg.statusFile).status.offsite_retention).toMatchObject({ state: "ok", mode: "apply", removed: 3 });
 
+    await new Promise((resolve) => setTimeout(resolve, 1100));
     const { result, logs } = await tick({ "force-backup": true }, { JARVIS_BACKUP_OFFSITE_PRUNE: "apply" });
-    expect(result, logs.join(",")).toMatchObject({ exitCode: EXIT.OK, offsite_retention: { state: "ok", removed: 2 } });
-    expect(remoteSets()).toEqual([newest, listCompleteSets(out).at(-1)!.name]);
+    expect(result, logs.join(",")).toMatchObject({ exitCode: EXIT.OK, offsite_retention: { state: "ok", removed: 1 } });
+    expect(remoteSets()).toEqual([planted[1], ...listCompleteSets(out).map((s) => s.name)].sort());
     expect((await cli(["catalog", "verify"])).code).toBe(CLI_EXIT.OK);
   }, 300_000);
 });

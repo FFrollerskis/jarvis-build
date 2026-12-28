@@ -369,7 +369,7 @@ export function buildDefaultDeps(config, env = process.env, overrides = {}) {
   const now = overrides.now ?? (() => new Date());
   const redact = overrides.redact ?? makeRedactor(env);
   const log = overrides.log ?? createLogger({ redact, verbose: config.verbose });
-  const sink = "sink" in overrides ? overrides.sink : config.offsite === null ? null : createOffsiteSink(config.offsite, { redact, sourceDir: config.out });
+  const sink = "sink" in overrides ? overrides.sink : config.offsite === null ? null : createOffsiteSink(config.offsite, { redact, sourceDir: config.out, stateDir: config.stateDir });
   return {
     now,
     redact,
@@ -900,7 +900,7 @@ export async function runTick(config, deps, env = process.env) {
         log("info", "offsite_started", { set: newest3.name, adapter: deps.sink.adapter, backfill: older.length });
         const prepared = await deps.prepareSet(newest3.dir, { recipient: deps.recipient });
         const pushed = await deps.sink.push(prepared);
-        inventory.copy(newest3.name, true);
+        inventory.mark(newest3.name, true);
         if (pushed.verification === "sha256") verifiedNow.add(newest3.name);
         log("info", "offsite_completed", { set: newest3.name, files: pushed.files, bytes: pushed.bytes, verification: pushed.verification });
         o.state = "ok";
@@ -924,7 +924,7 @@ export async function runTick(config, deps, env = process.env) {
           try {
             const sent = await deps.prepareSet(s.dir, { recipient: deps.recipient });
             const copy = await deps.sink.push(sent);
-            inventory.copy(s.name, true);
+            inventory.mark(s.name, true);
             if (copy.verification === "sha256") verifiedNow.add(s.name);
             log("info", "offsite_backfilled", { set: s.name });
             cat((c) => {
@@ -955,7 +955,7 @@ export async function runTick(config, deps, env = process.env) {
         prepare: (dir) => deps.prepareSet(dir, { recipient: deps.recipient }),
         onListed: inventory.listed,
         onRemoved: (name) => {
-          inventory.copy(name, false);
+          inventory.mark(name, false);
           cat((c) => c.prunedOffsite(name, deps.sink.adapter));
         },
         abandoned: () => guard.abandoned

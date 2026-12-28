@@ -5,7 +5,7 @@ import { CATALOG_FILE, openCatalogRecorder, readCatalog } from "../lib/catalog.m
 import { loadScheduleConfig } from "../lib/config.mjs";
 import { ConfigError } from "../lib/env.mjs";
 import { acquireLock } from "../lib/lock.mjs";
-import { offsiteBackfillFilter, offsiteSetsToPrune, parseOffsiteRetention, runOffsiteRetention } from "../lib/offsite-retention.mjs";
+import { offsiteBackfillFilter, offsiteRetentionSection, offsiteSetsToPrune, parseOffsiteRetention, runOffsiteRetention } from "../lib/offsite-retention.mjs";
 import { LOCAL_MARKER, OffsiteError, createOffsiteSink, parseOffsiteConfig, prepareSetForOffsite, rclonePurgeArgs } from "../lib/offsite.mjs";
 import { EXIT, buildDefaultDeps, listCompleteSets, runTick } from "../lib/schedule.mjs";
 import { emptyStatus, readStatusFile } from "../lib/state.mjs";
@@ -86,6 +86,14 @@ describe("OPS2b A2 konfig: av til eieren setter antall dager, `plan` til `apply`
     const on = load({ JARVIS_BACKUP_OFFSITE_RETAIN_DAYS: "30" });
     expect(on.tickBudgetMs - off.tickBudgetMs).toBe(10 * 60_000);
   });
+
+  it("systemd-eksempelet gir tikket mer tid enn det største standardtaket (alle steg og retensjon), ellers drepes et lovlig tikk", () => {
+    const unit = readFileSync(new URL("../../../infra/backup/jarvis-backup.service", import.meta.url), "utf8");
+    const hours = Number(/^TimeoutStartSec=(\d+)h$/m.exec(unit)?.[1]);
+    const config = loadScheduleConfig({ out: tempDir("ops2b-unit-") }, { JARVIS_BACKUP_OFFSITE_LOCAL_DIR: "/mnt/usb/jarvis", JARVIS_BACKUP_OFFSITE_RETAIN_DAYS: "30" });
+    expect(config.tickBudgetMs).toBe(735 * 60_000);
+    expect(hours * H).toBeGreaterThan(config.tickBudgetMs);
+  });
 });
 
 describe("OPS2b A2 utvalget (ren funksjon)", () => {
@@ -111,6 +119,13 @@ describe("OPS2b A2 utvalget (ren funksjon)", () => {
     expect(select([...names(30, 1, 1), ...names(30)])).toEqual([]); // to unike nyeste = alt
     const many = names(60, 50, 40, 30, 20, 1, 2);
     expect(offsiteSetsToPrune({ names: many, confirmed: new Set(many), retainDays: 7, keepNewest: 2, nowMs: T0.getTime() })).toEqual(names(60, 50, 40));
+  });
+
+  it("statusseksjonen: last_pruned_at beholdes til neste FAKTISKE sletting", () => {
+    const earlier = { last_pruned_at: at(days(3)).toISOString() };
+    const none = { state: "ok", code: null, candidates: 0, removed: [] };
+    expect(offsiteRetentionSection(earlier, none, { mode: "apply", at: T0.toISOString() }).last_pruned_at).toBe(earlier.last_pruned_at);
+    expect(offsiteRetentionSection(earlier, { ...none, removed: [nameAt(1)] }, { mode: "apply", at: T0.toISOString() }).last_pruned_at).toBe(T0.toISOString());
   });
 
   it("etterfyllingsfilteret: innenfor vinduet eller blant de N nyeste lokale; alt annet sendes ikke tilbake", () => {
@@ -162,6 +177,37 @@ describe("OPS2b A2 adapterne: `remove` på ETT eksakt sett", () => {
     const unmarked = createOffsiteSink({ adapter: "local", dir: noMarker, allowSameDevice: true, timeoutMs: 30_000 }, { sourceDir: join(root, "source") });
     await expect(unmarked.remove(inside.name)).rejects.toBeInstanceOf(OffsiteError);
     expect(existsSync(inside.dir)).toBe(true);
+  });
+
+  it("lokal sti: listen viser bare ekte kataloger - en symlenke til en katalog med settnavn er ikke et sett", async () => {
+    const { root, target, sink } = localSetup();
+    const elsewhere = join(root, "elsewhere");
+    mkdirSync(elsewhere);
+    const foreign = makeSet(elsewhere, at(48));
+    symlinkSync(foreign.dir, join(target, foreign.name));
+    const real = makeSet(target, at(24));
+    await expect(sink.list()).resolves.toEqual([real.name]);
+  });
+
+  it("lokal sti: et mål som via symlenke LØSER inn i backup- eller state-mappen nektes (retensjonen kunne ellers slettet lokale sett); en lenke til et annet sted går", async () => {
+    const { root, source } = localSetup();
+    const state = join(root, "state");
+    const elsewhere = join(root, "disk");
+    for (const dir of [state, elsewhere, join(source, "mirror"), join(state, "mirror")]) mkdirSync(dir);
+    for (const dir of [source, join(source, "mirror"), join(state, "mirror"), elsewhere]) writeFileSync(join(dir, LOCAL_MARKER), "");
+    const kept = makeSet(source, at(48));
+    const linkTo = (name, dir) => {
+      const link = join(root, name);
+      symlinkSync(dir, link);
+      return createOffsiteSink({ adapter: "local", dir: link, allowSameDevice: true, timeoutMs: 30_000 }, { sourceDir: source, stateDir: state });
+    };
+    for (const [name, dir] of [["to-backup", source], ["into-backup", join(source, "mirror")], ["into-state", join(state, "mirror")]]) {
+      const sink = linkTo(name, dir);
+      await expect(sink.list(), name).rejects.toMatchObject({ code: "offsite_config_invalid" });
+      await expect(sink.remove(kept.name), name).rejects.toBeInstanceOf(OffsiteError);
+    }
+    expect(existsSync(kept.dir)).toBe(true);
+    await expect(linkTo("to-disk", elsewhere).list()).resolves.toEqual([]);
   });
 
   const rcloneWith = (responses) => {
@@ -464,8 +510,35 @@ describe("OPS2b A2 i tikket", () => {
     const h = harness({ env: { ...APPLY, JARVIS_BACKUP_OFFSITE_RETAIN_DAYS: "evig" }, sink: remoteOld() });
     expect(await h.tick()).toMatchObject({ exitCode: EXIT.OK });
     expect(h.status().offsite_retention).toMatchObject({ state: "failed", code: "offsite_retention_config_invalid", mode: null, removed: 0 });
+    expect(h.exported().offsite_retention).toEqual(h.status().offsite_retention); // konfigfeilen skal SES utenfra
     expect(h.sink.state.removes).toEqual([]);
     expect(h.logs).toContainEqual(expect.objectContaining({ level: "warn", event: "offsite_retention_config_invalid" }));
+  });
+
+  it("etter tilbakerulling (antall dager fjernet) eksporteres den gamle seksjonen ikke lenger", async () => {
+    const old = { state: "ok", code: null, mode: "apply", last_run_at: at(days(1)).toISOString(), candidates: 0, removed: 0, last_pruned_at: null };
+    const h = harness({ sink: remoteOld(), mutate: (st) => { st.offsite_retention = old; } });
+    await h.tick();
+    expect(h.status().offsite_retention).toEqual(old);
+    expect(h.exported()).not.toHaveProperty("offsite_retention");
+  });
+
+  it("vaktbikkja: et hengt tikk som våkner senere fører ingenting i katalogen", async () => {
+    let release;
+    const sink = remoteOld();
+    const push = sink.push;
+    sink.push = async (prepared) => {
+      await new Promise((resolve) => { release = resolve; });
+      return push(prepared);
+    };
+    const h = harness({ env: { ...APPLY, JARVIS_BACKUP_CATALOG: "on" }, sink, local: [1] });
+    expect(await h.tick({ ...h.config, tickBudgetMs: 1500 })).toMatchObject({ outcome: "failed", failed: ["offsite"] });
+    const file = join(h.config.stateDir, CATALOG_FILE);
+    const before = existsSync(file) ? readFileSync(file, "utf8") : "";
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(sink.state.pushes).toHaveLength(1); // det hengte steget fullførte virkelig
+    expect(existsSync(file) ? readFileSync(file, "utf8") : "").toBe(before);
   });
 
   it("status oppdaget nullstilt i DETTE tikket: dagens kopi er ikke nok bevis til å slette - neste tikk kan", async () => {
@@ -504,16 +577,15 @@ describe("OPS2b A2 i tikket", () => {
 });
 
 describe("OPS2b A2 lifecycle.mjs offsite-retention", () => {
-  function cli({ ran = true } = {}) {
+  function cli({ ran = true, localHours = [days(1), 1], lastTickHours = 0.25 } = {}) {
     const out = tempDir("ops2b-or-cli-out-");
     const state = tempDir("ops2b-or-cli-state-");
     const statusFile = join(state, "backup-status.json");
-    makeSet(out, at(days(1)));
-    const newest = makeSet(out, at(1));
+    const newest = localHours.map((h) => makeSet(out, at(h))).at(-1);
     if (ran) {
       const st = emptyStatus();
       st.created_at = at(days(30)).toISOString();
-      st.last_tick_at = at(0.25).toISOString();
+      st.last_tick_at = at(lastTickHours).toISOString();
       writeFileSync(statusFile, JSON.stringify(st));
     }
     const sink = memorySink({ remote: [...REMOTE_DAYS.map((d) => nameAt(days(d))), newest.name] });
@@ -594,6 +666,26 @@ describe("OPS2b A2 lifecycle.mjs offsite-retention", () => {
     lock.release();
     expect([held.code, held.json.reason]).toEqual([CLI_EXIT.BUSY, "busy"]);
     expect(busy.sink.state.removes).toEqual([]);
+  });
+
+  it("tidsreglene gjelder gjennom kommandoen, med intervallet fra konfig: langt gap siden forrige tikk og stille kjede gir pause, ingen remove", async () => {
+    for (const [options, reason] of [[{ lastTickHours: 72 }, "time_gap_hold"], [{ localHours: [96, 72] }, "pipeline_stale"]]) {
+      const c = cli(options);
+      const r = await c.run("apply", PRUNE_APPLY);
+      expect([r.code, r.json.state, r.json.reason], reason).toEqual([CLI_EXIT.UNKNOWN, "paused", reason]);
+      expect(c.sink.state.removes, reason).toEqual([]);
+    }
+  });
+
+  it("apply fører slettingen i en katalog som alt finnes, også når flagget er slått av igjen", async () => {
+    const c = cli();
+    const file = join(c.state, CATALOG_FILE);
+    openCatalogRecorder({ file, now: () => new Date(T0) }).ensureSet(listCompleteSets(c.out, { nowMs: T0.getTime() }).at(-1));
+    const r = await c.run("apply", PRUNE_APPLY);
+    expect(r.json.removed).toEqual(names(40, 30, 20));
+    expect(readCatalog(file).entries.filter((e) => e.kind === "pruned_offsite").map((e) => e.set)).toEqual(names(40, 30, 20));
+    const last = readCatalog(file).entries.at(-1);
+    expect(readStatusFile(c.statusFile).status.catalog_head).toEqual({ seq: last.seq, hash: last.hash });
   });
 
   it("rsync_ssh (ingen remove): apply sier unsupported, exit 1", async () => {

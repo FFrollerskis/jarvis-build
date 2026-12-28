@@ -175,8 +175,8 @@ if [ "$MODE" = "nas" ]; then
     coloc="$(jget "$TMP/keycheck.json" key_colocation)"; recipient="$(jget "$TMP/keycheck.json" recipient_check)"; coverage="$(jget "$TMP/keycheck.json" coverage)"
     if [ "$coloc" = "detected" ]; then record O09_key_not_colocated FAIL "privat nøkkelfil funnet sammen med backupene (sted: $(jget "$TMP/keycheck.json" detected_in)) - flytt den bort fra alle backupsteder og vurder nøkkelbytte (runbook WPOPS2B)"
     elif [ "$recipient" = "mismatch" ]; then record O09_key_not_colocated FAIL "de nyeste settene er IKKE kryptert til den konfigurerte offentlige nøkkelen (nøkkelbytte? behold da den gamle privatnøkkelen for eldre sett)"
-    elif [ "$coloc" = "none" ]; then record O09_key_not_colocated PASS "ingen privatnøkkel funnet (dekning: ${coverage:-ukjent}; PARTIAL = fjernmål kun sjekket på filnavn), mottakersjekk: ${recipient:-ukjent}"
-    else record O09_key_not_colocated UNKNOWN "kunne ikke avgjøre (dekning: ${coverage:-ukjent}); siste feillinje: $(tail -n1 "$TMP/keycheck.err" 2>/dev/null | cut -c1-160)"; fi
+    elif [ "$coloc" = "none" ] && [ "$recipient" = "match" ]; then record O09_key_not_colocated PASS "ingen privatnøkkel funnet (dekning: ${coverage:-ukjent}; PARTIAL = fjernmål kun sjekket på filnavn), mottakersjekk: match"
+    else record O09_key_not_colocated UNKNOWN "kunne ikke avgjøre (nøkkel: ${coloc:-ukjent}; mottakersjekk: ${recipient:-ukjent} - PASS krever match; dekning: ${coverage:-ukjent}); siste feillinje: $(tail -n1 "$TMP/keycheck.err" 2>/dev/null | cut -c1-160)"; fi
   fi
 fi
 
