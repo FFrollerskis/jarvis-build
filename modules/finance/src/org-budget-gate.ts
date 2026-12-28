@@ -5,6 +5,7 @@ import {
 } from "@jarvis/contracts";
 import { withTenantTransaction, writeAudit } from "@jarvis/core";
 import { PolicyDeniedError } from "@jarvis/tool-gateway";
+import { WallesterAmountUnitError } from "./card-types.ts";
 import type { BudgetJudgement } from "./org-budget.ts";
 import { judgeOrgBudget, judgePayoutCap, lockOrgBudget, lockPayoutCap, type BudgetIntent, type PayoutCandidate } from "./org-budget-store.ts";
 
@@ -109,13 +110,15 @@ export interface PayoutCapSubject {
 }
 
 /**
- * Kjører reservasjonen og reviderer et avslag fra utbetalingsgrensen (`finance.payout_cap_denied`) ETTER at transaksjonen er rullet tilbake, i en egen transaksjon (raden overlever). En feil i revisjonsskriveren endrer aldri avgjørelsen.
+ * Kjører reservasjonen og reviderer et avslag fra utbetalingsgrensen (`finance.payout_cap_denied`) eller fra den ukjente beløpsenheten hos kortleverandøren (`finance.card_limit_unit_denied`, WP-SECFIX34)
+ * ETTER at transaksjonen er rullet tilbake, i en egen transaksjon (raden overlever). En feil i revisjonsskriveren endrer aldri avgjørelsen.
  */
 export async function auditingPayoutCap<T>(pool: pg.Pool, subject: PayoutCapSubject, run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (err) {
-    if (err instanceof FinancePayoutCapError) {
+    if (err instanceof FinancePayoutCapError || err instanceof WallesterAmountUnitError) {
+      const capped = err instanceof FinancePayoutCapError;
       try {
         await withTenantTransaction(pool, subject.tenantId, (client) =>
           writeAudit(client, {
@@ -123,8 +126,8 @@ export async function auditingPayoutCap<T>(pool: pg.Pool, subject: PayoutCapSubj
             ...(subject.sessionId !== undefined ? { session_id: subject.sessionId } : {}),
             ...(subject.deviceId !== undefined ? { device_id: subject.deviceId } : {})
           }, {
-            type: "finance.payout_cap_denied", decision: "deny", reason: err.denyCode, tool_id: subject.toolId, action: subject.action, capability_class: "D",
-            payload: { code: err.denyCode, currency: err.currency, subject_kind: subject.subjectKind, subject_id: subject.subjectId }
+            type: capped ? "finance.payout_cap_denied" : "finance.card_limit_unit_denied", decision: "deny", reason: err.denyCode, tool_id: subject.toolId, action: subject.action, capability_class: "D",
+            payload: { code: err.denyCode, ...(err instanceof FinancePayoutCapError ? { currency: err.currency } : {}), subject_kind: subject.subjectKind, subject_id: subject.subjectId }
           })
         );
       } catch {

@@ -775,7 +775,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       return {
         baseUrl, apiKey, accountId,
         sign: createRsaJwtSigner(privateKeyPem),
-        environment: process.env["JARVIS_WALLESTER_ENVIRONMENT"] === "production" ? "production" : "sandbox"
+        // WP-SECFIX34: miljøet styrer kun om kortgrenser kan skrives uten `JARVIS_WALLESTER_AMOUNT_UNIT`; bare et uttrykkelig «sandbox» regnes som sandkasse.
+        environment: process.env["JARVIS_WALLESTER_ENVIRONMENT"] === "sandbox" ? "sandbox" : "production"
       };
     }
   };
@@ -792,7 +793,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     financeOrg.serviceOptions
   );
   const bankingService = new BankingService(pool, neonomicsCredentialsProvider);
-  const cardService = new CardService(pool, wallesterCredentialsProvider, undefined, wallesterWebhookBasicAuthProvider, wallesterTenantResolver);
+  const cardService = new CardService(pool, wallesterCredentialsProvider, undefined, wallesterWebhookBasicAuthProvider, wallesterTenantResolver, { amountUnit: () => process.env["JARVIS_WALLESTER_AMOUNT_UNIT"] });
   // UA-6 Finance & Spend Integrity Gateway - ANDRE slice (Slice 2): egen
   // tjeneste over SAMME runtime-pool - ZERO ekstern leverandør (kun
   // interne kilder Jarvis allerede eier, se spend-service.ts). Avviks-

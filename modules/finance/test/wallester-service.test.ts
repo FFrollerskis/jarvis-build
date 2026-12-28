@@ -452,7 +452,8 @@ describe("C: programmerbare spend-kontroller (ønsket vs provider-anvendt)", () 
     const after = await cards.getSpendPolicy(TENANT_A, "business", card_id);
     expect(after?.sync_state).toBe("rejected");
     expect(after?.applied_daily_limit_ore).toBe(100_000); // uendret provider-sannhet.
-    expect(after?.requested_daily_limit_ore).toBe(200_000); // ærlig requested-vs-applied-avvik.
+    // WP-SECFIX34 (D-497): et avslått løft blir ikke liggende i ønsket policy (det ble sendt på nytt av neste endring); avvisningen vises som `rejected` og i hendelsesloggen.
+    expect(after?.requested_daily_limit_ore).toBe(100_000);
   });
 
   it("UA-6 closeout (D-115): en avvist grenseendring flagger kortet CARD_SPEND_POLICY_REJECTED - overflates av card_anomaly_attention, IKKE lenger kun synlig i card_events", async () => {

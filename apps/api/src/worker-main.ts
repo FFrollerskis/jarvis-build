@@ -455,7 +455,8 @@ const wallesterCredentialsProvider: WallesterCredentialsProvider = {
     return {
       baseUrl, apiKey, accountId,
       sign: createRsaJwtSigner(privateKeyPem),
-      environment: process.env["JARVIS_WALLESTER_ENVIRONMENT"] === "production" ? "production" : "sandbox"
+      // WP-SECFIX34: se main.ts - bare et uttrykkelig «sandbox» regnes som sandkasse.
+      environment: process.env["JARVIS_WALLESTER_ENVIRONMENT"] === "sandbox" ? "sandbox" : "production"
     };
   }
 };
@@ -472,7 +473,7 @@ const financeService = new FinanceService(
   financeOrg.serviceOptions
 );
 const bankingService = new BankingService(pool, neonomicsCredentialsProvider);
-const cardService = new CardService(pool, wallesterCredentialsProvider, undefined, wallesterWebhookBasicAuthProvider, wallesterTenantResolver);
+const cardService = new CardService(pool, wallesterCredentialsProvider, undefined, wallesterWebhookBasicAuthProvider, wallesterTenantResolver, { amountUnit: () => process.env["JARVIS_WALLESTER_AMOUNT_UNIT"] });
 // UA-6 Finance & Spend Integrity Gateway - ANDRE slice (Slice 2): identisk
 // wiring-mønster som apps/api/src/main.ts - workeren sin mesh-tool-executor
 // maa kunne kalle finance_spend.*-handlingene identisk.

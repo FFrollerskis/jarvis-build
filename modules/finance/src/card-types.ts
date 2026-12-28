@@ -1,4 +1,6 @@
 import type { MemorySpace } from "@jarvis/contracts";
+import { PolicyDeniedError } from "@jarvis/tool-gateway";
+import type { WallesterAmountUnitDenyCode } from "./wallester-amount.ts";
 
 /**
  * UA-6 Slice 6 (D-112): kanoniske typer for det programmerbare
@@ -202,6 +204,16 @@ export class WallesterTenantNotConfiguredError extends Error {
   constructor() {
     super("wallester_tenant_not_configured");
     this.name = "WallesterTenantNotConfiguredError";
+  }
+}
+
+/** WP-SECFIX34 (D-497): ingen kortgrense skrives hos Wallester uten en kjent beløpsenhet (`JARVIS_WALLESTER_AMOUNT_UNIT`). Jarvis' eget avslag, kastet før noe lagres eller sendes. Meldingen holdes under 80 tegn. */
+export class WallesterAmountUnitError extends PolicyDeniedError {
+  constructor(readonly denyCode: WallesterAmountUnitDenyCode) {
+    super(denyCode === "wallester_amount_unit_missing"
+      ? "wallester_amount_unit_missing: beløpsenheten er ikke satt - ingen grense sendt"
+      : "wallester_amount_unit_invalid: beløpsenheten er ugyldig - ingen grense sendt");
+    this.name = "WallesterAmountUnitError";
   }
 }
 

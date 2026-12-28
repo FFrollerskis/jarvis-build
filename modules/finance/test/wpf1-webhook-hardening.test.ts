@@ -202,7 +202,8 @@ beforeAll(async () => {
       return async () => { throw new Error(`unexpected_gateway_call:${name}`); };
     }
   }) as unknown as WallesterGateway;
-  cards = new CardService(appPool, { getCredentials: async () => ({ baseUrl: "https://wallester.test", apiKey: "k", privateKeyPem: "p", accountId: "a" }) as never }, () => gateway, () => ({ username: WAL_USER, password: WAL_PASS }), () => TENANT);
+  // WP-SECFIX34: utenfor sandkassen kreves `JARVIS_WALLESTER_AMOUNT_UNIT` for å sende grenser; denne testen gjelder webhook-mottaket.
+  cards = new CardService(appPool, { getCredentials: async () => ({ baseUrl: "https://wallester.test", apiKey: "k", privateKeyPem: "p", accountId: "a", environment: "sandbox" }) as never }, () => gateway, () => ({ username: WAL_USER, password: WAL_PASS }), () => TENANT);
 }, 240_000);
 
 afterAll(async () => {

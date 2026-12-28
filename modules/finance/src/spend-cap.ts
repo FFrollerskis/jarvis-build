@@ -5,6 +5,7 @@ import { withMemoryTransaction } from "@jarvis/memory";
 import { FinancePayoutCapError, auditingPayoutCap, type PayoutCapSubject } from "./org-budget-gate.ts";
 import { judgePayoutCap, lockPayoutCap } from "./org-budget-store.ts";
 import { exposureFrames, exposureIncrease, minFrames, type ExposureFrames, type ExposureIncrease } from "./org-budget.ts";
+import { minorUnitExponent } from "./ore.ts";
 
 /**
  * WP-SECFIX34 (D-497): ØKT EKSPONERING fra forbruksgrenser (kortgrenser og annonsebudsjetter) holdes av den SAMME samlede utbetalingsgrensen som utbetalinger (SECFIX28): samme tak, samme lås, samme avslag, samme
@@ -116,14 +117,12 @@ export async function readFrameHistory(client: pg.PoolClient, tenantId: string, 
 
 // --- porten for annonseskriverne ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-const THREE_DECIMAL: ReadonlySet<string> = new Set(["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"]);
-const ZERO_DECIMAL: ReadonlySet<string> = new Set(["BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF"]);
-
 /** Øre (1/100 av valutaen) til valutaens minste enhet, som er enheten grensene er satt i. Konservativ avrunding: det gamle rundes NED og det nye OPP, så en økning aldri regnes for lavt. */
 function minorFromOre(ore: bigint | null | undefined, currency: string, round: "down" | "up"): bigint | null {
   if (ore === null || ore === undefined) return null;
-  if (THREE_DECIMAL.has(currency)) return ore * 10n;
-  if (!ZERO_DECIMAL.has(currency)) return ore;
+  const exponent = minorUnitExponent(currency);
+  if (exponent === 3) return ore * 10n;
+  if (exponent === 2) return ore;
   return round === "up" ? (ore + 99n) / 100n : ore / 100n;
 }
 const inCurrency = (set: SpendLimitSet, currency: string, round: "down" | "up"): SpendLimitSet => ({
