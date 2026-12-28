@@ -329,6 +329,16 @@ describe("skrivestiene godtar bare en kobling til en rad i samme område", () =>
     const activity = await business.recordActivity(WRITES, "business", { activity_type: "email", summary: "E", company_id: parent.company, ...source });
     const replay = await business.recordActivity(WRITES, "business", { activity_type: "email", summary: "E", company_id: "finnes-ikke", ...source });
     expect(replay.activity_id).toBe(activity.activity_id);
+    const key = `fu-${randomUUID()}`;
+    const followup = await business.createFollowup(WRITES, "business", { title: "F", due_at: "2026-01-01T00:00:00Z", company_id: parent.company, idempotency_key: key });
+    const repeated = await business.createFollowup(WRITES, "business", { title: "F", due_at: "2026-01-01T00:00:00Z", company_id: "finnes-ikke", idempotency_key: key });
+    expect(repeated.followup_id).toBe(followup.followup_id);
+    const pipeline = new BusinessPipelineService(app);
+    const pipelineSource = { source_type: "s", source_instance_id: "i", external_id: `p-${randomUUID()}` };
+    const created = await pipeline.createLead(WRITES, "business", { title: "L", company_id: parent.company, ...pipelineSource });
+    const resent = await pipeline.createLead(WRITES, "business", { title: "L", company_id: "finnes-ikke", ...pipelineSource });
+    expect(resent.entity?.lead_id).toBe(created.entity?.lead_id);
+    expect(resent.changed).toBe(false);
   });
 
   it("pipeline: opprettelse og endring med en kobling til et annet område gir reference_not_found; en eldre kobling hindrer ikke andre endringer", async () => {
