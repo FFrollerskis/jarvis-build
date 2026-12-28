@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
+import { inOrgRuntime, listAllTenantIds, listSweepSpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
 import type { MemorySpace } from "@jarvis/contracts";
 import type { LocationService } from "./service.ts";
 
@@ -12,8 +12,9 @@ import type { LocationService } from "./service.ts";
  * 052_tenant_catalog_all.sql), IKKE den bevisst bedrifts-snevrede
  * `listBusinessTenantIds` (Q-27/D-65) resten av UA-3-sveipene bruker.
  * `LocationService` er space-skopet (RESTRICTIVE RLS) - må derfor iterere
- * hver av tenantens faktiske memory spaces separat (`listTenantMemorySpaces`),
- * ikke bare kalle tenant-nivå én gang.
+ * rommene separat, ikke bare kalle tenant-nivå én gang: rommene med
+ * `memory_spaces`-rad OG rommene uten rad der det ligger observasjoner
+ * (`listSweepSpaces`).
  */
 export interface LocationRetentionSweepFailure {
   tenant_id: string;
@@ -54,7 +55,7 @@ export async function runLocationRetentionSweepForAllTenants(
       await inOrgRuntime("location-retention-sweep", tenantId, async () => {
         let spaces: string[];
         try {
-          spaces = await listTenantMemorySpaces(pool, tenantId);
+          spaces = await listSweepSpaces(pool, tenantId, ["location_observations"]);
         } catch (err) {
           // Én tenant sin feil (f.eks. space-oppslag) skal aldri velte hele
           // sveipet for andre tenants - men den skal heller ALDRI forsvinne stille.

@@ -17,7 +17,7 @@ import {
 } from "@jarvis/incidents";
 import { OwnerControlUnauthorizedError, type InfraExecutionGate, type OwnerControls, type PolicyGateway } from "@jarvis/policy";
 import type { InProcessWorker, TaskService } from "@jarvis/tasks";
-import { CLOUD_CONTROL_TOOL_IDS, isUnrecordedOutcomeReason, ownerStepUpDenial, type DockerMutationAction, type ToolGateway } from "@jarvis/tool-gateway";
+import { CLOUD_CONTROL_TOOL_IDS, isUnrecordedOutcomeReason, ownerStepUpDenial, readEgressOf, type DockerMutationAction, type ToolGateway } from "@jarvis/tool-gateway";
 import {
   InvalidWebhookSignatureError, StripeCredentialsUnavailableError, StripeTenantNotConfiguredError,
   VippsCredentialsUnavailableError, VippsTenantNotConfiguredError,
@@ -393,6 +393,8 @@ interface ChatBody {
   message: string;
   /** BO-12 §33: valgfri owner-override av LLM-provider (router §38-semantikk). */
   provider?: string;
+  /** WP-SECFIX29: meldingen er live transkripsjon av talen i denne turen (satt av tale-gatewayen etter ekkovakten). Virker kun i talte turer, og kun for porten for utgående oppslag. */
+  live_transcript?: true;
 }
 
 /** Kroppen for `/brief` - samme grant-baserte autoritet som `/chat`, uten `message`. */
@@ -401,7 +403,7 @@ interface BriefBody {
 }
 
 /** Nøkkel-hvitelistene for de to kroppene - alt annet er fail-closed avvist. */
-const CHAT_BODY_KEYS = ["grant_token", "message", "provider"] as const;
+const CHAT_BODY_KEYS = ["grant_token", "message", "provider", "live_transcript"] as const;
 const BRIEF_BODY_KEYS = ["grant_token"] as const;
 
 // PCFIX1: uten noen modell (ny installasjon) skal eieren få en forklarende 503, ikke 500 `internal_error`. Fast tekst: aldri leverandørnavn eller intern feiltekst.
@@ -1276,8 +1278,10 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const body: ChatBody = {
       grant_token: parsedBody["grant_token"] as string,
       message: parsedBody["message"],
-      ...(typeof parsedBody["provider"] === "string" ? { provider: parsedBody["provider"] } : {})
+      ...(typeof parsedBody["provider"] === "string" ? { provider: parsedBody["provider"] } : {}),
+      ...(parsedBody["live_transcript"] === true ? { live_transcript: true as const } : {})
     };
+    const turnOptions = body.live_transcript === true ? ({ live_transcript: true } as const) : undefined;
     const resolved = await resolveFromGrant(deps, body.grant_token, res);
     if (!resolved.ok) {
       if (resolved.responded) return;
@@ -1332,7 +1336,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
           body.provider,
           // D-30: trusted verktøy-aktivitet - kun tool_name, aldri args/resultat-JSON.
           // Voice-klientens HttpCoreClient forstår allerede `tool_call`-eventet.
-          (toolName) => send("tool_call", { tool_name: toolName })
+          (toolName) => send("tool_call", { tool_name: toolName }),
+          turnOptions
         );
         send("done", { ...result, session_id: sessionId });
       } catch (err) {
@@ -1351,7 +1356,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     }
 
     try {
-      const result = await deps.conversation.handle(resolved.identity, body.message, undefined, undefined, body.provider);
+      const result = await deps.conversation.handle(resolved.identity, body.message, undefined, undefined, body.provider, undefined, turnOptions);
       return json(res, 200, { ...result, session_id: sessionId });
     } catch (err) {
       if (!isModelNotConfigured(err, deps.conversation)) throw err;
@@ -1774,8 +1779,10 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         ? { ok: true, data: (result.data ?? null) as JsonValue, external_id: result.external_id ?? null }
         : { ok: false, reason: result.reason };
       await deps.confirmations.recordResult(resolved.identity, id, stored);
+      // WP-SECFIX29: et godkjent oppslag hos en tredjepart svarer til eieren (modellen får det ikke i denne turen), så web-flatene viser resultatet som ren tekst.
+      const showResult = result.ok && readEgressOf(`${taken.tool_id}.${taken.action}`) === "third_party";
       return json(res, result.ok ? 200 : 409, {
-        ok: result.ok, data: { confirmation_id: id, decision, executed: true, tool: `${taken.tool_id}.${taken.action}`, result: stored }
+        ok: result.ok, data: { confirmation_id: id, decision, executed: true, tool: `${taken.tool_id}.${taken.action}`, result: stored, ...(showResult ? { show_result: true } : {}) }
       });
     }
     const ok = await deps.confirmations.decide(resolved.identity, id, decision);

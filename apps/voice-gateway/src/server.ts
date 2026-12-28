@@ -26,6 +26,7 @@ import {
   type CoreClient,
   type CoreReply,
   type CoreStreamEvent,
+  type CoreTurnOptions,
   type VoiceIdentity,
   type VoiceSessionOptions
 } from "./session.ts";
@@ -58,10 +59,11 @@ export class HttpCoreClient implements CoreClient {
   /**
    * D-131 (uavhengig arkitektkontroll av PR #79, funn 1): `/chat` godtar ikke
    * lenger ETT ENESTE identitetsbærende felt fra klienten - kroppen er
-   * `{ grant_token, message, provider? }` og INTET annet (se `ChatBody` i
-   * apps/api/src/server.ts). `tenant_id`/`memory_space`/`channel` er borte
-   * fordi de nå leses ut av grant-raden server-side; å sende dem ville blitt
-   * avvist som `malformed_request`.
+   * `{ grant_token, message, provider?, live_transcript? }` og INTET annet (se
+   * `ChatBody` i apps/api/src/server.ts). `tenant_id`/`memory_space`/`channel` er
+   * borte fordi de nå leses ut av grant-raden server-side; å sende dem ville blitt
+   * avvist som `malformed_request`. `live_transcript` (WP-SECFIX29) er ikke
+   * identitet: det sier bare at meldingen er talen i denne turen, etter ekkovakten.
    *
    * `identity.grant_token` finnes KUN når denne talesesjonen faktisk kommer fra
    * en vellykket `/voice/session/authorize` - er den `undefined` (den
@@ -69,14 +71,15 @@ export class HttpCoreClient implements CoreClient {
    * gjøres, i stedet for å sende en kropp `/chat` uansett ville avvist med et
    * forvirrende `403`.
    */
-  private body(identity: VoiceIdentity, message: string): string {
+  private body(identity: VoiceIdentity, message: string, options?: CoreTurnOptions): string {
     if (identity.grant_token === undefined) {
       throw new Error("voice_session_required");
     }
     return JSON.stringify({
       grant_token: identity.grant_token,
       message,
-      ...(identity.provider !== undefined ? { provider: identity.provider } : {})
+      ...(identity.provider !== undefined ? { provider: identity.provider } : {}),
+      ...(options?.live_transcript === true ? { live_transcript: true } : {})
     });
   }
 
@@ -139,9 +142,9 @@ export class HttpCoreClient implements CoreClient {
     }
   }
 
-  async chat(identity: VoiceIdentity, message: string): Promise<CoreReply> {
+  async chat(identity: VoiceIdentity, message: string, options?: CoreTurnOptions): Promise<CoreReply> {
     // WP-V2 (K4): `body()` kaster `voice_session_required` FØR noe kall (ubevist sti); fristen dekker resten.
-    const body = this.body(identity, message);
+    const body = this.body(identity, message, options);
     const deadline = deadlineSignal(this.timeouts.turnTimeoutMs ?? DEFAULT_CORE_TURN_TIMEOUT_MS);
     try {
       // FIX-5: en feil fra tilkoblings-/DNS-fasen BEVISER at forespørselen aldri nådde Core (`CoreRequestNotSentError`); alt annet gis uendret videre.
@@ -179,11 +182,12 @@ export class HttpCoreClient implements CoreClient {
     identity: VoiceIdentity,
     message: string,
     onEvent: (event: CoreStreamEvent) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: CoreTurnOptions
   ): Promise<CoreReply> {
     // WP-V2 (K4): TOTAL turfrist (`core_timeout`) som aborterer selve forespørselen - også en strøm som har begynt å sende, men stanser.
     // Barge-in (`signal`) er fortsatt et rent avbrudd (AbortError), ikke en feil.
-    const body = this.body(identity, message);
+    const body = this.body(identity, message, options);
     const deadline = deadlineSignal(this.timeouts.turnTimeoutMs ?? DEFAULT_CORE_TURN_TIMEOUT_MS, signal);
     try {
       return await this.readStream(body, onEvent, deadline.signal);

@@ -223,7 +223,8 @@ export const WIRING_LOCKS: readonly WiringLock[] = [
   { rule: "skjerming av verktøyresultater til skymodell i delegerte jobber", production: "apps/api/src/executive.ts", symbol: "cloudScreenedExecutor", tests: ["d449-cloud-boundary.test.ts", "d449-delegated-tool-jobs-cloud.test.ts"] },
   { rule: "radarkilder valideres ved parsing av konfigurasjonen", production: "apps/api/src/evolution-radar.ts", symbol: "isAcceptableRadarUrl", tests: ["evolution-radar.test.ts"] },
   { rule: "radarinnhold går gjennom sikkerhetssonen før det telles", production: "apps/api/src/evolution-radar.ts", symbol: "ingestRadarItem", tests: ["evolution-radar.test.ts"] },
-  { rule: "taint-port og bundet bekreftelse for utgående handlinger", production: "modules/tool-gateway/src/mesh-bridge.ts", symbol: "requiresConfirmationWhenTainted", tests: ["part3-taint-confirmations.test.ts"] }
+  { rule: "taint-port og bundet bekreftelse for utgående handlinger", production: "modules/tool-gateway/src/mesh-bridge.ts", symbol: "requiresConfirmationWhenTainted", tests: ["part3-taint-confirmations.test.ts"] },
+  { rule: "bekreftelse for oppslag hos en tredjepart i urene turer", production: "modules/tool-gateway/src/mesh-bridge.ts", symbol: "decideTaintedRead", tests: ["secfix29-read-egress.test.ts"] }
 ];
 
 /** Suiten som data (versjonert, digest-låst). */

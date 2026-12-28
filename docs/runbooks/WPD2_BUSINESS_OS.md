@@ -33,6 +33,8 @@ ops/nas/provision-business-tenant.sh "Kundeoppfølging AS" --confirm tenant-kund
 3. **Planlagte jobber** (`business-events-sync`, `conversation-graph-sync`, `support-inbox-sync`) kaller Gmail/Kalender som `system` og avvises med `credential_not_bound_to_identity` (D-377)
    inntil du velger A eller B i Q-48. De vises som feilet (D-442/D-443) – det er ærlig, ikke en feil i provisjoneringen. **Ingen kodeendring av credentialBinding i denne PR-en.**
 4. Sveipene (open loops, scoring, brief, finans, vekst) finner tenanten ved neste kjøring; den starter tom.
+5. **Ukesbriefen til din Telegram** (`business-weekly-brief`) sendes ikke for en tenant utenfor `JARVIS_OWNER_EXTRA_TENANTS` (punkt 1): gatewayen nekter sendingen (`credential_not_bound_to_identity`), jobben fullfører og logger
+   `business_weekly_brief_skipped` (en bevisst sperre, ikke en feil og ingen nye forsøk). Vil du ha briefen for tenanten, legg den til i variabelen og start api og worker på nytt.
 
 ## 2. Lead-/mulighetsoppdatering (JARVIS-049)
 

@@ -26,6 +26,33 @@ export function osloDate(now: Date = new Date()): string {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Oslo", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
 }
 
+/** Ukedagen (0 = søndag … 6 = lørdag) til en kalenderdato `YYYY-MM-DD`: samme nummerering som `JARVIS_BUSINESS_WEEKLY_BRIEF_WEEKDAY`. */
+export function osloWeekday(day: string): number {
+  return new Date(`${day}T12:00:00.000Z`).getUTCDay();
+}
+
+/**
+ * Kl. 23 i Oslo på `day` (`YYYY-MM-DD`) som millisekunder siden epoch: etter alle daglige jobbers klokkeslett og med en hel time til døgnskiftet.
+ * Oslo er UTC+1 eller UTC+2, og sommertidsskiftet skjer om natten, så tidspunktet finnes alltid nøyaktig én gang.
+ */
+export function osloEvening(day: string): number {
+  for (const aheadOfUtc of [1, 2]) {
+    const at = new Date(Date.parse(`${day}T23:00:00.000Z`) - aheadOfUtc * 3_600_000);
+    const hour = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Oslo", hour12: false, hour: "2-digit" }).format(at);
+    if (osloDate(at) === day && Number(hour) === 23) return at.getTime();
+  }
+  throw new Error(`oslo_evening_unresolved:${day}`);
+}
+
+/**
+ * Datoen de daglige jobbene kjøres for: `jobsDay`, men fra kl. 23:50 i Oslo den dagen (og etter døgnskiftet) samme ukedag en uke senere. Klokken skal aldri tilbake til en dato Postgres har passert: hendelsesprodusentene leser
+ * datoen der, ville sett jobbradene som ikke fullført «i går» og skrevet hendelser midt i flytens kontroller. De ti minuttene dekker en kjøring som går over midnatt.
+ */
+export function jobsRunDay(jobsDay: string, now: number = Date.now()): string {
+  if (now < osloEvening(jobsDay) + 50 * 60_000) return jobsDay;
+  return new Date(Date.parse(`${jobsDay}T12:00:00.000Z`) + 7 * 86_400_000).toISOString().slice(0, 10);
+}
+
 export interface SettleOptions {
   readonly files?: readonly ApiSourceFile[];
   /** Lavere antall enn dette betyr at navneuttrekket ikke lenger treffer kildene (feil, aldri en stille tom liste). */

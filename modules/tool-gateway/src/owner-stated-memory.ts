@@ -57,8 +57,9 @@ const blank = (text: string, pattern: RegExp): string => text.replace(pattern, (
  * Det av meldingen som er eierens egne ord: intensjonen må stå her. Usynlige tegn og styretegn kan ikke flytte et «>» bort fra linjestarten.
  * To lesninger, og et tegn er eierens bare når begge lar det stå: (1) sitat-spennene regnes i hele meldingen, så et sitat som åpnes på en sitert linje, også dekker fortsettelsen;
  * (2) de siterte linjene fjernes først, så et anførselstegn på en av dem ikke parer seg bort med et senere.
+ * WP-SECFIX29: brukes også av `read-egress.ts` (eierens ord i et oppslag som sendes ut).
  */
-const unquoted = (message: string): string => {
+export const unquoted = (message: string): string => {
   const text = message.replace(UNSEEN, "").replace(CONTROL_CHARS, (control) => (LINE_BREAK_CONTROLS.includes(control) ? "\n" : " "));
   const spans = blank(text, QUOTED_SPAN);
   const lines = blank(blank(text, QUOTED_LINE), QUOTED_SPAN);

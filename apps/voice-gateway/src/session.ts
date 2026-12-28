@@ -82,6 +82,12 @@ export type CoreStreamEvent =
   | { type: "token"; text: string }
   | { type: "tool"; tool_name: string };
 
+/** WP-SECFIX29: opplysninger Core får om en tur. */
+export interface CoreTurnOptions {
+  /** Teksten er transkripsjonen av talen i DENNE turen, etter ekkovakten (aktiv). Settes aldri for avspilling (`replay_final`) eller når ekkovakten er av. */
+  readonly live_transcript?: true;
+}
+
 /** Core-klient: gatewayen snakker KUN med Core - all dialog/policy/minne bor der. */
 export interface CoreClient {
   /**
@@ -102,7 +108,7 @@ export interface CoreClient {
    * `denied` = Core sier nei; `unavailable` = intet svar/uventet svar. Begge river sesjonen.
    */
   validateSession?(grantToken: string, onEgress?: (block: AiVoiceEgressBlock | null) => void): Promise<VoiceAuthorityStatus>;
-  chat(identity: VoiceIdentity, message: string): Promise<CoreReply>;
+  chat(identity: VoiceIdentity, message: string, options?: CoreTurnOptions): Promise<CoreReply>;
   /**
    * BO-12 §12-§13: streaming-variant - tokens driver setningschunking → TTS
    * mens generering pågår. signal aborterer helt inn i provider-upstream
@@ -112,7 +118,8 @@ export interface CoreClient {
     identity: VoiceIdentity,
     message: string,
     onEvent: (event: CoreStreamEvent) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: CoreTurnOptions
   ): Promise<CoreReply>;
 }
 
@@ -282,6 +289,8 @@ export class VoiceSession {
   private readonly maxQueuedTtsChunks: number;
   /** G3: husker hva Jarvis nettopp sa, så STT-tekst som er ekko av det forkastes (se `echo-guard.ts`). */
   private readonly echoGuard: SpokenEchoGuard;
+  /** WP-SECFIX29: ekkovakten er aktiv (vindu > 0). Uten den merkes ingen tur som live transkripsjon. */
+  private readonly echoGuardActive: boolean;
   /**
    * SECFIX10 fiksrunde 2 (G3): regnskap over lyden som er SENDT til klienten, så ekkovinduet teller fra BEREGNET slutt på avspillingen
    * og ikke fra slutten av syntesen (rask syntese er ferdig lenge før klienten er ferdig med å spille). Se `playback-clock.ts`.
@@ -385,8 +394,10 @@ export class VoiceSession {
     this.maxPendingTurns = positiveOr(options.maxPendingTurns, DEFAULT_VOICE_LIMITS.maxPendingTurns);
     this.maxQueuedTtsChunks = positiveOr(options.maxQueuedTtsChunks, DEFAULT_VOICE_LIMITS.maxQueuedTtsChunks);
     const echoWindow = options.echoWindowMs;
+    const echoWindowMs = typeof echoWindow === "number" && Number.isFinite(echoWindow) && echoWindow >= 0 ? echoWindow : DEFAULT_ECHO_WINDOW_MS;
+    this.echoGuardActive = echoWindowMs > 0;
     this.echoGuard = new SpokenEchoGuard(
-      typeof echoWindow === "number" && Number.isFinite(echoWindow) && echoWindow >= 0 ? echoWindow : DEFAULT_ECHO_WINDOW_MS,
+      echoWindowMs,
       Date.now,
       // Kun tall i loggen, aldri tekst.
       { onEvict: (info) => console.error(JSON.stringify({ msg: "voice_echo_memory_evicted", chunks: info.chunks, tokens: info.tokens })) }
@@ -685,7 +696,8 @@ export class VoiceSession {
         text = echo.rest;
       }
       this.events.onFinal(text);
-      await this.runTurn(metrics.utterance_id, text, atMs, metrics);
+      // WP-SECFIX29: kun den levende transkripsjonen (her, etter ekkovakten, med vakten på) merkes; avspilling (`replayFinal`) går forbi og merkes aldri.
+      await this.runTurn(metrics.utterance_id, text, atMs, metrics, this.echoGuardActive ? { live_transcript: true } : undefined);
     };
     if (!this.enqueueTurnStep(step)) {
       // FIX-3: turkjeden er full (Core/STT henger bak mange turer). Turen forkastes - strømmen (og lydbufferet) slippes - og klienten får beskjed.
@@ -693,7 +705,7 @@ export class VoiceSession {
     }
   }
 
-  private async runTurn(utteranceId: string, text: string, _atMs: number, metrics?: TurnMetrics): Promise<void> {
+  private async runTurn(utteranceId: string, text: string, _atMs: number, metrics?: TurnMetrics, turnOptions?: CoreTurnOptions): Promise<void> {
     // D-390 (JARVIS-079 «zombie turn executes after disconnect»): klienten er borte - turen når aldri Core, ingen verktøy kjøres
     // for en socket som ikke lenger lytter. Logges (aldri selve teksten). WP-V2: FØR claim - en død sesjon skal ikke oppta en nøkkel.
     if (this.closed) {
@@ -738,8 +750,8 @@ export class VoiceSession {
     }
     try {
       const reply = this.core.chatStream
-        ? await this.streamTurn(text, turnMetrics, turnEpoch, abort.signal, onProgress)
-        : await this.core.chat(this.identity, text);
+        ? await this.streamTurn(text, turnMetrics, turnEpoch, abort.signal, onProgress, turnOptions)
+        : await this.core.chat(this.identity, text, turnOptions);
       turnMetrics.t_core_reply = Date.now();
       turnMetrics.routed = reply.routed;
       // Turen regnes fullført NÅR Core har utført den - replay etter dette er
@@ -813,7 +825,8 @@ export class VoiceSession {
     metrics: TurnMetrics,
     turnEpoch: number,
     signal: AbortSignal,
-    onProgress: () => void = () => undefined
+    onProgress: () => void = () => undefined,
+    turnOptions?: CoreTurnOptions
   ): Promise<CoreReply> {
     const chunker = new SentenceChunker((chunk) => this.enqueueTts(chunk, turnEpoch, metrics));
     let activitySpoken = false;
@@ -845,7 +858,8 @@ export class VoiceSession {
           }
         }
       },
-      signal
+      signal,
+      turnOptions
     );
     if (this.epoch === turnEpoch && !reply.cancelled) {
       chunker.flush();

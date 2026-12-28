@@ -1175,7 +1175,8 @@ export class TelegramTransport implements ToolTransport {
     if (!chatId) throw new Error("telegram_chat_id_not_configured");
     const response = await guardedFetch(`https://api.telegram.org/bot${credential}/sendMessage`, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text: String(parameters["message"]) })
+      // WP-SECFIX29: aldri lenkeforhåndsvisning - med den på henter leverandøren en adresse i teksten selv, uten at mottakeren har trykket på noe.
+      body: JSON.stringify({ chat_id: chatId, text: String(parameters["message"]), link_preview_options: { is_disabled: true } })
     });
     if (!response.ok) throw new Error(`telegram_error_${response.status}`);
     const body = (await response.json()) as { result?: { message_id?: number } };
@@ -1218,7 +1219,8 @@ export class SlackTransport implements ToolTransport {
     if (action === "notify") {
       const body = await this.call(
         "chat.postMessage", credential,
-        { channel: String(parameters["channel"]), text: String(parameters["message"]) }, true
+        // WP-SECFIX29: aldri forhåndsvisning av lenker eller medier i teksten (leverandøren ville ellers hentet adressen selv).
+        { channel: String(parameters["channel"]), text: String(parameters["message"]), unfurl_links: false, unfurl_media: false }, true
       );
       if (!body.ok) throw new Error(`slack_error_${body.error ?? "unknown"}`);
       return { external_id: String((body as { ts?: string }).ts ?? "sent") };
@@ -1274,7 +1276,8 @@ export class DiscordTransport implements ToolTransport {
       const body = await this.call(`/channels/${String(parameters["channel_id"])}/messages`, credential, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ content: String(parameters["message"]) })
+        // WP-SECFIX29: flags 4 = SUPPRESS_EMBEDS, så lenker i teksten ikke får forhåndsvisning.
+        body: JSON.stringify({ content: String(parameters["message"]), flags: 4 })
       });
       return { external_id: String((body as { id?: string }).id ?? "sent") };
     }
@@ -3246,7 +3249,8 @@ export class WhatsAppTransport implements ToolTransport {
         headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
         body: JSON.stringify({
           messaging_product: "whatsapp", to: assertE164(parameters["to"], "to"),
-          type: "text", text: { body: String(parameters["message"]) }
+          // WP-SECFIX29: preview_url av, så en lenke i teksten ikke får forhåndsvisning.
+          type: "text", text: { body: String(parameters["message"]), preview_url: false }
         })
       });
       if (!response.ok) throw new Error(`whatsapp_error_${response.status}`);

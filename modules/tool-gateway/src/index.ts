@@ -125,6 +125,8 @@ export * from "./revocation-aware-secrets.ts";
 export * from "./per-org-credentials.ts";
 export * from "./connector-health-sweep.ts";
 export * from "./owner-stated-memory.ts";
+// WP-SECFIX29: lesekall som sender tekst ut til en tredjepart (klassifisering og eierens-ord-regelen).
+export * from "./read-egress.ts";
 export * from "./tool-manifest.ts";
 // WP-G4b K1 (D-484): bindbarhet til autonom ACT som egenskap per verktøydefinisjon (default-deny).
 export * from "./autonomy-bindable.ts";
