@@ -2,6 +2,7 @@ import type { ToolCallRequest, ToolDefinition as MeshToolDefinition, ToolResultM
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { MEMORY_SCOPED_TOOL_IDS, isUnknownOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
 import { ownerStatedMemory } from "./owner-stated-memory.ts";
+import { PASTED_INPUT_REASON, PASTED_TAINT_SOURCE } from "./pasted-content.ts";
 import { ownerSupport } from "@jarvis/memory";
 import { asShownOnCard, decideTaintedRead } from "./read-egress.ts";
 import type { JobContract, JsonValue, MemorySpace } from "@jarvis/contracts";
@@ -451,11 +452,13 @@ export function describeTaintNote(reasons: ReadonlyArray<string>): { taint_note:
       const tool = reason.replace(/^untrusted_output:/, "");
       if (TOOL_ID_SHAPE.test(tool)) direct.add(tool);
     } else if (reason === "untrusted_input:voice") direct.add("taletranskripsjon");
+    else if (reason === PASTED_INPUT_REASON) direct.add("innlimt tekst");
     else if (reason.startsWith("history_taint:")) {
       // WP-SECFIX5 (P2): taint som følger samtalen (en merket rad i historikken). Samme kilde-former som over; «ukjent» og alt annet utelates.
       const source = reason.replace(/^history_taint:/, "");
       if (TOOL_ID_SHAPE.test(source)) earlier.add(source);
       else if (source === "input:voice") earlier.add("taletranskripsjon");
+      else if (source === PASTED_TAINT_SOURCE) earlier.add("innlimt tekst");
     }
   }
   const sources = new Set([...direct, ...earlier]);

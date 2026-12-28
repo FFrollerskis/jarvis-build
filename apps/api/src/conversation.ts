@@ -1,5 +1,5 @@
 import { OWNER_STEP_UP_CHANNELS, channelShowsProtectedData, envInt, type DataSensitivity, type IdentityContext } from "@jarvis/contracts";
-import { ContextBuilder, MessageStore, type ErasureMark, delegationRequestVariants, describeSecretFindings, fastRoute, redactForLog, scanForSecrets, spokenDelegationAtEdge } from "@jarvis/core";
+import { ContextBuilder, MessageStore, type ErasureMark, delegationRequestVariants, describeSecretFindings, fastRoute, mentionsDelegation, redactForLog, scanForSecrets, spokenDelegationAtEdge } from "@jarvis/core";
 import {
   BudgetExceededError,
   ClaudeBudgetBlockedError,
@@ -33,7 +33,7 @@ import {
 import { ProviderError, type StreamEvent, type ToolDefinition } from "@jarvis/provider-adapters";
 import { DEFAULT_PERSONALITY_CONFIG, type PersonalityConfig } from "@jarvis/self-modification";
 import type { TaskService, InProcessWorker } from "@jarvis/tasks";
-import { HISTORY_TAINT_PREFIX, ReadAloudMemory, createTurnContext, financeToolIntent, isExecutorConfirmationCard, markHistoryTaint, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type HistoryOrigin, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
+import { HISTORY_TAINT_PREFIX, PASTED_INPUT_REASON, PASTED_TAINT_SOURCE, ReadAloudMemory, createTurnContext, financeToolIntent, isExecutorConfirmationCard, markHistoryTaint, splitPastedContent, surfaceForChannel, taintProvenanceOf, type CouncilSubmitResult, type HistoryOrigin, type Surface, type SurfaceLimits, type TurnContext } from "@jarvis/tool-gateway";
 import { randomUUID } from "node:crypto";
 import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, screenToolResultForCloud, servedByCloudModel } from "./cloud-tool-screen.ts";
 import { financeIntentOptions } from "./control-center/shared.ts";
@@ -322,13 +322,13 @@ interface TurnRouting {
   connectorContext: boolean;
 }
 
-/** Del 3 (JARVIS-013): innlimt/ekstern tekst (lang, flere e-post-/dokument-headere, store kodeblokker) er ikke eierens egne ord. */
+/** Del 3 (JARVIS-013): innlimt/ekstern tekst (lang, flere e-post-/dokument-headere, store kodeblokker) er ikke eierens egne ord. WP-SECFIX30: også det `splitPastedContent` kjenner igjen. */
 export function looksLikePastedContent(text: string): boolean {
   if (text.length > 1500) return true;
   const headerLines = text.split("\n").filter((l) => /^\s*(from|fra|to|til|subject|emne|sent|sendt|date|dato|cc)\s*:/i.test(l)).length;
   if (headerLines >= 2) return true;
   const fenced = [...text.matchAll(/```[\s\S]*?```/g)].some((m) => m[0].length > 400);
-  return fenced;
+  return fenced || splitPastedContent(text).pasted;
 }
 
 export interface ChatReply {
@@ -582,7 +582,13 @@ export class ConversationEngine {
       const inherited = inheritedReplies(rows);
       const unmarked = recent.filter((m) => !(m.role === "assistant" && m.tainted === true) && !inherited.has(m));
       const sent = this.deps.restrictedContextGuard === true ? unmarked.filter((m) => m.restricted !== true) : unmarked;
-      return { turns: sent.map((m) => ({ role: m.role as "user" | "assistant", content: (m.role === "assistant" ? stripSystemNotes(m.content) : m.content).slice(0, RECENT_TURN_CHARS) })), restrictedTurn: sent.some(rowCarriesRestrictedTurn) };
+      // WP-SECFIX30: av eierens tidligere meldinger sendes bare egne ord, aldri innlimt innhold (nivået holdes av `extractionFloor`).
+      const turns = sent.flatMap((m): Array<{ role: "user" | "assistant"; content: string }> => {
+        if (m.role === "assistant") return [{ role: "assistant", content: stripSystemNotes(m.content).slice(0, RECENT_TURN_CHARS) }];
+        const { pasted, ownText } = splitPastedContent(m.content);
+        return pasted && ownText === "" ? [] : [{ role: "user", content: ownText.slice(0, RECENT_TURN_CHARS) }];
+      });
+      return { turns, restrictedTurn: sent.some(rowCarriesRestrictedTurn) };
     } catch {
       return { turns: [], restrictedTurn: false };
     }
@@ -615,7 +621,9 @@ export class ConversationEngine {
     // som eierens egne ord (JARVIS-013) og går via karantene i stedet for å bli aktivt, betrodd minne.
     const routed = fastRoute(text);
     // WP-SECFIX5: talt tekst hurtigrutes bare til en bakgrunnsjobb når bestillingen står først eller sist; frasen midt i en setning er vanlig samtale og går til en modelltur. Skrevet tekst er uendret.
-    const intent = routed?.kind === "delegate_background" && surface === "voice" && !spokenDelegationAtEdge(text) ? null : routed;
+    // WP-SECFIX30: står frasen bare i innlimt innhold, er det ikke eierens bestilling (modellturen som følger er ubetrodd, så et delegeringskall derfra krever bekreftelse).
+    const pastedOnlyPhrase = turn.taint.reasons.includes(PASTED_INPUT_REASON) && !mentionsDelegation(turn.user_message);
+    const intent = routed?.kind === "delegate_background" && (pastedOnlyPhrase || (surface === "voice" && !spokenDelegationAtEdge(text))) ? null : routed;
     // WP-SECFIX5b: «ny samtale» setter en kontekstgrense på selve kommandoraden - KUN når teksten er eierens egne skrevne ord (aldri tale eller en bakgrunnsjobbs prompt) og eieren selv er avsender.
     // Ingen verktøy- eller modellvei når hit, og en kaller uten prediktatet avslås.
     const resetApplied = intent?.kind === "new_conversation" && turn.message_origin === "owner_typed" && this.deps.newConversationAllowed?.(identity) === true;
@@ -1433,7 +1441,10 @@ export class ConversationEngine {
     const markedRows = fullHistory.filter((m) => m.tainted === true);
     // WP-SECFIX5: en talt brukerrad lagres uten taint-merke (`spoken` er en egen kolonne), men er ikke eierens skrevne ord - den teller også når ingen assistentrad ble lagret etter den (f.eks. ved en modellfeil).
     const spokenSources = input.historyRows.slice(-20).some((m) => m.role === "user" && m.spoken === true) ? ["input:voice"] : [];
-    const historyTaint = markedRows.length > 0 || spokenSources.length > 0 ? [...markedRows.flatMap((m) => m.taint_sources ?? []), ...spokenSources] : undefined;
+    // WP-SECFIX30: det samme for en brukerrad med innlimt innhold, også når ingen assistentrad ble lagret etter den.
+    const pastedSources = input.historyRows.slice(-20).some((m) => m.role === "user" && splitPastedContent(m.content).pasted) ? [PASTED_TAINT_SOURCE] : [];
+    const inputSources = [...spokenSources, ...pastedSources];
+    const historyTaint = markedRows.length > 0 || inputSources.length > 0 ? [...markedRows.flatMap((m) => m.taint_sources ?? []), ...inputSources] : undefined;
     const memoryMeta: TurnRouting["memoryMeta"] = this.deps.memory
       ? this.deps.memory.contextWithMeta
         // D-386: tokenbudsjett per flate - tale er latens-sensitiv og svarer kort (max_tokens 320), chat får full blokk.
@@ -1647,7 +1658,8 @@ export class ConversationEngine {
       // Et svar som bare har arvet merket (spørsmålet foran er umerket) sendes ikke med og holder ikke uttrekket lokalt av merket; teksten klassifiseres som de andre radene uttrekket ikke får se.
       if (before.some((row) => !row.behind && row.inherited !== true && row.fromRestrictedTurn === true)) return "SECRET_RESTRICTED";
       // WP-SECFIX21: en uferdig rad (en annen turs som pågår eller ble avbrutt) har ukjent nivå og regnes som begrenset.
-      const unseen = before.filter((row) => row.behind || row.inherited === true || row.restricted === true || row.pending === true || (row.role === "assistant" && row.tainted === true) || textOf(row).length > RECENT_TURN_CHARS);
+      // WP-SECFIX30: innlimt innhold i en tidligere melding sendes heller ikke med (se `recentTurnsBefore`).
+      const unseen = before.filter((row) => row.behind || row.inherited === true || row.restricted === true || row.pending === true || (row.role === "assistant" && row.tainted === true) || textOf(row).length > RECENT_TURN_CHARS || (row.role === "user" && splitPastedContent(row.content).pasted));
       // WP-SECFIX16: et svar bygget på data fra en tilkoblet tjeneste i vinduet holder uttrekket på minst PRIVATE.
       const connector: DataSensitivity | undefined = before.some((row) => row.connector_data === true) ? "PRIVATE" : undefined;
       if (unseen.length === 0) return connector;
