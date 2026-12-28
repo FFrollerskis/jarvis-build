@@ -1,5 +1,3 @@
-import { unquoted } from "./owner-stated-memory.ts";
-
 /**
  * WP-SECFIX30 (SECURITY_MODEL §2): deterministisk gjenkjenning av innlimt innhold i en SKREVET melding - e-post (hodefelter, hilsen og avslutning, signatur fra et e-postprogram), videresendt melding, svarlinje,
  * sitatlinjer og lange blokker. Innlimt innhold er ikke eierens egne ord: turen starter ubetrodd, og bare teksten utenfor det innlimte går i `user_message` (`createTurnContext`).
@@ -23,7 +21,7 @@ const LINE_BREAK = new RegExp(`\\r\\n|[\\n\\r${String.fromCodePoint(0x0b, 0x0c, 
 const UNSEEN = new RegExp(`[\\p{Default_Ignorable_Code_Point}\\p{Cf}\\p{Mn}\\p{Me}${String.fromCodePoint(0x2800, 0xfffc, 0xfffd)}]`, "gu");
 const viewOf = (line: string): string => line.normalize("NFKC").replace(UNSEEN, "").trim();
 
-const HEADER = /^[*_]{0,3}(from|fra|to|til|cc|bcc|kopi|reply-to|svar til|subject|emne|sent|sendt|date|dato)\s*[*_]{0,3}\s*:/i;
+const HEADER = /^[*_]{0,3}(from|fra|to|til|cc|bcc|kopi|reply-to|svar til|subject|emne|sent|sendt|date|dato)[\s*_]{0,8}:/i;
 /** Hodefelter som vanlig tekst sjelden har; «Fra/Til/Dato» alene kan være en reiserute. */
 const MAIL_ONLY_KEY = /^(subject|emne|sent|sendt)$/i;
 const ADDRESS = /[^\s<>@]@[^\s<>@]+\.[^\s<>@]/;
@@ -78,6 +76,30 @@ function markFencedBlocks(lines: ReadonlyArray<string>, views: ReadonlyArray<str
   if (open !== undefined) mark(open, lines.length - 1);
 }
 
+/** Anførselstegnene `unquoted` kjenner, med tegnene som lukker hvert av dem («<<» og «>>» er byttet til U+0001 og U+0002). */
+const QUOTE_ENDS: Readonly<Record<string, string>> = {
+  "«": "»", "»": "«", "‹": "›", "›": "‹", "“": "”", "”": "”\"", "„": "“”", "‟": "”‟", "‚": "‘", "‛": "’‛", "‘": "’‘", "’": "’", '"': "\"”",
+  "「": "」", "『": "』", "｢": "｣", "❛": "❜", "❝": "❞", "〝": "〞〟", "＂": "＂", "《": "》", "〈": "〉", "\u2329": "\u232A", "❮": "❯", "❬": "❭", "❰": "❱", "⟨": "⟩", "⟪": "⟫",
+  "﹁": "﹂", "﹃": "﹄", "⹂": "“”‟", "\u0001": "\u0002", "`": "`", "｀": "｀", "'": "'", "＇": "＇", "´": "´"
+};
+/** Etter en bokstav eller et tall åpner disse ikke et sitat (apostrof, tommetegn), og foran en bokstav eller et tall lukker de ikke. */
+const APOSTROPHES = "'‘’‚‛＇´\"";
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+
+/** Står et sitat åpent når blokken slutter? Lineært (innholdet er innlimt og kan være stort). */
+function leavesQuoteOpen(block: ReadonlyArray<string>): boolean {
+  const text = [...block.map((line) => line.replace(/^\s*[>＞›|｜]+/, "")).join("\n").replace(/<</g, "\u0001").replace(/>>/g, "\u0002")];
+  let ends = "";
+  text.forEach((char, index) => {
+    if (ends !== "") {
+      if (ends.includes(char) && !(APOSTROPHES.includes(char) && WORD_CHAR.test(text[index + 1] ?? ""))) ends = "";
+    } else if (QUOTE_ENDS[char] !== undefined && !(APOSTROPHES.includes(char) && WORD_CHAR.test(text[index - 1] ?? ""))) {
+      ends = QUOTE_ENDS[char];
+    }
+  });
+  return ends !== "";
+}
+
 /**
  * Et sitat som åpnes i en fjernet blokk og ikke lukkes der, dekker teksten etter blokken. Fjernes blokken, ville den teksten sett ut som eierens egne ord, så da regnes ingen del av meldingen som det (fail-closed).
  */
@@ -87,7 +109,7 @@ function hidesLaterText(lines: ReadonlyArray<string>, removed: ReadonlyArray<boo
     if (removed[index] === true) {
       block.push(line);
     } else if (block.length > 0) {
-      if (unquoted(`${block.join("\n")}\nx`).endsWith(" ")) return true;
+      if (leavesQuoteOpen(block)) return true;
       block = [];
     }
   }

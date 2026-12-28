@@ -703,7 +703,10 @@ export class ConversationEngine {
     // (aldri en LLM som tolker instruksjonen) - se override-parser.ts.
     // Eksplisitt `provider`-parameter (API/voice-nivå-override) vinner
     // ALLTID over en tekst-parset frase - mer spesifikk kilde vinner.
-    const override = parseRoutingOverride(text);
+    // WP-SECFIX30: en frase i innlimt innhold er ingen instruks fra eieren. Den kan bare gjøre turen strengere (lokalt, uten betalte modeller, uten AI-rådet), aldri velge modell eller starte rådet.
+    const stated = parseRoutingOverride(text);
+    const tightens = stated?.suppressCouncil === true || stated?.mode === "LOCAL" || stated?.paid_models_allowed === false;
+    const override = tightens || !turn.taint.reasons.includes(PASTED_INPUT_REASON) ? stated : parseRoutingOverride(turn.user_message);
 
     // D-106 HOST-FIX (§"LARGE-DECISION TRIGGER"): deterministisk høy-
     // innvirkning-klassifisering - INGEN LLM avgjør dette, ren mønster-
