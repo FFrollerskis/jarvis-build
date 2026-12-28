@@ -329,6 +329,8 @@ describe("kortet viser nøyaktig det som sendes", () => {
     ["en verdi som bare kortets rensing setter sammen", "brave_search.web_search", () => ({ query: `ghp_${"c".repeat(18)}()${"c".repeat(18)}` }), () => "c".repeat(18)],
     // Skanneren treffer råteksten (kode på egen linje), men ikke den sammenslåtte linjen («123 kr» ser ut som et beløp): avslag likevel.
     ["en sikkerhetskode som bare råteksten viser", "brave_search.web_search", () => ({ query: `CVC: ${"12" + "3"}\nkr` }), () => "CVC"],
+    ["en verdi som bare kortets egne lesinger setter sammen", "brave_search.web_search", () => ({ query: `ghp_${"f".repeat(18)}{}${"f".repeat(18)}` }), () => "f".repeat(18)],
+    ["en verdi under en hemmelighetsnøkkel, som kortet ville skjult", "google_places.search_places", () => ({ query: "alfa", extra: [{ token: `${"Kv7"}${"Lm9"}${"Qx2"}` }] }), () => "Kv7Lm9"],
     ["en tokenlignende tekst i et feltnavn", "google_places.search_places", () => ({ query: "alfa", [`ghp_${run36("d")}`]: "x" }), () => run36("d")],
     ["en tokenlignende tekst nøstet i en liste", "google_places.search_places", () => ({ query: "alfa", extra: [{ note: `ghp_${run36("e")}` }] }), () => run36("e")]
   ];

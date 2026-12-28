@@ -131,7 +131,7 @@ const rowOf = async (id: string): Promise<{ status: string; summary: { detail: s
 const decide = (s: Server, id: string, decision: "approve" | "reject") => post(s, "/confirmations", { grant_token: token, action: "decide", parameters: { confirmation_id: id, decision } });
 
 const HIDDEN_CASES: ReadonlyArray<{ name: string; parameters: Record<string, JsonValue>; denial: string }> = [
-  { name: "for stort til å vises", parameters: { note: "x".repeat(5000) }, denial: "too_large_for_card" },
+  { name: "for stort til å vises", parameters: { note: "x".repeat(9000) }, denial: "too_large_for_card" },
   { name: "tegn som ikke kan vises", parameters: { note: `en${String.fromCodePoint(0x202e)}to` }, denial: "hidden_characters" }
 ];
 
@@ -154,7 +154,7 @@ describe("et kort som ikke kunne vise handlingen i sin helhet godkjennes aldri",
   }
 
   it("samme svar gjentatt: bekreftelsen forbrukes aldri av godkjenningsforsøkene", async () => {
-    const id = await pending({ note: "y".repeat(5000) });
+    const id = await pending({ note: "y".repeat(9000) });
     for (let i = 0; i < 3; i++) expect((await decide(withExecutor, id, "approve")).status).toBe(409);
     expect((await rowOf(id)).status).toBe("pending");
   });
@@ -171,6 +171,21 @@ describe("kortteksten i rådets kontekst", () => {
     expect(proposed.ok, JSON.stringify(proposed)).toBe(true);
     const joined = `API_KEY:⏎${"ab12".repeat(3)}`;
     await expect(confirmations.propose(call("x"), who, ["council_proposal"], { context: { bound_parameters_no: joined } })).rejects.toThrow("confirmation_context_contains_secret");
+  });
+
+  it("merket for en skjult del er ingen verdi: kortet med en skjult hemmelighet legges frem, en vist verdi avvises fortsatt, og andre felt leses strengt", async () => {
+    const who = { tenant_id: TENANT, person_id: PERSON, device_id: DEVICE, session_id: "sf31-context-hidden" };
+    const call = (note: string) => ({ tool_id: "notes", action: "publish", parameters: { note } });
+    // Verdiene settes sammen ved kjøring: ingen hemmelighetslignende literal i kilden.
+    const first = ["ab12", "cd34", "ef56"].join("");
+    const card = describeBoundCall({ password: first, token: ["zz11", "yy22", "xx33"].join("") });
+    expect(card.ok && card.detail).toContain("password: ⟦SKJULT: 12 tegn, sendes uendret⟧");
+    const proposed = await confirmations.propose(call("y"), who, ["council_proposal"], { context: { bound_parameters_no: card.ok ? card.detail : "" } });
+    expect(proposed.ok, JSON.stringify(proposed)).toBe(true);
+    const shownValue = ["password", first].join(": ");
+    await expect(confirmations.propose(call("z"), who, ["council_proposal"], { context: { bound_parameters_no: shownValue } })).rejects.toThrow("confirmation_context_contains_secret");
+    const elsewhere = ["password", "⟦SKJULT: 12 tegn, sendes uendret⟧"].join(": ");
+    await expect(confirmations.propose(call("w"), who, ["council_proposal"], { context: { expected_effect: elsewhere } })).rejects.toThrow("confirmation_context_contains_secret");
   });
 });
 

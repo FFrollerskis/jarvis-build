@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { domainToASCII } from "node:url";
 import type { JsonValue } from "@jarvis/contracts";
-import { CARD_AMOUNT_KEYS, CARD_RECIPIENT_KEYS, CARD_TARGET_KEYS } from "./card-keys.ts";
+import { CARD_AMOUNT_KEYS, CARD_RECIPIENT_KEYS, CARD_SHARE_KEYS, CARD_TARGET_KEYS } from "./card-keys.ts";
 import { cardLegend, cardMasks, cardNote, cardVisibleText, findCardCharacterProblem, renderCardText, type CardSymbol, type CardTextOptions } from "./display-text.ts";
+import { classifyKey, keyWords } from "./secret-scan-keys.ts";
 
 /**
  * WP-SECFIX1 (F1-1, L1/L2): ÉN ren, delt byggekloss som lager teksten eieren leser når hen godkjenner en bundet handling. Brukes av ALLE flater som viser en bekreftelse: agentveien (`MeshToolExecutor`, chatten), rådets
@@ -17,7 +18,7 @@ import { cardLegend, cardMasks, cardNote, cardVisibleText, findCardCharacterProb
  * INGEN STILLE AVKORTING (L2): kan parametersettet ikke vises i sin helhet innenfor `BOUND_DETAIL_MAX_CHARS`, eller inneholder det usynlige/styrende tegn (da er det eieren leser ikke det som utføres), returneres en AVVISNING med
  * en egen kode i stedet for en kuttet tekst. Kalleren legger ingenting frem for eieren i det tilfellet. Grensen gjelder verdilinjene; merknaden om skjulte deler og tegnforklaringen nederst teller ikke.
  */
-export const BOUND_DETAIL_MAX_CHARS = 4000;
+export const BOUND_DETAIL_MAX_CHARS = 8000;
 /** Flater som folder sammen en lang verdi viser høyst så mange tegn av linjen før «N tegn totalt»-merket; hele teksten skal alltid kunne åpnes. */
 export const BOUND_DETAIL_FOLD_CHARS = 200;
 
@@ -29,8 +30,40 @@ export type BoundDetailResult =
 
 type Group = 0 | 1 | 2 | 3;
 
-function groupOf(key: string): Group {
-  if (CARD_RECIPIENT_KEYS.includes(key)) return 0;
+/** `domain` er en mottaker bare når verdien ser ut som et domene (verktøyet `pause_domain` bruker samme nøkkel om et situasjonsområde). */
+const DOMAIN_LIKE = /[.\u3002\uff0e\uff61]/;
+
+function isShareRecipient(key: string, value: JsonValue | undefined): boolean {
+  return CARD_SHARE_KEYS.includes(key) && (key !== "domain" || (typeof value === "string" && DOMAIN_LIKE.test(value)));
+}
+
+/** Ledd bak nøkkelnavnet som bare sier at dette er verdien (`private_key_pem`, `token_value`, `password2`). */
+const VALUE_TAIL = /^(?:value|text|string|plain|raw|data|content|pem|hex|base64|b64|code|base|\d{1,2})$/;
+
+/**
+ * WP-SECFIX31 (fiksrunde 1): en nøkkel som tydelig bærer en hemmelighet (password, passord, secret, client_secret, api_key, access_token, refresh_token, token, authorization, private_key, også sammensatt som
+ * `db_password`, `x-api-key` og `clientSecret`). Verdien under den skjules hel. Tellere og pagineringsmarkører (`token_count`, `page_token`) regnes ikke (`classifyKey`).
+ */
+export function isCardSecretKey(key: string): boolean {
+  if (!classifyKey(key).secret) return false;
+  const words = keyWords(key);
+  while (words.length > 1 && VALUE_TAIL.test(words[words.length - 1]!)) words.pop();
+  const last = words[words.length - 1]!.replace(/\d{1,2}$/, "");
+  const previous = words[words.length - 2];
+  return /(?:password|passord|secret|token)$/.test(last) || last === "authorization" || last === "apikey" || last === "privatekey" || (last === "key" && (previous === "api" || previous === "private" || previous === "secret"));
+}
+
+/** Samme regel for forhåndsvisningen i sammendraget: tekst og tall under en hemmelighetsnøkkel vises aldri. */
+export function withoutSecretValues(value: JsonValue, secret: boolean): JsonValue {
+  if (typeof value === "string") return secret && value !== "" ? "REDACTED" : value;
+  if (typeof value === "number") return secret ? "REDACTED" : value;
+  if (Array.isArray(value)) return value.map((item) => withoutSecretValues(item, secret));
+  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withoutSecretValues(item as JsonValue, secret || isCardSecretKey(key))]));
+  return value;
+}
+
+function groupOf(key: string, value: JsonValue | undefined): Group {
+  if (CARD_RECIPIENT_KEYS.includes(key) || isShareRecipient(key, value)) return 0;
   if (CARD_TARGET_KEYS.includes(key)) return 1;
   if (CARD_AMOUNT_KEYS.includes(key)) return 2;
   return 3;
@@ -43,7 +76,7 @@ const GROUP_LABEL: Record<Group, string> = { 0: "Mottaker", 1: "Mål", 2: "Belø
  * et effektbærende felt står aldri bak et langt felt som ikke er det.
  */
 export function orderedParameterKeys(parameters: Record<string, JsonValue>): string[] {
-  return Object.keys(parameters).sort((a, b) => groupOf(a) - groupOf(b) || (a < b ? -1 : a > b ? 1 : 0));
+  return Object.keys(parameters).sort((a, b) => groupOf(a, parameters[a]) - groupOf(b, parameters[b]) || (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /** Hvor mye rå tekst som i det hele tatt vurderes: et parametersett som er langt større enn taket avvises FØR noe leses tegn for tegn. */
@@ -94,33 +127,42 @@ function keyText(key: string, state: LineState): string {
   return cut ? `${shown}${cardNote(`avkortet nøkkelnavn: ${points.length} tegn, sha256 ${sha256(key)}`)}` : shown;
 }
 
-function valueText(value: JsonValue | undefined, state: LineState, inner: boolean, group: Group): string {
+/** Hele verdien skjult (under en tydelig hemmelighetsnøkkel); merket sier hvor lang den er. */
+const hiddenWhole = (raw: string, state: LineState): string => shownText(raw, state, { masks: { hidden: [[0, raw.length]], notes: [] } });
+
+/** Mottaker- og målfelt: e-postdomenet og URL-verten vises alltid. */
+const destinationOptions = (group: Group): { keepDestinations: boolean } => ({ keepDestinations: group === 0 || group === 1 });
+
+/** `secret`: verdien står under en tydelig hemmelighetsnøkkel (eller inne i en slik), og tekst og tall skjules hele. */
+function valueText(value: JsonValue | undefined, state: LineState, inner: boolean, group: Group, secret: boolean): string {
   if (value === undefined || value === null) return "null";
   if (typeof value === "boolean") return String(value);
   // Et tall uten JSON-form (uendelig) lagres og sendes som `null`.
-  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "null";
+  if (typeof value === "number") return !Number.isFinite(value) ? "null" : secret ? hiddenWhole(String(value), state) : String(value);
   if (typeof value === "string") {
+    if (secret && value !== "") return hiddenWhole(value, state);
     const quoted = needsQuotes(value, inner, group);
-    const body = shownText(value, state, { quoted });
+    const body = shownText(value, state, { quoted, masks: cardMasks(value, destinationOptions(group)) });
     return quoted ? `"${body}"` : body;
   }
-  if (Array.isArray(value)) return `[${value.map((item) => valueText(item, state, true, group)).join(", ")}]`;
+  if (Array.isArray(value)) return `[${value.map((item) => valueText(item, state, true, group, secret)).join(", ")}]`;
   const object = value as Record<string, JsonValue>;
-  return `{${Object.keys(object).sort().map((key) => `${keyText(key, state)}: ${valueText(object[key], state, true, group)}`).join(", ")}}`;
+  return `{${Object.keys(object).sort().map((key) => `${keyText(key, state)}: ${valueText(object[key], state, true, group, secret || isCardSecretKey(key))}`).join(", ")}}`;
 }
 
 /** Høyst så mange uvanlige tegn nevnes i merknaden; resten telles. */
 const UNUSUAL_SHOWN_MAX = 8;
 const NORWEGIAN_LETTERS = "æøåÆØÅ";
 
+/** Alle tekstene i verdien, unntatt dem under en hemmelighetsnøkkel (de skjules hele og leses aldri). */
 function collectStrings(value: JsonValue | undefined, out: string[]): void {
   if (typeof value === "string") out.push(value);
   else if (Array.isArray(value)) for (const item of value) collectStrings(item, out);
-  else if (typeof value === "object" && value !== null) for (const key of Object.keys(value).sort()) collectStrings((value as Record<string, JsonValue>)[key], out);
+  else if (typeof value === "object" && value !== null) for (const key of Object.keys(value).sort()) if (!isCardSecretKey(key)) collectStrings((value as Record<string, JsonValue>)[key], out);
 }
 
-/** Domenet (e-post etter siste @, eller vertsnavnet i en nettadresse) i punycode-form, kun når domenet har tegn utenfor ASCII. */
-function punycodeDomains(strings: string[]): string[] {
+/** Domenet (e-post etter siste @, eller vertsnavnet i en nettadresse) i punycode-form, kun når domenet har tegn utenfor ASCII. `bare`: teksten ER et domene (delingsfeltet `domain`). */
+function punycodeDomains(strings: string[], bare: boolean): string[] {
   const found: string[] = [];
   for (const text of strings) {
     for (const token of text.split(/[\s,;<>]+/u)) {
@@ -129,6 +171,7 @@ function punycodeDomains(strings: string[]): string[] {
         const authority = (token.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, "").split(/[/?#]/u)[0] ?? "");
         host = (authority.slice(authority.lastIndexOf("@") + 1).split(":")[0]) ?? null;
       } else if (token.includes("@")) host = token.slice(token.lastIndexOf("@") + 1);
+      else if (bare) host = token;
       if (host === null || host === "" || ![...host].some((ch) => ch.codePointAt(0)! > 0x7f)) continue;
       const ascii = domainToASCII(host);
       found.push(ascii !== "" ? ascii : "ugyldig domene");
@@ -141,10 +184,10 @@ function punycodeDomains(strings: string[]): string[] {
  * WP-SECFIX1 fiksrunde 1 (F8): en mottaker-, mål- eller beløpsverdi med tegn utenfor ASCII og `æøåÆØÅ` (kyrillisk «а» i stedet for latinsk «a», fullbreddetall) ser lik ut men er noe annet. Kortet legger en FAST merknad på SAMME linje
  * (høyst åtte kodepunkter, resten telles), og domenet i en e-postadresse eller nettadresse vises også i punycode-form. Tom streng når verdien ikke har uvanlige tegn og ikke et domene utenfor ASCII. Skjulte deler leses aldri her.
  */
-function unusualCharacterNote(value: JsonValue | undefined): string {
+function unusualCharacterNote(key: string, value: JsonValue | undefined, group: Group): string {
   const strings: string[] = [];
   collectStrings(value, strings);
-  const visible = strings.map((text) => cardVisibleText(text));
+  const visible = strings.map((text) => cardVisibleText(text, cardMasks(text, destinationOptions(group))));
   const unusual: string[] = [];
   for (const text of visible) {
     for (const ch of text) {
@@ -160,7 +203,7 @@ function unusualCharacterNote(value: JsonValue | undefined): string {
     const more = unusual.length - UNUSUAL_SHOWN_MAX;
     note += ` ${cardNote(`OBS: uvanlige tegn (${unusual.length}): ${shown}${more > 0 ? `, +${more} til` : ""}`)}`;
   }
-  const domains = punycodeDomains(visible);
+  const domains = punycodeDomains(visible, key === "domain");
   if (domains.length > 0) note += ` ${cardNote(`domene i punycode: ${domains.join(", ")}`)}`;
   return note;
 }
@@ -177,7 +220,7 @@ export const BULK_CONTENT_FIELDS: ReadonlyArray<{ readonly tool_id: string; read
   { tool_id: "dropbox", action: "upload_file", key: "content" },
   { tool_id: "google_sheets", action: "update_range", key: "values" }
 ];
-export const BULK_FORBIDDEN_KEYS: readonly string[] = ["body", "text", "message", "subject", "html", "comment", "description", "title", ...CARD_RECIPIENT_KEYS, ...CARD_TARGET_KEYS, ...CARD_AMOUNT_KEYS];
+export const BULK_FORBIDDEN_KEYS: readonly string[] = ["body", "text", "message", "subject", "html", "comment", "description", "title", ...CARD_RECIPIENT_KEYS, ...CARD_SHARE_KEYS, ...CARD_TARGET_KEYS, ...CARD_AMOUNT_KEYS];
 for (const field of BULK_CONTENT_FIELDS) {
   if (BULK_FORBIDDEN_KEYS.includes(field.key)) throw new Error(`bulk_register_forbidden_key:${field.tool_id}.${field.action}.${field.key}`);
 }
@@ -255,11 +298,11 @@ const LIST_NOUN: Record<0 | 1 | 2, readonly [string, string]> = { 0: ["mottaker"
 function renderLine(key: string, value: JsonValue | undefined, symbols: Set<CardSymbol>): CardLine {
   const state: LineState = { hidden: 0, symbols };
   const shownKey = keyText(key, state);
-  const group = groupOf(key);
+  const group = groupOf(key, value);
   const label = GROUP_LABEL[group];
-  const note = group === 3 ? "" : unusualCharacterNote(value);
+  const note = group === 3 ? "" : unusualCharacterNote(key, value, group);
   const count = group !== 3 && Array.isArray(value) ? `${value.length} ${LIST_NOUN[group][value.length === 1 ? 0 : 1]}: ` : "";
-  const line = `${label !== "" ? `${label} (${shownKey})` : shownKey}: ${count}${valueText(value, state, false, group)}${note}`;
+  const line = `${label !== "" ? `${label} (${shownKey})` : shownKey}: ${count}${valueText(value, state, false, group, isCardSecretKey(key))}${note}`;
   return { line, key: shownKey, hidden: state.hidden };
 }
 

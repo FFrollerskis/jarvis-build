@@ -70,7 +70,7 @@ describe("describeBoundCall: mottaker, mål og beløp først, deretter ALLE øvr
     expect(tooLong).toEqual({ ok: false, reason: "too_large_for_card" });
     // mange moderate felt som til sammen er for store
     const many: Record<string, JsonValue> = {};
-    for (let i = 0; i < 60; i++) many[`f${String(i).padStart(2, "0")}`] = "y".repeat(100);
+    for (let i = 0; i < Math.ceil(BOUND_DETAIL_MAX_CHARS / 100) + 10; i++) many[`f${String(i).padStart(3, "0")}`] = "y".repeat(100);
     expect(describeBoundCall(many)).toEqual({ ok: false, reason: "too_large_for_card" });
     // enorm inndata avvises uten å gjøre dyrt arbeid
     expect(describeBoundCall({ body: "z".repeat(BOUND_DETAIL_MAX_CHARS * 20) })).toEqual({ ok: false, reason: "too_large_for_card" });

@@ -1,0 +1,328 @@
+import { describe, expect, it } from "vitest";
+import type { JsonValue } from "@jarvis/contracts";
+import { BOUND_DETAIL_MAX_CHARS, describeBoundCall, summarizeCall } from "../src/index.ts";
+import { cardMasks, sanitizeParameterValue } from "../src/services/display-text.ts";
+
+/**
+ * WP-SECFIX31 (fiksrunde 1): det kortet skjuler. Der den tidligere rensingen av kortteksten ville skjult noe, viser kortet aldri mer enn den gjorde, uansett hvordan teksten er pakket inn eller delt opp.
+ * Alle hemmeligheter og nøkkelblokker bygges ved kjøring (ingen hemmelighetslignende literal i kilden); syntetiske verter.
+ */
+const cp = (...codes: number[]): string => String.fromCodePoint(...codes);
+const j = (...parts: string[]): string => parts.join("");
+const NL = "\n";
+const NBSP = cp(0xa0);
+
+const detailOf = (parameters: Record<string, JsonValue>): string => {
+  const r = describeBoundCall(parameters);
+  if (!r.ok) throw new Error(`avvist: ${r.reason}`);
+  return r.detail;
+};
+/** Teksten uten blanke, innpakning og kortets tegn: det en leser kan sette sammen igjen. */
+const joined = (text: string): string => text.replace(/[\s`[\]()<>{}⏎␍⇥␣⍽]/g, "");
+const WINDOW = 8;
+function windows(secret: string): string[] {
+  const s = joined(secret);
+  const out: string[] = [];
+  for (let i = 0; i + WINDOW <= s.length; i++) out.push(s.slice(i, i + WINDOW));
+  return out.length > 0 ? out : [s];
+}
+const revealed = (card: string, secret: string): string[] => windows(secret).filter((w) => joined(card).includes(w));
+
+const BODY = "Zq7Rk2Wm9Tx4Nb6Hv1Lc8Gd3Js5Py0Fa2Ue7Ko";
+const DIGITS = "4827153960";
+const AWS_BODY = j("Q7RK2WM9", "TX4NB6HV");
+const PEM_LINES = [j("MIIBVgIBADANBgkqhkiG9w0BAQEFAASCAUAw", "ggE8AgEAAkEAtZ9pQk2mW4rT7yUe1Lc8Nb3Hv"), j("Xs6Jd0Gf5Aq2Rw9Et4Yu7Io1Pa3Sd8Fg5Hj0Kl", "6Zx2Cv9Bn4Mq7We1Rt3Yu8Io5Pa0Sd2Fg6Hj"), "Lm4Nb7Vc1Xz9"];
+const BEGIN = j("-----BEGIN ", "PRIVATE ", "KEY-----");
+const END = j("-----END ", "PRIVATE ", "KEY-----");
+const pem = (end: string = END, begin: string = BEGIN): string => [begin, ...PEM_LINES, end].join(NL);
+
+/** `text` er det som står i verdien, `secret` det kortet aldri skal vise. `token` = gjenkjennes på formen (ikke av et navn foran). */
+const SECRETS: ReadonlyArray<{ name: string; text: string; secret: string; token: boolean }> = [
+  { name: "github", text: j("gh", "p_", BODY.slice(0, 36)), secret: BODY.slice(0, 36), token: true },
+  { name: "openai", text: j("s", "k-", BODY), secret: BODY, token: true },
+  { name: "stripe", text: j("sk_", "live_", BODY.slice(0, 30)), secret: BODY.slice(0, 30), token: true },
+  { name: "slack", text: j("xox", "b-", DIGITS, "-", DIGITS, "-", BODY.slice(0, 24)), secret: BODY.slice(0, 24), token: true },
+  { name: "aws", text: j("AK", "IA", AWS_BODY), secret: AWS_BODY, token: true },
+  { name: "google", text: j("AI", "za", BODY.slice(0, 35)), secret: BODY.slice(0, 35), token: true },
+  { name: "telegram", text: j("123456789", ":", BODY.slice(0, 35)), secret: BODY.slice(0, 35), token: true },
+  { name: "jwt", text: j("ey", "JhbGciOiJIUzI1NiJ9", ".", "ey", "JzdWIiOiJwLTE4MjcifQ", ".", BODY.slice(0, 32)), secret: BODY.slice(0, 32), token: true },
+  { name: "passord", text: j("password: ", BODY.slice(0, 14)), secret: BODY.slice(0, 14), token: false },
+  { name: "api-nøkkel", text: j("api_key=", BODY.slice(0, 26)), secret: BODY.slice(0, 26), token: false },
+  { name: "bearer", text: j("Authorization: ", "Bearer ", BODY.slice(0, 32)), secret: BODY.slice(0, 32), token: false },
+  { name: "nøkkelblokk", text: pem(), secret: PEM_LINES.join(""), token: false }
+];
+
+type Wrap = readonly [string, (s: string) => string];
+const WHOLE: ReadonlyArray<Wrap> = [
+  ["parentes", (s) => `(${s})`], ["hakeparentes", (s) => `[${s}]`], ["vinkel", (s) => `<${s}>`], ["klamme", (s) => `{${s}}`], ["bakfnutt", (s) => `\`${s}\``], ["anførsel", (s) => `"${s}"`]
+];
+const SEPARATORS = ["(", ")", "()", "[]", "<>", "{}", "`", ")(", "][", ">`<", NL, " ", "  ", "\t", NBSP, " ( ", `)${NL}(`, cp(0x200d)];
+const cut = (s: string, at: number, sep: string): string => `${s.slice(0, at)}${sep}${s.slice(at)}`;
+const chunks = (s: string, size: number): string[] => Array.from({ length: Math.ceil(s.length / size) }, (_, i) => s.slice(i * size, (i + 1) * size));
+const SPLIT: ReadonlyArray<Wrap> = [
+  ...SEPARATORS.flatMap((sep): Wrap[] => [
+    [`delt tidlig med ${JSON.stringify(sep)}`, (s) => cut(s, 2, sep)],
+    [`delt midt i med ${JSON.stringify(sep)}`, (s) => cut(s, Math.floor(s.length / 2), sep)]
+  ]),
+  ["to parenteser", (s) => `(${s.slice(0, 9)})(${s.slice(9)})`],
+  ["to hakeparenteser", (s) => `[${s.slice(0, 9)}] [${s.slice(9)}]`],
+  ["to bakfnutter", (s) => `\`${s.slice(0, 9)}\` \`${s.slice(9)}\``],
+  ["to klammer", (s) => `{${s.slice(0, 9)}}{${s.slice(9)}}`],
+  ["to vinkler på hver sin linje", (s) => `<${s.slice(0, 9)}>${NL}<${s.slice(9)}>`],
+  ["hvert sjette tegn", (s) => chunks(s, 6).join("()")],
+  ["hvert sjette tegn med bakfnutt", (s) => chunks(s, 6).join("`")]
+];
+const FRAMES: ReadonlyArray<Wrap> = [["alene", (s) => s], ["i en setning", (s) => `se her: ${s} takk`]];
+
+describe("kortet viser aldri mer enn den tidligere rensingen gjorde", () => {
+  it.each(["note", "to", "url"])("der den tidligere rensingen skjulte noe, viser kortet ingen del av hemmeligheten (feltet %s)", (key) => {
+    const failures: string[] = [];
+    let compared = 0;
+    for (const { name, text, secret } of SECRETS) {
+      for (const [wrapName, wrap] of [...WHOLE, ...SPLIT]) {
+        for (const [frameName, frame] of FRAMES) {
+          const value = frame(wrap(text));
+          const old = sanitizeParameterValue(value, BOUND_DETAIL_MAX_CHARS + 1);
+          if (!old.includes("REDACTED")) continue;
+          compared += 1;
+          const card = describeBoundCall({ [key]: value });
+          // Et avslått kort (for eksempel et usynlig tegn i et mottakerfelt) viser ingenting.
+          if (!card.ok) continue;
+          const extra = revealed(card.detail, secret).filter((w) => !joined(old).includes(w));
+          if (extra.length > 0) failures.push(`${name} / ${wrapName} / ${frameName}: ${extra[0]}`);
+        }
+      }
+    }
+    expect(failures).toEqual([]);
+    expect(compared).toBeGreaterThan(300);
+  });
+
+  it("en hemmelighet med gjenkjennelig form skjules også pakket inn eller delt opp med klammer, hakeparenteser, parenteser, vinkler og bakfnutter", () => {
+    const failures: string[] = [];
+    const marks = ["()", "[]", "<>", "{}", "`", ")(", "}{"];
+    for (const { name, text, secret, token } of SECRETS) {
+      if (!token) continue;
+      const half = Math.floor(text.length / 2);
+      const values: ReadonlyArray<readonly [string, string]> = [
+        ...WHOLE.map(([n, w]) => [n, w(text)] as const),
+        ...marks.flatMap((m) => [[`tidlig ${m}`, cut(text, 2, m)] as const, [`midt ${m}`, cut(text, half, m)] as const]),
+        ["biter", chunks(text, 5).join("{}")]
+      ];
+      for (const [how, value] of values) if (revealed(detailOf({ note: value }), secret).length > 0) failures.push(`${name} / ${how}`);
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it("bare hemmeligheten skjules: teksten rundt vises også når den er pakket inn eller delt opp", () => {
+    const lost: string[] = [];
+    for (const { name, text, secret, token } of SECRETS) {
+      if (!token) continue;
+      const half = Math.floor(text.length / 2);
+      for (const [how, wrapped] of [...WHOLE.map(([n, w]) => [n, w(text)] as const), ["midt ()", cut(text, half, "()")] as const, ["midt {}", cut(text, half, "{}")] as const]) {
+        const detail = detailOf({ note: `se her: ${wrapped} takk` });
+        if (!detail.includes("se her: ") || !detail.includes(" takk") || revealed(detail, secret).length > 0) lost.push(`${name} / ${how}`);
+      }
+    }
+    const labelled = detailOf({ note: `se brukernavn(password=${BODY.slice(0, 14)}) videre` });
+    expect(labelled).toContain("videre");
+    expect(labelled).toContain("se brukernavn(");
+    expect(revealed(labelled, BODY.slice(0, 14))).toEqual([]);
+    expect(lost).toEqual([]);
+  });
+
+  it("nøkkelnavn skjules på samme måte som verdier", () => {
+    const [github] = SECRETS;
+    const key = cut(github!.text, 10, "()");
+    const detail = detailOf({ [key]: "v" });
+    expect(revealed(detail, github!.secret)).toEqual([]);
+    expect(detail).toContain("SKJULT:");
+  });
+});
+
+describe("nøkkelblokk der END-linjen er delt", () => {
+  const spaces = [NL, "\t", NBSP, "  ", " ", `${NL}${NL}`];
+  const breaks: ReadonlyArray<readonly [string, string]> = [
+    ...spaces.map((s) => [`mellom ordene: ${JSON.stringify(s)}`, END.replace("PRIVATE KEY", `PRIVATE${s}KEY`)] as const),
+    ...spaces.map((s) => [`inni et ord: ${JSON.stringify(s)}`, END.replace("PRIVATE", `PRIV${s}ATE`)] as const),
+    ["mellom strekene", END.replace("-----END", `---${NL}--END`)],
+    ["etter strekene", END.replace("-----END", `-----${NL}END`)],
+    ["før de siste strekene", END.replace("KEY-----", `KEY${NL}-----`)]
+  ];
+
+  it.each(breaks)("ingen nøkkellinjer vises (%s)", (_how, end) => {
+    const value = `melding${NL}${pem(end)}${NL}hilsen`;
+    const detail = detailOf({ body: value });
+    for (const line of PEM_LINES) expect(revealed(detail, line), line).toEqual([]);
+    expect(joined(detail)).not.toContain(PEM_LINES[2]!);
+    expect(detail).toContain("melding");
+    expect(detail).toContain("hilsen");
+  });
+
+  it("en delt END-linje også når BEGIN-linjen står i klammer eller er delt", () => {
+    for (const begin of [BEGIN.replace("PRIVATE KEY", "PRIVATE (KEY)"), BEGIN.replace("PRIVATE KEY", `PRIVATE${NL}KEY`)]) {
+      const detail = detailOf({ body: pem(END.replace("PRIVATE KEY", `PRIVATE${NL}KEY`), begin) });
+      for (const line of PEM_LINES) expect(revealed(detail, line), begin).toEqual([]);
+    }
+  });
+
+  it("to nøkkelblokker der den andre END-linjen er delt: ingen linjer fra noen av dem vises", () => {
+    const value = j(pem(), NL, "mellomtekst", NL, pem(END.replace("PRIVATE KEY", `PRIVATE${NL}KEY`)));
+    const detail = detailOf({ note: value });
+    expect(revealed(detail, PEM_LINES.join(""))).toEqual([]);
+    expect(detail).not.toContain(PEM_LINES[2]);
+    expect(detail).toContain("mellomtekst");
+  });
+
+  it("uten END-linje skjules hodet og nøkkellinjene, og teksten etter vises", () => {
+    const value = [BEGIN, PEM_LINES[0], PEM_LINES[1], "dette er vanlig tekst etterpå"].join(NL);
+    const detail = detailOf({ body: value });
+    expect(revealed(detail, PEM_LINES[0]!)).toEqual([]);
+    expect(revealed(detail, PEM_LINES[1]!)).toEqual([]);
+    expect(detail).toContain("dette er vanlig tekst etterpå");
+  });
+});
+
+const lineOf = (key: string, detail: string): string => {
+  const found = detail.split("\n").find((l) => l.startsWith(`${key}: `) || l.includes(`(${key}): `));
+  if (found === undefined) throw new Error(`fant ikke linjen for ${key} i:\n${detail}`);
+  return found;
+};
+
+describe("mottaker- og målfelt viser alltid domenet og verten", () => {
+  const word = BODY.slice(0, 14);
+
+  it("et e-postdomene vises selv om resten av adressen skjules", () => {
+    const value = j("password: ", word, "@kunde.example.test");
+    const line = lineOf("to", detailOf({ to: value }));
+    expect(line).toContain("@kunde.example.test");
+    expect(line).toContain("SKJULT:");
+    expect(revealed(line, word)).toEqual([]);
+    expect(lineOf("note", detailOf({ note: value }))).not.toContain("kunde.example");
+  });
+
+  it("verten i en nettadresse vises i mål- og mottakerfelt, også når hele verdien ellers skjules", () => {
+    const value = j("Cookie: sid=", word, " https://vert.example.test/side");
+    for (const key of ["url", "channel"]) {
+      const line = lineOf(key, detailOf({ [key]: value }));
+      expect(line, key).toContain("https://");
+      expect(line, key).toContain("vert.example.test");
+      expect(revealed(line, word), key).toEqual([]);
+    }
+    expect(lineOf("note", detailOf({ note: value }))).not.toContain("vert.example");
+  });
+
+  it("i en liste av mottakere vises hvert domene", () => {
+    const line = lineOf("recipients", detailOf({ recipients: [j("password: ", word, "@en.example.test"), "ola@to.example.test"] }));
+    expect(line).toContain("@en.example.test");
+    expect(line).toContain("ola@to.example.test");
+    expect(revealed(line, word)).toEqual([]);
+  });
+
+  it("et domene eller en vert som ALENE ligner en hemmelighet, vises ikke", () => {
+    const token = j("gh", "p_", BODY.slice(0, 36));
+    for (const value of [`ola@${token}.example.test`, `https://${token}.example.test/side`]) {
+      const line = lineOf("to", detailOf({ to: value }));
+      expect(revealed(line, BODY.slice(0, 36)), value).toEqual([]);
+    }
+  });
+
+  it("merknaden om uvanlige tegn gjelder også et domene som vises ved siden av en skjult del", () => {
+    const line = lineOf("to", detailOf({ to: j("password: ", word, `@${cp(0x430)}pple.example`) }));
+    expect(line).toContain("U+0430");
+    expect(revealed(line, word)).toEqual([]);
+  });
+
+  it("et domene-lignende stykke inne i en skjult del av en nettadresse vises ikke", () => {
+    const line = lineOf("url", detailOf({ url: j("https://app.example.test/x?token=", BODY.slice(0, 20), "@mer.example.test") }));
+    expect(line).toContain("app.example.test");
+    expect(line).not.toContain("mer.example");
+  });
+
+  it("en tvetydig nettadresse med en hemmelighet viser ingen vert", () => {
+    const line = lineOf("url", detailOf({ url: j("https://bank.example.test\\@annen.example.test/x?token=", BODY.slice(0, 26)) }));
+    expect(line).not.toContain("example.test");
+    expect(revealed(line, BODY.slice(0, 26))).toEqual([]);
+  });
+
+  it("delingsfeltene email_address og domain vises som mottakere, med merknad for uvanlige tegn", () => {
+    const domain = `${cp(0x430)}pple.example`;
+    for (const [key, value] of [["email_address", `kari@${domain}`], ["domain", domain]] as const) {
+      const line = lineOf(key, detailOf({ file_id: "f-1", role: "reader", [key]: value }));
+      expect(line.startsWith(`Mottaker (${key}): `), line).toBe(true);
+      expect(line).toContain("U+0430");
+      expect(line).toContain("xn--");
+    }
+    expect(detailOf({ file_id: "f-1", email_address: "kari@example.test" }).split("\n")[0]).toBe("Mottaker (email_address): kari@example.test");
+    const zwj = cp(0x1f468, 0x200d, 0x1f469);
+    expect(describeBoundCall({ email_address: `${zwj}@example.test` })).toEqual({ ok: false, reason: "hidden_characters" });
+  });
+
+  it("domain uten punktum (et situasjonsområde) er ikke en mottaker", () => {
+    expect(detailOf({ domain: "finance", reason: "ferie" })).toContain("domain: finance");
+    expect(detailOf({ domain: "finance" })).not.toContain("Mottaker");
+  });
+});
+
+describe("verdier under en tydelig hemmelighetsnøkkel skjules hele", () => {
+  const value = "Zq7 Rk2 Wm9";
+
+  it.each(["password", "passord", "secret", "client_secret", "api_key", "access_token", "refresh_token", "token", "authorization", "private_key", "apiKey", "clientSecret", "db_password", "x-api-key", "Authorization", "private_key_pem", "password2", "apikey", "privatekey", "token_value"])("%s", (key) => {
+    const detail = detailOf({ [key]: value });
+    expect(detail).toContain(`SKJULT: ${value.length} tegn, sendes uendret`);
+    expect(detail).not.toContain("Zq7");
+    expect(detail).toContain("Skjult på kortet, men sendes uendret:");
+  });
+
+  it("også nøstet, i lister og som tall, med nøklene synlige", () => {
+    const detail = detailOf({ headers: { "X-Api-Key": "Zq7Rk2", accept: "json" }, secret: { navn: "Rk2Wm9", antall: 41276 }, liste: [{ token: ["Wm9Tx4"] }] });
+    for (const part of ["Zq7Rk2", "Rk2Wm9", "41276", "Wm9Tx4"]) expect(detail).not.toContain(part);
+    expect(detail).toContain("accept: json");
+    expect(detail).toContain("navn: ");
+  });
+
+  it("tellere, pagineringsmarkører, sannhetsverdier og tomme verdier vises", () => {
+    const detail = detailOf({ token_count: 12, page_token: "side2", password: "", secret: true, secret_name: "deploy", access_token_expires_at: "2026-12-01" });
+    for (const part of ["token_count: 12", "page_token: side2", 'password: ""', "secret: true", "secret_name: deploy", "access_token_expires_at: 2026-12-01"]) expect(detail).toContain(part);
+    expect(detail).not.toContain("SKJULT");
+  });
+
+  it("merknaden om uvanlige tegn leser aldri en skjult verdi i et mottakerfelt", () => {
+    const detail = detailOf({ to: { token: `ab${cp(0x430)}cdefgh`, navn: "Kari" } });
+    expect(detail).not.toContain("U+0430");
+  });
+
+  it("forhåndsvisningen i sammendraget (når kortet ikke kan vise alt) holder de samme verdiene skjult", () => {
+    const parameters = { token: 4827153960, password: ["Zq7 Rk2"], nested: { api_key: { v: "Wm9 Tx4" } }, zz: "x".repeat(BOUND_DETAIL_MAX_CHARS + 1000) };
+    const summary = summarizeCall({ tool_id: "notes", action: "publish", parameters }, []) as Record<string, JsonValue>;
+    expect(summary["detail"]).toBeNull();
+    const preview = String(summary["parameters_preview"]);
+    for (const part of ["4827153960", "Zq7 Rk2", "Wm9 Tx4"]) expect(preview).not.toContain(part);
+    expect(preview).toContain('"nested":{"api_key":{"v":"REDACTED"}}');
+  });
+});
+
+describe("kortets grense", () => {
+  it("er 8000 tegn: en tekst på 5000 tegn vises hel", () => {
+    expect(BOUND_DETAIL_MAX_CHARS).toBe(8000);
+    const body = "ord og tekst. ".repeat(360);
+    expect(body.length).toBeGreaterThan(5000);
+    expect(detailOf({ to: "a@example.test", body })).toContain(body.trim());
+  });
+});
+
+describe("store verdier maskeres i ett gjennomløp", () => {
+  const token = j("gh", "p_", BODY.slice(0, 36));
+  const url = j("https://u:", "pw", "123456789", "@vert.example.test/a?token=", "z".repeat(30));
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    ["mange nøkkelhoder", `${BEGIN} `.repeat(60_000)],
+    ["mange nettadresser", `${url} `.repeat(20_000)],
+    ["mange funn", `token ${token} slutt${NL}`.repeat(25_000)]
+  ];
+
+  it.each(cases)("%s (over 1 MB) maskeres raskt", (_name, value) => {
+    const started = Date.now();
+    const masks = cardMasks(value);
+    expect(Date.now() - started).toBeLessThan(20_000);
+    expect(masks.hidden.length).toBeGreaterThan(0);
+  }, 180_000);
+});

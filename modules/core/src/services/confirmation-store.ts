@@ -4,8 +4,8 @@ import { canonicalStringify, type ApprovalPromptDenialCode, type IdentityContext
 import { withTenantTransaction } from "../db/pool.ts";
 import { scanForSecrets } from "./secret-scan.ts";
 import { CARD_AMOUNT_KEYS, CARD_RECIPIENT_KEYS, CARD_TARGET_KEYS } from "./card-keys.ts";
-import { CARD_SPACE_MARKS } from "./display-text.ts";
-import { describeBoundCall, orderedParameterKeys, turnIsClean } from "./bound-call-detail.ts";
+import { CARD_HIDDEN_MARKER, CARD_SPACE_MARKS } from "./display-text.ts";
+import { describeBoundCall, isCardSecretKey, orderedParameterKeys, turnIsClean, withoutSecretValues } from "./bound-call-detail.ts";
 import { writeAudit } from "./audit-writer.ts";
 import type { PromptGuardPort } from "./approval-prompt-ledger.ts";
 
@@ -74,7 +74,7 @@ export function summarizeCall(call: CanonicalCall, taintReasons: string[], displ
   // Forhåndsvisning for eieren: hemmeligheter fjernet. Selve godkjenningen er hashen, ikke denne teksten.
   // WP-SECFIX1 (F1-1, L2): nøklene står i den FASTE rekkefølgen kortet ellers bruker (mottaker, mål, beløp, så resten alfabetisk), aldri modellens innsettingsrekkefølge, så et langt felt aldri skjuler et effektbærende felt bak seg.
   // Blir forhåndsvisningen kuttet, SIER sammendraget det (`parameters_preview_truncated`, `omitted_keys`, `parameters_chars`), og `detail` bærer hele den bundne teksten (fra `describeBoundCall`) når den kan vises i sin helhet.
-  const entries = orderedParameterKeys(call.parameters).map((key) => ({ key, text: scanForSecrets(`${JSON.stringify(key)}:${JSON.stringify(call.parameters[key])}`).text }));
+  const entries = orderedParameterKeys(call.parameters).map((key) => ({ key, text: scanForSecrets(`${JSON.stringify(key)}:${JSON.stringify(withoutSecretValues(call.parameters[key]!, isCardSecretKey(key)))}`).text }));
   const fullPreview = `{${entries.map((e) => e.text).join(",")}}`;
   const previewTruncated = fullPreview.length > CARD_PREVIEW_MAX_CHARS;
   const omittedKeys: string[] = [];
@@ -272,8 +272,10 @@ export class ConfirmationStore {
     if (options.context !== undefined) {
       contextJson = JSON.stringify(options.context);
       if (contextJson.length > PROPOSE_CONTEXT_MAX_CHARS) throw new Error("confirmation_context_too_large");
-      // WP-SECFIX31: rådets kontekst bærer kortteksten, der linjeskift og tabulator har egne tegn. De leses som mellomrom, som i originalen.
-      if (scanForSecrets(contextJson.replace(CARD_SPACE_MARKS, " ")).findings.length > 0) throw new Error("confirmation_context_contains_secret");
+      // WP-SECFIX31: rådets kontekst bærer kortteksten, der linjeskift og tabulator har egne tegn (leses som mellomrom, som i originalen) og skjulte deler er merket med bare lengden (merket er ikke en verdi).
+      const card = options.context["bound_parameters_no"];
+      const scanned = typeof card === "string" ? JSON.stringify({ ...options.context, bound_parameters_no: card.replace(CARD_HIDDEN_MARKER, "⟦ ⟧") }) : contextJson;
+      if (scanForSecrets(scanned.replace(CARD_SPACE_MARKS, " ")).findings.length > 0) throw new Error("confirmation_context_contains_secret");
     }
     const fingerprint = callFingerprint(call, who);
     const now = this.now();

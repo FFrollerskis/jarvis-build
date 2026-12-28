@@ -163,7 +163,7 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
         };
       }
       return {
-        message: `${svc}${act} har for lang tekst til at eieren kan se hele handlingen på godkjenningskortet (grensen er ca. 4000 tegn til sammen), så ingen forespørsel er sendt. Prøv én gang til med kortere tekst, eller del opp i flere handlinger.`,
+        message: `${svc}${act} har for lang tekst til at eieren kan se hele handlingen på godkjenningskortet (grensen er ca. 8000 tegn til sammen), så ingen forespørsel er sendt. Prøv én gang til med kortere tekst, eller del opp i flere handlinger.`,
         retry: "with_corrected_parameters"
       };
     case "CONFIRMATION_TOO_COMPLEX_FOR_CARD":

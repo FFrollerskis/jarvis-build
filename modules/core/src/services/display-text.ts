@@ -1,4 +1,4 @@
-import { CARD_AMOUNT_KEYS, CARD_RECIPIENT_KEYS, CARD_TARGET_KEYS } from "./card-keys.ts";
+import { CARD_AMOUNT_KEYS, CARD_RECIPIENT_KEYS, CARD_SHARE_KEYS, CARD_TARGET_KEYS } from "./card-keys.ts";
 import { scanForSecrets, scanSecretSpans } from "./secret-scan.ts";
 
 /**
@@ -128,9 +128,12 @@ function keepUrlHosts(text: string): string {
 }
 // Linjeskift er allerede blitt til mellomrom når dette kjøres (`visibleOnly`), så nøkkellinjene skilles av blanke.
 const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:\s+[A-Za-z0-9+/=]{16,}(?=\s|$))*/g;
-const PEM_END = /-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/;
+/** Hver posisjon der en END-linje begynner (også overlappende), så spørsmålet «finnes en END etter hodet» besvares uten å skanne resten av teksten på nytt for hvert hode. */
+const PEM_END_STARTS = /(?=-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----)/g;
 function neutralizeUnterminatedPem(text: string): string {
-  return text.replace(PEM_BEGIN, (match, offset: number) => (PEM_END.test(text.slice(offset + match.length)) ? match : "REDACTED"));
+  let lastEnd = -1;
+  for (const match of text.matchAll(PEM_END_STARTS)) lastEnd = match.index;
+  return text.replace(PEM_BEGIN, (match, offset: number) => (lastEnd >= offset + match.length ? match : "REDACTED"));
 }
 const redactForCard = (text: string): string => redact(neutralizeUnterminatedPem(keepUrlHosts(text)));
 
@@ -182,6 +185,9 @@ export const cardNote = (text: string): string => `${CARD_NOTE_OPEN}${text}${CAR
 const CARD_MARKS = "⟦⟧⏎␍⇥␣⍽";
 /** Tegnene som står for blanktegn. Skal kortteksten leses av hemmelighetsskanneren på nytt, leses de som mellomrom (ellers limes ord sammen til én «verdi» skanneren aldri så i originalen). */
 export const CARD_SPACE_MARKS = /[⏎␍⇥␣⍽]/g;
+/** Merket på plassen til en skjult del (kun lengden, aldri innholdet). En bokstavelig `⟦` i en verdi vises med kodepunkt, så merket kommer alltid fra kortet. */
+const hiddenMarker = (count: number): string => cardNote(`SKJULT: ${count} tegn, sendes uendret`);
+export const CARD_HIDDEN_MARKER = /⟦SKJULT: \d+ tegn, sendes uendret⟧/g;
 const SPACE_OR_SEPARATOR = /[\p{Zs}\p{Zl}\p{Zp}]/u;
 const OTHER_CATEGORY = /\p{C}/u;
 const COMBINING = /\p{M}/u;
@@ -204,29 +210,60 @@ export interface CardMasks {
   readonly notes: ReadonlyArray<{ readonly at: number; readonly text: string }>;
 }
 
-/** Erstatter skjulte spenn med `x` (samme lengde): skanneren og merknadene skal aldri lese noe som alt er skjult. */
-function blankRanges(text: string, ranges: ReadonlyArray<readonly [number, number]>): string {
-  let out = text;
-  for (const [start, end] of ranges) out = `${out.slice(0, start)}${"x".repeat(end - start)}${out.slice(end)}`;
-  return out;
+type Range = readonly [number, number];
+
+/** Erstatter skjulte spenn (sortert, uten overlapp) med `x` (samme lengde): skanneren og merknadene skal aldri lese noe som alt er skjult. LINEÆR. */
+function blankRanges(text: string, ranges: ReadonlyArray<Range>): string {
+  if (ranges.length === 0) return text;
+  const parts: string[] = [];
+  let last = 0;
+  for (const [start, end] of ranges) {
+    parts.push(text.slice(last, start), "x".repeat(end - start));
+    last = end;
+  }
+  parts.push(text.slice(last));
+  return parts.join("");
 }
 
-/** Mellomromsløp blir ett mellomrom (slik renseren alltid har skannet), med en indeks tilbake til originalen. */
-function flattenSpaces(text: string): { text: string; map: number[] } {
+interface MappedText {
+  readonly text: string;
+  /** Indeks i `text` -> indeks i inndata (`null`: samme indekser). */
+  readonly map: ReadonlyArray<number> | null;
+}
+
+/** Bytter hvert treff av `pattern` med `replacement` (tom streng fjerner), med en indeks tilbake til inndata. LINEÆR. */
+function replaceMapped(text: string, pattern: RegExp, replacement: string): MappedText & { readonly map: ReadonlyArray<number> } {
   let out = "";
   const map: number[] = [];
   let last = 0;
-  for (const match of text.matchAll(SPACE_LIKE)) {
+  for (const match of text.matchAll(pattern)) {
     for (let i = last; i < match.index; i++) map.push(i);
-    map.push(match.index);
-    out += `${text.slice(last, match.index)} `;
+    for (let i = 0; i < replacement.length; i++) map.push(match.index);
+    out += `${text.slice(last, match.index)}${replacement}`;
     last = match.index + match[0].length;
   }
   for (let i = last; i < text.length; i++) map.push(i);
   return { text: out + text.slice(last), map };
 }
 
-function mergeRanges(ranges: Array<readonly [number, number]>): Array<[number, number]> {
+/** Innpakningstegn den tidligere kortrensingen fjernet før skanningen, og klammer: en hemmelighet pakket inn i eller delt opp med dem skjules fortsatt. */
+const WRAPPER_RUNS = /[`[\]()<>{}]+/g;
+const WRAPPER_CHAR = /[`[\]()<>{}]/g;
+
+/**
+ * Teksten slik skanneren får lese den: som skrevet, med mellomromsløp slått sammen, uten innpakningstegnene (også med mellomromsløpene slått sammen) og med dem byttet mot mellomrom. Like tekster skannes én gang.
+ */
+function scanViews(copy: string): MappedText[] {
+  const views: MappedText[] = [{ text: copy, map: null }, replaceMapped(copy, SPACE_LIKE, " ")];
+  const removed = replaceMapped(copy, WRAPPER_RUNS, "");
+  if (removed.text !== copy) {
+    const flat = replaceMapped(removed.text, SPACE_LIKE, " ");
+    views.push(removed, { text: flat.text, map: flat.map.map((i) => removed.map[i]!) }, replaceMapped(copy.replace(WRAPPER_CHAR, " "), SPACE_LIKE, " "));
+  }
+  return views.filter((view, i) => views.findIndex((other) => other.text === view.text) === i);
+}
+
+function mergeRanges(ranges: ReadonlyArray<Range>): Array<[number, number]> {
   const out: Array<[number, number]> = [];
   for (const [start, end] of [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
     const previous = out[out.length - 1];
@@ -236,15 +273,138 @@ function mergeRanges(ranges: Array<readonly [number, number]>): Array<[number, n
   return out;
 }
 
+/** Ligger hele [start, end) i ett av spennene (sortert, uten overlapp)? Binærsøk. */
+function isCovered(merged: ReadonlyArray<Range>, start: number, end: number): boolean {
+  let low = 0;
+  let high = merged.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (merged[mid]![0] <= start) low = mid + 1;
+    else high = mid;
+  }
+  return low > 0 && merged[low - 1]![1] >= end;
+}
+
+/** Spennene uten delene i `keep` (begge sortert, uten overlapp). Ett gjennomløp. */
+function subtractRanges(ranges: ReadonlyArray<Range>, keep: ReadonlyArray<Range>): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  let first = 0;
+  for (const [start, end] of ranges) {
+    while (first < keep.length && keep[first]![1] <= start) first += 1;
+    let from = start;
+    for (let i = first; i < keep.length && keep[i]![0] < end; i++) {
+      if (keep[i]![0] > from) out.push([from, keep[i]![0]]);
+      from = Math.max(from, keep[i]![1]);
+    }
+    if (from < end) out.push([from, end]);
+  }
+  return out;
+}
+
+/** Hvor mange skanninger på rad som kan finne noe nytt før hele verdien skjules. */
+const MASK_ROUNDS = 6;
+
+/** Legger det skanneren finner i hver visning til `hidden`, og skanner på nytt til ingen finner noe mer. `false` = det ble ikke stabilt. */
+function hideScanned(raw: string, hidden: Range[]): boolean {
+  for (let round = 0; round < MASK_ROUNDS; round++) {
+    const merged = mergeRanges(hidden);
+    let added = false;
+    for (const view of scanViews(blankRanges(raw, merged))) {
+      for (const span of scanSecretSpans(view.text)) {
+        const start = view.map === null ? span.start : view.map[span.start]!;
+        const end = view.map === null ? span.end : view.map[span.end - 1]! + 1;
+        if (isCovered(merged, start, end)) continue;
+        hidden.push([start, end]);
+        added = true;
+      }
+    }
+    if (!added) return true;
+  }
+  return false;
+}
+
+// Blanke og innpakningstegn: fjernet herfra leses en delt END-linje likevel som slutten på nøkkelblokken.
+const PEM_NOISE = /[\s`[\]()<>{}]+/g;
+const PEM_END_JOINED = /-----END[A-Z0-9]{0,40}PRIVATEKEY-----/g;
+
+/** Nøkkelblokker: med en END-linje etter hodet (også delt over linjer, mellomrom eller tabulator) skjules hele blokken, uten en skjules hodet og nøkkellinjene. LINEÆR. */
+function privateKeyRanges(text: string): Range[] {
+  const joined = replaceMapped(text, PEM_NOISE, "");
+  const ends = Array.from(joined.text.matchAll(PEM_END_JOINED), (match) => [joined.map[match.index]!, joined.map[match.index + match[0].length - 1]! + 1] as const);
+  const out: Range[] = [];
+  let next = 0;
+  for (const match of text.matchAll(PEM_BEGIN)) {
+    while (next < ends.length && ends[next]![0] <= match.index) next += 1;
+    const header = match.index + match[0].length;
+    out.push([match.index, next < ends.length ? Math.max(header, ends[next]![1]) : header]);
+  }
+  return out;
+}
+
+/** Det leseren ser rundt de skjulte delene, med en plassholder skanneren aldri regner som en hemmelighet på plassen deres. */
+function visibleAround(raw: string, hidden: ReadonlyArray<Range>): string {
+  const parts: string[] = [];
+  let last = 0;
+  for (const [start, end] of hidden) {
+    const quote = raw[start - 1];
+    parts.push(raw.slice(last, start), (quote === '"' || quote === "'") && raw[end] === quote ? "***" : " *** ");
+    last = end;
+  }
+  parts.push(raw.slice(last));
+  // En bokstavelig «[REDACTED:» i verdien er tekst, ikke en redigering.
+  return parts.join("").replace(/\[REDACTED:/g, "[x:");
+}
+
+/** Domenet i en e-postadresse, fra og med «@». */
+const EMAIL_DOMAIN = /(?<=[\p{L}\p{N}._%+-])@((?:[\p{L}\p{N}-]+\.)+(?:xn--[\p{L}\p{N}-]+|\p{L}{2,}))(?![\p{L}\p{N}_-])/gu;
+
+/** Delene av en nettadresse foran stien: slutten på skjemaet, starten på verten (etter en eventuell påloggingsdel) og slutten på verten. */
+function authorityOf(token: string): { authorityStart: number; hostStart: number; authorityEnd: number } {
+  const authorityStart = token.indexOf("://") + 3;
+  const tail = token.slice(authorityStart).search(/[/?#]/);
+  const authorityEnd = tail === -1 ? token.length : authorityStart + tail;
+  const at = token.lastIndexOf("@", authorityEnd - 1);
+  return { authorityStart, hostStart: at >= authorityStart ? at + 1 : authorityStart, authorityEnd };
+}
+
+/** Spennene som viser hvor noe går: skjema og vert i hver entydige nettadresse og domenet i hver e-postadresse, unntatt der verten eller domenet ALENE treffer skanneren. */
+function destinationRanges(raw: string): Range[] {
+  const keep: Range[] = [];
+  const urls: Range[] = [];
+  const clean = (text: string): boolean => scanForSecrets(text).findings.length === 0;
+  for (const match of raw.matchAll(URL_TOKEN)) {
+    const token = match[0];
+    const offset = match.index;
+    urls.push([offset, offset + token.length]);
+    if (unambiguousUrl(token) === null) continue;
+    const { authorityStart, hostStart, authorityEnd } = authorityOf(token);
+    if (clean(token.slice(hostStart, authorityEnd))) keep.push([offset, offset + authorityStart], [offset + hostStart, offset + authorityEnd]);
+  }
+  let url = 0;
+  for (const match of raw.matchAll(EMAIL_DOMAIN)) {
+    while (url < urls.length && urls[url]![1] <= match.index) url += 1;
+    // Inne i en nettadresse gjelder vertsregelen over, aldri e-postmønsteret.
+    if (url < urls.length && urls[url]![0] <= match.index) continue;
+    if (clean(match[1]!)) keep.push([match.index, match.index + match[0].length]);
+  }
+  return mergeRanges(keep);
+}
+
+export interface CardMaskOptions {
+  /** Mottaker- og målfelt: et e-postdomene og en URL-vert vises alltid, med mindre domenet eller verten alene treffer skanneren. */
+  readonly keepDestinations?: boolean;
+}
+
 /**
  * Hva kortet skjuler i en verdi. Samme regler som før (WP-SECFIX1 F11 og fiksrunde 2), men som spenn i originalen i stedet for en omskrevet tekst:
  *  - en nettadresse med en hemmelighet beholder skjema og vert; påloggingsdelen og alt etter det første tegnet etter verten skjules. Er adressen ikke entydig, skjules hele.
- *  - et nøkkelhode uten slutt skjuler hodet og nøkkellinjene, ikke resten av feltet;
- *  - ellers det hemmelighetsskanneren treffer, lest både som skrevet og med mellomromsløp slått sammen.
+ *  - en nøkkelblokk skjules (se `privateKeyRanges`);
+ *  - ellers det hemmelighetsskanneren treffer i noen av lesningene (`scanViews`), til ingen finner noe mer;
+ *  - ville den tidligere rensingen (`sanitizeParameterValue`) fortsatt skjult noe i det som står igjen, skjules hele verdien.
  */
-export function cardMasks(raw: string): CardMasks {
-  const hidden: Array<readonly [number, number]> = [];
-  const notes: Array<{ at: number; text: string; host: readonly [number, number] }> = [];
+export function cardMasks(raw: string, options: CardMaskOptions = {}): CardMasks {
+  const hidden: Range[] = [];
+  const notes: Array<{ at: number; text: string; host: Range }> = [];
   for (const match of raw.matchAll(URL_TOKEN)) {
     const token = match[0];
     const offset = match.index;
@@ -254,26 +414,23 @@ export function cardMasks(raw: string): CardMasks {
       hidden.push([offset, offset + token.length]);
       continue;
     }
-    const authorityStart = token.indexOf("://") + 3;
-    const tail = token.slice(authorityStart).search(/[/?#]/);
-    const authorityEnd = tail === -1 ? token.length : authorityStart + tail;
-    const at = token.lastIndexOf("@", authorityEnd - 1);
-    const hostStart = at >= authorityStart ? at + 1 : authorityStart;
-    if (at > authorityStart) hidden.push([offset + authorityStart, offset + at]);
+    const { authorityStart, hostStart, authorityEnd } = authorityOf(token);
+    if (hostStart > authorityStart + 1) hidden.push([offset + authorityStart, offset + hostStart - 1]);
     if (token.slice(hostStart, authorityEnd) !== url.host) notes.push({ at: offset + authorityEnd, text: `vert: ${url.host}`, host: [offset + hostStart, offset + authorityEnd] });
     if (authorityEnd + 1 < token.length) hidden.push([offset + authorityEnd + 1, offset + token.length]);
   }
-  for (const match of blankRanges(raw, mergeRanges(hidden)).matchAll(PEM_BEGIN)) {
-    const end = match.index + match[0].length;
-    if (!PEM_END.test(raw.slice(end))) hidden.push([match.index, end]);
+  for (const range of privateKeyRanges(blankRanges(raw, mergeRanges(hidden)))) hidden.push(range);
+  const stable = hideScanned(raw, hidden);
+  let merged = mergeRanges(hidden);
+  if (!stable || cardWouldRedact(visibleAround(raw, merged))) merged = raw.length > 0 ? [[0, raw.length]] : [];
+  if (options.keepDestinations === true && merged.length > 0) merged = subtractRanges(merged, destinationRanges(raw));
+  // En vert som selv er (delvis) skjult gjentas aldri i en merknad. Begge listene er sortert: ett gjennomløp.
+  let range = 0;
+  const shownNotes: Array<{ at: number; text: string }> = [];
+  for (const note of notes) {
+    while (range < merged.length && merged[range]![1] <= note.host[0]) range += 1;
+    if (range === merged.length || merged[range]![0] >= note.host[1]) shownNotes.push({ at: note.at, text: note.text });
   }
-  const copy = blankRanges(raw, mergeRanges(hidden));
-  for (const span of scanSecretSpans(copy)) hidden.push([span.start, span.end]);
-  const flat = flattenSpaces(copy);
-  if (flat.text !== copy) for (const span of scanSecretSpans(flat.text)) hidden.push([flat.map[span.start]!, flat.map[span.end - 1]! + 1]);
-  const merged = mergeRanges(hidden);
-  // En vert som selv er (delvis) skjult gjentas aldri i en merknad.
-  const shownNotes = notes.filter((note) => !merged.some(([start, end]) => start < note.host[1] && end > note.host[0])).map(({ at, text }) => ({ at, text }));
   return { hidden: merged, notes: shownNotes };
 }
 
@@ -324,7 +481,7 @@ export function renderCardText(raw: string, options: CardTextOptions = {}): Card
     const skip = hidden[range];
     if (skip !== undefined && i >= skip[0]) {
       const count = Array.from(raw.slice(skip[0], skip[1])).length;
-      out += cardNote(`SKJULT: ${count} tegn, sendes uendret`);
+      out += hiddenMarker(count);
       hiddenChars += count;
       afterMark = true;
       range += 1;
@@ -459,7 +616,7 @@ export function findCardCharacterProblem(value: unknown): CardCharacterProblem |
     if (typeof v === "object" && v !== null) {
       for (const k of Object.keys(v)) {
         if (!stringIsVisible(k, true)) return "hidden_characters";
-        const strict = noJoiner || (depth === 0 && (CARD_RECIPIENT_KEYS.includes(k) || CARD_TARGET_KEYS.includes(k) || CARD_AMOUNT_KEYS.includes(k)));
+        const strict = noJoiner || (depth === 0 && (CARD_RECIPIENT_KEYS.includes(k) || CARD_TARGET_KEYS.includes(k) || CARD_AMOUNT_KEYS.includes(k) || CARD_SHARE_KEYS.includes(k)));
         const problem = walk((v as Record<string, unknown>)[k], depth + 1, strict);
         if (problem !== null) return problem;
       }
