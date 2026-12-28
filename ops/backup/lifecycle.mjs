@@ -7,6 +7,7 @@
  *   catalog show     --out DIR [--state-dir DIR] [--json]                          restore-punktene og siste kjente gode sett (leser kun)
  *   offsite-retention plan   --out DIR [--state-dir DIR] [--json]                  viser hvilke off-site-sett som VILLE blitt slettet (sletter aldri)
  *   offsite-retention apply  --out DIR [--state-dir DIR] [--json]                  sletter dem (høyst taket, eldste først, aldri vernede) etter at nyeste fjernsett er verifisert
+ *   key-check        --out DIR [--state-dir DIR] [--json]                          nøkkelhygiene: ligger privatnøkkelen sammen med backupene? er settene kryptert til riktig mottaker? (leser kun)
  *
  * Off-site-retensjonen krever JARVIS_BACKUP_OFFSITE_RETAIN_DAYS (og en off-site-adapter); uten den gjøres ingenting.
  *
@@ -21,6 +22,7 @@ import { pathToFileURL } from "node:url";
 import { CATALOG_FILE, headProblem, localFacts, openCatalogRecorder, readCatalog, rebuildCatalog, restorePoints, verifyCatalog } from "./lib/catalog.mjs";
 import { loadScheduleConfig } from "./lib/config.mjs";
 import { ConfigError } from "./lib/env.mjs";
+import { runKeyCheck } from "./lib/key-hygiene.mjs";
 import { acquireLock } from "./lib/lock.mjs";
 import { offsiteRetentionSection, runOffsiteRetention } from "./lib/offsite-retention.mjs";
 import { createOffsiteSink, prepareSetForOffsite } from "./lib/offsite.mjs";
@@ -37,9 +39,10 @@ const SPEC = Object.freeze({
   "catalog verify": { value: BASE_FLAGS, bool: ["json", "verbose"] },
   "catalog show": { value: BASE_FLAGS, bool: ["json", "verbose"] },
   "offsite-retention plan": { value: BASE_FLAGS, bool: ["json", "verbose"] },
-  "offsite-retention apply": { value: BASE_FLAGS, bool: ["json", "verbose"] }
+  "offsite-retention apply": { value: BASE_FLAGS, bool: ["json", "verbose"] },
+  "key-check": { value: BASE_FLAGS, bool: ["json", "verbose"] }
 });
-const USAGE = "usage: lifecycle.mjs catalog rebuild|verify|show | offsite-retention plan|apply --out DIR ... (se filhodet)";
+const USAGE = "usage: lifecycle.mjs catalog rebuild|verify|show | offsite-retention plan|apply | key-check --out DIR ... (se filhodet)";
 
 const print = (value) => console.log(JSON.stringify(value, null, 2));
 const report = (command, exitCode, body) => {
@@ -162,7 +165,26 @@ async function offsiteRetention(command, mode, ctx) {
   });
 }
 
+/** Nøkkelhygiene (kun lesing). Exit: 0 alt i orden · 2 nøkkel funnet/feil mottaker · 4 kan ikke avgjøres. Utdata: lukkede ord og tall, aldri stier/navn/innhold. */
+async function keyCheck(ctx) {
+  const { config, env, redact, injected } = ctx;
+  const locations = [{ location: "backup", dir: config.out }];
+  if (config.stateDir !== config.out) locations.push({ location: "state", dir: config.stateDir });
+  if (config.exportDir !== null) locations.push({ location: "export", dir: config.exportDir });
+  const localSink = config.offsite?.adapter === "local";
+  if (localSink) locations.push({ location: "offsite_local", dir: config.offsite.dir });
+  const remoteSink = config.offsite !== null && !localSink ? injected.sink ?? createOffsiteSink(config.offsite, { redact, sourceDir: config.out }) : null;
+  const result = await runKeyCheck({
+    locations, remoteSink, unreadableOffsite: config.offsiteError !== null, identityFile: config.verify.identityFile,
+    recipient: env.JARVIS_BACKUP_AGE_RECIPIENT, sets: completeSets(ctx)
+  });
+  const bad = result.key_colocation === "detected" || result.recipient_check === "mismatch";
+  const open = result.key_colocation === "unknown" || result.recipient_check === "unknown";
+  return report("key-check", bad ? EXIT.CHECK_FAILED : open ? EXIT.UNKNOWN : EXIT.OK, result);
+}
+
 const COMMANDS = Object.freeze({
+  "key-check": keyCheck,
   "catalog rebuild": catalogRebuild,
   "catalog verify": catalogVerify,
   "catalog show": catalogShow,
@@ -171,8 +193,9 @@ const COMMANDS = Object.freeze({
 });
 
 export async function main(argv = process.argv.slice(2), env = process.env, injected = {}) {
-  const [group, sub, ...rest] = argv;
-  const command = `${group} ${sub}`;
+  const single = argv[0] === "key-check"; // eneste kommando uten underkommando
+  const command = single ? "key-check" : `${argv[0]} ${argv[1]}`;
+  const rest = argv.slice(single ? 1 : 2);
   try {
     if (!Object.hasOwn(COMMANDS, command)) {
       console.error(USAGE);

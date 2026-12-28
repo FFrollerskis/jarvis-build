@@ -2,12 +2,13 @@
 # Backup-livssyklus på NAS-en (OPS2b). KUN eier-startet - ingen Jarvis-komponent kaller dette skriptet.
 #   ops/backup/nas-lifecycle.sh <backup-mappe> catalog rebuild|verify|show [flagg ...]
 #   ops/backup/nas-lifecycle.sh <backup-mappe> offsite-retention plan|apply [flagg ...]
+#   ops/backup/nas-lifecycle.sh <backup-mappe> key-check [flagg ...]
 # Samme innlesing av .env som nas-schedule.sh, men KUN JARVIS_BACKUP_* (ingen DB-passord eller andre hemmeligheter: disse kommandoene trenger ikke databasen).
 # Den OFFENTLIGE age-nøkkelen leses fra ~/.jarvis-backup-recipient (privatnøkkelen skal IKKE finnes på NAS-en). Miljøet vinner over .env.
 # Exit-koder: se ops/backup/lifecycle.mjs (0 ok · 1 konfig · 2 kontrollen feilet · 3 opptatt · 4 kan ikke avgjøres).
 set -euo pipefail
 
-usage() { echo "bruk: nas-lifecycle.sh <backup-mappe> catalog rebuild|verify|show | offsite-retention plan|apply [flagg ...]" >&2; exit 1; }
+usage() { echo "bruk: nas-lifecycle.sh <backup-mappe> catalog rebuild|verify|show | offsite-retention plan|apply | key-check [flagg ...]" >&2; exit 1; }
 [ $# -ge 2 ] || usage
 OUT_DIR="$1"
 CMD="$2"
@@ -63,8 +64,11 @@ case "$CMD" in
     fi
     exec node "$HERE/lifecycle.mjs" offsite-retention "$SUB" --out "$OUT_DIR" "$@"
     ;;
+  key-check)
+    exec node "$HERE/lifecycle.mjs" key-check --out "$OUT_DIR" "$@"
+    ;;
   *)
-    echo "ukjent kommando: $CMD (catalog|offsite-retention)" >&2
+    echo "ukjent kommando: $CMD (catalog|offsite-retention|key-check)" >&2
     exit 1
     ;;
 esac

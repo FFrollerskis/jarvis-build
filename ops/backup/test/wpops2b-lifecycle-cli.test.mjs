@@ -234,6 +234,15 @@ describe("nas-lifecycle.sh", () => {
     expect(log).toContain(`JARVIS_AGE_BIN=${join(root, "ops/backup/age-docker.sh")}\n`);
   });
 
+  it("key-check: videresendes med --out; uten underkommando; JARVIS_BACKUP_-variabler følger med, hemmeligheter ikke", () => {
+    const { root, seen, run } = setup({ env: "JARVIS_BACKUP_VERIFY_IDENTITY_FILE=/x/id.txt\nJARVIS_DB_ADMIN_PASSWORD=skal-ikke-videre\n" });
+    expect(run([join(root, "b"), "key-check", "--json"]).status).toBe(0);
+    const log = readFileSync(seen, "utf8");
+    expect(log).toContain(`ARGS:${join(root, "ops/backup/lifecycle.mjs")} key-check --out ${join(root, "b")} --json`);
+    expect(log).toContain("JARVIS_BACKUP_VERIFY_IDENTITY_FILE=/x/id.txt\n");
+    expect(log).not.toContain("skal-ikke-videre");
+  });
+
   it("feilbruk = exit 1 uten å starte noe: manglende argumenter, ukjent kommando, manglende .env", () => {
     const { root, seen, run } = setup();
     for (const args of [[], [join(root, "b")], [join(root, "b"), "slett-alt"], [join(root, "b"), "catalog"], [join(root, "b"), "offsite-retention"]]) {

@@ -268,6 +268,9 @@ function pruneNonAge(dir) {
   for (const n of readdirSync(dir)) if (!AGE_FILE.test(n)) rmSync(join(dir, n), { recursive: true, force: true });
 }
 
+/** `parseLsjson` leser høyst så mange oppføringer; en rekursiv listing på grensen regnes som avkuttet. */
+export const LSJSON_MAX_ENTRIES = 5000;
+
 export function parseLsjson(stdout) {
   let arr;
   try {
@@ -276,7 +279,7 @@ export function parseLsjson(stdout) {
     throw new OffsiteError("offsite_failed", "rclone lsjson ga ugyldig JSON");
   }
   if (!Array.isArray(arr)) throw new OffsiteError("offsite_failed", "rclone lsjson ga uventet format");
-  return arr.slice(0, 5000).map((e) => ({
+  return arr.slice(0, LSJSON_MAX_ENTRIES).map((e) => ({
     name: String(e?.Name ?? e?.Path ?? ""),
     isDir: e?.IsDir === true,
     size: Number.isInteger(e?.Size) ? e.Size : -1,
@@ -354,6 +357,15 @@ class RcloneSink {
     return compareRemoteListing(prepared, parseLsjson(res.stdout));
   }
 
+  /** OPS2b A6 (kun lesing): filnavnene i hele målet (rekursivt) til nøkkelhygiene-sjekken. NOT VERIFIED mot en ekte rclone. */
+  async listNames() {
+    const res = await this.deps.run("rclone", ["lsjson", "-R", "--no-modtime", "--no-mimetype", this.config.remote], { timeoutMs: this.config.timeoutMs });
+    if (res.code === 3) return { names: [], truncated: false };
+    this.deps.check(res, "rclone lsjson -R");
+    const entries = parseLsjson(res.stdout);
+    return { names: entries.filter((e) => !e.isDir).map((e) => e.name.split("/").at(-1)), truncated: res.truncated === true || entries.length >= LSJSON_MAX_ENTRIES };
+  }
+
   /** OPS2b A2 (kun off-site-retensjonen). Et sett som alt er borte (exit 3) er ikke en feil: `removed: false`. */
   async remove(name) {
     if (!SET_NAME_RE.test(name)) throw ineligible("ugyldig settnavn");
@@ -425,6 +437,18 @@ class RsyncSshSink {
       if (m) names.push(String(m[1]));
     }
     return names.sort();
+  }
+
+  /** OPS2b A6 (kun lesing): filnavnene rekursivt til nøkkelhygiene-sjekken. NOT VERIFIED mot en ekte rsync/ssh. */
+  async listNames() {
+    const res = await this.deps.run("rsync", ["--list-only", "-r", "-e", this.ssh, "--timeout=60", "--", `${this.config.target.spec}/`], { timeoutMs: this.config.timeoutMs });
+    this.deps.check(res, "rsync --list-only -r");
+    const names = [];
+    for (const line of res.stdout.split("\n")) {
+      const m = /^-\S+\s+[\d,.]+\s+\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}\s+(.+?)\s*$/.exec(line);
+      if (m) names.push(String(m[1]).split("/").at(-1));
+    }
+    return { names, truncated: res.truncated === true };
   }
 
   async push(prepared) {

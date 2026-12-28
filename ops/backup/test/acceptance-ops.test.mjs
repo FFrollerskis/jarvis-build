@@ -32,6 +32,15 @@ rc=0; [ -f "${fx}/$cmd.rc" ] && rc="$(cat "${fx}/$cmd.rc")"
 exit "$rc"
 `);
   chmodSync(join(root, "ops/backup/nas-schedule.sh"), 0o755);
+  // nas-lifecycle.sh-stub (O09): svarer med fixtures/key-check.json og exit-kode fra fixtures/key-check.rc
+  writeFileSync(join(root, "ops/backup/nas-lifecycle.sh"), `#!/usr/bin/env bash
+echo "$*" >> "${fx}/calls.log"
+[ -f "${fx}/key-check.json" ] && cat "${fx}/key-check.json"
+[ -f "${fx}/key-check.err" ] && cat "${fx}/key-check.err" >&2
+rc=0; [ -f "${fx}/key-check.rc" ] && rc="$(cat "${fx}/key-check.rc")"
+exit "$rc"
+`);
+  chmodSync(join(root, "ops/backup/nas-lifecycle.sh"), 0o755);
   // schedule.mjs-stub (drill/report): tick skriver kvitteringen i --out og svarer; status svarer med fixture.
   writeFileSync(join(root, "ops/backup/schedule.mjs"), `
 import { readFileSync, writeFileSync, existsSync, appendFileSync } from "node:fs";
@@ -85,7 +94,7 @@ describe("acceptance-ops.sh", () => {
     const t = tree();
     const nas = t.run(["nas"], { JARVIS_ACCEPTANCE_DRY_RUN: "1" });
     expect(nas.status).toBe(0);
-    for (const id of ["O01_scheduled_backup", "O02_set_encrypted", "O03_offsite_copy", "O04_heartbeat_received", "O05_status_export", "O06_api_sees_status", "O07_api_uptime_heartbeat", "O08_rpo"]) expect(nas.stdout).toContain(id);
+    for (const id of ["O01_scheduled_backup", "O02_set_encrypted", "O03_offsite_copy", "O04_heartbeat_received", "O05_status_export", "O06_api_sees_status", "O07_api_uptime_heartbeat", "O08_rpo", "O09_key_not_colocated"]) expect(nas.stdout).toContain(id);
     const drill = t.run(["drill"], { JARVIS_ACCEPTANCE_DRY_RUN: "1" });
     for (const id of ["D01_restore_verify", "D02_rto", "D03_rpo", "D04_report_for_nas"]) expect(drill.stdout).toContain(id);
     expect(nas.calls + drill.calls).toBe("");
@@ -104,6 +113,7 @@ describe("acceptance-ops.sh", () => {
     t.put("offsite-check.json", { configured: true, ok: true, adapter: "local", verification: "sha256", files: 5, bytes: 4096 });
     t.put("docker.exec", "READABLE\n");
     t.put("docker.logs", '{"msg":"uptime_heartbeat_started","host":"hc.example"}\n');
+    t.put("key-check.json", { command: "key-check", ok: true, exit_code: 0, key_colocation: "none", detected_in: [], coverage: "FULL", recipient_check: "match" });
     const r = t.run(["nas", dir], { JARVIS_RPO_TARGET_HOURS: "30" });
     expect(r.stdout).toMatch(/O01_scheduled_backup\s+PASS/);
     expect(r.stdout).toMatch(/O02_set_encrypted\s+PASS/);
@@ -113,10 +123,42 @@ describe("acceptance-ops.sh", () => {
     expect(r.stdout).toMatch(/O06_api_sees_status\s+PASS/);
     expect(r.stdout).toMatch(/O07_api_uptime_heartbeat\s+PASS/);
     expect(r.stdout).toMatch(/O08_rpo\s+PASS.*24\.25/);
+    expect(r.stdout).toMatch(/O09_key_not_colocated\s+PASS.*FULL.*match/);
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.calls).toContain(`${dir} tick --force-backup --json --roles backup,offsite`);
+    expect(r.calls).toContain(`${dir} key-check --json`);
     expect(r.evidenceFiles).toHaveLength(1);
-    expect(readFileSync(join(r.evidence, r.evidenceFiles[0]), "utf8")).toContain("PASS=8 FAIL=0");
+    expect(readFileSync(join(r.evidence, r.evidenceFiles[0]), "utf8")).toContain("PASS=9 FAIL=0");
+  });
+
+  it("nas: O09 - funnet privatnøkkel eller feil mottaker = FAIL, kan ikke avgjøres = UNKNOWN (aldri en stille PASS)", () => {
+    const t = tree();
+    const dir = join(t.root, "backups");
+    mkdirSync(dir);
+    const set = makeSet(dir, hoursAgo(NOW, 0.01));
+    t.put("tick.json", { exit_code: 0, outcome: "ok", actions: ["backup", "offsite"], failed: [], newest_set: set.name });
+    t.put("status.json", statusFixture(set.name));
+    t.put("offsite-check.json", { configured: true, ok: true, adapter: "local", verification: "sha256", files: 5, bytes: 4096 });
+    t.put("docker.exec", "READABLE\n");
+    t.put("docker.logs", '{"msg":"uptime_heartbeat_started","host":"hc.example"}\n');
+    const answer = (body, rc) => {
+      t.put("key-check.json", body);
+      t.put("key-check.rc", String(rc));
+      return t.run(["nas", dir], { JARVIS_RPO_TARGET_HOURS: "30" });
+    };
+    const found = answer({ key_colocation: "detected", detected_in: ["backup", "export"], coverage: "FULL", recipient_check: "match" }, 2);
+    expect(found.stdout).toMatch(/O09_key_not_colocated\s+FAIL.*backup,export/);
+    expect(found.status).toBe(1);
+    const wrong = answer({ key_colocation: "none", detected_in: [], coverage: "FULL", recipient_check: "mismatch" }, 2);
+    expect(wrong.stdout).toMatch(/O09_key_not_colocated\s+FAIL.*nøkkelbytte/);
+    expect(wrong.status).toBe(1);
+    const unknown = answer({ key_colocation: "unknown", detected_in: [], coverage: "PARTIAL", recipient_check: "unknown" }, 4);
+    expect(unknown.stdout).toMatch(/O09_key_not_colocated\s+UNKNOWN/);
+    expect(unknown.status).toBe(3);
+    const silent = answer("", 1); // ingen JSON i det hele tatt
+    expect(silent.stdout).toMatch(/O09_key_not_colocated\s+UNKNOWN/);
+    const partial = answer({ key_colocation: "none", detected_in: [], coverage: "PARTIAL", recipient_check: "match" }, 0);
+    expect(partial.stdout).toMatch(/O09_key_not_colocated\s+PASS.*PARTIAL/);
   });
 
   it("nas: ikke satt opp (off-site, heartbeat, eksport, API) er IKKE bestått - exit 3 med NOT_CONFIGURED, aldri en stille grønn", () => {
