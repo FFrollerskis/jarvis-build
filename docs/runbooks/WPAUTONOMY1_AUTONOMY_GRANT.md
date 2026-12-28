@@ -34,12 +34,9 @@ Parametrene bestemmer hvor handlingen skriver: `business.create_followup` og `bu
 
 ## 2. Forutsetning (bindende)
 
-`JARVIS_CONTROL_AUTONOMY_GRANT` krever `JARVIS_CONTROL_AUTONOMY_REVOKE=on` og kanalbindingen (`JARVIS_STEPUP_CHANNEL_BINDING=enforce`):
+`JARVIS_CONTROL_AUTONOMY_GRANT` krever `JARVIS_CONTROL_AUTONOMY_REVOKE=on` og kanalbindingen: sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce`. Uten `enforce` har flagget INGEN effekt (handlingene og knappen finnes ikke), og årsaken `stepup_binding_not_enforced` vises i `/infra/status`, Telegram-`/status` og oppstartsloggen. Det gamle forbeholdet om at kanalen er en påstand fra klienten er lukket av WP-S1 (`docs/runbooks/WPS1_STEPUP_CHANNEL_BINDING.md`); hele rekken er `NOT VERIFIED` på NAS.
 
-* Uten `enforce` har flagget INGEN effekt (handlingene og knappen finnes ikke), og årsaken `stepup_binding_not_enforced` vises i `/infra/status`, Telegram-`/status` og oppstartsloggen.
-* I `enforce` uten `REVOKE=on` nekter api å starte (`JARVIS_CONTROL_AUTONOMY_GRANT=on krever JARVIS_CONTROL_AUTONOMY_REVOKE=on`): det som kan gis, skal kunne trekkes tilbake i samme flate.
-
-Med GRANT av (REVOKE på) er tilbakekallets revisjonsrad, tekster og knapp uendret fra før flagget fantes (kun regelen i §1.2 gjelder i tillegg). Det gamle forbeholdet om at kanalen er en påstand fra klienten er lukket av WP-S1 (`docs/runbooks/WPS1_STEPUP_CHANNEL_BINDING.md`); hele rekken er `NOT VERIFIED` på NAS.
+I `enforce` uten `REVOKE=on` nekter api å starte (`JARVIS_CONTROL_AUTONOMY_GRANT=on krever JARVIS_CONTROL_AUTONOMY_REVOKE=on`): det som kan gis, skal kunne trekkes tilbake i samme flate. Med GRANT av (REVOKE på) er tilbakekallets revisjonsrad, tekster og knapp uendret fra før flagget fantes (kun regelen i §1.2 gjelder i tillegg).
 
 ## 3. Aktivering
 
