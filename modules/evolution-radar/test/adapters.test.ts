@@ -188,6 +188,12 @@ describe("OSV-adapteren", () => {
     });
   }
 
+  it("et dokument over størrelsestaket (200 000 tegn) avvises før parsing, også for pakkeregisteret", () => {
+    const padded = `[${" ".repeat(200_000)}]`;
+    for (const adapter of [osvJsonAdapter, registryJsonAdapter]) expect(timed(adapter, padded).error).toBe("too_large");
+    expect(timed(osvJsonAdapter, `[${" ".repeat(199_000)}]`).error).toBeNull();
+  });
+
   it("grenser: høyst 100 elementer, resten merkes avkortet", () => {
     const many = Array.from({ length: 300 }, (_, i) => ({ id: `GHSA-${i}-aaaa-bbbb` }));
     const r = timed(osvJsonAdapter, JSON.stringify(many));

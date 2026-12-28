@@ -60,8 +60,8 @@ export interface RadarSaveInput {
 }
 
 export type RadarSaveOutcome =
-  /** Skanneren fant en hemmelighet: ingen rad (kun revisjon). */
-  | { readonly kind: "secret" }
+  /** Skanneren fant en hemmelighet: ingen rad (kun revisjon). Er hemmeligheten i selve kildenavnet, brukes navnet verken i revisjonen eller i sluket. */
+  | { readonly kind: "secret"; readonly source_name_clean: boolean }
   | { readonly kind: "inserted"; readonly item_id: string; readonly superseded: number }
   /** Et lagret element motsier nå primærkilden: erstattet av en karantenerad. */
   | { readonly kind: "replaced"; readonly item_id: string }
@@ -110,7 +110,7 @@ export async function saveRadarElement(pool: pg.Pool, tenantId: string, input: R
   if (scanned.findings.length > 0) {
     const nameIsClean = scanStructuredForSecrets(item.source_name).findings.length === 0;
     await inTenant(pool, tenantId, (client) => auditQuarantine(client, tenantId, "secret_detected", { radar_kind: item.radar_kind, source_format: item.source_format, ...(nameIsClean ? { source_name: item.source_name } : {}) }));
-    return { kind: "secret" };
+    return { kind: "secret", source_name_clean: nameIsClean };
   }
   return inTenant(pool, tenantId, async (client): Promise<RadarSaveOutcome> => {
     const auditPayload = (itemId: string): Record<string, unknown> => ({ item_id: itemId, source_name: item.source_name, radar_kind: item.radar_kind, source_format: item.source_format, findings: [...item.findings] });

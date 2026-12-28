@@ -204,21 +204,45 @@ describe("WP-EV3 flyt: flagg PÅ - kilde til rapport", () => {
     expect((await audits()).map((a) => a.reason)).toEqual(["injection_pattern", "primary_mismatch", "secret_detected", "secret_detected"]);
   });
 
+  const subset = (names: readonly string[], persistence: NonNullable<ReturnType<typeof radarPersistenceOrExit>>) =>
+    createRadarState(
+      { JARVIS_RADAR_SOURCES: JSON.stringify((JSON.parse(SOURCES) as Array<{ name: string }>).filter((s) => names.includes(s.name))) },
+      { lookupImpl: PUBLIC, fetchImpl: fetchPages, now: () => NOW },
+      persistence
+    );
+  /** Kun rene kilder (ingen karantene eller feil), så «ATTENTION» bare kan komme fra lageret. */
+  const cleanRadar = (persistence: NonNullable<ReturnType<typeof radarPersistenceOrExit>>) => subset(["Primær", "Modellblogg"], persistence);
+  const realPersistence = () => radarPersistenceOrExit({ JARVIS_EV_RADAR_PERSIST: "on" }, db.appPool, TENANT)!;
+
+  it("kontroll: rene kilder og et lesbart lager gir «OK»", async () => {
+    const radar = cleanRadar(realPersistence());
+    await sweep(radar);
+    const { section } = await radarSectionOf(radar);
+    expect(section.status).toBe("OK");
+  });
+
+  it("en mulig hemmelighet alene (ingen karantene eller feil) gir «ATTENTION»", async () => {
+    const radar = subset(["Primær", "Lekk side"], realPersistence());
+    await sweep(radar);
+    expect(radar.last()).toMatchObject({ ok: 2, quarantined: 0, failed: 0 });
+    const { section } = await radarSectionOf(radar);
+    expect(section.status).toBe("ATTENTION");
+  });
+
   it("feiler lagringen, sier rapporten det (aldri «OK»), og sveipet kaster en fast kode som scheduleren kan prøve på nytt", async () => {
-    const broken = createRadarState({ JARVIS_RADAR_SOURCES: SOURCES }, { lookupImpl: PUBLIC, fetchImpl: fetchPages, now: () => NOW }, { ...radarPersistenceOrExit({ JARVIS_EV_RADAR_PERSIST: "on" }, db.appPool, TENANT)!, store: async () => { throw new Error("database nede: host=10.0.0.5 passord=hemmelig"); } });
+    const broken = cleanRadar({ ...realPersistence(), store: async () => { throw new Error("database nede: host=10.0.0.5 passord=hemmelig"); } });
     await expect(broken.run()).rejects.toThrow("database nede");
     const { section } = await radarSectionOf(broken);
     expect(section.status).toBe("ATTENTION");
     expect(section.findings).toContain("Siste lagring feilet: ikke alle elementer ble lagret (sveipet prøves på nytt).");
     expect(JSON.stringify(section)).not.toMatch(/10\.0\.0\.5|passord=/);
     // Selve sveipresultatet er likevel registrert (statusen per kilde vises).
-    expect(broken.last()).toMatchObject({ configured: 5 });
+    expect(broken.last()).toMatchObject({ configured: 2, ok: 2 });
   });
 
   it("kan lageret ikke leses, sier rapporten det uten å påstå noe om innholdet", async () => {
-    const real = radarPersistenceOrExit({ JARVIS_EV_RADAR_PERSIST: "on" }, db.appPool, TENANT)!;
-    const unreadable = createRadarState({ JARVIS_RADAR_SOURCES: SOURCES }, { lookupImpl: PUBLIC, fetchImpl: fetchPages, now: () => NOW }, { ...real, counts: async () => { throw Object.assign(new Error("relation mangler"), { code: "42P01" }); } });
-    await unreadable.run();
+    const unreadable = cleanRadar({ ...realPersistence(), counts: async () => { throw Object.assign(new Error("relation mangler"), { code: "42P01" }); } });
+    await sweep(unreadable);
     const { section } = await radarSectionOf(unreadable);
     expect(section.status).toBe("ATTENTION");
     expect(section.summary_no).toContain("Radarlageret kunne ikke leses (Error/sqlstate_42).");

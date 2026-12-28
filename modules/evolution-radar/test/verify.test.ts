@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RADAR_PRIMARY_STATUSES, type RadarFacts, type RadarPrimaryEvidence, type RadarPrimaryStatus } from "@jarvis/contracts";
-import { examineRadarDocument, primaryEvidence, primarySourceVerifier, radarEvidenceReady, verifyAgainstPrimary, type RadarDocument } from "../src/index.ts";
+import { examineRadarDocument, isFromPrimary, primaryEvidence, primarySourceVerifier, radarEvidenceReady, verifyAgainstPrimary, type RadarDocument } from "../src/index.ts";
 
 /** WP-EV3: primærkilde-verifikatoren er en ren funksjon. Tabellen dekker alle fire utfall. */
 const facts = (f: RadarFacts): RadarFacts => f;
@@ -76,6 +76,17 @@ describe("primærbeviset i et sveip", () => {
       examineRadarDocument(doc(JSON.stringify(osv("GHSA-gggg-hhhh-iiii")), "pypi"))
     ]);
     expect(evidence.map((e) => [e.ecosystem, e.claims.map((c) => c.advisory_id)])).toEqual([["npm", ["GHSA-aaaa-bbbb-cccc"]], ["pypi", []]]);
+  });
+
+  it("en primærkilde er bare primær for SITT økosystem: et element om et annet økosystem i samme dokument er ikke et primærutsagn", () => {
+    const body = JSON.stringify([
+      osv("GHSA-aaaa-bbbb-cccc"),
+      osv("GHSA-dddd-eeee-ffff", { affected: [{ package: { ecosystem: "PyPI", name: "p" }, ranges: [{ type: "SEMVER", events: [{ fixed: "1.2.3" }] }] }] })
+    ]);
+    const document = examineRadarDocument(doc(body, "npm"));
+    expect(document.elements.map((e) => [e.facts.ecosystem, isFromPrimary(document, e.facts)])).toEqual([["npm", true], ["pypi", false]]);
+    expect(primaryEvidence([document])[0]!.claims.map((c) => c.ecosystem)).toEqual(["npm"]);
+    expect(isFromPrimary(examineRadarDocument(doc(body, null)), document.elements[0]!.facts)).toBe(false);
   });
 
   it("et primærdokument med et element i karantene gir ikke påstander fra det elementet, og merkes avkortet", () => {

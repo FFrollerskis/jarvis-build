@@ -278,6 +278,18 @@ describe("lagringsutfallene", () => {
     expect(anywhere.rows[0].n).toBe(0);
   });
 
+  it("hemmelighet i selve kildenavnet: verken revisjonen eller sluket får navnet", async () => {
+    await seedTenant(db.adminPool, "t-secret-name");
+    const token = fakeToken();
+    const { summary, events } = await sweep("t-secret-name", [doc(osv(advisory("GHSA-aaaa-bbbb-cccc")), { name: `Kilde ${token}`, url: "https://kilde.example.org/feed" })]);
+    expect(summary).toMatchObject({ stored: 0, secret_detected: 1, store_errors: 0, parse_errors: 0 });
+    expect(events).toEqual([{ cause: "secret_detected", source_name: "[redacted]", findings: ["secret_detected"], item_id: null }]);
+    const log = await audits("t-secret-name");
+    expect(log).toHaveLength(1);
+    expect(log[0]!.payload).not.toHaveProperty("source_name");
+    expect(JSON.stringify(log)).not.toContain(token);
+  });
+
   it("hemmelighet i kildens URL: ingenting lagres fra kilden", async () => {
     const token = fakeToken();
     const { summary } = await sweep("t-g", [doc(osv(advisory("GHSA-mnop-qrst-uvwx")), { url: `https://speil.example.org/feed?access_token=${token}` })]);
@@ -411,6 +423,21 @@ describe("negativ org A/B og lese-porten", () => {
       expect(await sqlstate(() => c.query(INSERT_ITEM, itemParams("t-iso-a")))).toBe("42501");
     });
     expect(await items("t-iso-a")).toHaveLength(2);
+    // WITH CHECK på mulighetene: selv med gyldig fremmednøkkel (elementet finnes i t-iso-b) kan en annen tenant ikke skrive en mulighet for t-iso-b.
+    await sweep("t-iso-b", [doc(osv(advisory("GHSA-bbbb-cccc-dddd")))]);
+    const [itemB] = await items("t-iso-b");
+    await asApp(db.appPool, "t-iso-a", async (c) => {
+      expect(
+        await sqlstate(() =>
+          c.query(
+            `INSERT INTO evolution_radar_opportunities (tenant_id, opportunity_id, item_id, subject_key, opportunity_type, next_step, quality_gain, cost_reduction, reliability_gain, security_urgency, business_value, complexity, reversibility,
+               blast_radius, credential_or_external_dependency, evidence_quality, score, primary_status, evidence_ready, class_hint, status, actor_ref, task_id)
+             VALUES ('t-iso-b', $1, $2, $3, 'security_advisory', 'assess_security_exposure', 0,0,0,0,0,0,0,0,0,0, 0, 'unverified', false, 'E2', 'dismissed', 'system:evolution-radar', 't-1')`,
+            [`radar-opp-${randomUUID()}`, itemB!.item_id, "b".repeat(64)]
+          )
+        )
+      ).toBe("42501");
+    });
   });
 
   it("lese-porten gir bare koder og tall (aldri tittel, sammendrag eller fakta), sortert på score og begrenset", async () => {
@@ -427,6 +454,9 @@ describe("negativ org A/B og lese-porten", () => {
     expect(await reader.openOpportunities("t-read", 1)).toHaveLength(1);
     expect(await reader.openOpportunities("t-read", 0)).toEqual([]);
     expect(await reader.openOpportunities("t-read", Number.NaN)).toEqual([]);
+    // Primærkilden retter versjonen: den gamle muligheten er erstattet og telles ikke lenger som åpen.
+    await sweep("t-read", [doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.0.1", { database_specific: { severity: "LOW" } })), { name: "primaer", primaryFor: "npm" })]);
+    expect(await reader.counts("t-read")).toEqual({ items: 3, quarantined: 0, open_by_type: { security_advisory: 2 } });
   });
 
   it("databasefeil blir en lukket feil uten databasens tekst", async () => {

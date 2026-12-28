@@ -132,7 +132,7 @@ async function storeElement(
   switch (outcome.kind) {
     case "secret":
       summary.secret_detected += 1;
-      await emit({ cause: "secret_detected", source_name: item.source_name, findings: ["secret_detected"], item_id: null });
+      await emit({ cause: "secret_detected", source_name: outcome.source_name_clean ? item.source_name : "[redacted]", findings: ["secret_detected"], item_id: null });
       return;
     case "duplicate":
       summary.duplicates += 1;
