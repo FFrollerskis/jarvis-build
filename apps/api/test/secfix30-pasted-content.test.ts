@@ -120,7 +120,11 @@ describe("gjenkjenning av innlimt innhold", () => {
     ["kort egen linje med bare klokkeslett", `husk møtet kl 10\n\n${MAIL}`, "husk møtet kl 10"],
     ["avsenderlinje med navnepartikkel", "se denne\nKari von Nordmann <kari@example.test>\nto me\nhei", "se denne"],
     ["avslutning med initialen «I.»", "se denne\n\nHei,\nFristen er flyttet.\n\nMvh I. Hansen", "se denne"],
-    ["to avslutninger, den norske sist", "se denne\n\nHi,\nthe delivery moved.\n\nBest regards / Med vennlig hilsen\nOla", "se denne"]
+    ["to avslutninger, den norske sist", "se denne\n\nHi,\nthe delivery moved.\n\nBest regards / Med vennlig hilsen\nOla", "se denne"],
+    ["avsenderlinje og datolinje med kropp", "Kari Nordmann <kari@example.test>\n14. des. 2026 kl. 10:00\n\nLeveringen er flyttet.", ""],
+    ["tidspunkt og mottaker med kropp", "14. des. 2026 10:32\ntil meg\n\nLeveringen er flyttet.", ""],
+    ["mottakerliste over en e-post", "til meg, Ola\n\nHei,\n\nFristen er flyttet.\n\nMvh\nKari", ""],
+    ["«To me …» i eierens egen setning", `To me this looks wrong, check it\n\n${MAIL}`, "To me this looks wrong, check it"]
   ])("%s", (_label, message, own) => {
     expect(splitPastedContent(message)).toEqual({ pasted: true, ownText: own });
   });
@@ -150,15 +154,18 @@ describe("gjenkjenning av innlimt innhold", () => {
     ["klokkeslett og «skrev» uten år eller månedsnavn", "10.30 skrev jeg dette på tavla:\nkjøp melk"],
     ["beløp og «skrev» uten år eller månedsnavn", "12.5 millioner skrev avisen om i 2026:\nstemmer det?"],
     ["avsenderlinje alene", "Ring Kari Nordmann <kari@example.test>\nog si at jeg kommer"],
-    ["to avsenderlinjer", "legg inn disse:\nKari Nordmann <kari@example.test>\nOla Nordmann <ola@example.test>"],
-    ["adresse og tidspunkt langt fra hverandre", "Kari Nordmann <kari@example.test>\n\n\n\nmøte 14. des. 2026 10:00"],
-    ["møtetid over en kontakt", "møte 14. des. 2026 kl. 10:00\nKari Nordmann <kari@example.test>"],
-    ["kontakt og et klokkeslett", "Kari Nordmann <kari@example.test>\nmøte kl 10:00"],
-    ["kontakt og en møtesetning", "Kari Nordmann <kari@example.test>\nvi har møte med hele gjengen 14. des. kl 10:00"],
-    ["kontakt og en «til meg»-setning", "Kari Nordmann <kari@example.test>\ntil meg selv og gjengen"],
+    ["to avsenderlinjer", "legg inn disse:\nKari Nordmann <kari@example.test>\nOla Nordmann <ola@example.test>\ntakk"],
+    ["adresse og tidspunkt langt fra hverandre", "Kari Nordmann <kari@example.test>\n\n\n\nmøte 14. des. 2026 10:00\nvi ses da"],
+    ["møtetid over en kontakt", "møte 14. des. 2026 kl. 10:00\nKari Nordmann <kari@example.test>\nring og avtal"],
+    ["kontakt og et klokkeslett", "Kari Nordmann <kari@example.test>\nmøte kl 10:00\nta med agendaen"],
+    ["kontakt og en møtesetning", "Kari Nordmann <kari@example.test>\nvi har møte med hele gjengen 14. des. kl 10:00\nta med agendaen"],
+    ["kontakt og en «til meg»-setning", "Kari Nordmann <kari@example.test>\ntil meg selv og gjengen\ntakk"],
+    ["invitasjon med adresse og en datolinje", "Inviter Kari Nordmann <kari@example.test>\n14. des. 2026 kl. 10:00"],
+    ["møtetid og «til meg»", "Møte 14. des kl 10\ntil meg"],
+    ["meldingshode uten kropp", "Kari Nordmann <kari@example.test>\n14. des. 2026 10:32\ntil meg"],
     ["«Hilsen» foran «i»", "Hei,\n\nskriv et kort til bestemor.\n\nHilsen i kortet skal være kort"],
-    ["en bestilling med adresse og en datolinje", "Send det til Ola <ola@example.test>\n14. des. 2026 10:00"],
-    ["en setning om en adresse og en datolinje", "Kari Nordmann <kari@example.test> er ny kontakt\n14. des. 2026 10:00"],
+    ["en bestilling med adresse og en datolinje", "Send det til Ola <ola@example.test>\n14. des. 2026 10:00\nog send en påminnelse"],
+    ["en setning om en adresse og en datolinje", "Kari Nordmann <kari@example.test> er ny kontakt\n14. des. 2026 10:00\nlagre den som kontakt"],
     ["«Til:» og klokkeslett uten noe innlimt", "Til: Ola\n10:32\nkjøp melk"]
   ])("vanlig melding (%s) er uendret", (_label, message) => {
     expect(splitPastedContent(message)).toEqual({ pasted: false, ownText: message });

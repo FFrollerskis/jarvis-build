@@ -52,8 +52,8 @@ const SMALL_WORD =
 const MAIL_APP_SIGNATURE =
   /^(sendt fra (min|mi|mitt) (iphone|ipad|android|samsung|mobil|telefon)|sent from my (iphone|ipad|android|phone|mobile|samsung)|(hent|få|get) outlook (for|til) (ios|android)|sendt fra outlook (for|til) (ios|android))(?![\p{L}])/iu;
 const QUOTE_LINE = /^[>›]/;
-/** Gmail- og Outlook-hodets mottakerlinje («til meg», «to me»). */
-const RECIPIENT_LINE = /^(?:til|to)\s*:?\s+(?:meg|me)(?![\p{L}])[^.?!:;]{0,40}$/iu;
+/** Gmail-hodets mottakerlinje alene («til meg», «to me, Kari»); «To me this looks wrong» er eierens egen setning. «Til:»/«To:» står for seg. */
+const RECIPIENT_SIGNAL = /^(?:til|to)\s{1,3}(?:meg|me)(?:\s{0,3},\s{0,3}[\p{L}'’.-]{1,30}(?:\s[\p{L}'’.-]{1,30})?){0,6}$/iu;
 /** «Til:»/«To:» (Outlooks mottakerlinje). */
 const RECIPIENT_HEADER = /^[*_]{0,3}(?:til|to)[\s*_]{0,8}:/i;
 const DATE = new RegExp(`(?<![\\p{L}\\p{N}])(?:\\d{1,2}[./]\\d{1,2}[./]\\d{2,4}|\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}\\.?\\s?${MONTH}|${MONTH}\\.?\\s\\d{1,2}(?!\\d))`, "iu");
@@ -84,15 +84,13 @@ const isHeaderLike = (view: string): boolean => ANGLE_ADDRESS.test(view) || othe
 /** Rester av et e-posthode i det som er igjen: en hodelignende linje med adresse eller dato og klokkeslett, mottakerlinjen, «Til:» eller bare et klokkeslett. Da er det ukjent hva eieren selv har skrevet. */
 const isMailResidue = (view: string): boolean =>
   ((ADDRESS.test(view) || (DATE.test(view) && CLOCK.test(view))) && isHeaderLike(view)) ||
-  (view.length <= 80 && RECIPIENT_LINE.test(view)) ||
+  RECIPIENT_SIGNAL.test(view) ||
   RECIPIENT_HEADER.test(view) ||
   CLOCK_ONLY.test(view);
 
 /** Gmail-kopiens avsenderlinje «Navn <adresse>»: navnet har stor forbokstav og høyst fem ledd, og etter adressen står ingen andre ord enn et tidspunkt. */
 const NAME_PART = "(?:(?:von|van|de|der|af|av|da|del|la|le)(?![\\p{L}])|\\p{Lu}[\\p{L}'’.-]{0,29})";
 const SENDER_LINE = new RegExp(`^["']?\\p{Lu}[\\p{L}'’.-]{0,29}(?:,?\\s{1,3}${NAME_PART}){0,4}["']?\\s{0,3}<[^<>\\s]{1,200}@[^<>\\s]{1,200}>`, "u");
-/** Mottakerlinjen alene («til meg», «to me, Kari»): strengere enn restsjekken, for her trengs ingen annen grunn til å kutte. */
-const RECIPIENT_SIGNAL = /^(?:til|to)\s{1,3}(?:meg|me)(?:\s{0,3},\s{0,3}[\p{L}'’.-]{1,30}(?:\s[\p{L}'’.-]{1,30})?){0,6}$/iu;
 /** To ulike signaler fra et kopiert meldingshode står høyst så mange linjer fra hverandre. */
 const HEADER_PAIR_MAX_DISTANCE = 3;
 
@@ -110,12 +108,17 @@ const headerSignals = (view: string): ReadonlyArray<number> => [
   ...(RECIPIENT_SIGNAL.test(view) ? [2] : [])
 ];
 
-/** Første linje i det første paret av ulike signaler i kopiens rekkefølge (et kopiert meldingshode uten andre kjennetegn). `views.length` = ingen. Lineær: hver linje ser bare på de tre foran. */
+/**
+ * Første linje i det første paret av ulike signaler i kopiens rekkefølge, når det står annen tekst etter paret: en kopiert e-post har en kropp, «Inviter … <adresse>» med en datolinje har ikke.
+ * `views.length` = ingen. Lineær: hver linje ser bare på de tre foran.
+ */
 function headerPairStart(views: ReadonlyArray<string>): number {
   const signals = views.map(headerSignals);
-  for (const [index, later] of signals.entries()) {
+  let lastBody = -1;
+  for (const [index, view] of views.entries()) if (view !== "" && signals[index]!.length === 0) lastBody = index;
+  for (let index = 0; index < lastBody; index += 1) {
     for (let other = Math.max(0, index - HEADER_PAIR_MAX_DISTANCE); other <= index; other += 1) {
-      if (signals[other]!.some((earlier) => later.some((signal) => earlier < signal))) return other;
+      if (signals[other]!.some((earlier) => signals[index]!.some((signal) => earlier < signal))) return other;
     }
   }
   return views.length;
