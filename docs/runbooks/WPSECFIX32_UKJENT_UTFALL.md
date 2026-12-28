@@ -7,15 +7,18 @@ Status: **WIRED**. Gjelder fra utrulling; **ingen migrasjon, ingen nye flagg, in
 * **Ukjent skilles fra avvist/feilet.** Et tidsavbrudd, en nullstilt forbindelse, en omdirigering eller en 5xx **etter at skrivingen er sendt** svarer aldri lenger «ikke utført»:
   * gateway: egne grunnkoder (`tool_failed:tool_timeout`, `tool_failed:outcome_unknown:*`, `postcondition_unverified:*`), samlet i `isUnconfirmedOutcomeReason`;
   * API: skriveruter svarer **409** `outcome_unconfirmed`; godkjenning av et bekreftelseskort har feltet `outcome_unconfirmed: true`;
-  * chat og tale: «Jeg vet ikke om dette ble gjort - sjekk i tjenesten før du prøver igjen»;
+  * chat og tale: «Jeg vet ikke om dette ble gjort - sjekk i tjenesten før du prøver igjen», og hvor et sperret gjentak avklares;
+  * nettsidene (chat, dashbord, kontrollsenter): samme ærlige tekst, også når kontrollsenteret får 5xx, uleselig svar eller nettbrudd **etter** sending;
   * revisjon: `tool.failed` har `payload.outcome_unknown: true` (avgjørelsen står fortsatt `DENY`, som før);
   * hovedbok: `unverified` når en gjentakelse ville gitt en ny effekt.
-* **Før kallet er det fortsatt «ikke utført»**: policy, preflight, og feil som beviser at ingenting ble sendt (DNS, tilkobling nektet, TLS, usikker adresse).
+* **Avvik etter kontrollen er ikke «utført».** `postcondition_mismatch` (også fra en transports egen kontroll) sier at kontrollen viser at endringen ikke ble slik den skulle: sjekk i tjenesten.
+* **Før kallet er det fortsatt «ikke utført»**: policy, preflight, og feil som beviser at ingenting ble sendt (DNS, tilkobling nektet, TLS, usikker adresse). Henting av innlogging/token (OAuth, Infisical, Vipps, Neonomics, Fiken, growth-kontoer) hører også til «før kallet»: henger den, svares `tool_failed:login_timeout` («ikke utført, prøv igjen senere»), og ingen sperre settes.
 * **Klasse B er som C og D:** en uavklart skriving gjentas ikke automatisk.
 * **Gjentakelse av en skriving med ukjent utfall** utføres ikke når den ville gitt en ny effekt, uansett om avstemmingen er av eller på. Eieren avklarer i køen (§3), og da kan den kjøres igjen. Er en gjentakelse trygg (idempotent handling), kan samme nøkkel kjøres igjen etter brudd eller 5xx.
-* **Påstanden «gjentakelse er trygg».** `idempotent_external` styrer fortsatt nøkkelkravet (WP-T1). Det nye feltet `repeat_effect` sier om et likt kall til gir en ny effekt. Merket: `governance` (`create_decision`, `create_scenario`, `create_risk`, `create_goal`, `add_key_result`), `finance_spend` (`create_procurement_item`, `create_recurring_commitment`), `situations.record_feedback`, `run_rate.record_connector_maintenance` (ny effekt hver gang), og `business.create_lead`/`record_activity` (trygt bare med hele kilde-trippelen) og `business.create_followup` (trygt bare med `idempotency_key`). Vakt: `apps/api/test/secfix32-idempotent-claims.test.ts` (en ny opprettelse feller testen til den er vurdert).
+* **Påstanden «gjentakelse er trygg».** `idempotent_external` styrer fortsatt nøkkelkravet (WP-T1). Det nye feltet `repeat_effect` sier om et likt kall til gir en ny effekt. Merket: `governance` (`create_decision`, `create_scenario`, `create_risk`, `create_goal`, `add_key_result`), `finance_spend` (`create_procurement_item`, `create_recurring_commitment`), `situations.record_feedback`, `run_rate.record_connector_maintenance`, `todoist.close_task` (en gjentakende oppgave flyttes én forekomst per kall) (ny effekt hver gang), og `business.create_lead`/`record_activity` (trygt bare med hele kilde-trippelen) og `business.create_followup` (trygt bare med `idempotency_key`). Vakt: `apps/api/test/secfix32-idempotent-claims.test.ts` (en ny opprettelse eller et «neste»-verb feller testen til det er vurdert).
 * **Ett nøstet kall** med ukjent utfall gjør det ytre utfallet ukjent (f.eks. et supportsvar der e-posten kan være sendt).
 * **Køen er alltid montert** (`/tool-ledger/queue`, `/tool-ledger/resolve`), og ferdigstillingen i api og worker er alltid bundet til kallets egen reservasjon. Det endrer standardflaten: uten identitet svarer rutene nå 401 (før 404); rutefixturen i `modules/system` er oppdatert tilsvarende.
+* **Dashbordet har køen som panelet «Uavklarte handlinger»** (§3).
 * Gjenopprettingskjøringene (hendelser) melder ukjent utfall som ukjent, ikke «feilet»; bakgrunnsjobb-delegeringen svarer «Jeg vet ikke om bakgrunnsjobben ble startet».
 
 ## 2. Flagg
@@ -24,13 +27,20 @@ Ingen nye. `JARVIS_TOOL_LEDGER_RECONCILE` (standard av) bestemmer nå bare det d
 
 ## 3. Eierhandlinger
 
-1. Ingen ved utrulling.
-2. **Når en handling har ukjent utfall:** se hos leverandøren om den skjedde. Åpne køen (`/tool-ledger/queue`) og velg «utført» eller «ikke utført» (`/tool-ledger/resolve`; klasse C/D krever signert enhetsøkt; en `reserved`-rad kan avgjøres først når den er eldre enn 10 minutter). Etter «ikke utført» kan du kjøre den igjen.
-3. Dashbordet har ingen egen kø-visning (**DEFERRED**); rutene brukes direkte.
+Ingen ved utrulling.
+
+**Når en handling har ukjent utfall eller avvik:**
+
+1. Se hos leverandøren (eller i tjenesten) om den faktisk skjedde.
+2. Åpne dashbordet, avsnittet **«Uavklarte handlinger»** (lenken «Uavklart» i menyen). Hvert kort viser verktøy.handling, status, alder, eventuell referanse hos tjenesten og hvordan det kan angres.
+3. Trykk **«Jeg har sjekket: utført»** eller **«Jeg har sjekket: ikke utført»**. Knappene sender `provider_checked: true`; trykk derfor bare etter at du har sjekket.
+4. Etter «ikke utført» kan handlingen kjøres igjen. Etter «utført» svarer et likt kall som allerede utført.
+
+Grenser: klasse C/D krever en enhetssignert økt (web, desktop, api eller mobil); uten den sier siden det, og ingenting er endret. En rad som står «startet, men aldri fullført» kan avgjøres først 10 minutter etter start. Køen viser bare `unverified`, `unknown_outcome`, `needs_resolution` og gamle `reserved`-rader; en trygg idempotent handling som står `failed` er ikke sperret og vises ikke. Samme ruter kan brukes direkte (`/tool-ledger/queue`, `/tool-ledger/resolve`).
 
 ## 4. NOT VERIFIED
 
-* Ingen ekte leverandør, ingen NAS-kjøring, ingen reell nettleser- eller talegjennomgang.
+* Ingen ekte leverandør, ingen NAS-kjøring, ingen reell nettleser- eller talegjennomgang. Panelet er testet som Node-kjørt sideskript mot et falskt DOM.
 * Ikke lasttestet; samtidighet er testet med embedded Postgres i én prosess.
 * Full testsuite er ikke kjørt på denne grenen alene; berørte suiter er kjørt.
 

@@ -4,12 +4,24 @@ import { productionDefinitions as registry } from "./support/production-registry
 import { conditionalDefinitionsStamped, productionDefinitions as stamped } from "./support/wpt1-production-definitions.ts";
 
 /**
- * WP-SECFIX32: `idempotent_external` alene sier ikke at en gjentakelse er trygg - interne opprettelser uten dedup gir en ny rad. Alle skrivinger (klasse B, C, D) med påstanden OG et opprettelsesverb i navnet må
- * være gjennomgått: enten merket `repeat_effect`, eller ført her med hva som faktisk gjør gjentakelsen trygg. En ny opprettelse feller testen til den er vurdert.
+ * WP-SECFIX32: `idempotent_external` alene sier ikke at en gjentakelse er trygg - interne opprettelser uten dedup gir en ny rad, og «neste»-handlinger (fullfør, hopp over, utsett, veksle) kan gå ett hakk videre
+ * for hvert kall. Alle skrivinger (klasse B, C, D) med påstanden OG et slikt verb i navnet må være gjennomgått: enten merket `repeat_effect`, eller ført her med hva som faktisk gjør gjentakelsen trygg.
  */
 const CREATION = /(^|_)(create|add|record|register|propose|generate|ingest|submit|request|reply|send|post|publish|upload|run|authorize|subscribe)(_|$)/;
+const ADVANCING = /(^|_)(complete|close|done|finish|skip|snooze|toggle|next|previous|advance|defer|postpone|reschedule|extend|renew|increment|decrement|cycle)(_|$)/;
+const needsReview = (action: string): boolean => CREATION.test(action) || ADVANCING.test(action);
 
 const SAFE_TO_REPEAT: Record<string, string> = {
+  "business.close_lead": "samme utfall endrer ingenting og gir ingen ny hendelse",
+  "business.close_opportunity": "samme utfall endrer ingenting og gir ingen ny hendelse",
+  "business.complete_followup": "bare åpne oppfølginger endres",
+  "business.defer_open_loop": "oppgir den nye fristen selv",
+  "business.set_next_action": "erstatter verdien",
+  "business.set_open_loop_next_action": "erstatter verdien",
+  "contract.complete_obligation": "ugyldig overgang avvises",
+  "finance_neonomics.complete_consent_callback": "engangs callback-tilstand, gjentak avvises",
+  "finance_wallester.close_card": "tilstandsmaskin: lukket kort forblir lukket",
+  "trello.close_card": "setter closed=true",
   "cloudflare.delete_dns_record": "sletting",
   "cloudflare.update_dns_record": "setter tilstand",
   "comms.add_reaction": "leverandøren har én reaksjon per avsender og melding",
@@ -63,9 +75,14 @@ const claimed = [...byKey.values()].filter((d) => d.capability_class !== "A" && 
 const keyOf = (d: ToolDefinition): string => `${d.tool_id}.${d.action}`;
 
 describe("påstanden om at en gjentakelse er trygg", () => {
-  it("hver opprettende skriving med påstanden er vurdert", () => {
-    const unreviewed = claimed.filter((d) => CREATION.test(d.action) && d.repeat_effect === undefined && SAFE_TO_REPEAT[keyOf(d)] === undefined).map(keyOf);
+  it("hver opprettende eller «neste»-skriving med påstanden er vurdert", () => {
+    const unreviewed = claimed.filter((d) => needsReview(d.action) && d.repeat_effect === undefined && SAFE_TO_REPEAT[keyOf(d)] === undefined).map(keyOf);
     expect(unreviewed).toEqual([]);
+  });
+
+  it("vakten fanger «neste»-verb, ikke bare opprettelsesverb", () => {
+    expect(["close_task", "complete_item", "skip_occurrence", "snooze_reminder", "toggle_switch", "next_track"].filter((a) => !needsReview(a))).toEqual([]);
+    expect(["update_task", "set_status", "pause_campaign"].filter(needsReview)).toEqual([]);
   });
 
   it("vurderingslisten har ingen foreldede eller dobbeltførte oppføringer", () => {
@@ -91,7 +108,8 @@ describe("påstanden om at en gjentakelse er trygg", () => {
       "governance.create_risk": "new_effect",
       "governance.create_scenario": "new_effect",
       "run_rate.record_connector_maintenance": "new_effect",
-      "situations.record_feedback": "new_effect"
+      "situations.record_feedback": "new_effect",
+      "todoist.close_task": "new_effect"
     });
   });
 

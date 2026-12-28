@@ -3,10 +3,10 @@ import type { ToolExchange, ToolResultMessage } from "@jarvis/provider-adapters"
 import { allFailedText, mustReplaceWithFailureText, partialFailureNote, summarizeToolOutcomes } from "../src/tool-honesty.ts";
 
 /**
- * WP-SECFIX32: den faste teksten sier aldri «jeg fikk ikke utført dette» om en skriving med ukjent utfall. Et ukjent utfall er «jeg vet ikke om det ble gjort», og en akseptert men ubekreftet handling er «utført, men ikke
- * bekreftet». Merket settes av den deterministiske forklaringen (`output.outcome`), aldri av modellen.
+ * WP-SECFIX32: den faste teksten sier aldri «jeg fikk ikke utført dette» om en skriving med ukjent utfall. Et ukjent utfall er «jeg vet ikke om det ble gjort», en akseptert men ubekreftet handling er «utført, men ikke
+ * bekreftet», og et avvik etter kontrollen er «endringen ble ikke slik den skulle» - aldri «utført». Merket settes av den deterministiske forklaringen (`output.outcome`), aldri av modellen.
  */
-const result = (name: string, success: boolean, category?: string, outcome?: "unknown" | "unverified"): ToolResultMessage =>
+const result = (name: string, success: boolean, category?: string, outcome?: "unknown" | "unverified" | "mismatch"): ToolResultMessage =>
   ({
     tool_call_id: name, tool_name: name, execution_id: "e", success, at: new Date().toISOString(), trust: "internal",
     output: success ? { ok: true } : { message: "til modellen", retry: "never", ...(outcome !== undefined ? { outcome } : {}) },
@@ -37,10 +37,25 @@ describe("ukjent utfall i den faste teksten", () => {
   });
 
   it("akseptert men ubekreftet: «utført, men ikke bekreftet», aldri «ikke utført»", () => {
-    const text = allFailedText(summary(result("docker__restart", false, "postcondition_mismatch", "unverified")));
+    const text = allFailedText(summary(result("docker__restart", false, "postcondition_unverified:readback_failed", "unverified")));
     expect(text).toContain("Dette ble utført, men jeg fikk ikke bekreftet resultatet");
     expect(text).toContain("docker.restart");
     expect(text).not.toContain("Jeg fikk ikke utført");
+  });
+
+  it("avvik etter kontrollen: aldri «utført», og sjekk i tjenesten", () => {
+    const text = allFailedText(summary(result("docker__restart", false, "postcondition_mismatch", "mismatch")));
+    expect(text).toContain("Kontrollen viser at endringen ikke ble slik den skulle - sjekk i tjenesten");
+    expect(text).toContain("docker.restart: kontrollen viste et annet resultat");
+    expect(text).not.toContain("ble utført");
+    expect(text).not.toContain("Jeg fikk ikke utført");
+    expect(partialFailureNote(summary(result("calendar__read", true), result("x__y", false, "postcondition_mismatch", "mismatch")))).toContain("Merk: Kontrollen viser at endringen ikke ble slik den skulle");
+  });
+
+  it.each(["unknown", "unverified", "mismatch"] as const)("usikkert utfall (%s) peker til «Uavklarte handlinger» én gang", (outcome) => {
+    const text = allFailedText(summary(result("email__send", false, "tool_failed:tool_timeout", outcome)));
+    expect(text.split("«Uavklarte handlinger»")).toHaveLength(2);
+    expect(text).toContain("kan være sperret");
   });
 
   it("noen lyktes: merknaden skiller ukjent fra feilet", () => {

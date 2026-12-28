@@ -1,4 +1,5 @@
 import { currentCallSignal, throwIfAborted } from "./call-signal.ts";
+import { noteOutboundEffect } from "./nested-outcome.ts";
 
 /**
  * Remediering del 2 (JARVIS-091): modellstyrte id-er interpoleres i leverandørenes URL-stier.
@@ -94,6 +95,7 @@ export async function guardedFetch(input: string | URL, init?: GuardedFetchInit)
   throwIfAborted(rest.signal ?? callSignal);
   const signal = rest.signal ?? (callSignal ? AbortSignal.any([callSignal, AbortSignal.timeout(VENDOR_FETCH_TIMEOUT_MS)]) : AbortSignal.timeout(VENDOR_FETCH_TIMEOUT_MS));
   const options: RequestInit = { ...rest, signal, ...(policy === undefined ? {} : { redirect: policy === "reject" ? "manual" : policy }) };
+  noteOutboundEffect();
   const response = await fetch(raw, options);
   if (policy === "reject" && (response.type === "opaqueredirect" || REDIRECT_STATUSES.has(response.status))) {
     await response.body?.cancel().catch(() => undefined);

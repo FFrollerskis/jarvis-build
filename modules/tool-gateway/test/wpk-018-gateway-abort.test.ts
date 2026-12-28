@@ -269,7 +269,8 @@ describe("B: Google-familien (Gmail/Calendar/Drive/Sheets/GCE/Ads deler googleAc
     stubFetch((call) => (isToken(call) ? "hang" : json({})));
     const gateway = gatewayWith([def({ tool_id: "email", action: "read_inbox", transport: new GmailTransport("test@example.com"), capability_class: "A" })]);
     const started = Date.now();
-    expectTimedOut(await run(gateway, "email", "read_inbox", { max: 1 }));
+    // WP-SECFIX32: fristen gikk ut i token-hentingen, før noe var sendt - en vanlig feil (login_timeout), ikke et ukjent utfall.
+    expect(await run(gateway, "email", "read_inbox", { max: 1 })).toMatchObject({ ok: false, reason: "tool_failed:login_timeout" });
     expect(Date.now() - started).toBeLessThan(2000);
     const token = calls.filter(isToken);
     expect(token).toHaveLength(1);

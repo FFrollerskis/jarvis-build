@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 const WEB_DIR = fileURLToPath(new URL("../../web/", import.meta.url));
 const index = readFileSync(`${WEB_DIR}index.html`, "utf8");
 const dashboard = readFileSync(`${WEB_DIR}dashboard.html`, "utf8");
+const control = readFileSync(`${WEB_DIR}control.html`, "utf8");
 
 function slice(source: string, from: string, to: string): string {
   const start = source.indexOf(from);
@@ -52,14 +53,82 @@ ${slice(dashboard, 'confirmationsEl.addEventListener("click", (e) => {', "/** D-
   return result.textContent;
 }
 
+const HINT = "Et likt forsøk kan være sperret til det er avklart under «Uavklarte handlinger» i dashbordet.";
+
 describe.each(["tool_failed:tool_timeout", "tool_failed:outcome_unknown:transport_reset"])("merket ukjent utfall (%s)", (reason) => {
   it("chat-kortet sier ukjent, aldri stoppet", async () => {
     const card = await chat(answer(reason, true));
-    expect(card).toEqual({ text: `Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen (${reason}).`, title: "Utfall ukjent", classes: [] });
+    expect(card).toEqual({ text: `Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen (${reason}). ${HINT}`, title: "Utfall ukjent", classes: [] });
   });
 
   it("dashbordet sier ukjent, aldri «Feil»", async () => {
-    expect(await board(answer(reason, true))).toBe(`Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen: ${reason}`);
+    expect(await board(answer(reason, true))).toBe(`Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen: ${reason}. ${HINT}`);
+  });
+});
+
+describe.each(["postcondition_mismatch", "tool_failed:outcome_unknown:growth_googleads_postcondition_mismatch"])("avvik etter kontrollen (%s)", (reason) => {
+  it("chat-kortet sier at endringen ikke ble slik den skulle, aldri «utført»", async () => {
+    const card = await chat(answer(reason, true));
+    expect(card).toEqual({ text: `Godkjent, men kontrollen viser at endringen ikke ble slik den skulle. Sjekk i tjenesten før du prøver igjen (${reason}). ${HINT}`, title: "Ikke slik den skulle", classes: [] });
+  });
+
+  it("dashbordet sier det samme", async () => {
+    expect(await board(answer(reason, true))).toBe(`Godkjent, men kontrollen viser at endringen ikke ble slik den skulle. Sjekk i tjenesten før du prøver igjen: ${reason}. ${HINT}`);
+  });
+});
+
+describe("dashbordets skriveskjemaer", () => {
+  const failureText = (reason: string) => {
+    const context = vm.createContext({ Error, String });
+    vm.runInContext(slice(dashboard, "function writeError(action, res, body) {", "/** D-199: kun de tre LESE"), context);
+    return vm.runInContext(`failureText(writeError("set", { status: 409 }, { error: "outcome_unconfirmed", reason: ${JSON.stringify(reason)} }))`, context) as string;
+  };
+
+  it("ukjent utfall peker til «Uavklarte handlinger»", () => {
+    expect(failureText("tool_failed:tool_timeout")).toBe(`Utfall ukjent: handlingen kan være utført. Kontroller tilstanden før du prøver igjen. (set: tool_failed:tool_timeout) ${HINT}`);
+  });
+
+  it("avvik etter kontrollen leses aldri som utført", () => {
+    expect(failureText("postcondition_mismatch")).toBe(`Kontrollen viser at endringen ikke ble slik den skulle: sjekk tilstanden før du prøver igjen. (set: postcondition_mismatch) ${HINT}`);
+  });
+});
+
+describe("kontrollsenteret (control.html)", () => {
+  const UNKNOWN_TEXT = `Utfall ukjent: «Frys» kan være utført. Kontroller tilstanden før du prøver igjen. ${HINT}`;
+  async function run(post: () => Promise<unknown>, grant: () => Promise<unknown> = async () => ({})): Promise<string[]> {
+    const said: string[] = [];
+    const context = vm.createContext({
+      actionBusy: false, ACTION_ENDPOINTS: new Set(["/x"]), confirmAction: async () => ({ confirmed: true }), say: (text: string) => { said.push(text); },
+      ensureGrant: grant, post, failureMessage: () => "avvist", loadAll: async () => undefined, JSON, Error, String, Object
+    });
+    await vm.runInContext(`${slice(control, "async function runAction(action, button) {", 'document.getElementById("refresh")')}\nrunAction({ endpoint: "/x", label: "Frys", body: {} }, { focus() {}, disabled: false });`, context);
+    return said.slice(1);
+  }
+  const reply = (status: number, body: unknown) => async () => ({ res: { ok: status < 300, status }, body });
+
+  it.each([
+    { name: "409 outcome_unconfirmed", post: reply(409, { error: "outcome_unconfirmed", reason: "tool_failed:tool_timeout" }) },
+    { name: "500", post: reply(500, {}) },
+    { name: "502", post: reply(502, { error: "bad_gateway" }) },
+    { name: "200 med uleselig svar", post: reply(200, {}) },
+    { name: "nettbrudd etter sending", post: async () => { throw new TypeError("Failed to fetch"); } }
+  ])("$name: utfallet er ukjent, aldri «Ikke utført»", async ({ post }) => {
+    expect(await run(post)).toEqual([UNKNOWN_TEXT]);
+  });
+
+  it("avvik etter kontrollen sier det", async () => {
+    expect(await run(reply(409, { error: "outcome_unconfirmed", reason: "postcondition_mismatch" }))).toEqual([`Kontrollen viser at «Frys» ikke ble slik den skulle: sjekk tilstanden før du prøver igjen. ${HINT}`]);
+  });
+
+  it("vellykket og avvist er uendret", async () => {
+    expect(await run(reply(200, { ok: true }))).toEqual(["Utført: Frys. Oppdaterer …"]);
+    expect(await run(reply(403, { error: "tool_denied" }))).toEqual(["Ikke utført: avvist"]);
+  });
+
+  it("feil før sending (ingen grant): ikke utført", async () => {
+    let sent = 0;
+    const text = await run(async () => { sent += 1; return reply(200, { ok: true })(); }, async () => { throw new Error("enhet ikke innrullert"); });
+    expect([text, sent]).toEqual([["Ikke utført: enhet ikke innrullert"], 0]);
   });
 });
 

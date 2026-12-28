@@ -10,6 +10,7 @@
  * Tid måles av databasen (`clock_timestamp()`), aldri av applikasjonsklokken, slik at flere prosesser er enige.
  */
 import type pg from "pg";
+import { isFromNonMutatingCall } from "@jarvis/tool-gateway";
 
 /** Hvor lenge en reservasjon regnes som pågående. Over leverandørens HTTP-tak (20 s × maks 3 forsøk + backoff) med god margin. */
 export const SUBMIT_INFLIGHT_LEASE_MS = 120_000;
@@ -93,6 +94,8 @@ function errorCodeOf(err: unknown): string | null {
  * uklassifiserbare feil - er `unknown`: for penger er en synlig «utfall ukjent» alltid bedre enn å anta at ingenting skjedde.
  */
 export function classifyProviderFailure(err: unknown): ProviderFailureClass {
+  // WP-SECFIX32: token-/innloggingssteget før pengekallet (merket av `authenticationStep`) har ikke sendt noe, uansett status eller feilform.
+  if (isFromNonMutatingCall(err)) return "not_executed";
   const status = httpStatusOf(err);
   if (status !== null) {
     if (status === 429) return "not_executed"; // avslått FØR behandling

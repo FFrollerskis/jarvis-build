@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { JsonValue } from "@jarvis/contracts";
 import {
-  OUTCOME_UNKNOWN_PREFIX, abortableSleep, adoptCallSignal, afterAcceptedMutation, withoutMutationEffect, type ToolDefinition, type ToolInvocationContext, type ToolTransport
+  OUTCOME_UNKNOWN_PREFIX, abortableSleep, adoptCallSignal, afterAcceptedMutation, authenticationStep, withoutMutationEffect, type ToolDefinition, type ToolInvocationContext, type ToolTransport
 } from "@jarvis/tool-gateway";
 import { authorizeGrowthTarget, type GrowthProvider, type GrowthWriteConfig } from "./config.ts";
 import { zRecord, type Params } from "./validators.ts";
@@ -163,7 +163,8 @@ export abstract class GrowthWriteTransportBase implements ToolTransport {
     const op = this.ops.get(action);
     if (!op) throw new Error(`${this.label}_action_not_implemented:${action}`);
     const tenantId = context?.identity.tenant_id;
-    const auth = await this.authenticate(credential);
+    // WP-SECFIX32: innloggingen (token, developer-token, secrets) går før noe leses eller skrives.
+    const auth = await authenticationStep(() => this.authenticate(credential));
     if (op.risk === "A") return { data: await this.withKillSwitch(await this.readState(action, p, auth), tenantId) };
 
     const stateAction = op.stateAction as string;

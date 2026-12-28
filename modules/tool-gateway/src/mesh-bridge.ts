@@ -1,6 +1,6 @@
 import type { ToolCallRequest, ToolDefinition as MeshToolDefinition, ToolResultMessage } from "@jarvis/provider-adapters";
 import { zodToJsonSchema } from "zod-to-json-schema";
-import { MEMORY_SCOPED_TOOL_IDS, isUnknownOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
+import { MEMORY_SCOPED_TOOL_IDS, isUnconfirmedOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
 import { ownerStatedMemory } from "./owner-stated-memory.ts";
 import { PASTED_INPUT_REASON, PASTED_TAINT_SOURCE } from "./pasted-content.ts";
 import { ownerSupport } from "@jarvis/memory";
@@ -716,7 +716,7 @@ export class MeshToolExecutor {
     });
     if (!result.ok) {
       // WP-K (delta-review L-1): ukjent utfall på en HANDLING gir «ikke kjør på nytt» (retry never); en ren lesing (klasse A) har ingenting å ha utført og beholder «prøv igjen senere».
-      const readOnly = isUnknownOutcomeReason(result.reason) && this.isReadOnly(mapped);
+      const readOnly = isUnconfirmedOutcomeReason(result.reason) && this.isReadOnly(mapped);
       return this.failure(call, result.reason, at, readOnly ? { ...failCtx, read_only: true } : failCtx, ctx.idempotency_key);
     }
     let output: unknown = result.data ?? null;

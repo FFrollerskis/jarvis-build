@@ -9,8 +9,8 @@ import type { ToolExchange, ToolResultMessage } from "@jarvis/provider-adapters"
 export interface ToolFailureNote {
   label: string;
   reason: string;
-  /** WP-SECFIX32: skrivingen kan være utført (`unknown`) eller ble akseptert uten bekreftet resultat (`unverified`). Merket kommer fra den deterministiske forklaringen (`output.outcome`), aldri fra modellen. */
-  outcome?: "unknown" | "unverified";
+  /** WP-SECFIX32: skrivingen kan være utført (`unknown`), ble akseptert uten bekreftet resultat (`unverified`) eller kontrollen viste et annet resultat (`mismatch`). Merket kommer fra den deterministiske forklaringen (`output.outcome`), aldri fra modellen. */
+  outcome?: "unknown" | "unverified" | "mismatch";
 }
 
 export interface ToolOutcomeSummary {
@@ -26,7 +26,7 @@ const isConfirmation = (r: ToolResultMessage): boolean => {
 
 const outcomeOf = (r: ToolResultMessage): ToolFailureNote["outcome"] => {
   const o = r.output as { outcome?: unknown } | null;
-  return typeof o === "object" && o !== null && (o.outcome === "unknown" || o.outcome === "unverified") ? o.outcome : undefined;
+  return typeof o === "object" && o !== null && (o.outcome === "unknown" || o.outcome === "unverified" || o.outcome === "mismatch") ? o.outcome : undefined;
 };
 
 function reasonFor(category: string): string {
@@ -35,6 +35,7 @@ function reasonFor(category: string): string {
   if (/^TOOL_NOT_FOUND$|^unknown_tool$/i.test(c)) return "verktøyet finnes ikke i denne samtalen";
   if (/^TOOL_NOT_ON_SURFACE$/i.test(c)) return "ikke tilgjengelig i denne kanalen";
   if (/^TOOL_CALL_LIMIT$/i.test(c)) return "grensen for verktøykall i meldingen er nådd";
+  if (/postcondition_mismatch/i.test(c)) return "kontrollen viste et annet resultat";
   if (/^credential_/i.test(c)) return "tjenesten er ikke koblet til (nøkkel mangler eller er tilbakekalt)";
   if (/^connector_frozen$/i.test(c)) return "tjenesten er fryst i eierkontrollene";
   if (/approval|^class_d/i.test(c)) return "krever eierens signerte godkjenning (kritisk handling)";
@@ -73,16 +74,19 @@ export function mustReplaceWithFailureText(s: ToolOutcomeSummary): boolean {
   return s.failures.length > 0 && s.successes === 0 && !s.confirmationPending;
 }
 
-/** WP-SECFIX32: ukjente og ubekreftede skrivinger får egne deler - aldri sammen med «ikke utført». Overskriften sier hva eieren vet, punktene hva som skjedde. */
+/** WP-SECFIX32: ukjente, avvikende og ubekreftede skrivinger får egne deler - aldri sammen med «ikke utført». Overskriften sier hva eieren vet, punktene hva som skjedde; til slutt hvor det avklares. */
 function uncertainSections(s: ToolOutcomeSummary): string[] {
-  const section = (outcome: "unknown" | "unverified", heading: string): string[] => {
+  const section = (outcome: "unknown" | "unverified" | "mismatch", heading: string): string[] => {
     const items = s.failures.filter((f) => f.outcome === outcome);
     return items.length === 0 ? [] : [`${heading}:\n${items.slice(0, 4).map(bullet).join("\n")}`];
   };
-  return [
+  const sections = [
     ...section("unknown", "Jeg vet ikke om dette ble gjort - sjekk i tjenesten før du prøver igjen"),
+    ...section("mismatch", "Kontrollen viser at endringen ikke ble slik den skulle - sjekk i tjenesten"),
     ...section("unverified", "Dette ble utført, men jeg fikk ikke bekreftet resultatet - sjekk i tjenesten før du prøver igjen")
   ];
+  if (sections.length > 0) sections[sections.length - 1] += "\nEt likt forsøk kan være sperret til det er avklart under «Uavklarte handlinger» i dashbordet.";
+  return sections;
 }
 
 export function allFailedText(s: ToolOutcomeSummary): string {

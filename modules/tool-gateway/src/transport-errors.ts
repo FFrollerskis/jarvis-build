@@ -126,11 +126,15 @@ export async function withoutMutationEffect<T>(call: () => Promise<T>): Promise<
   try {
     return await call();
   } catch (err) {
-    if (typeof err === "object" && err !== null) {
-      try { Object.defineProperty(err, NO_MUTATION_EFFECT, { value: true }); } catch { /* frosset: forblir umerket */ }
-    }
+    markNoMutationEffect(err);
     throw err;
   }
+}
+
+/** Merker en feil som beviselig ikke kom fra selve mutasjonen (se `isFromNonMutatingCall`). Ikke-objekter og frosne objekter forblir umerket (konservativt). */
+export function markNoMutationEffect(err: unknown): void {
+  if (typeof err !== "object" || err === null) return;
+  try { Object.defineProperty(err, NO_MUTATION_EFFECT, { value: true }); } catch { /* frosset: forblir umerket */ }
 }
 
 /** `<leverandør>_error_<status>` i meldingens kodedel (før første `:`). */

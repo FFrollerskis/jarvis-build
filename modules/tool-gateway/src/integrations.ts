@@ -4050,7 +4050,8 @@ export function firstWaveTools(
       tool_id: "todoist", action: "close_task", description: "Fullfør (lukk) en oppgave (POST /tasks/{task_id}/close, returnerer 204)",
       input_schema: record({ task_id: z.string() }), capability_class: "B", scopes: ["tasks:write"],
       reversible: true, rollback_procedure: "reopen_task med samme task_id",
-      idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 20,
+      // WP-SECFIX32: en gjentakende oppgave flyttes én forekomst per close - et likt kall er ikke trygt å gjenta.
+      idempotent_external: true, repeat_effect: "new_effect", timeout_ms: 10_000, rate_limit_per_minute: 20,
       credential_ref: "JARVIS_TODOIST_API_TOKEN", output_trust: "internal", transport: transport("todoist")
     },
     {

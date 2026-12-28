@@ -135,6 +135,8 @@ describe("FIX-11 (ii): hva som sendes paa nytt og hva som ALDRI sendes paa nytt 
     expect((await svc().deliver(TENANT_A, "home", gateway, id(), MORNING + 60_000)).status).toBe("sent");
     expect(calls).toBe(2);
     expect(await ledger()).toEqual([{ status: "succeeded" }]);
+    expect((await svc().deliver(TENANT_A, "home", gateway, id(), MORNING + 120_000)).status).toBe("already_sent");
+    expect(calls).toBe(2);
   });
 
   it("gateway-tidsavbrudd = ukjent utfall: ledger `unverified`, sendes ALDRI paa nytt", async () => {

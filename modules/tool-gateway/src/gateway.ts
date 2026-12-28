@@ -6,7 +6,8 @@ import { UnsafeVendorUrlError, guardedFetch } from "./url-safety.ts";
 import { currentCallSignal, detachFromCallSignal, invokeWithCallSignal, toolCallAbortEnabled } from "./call-signal.ts";
 import { currentModelScope, runWithModelScope } from "./model-scope.ts";
 import { currentJobScope, runWithJobScope } from "./job-scope.ts";
-import { currentEffectFrame, runWithEffectFrame, type EffectFrame } from "./nested-outcome.ts";
+import { LOGIN_TIMEOUT_REASON } from "./auth-step.ts";
+import { currentEffectFrame, noteOutboundEffect, runAsAuthentication, runWithEffectFrame, type EffectFrame } from "./nested-outcome.ts";
 import { assessClassDPipeline, classDApprovalSummary, isClassDExempt, isNotFoundError, ownerStepUpDenial, type ClassDNotifier, type ClassDPipelineOptions } from "./class-d-pipeline.ts";
 import { CLASS_C_READ_TIMEOUT_MS, isClassCReadAllowed, requestDigestOf, type ClassCMode, type ClassCPipeline } from "./class-c-pipeline.ts";
 import { isFromNonMutatingCall, isIndeterminateTransportError, mutationServerErrorStatus, transportErrorKind } from "./transport-errors.ts";
@@ -224,7 +225,8 @@ export class InfisicalSecretProvider implements SecretProvider {
       return null;
     }
     try {
-      return await this.read(ref);
+      // WP-SECFIX32: et oppslag av en legitimasjon under et verktøykall endrer aldri noe hos leverandøren.
+      return await runAsAuthentication(() => this.read(ref));
     } catch (err) {
       this.noteFailure(err);
       return null; // fail-closed her; FallbackSecretProvider håndterer rollback
@@ -241,7 +243,7 @@ export class InfisicalSecretProvider implements SecretProvider {
       return "absent";
     }
     try {
-      const value = await this.read(ref);
+      const value = await runAsAuthentication(() => this.read(ref));
       return value ? "present" : "absent";
     } catch (err) {
       this.noteFailure(err);
@@ -652,8 +654,8 @@ export function isUnrecordedOutcomeReason(reason: string): boolean {
   return UNCONFIRMED_IN_REASON.test(reason);
 }
 
-/** Det FØRTE ukjente utfallet (tidsavbrudd, brudd eller 5xx etter sending), også når en ytre wrapper har pakket det inn. */
-const UNKNOWN_IN_REASON = new RegExp(`(^|: ?)(tool_failed:(tool_timeout|${OUTCOME_UNKNOWN_PREFIX})($|:)|postcondition_unverified:tool_timeout)`);
+/** Det FØRTE ukjente utfallet (tidsavbrudd, brudd eller 5xx etter sending) eller en ubekreftet etterkontroll, også når en ytre wrapper har pakket det inn. */
+const UNKNOWN_IN_REASON = new RegExp(`(^|: ?)(tool_failed:(tool_timeout|${OUTCOME_UNKNOWN_PREFIX})($|:)|postcondition_unverified:tool_timeout|postcondition_mismatch($|:))`);
 
 /**
  * WP-SECFIX32: hele settet av svar der en SKRIVING kan være utført uten bekreftelse (ukjent utfall, ubekreftet etterbetingelse eller sporet som ikke lot seg ferdigstille). Brukes av alt som forteller eieren utfallet (HTTP-ruter, bekreftelsessvaret,
@@ -1727,6 +1729,8 @@ export class ToolGateway {
     const frame: EffectFrame = { unconfirmedWrite: false };
     // WP-AUTH2a (N-2): KUN mutasjonskallet fra klasse C-pipelinen i `enforce` bærer `classCPipeline` til transporten; med flagget AV, i `observe` (utfallsnøytral) og for alle kall utenfor pipelinen er det SAMME kontekstobjekt som før (atferdslikt main).
     const mutationContext: ToolInvocationContext = classCRun !== null && classCRun.mode === "enforce" ? { ...invocationContext, classCPipeline: "enforce" } : invocationContext;
+    // WP-SECFIX32: en nøstet skriving kan endre noe også uten egne nettkall; det ytre kallet kan da ikke si at ingenting er gjort.
+    if (definition.capability_class !== "A") noteOutboundEffect();
     try {
       // WP-K (D-471, JARVIS-018): tidsavbruddet AVBRYTER nå selve forespørselen (signal til transporten + ambient kontekst) - ikke bare løftet.
       external = await runWithEffectFrame(frame, () => withTimeout(
@@ -1747,7 +1751,9 @@ export class ToolGateway {
       const serverError = unclassified ? settle(() => mutationServerErrorStatus(err), null) : null;
       // En feil fra en merket forlesing kan heller ikke ha utført mutasjonen når den er en transportfeil (tidsavbrudd, nullstilt forbindelse).
       const transportUnknown = unclassified && serverError === null && !settle(() => isFromNonMutatingCall(err), false) && (nonError || settle(() => isIndeterminateTransportError(err), true));
-      let message = raw;
+      // WP-SECFIX32: fristen gikk ut mens kallet bare logget inn/hentet token, før noe var sendt (og steget returnerer aldri etterpå): ikke utført.
+      const stoppedBeforeSend = raw === "tool_timeout" && frame.timedOutAuthenticating === true && frame.effectPossible !== true && !frame.unconfirmedWrite;
+      let message = stoppedBeforeSend ? LOGIN_TIMEOUT_REASON : raw;
       if (serverError !== null) message = `${OUTCOME_UNKNOWN_PREFIX}:http_${serverError}`;
       else if (transportUnknown) message = nonError ? `${OUTCOME_UNKNOWN_PREFIX}:${NON_ERROR_THROWN}` : `${OUTCOME_UNKNOWN_PREFIX}:transport_${settle(() => transportErrorKind(err), "network" as const)}`;
       // WP-SECFIX25/32: et nøstet gateway-kall som kan være utført (uten bekreftelse, se `nested-outcome.ts`) gjør DETTE kallets utfall ukjent (innerhandlingen KAN være skjedd): aldri «feilet», aldri «nektet» til kalleren.

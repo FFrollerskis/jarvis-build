@@ -551,9 +551,13 @@
         card.classList.add("rejected"); card.querySelector(".title").textContent = "Avvist"; return;
       }
       const r = (body.data && body.data.result) || {};
-      // WP-SECFIX25/32: et ubekreftet utfall betyr at handlingen kan være utført - aldri «stoppet». Serveren merker svaret (`outcome_unconfirmed`); tidsavbrudd ser ellers ut som en vanlig feil.
-      if (r.ok === false && ((body.data && body.data.outcome_unconfirmed === true) || /^postcondition_unverified|outcome_unknown/.test(r.reason || ""))) {
-        result.textContent = "Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen (" + r.reason + ").";
+      // WP-SECFIX25/32: et ubekreftet utfall betyr at handlingen kan være utført - aldri «stoppet». Serveren merker svaret (`outcome_unconfirmed`); tidsavbrudd ser ellers ut som en vanlig feil. Et avvik etter kontrollen er aldri «utført».
+      const hint = " Et likt forsøk kan være sperret til det er avklart under «Uavklarte handlinger» i dashbordet.";
+      if (r.ok === false && /postcondition_mismatch/.test(r.reason || "")) {
+        result.textContent = "Godkjent, men kontrollen viser at endringen ikke ble slik den skulle. Sjekk i tjenesten før du prøver igjen (" + r.reason + ")." + hint;
+        card.querySelector(".title").textContent = "Ikke slik den skulle";
+      } else if (r.ok === false && ((body.data && body.data.outcome_unconfirmed === true) || /^postcondition_unverified|outcome_unknown/.test(r.reason || ""))) {
+        result.textContent = "Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen (" + r.reason + ")." + hint;
         card.querySelector(".title").textContent = "Utfall ukjent";
       } else if (r.ok === false) {
         result.textContent = "Godkjent, men utførelsen ble stoppet: " + (r.reason || "ukjent årsak") + ".";
