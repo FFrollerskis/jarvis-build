@@ -596,7 +596,7 @@ host-beviset.**
 - **Gmail: LIVE+VERIFIED** (eierens Google-konto, ekte meldinger normalisert inn i brief; health=healthy)
 - **Calendar: LIVE+VERIFIED** (primary, 0 events i dag - reelt; health=healthy)
 - **GitHub: LIVE+VERIFIED** (tsworkflow/jarvisbuild, 0 aapne issues - reelt; health=healthy)
-- **Telegram: LIVE+VERIFIED** (owner-chat 8602032369; testmelding message_id=5; owner-only isolation i poller)
+- **Telegram: LIVE+VERIFIED** (owner-chat `<chat-ID>`; testmelding message_id=5; owner-only isolation i poller)
 - **FOERSTE EKTE DAILY BRIEF generert av live kilder og LEVERT til Telegram** (delivered=true,
   top=3, follow-ups=15 fra ekte e-post, 0 source_errors, seen-state persistert 20 items,
   2x brief:generation i cost_events, /status levert). D-35 live-integrasjonsdel: **PRODUCTION_VERIFIED
