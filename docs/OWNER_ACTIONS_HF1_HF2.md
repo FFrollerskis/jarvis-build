@@ -614,3 +614,30 @@ Rekkefølgen mellom radene er ikke bindende, og innen hver rad gjelder rekkeføl
 - **Bør du vite, kjede 1 (gjelder uten bryter fra utrulling):** et minneforslag kan bare godkjennes på skriftlig flate, aldri i tale eller Telegram; en slettplan laget før oppgraderingen godtas ikke, og personsletting logger ut øktene (SECFIX23); selvforbedringen kan aldri endre de beskyttede filene, heller ikke med din godkjenning, og samtalemotoren, verktøyene og connector-registeret hører til dem, så slike endringer gjør du eller et eierdrevet løp (E3-PP); og et finansvarsel regnes ikke som sendt før det faktisk er sendt (MC9b).
 - **Bør du vite (atferd som gjelder uten bryter):** å godkjenne en ventende handling krever nå eierens step-up; en enhet med uverifisert type, eller uten step-up-kanal (en klokke), kan ikke legge til nye enheter; og å tilbakekalle en enhet tilbakekaller nå også enhetene den har godkjent etter oppgraderingen (tilbakekall er endelig; ved mistanke om kompromittering: tilbakekall enheten, en ny eierbillett alene er ikke nok) (SECFIX20); tale, Telegram, klokke og meldingsplattformer henter ikke lenger helseopplysninger eller andre særlig sensitive opplysninger fra minne og kunnskap (SECFIX19); enkelte tekster vurderes nå som mer følsomme (SECFIX22); og skriving til revisjonsloggen går etter hverandre per tenant når migrasjon 180 er anvendt (MC13b).
 - **Ingen nye E-id-er:** antallet EIER-punkter som venter, er uendret.
+
+## 20. Bølge 14 (2026-12-28): åtte pakker er merget til `main` (`f711f393`), og eierens trinn
+
+SECFIX26, SECFIX28 og SYS10 (kjede 5; PR #136 til #138), SECFIX30, SECFIX31, SECFIX32 og SECFIX33 (kjede 6; PR #140 til #143) og radarlageret EV3 (PR #144) er bygget og MERGET til `main` (`f711f393`) av lead under den stående fullmakten (D-497). Alt er `NOT VERIFIED`: ingenting er kjørt på din PC, på NAS eller mot ekte leverandører. Kjør `migrate` ved oppgradering: migrasjonene 286, 302 og 306 er forover-only. Den eneste nye bryteren, `JARVIS_EV_RADAR_PERSIST`, er av som standard.
+
+### 20.1 Lead har gjort (ingen handling fra deg)
+
+| # | Hva | Hvor |
+|---|---|---|
+| L44 | Bygget, gjennomgått og merget kjede 5, kjede 6 og radarlageret (PR #136 til #138 og #140 til #144) til `main` 2026-12-28 (to-forelder-merge). Ingenting er kjørt på din PC eller NAS, og ingen ekte leverandørkonto er brukt. | D-602 til D-609 |
+| L45 | Førte pakkene inn i fellesdokumentene (WP-DOCW14, docs bølge 14): D-602 til D-609, statuslinjer i funnregisteret og i Q-97 og Q-104, og disse radene. Lukkingsmatrisen er ikke oppdatert for bølge 13 og 14. | `docs/DECISIONS_AND_ASSUMPTIONS.md`; `docs/remediation/FINDINGS_LEDGER.md`; `docs/OPEN_QUESTIONS.md` |
+
+### 20.2 Eier må gjøre
+
+| # | Handling | Type | Låser opp |
+|---|---|---|---|
+| N90 | **WP-SECFIX28 (D-603; JARVIS-141): før og under neste oppgradering.** [runbooks/WPSECFIX28_PAYOUT_CAP.md](runbooks/WPSECFIX28_PAYOUT_CAP.md) §3, §5 og §6, i denne rekkefølgen: (1) FØR oppgraderingen: sett `JARVIS_GOOGLE_ACCOUNT` i miljøfilen (uten verdi er Gmail, Kalender, supportinnboksen og e-postinntaket av); (2) under oppgraderingen: `migrate` (302); (3) publiser en dagsgrense for utbetalinger per tenant og valuta (`ops/nas/finance-budget.sh publish … --kind payout-cap --period day`, først uten `--confirm`) før api og worker startes, eller straks etter (uten den nektes alle utbetalinger); en månedsgrense er valgfri. Ta hensyn til det grensen ikke dekker (runbook §2). | HANDLING + VERT + BESLUTNING | At e-post og kalender fortsatt virker, og at utbetalinger skjer innenfor din grense |
+| N91 | **WP-SECFIX32 (D-607; JARVIS-103): ukjent utfall.** [runbooks/WPSECFIX32_UKJENT_UTFALL.md](runbooks/WPSECFIX32_UKJENT_UTFALL.md) §3: (1) når en handling har ukjent utfall, sjekk hos leverandøren om den skjedde, og avgjør den under «Uavklarte handlinger» i dashbordet («Jeg har sjekket: utført» eller «ikke utført»); (2) anbefalt på NAS: `JARVIS_TOOL_LEDGER_RECONCILE=on` (SECFIX25, D-598), så det daglige sveipet kjører, og en sperre uten nøkkel på en handling der gjentakelse er trygg, slippes først når du har avgjort den. | HANDLING + VERT | At ingenting gjentas på gjetning |
+| N92 | **WP-EV3 (D-609): Evolution-radarens lager (valgfritt, av).** [runbooks/WPEV3_RADAR.md](runbooks/WPEV3_RADAR.md) §2 til §4: (1) velg kilder og en primærkilde per økosystem; (2) `migrate` (286); (3) sett `JARVIS_TENANT_ID`, `JARVIS_RADAR_SOURCES` og `JARVIS_EV_RADAR_PERSIST=on`, og start api på nytt; (4) vurder om 180 dagers oppbevaring passer deg. Slås lagringen av igjen, blir radene liggende. | BESLUTNING + VERT | At kontrollerte funn lagres, sjekkes mot primærkilden og rangeres i en mulighetskø |
+
+### 20.3 Det som gjelder uendret eller utvidet fra tidligere bølger
+
+- **E1 (signering av konstitusjonen):** vilkåret i §19.3 er uendret; signer IKKE før lead har meldt at de beskyttede stiene er ferdige.
+- **E4 (forretnings-e-postadressen):** den innebygde standardverdien er fjernet (SECFIX28); handlingen er N90.
+- **Fra bølge 13 (kjede 4; ingen egen paragraf i denne filen):** oppgrader API-et før eller sammen med tale-gatewayen (D-599).
+- **Bør du vite (atferd som gjelder uten bryter):** tekst du limer inn regnes som ubetrodd til «ny samtale» (SECFIX30); bekreftelseskort viser verdiene ordrett, og et kort som ikke kan vise alt, kan bare avvises (SECFIX31); et ubekreftet utfall vises som «utfall ukjent», aldri «ikke utført» (SECFIX32); sletting av et rom eller en tenant fjerner nå også CRM-data permanent, og en slettplan laget før oppgraderingen godtas ikke (SECFIX33); vedlikeholdssveip går nå også gjennom rom uten rad, og første kjøring kan gi ekstra modellkall (SECFIX26).
+- **Ingen nye E-id-er:** antallet EIER-punkter som venter, er uendret.
