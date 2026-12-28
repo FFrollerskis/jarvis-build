@@ -18,7 +18,7 @@ Alle skrivekort bygges av `describeBoundCall` (chatten, rådets forslag, lagret 
 | `⍽` | hardt mellomrom |
 | `⟦U+XXXX⟧` | annet usynlig tegn, eller et av kortets egne tegn skrevet inn i en verdi |
 | `"…"` | teksten ville ellers blitt lest som tall, `true`/`null`, liste eller objekt |
-| `⟦SKJULT: N tegn, sendes uendret⟧` | en skjult del (hemmelighetsmønster), på plassen den står |
+| `⟦SKJULT: N tegn, sendes uendret⟧` | en skjult del (hemmelighetsmønster eller hemmelighetsfelt), på plassen den står |
 | `⟦OBS⟧ …` / `⟦Tegn⟧ …` | hvilke felt som har skjulte deler, og tegnforklaring |
 
 Klammer, vinkler, bakfnutter og HTML-entiteter står som de er. Alt mellom `⟦` og `⟧` kommer fra kortet, aldri fra en verdi.
@@ -26,11 +26,25 @@ Klammer, vinkler, bakfnutter og HTML-entiteter står som de er. Alt mellom `⟦`
 Ellers:
 
 - Nøkler over 80 tegn vises med lengde og sha256. Masseinnhold vises som før med lengde, sha256 og de første 500 tegnene, nå gjengitt ordrett.
-- Grensen på 4000 tegn gjelder verdilinjene; merknadene nederst teller ikke.
+- Grensen er 8000 tegn i verdilinjene (hevet fra 4000, så tekster som fikk plass før ikke avslås fordi tegnene nå er synlige); merknadene nederst teller ikke.
 - Et kort som ikke kan vise handlingen i sin helhet (`detail: null`) kan bare avvises: `POST /confirmations` svarer 409 `card_not_shown`, ingenting utføres, og dashbordet viser bare «Avvis».
-- AI-rådets merknad i chatten viser kortet i et kodegjerde, så markdown i en verdi ikke tolkes.
+  Chatten viser heller ingen «Godkjenn»-knapp, og begge forklarer 409 på vanlig norsk.
+- AI-rådets merknad i chatten viser kortet i et kodegjerde, så markdown i en verdi ikke tolkes. Lange linjer brytes.
 
 Ingen nye flagg, ingen migrasjoner, ingen nye avhengigheter.
+
+## Hva som skjules
+
+Skannes: verdien som skrevet, med mellomrom slått sammen, uten innpakningstegnene (klammer, vinkler, bakfnutter) og med dem byttet mot mellomrom. Nettadressereglene gjelder også teksten uten innpakningstegnene.
+Lesningen gjentas til ingen finner noe mer (blir det ikke stabilt, skjules hele verdien).
+En nøkkelblokk skjules også når slutten er delt av blanke eller innpakningstegn. Arbeidet vokser lineært med størrelsen.
+
+Sikkerhetsnett: ville den tidligere rensingen (`sanitizeParameterValue`) fortsatt redigert noe i det som står igjen, skjules hele verdien.
+
+- Mottaker- og målfelt (`email_address` og `domain` ved deling regnes som mottakere): e-postdomenet og verten i en nettadresse vises, med mindre domenet eller verten alene ligner en hemmelighet.
+- Verdier under tydelige hemmelighetsnøkler (`password`, `passord`, `secret`, `client_secret`, `api_key`, `access_token`, `refresh_token`, `token`, `authorization`, `private_key` og tilsvarende) skjules hele, uansett mønster.
+  Det gjelder tekst og tall; tomme verdier og `true`/`false` vises.
+- Oppslag (SECFIX29) sender ikke en verdi kortet ville skjult.
 
 ## Valget for skjulte deler: merkes, avslås ikke
 
@@ -41,21 +55,19 @@ Kortet sier hvor delen står, hvor lang den er og at den sendes uendret, og vert
 
 - Kort med linjeskift, tabulator eller flere mellomrom har nå synlige tegn og en tegnforklaring.
 - Noen verdier står i anførselstegn der de før sto uten.
-- Verdier som før fikk plass fordi mellomrom og tegn ble fjernet i det stille, kan nå bli for store for kortet. Da avslås handlingen (ingen kuttet visning).
+- Verdier under `password`-lignende nøkler er skjult (merket med lengde) der de før sto i klartekst.
+- En tekst over 8000 tegn avslås (ingen kuttet visning).
 
 ## Ikke verifisert / kjente begrensninger
 
 - Ikke kjørt mot ekte leverandører, i nettleser med øyne på, eller på NAS. Flatene er testet med ekte side-skript i Node, ikke i en nettleser.
 - Ventende kort opprettet før utrulling har gammel tekst til de utløper (høyst 30 minutter).
 - Listesvaret fra `/confirmations` har fortsatt feltene `recipient`/`target`/`amount` i sammendraget uten merking; ingen flate viser dem (`DEFERRED`).
-- Verdier under nøkler som `password` uten gjenkjennbart mønster vises i klartekst, som før.
-- Rådets kodeblokk i chatten ruller sidelengs ved lange linjer (kortet under brytes).
-- Chatten viser koden `confirmation_cannot_be_shown_in_full` ved 409; den har ingen egen norsk tekst.
+- Maskeringen er mønsterbasert (utenfor hemmelighetsnøklene): en verdi uten kjent mønster vises. En nettadresse delt av linjeskift eller tabulator leses ikke som én adresse (som før).
 
 ## Forholdet til WP-SECFIX1
 
 For skrivekort erstatter dette SECFIX1s rensede visning (`REDACTED` for adresser med hemmelighet, fjerning av klammer, `[OBS …]`-merknader). URL-reglene (hva som skjules) er uendret; nå merkes det skjulte med lengde.
-Oppslagsporten fra SECFIX29 er uendret.
 
 ## Tilbakerulling
 
