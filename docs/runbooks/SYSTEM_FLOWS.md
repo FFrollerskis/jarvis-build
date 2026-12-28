@@ -62,7 +62,9 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
   (`vendors/google.ts`: OAuth-token, Gmail- og Kalender-lesing) og GitHub (`vendors/github.ts`: repo, pull requests og issues, kun GET). WP-MC7b la til Stripe
   (`vendors/stripe.ts`: kun `POST`/`GET /v1/refunds`). WP-SYS5 la til Slack (`vendors/slack.ts`: `chat.postMessage`, `chat.delete`, `conversations.history`/`replies`),
   Twilio (`vendors/twilio.ts`: kun `POST .../Messages.json`), Google Contacts-listing (People API, i `vendors/google.ts`) og en feilbryter i Telegram-fakeen
-  (`failNext`). Hver fake modellerer KUN det
+  (`failNext`). WP-SYS9 la til Home Assistant (`vendors/homeassistant.ts`: `GET /ha/api/states/<id>` og tjenestekallene for lås, alarm og port, med brytere for feil, fastkjøring og overgangstilstander;
+  brukes via `JARVIS_HA_BASE_URL=<world>/ha`), Brave-websøk (`vendors/brave.ts`: kun `GET /res/v1/web/search`, verten rutes av preloaden, fake-id `WS`) og tekstvedlegg i Gmail-meldinger
+  (i `vendors/google.ts`). Hver fake modellerer KUN det
   produksjonskodens egen transport sender og leser; filhodet sier hva som er lest i koden, hva som er sitert fra leverandørens dokumentasjon (med URL, lesedato og
   ordrett sitat) og hva som er `NOT VERIFIED`. En fake beviser vår side av kontrakten, aldri leverandørens oppførsel.
 - Utgående trafikk fra api og worker blokkeres og logges av preloaden, **per vektor og bevist per vektor** (ikke «alt»): `fetch`, sockets
@@ -314,8 +316,8 @@ CH-03, CH-07, PO-02, PO-05 og EV-02 er `tested` (hver grønn tre ganger på rad)
 - **Skyruta for verktøyturer, `cost_events` og trace er ikke dekket.** CH-03, CH-07 og PO-05 setter `JARVIS_TOOL_TURN_MODEL=off`: standardruta for en verktøytur er en skymodell uten fake, så den kjøres ikke, bare den lokale
   ruta. Ingen av de fem kjerneflytene leser `cost_events` eller trace (CH-02 leser dem for en vanlig modellsamtale, CH-01 trace for hurtigbanen), så kostnadsføringen og sporingen av en verktøytur er ikke vist.
 - **EV-02 viser ikke eierens egne coding-jobber.** En coding-jobb eieren selv starter mot repoet (git-kall og pull request) ligger utenfor det flyten viser; EV-02 viser bare at selvendring ikke har noen kodevei.
-- **Fakenes `Authorization`-verdi er maskert (`<masked>`).** FakeWorld skjuler `authorization`, `proxy-authorization`, `x-api-key`, `x-goog-api-key`, `cookie` og `api-key` før en fake ser dem, så en fake kan bare kreve at headeren
-  ER til stede. For Google er «riktig kredensial i Authorization» derfor bare bevist som tilstedeværelse (OAuth-utvekslingen sjekkes i kroppen: klient-id, secret og refresh-token); et feil token i selve bærer-headeren ville ikke blitt oppdaget.
+- **Fakenes `Authorization`-verdi er maskert (`<masked>`).** FakeWorld skjuler `authorization`, `proxy-authorization`, `x-api-key`, `x-goog-api-key`, `cookie`, `api-key` og `x-subscription-token` før en fake ser dem. Fakene for Home Assistant (`expectToken`),
+  Brave (`expectKey`) og Google (`expectOAuth`: et access token faken selv har utstedt) kan i tillegg sette en forventet verdi: FakeWorld sammenligner den råe headeren før maskering, svarer 401 ved feil og logger `<rejected>`. Alle andre fakes, og disse uten forventning, krever bare at headeren ER til stede.
 - **Hva fakene ikke dekker (`NOT VERIFIED`).** Google: Gmail-spørringen (`q`) tolkes ikke, `metadataHeaders` filtreres ikke, sidetokener er fakens egne, og feilkoder og fornyelse av OAuth-token er ikke modellert.
   GitHub: `page`, rate-limit-headere, betingede svar (304) og 422 er ikke modellert, og feilkroppene for 401, 403 og 404 er ikke bekreftet mot dokumentasjonen. Modellens verktøykall følger transportens eget format,
   ikke en ekte lokal modell.
@@ -349,8 +351,7 @@ samtaler, transkript er ikke bygget og samtaler gir intet CRM-notat. Det trengs 
 ### Kjente hull (SYS4: minne- og kunnskapsflyter)
 
 ME-01, ME-03, ME-04, ME-05 og ME-06 er `tested` (hver grønn minst tre ganger på rad). ME-02 og KN-01 står `planned` med delbevis (`partialProof`): flytfilene kjører og beviser den
-koblede delen, men radtittelen dekker mer (ME-02: e-postvedlegg og web-innhold er ikke dekket, og at instrukstekst ikke gir verktøykall i det hele tatt er ikke vist, bare at en skriving stopper på
-bekreftelse; KN-01: påstandsskriving har ingen nåbar vei). Flytene ligger i `test/flows/memory/`.
+koblede delen, men radtittelen dekker mer (ME-02: se «Kjente hull (SYS9: hjemmekritisk og ubetrodd innhold)»; KN-01: påstandsskriving har ingen nåbar vei). Flytene ligger i `test/flows/memory/`.
 
 - **Gjenoppretting (ME-05)** bruker ekte `pg_dump`/`pg_restore` (verten må ha `postgresql-client`, hovedversjon 16 eller nyere), den ekte `migrate`-inngangen og eier-CLI-en `modules/watchdog/scripts/reapply-erasures.ts`,
   startet av harnessen. Etter en `pg_dump`-gjenoppretting til en ny database stopper `migrate` til slettingene er gjenanvendt (et EGET eierskritt, `docs/DATA_ERASURE.md` §8). Gjenoppretting over samme database, en fysisk
@@ -369,7 +370,7 @@ bekreftelse; KN-01: påstandsskriving har ingen nåbar vei). Flytene ligger i `t
 
 ### Kjente hull (SYS7: policy-flyter)
 
-PO-01, PO-03 og PO-04 er `tested` (hver grønn tre ganger på rad). PO-06 og PO-07 står `planned` med delbevis (`partialProof`): flytfilene kjører og beviser den koblede delen, men radtittelen dekker mer (under).
+PO-01, PO-03, PO-04 og PO-06 er `tested` (hver grønn tre ganger på rad). PO-07 står `planned` med delbevis (`partialProof`): flytfilen kjører og beviser den koblede delen, men radtittelen dekker mer (under).
 Flytene ligger i `test/flows/policy/`.
 
 - **PO-01.** Signerte godkjenningsobjekter har bare en inngang med `JARVIS_MC_AUTHORITY_V2=enforce`. Uten flagget avvises en ikke-suveren uten vei videre, og suveren eier utfører uten godkjenning (D-41).
@@ -377,10 +378,22 @@ Flytene ligger i `test/flows/policy/`.
 - **PO-04.** Verktøyportens `idempotency_key_required` har ingen HTTP-flate (ruten avviser før gatewayen). Sveipets alder er simulert ved å datere raden tilbake (ingen klokke-fake), og utfallet
   `not_executed` er ikke dekket.
 - **PO-06.** Død policy-journal endrer ikke utfall og etterfylles. Død revisjonsjournal avviser hvert kall før verktøyet (identitetsoppslaget revideres). Feil som bare rammer etterføringen av en utført
-  handling er vist for lesing og et nøklet klasse B-kall; andre kall er ikke vist.
+  handling er vist (WP-SECFIX25) for lesing, klasse B uten kallers nøkkel og nøstede klasse C- og D-kall; nøklede kall og klasse C/D-pipelinene bevises mot ekte Postgres i `modules/tool-gateway/test`.
 - **PO-07.** En autonomi-binding har ingen produktvei: `situations` er ikke på modellflaten, det finnes ingen rute, og executive videresender bare tilbakekallingen. Flyten legger bindingene og
   situasjonene i stadiet `suggest` inn som databaseadministrator (`suggest` nås ellers bare fra hjemmesignaler og de daglige sveipene). Tilbakekalling gjelder kallerens eget minnerom.
 - **Fakene** er utvidet med Drive-navnebytte (Google) og et tilbakeholdt svar (Slack); begge er `NOT VERIFIED` mot leverandørenes dokumentasjon.
+
+### Kjente hull (SYS9: hjemmekritisk og ubetrodd innhold)
+
+ME-02 og PE-01 står `planned` med delbevis (`partialProof`). ME-02 ligger i `test/flows/memory/`, PE-01 i `test/flows/personal/`.
+
+- **PE-01.** Lås, alarm og port går gjennom forhåndsvisning, klasse D med step-up, readback og avstemming mot Home Assistant-faken. Bil har ingen valgt leverandør (D-64-porten) og feiler lukket: den
+  delen av raden er ikke bevist. De gamle `home-assistant`-handlingene `lock_set`/`alarm_set` krever step-up (D-534 b); ingen produksjonsinngang når dem, så det er bevist ved verktøyporten (enhetstest)
+  og register-vakten, ikke i flyten.
+- **ME-02.** E-post (kropp og tekstvedlegg), websøk og innlimt tekst blir ubetrodde data eller karantene i uttrekket. Når modellen selv foreslår innholdet som minne (`suggest_memory`), er karantene vist for vedlegg og websøk, ikke for innlimt tekst. Ikke vist: at instrukstekst aldri gir noe verktøykall i det hele tatt (bare at skriving stopper
+  på bekreftelse og at lås- og alarmverktøy ikke finnes for modellen), webinnhold hentet via browser-gateway (browser er ikke på modellflaten), verktøyruten for innlimt tekst og radmerking av innlimt tekst (PARTIAL). WP-SECFIX29:
+  etter et ubetrodd websøk går et nytt søk bare med eierens egne ord, og annen tekst venter på bekreftelse (`docs/runbooks/WPSECFIX29_OPPSLAG_HOS_TREDJEPART.md`).
+- **Fakene** (Home Assistant, Brave, Gmail-vedlegg) følger adapternes egen transport; Brave-faken og vedleggene er `NOT VERIFIED` mot leverandørenes dokumentasjon.
 
 ### Kjente hull (SYSXX: full-profilen)
 
@@ -398,6 +411,11 @@ FakeWorld og embedded Postgres. Ikke bevist:
   delegerte ruter.
 - **Tid:** api-ets rategrenser holder en referanse til `Date.now` fra oppstart. En flyt som flytter klokken og sender flere forespørsler bruker
   `earlyClock: true` (forskyvningen lastes før applikasjonen) eller starter api-et på nytt etter tidsflyttet.
+- **Dato:** `runtime.jobsDay` (Oslo-datoen da full-kjøretiden ble satt opp) er ukesbriefens ukedag. `runDailyJobs` kjører de daglige jobbene kl. 23 den
+  datoen (er klokken alt forbi, med en gang), men fra 23:50 og etter et døgnskifte samme ukedag en uke senere (`jobsRunDay`): klokken skrus aldri bakover til en dato Postgres har passert (da
+  ser hendelsesprodusentene jobbradene som ikke fullført og skriver hendelser midt i XX-03). Org-tenanten er ikke suveren (Q-54), så briefen hoppes bevisst
+  over; levering til en suveren tenant dekkes av `modules/business/test/sysfix-weekly-brief-sovereignty.test.ts`, ikke av flytene. Postgres-klokken flyttes
+  ikke, og en hel flyt med flyttet kalender (f.eks. etter nyttår) er ikke prøvd.
 - **Strukturerte modellkall:** kunnskapssynken går av seg selv ca. 20 s etter at workeren starter, og entitetspasset er et strukturert kall som spiser
   neste manussteg. En flyt som setter opp `scriptStructured` for minneuttrekket venter den ut først (`firstKnowledgeSync` i `test/support/full-flow.ts`).
 - **XX-03 og eierhandlinger:** `/infra/pause|degrade|resume` er bundet til personen, ikke tenanten (D-438; eiersjekken fra D-164): eieren får utføre dem

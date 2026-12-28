@@ -315,3 +315,7 @@ aa21cac962b74198e5f9594801624d09aafff21d:modules/tool-gateway/test/wpsecfix12-pr
 7c5525f48705ad494796d69fede658b303ce7235:config/system/flows.json:generic-api-key:43
 #  - samme treff i d6924a5e (samme rad endret på nytt). Rekkefølgen i listen er endret i neste commit, så linjen ikke slår ut igjen.
 d6924a5ebfab063cb1ba89a188c0b05639690c5d:config/system/flows.json:generic-api-key:43
+
+# WP-SECFIX25: en VERIFISERT falsk positiv i en testfil (regelen generic-api-key). Verifisert manuelt: ingen nøkkel, token eller passord her.
+#  - modules/tool-gateway/test/secfix25-effect-trail-db.test.ts (commit ec25c429, linje 283): navnet på en testadapter («key: ...mutate»). Rettet i en senere commit; historikken omskrives ikke.
+ec25c4292c5f17e61fae510ba9d6aac716b6cd47:modules/tool-gateway/test/secfix25-effect-trail-db.test.ts:generic-api-key:283

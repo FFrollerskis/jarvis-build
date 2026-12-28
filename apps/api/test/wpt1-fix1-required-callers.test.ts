@@ -195,6 +195,7 @@ const REVIEWED_DYNAMIC: ReviewedDynamic[] = [
   { file: "apps/api/src/server.ts", tool: "owner_controls", action: "<action>", count: 1, guarantee: "no_required_in_namespace", why: "eierruten for tilkoblinger: ingen owner_controls-handling er `required` (`set_connector_credential` er `optional`, se runbook 4.3)" },
   { file: "apps/api/src/server.ts", tool: "memory", action: "<action>", count: 1, guarantee: "no_required_in_namespace", why: "godkjenn/avvis minneforslag: ingen memory-handling er `required`" },
   { file: "apps/api/src/server.ts", tool: "governance", action: "<action>", count: 2, guarantee: "no_required_in_namespace", why: "styringsrutene: ingen governance-handling er `required`" },
+  { file: "apps/api/src/server.ts", tool: "run_rate", action: "<action>", count: 1, guarantee: "no_required_in_namespace", why: "`/runrate/query|maintenance` (WP-SECFIX25: ingen tilfeldig nøkkel per forespørsel, gatewayen reserverer selv sporet): ingen run_rate-handling er `required`" },
   { file: "apps/api/src/server.ts", tool: "<provider>", action: "<action>", count: 1, guarantee: "read_only", why: "`/infra/cloud/read`: avviser alt som ikke er klasse A (`cloud_read_not_a_read_action`) før kallet" },
   { file: "apps/api/src/server.ts", tool: "<entry.spec.toolId>", action: "<entry.op.action>", count: 1, guarantee: "read_only", why: "`/growth/read`: avviser alt som ikke er klasse A (`entry.op.risk !== \"A\"`) før kallet" },
   { file: "modules/executive/src/service.ts", tool: "<toolId>", action: "<action>", count: 1, guarantee: "read_only", why: "`requireData` brukes kun til lesinger (bokstavelige kallere skannes som hjelper og skal være klasse A)" },
@@ -231,7 +232,6 @@ const REVIEWED_KEY_EXPRESSIONS: ReviewedKeyExpression[] = [
  * og gatewayens avvisning (`idempotency_key_required`) returneres til eieren (aldri en kaller som kaster svaret) - A-M1-feilmodusen (stille bortfall) er der IKKE.
  */
 const REVIEWED_OPTIONAL_KEY_SPREADS: ReviewedOptionalKeySpread[] = [
-  { file: "apps/api/src/server.ts", spread: "(mutate ? { idempotency_key: `runrate-maint:${resolved.identity.session_id}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}` } : {})", count: 1, guarantee: "mutate_gated", why: "`/run-rate/maintenance`: nøkkelen settes når `mutate` er sann; lesehandlingene er ikke `required` (kontrolleres under)" },
   { file: "apps/api/src/server.ts", spread: "(idempotencyKey !== undefined ? { idempotency_key: idempotencyKey } : {})", count: 1, guarantee: "result_surfaced", why: "`/growth/experiments`: eierens nøkkel (`fieldOptionalString`); en `required`-handling uten nøkkel avvises i enforce, og avvisningsgrunnen returneres i svaret (`ok: false, reason`)" },
   { file: "modules/comms/src/owner-actions.ts", spread: "(idempotencyKey !== undefined ? { idempotency_key: idempotencyKey } : {})", count: 1, guarantee: "result_surfaced", why: "`executeOwnerAction`: eierens nøkkel (valgfri); `result.reason` returneres til eier-ruten (`{ ok: false, status: \"failed\", reason }`), aldri svelget" }
 ];

@@ -497,4 +497,6 @@ vitest.system.config.ts @PLATFORM-OPERATOR
 /apps/voice-gateway/test/wpmc6b-voice-egress.test.ts @PLATFORM-OPERATOR
 /apps/api/test/wpmc2-fix1-tasks-gate.test.ts @PLATFORM-OPERATOR
 /apps/voice-gateway/test/wpv2-harness.ts @PLATFORM-OPERATOR
+/modules/tool-gateway/src/ledger-trail.ts @PLATFORM-OPERATOR
+/modules/tool-gateway/src/read-egress.ts @PLATFORM-OPERATOR
 /node_modules/ @PLATFORM-OPERATOR

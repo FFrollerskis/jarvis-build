@@ -21,6 +21,7 @@ import { ToolGateway, type ToolDefinition, type ToolGatewayOptions, type ToolTra
  * (digest-modus `observe`; avstemming på = bindingen av ferdigstillingen), og at den observerbare atferden da fortsatt er lik main.
  *
  * Ikke sammenlignet (bevisst): SQL for `reconcile()` (listen er utvidet med de nye statusene, resultatet er likt når ingen rad har dem), og resultatet/revisjonen av det samtidige scenarioet (tidsavhengig: kun utfallsmengden er deterministisk, og den sjekkes under).
+ * Bevisst endring uten flagg (WP-SECFIX25): en skriving uten nøkkel reserverer et spor før effekten. Den SQL-en og de radene sammenlignes ikke med main, men pinnes nøyaktig i `expectKeylessTrail`.
  * Regenerering (kun bevisst; diffen mot main må forklares i PR-en): `UPDATE_FLAG_OFF_GOLDEN=1` som root skriver dagens atferd (usatt/off) til fixturen.
  */
 const GOLDEN_PATH = fileURLToPath(new URL("./fixtures/wpt1-flag-off-main-golden.json", import.meta.url));
@@ -45,7 +46,12 @@ interface Golden {
   ledger: Array<Record<string, unknown>>;
   audit: Array<Record<string, unknown>>;
 }
-interface Recorded extends Golden { digests_written: number }
+interface Recorded extends Golden {
+  digests_written: number;
+  /** WP-SECFIX25 (bevisst endring mot main, uten flagg): sporet før effekten for skrivinger uten nøkkel. Holdes utenfor sammenligningen med main og pinnes for seg i `expectKeylessTrail`. */
+  keyless_sql: Record<string, string[]>;
+  keyless_rows: Array<Record<string, unknown>>;
+}
 
 let stop: (() => Promise<void>) | undefined;
 let adminPool: pg.Pool;
@@ -145,6 +151,9 @@ async function withEnv<T>(env: EnvOverride, fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** SQL som hører til sporet for en skriving uten nøkkel (WP-SECFIX25): reservasjonen og ferdigstillingen av `keyless:`-raden. */
+const isKeylessTrail = (q: { text: string; values: unknown[] }): boolean => q.text.includes("keyless_fingerprint") || q.values.some((v) => typeof v === "string" && v.startsWith("keyless:"));
+
 const maskText = (text: string, tenant: string): string => text.split(tenant).join("<tenant>")
   .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<uuid>").replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, "<ts>");
 const mask = (value: unknown, tenant: string): unknown => JSON.parse(JSON.stringify(value ?? null, (_key, v: unknown) => (typeof v === "string" ? maskText(v, tenant) : v))) as unknown;
@@ -165,6 +174,7 @@ async function record(variant: Variant): Promise<Recorded> {
     const run = (key: string | undefined, parameters: Record<string, JsonValue>, tool = "t1c", action = "mutate") =>
       g.execute({ identity, tool_id: tool, action, parameters, ...(key !== undefined ? { idempotency_key: key } : {}) });
     const scenarios: Recorded["scenarios"] = [];
+    const keylessSql: Recorded["keyless_sql"] = {};
     const step = async (name: string, fn: () => Promise<unknown>): Promise<void> => {
       sqlLog.length = 0;
       recording = true;
@@ -172,7 +182,10 @@ async function record(variant: Variant): Promise<Recorded> {
       let result: unknown;
       try { result = await fn(); } catch (err) { result = { THROWN: String(err instanceof Error ? err.message : err).slice(0, 120) }; }
       recording = false;
-      scenarios.push({ name, result: mask(result, tenant), mutations: t.mutations - before, ledger_sql: sqlLog.filter((q) => q.text.includes("tool_executions")).map((q) => ({ text: q.text, values: mask(q.values, tenant) as unknown[] })) });
+      const ledgerSql = sqlLog.filter((q) => q.text.includes("tool_executions"));
+      const trail = ledgerSql.filter(isKeylessTrail);
+      if (trail.length > 0) keylessSql[name] = trail.map((q) => q.text.split(" ", 1)[0]!);
+      scenarios.push({ name, result: mask(result, tenant), mutations: t.mutations - before, ledger_sql: ledgerSql.filter((q) => !isKeylessTrail(q)).map((q) => ({ text: q.text, values: mask(q.values, tenant) as unknown[] })) });
     };
     const seed = async (key: string, status: string, reason: string | null = null): Promise<void> => {
       await adminPool.query(
@@ -225,13 +238,16 @@ async function record(variant: Variant): Promise<Recorded> {
     }
 
     const ledger = (await adminPool.query(
-      "SELECT idempotency_key, tool_id, action, status, external_id, postcondition_reason, before_state, after_state FROM tool_executions WHERE tenant_id = $1 AND idempotency_key <> 'kd-conc' ORDER BY idempotency_key", [tenant]
+      "SELECT idempotency_key, tool_id, action, status, external_id, postcondition_reason, before_state, after_state FROM tool_executions WHERE tenant_id = $1 AND idempotency_key <> 'kd-conc' AND idempotency_key NOT LIKE 'keyless:%' ORDER BY idempotency_key", [tenant]
+    )).rows as Array<Record<string, unknown>>;
+    const keylessRows = (await adminPool.query(
+      "SELECT tool_id, action, status, actor_person_id, actor_kind FROM tool_executions WHERE tenant_id = $1 AND idempotency_key LIKE 'keyless:%' ORDER BY tool_id, action", [tenant]
     )).rows as Array<Record<string, unknown>>;
     const audit = (await adminPool.query(
       "SELECT type, decision, reason, tool_id, action, capability_class, payload FROM audit_events WHERE tenant_id = $1 AND type LIKE 'tool.%' AND audit_id <= $2 ORDER BY audit_id", [tenant, auditBound]
     )).rows as Array<Record<string, unknown>>;
     const digests = Number((await adminPool.query("SELECT count(*)::int AS n FROM tool_executions WHERE tenant_id = $1 AND request_digest IS NOT NULL", [tenant])).rows[0]?.n ?? -1);
-    return { scenarios, ledger: mask(ledger, tenant) as Array<Record<string, unknown>>, audit: mask(audit, tenant) as Array<Record<string, unknown>>, digests_written: digests };
+    return { scenarios, ledger: mask(ledger, tenant) as Array<Record<string, unknown>>, audit: mask(audit, tenant) as Array<Record<string, unknown>>, digests_written: digests, keyless_sql: keylessSql, keyless_rows: keylessRows };
   });
 }
 
@@ -246,6 +262,13 @@ function expectSameAsMain(actual: Recorded, label: string): void {
   }
   expect(actual.ledger, `${label}: ledger-rader`).toEqual(golden.ledger);
   expect(actual.audit, `${label}: revisjonsrader (type, vedtak, årsak, verktøy, handling, klasse og nyttelast)`).toEqual(golden.audit);
+  expectKeylessTrail(actual, label);
+}
+
+/** WP-SECFIX25: nøyaktig de to skrivingene uten nøkkel (klasse C) får reservasjon og ferdigstilling, med avsender; ingen andre scenarier. */
+function expectKeylessTrail(actual: Recorded, label: string): void {
+  expect(actual.keyless_sql, `${label}: SQL for spor uten nøkkel`).toEqual({ no_key: ["INSERT", "UPDATE"], required_flag_no_key: ["INSERT", "UPDATE"] });
+  expect(actual.keyless_rows, `${label}: rader uten nøkkel`).toEqual(["t1c", "t1req"].map((tool_id) => ({ tool_id, action: "mutate", status: "succeeded", actor_person_id: OWNER, actor_kind: "person" })));
 }
 
 describe("flagg AV = main: de 23 scenariene gir NØYAKTIG main sitt utfall (returverdier, mutasjoner, SQL mot ledgeren, ledger og revisjon)", () => {
@@ -298,6 +321,7 @@ describe("kontroller: differensialen SER en forskjell når et flagg er på", () 
     }
     expect(actual.ledger).toEqual(golden.ledger);
     expect(actual.audit).toEqual(golden.audit);
+    expectKeylessTrail(actual, "avstemming på");
     expect(actual.digests_written).toBe(0);
   }, 120_000);
 });

@@ -1997,6 +1997,14 @@
       "value": "apps/voice-gateway/test/wpv2-harness.ts"
     },
     {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/ledger-trail.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/read-egress.ts"
+    },
+    {
       "kind": "prefix",
       "value": "node_modules/"
     }

@@ -715,6 +715,18 @@
   }
   tryAutoEnrollFromUrl();
 
+  /** WP-SECFIX25: en skriving tjeneren ikke kunne bekrefte (409 `outcome_unconfirmed`) KAN være utført: flaten sier «utfall ukjent», aldri «feil». */
+  function writeError(action, res, body) {
+    const err = new Error(action + ": " + (body.reason || body.error || res.status));
+    err.unconfirmed = res.status === 409 && body.error === "outcome_unconfirmed";
+    return err;
+  }
+  function failureText(err, prefix) {
+    return err.unconfirmed
+      ? "Utfall ukjent: handlingen kan være utført. Kontroller tilstanden før du prøver igjen. (" + err.message + ")"
+      : (prefix === undefined ? "Feil: " : prefix) + err.message;
+  }
+
   /** D-199: kun de tre LESE-handlingene servertes /executive/query selv hvitelister. */
   async function queryExecutive(action) {
     const active = await ensureGrant();
@@ -743,7 +755,7 @@
       body: JSON.stringify({ grant_token: active.grant_token, action, parameters })
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok || !body.ok) throw new Error(action + ": " + (body.reason || body.error || res.status));
+    if (!res.ok || !body.ok) throw writeError(action, res, body);
     return body.data;
   }
 
@@ -780,7 +792,7 @@
       body: JSON.stringify({ grant_token: active.grant_token, action, parameters: parameters || {} })
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok || !body.ok) throw new Error(action + ": " + (body.reason || body.error || res.status));
+    if (!res.ok || !body.ok) throw writeError(action, res, body);
     return body.data;
   }
 
@@ -801,7 +813,7 @@
       body: JSON.stringify({ grant_token: active.grant_token, action, parameters: parameters || {} })
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok || !body.ok) throw new Error(action + ": " + (body.reason || body.error || res.status));
+    if (!res.ok || !body.ok) throw writeError(action, res, body);
     return body.data;
   }
 
@@ -901,7 +913,7 @@
       if (resultEl) resultEl.textContent = mutationResultText(data);
       await loadAll();
     } catch (err) {
-      if (resultEl) resultEl.textContent = "Feil: " + err.message;
+      if (resultEl) resultEl.textContent = failureText(err);
     } finally {
       if (triggerBtn) triggerBtn.disabled = false;
     }
@@ -1386,7 +1398,7 @@
       saveBtn.disabled = true;
       mutateOwnerControls("set_connector_credential", { connector_id: connectorId, credential_ref: credentialRef, value })
         .then(() => { statusEl.textContent = credentialRef + " lagret."; return loadAll(); })
-        .catch((err) => { statusEl.textContent = "Feil ved lagring: " + err.message; saveBtn.disabled = false; });
+        .catch((err) => { statusEl.textContent = failureText(err, "Feil ved lagring: "); saveBtn.disabled = false; });
       return;
     }
     const testBtn = e.target.closest("[data-test-connector]");
@@ -1409,7 +1421,7 @@
         })
         .catch((err) => {
           testBtn.disabled = false;
-          if (resultEl) resultEl.innerHTML = '<span class="pill test-fail">' + escapeHtml(err.message) + '</span>';
+          if (resultEl) resultEl.innerHTML = '<span class="pill test-fail">' + escapeHtml(failureText(err, "")) + '</span>';
         });
     }
   });
@@ -1490,7 +1502,7 @@
     mutateGovernance("reverse_decision", { decision_id: id })
       .then(() => loadAll())
       .catch((err) => {
-        if (resultEl) resultEl.textContent = "Feil: " + err.message;
+        if (resultEl) resultEl.textContent = failureText(err);
         btn.disabled = false;
       });
   });
@@ -1509,7 +1521,7 @@
         resultEl.textContent = "Opprettet.";
         return loadAll();
       })
-      .catch((err) => { resultEl.textContent = "Feil: " + err.message; });
+      .catch((err) => { resultEl.textContent = failureText(err); });
   });
 
   /**
@@ -1548,7 +1560,7 @@
     mutateGovernance("update_scenario_status", { scenario_id: id, status: sel.value })
       .then(() => loadAll())
       .catch((err) => {
-        if (resultEl) resultEl.textContent = "Feil: " + err.message;
+        if (resultEl) resultEl.textContent = failureText(err);
         sel.disabled = false;
       });
   });
@@ -1568,7 +1580,7 @@
         resultEl.textContent = "Opprettet.";
         return loadAll();
       })
-      .catch((err) => { resultEl.textContent = "Feil: " + err.message; });
+      .catch((err) => { resultEl.textContent = failureText(err); });
   });
 
   /**
@@ -1621,7 +1633,7 @@
         resultEl.textContent = "Opprettet.";
         return loadAll();
       })
-      .catch((err) => { resultEl.textContent = "Feil: " + err.message; });
+      .catch((err) => { resultEl.textContent = failureText(err); });
   });
 
   document.getElementById("risk-update-form").addEventListener("submit", (e) => {
@@ -1643,7 +1655,7 @@
         resultEl.textContent = "Oppdatert.";
         return loadAll();
       })
-      .catch((err) => { resultEl.textContent = "Feil: " + err.message; });
+      .catch((err) => { resultEl.textContent = failureText(err); });
   });
 
   /**
@@ -1700,7 +1712,7 @@
     mutateGovernance("update_goal_status", { goal_id: id, status: sel.value })
       .then(() => loadAll())
       .catch((err) => {
-        if (resultEl) resultEl.textContent = "Feil: " + err.message;
+        if (resultEl) resultEl.textContent = failureText(err);
         sel.disabled = false;
       });
   });
@@ -1717,7 +1729,7 @@
       mutateGovernance("add_key_result", { goal_id: goalId, title })
         .then(() => loadAll())
         .catch((err) => {
-          if (resultEl) resultEl.textContent = "Feil: " + err.message;
+          if (resultEl) resultEl.textContent = failureText(err);
           addBtn.disabled = false;
         });
       return;
@@ -1733,7 +1745,7 @@
         .then(() => loadAll())
         .catch((err) => {
           saveBtn.disabled = false;
-          statusEl.textContent = "Feil: " + err.message;
+          statusEl.textContent = failureText(err);
         });
     }
   });
@@ -1756,7 +1768,7 @@
         resultEl.textContent = "Opprettet.";
         return loadAll();
       })
-      .catch((err) => { resultEl.textContent = "Feil: " + err.message; });
+      .catch((err) => { resultEl.textContent = failureText(err); });
   });
 
   /**
@@ -1805,7 +1817,7 @@
       body: JSON.stringify({ grant_token: active.grant_token, action, parameters: parameters || {} })
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok || !body.ok) throw new Error(action + ": " + (body.reason || body.error || res.status));
+    if (!res.ok || !body.ok) throw writeError(action, res, body);
     return body.data;
   }
 
@@ -1852,7 +1864,7 @@
         memoryProposalsResultEl.textContent = r && r.done ? (approve ? "Godkjent - nå aktivt minne." : "Avvist.") : "Ingen endring (allerede behandlet?).";
         return loadMemoryProposals();
       })
-      .catch((err) => { memoryProposalsResultEl.textContent = "Feil: " + err.message; btn.disabled = false; });
+      .catch((err) => { memoryProposalsResultEl.textContent = failureText(err); btn.disabled = false; });
   });
 
   const confirmationsEl = document.getElementById("confirmations");
@@ -1871,6 +1883,9 @@
     if (res.status === 409 && body.approval_request) return { approval_required: true };
     // WP-SECFIX20: å godkjenne krever en enhetssignert økt fra en eierflate - ingenting er utført, og bekreftelsen venter fortsatt.
     if (res.status === 403 && body.error === "step_up_required") return { step_up_required: true };
+    // WP-SECFIX25: utført, men ubekreftet, skal nå frem som «utfall ukjent», ikke som en generell feil.
+    const outcome = body.data && body.data.executed === true && body.data.result;
+    if (outcome && /^postcondition_unverified|outcome_unknown/.test(outcome.reason || "")) return body.data;
     if (!res.ok || !body.ok) throw new Error(action + ": " + (body.reason || body.error || res.status));
     return body.data;
   }
@@ -1979,6 +1994,17 @@
     return card;
   }
 
+  const READ_RESULT_MAX = 4000;
+  /** WP-SECFIX29: ekstern tekst vises som REN TEKST (aldri HTML), kuttet med lengden oppgitt. */
+  function showReadResult(container, data) {
+    const full = typeof data === "string" ? data : JSON.stringify(data, null, 1) || "";
+    const box = document.createElement("div");
+    box.className = "meta";
+    box.style.whiteSpace = "pre-wrap";
+    box.textContent = full.length > READ_RESULT_MAX ? full.slice(0, READ_RESULT_MAX) + " … (kuttet, " + full.length + " tegn totalt)" : full;
+    container.appendChild(box);
+  }
+
   async function loadConfirmations() {
     try {
       renderConfirmations(await confirmationsCall("list"));
@@ -2012,9 +2038,12 @@
           return loadConfirmations();
         }
         const r = (data && data.result) || {};
+        // WP-SECFIX25: et ubekreftet utfall betyr at handlingen kan være utført - aldri «feilet».
         confirmationsResultEl.textContent = r.ok === false
-          ? "Godkjent, men utførelsen feilet: " + (r.reason || "ukjent")
+          ? (/^postcondition_unverified|outcome_unknown/.test(r.reason || "") ? "Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen: " : "Godkjent, men utførelsen feilet: ") + (r.reason || "ukjent")
           : "Godkjent og utført" + (data && data.tool ? " (" + data.tool + ")" : "") + (r.external_id ? " · ref " + r.external_id : "") + ".";
+        // WP-SECFIX29: resultatet av et godkjent oppslag hos en tredjepart vises til eieren.
+        if (r.ok !== false && data && data.show_result === true) showReadResult(confirmationsResultEl, r.data);
         return loadConfirmations();
       })
       .catch((err) => { confirmationsResultEl.textContent = "Feil: " + err.message; btn.disabled = false; });
@@ -2029,7 +2058,7 @@
       body: JSON.stringify({ grant_token: active.grant_token, action, parameters: parameters || {} })
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok || !body.ok) throw new Error(action + ": " + (body.reason || body.error || res.status));
+    if (!res.ok || !body.ok) throw writeError(action, res, body);
     return body.data;
   }
   const krText = (ore) => (ore / 100).toFixed(2).replace(".", ",") + " kr";
@@ -2080,7 +2109,7 @@
       minutes: Number(document.getElementById("maint-minutes").value),
       reason: document.getElementById("maint-reason").value.trim()
     }).then(() => { st.textContent = "Registrert."; document.getElementById("maintenance-form").reset(); return loadRunRate(); })
-      .catch((err) => { st.textContent = "Feil: " + err.message; });
+      .catch((err) => { st.textContent = failureText(err); });
   });
 
   async function loadAll() {

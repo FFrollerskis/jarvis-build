@@ -5,7 +5,7 @@ import {
 } from "../../../src/index.ts";
 
 /**
- * PO-06 (delbevis): revisjonsrad og policy-avgjørelse per verktøykall, og hva en død journal gjør med utfallet. Ekte api-prosess, ekte Postgres (RLS).
+ * PO-06: revisjonsrad og policy-avgjørelse per verktøykall, og hva en død journal gjør med utfallet. Ekte api-prosess, ekte Postgres (RLS).
  *
  * To journaler: `audit_events` (skrives i tjenestenes egne transaksjoner) og `policy_decisions` (asynkron sink med kø, slått på her). Journalene tvinges ned som
  * databaseadministrator (rettighet tas bort, eller en avvisende trigger) og settes opp igjen.
@@ -13,8 +13,9 @@ import {
  *  - Død policy-journal: avgjørelsene er de samme (sinken er aldri del av avgjørelsen); hendelsene ligger i kø og skrives når journalen er tilbake.
  *  - Død revisjonsjournal: hver forespørsel avvises før verktøykjøringen (identitetsoppslaget skriver selv i journalen), så ingenting utføres.
  *  - Revisjonsraden for selve utførelsen feiler: kallet er alt gjort (leverandør-/transportkallet ligger utenfor transaksjonen, D-392), så det meldes aldri som
- *    utført, et lesekall gir ingen data, og en nøklet rad blir stående `reserved` (ukjent utfall, PO-04 dekker avstemmingen). Dette tilfellet er bare vist for
- *    lesing og ett nøklet klasse B-kall, derfor står raden `planned` med delbevis.
+ *    utført. En lesing gir ingen data. En skriving (B, og nøstede C og D) svarer 409 `outcome_unconfirmed` (WP-SECFIX25): reservasjonen skrevet FØR effekten står
+ *    igjen, og en lik skriving uten nøkkel utføres ikke på nytt (sikkerhetsbrytere stoppes aldri). Nøklede varianter og klasse C/D-pipelinene bevises mot ekte
+ *    Postgres i `modules/tool-gateway/test` (PO-04 dekker avstemmingen).
  */
 const flow = defineFlow("PO-06");
 
@@ -172,31 +173,49 @@ describe(`${flow.id} hvert kall journalføres i to journaler; hva en død journa
     await succeed(LIST_GOALS);
   }, 60_000);
 
-  flow.step("revisjonsraden for utførelsen feiler: aldri meldt som utført, lesing gir ingen data, nøklet rad blir stående reservert", async () => {
+  flow.step("revisjonsraden for utførelsen feiler: lesing gir ingen data, skriving (B, nøstet C og D) svarer ubekreftet, sporet fra før effekten står, og en lik skriving utføres ikke på nytt", async () => {
     await system.db.adminPool.query("CREATE FUNCTION public.sys_po06_reject_executed() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'sys_po06_audit_down'; END $$");
     await system.db.adminPool.query("CREATE TRIGGER sys_po06_reject_executed BEFORE INSERT ON audit_events FOR EACH ROW WHEN (NEW.type = 'tool.executed') EXECUTE FUNCTION public.sys_po06_reject_executed()");
     const executed = async (): Promise<number> => (await toolAudit(owner)).filter((row) => row["type"] === "tool.executed").length;
     const executedBefore = await executed();
-    const reservedBefore = (await system.rows.of("tool_executions", owner.tenantId, { column: "status", value: "reserved" })).length;
+    const reserved = async (): Promise<string[]> =>
+      (await system.rows.of("tool_executions", owner.tenantId, { column: "status", value: "reserved" })).map((row) => `${field(row, "tool_id")}.${field(row, "action")}`).sort();
+    const reservedBefore = await reserved();
+    // Pausene er en global tabell (ingen tenant-kolonne).
+    const paused = async (): Promise<string[]> => (await system.db.adminPool.query("SELECT domain FROM situation_domain_pauses")).rows.map((row) => String((row as Row)["domain"]));
+    const [goalsBefore, maintenanceBefore] = await effects();
+    const goal = createGoal("sys-po06 maal fire");
+    const pause = call("/executive/mutate", "executive", "pause_domain", { domain: "business", reason: "sys-po06" });
 
     const read = await send(web, LIST_GOALS);
     expect([read.status, read.body]).toEqual([403, { error: "tool_denied", reason: "postcondition_unverified:ledger_finalize_failed" }]);
-    const write = await send(web, maintenance);
-    expect(code(write)).toEqual([403, "postcondition_unverified:ledger_finalize_failed"]);
+    // Skrivinger: effekten har skjedd, så svaret er ubekreftet (409), aldri «nektet» og aldri «utført». Nøstede kall (C og D) melder det samme oppover.
+    for (const spec of [maintenance, goal]) expect(code(await send(web, spec)), spec.action).toEqual([409, "postcondition_unverified:ledger_finalize_failed"]);
+    for (const spec of [pause, killSwitch("activate_kill_switch")]) expect(code(await send(web, spec)), spec.action).toEqual([409, "tool_failed:outcome_unknown:nested_call"]);
     expect(await executed()).toBe(executedBefore);
-    const reserved = await system.rows.of("tool_executions", owner.tenantId, { column: "status", value: "reserved" });
-    expect(reserved.length).toBe(reservedBefore + 1);
-    expect([reserved.at(-1)?.["tool_id"], reserved.at(-1)?.["action"]]).toEqual(["run_rate", "record_connector_maintenance"]);
+    expect((await effects()).slice(0, 2)).toEqual([goalsBefore! + 1, maintenanceBefore! + 1]);
+    expect(await paused()).toEqual(["business"]);
+    expect((await system.rows.controlState("kill_switch")).length).toBe(1);
+    // Sporet ble skrevet før effekten: hver utførelse uten ført utfall står som `reserved`.
+    expect(await reserved()).toEqual([...reservedBefore, "governance.create_goal", "owner_controls.activate_kill_switch", "run_rate.record_connector_maintenance", "situations.pause_domain"].sort());
     // Avgjørelsen er journalført selv om utførelsen ikke lot seg revidere, så kallet kan spores.
     await until("decision", async () => ((await decisions(owner)).filter((row) => row["action"] === "record_connector_maintenance").length >= 2 ? true : undefined), 15_000, 200);
 
     const failures = await system.startupFailures();
-    expect(failures.filter((line) => line.includes("tool_ledger_finalize_failed")).length, failures.join("\n")).toBe(2);
+    expect(failures.filter((line) => line.includes("tool_ledger_finalize_failed")).length, failures.join("\n")).toBe(5);
     system.allowStderr({ msg: "tool_ledger_finalize_failed", reason: "PO-06: revisjonsraden for utførelsen avvises med vilje" });
     await system.db.adminPool.query("DROP TRIGGER sys_po06_reject_executed ON audit_events");
     await system.db.adminPool.query("DROP FUNCTION public.sys_po06_reject_executed()");
+
+    // Journalen er tilbake: sikkerhetsbrytere stoppes aldri av et tidligere forsøk, men en lik skriving uten nøkkel utføres ikke på nytt uten avklaring.
+    await succeed(killSwitch("deactivate_kill_switch"));
+    expect(await system.rows.controlState("kill_switch")).toEqual([]);
+    const afterEffects = await effects();
+    for (const spec of [maintenance, goal]) expect(code(await send(web, spec)), spec.action).toEqual([409, "execution_in_flight_or_outcome_unknown"]);
+    expect((await effects()).slice(0, 2)).toEqual(afterEffects.slice(0, 2));
+    await succeed(createGoal("sys-po06 maal fem"));
     await succeed(LIST_GOALS);
-  }, 60_000);
+  }, 90_000);
 
   flow.tenantProbe("hver tenant ser bare egne revisjonsrader og avgjørelser", async () => {
     const res = await send(bWeb, LIST_GOALS);

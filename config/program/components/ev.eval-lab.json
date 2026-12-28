@@ -14,15 +14,15 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.0",
+    "version": "0.1.1",
     "schema_version": null,
     "files": [
       "apps/api/src/golden-suite-runner.ts",
       "apps/api/src/golden-suite.ts",
       "modules/self-modification/src/evolution/evals.ts"
     ],
-    "fingerprint": "sha256:ca39b1334954eb87330d9b5149528e6b865a6ced7f724496748aabefda9f091c",
-    "changed_at": "2026-11-27T06:04:05.860Z"
+    "fingerprint": "sha256:22d137c769783456a9115edb590fa5f895ead13077d0fa1eb3232dc02feff8f7",
+    "changed_at": "2026-12-27T21:11:27.947Z"
   },
   "code_paths": [
     "apps/api/src/golden-suite-runner.ts",

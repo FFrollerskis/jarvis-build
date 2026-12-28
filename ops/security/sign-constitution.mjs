@@ -286,6 +286,10 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "apps/voice-gateway/test/wpmc6b-voice-egress.test.ts",
   // Skriveporten på oppgaveinnsending (koblingsvakten) og gateway-harnesset talevakten leser.
   "apps/api/test/wpmc2-fix1-tasks-gate.test.ts", "apps/voice-gateway/test/wpv2-harness.ts",
+  // Sporet for skrivinger: sperren etter et uavklart utfall og når den slippes.
+  "modules/tool-gateway/src/ledger-trail.ts",
+  // WP-SECFIX29: porten for utgående lesekall (se constitution.ts)
+  "modules/tool-gateway/src/read-egress.ts",
   // Alle nivåer: pakkekatalogene (rot-`node_modules/`)
   "node_modules/.modules.yaml"
 ]);

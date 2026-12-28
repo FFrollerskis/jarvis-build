@@ -485,7 +485,7 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
 
     // Api-ets daglige jobber kjøres ferdig nå, så deres kall mot eierens leverandører ikke blandes inn i kontrollen av hva B og ORG selv utløser. Jobbene flytter klokken frem og tilbake, og
     // selvsjekken mens klokken sto frem etterlater rategrense-vinduer i fremtiden: start api-et på nytt (samme port; grant og enheter ligger i databasen).
-    await runDailyJobs(system, api);
+    await runDailyJobs(system, api, runtime);
     await api.proc.restart();
 
     // Markørene står faktisk i databasen (ellers ville «ingen ser dem» være tomt). Eieren ser sin egen kunnskap via chatten.

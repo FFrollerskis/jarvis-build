@@ -217,8 +217,8 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   //   Talekanalen (hvor en lydbehandler står og når en reserve får brukes) og kontraktene for talerutingen og repo-låsen.
   /^apps\/voice-gateway\/src\/(stt|tts|failover)\.ts$/i,
   /^packages\/contracts\/(scripts\/program-index|src\/(speech|github-repo))\.ts$/i,
-  //   Verktøylaget: risikoklasse/step-up/autonomi i verktøydefinisjonene, taint og bekreftelse, tilbakeholdt finansinnhold, modellskop, sensur av leverandørtekst, «utfall ukjent», GitHub-legitimasjon og -lås, tilbakekalte tokens og kritiske handlinger.
-  /^modules\/tool-gateway\/src\/(integrations|mesh-bridge|turn-context|owner-stated-memory|finance-withheld|model-scope|vendor-text|transport-errors|github-repo-lock|cloudflare-tools|infisical-tools|postgres-ops-tools|home-assistant|github-app-auth|github-token-provider|oauth-refresh|call-signal|control-target-http|cloud-control-tools|postgres-ops-transport|infisical-transport)\.ts$/i,
+  //   Verktøylaget: risikoklasse/step-up/autonomi i verktøydefinisjonene, taint og bekreftelse, tilbakeholdt finansinnhold, modellskop, sensur av leverandørtekst, «utfall ukjent» og sporet for skrivinger, GitHub-legitimasjon og -lås, tilbakekalte tokens og kritiske handlinger.
+  /^modules\/tool-gateway\/src\/(integrations|mesh-bridge|turn-context|owner-stated-memory|finance-withheld|model-scope|vendor-text|transport-errors|github-repo-lock|cloudflare-tools|infisical-tools|postgres-ops-tools|home-assistant|github-app-auth|github-token-provider|oauth-refresh|call-signal|control-target-http|cloud-control-tools|postgres-ops-transport|infisical-transport|ledger-trail)\.ts$/i,
   /^modules\/tool-gateway\/src\/personal\/(home-critical|car-critical)\.ts$/i,
   //   Situasjonsmotoren: autonomi, pause, låsen pausen bygger på, signalregler, hjelpen som avgjør lokalt/sky og verktøyene for eierens autonomivalg.
   /^modules\/situations\/src\/(service|domain-pause|signal-types|advisory-lock|transport|assist)\.ts$/i,

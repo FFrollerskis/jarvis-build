@@ -115,7 +115,7 @@ const FAMILIES: ReadonlyArray<{ readonly prefix: string; readonly files: readonl
   { prefix: "apps/api/src/ai-egress-", files: api("ai-egress-cli", "ai-egress-main", "ai-egress-route", "ai-egress-voice", "ai-egress-wiring") }
 ];
 /** Navn med `egress` dekkes i alle `src/`-mapper av det generelle egress-mønsteret fra før: naboer med samme ledd er E3 med vilje (B4 og C3). */
-const EGRESS_NAMED: ReadonlySet<string> = new Set(["apps/api/src/ai-egress-", "packages/contracts/src/ai-egress.ts", "apps/voice-gateway/src/speech-egress.ts"]);
+const EGRESS_NAMED: ReadonlySet<string> = new Set(["apps/api/src/ai-egress-", "packages/contracts/src/ai-egress.ts", "apps/voice-gateway/src/speech-egress.ts", "modules/tool-gateway/src/read-egress.ts"]);
 
 /** Enkeltfiler, i den rekkefølgen reglene står i manifestet (etter familiene). */
 const EXACT: readonly string[] = [
@@ -200,7 +200,11 @@ const EXACT: readonly string[] = [
   "apps/api/test/support/org-direct-writers.ts", "apps/api/test/support/org-runtime-ast.ts", "apps/api/test/support/route-auth-ast.ts",
   "apps/voice-gateway/test/wpmc6b-voice-egress.test.ts",
   // Skriveporten på oppgaveinnsending (koblingsvakten) og gateway-harnesset talevakten leser.
-  "apps/api/test/wpmc2-fix1-tasks-gate.test.ts", "apps/voice-gateway/test/wpv2-harness.ts"
+  "apps/api/test/wpmc2-fix1-tasks-gate.test.ts", "apps/voice-gateway/test/wpv2-harness.ts",
+  // Sporet for skrivinger: sperren etter et uavklart utfall og når den slippes.
+  "modules/tool-gateway/src/ledger-trail.ts",
+  // WP-SECFIX29: porten for lesekall med tekst til en tredjepart i en tur med ubetrodd innhold.
+  ...tg("read-egress")
 ];
 
 /** Alle nivåer: pakkekatalogene (rot-`node_modules/` i manifestet; mønsteret treffer også nestede). */

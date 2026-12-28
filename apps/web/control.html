@@ -597,6 +597,9 @@
       const { res, body } = await post(action.endpoint, payload);
       if (res.ok && body.ok) {
         say("Utført: " + action.label + ". Oppdaterer …");
+      } else if (res.status === 409 && body.error === "outcome_unconfirmed") {
+        // WP-SECFIX25: handlingen kan ha skjedd uten at utførelsen ble bekreftet - aldri «ikke utført».
+        say("Utfall ukjent: «" + action.label + "» kan være utført. Kontroller tilstanden før du prøver igjen.");
       } else {
         say("Ikke utført: " + failureMessage(res, body));
       }

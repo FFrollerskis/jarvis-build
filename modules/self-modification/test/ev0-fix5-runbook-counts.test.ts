@@ -104,7 +104,7 @@ const HARDENING_FRAGMENTS: readonly string[] = [
 /** Fragmentene i `EV0_CONSTITUTION_SIGNING.md` (eieren leser dette FØR signering). */
 const SIGNING_FRAGMENTS: readonly string[] = [
   `Manifestet dekker ${n.probes} fil-sonder og ${n.dirProbes} katalog-sonder (${n.rules} regler;`,
-  `har ${n.rules} linjer, en per manifestregel; ${n.rules - S3.rules} av dem er nye etter at EV0 ble merget (${d4.rules} fra fix-runde 4, ${d5.rules} fra fix-runde 5 og ${dE.rules} fra WP-E3PP)`
+  `har ${n.rules} linjer, en per manifestregel; ${n.rules - S3.rules} av dem er nye etter at EV0 ble merget (${d4.rules} fra fix-runde 4, ${d5.rules} fra fix-runde 5 og ${dE.rules} fra WP-E3PP, WP-SECFIX25 og WP-SECFIX29)`
 ];
 
 /**
@@ -141,8 +141,8 @@ function problems(text: string, fragments: readonly string[]): string[] {
 }
 
 describe("A: tallene dokumentene omtaler er lest fra koden og stadietallene er festet", () => {
-  it("A1: de endelige tallene (versjon 1): 569 fil-sonder, 40 katalog-sonder, 141 mønstre (101 regex + 37 rot-forankrede kataloger + 3 på alle nivåer), 494 manifestregler (306 under skjemaets tak på 800), 13 E3-handlinger hvorav 8 med sti-dekning", () => {
-    expect(n).toEqual({ probes: 569, dirProbes: 40, patterns: 141, roots: 37, names: 3, regex: 101, rules: 494, e3Actions: 13, withPaths: 8, cap: 800 });
+  it("A1: de endelige tallene (versjon 1): 571 fil-sonder, 40 katalog-sonder, 141 mønstre (101 regex + 37 rot-forankrede kataloger + 3 på alle nivåer), 496 manifestregler (304 under skjemaets tak på 800), 13 E3-handlinger hvorav 8 med sti-dekning", () => {
+    expect(n).toEqual({ probes: 571, dirProbes: 40, patterns: 141, roots: 37, names: 3, regex: 101, rules: 496, e3Actions: 13, withPaths: 8, cap: 800 });
   });
 
   it("A2: stadietallene (fix3, fix4 og fix5) er de festede prefiksene: lengdene i dokumentene er sha256-festede prefikser av listene i koden", () => {
@@ -161,10 +161,10 @@ describe("A: tallene dokumentene omtaler er lest fra koden og stadietallene er f
     expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, S5.roots))).toBe(PINS.roots20);
     expect(sha(FORBIDDEN_PATH_PATTERNS.map(String).slice(0, S5.patterns))).toBe(PINS.patterns67);
     expect(sha(rules.slice(0, S5.rules))).toBe(PINS.rules142);
-    // differansene dokumentene bruker: fix4 = 8 regex + 4 kataloger (12 mønstre), 35 sonder (31 navngitte + 4 representative), 4 katalogsonder, 35 regler (31 exact + 4 prefix); fix5 = 2 mønstre, 5 sonder, 5 regler; WP-E3PP (med WP-MC13b sine revisjonskjedefiler, begge kompletthetsgjennomgangenes filer og håndhevingsfilene fra WP-MC6b og WP-MC9) = 57 regex + 17 kataloger (74 mønstre), 402 sonder, 17 katalogsonder, 352 regler
+    // differansene dokumentene bruker: fix4 = 8 regex + 4 kataloger (12 mønstre), 35 sonder (31 navngitte + 4 representative), 4 katalogsonder, 35 regler (31 exact + 4 prefix); fix5 = 2 mønstre, 5 sonder, 5 regler; WP-E3PP (med WP-MC13b sine revisjonskjedefiler, begge kompletthetsgjennomgangenes filer og håndhevingsfilene fra WP-MC6b og WP-MC9, og sporet for skrivinger (WP-SECFIX25) og porten for utgående oppslag (WP-SECFIX29)) = 57 regex + 17 kataloger (74 mønstre), 404 sonder, 17 katalogsonder, 354 regler
     expect(d4).toEqual({ patterns: 12, roots: 4, regex: 8, probes: 35, dirs: 4, named: 31, rules: 35, exact: 31 });
     expect(d5).toEqual({ patterns: 2, probes: 5, rules: 5 });
-    expect(dE).toEqual({ patterns: 74, roots: 17, regex: 57, probes: 402, dirs: 17, rules: 352, exact: 310, dirPrefix: 18, familyPrefix: 23, basename: 1 });
+    expect(dE).toEqual({ patterns: 74, roots: 17, regex: 57, probes: 404, dirs: 17, rules: 354, exact: 312, dirPrefix: 18, familyPrefix: 23, basename: 1 });
   });
 
   it("A3: CODEOWNERS-utkastet har én linje pr. manifestregel (alle mønstrene er unike), og eksemplene i signeringsrunbooken er ekte linjer i utkastet", () => {

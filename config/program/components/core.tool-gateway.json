@@ -14,13 +14,13 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.4.0",
+    "version": "0.4.1",
     "schema_version": "0.1.0",
     "files": [
       "modules/tool-gateway/src/index.ts"
     ],
-    "fingerprint": "sha256:bd75ff4883f466983643aedd8821fb8b76b841bae911525573f9ea8bab2d1523",
-    "changed_at": "2026-12-24T11:36:49.267Z"
+    "fingerprint": "sha256:2c5df7b6ae74f2949eeb77cbbc56dad0d379e7a28c62acbe67b279fdc286cfec",
+    "changed_at": "2026-12-27T21:11:27.947Z"
   },
   "code_paths": [
     "modules/tool-gateway"
@@ -66,7 +66,8 @@
       "173_platform_secret_audit.sql",
       "174_secret_refs.sql",
       "175_service_connections.sql",
-      "176_provider_verifications.sql"
+      "176_provider_verifications.sql",
+      "319_tool_executions_trail.sql"
     ],
     "services": [
       "infisical",

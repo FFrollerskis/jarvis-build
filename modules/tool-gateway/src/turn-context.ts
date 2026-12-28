@@ -35,6 +35,15 @@ export class TurnTaint {
  */
 export type MessageOrigin = "owner_typed" | "spoken" | "job_prompt";
 
+/**
+ * WP-SECFIX29: eierens tale i DENNE turen (transkripsjonen etter tale-gatewayens ekkovakt) og alt som kan ha blitt lest opp i de siste turene (`last_reply`, se `ReadAloudMemory`). Et eget felt som KUN porten for
+ * utgående oppslag (`decideTaintedRead`) leser: en transkripsjon er ikke skrevne ord og går aldri i `user_message` (som minnet bygger på) eller `message_origin`.
+ */
+export interface SpokenLookup {
+  readonly transcript: string;
+  readonly last_reply: string;
+}
+
 export interface TurnContext {
   /**
    * Eierens RÅ melding (redigert for hemmeligheter) - trusted: kommer fra grant-autentisert kanal, aldri fra modell/verktøy. WP-SECFIX5 (P3): fylt KUN når `message_origin === "owner_typed"` (eieren skrev den selv);
@@ -43,6 +52,8 @@ export interface TurnContext {
   user_message: string;
   /** WP-SECFIX5 (P3/P10): hvem skrev teksten turen kjører på. Utelatt (eldre/feilkoblede turer) regnes ikke som eierens ord (fail-closed i `owner_stated`). */
   message_origin: MessageOrigin;
+  /** WP-SECFIX29: settes KUN av samtalemotoren, for en talt tur med live transkripsjon (se `SpokenLookup`). */
+  spoken_lookup?: SpokenLookup;
   surface: Surface;
   taint: TurnTaint;
   limits: SurfaceLimits;
@@ -120,10 +131,69 @@ export function taintProvenanceOf(turn: Pick<TurnContext, "taint">): { sources: 
 /**
  * WP-SECFIX5 (P6): en LEVENDE visning av turen uten eierens ord (`JARVIS_MEMORY_AUTO_APPROVE=false`: da skal executoren aldri kunne regne noe som «eierens uttrykte ønske»). Visningen DELER alt med originalen via prototypen
  * (taint, tellere, grenser og - viktigst - en `restricted`-lås som settes ETTER at executoren er laget): den gamle kopien `{ ...turn, user_message: "" }` tok et øyeblikksbilde, så en lås satt senere i turen (jobbresultat fra en låst tur,
- * `RestrictedTurnMarker.lock`) nådde aldri executoren. `user_message` er skrivebeskyttet tom.
+ * `RestrictedTurnMarker.lock`) nådde aldri executoren. `user_message` er skrivebeskyttet tom, og WP-SECFIX29: eierens tale (`spoken_lookup`) er skjult på samme måte, også når den settes etterpå.
  */
 export function viewWithoutOwnerMessage(turn: TurnContext): TurnContext {
-  return Object.create(turn, { user_message: { value: "", enumerable: true, writable: false, configurable: false } }) as TurnContext;
+  return Object.create(turn, {
+    user_message: { value: "", enumerable: true, writable: false, configurable: false },
+    spoken_lookup: { value: undefined, enumerable: true, writable: false, configurable: false }
+  }) as TurnContext;
+}
+
+/** Grensene for `ReadAloudMemory`: antall samtaler, antall talte turer per samtale og lengden på en turs tekst. Er en av de siste turene for lang, er det ukjent hva som ble lest opp (bekreftelse). */
+export const READ_ALOUD_LIMITS = Object.freeze({ conversations: 100, turns: 3, chars: 40_000 });
+
+/** Det som skiller en samtale fra en annen (historikken følger sesjonen). */
+export interface ConversationRef {
+  readonly tenant_id: string;
+  readonly person_id: string;
+  readonly session_id: string;
+}
+
+/** En talt tur: brukerraden den svarte på, alt klienten fikk (`undefined`: for langt til å huskes) og om turen ble fullført. */
+interface ReadAloudTurn {
+  readonly user_row: string;
+  readonly text: string | undefined;
+  readonly complete: boolean;
+}
+
+/**
+ * WP-SECFIX29: alt de siste talte turene i en samtale sendte til klienten (hver modellrunde og merknadene, ikke bare det lagrede sluttsvaret). Alle turene som huskes regnes som lest opp, så eldre lyd som fortsatt
+ * spilles er med, og teksten gjelder bare når den siste av dem er bundet til forrige brukerrad. Kun i minnet og avgrenset. Etter omstart, på en annen instans, etter en avbrutt eller ufullført tur, eller når en
+ * annen tur har kommet imellom, finnes ingen passende oppføring: da teller ingen talte ord for utgående oppslag (bekreftelse).
+ */
+export class ReadAloudMemory {
+  private readonly recent = new Map<string, ReadonlyArray<ReadAloudTurn>>();
+
+  private keyOf(conversation: ConversationRef): string {
+    return JSON.stringify([conversation.tenant_id, conversation.person_id, conversation.session_id]);
+  }
+
+  /** `userRow` er turens egen brukerrad, `text` alt klienten fikk, `complete: false` for en avbrutt eller feilet tur. Turer ut over `READ_ALOUD_LIMITS.turns` glemmes, de eldste først. */
+  remember(conversation: ConversationRef, userRow: string, text: string, complete = true): void {
+    const turn = { user_row: userRow, text: text.length > READ_ALOUD_LIMITS.chars ? undefined : text, complete };
+    const turns = [...(this.recent.get(this.keyOf(conversation)) ?? []), turn].slice(-READ_ALOUD_LIMITS.turns);
+    this.recent.delete(this.keyOf(conversation));
+    this.recent.set(this.keyOf(conversation), turns);
+    if (this.recent.size > READ_ALOUD_LIMITS.conversations) this.recent.delete(this.recent.keys().next().value!);
+  }
+
+  /**
+   * Det som kan være lest opp rett før brukerraden `userMessageId`, eller `undefined` når det ikke kan avgjøres: forrige brukermelding i historikken er ikke den sist huskede, fullførte turens (ingen oppføring, en annen
+   * rad eller en ukjent `userMessageId`), den har ikke nøyaktig ett lagret svar, eller en av de huskede turene var for lang. Ingen rader før gir tom tekst: ingenting er lest opp i samtalen.
+   */
+  heardBefore(conversation: ConversationRef, rows: ReadonlyArray<{ readonly message_id?: string; readonly role: string }>, userMessageId: string): string | undefined {
+    const at = rows.findIndex((row) => row.message_id === userMessageId);
+    if (at === 0) return "";
+    let replies = 0;
+    let previous = at - 1;
+    for (; previous >= 0 && rows[previous]!.role !== "user"; previous -= 1) if (rows[previous]!.role === "assistant") replies += 1;
+    const turns = this.recent.get(this.keyOf(conversation)) ?? [];
+    const last = turns[turns.length - 1];
+    if (replies !== 1 || last === undefined || !last.complete || last.user_row !== rows[previous]?.message_id) return undefined;
+    const texts = turns.map((turn) => turn.text);
+    return texts.includes(undefined) ? undefined : texts.join("\n");
+  }
 }
 
 /**

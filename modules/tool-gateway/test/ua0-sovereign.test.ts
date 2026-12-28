@@ -32,6 +32,8 @@ const owner: IdentityContext = {
 };
 const secrets: SecretProvider = { name: "t", async get() { return "tok"; } };
 const lockParams = { site_id: "hus", room_id: "gang", entity: "lock.dor", locked: false };
+/** D-534 (b) (JARVIS-142): lås/alarm krever eierens step-up (enhetssignert økt) - suverenitet betyr ingen godkjenning, ikke ingen step-up. */
+const signedOwner: IdentityContext = { ...owner, channel: "web", auth_strength: "signed" };
 
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pgua0-"));
@@ -91,9 +93,16 @@ beforeAll(async () => {
 afterAll(async () => { await appPool?.end(); await adminPool?.end(); await stopEmbeddedPostgres?.(); }, 120_000);
 
 describe("UA0-AUTHORITY: Sovereign owner-modus", () => {
-  it("owner-tenant: klasse D utføres autonomt UTEN approval, med preflight + before/after-evidens", async () => {
+  it("owner-tenant: klasse D utføres UTEN approval (lås krever eierens step-up), med preflight + before/after-evidens", async () => {
+    const callsBefore = ha.calls.length;
+    const viaVoice = await gateway.execute({
+      identity: owner, tool_id: "home-assistant", action: "lock_set", parameters: lockParams, idempotency_key: "lock-voice"
+    });
+    expect(viaVoice).toEqual({ ok: false, reason: "step_up_required:signed_device_session" });
+    expect(ha.calls).toHaveLength(callsBefore);
+
     const result = await gateway.execute({
-      identity: owner, tool_id: "home-assistant", action: "lock_set", parameters: lockParams, idempotency_key: "lock-1"
+      identity: signedOwner, tool_id: "home-assistant", action: "lock_set", parameters: lockParams, idempotency_key: "lock-1"
     });
     expect(result.ok).toBe(true);
     const audit = await adminPool.query(
@@ -123,7 +132,7 @@ describe("UA0-AUTHORITY: Sovereign owner-modus", () => {
     const failing = new FakeTransport(undefined, "ha_unreachable");
     const g2 = new ToolGateway(appPool, policy, secrets, controls);
     for (const t of homeAssistantTools(failing)) g2.register(t);
-    const result = await g2.execute({ identity: owner, tool_id: "home-assistant", action: "lock_set", parameters: lockParams });
+    const result = await g2.execute({ identity: signedOwner, tool_id: "home-assistant", action: "lock_set", parameters: lockParams });
     expect(result.ok).toBe(false);
     expect((result as { reason: string }).reason).toContain("preflight_failed");
   });

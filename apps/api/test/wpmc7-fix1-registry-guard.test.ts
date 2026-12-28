@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import {
   DIRECT_ROUTE_BRAKES, PC1_CROSS_ENTITY_ACTIONS, PC1_TARGET_TENANT_KEYS, SAFETY_SWITCH_ACTIONS, SAFETY_TIGHTENING_ACTIONS, isSafetySwitchAction, isSafetyTighteningAction
@@ -563,4 +564,92 @@ describe("B-L1: kilde-vakt: hver fabrikk main.ts spreder inn i additionalTools e
     for (const option of ["controlCenters?:", "deviceTrust?:", "goldenSuite?:", "autonomyRevoke?:", "evolutionApproval?:"]) expect(executive.includes(option), option).toBe(true);
     expect(owner.includes("deviceTrust?:")).toBe(true);
   });
+});
+
+/**
+ * Lås/alarm er klasse D med step-up fordi fabrikken `homeAssistantTools` sier det; begge prosessene må derfor registrere NØYAKTIG det fabrikken gir. `ToolGateway.register` overskriver ved samme id, så vakten krever
+ * (AST): `homeAssistantTools` importert uomdøpt fra `@jarvis/tool-gateway` og brukt ett sted (et uinnpakket spread i `additionalTools`), ett `toolGateway.register(...)`-kall, i en `for…of` direkte over
+ * `firstWaveTools(...)` (api: gjerne `personal.filterTools(firstWaveTools(...))`) med løkkevariabelen urørt. KJENT GRENSE: beviser formen i kildekoden, ikke en kjørende prosess; `filterTools` testes for seg.
+ */
+const isNamedCall = (node: ts.Node, name: string): node is ts.CallExpression => ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name;
+const isMethodCall = (node: ts.Node, object: string, member: string): node is ts.CallExpression =>
+  ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === object && node.expression.name.text === member;
+
+/** `firstWaveTools(...)` direkte, eller pakket i nøyaktig `personal.filterTools(...)`. */
+function firstWaveCall(node: ts.Expression): ts.CallExpression | undefined {
+  if (isNamedCall(node, "firstWaveTools")) return node;
+  const inner = isMethodCall(node, "personal", "filterTools") && node.arguments.length === 1 ? node.arguments[0] : undefined;
+  return inner !== undefined && isNamedCall(inner, "firstWaveTools") ? inner : undefined;
+}
+
+/** Antall uinnpakkede `...homeAssistantTools(...)` i `additionalTools` til fabrikklisten løkken registrerer (0 om løkken eller opsjonen ikke har den ventede formen). */
+function spreadsRegisteredByLoop(loop: ts.ForOfStatement): number {
+  const variable = ts.isVariableDeclarationList(loop.initializer) ? loop.initializer.declarations[0]?.name : undefined;
+  const body = ts.isBlock(loop.statement) && loop.statement.statements.length === 1 ? loop.statement.statements[0]! : loop.statement;
+  if (variable === undefined || !ts.isIdentifier(variable) || !ts.isExpressionStatement(body) || !isMethodCall(body.expression, "toolGateway", "register")) return 0;
+  const [registered, ...rest] = body.expression.arguments;
+  if (registered === undefined || rest.length > 0 || !ts.isIdentifier(registered) || registered.text !== variable.text) return 0;
+  const config = firstWaveCall(loop.expression)?.arguments[1];
+  if (config === undefined || !ts.isObjectLiteralExpression(config)) return 0;
+  const isAdditional = (p: ts.ObjectLiteralElementLike): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "additionalTools";
+  const index = config.properties.findIndex(isAdditional);
+  const additional = config.properties[index];
+  if (additional === undefined || !isAdditional(additional) || !ts.isArrayLiteralExpression(additional.initializer)) return 0;
+  // Et senere spread eller en ny `additionalTools` kunne overskrevet listen.
+  if (config.properties.slice(index + 1).some((p) => ts.isSpreadAssignment(p) || isAdditional(p))) return 0;
+  return additional.initializer.elements.filter((e) => ts.isSpreadElement(e) && isNamedCall(e.expression, "homeAssistantTools")).length;
+}
+
+function homeRegistration(file: string, text: string): { imported: boolean; references: number; registerCalls: number; unwrappedSpreads: number } {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const facts = { imported: false, references: 0, registerCalls: 0, unwrappedSpreads: 0 };
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && node.text === "homeAssistantTools") facts.references += 1;
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text === "@jarvis/tool-gateway") {
+      const bindings = node.importClause?.namedBindings;
+      if (bindings !== undefined && ts.isNamedImports(bindings) && bindings.elements.some((e) => e.name.text === "homeAssistantTools" && e.propertyName === undefined)) facts.imported = true;
+    }
+    if (isMethodCall(node, "toolGateway", "register")) facts.registerCalls += 1;
+    if (ts.isForOfStatement(node)) facts.unwrappedSpreads += spreadsRegisteredByLoop(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return facts;
+}
+
+describe("Home Assistant-registreringen (lås/alarm med step-up) går urørt inn i gatewayen i BÅDE api og worker (AST)", () => {
+  const INTACT = { imported: true, references: 2, registerCalls: 1, unwrappedSpreads: 1 };
+  const read = (file: string): string => readFileSync(fileURLToPath(new URL(`../src/${file}`, import.meta.url)), "utf8");
+  /** Bytter ut NØYAKTIG ett treff (en mutant som ikke traff er en feil i testen, ikke et bevis). */
+  const once = (text: string, needle: string, replacement: string): string => {
+    const parts = text.split(needle);
+    expect(parts.length, `mutantens utgangspunkt forekommer ${parts.length - 1} ganger: ${needle}`).toBe(2);
+    return `${parts[0]}${replacement}${parts[1]}`;
+  };
+
+  for (const file of ["main.ts", "worker-main.ts"]) {
+    it(`${file}: homeAssistantTools(...) spres uinnpakket og registreres urørt`, () => {
+      expect(homeRegistration(file, read(file))).toEqual(INTACT);
+    });
+
+    it(`${file}: vakten feller hver minnemutant som fjerner, pakker inn eller overstyrer registreringen`, () => {
+      const text = read(file);
+      const spread = /\.\.\.homeAssistantTools\(new HomeAssistantTransport\(.*\)\),/.exec(text)?.[0] ?? "";
+      const call = spread.slice(3, -1);
+      expect(call.startsWith("homeAssistantTools("), "spread-linjen finnes").toBe(true);
+      const strip = ".map((d) => ({ ...d, step_up_required: false }))";
+      const mutants: ReadonlyArray<readonly [string, string]> = [
+        ["spreadet er fjernet", once(text, spread, "")],
+        ["spreadet er kommentert ut", once(text, spread, `// ${spread}`)],
+        ["definisjonene skrives om med map", once(text, spread, `...${call}${strip},`)],
+        ["fabrikken pakkes i en annen funksjon", once(text, spread, `...withoutStepUp(${call}),`)],
+        ["en omskrevet kopi registreres etter originalen", once(text, spread, `${spread}\n    ...${call}${strip},`)],
+        ["en lokal fabrikk skygger for den importerte", `${text}\nfunction homeAssistantTools() { return []; }\n`],
+        ["løkken registrerer en omskrevet definisjon", once(text, "toolGateway.register(tool);", "toolGateway.register({ ...tool, step_up_required: false });")],
+        ["hele listen pakkes inn før løkken", once(once(text, "for (const tool of ", "for (const tool of withoutStepUp("), ") toolGateway.register(tool);", ")) toolGateway.register(tool);")],
+        ["et ekstra register-kall overstyrer en handling", `${text}\ntoolGateway.register(override);\n`]
+      ];
+      for (const [name, mutated] of mutants) expect(homeRegistration(file, mutated), name).not.toEqual(INTACT);
+    });
+  }
 });

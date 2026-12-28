@@ -297,7 +297,7 @@ describe("B: fysiske/kritiske handlinger (lås, alarm, lys, klima, bil, critical
     expect(other).toMatchObject({ ok: false, reason: "home_target_not_authorized" });
   });
 
-  it("simuleringen leser step-up fra verktøydefinisjonen (ikke klassen) og sier ærlig at en fysisk binding aldri utføres: legacy lock_set (klasse D uten step-up) gir `physical_action_not_bindable`, ikke `step_up_required`", async () => {
+  it("simuleringen leser step-up fra verktøydefinisjonen (ikke klassen) og sier ærlig at en fysisk binding aldri utføres: legacy lock_set (klasse D med step-up, D-534 (b)) gir `physical_action_not_bindable` og `step_up_required`", async () => {
     const { gateway } = buildGateway(new FakeNotifier(true));
     for (const def of homeAssistantTools(new House())) gateway.register(def);
     gateway.register({
@@ -309,10 +309,11 @@ describe("B: fysiske/kritiske handlinger (lås, alarm, lys, klima, bil, critical
     const sim = new SimulationService(db.appPool, simulationToolInfoFrom(gateway), () => NOW);
     await bindRaw("home-assistant", "lock_set", { locked: false });
     const physical = await sim.simulate(TENANT_A, "home", sit.situation_id);
-    expect(physical.scenarios[0]!.blocked_by).toContain("physical_action_not_bindable");
-    expect(physical.scenarios[0]!.blocked_by).not.toContain("step_up_required"); // lock_set har ikke step_up_required i definisjonen
+    // D-534 (b): lock_set har nå step_up_required i definisjonen (før: kun navnerom-vakten), så begge hindrene nevnes, hver med sin egen forklaring
+    expect(physical.scenarios[0]!.blocked_by).toEqual(["physical_action_not_bindable", "step_up_required"]);
     expect(physical.scenarios[0]!.requires_owner_approval).toBe(true);
     expect(physical.caveats.join(" ")).toMatch(/fysisk\/kritisk/);
+    expect(physical.caveats.join(" ")).toMatch(/krever step-up/);
     expect(physical.caveats.join(" ")).not.toMatch(/klasse D uten step-up/); // en blokkert fysisk binding «kan ikke utføres» - ingen villedende klasse D-påstand
     // en klasse D UTEN step-up (utenfor de fysiske navnerommene) er ikke nektet av step-up. Testregisteret erklærer `test_gate` bindbar (`TEST_BINDABLE`) selv om produksjonens manifest-invariant aldri tillater det for klasse D
     // (den kjøres ikke her), så ingenting blokkerer i dette oppsettet; simuleringen skal likevel ikke påstå at en klasse D «kan utføres autonomt» (klasse C/D kan aldri bindes i drift)

@@ -40,7 +40,7 @@ export interface SimulationBinding {
   /** Risikoklassen til den bundne handlingen (A-D) hvis kjent (kalleren slår den opp i verktøyregisteret), ellers `null`. */
   risk_class: "A" | "B" | "C" | "D" | null;
   /**
-   * Krever verktøydefinisjonen step-up (`step_up_required`)? Leses fra DEFINISJONEN, aldri utledet av klassen (fiks-runde A-HIGH-1: en klasse D uten step-up, som de gamle `lock_set`/`alarm_set`, nektes ikke av step-up).
+   * Krever verktøydefinisjonen step-up (`step_up_required`)? Leses fra DEFINISJONEN, aldri utledet av klassen (fiks-runde A-HIGH-1: en klasse D uten step-up nektes ikke av step-up; de gamle `lock_set`/`alarm_set` har step-up fra D-534 (b)).
    * `null` = definisjonen er ikke kjent for kalleren (ingen påstand).
    */
   step_up_required?: boolean | null;

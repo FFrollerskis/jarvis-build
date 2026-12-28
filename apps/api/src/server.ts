@@ -17,7 +17,7 @@ import {
 } from "@jarvis/incidents";
 import { OwnerControlUnauthorizedError, type InfraExecutionGate, type OwnerControls, type PolicyGateway } from "@jarvis/policy";
 import type { InProcessWorker, TaskService } from "@jarvis/tasks";
-import { CLOUD_CONTROL_TOOL_IDS, ownerStepUpDenial, type DockerMutationAction, type ToolGateway } from "@jarvis/tool-gateway";
+import { CLOUD_CONTROL_TOOL_IDS, isUnrecordedOutcomeReason, ownerStepUpDenial, readEgressOf, type DockerMutationAction, type ToolGateway } from "@jarvis/tool-gateway";
 import {
   InvalidWebhookSignatureError, StripeCredentialsUnavailableError, StripeTenantNotConfiguredError,
   VippsCredentialsUnavailableError, VippsTenantNotConfiguredError,
@@ -393,6 +393,8 @@ interface ChatBody {
   message: string;
   /** BO-12 §33: valgfri owner-override av LLM-provider (router §38-semantikk). */
   provider?: string;
+  /** WP-SECFIX29: meldingen er live transkripsjon av talen i denne turen (satt av tale-gatewayen etter ekkovakten). Virker kun i talte turer, og kun for porten for utgående oppslag. */
+  live_transcript?: true;
 }
 
 /** Kroppen for `/brief` - samme grant-baserte autoritet som `/chat`, uten `message`. */
@@ -401,7 +403,7 @@ interface BriefBody {
 }
 
 /** Nøkkel-hvitelistene for de to kroppene - alt annet er fail-closed avvist. */
-const CHAT_BODY_KEYS = ["grant_token", "message", "provider"] as const;
+const CHAT_BODY_KEYS = ["grant_token", "message", "provider", "live_transcript"] as const;
 const BRIEF_BODY_KEYS = ["grant_token"] as const;
 
 // PCFIX1: uten noen modell (ny installasjon) skal eieren få en forklarende 503, ikke 500 `internal_error`. Fast tekst: aldri leverandørnavn eller intern feiltekst.
@@ -744,6 +746,17 @@ function json(res: ServerResponse, status: number, body: unknown, extraHeaders: 
 function requestIdOf(res: ServerResponse): string {
   const header = res.getHeader("x-request-id");
   return typeof header === "string" ? header : "unknown";
+}
+
+/**
+ * WP-SECFIX25: en skriving der verktøyet kan ha utført, men sporet ikke kunne ferdigstilles, er UBEKREFTET (409 `outcome_unconfirmed`), aldri «nektet». Reservasjonen blir stående (hva den sperrer: runbooken WPSECFIX25 §1).
+ * Lesinger (klasse A) og alle andre avslag svarer uendret; en handling uten kjent definisjon behandles som skrivende. Returnerer `true` når svaret er sendt.
+ */
+function answeredUnconfirmed(res: ServerResponse, result: { readonly ok: boolean; readonly reason?: string }, gateway: Pick<ToolGateway, "get">, toolId: string, action: string): boolean {
+  if (result.ok || !isUnrecordedOutcomeReason(result.reason ?? "")) return false;
+  if (typeof gateway.get === "function" && gateway.get(toolId, action)?.capability_class === "A") return false;
+  json(res, 409, { error: "outcome_unconfirmed", reason: result.reason, request_id: requestIdOf(res) });
+  return true;
 }
 
 /** Skriveporten kan ikke lese organisasjonens tilstand: fortsatt fail-closed, men en MIDLERTIDIG feil (503), aldri «ingen skrivetilgang» (403). */
@@ -1265,8 +1278,10 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const body: ChatBody = {
       grant_token: parsedBody["grant_token"] as string,
       message: parsedBody["message"],
-      ...(typeof parsedBody["provider"] === "string" ? { provider: parsedBody["provider"] } : {})
+      ...(typeof parsedBody["provider"] === "string" ? { provider: parsedBody["provider"] } : {}),
+      ...(parsedBody["live_transcript"] === true ? { live_transcript: true as const } : {})
     };
+    const turnOptions = body.live_transcript === true ? ({ live_transcript: true } as const) : undefined;
     const resolved = await resolveFromGrant(deps, body.grant_token, res);
     if (!resolved.ok) {
       if (resolved.responded) return;
@@ -1321,7 +1336,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
           body.provider,
           // D-30: trusted verktøy-aktivitet - kun tool_name, aldri args/resultat-JSON.
           // Voice-klientens HttpCoreClient forstår allerede `tool_call`-eventet.
-          (toolName) => send("tool_call", { tool_name: toolName })
+          (toolName) => send("tool_call", { tool_name: toolName }),
+          turnOptions
         );
         send("done", { ...result, session_id: sessionId });
       } catch (err) {
@@ -1340,7 +1356,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     }
 
     try {
-      const result = await deps.conversation.handle(resolved.identity, body.message, undefined, undefined, body.provider);
+      const result = await deps.conversation.handle(resolved.identity, body.message, undefined, undefined, body.provider, undefined, turnOptions);
       return json(res, 200, { ...result, session_id: sessionId });
     } catch (err) {
       if (!isModelNotConfigured(err, deps.conversation)) throw err;
@@ -1457,10 +1473,9 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       if (resolved.responded) return;
       return json(res, 403, { error: "identity_denied", reason: resolved.reason });
     }
-    const result = await deps.executive.gateway.execute({
-      identity: resolved.identity, tool_id: "run_rate", action, parameters,
-      ...(mutate ? { idempotency_key: `runrate-maint:${resolved.identity.session_id}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}` } : {})
-    });
+    // WP-SECFIX25: ingen tilfeldig nøkkel per forespørsel: gatewayen reserverer selv et spor, og en lik skriving stoppes mens den forrige mangler et ført utfall (runbooken WPSECFIX25 §1).
+    const result = await deps.executive.gateway.execute({ identity: resolved.identity, tool_id: "run_rate", action, parameters });
+    if (answeredUnconfirmed(res, result, deps.executive.gateway, "run_rate", action)) return;
     if (!result.ok) return json(res, 403, { error: "tool_denied", reason: result.reason });
     return json(res, 200, { ok: true, data: result.data });
   }
@@ -1532,6 +1547,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const result = await deps.executive.gateway.execute({
       identity: resolved.identity, tool_id: "owner_controls", action, parameters
     });
+    if (answeredUnconfirmed(res, result, deps.executive.gateway, "owner_controls", action)) return;
     if (!result.ok) {
       return json(res, 403, { error: "tool_denied", reason: result.reason });
     }
@@ -1763,8 +1779,10 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         ? { ok: true, data: (result.data ?? null) as JsonValue, external_id: result.external_id ?? null }
         : { ok: false, reason: result.reason };
       await deps.confirmations.recordResult(resolved.identity, id, stored);
+      // WP-SECFIX29: et godkjent oppslag hos en tredjepart svarer til eieren (modellen får det ikke i denne turen), så web-flatene viser resultatet som ren tekst.
+      const showResult = result.ok && readEgressOf(`${taken.tool_id}.${taken.action}`) === "third_party";
       return json(res, result.ok ? 200 : 409, {
-        ok: result.ok, data: { confirmation_id: id, decision, executed: true, tool: `${taken.tool_id}.${taken.action}`, result: stored }
+        ok: result.ok, data: { confirmation_id: id, decision, executed: true, tool: `${taken.tool_id}.${taken.action}`, result: stored, ...(showResult ? { show_result: true } : {}) }
       });
     }
     const ok = await deps.confirmations.decide(resolved.identity, id, decision);
@@ -1877,6 +1895,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const result = await deps.executive.gateway.execute({
       identity: resolved.identity, tool_id: "memory", action, parameters
     });
+    if (answeredUnconfirmed(res, result, deps.executive.gateway, "memory", action)) return;
     if (!result.ok) {
       return json(res, 403, { error: "tool_denied", reason: result.reason });
     }
@@ -1919,6 +1938,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const result = await deps.executive.gateway.execute({
       identity: resolved.identity, tool_id: "executive", action, parameters, ...given
     });
+    if (answeredUnconfirmed(res, result, deps.executive.gateway, "executive", action)) return;
     if (!result.ok) {
       return json(res, 403, { error: "tool_denied", reason: result.reason, ...(result.approval_request !== undefined ? { approval_request: result.approval_request } : {}) });
     }
@@ -1994,6 +2014,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       identity: resolved.identity, tool_id: "governance", action, parameters,
       ...(deps.ownerGate?.(resolved.identity) === true && ownerStepUpDenial(resolved.identity) === undefined ? { contentOrigin: "owner_direct" as const } : {})
     });
+    if (answeredUnconfirmed(res, result, deps.executive.gateway, "governance", action)) return;
     if (!result.ok) {
       return json(res, 403, { error: "tool_denied", reason: result.reason });
     }
@@ -2365,6 +2386,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       if (result.reason === "owner_required") return json(res, 403, { error: "owner_required", reason: "owner_required", request_id: requestIdOf(res) });
       return json(res, 400, { error: "malformed_request", reason: result.reason, request_id: requestIdOf(res) });
     }
+    if (answeredUnconfirmed(res, result, deps.comms.outbound.gateway, "comms", action)) return;
     return json(res, 403, { error: "tool_denied", reason: result.reason, request_id: requestIdOf(res) });
   }
 
@@ -2835,6 +2857,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         identity: authed.identity, tool_id: "growth", action, ...(idempotencyKey !== undefined ? { idempotency_key: idempotencyKey } : {}),
         parameters: (authed.body["parameters"] === undefined ? {} : fieldRecord(authed.body, "parameters")) as Record<string, JsonValue>
       });
+      if (answeredUnconfirmed(res, result, deps.growthWrites.executor.gateway, "growth", action)) return;
       if (!result.ok) return json(res, 200, { ok: false, reason: result.reason.slice(0, 120), request_id: requestIdOf(res) });
       return json(res, 200, { ok: true, output_trust: result.output_trust, data: result.data ?? null });
     }
