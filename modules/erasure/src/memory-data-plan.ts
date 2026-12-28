@@ -175,7 +175,7 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
       "card_authorizations", "card_events", "card_spend_policies", "card_transactions", "comms_authorized_accounts", "comms_contact_conflicts", "comms_inbound_events",
       "comms_inbound_receipts", "comms_meeting_commitments", "comms_meeting_participants", "comms_meetings", "comms_outbound_log", "comms_recipient_opt_outs",
       "consent_decisions", "consent_enforcement_events", "consent_enforcement_policies", "contract_events", "contract_obligations", "contract_versions", "contracts",
-      "conversation_channel_links", "conversation_identities", "conversation_identity_merges", "experts", "finance_kill_switch",
+      "conversation_channel_links", "conversation_identities", "conversation_identity_merges", "evolution_radar_items", "evolution_radar_opportunities", "experts", "finance_kill_switch",
       "finance_payout_cap_reservations", "finance_procurement_items", "finance_reconciliation_findings", "finance_reconciliation_runs", "finance_recurring_commitments", "finance_spend_records",
       "finance_spend_sync_cursors", "finance_vendor_provider_bindings", "finance_vendors", "growth_write_journal",
       "health_retention_policies", "incident_diagnoses", "incident_evidence", "incidents", "location_retention_policies", "marketing_attributions",
@@ -186,7 +186,7 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
       "product_usage_events", "provider_cards", "situation_rule_tuning", "situations", "stripe_refunds", "stripe_webhook_events",
       "support_ticket_events", "support_tickets", "vipps_captures", "vipps_refunds", "vipps_webhook_events", "vision_retention_policies", "wallester_webhook_events"
     ],
-    reason_no: "Virksomhetens og tenantens delte data og konfigurasjon (økonomi, betalinger, kontrakter, support, vekst, drift, produkt, kommunikasjon, samtalegraf, samtykker, hendelser, situasjoner, retensjonsvalg og leverandørhendelser) er ikke personens minne. Noen rader bærer en person-id som ansvarlig eller aktør, og innholdet kan omtale personen; alt beholdes. Ekspertpakker som ikke er personens private, beholdes også. Bruk minneområde- eller tenant-omfanget for å fjerne dette.",
+    reason_no: "Virksomhetens og tenantens delte data og konfigurasjon (økonomi, betalinger, kontrakter, support, vekst, drift, produkt, kommunikasjon, samtalegraf, samtykker, hendelser, situasjoner, retensjonsvalg, leverandørhendelser og radarfunn fra offentlige kilder) er ikke personens minne. Noen rader bærer en person-id som ansvarlig eller aktør, og innholdet kan omtale personen; alt beholdes. Ekspertpakker som ikke er personens private, beholdes også. Bruk minneområde- eller tenant-omfanget for å fjerne dette.",
     doc: "docs/DATA_ERASURE.md §3", scopes: ["person"]
   },
   {

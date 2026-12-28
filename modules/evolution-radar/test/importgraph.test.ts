@@ -66,6 +66,8 @@ describe("ingen vei fra radarlageret til modell eller verktøy", () => {
     const mentions = sourceFiles.filter((f) => /evolution_radar_(items|opportunities)/.test(readFileSync(f, "utf8"))).map(rel).sort();
     expect(mentions).toEqual([
       "modules/core/src/db/migrations/286_evolution_radar.sql",
+      // Slettekatalogen: navnene står der som beholdt ved person-omfang (ren funksjon uten databasetilgang).
+      "modules/erasure/src/memory-data-plan.ts",
       "modules/erasure/src/plan.ts",
       "modules/evolution-radar/src/reader.ts",
       "modules/evolution-radar/src/store.ts"
