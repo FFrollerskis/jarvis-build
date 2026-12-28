@@ -1,6 +1,7 @@
 import type { JsonValue } from "@jarvis/contracts";
 import { OUTCOME_UNKNOWN_PREFIX, type ToolTransport } from "./gateway.ts";
 import { afterAcceptedMutation } from "./after-accepted-mutation.ts";
+import { authenticationStep } from "./auth-step.ts";
 import { withoutMutationEffect } from "./transport-errors.ts";
 import { ControlTargetHttpError, boolOrNull, isObj, jsonRequest, normalizeBaseUrl, numOrNull } from "./control-target-http.ts";
 import { vendorText, vendorTimestamp } from "./vendor-text.ts";
@@ -141,6 +142,11 @@ export class InfisicalTransport implements ToolTransport {
 
   private async login(base: string, clientSecret: string, force: boolean): Promise<string> {
     if (!force && this.token && this.token.expiresAt > this.now()) return this.token.value;
+    // WP-SECFIX32: innloggingen går før kallet - en feil eller frist her er aldri et ukjent utfall.
+    return authenticationStep(() => this.loginNow(base, clientSecret));
+  }
+
+  private async loginNow(base: string, clientSecret: string): Promise<string> {
     const clientId = (await this.options.clientId())?.trim() ?? "";
     if (clientId === "") throw new Error("infisical_client_id_not_configured");
     const res = await jsonRequest({

@@ -426,3 +426,37 @@ describe("O: HOST FIX #1 (D-58, run_id 7c5a5289) - Gmail-feil blokkerer ALDRI Ca
     expect(JSON.stringify(result)).not.toContain("SUPER-HEMMELIG-CREDENTIAL-SKAL-ALDRI-LEKKE");
   });
 });
+
+describe("P: en eldre kontakt med et selskap i et annet område (WP-SECFIX33) - synken registrerer aktiviteten uten selskapet og stopper ikke", () => {
+  it("Gmail-aktiviteten får kontakten, ikke selskapet fra det andre området; resten av meldingene behandles", async () => {
+    const elsewhere = await service.createCompany(TENANT_A, "personal", { name: "Annet område AS" });
+    const contact = await service.createContact(TENANT_A, "business", { name: "Eldre kobling", email: "eldre-kobling@example.test" });
+    const ordinary = await service.createContact(TENANT_A, "business", { name: "Vanlig", email: "vanlig@example.test" });
+    // Kobling lagt inn utenom skrivestiene (slik radene kan se ut fra før).
+    await adminPool.query("UPDATE business_contacts SET company_id = $1 WHERE contact_id = $2", [elsewhere.company_id, contact.contact_id]);
+    const email = new FakeTransport(() => ({
+      data: {
+        messages: [
+          { id: "msg-eldre-1", from: "eldre-kobling@example.test", to: ACCOUNT, subject: "Eldre", at: "2026-08-17T17:00:00Z" },
+          { id: "msg-eldre-2", from: "vanlig@example.test", to: ACCOUNT, subject: "Vanlig", at: "2026-08-17T17:05:00Z" }
+        ]
+      }
+    }));
+    const localGateway = new ToolGateway(appPool, new PolicyGateway({
+      devices: new InMemoryDeviceRegistry(), nonces: new InMemoryNonceStore(), killSwitch: new KillSwitch(),
+      authority: { owner_person_id: "person-tobias", owner_tenants: [TENANT_A] }
+    }), { name: "test-static", get: async () => "dummy-credential" });
+    for (const tool of firstWaveTools({ email, calendar: new FakeTransport(() => ({ data: { events: [] } })) })) localGateway.register(tool);
+    const localSync = new BusinessEventSyncService(localGateway, service, openLoops, ACCOUNT);
+
+    const stats = await localSync.syncGmailActivities(TENANT_A, "business", identity(TENANT_A));
+    expect(stats.recorded).toBe(2);
+    const { rows } = await adminPool.query<{ external_id: string; company_id: string | null; contact_id: string }>(
+      "SELECT external_id, company_id, contact_id FROM business_activities WHERE tenant_id = $1 AND external_id IN ('msg-eldre-1', 'msg-eldre-2') ORDER BY external_id", [TENANT_A]
+    );
+    expect(rows).toEqual([
+      { external_id: "msg-eldre-1", company_id: null, contact_id: contact.contact_id },
+      { external_id: "msg-eldre-2", company_id: null, contact_id: ordinary.contact_id }
+    ]);
+  });
+});

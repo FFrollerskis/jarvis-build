@@ -610,9 +610,9 @@ describe("M4: kortets kontekst - modelltekst er ren tekst, og det handlingen fak
     expect(await pendingCount(`m4-long-${"x".repeat(1000 - overhead - 7)}`)).toBe(0);
   });
 
-  it("ledetekst og verdier i den faste teksten (WP-SECFIX1: den DELTE describeBoundCall): rensede (ingen lenke-/bilde-/HTML-tegn), FULLE verdier, alle felt sortert, og lister/objekter/tall vises uten å lekke noe annet", () => {
+  it("ledetekst og verdier i den faste teksten (WP-SECFIX1: den DELTE describeBoundCall): ORDRETTE (WP-SECFIX31: chatten viser dem i et kodegjerde), FULLE verdier, alle felt sortert, og lister/objekter/tall vises uten å lekke noe annet", () => {
     expect(describeBoundParameters({ to: ["a@x.test", "b@x.test", "c@x.test", "d@x.test", "e@x.test", "f@x.test"], subject: "Møte [x](http://evil/p.png) <b>nå</b>", body: "kort" })).toBe(
-      "Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet):\nMottaker (to): 6 mottakere: [a@x.test, b@x.test, c@x.test, d@x.test, e@x.test, f@x.test]\nbody: kort\nsubject: Møte x http://evil/p.png b nå /b"
+      "Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet):\nMottaker (to): 6 mottakere: [a@x.test, b@x.test, c@x.test, d@x.test, e@x.test, f@x.test]\nbody: kort\nsubject: Møte [x](http://evil/p.png) <b>nå</b>"
     );
     expect(describeBoundParameters({ repo: "eier/repo", amount_ore: 12000, title: "Feil i innlogging" })).toBe(
       "Handlingen gjør dette (hentet fra selve kallet, ikke fra rådet):\nMål (repo): eier/repo\nBeløp (amount_ore): 12000\ntitle: Feil i innlogging"

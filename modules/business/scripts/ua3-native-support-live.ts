@@ -143,13 +143,10 @@ async function cleanupTenant(tenantId: string): Promise<void> {
   await adminPool.query("DELETE FROM support_tickets WHERE tenant_id = $1", [tenantId]);
   // HOST FIX #3 (D-69, ekte host-funn run_id 1e821a86): §Q-20-seksjonen under
   // oppretter BEVISST en `business_followups`-rad (`unrelatedFollowup`) for å
-  // bevise at erasure-scopet KUN treffer support-tilknyttede open-loops - en
+  // bevise at erasure-scopet KUN treffer det slettede området - en
   // AKSEPTANSE-FIXTURE, IKKE produksjonsdata som skal overleve testen.
-  // `jarvis_app` har (bevisst, uendret) INGEN DELETE-rettighet på
-  // `business_followups` (kun SELECT/INSERT/UPDATE, 019_business.sql) - dette
-  // er FORTSATT en pre-eksisterende, udokumentert-utvidet Q-20-produksjonsgap
-  // (Q-25 punkt 9), IKKE noe denne fiksen endrer. Slettes derfor via
-  // `adminPool` (migrasjons-/admin-rollen), ALDRI en ny runtime-rettighet.
+  // Slettes via `adminPool` (migrasjons-/admin-rollen). CRM-sletting i drift
+  // går gjennom erasure-tjenesten (WP-SECFIX33, migrasjon 306).
   await adminPool.query("DELETE FROM business_followups WHERE tenant_id = $1", [tenantId]);
   // HOST FIX #3: `ErasureService.executeErasure()` skriver en EKTE
   // `erasure_requests`/`erasure_fingerprints`-revisjonsrad (samme produksjons-
@@ -492,12 +489,12 @@ async function main(): Promise<void> {
     );
     log(`erasure_ticket_id=${erasureTicket.ticket_id} linked_open_loop_before=${linkedLoopBefore?.open_loop_id ?? "MANGLER"}`);
 
-    // Urelatert, IKKE-support-tilknyttet open-loop (RETAIN_SAFE_REFERENCE) -
-    // beviser at erasure-scopet KUN treffer support-tilknyttede rader
-    // (ticket_id IS NOT NULL), aldri en generell business_open_loops-tømming.
-    const unrelatedFollowup = await business.createFollowup(TENANT_A, "business", { title: "Q20 unrelated followup", due_at: "2020-01-01T00:00:00Z" });
-    await openLoops.detectOverdueFollowups(TENANT_A, "business");
-    const unrelatedLoopBefore = (await openLoops.listOpenLoops(TENANT_A, "business", "open")).find((l) => l.followup_id === unrelatedFollowup.followup_id);
+    // Urelatert, IKKE-support-tilknyttet open-loop (RETAIN_SAFE_REFERENCE) i et ANNET område -
+    // beviser at erasure-scopet KUN treffer det slettede området. CRM-rader i det slettede
+    // området (følgeoppgaver og sløyfer medregnet) går med området (WP-SECFIX33).
+    const unrelatedFollowup = await business.createFollowup(TENANT_A, "personal", { title: "Q20 unrelated followup", due_at: "2020-01-01T00:00:00Z" });
+    await openLoops.detectOverdueFollowups(TENANT_A, "personal");
+    const unrelatedLoopBefore = (await openLoops.listOpenLoops(TENANT_A, "personal", "open")).find((l) => l.followup_id === unrelatedFollowup.followup_id);
 
     const identity = ownerIdentityFor(TENANT_A);
     const erasure = new ErasureService(pool, new PolicyGateway({
@@ -512,7 +509,7 @@ async function main(): Promise<void> {
     const erasedEvents = await support.listEvents(TENANT_A, "business", erasureTicket.ticket_id).catch(() => []);
     const loopsAfter = await openLoops.listOpenLoops(TENANT_A, "business", "all");
     const linkedLoopGone = !loopsAfter.some((l) => l.ticket_id === erasureTicket.ticket_id);
-    const unrelatedLoopStillThere = loopsAfter.some((l) => l.open_loop_id === unrelatedLoopBefore?.open_loop_id);
+    const unrelatedLoopStillThere = unrelatedLoopBefore !== undefined && (await openLoops.readOpenLoop(TENANT_A, "personal", unrelatedLoopBefore.open_loop_id)) !== null;
 
     // Ingen resurrection (§E i byggeordren): re-ingestion av en HELT NY tråd/
     // melding etter erasure oppretter en NY ticket, aldri en "gjenoppstandelse".

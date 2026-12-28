@@ -226,6 +226,9 @@ describe("B: nektet/ubekreftet ACT (ok:false) - escalate MED avslagsgrunn, ALDRI
     expect(result.tool_result.ok).toBe(false);
     expect(result.situation.stage).toBe("escalate");
     expect(result.situation.act_result).toBe("denied");
+    // WP-SECFIX32: en handling leverandøren tok imot, men som ikke virker, er ubekreftet - aldri «nektet».
+    expect(result.situation.reason).toContain("act_unconfirmed");
+    expect(result.situation.reason).not.toContain("act_denied");
     expect(telegram.calls).toHaveLength(0);
   });
 });

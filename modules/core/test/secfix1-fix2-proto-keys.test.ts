@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JsonValue } from "@jarvis/contracts";
-import { describeBoundCall } from "../src/index.ts";
+import { BOUND_DETAIL_MAX_CHARS, describeBoundCall } from "../src/index.ts";
 
 /**
  * WP-SECFIX1 fiksrunde 2 (F3): sammendragsstien (`allowBulkDigest`) kontrollerer ALLE felt som ikke er registrert masseinnhold med de samme strenge kontrollene som den vanlige stien, også nøkler som heter det samme som innebygde
@@ -11,7 +11,7 @@ const ZERO_WIDTH = cp(0x200b);
 const RLO = cp(0x202e);
 const on = (tool_id: string, action: string) => ({ allowBulkDigest: true, tool_id, action });
 const fromJson = (text: string): Record<string, JsonValue> => JSON.parse(text) as Record<string, JsonValue>;
-const BIG = "x".repeat(5000);
+const BIG = "x".repeat(BOUND_DETAIL_MAX_CHARS + 1000);
 const detailOf = (r: ReturnType<typeof describeBoundCall>): string => {
   if (!r.ok) throw new Error(`denied:${r.reason}`);
   return r.detail;

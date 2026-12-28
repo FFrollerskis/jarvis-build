@@ -29,7 +29,8 @@ describe("F9: registeret er fast og kan aldri inneholde meldings-, tekst-, motta
   });
 
   it("forbudt-listen dekker alle meldings-/tekstnøkler og alle mottaker-, mål- og beløpsnøkler", () => {
-    for (const k of ["body", "text", "message", "subject", "html", "comment", "description", "title", ...CARD_RECIPIENT_KEYS, ...CARD_TARGET_KEYS, ...CARD_AMOUNT_KEYS]) {
+    // WP-SECFIX31: `email_address` og `domain` er mottakere ved deling og kan aldri være masseinnhold.
+    for (const k of ["body", "text", "message", "subject", "html", "comment", "description", "title", "email_address", "domain", ...CARD_RECIPIENT_KEYS, ...CARD_TARGET_KEYS, ...CARD_AMOUNT_KEYS]) {
       expect(BULK_FORBIDDEN_KEYS.includes(k), k).toBe(true);
     }
   });
@@ -110,19 +111,20 @@ describe("F9: sammendragslinjen", () => {
   });
 
   it("et felt som IKKE er registrert for verktøyet får aldri sammendrag (en lang melding avvises alltid)", () => {
-    expect(describeBoundCall({ channel: "#ops", message: "x".repeat(6000) }, on("slack", "notify"))).toEqual({ ok: false, reason: "too_large_for_card" });
-    expect(describeBoundCall({ to: "a@b.test", body: "x".repeat(6000) }, on("email", "send"))).toEqual({ ok: false, reason: "too_large_for_card" });
+    const long = "x".repeat(BOUND_DETAIL_MAX_CHARS + 1000);
+    expect(describeBoundCall({ channel: "#ops", message: long }, on("slack", "notify"))).toEqual({ ok: false, reason: "too_large_for_card" });
+    expect(describeBoundCall({ to: "a@b.test", body: long }, on("email", "send"))).toEqual({ ok: false, reason: "too_large_for_card" });
     // samme nøkkel `content` på et verktøy der den ikke er registrert
-    expect(describeBoundCall({ path: "/p", content: "x".repeat(6000) }, on("slack", "notify"))).toEqual({ ok: false, reason: "too_large_for_card" });
+    expect(describeBoundCall({ path: "/p", content: long }, on("slack", "notify"))).toEqual({ ok: false, reason: "too_large_for_card" });
     // registrert verktøy, men et ANNET stort felt
-    expect(describeBoundCall({ path: "/p", content: "ok", note: "x".repeat(6000) }, on("dropbox", "upload_file"))).toEqual({ ok: false, reason: "too_large_for_card" });
+    expect(describeBoundCall({ path: "/p", content: "ok", note: long }, on("dropbox", "upload_file"))).toEqual({ ok: false, reason: "too_large_for_card" });
   });
 
   it("de øvrige feltene er like strenge: usynlige tegn i et annet felt og uvanlige tegn i mottaker gir fortsatt avvisning/merknad", () => {
     const bad = String.fromCodePoint(0x202e);
     expect(describeBoundCall({ path: `/p${bad}`, content }, on("dropbox", "upload_file"))).toEqual({ ok: false, reason: "hidden_characters" });
     const withNote = detailOf(describeBoundCall({ path: "/p", to: `a@${String.fromCodePoint(0x430)}.test`, content }, on("dropbox", "upload_file")));
-    expect(withNote).toContain("[OBS: uvanlige tegn");
+    expect(withNote).toContain("⟦OBS: uvanlige tegn");
   });
 
   it("forhåndsvisningen kontrolleres: usynlige tegn i de første 500 tegnene gir avvisning, men ikke i resten (som ikke vises)", () => {
@@ -139,7 +141,7 @@ describe("F9: sammendragslinjen", () => {
   });
 
   it("ett registrert felt gir nøyaktig én sammendragslinje", () => {
-    const detail = detailOf(describeBoundCall({ path: "/p", content: "a".repeat(4000) }, on("dropbox", "upload_file")));
+    const detail = detailOf(describeBoundCall({ path: "/p", content: "a".repeat(BOUND_DETAIL_MAX_CHARS + 1000) }, on("dropbox", "upload_file")));
     expect(detail.match(/Innhold \(/g)).toHaveLength(1);
   });
 });

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { JsonValue } from "@jarvis/contracts";
+import { BOUND_DETAIL_MAX_CHARS } from "@jarvis/core";
 import {
   CHAT_ACT_TIER, MeshToolExecutor, buildToolManifest, chatReadTierMeshTools, createTurnContext, firstWaveTools,
   type ConfirmationGate, type MeshToolMapping, type ToolGateway
@@ -45,6 +46,7 @@ function setup() {
 }
 
 const big = `Første linje.\n${"data ".repeat(20_000)}`;
+const longMessage = "x".repeat(BOUND_DETAIL_MAX_CHARS + 2000);
 
 describe("F9 (agentveien): masseinnhold i en ren tur", () => {
   it("dropbox.upload_file med stort innhold gir et kort med sammendragslinjen, og porten får alternativet PÅ", async () => {
@@ -69,7 +71,7 @@ describe("F9 (agentveien): masseinnhold i en ren tur", () => {
 
   it("en lang MELDING avvises også i en ren tur (meldingsfelt kan aldri få sammendrag)", async () => {
     const t = setup();
-    const res = await t.executor.execute(t.call("slack__notify", { channel: "#ops", message: "x".repeat(6000) }), t.ctx());
+    const res = await t.executor.execute(t.call("slack__notify", { channel: "#ops", message: longMessage }), t.ctx());
     expect(res.success).toBe(false);
     expect(res.error_category).toBe("CONFIRMATION_TOO_LARGE_FOR_CARD");
     expect(t.checks).toEqual([]);
@@ -99,7 +101,7 @@ describe("F9 (agentveien): masseinnhold i en tur med ubetrodd innhold avvises", 
   it("en lang melding i en tainted tur har den vanlige teksten (ikke taint-teksten)", async () => {
     const t = setup();
     await t.executor.execute(t.call("read_recent_email", {}), t.ctx());
-    const res = await t.executor.execute(t.call("slack__notify", { channel: "#ops", message: "x".repeat(6000) }), t.ctx());
+    const res = await t.executor.execute(t.call("slack__notify", { channel: "#ops", message: longMessage }), t.ctx());
     expect(res.error_category).toBe("CONFIRMATION_TOO_LARGE_FOR_CARD");
     expect((res.output as { message?: string }).message).not.toMatch(/ubetrodd innhold/i);
   });

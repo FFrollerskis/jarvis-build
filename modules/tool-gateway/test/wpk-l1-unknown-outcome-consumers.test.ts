@@ -87,6 +87,13 @@ describe("en ren lesing (klasse A) har ingenting å «ha utført»: ukjent utfal
       get: (toolId: string, action: string) => (capabilityByKey[`${toolId}.${action}`] ? { capability_class: capabilityByKey[`${toolId}.${action}`] } : undefined)
     }) as unknown as ToolGateway;
 
+  it("gjennom MeshToolExecutor: også en PAKKET ukjent form på en lesing leses aldri som «kan være utført» (WP-SECFIX32)", async () => {
+    const executor = new MeshToolExecutor(timingOutGateway({ "email.read_inbox": "A" }, "executive_denied:brief:execution_in_flight_or_outcome_unknown"), {}, 20_000, [mapping("email", "read_inbox")]);
+    const read = await executor.execute(request("email__read_inbox"), ctx);
+    expect((read.output as { outcome?: string }).outcome).toBeUndefined();
+    expect((read.output as { message: string }).message).not.toMatch(/UKJENT|KAN ha blitt utført/);
+  });
+
   it("gjennom MeshToolExecutor: tidsavbrudd på en LESING (klasse A) -> `later`; på en HANDLING (klasse C/D) -> `never` med ærlig tekst; ukjent verktøy/fake uten `get` -> `never` (konservativt)", async () => {
     const maps = [mapping("email", "read_inbox"), mapping("github", "merge_pr"), mapping("slack", "notify")];
     const gateway = timingOutGateway({ "email.read_inbox": "A", "github.merge_pr": "D" });

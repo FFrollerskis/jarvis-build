@@ -61,7 +61,8 @@
       "056_situations.sql",
       "089_business_pipeline_writes.sql",
       "090_business_product_usage_churn.sql",
-      "091_business_open_loop_calibration.sql"
+      "091_business_open_loop_calibration.sql",
+      "306_crm_erasure_delete_grant.sql"
     ],
     "services": [],
     "files": []

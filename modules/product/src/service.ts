@@ -24,6 +24,28 @@ export interface SearchProductItemsFilter {
   limit?: number;
 }
 
+/** WP-SECFIX33: rapportøren (selskap/kontakt) må ligge i SAMME minneområde (fremmednøklene har ingen rom-kolonne). Samme feil for en ukjent id og en id i et annet område. */
+export class ProductCrossScopeReferenceError extends Error {
+  constructor(
+    public readonly field: string,
+    public readonly id: string
+  ) {
+    super(`product_cross_scope_reference:${field}:${id}`);
+    this.name = "ProductCrossScopeReferenceError";
+  }
+}
+
+async function assertReporterInScope(client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, companyId: string | null | undefined, contactId: string | null | undefined): Promise<void> {
+  if (companyId !== null && companyId !== undefined) {
+    const { rows } = await client.query("SELECT 1 FROM business_companies WHERE company_id = $1 AND tenant_id = $2 AND memory_space_id = $3", [companyId, tenantId, memorySpace]);
+    if (rows.length === 0) throw new ProductCrossScopeReferenceError("company_id", companyId);
+  }
+  if (contactId !== null && contactId !== undefined) {
+    const { rows } = await client.query("SELECT 1 FROM business_contacts WHERE contact_id = $1 AND tenant_id = $2 AND memory_space_id = $3", [contactId, tenantId, memorySpace]);
+    if (rows.length === 0) throw new ProductCrossScopeReferenceError("contact_id", contactId);
+  }
+}
+
 /**
  * UA-3 Native Jarvis Product Core (D-128): kjerne-domenetjeneste for
  * produkt-tilbakemeldings-/roadmap-lifecycle. Gjenbruker `withMemoryTransaction`
@@ -36,6 +58,7 @@ export class ProductService {
 
   async createItem(tenantId: string, memorySpace: MemorySpace, input: CreateProductItemInput): Promise<ProductItem> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      await assertReporterInScope(client, tenantId, memorySpace, input.company_id, input.contact_id);
       const item = await insertItem(client, tenantId, memorySpace, input);
       await insertEvent(client, tenantId, memorySpace, {
         item_id: item.item_id,
@@ -172,6 +195,8 @@ export class ProductService {
       const current = await this.readForUpdate(client, tenantId, itemId, true);
       if (!current) return null;
       if (companyId === current.company_id && contactId === current.contact_id) return current;
+      // Bare koblingene som endres kontrolleres: en uendret, eldre kobling skal ikke hindre at den andre endres eller fjernes.
+      await assertReporterInScope(client, tenantId, memorySpace, companyId === current.company_id ? null : companyId, contactId === current.contact_id ? null : contactId);
       const { rows } = await client.query(
         `UPDATE product_items SET company_id = $1, contact_id = $2, updated_at = now() WHERE tenant_id = $3 AND item_id = $4 RETURNING *`,
         [companyId, contactId, tenantId, itemId]
