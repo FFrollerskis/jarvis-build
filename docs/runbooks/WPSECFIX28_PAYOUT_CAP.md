@@ -47,9 +47,9 @@ Ved avslag er ingenting reservert og ingen leverandør kalt; connector-helsen r�
 
 ## 5. Utrulling
 
-1. Kjør migreringen (302, kun utvidende).
-2. Publiser dagsgrensen før api/worker startes på ny kode (eller straks etter). Imellom nektes alle utbetalinger.
-3. Sett `JARVIS_GOOGLE_ACCOUNT` (se punkt 6).
+1. Sett `JARVIS_GOOGLE_ACCOUNT` i miljøfilen FØR oppgraderingen (punkt 6).
+2. Kjør migreringen (302, kun utvidende).
+3. Publiser dagsgrensen før api/worker startes på ny kode (eller straks etter). Imellom nektes alle utbetalinger.
 
 Manuelle live-skript under `modules/finance/scripts/` setter en midlertidig grense for sin egen testtenant og fjerner den igjen.
 
