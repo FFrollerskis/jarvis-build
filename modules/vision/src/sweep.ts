@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
+import { inOrgRuntime, listAllTenantIds, listSweepSpaces, orgRuntimeFailure, sweepTargets, type SweepTable } from "@jarvis/core";
 import type { MemorySpace } from "@jarvis/contracts";
 import type { VisionService } from "./service.ts";
 import type { VisionCaptureService } from "./capture.ts";
@@ -15,9 +15,10 @@ import { storageErrorCode, type VisionSnapshotService } from "./snapshots.ts";
  * 052_tenant_catalog_all.sql) - kamera-/hendelsesdata er like gjerne
  * knyttet til en persons EGEN tenant som til en bedrifts-tenant.
  * `VisionService` er MULTI-SPACE (D-153, i motsetning til `@jarvis/health`
- * sitt enkelt-låste `'health'`-space) - må derfor iterere hver av tenantens
- * faktiske memory spaces separat (`listTenantMemorySpaces`), SAMME grunn
- * som `runLocationRetentionSweepForAllTenants`.
+ * sitt enkelt-låste `'health'`-space) - må derfor iterere rommene separat,
+ * SAMME grunn som `runLocationRetentionSweepForAllTenants`: rommene med
+ * `memory_spaces`-rad og rommene uten rad der det ligger rader å rydde
+ * (`listSweepSpaces`).
  */
 export interface VisionRetentionSweepFailure {
   tenant_id: string;
@@ -50,7 +51,7 @@ export async function runVisionRetentionSweepForAllTenants(pool: pg.Pool, vision
       await inOrgRuntime("vision-retention-sweep", tenantId, async () => {
         let spaces: string[];
         try {
-          spaces = await listTenantMemorySpaces(pool, tenantId);
+          spaces = await listSweepSpaces(pool, tenantId, ["vision_event_observations"]);
         } catch (err) {
           const failure: VisionRetentionSweepFailure = {
             tenant_id: tenantId,
@@ -127,6 +128,10 @@ export interface VisionMaintenanceSummary {
 /** En skriverest yngre enn dette kan være en skriving som pågår akkurat nå og røres aldri; eldre er foreldreløs (en `put` tar sekunder). */
 export const STALE_TEMP_FILE_MS = 6 * 3_600_000;
 
+/** Tabellene en lett og en full vedlikeholdskjøring rydder i: et rom uten `memory_spaces`-rad besøkes når det har rader i en av dem. */
+const LIGHT_MAINTENANCE_TABLES: readonly SweepTable[] = ["vision_snapshots", "vision_snapshot_tombstones", "vision_capture_requests"];
+const FULL_MAINTENANCE_TABLES: readonly SweepTable[] = [...LIGHT_MAINTENANCE_TABLES, "vision_inventory_items", "vision_event_observations"];
+
 export async function runVisionMaintenanceSweepForAllTenants(pool: pg.Pool, deps: VisionMaintenanceDeps, options: { light?: boolean } = {}): Promise<VisionMaintenanceSummary> {
   const summary: VisionMaintenanceSummary = {
     spaces: 0, snapshots_purged: 0, pending_reaped: 0, tombstones_deleted: 0, tombstones_failed: 0, tombstones_stuck: 0, temp_files_purged: 0, temp_files_truncated: false,
@@ -141,7 +146,7 @@ export async function runVisionMaintenanceSweepForAllTenants(pool: pg.Pool, deps
       await inOrgRuntime("vision-maintenance-sweep", tenantId, async () => {
         let spaces: string[];
         try {
-          spaces = await listTenantMemorySpaces(pool, tenantId);
+          spaces = await listSweepSpaces(pool, tenantId, options.light ? LIGHT_MAINTENANCE_TABLES : FULL_MAINTENANCE_TABLES);
         } catch (err) {
           const failure: VisionRetentionSweepFailure = { tenant_id: tenantId, memory_space_id: "*", error: (err as Error).message.slice(0, 200) };
           summary.failed.push(failure);

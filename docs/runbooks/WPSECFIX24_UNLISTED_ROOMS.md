@@ -28,7 +28,7 @@ sletting, ikke en opprydding av rester: den sletter også alt i omfanget som er 
 
 ## Kjente grenser (`DEFERRED`)
 
-`docs/DATA_ERASURE.md` §10: et `memory_space`-omfang kan feile når en entitet i rommet lenkes fra et annet rom (ingenting slettes da).
+`docs/DATA_ERASURE.md` §10. (Grensen om delte entiteter i `memory_space`-omfanget er lukket av WP-SECFIX26, se `docs/runbooks/WPSECFIX26_ROOM_COVERAGE.md`.)
 
 ## `NOT VERIFIED`
 
