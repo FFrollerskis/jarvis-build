@@ -49,6 +49,7 @@ Status `WIRED` (enhetstester og systemflyten ME-02 med falske leverandører; ikk
 - En Outlook-kopi uten adresse og hilsen merkes ikke.
 - I en Gmail-kopi uten adresse regnes avsendernavnet over tidspunktet som eierens.
 - «Cheers, thanks …» kan telle som en avslutning. En bestilling med adresse og tidspunkt på egne linjer og mer tekst under kan regnes som et kopiert meldingshode.
+- Regelen for kopiert meldingshode krever annen tekst etter hodet; noen korte kopier uten andre kjennetegn oppdages derfor ikke.
 
 ## Verifisering på NAS (eieren, `NOT VERIFIED` til utført)
 
