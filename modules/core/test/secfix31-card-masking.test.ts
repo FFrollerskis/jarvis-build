@@ -130,6 +130,16 @@ describe("kortet viser aldri mer enn den tidligere rensingen gjorde", () => {
     expect(lost).toEqual([]);
   });
 
+  it("en verdi i anførselstegn (JSON) skjules alene, og en bokstavelig «[REDACTED:» i teksten skjuler ingenting", () => {
+    const value = BODY.slice(0, 14);
+    const json = detailOf({ note: `{"password": "${value}", "antall": 3}` });
+    expect(json).toContain("antall");
+    expect(json).toContain("password");
+    expect(revealed(json, value)).toEqual([]);
+    const literal = "se logg: [REDACTED:token] ferdig";
+    expect(detailOf({ note: literal }).split("\n")[0]).toBe(`note: ${literal}`);
+  });
+
   it("hver lesning av teksten trengs: en verdi bare én av dem finner skjules, og teksten rundt vises", () => {
     const code = j("4", "82");
     const cases: ReadonlyArray<readonly [string, string]> = [
@@ -149,7 +159,7 @@ describe("kortet viser aldri mer enn den tidligere rensingen gjorde", () => {
 
   it("en nettadresse leses også etter at noe er skjult eller innpakningen er borte: et passord med «@» vises ikke delvis", () => {
     const [first, second] = [BODY.slice(0, 8), BODY.slice(8, 18)];
-    for (const value of [`https://u:${first.slice(0, 4)}\`${first.slice(4)}@${second}@h.example.test/x`, `https://u:${first}"9@${second}@h.example.test/x`]) {
+    for (const value of [`https://u:${first.slice(0, 4)}\`${first.slice(4)}@${second}@h.example.test/x`, `https://u:${first}"9@${second}@h.example.test/x`, `https://u:${first}<>@${second}@h.example.test/x`]) {
       const line = detailOf({ note: `se ${value} takk` });
       expect(revealed(line, second), value).toEqual([]);
       expect(revealed(line, first), value).toEqual([]);
@@ -252,6 +262,11 @@ describe("mottaker- og målfelt viser alltid domenet og verten", () => {
       const line = lineOf("to", detailOf({ to: value }));
       expect(revealed(line, BODY.slice(0, 36)), value).toEqual([]);
     }
+    // Et nøkkel-ID-format med bare bokstaver og tall er et gyldig domeneledd.
+    const keyId = j("AK", "IA", AWS_BODY);
+    const line = lineOf("to", detailOf({ to: `ola@${keyId}.example.test` }));
+    expect(revealed(line, AWS_BODY)).toEqual([]);
+    expect(line).toContain("SKJULT:");
   });
 
   it("merknaden om uvanlige tegn gjelder også et domene som vises ved siden av en skjult del", () => {
