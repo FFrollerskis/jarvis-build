@@ -110,6 +110,11 @@ export function jobLocalOnlyNote(reasons: readonly string[]): string {
   return `\n\n(Jobben kjører på den lokale modellen: ${why}.)`;
 }
 
+/** WP-SECFIX30: «i bakgrunnen» sto i eller under innlimt tekst, så frasen startet ingen jobb; svaret sier det. Ingen parenteser inne i teksten (se `stripSystemNotes`). */
+export function pastedDelegationNote(): string {
+  return "\n\n(Ingen bakgrunnsjobb startet: meldingen har innlimt tekst, og «i bakgrunnen» regnes ikke som din bestilling. Send bestillingen i en egen melding.)";
+}
+
 /** WP-SECFIX5: en talt bestilling kjører alltid lokalt (en stemme er ikke en bevist avsender); svaret sier hvordan en sky-jobb startes. */
 export function spokenJobNote(): string {
   return "\n\n(Talte bestillinger kjører lokalt; sky-jobber starter du ved å skrive i chatten.)";
@@ -227,6 +232,7 @@ const SYSTEM_NOTE_PREFIXES: readonly string[] = [
   "Svart på den lokale modellen:",
   "Jobben kjører på den lokale modellen:",
   "Talte bestillinger kjører lokalt",
+  "Ingen bakgrunnsjobb startet:",
   "Dagstaket for sky",
   "Svart på skymodellen uten",
   "Deler av minnesøket ble holdt tilbake",
@@ -266,7 +272,7 @@ export function stripSourceMarkerIds(memoryText: string): string {
 export function stripSystemNotes(content: string): string {
   let out = content;
   const pattern = claudeBudgetNotesActive() ? TRAILING_SYSTEM_NOTE_WITH_CLAUDE_BUDGET : TRAILING_SYSTEM_NOTE;
-  for (let round = 0; round < 4; round += 1) {
+  for (let round = 0; round < 8; round += 1) {
     const next = out.replace(pattern, "");
     if (next === out) break;
     out = next;

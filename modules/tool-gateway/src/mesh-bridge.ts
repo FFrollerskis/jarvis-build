@@ -465,7 +465,9 @@ export function describeTaintNote(reasons: ReadonlyArray<string>): { taint_note:
   if (sources.size === 0) return null;
   const sorted = [...sources].sort();
   const suffix = [...earlier].every((s) => direct.has(s)) ? "" : [...direct].length === 0 ? " (tidligere i samtalen)" : " (delvis tidligere i samtalen)";
-  return { taint_note: `Bygger på ubetrodd innhold fra ${sorted.join(", ")}${suffix}`, untrusted_sources: sorted };
+  // WP-SECFIX30: merket etter innlimt tekst utløper ikke selv, så kortet sier hva som nullstiller det.
+  const lasts = sources.has("innlimt tekst") ? "; merket varer til «ny samtale»" : "";
+  return { taint_note: `Bygger på ubetrodd innhold fra ${sorted.join(", ")}${suffix}${lasts}`, untrusted_sources: sorted };
 }
 const taintNoteFor = describeTaintNote;
 
@@ -560,7 +562,7 @@ export class MeshToolExecutor {
       const ownerWords = this.turn?.message_origin === "owner_typed" ? this.turn.user_message : undefined;
       // WP-SECFIX5: en tainted tur (også uten taint-tilstand: fail-closed) krever ALLE betydningsbærende ord i eierens ord, og da lagres eierens egen
       // melding i stedet for modellens tekst. Emnet byttes når det bærer noe eieren ikke skrev.
-      const state = { tainted: this.turn?.taint?.tainted !== false };
+      const state = { tainted: this.turn?.taint?.tainted !== false, pasted_message_chars: this.turn?.pasted_message_chars };
       const space = ((this.identity as BindableIdentity | undefined)?.memory_space_id ?? "personal") as MemorySpace;
       const stated = ownerStatedMemory(ownerWords, space, String(rest["subject"] ?? ""), String(rest["content"] ?? ""), state);
       // WP-SECFIX5b: i en tainted eller ukjent tur går heller ikke modellens `type` inn i betrodd minne (typen styrer bl.a. om minnet vises som «kommende»: commitment/decision). Lagres som standardtypen; i en ren tur og i karantene uendret.

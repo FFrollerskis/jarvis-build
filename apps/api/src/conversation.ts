@@ -37,7 +37,7 @@ import { HISTORY_TAINT_PREFIX, PASTED_INPUT_REASON, PASTED_TAINT_SOURCE, ReadAlo
 import { randomUUID } from "node:crypto";
 import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, screenToolResultForCloud, servedByCloudModel } from "./cloud-tool-screen.ts";
 import { financeIntentOptions } from "./control-center/shared.ts";
-import { LOCAL_FALLBACK_ERROR_KINDS, chatDayCapNote, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, reserveModelNote, spokenJobNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
+import { LOCAL_FALLBACK_ERROR_KINDS, chatDayCapNote, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, pastedDelegationNote, reserveModelNote, spokenJobNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
 import { DEFAULT_CHAT_CANDIDATES, type ChatCandidates } from "./chat-candidates.ts";
 import { HIDDEN_ON_CHANNEL_NOTE, UserRowRestriction, inheritedReplies, rowCarriesRestrictedTurn, rowsVisibleOnChannel, toolResultCarriesOwnerData } from "./history-levels.ts";
 import { FAST_INTENT_RESTRICTED, JOB_CONTENT_TAINT_SOURCES, JOB_DELIVERY_TAINT_SOURCE, RestrictedTurnMarker, readsRestrictedMark, showsRestrictedJobContent, toolOutputBearsRestrictedJob, toolOutputJobHistory } from "./restricted-context-guard.ts";
@@ -621,8 +621,9 @@ export class ConversationEngine {
     // som eierens egne ord (JARVIS-013) og går via karantene i stedet for å bli aktivt, betrodd minne.
     const routed = fastRoute(text);
     // WP-SECFIX5: talt tekst hurtigrutes bare til en bakgrunnsjobb når bestillingen står først eller sist; frasen midt i en setning er vanlig samtale og går til en modelltur. Skrevet tekst er uendret.
-    // WP-SECFIX30: står frasen bare i innlimt innhold, er det ikke eierens bestilling (modellturen som følger er ubetrodd, så et delegeringskall derfra krever bekreftelse).
+    // WP-SECFIX30: står frasen bare i innlimt innhold, er det ikke eierens bestilling (modellturen som følger er ubetrodd, så et delegeringskall derfra krever bekreftelse). Svaret sier at ingen jobb ble startet.
     const pastedOnlyPhrase = turn.taint.reasons.includes(PASTED_INPUT_REASON) && !mentionsDelegation(turn.user_message);
+    const jobNote = routed?.kind === "delegate_background" && pastedOnlyPhrase ? pastedDelegationNote() : "";
     const intent = routed?.kind === "delegate_background" && (pastedOnlyPhrase || (surface === "voice" && !spokenDelegationAtEdge(text))) ? null : routed;
     // WP-SECFIX5b: «ny samtale» setter en kontekstgrense på selve kommandoraden - KUN når teksten er eierens egne skrevne ord (aldri tale eller en bakgrunnsjobbs prompt) og eieren selv er avsender.
     // Ingen verktøy- eller modellvei når hit, og en kaller uten prediktatet avslås.
@@ -713,7 +714,8 @@ export class ConversationEngine {
     // gjenkjenning (decision-importance.ts). Kjøres ALLTID (gratis, ingen
     // modellkall) slik at klassifiseringen er auditerbar selv når den IKKE
     // trigger Council (f.eks. spores i cost/kvalitetsanalyse senere).
-    const classification = classifyDecisionImportance(text);
+    // WP-SECFIX30: en innlimt melding klassifiseres på eierens egne ord, så innlimt tekst starter ikke AI-rådet.
+    const classification = classifyDecisionImportance(turn.taint.reasons.includes(PASTED_INPUT_REASON) ? turn.user_message : text);
 
     // Trigger-presedens (§"USER OVERRIDES", eksplisitt logget, ALDRI en
     // skjult begrensning på eierens autoritet):
@@ -771,7 +773,7 @@ export class ConversationEngine {
         }
       }
       if (triggerSource && councilAllowed) {
-        const outcome = await this.runCouncil(identity, text, triggerSource, classification, override, surface, offer, onToken, marker, turn, userRow);
+        const outcome = await this.runCouncil(identity, text, triggerSource, classification, override, surface, offer, onToken, marker, turn, userRow, jobNote);
         if (!("fallThrough" in outcome)) return outcome;
         councilFloor = outcome.floor;
       }
@@ -1180,7 +1182,7 @@ export class ConversationEngine {
       // WP-B4 (D-476): svaret kom fra lokal modell fordi Claude-kreditten stengte Anthropic - sagt rett ut (aldri en usynlig nedgradering). Da droppes den generelle «Reservemodell brukt: anthropic var ikke tilgjengelig»-merknaden,
       // som ville vært misvisende (Anthropic var tilgjengelig, men stengt av kreditten). Uten Claude-kreditten er `budgetNote` alltid tom og strengen under er identisk med før.
       const budgetNote = surface !== "voice" ? claudeBudgetRouteNote(result.metadata, "svaret", result) : "";
-      const notes = `${routeNote}${variantNote}${withheldNote}${budgetNote !== "" && [...reserveFailed].every((name) => name === "anthropic") ? "" : reserveNote}${budgetNote}`;
+      const notes = `${routeNote}${variantNote}${withheldNote}${budgetNote !== "" && [...reserveFailed].every((name) => name === "anthropic") ? "" : reserveNote}${budgetNote}${jobNote}`;
       const replyText = notes ? `${result.text}${notes}` : result.text;
       if (notes) onToken?.(notes);
       await this.saveAssistant(identity, replyText, marker, turn);
@@ -1245,7 +1247,9 @@ export class ConversationEngine {
     onToken: ((t: string) => void) | undefined,
     marker: RestrictedTurnMarker | undefined,
     turn: LevelledTurn,
-    userRow: UserRowRestriction
+    userRow: UserRowRestriction,
+    /** WP-SECFIX30: merknaden om at ingen bakgrunnsjobb ble startet (tom ellers). */
+    jobNote = ""
   ): Promise<ChatReply | CouncilFallThrough> {
     if (!this.deps.council) {
       // WP-N1: rådet kjørte ikke, men turen kan likevel gjelde et begrenset emne (meldingen alene, eller forslagsveiens finanslås, PCFIX2) - fail-closed: da merkes både meldingen og denne beskjeden.
@@ -1339,6 +1343,7 @@ export class ConversationEngine {
     } else if (proposals && result.provenance?.proposal_review?.outcome === "REJECTED") {
       reply += `\n\nRådet foreslo en handling, men ${describeProposalRejectionNo(result.provenance.proposal_review.reason)}. Ingenting er utført.`;
     }
+    reply += jobNote;
     await this.saveAssistant(identity, reply, marker, turn);
     onToken?.(reply);
     return { reply, routed: "model", ...(confirmations.length > 0 ? { confirmations } : {}) };

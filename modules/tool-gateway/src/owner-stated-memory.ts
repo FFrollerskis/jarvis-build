@@ -71,9 +71,11 @@ export const unquoted = (message: string): string => {
  * sporbarhetssperre; denne funksjonen legger til det som er særegent for `memory.propose`: «husk»-intensjonen, kort melding og kort innhold.
  * I en tainted tur (eller når taint-tilstanden er ukjent - fail-closed) kreves ALLE ord i eierens ord, nektelser begge veier og hvert tall, tegn og tallord skrevet av eieren;
  * kun `tainted: false` gir det vanlige andelskravet. Emnet avgjør aldri godkjenningen (se `ownerStatedSubject`).
+ * WP-SECFIX30: i en melding med innlimt innhold måles lengdegrensen på HELE meldingen (`pasted_message_chars`), ikke bare på eierens del av den.
  */
-export function ownerStatesMemory(userMessage: string | undefined, subject: string, content: string, turn: { tainted?: boolean | undefined } = {}): boolean {
+export function ownerStatesMemory(userMessage: string | undefined, subject: string, content: string, turn: { tainted?: boolean | undefined; pasted_message_chars?: number | undefined } = {}): boolean {
   if (typeof userMessage !== "string" || userMessage.trim().length === 0 || userMessage.length > MAX_USER_MESSAGE_CHARS) return false;
+  if ((turn.pasted_message_chars ?? 0) > MAX_USER_MESSAGE_CHARS) return false;
   if (typeof content !== "string" || content.trim().length === 0 || content.length > MAX_CONTENT_CHARS) return false;
   if (typeof subject !== "string" || subject.trim().length === 0) return false;
   if (!INTENT.test(unquoted(userMessage))) return false;
@@ -115,7 +117,7 @@ export function ownerStatedMemory(
   space: MemorySpace,
   subject: string,
   content: string,
-  turn: { tainted?: boolean | undefined } = {}
+  turn: { tainted?: boolean | undefined; pasted_message_chars?: number | undefined } = {}
 ): OwnerStatedMemory | undefined {
   if (!ownerStatesMemory(userMessage, subject, content, turn)) return undefined;
   const stored = turn.tainted === false ? content : verbatimMessage(userMessage!);

@@ -53,6 +53,8 @@ export interface TurnContext {
   user_message: string;
   /** WP-SECFIX5 (P3/P10): hvem skrev teksten turen kjører på. Utelatt (eldre/feilkoblede turer) regnes ikke som eierens ord (fail-closed i `owner_stated`). */
   message_origin: MessageOrigin;
+  /** WP-SECFIX30: hele meldingens lengde, satt når den har innlimt innhold. Er den over minnegrensen, blir ingenting av turen aktivt minne: det gjenkjenningen ikke tok ut, kan også være innlimt. */
+  pasted_message_chars?: number;
   /** WP-SECFIX29: settes KUN av samtalemotoren, for en talt tur med live transkripsjon (se `SpokenLookup`). */
   spoken_lookup?: SpokenLookup;
   surface: Surface;
@@ -101,7 +103,7 @@ export function createTurnContext(surface: Surface, userMessage: string): TurnCo
   // WP-SECFIX30: heller ikke innlimt innhold i en skrevet melding (e-post, sitat, dokument): turen starter ubetrodd, og bare teksten utenfor det innlimte er eierens (`splitPastedContent`).
   const split = message_origin === "owner_typed" ? splitPastedContent(userMessage) : undefined;
   if (split?.pasted === true) taint.mark(PASTED_INPUT_REASON);
-  return { user_message: split?.ownText ?? "", message_origin, surface, taint, limits: SURFACE_LIMITS[surface], calls: { total: 0 } };
+  return { user_message: split?.ownText ?? "", message_origin, surface, taint, limits: SURFACE_LIMITS[surface], calls: { total: 0 }, ...(split?.pasted === true ? { pasted_message_chars: userMessage.length } : {}) };
 }
 
 /** Taint-grunnen som merker at turen starter tainted fordi historikken som sendes til modellen inneholder en merket rad (`messages.tainted`). Kildene er verktøy-id-er eller `input:<flate>`, aldri rå tekst. */
