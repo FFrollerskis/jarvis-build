@@ -603,6 +603,62 @@ describe("OPS2b A2 lifecycle.mjs offsite-retention", () => {
     const r = await c.run("apply", PRUNE_APPLY, ssh);
     expect([r.code, r.json.state, r.json.reason]).toEqual([CLI_EXIT.USAGE, "unsupported", "offsite_retention_unsupported_adapter"]);
   });
+
+  // Review A-M1: et feilet verifikat fra PC-en skal nå katalogen FØR noe annet, også når `apply` har skrevet statusen før neste tikk.
+  it("apply fletter en FEILET PC-kvittering og fører den i katalogen: settet mister «siste kjente gode», og neste tikk fører den ikke to ganger", async () => {
+    const c = cli();
+    const catalog = { JARVIS_BACKUP_CATALOG: "on" };
+    const st = JSON.parse(readFileSync(c.statusFile, "utf8"));
+    Object.assign(st.restore_verify, { state: "ok", last_set: c.newest.name, last_success_set: c.newest.name, last_success_at: at(2).toISOString(), last_attempt_at: at(2).toISOString(), source: "local", reported_by: "local" });
+    writeFileSync(c.statusFile, JSON.stringify(st));
+    writeFileSync(join(c.state, "restore-verify-report.json"), JSON.stringify({ schema: 1, finished_at: at(0.1).toISOString(), ok: false, set: c.newest.name, duration_s: 1, source: "offsite", error_code: "verify_integrity" }));
+    const before = await c.run("apply", { ...PRUNE_APPLY, ...catalog });
+    expect([before.json.state, before.json.reason]).toEqual(["paused", "verify_failing"]);
+    const file = join(c.state, CATALOG_FILE);
+    const failed = () => readCatalog(file).entries.filter((e) => e.kind === "restore_failed");
+    expect(failed()).toMatchObject([{ set: c.newest.name, detail: { source: "external", code: "verify_integrity" } }]);
+    expect((await c.run("apply", { ...PRUNE_APPLY, ...catalog })).code).toBe(CLI_EXIT.UNKNOWN);
+    expect(failed()).toHaveLength(1);
+  });
+
+  it("apply med katalogen i bruk husker hva målet viser (uten det slettede); plan skriver ingenting", async () => {
+    const c = cli();
+    const env = { JARVIS_BACKUP_CATALOG: "on" };
+    await c.run("plan", { ...PRUNE_APPLY, ...env });
+    const inventory = join(c.state, "offsite-inventory.json");
+    expect(existsSync(inventory)).toBe(false);
+    await c.run("apply", { ...PRUNE_APPLY, ...env });
+    expect(JSON.parse(readFileSync(inventory, "utf8"))).toMatchObject({ schema: 1, listed_at: T0.toISOString(), names: [...c.sink.state.remote].sort() });
+    expect(c.sink.state.remote.has(names(40)[0])).toBe(false);
+  });
+});
+
+// Review B-M2: vernet av «siste kjente gode» bygger ikke bare på det katalogen har ført.
+describe("OPS2b fiks: den ført nyeste gode mangler i målet - den nyeste som FINNES der vernes", () => {
+  it("et eldre verifisert sett i målet slettes ikke selv om et nyere (borte) er ført som siste gode", async () => {
+    const out = tempDir("ops2b-fix-seen-out-");
+    const state = tempDir("ops2b-fix-seen-state-");
+    makeSet(out, at(days(1)));
+    makeSet(out, at(days(8)));
+    const catalogFile = join(state, CATALOG_FILE);
+    let head = null;
+    const rec = openCatalogRecorder({ file: catalogFile, now: () => new Date(T0), onHead: (h) => { head = h; } });
+    for (const d of [30, 20]) {
+      rec.offsiteConfirmed(nameAt(days(d)), { adapter: "local", verification: "sha256" }, at(days(d) - 1).toISOString());
+      rec.verification(nameAt(days(d)), { ok: true, source: "offsite" }, at(days(d) - 2).toISOString());
+    }
+    const sink = memorySink({ remote: [40, 30, 10, 9, 8, 1].map((d) => nameAt(days(d))) }); // 20-døgnssettet er borte fra målet
+    const status = emptyStatus();
+    status.created_at = at(days(60)).toISOString();
+    status.last_tick_at = at(0.25).toISOString();
+    status.catalog_head = head;
+    const r = await runOffsiteRetention({
+      retention: { retainDays: 7, keepNewest: 2, mode: "apply" }, sink, status, statusUsable: true, localSets: listCompleteSets(out, { nowMs: T0.getTime() }), catalogFile, outDir: out,
+      intervalMs: D, now: () => new Date(T0), prepare: (dir) => prepareSetForOffsite(dir, { recipient: RECIPIENT, encryptManifest: fakeEncryptManifest })
+    });
+    expect(r).toMatchObject({ state: "ok", removed: names(40, 10, 9) });
+    expect(sink.state.remote.has(nameAt(days(30)))).toBe(true);
+  });
 });
 
 // Review A-H1: et NAVN i målet er ikke en komplett kopi. Invarianten: et sett X slettes bare når minst KEEP_NEWEST BEKREFTET komplette sett (SHA-256) er nyere enn X.

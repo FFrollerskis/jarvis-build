@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { CATALOG_FILE } from "../lib/catalog.mjs";
@@ -16,10 +16,13 @@ const D = 24 * H;
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 
 function fakeSink() {
-  const state = { remote: new Set(), pushes: [], failWith: null };
+  const state = { remote: new Set(), pushes: [], failWith: null, listFails: false };
   return {
     state, adapter: "local", label: "local:fake",
-    list: async () => [...state.remote].sort(),
+    list: async () => {
+      if (state.listFails) throw new OffsiteError("offsite_failed", "målet svarer ikke");
+      return [...state.remote].sort();
+    },
     push: async (prepared) => {
       if (state.failWith) throw state.failWith;
       state.pushes.push(prepared.name);
@@ -82,6 +85,8 @@ function harness({ flags = {}, env = {}, sink = fakeSink(), identity = true, onH
 }
 
 const catalogOn = { JARVIS_BACKUP_CATALOG: "on" };
+/** Et konfigurert off-site-mål (adapteren injiseres likevel): da vet tikket hvilket mål listingen gjelder. */
+const localTarget = () => ({ JARVIS_BACKUP_OFFSITE_TARGET: "local", JARVIS_BACKUP_OFFSITE_LOCAL_DIR: tempDir("ops2b-target-") });
 /** En status som har kjørt før (ellers pauses retensjonen til et bevis er registrert). */
 function ranBefore(h) {
   const st = emptyStatus();
@@ -129,7 +134,7 @@ describe("OPS2b tikk: flagg AV = uendret (ingen katalogfil, ingen ny nøkkel, by
 
 describe("OPS2b tikk: flagg PÅ", () => {
   it("ett tikk (backup, off-site, verifisering) gir set_created, offsite_confirmed, restore_verified; status får hodet, eksporten får LKG", async () => {
-    const h = harness({ env: catalogOn });
+    const h = harness({ env: { ...catalogOn, ...localTarget() } });
     const r = await h.tick();
     expect(r.exitCode).toBe(0);
     expect(h.kinds()).toEqual(["set_created", "offsite_confirmed", "restore_verified"]);
@@ -250,11 +255,11 @@ describe("OPS2b tikk: flagg PÅ", () => {
 
 describe("OPS2b tikk: brutt katalog velter aldri backupen", () => {
   const breakers = [
-    ["avkortet hale", (h, lines) => writeFileSync(h.catalogFile, `${lines.slice(0, -1).join("\n")}\n`)],
-    ["redigert linje", (h, lines) => writeFileSync(h.catalogFile, `${[lines[0].replace(/"at":"[^"]*"/, '"at":"2020-01-01T00:00:00.000Z"'), ...lines.slice(1)].join("\n")}\n`)],
-    ["borte fil", (h) => writeFileSync(h.catalogFile, "")]
+    ["avkortet hale", "catalog_truncated", (h, lines) => writeFileSync(h.catalogFile, `${lines.slice(0, -1).join("\n")}\n`)],
+    ["redigert linje", "catalog_hash_mismatch", (h, lines) => writeFileSync(h.catalogFile, `${[lines[0].replace(/"at":"[^"]*"/, '"at":"2020-01-01T00:00:00.000Z"'), ...lines.slice(1)].join("\n")}\n`)],
+    ["borte fil", "catalog_truncated", (h) => writeFileSync(h.catalogFile, "")]
   ];
-  for (const [label, breakIt] of breakers) {
+  for (const [label, problem, breakIt] of breakers) {
     it(`${label}: backupen lykkes (exit 0), ingen ny linje, eksporten sier broken, hodet står`, async () => {
       const h = harness({ env: catalogOn });
       await h.tick();
@@ -267,7 +272,7 @@ describe("OPS2b tikk: brutt katalog velter aldri backupen", () => {
       expect(r.actions).toContain("backup");
       expect(readFileSync(h.catalogFile, "utf8")).toBe(damaged);
       expect(h.status().catalog_head).toEqual(head);
-      expect(h.exported().catalog).toEqual({ state: "broken", restore_points: null, last_known_good: null, head_seq: null });
+      expect(h.exported().catalog).toEqual({ state: "broken", restore_points: null, last_known_good: null, head_seq: null, problem });
       expect(h.logs.filter((l) => l.level === "error" && l.event === "catalog_broken").length).toBeGreaterThan(0);
     });
   }
@@ -289,5 +294,69 @@ describe("OPS2b tikk: brutt katalog velter aldri backupen", () => {
     const r = await h.tick();
     expect(r.failed).toEqual(["offsite"]);
     expect(h.kinds()).toEqual(["set_created"]);
+  });
+});
+
+// Review A-M1: et FEILET verifikat fra PC-en når alltid katalogen, også når statusen ikke lenger bærer det.
+describe("OPS2b fiks: PC-ens FEIL-funn føres rett fra kvitteringen", () => {
+  it("eldre enn et nyere forsøk (statusen tar den ikke): føres likevel, og settet mister «siste kjente gode»", async () => {
+    const h = harness({ env: catalogOn });
+    await h.tick(); // A verifisert lokalt
+    const name = h.lines()[0].set;
+    writeFileSync(join(h.config.stateDir, VERIFY_REPORT_FILE), JSON.stringify(buildVerifyReport({
+      finished_at: new Date(T0.getTime() + H).toISOString(), ok: false, set: name, duration_s: 1, fetch_duration_s: 1, tables: 0, rows: 0, source: "offsite", error_code: "verify_mismatch"
+    })));
+    const st = h.status();
+    st.restore_verify.last_attempt_at = new Date(T0.getTime() + 2 * H).toISOString(); // et nyere forsøk på NAS-en (et annet sett)
+    writeFileSync(h.config.statusFile, JSON.stringify(st));
+    h.advance(3 * H);
+    await h.tick();
+    expect(h.lines().at(-1)).toMatchObject({ kind: "restore_failed", set: name, detail: { source: "external", code: "verify_mismatch" } });
+    expect(h.exported().catalog.last_known_good).toBeNull();
+  });
+
+  it("en egen feilet verifisering føres én gang (samme tidspunkt som egen kvittering)", async () => {
+    const h = harness({ env: catalogOn });
+    h.verifyResult = { exitCode: 1, report: { ok: false, stage: "restore", databases: [{ database: "jarvis", ok: false }] } };
+    await h.tick();
+    h.advance(H);
+    await h.tick();
+    expect(h.kinds().filter((k) => k === "restore_failed")).toEqual(["restore_failed"]);
+  });
+});
+
+// Review B-M2: et punkt som bare finnes off-site vises som tilgjengelig kun når kopien faktisk er SETT i det gjeldende målet.
+describe("OPS2b fiks: restore-punkter off-site bare når kopien er sett", () => {
+  it("listingen feiler: den forrige gjelder til den er for gammel; borte fra målet: punktet teller ikke", async () => {
+    const h = harness({ env: { ...catalogOn, ...localTarget() } });
+    await h.tick(); // A tatt, sendt og verifisert
+    const first = h.lines()[0].set;
+    const catalog = () => h.exported().catalog;
+    const later = async (ms) => { h.advance(ms); await h.tick(); };
+    rmSync(join(h.out, first), { recursive: true }); // borte lokalt
+    await later(D + H); // B tatt og sendt; listingen viser A
+    expect(catalog()).toMatchObject({ restore_points: 2, last_known_good: { set: first, offsite: true } });
+    h.sink.state.listFails = true;
+    await later(D + H);
+    expect(catalog()).toMatchObject({ restore_points: 3, last_known_good: { set: first } });
+    await later(3 * D); // den forrige listingen er eldre enn 3 intervaller: ukjent
+    expect(catalog()).toMatchObject({ restore_points: 3, last_known_good: null });
+    h.sink.state.listFails = false;
+    h.sink.state.remote.delete(first);
+    await later(D + H);
+    expect(catalog()).toMatchObject({ restore_points: 4, last_known_good: null });
+  });
+
+  it("bytte av off-site-mål: den gamle listingen gjelder ikke for det nye", async () => {
+    const h = harness({ env: { ...catalogOn, ...localTarget() } });
+    await h.tick();
+    const first = h.lines()[0].set;
+    const moved = loadScheduleConfig({ out: h.out, "state-dir": h.config.stateDir, "status-export-dir": h.config.exportDir, mode: "direct" }, { ...h.env, JARVIS_BACKUP_OFFSITE_LOCAL_DIR: tempDir("ops2b-moved-") });
+    h.advance(H);
+    await runTick(moved, buildDefaultDeps(moved, h.env, { now: h.now, log: () => undefined, sink: h.sink, backup: async () => ({ name: makeSet(h.out, h.now()).name }), verify: async () => GOOD_REPORT }), h.env);
+    expect(h.exported().catalog.last_known_good).toMatchObject({ set: first, offsite: false });
+    h.advance(H);
+    await h.tick();
+    expect(h.exported().catalog.last_known_good).toMatchObject({ set: first, offsite: true });
   });
 });

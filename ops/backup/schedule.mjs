@@ -17,7 +17,8 @@ import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadScheduleConfig } from "./lib/config.mjs";
-import { ConfigError, envInt, envString } from "./lib/env.mjs";
+import { CATALOG_FILE, catalogHealth } from "./lib/catalog.mjs";
+import { ConfigError, catalogEnabled, envInt, envString } from "./lib/env.mjs";
 import { OffsiteError, createOffsiteSink, prepareSetForOffsite } from "./lib/offsite.mjs";
 import { makeRedactor } from "./lib/redact.mjs";
 import { EXIT, buildDefaultDeps, createLogger, findFutureSets, listCompleteSets, runTick } from "./lib/schedule.mjs";
@@ -93,7 +94,7 @@ function exportInfo(env, now) {
   }
 }
 
-/** Overvåkingsvennlig status (exit 0 frisk · 3 backup forfalt · 4 restore-verifisering feilet/for gammel · 5 off-site feilet/for gammel). Leser kun; skriver ingenting. */
+/** Overvåkingsvennlig status (exit 0 frisk · 3 backup forfalt · 4 restore-verifisering feilet/for gammel · 5 off-site feilet/for gammel · 1 brutt katalog, kun med JARVIS_BACKUP_CATALOG=on). Leser kun; skriver ingenting. */
 function statusCommand(argv, env, now) {
   const flags = parseArgs(argv, SPEC.status);
   if (typeof flags.out !== "string") throw new UsageError("--out <backup-mappe> er påkrevd");
@@ -135,8 +136,12 @@ function statusCommand(argv, env, now) {
   else if (o.state === "ok" && offsiteAgeH !== null && offsiteAgeH > intervalH * 2.5) flag(EXIT.OFFSITE_FAILED, `offsite_${offsiteAgeH}h_since_last_success`);
   else if (flags["require-offsite"] === true && o.state !== "ok") flag(EXIT.OFFSITE_FAILED, `offsite_${o.state}`);
 
-  // Prioritet: forfalt backup (3) > restore-verifisering (4) > off-site (5).
-  const exit = [EXIT.OVERDUE, EXIT.VERIFY_FAILED, EXIT.OFFSITE_FAILED].find((c) => codes.has(c)) ?? EXIT.OK;
+  // OPS2b: katalogen (kun med flagget på, ellers ingen nøkkel): et brudd er aldri «ok».
+  const catalog = catalogEnabled(env) ? catalogHealth(join(stateDir, CATALOG_FILE), status.catalog_head ?? null) : null;
+  if (catalog?.state === "broken") flag(EXIT.USAGE, `catalog_broken:${catalog.problem}`);
+
+  // Prioritet: forfalt backup (3) > restore-verifisering (4) > off-site (5) > brutt katalog (1).
+  const exit = [EXIT.OVERDUE, EXIT.VERIFY_FAILED, EXIT.OFFSITE_FAILED, EXIT.USAGE].find((c) => codes.has(c)) ?? EXIT.OK;
   print({
     ok: exit === EXIT.OK,
     exit_code: exit,
@@ -155,7 +160,8 @@ function statusCommand(argv, env, now) {
       last_pruned_at: status.retention.last_pruned_at, last_pruned_count: status.retention.last_pruned_count
     },
     config: { backup_interval_hours: intervalH, restore_verify_interval_days: verifyIntervalD },
-    export: exportInfo(env, now)
+    export: exportInfo(env, now),
+    ...(catalog === null ? {} : { catalog })
   });
   return exit;
 }

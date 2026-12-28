@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto";
-import { closeSync, constants as fsConstants, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { closeSync, constants as fsConstants, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { SCHEMA_HEAD_RE, sha256File } from "./backup.mjs";
 import { SET_NAME_RE } from "./offsite.mjs";
-import { setNameMs } from "./retention.mjs";
-import { ERROR_CODES, OFFSITE_ADAPTERS, VERIFICATION_KINDS } from "./state.mjs";
+import { FUTURE_SKEW_MS, setNameMs } from "./retention.mjs";
+import { ERROR_CODES, OFFSITE_ADAPTERS, VERDICT_CODES, VERIFICATION_KINDS, writeJsonAtomic } from "./state.mjs";
 
 /**
  * OPS2b A1: backup-katalogen. `<state>/backup-catalog.jsonl` (kun tilføying, modus 0600), én hendelse per linje i lukket form `{v, seq, at, kind, set, manifest_sha256, detail, prev, hash}`
@@ -153,8 +153,8 @@ export function headProblem(entries, head) {
   return entries[head.seq - 1].hash === head.hash ? null : "catalog_head_mismatch";
 }
 
-/** Tilfører ÉN linje (O_APPEND, 0600, fsync). Nekter å skrive en hendelse uten lukket form, og å skrive gjennom en symlenke. */
-export function appendCatalogEntry(file, { at, kind, set, manifestSha256 = null, detail }, previous) {
+/** Tilfører ÉN linje (O_APPEND, 0600, fsync). Nekter å skrive en hendelse uten lukket form, å skrive gjennom en symlenke og å vokse forbi taket (katalogen blir aldri uleselig av seg selv). */
+export function appendCatalogEntry(file, { at, kind, set, manifestSha256 = null, detail }, previous, { maxBytes = MAX_CATALOG_BYTES } = {}) {
   const body = {
     v: CATALOG_VERSION, seq: previous === null ? 1 : previous.seq + 1, at, kind, set, manifest_sha256: manifestSha256, detail, prev: previous === null ? GENESIS_PREV : previous.hash
   };
@@ -169,6 +169,8 @@ export function appendCatalogEntry(file, { at, kind, set, manifestSha256 = null,
     if (err?.code !== "ENOENT") throw err;
   }
   if (st !== null && !st.isFile()) throw new CatalogError("catalog_unreadable", "katalogstien er ikke en vanlig fil");
+  const bytes = Buffer.from(`${canonicalJson(entry)}\n`, "utf8");
+  if ((st?.size ?? 0) + bytes.length > maxBytes) throw new CatalogError("catalog_full", "katalogen har nådd taket");
   const fd = openSync(file, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW ?? 0), 0o600);
   try {
     try {
@@ -176,7 +178,6 @@ export function appendCatalogEntry(file, { at, kind, set, manifestSha256 = null,
     } catch {
       // Windows: chmod er i praksis uten virkning
     }
-    const bytes = Buffer.from(`${canonicalJson(entry)}\n`, "utf8");
     for (let written = 0; written < bytes.length;) written += writeSync(fd, bytes, written, bytes.length - written);
     fsyncSync(fd);
   } finally {
@@ -261,7 +262,7 @@ export function recordedOffsiteFiles(entries) {
  * Ett punkt per sett katalogen kjenner (eldst først): hvor det finnes, siste verifisering og merkene `last_known_good` (nyeste med bestått restore-verifisering, intakt integritet og faktisk
  * tilgjengelig) og `lkg_offsite` (samme + off-site-bekreftet). Siste verifiseringshendelse etter TIDSPUNKT vinner. En verifisering fra off-site er selv bevis for at settet finnes der.
  */
-export function restorePoints(entries, { local = new Map() } = {}) {
+export function restorePoints(entries, { local = new Map(), offsite = null } = {}) {
   const refs = referenceShas(entries);
   const points = new Map();
   const point = (name) => {
@@ -300,10 +301,12 @@ export function restorePoints(entries, { local = new Map() } = {}) {
     const facts = local.get(p.set);
     const state = facts === undefined ? (p.prunedLocal ? "pruned" : "unknown") : facts.present ? "present" : p.prunedLocal ? "pruned" : "missing";
     const intact = !p.conflict && (state !== "present" || (facts.complete && (p.manifest_sha256 === null || facts.manifestSha256 === p.manifest_sha256)));
-    const offsiteHeld = p.offsite.confirmed_at !== null && !p.offsite.pruned;
+    // Off-site teller bare når kopien faktisk er SETT: `offsite` = settnavnene målet viste sist, "recorded" = det katalogen har ført (kun til vern mot sletting), null = ikke sett.
+    const offsiteState = offsite === "recorded" ? "recorded" : offsite === null ? "unknown" : offsite.has(p.set) ? "seen" : "not_found";
+    const offsiteHeld = p.offsite.confirmed_at !== null && !p.offsite.pruned && (offsiteState === "recorded" || offsiteState === "seen");
     return {
       set: p.set, created_at: p.created_at, manifest_sha256: p.manifest_sha256, schema_head: p.schema_head, files: p.files, size_bytes: p.size_bytes, local: state,
-      offsite: p.offsite, verification: p.verification === null ? "none" : p.verification.ok ? "passed" : "failed", last_verified: p.last_verified, intact,
+      offsite: p.offsite, offsite_state: offsiteState, verification: p.verification === null ? "none" : p.verification.ok ? "passed" : "failed", last_verified: p.last_verified, intact,
       available: state === "present" || offsiteHeld, offsite_held: offsiteHeld, last_known_good: false, lkg_offsite: false
     };
   });
@@ -320,15 +323,31 @@ const ageHours = (createdAt, name, now) => {
   return created === null || !Number.isFinite(created) ? null : Math.round(((now.getTime() - created) / 3_600_000) * 100) / 100;
 };
 
-/** Sammendraget eksporten (og senere selvdiagnosen) får: aldri filnavn, stier eller tekst. */
-export function catalogSummary({ entries, broken, points, now }) {
-  if (broken) return { state: "broken", restore_points: null, last_known_good: null, head_seq: null };
+/** Varsles i god tid før taket (samme andel for `status` og eksporten). */
+export const CATALOG_WARN_RATIO = 0.75;
+
+/** `"near_limit"` / `"full"` / null: hvor nær katalogen er taket. */
+export const catalogWarning = (sizeBytes, { full = false, maxBytes = MAX_CATALOG_BYTES } = {}) => (full ? "full" : sizeBytes >= maxBytes * CATALOG_WARN_RATIO ? "near_limit" : null);
+
+/** For `schedule.mjs status`: er katalogen til å stole på? Kun lukkede ord; kun lesing. */
+export function catalogHealth(file, head, { maxBytes = MAX_CATALOG_BYTES } = {}) {
+  const read = readCatalog(file);
+  const problem = read.problems[0]?.code ?? (!read.exists && head !== null ? "catalog_missing" : headProblem(read.entries, head));
+  if (problem !== null) return { state: "broken", problem };
+  const warning = catalogWarning(fileBytes(file), { maxBytes });
+  return { state: read.entries.length === 0 ? "empty" : "ok", ...(warning === null ? {} : { warning }) };
+}
+
+/** Sammendraget eksporten (og senere selvdiagnosen) får: aldri filnavn, stier eller tekst. Et brudd heter `broken` (med lukket årsakskode), aldri `ok`. */
+export function catalogSummary({ entries, broken, points, now, problem = null, warning = null }) {
+  if (broken) return { state: "broken", restore_points: null, last_known_good: null, head_seq: null, ...(problem === null ? {} : { problem }) };
   const lkg = points.find((p) => p.last_known_good) ?? null;
   return {
     state: entries.length === 0 ? "empty" : "ok",
     restore_points: points.filter((p) => p.available).length,
     last_known_good: lkg === null ? null : { set: lkg.set, age_hours: ageHours(lkg.created_at, lkg.set, now), offsite: lkg.offsite_held },
-    head_seq: entries.length === 0 ? null : entries.at(-1).seq
+    head_seq: entries.length === 0 ? null : entries.at(-1).seq,
+    ...(warning === null ? {} : { warning })
   };
 }
 
@@ -342,8 +361,9 @@ const sourceOf = (restoreVerify) => (restoreVerify.reported_by === "external_ver
  * Ingen metode kaster: en feil i katalogen skal aldri velte en backup. Idempotent: samme sett/bekreftelse/verifisering føres bare én gang. `onHead` får det nye hodet etter hver linje
  * (tikket legger det i statusfilen).
  */
-export function openCatalogRecorder({ file, head = null, log = () => undefined, now = () => new Date(), onHead = () => undefined }) {
+export function openCatalogRecorder({ file, head = null, log = () => undefined, now = () => new Date(), onHead = () => undefined, maxBytes = MAX_CATALOG_BYTES }) {
   const read = readCatalog(file);
+  let full = false;
   let problems = read.problems.map((p) => p.code);
   if (problems.length === 0) {
     const atHead = !read.exists && head !== null ? "catalog_missing" : headProblem(read.entries, head);
@@ -355,15 +375,20 @@ export function openCatalogRecorder({ file, head = null, log = () => undefined, 
 
   const shaOf = (name) => entries.find((e) => e.set === name && e.kind === "set_created")?.manifest_sha256 ?? null;
   const record = (fields) => {
-    if (broken) return null;
+    if (broken || full) return null;
     try {
-      const entry = appendCatalogEntry(file, fields, entries.at(-1) ?? null);
+      const entry = appendCatalogEntry(file, fields, entries.at(-1) ?? null, { maxBytes });
       entries.push(entry);
       onHead({ seq: entry.seq, hash: entry.hash });
       return entry;
     } catch (err) {
       if (err?.code === "catalog_entry_rejected") {
         log("warn", "catalog_entry_rejected", { set: fields.set, kind: fields.kind });
+        return null;
+      }
+      if (err?.code === "catalog_full") {
+        full = true; // katalogen står lesbar: retensjonen fortsetter med det som er ført
+        log("error", "catalog_full", { note: "backup-katalogen er full og føres ikke lenger - `lifecycle.mjs catalog rebuild --accept-lost-catalog` arkiverer den og bygger en ny" });
         return null;
       }
       broken = true;
@@ -376,6 +401,7 @@ export function openCatalogRecorder({ file, head = null, log = () => undefined, 
   const recorder = {
     get broken() { return broken; },
     get problems() { return problems; },
+    get warning() { return catalogWarning(fileBytes(file), { full, maxBytes }); },
     entries,
     record,
     ensureSet(set) {
@@ -408,7 +434,18 @@ export function openCatalogRecorder({ file, head = null, log = () => undefined, 
       return record({ at, kind: "pruned_offsite", set: name, manifestSha256: shaOf(name), detail: { adapter } });
     },
     /**
-     * Fakta som allerede står i statusen og på disk, ført hvis de mangler. FEIL fra statusen føres ikke (`restore_verify.last_set` kan gjelde et annet sett enn det feilende forsøket).
+     * Et FEIL-funn i verifiserer-PC-ens kvittering føres rett fra kvitteringen, også når statusen ikke lenger bærer det (et nyere lokalt forsøk, eller en kommando som alt har flettet den).
+     * Egen kvittering har samme tidspunkt som den allerede førte hendelsen og føres derfor ikke to ganger. Kun sett katalogen kjenner, aldri frem i tid.
+     */
+    peerVerdict(report, nowMs) {
+      if (report === null || report.ok || report.finished_at === null || Date.parse(report.finished_at) > nowMs + FUTURE_SKEW_MS) return null;
+      const code = report.error_code ?? "verify_failed";
+      if (!VERDICT_CODES.includes(code) || !entries.some((e) => e.set === report.set)) return null;
+      return recorder.verification(report.set, { ok: false, source: "external", code }, report.finished_at);
+    },
+    /**
+     * Fakta som allerede står i statusen og på disk, ført hvis de mangler. En FEIL føres kun når den er en dom fra verifiserer-PC-ens kvittering (`restore_verify.last_set` er da settet
+     * kvitteringen gjelder); andre feil i statusen kan gjelde et annet sett enn det feilende forsøket.
      */
     sync(status, sets) {
       for (const s of sets) recorder.ensureSet(s);
@@ -420,10 +457,21 @@ export function openCatalogRecorder({ file, head = null, log = () => undefined, 
       if (v.state === "ok" && v.last_success_set !== null && v.last_success_at !== null) {
         recorder.verification(v.last_success_set, { ok: true, source: sourceOf(v), tables: v.tables, rows: v.rows }, v.last_success_at);
       }
+      if (v.state === "failed" && v.reported_by === "external_verifier" && VERDICT_CODES.includes(v.last_error_code) && v.last_set !== null && v.last_attempt_at !== null) {
+        recorder.verification(v.last_set, { ok: false, source: "external", code: v.last_error_code }, v.last_attempt_at);
+      }
     }
   };
   return recorder;
 }
+
+const fileBytes = (file) => {
+  try {
+    return statSync(file).size;
+  } catch {
+    return 0;
+  }
+};
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // rebuild / verify (eksplisitte kommandoer)
@@ -451,22 +499,65 @@ function sameSize(path, size) {
   }
 }
 
+/** En kopi av katalogfilen under et nytt navn (`<katalog>.<merke>-<tid>-<hex>`, 0600, overskriver aldri). Returnerer filnavnet. */
+function keepCopy(file, bytes, label, now) {
+  const path = `${file}.${label}-${now().toISOString().replace(/[-:.]/g, "")}-${randomBytes(3).toString("hex")}`;
+  writeFileSync(path, bytes, { flag: "wx", mode: 0o600 });
+  return basename(path);
+}
+
+/**
+ * `catalog repair`: KUN en halvskrevet siste linje (krasj midt i en skriving). Originalen bevares som egen fil, og de fullstendige linjene - hele historikken - skrives tilbake uendret.
+ * Alt annet (brutt kjede, linjer borte mot statusens hode) nektes og endrer ingenting. `dropped_bytes` er det halve linjestumpet.
+ */
+export function repairCatalog({ file, head, now = () => new Date() }) {
+  const read = readCatalog(file);
+  const result = (ok, reason, extra = {}) => ({ ok, reason, repaired: false, dropped_bytes: 0, preserved: null, ...extra });
+  if (!read.exists) return head === null || head === undefined ? result(true, null) : result(false, "catalog_missing");
+  const chain = read.problems[0]?.code ?? null;
+  if (chain !== null && chain !== "catalog_tail_incomplete") return result(false, chain);
+  const atHead = headProblem(read.entries, head);
+  if (atHead !== null) return result(false, atHead); // hodet peker forbi de fullstendige linjene: noe er tapt
+  if (chain === null) return result(true, null);
+  const raw = readFileSync(file);
+  const whole = raw.subarray(0, raw.lastIndexOf(0x0a) + 1);
+  const preserved = keepCopy(file, raw, "damaged", now);
+  const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    for (let written = 0; written < whole.length;) written += writeSync(fd, whole, written, whole.length - written);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(tmp, file);
+  return result(true, null, { repaired: true, dropped_bytes: raw.length - whole.length, preserved });
+}
+
 /**
  * Gjenskaper katalogen fra settene på disk + statusen (deterministisk: samme innhold gir samme linjer). Overskriver ALDRI en linje: en brutt kjede eller avkortet hale gir `ok:false` uten
  * tilføying, og et avvikende sett rapporteres (`ok:false`) men får ingen ny linje. En helt BORTE katalog med et registrert hode krever `acceptLost` (det gamle hodet meldes i `previous_head`).
+ * Med `acceptLost` flyttes en ødelagt eller nesten full katalog til side (beholdes som fil, `preserved`) og en ny bygges: veien ut når `repair` ikke kan brukes.
  */
-export function rebuildCatalog({ file, head, outDir, sets, status, now = () => new Date(), log = () => undefined, acceptLost = false }) {
-  const read = readCatalog(file);
-  const refuse = (reason) => ({ ok: false, reason, created: 0, head: null, previous_head: head, problems: [{ code: reason }], warnings: [] });
+export function rebuildCatalog({ file, head, outDir, sets, status, peerReport = null, now = () => new Date(), log = () => undefined, acceptLost = false, maxBytes = MAX_CATALOG_BYTES }) {
+  let read = readCatalog(file);
+  let preserved = null;
+  const refuse = (reason) => ({ ok: false, reason, created: 0, head: null, previous_head: head, preserved, problems: [{ code: reason }], warnings: [] });
+  if (acceptLost && read.exists && lstatSync(file).isFile() && (read.problems.length > 0 || headProblem(read.entries, head) !== null || catalogWarning(fileBytes(file), { maxBytes }) !== null)) {
+    preserved = `${basename(file)}.archived-${now().toISOString().replace(/[-:.]/g, "")}-${randomBytes(3).toString("hex")}`;
+    renameSync(file, join(dirname(file), preserved));
+    read = readCatalog(file);
+  }
   if (read.problems.length > 0) return refuse(read.problems[0].code);
   if (!read.exists && head !== null && !acceptLost) return refuse("catalog_missing");
   if (read.exists) {
     const atHead = headProblem(read.entries, head);
     if (atHead !== null) return refuse(atHead);
   }
-  const recorder = openCatalogRecorder({ file, head: read.exists ? head : null, log, now });
+  const recorder = openCatalogRecorder({ file, head: read.exists ? head : null, log, now, maxBytes });
   const before = recorder.entries.length;
   recorder.sync(status, sets);
+  recorder.peerVerdict(peerReport, now().getTime());
   const problems = [];
   const warnings = [];
   for (const problem of setProblems(recorder.entries, outDir, sets)) {
@@ -478,7 +569,62 @@ export function rebuildCatalog({ file, head, outDir, sets, status, now = () => n
   const reason = problems[0]?.code ?? (recorder.broken ? recorder.problems[0] : null);
   return {
     ok: reason === null, reason, created: recorder.entries.length - before,
-    head: last === undefined ? null : { seq: last.seq, hash: last.hash }, previous_head: head, problems, warnings: [...new Set(warnings)]
+    head: last === undefined ? null : { seq: last.seq, hash: last.hash }, previous_head: head, preserved, problems, warnings: [...new Set(warnings)]
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// Off-site: hva målet sist viste
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+export const INVENTORY_FILE = "offsite-inventory.json";
+
+/** Målets identitet (adapter + plassering): bytter eieren mål, gjelder den gamle listingen ikke. */
+export function targetId(offsite) {
+  return offsite === null ? null : sha256Hex(`${offsite.adapter}\n${offsite.dir ?? offsite.remote ?? offsite.target?.spec ?? ""}`).slice(0, 16);
+}
+
+/** Settnavnene målet viste sist, eller null (ingen, uleselig, et annet mål). */
+export function readInventory(file, { target }) {
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8"));
+    if (raw?.schema !== 1 || raw.target !== target || !isIso(raw.listed_at) || !Array.isArray(raw.names)) return null;
+    return { listedAt: raw.listed_at, names: new Set(raw.names.filter((n) => typeof n === "string" && SET_NAME_RE.test(n))) };
+  } catch {
+    return null;
+  }
+}
+
+/** En listing eldre enn så mange backup-intervaller er ukjent: da vises ikke et punkt som finnes bare off-site som tilgjengelig. */
+export const INVENTORY_MAX_INTERVALS = 3;
+
+/**
+ * Løpende oversikt over hva off-site-målet sist viste. `target` null = ikke i bruk (ingenting leses eller skrives). En listing erstatter den; en kopi som er sendt eller slettet oppdaterer den.
+ * Skrivefeil er en advarsel. `seen` gir navnene som regnes som sett NÅ, eller null (ingen eller for gammel listing).
+ */
+export function openInventory({ file, target, now = () => new Date(), log = () => undefined, abandoned = () => false }) {
+  let current = target === null ? null : readInventory(file, { target });
+  const save = () => {
+    try {
+      writeJsonAtomic(file, { schema: 1, target, listed_at: current.listedAt, names: [...current.names].sort() }, { mode: 0o600, dirMode: 0o700 });
+    } catch (err) {
+      log("warn", "offsite_inventory_write_failed", { code: err?.code ?? "unknown" });
+    }
+  };
+  return {
+    listed(names) {
+      if (target === null || abandoned()) return;
+      current = { listedAt: now().toISOString(), names: new Set([...names].filter((n) => SET_NAME_RE.test(n))) };
+      save();
+    },
+    copy(name, present) {
+      if (current === null || abandoned()) return;
+      if (present) current.names.add(name);
+      else current.names.delete(name);
+      save();
+    },
+    seen({ nowMs, maxAgeMs }) {
+      return current !== null && nowMs - Date.parse(current.listedAt) <= maxAgeMs ? current.names : null;
+    }
   };
 }
 
@@ -486,7 +632,7 @@ export function rebuildCatalog({ file, head, outDir, sets, status, now = () => n
  * Lese-kontroll av kjeden, hodet, settene (med full SHA-256 av hver fil på disk) og LKG. Endrer ingenting. `last_known_good`/`lkg_offsite` er null så lenge noe avviker i KJEDEN
  * (et enkelt sett med avvik mister bare sine egne merker).
  */
-export async function verifyCatalog({ file, head, outDir, sets }) {
+export async function verifyCatalog({ file, head, outDir, sets, offsite = null }) {
   const read = readCatalog(file);
   const chain = read.problems.map((p) => ({ code: p.code, ...(p.line === null ? {} : { line: p.line }) }));
   if (chain.length === 0) {
@@ -515,7 +661,7 @@ export async function verifyCatalog({ file, head, outDir, sets }) {
       }
     }
   }
-  const final = restorePoints(entries, { local });
+  const final = restorePoints(entries, { local, offsite });
   const mark = (flag) => (chain.length === 0 ? final.find((p) => p[flag])?.set ?? null : null);
   const recorded = new Set(entries.map((e) => e.set));
   const last = entries.at(-1);

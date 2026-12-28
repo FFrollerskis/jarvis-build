@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,7 @@ import { CATALOG_FILE } from "../lib/catalog.mjs";
 import { acquireLock } from "../lib/lock.mjs";
 import { emptyStatus } from "../lib/state.mjs";
 import { EXIT, main } from "../lifecycle.mjs";
+import { main as scheduleMain } from "../schedule.mjs";
 import { cleanupTempDirs, hoursAgo, makeSet, tempDir } from "./helpers.mjs";
 
 afterAll(cleanupTempDirs);
@@ -154,6 +155,91 @@ describe("lifecycle.mjs catalog", () => {
   });
 });
 
+// Review B-M1: en halvskrevet siste linje repareres uten å miste historikk, og et brudd synes - aldri som «ok».
+describe("OPS2b fiks: lifecycle.mjs catalog repair og utveien ut av en ødelagt katalog", () => {
+  const preservedIn = (state, label) => readdirSync(state).filter((n) => n.startsWith(`${CATALOG_FILE}.${label}-`));
+
+  it("halvskrevet siste linje: originalen beholdes, linjene skrives uendret tilbake, og rebuild virker igjen; repair er idempotent", async () => {
+    const w = world();
+    w.set(48);
+    w.set(24);
+    await w.run(["catalog", "rebuild"]);
+    const good = readFileSync(w.catalogFile, "utf8");
+    appendFileSync(w.catalogFile, '{"v":1,"seq":3,"at":"2026-10');
+    const broken = readFileSync(w.catalogFile, "utf8");
+    expect((await w.run(["catalog", "rebuild"])).code).toBe(EXIT.CHECK_FAILED);
+    const r = await w.run(["catalog", "repair"]);
+    expect(r.code).toBe(EXIT.OK);
+    expect(r.json).toMatchObject({ command: "catalog repair", repaired: true, dropped_bytes: Buffer.byteLength(broken) - Buffer.byteLength(good) });
+    expect(readFileSync(w.catalogFile, "utf8")).toBe(good);
+    expect(statSync(w.catalogFile).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(w.state, r.json.preserved), "utf8")).toBe(broken);
+    expect(statSync(join(w.state, r.json.preserved)).mode & 0o777).toBe(0o600);
+    expect((await w.run(["catalog", "verify"])).code).toBe(EXIT.OK);
+    expect((await w.run(["catalog", "repair"])).json).toMatchObject({ ok: true, repaired: false, preserved: null });
+    expect(preservedIn(w.state, "damaged")).toEqual([r.json.preserved]);
+  });
+
+  it("brudd midt i kjeden, eller linjer borte mot hodet: repair nekter og endrer ingenting; --accept-lost-catalog legger den gamle til side (beholdt) og bygger ny", async () => {
+    const w = world();
+    w.set(48);
+    w.set(24);
+    w.writeStatus();
+    await w.run(["catalog", "rebuild"]);
+    const lines = readFileSync(w.catalogFile, "utf8").split("\n").filter(Boolean);
+    writeFileSync(w.catalogFile, `${lines[0]}\n${lines[1].slice(0, 20)}`); // hodet er 2, bare én hel linje
+    const truncated = readFileSync(w.catalogFile, "utf8");
+    const a = await w.run(["catalog", "repair"]);
+    expect([a.code, a.json.reason, a.json.repaired]).toEqual([EXIT.CHECK_FAILED, "catalog_truncated", false]);
+    expect(readFileSync(w.catalogFile, "utf8")).toBe(truncated);
+    writeFileSync(w.catalogFile, `${lines[0].replace(/"at":"[^"]*"/, '"at":"2020-01-01T00:00:00.000Z"')}\n${lines[1]}\n`);
+    const corrupt = readFileSync(w.catalogFile, "utf8");
+    const b = await w.run(["catalog", "repair"]);
+    expect([b.code, b.json.reason]).toEqual([EXIT.CHECK_FAILED, "catalog_hash_mismatch"]);
+    expect(preservedIn(w.state, "damaged")).toEqual([]);
+    expect((await w.run(["catalog", "rebuild"])).code).toBe(EXIT.CHECK_FAILED);
+    const accepted = await w.run(["catalog", "rebuild", "--accept-lost-catalog"]);
+    expect(accepted.code).toBe(EXIT.OK);
+    expect(accepted.json).toMatchObject({ created: 2, head_seq: 2 });
+    expect(readFileSync(join(w.state, accepted.json.preserved), "utf8")).toBe(corrupt);
+    expect(w.status().catalog_head.seq).toBe(2);
+    expect((await w.run(["catalog", "verify"])).code).toBe(EXIT.OK);
+  });
+
+  it("en akseptert gjenoppbygging uten noe å føre fjerner det gamle hodet (ellers manglet katalogen for alltid)", async () => {
+    const w = world();
+    w.writeStatus((st) => { st.catalog_head = { seq: 7, hash: "a".repeat(64) }; });
+    const r = await w.run(["catalog", "rebuild", "--accept-lost-catalog"]);
+    expect(r.code).toBe(EXIT.OK);
+    expect(w.status().catalog_head).toBeUndefined();
+    w.set(24);
+    expect((await w.run(["catalog", "rebuild"])).json).toMatchObject({ ok: true, created: 1, head_seq: 1 });
+  });
+
+  it("schedule.mjs status: brutt katalog er aldri «ok» (exit 1 med årsakskode); uten flagget finnes ingen nøkkel", async () => {
+    const w = world();
+    w.set(24);
+    w.writeStatus();
+    await w.run(["catalog", "rebuild"]);
+    appendFileSync(w.catalogFile, "{halv");
+    const status = async (env) => {
+      const printed = [];
+      const spy = vi.spyOn(console, "log").mockImplementation((line) => printed.push(line));
+      const code = await scheduleMain(["status", "--out", w.out, "--state-dir", w.state], env, { now: () => new Date(T0) });
+      spy.mockRestore();
+      return { code, json: JSON.parse(printed.join("\n")) };
+    };
+    const off = await status({});
+    expect([off.code, off.json.ok]).toEqual([0, true]);
+    expect(off.json).not.toHaveProperty("catalog");
+    const on = await status({ JARVIS_BACKUP_CATALOG: "on" });
+    expect(on.code).toBe(1);
+    expect(on.json).toMatchObject({ ok: false, exit_code: 1, catalog: { state: "broken", problem: "catalog_tail_incomplete" }, reasons: ["catalog_broken:catalog_tail_incomplete"] });
+    await w.run(["catalog", "repair"]);
+    expect((await status({ JARVIS_BACKUP_CATALOG: "on" })).json).toMatchObject({ ok: true, catalog: { state: "ok" } });
+  });
+});
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // nas-lifecycle.sh (stub-`node`, samme mønster som nas-schedule.test.mjs)
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -218,20 +304,21 @@ describe("nas-lifecycle.sh", () => {
     expect(log).not.toContain("AGE_RECIPIENT");
   });
 
-  it("offsite-retention: videresendes med --out; kun `apply` uten age på verten bruker engangs-containeren", () => {
+  it("offsite-retention: videresendes med --out; `plan` og `apply` uten age på verten bruker engangs-containeren (begge kontrollerer fjernsettene), catalog ikke", () => {
     const { root, seen, run } = setup({ env: "JARVIS_BACKUP_OFFSITE_RETAIN_DAYS=90\n" });
     writeFileSync(join(root, "bin/docker"), "#!/usr/bin/env bash\nexit 0\n");
     chmodSync(join(root, "bin/docker"), 0o755);
-    expect(run([join(root, "backups"), "offsite-retention", "plan", "--json"]).status).toBe(0);
-    let log = readFileSync(seen, "utf8");
-    expect(log).toContain(`ARGS:${join(root, "ops/backup/lifecycle.mjs")} offsite-retention plan --out ${join(root, "backups")} --json`);
-    expect(log).toContain("JARVIS_BACKUP_OFFSITE_RETAIN_DAYS=90\n");
-    expect(log).not.toContain("JARVIS_AGE_BIN");
-    rmSync(seen);
-    expect(run([join(root, "backups"), "offsite-retention", "apply"]).status).toBe(0);
-    log = readFileSync(seen, "utf8");
-    expect(log).toContain(`offsite-retention apply --out ${join(root, "backups")}`);
-    expect(log).toContain(`JARVIS_AGE_BIN=${join(root, "ops/backup/age-docker.sh")}\n`);
+    for (const sub of ["plan", "apply"]) {
+      expect(run([join(root, "backups"), "offsite-retention", sub, "--json"]).status).toBe(0);
+      const log = readFileSync(seen, "utf8");
+      expect(log).toContain(`ARGS:${join(root, "ops/backup/lifecycle.mjs")} offsite-retention ${sub} --out ${join(root, "backups")} --json`);
+      expect(log).toContain("JARVIS_BACKUP_OFFSITE_RETAIN_DAYS=90\n");
+      expect(log).toContain(`JARVIS_AGE_BIN=${join(root, "ops/backup/age-docker.sh")}\n`);
+      rmSync(seen);
+    }
+    expect(run([join(root, "backups"), "catalog", "repair"]).status).toBe(0);
+    expect(readFileSync(seen, "utf8")).toContain(`catalog repair --out ${join(root, "backups")}`);
+    expect(readFileSync(seen, "utf8")).not.toContain("JARVIS_AGE_BIN");
   });
 
   it("key-check: videresendes med --out; uten underkommando; JARVIS_BACKUP_-variabler følger med, hemmeligheter ikke", () => {

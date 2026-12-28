@@ -3,7 +3,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameS
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
-  CATALOG_FILE, CATALOG_KINDS, GENESIS_PREV, appendCatalogEntry, canonicalJson, catalogSummary, entryHash, headProblem, localFacts, manifestSha256, openCatalogRecorder, parseCatalog, readCatalog,
+  CATALOG_FILE, CATALOG_KINDS, GENESIS_PREV, appendCatalogEntry, canonicalJson, catalogHealth, catalogSummary, entryHash, headProblem, localFacts, manifestSha256, openCatalogRecorder, parseCatalog, readCatalog,
   rebuildCatalog, restorePoints, setCreatedFields, verifyCatalog
 } from "../lib/catalog.mjs";
 import { listCompleteSets } from "../lib/schedule.mjs";
@@ -30,6 +30,9 @@ function world() {
 const recorderFor = (w, extra = {}) => openCatalogRecorder({ file: w.file, log: w.log, now: () => new Date(T0), ...extra });
 const linesOf = (file) => readFileSync(file, "utf8").split("\n").filter(Boolean);
 const writeLines = (file, lines) => writeFileSync(file, `${lines.join("\n")}\n`);
+
+/** Det off-site-målet viser i testene: settene katalogen har bekreftet der (en ekte listing). */
+const onTarget = (r) => new Set(r.entries.filter((e) => e.kind === "offsite_confirmed").map((e) => e.set));
 
 /** Tre sett (eldst først) + en hendelse av hver av de viktigste slagene: en ekte kjede å manipulere. */
 function chain() {
@@ -198,9 +201,9 @@ describe("OPS2b katalog: restore-punkter og LKG", () => {
     expect(setCreatedFields(w.sets()[0]).detail).not.toHaveProperty("schema_head");
   });
 
-  it("LKG = NYESTE sett med bestått verifisering og intakt integritet; lkg_offsite krever i tillegg off-site-bekreftelse", () => {
+  it("LKG = NYESTE sett med bestått verifisering og intakt integritet; lkg_offsite krever i tillegg off-site-bekreftelse og at kopien er sett", () => {
     const { w, r, mid, fresh } = chain();
-    const points = () => restorePoints(r.entries, { local: localFacts(w.out, r.entries.map((e) => e.set), w.sets()) });
+    const points = () => restorePoints(r.entries, { local: localFacts(w.out, r.entries.map((e) => e.set), w.sets()), offsite: onTarget(r) });
     const named = () => Object.fromEntries(points().map((p) => [p.set, p]));
     expect(named()[mid.name]).toMatchObject({ last_known_good: true, lkg_offsite: true, local: "present", intact: true, available: true });
     expect(named()[fresh.name]).toMatchObject({ last_known_good: false, lkg_offsite: false });
@@ -241,11 +244,15 @@ describe("OPS2b katalog: restore-punkter og LKG", () => {
   it("et sett som er fjernet lokalt, men bekreftet off-site, er fortsatt tilgjengelig; fjernet begge steder er det ikke", () => {
     const { w, r, mid } = chain();
     const facts = () => localFacts(w.out, r.entries.map((e) => e.set), w.sets());
+    const at = (offsite) => restorePoints(r.entries, { local: facts(), offsite }).find((p) => p.set === mid.name);
     rmSync(mid.dir, { recursive: true });
     r.prunedLocal(mid.name, "retention");
-    expect(restorePoints(r.entries, { local: facts() }).find((p) => p.set === mid.name)).toMatchObject({ local: "pruned", available: true, last_known_good: true, lkg_offsite: true });
+    expect(at(onTarget(r))).toMatchObject({ local: "pruned", offsite_state: "seen", available: true, last_known_good: true, lkg_offsite: true });
+    // Kopien er ikke sett (ingen listing) eller målet viser den ikke: ført er ikke nok.
+    expect(at(null)).toMatchObject({ offsite_state: "unknown", available: false, offsite_held: false, last_known_good: false });
+    expect(at(new Set(["jarvis-backup-20000101T000000Z"]))).toMatchObject({ offsite_state: "not_found", available: false, lkg_offsite: false });
     r.prunedOffsite(mid.name, "local");
-    expect(restorePoints(r.entries, { local: facts() }).find((p) => p.set === mid.name)).toMatchObject({ available: false, last_known_good: false, lkg_offsite: false });
+    expect(at(new Set([mid.name]))).toMatchObject({ available: false, last_known_good: false, lkg_offsite: false });
   });
 
   it("en vellykket verifisering fra off-site er bevis for at settet finnes off-site (verifisererens PC uten lokale sett)", () => {
@@ -253,16 +260,18 @@ describe("OPS2b katalog: restore-punkter og LKG", () => {
     const r = recorderFor(w);
     const name = "jarvis-backup-20261008T020000Z";
     r.verification(name, { ok: true, source: "offsite", manifestSha256: sha("m") }, T0.toISOString());
-    const [p] = restorePoints(r.entries, { local: localFacts(w.out, [name], []) });
+    const [p] = restorePoints(r.entries, { local: localFacts(w.out, [name], []), offsite: new Set([name]) });
     expect(p).toMatchObject({ local: "missing", available: true, last_known_good: true, lkg_offsite: true });
   });
 
   it("sammendraget til eksporten: tilstand, antall tilgjengelige punkter, LKG med alder i timer og off-site-merke, hode-seq", () => {
     const { w, r, mid } = chain();
-    const points = restorePoints(r.entries, { local: localFacts(w.out, r.entries.map((e) => e.set), w.sets()) });
+    const points = restorePoints(r.entries, { local: localFacts(w.out, r.entries.map((e) => e.set), w.sets()), offsite: onTarget(r) });
     expect(catalogSummary({ entries: r.entries, broken: false, points, now: new Date(T0) })).toEqual({ state: "ok", restore_points: 3, last_known_good: { set: mid.name, age_hours: 48, offsite: true }, head_seq: r.entries.length });
     expect(catalogSummary({ entries: [], broken: false, points: [], now: new Date(T0) })).toEqual({ state: "empty", restore_points: 0, last_known_good: null, head_seq: null });
     expect(catalogSummary({ entries: r.entries, broken: true, points, now: new Date(T0) })).toEqual({ state: "broken", restore_points: null, last_known_good: null, head_seq: null });
+    expect(catalogSummary({ entries: r.entries, broken: true, points, now: new Date(T0), problem: "catalog_truncated" })).toMatchObject({ state: "broken", problem: "catalog_truncated" });
+    expect(catalogSummary({ entries: r.entries, broken: false, points, now: new Date(T0), warning: "near_limit" })).toMatchObject({ state: "ok", warning: "near_limit" });
   });
 });
 
@@ -418,5 +427,44 @@ describe("OPS2b katalog: rebuild og verify", () => {
     mkdirSync(tempDir("ops2b-x-"), { recursive: true });
     appendFileSync(join(tempDir("ops2b-y-"), "c.jsonl"), "");
     expect(manifestSha256(tempDir("ops2b-z-"))).toBeNull();
+  });
+});
+
+// Review B-M1 (vekst): taket varsles i god tid, katalogen blir aldri uleselig av seg selv, og det finnes en utvei.
+describe("OPS2b fiks: katalogen har et tak med varsel og utvei", () => {
+  it("ved 75 % av taket varsles near_limit; forbi taket skrives ikke (full), og katalogen står lesbar og gyldig", () => {
+    const w = world();
+    for (const h of [72, 48, 24]) w.set(h);
+    recorderFor(w).ensureSet(w.sets()[0]);
+    const one = statSync(w.file).size;
+    const r = openCatalogRecorder({ file: w.file, maxBytes: Math.round(one * 2.5), log: w.log, now: () => new Date(T0) });
+    expect(r.warning).toBeNull();
+    r.ensureSet(w.sets()[1]);
+    expect(r.warning).toBe("near_limit");
+    expect(r.ensureSet(w.sets()[2])).toBeNull();
+    expect(r.verification(w.sets()[0].name, { ok: true, source: "local" }, T0.toISOString())).toBeNull();
+    expect([r.warning, r.broken, r.entries.length]).toEqual(["full", false, 2]);
+    expect(w.logs.filter((l) => l.event === "catalog_full")).toHaveLength(1);
+    expect(readCatalog(w.file)).toMatchObject({ problems: [], exists: true });
+    expect(catalogHealth(w.file, null, { maxBytes: Math.round(one * 2.5) })).toEqual({ state: "ok", warning: "near_limit" });
+    expect(catalogHealth(w.file, null)).toEqual({ state: "ok" });
+  });
+
+  it("nesten full katalog: rebuild --accept-lost-catalog arkiverer den (beholdes) og bygger en ny; en frisk katalog arkiveres ikke", () => {
+    const w = world();
+    w.set(48);
+    w.set(24);
+    const r = recorderFor(w);
+    for (const s of w.sets()) r.ensureSet(s);
+    for (let i = 1; i <= 4; i += 1) r.verification(w.sets()[0].name, { ok: true, source: "local" }, new Date(T0.getTime() - i * H).toISOString());
+    const before = readFileSync(w.file, "utf8");
+    const size = Buffer.byteLength(before);
+    const head = { seq: r.entries.length, hash: r.entries.at(-1).hash };
+    const rebuild = (maxBytes) => rebuildCatalog({ file: w.file, head, outDir: w.out, sets: w.sets(), status: emptyStatus(), acceptLost: true, maxBytes, now: () => new Date(T0) });
+    expect(rebuild(size * 4)).toMatchObject({ ok: true, preserved: null, created: 0 });
+    const rotated = rebuild(Math.round(size * 1.2));
+    expect(rotated).toMatchObject({ ok: true, created: 2 });
+    expect(readFileSync(join(w.state, rotated.preserved), "utf8")).toBe(before);
+    expect(readCatalog(w.file)).toMatchObject({ problems: [] });
   });
 });

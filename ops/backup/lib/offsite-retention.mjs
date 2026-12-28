@@ -59,10 +59,12 @@ export function offsiteBackfillFilter(sets, { retainDays, keepNewest, nowMs }) {
  */
 export function catalogEvidence({ catalogFile, head, outDir, localSets }) {
   const read = readCatalog(catalogFile);
-  if (!read.exists) return head === undefined || head === null ? { protect: [], recorded: new Map() } : null;
+  if (!read.exists) return head === undefined || head === null ? { protect: [], protectSeen: () => [], recorded: new Map() } : null;
   if (read.problems.length > 0 || headProblem(read.entries, head) !== null) return null;
-  const points = restorePoints(read.entries, { local: localFacts(outDir, read.entries.map((e) => e.set), localSets), offsite: "recorded" });
-  return { protect: points.filter((p) => p.last_known_good || p.lkg_offsite).map((p) => p.set), recorded: recordedOffsiteFiles(read.entries) };
+  const local = localFacts(outDir, read.entries.map((e) => e.set), localSets);
+  const marked = (offsite) => restorePoints(read.entries, { local, offsite }).filter((p) => p.last_known_good || p.lkg_offsite).map((p) => p.set);
+  // Vernet er UNIONEN av det katalogen har ført og det målet faktisk viser (`protectSeen`): mangler den ført nyeste gode i målet, vernes den nyeste som FINNES der.
+  return { protect: marked("recorded"), protectSeen: (names) => marked(new Set(names)), recorded: recordedOffsiteFiles(read.entries) };
 }
 
 /**
@@ -97,7 +99,7 @@ async function confirmNewest({ names, need, known, localByName, recorded, sink, 
  */
 export async function runOffsiteRetention({
   retention, sink, status, statusUsable, localSets, catalogFile, outDir, intervalMs, now, prepare, network = true, verified = new Set(),
-  onRemoved = () => undefined, abandoned = () => false, log = () => undefined
+  onListed = () => undefined, onRemoved = () => undefined, abandoned = () => false, log = () => undefined
 }) {
   const nowMs = now().getTime();
   const outcome = (state, code, extra = {}) => ({ state, code, candidates: 0, selected: [], removed: [], ...extra });
@@ -117,7 +119,8 @@ export async function runOffsiteRetention({
     log("warn", "offsite_retention_list_failed", { code: err?.code ?? "offsite_failed" });
     return outcome("failed", "offsite_retention_list_failed");
   }
-  const protect = [status.offsite.last_set, status.restore_verify.last_success_set, ...evidence.protect];
+  onListed(remote);
+  const protect = [status.offsite.last_set, status.restore_verify.last_success_set, ...evidence.protect, ...evidence.protectSeen(remote)];
   const select = (confirmed) => offsiteSetsToPrune({ names: remote, confirmed, retainDays: retention.retainDays, keepNewest: retention.keepNewest, nowMs, protect, maxPerRun: Number.POSITIVE_INFINITY });
   const byName = select(new Set(remote));
   const apply = retention.mode === "apply";

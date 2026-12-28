@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { statfs } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CATALOG_FILE, catalogSummary, localFacts, manifestSha256, openCatalogRecorder, restorePoints } from "./catalog.mjs";
+import { CATALOG_FILE, INVENTORY_FILE, INVENTORY_MAX_INTERVALS, catalogSummary, localFacts, manifestSha256, openCatalogRecorder, openInventory, restorePoints, targetId } from "./catalog.mjs";
 import { DUE_TOLERANCE_MS, assertRunnable } from "./config.mjs";
 import { createHeartbeat } from "./heartbeat.mjs";
 import { acquireLock } from "./lock.mjs";
@@ -14,7 +14,7 @@ import {
   FUTURE_SKEW_MS, RETENTION_MAX_PRUNE_PER_TICK, RETENTION_MIN_KEEP, evaluateRetentionPause, retentionHoldMs, setNameMs, tickGapExceeded
 } from "./retention.mjs";
 import {
-  VERIFY_REPORT_FILE, buildExport, buildVerifyReport, mergePeerVerifyReport, readPeerVerifyReport, readStatusFile, writeExport, writeJsonAtomic
+  VERDICT_CODES, VERIFY_REPORT_FILE, buildExport, buildVerifyReport, mergePeerVerifyReport, readPeerVerifyReport, readStatusFile, writeExport, writeJsonAtomic
 } from "./state.mjs";
 
 export { RETENTION_MAX_PRUNE_PER_TICK, RETENTION_MIN_KEEP, setNameMs };
@@ -36,8 +36,6 @@ export const OVERDUE_FACTOR = 1.5;
 export const MAX_OFFSITE_SETS_PER_TICK = 3;
 export const ORPHAN_MAX_AGE_MS = 12 * 3_600_000;
 const VERIFY_MIN_RETRY_MS = 6 * 3_600_000;
-/** OPS2b A1: verifiseringskoder som er en DOM om settet (føres som `restore_failed` i katalogen); konfigurasjonsfeil og tidsavbrudd sier ingenting om settet. */
-const VERDICT_CODES = Object.freeze(["verify_failed", "verify_integrity", "verify_mismatch"]);
 /** Tikk-budsjett når konfigen ikke oppgir et (tester som bygger config for hånd): lengre enn noe legitimt tikk, men endelig. */
 const DEFAULT_TICK_BUDGET_MS = 10 * 3_600_000;
 const WATCHDOG = Symbol("tick-watchdog");
@@ -534,9 +532,16 @@ export async function runTick(config, deps, env = process.env) {
     const cat = (hook) => {
       if (catalog !== null && !guard.abandoned) hook(catalog);
     };
+    // Hva off-site-målet sist viste (kun med katalogen på): et punkt er bare «tilgjengelig» off-site når kopien faktisk er sett i GJELDENDE mål, og ikke for lenge siden.
+    const inventory = openInventory({
+      file: join(config.stateDir, INVENTORY_FILE), target: config.catalog === true ? targetId(config.offsite) : null, now, log, abandoned: () => guard.abandoned
+    });
     const catalogExport = (sets) => catalogSummary({
-      entries: catalog.entries, broken: catalog.broken, now: now(),
-      points: restorePoints(catalog.entries, { local: localFacts(config.out, catalog.entries.map((e) => e.set), sets) })
+      entries: catalog.entries, broken: catalog.broken, problem: catalog.broken ? catalog.problems[0] : null, warning: catalog.warning, now: now(),
+      points: restorePoints(catalog.entries, {
+        local: localFacts(config.out, catalog.entries.map((e) => e.set), sets),
+        offsite: inventory.seen({ nowMs: now().getTime(), maxAgeMs: INVENTORY_MAX_INTERVALS * config.intervalMs })
+      })
     });
     // OPS2b A2: off-site-retensjonen (kun når eieren har satt JARVIS_BACKUP_OFFSITE_RETAIN_DAYS - ellers skrives ingen seksjon og `remove` kalles aldri).
     const offsiteRetentionConfigured = Boolean(config.offsiteRetention) || Boolean(config.offsiteRetentionError);
@@ -590,7 +595,8 @@ export async function runTick(config, deps, env = process.env) {
     }
     if (status.restore_verify.last_attempt_at === null) status.restore_verify.state = verifyEnabled ? "never_run" : "not_configured";
     if (config.offsiteRetentionError) recordOffsiteRetention({ state: "failed", code: "offsite_retention_config_invalid", candidates: 0, removed: [] }, null);
-    const peerMerged = mergePeerVerifyReport(status, readPeerVerifyReport(config.stateDir), t0);
+    const peerReport = readPeerVerifyReport(config.stateDir);
+    const peerMerged = mergePeerVerifyReport(status, peerReport, t0);
     if (peerMerged) log("info", "peer_verify_report_merged", { ok: status.restore_verify.state === "ok", set: status.restore_verify.last_set });
 
     const actions = [];
@@ -609,11 +615,7 @@ export async function runTick(config, deps, env = process.env) {
         log: (level, event, fields) => log(event === "catalog_broken" && !work ? "debug" : level, event, fields)
       });
       cat((c) => c.sync(status, readSets()));
-      // Et FEILET funn fra verifiserer-PC-en (suksess tar `sync` seg av): kun en dom om settet, ikke konfigurasjonsfeil eller tidsavbrudd.
-      const rv = status.restore_verify;
-      if (peerMerged && rv.state === "failed" && VERDICT_CODES.includes(rv.last_error_code) && rv.last_set !== null) {
-        cat((c) => c.verification(rv.last_set, { ok: false, source: "external", code: rv.last_error_code }, rv.last_attempt_at));
-      }
+      cat((c) => c.peerVerdict(peerReport, t0.getTime()));
     }
     const abandonedResult = () => ({ exitCode: EXIT.USAGE, outcome: "abandoned", actions, failed, decisions, newest_set: null, retention: retentionSummary, duration_ms: now().getTime() - startedMs });
     guard.fire = async () => {
@@ -879,6 +881,7 @@ export async function runTick(config, deps, env = process.env) {
         let remote = null;
         try {
           remote = new Set(await deps.sink.list());
+          inventory.listed(remote);
         } catch (err) {
           log("warn", "offsite_list_failed", { code: err?.code ?? "offsite_failed", error: deps.redact(err?.message ?? "") });
         }
@@ -897,6 +900,7 @@ export async function runTick(config, deps, env = process.env) {
         log("info", "offsite_started", { set: newest3.name, adapter: deps.sink.adapter, backfill: older.length });
         const prepared = await deps.prepareSet(newest3.dir, { recipient: deps.recipient });
         const pushed = await deps.sink.push(prepared);
+        inventory.copy(newest3.name, true);
         if (pushed.verification === "sha256") verifiedNow.add(newest3.name);
         log("info", "offsite_completed", { set: newest3.name, files: pushed.files, bytes: pushed.bytes, verification: pushed.verification });
         o.state = "ok";
@@ -920,6 +924,7 @@ export async function runTick(config, deps, env = process.env) {
           try {
             const sent = await deps.prepareSet(s.dir, { recipient: deps.recipient });
             const copy = await deps.sink.push(sent);
+            inventory.copy(s.name, true);
             if (copy.verification === "sha256") verifiedNow.add(s.name);
             log("info", "offsite_backfilled", { set: s.name });
             cat((c) => {
@@ -948,7 +953,11 @@ export async function runTick(config, deps, env = process.env) {
         retention: settings, sink: deps.sink, status, statusUsable: true, localSets: readSets(), catalogFile: join(config.stateDir, CATALOG_FILE), outDir: config.out,
         intervalMs: config.intervalMs, now, log, network: ran, verified: verifiedNow,
         prepare: (dir) => deps.prepareSet(dir, { recipient: deps.recipient }),
-        onRemoved: (name) => cat((c) => c.prunedOffsite(name, deps.sink.adapter)),
+        onListed: inventory.listed,
+        onRemoved: (name) => {
+          inventory.copy(name, false);
+          cat((c) => c.prunedOffsite(name, deps.sink.adapter));
+        },
         abandoned: () => guard.abandoned
       });
       stage = "other";
@@ -969,7 +978,9 @@ export async function runTick(config, deps, env = process.env) {
       const nowMs = now().getTime();
       const plausible = [];
       const implausible = [];
-      for (const n of (await deps.sink.list()).slice().sort()) {
+      const listed = await deps.sink.list();
+      inventory.listed(listed);
+      for (const n of listed.slice().sort()) {
         const ms = setNameMs(n);
         (ms !== null && ms <= nowMs + FUTURE_SKEW_MS ? plausible : implausible).push(n);
       }
@@ -997,6 +1008,8 @@ export async function runTick(config, deps, env = process.env) {
       let tmpRoot = null;
       let fetchSeconds = null;
       let setName = null;
+      // En DOM om settet føres med kvitteringens tidspunkt (`finishedAt` under): da blir egen kvittering og katalogen aldri to hendelser (`peerVerdict`).
+      let failedVerdict = null;
       stage = "verify";
       try {
         if (config.verifyError !== null) throw new ScheduleError("verify_config_invalid", config.verifyError);
@@ -1035,7 +1048,7 @@ export async function runTick(config, deps, env = process.env) {
         const seen = catalog === null ? null : manifestSha256(setDir);
         if (!outcome.ok) {
           const code = outcome.code ?? "verify_failed";
-          if (VERDICT_CODES.includes(code)) cat((c) => c.verification(setName, { ok: false, source: config.verify.source, code, manifestSha256: seen }, iso(now())));
+          if (VERDICT_CODES.includes(code)) failedVerdict = { ok: false, source: config.verify.source, code, manifestSha256: seen };
           throw new ScheduleError(code, outcome.detail ?? "restore-verifisering avdekket avvik (se rapporten fra verktøyet)");
         }
         v.state = "ok";
@@ -1057,6 +1070,7 @@ export async function runTick(config, deps, env = process.env) {
       // `last_attempt_at` = FERDIG-tidspunktet: da flettes ikke vår egen kvittering tilbake som «ekstern» (mergePeerVerifyReport tar kun NYERE rapporter).
       const finishedAt = iso(now());
       v.last_attempt_at = finishedAt;
+      if (failedVerdict !== null) cat((c) => c.verification(setName, failedVerdict, finishedAt));
       // Kvittering som eieren kan kopiere til NAS-ens state-mappe: kun oppramsede verdier.
       try {
         writeJsonAtomic(join(config.stateDir, VERIFY_REPORT_FILE), buildVerifyReport({
