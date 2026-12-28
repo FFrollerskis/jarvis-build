@@ -116,7 +116,9 @@ export const NON_EGRESS_HOSTS: readonly string[] = [
   "x.no",
   "www.x.no",
   "vg.no",
-  "www.vg.no"
+  "www.vg.no",
+  // XML-navnerommet i Atom-adapteren (`modules/evolution-radar/src/adapters/atom.ts`): en identifikator som sammenlignes, aldri en adresse som hentes
+  "www.w3.org"
 ];
 
 /** host -> leverandør-id for de registrerte leverandørene (sendes til preloaden; alt annet utenfor loopback blokkeres). */

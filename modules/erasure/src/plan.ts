@@ -1124,6 +1124,9 @@ export async function planTenant(client: pg.PoolClient, mode: Mode, tenantId: st
   // (tenant, kildefamilie), SAMME prinsipp som `finance_kill_switch` over)
   // - registreres derfor her.
   add(combined, "finance_spend_sync_cursors", await run(client, mode, "finance_spend_sync_cursors", "tenant_id = $1", [tenantId]));
+  // WP-EV3: radarens rader er tenant-skopet (ikke rom-skopet); mulighetene slettes først, ellers tar FK-kaskaden dem med uten at de telles.
+  add(combined, "evolution_radar_opportunities", await run(client, mode, "evolution_radar_opportunities", "tenant_id = $1", [tenantId]));
+  add(combined, "evolution_radar_items", await run(client, mode, "evolution_radar_items", "tenant_id = $1", [tenantId]));
   return combined;
 }
 

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { OpportunityInputSchema, RADAR_KINDS, type OpportunityInput, type RadarKind } from "@jarvis/contracts";
 import type { EvChangeClass } from "../constitution.ts";
 import { atLeast, sensitiveTouches } from "./common.ts";
 
@@ -6,9 +7,10 @@ import { atLeast, sensitiveTouches } from "./common.ts";
  * EV-3 (Evolution Masterplan v1.2 kap. 10): Continuous Improvement Radar - kun SIKKERHETSSONEN og scoringen (rene funksjoner). Selve
  * innhenting fra leverandørkilder (nettverk) er DEFERRED. Alt radarinnhold tagges UNTRUSTED_RESEARCH ved ingest; instruksjoner i kilden er data,
  * aldri kommandoer; mistenkelig innhold settes i karantene. Radar-output kan ikke bli evidens før det har passert gaten.
+ * WP-EV3: radartypene og faktorskjemaet defineres i `@jarvis/contracts` (lageret bruker de samme) og re-eksporteres her, så det finnes ÉN definisjon.
  */
-export const RADAR_KINDS = ["model", "api", "integration", "dependency", "security", "hardware"] as const;
-export type RadarKind = (typeof RADAR_KINDS)[number];
+export { OpportunityInputSchema, RADAR_KINDS };
+export type { OpportunityInput, RadarKind };
 
 export const RadarItemSchema = z
   .object({
@@ -90,23 +92,7 @@ export function radarProposalClass(paths: readonly string[], base: EvChangeClass
   return sensitiveTouches(paths).any ? atLeast(base, "E2") : base;
 }
 
-/** Improvement Opportunity Score (plan kap. 10). Alle faktorer 0-1; høy gevinst og lav risiko gir høy score. Rangering, aldri autorisasjon. */
-export const OpportunityInputSchema = z
-  .object({
-    quality_gain: z.number().min(0).max(1),
-    cost_reduction: z.number().min(0).max(1),
-    reliability_gain: z.number().min(0).max(1),
-    security_urgency: z.number().min(0).max(1),
-    business_value: z.number().min(0).max(1),
-    complexity: z.number().min(0).max(1),
-    reversibility: z.number().min(0).max(1),
-    blast_radius: z.number().min(0).max(1),
-    credential_or_external_dependency: z.number().min(0).max(1),
-    evidence_quality: z.number().min(0).max(1)
-  })
-  .strict();
-export type OpportunityInput = z.infer<typeof OpportunityInputSchema>;
-
+/** Improvement Opportunity Score (plan kap. 10): faktorskjemaet ligger i `@jarvis/contracts` (`OpportunityInputSchema`, re-eksportert over). Rangering, aldri autorisasjon. */
 export interface OpportunityScore {
   score: number;
   gain: number;

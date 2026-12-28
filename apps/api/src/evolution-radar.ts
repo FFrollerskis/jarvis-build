@@ -1,4 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
+import { RADAR_ECOSYSTEM_PATTERN, RADAR_FORMATS, type RadarCounts, type RadarFormat } from "@jarvis/contracts";
+import { RADAR_TEXT_MAX_CHARS, cutAtWord, examineRadarDocument, htmlToText, type ExaminedDocument, type RadarSweepStorage } from "@jarvis/evolution-radar";
 import { RADAR_KINDS, ingestRadarItem, type RadarKind } from "@jarvis/self-modification";
 import { assertSafeVendorUrl, guardedFetch } from "@jarvis/tool-gateway";
 import { RadarHostBlockedError, assertPublicHost, radarHostRejection, systemLookup, type LookupImpl } from "./radar-url-guard.ts";
@@ -7,8 +9,9 @@ import { RadarHostBlockedError, assertPublicHost, radarHostRejection, systemLook
  * EV-3 (D-452, WP-B): selve INNHENTINGEN for Continuous Improvement Radar - nettverksdelen som `evolution/radar.ts` bevisst lot stå DEFERRED. Sikkerhetssonen (`ingestRadarItem`: alt tagges UNTRUSTED_RESEARCH,
  * instruksjoner i kilden er data, mistenkelig innhold i karantene, sikkerhetshendelse) er uendret; her hentes bare tekst fra KILDER EIEREN SELV HAR VALGT (`JARVIS_RADAR_SOURCES`) og sendes gjennom sonen.
  *
- * Inert som standard: uten kilder gjøres ingen nettverkskall. Observasjon: rapporten får kun antall og statuskategorier per kilde (aldri innholdet), ingenting lagres og ingenting utføres. Innholdet kan ikke bli evidens
- * eller instruks - det forlater aldri denne funksjonen. Forsvar mot en feilkonfigurert eller ondsinnet kilde: kun https (port 443) mot et vanlig, OFFENTLIG vertsnavn uten brukerinfo - vertsreglene og adresseklassifiseringen står i
+ * Inert som standard: uten kilder gjøres ingen nettverkskall. Observasjon: rapporten får kun antall og statuskategorier per kilde (aldri innholdet) og ingenting utføres. Innholdet kan ikke bli evidens eller instruks - uten
+ * `JARVIS_EV_RADAR_PERSIST=on` forlater det aldri denne funksjonen; med flagget PÅ (WP-EV3) går det kontrollerte elementene til radarlageret (`@jarvis/evolution-radar`: sonen først, hemmelighetsskann, karantene uten innhold), aldri
+ * til en modell, et forslag eller et verktøy. Forsvar mot en feilkonfigurert eller ondsinnet kilde: kun https (port 443) mot et vanlig, OFFENTLIG vertsnavn uten brukerinfo - vertsreglene og adresseklassifiseringen står i
  * `radar-url-guard.ts`: reserverte/interne suffikser, jokertegn-DNS med innebygd IP og IP-litteraler avvises syntaktisk (etter normalisering), og vertsnavnet LØSES FØR HVER HENTING slik at en privat/loopback/link-local/CGNAT/
  * metadata/unik-lokal adresse i svaret avviser kilden. Videre: ingen redirect (en 3xx er en feil, så en kilde kan ikke sende oss videre til en intern adresse), tekst-innholdstype, størrelsestak (strøm avbrytes), tidsavbrudd og
  * høyst 20 kilder. KJENT RESTRISIKO: DNS-rebinding mellom kontrollen og tilkoblingen er ikke lukket (global `fetch` kan ikke festes til den kontrollerte IP-en) - se `radar-url-guard.ts` for hva som begrenser skaden.
@@ -21,7 +24,29 @@ export interface RadarSourceConfig {
   kind: RadarKind;
   name: string;
   url: string;
+  /** Formatet (standard `text` = sideinnhold, som før). Leses kun med lagring PÅ. */
+  format?: RadarFormat;
+  /** Økosystemet (f.eks. `npm`) kilden er primærkilde for i verifikasjonen. Leses kun med lagring PÅ og krever et strukturert format. */
+  primaryFor?: string;
 }
+
+/** Godtatte medietyper per format: `text` er dagens liste; de strukturerte godtar KUN sine egne. */
+const TEXT_CONTENT_TYPE = /^(?:text\/|application\/(?:json|xml|atom\+xml|rss\+xml|xhtml\+xml))/i;
+const STRUCTURED_MEDIA_TYPES: Readonly<Record<Exclude<RadarFormat, "text">, readonly string[]>> = Object.freeze({
+  atom: ["application/atom+xml", "application/rss+xml", "application/xml", "text/xml"],
+  osv_json: ["application/json"],
+  registry_json: ["application/json"]
+});
+const ACCEPT: Readonly<Record<RadarFormat, string>> = Object.freeze({
+  text: "text/html, text/plain, application/json, application/xml, application/atom+xml, text/xml;q=0.9",
+  atom: "application/atom+xml, application/rss+xml;q=0.9, application/xml;q=0.8, text/xml;q=0.8",
+  osv_json: "application/json",
+  registry_json: "application/json"
+});
+
+/** Medietypen uten parametre, i små bokstaver. */
+const mediaType = (header: string): string => header.split(";")[0]!.trim().toLowerCase();
+const acceptsContentType = (format: RadarFormat, header: string): boolean => (format === "text" ? TEXT_CONTENT_TYPE.test(header) : STRUCTURED_MEDIA_TYPES[format].includes(mediaType(header)));
 
 export interface RadarSourcesParse {
   sources: RadarSourceConfig[];
@@ -50,7 +75,20 @@ export function isAcceptableRadarUrl(raw: string): boolean {
   return radarHostRejection(url.hostname) === null;
 }
 
-export function parseRadarSources(raw: string | undefined): RadarSourcesParse {
+/** `structured` = `format` og `primary_for` leses (kun med lagring PÅ; ellers ignoreres nøklene, som før). En ukjent verdi forkaster HELE kilden. */
+function sourceExtras(entry: { format?: unknown; primary_for?: unknown }): { ok: boolean; format?: RadarFormat; primaryFor?: string } {
+  const format = entry.format === undefined ? "text" : entry.format;
+  if (typeof format !== "string" || !(RADAR_FORMATS as readonly string[]).includes(format)) return { ok: false };
+  const primaryFor = entry.primary_for;
+  // `primary_for` uten strukturert format gir ingen fakta å bekrefte med, og ville gitt en falsk følelse av verifikasjon.
+  if (primaryFor !== undefined && (typeof primaryFor !== "string" || !RADAR_ECOSYSTEM_PATTERN.test(primaryFor) || format === "text")) return { ok: false };
+  return { ok: true, ...(format === "text" ? {} : { format: format as RadarFormat }), ...(primaryFor === undefined ? {} : { primaryFor }) };
+}
+
+/** Navnet slik det sammenlignes: navn som bare skiller seg i bokstavstørrelse, blanktegn, usynlige tegn eller kompatibilitetsformer er det samme. */
+const comparableName = (name: string): string => name.normalize("NFKC").replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu, "").replace(/\s+/g, " ").trim().toLowerCase();
+
+export function parseRadarSources(raw: string | undefined, options: { structured?: boolean } = {}): RadarSourcesParse {
   if (raw === undefined || raw.trim() === "") return { sources: [], rejected: 0 };
   let parsed: unknown;
   try {
@@ -59,20 +97,25 @@ export function parseRadarSources(raw: string | undefined): RadarSourcesParse {
     return { sources: [], rejected: 1 };
   }
   if (!Array.isArray(parsed)) return { sources: [], rejected: 1 };
-  const sources: RadarSourceConfig[] = [];
+  const valid: RadarSourceConfig[] = [];
   let rejected = 0;
   for (const entry of parsed) {
-    const e = entry as { kind?: unknown; name?: unknown; url?: unknown } | null;
+    const e = entry as { kind?: unknown; name?: unknown; url?: unknown; format?: unknown; primary_for?: unknown } | null;
     const ok =
       e !== null && typeof e === "object" && typeof e.kind === "string" && (RADAR_KINDS as readonly string[]).includes(e.kind) &&
       typeof e.name === "string" && e.name.trim().length > 0 && e.name.length <= 100 && typeof e.url === "string" && isAcceptableRadarUrl(e.url);
-    if (!ok || sources.length >= MAX_RADAR_SOURCES) {
+    const extras = ok && options.structured === true ? sourceExtras(e) : { ok: true };
+    if (!ok || !extras.ok) {
       rejected += 1;
       continue;
     }
-    sources.push({ kind: e.kind as RadarKind, name: (e.name as string).trim(), url: e.url as string });
+    valid.push({ kind: e.kind as RadarKind, name: (e.name as string).trim(), url: e.url as string, ...("format" in extras ? { format: extras.format } : {}), ...("primaryFor" in extras ? { primaryFor: extras.primaryFor } : {}) });
   }
-  return { sources, rejected };
+  // Med lagring er kildenavnet identiteten (lagerets unike nøkkel og emnene): deles et navn, forkastes ALLE kildene som bruker det (lukket feil, aldri «den første vinner»).
+  const uses = new Map<string, number>();
+  if (options.structured === true) for (const s of valid) uses.set(comparableName(s.name), (uses.get(comparableName(s.name)) ?? 0) + 1);
+  const unique = valid.filter((s) => (uses.get(comparableName(s.name)) ?? 0) <= 1);
+  return { sources: unique.slice(0, MAX_RADAR_SOURCES), rejected: rejected + valid.length - Math.min(unique.length, MAX_RADAR_SOURCES) };
 }
 
 export type RadarSourceStatus = "ok" | "quarantined" | "fetch_failed";
@@ -117,77 +160,8 @@ async function readCapped(response: Response, maxBytes: number): Promise<{ text:
   return { text: Buffer.concat(chunks).toString("utf8"), bytes };
 }
 
-/** Tekst som sendes til sikkerhetssonen kuttes alltid til dette (samme tak som `RadarItemSchema.body`). Kuttet gjøres på RÅ inndata, FØR enhver stripping. */
-export const RADAR_TEXT_MAX_CHARS = 20_000;
-/** Lengste «tagg» (`<` … `>`) som strippes. En `<` uten `>` innenfor dette er vanlig tekst, ikke en tagg som sluker resten av siden. */
-const MAX_TAG_CHARS = 2_000;
-
-/** ASCII-små bokstaver med uendret lengde (til forskjell fra `toLowerCase()`, som kan endre lengden og dermed flytte indeksene). */
-const asciiLower = (s: string): string => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
-
-/**
- * Enkel HTML→tekst: skript/stil/kommentarer fjernes helt, tagger blir mellomrom. Teksten er fortsatt UBETRODD (sonen sanerer og tester videre).
- *
- * M1 (gjennomgang av PR #313): den forrige regex-versjonen (`<(script|style)[\s\S]*?<\/\1>` og `<[^>]+>`) var KVADRATISK på fiendtlig inndata - `"<".repeat(190000)` blokkerte API-prosessen i 55 s (koden er synkron, så
- * `AbortSignal.timeout` hjelper ikke). Nå: (1) inndata kuttes til `maxChars` FØR noe annet, og (2) skanningen er LINEÆR - én gjennomgang, ingen regex med bakoverreferanser/overlappende kvantorer. Hver `indexOf` starter der
- * forrige slapp, og «finnes ikke mer» (`-1`) huskes, så en `<` som aldri lukkes ikke gir en ny søk til slutten av teksten for hver `<`. Uavsluttet skript/stil/kommentar strippes ikke som blokk (innholdet blir stående som tekst, slik
- * at sonen ser MER, ikke mindre); det er også derfor en `<` uten `>` innenfor `MAX_TAG_CHARS` er ren tekst.
- */
-export function htmlToText(html: string, maxChars: number = RADAR_TEXT_MAX_CHARS): string {
-  const src = html.length > maxChars ? html.slice(0, maxChars) : html;
-  const lower = asciiLower(src);
-  const n = src.length;
-  const out: string[] = [];
-  let i = 0;
-  let textStart = 0;
-  // Neste `>` på eller etter forrige søkeposisjon (-1 = det finnes ingen flere; -2 = ikke søkt ennå). Søkeposisjonen vokser bare, så en eldre treffposisjon `>= from` er fortsatt den første.
-  let gt = -2;
-  const nextGt = (from: number): number => {
-    if (gt === -1) return -1;
-    if (gt < from) gt = src.indexOf(">", from);
-    return gt;
-  };
-  // Husker at en lukkende markør ikke finnes (ellers ville hver uavsluttet åpner søkt gjennom resten av teksten på nytt).
-  const missing = { script: false, style: false, comment: false };
-  const flush = (end: number): void => {
-    if (end > textStart) out.push(src.slice(textStart, end));
-  };
-  const skip = (from: number, to: number): void => {
-    flush(from);
-    out.push(" ");
-    i = to;
-    textStart = to;
-  };
-  while (i < n) {
-    const lt = src.indexOf("<", i);
-    if (lt === -1) break;
-    i = lt + 1;
-    const c = src.charAt(lt + 1);
-    if (c === "!" && src.startsWith("!--", lt + 1) && !missing.comment) {
-      // Søker fra `lt + 2`, så de tomme kommentarene `<!-->` og `<!--->` lukkes som i nettleseren (ellers kunne tekst etter dem skjules for sonen).
-      const end = src.indexOf("-->", lt + 2);
-      if (end !== -1) { skip(lt, end + 3); continue; }
-      missing.comment = true;
-    }
-    const rawText = lower.startsWith("script", lt + 1) ? "script" : lower.startsWith("style", lt + 1) ? "style" : null;
-    if (rawText !== null && /[\s/>]/.test(src.charAt(lt + 1 + rawText.length) || ">") && !missing[rawText]) {
-      const close = lower.indexOf(`</${rawText}`, lt + 1 + rawText.length);
-      if (close !== -1) {
-        const g = nextGt(close + 2 + rawText.length);
-        skip(lt, g !== -1 && g - close <= MAX_TAG_CHARS ? g + 1 : close + 2 + rawText.length);
-        continue;
-      }
-      missing[rawText] = true;
-    }
-    // En tagg begynner med `<` + bokstav, `/`, `!` eller `?` (som i HTML-spesifikasjonen); `a < b` er tekst. Tagger lengre enn `MAX_TAG_CHARS` er også tekst.
-    if (/[A-Za-z/!?]/.test(c)) {
-      const g = nextGt(lt + 1);
-      if (g !== -1 && g - lt <= MAX_TAG_CHARS) { skip(lt, g + 1); continue; }
-    }
-  }
-  flush(n);
-  return out.join("").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&");
-}
+// WP-EV3: HTML→tekst-skanneren (lineær, se modulfilen) og taket for sonen ligger i radarmodulen (Atom-adapteren bruker den samme) og re-eksporteres her.
+export { RADAR_TEXT_MAX_CHARS, htmlToText };
 
 export interface RadarSweepDeps {
   sources: ReadonlyArray<RadarSourceConfig>;
@@ -197,6 +171,8 @@ export interface RadarSweepDeps {
   now?: () => Date;
   maxBytes?: number;
   timeoutMs?: number;
+  /** Får det vurderte dokumentet for hver kilde som faktisk ble hentet (lagringen bruker det). Uten den gjøres ingen ekstra vurdering for tekstkilder. */
+  onDocument?: (document: ExaminedDocument) => void;
 }
 
 export async function runRadarSweep(deps: RadarSweepDeps): Promise<RadarSweepResult> {
@@ -217,27 +193,56 @@ export async function runRadarSweep(deps: RadarSweepDeps): Promise<RadarSweepRes
         continue;
       }
       await assertPublicHost(new URL(source.url).hostname, lookup, timeoutMs);
-      const response = await doFetch(source.url, {
-        method: "GET", redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
-        headers: { accept: "text/html, text/plain, application/json, application/xml, application/atom+xml, text/xml;q=0.9" }
-      });
+      const format = source.format ?? "text";
+      // Kun `accept`: aldri autorisasjonshoder eller informasjonskapsler (L2).
+      const response = await doFetch(source.url, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(timeoutMs), headers: { accept: ACCEPT[format] } });
+      const contentType = response.headers.get("content-type") ?? "";
       if (response.status >= 300) {
         result.findings = [response.status >= 300 && response.status < 400 ? "redirect_refused" : `http_${response.status}`];
-      } else if (!/^(?:text\/|application\/(?:json|xml|atom\+xml|rss\+xml|xhtml\+xml))/i.test(response.headers.get("content-type") ?? "")) {
-        result.findings = ["not_text"];
+      } else if (!acceptsContentType(format, contentType)) {
+        result.findings = [format === "text" ? "not_text" : "wrong_content_type"];
       } else {
         const body = await readCapped(response, maxBytes);
         if (body === "too_large") {
           result.findings = ["too_large"];
         } else {
           result.bytes = body.bytes;
-          // M1: kuttet gjøres på RÅ tekst, FØR enhver stripping/regex (en kropp på opptil 200 kB skal aldri nå skanneren i full lengde).
-          const raw = body.text.slice(0, RADAR_TEXT_MAX_CHARS);
-          const text = /html/i.test(response.headers.get("content-type") ?? "") ? htmlToText(raw) : raw;
-          const ingested = ingestRadarItem({ kind: source.kind, source_url: source.url, source_name: source.name, title: source.name, body: text.slice(0, RADAR_TEXT_MAX_CHARS), fetched_at: now().toISOString() });
-          if (ingested.security_event) securityEvents += 1;
-          result.status = ingested.quarantined ? "quarantined" : "ok";
-          result.findings = ingested.findings;
+          const fetchedAt = now().toISOString();
+          const examine = (text: string, whole: { readonly precut: boolean; readonly uncut?: string } = { precut: false }): ExaminedDocument =>
+            examineRadarDocument({ sourceName: source.name, sourceUrl: source.url, kind: source.kind, format, primaryFor: source.primaryFor ?? null, body: text, bytes: body.bytes, fetchedAt, ...whole });
+          if (format === "text") {
+            // M1: kuttet gjøres på RÅ tekst, FØR enhver stripping/regex (en kropp på opptil 200 kB skal aldri nå skanneren i full lengde).
+            const raw = body.text.slice(0, RADAR_TEXT_MAX_CHARS);
+            const text = (/html/i.test(contentType) ? htmlToText(raw) : raw).slice(0, RADAR_TEXT_MAX_CHARS);
+            const ingested = ingestRadarItem({ kind: source.kind, source_url: source.url, source_name: source.name, title: source.name, body: text, fetched_at: fetchedAt });
+            if (ingested.security_event) securityEvents += 1;
+            result.status = ingested.quarantined ? "quarantined" : "ok";
+            result.findings = ingested.findings;
+            if (deps.onDocument !== undefined) {
+              // Lagring PÅ: det som lagres kuttes aldri midt i et ord (et halvt token kjennes ikke igjen som hemmelighet), og den strengere sjekken av det lagrede vises i statusen.
+              const html = /html/i.test(contentType);
+              const safe = cutAtWord(body.text, RADAR_TEXT_MAX_CHARS);
+              // Digesten bygges av HELE teksten (skanneren er lineær), så en endring forbi taket oppdages.
+              const examined = examine(html ? htmlToText(safe) : safe, { precut: body.text.length > RADAR_TEXT_MAX_CHARS, uncut: html ? htmlToText(body.text, body.text.length) : body.text });
+              deps.onDocument(examined);
+              if (examined.elements.some((element) => element.quarantined)) {
+                result.status = "quarantined";
+                result.findings = [...new Set([...result.findings, ...examined.elements.flatMap((element) => element.findings)])];
+              }
+              if (!ingested.security_event && examined.elements.some((element) => element.securityEvent)) securityEvents += 1;
+            }
+          } else {
+            // Strukturerte formater leses i sin helhet (byte-taket gjelder) og hvert uttrekk går gjennom sonen i `examineRadarDocument`; et dokument som ikke kan tolkes forkastes i sin helhet.
+            const examined = examine(body.text);
+            deps.onDocument?.(examined);
+            if (examined.parseError !== null) {
+              result.findings = [`parse_error_${examined.parseError}`];
+            } else {
+              if (examined.elements.some((element) => element.securityEvent)) securityEvents += 1;
+              result.status = examined.elements.some((element) => element.quarantined) ? "quarantined" : "ok";
+              result.findings = [...new Set(examined.elements.flatMap((element) => element.findings))];
+            }
+          }
         }
       }
     } catch (err) {
@@ -266,23 +271,65 @@ export function radarSweepFailures(result: RadarSweepResult, tenantId: string): 
   return result.per_source.filter((s) => s.status === "fetch_failed").map((s) => ({ tenant_id: tenantId, scope: s.name, error: s.findings.join(",") || "fetch_failed" }));
 }
 
+/** Lagringen av sveipet (kun med `JARVIS_EV_RADAR_PERSIST=on`; bygges i `evolution-radar-wiring.ts`). */
+export interface RadarPersistence {
+  /** Installasjonens eier-tenant (`JARVIS_TENANT_ID`): her skriver sveipet, og kun for den kan tallene leses. */
+  readonly tenantId: string;
+  store(documents: readonly ExaminedDocument[], now: () => Date): Promise<RadarSweepStorage>;
+  counts(): Promise<RadarCounts>;
+}
+
+/** Det rapporten får se av lageret: tall og koder, aldri innhold. */
+export interface RadarStoredState {
+  readonly tenantId: string;
+  counts(): Promise<RadarCounts>;
+  /** Siste lagringsresultat; null før første lagring eller hvis siste lagring feilet helt. */
+  lastStorage(): RadarSweepStorage | null;
+  /** Sant når den siste lagringen feilet (helt eller for enkelte elementer). */
+  storageFailed(): boolean;
+}
+
 export interface RadarState {
   configured: number;
   rejected: number;
   last(): RadarSweepResult | null;
   run(): Promise<RadarSweepResult>;
+  /** Finnes kun med lagring PÅ. */
+  readonly persisted?: RadarStoredState;
 }
 
-export function createRadarState(env: Readonly<Record<string, string | undefined>>, overrides: Partial<Pick<RadarSweepDeps, "fetchImpl" | "lookupImpl" | "now" | "maxBytes" | "timeoutMs">> = {}): RadarState {
-  const { sources, rejected } = parseRadarSources(env["JARVIS_RADAR_SOURCES"]);
+export function createRadarState(
+  env: Readonly<Record<string, string | undefined>>,
+  overrides: Partial<Pick<RadarSweepDeps, "fetchImpl" | "lookupImpl" | "now" | "maxBytes" | "timeoutMs">> = {},
+  persistence: RadarPersistence | null = null
+): RadarState {
+  const { sources, rejected } = parseRadarSources(env["JARVIS_RADAR_SOURCES"], { structured: persistence !== null });
   let last: RadarSweepResult | null = null;
+  let lastStorage: RadarSweepStorage | null = null;
+  let storageFailed = false;
   return {
     configured: sources.length,
     rejected,
     last: () => last,
     run: async () => {
-      last = await runRadarSweep({ sources, ...overrides });
+      const documents: ExaminedDocument[] = [];
+      last = await runRadarSweep({ sources, ...overrides, ...(persistence === null ? {} : { onDocument: (document) => void documents.push(document) }) });
+      if (persistence !== null) {
+        let result: RadarSweepStorage;
+        try {
+          result = await persistence.store(documents, overrides.now ?? (() => new Date()));
+        } catch (err) {
+          lastStorage = null;
+          storageFailed = true;
+          throw err;
+        }
+        lastStorage = result;
+        storageFailed = result.store_errors > 0;
+        // En lagringsfeil skal synes: scheduleren prøver igjen med backoff (uendrede elementer dedupliseres, så et nytt forsøk er trygt).
+        if (storageFailed) throw new Error(`radar_store_failed:${result.store_errors}`);
+      }
       return last;
-    }
+    },
+    ...(persistence === null ? {} : { persisted: { tenantId: persistence.tenantId, counts: () => persistence.counts(), lastStorage: () => lastStorage, storageFailed: () => storageFailed } })
   };
 }

@@ -1,0 +1,95 @@
+{
+  "schema_version": "1.0.0",
+  "component_id": "ev.radar",
+  "title": "Radar-lager og mulighetskø",
+  "summary": "Lager for det radarsveipet henter: ubetrodd forskning med proveniens, adaptere per format, verifikasjon mot primærkilde, rangert mulighetskø og karantene. Rangering, aldri autorisasjon; ingen forslag lages. Koblet bak JARVIS_EV_RADAR_PERSIST (standard av).",
+  "kind": "module",
+  "canonical_owner": {
+    "plan": "HF2",
+    "subsystem": "EV-3",
+    "d_refs": []
+  },
+  "runtime_state": "dormant",
+  "verification": "NOT_VERIFIED",
+  "last_verified": null,
+  "evidence_ref": null,
+  "contract": {
+    "version": "0.1.0",
+    "schema_version": "1.0.0",
+    "files": [
+      "modules/evolution-radar/src/index.ts",
+      "packages/contracts/src/evolution-radar.ts"
+    ],
+    "fingerprint": "sha256:c0949fa4bdb52e326165b8620ee875309e6a21f6d66787e550dcc0d2d2e4c8c1",
+    "changed_at": "2026-12-28T10:52:50.372Z"
+  },
+  "code_paths": [
+    "apps/api/src/evolution-radar-wiring.ts",
+    "modules/evolution-radar"
+  ],
+  "state_store": {
+    "tables": [
+      "evolution_radar_items",
+      "evolution_radar_opportunities"
+    ],
+    "planned_tables": [],
+    "runtime_tables": [],
+    "migrations": [
+      "286_evolution_radar.sql"
+    ],
+    "services": [],
+    "files": []
+  },
+  "events_out": [],
+  "events_in": [],
+  "dependencies": [
+    {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ev.evolution-gates",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ev.self-modification",
+      "min": "0.1.0",
+      "max": "0.x"
+    }
+  ],
+  "risk": {
+    "data_sensitivity": "PUBLIC_OR_LOW_SENSITIVITY",
+    "memory_spaces": [],
+    "max_action_class": "none",
+    "authority_domain": "self_change"
+  },
+  "owner": {
+    "role": "owner",
+    "escalation": "eier",
+    "runbook": "docs/runbooks/WPEV3_RADAR.md"
+  },
+  "pending_work": [
+    {
+      "wp": "WP-EV21",
+      "note": "Korpusutvidelse og red team av injeksjonsmønstrene. Mønstrene og gull-suiten er uendret her.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-EV5",
+      "note": "Radarfunn som forslag i endringsloggen (kun via den eksisterende porten). Ingen forslag lages i denne pakken.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "JARVIS_CANONICAL (D-64): elementene, verdiktene og rangeringen eies av Jarvis; kildene er adaptere per format uten leverandøravhengighet.",
+    "Lagret radartekst leses aldri av en modell og gir aldri verktøyautoritet; vakten ligger i modules/evolution-radar/test/importgraph.test.ts.",
+    "Kobling (kun apps/api, kun bak JARVIS_EV_RADAR_PERSIST): apps/api/src/evolution-radar-wiring.ts bygger lagringsporten; hentingen i apps/api/src/evolution-radar.ts (core.api) vurderer dokumentene og sender dem til porten."
+  ]
+}
