@@ -264,7 +264,7 @@ export interface BusinessWeeklyBriefDeliveryResult {
   /** `tenantId:feilbeskrivelse` - aldri hemmeligheter/rådata. */
   errors: string[];
   /**
-   * `tenantId:owner_not_sovereign`: gatewayen nektet bevisst eierens Telegram fordi tenanten ikke er en av eierens suverene tenants (D-377; Q-48 C/D-450, eieren velger med `JARVIS_OWNER_EXTRA_TENANTS`). Ingen del er sendt og
+   * `tenantId:owner_not_sovereign`: gatewayen nektet bevisst eierens Telegram fordi tenanten ikke er en av eierens suverene tenants (D-377; `JARVIS_OWNER_EXTRA_TENANTS` er sovende til eieren velger, Q-54/D-468). Ingen del er sendt og
    * et nytt forsøk kan ikke gi et annet utfall: ikke en feil (ingen retry, D-442), men heller aldri en stille suksess. Kalleren logger listen.
    */
   skipped: string[];

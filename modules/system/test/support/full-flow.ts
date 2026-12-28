@@ -93,7 +93,7 @@ export interface SchedulerRow {
 /**
  * Kjør api-ets daglige jobber (alle registrerte, radar-sveipet unntatt: det har kun eksterne kilder) ferdig NÅ: klokken flyttes til kl. 23 i Oslo på `runtime.jobsDay`, intervallene fyres, og klokken flyttes tilbake.
  * Datouavhengig: dagen er den ukesbriefen er konfigurert på, og et døgnskifte underveis flytter klokken tilbake, så resultatet er det samme. Returnerer dagens rader i `scheduler_state`, og krever at ukesbriefen faktisk ble
- * prøvd: org-tenanten er ikke suveren i `full` (Q-48 C), så den hoppes bevisst over. Etterpå kjører jobbene ikke igjen samme døgn, så bakgrunnskall mot leverandørfakene kan ikke blandes inn i senere kontroller.
+ * prøvd: org-tenanten er ikke suveren i `full` (Q-54), så den hoppes bevisst over. Etterpå kjører jobbene ikke igjen samme døgn, så bakgrunnskall mot leverandørfakene kan ikke blandes inn i senere kontroller.
  */
 export async function runDailyJobs(system: System, api: ApiHandle, runtime: Pick<FullRuntime, "jobsDay" | "orgTenantId">): Promise<SchedulerRow[]> {
   // `shiftTime(0)` gir forskyvningen som allerede ligger på prosessen (flyter flytter klokken for å nullstille rategrenser).

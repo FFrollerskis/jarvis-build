@@ -12,7 +12,7 @@ import { TelegramTransport, ToolGateway, firstWaveTools, type SecretProvider } f
 import { isDeliberatelyWithheld, runBusinessWeeklyBriefForAllTenants } from "../src/business-brief.ts";
 
 /**
- * WP-SYSFIX-XXDATE: ukesbriefen og eierens legitimasjon. Gatewayen binder eierens Telegram til eierens SUVERENE tenants (D-377); en bedriftstenant utenfor dem (standard: Q-48 C, D-450, `JARVIS_OWNER_EXTRA_TENANTS` tom)
+ * WP-SYSFIX-XXDATE: ukesbriefen og eierens legitimasjon. Gatewayen binder eierens Telegram til eierens SUVERENE tenants (D-377); en bedriftstenant utenfor dem (standard: `JARVIS_OWNER_EXTRA_TENANTS` tom og sovende, Q-54/D-468)
  * får derfor aldri briefen. Det er en bevisst sperre, ikke en leveringsfeil: den skal meldes ærlig som `skipped`, ikke som `errors` (som får jobben til å kaste og prøve på nytt fire ganger hver uke).
  * Ekte `ToolGateway`, `PolicyGateway`, `TelegramTransport` og Postgres; kun leverandørens HTTP (`fetch`) er mocket.
  */

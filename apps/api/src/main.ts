@@ -2097,7 +2097,7 @@ porter: se docs/RUNTIME_GATES.md`;
     const result = await runBusinessWeeklyBriefForAllTenants(pool, toolGateway, (tenantId) => ({
       ...ownerIdentity, tenant_id: tenantId, memory_space_id: "business", session_id: `${ownerIdentity.session_id}-weekly-brief`
     }), "business", { ownerTenants });
-    // Bevisst sperre (D-377, Q-48 C): eieren er ikke suveren i tenanten, så eierens Telegram brukes ikke for den - en ærlig linje, ikke en feil som gjentas.
+    // Bevisst sperre (D-377, Q-54): eieren er ikke suveren i tenanten, så eierens Telegram brukes ikke for den - en ærlig linje, ikke en feil som gjentas.
     if (result.skipped.length > 0) console.log(JSON.stringify({ msg: "business_weekly_brief_skipped", skipped: result.skipped, hint: "JARVIS_OWNER_EXTRA_TENANTS" }));
     if (result.errors.length > 0) {
       console.error(JSON.stringify({ msg: "business_weekly_brief_failed", errors: result.errors }));

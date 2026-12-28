@@ -40,6 +40,14 @@ describe("D-442: deliverChunkedTextViaTelegramDetailed", () => {
     expect(await deliverChunkedTextViaTelegramDetailed(gateway, identity, LONG, "pfx")).toEqual({ ok: false, chunks_sent: 0 });
   });
 
+  it("`blocked` settes KUN når gatewayen nekter eierens legitimasjon for identiteten; en annen nekting eller feil er en vanlig feil", async () => {
+    const denying = (reason: string): never => ({ execute: async () => ({ ok: false, reason }) }) as never;
+    expect(await deliverChunkedTextViaTelegramDetailed(denying("credential_not_bound_to_identity"), identity, "hei", "pfx")).toEqual({ ok: false, chunks_sent: 0, blocked: "credential_not_bound_to_identity" });
+    for (const reason of ["emergency_stop", "owner_only", "credential_unavailable"]) {
+      expect(await deliverChunkedTextViaTelegramDetailed(denying(reason), identity, "hei", "pfx"), reason).toEqual({ ok: false, chunks_sent: 0 });
+    }
+  });
+
   it("den boolske varianten er uendret (ok-flagget)", async () => {
     expect(await deliverChunkedTextViaTelegram(fakeGateway([true]).gateway, identity, LONG, "pfx")).toBe(true);
     expect(await deliverChunkedTextViaTelegram(fakeGateway([true, false]).gateway, identity, LONG, "pfx")).toBe(false);
