@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { applyStepUpBindingGate, describeStepUpBinding } from "@jarvis/contracts";
 import { describe, expect, it } from "vitest";
-import { autonomyGrantEnabled } from "../src/control-center/shared.ts";
+import { assertAutonomyGrantDependencies, autonomyGrantEnabled } from "../src/control-center/shared.ts";
 
 /**
  * WP-AUTONOMY1: koblingen av eierens vei til å gi/gjenopprette autonomi. Flagget er AV som standard, virker kun sammen med tilbakekallet og kanalbindingen i `enforce`, og ALT i `main.ts` henger på det ene
@@ -35,6 +35,20 @@ describe("flagget: AV som standard, eksakt «on», og bundet til tilbakekallet o
   });
 });
 
+describe("flagget krever tilbakekallet: det som kan gis skal kunne trekkes tilbake i samme flate", () => {
+  const boots = (env: Record<string, string>) => () => assertAutonomyGrantDependencies(gated(env).env);
+
+  it("grant uten tilbakekall stopper oppstarten i `enforce`; med begge, uten grant eller uten `enforce` (flagget har da ingen effekt) går den", () => {
+    const enforce = { JARVIS_STEPUP_CHANNEL_BINDING: "enforce" };
+    expect(boots({ ...enforce, [GRANT]: "on" })).toThrow(`${GRANT}=on krever JARVIS_CONTROL_AUTONOMY_REVOKE=on`);
+    for (const value of ["off", "true", ""]) expect(boots({ ...enforce, [GRANT]: "on", JARVIS_CONTROL_AUTONOMY_REVOKE: value }), value).toThrow(GRANT);
+    expect(boots({ ...enforce, ...BOTH_ON })).not.toThrow();
+    expect(boots({ ...enforce })).not.toThrow();
+    expect(boots({ ...enforce, JARVIS_CONTROL_AUTONOMY_REVOKE: "on" })).not.toThrow();
+    expect(boots({ [GRANT]: "on" })).not.toThrow();
+  });
+});
+
 describe("main.ts: hele veien henger på `autonomyGrantOn` (avledet av den portstyrte env-kopien)", () => {
   const code = MAIN.split("\n").filter((line) => !line.trim().startsWith("//"));
   const mentions = code.filter((line) => /autonomyGrant/.test(line) && !line.startsWith("import "));
@@ -53,5 +67,15 @@ describe("main.ts: hele veien henger på `autonomyGrantOn` (avledet av den ports
     for (const marker of ["audit: autonomyGrantAuditInTx", "readRevoked: readRevokedAutonomyInTx", "autonomyRestore: true", "restore_autonomy_policy", "autonomyGrantAudited", "autonomyGrant: true"]) {
       expect(joined, marker).toContain(marker);
     }
+    // gjenopprettingen leser den gjenopprettbare revisjonsraden, og tilbakelesingen går rett til motoren (egen rate-grense)
+    expect(joined).toContain("autonomyClearAudit: autonomyClearAuditRestorableInTx");
+    expect(joined).toContain("readAutonomyBindings: (identity: IdentityContext) => situationEngine.listAutonomyPolicies(identity.tenant_id, identity.memory_space_id as MemorySpace)");
+  });
+
+  it("oppstartsvakten kjøres på den portstyrte kopien før flagget avledes, og utvidende fjerning krever step-up kun der kanalbindingen håndheves", () => {
+    const text = code.join("\n");
+    expect(text.indexOf("assertAutonomyGrantDependencies(stepUpGate.env);")).toBeGreaterThan(-1);
+    expect(text.indexOf("assertAutonomyGrantDependencies(stepUpGate.env);")).toBeLessThan(text.indexOf("const autonomyGrantOn ="));
+    expect(code.filter((line) => line.includes("stepUpForWidening")).map((line) => line.trim())).toEqual(["stepUpForWidening: stepUpGate.setting.enforced,"]);
   });
 });

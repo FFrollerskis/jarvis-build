@@ -1,13 +1,15 @@
+import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { IdentityContext, JsonValue } from "@jarvis/contracts";
+import { BusinessService, BusinessTransport } from "@jarvis/business";
+import { canonicalizeStrict, type IdentityContext, type JsonValue, type MemorySpace } from "@jarvis/contracts";
 import { PgApprovalStore } from "@jarvis/core";
 import { ControlCenterRegistry, ExecutiveService, ExecutiveTransport, executiveToolDefinitions, type ControlCenterReport, type ExecutiveServiceOptions } from "@jarvis/executive";
 import { InMemoryDeviceRegistry, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { DomainPauseRegistry, SituationEngine, SituationsTransport, situationsToolDefinitions, type AutonomyGrantOptions, type SituationEngineOptions } from "@jarvis/situations";
-import { ToolGateway, firstWaveTools, type SecretProvider, type ToolResult } from "@jarvis/tool-gateway";
-import { autonomyClearAuditInTx, autonomyGrantAuditInTx, createAutonomyAudit, readRevokedAutonomyInTx } from "../src/autonomy-audit.ts";
+import { ToolGateway, buildToolManifest, firstWaveTools, type SecretProvider, type ToolResult } from "@jarvis/tool-gateway";
+import { autonomyClearAuditInTx, autonomyClearAuditRestorableInTx, autonomyGrantAuditInTx, createAutonomyAudit, readRevokedAutonomyInTx } from "../src/autonomy-audit.ts";
 import { createAuthorityCenter } from "../src/control-center/authority.ts";
-import { createControlCenterRegistry } from "../src/control-center/register.ts";
+import { createControlCenterRegistry, registerControlCenters } from "../src/control-center/register.ts";
 import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
 
 /**
@@ -40,7 +42,9 @@ const grantHooks: AutonomyGrantOptions = { audit: autonomyGrantAuditInTx, readRe
 const newEngine = (options: Partial<SituationEngineOptions> & { grant?: boolean } = {}): SituationEngine => {
   const { grant, ...rest } = options;
   return new SituationEngine(db.appPool, new DomainPauseRegistry(db.appPool, { owner_person_id: OWNER }), { owner_person_id: OWNER }, {
-    definitionLookup: productionLookup, autonomyClearAudit: autonomyClearAuditInTx, ...(grant === false ? {} : { autonomyGrant: grantHooks }), ...rest
+    definitionLookup: productionLookup, autonomyClearAudit: autonomyClearAuditInTx,
+    // samme kobling som komposisjonsroten: med grant på erstattes tilbakekallets revisjonskrok av den gjenopprettbare
+    ...(grant === false ? {} : { autonomyGrant: grantHooks, autonomyClearAudit: autonomyClearAuditRestorableInTx }), ...rest
   });
 };
 
@@ -328,5 +332,595 @@ describe("kontrollsenteret: «Gjenopprett autonomi» fra samme sted som tilbakek
     const bound = await report(wire(), true);
     expect(bound.actions.some((a) => a.id === "authority.restore_autonomy:personal:ag-senter")).toBe(false);
     expect(bound.actions.some((a) => a.id === "authority.revoke_autonomy:personal:ag-senter")).toBe(true);
+  });
+});
+
+/** En rad i et tilbakekallsbilde slik revisjonen skriver den (med gyldig fingeravtrykk), med vilkårlige felt overstyrt. */
+const image = (over: Record<string, unknown> = {}): Record<string, unknown> => {
+  const parameters = (over["parameters"] ?? followup()) as Record<string, JsonValue>;
+  return {
+    scope_key: "*", tool_id: "business", action: "create_followup", enabled: true, parameters, parameters_digest: createHash("sha256").update(canonicalizeStrict(parameters), "utf8").digest("hex"),
+    expires_at: null, max_acts_per_day: 5, acts_window_start: null, acts_in_window: 0, ...over
+  };
+};
+/** Skriver en `autonomy_binding.revoked`-rad utenom applikasjonen (det gjenopprettingen leser). */
+const fakeRevocation = async (domain: string, removed: unknown[], extra: { count?: number; space?: string; ageDays?: number } = {}): Promise<void> => {
+  await db.adminPool.query(
+    "INSERT INTO audit_events (tenant_id, person_id, type, decision, tool_id, action, payload, at) VALUES ($1, $2, 'autonomy_binding.revoked', 'ALLOW', 'situations', 'clear_autonomy_policy', $3, now() - make_interval(days => $4::integer))",
+    [TENANT_A, OWNER, JSON.stringify({ domain, memory_space: extra.space ?? "personal", removed_count: extra.count ?? removed.length, removed }), extra.ageDays ?? 0]
+  );
+};
+const nothingRestored = async (domain: string): Promise<void> => {
+  expect(await rowsOf(domain), "ingen binding gjenopprettet").toEqual([]);
+  expect(await auditOf("autonomy_binding.restored", domain)).toEqual([]);
+};
+const DOOR = "home_assistant:door_open_too_long";
+const scopedDelete = async (domain: string): Promise<void> => { await db.adminPool.query("DELETE FROM situation_autonomy_policies WHERE domain = $1", [domain]); };
+const readsVia = (engine: SituationEngine) => (identity: IdentityContext) => engine.listAutonomyPolicies(identity.tenant_id, identity.memory_space_id as MemorySpace);
+
+describe("gjenopprettingens vakter, hver for seg: revisjonsraden prøves som en ny innvilgelse", () => {
+  const cases: ReadonlyArray<readonly [string, string, ReadonlyArray<Record<string, unknown>>, RegExp]> = [
+    ["klasse C-handling", "ag-r-c", [image({ action: "complete_followup", parameters: { tenant_id: TENANT_A, followup_id: "f1" } })], /action_not_bindable/],
+    ["ukjent felt i parametrene", "ag-r-felt", [image({ parameters: { ...followup(), kanal: "web" } })], /bad_parameters:parameters:unrecognized_keys/],
+    ["fysisk handling", "ag-r-fysisk", [image({ tool_id: "home-assistant", action: "lock_set", parameters: {} })], /physical_action_not_bindable/],
+    ["ukjent plassholder", "ag-r-plassholder", [image({ parameters: followup(TENANT_A, "{{reason}}") })], /situation_autonomy_placeholder_unknown/],
+    ["en annen tenants id i parametrene", "ag-r-tenant", [image({ parameters: followup(TENANT_B) })], /parameters_scope_mismatch:tenant_id/],
+    ["skop fra et annet domene", "ag-r-skop", [image({ scope_key: "rule:incident:incident_active" })], /rule_not_in_domain/],
+    ["ansvarlig person uten medlemskap i tenanten", "ag-r-medlem", [image({ parameters: { ...followup(), owner_person_id: OWNER_B } })], /owner_not_in_tenant/],
+    ["samme skop to ganger", "ag-r-dobbelt", [image(), image({ parameters: followup(TENANT_A, "annen") })], /image_incomplete/]
+  ];
+  for (const [label, domain, removed, reason] of cases) {
+    it(`${label}: ingenting gjenopprettes`, async () => {
+      await fakeRevocation(domain, [...removed]);
+      const r = await restore(wire(), domain);
+      expect(r.ok, label).toBe(false);
+      expect(reasonOf(r)).toMatch(reason);
+      await nothingRestored(domain);
+    });
+  }
+
+  it("avkortet bilde (antallet stemmer ikke) gjenopprettes ikke", async () => {
+    await fakeRevocation("ag-r-antall", [image()], { count: 2 });
+    expect(reasonOf(await restore(wire(), "ag-r-antall"))).toContain("image_incomplete");
+    await nothingRestored("ag-r-antall");
+  });
+
+  it("eldre enn gjenopprettingsvinduet finnes ikke lenger; innenfor vinduet går det", async () => {
+    await fakeRevocation("ag-r-gammel", [image()], { ageDays: 400 });
+    expect(reasonOf(await restore(wire(), "ag-r-gammel"))).toContain("nothing_to_restore");
+    await nothingRestored("ag-r-gammel");
+    await fakeRevocation("ag-r-fersk", [image()], { ageDays: 10 });
+    expect((await restore(wire(), "ag-r-fersk")).ok).toBe(true);
+    expect(await rowsOf("ag-r-fersk")).toHaveLength(1);
+  });
+
+  it("et domene som kun informerer gjenopprettes aldri, heller ikke fra en rad", async () => {
+    await fakeRevocation("health", [image()]);
+    expect(reasonOf(await restore(wire(), "health"))).toContain("situation_act_domain_forbidden:health");
+    await nothingRestored("health");
+  });
+
+  it("verktøyet må fortsatt være bindbart ved gjenopprettingen (definisjonen kan ha endret seg)", async () => {
+    await fakeRevocation("ag-r-sperret", [image()]);
+    const gone = newEngine({ definitionLookup: () => undefined });
+    expect(reasonOf(await restore(wire({ engine: gone }), "ag-r-sperret"))).toContain("action_not_bindable");
+    const flagged = newEngine({ definitionLookup: (t, a) => { const d = productionLookup(t, a); return d === undefined ? undefined : { ...d, autonomy_bindable: false }; } });
+    expect(reasonOf(await restore(wire({ engine: flagged }), "ag-r-sperret"))).toContain("action_not_bindable");
+    await nothingRestored("ag-r-sperret");
+    expect((await restore(wire(), "ag-r-sperret")).ok).toBe(true);
+  });
+
+  it("en skopform motoren ikke kjenner avslås av motoren selv, uansett hva leseren gir", async () => {
+    const odd = newEngine({
+      autonomyGrant: { audit: autonomyGrantAuditInTx, readRevoked: async () => ({ complete: true, source_audit_id: "1", revoked_at: "", bindings: [{ scope_key: "bogus", tool_id: "business", action: "create_followup", enabled: true, parameters: followup(), expires_at: null, max_acts_per_day: 5, acts_window_start: null, acts_in_window: 0 }] }) }
+    });
+    await expect(odd.restoreAutonomyPolicies(TENANT_A, "personal", "ag-r-form", OWNER, owner)).rejects.toThrow("image_incomplete");
+    await nothingRestored("ag-r-form");
+  });
+
+  it("kun eieren: motorens egen eier-port gjelder selv med en annen persons signerte økt", async () => {
+    await fakeRevocation("ag-r-eier", [image()]);
+    await expect(newEngine().restoreAutonomyPolicies(TENANT_A, "personal", "ag-r-eier", MEMBER, idFor(MEMBER, TENANT_A))).rejects.toThrow("unauthorized");
+    await nothingRestored("ag-r-eier");
+  });
+
+  it("det SISTE tilbakekallet vinner", async () => {
+    for (const title of ["første", "andre"]) {
+      expect((await set(wire(), { domain: "ag-siste", tool_id: "business", action: "create_followup", parameters: followup(TENANT_A, title) })).ok).toBe(true);
+      expect((await revoke(wire(), "ag-siste")).ok).toBe(true);
+    }
+    expect((await restore(wire(), "ag-siste")).ok).toBe(true);
+    expect((await rowsOf("ag-siste")).map((x) => x.parameters["title"])).toEqual(["andre"]);
+  });
+
+  it("«allerede gjenopprettet» krever NØYAKTIG like bindinger: en avslått kopi, eller bare en del av dem, er en konflikt", async () => {
+    const grant = { domain: "ag-like", tool_id: "business", action: "create_followup", parameters: followup() };
+    expect((await set(wire(), grant)).ok).toBe(true);
+    expect((await revoke(wire(), "ag-like")).ok).toBe(true);
+    expect((await set(wire(), { ...grant, enabled: false })).ok).toBe(true);
+    expect(reasonOf(await restore(wire(), "ag-like"))).toContain("domain_has_bindings");
+
+    await scopedDelete("home");
+    const broad = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup(TENANT_A, "bred") };
+    expect((await set(wire(), broad)).ok).toBe(true);
+    expect((await set(wire(), { ...broad, parameters: followup(TENANT_A, "regel"), rule: DOOR })).ok).toBe(true);
+    expect((await revoke(wire(), "home")).ok).toBe(true);
+    expect((await set(wire(), broad)).ok).toBe(true);
+    expect(reasonOf(await restore(wire(), "home"))).toContain("domain_has_bindings");
+    expect(await rowsOf("home")).toHaveLength(1);
+    await scopedDelete("home");
+  });
+
+  it("verktøyene krever step-up og er eier-kun på gateway-nivå (både executive og situations)", async () => {
+    const w = wire();
+    for (const [tool, action] of [["situations", "restore_autonomy_policy"], ["executive", "set_autonomy_binding"], ["executive", "restore_autonomy_binding"]] as const) {
+      expect(w.gateway.get(tool, action), `${tool}.${action}`).toMatchObject({ step_up_required: true, owner_only: true, capability_class: "C" });
+    }
+    const weak = await w.gateway.execute({ identity: idFor(OWNER, TENANT_A, { auth_strength: "active" }), tool_id: "situations", action: "restore_autonomy_policy", parameters: { domain: "ag-gw" } });
+    expect(reasonOf(weak)).toBe("step_up_required:signed_device_session");
+  });
+
+  it("modellbetjente kall til situations-verktøyene avvises i deterministisk kode", async () => {
+    const serving = { provider: "ollama", model: "m" };
+    const w = wire();
+    for (const [action, parameters] of [["set_autonomy_policy", { domain: "ag-modell", tool_id: "business", action: "create_followup", parameters: followup() }], ["restore_autonomy_policy", { domain: "ag-modell" }]] as const) {
+      const r = await w.gateway.execute({ identity: owner, tool_id: "situations", action, parameters: parameters as unknown as Record<string, JsonValue>, servingModel: serving });
+      expect(reasonOf(r), action).toContain("autonomy_grant_model_origin_denied");
+    }
+    await untouched("ag-modell");
+  });
+});
+
+describe("ansvarlig person i parametrene må høre til bindingens tenant", () => {
+  const grant = (domain: string, person: string): Record<string, JsonValue> => ({ domain, tool_id: "business", action: "create_followup", parameters: { ...followup(), owner_person_id: person } });
+
+  it("en annen tenants person, en ukjent person og et utløpt medlemskap avslås; et brukbart medlem går gjennom", async () => {
+    await db.adminPool.query("INSERT INTO people (person_id, display_name) VALUES ('person-ag-gammel', 'person-ag-gammel')");
+    await db.adminPool.query("INSERT INTO person_tenants (person_id, tenant_id, role, valid_to) VALUES ('person-ag-gammel', $1, 'member', now() - interval '1 day')", [TENANT_A]);
+    for (const [label, person] of [["annen tenant", OWNER_B], ["ukjent", "person-ag-finnes-ikke"], ["utløpt medlemskap", "person-ag-gammel"]] as const) {
+      const r = await set(wire(), grant("ag-medlem", person));
+      expect(r.ok, label).toBe(false);
+      expect(reasonOf(r), label).toContain("autonomy_grant_refused:owner_not_in_tenant");
+      await untouched("ag-medlem");
+    }
+    expect((await set(wire(), grant("ag-medlem", MEMBER))).ok).toBe(true);
+    expect((await rowsOf("ag-medlem"))[0]!.parameters["owner_person_id"]).toBe(MEMBER);
+  });
+});
+
+describe("grant AV (tilbakekallet PÅ): tilbakekallets rad, angretekst og knapp er byte-like dem fra før flagget fantes", () => {
+  const BASE_RECOVERY = "set_autonomy_policy med verdiene i hvert element i `removed` (domene, tool_id, action, enabled, parameters; `scope_key` rule:<regel> eller category:<kategori> gir `rule`/`category`)";
+  const BASE_ROLLBACK = "set_autonomy_policy med verdiene i før-bildet i revisjonsraden `autonomy_binding.revoke_requested` (`before` = den domenebrede; `before_scoped` = regel-/kategoribindingene med `scope_key`; domene, tool_id, action, enabled, parameters)";
+  const BASE_BUTTON = "Kan ikke angres herfra: bind domenet på nytt med situations.set_autonomy_policy (én gang per skop; handling og parametre står i før-bildet i revisjonsraden `autonomy_binding.revoke_requested`).";
+
+  it("revisjonsraden har nøyaktig de gamle feltene og teksten; verktøyets angretekst og senterets knapp likeså", async () => {
+    const w = wire({ grant: false });
+    await db.adminPool.query("INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, scope_key, tool_id, action, parameters, actor_person_id) VALUES ($1, 'personal', 'ag-flaggav', '*', 'telegram', 'notify', '{\"message\":\"m\"}', $2)", [TENANT_A, OWNER]);
+    const center = createAuthorityCenter({
+      pool: db.appPool, env: {}, authority, toolGateway: w.gateway, autonomyRevoke: true,
+      ownerControls: { listFrozenConnectorsDurable: async () => [], listRevokedCredentialsDurable: async () => [] }, killSwitch: { currentStateDurable: async () => null }
+    });
+    const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => new Date() });
+    registry.register(center);
+    const report = (await registry.report("authority", owner)) as ControlCenterReport;
+    expect(report.actions.find((a) => a.id === "authority.revoke_autonomy:personal:ag-flaggav")?.rollback_no).toBe(BASE_BUTTON);
+    expect(w.gateway.get("executive", "revoke_autonomy_binding")?.rollback_procedure).toBe(BASE_ROLLBACK);
+    expect((await revoke(w, "ag-flaggav")).ok).toBe(true);
+    const [row] = await auditOf("autonomy_binding.revoked", "ag-flaggav");
+    expect(Object.keys(row!.payload).sort()).toEqual(["domain", "memory_space", "recovery", "removed", "removed_count"]);
+    expect(row!.payload["recovery"]).toBe(BASE_RECOVERY);
+    expect(Object.keys((row!.payload["removed"] as Array<Record<string, unknown>>)[0]!).sort()).toEqual(["action", "actor_person_id", "enabled", "expires_at", "parameters", "scope_key", "tool_id", "updated_at"]);
+    // og med flagget PÅ er teksten og feltene de gjenopprettbare (ikke de gamle)
+    expect((await set(wire(), { domain: "ag-pa", tool_id: "business", action: "create_followup", parameters: followup() })).ok).toBe(true);
+    expect((await revoke(wire(), "ag-pa")).ok).toBe(true);
+    const [on] = await auditOf("autonomy_binding.revoked", "ag-pa");
+    expect(on!.payload["recovery"]).not.toBe(BASE_RECOVERY);
+    expect(Object.keys((on!.payload["removed"] as Array<Record<string, unknown>>)[0]!)).toEqual(expect.arrayContaining(["parameters_digest", "max_acts_per_day", "acts_window_start", "acts_in_window"]));
+  });
+
+  it("tilbakekallets tekst lover ett-trinns gjenoppretting kun når domenet står tomt etterpå", async () => {
+    await scopedDelete("home");
+    const broad = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup() };
+    expect((await set(wire(), broad)).ok).toBe(true);
+    expect((await set(wire(), { ...broad, rule: DOOR })).ok).toBe(true);
+    const recovery = async (): Promise<string> => String((await auditOf("autonomy_binding.revoked", "home")).at(-1)!.payload["recovery"]);
+    expect((await wire().gateway.execute({ identity: owner, tool_id: "situations", action: "clear_autonomy_policy", parameters: { domain: "home", rule: DOOR } })).ok).toBe(true);
+    expect(await recovery()).toContain("domain_has_bindings");
+    expect((await wire().gateway.execute({ identity: owner, tool_id: "situations", action: "clear_autonomy_policy", parameters: { domain: "home" } })).ok).toBe(true);
+    expect(await recovery()).toContain("ett steg");
+    expect(await recovery()).not.toContain("så gjenoppretting i ett steg avslås");
+  });
+});
+
+describe("manifestet: å gi og gjenopprette autonomi er kontrollhandlinger (aldri på en modellflate)", () => {
+  it("begge executive-verktøyene har effekt `control`, ikke den navneutledede", () => {
+    const manifest = buildToolManifest(executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(wire().gateway)), { autonomyGrant: true, autonomyRevoke: true }));
+    for (const action of ["set_autonomy_binding", "restore_autonomy_binding"]) expect(manifest.get(`executive.${action}`)?.effect, action).toBe("control");
+  });
+});
+
+describe("hva `memory_space` i parametrene får lov til ved utførelse", () => {
+  it("handlingen skrives i rommet PARAMETRENE navngir (standard `business`), i bindingens tenant; bindingens rom velger kun hvilke situasjoner som utløser", async () => {
+    const executing = (): ToolGateway => {
+      const policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new PgApprovalStore(db.appPool), killSwitch: new KillSwitch(), authority });
+      const gateway = new ToolGateway(db.appPool, policy, secrets);
+      const transport = new BusinessTransport(new BusinessService(db.appPool), undefined, db.appPool);
+      for (const tool of firstWaveTools({ business: transport }).filter((d) => d.tool_id === "business" && d.action === "create_followup")) gateway.register(tool);
+      return gateway;
+    };
+    const followupsOf = async (title: string): Promise<unknown[]> => (await db.adminPool.query("SELECT tenant_id, memory_space_id FROM business_followups WHERE title = $1", [title])).rows;
+    for (const [domain, extra, space] of [["ag-rom-hjem", { memory_space: "home" }, "home"], ["ag-rom-helse", { memory_space: "health" }, "health"], ["ag-rom-std", {}, "business"]] as const) {
+      expect((await set(wire(), { domain, tool_id: "business", action: "create_followup", parameters: { ...followup(TENANT_A, domain), ...extra } })).ok).toBe(true);
+      await db.adminPool.query("INSERT INTO situations (situation_id, tenant_id, memory_space_id, domain, detection_key, stage, priority, confidence, reason) VALUES ($1, $2, 'personal', $3, $1, 'suggest', 'high', 0.9, 'r')", [`sit-${domain}`, TENANT_A, domain]);
+      expect(await newEngine().autoActPending(TENANT_A, "personal", executing(), owner), domain).toMatchObject({ succeeded: 1, denied: 0 });
+      expect(await followupsOf(domain), domain).toEqual([{ tenant_id: TENANT_A, memory_space_id: space }]);
+    }
+  });
+});
+
+describe("erstatning: av/på og utløp arves når kallet ikke sier noe", () => {
+  const grant = (over: Record<string, JsonValue> = {}): Record<string, JsonValue> => ({ domain: "ag-arv", tool_id: "business", action: "create_followup", parameters: followup(), ...over });
+  const stored = async (): Promise<{ enabled: boolean; expires_at: string | null }> => {
+    const [r] = await rowsOf("ag-arv");
+    return { enabled: r!.enabled, expires_at: r!.expires_at?.toISOString() ?? null };
+  };
+
+  it("avslått og tidsbegrenset forblir det; eksplisitte verdier vinner, og `expires_at: null` fjerner utløpet", async () => {
+    await scopedDelete("ag-arv");
+    expect((await set(wire(), grant({ enabled: false, expires_at: EXPIRES }))).ok).toBe(true);
+    expect(await set(wire(), grant())).toMatchObject({ ok: true, data: { enabled: false, expires_at: EXPIRES, replaced: true } });
+    expect(await stored()).toEqual({ enabled: false, expires_at: EXPIRES });
+    expect((await set(wire(), grant({ enabled: true }))).ok).toBe(true);
+    expect(await stored()).toEqual({ enabled: true, expires_at: EXPIRES });
+    expect(await set(wire(), grant({ expires_at: null }))).toMatchObject({ ok: true, data: { enabled: true, expires_at: null } });
+    expect(await stored()).toEqual({ enabled: true, expires_at: null });
+  });
+
+  it("et passert utløp arves ikke: kallet må gi et nytt (eller `null`), og raden står urørt til da", async () => {
+    await scopedDelete("ag-arv");
+    expect((await set(wire(), grant({ enabled: false, expires_at: EXPIRES }))).ok).toBe(true);
+    await db.adminPool.query("UPDATE situation_autonomy_policies SET expires_at = now() - interval '1 hour' WHERE domain = 'ag-arv'");
+    const before = await stored();
+    expect(reasonOf(await set(wire(), grant()))).toContain("autonomy_grant_refused:expiry_passed_give_new_or_null");
+    expect(await stored()).toEqual(before);
+    expect((await set(wire(), grant({ expires_at: EXPIRES }))).ok).toBe(true);
+    expect(await stored()).toEqual({ enabled: false, expires_at: EXPIRES });
+    await db.adminPool.query("UPDATE situation_autonomy_policies SET expires_at = now() - interval '1 hour' WHERE domain = 'ag-arv'");
+    expect((await set(wire(), grant({ expires_at: null }))).ok).toBe(true);
+    expect(await stored()).toEqual({ enabled: false, expires_at: null });
+  });
+
+  it("uten grant er erstatningen uendret fra før (på og uten utløp), og uten hendelsesabonnementet tar skjemaet kun «uten utløp»", async () => {
+    await scopedDelete("ag-arv");
+    const engine = newEngine({ grant: false });
+    await engine.setAutonomyPolicy(TENANT_A, "personal", { ...grant({ enabled: false }), expires_at: EXPIRES } as never, OWNER);
+    await engine.setAutonomyPolicy(TENANT_A, "personal", grant() as never, OWNER);
+    expect(await stored()).toEqual({ enabled: true, expires_at: null });
+    const schemaOf = (options: { autonomyGrant?: boolean }) => situationsToolDefinitions(new SituationsTransport(engine, new DomainPauseRegistry(db.appPool, { owner_person_id: OWNER })), options).find((d) => d.action === "set_autonomy_policy")!.input_schema;
+    const call = { domain: "d", tool_id: "t", action: "a" };
+    expect(schemaOf({}).safeParse({ ...call, expires_at: "never" }).success).toBe(false);
+    expect(schemaOf({ autonomyGrant: true }).safeParse({ ...call, expires_at: "never" }).success).toBe(true);
+    expect(schemaOf({ autonomyGrant: true }).safeParse({ ...call, expires_at: EXPIRES }).success).toBe(false);
+  });
+});
+
+describe("en skopet fjerning som utvider autonomien krever samme myndighet som å gi", () => {
+  /** Bred, aktiv binding og et AVSLÅTT unntak for dørregelen: å fjerne unntaket slipper den brede løs på døren. */
+  const seedException = async (): Promise<void> => {
+    await scopedDelete("home");
+    const broad = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup() };
+    expect((await set(wire(), broad)).ok).toBe(true);
+    expect((await set(wire(), { ...broad, rule: DOOR, enabled: false })).ok).toBe(true);
+  };
+  const clearRule = (w: Wired, identity: IdentityContext, extra: { servingModel?: { provider: string; model: string } } = {}) =>
+    w.gateway.execute({ identity, tool_id: "situations", action: "clear_autonomy_policy", parameters: { domain: "home", rule: DOOR }, ...extra });
+  const scopes = async (): Promise<string[]> => (await rowsOf("home")).map((r) => r.scope_key);
+
+  for (const [label, identity] of [
+    ["tale", idFor(OWNER, TENANT_A, { channel: "voice" })],
+    ["Telegram", idFor(OWNER, TENANT_A, { channel: "telegram" })],
+    ["aktiv økt uten enhetssignatur", idFor(OWNER, TENANT_A, { auth_strength: "active" })],
+    ["systemjobb", idFor(OWNER, TENANT_A, { channel: "system", auth_strength: "active" })]
+  ] as const) {
+    it(`${label}: nektes og unntaket står, også uten grant på motoren`, async () => {
+      await seedException();
+      for (const w of [wire(), wire({ grant: false })]) {
+        const r = await clearRule(w, identity);
+        expect(reasonOf(r)).toContain("widening_refused:step_up_required");
+        expect(await scopes()).toEqual(["*", `rule:${DOOR}`]);
+      }
+    });
+  }
+
+  it("delegat og modellbetjent kall nektes; eieren fra signert flate får lov", async () => {
+    await seedException();
+    expect((await clearRule(wire(), idFor(OWNER, TENANT_A, { delegation_id: "del-1" }))).ok).toBe(false);
+    expect(reasonOf(await clearRule(wire(), owner, { servingModel: { provider: "ollama", model: "m" } }))).toContain("widening_refused:model_origin");
+    await expect(newEngine().clearAutonomyPolicy(TENANT_A, "personal", "home", OWNER, { rule: DOOR }, idFor(OWNER, TENANT_A, { delegation_id: "del-1" }))).rejects.toThrow("widening_refused:delegated_identity");
+    await expect(newEngine().clearAutonomyPolicy(TENANT_A, "personal", "home", OWNER, { rule: DOOR })).rejects.toThrow("widening_refused:identity_missing");
+    expect(await scopes()).toEqual(["*", `rule:${DOOR}`]);
+    const ok = await clearRule(wire(), owner);
+    expect(ok, reasonOf(ok)).toMatchObject({ ok: true, data: { removed_scopes: [`rule:${DOOR}`] } });
+    expect(await scopes()).toEqual(["*"]);
+  });
+
+  it("uten håndhevet kanalbinding kreves ikke step-up, men fortsatt eier og ikke modell", async () => {
+    await seedException();
+    const loose = newEngine({ stepUpForWidening: false });
+    await expect(loose.clearAutonomyPolicy(TENANT_A, "personal", "home", OWNER, { rule: DOOR }, idFor(MEMBER, TENANT_A))).rejects.toThrow("widening_refused:identity_mismatch");
+    expect(await loose.clearAutonomyPolicy(TENANT_A, "personal", "home", OWNER, { rule: DOOR }, idFor(OWNER, TENANT_A, { channel: "voice", auth_strength: "active" }))).toBe(true);
+    expect(await scopes()).toEqual(["*"]);
+  });
+
+  it("innsnevrende fjerning og domenebredt tilbakekall nektes aldri", async () => {
+    await scopedDelete("home");
+    const broad = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup() };
+    expect((await set(wire(), { ...broad, enabled: false })).ok).toBe(true);
+    expect((await set(wire(), { ...broad, rule: DOOR })).ok).toBe(true);
+    const voice = idFor(OWNER, TENANT_A, { channel: "voice" });
+    expect((await clearRule(wire(), voice)).ok).toBe(true);
+    expect(await scopes()).toEqual(["*"]);
+    await seedException();
+    const all = await wire().gateway.execute({ identity: voice, tool_id: "situations", action: "clear_autonomy_policy", parameters: { domain: "home" } });
+    expect(all, reasonOf(all)).toMatchObject({ ok: true, data: { removed: true } });
+    expect(await scopes()).toEqual([]);
+  });
+
+  it("et UTLØPT unntak er også uvirksomt: å fjerne det slipper den brede løs og krever samme myndighet", async () => {
+    await scopedDelete("home");
+    const broad = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup() };
+    expect((await set(wire(), broad)).ok).toBe(true);
+    expect((await set(wire(), { ...broad, rule: DOOR, expires_at: EXPIRES })).ok).toBe(true);
+    await db.adminPool.query("UPDATE situation_autonomy_policies SET expires_at = now() - interval '1 hour' WHERE domain = 'home' AND scope_key <> '*'");
+    expect(reasonOf(await clearRule(wire(), idFor(OWNER, TENANT_A, { channel: "voice" })))).toContain("widening_refused:");
+    expect(await scopes()).toEqual(["*", `rule:${DOOR}`]);
+    expect((await clearRule(wire(), owner)).ok).toBe(true);
+    await scopedDelete("home");
+  });
+
+  it("en utløpt bred binding er et tak: å fjerne en smalere rad under den utvider ingenting og nektes aldri", async () => {
+    await scopedDelete("home");
+    const broad = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup(), expires_at: EXPIRES };
+    expect((await set(wire(), broad)).ok).toBe(true);
+    expect((await set(wire(), { ...broad, rule: DOOR, parameters: followup(TENANT_A, "annen") })).ok).toBe(true);
+    await db.adminPool.query("UPDATE situation_autonomy_policies SET expires_at = now() - interval '1 hour' WHERE domain = 'home' AND scope_key = '*'");
+    const r = await clearRule(wire(), idFor(OWNER, TENANT_A, { channel: "voice" }));
+    expect(r.ok, reasonOf(r)).toBe(true);
+    expect(await scopes()).toEqual(["*"]);
+    await scopedDelete("home");
+  });
+
+  it("høyere døgntak eller senere utløp ved fallet tilbake til den brede er også en utvidelse", async () => {
+    await scopedDelete("home");
+    const broad = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup() };
+    const voice = idFor(OWNER, TENANT_A, { channel: "voice" });
+    for (const [label, over] of [["lavere tak", { max_acts_per_day: 1 }], ["tidligere utløp", { expires_at: EXPIRES }]] as const) {
+      await scopedDelete("home");
+      expect((await set(wire(), broad)).ok).toBe(true);
+      expect((await set(wire(), { ...broad, rule: DOOR, ...over })).ok).toBe(true);
+      expect(reasonOf(await clearRule(wire(), voice)), label).toContain("widening_refused:");
+    }
+    // forbruket teller: unntaket har brukt opp dagens kvote, den brede har alt igjen
+    await scopedDelete("home");
+    expect((await set(wire(), broad)).ok).toBe(true);
+    expect((await set(wire(), { ...broad, rule: DOOR })).ok).toBe(true);
+    await db.adminPool.query("UPDATE situation_autonomy_policies SET acts_in_window = 4, acts_window_start = (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') WHERE domain = 'home' AND scope_key <> '*'");
+    expect(reasonOf(await clearRule(wire(), voice))).toContain("widening_refused:");
+    // et forbruk fra et tidligere døgn teller ikke
+    await db.adminPool.query("UPDATE situation_autonomy_policies SET acts_window_start = now() - interval '3 days' WHERE domain = 'home' AND scope_key <> '*'");
+    expect((await clearRule(wire(), voice)).ok).toBe(true);
+    await scopedDelete("home");
+  });
+});
+
+describe("tilbakelesing: egen lesevei og «skrevet, ikke verifisert»", () => {
+  const grant = (domain: string): Record<string, JsonValue> => ({ domain, tool_id: "business", action: "create_followup", parameters: followup() });
+
+  it("lesefeil FØR skrivingen: ingenting skrives. Lesefeil ETTER: skrivingen står og svaret sier «skrevet, ikke verifisert», aldri «feilet»", async () => {
+    const engine = newEngine();
+    const reads = (failing: number) => {
+      let n = 0;
+      return async (identity: IdentityContext) => { n += 1; if (n === failing) throw new Error("db_down"); return readsVia(engine)(identity); };
+    };
+    const before = await set(wire({ engine, serviceOptions: { readAutonomyBindings: reads(1) } }), grant("ag-les-for"));
+    expect(reasonOf(before)).toContain("before_image_unreadable:read_failed");
+    await untouched("ag-les-for");
+    const after = await set(wire({ engine, serviceOptions: { readAutonomyBindings: reads(2) } }), grant("ag-les-etter"));
+    expect(after, reasonOf(after)).toMatchObject({ ok: true, data: { verified: false, unverified_reason: "readback_unreadable:read_failed", scope_key: "*" } });
+    expect(JSON.stringify((after as { data: unknown }).data)).not.toContain("parameters");
+    expect(await rowsOf("ag-les-etter")).toHaveLength(1);
+    expect((await revoke(wire(), "ag-les-etter")).ok).toBe(true);
+    const back = await restore(wire({ engine, serviceOptions: { readAutonomyBindings: reads(1) } }), "ag-les-etter");
+    expect(back, reasonOf(back)).toMatchObject({ ok: true, data: { restored: true, verified: false, unverified_reason: "readback_unreadable:read_failed" } });
+    expect(await rowsOf("ag-les-etter")).toHaveLength(1);
+  });
+
+  it("verifisert tilbakelesing; og den deler ikke rate-grense med eierens egne list-kall", async () => {
+    const list = (w: Wired) => w.gateway.execute({ identity: owner, tool_id: "situations", action: "list_autonomy_policies", parameters: {} });
+    const exhaust = async (w: Wired): Promise<void> => { for (let i = 0; i < 30; i += 1) expect((await list(w)).ok, `kall ${i + 1}`).toBe(true); expect(reasonOf(await list(w))).toBe("rate_limited"); };
+    const engine = newEngine();
+    const own = wire({ engine, serviceOptions: { readAutonomyBindings: readsVia(engine) } });
+    await exhaust(own);
+    expect(await set(own, grant("ag-grense"))).toMatchObject({ ok: true, data: { verified: true } });
+    const shared = wire();
+    await exhaust(shared);
+    expect(reasonOf(await set(shared, grant("ag-grense-delt")))).toContain("before_image_unreadable:rate_limited");
+    await untouched("ag-grense-delt");
+  });
+});
+
+describe("domenenavn med blanktegn eller kontrolltegn", () => {
+  const bad = ["ag bad", "ag-bad ", "ag-bad\t", `ag-bad${String.fromCodePoint(0x200b)}`];
+
+  it("avslås i skjema og motor (innvilgelse, gjenoppretting og pause); oppheving av pause nektes aldri på navnet", async () => {
+    const w = wire();
+    const pauses = new DomainPauseRegistry(db.appPool, { owner_person_id: OWNER });
+    for (const domain of bad) {
+      const label = JSON.stringify(domain);
+      expect(reasonOf(await set(w, { domain, tool_id: "business", action: "create_followup", parameters: followup() })), label).toBe("invalid_parameters");
+      expect(reasonOf(await restore(w, domain)), label).toBe("invalid_parameters");
+      expect(reasonOf(await w.gateway.execute({ identity: owner, tool_id: "situations", action: "set_autonomy_policy", parameters: { domain, tool_id: "business", action: "create_followup", parameters: followup() } })), label).toBe("invalid_parameters");
+      expect(reasonOf(await w.gateway.execute({ identity: owner, tool_id: "situations", action: "restore_autonomy_policy", parameters: { domain } })), label).toBe("invalid_parameters");
+      expect(reasonOf(await w.gateway.execute({ identity: owner, tool_id: "executive", action: "pause_domain", parameters: { domain, reason: "r" } })), label).toBe("invalid_parameters");
+      expect(reasonOf(await w.gateway.execute({ identity: owner, tool_id: "situations", action: "pause_domain", parameters: { domain, reason: "r" } })), label).toBe("invalid_parameters");
+      await expect(newEngine().setAutonomyPolicy(TENANT_A, "personal", { domain, tool_id: "business", action: "create_followup", parameters: followup() }, OWNER, owner), label).rejects.toThrow("invalid_domain_name");
+      await expect(newEngine().restoreAutonomyPolicies(TENANT_A, "personal", domain, OWNER, owner), label).rejects.toThrow("invalid_domain_name");
+      await expect(pauses.pauseDurable(domain, "r", OWNER), label).rejects.toThrow("invalid_domain_name");
+      await pauses.unpauseDurable(domain, OWNER);
+      await untouched(domain);
+    }
+  });
+});
+
+describe("kontrollsenteret tåler gamle rader med ugyldig domenenavn", () => {
+  const report = async (w: Wired): Promise<ControlCenterReport> => {
+    const center = createAuthorityCenter({
+      pool: db.appPool, env: {}, authority, toolGateway: w.gateway, autonomyRevoke: true, autonomyRestore: true,
+      ownerControls: { listFrozenConnectorsDurable: async () => [], listRevokedCredentialsDurable: async () => [] }, killSwitch: { currentStateDurable: async () => null }
+    });
+    const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => new Date() });
+    registry.register(center);
+    return (await registry.report("authority", owner)) as ControlCenterReport;
+  };
+  const BAD = "ag-rar ";
+  const BAD_ELSEWHERE = "ag-rar annet rom";
+  const BAD_LONG = `ag-lang-${"x".repeat(100)}`;
+  const seed = (domain: string, space: string): Promise<unknown> =>
+    db.adminPool.query("INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, scope_key, tool_id, action, parameters, actor_person_id) VALUES ($1, $2, $3, '*', 'telegram', 'notify', '{\"message\":\"m\"}', $4)", [TENANT_A, space, domain, OWNER]);
+
+  it("raden vises som eget varsel med en knapp som fjerner den; kill switch-knappen står; tilbakekalte og pausede domener med ugyldig navn velter ikke siden", async () => {
+    await seed(BAD, "personal");
+    // ingen knapp for det senteret ikke kan fjerne: en rad i et annet rom enn øktas, og et navn som er for langt for verktøyet
+    await seed(BAD_ELSEWHERE, "business");
+    await seed(BAD_LONG, "personal");
+    await fakeRevocation("ag-rar tilbakekalt", [image()]);
+    await db.adminPool.query("INSERT INTO situation_domain_pauses (domain, reason, paused_by) VALUES ($1, 'r', $2)", ["ag-rar pause ", OWNER]);
+    try {
+      const first = await report(wire());
+      expect(first.sections.map((s) => s.id)).toEqual(expect.arrayContaining(["autonomy", "switches", "pauses"]));
+      expect(first.actions.some((a) => a.id === "authority.kill_switch.activate")).toBe(true);
+      const autonomy = first.sections.find((s) => s.id === "autonomy")!;
+      const odd = autonomy.items.filter((i) => i.id.startsWith("odd_domain:"));
+      expect(odd.map((i) => i.label).sort()).toEqual([`Ugyldig domenenavn (business): ag-rar<U+0020>annet<U+0020>rom`, `Ugyldig domenenavn (personal): ag-lang-${"x".repeat(52)}…`, "Ugyldig domenenavn (personal): ag-rar<U+0020>"].sort());
+      expect(odd.every((i) => i.status === "WARN")).toBe(true);
+      expect(autonomy.summary_no).toContain("ugyldig navn");
+      // radene med ugyldig navn står KUN som varsler, aldri som vanlige bindingsrader (med en id utledet av det rå navnet)
+      expect(autonomy.items.filter((i) => !i.id.startsWith("odd_domain:")).filter((i) => /ag-rar|ag-lang/.test(`${i.id} ${i.label}`))).toEqual([]);
+      expect(first.actions.some((a) => a.id.startsWith("authority.restore_autonomy:") && a.id.includes("ag-rar"))).toBe(false);
+      expect(first.actions.find((a) => a.id === "authority.resume_odd:1")).toMatchObject({ body: { action: "resume_domain", parameters: { domain: "ag-rar pause " } } });
+      const removals = first.actions.filter((a) => a.id.startsWith("authority.revoke_autonomy_odd:"));
+      expect(removals).toHaveLength(1);
+      const remove = removals[0]!;
+      expect(remove.body).toEqual({ action: "revoke_autonomy_binding", parameters: { domain: BAD } });
+      const w = wire();
+      const gone = await w.gateway.execute({ identity: owner, tool_id: "executive", action: "revoke_autonomy_binding", parameters: remove.body["parameters"] as Record<string, JsonValue> });
+      expect(gone.ok, reasonOf(gone)).toBe(true);
+      expect((await w.gateway.execute({ identity: owner, tool_id: "executive", action: "resume_domain", parameters: { domain: "ag-rar pause " } })).ok).toBe(true);
+      const second = await report(wire());
+      expect(second.sections.find((s) => s.id === "autonomy")!.items.filter((i) => i.id.startsWith("odd_domain")).map((i) => i.label)).not.toContain("Ugyldig domenenavn (personal): ag-rar<U+0020>");
+      expect(second.actions.some((a) => a.id.startsWith("authority.resume_odd") || a.id.startsWith("authority.revoke_autonomy_odd"))).toBe(false);
+    } finally {
+      await db.adminPool.query("DELETE FROM situation_autonomy_policies WHERE domain = ANY($1::text[])", [[BAD, BAD_ELSEWHERE, BAD_LONG]]);
+      await db.adminPool.query("DELETE FROM situation_domain_pauses WHERE domain LIKE 'ag-rar%'");
+    }
+  });
+});
+
+describe("gjenoppretting i kontrollsenteret lover aldri utførelse for en uvirksom binding", () => {
+  const description = async (domain: string): Promise<string> => {
+    const center = createAuthorityCenter({
+      pool: db.appPool, env: {}, authority, toolGateway: wire().gateway, autonomyRevoke: true, autonomyRestore: true,
+      ownerControls: { listFrozenConnectorsDurable: async () => [], listRevokedCredentialsDurable: async () => [] }, killSwitch: { currentStateDurable: async () => null }
+    });
+    const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => new Date() });
+    registry.register(center);
+    const r = (await registry.report("authority", owner)) as ControlCenterReport;
+    return r.actions.find((a) => a.id === `authority.restore_autonomy:personal:${domain}`)!.description_no;
+  };
+  const PROMISE = "Jarvis utfører deretter handlingene selv igjen.";
+
+  it("aktiv: lover utførelse. Avslått, utløpt eller pauset: sier at ingenting utføres av seg selv; delvis: sier hvor mange som forblir uvirksomme", async () => {
+    await fakeRevocation("ag-tekst-aktiv", [image()]);
+    expect(await description("ag-tekst-aktiv")).toContain(PROMISE);
+    await fakeRevocation("ag-tekst-av", [image({ enabled: false })]);
+    await fakeRevocation("ag-tekst-utlopt", [image({ expires_at: "2020-01-01T00:00:00.000Z" })]);
+    for (const domain of ["ag-tekst-av", "ag-tekst-utlopt"]) {
+      const text = await description(domain);
+      expect(text, domain).not.toContain(PROMISE);
+      expect(text, domain).toContain("utfører ingenting selv før");
+    }
+    await fakeRevocation("home", [image(), image({ scope_key: `rule:${DOOR}`, enabled: false })]);
+    await scopedDelete("home");
+    expect(await description("home")).toContain("1 av 2 er av eller utløpt");
+    // en avslått BRED binding er taket: heller ikke den smale, påslåtte regelbindingen virker da
+    await fakeRevocation("home", [image({ enabled: false }), image({ scope_key: `rule:${DOOR}` })]);
+    const ceiling = await description("home");
+    expect(ceiling).toContain("utfører ingenting selv før");
+    expect(ceiling).not.toContain(PROMISE);
+    await fakeRevocation("ag-tekst-pause", [image()]);
+    const pauses = new DomainPauseRegistry(db.appPool, { owner_person_id: OWNER });
+    await pauses.pauseDurable("ag-tekst-pause", "r", OWNER);
+    try {
+      const text = await description("ag-tekst-pause");
+      expect(text).toContain("pauset");
+      expect(text).not.toContain(PROMISE);
+    } finally {
+      await pauses.unpauseDurable("ag-tekst-pause", OWNER);
+    }
+  });
+});
+
+describe("senterets liste over tilbakekalte domener: kun egne (ikke health), kun gjenopprettbare får knapp, 90 dagers vindu", () => {
+  const view = async (identity: IdentityContext): Promise<ControlCenterReport> => {
+    const center = createAuthorityCenter({
+      pool: db.appPool, env: {}, authority, toolGateway: wire().gateway, autonomyRevoke: true, autonomyRestore: true,
+      ownerControls: { listFrozenConnectorsDurable: async () => [], listRevokedCredentialsDurable: async () => [] }, killSwitch: { currentStateDurable: async () => null }
+    });
+    const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => new Date() });
+    registry.register(center);
+    return (await registry.report("authority", identity)) as ControlCenterReport;
+  };
+  const restoreButton = (r: ControlCenterReport, domain: string): boolean => r.actions.some((a) => a.id.startsWith("authority.restore_autonomy:") && a.id.endsWith(`:${domain}`));
+  const item = (r: ControlCenterReport, domain: string): string | undefined =>
+    r.sections.find((s) => s.id === "autonomy")!.items.find((i) => i.id.startsWith("revoked:") && i.id.endsWith(`:${domain}`))?.detail_no;
+
+  it("ufullstendig bilde: rad uten knapp; et tilbakekall eldre enn 90 dager listes ikke (men kan gjenopprettes med et direkte kall); et tilbakekall i health-rommet vises aldri fra en health-økt", async () => {
+    await fakeRevocation("ag-vis-ufullstendig", [image({ parameters_digest: "0".repeat(64) })]);
+    await fakeRevocation("ag-vis-gammel", [image()], { ageDays: 100 });
+    await fakeRevocation("ag-vis-helse", [image()], { space: "health" });
+    await fakeRevocation("ag-vis-fersk", [image()]);
+    const mine = await view(owner);
+    expect(item(mine, "ag-vis-ufullstendig")).toContain("Kan IKKE gjenopprettes");
+    expect(restoreButton(mine, "ag-vis-ufullstendig")).toBe(false);
+    expect(restoreButton(mine, "ag-vis-fersk")).toBe(true);
+    expect(item(mine, "ag-vis-gammel")).toBeUndefined();
+    expect((await restore(wire(), "ag-vis-gammel")).ok).toBe(true);
+    // og gjenopprettingen leser kun eget rom
+    expect(reasonOf(await restore(wire(), "ag-vis-helse"))).toContain("nothing_to_restore");
+    const health = await view(idFor(OWNER, TENANT_A, { memory_space_id: "health" }));
+    expect(health.sections.map((s) => s.id)).toContain("autonomy");
+    expect(health.actions.some((a) => a.id.startsWith("authority.restore_autonomy:"))).toBe(false);
+  });
+});
+
+describe("registreringen: gjenoppretting tilbys kun når grant-verktøyene er koblet OG tilbakekallet er på", () => {
+  const entries = async (env: Record<string, string>, autonomyRestore: boolean | undefined): Promise<number> => {
+    const w = wire();
+    const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => new Date() });
+    registerControlCenters(registry, {
+      pool: db.appPool, env, authority, toolGateway: w.gateway, ...(autonomyRestore === undefined ? {} : { autonomyRestore }),
+      ownerControls: { listFrozenConnectorsDurable: async () => [], listRevokedCredentialsDurable: async () => [] }, killSwitch: { currentStateDurable: async () => null }
+    } as never);
+    const r = (await registry.report("authority", owner)) as ControlCenterReport;
+    return r.actions.filter((a) => a.id.startsWith("authority.restore_autonomy:")).length;
+  };
+
+  it("de fire kombinasjonene", async () => {
+    await fakeRevocation("ag-registrering", [image()]);
+    const revokeOn = { JARVIS_CONTROL_AUTONOMY_REVOKE: "on" };
+    expect(await entries(revokeOn, true)).toBeGreaterThan(0);
+    expect(await entries(revokeOn, undefined)).toBe(0);
+    expect(await entries(revokeOn, false)).toBe(0);
+    expect(await entries({}, true)).toBe(0);
   });
 });

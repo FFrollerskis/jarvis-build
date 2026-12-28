@@ -10,7 +10,8 @@ import {
  * ekte Postgres (RLS), ekte situasjonsløper (15 s) og ekte Telegram-kall mot faken. Bindingene opprettes og gjenopprettes gjennom eier-flaten (`/executive/mutate`).
  *
  * Forutsetninger satt som databaseadministrator: situasjonene i stadiet `suggest` (nås ellers bare fra hjemmesignaler, ingen HA-fake, eller de daglige sveipene) og tenant B sin binding (B har ingen eier-vei,
- * se den negative testen). Utvalget, kravet om binding, kallet gjennom verktøyporten, tilbakekallingen, gjenopprettingen og revisjonssporet går hele den ekte veien.
+ * se den negative testen). Utvalget, kravet om binding, kallet gjennom verktøyporten, tilbakekallingen, gjenopprettingen og revisjonssporet går hele den ekte veien. En negativ test skriver dessuten en rad med blanktegn
+ * i domenenavnet utenom applikasjonen (slik en rad fra før navneregelen kunne se ut) og viser at Autoritet-senteret tåler den.
  *
  * Domenet `sys-po07-behold` beholder bindingen sin og viser at løperen fortsatt handler etter tilbakekallingen, så «ingen handling» i det andre domenet ikke er tomt.
  */
@@ -239,6 +240,36 @@ describe(`${flow.id} autonomi: gi, utføre, tilbakekalle, gjenopprette og gi på
     expect([sent(MARK_BROAD), sent(MARK_RULE), sent(MARK_B)]).toEqual([2, 0, 0]);
     expect((await situation(next))["act_result"]).toBe("succeeded");
   }, 90_000);
+
+  flow.negative("et domenenavn med blanktegn avslås på eier-flaten, og en slik rad som alt er skrevet tar ikke ned Autoritet-senteret; den fjernes fra senteret", async () => {
+    const odd = `${REVOKED} `;
+    const before = await scopes(owner);
+    for (const res of [await give(web, odd, "x"), await restore(web, odd), await mutate(web, "pause_domain", { domain: odd, reason: "r" })]) {
+      expect([res.status, res.body]).toEqual([403, { error: "tool_denied", reason: "invalid_parameters" }]);
+    }
+    expect(await scopes(owner)).toEqual(before);
+
+    // En rad skrevet før regelen fantes (her: utenom applikasjonen). `REVOKED` har bindinger, så uten skillet ville to rader fått samme id.
+    await system.db.adminPool.query(
+      "INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, scope_key, tool_id, action, parameters, actor_person_id) VALUES ($1, 'business', $2, '*', 'telegram', 'notify', $3, $4)",
+      [owner.tenantId, odd, JSON.stringify({ message: "x" }), owner.personId]
+    );
+    type Report = { sections: Array<{ id: string; items: Array<{ id: string; status: string }> }>; actions: Array<{ id: string; body: { action: string; parameters: Record<string, unknown> } }> };
+    const center = async (): Promise<Report> => {
+      const res = await web.post("/control/center", { grant_token: web.grantToken, center: "authority" });
+      expect(res.status, res.text).toBe(200);
+      return (res.body as { data: { report: Report } }).data.report;
+    };
+    const report = await center();
+    expect(report.actions.map((a) => a.id)).toEqual(expect.arrayContaining(["authority.kill_switch.activate", `authority.revoke_autonomy:business:${KEPT}`, `authority.revoke_autonomy:business:${REVOKED}`]));
+    expect(report.sections.find((s) => s.id === "autonomy")!.items.find((i) => i.id === "odd_domain:1")).toMatchObject({ status: "WARN" });
+    const remove = report.actions.find((a) => a.id === "authority.revoke_autonomy_odd:1")!;
+    expect(remove.body).toEqual({ action: "revoke_autonomy_binding", parameters: { domain: odd } });
+    const gone = await mutate(web, remove.body.action, remove.body.parameters);
+    expect(gone.status, gone.text).toBe(200);
+    expect(await scopes(owner)).toEqual(before);
+    expect((await center()).sections.find((s) => s.id === "autonomy")!.items.some((i) => i.id.startsWith("odd_domain"))).toBe(false);
+  }, 60_000);
 
   flow.tenantProbe("tenant B sin binding berøres ikke av eierens tilbakekall, og ingen av dem ser den andres rader", async () => {
     expect(await scopes(tenantB)).toEqual([`${REVOKED}|*`]);
