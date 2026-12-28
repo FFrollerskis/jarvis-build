@@ -789,6 +789,16 @@ describe("porten for annonsebudsjetter (samme tak)", () => {
     before: { dayOre: 1_000n }, after: { dayOre: 1_500n }, actorPersonId: OWNER, ...extra
   });
 
+  it("taket gjelder på tvers av minneområder: annonseøkninger i ett rom og kortgrenser i et annet teller i samme sum", async () => {
+    const tenant = await freshTenant("spaces");
+    await cap(tenant, 1_000);
+    await (await port().reserve(request(tenant, { memorySpaceId: "personal", after: { dayOre: 1_600n } })))!.confirm();
+    const w = world(tenant);
+    expect(await verdictOf(submit(w, await draft(w, { day: 600 })))).toBe("payout_cap_exceeded");
+    expect(await verdictOf(submit(w, await draft(w, { day: 300 })))).toBe("ok");
+    await expect(port().reserve(request(tenant, { memorySpaceId: "home", after: { dayOre: 1_200n } }))).rejects.toMatchObject({ denyCode: "payout_cap_exceeded" });
+  });
+
   it("økningen reserveres (måned ×31), bekreftes eller frigis; ingen økning gir ingen reservasjon og krever ikke tak", async () => {
     const tenant = await freshTenant("port");
     expect(await port().reserve(request(tenant, { after: { dayOre: 900n } }))).toBeNull();
