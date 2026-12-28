@@ -4,7 +4,7 @@ import { withMemoryTransaction } from "@jarvis/memory";
 import { financeOrgActionClass, type MemorySpace } from "@jarvis/contracts";
 import { isSupportedPaymentCurrency, type SubmitChildCheck, type SubmitIntentCheck } from "@jarvis/tool-gateway";
 import { buildSubmitChildCheck, buildSubmitIntentCheck, lockAndFindUnacknowledgedDuplicate } from "./class-d-checks.ts";
-import { FinanceOrgBudgetDeniedError, assertPayoutCap, auditingPayoutCap, orgBudgetSubject, preflightOrgBudget, reportingOrgBudget, reserveAgainstOrgBudget, type FinanceOrgPort } from "./org-budget-gate.ts";
+import { FinanceOrgBudgetDeniedError, assertPayoutCap, auditingPayoutCap, orgBudgetSubject, payoutCapSubject, preflightOrgBudget, reportingOrgBudget, reserveAgainstOrgBudget, type FinanceOrgPort } from "./org-budget-gate.ts";
 import type { PayoutCandidate } from "./org-budget-store.ts";
 import { isPayoutClass, type BudgetJudgement } from "./org-budget.ts";
 import { providerAmountEchoMatches, toOreInteger } from "./ore.ts";
@@ -1760,7 +1760,7 @@ export class FinanceService {
    * "finance kill switch treatment based on existing canonical policy for
    * outgoing economic actions"), derfor SAMME nødbryter-gate.
    */
-  async submitStripeRefund(tenantId: string, memorySpace: MemorySpace, refundId: string, actorPersonId?: string): Promise<StripeRefund> {
+  async submitStripeRefund(tenantId: string, memorySpace: MemorySpace, refundId: string, actorPersonId?: string, options: Pick<SubmitPaymentIntentOptions, "correlation"> = {}): Promise<StripeRefund> {
     // Refusjonens EGEN audit-sti (byggeordrens §9 "audit trail") er raden
     // sin fulle, ALDRI-overskrevne tidsstempel-historikk (created_at/
     // submitted_at/settled_at/failed_at/cancelled_at + owner_person_id),
@@ -1774,7 +1774,7 @@ export class FinanceService {
     const isAckOrDone = (state: string): boolean => state === "provider_acknowledged" || state === "settled";
     // WP-F1 / JARVIS-019: credential-oppslaget (kan være et nettverkskall) skjer FØR transaksjonen med radlåsen; manglende credential kastes på samme sted som før.
     const credentials = await this.stripeCredentialsProvider.getCredentials(tenantId);
-    const capSubject = { tenantId, toolId: "finance_stripe", action: "submit_refund", subjectKind: "stripe_refund", subjectId: refundId, ...(actorPersonId !== undefined ? { actorPersonId } : {}) } as const;
+    const capSubject = payoutCapSubject({ tenantId, toolId: "finance_stripe", action: "submit_refund", subjectKind: "stripe_refund", subjectId: refundId }, actorPersonId, options.correlation);
     return auditingPayoutCap(this.pool, capSubject, () => this.providerCallOutsideLock<{ current: StripeRefund; amountOre: number; providerRef: string; transport: StripePaymentWriter }, StripeRefundObject, StripeRefund>(tenantId, memorySpace, {
       subjectId: refundId,
       prepare: async (client) => {
@@ -2706,12 +2706,12 @@ export class FinanceService {
   }
 
   /** Vipps sin refund-respons er, SAMME begrunnelse som capture, SYNKRON og ENDELIG - `state` settes DIREKTE til `settled` ved 2xx. */
-  async submitVippsRefund(tenantId: string, memorySpace: MemorySpace, refundId: string, actorPersonId?: string): Promise<VippsRefund> {
+  async submitVippsRefund(tenantId: string, memorySpace: MemorySpace, refundId: string, actorPersonId?: string, options: Pick<SubmitPaymentIntentOptions, "correlation"> = {}): Promise<VippsRefund> {
     // Refusjonens audit-sti er radens egen tidsstempel-historikk (se `submitStripeRefund()`); `actorPersonId` brukes kun i revisjonsraden når utbetalingsgrensen avslår.
     const isAckOrDone = (state: string): boolean => state === "provider_acknowledged" || state === "settled";
     // WP-F1 / JARVIS-019: credential-oppslaget skjer FØR transaksjonen med radlåsen; manglende credential kastes på samme sted som før.
     const credentials = await this.vippsCredentialsProvider.getCredentials(tenantId);
-    const capSubject = { tenantId, toolId: "finance_vipps", action: "submit_refund", subjectKind: "vipps_refund", subjectId: refundId, ...(actorPersonId !== undefined ? { actorPersonId } : {}) } as const;
+    const capSubject = payoutCapSubject({ tenantId, toolId: "finance_vipps", action: "submit_refund", subjectKind: "vipps_refund", subjectId: refundId }, actorPersonId, options.correlation);
     return auditingPayoutCap(this.pool, capSubject, () => this.providerCallOutsideLock<{ current: VippsRefund; amountOre: number; providerRef: string; transport: VippsPaymentWriter }, unknown, VippsRefund>(tenantId, memorySpace, {
       subjectId: refundId,
       prepare: async (client) => {

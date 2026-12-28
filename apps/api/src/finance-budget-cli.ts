@@ -249,7 +249,15 @@ function show(ctx: FinanceBudgetContext, tenant: string, current: readonly Finan
   io.out(`Org-budsjetter og utbetalingsgrenser for ${tenant} (beløp i minste enhet):`);
   if (current.length === 0) io.out("  ingen budsjett (og ingen utbetalingsgrense).");
   for (const budget of current) io.out(`  ${describeBudget(budget)}`);
-  if (!activeCaps(current).some((b) => b.period === "day")) io.out("  MERK: ingen aktiv dagsgrense (--kind payout-cap --period day): utgående betalinger nektes (fail closed).");
+  const withDay = new Set(activeCaps(current).filter((b) => b.period === "day").map((b) => b.currency));
+  if (withDay.size === 0) io.out("  MERK: ingen aktiv dagsgrense (--kind payout-cap --period day): utgående betalinger nektes (fail closed).");
+  else {
+    // WP-SYSFIX1: pr valuta. En valuta med noen annen grense (måned, pensjonert dagsgrense, vanlig budsjett) men uten aktiv dagsgrense får ellers ingen beskjed om at betalingene i den nektes.
+    const configured = new Set(current.filter((b) => b.status === "active" || b.kind === "payout_cap").map((b) => b.currency));
+    for (const currency of [...configured].filter((c) => !withDay.has(c)).sort()) {
+      io.out(`  MERK: ingen aktiv dagsgrense i ${currency} (--kind payout-cap --period day): utgående betalinger i ${currency} nektes (fail closed).`);
+    }
+  }
   io.out(`  ${MODE_NOTE}`);
   io.out("");
   return 0;
