@@ -1,0 +1,60 @@
+import type { PrimarySourceVerifier, RadarFacts, RadarPrimaryEvidence, RadarPrimaryStatus, RadarVerificationSubject } from "@jarvis/contracts";
+import type { ExaminedDocument } from "./examine.ts";
+
+/**
+ * PRIMÆRKILDE-VERIFIKATOREN (ren funksjon, ingen nettverk, ingen modell). En avhengighets-/varselpåstand (økosystem + pakke + versjon eller varsel-ID) er `verified` KUN når samme faktum finnes i et element fra en kilde
+ * merket `primary_for` økosystemet, i SAMME sveip. Ellers `unverified`. Motsier en annen kilde primærkilden (samme varsel, men andre pakker eller en annen fikset versjon) er det `mismatch` (mulig kildemanipulasjon).
+ * Ble primærkildens dokument kuttet (grenser), kan «finnes ikke» aldri tolkes som en motsigelse.
+ */
+
+const isClaim = (facts: RadarFacts): boolean => facts.ecosystem !== undefined && facts.package !== undefined && (facts.advisory_id !== undefined || facts.version !== undefined);
+
+function verifyAdvisory(facts: RadarFacts, claims: readonly RadarFacts[], truncated: boolean): RadarPrimaryStatus {
+  const advisory = claims.filter((c) => c.advisory_id === facts.advisory_id);
+  if (advisory.length === 0) return "unverified";
+  const samePackage = advisory.filter((c) => c.package === facts.package);
+  // Primærkilden kjenner varselet, men ikke for denne pakken: en motsigelse (med mindre lista var kuttet, eller primærkilden ikke oppgir pakker).
+  if (samePackage.length === 0) return truncated || !advisory.some((c) => c.package !== undefined) ? "unverified" : "mismatch";
+  if (facts.version === undefined) return "verified";
+  const versions = samePackage.map((c) => c.version).filter((v): v is string => v !== undefined);
+  if (versions.includes(facts.version)) return "verified";
+  return versions.length === 0 || truncated ? "unverified" : "mismatch";
+}
+
+export function verifyAgainstPrimary(subject: RadarVerificationSubject, evidence: readonly RadarPrimaryEvidence[]): RadarPrimaryStatus {
+  const { facts } = subject;
+  if (!isClaim(facts)) return "not_applicable";
+  // Primærkildens eget utsagn ER primærfaktumet.
+  if (subject.fromPrimary) return "verified";
+  const pool = evidence.filter((e) => e.ecosystem === facts.ecosystem);
+  if (pool.length === 0) return "unverified";
+  const claims = pool.flatMap((e) => e.claims).filter((c) => c.ecosystem === facts.ecosystem);
+  const truncated = pool.some((e) => e.truncated);
+  if (facts.advisory_id !== undefined) return verifyAdvisory(facts, claims, truncated);
+  return claims.some((c) => c.package === facts.package && c.version === facts.version) ? "verified" : "unverified";
+}
+
+export const primarySourceVerifier: PrimarySourceVerifier = Object.freeze({ verify: verifyAgainstPrimary });
+
+/** En mulighet er evidensklar KUN når påstanden er verifisert mot primærkilden. Aldri en tillatelse til noe. */
+export const radarEvidenceReady = (status: RadarPrimaryStatus): boolean => status === "verified";
+
+/** Er dokumentet primærkilde for elementets eget økosystem? */
+export const isFromPrimary = (document: ExaminedDocument, facts: RadarFacts): boolean => document.source.primaryFor !== null && facts.ecosystem === document.source.primaryFor;
+
+/**
+ * Primærbeviset i ETT sveip: per dokument fra en kilde med `primary_for`, påstandene for det økosystemet fra ikke-karantenerte elementer (og fra dokumentets egne `claims` når INGEN av elementene havnet i karantene:
+ * et primærdokument med mistenkelig innhold får ikke «vouche» utover det som er lest rent).
+ */
+export function primaryEvidence(documents: readonly ExaminedDocument[]): RadarPrimaryEvidence[] {
+  const out: RadarPrimaryEvidence[] = [];
+  for (const document of documents) {
+    const ecosystem = document.source.primaryFor;
+    if (ecosystem === null || document.parseError !== null) continue;
+    const clean = document.elements.filter((e) => !e.quarantined);
+    const claims = [...clean.map((e) => e.facts), ...(clean.length === document.elements.length ? document.claims : [])].filter((f) => f.ecosystem === ecosystem);
+    // Noe holdt i karantene kan være nettopp faktumet som mangler: da kan fraværet aldri tolkes som en motsigelse.
+    out.push({ ecosystem, claims, truncated: document.truncated || clean.length !== document.elements.length });
+  }
+  return out;
+}

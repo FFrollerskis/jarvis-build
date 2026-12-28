@@ -65,3 +65,5 @@ export * from "./learning-phases.ts";
 export * from "./outcome-ledger.ts";
 // WP-MC10 (HF3 MC-10 del a): org-bundet finansbudsjett (flagg, koder, klassifisering, budsjettform). DORMANT bak JARVIS_MC_FINANCE_ORG.
 export * from "./finance-org.ts";
+// WP-EV3 (HF2 EV-3): radarkontraktene (formater, typer, neste-steg-koder, fakta med lukkede nøkler, adapter-/verifikator-/sluk-/lese-porter). Eneste definisjon av radartypene og opportunity-faktorene. DORMANT bak JARVIS_EV_RADAR_PERSIST.
+export * from "./evolution-radar.ts";
