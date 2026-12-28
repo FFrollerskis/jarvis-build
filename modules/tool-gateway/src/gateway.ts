@@ -434,6 +434,11 @@ export interface ToolDefinition {
   reversible: boolean;
   rollback_procedure: string;
   idempotent_external: boolean;
+  /**
+   * WP-SECFIX32: `idempotent_external` styrer nøkkelkravet (WP-T1); denne sier om et LIKT kall til gir en ny effekt. `"new_effect"` = hvert kall lager noe nytt (ny rad/hendelse). `{ deduped_by }` = trygt å gjenta
+   * bare når alle de navngitte parametrene er satt (domenets egen unike nøkkel), ellers ny effekt. Utelatt = `idempotent_external` gjelder. Styrer kun sperren og automatikken etter et ukjent utfall.
+   */
+  repeat_effect?: "new_effect" | { deduped_by: readonly string[] };
   timeout_ms: number;
   rate_limit_per_minute: number;
   credential_ref: string;
@@ -667,13 +672,21 @@ export function isAcceptedButUnverifiedReason(reason: string): boolean {
   return reason.startsWith("postcondition_");
 }
 
+/** WP-SECFIX32: kan et LIKT kall til gi en ny effekt? (`idempotent_external` alene sier ikke det for interne opprettelser - se `repeat_effect`.) */
+export function repeatMakesNewEffect(definition: Pick<ToolDefinition, "idempotent_external" | "repeat_effect">, parameters: Record<string, JsonValue>): boolean {
+  if (!definition.idempotent_external) return true;
+  const repeat = definition.repeat_effect;
+  if (repeat === undefined) return false;
+  return repeat === "new_effect" || repeat.deduped_by.some((name) => typeof parameters[name] !== "string" || parameters[name] === "");
+}
+
 /**
  * WP-K (review M1) / WP-SECFIX32: en skriving (klasse B, C eller D) med uavklart transportfeil (`TimeoutError`/`AbortError`, nullstilt socket etter sending, `fetch failed`, 5xx) har UKJENT utfall: leverandøren KAN ha
- * utført den. Er den ikke idempotent hos leverandøren (`idempotent_external: false`), står raden `unverified` (aldri `failed`, ellers re-armer et samme-nøkkel-replay raden og sender POST-en en gang til). Er den
- * idempotent, svares det like ærlig «ukjent», men raden blir `failed`, så samme nøkkel trygt kan kjøres igjen. Klasse A (lesing) har ingen ledger og ingenting å ha utført.
+ * utført den. Gir et likt kall en ny effekt (`repeatMakesNewEffect`), står raden `unverified` (aldri `failed`, ellers re-armer et samme-nøkkel-replay raden og sender POST-en en gang til). Er en gjentakelse trygg,
+ * svares det like ærlig «ukjent», men raden blir `failed`, så samme nøkkel kan kjøres igjen. Klasse A (lesing) har ingen ledger og ingenting å ha utført.
  */
-function mayDuplicateOnRetry(definition: Pick<ToolDefinition, "capability_class" | "idempotent_external">): boolean {
-  return definition.capability_class !== "A" && definition.idempotent_external === false;
+function mayDuplicateOnRetry(definition: Pick<ToolDefinition, "capability_class" | "idempotent_external" | "repeat_effect">, parameters: Record<string, JsonValue>): boolean {
+  return definition.capability_class !== "A" && repeatMakesNewEffect(definition, parameters);
 }
 
 /** WP-SECFIX25: en nøstet gateway-avvisning der innerkallet kan være utført (`isUnrecordedOutcomeReason`), direkte som melding eller pakket av en wrapper, eller båret i `.reason`. */
@@ -1524,22 +1537,23 @@ export class ToolGateway {
         await stampLedgerActor(client, request.identity, corr);
         // En idempotent handling med domenets egen nøkkel blant parametrene (finans, salgsløpet) er et nøklet kall: domenet gir høyst én effekt per nøkkel, så samtidige og gjentatte kall skal ikke stoppes her.
         const domainKey = request.parameters["idempotency_key"];
-        const domainDeduped = definition.idempotent_external && typeof domainKey === "string" && domainKey !== "";
+        const newEffect = repeatMakesNewEffect(definition, request.parameters);
+        const domainDeduped = !newEffect && typeof domainKey === "string" && domainKey !== "";
         // En hemmelighetsskriving (idempotent hos leverandøren, med utelatt felt) får aldri avtrykk: avtrykket utelater nettopp verdien, så en NY verdi ville ellers sett ut som den samme skrivingen.
         const secretWrite = definition.idempotent_external && (definition.digest_exclude_parameters?.length ?? 0) > 0;
         const fingerprint = domainDeduped || secretWrite ? null : keylessFingerprint(request, definition.digest_exclude_parameters);
         const reconcile = ledgerReconcileFlagOn();
         // WP-SECFIX32: et ført, ubekreftet utfall blokkerer der en gjentakelse kan gi en ny effekt. Eieren avklarer i ledger-køen (`/tool-ledger/queue|resolve`, alltid montert), og da kan den kjøres igjen.
-        const blockUnverified = !definition.idempotent_external;
+        const blockUnverified = newEffect;
         const reserve = () => client.query(
           `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, before_state, keyless_fingerprint, keyless_block_unverified)
            VALUES ($1, $2, $3, $4, 'reserved', $5, $6, $7) ON CONFLICT DO NOTHING${returning}`,
           [tenantId, reservationKey, request.tool_id, request.action, JSON.stringify(redactFreeText(beforeState)), fingerprint, blockUnverified]
         );
         let inserted = await reserve();
-        // Uten avstemming slippes en sperre fra en IDEMPOTENT skriving (en gjentakelse er trygg) når den er eldre enn definisjonens vindu (statusen står urørt) og reservasjonen prøves igjen i samme transaksjon.
-        // WP-SECFIX32: en ikke-idempotent skriving slippes aldri av tid - den står til eieren har avklart den.
-        if (inserted.rowCount !== 1 && fingerprint !== null && !reconcile && definition.idempotent_external) {
+        // Uten avstemming slippes en sperre fra en skriving der en gjentakelse er trygg når den er eldre enn definisjonens vindu (statusen står urørt) og reservasjonen prøves igjen i samme transaksjon.
+        // WP-SECFIX32: en skriving der en gjentakelse gir en ny effekt slippes aldri av tid - den står til eieren har avklart den.
+        if (inserted.rowCount !== 1 && fingerprint !== null && !reconcile && !newEffect) {
           const released = await releaseStaleKeylessBlocks(client, tenantId, fingerprint, definition.timeout_ms);
           for (const row of released) {
             await writeAudit(client, request.identity, { ...corr,
@@ -1739,8 +1753,8 @@ export class ToolGateway {
       // WP-SECFIX25/32: et nøstet gateway-kall som kan være utført (uten bekreftelse, se `nested-outcome.ts`) gjør DETTE kallets utfall ukjent (innerhandlingen KAN være skjedd): aldri «feilet», aldri «nektet» til kalleren.
       else if (unclassified && settle(() => frame.unconfirmedWrite || isNestedUnrecorded(err, raw), false)) message = `${OUTCOME_UNKNOWN_PREFIX}:nested_call`;
       const unknown = isOutcomeUnknownMessage(message);
-      // Utledet her (transport, 5xx, nøstet) hos en idempotent handling: ukjent, men en gjentakelse med samme nøkkel er trygg og sperres ikke. Et tidsavbrudd eller en transport som selv sier «ukjent» sperrer som før.
-      failure = { message, unknown, blocks: unknown && (message === raw || mayDuplicateOnRetry(definition)) };
+      // Utledet her (transport, 5xx, nøstet) hos en handling der en gjentakelse er trygg: ukjent, men en gjentakelse med samme nøkkel sperres ikke. Et tidsavbrudd eller en transport som selv sier «ukjent» sperrer som før.
+      failure = { message, unknown, blocks: unknown && (message === raw || mayDuplicateOnRetry(definition, request.parameters)) };
       // WP-G1c (JARVIS-112 g4): et typet policy-avslag (`PolicyDeniedError`) er Jarvis' egen beslutning, ikke en leverandørfeil: connector-helsen røres ikke.
       // WP-SECFIX12 (R2): en 4xx-avvisning av selve forespørselen rører den heller ikke (`failureHealth` gir `null`); en klassifiserer som selv kaster regnes som utilgjengelig.
       const state = settle(() => isPolicyDenied(err), false) ? null : settle(() => failureHealth(err, raw), "unavailable" as const);

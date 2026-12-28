@@ -477,7 +477,8 @@ export function firstWaveTools(
       tool_id: "business", action: "create_lead", description: "Opprett/idempotent-oppdater en lead (idempotent naar source_type+source_instance_id+external_id oppgis)",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), title: z.string(), company_id: z.string().optional(), contact_id: z.string().optional(), status: z.string().optional(), source: z.string().optional(), source_type: z.string().optional(), source_instance_id: z.string().optional(), external_id: z.string().optional(), owner_person_id: z.string().optional(), idempotency_key: z.string().optional() }),
       capability_class: "B", scopes: ["business.write"], reversible: true,
-      rollback_procedure: "sett status til 'disqualified'", idempotent_external: true,
+      // WP-SECFIX32: dedup kun på kilde-trippelen (domenet bruker ikke `idempotency_key` for leads).
+      rollback_procedure: "sett status til 'disqualified'", idempotent_external: true, repeat_effect: { deduped_by: ["source_type", "source_instance_id", "external_id"] },
       timeout_ms: 10_000, rate_limit_per_minute: 30, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
       output_trust: "internal", transport: transport("business")
     },
@@ -509,7 +510,7 @@ export function firstWaveTools(
       tool_id: "business", action: "record_activity", description: "Registrer en forretningsaktivitet i tidslinjen (idempotent naar source_type+source_instance_id+external_id oppgis)",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), activity_type: z.string(), summary: z.string(), company_id: z.string().optional(), contact_id: z.string().optional(), opportunity_id: z.string().optional(), lead_id: z.string().optional(), source_type: z.string().optional(), source_instance_id: z.string().optional(), external_id: z.string().optional(), canonical_uri: z.string().optional(), owner_person_id: z.string().optional(), occurred_at: z.string().optional() }),
       capability_class: "B", scopes: ["business.write"], reversible: true,
-      rollback_procedure: "ingen automatisk angring - append-only tidslinje", idempotent_external: true,
+      rollback_procedure: "ingen automatisk angring - append-only tidslinje", idempotent_external: true, repeat_effect: { deduped_by: ["source_type", "source_instance_id", "external_id"] },
       timeout_ms: 10_000, rate_limit_per_minute: 60, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
       output_trust: "internal", transport: transport("business")
     },
@@ -526,7 +527,7 @@ export function firstWaveTools(
       tool_id: "business", action: "create_followup", description: "Opprett en oppfoelging/TODO knyttet til kunde/selskap/deal (idempotent naar idempotency_key oppgis)",
       input_schema: record({ tenant_id: z.string(), memory_space: z.string().optional(), title: z.string(), due_at: z.string(), company_id: z.string().optional(), contact_id: z.string().optional(), opportunity_id: z.string().optional(), lead_id: z.string().optional(), activity_id: z.string().optional(), reason: z.string().optional(), next_action: z.string().optional(), priority: z.string().optional(), owner_person_id: z.string().optional(), idempotency_key: z.string().optional() }),
       capability_class: "B", scopes: ["business.write"], reversible: true,
-      rollback_procedure: "avbryt oppfoelgingen (cancel_followup)", idempotent_external: true,
+      rollback_procedure: "avbryt oppfoelgingen (cancel_followup)", idempotent_external: true, repeat_effect: { deduped_by: ["idempotency_key"] },
       timeout_ms: 10_000, rate_limit_per_minute: 30, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
       output_trust: "internal", transport: transport("business"),
       // WP-G4b K1 (D-484, JARVIS-115 m): Jarvis' egen bokføring (JARVIS_CANONICAL).
@@ -2136,7 +2137,7 @@ export function firstWaveTools(
         owner_person_id: z.string().optional(), start_date: z.string(), end_date: z.string().optional()
       }),
       capability_class: "B", scopes: ["finance.write"], reversible: true, rollback_procedure: "cancel_recurring_commitment",
-      idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 30, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
+      idempotent_external: true, repeat_effect: "new_effect", timeout_ms: 10_000, rate_limit_per_minute: 30, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
       output_trust: "internal", transport: transport("finance_spend"), owner_only: true
     },
     {
@@ -2193,7 +2194,7 @@ export function firstWaveTools(
         expected_window_days: z.number().int().nonnegative().optional(), payment_intent_id: z.string().optional(), owner_person_id: z.string().optional()
       }),
       capability_class: "B", scopes: ["finance.write"], reversible: true, rollback_procedure: "cancel_procurement_item",
-      idempotent_external: true, timeout_ms: 10_000, rate_limit_per_minute: 30, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
+      idempotent_external: true, repeat_effect: "new_effect", timeout_ms: 10_000, rate_limit_per_minute: 30, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN",
       output_trust: "internal", transport: transport("finance_spend"), owner_only: true
     },
     {

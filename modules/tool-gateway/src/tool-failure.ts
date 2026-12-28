@@ -255,8 +255,11 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
     // Kategorien kan bære en kort transportkode (aldri leverandørtekst): linjeskift/kontrolltegn fjernes og lengden kuttes, så den aldri kan forfalske linjer i forklaringen til modellen.
     // eslint-disable-next-line no-control-regex
     const code = category.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 100);
+    // Et sperret gjentak (samme skriving, forrige utfall uavklart): eieren får vite hvor sperren avklares.
+    const blocked = category === "execution_in_flight_or_outcome_unknown" || category.startsWith("postcondition_unverified:tool_timeout");
     return {
-      message: `${svc}${act}: utfallet er UKJENT (${code}) - handlingen KAN ha blitt utført hos tjenesten selv om svaret uteble eller ikke kunne leses. Si det ærlig til Tobias og be ham sjekke i tjenesten; ikke kjør handlingen på nytt.`,
+      message: `${svc}${act}: utfallet er UKJENT (${code}) - handlingen KAN ha blitt utført hos tjenesten selv om svaret uteble eller ikke kunne leses. Si det ærlig til Tobias og be ham sjekke i tjenesten; ikke kjør handlingen på nytt.`
+        + (blocked ? " Et likt nytt forsøk kan være sperret til utfallet er avklart i verktøykøen (/tool-ledger): velg «utført» eller «ikke utført» der, så kan den kjøres igjen." : ""),
       retry: "never", outcome: "unknown"
     };
   }

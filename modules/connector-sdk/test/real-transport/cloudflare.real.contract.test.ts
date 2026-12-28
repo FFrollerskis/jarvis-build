@@ -19,10 +19,11 @@ import {
 
 /** Sjekker som feiler i begge moduser (id -> kittets tekst «N brudd»). */
 const COMMON_FAILURES: Record<string, string> = {
-  // To nøkler med identisk innhold gir bevisst én virkning (innholds-idempotens). Avbrudd før virkning står som ukjent utfall (D-392). 5xx-restene er handlinger definisjonen erklærer idempotente (samme sluttilstand ved gjentakelse).
+  // To nøkler med identisk innhold gir bevisst én virkning (innholds-idempotens). Avbrudd før virkning står som ukjent utfall (D-392). 5xx-restene (WP-SECFIX32: de seks handlingene definisjonen erklærer idempotente) svarer ukjent utfall,
+  // men samme nøkkel kan kjøres igjen (samme sluttilstand ved gjentakelse) - kittet regner det som en ny effekt.
   "idempotency.distinct_keys_distinct_effects": "4 brudd",
   "timeout.before_effect_applies_nothing": "8 brudd",
-  "errors.write_5xx_is_outcome_unknown": "24 brudd"
+  "errors.write_5xx_is_outcome_unknown": "12 brudd"
 };
 
 const EXPECTED_FAILURES: Record<GatewayMode, Record<string, string>> = {

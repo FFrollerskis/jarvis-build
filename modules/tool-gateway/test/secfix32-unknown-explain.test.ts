@@ -38,6 +38,13 @@ describe("forklaringens merke", () => {
   it.each(DEFINITE)("sikker feil (%s): ingen merke", (reason) => {
     expect(explainToolFailure(reason, ctx)).not.toHaveProperty("outcome");
   });
+  it.each(["execution_in_flight_or_outcome_unknown", "postcondition_unverified:tool_timeout_outcome_unknown"])("et sperret gjentak sier hvor det avklares (%s)", (reason) => {
+    expect(explainToolFailure(reason, ctx)?.message).toContain("verktøykøen (/tool-ledger)");
+  });
+  it("et første tidsavbrudd nevner ikke køen", () => {
+    expect(explainToolFailure("tool_failed:tool_timeout", ctx)?.message).not.toContain("verktøykøen");
+  });
+
   it("en ren lesing får aldri merket", () => {
     expect(explainToolFailure("tool_failed:tool_timeout", { ...ctx, read_only: true })).not.toHaveProperty("outcome");
   });

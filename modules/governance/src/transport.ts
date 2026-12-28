@@ -240,10 +240,11 @@ export function governanceToolDefinitions(transport: GovernanceTransport): ToolD
     capability_class: "A", scopes: ["governance.read"], reversible: true,
     rollback_procedure: "ingen (lesing)", idempotent_external: true, ...common
   });
+  // WP-SECFIX32: opprettelsene lager en NY rad per kall (ingen dedup) - en gjentakelse etter et ukjent utfall sperres til eieren har avklart.
   const write = (action: string, description: string, extra: z.ZodRawShape, rollback: string): ToolDefinition => ({
     tool_id: "governance", action, description, input_schema: record(extra),
     capability_class: "B", scopes: ["governance.write"], reversible: true,
-    rollback_procedure: rollback, idempotent_external: true, ...common
+    rollback_procedure: rollback, idempotent_external: true, ...(action.startsWith("create_") || action.startsWith("add_") ? { repeat_effect: "new_effect" as const } : {}), ...common
   });
   return [
     write("create_decision", "Loggfør en ny beslutning (eier eller Jarvis) med begrunnelse",

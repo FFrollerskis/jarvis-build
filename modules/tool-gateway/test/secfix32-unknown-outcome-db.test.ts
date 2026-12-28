@@ -249,6 +249,41 @@ describe("en skriving uten ført utfall sperrer til eieren har avklart", () => {
   });
 });
 
+describe("idempotent hos leverandøren, men hvert kall lager en ny rad (`repeat_effect`)", () => {
+  it.each([
+    { name: "ny rad", repeat: "new_effect" as const, parameters: { n: 1 }, blocked: true },
+    { name: "egen dedup-nøkkel mangler", repeat: { deduped_by: ["ref"] }, parameters: { n: 1 }, blocked: true },
+    { name: "egen dedup-nøkkel satt", repeat: { deduped_by: ["ref"] }, parameters: { n: 1, ref: "r-1" }, blocked: false }
+  ])("tidsavbrudd, deretter en lik skriving uten nøkkel: $name", async ({ repeat, parameters, blocked }) => {
+    const p = new Provider();
+    p.hang = true;
+    const tool = `s32-repeat-${blocked}-${typeof repeat === "string" ? repeat : "by"}`;
+    const g = gateway([def(tool, "B", p, { idempotent_external: true, repeat_effect: repeat })]);
+    expect(await run(g, tool, parameters)).toEqual({ ok: false, reason: "tool_failed:tool_timeout" });
+    p.hang = false;
+    const second = await run(g, tool, parameters);
+    expect(second.ok).toBe(!blocked);
+    expect(p.effects).toBe(blocked ? 1 : 2);
+  });
+
+  it("et brudd etter sending gir `failed` (samme nøkkel kan kjøres igjen) bare når en gjentakelse er trygg", async () => {
+    const p = new Provider();
+    p.throws = () => Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("reset"), { code: "ECONNRESET" }) });
+    const g = gateway([
+      def("s32-repeat-new", "B", p, { idempotent_external: true, repeat_effect: "new_effect" }),
+      def("s32-repeat-safe", "B", p, { idempotent_external: true })
+    ]);
+    await run(g, "s32-repeat-new", { n: 1 }, "k-new");
+    await run(g, "s32-repeat-safe", { n: 1 }, "k-safe");
+    expect((await rows("s32-repeat-new"))[0]).toMatchObject({ status: "unverified" });
+    expect((await rows("s32-repeat-safe"))[0]).toMatchObject({ status: "failed" });
+    p.throws = undefined;
+    expect(await run(g, "s32-repeat-new", { n: 1 }, "k-new")).toMatchObject({ ok: false });
+    expect(await run(g, "s32-repeat-safe", { n: 1 }, "k-safe")).toMatchObject({ ok: true });
+    expect(p.effects).toBe(3);
+  });
+});
+
 describe("et nøstet kall med ukjent utfall gjør det ytre utfallet ukjent", () => {
   it.each([false, true])("ytre skriving (idempotent: %s)", async (idem) => {
     const inner = new Provider();

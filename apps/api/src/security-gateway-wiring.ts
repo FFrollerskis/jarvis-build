@@ -4,7 +4,7 @@ import type { ClassDPipelineOptions, CredentialBinding } from "@jarvis/tool-gate
 /**
  * Del 3 (JARVIS-003/005/013/043): den HÅRDE klasse D-pipelinen (nøkkel + full kjede + out-of-band-varsler; varsleren bindes sent) og eier-bindingen av eier-tilkoblede
  * leverandør-credentials (den autentiserte eieren i eierens tenant), satt ETT beskyttet sted for begge prosessene (api og worker, uten atferdsendring).
- * Kallerne sprer resultatet SIST i opsjonene til `ToolGateway`, så ingen senere oppføring kan erstatte noen av de to.
+ * Kallerne sprer resultatet SIST i opsjonene til `ToolGateway`, så ingen senere oppføring kan erstatte noen av dem.
  */
 export function securityGatewayOptions(input: {
   /** `authorityV2.classD`: organisasjon/mål/beløp i eier-varselet (kun `enforce`; `{}` ellers = varselet er ordrett som før). */
