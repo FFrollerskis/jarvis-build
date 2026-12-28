@@ -858,14 +858,17 @@ export class CardService {
     return legacy === null ? null : minFrames(legacy, history.frames);
   }
 
-  /** `requested_*` bærer bare bekreftede eller strengere verdier: kortet er sendt inn, og ingen endring fra før pakken (eller mens innsendingen pågikk) ligger etter. */
+  /**
+   * `requested_*` bærer bare bekreftede eller strengere verdier: kortet er sendt inn, og ingen endring fra før pakken (eller mens innsendingen pågikk) ligger etter.
+   * `submitted_at` overskrives når leverandøren svarer, så en endring fra før pakken regnes også når den ligger inntil én innsendings-lease FØR det tidspunktet (den kan være gjort under innsendingen og aldri sendt).
+   */
   private async requestedIsTrusted(client: pg.PoolClient, tenantId: string, card: ProviderCard): Promise<boolean> {
     if (card.submitted_at === null) return false;
     const { rows } = await client.query(
       `SELECT 1 FROM card_events e JOIN provider_cards c ON c.tenant_id = e.tenant_id AND c.card_id = e.card_id
         WHERE e.tenant_id = $1 AND e.card_id = $2 AND e.event_type = 'limits_requested'
-          AND (e.detail->>'unsent_during_submit' IS NOT NULL OR (e.detail->>'rules' IS NULL AND e.created_at >= c.submitted_at)) LIMIT 1`,
-      [tenantId, card.card_id]
+          AND (e.detail->>'unsent_during_submit' IS NOT NULL OR (e.detail->>'rules' IS NULL AND e.created_at >= c.submitted_at - make_interval(secs => $3))) LIMIT 1`,
+      [tenantId, card.card_id, SUBMIT_INFLIGHT_LEASE_MS / 1000]
     );
     return rows.length === 0;
   }

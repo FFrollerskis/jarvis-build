@@ -779,6 +779,24 @@ describe("strammere går alltid, og et ubekreftet løft blir aldri grunnlag elle
     expect(await policyRow(id)).toMatchObject({ sync_state: "applied", applied_online_enabled: false, applied_daily_limit_ore: "80" });
   });
 
+  it("en uavklart sperring sendes på nytt med neste grense-endring, så raden aldri sier «anvendt» mens kanalen står på hos leverandøren", async () => {
+    const tenant = await freshTenant("ventendesperre");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 100 });
+    await update(w, id, { requested_online_enabled: true });
+    expect(await policyRow(id)).toMatchObject({ applied_online_enabled: true });
+    failWith(w, timeout);
+    await expect(update(w, id, { requested_online_enabled: false })).rejects.toThrow();
+    succeed(w);
+    await update(w, id, { requested_daily_limit_ore: 80 });
+    expect(w.gw.scopes.at(-1)).toBe("all");
+    expect(w.gw.pushes.at(-1)).toMatchObject({ dailyLimitOre: 80, onlineEnabled: false, contactlessEnabled: true });
+    expect(await policyRow(id)).toMatchObject({ applied_online_enabled: false, sync_state: "applied" });
+    // ingenting uavklart igjen: neste grense-endring sender bare grenser
+    await update(w, id, { requested_daily_limit_ore: 70 });
+    expect(w.gw.scopes.at(-1)).toBe("limits");
+  });
+
   it("en ren kanal-endring sier ikke «anvendt» så lenge en ukjent kanal ble sendt som av mot ønsket", async () => {
     const tenant = await freshTenant("kanalulik");
     const w = world(tenant);
@@ -846,6 +864,23 @@ describe("strammere går alltid, og et ubekreftet løft blir aldri grunnlag elle
     succeed(w);
     await update(w, id, { requested_transaction_limit_ore: 40 });
     expect(await ledger(tenant)).toHaveLength(1);
+  });
+
+  it("en endring fra før pakken gjort mens innsendingen pågikk gjør ønsket policy ubrukelig som grunnlag (innsendingstidspunktet overskrives ved fullføring)", async () => {
+    const tenant = await freshTenant("underveis");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 100 });
+    await forgetLedger(tenant);
+    // Slik den gamle koden etterlot det: ønsket hevet under innsendingen (aldri sendt), hendelsen uten merke og FØR fullføringstidspunktet.
+    await admin.query("UPDATE card_spend_policies SET requested_daily_limit_ore = 10000 WHERE card_id = $1", [id]);
+    await admin.query(
+      `INSERT INTO card_events (card_event_id, tenant_id, memory_space_id, card_id, event_type, detail, created_at)
+       SELECT 'cev-underveis-' || c.card_id, c.tenant_id, c.memory_space_id, c.card_id, 'limits_requested', '{"requested":{"daily":10000}}'::jsonb, c.submitted_at - interval '5 seconds'
+         FROM provider_cards c WHERE c.card_id = $1`,
+      [id]
+    );
+    await putPayoutCap(admin, tenant, { hard: 1 });
+    expect(await verdictOf(update(w, id, { requested_daily_limit_ore: 10_000 }))).toBe("payout_cap_exceeded");
   });
 
   it("transporten kan ikke bygges ved endringen: intet sendt, reservasjonen frigis og ønsket policy står", async () => {

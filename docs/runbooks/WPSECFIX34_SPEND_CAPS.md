@@ -27,7 +27,7 @@ Hver reservasjon har to tall: økningen i døgnvinduet og økningen i månedsvin
 
 - Annonse: fersk lesing hos leverandøren rett før skrivingen. Kan den ikke leses (ingen budsjettmodus eller intet beløp), teller hele det nye.
 - Kort: det laveste av det Jarvis har satt og fått bekreftet (reservasjonene) og leverandørens ekko. Et ubekreftet utfall kan bare senke dette grunnlaget, aldri lage det.
-- Kort fra før pakken: ekkoet, ellers ønsket policy når ingen endring er forsøkt siden innsendingen, ellers **ukjent** (hele det nye teller). Det samme gjelder et felt uten ekko på et slikt kort: en grense fjernet før pakken kan fortsatt stå hos leverandøren.
+- Kort fra før pakken: ekkoet, ellers ønsket policy når ingen endring er forsøkt siden innsendingen (en endring inntil to minutter før innsendingen ble fullført regnes med), ellers **ukjent** (hele det nye teller). Det samme gjelder et felt uten ekko på et slikt kort: en grense fjernet før pakken kan fortsatt stå hos leverandøren.
 - En grense Jarvis aldri har satt er «ikke satt» (ubegrenset), ikke null kroner. Å legge til en første grense på et ubegrenset kort er derfor en innstramming (teller 0).
 
 Annonsebeløp oppgis i øre (1/100 av kontovalutaen) og regnes om til valutaens minste enhet: valutaer uten desimaler rundes opp, valutaer med tre desimaler ganges med 10. Uleselig kontovaluta nektes.
@@ -35,6 +35,7 @@ Annonsebeløp oppgis i øre (1/100 av kontovalutaen) og regnes om til valutaens 
 ## 3. Endringer på et sendt kort
 
 - Bare det eieren endrer sendes, pluss det leverandøren kjennes å ha. En ren kanal-endring sender bare sikkerhetsinnstillingene (`.../security`), en ren grense-endring bare grensene (`.../limits`).
+- En **uavklart sperring** (kanalen står på ifølge ekkoet, men er bedt slått av) sendes på nytt sammen med neste grense-endring, så raden ikke sier `applied` mens kanalen står på.
 - **Ønsket policy får et løft først når leverandøren har bekreftet det.** Et avslått eller uavklart løft blir ikke liggende og sendes aldri på nytt av en senere endring. Et sikkert avslag setter feltene tilbake; et ukjent utfall beholder den strengeste verdien.
 - En ren innstramming (lavere grense, kanal av) nektes aldri av taket eller nødbryteren.
 - Nødbryteren nekter alt som kan løsne noe hos leverandøren, sammenlignet med det Jarvis vet (ikke med det som er forsøkt).

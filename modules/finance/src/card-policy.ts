@@ -21,6 +21,8 @@ export type KnownLimits = Record<LimitKey, number | null | undefined>;
 export interface KnownPolicy {
   readonly limits: KnownLimits;
   readonly channels: Channels;
+  /** En kanal leverandøren har ekkoet på, men eieren siden har bedt om å få av: sperringen er uavklart og sendes på nytt med neste push. */
+  readonly unconfirmedBlock: boolean;
 }
 
 export const requestedLimits = (p: CardSpendPolicy): Limits => ({ transaction: p.requested_transaction_limit_ore, daily: p.requested_daily_limit_ore, weekly: p.requested_weekly_limit_ore, monthly: p.requested_monthly_limit_ore });
@@ -45,7 +47,8 @@ export function knownPolicy(policy: CardSpendPolicy, trusted: boolean): KnownPol
       if (seen !== null) return Math.min(seen, requested[k] ?? seen);
       return trusted ? requested[k] : undefined;
     }),
-    channels: byKey(CHANNEL_KEYS, (c) => (echo[c] !== null ? wanted[c] && echo[c] === true : trusted && wanted[c]))
+    channels: byKey(CHANNEL_KEYS, (c) => (echo[c] !== null ? wanted[c] && echo[c] === true : trusted && wanted[c])),
+    unconfirmedBlock: CHANNEL_KEYS.some((c) => !wanted[c] && echo[c] === true)
   };
 }
 
@@ -78,7 +81,7 @@ export function planPush(input: UpdateSpendPolicyInput, known: KnownPolicy): Pus
   };
   const channel = (c: ChannelKey): boolean => channels[c] ?? known.channels[c];
   return {
-    scope: hasLimits ? (hasChannels ? "all" : "limits") : hasChannels ? "security" : "all",
+    scope: hasLimits ? (hasChannels || known.unconfirmedBlock ? "all" : "limits") : hasChannels ? "security" : "all",
     payload: {
       transactionLimitOre: limit("transaction"), dailyLimitOre: limit("daily"), weeklyLimitOre: limit("weekly"), monthlyLimitOre: limit("monthly"),
       atmEnabled: channel("atm"), onlineEnabled: channel("online"), contactlessEnabled: channel("contactless")
