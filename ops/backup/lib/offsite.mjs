@@ -312,8 +312,8 @@ function joinRemote(remote, ...segments) {
 }
 
 /**
- * OPS2b A2: `rclone purge <remote>/<sett>` - settets katalog med innholdet. Kun et EKSAKT settnavn når hit (se `remove`). Aldri `sync`/`--delete`. NOT VERIFIED mot rclones dokumentasjon
- * (rclone.org er ikke lesbar herfra) og ikke mot en ekte rclone/leverandør.
+ * OPS2b A2: `rclone purge <remote>/<sett>` - settets katalog med innholdet. Kun et EKSAKT settnavn når hit (se `remove`). Aldri `sync`/`--delete`. Argv og exit-koder er prøvd mot ekte rclone
+ * (lokal backend, `test/wpops2b-real-tools`); NOT VERIFIED mot rclones dokumentasjon (rclone.org er ikke lesbar herfra), en leverandør eller NAS.
  */
 export function rclonePurgeArgs({ remote, setName }) {
   return ["purge", "--contimeout", "30s", "--timeout", "10m", "--retries", "3", joinRemote(remote, setName)];
@@ -357,7 +357,7 @@ class RcloneSink {
     return compareRemoteListing(prepared, parseLsjson(res.stdout));
   }
 
-  /** OPS2b A6 (kun lesing): filnavnene i hele målet (rekursivt) til nøkkelhygiene-sjekken. NOT VERIFIED mot en ekte rclone. */
+  /** OPS2b A6 (kun lesing): filnavnene i hele målet (rekursivt) til nøkkelhygiene-sjekken. Prøvd mot ekte rclone (lokal backend); NOT VERIFIED mot en leverandør. */
   async listNames() {
     const res = await this.deps.run("rclone", ["lsjson", "-R", "--no-modtime", "--no-mimetype", this.config.remote], { timeoutMs: this.config.timeoutMs });
     if (res.code === 3) return { names: [], truncated: false };
@@ -439,7 +439,7 @@ class RsyncSshSink {
     return names.sort();
   }
 
-  /** OPS2b A6 (kun lesing): filnavnene rekursivt til nøkkelhygiene-sjekken. NOT VERIFIED mot en ekte rsync/ssh. */
+  /** OPS2b A6 (kun lesing): filnavnene rekursivt til nøkkelhygiene-sjekken. Parsingen er prøvd mot ekte rsync (lokale stier); NOT VERIFIED over ssh. */
   async listNames() {
     const res = await this.deps.run("rsync", ["--list-only", "-r", "-e", this.ssh, "--timeout=60", "--", `${this.config.target.spec}/`], { timeoutMs: this.config.timeoutMs });
     this.deps.check(res, "rsync --list-only -r");
