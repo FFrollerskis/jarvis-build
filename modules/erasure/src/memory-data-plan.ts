@@ -176,7 +176,7 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
       "comms_inbound_receipts", "comms_meeting_commitments", "comms_meeting_participants", "comms_meetings", "comms_outbound_log", "comms_recipient_opt_outs",
       "consent_decisions", "consent_enforcement_events", "consent_enforcement_policies", "contract_events", "contract_obligations", "contract_versions", "contracts",
       "conversation_channel_links", "conversation_identities", "conversation_identity_merges", "experts", "finance_kill_switch",
-      "finance_procurement_items", "finance_reconciliation_findings", "finance_reconciliation_runs", "finance_recurring_commitments", "finance_spend_records",
+      "finance_payout_cap_reservations", "finance_procurement_items", "finance_reconciliation_findings", "finance_reconciliation_runs", "finance_recurring_commitments", "finance_spend_records",
       "finance_spend_sync_cursors", "finance_vendor_provider_bindings", "finance_vendors", "growth_write_journal",
       "health_retention_policies", "incident_diagnoses", "incident_evidence", "incidents", "location_retention_policies", "marketing_attributions",
       "marketing_campaign_action_recommendations", "marketing_campaign_events", "marketing_campaign_execution_commands", "marketing_campaign_observations",

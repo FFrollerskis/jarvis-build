@@ -13,6 +13,7 @@ export * from "./org-budget.ts";
 export * from "./org-budget-store.ts";
 export * from "./org-budget-gate.ts";
 export * from "./org-budget-admin.ts";
+export * from "./spend-cap.ts";
 export * from "./reconciliation-sweep.ts";
 export * from "./fiken-posting-reader.ts";
 export * from "./transport.ts";

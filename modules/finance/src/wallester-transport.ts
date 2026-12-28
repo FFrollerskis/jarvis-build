@@ -415,7 +415,14 @@ export class WallesterTransport implements WallesterGateway {
   async updateCardLimits(providerCardId: string, limits: WallesterCardLimitsInput): Promise<WallesterCardLimitsApplied> {
     const ctx: ResponseContext = { operation: "wallester.update_card_limits", mutation: true };
     const rawLimits = expectRecord(await this.request(ctx, "PATCH", `/v1/cards/${encodeURIComponent(providerCardId)}/limits`, this.mapLimitsBody(limits)), ctx, "limits_body");
-    const rawSecurity = expectRecord(await this.request(ctx, "PATCH", `/v1/cards/${encodeURIComponent(providerCardId)}/security`, this.mapSecurityBody(limits)), ctx, "security_body");
+    let rawSecurity: Record<string, unknown>;
+    try {
+      rawSecurity = expectRecord(await this.request(ctx, "PATCH", `/v1/cards/${encodeURIComponent(providerCardId)}/security`, this.mapSecurityBody(limits)), ctx, "security_body");
+    } catch (err) {
+      // WP-SECFIX34: grensene ER satt selv om kanalene feilet - kalleren må ikke frigi reservasjonen i utbetalingsgrensen.
+      if (typeof err === "object" && err !== null) (err as { limitsApplied?: boolean }).limitsApplied = true;
+      throw err;
+    }
     const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
     const bool = (v: unknown, fallback: boolean): boolean => (typeof v === "boolean" ? v : fallback);
     const applied: Omit<WallesterCardLimitsApplied, "confirmed"> = {

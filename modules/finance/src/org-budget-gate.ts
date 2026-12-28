@@ -68,17 +68,30 @@ export class FinanceOrgBudgetDeniedError extends PolicyDeniedError {
   }
 }
 
-/** Meldingene holdes under gatewayens 80 tegn (`tool_failed:` klipper der). Valutaen er trygg å vise; beløp og grense vises aldri. */
-const PAYOUT_CAP_TEXT: Readonly<Record<PayoutCapDenyCode, (currency: string) => string>> = {
-  payout_cap_missing: (currency) => `payout_cap_missing: ingen dagsgrense for ${currency} - utbetalingen er ikke sendt`,
-  payout_cap_exceeded: (currency) => `payout_cap_exceeded: utbetalingsgrensen for ${currency} er nådd - ikke sendt`,
-  payout_cap_unreadable: () => "payout_cap_unreadable: utbetalingsgrensen kan ikke leses - ikke sendt"
-};
+/** Hva et avslag gjelder, for teksten: en utbetaling, et kort eller et annonsebudsjett. */
+export type PayoutCapWording = "payout" | "card" | "ad_budget";
 
-/** WP-SECFIX28: Jarvis' eget avslag av en utbetaling (ikke en leverandørfeil: connector-helsen røres ikke). Kastes INNE i reservasjonstransaksjonen, før noe leverandørkall. */
+/** Meldingene holdes under gatewayens 80 tegn (`tool_failed:` klipper der). Valutaen er trygg å vise; beløp og grense vises aldri. */
+function payoutCapText(code: PayoutCapDenyCode, currency: string, wording: PayoutCapWording): string {
+  const payout = wording === "payout";
+  switch (code) {
+    case "payout_cap_missing":
+      return `payout_cap_missing: ingen dagsgrense for ${currency} - ${payout ? "utbetalingen er" : "endringen er"} ikke sendt`;
+    case "payout_cap_exceeded":
+      return `payout_cap_exceeded: utbetalingsgrensen for ${currency} er nådd - ${payout ? "" : "endringen "}ikke sendt`;
+    case "payout_cap_unreadable":
+      return "payout_cap_unreadable: utbetalingsgrensen kan ikke leses - ikke sendt";
+    case "payout_cap_limit_required":
+      return wording === "ad_budget" ? "payout_cap_limit_required: budsjettet har ingen ramme - ikke sendt" : "payout_cap_limit_required: sett en dag-, uke- eller månedsgrense på kortet";
+    case "payout_cap_limit_removal":
+      return "payout_cap_limit_removal: grensen kan ikke fjernes - sett et høyere tall";
+  }
+}
+
+/** WP-SECFIX28: Jarvis' eget avslag av en utbetaling eller økt ramme (ikke en leverandørfeil: connector-helsen røres ikke). Kastes INNE i reservasjonstransaksjonen, før noe leverandørkall. */
 export class FinancePayoutCapError extends PolicyDeniedError {
-  constructor(readonly denyCode: PayoutCapDenyCode, readonly currency: string) {
-    super(PAYOUT_CAP_TEXT[denyCode](currency.slice(0, 3)));
+  constructor(readonly denyCode: PayoutCapDenyCode, readonly currency: string, wording: PayoutCapWording = "payout") {
+    super(payoutCapText(denyCode, currency.slice(0, 3), wording));
     this.name = "FinancePayoutCapError";
   }
 }
@@ -86,9 +99,9 @@ export class FinancePayoutCapError extends PolicyDeniedError {
 /** Hva et avslag fra utbetalingsgrensen gjaldt (kun pekere, aldri beløp, grense, mottaker eller leverandørreferanse). */
 export interface PayoutCapSubject {
   readonly tenantId: string;
-  readonly toolId: "finance" | "finance_stripe" | "finance_vipps";
-  readonly action: "submit_payment_intent" | "submit_refund";
-  readonly subjectKind: "payment_intent" | "stripe_refund" | "vipps_refund";
+  readonly toolId: string;
+  readonly action: string;
+  readonly subjectKind: "payment_intent" | "stripe_refund" | "vipps_refund" | "card" | "ad_budget";
   readonly subjectId: string;
   readonly actorPersonId?: string;
   readonly sessionId?: string;

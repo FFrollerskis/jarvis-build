@@ -22,6 +22,7 @@ import {
   type WallesterCredentials,
   type WallesterGateway
 } from "../src/index.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 import { Gate, timeoutError } from "./wpf1-fakes.ts";
 const fixtureToken = (...parts: string[]): string => parts.join("-"); // fikstur-tokens bygges sammensatt ved kjøring (aldri en bokstavelig nøkkelform i kilden)
 
@@ -71,6 +72,7 @@ beforeAll(async () => {
   await adminPool.query("CREATE ROLE jarvis_fin2_card LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS");
   await adminPool.query("GRANT jarvis_app TO jarvis_fin2_card");
   await adminPool.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}', 'FIN2 card', 'business')`);
+  await seedPayoutCaps(adminPool, [TENANT], ["EUR"]); // WP-SECFIX34: kortets rammer er eksponering mot den samlede utbetalingsgrensen
   await adminPool.query("INSERT INTO people (person_id, display_name) VALUES ('person-fin2-owner', 'Owner FIN2') ON CONFLICT DO NOTHING");
   appPool = createPool({ ...base, user: "jarvis_fin2_card", password: "pw2" });
 }, 240_000);
@@ -88,7 +90,7 @@ function cardService(gateway: CardGateway, opts: { leaseMs?: number; credentials
   );
 }
 async function draft(cards: CardService, cardType: "virtual" | "physical" = "virtual") {
-  return cards.createCard(TENANT, "business", { idempotency_key: `card-idem-${randomUUID()}`, name: "FIN2-kort", purpose: "Test", card_type: cardType, currency: "EUR" });
+  return cards.createCard(TENANT, "business", { idempotency_key: `card-idem-${randomUUID()}`, name: "FIN2-kort", purpose: "Test", card_type: cardType, currency: "EUR", requested_monthly_limit_ore: 100_000 });
 }
 const cardRow = async (id: string) => (await adminPool.query("SELECT state, provider_card_id, submitted_at, anomaly_flags FROM provider_cards WHERE card_id = $1", [id])).rows[0] as {
   state: string; provider_card_id: string | null; submitted_at: Date | null; anomaly_flags: string[];
