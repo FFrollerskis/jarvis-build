@@ -159,7 +159,7 @@ describe("kortet viser aldri mer enn den tidligere rensingen gjorde", () => {
 
   it("en nettadresse leses også etter at noe er skjult eller innpakningen er borte: et passord med «@» vises ikke delvis", () => {
     const [first, second] = [BODY.slice(0, 8), BODY.slice(8, 18)];
-    for (const value of [`https://u:${first.slice(0, 4)}\`${first.slice(4)}@${second}@h.example.test/x`, `https://u:${first}"9@${second}@h.example.test/x`, `https://u:${first}<>@${second}@h.example.test/x`]) {
+    for (const value of [`https://u:${first.slice(0, 4)}\`${first.slice(4)}@${second}@h.example.test/x`, `https://u:${first}"9@${second}@h.example.test/x`, `https://u:${first}<>@${second}@h.example.test/x`, `https://us<>er:${first}@${second}@h.example.test/x`]) {
       const line = detailOf({ note: `se ${value} takk` });
       expect(revealed(line, second), value).toEqual([]);
       expect(revealed(line, first), value).toEqual([]);
