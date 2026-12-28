@@ -12,6 +12,7 @@ Status `WIRED` (enhetstester og systemflyten ME-02 med falske leverandører; ikk
 - **Turen** (`createTurnContext`, web og Telegram): den starter ubetrodd (`untrusted_input:pasted`), og bare teksten utenfor det innlimte går i `user_message`. Kortet sier «innlimt tekst».
 - **Utgående handlinger og oppslag:** samme regler som ellers i en ubetrodd tur. Skriving og handling krever bekreftelse; et oppslag hos en tredjepart går uten bekreftelse bare med eierens egne ord (WP-SECFIX29).
   En bakgrunnsjobb bestilles fra hurtigbanen bare når frasen står i eierens egne ord.
+- **Modellvalg:** en frase i det innlimte («bruk Claude», «bruk alle AI-ene») velger ingen modell og starter ikke AI-rådet. Fraser som gjør turen strengere (bare lokale modeller, ingen betalte, ikke noe råd) gjelder.
 - **Senere turer:** samtalen regnes som ubetrodd så lenge den innlimte meldingen er i historikkvinduet eller et svar bygget på den ligger der. «ny samtale» nullstiller.
 - **Minne:** uttrekket av en melding med innlimt innhold blir karantene (som før). `suggest_memory` kan bare bli aktivt minne når eierens egne ord dekker det; da lagres eierens egne ord. Tidligere
   meldinger sendes til uttrekket uten det innlimte, og nivået deres teller fortsatt.
