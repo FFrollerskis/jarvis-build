@@ -160,9 +160,10 @@ export interface PayoutCapRow {
 const PAYOUT_STEPS: Readonly<Record<PayoutCapPeriod, string>> = { day: "1 day", month: "1 month" };
 
 /**
- * Når en utbetaling teller: det SENESTE forsøket (første forsøk eller leasen), ellers oppgjort/avbrutt/feilet, ellers nå. Strengere enn org-budsjettet med vilje: en rad som sendes på nytt etter døgnskiftet teller i dagen den sendes.
+ * Når en utbetaling teller: det SENESTE forsøket, ellers oppgjort/avbrutt/feilet, ellers nå. `last_submit_attempt_at` overlever et ukjent utfall (som nuller `submitted_at`). Strengere enn org-budsjettet med vilje: en rad som sendes på
+ * nytt etter døgnskiftet teller i dagen den sendes, også når svaret uteblir igjen.
  */
-const payoutKeyOf = (a: string): string => `COALESCE(GREATEST(${a}.first_submit_attempt_at, ${a}.submitted_at), ${a}.settled_at, ${a}.cancelled_at, ${a}.failed_at, now())`;
+const payoutKeyOf = (a: string): string => `COALESCE(GREATEST(${a}.first_submit_attempt_at, ${a}.submitted_at, ${a}.last_submit_attempt_at), ${a}.settled_at, ${a}.cancelled_at, ${a}.failed_at, now())`;
 /** Innenfor inneværende UTC-døgn/-måned (`$4` = `day`|`month`, `$5` = steget), etter transaksjonens klokke - samme klokke som reservasjonen skriver. */
 const inPayoutWindow = (a: string): string => `${payoutKeyOf(a)} >= (date_trunc($4::text, now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
         AND ${payoutKeyOf(a)} < ((date_trunc($4::text, now() AT TIME ZONE 'UTC') + $5::interval) AT TIME ZONE 'UTC')`;
@@ -208,6 +209,12 @@ export async function spentForPayoutCap(client: pg.PoolClient, tenantId: string,
  */
 export async function judgePayoutCap(client: pg.PoolClient, tenantId: string, candidate: PayoutCandidate): Promise<PayoutCapDenyCode | null> {
   try {
+    // Låsen serialiserer bare under READ COMMITTED: ellers leses summen fra et øyeblikksbilde tatt FØR låsen, og to samtidige kunne begge slippe gjennom.
+    const level = ((await client.query("SELECT current_setting('transaction_isolation') AS level")).rows[0] as { level: string }).level;
+    if (level !== "read committed") {
+      console.error(JSON.stringify({ msg: "finance_payout_cap_isolation", level }));
+      return "payout_cap_unreadable";
+    }
     const caps = await readPayoutCaps(client, tenantId, candidate.currency);
     const spent = new Map<PayoutCapPeriod, bigint>();
     if (caps.some((cap) => cap.period === "day")) {

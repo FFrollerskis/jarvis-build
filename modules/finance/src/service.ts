@@ -4,7 +4,7 @@ import { withMemoryTransaction } from "@jarvis/memory";
 import { financeOrgActionClass, type MemorySpace } from "@jarvis/contracts";
 import { isSupportedPaymentCurrency, type SubmitChildCheck, type SubmitIntentCheck } from "@jarvis/tool-gateway";
 import { buildSubmitChildCheck, buildSubmitIntentCheck, lockAndFindUnacknowledgedDuplicate } from "./class-d-checks.ts";
-import { FinanceOrgBudgetDeniedError, assertPayoutCap, orgBudgetSubject, preflightOrgBudget, reportingOrgBudget, reserveAgainstOrgBudget, type FinanceOrgPort } from "./org-budget-gate.ts";
+import { FinanceOrgBudgetDeniedError, assertPayoutCap, auditingPayoutCap, orgBudgetSubject, preflightOrgBudget, reportingOrgBudget, reserveAgainstOrgBudget, type FinanceOrgPort } from "./org-budget-gate.ts";
 import type { PayoutCandidate } from "./org-budget-store.ts";
 import { isPayoutClass, type BudgetJudgement } from "./org-budget.ts";
 import { providerAmountEchoMatches, toOreInteger } from "./ore.ts";
@@ -587,7 +587,8 @@ export class FinanceService {
     const judgements: BudgetJudgement[] = [];
     const subject = orgBudgetSubject(tenantId, paymentIntentId, actorPersonId, options.correlation);
     let priorAttempt = false; // settes FØR reservasjonen: en senere avvisning kan da ikke slette et tidligere ubesvart forsøk
-    const outcome = await reportingOrgBudget(org, judgements, subject, () => withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client): Promise<SubmitPlan> => {
+    const capSubject = { ...subject, toolId: "finance", action: "submit_payment_intent", subjectKind: "payment_intent", subjectId: paymentIntentId } as const;
+    const outcome = await auditingPayoutCap(this.pool, capSubject, () => reportingOrgBudget(org, judgements, subject, () => withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client): Promise<SubmitPlan> => {
       const current = await readForUpdate(client, tenantId, paymentIntentId, true);
       if (!current) throw new PaymentIntentNotFoundError(paymentIntentId);
       // Leverandøren kan ikke ha endret seg siden forhåndslesingen (provider settes ved opprettelse); hvis noe likevel skurrer er credentialen vi har ikke for denne.
@@ -621,14 +622,14 @@ export class FinanceService {
         if (resuming) {
           // Fornyer leasen: en tredje samtidig innsending skal også se «pågår».
           await client.query(
-            `UPDATE payment_intents SET submitted_at = now(), updated_at = now()
+            `UPDATE payment_intents SET submitted_at = now(), last_submit_attempt_at = now(), updated_at = now()
              WHERE tenant_id = $1 AND payment_intent_id = $2 AND state = 'submitted' AND provider_ref IS NULL`,
             [tenantId, paymentIntentId]
           );
           return;
         }
         await client.query(
-          `UPDATE payment_intents SET state = 'submitted', submitted_at = now(), first_submit_attempt_at = COALESCE(first_submit_attempt_at, now()), updated_at = now()
+          `UPDATE payment_intents SET state = 'submitted', submitted_at = now(), last_submit_attempt_at = now(), first_submit_attempt_at = COALESCE(first_submit_attempt_at, now()), updated_at = now()
            WHERE tenant_id = $1 AND payment_intent_id = $2 AND state = 'draft'`,
           [tenantId, paymentIntentId]
         );
@@ -898,7 +899,7 @@ export class FinanceService {
         });
         return updated;
       });
-    }));
+    }, { isolation: "read committed" })));
     if (outcome.kind === "blocked") throw outcome.error;
     if (outcome.kind === "noop") return outcome.intent;
     return this.runSubmitPlan(tenantId, memorySpace, paymentIntentId, outcome, priorAttempt);
@@ -947,7 +948,8 @@ export class FinanceService {
       subjectId?: string;
     }
   ): Promise<Out> {
-    const prepared = await withMemoryTransaction(this.pool, tenantId, [memorySpace], steps.prepare);
+    // Reservasjonsfasen serialiserer utbetalingsgrensen med en advisory-lås: den må være READ COMMITTED uansett databasens standard.
+    const prepared = await withMemoryTransaction(this.pool, tenantId, [memorySpace], steps.prepare, { isolation: "read committed" });
     if (prepared.kind === "blocked") throw prepared.error;
     if (prepared.kind === "done") return prepared.out;
     let result: R;
@@ -995,7 +997,7 @@ export class FinanceService {
       if (verdict === "in_flight") throw new SubmitInFlightError(id);
       if (verdict === "reconcile_required") throw new AmbiguousProviderResponseError(id, "submit_outcome_unknown_reconcile_required");
       await assertCap();
-      await client.query(`UPDATE ${table} SET submitted_at = now(), updated_at = now() WHERE tenant_id = $1 AND ${idColumn} = $2 AND state = 'submitted'`, [tenantId, id]);
+      await client.query(`UPDATE ${table} SET submitted_at = now(), last_submit_attempt_at = now(), updated_at = now() WHERE tenant_id = $1 AND ${idColumn} = $2 AND state = 'submitted'`, [tenantId, id]);
       return;
     }
     if (classifyFreshSubmit(ages, true, this.submitTiming) === "reconcile_required") {
@@ -1004,7 +1006,7 @@ export class FinanceService {
     assertValidPaymentIntentTransition(currentState, "submitted");
     await assertCap();
     await client.query(
-      `UPDATE ${table} SET state = 'submitted', submitted_at = now(), first_submit_attempt_at = COALESCE(first_submit_attempt_at, now()), updated_at = now()
+      `UPDATE ${table} SET state = 'submitted', submitted_at = now(), last_submit_attempt_at = now(), first_submit_attempt_at = COALESCE(first_submit_attempt_at, now()), updated_at = now()
        WHERE tenant_id = $1 AND ${idColumn} = $2 AND state = 'draft'`,
       [tenantId, id]
     );
@@ -1020,7 +1022,7 @@ export class FinanceService {
     if (failureClass === "not_executed") {
       // `submitted_at = first_submit_attempt_at`: kun så lenge ingen senere kall har overtatt reservasjonen.
       await client.query(
-        `UPDATE ${table} SET state = 'draft', submitted_at = NULL, first_submit_attempt_at = NULL, failure_reason = $3, updated_at = now()
+        `UPDATE ${table} SET state = 'draft', submitted_at = NULL, first_submit_attempt_at = NULL, last_submit_attempt_at = NULL, failure_reason = $3, updated_at = now()
          WHERE tenant_id = $1 AND ${idColumn} = $2 AND state = 'submitted' AND submitted_at = first_submit_attempt_at${refGuard}`,
         [tenantId, id, clipRedacted(reason, 200)]
       );
@@ -1075,7 +1077,7 @@ export class FinanceService {
         await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
           // `submitted_at = first_submit_attempt_at`: kun så lenge ingen senere kall har overtatt reservasjonen.
           await client.query(
-            `UPDATE payment_intents SET state = 'draft', submitted_at = NULL, first_submit_attempt_at = NULL, updated_at = now()
+            `UPDATE payment_intents SET state = 'draft', submitted_at = NULL, first_submit_attempt_at = NULL, last_submit_attempt_at = NULL, updated_at = now()
              WHERE tenant_id = $1 AND payment_intent_id = $2 AND state = 'submitted' AND provider_ref IS NULL AND submitted_at = first_submit_attempt_at`,
             [tenantId, paymentIntentId]
           );
@@ -1766,15 +1768,14 @@ export class FinanceService {
     // `payment_intent_events`-rad (den EKSISterende event_type-CHECK-en i
     // 038_finance.sql har INGEN "refund_*"-verdi, og å legge til én ville
     // vært en spekulativ skjemaendring uten en faktisk lesende forbruker
-    // denne sliceen - D-41). `actorPersonId` er derfor BEVISST ikke brukt
-    // her ennå (samme mønster som `disableKillSwitch()` sin `void
-    // actorPersonId` over) - en fremtidig slice kan koble den til en
+    // denne sliceen - D-41). `actorPersonId` brukes kun i revisjonsraden når
+    // utbetalingsgrensen avslår - en fremtidig slice kan koble den til en
     // dedikert refusjons-hendelseslogg om behovet faktisk oppstår.
-    void actorPersonId;
     const isAckOrDone = (state: string): boolean => state === "provider_acknowledged" || state === "settled";
     // WP-F1 / JARVIS-019: credential-oppslaget (kan være et nettverkskall) skjer FØR transaksjonen med radlåsen; manglende credential kastes på samme sted som før.
     const credentials = await this.stripeCredentialsProvider.getCredentials(tenantId);
-    return this.providerCallOutsideLock<{ current: StripeRefund; amountOre: number; providerRef: string; transport: StripePaymentWriter }, StripeRefundObject, StripeRefund>(tenantId, memorySpace, {
+    const capSubject = { tenantId, toolId: "finance_stripe", action: "submit_refund", subjectKind: "stripe_refund", subjectId: refundId, ...(actorPersonId !== undefined ? { actorPersonId } : {}) } as const;
+    return auditingPayoutCap(this.pool, capSubject, () => this.providerCallOutsideLock<{ current: StripeRefund; amountOre: number; providerRef: string; transport: StripePaymentWriter }, StripeRefundObject, StripeRefund>(tenantId, memorySpace, {
       subjectId: refundId,
       prepare: async (client) => {
         const { rows: refundRows } = await client.query(`SELECT * FROM stripe_refunds WHERE tenant_id = $1 AND refund_id = $2 FOR UPDATE`, [tenantId, refundId]);
@@ -1826,7 +1827,7 @@ export class FinanceService {
       },
       onCallError: (client, _plan, failureClass, err) =>
         this.releaseChildReservation(client, "stripe_refunds", tenantId, refundId, failureClass, err instanceof Error ? err.message : String(err))
-    });
+    }));
   }
 
   /**
@@ -2706,11 +2707,12 @@ export class FinanceService {
 
   /** Vipps sin refund-respons er, SAMME begrunnelse som capture, SYNKRON og ENDELIG - `state` settes DIREKTE til `settled` ved 2xx. */
   async submitVippsRefund(tenantId: string, memorySpace: MemorySpace, refundId: string, actorPersonId?: string): Promise<VippsRefund> {
-    void actorPersonId; // SAMME begrunnelse som `submitStripeRefund()` sin `void actorPersonId` - radens egen tidsstempel-historikk ER audit-stien.
+    // Refusjonens audit-sti er radens egen tidsstempel-historikk (se `submitStripeRefund()`); `actorPersonId` brukes kun i revisjonsraden når utbetalingsgrensen avslår.
     const isAckOrDone = (state: string): boolean => state === "provider_acknowledged" || state === "settled";
     // WP-F1 / JARVIS-019: credential-oppslaget skjer FØR transaksjonen med radlåsen; manglende credential kastes på samme sted som før.
     const credentials = await this.vippsCredentialsProvider.getCredentials(tenantId);
-    return this.providerCallOutsideLock<{ current: VippsRefund; amountOre: number; providerRef: string; transport: VippsPaymentWriter }, unknown, VippsRefund>(tenantId, memorySpace, {
+    const capSubject = { tenantId, toolId: "finance_vipps", action: "submit_refund", subjectKind: "vipps_refund", subjectId: refundId, ...(actorPersonId !== undefined ? { actorPersonId } : {}) } as const;
+    return auditingPayoutCap(this.pool, capSubject, () => this.providerCallOutsideLock<{ current: VippsRefund; amountOre: number; providerRef: string; transport: VippsPaymentWriter }, unknown, VippsRefund>(tenantId, memorySpace, {
       subjectId: refundId,
       prepare: async (client) => {
         const { rows: refundRows } = await client.query(`SELECT * FROM vipps_refunds WHERE tenant_id = $1 AND refund_id = $2 FOR UPDATE`, [tenantId, refundId]);
@@ -2749,7 +2751,7 @@ export class FinanceService {
       },
       onCallError: (client, _plan, failureClass, err) =>
         this.releaseChildReservation(client, "vipps_refunds", tenantId, refundId, failureClass, err instanceof Error ? err.message : String(err))
-    });
+    }));
   }
 
   async getVippsRefund(tenantId: string, memorySpace: MemorySpace, refundId: string): Promise<VippsRefund | null> {

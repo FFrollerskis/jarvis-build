@@ -4,8 +4,16 @@
 -- aktiv DAGSGRENSE i valutaen nektes hver utgaaende betaling (fail closed). Skrives bare av eierens CLI (ops/nas/finance-budget.sh); runtime har fortsatt kun SELECT.
 -- Append-only-triggerne og versjonsvakten fra 178 gjelder uendret.
 --
+-- `last_submit_attempt_at` paa betalings-, refusjons- og capture-radene: tidspunktet for det SENESTE innsendingsforsoeket. Et ukjent utfall nuller `submitted_at` og beholder `first_submit_attempt_at`, saa uten
+-- kolonnen ville et nytt forsoek etter doegnskiftet bare telle i gaarsdagens vindu. Skrives ved hver reservasjon; nulles kun naar foerste forsoek entydig ikke ble utfoert.
+--
 -- Rollback: forover-only. Eldre kode leser ikke `kind`: en utbetalingsgrense med period 'day' er da ulesbar for org-budsjettet (nekter i enforce, fail closed). Pensjoner grensene (retire) foer en tilbakerulling.
 -- Se docs/runbooks/WPSECFIX28_PAYOUT_CAP.md.
+
+ALTER TABLE payment_intents ADD COLUMN last_submit_attempt_at timestamptz;
+ALTER TABLE stripe_refunds ADD COLUMN last_submit_attempt_at timestamptz;
+ALTER TABLE vipps_captures ADD COLUMN last_submit_attempt_at timestamptz;
+ALTER TABLE vipps_refunds ADD COLUMN last_submit_attempt_at timestamptz;
 
 ALTER TABLE finance_budgets ADD COLUMN kind text NOT NULL DEFAULT 'budget';
 ALTER TABLE finance_budgets ADD CONSTRAINT finance_budgets_kind_ck CHECK (kind IN ('budget', 'payout_cap'));

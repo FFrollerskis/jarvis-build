@@ -4,15 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { withMemoryTransaction } from "@jarvis/memory";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { ToolGateway, firstWaveTools, type ClassDNotification, type ClassDNotifier } from "@jarvis/tool-gateway";
 import {
   BankingService, FinancePayoutCapError, FinanceService, FinanceTransport, FikenCredentialsUnavailableError, NeonomicsCredentialsUnavailableError, StripeCredentialsUnavailableError,
-  VippsCredentialsUnavailableError, isPayoutClass, judgePayoutCaps,
+  VippsCredentialsUnavailableError, isPayoutClass, judgePayoutCap, judgePayoutCaps, spentForPayoutCap,
   type FikenCredentials, type NeonomicsCredentials, type PaymentIntent, type StripeCredentials, type VippsCredentials
 } from "../src/index.ts";
 import type { InitiateNeonomicsPaymentInput, NeonomicsGateway, NeonomicsPaymentObject } from "../src/neonomics-transport.ts";
@@ -29,6 +30,8 @@ let stop: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
 let poolA: pg.Pool;
 let poolB: pg.Pool;
+/** Runtime-rolle med `default_transaction_isolation = repeatable read`: grensen må holde uansett. */
+let poolRr: pg.Pool;
 
 const stripeCreds: StripeCredentials = { secretKey: "sk_test_fixture_not_real" };
 const fikenCreds: FikenCredentials = { refreshToken: "t-fixture", companySlug: "firma" };
@@ -65,6 +68,9 @@ beforeAll(async () => {
   await admin.query(`CREATE ROLE ${RT} LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS`);
   await admin.query(`GRANT jarvis_app TO ${RT}`);
   await admin.query(`ALTER ROLE ${RT} SET timezone = 'Pacific/Auckland'`);
+  await admin.query(`CREATE ROLE ${RT}_rr LOGIN PASSWORD 'pw3' NOSUPERUSER NOBYPASSRLS`);
+  await admin.query(`GRANT jarvis_app TO ${RT}_rr`);
+  await admin.query(`ALTER ROLE ${RT}_rr SET default_transaction_isolation = 'repeatable read'`);
   await admin.query(`INSERT INTO people (person_id, display_name) VALUES ('${OWNER}', 'Eier')`);
   // Treg reservasjon KUN for kappløps-tenantene: uten serialisering ville begge samtidige vurderinger ha lest før noen av dem committet.
   await admin.query(
@@ -75,13 +81,16 @@ beforeAll(async () => {
   }
   poolA = createPool({ ...base, user: RT, password: "pw2" });
   poolB = createPool({ ...base, user: RT, password: "pw2" });
+  poolRr = createPool({ ...base, user: `${RT}_rr`, password: "pw3" });
   poolA.on("error", () => undefined);
   poolB.on("error", () => undefined);
+  poolRr.on("error", () => undefined);
 }, 240_000);
 
 afterAll(async () => {
   await poolA?.end();
   await poolB?.end();
+  await poolRr?.end();
   await admin?.end();
   await stop?.();
 }, 120_000);
@@ -196,7 +205,7 @@ const dayStart = "(date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC
 const monthStart = "(date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')";
 /** Flytter radens forsøkstidspunkter (kun tidsstempler; `sent` = leasen står igjen, ellers er den utløpt som etter et ukjent utfall). */
 async function attemptedAt(table: "payment_intents" | "stripe_refunds" | "vipps_refunds", column: string, id: string, at: string, sent = true): Promise<void> {
-  await admin.query(`UPDATE ${table} SET first_submit_attempt_at = ${at}, submitted_at = ${sent ? at : "NULL"} WHERE ${column} = $1`, [id]);
+  await admin.query(`UPDATE ${table} SET first_submit_attempt_at = ${at}, last_submit_attempt_at = ${at}, submitted_at = ${sent ? at : "NULL"} WHERE ${column} = $1`, [id]);
 }
 
 describe("ren avgjørelse", () => {
@@ -402,8 +411,15 @@ describe("hva som teller: ukjent utfall ja, entydig avvisning nei", () => {
     const w = wire(tenant, { fiken });
     await putPayoutCap(admin, tenant, { hard: 1_000 });
     fiken.fail = () => http(400, "fiken_bad_request");
-    await expect(pay(w, 900)).rejects.toThrow(/fiken_bad_request/);
+    const intent = await makeIntent(w, 900);
+    await expect(send(w, intent)).rejects.toThrow(/fiken_bad_request/);
     fiken.fail = null;
+    expect(await intentRow(intent.payment_intent_id)).toMatchObject({ first_submit_attempt_at: null, last_submit_attempt_at: null });
+    const refund = await stripeRefund(w, 900);
+    w.stripe.fail = () => http(400, "stripe_bad_request");
+    await expect(sendStripeRefund(w, refund.refund_id)).rejects.toThrow(/stripe_bad_request/);
+    w.stripe.fail = null;
+    expect(await row("stripe_refunds", "refund_id", refund.refund_id)).toMatchObject({ state: "draft", first_submit_attempt_at: null, last_submit_attempt_at: null });
     expect(await verdictOf(pay(w, 1_000))).toBe("ok");
   });
 
@@ -527,6 +543,173 @@ describe("tidsvinduet: UTC-døgn og -kalendermåned", () => {
     expect(await verdictOf(sendStripeRefund(w, refund.refund_id))).toBe("ok");
     expect(await verdictOf(pay(w, 201))).toBe("payout_cap_exceeded");
     expect(await verdictOf(pay(w, 200))).toBe("ok");
+  });
+
+  it.each(["stripe", "vipps"] as const)("%s-refusjon: ukjent utfall i går, nytt forsøk i dag med ukjent utfall IGJEN: teller i dagens vindu (submitted_at er nullet)", async (provider) => {
+    const tenant = await freshTenant(`reunknown-${provider}`);
+    const w = wire(tenant, { idempotencyWindowMs: 3 * 24 * 60 * 60 * 1000 });
+    await putPayoutCap(admin, tenant, { hard: 1_000 });
+    const refund = provider === "stripe" ? await stripeRefund(w, 800) : await vippsRefund(w, 800);
+    const table = provider === "stripe" ? "stripe_refunds" : "vipps_refunds";
+    const retry = () => (provider === "stripe" ? sendStripeRefund(w, refund.refund_id) : sendVippsRefund(w, refund.refund_id));
+    const fake = provider === "stripe" ? w.stripe : w.vipps;
+    fake.fail = timeoutError;
+    await expect(retry()).rejects.toThrow(/outcome_unknown/);
+    await attemptedAt(table, "refund_id", refund.refund_id, `${dayStart} - interval '1 second'`, false);
+    await expect(retry()).rejects.toThrow(/outcome_unknown/);
+    fake.fail = null;
+    expect(await row(table, "refund_id", refund.refund_id)).toMatchObject({ state: "draft", submitted_at: null });
+    expect(await verdictOf(pay(w, 201))).toBe("payout_cap_exceeded");
+    expect(await verdictOf(pay(w, 200))).toBe("ok");
+  });
+
+  it("gjenopptakelse: en reservasjon fra i går (krasj), sendt på nytt i dag med ukjent utfall, teller i dag", async () => {
+    const tenant = await freshTenant("resume-unknown");
+    const w = wire(tenant, { idempotencyWindowMs: 3 * 24 * 60 * 60 * 1000 });
+    await putPayoutCap(admin, tenant, { hard: 1_000 });
+    const refund = await stripeRefund(w, 800);
+    await admin.query("UPDATE stripe_refunds SET state = 'submitted' WHERE refund_id = $1", [refund.refund_id]);
+    await attemptedAt("stripe_refunds", "refund_id", refund.refund_id, `${dayStart} - interval '1 second'`);
+    w.stripe.fail = timeoutError;
+    await expect(sendStripeRefund(w, refund.refund_id)).rejects.toThrow(/outcome_unknown/);
+    w.stripe.fail = null;
+    expect(await verdictOf(pay(w, 201))).toBe("payout_cap_exceeded");
+    expect(await verdictOf(pay(w, 200))).toBe("ok");
+  });
+
+  it("det samme for månedsgrensen: ukjent i forrige måned, ukjent igjen i denne teller i denne", async () => {
+    const tenant = await freshTenant("reunknown-month");
+    const w = wire(tenant, { idempotencyWindowMs: 40 * 24 * 60 * 60 * 1000 });
+    await putPayoutCap(admin, tenant, { hard: 1_000_000 });
+    await putPayoutCap(admin, tenant, { hard: 1_000, period: "month" });
+    const refund = await stripeRefund(w, 800);
+    w.stripe.fail = timeoutError;
+    await expect(sendStripeRefund(w, refund.refund_id)).rejects.toThrow(/outcome_unknown/);
+    await attemptedAt("stripe_refunds", "refund_id", refund.refund_id, `${monthStart} - interval '1 second'`, false);
+    await expect(sendStripeRefund(w, refund.refund_id)).rejects.toThrow(/outcome_unknown/);
+    w.stripe.fail = null;
+    expect(await verdictOf(pay(w, 201))).toBe("payout_cap_exceeded");
+    expect(await verdictOf(pay(w, 200))).toBe("ok");
+  });
+
+  it("en bankbetaling/Fiken-betaling med ukjent utfall sendes aldri på nytt, heller ikke etter døgnskiftet: intet nytt leverandørkall", async () => {
+    const tenant = await freshTenant("noretry");
+    const fiken = new FikenFake();
+    const w = wire(tenant, { fiken });
+    await putPayoutCap(admin, tenant, { hard: 1_000 });
+    const intent = await makeIntent(w, 800);
+    fiken.fail = timeoutError;
+    await expect(send(w, intent)).rejects.toThrow(/outcome_unknown/);
+    fiken.fail = null;
+    await attemptedAt("payment_intents", "payment_intent_id", intent.payment_intent_id, `${dayStart} - interval '1 second'`, false);
+    await expect(send(w, intent)).rejects.toThrow(/reconcile_required/);
+    expect(fiken.calls).toBe(1);
+  });
+});
+
+describe("summen er pr organisasjon", () => {
+  it("en annen tenants utbetalinger teller aldri, heller ikke for en tilkobling som går forbi RLS", async () => {
+    const a = await freshTenant("sum-a");
+    const b = await freshTenant("sum-b");
+    await putPayoutCap(admin, a, { hard: 1_000 });
+    await putPayoutCap(admin, b, { hard: 1_000 });
+    const wa = wire(a);
+    expect(await verdictOf(pay(wa, 500))).toBe("ok");
+    expect(await verdictOf(sendStripeRefund(wa, (await stripeRefund(wa, 300)).refund_id))).toBe("ok");
+    expect(await verdictOf(sendVippsRefund(wa, (await vippsRefund(wa, 200)).refund_id))).toBe("ok");
+    // Superbruker (RLS gjelder ikke): bare spørringens eget tenant-filter skiller organisasjonene.
+    const client = await admin.connect();
+    try {
+      await client.query("BEGIN");
+      for (const period of ["day", "month"] as const) {
+        expect(await spentForPayoutCap(client, b, { kind: "payment_intent", id: "ingen", amountMinor: 1n, currency: "NOK" }, period), period).toBe(0n);
+      }
+      await client.query("ROLLBACK");
+    } finally {
+      client.release();
+    }
+    expect(await verdictOf(pay(wire(b), 1_000))).toBe("ok");
+    expect(await verdictOf(pay(wa, 1))).toBe("payout_cap_exceeded");
+  });
+});
+
+describe("isolasjonsnivå: grensen holder selv om databasens standard er repeatable read", () => {
+  const settle = (promises: Array<Promise<unknown>>) => Promise.all(promises.map((p) => verdictOf(p)));
+
+  it("to samtidige betalinger og to samtidige refusjoner: nøyaktig én av hver sendes", async () => {
+    const tenant = await freshTenant("race-rr");
+    const fiken = new FikenFake();
+    const a = wire(tenant, { fiken, pool: poolRr });
+    const b = wire(tenant, { fiken, pool: poolRr });
+    await putPayoutCap(admin, tenant, { hard: 1_000 });
+    const first = await makeIntent(a, 1_000);
+    const second = await makeIntent(b, 1_000);
+    expect((await settle([send(a, first), send(b, second)])).sort()).toEqual(["ok", "payout_cap_exceeded"]);
+    expect(fiken.calls).toBe(1);
+
+    const refunds = await freshTenant("race-rr-refund");
+    const r = wire(refunds, { pool: poolRr });
+    await putPayoutCap(admin, refunds, { hard: 1_000 });
+    const one = await stripeRefund(r, 700);
+    const two = await vippsRefund(r, 700);
+    expect((await settle([sendStripeRefund(r, one.refund_id), sendVippsRefund(r, two.refund_id)])).sort()).toEqual(["ok", "payout_cap_exceeded"]);
+    expect(r.stripe.refundCalls.length + r.vipps.refundCalls.length).toBe(1);
+  });
+
+  it("vurderingen avslår en transaksjon som ikke er read committed; med eksplisitt nivå vurderes den", async () => {
+    const tenant = await freshTenant("rr-guard");
+    await putPayoutCap(admin, tenant, { hard: 1_000_000 });
+    const judge = (client: pg.PoolClient) => judgePayoutCap(client, tenant, { kind: "payment_intent", id: "ingen", amountMinor: 1n, currency: "NOK" });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      expect(await withMemoryTransaction(poolRr, tenant, ["business"], judge)).toBe("payout_cap_unreadable");
+      expect(errors.mock.calls.flat().join("\n")).toContain("finance_payout_cap_isolation");
+    } finally {
+      errors.mockRestore();
+    }
+    expect(await withMemoryTransaction(poolRr, tenant, ["business"], judge, { isolation: "read committed" })).toBeNull();
+  });
+});
+
+describe("revisjon: et avslag fra grensen etterlater spor, uten beløp", () => {
+  const capAudits = async (tenant: string) =>
+    (await admin.query("SELECT decision, reason, tool_id, action, capability_class, person_id, payload FROM audit_events WHERE tenant_id = $1 AND type = 'finance.payout_cap_denied' ORDER BY audit_id", [tenant])).rows;
+
+  it("betaling og begge refusjonstypene gir én rad pr avslag; vellykkede utbetalinger skriver ingen", async () => {
+    const tenant = await freshTenant("audit");
+    const w = wire(tenant);
+    await putPayoutCap(admin, tenant, { hard: 1_000 });
+    expect(await verdictOf(pay(w, 1_000))).toBe("ok");
+    expect(await capAudits(tenant)).toEqual([]);
+    const intent = await makeIntent(w, 1);
+    expect(await verdictOf(send(w, intent))).toBe("payout_cap_exceeded");
+    const stripe = await stripeRefund(w, 5);
+    expect(await verdictOf(sendStripeRefund(w, stripe.refund_id))).toBe("payout_cap_exceeded");
+    const vipps = await vippsRefund(w, 5);
+    expect(await verdictOf(sendVippsRefund(w, vipps.refund_id))).toBe("payout_cap_exceeded");
+    const base = { decision: "deny", reason: "payout_cap_exceeded", capability_class: "D", person_id: OWNER };
+    const payload = (subject_kind: string, subject_id: string) => ({ code: "payout_cap_exceeded", currency: "NOK", subject_kind, subject_id });
+    expect(await capAudits(tenant)).toEqual([
+      { ...base, tool_id: "finance", action: "submit_payment_intent", payload: payload("payment_intent", intent.payment_intent_id) },
+      { ...base, tool_id: "finance_stripe", action: "submit_refund", payload: payload("stripe_refund", stripe.refund_id) },
+      { ...base, tool_id: "finance_vipps", action: "submit_refund", payload: payload("vipps_refund", vipps.refund_id) }
+    ]);
+  });
+
+  it("feiler revisjonsskrivingen, er avslaget uendret og feilen logges", async () => {
+    const tenant = await freshTenant("audit-broken");
+    const w = wire(tenant);
+    const intent = await makeIntent(w, 100);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await admin.query("REVOKE INSERT ON audit_events FROM jarvis_app");
+    try {
+      expect(await verdictOf(send(w, intent))).toBe("payout_cap_missing");
+      expect(errors.mock.calls.flat().join("\n")).toContain("finance_payout_cap_audit_write_failed");
+    } finally {
+      await admin.query("GRANT INSERT ON audit_events TO jarvis_app");
+      errors.mockRestore();
+    }
+    expect(w.fiken.calls).toBe(0);
   });
 });
 

@@ -83,6 +83,45 @@ export class FinancePayoutCapError extends PolicyDeniedError {
   }
 }
 
+/** Hva et avslag fra utbetalingsgrensen gjaldt (kun pekere, aldri beløp, grense, mottaker eller leverandørreferanse). */
+export interface PayoutCapSubject {
+  readonly tenantId: string;
+  readonly toolId: "finance" | "finance_stripe" | "finance_vipps";
+  readonly action: "submit_payment_intent" | "submit_refund";
+  readonly subjectKind: "payment_intent" | "stripe_refund" | "vipps_refund";
+  readonly subjectId: string;
+  readonly actorPersonId?: string;
+  readonly sessionId?: string;
+  readonly deviceId?: string;
+}
+
+/**
+ * Kjører reservasjonen og reviderer et avslag fra utbetalingsgrensen (`finance.payout_cap_denied`) ETTER at transaksjonen er rullet tilbake, i en egen transaksjon (raden overlever). En feil i revisjonsskriveren endrer aldri avgjørelsen.
+ */
+export async function auditingPayoutCap<T>(pool: pg.Pool, subject: PayoutCapSubject, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (err instanceof FinancePayoutCapError) {
+      try {
+        await withTenantTransaction(pool, subject.tenantId, (client) =>
+          writeAudit(client, {
+            tenant_id: subject.tenantId, person_id: subject.actorPersonId ?? "system",
+            ...(subject.sessionId !== undefined ? { session_id: subject.sessionId } : {}),
+            ...(subject.deviceId !== undefined ? { device_id: subject.deviceId } : {})
+          }, {
+            type: "finance.payout_cap_denied", decision: "deny", reason: err.denyCode, tool_id: subject.toolId, action: subject.action, capability_class: "D",
+            payload: { code: err.denyCode, currency: err.currency, subject_kind: subject.subjectKind, subject_id: subject.subjectId }
+          })
+        );
+      } catch {
+        console.error(JSON.stringify({ msg: "finance_payout_cap_audit_write_failed" }));
+      }
+    }
+    throw err;
+  }
+}
+
 /**
  * WP-SECFIX28 (D-534 b): den samlede utbetalingsgrensen, AUTORITATIVT i reservasjonstransaksjonen rett før reservasjonen. Låsen holdes til commit, så to samtidige utbetalinger aldri begge slipper gjennom samme rest.
  * Kaster ved avslag (transaksjonen rulles tilbake: ingenting reserveres og ingen leverandør kalles). Ingen flagg og ingen `observe`: gjelder alle utgående betalinger.
