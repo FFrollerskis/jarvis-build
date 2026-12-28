@@ -73,7 +73,7 @@ function catalogHead(raw) {
 /** OPS2b A2: tilstandene og de LUKKEDE kodene for off-site-oppbevaring. Egen seksjon og eget kodesett: API-leserens feilkodeliste utvides ikke. */
 export const OFFSITE_RETENTION_STATES = Object.freeze(["ok", "planned", "paused", "failed", "unsupported"]);
 export const OFFSITE_RETENTION_CODES = Object.freeze([
-  "pipeline_stale", "status_unusable", "time_gap_hold", "offsite_failing", "verify_failing", "catalog_broken", "newest_remote_unverifiable",
+  "pipeline_stale", "status_unusable", "time_gap_hold", "offsite_failing", "verify_failing", "catalog_broken", "newest_remote_unverifiable", "too_few_confirmed_sets",
   "offsite_retention_list_failed", "offsite_retention_verify_failed", "offsite_retention_remove_failed", "offsite_retention_unsupported_adapter",
   "offsite_retention_config_invalid", "offsite_retention_timeout"
 ]);

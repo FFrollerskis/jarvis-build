@@ -23,9 +23,9 @@ const nameAt = (hoursBack) => `jarvis-backup-${stampOf(at(hoursBack))}`;
 const days = (n) => 24 * n;
 const names = (...list) => list.map((d) => nameAt(days(d)));
 
-/** En off-site-adapter i minnet med `remove` (alle kall registreres; ingenting slettes utenfor `state.remote`). */
-function memorySink({ remote = [] } = {}) {
-  const state = { remote: new Set(remote), lists: 0, removes: [], verifies: [], pushes: [], failPush: null, failList: false, failVerify: false, failRemove: null, hangRemove: false, release: null };
+/** En off-site-adapter i minnet med `remove` (alle kall registreres; ingenting slettes utenfor `state.remote`). `partial` = navn som bare er DELVIS lastet opp (verify avviser, push reparerer). */
+function memorySink({ remote = [], partial = [] } = {}) {
+  const state = { remote: new Set(remote), partial: new Set(partial), verification: "sha256", lists: 0, removes: [], verifies: [], verified: [], pushes: [], failPush: null, failList: false, failVerify: false, failRemove: null, hangRemove: false, release: null };
   return {
     state, adapter: "local", label: "local:fake",
     list: async () => {
@@ -37,12 +37,15 @@ function memorySink({ remote = [] } = {}) {
       if (state.failPush) throw state.failPush;
       state.pushes.push(prepared.name);
       state.remote.add(prepared.name);
-      return { verification: "sha256", files: prepared.files.length, bytes: prepared.bytes };
+      state.partial.delete(prepared.name);
+      return { verification: state.verification, files: prepared.files.length, bytes: prepared.bytes };
     },
     verify: async (prepared) => {
       state.verifies.push(prepared.name);
+      state.verified.push(prepared);
       if (state.failVerify) throw new OffsiteError("offsite_failed", "avvik");
-      return { verification: "sha256", files: prepared.files.length, bytes: prepared.bytes };
+      if (state.partial.has(prepared.name) || !state.remote.has(prepared.name)) throw new OffsiteError("offsite_verify_failed", "off-site-kopien avviker");
+      return { verification: state.verification, files: prepared.files.length, bytes: prepared.bytes };
     },
     remove: async (name) => {
       if (state.hangRemove) await new Promise((resolve) => { state.release = resolve; });
@@ -86,7 +89,7 @@ describe("OPS2b A2 konfig: av til eieren setter antall dager, `plan` til `apply`
 });
 
 describe("OPS2b A2 utvalget (ren funksjon)", () => {
-  const select = (list, more = {}) => offsiteSetsToPrune({ names: list, retainDays: 7, keepNewest: 2, nowMs: T0.getTime(), maxPerRun: 100, ...more });
+  const select = (list, more = {}) => offsiteSetsToPrune({ names: list, confirmed: new Set(list), retainDays: 7, keepNewest: 2, nowMs: T0.getTime(), maxPerRun: 100, ...more });
 
   it("eldste først; bare ekte, daterte settnavn teller; fremtidsdaterte navn er verken «nyeste» eller slettbare", () => {
     const planted = ["jarvis-backup-99999999T999999Z", `jarvis-backup-${stampOf(new Date(T0.getTime() + 30 * D))}`, "jarvis-backup-notes", "other-folder", ".incoming-x", "jarvis-backup-20260101T000000Z-copy"];
@@ -107,7 +110,7 @@ describe("OPS2b A2 utvalget (ren funksjon)", () => {
     expect(select([...names(30, 20, 10, 1, 2)], { protect: names(30) })).toEqual(names(20, 10));
     expect(select([...names(30, 1, 1), ...names(30)])).toEqual([]); // to unike nyeste = alt
     const many = names(60, 50, 40, 30, 20, 1, 2);
-    expect(offsiteSetsToPrune({ names: many, retainDays: 7, keepNewest: 2, nowMs: T0.getTime() })).toEqual(names(60, 50, 40));
+    expect(offsiteSetsToPrune({ names: many, confirmed: new Set(many), retainDays: 7, keepNewest: 2, nowMs: T0.getTime() })).toEqual(names(60, 50, 40));
   });
 
   it("etterfyllingsfilteret: innenfor vinduet eller blant de N nyeste lokale; alt annet sendes ikke tilbake", () => {
@@ -190,10 +193,11 @@ describe("OPS2b A2 adapterne: `remove` på ETT eksakt sett", () => {
 });
 
 describe("OPS2b A2 runOffsiteRetention", () => {
-  /** Et lokalt mål med ett ferskt sett (nyeste) og fjerndata med gamle sett. */
+  /** Et lokalt mål med et ferskt sett (nyeste) og et ett døgn gammelt (to bekreftbare), og fjerndata med gamle sett. */
   function world({ mode = "apply", remoteDays = [40, 30, 20, 10, 9, 8, 1] } = {}) {
     const out = tempDir("ops2b-rt-out-");
     const state = tempDir("ops2b-rt-state-");
+    if (remoteDays.includes(1)) makeSet(out, at(days(1)));
     const newest = makeSet(out, at(1));
     const sink = memorySink({ remote: [...remoteDays.map((d) => nameAt(days(d))), newest.name] });
     const status = emptyStatus();
@@ -214,22 +218,22 @@ describe("OPS2b A2 runOffsiteRetention", () => {
     return w;
   }
 
-  it("plan sletter ALDRI: utvalget vises (høyst 3, eldste først), ingen verifisering og ingen remove", async () => {
+  it("plan sletter ALDRI: HELE kandidatlisten vises (eldste først), etter samme bekreftelse som apply, og ingen remove", async () => {
     const w = world({ mode: "plan" });
     const r = await w.run();
-    expect(r).toEqual({ state: "planned", code: null, candidates: 6, selected: names(40, 30, 20), removed: [] });
+    expect(r).toEqual({ state: "planned", code: null, candidates: 6, selected: names(40, 30, 20, 10, 9, 8), removed: [] });
     expect(w.sink.state.removes).toEqual([]);
-    expect(w.sink.state.verifies).toEqual([]);
+    expect(w.sink.state.verifies).toEqual([w.newest.name, nameAt(days(1))]);
   });
 
-  it("apply: nyeste fjernsett verifiseres FØR noe slettes; så de 3 eldste, og onRemoved kalles for hver", async () => {
+  it("apply: de KEEP_NEWEST nyeste verifiseres (nyeste først) FØR noe slettes; så de 3 eldste, og onRemoved kalles for hver", async () => {
     const w = world();
     const r = await w.run();
     expect(r).toEqual({ state: "ok", code: null, candidates: 6, selected: names(40, 30, 20), removed: names(40, 30, 20) });
-    expect(w.sink.state.verifies).toEqual([w.newest.name]);
+    expect(w.sink.state.verifies).toEqual([w.newest.name, nameAt(days(1))]);
     expect(w.sink.state.removes).toEqual(names(40, 30, 20));
     expect(w.removedSeen).toEqual(names(40, 30, 20));
-    expect(w.prepared).toHaveLength(1);
+    expect(w.prepared).toHaveLength(2);
   });
 
   it("apply uten kandidater verifiserer ingenting og sier ok", async () => {
@@ -346,9 +350,10 @@ describe("OPS2b A2 runOffsiteRetention", () => {
   });
 });
 
-/** Ekte tikk (temp-filsystem, falsk klokke) med en off-site-adapter i minnet. Statusen er fra et system som har kjørt før. */
-function harness({ env = {}, sink = memorySink(), flags = {}, ran = true, mutate = () => undefined } = {}) {
+/** Ekte tikk (temp-filsystem, falsk klokke) med en off-site-adapter i minnet. Statusen er fra et system som har kjørt før. `local` = alder i døgn for lokale sett som finnes fra før. */
+function harness({ env = {}, sink = memorySink(), flags = {}, ran = true, local = [], mutate = () => undefined } = {}) {
   const out = tempDir("ops2b-or-out-");
+  for (const d of local) makeSet(out, at(days(d)));
   let current = new Date(T0);
   const now = () => new Date(current);
   const exportDir = tempDir("ops2b-or-export-");
@@ -406,7 +411,7 @@ describe("OPS2b A2 i tikket", () => {
   });
 
   it("plan (standard): seksjonen viser hva som ville blitt slettet, ingenting fjernes, eksporten bærer seksjonen", async () => {
-    const h = harness({ env: PLAN, sink: remoteOld() });
+    const h = harness({ env: PLAN, sink: remoteOld(), local: [1] });
     const r = await h.tick();
     expect(r).toMatchObject({ exitCode: EXIT.OK, offsite_retention: { state: "planned", code: null, candidates: 6, removed: 0 } });
     expect(h.status().offsite_retention).toEqual({ state: "planned", code: null, mode: "plan", last_run_at: T0.toISOString(), candidates: 6, removed: 0, last_pruned_at: null });
@@ -416,7 +421,7 @@ describe("OPS2b A2 i tikket", () => {
   });
 
   it("apply: de 3 eldste fjernes; et tikk uten forfall rører ingenting (ingen listing); neste døgn tas de neste og last_pruned_at oppdateres", async () => {
-    const h = harness({ env: APPLY, sink: remoteOld() });
+    const h = harness({ env: APPLY, sink: remoteOld(), local: [1] });
     await h.tick();
     expect(h.sink.state.removes).toEqual(names(40, 30, 20));
     const first = h.status().offsite_retention;
@@ -476,7 +481,7 @@ describe("OPS2b A2 i tikket", () => {
   it("vaktbikkja: en remove som henger gir offsite_retention_timeout, exit 5 og sluppet lås; det hengte tikket skriver ingenting senere", async () => {
     const sink = remoteOld();
     sink.state.hangRemove = true;
-    const h = harness({ env: APPLY, sink });
+    const h = harness({ env: APPLY, sink, local: [1] });
     const r = await h.tick({ ...h.config, tickBudgetMs: 1500 });
     expect(r).toMatchObject({ exitCode: EXIT.OFFSITE_FAILED, outcome: "failed", failed: ["offsite"] });
     expect(h.status().offsite_retention).toMatchObject({ state: "failed", code: "offsite_retention_timeout", mode: "apply" });
@@ -491,7 +496,7 @@ describe("OPS2b A2 i tikket", () => {
   });
 
   it("med katalog-flagget på føres pruned_offsite i katalogen for hvert fjernet sett", async () => {
-    const h = harness({ env: { ...APPLY, JARVIS_BACKUP_CATALOG: "on" }, sink: remoteOld() });
+    const h = harness({ env: { ...APPLY, JARVIS_BACKUP_CATALOG: "on" }, sink: remoteOld(), local: [1] });
     await h.tick();
     const pruned = readCatalog(join(h.config.stateDir, CATALOG_FILE)).entries.filter((e) => e.kind === "pruned_offsite");
     expect(pruned.map((e) => [e.set, e.detail])).toEqual(names(40, 30, 20).map((n) => [n, { adapter: "local" }]));
@@ -503,6 +508,7 @@ describe("OPS2b A2 lifecycle.mjs offsite-retention", () => {
     const out = tempDir("ops2b-or-cli-out-");
     const state = tempDir("ops2b-or-cli-state-");
     const statusFile = join(state, "backup-status.json");
+    makeSet(out, at(days(1)));
     const newest = makeSet(out, at(1));
     if (ran) {
       const st = emptyStatus();
@@ -535,20 +541,32 @@ describe("OPS2b A2 lifecycle.mjs offsite-retention", () => {
     expect(readFileSync(c.statusFile, "utf8")).toBe(before);
   });
 
-  it("plan: exit 0 med utvalget, sletter aldri (selv om miljøet sier apply) og skriver ikke statusen", async () => {
+  const PRUNE_APPLY = { JARVIS_BACKUP_OFFSITE_PRUNE: "apply" };
+
+  it("plan: exit 0 med HELE utvalget, sletter aldri (selv om miljøet sier apply) og skriver ikke statusen", async () => {
     const c = cli();
     const before = readFileSync(c.statusFile, "utf8");
-    const r = await c.run("plan", { JARVIS_BACKUP_OFFSITE_PRUNE: "apply" });
+    const r = await c.run("plan", PRUNE_APPLY);
     expect(r.code).toBe(CLI_EXIT.OK);
-    expect(r.json).toMatchObject({ command: "offsite-retention plan", mode: "plan", state: "planned", candidates: 6, selected: names(40, 30, 20), removed: [], retain_days: 7, keep_newest: 2 });
+    expect(r.json).toMatchObject({ command: "offsite-retention plan", mode: "plan", state: "planned", candidates: 6, selected: names(40, 30, 20, 10, 9, 8), removed: [], retain_days: 7, keep_newest: 2 });
     expect(c.sink.state.removes).toEqual([]);
     expect(readFileSync(c.statusFile, "utf8")).toBe(before);
   });
 
-  it("apply: sletter de 3 eldste (også uten PRUNE=apply i miljøet - kommandoen ER valget) og skriver seksjonen; resten av statusen beholdes", async () => {
+  it("apply mens .env står på plan (eller usatt): nektet (exit 1) - neste tikk ville ellers sendt de slettede settene tilbake", async () => {
+    const c = cli();
+    const before = readFileSync(c.statusFile, "utf8");
+    const r = await c.run("apply");
+    expect([r.code, r.json.reason]).toEqual([CLI_EXIT.USAGE, "prune_mode_plan"]);
+    expect(c.sink.state.removes).toEqual([]);
+    expect(c.sink.state.lists).toBe(0);
+    expect(readFileSync(c.statusFile, "utf8")).toBe(before);
+  });
+
+  it("apply (med PRUNE=apply): sletter de 3 eldste og skriver seksjonen; resten av statusen beholdes", async () => {
     const c = cli();
     const before = JSON.parse(readFileSync(c.statusFile, "utf8"));
-    const r = await c.run("apply");
+    const r = await c.run("apply", PRUNE_APPLY);
     expect([r.code, r.json.state, r.json.removed]).toEqual([CLI_EXIT.OK, "ok", names(40, 30, 20)]);
     const after = JSON.parse(readFileSync(c.statusFile, "utf8"));
     expect(after.offsite_retention).toMatchObject({ state: "ok", mode: "apply", removed: 3, candidates: 6 });
@@ -558,21 +576,21 @@ describe("OPS2b A2 lifecycle.mjs offsite-retention", () => {
   it("en FEILET verifiseringsrapport fra PC-en (kopiert til state-mappen) pauser slettingen også her: paused verify_failing, ingen remove", async () => {
     const c = cli();
     writeFileSync(join(c.state, "restore-verify-report.json"), JSON.stringify({ schema: 1, finished_at: at(0.1).toISOString(), ok: false, set: c.newest.name, duration_s: 1, source: "offsite", error_code: "verify_failed" }));
-    const r = await c.run("apply");
+    const r = await c.run("apply", PRUNE_APPLY);
     expect([r.code, r.json.state, r.json.reason]).toEqual([CLI_EXIT.UNKNOWN, "paused", "verify_failing"]);
     expect(c.sink.state.removes).toEqual([]);
   });
 
   it("uten en lesbar statusfil: paused (exit 4), ingen remove og ingen statusfil opprettes; opptatt lås = exit 3", async () => {
     const none = cli({ ran: false });
-    const r = await none.run("apply");
+    const r = await none.run("apply", PRUNE_APPLY);
     expect([r.code, r.json.state, r.json.reason]).toEqual([CLI_EXIT.UNKNOWN, "paused", "status_unusable"]);
     expect(existsSync(none.statusFile)).toBe(false);
     expect(none.sink.state.removes).toEqual([]);
 
     const busy = cli();
     const lock = acquireLock(join(busy.state, ".backup-schedule.lock"), { now: () => new Date(T0), staleMs: 3_600_000 });
-    const held = await busy.run("apply");
+    const held = await busy.run("apply", PRUNE_APPLY);
     lock.release();
     expect([held.code, held.json.reason]).toEqual([CLI_EXIT.BUSY, "busy"]);
     expect(busy.sink.state.removes).toEqual([]);
@@ -582,7 +600,146 @@ describe("OPS2b A2 lifecycle.mjs offsite-retention", () => {
     const c = cli();
     const ssh = memorySink({ remote: [...c.sink.state.remote] });
     delete ssh.remove;
-    const r = await c.run("apply", {}, ssh);
+    const r = await c.run("apply", PRUNE_APPLY, ssh);
     expect([r.code, r.json.state, r.json.reason]).toEqual([CLI_EXIT.USAGE, "unsupported", "offsite_retention_unsupported_adapter"]);
+  });
+});
+
+// Review A-H1: et NAVN i målet er ikke en komplett kopi. Invarianten: et sett X slettes bare når minst KEEP_NEWEST BEKREFTET komplette sett (SHA-256) er nyere enn X.
+describe("OPS2b fiks: bare bekreftet komplette sett teller i «de N nyeste»", () => {
+  /** Lokale sett (alder i døgn) + fjernnavn. `run()` er ett `apply`-kjør med dagens klokke; alt som fjernes, måles mot invarianten. */
+  function scene({ localDays, remoteDays, partial = [], keepNewest = 2, catalogFile, head = null, localSets }) {
+    const out = tempDir("ops2b-fix-out-");
+    const state = tempDir("ops2b-fix-state-");
+    for (const d of localDays) makeSet(out, at(days(d)));
+    const sink = memorySink({ remote: remoteDays.map((d) => nameAt(days(d))), partial: partial.map((d) => nameAt(days(d))) });
+    const status = emptyStatus();
+    status.created_at = at(days(60)).toISOString();
+    status.last_tick_at = at(0.25).toISOString();
+    status.catalog_head = head;
+    const sets = () => listCompleteSets(out, { nowMs: T0.getTime() });
+    return {
+      out, sink, status, sets,
+      run: (over = {}) => runOffsiteRetention({
+        retention: { retainDays: 7, keepNewest, mode: "apply" }, sink, status, statusUsable: true, localSets: localSets ?? sets(), catalogFile: catalogFile ?? join(state, CATALOG_FILE), outDir: out,
+        intervalMs: D, now: () => new Date(T0), prepare: (dir) => prepareSetForOffsite(dir, { recipient: RECIPIENT, encryptManifest: fakeEncryptManifest }), ...over
+      })
+    };
+  }
+
+  it("ren funksjon: uten KEEP_NEWEST bekreftede slettes ingenting; ubekreftede navn blant de nyeste flytter ikke grensen", () => {
+    const list = names(40, 30, 20, 10, 9, 8, 1);
+    const pick = (confirmed, more = {}) => offsiteSetsToPrune({ names: list, confirmed, retainDays: 7, keepNewest: 2, nowMs: T0.getTime(), maxPerRun: 100, ...more });
+    expect(pick(new Set())).toEqual([]);
+    expect(pick(new Set(names(1)))).toEqual([]);
+    expect(pick(new Set(names(1, 10)))).toEqual(names(40, 30, 20)); // grensen er det 2. nyeste BEKREFTEDE (10 d), ikke det 2. nyeste navnet (8 d)
+    expect(pick(new Set(names(20, 30)))).toEqual(names(40)); // bekreftede kan ligge langt tilbake: bare det som er eldre enn det 2. nyeste av dem
+    expect(offsiteSetsToPrune({ names: list, retainDays: 7, keepNewest: 2, nowMs: T0.getTime() })).toEqual([]); // ingen bekreftelse oppgitt = ingenting
+  });
+
+  it("delvis opplastede sett blant de nyeste teller ikke: det komplette settet som ellers ville blitt slettet, overlever", async () => {
+    const s = scene({ localDays: [1, 8, 9, 10, 20, 30], remoteDays: [40, 30, 20, 10, 9, 8, 1], partial: [9, 8, 20], keepNewest: 3 });
+    const r = await s.run();
+    expect(r).toMatchObject({ state: "ok", removed: names(40) }); // bekreftet: 1, 10 og 30 -> bare det som er eldre enn 30 d
+    expect([...s.sink.state.remote].sort()).toEqual(names(30, 20, 10, 9, 8, 1));
+  });
+
+  it("færre bekreftede enn KEEP_NEWEST: paused too_few_confirmed_sets, ingen remove", async () => {
+    const s = scene({ localDays: [1, 8, 9, 10], remoteDays: [40, 30, 20, 10, 9, 8, 1], partial: [10, 9, 8] });
+    await expect(s.run()).resolves.toMatchObject({ state: "paused", code: "too_few_confirmed_sets", selected: [], removed: [] });
+    expect(s.sink.state.removes).toEqual([]);
+  });
+
+  it("size_only og checksum_dry_run bekrefter ALDRI, og kjøringen stopper å spørre etter første slike svar", async () => {
+    for (const verification of ["size_only", "checksum_dry_run"]) {
+      const s = scene({ localDays: [1, 8, 9, 10, 20, 30, 40], remoteDays: [40, 30, 20, 10, 9, 8, 1] });
+      s.sink.state.verification = verification;
+      await expect(s.run(), verification).resolves.toMatchObject({ state: "paused", code: "too_few_confirmed_sets", removed: [] });
+      expect(s.sink.state.removes, verification).toEqual([]);
+      expect(s.sink.state.verifies.length, verification).toBeLessThanOrEqual(2); // nyeste (pliktkontrollen) + ett til: målet kan ikke gi SHA-256
+    }
+  });
+
+  it("uten lokal kopi teller et sett bare med filsummer i katalogen (sendt med SHA-256, ikke slettet siden) - og verifiseres mot dem", async () => {
+    const source = tempDir("ops2b-fix-src-");
+    const old = makeSet(source, at(days(10)));
+    const older = makeSet(source, at(days(20)));
+    const prepared = await prepareSetForOffsite(old.dir, { recipient: RECIPIENT, encryptManifest: fakeEncryptManifest });
+    const preparedOlder = await prepareSetForOffsite(older.dir, { recipient: RECIPIENT, encryptManifest: fakeEncryptManifest });
+    const catalogWith = (write) => {
+      const file = join(tempDir("ops2b-fix-cat-"), CATALOG_FILE);
+      let head = null;
+      const rec = openCatalogRecorder({ file, now: () => new Date(T0), onHead: (h) => { head = h; } });
+      write(rec);
+      return { catalogFile: file, head };
+    };
+    const confirm = (rec, set, p, verification = "sha256") => rec.offsiteConfirmed(set.name, { adapter: "local", verification, files: p.files.map(({ name, size, sha256 }) => ({ name, size, sha256 })) }, at(days(5)).toISOString());
+    const run = (cat) => scene({ localDays: [1], remoteDays: [40, 30, 20, 10, 1], keepNewest: 2, ...cat }).run();
+
+    // uten katalog: bare det lokale settet er bekreftet
+    await expect(run({})).resolves.toMatchObject({ state: "paused", code: "too_few_confirmed_sets" });
+    const good = catalogWith((rec) => confirm(rec, old, prepared));
+    const s = scene({ localDays: [1], remoteDays: [40, 30, 20, 10, 1], keepNewest: 2, ...good });
+    await expect(s.run()).resolves.toMatchObject({ state: "ok", removed: names(40, 30, 20) });
+    expect(s.sink.state.verified.at(-1)).toMatchObject({ name: old.name, files: prepared.files.map(({ name, size, sha256 }) => ({ name, size, sha256 })) });
+    // bekreftelse uten filsummer (slik `sync` fører fra statusen), size_only-bekreftelse eller senere sletting teller ikke
+    for (const [label, write] of [
+      ["uten filsummer", (rec) => rec.offsiteConfirmed(old.name, { adapter: "local", verification: "sha256" }, at(days(5)).toISOString())],
+      ["size_only", (rec) => confirm(rec, old, prepared, "size_only")],
+      ["slettet siden", (rec) => { confirm(rec, old, prepared); rec.prunedOffsite(old.name, "local"); }]
+    ]) {
+      await expect(run(catalogWith(write)), label).resolves.toMatchObject({ state: "paused", code: "too_few_confirmed_sets" });
+    }
+    // to bekreftede uten lokal kopi og KEEP_NEWEST=3: grensen er det tredje nyeste bekreftede (20 d)
+    const both = catalogWith((rec) => { confirm(rec, older, preparedOlder); confirm(rec, old, prepared); });
+    await expect(scene({ localDays: [1], remoteDays: [40, 30, 20, 10, 1], keepNewest: 3, ...both }).run()).resolves.toMatchObject({ removed: names(40, 30) });
+  });
+
+  it("i tikket sendes delvis opplastede sett PÅ NYTT (navnet i målet er ikke nok) til KEEP_NEWEST er bekreftet", async () => {
+    const sink = memorySink({ remote: REMOTE_DAYS.map((d) => nameAt(days(d))), partial: names(8, 9) });
+    const h = harness({ env: { ...APPLY, JARVIS_BACKUP_OFFSITE_KEEP_NEWEST: "4" }, sink, local: [1, 8, 9] });
+    expect(await h.tick()).toMatchObject({ exitCode: EXIT.OK });
+    expect(sink.state.pushes).toEqual([nameAt(0), nameAt(days(8)), nameAt(days(9))]);
+    expect([...sink.state.partial]).toEqual([]);
+    expect(h.status().offsite_retention).toMatchObject({ state: "ok", removed: 3 }); // 0, 1, 8 og 9 bekreftet -> bare det som er eldre enn 9 d
+    expect(sink.state.removes).toEqual(names(40, 30, 20));
+    expect(sink.state.verified.map((p) => p.name).filter((n) => n !== nameAt(0))).toEqual([nameAt(days(1)), nameAt(days(8)), nameAt(days(9))]); // ingen dobbeltlesing i retensjonen
+  });
+
+  it("uten RETAIN_DAYS er etterfyllingen uendret: et navn som finnes i målet, sendes ikke igjen", async () => {
+    const sink = memorySink({ remote: REMOTE_DAYS.map((d) => nameAt(days(d))), partial: names(8, 9) });
+    const h = harness({ sink, local: [1, 8, 9] });
+    await h.tick();
+    expect(sink.state.pushes).toEqual([nameAt(0)]);
+    expect(sink.state.verifies).toEqual([]);
+  });
+
+  it("langt brudd med avbrutte opplastinger: ved hver sletting finnes det minst KEEP_NEWEST komplette, nyere sett - og de sendes på nytt etterpå", async () => {
+    const KEEP = 3;
+    const sink = memorySink();
+    const violations = [];
+    const push = sink.push;
+    const remove = sink.remove;
+    let outage = false;
+    sink.push = async (prepared) => {
+      if (outage) { sink.state.remote.add(prepared.name); sink.state.partial.add(prepared.name); throw new OffsiteError("offsite_failed", "brutt midt i"); }
+      return push(prepared);
+    };
+    sink.remove = async (name) => {
+      const newerComplete = [...sink.state.remote].filter((n) => n > name && !sink.state.partial.has(n)).length;
+      if (newerComplete < KEEP) violations.push({ name, newerComplete });
+      return remove(name);
+    };
+    const h = harness({ env: { ...APPLY, JARVIS_BACKUP_OFFSITE_RETAIN_DAYS: "5", JARVIS_BACKUP_OFFSITE_KEEP_NEWEST: String(KEEP) }, sink });
+    const made = [];
+    for (let d = 1; d <= 24; d += 1) {
+      outage = d >= 8 && d <= 17;
+      await h.tick();
+      made.push(nameAt(-24 * (d - 1)));
+      h.advance(D);
+    }
+    expect(violations).toEqual([]);
+    expect(made.slice(-KEEP).every((n) => sink.state.remote.has(n) && !sink.state.partial.has(n))).toBe(true);
+    expect(sink.state.removes.length).toBeGreaterThan(0); // retensjonen kom i gang igjen etter bruddet
   });
 });

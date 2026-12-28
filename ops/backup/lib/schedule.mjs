@@ -528,6 +528,7 @@ export async function runTick(config, deps, env = process.env) {
     status.last_tick_at = iso(t0);
     let storeFailed = false;
     let stage = "other"; // hvilket steg som kjører nå (for vaktbikkja): backup | offsite | verify | offsite_retention | other
+    const verifiedNow = new Set(); // off-site-sett verifisert med SHA-256 i DETTE tikket (retensjonen trenger ikke lese dem igjen)
     // OPS2b A1: backup-katalogen (kun med flagget PÅ, ellers null: ingen krok rører noe og eksporten er uendret). Krokene kaster aldri og skriver ikke etter at vaktbikkja har gitt opp.
     let catalog = null;
     const cat = (hook) => {
@@ -828,6 +829,43 @@ export async function runTick(config, deps, env = process.env) {
       log("error", "verify_failed", { code: v.last_error_code, consecutive_failures: v.consecutive_failures, error: v.last_error });
     }
 
+    /** Det katalogen fører ved en bekreftet kopi: filene slik de ble sendt, så en senere kjøring kan verifisere dem selv uten lokalt sett. */
+    function confirmation(prepared, pushed) {
+      return { adapter: deps.sink.adapter, verification: pushed.verification, files: prepared.files?.map(({ name, size, sha256 }) => ({ name, size, sha256 })) };
+    }
+
+    /**
+     * OPS2b A2: etterfyllingskøen med retensjon på - sett som mangler (`missing`) pluss lokale sett som FINNES i målet men ikke består `verify` (delvis opplastet), nyeste først,
+     * til KEEP_NEWEST er komplette (det nyeste er nettopp sendt). Bare et innholdsavvik gir ny sending; annen feil (nettverk, frist) lar settet være.
+     */
+    async function withIncomplete(sets, remote, missing) {
+      const need = config.offsiteRetention.keepNewest;
+      const queue = [];
+      let complete = 1;
+      for (const s of sets.slice(0, -1).reverse()) {
+        if (queue.length >= MAX_OFFSITE_SETS_PER_TICK - 1 || guard.abandoned) break;
+        if (!remote.has(s.name)) {
+          if (missing.includes(s)) { queue.push(s); complete += 1; }
+          continue;
+        }
+        if (complete >= need) continue;
+        try {
+          const { verification } = await deps.sink.verify(await deps.prepareSet(s.dir, { recipient: deps.recipient }));
+          if (verification === "sha256") verifiedNow.add(s.name);
+          complete += 1;
+        } catch (err) {
+          if (err?.code !== "offsite_verify_failed") {
+            log("warn", "offsite_backfill_check_failed", { set: s.name, code: err?.code ?? "offsite_failed" });
+            continue;
+          }
+          log("warn", "offsite_incomplete_set", { set: s.name, note: "navnet finnes i off-site-målet, men kopien er ufullstendig - sendes på nytt" });
+          queue.push(s);
+          complete += 1;
+        }
+      }
+      return queue;
+    }
+
     async function offsiteStage(st) {
       const o = st.offsite;
       o.last_attempt_at = iso(now());
@@ -859,6 +897,7 @@ export async function runTick(config, deps, env = process.env) {
         log("info", "offsite_started", { set: newest3.name, adapter: deps.sink.adapter, backfill: older.length });
         const prepared = await deps.prepareSet(newest3.dir, { recipient: deps.recipient });
         const pushed = await deps.sink.push(prepared);
+        if (pushed.verification === "sha256") verifiedNow.add(newest3.name);
         log("info", "offsite_completed", { set: newest3.name, files: pushed.files, bytes: pushed.bytes, verification: pushed.verification });
         o.state = "ok";
         o.last_set = newest3.name;
@@ -871,17 +910,21 @@ export async function runTick(config, deps, env = process.env) {
         o.last_error = null;
         cat((c) => {
           c.ensureSet(newest3);
-          c.offsiteConfirmed(newest3.name, { adapter: deps.sink.adapter, verification: pushed.verification }, o.last_success_at);
+          c.offsiteConfirmed(newest3.name, confirmation(prepared, pushed), o.last_success_at);
         });
+        // OPS2b A2: et NAVN i målet er ikke en komplett kopi (avbrutt opplasting). Med retensjon sendes de ufullstendige PÅ NYTT til KEEP_NEWEST er komplette.
+        const queue = config.offsiteRetention && remote !== null ? await withIncomplete(sets3, remote, older) : older;
         // Etterfyll eldre sett som mangler (nyeste først). Feil her er en advarsel - det nyeste settet er allerede trygt.
-        for (const s of older) {
+        for (const s of queue) {
           if (guard.abandoned) break;
           try {
-            const copy = await deps.sink.push(await deps.prepareSet(s.dir, { recipient: deps.recipient }));
+            const sent = await deps.prepareSet(s.dir, { recipient: deps.recipient });
+            const copy = await deps.sink.push(sent);
+            if (copy.verification === "sha256") verifiedNow.add(s.name);
             log("info", "offsite_backfilled", { set: s.name });
             cat((c) => {
               c.ensureSet(s);
-              c.offsiteConfirmed(s.name, { adapter: deps.sink.adapter, verification: copy.verification }, iso(now()));
+              c.offsiteConfirmed(s.name, confirmation(sent, copy), iso(now()));
             });
           } catch (err) {
             log("warn", "offsite_backfill_failed", { set: s.name, code: err?.code ?? "offsite_failed", error: deps.redact(err?.message ?? "") });
@@ -903,7 +946,7 @@ export async function runTick(config, deps, env = process.env) {
       stage = "offsite_retention";
       const result = await runOffsiteRetention({
         retention: settings, sink: deps.sink, status, statusUsable: true, localSets: readSets(), catalogFile: join(config.stateDir, CATALOG_FILE), outDir: config.out,
-        intervalMs: config.intervalMs, now, log, network: ran,
+        intervalMs: config.intervalMs, now, log, network: ran, verified: verifiedNow,
         prepare: (dir) => deps.prepareSet(dir, { recipient: deps.recipient }),
         onRemoved: (name) => cat((c) => c.prunedOffsite(name, deps.sink.adapter)),
         abandoned: () => guard.abandoned

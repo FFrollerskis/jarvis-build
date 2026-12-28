@@ -140,6 +140,8 @@ async function offsiteRetention(command, mode, ctx) {
   if (config.offsiteRetention === null) return report(command, EXIT.USAGE, { reason: "not_configured", note: "JARVIS_BACKUP_OFFSITE_RETAIN_DAYS er ikke satt: ingenting slettes" });
   if (config.offsiteError !== null) return report(command, EXIT.USAGE, { reason: "offsite_config_invalid", error: redact(config.offsiteError, 300) });
   if (config.offsite === null) return report(command, EXIT.USAGE, { reason: "offsite_not_configured" });
+  // Uten PRUNE=apply i miljøet ville neste tikk (i plan-modus) etterfylt de slettede settene: nekt heller enn å gi en overraskende reversering.
+  if (mode === "apply" && config.offsiteRetention.mode !== "apply") return report(command, EXIT.USAGE, { reason: "prune_mode_plan", note: "sett JARVIS_BACKUP_OFFSITE_PRUNE=apply i .env først (ellers etterfyller neste tikk det du sletter)" });
   const { status, usable } = loadStatus(ctx);
   mergePeerVerifyReport(status, readPeerVerifyReport(config.stateDir), now()); // en feilet verifisering fra PC-en skal pause slettingen her også
   const sink = injected.sink ?? createOffsiteSink(config.offsite, { redact, sourceDir: config.out });

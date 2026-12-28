@@ -69,14 +69,16 @@ const isHex64 = (v) => typeof v === "string" && HEX64.test(v);
 const isIso = (v) => typeof v === "string" && v.length === 24 && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
 const isAgeFile = (v) => typeof v === "string" && AGE_FILE.test(v);
 const isFileEntry = (f) => onlyKeys(f, ["name", "sha256", "size"]) && isAgeFile(f.name) && isHex64(f.sha256) && isCount(f.size);
+const isFileList = (files) => Array.isArray(files) && files.length > 0 && files.length <= MAX_FILES && files.every(isFileEntry);
 
 const DETAIL_CHECKS = Object.freeze({
   set_created: (d) => onlyKeys(d, ["created_at", "files", "size_bytes"], ["schema_head", "recipient_fingerprint", "reason"]) && isIso(d.created_at) && isCount(d.size_bytes)
-    && Array.isArray(d.files) && d.files.length > 0 && d.files.length <= MAX_FILES && d.files.every(isFileEntry)
+    && isFileList(d.files)
     && (d.schema_head === undefined || (typeof d.schema_head === "string" && SCHEMA_HEAD_RE.test(d.schema_head)))
     && (d.recipient_fingerprint === undefined || (typeof d.recipient_fingerprint === "string" && FINGERPRINT.test(d.recipient_fingerprint)))
     && (d.reason === undefined || d.reason === "pre_restore_safety"),
-  offsite_confirmed: (d) => onlyKeys(d, ["adapter", "verification"]) && OFFSITE_ADAPTERS.includes(d.adapter) && VERIFICATION_KINDS.includes(d.verification),
+  offsite_confirmed: (d) => onlyKeys(d, ["adapter", "verification"], ["files"]) && OFFSITE_ADAPTERS.includes(d.adapter) && VERIFICATION_KINDS.includes(d.verification)
+    && (d.files === undefined || isFileList(d.files)),
   restore_verified: (d) => onlyKeys(d, ["source"], ["tables", "rows"]) && VERIFY_SOURCES.includes(d.source) && [d.tables, d.rows].every((n) => n === undefined || n === null || isCount(n)),
   restore_failed: (d) => onlyKeys(d, ["source", "code"]) && VERIFY_SOURCES.includes(d.source) && ERROR_CODES.includes(d.code),
   pruned_local: (d) => onlyKeys(d, ["reason"]) && (d.reason === "retention" || d.reason === "observed_missing"),
@@ -243,6 +245,18 @@ function referenceShas(entries) {
   return refs;
 }
 
+/** Filsummene hvert sett ble sendt off-site med (SHA-256-bekreftet, ikke slettet siden): nok til å verifisere en fjernkopi uten lokal kopi. Verdiene har formen `verify` forventer. */
+export function recordedOffsiteFiles(entries) {
+  const out = new Map();
+  for (const e of entries) {
+    if (e.kind === "pruned_offsite") out.delete(e.set);
+    else if (e.kind === "offsite_confirmed" && e.detail.verification === "sha256" && e.detail.files !== undefined) {
+      out.set(e.set, { name: e.set, files: e.detail.files, bytes: e.detail.files.reduce((sum, f) => sum + f.size, 0) });
+    }
+  }
+  return out;
+}
+
 /**
  * Ett punkt per sett katalogen kjenner (eldst først): hvor det finnes, siste verifisering og merkene `last_known_good` (nyeste med bestått restore-verifisering, intakt integritet og faktisk
  * tilgjengelig) og `lkg_offsite` (samme + off-site-bekreftet). Siste verifiseringshendelse etter TIDSPUNKT vinner. En verifisering fra off-site er selv bevis for at settet finnes der.
@@ -375,10 +389,11 @@ export function openCatalogRecorder({ file, head = null, log = () => undefined, 
       }
       return record(fields);
     },
-    offsiteConfirmed(name, { adapter, verification }, at) {
+    /** `files` = filene slik de ble sendt (med SHA-256): med dem kan kopien verifiseres senere selv om det lokale settet er borte. En bekreftelse uten dem erstattes av en med. */
+    offsiteConfirmed(name, { adapter, verification, files }, at) {
       const last = entries.findLast((e) => e.set === name && (e.kind === "offsite_confirmed" || e.kind === "pruned_offsite"));
-      if (last?.kind === "offsite_confirmed") return null;
-      return record({ at, kind: "offsite_confirmed", set: name, manifestSha256: shaOf(name), detail: { adapter, verification } });
+      if (last?.kind === "offsite_confirmed" && (files === undefined || (last.detail.files !== undefined && last.detail.verification === verification))) return null;
+      return record({ at, kind: "offsite_confirmed", set: name, manifestSha256: shaOf(name), detail: { adapter, verification, ...(files === undefined ? {} : { files }) } });
     },
     verification(name, { ok, source, code, tables, rows, manifestSha256: seen }, at) {
       const kind = ok ? "restore_verified" : "restore_failed";
