@@ -49,7 +49,7 @@ import type {
 } from "../src/neonomics-transport.ts";
 import { createApiServer } from "../../../apps/api/src/server.ts";
 import { evaluateSecretSafety, type Verdict } from "./lib/fiken-live-lib.ts";
-import { deleteMoneyRows } from "./lib/money-cleanup.ts";
+import { deleteMoneyRows, deletePayoutCaps, seedPayoutCap } from "./lib/money-cleanup.ts";
 
 const results: Record<string, Verdict> = {
   q21_runtime_role_safe: "NOT_RUN",
@@ -144,6 +144,7 @@ async function cleanupTenant(tenantId: string): Promise<void> {
   await adminPool.query("DELETE FROM finance_kill_switch WHERE tenant_id = $1", [tenantId]);
   await adminPool.query("DELETE FROM finance_spend_records WHERE tenant_id = $1", [tenantId]);
   await adminPool.query("DELETE FROM tool_executions WHERE tenant_id = $1", [tenantId]);
+  await deletePayoutCaps(adminPool, tenantId);
   await adminPool.query("DELETE FROM memory_spaces WHERE tenant_id = $1", [tenantId]);
   await adminPool.query("DELETE FROM person_tenants WHERE tenant_id = $1", [tenantId]);
   await adminPool.query("DELETE FROM tenants WHERE tenant_id = $1", [tenantId]);
@@ -240,6 +241,8 @@ async function main(): Promise<void> {
     "INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ($1,$2,'business'), ($3,$4,'business')",
     [`ms-neonomics-a-${runId}`, TENANT_A, `ms-neonomics-b-${runId}`, TENANT_B]
   );
+  // WP-SECFIX28: utgående betalinger krever en samlet dagsgrense. Kun tenant A betaler (B-forsøket er en tverr-org-avvisning FØR grensen).
+  await seedPayoutCap(adminPool, TENANT_A);
 
   const gateway = new ScriptedNeonomicsGateway();
   const configuredTenant: string | null = TENANT_A;

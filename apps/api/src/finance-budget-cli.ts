@@ -133,6 +133,11 @@ export function payoutCapWarnings(next: Pick<PublishFinanceBudgetInput, "budget_
     if (next.hard_limit_minor === 0n) warnings.push(`ADVARSEL: hardt tak 0 stopper ALLE utbetalinger i ${next.currency}.`);
     if (next.period !== "day" && !otherDay) warnings.push(`ADVARSEL: uten en dagsgrense (--period day) nektes alle utbetalinger i ${next.currency} uansett.`);
     if (others.some((b) => b.period === next.period)) warnings.push("MERK: flere aktive grenser for samme periode og valuta: den strengeste gjelder.");
+    // Samme budsjett-id med ny valuta: den gamle valutaens dagsgrense forsvinner.
+    const replaced = activeCaps(current).find((b) => b.budget_id === next.budget_id && b.period === "day" && b.currency !== next.currency);
+    if (replaced !== undefined && !activeCaps(current).some((b) => b.budget_id !== next.budget_id && b.period === "day" && b.currency === replaced.currency)) {
+      warnings.push(`ADVARSEL: ${next.budget_id} var eneste dagsgrense i ${replaced.currency}; etter endringen nektes ALLE utbetalinger i ${replaced.currency}.`);
+    }
   } else if (next.period === "day" && !otherDay) {
     warnings.push(`ADVARSEL: uten dagsgrense nektes ALLE utbetalinger i ${next.currency}.`);
   }

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { publishFinanceBudgetVersion } from "@jarvis/finance";
-import { FinanceBudgetUsageError, parseFinanceBudgetArgs, runFinanceBudgetCli } from "../src/finance-budget-cli.ts";
+import { FinanceBudgetUsageError, parseFinanceBudgetArgs, payoutCapWarnings, runFinanceBudgetCli } from "../src/finance-budget-cli.ts";
 
 /**
  * WP-MC10 del a: eier-CLI-en for org-budsjetter (`show`, `publish`, `retire`) mot EKTE Postgres med en ADMIN-pool (som `migrate`-tjenesten på NAS): bruksfeil før databasen, dry-run som ikke skriver, typet bekreftelse, streng validering,
@@ -203,6 +203,13 @@ describe("B: publish, retire og show", () => {
     expect(shown).toContain("utbetaling-dag v1 [aktiv] UTBETALINGSGRENSE periode=day valuta=NOK hardt=1000");
     expect(shown).not.toContain("ingen aktiv dagsgrense");
     expect((await cli(capArgs("utbetaling-dag-2", "day", "2000"))).out).toContain("den strengeste gjelder");
+    // Ny valuta på samme budsjett-id fjerner NOK-dagsgrensen: varsles (dry-run skriver ingenting). Uendret valuta, eller en annen NOK-dagsgrense, varsler ikke.
+    const toEur = ["publish", "--tenant", id, "--kind", "payout-cap", "--budget", "utbetaling-dag", "--period", "day", "--currency", "EUR", "--hard", "1000"];
+    expect((await cli(toEur)).out).toContain("utbetaling-dag var eneste dagsgrense i NOK; etter endringen nektes ALLE utbetalinger i NOK");
+    expect((await cli(capArgs("utbetaling-dag", "day", "1000"))).out).not.toContain("var eneste dagsgrense");
+    const nok = (budget_id: string) => ({ budget_id, kind: "payout_cap", status: "active", period: "day", currency: "NOK" });
+    const two = [nok("a"), nok("b")] as unknown as Parameters<typeof payoutCapWarnings>[1];
+    expect(payoutCapWarnings({ budget_id: "a", period: "day", currency: "EUR", hard_limit_minor: 1n, status: "active" }, two).join(" ")).not.toContain("var eneste dagsgrense");
 
     const rowsAfter = await admin.query("SELECT budget_id, kind, period, version, provider, category, soft_limit_minor, status FROM finance_budgets WHERE tenant_id = $1 ORDER BY budget_id", [id]);
     expect(rowsAfter.rows).toEqual([
