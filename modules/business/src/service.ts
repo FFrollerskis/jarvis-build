@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { MemorySpace } from "@jarvis/contracts";
+import { assertSameSpaceReferences } from "./references.ts";
 import type {
   BusinessActivity,
   BusinessCompany,
@@ -115,6 +116,7 @@ export class BusinessService {
 
   async createContact(tenantId: string, memorySpace: MemorySpace, input: CreateContactInput): Promise<BusinessContact> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      await assertSameSpaceReferences(client, tenantId, memorySpace, { company_id: input.company_id });
       const contact_id = `biz-ct-${randomUUID()}`;
       const { rows } = await client.query(
         `INSERT INTO business_contacts (contact_id, tenant_id, memory_space_id, company_id, name, email, phone, title, source, owner_person_id)
@@ -132,6 +134,9 @@ export class BusinessService {
   /** Idempotent naar source_type/source_instance_id/external_id oppgis (§22): re-kjøring returnerer eksisterende rad. */
   async createLead(tenantId: string, memorySpace: MemorySpace, input: CreateLeadInput): Promise<BusinessLead> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      if (!(await sourceEventExists(client, "business_leads", tenantId, input))) {
+        await assertSameSpaceReferences(client, tenantId, memorySpace, { company_id: input.company_id, contact_id: input.contact_id });
+      }
       const lead_id = `biz-ld-${randomUUID()}`;
       const { rows } = await client.query(
         `INSERT INTO business_leads (lead_id, tenant_id, memory_space_id, company_id, contact_id, title, status, source, source_type, source_instance_id, external_id, owner_person_id)
@@ -161,6 +166,7 @@ export class BusinessService {
 
   async createOpportunity(tenantId: string, memorySpace: MemorySpace, input: CreateOpportunityInput): Promise<BusinessOpportunity> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      await assertSameSpaceReferences(client, tenantId, memorySpace, { company_id: input.company_id, contact_id: input.contact_id, lead_id: input.lead_id });
       const opportunity_id = `biz-op-${randomUUID()}`;
       const { rows } = await client.query(
         `INSERT INTO business_opportunities (opportunity_id, tenant_id, memory_space_id, company_id, contact_id, lead_id, title, stage, value_ore, currency, expected_close_date, owner_person_id)
@@ -215,9 +221,13 @@ export class BusinessService {
    * `modules/agreements/src/service.ts`.
    */
   async recordActivity(tenantId: string, memorySpace: MemorySpace, input: RecordActivityInput): Promise<BusinessActivity> {
-    return withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) =>
-      recordActivityInTransaction(client, tenantId, memorySpace, input)
-    );
+    return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      // Koblingene kontrolleres her (offentlig inngang). `recordActivityInTransaction` brukes av tjenester som kontrollerer selv, og av pipelinens lukking, som kopierer radens egne koblinger.
+      if (!(await sourceEventExists(client, "business_activities", tenantId, input))) {
+        await assertSameSpaceReferences(client, tenantId, memorySpace, { company_id: input.company_id, contact_id: input.contact_id, opportunity_id: input.opportunity_id, lead_id: input.lead_id });
+      }
+      return recordActivityInTransaction(client, tenantId, memorySpace, input);
+    });
   }
 
   /**
@@ -340,6 +350,13 @@ export class BusinessService {
    */
   async createFollowup(tenantId: string, memorySpace: MemorySpace, input: CreateFollowupInput): Promise<BusinessFollowup> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      const replay = input.idempotency_key === undefined ? false
+        : (await client.query("SELECT 1 FROM business_followups WHERE tenant_id = $1 AND idempotency_key = $2", [tenantId, input.idempotency_key])).rows.length > 0;
+      if (!replay) {
+        await assertSameSpaceReferences(client, tenantId, memorySpace, {
+          company_id: input.company_id, contact_id: input.contact_id, opportunity_id: input.opportunity_id, lead_id: input.lead_id, activity_id: input.activity_id
+        });
+      }
       const followup_id = `biz-fu-${randomUUID()}`;
       const { rows } = await client.query(
         `INSERT INTO business_followups (followup_id, tenant_id, memory_space_id, company_id, contact_id, opportunity_id, lead_id, activity_id, title, reason, next_action, due_at, priority, owner_person_id, idempotency_key)
@@ -425,6 +442,19 @@ export class BusinessService {
       };
     });
   }
+}
+
+/** En gjentakelse av samme kildehendelse gir den eksisterende raden (`ON CONFLICT`): da skrives ingen ny kobling, og det er ingenting å kontrollere. */
+async function sourceEventExists(
+  client: pg.PoolClient, table: "business_leads" | "business_activities", tenantId: string,
+  input: { source_type?: string; source_instance_id?: string; external_id?: string }
+): Promise<boolean> {
+  if (input.source_type === undefined || input.source_instance_id === undefined || input.external_id === undefined) return false;
+  const { rows } = await client.query(
+    `SELECT 1 FROM ${table} WHERE tenant_id = $1 AND source_type = $2 AND source_instance_id = $3 AND external_id = $4`,
+    [tenantId, input.source_type, input.source_instance_id, input.external_id]
+  );
+  return rows.length > 0;
 }
 
 /**

@@ -277,18 +277,19 @@ describe("E: en erasert kampanje kan ikke gjenoppstaa - en ny kampanje faar en H
   });
 });
 
-describe("F/G: urelaterte open-loops og urelatert business-data er UPAAVIRKET av en growth-scoped erasure", () => {
-  it("en urelatert (ikke-kampanje-tilknyttet) open-loop og en urelatert followup forblir uendret", async () => {
+describe("F/G: urelatert forretningsdata i et ANNET område er upåvirket av en growth-scoped erasure; i samme område går den med (WP-SECFIX33)", () => {
+  it("en urelatert (ikke-kampanje-tilknyttet) open-loop og followup: i et annet område uendret, i det slettede området borte", async () => {
     const sentinel = `SentinelUnrelatedGrw${randomUUID().replace(/-/g, "")}`;
-    const followup = await business.createFollowup(TENANT_A, "business", {
-      title: sentinel, due_at: new Date(Date.now() - 3_600_000).toISOString()
-    });
-    await openLoops.detectOverdueFollowups(TENANT_A, "business");
-    const unrelatedBefore = (await openLoops.listOpenLoops(TENANT_A, "business", "all")).find(
-      (l: BusinessOpenLoop) => l.followup_id === followup.followup_id
-    );
-    expect(unrelatedBefore).toBeDefined();
-    expect(unrelatedBefore!.campaign_id).toBeNull();
+    const unrelated = async (space: "business" | "personal"): Promise<{ followup: string; loop: string }> => {
+      const followup = await business.createFollowup(TENANT_A, space, { title: `${sentinel}-${space}`, due_at: new Date(Date.now() - 3_600_000).toISOString() });
+      await openLoops.detectOverdueFollowups(TENANT_A, space);
+      const loop = (await openLoops.listOpenLoops(TENANT_A, space, "all")).find((l: BusinessOpenLoop) => l.followup_id === followup.followup_id);
+      expect(loop).toBeDefined();
+      expect(loop!.campaign_id).toBeNull();
+      return { followup: followup.followup_id, loop: loop!.open_loop_id };
+    };
+    const local = await unrelated("business");
+    const other = await unrelated("personal");
 
     const campaign = await growth.createCampaign(TENANT_A, "business", { channel: "google_ads", name: `${sentinel}-campaign` });
     for (let d = 8; d >= 1; d--) {
@@ -310,13 +311,11 @@ describe("F/G: urelaterte open-loops og urelatert business-data er UPAAVIRKET av
     });
     expect(result.status).toBe("completed");
 
-    // §F: den urelaterte (followup-)loopen finnes FORTSATT, uendret.
-    const unrelatedAfter = await openLoops.readOpenLoop(TENANT_A, "business", unrelatedBefore!.open_loop_id);
-    expect(unrelatedAfter).not.toBeNull();
-
-    // §G: den urelaterte business_followups-raden er urørt.
-    const followupStillThere = await adminPool.query("SELECT 1 FROM business_followups WHERE followup_id = $1", [followup.followup_id]);
-    expect(followupStillThere.rowCount).toBe(1);
+    // §F/§G: i et annet område står sløyfen og oppfølgingen urørt; i det slettede området er de borte (CRM-kjernen slettes med området).
+    expect(await openLoops.readOpenLoop(TENANT_A, "personal", other.loop)).not.toBeNull();
+    expect(await openLoops.readOpenLoop(TENANT_A, "business", local.loop)).toBeNull();
+    const followups = await adminPool.query<{ followup_id: string }>("SELECT followup_id FROM business_followups WHERE followup_id = ANY($1::text[])", [[local.followup, other.followup]]);
+    expect(followups.rows.map((r) => r.followup_id)).toEqual([other.followup]);
   });
 });
 

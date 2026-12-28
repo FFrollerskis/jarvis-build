@@ -243,8 +243,8 @@ export class GrowthService {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const current = await this.readForUpdate(client, tenantId, campaignId, true);
       if (!current) throw new Error("campaign_not_found");
+      const subject = await this.resolveContactIdForEntity(client, tenantId, memorySpace, input.entity_type, input.entity_id);
       if (this.consentEnforcement) {
-        const subject = await this.resolveContactIdForEntity(client, tenantId, input.entity_type, input.entity_id);
         const enforcement = await this.consentEnforcement.enforce(
           client, tenantId, memorySpace, subject, "attribution", "growth.attribute_to_campaign"
         );
@@ -252,6 +252,8 @@ export class GrowthService {
           throw new Error(`consent_processing_blocked:attribution:${enforcement.processing_decision?.outcome ?? subject.kind}`);
         }
       }
+      // WP-SECFIX33: `entity_id` har ingen fremmednøkkel. Entiteten må finnes i SAMME minneområde; en ukjent id og en id i et annet område gir samme svar.
+      if (subject.kind === "unresolved") throw new Error(`growth_cross_scope_reference:${input.entity_type}_id:${input.entity_id}`);
       const attribution_id = `grw-at-${randomUUID()}`;
       const { rows } = await client.query(
         `INSERT INTO marketing_attributions (attribution_id, tenant_id, memory_space_id, campaign_id, entity_type, entity_id, attribution_model, source_pointer)
@@ -1236,7 +1238,7 @@ export class GrowthService {
    * som EKSPLISITT skiller "raden finnes, `contact_id`-kolonnen er FAKTISK
    * NULL" (`no_data_subject` - intet datasubjekt lenket ennå, ALDRI en
    * feiltilstand) fra "INGEN rad ble funnet i det hele tatt for denne
-   * `tenant_id`/`entity_id`" (`unresolved` - feil `entity_id`, feil tenant,
+   * `tenant_id`/`memory_space`/`entity_id`" (`unresolved` - feil `entity_id`, feil tenant, annet minneområde,
    * slettet entitet). `marketing_attributions.entity_id` har BEVISST ingen
    * FK (polymorf `entity_type`/`entity_id`-mønster, se `027_growth.sql`),
    * så en ukjent/feil `entity_id` er en reell, nåbar tilstand - IKKE bare
@@ -1245,13 +1247,13 @@ export class GrowthService {
    * eksplisitt i `ConsentEnforcementService.enforce()` (se dens JSDoc).
    */
   private async resolveContactIdForEntity(
-    client: pg.PoolClient, tenantId: string, entityType: AttributionEntityType, entityId: string
+    client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, entityType: AttributionEntityType, entityId: string
   ): Promise<EnforcementSubject> {
     const table = entityType === "lead" ? "business_leads" : "business_opportunities";
     const idColumn = entityType === "lead" ? "lead_id" : "opportunity_id";
     const { rows } = await client.query(
-      `SELECT contact_id FROM ${table} WHERE tenant_id = $1 AND ${idColumn} = $2`,
-      [tenantId, entityId]
+      `SELECT contact_id FROM ${table} WHERE tenant_id = $1 AND memory_space_id = $2 AND ${idColumn} = $3`,
+      [tenantId, memorySpace, entityId]
     );
     const row = rows[0] as { contact_id: string | null } | undefined;
     if (!row) return { kind: "unresolved" };

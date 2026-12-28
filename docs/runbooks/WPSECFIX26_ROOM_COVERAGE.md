@@ -32,7 +32,7 @@ Ingen for utrullingen.
 
 ## Kjente grenser (`DEFERRED`)
 
-- CRM-kjernen (selskaper, kontakter, leads, muligheter, aktiviteter, oppfølginger, lead-vurderinger) og rene CRM-løkker slettes ikke i noe omfang, heller ikke `tenant`. Egen beslutning.
+- CRM-kjernen (selskaper, kontakter, leads, muligheter, aktiviteter, oppfølginger, lead-vurderinger) og rene CRM-løkker slettes ikke i noe omfang, heller ikke `tenant`. Egen beslutning. (Endret av WP-SECFIX33: de slettes nå med minneområdet og tenanten, se `docs/runbooks/WPSECFIX33_CRM_ERASURE.md`.)
 - Fremmednøklene har ingen rom-kolonne: en kobling lagt inn utenom skrivestiene (direkte i databasen) mellom andre tabeller kan få en sletting til å feile lukket (ingenting slettes).
 - Vedlikehold i rom uten rad bygger på at sveipets tabeller har rader der; nye sveip må bruke `listSweepSpaces`.
 

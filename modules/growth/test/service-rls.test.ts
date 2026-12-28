@@ -419,6 +419,7 @@ describe("M (D-82): deterministisk UTM-/klikk-ID-basert auto-attribusjon", () =>
     const campaign = await service.createCampaign(TENANT_A, "business", { channel: "google_ads", name: "Attribute from tracking" });
     const value = `attr-${campaign.campaign_id}`;
     await service.registerCampaignTrackingTag(TENANT_A, "business", campaign.campaign_id, { click_id_param: "gclid", click_id_value: value });
+    await insertLead(TENANT_A, `lead-attr-${campaign.campaign_id}`); // WP-SECFIX33: attribusjonen krever at leadet finnes i området
     const attribution = await service.attributeFromTracking(TENANT_A, "business", {
       entity_type: "lead", entity_id: `lead-attr-${campaign.campaign_id}`, tracking: { click_id_param: "gclid", click_id_value: value }
     });
