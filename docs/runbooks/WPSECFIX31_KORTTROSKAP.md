@@ -70,6 +70,8 @@ Kortet sier hvor delen står, hvor lang den er og at den sendes uendret, og vert
 - Ventende kort opprettet før utrulling har gammel tekst til de utløper (høyst 30 minutter).
 - Listesvaret fra `/confirmations` har fortsatt feltene `recipient`/`target`/`amount` i sammendraget uten merking; ingen flate viser dem (`DEFERRED`).
 - Maskeringen er mønsterbasert (utenfor hemmelighetsnøklene): en verdi uten kjent mønster vises. En nettadresse delt av linjeskift eller tabulator leses ikke som én adresse (som før).
+- Skjulingen under hemmelighetsnøkler er en heuristikk: i enkelte nøstede eller sammensatte verdier kan mer enn nødvendig bli skjult (alltid merket med lengden). Finjustering er `DEFERRED` til en senere kortpakke.
+- Feilmeldingen ved avslått mottaker forklarer ikke alle tilfeller, for eksempel et nummer uten landkode (`DEFERRED`).
 
 ## Forholdet til WP-SECFIX1
 
