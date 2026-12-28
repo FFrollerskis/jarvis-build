@@ -2,7 +2,7 @@ import type pg from "pg";
 import { inOrgRuntime, listBusinessTenantIds, sweepTargets } from "@jarvis/core";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import { withMemoryTransaction } from "@jarvis/memory";
-import { deliverChunkedTextViaTelegramDetailed, type BriefItem, type BriefSource, type ToolGateway } from "@jarvis/tool-gateway";
+import { deliverChunkedTextViaTelegramDetailed, type BriefItem, type BriefSource, type ChunkedDeliveryResult, type ToolGateway } from "@jarvis/tool-gateway";
 import type { OpenLoopService } from "./open-loop-service.ts";
 import { NON_FINANCE_LOOP_TYPES, isFinanceDerivedLoopType, type BusinessDomain } from "./open-loop-types.ts";
 
@@ -263,18 +263,32 @@ export interface BusinessWeeklyBriefDeliveryResult {
   chunks_sent: number;
   /** `tenantId:feilbeskrivelse` - aldri hemmeligheter/rådata. */
   errors: string[];
+  /**
+   * `tenantId:owner_not_sovereign`: gatewayen nektet bevisst eierens Telegram fordi tenanten ikke er en av eierens suverene tenants (D-377; Q-48 C/D-450, eieren velger med `JARVIS_OWNER_EXTRA_TENANTS`). Ingen del er sendt og
+   * et nytt forsøk kan ikke gi et annet utfall: ikke en feil (ingen retry, D-442), men heller aldri en stille suksess. Kalleren logger listen.
+   */
+  skipped: string[];
+}
+
+/**
+ * Bevisst sperre? KUN når gatewayen nektet legitimasjonsbindingen, ingen del er sendt og tenanten ikke er en av eierens suverene tenants. Alt annet (også et avslag hos en suveren tenant, f.eks. feil identitet) er en feil.
+ */
+export function isDeliberatelyWithheld(delivery: ChunkedDeliveryResult, tenantId: string, ownerTenants: readonly string[] | undefined): boolean {
+  return delivery.blocked === "credential_not_bound_to_identity" && delivery.chunks_sent === 0 && ownerTenants !== undefined && !ownerTenants.includes(tenantId);
 }
 
 export async function runBusinessWeeklyBriefForAllTenants(
   pool: pg.Pool,
   gateway: ToolGateway,
   identityFor: (tenantId: string) => IdentityContext,
-  memorySpace: MemorySpace = "business"
+  memorySpace: MemorySpace = "business",
+  /** `ownerTenants` = eierens suverene tenants (samme liste som gatewayens credential-binding). Uten den er ethvert avslag en vanlig feil. */
+  options: { readonly ownerTenants?: readonly string[] } = {}
 ): Promise<BusinessWeeklyBriefDeliveryResult> {
   // WP-MC9: fan-out per org. Briefen går til EIEREN med eierens identitet, så en ekstern org tas ikke med i `enforce`: `generateWeeklyBrief` kalles aldri for den, og `attempted` teller kun
   // tenanter der briefen faktisk ble forsøkt (en policy-ekskludert org er IKKE en feil). Uten installert runtime er begge krokene rene gjennomløp.
   const tenantIds = await sweepTargets("business-weekly-brief", () => listBusinessTenantIds(pool, 200));
-  const result: BusinessWeeklyBriefDeliveryResult = { attempted: 0, delivered: 0, chunks_sent: 0, errors: [] };
+  const result: BusinessWeeklyBriefDeliveryResult = { attempted: 0, delivered: 0, chunks_sent: 0, errors: [], skipped: [] };
   for (const tenantId of tenantIds) {
     try {
       await inOrgRuntime("business-weekly-brief", tenantId, async () => {
@@ -288,6 +302,7 @@ export async function runBusinessWeeklyBriefForAllTenants(
         );
         result.chunks_sent += delivery.chunks_sent;
         if (delivery.ok) result.delivered += 1;
+        else if (isDeliberatelyWithheld(delivery, tenantId, options.ownerTenants)) result.skipped.push(`${tenantId}:owner_not_sovereign`);
         else result.errors.push(`${tenantId}:delivery_failed`);
       });
     } catch (err) {
