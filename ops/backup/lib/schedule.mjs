@@ -894,7 +894,7 @@ export async function runTick(config, deps, env = process.env) {
       }
     }
 
-    /** OPS2b A2: plan/apply for off-site-retensjonen. Uten et vellykket off-site-steg i dette tikket evalueres KUN pausereglene (ingen nettverk) og forrige resultat beholdes. Endrer aldri exit-koden. */
+    /** OPS2b A2: plan/apply for off-site-retensjonen. Uten et vellykket off-site-steg i dette tikket evalueres KUN pausereglene (ingen nettverk) og forrige resultat beholdes. Endrer aldri exit-koden (unntak: et heng som vaktbikkja avbryter gir EXIT.OFFSITE_FAILED). */
     async function offsiteRetentionStage() {
       const settings = config.offsiteRetention;
       const ran = actions.includes("offsite") && !failed.includes("offsite");

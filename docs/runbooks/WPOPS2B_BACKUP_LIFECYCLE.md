@@ -60,7 +60,7 @@ Rekkefølgen er fast: (1) pauser uten nettverk → (2) listing → kandidater �
 * **Pause (ingenting slettes):** `pipeline_stale` (ingen fersk lokal backup), `status_unusable`, `time_gap_hold`, `offsite_failing`, `verify_failing`, `catalog_broken`, `newest_remote_unverifiable`.
   **Feil:** `offsite_retention_list_failed|verify_failed|remove_failed|timeout|config_invalid`. **Ikke støttet:** `offsite_retention_unsupported_adapter`.
 * I tikket kjører steget **etter** restore-verifiseringen (så dagens resultat teller). Uten et vellykket off-site-steg i tikket vurderes bare pausene. Oppdages statusfilen nullstilt i samme tikk, slettes
-  ingenting før neste. Steget endrer aldri exit-koden; resultatet står i statusseksjonen `offsite_retention` (kun når funksjonen er satt opp).
+  ingenting før neste. Steget endrer ikke exit-koden (unntak: henger det så vaktbikkja må avbryte tikket, gir det exit 5); resultatet står i statusseksjonen `offsite_retention` (kun når funksjonen er satt opp).
 * Med `apply` etterfyller tikket ikke sett som retensjonen ville slettet. `offsite-retention apply` fører `pruned_offsite` i katalogen når katalogen er i bruk.
 * **Svakere verifisering:** gir leverandøren ingen SHA-256 (`verification: size_only`, synlig i `status`), er sjekken før sletting en ren størrelsessammenligning, som i dagens off-site-steg. Kontroller da
   av og til med `rclone check --download` (se backup-runbooken §6.3) før du stoler på kopien.
@@ -78,6 +78,7 @@ Rekkefølgen er fast: (1) pauser uten nettverk → (2) listing → kandidater �
 
 Tilgangsstyring og deling i off-site-målet administreres hos leverandøren av eieren og er ikke en del av adapterne. Ingen ny leverandør er valgt (`CORE_DEPENDENCY_DECISION_REQUIRED=false`).
 Fjerning i `local` har samme forbehold som annen rekursiv sletting (backup-runbooken §6.9): Node kan ikke lukke kappløpet mot en prosess med skrivetilgang til målet.
+Hos en skyleverandør kan `purge` etter leverandørens innstillinger legge filene i papirkurv eller beholde versjoner: plassen er da ikke frigjort og kopien ikke borte. Sjekk dette for den valgte leverandøren (`NOT VERIFIED`).
 
 ## 6. Nøkkelhygiene
 
