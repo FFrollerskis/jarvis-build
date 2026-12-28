@@ -21,7 +21,7 @@
 ## Endringer i oppførsel etter utrulling
 
 - Rom- og tenant-sletting fjerner nå CRM-dataene permanent. Les tallene i planen før du bekrefter.
-- En sletting som legges på nytt etter en gjenoppretting fra sikkerhetskopi gjentar den opprinnelige slettingen: kvitteringens liste over det beholdte (`retained`) styrer. Rom- og tenant-slettinger fra før denne endringen (`crm_core` i listen, eller ingen liste) lar CRM-dataene stå; nyere slettinger tar dem igjen. Vil du ha CRM-dataene fra et eldre slettet rom bort, må rommet slettes på nytt.
+- En sletting som legges på nytt etter en gjenoppretting fra sikkerhetskopi kjøres med dagens sletteplan. Bare CRM-kjernen gjentas slik den var: kvitteringens liste over det beholdte (`retained`) styrer om den tas. Rom- og tenant-slettinger fra før denne endringen (`crm_core` i listen, eller ingen liste) lar CRM-dataene stå; nyere slettinger tar dem igjen. Vil du ha CRM-dataene fra et eldre slettet rom bort, må rommet slettes på nytt.
 - Personsletting er uendret og rører ikke CRM.
 - En skriving med en ukjent eller fremmed id gir nå en navngitt feil (`business_cross_scope_reference:<felt>:<id>`, `product_cross_scope_reference:…`, `consent_cross_scope_reference:…`, `growth_cross_scope_reference:…`); i pipelinen fortsatt `reference_not_found`.
 - Attribusjon til en lead eller mulighet som ikke finnes i rommet, avvises nå også når samtykkehåndheving er av eller bare logger (før ble raden skrevet).

@@ -143,16 +143,26 @@ async function linkAcross(tenant: string, child: Graph, parent: Graph): Promise<
   await sql("UPDATE marketing_campaign_action_recommendations SET open_loop_id = $3 WHERE tenant_id = $1 AND recommendation_id = $2", [tenant, child.recommendation, parent.crmLoop]);
 }
 
-/** Alle pekerne i radene `linkAcross` setter, slik de står nå. */
-async function pointersOf(tenant: string, g: Graph): Promise<Array<string | null>> {
-  const read = async (text: string, id: string): Promise<Array<string | null>> => Object.values((await admin.query<Record<string, string | null>>(text, [tenant, id])).rows[0]!);
+const readPointers = async (tenant: string, text: string, id: string): Promise<Array<string | null>> => Object.values((await admin.query<Record<string, string | null>>(text, [tenant, id])).rows[0]!);
+
+/** Pekerne `linkAcross` setter i CRM-radene og den rene CRM-sløyfen: de eneste radene en tenant-sletting uten CRM-kjernen lar stå. */
+async function crmPointersOf(tenant: string, g: Graph): Promise<Array<string | null>> {
+  const read = (text: string, id: string): Promise<Array<string | null>> => readPointers(tenant, text, id);
   return [
     ...(await read("SELECT company_id FROM business_contacts WHERE tenant_id = $1 AND contact_id = $2", g.contact)),
     ...(await read("SELECT company_id, contact_id FROM business_leads WHERE tenant_id = $1 AND lead_id = $2", g.lead)),
     ...(await read("SELECT company_id, contact_id, lead_id FROM business_opportunities WHERE tenant_id = $1 AND opportunity_id = $2", g.opportunity)),
     ...(await read("SELECT company_id, contact_id, lead_id, opportunity_id FROM business_activities WHERE tenant_id = $1 AND activity_id = $2", g.activity)),
     ...(await read("SELECT company_id, contact_id, lead_id, opportunity_id, activity_id FROM business_followups WHERE tenant_id = $1 AND followup_id = $2", g.followup)),
-    ...(await read("SELECT company_id, contact_id, opportunity_id, lead_id, followup_id, activity_id FROM business_open_loops WHERE tenant_id = $1 AND open_loop_id = $2", g.crmLoop)),
+    ...(await read("SELECT company_id, contact_id, opportunity_id, lead_id, followup_id, activity_id FROM business_open_loops WHERE tenant_id = $1 AND open_loop_id = $2", g.crmLoop))
+  ];
+}
+
+/** Alle pekerne i radene `linkAcross` setter, slik de står nå (anbefalingens sløyfepeker til slutt). */
+async function pointersOf(tenant: string, g: Graph): Promise<Array<string | null>> {
+  const read = (text: string, id: string): Promise<Array<string | null>> => readPointers(tenant, text, id);
+  return [
+    ...(await crmPointersOf(tenant, g)),
     ...(await read("SELECT company_id, contact_id FROM business_open_loops WHERE tenant_id = $1 AND open_loop_id = $2", g.ticketLoop)),
     ...(await read("SELECT company_id, contact_id FROM support_tickets WHERE tenant_id = $1 AND ticket_id = $2", g.ticket)),
     ...(await read("SELECT company_id, contact_id FROM contracts WHERE tenant_id = $1 AND contract_id = $2", g.contract)),
@@ -352,11 +362,15 @@ describe("gjenanvendelse etter gjenoppretting gjentar den opprinnelige slettinge
     const { linked, other } = await fixture(tenant);
     const before = await counts(tenant, type);
     const pointers = await pointersOf(tenant, linked);
+    const crmPointers = await crmPointersOf(tenant, linked); // CRM-rader som peker til CRM-rader i et annet område
+    expect(crmPointers.filter((p) => p === null)).toEqual([]);
 
     await reapply(scopeFor(tenant, type), retained);
 
     const after = await counts(tenant, type);
     for (const table of CRM_TABLES) expect(after[table], table).toBe(before[table]);
+    // Koblingene mellom beholdte CRM-rader i ulike områder står, også når hele tenanten gjenanvendes.
+    expect(await crmPointersOf(tenant, linked)).toEqual(crmPointers);
     // De rene CRM-sløyfene står; sløyfene de smale uttrykkene tar (saken) og resten av rommet er borte.
     expect(after.business_open_loops).toBe(before.pure_loops);
     for (const table of ["support_tickets", "contracts", "product_items", "operations_vendors"]) expect(after[table], table).toBe(0);
