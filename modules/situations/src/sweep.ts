@@ -206,18 +206,20 @@ export class SituationSweepFailedError extends Error {
 
 /** Ren funksjon: det usunne utsnittet av ett sveip-resultat, eller `null` når alt er sunt. */
 export function unhealthySituationSweep(tenantId: string, result: SituationSweepResult): SituationSweepUnhealthyTenant | null {
+  // WP-SYSFIX1: et nektet varsel er ulevert (`blocked`), med mindre sveipen har bokført det som bevisst (`withheld`).
+  const undelivered = result.delivery.pending + (result.delivery.blocked ?? 0);
   const unhealthy =
     result.errors.length > 0 ||
     result.identity_conflicts > 0 ||
     result.delivery.evidence_mismatch > 0 ||
-    result.delivery.pending > 0;
+    undelivered > 0;
   if (!unhealthy) return null;
   return {
     tenant_id: tenantId,
     errors: [...result.errors],
     identity_conflicts: result.identity_conflicts,
     evidence_mismatch: result.delivery.evidence_mismatch,
-    pending_deliveries: result.delivery.pending
+    pending_deliveries: undelivered
   };
 }
 
@@ -227,6 +229,11 @@ export function unhealthySituationSweep(tenantId: string, result: SituationSweep
  * `.then(assertSituationSweepHealthy)` på `runSituationSweepForAllTenants()`.
  */
 export function assertSituationSweepHealthy(results: Record<string, SituationSweepResult>): void {
+  // WP-SYSFIX1: en bevisst sperre er en ærlig linje, ikke en feil som gjentas.
+  const skipped = Object.entries(results)
+    .filter(([, result]) => (result.delivery.withheld ?? 0) > 0)
+    .map(([tenant_id, result]) => ({ tenant_id, notices: result.delivery.withheld }));
+  if (skipped.length > 0) console.log(JSON.stringify({ msg: "situation_sweep_skipped", tenants: skipped, hint: "JARVIS_OWNER_EXTRA_TENANTS" }));
   const unhealthy: SituationSweepUnhealthyTenant[] = [];
   for (const [tenantId, result] of Object.entries(results)) {
     const item = unhealthySituationSweep(tenantId, result);
@@ -245,6 +252,11 @@ export interface SituationSweepAllDeps {
   gateway: ToolGateway;
   /** Bygger sveipe-identiteten for ÉN tenant - eierens identitet i sveipens space. En tenant eieren ikke er autorisert for avvises av PolicyGateway inne i `execute()` (fail-closed), aldri av en stille utelatelse her. */
   identityFor: (tenantId: string, memorySpace: MemorySpace) => IdentityContext;
+  /**
+   * WP-SYSFIX1: eierens suverene tenants (samme liste som gatewayens credential-binding). Et nektet eiervarsel for en tenant UTENFOR listen er bevisst (D-377, Q-54) og gjør ikke sveipen usunn. Uten listen, eller for en tenant i
+   * listen, er nektelsen en feil.
+   */
+  ownerTenants?: readonly string[];
   memorySpace?: MemorySpace;
   now?: () => number;
 }
@@ -258,7 +270,7 @@ export async function runSituationSweepForAllTenants(pool: pg.Pool, deps: Situat
   for (const tenantId of tenantIds) {
     try {
       await inOrgRuntime("situation-sweep", tenantId, async () => {
-        results[tenantId] = await runSituationSweep(tenantId, memorySpace, {
+        const swept = await runSituationSweep(tenantId, memorySpace, {
           openLoops: deps.openLoops,
           ...(deps.incidents ? { incidents: deps.incidents } : {}),
           engine: deps.engine,
@@ -266,6 +278,12 @@ export async function runSituationSweepForAllTenants(pool: pg.Pool, deps: Situat
           identity: deps.identityFor(tenantId, memorySpace),
           ...(deps.now ? { now: deps.now } : {})
         });
+        const blocked = swept.delivery.blocked ?? 0;
+        if (blocked > 0 && deps.ownerTenants !== undefined && !deps.ownerTenants.includes(tenantId)) {
+          delete swept.delivery.blocked;
+          swept.delivery.withheld = blocked;
+        }
+        results[tenantId] = swept;
       });
     } catch (err) {
       // Én tenant sin sveip-feil skal aldri velte hele sveipet for andre tenants.

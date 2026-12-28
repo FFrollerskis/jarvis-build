@@ -1591,13 +1591,17 @@ export class SituationEngine {
     return found;
   }
 
-  /** ÉN `telegram.notify` via ToolGateway under eierens identitet. `true` KUN ved bekreftet `ok`; et kast regnes som ikke levert (samme nøkkel prøves igjen neste syklus, ToolGateway dedupe garanterer ett varsel). */
-  private async sendOwnerNotice(gateway: ToolGateway, identity: IdentityContext, key: string, message: string): Promise<boolean> {
+  /**
+   * ÉN `telegram.notify` via ToolGateway under eierens identitet. `"sent"` KUN ved bekreftet `ok`; et kast regnes som ikke levert (samme nøkkel prøves igjen neste syklus, ToolGateway dedupe garanterer ett varsel). `"blocked"` KUN når
+   * gatewayen nektet legitimasjonsbindingen (WP-SYSFIX1: en bevisst sperre, ikke en transportfeil; sveipen avgjør om den er forventet).
+   */
+  private async sendOwnerNotice(gateway: ToolGateway, identity: IdentityContext, key: string, message: string): Promise<"sent" | "blocked" | "failed"> {
     try {
       const toolResult = await gateway.execute({ identity, tool_id: "telegram", action: "notify", parameters: { message }, idempotency_key: key });
-      return toolResult.ok;
+      if (toolResult.ok) return "sent";
+      return toolResult.reason === "credential_not_bound_to_identity" ? "blocked" : "failed";
     } catch {
-      return false;
+      return "failed";
     }
   }
 
@@ -1605,11 +1609,12 @@ export class SituationEngine {
    * Evidens-først-utsendelse av ETT eiervarsel (samlevarsel, tak nådd, hengende claim): les beviset under nøkkelen FØR noe transportkall (ToolGateway sin dedupe er ikke dens første port), en rad som ikke er `telegram.notify` er fail-closed,
    * en bekreftet rad er allerede levert (ingen nytt kall), ellers ett kall under SAMME nøkkel. Samme tre lærdommer som `deliverPendingInformNotifications`.
    */
-  private async deliverOwnerNoticeOnce(tenantId: string, memorySpace: MemorySpace, gateway: ToolGateway, identity: IdentityContext, key: string, message: string): Promise<"delivered" | "already_delivered" | "pending" | "evidence_mismatch"> {
+  private async deliverOwnerNoticeOnce(tenantId: string, memorySpace: MemorySpace, gateway: ToolGateway, identity: IdentityContext, key: string, message: string): Promise<"delivered" | "already_delivered" | "pending" | "blocked" | "evidence_mismatch"> {
     const evidence = (await this.readNoticeEvidence(tenantId, memorySpace, [key])).get(key);
     if (evidence && (evidence.tool_id !== "telegram" || evidence.action !== "notify")) return "evidence_mismatch";
     if (evidence?.status === "succeeded") return "already_delivered";
-    return (await this.sendOwnerNotice(gateway, identity, key, message)) ? "delivered" : "pending";
+    const sent = await this.sendOwnerNotice(gateway, identity, key, message);
+    return sent === "sent" ? "delivered" : sent === "blocked" ? "blocked" : "pending";
   }
 
   /** UTC-kalenderdøgnet (DB-klokken) som `YYYY-MM-DD`: delt av alle døgntak, så de aldri bruker prosessklokken. */
@@ -1725,9 +1730,11 @@ export class SituationEngine {
       }
       sends += 1;
       // Ingen bekreftet suksess - førstegangsforsøk, eller retry etter en `failed`/kastet transport (ToolGateway re-kjører kun de).
-      const ok = await this.sendOwnerNotice(gateway, identity, key, item.message);
-      if (ok && (await this.markInformDelivered(tenantId, memorySpace, item.situation.situation_id, item.anchor))) {
+      const sent = await this.sendOwnerNotice(gateway, identity, key, item.message);
+      if (sent === "sent" && (await this.markInformDelivered(tenantId, memorySpace, item.situation.situation_id, item.anchor))) {
         result.delivered += 1;
+      } else if (sent === "blocked") {
+        result.blocked = (result.blocked ?? 0) + 1;
       } else {
         result.pending += 1;
       }
@@ -1774,8 +1781,10 @@ export class SituationEngine {
         }
       }
       const message = buildHeldSummaryMessage([...perDomain].map(([domain, count]) => ({ domain, count })));
-      if (!(await this.sendOwnerNotice(gateway, identity, key, message))) {
-        result.pending += 1;
+      const sent = await this.sendOwnerNotice(gateway, identity, key, message);
+      if (sent !== "sent") {
+        if (sent === "blocked") result.blocked = (result.blocked ?? 0) + 1;
+        else result.pending += 1;
         return;
       }
     }
@@ -1815,6 +1824,10 @@ export class SituationEngine {
       }
       if (outcome === "pending") {
         result.pending += 1;
+        continue;
+      }
+      if (outcome === "blocked") {
+        result.blocked = (result.blocked ?? 0) + 1;
         continue;
       }
       // Bokfør KUN for akkurat dette vinduet (en nyere vindustart rører vi ikke).
@@ -1885,11 +1898,10 @@ export class SituationEngine {
         continue;
       }
       attempts += 1;
-      if (await this.sendOwnerNotice(gateway, identity, key, buildStuckActMessage(row.situation_id, row.domain, STUCK_ACT_NOTICE_AFTER_MINUTES))) {
-        result.stuck_notices = (result.stuck_notices ?? 0) + 1;
-      } else {
-        result.pending += 1;
-      }
+      const sent = await this.sendOwnerNotice(gateway, identity, key, buildStuckActMessage(row.situation_id, row.domain, STUCK_ACT_NOTICE_AFTER_MINUTES));
+      if (sent === "sent") result.stuck_notices = (result.stuck_notices ?? 0) + 1;
+      else if (sent === "blocked") result.blocked = (result.blocked ?? 0) + 1;
+      else result.pending += 1;
     }
   }
 
