@@ -232,39 +232,55 @@ interface MappedText {
 }
 
 /** Bytter hvert treff av `pattern` med `replacement` (tom streng fjerner), med en indeks tilbake til inndata. LINEÆR. */
-function replaceMapped(text: string, pattern: RegExp, replacement: string): MappedText & { readonly map: ReadonlyArray<number> } {
+function replaceMapped(text: string, pattern: RegExp, replacement: string | ((match: RegExpExecArray) => string)): MappedText & { readonly map: ReadonlyArray<number> } {
   let out = "";
   const map: number[] = [];
   let last = 0;
   for (const match of text.matchAll(pattern)) {
+    const inserted = typeof replacement === "string" ? replacement : replacement(match);
     for (let i = last; i < match.index; i++) map.push(i);
-    for (let i = 0; i < replacement.length; i++) map.push(match.index);
-    out += `${text.slice(last, match.index)}${replacement}`;
+    for (let i = 0; i < inserted.length; i++) map.push(match.index);
+    out += `${text.slice(last, match.index)}${inserted}`;
     last = match.index + match[0].length;
   }
   for (let i = last; i < text.length; i++) map.push(i);
   return { text: out + text.slice(last), map };
 }
 
-/** Innpakningstegn den tidligere kortrensingen fjernet før skanningen, og klammer: en hemmelighet pakket inn i eller delt opp med dem skjules fortsatt. */
-const WRAPPER_RUNS = /[`[\]()<>{}]+/g;
-const WRAPPER_CHAR = /[`[\]()<>{}]/g;
+/** Innpakningstegn den tidligere kortrensingen leste bort: en hemmelighet pakket inn i eller delt opp med dem skjules fortsatt. */
+const WRAPPER_RUNS = /[`[\]()<>]+/g;
+/** Klammer leses bare bort inne i et tegnløp (en hemmelighet delt opp med dem), aldri i JSON, maler eller kode. */
+const BRACES_IN_RUN = /(?<=[A-Za-z0-9_\-+/=.~%:@])[{}]+(?=[A-Za-z0-9_\-+/=.~%:@])/g;
+/** Et URL-skjema rett etter en innpakning: innpakningen leses da som mellomrom, så ordet foran ikke limes inn i skjemaet. */
+const SCHEME_AHEAD = /(?:[a-z][a-z0-9+.-]{1,20}:\/\/|(?:mailto|tel|sms|data):)/iy;
 
 /** En lesning av teksten. `urls`: nettadressereglene gjelder også her (flate lesninger har de samme nettadressene som originalen og leses bare av skanneren). */
 interface ScanReading extends MappedText {
   readonly urls?: boolean;
 }
 
+/** Teksten uten innpakningstegnene. Et markdown-lenkeskille («](») og en innpakning rett foran et URL-skjema blir ett mellomrom. */
+function removeWrappers(copy: string): MappedText & { readonly map: ReadonlyArray<number> } {
+  const plain = replaceMapped(copy, WRAPPER_RUNS, (match) => {
+    SCHEME_AHEAD.lastIndex = match.index + match[0].length;
+    return match[0].includes("](") || SCHEME_AHEAD.test(copy) ? " " : "";
+  });
+  const joined = replaceMapped(plain.text, BRACES_IN_RUN, "");
+  return { text: joined.text, map: joined.map.map((i) => plain.map[i]!) };
+}
+
 /**
- * Teksten slik skanneren får lese den: som skrevet, med mellomromsløp slått sammen, uten innpakningstegnene (også med mellomromsløpene slått sammen) og med dem byttet mot mellomrom. Like tekster skannes én gang.
+ * Teksten slik skanneren får lese den: som skrevet, med mellomromsløp slått sammen, uten innpakningstegnene (også med mellomromsløpene slått sammen) og slik den tidligere rensingen leste den (`()<>[]` og bakfnutter byttet mot mellomrom).
+ * Like tekster skannes én gang.
  */
 function scanViews(copy: string): ScanReading[] {
   const views: ScanReading[] = [{ text: copy, map: null, urls: true }, replaceMapped(copy, SPACE_LIKE, " ")];
-  const removed = replaceMapped(copy, WRAPPER_RUNS, "");
+  const removed = removeWrappers(copy);
   if (removed.text !== copy) {
     const flat = replaceMapped(removed.text, SPACE_LIKE, " ");
-    views.push({ ...removed, urls: true }, { text: flat.text, map: flat.map.map((i) => removed.map[i]!) }, replaceMapped(copy.replace(WRAPPER_CHAR, " "), SPACE_LIKE, " "));
+    views.push({ ...removed, urls: true }, { text: flat.text, map: flat.map.map((i) => removed.map[i]!) });
   }
+  views.push(replaceMapped(copy.replace(LINK_MARKUP, " "), SPACE_LIKE, " "));
   return views.filter((view, i) => views.findIndex((other) => other.text === view.text) === i);
 }
 

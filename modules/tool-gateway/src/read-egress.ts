@@ -288,8 +288,8 @@ export function spokenWordsOnly(value: string, spoken: SpokenLookup | undefined)
 
 /**
  * WP-SECFIX29: det kortet viser er det som sendes. Hver tekst (også nøstet, og feltnavnene) renses HER med `sanitizeParameterValue` (linjeskift og doble mellomrom blir ett, `()<>[]` og backtick blir borte), og den rensede teksten er den som
- * bindes, vises på kortet (som gjengir den tro, WP-SECFIX31) og senere sendes. `undefined` = hemmelighetsskanneren gjenkjenner noe i råverdien, eller kortet ville skjult noe i det rensede settet (godkjenningen ville da sendt en verdi uten at
- * eieren så den): ingenting sendes og det lages ikke noe kort.
+ * bindes, vises på kortet (som gjengir den tro, WP-SECFIX31) og senere sendes. `undefined` = hemmelighetsskanneren gjenkjenner noe i råverdien, kortet ville skjult noe i det rensede settet (godkjenningen ville da sendt en verdi uten at
+ * eieren så den), eller kortet kan ikke vise det rensede settet i det hele tatt: ingenting sendes og det lages ikke noe kort.
  */
 export function asShownOnCard(parameters: Record<string, JsonValue>): Record<string, JsonValue> | undefined {
   let hidden = false;
@@ -305,9 +305,9 @@ export function asShownOnCard(parameters: Record<string, JsonValue>): Record<str
   };
   const shown = walk(parameters) as Record<string, JsonValue>;
   if (hidden) return undefined;
-  // Kortet har flere regler enn rensingen (hemmelighetsnøkler, egne lesinger av oppdelte verdier): skjuler det noe, sendes ingenting.
+  // Kortet har flere regler enn rensingen (hemmelighetsnøkler, egne lesinger av oppdelte verdier): skjuler det noe, eller kan det ikke vise alt, sendes ingenting.
   const card = describeBoundCall(shown);
-  return card.ok && card.detail.search(CARD_HIDDEN_MARKER) !== -1 ? undefined : shown;
+  return card.ok && card.detail.search(CARD_HIDDEN_MARKER) === -1 ? shown : undefined;
 }
 
 export type TaintedReadDecision =
