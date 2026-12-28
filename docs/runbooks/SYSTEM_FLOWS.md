@@ -412,7 +412,7 @@ FakeWorld og embedded Postgres. Ikke bevist:
 - **Tid:** api-ets rategrenser holder en referanse til `Date.now` fra oppstart. En flyt som flytter klokken og sender flere forespørsler bruker
   `earlyClock: true` (forskyvningen lastes før applikasjonen) eller starter api-et på nytt etter tidsflyttet.
 - **Dato:** `runtime.jobsDay` (Oslo-datoen da full-kjøretiden ble satt opp) er ukesbriefens ukedag. `runDailyJobs` kjører de daglige jobbene kl. 23 den
-  datoen, men fra 23:50 og etter et døgnskifte samme ukedag en uke senere (`jobsRunDay`): klokken skrus aldri bakover til en dato Postgres har passert (da
+  datoen (er klokken alt forbi, med en gang), men fra 23:50 og etter et døgnskifte samme ukedag en uke senere (`jobsRunDay`): klokken skrus aldri bakover til en dato Postgres har passert (da
   ser hendelsesprodusentene jobbradene som ikke fullført og skriver hendelser midt i XX-03). Org-tenanten er ikke suveren (Q-54), så briefen hoppes bevisst
   over; levering til en suveren tenant dekkes av `modules/business/test/sysfix-weekly-brief-sovereignty.test.ts`, ikke av flytene. Postgres-klokken flyttes
   ikke, og en hel flyt med flyttet kalender (f.eks. etter nyttår) er ikke prøvd.
