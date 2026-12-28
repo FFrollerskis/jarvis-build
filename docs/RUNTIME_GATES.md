@@ -582,7 +582,7 @@ host-beviset.**
   TelegramTransport (sendMessage til owner-chat) + TelegramCommandPoller (/brief, /status,
   kun owner-chat, svar via Tool Gateway/audit).
 - **Konto-/tenant-opploesning:** transport-instans er bundet til eksplisitt konto
-  (JARVIS_GOOGLE_ACCOUNT, default post@tsworkflow.com per D-34, som konfig - aldri hardkodet i
+  (JARVIS_GOOGLE_ACCOUNT, default eierens Google-konto per D-34, som konfig - aldri hardkodet i
   domenelogikk); ingen implisitt cross-account fallback.
 - **Connector-health:** healthy/auth_failed/rate_limited/unavailable per tool_id oppdateres av
   hvert kall i Tool Gateway; eksponeres i /status.
@@ -593,7 +593,7 @@ host-beviset.**
   JARVIS_TELEGRAM_CHAT_ID.
 
 ## BO-04 LIVE-EVIDENS (2026-08-13, kommando: node --experimental-transform-types modules/tool-gateway/scripts/live-verify.ts)
-- **Gmail: LIVE+VERIFIED** (post@tsworkflow.com, ekte meldinger normalisert inn i brief; health=healthy)
+- **Gmail: LIVE+VERIFIED** (eierens Google-konto, ekte meldinger normalisert inn i brief; health=healthy)
 - **Calendar: LIVE+VERIFIED** (primary, 0 events i dag - reelt; health=healthy)
 - **GitHub: LIVE+VERIFIED** (tsworkflow/jarvisbuild, 0 aapne issues - reelt; health=healthy)
 - **Telegram: LIVE+VERIFIED** (owner-chat 8602032369; testmelding message_id=5; owner-only isolation i poller)

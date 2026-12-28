@@ -608,7 +608,7 @@ Rekkefølgen mellom radene er ikke bindende, og innen hver rad gjelder rekkeføl
 
 ### 19.3 Det som gjelder uendret eller utvidet fra tidligere bølger
 
-- **E1 (signering av konstitusjonen) har fortsatt et vilkår:** utvidelsen av de beskyttede stiene (WP-E3PP, D-588) og de to testfilene er merget (D-591), men listen utvides igjen i kjede 4: signer IKKE før lead har meldt det.
+- **E1 (signering av konstitusjonen) har fortsatt et vilkår:** utvidelsen av de beskyttede stiene (WP-E3PP, D-588) og de to testfilene er merget (D-591), og de to filene fra kjede 4 er merget (D-598, D-599; 2026-12-28): signer likevel IKKE før lead har meldt at de beskyttede stiene er ferdige.
 - **E9 (utvidet):** den nye bryteren `JARVIS_MC_AUDIT_CHAIN` står `off`; `enforce` slås ikke PÅ før N83 trinn 1 til 4 er gjort og `observe` har kjørt noen døgn uten uforklarte funn. `JARVIS_MC_PER_ORG_FANOUT` kan nå slås på (del b av MC-9 er merget), men `enforce` ikke før N88 trinn 1 og 2 er gjort, og `JARVIS_MC_AI_EGRESS` ikke `enforce` før N87 trinn 1 til 3 er gjort.
 - **E11 (CODEOWNERS):** utkastet har nå 494 linjer (142 før kjede 1); det aktiveres bare hvis du velger det.
 - **Bør du vite, kjede 1 (gjelder uten bryter fra utrulling):** et minneforslag kan bare godkjennes på skriftlig flate, aldri i tale eller Telegram; en slettplan laget før oppgraderingen godtas ikke, og personsletting logger ut øktene (SECFIX23); selvforbedringen kan aldri endre de beskyttede filene, heller ikke med din godkjenning, og samtalemotoren, verktøyene og connector-registeret hører til dem, så slike endringer gjør du eller et eierdrevet løp (E3-PP); og et finansvarsel regnes ikke som sendt før det faktisk er sendt (MC9b).
