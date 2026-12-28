@@ -218,7 +218,9 @@ describe("B: motoren mot ekte Postgres (ekte buss, gateway og claim-vakt)", () =
     expect(await scopes()).toEqual(["*", "category:leak", `rule:${DOOR}`]);
     expect((await db.engine.getAutonomyPolicy(TENANT_A, "home", "home", `rule:${DOOR}`))?.tool_id).toBe("telegram");
     expect((await db.engine.getAutonomyPolicy(TENANT_A, "home", "home"))?.tool_id).toBe("test_actuator");
-    expect(await db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { rule: DOOR })).toBe(true);
+    // regelbindingen (telegram) skiller seg fra den brede: å fjerne den UTVIDER autonomien for regelen og krever eierens signerte økt
+    await expect(db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { rule: DOOR })).rejects.toThrow("widening_refused:identity_missing");
+    expect(await db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { rule: DOOR }, { ...identity(TENANT_A, "home"), auth_strength: "signed" })).toBe(true);
     expect(await scopes()).toEqual(["*", "category:leak"]);
     expect(await db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { rule: DOOR })).toBe(false);
     expect(await db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { category: "leak" })).toBe(true);

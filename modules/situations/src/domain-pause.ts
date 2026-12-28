@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { withDomainAdvisoryLocks } from "./advisory-lock.ts";
+import { isValidDomainName } from "./domain-name.ts";
 
 /**
  * UA-10 Proactive Situation Engine: domene-scoped pause - masterplanens eget
@@ -71,6 +72,14 @@ export const ALL_DOMAINS = "*";
 /** Sovereign eier-autoritet for `*Durable()`-mutasjoner (Funn 5) - SAMME minimale form som `PolicyGateway` sin egen `authority: { owner_person_id, owner_tenants }`, men uten tenant-scoping (en pause er global, se filhode). */
 export interface DomainPauseAuthority {
   owner_person_id: string;
+}
+
+/** Kastet av `pauseDurable()` når domenenavnet har blanktegn/kontrolltegn eller er for langt (`domain-name.ts`) - ingen skriving skjer. */
+export class InvalidDomainNameError extends Error {
+  constructor() {
+    super("invalid_domain_name");
+    this.name = "InvalidDomainNameError";
+  }
 }
 
 /** Kastet av en `*Durable()`-mutasjon (Funn 5) NÅR et `pool` er gitt, men `actorPersonId` mangler, ikke matcher det konfigurerte `authority`, eller `authority` selv ikke er konfigurert - fail-CLOSED, INGEN skriving skjer. */
@@ -145,6 +154,8 @@ export class DomainPauseRegistry {
    */
   async pauseDurable(domain: string, reason: string, actorPersonId?: string): Promise<void> {
     this.assertAuthorized(actorPersonId);
+    // Navnet valideres kun ved SKRIVING av en ny pause; `unpauseDurable()` avviser aldri på navnet (en allerede lagret rad skal kunne ryddes).
+    if (!isValidDomainName(domain)) throw new InvalidDomainNameError();
     if (this.pool) {
       const pool = this.pool;
       await withDomainAdvisoryLocks(pool, [domain], () =>

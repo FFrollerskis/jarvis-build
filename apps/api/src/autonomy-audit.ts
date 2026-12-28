@@ -106,20 +106,38 @@ function bindingImage(row: SituationAutonomyPolicy): Record<string, unknown> {
   };
 }
 
+/** Raden `autonomy_binding.revoked` (skrevet med den gitte klienten = i samme transaksjon som slettingen). */
+async function writeRevoked(client: pg.PoolClient, entry: Parameters<AutonomyClearAuditHook>[1], removed: unknown[], recovery: string): Promise<void> {
+  await writeAudit(client, entry.identity, {
+    type: "autonomy_binding.revoked", decision: "ALLOW", tool_id: "situations", action: "clear_autonomy_policy", capability_class: "C",
+    payload: redactAuditPayload({ domain: entry.domain, memory_space: entry.memory_space, removed_count: removed.length, removed, recovery })
+  });
+}
+
+const byScope = (rows: readonly SituationAutonomyPolicy[]): SituationAutonomyPolicy[] => [...rows].sort((a, b) => a.scope_key.localeCompare(b.scope_key, "en"));
+
 /**
  * WP-H3 (WPH2 N6): revisjonsraden `autonomy_binding.revoked`, skrevet med den GITTE klienten = i SAMME transaksjon som `DELETE ... RETURNING *` (`SituationEngine.clearAutonomyPolicyScopes`). Atomisk: kaster `writeAudit`, rulles
  * slettingen tilbake. Raden viser NØYAKTIG det som ble slettet (også en binding eieren la til etter at `revoke_requested`-raden leste før-bildet), med ISO-datoer og samme redigering/avkorting som før-bildet. Injiseres på motoren
- * KUN med `JARVIS_CONTROL_AUTONOMY_REVOKE=on` (flagget AV = tilbakekallet er uendret fra main). WP-AUTONOMY1: raden er også kilden til gjenopprettingen (`readRevokedAutonomy`).
+ * KUN med `JARVIS_CONTROL_AUTONOMY_REVOKE=on` (flagget AV = tilbakekallet er uendret fra main).
  */
 export const autonomyClearAuditInTx: AutonomyClearAuditHook = async (client, entry) => {
-  const removed = [...entry.removed].sort((a, b) => a.scope_key.localeCompare(b.scope_key, "en")).map(bindingImage);
-  await writeAudit(client, entry.identity, {
-    type: "autonomy_binding.revoked", decision: "ALLOW", tool_id: "situations", action: "clear_autonomy_policy", capability_class: "C",
-    payload: redactAuditPayload({
-      domain: entry.domain, memory_space: entry.memory_space, removed_count: removed.length, removed,
-      recovery: "gjenopprettes i ett steg med executive.restore_autonomy_binding {domain} (kontrollsenteret: «Gjenopprett autonomi»; krever JARVIS_CONTROL_AUTONOMY_GRANT=on), eller gi en ny binding med executive.set_autonomy_binding (verdiene i `removed`; `scope_key` rule:<regel> eller category:<kategori> gir `rule`/`category`)"
-    })
-  });
+  const removed = byScope(entry.removed).map((r) => ({
+    scope_key: r.scope_key, tool_id: r.tool_id, action: r.action, enabled: r.enabled === true, parameters: r.parameters ?? null,
+    actor_person_id: r.actor_person_id ?? null, expires_at: isoOrNull(r.expires_at), updated_at: isoOrNull(r.updated_at)
+  }));
+  await writeRevoked(client, entry, removed, "set_autonomy_policy med verdiene i hvert element i `removed` (domene, tool_id, action, enabled, parameters; `scope_key` rule:<regel> eller category:<kategori> gir `rule`/`category`)");
+};
+
+/**
+ * WP-AUTONOMY1: samme rad, men med alt gjenopprettingen trenger (fingeravtrykk, døgntak og forbruk; se `readRevokedAutonomy`). Brukes i stedet KUN med grant på, og teksten lover ett-trinns gjenoppretting bare når domenet
+ * ikke har flere bindinger (gjenopprettingen avslår ellers med `domain_has_bindings`).
+ */
+export const autonomyClearAuditRestorableInTx: AutonomyClearAuditHook = async (client, entry) => {
+  const remaining = await client.query(`SELECT 1 FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3 LIMIT 1`, [entry.removed[0]?.tenant_id, entry.memory_space, entry.domain]);
+  await writeRevoked(client, entry, byScope(entry.removed).map(bindingImage), remaining.rows.length === 0
+    ? "gjenopprettes i ett steg med executive.restore_autonomy_binding {domain} (kontrollsenteret: «Gjenopprett autonomi») så lenge domenet ikke har bindinger, eller gi en ny binding med executive.set_autonomy_binding (verdiene i `removed`; `scope_key` rule:<regel> eller category:<kategori> gir `rule`/`category`)"
+    : "domenet har fortsatt bindinger, så gjenoppretting i ett steg avslås (domain_has_bindings): gi det fjernede på nytt med executive.set_autonomy_binding (verdiene i `removed`; `scope_key` rule:<regel> eller category:<kategori> gir `rule`/`category`)");
 };
 
 /** WP-AUTONOMY1: revisjonsraden `autonomy_binding.granted` (ny eller erstattet, med før-bildet) eller `autonomy_binding.restored`, i SAMME transaksjon som skrivingen (kaster den, skrives ingenting). */

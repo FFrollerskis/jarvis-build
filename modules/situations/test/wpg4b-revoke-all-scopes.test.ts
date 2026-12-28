@@ -15,6 +15,8 @@ const DOOR = "home_assistant:door_open_too_long";
 const LEAK = "home_assistant:water_leak";
 const ROW_RULE = `rule:${DOOR}`;
 const ROW_CAT = "category:opening";
+/** En skopet fjerning som utvider autonomien krever eierens signerte økt (WP-AUTONOMY1). */
+const signedOwner = { ...identity(TENANT_A, "home"), auth_strength: "signed" as const };
 
 type RowState = "active" | "disabled" | "expired";
 
@@ -146,14 +148,17 @@ describe("FIX-2/2b: domenebredt tilbakekall fjerner ALLE bindinger i domenet (ek
     await insertRow("*", "rv_dom", "active");
     await insertRow(ROW_RULE, "rv_rule", "active");
     await insertRow(ROW_CAT, "rv_cat", "active");
-    expect(await db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { rule: DOOR })).toBe(true);
+    // å fjerne regelraden slipper døren over til kategoriens verktøy (utvidelse): uten eierens signerte økt nektes det, og ingen rad røres
+    await expect(db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { rule: DOOR })).rejects.toThrow("widening_refused:identity_missing");
+    expect(await scopes()).toEqual([`home/${ROW_CAT}`, `home/${ROW_RULE}`, "home/*"].sort());
+    expect(await db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { rule: DOOR }, signedOwner)).toBe(true);
     expect(await scopes()).toEqual([`home/${ROW_CAT}`, "home/*"].sort());
     // regelraden er borte: kategorien (opening) gjelder nå for døren
     await seedDoorSituation("home:revoke:scoped-1");
     await sweep(w);
     expect(w.spies.cat.calls).toBe(1);
     expect(w.spies.rule.calls).toBe(0);
-    expect(await db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { category: "opening" })).toBe(true);
+    expect(await db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { category: "opening" }, signedOwner)).toBe(true);
     expect(await scopes()).toEqual(["home/*"]);
     // en rad som ikke finnes: false, ingenting røres
     expect(await db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { category: "opening" })).toBe(false);
@@ -197,7 +202,7 @@ describe("FIX-2/2b: domenebredt tilbakekall fjerner ALLE bindinger i domenet (ek
     await insertRow("*", "rv_dom", "active");
     await insertRow(ROW_RULE, "rv_rule", "active");
     await insertRow(ROW_CAT, "rv_cat", "disabled");
-    expect(await db.engine.clearAutonomyPolicyScopes(TENANT_A, "home", "home", OWNER, { category: "opening" })).toEqual([ROW_CAT]);
+    expect(await db.engine.clearAutonomyPolicyScopes(TENANT_A, "home", "home", OWNER, { category: "opening" }, signedOwner)).toEqual([ROW_CAT]);
     expect(await db.engine.clearAutonomyPolicyScopes(TENANT_A, "home", "home", OWNER)).toEqual(["*", ROW_RULE]);
     expect(await db.engine.clearAutonomyPolicyScopes(TENANT_A, "home", "home", OWNER)).toEqual([]);
   });

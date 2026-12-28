@@ -2,6 +2,7 @@ import { z } from "zod";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
 import type { JsonValue } from "@jarvis/contracts";
 import { REVOKE_ALL_CONFIRM, REVOKE_ALL_SCOPES } from "@jarvis/owner-controls";
+import { isValidDomainName } from "@jarvis/situations";
 import { financeWithheldMarker, withholdFinanceFromCurrentModel, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
 import type { AutonomyBindingInput, ExecutiveService } from "./service.ts";
 import { summarizeCapabilityStatusNo, summarizeConnectorStatusNo, summarizeSelfDiagnosisNo } from "./status-summary.ts";
@@ -345,6 +346,9 @@ function requireString(parameters: Record<string, JsonValue>, key: string): stri
 
 const record = (shape: z.ZodRawShape) => z.object(shape).strict() as unknown as z.ZodType<Record<string, JsonValue>>;
 
+/** Domenenavn ved SKRIVING (`@jarvis/situations` `domain-name.ts`). Fjerning (`resume_domain`, `revoke_autonomy_binding`) avviser aldri på navnet. */
+const writtenDomain = (base: z.ZodString = z.string()) => base.refine(isValidDomainName, "invalid_domain_name");
+
 export interface ExecutiveToolOptions {
   /**
    * WP-H1/H2 (gjennomgang M1): sentrene hvis per-senter lese-verktøy (`get_<senter>_center`) registreres - KUN de hvis flagg er PÅ og som er registrert (`controlCentersWithTools(env, registry)` i apps/api). Utelatt/tom = ingen av dem finnes
@@ -503,7 +507,7 @@ export function executiveToolDefinitions(transport: ExecutiveTransport, options:
       {},
       "untrusted" // Fiksrunde 2 (F5): helsedetaljen er den siste leverandørfeilen (kuttet til 60 tegn og redigert); samme data som `get_capability_status` returnerer i `connector_health`
     ),
-    control("pause_domain", "Pause ETT situasjonsdomene umiddelbart (gjennomslag til situations.pause_domain)", { domain: z.string(), reason: z.string() }, "resume_domain"),
+    control("pause_domain", "Pause ETT situasjonsdomene umiddelbart (gjennomslag til situations.pause_domain)", { domain: writtenDomain(), reason: z.string() }, "resume_domain"),
     control("resume_domain", "Opphev pause for ETT situasjonsdomene (gjennomslag til situations.unpause_domain)", { domain: z.string() }, "pause_domain"),
     {
       tool_id: "executive", action: "resolve_situation", description: "Løs et attention-item manuelt (gjennomslag til situations.resolve)",
@@ -535,7 +539,9 @@ export function executiveToolDefinitions(transport: ExecutiveTransport, options:
     // parametrene til den slettede bindingen lagres i revisjonsraden `autonomy_binding.revoke_requested` (før-bildet, skrevet og committet FØR slettingen; se `ExecutiveService.revokeAutonomyBinding`). Registreres kun med JARVIS_CONTROL_AUTONOMY_REVOKE=on.
     ...(options.autonomyRevoke === true
       ? [{
-        ...control("revoke_autonomy_binding", "Tilbakekall eierens autonomi-binding(er) (auto-ACT) for ÉTT situasjonsdomene i kallerens eget minnerom (gjennomslag til situations.clear_autonomy_policy): fjerner ALLE bindinger i domenet (den domenebrede og alle regel-/kategoribindinger); domenet går tilbake til ingen auto-ACT", { domain: z.string().min(1).max(100) }, "executive.restore_autonomy_binding for domenet (kontrollsenteret: «Gjenopprett autonomi»; krever JARVIS_CONTROL_AUTONOMY_GRANT=on), eller executive.set_autonomy_binding med verdiene i før-bildet i revisjonsraden `autonomy_binding.revoke_requested` (`before`; `before_scoped` med `scope_key`)"),
+        ...control("revoke_autonomy_binding", "Tilbakekall eierens autonomi-binding(er) (auto-ACT) for ÉTT situasjonsdomene i kallerens eget minnerom (gjennomslag til situations.clear_autonomy_policy): fjerner ALLE bindinger i domenet (den domenebrede og alle regel-/kategoribindinger); domenet går tilbake til ingen auto-ACT", { domain: z.string().min(1).max(100) }, options.autonomyGrant === true
+          ? "executive.restore_autonomy_binding for domenet (kontrollsenteret: «Gjenopprett autonomi»; krever JARVIS_CONTROL_AUTONOMY_GRANT=on), eller executive.set_autonomy_binding med verdiene i før-bildet i revisjonsraden `autonomy_binding.revoke_requested` (`before`; `before_scoped` med `scope_key`)"
+          : "set_autonomy_policy med verdiene i før-bildet i revisjonsraden `autonomy_binding.revoke_requested` (`before` = den domenebrede; `before_scoped` = regel-/kategoribindingene med `scope_key`; domene, tool_id, action, enabled, parameters)"),
         reversible: false,
         // Gjennomgang L1: uopprettelig sletting = step-up på GATEWAY-nivå (signert enhetsøkt fra en eier-kanal, WP-F1-mekanismen), ikke bare i ruten - hver vei til verktøyet krever den (avslag: `step_up_required:<årsak>`).
         step_up_required: true,
@@ -549,10 +555,10 @@ export function executiveToolDefinitions(transport: ExecutiveTransport, options:
         {
           ...control(
             "set_autonomy_binding",
-            "Gi autonomi: opprett eller erstatt eierens auto-ACT-binding for ett situasjonsdomene i kallerens eget minnerom (gjennomslag til situations.set_autonomy_policy). Verktøyet må være bindbart (klasse A/B) og parametrene bestå verktøyets skjema. Kun eieren fra en enhetssignert økt på en skriftlig eierflate - aldri delegat, tale, Telegram eller modell.",
+            "Gi autonomi: opprett eller erstatt eierens auto-ACT-binding for ett situasjonsdomene i kallerens eget minnerom (gjennomslag til situations.set_autonomy_policy). Verktøyet må være bindbart (klasse A/B) og parametrene bestå verktøyets skjema. Kun eieren fra en enhetssignert økt på en skriftlig eierflate - aldri delegat, tale, Telegram eller modell. Utelates enabled eller expires_at ved erstatning, arves de fra bindingen som erstattes (expires_at: null = uten utløp).",
             {
-              domain: z.string().min(1).max(100), tool_id: z.string().min(1).max(60), action: z.string().min(1).max(100), parameters: z.record(z.unknown()).optional(), enabled: z.boolean().optional(),
-              max_acts_per_day: z.number().int().min(1).max(500).optional(), expires_at: z.string().max(40).optional(), rule: z.string().max(100).optional(), category: z.string().max(60).optional()
+              domain: writtenDomain(z.string().min(1).max(100)), tool_id: z.string().min(1).max(60), action: z.string().min(1).max(100), parameters: z.record(z.unknown()).optional(), enabled: z.boolean().optional(),
+              max_acts_per_day: z.number().int().min(1).max(500).optional(), expires_at: z.string().max(40).nullable().optional(), rule: z.string().max(100).optional(), category: z.string().max(60).optional()
             },
             "executive.revoke_autonomy_binding for domenet (fjerner alle bindinger); forrige verdier står i revisjonsraden `autonomy_binding.granted` (`before`)"
           ),
@@ -565,7 +571,7 @@ export function executiveToolDefinitions(transport: ExecutiveTransport, options:
           ...control(
             "restore_autonomy_binding",
             "Gjenopprett autonomi: lag det siste tilbakekallets bindinger for ett domene på nytt, slik de sto (alt eller ingenting; kun når domenet ikke har bindinger). Kun eieren fra en enhetssignert økt på en skriftlig eierflate.",
-            { domain: z.string().min(1).max(100) },
+            { domain: writtenDomain(z.string().min(1).max(100)) },
             "executive.revoke_autonomy_binding for domenet"
           ),
           rate_limit_per_minute: 10,

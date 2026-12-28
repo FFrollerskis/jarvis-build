@@ -9,6 +9,9 @@ import type { SituationAutonomyPolicy } from "./types.ts";
  * (`JARVIS_CONTROL_AUTONOMY_GRANT=on`); uten den er skrivingen uendret. Vaktene i `autonomy-guard.ts` (fysiske navnerom, `autonomy_bindable`) og `autonomy-scope.ts` gjelder alltid i tillegg.
  */
 
+/** `expires_at` med denne verdien betyr eksplisitt «uten utløp» (kun med innvilgelsesflyten). Et UTELATT utløp ved erstatning arves fra raden. */
+export const AUTONOMY_NEVER_EXPIRES = "never";
+
 /** Stabil avslagskode, aldri parameterverdier. Kort prefiks: gatewayen klipper feilteksten ved 80 tegn (og et nøstet kall bærer allerede `tool_failed:`). */
 export class SituationAutonomyGrantRefusedError extends Error {
   constructor(public readonly code: string) {
@@ -58,14 +61,36 @@ export interface AutonomyGrantOptions {
 
 /**
  * Hvem kan GI autonomi: eieren selv (aktøren må være identiteten), aldri en delegat, og kun fra en enhetssignert økt på en skriftlig eierflate (samme regel som step-up: web/desktop/api/mobile; aldri tale, Telegram eller klokke).
- * Kast = ingenting skrives. Gatewayen håndhever det samme; dette er motorens egen port, så ingen annen vei til skrivingen kan omgå den.
  */
+function grantIdentityDenial(identity: IdentityContext | undefined, actorPersonId: string | undefined, requireStepUp = true): string | undefined {
+  if (identity === undefined) return "identity_missing";
+  if (identity.person_id !== actorPersonId) return "identity_mismatch";
+  if (identity.delegation_id !== undefined) return "delegated_identity";
+  return requireStepUp ? ownerStepUpDenial(identity) : undefined;
+}
+
+/** Kast = ingenting skrives. Gatewayen håndhever det samme; dette er motorens egen port, så ingen annen vei til skrivingen kan omgå den. */
 export function assertGrantIdentity(identity: IdentityContext | undefined, actorPersonId: string | undefined): asserts identity is IdentityContext {
-  if (identity === undefined) throw new SituationAutonomyGrantRefusedError("identity_missing");
-  if (identity.person_id !== actorPersonId) throw new SituationAutonomyGrantRefusedError("identity_mismatch");
-  if (identity.delegation_id !== undefined) throw new SituationAutonomyGrantRefusedError("delegated_identity");
-  const stepUp = ownerStepUpDenial(identity);
-  if (stepUp !== undefined) throw new SituationAutonomyGrantRefusedError(stepUp);
+  const denial = grantIdentityDenial(identity, actorPersonId);
+  if (denial !== undefined) throw new SituationAutonomyGrantRefusedError(denial);
+}
+
+/** Kastet når en FJERNING ville gjort autonomien videre uten myndigheten som kreves for å gi (ingenting slettes). Kort prefiks (gatewayen klipper ved 80 tegn). */
+export class SituationAutonomyWideningRefusedError extends Error {
+  constructor(public readonly code: string) {
+    super(`widening_refused:${code}`);
+    this.name = "SituationAutonomyWideningRefusedError";
+  }
+}
+
+/**
+ * En fjerning som gjør effektiv autonomi VIDERE (`removalWidens`) krever samme myndighet som å gi: eieren selv, ikke delegert, aldri et modellbetjent kall, og step-up (enhetssignert økt fra en eierflate) der kanalbindingen håndheves
+ * (uten håndheving er kanalen ikke bekreftet, så den kan ikke kreves). Innsnevrende fjerning (tilbakekall) har ingen slike krav.
+ */
+export function assertWideningRemoval(identity: IdentityContext | undefined, actorPersonId: string | undefined, options: { modelServed: boolean; requireStepUp: boolean }): void {
+  if (options.modelServed) throw new SituationAutonomyWideningRefusedError("model_origin");
+  const denial = grantIdentityDenial(identity, actorPersonId, options.requireStepUp);
+  if (denial !== undefined) throw new SituationAutonomyWideningRefusedError(denial);
 }
 
 /** Identitetsfelt som ToolGateway avviser når de avviker fra den autonome identiteten: en binding med et annet felt ville aldri lykkes, og avvises derfor ved binding. */

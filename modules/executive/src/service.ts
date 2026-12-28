@@ -15,11 +15,7 @@ import { INFRA_TARGETS, composeInfraStatus, type InfraStatusReport, type InfraSt
 import { OWNER_STEP_UP_CHANNELS, canonicalizeStrict, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import type { FinanceKillSwitch } from "@jarvis/finance";
 import type { OwnerControlState } from "@jarvis/owner-controls";
-import type {
-  Situation,
-  SituationAutonomyPolicy,
-  SituationNotificationPolicy
-} from "@jarvis/situations";
+import { AUTONOMY_NEVER_EXPIRES, type Situation, type SituationAutonomyPolicy, type SituationNotificationPolicy } from "@jarvis/situations";
 import { financeWithheldMarker, isCloudWithheldAttentionDomain, listConnectorStatus, ownerStepUpDenial, withholdFinanceFromCurrentModel, type ConnectorAuthInfo, type FinanceWithheldMarker, type ToolGateway, type ToolResult } from "@jarvis/tool-gateway";
 import { shapeAutonomyPoliciesForCloud, shapeOwnerControlForCloud, shapePausedDomainsForCloud } from "./finance-withheld.ts";
 import { rankAttentionQueue } from "./ranking.ts";
@@ -158,6 +154,11 @@ export interface ExecutiveServiceOptions {
    */
   autonomyGrantAudited?: () => boolean;
   /**
+   * WP-AUTONOMY1: bindingene i identitetens EGET (tenant, minnerom), lest rett fra motoren for preflight og tilbakelesing av eierens innvilgelse/gjenoppretting. Egen lesevei, så tilbakelesingen ikke deler rate-grense med eierens egne
+   * `list_autonomy_policies`-kall. Injisert fra `apps/api` sammen med `autonomyGrantAudited`; utelatt = lesingen går gjennom gatewayen.
+   */
+  readAutonomyBindings?: (identity: IdentityContext) => Promise<ReadonlyArray<object>>;
+  /**
    * WP-B3 (D-475, EV-23): skriveren som REGISTRERER eierens avgjørelse om et endringsforslag (godkjenn/avvis/utsett) i revisjonssporet - uten virkning (selvendring er frosset, D-397). Injisert fra `apps/api` KUN med
    * `JARVIS_CONTROL_EVOLUTION_APPROVAL=on` (executive-pakken har ingen databasetilgang). Utelatt = `recordEvolutionDecision` avvises lukket (`evolution_decisions_not_configured`).
    */
@@ -183,12 +184,21 @@ export interface AutonomyBindingInput {
   parameters?: Record<string, JsonValue>;
   enabled?: boolean;
   max_acts_per_day?: number;
-  expires_at?: string;
+  /** `null` = uten utløp. Utelatt ved erstatning = arves fra bindingen som erstattes. */
+  expires_at?: string | null;
   rule?: string;
   category?: string;
 }
 
 const scopeOfRow = (row: Record<string, unknown>): string => (typeof row["scope_key"] === "string" ? row["scope_key"] : "*");
+
+/** Svaret når skrivingen er utført, men tilbakelesingen ikke lot seg gjøre: «skrevet, ikke verifisert» med egen årsak (aldri «feilet»). */
+function writtenUnverified(externalId: string, data: Record<string, JsonValue>, cause: string): ToolResult {
+  return {
+    ok: true, output_trust: "internal", deduplicated: false, external_id: externalId,
+    data: { ...data, verified: false, unverified_reason: `readback_unreadable:${cause}`, summary_no: "Skrevet, men ikke verifisert: tilbakelesingen lot seg ikke gjøre. Kontroller bindingen i Autoritet-senteret." }
+  };
+}
 
 /** Det som må være likt i tilbakelesingen: målet, av/på, parametrene, døgntaket og utløpet (nøkkelrekkefølge i parametrene er uten betydning). */
 function bindingFingerprint(row: Record<string, unknown>): string {
@@ -324,12 +334,23 @@ export class ExecutiveService {
     return this.gateway.execute({ identity, tool_id: "situations", action: "clear_autonomy_policy", parameters: { domain } });
   }
 
-  /** WP-AUTONOMY1: bindingene i (kallerens rom, domene), lest gjennom gatewayen (preflight og tilbakelesing). */
-  private async domainBindings(identity: IdentityContext, domain: string): Promise<{ ok: true; rows: Array<Record<string, unknown>> } | { ok: false; reason: string }> {
-    const listed = await this.gateway.execute({ identity, tool_id: "situations", action: "list_autonomy_policies", parameters: {} });
-    if (!listed.ok) return { ok: false, reason: `before_image_unreadable:${listed.reason.slice(0, 60)}` };
-    if (!Array.isArray(listed.data)) return { ok: false, reason: "before_image_unreadable:unexpected_shape" };
-    return { ok: true, rows: (listed.data as unknown[]).filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null && (r as { domain?: unknown }).domain === domain) };
+  /** WP-AUTONOMY1: bindingene i (kallerens rom, domene) til preflight og tilbakelesing: egen lesevei når den er injisert, ellers gjennom gatewayen. `cause` er årsaken når de ikke kan leses. */
+  private async domainBindings(identity: IdentityContext, domain: string): Promise<{ ok: true; rows: Array<Record<string, unknown>> } | { ok: false; cause: string }> {
+    let data: unknown;
+    const read = this.options.readAutonomyBindings;
+    if (read !== undefined) {
+      try {
+        data = await read(identity);
+      } catch {
+        return { ok: false, cause: "read_failed" };
+      }
+    } else {
+      const listed = await this.gateway.execute({ identity, tool_id: "situations", action: "list_autonomy_policies", parameters: {} });
+      if (!listed.ok) return { ok: false, cause: listed.reason.slice(0, 60) };
+      data = listed.data;
+    }
+    if (!Array.isArray(data)) return { ok: false, cause: "unexpected_shape" };
+    return { ok: true, rows: (data as unknown[]).filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null && (r as { domain?: unknown }).domain === domain) };
   }
 
   /**
@@ -339,23 +360,25 @@ export class ExecutiveService {
   async setAutonomyBinding(identity: IdentityContext, input: AutonomyBindingInput): Promise<ToolResult> {
     if (this.options.autonomyGrantAudited?.() !== true) return { ok: false, reason: "autonomy_grant_not_configured" };
     const before = await this.domainBindings(identity, input.domain);
-    if (!before.ok) return before;
-    const written = await this.gateway.execute({ identity, tool_id: "situations", action: "set_autonomy_policy", parameters: { ...input } as unknown as Record<string, JsonValue> });
+    if (!before.ok) return { ok: false, reason: `before_image_unreadable:${before.cause}` };
+    // `expires_at: null` betyr «uten utløp»; motoren skiller det fra et utelatt utløp (som arves ved erstatning) med en egen verdi.
+    const parameters = { ...input, ...(input.expires_at === null ? { expires_at: AUTONOMY_NEVER_EXPIRES } : {}) };
+    const written = await this.gateway.execute({ identity, tool_id: "situations", action: "set_autonomy_policy", parameters: parameters as unknown as Record<string, JsonValue> });
     if (!written.ok) return written;
     const row = written.data as Record<string, unknown>;
     const scope = scopeOfRow(row);
+    const describe = (from: Record<string, unknown>) => ({
+      domain: input.domain, memory_space: identity.memory_space_id, scope_key: scope, tool_id: String(from["tool_id"]), action: String(from["action"]), enabled: from["enabled"] === true,
+      max_acts_per_day: (from["max_acts_per_day"] ?? null) as JsonValue, expires_at: from["expires_at"] === null || from["expires_at"] === undefined ? null : isoTimestamp(from["expires_at"]),
+      replaced: before.rows.some((r) => scopeOfRow(r) === scope)
+    });
+    const externalId = `${identity.tenant_id}:${identity.memory_space_id}:${input.domain}:${scope}`;
     const after = await this.domainBindings(identity, input.domain);
-    if (!after.ok) return after;
+    // Skrivingen ER utført og revidert; kan den ikke leses tilbake, meldes «skrevet, ikke verifisert» - aldri «feilet».
+    if (!after.ok) return writtenUnverified(externalId, describe(row), after.cause);
     const stored = after.rows.find((r) => scopeOfRow(r) === scope);
     if (stored === undefined || bindingFingerprint(stored) !== bindingFingerprint(row)) return { ok: false, reason: "autonomy_readback_mismatch" };
-    return {
-      ok: true, output_trust: "internal", deduplicated: false, external_id: `${identity.tenant_id}:${identity.memory_space_id}:${input.domain}:${scope}`,
-      data: {
-        domain: input.domain, memory_space: identity.memory_space_id, scope_key: scope, tool_id: String(stored["tool_id"]), action: String(stored["action"]), enabled: stored["enabled"] === true,
-        max_acts_per_day: (stored["max_acts_per_day"] ?? null) as JsonValue, expires_at: stored["expires_at"] === null || stored["expires_at"] === undefined ? null : isoTimestamp(stored["expires_at"]),
-        replaced: before.rows.some((r) => scopeOfRow(r) === scope)
-      }
-    };
+    return { ok: true, output_trust: "internal", deduplicated: false, external_id: externalId, data: { ...describe(stored), verified: true } };
   }
 
   /**
@@ -367,14 +390,13 @@ export class ExecutiveService {
     if (!written.ok) return written;
     const data = (written.data ?? {}) as { restored?: unknown; scopes?: unknown };
     const scopes = Array.isArray(data.scopes) ? data.scopes.filter((s): s is string => typeof s === "string") : [];
+    const summary = { domain, memory_space: identity.memory_space_id, restored: data.restored === true, restored_scopes: scopes };
+    const externalId = `${identity.tenant_id}:${identity.memory_space_id}:${domain}`;
     const after = await this.domainBindings(identity, domain);
-    if (!after.ok) return after;
+    if (!after.ok) return writtenUnverified(externalId, summary, after.cause);
     const present = new Set(after.rows.map(scopeOfRow));
     if (scopes.length === 0 || !scopes.every((s) => present.has(s))) return { ok: false, reason: "autonomy_readback_mismatch" };
-    return {
-      ok: true, output_trust: "internal", deduplicated: false, external_id: `${identity.tenant_id}:${identity.memory_space_id}:${domain}`,
-      data: { domain, memory_space: identity.memory_space_id, restored: data.restored === true, restored_scopes: scopes }
-    };
+    return { ok: true, output_trust: "internal", deduplicated: false, external_id: externalId, data: { ...summary, verified: true } };
   }
 
   /**

@@ -237,6 +237,13 @@ export function autonomyGrantEnabled(env: Readonly<Record<string, string | undef
   return flagOn(env, CONTROL_FEATURE_FLAGS.autonomyGrant) && flagOn(env, CONTROL_FEATURE_FLAGS.autonomyRevoke);
 }
 
+/** WP-AUTONOMY1: grant uten tilbakekall er en feilkonfigurasjon - oppstarten nektes (samme regel som de avhengige comms-flaggene), aldri stille ingen effekt. `env` er den portstyrte kopien. */
+export function assertAutonomyGrantDependencies(env: Readonly<Record<string, string | undefined>>): void {
+  if (flagOn(env, CONTROL_FEATURE_FLAGS.autonomyGrant) && !flagOn(env, CONTROL_FEATURE_FLAGS.autonomyRevoke)) {
+    throw new Error(`${CONTROL_FEATURE_FLAGS.autonomyGrant}=on krever ${CONTROL_FEATURE_FLAGS.autonomyRevoke}=on (det som kan gis skal kunne trekkes tilbake i samme flate)`);
+  }
+}
+
 /**
  * Gjennomgang M1: sentrene hvis flagg er PÅ (eksakt «on»), i masterplanens rekkefølge. `main.ts` registrerer per-senter lese-verktøyene (`executive.get_<senter>_center`) KUN for disse - med alle flagg AV er
  * verktøysettet, flatene og utvalget identisk med main.

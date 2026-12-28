@@ -1,4 +1,5 @@
 export * from "./types.ts";
+export * from "./domain-name.ts";
 export * from "./domain-pause.ts";
 export * from "./service.ts";
 export * from "./open-loop-bridge.ts";

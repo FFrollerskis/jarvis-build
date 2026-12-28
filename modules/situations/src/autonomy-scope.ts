@@ -1,4 +1,4 @@
-import type { JsonValue } from "@jarvis/contracts";
+import { canonicalizeStrict, type JsonValue } from "@jarvis/contracts";
 import { RULE_CATEGORY, RULES, SCOPE_CATEGORIES, ruleByKey } from "./signal-types.ts";
 
 /**
@@ -93,4 +93,30 @@ export function pickEffectiveBinding(rows: readonly EffectivePolicyRow[], ruleKe
   }
   if (broad !== undefined) return { kind: "binding", row: broad, specificity: "domain" };
   return { kind: "none", reason: "no_binding" };
+}
+
+/** Raden slik utvidelsesvurderingen trenger den: presedensen pluss døgntak, utløp (millisekunder, `null` = uten) og resten av dagens kvote (databaseklokken). */
+export interface RemovalRow extends EffectivePolicyRow {
+  max_acts_per_day: number;
+  expires_ms: number | null;
+  remaining_today: number;
+}
+
+/**
+ * Gjør fjerningen av ÉN rad effektiv autonomi VIDERE for noen situasjon i domenet (en av domenets regler, eller ingen regel)? Sammenligner motorens egen presedens (`pickEffectiveBinding`) før og etter.
+ * Utvidelse = fra ingen binding til en binding, en annen handling eller andre parametre, høyere døgntak, senere eller intet utløp, eller mer igjen av dagens kvote.
+ */
+export function removalWidens(rows: readonly RemovalRow[], removedScopeKey: string, domain: string): boolean {
+  const after = rows.filter((r) => r.scope_key !== removedScopeKey);
+  const ruleKeys: Array<string | null> = [null, ...RULES.filter((r) => r.domain === domain).map((r) => r.rule_key)];
+  return ruleKeys.some((ruleKey) => {
+    const now = pickEffectiveBinding(rows, ruleKey);
+    const then = pickEffectiveBinding(after, ruleKey);
+    if (then.kind !== "binding") return false;
+    if (now.kind !== "binding") return true;
+    const a = now.row as RemovalRow;
+    const b = then.row as RemovalRow;
+    return a.tool_id !== b.tool_id || a.action !== b.action || canonicalizeStrict(a.parameters) !== canonicalizeStrict(b.parameters)
+      || b.max_acts_per_day > a.max_acts_per_day || (a.expires_ms !== null && (b.expires_ms === null || b.expires_ms > a.expires_ms)) || b.remaining_today > a.remaining_today;
+  });
 }
