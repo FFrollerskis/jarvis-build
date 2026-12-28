@@ -50,6 +50,7 @@ Ved avslag er ingenting reservert og ingen leverandør kalt. Connector-helsen r�
 - Et nytt forsøk på nøyaktig samme endring gjenbruker raden (teller ikke to ganger). Et annet beløp er en ny reservasjon.
 - En reservasjon uten utfall etter 5 minutter regnes som ukjent ved et nytt forsøk (prosessen døde).
 - Et kortutkast med ukjent innsendingsutfall avklares som før (`FINANCE_D_CHAIN.md` §11); reservasjonen teller ut vinduet uansett.
+- Det finnes ingen manuell frigivelse: en ukjent reservasjon teller til døgnet (og måneden) den står i er passert. Frys og lukking av kort er aldri begrenset av grensen.
 
 ## 5. Hva teller IKKE, og hva er utenfor
 
@@ -79,4 +80,5 @@ Kode fra før pakken leser ikke tabellen; migreringen kan stå. Kortgrenser og a
 
 - Ingen kjøring mot Wallester, Google Ads, Meta, LinkedIn, TikTok eller på NAS; alt er bevist mot lokale falske leverandører og lokal Postgres.
 - Enheten i Wallesters grensefelt (øre eller hovedenhet) er ikke verifisert mot leverandørdokumentasjon. Jarvis behandler dem som minste enhet, som resten av koden. Tolker leverandøren dem som hovedenheter, er den reelle eksponeringen 100 ganger det som telles.
+- Taket vurderes i kortets valuta. At Wallester belaster kortet i den valutaen (og ikke i kontoens) er ikke verifisert.
 - TikToks sti og felt for budsjett er fortsatt uverifiserte (merket i verktøyet fra før).
