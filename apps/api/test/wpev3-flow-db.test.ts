@@ -221,6 +221,13 @@ describe("WP-EV3 flyt: flagg PÅ - kilde til rapport", () => {
     expect(section.status).toBe("OK");
   });
 
+  it("etter omstart (ikke sveipet ennå) viser rapporten tallene fra lageret, uten å påstå at sveipet har kjørt", async () => {
+    const restarted = cleanRadar(realPersistence());
+    const { section } = await radarSectionOf(restarted);
+    expect(section.status).toBe("UNKNOWN");
+    expect(section.summary_no).toContain("radaren har ikke kjørt ennå. Lagret: ");
+  });
+
   it("en mulig hemmelighet alene (ingen karantene eller feil) gir «ATTENTION»", async () => {
     const radar = subset(["Primær", "Lekk side"], realPersistence());
     await sweep(radar);

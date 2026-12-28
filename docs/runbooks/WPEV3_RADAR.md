@@ -52,7 +52,9 @@ Hvilke kilder som faktisk velges, og hvilken som er primærkilde per økosystem,
 - Funn av en mulig hemmelighet: elementet lagres **ikke**; kun telling, revisjon (`secret_detected`) og sluk. Siden det ikke lagres, gjentas revisjonen i hvert sveip så lenge kilden har innholdet.
 - Karantene (mønstertreff eller motsigelse): kun metadata og koder, aldri tittel, sammendrag eller fakta (CHECK i migrasjonen). Revisjon `evolution.radar_quarantine` (`injection_pattern`/`primary_mismatch`) skrives i samme transaksjon som raden.
 - Sluket er i denne pakken kun en teller i minnet. Kobling til Security Event Plane er utsatt (vokabularet der har ingen radarhandling).
+- Er hemmeligheten i selve kildenavnet, brukes navnet verken i revisjonen eller i sluket (`[redacted]`).
 - En lagringsfeil gjør sveipet mislykket (`radar_store_failed:<antall>`); scheduleren prøver på nytt, og rapporten sier at lagringen feilet.
+- Nødbremsen stopper hele jobben: mens den er på, hentes, lagres og ryddes ingenting (samme `underBrake`-vern som før).
 
 ## 5. Restrisiko
 
