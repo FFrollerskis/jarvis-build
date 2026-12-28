@@ -2627,6 +2627,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       const outcome = await ingestGithubDeployment({ gateway, deployments }, authed.identity, {
         repo: fieldString(authed.body, "repo"), workflow_run_id: fieldString(authed.body, "workflow_run_id")
       });
+      // WP-SYSFIX1: en nektet credential-binding er et autorisasjonsavslag (403 `tool_denied`, som andre verktøyruter), aldri en leverandørfeil (502).
+      if (outcome.status === "provider_unavailable" && outcome.reason === "credential_not_bound_to_identity") return json(res, 403, { error: "tool_denied", reason: outcome.reason, request_id: requestIdOf(res) });
       if (outcome.status === "provider_unavailable") return json(res, 502, { error: "provider_unavailable", reason: outcome.reason });
       if (outcome.status === "invalid_provider_response") return json(res, 422, { error: "invalid_provider_response", reason: outcome.reason });
       return json(res, 200, { deployment: outcome.deployment, created: outcome.created, provenance: outcome.provenance });
@@ -2654,6 +2656,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
           ...(until !== undefined ? { until } : {}), ...(tail !== undefined ? { tail } : {})
         }
       );
+      // WP-SYSFIX1: som over - avslag på credential-binding er 403, en feil hos leverandøren er fortsatt 502.
+      if (outcome.status === "unavailable" && outcome.reason === "credential_not_bound_to_identity") return json(res, 403, { error: "tool_denied", reason: outcome.reason, request_id: requestIdOf(res) });
       if (outcome.status === "unavailable") return json(res, 502, { error: "acquisition_unavailable", reason: outcome.reason });
       return json(res, 200, { evidence: outcome.evidence });
     }
