@@ -1964,7 +1964,7 @@
     } else {
       const warn = document.createElement("div");
       warn.className = "meta";
-      warn.textContent = "Handlingen kan ikke vises i sin helhet (" + String(summary.detail_denial || "ukjent") + "): ikke godkjenn. Forhåndsvisning (" + String(summary.parameters_chars || "?") + " tegn totalt" + (summary.parameters_preview_truncated ? ", kuttet" : "") + "): " + String(summary.parameters_preview || "");
+      warn.textContent = "Handlingen kan ikke vises i sin helhet (" + String(summary.detail_denial || "ukjent") + "): ikke godkjenn (godkjenning er slått av, du kan bare avvise). Forhåndsvisning (" + String(summary.parameters_chars || "?") + " tegn totalt" + (summary.parameters_preview_truncated ? ", kuttet" : "") + "): " + String(summary.parameters_preview || "");
       body.appendChild(warn);
     }
     card.appendChild(body);
@@ -1988,8 +1988,11 @@
     reject.setAttribute("data-confirm-reject", "");
     reject.setAttribute("data-confirm-id", String(c.confirmation_id || ""));
     reject.textContent = "Avvis";
-    card.appendChild(approve);
-    card.appendChild(document.createTextNode(" "));
+    // WP-SECFIX31: uten hele den bundne teksten finnes det ikke noe å godkjenne (serveren avslår også).
+    if (typeof summary.detail === "string") {
+      card.appendChild(approve);
+      card.appendChild(document.createTextNode(" "));
+    }
     card.appendChild(reject);
     return card;
   }

@@ -4,6 +4,7 @@ import { canonicalStringify, type ApprovalPromptDenialCode, type IdentityContext
 import { withTenantTransaction } from "../db/pool.ts";
 import { scanForSecrets } from "./secret-scan.ts";
 import { CARD_AMOUNT_KEYS, CARD_RECIPIENT_KEYS, CARD_TARGET_KEYS } from "./card-keys.ts";
+import { CARD_SPACE_MARKS } from "./display-text.ts";
 import { describeBoundCall, orderedParameterKeys, turnIsClean } from "./bound-call-detail.ts";
 import { writeAudit } from "./audit-writer.ts";
 import type { PromptGuardPort } from "./approval-prompt-ledger.ts";
@@ -153,6 +154,19 @@ export interface PendingConfirmation {
  */
 export const CONFIRMATION_IN_FLIGHT_SQL = "status = 'consumed' AND executed_at IS NULL AND decided_at = consumed_at AND expires_at > now()";
 
+/**
+ * WP-SECFIX31: kortet kunne ikke vise handlingen i sin helhet (`summarizeCall` lagrer da `detail: null`). Et slikt kort kan bare avvises: eieren skal aldri godkjenne mer enn kortet viser. Et sammendrag uten nøkkelen `detail` (eldre eller tømte
+ * rader) har ingen slik avgjørelse og behandles som før.
+ */
+async function cardNotShown(client: pg.PoolClient, decider: Pick<IdentityContext, "tenant_id" | "person_id">, confirmationId: string): Promise<boolean> {
+  const res = await client.query(
+    `SELECT 1 FROM action_confirmations
+      WHERE confirmation_id = $1 AND tenant_id = $2 AND person_id = $3 AND status = 'pending' AND expires_at > now() AND jsonb_typeof(summary->'detail') = 'null'`,
+    [confirmationId, decider.tenant_id, decider.person_id]
+  );
+  return (res.rowCount ?? 0) > 0;
+}
+
 interface Row {
   confirmation_id: string;
   binding_hash: string;
@@ -258,7 +272,8 @@ export class ConfirmationStore {
     if (options.context !== undefined) {
       contextJson = JSON.stringify(options.context);
       if (contextJson.length > PROPOSE_CONTEXT_MAX_CHARS) throw new Error("confirmation_context_too_large");
-      if (scanForSecrets(contextJson).findings.length > 0) throw new Error("confirmation_context_contains_secret");
+      // WP-SECFIX31: rådets kontekst bærer kortteksten, der linjeskift og tabulator har egne tegn. De leses som mellomrom, som i originalen.
+      if (scanForSecrets(contextJson.replace(CARD_SPACE_MARKS, " ")).findings.length > 0) throw new Error("confirmation_context_contains_secret");
     }
     const fingerprint = callFingerprint(call, who);
     const now = this.now();
@@ -407,7 +422,7 @@ export class ConfirmationStore {
   async approveAndTake(
     decider: Pick<IdentityContext, "tenant_id" | "person_id" | "device_id">,
     confirmationId: string
-  ): Promise<TakenConfirmation | null> {
+  ): Promise<TakenConfirmation | null | "card_not_shown"> {
     return withTenantTransaction(this.pool, decider.tenant_id, async (client) => {
       const found = await client.query(
         `SELECT confirmation_id, tool_id, action, parameters, call_fingerprint, binding_hash, nonce, expires_at, device_id, taint_reasons
@@ -428,6 +443,8 @@ export class ConfirmationStore {
       );
       if (recomputedFingerprint !== row.call_fingerprint) return null;
       if (bindingHash(row.call_fingerprint, row.expires_at.toISOString(), row.nonce) !== row.binding_hash) return null;
+      // WP-SECFIX31: kortet kunne ikke vise handlingen i sin helhet, så den godkjennes aldri. Bekreftelsen står fortsatt og kan avvises.
+      if (await cardNotShown(client, decider, row.confirmation_id)) return "card_not_shown";
       const updated = await client.query(
         `UPDATE action_confirmations
             SET status = 'consumed', decided_at = now(), decided_by_person_id = $2, decided_via_device_id = $3, consumed_at = now()
@@ -501,8 +518,10 @@ export class ConfirmationStore {
     decider: Pick<IdentityContext, "tenant_id" | "person_id" | "device_id">,
     confirmationId: string,
     decision: "approve" | "reject"
-  ): Promise<boolean | "in_progress"> {
+  ): Promise<boolean | "in_progress" | "card_not_shown"> {
     return withTenantTransaction(this.pool, decider.tenant_id, async (client) => {
+      // WP-SECFIX31: samme regel som i `approveAndTake` (sammendraget endres ikke etter opprettelsen, så en egen lesing er trygg). Å avvise er alltid lov.
+      if (decision === "approve" && (await cardNotShown(client, decider, confirmationId))) return "card_not_shown";
       // Ett UPDATE for begge tilfellene: et samtidig uttak eller en gjenoppretting kan aldri komme mellom to setninger. `consumed_at` er satt bare for et kort som var tatt.
       const updated = await client.query(
         `UPDATE action_confirmations

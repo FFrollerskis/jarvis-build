@@ -438,6 +438,9 @@ const EXECUTIVE_QUERY_ACTIONS = [
 ] as const;
 const EXECUTIVE_QUERY_BODY_KEYS = ["grant_token", "action", "parameters"] as const;
 
+/** WP-SECFIX31: et kort som ikke kunne vise handlingen i sin helhet godkjennes aldri (bekreftelsen står og kan avvises). */
+const CARD_NOT_SHOWN_BODY = { error: "card_not_shown", reason: "confirmation_cannot_be_shown_in_full" } as const;
+
 /**
  * WP-H0 (UA-11 Admin Control Center): kontrollsentrene leses via to EGNE, LESE-KUN ruter (`POST /control/centers` = oversikt, `POST /control/center` = ett senter) som begge går via ToolGateway
  * (`executive.get_control_center`, klasse A, eier-kun port i verktøydefinisjonen) - SAMME grant-autoritet, avslagsrekkefølge og kroppsdisiplin som `/executive/query`. Kroppen har ingen identitetsfelt
@@ -1754,6 +1757,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       // alt annet, med eierens grant-identitet og bekreftelses-id som idempotensnøkkel (aldri dobbel utførelse).
       const taken = await deps.confirmations.approveAndTake(resolved.identity, id);
       if (!taken) return json(res, 404, { error: "not_pending", reason: "confirmation_not_pending_or_expired" });
+      if (taken === "card_not_shown") return json(res, 409, CARD_NOT_SHOWN_BODY);
       const result = await deps.executive.gateway.execute({
         identity: resolved.identity,
         tool_id: taken.tool_id,
@@ -1787,6 +1791,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     }
     const ok = await deps.confirmations.decide(resolved.identity, id, decision);
     if (!ok) return json(res, 404, { error: "not_pending", reason: "confirmation_not_pending_or_expired" });
+    if (ok === "card_not_shown") return json(res, 409, CARD_NOT_SHOWN_BODY);
     // WP-MC7b: nei-et kom mens en godkjenning var under behandling. Det er lagret (kortet kan aldri gjenopplives), men en allerede startet utførelse kan ikke angres.
     return json(res, 200, { ok: true, data: { confirmation_id: id, decision, ...(ok === "in_progress" ? { approval_in_progress: true } : {}) } });
   }
