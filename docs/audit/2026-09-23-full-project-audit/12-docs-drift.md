@@ -43,7 +43,7 @@
 
 ## E. Secrets / PII in docs
 
-No finding. Pattern scan for live-looking key material (`sk_live_/sk_test_/rk_live_/whsec_/ghp_/xox[bp]-/AIza/sk-ant-/AKIA/PEM headers/JWT-shaped strings`) across `docs/` and `CLAUDE.md` returned **zero matches**. `PROJECT_STATUS.md:425-428` explicitly *discloses* (as text, not as key material) that a live Stripe secret key and a test key were pasted into chat elsewhere and flags pending rotation — this is an honest, appropriate disclosure, not a leak in the docs themselves. Email scan found only the owner's own address (`post@tsworkflow.com`, expected), standard git-plumbing addresses (`noreply@github.com`, `noreply@anthropic.com`), and clearly synthetic test fixtures (`fake@example.invalid`, `kari@acme.no`, `a@b.invalid`, etc.) — no unexpected real third-party PII.
+No finding. Pattern scan for live-looking key material (`sk_live_/sk_test_/rk_live_/whsec_/ghp_/xox[bp]-/AIza/sk-ant-/AKIA/PEM headers/JWT-shaped strings`) across `docs/` and `CLAUDE.md` returned **zero matches**. `PROJECT_STATUS.md:425-428` explicitly *discloses* (as text, not as key material) that a live Stripe secret key and a test key were pasted into chat elsewhere and flags pending rotation — this is an honest, appropriate disclosure, not a leak in the docs themselves. Email scan found only the owner's own address (eierens Google-konto, expected), standard git-plumbing addresses (`noreply@github.com`, `noreply@anthropic.com`), and clearly synthetic test fixtures (`fake@example.invalid`, `kari@acme.no`, `a@b.invalid`, etc.) — no unexpected real third-party PII.
 
 ## F. CLAUDE.md itself
 
