@@ -17,6 +17,11 @@ export function envString(env, name) {
   return trimmed === "" ? undefined : trimmed;
 }
 
+/** OPS2b A1: `JARVIS_BACKUP_CATALOG=on` (nøyaktig) slår på tikk-krokene, eksportseksjonen og `schema_head` i nye manifest. Alt annet er AV - en skrivefeil skal aldri stoppe backupen. */
+export function catalogEnabled(env) {
+  return envString(env, "JARVIS_BACKUP_CATALOG") === "on";
+}
+
 /** Heltall i [min, max]. Feilmeldingen siterer ALDRI den rå verdien (kan være en hemmelighet som er limt inn på feil variabel). */
 export function envInt(env, name, fallback, { min, max }) {
   const raw = envString(env, name);

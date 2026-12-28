@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { ConfigError, envInt, envString } from "./env.mjs";
+import { ConfigError, catalogEnabled, envInt, envString } from "./env.mjs";
 import { parseHeartbeatConfig } from "./heartbeat.mjs";
 import { OffsiteError, parseOffsiteConfig } from "./offsite.mjs";
 import { STATUS_FILE } from "./state.mjs";
@@ -116,6 +116,10 @@ export function loadScheduleConfig(flags, env = process.env) {
   if (verifyError === null && verify.source === "offsite" && roles.has("verify") && verify.scratch !== null) {
     verifyError = "JARVIS_BACKUP_VERIFY_SCRATCH_HOST (varig, direkte scratch-server) kan ikke kombineres med kilde off-site: settet fra fjernmålet er ubetrodd og dumpen kjører SQL som superuser på scratch-serveren - la JARVIS_BACKUP_VERIFY_SCRATCH_HOST stå tom (engangs-container) eller bruk kilde local";
   }
+  // OPS2b A1: tikk-krokene og eksportseksjonen. Kun "on" slår på; en ukjent verdi meldes av tikket og stopper aldri backupen.
+  const catalog = catalogEnabled(env);
+  const catalogRaw = envString(env, "JARVIS_BACKUP_CATALOG");
+  const catalogError = catalogRaw === undefined || catalog || catalogRaw === "off" ? null : "JARVIS_BACKUP_CATALOG: forventet on eller off";
   const maxRunMs = envInt(env, "JARVIS_BACKUP_MAX_RUN_MINUTES", 240, { min: 5, max: 2880 }) * 60_000;
   // Review F4: tikk-dekkende budsjett for vaktbikkja i runTick - summen av stegene som er på (backup, off-site med liste+push+kontroll, verifisering) pluss slark. Hver enkelt operasjon har egen,
   // kortere frist; dette er det endelige taket som sørger for at ETT tikk aldri kan holde låsen for alltid uansett hva som henger.
@@ -143,6 +147,8 @@ export function loadScheduleConfig(flags, env = process.env) {
     verifyError,
     offsite,
     offsiteError,
+    catalog,
+    catalogError,
     heartbeat: parseHeartbeatConfig(env),
     force: { backup: flags["force-backup"] === true, offsite: flags["force-offsite"] === true, verify: flags["force-verify"] === true },
     dryRun: flags["dry-run"] === true,

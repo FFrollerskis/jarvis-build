@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { statfs } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CATALOG_FILE, catalogSummary, localFacts, manifestSha256, openCatalogRecorder, restorePoints } from "./catalog.mjs";
 import { DUE_TOLERANCE_MS, assertRunnable } from "./config.mjs";
 import { createHeartbeat } from "./heartbeat.mjs";
 import { acquireLock } from "./lock.mjs";
@@ -9,8 +10,13 @@ import { OffsiteError, SET_NAME_RE, createOffsiteSink, materializeManifest, prep
 import { runProcess } from "./proc.mjs";
 import { makeRedactor } from "./redact.mjs";
 import {
+  FUTURE_SKEW_MS, RETENTION_MAX_PRUNE_PER_TICK, RETENTION_MIN_KEEP, evaluateRetentionPause, retentionHoldMs, setNameMs, tickGapExceeded
+} from "./retention.mjs";
+import {
   VERIFY_REPORT_FILE, buildExport, buildVerifyReport, mergePeerVerifyReport, readPeerVerifyReport, readStatusFile, writeExport, writeJsonAtomic
 } from "./state.mjs";
+
+export { RETENTION_MAX_PRUNE_PER_TICK, RETENTION_MIN_KEEP, setNameMs };
 
 /**
  * WP-C2 (OPS-RUNTIME / Fase 10): «forfalt?»-løperen for backup. Kalles av cron/systemd hvert N. minutt (`ops/backup/schedule.mjs tick`) og er:
@@ -28,14 +34,9 @@ export const EXIT = Object.freeze({ OK: 0, USAGE: 1, BACKUP_FAILED: 2, OVERDUE: 
 export const OVERDUE_FACTOR = 1.5;
 export const MAX_OFFSITE_SETS_PER_TICK = 3;
 export const ORPHAN_MAX_AGE_MS = 12 * 3_600_000;
-/** Retensjon (review F7): de N nyeste settene beholdes ALLTID, og høyst så mange slettes per tikk. */
-export const RETENTION_MIN_KEEP = 7;
-export const RETENTION_MAX_PRUNE_PER_TICK = 3;
-/** Et tikk-gap lengre enn dette (2 × intervall, minst 12 t) regnes som en tidsdiskontinuitet (NAS av, klokke hoppet): retensjonen holdes da i minst et døgn. */
-const RETENTION_GAP_FACTOR = 2;
-const RETENTION_GAP_MIN_MS = 12 * 3_600_000;
-const RETENTION_HOLD_MIN_MS = 24 * 3_600_000;
 const VERIFY_MIN_RETRY_MS = 6 * 3_600_000;
+/** OPS2b A1: verifiseringskoder som er en DOM om settet (føres som `restore_failed` i katalogen); konfigurasjonsfeil og tidsavbrudd sier ingenting om settet. */
+const VERDICT_CODES = Object.freeze(["verify_failed", "verify_integrity", "verify_mismatch"]);
 /** Tikk-budsjett når konfigen ikke oppgir et (tester som bygger config for hånd): lengre enn noe legitimt tikk, men endelig. */
 const DEFAULT_TICK_BUDGET_MS = 10 * 3_600_000;
 const WATCHDOG = Symbol("tick-watchdog");
@@ -65,9 +66,6 @@ export function retryDelayMs(failures, baseMs) {
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // Sett på disk
 // ---------------------------------------------------------------------------------------------------------------------------------------------
-/** Klokkeavvik vi tåler (cron-jitter, NTP-justering) før noe regnes som «datert i fremtiden». */
-const FUTURE_SKEW_MS = 5 * 60_000;
-
 const AGE_FILE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,100}\.age$/;
 
 /**
@@ -238,17 +236,6 @@ export function findStaleTempDirs(outDir, nowMs, maxAgeMs = ORPHAN_MAX_AGE_MS) {
     }
   }
   return stale;
-}
-
-/** `jarvis-backup-20261009T020000Z` -> epoch-ms (UTC); null hvis navnet ikke er en ekte dato (siffer-mønsteret slipper f.eks. `99999999T999999Z` gjennom). */
-export function setNameMs(name) {
-  const m = /^jarvis-backup-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(String(name));
-  if (m === null) return null;
-  const [y, mo, d, h, mi, se] = m.slice(1).map(Number);
-  const ms = Date.UTC(y, mo - 1, d, h, mi, se);
-  const back = new Date(ms);
-  // Date.UTC ruller over (måned 13, time 25): kun navn som overlever en rundtur er ekte tidspunkt.
-  return Number.isFinite(ms) && back.getUTCFullYear() === y && back.getUTCMonth() === mo - 1 && back.getUTCDate() === d && back.getUTCHours() === h && back.getUTCMinutes() === mi && back.getUTCSeconds() === se ? ms : null;
 }
 
 /**
@@ -530,10 +517,9 @@ export async function runTick(config, deps, env = process.env) {
     }
     // Review F7: et langt gap siden forrige tikk (NAS av, eller klokken hoppet fremover) får alle sett til å se «gamle» ut på én gang. Retensjonen holdes da i minst et døgn,
     // så en feil klokke kan rettes (NTP) før noe slettes - et tak per tikk alene stopper det ikke på 15 minutter.
-    const previousTickMs = msOf(status.last_tick_at);
-    const gapMs = Number.isFinite(previousTickMs) ? startedMs - previousTickMs : 0;
-    if (gapMs > Math.max(RETENTION_GAP_FACTOR * config.intervalMs, RETENTION_GAP_MIN_MS)) {
-      const holdMs = Math.max(config.intervalMs, RETENTION_HOLD_MIN_MS);
+    if (tickGapExceeded(status.last_tick_at, startedMs, config.intervalMs)) {
+      const gapMs = startedMs - msOf(status.last_tick_at);
+      const holdMs = retentionHoldMs(config.intervalMs);
       status.retention.hold_until = iso(new Date(startedMs + holdMs));
       log("warn", "tick_gap_retention_hold", { gap_hours: Math.round((gapMs / 3_600_000) * 10) / 10, hold_hours: Math.round(holdMs / 3_600_000), note: "langt gap siden forrige tikk (NAS av eller klokkehopp?): ingen sletting av gamle sett før holdet utløper" });
     }
@@ -541,6 +527,15 @@ export async function runTick(config, deps, env = process.env) {
     status.last_tick_at = iso(t0);
     let storeFailed = false;
     let stage = "other"; // hvilket steg som kjører nå (for vaktbikkja): backup | offsite | verify | other
+    // OPS2b A1: backup-katalogen (kun med flagget PÅ, ellers null: ingen krok rører noe og eksporten er uendret). Krokene kaster aldri og skriver ikke etter at vaktbikkja har gitt opp.
+    let catalog = null;
+    const cat = (hook) => {
+      if (catalog !== null && !guard.abandoned) hook(catalog);
+    };
+    const catalogExport = (sets) => catalogSummary({
+      entries: catalog.entries, broken: catalog.broken, now: now(),
+      points: restorePoints(catalog.entries, { local: localFacts(config.out, catalog.entries.map((e) => e.set), sets) })
+    });
 
     const writeAll = () => {
       status.updated_at = iso(now());
@@ -556,7 +551,8 @@ export async function runTick(config, deps, env = process.env) {
           const newest = sets.at(-1) ?? null;
           writeExport(config.exportDir, buildExport(status, {
             now: now(), intervalMs: config.intervalMs, verifyIntervalMs: config.verify.intervalMs,
-            newest: newest === null ? null : { name: newest.name, createdAt: newest.createdAt, sizeBytes: newest.sizeBytes }, setsOnDisk: sets.length
+            newest: newest === null ? null : { name: newest.name, createdAt: newest.createdAt, sizeBytes: newest.sizeBytes }, setsOnDisk: sets.length,
+            ...(catalog === null ? {} : { catalog: catalogExport(sets) })
           }));
         } catch (err) {
           storeFailed = true;
@@ -583,7 +579,8 @@ export async function runTick(config, deps, env = process.env) {
       if (status.offsite.state === "not_configured") status.offsite.state = "pending";
     }
     if (status.restore_verify.last_attempt_at === null) status.restore_verify.state = verifyEnabled ? "never_run" : "not_configured";
-    if (mergePeerVerifyReport(status, readPeerVerifyReport(config.stateDir), t0)) log("info", "peer_verify_report_merged", { ok: status.restore_verify.state === "ok", set: status.restore_verify.last_set });
+    const peerMerged = mergePeerVerifyReport(status, readPeerVerifyReport(config.stateDir), t0);
+    if (peerMerged) log("info", "peer_verify_report_merged", { ok: status.restore_verify.state === "ok", set: status.restore_verify.last_set });
 
     const actions = [];
     const failed = [];
@@ -591,6 +588,21 @@ export async function runTick(config, deps, env = process.env) {
     const decisions = decide(status, readSets());
     const work = decisions.backup.due || decisions.offsite.due || decisions.verify.due;
     if (!work) log("debug", "tick_nothing_due", { decisions });
+    if (work && config.catalogError) log("warn", "catalog_flag_invalid", { note: config.catalogError });
+    if (config.catalog === true) {
+      catalog = openCatalogRecorder({
+        file: join(config.stateDir, CATALOG_FILE), head: status.catalog_head ?? null, now,
+        onHead: (head) => { status.catalog_head = head; },
+        // Et brudd meldes høyt når tikket faktisk gjør noe; et tikk uten forfall skal være stille.
+        log: (level, event, fields) => log(event === "catalog_broken" && !work ? "debug" : level, event, fields)
+      });
+      cat((c) => c.sync(status, readSets()));
+      // Et FEILET funn fra verifiserer-PC-en (suksess tar `sync` seg av): kun en dom om settet, ikke konfigurasjonsfeil eller tidsavbrudd.
+      const rv = status.restore_verify;
+      if (peerMerged && rv.state === "failed" && VERDICT_CODES.includes(rv.last_error_code) && rv.last_set !== null) {
+        cat((c) => c.verification(rv.last_set, { ok: false, source: "external", code: rv.last_error_code }, rv.last_attempt_at));
+      }
+    }
     const abandonedResult = () => ({ exitCode: EXIT.USAGE, outcome: "abandoned", actions, failed, decisions, newest_set: null, retention: retentionSummary, duration_ms: now().getTime() - startedMs });
     guard.fire = async () => {
       guard.abandoned = true;
@@ -644,6 +656,7 @@ export async function runTick(config, deps, env = process.env) {
         b.last_error_code = null;
         b.last_error = null;
         log("info", "backup_completed", { set: done.name, size_bytes: done.sizeBytes, duration_s: b.duration_s });
+        cat((c) => c.ensureSet(done));
       } catch (err) {
         stage = "other";
         recordBackupFailure(err);
@@ -713,48 +726,27 @@ export async function runTick(config, deps, env = process.env) {
         r.last_skipped_reason = reason;
         retentionSummary.paused = reason;
       };
-      // --- PAUSER: i hver av dem slettes ingenting som helst (hverken gamle sett eller foreldreløse kataloger) ---
-      // Ingen sletting mens kjeden er stille: gamle sett er det eneste vi har hvis backupene har sluttet å komme.
-      if (newest2 === null || nowMs2 - newest2.createdMs > 2 * config.intervalMs) {
-        pause("pipeline_stale");
-        return;
+      // --- PAUSER: i hver av dem slettes ingenting som helst (hverken gamle sett eller foreldreløse kataloger). Reglene og begrunnelsene: `retention.mjs` (delt med off-site-retensjonen) ---
+      const verdict = evaluateRetentionPause(status, { nowMs: nowMs2, newestMs: newest2?.createdMs ?? null, intervalMs: config.intervalMs, verifyEnabled, offsitePossible: sinkPresent && config.roles.has("offsite") });
+      if (verdict.cleared !== null) {
+        r.status_reset_at = null;
+        log("info", "retention_status_reset_cleared", { reason: verdict.cleared });
       }
-      // Review runde 2 (M4): statusfilen var borte/ubrukelig, så «siste verifiserte/off-site-bekreftede sett» og forrige tikk er glemt. Pauset varer til en vellykket verifisering eller off-site-bekreftelse
-      // har skrevet gyldig status på nytt (da er det siste beviset kjent og beskyttet igjen). Uten noen av dem (kun backup-rollen: det finnes ingen bevis å vente på) varer pausen i et døgn -
-      // samme hold som etter et langt tikk-gap, så en feil klokke kan rettes - og slippes deretter. Første kjøring uten status går samme vei.
-      if (r.status_reset_at !== null) {
-        const proofRecorded = status.restore_verify.last_success_set !== null || status.offsite.last_set !== null;
-        const proofPossible = verifyEnabled || (sinkPresent && config.roles.has("offsite"));
-        const holdOver = nowMs2 >= msOf(r.status_reset_at) + Math.max(config.intervalMs, RETENTION_HOLD_MIN_MS);
-        if (proofRecorded || (!proofPossible && holdOver)) {
-          r.status_reset_at = null;
-          log("info", "retention_status_reset_cleared", { reason: proofRecorded ? "proof_recorded" : "hold_elapsed_without_proof_source" });
-        } else {
-          const announce = r.last_skipped_reason !== "status_unusable"; // én melding når pausen begynner, ikke hvert 15. minutt (et tikk uten forfall skal være stille)
-          pause("status_unusable");
-          if (announce) log(read.problem !== null ? "warn" : "info", "retention_paused_status_unusable", { proof_possible: proofPossible, note: "statusfilen var borte/ubrukelig: ingen sletting før en verifisering eller off-site-bekreftelse er registrert" });
-          return;
-        }
-      }
-      // Review F7: heller for mange sett enn for få. Slett ingenting mens off-site eller restore-verifisering feiler (da er de lokale settene det eneste bevisste sikkerhetsnettet),
-      // eller mens en tidsdiskontinuitet gjør at alt ser gammelt ut.
-      if (r.hold_until !== null && nowMs2 < msOf(r.hold_until)) {
-        pause("time_gap_hold");
-        return;
-      }
-      if (status.offsite.state === "failed") {
-        pause("offsite_failing");
-        return;
-      }
-      if (status.restore_verify.state === "failed") {
-        pause("verify_failing");
+      if (verdict.reason !== null) {
+        const announce = verdict.reason === "status_unusable" && r.last_skipped_reason !== "status_unusable"; // én melding når pausen begynner, ikke hvert 15. minutt (et tikk uten forfall skal være stille)
+        pause(verdict.reason);
+        if (announce) log(read.problem !== null ? "warn" : "info", "retention_paused_status_unusable", { proof_possible: verdict.proofPossible, note: "statusfilen var borte/ubrukelig: ingen sletting før en verifisering eller off-site-bekreftelse er registrert" });
         return;
       }
       // --- SLETTING: kun etter ALLE pausene, med ÉTT felles tak per tikk (sett først, så foreldreløse) og med de beskyttede settene utelatt ---
       const protect = [status.restore_verify.last_success_set, status.offsite.last_set];
       const candidates = setsToPrune(sets2, config.retainDays, nowMs2, { keepNewest: RETENTION_MIN_KEEP, protect });
       const prune = candidates.slice(0, RETENTION_MAX_PRUNE_PER_TICK); // eldste først
-      for (const s of prune) deps.remove(s.dir);
+      for (const s of prune) {
+        cat((c) => c.ensureSet(s)); // OPS2b A1: katalogen kjenner settet (manifest-SHA, filer) FØR det fjernes
+        deps.remove(s.dir);
+        cat((c) => c.prunedLocal(s.name, "retention"));
+      }
       r.last_skipped_reason = null;
       if (candidates.length > prune.length) {
         log("warn", "retention_prune_capped", { candidates: candidates.length, pruned_now: prune.length, cap: RETENTION_MAX_PRUNE_PER_TICK, note: "mange sett er eldre enn retensjonen (klokkeavvik? nylig senket JARVIS_BACKUP_RETAIN_DAYS?) - resten slettes gradvis" });
@@ -851,12 +843,20 @@ export async function runTick(config, deps, env = process.env) {
         o.retry_after = null;
         o.last_error_code = null;
         o.last_error = null;
+        cat((c) => {
+          c.ensureSet(newest3);
+          c.offsiteConfirmed(newest3.name, { adapter: deps.sink.adapter, verification: pushed.verification }, o.last_success_at);
+        });
         // Etterfyll eldre sett som mangler (nyeste først). Feil her er en advarsel - det nyeste settet er allerede trygt.
         for (const s of older) {
           if (guard.abandoned) break;
           try {
-            await deps.sink.push(await deps.prepareSet(s.dir, { recipient: deps.recipient }));
+            const copy = await deps.sink.push(await deps.prepareSet(s.dir, { recipient: deps.recipient }));
             log("info", "offsite_backfilled", { set: s.name });
+            cat((c) => {
+              c.ensureSet(s);
+              c.offsiteConfirmed(s.name, { adapter: deps.sink.adapter, verification: copy.verification }, iso(now()));
+            });
           } catch (err) {
             log("warn", "offsite_backfill_failed", { set: s.name, code: err?.code ?? "offsite_failed", error: deps.redact(err?.message ?? "") });
           }
@@ -940,7 +940,13 @@ export async function runTick(config, deps, env = process.env) {
         v.last_set = setName;
         v.tables = outcome.tables;
         v.rows = outcome.rows;
-        if (!outcome.ok) throw new ScheduleError(outcome.code ?? "verify_failed", outcome.detail ?? "restore-verifisering avdekket avvik (se rapporten fra verktøyet)");
+        // OPS2b A1: manifest-SHA-en leses mens settet ligger der (en off-site-arbeidsmappe fjernes under). En DOM om settet føres i katalogen; konfigurasjonsfeil gjør ikke settet dårlig.
+        const seen = catalog === null ? null : manifestSha256(setDir);
+        if (!outcome.ok) {
+          const code = outcome.code ?? "verify_failed";
+          if (VERDICT_CODES.includes(code)) cat((c) => c.verification(setName, { ok: false, source: config.verify.source, code, manifestSha256: seen }, iso(now())));
+          throw new ScheduleError(code, outcome.detail ?? "restore-verifisering avdekket avvik (se rapporten fra verktøyet)");
+        }
         v.state = "ok";
         v.last_success_at = iso(now());
         v.last_success_set = setName;
@@ -949,6 +955,7 @@ export async function runTick(config, deps, env = process.env) {
         v.last_error_code = null;
         v.last_error = null;
         log("info", "verify_completed", { set: setName, duration_s: v.duration_s, tables: v.tables, rows: v.rows });
+        cat((c) => c.verification(setName, { ok: true, source: config.verify.source, tables: v.tables, rows: v.rows, manifestSha256: seen }, v.last_success_at));
       } catch (err) {
         recordVerifyFailure(err, t1);
       } finally {

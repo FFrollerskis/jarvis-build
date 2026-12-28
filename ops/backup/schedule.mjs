@@ -23,7 +23,7 @@ import { makeRedactor } from "./lib/redact.mjs";
 import { EXIT, buildDefaultDeps, createLogger, findFutureSets, listCompleteSets, runTick } from "./lib/schedule.mjs";
 import { EXPORT_FILE, STATUS_FILE, mergePeerVerifyReport, readPeerVerifyReport, readStatusFile } from "./lib/state.mjs";
 
-class UsageError extends Error {}
+export class UsageError extends Error {}
 
 const SPEC = {
   tick: {

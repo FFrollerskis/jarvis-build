@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { SYSTEM_IDENTIFIER_RE, sha256File } from "./backup.mjs";
+import { SCHEMA_HEAD_RE, SYSTEM_IDENTIFIER_RE, sha256File } from "./backup.mjs";
 import { GLOBALS_MAX_BYTES, GlobalsRejectedError, sanitizeGlobals } from "./globals-filter.mjs";
 import { isJarvisDatabase, runPostRestoreIsolation } from "./post-restore-isolation.mjs";
 import { INVENTORY_SQL, psqlOnce } from "./psql-session.mjs";
@@ -42,6 +42,7 @@ export function manifestProblems(manifest) {
   if (!isObj(manifest.globals) || typeof manifest.globals.file !== "string" || !AGE_FILE.test(manifest.globals.file) || !SHA256.test(String(manifest.globals.sha256))) {
     problems.push("globals har ugyldig fil eller sjekksum");
   }
+  if (manifest.schema_head !== undefined && (typeof manifest.schema_head !== "string" || !SCHEMA_HEAD_RE.test(manifest.schema_head))) problems.push("schema_head er ikke et migrasjonsfilnavn");
   if (!Array.isArray(manifest.databases) || manifest.databases.length === 0 || manifest.databases.length > MAX_DATABASES) {
     problems.push("databases mangler eller har for mange oppføringer");
     return problems;
