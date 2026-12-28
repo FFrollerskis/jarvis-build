@@ -1396,11 +1396,11 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         // WP-H1/H2 (gjennomgang M1): per-senter lese-verktøyene (`get_<senter>_center`) registreres KUN for sentrene hvis flagg er på - flagg AV er identisk med main (ingen verktøy, ingen utvalgstreff, ingen rate-endring).
         // Gjennomgang L5: OG som faktisk er registrert i registeret (en slått-på flagg uten sine avhengigheter gir et uregistrert senter) - et verktøy for et senter som ikke finnes skal aldri listes som tilgjengelig (`get_capability_status`).
         controlCenters: controlCentersWithTools(process.env, controlCenters),
+        // WP-AUTONOMY1: gi/gjenopprett autonomi (`/executive/mutate`), kun med grant på (portstyrt miljø).
+        ...(autonomyGrantOn ? { autonomyGrant: true } : {}),
         // WP-H2 (M1): `run_golden_suite` og `revoke_autonomy_binding` registreres KUN med sine egne flagg (uten flagg finnes verktøyene ikke - og `/executive/mutate` godtar ikke navnene, se `server.ts`).
         goldenSuite: goldenSuiteRunner !== undefined,
         autonomyRevoke: flagOn(process.env, CONTROL_FEATURE_FLAGS.autonomyRevoke),
-        // WP-AUTONOMY1: gi/gjenopprett autonomi (`/executive/mutate`), kun med grant på (portstyrt miljø).
-        ...(autonomyGrantOn ? { autonomyGrant: true } : {}),
         // WP-B3 (D-475, EV-23): `record_evolution_decision` registreres kun med eget flagg + Evolusjon-senteret (se `evolutionApprovalOn`).
         evolutionApproval: evolutionApprovalOn,
         // WP-MC4a (K6): «logg ut alle enheter» (executive.revoke_all_devices) registreres KUN med JARVIS_MC_DEVICE_TRUST=observe eller enforce (`{}` med flagget AV = verktøylisten er main sin).

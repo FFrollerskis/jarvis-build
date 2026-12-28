@@ -514,7 +514,7 @@ export const SERVICE_ENV = {
     // WP-H2 (UA-11): kontrollsentrene Drift/Verdi/Personvern/Sikkerhet og de to enkeltfunksjonene golden-suite-knappen og tilbakekall av autonomi-binding. Alle AV som standard (kun eksakt «on»), api-only, ingen hemmeligheter.
     "JARVIS_CONTROL_CENTER_OPERATIONS", "JARVIS_CONTROL_CENTER_VALUE", "JARVIS_CONTROL_CENTER_PRIVACY", "JARVIS_CONTROL_CENTER_SECURITY", "JARVIS_CONTROL_GOLDEN_SUITE", "JARVIS_CONTROL_AUTONOMY_REVOKE",
     // WP-AUTONOMY1: eierens opprettelse/erstatning og gjenoppretting av autonomi-bindinger (`/executive/mutate`). AV som standard (kun eksakt «on»); krever JARVIS_CONTROL_AUTONOMY_REVOKE=on og er bundet til step-up-kanalbindingen
-    // (gruppen `autonomy_grant`): ingen effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`. Api-only, ingen hemmeligheter. Vakt: `wpautonomy1-wiring.test.ts`.
+    // (gruppen `autonomy_grant`): ingen effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`. Api-only, ingen hemmeligheter. Vakt: `wpautonomy1-wiring.test.ts` og `wph1-control-env.test.ts`.
     "JARVIS_CONTROL_AUTONOMY_GRANT",
     // WP-D3 (UA-4 Growth, D-459): skrivehandlinger mot annonse-/analyseplattformene (plattformliste, eierens EGNE konto-/eiendoms-id-er, tillatte kreativ-verter) og eksperimentregisteret. ALLE AV som standard
     // (tom/manglende = ingen verktøy, ingen rute). Api-only (bakgrunnsflaten er read-only). Ingen hemmeligheter - kun flagg og eksakte, ikke-hemmelige id-er; credentials er vault-referansene i CONNECTOR_ENV.

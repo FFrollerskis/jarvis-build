@@ -990,6 +990,12 @@
       "reason_code": "SWEEP_MAINTENANCE",
       "justification": "Innlesing til den nattlige føringen av avgjorte vekst-eksperimenter inn i utfallslageret: kun strukturelle kolonner (id-er, status, utfall, plan, varianter, antall observasjoner), aldri hypotese, navn, begrunnelse eller annen fritekst; resultatet går til projektoren, ikke til en modell eller en kaller.",
       "symbols": ["readGrowthSources"]
+    },
+    {
+      "file": "apps/api/src/autonomy-audit.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "WP-AUTONOMY1: leser eierens egen revisjonsrad for siste tilbakekall av autonomi-bindinger (tenant-RLS, eksplisitt rom-filter) til gjenoppretting (skriveveien) og til eierens kontrollsenter (kun domenenavn og antall, aldri parametrene); ikke minne- eller dokumentinnhold.",
+      "symbols": ["readRevokedAutonomy"]
     }
   ]
 }

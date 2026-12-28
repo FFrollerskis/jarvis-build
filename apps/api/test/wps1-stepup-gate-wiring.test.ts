@@ -303,7 +303,9 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
       buildOidcWiring: { [MAIN]: 1 },
       createOwnerUiWiring: { [MAIN]: 1 },
       parseOwnerUiFlags: { [OWNER_UI_WIRING]: 1 },
-      financeOwnerPaymentsEnabled: { [MAIN]: 1 }
+      financeOwnerPaymentsEnabled: { [MAIN]: 1 },
+      // WP-AUTONOMY1: gi/gjenopprett autonomi er den åttende gruppen (`autonomy_grant`): flaggene leses kun via `autonomyGrantEnabled(stepUpGate.env)`.
+      autonomyGrantEnabled: { [MAIN]: 1 }
     },
     envArgs: [
       { fn: "growthWriteConfigFromEnv", file: MAIN, position: "arg0", allowed: ["stepUpGate.env"] },
@@ -318,7 +320,8 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
       { fn: "parseGrowthWritePlatforms", file: "modules/growth/src/write/config.ts", position: "arg0", allowed: ['env["JARVIS_GROWTH_WRITE_PLATFORMS"]'] },
       { fn: "situationFlagOn", file: "modules/situations/src/flags.ts", position: "arg0", allowed: ["env"] },
       { fn: "personalFlagOn", file: PERSONAL_WIRING, position: "arg0", allowed: ["env"] },
-      { fn: "financeOwnerPaymentsEnabled", file: MAIN, position: "arg0", allowed: ["stepUpGate.env"] }
+      { fn: "financeOwnerPaymentsEnabled", file: MAIN, position: "arg0", allowed: ["stepUpGate.env"] },
+      { fn: "autonomyGrantEnabled", file: MAIN, position: "arg0", allowed: ["stepUpGate.env"] }
     ],
     envFreeFiles: ["modules/comms/src/config.ts", "modules/growth/src/write/config.ts", "modules/situations/src/flags.ts", "modules/tool-gateway/src/personal/flags.ts", COMMS_WIRING, PERSONAL_WIRING, SITUATION_WIRING, OIDC_WIRING, OWNER_UI_FLAGS, OWNER_UI_WIRING, FINANCE_ACTIONS, FINANCE_OWNER_WIRING],
     gateFunction: "applyStepUpBindingGate",
@@ -491,6 +494,14 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
     expect(withFile(OWNER_UI_WIRING, mutate(OWNER_UI_WIRING, "parseOwnerUiFlags(options.env)", "parseOwnerUiFlags({})")).some((v) => v.includes("[L2]") && v.includes("parseOwnerUiFlags"))).toBe(true);
   });
 
+  it("WP-AUTONOMY1: `autonomyGrantEnabled` får KUN det gatede miljøet - rått prosessmiljø feller både L3 og L2, og et tomt objekt feller L2", () => {
+    const original = "autonomyGrantEnabled(stepUpGate.env)";
+    const found = withFile(MAIN, mutate(MAIN, original, "autonomyGrantEnabled(process.env)"));
+    expect(found.some((v) => v.includes("[L3]") && v.includes("autonomyGrantEnabled")), found.join("\n")).toBe(true);
+    expect(found.some((v) => v.includes("[L2]") && v.includes("autonomyGrantEnabled"))).toBe(true);
+    expect(withFile(MAIN, mutate(MAIN, original, "autonomyGrantEnabled({})")).some((v) => v.includes("[L2]") && v.includes("autonomyGrantEnabled"))).toBe(true);
+  });
+
   it("WP-WIRE-FIN: `financeOwnerPaymentsEnabled` får KUN det gatede miljøet - rått prosessmiljø feller både L3 og L2, og et tomt objekt feller L2", () => {
     const original = "financeOwnerPaymentsEnabled(stepUpGate.env)";
     const found = withFile(MAIN, mutate(MAIN, original, "financeOwnerPaymentsEnabled(process.env)"));
@@ -570,17 +581,19 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
       "const oidcWiring = buildOidcWiring({ env: stepUpGate.env, pool } as never);",
       "const ownerUi = createOwnerUiWiring({ env: stepUpGate.env, situations: null });",
       "const financeOwnerPayments = financeOwnerPaymentsEnabled(stepUpGate.env);",
-      "export const used = [port, flag, growthWriteConfig, commsRuntime, personal, situationSignals, oidcWiring, ownerUi, financeOwnerPayments];"
+      "const autonomyGrantOn = autonomyGrantEnabled(stepUpGate.env);",
+      "export const used = [port, flag, growthWriteConfig, commsRuntime, personal, situationSignals, oidcWiring, ownerUi, financeOwnerPayments, autonomyGrantOn];"
     ].join("\n");
     expect(violations(MAIN, clean)).toEqual([]);
   });
 
-  it("registeret og analysen deler flaggnavn: alle 18 koblede flagg (14 + JARVIS_OIDC siden MC1a fiks-runde 1 + JARVIS_OWNER_UI og JARVIS_OWNER_UI_SURFACES siden WP-UI1 + JARVIS_FINANCE_OWNER_PAYMENTS siden WP-WIRE-FIN) er under L7, og ingen annen konstant er med", () => {
+  it("registeret og analysen deler flaggnavn: alle 19 koblede flagg (14 + JARVIS_OIDC siden MC1a fiks-runde 1 + JARVIS_OWNER_UI og JARVIS_OWNER_UI_SURFACES siden WP-UI1 + JARVIS_FINANCE_OWNER_PAYMENTS siden WP-WIRE-FIN + JARVIS_CONTROL_AUTONOMY_GRANT siden WP-AUTONOMY1) er under L7, og ingen annen konstant er med", () => {
     expect([...RULES.boundFlagNames].sort()).toEqual(STEPUP_BOUND_FLAG_GROUPS.flatMap((g) => g.flags.map((f) => f.name)).sort());
-    expect(RULES.boundFlagNames.size).toBe(18);
+    expect(RULES.boundFlagNames.size).toBe(19);
     expect(RULES.boundFlagNames.has("JARVIS_OIDC")).toBe(true);
     expect(RULES.boundFlagNames.has("JARVIS_OWNER_UI")).toBe(true);
     expect(RULES.boundFlagNames.has("JARVIS_OWNER_UI_SURFACES")).toBe(true);
     expect(RULES.boundFlagNames.has("JARVIS_FINANCE_OWNER_PAYMENTS")).toBe(true);
+    expect(RULES.boundFlagNames.has("JARVIS_CONTROL_AUTONOMY_GRANT")).toBe(true);
   });
 });

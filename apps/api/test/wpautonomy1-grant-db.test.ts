@@ -247,6 +247,16 @@ describe("gjenoppretting av siste tilbakekall: alt eller ingenting, nøyaktig sl
     expect(comparable(await rowsOf("infra"))).toEqual(comparable(before));
   });
 
+  it("atomisk: en revisjonskrok som kaster ved gjenoppretting gir INGEN skriving, og en ny gjenoppretting med virkende revisjon går gjennom", async () => {
+    expect((await set(wire(), { domain: "ag-atom-gjenopprett", tool_id: "business", action: "create_followup", parameters: followup() })).ok).toBe(true);
+    expect((await revoke(wire(), "ag-atom-gjenopprett")).ok).toBe(true);
+    const broken = newEngine({ autonomyGrant: { audit: async () => { throw new Error("audit_db_down"); }, readRevoked: readRevokedAutonomyInTx } });
+    expect((await restore(wire({ engine: broken }), "ag-atom-gjenopprett")).ok).toBe(false);
+    expect(await rowsOf("ag-atom-gjenopprett")).toEqual([]);
+    expect(await auditOf("autonomy_binding.restored", "ag-atom-gjenopprett")).toEqual([]);
+    expect((await restore(wire(), "ag-atom-gjenopprett")).ok).toBe(true);
+  });
+
   it("en ny (annen) binding etter tilbakekallet stopper gjenopprettingen: ingenting overskrives eller legges til", async () => {
     expect((await set(wire(), { domain: "ag-konflikt", tool_id: "business", action: "create_followup", parameters: followup(TENANT_A, "gammel") })).ok).toBe(true);
     expect((await revoke(wire(), "ag-konflikt")).ok).toBe(true);
