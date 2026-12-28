@@ -1,6 +1,5 @@
 export * from "./types.ts";
 export * from "./service.ts";
-export * from "./references.ts";
 export * from "./pipeline-service.ts";
 export * from "./product-usage-types.ts";
 export * from "./product-usage-sources.ts";

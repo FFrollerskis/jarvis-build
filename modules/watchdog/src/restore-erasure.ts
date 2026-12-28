@@ -155,7 +155,7 @@ export async function applyErasureLedger(client: pg.PoolClient, ledger: ErasureL
   const perTenant = new Map<string, TenantReapply>();
   await client.query("SET LOCAL ROLE jarvis_app");
   for (const [index, request] of pending.entries()) {
-    const counts = await reapplyErasureScope(client, scopes[index]!);
+    const counts = await reapplyErasureScope(client, scopes[index]!, request.retained);
     const entry = perTenant.get(request.tenant_id) ?? { erasures: 0, rows: 0, requestIds: [] };
     entry.erasures += 1;
     entry.rows += Object.entries(counts).reduce((sum, [table, n]) => (ERASURE_NON_DELETION_KEYS.has(table) ? sum : sum + n), 0);

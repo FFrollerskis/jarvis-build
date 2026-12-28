@@ -7,8 +7,9 @@
 2. **Koblinger fra andre rom** til CRM-rader i det slettede rommet fjernes først (pekere settes tomme; samtykkebeslutninger, håndhevingshendelser og churn-vurderinger slettes, siden de ikke kan stå uten målet). Antallet står i
    `cross_room_links_removed` når pekere settes tomme.
 3. **Skrivestiene** avviser en kobling til et selskap, en kontakt, en lead, en mulighet eller en aktivitet i et annet rom, med samme svar som for en ukjent id: forretningstjenesten, pipelinen (`reference_not_found`), produktpunkter
-   (rapportør) og samtykkebeslutninger. E-post- og kalendersynkroniseringen skriver aktiviteten uten selskapet hvis en eldre kontakt peker til et selskap i et annet rom. Bare koblinger som endres kontrolleres ved oppdatering, og en gjentakelse av samme
-   kildehendelse eller idempotensnøkkel avvises ikke.
+   (rapportør), samtykkebeslutninger og attribusjon til en lead eller mulighet. Unntak: en tilbaketrekking eller et avslag av samtykke kan alltid registreres når rommet alt har en beslutning for kontakten. E-post- og kalendersynkroniseringen
+   skriver aktiviteten uten selskapet hvis en eldre kontakt peker til et selskap i et annet rom. Bare koblinger som endres kontrolleres ved oppdatering, og en gjentakelse av samme kildehendelse eller idempotensnøkkel avvises ikke. Pekere som
+   kopieres fra en eldre rad (for eksempel aktiviteten når et lead lukkes) kontrolleres ikke, og fjernes av slettingen på samme måte.
 4. **Rettet underveis:** sletting av et rom kunne stoppe på et fremmednøkkelbrudd når en situasjon eller anbefaling pekte på en åpen sløyfe. Disse slettes nå før den første sløyfeslettingen.
 
 ## Flagg, tabeller, autoritet
@@ -20,13 +21,14 @@
 ## Endringer i oppførsel etter utrulling
 
 - Rom- og tenant-sletting fjerner nå CRM-dataene permanent. Les tallene i planen før du bekrefter.
-- En sletting som legges på nytt etter en gjenoppretting fra sikkerhetskopi bruker dagens plan. Rom- og tenant-slettinger fra før denne endringen tar da også CRM-dataene i området.
+- En sletting som legges på nytt etter en gjenoppretting fra sikkerhetskopi gjentar den opprinnelige slettingen: kvitteringens liste over det beholdte (`retained`) styrer. Rom- og tenant-slettinger fra før denne endringen (`crm_core` i listen, eller ingen liste) lar CRM-dataene stå; nyere slettinger tar dem igjen. Vil du ha CRM-dataene fra et eldre slettet rom bort, må rommet slettes på nytt.
 - Personsletting er uendret og rører ikke CRM.
-- En skriving med en ukjent eller fremmed id gir nå en navngitt feil (`business_cross_scope_reference:<felt>:<id>`, `product_cross_scope_reference:…`, `consent_cross_scope_reference:…`); i pipelinen fortsatt `reference_not_found`.
+- En skriving med en ukjent eller fremmed id gir nå en navngitt feil (`business_cross_scope_reference:<felt>:<id>`, `product_cross_scope_reference:…`, `consent_cross_scope_reference:…`, `growth_cross_scope_reference:…`); i pipelinen fortsatt `reference_not_found`.
+- Attribusjon til en lead eller mulighet som ikke finnes i rommet, avvises nå også når samtykkehåndheving er av eller bare logger (før ble raden skrevet).
 
 ## Hva som ikke slettes
 
-Regnskap og bokføringspliktige data oppbevares utenfor Jarvis og omfattes ikke. Ingenting hos banker eller betalingsleverandører endres. Jarvis' egne finansrader slettes som før. Se `docs/DATA_ERASURE.md` §3 og §10.
+Regnskap og bokføringspliktige data oppbevares utenfor Jarvis og omfattes ikke. Ingenting hos banker eller betalingsleverandører endres. Jarvis' egne finansrader slettes som før; budsjettversjonene (historikk over hvilke tak som gjaldt) blir stående. Referanser lagret som ren tekst i andre rom blir stående som en id uten innhold. Se `docs/DATA_ERASURE.md` §3 og §10.
 
 ## Slik verifiserer du på NAS-en (`NOT VERIFIED`)
 

@@ -23,6 +23,7 @@ import { GrowthService } from "../../growth/src/service.ts";
 import { OperationsService } from "../../operations/src/service.ts";
 import { ProductService } from "../../product/src/service.ts";
 import { SupportService } from "../../support/src/service.ts";
+import { applyErasureLedger, readErasureLedger, type ErasureLedger } from "../../watchdog/src/restore-erasure.ts";
 
 /**
  * WP-SECFIX33: CRM-kjernen (selskaper, kontakter, leads, muligheter, aktiviteter, oppfølginger, lead-vurderinger og åpne sløyfer) slettes med minneområdet den ligger i, og av tenant-omfanget i alle områder. Koblinger inn i et slettet
@@ -33,7 +34,9 @@ const ROOMS = "s33-rooms"; // ett område slettes
 const WHOLE = "s33-whole"; // hele tenanten slettes
 const BYSTANDER = "s33-bystander"; // slettes aldri
 const WRITES = "s33-writes"; // skrivestiene
-const TENANTS = [ROOMS, WHOLE, BYSTANDER, WRITES] as const;
+/** Gjenanvendelse etter gjenoppretting: én tenant per tilfelle. */
+const REAPPLY = ["s33-re-space-old", "s33-re-space-null", "s33-re-space-new", "s33-re-tenant-old", "s33-re-tenant-null", "s33-re-tenant-new"] as const;
+const TENANTS = [ROOMS, WHOLE, BYSTANDER, WRITES, ...REAPPLY] as const;
 
 let stop: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
@@ -294,6 +297,97 @@ describe("CRM-kjernen slettes med området den ligger i", () => {
   });
 });
 
+describe("gjenanvendelse etter gjenoppretting gjentar den opprinnelige slettingen: kvitteringens liste styrer CRM-kjernen", () => {
+  const CRM_TABLES = ["business_companies", "business_contacts", "business_leads", "business_opportunities", "business_activities", "business_followups", "business_scores"] as const;
+  /** Listen en kvittering fra før CRM-kjernen ble en del av planen har: `crm_core` sto i den for alle omfang. */
+  const OLD_RECEIPT = [{ id: "backups" }, { id: "crm_core" }];
+
+  /** Gjenanvender ett tidligere utført omfang gjennom gjenopprettingens egen vei (`applyErasureLedger`): basens egen journal pluss denne ene raden. */
+  async function reapply(scope: ErasureScope, retained: unknown): Promise<void> {
+    const ledger = await readErasureLedger({ kind: "database", pool: admin });
+    const request: ErasureLedger["requests"][number] = {
+      request_id: `req-s33-re-${randomUUID()}`, tenant_id: scope.tenant_id, scope_type: scope.type, scope_summary: scope, status: "completed", record_counts: {}, retained,
+      actor_person_id: null, actor_device_id: null, started_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:00:01Z"
+    };
+    const client = await admin.connect();
+    try {
+      await client.query("BEGIN");
+      await applyErasureLedger(client, { ...ledger, requests: [...ledger.requests, request] });
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Rommet som slettes (`business`), et annet rom med koblinger inn i det, og et tredje med en anbefaling mot saks-sløyfen (en sløyfe de smale uttrykkene tar). */
+  async function fixture(tenant: string): Promise<{ target: Graph; linked: Graph; other: Graph }> {
+    const target = await graph(tenant, "business");
+    const linked = await graph(tenant, "personal");
+    await linkAcross(tenant, linked, target);
+    const other = await graph(tenant, "health");
+    await sql("UPDATE marketing_campaign_action_recommendations SET open_loop_id = $3 WHERE tenant_id = $1 AND recommendation_id = $2", [tenant, other.recommendation, target.ticketLoop]);
+    return { target, linked, other };
+  }
+
+  const count = async (text: string, params: unknown[]): Promise<number> => (await admin.query<{ n: number }>(text, params)).rows[0]!.n;
+  /** Antall rader per tabell i området som slettes (`memory_space`) eller i hele tenanten. */
+  async function counts(tenant: string, type: "memory_space" | "tenant"): Promise<Record<string, number>> {
+    const where = type === "memory_space" ? "tenant_id = $1 AND memory_space_id = 'business'" : "tenant_id = $1";
+    const out: Record<string, number> = {};
+    for (const table of ROOM_TABLES) out[table] = await count(`SELECT count(*)::int AS n FROM ${table} WHERE ${where}`, [tenant]);
+    out.pure_loops = await count(`SELECT count(*)::int AS n FROM business_open_loops WHERE ${where} AND ticket_id IS NULL`, [tenant]);
+    return out;
+  }
+  const scopeFor = (tenant: string, type: "memory_space" | "tenant"): ErasureScope => (type === "tenant" ? { type, tenant_id: tenant } : { type, tenant_id: tenant, memory_space_id: "business" });
+
+  it.each([
+    ["s33-re-space-old", "memory_space", OLD_RECEIPT],
+    ["s33-re-space-null", "memory_space", null],
+    ["s33-re-tenant-old", "tenant", OLD_RECEIPT],
+    ["s33-re-tenant-null", "tenant", null]
+  ] as const)("%s: en kvittering uten CRM-kjernen (liste med `crm_core`, eller ingen liste) gjentar slettingen slik den var", async (tenant, type, retained) => {
+    const { linked, other } = await fixture(tenant);
+    const before = await counts(tenant, type);
+    const pointers = await pointersOf(tenant, linked);
+
+    await reapply(scopeFor(tenant, type), retained);
+
+    const after = await counts(tenant, type);
+    for (const table of CRM_TABLES) expect(after[table], table).toBe(before[table]);
+    // De rene CRM-sløyfene står; sløyfene de smale uttrykkene tar (saken) og resten av rommet er borte.
+    expect(after.business_open_loops).toBe(before.pure_loops);
+    for (const table of ["support_tickets", "contracts", "product_items", "operations_vendors"]) expect(after[table], table).toBe(0);
+    if (type === "memory_space") {
+      // Pekeren til den slettede saks-sløyfen tømmes; koblinger inn til CRM-radene fra andre områder røres ikke, og samtykker og churn-vurderingen om dem står.
+      expect((await pointersOf(tenant, other)).at(-1)).toBeNull();
+      expect(await pointersOf(tenant, linked)).toEqual(pointers);
+      expect(await count("SELECT count(*)::int AS n FROM consent_decisions WHERE tenant_id = $1 AND decision_id = $2", [tenant, linked.decisionContact])).toBe(1);
+      expect(await count("SELECT count(*)::int AS n FROM consent_enforcement_events WHERE tenant_id = $1 AND event_id = $2", [tenant, linked.enforcement])).toBe(1);
+      expect(await count("SELECT count(*)::int AS n FROM business_churn_assessments WHERE tenant_id = $1 AND account_ref = $2", [tenant, linked.account])).toBe(1);
+    }
+  });
+
+  it.each([
+    ["s33-re-space-new", "memory_space"],
+    ["s33-re-tenant-new", "tenant"]
+  ] as const)("%s: en kvittering uten `crm_core` i listen tar CRM-kjernen slik slettingen gjorde", async (tenant, type) => {
+    const { linked, other } = await fixture(tenant);
+    const before = await counts(tenant, type);
+    for (const table of CRM_TABLES) expect(before[table], table).toBeGreaterThan(0);
+
+    await reapply(scopeFor(tenant, type), erasureRetainedFor(type));
+
+    expect(Object.entries(await counts(tenant, type)).filter(([, n]) => n > 0)).toEqual([]);
+    if (type === "memory_space") {
+      expect((await pointersOf(tenant, other)).at(-1)).toBeNull();
+      expect((await pointersOf(tenant, linked)).filter((p) => p !== null)).toEqual([]);
+    }
+  });
+});
+
 describe("skrivestiene godtar bare en kobling til en rad i samme område", () => {
   let parent: Graph;
 
@@ -309,6 +403,7 @@ describe("skrivestiene godtar bare en kobling til en rad i samme område", () =>
       ["lead_id", () => business.createOpportunity(WRITES, "personal", { title: "O", lead_id: parent.lead })],
       ["opportunity_id", () => business.recordActivity(WRITES, "personal", { activity_type: "note", summary: "A", opportunity_id: parent.opportunity })],
       ["activity_id", () => business.createFollowup(WRITES, "personal", { title: "F", due_at: "2026-01-01T00:00:00Z", activity_id: parent.activity })],
+      ["opportunity_id", () => business.createFollowup(WRITES, "personal", { title: "F", due_at: "2026-01-01T00:00:00Z", opportunity_id: parent.opportunity })],
       ["company_id", () => business.createLead(WRITES, "business", { title: "L", company_id: "finnes-ikke" })]
     ];
     for (const [field, call] of cases) await expect(call(), field).rejects.toThrow(`business_cross_scope_reference:${field}:`);
@@ -349,7 +444,8 @@ describe("skrivestiene godtar bare en kobling til en rad i samme område", () =>
       () => pipeline.createLead(WRITES, "business", { title: "L", company_id: elsewhere.company }),
       () => pipeline.createOpportunity(WRITES, "business", { title: "O", lead_id: elsewhere.lead }),
       () => pipeline.updateLead(WRITES, "business", parent.lead, { contact_id: elsewhere.contact }),
-      () => pipeline.updateOpportunity(WRITES, "business", parent.opportunity, { company_id: elsewhere.company })
+      () => pipeline.updateOpportunity(WRITES, "business", parent.opportunity, { company_id: elsewhere.company }),
+      () => pipeline.updateOpportunity(WRITES, "business", parent.opportunity, { lead_id: elsewhere.lead })
     ];
     for (const call of rejected) await expect(call()).rejects.toMatchObject({ code: "reference_not_found" });
     await expect(new BusinessPipelineService(admin).createLead(WRITES, "business", { title: "L", contact_id: elsewhere.contact })).rejects.toBeInstanceOf(BusinessPipelineError);
@@ -370,5 +466,54 @@ describe("skrivestiene godtar bare en kobling til en rad i samme område", () =>
     await expect(new ConsentService(admin).recordConsentDecision(WRITES, "personal", decision)).rejects.toThrow("consent_cross_scope_reference:contact_id:");
     expect(await rows(WRITES)).toEqual(before);
     expect((await product.linkReporter(WRITES, "personal", own, null, null))?.item_id).toBe(own);
+  });
+
+  it("produkt: en uendret, eldre kobling til et annet område hindrer ikke at den andre endres eller at koblingen fjernes", async () => {
+    const own = (await product.createItem(WRITES, "personal", { title: "P3" })).item_id;
+    const contact = (await business.createContact(WRITES, "personal", { name: "K-egen" })).contact_id;
+    await sql("UPDATE product_items SET company_id = $3 WHERE tenant_id = $1 AND item_id = $2", [WRITES, own, parent.company]);
+    const linked = await product.linkReporter(WRITES, "personal", own, parent.company, contact);
+    expect([linked?.company_id, linked?.contact_id]).toEqual([parent.company, contact]);
+    const unlinked = await product.linkReporter(WRITES, "personal", own, null, contact);
+    expect([unlinked?.company_id, unlinked?.contact_id]).toEqual([null, contact]);
+  });
+
+  it("samtykke: en tilbaketrekking eller et avslag kan alltid registreres der området alt har en beslutning for kontakten, også når den ligger i et annet område", async () => {
+    const contact = (await business.createContact(WRITES, "business", { name: "K-samtykke" })).contact_id;
+    for (const purpose of ["tracking", "attribution"]) {
+      await sql("INSERT INTO consent_decisions (decision_id, tenant_id, memory_space_id, contact_id, purpose, state, legal_basis, evidence, policy_version) VALUES ($1, $2, 'personal', $3, $4, 'granted', 'consent', '{}', 'v1')",
+        [`dec-old-${randomUUID()}`, WRITES, contact, purpose]);
+    }
+    const outcome = async (purpose: "tracking" | "attribution"): Promise<string> => (await consent.evaluateProcessingDecision(WRITES, "personal", contact, purpose)).outcome;
+    expect([await outcome("tracking"), await outcome("attribution")]).toEqual(["ALLOWED", "ALLOWED"]);
+
+    const withdrawn = { contact_id: contact, purpose: "tracking" as const, state: "withdrawn" as const, legal_basis: "consent" as const, evidence: {}, policy_version: "v1" };
+    await consent.recordConsentDecision(WRITES, "personal", withdrawn);
+    await consent.recordConsentDecision(WRITES, "personal", { ...withdrawn, purpose: "attribution", state: "denied" });
+    expect([await outcome("tracking"), await outcome("attribution")]).toEqual(["DENIED", "DENIED"]);
+
+    // `granted` krever fortsatt samme område; uten en tidligere beslutning i området avvises også en tilbaketrekking, og en ukjent id gir samme feil.
+    const before = await rows(WRITES);
+    await expect(consent.recordConsentDecision(WRITES, "personal", { ...withdrawn, state: "granted" })).rejects.toThrow("consent_cross_scope_reference:contact_id:");
+    await expect(consent.recordConsentDecision(WRITES, "health", withdrawn)).rejects.toThrow("consent_cross_scope_reference:contact_id:");
+    await expect(new ConsentService(admin).recordConsentDecision(WRITES, "health", withdrawn)).rejects.toThrow("consent_cross_scope_reference:contact_id:"); // uten radsikkerhet: sjekken bærer området selv
+    await expect(consent.recordConsentDecision(WRITES, "personal", { ...withdrawn, contact_id: "finnes-ikke" })).rejects.toThrow("consent_cross_scope_reference:contact_id:");
+    expect(await rows(WRITES)).toEqual(before);
+  });
+
+  it("vekst: en attribusjon gjelder en lead eller mulighet i samme område; ukjent id og et annet område gir samme feil og skriver ingenting", async () => {
+    const campaign = (await growth.createCampaign(WRITES, "personal", { channel: "google_ads", name: "Attribusjon" })).campaign_id;
+    const attributions = async (): Promise<number> => (await admin.query<{ n: number }>("SELECT count(*)::int AS n FROM marketing_attributions WHERE tenant_id = $1", [WRITES])).rows[0]!.n;
+    for (const [type, foreign] of [["lead", parent.lead], ["opportunity", parent.opportunity]] as const) {
+      for (const id of [foreign, "finnes-ikke"]) {
+        for (const service of [growth, new GrowthService(admin)]) {
+          await expect(service.attributeToCampaign(WRITES, "personal", campaign, { entity_type: type, entity_id: id })).rejects.toThrow(`growth_cross_scope_reference:${type}_id:${id}`);
+        }
+      }
+    }
+    expect(await attributions()).toBe(0);
+    const lead = (await business.createLead(WRITES, "personal", { title: "L-egen" })).lead_id;
+    expect((await growth.attributeToCampaign(WRITES, "personal", campaign, { entity_type: "lead", entity_id: lead })).entity_id).toBe(lead);
+    expect(await attributions()).toBe(1);
   });
 });

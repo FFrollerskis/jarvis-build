@@ -343,11 +343,6 @@ export class BusinessEventSyncService {
     return { gmail, calendar, open_loops_reevaluated: true };
   }
 
-  /**
-   * §9: eksakt ETT deterministisk kontakt-treff blant kandidat-adressene ->
-   * matched; 0 treff -> `null` (unmatched); >1 DISTINKT selskap blant
-   * treffene -> `"ambiguous"` (aldri gjett hvilket selskap som er riktig).
-   */
   /** Aktiviteten for den gjenkjente kontakten. En eldre kontakt kan peke til et selskap i et annet område (tjenesten avviser nå slike koblinger): da skrives aktiviteten uten selskapet, så synkroniseringen ikke stopper på den. */
   private async recordMatched(
     tenantId: string,
@@ -365,6 +360,11 @@ export class BusinessEventSyncService {
     }
   }
 
+  /**
+   * §9: eksakt ETT deterministisk kontakt-treff blant kandidat-adressene ->
+   * matched; 0 treff -> `null` (unmatched); >1 DISTINKT selskap blant
+   * treffene -> `"ambiguous"` (aldri gjett hvilket selskap som er riktig).
+   */
   private async resolveUniqueContact(
     tenantId: string,
     memorySpace: MemorySpace,

@@ -116,15 +116,17 @@ async function planDocumentDerivedRows(
 }
 
 /**
- * Uttrykkene `business_open_loops` slettes med når et rom slettes (ett smalt per kobling, se kommentarene ved hvert kall), og til slutt alle som står igjen i rommet (de rene CRM-sløyfene, WP-SECFIX33). Typen binder kallene
- * til listen: et nytt uttrykk må inn her.
+ * Uttrykkene `business_open_loops` slettes med når et rom slettes: ett smalt per kobling (se kommentarene ved hvert kall), og med CRM-kjernen (WP-SECFIX33) til slutt alle som står igjen i rommet (de rene CRM-sløyfene).
+ * Uten CRM-kjernen (gjenanvendelse av en eldre kvittering) tas bare de smale, og bare de er mål i kryssromsoppryddingen. Typen binder kallene til listen: et nytt uttrykk må inn her.
  */
-type OpenLoopDeletion =
-  | "ticket_id IS NOT NULL" | "contract_id IS NOT NULL" | "product_item_id IS NOT NULL" | "campaign_id IS NOT NULL" | "finance_spend_record_id IS NOT NULL" | "finance_recurring_commitment_id IS NOT NULL"
-  | "finance_procurement_item_id IS NOT NULL" | "payment_intent_id IS NOT NULL" | "operations_task_id IS NOT NULL" | "loop_type = 'customer_churn_risk'" | "open_loop_id IS NOT NULL";
+const NARROW_OPEN_LOOP_DELETIONS = [
+  "ticket_id IS NOT NULL", "contract_id IS NOT NULL", "product_item_id IS NOT NULL", "campaign_id IS NOT NULL", "finance_spend_record_id IS NOT NULL", "finance_recurring_commitment_id IS NOT NULL",
+  "finance_procurement_item_id IS NOT NULL", "payment_intent_id IS NOT NULL", "operations_task_id IS NOT NULL", "loop_type = 'customer_churn_risk'"
+] as const;
+type OpenLoopDeletion = (typeof NARROW_OPEN_LOOP_DELETIONS)[number] | "open_loop_id IS NOT NULL";
 
-/** Ét memory_space (allerede satt som RLS-kontekst av kalleren) - alle tabeller filtrert direkte på (tenant_id, space). */
-async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenantId: string, space: string): Promise<ScopePlanResult> {
+/** Ét memory_space (allerede satt som RLS-kontekst av kalleren) - alle tabeller filtrert direkte på (tenant_id, space). `includeCrm` er `false` bare når en eldre sletting gjenanvendes (`restore-reapply.ts`). */
+async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenantId: string, space: string, includeCrm: boolean): Promise<ScopePlanResult> {
   const result = empty();
   const tv = [tenantId, space];
   const spaceCol = "space = $2";
@@ -550,14 +552,16 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // WP-SECFIX33: CRM-kjernen hører til rommet. Sletting av rommet (og tenant-omfanget, rom for rom) tar de rene CRM-sløyfene (alle sløyfer som står igjen etter de snevre slettingene over) og deretter selve radene, barn før
   // foreldre (fremmednøklene har ingen kaskade): oppfølginger -> aktiviteter -> lead-/mulighetsvurderinger -> muligheter -> leads -> kontakter -> selskaper. Alt som peker hit fra DETTE rommet (saker, avtaler, produktpunkter,
   // leverandører, brukskontoer, churn-vurderinger, samtykke, samtaleidentiteter) er slettet lenger oppe; pekere fra ANDRE rom fjerner `planCrossRoomLinks` først. Person-omfanget rører ikke CRM.
-  await openLoops("open_loop_id IS NOT NULL");
-  add(result, "business_followups", await run(client, mode, "business_followups", "tenant_id = $1 AND memory_space_id = $2", tv));
-  add(result, "business_activities", await run(client, mode, "business_activities", "tenant_id = $1 AND memory_space_id = $2", tv));
-  add(result, "business_scores", await run(client, mode, "business_scores", "tenant_id = $1 AND memory_space_id = $2", tv));
-  add(result, "business_opportunities", await run(client, mode, "business_opportunities", "tenant_id = $1 AND memory_space_id = $2", tv));
-  add(result, "business_leads", await run(client, mode, "business_leads", "tenant_id = $1 AND memory_space_id = $2", tv));
-  add(result, "business_contacts", await run(client, mode, "business_contacts", "tenant_id = $1 AND memory_space_id = $2", tv));
-  add(result, "business_companies", await run(client, mode, "business_companies", "tenant_id = $1 AND memory_space_id = $2", tv));
+  if (includeCrm) {
+    await openLoops("open_loop_id IS NOT NULL");
+    add(result, "business_followups", await run(client, mode, "business_followups", "tenant_id = $1 AND memory_space_id = $2", tv));
+    add(result, "business_activities", await run(client, mode, "business_activities", "tenant_id = $1 AND memory_space_id = $2", tv));
+    add(result, "business_scores", await run(client, mode, "business_scores", "tenant_id = $1 AND memory_space_id = $2", tv));
+    add(result, "business_opportunities", await run(client, mode, "business_opportunities", "tenant_id = $1 AND memory_space_id = $2", tv));
+    add(result, "business_leads", await run(client, mode, "business_leads", "tenant_id = $1 AND memory_space_id = $2", tv));
+    add(result, "business_contacts", await run(client, mode, "business_contacts", "tenant_id = $1 AND memory_space_id = $2", tv));
+    add(result, "business_companies", await run(client, mode, "business_companies", "tenant_id = $1 AND memory_space_id = $2", tv));
+  }
   // WP-EX0b (migrasjon 190): ekspertregisteret. Alle åtte tabellene er tenant+space-skopet (private pakker i `personal`, øvrige i `business`) og har en RESTRICTIVE memory-space-policy; DELETE er kun tillatt i en slettetransaksjon
   // (`jarvis.erasure_in_progress`). BARN FØR FORELDRE: overgangene peker på tilbakekallingene og versjonene, bruks-/eval-/tilbakekallingsradene og projeksjonene på versjonene, versjonene på eksperten. Én eksperts kjede ligger helt i ett rom, så
   // en romsletting fjerner hele kjeder og aldri deler av en (andre eksperters kjeder verifiserer uendret).
@@ -691,24 +695,30 @@ const CROSS_ROOM_LINKS: ReadonlyArray<{ table: string; column: string; parent: s
   { table: "consent_enforcement_events", column: "contact_id", parent: "business_contacts", statement: null }
 ];
 
+/** CRM-tabellene noen kobling peker til (`restore-reapply.ts`: en eldre sletting tok dem ikke). */
+const CRM_PARENTS: ReadonlySet<string> = new Set(["business_companies", "business_contacts", "business_leads", "business_opportunities", "business_activities", "business_followups"]);
+
 /**
  * Fjerner (eller teller) koblingene INN i områdene `removed` fra andre områder, før målene slettes. En rad i et område som beholdes telles her. En rad i et område som selv slettes mister bare pekeren (den telles i sin tabell når området gås
  * gjennom, derfor ingenting i tellemodus); en hendelse som slettes her telles her, siden den er borte når området gås gjennom. Ett område per RLS-kontekst.
  */
-async function planCrossRoomLinks(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, removed: readonly string[]): Promise<void> {
+async function planCrossRoomLinks(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, removed: readonly string[], includeCrm: boolean): Promise<void> {
   const visit = everyRoom(await tenantSpaces(client, tenantId)).filter((room) => mode === "delete" || !removed.includes(room));
   if (visit.length === 0) return;
+  // Uten CRM-kjernen slettes ingen rad i den: koblingene til den røres ikke, og av sløyfene er bare de de smale uttrykkene tar et mål.
+  const links = includeCrm ? CROSS_ROOM_LINKS : CROSS_ROOM_LINKS.filter((link) => !CRM_PARENTS.has(link.parent));
   const targets: Array<{ room: string; parent: string; ids: string[] }> = [];
   for (const room of removed) {
     await setSpaceContext(client, tenantId, [room]);
-    for (const [parent, key] of new Map(CROSS_ROOM_LINKS.map((link) => [link.parent, link.key ?? link.column]))) {
-      const found = await client.query<{ id: string }>(`SELECT ${key} AS id FROM ${parent} WHERE tenant_id = $1 AND memory_space_id = $2`, [tenantId, room]);
+    for (const [parent, key] of new Map(links.map((link) => [link.parent, link.key ?? link.column]))) {
+      const taken = !includeCrm && parent === "business_open_loops" ? ` AND (${NARROW_OPEN_LOOP_DELETIONS.join(" OR ")})` : "";
+      const found = await client.query<{ id: string }>(`SELECT ${key} AS id FROM ${parent} WHERE tenant_id = $1 AND memory_space_id = $2${taken}`, [tenantId, room]);
       targets.push({ room, parent, ids: found.rows.map((r) => r.id) });
     }
   }
   for (const room of visit) {
     await setSpaceContext(client, tenantId, [room]);
-    for (const link of CROSS_ROOM_LINKS) {
+    for (const link of links) {
       const ids = targets.filter((t) => t.parent === link.parent && t.room !== room).flatMap((t) => t.ids);
       if (ids.length === 0) continue;
       const where = `tenant_id = $1 AND memory_space_id = $2 AND ${link.column} = ANY($3::text[])`;
@@ -722,12 +732,12 @@ async function planCrossRoomLinks(client: pg.PoolClient, mode: Mode, result: Sco
   }
 }
 
-export async function planMemorySpace(client: pg.PoolClient, mode: Mode, tenantId: string, space: string): Promise<ScopePlanResult> {
+export async function planMemorySpace(client: pg.PoolClient, mode: Mode, tenantId: string, space: string, includeCrm = true): Promise<ScopePlanResult> {
   const entityIds = await entitiesToEraseWithSpace(client, tenantId, space);
   const links = empty();
-  await planCrossRoomLinks(client, mode, links, tenantId, [space]);
+  await planCrossRoomLinks(client, mode, links, tenantId, [space], includeCrm);
   await setSpaceContext(client, tenantId, [space]);
-  const result = await planMemorySpaceInContext(client, mode, tenantId, space);
+  const result = await planMemorySpaceInContext(client, mode, tenantId, space, includeCrm);
   for (const [table, n] of Object.entries(links.recordCounts)) add(result, table, n);
   await planEntitiesById(client, mode, result, tenantId, entityIds);
   return result;
@@ -1082,14 +1092,14 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
   return memory;
 }
 
-export async function planTenant(client: pg.PoolClient, mode: Mode, tenantId: string): Promise<ScopePlanResult> {
+export async function planTenant(client: pg.PoolClient, mode: Mode, tenantId: string, includeCrm = true): Promise<ScopePlanResult> {
   const combined = empty();
   // ALLE rommene, ett per RLS-kontekst, også de uten `memory_spaces`-rad: ingen romskopet tabell har fremmednøkkel dit, så et rom uten rad kan ha rader, og slettingen skal ikke melde «completed» med dem liggende igjen.
   const spaces = everyRoom(await tenantSpaces(client, tenantId));
-  await planCrossRoomLinks(client, mode, combined, tenantId, spaces);
+  await planCrossRoomLinks(client, mode, combined, tenantId, spaces, includeCrm);
   for (const space of spaces) {
     await setSpaceContext(client, tenantId, [space]);
-    const partial = await planMemorySpaceInContext(client, mode, tenantId, space);
+    const partial = await planMemorySpaceInContext(client, mode, tenantId, space, includeCrm);
     for (const [table, n] of Object.entries(partial.recordCounts)) add(combined, table, n);
     combined.knowledgeIdentities.push(...partial.knowledgeIdentities);
   }
@@ -1117,10 +1127,10 @@ export async function planTenant(client: pg.PoolClient, mode: Mode, tenantId: st
   return combined;
 }
 
-export async function planScope(client: pg.PoolClient, mode: Mode, scope: ErasureScope): Promise<ScopePlanResult> {
+export async function planScope(client: pg.PoolClient, mode: Mode, scope: ErasureScope, includeCrm = true): Promise<ScopePlanResult> {
   switch (scope.type) {
     case "memory_space":
-      return planMemorySpace(client, mode, scope.tenant_id, scope.memory_space_id);
+      return planMemorySpace(client, mode, scope.tenant_id, scope.memory_space_id, includeCrm);
     case "conversation":
       return planConversation(client, mode, scope.tenant_id, scope.session_id);
     case "knowledge_document":
@@ -1130,6 +1140,6 @@ export async function planScope(client: pg.PoolClient, mode: Mode, scope: Erasur
     case "person":
       return planPerson(client, mode, scope.tenant_id, scope.person_id);
     case "tenant":
-      return planTenant(client, mode, scope.tenant_id);
+      return planTenant(client, mode, scope.tenant_id, includeCrm);
   }
 }
