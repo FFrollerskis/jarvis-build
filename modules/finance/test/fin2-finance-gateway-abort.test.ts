@@ -35,6 +35,7 @@ import {
   type StripeCredentials,
   type VippsCredentials
 } from "../src/index.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 const fixtureToken = (...parts: string[]): string => parts.join("-"); // fikstur-tokens bygges sammensatt ved kjøring (aldri en bokstavelig nøkkelform i kilden)
 
 /**
@@ -113,6 +114,7 @@ beforeAll(async () => {
     INSERT INTO people (person_id, display_name) VALUES ('${OWNER}', 'Eier');
     INSERT INTO person_tenants (person_id, tenant_id) VALUES ('${OWNER}', '${TENANT}');
   `);
+  await seedPayoutCaps(adminPool, [TENANT]); // WP-SECFIX28: utgående betalinger krever en dagsgrense
   appPool = createPool({ ...base, user: APP_ROLE, password: "pw2" });
 }, 240_000);
 

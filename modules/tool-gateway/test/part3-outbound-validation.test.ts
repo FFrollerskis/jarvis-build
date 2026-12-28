@@ -36,7 +36,7 @@ describe("validatorer", () => {
     expect(assertHeaderValue("Hei på deg", "subject")).toBe("Hei på deg");
   });
   it("assertSingleEmailAddress krever nøyaktig én ren adresse", () => {
-    expect(assertSingleEmailAddress("henrik@ffskis.com")).toBe("henrik@ffskis.com");
+    expect(assertSingleEmailAddress("mottaker@example.test")).toBe("mottaker@example.test");
     for (const bad of ["a@b.no, c@d.no", "Navn <a@b.no>", "a@b.no\r\nBcc: c@d.no", "a@b", "@b.no", "a b@c.no", "a@b.no;c@d.no", "a@@b.no"]) {
       expect(() => assertSingleEmailAddress(bad)).toThrow(UnsafeOutboundParameterError);
     }
@@ -66,12 +66,12 @@ describe("Gmail send (class D) - header-injeksjon og mottakerbinding", () => {
   });
   it("gyldig sending bygger en rå melding uten ekstra headere", async () => {
     const calls = stubFetch();
-    await new GmailTransport("me@x.no").invoke("send", { to: "henrik@ffskis.com", subject: "Møte i morgen", body: "Hei" }, "rt");
+    await new GmailTransport("me@x.no").invoke("send", { to: "mottaker@example.test", subject: "Møte i morgen", body: "Hei" }, "rt");
     const send = calls.find((c) => c.url.includes("messages/send"))!;
     const raw = Buffer.from(JSON.parse(String(send.init!.body)).raw, "base64url").toString("utf8");
     const headers = raw.split("\r\n\r\n")[0]!.split("\r\n");
     expect(headers.filter((h) => /^(bcc|cc|reply-to|from):/i.test(h))).toEqual([]);
-    expect(headers[0]).toBe("To: henrik@ffskis.com");
+    expect(headers[0]).toBe("To: mottaker@example.test");
   });
   it("Outlook send_mail validerer også mottakeren", async () => {
     stubFetch();

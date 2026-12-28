@@ -344,7 +344,7 @@ describe("kartlegging: sveipene som gjør verktøykall, porten i observe, eierko
     await measure("business-weekly-brief", () => runBusinessWeeklyBriefForAllTenants(db.app, composed.gateway, briefIdentity));
     await measure("situation-sweep", () => runSituationSweepForAllTenants(db.app, { openLoops, engine, gateway: composed.gateway, identityFor: (tenantId) => briefIdentity(tenantId) }));
     await measure("business-events-sync", () => runBusinessEventSyncForAllTenants(db.app, new BusinessEventSyncService(composed.gateway, business, openLoops, "owner@example.test")));
-    await measure("conversation-graph-sync", () => runConversationGraphSyncForAllTenants(db.app, new ConversationGraphSyncService(composed.gateway, business, new ConversationGraphService(db.app))));
+    await measure("conversation-graph-sync", () => runConversationGraphSyncForAllTenants(db.app, new ConversationGraphSyncService(composed.gateway, business, new ConversationGraphService(db.app), "owner@example.test")));
     await measure("support-inbox-sync", () => runSupportInboxSyncForAllTenants(db.app, new SupportEmailService(composed.gateway, business, new SupportService(db.app), "owner@example.test", ["support@example.test"])));
     for (const [name, list] of Object.entries(perSweep)) {
       const forA = list.filter((c) => c.identity === A);

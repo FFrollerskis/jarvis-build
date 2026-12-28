@@ -49,8 +49,8 @@ export interface KnowledgeSourcesParseContext {
   tenant_id: string;
   /** Allowlistede basismapper for filsystem-baserte kilder (`parseFilesystemRoots`). Tom = ingen filsystemkilder tillatt. */
   fs_roots: readonly string[];
-  /** Google-kontoen Drive-/e-postkilder autentiserer som (kun dokumenterende; selve påloggingen går via vaulten). */
-  google_account: string;
+  /** Google-kontoen Drive-/e-postkilder autentiserer som (kun dokumenterende; selve påloggingen går via vaulten). WP-SECFIX28: `undefined` = ikke konfigurert (ingen innebygd standard). */
+  google_account: string | undefined;
   /** Repoet GitHub-kilder er låst til (`configuredGithubRepo`). */
   github_repo: string;
   /** `true` når eieren har åpnet for andre repo (`JARVIS_GITHUB_ALLOW_OTHER_REPOS`). */

@@ -174,7 +174,7 @@ describe("EmailAttachmentKnowledgeSource - e-posttekst + vedlegg → KnowledgeRe
   it("A: en melding med KUN body-tekst gir ÉTT 'msg:'-record - ingen vedlegg", async () => {
     const gateway = buildGateway((action) => {
       if (action === "list_messages") {
-        return { data: { messages: [{ id: "m1", thread: "t1", from: "a@b.no", subject: "Hei", at: "2026-08-16T00:00:00Z", body_text: "Kort e-post uten vedlegg.", attachments: [], account: "post@tsworkflow.com" }] } };
+        return { data: { messages: [{ id: "m1", thread: "t1", from: "a@b.no", subject: "Hei", at: "2026-08-16T00:00:00Z", body_text: "Kort e-post uten vedlegg.", attachments: [], account: "konto@example.test" }] } };
       }
       throw new Error(`uventet action: ${action}`);
     });
@@ -372,8 +372,8 @@ describe("EmailAttachmentKnowledgeSource - e-posttekst + vedlegg → KnowledgeRe
     const gateway = buildGateway(() => ({}));
     const defaultSource = new EmailAttachmentKnowledgeSource(gateway, identity, new FakeOcr());
     expect(defaultSource.source_instance_id).toBe("email:inbox");
-    const customSource = new EmailAttachmentKnowledgeSource(gateway, identity, new FakeOcr(), "email:post@tsworkflow.com");
-    expect(customSource.source_instance_id).toBe("email:post@tsworkflow.com");
+    const customSource = new EmailAttachmentKnowledgeSource(gateway, identity, new FakeOcr(), "email:konto@example.test");
+    expect(customSource.source_instance_id).toBe("email:konto@example.test");
   });
 
   it("M: source_type er alltid 'email_attachment' - stabil kildeidentitet for dedupe/Q-20-fingerprinting", () => {

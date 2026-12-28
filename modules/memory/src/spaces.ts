@@ -22,12 +22,14 @@ export async function withMemoryTransaction<T>(
   pool: pg.Pool,
   tenantId: string,
   spaces: readonly MemorySpace[],
-  fn: (client: pg.PoolClient) => Promise<T>
+  fn: (client: pg.PoolClient) => Promise<T>,
+  /** `isolation` settes der koden serialiserer med en advisory-lås og derfor må se det som er committet ETTER at transaksjonen startet; utelatt = databasens standard. */
+  options: { readonly isolation?: "read committed" } = {}
 ): Promise<T> {
   assertSpacesAllowed(spaces);
   const client = await pool.connect();
   try {
-    await client.query("BEGIN");
+    await client.query(options.isolation === "read committed" ? "BEGIN ISOLATION LEVEL READ COMMITTED" : "BEGIN");
     await client.query("SELECT set_config('jarvis.tenant_id', $1, true), set_config('jarvis.memory_spaces', $2, true)", [
       tenantId,
       serializeMemorySpaces(spaces)

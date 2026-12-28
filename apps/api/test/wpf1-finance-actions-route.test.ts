@@ -25,6 +25,7 @@ import {
 } from "@jarvis/finance";
 import { createApiServer, type ApiDeps } from "../src/server.ts";
 import { FINANCE_MONEY_ACTIONS, isFinanceMoneyAction, parseFinanceActionRequest } from "../src/finance-actions.ts";
+import { seedPayoutCaps } from "../../../modules/finance/test/payout-cap-fixture.ts";
 
 /**
  * WP-F1 (D-462, Q-47 a): EIERENS VEI TIL PENGEHANDLINGENE, ende-til-ende mot den ekte API-serveren, ekte ToolGateway (klasse D-pipeline påslått), ekte ConfirmationStore og
@@ -111,6 +112,8 @@ beforeAll(async () => {
     INSERT INTO people (person_id, display_name) VALUES ('${OWNER}', 'Eier'), ('${GUEST}', 'Gjest'), ('${OTHER}', 'Annen eier');
     INSERT INTO person_tenants (person_id, tenant_id) VALUES ('${OWNER}', '${TENANT}'), ('${GUEST}', '${TENANT}'), ('${OTHER}', '${TENANT_B}');
   `);
+  // WP-SECFIX28: utbetalinger (her Stripe-refusjonen) krever en dagsgrense; uten den nektes de.
+  await seedPayoutCaps(adminPool, [TENANT]);
   appPool = createPool({ ...base, user: "jarvis_wpf1_api", password: "pw2" });
 
   finance = new FinanceService(

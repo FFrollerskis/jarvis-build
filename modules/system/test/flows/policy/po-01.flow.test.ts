@@ -156,6 +156,7 @@ describe(`${flow.id} klasse D: uten godkjenning nektet, signert tillatt, gjenbru
     apis = { base, enforce };
     owner = system.db.owner;
     tenantB = await system.db.addTenant("b");
+    await system.db.allowPayouts(owner.tenantId); // WP-SECFIX28: refusjonene er utbetalinger og krever eierens dagsgrense
 
     web.base = await OwnerDevice.enroll({ baseUrl: apis.base.baseUrl, db: system.db, tenant: owner, deviceId: "dev-po01-web", kind: "web_browser" });
     web.enforce = web.base.via(apis.enforce.baseUrl);

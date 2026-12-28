@@ -582,8 +582,8 @@ host-beviset.**
   TelegramTransport (sendMessage til owner-chat) + TelegramCommandPoller (/brief, /status,
   kun owner-chat, svar via Tool Gateway/audit).
 - **Konto-/tenant-opploesning:** transport-instans er bundet til eksplisitt konto
-  (JARVIS_GOOGLE_ACCOUNT, default eierens Google-konto per D-34, som konfig - aldri hardkodet i
-  domenelogikk); ingen implisitt cross-account fallback.
+  (JARVIS_GOOGLE_ACCOUNT som konfig; WP-SECFIX28/D-534: ingen innebygd standard - uten verdi er
+  Gmail-/Kalender-veiene AV og feiler lukket); ingen implisitt cross-account fallback.
 - **Connector-health:** healthy/auth_failed/rate_limited/unavailable per tool_id oppdateres av
   hvert kall i Tool Gateway; eksponeres i /status.
 - **Morgenlevering:** konfigurerbar (JARVIS_BRIEF_HOUR, default 07), en gang per dag, degraderer

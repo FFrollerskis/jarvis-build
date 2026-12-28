@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { MemorySpaceSchema } from "@jarvis/contracts";
 import { withTenantTransaction } from "../db/pool.ts";
 
 /**
@@ -147,4 +148,45 @@ export async function listTenantMemorySpaces(pool: pg.Pool, tenantId: string): P
     );
     return result.rows.map((row) => row.space);
   });
+}
+
+/** Tabellene de romskopede vedlikeholdssveipene arbeider med, med romkolonnen deres (kun disse kan oppgis til `listSweepSpaces`). */
+const SWEEP_TABLE_ROOM_COLUMN = {
+  location_observations: "memory_space_id",
+  memory_episodes: "space",
+  memory_items: "space",
+  memory_profiles: "space",
+  summaries: "space",
+  vision_capture_requests: "memory_space_id",
+  vision_event_observations: "memory_space_id",
+  vision_inventory_items: "memory_space_id",
+  vision_snapshot_tombstones: "memory_space_id",
+  vision_snapshots: "memory_space_id"
+} as const;
+export type SweepTable = keyof typeof SWEEP_TABLE_ROOM_COLUMN;
+
+/**
+ * Rommene et vedlikeholdssveip skal gå gjennom for en tenant: rommene med `memory_spaces`-rad, og hvert annet rom der tenanten har minst én rad i en av `tables`. Ingen romskopet tabell har fremmednøkkel til `memory_spaces`
+ * (en tenant får normalt rad bare for noen rom), så katalogen alene ville latt radene i de andre rommene bli liggende; slettingen går allerede gjennom alle rom. Hvert rom uten rad sjekkes i sin egen RLS-kontekst (ett rom om
+ * gangen, så `health` aldri blandes med andre), og et rom uten noe å gjøre besøkes ikke.
+ */
+export async function listSweepSpaces(pool: pg.Pool, tenantId: string, tables: readonly SweepTable[]): Promise<string[]> {
+  const listed = await listTenantMemorySpaces(pool, tenantId);
+  const unlisted = MemorySpaceSchema.options.filter((space) => !listed.includes(space));
+  if (unlisted.length === 0) return listed;
+  const withRows = await withTenantTransaction(pool, tenantId, async (client) => {
+    const found: string[] = [];
+    for (const space of unlisted) {
+      await client.query("SELECT set_config('jarvis.memory_spaces', $1, true)", [space]);
+      for (const table of tables) {
+        const { rows } = await client.query(`SELECT 1 FROM ${table} WHERE tenant_id = $1 AND ${SWEEP_TABLE_ROOM_COLUMN[table]} = $2 LIMIT 1`, [tenantId, space]);
+        if (rows.length > 0) {
+          found.push(space);
+          break;
+        }
+      }
+    }
+    return found;
+  });
+  return [...listed, ...withRows];
 }

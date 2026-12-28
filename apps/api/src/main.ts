@@ -118,7 +118,8 @@ import {
   CONNECTOR_REGISTRY, FORBIDDEN_MODEL_TOOL_IDS, listConnectorStatus,
   CloudflareTransport, INFRA_GATED_TOOL_IDS, cloudControlToolDefinitions, parseCloudflareMutationZones,
   InfisicalTransport, LangfuseTransport, PostgresOpsTransport, parseInfisicalRotationIds, parsePostgresOpsConfig,
-  configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets
+  configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets,
+  warnIfGoogleAccountMissing
 } from "@jarvis/tool-gateway";
 import {
   BUSINESS_INTERNAL_CREDENTIAL_REF, BusinessEventSyncService, BusinessInternalSecretProvider, BusinessService, BusinessTransport, OpenLoopService, ProductUsageService,
@@ -1043,6 +1044,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   });
   const situationSignalsLog = situationSignals.describe();
   if (situationSignalsLog) console.log(JSON.stringify(situationSignalsLog));
+  // WP-SECFIX28 (D-534 d): ingen innebygd Google-adresse; uten `JARVIS_GOOGLE_ACCOUNT` er Gmail-/Kalender-veiene AV (varsles her, og feiler lukket ved bruk).
+  warnIfGoogleAccountMissing("api");
   for (const tool of personal.filterTools(firstWaveTools({
     email: new GmailTransport(), calendar: new GoogleCalendarTransport(),
     github: new GithubTransport(githubRateLimitController),

@@ -315,7 +315,7 @@ async function main(): Promise<void> {
   await section("BUSINESS OS-TIDSLINJE ('Hva skjer med kunde X?' inkluderer kontraktstilstand)", async () => {
     await business.recordActivity(TENANT_A, "business", {
       activity_type: "email", summary: "CRM-aktivitet for samme kunde", company_id: companyId,
-      source_type: "gmail", source_instance_id: "post@tsworkflow.com", external_id: `crm-msg-agr-${runId}`
+      source_type: "gmail", source_instance_id: "owner@example.test", external_id: `crm-msg-agr-${runId}`
     });
     const timeline = await business.companyTimeline(TENANT_A, "business", companyId);
     const companyContracts = await agreements.listByCompany(TENANT_A, "business", companyId);
