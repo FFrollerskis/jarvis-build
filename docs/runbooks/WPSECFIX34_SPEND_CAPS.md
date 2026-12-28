@@ -56,6 +56,8 @@ Ved avslag er ingenting reservert og ingen leverandør kalt. Connector-helsen r�
 - **Taket begrenser hvor mye rammene kan øke i et vindu, ikke hvor mye som brukes etterpå.** Et dagsbudsjett eller en kortgrense som står, brukes videre i senere døgn og måneder uten å telle på nytt.
 - Teller ikke: aktivering og opphevet frys av kort, kanaler (minibank/nett/kontaktløst), start/aktivering av kampanjer og annonser, bud og nøkkelord. Disse setter intet beløp.
 - Utenfor grensen: `mcp_zapier`, `make`, `n8n` og andre kall uten beløp. Eierens bekreftede kall blokkeres ikke.
+- Jarvis setter bare Wallesters **kjøpsgrenser** (`*_purchase`), ikke egne grenser for kontantuttak. Om kjøpsgrensen også gjelder uttak er ikke verifisert, så et kort med minibank på kan ha uttak som taket ikke dekker.
+- Ved innsending bekreftes ikke grensene med en ny lesing: at Wallester anvender dem ved opprettelsen er ikke verifisert.
 - Kortgrenser endret utenfor Jarvis er usynlige. Er en grense senket hos leverandøren, telles en senere heving i Jarvis for lavt. Annonsebudsjett leses ferskt og fanger endringer utenfor Jarvis.
 
 ## 6. Utrulling
