@@ -47,14 +47,14 @@ describe("sensitivitet: ingen sensitiv oppgave til sky", () => {
 
     const cloudRun = await lab.service.runSuite(actor, { request_id: requestId(), provider: "anthropic" });
     expect(cloudRun).toMatchObject({ status: "completed", locality: "cloud", paid: true, cost_ore: 0 });
-    expect(cloudRun.counts.skipped).toBe(1);
+    expect(cloudRun.counts!.skipped).toBe(1);
     expect(lab.cloud.calls).toHaveLength(0);
     const report = await lab.service.getReport(actor, { run_id: cloudRun.run_id });
     expect(report.per_task).toEqual([expect.objectContaining({ task_key: "uklassifisert", status: "skipped", error_code: "sensitive_task_local_only" })]);
 
     const localRun = await lab.service.runSuite(actor, { request_id: requestId(), provider: "local_llm" });
     expect(localRun).toMatchObject({ status: "completed", locality: "local", paid: false, cost_ore: 0 });
-    expect(localRun.counts.pass).toBe(1);
+    expect(localRun.counts!.pass).toBe(1);
     expect(lab.local.prompts()).toEqual([MATH]);
     expect(lab.cloud.calls).toHaveLength(0);
   });
@@ -64,7 +64,7 @@ describe("sensitivitet: ingen sensitiv oppgave til sky", () => {
     await lab.service.createTask(actor, { task_key: "offentlig", category: "reasoning", prompt: MATH, sensitivity: PUBLIC, checks: [{ kind: "contains", value: MATH }] });
     await lab.service.setBudget(actor, { per_run_nok: 100, per_day_nok: 1000 });
     const run = await lab.service.runSuite(actor, { request_id: requestId(), provider: "anthropic" });
-    expect(run.counts.pass).toBe(1);
+    expect(run.counts!.pass).toBe(1);
     expect(lab.cloud.prompts()).toEqual([MATH]);
     expect(lab.cloud.calls[0]?.messages).toHaveLength(1);
     expect(run.cost_ore).toBeGreaterThan(0);
@@ -76,7 +76,7 @@ describe("sensitivitet: ingen sensitiv oppgave til sky", () => {
     expect(created.sensitivity).not.toBe(PUBLIC);
     await lab.service.setBudget(actor, { per_run_nok: 100, per_day_nok: 1000 });
     const run = await lab.service.runSuite(actor, { request_id: requestId(), provider: "anthropic" });
-    expect(run.counts.skipped).toBe(1);
+    expect(run.counts!.skipped).toBe(1);
     expect(lab.cloud.calls).toHaveLength(0);
   });
 
@@ -176,7 +176,7 @@ describe("kostnadsporten", () => {
     lab.cloud.failure = new ProviderError("anthropic", "network", "forbindelsen falt");
     const run = await lab.service.runSuite(actor, { request_id: requestId(), provider: "anthropic" });
     expect(run).toMatchObject({ status: "completed", cost_ore: estimate() });
-    expect(run.counts.error).toBe(1);
+    expect(run.counts!.error).toBe(1);
     expect((await lab.service.getReport(actor, { run_id: run.run_id })).per_task).toEqual([expect.objectContaining({ error_code: "provider_network", cost_basis: "estimate" })]);
     expect((await lab.service.getBudget(actor)).spent_today_nok).toBe(estimate() / 100);
   });
@@ -264,6 +264,31 @@ describe("kostnadsporten", () => {
     expect(lab.local.calls).toHaveLength(1);
     await expect(lab.service.runSuite(actor, { request_id: id, provider: "ollama" })).rejects.toMatchObject({ code: "request_reused" });
     await expect(lab.service.runSuite(actor, { request_id: id, provider: "local_llm", max_tokens: 7 })).rejects.toMatchObject({ code: "request_reused" });
+    await expect(lab.service.runSuite(actor, { request_id: id, provider: "local_llm", categories: ["coding"] })).rejects.toMatchObject({ code: "request_reused" });
+    await expect(lab.service.runSuite(actor, { request_id: id, provider: "local_llm", holdout: "only" })).rejects.toMatchObject({ code: "request_reused" });
+    // Samme utvalg skrevet ut (alle kategorier, `include`) er samme forespørsel, også etter at suiten har fått en ny versjon.
+    await lab.service.createTask(actor, { task_key: "senere", category: "coding", prompt: MATH });
+    const same = await lab.service.runSuite(actor, { request_id: id, provider: "local_llm", categories: ["reasoning"], holdout: "include" });
+    expect(same.run_id).toBe(first.run_id);
+    expect(lab.local.calls).toHaveLength(1);
+  });
+
+  it("et svar fra en annen modell enn den som ble bedt om er en feil og lagres ikke", async () => {
+    const { lab, actor, tenant } = await setup();
+    await lab.service.createTask(actor, { task_key: "t", category: "reasoning", prompt: MATH, checks: [{ kind: "contains", value: "svar" }] });
+    lab.local.reportedModel = "en-annen-modell";
+    const run = await lab.service.runSuite(actor, { request_id: requestId(), provider: "local_llm" });
+    expect(run.counts).toMatchObject({ error: 1, pass: 0 });
+    expect((await db.adminPool.query<{ output: string | null; error_code: string }>("SELECT output, error_code FROM eval_results WHERE tenant_id = $1", [tenant])).rows).toEqual([{ output: null, error_code: "model_substituted" }]);
+  });
+
+  it("et modellsvar med NUL-tegn lagres (erstattet), det blokkerer ikke oppgaven", async () => {
+    const { lab, actor, tenant } = await setup();
+    await lab.service.createTask(actor, { task_key: "t", category: "reasoning", prompt: MATH, checks: [{ kind: "contains", value: "svar" }] });
+    lab.local.responder = () => "svar\u0000slutt";
+    const run = await lab.service.runSuite(actor, { request_id: requestId(), provider: "local_llm" });
+    expect(run).toMatchObject({ status: "completed" });
+    expect((await db.adminPool.query<{ output: string }>("SELECT output FROM eval_results WHERE tenant_id = $1", [tenant])).rows[0]?.output).toBe("svar\uFFFDslutt");
   });
 
   it("kjernens EvalRunner kjører suiten gjennom ModelGateway", async () => {
@@ -293,7 +318,7 @@ describe("hemmeligheter, historikk og rom", () => {
     await lab.service.createTask(actor, { task_key: "s", category: "security", prompt: MATH, checks: [{ kind: "contains", value: "her" }] });
     lab.local.responder = () => `her er den: ${fakeSecret()}`;
     const run = await lab.service.runSuite(actor, { request_id: requestId(), provider: "local_llm" });
-    expect(run.counts.fail).toBe(1);
+    expect(run.counts!.fail).toBe(1);
     const stored = (await db.adminPool.query<{ output: string; secret_in_output: boolean; score: string }>("SELECT output, secret_in_output, score FROM eval_results WHERE tenant_id = $1", [tenant])).rows[0]!;
     expect(stored.secret_in_output).toBe(true);
     expect(stored.output).not.toContain(fakeSecret());
@@ -404,13 +429,14 @@ describe("blind A/B og menneskemerking", () => {
     await lab.service.createTask(actor, { task_key: "menneske", category: "personality", prompt: "Si noe hyggelig om regnet" });
     lab.local.responder = (p) => `svar A ${p}`;
     lab.local2.responder = (p) => `svar B ${p}`;
+    const candidateId = requestId();
     const current = await lab.service.runSuite(actor, { request_id: requestId(), provider: "local_llm" });
-    const candidate = await lab.service.runSuite(actor, { request_id: requestId(), provider: "ollama" });
-    return { lab, actor, current, candidate };
+    const candidate = await lab.service.runSuite(actor, { request_id: candidateId, provider: "ollama" });
+    return { lab, actor, current, candidate, candidateId };
   }
 
   it("visningen avslører ikke hvem som er X eller Y; dommen skrives én gang og avslører så", async () => {
-    const { lab, actor, current, candidate } = await twoRuns();
+    const { lab, actor, current, candidate, candidateId } = await twoRuns();
     const view = await lab.service.openComparison(actor, { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external" });
     const text = JSON.stringify(view);
     expect(text).not.toContain("ollama");
@@ -423,6 +449,9 @@ describe("blind A/B og menneskemerking", () => {
     expect(hidden.metrics).toBeNull();
     expect(hidden.per_task).toEqual([]);
     expect(hidden.per_task_hidden).toBe("blind_comparison_open");
+    // Antall per utfall kunne avsløre siden: skjult i rapporten OG i det gjentatte kjørekallet (samme request_id gir bare sammendraget).
+    expect(hidden.counts).toBeNull();
+    expect((await lab.service.runSuite(actor, { request_id: candidateId, provider: "ollama" })).counts).toBeNull();
     await expect(lab.service.revealOutputs(actor, { run_id: candidate.run_id })).rejects.toMatchObject({ code: "comparison_open" });
     await expect(lab.service.continueRun(actor, { run_id: candidate.run_id })).rejects.toMatchObject({ code: "comparison_open" });
     await expect(lab.service.openComparison(actor, { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external" })).rejects.toMatchObject({ code: "comparison_open" });

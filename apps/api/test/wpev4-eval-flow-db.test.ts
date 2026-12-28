@@ -326,6 +326,7 @@ describe("eierens flyt: oppgaver -> budsjett -> kjøring -> rapport -> blind A/B
     const hidden = await ok("query", "get_report", { run_id: cloudRun });
     expect(hidden["metrics"]).toBeNull();
     expect(hidden["per_task_hidden"]).toBe("blind_comparison_open");
+    expect(hidden["counts"]).toBeNull();
     const choices = pairs.map((p) => ({ task_key: p["task_key"], preferred: "tie" }));
     const verdict = await ok("mutate", "record_verdict", { comparison_id: comparisonId, choices });
     expect(verdict["status"]).toBe("judged");

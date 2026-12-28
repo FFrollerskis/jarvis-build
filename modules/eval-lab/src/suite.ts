@@ -46,14 +46,26 @@ export function labSuiteDigest(suiteId: string, version: number, tasks: readonly
   return createHash("sha256").update(JSON.stringify([suiteDigest(toCoreSuite(suiteId, version, tasks)), extras])).digest("hex");
 }
 
+/** Antall forekomster av hver sjekk (samme sjekk to ganger teller to ganger i scoren). */
+function checkCounts(checks: readonly EvalCheck[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const check of checks) counts.set(canonicalJson(check), (counts.get(canonicalJson(check)) ?? 0) + 1);
+  return counts;
+}
+
 function labWeakenings(prev: readonly SuiteTask[], next: readonly SuiteTask[]): string[] {
   const nextByKey = new Map(next.map((t) => [t.task_key, t]));
   const out: string[] = [];
   for (const old of prev) {
     const cur = nextByKey.get(old.task_key);
     if (cur === undefined) continue; // `task_removed` kommer fra kjernen
-    const kept = new Set(cur.checks.map((check) => canonicalJson(check)));
-    if (old.checks.some((check) => !kept.has(canonicalJson(check)))) out.push(`check_removed:${old.task_key}`);
+    const before = checkCounts(old.checks);
+    const after = checkCounts(cur.checks);
+    if ([...before].some(([check, n]) => (after.get(check) ?? 0) < n)) out.push(`check_removed:${old.task_key}`);
+    // Scoren er andelen sjekker som består: under full terskel kan en lett tilleggssjekk løfte et svar over terskelen.
+    if (cur.pass_threshold < 1 && [...after].some(([check, n]) => n > (before.get(check) ?? 0))) out.push(`check_added_below_full_threshold:${old.task_key}`);
+    // En oppgave uten sjekker venter alltid på et menneske; med sjekker (og uten `requires_human`) kan den bestå uten.
+    if (old.checks.length === 0 && cur.checks.length > 0 && !cur.requires_human) out.push(`human_judgment_replaced:${old.task_key}`);
     if (old.holdout && !cur.holdout) out.push(`holdout_removed:${old.task_key}`);
     if (old.anchor && !cur.anchor) out.push(`anchor_removed:${old.task_key}`);
     if (maxSensitivity(old.sensitivity, cur.sensitivity) !== cur.sensitivity) out.push(`sensitivity_lowered:${old.task_key}`);

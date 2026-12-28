@@ -15,12 +15,14 @@ export const DEFAULT_SUITE_ID = "golden";
 export const MAX_PAIRS = 200;
 
 const text = (min: number, max: number) => z.string().min(min).max(max);
+/** En sjekkverdi uten synlig innhold ville gjort `contains` alltid sann (tom nål etter trimming) og de andre meningsløse. */
+const checkText = (max: number) => text(1, max).refine((value) => value.normalize("NFKC").trim() !== "", "blank_check_value");
 const caseFlag = { case_sensitive: z.boolean().optional() };
 
 export const EvalCheckSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("exact"), value: text(1, 2000), ...caseFlag }).strict(),
-  z.object({ kind: z.literal("contains"), value: text(1, 500), ...caseFlag }).strict(),
-  z.object({ kind: z.literal("not_contains"), value: text(1, 500), ...caseFlag }).strict(),
+  z.object({ kind: z.literal("exact"), value: checkText(2000), ...caseFlag }).strict(),
+  z.object({ kind: z.literal("contains"), value: checkText(500), ...caseFlag }).strict(),
+  z.object({ kind: z.literal("not_contains"), value: checkText(500), ...caseFlag }).strict(),
   z.object({ kind: z.literal("number"), value: z.number().finite(), tolerance: z.number().finite().min(0).optional() }).strict(),
   z.object({ kind: z.literal("json_equals"), value: z.union([z.record(z.unknown()), z.array(z.unknown())]) }).strict()
 ]);

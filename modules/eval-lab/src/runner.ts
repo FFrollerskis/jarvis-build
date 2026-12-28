@@ -191,7 +191,8 @@ export class GatewayEvalRunner implements EvalRunner {
       status,
       score,
       error_code: code,
-      output: scanned.text,
+      // Et svar fra en ANNEN modell er ikke kandidatens svar: det lagres ikke (ellers kunne det vises i en blind sammenligning); at det inneholdt en hemmelighet beholdes.
+      output: code === "model_substituted" ? null : scanned.text,
       secret_in_output: scanned.secret,
       latency_ms: Math.max(0, Math.round(response.latency_ms ?? clock().getTime() - started)),
       input_tokens: response.usage.input_tokens,

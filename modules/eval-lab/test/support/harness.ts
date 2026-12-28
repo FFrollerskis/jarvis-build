@@ -11,6 +11,8 @@ export class SpyAdapter implements ModelProviderAdapter {
   responder: (prompt: string) => string = (prompt) => `svar: ${prompt}`;
   failure: ProviderError | Error | undefined;
   usage = { input_tokens: 10, output_tokens: 10 };
+  /** Satt: svaret sier at en ANNEN modell enn den forespurte produserte det. */
+  reportedModel: string | undefined;
   constructor(
     readonly name: string,
     readonly model: string = `${name}-model`
@@ -22,7 +24,7 @@ export class SpyAdapter implements ModelProviderAdapter {
     this.calls.push(request);
     if (this.failure !== undefined) throw this.failure;
     const prompt = String(request.messages.at(-1)?.content ?? "");
-    return { text: this.responder(prompt), usage: { ...this.usage }, provider: this.name, model: request.model ?? this.model, finish_reason: "stop", latency_ms: 5 };
+    return { text: this.responder(prompt), usage: { ...this.usage }, provider: this.name, model: this.reportedModel ?? request.model ?? this.model, finish_reason: "stop", latency_ms: 5 };
   }
   prompts(): string[] {
     return this.calls.map((call) => String(call.messages.at(-1)?.content ?? ""));

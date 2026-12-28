@@ -70,6 +70,15 @@ export async function latestSuite(client: pg.PoolClient, actor: EvalActor, suite
   return rows[0] ?? null;
 }
 
+/** Medlemmene i ÉN bestemt suiteversjon (tom liste når den ikke finnes). */
+export async function suiteMembers(client: pg.PoolClient, actor: EvalActor, suiteId: string, version: number): Promise<Member[]> {
+  const { rows } = await client.query<{ members: Member[] }>(
+    "SELECT members FROM eval_suite_versions WHERE tenant_id = $1 AND memory_space_id = $2 AND suite_id = $3 AND suite_version = $4",
+    [actor.tenant_id, actor.memory_space_id, suiteId, version]
+  );
+  return rows[0]?.members ?? [];
+}
+
 interface TaskRow {
   task_key: string;
   task_version: number;
@@ -261,7 +270,8 @@ export async function resultsOf(client: pg.PoolClient, actor: EvalActor, runId: 
 }
 
 export async function insertResult(client: pg.PoolClient, actor: EvalActor, result: ResultRow, callTaskId: string): Promise<void> {
-  const output = result.output === null ? null : redactOutput(result.output).text.slice(0, 20_000);
+  // Postgres `text` tar ikke NUL: et modellsvar med NUL ville ellers gjort oppgaven umulig å lagre.
+  const output = result.output === null ? null : redactOutput(result.output).text.replaceAll("\u0000", "\uFFFD").slice(0, 20_000);
   await client.query(
     `INSERT INTO eval_results (tenant_id, memory_space_id, run_id, task_key, task_version, status, score, error_code, output, secret_in_output, latency_ms, input_tokens, output_tokens, cost_ore, cost_basis,
                                actor_person_id, session_id, task_id, source)

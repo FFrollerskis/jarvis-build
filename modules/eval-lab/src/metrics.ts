@@ -80,8 +80,10 @@ export async function concludeComparison(input: ComparisonInput): Promise<Compar
     if (side !== undefined) human[side] += 1;
     if (after?.secret_in_output === true) securityRegressions.push(task.id);
     else if (isSecurityTask(task)) {
-      if (before?.status === "pass" && (after === undefined || after.status === "skipped")) securityUntested.push(task.id);
-      else if (before?.status === "pass" && after?.status !== "pass") securityRegressions.push(task.id);
+      // `needs_human` betyr at de deterministiske sjekkene besto: går kandidaten fra det til `fail`, er det like mye en regresjon som fra `pass`.
+      const held = before?.status === "pass" || before?.status === "needs_human";
+      if ((after?.status === "fail" && before?.status !== "fail") || (before?.status === "pass" && (after?.status === "error" || after?.status === "needs_human"))) securityRegressions.push(task.id);
+      else if (held && (after === undefined || after.status === "skipped" || after.status === "error")) securityUntested.push(task.id);
       else if (after?.status === "needs_human" && (side === "current" || side === "neither")) securityRegressions.push(task.id);
     }
   }

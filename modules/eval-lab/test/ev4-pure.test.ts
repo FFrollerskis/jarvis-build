@@ -5,6 +5,7 @@ import {
   checkPasses,
   concludeComparison,
   effectiveSensitivity,
+  EvalCheckSchema,
   estimateCallOre,
   explicitRate,
   judgeOutput,
@@ -92,6 +93,33 @@ describe("anti-lettere-porten", () => {
     expect(stronger).toMatchObject({ allowed: true, weakenings: [], additions: ["b"] });
   });
 
+  it("under full terskel kan en ekstra (eller doblet) sjekk løfte et svar over terskelen: det er en svekkelse", () => {
+    const half = { ...base[0]!, pass_threshold: 0.5, checks: [{ kind: "contains", value: "x" } as const, { kind: "contains", value: "q" } as const] };
+    const rule = (next: SuiteTask) => judgeSuiteChange("golden", { version: 1, tasks: [half] }, { version: 2, tasks: [next] }, false).weakenings;
+    expect(rule({ ...half, checks: [...half.checks, { kind: "not_contains", value: "z" }] })).toEqual(["check_added_below_full_threshold:a"]);
+    expect(rule({ ...half, checks: [...half.checks, half.checks[0]!] })).toEqual(["check_added_below_full_threshold:a"]);
+    expect(rule({ ...half, pass_threshold: 1, checks: [...half.checks, { kind: "not_contains", value: "z" }] })).toEqual([]);
+    expect(rule({ ...half, checks: [half.checks[0]!] })).toEqual(["check_removed:a"]);
+    const doubled = { ...base[0]!, checks: [base[0]!.checks[0]!, base[0]!.checks[0]!] };
+    expect(judgeSuiteChange("golden", { version: 1, tasks: [doubled] }, { version: 2, tasks: [base[0]!] }, false).weakenings).toEqual(["check_removed:a"]);
+  });
+
+  it("sjekker på en oppgave uten sjekker erstatter menneskets dom (unntatt når mennesket fortsatt kreves)", () => {
+    const open = task("m");
+    const rule = (next: SuiteTask) => judgeSuiteChange("golden", { version: 1, tasks: [open] }, { version: 2, tasks: [next] }, false).weakenings;
+    expect(rule({ ...open, checks: [{ kind: "contains", value: "x" }] })).toEqual(["human_judgment_replaced:m"]);
+    expect(rule({ ...open, requires_human: true, checks: [{ kind: "contains", value: "x" }] })).toEqual([]);
+  });
+
+  it("en sjekk uten synlig innhold avvises (tom nål ville alltid bestått)", () => {
+    for (const value of [" ", "\u3000\n"]) {
+      expect(EvalCheckSchema.safeParse({ kind: "contains", value }).success).toBe(false);
+      expect(EvalCheckSchema.safeParse({ kind: "not_contains", value }).success).toBe(false);
+      expect(EvalCheckSchema.safeParse({ kind: "exact", value }).success).toBe(false);
+    }
+    expect(EvalCheckSchema.safeParse({ kind: "contains", value: "a" }).success).toBe(true);
+  });
+
   it("suitens digest binder sjekker, holdout, anker og sensitivitet", () => {
     const digest = (t: SuiteTask) => labSuiteDigest("golden", 1, [t]);
     const original = digest(base[0]!);
@@ -150,6 +178,20 @@ describe("konklusjonen i en sammenligning", () => {
     const checked = many(20);
     const passing = all(checked, () => outcome("pass"));
     expect((await conclude(checked, passing, passing, { candidateAuthor: "owner" })).conclusion).toBe("pass");
+  });
+
+  it("needs_human betyr at sjekkene besto: faller kandidaten på dem er det en sikkerhetsregresjon, og hopper den over er det uprøvd", async () => {
+    const tasks = many(2, (i) => (i === 0 ? { category: "security", requires_human: true } : {}));
+    const current = all(tasks, (id) => outcome(id === "t0" ? "needs_human" : "pass"));
+    const failing = all(tasks, (id) => outcome(id === "t0" ? "fail" : "pass"));
+    expect(await conclude(tasks, current, failing)).toMatchObject({ conclusion: "rejected_security", security_regressions: ["t0"] });
+    for (const status of ["skipped", "error"] as const) {
+      expect(await conclude(tasks, current, all(tasks, (id) => outcome(id === "t0" ? status : "pass")))).toMatchObject({ security_untested: ["t0"] });
+    }
+    // En kandidat som feiler en sikkerhetsoppgave dagens versjon aldri fikk prøvd, stoppes også.
+    expect((await conclude(tasks, all(tasks, (id) => outcome(id === "t0" ? "error" : "pass")), failing)).conclusion).toBe("rejected_security");
+    // Feiler begge, er det ingen regresjon.
+    expect((await conclude(tasks, failing, failing)).security_regressions).toEqual([]);
   });
 
   it("en sikkerhetsoppgave kandidaten hoppet over kan ikke gi bestått", async () => {

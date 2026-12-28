@@ -56,6 +56,7 @@ import {
   settleClaim,
   spent,
   suiteHistory,
+  suiteMembers,
   tasksOf,
   type ComparisonRow,
   type EvalActor,
@@ -89,6 +90,12 @@ export interface EvalLabDeps {
 
 type Subject = { model: string; locality: "local" | "cloud"; paid: boolean };
 type Draft = Omit<StoredTask, "task_version">;
+type Selection = { categories?: readonly EvalCategory[] | undefined; holdout?: "include" | "exclude" | "only" | undefined };
+
+/** Utvalget en kjøring dekker: kategorier (alle når utelatt) og holdout (`include` er standard). */
+const selectTasks = (tasks: readonly StoredTask[], selection: Selection): StoredTask[] =>
+  tasks.filter((t) => (selection.categories === undefined || selection.categories.includes(t.category)) && (selection.holdout === "only" ? t.holdout : selection.holdout === "exclude" ? !t.holdout : true));
+const memberOf = (task: StoredTask): Member => ({ task_key: task.task_key, task_version: task.task_version });
 
 const newId = (prefix: "evr" | "evl" | "evc"): string => `${prefix}_${randomBytes(16).toString("hex")}`;
 const classify = (texts: string[]): DataSensitivity => classifyContentSensitivity({ texts }).sensitivity;
@@ -391,15 +398,17 @@ export class EvalLabService {
     const started = await inScope(this.deps.pool, actor, async (c) => {
       await lockKey(c, `eval_run:${actor.tenant_id}:${actor.memory_space_id}:${input.request_id}`);
       const existing = await runByRequest(c, actor, input.request_id);
+      const selection: Selection = { categories: input.categories as readonly EvalCategory[] | undefined, holdout: input.holdout };
       if (existing !== null) {
         if (existing.suite_id !== suiteId || existing.provider !== input.provider || existing.max_tokens !== maxTokens || existing.run_cap_ore !== capOre) throw new EvalLabError("request_reused");
+        // Samme nøkkel med et annet utvalg er en annen forespørsel: utvalget regnes på kjøringens EGEN suiteversjon (suiten kan ha fått nye versjoner siden).
+        const asked = selectTasks(await tasksOf(c, actor, suiteId, await suiteMembers(c, actor, suiteId, existing.suite_version)), selection).map(memberOf);
+        if (canonicalJson(asked) !== canonicalJson(existing.members)) throw new EvalLabError("request_reused");
         return { run: existing, created: false };
       }
       const subject = this.subject(input.provider);
       const suite = await latestSuite(c, actor, suiteId);
-      const tasks = suite === null ? [] : await tasksOf(c, actor, suiteId, suite.members);
-      const categories = input.categories as readonly EvalCategory[] | undefined;
-      const selected = tasks.filter((t) => (categories === undefined || categories.includes(t.category)) && (input.holdout === "only" ? t.holdout : input.holdout === "exclude" ? !t.holdout : true));
+      const selected = selectTasks(suite === null ? [] : await tasksOf(c, actor, suiteId, suite.members), selection);
       if (suite === null || selected.length === 0) throw new EvalLabError("nothing_to_run");
       if (subject.paid && (await latestBudget(c, actor)) === null) throw new EvalLabError("budget_not_set");
       const runId = newId("evr");
@@ -416,7 +425,7 @@ export class EvalLabService {
         paid: subject.paid,
         max_tokens: maxTokens,
         run_cap_ore: capOre,
-        members: selected.map((t) => ({ task_key: t.task_key, task_version: t.task_version }))
+        members: selected.map(memberOf)
       });
       return { run: await runById(c, actor, runId), created: true };
     });
@@ -489,8 +498,12 @@ export class EvalLabService {
     });
   }
 
+  /** Antall per utfall utelates mens en blind sammenligning med kjøringen er åpen: de kunne avsløre hvilken side som er hvem. */
   private async summarize(actor: EvalActor, run: RunRow) {
-    const results = await inScope(this.deps.pool, actor, (c) => resultsOf(c, actor, run.run_id));
+    const { results, blind } = await inScope(this.deps.pool, actor, async (c) => ({
+      results: await resultsOf(c, actor, run.run_id),
+      blind: (await openComparisonsOf(c, actor, [run.run_id])).length > 0
+    }));
     const cost = results.reduce((sum, r) => sum + r.cost_ore, 0);
     return {
       run_id: run.run_id,
@@ -506,7 +519,7 @@ export class EvalLabService {
       paid: run.paid,
       tasks_total: run.members.length,
       tasks_done: results.length,
-      counts: countByStatus(results.map((r) => r.status)),
+      counts: blind ? null : countByStatus(results.map((r) => r.status)),
       cost_ore: cost,
       cost_nok: oreToNok(cost),
       input_tokens: results.reduce((sum, r) => sum + r.input_tokens, 0),
@@ -524,7 +537,7 @@ export class EvalLabService {
 
   /**
    * Metrikker vises samlet. Utfall for oppgaver MED svar vises først når eieren har valgt å se svarene (eller dommen er skrevet) - ellers kunne utfallene avsløre hvilken side som er hvem i en blind sammenligning.
-   * Oppgaver uten svar (hoppet over, feil) står aldri i en blind sammenligning og vises alltid. Mens en blind sammenligning er åpen vises verken metrikker eller utfall for oppgaver med svar.
+   * Oppgaver uten svar (hoppet over, feil) står aldri i en blind sammenligning og vises alltid. Mens en blind sammenligning er åpen vises verken metrikker, antall per utfall eller utfall for oppgaver med svar.
    */
   async getReport(actor: EvalActor, raw: unknown) {
     const { run_id: runId } = RunRefInputSchema.parse(raw);
@@ -541,7 +554,7 @@ export class EvalLabService {
       const comparisons = await comparisonsOfRun(c, actor, runId);
       return {
         ...summary,
-        counts: countByStatus([...outcomes.values()].map((o) => o.status)),
+        counts: open ? null : countByStatus([...outcomes.values()].map((o) => o.status)),
         metrics,
         per_task: results
           .filter((r) => !blind || r.output === null)
