@@ -22,8 +22,8 @@ Kommandoinngang: `node ops/backup/lifecycle.mjs <kommando> --out <backup-mappe> 
 1. Kjør `key-check` (leser kun). Forventet exit 0.
 2. Sett `JARVIS_BACKUP_CATALOG=on` i `.env`. Neste tikk bruker det (ingen omstart). Kjør deretter `catalog rebuild` og `catalog verify` (begge exit 0). Kjør `catalog rebuild` også **hver gang flagget slås på
    igjen** etter å ha vært av, eller etter at sett er slettet for hånd: det fører forsvunne sett som `observed_missing`.
-3. Off-site-retensjon: bruk **én egen off-site-mappe per installasjon** (settene skilles kun på navn/tidsstempel; en delt mappe ville la én installasjon slette en annens sett). Sett kun
-   `JARVIS_BACKUP_OFFSITE_RETAIN_DAYS` (standard er `plan`, som aldri sletter) på maskinen som **sender** off-site (NAS-en), og les `offsite-retention plan`.
+3. Off-site-retensjon: bruk **én egen off-site-mappe per installasjon** (settene skilles kun på navn/tidsstempel; en delt mappe ville la én installasjon slette en annens sett, og det hindres ikke teknisk). Sett kun
+   `JARVIS_BACKUP_OFFSITE_RETAIN_DAYS` (standard er `plan`, som aldri sletter) på maskinen som **sender** off-site (NAS-en), og les `offsite-retention plan` (hele listen).
 4. Først når listen stemmer: `JARVIS_BACKUP_OFFSITE_PRUNE=apply`. Sletting er uopprettelig.
 
 | Variabel | Verdier | Standard |
@@ -35,35 +35,51 @@ Kommandoinngang: `node ops/backup/lifecycle.mjs <kommando> --out <backup-mappe> 
 
 ## 3. Kommandoer og exit-koder
 
-`catalog rebuild [--accept-lost-catalog]`, `catalog verify`, `catalog show`, `offsite-retention plan`, `offsite-retention apply`, `key-check`.
+`catalog rebuild [--accept-lost-catalog]`, `catalog repair`, `catalog verify`, `catalog show`, `offsite-retention plan`, `offsite-retention apply`, `key-check`.
 
 Exit: `0` i orden · `1` konfig/bruk · `2` kontrollen feilet · `3` opptatt (et annet tikk holder låsen; ingenting gjort) · `4` kan ikke avgjøres (retensjonen er satt på pause, eller nøkkelsjekken er ufullstendig).
-`rebuild` og `apply` tar tikk-låsen (`<state>/.backup-schedule.lock`).
+`rebuild`, `repair` og `apply` tar tikk-låsen (`<state>/.backup-schedule.lock`).
 
 ## 4. Katalogen
 
 * Én linje per hendelse (`set_created`, `offsite_confirmed`, `restore_verified`, `restore_failed`, `pruned_local`, `pruned_offsite`), modus 0600, kun tilføying; `hash = sha256(prev + kanonisk JSON)`.
   Statusfilen lagrer hodet (`catalog_head`), så en avkortet hale oppdages.
-* **LKG** = nyeste sett med bestått restore-verifisering, intakt integritet og faktisk tilgjengelig (lokalt eller off-site). `lkg_offsite` = samme, men off-site-bekreftet.
-* Med flagget på skriver backupen også `schema_head` (nyeste migrasjonsnavn) i manifestet, og statuseksporten får seksjonen `catalog {state, restore_points, last_known_good, head_seq}`.
-* Er kjeden brutt, halen avkortet eller filen borte mens statusen har et hode, **skrives ingenting** (aldri en ny kjede i stillhet) og tikket logger `catalog_broken`. `rebuild` overskriver aldri en linje.
-  Er filen helt borte, krever `rebuild` `--accept-lost-catalog`.
+* **LKG** = nyeste sett med bestått restore-verifisering, intakt integritet og faktisk tilgjengelig (se under). `lkg_offsite` = samme, men off-site-bekreftet.
+* **Tilgjengelig** betyr SETT: lokalt på disken nå, eller i off-site-målet sist det ble listet (`catalog show`: `offsite_state` = `seen` / `not_found` / `unknown`). Tikket og `offsite-retention apply`
+  oppdaterer `<state>/offsite-inventory.json`; listingen gjelder bare samme mål og utløper etter 3 × backup-intervallet. `catalog verify` og `show` lister målet direkte (kun lesing). Et sett katalogen bare
+  *har ført* som sendt, vises ikke som tilgjengelig.
+* En **feilet restore-verifisering fra PC-en** føres av tikket, `offsite-retention apply` eller `catalog rebuild`, og et feilet sett er aldri LKG.
+* Med flagget på skriver backupen også `schema_head` (nyeste migrasjonsnavn) i manifestet (en manuell `nas-backup.sh` gjør ikke det), og statuseksporten får seksjonen `catalog {state, restore_points, last_known_good, head_seq}`.
+* **Brudd** (kjeden brutt, halen avkortet, eller filen borte mens statusen har et hode): **ingenting skrives** (aldri en ny kjede i stillhet), tikket logger `catalog_broken`, eksporten sier `state: "broken"` med
+  `problem`, `schedule.mjs status` viser `catalog` og gir exit 1 (etter de andre feilene), og off-site-retensjonen pauser. `rebuild` overskriver aldri en linje.
+* **Reparasjon:** `catalog repair` retter KUN en halvskrevet siste linje (krasj midt i en skriving): originalen beholdes som `backup-catalog.jsonl.damaged-…`, og de fullstendige linjene står uendret. Alt annet
+  nektes; da er veien `catalog rebuild --accept-lost-catalog`, som **arkiverer** filen (`….archived-…`, beholdes) og bygger en ny fra disken og statusen. Historikken før ligger da bare i arkivfilen.
+* **Tak:** 32 MiB. Fra 75 % viser `status`-kommandoen og eksporten `warning: "near_limit"`; ved taket føres ingenting mer (loggen sier `catalog_full`, eksporten `warning: "full"`; katalogen står lesbar og
+  gyldig). Utvei: `catalog rebuild --accept-lost-catalog` (arkiverer en nesten full katalog og bygger en ny).
 * `verify` hasher hver fil i hvert lokale sett (tar tid). Kjøres `verify`/`show` mens et tikk skriver, kan de melde en forbigående `catalog_tail_incomplete`; kjør på nytt.
 * **Ærlig grense:** kjeden er manipulasjons**evidens**, ikke en signatur: den som kan skrive i state-mappen, kan skrive både kjeden og statusen på nytt. Signering og off-site-kopi av katalogen er `DEFERRED`.
 
 ## 5. Off-site-retensjon
 
-Rekkefølgen er fast: (1) pauser uten nettverk → (2) listing → kandidater → (3) kun ved `apply`: nyeste fjernsett må være nyeste lokale sett **og** verifiseres mot det → (4) sletting, eldste først, høyst **3 per kjøring**.
+Rekkefølgen er fast (også i `plan`, som aldri sletter): (1) pauser uten nettverk → (2) listing → kandidater etter navn → (3) det nyeste fjernsettet må være det nyeste lokale og verifisere mot det →
+(4) de `KEEP_NEWEST` nyeste **bekreftede** settene bestemmer grensen → (5) kun `apply`: sletting, eldste først, høyst **3 per kjøring**.
 
-* **Aldri slettet:** de N nyeste (`KEEP_NEWEST`), siste off-site-bekreftede sett, siste restore-verifiserte sett, LKG-settene, navn som ikke er ekte daterte settnavn eller ligger i fremtiden, og alt som er yngre enn
-  `RETAIN_DAYS` (alderen leses fra navnet, aldri fra fjernlagerets mtime).
-* **Pause (ingenting slettes):** `pipeline_stale` (ingen fersk lokal backup), `status_unusable`, `time_gap_hold`, `offsite_failing`, `verify_failing`, `catalog_broken`, `newest_remote_unverifiable`.
-  **Feil:** `offsite_retention_list_failed|verify_failed|remove_failed|timeout|config_invalid`. **Ikke støttet:** `offsite_retention_unsupported_adapter`.
+* **Bekreftet** = SHA-256 kontrollert i samme kjøring mot det lokale manifestet; for et sett uten lokal kopi mot filsummene katalogen fikk da det ble sendt (krever katalogen på). `size_only` og `rsync`-sjekken
+  bekrefter aldri, og et delvis opplastet sett teller aldri. **Et sett slettes bare når minst `KEEP_NEWEST` bekreftede sett er NYERE enn det**; ellers `too_few_confirmed_sets` og ingenting slettes.
+  Følger: rclone mot en leverandør uten SHA-256 sletter aldri; er `KEEP_NEWEST` større enn antallet lokale sett, trengs katalogen.
+* **Aldri slettet:** de N nyeste bekreftede og alt nyere enn det eldste av dem, siste off-site-bekreftede sett, siste restore-verifiserte sett, LKG-settene (og nyeste gode som faktisk finnes i målet), navn
+  som ikke er ekte daterte settnavn eller ligger i fremtiden, og alt som er yngre enn `RETAIN_DAYS` (alderen leses fra navnet, aldri fra fjernlagerets mtime).
+* **Ufullstendige sett:** med retensjon på sender tikket lokale sett som finnes i målet men ikke består `verify` (avbrutt opplasting) på nytt, til `KEEP_NEWEST` er komplette. `local` overskriver aldri et
+  skadet sett (det logges som `offsite_backfill_failed`; fjern det for hånd).
+* **Pause (ingenting slettes):** `pipeline_stale` (ingen fersk lokal backup), `status_unusable`, `time_gap_hold`, `offsite_failing`, `verify_failing`, `catalog_broken`, `newest_remote_unverifiable`,
+  `too_few_confirmed_sets`. **Feil:** `offsite_retention_list_failed|verify_failed|remove_failed|timeout|config_invalid`. **Ikke støttet:** `offsite_retention_unsupported_adapter`.
+* `apply`-kommandoen krever `JARVIS_BACKUP_OFFSITE_PRUNE=apply` i miljøet (ellers `prune_mode_plan`): ellers ville neste tikk etterfylt det som nettopp ble slettet. Med `apply` etterfyller tikket heller
+  ikke sett som retensjonen ville slettet. Kommandoen fører `pruned_offsite` i katalogen når katalogen er i bruk.
+* `plan` viser hele listen. Fordi den også verifiserer, trenger den `age` (`nas-lifecycle.sh` starter `age`-containeren for både `plan` og `apply`).
 * I tikket kjører steget **etter** restore-verifiseringen (så dagens resultat teller). Uten et vellykket off-site-steg i tikket vurderes bare pausene. Oppdages statusfilen nullstilt i samme tikk, slettes
   ingenting før neste. Steget endrer ikke exit-koden (unntak: henger det så vaktbikkja må avbryte tikket, gir det exit 5); resultatet står i statusseksjonen `offsite_retention` (kun når funksjonen er satt opp).
-* Med `apply` etterfyller tikket ikke sett som retensjonen ville slettet. `offsite-retention apply` fører `pruned_offsite` i katalogen når katalogen er i bruk.
-* **Svakere verifisering:** gir leverandøren ingen SHA-256 (`verification: size_only`, synlig i `status`), er sjekken før sletting en ren størrelsessammenligning, som i dagens off-site-steg. Kontroller da
-  av og til med `rclone check --download` (se backup-runbooken §6.3) før du stoler på kopien.
+* Med retensjon er tikk-taket 735 min med standardfristene; `infra/backup/jarvis-backup.service` har `TimeoutStartSec=14h` (økes en frist, må den økes).
+* **Lokalt off-site-mål** nektes når det (også via symlenke) ligger inne i backup- eller state-mappen.
 
 ### D-41: hva hver adapter kan
 
@@ -71,7 +87,7 @@ Rekkefølgen er fast: (1) pauser uten nettverk → (2) listing → kandidater �
 |---|---|---|---|---|---|
 | list | ja | ja (`lsjson --dirs-only`) | ja (`--list-only`) | lesing | ja |
 | push (kun tilføying, aldri `sync`/`--delete`) | ja | ja (`copy`) | ja | skriving | ja |
-| verify | SHA-256 | SHA-256, ellers `size_only` | `--checksum --dry-run` | lesing | ja |
+| verify | SHA-256 | SHA-256, ellers `size_only` | `--checksum --dry-run` (bekrefter ikke SHA-256) | lesing | ja |
 | fetch | ja | ja | ja | lesing | ja (ny mappe) |
 | remove (ett sett, kun retensjonen) | ja (kun ekte katalog under markørfilen) | ja (`purge <remote>/<sett>`) | `DEFERRED` (`plan` virker, `apply` gir `unsupported`) | destruktiv, uopprettelig | ja (`removed: false` når borte) |
 | listNames (kun `key-check`) | innholdssniff i stedet | `lsjson -R`, kun navn | `--list-only -r`, kun navn | lesing | ja |
@@ -79,28 +95,34 @@ Rekkefølgen er fast: (1) pauser uten nettverk → (2) listing → kandidater �
 Tilgangsstyring og deling i off-site-målet administreres hos leverandøren av eieren og er ikke en del av adapterne. Ingen ny leverandør er valgt (`CORE_DEPENDENCY_DECISION_REQUIRED=false`).
 Fjerning i `local` har samme forbehold som annen rekursiv sletting (backup-runbooken §6.9): Node kan ikke lukke kappløpet mot en prosess med skrivetilgang til målet.
 Hos en skyleverandør kan `purge` etter leverandørens innstillinger legge filene i papirkurv eller beholde versjoner: plassen er da ikke frigjort og kopien ikke borte. Sjekk dette for den valgte leverandøren (`NOT VERIFIED`).
+`rclone lsjson` leses til høyst 5000 oppføringer: en rekursiv navnelisting (`key-check`) på grensen er `unknown`.
 
 ## 6. Nøkkelhygiene
 
-`key-check` leter etter en age-identitet (privatnøkkel) i backup-, state- og statuseksportmappen og i et lokalt off-site-mål (innholdet i filer ≤ 64 KiB, dybde ≤ 5, ≤ 20 000 oppføringer, symlenker følges ikke), og
-sjekker at de nyeste (≤ 3) manifestene er kryptert til den konfigurerte offentlige nøkkelen. Utdata er lukkede ord og tall (`key_colocation`, `detected_in`, `coverage`, `recipient_check`), aldri stier eller innhold.
-For `rclone`/`rsync_ssh` ses kun filnavn (`coverage: PARTIAL`). Sjekken leter ikke andre steder på maskinen.
+`key-check` leter etter en age-identitet (privatnøkkel) i backup-, state- og statuseksportmappen og i et lokalt off-site-mål, og sjekker at de nyeste (≤ 3) manifestene er kryptert til den konfigurerte
+offentlige nøkkelen. Innholdet leses (også UTF-16; filer over 64 KiB strømmes gjennom, høyst 64 MiB per fil og 512 MiB per sted; store age-filer er chiffertekst og leses ikke), dybde ≤ 5, ≤ 20 000
+oppføringer, symlenker følges ikke. Kan noe ikke vurderes (ulesbart, for stort, et nøkkelaktig filnavn uten synlig nøkkel, lokalt mål uten markørfilen = umontert), er svaret `unknown`, aldri `none`.
+Utdata er lukkede ord og tall (`key_colocation`, `detected_in`, `coverage`, `recipient_check`), aldri stier eller innhold. For `rclone`/`rsync_ssh` ses kun filnavn (`coverage: PARTIAL`). Sjekken leter ikke
+andre steder på maskinen.
 
-`acceptance-ops.sh nas` har sjekken `O09_key_not_colocated`: `FAIL` ved funnet nøkkel **eller** feil mottaker, `UNKNOWN` når det ikke kan avgjøres, `PASS` bare når begge er i orden.
+`acceptance-ops.sh nas` har sjekken `O09_key_not_colocated` (kjører uansett flagg): `FAIL` ved funnet nøkkel **eller** feil mottaker, `PASS` bare når ingen nøkkel er funnet **og** mottakersjekken er
+`match`, ellers `UNKNOWN`.
 
 ## 7. Verifisert og ikke verifisert
 
 * **Prøvd lokalt:** hele kjeden mot to Postgres 16-klynger med alle migrasjoner, ekte `pg_dump`/`pg_restore`/`age` og lokalt off-site-mål (`modules/core/test/wpops2b-lifecycle-e2e.test.ts`);
   rclone- og rsync-argv/utdata mot ekte rclone 1.60.1 (lokal backend) og rsync 3.2.8 (lokale stier) (`ops/backup/test/wpops2b-real-tools.test.mjs`, hoppes over uten verktøyene).
-* **`NOT VERIFIED`:** NAS-en (inkl. `nas-lifecycle.sh` og `age-docker.sh` for `apply`), rclone mot en skyleverandør, rclones dokumentasjon (ikke lesbar fra byggemiljøet), rsync over ssh, Windows.
+* **`NOT VERIFIED`:** NAS-en (inkl. `nas-lifecycle.sh`, `age-docker.sh` og systemd-fristen), rclone mot en skyleverandør, rclones dokumentasjon (ikke lesbar fra byggemiljøet), rsync over ssh, Windows.
 * Flytradene `OP-08`/`OP-09` er `planned` (dekket av testene over, ikke av `defineFlow`).
 
 ## 8. Tilbakerulling
 
-Fjern variablene fra `.env`: neste tikk oppfører seg som før (ingen katalogskriving, ingen nye eksportseksjoner, ingen sletting). Katalogfilen og valgfrie statusfelt kan bli liggende. Det eneste som ikke
-kan rulles tilbake, er off-site-sett som allerede er slettet.
+Fjern variablene fra `.env`: neste tikk oppfører seg som før (ingen katalogskriving, ingen nye eksportseksjoner, ingen sletting). Katalogfilen, `offsite-inventory.json` og valgfrie statusfelt kan bli
+liggende. Akseptansesjekken `O09` er ikke flaggstyrt. Det eneste som ikke kan rulles tilbake, er off-site-sett som allerede er slettet.
 
 ## 9. `DEFERRED`
 
-Restore til produksjon, migrasjonsøvelse og drill-bevis (A3–A5) · kobling til API-et og migrasjonsvakten (del c) · signert katalog og off-site-kopi av den · fjernsletting for `rsync_ssh` · katalog og retensjon
-i selvdiagnosen og varsling (API-leseren ignorerer de nye eksportseksjonene til del c; i dag synes de bare i statusfilen, eksporten og kommandoutdata).
+Restore til produksjon, migrasjonsøvelse og drill-bevis (A3–A5) · kobling til API-et og migrasjonsvakten (del c) · signert katalog og off-site-kopi av den · fjernsletting for `rsync_ssh` · katalog og
+retensjon i selvdiagnosen og varsling (API-leseren ignorerer de nye eksportseksjonene til del c; i dag synes de bare i statusfilen, eksporten og kommandoutdata).
+
+D-41-hull (eierstyring som ikke finnes ennå): slette ett valgt off-site-sett etter navn · merke et sett «behold alltid» · avstemme katalogen mot en off-site-liste (føre sett som er forsvunnet fra målet).
