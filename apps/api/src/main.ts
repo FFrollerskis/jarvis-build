@@ -335,7 +335,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const sloReports = createSloReportProvider(pool, owner.tenant_id);
   Object.assign(selfModelReaders, buildSloReaders(sloReports));
   // WP-B (D-452): evolusjonsportene (EV-0…EV-23) i OBSERVASJONSMODUS - kun lesing av eksisterende observerbarhet, `acts: false`. Selvendring er fortsatt frosset (D-397).
-  // EV-3: radaren er INERT uten `JARVIS_RADAR_SOURCES` (ingen nettverkskall). Kildene velges av eieren; innholdet går gjennom sikkerhetssonen og forlater den aldri (kun status vises).
+  // EV-3: radaren er INERT uten `JARVIS_RADAR_SOURCES` (ingen nettverkskall). Kildene velges av eieren; innholdet går gjennom sikkerhetssonen og vises aldri (kun status og tall). Lagres bare med `JARVIS_EV_RADAR_PERSIST=on` (WP-EV3).
   const evolutionRadar = createRadarState(process.env, {}, radarPersistenceOrExit(process.env, pool, owner.tenant_id));
   // EV-10: siste nattlige omregning av lagret sensitivitet (D-451) holdes i minnet så rapporten kan vise tallet uten å skanne på nytt.
   let lastResensitize: ResensitizeSweepSummary | null = null;
