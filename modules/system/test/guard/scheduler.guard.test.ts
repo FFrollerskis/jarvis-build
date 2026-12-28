@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SETTLED_BY, dailyJobNames, osloDate, settleDailySchedulers, unsettledSchedulerRows } from "../../src/scheduler.ts";
+import { SETTLED_BY, dailyJobNames, osloDate, osloEvening, osloWeekday, settleDailySchedulers, unsettledSchedulerRows } from "../../src/scheduler.ts";
 
 /**
  * Ferdigmarkeringen av api-ets daglige jobber (flyter som varer over et minutt bruker den, se scheduler.ts): navneuttrekket må treffe de ekte kildene (feil høyt, aldri en tom liste),
@@ -46,6 +46,20 @@ describe("osloDate", () => {
     expect(osloDate(new Date("2026-12-17T23:30:00Z"))).toBe("2026-12-18");
     expect(osloDate(new Date("2026-12-17T10:00:00Z"))).toBe("2026-12-17");
     expect(osloDate(new Date("2026-07-01T22:30:00Z"))).toBe("2026-07-02");
+  });
+});
+
+describe("osloEvening og osloWeekday (kjøretidspunktet for de daglige jobbene i flytene)", () => {
+  it("kl. 23 i Oslo på datoen, vinter og sommer, også på døgnene klokken stilles og ved nyttår", () => {
+    for (const [day, utc] of [["2026-12-28", "22:00"], ["2027-01-01", "22:00"], ["2027-03-28", "21:00"], ["2026-10-25", "22:00"], ["2027-07-15", "21:00"]] as const) {
+      const at = new Date(osloEvening(day));
+      expect(at.toISOString(), day).toBe(`${day}T${utc}:00.000Z`);
+      expect(osloDate(at), day).toBe(day);
+    }
+  });
+
+  it("ukedagen følger kalenderdatoen (0 = søndag), også ved nyttår", () => {
+    expect([osloWeekday("2026-12-28"), osloWeekday("2027-01-01"), osloWeekday("2027-01-03"), osloWeekday("2027-01-04")]).toEqual([1, 5, 0, 1]);
   });
 });
 

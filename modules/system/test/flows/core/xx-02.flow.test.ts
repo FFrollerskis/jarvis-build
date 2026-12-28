@@ -313,7 +313,7 @@ describe(`${flow.id} full boot: hele systemet med alle flagg på starter, snakke
   flow.step("api-ets daglige jobber har alle kjørt minst én gang (tidsforskyvning til kvelden); kun Q-48-feilene", async () => {
     // Radar-sveipet finnes kun med eksterne kilder (registeret: JARVIS_RADAR_SOURCES har unntak).
     const expected = dailyJobNames().filter((name) => name !== "evolution-radar-sweep");
-    const rows = await runDailyJobs(system, api);
+    const rows = await runDailyJobs(system, api, runtime);
     expect([...new Set(rows.map((row) => row.job_name))].sort()).toEqual(expected);
     expect(rows.filter((row) => row.last_error !== null).map((row) => row.job_name).sort()).toEqual(["business-events-sync", "conversation-graph-sync", "support-inbox-sync"]);
   }, 150_000);

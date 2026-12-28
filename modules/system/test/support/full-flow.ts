@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { API_SRC_DIR, PREFIX_MODULES, REPO_ROOT, dailyJobNames, extractRouteLiterals, readApiSources, sweepLiterals, until, type ApiHandle, type ManagedProcess, type System } from "../../src/index.ts";
+import { osloEvening } from "../../src/scheduler.ts";
 import type { FullRuntime } from "./full-runtime.ts";
 
 /** Delte hjelpere for flytene som kjører hele systemet (XX-02, XX-03 og XX-04). Ingen produksjonskode: kun lesing av kilder og de ekte CLI-ene. */
@@ -83,9 +84,6 @@ export function destructiveStatements(sql: string): string[] {
   return patterns.flatMap((pattern) => [...code.matchAll(pattern)].map((match) => match[0].trim().replace(/\s+/g, " ")));
 }
 
-/** Klokkeslettet (time) i Oslo, slik de daglige jobbene leser det. */
-const osloHour = (): number => Number(new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Oslo", hour12: false, hour: "2-digit" }).format(new Date()));
-
 export interface SchedulerRow {
   readonly job_name: string;
   readonly completed_at: Date | null;
@@ -93,20 +91,24 @@ export interface SchedulerRow {
 }
 
 /**
- * Kjør api-ets daglige jobber (alle registrerte, radar-sveipet unntatt: det har kun eksterne kilder) ferdig NÅ: klokken flyttes til kvelden, intervallene fyres, og klokken flyttes tilbake. Returnerer radene i `scheduler_state`.
- * Etterpå kjører de ikke igjen samme døgn, så bakgrunnskall mot leverandørfakene kan ikke blandes inn i senere kontroller.
+ * Kjør api-ets daglige jobber (alle registrerte, radar-sveipet unntatt: det har kun eksterne kilder) ferdig NÅ: klokken flyttes til kl. 23 i Oslo på `runtime.jobsDay`, intervallene fyres, og klokken flyttes tilbake.
+ * Datouavhengig: dagen er den ukesbriefen er konfigurert på, og et døgnskifte underveis flytter klokken tilbake, så resultatet er det samme. Returnerer dagens rader i `scheduler_state`, og krever at ukesbriefen faktisk ble
+ * prøvd: org-tenanten er ikke suveren i `full` (Q-48 C), så den hoppes bevisst over. Etterpå kjører jobbene ikke igjen samme døgn, så bakgrunnskall mot leverandørfakene kan ikke blandes inn i senere kontroller.
  */
-export async function runDailyJobs(system: System, api: ApiHandle): Promise<SchedulerRow[]> {
-  const offset = Math.max(0, 23 - osloHour()) * 3_600_000;
+export async function runDailyJobs(system: System, api: ApiHandle, runtime: Pick<FullRuntime, "jobsDay" | "orgTenantId">): Promise<SchedulerRow[]> {
+  // `shiftTime(0)` gir forskyvningen som allerede ligger på prosessen (flyter flytter klokken for å nullstille rategrenser).
+  const offset = osloEvening(runtime.jobsDay) - (Date.now() + await api.proc.shiftTime(0));
   await api.proc.shiftTime(offset);
   await api.proc.fireIntervals(60_000);
   const expected = dailyJobNames().filter((name) => name !== "evolution-radar-sweep");
   const rows = await until("alle daglige jobber", async () => {
-    const found = (await system.db.adminPool.query("SELECT job_name, completed_at, last_error FROM scheduler_state ORDER BY job_name")).rows as SchedulerRow[];
+    const found = (await system.db.adminPool.query("SELECT job_name, completed_at, last_error FROM scheduler_state WHERE run_date = $1::date ORDER BY job_name", [runtime.jobsDay])).rows as SchedulerRow[];
     const byName = new Map(found.map((row) => [row.job_name, row]));
     return expected.every((name) => byName.get(name)?.completed_at != null || byName.get(name)?.last_error != null) ? found : undefined;
   }, 90_000, 500);
   await api.proc.shiftTime(-offset);
+  const tried = (line: string): boolean => line.includes('"business_weekly_brief_skipped"') && line.includes(`${runtime.orgTenantId}:owner_not_sovereign`);
+  await until("ukesbriefen prøvd og bevisst hoppet over for org-tenanten", async () => api.proc.allOutput().split("\n").some(tried) || undefined, 10_000, 100);
   return rows;
 }
 
