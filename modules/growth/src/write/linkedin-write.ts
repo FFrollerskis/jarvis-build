@@ -62,6 +62,13 @@ export function linkedinWriteSpec(): ProviderToolSpec {
       noop: (s, p) => num(asObj(s)["daily_budget_ore"]) === assertOre(p["daily_budget_ore"], "daily_budget_ore"),
       post: (a, p) => num(asObj(a)["daily_budget_ore"]) === assertOre(p["daily_budget_ore"], "daily_budget_ore"),
       target: (p) => `${refCampaign(p)}:daily_budget`,
+      spendBudget: {
+        toolId: "growth_linkedin",
+        change: (s, p) => {
+          const current = num(asObj(s)["daily_budget_ore"]);
+          return { currency: str(asObj(s)["currency"]), before: current === null ? null : { dayOre: BigInt(current) }, after: { dayOre: BigInt(assertOre(p["daily_budget_ore"], "daily_budget_ore")) } };
+        }
+      },
       summary: (s, p) => `LinkedIn Ads: sett dagsbudsjett for ${refCampaign(p)} til ${String(p["daily_budget_ore"])} øre (før: ${String(num(asObj(s)["daily_budget_ore"]) ?? "ukjent")} øre)`
     }
   ];

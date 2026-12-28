@@ -57,6 +57,18 @@ export function tiktokWriteSpec(): ProviderToolSpec {
       noop: (s, p) => num(asObj(s)["budget_ore"]) === assertOre(p["budget_ore"], "budget_ore"),
       post: (a, p) => num(asObj(a)["budget_ore"]) === assertOre(p["budget_ore"], "budget_ore"),
       target: (p) => `${refCampaign(p)}:budget`,
+      spendBudget: {
+        toolId: "growth_tiktok",
+        change: (s, p) => {
+          const o = asObj(s);
+          const mode = str(o["budget_mode"]);
+          const current = num(o["budget_ore"]);
+          // Totalbudsjett teller bare som total; ukjent modus (også uten kampanjebudsjett) = det gamle er ukjent (hele det nye teller).
+          const field = mode === "BUDGET_MODE_TOTAL" ? "totalOre" : "dayOre";
+          const known = current !== null && (mode === "BUDGET_MODE_TOTAL" || mode === "BUDGET_MODE_DAY" || mode === "BUDGET_MODE_DYNAMIC_DAILY_BUDGET");
+          return { currency: str(o["currency"]), before: known ? { [field]: BigInt(current as number) } : null, after: { [field]: BigInt(assertOre(p["budget_ore"], "budget_ore")) } };
+        }
+      },
       summary: (s, p) => `TikTok Ads: sett budsjett for ${refCampaign(p)} til ${String(p["budget_ore"])} øre (før: ${String(num(asObj(s)["budget_ore"]) ?? "ukjent")} øre)`
     }
   ];

@@ -150,7 +150,7 @@ import {
   type WallesterCredentials, type WallesterCredentialsProvider,
   type NeonomicsCredentials, type NeonomicsCredentialsProvider,
   runFinanceSpendIntegritySweepForAllTenants, runStripePaymentSyncForAllTenants, runVippsPaymentSyncForAllTenants, findPaymentIntentSpaces,
-  FinanceReconciliationService, createFikenPostingReader, runFinanceReconciliationForAllTenants,
+  FinanceReconciliationService, createFikenPostingReader, runFinanceReconciliationForAllTenants, createAdSpendCapPort,
   type FikenCredentials, type FikenCredentialsProvider, type StripeCredentials, type StripeCredentialsProvider,
   type VippsCredentials, type VippsCredentialsProvider
 } from "@jarvis/finance";
@@ -1012,7 +1012,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ? createGrowthWriteTransports(growthWriteConfig, {
         readSecret: (ref) => readSecretProvider.get(ref), env: process.env,
         // UA-6: pengeøkende handlinger nektes mens eierens finans-nødbryter er på OG når tilstanden er ukjent (fail-closed i fabrikken); det er ikke et beløpstak.
-        financeKillSwitch: async (tenantId) => (await financeService.getKillSwitch(tenantId))?.enabled === true
+        financeKillSwitch: async (tenantId) => (await financeService.getKillSwitch(tenantId))?.enabled === true,
+        // WP-SECFIX34: en økt annonseramme reserveres i den samlede utbetalingsgrensen før mutasjonen (uten aktiv dagsgrense i valutaen nektes økningen).
+        spendCap: createAdSpendCapPort(pool)
       })
     : {};
   const growthExperimentRegistry = growthExperimentsEnabled ? new ExperimentRegistryService(pool) : undefined;
