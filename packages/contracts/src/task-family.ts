@@ -496,9 +496,10 @@ export const CI_SOURCE_MAP: readonly CiSourceDef[] = Object.freeze([
       },
       "Driftsrader uten minneområde og sensitivitet: to av fem fakta er produsentens plikt."
     ),
-    scope_columns: ["tenant_id"],
-    ref_columns: ["idempotency_key", "request_digest", "resolved_by"],
-    feature_columns: ["tool_id", "action", "status", "executed_at", "status_before_reconcile", "reconciled_at", "resolved_at"],
+    // WP-SECFIX25 (migrasjon 319): aktør og oppgave er scope; `keyless_*` (avtrykk av parametrene og blokkmerket) leses aldri (standard avslag).
+    scope_columns: ["tenant_id", "actor_person_id", "actor_session_id", "task_id"],
+    ref_columns: ["idempotency_key", "request_digest", "resolved_by", "trace_id"],
+    feature_columns: ["tool_id", "action", "status", "executed_at", "status_before_reconcile", "reconciled_at", "resolved_at", "actor_kind"],
     raw_columns: ["before_state", "after_state", "postcondition_reason", "external_id", "reconcile_basis", "resolution"],
     retention: { kind: "days", days: 180, basis_no: "Oppryddingsfunksjonen for driftsrader sletter ferdige rader etter 180 dager (gulv 30); rader med ukjent utfall slettes aldri." },
     erasure: "append_only_debt",

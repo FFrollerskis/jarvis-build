@@ -17,7 +17,7 @@ import {
 } from "@jarvis/incidents";
 import { OwnerControlUnauthorizedError, type InfraExecutionGate, type OwnerControls, type PolicyGateway } from "@jarvis/policy";
 import type { InProcessWorker, TaskService } from "@jarvis/tasks";
-import { CLOUD_CONTROL_TOOL_IDS, ownerStepUpDenial, type DockerMutationAction, type ToolGateway } from "@jarvis/tool-gateway";
+import { CLOUD_CONTROL_TOOL_IDS, isUnrecordedOutcomeReason, ownerStepUpDenial, type DockerMutationAction, type ToolGateway } from "@jarvis/tool-gateway";
 import {
   InvalidWebhookSignatureError, StripeCredentialsUnavailableError, StripeTenantNotConfiguredError,
   VippsCredentialsUnavailableError, VippsTenantNotConfiguredError,
@@ -746,6 +746,17 @@ function requestIdOf(res: ServerResponse): string {
   return typeof header === "string" ? header : "unknown";
 }
 
+/**
+ * WP-SECFIX25: en skriving der verktøyet kan ha utført, men sporet ikke kunne ferdigstilles, er UBEKREFTET (409 `outcome_unconfirmed`), aldri «nektet». Reservasjonen blir stående (hva den sperrer: runbooken WPSECFIX25 §1).
+ * Lesinger (klasse A) og alle andre avslag svarer uendret; en handling uten kjent definisjon behandles som skrivende. Returnerer `true` når svaret er sendt.
+ */
+function answeredUnconfirmed(res: ServerResponse, result: { readonly ok: boolean; readonly reason?: string }, gateway: Pick<ToolGateway, "get">, toolId: string, action: string): boolean {
+  if (result.ok || !isUnrecordedOutcomeReason(result.reason ?? "")) return false;
+  if (typeof gateway.get === "function" && gateway.get(toolId, action)?.capability_class === "A") return false;
+  json(res, 409, { error: "outcome_unconfirmed", reason: result.reason, request_id: requestIdOf(res) });
+  return true;
+}
+
 /** Skriveporten kan ikke lese organisasjonens tilstand: fortsatt fail-closed, men en MIDLERTIDIG feil (503), aldri «ingen skrivetilgang» (403). */
 const orgWriteUnavailable = (reason: string): boolean => reason === "org_write_gate_unavailable";
 
@@ -1457,10 +1468,9 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       if (resolved.responded) return;
       return json(res, 403, { error: "identity_denied", reason: resolved.reason });
     }
-    const result = await deps.executive.gateway.execute({
-      identity: resolved.identity, tool_id: "run_rate", action, parameters,
-      ...(mutate ? { idempotency_key: `runrate-maint:${resolved.identity.session_id}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}` } : {})
-    });
+    // WP-SECFIX25: ingen tilfeldig nøkkel per forespørsel: gatewayen reserverer selv et spor, og en lik skriving stoppes mens den forrige mangler et ført utfall (runbooken WPSECFIX25 §1).
+    const result = await deps.executive.gateway.execute({ identity: resolved.identity, tool_id: "run_rate", action, parameters });
+    if (answeredUnconfirmed(res, result, deps.executive.gateway, "run_rate", action)) return;
     if (!result.ok) return json(res, 403, { error: "tool_denied", reason: result.reason });
     return json(res, 200, { ok: true, data: result.data });
   }
@@ -1532,6 +1542,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const result = await deps.executive.gateway.execute({
       identity: resolved.identity, tool_id: "owner_controls", action, parameters
     });
+    if (answeredUnconfirmed(res, result, deps.executive.gateway, "owner_controls", action)) return;
     if (!result.ok) {
       return json(res, 403, { error: "tool_denied", reason: result.reason });
     }
@@ -1877,6 +1888,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const result = await deps.executive.gateway.execute({
       identity: resolved.identity, tool_id: "memory", action, parameters
     });
+    if (answeredUnconfirmed(res, result, deps.executive.gateway, "memory", action)) return;
     if (!result.ok) {
       return json(res, 403, { error: "tool_denied", reason: result.reason });
     }
@@ -1919,6 +1931,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     const result = await deps.executive.gateway.execute({
       identity: resolved.identity, tool_id: "executive", action, parameters, ...given
     });
+    if (answeredUnconfirmed(res, result, deps.executive.gateway, "executive", action)) return;
     if (!result.ok) {
       return json(res, 403, { error: "tool_denied", reason: result.reason, ...(result.approval_request !== undefined ? { approval_request: result.approval_request } : {}) });
     }
@@ -1994,6 +2007,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       identity: resolved.identity, tool_id: "governance", action, parameters,
       ...(deps.ownerGate?.(resolved.identity) === true && ownerStepUpDenial(resolved.identity) === undefined ? { contentOrigin: "owner_direct" as const } : {})
     });
+    if (answeredUnconfirmed(res, result, deps.executive.gateway, "governance", action)) return;
     if (!result.ok) {
       return json(res, 403, { error: "tool_denied", reason: result.reason });
     }
@@ -2365,6 +2379,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       if (result.reason === "owner_required") return json(res, 403, { error: "owner_required", reason: "owner_required", request_id: requestIdOf(res) });
       return json(res, 400, { error: "malformed_request", reason: result.reason, request_id: requestIdOf(res) });
     }
+    if (answeredUnconfirmed(res, result, deps.comms.outbound.gateway, "comms", action)) return;
     return json(res, 403, { error: "tool_denied", reason: result.reason, request_id: requestIdOf(res) });
   }
 
@@ -2835,6 +2850,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         identity: authed.identity, tool_id: "growth", action, ...(idempotencyKey !== undefined ? { idempotency_key: idempotencyKey } : {}),
         parameters: (authed.body["parameters"] === undefined ? {} : fieldRecord(authed.body, "parameters")) as Record<string, JsonValue>
       });
+      if (answeredUnconfirmed(res, result, deps.growthWrites.executor.gateway, "growth", action)) return;
       if (!result.ok) return json(res, 200, { ok: false, reason: result.reason.slice(0, 120), request_id: requestIdOf(res) });
       return json(res, 200, { ok: true, output_trust: result.output_trust, data: result.data ?? null });
     }

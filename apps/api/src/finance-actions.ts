@@ -3,6 +3,7 @@ import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { findCardCharacterProblem } from "@jarvis/core";
 import {
   isSupportedPaymentCurrency,
+  isUnrecordedOutcomeReason,
   parseSubmitChildCheck,
   parseSubmitIntentCheck,
   summarizeSubmitChild,
@@ -245,6 +246,8 @@ export type OwnerPaymentCreateResult =
 
 /** Domenefeil fra gatewayen (`tool_failed:<melding>`) oversettes til et ærlig HTTP-svar; alt annet (nødbrems, frys, policy, takt) er et avslag. */
 function createFailure(reason: string): OwnerPaymentCreateResult {
+  // WP-SECFIX25: utkastet kan være opprettet selv om sporet ikke kunne ferdigstilles: ubekreftet, aldri «nektet». Gatewayen sperrer ikke et gjentak (domenenøkkelen ligger i parametrene): det går til domenet, som gir høyst ett utkast per nøkkel.
+  if (isUnrecordedOutcomeReason(reason)) return { ok: false, status: 409, error: "outcome_unconfirmed", reason };
   const message = reason.startsWith("tool_failed:") ? reason.slice("tool_failed:".length) : undefined;
   if (message?.startsWith("idempotency_key_conflict")) return { ok: false, status: 409, error: "idempotency_conflict", reason: "idempotency_key_already_used_for_another_payment" };
   if (message?.startsWith("vendor_not_found")) return { ok: false, status: 404, error: "vendor_not_found", reason: "vendor_not_found" };
