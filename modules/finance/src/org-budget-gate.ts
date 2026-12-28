@@ -109,6 +109,21 @@ export interface PayoutCapSubject {
   readonly deviceId?: string;
 }
 
+/** WP-SYSFIX1: aktør og sporing til et refusjonsavslag (samme regel som `orgBudgetSubject`: den betrodde identiteten når den finnes). */
+export function payoutCapSubject(
+  base: Pick<PayoutCapSubject, "tenantId" | "toolId" | "action" | "subjectKind" | "subjectId">,
+  actorPersonId: string | undefined,
+  correlation: { personId?: string; sessionId?: string; deviceId?: string } | undefined
+): PayoutCapSubject {
+  const actor = correlation?.personId ?? actorPersonId;
+  return {
+    ...base,
+    ...(actor !== undefined ? { actorPersonId: actor } : {}),
+    ...(correlation?.sessionId !== undefined ? { sessionId: correlation.sessionId } : {}),
+    ...(correlation?.deviceId !== undefined ? { deviceId: correlation.deviceId } : {})
+  };
+}
+
 /**
  * Kjører reservasjonen og reviderer et avslag fra utbetalingsgrensen (`finance.payout_cap_denied`) eller fra den ukjente beløpsenheten hos kortleverandøren (`finance.card_limit_unit_denied`, WP-SECFIX34)
  * ETTER at transaksjonen er rullet tilbake, i en egen transaksjon (raden overlever). En feil i revisjonsskriveren endrer aldri avgjørelsen.

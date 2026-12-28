@@ -2146,7 +2146,8 @@ porter: se docs/RUNTIME_GATES.md`;
     gateway: toolGateway,
     identityFor: (tenantId, memorySpace) => ({
       ...ownerIdentity, tenant_id: tenantId, memory_space_id: memorySpace, session_id: `${ownerIdentity.session_id}-situation-sweep`
-    })
+    }),
+    ownerTenants
   }).then(assertSituationSweepHealthy));
   // WP-G4 (D-466): hendelsesløperen starter KUN med hovedbryteren på (ingen effekt ellers). Første tikk etter ett intervall; eier-kontrollene (kill switch, pause) gjelder per tikk.
   situationSignals.start();

@@ -72,6 +72,8 @@ class SlidingWindow {
   private live(key: string, t: number): number[] | undefined {
     const list = this.hits.get(key);
     if (list === undefined) return undefined;
+    // Går en (injisert) klokke bakover, regnes «fremtidige» tidsstempler som nå: de teller fortsatt, men utløper innen ett vindu.
+    for (let i = list.length - 1; i >= 0 && list[i]! > t; i -= 1) list[i] = t;
     let expired = 0;
     while (expired < list.length && list[expired]! <= t - this.windowMs) expired += 1;
     if (expired > 0) list.splice(0, expired);
@@ -99,7 +101,7 @@ class SlidingWindow {
 }
 
 /** Begrensere per prinsipal. Nøklene er JSON (aldri en tekstsammenslåing): en id med skilletegn kan ikke kollidere med en annen prinsipals nøkkel. Ugyldige grenser (ikke et positivt heltall) faller tilbake til standarden - aldri «ingen grense». */
-export function createDavRateLimit(limits: Partial<DavRateLimits> = {}, now: () => number = Date.now): DavRateLimit {
+export function createDavRateLimit(limits: Partial<DavRateLimits> = {}, now: () => number = () => performance.now()): DavRateLimit {
   const pick = (value: number | undefined, fallback: number): number => (typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : fallback);
   const minute = 60_000;
   const device = new SlidingWindow(pick(limits.perDevicePerMinute, DEFAULT_DAV_RATE_LIMITS.perDevicePerMinute), minute, now);

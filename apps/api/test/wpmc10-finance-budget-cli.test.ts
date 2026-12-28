@@ -237,6 +237,22 @@ describe("B: publish, retire og show", () => {
     expect((await cli(["show", "--tenant", id])).out).toContain("ingen aktiv dagsgrense");
   });
 
+  it("WP-SYSFIX1: show varsler pr valuta når en av valutaene mangler aktiv dagsgrense (også en pensjonert dagsgrense og et vanlig budsjett)", async () => {
+    const id = await tenant();
+    const cap = (budget: string, period: string, currency: string) => cli(["publish", "--tenant", id, "--budget", budget, "--kind", "payout-cap", "--period", period, "--currency", currency, "--hard", "1000", "--confirm", id]);
+    const notes = async () => (await cli(["show", "--tenant", id])).out.split("\n").filter((line) => line.includes("ingen aktiv dagsgrense"));
+    await cap("nok-dag", "day", "NOK");
+    expect(await notes()).toEqual([]);
+    await cap("eur-maned", "month", "EUR");
+    await cap("sek-dag", "day", "SEK");
+    expect((await cli(["retire", "--tenant", id, "--budget", "sek-dag", "--confirm", id])).code).toBe(0);
+    expect((await cli(["publish", "--tenant", id, "--budget", "drift-dkk", "--period", "month", "--currency", "DKK", "--hard", "1000", "--confirm", id])).code).toBe(0);
+    expect(await notes()).toEqual(["DKK", "EUR", "SEK"].map((c) => `  MERK: ingen aktiv dagsgrense i ${c} (--kind payout-cap --period day): utgående betalinger i ${c} nektes (fail closed).`));
+    // Uten en eneste aktiv dagsgrense: den samlede meldingen, som før.
+    expect((await cli(["retire", "--tenant", id, "--budget", "nok-dag", "--confirm", id])).code).toBe(0);
+    expect(await notes()).toEqual(["  MERK: ingen aktiv dagsgrense (--kind payout-cap --period day): utgående betalinger nektes (fail closed)."]);
+  });
+
   it("samtidig publisering: en versjon vinner, den andre får version_conflict (aldri et hull eller en overskriving)", async () => {
     const id = await tenant();
     const holder = await admin.connect();

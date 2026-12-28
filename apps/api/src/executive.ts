@@ -1,6 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import { ModelPurposeSchema, type DataSensitivity } from "@jarvis/contracts";
-import { NoEligibleProviderError, claudeBudgetClosureOf, maxSensitivity, type ModelGateway, type ToolExecutor } from "@jarvis/model-gateway";
+import { NoEligibleProviderError, claudeBudgetClosureOf, maxSensitivity, providerFailureLog, type ModelGateway, type ToolExecutor } from "@jarvis/model-gateway";
 import { ProviderError } from "@jarvis/provider-adapters";
 import { jobSensitivity, type ClaimedTask, type JobContext } from "@jarvis/tasks";
 import { filterMeshToolsForJob, financeToolIntent, toolDataSensitivity, type MeshToolMapping } from "@jarvis/tool-gateway";
@@ -214,7 +214,7 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
               if (toolsExecuted || !(providerDown || preferenceExhausted)) throw err;
               console.error(JSON.stringify({
                 msg: "d449_job_cloud_tools_failed_fallback_local", task_id: task.task_id,
-                kind: err instanceof ProviderError ? err.kind : "provider_preference_exhausted"
+                ...(err instanceof ProviderError ? providerFailureLog(err) : { kind: "provider_preference_exhausted" })
               }));
               route = "local_fallback";
               // WP-B4 (N1): var det Claude-kreditten som stengte skyruten (gatewayen merker rutefeilen), sier jobben det: omkjøringen under har `paid_models_allowed: false`, tar ingen kredittbeslutning og bærer derfor ingen

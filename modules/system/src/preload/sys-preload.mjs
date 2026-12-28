@@ -463,8 +463,13 @@ function install() {
     });
     globalThis.Date = Shifted;
   }
-  // Valgfritt (`clock=early`): installer før applikasjonen lastes. Kode som fanger `Date.now` ved oppstart (rategrensene) følger da også `shiftTime`; forskyvningen er 0 til testen ber om den.
-  if (cfg.get("clock") === "early") installDateShift();
+  // Valgfritt (`clock=early`): installer før applikasjonen lastes. Kode som fanger `Date.now` ved oppstart følger da også `shiftTime`; forskyvningen er 0 til testen ber om den. Rategrensene måler vinduene med den MONOTONE klokken,
+  // så den flyttes også i denne modusen («tid har gått» gjelder begge). Uten `early` er `performance.now` urørt (vakthunden og andre måler ekte forløpt tid).
+  if (cfg.get("clock") === "early") {
+    installDateShift();
+    const realPerfNow = performance.now.bind(performance);
+    Object.defineProperty(performance, "now", { configurable: true, writable: true, value: () => realPerfNow() + shiftMs });
+  }
 
   const LONG_INTERVAL_MS = 30_000;
   const longIntervals = new Map();

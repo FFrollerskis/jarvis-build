@@ -1,6 +1,7 @@
 import type { JsonValue, MemorySpace } from "@jarvis/contracts";
 import { adoptCallSignal, type ToolTransport } from "@jarvis/tool-gateway";
 import type { FinanceService } from "./service.ts";
+import { correlationOf } from "./transport.ts";
 import type { CreateStripeRefundInput, StripeRefundReason } from "./types.ts";
 
 /**
@@ -19,11 +20,11 @@ export class StripeFinanceTransport implements ToolTransport {
    * WP-FIN2 (D-486, K2): gatewayen gir kallsignalet BÅDE som 5. parameter og som ambient kontekst (`invokeWithCallSignal`); `adoptCallSignal` gjør argumentet til det ambiente kallsignalet også for en
    * kaller som bare gir argumentet (tester/skript), slik at finanstransportene (`financeFetch`) alltid ser samme avbrudd.
    */
-  async invoke(action: string, parameters: Record<string, JsonValue>, _credential?: string, _context?: unknown, signal?: AbortSignal): Promise<{ external_id?: string; data?: JsonValue }> {
-    return adoptCallSignal(signal, () => this.dispatch(action, parameters));
+  async invoke(action: string, parameters: Record<string, JsonValue>, _credential?: string, context?: unknown, signal?: AbortSignal): Promise<{ external_id?: string; data?: JsonValue }> {
+    return adoptCallSignal(signal, () => this.dispatch(action, parameters, context));
   }
 
-  private async dispatch(action: string, parameters: Record<string, JsonValue>): Promise<{ external_id?: string; data?: JsonValue }> {
+  private async dispatch(action: string, parameters: Record<string, JsonValue>, context: unknown): Promise<{ external_id?: string; data?: JsonValue }> {
     const tenantId = requireString(parameters, "tenant_id");
     const memorySpace = (parameters["memory_space"] !== undefined ? String(parameters["memory_space"]) : "business") as MemorySpace;
     const actorPersonId = parameters["actor_person_id"] !== undefined ? String(parameters["actor_person_id"]) : undefined;
@@ -42,7 +43,7 @@ export class StripeFinanceTransport implements ToolTransport {
         return { external_id: row.refund_id, data: row as unknown as JsonValue };
       }
       case "submit_refund": {
-        const row = await this.service.submitStripeRefund(tenantId, memorySpace, requireString(parameters, "refund_id"), actorPersonId);
+        const row = await this.service.submitStripeRefund(tenantId, memorySpace, requireString(parameters, "refund_id"), actorPersonId, correlationOf(context));
         return { external_id: row.refund_id, data: row as unknown as JsonValue };
       }
       // WP-F1 (D-462): fersk, read-only, REDIGERT tilstandslesing for klasse D-kjeden (preflight + readback for `submit_refund`) - se `class-d-checks.ts`.

@@ -148,6 +148,11 @@ export interface HeartbeatSenderOptions {
   name?: string;
   /** WP-OPS2a K3: user-agent for standard utsending når `send` ikke er gitt. Standard `jarvis-api-uptime/1` (uendret for API-et). */
   userAgent?: string;
+  /**
+   * WP-SYSFIX1: sant når en feilende selvsjekk er VENTET akkurat nå (oppstartsvindu, ingenting å bevise ennå) - den telles og logges ikke. Uten bestått sjekk sendes uansett INGEN ping.
+   * Udefinert (standard): hver feilende sjekk telles og logges (uendret for API-et). Må aldri kaste.
+   */
+  expectedFailure?: () => boolean;
 }
 export type TickOutcome = "sent" | "send_failed" | "silent" | "skipped_busy";
 
@@ -194,6 +199,7 @@ export class HeartbeatSender {
         if (timer) clearTimeout(timer);
       }
       if (!healthy) {
+        if (this.options.expectedFailure?.() === true) return "silent";
         this.silentTicks += 1;
         if (this.silentTicks === 1 || this.silentTicks % LOG_EVERY_N === 0) {
           this.log({ msg: `${this.name}_selfcheck_failed`, silent_ticks: this.silentTicks, note: "sender IKKE ping (stillhet = alarm hos monitoren)" });
