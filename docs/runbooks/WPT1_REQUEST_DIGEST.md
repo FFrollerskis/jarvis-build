@@ -23,7 +23,7 @@ Ikke bygget (avgrenset av byggeordren): `real_transport`-bro i connector-SDK, en
 | Variabel | Prosess | Standard | Gyldige verdier | Virkning |
 |---|---|---|---|---|
 | `JARVIS_TOOL_REQUEST_DIGEST` | api, worker | tom = `off` | `off` / `observe` / `enforce` (store/små bokstaver og mellomrom ignoreres). En ukjent verdi STOPPER oppstarten av api og worker | §4. Leses per kall (gatewayen), og valideres ved oppstart |
-| `JARVIS_TOOL_LEDGER_RECONCILE` | api, worker | tom = `off` | `off` / `on`. En ukjent verdi (typo) STOPPER oppstarten av api | slår på det daglige sveipet og rutene `/tool-ledger/queue` og `/tool-ledger/resolve` (§6, api); i worker og api binder gatewayen i tillegg ferdigstillingen av en ledger-rad til kallets egen reservasjon (§6.2) |
+| `JARVIS_TOOL_LEDGER_RECONCILE` | api, worker | tom = `off` | `off` / `on`. En ukjent verdi (typo) STOPPER oppstarten av api | slår på det daglige sveipet (§6, api). WP-SECFIX32: rutene `/tool-ledger/queue` og `/tool-ledger/resolve` er alltid montert, og api og worker binder alltid ferdigstillingen av en ledger-rad til kallets egen reservasjon (§6.2) |
 | `JARVIS_TOOL_LEDGER_RESERVED_TTL_MINUTES` | api | 60 | heltall 15-10080 | alder før en `reserved`-rad regnes som ukjent utfall. Leses/valideres KUN med `on`; ugyldig verdi stopper oppstarten |
 | `JARVIS_TOOL_LEDGER_UNVERIFIED_TTL_HOURS` | api | 24 | heltall 2-2160 | alder før en `unverified`-rad krever eierens avgjørelse. Samme valideringsregel |
 | `JARVIS_TOOL_LEDGER_RECONCILE_HOUR` | api | 5 | 0-23 | klokkeslett for det daglige sveipet (`DailyScheduler`-jobben `tool-ledger-reconcile`) |
@@ -299,7 +299,7 @@ Beviset for avgjørelsen står i `audit_events` (append-only).
 
 1. Sett `JARVIS_TOOL_LEDGER_RECONCILE=on` (valgfritt TTL-ene) i `.env`, start api OG worker på nytt (worker leser kun flagget, for å binde ferdigstillingen til reservasjonen, §6.2). En ugyldig verdi stopper api-oppstarten med en tydelig melding i `docker compose logs api`.
 2. Første kjøring tar etterslepet (alle `reserved`/`unverified` eldre enn TTL). Kontroller: logglinjen `tool_ledger_reconcile_done` (tall), `SELECT * FROM scheduler_state WHERE job_name = 'tool-ledger-reconcile' ORDER BY run_date DESC LIMIT 3;`, og køen via `/tool-ledger/queue`.
-3. Rollback: `JARVIS_TOOL_LEDGER_RECONCILE=off` + omstart av api OG worker stopper jobben, fjerner rutene og slår av bindingen. Rader som allerede er `unknown_outcome`/`needs_resolution` blir stående (de blokkerer fortsatt nøkkelen: fail-closed; synlige i databasen) til eieren avgjør dem etter at flagget er på igjen. NB: med flagget AV har eieren ikke ruten, så en rad som allerede står blokkert kan ikke avgjøres før flagget er på igjen (B-I8); slå derfor av flagget først når køen er tom, eller godta at de blokkerte nøklene står til neste gang.
+3. Rollback: `JARVIS_TOOL_LEDGER_RECONCILE=off` + omstart av api OG worker stopper jobben. WP-SECFIX32: rutene og bindingen blir stående med flagget av, så eieren kan alltid avgjøre blokkerte rader (`unknown_outcome`/`needs_resolution`/`unverified` blokkerer fortsatt nøkkelen: fail-closed).
 
 ## 7. Infra-journal (K6, JARVIS-105)
 

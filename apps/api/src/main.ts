@@ -180,7 +180,7 @@ import { parseKnowledgeClaimWrites } from "./knowledge-flags.ts";
 import { createPushSendGuard, startFollowUpPush } from "./follow-up-push.ts";
 import { buildValueRuntimeFacts } from "./value-facts.ts";
 import { createValueMeasurementSource } from "./value-source.ts";
-import { ChatJobs, MAX_ACTIVE_JOBS, TasksDelegateTransport, tasksDelegateToolDefinitions } from "./chat-jobs.ts";
+import { ChatJobs, MAX_ACTIVE_JOBS, TasksDelegateTransport, delegationFailureReply, tasksDelegateToolDefinitions } from "./chat-jobs.ts";
 import { createMemoryIngest } from "./memory-ingest.ts";
 import { createClassCWiring } from "./class-c-wiring.ts";
 import { securityGatewayOptions } from "./security-gateway-wiring.ts";
@@ -1656,7 +1656,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
           // WP-N1 (F-A2): samtalemotoren har avgjort at ruten er LÅST til SECRET_RESTRICTED - leveringen av jobbresultatet lagres da begrenset (`restricted_origin` i kontrakten). Uten merket: ingen ny nøkkel.
           ...(options?.restricted === true ? { restrictedOrigin: true as const } : {})
         });
-        if (!result.ok) return null;
+        // WP-SECFIX32: tidsavbrudd på selve bestillingen er et ukjent utfall (jobben kan være startet), aldri «ingenting er startet».
+        if (!result.ok) return delegationFailureReply(result.reason);
         const data = result.data as { started?: unknown; message?: unknown; cloud_tool_turns?: unknown } | undefined;
         // `started` skiller en faktisk startet jobb fra en forklaring («for mange aktive jobber»): kun en startet jobb får merknaden om at den kjører lokalt.
         // `cloud` = om transporten FAKTISK ga jobben skyflagget (den kontrollerer jobbteksten selv, også når motoren sa ja) - kun eksplisitt `true` teller (fail-closed).
@@ -1812,8 +1813,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(visionRuntime !== null ? { vision: visionRuntime.api } : {}),
     // WP-G4 fiks-runde (D-466, B-MEDIUM-5): `/situations/signals/*` finnes KUN med JARVIS_SITUATION_SIGNALS=on (ellers 404, identisk med main).
     ...(situationSignals.api !== null ? { situationSignals: situationSignals.api } : {}),
-    // WP-T1 K5 (JARVIS-103): eierens ledger-kø og -avgjørelse (`/tool-ledger/queue|resolve`) finnes KUN med JARVIS_TOOL_LEDGER_RECONCILE=on (ellers 404, identisk med main). Eier-porten er `ownerGate` over (bygget én gang); serveren gir den videre til rutene.
-    ...(toolLedgerConfig.enabled ? { toolLedger: { pool, gateway: toolGateway } } : {}),
+    // WP-T1 K5 (JARVIS-103) / WP-SECFIX32: eierens ledger-kø og -avgjørelse (`/tool-ledger/queue|resolve`) er ALLTID montert - en skriving med ukjent utfall sperrer en lik skriving til eieren har avklart den, og da må veien finnes.
+    // `JARVIS_TOOL_LEDGER_RECONCILE` styrer nå bare det daglige sveipet. Eier-porten er `ownerGate` over (bygget én gang); serveren gir den videre til rutene.
+    toolLedger: { pool, gateway: toolGateway },
     // WP-H3 (JARVIS-060): eierens eksport/slettplan/sletting (`POST /owner/memory-data`) finnes KUN med JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on (ellers 404, identisk med main). Eier-porten er `ownerGate` over; serveren gir den videre til ruten.
     ...(memoryData ? { memoryData } : {}),
     // WP-MC6b: eierens rute for AI-grensen (status og innstramming) finnes KUN med JARVIS_MC_AI_EGRESS=observe|enforce. Eier-porten er `ownerGate` over.

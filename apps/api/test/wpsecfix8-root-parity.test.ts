@@ -227,8 +227,8 @@ describe("vakten er selv prøvd: hver minnemutant MÅ felle den", () => {
   const WIRING_LINE = /\n[ \t]*\.\.\.securityGatewayOptions\([^\n]*/;
 
   it("koblingen leses fra den beskyttede filen: klasse D-pipelinen og credential-bindingen", () => {
-    expect(WIRING_KEYS).toEqual(["classDPipeline", "credentialBinding"]);
-    expect(gatewayOf(MAIN, "main.ts")[0]!.entries.map((e) => e.key)).toEqual(expect.arrayContaining(["classDPipeline", "credentialBinding"]));
+    expect(WIRING_KEYS).toEqual(["classDPipeline", "credentialBinding", "ledgerReservationBinding"]);
+    expect(gatewayOf(MAIN, "main.ts")[0]!.entries.map((e) => e.key)).toEqual(expect.arrayContaining(["classDPipeline", "credentialBinding", "ledgerReservationBinding"]));
   });
 
   it.each<[string, (w: string) => string]>([

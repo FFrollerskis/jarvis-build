@@ -15,6 +15,9 @@ export type { JobScope } from "./job-scope.ts";
 // WP-N1b (K2): felles byggeklosser for tilbakehold av finansAVLEDET innhold (nøytralt merke, finanskoblings-/credential-gjenkjenning, situasjonsdomene).
 export * from "./finance-withheld.ts";
 export * from "./transport-errors.ts";
+// WP-SECFIX32: innlogging/token-henting før leverandørkallet (finansklientene har egne), og merket for at noe sendes.
+export { LOGIN_TIMEOUT_REASON, authenticationStep } from "./auth-step.ts";
+export { noteOutboundEffect } from "./nested-outcome.ts";
 // WP-SECFIX12 (R4): gjenoppretting må kunne kjenne igjen et redigert øyeblikksbilde. Verdi-redigeringen av transporten er intern for gatewayen.
 export { containsRedactionMarker } from "./credential-redaction.ts";
 // WP-SECFIX12 (fiksrunde 1): hvilke handlinger som overskriver innhold (markør i parametrene avslås); brukes av vakttesten over alle registrerte handlinger.

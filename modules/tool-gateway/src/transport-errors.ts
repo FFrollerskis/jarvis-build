@@ -1,3 +1,4 @@
+import { currentCallSignal } from "./call-signal.ts";
 import { UnsafeVendorUrlError } from "./url-safety.ts";
 
 /**
@@ -120,17 +121,45 @@ export function isProvenPreSendTransportError(err: unknown): boolean {
 
 /**
  * Kjører et kall som IKKE er selve mutasjonen (en forlesing før skrivingen, eller en ny lesing etter at leverandøren har avvist den) og merker en feil derfra, så den (5xx eller brutt forbindelse) ikke leses som
- * «mutasjonen kan ha skjedd». Feilen kastes videre uendret ellers. Lar den seg ikke merke (frosset objekt), er den umerket = konservativt (ukjent utfall).
+ * «mutasjonen kan ha skjedd». Det kastes en merket kopi av feilen (se `withNoMutationEffect`).
  */
 export async function withoutMutationEffect<T>(call: () => Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (err) {
-    if (typeof err === "object" && err !== null) {
-      try { Object.defineProperty(err, NO_MUTATION_EFFECT, { value: true }); } catch { /* frosset: forblir umerket */ }
-    }
-    throw err;
+    throw withNoMutationEffect(err);
   }
+}
+
+/**
+ * En merket KOPI av en feil som beviselig ikke kom fra selve mutasjonen (se `isFromNonMutatingCall`). Originalen endres aldri: en delt token-henting avviser alle ventende kall med SAMME objekt, og et merke satt av ett
+ * kall (som ikke har sendt noe) ville fortalt et annet (som HAR sendt en skriving) at ingenting ble utført. Kopien har samme klasse, egne felt, melding, stakk og egen `cause`, men ingen kobling til originalen
+ * (`isFromNonMutatingCall` følger `cause`). Unntak: kallets EGEN avbruddsårsak (gatewayen lager en per kall, så den er aldri delt) merkes på stedet og er samme objekt. Ikke-objekter, og feil som ikke lar seg
+ * kopiere, returneres umerket (konservativt: ukjent utfall).
+ */
+export function withNoMutationEffect(err: unknown): unknown {
+  if (typeof err !== "object" || err === null) return err;
+  try {
+    const marked = err === currentCallSignal()?.reason ? err : copyOfError(err);
+    Object.defineProperty(marked, NO_MUTATION_EFFECT, { value: true });
+    return marked;
+  } catch {
+    return err;
+  }
+}
+
+function copyOfError(err: object): object {
+  const native = err instanceof Error;
+  const fields: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(err);
+  // V8 sin `stack` er en intern aksessor som ikke virker på et annet objekt: verdien settes til slutt.
+  if (native) delete fields["stack"];
+  // En `DOMException` (tidsavbrudd/avbrudd) har navn og melding i interne felt og må lages på nytt.
+  const copy = err instanceof DOMException
+    ? new DOMException(err.message, { name: err.name, cause: err.cause })
+    : (native ? Object.setPrototypeOf(new Error(), Object.getPrototypeOf(err)) : Object.create(Object.getPrototypeOf(err))) as object;
+  Object.defineProperties(copy, fields);
+  if (native) Object.defineProperty(copy, "stack", { value: err.stack, writable: true, configurable: true });
+  return copy;
 }
 
 /** `<leverandør>_error_<status>` i meldingens kodedel (før første `:`). */

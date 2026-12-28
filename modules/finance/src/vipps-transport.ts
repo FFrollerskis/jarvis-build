@@ -79,6 +79,7 @@ const TOKEN_REFRESH_SKEW_MS = 60_000;
 import { clipRedacted } from "@jarvis/core";
 import { toOreInteger } from "./ore.ts";
 
+import { authenticationStep } from "@jarvis/tool-gateway";
 import { financeBackoff, financeFetch, isRetrySafe } from "./http.ts";
 import { classifyProviderFailure, keepUnresolvedAttempt } from "./submit-guard.ts";
 import {
@@ -201,6 +202,11 @@ export class VippsTransport implements VippsPaymentWriter {
     if (this.cachedToken && this.cachedToken.expiresAtMs - TOKEN_REFRESH_SKEW_MS > now) {
       return this.cachedToken.token;
     }
+    return authenticationStep(() => this.fetchAccessToken(now));
+  }
+
+  /** WP-SECFIX32: token-hentingen går før pengekallet (kalles kun via `authenticationStep`). */
+  private async fetchAccessToken(now: number): Promise<string> {
     const response = await financeFetch(`${this.baseUrl}/accesstoken/get`, {
       method: "POST",
       headers: {

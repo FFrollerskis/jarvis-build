@@ -17,7 +17,7 @@ import {
 } from "@jarvis/incidents";
 import { OwnerControlUnauthorizedError, type InfraExecutionGate, type OwnerControls, type PolicyGateway } from "@jarvis/policy";
 import type { InProcessWorker, TaskService } from "@jarvis/tasks";
-import { CLOUD_CONTROL_TOOL_IDS, isUnrecordedOutcomeReason, ownerStepUpDenial, readEgressOf, type DockerMutationAction, type ToolGateway } from "@jarvis/tool-gateway";
+import { CLOUD_CONTROL_TOOL_IDS, isUnconfirmedOutcomeReason, ownerStepUpDenial, readEgressOf, type DockerMutationAction, type ToolGateway } from "@jarvis/tool-gateway";
 import {
   InvalidWebhookSignatureError, StripeCredentialsUnavailableError, StripeTenantNotConfiguredError,
   VippsCredentialsUnavailableError, VippsTenantNotConfiguredError,
@@ -220,7 +220,7 @@ export interface ApiDeps {
   ownerUi?: OwnerUiApiDeps;
   /**
    * WP-T1 K5 (JARVIS-103, Q-63 pkt 7): eierens kø over verktøy-ledger-rader som venter på en avgjørelse, og avgjørelsen selv (`/tool-ledger/queue` og `/tool-ledger/resolve`, se `tool-ledger-routes.ts`).
-   * DORMANT: uten verdien finnes ingen av rutene (404, identisk med main); `main.ts` setter den KUN med `JARVIS_TOOL_LEDGER_RECONCILE=on`. Aldri et modellverktøy.
+   * DORMANT: uten verdien finnes ingen av rutene (404); `main.ts` setter den ALLTID (WP-SECFIX32: en skriving med ukjent utfall sperrer til eieren har avklart den). Aldri et modellverktøy.
    */
   toolLedger?: ToolLedgerApiDeps;
   /**
@@ -752,14 +752,19 @@ function requestIdOf(res: ServerResponse): string {
 }
 
 /**
- * WP-SECFIX25: en skriving der verktøyet kan ha utført, men sporet ikke kunne ferdigstilles, er UBEKREFTET (409 `outcome_unconfirmed`), aldri «nektet». Reservasjonen blir stående (hva den sperrer: runbooken WPSECFIX25 §1).
- * Lesinger (klasse A) og alle andre avslag svarer uendret; en handling uten kjent definisjon behandles som skrivende. Returnerer `true` når svaret er sendt.
+ * WP-SECFIX25/32: en skriving der verktøyet kan ha utført uten bekreftelse (tidsavbrudd, brudd/5xx etter sending, ubekreftet etterbetingelse eller spor som ikke kunne ferdigstilles) er UBEKREFTET (409 `outcome_unconfirmed`),
+ * aldri «nektet». Radens sperre og eierens avklaring: runbooken WPSECFIX32. Lesinger (klasse A) og alle andre avslag svarer uendret; en handling uten kjent definisjon behandles som skrivende. Returnerer `true` når svaret er sendt.
  */
 function answeredUnconfirmed(res: ServerResponse, result: { readonly ok: boolean; readonly reason?: string }, gateway: Pick<ToolGateway, "get">, toolId: string, action: string): boolean {
-  if (result.ok || !isUnrecordedOutcomeReason(result.reason ?? "")) return false;
-  if (typeof gateway.get === "function" && gateway.get(toolId, action)?.capability_class === "A") return false;
+  if (!isUnconfirmedWrite(result, gateway, toolId, action)) return false;
   json(res, 409, { error: "outcome_unconfirmed", reason: result.reason, request_id: requestIdOf(res) });
   return true;
+}
+
+/** Er svaret en skriving (klasse B/C/D eller ukjent definisjon) med ukjent eller ubekreftet utfall? */
+function isUnconfirmedWrite(result: { readonly ok: boolean; readonly reason?: string }, gateway: Pick<ToolGateway, "get">, toolId: string, action: string): boolean {
+  if (result.ok || !isUnconfirmedOutcomeReason(result.reason ?? "")) return false;
+  return !(typeof gateway.get === "function" && gateway.get(toolId, action)?.capability_class === "A");
 }
 
 /** Skriveporten kan ikke lese organisasjonens tilstand: fortsatt fail-closed, men en MIDLERTIDIG feil (503), aldri «ingen skrivetilgang» (403). */
@@ -1608,7 +1613,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     return;
   }
 
-  // WP-T1 K5 (JARVIS-103): rutene under `/tool-ledger/` finnes KUN når `deps.toolLedger` er satt (JARVIS_TOOL_LEDGER_RECONCILE=on); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up (tool-ledger-routes.ts).
+  // WP-T1 K5 (JARVIS-103): rutene under `/tool-ledger/` finnes når `deps.toolLedger` er satt (main.ts setter den alltid); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up (tool-ledger-routes.ts).
   if (deps.toolLedger && url.pathname.startsWith("/tool-ledger/")) {
     const handled = await handleToolLedgerRoute(req, url.pathname, { ...deps.toolLedger, ownerGate: deps.ownerGate }, {
       authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
@@ -1785,8 +1790,10 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       await deps.confirmations.recordResult(resolved.identity, id, stored);
       // WP-SECFIX29: et godkjent oppslag hos en tredjepart svarer til eieren (modellen får det ikke i denne turen), så web-flatene viser resultatet som ren tekst.
       const showResult = result.ok && readEgressOf(`${taken.tool_id}.${taken.action}`) === "third_party";
+      // WP-SECFIX32: ukjent eller ubekreftet utfall merkes i svaret (kortet sier «utfallet er ukjent», aldri «stoppet»).
+      const unconfirmed = isUnconfirmedWrite(result, deps.executive.gateway, taken.tool_id, taken.action);
       return json(res, result.ok ? 200 : 409, {
-        ok: result.ok, data: { confirmation_id: id, decision, executed: true, tool: `${taken.tool_id}.${taken.action}`, result: stored, ...(showResult ? { show_result: true } : {}) }
+        ok: result.ok, data: { confirmation_id: id, decision, executed: true, tool: `${taken.tool_id}.${taken.action}`, result: stored, ...(showResult ? { show_result: true } : {}), ...(unconfirmed ? { outcome_unconfirmed: true } : {}) }
       });
     }
     const ok = await deps.confirmations.decide(resolved.identity, id, decision);

@@ -10,8 +10,8 @@ import { OWNER, TENANT_A, TENANT_B, identity, startG4Db, type G4Db } from "./sup
  * WP-G4b fiks-runde 1, K5-hull fra review A (LOW-1) og mutant M58:
  *  - FIX-4b / M58: grensene for natten er [start, slutt): akkurat START teller, akkurat SLUTT teller IKKE (`opened_at < slutt`, ikke `<=`).
  *  - FIX-11 (i): ved samtidige `deliver` for samme natt faar KUN den som faktisk sendte `sent` (ellers over-teller loepernes `morning_summaries`); de som taper kappløpet faar `already_sent`. Ett transportkall.
- *  - FIX-11 (ii): en ren transportfeil paa klasse B (ECONNRESET) er IKKE et ukjent utfall for gatewayen: ledgeren staar som `failed`, og et nytt tikk sender paa nytt (maks ett ekstra sammendrag; lavrisiko, dokumentert).
- *    Krasj (`reserved`) og gateway-tidsavbrudd (`unverified`) sendes derimot ALDRI paa nytt. Testene pinner baade det som gjelder og det som ikke gjelder.
+ *  - FIX-11 (ii) (endret av WP-SECFIX32): et brudd etter sending er et ukjent utfall (ledger `unverified`), og det sendes ALDRI paa nytt; bare naar ingenting ble sendt (tilkobling nektet) staar raden `failed` og et nytt tikk sender.
+ *    Krasj (`reserved`) og gateway-tidsavbrudd (`unverified`) sendes ALDRI paa nytt. Testene pinner baade det som gjelder og det som ikke gjelder.
  */
 const at = (iso: string): number => Date.parse(iso);
 const MORNING = at("2026-11-20T06:05:00.000Z");
@@ -108,15 +108,29 @@ describe("FIX-11 (i): samtidige deliver for samme natt - nøyaktig ett `sent`, e
 describe("FIX-11 (ii): hva som sendes paa nytt og hva som ALDRI sendes paa nytt (ærlig, pinnet)", () => {
   const swap = (gateway: ReturnType<G4Db["newGateway"]>["gateway"], over: Partial<ToolDefinition>) => gateway.register({ ...gateway.get("telegram", "notify")!, ...over } as ToolDefinition);
 
-  it("ren transportfeil (ECONNRESET) paa klasse B: ledger `failed`, neste tikk sender paa nytt (ETT ekstra forsoek; dokumentert begrensning, ikke et ukjent utfall for gatewayen)", async () => {
+  // WP-SECFIX32: et brudd etter sending er et ukjent utfall også på klasse B (meldingen kan være sendt): ledgeren står `unverified`, og den sendes aldri på nytt av seg selv.
+  it("ren transportfeil (ECONNRESET) paa klasse B = ukjent utfall: ledger `unverified`, sendes ALDRI paa nytt", async () => {
     await setQuiet();
     await heldRow("econn");
     const { gateway } = db.newGateway();
     let calls = 0;
     swap(gateway, { transport: { async invoke(): Promise<{ external_id?: string; data?: JsonValue }> { calls += 1; throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }); } } as ToolTransport });
     expect((await svc().deliver(TENANT_A, "home", gateway, id(), MORNING)).status).toBe("failed");
+    expect(await ledger()).toEqual([{ status: "unverified" }]);
+    swap(gateway, { transport: { async invoke(): Promise<{ external_id?: string; data?: JsonValue }> { calls += 1; return { external_id: "ok-1" }; } } as ToolTransport });
+    expect((await svc().deliver(TENANT_A, "home", gateway, id(), MORNING + 60_000)).status).toBe("already_sent");
+    expect(calls).toBe(1);
+    expect(await ledger()).toEqual([{ status: "unverified" }]);
+  });
+
+  it("tilkobling nektet (ingenting sendt): ledger `failed`, neste tikk sender paa nytt", async () => {
+    await setQuiet();
+    await heldRow("refused");
+    const { gateway } = db.newGateway();
+    let calls = 0;
+    swap(gateway, { transport: { async invoke(): Promise<{ external_id?: string; data?: JsonValue }> { calls += 1; throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) }); } } as ToolTransport });
+    expect((await svc().deliver(TENANT_A, "home", gateway, id(), MORNING)).status).toBe("failed");
     expect(await ledger()).toEqual([{ status: "failed" }]);
-    // transporten er frisk igjen: neste tikk sender (og kun det)
     swap(gateway, { transport: { async invoke(): Promise<{ external_id?: string; data?: JsonValue }> { calls += 1; return { external_id: "ok-1" }; } } as ToolTransport });
     expect((await svc().deliver(TENANT_A, "home", gateway, id(), MORNING + 60_000)).status).toBe("sent");
     expect(calls).toBe(2);

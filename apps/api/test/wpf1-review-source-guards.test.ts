@@ -62,7 +62,7 @@ function findings(source: string): string[] {
   if (last === undefined || !ts.isSpreadAssignment(last) || !isWiring(last.expression)) out.push(`siste opsjon er ikke ...${WIRING}(...)`);
   for (const property of options.properties) {
     const name = property.name !== undefined && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) ? property.name.text : undefined;
-    if (name === "classDPipeline" || name === "credentialBinding") out.push(`${name} settes utenom ${WIRING}`);
+    if (name === "classDPipeline" || name === "credentialBinding" || name === "ledgerReservationBinding") out.push(`${name} settes utenom ${WIRING}`);
   }
   return out;
 }
@@ -74,7 +74,7 @@ describe("produksjonsgatewayen i api og worker bygges alltid med klasse D-pipeli
     expect(options.credentialBinding.owner_person_id).toBe("p-eier");
     expect(options.credentialBinding.owner_tenants).toEqual(["t-a", "t-b"]);
     expect([...options.credentialBinding.internalRefs]).toEqual([BUSINESS_INTERNAL_CREDENTIAL_REF]);
-    expect(Object.keys(options).sort()).toEqual(["classDPipeline", "credentialBinding"]);
+    expect(Object.keys(options).sort()).toEqual(["classDPipeline", "credentialBinding", "ledgerReservationBinding"]);
     expect(securityGatewayOptions({ classD: { approvalSummary: true }, owner_person_id: "p", owner_tenants: [] }).classDPipeline).toEqual({ enforce: true, approvalSummary: true });
     // inndata kan aldri slå av `enforce`, uansett hva den bærer
     expect(securityGatewayOptions({ classD: { enforce: false } as never, owner_person_id: "p", owner_tenants: [] }).classDPipeline).toEqual({ enforce: true });

@@ -224,6 +224,7 @@
   <a href="#sec-attention">Oppmerksomhet <span class="n" data-count="attention">–</span></a>
   <a href="#sec-control">Kontroll</a>
   <a href="#sec-confirmations">Bekreftelser <span class="n" data-count="confirmations">–</span></a>
+  <a href="#sec-unresolved">Uavklart <span class="n" data-count="unresolved">–</span></a>
   <a href="#sec-memory">Minne <span class="n" data-count="proposals">–</span></a>
   <a href="#sec-connectors">Integrasjoner <span class="n" data-count="connectors">–</span></a>
   <a href="#sec-runrate">Kostnad</a>
@@ -304,6 +305,16 @@
     <div class="body">
       <div id="confirmations"><p class="empty">Laster …</p></div>
       <div class="action-result" id="confirmations-result"></div>
+    </div>
+  </section>
+
+  <section id="sec-unresolved" data-section="unresolved">
+    <!-- WP-SECFIX32: skrivinger med uavklart utfall (tool-ledger-køen, `/tool-ledger/queue|resolve`). Eieren sjekker hos tjenesten og avgjør. -->
+    <h2><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 9 6 6 6-6"/></svg>Uavklarte handlinger <span class="n" data-count="unresolved">–</span></h2>
+    <div class="body">
+      <p class="meta">Utfallet av disse skrivingene er ukjent eller ubekreftet. Sjekk i tjenesten om endringen skjedde, og velg så. Et likt forsøk kan være sperret til det er gjort.</p>
+      <div id="unresolved"><p class="empty">Laster …</p></div>
+      <div class="action-result" id="unresolved-result"></div>
     </div>
   </section>
 
@@ -523,7 +534,7 @@
    * funksjonene under allerede får - ingen nye spørringer, ingen ny backend. Sendes til skallet (command.html) via
    * postMessage med eksplisitt origin (samme origin, aldri "*").
    */
-  const summary = { attention: null, confirmations: null, proposals: null, connectors_total: null, connectors_configured: null, failing: 0, kill_switch: null, finance_kill_switch: undefined };
+  const summary = { attention: null, confirmations: null, unresolved: null, proposals: null, connectors_total: null, connectors_configured: null, failing: 0, kill_switch: null, finance_kill_switch: undefined };
   const inShell = window.parent !== window;
   function setCount(key, value, hot) {
     document.querySelectorAll('[data-count="' + key + '"]').forEach((el) => {
@@ -542,6 +553,7 @@
     setTile("tile-attention", (summary.attention || 0) > 0 ? "hot" : summary.attention === 0 ? "ok" : "");
     setCount("confirmations", summary.confirmations, (summary.confirmations || 0) > 0);
     setTile("tile-confirmations", (summary.confirmations || 0) > 0 ? "warn" : summary.confirmations === 0 ? "ok" : "");
+    setCount("unresolved", summary.unresolved, (summary.unresolved || 0) > 0);
     setCount("proposals", summary.proposals, false);
     setTile("tile-proposals", (summary.proposals || 0) > 0 ? "warn" : summary.proposals === 0 ? "ok" : "");
     const connectorsText = summary.connectors_total === null ? null : summary.connectors_configured + "/" + summary.connectors_total;
@@ -722,9 +734,11 @@
     return err;
   }
   function failureText(err, prefix) {
-    return err.unconfirmed
-      ? "Utfall ukjent: handlingen kan være utført. Kontroller tilstanden før du prøver igjen. (" + err.message + ")"
-      : (prefix === undefined ? "Feil: " : prefix) + err.message;
+    if (!err.unconfirmed) return (prefix === undefined ? "Feil: " : prefix) + err.message;
+    const what = /postcondition_mismatch/.test(err.message)
+      ? "Kontrollen viser at endringen ikke ble slik den skulle: sjekk tilstanden før du prøver igjen. ("
+      : "Utfall ukjent: handlingen kan være utført. Kontroller tilstanden før du prøver igjen. (";
+    return what + err.message + ") Et likt forsøk kan være sperret til det er avklart under «Uavklarte handlinger» i dashbordet.";
   }
 
   /** D-199: kun de tre LESE-handlingene servertes /executive/query selv hvitelister. */
@@ -1867,6 +1881,104 @@
       .catch((err) => { memoryProposalsResultEl.textContent = failureText(err); btn.disabled = false; });
   });
 
+  const unresolvedEl = document.getElementById("unresolved");
+  const unresolvedResultEl = document.getElementById("unresolved-result");
+  const LEDGER_STATUS_TEXT = { reserved: "startet, men aldri fullført", unverified: "ubekreftet", unknown_outcome: "ukjent utfall", needs_resolution: "venter på avgjørelse" };
+
+  /** WP-SECFIX32: ledger-rutene tar feltene direkte sammen med grantet (ingen `action`/`parameters`). */
+  async function ledgerCall(path, fields) {
+    const active = await ensureGrant();
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(Object.assign({ grant_token: active.grant_token }, fields))
+    });
+    const body = await res.json().catch(() => ({}));
+    // Som for bekreftelser: klasse C/D krever en enhetssignert økt - ingenting er endret.
+    if (res.status === 403 && body.error === "step_up_required") return { step_up_required: true };
+    if (!res.ok || !body.ok) throw new Error(body.error || body.reason || String(res.status));
+    return body.data;
+  }
+
+  function ledgerLine(container, text) {
+    const line = document.createElement("div");
+    line.className = "meta";
+    line.textContent = text;
+    container.appendChild(line);
+  }
+
+  function buildUnresolvedCard(entry) {
+    const card = document.createElement("div");
+    card.className = "card";
+    const pill = document.createElement("span");
+    pill.className = "pill";
+    pill.textContent = entry.tool_id + "." + entry.action;
+    card.appendChild(pill);
+    const status = Object.hasOwn(LEDGER_STATUS_TEXT, entry.status) ? LEDGER_STATUS_TEXT[entry.status] : String(entry.status);
+    const what = /postcondition_mismatch/.test(entry.reason || "") ? "Kontrollen viste at endringen ikke ble slik den skulle" : "Status: " + status;
+    ledgerLine(card, what + " · " + entry.age_minutes + " min siden");
+    if (entry.external_id) ledgerLine(card, "Referanse hos tjenesten: " + entry.external_id);
+    ledgerLine(card, "Angre eller rette: " + entry.recovery);
+    for (const [resolution, label] of [["executed", "Jeg har sjekket: utført"], ["not_executed", "Jeg har sjekket: ikke utført"]]) {
+      const button = document.createElement("button");
+      button.className = "btn small";
+      button.setAttribute("data-ledger-resolution", resolution);
+      button.setAttribute("data-ledger-key", entry.idempotency_key);
+      button.setAttribute("data-ledger-what", entry.tool_id + "." + entry.action);
+      button.setAttribute("data-ledger-age", String(entry.age_minutes));
+      button.textContent = label;
+      card.appendChild(button);
+      card.appendChild(document.createTextNode(" "));
+    }
+    return card;
+  }
+
+  function renderUnresolved(data) {
+    const entries = data && Array.isArray(data.entries) ? data.entries : [];
+    summary.unresolved = data ? data.total : null;
+    updateSummary();
+    unresolvedEl.textContent = "";
+    if (entries.length === 0) {
+      ledgerLine(unresolvedEl, "Ingen uavklarte handlinger.");
+      return;
+    }
+    for (const entry of entries) unresolvedEl.appendChild(buildUnresolvedCard(entry));
+    if (data.total > entries.length) ledgerLine(unresolvedEl, "Viser " + entries.length + " av " + data.total + ". Avklar noen for å se resten.");
+  }
+
+  async function loadUnresolved() {
+    try {
+      renderUnresolved(await ledgerCall("/tool-ledger/queue", {}));
+    } catch (err) {
+      unresolvedEl.textContent = "Kunne ikke hente uavklarte handlinger: " + err.message;
+    }
+  }
+
+  unresolvedEl.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-ledger-resolution]");
+    if (!btn) return;
+    const resolution = btn.dataset.ledgerResolution;
+    // «Ikke utført» åpner for en ny kjøring og kan ikke angres: eieren bekrefter. Avbryt sender ingenting.
+    if (resolution === "not_executed" && !confirm("Merke " + btn.dataset.ledgerWhat + " (startet for " + btn.dataset.ledgerAge + " min siden) som ikke utført?\n\nDet kan ikke angres, og handlingen kan da kjøres på nytt.")) return;
+    btn.disabled = true;
+    unresolvedResultEl.textContent = "";
+    // Knappeteksten er eierens uttrykkelige bekreftelse på at tjenesten er sjekket.
+    ledgerCall("/tool-ledger/resolve", { idempotency_key: btn.dataset.ledgerKey, resolution, provider_checked: true })
+      .then((data) => {
+        if (data && data.step_up_required) {
+          unresolvedResultEl.textContent = "Avgjørelsen krever en enhetssignert økt fra web, desktop, api eller mobil. Ingenting er endret, og handlingen står fortsatt som uavklart.";
+          btn.disabled = false;
+          return;
+        }
+        unresolvedResultEl.textContent = resolution === "executed" ? "Avklart som utført." : "Avklart som ikke utført. Handlingen kan kjøres igjen.";
+        return loadUnresolved();
+      })
+      .catch((err) => {
+        unresolvedResultEl.textContent = err.message === "ledger_resolve_too_early" ? "Handlingen kan avgjøres først 10 minutter etter at den startet." : "Feil: " + err.message;
+        btn.disabled = false;
+      });
+  });
+
   const confirmationsEl = document.getElementById("confirmations");
   const confirmationsResultEl = document.getElementById("confirmations-result");
 
@@ -1885,9 +1997,9 @@
     if (res.status === 403 && body.error === "step_up_required") return { step_up_required: true };
     // WP-SECFIX31: kunne kortet ikke vise handlingen i sin helhet, godkjennes den aldri - ingenting er utført.
     if (res.status === 409 && body.error === "card_not_shown") return { card_not_shown: true };
-    // WP-SECFIX25: utført, men ubekreftet, skal nå frem som «utfall ukjent», ikke som en generell feil.
+    // WP-SECFIX25/32: utført, men ubekreftet (også tidsavbrudd: serveren merker `outcome_unconfirmed`), skal nå frem som «utfall ukjent», ikke som en generell feil.
     const outcome = body.data && body.data.executed === true && body.data.result;
-    if (outcome && /^postcondition_unverified|outcome_unknown/.test(outcome.reason || "")) return body.data;
+    if (outcome && (body.data.outcome_unconfirmed === true || /^postcondition_unverified|outcome_unknown/.test(outcome.reason || ""))) return body.data;
     if (!res.ok || !body.ok) throw new Error(action + ": " + (body.reason || body.error || res.status));
     return body.data;
   }
@@ -2049,10 +2161,14 @@
           return loadConfirmations();
         }
         const r = (data && data.result) || {};
-        // WP-SECFIX25: et ubekreftet utfall betyr at handlingen kan være utført - aldri «feilet».
-        confirmationsResultEl.textContent = r.ok === false
-          ? (/^postcondition_unverified|outcome_unknown/.test(r.reason || "") ? "Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen: " : "Godkjent, men utførelsen feilet: ") + (r.reason || "ukjent")
-          : "Godkjent og utført" + (data && data.tool ? " (" + data.tool + ")" : "") + (r.external_id ? " · ref " + r.external_id : "") + ".";
+        // WP-SECFIX25: et ubekreftet utfall betyr at handlingen kan være utført - aldri «feilet». Et avvik etter kontrollen er aldri «utført».
+        const hint = ". Et likt forsøk kan være sperret til det er avklart under «Uavklarte handlinger» i dashbordet.";
+        const mismatch = /postcondition_mismatch/.test(r.reason || "");
+        const unknown = (data && data.outcome_unconfirmed === true) || /^postcondition_unverified|outcome_unknown/.test(r.reason || "");
+        if (r.ok === false && mismatch) confirmationsResultEl.textContent = "Godkjent, men kontrollen viser at endringen ikke ble slik den skulle. Sjekk i tjenesten før du prøver igjen: " + r.reason + hint;
+        else if (r.ok === false && unknown) confirmationsResultEl.textContent = "Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen: " + (r.reason || "ukjent") + hint;
+        else if (r.ok === false) confirmationsResultEl.textContent = "Godkjent, men utførelsen feilet: " + (r.reason || "ukjent");
+        else confirmationsResultEl.textContent = "Godkjent og utført" + (data && data.tool ? " (" + data.tool + ")" : "") + (r.external_id ? " · ref " + r.external_id : "") + ".";
         // WP-SECFIX29: resultatet av et godkjent oppslag hos en tredjepart vises til eieren.
         if (r.ok !== false && data && data.show_result === true) showReadResult(confirmationsResultEl, r.data);
         return loadConfirmations();
@@ -2153,6 +2269,7 @@
       updatedEl.textContent = "oppdatert " + new Date().toLocaleTimeString("nb-NO", { hour: "2-digit", minute: "2-digit" }) + " · auto hvert minutt";
       void loadMemoryProposals();
       void loadConfirmations();
+      void loadUnresolved();
       void loadRunRate();
       void loadValue();
     } catch (err) {

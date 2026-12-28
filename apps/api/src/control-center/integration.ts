@@ -151,7 +151,8 @@ export function classifyFailureReason(reason: string | null | undefined): Failur
   if (/(?<!\d)40[13](?!\d)|unauthor|forbidden|(?<![a-z])auth|invalid[_ -]?(grant|token|credential|api[_ -]?key)|expired|token[_ -]?(revoked|invalid)/.test(r)) return "auth";
   if (/(?<!\d)429(?!\d)|rate[_ -]?limit|too many requests|quota/.test(r)) return "rate_limit";
   if (/timeout|timed[_ -]?out|(?<![a-z])aborted?(?![a-z])/.test(r)) return "timeout";
-  if (/(?<!\d)5\d\d(?!\d)|econn|enotfound|eai_again|fetch failed|socket|network|unavailable|bad gateway|(?<![a-z])dns(?![a-z])|certificate/.test(r)) return "network";
+  // `transport_reset` er gatewayens kode for et brudd etter sending (`outcome_unknown:transport_reset`) - fortsatt en nettverksfeil for tilkoblingens helse.
+  if (/(?<!\d)5\d\d(?!\d)|econn|enotfound|eai_again|fetch failed|socket|network|transport_reset|unavailable|bad gateway|(?<![a-z])dns(?![a-z])|certificate/.test(r)) return "network";
   return "other";
 }
 

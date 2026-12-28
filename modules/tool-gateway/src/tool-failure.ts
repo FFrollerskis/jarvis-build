@@ -1,4 +1,5 @@
-import { FINANCE_WITHHELD_REASON, isUnknownOutcomeReason } from "./gateway.ts";
+import { LOGIN_TIMEOUT_REASON } from "./auth-step.ts";
+import { FINANCE_WITHHELD_REASON, isUnconfirmedOutcomeReason, isUnknownOutcomeReason } from "./gateway.ts";
 import { REDACTION_WRITEBACK_REASON } from "./overwrite-actions.ts";
 import { serviceLabel } from "./tool-catalog.ts";
 import type { Surface } from "./tool-manifest.ts";
@@ -16,6 +17,8 @@ export interface ToolFailureExplanation {
   retry: "never" | "later" | "with_corrected_parameters";
   /** Hvor problemet løses, når det er eierens sak. */
   fix_location?: "integrations_dashboard" | "owner_controls" | "owner_message";
+  /** WP-SECFIX32: skrivingen kan være utført (`unknown`), ble akseptert uten bekreftet resultat (`unverified`) eller kontrollen viste et annet resultat (`mismatch`). Den faste chat-teksten sier da aldri «ikke utført», og ved `mismatch` aldri «utført». */
+  outcome?: "unknown" | "unverified" | "mismatch";
 }
 
 export interface ToolFailureContext {
@@ -35,6 +38,10 @@ export interface ToolFailureContext {
    */
   read_only?: boolean;
 }
+
+/** WP-SECFIX32: etterkontrollen viste at endringen ikke ble slik den skulle (gatewayens `postcondition_mismatch` eller en transports egen `..._postcondition_mismatch`). */
+const MISMATCH = /(^|[:_ ])postcondition_mismatch($|:)/;
+const UNRESOLVED_HINT = " Står den under «Uavklarte handlinger» i dashbordet, skal den avklares der: et likt forsøk kan være sperret til det er gjort.";
 
 const label = (ctx: ToolFailureContext) => (ctx.tool_id ? serviceLabel(ctx.tool_id) : "tjenesten");
 /** HTTP-status i en transportfeil (`jira_http_401`, `HTTP 404`, `status=429`) - `\b` virker ikke rundt understrek. */
@@ -59,6 +66,9 @@ function explainTransportError(detail: string, ctx: ToolFailureContext): ToolFai
       message: `${svc} mangler en innstilling (${detail}). Si til Tobias at han kan fylle den inn under Integrasjoner i dashbordet.`,
       retry: "never", fix_location: "integrations_dashboard"
     };
+  }
+  if (detail === LOGIN_TIMEOUT_REASON) {
+    return { message: `Innloggingen mot ${svc} svarte ikke i tide, så ingenting ble sendt. Si det kort til eieren og foreslå å prøve igjen senere - ikke i denne turen.`, retry: "later" };
   }
   if (hasStatus(detail, "401|403") || /unauthori[sz]ed|forbidden|invalid[_ ]token|token[_ ]expired|auth/i.test(detail)) {
     return {
@@ -254,13 +264,23 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
   }
   // WP-K (uavhengig delta-review L-1): UKJENT utfall (gateway-tidsavbrudd, `outcome_unknown:...`, rad som står reservert) er IKKE en vanlig feil. Tidligere falt `tool_failed:tool_timeout` og `tool_failed:outcome_unknown:...`
   // gjennom til `explainTransportError` («prøv igjen senere»), mens `postcondition_*` ga «ikke kjør på nytt»: modellen ble bedt om å gjenta en ikke-idempotent handling som KAN ha gått gjennom. Samme råd som ved uverifisert utfall.
-  if (ctx.read_only !== true && isUnknownOutcomeReason(category)) {
+  // WP-SECFIX32: også pakkede former (en ytre wrapper rundt et tidsavbrudd) er ukjent; `postcondition_*` uten ukjent-form (akseptert, ikke bekreftet) har sin egen gren under.
+  if (ctx.read_only !== true && MISMATCH.test(category)) {
+    return {
+      message: `${svc}${act}: kontrollen etterpå viser at endringen ikke ble slik den skulle (postcondition_mismatch). Den skal ikke regnes som utført. Si det ærlig til eieren og be om en sjekk i tjenesten; ikke kjør handlingen på nytt.${UNRESOLVED_HINT}`,
+      retry: "never", outcome: "mismatch"
+    };
+  }
+  if (ctx.read_only !== true && (isUnknownOutcomeReason(category) || (isUnconfirmedOutcomeReason(category) && !category.startsWith("postcondition_")))) {
     // Kategorien kan bære en kort transportkode (aldri leverandørtekst): linjeskift/kontrolltegn fjernes og lengden kuttes, så den aldri kan forfalske linjer i forklaringen til modellen.
     // eslint-disable-next-line no-control-regex
     const code = category.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 100);
+    // Et sperret gjentak (samme skriving, forrige utfall uavklart): eieren får vite hvor sperren avklares.
+    const blocked = category === "execution_in_flight_or_outcome_unknown" || category.startsWith("postcondition_unverified:tool_timeout");
     return {
-      message: `${svc}${act}: utfallet er UKJENT (${code}) - handlingen KAN ha blitt utført hos tjenesten selv om svaret uteble eller ikke kunne leses. Si det ærlig til Tobias og be ham sjekke i tjenesten; ikke kjør handlingen på nytt.`,
-      retry: "never"
+      message: `${svc}${act}: utfallet er UKJENT (${code}) - handlingen KAN ha blitt utført hos tjenesten selv om svaret uteble eller ikke kunne leses. Si det ærlig til Tobias og be ham sjekke i tjenesten; ikke kjør handlingen på nytt.`
+        + (blocked ? " Et likt nytt forsøk er sperret til utfallet er avklart under «Uavklarte handlinger» i dashbordet." : UNRESOLVED_HINT),
+      retry: "never", outcome: "unknown"
     };
   }
   if (category.startsWith("tool_failed:")) return explainTransportError(category.slice("tool_failed:".length), ctx);
@@ -285,8 +305,8 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
   }
   if (category.startsWith("postcondition")) {
     return {
-      message: `${svc}${act} ble utført, men resultatet kunne ikke verifiseres etterpå (${category}). Si det ærlig til Tobias og be ham sjekke i tjenesten - ikke kjør handlingen på nytt.`,
-      retry: "never"
+      message: `${svc}${act} ble utført, men resultatet kunne ikke verifiseres etterpå (${category}). Si det ærlig til Tobias og be ham sjekke i tjenesten - ikke kjør handlingen på nytt.${ctx.read_only !== true ? UNRESOLVED_HINT : ""}`,
+      retry: "never", ...(ctx.read_only !== true ? { outcome: "unverified" as const } : {})
     };
   }
   if (/kill_switch|paused|halt/i.test(category)) {
