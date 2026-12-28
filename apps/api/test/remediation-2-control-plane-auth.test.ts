@@ -541,12 +541,39 @@ describe("H2: WP-P3 K4 (JARVIS-094) - /infra/status viser frosne connectorer fra
     return { controls, reads: () => reads };
   }
   const statusAs = async (subject: typeof SUBJECT_A | typeof SUBJECT_B | typeof SUBJECT_M, device: string) => post("/infra/status", { grant_token: await mintGrant(baseUrl, subject, keys[device]!) });
+  // WP-SYSFIX1: verktøyhelsen er også en eier-opplysning og strykes her sammen med fryseregisteret (egen test under).
   const withoutRegistry = (body: Record<string, unknown>): Record<string, unknown> => {
     const copy = { ...body };
     delete copy["frozen_connectors"];
     delete copy["frozen_connectors_readable"];
+    delete copy["connector_health"];
+    delete copy["connector_health_readable"];
     return copy;
   };
+
+  it("verktøyhelsen (`connector_health`) vises kun for den suverene eieren: en annen person, eieren av en annen bedriftstenant og eieren i en tenant uten eiermyndighet får `{}` og readable=false", async () => {
+    const health = incidentsDeps.gateway!.health;
+    health.set("github", { state: "healthy", at: "2026-01-01T00:00:00.000Z" });
+    health.set("finance_neonomics", { state: "unavailable", at: "2026-01-01T00:00:00.000Z", detail: "SYSFIX1-DETALJ" });
+    try {
+      const asOwner = await statusAs(SUBJECT_A, "cp-dev-a");
+      expect(asOwner.body["connector_health_readable"]).toBe(true);
+      expect(Object.keys(asOwner.body["connector_health"] as object).sort()).toEqual(["finance_neonomics", "github"]);
+      for (const [who, subject, device] of [["annen person", SUBJECT_M, "cp-dev-m"], ["eier av en annen bedriftstenant", SUBJECT_B, "cp-dev-b"]] as const) {
+        const other = await statusAs(subject, device);
+        expect(other.status, who).toBe(200);
+        expect(other.body, who).toMatchObject({ connector_health: {}, connector_health_readable: false });
+        expect(JSON.stringify(other.body), who).not.toMatch(/finance_neonomics|github|SYSFIX1-DETALJ/);
+      }
+      apiDeps.ownerGate = ownerPredicate({ owner_person_id: "person-cp-a", owner_tenants: ["tenant-cp-annen"] });
+      expect((await statusAs(SUBJECT_A, "cp-dev-a")).body).toMatchObject({ connector_health: {}, connector_health_readable: false });
+      delete apiDeps.ownerGate;
+      expect((await statusAs(SUBJECT_A, "cp-dev-a")).body).toMatchObject({ connector_health: {}, connector_health_readable: false });
+    } finally {
+      health.delete("github");
+      health.delete("finance_neonomics");
+    }
+  });
 
   it("eieren ser ALLE (sortert, inkl. finans- og `model:`-id-er); en annen grant-innehaver i eierens tenant får [] + readable=false, registeret leses ikke for vedkommende, og resten av svaret er IDENTISK", async () => {
     await cleanup();
@@ -699,7 +726,7 @@ describe("H3: WP-S1 (JARVIS-111) - /infra/status viser modusen for kanalbinding 
     const asMember = await statusAs(SUBJECT_M, "cp-dev-m");
     expect(asMember.status).toBe(200);
     expect("stepup_binding" in asMember.body).toBe(false);
-    const strip = (b: Record<string, unknown>): Record<string, unknown> => { const c = { ...b }; delete c["stepup_binding"]; delete c["frozen_connectors"]; delete c["frozen_connectors_readable"]; return c; };
+    const strip = (b: Record<string, unknown>): Record<string, unknown> => { const c = { ...b }; for (const k of ["stepup_binding", "frozen_connectors", "frozen_connectors_readable", "connector_health", "connector_health_readable"]) delete c[k]; return c; };
     expect(strip(asMember.body)).toEqual(strip(asOwner.body));
   });
 

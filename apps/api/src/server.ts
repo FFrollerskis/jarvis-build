@@ -3012,7 +3012,9 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         infra_mode_shared_readable: infra.shared_readable,
         // false = en innstramming gjelder KUN denne prosessen (f.eks. en pause som ikke fikk lagret) eller den delte modusen kan ikke leses: workeren er da ikke nødvendigvis stanset.
         infra_mode_in_sync: infra.in_sync,
-        connector_health: Object.fromEntries(gateway.health),
+        // WP-SYSFIX1: verktøyhelsen (navn, tilstand og detalj per tilkobling) er en eier-opplysning, som fryselisten under: kun for den suverene eieren; alle andre får `{}` og readable=false.
+        connector_health: isOwner ? Object.fromEntries(gateway.health) : {},
+        connector_health_readable: isOwner,
         // gateway.health er PER PROSESS (denne API-prosessen): workerens helse sees ikke her (JARVIS-025-resten er DEFERRED).
         connector_health_scope: "api_process",
         frozen_connectors: frozen,
