@@ -152,6 +152,7 @@ describe(`${flow.id} authority v2: signert godkjenning gjennom ekte api-prosess,
     apis = { observe, enforce };
     owner = system.db.owner;
     tenantB = await system.db.addTenant("b");
+    await system.db.allowPayouts(owner.tenantId); // WP-SECFIX28: refusjonene er utbetalinger og krever eierens dagsgrense
 
     const first = await OwnerDevice.enroll({ baseUrl: apis.observe.baseUrl, db: system.db, tenant: owner, deviceId: "dev-mc04-web", kind: "web_browser" });
     web.observe = first;

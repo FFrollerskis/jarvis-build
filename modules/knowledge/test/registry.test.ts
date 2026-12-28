@@ -123,7 +123,7 @@ describe("KnowledgeSourceRegistry - config/tenant-binding (ingen DB nødvendig)"
 
   it("build() av email_attachment-config UTEN injisert ToolGateway/identity/ocr kaster eksplisitt (UA-2 P1B-A - 'ocr' er et TREDJE påkrevd avhengighet, ikke bare to som Drive/GitHub)", () => {
     const registry = new KnowledgeSourceRegistry([
-      { source_type: "email_attachment", tenant_id: "t1", memory_space_id: "personal", source_instance_id: "email1", account: "post@tsworkflow.com" }
+      { source_type: "email_attachment", tenant_id: "t1", memory_space_id: "personal", source_instance_id: "email1", account: "konto@example.test" }
     ]);
     expect(() => registry.build("t1", "personal", "email1")).toThrow("email_attachment_source_requires_tool_gateway_identity_and_ocr");
   });
@@ -206,7 +206,7 @@ describe("KnowledgeSourceRegistry - github-fabrikk med ekte ToolGateway (Postgre
     const emailTransport = new FakeTransport((action, parameters) => {
       if (action === "list_messages") {
         capturedMax = parameters["max"];
-        return { data: { messages: [{ id: "m1", thread: "t1", from: "a@b.no", subject: "Hei", at: "2026-08-16T00:00:00Z", body_text: "innhold", attachments: [], account: "post@tsworkflow.com" }] } };
+        return { data: { messages: [{ id: "m1", thread: "t1", from: "a@b.no", subject: "Hei", at: "2026-08-16T00:00:00Z", body_text: "innhold", attachments: [], account: "konto@example.test" }] } };
       }
       throw new Error(`uventet action: ${action}`);
     });
@@ -217,7 +217,7 @@ describe("KnowledgeSourceRegistry - github-fabrikk med ekte ToolGateway (Postgre
     };
 
     const registry = new KnowledgeSourceRegistry([
-      { source_type: "email_attachment", tenant_id: "tenant-reg-gh", memory_space_id: "project", source_instance_id: "email1", account: "post@tsworkflow.com", max: 7 }
+      { source_type: "email_attachment", tenant_id: "tenant-reg-gh", memory_space_id: "project", source_instance_id: "email1", account: "konto@example.test", max: 7 }
     ]);
     const source = registry.build("tenant-reg-gh", "project", "email1", { toolGateway, identity, ocr: noopOcr });
     expect(source).toBeInstanceOf(EmailAttachmentKnowledgeSource);

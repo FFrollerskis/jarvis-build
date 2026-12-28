@@ -24,7 +24,7 @@
 //
 // HOST-FIX (2026-08-16, Tobias sin faktiske kjøring): Google avviste med
 // "Required parameter is missing: response_type" OG viste feil konto
-// (`henrik@ffskis.com`) - samtidig, fra SAMME root cause. Den genererte
+// (en annen innlogget Google-konto) - samtidig, fra SAMME root cause. Den genererte
 // autorisasjons-URL-en har ALLTID inneholdt `response_type=code` (bevist av
 // google-drive-reauth-lib.test.ts §B siden forrige runde) - feilen lå i
 // `openBrowser()` sin daværende Windows-vei: `cmd /c start "" <url>`.
@@ -88,8 +88,8 @@
 // Tobias sin FAKTISKE neste host-kjøring beviste at dette var feil design
 // for et KJENT ugyldig-klient-tilfelle: nettleseren åpnet Google OAuth
 // UMIDDELBART med den samme, allerede BEVIST inkompatible Web-klienten (§26
-// i ordren: samme "redirect_uri_mismatch" som HOST FIX #2 - kontoen som ble
-// vist, `post@tsworkflow.com`, bekrefter at OAuth-forsøket faktisk startet
+// i ordren: samme "redirect_uri_mismatch" som HOST FIX #2 - at kontoen ble
+// vist bekrefter at OAuth-forsøket faktisk startet
 // FØR noen Desktop-klient var på plass). Racet er derfor FJERNET (se HOST
 // FIX #4).
 //

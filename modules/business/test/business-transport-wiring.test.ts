@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
@@ -37,6 +37,10 @@ const delegateIdentity: IdentityContext = {
   session_id: "sess-delegate", device_id: "dev-delegate", channel: "api", auth_strength: "active",
   delegation_id: "deleg-1"
 };
+
+// WP-SECFIX28 (D-534 d): ingen innebygd Google-konto; transportveien bygger synktjenesten selv og leser kontoen fra miljøet.
+beforeAll(() => vi.stubEnv("JARVIS_GOOGLE_ACCOUNT", "konto@example.test"));
+afterAll(() => vi.unstubAllEnvs());
 
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-business-wiring-"));

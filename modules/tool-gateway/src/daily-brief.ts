@@ -223,6 +223,8 @@ export interface ChunkedDeliveryResult {
   ok: boolean;
   /** Antall deler som faktisk ble sendt før eventuell feil. */
   chunks_sent: number;
+  /** Satt KUN når gatewayen nektet fordi eierens legitimasjon ikke gjelder identiteten (D-377): en bevisst sperre, ikke en transportfeil. Kalleren avgjør om den er forventet. */
+  blocked?: "credential_not_bound_to_identity";
 }
 
 export async function deliverChunkedTextViaTelegramDetailed(
@@ -239,7 +241,7 @@ export async function deliverChunkedTextViaTelegramDetailed(
       parameters: { message: part },
       idempotency_key: `${idempotencyPrefix}-${offset}`
     });
-    if (!result.ok) return { ok: false, chunks_sent: chunksSent };
+    if (!result.ok) return { ok: false, chunks_sent: chunksSent, ...(result.reason === "credential_not_bound_to_identity" ? { blocked: "credential_not_bound_to_identity" as const } : {}) };
     chunksSent += 1;
   }
   return { ok: true, chunks_sent: chunksSent };

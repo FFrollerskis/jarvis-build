@@ -243,7 +243,7 @@ describe(`${flow.id} tilbakerulling: full til baseline på samme database`, () =
       return rows.length > 0 ? rows : undefined;
     }, 60_000, 2_000);
 
-    const jobs = await runDailyJobs(system, api);
+    const jobs = await runDailyJobs(system, api, runtime);
     expect(jobs.length, "de daglige jobbene har skrevet sine rader").toBeGreaterThan(5);
     await modelIdle(system);
   }, 240_000);

@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FileCheckpointSink } from "../../../core/src/audit-chain/file-sink.ts";
 import { freePort, type System } from "../../src/index.ts";
+import { osloDate, osloWeekday } from "../../src/scheduler.ts";
 
 /**
  * Kjøretidsverdiene profilen `full` ikke kan stå i filen (WP-SYSXX: XX-02, XX-03 og XX-04): FakeWorld-adresser, midlertidige mapper, porter og falske nøkler komponert i kjøretid.
@@ -24,6 +25,8 @@ export interface FullRuntime {
   /** Bedriftstenanten eieren har provisjonert med den ekte CLI-en (eieren er tenant-eier). */
   readonly orgTenantId: string;
   readonly telegramChatId: string;
+  /** Oslo-datoen de daglige jobbene kjøres for (`runDailyJobs`); ukesbriefen settes til denne ukedagen, så den prøves uansett hvilken dag flyten går. */
+  readonly jobsDay: string;
   readonly stripeWebhookSecret: string;
   readonly githubRepo: string;
   readonly kbDir: string;
@@ -91,6 +94,7 @@ export async function prepareFullRuntime(system: System, options: FullRuntimeOpt
   writeFileSync(backupStatus, JSON.stringify({ ok: true, finished_at: new Date().toISOString() }));
   const jobRelayPort = await freePort();
   const stripeWebhookSecret = `sys-whsig-${hex()}`;
+  const jobsDay = osloDate();
 
   const common: Record<string, string> = {
     OPENAI_API_KEY: `sys-oa-${hex()}`,
@@ -112,6 +116,7 @@ export async function prepareFullRuntime(system: System, options: FullRuntimeOpt
   const api: Record<string, string> = {
     ...common,
     JARVIS_BACKGROUND_YIELD_MAX_MS: "0",
+    JARVIS_BUSINESS_WEEKLY_BRIEF_WEEKDAY: String(osloWeekday(jobsDay)),
     JARVIS_SECEVENTS_RECIPIENT: telegramChatId,
     JARVIS_SECEVENTS_CREDENTIAL: `123456789:${hex(20)}`,
     JARVIS_SLACK_BOT_TOKEN: `sys-sl-${hex()}`,
@@ -145,5 +150,5 @@ export async function prepareFullRuntime(system: System, options: FullRuntimeOpt
   for (const env of [api, worker]) {
     for (const [name, value] of Object.entries(env)) if (/TOKEN|SECRET|API_KEY|CREDENTIAL|PEPPER|SOURCE_KEY/.test(name)) system.scanner.addCanary(name, value);
   }
-  return { api, worker, orgTenantId, telegramChatId, stripeWebhookSecret, githubRepo, kbDir, checkpointDir, jobRelayPort };
+  return { api, worker, orgTenantId, telegramChatId, jobsDay, stripeWebhookSecret, githubRepo, kbDir, checkpointDir, jobRelayPort };
 }

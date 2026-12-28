@@ -29,6 +29,7 @@ import {
   type NeonomicsTransactionPage,
   type InitiateNeonomicsPaymentInput
 } from "../src/neonomics-transport.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 
 /**
  * D-111 (UA-6 Slice 5): ekte Postgres/RLS-integrasjonsbevis for open-
@@ -132,6 +133,7 @@ beforeAll(async () => {
   await adminPool.query(
     `INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT_A}', 'Neo Svc A', 'business'), ('${TENANT_B}', 'Neo Svc B', 'business')`
   );
+  await seedPayoutCaps(adminPool, [TENANT_A, TENANT_B]); // WP-SECFIX28: utgående betalinger krever en dagsgrense
   await adminPool.query(`INSERT INTO people (person_id, display_name) VALUES ('person-neo-owner', 'Owner Neo')`);
   appPool = createPool({ host: "127.0.0.1", port: PORT, database: "jarvis_test", user: "jarvis_neo_svc_test", password: "pw2" });
 }, 240_000);

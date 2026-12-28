@@ -118,7 +118,8 @@ import {
   CONNECTOR_REGISTRY, FORBIDDEN_MODEL_TOOL_IDS, listConnectorStatus,
   CloudflareTransport, INFRA_GATED_TOOL_IDS, cloudControlToolDefinitions, parseCloudflareMutationZones,
   InfisicalTransport, LangfuseTransport, PostgresOpsTransport, parseInfisicalRotationIds, parsePostgresOpsConfig,
-  configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets
+  configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets,
+  warnIfGoogleAccountMissing
 } from "@jarvis/tool-gateway";
 import {
   BUSINESS_INTERNAL_CREDENTIAL_REF, BusinessEventSyncService, BusinessInternalSecretProvider, BusinessService, BusinessTransport, OpenLoopService, ProductUsageService,
@@ -1043,6 +1044,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   });
   const situationSignalsLog = situationSignals.describe();
   if (situationSignalsLog) console.log(JSON.stringify(situationSignalsLog));
+  // WP-SECFIX28 (D-534 d): ingen innebygd Google-adresse; uten `JARVIS_GOOGLE_ACCOUNT` er Gmail-/Kalender-veiene AV (varsles her, og feiler lukket ved bruk).
+  warnIfGoogleAccountMissing("api");
   for (const tool of personal.filterTools(firstWaveTools({
     email: new GmailTransport(), calendar: new GoogleCalendarTransport(),
     github: new GithubTransport(githubRateLimitController),
@@ -2096,7 +2099,9 @@ porter: se docs/RUNTIME_GATES.md`;
     if (!isWeeklyBriefDay(new Date(), "Europe/Oslo", envInt("JARVIS_BUSINESS_WEEKLY_BRIEF_WEEKDAY", 1, { min: 0, max: 7 }))) return;
     const result = await runBusinessWeeklyBriefForAllTenants(pool, toolGateway, (tenantId) => ({
       ...ownerIdentity, tenant_id: tenantId, memory_space_id: "business", session_id: `${ownerIdentity.session_id}-weekly-brief`
-    }));
+    }), "business", { ownerTenants });
+    // Bevisst sperre (D-377, Q-54): eieren er ikke suveren i tenanten, så eierens Telegram brukes ikke for den - en ærlig linje, ikke en feil som gjentas.
+    if (result.skipped.length > 0) console.log(JSON.stringify({ msg: "business_weekly_brief_skipped", skipped: result.skipped, hint: "JARVIS_OWNER_EXTRA_TENANTS" }));
     if (result.errors.length > 0) {
       console.error(JSON.stringify({ msg: "business_weekly_brief_failed", errors: result.errors }));
       // D-442: retry kjører hele sveipet på nytt og briefens idempotensnøkkel inneholder `generated_at` (ny per kjøring). Etter DELVIS levering (en tenant som fikk

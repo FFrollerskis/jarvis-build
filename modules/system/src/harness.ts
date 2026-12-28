@@ -48,8 +48,15 @@ const CONSTITUTION_UNSIGNED: StderrAllow = {
   reason: "JARVIS_ENV=dev uten signert konstitusjon; oppstarten melder dette som advarsel (stderr), og det er forventet"
 };
 
+/** WP-SECFIX28 (D-534 d): det finnes ingen innebygd Google-adresse, så en prosess uten `JARVIS_GOOGLE_ACCOUNT` varsler ved oppstart (Gmail/Kalender er AV). Baseline setter ingen konto. */
+const GOOGLE_ACCOUNT_UNSET: StderrAllow = {
+  msg: "google_account_not_configured",
+  match: { env: "JARVIS_GOOGLE_ACCOUNT" },
+  reason: "profil uten Google-konto: Gmail/Kalender er AV og oppstartsvarselet er forventet (D-534 d)"
+};
+
 const PROFILE_STDERR_ALLOW: Readonly<Record<string, readonly StderrAllow[]>> = {
-  baseline: [CONSTITUTION_UNSIGNED],
+  baseline: [CONSTITUTION_UNSIGNED, GOOGLE_ACCOUNT_UNSET],
   full: [
     CONSTITUTION_UNSIGNED,
     ...["JARVIS_GOOGLE_CLIENT_ID", "JARVIS_GOOGLE_CLIENT_SECRET"].map((ref) => ({

@@ -20,6 +20,7 @@ import {
   type StripeCredentials,
   type VippsCredentials
 } from "../src/index.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 import { FikenFake, Gate, StripeFake, VippsFake, http, timeoutError } from "./wpf1-fakes.ts";
 
 /**
@@ -52,6 +53,7 @@ beforeAll(async () => {
   await adminPool.query("CREATE ROLE jarvis_wpf1_dp LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS");
   await adminPool.query("GRANT jarvis_app TO jarvis_wpf1_dp");
   await adminPool.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}', 'WPF1 double-pay', 'business')`);
+  await seedPayoutCaps(adminPool, [TENANT]); // WP-SECFIX28: utgående betalinger krever en dagsgrense
   appPool = createPool({ ...base, user: "jarvis_wpf1_dp", password: "pw2" });
 }, 240_000);
 

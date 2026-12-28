@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { SETTLED_BY, dailyJobNames, osloDate, settleDailySchedulers, unsettledSchedulerRows } from "../../src/scheduler.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SETTLED_BY, dailyJobNames, osloDate, osloEvening, osloWeekday, settleDailySchedulers, unsettledSchedulerRows } from "../../src/scheduler.ts";
+import { runDailyJobs } from "../support/full-flow.ts";
 
 /**
  * Ferdigmarkeringen av api-ets daglige jobber (flyter som varer over et minutt bruker den, se scheduler.ts): navneuttrekket må treffe de ekte kildene (feil høyt, aldri en tom liste),
@@ -46,6 +47,69 @@ describe("osloDate", () => {
     expect(osloDate(new Date("2026-12-17T23:30:00Z"))).toBe("2026-12-18");
     expect(osloDate(new Date("2026-12-17T10:00:00Z"))).toBe("2026-12-17");
     expect(osloDate(new Date("2026-07-01T22:30:00Z"))).toBe("2026-07-02");
+  });
+});
+
+describe("osloEvening og osloWeekday (kjøretidspunktet for de daglige jobbene i flytene)", () => {
+  it("kl. 23 i Oslo på datoen, vinter og sommer, også på døgnene klokken stilles og ved nyttår", () => {
+    for (const [day, utc] of [["2026-12-28", "22:00"], ["2027-01-01", "22:00"], ["2027-03-28", "21:00"], ["2026-10-25", "22:00"], ["2027-07-15", "21:00"]] as const) {
+      const at = new Date(osloEvening(day));
+      expect(at.toISOString(), day).toBe(`${day}T${utc}:00.000Z`);
+      expect(osloDate(at), day).toBe(day);
+    }
+  });
+
+  it("ukedagen følger kalenderdatoen (0 = søndag), også ved nyttår", () => {
+    expect([osloWeekday("2026-12-28"), osloWeekday("2027-01-01"), osloWeekday("2027-01-03"), osloWeekday("2027-01-04")]).toEqual([1, 5, 0, 1]);
+  });
+});
+
+describe("runDailyJobs: datoen og klokken (midnatt mellom oppsett og jobbkjøring)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Kjører den ekte `runDailyJobs` mot stubbet api og database, med Oslo-klokken satt til `now`. Gir datoen radene ble lest for og forskyvningen api-et fikk. */
+  async function run(now: string, jobsDay: string): Promise<{ day: unknown; shift: number; total: number }> {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(now));
+    let total = 0;
+    const shifts: number[] = [];
+    const days: unknown[] = [];
+    const api = {
+      proc: {
+        shiftTime: async (ms: number): Promise<number> => {
+          total += ms;
+          if (ms !== 0) shifts.push(ms);
+          return total;
+        },
+        fireIntervals: async (): Promise<unknown> => ({ fired: 1, errors: 0, registered: 1 }),
+        allOutput: (): string => `{"msg":"business_weekly_brief_skipped","skipped":["tenant-org:owner_not_sovereign"]}`
+      }
+    };
+    const query = async (_sql: string, params: unknown[]): Promise<{ rows: unknown[] }> => {
+      days.push(params[0]);
+      return { rows: dailyJobNames().map((job_name) => ({ job_name, completed_at: new Date(), last_error: null })) };
+    };
+    await runDailyJobs({ db: { adminPool: { query } } } as never, api as never, { jobsDay, orgTenantId: "tenant-org" });
+    return { day: days[0], shift: shifts[0] ?? 0, total };
+  }
+
+  it("samme dag: kjører for jobsDay, fram til kl. 23, og stiller klokken tilbake etterpå", async () => {
+    expect(await run("2026-12-28T13:00:00+01:00", "2026-12-28")).toEqual({ day: "2026-12-28", shift: 10 * 3_600_000, total: 0 });
+  });
+
+  it("sent på kvelden: klokken skrus aldri bakover", async () => {
+    expect(await run("2026-12-28T23:30:00+01:00", "2026-12-28")).toEqual({ day: "2026-12-28", shift: 0, total: 0 });
+  });
+
+  it("døgnet har skiftet (eller nesten) siden oppsettet: samme ukedag en uke senere, fram i tid", async () => {
+    for (const now of ["2026-12-28T23:55:00+01:00", "2026-12-29T00:10:00+01:00"]) {
+      const result = await run(now, "2026-12-28");
+      expect(result, now).toEqual({ day: "2027-01-04", shift: osloEvening("2027-01-04") - new Date(now).getTime(), total: 0 });
+      expect(result.shift, now).toBeGreaterThan(0);
+      expect(osloWeekday("2027-01-04")).toBe(osloWeekday("2026-12-28"));
+    }
   });
 });
 

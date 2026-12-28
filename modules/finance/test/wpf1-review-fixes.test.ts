@@ -23,6 +23,7 @@ import {
   type StripeCredentials,
   type VippsCredentials
 } from "../src/index.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 import { FikenFake, Gate, StripeFake, VippsFake } from "./wpf1-fakes.ts";
 
 /**
@@ -74,6 +75,7 @@ beforeAll(async () => {
     INSERT INTO people (person_id, display_name) VALUES ('${OWNER}', 'Eier'), ('${GUEST}', 'Gjest');
     INSERT INTO person_tenants (person_id, tenant_id) VALUES ('${OWNER}', '${TENANT}'), ('${GUEST}', '${TENANT}');
   `);
+  await seedPayoutCaps(adminPool, [TENANT]); // WP-SECFIX28: utgående betalinger krever en dagsgrense
   // To SEPARATE pooler = to «prosesser» (hver sin tilkoblingsgruppe mot samme database).
   poolA = createPool({ ...base, user: "jarvis_wpf1_rev", password: "pw2" });
   poolB = createPool({ ...base, user: "jarvis_wpf1_rev", password: "pw2" });

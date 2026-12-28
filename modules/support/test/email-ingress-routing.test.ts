@@ -21,7 +21,7 @@ describe("P: ikke-support-e-post ignoreres deterministisk", () => {
 
   it("en melding til en IKKE-konfigurert adresse, paa en ukjent traad, oppretter INGEN ticket", async () => {
     const gateway = fakeGateway([
-      { id: "m1", thread: "t1", from: "kunde@eksempel.no", to: "salg@tsworkflow.com", subject: "Tilbud", at: new Date().toISOString() }
+      { id: "m1", thread: "t1", from: "kunde@eksempel.no", to: "salg@example.test", subject: "Tilbud", at: new Date().toISOString() }
     ]);
     const support = {
       hasTicketForThread: async () => false,
@@ -30,8 +30,8 @@ describe("P: ikke-support-e-post ignoreres deterministisk", () => {
       }
     } as unknown as SupportService;
     const business = { findContactsByEmail: async () => [] } as unknown as BusinessService;
-    process.env["JARVIS_SUPPORT_INBOX_EMAILS"] = "support@tsworkflow.com";
-    const emailService = new SupportEmailService(gateway, business, support, "post@tsworkflow.com");
+    process.env["JARVIS_SUPPORT_INBOX_EMAILS"] = "support@example.test";
+    const emailService = new SupportEmailService(gateway, business, support, "post@example.test");
     const stats = await emailService.ingestFromGmail(
       "tenant-x", "business",
       { person_id: "system", tenant_id: "tenant-x", memory_space_id: "business", session_id: "s", device_id: "d", channel: "api", auth_strength: "active" } as never
@@ -42,7 +42,7 @@ describe("P: ikke-support-e-post ignoreres deterministisk", () => {
 
   it("en melding TIL den konfigurerte support-innboksen ingesteres", async () => {
     const gateway = fakeGateway([
-      { id: "m2", thread: "t2", from: "kunde@eksempel.no", to: "support@tsworkflow.com", subject: "Hjelp", at: new Date().toISOString() }
+      { id: "m2", thread: "t2", from: "kunde@eksempel.no", to: "support@example.test", subject: "Hjelp", at: new Date().toISOString() }
     ]);
     let ingested = false;
     const support = {
@@ -53,7 +53,7 @@ describe("P: ikke-support-e-post ignoreres deterministisk", () => {
       }
     } as unknown as SupportService;
     const business = { findContactsByEmail: async () => [] } as unknown as BusinessService;
-    const emailService = new SupportEmailService(gateway, business, support, "post@tsworkflow.com", ["support@tsworkflow.com"]);
+    const emailService = new SupportEmailService(gateway, business, support, "post@example.test", ["support@example.test"]);
     const stats = await emailService.ingestFromGmail(
       "tenant-x", "business",
       { person_id: "system", tenant_id: "tenant-x", memory_space_id: "business", session_id: "s", device_id: "d", channel: "api", auth_strength: "active" } as never
@@ -65,7 +65,7 @@ describe("P: ikke-support-e-post ignoreres deterministisk", () => {
 
   it("en fortsettelse av en KJENT support-traad ingesteres selv om innboks-adressen ikke lenger er i to/cc", async () => {
     const gateway = fakeGateway([
-      { id: "m3", thread: "t-known", from: "kunde@eksempel.no", to: "agent@tsworkflow.com", subject: "Re: Hjelp", at: new Date().toISOString() }
+      { id: "m3", thread: "t-known", from: "kunde@eksempel.no", to: "agent@example.test", subject: "Re: Hjelp", at: new Date().toISOString() }
     ]);
     let ingested = false;
     const support = {
@@ -76,7 +76,7 @@ describe("P: ikke-support-e-post ignoreres deterministisk", () => {
       }
     } as unknown as SupportService;
     const business = { findContactsByEmail: async () => [] } as unknown as BusinessService;
-    const emailService = new SupportEmailService(gateway, business, support, "post@tsworkflow.com", ["support@tsworkflow.com"]);
+    const emailService = new SupportEmailService(gateway, business, support, "post@example.test", ["support@example.test"]);
     const stats = await emailService.ingestFromGmail(
       "tenant-x", "business",
       { person_id: "system", tenant_id: "tenant-x", memory_space_id: "business", session_id: "s", device_id: "d", channel: "api", auth_strength: "active" } as never

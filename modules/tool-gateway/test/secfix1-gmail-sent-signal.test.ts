@@ -41,7 +41,7 @@ describe("GmailTransport list_messages: sent-signalet", () => {
     queue.push(jsonResponse(200, message("m-inbox", ["INBOX", "UNREAD"])));
     queue.push(jsonResponse(200, message("m-nolabels", undefined)));
     queue.push(jsonResponse(200, message("m-both", ["INBOX", "SENT"])));
-    const result = await new GmailTransport().invoke("list_messages", { max: 10 }, "refresh-token");
+    const result = await new GmailTransport("konto@eksempel.test").invoke("list_messages", { max: 10 }, "refresh-token");
     const data = result.data as { messages: Array<{ id: string; sent: string }> };
     expect(Object.fromEntries(data.messages.map((m) => [m.id, m.sent]))).toEqual({ "m-sent": "true", "m-inbox": "false", "m-nolabels": "false", "m-both": "true" });
   });
@@ -49,7 +49,7 @@ describe("GmailTransport list_messages: sent-signalet", () => {
   it("From-headeren alene gir aldri sent === \"true\" (signalet kommer fra etiketten)", async () => {
     queue.push(jsonResponse(200, { messages: [{ id: "m-from-account" }] }));
     queue.push(jsonResponse(200, message("m-from-account", ["INBOX"])));
-    const result = await new GmailTransport().invoke("list_messages", { max: 10 }, "refresh-token");
+    const result = await new GmailTransport("konto@eksempel.test").invoke("list_messages", { max: 10 }, "refresh-token");
     const data = result.data as { messages: Array<{ from: string; sent: string }> };
     expect(data.messages[0]?.from).toBe("konto@eksempel.test");
     expect(data.messages[0]?.sent).toBe("false");
