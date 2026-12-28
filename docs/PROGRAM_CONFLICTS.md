@@ -393,12 +393,12 @@ HF5 eier kontinuitet, forpliktelser og påminnelser, samtale- og CRM-integrasjon
 - **Konflikt:** UA-3-regelen (D-71) forbyr en andre oppgave- og påminnelsesmotor, mens HF5 JX-3 (D-JX-04) beskriver en egen sannhetskilde for forpliktelser.
 - **Planer og §:** HF5 §1 og JX-3 (D-JX-04); D-71.
 - **Kanonisk eier (§24.1):** HF5 (JX eier forpliktelsessannheten).
-- **Komponenter og kontrakter:** `jx.commitments` (planned); `config/continuity/single-owner.json`; `modules/business/src/open-loop-service.ts`.
-- **Midlertidig oppførsel:** forpliktelsesmotoren (JX3a) eier tilstanden; `business_followups`, `business_open_loops`, `comms_meeting_commitments` og den gamle `commitments`-tabellen blir kilder og projeksjoner; D-71 er presisert i D-512; motoren blir eneste kandidatkilde for V2-push.
-- **Status:** `OPEN_LEAD`
-- **Merknad:** eierskapet er avgjort og vaktet (`modules/core/test/wpjx0-single-owner.test.ts`); det som er åpent er hvor tilstanden lagres (ny tabellfamilie anbefalt), og raden lukkes når lagringen er valgt og JX3a bygges.
-- **Referanse:** D-512, D-71; Q-107 pkt 2.
-- **Hvem avgjør:** lead under D-497 (`[lead-avgjort (D-497)]`).
+- **Komponenter og kontrakter:** `jx.commitments` (built_unwired); `modules/commitments`; `config/continuity/single-owner.json`; `modules/business/src/open-loop-service.ts`.
+- **Midlertidig oppførsel:** forpliktelsesmotoren (JX3a) eier tilstanden i en egen tabellfamilie (migrasjon 220, bygget ukoblet); `business_followups`, `business_open_loops`, `comms_meeting_commitments` og den gamle `commitments`-tabellen blir kilder og projeksjoner, og kildene kobles i del a2; D-71 er presisert i D-512; motoren blir eneste kandidatkilde for V2-push.
+- **Status:** `IMPLEMENTED_SAFE_DEFAULT`
+- **Merknad:** eierskapet er avgjort og vaktet (`modules/core/test/wpjx0-single-owner.test.ts`), lagringen er valgt (D-541) og første del bygget (D-592). Kildene er ikke koblet.
+- **Referanse:** D-512, D-71, D-541, D-592; Q-107 pkt 2; `modules/core/src/db/migrations/220_commitment_core.sql`, `modules/commitments/test/wpjx3a-schema-db.test.ts`.
+- **Hvem avgjør:** ingen åpen avgjørelse; lead vedlikeholder.
 
 #### PCF-5-04 · Kontrollsentre kun for eier mot flerbrukerflater (JX-2)
 
@@ -462,12 +462,12 @@ HF5 eier kontinuitet, forpliktelser og påminnelser, samtale- og CRM-integrasjon
 - **Konflikt:** HF5 §3.1 bruker `org_id`, mens repoet bruker `tenant_id` og `memory_space_id`; HF3 MC-1 er den som definerer begrepene. Nye tabeller risikerer omarbeid hvis de bygges på feil navn.
 - **Planer og §:** HF5 §3.1; HF3 MC-1.
 - **Kanonisk eier (§24.1):** HF3.
-- **Komponenter og kontrakter:** `jx.*` (planned, ingen tabeller ennå); `mc.schema-classification` (planned); sjekken `check:schema-classes`.
-- **Midlertidig oppførsel:** org ≡ tenant (samme sak som `PCF-3-03`); nye JX-tabeller bruker `tenant_id` og `memory_space_id`, ingen ny `org_id`-kolonne; kontrakten `ScopeRef` avviser `org_id` i dag.
-- **Status:** `DEFERRED`
-- **Merknad:** ingen JX-tabell finnes ennå, så regelen er festet i D-512 og i nabokontraktene, ikke i en JX-spesifikk vakt; den bindes når JX3a bygger den første tabellen.
-- **Referanse:** D-512, D-507, D-500; `packages/contracts/test/wpci0-building-blocks.test.ts`.
-- **Hvem avgjør:** lead i JX3a-pakken.
+- **Komponenter og kontrakter:** `jx.commitments` (built_unwired; tabellene i migrasjon 220, de øvrige `jx.*` har ingen tabeller); `mc.schema-classification` (planned); sjekken `check:schema-classes`.
+- **Midlertidig oppførsel:** org ≡ tenant (samme sak som `PCF-3-03`); JX-tabeller bruker `tenant_id` og `memory_space_id`, ingen ny `org_id`-kolonne; kontrakten `ScopeRef` avviser `org_id`.
+- **Status:** `IMPLEMENTED_SAFE_DEFAULT`
+- **Merknad:** forpliktelsestabellene (migrasjon 220, klassifisert `ORG_OWNED`) er de første JX-tabellene og følger regelen. Det finnes ingen egen vakt mot en `org_id`-kolonne i JX-tabeller; regelen er festet i D-512 og i nabokontraktene.
+- **Referanse:** D-512, D-507, D-500, D-592; `modules/core/src/db/migrations/220_commitment_core.sql`, `modules/commitments/test/wpjx3a-schema-db.test.ts`, `packages/contracts/test/wpci0-building-blocks.test.ts`.
+- **Hvem avgjør:** ingen åpen avgjørelse; lead vedlikeholder. Samme sak som `PCF-3-03`.
 
 ### 5.6 HF6 (12 rader)
 
@@ -607,15 +607,15 @@ HF6 er konfliktreglene (§24) og læringslaget (CI-0 til CI-11) i ett. Radnumren
 
 ## 6. Oppsummering (talt maskinelt)
 
-Tallene er talt av et skript over radene i §5 (kommandoene i §4 gir de samme tallene per status og per plan), ikke skrevet for hånd. Status per 2026-12-16.
+Tallene er talt av et skript over radene i §5 (kommandoene i §4 gir de samme tallene per status og per plan), ikke skrevet for hånd. Status per 2026-12-27.
 
 | Status | Antall |
 |---|---|
 | `RESOLVED_BY_ADOPTION` | 5 |
-| `IMPLEMENTED_SAFE_DEFAULT` | 12 |
+| `IMPLEMENTED_SAFE_DEFAULT` | 14 |
 | `OPEN_OWNER` | 13 |
-| `OPEN_LEAD` | 8 |
-| `DEFERRED` | 10 |
+| `OPEN_LEAD` | 7 |
+| `DEFERRED` | 9 |
 | **Sum** | **48** |
 
 | Plan | `RESOLVED_BY_ADOPTION` | `IMPLEMENTED_SAFE_DEFAULT` | `OPEN_OWNER` | `OPEN_LEAD` | `DEFERRED` | Sum |
@@ -624,9 +624,9 @@ Tallene er talt av et skript over radene i §5 (kommandoene i §4 gir de samme t
 | HF2 | 0 | 2 | 3 | 4 | 3 | 12 |
 | HF3 | 1 | 2 | 2 | 0 | 1 | 6 |
 | HF4 | 1 | 1 | 1 | 0 | 5 | 8 |
-| HF5 | 1 | 4 | 1 | 2 | 1 | 9 |
+| HF5 | 1 | 6 | 1 | 1 | 0 | 9 |
 | HF6 | 2 | 3 | 5 | 2 | 0 | 12 |
-| **Sum** | **5** | **12** | **13** | **8** | **10** | **48** |
+| **Sum** | **5** | **14** | **13** | **7** | **9** | **48** |
 
 **`OPEN_OWNER` (13 rader), gruppert som i Q-114.** Ingen av dem er avgjort; hver har en trygg standard som gjelder til eieren handler.
 
@@ -637,14 +637,14 @@ Tallene er talt av et skript over radene i §5 (kommandoene i §4 gir de samme t
 - Pkt 5, Domain Mastery (trading, sikkerhetsarbeid): `PCF-6-08`.
 - Pkt 6, fysisk handling, NAS, betaling og personvern: `PCF-2-09` (separat vert), `PCF-3-05` (hva NAS-en er i miljøene; Q-103 pkt 1), `PCF-5-08` (RPO og RTO; Q-107 pkt 4, Q-62), `PCF-6-07` (retensjonsvinduer; Q-99 pkt 1, Q-109 pkt 4).
 
-**`OPEN_LEAD` (8 rader).** Lead avgjør under D-497; eieren kan nedlegge veto: `PCF-2-04` (eierskap til EV-11-utfallslageret føres i indeksen), `PCF-2-08` (stagingstrategi), `PCF-2-10` (`JARVIS_EV_VERIFIED_GATES` mot evidensreferanser), `PCF-2-12` (etiketter for EV-22 og EV-23), `PCF-5-03` (lagring av forpliktelsestilstand; Q-107 pkt 2), `PCF-5-07` (flaggnavn før JX1b), `PCF-6-02` (erklæring av programindeksen; følger Q-115), `PCF-6-10` (holdout-utvidelse av EV-4 før CI-5).
+**`OPEN_LEAD` (7 rader).** Lead avgjør under D-497; eieren kan nedlegge veto: `PCF-2-04` (eierskap til EV-11-utfallslageret føres i indeksen), `PCF-2-08` (stagingstrategi), `PCF-2-10` (`JARVIS_EV_VERIFIED_GATES` mot evidensreferanser), `PCF-2-12` (etiketter for EV-22 og EV-23), `PCF-5-07` (flaggnavn før JX1b), `PCF-6-02` (erklæring av programindeksen; følger Q-115), `PCF-6-10` (holdout-utvidelse av EV-4 før CI-5).
 
-**`DEFERRED` (10 rader)** hører til navngitte pakker: EV-13-pakken (`PCF-2-03`), PG2 (`PCF-2-05`), MC-6b og EV-12 (`PCF-2-11`), MC-13 del b (`PCF-3-04`), EX3 (`PCF-4-02`), MC-E3 og MC-12 (`PCF-4-03`), MC-E1 (`PCF-4-04`), MC-9 (`PCF-4-06`), CI-11 (`PCF-4-07`) og JX3a (`PCF-5-09`).
+**`DEFERRED` (9 rader)** hører til navngitte pakker: EV-13-pakken (`PCF-2-03`), PG2 (`PCF-2-05`), MC-6b og EV-12 (`PCF-2-11`), MC-13 del b (`PCF-3-04`), EX3 (`PCF-4-02`), MC-E3 og MC-12 (`PCF-4-03`), MC-E1 (`PCF-4-04`), MC-9 (`PCF-4-06`) og CI-11 (`PCF-4-07`).
 
 Eierspørsmålene er samlet i Q-114; `guard.mode=enforce` og planenes tekst i repoet er Q-115.
 
 ## 7. Forbehold
 
-- Radene er avledet fra analysene av planene (utenfor repoet) og kontrollert mot `main` per 2026-12-16 ved filsøk og lesing av D-rader og Q-rader. Ingenting er kjørt mot NAS eller live, og `IMPLEMENTED_SAFE_DEFAULT` er ikke `VERIFIED` (ADR-001 §2.4).
+- Radene er avledet fra analysene av planene (utenfor repoet) og kontrollert mot `main` per 2026-12-16 ved filsøk og lesing av D-rader og Q-rader (PCF-5-03 og PCF-5-09 på nytt per 2026-12-27). Ingenting er kjørt mot NAS eller live, og `IMPLEMENTED_SAFE_DEFAULT` er ikke `VERIFIED` (ADR-001 §2.4).
 - Planteksten ligger utenfor det offentlige repoet; en kontroll av en rad mot planens ordlyd krever tilgang til tekstene (JARVIS-173, Q-115).
 - Registeret erstatter ingen regel og ingen D-beslutning (ADR-001 addendum 1 §7.6). En rad som blir lukket av en senere pakke oppdateres i samme PR som endringen.

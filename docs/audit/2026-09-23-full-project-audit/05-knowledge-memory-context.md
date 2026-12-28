@@ -82,7 +82,7 @@ Files read: **53 / 53** (knowledge 35: src 14, test 15, scripts 4, package/tscon
 - **P2 (spec §6.1/§6.8/§7.5)** — `MemoryWriter` never records raw input in `events`; no importance threshold requiring stronger source/human approval; `contextFor` has a fixed `limit: 5` and no token budget/summaries fallback. Unimplemented, undocumented as deferred.
 - **P2 (tests)** `email-sync-integration.test.ts:166-186` — Test "E: tenant/memory-space-isolasjon" asserts only `rows` is defined and that the row exists under the right tenant via **admin**; it never queries as another tenant/space. Vacuous for isolation.
 - **P2 (tests)** — No test covers: same `source_instance_id` in two spaces (A/sync P1), a DB error mid-sync (transaction abort), content &gt; tsvector limit, symlink directory cycle, MIME-spoofed attachment, `size_bytes` mismatch, GitHub pagination (transport's `read_issues` page handling — unverified), `timeref` against quarantined versions, re-add after `invalidate`, trusted update of a quarantined row.
-- **P3 (env)** `apps/api/src/worker-main.ts:494-497` — `JARVIS_TENANT_ID` (used for the email registry) is absent from `.env.example` (only mentioned in `RUNTIME_GATES.md:651`); `JARVIS_GOOGLE_ACCOUNT` default `post@tsworkflow.com` is hard-coded in source.
+- **P3 (env)** `apps/api/src/worker-main.ts:494-497` — `JARVIS_TENANT_ID` (used for the email registry) is absent from `.env.example` (only mentioned in `RUNTIME_GATES.md:651`); `JARVIS_GOOGLE_ACCOUNT` default (eierens Google-konto) is hard-coded in source.
 - **P3** `github-source.ts:74` — Issue `content` is the title only (documented as P0 scope, but the DPIA table row implies "oppgavetekst"); repo files not ingested.
 
 ---
