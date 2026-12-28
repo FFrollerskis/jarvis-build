@@ -457,6 +457,7 @@ describe("negativ org A/B og lese-porten", () => {
     // Primærkilden retter versjonen: den gamle muligheten er erstattet og telles ikke lenger som åpen.
     await sweep("t-read", [doc(osv(advisory("GHSA-aaaa-bbbb-cccc", "1.0.1", { database_specific: { severity: "LOW" } })), { name: "primaer", primaryFor: "npm" })]);
     expect(await reader.counts("t-read")).toEqual({ items: 3, quarantined: 0, open_by_type: { security_advisory: 2 } });
+    expect((await reader.openOpportunities("t-read", 10)).map((o) => o.status)).toEqual(["open", "open"]);
   });
 
   it("databasefeil blir en lukket feil uten databasens tekst", async () => {
