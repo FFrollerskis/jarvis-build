@@ -412,14 +412,28 @@ FakeWorld og embedded Postgres. Ikke bevist:
   delegerte ruter.
 - **Tid:** api-ets rategrenser holder en referanse til `Date.now` fra oppstart. En flyt som flytter klokken og sender flere forespørsler bruker
   `earlyClock: true` (forskyvningen lastes før applikasjonen) eller starter api-et på nytt etter tidsflyttet.
-- **Dato:** `runtime.jobsDay` (Oslo-datoen da full-kjøretiden ble satt opp) styrer både ukesbriefens ukedag og tidspunktet `runDailyJobs` kjører de daglige
-  jobbene (kl. 23), så ukesbriefen prøves uansett ukedag og et døgnskifte underveis gir samme resultat. Org-tenanten er ikke suveren (Q-54), så den
-  hoppes bevisst over; levering til en suveren tenant dekkes av `modules/business/test/sysfix-weekly-brief-sovereignty.test.ts`, ikke av flytene. Postgres-klokken
-  flyttes ikke, og en hel flyt med flyttet kalender (f.eks. etter nyttår) er ikke prøvd.
+- **Dato:** `runtime.jobsDay` (Oslo-datoen da full-kjøretiden ble satt opp) er ukesbriefens ukedag. `runDailyJobs` kjører de daglige jobbene kl. 23 den
+  datoen (er klokken alt forbi, med en gang), men fra 23:50 og etter et døgnskifte samme ukedag en uke senere (`jobsRunDay`): klokken skrus aldri bakover til en dato Postgres har passert (da
+  ser hendelsesprodusentene jobbradene som ikke fullført og skriver hendelser midt i XX-03). Org-tenanten er ikke suveren (Q-54), så briefen hoppes bevisst
+  over; levering til en suveren tenant dekkes av `modules/business/test/sysfix-weekly-brief-sovereignty.test.ts`, ikke av flytene. Postgres-klokken flyttes
+  ikke, og en hel flyt med flyttet kalender (f.eks. etter nyttår) er ikke prøvd.
 - **Strukturerte modellkall:** kunnskapssynken går av seg selv ca. 20 s etter at workeren starter, og entitetspasset er et strukturert kall som spiser
   neste manussteg. En flyt som setter opp `scriptStructured` for minneuttrekket venter den ut først (`firstKnowledgeSync` i `test/support/full-flow.ts`).
 - **XX-03 og eierhandlinger:** `/infra/pause|degrade|resume` er bundet til personen, ikke tenanten (D-438; eiersjekken fra D-164): eieren får utføre dem
   også fra bedriftstenanten; en annen person nektes. `/recovery/*` prøves alltid sist, fordi en egen forespørsel nedgraderer avsenderens enheter.
+
+### Kjente hull (SYS10: driftsflyter)
+
+OP-01, OP-02, OP-03, OP-05 og OP-07 er `tested`; OP-04 og OP-06 står `planned` med delbevis (`partialProof`). Flytene ligger i `test/flows/ops/`. OP-14 og OP-15 (byggeporter) dekkes av tester under `ops/`, ikke her.
+
+- **OP-01 og OP-02** bruker ekte `pg_dump`, `pg_restore` og `age` (verten må ha dem). Gjenopprettingen går til en ny database på samme Postgres-server: ny vert eller klynge (globale roller), compose-rekkefølgen, NAS, cron og en ekte off-site-leverandør er ikke prøvd.
+- **OP-03** setter `cost_events` direkte; det finnes ingen klokke-fake eller ekstern monitor, og heartbeat-mottakeren er en fake.
+- **OP-04:** standard-seed lager bare eierens personlige rom, mens produsentene skriver i virksomhetsrommet; drift må opprette raden før `/incidents/*` kan brukes (`WPUI1_OWNER_UI.md` §4 trinn 5). Docker-utførelsen er ikke bevist (harnessen nekter prosesstart).
+- **OP-05:** den ekte vertstjenesten (`ops/job-runner`) kjører som egen prosess under harnessens rotmappe (`test/support/host-runner.ts`), fordi preloaden bare slipper Unix-sockets derfra; api og worker får fortsatt ikke starte prosesser. Docker-daemonen (riggens fake kjører kommandoene uten isolasjon), `claude`-CLI-en og GitHub-API-et er testdobler. Isolasjonen dekkes av `ops/job-runner/acceptance.sh` på verten.
+- **OP-06 og OP-07:** databasefeilen under drift simuleres ved at rollen mister `LOGIN`, og compose-helsesjekker kjøres ikke; selvdiagnosen går den raske banen uten språkmodell, så verktøyturen via modell er ikke dekket.
+- **OP-06, «DB nede gir helse-modus» er ikke oppfylt:** helse-modus betyr api UTEN databasekonfig. Med konfig og død base ved oppstart avslutter api-et med kode 1 (fail-closed, compose starter det på nytt). Å falle tilbake til helse-modus ville svart 200 på `/health` og aldri koblet til igjen.
+- **OP-06, feiltekst i `/health` og `/ready`:** api-et viser driverens feiltekst etter redaksjon av hemmeligheter. Ved avvist innlogging står verken vert eller port der, men ved `ECONNREFUSED` står vert:port i svaret, og feil fra Postgres kan nevne rollenavnet.
+- **Fakene** (heartbeat, GitHub Actions, commits og PR-opprettelse) følger adapternes egen transport og er `NOT VERIFIED` mot leverandørenes dokumentasjon.
 
 ### Kjente hull (ruter)
 

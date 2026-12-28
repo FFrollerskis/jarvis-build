@@ -167,7 +167,7 @@ describe("GmailTransport - googleAccessToken() feilbane sender NÅ den klassifis
 
   it("P: en 400 invalid_grant fra token-endepunktet gir en feilmelding som BÅDE inneholder 'google_auth_failed_400' (bakoverkompatibel med classifyToolFailure() sin AUTH-regex) OG den nye klassen", async () => {
     global.fetch = vi.fn(async () => jsonResponse(400, { error: "invalid_grant", error_description: "Token has been expired or revoked." })) as unknown as typeof fetch;
-    const transport = new GmailTransport();
+    const transport = new GmailTransport("konto@example.test");
     await expect(transport.invoke("list_messages", { max: 5 }, "some-refresh-token")).rejects.toThrow(
       /google_auth_failed_400:EMAIL_REFRESH_TOKEN_REVOKED:invalid_grant/
     );
@@ -175,7 +175,7 @@ describe("GmailTransport - googleAccessToken() feilbane sender NÅ den klassifis
 
   it("Q: ALDRI logger/kaster selve refresh-tokenet eller client_secret i feilmeldingen", async () => {
     global.fetch = vi.fn(async () => jsonResponse(400, { error: "invalid_grant", error_description: "expired" })) as unknown as typeof fetch;
-    const transport = new GmailTransport();
+    const transport = new GmailTransport("konto@example.test");
     try {
       await transport.invoke("list_messages", { max: 5 }, "SUPER-SECRET-REFRESH-TOKEN-VALUE");
       expect.fail("skulle kastet");
@@ -187,14 +187,14 @@ describe("GmailTransport - googleAccessToken() feilbane sender NÅ den klassifis
 
   it("R: en respons UTEN gyldig JSON-kropp gir fortsatt en klassifisert (UNKNOWN_GOOGLE_AUTH) feil - ALDRI en ukastet/hengende promise", async () => {
     global.fetch = vi.fn(async () => new Response("plain text error", { status: 500 })) as unknown as typeof fetch;
-    const transport = new GmailTransport();
+    const transport = new GmailTransport("konto@example.test");
     await expect(transport.invoke("list_messages", { max: 5 }, "token")).rejects.toThrow(/google_auth_failed_500:UNKNOWN_GOOGLE_AUTH/);
   });
 
   it("HOST FIX #2 (host-funn run_id ab43fb1f): unauthorized_client MED JARVIS_GOOGLE_OAUTH_CLIENT_TYPE=desktop satt → EMAIL_REAUTH_REQUIRED, ikke lenger GOOGLE_INVALID_CLIENT", async () => {
     process.env["JARVIS_GOOGLE_OAUTH_CLIENT_TYPE"] = "desktop";
     global.fetch = vi.fn(async () => jsonResponse(401, { error: "unauthorized_client" })) as unknown as typeof fetch;
-    const transport = new GmailTransport();
+    const transport = new GmailTransport("konto@example.test");
     await expect(transport.invoke("list_messages", { max: 5 }, "legacy-refresh-token")).rejects.toThrow(
       /google_auth_failed_401:EMAIL_REAUTH_REQUIRED:unauthorized_client/
     );
@@ -202,7 +202,7 @@ describe("GmailTransport - googleAccessToken() feilbane sender NÅ den klassifis
 
   it("HOST FIX #2: samme unauthorized_client UTEN JARVIS_GOOGLE_OAUTH_CLIENT_TYPE=desktop satt → forblir GOOGLE_INVALID_CLIENT, fail-closed", async () => {
     global.fetch = vi.fn(async () => jsonResponse(401, { error: "unauthorized_client" })) as unknown as typeof fetch;
-    const transport = new GmailTransport();
+    const transport = new GmailTransport("konto@example.test");
     await expect(transport.invoke("list_messages", { max: 5 }, "legacy-refresh-token")).rejects.toThrow(
       /google_auth_failed_401:GOOGLE_INVALID_CLIENT:unauthorized_client/
     );

@@ -10,6 +10,7 @@ import { GmailTransport } from "@jarvis/tool-gateway";
  * (uendret fra P0/D-34) beholdes kun som regresjonssmoke.
  */
 const originalFetch = global.fetch;
+const ACCOUNT = "konto@example.test";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -48,7 +49,7 @@ describe("GmailTransport - intern logikk (fetch mocket)", () => {
         payload: { headers: [{ name: "From", value: "a@b.no" }, { name: "Subject", value: "Hei" }] }
       })
     );
-    const transport = new GmailTransport("post@tsworkflow.com");
+    const transport = new GmailTransport(ACCOUNT);
     const result = await transport.invoke("read_inbox", { max: 5 }, "refresh-token");
     const data = result.data as { messages: Array<{ id: string; subject: string }> };
     expect(data.messages[0]?.id).toBe("m1");
@@ -66,7 +67,7 @@ describe("GmailTransport - intern logikk (fetch mocket)", () => {
         }
       })
     );
-    const transport = new GmailTransport();
+    const transport = new GmailTransport(ACCOUNT);
     const result = await transport.invoke("list_messages", { max: 5 }, "refresh-token");
     const data = result.data as { messages: Array<{ body_text: string; attachments: unknown[] }> };
     expect(data.messages[0]?.body_text).toBe("hei der");
@@ -94,7 +95,7 @@ describe("GmailTransport - intern logikk (fetch mocket)", () => {
         }
       })
     );
-    const transport = new GmailTransport();
+    const transport = new GmailTransport(ACCOUNT);
     const result = await transport.invoke("list_messages", { max: 5 }, "refresh-token");
     const data = result.data as {
       messages: Array<{ body_text: string; attachments: Array<{ attachment_id: string; filename: string; mime_type: string; size_bytes: number }> }>;
@@ -123,7 +124,7 @@ describe("GmailTransport - intern logikk (fetch mocket)", () => {
         }
       })
     );
-    const transport = new GmailTransport();
+    const transport = new GmailTransport(ACCOUNT);
     const result = await transport.invoke("list_messages", { max: 5 }, "refresh-token");
     const data = result.data as { messages: Array<{ attachments: Array<{ attachment_id: string }> }> };
     expect(data.messages[0]?.attachments.map((a) => a.attachment_id)).toEqual(["att-a", "att-b"]);
@@ -131,7 +132,7 @@ describe("GmailTransport - intern logikk (fetch mocket)", () => {
 
   it("E: list_messages sender EGEN query-parameter når oppgitt, ellers default newer_than:14d", async () => {
     queue.push(jsonResponse(200, { messages: [] }));
-    const transport = new GmailTransport();
+    const transport = new GmailTransport(ACCOUNT);
     await transport.invoke("list_messages", { max: 5, query: "has:attachment newer_than:7d" }, "refresh-token");
     expect(calls.some((c) => c.url.includes(encodeURIComponent("has:attachment newer_than:7d")))).toBe(true);
 
@@ -143,7 +144,7 @@ describe("GmailTransport - intern logikk (fetch mocket)", () => {
   it("F: read_attachment - konverterer Gmail sin URL-safe base64 (-/_, ingen padding) til standard base64 (+//=, med padding)", async () => {
     // Deterministisk: "-" → "+", "_" → "/", og manglende padding gjenopprettes (14 tegn, 14%4=2 → 2 "="-tegn lagt til).
     queue.push(jsonResponse(200, { size: 11, data: "hei-ver_den123" }));
-    const transport = new GmailTransport();
+    const transport = new GmailTransport(ACCOUNT);
     const result = await transport.invoke("read_attachment", { message_id: "m1", attachment_id: "att-123" }, "refresh-token");
     const data = result.data as { content_base64: string; size_bytes: number };
     expect(data.content_base64).toBe("hei+ver/den123==");
@@ -152,14 +153,14 @@ describe("GmailTransport - intern logikk (fetch mocket)", () => {
 
   it("G: read_attachment - 404 kaster en typet gmail_attachment_not_found-feil", async () => {
     queue.push(new Response("", { status: 404 }));
-    const transport = new GmailTransport();
+    const transport = new GmailTransport(ACCOUNT);
     await expect(
       transport.invoke("read_attachment", { message_id: "m1", attachment_id: "att-mangler" }, "refresh-token")
     ).rejects.toThrow(/gmail_attachment_not_found_att-mangler/);
   });
 
   it("H: ukjent handling kaster fortsatt gmail_unsupported_action_<navn>", async () => {
-    const transport = new GmailTransport();
+    const transport = new GmailTransport(ACCOUNT);
     await expect(transport.invoke("delete_everything", {}, "refresh-token")).rejects.toThrow(
       /gmail_unsupported_action_delete_everything/
     );
@@ -167,7 +168,7 @@ describe("GmailTransport - intern logikk (fetch mocket)", () => {
 
   /**
    * D-348 (Tobias direkte i chat, live: Charlie svarte `gmail_unsupported_action_send`
-   * på "send en epost til henrik@ffskis.com") - `tool_id: "email", action: "send"`
+   * på en bestilling om å sende en e-post) - `tool_id: "email", action: "send"`
    * var registrert (klasse D) og policy-testet mot en FakeTransport, men den EKTE
    * `GmailTransport` (faktisk wiret i main.ts/worker-main.ts) manglet selve casen.
    */
@@ -198,15 +199,15 @@ describe("GmailTransport - intern logikk (fetch mocket)", () => {
 
   it("I: send - POSTer til users.messages.send med et base64url-kodet RFC 2822 'raw'-felt, ASCII To/Subject uendret", async () => {
     const { capturedInit } = mockFetchCapturingSendBody(jsonResponse(200, { id: "sent-1", threadId: "t9" }));
-    const transport = new GmailTransport();
+    const transport = new GmailTransport(ACCOUNT);
     const result = await transport.invoke(
       "send",
-      { to: "henrik@ffskis.com", subject: "Hei", body: "Det er Jarvis" },
+      { to: "mottaker@example.test", subject: "Hei", body: "Det er Jarvis" },
       "refresh-token"
     );
     expect(capturedInit()?.method).toBe("POST");
     const raw = decodeRawMessage(capturedInit());
-    expect(raw).toContain("To: henrik@ffskis.com");
+    expect(raw).toContain("To: mottaker@example.test");
     expect(raw).toContain("Subject: Hei");
     expect(raw).toContain("Content-Transfer-Encoding: base64");
     expect(raw).toContain(Buffer.from("Det er Jarvis", "utf8").toString("base64"));
@@ -215,7 +216,7 @@ describe("GmailTransport - intern logikk (fetch mocket)", () => {
 
   it("J: send - Subject med norske tegn (æøå) RFC 2047-kodes (=?UTF-8?B?...?=), body base64-kodes i meldingskroppen", async () => {
     const { capturedInit } = mockFetchCapturingSendBody(jsonResponse(200, { id: "sent-2" }));
-    const transport = new GmailTransport();
+    const transport = new GmailTransport(ACCOUNT);
     await transport.invoke("send", { to: "a@b.no", subject: "Møte i går", body: "hei på deg" }, "refresh-token");
     const raw = decodeRawMessage(capturedInit());
     const expectedEncodedSubject = `=?UTF-8?B?${Buffer.from("Møte i går", "utf8").toString("base64")}?=`;
@@ -225,7 +226,7 @@ describe("GmailTransport - intern logikk (fetch mocket)", () => {
 
   it("K: send - feil HTTP-status kaster gmail_error_<status>", async () => {
     queue.push(new Response("", { status: 403 }));
-    const transport = new GmailTransport();
+    const transport = new GmailTransport(ACCOUNT);
     await expect(
       transport.invoke("send", { to: "a@b.no", subject: "x", body: "y" }, "refresh-token")
     ).rejects.toThrow(/gmail_error_403/);

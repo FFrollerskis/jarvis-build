@@ -18,7 +18,7 @@ import { DRIVE_PRODUCTION_PACING } from "../src/drive-source.ts";
  * gir en lukket, høylytt avvisning av HELE listen (aldri en delvis liste), og at stier, GitHub-låsen, Drive-scope og sensitivitetsgrensene holder.
  */
 const context = (overrides: Partial<KnowledgeSourcesParseContext> = {}): KnowledgeSourcesParseContext => ({
-  tenant_id: "tenant-cfg", fs_roots: ["/knowledge"], google_account: "post@tsworkflow.com", github_repo: "tsworkflow/jarvisbuild", github_unlocked: false, ...overrides
+  tenant_id: "tenant-cfg", fs_roots: ["/knowledge"], google_account: "konto@example.test", github_repo: "tsworkflow/jarvisbuild", github_unlocked: false, ...overrides
 });
 const parse = (value: unknown, ctx = context()) => parseKnowledgeSources(JSON.stringify(value), ctx);
 const problemsOf = (value: unknown, ctx = context()): readonly string[] => {
@@ -59,13 +59,13 @@ describe("B: en gyldig konfigurasjon gir registerets form (tenant fra konteksten
       expect(source.config.source_instance_id).toBe(source.id);
       expect(source.config.memory_space_id).toBe(source.memory_space);
     }
-    expect(sources[0]!.config).toMatchObject({ scope: { kind: "folder", folder_id: "1AbCdEfGhIjKlMnOp" }, account: "post@tsworkflow.com", options: { ...DRIVE_PRODUCTION_PACING } });
+    expect(sources[0]!.config).toMatchObject({ scope: { kind: "folder", folder_id: "1AbCdEfGhIjKlMnOp" }, account: "konto@example.test", options: { ...DRIVE_PRODUCTION_PACING } });
     expect(sources[1]!.config).toMatchObject({ vault_root: "/knowledge/obsidian" });
     expect(sources[1]!.policy).toEqual({ trust: "internal" });
     expect(sources[2]!.config).toMatchObject({ root_path: "/knowledge/docs", limits: { maxFiles: 500 } });
     expect([...((sources[2]!.config as { allowed_extensions: ReadonlySet<string> }).allowed_extensions)].sort()).toEqual([".md", ".txt"]);
     expect(sources[3]!.config).toMatchObject({ repo: "TSWorkflow/JarvisBuild" });
-    expect(sources[4]!.config).toMatchObject({ account: "post@tsworkflow.com", max: 10, query: "has:attachment newer_than:7d" });
+    expect(sources[4]!.config).toMatchObject({ account: "konto@example.test", max: 10, query: "has:attachment newer_than:7d" });
     expect(sources[5]!.config).toMatchObject({ root_path: "/knowledge/meetings", formats: ["vtt", "txt"] });
     expect(sources[5]).toMatchObject({ retention_days: 180, sync_interval_minutes: 60 });
     expect(sources[0]).toMatchObject({ retention_days: undefined, sync_interval_minutes: SOURCES_CONFIG_LIMITS.defaultIntervalMinutes, policy: {} });

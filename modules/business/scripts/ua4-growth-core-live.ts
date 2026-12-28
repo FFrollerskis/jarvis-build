@@ -357,7 +357,7 @@ async function main(): Promise<void> {
   await section("BUSINESS OS-TIDSLINJE ('Hva skjer med kunde X?' inkluderer vekst-attribusjon)", async () => {
     await business.recordActivity(TENANT_A, "business", {
       activity_type: "email", summary: "CRM-aktivitet for samme kunde", company_id: companyId,
-      source_type: "gmail", source_instance_id: "post@tsworkflow.com", external_id: `crm-msg-grw-${runId}`
+      source_type: "gmail", source_instance_id: "owner@example.test", external_id: `crm-msg-grw-${runId}`
     });
     const timeline = await business.companyTimeline(TENANT_A, "business", companyId);
     const companyCampaigns = await growth.listByCompany(TENANT_A, "business", companyId);

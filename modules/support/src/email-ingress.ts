@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { correlationFields, type IdentityContext, type JsonValue, type MemorySpace, type RunCorrelation } from "@jarvis/contracts";
-import type { ToolGateway } from "@jarvis/tool-gateway";
+import { googleAccountFromEnv, requireGoogleAccount, type ToolGateway } from "@jarvis/tool-gateway";
 import { extractEmailAddress, extractMatchCandidateEmails, splitAddressList, type BusinessService } from "@jarvis/business";
 import type { SupportService } from "./service.ts";
 import type { EntityResolutionState, SupportTicket, SupportTicketEvent } from "./types.ts";
@@ -74,8 +74,8 @@ export class SupportEmailService {
     private readonly gateway: ToolGateway,
     private readonly business: BusinessService,
     private readonly support: SupportService,
-    // D-340: JARVIS_GOOGLE_ACCOUNT="" (tom, men til stede i .env) skal falle til defaulten - se D-340 i DECISIONS_AND_ASSUMPTIONS.md.
-    private readonly accountEmail: string = process.env["JARVIS_GOOGLE_ACCOUNT"] || "post@tsworkflow.com",
+    // WP-SECFIX28 (D-534 d): ingen innebygd standardadresse; uten konto er supportinnboksen AV (`requireGoogleAccount`).
+    private readonly accountEmail: string | undefined = googleAccountFromEnv(),
     private readonly supportInboxEmails: string[] = (process.env["JARVIS_SUPPORT_INBOX_EMAILS"] ?? "")
       .split(",")
       .map((e) => e.trim().toLowerCase())
@@ -150,6 +150,7 @@ export class SupportEmailService {
     opts: { max?: number; query?: string; correlation?: Partial<RunCorrelation> } = {}
   ): Promise<GmailIngressStats> {
     const stats: GmailIngressStats = { scanned: 0, ingested: 0, ignored_not_support: 0, unmatched: 0, ambiguous: 0 };
+    const accountEmail = requireGoogleAccount(this.accountEmail);
     const result = await this.gateway.execute({
       identity, tool_id: "email", action: "list_messages",
       parameters: { max: opts.max ?? 25, ...(opts.query ? { query: opts.query } : {}) },
@@ -161,21 +162,21 @@ export class SupportEmailService {
     for (const message of messages) {
       stats.scanned++;
       if (!message.id || !message.thread) continue;
-      const alreadyTicket = await this.support.hasTicketForThread(tenantId, memorySpace, "gmail", this.accountEmail, message.thread);
+      const alreadyTicket = await this.support.hasTicketForThread(tenantId, memorySpace, "gmail", accountEmail, message.thread);
       if (!alreadyTicket && !this.isSupportMessage(message)) {
         stats.ignored_not_support++;
         continue;
       }
       // WP-SECFIX1 fiksrunde 1 (F5): SAMME regel som kontakt-treffene på tidslinjen: innkommende gir kun avsenderen (From) som kandidat, To/Cc gir kun treff for en utgående e-post (leverandørens SENT-signal). En ukjent avsender
       // med en kjent kunde i Cc setter dermed ikke `ticket.contact_id` (da ville kundens e-post regnes som «på saken» for svar).
-      const counterparts = extractMatchCandidateEmails(message, this.accountEmail);
+      const counterparts = extractMatchCandidateEmails(message, accountEmail);
       const resolution = await this.resolveEntity(tenantId, memorySpace, counterparts);
       if (resolution.state === "ambiguous") stats.ambiguous++;
       if (resolution.state === "unmatched") stats.unmatched++;
       const fromAddress = extractEmailAddress(message.from);
-      const isFromCustomer = message.sent !== "true" && fromAddress !== null && fromAddress !== this.accountEmail.trim().toLowerCase();
+      const isFromCustomer = message.sent !== "true" && fromAddress !== null && fromAddress !== accountEmail.toLowerCase();
       await this.support.ingestMessage(tenantId, memorySpace, {
-        channel: "email", source_type: "gmail", source_instance_id: this.accountEmail,
+        channel: "email", source_type: "gmail", source_instance_id: accountEmail,
         source_thread_id: message.thread, source_message_id: message.id,
         canonical_uri: `https://mail.google.com/mail/u/0/#all/${message.id}`,
         subject: message.subject || "(uten emne)", summary: `E-post: ${message.subject || "(uten emne)"}`,
@@ -222,7 +223,7 @@ export class SupportEmailService {
     // D-396 (JARVIS-046): idempotent svar - er et VELLYKKET `reply:<ticket_id>:<idempotency_key>` allerede registrert, sendes INTET på nytt (gateway kalles
     // ikke). Mislykkede forsøk lagres under en unik nøkkel (`reply-failed:...`) slik at samme idempotency_key kan prøves på nytt etter en feil.
     // Delta-review L-4: nøkkelen er scopet på TICKET - samme kallernøkkel på en annen ticket er et annet logisk svar og skal sendes (ikke stille droppes).
-    const replySourceInstance = ticket.source_instance_id ?? this.accountEmail;
+    const replySourceInstance = ticket.source_instance_id ?? requireGoogleAccount(this.accountEmail);
     const sentMessageId = replyEventSourceMessageId(ticket.ticket_id, input.idempotency_key);
     const prior = await this.support.findEventBySourceMessage(tenantId, memorySpace, ticket.source_type, replySourceInstance, sentMessageId);
     if (prior) return { sent: true, ticket: await this.support.getTicket(tenantId, memorySpace, ticketId), event: prior };
@@ -253,7 +254,7 @@ export class SupportEmailService {
       // Hendelsens dedupe-nøkkel (kildeinstans `?? accountEmail`, `source_message_id`) er uendret.
       ticket_id: ticket.ticket_id,
       channel: ticket.channel, source_type: ticket.source_type,
-      source_instance_id: ticket.source_instance_id ?? this.accountEmail,
+      source_instance_id: replySourceInstance,
       source_thread_id: ticket.source_thread_id ?? ticket.ticket_id,
       source_message_id: sent ? sentMessageId : `reply-failed:${input.idempotency_key}:${randomUUID()}`,
       subject: ticket.subject, summary: sent ? `Svar sendt til ${input.to}` : `Svar-forsoek feilet: ${error ?? "ukjent feil"}`,

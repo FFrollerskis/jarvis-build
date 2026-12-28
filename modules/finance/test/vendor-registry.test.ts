@@ -9,6 +9,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { PaymentIntentNotFoundError } from "../src/types.ts";
 import { VendorNotFoundError, VendorProviderRefAlreadyBoundError, VendorBindingMismatchError, VendorBindingRevokedError } from "../src/vendor-registry.ts";
 import { FinanceService, type FikenCredentials, type FikenCredentialsProvider, type FikenGeneralJournalEntryWriter } from "../src/service.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 
 /**
  * UA-6 Finance & Spend Integrity Gateway - HARDENING (D-116): ekte
@@ -70,6 +71,7 @@ beforeAll(async () => {
   await adminPool.query(
     `INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT_A}', 'Finance Vendor A', 'business'), ('${TENANT_B}', 'Finance Vendor B', 'business')`
   );
+  await seedPayoutCaps(adminPool, [TENANT_A, TENANT_B]); // WP-SECFIX28: utgående betalinger krever en dagsgrense
   await adminPool.query(`INSERT INTO people (person_id, display_name) VALUES ('person-fin-vnd-owner', 'Owner One')`);
 
   appPool = createPool({ host: "127.0.0.1", port: PORT, database: "jarvis_test", user: "jarvis_fin_vnd_test", password: "pw2" });

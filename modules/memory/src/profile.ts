@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { MemorySpace } from "@jarvis/contracts";
-import { enterErasureFence, inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
+import { enterErasureFence, inOrgRuntime, listAllTenantIds, listSweepSpaces, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
 import { withMemoryTransaction } from "./spaces.ts";
 
 /**
@@ -88,7 +88,7 @@ export async function runMemoryProfileSweepForAllTenants(pool: pg.Pool): Promise
       await inOrgRuntime("memory-profile-sweep", tenantId, async () => {
         let spaces: string[];
         try {
-          spaces = await listTenantMemorySpaces(pool, tenantId);
+          spaces = await listSweepSpaces(pool, tenantId, ["memory_items", "memory_profiles"]);
         } catch (err) {
           summary.failed.push({ tenant_id: tenantId, memory_space_id: "*", error: (err as Error).message.slice(0, 200) });
           return;

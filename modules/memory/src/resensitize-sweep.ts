@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
-import { inOrgRuntime, listAllTenantIds, listTenantMemorySpaces, orgRuntimeFailure, sweepTargets, writeAudit } from "@jarvis/core";
+import { inOrgRuntime, listAllTenantIds, listSweepSpaces, orgRuntimeFailure, sweepTargets, writeAudit } from "@jarvis/core";
 import { classifyContentSensitivity } from "@jarvis/model-gateway";
 import { stricterItemSensitivity, type ItemSensitivity } from "./memory-writer.ts";
 import { withMemoryTransaction } from "./spaces.ts";
@@ -78,7 +78,7 @@ export async function runMemoryResensitizeSweepForAllTenants(
       await inOrgRuntime("memory-resensitize-sweep", tenantId, async () => {
         let spaces: string[];
         try {
-          spaces = await listTenantMemorySpaces(pool, tenantId);
+          spaces = await listSweepSpaces(pool, tenantId, ["memory_items"]);
         } catch (err) {
           summary.failed.push({ tenant_id: tenantId, memory_space_id: "*", error: (err as Error).message.slice(0, 200) });
           return;

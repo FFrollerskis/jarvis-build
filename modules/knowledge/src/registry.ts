@@ -47,8 +47,8 @@ export type KnowledgeSourceConfig =
       source_instance_id: string;
       /** §18: eksplisitt scope-valg - "whole_drive" MÅ velges bevisst, aldri default. */
       scope: { kind: "folder"; folder_id: string } | { kind: "whole_drive" };
-      /** Google-kontoen denne instansen autentiserer som (samme mønster som GmailTransport). */
-      account: string;
+      /** Google-kontoen denne instansen autentiserer som (samme mønster som GmailTransport). WP-SECFIX28: `undefined` = ikke konfigurert (ingen innebygd standard). */
+      account: string | undefined;
       /** WP-D1: ark-modus, rad-/kolonnetak og API-pause (se `GoogleDriveSourceOptions`). */
       options?: GoogleDriveSourceOptions;
     }
@@ -75,8 +75,8 @@ export type KnowledgeSourceConfig =
       tenant_id: string;
       memory_space_id: MemorySpace;
       source_instance_id: string;
-      /** Gmail-kontoen denne instansen henter fra (samme mønster som google_drive sin `account` - kun dokumenterende, selve autentiseringen skjer via `JARVIS_EMAIL_TOKEN`). */
-      account: string;
+      /** Gmail-kontoen denne instansen henter fra (samme mønster som google_drive sin `account` - kun dokumenterende, selve autentiseringen skjer via `JARVIS_EMAIL_TOKEN`). WP-SECFIX28: `undefined` = ikke konfigurert. */
+      account: string | undefined;
       /** Valgfritt: maks antall meldinger per sync-runde (default håndteres av kilden selv). */
       max?: number;
       /** Valgfritt: Gmail-søkespørring (default håndteres av kilden selv). */

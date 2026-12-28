@@ -101,7 +101,7 @@ export const OAUTH_PROMPT = "consent select_account";
  * sin `prompt`-parameter godtar en mellomrom-delt liste av
  * `none`/`consent`/`select_account` - uten `select_account` bruker Google
  * stille en ALLEREDE INNLOGGET nettleser-konto (host-funnet: Tobias fikk
- * `henrik@ffskis.com` uten å bli spurt). `login_hint` (kun satt hvis
+ * en annen konto uten å bli spurt). `login_hint` (kun satt hvis
  * `JARVIS_GOOGLE_ACCOUNT` er konfigurert) er BEVISST kun et HINT - Google
  * sin egen dokumentasjon er eksplisitt på at det IKKE hindrer brukeren i å
  * velge en annen konto i kontovelgeren. `include_granted_scopes=true`

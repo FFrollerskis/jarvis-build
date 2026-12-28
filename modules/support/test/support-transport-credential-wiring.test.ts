@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
@@ -70,6 +70,10 @@ function ownerPolicy(): PolicyGateway {
     authority: { owner_person_id: "person-tobias", owner_tenants: [TENANT] }
   });
 }
+
+// WP-SECFIX28 (D-534 d): ingen innebygd Google-konto; transportveien (`support.reply`) bygger tjenesten selv og leser kontoen fra miljøet.
+beforeAll(() => vi.stubEnv("JARVIS_GOOGLE_ACCOUNT", "konto@example.test"));
+afterAll(() => vi.unstubAllEnvs());
 
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-support-cred-wiring-"));

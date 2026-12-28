@@ -66,7 +66,7 @@ describe("§B: autorisasjons-URL ber om FULL Drive-scope (+ eksisterende Calenda
     expect(parsed.searchParams.get("access_type")).toBe("offline");
     expect((parsed.searchParams.get("prompt") ?? "").split(" ")).toContain("consent");
   });
-  it("§C (host-fix): prompt inkluderer OGSÅ select_account - Google skal ALDRI stille bruke en allerede innlogget konto uten å spørre (host-funn: henrik@ffskis.com)", () => {
+  it("§C (host-fix): prompt inkluderer OGSÅ select_account - Google skal ALDRI stille bruke en allerede innlogget konto uten å spørre (host-funn: en annen innlogget konto)", () => {
     expect((parsed.searchParams.get("prompt") ?? "").split(" ")).toContain("select_account");
   });
   it("bevarer tidligere godkjente scopes (inkrementell autorisering - ingen regresjon for andre integrasjoner)", () => {
@@ -88,15 +88,15 @@ describe("§B: autorisasjons-URL ber om FULL Drive-scope (+ eksisterende Calenda
 
 describe("§3 (host-fix): login_hint er KUN et hint - satt når konfigurert, men hindrer ALDRI kontovalg", () => {
   it("login_hint settes når loginHint oppgis", () => {
-    const url = buildAuthorizationUrl({ clientId: "cid", redirectUri: buildRedirectUri(8942), scopes: REQUIRED_REAUTH_SCOPES, state: "s", loginHint: "tobias@ffskis.com" });
-    expect(new URL(url).searchParams.get("login_hint")).toBe("tobias@ffskis.com");
+    const url = buildAuthorizationUrl({ clientId: "cid", redirectUri: buildRedirectUri(8942), scopes: REQUIRED_REAUTH_SCOPES, state: "s", loginHint: "eier@example.test" });
+    expect(new URL(url).searchParams.get("login_hint")).toBe("eier@example.test");
   });
   it("login_hint utelates HELT når ingen konto er konfigurert (ingen 'undefined'-streng i URL-en)", () => {
     const url = buildAuthorizationUrl({ clientId: "cid", redirectUri: buildRedirectUri(8942), scopes: REQUIRED_REAUTH_SCOPES, state: "s" });
     expect(new URL(url).searchParams.has("login_hint")).toBe(false);
   });
   it("select_account er ALLTID med selv når login_hint er satt - hindrer aldri kontobytte", () => {
-    const url = buildAuthorizationUrl({ clientId: "cid", redirectUri: buildRedirectUri(8942), scopes: REQUIRED_REAUTH_SCOPES, state: "s", loginHint: "tobias@ffskis.com" });
+    const url = buildAuthorizationUrl({ clientId: "cid", redirectUri: buildRedirectUri(8942), scopes: REQUIRED_REAUTH_SCOPES, state: "s", loginHint: "eier@example.test" });
     expect((new URL(url).searchParams.get("prompt") ?? "").split(" ")).toContain("select_account");
   });
 });
@@ -222,7 +222,7 @@ describe("§I: refresh-token-beslutning (§6 i ordren)", () => {
 
 describe("§5 i ordren: maskert e-post - aldri hele adressen", () => {
   it("maskerer alt unntatt første tegn + domene", () => {
-    expect(maskEmail("tobias@ffskis.com")).toBe("t***@ffskis.com");
+    expect(maskEmail("eier@example.test")).toBe("e***@example.test");
   });
   it("håndterer en ugyldig/tom e-post trygt (ingen krasj, ingen lekkasje)", () => {
     expect(maskEmail("ikke-en-epost")).toBe("***");
@@ -232,23 +232,23 @@ describe("§5 i ordren: maskert e-post - aldri hele adressen", () => {
 
 describe("§8 i ordren: konto-konsistens-klassifisering", () => {
   it("ingen konfigurert konto -> ingenting å sammenligne mot, ingen konflikt mulig", () => {
-    expect(classifyAccountConsistency("tobias@ffskis.com", undefined)).toBe("no_configured_account");
+    expect(classifyAccountConsistency("eier@example.test", undefined)).toBe("no_configured_account");
   });
   it("identitet kunne ikke bestemmes -> undetermined (ALDRI stille behandlet som match)", () => {
-    expect(classifyAccountConsistency(undefined, "tobias@ffskis.com")).toBe("undetermined");
+    expect(classifyAccountConsistency(undefined, "eier@example.test")).toBe("undetermined");
   });
   it("samme konto (case-insensitivt) -> match", () => {
-    expect(classifyAccountConsistency("Tobias@FFSkis.com", "tobias@ffskis.com")).toBe("match");
+    expect(classifyAccountConsistency("Eier@Example.TEST", "eier@example.test")).toBe("match");
   });
   it("ulik konto -> mismatch (krever eksplisitt bekreftelse i orchestratoren)", () => {
-    expect(classifyAccountConsistency("annenperson@example.com", "tobias@ffskis.com")).toBe("mismatch");
+    expect(classifyAccountConsistency("annenperson@example.com", "eier@example.test")).toBe("mismatch");
   });
 });
 
 describe("§D (host-fix): formatAccountMismatchReport - trygg, grep-bar rapportform, ALDRI hele e-postadresser", () => {
   it("inneholder BEGGE eksplisitte etiketter (expected_account/authorized_account) med maskerte verdier", () => {
-    expect(formatAccountMismatchReport("t***@ffskis.com", "h***@ffskis.com")).toBe(
-      "expected_account=t***@ffskis.com authorized_account=h***@ffskis.com"
+    expect(formatAccountMismatchReport("e***@example.test", "a***@example.test")).toBe(
+      "expected_account=e***@example.test authorized_account=a***@example.test"
     );
   });
 });

@@ -2,6 +2,8 @@
 # Org-budsjetter på NAS-en (WP-MC10 del a, HF3 MC-10) - ÉN kommando fra repoets rot. Alle skrivende kommandoer er en DRY-RUN uten typet --confirm:
 #   ops/nas/finance-budget.sh show --tenant tenant-<slug>
 #   ops/nas/finance-budget.sh publish --tenant tenant-<slug> --budget <id> --period month|quarter|year --currency NOK --hard <minste enhet> [--soft <n>] [--provider p] [--category <4 sifre>] [--confirm tenant-<slug>]
+#   ops/nas/finance-budget.sh publish --tenant tenant-<slug> --budget <id> --kind payout-cap --period day|month --currency NOK --hard <minste enhet> [--confirm tenant-<slug>]
+#       (samlet utbetalingsgrense, håndheves alltid; uten en aktiv dagsgrense i valutaen nektes hver utbetaling - docs/runbooks/WPSECFIX28_PAYOUT_CAP.md)
 #   ops/nas/finance-budget.sh retire --tenant tenant-<slug> --budget <id> [--confirm tenant-<slug>]
 # Hvorfor via `migrate`-tjenesten: kun den har admin-databasetilgangen CLI-en trenger (api/worker har den bevisst IKKE, og runtime-rollen har kun SELECT på finance_budgets, migrasjon 178) - samme argument som ops/nas/authority-policy.sh.
 # --confirm må være NØYAKTIG tenant-id-en. Verdiene valideres strengt av CLI-en selv; skriptet sender hvert argument videre som ÉN streng (aldri tolket av skallet). Se docs/runbooks/WPMC10_FINANCE_ORG.md.

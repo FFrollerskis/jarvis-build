@@ -1,4 +1,4 @@
-import type { FinanceBudget, FinanceOrgDenyCode } from "@jarvis/contracts";
+import type { FinanceBudget, FinanceOrgActionClass, FinanceOrgDenyCode, PayoutCapDenyCode, PayoutCapPeriod } from "@jarvis/contracts";
 
 /**
  * WP-MC10 del a: REN vurdering av org-budsjettet (ingen I/O, ingen klokke, ingen tilstand, aldri LLM). Lesingen (forbruk, gjeldende budsjetter) står i `org-budget-store.ts`.
@@ -61,6 +61,28 @@ export function selectBudgets(current: readonly FinanceBudget[], candidate: Budg
   const foreign = matching.find((budget) => budget.currency !== candidate.currency);
   if (foreign !== undefined) return refused("budget_currency_mismatch", foreign);
   return { matching, refusal: null };
+}
+
+/** WP-SECFIX28: én utbetalingsgrense med det som alt er forpliktet i grensens vindu (uten kandidaten selv). */
+export interface PayoutCapSpend {
+  readonly period: PayoutCapPeriod;
+  readonly limitMinor: bigint;
+  readonly spentMinor: bigint;
+}
+
+/**
+ * WP-SECFIX28 (D-534 b): REN avgjørelse for den samlede utbetalingsgrensen. Uten en DAGSGRENSE nektes alt (fail closed); med flere grenser må ALLE holde; lik grense er lov, ett øre over nektes. `null` = lov.
+ */
+export function judgePayoutCaps(caps: readonly PayoutCapSpend[], amountMinor: bigint): PayoutCapDenyCode | null {
+  if (!caps.some((cap) => cap.period === "day")) return "payout_cap_missing";
+  return caps.some((cap) => cap.spentMinor + amountMinor > cap.limitMinor) ? "payout_cap_exceeded" : null;
+}
+
+/**
+ * Teller pengehandlingen mot utbetalingsgrensen? Kun `inflow` (innkreving og capture) holdes utenfor. Refusjoner er utbetalinger og teller. En ukjent handling (`null`) teller (fail closed).
+ */
+export function isPayoutClass(actionClass: FinanceOrgActionClass | null): boolean {
+  return actionClass !== "inflow";
 }
 
 /** ALLE treffende budsjetter må holde. Lik grense er lov; over hardt tak nektes. Over mykt tak er et signal, aldri et avslag. */

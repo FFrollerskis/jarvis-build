@@ -141,7 +141,7 @@ describe("funn 7: tak på oppføringer", () => {
 });
 
 describe("funn 9: trust internal kun for lokale kilder eieren kontrollerer", () => {
-  const ctx = (root: string) => ({ tenant_id: "t1", fs_roots: [root], google_account: "post@tsworkflow.com", github_repo: "tsworkflow/jarvisbuild", github_unlocked: false });
+  const ctx = (root: string) => ({ tenant_id: "t1", fs_roots: [root], google_account: "konto@example.test", github_repo: "tsworkflow/jarvisbuild", github_unlocked: false });
   const parse = (entries: unknown[], root: string) => parseKnowledgeSources(JSON.stringify(entries), ctx(root));
 
   it("obsidian, filesystem og meeting_transcript kan være internal", async () => {
@@ -261,7 +261,7 @@ describe("funn 1: usynlige tegn fjernes fra det som vises til modellen", () => {
 
 describe("funn 2: synk-løperens vakthund frigir plassen når en kilde henger", () => {
   async function configured(root: string): Promise<ConfiguredKnowledgeSource[]> {
-    return parseKnowledgeSources(JSON.stringify([{ id: "henger", kind: "filesystem", memory_space: "personal", path: root }]), { tenant_id: "t1", fs_roots: [root], google_account: "post@tsworkflow.com", github_repo: "tsworkflow/jarvisbuild", github_unlocked: false });
+    return parseKnowledgeSources(JSON.stringify([{ id: "henger", kind: "filesystem", memory_space: "personal", path: root }]), { tenant_id: "t1", fs_roots: [root], google_account: "konto@example.test", github_repo: "tsworkflow/jarvisbuild", github_unlocked: false });
   }
 
   it("en preflight som aldri svarer gir utfallet failed/source_sync_timeout, loggføres uten innhold, og kilden planlegges på nytt", async () => {

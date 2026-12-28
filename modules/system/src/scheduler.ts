@@ -44,6 +44,15 @@ export function osloEvening(day: string): number {
   throw new Error(`oslo_evening_unresolved:${day}`);
 }
 
+/**
+ * Datoen de daglige jobbene kjøres for: `jobsDay`, men fra kl. 23:50 i Oslo den dagen (og etter døgnskiftet) samme ukedag en uke senere. Klokken skal aldri tilbake til en dato Postgres har passert: hendelsesprodusentene leser
+ * datoen der, ville sett jobbradene som ikke fullført «i går» og skrevet hendelser midt i flytens kontroller. De ti minuttene dekker en kjøring som går over midnatt.
+ */
+export function jobsRunDay(jobsDay: string, now: number = Date.now()): string {
+  if (now < osloEvening(jobsDay) + 50 * 60_000) return jobsDay;
+  return new Date(Date.parse(`${jobsDay}T12:00:00.000Z`) + 7 * 86_400_000).toISOString().slice(0, 10);
+}
+
 export interface SettleOptions {
   readonly files?: readonly ApiSourceFile[];
   /** Lavere antall enn dette betyr at navneuttrekket ikke lenger treffer kildene (feil, aldri en stille tom liste). */

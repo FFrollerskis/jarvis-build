@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { correlationFields, type IdentityContext, type JsonValue, type MemorySpace, type RunCorrelation, type SweepFailureCollector } from "@jarvis/contracts";
 import { inOrgRuntime, listBusinessTenantIds, sweepTargets } from "@jarvis/core";
-import type { ToolGateway } from "@jarvis/tool-gateway";
+import { googleAccountFromEnv, requireGoogleAccount, type ToolGateway } from "@jarvis/tool-gateway";
 import type { BusinessService } from "./service.ts";
 import type { OpenLoopService } from "./open-loop-service.ts";
 
@@ -229,8 +229,8 @@ export class BusinessEventSyncService {
     private readonly gateway: ToolGateway,
     private readonly business: BusinessService,
     private readonly openLoops: OpenLoopService,
-    // D-340: JARVIS_GOOGLE_ACCOUNT="" (tom, men til stede i .env) skal falle til defaulten - se D-340 i DECISIONS_AND_ASSUMPTIONS.md.
-    private readonly accountEmail: string = process.env["JARVIS_GOOGLE_ACCOUNT"] || "post@tsworkflow.com"
+    // WP-SECFIX28 (D-534 d): ingen innebygd standardadresse; uten konto er e-post- og kalendersynken AV (`requireGoogleAccount`).
+    private readonly accountEmail: string | undefined = googleAccountFromEnv()
   ) {}
 
   async syncGmailActivities(
@@ -240,6 +240,7 @@ export class BusinessEventSyncService {
     opts: { max?: number; query?: string; correlation?: Partial<RunCorrelation> } = {}
   ): Promise<GmailSyncStats> {
     const stats: GmailSyncStats = { scanned: 0, recorded: 0, unmatched: 0, ambiguous: 0 };
+    const accountEmail = requireGoogleAccount(this.accountEmail);
     const result = await this.gateway.execute({
       identity, tool_id: "email", action: "list_messages",
       parameters: { max: opts.max ?? 25, ...(opts.query ? { query: opts.query } : {}) },
@@ -252,7 +253,7 @@ export class BusinessEventSyncService {
       stats.scanned++;
       if (!message.id) continue;
       // WP-SECFIX1 (L9): kun avsenderen gir treff for innkommende e-post (se `extractMatchCandidateEmails`); utgående e-post (From = konto-eieren) matcher mottakerne som før.
-      const counterparts = extractMatchCandidateEmails(message, this.accountEmail);
+      const counterparts = extractMatchCandidateEmails(message, accountEmail);
       const matched = await this.resolveUniqueContact(tenantId, memorySpace, counterparts);
       if (matched === "ambiguous") { stats.ambiguous++; continue; }
       if (!matched) { stats.unmatched++; continue; }
@@ -262,7 +263,7 @@ export class BusinessEventSyncService {
         ...(matched.company_id !== null ? { company_id: matched.company_id } : {}),
         contact_id: matched.contact_id,
         source_type: "gmail",
-        source_instance_id: this.accountEmail,
+        source_instance_id: accountEmail,
         external_id: message.id,
         canonical_uri: `https://mail.google.com/mail/u/0/#all/${message.id}`,
         ...(message.at !== undefined ? { occurred_at: message.at } : {})
@@ -282,6 +283,7 @@ export class BusinessEventSyncService {
     const now = new Date();
     const fromIso = opts.fromIso ?? new Date(now.getTime() - 2 * 86_400_000).toISOString();
     const toIso = opts.toIso ?? new Date(now.getTime() + 7 * 86_400_000).toISOString();
+    const accountEmail = requireGoogleAccount(this.accountEmail);
     const result = await this.gateway.execute({
       identity, tool_id: "calendar", action: "list_events",
       parameters: { from: fromIso, to: toIso, max: opts.max ?? 25 },
@@ -292,7 +294,7 @@ export class BusinessEventSyncService {
     for (const event of events) {
       stats.scanned++;
       if (!event.id) continue;
-      const counterparts = extractCalendarCandidateEmails(event, this.accountEmail);
+      const counterparts = extractCalendarCandidateEmails(event, accountEmail);
       const matched = await this.resolveUniqueContact(tenantId, memorySpace, counterparts);
       if (matched === "ambiguous") { stats.ambiguous++; continue; }
       if (!matched) { stats.unmatched++; continue; }
@@ -302,9 +304,9 @@ export class BusinessEventSyncService {
         ...(matched.company_id !== null ? { company_id: matched.company_id } : {}),
         contact_id: matched.contact_id,
         source_type: "calendar",
-        source_instance_id: this.accountEmail,
+        source_instance_id: accountEmail,
         external_id: event.id,
-        canonical_uri: event.html_link || `calendar:${this.accountEmail}:${event.id}`,
+        canonical_uri: event.html_link || `calendar:${accountEmail}:${event.id}`,
         ...(event.start !== undefined ? { occurred_at: event.start } : {})
       });
       stats.recorded++;

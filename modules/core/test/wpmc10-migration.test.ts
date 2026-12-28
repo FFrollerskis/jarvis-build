@@ -113,7 +113,7 @@ describe("B. skjemaet: RLS FORCE med WITH CHECK, minste privilegium", () => {
       const table = async (p: string): Promise<boolean> => (await admin.query("SELECT has_table_privilege($1, 'finance_budgets', $2) AS ok", [role, p])).rows[0].ok as boolean;
       expect(await table("SELECT"), `${role} SELECT`).toBe(true);
       for (const p of ["INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"]) expect(await table(p), `${role} ${p}`).toBe(false);
-      for (const column of COLUMNS) {
+      for (const column of [...COLUMNS, "kind"]) {
         for (const p of ["INSERT", "UPDATE", "REFERENCES"]) {
           expect((await admin.query("SELECT has_column_privilege($1, 'finance_budgets', $2, $3) AS ok", [role, column, p])).rows[0].ok, `${role} ${column} ${p}`).toBe(false);
         }
@@ -127,7 +127,7 @@ describe("B. skjemaet: RLS FORCE med WITH CHECK, minste privilegium", () => {
 
   it("kolonner, nullbarhet, primærnøkkel, FK-er, indekser og INVOKER-funksjoner", async () => {
     const cols = (await admin.query("SELECT column_name, is_nullable FROM information_schema.columns WHERE table_name = 'finance_budgets' ORDER BY ordinal_position")).rows;
-    expect(cols.map((c) => c.column_name)).toEqual([...COLUMNS, "created_at"]);
+    expect(cols.map((c) => c.column_name)).toEqual([...COLUMNS, "created_at", "kind"]); // `kind`: WP-SECFIX28 (migrasjon 302)
     expect(cols.filter((c) => c.is_nullable === "YES").map((c) => c.column_name)).toEqual(["business_unit_id", "provider", "category", "soft_limit_minor"]);
     const defs = (await admin.query("SELECT contype, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conrelid = 'finance_budgets'::regclass AND contype IN ('p','f') ORDER BY contype, def")).rows;
     expect(defs.map((r) => r.def)).toEqual([
@@ -212,6 +212,46 @@ describe("D. CHECK-ene", () => {
     await insert(admin, base(tenant, { budget_id: "null", hard_limit_minor: "0", soft_limit_minor: "0" }));
     await insert(admin, base(tenant, { budget_id: "tak", hard_limit_minor: "1000000000000000", soft_limit_minor: "1000000000000000", provider: "neonomics", category: "6800", period: "quarter" }));
     await insert(admin, base(tenant, { budget_id: "system", created_by: "system:seed", provider: "vipps", period: "year", currency: "EUR" }));
+  });
+});
+
+describe("H. WP-SECFIX28 (migrasjon 302): utbetalingsgrensen i samme tabell", () => {
+  const F302 = "302_finance_payout_cap.sql";
+  const insertKind = (tenant: string, over: Record<string, unknown>): Promise<pg.QueryResult> => {
+    const row: Record<string, unknown> = { ...base(tenant, { period: "day" }), kind: "payout_cap", ...over };
+    const columns = [...COLUMNS, "kind"];
+    return admin.query(`INSERT INTO finance_budgets (${columns.join(", ")}) VALUES (${columns.map((_c, i) => `$${i + 1}`).join(", ")})`, columns.map((c) => row[c]));
+  };
+
+  it("filen er expand-only: ingen DELETE/UPDATE/TRUNCATE og kun period-CHECK-en byttes (utvides)", () => {
+    const body = code(readFileSync(`${MIGRATIONS}/${F302}`, "utf8"));
+    expect(readdirSync(MIGRATIONS).filter((n) => n.startsWith("302_"))).toEqual([F302]);
+    expect(body).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX|POLICY|TRIGGER|FUNCTION)\b/i);
+    expect([...body.matchAll(/DROP CONSTRAINT\s+(\w+)/g)].map((m) => m[1])).toEqual(["finance_budgets_period_ck"]);
+    expect(body).not.toMatch(/\bRENAME\b|\bTRUNCATE\b|\bDELETE\s+FROM\b|\bINSERT\s+INTO\b|SECURITY\s+DEFINER/i);
+    expect(body).not.toMatch(/^\s*UPDATE\s+\w+\s+SET\b/im);
+  });
+
+  it("gamle rader og innsettinger uten `kind` er org-budsjetter; `day` finnes kun for utbetalingsgrenser", async () => {
+    const tenant = await freshTenant("kind");
+    await insert(admin, base(tenant));
+    expect((await admin.query("SELECT kind FROM finance_budgets WHERE tenant_id = $1", [tenant])).rows).toEqual([{ kind: "budget" }]);
+    await rejects(insert(admin, base(tenant, { budget_id: "dag", period: "day" })), /finance_budgets_payout_cap_ck/, "org-budsjett pr døgn");
+    await insertKind(tenant, { budget_id: "utbetaling-dag" });
+    await insertKind(tenant, { budget_id: "utbetaling-maned", period: "month" });
+  });
+
+  it("en utbetalingsgrense er alltid org-bred, uten mykt tak og pr døgn eller måned; ukjent `kind` avvises", async () => {
+    const tenant = await freshTenant("kind-ck");
+    await admin.query("INSERT INTO business_units (business_unit_id, tenant_id, name) VALUES ('bu-kind', $1, 'Enhet')", [tenant]);
+    const bad: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+      ["kvartal", { period: "quarter" }], ["år", { period: "year" }], ["leverandør", { provider: "fiken" }], ["kategori", { category: "6300" }], ["mykt tak", { soft_limit_minor: "1" }],
+      ["enhet", { business_unit_id: "bu-kind" }]
+    ];
+    for (const [label, over] of bad) await rejects(insertKind(tenant, over), /finance_budgets_payout_cap_ck/, label);
+    await rejects(insertKind(tenant, { kind: "annet" }), /finance_budgets_kind_ck|finance_budgets_payout_cap_ck/, "ukjent type");
+    await rejects(insertKind(tenant, { kind: null }), /23502/, "type NULL");
+    expect((await admin.query("SELECT count(*)::int AS n FROM finance_budgets WHERE tenant_id = $1", [tenant])).rows[0].n).toBe(0);
   });
 });
 

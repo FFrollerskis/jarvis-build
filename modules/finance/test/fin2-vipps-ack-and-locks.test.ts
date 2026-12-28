@@ -11,6 +11,7 @@ import {
   FinanceService, IdempotencyKeyConflictError, PaymentIntentNotAuthorizedError, PaymentIntentNotFoundError, PaymentIntentNotVippsError, ProviderOutcomeUnknownError, StripeTransport, VippsCredentialsUnavailableError, VippsTransport,
   type PaymentIntent, type StripeCredentials, type VippsCredentials
 } from "../src/index.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 import { Gate, StripeFake, VippsFake } from "./wpf1-fakes.ts";
 
 /**
@@ -52,6 +53,7 @@ beforeAll(async () => {
   await adminPool.query(`CREATE ROLE ${APP_ROLE} LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS`);
   await adminPool.query(`GRANT jarvis_app TO ${APP_ROLE}`);
   await adminPool.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}', 'FIN2 fix1', 'business')`);
+  await seedPayoutCaps(adminPool, [TENANT]); // WP-SECFIX28: utgående betalinger krever en dagsgrense
   appPool = createPool({ ...base, user: APP_ROLE, password: "pw2" });
 }, 240_000);
 

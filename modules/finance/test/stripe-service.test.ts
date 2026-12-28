@@ -26,6 +26,7 @@ import {
   type StripePaymentWriter
 } from "../src/service.ts";
 import type { StripeBalanceObject, StripePaymentIntentObject, StripeRefundObject } from "../src/stripe-transport.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 
 /**
  * D-109 (UA-6 Slice 3): ekte Postgres/RLS-integrasjonsbevis for Stripe-
@@ -119,6 +120,7 @@ beforeAll(async () => {
   await adminPool.query(
     `INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT_A}', 'Stripe Svc A', 'business'), ('${TENANT_B}', 'Stripe Svc B', 'business')`
   );
+  await seedPayoutCaps(adminPool, [TENANT_A, TENANT_B]); // WP-SECFIX28: utgående betalinger krever en dagsgrense
   await adminPool.query(`INSERT INTO people (person_id, display_name) VALUES ('person-stripe-owner', 'Owner One')`);
 
   appPool = createPool({ host: "127.0.0.1", port: PORT, database: "jarvis_test", user: "jarvis_stripe_svc_test", password: "pw2" });
