@@ -166,7 +166,8 @@ const MODEL_PREAMBLE = /^(?:kun|bare|ikke bruk) [^:,.?!\n]{0,60}?modell(?:er)?\s
 function splitSentences(text: string): string[] {
   const parts: string[] = [];
   let start = 0;
-  for (const match of text.matchAll(/[.!?;]+(?=\s+\p{L})/gu)) {
+  // (?<![.!?;]): et treff starter bare der tegnrekken starter, så en lang rekke uten ny setning etter seg leses én gang.
+  for (const match of text.matchAll(/(?<![.!?;])[.!?;]+(?=\s+\p{L})/gu)) {
     const at = match.index ?? 0;
     if (match[0] === "." && ABBREVIATIONS.has((/[\p{L}.]*$/u.exec(text.slice(Math.max(0, at - 6), at))?.[0] ?? "").toLowerCase())) continue;
     parts.push(text.slice(start, at));
@@ -244,29 +245,35 @@ function endsWithQuestionMark(text: string): boolean {
   return false;
 }
 
-/** Er meldingen (mellomrom kollapset) en tydelig bestilling av en bakgrunnsjobb? Fail-closed: alt som er uklart gir `false`, og den intelligente banen svarer. */
+/** Sier ordet noe om hva som skal gjøres? */
+const isContent = (word: string): boolean => !FILLER_WORDS.has(word) && !REQUEST_FILLER.has(word) && !EMPTY_OBJECTS.has(word);
+
+/** Er meldingen (mellomrom kollapset) en tydelig bestilling av en bakgrunnsjobb? Fail-closed: alt som er uklart gir `false`, og den intelligente banen svarer. Alt som gjelder hele meldingen regnes én gang (lineær tid). */
 function isClearOrder(flat: string): boolean {
   if (ABOUT_BACKGROUND.test(flat) || PHRASE_NEGATED.test(flat) || STATEMENT_AFTER_PHRASE.test(flat)) return false;
   const sentences = splitSentences(flat.replace(MODEL_PREAMBLE, ""));
   const orders = sentences.map(readOrder);
+  const words = sentences.map(wordsOf);
   const questioned = endsWithQuestionMark(flat);
+  const politeEnding = questioned && POLITE_QUESTION.test(flat);
   const aboutRunningJobs = DEFINITE_BACKGROUND.test(flat);
+  /** `contentLater[i]`: har en setning etter nummer `i` et innhold? Regnet bakfra, så hver setning leses én gang. */
+  const contentLater = new Array<boolean>(sentences.length).fill(false);
+  for (let index = sentences.length - 2; index >= 0; index -= 1) contentLater[index] = contentLater[index + 1]! || words[index + 1]!.some(isContent);
   /** Er setning nummer `index` en bestilling som kan utføres? */
   const canRun = (index: number): boolean => {
     const order = orders[index];
-    const sentence = sentences[index]!;
-    if (!order || asksForAnswer(order, sentence)) return false;
-    if (questioned && !order.polite && !POLITE_QUESTION.test(flat)) return false;
+    if (!order || asksForAnswer(order, sentences[index]!)) return false;
+    if (questioned && !order.polite && !politeEnding) return false;
     if (order.negated && !questioned && PROHIBITION_VERBS.has(order.verb)) return false;
     if (aboutRunningJobs && !WORKS_ON_OBJECTS.has(order.verb) && !(order.verb === "gå" && order.rest[0] === "gjennom")) return false;
     // bestillingen må ha et innhold utover småord (i denne eller senere setninger)
-    return [...order.rest, ...sentences.slice(index + 1).flatMap(wordsOf)].some((word) => !FILLER_WORDS.has(word) && !REQUEST_FILLER.has(word) && !EMPTY_OBJECTS.has(word));
+    return order.rest.some(isContent) || contentLater[index]!;
   };
   const actionable = sentences.map((_, index) => canRun(index));
+  const anyActionable = actionable.includes(true);
   // Frasen må stå i en bestilling, eller i en ren henvisning til en bestilling i en annen setning.
-  return sentences.some(
-    (sentence, index) => sentence.search(DELEGATE_PHRASE_ALL) >= 0 && (actionable[index] || (wordsOf(sentence).every((word) => MODIFIER_WORDS.has(word)) && actionable.some((other, at) => other && at !== index)))
-  );
+  return sentences.some((sentence, index) => sentence.search(DELEGATE_PHRASE_ALL) >= 0 && (actionable[index] || (anyActionable && words[index]!.every((word) => MODIFIER_WORDS.has(word)))));
 }
 
 function delegateIntent(text: string, flat: string): FastIntent | null {

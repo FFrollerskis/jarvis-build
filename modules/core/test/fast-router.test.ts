@@ -253,7 +253,7 @@ describe("fastRoute: delegate_background etter review (SYSFIX1)", () => {
     // bestillingen står i en annen setning enn frasen, og frasen er en beskrivelse
     "Se på bildet. Personen i bakgrunnen ser sur ut.", "Se på bildet\nPersonen i bakgrunnen ser sur ut", "Det ligger noe i bakgrunnen. Slett det.",
     "Sjekk loggen i bakgrunnen\nhvor mye har jeg brukt", "Slett filen. Bildet med hunden i bakgrunnen.", "kan du gjøre noe i bakgrunnen?",
-    "Se på bildet hvem er personen i bakgrunnen", "Sjekk\nhvor mye har jeg brukt i bakgrunnen",
+    "Se på bildet hvem er personen i bakgrunnen", "Sjekk\nhvor mye har jeg brukt i bakgrunnen", "kjør i bakgrunnen, takk",
     "Jeg skal i møte. Hva kjører i bakgrunnen", "Når du har tid, sjekk e-posten i bakgrunnen"
   ])("aldri jobb: «%s»", (text) => {
     expect(isJob(text), text).toBe(false);
@@ -267,7 +267,8 @@ describe("fastRoute: delegate_background etter review (SYSFIX1)", () => {
     "Sjekk e-posten i bakgrunnen, er du snill?", "Sjekk e-posten i bakgrunnen, kan du det?", "Sjekk denne:\nFra: noen@example.com\n\nHei, kan du list åpne PR-er i bakgrunnen?",
     "beregn hvor lang tid tar det\ndit i bakgrunnen", "Finn ut hvor er nøklene, i bakgrunnen", "Kan du sjekke e-posten i bakgrunnen? Går det greit?",
     "Jeg skal i møte. Sjekk e-posten, i bakgrunnen", "Jeg skal i møte.\nSjekk e-posten i bakgrunnen.", "jeg skal i møte. sjekk e-posten i bakgrunnen", "Hva skjedde? Sjekk loggen i bakgrunnen.",
-    "Jeg skal i møte\nsjekk e-posten i bakgrunnen", "sjekk e-posten\ni bakgrunnen", "Sjekk i bakgrunnen. Alle e-postene fra i går.", "Vær så snill, sjekk e-posten i bakgrunnen",
+    "Jeg skal i møte\nsjekk e-posten i bakgrunnen", "sjekk e-posten\ni bakgrunnen", "Sjekk i bakgrunnen. Alle e-postene fra i går.", "Sjekk i bakgrunnen. Takk. Alle e-postene fra i går.",
+    "Vær så snill, sjekk e-posten i bakgrunnen",
     "Sjekk e-posten. I bakgrunnen, takk.", "Sjekk e-posten. Gjør det i bakgrunnen.", "Sjekk e-posten. Jeg vil gjerne ha det i bakgrunnen.", "I bakgrunnen. Sjekk e-posten.",
     "sjekk møtet kl. 12 i bakgrunnen", "sjekk bl.a. møtet i bakgrunnen", "Hent saken til hr. Hansen i bakgrunnen",
     "Feilsøk bygget i bakgrunnen", "Evaluer tilbudene i bakgrunnen", "Eksporter regnskapet i bakgrunnen",
@@ -286,6 +287,23 @@ describe("fastRoute: delegate_background etter review (SYSFIX1)", () => {
       fastRoute(text);
       expect(performance.now() - started, text.slice(0, 40)).toBeLessThan(100);
     }
+  });
+
+  // Det som gjelder hele meldingen regnes én gang, ikke pr setning (før: ca. 100 ms synkront på den første). Tegnet «–» gjør at strengen ikke lagres som ren ASCII, og da koster regexene mer.
+  it.each([
+    ["ikke-ASCII tegn først", `– ${"kan du ".repeat(171)}\n${"se\n".repeat(259)}i bakgrunnen, kan du?`],
+    ["uten tegnet", `${"kan du ".repeat(171)}\n${"se\n".repeat(259)}i bakgrunnen, kan du?`],
+    ["punktliste", `– ${"kan du ".repeat(100)}\n${"– se\n".repeat(200)}i bakgrunnen, kan du?`]
+  ])("mange korte linjer og et høflig spørsmål til slutt er fortsatt raskt (%s)", (_name, text) => {
+    expect(text.length).toBeLessThanOrEqual(FAST_ROUTE_MAX_CHARS);
+    let best = Number.POSITIVE_INFINITY;
+    for (let run = 0; run < 3; run += 1) {
+      const started = performance.now();
+      fastRoute(text);
+      best = Math.min(best, performance.now() - started);
+    }
+    expect(best).toBeLessThan(40);
+    expect(isJob(text), "hele vurderingen kjøres (ingen tidlig utgang)").toBe(true);
   });
 
   // Differensialtest mot regelen på hovedgrenen før denne pakken (frosset kopi): hurtigbanen gir aldri en jobb der den gamle regelen ikke ga den.
