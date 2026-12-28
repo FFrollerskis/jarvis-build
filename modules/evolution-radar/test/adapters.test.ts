@@ -309,6 +309,15 @@ describe("det en grense utelater, telles", () => {
     expect(parse(osvJsonAdapter, JSON.stringify([record(1, { affected: affected(2) })])).unread).toEqual([]);
   });
 
+  it("OSV: lista over det utelatte har et tak, og en overskridelse meldes", () => {
+    const many = (count: number): string => JSON.stringify(Array.from({ length: count }, (_, i) => record(i)));
+    // 100 leses; 2 000 utelatte får plass på lista.
+    const full = parse(osvJsonAdapter, many(2_100));
+    expect([full.unread.length, full.unreadOverflow, full.dropped]).toEqual([2_000, false, 2_000]);
+    const over = parse(osvJsonAdapter, many(2_600));
+    expect([over.unread.length, over.unreadOverflow, over.dropped]).toEqual([2_000, true, 2_500]);
+  });
+
   it("OSV: tilbaketrekkinger leses av hele lista, også forbi elementtaket", () => {
     const list = [...Array.from({ length: 100 }, (_, i) => record(i)), record(500, { withdrawn: "2026-01-01T00:00:00Z" }), record(501, { withdrawn: "2026-01-01T00:00:00Z", id: "ikke en id" })];
     expect(parse(osvJsonAdapter, JSON.stringify(list))).toMatchObject({ dropped: 0, truncated: false, withdrawn: ["GHSA-500-aaaa-bbbb"] });

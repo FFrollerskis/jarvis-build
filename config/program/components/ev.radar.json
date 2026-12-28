@@ -20,8 +20,8 @@
       "modules/evolution-radar/src/index.ts",
       "packages/contracts/src/evolution-radar.ts"
     ],
-    "fingerprint": "sha256:c7b8019805b94f4b707991d23456e2c533e6496ec082f977935b7a8cc3650b07",
-    "changed_at": "2026-12-28T10:32:37.938Z"
+    "fingerprint": "sha256:c0949fa4bdb52e326165b8620ee875309e6a21f6d66787e550dcc0d2d2e4c8c1",
+    "changed_at": "2026-12-28T10:52:50.372Z"
   },
   "code_paths": [
     "apps/api/src/evolution-radar-wiring.ts",

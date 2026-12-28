@@ -69,6 +69,8 @@ export interface ExaminedDocument {
   readonly truncated: boolean;
   /** Akkurat de varslene og pakkene en grense utelot. */
   readonly unread: readonly RadarFacts[];
+  /** `unread` er selv kuttet. */
+  readonly unreadOverflow: boolean;
   /** Elementer en grense utelot. */
   readonly dropped: number;
   /** Varsler kilden har trukket tilbake. */
@@ -199,6 +201,7 @@ export function examineRadarDocument(document: RadarDocument): ExaminedDocument 
     claims: parsed.claims,
     truncated: parsed.truncated || document.precut === true,
     unread: parsed.unread,
+    unreadOverflow: parsed.unreadOverflow,
     dropped: parsed.dropped,
     withdrawn: parsed.withdrawn
   };

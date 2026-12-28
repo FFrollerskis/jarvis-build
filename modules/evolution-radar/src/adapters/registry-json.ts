@@ -72,6 +72,7 @@ export const registryJsonAdapter: RadarSourceAdapter = Object.freeze({
       claims,
       truncated: release.versions.length > RADAR_MAX_CLAIMS,
       unread: [],
+      unreadOverflow: false,
       dropped: 0,
       withdrawn: []
     };

@@ -4,7 +4,7 @@ import { RADAR_RETENTION_DAYS, type RadarPrimaryStatus, type RadarQuarantineCaus
 import type { ExaminedDocument, ExaminedElement } from "./examine.ts";
 import { buildOpportunity } from "./opportunity.ts";
 import { deleteExpiredRadarItems, retireWithdrawnOpportunities, saveRadarElement, type RadarItemWrite, type RadarSaveOutcome } from "./store.ts";
-import { isFromPrimary, primaryEvidence, verifyAgainstPrimary } from "./verify.ts";
+import { indexPrimaryEvidence, isFromPrimary, primaryEvidence } from "./verify.ts";
 
 /**
  * ETT SVEIPS LAGRING (kalles etter at alle kilder er hentet og vurdert): (1) slett utgåtte rader, (2) bygg primærbeviset av dette sveipets primærkilder, (3) lukk muligheter om tilbaketrukne varsler, (4) vurder
@@ -111,7 +111,7 @@ export async function storeRadarDocuments(options: RadarPipelineOptions, documen
 
   // Utgåtte rader først: et uendret element som har utløpt, lagres på nytt i samme sveip i stedet for å forsvinne til neste.
   summary.expired = await deleteExpiredRadarItems(options.pool, options.tenantId, radarRetentionCutoff(now));
-  const evidence = primaryEvidence(documents);
+  const verify = indexPrimaryEvidence(primaryEvidence(documents));
   const assessed: Assessed[] = [];
   for (const document of documents) {
     if (document.parseError !== null) {
@@ -130,7 +130,7 @@ export async function storeRadarDocuments(options: RadarPipelineOptions, documen
       }
     }
     for (const element of document.elements) {
-      const status = element.quarantined ? null : verifyAgainstPrimary({ fromPrimary: isFromPrimary(document, element.facts), facts: element.facts }, evidence);
+      const status = element.quarantined ? null : verify({ fromPrimary: isFromPrimary(document, element.facts), facts: element.facts });
       const blocks = status === null || status === "mismatch" || element.secret || isWithdrawn(documents, document, element);
       assessed.push({ document, element, status, blocks });
     }

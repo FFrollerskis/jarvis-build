@@ -14,6 +14,7 @@ export const textAdapter: RadarSourceAdapter = Object.freeze({
       claims: [],
       truncated: body.length > RADAR_MAX_RAW_SUMMARY_CHARS,
       unread: [],
+      unreadOverflow: false,
       dropped: 0,
       withdrawn: []
     };

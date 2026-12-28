@@ -1,5 +1,5 @@
 import type { RadarAdapterEntry, RadarAdapterInput, RadarAdapterResult, RadarFacts, RadarSourceAdapter } from "@jarvis/contracts";
-import { RADAR_MAX_ENTRIES, RADAR_MAX_RAW_SUMMARY_CHARS, RADAR_MAX_RAW_TITLE_CHARS, buildFacts, cut, failed, isRecord, parseBoundedJson, severityOf } from "./bounded.ts";
+import { RADAR_MAX_ENTRIES, RADAR_MAX_RAW_SUMMARY_CHARS, RADAR_MAX_RAW_TITLE_CHARS, RADAR_MAX_UNREAD, buildFacts, cut, failed, isRecord, parseBoundedJson, severityOf } from "./bounded.ts";
 
 /**
  * OSV-skjemaet (formatet, ikke en leverandør). NOT VERIFIED mot skjemateksten i dette bygget (verten er ikke nåbar herfra). Feltene som leses og MÅ sjekkes: `id`, `summary`, `details`, `published`, `modified`, `withdrawn`,
@@ -25,6 +25,7 @@ interface Cap {
   dropped: number;
   /** Akkurat det grensene utelot av varselpåstander (nøkkelen fjerner dubletter). */
   readonly unread: Map<string, RadarFacts>;
+  unreadOverflow: boolean;
 }
 
 function drop(cap: Cap, count: number): void {
@@ -35,9 +36,14 @@ function drop(cap: Cap, count: number): void {
 
 /** Husker et utelatt varsel (eller én pakke i det). Uten gyldig varsel-ID, eller med en pakke mønstrene avviser, kan ingen påstand peke på det utelatte. */
 function leaveOut(cap: Cap, advisory: unknown, pkg?: { readonly ecosystem: string; readonly name: string }): void {
+  // Over taket er hele dokumentet uansett ufullstendig: mer arbeid gir ingenting.
+  if (cap.unreadOverflow) return;
   const facts = buildFacts({ advisory_id: advisory, ...(pkg === undefined ? {} : { ecosystem: pkg.ecosystem, package: pkg.name }) });
   if (facts.advisory_id === undefined || (pkg !== undefined && (facts.ecosystem === undefined || facts.package === undefined))) return;
-  cap.unread.set(`${facts.advisory_id}|${facts.ecosystem ?? ""}|${facts.package ?? ""}`, facts);
+  const key = `${facts.advisory_id}|${facts.ecosystem ?? ""}|${facts.package ?? ""}`;
+  if (cap.unread.has(key)) return;
+  if (cap.unread.size >= RADAR_MAX_UNREAD) cap.unreadOverflow = true;
+  else cap.unread.set(key, facts);
 }
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -104,7 +110,7 @@ export const osvJsonAdapter: RadarSourceAdapter = Object.freeze({
     if (!json.ok) return json.result;
     const list = records(json.value);
     if (list === null) return failed("wrong_shape");
-    const cap: Cap = { truncated: false, dropped: 0, unread: new Map() };
+    const cap: Cap = { truncated: false, dropped: 0, unread: new Map(), unreadOverflow: false };
     // Tilbaketrekkinger leses av HELE lista (også forbi elementtaket): ellers ville gamle muligheter bli stående.
     const withdrawn = new Set<string>();
     for (const record of list) {
@@ -160,6 +166,6 @@ export const osvJsonAdapter: RadarSourceAdapter = Object.freeze({
         });
       }
     }
-    return { error: null, entries, claims: [], truncated: cap.truncated, unread: [...cap.unread.values()], dropped: cap.dropped, withdrawn: [...withdrawn] };
+    return { error: null, entries, claims: [], truncated: cap.truncated, unread: [...cap.unread.values()], unreadOverflow: cap.unreadOverflow, dropped: cap.dropped, withdrawn: [...withdrawn] };
   }
 });

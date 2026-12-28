@@ -183,6 +183,8 @@ export interface RadarAdapterResult {
   readonly truncated: boolean;
   /** Akkurat det en grense utelot av varselpåstander (varsel, og pakken når bare den ble kuttet): for disse kan verken fravær eller avvik tolkes som motsigelse. Aldri bevis. */
   readonly unread: readonly RadarFacts[];
+  /** `unread` nådde sitt eget tak: lista er selv ufullstendig. */
+  readonly unreadOverflow: boolean;
   /** Elementer/oppføringer som ikke ble lest fordi en grense ble nådd (kutt av lange felt teller ikke). Rapporten kan da aldri si «OK». */
   readonly dropped: number;
   /** Varsel-ID-er (mønstervaliderte) kilden har merket tilbaketrukket: gir `superseded`, aldri en ny mulighet. */
@@ -205,6 +207,8 @@ export interface RadarPrimaryEvidence {
   readonly truncated: boolean;
   /** Fakta fra elementer holdt i karantene og fakta en grense utelot: kun for at fravær eller avvik for AKKURAT det faktumet (varsel + pakke, eller hele varselet uten pakke) aldri regnes som motsigelse. Aldri bevis. */
   readonly withheld?: readonly RadarFacts[];
+  /** Lista over det utelatte nådde taket, så hva som holdes tilbake er ukjent: verken fravær eller avvik regnes som motsigelse i økosystemet. */
+  readonly unreadOverflow?: boolean;
 }
 
 export interface RadarVerificationSubject {

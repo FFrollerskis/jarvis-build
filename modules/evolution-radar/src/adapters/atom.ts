@@ -263,6 +263,6 @@ export const atomAdapter: RadarSourceAdapter = Object.freeze({
     }
     if (!rootSeen) return failed("wrong_shape");
     if (stack.length !== 0) return failed("malformed");
-    return { error: null, entries, claims: [], truncated, unread: [], dropped, withdrawn: [] };
+    return { error: null, entries, claims: [], truncated, unread: [], unreadOverflow: false, dropped, withdrawn: [] };
   }
 });

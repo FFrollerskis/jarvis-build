@@ -17,8 +17,11 @@ export const RADAR_MAX_RAW_TITLE_CHARS = 1_000;
 export const RADAR_MAX_RAW_SUMMARY_CHARS = 20_000;
 /** Påstander brukt KUN til primærkilde-verifikasjon (aldri lagret). */
 export const RADAR_MAX_CLAIMS = 2_000;
+/** Utelatte varsler/pakker som huskes; over taket regnes dokumentet som ufullstendig for alt i økosystemet. */
+export const RADAR_MAX_UNREAD = 2_000;
 
-export const failed = (error: RadarParseError): RadarAdapterResult => Object.freeze({ error, entries: [], claims: [], truncated: false, unread: [], dropped: 0, withdrawn: [] });
+export const failed = (error: RadarParseError): RadarAdapterResult =>
+  Object.freeze({ error, entries: [], claims: [], truncated: false, unread: [], unreadOverflow: false, dropped: 0, withdrawn: [] });
 
 export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 

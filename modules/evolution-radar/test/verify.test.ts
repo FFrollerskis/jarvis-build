@@ -159,4 +159,12 @@ describe("avkortet primærdokument: bare det som ble utelatt, holdes tilbake", (
     expect(verdict(records, mirrorClaim(id("e5"), "p0", "9.9.9"))).toBe("mismatch");
     expect(verdict(records, mirrorClaim(id("e5"), "fremmed", "1.2.3"))).toBe("mismatch");
   });
+
+  it("over taket for det utelatte kan ingenting i økosystemet motsies; det leste bekreftes fortsatt", () => {
+    const records = [osv(id(0), { database_specific: { severity: "LOW" } }), ...Array.from({ length: 2_200 }, (_, i) => ({ id: id(i + 1) }))];
+    expect(verdict(records, mirrorClaim(id(0), "p", "9.9.9"))).toBe("unverified");
+    expect(verdict(records, mirrorClaim(id(0), "annen", "1.2.3"))).toBe("unverified");
+    expect(verdict(records, { ...mirrorClaim(id(0), "p", "1.2.3"), severity: "critical" })).toBe("unverified");
+    expect(verdict(records, { ...mirrorClaim(id(0), "p", "1.2.3"), severity: "low" })).toBe("verified");
+  });
 });

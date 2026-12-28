@@ -8,4 +8,4 @@ export { buildOpportunity, type RadarOpportunityDraft } from "./opportunity.ts";
 export { createRadarCounterSink, radarRetentionCutoff, radarTaskId, storeRadarDocuments, type RadarCounterSink, type RadarPipelineOptions, type RadarSweepStorage } from "./pipeline.ts";
 export { createRadarReader, RADAR_OPPORTUNITY_LIMIT } from "./reader.ts";
 export { RADAR_ACTOR_REF, RADAR_AUDIT_TYPE, RadarStoreError } from "./store.ts";
-export { isFromPrimary, primaryEvidence, primarySourceVerifier, radarEvidenceReady, verifyAgainstPrimary } from "./verify.ts";
+export { indexPrimaryEvidence, isFromPrimary, primaryEvidence, primarySourceVerifier, radarEvidenceReady, verifyAgainstPrimary } from "./verify.ts";

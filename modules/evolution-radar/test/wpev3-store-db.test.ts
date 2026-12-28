@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { RADAR_RETENTION_DAYS, type RadarFormat, type RadarKind, type RadarSecurityEvent, type RadarSecuritySink } from "@jarvis/contracts";
+import { RADAR_RETENTION_DAYS, type RadarFacts, type RadarFormat, type RadarKind, type RadarSecurityEvent, type RadarSecuritySink } from "@jarvis/contracts";
 import {
   createRadarCounterSink,
   createRadarReader,
@@ -592,6 +592,29 @@ describe("det som ikke lagres, telles", () => {
     const long = doc(`<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>1</id><summary>${"ord ".repeat(6_000)}</summary></entry></feed>`, { name: "blogg", format: "atom", kind: "model" });
     const { summary } = await sweep(t, [doc(many), long]);
     expect(summary).toMatchObject({ stored: 101, dropped: 30, cut_sources: 1, store_errors: 0 });
+  });
+});
+
+describe("primærbeviset slås opp én gang per sveip", () => {
+  it("arbeidet vokser ikke med antall elementer ganger det primærkilden oppgir og utelot", async () => {
+    const t = await tenant("t-work");
+    let reads = 0;
+    const counted = (facts: RadarFacts): RadarFacts =>
+      new Proxy(facts, {
+        get: (target, key) => {
+          reads += 1;
+          return Reflect.get(target, key) as unknown;
+        }
+      });
+    const id = "GHSA-aaaa-bbbb-cccc";
+    const claims = Array.from({ length: 500 }, (_, i) => counted({ ecosystem: "npm", package: "annen", version: `1.${i}.0` }));
+    const unread = Array.from({ length: 500 }, (_, i) => counted({ advisory_id: `GHSA-${i}-aaaa-bbbb` }));
+    const primary = { ...doc(osv(advisory(id)), { name: "primaer", primaryFor: "npm" }), claims, unread };
+    const mirror = doc(osv(...Array.from({ length: 50 }, (_, i) => advisory(id, "1.2.3", { summary: `Speil ${i}` }))));
+    const { summary } = await sweep(t, [primary, mirror]);
+    expect(summary).toMatchObject({ stored: 51, mismatches: 0, store_errors: 0 });
+    // Hver oppføring i beviset leses et fast antall ganger, uansett hvor mange elementer som slås opp.
+    expect(reads).toBeLessThanOrEqual(20 * (claims.length + unread.length));
   });
 });
 
