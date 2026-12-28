@@ -21,6 +21,8 @@ import { EXIT as CLI_EXIT, main } from "../../../ops/backup/lifecycle.mjs";
  * Ingen NAS, ingen Docker, ingen rclone/rsync: det er NOT VERIFIED (se runbooken).
  */
 const haveTools = ["pg_dump", "pg_restore", "pg_dumpall", "psql", "age", "age-keygen"].every((t) => findBinary(t));
+/** Utdataene fra `lifecycle.mjs --json`: kun feltene testen leser. */
+type CliJson = { reason?: string | null; state?: string; selected?: string[]; removed: string[]; restore_points?: unknown[] };
 const DB_PASSWORD = "pw";
 const DAY = 86_400_000;
 
@@ -122,7 +124,7 @@ describe.skipIf(!haveTools)("OPS2b: katalog, off-site-retensjon og nøkkelhygien
     const spy = vi.spyOn(console, "log").mockImplementation((line: string) => { printed.push(line); });
     const code = await main([...args, "--out", out, "--json"], { ...env, JARVIS_BACKUP_STATUS_EXPORT_DIR: exportDir, ...extra }, { log: () => undefined });
     spy.mockRestore();
-    return { code, json: JSON.parse(printed.join("\n")) as Record<string, any> };
+    return { code, json: JSON.parse(printed.join("\n")) as CliJson };
   };
   const kinds = (file: string) => readCatalog(file).entries.map((e) => e.kind);
   const remoteSets = () => readdirSync(usb).filter((n) => n.startsWith("jarvis-backup-")).sort();
