@@ -10,9 +10,9 @@ import { FLOWS_JSON_PATH, PROFILES_DIR } from "./paths.ts";
  * Unntak: en `planned`-rad med `partialProof: true` har en testfil som beviser den delen som ER koblet; raden teller fortsatt som ikke testet.
  */
 
-/** Forkortelsene fra flytmatrisen: hvilke ytre grenser flyten trenger en fake for (en fake finnes først når vendor-filen finnes). */
+/** Forkortelsene fra flytmatrisen: hvilke ytre grenser flyten trenger en fake for (en fake finnes først når vendor-filen finnes). `WS` = websøk (WP-SYS9: Brave). */
 export const FLOW_FAKE_IDS = [
-  "M", "TG", "GM", "GH", "HA", "ST", "VP", "NE", "WA", "SL", "TW", "TL", "INF", "IDP", "DK", "STT", "TTS", "ADS", "CAM", "DAV", "BR", "HB", "CLK", "BIN", "HMAC", "RADAR"
+  "M", "TG", "GM", "GH", "HA", "ST", "VP", "NE", "WA", "SL", "TW", "TL", "INF", "IDP", "DK", "STT", "TTS", "ADS", "CAM", "DAV", "BR", "HB", "CLK", "BIN", "HMAC", "RADAR", "WS"
 ] as const;
 
 export const FLOW_PROFILES = ["baseline", "voice", "full"] as const;

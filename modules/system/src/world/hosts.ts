@@ -9,6 +9,7 @@
  * SYS2a fakes: `google` (token-utveksling, Gmail- og Calendar-lesing) og `github` (REST-lesing: repo-metadata, pull requests, issues).
  * WP-MC7b: `stripe` (kun refusjonsveien).
  * WP-SYS5: `slack` og `twilio` (kun comms-adapternes sendevei).
+ * WP-SYS9: `brave` (kun websøk). Home Assistant er eierens egen enhetsbuss uten ekstern vert (stiprefikset `/ha/`).
  * Resten er planlagt for SYS1b og senere (se docs/runbooks/SYSTEM_FLOWS.md, «Begrensninger»).
  */
 export interface KnownHost {
@@ -74,7 +75,7 @@ export const VENDOR_HOSTS: Readonly<Record<string, KnownHost>> = {
   "sandbox.neonomics.io": todo("Neonomics sandbox"),
   // Søk, medier og vekst
   "api.tavily.com": todo("Tavily søk"),
-  "api.search.brave.com": todo("Brave søk"),
+  "api.search.brave.com": { vendor: "brave", source: "BraveSearchTransport web_search (nyhetssøk er ikke modellert)" },
   "api.exa.ai": todo("Exa søk"),
   "api.spotify.com": todo("Spotify"),
   "accounts.spotify.com": todo("Spotify OAuth"),

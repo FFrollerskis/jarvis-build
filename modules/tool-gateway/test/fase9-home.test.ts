@@ -117,8 +117,10 @@ describe("Akseptanse 2: stedsriktige kommandoer per rom", () => {
   });
 });
 
-describe("Akseptanse 3: lås/alarm krever signert godkjenning - også via tale", () => {
-  it("lock_set via talekanal uten godkjenning → DENY; med gyldig → ALLOW; replay → DENY", async () => {
+describe("Akseptanse 3: lås/alarm krever signert godkjenning OG step-up - også via tale", () => {
+  it("lock_set via talekanal uten godkjenning → DENY; med godkjenning, men uten step-up → DENY; med begge → ALLOW; replay → DENY", async () => {
+    // D-534 (b) (JARVIS-142): step-up kommer i tillegg til godkjenningen, aldri i stedet for den. Godkjenningen binder person, tenant, handling og parametre, så den samme brukes fra en enhetssignert økt.
+    const signedIdentity: IdentityContext = { ...voiceIdentity, channel: "web", auth_strength: "signed" };
     const parameters = { site_id: "site-hus", room_id: "rom-gang", entity: "lock.ytterdor", locked: false };
     const denied = await gateway.execute({
       identity: voiceIdentity, tool_id: "home-assistant", action: "lock_set", parameters
@@ -127,12 +129,19 @@ describe("Akseptanse 3: lås/alarm krever signert godkjenning - også via tale",
     expect(ha.calls.filter((c) => c.action === "lock_set")).toHaveLength(0);
 
     const signed = approval("lock_set", parameters);
-    const allowed = await gateway.execute({
+    const voiceWithApproval = await gateway.execute({
       identity: voiceIdentity, tool_id: "home-assistant", action: "lock_set", parameters, approval: signed
+    });
+    expect((voiceWithApproval as { reason: string }).reason).toBe("step_up_required:signed_device_session");
+    expect(ha.calls.filter((c) => c.action === "lock_set")).toHaveLength(0);
+
+    // avslaget brukte ikke godkjenningens engangsverdi
+    const allowed = await gateway.execute({
+      identity: signedIdentity, tool_id: "home-assistant", action: "lock_set", parameters, approval: signed
     });
     expect(allowed.ok).toBe(true);
     const replay = await gateway.execute({
-      identity: voiceIdentity, tool_id: "home-assistant", action: "lock_set", parameters, approval: signed
+      identity: signedIdentity, tool_id: "home-assistant", action: "lock_set", parameters, approval: signed
     });
     expect((replay as { reason: string }).reason).toBe("class_d_nonce_already_used");
   });

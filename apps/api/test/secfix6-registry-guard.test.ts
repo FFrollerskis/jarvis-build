@@ -23,8 +23,6 @@ const KILL_SWITCH =
   "Sikkerhetsbryter unntatt klasse D-kjeden (CLASS_D_EXEMPT_ACTIONS): må kunne utløses fra enhver kanal og styrke. Rutene som utfører den håndhever eier og step-up (`stepUpDenial`), og kun aktivering er unntatt der.";
 const EXTERNAL_EFFECT =
   "Ekstern virkning uten `step_up_required`, bevisst (regel 11, D-41: step-up er autentiseringsstyrke, ikke en godkjenningssperre for den suverene eieren). Klasse D-kjeden (preflight, utførelse og readback) gjelder, men den suverene eieren trenger ikke et signert godkjenningsobjekt (`class_d_sovereign_authority`), og `microsoft_outlook.send_mail` og `mcp_zapier.call_tool` mangler deler av kjeden og er utilgjengelige under håndhevelse. Det som avgrenser dem: ingen modell-, chat-, MCP- eller bakgrunnsflate (`surfaces: []`, ikke i `CHAT_ACT_TIER`), en eier-bundet leverandør-credential (alle andre får `credential_not_bound_to_identity`) og jobbkontrakten (`tool_not_in_job_contract`). Eneste kjente vei utenom eierens eget kall er det nøstede `support.reply` mot `email.send` (mottaker må stå på saken). Hvilke av dem som SKAL få step-up senere er ikke avgjort (DEFERRED).";
-const LEGACY_HOME =
-  "Gammel Home Assistant-definisjon som fjernes ved registrering når den strenge hjem-familien (step-up som standard) er på (`legacyCriticalActionsToDrop`). Klasse D-kjeden og eier-bundet credential gjelder for resten.";
 const COMMS_OWNER_ONLY =
   "Eier-kun (`owner_only`) bak klasse D-kjeden: `/comms/action` krever eier og step-up for alle handlinger utenom unntaksmengden, og modellflaten har ingen skrivehandlinger.";
 
@@ -46,8 +44,6 @@ const STEP_UP_EXEMPT_CLASS_D: Readonly<Record<string, string>> = {
   "drive.delete_permission": EXTERNAL_EFFECT,
   "github.merge_pr": EXTERNAL_EFFECT,
   "mcp_zapier.call_tool": EXTERNAL_EFFECT,
-  "home-assistant.lock_set": LEGACY_HOME,
-  "home-assistant.alarm_set": LEGACY_HOME,
   "comms.send": COMMS_OWNER_ONLY,
   "comms.delete_message": COMMS_OWNER_ONLY,
   "comms.start_call": COMMS_OWNER_ONLY,
@@ -94,12 +90,20 @@ describe("A (R8a): hver klasse D-definisjon har step-up eller en begrunnet unnta
     expect(STEP_UP_EXEMPT_CLASS_D["github.delete_branch"]).toBeUndefined();
   });
 
-  it("unntakslisten er festet: 23 oppføringer (8 sikkerhetsbrytere, 8 eksterne effekter, 2 gamle hjem-definisjoner, 5 kommunikasjon). Et nytt unntak er en bevisst beslutning, ikke en stille utvidelse", () => {
+  it("de gamle hjem-handlingene `home-assistant.lock_set`/`alarm_set` har `step_up_required` (D-534 (b), JARVIS-142) og står ikke på unntakslisten", () => {
+    for (const k of ["home-assistant.lock_set", "home-assistant.alarm_set"]) {
+      const def = classD.find((d) => key(d) === k);
+      expect(def, k).toBeDefined();
+      expect(def?.step_up_required, k).toBe(true);
+      expect(STEP_UP_EXEMPT_CLASS_D[k], k).toBeUndefined();
+    }
+  });
+
+  it("unntakslisten er festet: 21 oppføringer (8 sikkerhetsbrytere, 8 eksterne effekter, 5 kommunikasjon). Et nytt unntak er en bevisst beslutning, ikke en stille utvidelse", () => {
     const reasons = Object.values(STEP_UP_EXEMPT_CLASS_D);
-    expect(reasons).toHaveLength(23);
+    expect(reasons).toHaveLength(21);
     expect(reasons.filter((r) => r === KILL_SWITCH)).toHaveLength(8);
     expect(reasons.filter((r) => r === EXTERNAL_EFFECT)).toHaveLength(8);
-    expect(reasons.filter((r) => r === LEGACY_HOME)).toHaveLength(2);
     expect(reasons.filter((r) => r === COMMS_OWNER_ONLY)).toHaveLength(5);
   });
 });
