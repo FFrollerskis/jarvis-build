@@ -2,36 +2,45 @@
   "schema_version": "1.0.0",
   "component_id": "dx.diagnostic-index",
   "title": "Diagnoseindeks og feilbibliotek",
-  "summary": "Planlagt diagnosepakke, feilfingeravtrykk, kjente feil, hendelsesgraf og siste-kjente-gode-baseline som projeksjon over hendelsesdomenet.",
-  "kind": "planned",
+  "summary": "Diagnosepakke som projeksjon over hendelsesdomenet: feilfingeravtrykk og hendelsesgraf er bygget (DX-3a); diagnosebunt, kjøretidsbaseline og kjente feil er planlagt.",
+  "kind": "module",
   "canonical_owner": {
     "plan": "HF6",
     "subsystem": "Diagnostikk DX3",
     "d_refs": []
   },
-  "runtime_state": "planned",
+  "runtime_state": "built_unwired",
   "verification": "NOT_VERIFIED",
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": null,
-    "schema_version": null,
-    "files": [],
-    "fingerprint": null,
-    "changed_at": null
+    "version": "0.1.0",
+    "schema_version": "0.1.0",
+    "files": [
+      "packages/contracts/src/diagnostics.ts"
+    ],
+    "fingerprint": "sha256:afdfad67a34a93966f9d14da4a3298b91a86d20db248e3236a6fa36e53ed81ab",
+    "changed_at": "2026-12-28T18:39:07.807Z"
   },
-  "code_paths": [],
+  "code_paths": [
+    "modules/diagnostics",
+    "packages/contracts/src/diagnostics.ts"
+  ],
   "state_store": {
-    "tables": [],
-    "planned_tables": [
-      "diagnostic_bundles",
+    "tables": [
       "fault_fingerprints",
       "incident_edges",
+      "incident_fingerprint_matches"
+    ],
+    "planned_tables": [
+      "diagnostic_bundles",
       "known_faults",
       "runtime_baselines"
     ],
     "runtime_tables": [],
-    "migrations": [],
+    "migrations": [
+      "251_diagnostic_index.sql"
+    ],
     "services": [],
     "files": []
   },
@@ -61,6 +70,21 @@
   ],
   "dependencies": [
     {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.memory",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "dx.correlation",
       "min": "0.1.0",
       "max": "0.x"
@@ -78,7 +102,9 @@
   ],
   "risk": {
     "data_sensitivity": "PRIVATE",
-    "memory_spaces": [],
+    "memory_spaces": [
+      "business"
+    ],
     "max_action_class": "none",
     "authority_domain": "diagnostics"
   },

@@ -166,6 +166,15 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Eksterne mottakere:** Sentry/Grafana m.fl. kun hvis koblet; eierens EGEN overvåkingsmonitor via utgående heartbeat-ping (se 2c), kun når en heartbeat-URL er satt
 - **Tabeller:** `incident_diagnoses`, `incident_diagnosis_evidence`, `incident_evidence`, `incident_producer_runs`, `incident_repair_tasks`, `incident_transitions`, `incidents`, `infra_executions`, `infra_recovery_actions`
 
+### Diagnoseindeks: feilfingeravtrykk, treff og hendelseskanter (WP-DX3a, migrasjon 251; DORMANT bak `JARVIS_DIAGNOSTIC_INDEX_ENABLED`, `NOT VERIFIED`)
+
+- **Formål:** Gjenkjenne at samme feil skjer igjen og vise hvordan hendelser henger sammen (utrulling, reparasjonsoppgave, gjenoppretting, avhengighet, gjentakelse). En avledet, deterministisk PROJEKSJON av hendelsene over; ingen modell, ingen ekstern virkning.
+- **Memory space/tenant:** tenant og minneområde følger hendelsen (FORCE RLS: tenant-policy og RESTRICTIVE minneområde-policy; en trigger krever samme tenant og minneområde som forelderhendelsen). Bibliotek på tvers av minneområde/tenant finnes ikke (`DEFERRED`).
+- **Datakategori:** Kun lukkede koder, begrensede tekniske referanser og tellere: kilde, subjekt (jobbnavn, sjekk, SLO-id, tilkoblings-id, `repo@ref`, `issue-<nr>` eller verktøy:handling:utfall), feilklasse, komponent-id, avhengighet, bygg-referanse og tidsstempler. Ingen fritekst, ingen loggutdrag, ingen sammendrag fra bevis, ingen kjørings-ID i avtrykket og ingen personopplysninger (lengde- og formatgrenser i databasen; hemmelighetslignende referanser gir intet avtrykk).
+- **Retensjon:** Slettes sammen med minneområdet (treff og kanter kaskaderer fra hendelsen; avtrykkene står i sletteplanen og slettes etter hendelsene). Ingen egen aldersbasert sletting.
+- **Eksterne mottakere:** Ingen. Ingenting sendes til en modell, et verktøy eller en tredjepart.
+- **Tabeller:** `fault_fingerprints`, `incident_edges`, `incident_fingerprint_matches`
+
 ### Hendelsestransport: EventEnvelope v2 og utboksmarkører (WP-DX1a, migrasjon 250; DORMANT, ingen produsent eller konsument er koblet)
 
 - **Formål:** Én generell, tenant-sikker og gjenspillbar hendelsestransport på ren Postgres (HF6 §15, D-CI-02): den eksisterende hendelsesloggen `events` utvides additivt med korrelasjon (trace/span), aktørreferanse, skjemaversjon og leveringsrekkefølge, og `event_consumer_cursors` holder hver konsuments posisjon og eventuelle feiltilstand.

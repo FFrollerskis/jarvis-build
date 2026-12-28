@@ -63,12 +63,18 @@ export class DeploymentService {
    * deploy finnes i det hele tatt før tidspunktet (aldri gjettet).
    */
   async findSuspectDeployment(tenantId: string, repo: string, beforeIso: string): Promise<Deployment | null> {
-    return withTenantTransaction(this.pool, tenantId, async (client) => {
-      const { rows } = await client.query(
-        `SELECT * FROM deployments WHERE tenant_id = $1 AND repo = $2 AND deployed_at <= $3 ORDER BY deployed_at DESC LIMIT 1`,
-        [tenantId, repo, beforeIso]
-      );
-      return (rows[0] as Deployment) ?? null;
-    });
+    return withTenantTransaction(this.pool, tenantId, (client) => findSuspectDeploymentIn(client, tenantId, repo, beforeIso));
   }
+}
+
+/**
+ * Regelen bak `findSuspectDeployment`, i kallerens transaksjon (tenant-kontekst må være satt). WP-DX3a: diagnoseprosjektoren holder en lås og må ikke hente en ny tilkobling; den bruker
+ * denne i stedet for `correlateIncident`, som også SKRIVER (den promoterer bevis til VERIFIED).
+ */
+export async function findSuspectDeploymentIn(client: pg.PoolClient, tenantId: string, repo: string, beforeIso: string): Promise<Deployment | null> {
+  const { rows } = await client.query(
+    `SELECT * FROM deployments WHERE tenant_id = $1 AND repo = $2 AND deployed_at <= $3 ORDER BY deployed_at DESC LIMIT 1`,
+    [tenantId, repo, beforeIso]
+  );
+  return (rows[0] as Deployment) ?? null;
 }

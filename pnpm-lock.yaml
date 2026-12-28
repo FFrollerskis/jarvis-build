@@ -495,6 +495,34 @@ importers:
         specifier: 16.14.0-beta.17
         version: 16.14.0-beta.17
 
+  modules/diagnostics:
+    dependencies:
+      '@jarvis/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@jarvis/core':
+        specifier: workspace:*
+        version: link:../core
+      '@jarvis/incidents':
+        specifier: workspace:*
+        version: link:../incidents
+      '@jarvis/memory':
+        specifier: workspace:*
+        version: link:../memory
+      pg:
+        specifier: ^8.16.3
+        version: 8.23.0
+    devDependencies:
+      '@jarvis/erasure':
+        specifier: workspace:*
+        version: link:../erasure
+      '@types/pg':
+        specifier: ^8.15.6
+        version: 8.21.0
+      embedded-postgres:
+        specifier: 16.14.0-beta.17
+        version: 16.14.0-beta.17
+
   modules/empire:
     dependencies:
       '@jarvis/contracts':

@@ -452,6 +452,9 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   add(result, "incident_diagnoses", await run(client, mode, "incident_diagnoses", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "incident_evidence", await run(client, mode, "incident_evidence", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "incidents", await run(client, mode, "incidents", "tenant_id = $1 AND memory_space_id = $2", tv));
+  // WP-DX3a (251_diagnostic_index.sql): feilfingeravtrykkene er AVLEDET av hendelsene og slettes ETTER dem. Treff- og kantradene kaskaderer
+  // fra `incidents` (linjen over), så rekkefølgen er bindende: et avtrykk med treff på en levende hendelse kan ikke slettes (vakt i databasen).
+  add(result, "fault_fingerprints", await run(client, mode, "fault_fingerprints", "tenant_id = $1 AND memory_space_id = $2", tv));
   // UA-3 Native Jarvis Operations Core (D-129, 048_operations.sql): registrer
   // driftsdomene-tabellene i erasure-planen (SAMME mønster/begrunnelse som
   // support_*/contract_*/product_* over). En driftsoppgave-tilknyttet
