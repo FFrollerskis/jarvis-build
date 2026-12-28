@@ -36,6 +36,13 @@ describe("A: main.ts sin business-weekly-brief-scheduler er wiret korrekt (D-198
     expect(block).toContain("business_weekly_brief_failed");
   });
 
+  it("gir sveipet eierens suverene tenants og logger hoppede tenanter (WP-SYSFIX-XXDATE: en bevisst sperre er ikke en feil i hver tikk)", () => {
+    const callIdx = mainSource.indexOf('"business-weekly-brief"');
+    const block = mainSource.slice(callIdx, mainSource.indexOf("\n  });", callIdx));
+    expect(block).toContain('}), "business", { ownerTenants });');
+    expect(block).toMatch(/result\.skipped\.length > 0\)[^\n]*business_weekly_brief_skipped/);
+  });
+
   it("importerer isWeeklyBriefDay og runBusinessWeeklyBriefForAllTenants fra @jarvis/business", () => {
     expect(mainSource).toMatch(/import\s*\{[^}]*isWeeklyBriefDay[^}]*\}\s*from\s*"@jarvis\/business"/s);
     expect(mainSource).toMatch(/import\s*\{[^}]*runBusinessWeeklyBriefForAllTenants[^}]*\}\s*from\s*"@jarvis\/business"/s);
