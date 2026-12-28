@@ -3,36 +3,52 @@ import type { JsonValue } from "@jarvis/contracts";
 import { describeBoundCall, sanitizeParameterValue } from "../src/index.ts";
 
 /**
- * WP-SECFIX1 fiksrunde 2 (F1): når en nettadresse med en hemmelighet redigeres på kortet, vises KUN verten klienten faktisk bruker (`new URL(...).host`: småbokstaver, IDN som punycode, aldri brukernavn/passord),
- * og bare når adressen er entydig. En adresse ulike klienter kan tolke ulikt (omvendt skråstrek, flere `@` før første `/`, ugyldig port/vert, tom vert) vises som `REDACTED`: tvil = ingenting vises.
- * Hemmeligheter bygges ved kjøring (ingen hemmelighetslignende literal i kilden); syntetiske verter.
+ * WP-SECFIX1 fiksrunde 2 (F1): når en nettadresse med en hemmelighet skjules på kortet, vises KUN skjema og vert, og bare når adressen er entydig. Påloggingsdelen (brukernavn/passord) og alt etter verten skjules alltid.
+ * En adresse ulike klienter kan tolke ulikt (omvendt skråstrek, flere `@` før første `/`, ugyldig port/vert, tom vert) skjules i sin helhet: tvil = ingenting vises.
+ * WP-SECFIX31: verten står slik den er skrevet (det er de bytene som sendes); leser en klient den annerledes (små bokstaver, punycode, standardport), står den leste verten i en egen ⟦vert: …⟧-merknad. Hver skjult del viser lengden og at den
+ * sendes uendret. Hemmeligheter bygges ved kjøring (ingen hemmelighetslignende literal i kilden); syntetiske verter.
  */
 const j = (...parts: string[]): string => parts.join("");
 const show = (p: Record<string, JsonValue>): string => {
   const r = describeBoundCall(p);
   return r.ok ? r.detail : `DENIED:${r.reason}`;
 };
+/** Verdilinjen(e) uten merknaden nederst. */
+const firstLine = (p: Record<string, JsonValue>): string => show(p).split("\n")[0]!;
+const hidden = (n: number): string => `⟦SKJULT: ${n} tegn, sendes uendret⟧`;
 const secret = "a1b2c3d4".repeat(5);
 const query = j("access_", "token=", secret);
 const withSecret = (base: string): string => `${base}${base.includes("?") ? "&" : "?"}${query}`;
 const BACKSLASH = String.fromCharCode(92);
 const U_UMLAUT = String.fromCodePoint(0xfc);
 
-/** Adresser der verten er entydig: kortet viser nøyaktig verten klienten bruker, og aldri påloggingsdelen. */
-const CLEAR: ReadonlyArray<{ name: string; url: string; shown: string; observed?: true }> = [
-  { name: "vanlig adresse", url: withSecret("https://api.example.test/v1/x"), shown: "https://api.example.test/REDACTED" },
-  { name: "brukernavn og passord vises aldri", url: withSecret("https://bruker-1:pass-2@api.example.test/v1/x"), shown: "https://api.example.test/REDACTED" },
-  { name: "bare brukernavn før @", url: withSecret("https://bruker-1@api.example.test/v1/x"), shown: "https://api.example.test/REDACTED" },
-  { name: "port beholdes", url: withSecret("https://api.example.test:8443/hook"), shown: "https://api.example.test:8443/REDACTED" },
-  { name: "standardport faller bort slik klienten gjør", url: withSecret("https://api.example.test:443/hook"), shown: "https://api.example.test/REDACTED" },
-  { name: "store bokstaver i skjema og vert blir små", url: withSecret("HTTPS://API.EXAMPLE.TEST/hook"), shown: "https://api.example.test/REDACTED" },
-  // I et målfelt legger kortet i tillegg på en egen merknad om uvanlige tegn i den opprinnelige verdien (eksisterende oppførsel, låst andre steder): selve visningen av verten er punycode.
-  { name: "IDN vises som punycode", url: withSecret(`https://b${U_UMLAUT}cher.example.test/hook`), shown: "https://xn--bcher-kva.example.test/REDACTED", observed: true },
-  { name: "en @ etter første skråstrek teller ikke", url: withSecret("https://bruker-1@api.example.test/x?mail=a@b.example.test"), shown: "https://api.example.test/REDACTED" },
-  { name: "ikke-standard skjema med vert", url: withSecret("custom://api.example.test/x"), shown: "custom://api.example.test/REDACTED" }
+/** Forventet visning av en entydig adresse: `skjema://[skjult@]vert[merknad]/skjult`, med nøyaktige lengder. */
+function view(url: string, host: string, extra: { userinfo?: string; note?: string } = {}): string {
+  const scheme = url.slice(0, url.indexOf("://"));
+  const user = extra.userinfo === undefined ? "" : `${extra.userinfo}@`;
+  const literal = `${scheme}://${user}${host}/`;
+  if (!url.startsWith(literal)) throw new Error(`testadressen starter ikke med ${literal}`);
+  const shownUser = extra.userinfo === undefined ? "" : `${hidden(extra.userinfo.length)}@`;
+  const note = extra.note === undefined ? "" : `⟦vert: ${extra.note}⟧`;
+  return `${scheme}://${shownUser}${host}${note}/${hidden(url.length - literal.length)}`;
+}
+
+interface Clear { name: string; url: string; host: string; userinfo?: string; note?: string; observed?: true }
+/** Adresser der verten er entydig: kortet viser skjema og vert som skrevet, og aldri påloggingsdelen. */
+const CLEAR: ReadonlyArray<Clear> = [
+  { name: "vanlig adresse", url: withSecret("https://api.example.test/v1/x"), host: "api.example.test" },
+  { name: "brukernavn og passord vises aldri", url: withSecret("https://bruker-1:pass-2@api.example.test/v1/x"), host: "api.example.test", userinfo: "bruker-1:pass-2" },
+  { name: "bare brukernavn før @", url: withSecret("https://bruker-1@api.example.test/v1/x"), host: "api.example.test", userinfo: "bruker-1" },
+  { name: "port beholdes", url: withSecret("https://api.example.test:8443/hook"), host: "api.example.test:8443" },
+  { name: "standardport faller bort slik klienten gjør", url: withSecret("https://api.example.test:443/hook"), host: "api.example.test:443", note: "api.example.test" },
+  { name: "store bokstaver i skjema og vert", url: withSecret("HTTPS://API.EXAMPLE.TEST/hook"), host: "API.EXAMPLE.TEST", note: "api.example.test" },
+  // I et målfelt legger kortet i tillegg på en egen merknad om uvanlige tegn i den opprinnelige verdien (eksisterende oppførsel, låst andre steder): verten en klient leser er punycode.
+  { name: "IDN leses som punycode", url: withSecret(`https://b${U_UMLAUT}cher.example.test/hook`), host: `b${U_UMLAUT}cher.example.test`, note: "xn--bcher-kva.example.test", observed: true },
+  { name: "en @ etter første skråstrek teller ikke", url: withSecret("https://bruker-1@api.example.test/x?mail=a@b.example.test"), host: "api.example.test", userinfo: "bruker-1" },
+  { name: "ikke-standard skjema med vert", url: withSecret("custom://api.example.test/x"), host: "api.example.test" }
 ];
 
-/** Adresser ulike klienter kan tolke ulikt, eller som ikke har en brukbar vert: hele adressen vises som `REDACTED`. */
+/** Adresser ulike klienter kan tolke ulikt, eller som ikke har en brukbar vert: hele adressen skjules. */
 const AMBIGUOUS: ReadonlyArray<{ name: string; url: string }> = [
   { name: "omvendt skråstrek rett før @", url: withSecret(`https://first.example.test${BACKSLASH}@second.example.test/hook`) },
   { name: "omvendt skråstrek i stedet for skråstrek", url: withSecret(`https://first.example.test${BACKSLASH}second.example.test/hook`) },
@@ -48,56 +64,56 @@ const AMBIGUOUS: ReadonlyArray<{ name: string; url: string }> = [
   { name: "påloggingsdel uten vert", url: withSecret("https://bruker-1:pass-2@/hook") }
 ];
 
-describe("F1: kortet viser verten klienten bruker, når adressen er entydig", () => {
+describe("F1: kortet viser verten, når adressen er entydig", () => {
   for (const c of CLEAR) {
+    const expected = view(c.url, c.host, c);
     it(`${c.name}: bundet parameter`, () => {
-      const line = show({ url: c.url });
+      const line = firstLine({ url: c.url });
       if (c.observed) {
-        expect(line.startsWith(`Mål (url): ${c.shown}`)).toBe(true);
-        expect(line).toContain("[OBS");
+        expect(line.startsWith(`Mål (url): ${expected}`)).toBe(true);
+        expect(line).toContain("⟦OBS: uvanlige tegn");
       } else {
-        expect(line).toBe(`Mål (url): ${c.shown}`);
+        expect(line).toBe(`Mål (url): ${expected}`);
       }
     });
     it(`${c.name}: fritekstfelt`, () => {
-      expect(show({ body: `se ${c.url} nå` })).toBe(`body: se ${c.shown} nå`);
+      expect(firstLine({ body: `se ${c.url} nå` })).toBe(`body: se ${expected} nå`);
     });
   }
 
   it("brukernavn og passord står aldri på kortet, og hemmeligheten er borte", () => {
     for (const c of CLEAR) {
-      const line = show({ url: c.url });
-      expect(line).not.toContain("pass-2");
-      expect(line).not.toContain("bruker-1");
-      expect(line).not.toContain(secret);
+      const card = show({ url: c.url });
+      expect(card).not.toContain("pass-2");
+      expect(card).not.toContain("bruker-1");
+      expect(card).not.toContain(secret);
     }
   });
 });
 
-describe("F1: uentydig adresse med hemmelighet vises ikke (hele adressen blir REDACTED)", () => {
+describe("F1: uentydig adresse med hemmelighet vises ikke (hele adressen skjules)", () => {
   for (const c of AMBIGUOUS) {
     it(`${c.name}: bundet parameter`, () => {
-      const line = show({ url: c.url });
-      expect(line).toBe("Mål (url): REDACTED");
-      expect(line).not.toContain(secret);
+      expect(firstLine({ url: c.url })).toBe(`Mål (url): ${hidden(c.url.length)}`);
+      expect(show({ url: c.url })).not.toContain(secret);
     });
     it(`${c.name}: fritekstfelt`, () => {
-      expect(show({ body: `se ${c.url} nå` })).toBe("body: se REDACTED nå");
+      expect(firstLine({ body: `se ${c.url} nå` })).toBe(`body: se ${hidden(c.url.length)} nå`);
     });
   }
 
   it("ingen av vertene fra en uentydig adresse når kortet", () => {
     for (const c of AMBIGUOUS) {
-      const line = show({ url: c.url });
-      expect(line).not.toContain("first.example.test");
-      expect(line).not.toContain("second.example.test");
-      expect(line).not.toContain("://");
+      const card = show({ url: c.url });
+      expect(card).not.toContain("first.example.test");
+      expect(card).not.toContain("second.example.test");
+      expect(card).not.toContain("://");
     }
   });
 
   it("flere adresser i en tekst vurderes hver for seg", () => {
-    const [ambiguous, clear] = [AMBIGUOUS[0]!.url, CLEAR[0]!.url];
-    expect(show({ body: `a ${ambiguous} b ${clear} c` })).toBe("body: a REDACTED b https://api.example.test/REDACTED c");
+    const [ambiguous, clear] = [AMBIGUOUS[0]!.url, CLEAR[0]!];
+    expect(firstLine({ body: `a ${ambiguous} b ${clear.url} c` })).toBe(`body: a ${hidden(ambiguous.length)} b ${view(clear.url, clear.host)} c`);
   });
 });
 
@@ -125,12 +141,10 @@ describe("F1: invarianten: det som vises er enten REDACTED eller nøyaktig verte
 });
 
 describe("F1: grensetilfeller som ikke endres", () => {
-  it("IPv6-vert: verten og porten er lesbare, hemmeligheten er borte (kosmetikk: klammene blir mellomrom)", () => {
-    const line = show({ url: withSecret("https://[::1]:8443/hook") });
-    expect(line).toContain("::1");
-    expect(line).toContain("8443");
-    expect(line).toContain("REDACTED");
-    expect(line).not.toContain(secret);
+  it("IPv6-vert: verten står med klammene, hemmeligheten er borte", () => {
+    const url = withSecret("https://[::1]:8443/hook");
+    expect(firstLine({ url })).toBe(`Mål (url): ${view(url, "[::1]:8443")}`);
+    expect(show({ url })).not.toContain(secret);
   });
 
   it("uten skjema er det ingen adresse: hemmeligheten byttes på stedet, resten står", () => {

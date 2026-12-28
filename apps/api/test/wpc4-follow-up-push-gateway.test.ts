@@ -198,11 +198,11 @@ describe("WP-C4 H1 - ekte gateway: usikkert utfall sender aldri samme sak to gan
       expect(w.wire.delivered).toHaveLength(1);
       expect(w.wire.calls).toBe(1);
       expect(await ledgerTypes(w.tenant)).toEqual(["followup.push_reserved", "followup.push_unknown"]);
-      // gatewayen selv ville gjenutført kallet (raden står som 'failed' = re-armbar) - det er pushen som ikke ber om det
+      // WP-SECFIX32: gatewayen selv sperrer også et gjentak (ukjent utfall: raden står 'unverified', ikke re-armbar 'failed'), og pushen ber ikke om det
       const reserved = (await admin.query("SELECT payload->>'message_key' AS k FROM audit_events WHERE tenant_id = $1 AND type = 'followup.push_reserved'", [w.tenant])).rows[0] as { k: string };
-      expect((await execRow(reserved.k))?.status).toBe("failed");
+      expect((await execRow(reserved.k))?.status).toBe("unverified");
       const unknown = (await admin.query("SELECT reason FROM audit_events WHERE tenant_id = $1 AND type = 'followup.push_unknown'", [w.tenant])).rows[0] as { reason: string };
-      expect(unknown.reason).toBe("tool_failed:telegram_error_502");
+      expect(unknown.reason).toBe("tool_failed:outcome_unknown:http_502");
     } finally { done(w); }
   });
 
@@ -574,9 +574,10 @@ describe("WP-C4 H1 - kontrakt: strengene den ekte gatewayen gir, klassifisert", 
     await admin.query("INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status) VALUES ($1, 'u-flight', 'telegram', 'notify', 'reserved')", [w.tenant]);
     reasons.push(await reasonOf(notify(w, "u-flight")));
 
+    // WP-SECFIX32: 5xx og brudd etter sending er merket `outcome_unknown` av gatewayen (klasse B på samme linje som C/D)
     expect(reasons).toEqual([
-      "tool_failed:telegram_error_500", "tool_failed:telegram_error_502", "tool_failed:telegram_error_503", "tool_failed:telegram_error_504",
-      "tool_failed:fetch failed", "tool_failed:The operation was aborted due to timeout", expect.stringMatching(/^tool_failed:.*JSON/i),
+      "tool_failed:outcome_unknown:http_500", "tool_failed:outcome_unknown:http_502", "tool_failed:outcome_unknown:http_503", "tool_failed:outcome_unknown:http_504",
+      "tool_failed:outcome_unknown:transport_network", "tool_failed:outcome_unknown:transport_timeout", "tool_failed:outcome_unknown:transport_response",
       "tool_failed:tool_timeout", "postcondition_unverified:tool_timeout_outcome_unknown", "execution_in_flight_or_outcome_unknown"
     ]);
     for (const reason of reasons) expect(classifyNotifyFailure(reason), reason).toBe("unknown");

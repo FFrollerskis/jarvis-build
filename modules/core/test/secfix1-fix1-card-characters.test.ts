@@ -51,8 +51,8 @@ describe("F8: usynlige og nesten usynlige tegn avvises i alle felt", () => {
 
   it("ZWJ er tillatt KUN mellom to piktogrammer (familie-emoji), aldri ellers og aldri i mottaker-, mål- og beløpsfelt", () => {
     const family = cp(0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467);
-    // Kortets visning fjerner selve ZWJ (renseren), så sekvensen vises som enkeltpiktogrammer; det er gyldig å utføre og avvises ikke.
-    expect(show({ body: `fam ${family}` })).toBe(`body: fam ${cp(0x1f468, 0x1f469, 0x1f467)}`);
+    // WP-SECFIX31: ZWJ-sekvensen vises slik den sendes (den er gyldig å utføre og avvises ikke).
+    expect(show({ body: `fam ${family}` })).toBe(`body: fam ${family}`);
     expect(show({ body: `a${cp(0x200d)}b` })).toBe("DENIED:hidden_characters");
     expect(show({ body: `${cp(0x200d)}${cp(0x1f468)}` })).toBe("DENIED:hidden_characters");
     expect(show({ body: `${cp(0x1f468)}${cp(0x200d)}` })).toBe("DENIED:hidden_characters");
@@ -123,7 +123,7 @@ describe("F8: uvanlige tegn i mottaker, mål og beløp gir en fast merknad på S
     const detail = show({ to: lookalike });
     const line = detail.split("\n")[0]!;
     expect(line).toContain("Mottaker (to): ");
-    expect(line).toContain("[OBS: uvanlige tegn (1): U+0430]");
+    expect(line).toContain("⟦OBS: uvanlige tegn (1): U+0430⟧");
     expect(line).toContain("xn--pple-43d.test");
   });
 
@@ -136,21 +136,21 @@ describe("F8: uvanlige tegn i mottaker, mål og beløp gir en fast merknad på S
   });
 
   it("gjelder mål- og beløpsnøkler også, og hver verdi i en liste", () => {
-    expect(show({ repo: `eier/rep${cp(0x43e)}` })).toContain("[OBS: uvanlige tegn (1): U+043E]");
-    expect(show({ amount: `1${cp(0xff10, 0xff10)}` })).toContain("[OBS: uvanlige tegn (1): U+FF10]");
-    expect(show({ to: ["ok@kunde.test", `x@${cp(0x435)}x.test`] })).toContain("[OBS: uvanlige tegn (1): U+0435]");
+    expect(show({ repo: `eier/rep${cp(0x43e)}` })).toContain("⟦OBS: uvanlige tegn (1): U+043E⟧");
+    expect(show({ amount: `1${cp(0xff10, 0xff10)}` })).toContain("⟦OBS: uvanlige tegn (1): U+FF10⟧");
+    expect(show({ to: ["ok@kunde.test", `x@${cp(0x435)}x.test`] })).toContain("⟦OBS: uvanlige tegn (1): U+0435⟧");
   });
 
   it("URL-er: domenet vises i punycode-form", () => {
     const detail = show({ url: `https://${cp(0x430)}pple.test/sti` });
-    expect(detail).toContain("[OBS: uvanlige tegn (1): U+0430]");
+    expect(detail).toContain("⟦OBS: uvanlige tegn (1): U+0430⟧");
     expect(detail).toContain("xn--pple-43d.test");
   });
 
   it("høyst 8 tegn vises, resten telles", () => {
     const many = Array.from({ length: 12 }, (_, i) => cp(0x430 + i)).join("");
     const line = show({ to: `${many}@kunde.test` }).split("\n")[0]!;
-    expect(line).toContain("[OBS: uvanlige tegn (12): ");
+    expect(line).toContain("⟦OBS: uvanlige tegn (12): ");
     expect(line).toContain("U+0430");
     expect(line).toContain("U+0437");
     expect(line).not.toContain("U+0438");
@@ -164,6 +164,6 @@ describe("F8: uvanlige tegn i mottaker, mål og beløp gir en fast merknad på S
   it("merknaden står på samme linje som verdien, ikke på en egen linje", () => {
     const lines = show({ to: `a@${cp(0x430)}.test`, body: "x" }).split("\n");
     expect(lines).toHaveLength(2);
-    expect(lines[0]).toMatch(/^Mottaker \(to\): .*\[OBS: /);
+    expect(lines[0]).toMatch(/^Mottaker \(to\): .*⟦OBS: /);
   });
 });

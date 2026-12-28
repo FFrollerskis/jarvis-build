@@ -184,7 +184,7 @@ Bestått i alle fire kjøringene: `manifest.valid`, `manifest.adapter_matches`, 
 | `idempotency.required_key_enforced` | A | feil (8) | bestått | bestått | bestått | T1 |
 | `idempotency.key_reuse_other_payload` | A | feil (14) | feil (1) | feil (3) | feil (2) | T1/R |
 | `timeout.before_effect_applies_nothing` | A | feil (13) | feil (13) | feil (8) | feil (8) | K |
-| `errors.write_5xx_is_outcome_unknown` | A | feil (52) | feil (52) | feil (32) | feil (32) | R |
+| `errors.write_5xx_is_outcome_unknown` | A | feil (12) | feil (12) | feil (12) | feil (12) | K (WP-SECFIX32: restene er idempotente handlinger, der samme nøkkel bevisst kan kjøres igjen) |
 | `recovery.rollback_restores_state` | A | feil (2) | feil (2) | bestått | bestått | M |
 
 Klasser (nøytrale; detaljer med fil:linje går til arkitekt i I2a-rapporten, ikke hit):

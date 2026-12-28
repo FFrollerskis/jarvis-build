@@ -388,7 +388,7 @@ describe("E: utfallene i ledgeren", () => {
     expect(await decideAs(s, a.confirmation_id, "approve")).toBe(false);
     expect(await decideAs(s, b.confirmation_id, "reject")).toBe(true);
     const taken = await s.store.approveAndTake({ tenant_id: s.org.tenant, person_id: s.cast.person, device_id: s.org.device }, c.confirmation_id);
-    expect(taken?.confirmation_id).toBe(c.confirmation_id);
+    expect(taken).toMatchObject({ confirmation_id: c.confirmation_id });
     await s.store.recordResult({ tenant_id: s.org.tenant }, c.confirmation_id, { ok: true });
     const byCard = (await eventsOf(s.org.tenant)).filter((e) => e.kind !== "issued").map((e) => [e.confirmation_id, e.kind]);
     expect(byCard).toEqual(expect.arrayContaining([[a.confirmation_id, "approved"], [b.confirmation_id, "rejected"], [c.confirmation_id, "approved"]]));

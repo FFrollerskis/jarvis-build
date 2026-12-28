@@ -49,7 +49,7 @@
  */
 
 import { clipRedacted } from "@jarvis/core";
-import { detachFromCallSignal, raceCallSignal, throwIfAborted } from "@jarvis/tool-gateway";
+import { authenticationStep, detachFromCallSignal, raceCallSignal, throwIfAborted } from "@jarvis/tool-gateway";
 import { FIKEN_OAUTH_TOKEN_ENDPOINT, buildRefreshTokenExchangeBody, fikenBasicAuthHeader } from "./fiken-oauth.ts";
 
 const FIKEN_API_BASE = "https://api.fiken.no/api/v2";
@@ -130,6 +130,11 @@ export async function fikenAccessToken(refreshToken: string): Promise<string> {
   if (!process.env["JARVIS_FIKEN_CLIENT_ID"] || !process.env["JARVIS_FIKEN_CLIENT_SECRET"]) throw new Error("fiken_oauth_client_not_configured");
   const cached = fikenTokenCache.get(refreshToken);
   if (cached && cached.expiresAtMs - FIKEN_TOKEN_MARGIN_MS > Date.now()) return cached.token;
+  // WP-SECFIX32: utvekslingen går før pengekallet - en feil eller frist her er aldri et ukjent utfall.
+  return authenticationStep(() => sharedFikenExchange(refreshToken));
+}
+
+function sharedFikenExchange(refreshToken: string): Promise<string> {
   // WP-FIN2 (D-486, K2d): token-utvekslingen er DELT arbeid (parallelle kall venter på samme løfte). Den startes FRAKOBLET fra det enkelte kallets signal (egen 20 s-frist), så første kallers
   // gateway-tidsavbrudd ikke dreper utvekslingen for de andre; hver kaller venter med `raceCallSignal` og slippes fri av SITT EGET tidsavbrudd uten å avbryte utvekslingen.
   const pending = fikenTokenInflight.get(refreshToken);

@@ -272,8 +272,25 @@ export function describeProposalRejectionNo(reason: ProposalRejectReason | undef
   }
 }
 
+/** Et kodegjerde slik chatten leser det (`renderRich` i web-flaten). */
+const CODE_FENCE = /^\s*```/;
+
+/** Et kodegjerde som står åpent i teksten foran notatet ville snudd notatets egne gjerder: det lukkes først. */
+export function closeOpenCodeFence(text: string): string {
+  return text.split("\n").filter((line) => CODE_FENCE.test(line)).length % 2 === 1 ? `${text}\n\`\`\`` : text;
+}
+
 /**
- * Kort, ærlig norsk notat som legges bak rådets svar når et forslag finnes. `ttlMinutes` = hvor lenge bekreftelsen er gyldig. `boundSummary` = den FASTE linjen med det handlingen faktisk gjør (mottaker/mål/beløp/tittel),
+ * WP-SECFIX31: chatten tolker markdown i svaret, så kortets verdier ville blitt til lenker, fet eller kursiv skrift. Innledningen står som før, og selve kortet i et kodegjerde, der chatten viser hvert tegn ordrett (ingen linje på kortet kan
+ * begynne med et gjerde). Én linje (avslagsteksten) har ingen verdier å beskytte.
+ */
+function verbatimCard(boundSummary: string): string {
+  const cut = boundSummary.indexOf("\n");
+  return cut === -1 ? boundSummary : `${boundSummary.slice(0, cut)}\n\`\`\`\n${boundSummary.slice(cut + 1)}\n\`\`\``;
+}
+
+/**
+ * Kort, ærlig norsk notat som legges bak rådets svar når et forslag finnes. `ttlMinutes` = hvor lenge bekreftelsen er gyldig. `boundSummary` = den FASTE teksten om det handlingen faktisk gjør (mottaker/mål/beløp/tittel),
  * bygget av trusted lag fra de bundne parametrene (aldri fra modelltekst) - den står FØR rådets egen beskrivelse, som er skrevet av en modell og merkes slik (M4, gjennomgang av PR #315).
  */
 export function renderProposalNoteNo(proposal: CouncilProposal, ttlMinutes: number, boundSummary?: string): string {
@@ -281,7 +298,7 @@ export function renderProposalNoteNo(proposal: CouncilProposal, ttlMinutes: numb
   const dissenting = proposal.dissenting_models.length > 0 ? proposal.dissenting_models.join(", ") : "ingen";
   return (
     "Forslag fra rådet (IKKE utført).\n" +
-    (boundSummary !== undefined && boundSummary !== "" ? `${boundSummary}\n` : "") +
+    (boundSummary !== undefined && boundSummary !== "" ? `${verbatimCard(boundSummary)}\n` : "") +
     `Rådets beskrivelse av effekten (skrevet av en modell, ikke en garanti): ${proposal.expected_effect}\n` +
     `Handling: ${proposal.action.tool} · sikkerhetsklasse ${proposal.safety.risk} · støttet av: ${supporting} · uenig: ${dissenting}.\n` +
     `Ingenting skjer før du godkjenner bekreftelseskortet i chatten eller dashbordet (gyldig i ${ttlMinutes} minutter).`

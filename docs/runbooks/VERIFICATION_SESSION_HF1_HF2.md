@@ -151,7 +151,7 @@ Hver blokk: **Mål** · **Krever** (fra OWNER_ACTIONS) · **Slik** · **Bestått
 ### Blokk 11 – Evolution-rapporten (WP-B1/B2) og Safety Constitution
 
 - **Mål:** EV-0 signert og festet (så `constitution_unsigned` forsvinner), radar-kildene valgt, og rapportseksjonene lest mot virkeligheten.
-- **Oppdatert 2026-12-27 (signering):** IKKE signer før oppfølgeren med to testfiler til i E3-listen (kjede 2) er merget og lead har meldt det (`docs/OWNER_ACTIONS_HF1_HF2.md` §19.3).
+- **Oppdatert 2026-12-28 (signering):** tilleggene fra kjede 2 og 4 i E3-listen er merget, men IKKE signer før lead har meldt at de beskyttede stiene er ferdige (`docs/OWNER_ACTIONS_HF1_HF2.md` §19.3).
 - **Krever:** offline signering ([EV0_CONSTITUTION_SIGNING.md](EV0_CONSTITUTION_SIGNING.md)), break-glass øvd ([EV0_BREAK_GLASS.md](EV0_BREAK_GLASS.md)); radar: `JARVIS_RADAR_SOURCES` (inert uten).
 - **Slik:** signér og fest fingeravtrykk → restart → «hva er galt med deg» viser EV-0 verifisert; sett radar-kilder → første sveip i rapporten (kun status per kilde, aldri innhold); kjør `ops/evolution/dependency-check.ts` mellom to commits (EV-7).
 - **Bestått når:** oppstartssjekken er grønn uten `constitution_unsigned`; radar viser status per kilde; dependency-check gir exit 0 eller et funn du forstår.

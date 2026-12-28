@@ -55,6 +55,7 @@ const MAX_ATTEMPTS = 3;
 const BASE_BACKOFF_MS = 500;
 const TOKEN_REFRESH_SKEW_MS = 60_000;
 
+import { authenticationStep } from "@jarvis/tool-gateway";
 import { financeBackoff, financeFetch, isRetrySafe } from "./http.ts";
 import { expectAccessToken, expectArray, expectCurrency, expectDecimalMinorUnits, expectId, expectRecord, expectStatus, optionalCurrency, readJsonBody, type ResponseContext } from "./provider-response.ts";
 
@@ -240,6 +241,11 @@ export class NeonomicsTransport implements NeonomicsGateway {
     if (this.cachedToken && this.cachedToken.expiresAtMs - TOKEN_REFRESH_SKEW_MS > now) {
       return this.cachedToken.token;
     }
+    return authenticationStep(() => this.fetchAccessToken(now));
+  }
+
+  /** WP-SECFIX32: token-hentingen går før pengekallet (kalles kun via `authenticationStep`). */
+  private async fetchAccessToken(now: number): Promise<string> {
     const response = await financeFetch(`${this.baseUrl}/auth/realms/${encodeURIComponent(this.realm)}/protocol/openid-connect/token`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },

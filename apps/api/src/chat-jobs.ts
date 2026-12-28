@@ -6,7 +6,7 @@ import type { IdentityContext, JobContract, JsonValue } from "@jarvis/contracts"
 import { clipUtf16Safe, scanForSecrets, withTenantTransaction, writeAudit, type MessageTaint } from "@jarvis/core";
 import { DEFAULT_PROFILES, classifyContentSensitivity } from "@jarvis/model-gateway";
 import { WITHHELD_JOB_TITLE, holdsRestrictedContent, type TaskService } from "@jarvis/tasks";
-import { financeToolIntent, type HistoryOrigin, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
+import { financeToolIntent, isUnconfirmedOutcomeReason, type HistoryOrigin, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
 import { financeIntentOptions } from "./control-center/shared.ts";
 import { JOB_DELIVERY_TAINT_SOURCE, showsRestrictedJobContent, withholdsRestrictedJobFromCloud } from "./restricted-context-guard.ts";
 
@@ -386,6 +386,16 @@ export class ChatJobs {
 function restrictedDeliveryNotice(status: DelegatedJobView["status"]): string {
   const outcome = status === "completed" ? "er ferdig" : status === "cancelled" ? "ble avbrutt" : "feilet";
   return `En bakgrunnsjobb ${outcome}. Se jobbstatus i Jarvis.`;
+}
+
+/**
+ * WP-SECFIX32: svaret når hurtigbanens bestilling ikke kom bekreftet igjennom. Ukjent utfall (tidsavbrudd på selve bestillingen) betyr at jobben kan være startet - aldri «ingenting er startet»;
+ * et sikkert avslag gir `null` (samtalemotoren sier at ingenting er startet).
+ */
+export function delegationFailureReply(reason: string): { started: false; reply: string; cloud: false } | null {
+  return isUnconfirmedOutcomeReason(reason)
+    ? { started: false, reply: "Jeg vet ikke om bakgrunnsjobben ble startet. Sjekk jobblisten før du prøver igjen.", cloud: false }
+    : null;
 }
 
 /** Deterministisk norsk leveringstekst. Resultatet er DATA fra jobben (kan stamme fra ubetrodd innhold) - aldri instruks. */

@@ -19,7 +19,8 @@ import {
 /**
  * WP-K review M1 (JARVIS-018): en transport-feil (`TimeoutError`/`AbortError`, nullstilt socket etter sending, `fetch failed`) på en IKKE-IDEMPOTENT klasse C/D-mutasjon var `failed` i ledgeren, så et
  * samme-nøkkel-replay re-armet raden og sendte POST-en en gang til (reviewerens exp2). Nå er utfallet UKJENT (`unverified`, aldri retry-bart med samme nøkkel). Feil som beviser at ingenting ble sendt
- * (DNS, tilkobling nektet, TLS, utrygg URL) forblir `failed`, og idempotente mutasjoner / klasse A / klasse B er uendret. Ekte embedded Postgres + EKTE socket-feil fra undici mot lokale servere.
+ * (DNS, tilkobling nektet, TLS, utrygg URL) forblir `failed`, og klasse A er uendret. WP-SECFIX32: klasse B uten idempotens følger C/D, og idempotente mutasjoner melder ukjent utfall (raden er `failed` og kan prøves på nytt).
+ * Ekte embedded Postgres + EKTE socket-feil fra undici mot lokale servere.
  */
 const identity: IdentityContext = {
   person_id: "person-tobias", tenant_id: "tenant-m1", memory_space_id: "personal", session_id: "sess-m1", device_id: "dev-pc", channel: "api", auth_strength: "active"
@@ -182,16 +183,16 @@ describe("ledger: samme-nøkkel-replay sender ALDRI en ikke-idempotent klasse C/
     expect(r.sends).toBe(2);
   }, 30_000);
 
-  it("IDEMPOTENTE mutasjoner (idempotent_external: true) er uendret: en uavklart transportfeil er `failed`, retry tillatt", async () => {
+  it("IDEMPOTENTE mutasjoner (idempotent_external: true): raden er fortsatt `failed` ved en uavklart transportfeil, retry tillatt", async () => {
     const r = await runTwice({ cls: "C", idem: true, error: () => new DOMException("The operation was aborted due to timeout", "TimeoutError") });
     expect(r.row.status).toBe("failed");
     expect(r.sends).toBe(2);
   }, 30_000);
 
-  it("klasse B (varsler/intern bokføring) er bevisst uendret: `failed` (dokumentert i runbook), retry tillatt", async () => {
+  it("klasse B (varsler/intern bokføring) uten idempotens følger C og D (WP-SECFIX32): `unverified`, replayet sender ikke på nytt", async () => {
     const r = await runTwice({ cls: "B", error: () => new DOMException("The operation was aborted due to timeout", "TimeoutError") });
-    expect(r.row.status).toBe("failed");
-    expect(r.sends).toBe(2);
+    expect(r.row.status).toBe("unverified");
+    expect(r.sends).toBe(1);
   }, 30_000);
 
   it("klasse D under håndhevet pipeline: eieren varsles om UKJENT utfall (out-of-band), og replay sender ikke på nytt", async () => {
@@ -413,20 +414,23 @@ describe("LOW 1: EKTE HTTP mot en lokal leverandørserver - leverandøren svarte
     expect(vendor.requests).toHaveLength(1);
   }, 30_000);
 
-  it("kontrast: klasse B (varsler) og IDEMPOTENTE mutasjoner er uendret også for de nye formene - POST + 303 og 200 + uparserbar kropp er `failed` og kan prøves på nytt (2 POST)", async () => {
+  it("kontrast (WP-SECFIX32): klasse B uten idempotens sender ÉN POST og blir `unverified`; IDEMPOTENTE mutasjoner kan fortsatt prøves på nytt (2 POST), men svaret sier ukjent utfall", async () => {
     const redirecting = await startVendor((_req, res) => { res.writeHead(303, { location: "/done" }); res.end(); });
     const garbled = await startVendor((_req, res) => { res.writeHead(200, { "content-type": "text/html" }); res.end("<html>ok</html>"); });
-    for (const variant of [{ cls: "B" as const, idem: false }, { cls: "C" as const, idem: true }]) {
-      const viaRedirect = await runTwiceReal({ ...variant, mutate: async () => { await guardedFetch(`${redirecting.base}/mutate`, { method: "POST", body: "x" }); } });
-      expect(viaRedirect.row.status, `${variant.cls}/${String(variant.idem)} 303`).toBe("failed");
-      expect(String((viaRedirect.first as { reason: string }).reason)).toBe("tool_failed:unsafe_vendor_url:unexpected_redirect_http_303");
-      expect(viaRedirect.invokes).toBe(2);
-      const viaGarbage = await runTwiceReal({ ...variant, mutate: async () => { const res = await guardedFetch(`${garbled.base}/mutate`, { method: "POST", body: "x" }); await res.json(); } });
-      expect(viaGarbage.row.status, `${variant.cls}/${String(variant.idem)} garbage`).toBe("failed");
-      expect(viaGarbage.invokes).toBe(2);
+    const redirect = async () => { await guardedFetch(`${redirecting.base}/mutate`, { method: "POST", body: "x" }); };
+    const garbage = async () => { const res = await guardedFetch(`${garbled.base}/mutate`, { method: "POST", body: "x" }); await res.json(); };
+    for (const [variant, status, invokes] of [[{ cls: "B" as const, idem: false }, "unverified", 1], [{ cls: "C" as const, idem: true }, "failed", 2]] as const) {
+      const viaRedirect = await runTwiceReal({ ...variant, mutate: redirect });
+      expect(viaRedirect.row.status, `${variant.cls}/${String(variant.idem)} 303`).toBe(status);
+      expect(String((viaRedirect.first as { reason: string }).reason)).toBe("tool_failed:outcome_unknown:transport_redirect");
+      expect(viaRedirect.invokes).toBe(invokes);
+      const viaGarbage = await runTwiceReal({ ...variant, mutate: garbage });
+      expect(viaGarbage.row.status, `${variant.cls}/${String(variant.idem)} garbage`).toBe(status);
+      expect(String((viaGarbage.first as { reason: string }).reason)).toBe("tool_failed:outcome_unknown:transport_response");
+      expect(viaGarbage.invokes).toBe(invokes);
     }
-    expect(redirecting.requests).toHaveLength(4); // 2 varianter x 2 forsøk
-    expect(garbled.requests).toHaveLength(4);
+    expect(redirecting.requests).toHaveLength(3); // klasse B: ett forsøk; idempotent: to
+    expect(garbled.requests).toHaveLength(3);
   }, 30_000);
 
   it("kontrast: en eksplisitt AVVISNING (422 fra leverandøren) er IKKE ukjent utfall - raden er `failed`, og samme nøkkel kan prøves på nytt (2 POST)", async () => {

@@ -10,7 +10,7 @@ import { errorText } from "./thrown-text.ts";
  * WP-T1 K5 (JARVIS-103, Q-63 pkt 7, D-497): AVSTEMMING og UTLØP av `reserved`- og `unverified`-rader i ToolGateway-ledgeren (`tool_executions`, migrasjon 154).
  *
  * Før: en `unverified`-rad (utført men ikke bekreftet) og en `reserved`-rad som aldri ble ferdigstilt (krasj midt i kallet) sto for alltid - samme-nøkkel-retry blokkert, ingen jobb, ingen liste for eieren.
- * Nå, KUN med `JARVIS_TOOL_LEDGER_RECONCILE=on` (standard AV: ingenting herfra kjører, ingen rad får de nye statusene):
+ * Nå, KUN med `JARVIS_TOOL_LEDGER_RECONCILE=on` (standard AV: sveipet kjører ikke, ingen rad får de nye statusene). WP-SECFIX32: køen og avgjørelsen (`/tool-ledger/queue|resolve`) er montert uansett flagg.
  *  1. UTLØPSSVEIPET (`runLedgerReconcileForAllTenants`, daglig jobb): `reserved` eldre enn TTL -> `unknown_outcome` (utfallet er UKJENT), `unverified` eldre enn TTL -> `needs_resolution` (utført, ikke bekreftet, venter på
  *     eieren). ALDRI en automatisk retry og ALDRI et leverandørkall: sveipet kun flytter status og skriver en revisjonsrad (`tool.ledger_reconciled`) per rad. Idempotent (en ny kjøring finner ingenting), tenant-skopet (RLS),
  *     `FOR UPDATE SKIP LOCKED` (to prosesser tar aldri samme rad), med DATABASEGULV (migrasjon 154: 10 min / 1 time) slik at en feilkonfigurasjon aldri kan merke et kall som kan være under utførelse.

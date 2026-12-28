@@ -2,6 +2,8 @@
 
 Status: **WIRED**. Gjelder fra utrulling; ingen nye flagg, migrasjon **319**, ingen nye avhengigheter. Ikke kjørt mot en ekte leverandør eller på NAS-en (se «NOT VERIFIED»).
 
+> **Endret av [WP-SECFIX32](WPSECFIX32_UKJENT_UTFALL.md):** en skriving der en gjentakelse gir en ny effekt sperres til eieren har avklart den, uansett flagg og alder. Køen (`/tool-ledger/queue|resolve`) er alltid montert. Det som står under om sperre uten flagget og vinduet gjelder nå bare handlinger der en gjentakelse er trygg.
+
 ## 1. Hva er bygget
 
 * **Sporet foran effekten.** Hver skrivende verktøyhandling (klasse B, C og D) reserverer en rad i `tool_executions` (status `reserved`) **før** leverandørkallet, med eller uten kallers idempotensnøkkel. Uten nøkkel får raden en generert `keyless:<uuid>`. Kan raden ikke skrives, kalles leverandøren aldri. Lesinger (klasse A) har ingen rad.

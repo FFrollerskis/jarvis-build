@@ -5,8 +5,9 @@ import { describe, expect, it } from "vitest";
 import { SERVICE_ENV } from "../../../infra/local/service-env.mjs";
 
 /**
- * WP-T1 K5 (JARVIS-103): kildenivå-vakt for innkoblingen (main.ts kan ikke importeres - samme presedens som de øvrige *-wiring-testene). Låser at ledger-avstemmingen er AV som standard og KUN er koblet inn bak
- * `JARVIS_TOOL_LEDGER_RECONCILE=on`: konfigurasjonen leses strengt ved oppstart, rutene og den daglige jobben finnes kun med flagget, worker-prosessen leser/registrerer ingenting, og flaggene er i api-manifestet (ikke worker).
+ * WP-T1 K5 (JARVIS-103): kildenivå-vakt for innkoblingen (main.ts kan ikke importeres - samme presedens som de øvrige *-wiring-testene). Låser at ledger-sveipet er AV som standard og KUN er koblet inn bak
+ * `JARVIS_TOOL_LEDGER_RECONCILE=on`: konfigurasjonen leses strengt ved oppstart, den daglige jobben finnes kun med flagget, rutene for eierens avklaring er alltid montert (WP-SECFIX32), worker-prosessen leser/registrerer ingenting,
+ * og flaggene er i api-manifestet (ikke worker).
  */
 const read = (rel: string): string => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 const MAIN = read("../src/main.ts");
@@ -26,8 +27,9 @@ describe("main.ts: konfigurasjon, rute og jobb", () => {
     expect(parse - digestGuard).toBeLessThan(900);
   });
 
-  it("rute-deps settes KUN når flagget er på (betinget spread, ellers er `toolLedger` helt fraværende), og main.ts bygger ALDRI en egen eier-port for dem (`ownerGate` er alltid `ownerPredicate(ownerAuthority)`: server-rutene + OIDC-koblingene fra WP-MC1a, ingen tredje)", () => {
-    expect(MAIN).toMatch(/\.\.\.\(toolLedgerConfig\.enabled \? \{ toolLedger: \{ pool, gateway: toolGateway \} \} : \{\}\),/);
+  it("rute-deps settes ALLTID (WP-SECFIX32: en ukjent skriving sperrer til eieren har avklart den), og main.ts bygger ALDRI en egen eier-port for dem (`ownerGate` er alltid `ownerPredicate(ownerAuthority)`: server-rutene + OIDC-koblingene fra WP-MC1a, ingen tredje)", () => {
+    expect(MAIN).toMatch(/\n\s*toolLedger: \{ pool, gateway: toolGateway \},\n/);
+    expect(MAIN).not.toContain("toolLedgerConfig.enabled ? { toolLedger");
     expect([...MAIN.matchAll(/toolLedger:/g)]).toHaveLength(1);
     // WP-MC1a: to `ownerGate`-forbrukere av det SAMME predikatet (se `e1-review-m3-owner-gate`); ledger-rutene bruker server-portens `ownerGate`, aldri en egen. WP-SECFIX6 (R10), WP-SECFIX5b og WP-VIS1: predikatet brukes i tillegg kun av jobblesingen, «ny samtale» og kostbeløp til eieren.
     expect(MAIN.match(/\bownerGate\s*:/g)).toHaveLength(2);

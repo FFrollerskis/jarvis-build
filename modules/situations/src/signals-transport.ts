@@ -128,7 +128,8 @@ export function situationSignalsToolDefinitions(transport: SituationSignalsTrans
     {
       tool_id: "situations", action: "record_feedback", description: "Gi tilbakemelding på en situasjon (nyttig/støy). Tre like svar på rad justerer regelens terskel ett steg innenfor harde grenser (revidert, tilbakestillbart)",
       input_schema: record({ situation_id: z.string(), verdict: z.enum(["useful", "noise"]) }), capability_class: "B", scopes: ["situations.write"], reversible: true,
-      rollback_procedure: "reset_rule_tuning for regelen; en ny tilbakemelding gjelder", idempotent_external: true, ...common
+      // WP-SECFIX32: hvert kall er en NY stemme (tre på rad justerer terskelen), så en gjentakelse etter et ukjent utfall ville talt dobbelt.
+      rollback_procedure: "reset_rule_tuning for regelen; en ny tilbakemelding gjelder", idempotent_external: true, repeat_effect: "new_effect", ...common
     },
     read("get_rule_tuning", "Les regelterskler (standard, harde grenser, gjeldende verdi) etter tilbakemelding"),
     control("reset_rule_tuning", "Tilbakestill én regel til standardterskel (revidert)", { rule_key: z.string() }, "ny tilbakemelding kan justere regelen igjen")

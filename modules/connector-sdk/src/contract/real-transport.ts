@@ -248,7 +248,7 @@ const SHAPE_VALUE_FIELDS = [
   "tool_id", "action", "description", "capability_class", "reversible", "rollback_procedure", "idempotent_external", "credential_ref", "output_trust", "preflight_action", "preflight_requires_target",
   "postcondition_target_absent", "allows_missing_preflight_target", "class_d_profile", "step_up_required", "nests_class_d", "owner_only", "idempotency"
 ] as const;
-const SHAPE_JSON_FIELDS = ["scopes", "digest_exclude_parameters", "autonomy_bindable"] as const;
+const SHAPE_JSON_FIELDS = ["scopes", "digest_exclude_parameters", "autonomy_bindable", "repeat_effect"] as const;
 const SHAPE_FUNCTION_FIELDS = ["preflight_target_check", "postcondition_predicate", "parameterAuthorizer", "preflight_validator", "credential_ref_resolver", "notification_summary", "connector_ids_for"] as const;
 
 const keyOf = (d: Pick<ToolDefinition, "tool_id" | "action">): string => `${d.tool_id}.${d.action}`;
