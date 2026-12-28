@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JsonValue } from "@jarvis/contracts";
+import { BOUND_DETAIL_MAX_CHARS } from "@jarvis/core";
 import {
   CHAT_ACT_TIER,
   describeTaintNote,
@@ -84,7 +85,7 @@ describe("L1: kortet bærer en deterministisk `detail` fra de bundne parameterne
 describe("L2: ingen stille avkorting - et parametersett som ikke kan vises i sin helhet AVVISES med egen kode", () => {
   it("for stort: ingen bekreftelse opprettes (porten kalles ikke) og modellen får en egen kode", async () => {
     const t = setup();
-    const res = await t.executor.execute(t.call("slack__notify", { channel: "#ops", message: "x".repeat(4000) }), t.ctx());
+    const res = await t.executor.execute(t.call("slack__notify", { channel: "#ops", message: "x".repeat(BOUND_DETAIL_MAX_CHARS) }), t.ctx());
     expect(res.success).toBe(false);
     expect(res.error_category).toBe("CONFIRMATION_TOO_LARGE_FOR_CARD");
     expect(t.checks).toEqual([]);

@@ -163,7 +163,7 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
         };
       }
       return {
-        message: `${svc}${act} har for lang tekst til at eieren kan se hele handlingen på godkjenningskortet (grensen er ca. 4000 tegn til sammen), så ingen forespørsel er sendt. Prøv én gang til med kortere tekst, eller del opp i flere handlinger.`,
+        message: `${svc}${act} har for lang tekst til at eieren kan se hele handlingen på godkjenningskortet (grensen er ca. 8000 tegn til sammen), så ingen forespørsel er sendt. Prøv én gang til med kortere tekst, eller del opp i flere handlinger.`,
         retry: "with_corrected_parameters"
       };
     case "CONFIRMATION_TOO_COMPLEX_FOR_CARD":
@@ -174,6 +174,12 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
     case "CONFIRMATION_HIDDEN_CHARACTERS":
       return {
         message: `${svc}${act} inneholder usynlige eller styrende tegn, og da kan ikke eieren se nøyaktig hva som godkjennes, så ingen forespørsel er sendt. Prøv én gang til med ren tekst uten slike tegn.`,
+        retry: "with_corrected_parameters"
+      };
+    // WP-SECFIX31: noe i mottakeren måtte skjules, så to ulike mottakere kunne gitt samme kort: intet kort, ingenting sendt.
+    case "CONFIRMATION_RECIPIENT_HIDDEN":
+      return {
+        message: `${svc}${act} har en mottaker der noe ser ut som en hemmelighet (for eksempel et passord, en nøkkel eller et kortnummer). Kortet må skjule slikt, og da kan ikke eieren se hvem handlingen går til, så ingen forespørsel er sendt. Prøv én gang til med mottakeren alene (adresse, nummer eller kanal).`,
         retry: "with_corrected_parameters"
       };
     // WP-SECFIX29: teksten i et utgående oppslag ser ut til å inneholde en hemmelighet. Kortet ville skjult den, så eieren kunne ikke sett hva som sendes: intet kort, ingenting sendt.

@@ -1,5 +1,5 @@
 import type { JsonValue } from "@jarvis/contracts";
-import { BOUND_DETAIL_MAX_CHARS, cardWouldRedact, sanitizeParameterValue } from "@jarvis/core";
+import { BOUND_DETAIL_MAX_CHARS, CARD_HIDDEN_MARKER, cardWouldRedact, describeBoundCall, sanitizeParameterValue } from "@jarvis/core";
 import { containsNumberWord, ownerTextSupports } from "@jarvis/memory";
 import { unquoted } from "./owner-stated-memory.ts";
 import type { SpokenLookup } from "./turn-context.ts";
@@ -287,8 +287,9 @@ export function spokenWordsOnly(value: string, spoken: SpokenLookup | undefined)
 }
 
 /**
- * WP-SECFIX29: det kortet viser er det som sendes. Hver tekst (også nøstet, og feltnavnene) får NØYAKTIG kortets rensing (`sanitizeParameterValue`: linjeskift og doble mellomrom blir ett, `()<>[]` og backtick blir borte), og den rensede
- * teksten er den som bindes og senere sendes. `undefined` = kortet ville skjult noe som hemmelighetsskanneren gjenkjenner (godkjenningen ville da sendt verdien uten at eieren så den): ingenting sendes og det lages ikke noe kort.
+ * WP-SECFIX29: det kortet viser er det som sendes. Hver tekst (også nøstet, og feltnavnene) renses HER med `sanitizeParameterValue` (linjeskift og doble mellomrom blir ett, `()<>[]` og backtick blir borte), og den rensede teksten er den som
+ * bindes, vises på kortet (som gjengir den tro, WP-SECFIX31) og senere sendes. `undefined` = hemmelighetsskanneren gjenkjenner noe i råverdien, kortet ville skjult noe i det rensede settet (godkjenningen ville da sendt en verdi uten at
+ * eieren så den), eller kortet kan ikke vise det rensede settet i det hele tatt: ingenting sendes og det lages ikke noe kort.
  */
 export function asShownOnCard(parameters: Record<string, JsonValue>): Record<string, JsonValue> | undefined {
   let hidden = false;
@@ -303,7 +304,10 @@ export function asShownOnCard(parameters: Record<string, JsonValue>): Record<str
     return value;
   };
   const shown = walk(parameters) as Record<string, JsonValue>;
-  return hidden ? undefined : shown;
+  if (hidden) return undefined;
+  // Kortet har flere regler enn rensingen (hemmelighetsnøkler, egne lesinger av oppdelte verdier): skjuler det noe, eller kan det ikke vise alt, sendes ingenting.
+  const card = describeBoundCall(shown);
+  return card.ok && card.detail.search(CARD_HIDDEN_MARKER) === -1 ? shown : undefined;
 }
 
 export type TaintedReadDecision =

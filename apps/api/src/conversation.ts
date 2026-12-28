@@ -18,6 +18,7 @@ import {
   parseRoutingOverride,
   describeProposalRejectionNo,
   renderProposalNoteNo,
+  closeOpenCodeFence,
   type AiCouncil,
   type CouncilProposal,
   type CouncilResult,
@@ -1337,7 +1338,8 @@ export class ConversationEngine {
         submitted = { ok: false, reason: "confirmation_unavailable" };
       }
       if (submitted.ok) {
-        reply += `\n\n${renderProposalNoteNo(result.proposal, submitted.ttl_minutes, submitted.bound_summary)}`;
+        // Et kodegjerde modellen lot stå åpent ville ellers snudd notatets gjerder, så kortet ble tolket som markdown.
+        reply = `${closeOpenCodeFence(reply)}\n\n${renderProposalNoteNo(result.proposal, submitted.ttl_minutes, submitted.bound_summary)}`;
         confirmations.push({ confirmation_id: submitted.confirmation_id, tool: submitted.tool, status: "confirmation_required", ...(submitted.bound_summary ? { detail: submitted.bound_summary } : {}) });
       } else {
         reply += `\n\nRådet foreslo en handling, men den kunne ikke legges frem til godkjenning (${submitted.reason}). Ingenting er utført.`;
