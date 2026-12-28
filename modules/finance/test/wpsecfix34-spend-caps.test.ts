@@ -477,7 +477,7 @@ describe("update_spend_policy: økningen teller, senking teller ikke", () => {
     const id = await submitted(w, { day: 100 });
     w.gw.updateImpl = async (limits) => ({ ...limits, dailyLimitOre: 100, confirmed: false });
     await update(w, id, { requested_daily_limit_ore: 300 });
-    expect((await ledger(tenant)).at(-1)).toMatchObject({ day_minor: "200" });
+    expect((await ledger(tenant)).at(-1)).toMatchObject({ day_minor: "200", state: "unknown" });
     w.gw.updateImpl = async (limits) => ({ ...limits, confirmed: true });
     await update(w, id, { requested_daily_limit_ore: 300 });
     expect((await ledger(tenant)).at(-1)).toMatchObject({ day_minor: "200", state: "confirmed" });
@@ -492,6 +492,64 @@ describe("update_spend_policy: økningen teller, senking teller ikke", () => {
     w.gw.updateImpl = async (limits) => ({ ...limits, confirmed: true });
     await update(w, id, { requested_daily_limit_ore: 500 });
     expect((await ledger(tenant)).at(-1)).toMatchObject({ day_minor: "400", month_minor: "12400" });
+  });
+
+  it("leverandøren viser en lavere grense enn sist bekreftet (uten å bekrefte): neste heving telles fra ekkoet", async () => {
+    const tenant = await freshTenant("echolower");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 200 });
+    w.gw.updateImpl = async (limits) => ({ ...limits, dailyLimitOre: 100, confirmed: false });
+    await update(w, id, { requested_daily_limit_ore: 300 });
+    w.gw.updateImpl = async (limits) => ({ ...limits, confirmed: true });
+    await update(w, id, { requested_daily_limit_ore: 300 });
+    expect((await ledger(tenant)).at(-1)).toMatchObject({ day_minor: "200" });
+  });
+
+  it("et avslått senk er ikke historikk: neste heving telles fra det leverandøren har", async () => {
+    const tenant = await freshTenant("rejlower");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 200 });
+    w.gw.updateImpl = async () => { throw rejected(400); };
+    await expect(update(w, id, { requested_daily_limit_ore: 100 })).rejects.toThrow("wallester_api_failed_400");
+    w.gw.updateImpl = async (limits) => ({ ...limits, confirmed: true });
+    await update(w, id, { requested_daily_limit_ore: 300 });
+    expect((await ledger(tenant)).at(-1)).toMatchObject({ day_minor: "100" });
+  });
+
+  it("en senking som fortsatt er i luften da en heving bekreftes, er historikk når den ender ukjent (den kan være anvendt sist)", async () => {
+    const tenant = await freshTenant("overlap");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 200 });
+    let fail!: (err: Error) => void;
+    w.gw.updateImpl = () => new Promise<WallesterCardLimitsApplied>((_resolve, reject) => { fail = reject; });
+    const lower = update(w, id, { requested_daily_limit_ore: 100 });
+    await vi.waitFor(() => expect(w.gw.pushes).toHaveLength(1));
+    w.gw.updateImpl = async (limits) => ({ ...limits, confirmed: true });
+    await update(w, id, { requested_daily_limit_ore: 300 });
+    fail(timeout());
+    await expect(lower).rejects.toThrow("fetch failed");
+    await update(w, id, { requested_daily_limit_ore: 400 });
+    expect((await ledger(tenant)).at(-1)).toMatchObject({ day_minor: "300" });
+  });
+
+  it("en ukjent rad gjenbrukes bare når rammene er de samme: raden sier alltid hva som faktisk ble sendt", async () => {
+    const tenant = await freshTenant("frames");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 100, month: 3_100 });
+    w.gw.updateImpl = async () => { throw timeout(); };
+    await expect(update(w, id, { requested_daily_limit_ore: 200 })).rejects.toThrow("fetch failed");
+    w.gw.updateImpl = async (limits) => ({ ...limits, confirmed: true });
+    await update(w, id, { requested_monthly_limit_ore: 3_000 });
+    expect((await ledger(tenant)).map((r) => [r.state, r.day_frame_minor, r.month_frame_minor])).toEqual([["confirmed", "100", "3100"], ["unknown", "200", "3100"], ["confirmed", "200", "3000"]]);
+  });
+
+  it("fjerning nektes også når bare leverandørens ekko har grensen (Jarvis har aldri bedt om den)", async () => {
+    const tenant = await freshTenant("echoonly");
+    const w = world(tenant);
+    const id = await submitted(w, { week: 4_000 });
+    await admin.query("UPDATE card_spend_policies SET applied_daily_limit_ore = 500 WHERE card_id = $1", [id]);
+    expect(await verdictOf(update(w, id, { requested_daily_limit_ore: null }))).toBe("payout_cap_limit_removal");
+    expect(w.gw.pushes).toHaveLength(0);
   });
 
   it("per kjøp alene teller ikke", async () => {
@@ -552,6 +610,32 @@ describe("kort fra før denne pakken (ingen reservasjon)", () => {
     w.gw.updateImpl = async (limits) => ({ ...limits, confirmed: true });
     await update(w, id, { requested_daily_limit_ore: 900 });
     expect((await ledger(tenant)).at(-1)).toMatchObject({ day_minor: "700" });
+  });
+
+  it("etter et ukjent senk: det laveste av ekkoet og det ønskede gjelder", async () => {
+    const tenant = await freshTenant("legacylower");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 100 });
+    await update(w, id, { requested_daily_limit_ore: 200 });
+    w.gw.updateImpl = async () => { throw timeout(); };
+    await expect(update(w, id, { requested_daily_limit_ore: 100 })).rejects.toThrow("fetch failed");
+    await forgetLedger(tenant);
+    w.gw.updateImpl = async (limits) => ({ ...limits, confirmed: true });
+    await update(w, id, { requested_daily_limit_ore: 300 });
+    expect((await ledger(tenant)).at(-1)).toMatchObject({ day_minor: "200" });
+  });
+
+  it("bare uavklarte reservasjoner: det laveste av det gamle Jarvis vet og reservasjonene gjelder", async () => {
+    const tenant = await freshTenant("legacyonlyunknown");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 100 });
+    await update(w, id, { requested_daily_limit_ore: 150 });
+    await forgetLedger(tenant);
+    w.gw.updateImpl = async () => { throw timeout(); };
+    await expect(update(w, id, { requested_daily_limit_ore: 300 })).rejects.toThrow("fetch failed");
+    w.gw.updateImpl = async (limits) => ({ ...limits, confirmed: true });
+    await update(w, id, { requested_daily_limit_ore: 400 });
+    expect((await ledger(tenant)).at(-1)).toMatchObject({ day_minor: "250" });
   });
 
   it("uten innsendingstidspunkt er historikken ukjent: hele den nye grensen teller", async () => {
@@ -771,6 +855,21 @@ describe("porten for annonsebudsjetter (samme tak)", () => {
     expect(await port().reserve(request(tenant, { currency: null, after: { dayOre: 1n } }))).toBeNull();
     await (await port().reserve(request(tenant, { subjectId: "tiktok:advertiser:1:campaign:2:budget", before: { totalOre: 100n }, after: { totalOre: 400n } })))!.confirm();
     expect((await ledger(tenant)).at(-1)).toMatchObject({ day_minor: "300", month_minor: "300" });
+  });
+
+  it("en ren månedsøkning holdes også (porten ser begge vinduene)", async () => {
+    const tenant = await freshTenant("portmonth");
+    await cap(tenant, 10_000);
+    const hold = await port().reserve(request(tenant, { before: { dayOre: 1_000n, monthOre: 1_000n }, after: { dayOre: 1_000n, monthOre: 2_000n } }));
+    expect(hold).not.toBeNull();
+    expect((await ledger(tenant))[0]).toMatchObject({ day_minor: "0", month_minor: "1000" });
+  });
+
+  it("brøkbeløp i valuta uten desimaler: det gamle rundes ned og det nye opp (aldri regnet for lavt)", async () => {
+    const tenant = await freshTenant("portrounding");
+    await cap(tenant, 100, "day", "JPY");
+    await (await port().reserve(request(tenant, { currency: "JPY", before: { dayOre: 150n }, after: { dayOre: 250n } })))!.confirm();
+    expect((await ledger(tenant))[0]).toMatchObject({ day_minor: "2", day_frame_minor: "3" });
   });
 
   it("et budsjett uten ramme (ingen grense oppgitt) nektes", async () => {

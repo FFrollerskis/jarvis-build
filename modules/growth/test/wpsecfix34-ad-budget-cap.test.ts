@@ -42,6 +42,7 @@ let cap: RecordingCap;
 beforeEach(() => { cap = new RecordingCap(); });
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   for (const v of vendors.splice(0)) await v.stop();
 });
 
@@ -214,6 +215,18 @@ describe("utfallet: sikkert avslag frigir, alt annet beholder reservasjonen", ()
     arrange(v);
     await expect(setGoogle(t, 60_000)).rejects.toThrow();
     expect(cap.outcomes).toEqual([outcome]);
+  });
+
+  it("bevist ikke sendt (tilkoblingen avvist før forespørselen) frigir", async () => {
+    const { v, t } = await google();
+    const real = fetch;
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      if (String(url).endsWith(":mutate")) throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
+      return real(url, init);
+    });
+    await expect(setGoogle(t, 60_000)).rejects.toThrow("fetch failed");
+    expect(gMutations(v)).toBe(0);
+    expect(cap.outcomes).toEqual(["release"]);
   });
 
   it("leverandøren sier ja men tilstanden er uendret: utfallet er ukjent (aldri bekreftet)", async () => {

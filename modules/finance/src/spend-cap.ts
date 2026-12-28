@@ -119,14 +119,15 @@ export async function readFrameHistory(client: pg.PoolClient, tenantId: string, 
 const THREE_DECIMAL: ReadonlySet<string> = new Set(["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"]);
 const ZERO_DECIMAL: ReadonlySet<string> = new Set(["BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF"]);
 
-/** Øre (1/100 av valutaen) til valutaens minste enhet, som er enheten grensene er satt i; rundet OPP (aldri mindre enn det som settes). */
-function minorFromOre(ore: bigint | null | undefined, currency: string): bigint | null {
+/** Øre (1/100 av valutaen) til valutaens minste enhet, som er enheten grensene er satt i. Konservativ avrunding: det gamle rundes NED og det nye OPP, så en økning aldri regnes for lavt. */
+function minorFromOre(ore: bigint | null | undefined, currency: string, round: "down" | "up"): bigint | null {
   if (ore === null || ore === undefined) return null;
   if (THREE_DECIMAL.has(currency)) return ore * 10n;
-  return ZERO_DECIMAL.has(currency) ? (ore + 99n) / 100n : ore;
+  if (!ZERO_DECIMAL.has(currency)) return ore;
+  return round === "up" ? (ore + 99n) / 100n : ore / 100n;
 }
-const inCurrency = (set: SpendLimitSet, currency: string): SpendLimitSet => ({
-  dayOre: minorFromOre(set.dayOre, currency), weekOre: minorFromOre(set.weekOre, currency), monthOre: minorFromOre(set.monthOre, currency), totalOre: minorFromOre(set.totalOre, currency)
+const inCurrency = (set: SpendLimitSet, currency: string, round: "down" | "up"): SpendLimitSet => ({
+  dayOre: minorFromOre(set.dayOre, currency, round), weekOre: minorFromOre(set.weekOre, currency, round), monthOre: minorFromOre(set.monthOre, currency, round), totalOre: minorFromOre(set.totalOre, currency, round)
 });
 
 /**
@@ -138,9 +139,9 @@ export function createAdSpendCapPort(pool: pg.Pool): AdSpendCapPort {
     async reserve(request: AdSpendCapRequest): Promise<SpendCapHold | null> {
       const currency = request.currency !== null && /^[A-Z]{3}$/.test(request.currency) ? request.currency : null;
       // Uten lesbar valuta kan øretallene bare brukes til å avgjøre OM noe øker; en økning nektes uansett under.
-      const framesOf = (set: SpendLimitSet): ExposureFrames => exposureFrames(currency === null ? set : inCurrency(set, currency));
-      const after = framesOf(request.after);
-      const increase = exposureIncrease(request.before === null ? null : framesOf(request.before), after);
+      const framesOf = (set: SpendLimitSet, round: "down" | "up"): ExposureFrames => exposureFrames(currency === null ? set : inCurrency(set, currency, round));
+      const after = framesOf(request.after, "up");
+      const increase = exposureIncrease(request.before === null ? null : framesOf(request.before, "down"), after);
       if (increase !== null && increase.dayMinor === 0n && increase.monthMinor === 0n) return null;
       const correlation = {
         ...(request.actorPersonId !== undefined ? { actorPersonId: request.actorPersonId } : {}),
