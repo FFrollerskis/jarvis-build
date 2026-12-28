@@ -88,8 +88,8 @@ describe(`${flow.id} helse, beredskap, helse-modus og varsling ved databaseutfal
     for (const [path, res] of [["/health", during.health], ["/ready", during.ready]] as const) {
       expect(res.status, path).toBe(503);
       expect(res.body, path).toMatchObject({ status: "unavailable" });
-      expect((res.body["checks"] as Record<string, string>)["database"], path).toMatch(/^unavailable:/);
-      for (const hidden of [system.db.runtimePassword, "127.0.0.1", String(system.db.port)]) expect(res.text, `${path} viser ikke ${hidden === system.db.runtimePassword ? "passord" : "vert/port"}`).not.toContain(hidden);
+      expect((res.body["checks"] as Record<string, string>)["database"], path).toMatch(/^unavailable:([A-Z0-9_]{2,40}|timeout|error)$/);
+      for (const hidden of [system.db.runtimePassword, system.db.runtimeUser, "127.0.0.1", String(system.db.port)]) expect(res.text, `${path} viser ikke passord, rollenavn, vert eller port`).not.toContain(hidden);
     }
     expect(during.chat).toBeGreaterThanOrEqual(400);
     const sent = databaseAlerts();

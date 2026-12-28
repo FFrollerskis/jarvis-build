@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
-import { BusinessTenantProvisioningError, ChallengeLimitError, OrgDirectWriteDeniedError, clipRedacted, previewBusinessTenant, provisionBusinessTenant, type ConfirmationStore } from "@jarvis/core";
+import { BusinessTenantProvisioningError, ChallengeLimitError, OrgDirectWriteDeniedError, previewBusinessTenant, provisionBusinessTenant, type ConfirmationStore } from "@jarvis/core";
 import type {
   ChannelSessionAuthority, DeviceEnrollmentService, DeviceService, IdentityService, OrgWriteGate,
   SessionGrantService, SessionService, VerifiedSessionGrant, VoiceSessionAuthority
@@ -334,6 +334,16 @@ export interface ReadinessResult {
   checks: Record<string, "ok" | string>;
 }
 
+/** Sondens egen frist (skilles fra andre feil uten å lese meldingen). */
+class ReadinessTimeout extends Error {}
+
+/** WP-SYSFIX1: `/health` og `/ready` er uautentiserte: kun en lukket kode eller klasse, aldri driverens tekst (den kan nevne vert, port og rollenavn). Feilkoder er korte, store bokstaver, tall og understrek (errno og SQLSTATE). */
+function readinessFailureCode(err: unknown): string {
+  if (err instanceof ReadinessTimeout) return "timeout";
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === "string" && /^[A-Z0-9_]{2,40}$/.test(code) ? code : "error";
+}
+
 /** Bygger en readiness-sjekk som kjører hver sonde med tidsavbrudd og gjenbruker siste svar kort (ingen sonde-storm fra helsesjekker). */
 export function makeReadiness(
   probes: Record<string, () => Promise<unknown>>,
@@ -351,11 +361,11 @@ export function makeReadiness(
       try {
         await Promise.race([
           probe(),
-          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), timeoutMs); })
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new ReadinessTimeout()), timeoutMs); })
         ]);
         checks[name] = "ok";
       } catch (err) {
-        checks[name] = `unavailable:${clipRedacted((err as Error).message, 60)}`; // skann FØRST, kutt etterpå: /ready er HTTP-synlig (fiks-runde 1, review B L2)
+        checks[name] = `unavailable:${readinessFailureCode(err)}`;
       } finally {
         if (timer) clearTimeout(timer);
       }

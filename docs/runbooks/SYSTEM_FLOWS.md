@@ -431,7 +431,7 @@ OP-01, OP-02, OP-03, OP-05 og OP-07 er `tested`; OP-04 og OP-06 står `planned` 
 - **OP-05:** den ekte vertstjenesten (`ops/job-runner`) kjører som egen prosess under harnessens rotmappe (`test/support/host-runner.ts`), fordi preloaden bare slipper Unix-sockets derfra; api og worker får fortsatt ikke starte prosesser. Docker-daemonen (riggens fake kjører kommandoene uten isolasjon), `claude`-CLI-en og GitHub-API-et er testdobler. Isolasjonen dekkes av `ops/job-runner/acceptance.sh` på verten.
 - **OP-06 og OP-07:** databasefeilen under drift simuleres ved at rollen mister `LOGIN`, og compose-helsesjekker kjøres ikke; selvdiagnosen går den raske banen uten språkmodell, så verktøyturen via modell er ikke dekket.
 - **OP-06, «DB nede gir helse-modus» er ikke oppfylt:** helse-modus betyr api UTEN databasekonfig. Med konfig og død base ved oppstart avslutter api-et med kode 1 (fail-closed, compose starter det på nytt). Å falle tilbake til helse-modus ville svart 200 på `/health` og aldri koblet til igjen.
-- **OP-06, feiltekst i `/health` og `/ready`:** api-et viser driverens feiltekst etter redaksjon av hemmeligheter. Ved avvist innlogging står verken vert eller port der, men ved `ECONNREFUSED` står vert:port i svaret, og feil fra Postgres kan nevne rollenavnet.
+- **OP-06, feiltekst i `/health` og `/ready`:** komponentstatusen er en lukket kode eller klasse (`unavailable:<errno/SQLSTATE>`, `unavailable:timeout` eller `unavailable:error`), aldri driverens tekst (WP-SYSFIX1).
 - **Fakene** (heartbeat, GitHub Actions, commits og PR-opprettelse) følger adapternes egen transport og er `NOT VERIFIED` mot leverandørenes dokumentasjon.
 
 ### Kjente hull (ruter)
