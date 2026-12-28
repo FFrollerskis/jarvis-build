@@ -198,12 +198,13 @@ describe("GitHub-fake: Actions-kjøringer (kun for repoer med runs)", () => {
   });
 });
 
-describe("GitHub-fake: PR-opprettelse (kun for repoer med acceptsPulls)", () => {
+describe("GitHub-fake: PR-opprettelse (kun for repoer med headPushed)", () => {
   const PULL_SLUG = "sys/writable";
-  const create = (body: unknown, headers: Record<string, string> = { authorization: "Bearer sys-fake" }) =>
-    fetch(`${world.url}/repos/${PULL_SLUG}/pulls`, { method: "POST", headers: { ...headers, "user-agent": "sys-guard", "content-type": "application/json", "x-sys-original-host": "api.github.com" }, body: JSON.stringify(body) });
+  const HEADERS = { authorization: "Bearer sys-fake", "user-agent": "sys-guard" };
+  const create = (body: unknown, headers: Record<string, string> = HEADERS) =>
+    fetch(`${world.url}/repos/${PULL_SLUG}/pulls`, { method: "POST", headers: { ...headers, "content-type": "application/json", "x-sys-original-host": "api.github.com" }, body: JSON.stringify(body) });
   beforeEach(() => {
-    vendors.github.setRepo(PULL_SLUG, { acceptsPulls: true });
+    vendors.github.setRepo(PULL_SLUG, { headPushed: (head) => head === "jarvis/x" });
   });
 
   it("oppretter én PR, avviser en duplikat for samme head/base med 422, og krever authorization og feltene", async () => {
@@ -212,9 +213,21 @@ describe("GitHub-fake: PR-opprettelse (kun for repoer med acceptsPulls)", () => 
     expect([first.status, ((await first.json()) as { number: number }).number]).toEqual([201, 1]);
     const again = await create(pull);
     expect([again.status, ((await again.json()) as { message: string }).message]).toEqual([422, "Validation Failed"]);
-    expect((await create(pull, {})).status).toBe(401);
+    expect((await create(pull, { "user-agent": "sys-guard" })).status).toBe(401);
     expect((await create({ title: "t" })).status).toBe(422);
     expect(vendors.github.createdPulls).toEqual([{ repo: PULL_SLUG, number: 1, title: "t", head: "jarvis/x", base: "main", body: "b" }]);
+  });
+
+  it("uten User-Agent eller med en head-gren som ikke er pushet opprettes ingen PR, og hvert kall logges", async () => {
+    // `fetch` setter selv en User-Agent hvis headeren utelates: en tom verdi er det nærmeste et kall «uten» kommer.
+    expect((await create({ title: "t", head: "jarvis/x", base: "main" }, { authorization: HEADERS.authorization, "user-agent": "" })).status).toBe(403);
+    const unpushed = await create({ title: "t", head: "jarvis/ikke-pushet", base: "main" });
+    expect([unpushed.status, (await unpushed.json()) as unknown]).toEqual([422, { message: "Validation Failed", errors: [{ resource: "PullRequest", field: "head", code: "invalid" }] }]);
+    expect(vendors.github.createdPulls).toEqual([]);
+    expect(vendors.github.requests.map((r) => [r.repo, r.route, r.authorizationPresent, r.userAgent])).toEqual([
+      [PULL_SLUG, "create_pull", true, ""],
+      [PULL_SLUG, "create_pull", true, "sys-guard"]
+    ]);
   });
 
   it("andre skrivekall er fortsatt uhåndtert", async () => {

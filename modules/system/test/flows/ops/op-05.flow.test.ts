@@ -69,8 +69,9 @@ describe(`${flow.id} kodejobb: delegert, kjørt hos vertsløperen, publisert som
     owner = system.db.owner;
     tenantB = await system.db.addTenant("Op05B");
     await settleDailySchedulers(system.db.adminPool);
-    system.vendors.github.setRepo(REPO, { acceptsPulls: true });
     runner = await startHostRunner(system.tmp, REPO, FILES);
+    // PR-opprettelse godtas bare for en head-gren runneren faktisk har pushet til origin (ellers 422, som GitHub).
+    system.vendors.github.setRepo(REPO, { headPushed: (head) => runner.git("for-each-ref", "--format=%(refname)", `refs/heads/${head}`) === `refs/heads/${head}` });
     await system.startWorker({
       flags: {
         JARVIS_JOB_RUNNER: "host",
@@ -115,6 +116,8 @@ describe(`${flow.id} kodejobb: delegert, kjørt hos vertsløperen, publisert som
     expect(runner.git("show", "jarvis/sys-op05-fix:sum.mjs")).toBe("export const sum = (a, b) => a + b;");
     expect(runner.git("log", "-1", "--format=%s", "jarvis/sys-op05-fix")).toBe("jarvis: sys-op05: rett summen");
     expect(system.vendors.github.createdPulls).toEqual([{ repo: REPO, number: 1, title: "jarvis: sys-op05: rett summen", head: "jarvis/sys-op05-fix", base: "main", body: "sys-op05: oppdaterte sum.mjs" }]);
+    const prCalls = system.vendors.github.requests.filter((r) => r.route === "create_pull");
+    expect(prCalls.map((r) => [r.repo, r.authorizationPresent, (r.userAgent ?? "").length > 0])).toEqual([[REPO, true, true]]);
 
     const calls = runner.agentCalls();
     expect(calls.map((c) => [c.goal, c.keyPresent])).toEqual([["sys-op05: rett summen", true]]);
@@ -179,7 +182,9 @@ describe(`${flow.id} kodejobb: delegert, kjørt hos vertsløperen, publisert som
     const forged = await submit(deviceB, grantB, contract("sys-op05-b-forged", "sys-op05: rett summen", owner));
     expect([forged.status, (forged.body as { error?: string }).error]).toEqual([403, "owner_required"]);
     for (const table of ["tasks", "artifacts"]) expect(await system.rows.of(table, tenantB.tenantId), table).toEqual([]);
-    expect((await system.rows.isolationReport(["tasks", "artifacts"])).violations).toEqual([]);
+    const report = await system.rows.isolationReport([owner.tenantId, tenantB.tenantId]);
+    expect(report.violations).toEqual([]);
+    for (const table of ["tasks", "artifacts"]) expect(report.populated, table).toContain(table);
     expect(runner.agentCalls()).toHaveLength(5);
   });
 

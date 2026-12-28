@@ -29,10 +29,11 @@ import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
  * `GET /repos/{eier}/{repo}/actions/runs/{id}` -> én kjøring; feltene er dem transporten leser (`list_workflow_runs`, `get_workflow_run`). `GET /repos/{eier}/{repo}/commits/{sha}` -> commit for en kjørings
  * `head_sha` (transportens `get_commit`, som innhentingen bruker til proveniens); ukjent sha gir 404. NOT VERIFIED mot dokumentasjonen (modellert etter koden).
  *
- * WP-SYS10 (OP-05), KUN for repoer der testen har satt `acceptsPulls`: `POST /repos/{eier}/{repo}/pulls` `{ title, head, base, body? }` -> 201 `{ number, html_url, ... }` (registreres i `createdPulls`); en åpen PR for
- * samme head/base gir 422 («A pull request already exists ...», formen er ANTATT, se `create_pr`). NOT VERIFIED mot dokumentasjonen.
+ * WP-SYS10 (OP-05), KUN for repoer der testen har satt `headPushed`: `POST /repos/{eier}/{repo}/pulls` `{ title, head, base, body? }` -> 201 `{ number, html_url, ... }` (registreres i `createdPulls`, og kallet logges i `requests`
+ * som `create_pull`). Samme krav til `authorization` (401) og `user-agent` (403) som GET. En head-gren som ikke er pushet (`headPushed(head)` er usann) gir 422 (`field: "head", code: "invalid"`), og en åpen PR for samme head/base
+ * gir 422 («A pull request already exists ...»). Statuskoder og meldingsformer er ANTATT (se `create_pr`): NOT VERIFIED mot dokumentasjonen og aldri prøvd mot ekte GitHub.
  *
- * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): ALLE andre skrivekall (PUT/PATCH/DELETE: merge, kommentar, workflow dispatch; POST av PR for repoer uten `acceptsPulls`), grener,
+ * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): ALLE andre skrivekall (PUT/PATCH/DELETE: merge, kommentar, workflow dispatch; POST av PR for repoer uten `headPushed`), grener,
  * resten av Actions (jobber, workflows), Actions for repoer uten `runs`, ukjente repoer, ukjente query-parametre og alt annet enn rutene over.
  */
 export const GITHUB_API_HOST = "api.github.com";
@@ -82,13 +83,13 @@ export interface FakeGithubRepo {
   readonly defaultBranch?: string;
   readonly pulls?: readonly FakeGithubPull[];
   readonly issues?: readonly FakeGithubIssue[];
-  /** `true`: `POST .../pulls` er modellert (PR-opprettelse). Utelatt = uhåndtert. */
-  readonly acceptsPulls?: boolean;
+  /** Sier om head-grenen i `POST .../pulls` er pushet til leverandøren. Kun når funksjonen finnes er PR-opprettelse modellert; utelatt = uhåndtert. */
+  readonly headPushed?: (head: string) => boolean;
   /** Actions-kjøringer. Utelatt = Actions er ikke modellert for dette repoet (uhåndtert). */
   readonly runs?: readonly FakeGithubWorkflowRun[];
 }
 
-export type FakeGithubRoute = "meta" | "pulls" | "pull" | "issues" | "runs" | "run" | "commit";
+export type FakeGithubRoute = "meta" | "pulls" | "pull" | "issues" | "runs" | "run" | "commit" | "create_pull";
 
 /** Hva en modellert forespørsel bar med seg (det transporten vår faktisk sender). */
 export interface FakeGithubRequest {
@@ -115,7 +116,7 @@ export interface FakeGithubCreatedPull {
 export class GithubFake {
   /** Alle modellerte forespørsler (også de som ble avvist av auth-/validerings-sjekkene), i ankomstrekkefølge. */
   readonly requests: FakeGithubRequest[] = [];
-  /** PR-er opprettet gjennom `POST .../pulls` (kun repoer med `acceptsPulls`). */
+  /** PR-er opprettet gjennom `POST .../pulls` (kun repoer med `headPushed`). */
   readonly createdPulls: FakeGithubCreatedPull[] = [];
   readonly #repos = new Map<string, FakeGithubRepo>();
   #failure: { status: number; headers: Readonly<Record<string, string>> } | undefined;
@@ -218,18 +219,18 @@ function perPage(params: URLSearchParams): number {
 /** Ukjente query-parametre er uhåndtert (en endring i transporten skal vise seg som en rød flyt, ikke ignoreres stille). */
 const onlyParams = (params: URLSearchParams, allowed: readonly string[]): boolean => [...params.keys()].every((key) => allowed.includes(key));
 
-function createPull(fake: GithubFake, slug: string, repo: FakeGithubRepo, request: WorldRequest): WorldResponse {
-  if ((request.headers["authorization"] ?? "") === "") return json(401, { message: "Requires authentication" });
+/** `POST .../pulls` etter at autentisering og `user-agent` er kontrollert (som for GET-rutene). */
+function createPull(fake: GithubFake, slug: string, repo: FakeGithubRepo, request: WorldRequest, holdMs: number): WorldResponse {
   const input = (typeof request.json === "object" && request.json !== null ? request.json : {}) as Record<string, unknown>;
   const { title, head, base, body } = input;
-  if (typeof title !== "string" || title === "" || typeof head !== "string" || head === "" || typeof base !== "string" || base === "") return json(422, { message: "Validation Failed" });
-  if (fake.createdPulls.some((pull) => pull.repo === slug && pull.head === head && pull.base === base)) {
-    return json(422, { message: "Validation Failed", errors: [{ message: `A pull request already exists for ${slug.split("/")[0]}:${head}.` }] });
-  }
+  const invalid = (error?: Record<string, string>): WorldResponse => json(422, { message: "Validation Failed", ...(error === undefined ? {} : { errors: [error] }) }, {}, holdMs);
+  if (typeof title !== "string" || title === "" || typeof head !== "string" || head === "" || typeof base !== "string" || base === "") return invalid();
+  if (repo.headPushed?.(head) !== true) return invalid({ resource: "PullRequest", field: "head", code: "invalid" });
+  if (fake.createdPulls.some((pull) => pull.repo === slug && pull.head === head && pull.base === base)) return invalid({ message: `A pull request already exists for ${slug.split("/")[0]}:${head}.` });
   const used = [...(repo.pulls ?? []).map((pull) => pull.number), ...fake.createdPulls.filter((pull) => pull.repo === slug).map((pull) => pull.number)];
   const number = Math.max(0, ...used) + 1;
   fake.createdPulls.push({ repo: slug, number, title, head, base, body: typeof body === "string" ? body : undefined });
-  return json(201, pullItem(slug, { number, title, headRef: head, baseRef: base }, true));
+  return json(201, pullItem(slug, { number, title, headRef: head, baseRef: base }, true), {}, holdMs);
 }
 
 export function registerGithub(world: FakeWorld): GithubFake {
@@ -245,11 +246,11 @@ export function registerGithub(world: FakeWorld): GithubFake {
       const suffix = match[2];
       const repo = fake.repo(slug);
       if (repo === undefined) return undefined;
-      if (request.method === "POST" && suffix === "/pulls" && repo.acceptsPulls === true && request.query.replace(/^\?/, "") === "") return createPull(fake, slug, repo, request);
-      if (request.method !== "GET") return undefined;
+      const creating = request.method === "POST" && suffix === "/pulls" && repo.headPushed !== undefined;
+      if (!creating && request.method !== "GET") return undefined;
       const query = request.query.startsWith("?") ? request.query.slice(1) : request.query;
       const params = new URLSearchParams(query);
-      const route = routeOf(suffix);
+      const route: FakeGithubRoute = creating ? "create_pull" : routeOf(suffix);
       if ((route === "runs" || route === "run" || route === "commit") && repo.runs === undefined) return undefined;
       if (!onlyParams(params, ALLOWED_PARAMS[route] ?? [])) return undefined;
       fake.requests.push({
@@ -267,6 +268,7 @@ export function registerGithub(world: FakeWorld): GithubFake {
       if (failure !== undefined) return json(failure.status, { message: "sys_fake_github_failure" }, failure.headers, holdMs);
       if ((request.headers["authorization"] ?? "") === "") return json(401, { message: "Requires authentication" }, {}, holdMs);
       if ((request.headers["user-agent"] ?? "").trim() === "") return json(403, { message: "Request forbidden by administrative rules. Please make sure your request has a User-Agent header." }, {}, holdMs);
+      if (route === "create_pull") return createPull(fake, slug, repo, request, holdMs);
       if (route === "meta") {
         return json(200, { full_name: slug, description: repo.description ?? null, updated_at: repo.updatedAt ?? FIXED_TIME, default_branch: repo.defaultBranch ?? "main" }, {}, holdMs);
       }

@@ -226,7 +226,9 @@ describe(`${flow.id} hendelsesløkken: feilet utrulling til løst hendelse`, () 
       expect([res.status, (res.body as { error?: string }).error], path).toEqual([403, "owner_required"]);
     }
     for (const table of ["incidents", "tasks", "infra_executions", "deployments"]) expect(await system.rows.of(table, tenantB.tenantId), table).toEqual([]);
-    expect((await system.rows.isolationReport(["incidents", "incident_evidence", "incident_transitions", "deployments", "infra_executions"])).violations).toEqual([]);
+    const report = await system.rows.isolationReport([owner.tenantId, tenantB.tenantId]);
+    expect(report.violations).toEqual([]);
+    for (const table of ["incidents", "incident_evidence", "incident_transitions", "deployments", "infra_executions"]) expect(report.populated, table).toContain(table);
     expect((await detail()).incident.status).toBe("resolved");
   });
 
