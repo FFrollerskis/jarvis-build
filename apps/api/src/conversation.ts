@@ -16,6 +16,7 @@ import {
   NoEligibleProviderError,
   PaidModelsDisabledError,
   parseRoutingOverride,
+  providerFailureLog,
   describeProposalRejectionNo,
   renderProposalNoteNo,
   type AiCouncil,
@@ -1104,7 +1105,7 @@ export class ConversationEngine {
           const { providerPreference: omittedGemmaPreference, ...fallbackInput } = input;
           reserveFailed.add(err.provider); // gatewayen melder det allerede via onAttemptFailed; her også, så merknaden ikke avhenger av at gatewayen kaller lytteren
           console.error(
-            JSON.stringify({ msg: "d404_gemma_provider_failed_fallback", provider: err.provider, kind: err.kind, omitted_preference: omittedGemmaPreference })
+            JSON.stringify({ msg: "d404_gemma_provider_failed_fallback", provider: err.provider, ...providerFailureLog(err), omitted_preference: omittedGemmaPreference })
           );
           await fellBackToFullView();
           // L6 (gjennomgang av PR #315): omkjøringen gjennom vanlig ruting skal ikke gjenta leverandørene som allerede er forsøkt i kjeden (hver prøvde opptil to ganger; målt: opptil 4 kall til samme leverandør og 11 per tur).
@@ -1126,7 +1127,7 @@ export class ConversationEngine {
           !toolsExecuted
         ) {
           reserveFailed.add(err.provider);
-          console.error(JSON.stringify({ msg: "d431_cloud_tools_failed_fallback_local", kind: err.kind }));
+          console.error(JSON.stringify({ msg: "d431_cloud_tools_failed_fallback_local", ...providerFailureLog(err) }));
           const { model: omittedCloudModel, ...localRequest } = input.request;
           void omittedCloudModel;
           await fellBackToFullView();
@@ -1286,7 +1287,7 @@ export class ConversationEngine {
       const known = budgetStop ? "budget_stop" : err instanceof CouncilSynthesisError ? "synthesis_invalid" : unanswered ? "synthesis_unavailable" : err instanceof IncompleteCouncilError ? "no_member_responded" : undefined;
       if (known === undefined || ((err instanceof IncompleteCouncilError || err instanceof NoEligibleProviderError) && !this.hasConfiguredModel())) throw err;
       if (err instanceof CouncilSynthesisError) console.warn(JSON.stringify({ msg: "pcfix2_council_synthesis_invalid", code: "council_synthesis_invalid" }));
-      if (unanswered) console.warn(JSON.stringify({ msg: "pcfix2_council_synthesis_unavailable", ...(err instanceof ProviderError ? { provider: err.provider, kind: err.kind } : { kind: "no_eligible_provider" }) }));
+      if (unanswered) console.warn(JSON.stringify({ msg: "pcfix2_council_synthesis_unavailable", ...(err instanceof ProviderError ? { provider: err.provider, ...providerFailureLog(err) } : { kind: "no_eligible_provider" }) }));
       if (triggerSource === "explicit_user") {
         const reply = budgetStop ? this.budgetStopReply(identity, budgetStop) : known === "no_member_responded" ? COUNCIL_NO_ANSWER_REPLY : COUNCIL_INVALID_SYNTHESIS_REPLY;
         return this.blockedCouncilReply(identity, reply, onToken, marker, turn);

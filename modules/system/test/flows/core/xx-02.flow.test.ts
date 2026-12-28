@@ -325,14 +325,14 @@ describe(`${flow.id} full boot: hele systemet med alle flagg på starter, snakke
     expect(gitStatus()).toBe(treeBefore);
     const lines = await system.startupFailures();
     // Hver tillatt linje er vist først (ellers ville en tillatelse kunne skjule en tom detektor): sondene uten identitet mot webhookene, hjerteslagets første sjekk, den forventede AI-egress-nektelsen og Q-48.
-    for (const message of ["finance_webhook_refused", "comms_webhook_rejected", "product_usage_webhook_rejected", "watchdog_heartbeat_selfcheck_failed", "support_inbox_sync_tenant_failed", "d431_cloud_tools_failed_fallback_local", EGRESS_DENIED_LINE]) {
+    for (const message of ["finance_webhook_refused", "comms_webhook_rejected", "product_usage_webhook_rejected", "watchdog_heartbeat_selfcheck_failed", "support_inbox_sync_tenant_failed", "d431_cloud_tools_failed_fallback_local", EGRESS_DENIED_LINE.msg]) {
       expect(lines.filter((line) => line.includes(message)).length, message).toBeGreaterThan(0);
     }
     allowProbeRefusals(system);
     system.allowStderr({ msg: "watchdog_heartbeat_selfcheck_failed", match: { silent_ticks: 1 }, reason: "hjerteslaget sjekker 15 s etter oppstart, før vakthundens første tikk (60 s)" });
     const egressReason = "forventet: verktøyturen før eierens godkjenning av vilkårene nektes (negativ test over) og faller tilbake lokalt";
-    system.allowStderr({ msg: EGRESS_DENIED_LINE, wholeLine: true, reason: egressReason });
-    system.allowStderr({ msg: "d431_cloud_tools_failed_fallback_local", match: { kind: "not_configured" }, reason: egressReason });
+    system.allowStderr({ ...EGRESS_DENIED_LINE, reason: egressReason });
+    system.allowStderr({ msg: "d431_cloud_tools_failed_fallback_local", match: { kind: "egress_denied", reason: "provider_terms_not_approved" }, reason: egressReason });
     allowQ48(system, runtime.orgTenantId);
 
     expect(await system.startupFailures()).toEqual([]);

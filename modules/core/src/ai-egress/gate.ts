@@ -134,8 +134,9 @@ export class AiEgressGate implements AiEgressPort {
     const decision = await this.decide(check);
     if (!decision.allowed) {
       const type = this.mode === "enforce" ? "ai_egress.denied" as const : "ai_egress.would_deny" as const;
-      this.#log(`[jarvis] ${type} surface=${context.surface} provider=${check.provider_id} service=${check.service} class=${decision.data_class} reason=${decision.reason}`);
-      const failed = (): void => this.#log(`[jarvis] ai_egress_audit_failed surface=${context.surface} provider=${check.provider_id}`);
+      // Strukturert JSON-linje som resten av driftsloggen: kun koder og id-er, aldri innhold. `msg` er revisjonstypen, så den kan søkes opp begge steder.
+      this.#log(JSON.stringify({ msg: type, surface: context.surface, provider: check.provider_id, service: check.service, data_class: decision.data_class, reason: decision.reason }));
+      const failed = (): void => this.#log(JSON.stringify({ msg: "ai_egress_audit_failed", surface: context.surface, provider: check.provider_id }));
       // (async-omslaget: en synkron feil i skriveren blir en avvist skriving, aldri et kast ut av porten)
       const written = (async () => this.#audit.record(subject, {
         type, surface: context.surface, reason: decision.reason,
