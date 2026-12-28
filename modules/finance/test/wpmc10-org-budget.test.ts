@@ -14,6 +14,7 @@ import {
   FinanceOrgBudgetDeniedError, FinanceService, FinanceTransport, PgFinanceOrgAuditSink, PossibleDuplicatePaymentError,
   type FikenCredentials, type FinanceOrgPort, type PaymentIntent, type StripeCredentials, type VippsCredentials
 } from "../src/index.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 import { FikenFake, StripeFake, VippsFake, timeoutError } from "./wpf1-fakes.ts";
 
 /**
@@ -64,7 +65,22 @@ async function freshTenant(name: string): Promise<string> {
   const tenant = `t-mc10-${name}-${seq}`;
   await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, 'business')", [tenant]);
   await admin.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1, $2)", [OWNER, tenant]);
+  // WP-SECFIX28 (D-534 b): uten en aktiv dagsgrense nektes hver utgående betaling; romslig grense så org-budsjettet alene avgjør testene under.
+  await seedPayoutCaps(admin, [tenant]);
   return tenant;
+}
+
+/** WP-SECFIX28: kun kolonnene utbetalingsgrensen leser er lesbare for runtime - en org-budsjettlesing (som trenger flere kolonner) feiler da. */
+const PAYOUT_CAP_COLUMNS = "tenant_id, budget_id, version, kind, period, currency, hard_limit_minor, status";
+async function onlyPayoutColumnsReadable(run: () => Promise<void>): Promise<void> {
+  await admin.query("REVOKE SELECT ON finance_budgets FROM jarvis_app");
+  await admin.query(`GRANT SELECT (${PAYOUT_CAP_COLUMNS}) ON finance_budgets TO jarvis_app`);
+  try {
+    await run();
+  } finally {
+    await admin.query(`REVOKE SELECT (${PAYOUT_CAP_COLUMNS}) ON finance_budgets FROM jarvis_app`);
+    await admin.query("GRANT SELECT ON finance_budgets TO jarvis_app");
+  }
 }
 
 interface BudgetOver {
@@ -172,11 +188,10 @@ async function force(intentId: string, set: string, params: unknown[] = []): Pro
 }
 
 describe("flagg av = main: ingen spørring, blokk, revisjon eller signal", () => {
-  it("uten porten sendes en betaling som budsjettet ellers ville nektet, finance_budgets røres ikke (SELECT er tilbakekalt), forhåndsblokken finnes ikke", async () => {
+  it("uten porten sendes en betaling som budsjettet ellers ville nektet, ingen org-budsjettlesing skjer (kun utbetalingsgrensens kolonner er lesbare), forhåndsblokken finnes ikke", async () => {
     const tenant = await freshTenant("off");
     await putBudget(tenant, { hard: 1 });
-    await admin.query("REVOKE SELECT ON finance_budgets FROM jarvis_app");
-    try {
+    await onlyPayoutColumnsReadable(async () => {
       const w = wire(tenant, { mode: "off" });
       const a = await makeIntent(w, 5_000);
       const check = await w.finance.checkSubmitPaymentIntent(tenant, "business", a.payment_intent_id);
@@ -185,9 +200,7 @@ describe("flagg av = main: ingen spørring, blokk, revisjon eller signal", () =>
       expect(w.fiken.calls).toBe(1);
       expect(w.signals).toEqual([]);
       expect(await auditRows(tenant)).toEqual([]);
-    } finally {
-      await admin.query("GRANT SELECT ON finance_budgets TO jarvis_app");
-    }
+    });
   });
 });
 
@@ -538,13 +551,10 @@ describe("(v) observe endrer aldri utfallet", () => {
     const tenant = await freshTenant("obs-broken");
     const w = wire(tenant, { mode: "observe" });
     await putBudget(tenant, { hard: 1_000_000 });
-    await admin.query("REVOKE SELECT ON finance_budgets FROM jarvis_app");
-    try {
+    await onlyPayoutColumnsReadable(async () => {
       expect(await verdictOf(send(w, await makeIntent(w, 100)))).toBe("ok");
       expect(w.fiken.calls).toBe(1);
-    } finally {
-      await admin.query("GRANT SELECT ON finance_budgets TO jarvis_app");
-    }
+    });
     expect(await auditRows(tenant)).toMatchObject([{ type: "finance_org.would_deny", reason: "budget_unreadable" }]);
   });
 });

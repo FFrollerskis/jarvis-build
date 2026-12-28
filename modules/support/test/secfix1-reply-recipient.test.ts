@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
@@ -31,6 +31,10 @@ const secrets = { name: "t", get: async (ref: string): Promise<string | null> =>
 let stop: (() => Promise<void>) | undefined;
 let adminPool: pg.Pool;
 let appPool: pg.Pool;
+
+// WP-SECFIX28 (D-534 d): ingen innebygd Google-konto; transportveien (`support.reply`) bygger tjenesten selv og leser kontoen fra miljøet.
+beforeAll(() => vi.stubEnv("JARVIS_GOOGLE_ACCOUNT", ACCOUNT));
+afterAll(() => vi.unstubAllEnvs());
 
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-secfix1-reply-"));

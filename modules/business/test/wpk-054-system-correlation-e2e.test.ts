@@ -31,6 +31,10 @@ let sink: PgPolicyAuditSink;
 let service: BusinessService;
 let openLoops: OpenLoopService;
 
+// WP-SECFIX28 (D-534 d): ingen innebygd Google-konto; transportveien bygger synktjenesten selv og leser kontoen fra miljøet.
+beforeAll(() => vi.stubEnv("JARVIS_GOOGLE_ACCOUNT", "konto@example.test"));
+afterAll(() => vi.unstubAllEnvs());
+
 beforeAll(async () => {
   vi.spyOn(console, "log").mockImplementation(() => undefined);
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-wpk054-e2e-"));

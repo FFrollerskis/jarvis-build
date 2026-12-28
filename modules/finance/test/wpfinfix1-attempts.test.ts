@@ -16,6 +16,7 @@ import { BankingService } from "../src/banking-service.ts";
 import { NeonomicsPaymentAuthorizationRequiredError, type NeonomicsGateway } from "../src/neonomics-transport.ts";
 import { StripeTransport } from "../src/stripe-transport.ts";
 import { VippsTransport } from "../src/vipps-transport.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 import { FikenFake, StripeFake, VippsFake, http, timeoutError } from "./wpf1-fakes.ts";
 
 /**
@@ -44,6 +45,7 @@ beforeAll(async () => {
   await admin.query("CREATE ROLE jarvis_finfix1 LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS");
   await admin.query("GRANT jarvis_app TO jarvis_finfix1");
   await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'FINFIX1', 'business')", [TENANT]);
+  await seedPayoutCaps(admin, [TENANT]); // WP-SECFIX28: utgående betalinger krever en dagsgrense
   app = createPool({ ...base, user: "jarvis_finfix1", password: "pw2" });
 }, 240_000);
 

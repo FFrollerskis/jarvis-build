@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import { createPool, runMigrations, withTenantTransaction } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
@@ -37,11 +37,15 @@ let appPool: pg.Pool;
 let toolGateway: ToolGateway;
 
 const TENANT = "tenant-biz-audit-rls";
-const ACCOUNT = "post@tsworkflow.com";
+const ACCOUNT = "konto@example.test";
 const ownerIdentity: IdentityContext = {
   person_id: "person-tobias", tenant_id: TENANT, memory_space_id: "business",
   session_id: "sess-audit-rls", device_id: "dev-audit-rls", channel: "api", auth_strength: "active"
 };
+
+// WP-SECFIX28 (D-534 d): ingen innebygd Google-konto; transportveien bygger synktjenesten selv og leser kontoen fra miljøet.
+beforeAll(() => vi.stubEnv("JARVIS_GOOGLE_ACCOUNT", ACCOUNT));
+afterAll(() => vi.unstubAllEnvs());
 
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-business-audit-rls-"));

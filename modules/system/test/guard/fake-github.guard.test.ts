@@ -148,6 +148,96 @@ describe("GitHub-fake: kontroller (feil og hold)", () => {
   });
 });
 
+describe("GitHub-fake: Actions-kjøringer (kun for repoer med runs)", () => {
+  const RUNS_SLUG = "sys/actions";
+  beforeEach(() => {
+    vendors.github.setRepo(RUNS_SLUG, {
+      runs: [
+        { id: 1000, conclusion: "success", createdAt: "2026-01-01T10:00:00Z" },
+        { id: 1001, conclusion: "failure", createdAt: "2026-01-02T10:00:00Z" },
+        { id: 1002, conclusion: "success", headBranch: "feature", createdAt: "2026-01-03T10:00:00Z" }
+      ]
+    });
+  });
+
+  it("lister kjøringer nyeste først med feltene transporten leser, filtrert på branch og status", async () => {
+    const all = await call(`/repos/${RUNS_SLUG}/actions/runs?per_page=20`);
+    expect(all.status).toBe(200);
+    const body = (await all.json()) as { total_count: number; workflow_runs: Array<Record<string, unknown>> };
+    expect([body.total_count, body.workflow_runs.map((r) => r["id"])]).toEqual([3, [1002, 1001, 1000]]);
+    expect(body.workflow_runs[1]).toMatchObject({ name: "ci", status: "completed", conclusion: "failure", head_branch: "main", html_url: `https://github.com/${RUNS_SLUG}/actions/runs/1001`, created_at: "2026-01-02T10:00:00Z" });
+    const main = (await (await call(`/repos/${RUNS_SLUG}/actions/runs?branch=main&status=success`)).json()) as { workflow_runs: Array<{ id: number }> };
+    expect(main.workflow_runs.map((r) => r.id)).toEqual([1000]);
+    expect(vendors.github.requests.map((r) => r.route)).toEqual(["runs", "runs"]);
+  });
+
+  it("gir én kjøring, og 404 (håndtert) for en ukjent kjøring", async () => {
+    const found = await call(`/repos/${RUNS_SLUG}/actions/runs/1001`);
+    expect([found.status, ((await found.json()) as { conclusion: string }).conclusion]).toEqual([200, "failure"]);
+    const before = world.unexpectedEgress().length;
+    expect((await call(`/repos/${RUNS_SLUG}/actions/runs/9999`)).status).toBe(404);
+    expect(world.unexpectedEgress().length).toBe(before);
+    expect(vendors.github.requests.map((r) => r.route)).toEqual(["run", "run"]);
+  });
+
+  it("gir commit for en kjørings head_sha (proveniens), og 404 for en ukjent sha", async () => {
+    const sha = `${"b".repeat(36)}1001`;
+    const found = await call(`/repos/${RUNS_SLUG}/commits/${sha}`);
+    expect(found.status).toBe(200);
+    expect(await found.json()).toMatchObject({ sha, commit: { message: "sys commit for run 1001", author: { name: "sys-fake", date: "2026-01-02T10:00:00Z" } } });
+    expect((await call(`/repos/${RUNS_SLUG}/commits/${"c".repeat(40)}`)).status).toBe(404);
+    expect(vendors.github.requests.map((r) => r.route)).toEqual(["commit", "commit"]);
+  });
+
+  it("jobber, skrivekall og ukjente parametre er fortsatt uhåndtert", async () => {
+    const before = world.unexpectedEgress().length;
+    expect((await call(`/repos/${RUNS_SLUG}/actions/runs/1001/jobs`)).status).toBe(404);
+    expect((await call(`/repos/${RUNS_SLUG}/actions/runs/1001`, { method: "DELETE" })).status).toBe(404);
+    expect((await call(`/repos/${RUNS_SLUG}/actions/runs?page=2`)).status).toBe(404);
+    expect(world.unexpectedEgress().length - before).toBe(3);
+  });
+});
+
+describe("GitHub-fake: PR-opprettelse (kun for repoer med headPushed)", () => {
+  const PULL_SLUG = "sys/writable";
+  const HEADERS = { authorization: "Bearer sys-fake", "user-agent": "sys-guard" };
+  const create = (body: unknown, headers: Record<string, string> = HEADERS) =>
+    fetch(`${world.url}/repos/${PULL_SLUG}/pulls`, { method: "POST", headers: { ...headers, "content-type": "application/json", "x-sys-original-host": "api.github.com" }, body: JSON.stringify(body) });
+  beforeEach(() => {
+    vendors.github.setRepo(PULL_SLUG, { headPushed: (head) => head === "jarvis/x" });
+  });
+
+  it("oppretter én PR, avviser en duplikat for samme head/base med 422, og krever authorization og feltene", async () => {
+    const pull = { title: "t", head: "jarvis/x", base: "main", body: "b" };
+    const first = await create(pull);
+    expect([first.status, ((await first.json()) as { number: number }).number]).toEqual([201, 1]);
+    const again = await create(pull);
+    expect([again.status, ((await again.json()) as { message: string }).message]).toEqual([422, "Validation Failed"]);
+    expect((await create(pull, { "user-agent": "sys-guard" })).status).toBe(401);
+    expect((await create({ title: "t" })).status).toBe(422);
+    expect(vendors.github.createdPulls).toEqual([{ repo: PULL_SLUG, number: 1, title: "t", head: "jarvis/x", base: "main", body: "b" }]);
+  });
+
+  it("uten User-Agent eller med en head-gren som ikke er pushet opprettes ingen PR, og hvert kall logges", async () => {
+    // `fetch` setter selv en User-Agent hvis headeren utelates: en tom verdi er det nærmeste et kall «uten» kommer.
+    expect((await create({ title: "t", head: "jarvis/x", base: "main" }, { authorization: HEADERS.authorization, "user-agent": "" })).status).toBe(403);
+    const unpushed = await create({ title: "t", head: "jarvis/ikke-pushet", base: "main" });
+    expect([unpushed.status, (await unpushed.json()) as unknown]).toEqual([422, { message: "Validation Failed", errors: [{ resource: "PullRequest", field: "head", code: "invalid" }] }]);
+    expect(vendors.github.createdPulls).toEqual([]);
+    expect(vendors.github.requests.map((r) => [r.repo, r.route, r.authorizationPresent, r.userAgent])).toEqual([
+      [PULL_SLUG, "create_pull", true, ""],
+      [PULL_SLUG, "create_pull", true, "sys-guard"]
+    ]);
+  });
+
+  it("andre skrivekall er fortsatt uhåndtert", async () => {
+    const before = world.unexpectedEgress().length;
+    expect((await call(`/repos/${PULL_SLUG}/pulls/1`, { method: "PATCH" })).status).toBe(404);
+    expect((await call(`/repos/${PULL_SLUG}`, { method: "POST" })).status).toBe(404);
+    expect(world.unexpectedEgress().length - before).toBe(2);
+  });
+});
+
 describe("GitHub-fake: alt annet er uhåndtert", () => {
   it("skrivekall, ukjente repoer, ukjente ruter og ukjente query-parametre gir 404 og uventet utgående trafikk", async () => {
     const before = world.unexpectedEgress().length;

@@ -43,7 +43,7 @@ import {
 import { withMemoryTransaction } from "@jarvis/memory";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import {
-  EnvSecretProvider, FakeTransport, FallbackSecretProvider, GmailTransport, GoogleCalendarTransport, ToolGateway, firstWaveTools
+  EnvSecretProvider, FakeTransport, FallbackSecretProvider, GmailTransport, GoogleCalendarTransport, ToolGateway, firstWaveTools, googleAccountFromEnv, requireGoogleAccount
 } from "@jarvis/tool-gateway";
 import { BusinessInternalSecretProvider, BusinessService, BusinessTransport, OpenLoopService } from "@jarvis/business";
 
@@ -89,8 +89,8 @@ log(`UA-3 BUSINESS-EVENT-LINKAGE LIVE ACCEPTANCE - run_id=${runId}`);
 assertRuntimeCredentialsConfigured();
 const pool = createPool(configFromEnv());
 const adminPool = createPool(adminConfigFromEnv());
-// D-340: JARVIS_GOOGLE_ACCOUNT="" (tom, men til stede i .env) skal falle til defaulten.
-const ACCOUNT = process.env["JARVIS_GOOGLE_ACCOUNT"] || "post@tsworkflow.com";
+// WP-SECFIX28 (D-534 d): ekte Gmail-/Kalender-kall krever eierens konto i `JARVIS_GOOGLE_ACCOUNT` (ingen innebygd standard; tom verdi feiler).
+const ACCOUNT = requireGoogleAccount(googleAccountFromEnv());
 
 const TENANT_A = `tenant-ua3-be-live-${runId}-a`;
 const TENANT_B = `tenant-ua3-be-live-${runId}-b`; // §tenant-isolasjon: annen tenant, skal forbli urørt

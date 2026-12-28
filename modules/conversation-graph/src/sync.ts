@@ -25,7 +25,7 @@ import type pg from "pg";
 import { correlationFields, type IdentityContext, type JsonValue, type MemorySpace, type RunCorrelation, type SweepFailureCollector } from "@jarvis/contracts";
 import { extractMatchCandidateEmails, type BusinessService } from "@jarvis/business";
 import { inOrgRuntime, listBusinessTenantIds, sweepTargets } from "@jarvis/core";
-import type { ToolGateway } from "@jarvis/tool-gateway";
+import { googleAccountFromEnv, requireGoogleAccount, type ToolGateway } from "@jarvis/tool-gateway";
 import { ConversationGraphService } from "./service.ts";
 
 export interface ConversationGraphSyncStats {
@@ -48,8 +48,8 @@ export class ConversationGraphSyncService {
     private readonly gateway: ToolGateway,
     private readonly business: BusinessService,
     private readonly graph: ConversationGraphService,
-    // D-340: JARVIS_GOOGLE_ACCOUNT="" (tom, men til stede i .env) skal falle til defaulten - se D-340 i DECISIONS_AND_ASSUMPTIONS.md.
-    private readonly accountEmail: string = process.env["JARVIS_GOOGLE_ACCOUNT"] || "post@tsworkflow.com"
+    // WP-SECFIX28 (D-534 d): ingen innebygd standardadresse; uten konto er e-postsynken AV (`requireGoogleAccount`).
+    private readonly accountEmail: string | undefined = googleAccountFromEnv()
   ) {}
 
   /**
@@ -65,6 +65,7 @@ export class ConversationGraphSyncService {
     opts: { max?: number; query?: string; correlation?: Partial<RunCorrelation> } = {}
   ): Promise<ConversationGraphSyncStats> {
     const stats: ConversationGraphSyncStats = { scanned: 0, linked: 0 };
+    const accountEmail = requireGoogleAccount(this.accountEmail);
     const result = await this.gateway.execute({
       identity, tool_id: "email", action: "list_messages",
       parameters: { max: opts.max ?? 25, ...(opts.query ? { query: opts.query } : {}) },
@@ -78,7 +79,7 @@ export class ConversationGraphSyncService {
       if (!message.id) continue;
       // WP-SECFIX1 fiksrunde 1 (F5): innkommende e-post gir kun avsenderen (From) som kandidat; To/Cc gir kun treff for en utgående e-post (leverandørens SENT-signal). En ukjent avsender kan ikke lenke en kjent
       // kontakts adresse til en identitet via To/Cc.
-      const counterparts = extractMatchCandidateEmails(message, this.accountEmail);
+      const counterparts = extractMatchCandidateEmails(message, accountEmail);
       for (const email of counterparts) {
         const contacts = await this.business.findContactsByEmail(tenantId, memorySpace, email);
         const linkedContactId = contacts.length === 1 ? contacts[0]!.contact_id : undefined;
@@ -88,7 +89,7 @@ export class ConversationGraphSyncService {
           confidence: 1.0,
           match_method: "exact_email",
           source_type: "gmail",
-          source_instance_id: this.accountEmail,
+          source_instance_id: accountEmail,
           external_id: message.id,
           ...(linkedContactId !== undefined ? { linked_business_contact_id: linkedContactId } : {})
         });

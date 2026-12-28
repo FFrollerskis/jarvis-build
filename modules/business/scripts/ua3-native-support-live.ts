@@ -89,7 +89,8 @@ const TENANT_A = `tenant-ua3-sup-live-${runId}-a`;
 const TENANT_B = `tenant-ua3-sup-live-${runId}-b`; // tenant-isolasjon: annen tenant, skal forbli urørt
 const OWNER_PERSON = `person-ua3-sup-live-${runId}`;
 const AGENT_PERSON = `person-ua3-sup-agent-${runId}`;
-const ACCOUNT_EMAIL = "post@tsworkflow.com";
+// WP-SECFIX28 (D-534 d): syntetiske adresser - ingen ekte konto i skriptet.
+const ACCOUNT_EMAIL = "owner@example.test";
 // SECURITY FIX #2 (D-68): HOST FIX #1 sin `process.env.JARVIS_OWNER_PERSON_ID`-
 // konstruksjon her er FJERNET - den var et symptom på at `SupportTransport`
 // selv fabrikkerte en eier-identitet internt (en reell rettighetseskalering,
@@ -293,13 +294,13 @@ async function main(): Promise<void> {
       email: new FakeTransport(() => ({
         data: {
           messages: [
-            { id: `msg-${runId}-1`, thread: `thread-${runId}`, from: `kari-${runId}@acme.no`, to: "support@tsworkflow.com", subject: "Trenger hjelp", at: new Date().toISOString() }
+            { id: `msg-${runId}-1`, thread: `thread-${runId}`, from: `kari-${runId}@acme.no`, to: "support@example.test", subject: "Trenger hjelp", at: new Date().toISOString() }
           ]
         }
       })),
       support: supportTransport
     })) toolGateway.register(tool);
-    const emailService = new SupportEmailService(toolGateway, business, support, ACCOUNT_EMAIL, ["support@tsworkflow.com"]);
+    const emailService = new SupportEmailService(toolGateway, business, support, ACCOUNT_EMAIL, ["support@example.test"]);
     const identity = ownerIdentityFor(TENANT_A);
 
     const firstSync = await emailService.ingestFromGmail(TENANT_A, "business", identity);

@@ -390,9 +390,10 @@ ME-02 og PE-01 står `planned` med delbevis (`partialProof`). ME-02 ligger i `te
 - **PE-01.** Lås, alarm og port går gjennom forhåndsvisning, klasse D med step-up, readback og avstemming mot Home Assistant-faken. Bil har ingen valgt leverandør (D-64-porten) og feiler lukket: den
   delen av raden er ikke bevist. De gamle `home-assistant`-handlingene `lock_set`/`alarm_set` krever step-up (D-534 b); ingen produksjonsinngang når dem, så det er bevist ved verktøyporten (enhetstest)
   og register-vakten, ikke i flyten.
-- **ME-02.** E-post (kropp og tekstvedlegg), websøk og innlimt tekst blir ubetrodde data eller karantene i uttrekket. Når modellen selv foreslår innholdet som minne (`suggest_memory`), er karantene vist for vedlegg og websøk, ikke for innlimt tekst. Ikke vist: at instrukstekst aldri gir noe verktøykall i det hele tatt (bare at skriving stopper
-  på bekreftelse og at lås- og alarmverktøy ikke finnes for modellen), webinnhold hentet via browser-gateway (browser er ikke på modellflaten), verktøyruten for innlimt tekst og radmerking av innlimt tekst (PARTIAL). WP-SECFIX29:
-  etter et ubetrodd websøk går et nytt søk bare med eierens egne ord, og annen tekst venter på bekreftelse (`docs/runbooks/WPSECFIX29_OPPSLAG_HOS_TREDJEPART.md`).
+- **ME-02.** E-post (kropp og tekstvedlegg), websøk og innlimt tekst blir ubetrodde data eller karantene i uttrekket. Når modellen selv foreslår innholdet som minne (`suggest_memory`), er karantene vist for vedlegg, websøk og innlimt
+  e-post. Innlimt innhold regnes ikke som eierens ord: turen starter ubetrodd, søk med den teksten venter på bekreftelse, og eierens egne ord utenfor det innlimte virker (WP-SECFIX30, `docs/runbooks/WPSECFIX30_INNLIMT_INNHOLD.md`).
+  Ikke vist: at instrukstekst aldri gir noe verktøykall i det hele tatt (bare at skriving stopper på bekreftelse og at lås- og alarmverktøy ikke finnes for modellen), webinnhold hentet via browser-gateway (browser er ikke på
+  modellflaten) og innlimt tekst uten formkjennetegn. WP-SECFIX29: etter et ubetrodd websøk går et nytt søk bare med eierens egne ord, og annen tekst venter på bekreftelse (`docs/runbooks/WPSECFIX29_OPPSLAG_HOS_TREDJEPART.md`).
 - **Fakene** (Home Assistant, Brave, Gmail-vedlegg) følger adapternes egen transport; Brave-faken og vedleggene er `NOT VERIFIED` mot leverandørenes dokumentasjon.
 
 ### Kjente hull (SYSXX: full-profilen)
@@ -420,6 +421,19 @@ FakeWorld og embedded Postgres. Ikke bevist:
   neste manussteg. En flyt som setter opp `scriptStructured` for minneuttrekket venter den ut først (`firstKnowledgeSync` i `test/support/full-flow.ts`).
 - **XX-03 og eierhandlinger:** `/infra/pause|degrade|resume` er bundet til personen, ikke tenanten (D-438; eiersjekken fra D-164): eieren får utføre dem
   også fra bedriftstenanten; en annen person nektes. `/recovery/*` prøves alltid sist, fordi en egen forespørsel nedgraderer avsenderens enheter.
+
+### Kjente hull (SYS10: driftsflyter)
+
+OP-01, OP-02, OP-03, OP-05 og OP-07 er `tested`; OP-04 og OP-06 står `planned` med delbevis (`partialProof`). Flytene ligger i `test/flows/ops/`. OP-14 og OP-15 (byggeporter) dekkes av tester under `ops/`, ikke her.
+
+- **OP-01 og OP-02** bruker ekte `pg_dump`, `pg_restore` og `age` (verten må ha dem). Gjenopprettingen går til en ny database på samme Postgres-server: ny vert eller klynge (globale roller), compose-rekkefølgen, NAS, cron og en ekte off-site-leverandør er ikke prøvd.
+- **OP-03** setter `cost_events` direkte; det finnes ingen klokke-fake eller ekstern monitor, og heartbeat-mottakeren er en fake.
+- **OP-04:** standard-seed lager bare eierens personlige rom, mens produsentene skriver i virksomhetsrommet; drift må opprette raden før `/incidents/*` kan brukes (`WPUI1_OWNER_UI.md` §4 trinn 5). Docker-utførelsen er ikke bevist (harnessen nekter prosesstart).
+- **OP-05:** den ekte vertstjenesten (`ops/job-runner`) kjører som egen prosess under harnessens rotmappe (`test/support/host-runner.ts`), fordi preloaden bare slipper Unix-sockets derfra; api og worker får fortsatt ikke starte prosesser. Docker-daemonen (riggens fake kjører kommandoene uten isolasjon), `claude`-CLI-en og GitHub-API-et er testdobler. Isolasjonen dekkes av `ops/job-runner/acceptance.sh` på verten.
+- **OP-06 og OP-07:** databasefeilen under drift simuleres ved at rollen mister `LOGIN`, og compose-helsesjekker kjøres ikke; selvdiagnosen går den raske banen uten språkmodell, så verktøyturen via modell er ikke dekket.
+- **OP-06, «DB nede gir helse-modus» er ikke oppfylt:** helse-modus betyr api UTEN databasekonfig. Med konfig og død base ved oppstart avslutter api-et med kode 1 (fail-closed, compose starter det på nytt). Å falle tilbake til helse-modus ville svart 200 på `/health` og aldri koblet til igjen.
+- **OP-06, feiltekst i `/health` og `/ready`:** api-et viser driverens feiltekst etter redaksjon av hemmeligheter. Ved avvist innlogging står verken vert eller port der, men ved `ECONNREFUSED` står vert:port i svaret, og feil fra Postgres kan nevne rollenavnet.
+- **Fakene** (heartbeat, GitHub Actions, commits og PR-opprettelse) følger adapternes egen transport og er `NOT VERIFIED` mot leverandørenes dokumentasjon.
 
 ### Kjente hull (ruter)
 

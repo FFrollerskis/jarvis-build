@@ -8,7 +8,7 @@ import { CANONICAL_GITHUB_REPO, LEGACY_GITHUB_REPOS, githubRepoAliasKey } from "
 /**
  * WP-A1 (D-478/D-479, JARVIS-117): kontobyttet gjorde `tsworkflow/jarvisbuild` til et frosset, skrivebeskyttet repo. Kildekoden skal ikke lenger hardkode det gamle repoet som standard eller som mål (det var slik
  * `daily-brief.ts` og seks standardverdier ble liggende igjen på det gamle repoet). Denne vakten skanner ALLE filer utenom docs/tester/avhengigheter/binærfiler (også `.ps1`, `.html`, `.tsx`, `.cjs`, `*.example`, Dockerfile, `.github`,
- * rotfiler) etter det gamle EIERNAVNET i repo-form: `tsworkflow/` (slug eller URL) og eiernavnet ALENE, også uten anførselstegn (objektformen `repoOwner`/`trustedAuthor`, YAML, sh og ps1). `post@tsworkflow.com` og `com.tsworkflow.*` er ikke repo-referanser og treffes ikke.
+ * rotfiler) etter det gamle EIERNAVNET i repo-form: `tsworkflow/` (slug eller URL) og eiernavnet ALENE, også uten anførselstegn (objektformen `repoOwner`/`trustedAuthor`, YAML, sh og ps1). `post@tsworkflow.example` og `com.tsworkflow.*` er ikke repo-referanser og treffes ikke.
  * Nye steder skal bruke `CANONICAL_GITHUB_REPO` (eller `configuredGithubRepoFromEnv`/`configuredGithubRepo()`).
  */
 const ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -73,7 +73,7 @@ function listScannableFiles(): string[] {
 
 /**
  * Treff for det gamle eiernavnet i repo-form: `tsworkflow/` (slug eller URL) og eiernavnet ALENE (`repoOwner: tsworkflow`, `--owner tsworkflow`, `"tsworkflow"`, `github.com/tsworkflow`), også uten anførselstegn (reviewer B delta: YAML, sh og ps1).
- * `post@tsworkflow.com` (e-postdomene) og `com.tsworkflow.*` (bundle-id) er ikke repo-referanser og treffes ikke. Eksportert som funksjon så selve mønsteret kan testes.
+ * `post@tsworkflow.example` (e-postdomene) og `com.tsworkflow.*` (bundle-id) er ikke repo-referanser og treffes ikke. Eksportert som funksjon så selve mønsteret kan testes.
  */
 export function legacyOwnerHits(text: string): string[] {
   const lower = text.toLowerCase();
@@ -104,11 +104,11 @@ describe("WP-A1: ingen hardkodet gammel repo-eier i kjørbar kode og konfig", ()
     expect(legacyOwnerHits("https://github.com/tsworkflow")).toEqual(["tsworkflow (alene)"]);
     expect(legacyOwnerHits("owner=tsworkflow\n")).toEqual(["tsworkflow (alene)"]);
     expect(legacyOwnerHits("tsworkflow/jarvisbuild")).toEqual(["tsworkflow/"]);
-    expect(legacyOwnerHits("post@tsworkflow.com")).toEqual([]);
+    expect(legacyOwnerHits("post@tsworkflow.example")).toEqual([]);
     expect(legacyOwnerHits("com.tsworkflow.jarvis.ios")).toEqual([]);
     expect(legacyOwnerHits(`${CANONICAL_GITHUB_REPO} og FFrollerskis`)).toEqual([]);
     expect(legacyOwnerSlugs("repo: tsworkflow/jarvisbuild, og TSWorkflow/JarvisBuild.git. Se tsworkflow/annet-repo.")).toEqual(["tsworkflow/jarvisbuild", "tsworkflow/jarvisbuild", "tsworkflow/annet-repo"]);
-    expect(legacyOwnerSlugs("post@tsworkflow.com")).toEqual([]);
+    expect(legacyOwnerSlugs("post@tsworkflow.example")).toEqual([]);
   });
 
   it("vakten ser faktisk filer (ikke vakuum), også utenfor kildemappene, og kjenner de bevisste forekomstene", () => {

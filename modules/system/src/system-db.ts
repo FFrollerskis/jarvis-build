@@ -203,6 +203,17 @@ export class SystemDb {
   }
 
   /**
+   * WP-SECFIX28 (D-534 b): utgående betalinger krever en aktiv dagsgrense (fail closed). Publiserer en romslig grense for tenanten (samme rad som eierens `finance-budget`-CLI skriver, `kind = 'payout_cap'`).
+   */
+  async allowPayouts(tenantId: string, currency = "NOK"): Promise<void> {
+    await this.adminPool.query(
+      `INSERT INTO finance_budgets (tenant_id, budget_id, version, kind, period, currency, hard_limit_minor, status, created_by)
+       VALUES ($1, $2, 1, 'payout_cap', 'day', $3, 1000000000000, 'active', 'system:test')`,
+      [tenantId, `utbetaling-day-${currency.toLowerCase()}`, currency]
+    );
+  }
+
+  /**
    * Admin fjerner personens medlemskap i tenanten (en administrativ handling utenfor api-et; admin-SQL). Eksisterende enheter og grants står igjen:
    * spørsmålet flyten stiller er om api-et fortsatt godtar dem (identiteten slås opp på nytt per forespørsel).
    */

@@ -42,8 +42,8 @@
       "modules/core/src/services/tenant-catalog.ts",
       "modules/core/src/services/voice-session-authority.ts"
     ],
-    "fingerprint": "sha256:b50fdca6d8d50ba7fef582019950fc3f4807c3fb8e14a90f8aeec00fbd9641b2",
-    "changed_at": "2026-12-26T19:12:20.645Z"
+    "fingerprint": "sha256:d8f277b8ae4affc9e172fe99803b652ea521507f387e495f721a5dcce0ca6f6c",
+    "changed_at": "2026-12-27T21:37:27.981Z"
   },
   "code_paths": [
     "modules/core/src/services/approval-prompt-ledger.ts",
