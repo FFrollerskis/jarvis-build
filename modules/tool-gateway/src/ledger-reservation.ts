@@ -1,6 +1,8 @@
 /**
  * WP-T1 fiks-1 (B-F2/B-F3): ferdigstillingen av en ledger-rad er bundet til DEN reservasjonen kallet selv tok.
  *
+ * WP-SECFIX32: eierens avgjørelsesrute `/tool-ledger/resolve` er alltid montert, så en `reserved`-rad kan flyttes også uten avstemmingen. api og worker slår derfor bindingen på uansett flagg (`security-gateway-wiring.ts`); biblioteksstandarden følger flagget som før.
+ *
  * Problemet: ferdigstillingen (`UPDATE tool_executions ... WHERE idempotency_key = $1 AND status = 'reserved'`) kjenner ikke igjen HVILKEN reservasjon den hører til. Med avstemmingen (K5, `JARVIS_TOOL_LEDGER_RECONCILE=on`) kan en
  * `reserved`-rad forlate `reserved` mens kallet fortsatt lever (sveip -> `unknown_outcome`, eierens `not_executed` -> `failed`, et nytt forsøk re-armerer raden til `reserved`). Det GAMLE kallet kunne da fullføre og skrive resultatet sitt inn i
  * den NYE reservasjonen (to leverandørmutasjoner, én ledger-rad), og når raden bare var flyttet til `unknown_outcome` traff UPDATE-en 0 rader uten at noen leste antallet: kalleren fikk `ok: true` mens ledgeren sto ukjent uten spor.

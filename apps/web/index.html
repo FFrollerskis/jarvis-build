@@ -551,8 +551,8 @@
         card.classList.add("rejected"); card.querySelector(".title").textContent = "Avvist"; return;
       }
       const r = (body.data && body.data.result) || {};
-      // WP-SECFIX25: et ubekreftet utfall betyr at handlingen kan være utført - aldri «stoppet».
-      if (r.ok === false && /^postcondition_unverified|outcome_unknown/.test(r.reason || "")) {
+      // WP-SECFIX25/32: et ubekreftet utfall betyr at handlingen kan være utført - aldri «stoppet». Serveren merker svaret (`outcome_unconfirmed`); tidsavbrudd ser ellers ut som en vanlig feil.
+      if (r.ok === false && ((body.data && body.data.outcome_unconfirmed === true) || /^postcondition_unverified|outcome_unknown/.test(r.reason || ""))) {
         result.textContent = "Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen (" + r.reason + ").";
         card.querySelector(".title").textContent = "Utfall ukjent";
       } else if (r.ok === false) {

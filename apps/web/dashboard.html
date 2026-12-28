@@ -1885,9 +1885,9 @@
     if (res.status === 403 && body.error === "step_up_required") return { step_up_required: true };
     // WP-SECFIX31: kunne kortet ikke vise handlingen i sin helhet, godkjennes den aldri - ingenting er utført.
     if (res.status === 409 && body.error === "card_not_shown") return { card_not_shown: true };
-    // WP-SECFIX25: utført, men ubekreftet, skal nå frem som «utfall ukjent», ikke som en generell feil.
+    // WP-SECFIX25/32: utført, men ubekreftet (også tidsavbrudd: serveren merker `outcome_unconfirmed`), skal nå frem som «utfall ukjent», ikke som en generell feil.
     const outcome = body.data && body.data.executed === true && body.data.result;
-    if (outcome && /^postcondition_unverified|outcome_unknown/.test(outcome.reason || "")) return body.data;
+    if (outcome && (body.data.outcome_unconfirmed === true || /^postcondition_unverified|outcome_unknown/.test(outcome.reason || ""))) return body.data;
     if (!res.ok || !body.ok) throw new Error(action + ": " + (body.reason || body.error || res.status));
     return body.data;
   }
@@ -2051,7 +2051,7 @@
         const r = (data && data.result) || {};
         // WP-SECFIX25: et ubekreftet utfall betyr at handlingen kan være utført - aldri «feilet».
         confirmationsResultEl.textContent = r.ok === false
-          ? (/^postcondition_unverified|outcome_unknown/.test(r.reason || "") ? "Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen: " : "Godkjent, men utførelsen feilet: ") + (r.reason || "ukjent")
+          ? ((data && data.outcome_unconfirmed === true) || /^postcondition_unverified|outcome_unknown/.test(r.reason || "") ? "Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen: " : "Godkjent, men utførelsen feilet: ") + (r.reason || "ukjent")
           : "Godkjent og utført" + (data && data.tool ? " (" + data.tool + ")" : "") + (r.external_id ? " · ref " + r.external_id : "") + ".";
         // WP-SECFIX29: resultatet av et godkjent oppslag hos en tredjepart vises til eieren.
         if (r.ok !== false && data && data.show_result === true) showReadResult(confirmationsResultEl, r.data);

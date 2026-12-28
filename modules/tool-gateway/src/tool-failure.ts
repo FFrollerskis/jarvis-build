@@ -1,4 +1,4 @@
-import { FINANCE_WITHHELD_REASON, isUnknownOutcomeReason } from "./gateway.ts";
+import { FINANCE_WITHHELD_REASON, isUnconfirmedOutcomeReason, isUnknownOutcomeReason } from "./gateway.ts";
 import { REDACTION_WRITEBACK_REASON } from "./overwrite-actions.ts";
 import { serviceLabel } from "./tool-catalog.ts";
 import type { Surface } from "./tool-manifest.ts";
@@ -16,6 +16,8 @@ export interface ToolFailureExplanation {
   retry: "never" | "later" | "with_corrected_parameters";
   /** Hvor problemet løses, når det er eierens sak. */
   fix_location?: "integrations_dashboard" | "owner_controls" | "owner_message";
+  /** WP-SECFIX32: skrivingen kan være utført (`unknown`) eller ble akseptert uten bekreftet resultat (`unverified`). Den faste chat-teksten sier da aldri «ikke utført». */
+  outcome?: "unknown" | "unverified";
 }
 
 export interface ToolFailureContext {
@@ -248,13 +250,14 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
   }
   // WP-K (uavhengig delta-review L-1): UKJENT utfall (gateway-tidsavbrudd, `outcome_unknown:...`, rad som står reservert) er IKKE en vanlig feil. Tidligere falt `tool_failed:tool_timeout` og `tool_failed:outcome_unknown:...`
   // gjennom til `explainTransportError` («prøv igjen senere»), mens `postcondition_*` ga «ikke kjør på nytt»: modellen ble bedt om å gjenta en ikke-idempotent handling som KAN ha gått gjennom. Samme råd som ved uverifisert utfall.
-  if (ctx.read_only !== true && isUnknownOutcomeReason(category)) {
+  // WP-SECFIX32: også pakkede former (en ytre wrapper rundt et tidsavbrudd) er ukjent; `postcondition_*` uten ukjent-form (akseptert, ikke bekreftet) har sin egen gren under.
+  if (ctx.read_only !== true && (isUnknownOutcomeReason(category) || (isUnconfirmedOutcomeReason(category) && !category.startsWith("postcondition_")))) {
     // Kategorien kan bære en kort transportkode (aldri leverandørtekst): linjeskift/kontrolltegn fjernes og lengden kuttes, så den aldri kan forfalske linjer i forklaringen til modellen.
     // eslint-disable-next-line no-control-regex
     const code = category.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 100);
     return {
       message: `${svc}${act}: utfallet er UKJENT (${code}) - handlingen KAN ha blitt utført hos tjenesten selv om svaret uteble eller ikke kunne leses. Si det ærlig til Tobias og be ham sjekke i tjenesten; ikke kjør handlingen på nytt.`,
-      retry: "never"
+      retry: "never", outcome: "unknown"
     };
   }
   if (category.startsWith("tool_failed:")) return explainTransportError(category.slice("tool_failed:".length), ctx);
@@ -280,7 +283,7 @@ export function explainToolFailure(category: string, ctx: ToolFailureContext = {
   if (category.startsWith("postcondition")) {
     return {
       message: `${svc}${act} ble utført, men resultatet kunne ikke verifiseres etterpå (${category}). Si det ærlig til Tobias og be ham sjekke i tjenesten - ikke kjør handlingen på nytt.`,
-      retry: "never"
+      retry: "never", ...(ctx.read_only !== true ? { outcome: "unverified" as const } : {})
     };
   }
   if (/kill_switch|paused|halt/i.test(category)) {

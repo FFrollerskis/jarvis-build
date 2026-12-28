@@ -312,7 +312,8 @@ describe("C: GitHub og Zapier (retry-løkker med backoff)", () => {
     await vi.waitFor(() => expect(calls[0]!.signal?.aborted).toBe(true), { timeout: 1000 });
     expect(calls).toHaveLength(1);
     stubFetch(() => json({ message: "nede" }, 503));
-    const failed = await run(gateway, "github", "create_issue", { repo: "owner/repo", title: "t" });
+    // WP-SECFIX32: en LIK skriving etter et ukjent utfall sperres av hovedboken, så dette er en annen skriving (ny tittel).
+    const failed = await run(gateway, "github", "create_issue", { repo: "owner/repo", title: "t-503" });
     expect(failed.ok).toBe(false);
     expect(calls).toHaveLength(1);
   });

@@ -11,9 +11,11 @@ export function securityGatewayOptions(input: {
   readonly classD: Pick<ClassDPipelineOptions, "approvalSummary">;
   readonly owner_person_id: string;
   readonly owner_tenants: readonly string[];
-}): { classDPipeline: ClassDPipelineOptions; credentialBinding: CredentialBinding } {
+}): { classDPipeline: ClassDPipelineOptions; credentialBinding: CredentialBinding; ledgerReservationBinding: true } {
   return {
     classDPipeline: { ...input.classD, enforce: true }, // `enforce` SIST: inndata kan aldri slå pipelinen av
-    credentialBinding: { owner_person_id: input.owner_person_id, owner_tenants: input.owner_tenants, internalRefs: new Set([BUSINESS_INTERNAL_CREDENTIAL_REF]) }
+    credentialBinding: { owner_person_id: input.owner_person_id, owner_tenants: input.owner_tenants, internalRefs: new Set([BUSINESS_INTERNAL_CREDENTIAL_REF]) },
+    // WP-SECFIX32: eierens avgjørelsesrute (`/tool-ledger/resolve`) er alltid montert, så en `reserved`-rad kan flyttes uansett flagg: ferdigstillingen bindes alltid til kallets egen reservasjon.
+    ledgerReservationBinding: true
   };
 }

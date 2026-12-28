@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { correlationFields, type IdentityContext, type JsonValue, type MemorySpace, type RunCorrelation } from "@jarvis/contracts";
-import { googleAccountFromEnv, requireGoogleAccount, type ToolGateway } from "@jarvis/tool-gateway";
+import { googleAccountFromEnv, isUnconfirmedOutcomeReason, requireGoogleAccount, type ToolGateway } from "@jarvis/tool-gateway";
 import { extractEmailAddress, extractMatchCandidateEmails, splitAddressList, type BusinessService } from "@jarvis/business";
 import type { SupportService } from "./service.ts";
 import type { EntityResolutionState, SupportTicket, SupportTicketEvent } from "./types.ts";
@@ -257,7 +257,10 @@ export class SupportEmailService {
       source_instance_id: replySourceInstance,
       source_thread_id: ticket.source_thread_id ?? ticket.ticket_id,
       source_message_id: sent ? sentMessageId : `reply-failed:${input.idempotency_key}:${randomUUID()}`,
-      subject: ticket.subject, summary: sent ? `Svar sendt til ${input.to}` : `Svar-forsoek feilet: ${error ?? "ukjent feil"}`,
+      // WP-SECFIX32: et ukjent utfall (tidsavbrudd/brudd etter sending) kan bety at svaret ER sendt - notatet sier aldri «feilet» da.
+      subject: ticket.subject, summary: sent ? `Svar sendt til ${input.to}`
+        : isUnconfirmedOutcomeReason(error ?? "") ? `Utfallet av svaret er ukjent (kan være sendt) - kontroller før nytt forsøk: ${error}`
+          : `Svar-forsoek feilet: ${error ?? "ukjent feil"}`,
       is_from_customer: false, entity_resolution: ticket.entity_resolution,
       ...(sent ? {} : { outbound_outcome: "failed_send" as const }),
       ...(ticket.company_id !== null ? { company_id: ticket.company_id } : {}),

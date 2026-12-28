@@ -1,6 +1,7 @@
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import type { NormalizedDnsRecord, NormalizedRule, ToolGateway } from "@jarvis/tool-gateway";
 import { containsRedactionMarker, dnsContentMatches } from "@jarvis/tool-gateway";
+import { classifyGatewayOutcome } from "./cloud-execution.ts";
 import type { InfraExecution, RecoveryStatus } from "./types.ts";
 
 /**
@@ -31,6 +32,8 @@ type Json = Record<string, JsonValue>;
 
 const failed = (reason: string, extra: Record<string, unknown> = {}): CloudflareRecoveryOutcome => ({ status: "FAILED", result: { reason, ...extra } });
 const unknown = (reason: string): CloudflareRecoveryOutcome => ({ status: "UNKNOWN", result: { reason } });
+// WP-SECFIX32: en mislykket SKRIVING kan være utført (tidsavbrudd, brudd etter sending, ubekreftet etterbetingelse) - da er gjenopprettingen aldri «FAILED». Lesingene før skrivingen feiler fortsatt som før.
+const writeFailed = (reason: string): CloudflareRecoveryOutcome => ({ status: classifyGatewayOutcome({ ok: false, reason }), result: { reason } });
 // WP-SECFIX12 (R4): et øyeblikksbilde med en redigeringsmarkør er ikke den ekte verdien. Da sammenlignes det ikke (to ulike verdier kan se like ut) og skrives aldri tilbake til leverandøren.
 const REDACTED_SNAPSHOT = "snapshot_contains_redaction_marker";
 const dnsRedacted = (r: NormalizedDnsRecord): boolean => containsRedactionMarker([r.type, r.name, r.content, r.comment]);
@@ -88,7 +91,7 @@ const undoCreateDns: Strategy = async (ctx) => {
   const created = ((asObj(j.exec.after_state)?.["records"] as NormalizedDnsRecord[] | undefined) ?? []).find((r) => r.id === j.externalId);
   if (created && !sameDnsRecord(created, current.data as NormalizedDnsRecord)) return failed("state_drifted_since_execution", { current: current.data });
   const removed = await write(ctx, "delete_dns_record", { zone_id: j.zone, record_id: j.externalId });
-  if (!removed.ok) return failed(removed.reason);
+  if (!removed.ok) return writeFailed(removed.reason);
   const verify = await read(ctx, "get_dns_record", { zone_id: j.zone, record_id: j.externalId });
   if (!verify.ok) return unknown("post_recovery_verification_failed");
   return verify.data === null ? { status: "SUCCESS", result: { removed_record_id: j.externalId } } : { status: "PARTIAL", result: { still_present: verify.data } };
@@ -115,7 +118,7 @@ const undoUpdateDns: Strategy = async (ctx) => {
   if ((before.comment ?? "") !== (now.comment ?? "")) params["comment"] = before.comment ?? "";
   if (before.priority !== null && before.priority !== now.priority) params["priority"] = before.priority;
   const restored = await write(ctx, "update_dns_record", params);
-  if (!restored.ok) return failed(restored.reason);
+  if (!restored.ok) return writeFailed(restored.reason);
   const verify = await read(ctx, "get_dns_record", { zone_id: j.zone, record_id: recordId });
   if (!verify.ok || verify.data === null) return unknown("post_recovery_verification_failed");
   return sameDnsRecord(before, verify.data as NormalizedDnsRecord)
@@ -139,7 +142,7 @@ const undoDeleteDns: Strategy = async (ctx) => {
   if (before.comment) params["comment"] = before.comment;
   if (before.type === "MX" && before.priority !== null) params["priority"] = before.priority;
   const created = await write(ctx, "create_dns_record", params);
-  if (!created.ok) return failed(created.reason);
+  if (!created.ok) return writeFailed(created.reason);
   const verify = await read(ctx, "find_dns_records", { zone_id: j.zone, type: before.type, name: before.name });
   if (!verify.ok) return unknown("post_recovery_verification_failed");
   const restored = ((asObj(verify.data)?.["records"] as NormalizedDnsRecord[] | undefined) ?? []).find((r) => r.content !== null && dnsContentMatches(before.type as string, before.content as string, r.content));
@@ -166,7 +169,7 @@ const undoCreateRule: Strategy = async (ctx) => {
   const created = rulesOf(j.exec.after_state).find((r) => r.id === j.externalId);
   if (created && !sameRule(created, now)) return failed("state_drifted_since_execution", { current: now });
   const removed = await write(ctx, "delete_waf_rule", { zone_id: j.zone, phase, rule_id: j.externalId });
-  if (!removed.ok) return failed(removed.reason);
+  if (!removed.ok) return writeFailed(removed.reason);
   const verify = await read(ctx, "get_ruleset", { zone_id: j.zone, phase });
   if (!verify.ok) return unknown("post_recovery_verification_failed");
   return rulesOf(verify.data).some((r) => r.id === j.externalId) ? { status: "PARTIAL", result: { reason: "rule_still_present" } } : { status: "SUCCESS", result: { removed_rule_id: j.externalId } };
@@ -190,7 +193,7 @@ const undoUpdateRule: Strategy = async (ctx) => {
   const params: Json = { zone_id: j.zone, phase, rule_id: ruleId, action: beforeRule.action, expression: beforeRule.expression, description: beforeRule.description, enabled: beforeRule.enabled };
   if (beforeRule.ratelimit !== null) params["ratelimit"] = beforeRule.ratelimit;
   const restored = await write(ctx, "update_waf_rule", params);
-  if (!restored.ok) return failed(restored.reason);
+  if (!restored.ok) return writeFailed(restored.reason);
   const verify = await read(ctx, "get_ruleset", { zone_id: j.zone, phase });
   const after = verify.ok ? rulesOf(verify.data).find((r) => r.id === ruleId) : undefined;
   if (!after) return unknown("post_recovery_verification_failed");
@@ -215,7 +218,7 @@ const undoDeleteRule: Strategy = async (ctx) => {
   const params: Json = { zone_id: j.zone, phase, action: beforeRule.action, expression: beforeRule.expression, description: beforeRule.description, enabled: beforeRule.enabled };
   if (beforeRule.ratelimit !== null) params["ratelimit"] = beforeRule.ratelimit;
   const created = await write(ctx, "create_waf_rule", params);
-  if (!created.ok) return failed(created.reason);
+  if (!created.ok) return writeFailed(created.reason);
   const verify = await read(ctx, "get_ruleset", { zone_id: j.zone, phase });
   if (!verify.ok) return unknown("post_recovery_verification_failed");
   const restored = rulesOf(verify.data).find((r) => sameRule(beforeRule, r));
@@ -239,7 +242,7 @@ const undoZoneSetting: Strategy = async (ctx) => {
   const after = asObj(j.exec.after_state);
   if (after && after["value"] !== now["value"]) return failed("state_drifted_since_execution", { current: now });
   const restored = await write(ctx, "update_zone_setting", { zone_id: j.zone, setting_id: settingId, value: before["value"] as string });
-  if (!restored.ok) return failed(restored.reason);
+  if (!restored.ok) return writeFailed(restored.reason);
   const verify = await read(ctx, "get_zone_setting", { zone_id: j.zone, setting_id: settingId });
   const value = verify.ok ? asObj(verify.data)?.["value"] : undefined;
   if (value === undefined) return unknown("post_recovery_verification_failed");

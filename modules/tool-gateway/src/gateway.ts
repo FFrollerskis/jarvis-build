@@ -6,6 +6,7 @@ import { UnsafeVendorUrlError, guardedFetch } from "./url-safety.ts";
 import { currentCallSignal, detachFromCallSignal, invokeWithCallSignal, toolCallAbortEnabled } from "./call-signal.ts";
 import { currentModelScope, runWithModelScope } from "./model-scope.ts";
 import { currentJobScope, runWithJobScope } from "./job-scope.ts";
+import { currentEffectFrame, runWithEffectFrame, type EffectFrame } from "./nested-outcome.ts";
 import { assessClassDPipeline, classDApprovalSummary, isClassDExempt, isNotFoundError, ownerStepUpDenial, type ClassDNotifier, type ClassDPipelineOptions } from "./class-d-pipeline.ts";
 import { CLASS_C_READ_TIMEOUT_MS, isClassCReadAllowed, requestDigestOf, type ClassCMode, type ClassCPipeline } from "./class-c-pipeline.ts";
 import { isFromNonMutatingCall, isIndeterminateTransportError, mutationServerErrorStatus, transportErrorKind } from "./transport-errors.ts";
@@ -639,11 +640,22 @@ export function isUnknownOutcomeReason(reason: string): boolean {
 const UNCONFIRMED_IN_REASON = new RegExp(`(^|: ?)(postcondition_unverified:ledger_finalize_failed|execution_in_flight_or_outcome_unknown|${OUTCOME_UNKNOWN_PREFIX}:nested_call)($|:)`);
 
 /**
- * WP-SECFIX25: kodene for en SKRIVING som kan være utført: etterføringen i sporet feilet, et gjentak mens forrige forsøk mangler et ført utfall, eller et nøstet kall med et slikt utfall. HTTP-rutene svarer `outcome_unconfirmed` på disse,
- * aldri «nektet» og aldri «utført». Et ført tidsavbrudd (`tool_failed:tool_timeout`) er ikke med (runbooken WPSECFIX25 §5). Lesende kall (klasse A) kan gi samme kode uten at noe har skjedd, så ruten skiller på kapabilitetsklassen.
+ * WP-SECFIX25: kodene for en SKRIVING som kan være utført: etterføringen i sporet feilet, et gjentak mens forrige forsøk mangler et ført utfall, eller et nøstet kall med et slikt utfall.
+ * Et ført tidsavbrudd (`tool_failed:tool_timeout`) er ikke med her: bruk `isUnconfirmedOutcomeReason` for alt som skal vises som ukjent eller ubekreftet.
  */
 export function isUnrecordedOutcomeReason(reason: string): boolean {
   return UNCONFIRMED_IN_REASON.test(reason);
+}
+
+/** Det FØRTE ukjente utfallet (tidsavbrudd, brudd eller 5xx etter sending), også når en ytre wrapper har pakket det inn. */
+const UNKNOWN_IN_REASON = new RegExp(`(^|: ?)(tool_failed:(tool_timeout|${OUTCOME_UNKNOWN_PREFIX})($|:)|postcondition_unverified:tool_timeout)`);
+
+/**
+ * WP-SECFIX32: hele settet av svar der en SKRIVING kan være utført uten bekreftelse (ukjent utfall, ubekreftet etterbetingelse eller sporet som ikke lot seg ferdigstille). Brukes av alt som forteller eieren utfallet (HTTP-ruter, bekreftelsessvaret,
+ * forklaringen til modellen): aldri «nektet» og aldri «utført». Et avslag eller en feil FØR leverandørkallet er aldri med. Lesende kall (klasse A) har ingenting å ha utført; kalleren skiller på kapabilitetsklassen.
+ */
+export function isUnconfirmedOutcomeReason(reason: string): boolean {
+  return isUnknownOutcomeReason(reason) || isUnrecordedOutcomeReason(reason) || isAcceptedButUnverifiedReason(reason) || UNKNOWN_IN_REASON.test(reason);
 }
 
 /**
@@ -656,12 +668,12 @@ export function isAcceptedButUnverifiedReason(reason: string): boolean {
 }
 
 /**
- * WP-K (review M1): klasse C/D-mutasjoner som IKKE er idempotente hos leverandøren (`idempotent_external: false`). En uavklart transportfeil (`TimeoutError`/`AbortError`, nullstilt socket etter sending, `fetch failed`)
- * betyr at leverandøren KAN ha utført mutasjonen - da er utfallet ukjent (`unverified`), aldri `failed`, ellers re-armer et samme-nøkkel-replay raden og sender POST-en en gang til. Klasse A (lesing) har ingen ledger,
- * idempotente mutasjoner tåler en retry, og klasse B (intern/reversibel bokføring og varsler) er bevisst utenfor (se runbook).
+ * WP-K (review M1) / WP-SECFIX32: en skriving (klasse B, C eller D) med uavklart transportfeil (`TimeoutError`/`AbortError`, nullstilt socket etter sending, `fetch failed`, 5xx) har UKJENT utfall: leverandøren KAN ha
+ * utført den. Er den ikke idempotent hos leverandøren (`idempotent_external: false`), står raden `unverified` (aldri `failed`, ellers re-armer et samme-nøkkel-replay raden og sender POST-en en gang til). Er den
+ * idempotent, svares det like ærlig «ukjent», men raden blir `failed`, så samme nøkkel trygt kan kjøres igjen. Klasse A (lesing) har ingen ledger og ingenting å ha utført.
  */
 function mayDuplicateOnRetry(definition: Pick<ToolDefinition, "capability_class" | "idempotent_external">): boolean {
-  return (definition.capability_class === "C" || definition.capability_class === "D") && definition.idempotent_external === false;
+  return definition.capability_class !== "A" && definition.idempotent_external === false;
 }
 
 /** WP-SECFIX25: en nøstet gateway-avvisning der innerkallet kan være utført (`isUnrecordedOutcomeReason`), direkte som melding eller pakket av en wrapper, eller båret i `.reason`. */
@@ -787,8 +799,8 @@ export interface ToolGatewayOptions {
   /** WP-T1 (K3/K4): modus for forespørselsavtrykk og nøkkelkrav. Utelatt = leses fra `JARVIS_TOOL_REQUEST_DIGEST` ved hvert kall (standard `off` = identisk med main). Tester kan sette den eksplisitt. */
   requestDigestMode?: RequestDigestMode;
   /**
-   * WP-T1 fiks-1 (B-F2/B-F3): binder ferdigstillingen av en ledger-rad til kallets EGEN reservasjon (`ledger-reservation.ts`). Utelatt = følger `JARVIS_TOOL_LEDGER_RECONCILE` (leses ved hvert kall; kun `on` binder): uten avstemming kan ingen annen enn
-   * kallet selv flytte en `reserved`-rad, og SQL-en er da byte-lik main. Tester kan sette den eksplisitt.
+   * WP-T1 fiks-1 (B-F2/B-F3): binder ferdigstillingen av en ledger-rad til kallets EGEN reservasjon (`ledger-reservation.ts`). Utelatt = følger `JARVIS_TOOL_LEDGER_RECONCILE` (leses ved hvert kall; kun `on` binder). Tester kan sette den eksplisitt.
+   * WP-SECFIX32: eierens avgjørelsesrute er alltid montert, så en `reserved`-rad kan flyttes uansett flagg; prosessene (api og worker) setter derfor valget til `true` (`security-gateway-wiring.ts`).
    */
   ledgerReservationBinding?: boolean;
   /** WP-AUTH2a (JARVIS-014): deterministisk klasse C-behandling (preflight, før/etter-diff, rollback-plan, forsterket audit) for handlinger med adapter. Utelatt eller modus `off` = identisk med main. */
@@ -978,6 +990,21 @@ export class ToolGateway {
    *  - Lokalitetsvedtaket (`cloud`) tas HER, ÉN gang, med den ene regelen (`servedByCloud` -> `FinanceExecutionLock.servedLocally`, i drift `financeLockServedLocally`; fail-closed) og ligger i skopet for alle lesere.
    */
   execute(request: ToolExecuteRequest): Promise<ToolResult> {
+    // WP-SECFIX32: et NØSTET kall melder fra til det ytre når en skriving kan være utført uten bekreftelse (`nested-outcome.ts`). Ytterste kall har ingen ramme og går rett videre, uendret.
+    try {
+      const outer = currentEffectFrame();
+      if (outer === undefined) return this.executeScoped(request);
+      return this.executeScoped(request).then((result) => {
+        if (!result.ok && isUnconfirmedOutcomeReason(result.reason) && this.get(request.tool_id, request.action)?.capability_class !== "A") outer.unconfirmedWrite = true;
+        return result;
+      });
+    } catch (err) {
+      return Promise.reject(err); // en løsrevet `execute` uten `this` er en avvisning, aldri et synkront kast
+    }
+  }
+
+  /** Den ambiente delen av `execute()` (jobbklassen), uendret; se `execute()` over. */
+  private executeScoped(request: ToolExecuteRequest): Promise<ToolResult> {
     // WP-MC5b fiks-runde 1 (B-M1): med vault v2 PÅ (en org-resolver er koblet på) og en jobbkontrakt på kallet settes den ambiente jobbklassen (`background_job`, `job_id = task_id`) ÉN gang rundt hele kallet, så NØSTEDE `execute()`-kall (en transport som selv kaller
     // gatewayen) arver den (`job-scope.ts`). Ytterste skop vinner: er det allerede et skop (et sveip eller en ytre jobb), endres det ikke. Uten resolver (flagg AV) eller uten kontrakt går kallet rett videre, uendret.
     try {
@@ -1485,7 +1512,7 @@ export class ToolGateway {
 
     // WP-SECFIX25: sporet går foran effekten. En skrivende handling (B, C, D) uten kallers nøkkel får en generert nøkkel, så raden finnes uansett hvem som kalte (klasse A har ingen rad). Kan raden ikke skrives, kalles leverandøren aldri.
     const reservationKey = dedupeApplies ? (ledgerKey ?? newKeylessReservationKey()) : undefined;
-    // WP-T1 fiks-1 (B-F2/B-F3): reservasjonens eget tidsstempel (kun med avstemmingen på: se `ledger-reservation.ts`). `undefined` = ingen binding (SQL-en er da akkurat som før).
+    // WP-T1 fiks-1 (B-F2/B-F3): reservasjonens eget tidsstempel (kun med avstemmingen på eller valget satt: se `ledger-reservation.ts`). `undefined` = ingen binding (SQL-en er da akkurat som før).
     // Holder-objekt (ikke en `let`): tilordningen skjer i transaksjons-closuren, og TypeScript sporer ikke slike tilordninger for en variabel.
     const reservation: { at: string | undefined } = { at: undefined };
     const returning = reservationKey !== undefined && (this.options?.ledgerReservationBinding ?? ledgerReconcileFlagOn()) ? RESERVED_AT_RETURNING : "";
@@ -1502,16 +1529,17 @@ export class ToolGateway {
         const secretWrite = definition.idempotent_external && (definition.digest_exclude_parameters?.length ?? 0) > 0;
         const fingerprint = domainDeduped || secretWrite ? null : keylessFingerprint(request, definition.digest_exclude_parameters);
         const reconcile = ledgerReconcileFlagOn();
-        // Et ført, ubekreftet utfall blokkerer bare der en gjentakelse kan gi en ny effekt OG eieren kan avklare det (avstemmingen på); ellers ville blokken vært varig.
-        const blockUnverified = !definition.idempotent_external && reconcile;
+        // WP-SECFIX32: et ført, ubekreftet utfall blokkerer der en gjentakelse kan gi en ny effekt. Eieren avklarer i ledger-køen (`/tool-ledger/queue|resolve`, alltid montert), og da kan den kjøres igjen.
+        const blockUnverified = !definition.idempotent_external;
         const reserve = () => client.query(
           `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, before_state, keyless_fingerprint, keyless_block_unverified)
            VALUES ($1, $2, $3, $4, 'reserved', $5, $6, $7) ON CONFLICT DO NOTHING${returning}`,
           [tenantId, reservationKey, request.tool_id, request.action, JSON.stringify(redactFreeText(beforeState)), fingerprint, blockUnverified]
         );
         let inserted = await reserve();
-        // Uten avstemming har eieren ingen vei til å avklare: en sperre eldre enn definisjonens vindu slippes (statusen står urørt, utfallet er fortsatt ukjent) og reservasjonen prøves igjen i samme transaksjon.
-        if (inserted.rowCount !== 1 && fingerprint !== null && !reconcile) {
+        // Uten avstemming slippes en sperre fra en IDEMPOTENT skriving (en gjentakelse er trygg) når den er eldre enn definisjonens vindu (statusen står urørt) og reservasjonen prøves igjen i samme transaksjon.
+        // WP-SECFIX32: en ikke-idempotent skriving slippes aldri av tid - den står til eieren har avklart den.
+        if (inserted.rowCount !== 1 && fingerprint !== null && !reconcile && definition.idempotent_external) {
           const released = await releaseStaleKeylessBlocks(client, tenantId, fingerprint, definition.timeout_ms);
           for (const row of released) {
             await writeAudit(client, request.identity, { ...corr,
@@ -1680,36 +1708,39 @@ export class ToolGateway {
     // Fase 2 - UTFØR utenfor transaksjon (JARVIS-022): leverandørkall, preflight og readback holder ingen pool-forbindelse, så nøstede
     // `execute()`-kall (eksekutiv/komposisjoner) kan ikke tømme poolen og deadlocke.
     let external: { external_id?: string; data?: JsonValue } = {};
-    let failure: { message: string; timedOut: boolean } | undefined;
+    // WP-SECFIX32: `unknown` = utfallet er ukjent (svar, revisjon og varsel sier det); `blocks` = raden blir `unverified` (ingen gjentakelse før eieren har avklart). En idempotent skriving kan være ukjent uten å sperre.
+    let failure: { message: string; unknown: boolean; blocks: boolean } | undefined;
+    const frame: EffectFrame = { unconfirmedWrite: false };
     // WP-AUTH2a (N-2): KUN mutasjonskallet fra klasse C-pipelinen i `enforce` bærer `classCPipeline` til transporten; med flagget AV, i `observe` (utfallsnøytral) og for alle kall utenfor pipelinen er det SAMME kontekstobjekt som før (atferdslikt main).
     const mutationContext: ToolInvocationContext = classCRun !== null && classCRun.mode === "enforce" ? { ...invocationContext, classCPipeline: "enforce" } : invocationContext;
     try {
       // WP-K (D-471, JARVIS-018): tidsavbruddet AVBRYTER nå selve forespørselen (signal til transporten + ambient kontekst) - ikke bare løftet.
-      external = await withTimeout(
+      external = await runWithEffectFrame(frame, () => withTimeout(
         (signal) => invokeWithCallSignal(vendor.transport, request.action, request.parameters, credential, mutationContext, signal),
         definition.timeout_ms
-      );
+      ));
     } catch (err) {
       // WP-HARD1 (GWERR): `thrownMessage` er TOTAL (en kastet streng/null/undefined/objekt uten melding/kastende getter gir koden `non_error_thrown`, aldri et nytt kast inne i catch-grenen: `execute()` avvises ikke, ledgeren ferdigstilles). For en `Error` er den identisk med `err.message`.
       const raw = thrownMessage(err);
       // WP-F1: «utfall ukjent» = gateway-tidsavbrudd ELLER en transport som selv vet at leverandørkallet kan ha gått gjennom (`outcome_unknown:...`).
-      // Review M1: OG en uavklart transportfeil på en ikke-idempotent klasse C/D-mutasjon (feilformen avgjøres av `isIndeterminateTransportError`; DNS/tilkobling nektet/TLS beviser at ingenting ble sendt og forblir `failed`).
+      // Review M1 / WP-SECFIX32: OG en uavklart transportfeil på en skriving (klasse B, C eller D; feilformen avgjøres av `isIndeterminateTransportError`; DNS/tilkobling nektet/TLS beviser at ingenting ble sendt og forblir `failed`).
       // WP-HARD1 fiks (review A, M1): en kastet verdi uten lesbar melding (streng, `null`, tall, objekt uten `message`, kastende getter/Proxy) kan ikke bevise «aldri sendt». På main avviste dette `execute()` og lot ledger-raden stå `reserved`
-      // (retry blokkert, mutasjonen aldri sendt to ganger); `failed` + retry-bar ville gjort GWERR til en dobbeltutførelse. For en ikke-idempotent klasse C/D-mutasjon er utfallet derfor UKJENT (`unverified`, blokkert retry; klasse D-varselet får `unknown`, klasse C har ikke noe eget varsel, som for transport-ukjent på main);
-      // en klassifiserer som selv kaster gir også «ukjent» (fail-closed). Idempotente definisjoner og klasse A/B er uendret (`failed`, `tool_failed:non_error_thrown`).
+      // (retry blokkert, mutasjonen aldri sendt to ganger); `failed` + retry-bar ville gjort GWERR til en dobbeltutførelse. Utfallet er derfor UKJENT (klasse D-varselet får `unknown`); en klassifiserer som selv kaster gir også «ukjent» (fail-closed).
       // Konservativt (delta-review I1): en vanlig `Error` hvis melding er bokstavelig `non_error_thrown` regnes også som «ikke-Error» her (samme kode, samme retning).
       const nonError = raw === NON_ERROR_THROWN;
-      const mayRepeat = !isOutcomeUnknownMessage(raw) && mayDuplicateOnRetry(definition);
+      const unclassified = dedupeApplies && !isOutcomeUnknownMessage(raw);
       // WP-SECFIX12 (R1): en 5xx på selve mutasjonen kan komme etter at leverandøren har utført den, så den er også ukjent utfall (`outcome_unknown:http_<status>`). Forlesinger og innlogging regnes ikke (`mutationServerErrorStatus`).
-      const serverError = mayRepeat ? settle(() => mutationServerErrorStatus(err), null) : null;
+      const serverError = unclassified ? settle(() => mutationServerErrorStatus(err), null) : null;
       // En feil fra en merket forlesing kan heller ikke ha utført mutasjonen når den er en transportfeil (tidsavbrudd, nullstilt forbindelse).
-      const transportUnknown = mayRepeat && serverError === null && !settle(() => isFromNonMutatingCall(err), false) && (nonError || settle(() => isIndeterminateTransportError(err), true));
+      const transportUnknown = unclassified && serverError === null && !settle(() => isFromNonMutatingCall(err), false) && (nonError || settle(() => isIndeterminateTransportError(err), true));
       let message = raw;
       if (serverError !== null) message = `${OUTCOME_UNKNOWN_PREFIX}:http_${serverError}`;
       else if (transportUnknown) message = nonError ? `${OUTCOME_UNKNOWN_PREFIX}:${NON_ERROR_THROWN}` : `${OUTCOME_UNKNOWN_PREFIX}:transport_${settle(() => transportErrorKind(err), "network" as const)}`;
-      // WP-SECFIX25: et nøstet gateway-kall som utførte, men ikke fikk ferdigstilt sporet, gjør DETTE kallets utfall ukjent (innerhandlingen KAN være skjedd): aldri «feilet», aldri «nektet» til kalleren, aldri retry-bart.
-      else if (dedupeApplies && settle(() => isNestedUnrecorded(err, raw), false)) message = `${OUTCOME_UNKNOWN_PREFIX}:nested_call`;
-      failure = { message, timedOut: isOutcomeUnknownMessage(message) };
+      // WP-SECFIX25/32: et nøstet gateway-kall som kan være utført (uten bekreftelse, se `nested-outcome.ts`) gjør DETTE kallets utfall ukjent (innerhandlingen KAN være skjedd): aldri «feilet», aldri «nektet» til kalleren.
+      else if (unclassified && settle(() => frame.unconfirmedWrite || isNestedUnrecorded(err, raw), false)) message = `${OUTCOME_UNKNOWN_PREFIX}:nested_call`;
+      const unknown = isOutcomeUnknownMessage(message);
+      // Utledet her (transport, 5xx, nøstet) hos en idempotent handling: ukjent, men en gjentakelse med samme nøkkel er trygg og sperres ikke. Et tidsavbrudd eller en transport som selv sier «ukjent» sperrer som før.
+      failure = { message, unknown, blocks: unknown && (message === raw || mayDuplicateOnRetry(definition)) };
       // WP-G1c (JARVIS-112 g4): et typet policy-avslag (`PolicyDeniedError`) er Jarvis' egen beslutning, ikke en leverandørfeil: connector-helsen røres ikke.
       // WP-SECFIX12 (R2): en 4xx-avvisning av selve forespørselen rører den heller ikke (`failureHealth` gir `null`); en klassifiserer som selv kaster regnes som utilgjengelig.
       const state = settle(() => isPolicyDenied(err), false) ? null : settle(() => failureHealth(err, raw), "unavailable" as const);
@@ -1772,10 +1803,10 @@ export class ToolGateway {
     const postconditionVerified = !failure && postconditionReason === null;
     // Et tidsavbrudd betyr at bivirkningen KAN ha skjedd: aldri retry-bar (unverified), i motsetning til en kastet leverandørfeil.
     const finalStatus: "succeeded" | "failed" | "unverified" = failure
-      ? (failure.timedOut ? "unverified" : "failed")
+      ? (failure.blocks ? "unverified" : "failed")
       : postconditionVerified ? "succeeded" : "unverified";
     const finalReason = failure
-      ? (failure.timedOut ? "postcondition_unverified:tool_timeout_outcome_unknown" : `tool_failed:${clipRedacted(failure.message, 80)}`)
+      ? (failure.blocks ? "postcondition_unverified:tool_timeout_outcome_unknown" : `tool_failed:${clipRedacted(failure.message, 80)}`)
       : postconditionReason;
 
     // Fase 3 - FERDIGSTILL ledger + audit i én kort transaksjon (to forsøk; feiler begge står raden som 'reserved' = fail-closed).
@@ -1806,19 +1837,19 @@ export class ToolGateway {
                 type: "tool.ledger_finalize_lost", decision: "ALLOW", reason: LEDGER_FINALIZE_LOST,
                 tool_id: request.tool_id, action: request.action, capability_class: definition.capability_class,
                 payload: auditPayload({
-                  key_fp: shortFingerprint(reservationKey), external_id: external.external_id ?? null, final_status: finalStatus, stored_status: storedStatus, outcome_unknown: failure?.timedOut ?? false, reservation_bound: bound
+                  key_fp: shortFingerprint(reservationKey), external_id: external.external_id ?? null, final_status: finalStatus, stored_status: storedStatus, outcome_unknown: failure?.unknown ?? false, reservation_bound: bound
                 })
               });
             }
           }
         }
         if (failure) {
-          // Kontrollert feil: revoked credential/timeout/providerfeil åpner ingenting.
+          // Kontrollert feil: revoked credential/timeout/providerfeil åpner ingenting. WP-SECFIX32: et UKJENT utfall skilles med `payload.outcome_unknown` og årsaken (`tool_timeout`/`outcome_unknown:...`).
           await writeAudit(client, request.identity, { ...corr,
             type: "tool.failed", decision: "DENY", reason: clipRedacted(failure.message, 120),
             tool_id: request.tool_id, action: request.action,
             capability_class: definition.capability_class,
-            payload: auditPayload({ credential_ref: credentialRef, outcome_unknown: failure.timedOut, ...classCAudit() })
+            payload: auditPayload({ credential_ref: credentialRef, outcome_unknown: failure.unknown, ...classCAudit() })
           });
           return lost;
         }
@@ -1859,9 +1890,9 @@ export class ToolGateway {
         this.setHealth(request.tool_id, "degraded", LEDGER_FINALIZE_LOST);
       }
       if (!failure) classDOutcome = { outcome: "unverified", external_id: external.external_id ?? null };
-      else if (failure.timedOut) classDOutcome = { outcome: "unknown", external_id: null };
+      else if (failure.unknown) classDOutcome = { outcome: "unknown", external_id: null };
       // WP-SECFIX25: en skriving med ukjent utfall (tidsavbrudd) uten ferdigstilt spor er ubekreftet, ikke «feilet». En avvist skriving og enhver lesing beholder `tool_failed:`.
-      const unfinalized: ToolResult = failure && !(failure.timedOut && dedupeApplies)
+      const unfinalized: ToolResult = failure && !(failure.unknown && dedupeApplies)
         ? { ok: false, reason: `tool_failed:${clipRedacted(failure.message, 80)}` }
         : { ok: false, reason: "postcondition_unverified:ledger_finalize_failed" };
       if (classDGoverned && classDOutcome) return this.notifyClassD(request, definition, classDOutcome, unfinalized, redactFreeText(beforeState), { ...corr, ...(policyDecisionId !== undefined ? { policy_decision_id: policyDecisionId } : {}) });
@@ -1871,7 +1902,7 @@ export class ToolGateway {
     if (failure) {
       result = { ok: false, reason: `tool_failed:${clipRedacted(failure.message, 80)}` };
       // WP-F1: et UKJENT utfall (tidsavbrudd/`outcome_unknown`) er ikke «ingenting skjedde» - eieren varsles umiddelbart out-of-band (aldri stille).
-      if (failure.timedOut) classDOutcome = { outcome: "unknown", external_id: null };
+      if (failure.unknown) classDOutcome = { outcome: "unknown", external_id: null };
     } else {
       classDOutcome = { outcome: postconditionVerified ? "executed" : "unverified", external_id: external.external_id ?? null };
       if (!postconditionVerified) {
