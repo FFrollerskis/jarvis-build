@@ -38,6 +38,10 @@ Ingestion ──sanitert/strukturert──▶ Reasoning ──forslag──▶ E
 minne og (b) utgående handlinger. Overganger mellom soner krever skjema- og policykontroll.
 Invarianteten håndheves av kode (sesjonsmodus i Policy Gateway), ikke av promptregler.
 
+Et lesekall som sender tekst til en tjeneste utenfor eierens egne data (søk, kart, steder, ruter), regnes
+som en utgående handling: i en tur med ubetrodd innhold går det uten bundet bekreftelse bare når teksten er
+eierens egne ord (D-599).
+
 ## 3. Capability-klasser og godkjenning
 
 | Klasse | Beskrivelse | Krav |
