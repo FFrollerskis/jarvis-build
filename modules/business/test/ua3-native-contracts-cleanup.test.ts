@@ -113,7 +113,8 @@ async function seedTenantWithFixtures(tenantId: string): Promise<{ followupId: s
   await agreements.setRenewalDate(tenantId, "business", contract.contract_id, new Date(Date.now() + 2 * 86_400_000).toISOString());
   await openLoops.runSweep(tenantId, "business");
 
-  const followup = await business.createFollowup(tenantId, "business", { title: "Cleanup unrelated followup", due_at: "2020-01-01T00:00:00Z" });
+  // I et ANNET område enn det som slettes under: CRM i det slettede området går med området (WP-SECFIX33).
+  const followup = await business.createFollowup(tenantId, "personal", { title: "Cleanup unrelated followup", due_at: "2020-01-01T00:00:00Z" });
 
   const erasure = new ErasureService(runtimePool, sovereignPolicyFor(tenantId), new LocalHashEmbedding());
   const requestId = `req-agr-cleanup-${randomUUID()}`;
@@ -196,9 +197,14 @@ describe("E: produksjonens ErasureService-retensjon er UENDRET - runtime-rollen 
   });
 });
 
-describe("F: runtime-rollens tillatelser er for øvrig uendret - fortsatt ingen DELETE på business_followups, fortsatt NOSUPERUSER/NOBYPASSRLS", () => {
-  it("jarvis_app kan fortsatt ikke slette fra business_followups direkte", async () => {
-    await expect(runtimePool.query("DELETE FROM business_followups WHERE tenant_id = 'nonexistent'")).rejects.toThrow(/permission denied/i);
+describe("F: runtime-rollens DELETE på business_followups (WP-SECFIX33, migrasjon 306) er fortsatt avgrenset av radsikkerheten, og rollen er fortsatt NOSUPERUSER/NOBYPASSRLS", () => {
+  it("uten tenant-kontekst sletter runtime-rollen ingen rader, selv om de finnes", async () => {
+    const tenantId = `tenant-agr-cleanup-f-${randomUUID().slice(0, 8)}`;
+    const { followupId } = await seedTenantWithFixtures(tenantId);
+    const deleted = await runtimePool.query("DELETE FROM business_followups WHERE followup_id = $1", [followupId]);
+    expect(deleted.rowCount).toBe(0);
+    expect((await adminPool.query("SELECT 1 FROM business_followups WHERE followup_id = $1", [followupId])).rowCount).toBe(1);
+    await cleanupTenant(tenantId);
   });
   it("jarvis_agr_cleanup_test er fortsatt NOSUPERUSER/NOBYPASSRLS (Q-21 uendret)", async () => {
     const { rows } = await runtimePool.query("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user");

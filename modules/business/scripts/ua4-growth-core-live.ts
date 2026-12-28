@@ -480,12 +480,12 @@ async function main(): Promise<void> {
     );
     log(`erasure_campaign_id=${erasureCampaign.campaign_id} linked_open_loop_before=${linkedLoopBefore?.open_loop_id ?? "MANGLER"}`);
 
-    // Urelatert, IKKE-kampanje-tilknyttet open-loop (RETAIN_SAFE_REFERENCE) -
-    // beviser at erasure-scopet KUN treffer kampanje-tilknyttede rader
-    // (campaign_id IS NOT NULL), aldri en generell business_open_loops-tømming.
-    const unrelatedFollowup = await business.createFollowup(TENANT_A, "business", { title: "Q20 unrelated followup grw", due_at: "2020-01-01T00:00:00Z" });
-    await openLoops.detectOverdueFollowups(TENANT_A, "business");
-    const unrelatedLoopBefore = (await openLoops.listOpenLoops(TENANT_A, "business", "open")).find((l) => l.followup_id === unrelatedFollowup.followup_id);
+    // Urelatert, IKKE-kampanje-tilknyttet open-loop (RETAIN_SAFE_REFERENCE) i et ANNET område -
+    // beviser at erasure-scopet KUN treffer det slettede området. CRM-rader i det slettede
+    // området (følgeoppgaver og sløyfer medregnet) går med området (WP-SECFIX33).
+    const unrelatedFollowup = await business.createFollowup(TENANT_A, "personal", { title: "Q20 unrelated followup grw", due_at: "2020-01-01T00:00:00Z" });
+    await openLoops.detectOverdueFollowups(TENANT_A, "personal");
+    const unrelatedLoopBefore = (await openLoops.listOpenLoops(TENANT_A, "personal", "open")).find((l) => l.followup_id === unrelatedFollowup.followup_id);
 
     const identity = ownerIdentityFor(TENANT_A);
     const erasure = new ErasureService(pool, new PolicyGateway({
@@ -499,7 +499,7 @@ async function main(): Promise<void> {
     const erasedCampaign = await growth.getCampaign(TENANT_A, "business", erasureCampaign.campaign_id);
     const loopsAfter = await openLoops.listOpenLoops(TENANT_A, "business", "all");
     const linkedLoopGone = !loopsAfter.some((l) => l.campaign_id === erasureCampaign.campaign_id);
-    const unrelatedLoopStillThere = loopsAfter.some((l) => l.open_loop_id === unrelatedLoopBefore?.open_loop_id);
+    const unrelatedLoopStillThere = unrelatedLoopBefore !== undefined && (await openLoops.readOpenLoop(TENANT_A, "personal", unrelatedLoopBefore.open_loop_id)) !== null;
 
     // Ingen resurrection: en NY kampanje opprettet etter erasure faar en HELT NY campaign_id.
     const fresh = await growth.createCampaign(TENANT_A, "business", { channel: "google_ads", name: "Q20 erasure campaign" });

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { canonicalStringify, type JsonValue, type MemorySpace } from "@jarvis/contracts";
 import { withMemoryTransaction } from "@jarvis/memory";
+import { findCrossScopeReference, type BusinessReferences } from "./references.ts";
 import { recordActivityInTransaction } from "./service.ts";
 import type { BusinessLead, BusinessOpportunity, LeadStatus, OpportunityStage } from "./types.ts";
 
@@ -207,6 +208,20 @@ async function assertMember(client: pg.PoolClient, tenantId: string, personId: s
   if (r.rowCount === 0) throw new BusinessPipelineError("reference_not_found", "assign_to_person_id er ikke medlem av tenanten");
 }
 
+/** WP-SECFIX33: en kobling til en rad i et annet område får samme svar som en ukjent id (`reference_not_found`, som fremmednøkkelbruddet ga før). */
+async function assertReferences(client: pg.PoolClient, tenantId: string, space: MemorySpace, references: BusinessReferences): Promise<void> {
+  if ((await findCrossScopeReference(client, tenantId, space, references)) !== null) throw new BusinessPipelineError("reference_not_found");
+}
+
+/** Koblingene blant de endringene som faktisk skrives (uendrede, eldre koblinger kontrolleres ikke: de skal ikke hindre andre endringer). */
+function changedReferences(pending: Map<string, SetValue>): BusinessReferences {
+  const pick = (column: string): string | null => {
+    const value = pending.get(column);
+    return typeof value === "string" ? value : null;
+  };
+  return { company_id: pick("company_id"), contact_id: pick("contact_id"), lead_id: pick("lead_id") };
+}
+
 function mapPgError(err: unknown): unknown {
   const code = (err as { code?: string }).code;
   if (err instanceof BusinessPipelineError) return err;
@@ -361,6 +376,10 @@ export class BusinessPipelineService {
     };
     const entityId = `${TABLE.lead.prefix}${randomUUID()}`;
     const out = await this.mutate(tenantId, space, "lead", "create", entityId, { title, status, ...row }, ctx, async (client) => {
+      // En gjentakelse av samme kildehendelse gir den eksisterende raden (ON CONFLICT): da skrives ingen ny kobling.
+      const replayed = row.source_type !== null && row.source_instance_id !== null && row.external_id !== null &&
+        (await client.query("SELECT 1 FROM business_leads WHERE tenant_id = $1 AND source_type = $2 AND source_instance_id = $3 AND external_id = $4", [tenantId, row.source_type, row.source_instance_id, row.external_id])).rows.length > 0;
+      if (!replayed) await assertReferences(client, tenantId, space, { company_id: row.company_id, contact_id: row.contact_id });
       const r = await client.query(
         `INSERT INTO business_leads (lead_id, tenant_id, memory_space_id, company_id, contact_id, title, status, source, source_type, source_instance_id, external_id, owner_person_id, closed_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, CASE WHEN $7 IN ('disqualified','converted') THEN now() ELSE NULL END)
@@ -384,6 +403,7 @@ export class BusinessPipelineService {
       if (wanted.has("owner_person_id") && wanted.get("owner_person_id") !== null) await assertMember(client, tenantId, String(wanted.get("owner_person_id")));
       const pending = pendingChanges(before, wanted);
       if (pending.size === 0) return { entity_id: id, before, after: before, changed_fields: [] };
+      await assertReferences(client, tenantId, space, changedReferences(pending));
       const after = await applySets(client, "lead", tenantId, id, pending);
       return { entity_id: id, before, after, changed_fields: actuallyChanged(before, after, pending.keys()) };
     });
@@ -468,6 +488,7 @@ export class BusinessPipelineService {
     };
     const entityId = `${TABLE.opportunity.prefix}${randomUUID()}`;
     const out = await this.mutate(tenantId, space, "opportunity", "create", entityId, { title, stage, ...row }, ctx, async (client) => {
+      await assertReferences(client, tenantId, space, { company_id: row.company_id, contact_id: row.contact_id, lead_id: row.lead_id });
       const r = await client.query(
         `INSERT INTO business_opportunities (opportunity_id, tenant_id, memory_space_id, company_id, contact_id, lead_id, title, stage, value_ore, currency, expected_close_date, owner_person_id, closed_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, CASE WHEN $8 IN ('won','lost') THEN now() ELSE NULL END)
@@ -489,6 +510,7 @@ export class BusinessPipelineService {
       if (wanted.has("owner_person_id") && wanted.get("owner_person_id") !== null) await assertMember(client, tenantId, String(wanted.get("owner_person_id")));
       const pending = pendingChanges(before, wanted);
       if (pending.size === 0) return { entity_id: id, before, after: before, changed_fields: [] };
+      await assertReferences(client, tenantId, space, changedReferences(pending));
       const after = await applySets(client, "opportunity", tenantId, id, pending);
       return { entity_id: id, before, after, changed_fields: actuallyChanged(before, after, pending.keys()) };
     });
