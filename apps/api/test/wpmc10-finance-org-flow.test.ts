@@ -8,6 +8,7 @@ import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { ToolGateway, firstWaveTools, type ClassDNotification, type ClassDNotifier, type ToolTransport } from "@jarvis/tool-gateway";
 import { ConnectionsKit } from "../../../modules/core/test/support/connections-db.ts";
 import { FikenFake } from "../../../modules/finance/test/wpf1-fakes.ts";
+import { seedPayoutCaps } from "../../../modules/finance/test/payout-cap-fixture.ts";
 import { authorityV2ForProcess } from "../src/authority-v2-wiring.ts";
 import { connectorCatalogFromRegistry } from "../src/connections-catalog.ts";
 import { runConnectionsCli } from "../src/connections-cli.ts";
@@ -52,6 +53,8 @@ beforeAll(async () => {
   });
   kit = await ConnectionsKit.start("mc10flow", TENANTS);
   await kit.db.admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1) ON CONFLICT DO NOTHING", [OWNER]);
+  // WP-SECFIX28: utbetalinger krever en dagsgrense uansett org-budsjett-flagget. Romslig her: flyten prøver org-budsjettet, ikke utbetalingsgrensen.
+  await seedPayoutCaps(kit.db.admin, TENANTS);
 }, 300_000);
 
 afterAll(async () => {

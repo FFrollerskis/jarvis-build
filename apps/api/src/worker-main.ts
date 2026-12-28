@@ -34,7 +34,8 @@ import {
   ToolGateway, assertManifestInvariants, assertRequestDigestModeValid, buildToolManifest, createTurnContext, driveTransportsIfConfigured, firstWaveTools, jobIdentityFor, telegramClassDNotifier, parseDockerMutationTargets, parseGceMutationTargets,
   INFRA_GATED_TOOL_IDS,
   configuredGithubRepo, githubReposUnlocked,
-  configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets, anyConnectorRefRevoked
+  configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets, anyConnectorRefRevoked,
+  googleAccountFromEnv, warnIfGoogleAccountMissing
 } from "@jarvis/tool-gateway";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF, BusinessInternalSecretProvider, BusinessService, BusinessTransport, OpenLoopService, ScoringService, parseSupportSlaHours } from "@jarvis/business";
 import { SupportService, SupportTransport } from "@jarvis/support";
@@ -514,6 +515,7 @@ const microsoftGraphAuth = new MicrosoftGraphAuth({
 });
 // D-433: ÉN lokal embedding-leverandør for minneverktøyet (samme env-styrte factory som api; `assertLocalEmbedding` stopper en sky-provider).
 const memoryEmbedding = createEmbeddingProviderFromEnv(process.env, { noRedirect });
+warnIfGoogleAccountMissing("worker");
 for (const tool of firstWaveTools({
   email: new GmailTransport(), calendar: new GoogleCalendarTransport(),
   github: new GithubTransport(githubRateLimitController), telegram: telegramTransport,
@@ -921,14 +923,15 @@ const knowledgeSyncState = knowledgeSyncStateFromEnv(process.env, pool);
 // default"-prinsipp som ua2-p1a-live.ts sin egen registry-bruk) - owner sin
 // egen postkasse, personal memory space. gateway (ModelGateway) tilfredsstiller
 // VisionCompleter strukturelt (complete()-metoden), ingen ny AI Mesh-vei.
+// WP-SECFIX28 (D-534 d): ingen innebygd standardadresse. Uten `JARVIS_GOOGLE_ACCOUNT` feiler hver Gmail-henting lukket (`google_account_not_configured`) og api/worker varsler ved oppstart.
+const googleAccount = googleAccountFromEnv();
 const knowledgeRegistry = new KnowledgeSourceRegistry([
   {
     source_type: "email_attachment",
     tenant_id: owner.tenant_id,
     memory_space_id: "personal",
     source_instance_id: "email:inbox",
-    // D-340: samme tom-streng-.env-bug - JARVIS_GOOGLE_ACCOUNT="" i .env skal falle til defaulten.
-    account: process.env["JARVIS_GOOGLE_ACCOUNT"] || "post@tsworkflow.com"
+    account: googleAccount
   }
 ]);
 worker.register(
@@ -951,8 +954,7 @@ try {
   configuredKnowledgeSources = parseKnowledgeSources(process.env["JARVIS_KNOWLEDGE_SOURCES"], {
     tenant_id: owner.tenant_id,
     fs_roots: knowledgeFsRoots,
-    // D-340: samme tom-streng-.env-bug - JARVIS_GOOGLE_ACCOUNT="" i .env skal falle til defaulten.
-    google_account: process.env["JARVIS_GOOGLE_ACCOUNT"] || "post@tsworkflow.com",
+    google_account: googleAccount,
     github_repo: configuredGithubRepo(),
     github_unlocked: githubReposUnlocked(),
     // `email:inbox` (personal) eies av koden over (`knowledge-ingest-email`) og kan ikke gjenbrukes av konfigurasjonen.

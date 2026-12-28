@@ -77,6 +77,8 @@ export interface PaymentIntent {
   cancelled_at: string | null;
   /** WP-F1: første reservasjon av en innsending mot leverandøren (se 099) - bærer leverandørens idempotensvindu. */
   first_submit_attempt_at: string | null;
+  /** WP-SECFIX28: seneste reservasjon (302) - bærer utbetalingsgrensens vindu; overlever et ukjent utfall. */
+  last_submit_attempt_at: string | null;
 }
 
 export interface PaymentIntentEvent {
@@ -381,6 +383,7 @@ export interface StripeRefund {
   failed_at: string | null;
   cancelled_at: string | null;
   first_submit_attempt_at: string | null;
+  last_submit_attempt_at: string | null;
 }
 
 export interface CreateStripeRefundInput {
@@ -571,6 +574,7 @@ export interface VippsCapture {
   failed_at: string | null;
   cancelled_at: string | null;
   first_submit_attempt_at: string | null;
+  last_submit_attempt_at: string | null;
 }
 
 export interface CreateVippsCaptureInput {
@@ -601,6 +605,7 @@ export interface VippsRefund {
   failed_at: string | null;
   cancelled_at: string | null;
   first_submit_attempt_at: string | null;
+  last_submit_attempt_at: string | null;
 }
 
 export interface CreateVippsRefundInput {

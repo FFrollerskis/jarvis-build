@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { publishFinanceBudgetVersion } from "@jarvis/finance";
-import { FinanceBudgetUsageError, parseFinanceBudgetArgs, runFinanceBudgetCli } from "../src/finance-budget-cli.ts";
+import { FinanceBudgetUsageError, parseFinanceBudgetArgs, payoutCapWarnings, runFinanceBudgetCli } from "../src/finance-budget-cli.ts";
 
 /**
  * WP-MC10 del a: eier-CLI-en for org-budsjetter (`show`, `publish`, `retire`) mot EKTE Postgres med en ADMIN-pool (som `migrate`-tjenesten på NAS): bruksfeil før databasen, dry-run som ikke skriver, typet bekreftelse, streng validering,
@@ -166,6 +166,75 @@ describe("B: publish, retire og show", () => {
     expect((await cli(publish(id, ["--category", "6300"]))).out).toContain("budget_category_unreadable");
     expect((await cli(publish(id, ["--category", "6300", "--provider", "fiken"]))).out).not.toContain("budget_category_unreadable");
     expect((await rows(id)).length).toBe(1);
+  });
+
+  it("utbetalingsgrense (--kind payout-cap): bruksfeil før databasen", async () => {
+    const cap = (extra: string[] = [], period = "day") => ["publish", "--tenant", "t-xx", "--budget", "utbetaling-dag", "--kind", "payout-cap", "--period", period, "--currency", "NOK", "--hard", "1", ...extra];
+    const bad: Array<[string[], RegExp]> = [
+      [["publish", "--tenant", "t-xx", "--budget", "b", "--kind", "payout_cap", "--period", "day", "--currency", "NOK", "--hard", "1"], /--kind må være budget eller payout-cap/],
+      [["publish", "--tenant", "t-xx", "--budget", "b", "--kind", "constructor", "--period", "day", "--currency", "NOK", "--hard", "1"], /--kind må være/],
+      [cap([], "quarter"), /--period må være day, month$/m], [cap([], "year"), /--period må være day, month$/m],
+      [cap(["--provider", "fiken"]), /--provider støttes ikke/], [cap(["--category", "6300"]), /--category støttes ikke/], [cap(["--soft", "1"]), /--soft støttes ikke/]
+    ];
+    for (const [argv, pattern] of bad) {
+      const r = await cli(argv);
+      expect([argv, r.code]).toEqual([argv, 2]);
+      expect(r.err).toMatch(pattern);
+    }
+    expect(() => parseFinanceBudgetArgs(cap())).not.toThrow();
+  });
+
+  it("utbetalingsgrense: dry-run skriver ikke; publisering, show, pensjonering og advarsler; et budsjett-id bytter aldri type", async () => {
+    const id = await tenant();
+    const capArgs = (budget: string, period: string, hard: string, extra: string[] = []) => ["publish", "--tenant", id, "--budget", budget, "--kind", "payout-cap", "--period", period, "--currency", "NOK", "--hard", hard, ...extra];
+    const monthOnly = await cli(capArgs("utbetaling-maned", "month", "5000"));
+    expect(monthOnly.code).toBe(0);
+    expect(monthOnly.out).toContain("utbetalingsgrense utbetaling-maned");
+    expect(monthOnly.out).toContain("uten en dagsgrense");
+    expect(monthOnly.out).toContain("håndheves ALLTID");
+    expect(monthOnly.out).toContain("DRY-RUN");
+    expect(await rows(id)).toEqual([]);
+
+    expect((await cli(capArgs("utbetaling-maned", "month", "5000", ["--confirm", id]))).code).toBe(0);
+    expect((await cli(["show", "--tenant", id])).out).toContain("ingen aktiv dagsgrense");
+    expect((await cli(capArgs("utbetaling-dag", "day", "0"))).out).toContain("hardt tak 0 stopper ALLE utbetalinger i NOK");
+    expect((await cli(capArgs("utbetaling-dag", "day", "1000", ["--confirm", id]))).code).toBe(0);
+    const shown = (await cli(["show", "--tenant", id])).out;
+    expect(shown).toContain("utbetaling-dag v1 [aktiv] UTBETALINGSGRENSE periode=day valuta=NOK hardt=1000");
+    expect(shown).not.toContain("ingen aktiv dagsgrense");
+    expect((await cli(capArgs("utbetaling-dag-2", "day", "2000"))).out).toContain("den strengeste gjelder");
+    // Ny valuta på samme budsjett-id fjerner NOK-dagsgrensen: varsles (dry-run skriver ingenting). Uendret valuta, eller en annen NOK-dagsgrense, varsler ikke.
+    const toEur = ["publish", "--tenant", id, "--kind", "payout-cap", "--budget", "utbetaling-dag", "--period", "day", "--currency", "EUR", "--hard", "1000"];
+    expect((await cli(toEur)).out).toContain("utbetaling-dag var eneste dagsgrense i NOK; etter endringen nektes ALLE utbetalinger i NOK");
+    expect((await cli(capArgs("utbetaling-dag", "day", "1000"))).out).not.toContain("var eneste dagsgrense");
+    const nok = (budget_id: string) => ({ budget_id, kind: "payout_cap", status: "active", period: "day", currency: "NOK" });
+    const two = [nok("a"), nok("b")] as unknown as Parameters<typeof payoutCapWarnings>[1];
+    expect(payoutCapWarnings({ budget_id: "a", period: "day", currency: "EUR", hard_limit_minor: 1n, status: "active" }, two).join(" ")).not.toContain("var eneste dagsgrense");
+
+    const rowsAfter = await admin.query("SELECT budget_id, kind, period, version, provider, category, soft_limit_minor, status FROM finance_budgets WHERE tenant_id = $1 ORDER BY budget_id", [id]);
+    expect(rowsAfter.rows).toEqual([
+      { budget_id: "utbetaling-dag", kind: "payout_cap", period: "day", version: 1, provider: null, category: null, soft_limit_minor: null, status: "active" },
+      { budget_id: "utbetaling-maned", kind: "payout_cap", period: "month", version: 1, provider: null, category: null, soft_limit_minor: null, status: "active" }
+    ]);
+    expect((await audits(id)).map((a) => [a.type, a.payload["kind"], a.payload["period"]])).toEqual([["finance_org.budget_published", "payout_cap", "month"], ["finance_org.budget_published", "payout_cap", "day"]]);
+
+    // Samme budsjett-id kan ikke bli et org-budsjett (det ville stille fjernet grensen), og omvendt.
+    const swap = await cli(["publish", "--tenant", id, "--budget", "utbetaling-dag", "--period", "month", "--currency", "NOK", "--hard", "1", "--confirm", id]);
+    expect(swap).toMatchObject({ code: 3 });
+    expect(swap.err).toContain("av en annen type (payout-cap)");
+    expect((await cli(publish(id, ["--confirm", id]))).code).toBe(0);
+    expect((await cli(capArgs("drift", "month", "1", ["--confirm", id]))).err).toContain("av en annen type (budget)");
+    // Også publiseringsfunksjonen selv avviser typebytte (ikke bare CLI-en): ellers kunne en senere publisering stille fjerne en grense.
+    expect(await publishFinanceBudgetVersion(admin, {
+      tenant_id: id, budget_id: "utbetaling-dag", provider: null, category: null, period: "month", currency: "NOK", hard_limit_minor: 1n, soft_limit_minor: null, status: "active", actor_person_id: OWNER
+    })).toEqual({ ok: false, code: "kind_conflict" });
+
+    const retireDry = await cli(["retire", "--tenant", id, "--budget", "utbetaling-dag"]);
+    expect(retireDry.out).toContain("uten dagsgrense nektes ALLE utbetalinger i NOK");
+    expect((await cli(["retire", "--tenant", id, "--budget", "utbetaling-dag", "--confirm", id])).code).toBe(0);
+    const last = await admin.query("SELECT kind, period, status, version FROM finance_budgets WHERE tenant_id = $1 AND budget_id = 'utbetaling-dag' ORDER BY version DESC LIMIT 1", [id]);
+    expect(last.rows[0]).toEqual({ kind: "payout_cap", period: "day", status: "retired", version: 2 });
+    expect((await cli(["show", "--tenant", id])).out).toContain("ingen aktiv dagsgrense");
   });
 
   it("samtidig publisering: en versjon vinner, den andre får version_conflict (aldri et hull eller en overskriving)", async () => {

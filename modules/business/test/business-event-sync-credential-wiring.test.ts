@@ -46,6 +46,10 @@ function ownerPolicy(): PolicyGateway {
   });
 }
 
+// WP-SECFIX28 (D-534 d): ingen innebygd Google-konto; transportveien bygger synktjenesten selv og leser kontoen fra miljøet.
+beforeAll(() => vi.stubEnv("JARVIS_GOOGLE_ACCOUNT", "konto@example.test"));
+afterAll(() => vi.unstubAllEnvs());
+
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-business-cred-wiring-"));
   const leasedPostgres = await startLeasedEmbeddedPostgres((port) =>
@@ -181,7 +185,7 @@ describe("regresjon: sanitizeSyncError() begrenser lengde og aldri kaster selv (
     const failingGateway = {
       execute: vi.fn().mockResolvedValue({ ok: false, reason: longMessage })
     } as unknown as ToolGateway;
-    const service = new BusinessEventSyncService(failingGateway, {} as never, { runSweep: vi.fn().mockResolvedValue(undefined) } as never);
+    const service = new BusinessEventSyncService(failingGateway, {} as never, { runSweep: vi.fn().mockResolvedValue(undefined) } as never, "konto@example.test");
     const result = await service.syncTenant(TENANT, "business", identity);
     expect(result.gmail.error?.length).toBeLessThanOrEqual(120);
     expect(result.calendar.error?.length).toBeLessThanOrEqual(120);

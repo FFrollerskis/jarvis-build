@@ -4,7 +4,7 @@ import { z } from "zod";
  * WP-MC10 (HF3 MC-10, D-497) del a: ORG-BUNDET FINANSBUDSJETT - kontrakter og REN logikk (ingen I/O, ingen leverandør, ingen SDK, aldri LLM).
  * D-64: budsjett, finanspolicy og håndheving er `JARVIS_CANONICAL` (Jarvis eier policy, tilstand og håndheving). Alt er DORMANT bak flagget `JARVIS_MC_FINANCE_ORG`
  * (`off` = main; `observe` beregner og reviderer uten atferdsendring; `enforce` håndhever). L1: dette er IKKE en ny pengeport - budsjettet håndheves inne i den eksisterende finanskjeden.
- * L2: et budsjett er VALGFRITT (ingen rad = ingen grense). L9: ingen valutaomregning. Se docs/runbooks/WPMC10_FINANCE_ORG.md.
+ * L2: et budsjett er VALGFRITT (ingen rad = ingen grense). L9: ingen valutaomregning. Se docs/runbooks/WPMC10_FINANCE_ORG.md. Unntak fra L2: utbetalingsgrensen (`payout_cap`, WP-SECFIX28 nedenfor) er PÅKREVD for utgående betalinger.
  */
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -78,6 +78,18 @@ export function financeOrgActionClass(toolId: string, action: string, provider?:
 
 export const FINANCE_BUDGET_PERIODS = ["month", "quarter", "year"] as const;
 export type FinanceBudgetPeriod = (typeof FINANCE_BUDGET_PERIODS)[number];
+
+/**
+ * WP-SECFIX28 (D-534 b, JARVIS-141): SAMLET UTBETALINGSGRENSE. Samme tabell og eier-CLI som org-budsjettet, skilt ut med `kind`. En grense (`payout_cap`) gjelder hele org-en i ÉN valuta, teller alle utgående betalinger (ikke innkreving),
+ * håndheves uavhengig av `JARVIS_MC_FINANCE_ORG`, og uten en aktiv DAGSGRENSE i valutaen nektes hver utgående betaling (fail closed). Migrasjon 302. Se docs/runbooks/WPSECFIX28_PAYOUT_CAP.md.
+ */
+export const FINANCE_BUDGET_KINDS = ["budget", "payout_cap"] as const;
+export type FinanceBudgetKind = (typeof FINANCE_BUDGET_KINDS)[number];
+/** Periodene en utbetalingsgrense kan ha (UTC-døgn og -kalendermåned). `day` er påkrevd; `month` er valgfri i tillegg. */
+export const PAYOUT_CAP_PERIODS = ["day", "month"] as const;
+export type PayoutCapPeriod = (typeof PAYOUT_CAP_PERIODS)[number];
+export const PAYOUT_CAP_DENY_CODES = ["payout_cap_missing", "payout_cap_exceeded", "payout_cap_unreadable"] as const;
+export type PayoutCapDenyCode = (typeof PAYOUT_CAP_DENY_CODES)[number];
 
 export const FINANCE_BUDGET_STATUSES = ["active", "retired"] as const;
 export type FinanceBudgetStatus = (typeof FINANCE_BUDGET_STATUSES)[number];

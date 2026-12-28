@@ -14,6 +14,7 @@ import { CardService } from "../src/card-service.ts";
 import { FinanceService, type StripeCredentials, type StripeCredentialsProvider, type StripePaymentWriter } from "../src/service.ts";
 import type { StripeBalanceObject, StripePaymentIntentObject, StripeRefundObject } from "../src/stripe-transport.ts";
 import type { WallesterCredentials, WallesterGateway } from "../src/index.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 const fixtureToken = (...parts: string[]): string => parts.join("-"); // fikstur-tokens bygges sammensatt ved kjøring (aldri en bokstavelig nøkkelform i kilden)
 
 /**
@@ -43,6 +44,7 @@ beforeAll(async () => {
   await adminPool.query(`CREATE ROLE ${APP_ROLE} LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS`);
   await adminPool.query(`GRANT jarvis_app TO ${APP_ROLE}`);
   await adminPool.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT_A}', 'K9 A', 'business'), ('${TENANT_B}', 'K9 B', 'business'), ('${TENANT_C}', 'K9 C', 'business')`);
+  await seedPayoutCaps(adminPool, [TENANT_A, TENANT_B, TENANT_C]); // WP-SECFIX28: utgående betalinger krever en dagsgrense
   appPool = createPool({ ...base, user: APP_ROLE, password: "pw2" });
 }, 240_000);
 

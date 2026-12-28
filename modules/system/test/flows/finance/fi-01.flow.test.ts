@@ -97,6 +97,7 @@ describe(`${flow.id} pengehandling: klasse D med step-up, leverandør, tilbakele
     system = await System.create({ label: "fi01" });
     owner = system.db.owner;
     tenantB = await system.db.addTenant("b");
+    await system.db.allowPayouts(owner.tenantId); // WP-SECFIX28: eierens dagsgrense for utbetalinger
     const stripeKey = `sys-stripe-${randomBytes(16).toString("hex")}`;
     const telegramToken = `sys-tg-${randomBytes(16).toString("hex")}`;
     webhookSecret = `sys-whsig-${randomBytes(16).toString("hex")}`;
