@@ -56,7 +56,7 @@ type Wrap = readonly [string, (s: string) => string];
 const WHOLE: ReadonlyArray<Wrap> = [
   ["parentes", (s) => `(${s})`], ["hakeparentes", (s) => `[${s}]`], ["vinkel", (s) => `<${s}>`], ["klamme", (s) => `{${s}}`], ["bakfnutt", (s) => `\`${s}\``], ["anførsel", (s) => `"${s}"`]
 ];
-const SEPARATORS = ["(", ")", "()", "[]", "<>", "{}", "`", ")(", "][", ">`<", NL, " ", "  ", "\t", NBSP, " ( ", `)${NL}(`, cp(0x200d)];
+const SEPARATORS = ["(", ")", "()", "[]", "<>", "{}", "`", ")(", "][", ">`<", NL, " ", "  ", "\t", NBSP, " ( ", `)${NL}(`, cp(0x200d), "&amp;", "&x;"];
 const cut = (s: string, at: number, sep: string): string => `${s.slice(0, at)}${sep}${s.slice(at)}`;
 const chunks = (s: string, size: number): string[] => Array.from({ length: Math.ceil(s.length / size) }, (_, i) => s.slice(i * size, (i + 1) * size));
 const SPLIT: ReadonlyArray<Wrap> = [
@@ -128,6 +128,34 @@ describe("kortet viser aldri mer enn den tidligere rensingen gjorde", () => {
     expect(labelled).toContain("se brukernavn(");
     expect(revealed(labelled, BODY.slice(0, 14))).toEqual([]);
     expect(lost).toEqual([]);
+  });
+
+  it("hver lesning av teksten trengs: en verdi bare én av dem finner skjules, og teksten rundt vises", () => {
+    const code = j("4", "82");
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["mellomrom slått sammen", `CVC:${NL}${NL}${NL}${code}`],
+      ["uten innpakning", `C()VC: ${code}${NL}kr`],
+      ["uten innpakning, mellomrom slått sammen", `C()VC:${NL}${NL}${NL}${code}`],
+      ["innpakning som mellomrom", `(password)(${BODY.slice(0, 32)})`]
+    ];
+    for (const [how, value] of cases) {
+      const detail = detailOf({ note: `se her: ${value} videre` });
+      const shown = detail.split("\n")[0]!;
+      expect(shown, how).toContain("se her: ");
+      expect(shown, how).toContain(" videre");
+      expect(joined(shown), how).not.toContain(how === "innpakning som mellomrom" ? BODY.slice(0, 8) : code);
+    }
+  });
+
+  it("en nettadresse leses også etter at noe er skjult eller innpakningen er borte: et passord med «@» vises ikke delvis", () => {
+    const [first, second] = [BODY.slice(0, 8), BODY.slice(8, 18)];
+    for (const value of [`https://u:${first.slice(0, 4)}\`${first.slice(4)}@${second}@h.example.test/x`, `https://u:${first}"9@${second}@h.example.test/x`]) {
+      const line = detailOf({ note: `se ${value} takk` });
+      expect(revealed(line, second), value).toEqual([]);
+      expect(revealed(line, first), value).toEqual([]);
+      expect(line).toContain("se ");
+      expect(line).toContain(" takk");
+    }
   });
 
   it("nøkkelnavn skjules på samme måte som verdier", () => {

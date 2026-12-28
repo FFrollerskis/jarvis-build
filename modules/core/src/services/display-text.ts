@@ -250,17 +250,45 @@ function replaceMapped(text: string, pattern: RegExp, replacement: string): Mapp
 const WRAPPER_RUNS = /[`[\]()<>{}]+/g;
 const WRAPPER_CHAR = /[`[\]()<>{}]/g;
 
+/** En lesning av teksten. `urls`: nettadressereglene gjelder også her (flate lesninger har de samme nettadressene som originalen og leses bare av skanneren). */
+interface ScanReading extends MappedText {
+  readonly urls?: boolean;
+}
+
 /**
  * Teksten slik skanneren får lese den: som skrevet, med mellomromsløp slått sammen, uten innpakningstegnene (også med mellomromsløpene slått sammen) og med dem byttet mot mellomrom. Like tekster skannes én gang.
  */
-function scanViews(copy: string): MappedText[] {
-  const views: MappedText[] = [{ text: copy, map: null }, replaceMapped(copy, SPACE_LIKE, " ")];
+function scanViews(copy: string): ScanReading[] {
+  const views: ScanReading[] = [{ text: copy, map: null, urls: true }, replaceMapped(copy, SPACE_LIKE, " ")];
   const removed = replaceMapped(copy, WRAPPER_RUNS, "");
   if (removed.text !== copy) {
     const flat = replaceMapped(removed.text, SPACE_LIKE, " ");
-    views.push(removed, { text: flat.text, map: flat.map.map((i) => removed.map[i]!) }, replaceMapped(copy.replace(WRAPPER_CHAR, " "), SPACE_LIKE, " "));
+    views.push({ ...removed, urls: true }, { text: flat.text, map: flat.map.map((i) => removed.map[i]!) }, replaceMapped(copy.replace(WRAPPER_CHAR, " "), SPACE_LIKE, " "));
   }
   return views.filter((view, i) => views.findIndex((other) => other.text === view.text) === i);
+}
+
+/**
+ * Nettadresser med en hemmelighet: skjema og vert beholdes, påloggingsdelen og alt etter det første tegnet etter verten skjules; er adressen ikke entydig, skjules hele. `notes`: verten en klient faktisk bruker, når den er skrevet annerledes.
+ */
+function urlRanges(text: string): { hidden: Range[]; notes: Array<{ at: number; text: string; host: Range }> } {
+  const hidden: Range[] = [];
+  const notes: Array<{ at: number; text: string; host: Range }> = [];
+  for (const match of text.matchAll(URL_TOKEN)) {
+    const token = match[0];
+    const offset = match.index;
+    if (scanForSecrets(token).findings.length === 0) continue;
+    const url = unambiguousUrl(token);
+    if (url === null) {
+      hidden.push([offset, offset + token.length]);
+      continue;
+    }
+    const { authorityStart, hostStart, authorityEnd } = authorityOf(token);
+    if (hostStart > authorityStart + 1) hidden.push([offset + authorityStart, offset + hostStart - 1]);
+    if (token.slice(hostStart, authorityEnd) !== url.host) notes.push({ at: offset + authorityEnd, text: `vert: ${url.host}`, host: [offset + hostStart, offset + authorityEnd] });
+    if (authorityEnd + 1 < token.length) hidden.push([offset + authorityEnd + 1, offset + token.length]);
+  }
+  return { hidden, notes };
 }
 
 function mergeRanges(ranges: ReadonlyArray<Range>): Array<[number, number]> {
@@ -304,15 +332,20 @@ function subtractRanges(ranges: ReadonlyArray<Range>, keep: ReadonlyArray<Range>
 /** Hvor mange skanninger på rad som kan finne noe nytt før hele verdien skjules. */
 const MASK_ROUNDS = 6;
 
-/** Legger det skanneren finner i hver visning til `hidden`, og skanner på nytt til ingen finner noe mer. `false` = det ble ikke stabilt. */
+/**
+ * Legger det skanneren og nettadressereglene finner i hver lesning til `hidden`, og leser på nytt (med det skjulte blanket ut) til ingen finner noe mer: det én runde skjuler, kan vise noe nytt for den neste. `false` = det ble ikke stabilt.
+ */
 function hideScanned(raw: string, hidden: Range[]): boolean {
   for (let round = 0; round < MASK_ROUNDS; round++) {
     const merged = mergeRanges(hidden);
     let added = false;
     for (const view of scanViews(blankRanges(raw, merged))) {
-      for (const span of scanSecretSpans(view.text)) {
-        const start = view.map === null ? span.start : view.map[span.start]!;
-        const end = view.map === null ? span.end : view.map[span.end - 1]! + 1;
+      const found: Range[] = scanSecretSpans(view.text).map((span) => [span.start, span.end] as const);
+      if (view.urls === true) for (const range of urlRanges(view.text).hidden) found.push(range);
+      for (const [from, to] of found) {
+        if (to <= from) continue;
+        const start = view.map === null ? from : view.map[from]!;
+        const end = view.map === null ? to : view.map[to - 1]! + 1;
         if (isCovered(merged, start, end)) continue;
         hidden.push([start, end]);
         added = true;
@@ -397,28 +430,15 @@ export interface CardMaskOptions {
 
 /**
  * Hva kortet skjuler i en verdi. Samme regler som før (WP-SECFIX1 F11 og fiksrunde 2), men som spenn i originalen i stedet for en omskrevet tekst:
- *  - en nettadresse med en hemmelighet beholder skjema og vert; påloggingsdelen og alt etter det første tegnet etter verten skjules. Er adressen ikke entydig, skjules hele.
+ *  - en nettadresse med en hemmelighet beholder skjema og vert (se `urlRanges`);
  *  - en nøkkelblokk skjules (se `privateKeyRanges`);
  *  - ellers det hemmelighetsskanneren treffer i noen av lesningene (`scanViews`), til ingen finner noe mer;
  *  - ville den tidligere rensingen (`sanitizeParameterValue`) fortsatt skjult noe i det som står igjen, skjules hele verdien.
  */
 export function cardMasks(raw: string, options: CardMaskOptions = {}): CardMasks {
-  const hidden: Range[] = [];
-  const notes: Array<{ at: number; text: string; host: Range }> = [];
-  for (const match of raw.matchAll(URL_TOKEN)) {
-    const token = match[0];
-    const offset = match.index;
-    if (scanForSecrets(token).findings.length === 0) continue;
-    const url = unambiguousUrl(token);
-    if (url === null) {
-      hidden.push([offset, offset + token.length]);
-      continue;
-    }
-    const { authorityStart, hostStart, authorityEnd } = authorityOf(token);
-    if (hostStart > authorityStart + 1) hidden.push([offset + authorityStart, offset + hostStart - 1]);
-    if (token.slice(hostStart, authorityEnd) !== url.host) notes.push({ at: offset + authorityEnd, text: `vert: ${url.host}`, host: [offset + hostStart, offset + authorityEnd] });
-    if (authorityEnd + 1 < token.length) hidden.push([offset + authorityEnd + 1, offset + token.length]);
-  }
+  const urls = urlRanges(raw);
+  const hidden: Range[] = [...urls.hidden];
+  const notes = urls.notes;
   for (const range of privateKeyRanges(blankRanges(raw, mergeRanges(hidden)))) hidden.push(range);
   const stable = hideScanned(raw, hidden);
   let merged = mergeRanges(hidden);
