@@ -198,6 +198,33 @@ describe("GitHub-fake: Actions-kjøringer (kun for repoer med runs)", () => {
   });
 });
 
+describe("GitHub-fake: PR-opprettelse (kun for repoer med acceptsPulls)", () => {
+  const PULL_SLUG = "sys/writable";
+  const create = (body: unknown, headers: Record<string, string> = { authorization: "Bearer sys-fake" }) =>
+    fetch(`${world.url}/repos/${PULL_SLUG}/pulls`, { method: "POST", headers: { ...headers, "user-agent": "sys-guard", "content-type": "application/json", "x-sys-original-host": "api.github.com" }, body: JSON.stringify(body) });
+  beforeEach(() => {
+    vendors.github.setRepo(PULL_SLUG, { acceptsPulls: true });
+  });
+
+  it("oppretter én PR, avviser en duplikat for samme head/base med 422, og krever authorization og feltene", async () => {
+    const pull = { title: "t", head: "jarvis/x", base: "main", body: "b" };
+    const first = await create(pull);
+    expect([first.status, ((await first.json()) as { number: number }).number]).toEqual([201, 1]);
+    const again = await create(pull);
+    expect([again.status, ((await again.json()) as { message: string }).message]).toEqual([422, "Validation Failed"]);
+    expect((await create(pull, {})).status).toBe(401);
+    expect((await create({ title: "t" })).status).toBe(422);
+    expect(vendors.github.createdPulls).toEqual([{ repo: PULL_SLUG, number: 1, title: "t", head: "jarvis/x", base: "main", body: "b" }]);
+  });
+
+  it("andre skrivekall er fortsatt uhåndtert", async () => {
+    const before = world.unexpectedEgress().length;
+    expect((await call(`/repos/${PULL_SLUG}/pulls/1`, { method: "PATCH" })).status).toBe(404);
+    expect((await call(`/repos/${PULL_SLUG}`, { method: "POST" })).status).toBe(404);
+    expect(world.unexpectedEgress().length - before).toBe(2);
+  });
+});
+
 describe("GitHub-fake: alt annet er uhåndtert", () => {
   it("skrivekall, ukjente repoer, ukjente ruter og ukjente query-parametre gir 404 og uventet utgående trafikk", async () => {
     const before = world.unexpectedEgress().length;

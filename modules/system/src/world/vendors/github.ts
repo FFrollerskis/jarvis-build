@@ -29,7 +29,10 @@ import type { Vendor, WorldRequest, WorldResponse } from "../vendor.ts";
  * `GET /repos/{eier}/{repo}/actions/runs/{id}` -> én kjøring; feltene er dem transporten leser (`list_workflow_runs`, `get_workflow_run`). `GET /repos/{eier}/{repo}/commits/{sha}` -> commit for en kjørings
  * `head_sha` (transportens `get_commit`, som innhentingen bruker til proveniens); ukjent sha gir 404. NOT VERIFIED mot dokumentasjonen (modellert etter koden).
  *
- * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): ALLE skrivekall (POST/PUT/PATCH/DELETE: PR, merge, kommentar, workflow dispatch), grener, commits,
+ * WP-SYS10 (OP-05), KUN for repoer der testen har satt `acceptsPulls`: `POST /repos/{eier}/{repo}/pulls` `{ title, head, base, body? }` -> 201 `{ number, html_url, ... }` (registreres i `createdPulls`); en åpen PR for
+ * samme head/base gir 422 («A pull request already exists ...», formen er ANTATT, se `create_pr`). NOT VERIFIED mot dokumentasjonen.
+ *
+ * IKKE modellert (uhåndtert = 404 og uventet utgående trafikk som feiler flyten): ALLE andre skrivekall (PUT/PATCH/DELETE: merge, kommentar, workflow dispatch; POST av PR for repoer uten `acceptsPulls`), grener,
  * resten av Actions (jobber, workflows), Actions for repoer uten `runs`, ukjente repoer, ukjente query-parametre og alt annet enn rutene over.
  */
 export const GITHUB_API_HOST = "api.github.com";
@@ -79,6 +82,8 @@ export interface FakeGithubRepo {
   readonly defaultBranch?: string;
   readonly pulls?: readonly FakeGithubPull[];
   readonly issues?: readonly FakeGithubIssue[];
+  /** `true`: `POST .../pulls` er modellert (PR-opprettelse). Utelatt = uhåndtert. */
+  readonly acceptsPulls?: boolean;
   /** Actions-kjøringer. Utelatt = Actions er ikke modellert for dette repoet (uhåndtert). */
   readonly runs?: readonly FakeGithubWorkflowRun[];
 }
@@ -98,9 +103,20 @@ export interface FakeGithubRequest {
   readonly authorizationPresent: boolean;
 }
 
+export interface FakeGithubCreatedPull {
+  readonly repo: string;
+  readonly number: number;
+  readonly title: string;
+  readonly head: string;
+  readonly base: string;
+  readonly body: string | undefined;
+}
+
 export class GithubFake {
   /** Alle modellerte forespørsler (også de som ble avvist av auth-/validerings-sjekkene), i ankomstrekkefølge. */
   readonly requests: FakeGithubRequest[] = [];
+  /** PR-er opprettet gjennom `POST .../pulls` (kun repoer med `acceptsPulls`). */
+  readonly createdPulls: FakeGithubCreatedPull[] = [];
   readonly #repos = new Map<string, FakeGithubRepo>();
   #failure: { status: number; headers: Readonly<Record<string, string>> } | undefined;
   #holdMs = 0;
@@ -140,6 +156,7 @@ export class GithubFake {
 
   reset(): void {
     this.requests.length = 0;
+    this.createdPulls.length = 0;
     this.#repos.clear();
     this.#failure = undefined;
     this.#holdMs = 0;
@@ -201,6 +218,20 @@ function perPage(params: URLSearchParams): number {
 /** Ukjente query-parametre er uhåndtert (en endring i transporten skal vise seg som en rød flyt, ikke ignoreres stille). */
 const onlyParams = (params: URLSearchParams, allowed: readonly string[]): boolean => [...params.keys()].every((key) => allowed.includes(key));
 
+function createPull(fake: GithubFake, slug: string, repo: FakeGithubRepo, request: WorldRequest): WorldResponse {
+  if ((request.headers["authorization"] ?? "") === "") return json(401, { message: "Requires authentication" });
+  const input = (typeof request.json === "object" && request.json !== null ? request.json : {}) as Record<string, unknown>;
+  const { title, head, base, body } = input;
+  if (typeof title !== "string" || title === "" || typeof head !== "string" || head === "" || typeof base !== "string" || base === "") return json(422, { message: "Validation Failed" });
+  if (fake.createdPulls.some((pull) => pull.repo === slug && pull.head === head && pull.base === base)) {
+    return json(422, { message: "Validation Failed", errors: [{ message: `A pull request already exists for ${slug.split("/")[0]}:${head}.` }] });
+  }
+  const used = [...(repo.pulls ?? []).map((pull) => pull.number), ...fake.createdPulls.filter((pull) => pull.repo === slug).map((pull) => pull.number)];
+  const number = Math.max(0, ...used) + 1;
+  fake.createdPulls.push({ repo: slug, number, title, head, base, body: typeof body === "string" ? body : undefined });
+  return json(201, pullItem(slug, { number, title, headRef: head, baseRef: base }, true));
+}
+
 export function registerGithub(world: FakeWorld): GithubFake {
   const fake = new GithubFake();
   const vendor: Vendor = {
@@ -208,13 +239,14 @@ export function registerGithub(world: FakeWorld): GithubFake {
     hosts: [GITHUB_API_HOST],
     pathPrefixes: [],
     handle(request: WorldRequest): WorldResponse | undefined {
-      if (request.method !== "GET") return undefined;
       const match = REPO_ROUTE.exec(request.path);
       if (match === null) return undefined;
       const slug = match[1] as string;
       const suffix = match[2];
       const repo = fake.repo(slug);
       if (repo === undefined) return undefined;
+      if (request.method === "POST" && suffix === "/pulls" && repo.acceptsPulls === true && request.query.replace(/^\?/, "") === "") return createPull(fake, slug, repo, request);
+      if (request.method !== "GET") return undefined;
       const query = request.query.startsWith("?") ? request.query.slice(1) : request.query;
       const params = new URLSearchParams(query);
       const route = routeOf(suffix);
