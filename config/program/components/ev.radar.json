@@ -2,14 +2,14 @@
   "schema_version": "1.0.0",
   "component_id": "ev.radar",
   "title": "Radar-lager og mulighetskø",
-  "summary": "Lager for det radarsveipet henter: ubetrodd forskning med proveniens, adaptere per format, verifikasjon mot primærkilde, rangert mulighetskø og karantene. Rangering, aldri autorisasjon; ingen forslag lages. Bygd, ikke koblet.",
+  "summary": "Lager for det radarsveipet henter: ubetrodd forskning med proveniens, adaptere per format, verifikasjon mot primærkilde, rangert mulighetskø og karantene. Rangering, aldri autorisasjon; ingen forslag lages. Koblet bak JARVIS_EV_RADAR_PERSIST (standard av).",
   "kind": "module",
   "canonical_owner": {
     "plan": "HF2",
     "subsystem": "EV-3",
     "d_refs": []
   },
-  "runtime_state": "built_unwired",
+  "runtime_state": "dormant",
   "verification": "NOT_VERIFIED",
   "last_verified": null,
   "evidence_ref": null,
@@ -24,6 +24,7 @@
     "changed_at": "2026-12-28T00:00:00.000Z"
   },
   "code_paths": [
+    "apps/api/src/evolution-radar-wiring.ts",
     "modules/evolution-radar"
   ],
   "state_store": {
@@ -72,7 +73,7 @@
   "owner": {
     "role": "owner",
     "escalation": "eier",
-    "runbook": null
+    "runbook": "docs/runbooks/WPEV3_RADAR.md"
   },
   "pending_work": [
     {
@@ -88,6 +89,7 @@
   ],
   "notes": [
     "JARVIS_CANONICAL (D-64): elementene, verdiktene og rangeringen eies av Jarvis; kildene er adaptere per format uten leverandøravhengighet.",
-    "Lagret radartekst leses aldri av en modell og gir aldri verktøyautoritet; vakten ligger i modules/evolution-radar/test/importgraph.test.ts."
+    "Lagret radartekst leses aldri av en modell og gir aldri verktøyautoritet; vakten ligger i modules/evolution-radar/test/importgraph.test.ts.",
+    "Kobling (kun apps/api, kun bak JARVIS_EV_RADAR_PERSIST): apps/api/src/evolution-radar-wiring.ts bygger lagringsporten; hentingen i apps/api/src/evolution-radar.ts (core.api) vurderer dokumentene og sender dem til porten."
   ]
 }

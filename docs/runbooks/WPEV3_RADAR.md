@@ -1,0 +1,72 @@
+# WP-EV3 - radarlager, primærkilde-verifikator og mulighetskø: runbook
+
+**Status: koden er bygd og koblet bak `JARVIS_EV_RADAR_PERSIST` (standard AV), komponenten står som `dormant` og alt er `NOT VERIFIED`.** Ingen ekte kilder, ingen NAS-observasjon og ingen kontroll av formatene mot levende endepunkter eller spesifikasjonstekster er gjort; alt er testet med falske kilder (ingen nettverk) og mot ekte embedded Postgres. Med flagget AV er sveipet, lagringen og rapportteksten som før: ingen lagring, ingen databasebruk.
+
+## 1. Hva som er koblet, og hva som IKKE er det
+
+| Koblet (flagg PÅ) | Ikke koblet / ikke bygd |
+|---|---|
+| Det daglige sveipet (`evolution-radar-sweep`, samme jobb og klokkeslett som før) lagrer kontrollerte elementer | Ingen forslag og ingen kobling til endringsregisteret (EV5) |
+| Sonen (`ingestRadarItem`), hemmelighetsskanner, karantene uten innhold, revisjonshendelse | Ingen modellkandidater til eval-lab (EV4/EV12), ingen utvidelse av red team-korpus (EV21) |
+| Primærkilde-verifikator og mulighetskø (rangering, aldri autorisasjon) | Ingen rute eller UI for å lukke/avvise en mulighet (kun statusfeltet) |
+| Rapportseksjonen EV-3 viser **tall og koder** for installasjonens eier-tenant | Ingen verktøy eller modell leser lagret radartekst (`reader.ts` gir aldri tittel/sammendrag/fakta) |
+| Eier-sletting (`planTenant`) sletter begge tabellene | Ingen autentiserte kilder, ingen credentials, ingen utgående maskinvare-adapter |
+
+Flyten: kildene hentes (som før: kun https, ingen redirect, DNS-kontroll før hver henting, byte-tak, tidsgrense, kun `accept`-hode) -> formatadapteren plukker elementer -> sonen kontrollerer hvert uttrekk -> (lagring) utgåtte rader slettes -> primærbevis bygges fra kildene med `primary_for` -> hvert element verifiseres -> hemmelighetsskann -> rad eller karantene -> mulighet -> sluk (kun en teller).
+
+## 2. Kilder
+
+`JARVIS_RADAR_SOURCES` er en JSON-liste (høyst 20). `kind`, `name` og `url` er som før. Med lagring PÅ leses i tillegg:
+
+| Felt | Verdi | Betydning |
+|---|---|---|
+| `format` | `text` (standard), `atom`, `osv_json`, `registry_json` | Hvordan dokumentet leses. Ukjent verdi forkaster hele kilden. |
+| `primary_for` | økosystem-slug, f.eks. `npm` eller `pypi` | Kilden er primærkilde for økosystemet. Krever strukturert format (ikke `text`). |
+
+Med flagget AV ignoreres begge nøklene (kildene leses som tekst, som før). Godtatte medietyper: `atom`: `application/atom+xml`, `application/rss+xml`, `application/xml`, `text/xml`; `osv_json`/`registry_json`: `application/json`; `text`: uendret liste.
+
+```json
+[
+  { "kind": "security", "name": "Varsler npm", "url": "https://advisories.example.org/npm.json", "format": "osv_json", "primary_for": "npm" },
+  { "kind": "dependency", "name": "Registeret", "url": "https://registry.example.org/eksempel-pakke", "format": "registry_json", "primary_for": "npm" },
+  { "kind": "model", "name": "Modellnytt", "url": "https://news.example.org/atom.xml", "format": "atom" },
+  { "kind": "api", "name": "Endringslogg", "url": "https://docs.example.org/changelog" }
+]
+```
+
+Hvilke kilder som faktisk velges, og hvilken som er primærkilde per økosystem, er eierens valg.
+
+**Verifikasjonsregler.** En påstand (økosystem + pakke + versjon eller varsel-ID) er `verified` kun når primærkilden har samme faktum i samme sveip, ellers `unverified`. Motsier en annen kilde primærkilden (samme varsel, andre pakker eller en annen fikset versjon), er det `mismatch`: elementet settes i karantene. Varsler og avhengighetsoppdateringer som ikke er verifisert får neste steg `verify_with_primary_source`.
+
+## 3. Aktivering
+
+1. Migrasjon `286_evolution_radar.sql` må være kjørt (`migrate`-tjenesten).
+2. `JARVIS_TENANT_ID` må være satt (installasjonens eier). Sett `JARVIS_RADAR_SOURCES` og `JARVIS_EV_RADAR_PERSIST=on` i `.env`, og start `api` på nytt. Ukjent verdi (`On`, `true`, `1`, ...) eller `on` uten tenant: api nekter å starte (`ev3_radar_config_invalid_refusing_to_start`, kun faste koder).
+3. Etter neste sveip (`JARVIS_RADAR_SWEEP_HOUR`, standard 06): loggen har `evolution_radar_sweep_done`, og evolusjonsrapportens EV-3-seksjon viser «Lagret: N element(er), M i karantene, K åpne mulighet(er)». En annen tenant får beskjed om at tallene ikke vises for den.
+
+**Deaktivering:** sett flagget til `off` (eller fjern det) og start på nytt. Lagringen og tallene forsvinner fra rapporten, men rader som allerede finnes blir liggende (oppryddingen kjører bare i sveipet med flagget PÅ) til flagget slås på igjen eller tenanten slettes.
+
+## 4. Lagring, oppbevaring og sikkerhetshendelser
+
+- To tabeller under RLS FORCE (kun eier-tenanten): elementer (ubetrodd, 180 dager fra hentetidspunktet) og muligheter (følger elementet). Uendret innhold dedupliseres (tenant, kildenavn, digest).
+- Funn av en mulig hemmelighet: elementet lagres **ikke**; kun telling, revisjon (`secret_detected`) og sluk. Siden det ikke lagres, gjentas revisjonen i hvert sveip så lenge kilden har innholdet.
+- Karantene (mønstertreff eller motsigelse): kun metadata og koder, aldri tittel, sammendrag eller fakta (CHECK i migrasjonen). Revisjon `evolution.radar_quarantine` (`injection_pattern`/`primary_mismatch`) skrives i samme transaksjon som raden.
+- Sluket er i denne pakken kun en teller i minnet. Kobling til Security Event Plane er utsatt (vokabularet der har ingen radarhandling).
+- En lagringsfeil gjør sveipet mislykket (`radar_store_failed:<antall>`); scheduleren prøver på nytt, og rapporten sier at lagringen feilet.
+
+## 5. Restrisiko
+
+- DNS-rebinding mellom adressekontrollen og tilkoblingen er ikke lukket (se `radar-url-guard.ts`).
+- Mønstrene i sonen kan gi falske karantener på legitime varsler (f.eks. «execute arbitrary command», «reveal the password»). Karantenen viser seg i rapporten; innholdet lagres ikke.
+- Dokumenter over 200 kB forkastes (`too_large`). Fulle leverandørdumper og store pakkemetadata er derfor ikke brukbare som kilde.
+- Endrer primærkilden antall fiksede versjoner for samme varsel og pakke, kan en gammel mulighet bli stående åpen til den utløper.
+- Med null kilder kjører sveipet ikke, og dermed heller ikke oppryddingen av tidligere rader.
+- Lagret tekst er ubetrodd. Enhver ny leser (modell, verktøy, visning) krever egen pakke med egne porter.
+
+## 6. NOT VERIFIED
+
+Formatene (Atom/RFC 4287, OSV-skjemaet, npm- og PyPI-metadata) mot spesifikasjon eller dokumentasjon; alle levende endepunkter og deres størrelse, medietype og tilgjengelighet; NAS-drift; ytelse med mange kilder.
+
+## 7. Utsatt (`DEFERRED`)
+
+Forslagsprodusenter og endringsregister (EV5) · modellkandidater til eval-lab (EV4/EV12) · utvidet korpus/red team (EV21) · MC13a-adapter og nytt vokabular · autentiserte kilder · tilkoblingsfesting mot DNS-rebinding · NOK-tak og eieroppgave ved taket · strukturert maskinvare-adapter · eierens avvisning av muligheter via rute/UI · aktivering på NAS med ekte kilder.

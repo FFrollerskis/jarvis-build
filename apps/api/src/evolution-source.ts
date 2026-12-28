@@ -1,5 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
+import type { RadarCounts, RadarOpportunityType } from "@jarvis/contracts";
 import { withMemoryTransaction, type ResensitizeSweepSummary } from "@jarvis/memory";
 import { withTenantTransaction } from "@jarvis/core";
 import { composeEvolutionReport, unknownSection, type EvolutionReport, type EvolutionSection, type SloReport } from "@jarvis/executive";
@@ -831,6 +832,39 @@ export async function dormantSection(ctx: EvolutionContext): Promise<EvolutionSe
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // EV-3: radar (innhenting fra eierens egne kilder; sikkerhetssonen er `radar.ts`)
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
+const RADAR_TYPE_LABEL_NO: Readonly<Record<RadarOpportunityType, string>> = Object.freeze({
+  model_candidate: "modellkandidat", api_deprecation: "API-endring", integration_option: "integrasjon", dependency_update: "avhengighet", security_advisory: "sikkerhetsvarsel", hardware_option: "maskinvare"
+});
+
+/**
+ * WP-EV3: tallene fra radarlageret (kun med lagring PÅ; uten den er alt tomt og seksjonen er byte-for-byte som før). Kun tall og koder - aldri kildeinnhold. Lageret tilhører installasjonens eier: en annen tenant får beskjed
+ * om det, aldri «0»; en lesefeil sies rett ut (ukjent er ikke «OK»).
+ */
+async function storedRadar(ctx: EvolutionContext, radar: RadarState): Promise<{ summary: string; findings: string[]; attention: boolean }> {
+  const stored = radar.persisted;
+  if (stored === undefined) return { summary: "", findings: [], attention: false };
+  if (ctx.tenantId !== stored.tenantId) return { summary: " Radarlageret tilhører installasjonens eier - tallene vises ikke for denne tenanten.", findings: [], attention: false };
+  let counts: RadarCounts;
+  try {
+    counts = await stored.counts();
+  } catch (err) {
+    return { summary: ` Radarlageret kunne ikke leses (${errorClass(err)}).`, findings: [], attention: true };
+  }
+  const open = Object.entries(counts.open_by_type) as Array<[RadarOpportunityType, number]>;
+  const total = open.reduce((sum, [, count]) => sum + count, 0);
+  const secrets = stored.lastStorage()?.secret_detected ?? 0;
+  const failed = stored.storageFailed();
+  return {
+    summary: ` Lagret: ${counts.items} element(er), ${counts.quarantined} i karantene, ${total} åpne mulighet(er).`,
+    findings: [
+      ...(total === 0 ? [] : [`Åpne muligheter: ${open.sort(([a], [b]) => a.localeCompare(b)).map(([type, count]) => `${RADAR_TYPE_LABEL_NO[type]} ${count}`).join(", ")}.`]),
+      ...(failed ? ["Siste lagring feilet: ikke alle elementer ble lagret (sveipet prøves på nytt)."] : []),
+      ...(secrets > 0 ? [`${secrets} element(er) i siste sveip inneholdt en mulig hemmelighet og ble ikke lagret.`] : [])
+    ],
+    attention: failed || secrets > 0
+  };
+}
+
 export async function radarSection(ctx: EvolutionContext): Promise<EvolutionSection> {
   const radar = ctx.deps.radar;
   if (radar === undefined || (radar.configured === 0 && radar.rejected === 0)) {
@@ -838,23 +872,27 @@ export async function radarSection(ctx: EvolutionContext): Promise<EvolutionSect
   }
   const last = radar.last();
   const rejected = radar.rejected > 0 ? [`${radar.rejected} kilde(r) i konfigurasjonen ble forkastet (må være https mot et vanlig vertsnavn, gyldig type og navn).`] : [];
+  const stored = await storedRadar(ctx, radar);
   if (last === null) {
     return {
-      ev: "EV-3", title_no: "Radar (eksterne kilder)", mode: "observe", status: rejected.length > 0 ? "ATTENTION" : "UNKNOWN",
-      summary_no: `${radar.configured} kilde(r) er valgt, men radaren har ikke kjørt ennå.`,
-      findings: [...rejected, "Sveipet kjører planlagt (JARVIS_RADAR_SWEEP_HOUR); innhold fra kildene er alltid ubetrodd forskning og blir aldri instruks eller evidens."],
+      ev: "EV-3", title_no: "Radar (eksterne kilder)", mode: "observe", status: rejected.length > 0 || stored.attention ? "ATTENTION" : "UNKNOWN",
+      summary_no: `${radar.configured} kilde(r) er valgt, men radaren har ikke kjørt ennå.${stored.summary}`,
+      findings: [...stored.findings, ...rejected, "Sveipet kjører planlagt (JARVIS_RADAR_SWEEP_HOUR); innhold fra kildene er alltid ubetrodd forskning og blir aldri instruks eller evidens."],
       source: "JARVIS_RADAR_SOURCES", observed_at: ctx.now.toISOString()
     };
   }
-  const attention = last.quarantined > 0 || last.failed > 0 || rejected.length > 0;
+  const attention = last.quarantined > 0 || last.failed > 0 || rejected.length > 0 || stored.attention;
   return {
     ev: "EV-3", title_no: "Radar (eksterne kilder)", mode: "observe", status: attention ? "ATTENTION" : "OK",
-    summary_no: `${last.ok} av ${last.configured} kilde(r) hentet og kontrollert${last.quarantined > 0 ? `, ${last.quarantined} i karantene` : ""}${last.failed > 0 ? `, ${last.failed} feilet` : ""}.`,
+    summary_no: `${last.ok} av ${last.configured} kilde(r) hentet og kontrollert${last.quarantined > 0 ? `, ${last.quarantined} i karantene` : ""}${last.failed > 0 ? `, ${last.failed} feilet` : ""}.${stored.summary}`,
     findings: [
+      ...stored.findings,
       ...rejected,
       ...last.per_source.map((s) => `${s.name} (${s.kind}): ${s.status === "ok" ? "ok" : s.status === "quarantined" ? "karantene" : "kunne ikke hentes"}${s.findings.length > 0 ? ` - ${s.findings.join(", ")}` : ""}.`),
       last.security_events > 0 ? `${last.security_events} kilde(r) hadde mistenkelig innhold (sikkerhetshendelse); innholdet ble ikke brukt.` : "Ingen mistenkelig innhold funnet.",
-      "Kun status vises - innholdet fra kildene lagres ikke, vises ikke og kan ikke utløse noe."
+      radar.persisted === undefined
+        ? "Kun status vises - innholdet fra kildene lagres ikke, vises ikke og kan ikke utløse noe."
+        : "Innholdet lagres som ubetrodd forskning i 180 dager. Her vises kun tall og koder; innholdet vises ikke, leses ikke av noen modell og kan ikke utløse noe."
     ],
     source: "JARVIS_RADAR_SOURCES (siste sveip)", observed_at: last.at
   };

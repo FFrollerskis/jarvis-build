@@ -85,13 +85,13 @@ describe("ingen vei fra radarlageret til modell eller verktøy", () => {
     expect(selects.sort()).toEqual(["SELECT item_id, trust FROM evolution_radar_items", "SELECT primary_status FROM evolution_radar_opportunities"]);
   });
 
-  it("apps/ leser radarmodulen bare i radar-koblingen og EV-rapporten (ingen annen importør)", () => {
+  it("apps/ importerer radarmodulen kun i radar-hentingen og koblingen (ingen annen importør; rapporten får tall via `RadarState`)", () => {
     const importers = walk(join(ROOT, "apps"))
       .filter((f) => code(f) && !rel(f).includes("/test/"))
       .filter((f) => specifiers(f).some((s) => s.startsWith("@jarvis/evolution-radar")))
       .map(rel)
       .sort();
-    expect(importers).toEqual(["apps/api/src/evolution-radar.ts"]);
+    expect(importers).toEqual(["apps/api/src/evolution-radar-wiring.ts", "apps/api/src/evolution-radar.ts"]);
   });
 
   it("radartypene har ÉN definisjon: sonen re-eksporterer kontraktens", () => {
