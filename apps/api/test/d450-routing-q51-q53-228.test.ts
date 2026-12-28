@@ -341,7 +341,8 @@ describe("hurtigbanen deler skyvarianten (Q-51 D) med chatten", () => {
   it("«… i bakgrunnen» etter en følsom melding i historikken → skyjobb (jobben får bare oppgaveteksten), uten merknad", async () => {
     capture();
     const t = build({ prior: [CLEAN_Q, CLEAN_A, FIN_Q, FIN_A] });
-    const result = await t.engine.handle(base, `${PR_ASK} i bakgrunnen`);
+    // SYSFIX1: «list …» er en listeforespørsel og ikke en bestilling, så bestillingen skrives i bydeform.
+    const result = await t.engine.handle(base, "hent åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen");
     expect(t.runs[0]!.options).toEqual({ cloudAllowed: true });
     expect(result.reply).toBe(STARTED);
   });

@@ -12,7 +12,8 @@ import { STARTED, baseIdentity as base, buildEngine as build, captureLogs, type 
  * for hver rad i tabellen, kjørt over PRODUKSJONENS verktøyoverflate (`support/fast-path-harness.ts`, ikke et håndplukket utsnitt). Gjennomgang 4 fant tre steder der hurtigbanen likevel var løsere
  * (frasen midt i en ruteinstruksjon, linjeskift som endrer verktøyutvalget, en leveringsmelding som forskyver vinduet) og én stille nedgradering; de er låst nederst.
  */
-const PR_ASK = "list åpne PR-er på tsworkflow/jarvisbuild";
+/** SYSFIX1: hurtigbanen bestiller jobb kun ved en tydelig bestilling (bydeform, prefiks eller «kan du …»), så radene under er bestillinger og ikke spørsmål eller «list …». */
+const PR_ASK = "hent åpne PR-er på tsworkflow/jarvisbuild";
 const BG = " i bakgrunnen";
 /** WP-SECFIX13 (D-378): er avgjørelsen LÅST til SECRET_RESTRICTED (eller uleselig), får jobben `restricted` også uten begrenset-vakten. */
 const LOCKED_LOCAL = { cloudAllowed: false, restricted: true };
@@ -52,14 +53,14 @@ const CASES: Case[] = [
   { name: "bank/e-post (finansverktøy valgt, D-381) - ingen ord klassifiseringen kjenner", message: "Finn alle e-postene fra banken forrige måned og oppsummer dem", cloud: false },
   { name: "utgifter/abonnement (finansverktøy valgt)", message: "Gå gjennom utgiftene og abonnementene mine i e-posten", cloud: false },
   { name: "kontoutskrift (finansverktøy valgt)", message: "Sjekk kontoutskriften fra DNB i e-posten min", cloud: false },
-  { name: "kontoen/banken (finansverktøy valgt)", message: "Hva står på kontoen min ifølge e-postene fra banken", cloud: false },
+  { name: "kontoen/banken (finansverktøy valgt)", message: "Finn ut hva som står på kontoen min ifølge e-postene fra banken", cloud: false },
   // Q-51 D (D-450): en følsom melding i historikken låser ikke lenger hele turen - skyturen sendes UTEN den meldingen (se d450-routing-q51-q53-228.test.ts for hva som faktisk sendes). Samme i hurtigbanen.
   { name: "finans nylig i samtalen (D-384-vinduet): skyturen sendes uten meldingen (Q-51 D)", message: PR_ASK, prior: [FINANCE_PRIOR], cloud: true },
   { name: "helse nylig i samtalen: skyturen sendes uten meldingen (Q-51 D)", message: PR_ASK, prior: [HEALTH_PRIOR], cloud: true },
   { name: "finans i selve meldingen låser fortsatt (kan ikke utelates)", message: "Sjekk saldoen min i e-posten", cloud: false },
   { name: "helse i selve meldingen låser fortsatt", message: "Sjekk legetimen min i kalenderen", cloud: false },
   { name: "sensitiv melding eldre enn vinduet låser ikke", message: PR_ASK, prior: [FINANCE_PRIOR, ...filler(4)], cloud: true },
-  { name: "finansverktøy arves fra eierens tidligere melding (D-389), eldre enn vinduet", message: "og den neste da?", prior: [BANK_PRIOR, ...filler(4)], cloud: false },
+  { name: "finansverktøy arves fra eierens tidligere melding (D-389), eldre enn vinduet", message: "hent den neste også", prior: [BANK_PRIOR, ...filler(4)], cloud: false },
   { name: "eksplisitt provider (API/tale-enhet)", message: PR_ASK, provider: "gemma_local", cloud: false },
   { name: "«kun lokale modeller» i teksten", message: `Kun lokale modeller: ${PR_ASK}`, cloud: false },
   { name: "«ikke bruk betalte modeller» i teksten", message: `Ikke bruk betalte modeller, men ${PR_ASK}`, cloud: false },
@@ -134,7 +135,7 @@ describe("D-449: hurtigbanens øvrige regler", () => {
   it("innlimt tekst (e-posthoder, lange tekster) regnes ikke som eierens egne ord → lokalt, med merknad", async () => {
     capture();
     const t = build({});
-    const result = await t.engine.handle(base, `Fra: noen@example.com\nEmne: Rapport\n\nHei, kan du list åpne PR-er${BG}?`);
+    const result = await t.engine.handle(base, `Sjekk denne:\nFra: noen@example.com\nEmne: Rapport\n\nHei, kan du list åpne PR-er${BG}?`);
     expect(t.runs[0]!.options).toEqual({ cloudAllowed: false });
     expect(result.reply).toContain("innlimt tekst regnes ikke som dine egne ord");
   });
@@ -222,16 +223,16 @@ describe("D-449 gjennomgang nr. 4: hurtigbanen er aldri løsere enn chatten", ()
 
   it("innlimt tekst avsløres også av en fjerning av frasen: «Fra: …⏎i bakgrunnen Emne: …» har én overskriftslinje slik den står, men to uten frasen", async () => {
     const { chat, fast, result } = await bothWays({
-      chat: "Fra: noen@example.com\nEmne: Rapport - list åpne PR-er",
-      fast: "Fra: noen@example.com\ni bakgrunnen Emne: Rapport - list åpne PR-er"
+      chat: "Les denne:\nFra: noen@example.com\nEmne: Rapport - list åpne PR-er",
+      fast: "Les denne:\nFra: noen@example.com\ni bakgrunnen Emne: Rapport - list åpne PR-er"
     });
     expect(chat.captured.length, "chatten behandlet den som en vanlig verktøytur").toBe(1);
     expect(fast.runs[0]!.options).toEqual({ cloudAllowed: false });
     expect(result.reply).toContain("innlimt tekst regnes ikke som dine egne ord");
   });
 
-  it("linjeskift endrer verktøyutvalget: «hvor lang tid tar det⏎dit i bakgrunnen» arver finansverktøy fra eierens tidligere melding, som chatten gjør", async () => {
-    const { chat, fast } = await bothWays({ chat: "hvor lang tid tar det\ndit", fast: "hvor lang tid tar det\ndit i bakgrunnen", prior: [BANK_PRIOR, ...filler(4)] });
+  it("linjeskift endrer verktøyutvalget: «beregn hvor lang tid tar det⏎dit i bakgrunnen» arver finansverktøy fra eierens tidligere melding, som chatten gjør", async () => {
+    const { chat, fast } = await bothWays({ chat: "beregn hvor lang tid tar det\ndit", fast: "beregn hvor lang tid tar det\ndit i bakgrunnen", prior: [BANK_PRIOR, ...filler(4)] });
     expect(goesCloud(chat.captured[0]), "chatten").toBe(false);
     expect(fast.runs[0]!.options).toEqual(LOCKED_LOCAL);
   });
@@ -240,7 +241,7 @@ describe("D-449 gjennomgang nr. 4: hurtigbanen er aldri løsere enn chatten", ()
     const prior: Row[] = [BANK_PRIOR, { role: "assistant", content: "ok" }, { role: "user", content: "fint" }, { role: "assistant", content: "ok" }, { role: "user", content: "flott" }, { role: "assistant", content: "ok" }];
     const delivery = "Bakgrunnsjobben «PR-er» er ferdig: tre åpne PR-er";
     for (const afterUserSave of [undefined, delivery]) {
-      const { chat, fast } = await bothWays({ chat: "og den neste da?", fast: `og den neste da?${BG}`, prior, ...(afterUserSave ? { afterUserSave } : {}) });
+      const { chat, fast } = await bothWays({ chat: "hent den neste også", fast: `hent den neste også${BG}`, prior, ...(afterUserSave ? { afterUserSave } : {}) });
       expect(goesCloud(chat.captured[0]), `chatten (${afterUserSave ? "med levering" : "uten"})`).toBe(false);
       expect(fast.runs[0]!.options, `hurtigbanen (${afterUserSave ? "med levering" : "uten"})`).toEqual(LOCKED_LOCAL);
     }

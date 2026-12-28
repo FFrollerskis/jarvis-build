@@ -78,17 +78,70 @@ function collapseWhitespaceRuns(text: string): string {
 }
 
 /**
- * D-424: eksplisitt ønske om bakgrunnsjobb. Spørsmål OM bakgrunnen («hvorfor kjører den i bakgrunnen?») er ikke en bestilling.
+ * D-424: eksplisitt ønske om bakgrunnsjobb. Bestillingen må være tydelig: prefikset «bakgrunnsjobb:»/«deleger:», eller «i bakgrunnen» sammen med et verb i bydeform eller høflig «kan du …» (se `isClearOrder`).
+ * Spørsmål, listeforespørsler og setninger OM bakgrunnen («hva kjører i bakgrunnen?») er ikke en bestilling. Ved tvil: ingen jobb - modellen svarer (og kan selv delegere).
  * Frasen og prefikset er definert ÉN gang (kildestrenger) og brukes både til å gjenkjenne bestillingen og til å fjerne den (`delegationRequestVariants`), så de to aldri kan komme ut av takt.
  */
 const DELEGATE_PHRASE = String.raw`\bi bakgrunnen\b`;
 const DELEGATE_PREFIX = String.raw`(?:bakgrunnsjobb|deleger)\s*:`;
 const DELEGATE_MARK = new RegExp(`${DELEGATE_PHRASE}|^${DELEGATE_PREFIX}`, "i");
 const DELEGATE_PREFIX_STRIP = new RegExp(String.raw`^\s*${DELEGATE_PREFIX}\s*`, "i");
-const QUESTION_START = /^(?:hvorfor|hvordan|hvem|når|hva er|er det|er den|er jobben|kjører)\b/i;
-function delegateIntent(text: string): FastIntent | null {
+const DELEGATE_PHRASE_ALL = new RegExp(DELEGATE_PHRASE, "gi");
+
+/** Verb i bydeform og infinitiv i par (så formene ikke kommer ut av takt). «vis» og «liste» er med vilje utelatt: å få noe vist eller listet er å be om et svar, ikke å bestille en jobb. */
+const ORDER_VERBS: ReadonlyArray<readonly [imperative: string, infinitive: string]> = [
+  ["analyser", "analysere"], ["arkiver", "arkivere"], ["avbryt", "avbryte"], ["be", "be"], ["bearbeid", "bearbeide"], ["beregn", "beregne"], ["beskriv", "beskrive"], ["bestill", "bestille"], ["bla", "bla"], ["book", "booke"],
+  ["bruk", "bruke"], ["bygg", "bygge"], ["dobbeltsjekk", "dobbeltsjekke"], ["dokumenter", "dokumentere"], ["filtrer", "filtrere"], ["finkjem", "finkjemme"], ["finn", "finne"], ["fiks", "fikse"], ["flytt", "flytte"],
+  ["forbered", "forberede"], ["foreslå", "foreslå"], ["forklar", "forklare"], ["fortell", "fortelle"], ["fortsett", "fortsette"], ["fyll", "fylle"], ["få", "få"], ["følg", "følge"], ["generer", "generere"], ["gi", "gi"],
+  ["gjennomfør", "gjennomføre"], ["gjennomgå", "gjennomgå"], ["gjør", "gjøre"], ["grav", "grave"], ["grupper", "gruppere"], ["gå", "gå"], ["hent", "hente"], ["hjelp", "hjelpe"], ["hold", "holde"], ["jobb", "jobbe"],
+  ["kartlegg", "kartlegge"], ["kategoriser", "kategorisere"], ["kjør", "kjøre"], ["kontroller", "kontrollere"], ["kopier", "kopiere"], ["kvalitetssikre", "kvalitetssikre"], ["lag", "lage"], ["lagre", "lagre"], ["last", "laste"],
+  ["legg", "legge"], ["les", "lese"], ["let", "lete"], ["meld", "melde"], ["merk", "merke"], ["minn", "minne"], ["noter", "notere"], ["oppdater", "oppdatere"], ["opprett", "opprette"], ["oppsummer", "oppsummere"],
+  ["ordne", "ordne"], ["organiser", "organisere"], ["oversett", "oversette"], ["overfør", "overføre"], ["overvåk", "overvåke"], ["planlegg", "planlegge"], ["prioriter", "prioritere"], ["prøv", "prøve"], ["rapporter", "rapportere"],
+  ["registrer", "registrere"], ["regn", "regne"], ["research", "research"], ["rett", "rette"], ["rydd", "rydde"], ["sammenlign", "sammenligne"], ["sammenlikn", "sammenlikne"], ["sammenstill", "sammenstille"], ["samle", "samle"],
+  ["scan", "scanne"], ["se", "se"], ["send", "sende"], ["sett", "sette"], ["sjekk", "sjekke"], ["skaff", "skaffe"], ["skann", "skanne"], ["skriv", "skrive"], ["slett", "slette"], ["sorter", "sortere"], ["spør", "spørre"],
+  ["start", "starte"], ["stopp", "stoppe"], ["summer", "summere"], ["svar", "svare"], ["synkroniser", "synkronisere"], ["søk", "søke"], ["ta", "ta"], ["tell", "telle"], ["tenk", "tenke"], ["test", "teste"], ["tolk", "tolke"],
+  ["undersøk", "undersøke"], ["utarbeid", "utarbeide"], ["utfør", "utføre"], ["utform", "utforme"], ["utred", "utrede"], ["varsle", "varsle"], ["velg", "velge"], ["verifiser", "verifisere"], ["vurder", "vurdere"]
+];
+const IMPERATIVES: ReadonlySet<string> = new Set(ORDER_VERBS.map(([imperative]) => imperative));
+const INFINITIVES: ReadonlySet<string> = new Set(ORDER_VERBS.map(([, infinitive]) => infinitive));
+/** Tiltale og småord foran bestillingen («ok Jarvis, og så …»). */
+const LEAD_IN: ReadonlySet<string> = new Set(["altså", "bare", "charlie", "da", "eh", "ellers", "fint", "flott", "gjerne", "hallo", "hei", "hm", "hmm", "ja", "jarvis", "jo", "men", "nå", "og", "ok", "okay", "okei", "samtidig", "så", "takk", "vennligst", "øh"]);
+/** Småord mellom «kan du» og verbet («kan du være så snill å …»). */
+const REQUEST_FILLER: ReadonlySet<string> = new Set(["bare", "da", "gjerne", "litt", "nå", "og", "også", "snill", "så", "vennligst", "være", "å"]);
+/** Står ett av disse rett etter verbet, er det et spørsmål («gjør du …?»), en nektelse («sjekk ikke …») eller et substantiv («bruk av …»), ikke en bestilling. */
+const NOT_AN_ORDER_AFTER_VERB: ReadonlySet<string> = new Set(["av", "dere", "du", "han", "hun", "ikke", "jeg", "man", "vi"]);
+/** Frasen står inntil et tilstandsverb eller en bestemt flertallsform («noe som kjører i bakgrunnen», «jobbene i bakgrunnen»): meldingen handler OM bakgrunnen og bestiller ingenting. «PR-er» og «i går» er ikke tilstandsverb. */
+const ABOUT_BACKGROUND = /(?<![\p{L}\p{N}-])(?:er|var|har|vært|kjører|kjørte|kjørt|kjøres|(?<!\bi )går|gått|ligger|ligget|skjer|skjedd|skjedde|jobber|står|stått|pågår|pågått|foregår|foregått|gjøres|jobbene|oppgavene|prosessene|agentene)(?:\s+(?:du|jeg|vi|det|noe|noen|nå|fortsatt|egentlig|alt|ennå|enda|lenger)){0,2}\s+i bakgrunnen(?![\p{L}\p{N}])/iu;
+/** «… ikke i bakgrunnen» er en nektelse, ikke en bestilling. */
+const PHRASE_NEGATED = /(?<![\p{L}\p{N}])ikke i bakgrunnen(?![\p{L}\p{N}])/iu;
+/** Instruks om modellvalg foran bestillingen («Kun lokale modeller: …», «Ikke bruk betalte modeller, men …»): bestillingen står etter den. */
+const MODEL_PREAMBLE = /^(?:kun|bare|ikke bruk) [^:,.?!\n]{0,60}?modell(?:er)?\s*[:,]\s*(?:(?:men|og) )?/i;
+
+/** Er meldingen (mellomrom kollapset) en tydelig bestilling av en bakgrunnsjobb? Fail-closed: alt som er uklart gir `false`, og den intelligente banen svarer. */
+function isClearOrder(flat: string): boolean {
+  if (ABOUT_BACKGROUND.test(flat) || PHRASE_NEGATED.test(flat)) return false;
+  const words = flat.replace(MODEL_PREAMBLE, "").replace(DELEGATE_PHRASE_ALL, " ").toLowerCase().match(/[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*/gu) ?? [];
+  let at = 0;
+  while (LEAD_IN.has(words[at] ?? "")) at += 1;
+  let polite = false;
+  if (/^(?:kan|kunne|vil|gidder)$/.test(words[at] ?? "") && words[at + 1] === "du") {
+    at += 2;
+    polite = true;
+  } else if (words[at] === "vær" && words[at + 1] === "så" && words[at + 2] === "snill") {
+    at += 3;
+    polite = true;
+  }
+  if (polite) while (REQUEST_FILLER.has(words[at] ?? "")) at += 1;
+  const verb = words[at] ?? "";
+  if (!IMPERATIVES.has(verb) && !(polite && INFINITIVES.has(verb))) return false;
+  const rest = words.slice(at + 1);
+  if (NOT_AN_ORDER_AFTER_VERB.has(rest[0] ?? "")) return false;
+  return rest.some((word) => !LEAD_IN.has(word) && !REQUEST_FILLER.has(word));
+}
+
+function delegateIntent(text: string, flat: string): FastIntent | null {
   if (text.length < 15 || text.length > 2000) return null;
-  if (!DELEGATE_MARK.test(text) || QUESTION_START.test(text)) return null;
+  if (!DELEGATE_MARK.test(text) || !(DELEGATE_PREFIX_STRIP.test(text) || isClearOrder(flat))) return null;
   const prompt = text.replace(DELEGATE_PREFIX_STRIP, "").trim();
   return prompt.length >= 10 ? { kind: "delegate_background", prompt } : null;
 }
@@ -143,5 +196,5 @@ export function fastRoute(input: string): FastIntent | null {
       return build(match);
     }
   }
-  return delegateIntent(text);
+  return delegateIntent(text, flat);
 }
