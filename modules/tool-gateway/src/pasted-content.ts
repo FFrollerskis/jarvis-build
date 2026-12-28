@@ -1,7 +1,7 @@
 /**
- * WP-SECFIX30 (SECURITY_MODEL §2): deterministisk gjenkjenning av innlimt innhold i en SKREVET melding - e-post (hodefelter, hilsen og avslutning, signatur fra et e-postprogram), videresendt melding, svarlinje,
- * sitatlinjer og lange blokker. Innlimt innhold er ikke eierens egne ord: turen starter ubetrodd, og bare teksten utenfor det innlimte går i `user_message` (`createTurnContext`). Står det en rest av et e-posthode i
- * teksten utenfor (en adresse, mottakerlinjen eller dato og klokkeslett), regnes ingen del av meldingen som eierens ord. Formkjennetegn kan ikke se at en kort, ren tekst er limt inn; det er en kjent rest (se runbooken WPSECFIX30).
+ * WP-SECFIX30 (SECURITY_MODEL §2): deterministisk gjenkjenning av innlimt innhold i en SKREVET melding - e-post (hodefelter, kopiert meldingshode, hilsen og avslutning, signatur fra et e-postprogram), videresendt
+ * melding, svarlinje, sitatlinjer og lange blokker. Innlimt innhold er ikke eierens egne ord: turen starter ubetrodd, og bare teksten utenfor det innlimte går i `user_message` (`createTurnContext`). Står det en rest
+ * av et e-posthode i teksten utenfor, regnes ingen del av meldingen som eierens ord. Formkjennetegn kan ikke se at en kort, ren tekst er limt inn; det er en kjent rest (se runbooken WPSECFIX30).
  */
 export const PASTED_INPUT_REASON = "untrusted_input:pasted";
 export const PASTED_TAINT_SOURCE = "input:pasted";
@@ -29,38 +29,110 @@ const FORWARD_MARK = /^(?:[-_=*]{2,}\s*(?:forwarded message|videresendt melding|
 const REPLY_VERB = /(?<![\p{L}])(skrev|wrote)(?![\p{L}])/iu;
 const WEEKDAY = "(?:mandag|tirsdag|onsdag|torsdag|fredag|lørdag|søndag|monday|tuesday|wednesday|thursday|friday|saturday|sunday|man|tir|ons|tor|fre|lør|søn|mon|tue|wed|thu|fri|sat|sun)(?![\\p{L}])";
 const MONTH = "(?:januar|january|februar|february|mars|march|april|mai|may|juni|june|juli|july|august|september|oktober|october|november|desember|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|okt|oct|nov|des|dec)(?![\\p{L}])";
-/** Svarlinjen begynner med «den/på/on» eller en ukedag, med tall, måned eller ukedag rett etter («Tor skrev i går» er ingen svarlinje), eller rett på datoen. */
+/** Svarlinjen begynner med «den/på/on» eller en ukedag, med tall, måned eller ukedag rett etter («Tor skrev i går» er ingen svarlinje), eller rett på en dato med årstall eller månedsnavn. */
 const REPLY_DATE_START = new RegExp(
-  `^(?:(?:(?:den|på|on)(?![\\p{L}])|${WEEKDAY})[\\s.,]{0,3}(?:\\d|${MONTH}|${WEEKDAY})|\\d{1,2}[./]\\s?(?:\\d|${MONTH})|\\d{1,2}\\s${MONTH}|${MONTH}\\.?\\s\\d|\\d{4}-\\d{2}-\\d{2})`,
+  `^(?:(?:(?:den|på|on)(?![\\p{L}])|${WEEKDAY})[\\s.,]{0,3}(?:\\d|${MONTH}|${WEEKDAY})|\\d{1,2}[./]\\s?\\d{1,2}[./]\\s?(?:\\d{2}){1,2}(?!\\d)|\\d{1,2}[./]?\\s?${MONTH}|${MONTH}\\.?\\s\\d|\\d{4}-\\d{2}-\\d{2})`,
   "iu"
 );
 const DATE_OR_TIME = /(?<!\d)((19|20)\d\d|\d{1,2}[:.]\d{2})(?!\d)/;
 const ANGLE_ADDRESS = /<[^<>\s]{1,200}@[^<>\s]{1,200}>/;
 const GREETING = /^(hei|heisann|hallo|hallais|god morgen|god dag|god kveld|kjære|hi|hello|dear|good morning|good afternoon|good evening)(?![\p{L}])[^.?!:;]{0,40}[,!.]?$/iu;
+/** En hilsen som slutter med punktum har høyst fire ord («Hei Ola Nordmann.»); lengre er en vanlig setning. */
+const GREETING_PERIOD_MAX_WORDS = 4;
 const SIGN_OFF_PHRASE =
   "(?:mvh|vh|med vennlig hilsen|med vennlige hilsener|vennlig hilsen|vennlig helsing|med venleg helsing|hilsen|beste hilsen|beste hilsener|best regards|kind regards|warm regards|regards|best wishes|sincerely|cheers)(?![\\p{L}])";
 const SIGN_OFF_START = new RegExp(`^${SIGN_OFF_PHRASE}`, "iu");
 /** Deler en linje foran «/ en avslutning til» («Mvh / Best regards»). */
 const SIGN_OFF_SPLIT = new RegExp(`\\s*/\\s*(?=${SIGN_OFF_PHRASE})`, "iu");
-/** Etter en avslutningsfrase: ingenting, ett ord eller to–tre navn med stor forbokstav (evt. «fra» foran og «, tittel» bak). «Cheers for that» og «Regards to the team» er vanlige setninger. */
-const SIGN_OFF_TAIL =
-  /^[\s,.!-]{0,4}(?:(?:(?:[Ff]ra|[Ff]rom)\s+)?(?:\p{Lu}[\p{L}'’.-]{0,29}(?:\s+\p{Lu}[\p{L}'’.-]{0,29}){1,2}|\p{L}[\p{L}'’.-]{0,29})(?:\s*,\s*[\p{L} .&/'’-]{1,40})?)?[\s,.!-]{0,4}$/u;
+/** Etter en avslutningsfrase kan navnet stå fritt (små bokstaver, to navn, tittel), men det er kort og begynner ikke med et småord: «Cheers for that» og «Hilsen til familien» er vanlige setninger. */
+const SIGN_OFF_TAIL_MAX_CHARS = 60;
+/** «i» og «å» bare foran mellomrom, så initialer («I. Hansen») ikke rammes. */
+const SMALL_WORD =
+  /^(?:(?:for|to|til|med|på|om|av|etter|uten|som|at|så|og|men|eller|hvis|fordi|når|det|dette|deg|dere|meg|oss|seg|jeg|er|var|blir|ble|skal|skulle|kan|kunne|vil|ville|må|måtte|bør|burde|har|hadde|ikke|hva|hvor|hvordan|hvorfor|that|this|these|those|the|of|on|in|at|about|with|you|your|me|it|is|are|was|be|and|or|but|so|if|as|what|how)(?![\p{L}\p{N}])|(?:i|å)(?=\s))/iu;
 const MAIL_APP_SIGNATURE =
   /^(sendt fra (min|mi|mitt) (iphone|ipad|android|samsung|mobil|telefon)|sent from my (iphone|ipad|android|phone|mobile|samsung)|(hent|få|get) outlook (for|til) (ios|android)|sendt fra outlook (for|til) (ios|android))(?![\p{L}])/iu;
 const QUOTE_LINE = /^[>›]/;
 /** Gmail- og Outlook-hodets mottakerlinje («til meg», «to me»). */
 const RECIPIENT_LINE = /^(?:til|to)\s*:?\s+(?:meg|me)(?![\p{L}])[^.?!:;]{0,40}$/iu;
+/** «Til:»/«To:» (Outlooks mottakerlinje). */
+const RECIPIENT_HEADER = /^[*_]{0,3}(?:til|to)[\s*_]{0,8}:/i;
 const DATE = new RegExp(`(?<![\\p{L}\\p{N}])(?:\\d{1,2}[./]\\d{1,2}[./]\\d{2,4}|\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}\\.?\\s?${MONTH}|${MONTH}\\.?\\s\\d{1,2}(?!\\d))`, "iu");
 const CLOCK = /(?<![\d.:])(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)|(?<![\p{L}])kl\.?\s{0,3}(?:[01]?\d|2[0-3])(?:[.:][0-5]\d)?(?!\p{N})/iu;
+/** Bare et klokkeslett (Outlook skriver ikke datoen samme dag). */
+const CLOCK_ONLY = /^(?:kl\.?\s{0,3})?(?:[01]?\d|2[0-3])[:.][0-5]\d(?:\s{0,3}[ap]\.?m\.?)?(?:\s{0,3}\([^()]{0,40}\))?$/iu;
+/** «(for 2 timer siden)», «(2 days ago)». */
+const RELATIVE_TIME = /\([^()]{0,40}(?:siden|ago)\)/iu;
 
-/** Rester av et e-posthode i det som er igjen: en adresse, mottakerlinjen eller dato og klokkeslett på samme linje. Da er det ukjent hva eieren selv har skrevet. */
-const isMailResidue = (view: string): boolean => ADDRESS.test(view) || (view.length <= 80 && RECIPIENT_LINE.test(view)) || (DATE.test(view) && CLOCK.test(view));
+const wordCount = (text: string): number => text.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)?.length ?? 0;
+
+/** Det som hører til et tidspunkt, fjernet før de andre ordene i en linje telles. */
+const TIME_PARTS: ReadonlyArray<RegExp> = [
+  new RegExp(RELATIVE_TIME.source, "giu"),
+  new RegExp(DATE.source, "giu"),
+  new RegExp(CLOCK.source, "giu"),
+  new RegExp(`(?<![\\p{L}\\p{N}])(?:${WEEKDAY}|${MONTH}|(?:kl|klokken|at|am|pm)(?![\\p{L}])|(?:19|20)\\d\\d(?!\\d))`, "giu")
+];
+
+/** Ordene i en linje utenom adresser og det som hører til et tidspunkt. */
+const otherWords = (view: string): number =>
+  wordCount(TIME_PARTS.reduce((text, part) => text.replace(part, " "), view.split(/\s+/).filter((token) => !token.includes("@")).join(" ")));
+
+/** Hodelignende linje: en «<adresse>», eller høyst tre andre ord. En setning med en adresse eller en frist i er eierens egen. */
+const HEADER_LIKE_MAX_OTHER_WORDS = 3;
+const isHeaderLike = (view: string): boolean => ANGLE_ADDRESS.test(view) || otherWords(view) <= HEADER_LIKE_MAX_OTHER_WORDS;
+
+/** Rester av et e-posthode i det som er igjen: en hodelignende linje med adresse eller dato og klokkeslett, mottakerlinjen, «Til:» eller bare et klokkeslett. Da er det ukjent hva eieren selv har skrevet. */
+const isMailResidue = (view: string): boolean =>
+  ((ADDRESS.test(view) || (DATE.test(view) && CLOCK.test(view))) && isHeaderLike(view)) ||
+  (view.length <= 80 && RECIPIENT_LINE.test(view)) ||
+  RECIPIENT_HEADER.test(view) ||
+  CLOCK_ONLY.test(view);
+
+/** Gmail-kopiens avsenderlinje «Navn <adresse>»: navnet har stor forbokstav og høyst fem ledd, og etter adressen står ingen andre ord enn et tidspunkt. */
+const NAME_PART = "(?:(?:von|van|de|der|af|av|da|del|la|le)(?![\\p{L}])|\\p{Lu}[\\p{L}'’.-]{0,29})";
+const SENDER_LINE = new RegExp(`^["']?\\p{Lu}[\\p{L}'’.-]{0,29}(?:,?\\s{1,3}${NAME_PART}){0,4}["']?\\s{0,3}<[^<>\\s]{1,200}@[^<>\\s]{1,200}>`, "u");
+/** Mottakerlinjen alene («til meg», «to me, Kari»): strengere enn restsjekken, for her trengs ingen annen grunn til å kutte. */
+const RECIPIENT_SIGNAL = /^(?:til|to)\s{1,3}(?:meg|me)(?:\s{0,3},\s{0,3}[\p{L}'’.-]{1,30}(?:\s[\p{L}'’.-]{1,30})?){0,6}$/iu;
+/** To ulike signaler fra et kopiert meldingshode står høyst så mange linjer fra hverandre. */
+const HEADER_PAIR_MAX_DISTANCE = 3;
+
+const isSenderLine = (view: string): boolean => {
+  const match = SENDER_LINE.exec(view);
+  return match !== null && otherWords(view.slice(match[0].length)) === 0;
+};
+
+const isTimeLine = (view: string): boolean => CLOCK.test(view) && (DATE.test(view) || RELATIVE_TIME.test(view)) && otherWords(view) <= HEADER_LIKE_MAX_OTHER_WORDS;
+
+/** Signalene i et kopiert meldingshode, nummerert i rekkefølgen kopien har dem: avsender (0), tidspunkt (1), mottaker (2). */
+const headerSignals = (view: string): ReadonlyArray<number> => [
+  ...(isSenderLine(view) ? [0] : []),
+  ...(isTimeLine(view) ? [1] : []),
+  ...(RECIPIENT_SIGNAL.test(view) ? [2] : [])
+];
+
+/** Første linje i det første paret av ulike signaler i kopiens rekkefølge (et kopiert meldingshode uten andre kjennetegn). `views.length` = ingen. Lineær: hver linje ser bare på de tre foran. */
+function headerPairStart(views: ReadonlyArray<string>): number {
+  const signals = views.map(headerSignals);
+  for (const [index, later] of signals.entries()) {
+    for (let other = Math.max(0, index - HEADER_PAIR_MAX_DISTANCE); other <= index; other += 1) {
+      if (signals[other]!.some((earlier) => later.some((signal) => earlier < signal))) return other;
+    }
+  }
+  return views.length;
+}
+
+const isGreeting = (view: string): boolean => view.length <= 60 && GREETING.test(view) && (!view.endsWith(".") || wordCount(view) <= GREETING_PERIOD_MAX_WORDS);
+
+const isSignOffTail = (rest: string): boolean => {
+  const tail = rest.replace(/^[^\p{L}\p{N}]+/u, "").replace(/^(?:fra|from)\s+/iu, "");
+  return tail.length <= SIGN_OFF_TAIL_MAX_CHARS && !SMALL_WORD.test(tail);
+};
 
 const isSignOff = (view: string): boolean =>
   view.length <= 120 &&
   view.split(SIGN_OFF_SPLIT).every((part) => {
     const phrase = SIGN_OFF_START.exec(part);
-    return phrase !== null && SIGN_OFF_TAIL.test(part.slice(phrase[0].length));
+    return phrase !== null && isSignOffTail(part.slice(phrase[0].length));
   });
 
 const isReplyLine = (view: string): boolean =>
@@ -83,7 +155,7 @@ function startsBrokenReply(views: ReadonlyArray<string>, start: number): boolean
   return false;
 }
 
-/** Første linje der resten av meldingen er innlimt (hodefelter, videresendt, svarlinje, e-post med hilsen og avslutning; et signaturmerke gjør hele meldingen innlimt). `views.length` = ingen. */
+/** Første linje der resten av meldingen er innlimt (hodefelter, videresendt, svarlinje, e-post med hilsen og avslutning, ellers et kopiert meldingshode; et signaturmerke gjør hele meldingen innlimt). `views.length` = ingen. */
 function cutIndex(views: ReadonlyArray<string>): number {
   if (views.some((view) => MAIL_APP_SIGNATURE.test(view))) return 0;
   let cut = views.length;
@@ -94,9 +166,9 @@ function cutIndex(views: ReadonlyArray<string>): number {
   if (headers.length >= 2 && headers.some((h) => MAIL_ONLY_KEY.test(h.key) || ADDRESS.test(h.view))) cut = headers[0]!.index;
   const marked = views.findIndex((view, index) => FORWARD_MARK.test(view) || isReplyLine(view) || startsBrokenReply(views, index));
   if (marked !== -1) cut = Math.min(cut, marked);
-  const greeting = views.findIndex((view) => view.length <= 60 && GREETING.test(view));
+  const greeting = views.findIndex(isGreeting);
   if (greeting !== -1 && views.slice(greeting + 1).some(isSignOff)) cut = Math.min(cut, greeting);
-  return cut;
+  return cut === views.length ? headerPairStart(views) : cut;
 }
 
 /** Lange kodeblokker (```), lukket eller uavsluttet. */

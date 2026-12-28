@@ -37,7 +37,7 @@ import { HISTORY_TAINT_PREFIX, PASTED_INPUT_REASON, PASTED_TAINT_SOURCE, ReadAlo
 import { randomUUID } from "node:crypto";
 import { chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, screenToolResultForCloud, servedByCloudModel } from "./cloud-tool-screen.ts";
 import { financeIntentOptions } from "./control-center/shared.ts";
-import { LOCAL_FALLBACK_ERROR_KINDS, chatDayCapNote, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, pastedDelegationNote, reserveModelNote, spokenJobNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
+import { LOCAL_FALLBACK_ERROR_KINDS, chatDayCapNote, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, pastedDelegationNote, pastedOverrideNote, reserveModelNote,spokenJobNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
 import { DEFAULT_CHAT_CANDIDATES, type ChatCandidates } from "./chat-candidates.ts";
 import { HIDDEN_ON_CHANNEL_NOTE, UserRowRestriction, inheritedReplies, rowCarriesRestrictedTurn, rowsVisibleOnChannel, toolResultCarriesOwnerData } from "./history-levels.ts";
 import { FAST_INTENT_RESTRICTED, JOB_CONTENT_TAINT_SOURCES, JOB_DELIVERY_TAINT_SOURCE, RestrictedTurnMarker, readsRestrictedMark, showsRestrictedJobContent, toolOutputBearsRestrictedJob, toolOutputJobHistory } from "./restricted-context-guard.ts";
@@ -708,6 +708,8 @@ export class ConversationEngine {
     const stated = parseRoutingOverride(text);
     const tightens = stated?.suppressCouncil === true || stated?.mode === "LOCAL" || stated?.paid_models_allowed === false;
     const override = tightens || !turn.taint.reasons.includes(PASTED_INPUT_REASON) ? stated : parseRoutingOverride(turn.user_message);
+    // WP-SECFIX30: en modell- eller rådsbestilling som ikke brukes, sies rett ut (sammen med jobbmerknaden).
+    const pastedNotes = `${jobNote}${stated !== null && override === null ? pastedOverrideNote() : ""}`;
 
     // D-106 HOST-FIX (§"LARGE-DECISION TRIGGER"): deterministisk høy-
     // innvirkning-klassifisering - INGEN LLM avgjør dette, ren mønster-
@@ -773,7 +775,7 @@ export class ConversationEngine {
         }
       }
       if (triggerSource && councilAllowed) {
-        const outcome = await this.runCouncil(identity, text, triggerSource, classification, override, surface, offer, onToken, marker, turn, userRow, jobNote);
+        const outcome = await this.runCouncil(identity, text, triggerSource, classification, override, surface, offer, onToken, marker, turn, userRow, pastedNotes);
         if (!("fallThrough" in outcome)) return outcome;
         councilFloor = outcome.floor;
       }
@@ -1182,7 +1184,7 @@ export class ConversationEngine {
       // WP-B4 (D-476): svaret kom fra lokal modell fordi Claude-kreditten stengte Anthropic - sagt rett ut (aldri en usynlig nedgradering). Da droppes den generelle «Reservemodell brukt: anthropic var ikke tilgjengelig»-merknaden,
       // som ville vært misvisende (Anthropic var tilgjengelig, men stengt av kreditten). Uten Claude-kreditten er `budgetNote` alltid tom og strengen under er identisk med før.
       const budgetNote = surface !== "voice" ? claudeBudgetRouteNote(result.metadata, "svaret", result) : "";
-      const notes = `${routeNote}${variantNote}${withheldNote}${budgetNote !== "" && [...reserveFailed].every((name) => name === "anthropic") ? "" : reserveNote}${budgetNote}${jobNote}`;
+      const notes = `${routeNote}${variantNote}${withheldNote}${budgetNote !== "" && [...reserveFailed].every((name) => name === "anthropic") ? "" : reserveNote}${budgetNote}${pastedNotes}`;
       const replyText = notes ? `${result.text}${notes}` : result.text;
       if (notes) onToken?.(notes);
       await this.saveAssistant(identity, replyText, marker, turn);
@@ -1248,8 +1250,8 @@ export class ConversationEngine {
     marker: RestrictedTurnMarker | undefined,
     turn: LevelledTurn,
     userRow: UserRowRestriction,
-    /** WP-SECFIX30: merknaden om at ingen bakgrunnsjobb ble startet (tom ellers). */
-    jobNote = ""
+    /** WP-SECFIX30: merknadene om bestillinger som ikke ble brukt (tom ellers). */
+    pastedNotes = ""
   ): Promise<ChatReply | CouncilFallThrough> {
     if (!this.deps.council) {
       // WP-N1: rådet kjørte ikke, men turen kan likevel gjelde et begrenset emne (meldingen alene, eller forslagsveiens finanslås, PCFIX2) - fail-closed: da merkes både meldingen og denne beskjeden.
@@ -1343,7 +1345,7 @@ export class ConversationEngine {
     } else if (proposals && result.provenance?.proposal_review?.outcome === "REJECTED") {
       reply += `\n\nRådet foreslo en handling, men ${describeProposalRejectionNo(result.provenance.proposal_review.reason)}. Ingenting er utført.`;
     }
-    reply += jobNote;
+    reply += pastedNotes;
     await this.saveAssistant(identity, reply, marker, turn);
     onToken?.(reply);
     return { reply, routed: "model", ...(confirmations.length > 0 ? { confirmations } : {}) };

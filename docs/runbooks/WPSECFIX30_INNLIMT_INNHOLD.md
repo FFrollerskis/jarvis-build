@@ -9,18 +9,21 @@ Status `WIRED` (enhetstester og systemflyten ME-02 med falske leverandører; ikk
 
 - **Gjenkjenning** (`modules/tool-gateway/src/pasted-content.ts`, deterministisk). Dette utløser regelen, også i meldinger eieren skriver selv:
   - e-posthoder (minst to, hvorav ett emne- eller sendt-felt eller en adresse) og videresendt-linjer;
-  - svarlinjer: en linje med «skrev» eller «wrote» som slutter med kolon og har en adresse i «< >» eller begynner med dato (også brutt over to–tre linjer);
-  - hilsen fulgt av en avslutning («Hei …» og senere «Mvh»);
+  - svarlinjer: en linje med «skrev» eller «wrote» som slutter med kolon og har en adresse i «< >» eller begynner med dato, med årstall eller månedsnavn når den starter med tall (også brutt over to–tre linjer);
+  - hilsen fulgt av en avslutning («Hei …» og senere «Mvh»). Etter avslutningsfrasen kan det stå et kort, fritt navn (høyst 60 tegn) som ikke begynner med et småord, så «Cheers for that» og «Hilsen til familien» teller ikke.
+    En hilsen som slutter med punktum, teller bare med høyst fire ord;
+  - et kopiert meldingshode uten hilsen: to av avsenderlinje («Navn <adresse>»), tidspunkt og «til meg», innen tre linjer og i den rekkefølgen;
   - signatur fra et e-postprogram, for eksempel «Sendt fra min iPhone» (da regnes hele meldingen);
   - siterte linjer («>»): to eller flere, eller én med minst tre ord;
   - kodeblokker over 400 tegn, og eierens egen del over 4000 tegn.
 
-  Har teksten utenfor det innlimte en adresse, mottakerlinjen («til meg»/«to me») eller dato og klokkeslett på samme linje, regnes ingen del av meldingen som eierens ord.
+  Har teksten utenfor det innlimte en rest av et e-posthode, regnes ingen del av meldingen som eierens ord. Rester er: en hodelignende linje (med «<adresse>» eller høyst tre andre ord) med en adresse eller dato og klokkeslett,
+  mottakerlinjen («til meg»/«to me»), «Til:»/«To:», eller bare et klokkeslett. En vanlig setning med en adresse eller en frist i, beholdes.
 - **Turen** (`createTurnContext`, web og Telegram): den starter ubetrodd (`untrusted_input:pasted`), og bare teksten utenfor det innlimte går i `user_message`. Kortet sier «innlimt tekst» og at merket varer til «ny samtale».
 - **Utgående handlinger og oppslag:** samme regler som ellers i en ubetrodd tur. Skriving og handling krever bekreftelse; et oppslag hos en tredjepart går uten bekreftelse bare med eierens egne ord (WP-SECFIX29).
   En bakgrunnsjobb bestilles fra hurtigbanen bare når frasen står i eierens egne ord; ellers sier svaret at ingen jobb ble startet.
 - **Modellvalg:** en frase i det innlimte («bruk Claude», «bruk alle AI-ene») velger ingen modell og starter ikke AI-rådet. Rådets automatiske vurdering leser bare eierens egne ord. Fraser som gjør turen strengere
-  (bare lokale modeller, ingen betalte, ikke noe råd) gjelder.
+  (bare lokale modeller, ingen betalte, ikke noe råd) gjelder. Blir et ønske om modell eller råd ikke brukt fordi det ikke regnes som eierens, sier svaret det.
 - **Senere turer:** samtalen regnes som ubetrodd så lenge den innlimte meldingen er i historikkvinduet eller et svar bygget på den ligger der. Merket utløper ikke av seg selv: svar som bygger på det merkes, så
   kjeden fortsetter til «ny samtale».
 - **Minne:** uttrekket av en melding med innlimt innhold blir karantene (som før). `suggest_memory` kan bare bli aktivt minne når eierens egne ord dekker det, og aldri når hele meldingen er over 600 tegn; da lagres
@@ -33,12 +36,13 @@ Status `WIRED` (enhetstester og systemflyten ME-02 med falske leverandører; ikk
 - Skriv egne ønsker **over** det du limer inn. Tekst under en innlimt e-post regnes som en del av den.
 - Ber du om et søk med ord som bare står i det innlimte, får du et bekreftelseskort som viser hva som sendes.
 - Etter en innlimt melding gjelder reglene for resten av samtalen; skriv «ny samtale» for å starte rent.
-- Brevlignende egne meldinger (hilsen og «Mvh»), to e-postfelter eller over 4000 tegn regnes også som innlimt. Det er bevisst strengt: skriv ønsket over brevet eller i en egen melding.
+- Brevlignende egne meldinger (hilsen og «Mvh»), to e-postfelter eller over 4000 tegn regnes også som innlimt. «Hei Jarvis … Mvh» regnes bevisst som brevform. Det er bevisst strengt: skriv ønsket over brevet
+  eller i en egen melding.
 
 ## Kjente rester
 
 - Kort tekst uten formkjennetegn kan ikke skilles fra egne ord.
-- Ved en svarlinje («... skrev:») regnes teksten over den som eierens, med mindre den har en adresse, mottakerlinje eller dato og klokkeslett.
+- Ved en svarlinje («... skrev:») eller et kopiert meldingshode regnes teksten over, for eksempel en emnelinje, som eierens, med mindre den har en rest av et e-posthode (se over).
 - Kanalens egen videresendingsmerking (Telegram) leses ikke; flaten er uansett lesende, uten minneskriving.
 
 ## Verifisering på NAS (eieren, `NOT VERIFIED` til utført)

@@ -115,6 +115,11 @@ export function pastedDelegationNote(): string {
   return "\n\n(Ingen bakgrunnsjobb startet: meldingen har innlimt tekst, og «i bakgrunnen» regnes ikke som din bestilling. Send bestillingen i en egen melding.)";
 }
 
+/** WP-SECFIX30: et ønske om modell eller AI-råd sto i innlimt tekst (eller eierens ord ble ikke regnet med), så det ble ikke brukt; svaret sier det. Ingen parenteser inne i teksten (se `stripSystemNotes`). */
+export function pastedOverrideNote(): string {
+  return "\n\n(Modellvalget ble ikke brukt: meldingen har innlimt tekst, og ønsket om modell eller AI-råd regnes ikke som ditt. Send det i en egen melding.)";
+}
+
 /** WP-SECFIX5: en talt bestilling kjører alltid lokalt (en stemme er ikke en bevist avsender); svaret sier hvordan en sky-jobb startes. */
 export function spokenJobNote(): string {
   return "\n\n(Talte bestillinger kjører lokalt; sky-jobber starter du ved å skrive i chatten.)";
@@ -233,6 +238,7 @@ const SYSTEM_NOTE_PREFIXES: readonly string[] = [
   "Jobben kjører på den lokale modellen:",
   "Talte bestillinger kjører lokalt",
   "Ingen bakgrunnsjobb startet:",
+  "Modellvalget ble ikke brukt:",
   "Dagstaket for sky",
   "Svart på skymodellen uten",
   "Deler av minnesøket ble holdt tilbake",
