@@ -347,7 +347,7 @@ describe("C: grunnen er en nøytral intern kode, og uten begrenset tur (verken l
       expect(taken).toMatchObject({ tool_id: "tasks", action: "delegate_background_task", taint_reasons: ["owner_action_tier", RESTRICTED_TURN_REASON] });
       const none = await confirmations.checkAndConsume({ ...call, parameters: { title: "Tredje", prompt: "Enda en jobb uten noen grunner" } }, who, []);
       const takenNone = await confirmations.approveAndTake(who, (none as { confirmation_id: string }).confirmation_id);
-      expect(takenNone?.taint_reasons).toEqual([]);
+      expect(takenNone).toMatchObject({ taint_reasons: [] });
     } finally { restore(); }
   });
 });

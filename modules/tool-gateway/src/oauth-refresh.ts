@@ -1,3 +1,4 @@
+import { authenticationStep } from "./auth-step.ts";
 import { detachFromCallSignal, raceCallSignal } from "./call-signal.ts";
 import { guardedFetch } from "./url-safety.ts";
 
@@ -82,6 +83,11 @@ export class AccessTokenCache {
     const now = this.options.now?.() ?? Date.now();
     const cached = this.entries.get(refreshToken);
     if (cached && cached.expires_at_ms - EXPIRY_MARGIN_MS > now) return cached.access_token;
+    // WP-SECFIX32: utvekslingen skjer før leverandørkallet (også den delte/pågående): en feil eller frist her er aldri et ukjent utfall.
+    return authenticationStep(() => this.exchangeShared(refreshToken, scope));
+  }
+
+  private exchangeShared(refreshToken: string, scope: { source?: CredentialSource | undefined }): Promise<string> {
     const pending = this.inflight.get(refreshToken);
     // WP-K (D-471, JARVIS-018): den pågående utvekslingen er DELT mellom samtidige kall - den starter uten første kallers frist (egen 45 s-grense i `guardedFetch`), og hver kaller venter med SITT eget
     // kallsignal, så et tidsavbrudd slipper kalleren fri uten å drepe utvekslingen for de andre.

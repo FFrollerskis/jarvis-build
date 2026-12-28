@@ -321,6 +321,11 @@ export function spokenDelegationAtEdge(input: string): boolean {
   return SPOKEN_AT_START.test(core) || SPOKEN_AT_END.test(core);
 }
 
+/** WP-SECFIX30: står delegeringsfrasen (eller prefikset) i teksten? Brukes på eierens egne ord, så en frase i innlimt innhold ikke regnes som en bestilling. */
+export function mentionsDelegation(input: string): boolean {
+  return DELEGATE_MARK.test(input);
+}
+
 /** null = ingen kjent kommando; gå til intelligent bane (LLM). */
 export function fastRoute(input: string): FastIntent | null {
   // L4: lengdetak og mellomrom-normalisering FØR noe regulært uttrykk kjøres (se `FAST_ROUTE_MAX_CHARS`). Delegeringen leser den opprinnelige teksten (D-449: eierens egne ord, ordrett).

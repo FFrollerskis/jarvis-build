@@ -21,6 +21,7 @@
     "@jarvis/conversation-graph": "workspace:*",
     "@jarvis/core": "workspace:*",
     "@jarvis/erasure": "workspace:*",
+    "@jarvis/evolution-radar": "workspace:*",
     "@jarvis/executive": "workspace:*",
     "@jarvis/expert-registry": "workspace:*",
     "@jarvis/finance": "workspace:*",

@@ -24,6 +24,9 @@ const baseline = JSON.parse(readFileSync(fileURLToPath(new URL("./fixtures/wpn1-
 const byId = new Map(baseline.scenarios.map((s) => [s.id, s]));
 const CHANNELS: ChannelName[] = ["web", "voice"];
 
+/** WP-SECFIX30 (bevisst, uten flagg): en skrevet melding med innlimt innhold starter ubetrodd, så svaret på web lagres MERKET (fjerde argument), som på tale. Alt annet er byte-identisk med main. */
+const PASTED_REPLIES: readonly string[] = ["misc.long_pasted"];
+
 /**
  * Forventningen = main-fixturen, med EN bevisst, avgrenset forskjell (WP-SECFIX5, P1/P10): en TALT tur er tainted fra første stund (tale er ubetrodd inndata), så hvert assistentsvar på tale lagres nå MERKET - `messages.save` får et fjerde
  * argument (taint-opsjonen), og assistentradens `argc` er 4 i stedet for 3. Alt annet på tale (modellkall, innhold, svar, logger, minne, jobber, råd, rekkefølge) og ALT på web er byte-identisk med main. Fixturen (generert fra en REN main) røres ikke:
@@ -110,7 +113,7 @@ const expectedFor = (id: string, channel: ChannelName): Observation => {
   const main = LOCAL_FAILURE_REPLIES.includes(`${id}/${channel}`) ? localFailureReply(recorded) : recorded;
   const spoken = channel === "voice" ? spokenLocalJob(main) : main;
   const jobs = RESTRICTED_JOBS.includes(id) ? { ...spoken, delegate: spoken.delegate.map((job) => ({ ...job, restricted: true as const })) } : spoken;
-  const marked = channel === "voice" || DIAGNOSIS_REPLIES.includes(id) || LEVELLED_REPLIES.includes(id);
+  const marked = channel === "voice" || DIAGNOSIS_REPLIES.includes(id) || LEVELLED_REPLIES.includes(id) || PASTED_REPLIES.includes(id);
   const levelled = marked ? { ...jobs, saved: jobs.saved.map((row) => (row.role === "assistant" ? { ...row, argc: 4 } : row)) } : jobs;
   // WP-SECFIX21 (uten flagg, bevisst): turens brukerrad lagres uferdig (fjerde argument, ingen andre opsjoner) og frigjøres etter turen; alt annet er uendret.
   const pending = { ...levelled, saved: levelled.saved.map((row) => (row.role === "user" ? { ...row, argc: 4, user_options: { turnPending: true } } : row)) };

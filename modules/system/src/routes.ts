@@ -14,7 +14,7 @@ export type RouteMethod = "GET" | "POST";
 export interface RouteLiteral {
   readonly method: RouteMethod;
   readonly path: string;
-  /** `exact` = literalen står i server.ts (eller en konstant den bruker); `module_sample` = første rute i en delegert rutemodul for et prefiks. */
+  /** `exact` = literalen står i server.ts (eller en konstant den bruker); `module_sample` = første rute i en delegert rutemodul for et prefiks (hver rute for `MOUNTED_PREFIXES`). */
   readonly kind: "exact" | "module_sample";
 }
 
@@ -26,6 +26,12 @@ export const PREFIX_MODULES: Readonly<Record<string, string>> = {
   "/tool-ledger/": "tool-ledger-routes.ts",
   "/personal/": "personal-routes.ts"
 };
+
+/**
+ * Prefiks der rutene er montert i baseline (ikke bak et flagg): HVER rute i modulen tas med, ikke bare ett eksempel, så fixturen og sweepen dekker dem alle.
+ * WP-SECFIX32: eierens ledger-kø og -avgjørelse er alltid montert.
+ */
+export const MOUNTED_PREFIXES: ReadonlySet<string> = new Set(["/tool-ledger/"]);
 
 /** Filene som eksporterer stikonstantene server.ts bruker i `url.pathname === NAVN`. */
 const CONSTANT_MODULES: readonly string[] = ["org-session-routes.ts", "oidc-routes.ts", "recovery-routes.ts"];
@@ -99,9 +105,9 @@ export function extractRouteLiterals(serverSource: string, read: ModuleReader = 
     const file = PREFIX_MODULES[prefix];
     if (file === undefined) throw new Error(`route_prefix_unmapped:${prefix}`);
     const source = read(file);
-    const sample = new RegExp(`"(${escapeRegExp(prefix)}[A-Za-z0-9_/-]*[A-Za-z0-9_])"`).exec(source);
-    if (sample?.[1] === undefined) throw new Error(`route_prefix_no_sample:${prefix}:${file}`);
-    add(moduleMethod(source, sample[1]), sample[1], "module_sample");
+    const samples = [...source.matchAll(new RegExp(`"(${escapeRegExp(prefix)}[A-Za-z0-9_/-]*[A-Za-z0-9_])"`, "g"))].map((match) => match[1] as string);
+    if (samples.length === 0) throw new Error(`route_prefix_no_sample:${prefix}:${file}`);
+    for (const path of MOUNTED_PREFIXES.has(prefix) ? samples : samples.slice(0, 1)) add(moduleMethod(source, path), path, "module_sample");
   }
   return [...found.values()].sort((a, b) => (a.path === b.path ? a.method.localeCompare(b.method) : a.path.localeCompare(b.path)));
 }

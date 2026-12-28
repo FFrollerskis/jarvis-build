@@ -3,7 +3,7 @@ import type pg from "pg";
 import { clipUtf16Safe, redactForLog, writeAudit } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { JsonValue, MemorySpace, IdentityContext } from "@jarvis/contracts";
-import { autonomyBindingBlocker, type ToolGateway, type ToolResult } from "@jarvis/tool-gateway";
+import { autonomyBindingBlocker, isUnconfirmedOutcomeReason, type ToolGateway, type ToolResult } from "@jarvis/tool-gateway";
 import {
   SetSituationAutonomyPolicyInputSchema,
   SetSituationNotificationPolicyInputSchema,
@@ -1362,7 +1362,9 @@ export class SituationEngine {
       }
 
       const nextStage: SituationStage = toolResult.ok ? "act" : "escalate";
-      const reasonUpdate = toolResult.ok ? situation.reason : `${situation.reason} | act_denied: ${toolResult.reason}`;
+      // WP-SECFIX32: et ukjent eller ubekreftet utfall merkes for seg (`act_unconfirmed`), aldri «nektet» (`act_result` har bare `succeeded`/`denied`).
+      const reasonUpdate = toolResult.ok ? situation.reason
+        : `${situation.reason} | ${isUnconfirmedOutcomeReason(toolResult.reason) ? "act_unconfirmed" : "act_denied"}: ${toolResult.reason}`;
 
       const updated = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
         const { rows } = await client.query(
@@ -1885,7 +1887,7 @@ export class SituationEngine {
       }
       if (evidence?.status === "succeeded") continue;
       // En rad under nøkkelen som verken er `succeeded` eller `failed` (`unverified` etter timeout hos transporten, `reserved` etter en krasj midt i sendingen, avstemmingssveipets `unknown_outcome`/`needs_resolution`) sendes ikke automatisk på nytt:
-      // ToolGateway nekter en ny mutasjon under samme nøkkel til eieren har avgjort raden i verktøy-ledgeren (`resolveLedgerEntry`; ruten finnes kun med `JARVIS_TOOL_LEDGER_RECONCILE=on`: «ikke utført» gir `failed` og dermed et nytt forsøk).
+      // ToolGateway nekter en ny mutasjon under samme nøkkel til eieren har avgjort raden i verktøy-ledgeren (`resolveLedgerEntry`, ruten `/tool-ledger/resolve`: «ikke utført» gir `failed` og dermed et nytt forsøk).
       // Den teller som ventende (`pending`, synlig i sveipen), ikke som et forsøk; ellers brukte fem slike eldste alle plassene i hver syklus og ingen nyere claim ble noen gang varslet.
       // Raden blir liggende i lesevinduet på 100 til den er avgjort eller claimen frigjøres (nøkkelen er bundet til claimens tidsstempel, så en ny claim får en ny nøkkel).
       if (evidence !== undefined && evidence.status !== "failed") {

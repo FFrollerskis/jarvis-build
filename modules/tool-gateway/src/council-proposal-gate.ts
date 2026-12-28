@@ -215,6 +215,9 @@ export class CouncilProposalGate {
     // M4: kortets forhåndsvisning kutter ved `CARD_PREVIEW_MAX_CHARS`. Er de BUNDNE parameterne (inkl. identitetsfelt) lengre, ville eieren godkjenne mer enn kortet viser - da legges ingenting frem. Målt både før og etter hemmelighetsredigeringen.
     const serialized = JSON.stringify(parameters);
     if (serialized.length > CARD_PREVIEW_MAX_CHARS || scanForSecrets(serialized).text.length > CARD_PREVIEW_MAX_CHARS) return deny("invalid_parameters", "too_long_for_card");
+    // WP-SECFIX31: kan kortet ikke vise handlingen (for eksempel noe i mottakeren må skjules), legges ingenting frem.
+    const card = describeBoundCall(parameters as Record<string, JsonValue>);
+    if (!card.ok) return deny("invalid_parameters", card.reason);
     const boundSummary = describeBoundParameters(parameters as Record<string, JsonValue>);
 
     const context: Record<string, JsonValue> = {

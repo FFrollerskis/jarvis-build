@@ -3,7 +3,7 @@
  * DB-forbindelse/radlås (og en `ToolGateway`-slot) åpen for alltid; uten retry-regel ble en 5xx på en NY betaling/journalpost gjentatt
  * selv om leverandøren kan ha utført den første (Fiken/Neonomics/Wallester har ingen Idempotency-Key).
  */
-import { abortableSleep, composeSignals, currentCallSignal, throwIfAborted } from "@jarvis/tool-gateway";
+import { abortableSleep, composeSignals, currentCallSignal, noteOutboundEffect, throwIfAborted } from "@jarvis/tool-gateway";
 
 export const FINANCE_FETCH_TIMEOUT_MS = 20_000;
 
@@ -25,6 +25,7 @@ export function financeSignal(): AbortSignal {
 export function financeFetch(url: string, init: RequestInit = {}, signal?: AbortSignal): Promise<Response> {
   const callSignal = signal ?? currentCallSignal();
   throwIfAborted(callSignal);
+  noteOutboundEffect();
   return fetch(url, { ...init, signal: composeSignals(callSignal, AbortSignal.timeout(FINANCE_FETCH_TIMEOUT_MS))! });
 }
 

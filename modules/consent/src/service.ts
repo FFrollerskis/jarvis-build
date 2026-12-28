@@ -3,8 +3,15 @@ import type pg from "pg";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { MemorySpace } from "@jarvis/contracts";
 import type {
-  ConsentDecision, ConsentPurpose, ListConsentDecisionsFilter, ProcessingDecisionResult, RecordConsentDecisionInput
+  ConsentDecision, ConsentDecisionState, ConsentPurpose, ListConsentDecisionsFilter, ProcessingDecisionResult, RecordConsentDecisionInput
 } from "./types.ts";
+
+export class ConsentCrossScopeReferenceError extends Error {
+  constructor(public readonly id: string) {
+    super(`consent_cross_scope_reference:contact_id:${id}`);
+    this.name = "ConsentCrossScopeReferenceError";
+  }
+}
 
 /**
  * D-91 (UA-4 NESTE SLICE): Consent / Cookie / Data-Processing Governance
@@ -23,6 +30,21 @@ export class ConsentService {
   constructor(private readonly pool: pg.Pool) {}
 
   /**
+   * WP-SECFIX33: kontakten må ligge i SAMME minneområde (fremmednøkkelen har ingen rom-kolonne). Samme feil for en ukjent id og en id i et annet område.
+   * Unntak: en tilbaketrekking eller et avslag kan ALLTID registreres når området alt har en beslutning for kontakten (eldre data kan peke på en kontakt i et annet område), ellers kunne samtykket ikke trekkes tilbake.
+   */
+  private async assertContactInScope(client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, contactId: string, state: ConsentDecisionState): Promise<void> {
+    const params = [contactId, tenantId, memorySpace];
+    const { rows } = await client.query("SELECT 1 FROM business_contacts WHERE contact_id = $1 AND tenant_id = $2 AND memory_space_id = $3", params);
+    if (rows.length > 0) return;
+    if (state === "withdrawn" || state === "denied") {
+      const earlier = await client.query("SELECT 1 FROM consent_decisions WHERE contact_id = $1 AND tenant_id = $2 AND memory_space_id = $3 LIMIT 1", params);
+      if (earlier.rows.length > 0) return;
+    }
+    throw new ConsentCrossScopeReferenceError(contactId);
+  }
+
+  /**
    * Registrerer EN NY, permanent beslutnings-rad - ALDRI en UPDATE av en
    * eksisterende rad (append-only-loggen, se `032_consent_governance.sql`
    * sin manglende UPDATE-grant). Idempotens er BEVISST IKKE innebygd her -
@@ -34,6 +56,7 @@ export class ConsentService {
     tenantId: string, memorySpace: MemorySpace, input: RecordConsentDecisionInput
   ): Promise<ConsentDecision> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      await this.assertContactInScope(client, tenantId, memorySpace, input.contact_id, input.state);
       const { rows } = await client.query(
         `INSERT INTO consent_decisions
            (decision_id, tenant_id, memory_space_id, contact_id, purpose, state, legal_basis, evidence, policy_version, actor_person_id, expires_at)

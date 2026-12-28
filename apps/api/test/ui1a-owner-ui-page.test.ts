@@ -451,6 +451,7 @@ describe("EN FORESPØRSEL PER HANDLING: dobbeltklikk, nye nøkler, ingen automat
     await b.page.waitFor(() => messageOf(b.page, ID.subscribe).includes("Utfall ukjent"), "utfall ukjent");
     expect(messageOf(b.page, ID.subscribe)).toContain("Handlingen er låst til du har kontrollert den.");
     expect(messageOf(b.page, ID.subscribe)).toContain("under «Abonnementer» (Oppdater)");
+    expect(messageOf(b.page, ID.subscribe)).toContain("Et likt forsøk kan være sperret til det er avklart under «Uavklarte handlinger» i dashbordet.");
     expect(callsTo(b.page, SUBSCRIBE).length).toBe(1); // aldri et stille nytt forsøk
     expect(subscribeButton(b.page).disabled).toBe(true);
     submitForm(b.page, ID.subscribe); // forsøk mens låst: ingen dialog, ingen forespørsel

@@ -591,20 +591,27 @@
     if (!outcome.confirmed) { actionBusy = false; button.focus(); return; }
     button.disabled = true;
     say("Utfører «" + action.label + "» …");
+    // WP-SECFIX25/32: etter sending kan handlingen ha skjedd (409 ubekreftet, 5xx, uleselig svar, nettbrudd) - da sies aldri «ikke utført».
+    const hint = " Et likt forsøk kan være sperret til det er avklart under «Uavklarte handlinger» i dashbordet.";
+    const unknownText = "Utfall ukjent: «" + action.label + "» kan være utført. Kontroller tilstanden før du prøver igjen." + hint;
+    let sent = false;
     try {
       const payload = JSON.parse(JSON.stringify(action.body));
       if (outcome.reason && payload.parameters) payload.parameters.reason = outcome.reason;
+      await ensureGrant(); // feiler dette, er ingenting sendt
+      sent = true;
       const { res, body } = await post(action.endpoint, payload);
       if (res.ok && body.ok) {
         say("Utført: " + action.label + ". Oppdaterer …");
-      } else if (res.status === 409 && body.error === "outcome_unconfirmed") {
-        // WP-SECFIX25: handlingen kan ha skjedd uten at utførelsen ble bekreftet - aldri «ikke utført».
-        say("Utfall ukjent: «" + action.label + "» kan være utført. Kontroller tilstanden før du prøver igjen.");
+      } else if (res.status === 409 && body.error === "outcome_unconfirmed" && /postcondition_mismatch/.test(body.reason || "")) {
+        say("Kontrollen viser at «" + action.label + "» ikke ble slik den skulle: sjekk tilstanden før du prøver igjen." + hint);
+      } else if ((res.status === 409 && body.error === "outcome_unconfirmed") || res.status >= 500 || (res.ok && body.ok === undefined)) {
+        say(unknownText);
       } else {
         say("Ikke utført: " + failureMessage(res, body));
       }
     } catch (err) {
-      say("Ikke utført: " + err.message);
+      say(sent ? unknownText : "Ikke utført: " + err.message);
     } finally {
       button.disabled = false;
       actionBusy = false;

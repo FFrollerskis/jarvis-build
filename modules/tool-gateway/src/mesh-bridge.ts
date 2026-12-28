@@ -1,7 +1,8 @@
 import type { ToolCallRequest, ToolDefinition as MeshToolDefinition, ToolResultMessage } from "@jarvis/provider-adapters";
 import { zodToJsonSchema } from "zod-to-json-schema";
-import { MEMORY_SCOPED_TOOL_IDS, isUnknownOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
+import { MEMORY_SCOPED_TOOL_IDS, isUnconfirmedOutcomeReason, jobContractAllows, type ToolDefinition, type ToolGateway } from "./gateway.ts";
 import { ownerStatedMemory } from "./owner-stated-memory.ts";
+import { PASTED_INPUT_REASON, PASTED_TAINT_SOURCE } from "./pasted-content.ts";
 import { ownerSupport } from "@jarvis/memory";
 import { asShownOnCard, decideTaintedRead } from "./read-egress.ts";
 import type { JobContract, JsonValue, MemorySpace } from "@jarvis/contracts";
@@ -451,18 +452,22 @@ export function describeTaintNote(reasons: ReadonlyArray<string>): { taint_note:
       const tool = reason.replace(/^untrusted_output:/, "");
       if (TOOL_ID_SHAPE.test(tool)) direct.add(tool);
     } else if (reason === "untrusted_input:voice") direct.add("taletranskripsjon");
+    else if (reason === PASTED_INPUT_REASON) direct.add("innlimt tekst");
     else if (reason.startsWith("history_taint:")) {
       // WP-SECFIX5 (P2): taint som følger samtalen (en merket rad i historikken). Samme kilde-former som over; «ukjent» og alt annet utelates.
       const source = reason.replace(/^history_taint:/, "");
       if (TOOL_ID_SHAPE.test(source)) earlier.add(source);
       else if (source === "input:voice") earlier.add("taletranskripsjon");
+      else if (source === PASTED_TAINT_SOURCE) earlier.add("innlimt tekst");
     }
   }
   const sources = new Set([...direct, ...earlier]);
   if (sources.size === 0) return null;
   const sorted = [...sources].sort();
   const suffix = [...earlier].every((s) => direct.has(s)) ? "" : [...direct].length === 0 ? " (tidligere i samtalen)" : " (delvis tidligere i samtalen)";
-  return { taint_note: `Bygger på ubetrodd innhold fra ${sorted.join(", ")}${suffix}`, untrusted_sources: sorted };
+  // WP-SECFIX30: merket etter innlimt tekst utløper ikke selv, så kortet sier hva som nullstiller det.
+  const lasts = sources.has("innlimt tekst") ? "; merket varer til «ny samtale»" : "";
+  return { taint_note: `Bygger på ubetrodd innhold fra ${sorted.join(", ")}${suffix}${lasts}`, untrusted_sources: sorted };
 }
 const taintNoteFor = describeTaintNote;
 
@@ -557,7 +562,7 @@ export class MeshToolExecutor {
       const ownerWords = this.turn?.message_origin === "owner_typed" ? this.turn.user_message : undefined;
       // WP-SECFIX5: en tainted tur (også uten taint-tilstand: fail-closed) krever ALLE betydningsbærende ord i eierens ord, og da lagres eierens egen
       // melding i stedet for modellens tekst. Emnet byttes når det bærer noe eieren ikke skrev.
-      const state = { tainted: this.turn?.taint?.tainted !== false };
+      const state = { tainted: this.turn?.taint?.tainted !== false, pasted_message_chars: this.turn?.pasted_message_chars };
       const space = ((this.identity as BindableIdentity | undefined)?.memory_space_id ?? "personal") as MemorySpace;
       const stated = ownerStatedMemory(ownerWords, space, String(rest["subject"] ?? ""), String(rest["content"] ?? ""), state);
       // WP-SECFIX5b: i en tainted eller ukjent tur går heller ikke modellens `type` inn i betrodd minne (typen styrer bl.a. om minnet vises som «kommende»: commitment/decision). Lagres som standardtypen; i en ren tur og i karantene uendret.
@@ -645,7 +650,8 @@ export class MeshToolExecutor {
         // Fiksrunde 2 (F6): to ledd som hvert for seg må holde: turen er ikke tainted, OG hver grunn i listen er kjent ren (`turnIsClean` er en positiv liste, så en ukjent grunn gir det strenge kortet).
         const cleanTurn = turn?.taint?.tainted !== true && turnIsClean(reasons);
         const describe = () => describeBoundCall(parameters as Record<string, JsonValue>, { allowBulkDigest: cleanTurn, tool_id: mapped.tool_id, action: mapped.action });
-        const cardDenied = (reason: "hidden_characters" | "too_complex_for_card" | "too_large_for_card") => {
+        const cardDenied = (reason: "hidden_characters" | "too_complex_for_card" | "too_large_for_card" | "recipient_hidden") => {
+          if (reason === "recipient_hidden") return this.failure(call, "CONFIRMATION_RECIPIENT_HIDDEN", at, failCtx);
           if (reason === "hidden_characters") return this.failure(call, "CONFIRMATION_HIDDEN_CHARACTERS", at, failCtx);
           if (reason === "too_complex_for_card") return this.failure(call, "CONFIRMATION_TOO_COMPLEX_FOR_CARD", at, failCtx);
           const blockedByTaint = !cleanTurn && bulkContentKeys(mapped.tool_id, mapped.action).some((k) => k in (parameters as Record<string, unknown>));
@@ -710,7 +716,7 @@ export class MeshToolExecutor {
     });
     if (!result.ok) {
       // WP-K (delta-review L-1): ukjent utfall på en HANDLING gir «ikke kjør på nytt» (retry never); en ren lesing (klasse A) har ingenting å ha utført og beholder «prøv igjen senere».
-      const readOnly = isUnknownOutcomeReason(result.reason) && this.isReadOnly(mapped);
+      const readOnly = isUnconfirmedOutcomeReason(result.reason) && this.isReadOnly(mapped);
       return this.failure(call, result.reason, at, readOnly ? { ...failCtx, read_only: true } : failCtx, ctx.idempotency_key);
     }
     let output: unknown = result.data ?? null;

@@ -296,18 +296,24 @@ describe("en lik skriving uten nøkkel", () => {
     expect(p.effects).toBe(2);
   });
 
-  it("uten avstemming (ingen vei til avklaring): et ført, ubekreftet utfall blokkerer ikke varig, men tapt spor gjør det", async () => {
+  it("uten avstemming (WP-SECFIX32): et ført, ubekreftet utfall sperrer en ikke-idempotent skriving til eieren har avgjort; idempotent kan kjøres igjen; tapt spor sperrer", async () => {
     const p = new Provider();
-    const g = gateway([def("s25-off", "D", p, { postcondition_predicate: () => false })]);
+    const g = gateway([def("s25-off", "D", p, { postcondition_predicate: () => false }), def("s25-offidem", "D", p, { postcondition_predicate: () => false, idempotent_external: true })]);
     expect(await run(g, "s25-off", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    expect(await run(g, "s25-off", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    expect(p.effects).toBe(1);
+    expect(await resolve(g, (await rows("s25-off"))[0]!.idempotency_key, "not_executed")).toMatchObject({ ok: true });
     expect(await run(g, "s25-off", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
     expect(p.effects).toBe(2);
+    expect(await run(g, "s25-offidem", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    expect(await run(g, "s25-offidem", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    expect(p.effects).toBe(4);
 
     await fault("audit:tool.postcondition_unverified");
     expect(await run(g, "s25-off", { n: 2 })).toMatchObject({ ok: false, reason: "postcondition_unverified:ledger_finalize_failed" });
     await heal();
     expect(await run(g, "s25-off", { n: 2 })).toMatchObject({ ok: false, reason: "execution_in_flight_or_outcome_unknown" });
-    expect(p.effects).toBe(3);
+    expect(p.effects).toBe(5);
   });
 
   it("avviser tilkoblingsporten etter reservasjonen, frigis raden", async () => {
@@ -481,9 +487,23 @@ describe("sperren etter en uavklart skriving får aldri stå uten eierens vei ut
   };
   const refused = { ok: false, reason: "execution_in_flight_or_outcome_unknown" };
 
-  it("uten avstemming: innenfor vinduet avvises den like skrivingen, også etter omstart; etter vinduet går den, og den gamle raden står urørt", async () => {
+  // WP-SECFIX32: tidsvinduet slipper bare sperren for en IDEMPOTENT handling; en ikke-idempotent står til eieren har avgjort den (køen er alltid montert).
+  it("uten avstemming: en ikke-idempotent sperre slippes aldri av tiden - eieren avklarer i køen, og da går den", async () => {
     const p = new Provider();
-    const restarted = () => gateway([def("s25-win", "B", p)]);
+    const g = gateway([def("s25-hold", "B", p)]);
+    await lose(g, "s25-hold", { n: 1 });
+    await age("s25-hold", "3 days");
+    expect(await run(g, "s25-hold", { n: 1 })).toEqual(refused);
+    expect(p.effects).toBe(1);
+    expect(await auditCount("tool.keyless_block_released", "s25-hold")).toBe(0);
+    expect(await resolve(g, (await rows("s25-hold"))[0]!.idempotency_key, "not_executed")).toMatchObject({ ok: true });
+    expect(await run(g, "s25-hold", { n: 1 })).toMatchObject({ ok: true });
+    expect(p.effects).toBe(2);
+  });
+
+  it("uten avstemming (idempotent handling): innenfor vinduet avvises den like skrivingen, også etter omstart; etter vinduet går den, og den gamle raden står urørt", async () => {
+    const p = new Provider();
+    const restarted = () => gateway([def("s25-win", "B", p, { idempotent_external: true })]);
     await lose(restarted(), "s25-win", { n: 1 });
     await age("s25-win", "9 minutes");
     expect(await run(restarted(), "s25-win", { n: 1 })).toEqual(refused);
@@ -502,9 +522,9 @@ describe("sperren etter en uavklart skriving får aldri stå uten eierens vei ut
   it.each([
     { name: "to steg à 340 s (lengste ventetid for bil)", tool: "s25-long-car", timeoutMs: 340_000, window: 13 },
     { name: "to steg à 300 s (vacuum)", tool: "s25-long-vac", timeoutMs: 300_000, window: 11 }
-  ])("uten avstemming: en lang frist forlenger vinduet, $name: eldre enn 10 minutter men yngre enn vinduet avvises, eldre går", async ({ tool, timeoutMs, window }) => {
+  ])("uten avstemming (idempotent handling): en lang frist forlenger vinduet, $name: eldre enn 10 minutter men yngre enn vinduet avvises, eldre går", async ({ tool, timeoutMs, window }) => {
     const p = new Provider();
-    const g = gateway([def(tool, "B", p, { timeout_ms: timeoutMs })]);
+    const g = gateway([def(tool, "B", p, { timeout_ms: timeoutMs, idempotent_external: true })]);
     await lose(g, tool, { n: 1 });
     for (const minutes of [10, window - 1]) {
       await age(tool, `${minutes} minutes 30 seconds`);
@@ -516,9 +536,9 @@ describe("sperren etter en uavklart skriving får aldri stå uten eierens vei ut
     expect(p.effects).toBe(2);
   });
 
-  it("etter vinduet gir to samtidige like kall fortsatt nøyaktig én effekt", async () => {
+  it("etter vinduet gir to samtidige like kall fortsatt nøyaktig én effekt (idempotent handling)", async () => {
     const p = new Provider();
-    const g = gateway([def("s25-race", "B", p)]);
+    const g = gateway([def("s25-race", "B", p, { idempotent_external: true })]);
     for (let n = 0; n < 3; n += 1) {
       await lose(g, "s25-race", { n });
       await age("s25-race", "11 minutes");
@@ -549,10 +569,10 @@ describe("sperren etter en uavklart skriving får aldri stå uten eierens vei ut
     expect(await auditCount("tool.keyless_block_released", "s25-on")).toBe(0);
   });
 
-  it("rader merket mens avstemmingen var på slippes når den er av, med sin ærlige status", async () => {
+  it("rader merket mens avstemmingen var på: idempotent slippes når den er av (vinduet), ikke-idempotent står til eieren har avgjort, begge med sin ærlige status", async () => {
     vi.stubEnv("JARVIS_TOOL_LEDGER_RECONCILE", "on");
     const p = new Provider();
-    const g = gateway([def("s25-marked", "D", p, { postcondition_predicate: () => false }), def("s25-swept", "B", p)]);
+    const g = gateway([def("s25-marked", "D", p, { postcondition_predicate: () => false }), def("s25-swept", "B", p, { idempotent_external: true })]);
     expect(await run(g, "s25-marked", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
     await lose(g, "s25-swept", { n: 1 });
     await age("s25-swept", "2 hours");
@@ -569,9 +589,12 @@ describe("sperren etter en uavklart skriving får aldri stå uten eierens vei ut
     await age("s25-swept", "11 minutes");
     expect(await run(g, "s25-marked", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
     expect(await run(g, "s25-swept", { n: 1 })).toMatchObject({ ok: true });
-    expect(p.effects).toBe(4);
-    expect((await rows("s25-marked")).map((r) => [r.status, r.keyless_fingerprint])).toEqual([["unverified", null], ["unverified", null]]);
+    expect(p.effects).toBe(3);
+    expect((await rows("s25-marked")).map((r) => [r.status, r.keyless_fingerprint === null])).toEqual([["unverified", false]]);
     expect((await rows("s25-swept")).map((r) => [r.status, r.keyless_fingerprint])).toEqual([["unknown_outcome", null], ["succeeded", null]]);
+    expect(await resolve(g, (await rows("s25-marked"))[0]!.idempotency_key, "not_executed")).toMatchObject({ ok: true });
+    expect(await run(g, "s25-marked", { n: 1 })).toMatchObject({ ok: false, reason: "postcondition_mismatch" });
+    expect(p.effects).toBe(4);
   });
 
   it.each(["off", "on"])("en ny hemmelighetsverdi sperres aldri, heller ikke rett etter et tapt spor (avstemming %s)", async (flag) => {

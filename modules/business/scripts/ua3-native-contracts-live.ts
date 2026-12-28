@@ -133,16 +133,12 @@ async function cleanupTenant(tenantId: string): Promise<void> {
   // HOST FIX #1 (D-72, ekte host-funn run_id 1e9ae3a8/53d294b8): §"Q-20
   // ERASURE-INTEGRASJON"-seksjonen under oppretter BEVISST en
   // `business_followups`-rad (`business.createFollowup(...)`, kalt "Q20
-  // unrelated followup agr") for å bevise at erasure-scopet KUN treffer
-  // kontrakt-tilknyttede open-loops - EKSAKT samme, allerede etablerte
-  // ACCEPTANCE_FIXTURE-mønster som `ua3-native-support-live.ts` sin egen
-  // HOST FIX #3 (D-69) fant og fikset for support_followups. En ren
-  // akseptanse-fixture, ALDRI produksjonsdata - `jarvis_app` har bevisst
-  // INGEN DELETE-rettighet på `business_followups` (kun SELECT/INSERT/
-  // UPDATE, uendret fra `019_business.sql`), så produksjonens
-  // business-followup-retensjon er UPÅVIRKET av denne fiksen. Slettes derfor
-  // via `adminPool` (migrasjons-/admin-rollen), ALDRI en ny runtime-
-  // rettighet - INGEN CASCADE, INGEN FK-svekkelse.
+  // unrelated followup agr") for å bevise at erasure-scopet KUN treffer det
+  // slettede området - samme ACCEPTANCE_FIXTURE-mønster som
+  // `ua3-native-support-live.ts`. En ren akseptanse-fixture, ALDRI
+  // produksjonsdata. Slettes via `adminPool` (migrasjons-/admin-rollen) -
+  // INGEN CASCADE, INGEN FK-svekkelse. CRM-sletting i drift går gjennom
+  // erasure-tjenesten (WP-SECFIX33, migrasjon 306).
   await adminPool.query("DELETE FROM business_followups WHERE tenant_id = $1", [tenantId]);
   // Q-20 (samme etablerte mønster som ua3-native-support-live.ts sin egen
   // cleanupTenant()): ErasureService.executeErasure() skriver en EKTE
@@ -418,12 +414,12 @@ async function main(): Promise<void> {
     );
     log(`erasure_contract_id=${erasureContract.contract_id} linked_open_loop_before=${linkedLoopBefore?.open_loop_id ?? "MANGLER"}`);
 
-    // Urelatert, IKKE-kontrakt-tilknyttet open-loop (RETAIN_SAFE_REFERENCE) -
-    // beviser at erasure-scopet KUN treffer kontrakt-tilknyttede rader
-    // (contract_id IS NOT NULL), aldri en generell business_open_loops-tømming.
-    const unrelatedFollowup = await business.createFollowup(TENANT_A, "business", { title: "Q20 unrelated followup agr", due_at: "2020-01-01T00:00:00Z" });
-    await openLoops.detectOverdueFollowups(TENANT_A, "business");
-    const unrelatedLoopBefore = (await openLoops.listOpenLoops(TENANT_A, "business", "open")).find((l) => l.followup_id === unrelatedFollowup.followup_id);
+    // Urelatert, IKKE-kontrakt-tilknyttet open-loop (RETAIN_SAFE_REFERENCE) i et ANNET område -
+    // beviser at erasure-scopet KUN treffer det slettede området. CRM-rader i det slettede
+    // området (følgeoppgaver og sløyfer medregnet) går med området (WP-SECFIX33).
+    const unrelatedFollowup = await business.createFollowup(TENANT_A, "personal", { title: "Q20 unrelated followup agr", due_at: "2020-01-01T00:00:00Z" });
+    await openLoops.detectOverdueFollowups(TENANT_A, "personal");
+    const unrelatedLoopBefore = (await openLoops.listOpenLoops(TENANT_A, "personal", "open")).find((l) => l.followup_id === unrelatedFollowup.followup_id);
 
     const identity = ownerIdentityFor(TENANT_A);
     const erasure = new ErasureService(pool, new PolicyGateway({
@@ -437,7 +433,7 @@ async function main(): Promise<void> {
     const erasedContract = await agreements.getContract(TENANT_A, "business", erasureContract.contract_id);
     const loopsAfter = await openLoops.listOpenLoops(TENANT_A, "business", "all");
     const linkedLoopGone = !loopsAfter.some((l) => l.contract_id === erasureContract.contract_id);
-    const unrelatedLoopStillThere = loopsAfter.some((l) => l.open_loop_id === unrelatedLoopBefore?.open_loop_id);
+    const unrelatedLoopStillThere = unrelatedLoopBefore !== undefined && (await openLoops.readOpenLoop(TENANT_A, "personal", unrelatedLoopBefore.open_loop_id)) !== null;
 
     // Ingen resurrection: en NY kontrakt opprettet etter erasure faar en HELT NY contract_id.
     const fresh = await agreements.createContract(TENANT_A, "business", { title: "Q20 erasure contract" });

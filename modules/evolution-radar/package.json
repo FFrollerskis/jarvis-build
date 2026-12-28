@@ -1,0 +1,23 @@
+{
+  "name": "@jarvis/evolution-radar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WP-EV3 (HF2 EV-3): radar-lager med proveniens, adaptere per format (tekst, Atom, OSV-JSON, pakkeregister-JSON), primærkilde-verifikator, mulighetskø og sikkerhetssluk. Alt radarinnhold er UNTRUSTED_RESEARCH: data, aldri instruksjoner eller autorisasjon. DORMANT bak JARVIS_EV_RADAR_PERSIST.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@jarvis/contracts": "workspace:*",
+    "@jarvis/core": "workspace:*",
+    "@jarvis/self-modification": "workspace:*",
+    "pg": "^8.16.3"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.6",
+    "embedded-postgres": "16.14.0-beta.17"
+  }
+}

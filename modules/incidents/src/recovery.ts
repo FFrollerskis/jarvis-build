@@ -3,6 +3,7 @@ import type pg from "pg";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { withTenantTransaction } from "@jarvis/core";
 import { containsRedactionMarker, type ToolGateway } from "@jarvis/tool-gateway";
+import { classifyGatewayOutcome } from "./cloud-execution.ts";
 import { CLOUDFLARE_RECOVERY_STRATEGIES } from "./cloudflare-recovery.ts";
 import { findExecutionByKey, getInfraExecution } from "./infra-execution.ts";
 import type { InfraExecution, InfraRecoveryAction, RecoveryStatus } from "./types.ts";
@@ -68,8 +69,9 @@ const dockerRunningStateRecovery = async (ctx: RecoveryStrategyContext): Promise
     identity: ctx.identity, tool_id: "docker", action: recoveryAction,
     parameters: { name }, idempotency_key: `recovery:${ctx.idempotencyKey}`
   });
+  // WP-SECFIX32: et tidsavbrudd (eller en ubekreftet etterbetingelse) betyr at gjenopprettingen kan være utført - aldri «FAILED».
   if (!restore.ok) {
-    return { status: "FAILED", result: { reason: restore.reason } };
+    return { status: classifyGatewayOutcome(restore), result: { reason: restore.reason } };
   }
   const reinspected = await ctx.gateway.execute({
     identity: ctx.identity, tool_id: "docker", action: "inspect_container", parameters: { name }
@@ -119,7 +121,7 @@ const RECOVERY_STRATEGIES: Readonly<Record<string, (ctx: RecoveryStrategyContext
     if (restore.ok) {
       return { status: "SUCCESS", result: { external_id: restore.external_id ?? null, data: restore.data ?? null } };
     }
-    return { status: "FAILED", result: { reason: restore.reason } };
+    return { status: classifyGatewayOutcome(restore), result: { reason: restore.reason } };
   },
   /**
    * D-105 (UA-5 kriterium 3): docker-redeploy-recovery. `beforeState` er
@@ -149,7 +151,7 @@ const RECOVERY_STRATEGIES: Readonly<Record<string, (ctx: RecoveryStrategyContext
       parameters: { name, image: before.image }, idempotency_key: `recovery:${ctx.idempotencyKey}`
     });
     if (!restore.ok) {
-      return { status: "FAILED", result: { reason: restore.reason } };
+      return { status: classifyGatewayOutcome(restore), result: { reason: restore.reason } };
     }
     const reinspected = await ctx.gateway.execute({
       identity: ctx.identity, tool_id: "docker", action: "inspect_container", parameters: { name }

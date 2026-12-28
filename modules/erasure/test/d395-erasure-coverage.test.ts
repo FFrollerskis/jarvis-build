@@ -187,13 +187,6 @@ const BASELINE_REASON: Record<string, string> = {
   // WP-H3 fiksrunde 1 (review A-L2): tidligere feilmerket OPERATIONAL. `incident_repair_tasks.incident_id` har `ON DELETE CASCADE` mot `incidents`, og planen sletter `incidents`: lenkeraden (to id-er, intet eget innhold) forsvinner med hendelsen.
   // Beviset er DB-sjekken i blokk C (CASCADED = nøyaktig tabellene FK-kaskaden fjerner fra planlagte tabeller), ikke dette navnet.
   incident_repair_tasks: "CASCADED",
-  // CRM_CORE: Business Graph-kjernen (companies/leads/opportunities/...) - PRE-EKSISTERENDE gap fra UA-3 P0 (se plan.ts-kommentar, D-66)
-  business_activities: "CRM_CORE",
-  business_companies: "CRM_CORE",
-  business_followups: "CRM_CORE",
-  business_leads: "CRM_CORE",
-  business_opportunities: "CRM_CORE",
-  business_scores: "CRM_CORE",
   // OPERATIONAL: oppgave-/infra-/hendelsestilstand uten egen person-/space-nøkkel ennå
   deployments: "OPERATIONAL",
   incident_producer_runs: "OPERATIONAL",
@@ -340,16 +333,9 @@ describe("C: beholdes-katalogen dekker hele baselinen - ingenting er stille utel
 
 /**
  * Romskopede tabeller som IKKE står i per-rom-planen, hver med grunn. Listen kan bare krympe: en NY romskopet tabell (romkolonne eller rompolicy) feiler til den er registrert i `planMemorySpaceInContext` (da gjelder den alle rom, også uten
- * `memory_spaces`-rad) eller ført her. `business_contacts` står ikke i BASELINE_REASON fordi blokk B regner omtale i kommentarer som dekning; denne vakten regner bare det planen faktisk går gjennom. `business_open_loops` STÅR i planen, men bare for løkker knyttet til slettede rader (kjent gap for de øvrige).
+ * `memory_spaces`-rad) eller ført her. Denne vakten regner bare det planen faktisk går gjennom (blokk B regner også omtale i kommentarer).
  */
 const ROOM_EXCEPTIONS: Record<string, string> = {
-  business_activities: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
-  business_companies: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
-  business_contacts: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
-  business_followups: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
-  business_leads: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
-  business_opportunities: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
-  business_scores: "CRM-kjernen: kjent gap (CRM_CORE), slettes ikke i noe omfang",
   events: "append-only hendelseslogg (rom er valgfritt); oppbevaring er en eierbeslutning",
   incident_transitions: "kaskade fra incidents, som planen sletter",
   memory_spaces: "romkatalogen selv: identitetsstruktur (ikke innhold) som beholdes ved slettingen",

@@ -44,13 +44,13 @@ describe("describeBoundCall: mottaker, mål og beløp først, deretter ALLE øvr
     expect(res.detail).toContain("Mål (repo): a/b");
   });
 
-  it("hemmeligheter redigeres av den eksisterende skanneren; verdiene er ren tekst uten lenke-/HTML-tegn", () => {
+  it("hemmeligheter skjules av den eksisterende skanneren; resten av teksten står ordrett (flatene viser den som ren tekst)", () => {
     const fake = ["gh", "p_", "a".repeat(36)].join("");
     const res = describeBoundCall({ message: `token ${fake} og [x](http://evil/p.png) <img onerror=1>` });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.detail).not.toContain(fake);
-    expect(res.detail).not.toMatch(/[<>[\]()]/);
+    expect(res.detail.split("\n")[0]).toBe(`message: token ⟦SKJULT: ${fake.length} tegn, sendes uendret⟧ og [x](http://evil/p.png) <img onerror=1>`);
   });
 
   it("lister og nøstede objekter vises med alle elementer (ikke bare de første)", () => {
@@ -70,7 +70,7 @@ describe("describeBoundCall: mottaker, mål og beløp først, deretter ALLE øvr
     expect(tooLong).toEqual({ ok: false, reason: "too_large_for_card" });
     // mange moderate felt som til sammen er for store
     const many: Record<string, JsonValue> = {};
-    for (let i = 0; i < 60; i++) many[`f${String(i).padStart(2, "0")}`] = "y".repeat(100);
+    for (let i = 0; i < Math.ceil(BOUND_DETAIL_MAX_CHARS / 100) + 10; i++) many[`f${String(i).padStart(3, "0")}`] = "y".repeat(100);
     expect(describeBoundCall(many)).toEqual({ ok: false, reason: "too_large_for_card" });
     // enorm inndata avvises uten å gjøre dyrt arbeid
     expect(describeBoundCall({ body: "z".repeat(BOUND_DETAIL_MAX_CHARS * 20) })).toEqual({ ok: false, reason: "too_large_for_card" });
@@ -150,11 +150,13 @@ describe("F15: hull som reviewerne fant med mutanter", () => {
 
   it("en lang nøkkel kuttes til 80 tegn, både øverst og nøstet (nøkkelen kan ikke fylle kortet)", () => {
     const longKey = "k".repeat(300);
+    // WP-SECFIX31: avkortingen står på kortet med lengde og sjekksum (aldri i det stille).
     const top = detailOf({ [longKey]: "v" });
-    expect(top.length).toBeLessThan(120);
+    expect(top.length).toBeLessThan(220);
     expect(top).not.toContain("k".repeat(100));
+    expect(top).toContain("⟦avkortet nøkkelnavn: 300 tegn, sha256 ");
     const nested = detailOf({ outer: { [longKey]: "v" } });
-    expect(nested.length).toBeLessThan(140);
+    expect(nested.length).toBeLessThan(240);
     expect(nested).not.toContain("k".repeat(100));
   });
 

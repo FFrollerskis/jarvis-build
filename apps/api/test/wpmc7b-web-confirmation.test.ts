@@ -67,12 +67,14 @@ describe("chat-kortet", () => {
   });
 
   it.each([...UNKNOWN_REASONS])("ubekreftet utfall (%s) sier at handlingen kan være utført - aldri «stoppet»; en vanlig feil er som før", async (reason) => {
+    // WP-SECFIX32: den ukjente teksten sier også hvor et sperret gjentak avklares.
+    const hint = "Et likt forsøk kan være sperret til det er avklart under «Uavklarte handlinger» i dashbordet.";
     const card = await chat(executed(reason), "approve");
-    expect(card.text).toBe(`Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen (${reason}).`);
+    expect(card.text).toBe(`Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen (${reason}). ${hint}`);
     expect([card.title, card.classes]).toEqual(["Utfall ukjent", []]);
     const failed = await chat(executed("tool_failed:avvist"), "approve");
     expect([failed.text, failed.title]).toEqual(["Godkjent, men utførelsen ble stoppet: tool_failed:avvist.", "Stoppet"]);
-    expect((await board(executed(reason), "approve")).text).toBe(`Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen: ${reason}`);
+    expect((await board(executed(reason), "approve")).text).toBe(`Godkjent, men utfallet er ukjent: handlingen kan være utført. Kontroller før du prøver igjen: ${reason}. ${hint}`);
     expect((await board(executed("tool_failed:avvist"), "approve")).text).toBe("Feil: decide: 409"); // uendret for en vanlig feil
   });
 

@@ -21,7 +21,7 @@ import type { ErasureScope } from "./scope.ts";
 export const ERASURE_PLAN_CONTRACT_VERSION = 1;
 export const ERASURE_PLAN_KIND = "jarvis.erasure_plan";
 /** Økes når katalogen under endres på en måte som gjør en tidligere sett plan ugyldig. Inngår i `plan_digest`. */
-export const ERASURE_CATALOGUE_VERSION = 4;
+export const ERASURE_CATALOGUE_VERSION = 5;
 
 /** Tabeller som er AVLEDET av andre rader (slettes sammen med kilden): vektorer, grafer, versjonshistorikk, sammendrag og profiler. Resten med tellinger > 0 er innhold/domenedata. */
 export const ERASURE_DERIVED_TABLES: ReadonlySet<string> = new Set([
@@ -107,8 +107,8 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
   },
   {
     id: "crm_core", tables: ["business_companies", "business_contacts", "business_leads", "business_opportunities", "business_activities", "business_followups", "business_scores"],
-    reason_no: "Forretningsgrafen (selskaper, kontakter, leads, muligheter, aktiviteter) er ikke registrert i sletteplanen (kjent, dokumentert gap fra tidligere pakker). De slettes IKKE av denne slettingen.",
-    doc: "modules/erasure/test/d395-erasure-coverage.test.ts (CRM_CORE)"
+    reason_no: "CRM (selskaper, kontakter, leads, muligheter, aktiviteter, oppfølginger og vurderinger av leads) hører til et minneområde og slettes ikke av dette omfanget. Det slettes når du sletter området det ligger i, eller hele tenanten.",
+    doc: "docs/DATA_ERASURE.md §3", scopes: ["person", "conversation", "knowledge_source", "knowledge_document"]
   },
   // Fiksrunde 1 (review A-L2, D9): de fem gruppene under er tabellene i den begrunnede baselinen som katalogen tidligere ikke nevnte. HVER tabell har sin egen korte begrunnelse i teksten (navnet står der; dekningsvakten krever det),
   // og alle er kontrollert mot migrasjonene og databasen: ingen står i sletteplanen, og ingen fjernes av en FK-kaskade fra en planlagt tabell (blokk C i dekningsvakten). `incident_repair_tasks` står IKKE her: den slettes av kaskaden fra `incidents`.
@@ -175,7 +175,7 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
       "card_authorizations", "card_events", "card_spend_policies", "card_transactions", "comms_authorized_accounts", "comms_contact_conflicts", "comms_inbound_events",
       "comms_inbound_receipts", "comms_meeting_commitments", "comms_meeting_participants", "comms_meetings", "comms_outbound_log", "comms_recipient_opt_outs",
       "consent_decisions", "consent_enforcement_events", "consent_enforcement_policies", "contract_events", "contract_obligations", "contract_versions", "contracts",
-      "conversation_channel_links", "conversation_identities", "conversation_identity_merges", "experts", "finance_kill_switch",
+      "conversation_channel_links", "conversation_identities", "conversation_identity_merges", "evolution_radar_items", "evolution_radar_opportunities", "experts", "finance_kill_switch",
       "finance_procurement_items", "finance_reconciliation_findings", "finance_reconciliation_runs", "finance_recurring_commitments", "finance_spend_records",
       "finance_spend_sync_cursors", "finance_vendor_provider_bindings", "finance_vendors", "growth_write_journal",
       "health_retention_policies", "incident_diagnoses", "incident_evidence", "incidents", "location_retention_policies", "marketing_attributions",
@@ -186,7 +186,7 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
       "product_usage_events", "provider_cards", "situation_rule_tuning", "situations", "stripe_refunds", "stripe_webhook_events",
       "support_ticket_events", "support_tickets", "vipps_captures", "vipps_refunds", "vipps_webhook_events", "vision_retention_policies", "wallester_webhook_events"
     ],
-    reason_no: "Virksomhetens og tenantens delte data og konfigurasjon (økonomi, betalinger, kontrakter, support, vekst, drift, produkt, kommunikasjon, samtalegraf, samtykker, hendelser, situasjoner, retensjonsvalg og leverandørhendelser) er ikke personens minne. Noen rader bærer en person-id som ansvarlig eller aktør, og innholdet kan omtale personen; alt beholdes. Ekspertpakker som ikke er personens private, beholdes også. Bruk minneområde- eller tenant-omfanget for å fjerne dette.",
+    reason_no: "Virksomhetens og tenantens delte data og konfigurasjon (økonomi, betalinger, kontrakter, support, vekst, drift, produkt, kommunikasjon, samtalegraf, samtykker, hendelser, situasjoner, retensjonsvalg, leverandørhendelser og radarfunn fra offentlige kilder) er ikke personens minne. Noen rader bærer en person-id som ansvarlig eller aktør, og innholdet kan omtale personen; alt beholdes. Ekspertpakker som ikke er personens private, beholdes også. Bruk minneområde- eller tenant-omfanget for å fjerne dette.",
     doc: "docs/DATA_ERASURE.md §3", scopes: ["person"]
   },
   {
@@ -227,9 +227,9 @@ export interface ErasurePlanView {
 }
 
 const SCOPE_EXPLANATION_NO: Record<ErasureScope["type"], string> = {
-  person: "Sletter alt personen har i minnet, i alle områder: minner med versjonshistorikk og lenker, det ordrette som ble sagt (episoder), vektorer, sammendrag og profiler som bygger på personens minner, entiteter i grafen bare personens minner brukte (med relasjonene deres), beslutninger og forpliktelser som kan spores til personens samtaler eller minner, samtalene (økter og meldinger), artefakter fra personens jobber og innholdet i jobbene (raden står igjen tom; telles som «tasks_content»), og personens kontekst-, helse-, posisjons-, syn-, familie- og situasjonsdata, og egne mål, beslutninger, risikoer og scenarier utenfor virksomhetsrommene. Andres minner som et slettet dagssammendrag erstattet, gjøres aktive igjen (vises som gjenopprettet, ikke som slettet). Andres elementer i familielister slettes ikke. Bekreftelseskort tømmes. Virksomhetens delte data, kunnskapsdokumenter, revisjon og sikkerhetskopier slettes IKKE (se «beholdes»). Øktene slettes også: du må logge inn på nytt etterpå.",
-  memory_space: "Sletter ALT i dette minneområdet: minner og avledet data, men også kunnskapsdokumenter og domenedata som bor i området (finans, kontrakter, support, vekst, kommunikasjon, syn m.fl. - se tabellene under). Samtalene (økter og meldinger) hører ikke til noe område og beholdes, og entiteter i grafen som andre områder fortsatt bruker beholdes.",
-  tenant: "Sletter ALT innhold og alle domenedata i hele tenanten (alle områder), inkludert samtaler og artefakter. Selve tenanten og identitetsradene beholdes. Øktene slettes også: du må logge inn på nytt etterpå.",
+  person: "Sletter alt personen har i minnet, i alle områder: minner med versjonshistorikk og lenker, det ordrette som ble sagt (episoder), vektorer, sammendrag og profiler som bygger på personens minner, entiteter i grafen bare personens minner brukte (med relasjonene deres), beslutninger og forpliktelser som kan spores til personens samtaler eller minner, samtalene (økter og meldinger), artefakter fra personens jobber og innholdet i jobbene (raden står igjen tom; telles som «tasks_content»), og personens kontekst-, helse-, posisjons-, syn-, familie- og situasjonsdata, og egne mål, beslutninger, risikoer og scenarier utenfor virksomhetsrommene. Andres minner som et slettet dagssammendrag erstattet, gjøres aktive igjen (vises som gjenopprettet, ikke som slettet). Andres elementer i familielister slettes ikke. Bekreftelseskort tømmes. Virksomhetens delte data (blant annet CRM), kunnskapsdokumenter, revisjon og sikkerhetskopier slettes IKKE (se «beholdes»). Øktene slettes også: du må logge inn på nytt etterpå.",
+  memory_space: "Sletter dette minneområdet: minnene og avledet data, kunnskapsdokumentene og domenedata som ligger i området, blant annet CRM (selskaper, kontakter, leads, muligheter, aktiviteter og oppfølginger), finans, kontrakter, support, vekst, kommunikasjon og syn (se tabellene under). Koblingene sletteplanen kjenner fra andre områder inn hit fjernes: pekeren tømmes i radene som beholdes, og samtykker og churn-vurderinger om slettede kontakter og selskaper slettes. Referanser lagret som ren tekst i andre områder (for eksempel i attribusjonsrader og forpliktelser) blir stående som en id uten innhold. Samtalene (økter og meldinger) hører ikke til noe område og beholdes, entiteter i grafen som andre områder fortsatt bruker beholdes, og det som står under «beholdes» slettes ikke (blant annet revisjonssporet og sikkerhetskopier). Bokførte bilag og regnskapet føres i regnskapssystemet utenfor Jarvis og slettes ikke herfra, og ingenting hos bank eller betalingsleverandører endres; Jarvis' egne finansrader i området slettes.",
+  tenant: "Sletter innholdet og domenedataene i hele tenanten (alle områder), inkludert CRM (selskaper, kontakter, leads, muligheter, aktiviteter og oppfølginger), samtaler og artefakter. Selve tenanten og identitetsradene beholdes, og det som står under «beholdes» slettes ikke (blant annet revisjonssporet, slettekvitteringene og sikkerhetskopier). Bokførte bilag og regnskapet føres i regnskapssystemet utenfor Jarvis og slettes ikke herfra, og ingenting hos bank eller betalingsleverandører endres; Jarvis' egne finansrader slettes, unntatt budsjettversjonene, som beholdes som historikk over hvilke tak som gjaldt. Øktene slettes også: du må logge inn på nytt etterpå.",
   knowledge_source: "Sletter alle dokumenter fra én kunnskapskilde og det som er avledet av dem.",
   knowledge_document: "Sletter ett kunnskapsdokument og det som er avledet av det.",
   conversation: "Sletter én samtale (økten og meldingene)."

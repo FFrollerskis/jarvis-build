@@ -161,6 +161,9 @@ describe("dashbordet (dashboard.html): kortet bygges med DOM-noder og textConten
     expect(text).toContain("kan ikke vises i sin helhet (too_large_for_card)");
     expect(text).toContain("5200 tegn totalt, kuttet");
     expect(text).toContain("ikke godkjenn");
+    // WP-SECFIX31: da finnes ingen godkjenn-knapp, bare avvis.
+    expect(confirmationsEl.find((e) => "data-confirm-approve" in e.attrs)).toHaveLength(0);
+    expect(confirmationsEl.find((e) => "data-confirm-reject" in e.attrs)).toHaveLength(1);
   });
 
   it("F10: mottaker-, mål- og beløpslinjer foldes ALDRI på dashbordet heller, men en lang meldingslinje foldes", () => {

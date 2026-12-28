@@ -17,9 +17,10 @@ import {
 
 /** Sjekker som feiler i begge moduser (id -> antall brudd). */
 const COMMON_FAILURES: Record<string, string> = {
-  // Avbrudd før virkning står bevisst som ukjent utfall (D-392). 5xx-restene er handlinger definisjonen erklærer idempotente (samme sluttilstand ved gjentakelse) og klasse B (`create_issue`).
+  // Avbrudd før virkning står bevisst som ukjent utfall (D-392). 5xx-restene (WP-SECFIX32: de seks handlingene definisjonen erklærer idempotente; klasse B `create_issue` er rettet) svarer ukjent utfall, men samme nøkkel kan kjøres igjen
+  // (samme sluttilstand ved gjentakelse) - kittet regner det som en ny effekt.
   "timeout.before_effect_applies_nothing": "13 brudd",
-  "errors.write_5xx_is_outcome_unknown": "28 brudd",
+  "errors.write_5xx_is_outcome_unknown": "12 brudd",
   "recovery.rollback_restores_state": "2 brudd"
 };
 

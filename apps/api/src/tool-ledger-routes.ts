@@ -5,7 +5,7 @@ import { listLedgerQueue, resolveLedgerEntry, type ResolveLedgerFailure, type Re
 
 /**
  * WP-T1 K5 (JARVIS-103, Q-63 pkt 7): `/tool-ledger/` - eierens kø over verktøy-ledger-rader som venter på en avgjørelse (utført men ikke bekreftet, eller utfall ukjent) og eierens avgjørelse etter en MANUELL sjekk hos leverandøren.
- * DORMANT: uten `deps.toolLedger` (satt av main.ts KUN når `JARVIS_TOOL_LEDGER_RECONCILE=on`) finnes ingen av rutene (404, identisk med main). Ingen av dem er et modellverktøy: avgjørelsen er en registrering i Jarvis' egen ledger
+ * DORMANT: uten `deps.toolLedger` finnes ingen av rutene (404). WP-SECFIX32: main.ts setter den alltid (flagget `JARVIS_TOOL_LEDGER_RECONCILE` styrer bare det daglige sveipet). Ingen av dem er et modellverktøy: avgjørelsen er en registrering i Jarvis' egen ledger
  * og kaller aldri en leverandør, en transport eller `ToolGateway.execute()` (se `modules/tool-gateway/src/ledger-reconcile.ts`).
  *
  * Begge rutene er `POST` med JSON-kropp og `grant_token` (som resten av kontrollrutene): identitet, tenant og person kommer UTELUKKENDE fra det verifiserte grantet - kroppen kan aldri bære dem (`authed` avviser identitetsfelt og

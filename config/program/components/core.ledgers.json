@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.3.1",
+    "version": "0.4.0",
     "schema_version": "0.1.0",
     "files": [
       "modules/core/src/services/approval-store.ts",
@@ -24,8 +24,8 @@
       "modules/core/src/services/operational-retention.ts",
       "modules/core/src/services/policy-audit-sink.ts"
     ],
-    "fingerprint": "sha256:2b7d7e023293b6ed2dc0cd3a8eaf90af3b32519d5e0587cba55b5e4bb1d0492d",
-    "changed_at": "2026-12-26T19:30:51.725Z"
+    "fingerprint": "sha256:8a504cc77a53d5fc5bc84a3ad72addf13d64ac05fcfe2eea0c24cf8e6e716f3f",
+    "changed_at": "2026-12-28T10:25:59.538Z"
   },
   "code_paths": [
     "modules/core/src/services/approval-store.ts",

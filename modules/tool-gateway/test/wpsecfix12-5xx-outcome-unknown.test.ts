@@ -15,7 +15,8 @@ import {
 
 /**
  * WP-SECFIX12 R1: HTTP 5xx på en IKKE-IDEMPOTENT klasse C/D-mutasjon sier ikke om leverandøren utførte den. Raden var `failed`, så samme nøkkel sendte mutasjonen en gang til. Nå: `outcome_unknown:http_<status>`,
- * ledger `unverified`, blokkert replay og klasse D-varsel `unknown`. Feil fra FORLESINGER (før mutasjonen er sendt), 4xx, idempotente definisjoner og klasse A/B er uendret. Ekte gateway + policy + embedded Postgres.
+ * ledger `unverified`, blokkert replay og klasse D-varsel `unknown`. Feil fra FORLESINGER (før mutasjonen er sendt), 4xx og klasse A er uendret. WP-SECFIX32: klasse B uten idempotens følger C/D, og idempotente definisjoner melder ukjent utfall (raden er `failed`).
+ * Ekte gateway + policy + embedded Postgres.
  */
 const identity: IdentityContext = {
   person_id: "person-owner", tenant_id: "tenant-sf12", memory_space_id: "personal", session_id: "sess-sf12", device_id: "dev-pc", channel: "api", auth_strength: "active"
@@ -134,9 +135,21 @@ describe("R1 gateway-flyt: 5xx på en ikke-idempotent klasse C/D-mutasjon er UKJ
     expect(r.sends).toBe(1);
   });
 
+  it("idempotent definisjon (WP-SECFIX32): svaret sier ukjent utfall, men raden er `failed` og samme nøkkel kan kjøres igjen", async () => {
+    const r = await runTwice({ idem: true, error: vendor503 });
+    expect(r.first.ok === false && r.first.reason).toBe("tool_failed:outcome_unknown:http_503");
+    expect(r.row?.status).toBe("failed");
+    expect(r.sends).toBe(2);
+  });
+
+  it("klasse B uten idempotens (WP-SECFIX32): ukjent utfall, raden er `unverified` og samme nøkkel sendes ikke på nytt", async () => {
+    const r = await runTwice({ cls: "B", error: vendor503 });
+    expect(r.first.ok === false && r.first.reason).toBe("tool_failed:outcome_unknown:http_503");
+    expect(r.row?.status).toBe("unverified");
+    expect(r.sends).toBe(1);
+  });
+
   it.each([
-    ["idempotent definisjon", { idem: true }, vendor503],
-    ["klasse B", { cls: "B" as const }, vendor503],
     ["422", {}, () => new Error("github_api_error_422:Validation Failed")],
     ["429", {}, () => new Error("github_api_error_429:rate limit")],
     ["404", {}, () => new GithubApiError("github_api_error_404:Not Found", 404, false)],

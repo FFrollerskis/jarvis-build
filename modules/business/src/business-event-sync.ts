@@ -2,7 +2,8 @@ import type pg from "pg";
 import { correlationFields, type IdentityContext, type JsonValue, type MemorySpace, type RunCorrelation, type SweepFailureCollector } from "@jarvis/contracts";
 import { inOrgRuntime, listBusinessTenantIds, sweepTargets } from "@jarvis/core";
 import { googleAccountFromEnv, requireGoogleAccount, type ToolGateway } from "@jarvis/tool-gateway";
-import type { BusinessService } from "./service.ts";
+import { BusinessCrossScopeReferenceError } from "./references.ts";
+import type { BusinessService, RecordActivityInput } from "./service.ts";
 import type { OpenLoopService } from "./open-loop-service.ts";
 
 /**
@@ -257,11 +258,9 @@ export class BusinessEventSyncService {
       const matched = await this.resolveUniqueContact(tenantId, memorySpace, counterparts);
       if (matched === "ambiguous") { stats.ambiguous++; continue; }
       if (!matched) { stats.unmatched++; continue; }
-      await this.business.recordActivity(tenantId, memorySpace, {
+      await this.recordMatched(tenantId, memorySpace, matched, {
         activity_type: "email",
         summary: `E-post: ${message.subject || "(uten emne)"}`,
-        ...(matched.company_id !== null ? { company_id: matched.company_id } : {}),
-        contact_id: matched.contact_id,
         source_type: "gmail",
         source_instance_id: accountEmail,
         external_id: message.id,
@@ -298,11 +297,9 @@ export class BusinessEventSyncService {
       const matched = await this.resolveUniqueContact(tenantId, memorySpace, counterparts);
       if (matched === "ambiguous") { stats.ambiguous++; continue; }
       if (!matched) { stats.unmatched++; continue; }
-      await this.business.recordActivity(tenantId, memorySpace, {
+      await this.recordMatched(tenantId, memorySpace, matched, {
         activity_type: "meeting",
         summary: `Møte: ${event.title || "(uten tittel)"}`,
-        ...(matched.company_id !== null ? { company_id: matched.company_id } : {}),
-        contact_id: matched.contact_id,
         source_type: "calendar",
         source_instance_id: accountEmail,
         external_id: event.id,
@@ -344,6 +341,23 @@ export class BusinessEventSyncService {
     ]);
     await this.openLoops.runSweep(tenantId, memorySpace);
     return { gmail, calendar, open_loops_reevaluated: true };
+  }
+
+  /** Aktiviteten for den gjenkjente kontakten. En eldre kontakt kan peke til et selskap i et annet område (tjenesten avviser nå slike koblinger): da skrives aktiviteten uten selskapet, så synkroniseringen ikke stopper på den. */
+  private async recordMatched(
+    tenantId: string,
+    memorySpace: MemorySpace,
+    matched: { contact_id: string; company_id: string | null },
+    input: Omit<RecordActivityInput, "contact_id" | "company_id">
+  ): Promise<void> {
+    const record = (companyId: string | null): Promise<unknown> =>
+      this.business.recordActivity(tenantId, memorySpace, { ...input, contact_id: matched.contact_id, ...(companyId !== null ? { company_id: companyId } : {}) });
+    try {
+      await record(matched.company_id);
+    } catch (err) {
+      if (!(err instanceof BusinessCrossScopeReferenceError) || err.field !== "company_id") throw err;
+      await record(null);
+    }
   }
 
   /**
