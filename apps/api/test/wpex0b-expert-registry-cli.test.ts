@@ -7,8 +7,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  ExpertRegistryUsageError, MAX_DRAFT_BYTES, MAX_QUARANTINE_BYTES, MAX_QUARANTINE_SOURCES, describeExport, describePlan, describeUnexpectedError, guardedIo, jsonTerminalSafe, parseExpertRegistryArgs, runExpertRegistryCli,
-  type ExpertRegistryContext, type ExpertRegistryIo
+  ExpertRegistryUsageError, MAX_APPROVAL_BYTES, MAX_DRAFT_BYTES, MAX_QUARANTINE_BYTES, MAX_QUARANTINE_SOURCES, MAX_ROUTE_VALUES, MAX_SUBMISSION_BYTES, describeExport, describePlan, describeUnexpectedError, guardedIo, jsonTerminalSafe, parseExpertRegistryArgs, runExpertRegistryCli,
+  type ExpertRegistryContext, type ExpertRegistryIo, type ExpertRegistryPorts
 } from "../src/expert-registry-cli.ts";
 import { FileLimitError, NotUtf8Error, openNewFile, readRegularFile, readStreamCapped } from "../src/expert-registry-io.ts";
 import { terminalSafe } from "../src/device-trust-cli.ts";
@@ -29,6 +29,14 @@ function poisonPool(): { pool: pg.Pool; touches: () => number } {
   const pool = new Proxy({}, { get: () => { touches += 1; throw new Error("db_touched"); } }) as unknown as pg.Pool;
   return { pool, touches: () => touches };
 }
+
+/** Portene (konstitusjon, modellkatalog, autoritet) skal aldri røres i disse testene: en berøring feiler. */
+const poisonPorts = (): ExpertRegistryPorts => {
+  const touched = (): never => {
+    throw new Error("port_touched");
+  };
+  return { constitution: { verify: async () => touched() }, models: { isRegistered: () => touched() }, authority: { authorize: async () => touched() }, signingRequest: async () => touched() };
+};
 
 interface Harness {
   ctx: ExpertRegistryContext;
@@ -53,6 +61,7 @@ function harness(over: { env?: Record<string, string | undefined>; stdin?: strin
     pool: poison.pool,
     env: over.env ?? { JARVIS_EXPERTISE: "true" },
     clock: { now: () => new Date("2026-11-26T12:00:00.000Z") },
+    ports: poisonPorts(),
     io: { out: (l) => out.push(l), err: (l) => err.push(l), raw: (t) => raw.push(t) },
     readFile: (path, maxBytes) => {
       calls.readFile.push(path);
@@ -112,8 +121,28 @@ describe("A: argumentene (lukket, streng, ingen skjønn)", () => {
     ["prototypenavn er ikke kommandoer", ["constructor", "--tenant", T], /ukjent kommando/],
     ["__proto__ er ikke en kommando", ["__proto__"], /ukjent kommando/],
     ["toString er ikke en kommando", ["toString"], /ukjent kommando/],
-    ["publish finnes ikke i del a", ["publish", "--tenant", T], /ukjent kommando/],
-    ["recall finnes ikke i del a", ["recall", "--tenant", T], /ukjent kommando/],
+    ["publish uten versjon", ["publish", "--tenant", T, "--approval-stdin"], /--version er påkrevd/],
+    ["publish uten godkjenning", ["publish", "--tenant", T, "--version", VERSION], /NØYAKTIG én av --approval-file/],
+    ["publish med to godkjenningskilder", ["publish", "--tenant", T, "--version", VERSION, "--approval-file", "/a", "--approval-stdin"], /NØYAKTIG én av --approval-file/],
+    ["publish med tom godkjenningssti", ["publish", "--tenant", T, "--version", VERSION, "--approval-file", ""], /sti på/],
+    ["request-publish uten mål", ["request-publish", "--tenant", T, "--version", VERSION], /NØYAKTIG én av --out/],
+    ["request-publish med --confirm (skriver ingenting)", ["request-publish", "--tenant", T, "--version", VERSION, "--stdout", "--confirm", T], /ukjent flagg/],
+    ["eval-register uten kilde", ["eval-register", "--tenant", T, "--version", VERSION], /NØYAKTIG én av --file/],
+    ["eval-register med --quarantine", ["eval-register", "--tenant", T, "--version", VERSION, "--stdin", "--quarantine", "a=b"], /ukjent flagg/],
+    ["record-check uten utfall", ["record-check", "--tenant", T, "--version", VERSION], /--outcome er påkrevd/],
+    ["record-check med ukjent utfall", ["record-check", "--tenant", T, "--version", VERSION, "--outcome", "ok"], /--outcome må være en av verified, failed, source_changed/],
+    ["record-check med utfall i store bokstaver", ["record-check", "--tenant", T, "--version", VERSION, "--outcome", "VERIFIED"], /--outcome må være/],
+    ["recall uten årsak", ["recall", "--tenant", T, "--version", VERSION], /--reason er påkrevd/],
+    ["recall med ukjent årsak", ["recall", "--tenant", T, "--version", VERSION, "--reason", "fordi"], /--reason må være en av/],
+    ["route uten risikoklasse", ["route", "--tenant", T, "--domain", "tax"], /--risk-class er påkrevd/],
+    ["route med ukjent risikoklasse", ["route", "--tenant", T, "--risk-class", "critical"], /--risk-class må være en av low, medium, high/],
+    ["route med ukjent output-scope", ["route", "--tenant", T, "--risk-class", "low", "--output-scope", "alle"], /--output-scope må være/],
+    ["route med ugyldig person-id", ["route", "--tenant", T, "--risk-class", "low", "--person", "a b"], /--person må være/],
+    ["route med domene som er en sti", ["route", "--tenant", T, "--risk-class", "low", "--domain", "../x"], /--domain må være/],
+    ["route med jurisdiksjon med nulltegn", ["route", "--tenant", T, "--risk-class", "low", "--jurisdiction", `NO${NUL}`], /--jurisdiction må være/],
+    ["route med for mange domener", ["route", "--tenant", T, "--risk-class", "low", ...Array.from({ length: MAX_ROUTE_VALUES + 1 }, (_, i) => ["--domain", `d${i}`]).flat()], /høyst 20 --domain/],
+    ["route med --confirm", ["route", "--tenant", T, "--risk-class", "low", "--confirm", T], /ukjent flagg/],
+    ["--domain hører ikke til recall", ["recall", "--tenant", T, "--version", VERSION, "--reason", "factual_defect", "--domain", "tax"], /ukjent flagg/],
     ["stor bokstav i kommandoen", ["STATUS", "--tenant", T], /ukjent kommando/],
     ["--tenant mangler", ["status"], /--tenant er påkrevd/],
     ["--tenant uten verdi", ["status", "--tenant"], /mangler verdi/],
@@ -174,6 +203,20 @@ describe("A: argumentene (lukket, streng, ingen skjønn)", () => {
   });
 });
 
+/** De skrivende kommandoene i del b (dry-run og bekreftet), for flagg-matrisen. */
+const WRITING_CASES: string[][] = [
+  ["eval-register", "--tenant", T, "--version", VERSION, "--stdin"],
+  ["eval-register", "--tenant", T, "--version", VERSION, "--stdin", "--confirm", T],
+  ["request-publish", "--tenant", T, "--version", VERSION, "--stdout"],
+  ["request-publish", "--tenant", T, "--version", VERSION, "--out", "/data/req.json"],
+  ["publish", "--tenant", T, "--version", VERSION, "--approval-stdin"],
+  ["publish", "--tenant", T, "--version", VERSION, "--approval-file", "/data/a.json", "--confirm", T],
+  ["record-check", "--tenant", T, "--version", VERSION, "--outcome", "verified"],
+  ["record-check", "--tenant", T, "--version", VERSION, "--outcome", "failed", "--confirm", T],
+  ["recall", "--tenant", T, "--version", VERSION, "--reason", "factual_defect"],
+  ["recall", "--tenant", T, "--version", VERSION, "--reason", "factual_defect", "--confirm", T]
+];
+
 describe("B: bruksfeil, flagg og input avgjøres FØR databasen (giftpoolen berøres aldri)", () => {
   it("bruksfeil gir exit 2 med bruksteksten, uavhengig av flagget, uten å lese input eller røre databasen", async () => {
     for (const env of [{}, { JARVIS_EXPERTISE: "true" }, { JARVIS_EXPERTISE: "false" }, { JARVIS_EXPERTISE: "TRUE" }]) {
@@ -195,7 +238,7 @@ describe("B: bruksfeil, flagg og input avgjøres FØR databasen (giftpoolen ber�
       expect(h.touches()).toBe(0);
     }
     for (const value of invalid) {
-      for (const argv of [["status", "--tenant", T], ["list", "--tenant", T], ["verify", "--tenant", T], ["import", "--tenant", T, "--stdin"], ["export", "--tenant", T, "--version", VERSION, "--stdout"]]) {
+      for (const argv of [["status", "--tenant", T], ["list", "--tenant", T], ["verify", "--tenant", T], ["import", "--tenant", T, "--stdin"], ["export", "--tenant", T, "--version", VERSION, "--stdout"], ...WRITING_CASES, ["route", "--tenant", T, "--risk-class", "low"]]) {
         const h = harness({ env: { JARVIS_EXPERTISE: value }, stdin: "{}" });
         expect(await run(argv, h), `${JSON.stringify(value)} ${argv[0]}`).toBe(2);
         expect(h.err.join("\n")).toContain("JARVIS_EXPERTISE har en ugyldig verdi");
@@ -216,14 +259,15 @@ describe("B: bruksfeil, flagg og input avgjøres FØR databasen (giftpoolen ber�
     expect(on.touches()).toBe(0);
   });
 
-  it("flagget AV: import og export nektes HELT (også som dry-run) med expertise_disabled, uten å lese input, åpne en fil eller røre databasen", async () => {
+  it("flagget AV: alle skrivende kommandoer nektes HELT (også som dry-run) med expertise_disabled, uten å lese input, åpne en fil eller røre databasen eller portene", async () => {
     const cases: string[][] = [
       ["import", "--tenant", T, "--stdin"],
       ["import", "--tenant", T, "--stdin", "--confirm", T],
       ["import", "--tenant", T, "--file", "/data/utkast.json", "--confirm", T],
       ["export", "--tenant", T, "--version", VERSION, "--stdout"],
       ["export", "--tenant", T, "--version", VERSION, "--stdout", "--confirm", T],
-      ["export", "--tenant", T, "--version", VERSION, "--out", "/data/p.json", "--confirm", T]
+      ["export", "--tenant", T, "--version", VERSION, "--out", "/data/p.json", "--confirm", T],
+      ...WRITING_CASES
     ];
     for (const env of [{}, { JARVIS_EXPERTISE: "" }, { JARVIS_EXPERTISE: "false" }]) {
       for (const argv of cases) {
@@ -319,6 +363,38 @@ describe("B: bruksfeil, flagg og input avgjøres FØR databasen (giftpoolen ber�
     const h = harness({ stdin: String.fromCharCode(0xfeff) + "ikke json" });
     expect(await run(["import", "--tenant", T, "--stdin"], h)).toBe(2);
     expect(h.err.join("\n")).toContain("ikke gyldig JSON");
+  });
+
+  it("eval-register og publish: dossieret og godkjenningen leses med hvert sitt faste tak, FØR databasen; ugyldig JSON, ikke-UTF-8 og uleselig fil gir exit 2 og innholdet gjengis aldri", async () => {
+    expect(MAX_SUBMISSION_BYTES).toBe(4_194_304);
+    expect(MAX_APPROVAL_BYTES).toBe(65_536);
+    const SECRETISH = "SYNTETISK-GODKJENNINGSTEKST-SOM-IKKE-SKAL-SKRIVES";
+    const evalArgs = ["eval-register", "--tenant", T, "--version", VERSION, "--stdin"];
+    const publishArgs = ["publish", "--tenant", T, "--version", VERSION, "--approval-stdin", "--confirm", T];
+    for (const [argv, cap, label] of [[evalArgs, 4_194_304, "eval-dossieret"], [publishArgs, 65_536, "godkjenningen"]] as const) {
+      let h = harness({ stdin: `{"a": ${SECRETISH} ,}` });
+      expect(await run([...argv], h), label).toBe(2);
+      expect(h.caps).toEqual({ readFile: [], readStdin: [cap] });
+      expect(h.err.join("\n")).toContain(`${label} er ikke gyldig JSON`);
+      expect(h.err.join("\n")).not.toContain(SECRETISH);
+      expect(h.touches()).toBe(0);
+      h = harness({ stdin: () => { throw new NotUtf8Error("not_utf8"); } });
+      expect(await run([...argv], h), label).toBe(2);
+      expect(h.err[0]).toMatch(/^avvist: invalid_input:(submission|approval)_not_utf8$/);
+      expect(h.touches()).toBe(0);
+      h = harness({ stdin: () => { throw new FileLimitError("stream_too_large"); } });
+      expect(await run([...argv], h), label).toBe(2);
+      expect(h.err.join("\n")).toContain(`kunne ikke lese ${label}`);
+      expect(h.err.join("\n")).toContain(`høyst ${cap} byte`);
+      expect(h.touches()).toBe(0);
+    }
+    let h = harness({ files: { "/a.json": "ikke json" } });
+    expect(await run(["publish", "--tenant", T, "--version", VERSION, "--approval-file", "/a.json"], h)).toBe(2);
+    expect(h.caps).toEqual({ readFile: [65_536], readStdin: [] });
+    h = harness({ files: {} });
+    expect(await run(["eval-register", "--tenant", T, "--version", VERSION, "--file", "/mangler.json"], h)).toBe(2);
+    expect(h.err.join("\n")).toContain("kunne ikke lese eval-dossieret");
+    expect(h.touches()).toBe(0);
   });
 });
 

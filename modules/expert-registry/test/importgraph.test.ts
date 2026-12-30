@@ -24,7 +24,7 @@ import {
 
 /**
  * WP-EX0b: IMPORTGRAF-VAKT (AST) og tripwires for ekspertregisteret. Samme metode som kapabilitetsregisterets (EV18): skrive-flaten (`./writer`) kan bare importeres av filene som listes under, lese-flaten har ingen skrivefunksjoner, `@jarvis/expertise` importeres
- * kun av adapteren, og delene som aldri kan avhenge av registeret (tool-gateway, policy, core, contracts, expertise, erasure) importerer det aldri. Registeret er DORMANT: den eneste inngangen er eier-CLI-en i `apps/api` (`expert-registry-{cli,main}.ts`),
+ * kun av adapteren, og delene som aldri kan avhenge av registeret (tool-gateway, policy, core, contracts, expertise, erasure) importerer det aldri. Registeret er DORMANT: den eneste inngangen er eier-CLI-en i `apps/api` (`expert-registry-{cli,main,wiring}.ts`),
  * og `server.ts`, `main.ts` og `worker-main.ts` nevner det ikke. En ny importør er en bevisst, synlig endring i listene under, aldri en stille import.
  *
  * Dette er TRIPWIRES, ikke en sikkerhetsgrense og ikke bevis. Vakten leser ferdig dekodede strengverdier fra syntakstreet (escape-sekvenser, og bokstavelige biter som er slått sammen med `+` eller står i en mal, er allerede én verdi), aldri rå kildetekst, og ALLE filer
@@ -33,10 +33,11 @@ import {
 
 /** De ENESTE filene utenfor pakken som får importere skrive-flaten (`@jarvis/expert-registry/writer`): eier-CLI-en. Ingen rute, ingen jobb, ingen modellverktøy. */
 const ALLOWED_WRITER_IMPORTERS: readonly string[] = ["apps/api/src/expert-registry-cli.ts"];
-/** De ENESTE filene utenfor pakken som får importere lese-flaten (`@jarvis/expert-registry`): CLI-en, prosessinngangen (flagg og klokke) og flytsuiten (ekte komposisjon mot Postgres). */
+/** De ENESTE filene utenfor pakken som får importere lese-flaten (`@jarvis/expert-registry`): CLI-en, prosessinngangen (flagg og klokke), portene bak evidens og publisering (kun typer) og flytsuiten (ekte komposisjon mot Postgres). */
 const ALLOWED_READER_IMPORTERS: readonly string[] = [
   "apps/api/src/expert-registry-cli.ts",
   "apps/api/src/expert-registry-main.ts",
+  "apps/api/src/expert-registry-wiring.ts",
   "apps/api/test/wpex0b-expert-registry-flow.test.ts"
 ];
 /** Filene utenfor pakken som får importere pakkens test-støtte (`test/support/*`): flytsuiten gjenbruker harnessen (samme mønster som øvrige flyttester i `apps/api/test`). */
@@ -137,7 +138,7 @@ describe("pakkens inngangspunkter", () => {
 
   it("lese-flatens kjøretidsnavn er nøyaktig den kjente listen (en ny eksport er en synlig endring her)", () => {
     const known = [
-      "EXPERTISE_FLAG_NAME", "GENESIS_HASH", "PACK_SCOPES", "PgScopeResolver", "REGISTRY_ERROR_CODES", "RegistryError", "TRANSITION_CHAIN_DOMAIN",
+      "EXPERTISE_FLAG_NAME", "FRESHNESS_OUTCOMES", "GENESIS_HASH", "PACK_SCOPES", "PgScopeResolver", "RECALL_REASONS", "REGISTRY_ERROR_CODES", "RISK_CLASSES", "RegistryError", "TRANSITION_CHAIN_DOMAIN",
       "buildCatalog", "companyRefOf", "exportVersion", "firstBrokenSeq", "freshnessSnapshotOf", "isPackScope", "isRegistryError", "listExperts", "onlyTenant", "parseExpertiseFlag",
       "previewRoute", "registryStatus", "showVersion", "stateOf", "systemClock", "tenantKnown", "transitionEntryHash", "verifyRegistry"
     ];

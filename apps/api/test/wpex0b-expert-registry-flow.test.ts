@@ -15,6 +15,7 @@ import { LocalHashEmbedding } from "@jarvis/memory";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { runExpertRegistryCli, type ExpertRegistryContext } from "../src/expert-registry-cli.ts";
 import { openNewFile, readRegularFile, readStreamCapped } from "../src/expert-registry-io.ts";
+import { expertRegistryPorts } from "../src/expert-registry-wiring.ts";
 import { compiled } from "../../../modules/expert-registry/test/support/compile.ts";
 import { seedTenants } from "../../../modules/expert-registry/test/support/db.ts";
 import { GLOBAL_SCOPE, claim, companyScope, draftPack, empireScope, licensedSource, privateScope, sha, type Raw } from "../../../modules/expert-registry/test/support/fixtures.ts";
@@ -94,6 +95,8 @@ async function cli(argv: readonly string[], over: { env?: Record<string, string 
     pool: over.pool ?? h.db.appPool,
     env: over.env ?? { JARVIS_EXPERTISE: "true" },
     clock: fixedClock,
+    // de ekte portene (repoets konstitusjon er usignert, og ingen flyt i denne filen publiserer)
+    ports: expertRegistryPorts({ pool: over.pool ?? h.db.appPool, env: over.env ?? {}, owner_person_id: P_A, clock: fixedClock }),
     io: { out: (line) => out.push(line), err: (line) => err.push(line), raw: (text) => raw.push(text) },
     readFile: readRegularFile,
     readStdin: (maxBytes) => readStreamCapped(Readable.from([over.stdin ?? ""]), maxBytes),
@@ -160,7 +163,7 @@ describe("ex.registry.import_verify: status, import (dry-run og bekreftet), list
     expect(r.out).toContain("JARVIS_EXPERTISE: på");
     expect(r.out).toContain("  migrasjon 190: kjørt");
     expect(r.out).toContain("  eksperter: 0   versjoner: 0   overganger: 0");
-    expect(r.text).toContain("skrivende kommandoer (import, export): tillatt");
+    expect(r.text).toContain("skrivende kommandoer (import, export, eval-register, request-publish, publish, record-check, recall): tillatt");
     expect(r.text).toContain("kun denne CLI-en bruker registeret");
     expect(r.err).toEqual([]);
   });
@@ -555,7 +558,7 @@ describe("ex.registry.flag_off: flagget AV gir null skriving og null lesing for 
     const status = await cli(["status", "--tenant", T_A], { env });
     expect(status.code, status.text).toBe(0);
     expect(status.out).toContain("JARVIS_EXPERTISE: av");
-    expect(status.text).toContain("skrivende kommandoer (import, export): avslått (JARVIS_EXPERTISE er av)");
+    expect(status.text).toContain("skrivende kommandoer (import, export, eval-register, request-publish, publish, record-check, recall): avslått (JARVIS_EXPERTISE er av)");
     const list = await cli(["list", "--tenant", T_A], { env });
     expect(list.code, list.text).toBe(0);
     expect(list.out).toContain("JARVIS_EXPERTISE: av");

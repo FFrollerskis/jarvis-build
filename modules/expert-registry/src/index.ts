@@ -16,15 +16,15 @@ export type { ConstitutionCheck, ConstitutionGatePort, ModelCatalogPort, Publica
 
 export { PgScopeResolver, companyRefOf } from "./scope-resolver.ts";
 
-export { TRANSITION_CHAIN_DOMAIN, GENESIS_HASH, firstBrokenSeq, stateOf, transitionEntryHash } from "./chain.ts";
-export type { TransitionKind, VersionState } from "./chain.ts";
+export { FRESHNESS_OUTCOMES, TRANSITION_CHAIN_DOMAIN, GENESIS_HASH, firstBrokenSeq, stateOf, transitionEntryHash } from "./chain.ts";
+export type { FreshnessOutcome, TransitionKind, VersionState } from "./chain.ts";
 
 export { buildCatalog, exportVersion, freshnessSnapshotOf, listExperts, onlyTenant, previewRoute, registryStatus, showVersion, tenantKnown, verifyRegistry } from "./reader.ts";
 export type {
   CatalogResult, ExpertSummary, ExpertVerification, ExportOptions, ExportResult, IntegrityProblem, PreviewRouteDeps, PreviewRouteRequest, RegistryReadDeps, RegistryStatus, RoutePreview, TransitionSummary, VerifyResult, VersionDetail, VersionSummary
 } from "./reader.ts";
 
-export { PACK_SCOPES, isPackScope } from "./expertise-adapter.ts";
-export type { AudienceRefsInput, CatalogEntry, ExcludedItem, ExpertPack, PackScope } from "./expertise-adapter.ts";
+export { PACK_SCOPES, RECALL_REASONS, RISK_CLASSES, isPackScope } from "./expertise-adapter.ts";
+export type { AudienceRefsInput, CatalogEntry, ExcludedItem, ExpertPack, PackScope, RecallReason, RouteDecision } from "./expertise-adapter.ts";
 
 export type { ActorInput } from "./validate.ts";

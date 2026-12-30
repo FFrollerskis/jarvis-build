@@ -1,10 +1,14 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
+import type { ApprovalRequestV2, JsonValue } from "@jarvis/contracts";
 import {
-  EXPERTISE_FLAG_NAME, PACK_SCOPES, PgScopeResolver, exportVersion, isPackScope, isRegistryError, listExperts, parseExpertiseFlag, registryStatus, showVersion, tenantKnown, verifyRegistry,
-  type ExpertSummary, type ExportResult, type PackScope, type RegistryClock, type RegistryReadDeps, type VerifyResult, type VersionDetail
+  EXPERTISE_FLAG_NAME, FRESHNESS_OUTCOMES, PACK_SCOPES, PgScopeResolver, RECALL_REASONS, RISK_CLASSES, exportVersion, isPackScope, isRegistryError, listExperts, parseExpertiseFlag, previewRoute, registryStatus, showVersion, tenantKnown, verifyRegistry,
+  type ConstitutionGatePort, type ExpertSummary, type ExportResult, type ModelCatalogPort, type PackScope, type PublicationAuthorityPort, type PublicationRequest, type RegistryClock, type RegistryReadDeps, type RoutePreview, type VerifyResult, type VersionDetail
 } from "@jarvis/expert-registry";
-import { MAX_PACK_BYTES, quarantineRawText, registerVersion, type QuarantinedText, type RegisterResult, type RegistrationPlan } from "@jarvis/expert-registry/writer";
+import {
+  MAX_PACK_BYTES, preparePublication, publishVersion, quarantineRawText, recallVersion, recordFreshnessCheck, registerEvalDossier, registerVersion,
+  type EvalPlan, type PublicationPlan, type PublishDeps, type QuarantinedText, type RecallVersionResult, type RegisterResult, type RegistrationPlan
+} from "@jarvis/expert-registry/writer";
 import { terminalSafe } from "./device-trust-cli.ts";
 
 /**
@@ -19,11 +23,19 @@ import { terminalSafe } from "./device-trust-cli.ts";
  *   verify  --tenant <id> [--expert <id>]                                                                  les: kjeden (to uavhengige implementasjoner) og tekst, id, kolonner og projeksjoner for hver versjon
  *   import  --tenant <id> (--file <sti> | --stdin) [--quarantine <kilde-id>=<sti>]... [--confirm <tenant_id>]    registrerer et utkast som KANDIDAT (publiseres aldri her; registeret kompilerer selv)
  *   export  --tenant <id> --version <exv1_...> (--out <sti> | --stdout) [--audience <scope>] [--confirm <tenant_id>]   rettighetsfiltrert utlevering (en kilde uten eksportrett mangler); en bekreftet eksport revisjonsføres
+ *   eval-register  --tenant <id> --version <exv1_...> (--file <sti> | --stdin) [--confirm <tenant_id>]     registrerer et eval-dossier (med innholdshash per oppgave) og portens utfall for versjonen
+ *   request-publish --tenant <id> --version <exv1_...> (--out <sti> | --stdout)                           skriver det enheten skal signere (v2-godkjenning); skriver ingenting i registeret
+ *   publish --tenant <id> --version <exv1_...> (--approval-file <sti> | --approval-stdin) [--confirm <tenant_id>]   publiserer; ALLTID en signert v2-godkjenning (uten --confirm: kontroller uten godkjenningen forbrukes)
+ *   record-check --tenant <id> --version <exv1_...> --outcome verified|failed|source_changed [--confirm <tenant_id>]  eierregistrert ferskhetskontroll
+ *   recall  --tenant <id> --version <exv1_...> --reason <årsak> [--confirm <tenant_id>]                   endelig tilbakekalling (stramming: ingen signatur)
+ *   route   --tenant <id> --risk-class low|medium|high --domain <d>... [--jurisdiction <j>]... [--person <id>] [--output-scope <scope>]   les: hva ruteren ville valgt (kun id-er og avslagskoder)
  *
  * Sikkerhet:
- *  - `import` og `export` er en DRY-RUN uten `--confirm`; `--confirm` må være NØYAKTIG tenant-id-en (kontrolleres FØR noe leses eller skrives). Ukjente flagg og duplikater avvises (unntatt `--quarantine`, som kan gjentas høyst ti ganger med ulike kilde-id-er).
- *  - FLAGGET `JARVIS_EXPERTISE` leses KUN her (aldri i api eller worker): `true` = på; usatt, tom eller `false` = av; alt annet = ugyldig og nektes (exit 2, aldri en stille av/på). AV: `import` og `export` nektes HELT (også som dry-run) med
- *    `expertise_disabled` uten noen databasetilgang; lesekommandoene virker og sier at flagget er av.
+ *  - `import`, `export`, `eval-register`, `publish`, `record-check` og `recall` er en DRY-RUN uten `--confirm`; `--confirm` må være NØYAKTIG tenant-id-en (kontrolleres FØR noe leses eller skrives). Ukjente flagg og duplikater avvises (unntatt `--quarantine`,
+ *    høyst ti ganger med ulike kilde-id-er, og `--domain`/`--jurisdiction`, høyst tjue ganger).
+ *  - FLAGGET `JARVIS_EXPERTISE` leses KUN her (aldri i api eller worker): `true` = på; usatt, tom eller `false` = av; alt annet = ugyldig og nektes (exit 2, aldri en stille av/på). AV: alle skrivende kommandoer (import, export, eval-register, request-publish,
+ *    publish, record-check, recall) nektes HELT (også som dry-run) med `expertise_disabled` uten noen databasetilgang; lesekommandoene (status, list, show, verify, route) virker og sier at flagget er av.
+ *  - PUBLISERING: konstitusjonen verifiseres ferskt, og godkjenningen forbrukes av MC-7s egne deler (se `expert-registry-wiring.ts`); ingen HTTP-rute, ingen modellverktøy og ingen jobb kan publisere.
  *  - Pakketekst er ubetrodd DATA: den skrives aldri ut (ingen claim-tekst, ingen utdrag), aldri i en feilmelding og aldri i en revisjon. Funn av hemmeligheter gjengis aldri (ikke engang type eller sti). En feil som ikke er en lukket registerfeil skrives
  *    kun som navn og kode, aldri som databasens eller systemets tekst.
  *  - UTSKRIFT: alt som skrives går gjennom `terminalSafe` (MC-4a: styre-, retnings- og usynlige tegn vises som kodepunkt). Unntaket er den eksporterte pakken (maskinlesbar JSON): den gjøres terminalsikker med JSON-escape (samme verdi, gyldig JSON), og i
@@ -48,6 +60,19 @@ export interface NewFileHandle {
   abort(): void;
 }
 
+/** Det enheten skal signere for en publisering: forespørselen (hashene og policyversjonen) og parametrene digesten tas over. Dette er ikke en godkjenning og gir ingen rettighet. */
+export type SigningRequest = ApprovalRequestV2 & { readonly parameters: Readonly<Record<string, JsonValue>> };
+export type SigningRequestResult = { readonly ok: true; readonly request: SigningRequest } | { readonly ok: false; readonly code: string };
+
+/** Del b: portene bak eval-evidens og publisering. Produksjonen bygger dem i `expert-registry-wiring.ts`; det finnes ingen standard her (en manglende port er en kompileringsfeil). */
+export interface ExpertRegistryPorts {
+  readonly constitution: ConstitutionGatePort;
+  readonly models: ModelCatalogPort;
+  readonly authority: PublicationAuthorityPort;
+  /** Samme policy, fakta og parametre som `authority` verifiserer mot. */
+  signingRequest(publication: PublicationRequest): Promise<SigningRequestResult>;
+}
+
 export interface ExpertRegistryContext {
   /** Den konfigurerte eieren: aktøren i revisjon og på radene. */
   readonly owner: { readonly owner_person_id: string };
@@ -56,6 +81,7 @@ export interface ExpertRegistryContext {
   /** Miljøet CLI-en leser flagget fra (`process.env` i prosessen). */
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly clock: RegistryClock;
+  readonly ports: ExpertRegistryPorts;
   readonly io: ExpertRegistryIo;
   /** Leser en vanlig fil på høyst `maxBytes` byte (kaster ellers). */
   readFile(path: string, maxBytes: number): string;
@@ -67,16 +93,20 @@ export interface ExpertRegistryContext {
 
 export class ExpertRegistryUsageError extends Error {}
 
-export type ExpertRegistryCommand = "status" | "list" | "show" | "verify" | "import" | "export";
+export type ExpertRegistryCommand = "status" | "list" | "show" | "verify" | "import" | "export" | "eval-register" | "request-publish" | "publish" | "record-check" | "recall" | "route";
 
-const COMMANDS: readonly ExpertRegistryCommand[] = ["status", "list", "show", "verify", "import", "export"];
-/** Kommandoene som skriver eller utleverer med revisjonsrad: nektes HELT når flagget er av (også som dry-run). */
-const WRITING: ReadonlySet<ExpertRegistryCommand> = new Set<ExpertRegistryCommand>(["import", "export"]);
+const COMMANDS: readonly ExpertRegistryCommand[] = ["status", "list", "show", "verify", "import", "export", "eval-register", "request-publish", "publish", "record-check", "recall", "route"];
+/** Kommandoene som skriver, utleverer med revisjonsrad eller forbereder en publisering: nektes HELT når flagget er av (også som dry-run). */
+const WRITING: ReadonlySet<ExpertRegistryCommand> = new Set<ExpertRegistryCommand>(["import", "export", "eval-register", "request-publish", "publish", "record-check", "recall"]);
 
 /** Et utkast kan være pent formatert og dermed større enn sin kanoniske form; selve pakketaket (`pack_too_large`) gjelder den kanoniske teksten. */
 export const MAX_DRAFT_BYTES = 2 * MAX_PACK_BYTES;
 export const MAX_QUARANTINE_BYTES = 4_194_304;
 export const MAX_QUARANTINE_SOURCES = 10;
+/** Et eval-dossier (registeret lagrer høyst 1 MiB kanonisk konvolutt) og en signert godkjenning. */
+export const MAX_SUBMISSION_BYTES = 4_194_304;
+export const MAX_APPROVAL_BYTES = 65_536;
+export const MAX_ROUTE_VALUES = 20;
 const MAX_PATH_CHARS = 4096;
 
 interface Spec {
@@ -94,7 +124,13 @@ const SPECS: Readonly<Record<ExpertRegistryCommand, Spec>> = {
   show: { flags: ["tenant", "version"], required: ["tenant", "version"] },
   verify: { flags: ["tenant", "expert"], required: ["tenant"] },
   import: { flags: ["tenant", "file", "confirm"], required: ["tenant"], switches: ["stdin"], repeatable: ["quarantine"] },
-  export: { flags: ["tenant", "version", "out", "audience", "confirm"], required: ["tenant", "version"], switches: ["stdout"] }
+  export: { flags: ["tenant", "version", "out", "audience", "confirm"], required: ["tenant", "version"], switches: ["stdout"] },
+  "eval-register": { flags: ["tenant", "version", "file", "confirm"], required: ["tenant", "version"], switches: ["stdin"] },
+  "request-publish": { flags: ["tenant", "version", "out"], required: ["tenant", "version"], switches: ["stdout"] },
+  publish: { flags: ["tenant", "version", "approval-file", "confirm"], required: ["tenant", "version"], switches: ["approval-stdin"] },
+  "record-check": { flags: ["tenant", "version", "outcome", "confirm"], required: ["tenant", "version", "outcome"] },
+  recall: { flags: ["tenant", "version", "reason", "confirm"], required: ["tenant", "version", "reason"] },
+  route: { flags: ["tenant", "person", "risk-class", "output-scope"], required: ["tenant", "risk-class"], repeatable: ["domain", "jurisdiction"] }
 };
 
 export interface ExpertRegistryArgs {
@@ -109,12 +145,24 @@ export interface ExpertRegistryArgs {
   readonly stdout: boolean;
   readonly audience: PackScope | null;
   readonly confirm: string | null;
+  readonly approvalFile: string | null;
+  readonly approvalStdin: boolean;
+  readonly outcome: string | null;
+  readonly reason: string | null;
+  readonly person: string | null;
+  readonly riskClass: (typeof RISK_CLASSES)[number] | null;
+  readonly outputScope: PackScope | null;
+  readonly domains: readonly string[];
+  readonly jurisdictions: readonly string[];
 }
 
 const TENANT_PATTERN = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 const VERSION_PATTERN = /^exv1_[a-f0-9]{64}$/;
 const EXPERT_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,79}$/;
 const QUARANTINE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/;
+const PERSON_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/;
+/** Kun en grov form for rute-verdiene (ruteren validerer dem strengt og nekter ugyldige lukket). */
+const ROUTE_VALUE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 const NUL = String.fromCharCode(0);
 
 const usage = (message: string): ExpertRegistryUsageError => new ExpertRegistryUsageError(message);
@@ -149,7 +197,7 @@ export function parseExpertRegistryArgs(argv: readonly string[]): ExpertRegistry
   const spec = SPECS[name];
   const values = new Map<string, string>();
   const switches = new Set<string>();
-  const repeated: string[] = [];
+  const repeated = new Map<string, string[]>();
   for (let i = 0; i < rest.length; i += 1) {
     const token = rest[i] as string;
     if (!token.startsWith("--")) throw usage(`uventet argument «${token.slice(0, 40)}»`);
@@ -166,7 +214,7 @@ export function parseExpertRegistryArgs(argv: readonly string[]): ExpertRegistry
     }
     const value = rest[i + 1];
     if (value === undefined || value.startsWith("--")) throw usage(`--${key} mangler verdi`);
-    if (isRepeatable) repeated.push(value);
+    if (isRepeatable) repeated.set(key, [...(repeated.get(key) ?? []), value]);
     else {
       if (values.has(key)) throw usage(`--${key} er oppgitt flere ganger`);
       values.set(key, value);
@@ -188,17 +236,41 @@ export function parseExpertRegistryArgs(argv: readonly string[]): ExpertRegistry
   if (out !== null) assertPath("--out", out);
   const stdin = switches.has("stdin");
   const stdout = switches.has("stdout");
-  if (name === "import" && stdin === (file !== null)) throw usage("oppgi NØYAKTIG én av --file <sti> og --stdin");
-  if (name === "export" && stdout === (out !== null)) throw usage("oppgi NØYAKTIG én av --out <sti> og --stdout");
-  const quarantine = parseQuarantine(repeated);
+  if ((name === "import" || name === "eval-register") && stdin === (file !== null)) throw usage("oppgi NØYAKTIG én av --file <sti> og --stdin");
+  if ((name === "export" || name === "request-publish") && stdout === (out !== null)) throw usage("oppgi NØYAKTIG én av --out <sti> og --stdout");
+  const approvalFile = values.get("approval-file") ?? null;
+  if (approvalFile !== null) assertPath("--approval-file", approvalFile);
+  const approvalStdin = switches.has("approval-stdin");
+  if (name === "publish" && approvalStdin === (approvalFile !== null)) throw usage("oppgi NØYAKTIG én av --approval-file <sti> og --approval-stdin");
+  const quarantine = parseQuarantine(repeated.get("quarantine") ?? []);
   const audienceRaw = values.get("audience") ?? null;
   if (audienceRaw !== null && !isPackScope(audienceRaw)) throw usage(`--audience må være en av ${PACK_SCOPES.join(", ")}`);
+  const outcome = values.get("outcome") ?? null;
+  if (outcome !== null && !(FRESHNESS_OUTCOMES as readonly string[]).includes(outcome)) throw usage(`--outcome må være en av ${FRESHNESS_OUTCOMES.join(", ")}`);
+  const reason = values.get("reason") ?? null;
+  if (reason !== null && !(RECALL_REASONS as readonly string[]).includes(reason)) throw usage(`--reason må være en av ${RECALL_REASONS.join(", ")}`);
+  const person = values.get("person") ?? null;
+  if (person !== null && !PERSON_PATTERN.test(person)) throw usage("--person må være en person-id (a-z, A-Z, 0-9, punktum, bindestrek og understrek; høyst 96 tegn)");
+  const riskRaw = values.get("risk-class") ?? null;
+  const riskClass = riskRaw === null ? null : RISK_CLASSES.find((r) => r === riskRaw) ?? null;
+  if (riskRaw !== null && riskClass === null) throw usage(`--risk-class må være en av ${RISK_CLASSES.join(", ")}`);
+  const scopeRaw = values.get("output-scope") ?? null;
+  if (scopeRaw !== null && !isPackScope(scopeRaw)) throw usage(`--output-scope må være en av ${PACK_SCOPES.join(", ")}`);
+  const routeValues = (flag: "domain" | "jurisdiction"): string[] => {
+    const list = repeated.get(flag) ?? [];
+    if (list.length > MAX_ROUTE_VALUES) throw usage(`høyst ${MAX_ROUTE_VALUES} --${flag}`);
+    if (list.some((value) => !ROUTE_VALUE_PATTERN.test(value))) throw usage(`--${flag} må være en kort verdi av bokstaver, tall, punktum, bindestrek og understrek`);
+    return list;
+  };
   const confirm = values.get("confirm") ?? null;
   if (confirm !== null && confirm !== tenant) throw usage(`--confirm må være NØYAKTIG tenant-id-en (${tenant})`);
-  return { command: name, tenant, version, expert, file, stdin, quarantine, out, stdout, audience: audienceRaw, confirm };
+  return {
+    command: name, tenant, version, expert, file, stdin, quarantine, out, stdout, audience: audienceRaw, confirm,
+    approvalFile, approvalStdin, outcome, reason, person, riskClass, outputScope: scopeRaw, domains: routeValues("domain"), jurisdictions: routeValues("jurisdiction")
+  };
 }
 
-const USAGE = `bruk: expert-registry-main.ts <${COMMANDS.join("|")}> --tenant <id> ... (import og export er dry-run uten --confirm <tenant-id> og krever ${EXPERTISE_FLAG_NAME}=true; se docs/runbooks/WPEX0B_EXPERT_REGISTRY.md)`;
+const USAGE = `bruk: expert-registry-main.ts <${COMMANDS.join("|")}> --tenant <id> ... (skrivende kommandoer krever ${EXPERTISE_FLAG_NAME}=true og, unntatt request-publish, er en dry-run uten --confirm <tenant-id>; se docs/runbooks/WPEX0B_EXPERT_REGISTRY.md)`;
 
 /** Pakker `io` slik at HVER linje går gjennom `terminalSafe` (MC-4a); kun `raw` (den eksporterte pakkens JSON) går urørt videre, og er allerede gjort terminalsikker av `jsonTerminalSafe`. */
 export function guardedIo(io: ExpertRegistryIo): ExpertRegistryIo {
@@ -290,12 +362,76 @@ export function describeExport(result: Pick<ExportResult, "version_id" | "state"
   ];
 }
 
+export function describeEvalPlan(plan: EvalPlan): string[] {
+  return [
+    `  ekspert: ${plan.expert_id}   versjon: ${plan.version_id}   risikoklasse: ${plan.risk_class}`,
+    `  dossier: ${plan.eval_id}   avtrykk: ${plan.envelope_digest}`,
+    `  suiter: ${plan.suite_count}   oppgaver: ${plan.task_count}`,
+    `  eval-port: ${plan.gate_ok ? "bestått" : `IKKE bestått (publisering nektes): ${plan.gate_codes.join(", ")}`}`
+  ];
+}
+
+export function describePublication(plan: PublicationPlan): string[] {
+  return [
+    `  ekspert: ${plan.expert_id}   versjon: ${plan.version_id}   målscope: ${plan.target_scope}`,
+    `  domene: ${plan.domain}   risikoklasse: ${plan.risk_class}   fagfamilie: ${plan.family ?? "-"}`,
+    `  dossier-avtrykk: ${plan.dossier_digest}`,
+    `  konstitusjon: versjon ${plan.constitution_version}   avtrykk: ${plan.constitution_digest}`
+  ];
+}
+
+export function describeRecall(result: Extract<RecallVersionResult, { outcome: "recalled" | "would_recall" }>): string[] {
+  return [
+    `  ekspert: ${result.expert_id}   versjon: ${result.version_id}   årsak: ${result.reason}`,
+    `  berørte bruk: ${result.impact_count}   anbefalte gjennomganger: ${result.review_tasks}   planavtrykk: ${result.plan_digest}`,
+    ...result.warnings.map((warning) => `  varsel: ${warning}`)
+  ];
+}
+
+/** Ruterens valg for en person: KUN id-er og avslagskoder (aldri pakketekst, aldri kildenavn). */
+export function describeRoute(decision: RoutePreview): string[] {
+  const lines: string[] = [];
+  if (decision.refusal !== null) lines.push(`  oppgaven nektes: ${decision.refusal}`);
+  lines.push(`  valgt: ${decision.selected.length}`);
+  for (const s of decision.selected) {
+    lines.push(`    ${s.expert_id}  ${s.version_id}   domene: ${s.domain}   scope: ${s.scope_kind}   risiko: ${s.risk_class}${s.visible_warnings.length === 0 ? "" : `   varsler: ${s.visible_warnings.join(",")}`}`);
+  }
+  lines.push(`  avvist: ${decision.rejected.length}`);
+  for (const r of decision.rejected) lines.push(`    ${r.expert_id}  ${r.version_id}   primær: ${r.primary}   koder: ${r.codes.join(",")}`);
+  if (decision.uncovered_domains.length > 0) lines.push(`  udekkede domener: ${decision.uncovered_domains.join(", ")}`);
+  if (decision.uncovered_jurisdictions.length > 0) lines.push(`  udekkede jurisdiksjoner: ${decision.uncovered_jurisdictions.join(", ")}`);
+  for (const d of decision.dropped) lines.push(`  utelatt fra katalogen: ${d.expert_id} (${d.reason})`);
+  return lines;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Feil
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 const HINTS: Readonly<Record<string, string>> = {
-  expertise_disabled: `${EXPERTISE_FLAG_NAME} er av: import og export er avslått (også som dry-run). Ingenting er lest eller skrevet i databasen.`,
+  expertise_disabled: `${EXPERTISE_FLAG_NAME} er av: skrivende kommandoer er avslått (også som dry-run). Ingenting er lest eller skrevet i databasen.`,
+  dossier_invalid: "eval-dossieret er ugyldig (detaljen etter kolonet navngir feltet eller årsaken)",
+  dossier_missing: "det finnes ikke noe eval-dossier for versjonen: kjør eval-register først",
+  dossier_version_mismatch: "dossieret gjelder en annen versjon",
+  task_content_mismatch: "innholdshashene per oppgave stemmer ikke med suitene i dossieret",
+  ref_unresolvable: "en referanse i dossieret kan ikke bevises (user:-referanser må ha medlemskap i tenanten; professional: er eier-attestert; alt annet avvises)",
+  model_unregistered: "et modellfelt i dossieret står ikke i modellkatalogen",
+  suite_chain_dropped: "en tidligere akseptert eval-suite mangler i dossieret",
+  suite_chain_mismatch: "previous_accepted i dossieret stemmer ikke med registerets egen suite-kjede",
+  suite_chain_missing: "en suite med versjon over 1 krever en akseptert forgjenger i registeret",
+  suite_version_regressed: "suite-versjonen går ned mot den aksepterte",
+  suite_content_changed: "oppgaveinnholdet er endret uten ny suite-versjon",
+  constitution_not_verified: "konstitusjonen er ikke verifisert (signatur, festet nøkkel eller versjonsterskel): publisering er stengt til eieren har signert den (docs/runbooks/EV0_CONSTITUTION_SIGNING.md)",
+  target_scope_mismatch: "målscopet må være pakkens eget scope (utvidelse er en ny pakkeversjon)",
+  publication_rejected: "pakken består ikke publiseringsreglene (detaljen navngir den første regelen; alle er revisjonsført)",
+  eval_gate_failed: "eval-porten er ikke bestått (detaljen navngir den første bruddkoden)",
+  domain_unclassified: "høyrisiko-domenet står ikke i den lukkede fagfamiliekatalogen",
+  professional_review_required: "høy risiko i jus, skatt eller medisin krever en godkjent, uavhengig fagpersonvurdering (reviewer_kind professional) som også er den nyeste",
+  approval_nonce_unsupported: "godkjenningens nonce eller enhets-id har en form databasen ikke kan lagre: signer en ny (bokstav eller siffer først)",
+  authority_denied: "autoritetsporten avviste godkjenningen (detaljen navngir den lukkede årsaken)",
+  already_published: "versjonen er allerede publisert",
+  concurrent_write: "noe endret seg underveis; er godkjenningen allerede forbrukt, må en ny signeres (kjør request-publish på nytt)",
+  approval_replayed: "godkjenningen er allerede brukt: signer en ny",
   secret_in_pack: "utkastet ser ut til å inneholde en hemmelighet (funnet gjengis aldri, ikke engang type eller sti): fjern den og prøv igjen",
   compile_rejected: "kompileringen avviste utkastet (årsakene står under; ingen tekst fra utkastet gjengis)",
   invalid_input: "inndata er ugyldig og ble avvist før databasen ble rørt (detaljen etter kolonet navngir feltet eller årsaken; pack_not_utf8: utkastet er ikke gyldig UTF-8 tekst, lagre det som UTF-8 og prøv igjen)",
@@ -398,6 +534,12 @@ export async function runExpertRegistryCli(argv: readonly string[], rawCtx: Expe
       case "verify": return await verifyCommand(ctx, read, args, on);
       case "import": return await importCommand(ctx, read, args);
       case "export": return await exportCommand(ctx, read, args);
+      case "eval-register": return await evalRegisterCommand(ctx, read, args);
+      case "request-publish": return await requestPublishCommand(ctx, read, args);
+      case "publish": return await publishCommand(ctx, read, args);
+      case "record-check": return await recordCheckCommand(ctx, read, args);
+      case "recall": return await recallCommand(ctx, read, args);
+      case "route": return await routeCommand(ctx, read, args, on);
     }
   } catch (error) {
     return reportFailure(io, error);
@@ -433,7 +575,8 @@ async function statusCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps,
   }
   io.out("  migrasjon 190: kjørt");
   io.out(`  eksperter: ${status.counts.experts}   versjoner: ${status.counts.versions}   overganger: ${status.counts.transitions}`);
-  io.out(on ? "  skrivende kommandoer (import, export): tillatt" : `  skrivende kommandoer (import, export): avslått (${EXPERTISE_FLAG_NAME} er av)`);
+  const writing = [...WRITING].join(", ");
+  io.out(on ? `  skrivende kommandoer (${writing}): tillatt` : `  skrivende kommandoer (${writing}): avslått (${EXPERTISE_FLAG_NAME} er av)`);
   io.out("  MERK: kun denne CLI-en bruker registeret. api, worker og modellene leser det ikke (ingen rute, ingen verktøy, ingen jobb); flagget leses ikke utenfor CLI-en.");
   return 0;
 }
@@ -586,5 +729,181 @@ async function exportCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps,
   }
   say(`  Utført: pakken er utlevert ${args.stdout ? "til stdout" : "til filen"}. Revisjon: expertise.version_exported.`);
   say("");
+  return 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Del b: eval-evidens, publisering, ferskhet, tilbakekalling og tørrvalg
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+const actorOf = (ctx: ExpertRegistryContext): { readonly person_id: string; readonly source: string } => ({ person_id: ctx.owner.owner_person_id, source: "cli" });
+
+/** Et lukket nekt: `avvist: <kode>[:<detalj>]` med hint (exit 3). */
+function printDenied(io: ExpertRegistryIo, denied: { readonly code: string; readonly detail: string | null }): number {
+  io.err(`avvist: ${closed(denied.code, denied.detail)}`);
+  const hint = hintFor(denied.code, denied.detail);
+  if (hint !== undefined) io.err(`  ${hint}`);
+  return 3;
+}
+
+/** Leser en JSON-verdi fra fil eller stdin med hardt tak, FØR databasen: feil gir exit 2 og innholdet gjengis aldri. */
+async function readJson(
+  ctx: ExpertRegistryContext, source: { readonly file: string | null; readonly stdin: boolean }, maxBytes: number, detail: string, label: string
+): Promise<{ readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly code: number }> {
+  const { io } = ctx;
+  let text: string;
+  try {
+    text = source.stdin ? await ctx.readStdin(maxBytes) : ctx.readFile(source.file as string, maxBytes);
+  } catch (error) {
+    if (isNotUtf8(error)) return { ok: false, code: rejectInput(io, `${detail}_not_utf8`, `${label} er ikke gyldig UTF-8 tekst: lagre den som UTF-8 og prøv igjen`) };
+    io.err(`kunne ikke lese ${label} (finnes filen, er den en vanlig fil, og er den høyst ${maxBytes} byte?)`);
+    return { ok: false, code: 2 };
+  }
+  try {
+    return { ok: true, value: JSON.parse(stripBom(text)) as unknown };
+  } catch {
+    io.err(`${label} er ikke gyldig JSON`);
+    return { ok: false, code: 2 };
+  }
+}
+
+const publishDeps = (ctx: ExpertRegistryContext): PublishDeps => ({
+  pool: ctx.pool,
+  scopes: new PgScopeResolver(ctx.pool),
+  clock: ctx.clock,
+  models: ctx.ports.models,
+  constitution: ctx.ports.constitution,
+  authority: ctx.ports.authority
+});
+
+async function evalRegisterCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps, args: ExpertRegistryArgs): Promise<number> {
+  const { io } = ctx;
+  const confirmed = args.confirm !== null;
+  const input = await readJson(ctx, args, MAX_SUBMISSION_BYTES, "submission", "eval-dossieret");
+  if (!input.ok) return input.code;
+  const blocked = await preflight(ctx, read, args.tenant);
+  if (blocked !== null) return blocked;
+  const result = await registerEvalDossier(
+    { pool: ctx.pool, scopes: new PgScopeResolver(ctx.pool), clock: ctx.clock, models: ctx.ports.models },
+    { tenant_id: args.tenant, version_id: args.version as string, submission: input.value, ...actorOf(ctx), dry_run: !confirmed }
+  );
+  if (!result.ok) return printDenied(io, result);
+  io.out("");
+  io.out(`Eval-dossier for ${args.tenant}${confirmed ? "" : " (DRY-RUN)"}:`);
+  for (const line of describeEvalPlan(result.plan)) io.out(line);
+  if (result.outcome === "would_register") io.out(`  DRY-RUN: ingenting er skrevet. Kjør igjen med --confirm ${args.tenant} for å registrere evidensen.`);
+  else if (result.outcome === "registered") io.out("  Utført: dossieret er registrert. Revisjon: expertise.eval_registered.");
+  else io.out("  Allerede registrert: samme dossier, ingenting er endret og ingenting er skrevet.");
+  io.out("");
+  return 0;
+}
+
+async function requestPublishCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps, args: ExpertRegistryArgs): Promise<number> {
+  const { io } = ctx;
+  // `--stdout`: stdout er KUN forespørselen; alle menneskelinjer går til stderr
+  const say = args.stdout ? (line: string): void => io.err(line) : (line: string): void => io.out(line);
+  const blocked = await preflight(ctx, read, args.tenant);
+  if (blocked !== null) return blocked;
+  const prepared = await preparePublication(publishDeps(ctx), { tenant_id: args.tenant, version_id: args.version as string, ...actorOf(ctx) });
+  if (!prepared.ok) return printDenied(io, prepared);
+  const signing = await ctx.ports.signingRequest(prepared.publication);
+  if (!signing.ok) return printDenied(io, { code: "authority_denied", detail: signing.code });
+  const json = `${jsonTerminalSafe(JSON.stringify(signing.request, null, 2))}\n`;
+  if (args.out !== null) {
+    let file: NewFileHandle;
+    try {
+      file = ctx.openNewFile(args.out);
+    } catch {
+      io.err("kunne ikke opprette utfilen (finnes den allerede, eller mangler katalogen eller rettigheten?): skriver aldri over en fil");
+      return 2;
+    }
+    try {
+      file.write(json);
+    } catch {
+      file.abort();
+      io.err("kunne ikke skrive utfilen");
+      return 3;
+    }
+  } else {
+    io.raw(json);
+  }
+  say("");
+  say(`Publisering klargjort i ${args.tenant} (ingenting er skrevet i registeret, ingen godkjenning er gitt):`);
+  for (const line of describePublication(prepared.plan)) say(line);
+  say(`  policyversjon: ${signing.request.policy_version}   lengste levetid for godkjenningen: ${Math.floor(signing.request.max_ttl_ms / 1000)} s`);
+  if (signing.request.distinct_device_required) say("  MERK: policyen krever en andre enhet. CLI-en har ingen andre-enhetskilde, så publisering vil bli avslått (PARTIAL).");
+  say(`  Signer forespørselen på en registrert enhet, og kjør så: publish --tenant ${args.tenant} --version ${args.version as string} --approval-file <sti> --confirm ${args.tenant}`);
+  say("");
+  return 0;
+}
+
+async function publishCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps, args: ExpertRegistryArgs): Promise<number> {
+  const { io } = ctx;
+  const confirmed = args.confirm !== null;
+  const approval = await readJson(ctx, { file: args.approvalFile, stdin: args.approvalStdin }, MAX_APPROVAL_BYTES, "approval", "godkjenningen");
+  if (!approval.ok) return approval.code;
+  const blocked = await preflight(ctx, read, args.tenant);
+  if (blocked !== null) return blocked;
+  const result = await publishVersion(publishDeps(ctx), { tenant_id: args.tenant, version_id: args.version as string, approval: approval.value, ...actorOf(ctx), dry_run: !confirmed });
+  if (!result.ok) return printDenied(io, result);
+  io.out("");
+  io.out(`Publisering i ${args.tenant}${confirmed ? "" : " (DRY-RUN)"}:`);
+  for (const line of describePublication(result.plan)) io.out(line);
+  if (result.outcome === "published") io.out(`  Utført: versjonen er publisert (overgang #${result.seq}). Revisjon: expertise.version_published.`);
+  else io.out(`  DRY-RUN: reglene før autoritetsporten er bestått, men godkjenningen er IKKE kontrollert eller forbrukt og ingenting er skrevet. Kjør igjen med --confirm ${args.tenant}.`);
+  io.out("  MERK: publisering gjør IKKE versjonen fersk. For høy risiko må en kontroll registreres (record-check --outcome verified) før ruteren bruker den.");
+  io.out("");
+  return 0;
+}
+
+async function recordCheckCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps, args: ExpertRegistryArgs): Promise<number> {
+  const { io } = ctx;
+  const confirmed = args.confirm !== null;
+  const blocked = await preflight(ctx, read, args.tenant);
+  if (blocked !== null) return blocked;
+  const result = await recordFreshnessCheck({ pool: ctx.pool, clock: ctx.clock }, { tenant_id: args.tenant, version_id: args.version as string, outcome: args.outcome as string, ...actorOf(ctx), dry_run: !confirmed });
+  if (!result.ok) return printDenied(io, result);
+  io.out("");
+  io.out(`Ferskhetskontroll i ${args.tenant}${confirmed ? "" : " (DRY-RUN)"}:`);
+  io.out(`  ekspert: ${result.expert_id}   versjon: ${result.version_id}   utfall: ${result.freshness_outcome}`);
+  io.out(confirmed ? "  Utført: kontrollen er registrert. Revisjon: expertise.freshness_recorded." : `  DRY-RUN: ingenting er skrevet. Kjør igjen med --confirm ${args.tenant} for å registrere kontrollen.`);
+  io.out("");
+  return 0;
+}
+
+async function recallCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps, args: ExpertRegistryArgs): Promise<number> {
+  const { io } = ctx;
+  const confirmed = args.confirm !== null;
+  const blocked = await preflight(ctx, read, args.tenant);
+  if (blocked !== null) return blocked;
+  const result = await recallVersion({ pool: ctx.pool, clock: ctx.clock }, { tenant_id: args.tenant, version_id: args.version as string, reason: args.reason as string, ...actorOf(ctx), dry_run: !confirmed });
+  if (!result.ok) return printDenied(io, result);
+  io.out("");
+  io.out(`Tilbakekalling i ${args.tenant}${confirmed ? "" : " (DRY-RUN)"}:`);
+  if (result.outcome === "already_recalled") {
+    io.out(`  ekspert: ${result.expert_id}   versjon: ${result.version_id}`);
+    io.out("  Allerede tilbakekalt: ingenting er endret og ingenting er skrevet.");
+  } else {
+    for (const line of describeRecall(result)) io.out(line);
+    io.out(confirmed ? "  Utført: versjonen er tilbakekalt for godt. Revisjon: expertise.version_recalled." : `  DRY-RUN: ingenting er skrevet. Tilbakekalling kan ikke angres. Kjør igjen med --confirm ${args.tenant}.`);
+  }
+  io.out("");
+  return 0;
+}
+
+async function routeCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps, args: ExpertRegistryArgs, on: boolean): Promise<number> {
+  const { io } = ctx;
+  io.out(flagLine(on));
+  const blocked = await preflight(ctx, read, args.tenant);
+  if (blocked !== null) return blocked;
+  const person = args.person ?? ctx.owner.owner_person_id;
+  const outputScope = args.outputScope ?? "private";
+  const decision = await previewRoute(
+    { ...read, scopes: new PgScopeResolver(ctx.pool) },
+    // oppgave-id-en er en fast etikett (tørrvalget lagrer den ikke)
+    { tenant_id: args.tenant, person_id: person, output_scope: outputScope, task: { task_id: "cli-route", domains: args.domains, jurisdictions: args.jurisdictions, risk_class: args.riskClass } }
+  );
+  io.out(`Tørrvalg i ${args.tenant} for ${person} (output-scope ${outputScope}, risiko ${args.riskClass as string}); ingenting skrives og ingen pakketekst vises:`);
+  for (const line of describeRoute(decision)) io.out(line);
   return 0;
 }
