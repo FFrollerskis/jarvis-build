@@ -64,7 +64,7 @@
     { "file": "apps/voice-gateway/src/server.ts", "reason": "Holder en taleforbindelse i live med ping; ingen planlagt kjøring av forretningsarbeid." }
   ],
   "waivers": [
-    { "id": "incident-producers", "job": "incident-producers", "reason": "Ingen test kaller startApiIncidentProducers eller buildApiIncidentProducers: løkken og produsentene testes hver for seg, sammensetningen aldri.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31" },
+    { "id": "incident-producers", "job": "incident-producers", "reason": "Ingen test i standardsuiten kaller startApiIncidentProducers; flyten XX-02 (manuell) starter produsentene i full, men kontrollerer ingenting om dem.","owner_wp": "UNASSIGNED", "expires": "2027-03-31" },
     { "id": "device-registry-refresh", "job": "device-registry-refresh", "reason": "Tidtakeren kaller PgDeviceRegistry.refresh(), som er en tom bakoverkompatibel metode: det finnes ingen kjøring å bevise.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30" }
   ]
 }
