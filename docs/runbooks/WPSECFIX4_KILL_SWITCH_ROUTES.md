@@ -15,7 +15,7 @@ og kunnskapssynken i workeren (`knowledge-sync-runner`) hoppes over med bremsen 
 
 | Del | Kapabilitet | Status | Merknad |
 |---|---|---|---|
-| Register | `config/security/kill-switch-routes.json`: HVER skrive-rute (POST/PUT/PATCH/DELETE) og HVER planlagt kjøring i api-prosessen og i worker-containeren med nøyaktig én klasse | WIRED | 137 ruter, 52 jobber; leses og valideres ved oppstart (ugyldig/manglende fil stopper oppstarten: `kill_switch_register_invalid`) |
+| Register | `config/security/kill-switch-routes.json`: HVER skrive-rute (POST/PUT/PATCH/DELETE) og HVER planlagt kjøring i api-prosessen og i worker-containeren med nøyaktig én klasse | WIRED | 139 ruter, 54 jobber; leses og valideres ved oppstart (ugyldig/manglende fil stopper oppstarten: `kill_switch_register_invalid`) |
 | Rutebrems | `effect`-ruter avvises med 503 FØR noe skrives eller køes; `config`-ruter virker og bærer `kill_switch` i svaret; `stop`-ruter virker alltid | WIRED | `apps/api/src/kill-switch-brake.ts`, krokene i `apps/api/src/server.ts` (`resolveFromGrant` og dev-ruten `/worker/tick`) |
 | Fail closed | bryteren kan ikke leses (feil, ugyldig svar, intet svar innen fristen på 3 sekunder) eller er ikke koblet inn: `effect` nektes (`kill_switch_unreadable`), planlagte `effect`-kjøringer hoppes over | WIRED | tvil er alltid `effect`; en skrive-rute som mangler i registeret behandles som `effect`. Fristen (`BRAKE_READ_TIMEOUT_MS`) er en fast konstant uten miljøvariabel. Avslaget kommer etter lesefristen (3 s) pluss høyst revisjonsfristen (`BRAKE_AUDIT_DEADLINE_MS`, 2 s; også en fast konstant uten miljøvariabel), altså høyst ca. 5 s, uansett om poolen er mettet (`SECFIX4b`): revisjonsraden for avslaget er best-effort og kan utebli (logglinjen `effect_route_audit_deadline_missed`; skrivingen går videre i bakgrunnen og raden kan komme sent); fail closed gjelder uansett (ingen bivirkning, 503). En planlagt kjøring venter høyst lesefristen på lesingen |
 | Planlagte kjøringer i api-prosessen og worker-containeren | `effect`-kjøringene hoppes over med logglinjen `sweep_skipped_kill_switch` | WIRED | `underBrake` (og `underBrakeDaily` for de daglige jobbene) i `apps/api/src/main.ts`, `apps/api/src/comms-wiring.ts` (svar-sveipet), `executiveDrainTick` i `apps/api/src/kill-switch-brake.ts` (dreneringen, startet fra `main.ts` og fra `worker-main.ts`) og `shouldRun` på kunnskapssynken (`worker-main.ts`) |
@@ -82,10 +82,10 @@ Gjennomgått, ingen flere: hendelsesregisteret (tre ruter: rader i Jarvis' egen 
 registrerer eierens manuelle avgjørelse og kaller aldri en leverandør; en eventuell ny kjøring går uansett gjennom gatewayen), helseinnmating (én: enhetssignert inntak av egne data), og familiens lister, listepunkter og hendelser (fire: delt innhold uten endring av hvem som har tilgang; en «på vegne av»-handling krever en delegering, og den kan ikke gis under bremsen).
 Innrullering av en ny enhet står i klassen `exempt` (§3.4) og virker også med bremsen på, med vilje; om den skal bremses er eierens beslutning (§7).
 
-### 3.3 `stop` (10): virker alltid
+### 3.3 `stop` (11): virker alltid
 
 `/vision/cameras/remove`, `/situations/signals/subscriptions/remove`, `/personal/family/invitation/revoke`, `/personal/family/invitation/decline`, `/personal/family/member/remove`, `/personal/family/leave`,
-`/personal/family/share/revoke`, `/personal/family/delegation/revoke`, `/personal/family/event/cancel`, `/owner/ai-egress` (AI-grensen, WP-MC6b: status og kun innstramming; finnes kun med `JARVIS_MC_AI_EGRESS` PÅ).
+`/personal/family/share/revoke`, `/personal/family/delegation/revoke`, `/personal/family/event/cancel`, `/owner/ai-egress` (AI-grensen, WP-MC6b: status og kun innstramming; finnes kun med `JARVIS_MC_AI_EGRESS` PÅ), `/owner/experience-ledger/forget` (WP-CI1a: eieren glemmer én erfaring; kun sletting, finnes kun med `JARVIS_CI_EXPERIENCE=true`).
 
 ### 3.4 `exempt` (9): virker alltid, `why` i registeret
 
@@ -103,16 +103,16 @@ Innrullering av en ny enhet står i klassen `exempt` (§3.4) og virker også med
 `/infra/cloud/mutate`, `/growth/mutate`, `/growth/experiments`, `/infra/recovery/attempt`, `/infra/pause`, `/infra/resume`, `/infra/degrade`, `/personal/actions/mutate`, `/personal/actions/reconcile`,
 `/personal/dav/list`, `/personal/dav/get`, `/personal/dav/create`, `/personal/dav/update`, `/personal/dav/delete`.
 
-### 3.7 `read` (49): uberørt
+### 3.7 `read` (50): uberørt
 
 `/chat/jobs`, `/brief`, `/executive/query`, `/control/centers`, `/control/center`, `/runrate/query`, `/value/query`, `/infra/overview`, `/governance/query`, `/comms/preview`, `/incidents/get`, `/incidents/list`,
 `/incidents/correlate`, `/incidents/correlate/db`, `/incidents/diagnosis/list`, `/infra/execution/get`, `/infra/cloud/read`, `/growth/read`, `/growth/writes/list`, `/observability/docker/status`, `/infra/status`,
 `/vision/cameras/list`, `/vision/status`, `/vision/last-seen`, `/vision/inventory`, `/vision/retention/get`, `/owner/surfaces`, `/situations/signals/subscriptions/list`, `/situations/signals/status`, `/situations/signals/log`,
 `/situations/signals/assessments`, `/situations/signals/simulate`, `/situations/signals/rule-tuning`, `/tool-ledger/queue`, `/personal/actions/preview`, `/personal/actions/read`, `/personal/actions/list`,
 `/personal/finance/read`, `/personal/family/topology`, `/personal/family/circle`, `/personal/family/invitations`, `/personal/family/shares`, `/personal/family/shared/read`, `/personal/family/delegations`,
-`/personal/family/lists`, `/personal/family/list/items`, `/personal/family/events`, `/personal/dav/collections`, `/voice/session/validate`.
+`/personal/family/lists`, `/personal/family/list/items`, `/personal/family/events`, `/personal/dav/collections`, `/voice/session/validate`, `/owner/experience-ledger`.
 
-## 4. Planlagte kjøringer i api-prosessen og worker-containeren (52)
+## 4. Planlagte kjøringer i api-prosessen og worker-containeren (54)
 
 Hver jobb har en `file` i registeret: `apps/api/src/main.ts` (og modulene den kobler) for api-prosessen, `apps/api/src/worker-main.ts` for worker-containeren. En `effect`-kjøring går via `underBrake(killSwitch, "<jobb>", ...)` (i `worker-main.ts` via `executiveDrainTick(killSwitch, ...)` for dreneringen og `shouldRun: () => underBrake(killSwitch, "knowledge-sync-runner", ...)` for kunnskapssynken):
 bremsen leses ved HVER kjøring; PÅ eller ulesbar = kjøringen hoppes over (ingen leverandørkall, ingen skriving), kallet fullfører normalt og én logglinje navngir jobben:
@@ -121,14 +121,14 @@ bremsen leses ved HVER kjøring; PÅ eller ulesbar = kjøringen hoppes over (ing
 
 | Klasse | Jobber |
 |---|---|
-| `effect` (13) | `stripe-payment-sync`, `vipps-payment-sync`, `neonomics-sweep`, `wallester-sweep`, `finance-reconcile-sweep` (leverandørkall uten bremsereferanse før), `memory-retention-sweep`, `memory-reembed-sweep`, `memory-reembed-boot-kick` (modell-/embeddingkall), `evolution-radar-sweep` (eksterne kilder), `executive-drain` (kun med `JARVIS_API_DRAINS_EXECUTIVE=true`; intervall 2 s, loggen dempes til høyst hvert 15. minutt, men en ny pause logges med en gang etter at jobben har kjørt), `comms-reply-sweep` (åpne oppfølginger uten gateway), `worker-executive-drain` (worker-containerens drenering, standard-dreneren; samme tikk som `executive-drain`), `knowledge-sync-runner` (kunnskapssynken i workeren; kilder leses og innhold embeddes) |
+| `effect` (14) | `stripe-payment-sync`, `vipps-payment-sync`, `neonomics-sweep`, `wallester-sweep`, `finance-reconcile-sweep` (leverandørkall uten bremsereferanse før), `memory-retention-sweep`, `memory-reembed-sweep`, `memory-reembed-boot-kick` (modell-/embeddingkall), `evolution-radar-sweep` (eksterne kilder), `executive-drain` (kun med `JARVIS_API_DRAINS_EXECUTIVE=true`; intervall 2 s, loggen dempes til høyst hvert 15. minutt, men en ny pause logges med en gang etter at jobben har kjørt), `comms-reply-sweep` (åpne oppfølginger uten gateway), `worker-executive-drain` (worker-containerens drenering, standard-dreneren; samme tikk som `executive-drain`), `knowledge-sync-runner` (kunnskapssynken i workeren; kilder leses og innhold embeddes), `experience-ledger-projector` (WP-CI1a: passiv fangst i Jarvis' egne `ci_`-tabeller; kildene ligger urørt og tas igjen når bremsen er av) |
 | `guarded` (11) | `daily-brief`, `business-weekly-brief`, `situation-sweep`, `business-events-sync`, `conversation-graph-sync`, `support-inbox-sync`, `connector-health-sweep`, `follow-up-push`, `telegram-command-poller`, `situation-signals`, `vision-poller` (Home Assistant-polling, egen vakt før hver polling: bryter, frosset connector, tilbakekalt token) |
 | `config` (12) | `finance-spend-integrity-sweep`, `business-open-loop-sweep`, `business-scoring-recalc`, `growth-action-recommendation-sweep`, `evolution-outcome-ledger-sweep`, `memory-resensitize-sweep`, `memory-profile-sweep`, `tool-ledger-reconcile`, `chat-job-delivery-sweep`, `incident-producers`, `diagnostic-index-projector` (WP-DX3a), `connections-event-queue` |
-| `stop` (8) | `location-retention-sweep`, `health-retention-sweep`, `vision-retention-sweep`, `vision-maintenance-sweep`, `operational-retention-sweep`, `policy-decision-retention-sweep`, `vision-light-maintenance`, `comms-retention-sweep` |
+| `stop` (9) | `location-retention-sweep`, `health-retention-sweep`, `vision-retention-sweep`, `vision-maintenance-sweep`, `operational-retention-sweep`, `policy-decision-retention-sweep`, `vision-light-maintenance`, `comms-retention-sweep`, `experience-ledger-retention` (WP-CI1a: sletter utløpte rader) |
 | `exempt` (7) | `uptime-heartbeat`, `worker-registry-heartbeat`, `recovery-sweep`, `security-events-outbox`, `claude-budget-alerts`, `worker-watchdog-tick`, `worker-watchdog-heartbeat` (stillhet er alarmen, så de må fortsette) |
 | `read` (1) | `device-registry-refresh` |
 
-**Bevisst valg: retensjonsjobbene kjører under bremsen.** De åtte `stop`-jobbene (retensjon og vedlikehold) fortsetter med bremsen på. Å slette utløpte data er ikke en utadrettet effekt (ingenting sendes, ingenting kjøpes, ingen tredjepart berøres), og sletting reduserer risiko. Eieren kan reversere valget for en enkelt jobb (flytte den til `effect`); det er et eget valg, ikke gjort her.
+**Bevisst valg: retensjonsjobbene kjører under bremsen.** De ni `stop`-jobbene (retensjon og vedlikehold) fortsetter med bremsen på. Å slette utløpte data er ikke en utadrettet effekt (ingenting sendes, ingenting kjøpes, ingen tredjepart berøres), og sletting reduserer risiko. Eieren kan reversere valget for en enkelt jobb (flytte den til `effect`); det er et eget valg, ikke gjort her.
 Jobber der klassen alene kan villede, med det som faktisk skjer:
 - `vision-maintenance-sweep` (`stop`): den fulle kjøringen kan i tillegg kalle `embeddings.backfillMissing` mot det lokale/private embedding-endepunktet (ingen nettverkskall for den lokale hash-modellen `local-hash-v1`). Klassen er `stop` fordi retensjonen MÅ kjøre.
 - `evolution-outcome-ledger-sweep` (`config`): har to deler, begge kun mot databasen og uten leverandørkall: føring av avgjorte vekst-eksperimenter inn i utfallslageret, og sletting av beslutningstrær eldre enn oppbevaringshorisonten. Sletting hører til `stop`-klassens begrunnelse (sletting reduserer risiko), så jobben kjører også med bremsen på; den er plassert i `config` fordi føringsdelen skriver nye rader.
