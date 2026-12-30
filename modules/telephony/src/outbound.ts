@@ -7,7 +7,7 @@ import {
 import type { ConversationGraphService } from "@jarvis/conversation-graph";
 import { PolicyDeniedError, afterAcceptedMutation, isProvenPreSendTransportError } from "@jarvis/tool-gateway";
 import { TelephonyRejectedError, type TelephonyAdapter } from "./adapter.ts";
-import type { CallSessionView } from "./contract.ts";
+import { TELEPHONY_SPACES, type CallSessionView } from "./contract.ts";
 import { ownerEvent, type TelephonyContext } from "./context.ts";
 import type { BrakeCheck } from "./inbound.ts";
 import type { EnqueueCallInput } from "./params.ts";
@@ -158,7 +158,7 @@ export class OutboundService {
     ]));
 
     const first = await this.deps.store.tx(ctx.tenantId, [ctx.space], async (client) => {
-      const existing = await this.deps.store.findByIdempotencyKey(client, ctx.tenantId, key);
+      const existing = await this.deps.store.findByIdempotencyKey(client, ctx.tenantId, key, [ctx.space]);
       if (existing !== null) return { replay: this.replay(existing, digest, ctx) } as const;
       const number = await this.activeNumber(client, ctx, input.number_id);
       let recipient: string;
@@ -195,7 +195,7 @@ export class OutboundService {
     // Alle rom: køtaket og «ett åpent anrop per mottaker» gjelder tenant-bredt. Raden skrives i eierens rom.
     return this.deps.store.txAllSpaces(ctx.tenantId, async (client) => {
       await this.deps.store.lock(client, ctx.tenantId, "queue");
-      const again = await this.deps.store.findByIdempotencyKey(client, ctx.tenantId, key);
+      const again = await this.deps.store.findByIdempotencyKey(client, ctx.tenantId, key, TELEPHONY_SPACES);
       if (again !== null) return this.replay(again, digest, ctx);
       if ((await this.deps.store.countQueued(client, ctx.tenantId)) >= MAX_QUEUED_CALLS) throw new PolicyDeniedError("telephony_queue_full");
       if (await this.deps.store.hasOpenOutbound(client, ctx.tenantId, remoteHash)) throw new PolicyDeniedError("telephony_recipient_already_queued");
@@ -266,7 +266,7 @@ export class OutboundService {
     if (target !== null && target.remote_e164 !== null && (await this.ownNumber(ctx.tenantId, target.remote_e164))) throw new PolicyDeniedError("telephony_recipient_is_own_number");
 
     const claim = await this.deps.store.tx(ctx.tenantId, [ctx.space], async (client) => {
-      const session = await this.deps.store.lockSession(client, ctx.tenantId, callId);
+      const session = await this.deps.store.lockSession(client, ctx.tenantId, callId, [ctx.space]);
       if (session === null || session.direction !== "outbound") throw new PolicyDeniedError("telephony_call_not_found");
       if (session.state !== "queued") return { placed: alreadyPlaced(session) } as const;
       const { codes, number } = await this.blockers(client, ctx, session);
@@ -288,7 +288,7 @@ export class OutboundService {
     }
     // Leverandøren HAR akseptert: feiler noe herfra, er utfallet ukjent (aldri «feilet», så ingen ny ringing).
     await afterAcceptedMutation("telephony_settle_failed", () => this.deps.store.tx(ctx.tenantId, [ctx.space], async (client) => {
-      const current = await this.deps.store.lockSession(client, ctx.tenantId, callId);
+      const current = await this.deps.store.lockSession(client, ctx.tenantId, callId, [ctx.space]);
       if (current === null || (current.state !== "dialing" && current.state !== "unknown")) {
         this.deps.warn?.({ msg: "telephony_dispatch_state_moved", call_id: callId });
         return;
@@ -304,7 +304,7 @@ export class OutboundService {
   private async settleAfterFailure(ctx: TelephonyContext, claimed: SessionRow, requestId: string, err: unknown): Promise<void> {
     const attempt = await this.deps.comms.findAttempt(ctx.tenantId, ctx.space as MemorySpace, requestId);
     await this.deps.store.tx(ctx.tenantId, [ctx.space], async (client) => {
-      const current = await this.deps.store.lockSession(client, ctx.tenantId, claimed.call_id);
+      const current = await this.deps.store.lockSession(client, ctx.tenantId, claimed.call_id, [ctx.space]);
       if (current === null || current.state !== "dialing" || current.version !== claimed.version) return;
       await settleDialing(this.deps.store, client, current, attempt, { provider: this.deps.adapter?.provider ?? null, context: ownerEvent(ctx), mode: "live", rejected: err instanceof ProviderRejectedError });
     });

@@ -8,7 +8,7 @@ import { isRelationshipEvidence, normalizeRecipient, recipientHash, recipientHin
 import type { ConversationGraphService } from "@jarvis/conversation-graph";
 import { assertOrgDirectWrite } from "@jarvis/core";
 import { TELEPHONY_WEBHOOK_SECRET_REF, type Instruction, type ProviderEvent, type TelephonyAdapter, type WebhookRequest } from "./adapter.ts";
-import { isTerminalState, type CallState, type ResponseCode, type TelephonySpace } from "./contract.ts";
+import { TELEPHONY_SPACES, isTerminalState, type CallState, type ResponseCode, type TelephonySpace } from "./contract.ts";
 import { classifyUtterance } from "./emergency.ts";
 import { TelephonyError } from "./errors.ts";
 import { instructionsFor } from "./responses.ts";
@@ -97,7 +97,7 @@ export class InboundService {
   /** Nummeret som ble ringt avgjør tenant. Et ukjent nummer gir ingen spor. */
   private async route(e164: string): Promise<{ tenant: string; number: NumberRow } | null> {
     for (const tenant of this.deps.tenants) {
-      const number = await this.deps.store.txAllSpaces(tenant, (client) => this.deps.store.findActiveNumberByE164(client, tenant, e164));
+      const number = await this.deps.store.txAllSpaces(tenant, (client) => this.deps.store.findActiveNumberByE164(client, tenant, e164, TELEPHONY_SPACES));
       if (number !== null) return { tenant, number };
     }
     return null;
@@ -105,7 +105,7 @@ export class InboundService {
 
   private async routeCall(providerCallId: string): Promise<{ tenant: string; session: SessionRow } | null> {
     for (const tenant of this.deps.tenants) {
-      const session = await this.deps.store.txAllSpaces(tenant, (client) => this.deps.store.findByProviderCall(client, tenant, this.deps.adapter.provider, providerCallId));
+      const session = await this.deps.store.txAllSpaces(tenant, (client) => this.deps.store.findByProviderCall(client, tenant, this.deps.adapter.provider, providerCallId, TELEPHONY_SPACES));
       if (session !== null) return { tenant, session };
     }
     return null;
@@ -125,12 +125,12 @@ export class InboundService {
   }
 
   /** Samme leveranse igjen = samme svar, ingen ny virkning. Et ANNET innhold under samme hendelses-id avvises. */
-  private async replay(client: Client, tenant: string, eventId: string, hmac: string, clear: boolean): Promise<WebhookReply | null> {
+  private async replay(client: Client, tenant: string, space: TelephonySpace, eventId: string, hmac: string, clear: boolean): Promise<WebhookReply | null> {
     const { store, adapter } = this.deps;
     const prior = await store.findDelivery(client, tenant, adapter.provider, eventId);
     if (prior === null) return null;
     if (prior.payload_hmac !== hmac) return errorReply(409, "telephony_event_conflict");
-    const session = await store.lockSession(client, tenant, prior.call_id);
+    const session = await store.lockSession(client, tenant, prior.call_id, [space]);
     const number = session === null ? null : await store.readNumber(client, tenant, session.number_id, [session.memory_space_id]);
     return this.respond(prior.response_code, clear ? (number?.transfer_e164 ?? null) : null);
   }
@@ -157,10 +157,10 @@ export class InboundService {
     const clear = await this.clear();
     return store.tx(tenant, [space], async (client) => {
       await store.lock(client, tenant, `call:${adapter.provider}:${event.provider_call_id}`);
-      const replayed = await this.replay(client, tenant, event.event_id, hmac, clear);
+      const replayed = await this.replay(client, tenant, space, event.event_id, hmac, clear);
       if (replayed !== null) return replayed;
-      if ((await store.findByProviderCall(client, tenant, adapter.provider, event.provider_call_id)) !== null) return this.respond("acknowledge", null);
-      const number = await store.findActiveNumberByE164(client, tenant, event.service_number);
+      if ((await store.findByProviderCall(client, tenant, adapter.provider, event.provider_call_id, [space])) !== null) return this.respond("acknowledge", null);
+      const number = await store.findActiveNumberByE164(client, tenant, event.service_number, [space]);
       if (number === null || number.memory_space_id !== space) return this.render([{ kind: "hangup" }]);
       await store.lock(client, tenant, `number:${number.number_id}`);
       const busy = await store.countActiveInbound(client, tenant, number.number_id);
@@ -205,9 +205,9 @@ export class InboundService {
     const clear = await this.clear();
     return store.tx(tenant, [space], async (client) => {
       await store.lock(client, tenant, `call:${adapter.provider}:${event.provider_call_id}`);
-      const replayed = await this.replay(client, tenant, event.event_id, hmac, clear);
+      const replayed = await this.replay(client, tenant, space, event.event_id, hmac, clear);
       if (replayed !== null) return replayed;
-      const session = await store.findByProviderCall(client, tenant, adapter.provider, event.provider_call_id);
+      const session = await store.findByProviderCall(client, tenant, adapter.provider, event.provider_call_id, [space]);
       if (session === null) return errorReply(404, "telephony_call_unknown");
       const number = await store.readNumber(client, tenant, session.number_id, [space]);
       // Nummeret i hendelsen må være sesjonens eget: en hendelse kan aldri «flyttes» til et annet nummer (og dermed en annen tenant).
@@ -234,8 +234,9 @@ export class InboundService {
     }
     if (verdict.emergency) {
       if (isTerminalState(session.state)) return this.respond("emergency_callback", null);
-      const code: ResponseCode = transfer === null ? "emergency_callback" : "emergency_transfer";
       const to: CallState = session.state === "transfer_pending" || session.state === "callback_pending" ? session.state : transfer === null ? "callback_pending" : "transfer_pending";
+      // Svaret må stemme med tilstanden: står samtalen i tilbakeringing (overføringen feilet), instrueres ingen ny overføring - resultatet av den ville blitt ignorert.
+      const code: ResponseCode = transfer === null || to === "callback_pending" ? "emergency_callback" : "emergency_transfer";
       await store.transition(client, session, {
         to, event: "emergency_detected", reason: `emergency_${verdict.category}`, context,
         patch: { emergency: true, automation_stopped: true, ...(to === "callback_pending" && session.state !== "callback_pending" ? { expires_at: this.expiry() } : {}) },
@@ -271,7 +272,7 @@ export class InboundService {
     if (status === "completed") {
       await store.transition(client, session, { to: "completed", event: "ended", reason: "provider_completed", context, patch: { end_reason: "completed_normal" }, delivery });
       // En BESVART tilbakeringing avslutter den ventende tilbakeringingen den gjaldt (samme rom).
-      if (session.state === "active" && session.callback_of !== null) await this.resolveCallback(client, session.tenant_id, session.callback_of, context);
+      if (session.state === "active" && session.callback_of !== null) await this.resolveCallback(client, session.tenant_id, session.memory_space_id, session.callback_of, context);
       return done;
     }
     const endReason = status === "busy" ? "busy" : status === "no_answer" ? "no_answer" : "provider_error";
@@ -279,8 +280,8 @@ export class InboundService {
     return done;
   }
 
-  private async resolveCallback(client: Client, tenantId: string, callId: string, context: EventContext): Promise<void> {
-    const source = await this.deps.store.lockSession(client, tenantId, callId);
+  private async resolveCallback(client: Client, tenantId: string, space: TelephonySpace, callId: string, context: EventContext): Promise<void> {
+    const source = await this.deps.store.lockSession(client, tenantId, callId, [space]);
     if (source === null || source.direction !== "inbound" || source.state !== "callback_pending") return;
     await this.deps.store.transition(client, source, { to: "completed", event: "callback_resolved", reason: "callback_answered", context, patch: { end_reason: "callback_resolved" } });
   }

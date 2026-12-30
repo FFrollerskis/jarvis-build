@@ -3,7 +3,7 @@
  * Alt kjøres i en transaksjon med tenant og minneområder satt eksplisitt (`tx`); hver rad en LESING returnerer går gjennom retrieval-vakten (MC8b: forsvar i dybden bak RLS).
  */
 import { withMemoryTransaction } from "@jarvis/memory";
-import { RetrievalGuard } from "@jarvis/core";
+import { containsSecret, RetrievalGuard } from "@jarvis/core";
 import type { MemorySpace } from "@jarvis/contracts";
 import type pg from "pg";
 import {
@@ -169,6 +169,13 @@ const EVENT_COLUMNS = "event_id, tenant_id, call_id, memory_space_id, seq, from_
 /** Sesjoner som ennå ikke er avsluttet teller mot kapasitet og kø. */
 const ACTIVE_INBOUND = ["ringing", "active"];
 
+/**
+ * Forsvar i dybden for ALLE skrivere: fritekst (manus, grunnlagsnotat) og kontekst-id-er kalleren velger lagres aldri når de ser ut som en hemmelighet. Køen avviser allerede manus og notat i policyen; feilen har lukket kode (aldri teksten).
+ */
+function assertNoSecrets(values: readonly (string | null | undefined)[]): void {
+  if (values.some((value) => typeof value === "string" && containsSecret(value))) throw new TelephonyError("telephony_content_contains_secret");
+}
+
 export class TelephonyStore {
   private readonly guard: RetrievalGuard;
   private readonly clock: () => Date;
@@ -201,6 +208,7 @@ export class TelephonyStore {
   // ---------------------------------------------------------------- numre
 
   async insertNumber(client: Client, input: { tenant_id: string; space: TelephonySpace; e164: string; transfer_e164: string | null; max_active_inbound: number; actor: TelephonyActor }): Promise<NumberRow> {
+    assertNoSecrets([input.actor.person_id, input.actor.task_id, input.actor.session_id]);
     try {
       const res = await client.query(
         `INSERT INTO telephony_numbers (number_id, tenant_id, memory_space_id, e164, transfer_e164, max_active_inbound, created_by_person_id, task_id, session_id)
@@ -215,9 +223,9 @@ export class TelephonyStore {
     }
   }
 
-  async findActiveNumberByE164(client: Client, tenantId: string, e164: string): Promise<NumberRow | null> {
+  async findActiveNumberByE164(client: Client, tenantId: string, e164: string, spaces: readonly TelephonySpace[]): Promise<NumberRow | null> {
     const res = await client.query(`SELECT ${NUMBER_COLUMNS} FROM telephony_numbers WHERE tenant_id = $1 AND e164 = $2 AND status = 'active'`, [tenantId, e164]);
-    return (res.rows[0] as NumberRow | undefined) ?? null;
+    return this.guard.admit(res.rows as NumberRow[], { entry: "telephony:TelephonyStore.findActiveNumberByE164", tenantId, spaces })[0] ?? null;
   }
 
   async readNumber(client: Client, tenantId: string, numberId: string, spaces: readonly TelephonySpace[]): Promise<NumberRow | null> {
@@ -264,19 +272,19 @@ export class TelephonyStore {
   }
 
   /** Med radlås: brukes før enhver endring. */
-  async lockSession(client: Client, tenantId: string, callId: string): Promise<SessionRow | null> {
+  async lockSession(client: Client, tenantId: string, callId: string, spaces: readonly TelephonySpace[]): Promise<SessionRow | null> {
     const res = await client.query(`SELECT ${SESSION_COLUMNS} FROM telephony_call_sessions WHERE tenant_id = $1 AND call_id = $2 FOR UPDATE`, [tenantId, callId]);
-    return (res.rows[0] as SessionRow | undefined) ?? null;
+    return this.guard.admit(res.rows as SessionRow[], { entry: "telephony:TelephonyStore.lockSession", tenantId, spaces })[0] ?? null;
   }
 
-  async findByProviderCall(client: Client, tenantId: string, provider: string, providerCallId: string): Promise<SessionRow | null> {
+  async findByProviderCall(client: Client, tenantId: string, provider: string, providerCallId: string, spaces: readonly TelephonySpace[]): Promise<SessionRow | null> {
     const res = await client.query(`SELECT ${SESSION_COLUMNS} FROM telephony_call_sessions WHERE tenant_id = $1 AND provider = $2 AND provider_call_id = $3 FOR UPDATE`, [tenantId, provider, providerCallId]);
-    return (res.rows[0] as SessionRow | undefined) ?? null;
+    return this.guard.admit(res.rows as SessionRow[], { entry: "telephony:TelephonyStore.findByProviderCall", tenantId, spaces })[0] ?? null;
   }
 
-  async findByIdempotencyKey(client: Client, tenantId: string, key: string): Promise<SessionRow | null> {
+  async findByIdempotencyKey(client: Client, tenantId: string, key: string, spaces: readonly TelephonySpace[]): Promise<SessionRow | null> {
     const res = await client.query(`SELECT ${SESSION_COLUMNS} FROM telephony_call_sessions WHERE tenant_id = $1 AND idempotency_key = $2`, [tenantId, key]);
-    return (res.rows[0] as SessionRow | undefined) ?? null;
+    return this.guard.admit(res.rows as SessionRow[], { entry: "telephony:TelephonyStore.findByIdempotencyKey", tenantId, spaces })[0] ?? null;
   }
 
   async listSessions(client: Client, tenantId: string, spaces: readonly TelephonySpace[], filter: { direction?: CallDirection; state?: CallState; limit: number }): Promise<SessionRow[]> {
@@ -323,6 +331,7 @@ export class TelephonyStore {
   async createSession(client: Client, input: NewSession, event: { event_type: "enqueued" | "received"; reason: string; context: EventContext }): Promise<SessionRow> {
     const state: CallState = input.direction === "outbound" ? "queued" : "ringing";
     if (!isAllowedTransition(input.direction, null, event.event_type, state)) throw new TelephonyError("telephony_transition_not_allowed");
+    assertNoSecrets([input.script, input.purpose_basis_note, event.context.actor.person_id, event.context.actor.task_id, event.context.actor.session_id]);
     const callId = newCallId();
     const res = await client.query(
       `INSERT INTO telephony_call_sessions (call_id, tenant_id, memory_space_id, direction, state, number_id, provider, provider_call_id, idempotency_key, request_digest, remote_hash, remote_hint, remote_e164,
@@ -376,6 +385,7 @@ export class TelephonyStore {
 
   private async insertEvent(client: Client, row: SessionRow, from: CallState | null, input: TransitionInput): Promise<void> {
     const { context, delivery, patch } = input;
+    assertNoSecrets([context.actor.person_id, context.actor.task_id, context.actor.session_id]);
     await client.query(
       `INSERT INTO telephony_call_session_events (event_id, tenant_id, call_id, memory_space_id, direction, from_state, to_state, event_type, reason_code, actor_kind, actor_person_id, channel, provider,
                                                   provider_event_id, response_code, payload_hmac, identity_id, identity_confidence, task_id, session_id)

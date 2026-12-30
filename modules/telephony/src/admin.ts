@@ -40,7 +40,7 @@ export class AdminService {
         if (e164 !== undefined && e164 !== existing.e164) throw new TelephonyError("telephony_number_is_immutable");
       } else {
         if (e164 === undefined) throw new TelephonyError("telephony_number_required");
-        existing = await this.store.findActiveNumberByE164(client, ctx.tenantId, e164);
+        existing = await this.store.findActiveNumberByE164(client, ctx.tenantId, e164, TELEPHONY_SPACES);
         if (existing !== null && existing.memory_space_id !== ctx.space) throw new TelephonyError("telephony_number_in_use");
       }
       const next = {
@@ -77,7 +77,7 @@ export class AdminService {
 
   private change(ctx: TelephonyContext, callId: string, apply: (row: SessionRow, client: Client) => Promise<SessionRow>): Promise<CallSessionView> {
     return this.store.tx(ctx.tenantId, [ctx.space], async (client) => {
-      const row = await this.store.lockSession(client, ctx.tenantId, callId);
+      const row = await this.store.lockSession(client, ctx.tenantId, callId, [ctx.space]);
       if (row === null) throw new TelephonyError("telephony_call_not_found");
       return sessionView(await apply(row, client));
     });

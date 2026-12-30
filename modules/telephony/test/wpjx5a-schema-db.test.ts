@@ -50,7 +50,7 @@ const newKey = (): string => `k-${(keys += 1)}`;
 const inbound = (space = "business" as const, tenant = A, number = numberA): Promise<SessionRow> =>
   store.tx(tenant, [space], (c) => store.createSession(c, { tenant_id: tenant, space, direction: "inbound", number_id: number.number_id, idempotency_key: newKey() }, { event_type: "received", reason: "incoming", context }));
 const step = (session: SessionRow, to: CallState, event: Parameters<TelephonyStore["transition"]>[2]["event"], patch: Parameters<TelephonyStore["transition"]>[2]["patch"] = {}): Promise<SessionRow> =>
-  store.tx(session.tenant_id, [session.memory_space_id], async (c) => store.transition(c, (await store.lockSession(c, session.tenant_id, session.call_id))!, { to, event, reason: "test_reason", context, patch }));
+  store.tx(session.tenant_id, [session.memory_space_id], async (c) => store.transition(c, (await store.lockSession(c, session.tenant_id, session.call_id, [session.memory_space_id]))!, { to, event, reason: "test_reason", context, patch }));
 
 describe("CHECK-listene er lik TS-vokabularet", () => {
   it("overgangstabellen i databasen = TRANSITIONS", async () => {
@@ -232,7 +232,7 @@ describe("oppbevaring", () => {
     const fresh = await make();
     const close = async (s: SessionRow, st: TelephonyStore): Promise<void> => {
       await st.tx(A, ["project"], async (c) => {
-        const pending = await st.transition(c, (await st.lockSession(c, A, s.call_id))!, { to: "callback_pending", event: "callback_requested", reason: "x", context, patch: { expires_at: new Date() } });
+        const pending = await st.transition(c, (await st.lockSession(c, A, s.call_id, ["project"]))!, { to: "callback_pending", event: "callback_requested", reason: "x", context, patch: { expires_at: new Date() } });
         await st.transition(c, pending, { to: "canceled", event: "canceled", reason: "x", context, patch: { end_reason: "canceled_by_owner" } });
       });
     };

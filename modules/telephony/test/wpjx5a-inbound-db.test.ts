@@ -159,6 +159,11 @@ describe("overføring, tilbakeringing og nød", () => {
     expect(row["state"]).toBe("callback_pending");
     expect((row["expires_at"] as Date).getTime()).toBeGreaterThan(Date.now() + 13 * 86_400_000);
     expect(row["remote_e164"]).toBe(testNumber(200));
+    // Nødord etter en mislykket overføring: nødnumrene, og ingen ny overføring (resultatet ville uansett blitt ignorert i tilbakeringingstilstanden).
+    const urgent = await send(speech(mainA, call, "Det brenner"));
+    expect(says(urgent)).toContain("110");
+    expect(says(urgent)).not.toContain("->");
+    expect(await session(call)).toMatchObject({ state: "callback_pending", emergency: true, automation_stopped: true });
   });
 
   it("nummer uten overføring: tilbakeringing, aldri en tom overføring", async () => {

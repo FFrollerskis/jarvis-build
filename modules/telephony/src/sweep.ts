@@ -44,7 +44,7 @@ export async function sweepTelephony(deps: SweepDeps, tenantId: string, limit = 
         ? await deps.comms.findAttempt(tenantId, row.memory_space_id as MemorySpace, dialRequestId(row.call_id, row.version))
         : null;
       await store.tx(tenantId, [row.memory_space_id], async (client) => {
-        const current = await store.lockSession(client, tenantId, row.call_id);
+        const current = await store.lockSession(client, tenantId, row.call_id, [row.memory_space_id]);
         if (current === null || current.version !== row.version || current.state !== row.state) return;
         await settle(deps, client, current, attempt, result);
       });

@@ -4,7 +4,7 @@ import { CommsStore, createContentHasher, optOutHash, parseCommsConfig, rateCaps
 import { ConversationGraphService } from "@jarvis/conversation-graph";
 import { FakeTelephonyAdapter, TELEPHONY_WEBHOOK_SECRET_REF, signFakeWebhook } from "../src/adapter.ts";
 import { AdminService } from "../src/admin.ts";
-import type { TelephonyContext } from "../src/context.ts";
+import { ownerEvent, type TelephonyContext } from "../src/context.ts";
 import { InboundService } from "../src/inbound.ts";
 import { MARKETING_EVIDENCE_MAX_AGE_MS, MAX_QUEUED_CALLS, OutboundService, dialRequestId } from "../src/outbound.ts";
 import type { EnqueueCallInput } from "../src/params.ts";
@@ -217,6 +217,22 @@ describe("kø og utsendelse", () => {
   }, 120_000);
 });
 
+describe("lagringslaget", () => {
+  it("nekter hemmelighetsformet manus, grunnlagsnotat og kontekst-id uansett vei inn (lukket kode, ingen rad)", async () => {
+    // Satt sammen ved kjøring: ingen hemmelighetsformet literal i repoet.
+    const shaped = ["ghp", "_", "A1b2".repeat(9)].join("");
+    const before = (await db.adminPool.query("SELECT count(*)::int AS n FROM telephony_call_sessions")).rows[0] as { n: number };
+    const create = (extra: Record<string, string>) =>
+      store.tx(A, ["business"], (client) =>
+        store.createSession(client, { tenant_id: A, space: "business", direction: "outbound", number_id: numberA, idempotency_key: `direct-${nextRequest()}`, ...extra }, { event_type: "enqueued", reason: "owner_request", context: ownerEvent(ctxA) }));
+    await expect(create({ script: shaped })).rejects.toThrow("telephony_content_contains_secret");
+    await expect(create({ purpose_basis_note: shaped })).rejects.toThrow("telephony_content_contains_secret");
+    await expect(admin.configureNumber({ ...ctxA, actor: { person_id: "p-a", session_id: shaped } }, { e164: testNumber(1950) })).rejects.toThrow("telephony_content_contains_secret");
+    expect((await db.adminPool.query("SELECT count(*)::int AS n FROM telephony_call_sessions")).rows[0]).toEqual(before);
+    expect((await db.adminPool.query("SELECT count(*)::int AS n FROM telephony_numbers WHERE e164 = $1", [testNumber(1950)])).rows[0]).toEqual({ n: 0 });
+  });
+});
+
 describe("markedsføring", () => {
   const promo = (recipient: string): EnqueueCallInput => call(recipient, { purpose: "marketing", text: "Tilbud denne uken! Svar STOPP for å reservere deg." });
 
@@ -262,6 +278,8 @@ describe("brems, feil og gjenoppretting", () => {
     brake = async () => false;
     await expect(outbound.place(ctxA, id, "c")).rejects.toThrow("telephony_brake_active");
     expect((await session(id))["state"]).toBe("queued");
+    // Bremsen ER på: intet krav tas (ingen «dialing» og ingen versjonsøkning), ikke bare «ingen ringing».
+    expect((await db.adminPool.query("SELECT count(*)::int AS n FROM telephony_call_session_events WHERE call_id = $1 AND event_type = 'dispatch_started'", [id])).rows[0]).toEqual({ n: 0 });
     expect(await outbound.check(ctxA, id)).toMatchObject({ allowed: false, denial_codes: ["telephony_brake_active"] });
     let reads = 0;
     brake = async () => (reads += 1) === 1;
@@ -277,6 +295,37 @@ describe("brems, feil og gjenoppretting", () => {
     expect(dialsTo(recipient)).toBe(1);
   });
 
+  it("kravet tapt rett før ringingen (en annen vei har flyttet anropet): ingen ringing, og tilstanden røres ikke", async () => {
+    const recipient = nextRecipient();
+    const id = await queued(recipient);
+    let reads = 0;
+    brake = async () => {
+      // Andre avlesning er den i adapterbroen, rett før ringingen.
+      if ((reads += 1) === 2) {
+        await store.tx(A, ["business"], async (client) => {
+          const current = (await store.lockSession(client, A, id, ["business"]))!;
+          await store.transition(client, current, { to: "unknown", event: "outcome_unknown", reason: "outcome_unknown", context: ownerEvent(ctxA) });
+        });
+      }
+      return true;
+    };
+    await expect(outbound.place(ctxA, id, "c")).rejects.toThrow("telephony_claim_lost");
+    expect(dialsTo(recipient)).toBe(0);
+    expect((await session(id))["state"]).toBe("unknown");
+    await drain();
+  });
+
+  it("mottakeren ble et av eierens egne numre etter innleggelsen: ringes aldri, og preflight sier hvorfor", async () => {
+    const recipient = nextRecipient();
+    const id = await queued(recipient);
+    await admin.configureNumber(ctxA, { e164: recipient });
+    expect(await outbound.check(ctxA, id)).toMatchObject({ allowed: false, denial_codes: expect.arrayContaining(["telephony_recipient_is_own_number"]) });
+    await expect(outbound.place(ctxA, id, "c")).rejects.toThrow("telephony_recipient_is_own_number");
+    expect(dialsTo(recipient)).toBe(0);
+    expect((await session(id))["state"]).toBe("queued");
+    await drain();
+  });
+
   it("uavklart utfall blir unknown, ringes aldri på nytt og sperrer mottakeren til eieren har avklart det", async () => {
     adapter.behaviour = "crash";
     const recipient = nextRecipient();
@@ -289,6 +338,11 @@ describe("brems, feil og gjenoppretting", () => {
     expect(dialsTo(recipient)).toBe(1);
     await expect(outbound.enqueue(ctxA, call(recipient))).rejects.toThrow(/telephony_recipient_already_queued|rate_limit_calls_per_number_day/);
     expect((await admin.close(ctxA, id, "completed")).state).toBe("completed");
+    // en gjentatt avklaring er uten virkning (ingen ny hendelse), og et annet utfall avvises: gatewayen kaller handlingen «trygg å gjenta»
+    const events = (await session(id))["version"];
+    expect((await admin.close(ctxA, id, "completed")).state).toBe("completed");
+    await expect(admin.close(ctxA, id, "failed")).rejects.toThrow("telephony_call_not_closable");
+    expect((await session(id))["version"]).toBe(events);
   });
 
   it("avslag fra leverandøren avslutter anropet som feilet", async () => {
@@ -332,7 +386,7 @@ describe("brems, feil og gjenoppretting", () => {
     const claim = async (status: "none" | "requested" | "sent" | "failed"): Promise<{ id: string; recipient: string }> => {
       const recipient = nextRecipient();
       const id = await queued(recipient);
-      const dialing = await store.tx(A, ["business"], async (c) => store.transition(c, (await store.lockSession(c, A, id))!, { to: "dialing", event: "dispatch_started", reason: "owner_dispatch", context: { actor_kind: "owner", channel: "tool", actor: ctxA.actor } }));
+      const dialing = await store.tx(A, ["business"], async (c) => store.transition(c, (await store.lockSession(c, A, id, ["business"]))!, { to: "dialing", event: "dispatch_started", reason: "owner_dispatch", context: { actor_kind: "owner", channel: "tool", actor: ctxA.actor } }));
       if (status === "none") return { id, recipient };
       const begin = await comms.beginAttempt(A, "business", {
         request_id: dialRequestId(id, dialing.version), kind: "call", channel: "phone", account_ref: NUMBER_A, provider: "twilio", recipient_hash: recipientHash(A, "phone", recipient), recipient_hint: "x", purpose: "transactional",
