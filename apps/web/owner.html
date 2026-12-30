@@ -139,7 +139,7 @@
     </form>
   </section>
   <div id="lockdown" class="notice error hidden" role="alert">
-    <p>Kill switch er aktiv eller kan ikke leses. Eierflaten stopper IKKE endringene her: de endrer kun Jarvis' egen konfigurasjon, og hver endring krever derfor skrevet bekreftelse.</p>
+    <p>Kill switch er aktiv eller kan ikke leses. Endringer i Jarvis selv stoppes IKKE av den, og hver endring krever derfor skrevet bekreftelse. Handlinger med virkning utenfor Jarvis avvises av serveren.</p>
     <p><a href="/control">Åpne kontrollsentrene</a> for å se eller oppheve kill switch.</p>
   </div>
   <div id="notices"></div>
@@ -422,7 +422,7 @@
   // Den LUKKEDE endepunkt-allowlisten (speiler OWNER_UI_ENDPOINTS i serverens kontrakt; låst av test) og kontrakts-vask av katalogen. Alt katalogen sier som ikke består vasken, vises IKKE (og meldes).
   // ---------------------------------------------------------------------------------------------------------------------------------------------------------
   const CATALOG_ENDPOINT = "/owner/surfaces";
-  const ENDPOINT_ALLOWLIST = new Set(["/situations/signals/subscriptions/list", "/situations/signals/status", "/situations/signals/log", "/situations/signals/assessments", "/situations/signals/simulate", "/situations/signals/rule-tuning", "/situations/signals/subscriptions/subscribe", "/situations/signals/subscriptions/set-enabled", "/situations/signals/subscriptions/remove", "/situations/signals/quiet-bypass", "/situations/signals/feedback", "/situations/signals/rule-tuning/reset"]);
+  const ENDPOINT_ALLOWLIST = new Set(["/situations/signals/subscriptions/list", "/situations/signals/status", "/situations/signals/log", "/situations/signals/assessments", "/situations/signals/simulate", "/situations/signals/rule-tuning", "/situations/signals/subscriptions/subscribe", "/situations/signals/subscriptions/set-enabled", "/situations/signals/subscriptions/remove", "/situations/signals/quiet-bypass", "/situations/signals/feedback", "/situations/signals/rule-tuning/reset", "/vision/cameras/list", "/vision/status", "/vision/last-seen", "/vision/inventory", "/vision/retention/get", "/vision/cameras/register", "/vision/cameras/update", "/vision/cameras/remove", "/vision/capture/request", "/vision/retention/set", "/tool-ledger/queue", "/tool-ledger/resolve"]);
   function isAllowedEndpoint(path) { return typeof path === "string" && (path === CATALOG_ENDPOINT || ENDPOINT_ALLOWLIST.has(path)); }
 
   function isPlainObject(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
@@ -439,22 +439,28 @@
     for (const o of Array.isArray(list) ? list : []) if (isPlainObject(o) && isText(o.value, 120) && typeof o.label_no === "string") out.push({ value: o.value, label_no: o.label_no });
     return out;
   }
+  const FIELD_KINDS = ["text", "number", "boolean", "enum", "json", "string_list", "ack"];
   function cleanField(raw) {
     if (!isPlainObject(raw) || !isBodyKey(raw.name)) return null;
-    if (["text", "number", "boolean", "enum", "json"].indexOf(raw.kind) === -1) return null;
+    if (FIELD_KINDS.indexOf(raw.kind) === -1) return null;
     const field = { name: raw.name, kind: raw.kind, label_no: textOr(raw.label_no, raw.name), required: raw.required === true };
     if (typeof raw.help_no === "string") field.help_no = raw.help_no;
     if (typeof raw.max_length === "number" && raw.max_length > 0 && raw.max_length <= 100000) field.max_length = Math.floor(raw.max_length);
     if (typeof raw.min === "number") field.min = raw.min;
     if (typeof raw.max === "number") field.max = raw.max;
+    if (raw.kind === "string_list" && Number.isInteger(raw.max_items) && raw.max_items > 0 && raw.max_items <= 100) field.max_items = raw.max_items;
+    if (raw.kind === "number" && raw.empty_as_null === true) field.empty_as_null = true;
     if (Array.isArray(raw.options)) field.options = cleanOptions(raw.options);
     if (isPlainObject(raw.options_by) && typeof raw.options_by.field === "string" && isPlainObject(raw.options_by.map)) {
       const map = Object.create(null);
       for (const key of Object.keys(raw.options_by.map)) if (isText(key, 64)) map[key] = cleanOptions(raw.options_by.map[key]);
       field.options_by = { field: raw.options_by.field, map };
     }
-    if (isScalar(raw.default)) field.default = raw.default;
-    if (isPlainObject(raw.default_from_row) && typeof raw.default_from_row.key === "string") field.default_from_row = { key: raw.default_from_row.key, negate: raw.default_from_row.negate === true };
+    // En avkrysning (`ack`) har aldri standardverdi eller forhåndsutfylling: eieren må sette den selv.
+    if (raw.kind !== "ack") {
+      if (isScalar(raw.default)) field.default = raw.default;
+      if (isPlainObject(raw.default_from_row) && typeof raw.default_from_row.key === "string") field.default_from_row = { key: raw.default_from_row.key, negate: raw.default_from_row.negate === true };
+    }
     return field;
   }
   function cleanResult(raw) {
@@ -463,6 +469,8 @@
     if (isPlainObject(raw) && Array.isArray(raw.columns)) {
       for (const c of raw.columns) if (isPlainObject(c) && isText(c.key, 64)) result.columns.push({ key: c.key, label_no: textOr(c.label_no, c.key), kind: ["text", "bool", "time", "code"].indexOf(c.kind) !== -1 ? c.kind : "text" });
     }
+    if (isPlainObject(raw) && raw.single_row === true) result.single_row = true;
+    if (isPlainObject(raw) && isText(raw.count_path, 120)) result.count_path = raw.count_path;
     return result;
   }
   function cleanAction(raw, dropped) {
@@ -490,6 +498,11 @@
         if (!isBodyKey(raw.typed_confirm[key])) { dropped.push(id + ": bekreftelsesfeltet er ugyldig eller reservert"); return null; }
         typed[key] = raw.typed_confirm[key];
       }
+      const columns = raw.typed_confirm.echo_row_columns;
+      if (columns !== undefined) {
+        if (!Array.isArray(columns) || columns.length === 0 || columns.length > 4 || !columns.every((c) => isBodyKey(c))) { dropped.push(id + ": bekreftelseskolonnene er ugyldige eller reserverte"); return null; }
+        typed.echo_row_columns = columns.slice();
+      }
     }
     const action = {
       id, endpoint: raw.endpoint, label_no: textOr(raw.label_no, id), description_no: textOr(raw.description_no, ""), body, fields,
@@ -505,14 +518,36 @@
     if (typeof raw.rollback_no === "string") action.rollback_no = raw.rollback_no;
     if (typed !== undefined) action.typed_confirm = typed;
     if (isPlainObject(raw.row_binding) && isId(raw.row_binding.source_action) && isPlainObject(raw.row_binding.map)) {
+      const binding = raw.row_binding;
       const map = {};
-      for (const key of Object.keys(raw.row_binding.map)) if (isBodyKey(key) && isText(raw.row_binding.map[key], 64)) map[key] = raw.row_binding.map[key];
-      action.row_binding = { source_action: raw.row_binding.source_action, map };
-      if (isPlainObject(raw.row_binding.when) && isText(raw.row_binding.when.key, 64) && isScalar(raw.row_binding.when.equals)) action.row_binding.when = { key: raw.row_binding.when.key, equals: raw.row_binding.when.equals };
-    }
+      for (const key of Object.keys(binding.map)) if (isBodyKey(key) && isText(binding.map[key], 64)) map[key] = binding.map[key];
+      action.row_binding = { source_action: binding.source_action, map };
+      if (isPlainObject(binding.when) && isText(binding.when.key, 64) && isScalar(binding.when.equals)) action.row_binding.when = { key: binding.when.key, equals: binding.when.equals };
+      if (binding.form === true) action.row_binding.form = true;
+      if (binding.form === true && binding.only_changed === true) action.row_binding.only_changed = true;
+      if (binding.row_key !== undefined) {
+        // FAIL-CLOSED: KUN `idempotency_key`, tatt ordrett fra en radkolonne, og kun for en handling som ikke lager egne nøkler. Alt annet forkaster hele handlingen.
+        if (!isPlainObject(binding.row_key) || binding.row_key.body_key !== "idempotency_key" || !isText(binding.row_key.column, 64) || action.idempotency_key) { dropped.push(id + ": radnøkkelen er ugyldig"); return null; }
+        action.row_binding.row_key = { column: binding.row_key.column };
+      }
+    } else if (isPlainObject(raw.row_binding) && raw.row_binding.row_key !== undefined) { dropped.push(id + ": radbindingen er ugyldig"); return null; }
     if (isId(raw.preview_action)) action.preview_action = raw.preview_action;
     action.error_texts = cleanErrorTexts(raw.error_texts);
+    // Utelatt eller ukjent = «bremsen stopper den ikke» (dialogen advarer om nettopp det).
+    if (raw.under_lockdown === "refused") action.under_lockdown = "refused";
+    if (typeof raw.unknown_hint_no === "string" && raw.unknown_hint_no.length <= 300) action.unknown_hint_no = raw.unknown_hint_no;
+    action.confirm_details = cleanConfirmDetails(raw.confirm_details);
     return action;
+  }
+  function cleanConfirmDetails(raw) {
+    const out = [];
+    for (const d of Array.isArray(raw) ? raw.slice(0, 6) : []) {
+      if (!isPlainObject(d) || !isBodyKey(d.reply_key) || !isText(d.label_no, 120)) continue;
+      const values = Object.create(null);
+      if (isPlainObject(d.values_no)) for (const key of Object.keys(d.values_no)) if (/^[a-z][a-z0-9_]{0,63}$/.test(key) && isText(d.values_no[key], 160)) values[key] = d.values_no[key];
+      out.push({ reply_key: d.reply_key, label_no: d.label_no, values_no: values });
+    }
+    return out;
   }
   // Eierens tekster for rutens domenekoder (siden kjenner ingen domener selv): kun enkle koder som nøkler og korte tekster. Uten prototype, så en kode som «constructor» aldri treffer noe.
   function cleanErrorTexts(raw) {
@@ -597,6 +632,7 @@
   const locked = Object.create(null); // handlings-id -> { room }: låst etter ukjent utfall, med rommet handlingen ble sendt i
   let resultAreas = Object.create(null);
   let messageAreas = Object.create(null);
+  let rowHosts = Object.create(null); // handlings-id -> plassen for radskjemaet
   let controls = [];
   let spaceSelect = null;
   let outdated = false; // siste oppfriskning mislyktes uten et tydelig svar: det på siden kan være utdatert
@@ -686,6 +722,8 @@
     select.value = keep;
   }
   function describeValue(field, value, surface) {
+    if (value === null) return "standard (tomt felt)";
+    if (Array.isArray(value)) return value.length === 0 ? "(ingen)" : shown(value.join(", "), CLIP_DETAIL);
     if (typeof value === "boolean") return value ? "ja" : "nei";
     if (field.kind === "enum") {
       const all = field.options_by ? [].concat(...Object.keys(field.options_by.map).map((k) => field.options_by.map[k])) : field.options || [];
@@ -699,8 +737,10 @@
     let input;
     if (field.kind === "enum" || field.kind === "boolean") input = el("select", { attrs: { id, name: field.name } });
     else if (field.kind === "json") input = el("textarea", { attrs: { id, name: field.name, rows: "3", spellcheck: "false", autocomplete: "off" } });
+    else if (field.kind === "ack") input = el("input", { attrs: { id, name: field.name, type: "checkbox" } });
     else input = el("input", { attrs: { id, name: field.name, type: field.kind === "number" ? "number" : "text", autocomplete: "off" } });
-    if (field.max_length !== undefined && field.kind !== "number") input.setAttribute("maxlength", String(field.max_length));
+    // `max_length` for en liste gjelder HVER verdi (se lesingen), ikke hele feltet.
+    if (field.max_length !== undefined && field.kind !== "number" && field.kind !== "string_list") input.setAttribute("maxlength", String(field.max_length));
     if (field.kind === "number") {
       if (field.min !== undefined) input.setAttribute("min", String(field.min));
       if (field.max !== undefined) input.setAttribute("max", String(field.max));
@@ -715,15 +755,32 @@
       widget.refreshOptions = () => fillSelect(input, optionsFor(field, surface, siblings), true);
       widget.refreshOptions();
       widget.set = (value) => { input.value = typeof value === "string" ? value : ""; };
+    } else if (field.kind === "ack") {
+      widget.set = () => {}; // aldri forhåndsutfylt
+    } else if (field.kind === "string_list") {
+      widget.set = (value) => { input.value = Array.isArray(value) ? value.join(", ") : ""; };
     } else {
       widget.set = (value) => { input.value = value === undefined || value === null ? "" : String(value); };
       if (field.default !== undefined) widget.set(field.default);
     }
     widget.read = () => {
       const label = field.label_no;
+      if (field.kind === "ack") return input.checked === true ? { value: true } : field.required ? { error: "Kryss av «" + label + "» for å fortsette." } : { value: undefined };
       const raw = typeof input.value === "string" ? input.value : "";
-      const text = field.kind === "json" || field.kind === "text" ? raw.trim() : raw;
-      if (text === "") return field.required ? { error: "«" + label + "» er påkrevd." } : { value: undefined };
+      const text = field.kind === "json" || field.kind === "text" || field.kind === "string_list" ? raw.trim() : raw;
+      // Et tallfelt med uleselig innhold gir tom verdi i nettleseren: aldri «standard», men en feil.
+      if (field.kind === "number" && input.validity && input.validity.badInput === true) return { error: "«" + label + "» må være et heltall." };
+      if (text === "") {
+        if (field.empty_as_null) return { value: null };
+        return field.required ? { error: "«" + label + "» er påkrevd." } : { value: undefined };
+      }
+      if (field.kind === "string_list") {
+        const items = text.split(/[\s,]+/).filter((item) => item !== "");
+        if (items.length === 0) return field.required ? { error: "«" + label + "» er påkrevd." } : { value: undefined };
+        if (field.max_items !== undefined && items.length > field.max_items) return { error: "«" + label + "»: høyst " + field.max_items + " verdier." };
+        if (field.max_length !== undefined && items.some((item) => item.length > field.max_length)) return { error: "«" + label + "»: en verdi er for lang (maks " + field.max_length + " tegn)." };
+        return { value: items };
+      }
       if (field.kind === "boolean") return text === "true" ? { value: true } : text === "false" ? { value: false } : { error: "«" + label + "» må være ja eller nei." };
       if (field.kind === "enum") {
         return optionsFor(field, surface, siblings).some((o) => o.value === text) ? { value: text } : { error: "«" + label + "»: velg en av de tilgjengelige verdiene." };
@@ -818,15 +875,20 @@
   function boundActions(surface, action) {
     return surface.actions.filter((a) => a.row_binding && a.row_binding.source_action === action.id);
   }
+  // Verdiene en rad gir en handling: feltene i `map` (faste) og forhåndsutfylling. Med skjema (`form`) fylles de øvrige feltene av eieren; uten skjema må ALT påkrevd komme fra raden (ellers vises ingen knapp).
   function rowValues(boundAction, row) {
     const values = Object.create(null);
-    const map = boundAction.row_binding.map;
+    const binding = boundAction.row_binding;
+    const map = binding.map;
     for (const field of boundAction.fields) {
+      const mapped = Object.prototype.hasOwnProperty.call(map, field.name);
+      if (field.kind === "ack") { if (field.required && !binding.form) return null; continue; }
       let raw;
-      if (Object.prototype.hasOwnProperty.call(map, field.name)) raw = row[map[field.name]];
+      if (mapped) raw = row[map[field.name]];
       else if (field.default_from_row && Object.prototype.hasOwnProperty.call(row, field.default_from_row.key)) raw = field.default_from_row.negate ? !row[field.default_from_row.key] : row[field.default_from_row.key];
       else raw = field.default;
-      if (raw === undefined || raw === null) { if (field.required) return null; continue; }
+      if (raw === undefined || raw === null) { if (field.required && (mapped || !binding.form)) return null; continue; }
+      if (field.kind === "string_list" && !(Array.isArray(raw) && raw.every((item) => typeof item === "string" && item.length > 0 && item.length <= (field.max_length || 500)))) return null;
       if (field.kind === "boolean" && typeof raw !== "boolean") return null;
       if (field.kind === "number" && !Number.isInteger(raw)) return null;
       if ((field.kind === "text" || field.kind === "enum") && (typeof raw !== "string" || raw.length === 0 || raw.length > (field.max_length || 500))) return null;
@@ -849,16 +911,28 @@
       if (bound.length > 0) {
         const cell = el("td", { class: "row-actions" });
         for (const b of bound) {
-          if (b.row_binding.when && row[b.row_binding.when.key] !== b.row_binding.when.equals) continue;
+          const binding = b.row_binding;
+          if (binding.when && row[binding.when.key] !== binding.when.equals) continue;
           const values = rowValues(b, row);
           if (values === null) continue;
-          const toggle = b.fields.filter((f) => f.kind === "boolean" && f.default_from_row)[0];
+          let rowKey;
+          if (binding.row_key) {
+            rowKey = Object.prototype.hasOwnProperty.call(row, binding.row_key.column) ? row[binding.row_key.column] : undefined;
+            if (typeof rowKey !== "string" || rowKey.length === 0 || rowKey.length > 4000) continue; // uten radens nøkkel finnes ingen avgjørelse å sende
+          }
+          const toggle = binding.form ? undefined : b.fields.filter((f) => f.kind === "boolean" && f.default_from_row)[0];
           const label = b.label_no + (toggle && typeof values[toggle.name] === "boolean" ? " (" + toggle.label_no + ": " + (values[toggle.name] ? "ja" : "nei") + ")" : "");
-          const idSource = b.row_binding.map[Object.keys(b.row_binding.map)[0]];
-          const button = el("button", { class: "btn small risk-" + b.capability_class, text: label, attrs: { type: "button", "data-action-id": b.id, "data-row-id": shown(row[idSource], 80) } });
+          const firstMapped = Object.keys(binding.map)[0];
+          const idSource = firstMapped !== undefined ? binding.map[firstMapped] : binding.row_key ? binding.row_key.column : cols[0] && cols[0].key;
+          const rowId = shown(row[idSource], 80);
+          const button = el("button", { class: "btn small risk-" + b.capability_class, text: label, attrs: { type: "button", "data-action-id": b.id, "data-row-id": rowId } });
           button.setAttribute("aria-label", label + " (" + badgeText(b) + ")");
           registerControl(b, button, action.id);
-          button.addEventListener("click", () => { void runWrite(surface, b, values, button); });
+          const context = { row, rowKey, rowId, source: action };
+          button.addEventListener("click", () => {
+            if (binding.form) openRowForm(surface, b, values, context);
+            else void runWrite(surface, b, values, button, context);
+          });
           cell.appendChild(button);
         }
         tr.appendChild(cell);
@@ -872,7 +946,8 @@
     area.textContent = "";
     const untrusted = action.output_trust === "untrusted" || body.untrusted === true;
     if (untrusted) area.appendChild(el("p", { class: "form-msg", text: "Ubetrodd data: teksten under kommer fra utenfor Jarvis (kilder, modell) og vises som sitert tekst, aldri som instruks." }));
-    const value = getPath(body, action.result.path);
+    let value = getPath(body, action.result.path);
+    if (action.result.view === "table" && action.result.single_row && isPlainObject(value)) value = [value];
     let node;
     if (action.result.view === "table" && Array.isArray(value)) {
       node = value.length === 0 ? el("p", { class: "empty", text: action.result.empty_no }) : tableNode(surface, action, value);
@@ -880,6 +955,8 @@
       node = detailNode(value);
     }
     area.appendChild(untrusted ? el("div", { class: "quoted" }, [node]) : node);
+    const total = action.result.count_path ? getPath(body, action.result.count_path) : undefined;
+    if (Array.isArray(value) && Number.isInteger(total) && total > value.length) area.appendChild(el("p", { class: "form-msg", text: "Viser " + value.length + " av " + total + " rader (listen er kuttet)." }));
   }
 
   // ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -899,6 +976,8 @@
     if (res.status === 403 && error === "tool_denied") return "Avvist av policy: " + shown(reason || "ukjent årsak", 120);
     if (res.status === 403 && error === "identity_denied") return "Avvist: enheten eller grantet er ikke gyldig (" + shown(reason || "ukjent", 120) + ").";
     if (res.status === 401) return "Sesjonen mangler eller er utløpt (" + shown(error || "ukjent", 80) + "). Last siden på nytt.";
+    // Flatens egen tekst for en domenekode (`code`, `reason`, `error`) går foran de generelle tekstene.
+    if (action) for (const key of [code, reason, error]) if (key && action.error_texts[key] !== undefined) return shown(action.error_texts[key], CLIP_ERROR) + " (Ingenting er utført.)";
     if (res.status === 409 && error === "confirmation_required") return "Serveren krever skrevet bekreftelse (" + shown(reason || "confirmation_required", 120) + ").";
     if (res.status === 429) return "For mange forespørsler - vent litt og prøv igjen.";
     if (res.status === 503 && error === "effect_blocked") return "Stoppet av kill switch (" + shown(reason || "ukjent", 80) + "). Ingenting er utført.";
@@ -906,11 +985,11 @@
       // En domenekode (rad eller objekt som ikke finnes) er noe annet enn at selve ruten mangler (tjeneren svarer da kun `not_found`).
       const missing = reason || error;
       if (!missing || (error === "not_found" && !reason)) return "Ruten finnes ikke (er flaten slått av på serveren?).";
-      const own = action ? action.error_texts[missing] : undefined;
-      return own !== undefined ? shown(own, CLIP_ERROR) : "Finnes ikke (" + shown(missing, 120) + "). Ingenting er utført.";
+      return "Finnes ikke (" + shown(missing, 120) + "). Ingenting er utført.";
     }
     if (res.status === 400) {
-      const detail = [reason || error, code].filter(Boolean).join(": ");
+      const field = typeof body.field === "string" ? [body.field, typeof body.detail === "string" ? body.detail : ""].filter(Boolean).join(" ") : "";
+      const detail = [reason || error, code, field].filter(Boolean).join(": ");
       return "Ugyldig forespørsel" + (detail ? " (" + shown(detail, 120) + ")" : "") + ". Ingenting er utført.";
     }
     return "Feilet (" + res.status + (error ? ": " + shown(error, 80) : "") + (reason ? ", " + shown(reason, 80) : "") + ").";
@@ -962,7 +1041,8 @@
     area.className = "form-msg error";
     area.textContent = "";
     const preview = action.preview_action ? actionById(surface, action.preview_action) : null;
-    area.appendChild(el("span", { text: "Utfall ukjent: forespørselen ble sendt i rommet «" + room + "», men utfallet er ikke bekreftet (svaret uteble, var uleselig, eller utførelsen kunne ikke bekreftes). Kontroller tilstanden i det rommet" + (preview ? " under «" + preview.label_no + "» (Oppdater)" : "") + " før du prøver igjen. Handlingen er låst til du har kontrollert den. Et likt forsøk kan være sperret til det er avklart under «Uavklarte handlinger» i dashbordet. " }));
+    const hint = action.unknown_hint_no !== undefined ? action.unknown_hint_no : "Et likt forsøk kan være sperret til det er avklart under «Uavklarte handlinger» i dashbordet.";
+    area.appendChild(el("span", { text: "Utfall ukjent: forespørselen ble sendt i rommet «" + room + "», men utfallet er ikke bekreftet (svaret uteble, var uleselig, eller utførelsen kunne ikke bekreftes). Kontroller tilstanden i det rommet" + (preview ? " under «" + preview.label_no + "» (Oppdater)" : "") + " før du prøver igjen. Handlingen er låst til du har kontrollert den. " + (hint ? hint + " " : "") }));
     const dismiss = el("button", { class: "btn small", text: "Jeg har kontrollert tilstanden", attrs: { type: "button" } });
     dismiss.addEventListener("click", () => {
       delete locked[action.id];
@@ -1005,7 +1085,7 @@
   const dialog = document.getElementById("confirm-dialog");
   const confirmOk = document.getElementById("confirm-ok");
   const confirmTyped = document.getElementById("confirm-typed");
-  function confirmAction(surface, action, values, typedName, note, braked) {
+  function confirmAction(surface, action, values, typedName, note, braked, rowLines) {
     document.getElementById("confirm-title").textContent = safeText(action.label_no);
     const cls = document.getElementById("confirm-class");
     cls.textContent = "klasse " + action.capability_class;
@@ -1019,10 +1099,13 @@
     document.getElementById("confirm-desc").textContent = safeText(action.description_no) + (note ? " " + safeText(note) : "");
     document.getElementById("confirm-rollback").textContent = action.rollback_no ? "Angre: " + safeText(action.rollback_no) : "";
     const lockNote = document.getElementById("confirm-lockdown");
-    lockNote.textContent = braked ? "Advarsel: kill switch er aktiv eller kan ikke leses; denne handlingen stoppes ikke av den. Den endrer kun Jarvis' egen konfigurasjon. Derfor kreves skrevet bekreftelse." : "";
+    lockNote.textContent = !braked ? "" : action.under_lockdown === "refused"
+      ? "Advarsel: kill switch er aktiv eller kan ikke leses; serveren avviser denne handlingen så lenge bremsen er på. Derfor kreves skrevet bekreftelse."
+      : "Advarsel: kill switch er aktiv eller kan ikke leses; denne handlingen stoppes ikke av den. Den endrer det som ligger i Jarvis selv. Derfor kreves skrevet bekreftelse.";
     lockNote.classList.toggle("hidden", !braked);
     const summary = document.getElementById("confirm-summary");
     summary.textContent = "";
+    for (const line of rowLines || []) summary.appendChild(el("li", { text: line }));
     for (const f of action.fields) if (Object.prototype.hasOwnProperty.call(values, f.name)) summary.appendChild(el("li", { text: f.label_no + ": " + describeValue(f, values[f.name], surface) }));
     if (summary.children.length === 0) summary.appendChild(el("li", { text: "(ingen verdier)" }));
     document.getElementById("confirm-typed-wrap").classList.toggle("hidden", typedName === null);
@@ -1044,11 +1127,36 @@
       else resolve({ confirmed: false, typed: null }); // ingen dialogstøtte: fail closed, ingenting sendes
     });
   }
-  function typedNameFor(action, values, fromServer) {
+  // Enden av en radnøkkel (kun bokstaver og tall, så den kan skrives): gjør den skrevne frasen til RADENS egen, ikke bare handlingstypens.
+  function rowKeyTail(rowKey) { return typeof rowKey === "string" ? rowKey.replace(/[^A-Za-z0-9]/g, "").slice(-8) : ""; }
+  function typedNameFor(action, values, fromServer, context) {
     if (typeof fromServer === "string" && fromServer.length > 0 && fromServer.length <= 200) return fromServer;
     const field = action.typed_confirm && action.typed_confirm.echo_field;
     if (field && Object.prototype.hasOwnProperty.call(values, field) && (typeof values[field] === "string" || typeof values[field] === "number")) return String(values[field]);
-    return action.id;
+    const columns = action.typed_confirm && action.typed_confirm.echo_row_columns;
+    let name = action.id;
+    if (columns && context) {
+      const parts = columns.map((c) => context.row[c]);
+      if (parts.every((part) => typeof part === "string" && part.length > 0 && part.length <= 100)) name = parts.join(".");
+    }
+    const tail = context ? rowKeyTail(context.rowKey) : "";
+    return tail === "" ? name : name + "." + tail;
+  }
+  // Raden handlingen gjelder, vist i bekreftelsen for det som fjerner noe eller fylles ut fra en rad. En handling på RADENS nøkkel viser ALLE kolonnene (referanse, tidspunkt, nøkkel): to like rader skal aldri gi samme dialog.
+  function rowLines(action, context) {
+    if (!context || !(action.destructive || (action.row_binding && (action.row_binding.form || action.row_binding.row_key)))) return [];
+    const columns = action.row_binding && action.row_binding.row_key ? context.source.result.columns : context.source.result.columns.slice(0, 5);
+    return columns.filter((c) => Object.prototype.hasOwnProperty.call(context.row, c.key)).map((c) => c.label_no + ": " + formatCell(context.row[c.key], c.kind));
+  }
+  // Koder i et 409 «confirmation_required»-svar (hva blir berørt), med flatens tekster.
+  function replyDetails(action, body) {
+    const out = [];
+    for (const d of action.confirm_details) {
+      const list = body[d.reply_key];
+      if (!Array.isArray(list) || list.length === 0) continue;
+      out.push(d.label_no + ": " + list.slice(0, 10).map((x) => (typeof x === "string" ? (d.values_no[x] !== undefined ? d.values_no[x] : shown(x, 60)) : "?")).join(", ") + ".");
+    }
+    return out;
   }
 
   function classify(res, body) {
@@ -1072,8 +1180,11 @@
     }));
   }
 
-  async function runWrite(surface, action, values, trigger) {
+  async function runWrite(surface, action, values, trigger, context) {
     if (actionBusy || isLocked(action)) return;
+    const binding = action.row_binding;
+    const rowKey = binding && binding.row_key && context ? context.rowKey : undefined;
+    if (binding && binding.row_key && typeof rowKey !== "string") return; // uten radens nøkkel sendes ingenting
     actionBusy = true;
     syncControls();
     const msg = messageArea(action);
@@ -1085,17 +1196,22 @@
     };
     try {
       let serverTyped = null;
+      let serverDetails = [];
       for (let attempt = 0; attempt < 2; attempt++) {
         say("Kontrollerer nødbremsen før bekreftelsen …");
         const braked = await readBrakeNow();
         say("");
         const level = serverTyped !== null ? "typed" : effectiveConfirm(action, braked);
-        const typedName = level === "typed" ? typedNameFor(action, values, serverTyped) : null;
-        const outcome = await confirmAction(surface, action, values, typedName, serverTyped !== null ? "Serveren krever at du skriver id-en på nytt." : "", braked);
-        if (!outcome.confirmed) { setMessage(msg, "", "Avbrutt: ingenting er sendt."); return; }
+        const typedName = level === "typed" ? typedNameFor(action, values, serverTyped, context) : null;
+        const note = serverTyped === null ? "" : action.confirm_details.length > 0 ? ["Serveren krever skrevet bekreftelse før denne endringen utføres."].concat(serverDetails).join(" ") : "Serveren krever at du skriver id-en på nytt.";
+        const outcome = await confirmAction(surface, action, values, typedName, note, braked, rowLines(action, context));
+        // Etter serverens avslag (409) er ett kall ALT sendt: da sier meldingen at ingenting er endret, ikke at ingenting er sendt.
+        if (!outcome.confirmed) { setMessage(msg, "", serverTyped === null ? "Avbrutt: ingenting er sendt." : "Avbrutt: ingenting er endret (serveren avviste forsøket uten skrevet bekreftelse)."); return; }
         const payload = buildPayload(action, values);
+        if (rowKey !== undefined) payload.idempotency_key = rowKey; // RADENS nøkkel, ordrett: aldri en ny
         const typed = action.typed_confirm;
-        if (typed && outcome.typed !== null) {
+        // Bekreftelsesfeltene sendes bare når verdien betyr noe for serveren: ressursens id (`echo_field`) eller det serveren selv krevde. Handlingens id (under lockdown) sendes aldri.
+        if (typed && outcome.typed !== null && (serverTyped !== null || typed.echo_field)) {
           if (typed.flag_key) payload[typed.flag_key] = true;
           if (typed.echo_key) payload[typed.echo_key] = outcome.typed;
         }
@@ -1110,6 +1226,7 @@
         const kind = classify(res, body);
         if (kind === "unknown") { lockUnknown(); return; }
         if (kind === "ok") {
+          if (binding && binding.form) closeRowForm(action);
           setMessage(msg, "ok", "Utført: " + action.label_no + ". Oppdaterer …");
           say("Utført: " + action.label_no + ".");
           const spec = action.result;
@@ -1119,7 +1236,7 @@
           return;
         }
         const required = typed && typed.echo_key ? body[typed.echo_key + "_required"] : undefined;
-        if (attempt === 0 && res.status === 409 && body.error === "confirmation_required" && typeof required === "string" && required.length > 0) { serverTyped = required; setMessage(msg, "error", failureMessage(res, body, action)); continue; }
+        if (attempt === 0 && res.status === 409 && body.error === "confirmation_required" && typeof required === "string" && required.length > 0) { serverTyped = required; serverDetails = replyDetails(action, body); setMessage(msg, "error", failureMessage(res, body, action)); continue; }
         const failure = "Ikke utført: " + failureMessage(res, body, action);
         setMessage(msg, "error", failure);
         say(failure);
@@ -1132,6 +1249,73 @@
       const target = trigger && trigger.getAttribute("data-row-id") === null ? trigger : msg;
       if (target && typeof target.focus === "function") target.focus();
     }
+  }
+
+  // Skjemaet en radknapp med `form` åpner: radens verdier (vist), de feltene eieren fyller ut (forhåndsutfylt, unntatt avkrysninger), «Utfør …» og «Lukk». Det ligger UTENFOR resultatområdet, så en oppfriskning av tabellen ikke river det bort.
+  function sameValue(a, b) {
+    if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
+    return a === b;
+  }
+  function closeRowForm(action) {
+    const host = rowHosts[action.id];
+    if (host) host.textContent = "";
+    controls = controls.filter((c) => c.source !== "form:" + action.id);
+  }
+  function openRowForm(surface, action, preset, context) {
+    const host = rowHosts[action.id];
+    if (!host || actionBusy || isLocked(action)) return;
+    closeRowForm(action);
+    const binding = action.row_binding;
+    const widgets = [];
+    const siblings = Object.create(null);
+    for (const field of action.fields) {
+      if (Object.prototype.hasOwnProperty.call(binding.map, field.name)) continue; // verdien kommer fra raden
+      const widget = makeWidget(surface, action, field, siblings);
+      if (Object.prototype.hasOwnProperty.call(preset, field.name)) widget.set(preset[field.name]);
+      widgets.push(widget);
+    }
+    wireDependents(widgets);
+    const msg = messageArea(action);
+    setMessage(msg, "", "");
+    const submit = el("button", { class: "btn small risk-" + action.capability_class, text: "Utfør …", attrs: { type: "submit", id: "btn-" + domId(action.id), "data-action-id": action.id, "data-row-id": context.rowId } });
+    submit.setAttribute("aria-label", action.label_no + " (" + badgeText(action) + ")");
+    registerControl(action, submit, "form:" + action.id);
+    const cancel = el("button", { class: "btn small", text: "Lukk", attrs: { type: "button", id: "close-" + domId(action.id) } });
+    cancel.addEventListener("click", () => { closeRowForm(action); });
+    const facts = el("dl", { class: "facts" });
+    for (const c of context.source.result.columns) {
+      if (!Object.prototype.hasOwnProperty.call(context.row, c.key)) continue;
+      facts.appendChild(el("dt", { text: shown(c.label_no, 60) }));
+      facts.appendChild(el("dd", { text: formatCell(context.row[c.key], c.kind) }));
+    }
+    const kids = [el("div", { class: "block-head" }, [el("h4", { text: action.label_no }), badgeRow(action)])];
+    if (action.description_no) kids.push(el("p", { class: "desc", text: action.description_no }));
+    kids.push(context.source.output_trust === "untrusted" ? el("div", { class: "quoted" }, [facts]) : facts);
+    for (const w of widgets) kids.push(w.node);
+    kids.push(el("div", { class: "actions" }, [submit, cancel]));
+    const form = el("form", { class: "block", attrs: { id: "form-" + domId(action.id), autocomplete: "off" } }, kids);
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (actionBusy || isLocked(action)) return;
+      const { values, errors } = collect(widgets);
+      if (errors.length > 0) { setMessage(msg, "error", errors.join(" ")); return; }
+      let send = values;
+      if (binding.only_changed) {
+        send = Object.create(null);
+        for (const w of widgets) {
+          const name = w.field.name;
+          const before = preset[name];
+          // En liste eieren har tømt betyr «ingen» (tom liste), ikke «uendret».
+          const now = w.field.kind === "string_list" && values[name] === undefined && Array.isArray(before) && before.length > 0 ? [] : values[name];
+          if (now !== undefined && !sameValue(now, before)) send[name] = now;
+        }
+        if (Object.keys(send).length === 0) { setMessage(msg, "", "Ingen endringer å sende."); return; }
+      }
+      for (const field of action.fields) if (Object.prototype.hasOwnProperty.call(binding.map, field.name) && preset[field.name] !== undefined) send[field.name] = preset[field.name];
+      setMessage(msg, "", "");
+      void runWrite(surface, action, send, submit, context);
+    });
+    host.appendChild(form);
   }
 
   async function runReadForm(surface, action, widgets, msg) {
@@ -1175,7 +1359,22 @@
       resultAreas[action.id] = area;
       form.appendChild(area);
     }
-    return form;
+    // Radhandlingene ligger UTENFOR skjemaet (et skjema inni et skjema er ugyldig og ville sendt begge).
+    const bound = boundAreas(surface, action);
+    return bound.length === 0 ? form : el("div", { class: "block-group", attrs: { id: "group-" + domId(action.id) } }, [form].concat(bound));
+  }
+  // Meldingsfeltet for hver radhandling knyttet til blokken (og plassen for skjemaet når handlingen har et), rett under blokkens resultat.
+  function boundAreas(surface, action) {
+    const nodes = [];
+    for (const b of boundActions(surface, action)) {
+      if (b.row_binding.form) {
+        const host = el("div", { class: "row-form-host", attrs: { id: "rowform-" + domId(b.id) } });
+        rowHosts[b.id] = host;
+        nodes.push(host);
+      }
+      nodes.push(messageArea(b));
+    }
+    return nodes;
   }
   function readBlockNode(surface, action) {
     const area = el("div", { class: "result", attrs: { id: "res-" + domId(action.id), "aria-live": "polite" } });
@@ -1186,7 +1385,7 @@
     const kids = [el("div", { class: "block-head" }, [el("h4", { text: action.label_no }), badgeRow(action), refresh])];
     if (action.description_no) kids.push(el("p", { class: "desc", text: action.description_no }));
     kids.push(area);
-    for (const b of boundActions(surface, action)) kids.push(messageArea(b));
+    for (const node of boundAreas(surface, action)) kids.push(node);
     return el("div", { class: "block", attrs: { id: "block-" + domId(action.id) } }, kids);
   }
   function sectionNode(surface, section) {
@@ -1197,7 +1396,7 @@
       if (action === null) continue;
       if (action.row_binding) {
         const source = actionById(surface, action.row_binding.source_action);
-        if (source !== null) continue; // vises som radknapp i kildetabellen
+        if (source !== null || action.row_binding.row_key) continue; // vises som radknapp i kildetabellen; uten kilde kan radnøkkelen aldri hentes
       }
       const autoLoaded = section.auto_load.indexOf(id) !== -1 && action.fields.length === 0;
       kids.push(action.mode === "read" && autoLoaded ? readBlockNode(surface, action) : formNode(surface, action));
@@ -1218,6 +1417,7 @@
     panelEl.textContent = "";
     resultAreas = Object.create(null);
     messageAreas = Object.create(null);
+    rowHosts = Object.create(null);
     controls = [];
     spaceSelect = null;
     const surface = currentSurface();

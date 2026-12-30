@@ -8,7 +8,7 @@ import { asObj, type Params } from "./validators.ts";
  *  - pause_* = C (reduserer utgift, reverserbar),
  *  - enable_* = D for kampanje/annonsegruppe/annonse (STARTER utgift; krever åpen finans-nødbryter), C for nøkkelord (utgiften er uansett avgrenset av budsjettet),
  *  - remove_/delete_* = D, ikke reverserbar (leverandørens «REMOVED»/«DELETED» er terminalt),
- *  - budsjett-/budhandlinger = D (retningsbestemt: opp krever åpen nødbryter, ned er alltid tillatt - Finance Integrity Gateway er revisjon/avstemming, ALDRI et beløpstak).
+ *  - budsjett-/budhandlinger = D (retningsbestemt: opp krever åpen nødbryter, ned er alltid tillatt). Økte BUDSJETTER holdes i tillegg i den samlede utbetalingsgrensen (WP-SECFIX34); bud har ikke eget tak (budsjettet avgrenser).
  */
 export interface PauseEnableConfig {
   /** `campaign` | `ad_group` | `ad` | `ad_set` | `keyword` ... (blir suffiks i handlingsnavnet). */

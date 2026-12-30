@@ -165,6 +165,9 @@ const EFFECT_OVERRIDES: Record<string, Effect> = {
   // WP-B3 (D-475, EV-23): eierens avgjørelse om et endringsforslag (godkjenn/avvis/utsett) - kun en REGISTRERING i revisjonssporet, men bevisst merket «control» (navneinferensen ville gitt «write»): da forbyr manifestinvariantene
   // (`pay/control kan aldri stå på en modellflate`) strukturelt at verktøyet noen gang havner på en modellflate. Klasse C; kun kontrollsenterets knapp via /executive/mutate (eier + signert enhet + step-up).
   [k("executive", "record_evolution_decision")]: "control",
+  // WP-AUTONOMY1: å GI (og gjenopprette) autonomi er eierens kontrollhandling: effekt «control», så manifestinvariantene forbyr strukturelt enhver modellflate (navneinferensen ville gitt «write» for `set_`).
+  [k("executive", "set_autonomy_binding")]: "control",
+  [k("executive", "restore_autonomy_binding")]: "control",
   [k("executive", "get_value_report")]: "read",
   // WP-E1 (UA-5): driftsstatus (åpne hendelser, skymål, produsenthelse) - ren lesing.
   [k("executive", "get_infra_status")]: "read",

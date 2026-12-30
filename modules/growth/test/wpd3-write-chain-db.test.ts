@@ -129,7 +129,9 @@ beforeAll(async () => {
   const transports = createGrowthWriteTransports(config, {
     readSecret: async (ref) => (ref === "JARVIS_GOOGLE_ADS_DEVELOPER_TOKEN" ? "fake-developer-token" : null), env: {}, googleAccessToken: async () => "fake-access-token", sleep: async () => undefined,
     baseUrls: { google_ads: gads.baseUrl, meta_ads: meta.baseUrl, youtube: yt.baseUrl, google_business_profile: gbp.baseUrl, gbp_v4: gbp.baseUrl },
-    financeKillSwitch: async () => { if (state.killSwitch === "error") throw new Error("db down"); return state.killSwitch; }
+    financeKillSwitch: async () => { if (state.killSwitch === "error") throw new Error("db down"); return state.killSwitch; },
+    // WP-SECFIX34: økninger krever utbetalingsgrensen. Denne filen beviser klasse D-kjeden; selve taket bevises i wpsecfix34-testene (her: alltid innenfor).
+    spendCap: { reserve: async () => null }
   });
   // Produksjonsgrensene (10 skriv/min, 30 les/min per handling) bevises i test A; her heves de så de mange testkallene ikke treffer takene.
   for (const def of growthWriteToolDefinitions(config, transports)) gateway.register({ ...def, rate_limit_per_minute: 10_000 });

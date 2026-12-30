@@ -172,6 +172,7 @@ async function cleanupTenant(tenantId: string): Promise<void> {
   await adminPool.query("DELETE FROM card_authorizations WHERE tenant_id = $1", [tenantId]);
   await adminPool.query("DELETE FROM card_events WHERE tenant_id = $1", [tenantId]);
   await adminPool.query("DELETE FROM card_spend_policies WHERE tenant_id = $1", [tenantId]);
+  await adminPool.query("DELETE FROM finance_payout_cap_reservations WHERE tenant_id = $1", [tenantId]);
   await adminPool.query("DELETE FROM provider_cards WHERE tenant_id = $1", [tenantId]);
   await adminPool.query("DELETE FROM bank_transactions WHERE tenant_id = $1", [tenantId]);
   await adminPool.query("DELETE FROM bank_account_balances WHERE tenant_id = $1", [tenantId]);
@@ -302,7 +303,8 @@ async function main(): Promise<void> {
   await adminPool.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1,$2,'business'), ($3,$4,'business')", [
     TENANT_A, `Wallester Live A ${runId}`, TENANT_B, `Wallester Live B ${runId}`
   ]);
-  await seedPayoutCap(adminPool, TENANT_A);
+  // WP-SECFIX34: kortene er i EUR, og en kortgrense teller i utbetalingsgrensen.
+  await seedPayoutCap(adminPool, TENANT_A, ["NOK", "EUR"]);
   await adminPool.query("INSERT INTO people (person_id, display_name) VALUES ($1,$2)", [OWNER_PERSON, "Wallester Live Owner"]);
   await adminPool.query("INSERT INTO person_tenants (person_id, tenant_id) VALUES ($1,$2), ($1,$3)", [OWNER_PERSON, TENANT_A, TENANT_B]);
   await adminPool.query(
@@ -410,7 +412,7 @@ async function main(): Promise<void> {
   }
   async function newActiveCard(input: Record<string, unknown> = {}): Promise<{ card_id: string; provider_card_id: string }> {
     const draft = await cardService.createCard(TENANT_A, "business", {
-      idempotency_key: `card-idem-${runId}-${randomUUID()}`, name: "Live-kort", purpose: "Live-akseptanse", card_type: "virtual", currency: "EUR",
+      idempotency_key: `card-idem-${runId}-${randomUUID()}`, name: "Live-kort", purpose: "Live-akseptanse", card_type: "virtual", currency: "EUR", requested_daily_limit_ore: 50_000,
       ...(input as object)
     });
     const submitted = await cardService.submitCard(TENANT_A, "business", draft.card_id);
@@ -541,7 +543,7 @@ async function main(): Promise<void> {
   let providerCardId = "";
   await section("WALLESTER CARD CREATION IDEMPOTENCY (retry kan aldri skape duplikatkort; kanonisk card_id er provider-ekstern referanse)", async () => {
     const key = `card-idem-main-${runId}`;
-    const d1 = await cardService.createCard(TENANT_A, "business", { idempotency_key: key, name: "Hovedkort", purpose: "Live", card_type: "virtual", currency: "EUR", requested_transaction_limit_ore: 100_000 });
+    const d1 = await cardService.createCard(TENANT_A, "business", { idempotency_key: key, name: "Hovedkort", purpose: "Live", card_type: "virtual", currency: "EUR", requested_transaction_limit_ore: 100_000, requested_daily_limit_ore: 100_000 });
     const d2 = await cardService.createCard(TENANT_A, "business", { idempotency_key: key, name: "Hovedkort", purpose: "Live", card_type: "virtual" });
     const s1 = await cardService.submitCard(TENANT_A, "business", d1.card_id);
     const s2 = await cardService.submitCard(TENANT_A, "business", d1.card_id);

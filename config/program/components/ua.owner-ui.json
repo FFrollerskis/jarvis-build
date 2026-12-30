@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "component_id": "ua.owner-ui",
   "title": "Eier-flaten",
-  "summary": "Eierens flate /owner: katalogstyrt side (apps/web/owner.html) og katalogrute (POST /owner/surfaces) som viser og styrer eksisterende ruter bak JARVIS_OWNER_UI. Serveren er eneste kilde til handlinger, klasser og step-up; UI1a bygger flaten Situasjoner.",
+  "summary": "Eierens flate /owner: katalogstyrt side (apps/web/owner.html) og katalogrute (POST /owner/surfaces) som viser og styrer eksisterende ruter bak JARVIS_OWNER_UI. Serveren er eneste kilde til handlinger, klasser og step-up; UI1a bygget flaten Situasjoner, UI1b flatene Syn og Uavklarte utførelser.",
   "kind": "module",
   "canonical_owner": {
     "plan": "HF1",
@@ -19,8 +19,8 @@
     "files": [
       "apps/api/src/owner-ui/contract.ts"
     ],
-    "fingerprint": "sha256:e5979abc413e573ff781de445256337314baaebc02bf6a6e218c2198ec39c270",
-    "changed_at": "2026-12-23T18:58:42.301Z"
+    "fingerprint": "sha256:16a290afed0a9fb532af3c4bea2e04c36d01a54d1e09719f50aef1e3207de697",
+    "changed_at": "2026-12-30T14:20:44.886Z"
   },
   "code_paths": [
     "apps/api/src/owner-ui",
@@ -51,15 +51,23 @@
       "component_id": "ua.situations",
       "min": "0.1.0",
       "max": "0.x"
+    },
+    {
+      "component_id": "ua.vision",
+      "min": "0.1.0",
+      "max": "0.x"
     }
   ],
   "risk": {
     "data_sensitivity": "SECRET_RESTRICTED",
     "memory_spaces": [
       "business",
+      "guest",
       "health",
       "home",
-      "personal"
+      "personal",
+      "project",
+      "shared"
     ],
     "max_action_class": "D",
     "authority_domain": "policy"
@@ -72,7 +80,7 @@
   "pending_work": [
     {
       "wp": "WP-UI1",
-      "note": "UI1b-UI1h legger til flater (Syn, Vekst, Kommunikasjon, Personlig, Familie, Minne, Drift) i katalogen; kontrakten og dekningsfilen er kun-tillegg.",
+      "note": "UI1c-UI1h legger til flater (Vekst, Kommunikasjon, Personlig, Familie, Minne, Drift) i katalogen; kontrakten og dekningsfilen er kun-tillegg.",
       "reserved_migrations": []
     }
   ],

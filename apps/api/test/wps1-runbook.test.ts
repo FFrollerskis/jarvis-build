@@ -68,9 +68,9 @@ describe("A: mappingstabellen i runbooken er tabellen i koden", () => {
 
 describe("B: flaggtabellen (§3) er registeret over de fail-closed koblede flaggene", () => {
   const sec = section(/^## 3\. /m, /^## 4\. /m);
-  const flagRows = sec.split("\n").filter((l) => /^\| `(personal|growth_write|comms_outbound|situation_signals|oidc_identity_links|owner_ui|finance_owner_payments)` \|/.test(l));
+  const flagRows = sec.split("\n").filter((l) => /^\| `(personal|growth_write|comms_outbound|situation_signals|oidc_identity_links|owner_ui|finance_owner_payments|autonomy_grant)` \|/.test(l));
 
-  it("hver gruppe har en rad med NØYAKTIG flaggene i koden, og alle sju gruppene finnes (de fire eldre familiene, oidc_identity_links fra MC1a fiks-runde 1, owner_ui fra WP-UI1 og finance_owner_payments fra WP-WIRE-FIN)", () => {
+  it("hver gruppe har en rad med NØYAKTIG flaggene i koden, og alle åtte gruppene finnes (de fire eldre familiene, oidc_identity_links fra MC1a fiks-runde 1, owner_ui fra WP-UI1, finance_owner_payments fra WP-WIRE-FIN og autonomy_grant fra WP-AUTONOMY1)", () => {
     expect(flagRows.map((l) => ticks(l.split("|")[1] ?? "")[0]).sort()).toEqual(STEPUP_BOUND_FLAG_GROUPS.map((g) => g.id).sort());
     for (const group of STEPUP_BOUND_FLAG_GROUPS) {
       const row = flagRows.find((l) => ticks(l.split("|")[1] ?? "")[0] === group.id) as string;

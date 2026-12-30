@@ -1,4 +1,4 @@
-import type { JsonValue } from "@jarvis/contracts";
+import { canonicalizeStrict, type JsonValue } from "@jarvis/contracts";
 import { RULE_CATEGORY, RULES, SCOPE_CATEGORIES, ruleByKey } from "./signal-types.ts";
 
 /**
@@ -93,4 +93,40 @@ export function pickEffectiveBinding(rows: readonly EffectivePolicyRow[], ruleKe
   }
   if (broad !== undefined) return { kind: "binding", row: broad, specificity: "domain" };
   return { kind: "none", reason: "no_binding" };
+}
+
+/** En bindingsrad før og etter en skriving. Utløp: ISO-tekst, `Date` fra databasen eller `null` (uten). */
+export interface WrittenRow {
+  enabled: boolean;
+  tool_id: string;
+  action: string;
+  parameters: Record<string, JsonValue>;
+  max_acts_per_day: number;
+  expires_at: string | Date | null;
+}
+
+/**
+ * Strammer skrivingen av ÉN bindingsrad bare inn? En avslått rad utfører ingenting og blokkerer skopet sitt (`pickEffectiveBinding` faller aldri gjennom til en bredere rad). Ellers må raden finnes fra før og være på, med samme mål og
+ * parametre, og verken høyere døgntak eller senere utløp. Alt annet regnes som utvidelse (strengeste valg), også en ny, smalere rad.
+ */
+export function onlyTightens(before: WrittenRow | null, after: WrittenRow): boolean {
+  if (!after.enabled) return true;
+  const end = (at: string | Date | null): number => (at === null ? Number.POSITIVE_INFINITY : new Date(at).getTime());
+  return before !== null && before.enabled && before.tool_id === after.tool_id && before.action === after.action && canonicalizeStrict(before.parameters) === canonicalizeStrict(after.parameters)
+    && after.max_acts_per_day <= before.max_acts_per_day && end(after.expires_at) <= end(before.expires_at);
+}
+
+/**
+ * Gjør fjerningen av ÉN rad effektiv autonomi VIDERE? Strengeste regel: ja når en bredere rad står igjen over den fjernede, uansett om den er på, avslått eller utløpt (den kan slås på igjen, og da er unntaket borte).
+ * En regelrad har den domenebrede raden og regelens kategorirad over seg, en kategorirad bare den domenebrede. Uten bredere rad utføres ingenting etter fjerningen (en innsnevring). Kun domenets egne regler teller.
+ */
+export function removalWidens(rows: readonly Pick<EffectivePolicyRow, "scope_key">[], removedScopeKey: string, domain: string): boolean {
+  const present = new Set(rows.map((r) => r.scope_key));
+  if (!present.has(removedScopeKey)) return false;
+  return RULES.some((rule) => {
+    if (rule.domain !== domain) return false;
+    const category = `category:${RULE_CATEGORY[rule.rule_key]}`;
+    if (removedScopeKey === `rule:${rule.rule_key}`) return present.has(DOMAIN_WIDE_SCOPE) || present.has(category);
+    return removedScopeKey === category && present.has(DOMAIN_WIDE_SCOPE);
+  });
 }

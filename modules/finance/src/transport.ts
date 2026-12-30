@@ -196,7 +196,7 @@ function requireNumber(parameters: Record<string, JsonValue>, key: string): numb
 }
 
 /** WP-MC10: person, sesjon og enhet fra gatewayens BETRODDE kontekst (aldri fra `parameters`), kun til revisjonen. */
-function correlationOf(context: unknown): Pick<SubmitPaymentIntentOptions, "correlation"> {
+export function correlationOf(context: unknown): Pick<SubmitPaymentIntentOptions, "correlation"> {
   const identity = (context as { identity?: { person_id?: unknown; session_id?: unknown; device_id?: unknown } } | null | undefined)?.identity;
   const personId = typeof identity?.person_id === "string" ? identity.person_id : undefined;
   const sessionId = typeof identity?.session_id === "string" ? identity.session_id : undefined;

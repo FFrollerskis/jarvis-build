@@ -1,4 +1,4 @@
-import type { FinanceBudget, FinanceOrgActionClass, FinanceOrgDenyCode, PayoutCapDenyCode, PayoutCapPeriod } from "@jarvis/contracts";
+import type { FinanceBudget, FinanceOrgActionClass, FinanceOrgDenyCode, PayoutCapDenyCode, PayoutCapPeriod, SpendLimitSet } from "@jarvis/contracts";
 
 /**
  * WP-MC10 del a: REN vurdering av org-budsjettet (ingen I/O, ingen klokke, ingen tilstand, aldri LLM). Lesingen (forbruk, gjeldende budsjetter) står i `org-budget-store.ts`.
@@ -72,10 +72,62 @@ export interface PayoutCapSpend {
 
 /**
  * WP-SECFIX28 (D-534 b): REN avgjørelse for den samlede utbetalingsgrensen. Uten en DAGSGRENSE nektes alt (fail closed); med flere grenser må ALLE holde; lik grense er lov, ett øre over nektes. `null` = lov.
+ * WP-SECFIX34: forbruksgrenser har to tall (økning i døgnet og i måneden); utbetalinger har ett (utelatt månedstall). Et vindu uten økning nektes aldri.
  */
-export function judgePayoutCaps(caps: readonly PayoutCapSpend[], amountMinor: bigint): PayoutCapDenyCode | null {
+export function judgePayoutCaps(caps: readonly PayoutCapSpend[], dayMinor: bigint, monthMinor: bigint = dayMinor): PayoutCapDenyCode | null {
   if (!caps.some((cap) => cap.period === "day")) return "payout_cap_missing";
-  return caps.some((cap) => cap.spentMinor + amountMinor > cap.limitMinor) ? "payout_cap_exceeded" : null;
+  return caps.some((cap) => {
+    const added = cap.period === "day" ? dayMinor : monthMinor;
+    return added > 0n && cap.spentMinor + added > cap.limitMinor;
+  }) ? "payout_cap_exceeded" : null;
+}
+
+// --- WP-SECFIX34 (D-497): eksponering fra forbruksgrenser (kortgrenser, annonsebudsjetter) --------------------------------------------------------------------------------------------------------------------
+
+/** Rammen et grensesett gir i døgnvinduet og månedsvinduet (øre). `null` = ingen periodegrense (ubegrenset). */
+export interface ExposureFrames {
+  readonly dayMinor: bigint | null;
+  readonly monthMinor: bigint | null;
+}
+
+export interface ExposureIncrease {
+  readonly dayMinor: bigint;
+  readonly monthMinor: bigint;
+}
+
+const smallest = (values: ReadonlyArray<bigint | null | undefined>): bigint | null =>
+  values.reduce<bigint | null>((low, value) => (value === null || value === undefined ? low : low === null || value < low ? value : low), null);
+const times = (value: bigint | null | undefined, factor: bigint): bigint | null => (value === null || value === undefined ? null : value * factor);
+
+/**
+ * Dagramme = minste definerte av {dag, uke, måned, total}; månedsramme = minste av {måned, uke×6, dag×31, total} (en måned dekker høyst seks kalenderuker og 31 døgn). Uten noen av dem: ubegrenset. Per-kjøp-grensen teller ikke.
+ */
+export function exposureFrames(limits: SpendLimitSet): ExposureFrames {
+  return {
+    dayMinor: smallest([limits.dayOre, limits.weekOre, limits.monthOre, limits.totalOre]),
+    monthMinor: smallest([limits.monthOre, times(limits.weekOre, 6n), times(limits.dayOre, 31n), limits.totalOre])
+  };
+}
+
+/** Laveste av to rammer pr vindu (`null` = ubegrenset og taper alltid). */
+export function minFrames(a: ExposureFrames, b: ExposureFrames): ExposureFrames {
+  return { dayMinor: smallest([a.dayMinor, b.dayMinor]), monthMinor: smallest([a.monthMinor, b.monthMinor]) };
+}
+
+/**
+ * Økt eksponering pr vindu: max(0, ny - gammel). `before = null` = gammel grense er ukjent (hele den nye teller); ubegrenset gammel = 0 (en ny grense er en innstramming). En ubegrenset NY ramme over en begrenset
+ * eller ukjent har ingen størrelse: `null` (kalleren må nekte).
+ */
+export function exposureIncrease(before: ExposureFrames | null, after: ExposureFrames): ExposureIncrease | null {
+  const part = (old: bigint | null | undefined, next: bigint | null): bigint | null => {
+    if (next === null) return old === null ? 0n : null;
+    if (old === null) return 0n;
+    if (old === undefined) return next;
+    return next > old ? next - old : 0n;
+  };
+  const day = part(before === null ? undefined : before.dayMinor, after.dayMinor);
+  const month = part(before === null ? undefined : before.monthMinor, after.monthMinor);
+  return day === null || month === null ? null : { dayMinor: day, monthMinor: month };
 }
 
 /**

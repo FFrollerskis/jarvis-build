@@ -330,6 +330,8 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   add(result, "card_authorizations", await run(client, mode, "card_authorizations", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "card_events", await run(client, mode, "card_events", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "card_spend_policies", await run(client, mode, "card_spend_policies", "tenant_id = $1 AND memory_space_id = $2", tv));
+  // WP-SECFIX34 (320): reservasjonene i utbetalingsgrensen (kort- og annonseeksponering; ingen FK til kortet).
+  add(result, "finance_payout_cap_reservations", await run(client, mode, "finance_payout_cap_reservations", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "provider_cards", await run(client, mode, "provider_cards", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "finance_recurring_commitments", await run(client, mode, "finance_recurring_commitments", "tenant_id = $1 AND memory_space_id = $2", tv));
   // UA-6 closeout (D-115, 044_finance_procurement_openloop.sql):
@@ -452,6 +454,9 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   add(result, "incident_diagnoses", await run(client, mode, "incident_diagnoses", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "incident_evidence", await run(client, mode, "incident_evidence", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "incidents", await run(client, mode, "incidents", "tenant_id = $1 AND memory_space_id = $2", tv));
+  // WP-DX3a (251_diagnostic_index.sql): feilfingeravtrykkene er AVLEDET av hendelsene og slettes ETTER dem. Treff- og kantradene kaskaderer
+  // fra `incidents` (linjen over), så rekkefølgen er bindende: et avtrykk med treff på en levende hendelse kan ikke slettes (vakt i databasen).
+  add(result, "fault_fingerprints", await run(client, mode, "fault_fingerprints", "tenant_id = $1 AND memory_space_id = $2", tv));
   // UA-3 Native Jarvis Operations Core (D-129, 048_operations.sql): registrer
   // driftsdomene-tabellene i erasure-planen (SAMME mønster/begrunnelse som
   // support_*/contract_*/product_* over). En driftsoppgave-tilknyttet

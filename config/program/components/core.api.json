@@ -101,6 +101,11 @@
       "max": "0.x"
     },
     {
+      "component_id": "dx.diagnostic-index",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "ev.eval-lab",
       "min": "0.1.0",
       "max": "0.x"

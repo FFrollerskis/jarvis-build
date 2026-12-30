@@ -4,6 +4,7 @@ import type pg from "pg";
 import { withTenantTransaction } from "@jarvis/core";
 import type { Observation, ObservationReader } from "@jarvis/executive";
 import { describeSchedulerProblem, describeSchedulerSkip, readSchedulerHealth } from "@jarvis/tool-gateway";
+import { isCostExplosionStopReason } from "@jarvis/watchdog";
 import { observeBackupStatus, type BackupStatusRead } from "./backup-status.ts";
 import { readWatchdogObservation, type WatchdogRunSource } from "./watchdog-status.ts";
 
@@ -17,7 +18,7 @@ export interface SelfModelReaderDeps {
   /** `ModelGateway.meshStatus()` (kun strukturen vi trenger). */
   meshStatus: () => { providers: Array<{ provider: string; state: string; failures: number; success: number; avg_latency_ms?: number; paused?: boolean }> };
   /** `OwnerControls.getControlState()` (kill switch, frosne connectorer, tilbakekalte credentials). */
-  controlState: () => Promise<{ kill_switch: { active: boolean }; frozen_connectors: ReadonlyArray<unknown>; revoked_credentials: ReadonlyArray<unknown> }>;
+  controlState: () => Promise<{ kill_switch: { active: boolean; reason?: string | null }; frozen_connectors: ReadonlyArray<unknown>; revoked_credentials: ReadonlyArray<unknown> }>;
   /** `listConnectorStatus(gateway)`: kun feltene vi trenger. */
   connectorStatus: () => Promise<Array<{ id: string; configured: boolean; health: { state: string } | null }>>;
   /** Siste oppstartsresultat for konstitusjon/endringsregister (EV-0), eller null før første sjekk. */
@@ -81,7 +82,11 @@ export function buildSelfModelReaders(deps: SelfModelReaderDeps): Record<string,
       const s = await deps.controlState();
       const at = iso(now());
       const data = { kill_switch: s.kill_switch.active, frozen_connectors: s.frozen_connectors.length, revoked_credentials: s.revoked_credentials.length };
-      if (s.kill_switch.active) return { status: "DOWN", source: "OwnerControls.getControlState", observed_at: at, detail: "Kill switch er PÅ: alt er stoppet av eieren.", data };
+      if (s.kill_switch.active) {
+        const reason = s.kill_switch.reason;
+        const by = typeof reason !== "string" ? "" : isCostExplosionStopReason(reason) ? " av vakthunden (kostnadsgrensen er passert)" : " av eieren";
+        return { status: "DOWN", source: "OwnerControls.getControlState", observed_at: at, detail: `Kill switch er PÅ: alt er stoppet${by}.`, data };
+      }
       if (s.frozen_connectors.length > 0 || s.revoked_credentials.length > 0) {
         return { status: "DEGRADED", source: "OwnerControls.getControlState", observed_at: at, detail: `${s.frozen_connectors.length} frosne tilkoblinger og ${s.revoked_credentials.length} tilbakekalte credentials (eier-valg).`, data };
       }

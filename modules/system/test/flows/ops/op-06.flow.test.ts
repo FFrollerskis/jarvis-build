@@ -88,8 +88,8 @@ describe(`${flow.id} helse, beredskap, helse-modus og varsling ved databaseutfal
     for (const [path, res] of [["/health", during.health], ["/ready", during.ready]] as const) {
       expect(res.status, path).toBe(503);
       expect(res.body, path).toMatchObject({ status: "unavailable" });
-      expect((res.body["checks"] as Record<string, string>)["database"], path).toMatch(/^unavailable:/);
-      for (const hidden of [system.db.runtimePassword, "127.0.0.1", String(system.db.port)]) expect(res.text, `${path} viser ikke ${hidden === system.db.runtimePassword ? "passord" : "vert/port"}`).not.toContain(hidden);
+      expect((res.body["checks"] as Record<string, string>)["database"], path).toMatch(/^unavailable:([A-Z0-9_]{2,40}|timeout|error)$/);
+      for (const hidden of [system.db.runtimePassword, system.db.runtimeUser, "127.0.0.1", String(system.db.port)]) expect(res.text, `${path} viser ikke passord, rollenavn, vert eller port`).not.toContain(hidden);
     }
     expect(during.chat).toBeGreaterThanOrEqual(400);
     const sent = databaseAlerts();
@@ -106,6 +106,7 @@ describe(`${flow.id} helse, beredskap, helse-modus og varsling ved databaseutfal
     const seen = (await system.startupFailures()).join("\n");
     expect(seen).toContain("watchdog_alert_revocation_check_failed");
     expect(seen).toContain("route_unhandled_error");
+    expect(seen).toContain("readiness_check_failed");
     for (const rule of OUTAGE_STDERR) system.allowStderr(rule);
     expect(await system.startupFailures()).toEqual([]);
   });
@@ -151,5 +152,6 @@ const OUTAGE_STDERR: readonly StderrAllow[] = [
   { msg: "route_unhandled_error", match: { path: "/chat" }, reason: "chat under utfallet skal feile lukket (500) og feilen logges; ingen annen rute tillates" },
   { msg: "watchdog_alert_revocation_check_failed", match: { failed_open: true }, reason: "varselveien leser tilbakekallinger fail-open når databasen er nede, så eieren får varselet" },
   { msg: "watchdog_stuck_tasks_enumeration_failed", reason: "jobbsjekken kan ikke lese tenantene mens databasen er borte og melder selv fra" },
-  { msg: "watchdog_alert_suppressed_repeat", reason: "nedkjølingen undertrykker identiske varsler per tikk (det flyten selv beviser)" }
+  { msg: "watchdog_alert_suppressed_repeat", reason: "nedkjølingen undertrykker identiske varsler per tikk (det flyten selv beviser)" },
+  { msg: "readiness_check_failed", match: { check: "database" }, reason: "beredskapssonden logger selv at databasen er borte (flyten kutter den)" }
 ];

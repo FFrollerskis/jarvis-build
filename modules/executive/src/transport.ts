@@ -2,8 +2,9 @@ import { z } from "zod";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
 import type { JsonValue } from "@jarvis/contracts";
 import { REVOKE_ALL_CONFIRM, REVOKE_ALL_SCOPES } from "@jarvis/owner-controls";
+import { isValidDomainName } from "@jarvis/situations";
 import { financeWithheldMarker, withholdFinanceFromCurrentModel, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
-import type { ExecutiveService } from "./service.ts";
+import type { AutonomyBindingInput, ExecutiveService } from "./service.ts";
 import { summarizeCapabilityStatusNo, summarizeConnectorStatusNo, summarizeSelfDiagnosisNo } from "./status-summary.ts";
 import { shapeCapabilityStatusForCloud, shapeConnectorsForCloud, shapeSloReportForCloud } from "./finance-withheld.ts";
 import { CLOUD_WITHHELD_CENTERS, CONTROL_CENTER_IDS, CONTROL_CENTER_READ_TOOLS, CONTROL_CENTER_TITLES_NO, EXTENSION_CONTROL_CENTER_IDS, GUARDED_CLOUD_WITHHELD_CENTERS, controlCenterForReadAction, isCloudWithheldCenter, isGuardedCloudWithheldCenter, withheldCenterData, type ControlCenterId } from "./control-center/index.ts";
@@ -67,6 +68,10 @@ export class ExecutiveTransport implements ToolTransport {
   /** WP-H0 (JARVIS-087): eier-kun-porten for kontrollsenterets mutasjoner (`cancel_task`) - fail-closed også uten register. */
   authorizeOwnerControl(identity: Parameters<ExecutiveService["authorizeOwnerControl"]>[0]): { allowed: boolean; reason: string } {
     return this.service.authorizeOwnerControl(identity);
+  }
+
+  authorizeOwnerGrant(identity: Parameters<ExecutiveService["authorizeOwnerGrant"]>[0]): { allowed: boolean; reason: string } {
+    return this.service.authorizeOwnerGrant(identity);
   }
 
   async invoke(
@@ -206,6 +211,15 @@ export class ExecutiveTransport implements ToolTransport {
           data: { removed, domain, memory_space: identity.memory_space_id, ...(Array.isArray(removedScopes) ? { removed_scopes: removedScopes.filter((x): x is string => typeof x === "string") } : {}) } as unknown as JsonValue
         };
       }
+      case "set_autonomy_binding": {
+        // WP-AUTONOMY1: INGEN modell kan gi autonomi (handlingen står på ingen modellflate; dybdeforsvar). Eier, skriftlig flate og step-up håndheves FØR dette kalles (`parameterAuthorizer`/`step_up_required`).
+        if (context?.servingModel !== undefined) throw new Error("autonomy_grant_model_origin_denied");
+        return toolResultToTransportResult(await this.service.setAutonomyBinding(identity, parameters as unknown as AutonomyBindingInput));
+      }
+      case "restore_autonomy_binding": {
+        if (context?.servingModel !== undefined) throw new Error("autonomy_grant_model_origin_denied");
+        return toolResultToTransportResult(await this.service.restoreAutonomyBinding(identity, requireString(parameters, "domain")));
+      }
       case "record_evolution_decision": {
         // WP-B3 (D-475, EV-23): REGISTRER eierens avgjørelse om ett endringsforslag i revisjonssporet - uten virkning (selvendring er frosset, D-397). Eier + signert enhetsøkt + step-up håndheves FØR dette kalles
         // (`parameterAuthorizer` + `step_up_required`). Identiteten kommer UTELUKKENDE fra konteksten (D-68). Svarets `summary_no` er en fast norsk tekst som alltid sier at ingenting utføres.
@@ -332,6 +346,9 @@ function requireString(parameters: Record<string, JsonValue>, key: string): stri
 
 const record = (shape: z.ZodRawShape) => z.object(shape).strict() as unknown as z.ZodType<Record<string, JsonValue>>;
 
+/** Domenenavn ved SKRIVING (`@jarvis/situations` `domain-name.ts`). Fjerning (`resume_domain`, `revoke_autonomy_binding`) avviser aldri på navnet. */
+const writtenDomain = (base: z.ZodString = z.string()) => base.refine(isValidDomainName, "invalid_domain_name");
+
 export interface ExecutiveToolOptions {
   /**
    * WP-H1/H2 (gjennomgang M1): sentrene hvis per-senter lese-verktøy (`get_<senter>_center`) registreres - KUN de hvis flagg er PÅ og som er registrert (`controlCentersWithTools(env, registry)` i apps/api). Utelatt/tom = ingen av dem finnes
@@ -342,6 +359,8 @@ export interface ExecutiveToolOptions {
   goldenSuite?: boolean;
   /** WP-H2: registrer `revoke_autonomy_binding` (tilbakekall av eierens autonomi-binding fra kontrollsenteret). AV som standard - uten flagget finnes verktøyet ikke. */
   autonomyRevoke?: boolean;
+  /** WP-AUTONOMY1: registrer `set_autonomy_binding` og `restore_autonomy_binding` (gi/gjenopprett autonomi). KUN med `JARVIS_CONTROL_AUTONOMY_GRANT=on`; uten flagget finnes verktøyene ikke. */
+  autonomyGrant?: boolean;
   /** WP-B3 (D-475, EV-23): registrer `record_evolution_decision` (eierens avgjørelse om et endringsforslag, KUN registrert i revisjonssporet - ingen virkning). AV som standard - uten flagget finnes verktøyet ikke. */
   evolutionApproval?: boolean;
   /** WP-MC4a (K6): registrer `revoke_all_devices` («logg ut alle enheter», gjennomslag til `owner_controls.revoke_all_devices`). KUN med `JARVIS_MC_DEVICE_TRUST` observe/enforce; uten flagget finnes verktøyet ikke. */
@@ -488,7 +507,7 @@ export function executiveToolDefinitions(transport: ExecutiveTransport, options:
       {},
       "untrusted" // Fiksrunde 2 (F5): helsedetaljen er den siste leverandørfeilen (kuttet til 60 tegn og redigert); samme data som `get_capability_status` returnerer i `connector_health`
     ),
-    control("pause_domain", "Pause ETT situasjonsdomene umiddelbart (gjennomslag til situations.pause_domain)", { domain: z.string(), reason: z.string() }, "resume_domain"),
+    control("pause_domain", "Pause ETT situasjonsdomene umiddelbart (gjennomslag til situations.pause_domain)", { domain: writtenDomain(), reason: z.string() }, "resume_domain"),
     control("resume_domain", "Opphev pause for ETT situasjonsdomene (gjennomslag til situations.unpause_domain)", { domain: z.string() }, "pause_domain"),
     {
       tool_id: "executive", action: "resolve_situation", description: "Løs et attention-item manuelt (gjennomslag til situations.resolve)",
@@ -520,12 +539,47 @@ export function executiveToolDefinitions(transport: ExecutiveTransport, options:
     // parametrene til den slettede bindingen lagres i revisjonsraden `autonomy_binding.revoke_requested` (før-bildet, skrevet og committet FØR slettingen; se `ExecutiveService.revokeAutonomyBinding`). Registreres kun med JARVIS_CONTROL_AUTONOMY_REVOKE=on.
     ...(options.autonomyRevoke === true
       ? [{
-        ...control("revoke_autonomy_binding", "Tilbakekall eierens autonomi-binding(er) (auto-ACT) for ÉTT situasjonsdomene i kallerens eget minnerom (gjennomslag til situations.clear_autonomy_policy): fjerner ALLE bindinger i domenet (den domenebrede og alle regel-/kategoribindinger); domenet går tilbake til ingen auto-ACT", { domain: z.string().min(1).max(100) }, "set_autonomy_policy med verdiene i før-bildet i revisjonsraden `autonomy_binding.revoke_requested` (`before` = den domenebrede; `before_scoped` = regel-/kategoribindingene med `scope_key`; domene, tool_id, action, enabled, parameters)"),
+        ...control("revoke_autonomy_binding", "Tilbakekall eierens autonomi-binding(er) (auto-ACT) for ÉTT situasjonsdomene i kallerens eget minnerom (gjennomslag til situations.clear_autonomy_policy): fjerner ALLE bindinger i domenet (den domenebrede og alle regel-/kategoribindinger); domenet går tilbake til ingen auto-ACT", { domain: z.string().min(1).max(100) }, options.autonomyGrant === true
+          ? "executive.restore_autonomy_binding for domenet (kontrollsenteret: «Gjenopprett autonomi»; krever JARVIS_CONTROL_AUTONOMY_GRANT=on), eller executive.set_autonomy_binding med verdiene i før-bildet i revisjonsraden `autonomy_binding.revoke_requested` (`before`; `before_scoped` med `scope_key`)"
+          : "set_autonomy_policy med verdiene i før-bildet i revisjonsraden `autonomy_binding.revoke_requested` (`before` = den domenebrede; `before_scoped` = regel-/kategoribindingene med `scope_key`; domene, tool_id, action, enabled, parameters)"),
         reversible: false,
         // Gjennomgang L1: uopprettelig sletting = step-up på GATEWAY-nivå (signert enhetsøkt fra en eier-kanal, WP-F1-mekanismen), ikke bare i ruten - hver vei til verktøyet krever den (avslag: `step_up_required:<årsak>`).
         step_up_required: true,
         parameterAuthorizer: (_parameters: Record<string, JsonValue>, identity: Parameters<ExecutiveTransport["authorizeOwnerControl"]>[0]) => transport.authorizeOwnerControl(identity)
       } satisfies ToolDefinition]
+      : []),
+    // WP-AUTONOMY1 (D-41): eierens vei til å GI autonomi (motstykket til tilbakekallet): opprett/erstatt én binding, eller gjenopprett siste tilbakekall. Klasse C; eier-kun og skriftlig eierflate FØR noe kalles, og
+    // step-up også på GATEWAY-nivå. Står på INGEN modellflate (effekt «control»). Motoren validerer målet og parametrene og reviderer i samme transaksjon. Registreres kun med JARVIS_CONTROL_AUTONOMY_GRANT=on.
+    ...(options.autonomyGrant === true
+      ? [
+        {
+          ...control(
+            "set_autonomy_binding",
+            "Gi autonomi: opprett eller erstatt eierens auto-ACT-binding for ett situasjonsdomene i kallerens eget minnerom (gjennomslag til situations.set_autonomy_policy). Verktøyet må være bindbart (klasse A/B) og parametrene bestå verktøyets skjema. Kun eieren fra en enhetssignert økt på en skriftlig eierflate - aldri delegat, tale, Telegram eller modell. Utelates enabled eller expires_at ved erstatning, arves de fra bindingen som erstattes (expires_at: null = uten utløp).",
+            {
+              domain: writtenDomain(z.string().min(1).max(100)), tool_id: z.string().min(1).max(60), action: z.string().min(1).max(100), parameters: z.record(z.unknown()).optional(), enabled: z.boolean().optional(),
+              max_acts_per_day: z.number().int().min(1).max(500).optional(), expires_at: z.string().max(40).nullable().optional(), rule: z.string().max(100).optional(), category: z.string().max(60).optional()
+            },
+            "executive.revoke_autonomy_binding for domenet (fjerner alle bindinger); forrige verdier står i revisjonsraden `autonomy_binding.granted` (`before`)"
+          ),
+          rate_limit_per_minute: 10,
+          step_up_required: true,
+          owner_only: true,
+          parameterAuthorizer: (_parameters: Record<string, JsonValue>, identity: Parameters<ExecutiveTransport["authorizeOwnerGrant"]>[0]) => transport.authorizeOwnerGrant(identity)
+        } satisfies ToolDefinition,
+        {
+          ...control(
+            "restore_autonomy_binding",
+            "Gjenopprett autonomi: lag det siste tilbakekallets bindinger for ett domene på nytt, slik de sto (alt eller ingenting; kun når domenet ikke har bindinger). Kun eieren fra en enhetssignert økt på en skriftlig eierflate.",
+            { domain: writtenDomain(z.string().min(1).max(100)) },
+            "executive.revoke_autonomy_binding for domenet"
+          ),
+          rate_limit_per_minute: 10,
+          step_up_required: true,
+          owner_only: true,
+          parameterAuthorizer: (_parameters: Record<string, JsonValue>, identity: Parameters<ExecutiveTransport["authorizeOwnerGrant"]>[0]) => transport.authorizeOwnerGrant(identity)
+        } satisfies ToolDefinition
+      ]
       : []),
     // WP-B3 (D-475, EV-23): eierens AVGJØRELSE om ett endringsforslag (godkjenn/avvis/utsett), registrert i revisjonssporet - og KUN det: ingenting utføres, godkjennes i endringsregisteret eller aktiveres (selvendring er
     // frosset, D-397; `activation_decision` er alltid false). Klasse C; eier OG signert enhetsøkt FØR noe kalles (`authorizeControlCenterRead`), og step-up (signert enhet fra en eier-kanal) også på GATEWAY-nivå, så hver

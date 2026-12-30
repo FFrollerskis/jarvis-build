@@ -1,9 +1,12 @@
 import { z } from "zod";
-import type { JsonValue } from "@jarvis/contracts";
+import type { AdSpendCapPort, JsonValue, SpendCapHold, SpendLimitSet } from "@jarvis/contracts";
+import { redactForLog } from "@jarvis/core";
 import {
-  OUTCOME_UNKNOWN_PREFIX, abortableSleep, adoptCallSignal, afterAcceptedMutation, authenticationStep, withoutMutationEffect, type ToolDefinition, type ToolInvocationContext, type ToolTransport
+  OUTCOME_UNKNOWN_PREFIX, PolicyDeniedError, abortableSleep, adoptCallSignal, afterAcceptedMutation, authenticationStep, isProvenPreSendTransportError, withoutMutationEffect,
+  type ToolDefinition, type ToolInvocationContext, type ToolTransport
 } from "@jarvis/tool-gateway";
 import { authorizeGrowthTarget, type GrowthProvider, type GrowthWriteConfig } from "./config.ts";
+import { GrowthVendorError } from "./http.ts";
 import { zRecord, type Params } from "./validators.ts";
 
 /**
@@ -19,9 +22,35 @@ import { zRecord, type Params } from "./validators.ts";
  *   6. etterbetingelse (readback) - `postcondition_predicate` i gatewayen (D) OG i transporten (alle): mismatch = `outcome_unknown:..._postcondition_mismatch` (UTFALL UKJENT, aldri «ok»);
  *   7. før-/etter-tilstand i `tool_executions`/`audit_events` (gatewayen), umiddelbart eier-varsel (klasse D), `rollback_procedure` per handling.
  * FINANS-NØDBRYTER (UA-6 «finance kill switch stops new transactions»): handlinger som ØKER eller STARTER utgift (`spend: increases|starts`, og beløpsendringer som går opp) nektes mens
- * eierens nødbryter er på OG når tilstanden er ukjent (fail-closed). Det er IKKE et beløpstak (Finance Integrity Gateway er revisjon/avstemming); å REDUSERE/pause er alltid tillatt.
+ * eierens nødbryter er på OG når tilstanden er ukjent (fail-closed). Nødbryteren er ikke et beløpstak; å REDUSERE/pause er alltid tillatt.
+ * UTBETALINGSGRENSEN (WP-SECFIX34, D-497): en ØKT budsjettramme (`spendBudget`) reserveres i den samlede utbetalingsgrensen rett før mutasjonen (`spendCap`-porten, fail-closed uten den) og frigis bare ved et
+ * entydig leverandøravslag; ukjent utfall beholder den. Senking går uten grense. Bud, aktivering og budsjetter som settes andre steder dekkes ikke (se runbooken).
  */
 export type SpendEffect = "none" | "reduces" | "increases" | "starts" | "structural" | "directional";
+
+/** WP-SECFIX34: hva en budsjettendring øker (grensesett i øre = 1/100 av kontovalutaen, slik budsjettverktøyene oppgir det). `before: null` = det gamle budsjettet kan ikke leses (hele det nye teller). */
+export interface SpendBudgetChange {
+  readonly currency: string | null;
+  readonly before: SpendLimitSet | null;
+  readonly after: SpendLimitSet;
+}
+
+const budgetAmount = (set: SpendLimitSet): bigint => set.dayOre ?? set.totalOre ?? 0n;
+/** Øker endringen rammen (eller er den gamle ukjent)? Bare da trengs porten og en grense. */
+const raisesBudget = (change: SpendBudgetChange): boolean => change.before === null || budgetAmount(change.after) > budgetAmount(change.before);
+
+/**
+ * Har leverandøren sikkert IKKE utført budsjettskrivingen? Kun et entydig avslag (4xx unntatt 408/409, en leverandørkode i et 200-svar) eller en feil bevist før sending frigir reservasjonen; alt annet er ukjent.
+ */
+function adWriteNotExecuted(err: unknown): boolean {
+  if (err instanceof GrowthVendorError) {
+    if (err.httpStatus === 200) return err.vendorCode !== undefined;
+    return err.httpStatus >= 400 && err.httpStatus < 500 && err.httpStatus !== 408 && err.httpStatus !== 409;
+  }
+  if (isProvenPreSendTransportError(err)) return true;
+  const message = err instanceof Error ? err.message : String(err);
+  return message.startsWith("growth_precondition_failed:") || message.startsWith("growth_invalid_");
+}
 
 export interface OpSpec {
   action: string;
@@ -53,6 +82,8 @@ export interface OpSpec {
   summary?: (state: JsonValue | null, p: Params) => string | null;
   /** `true` når tilstanden ALLEREDE er den ønskede (idempotent no-op): ingen mutasjon og ingen verifisering - svaret er `{ unchanged: true }`. */
   noop?: (state: JsonValue, p: Params) => boolean;
+  /** WP-SECFIX34: budsjetthandlinger. En økning holdes i den samlede utbetalingsgrensen før mutasjonen (`toolId` = handlingens verktøy, til reservasjon og revisjon). */
+  spendBudget?: { readonly toolId: string; readonly change: (before: JsonValue, p: Params) => SpendBudgetChange };
   /** Stabil, lesbar målstreng til journal og varsel (id-er - aldri hemmeligheter eller leverandørtekst). Påkrevd for skriving. */
   target?: (p: Params) => string;
   timeoutMs?: number;
@@ -123,6 +154,8 @@ export interface Auth {
 export interface WriteTransportDeps {
   /** Er eierens finans-nødbryter på for tenanten? Mangler proben (eller kaster den), er tilstanden «ukjent» (`null`) og pengeøkende handlinger nektes. */
   financeKillSwitch?: (tenantId: string) => Promise<boolean> | boolean;
+  /** WP-SECFIX34: den samlede utbetalingsgrensen. Uten porten nektes enhver økning av en budsjettramme (senking går). */
+  spendCap?: AdSpendCapPort;
   /** Venting før den ene verifiserings-gjentakelsen (standard: avbrytbar, 800 ms). Injiseres i tester. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -175,12 +208,53 @@ export abstract class GrowthWriteTransportBase implements ToolTransport {
     const invalid = composeValidator(op)(before, p);
     if (invalid !== null) throw new Error(`growth_precondition_failed:${invalid}`);
     if (op.noop?.(before, p) === true) return { data: { unchanged: true } };
+    // WP-SECFIX34 (D-497): en økt budsjettramme reserveres i den samlede utbetalingsgrensen FØR mutasjonen; et avslag kastes her, før noe er skrevet.
+    const hold = await withoutMutationEffect(() => this.holdSpend(op, before, p, context));
 
-    const result = await this.applyWrite(action, p, auth, before);
-    if ((result.data as { unchanged?: unknown } | undefined)?.unchanged === true) return result; // ingen mutasjon skjedde - ingenting å verifisere
+    let result: { external_id?: string; data?: JsonValue };
+    try {
+      result = await this.applyWrite(action, p, auth, before);
+    } catch (err) {
+      await this.settleSpend(hold, adWriteNotExecuted(err) ? "release" : "unknown");
+      throw err;
+    }
+    if ((result.data as { unchanged?: unknown } | undefined)?.unchanged === true) {
+      await this.settleSpend(hold, "release");
+      return result; // ingen mutasjon skjedde - ingenting å verifisere
+    }
     // ETTER en akseptert mutasjon: enhver feil herfra er «utfall ukjent» (aldri en vanlig, retry-bar feil).
-    if (!(await this.verifyAfter(op, stateAction, p, auth, tenantId))) throw new Error(`${OUTCOME_UNKNOWN_PREFIX}:${this.label}_postcondition_mismatch`);
+    let verified = false;
+    try {
+      verified = await this.verifyAfter(op, stateAction, p, auth, tenantId);
+    } finally {
+      await this.settleSpend(hold, verified ? "confirm" : "unknown");
+    }
+    if (!verified) throw new Error(`${OUTCOME_UNKNOWN_PREFIX}:${this.label}_postcondition_mismatch`);
     return result;
+  }
+
+  /** WP-SECFIX34: holder en økt budsjettramme i den samlede utbetalingsgrensen. Uten porten (eller uten identitet) nektes enhver økning (fail-closed). */
+  private async holdSpend(op: OpSpec, before: JsonValue, p: Params, context: ToolInvocationContext | undefined): Promise<SpendCapHold | null> {
+    const budget = op.spendBudget;
+    if (budget === undefined) return null;
+    const change = budget.change(before, p);
+    if (!raisesBudget(change)) return null;
+    const identity = context?.identity;
+    if (this.deps.spendCap === undefined || identity === undefined) throw new PolicyDeniedError("payout_cap_unreadable: utbetalingsgrensen kan ikke leses - ikke sendt");
+    return this.deps.spendCap.reserve({
+      tenantId: identity.tenant_id, memorySpaceId: identity.memory_space_id, toolId: budget.toolId, action: op.action, subjectId: (op.target as (q: Params) => string)(p),
+      currency: change.currency, before: change.before, after: change.after, actorPersonId: identity.person_id, sessionId: identity.session_id, deviceId: identity.device_id
+    });
+  }
+
+  /** En feil i skrivingen av utfallet skjuler aldri leverandørens svar: reservasjonen blir stående og teller. */
+  private async settleSpend(hold: SpendCapHold | null, outcome: "confirm" | "release" | "unknown"): Promise<void> {
+    if (hold === null) return;
+    try {
+      await hold[outcome]();
+    } catch (err) {
+      console.error(JSON.stringify({ msg: "growth_spend_reservation_settle_failed", outcome, error: redactForLog(err instanceof Error ? err.message : String(err), 120) }));
+    }
   }
 
   /**

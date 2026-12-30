@@ -8,12 +8,13 @@ import type { PolicyAuditSinkStats } from "@jarvis/core";
 import { budgetConfigFromEnv } from "@jarvis/model-gateway";
 import { resolveAuthorityMode, type AuthorityConfig, type InfraExecutionGate, type KillSwitch, type OwnerControls, type PolicyAuditStats } from "@jarvis/policy";
 import { allowedReposFromEnv } from "@jarvis/tasks";
-import { autonomyBindBlocker } from "@jarvis/situations";
+import { DOMAIN_NAME_MAX_LENGTH, RULES, autonomyBindBlocker, isValidDomainName, pickEffectiveBinding, visibleDomainName } from "@jarvis/situations";
 import {
   assertManifestInvariants, buildToolManifest, configuredGithubRepo, githubReposUnlocked, parseDockerMutationTargets, parseGceMutationTargets,
   ToolManifestViolationError, type ToolGateway, type ToolManifestEntry
 } from "@jarvis/tool-gateway";
 import { STEP_UP_CHANNELS, STEP_UP_EXEMPT_ACTIONS, actionRequiresStepUp } from "../step-up.ts";
+import { AUTONOMY_RESTORE_LIST_DAYS, readRevokedAutonomy } from "../autonomy-audit.ts";
 import { parseDailyCapOre } from "../tool-turn-route.ts";
 import {
   bySeverityThenLabel, countsNo, globalRows, joinFact, relativeNo, riskOf, settle, tenantRead, tenantSpaceRead, toIso,
@@ -173,6 +174,11 @@ export interface AuthorityCenterDeps {
    * Knappen tilbys kun for bindinger i den innloggede økta sitt EGET minnerom (`clear_autonomy_policy` virker alltid i identitetens eget rom) - bindinger i andre rom vises med en forklaring i stedet.
    */
   autonomyRevoke?: boolean;
+  /**
+   * WP-AUTONOMY1: tilby «Gjenopprett autonomi» (`executive.restore_autonomy_binding`) for domener i økta sitt EGET rom som har et tilbakekall i revisjonssporet (siste 90 dager) og ingen binding nå. Settes av `main.ts` KUN når
+   * verktøyet er registrert (`JARVIS_CONTROL_AUTONOMY_GRANT=on` med tilbakekallet og kanalbindingen på). Utelatt = senteret er uendret.
+   */
+  autonomyRestore?: boolean;
 }
 
 const kr = (ore: number): string => `${Math.round(ore / 100)} kr`;
@@ -296,13 +302,28 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
       const pausedDomains = new Map<string, DomainPauseRow>();
       if (pausesR.ok) for (const p of pausesR.value) pausedDomains.set(p.domain, p);
       const allPaused = pausedDomains.has("*");
+      // WP-AUTONOMY1: siste tilbakekall pr. domene i økta sitt eget rom (health er isolert og listes aldri); kun med gjenopprettingen på.
+      const space = ctx.identity.memory_space_id;
+      const revokedR = deps.autonomyRestore === true && space !== "health"
+        ? await settle(() => tenantRead(deps.pool, tenantId, (query) => readRevokedAutonomy(query, tenantId, space, null, AUTONOMY_RESTORE_LIST_DAYS)))
+        : null;
       if (autonomyR.ok) {
         // WP-G4b fiks-runde 1 (FIX-2/2b, Q-G4-15): «Tilbakekall autonomi» er et DOMENEBREDT tilbakekall: det fjerner ALLE bindinger i (rom, domene) - den domenebrede OG alle regel-/kategoribindinger - i samme transaksjon
         // (`executive.revoke_autonomy_binding` -> `situations.clear_autonomy_policy` uten skop), så ingen smal binding kan utføre noe etterpå før eieren eksplisitt binder på nytt. Derfor er det ÉN knapp per (rom, domene) med
         // minst én rad (også når det kun finnes smale rader), og teksten lister alt som fjernes. En enkelt smal binding kan fortsatt fjernes alene med situations.clear_autonomy_policy (rule/category).
+        // Rader med blanktegn/kontrolltegn i domenet (eller for lange navn) kan ikke få id-er uten å velte hele senteret: de holdes utenfor radene under og vises som egne varsler (se `oddGroups`).
         const groups = new Map<string, typeof autonomyR.value.rows>();
-        for (const r of autonomyR.value.rows) groups.set(`${r.memory_space_id}:${r.domain}`, [...(groups.get(`${r.memory_space_id}:${r.domain}`) ?? []), r]);
-        const items: ControlItem[] = autonomyR.value.rows.map((p) => {
+        const oddGroups = new Map<string, typeof autonomyR.value.rows>();
+        // Skopede rader har eget id-prefiks med domenet SIST: et domenenavn kan inneholde `:`, og to like rad-id-er gjør hele senteret ukjent (ingen knapper, heller ikke kill switch).
+        const rowItemId = (r: { memory_space_id: string; domain: string; scope_key?: string | undefined }): string => {
+          const scopeKey = r.scope_key ?? "*";
+          return scopeKey === "*" ? `${r.memory_space_id}:${r.domain}` : `scoped:${r.memory_space_id}:${scopeKey}:${r.domain}`;
+        };
+        for (const r of autonomyR.value.rows) {
+          const into = isValidDomainName(r.domain) ? groups : oddGroups;
+          into.set(`${r.memory_space_id}:${r.domain}`, [...(into.get(`${r.memory_space_id}:${r.domain}`) ?? []), r]);
+        }
+        const items: ControlItem[] = autonomyR.value.rows.filter((p) => isValidDomainName(p.domain)).map((p) => {
           const paused = allPaused || pausedDomains.has(p.domain);
           // Gjennomgang av PR #316 (M-1): kan domene-pausene ikke leses, VET vi ikke om en aktiv binding er stanset - da er den ukjent (aldri «i orden»), og faktaet sier null i stedet for «ikke pauset».
           const pauseUnknown = !pausesR.ok && p.enabled;
@@ -310,14 +331,13 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
           // WP-G4b K2: en regel-/kategoribinding har egen rad (og egen id).
           const scopeKey = p.scope_key ?? "*";
           const scoped = scopeKey !== "*";
-          const itemId = scoped ? `${p.memory_space_id}:${p.domain}:${scopeKey}` : `${p.memory_space_id}:${p.domain}`;
           // WP-G4b K1 (D-484): en lagret binding til en handling som ikke (lenger) er bindbar til autonom ACT (fysisk, definisjonen erklærer ikke `autonomy_bindable`, eller handlingen er ikke registrert i det hele tatt) utføres ALDRI
           // og slettes aldri; den vises her så eieren ser at den ikke virker. FIX-10 (review A LOW-3 / B L5): en UKJENT handling gir også WARN (motoren nekter den uansett; tidligere stod den som OK her).
           const known = deps.toolGateway.get(p.tool_id, p.action) !== undefined;
           const notBindable = autonomyBindBlocker(p.tool_id, p.action, (t, a) => deps.toolGateway.get(t, a));
           const inDomain = groups.get(`${p.memory_space_id}:${p.domain}`) ?? [p];
           return controlItem({
-            id: itemId, label: `${p.domain} (${p.memory_space_id})${scoped ? ` · ${scopeKey}` : ""}`, status: pauseUnknown ? "UNKNOWN" : p.enabled && (paused || notBindable !== null) ? "WARN" : "OK", observed_at: p.updated_at,
+            id: rowItemId(p), label: `${p.domain} (${p.memory_space_id})${scoped ? ` · ${scopeKey}` : ""}`, status: pauseUnknown ? "UNKNOWN" : p.enabled && (paused || notBindable !== null) ? "WARN" : "OK", observed_at: p.updated_at,
             detail_no: `${p.tool_id}.${p.action} - ${p.enabled ? "aktiv" : "av"}${scoped ? ` · gjelder KUN skopet ${scopeKey} (resten av domenet er uberørt; «Tilbakekall autonomi» for domenet fjerner den sammen med resten, eller den fjernes alene med situations.clear_autonomy_policy)` : ""}${paused ? " · domenet er PAUSET (auto-ACT stanset)" : ""}${notBindable !== null ? ` · UTFØRES IKKE autonomt (${notBindable.code === "physical_action_not_bindable" ? "fysisk/kritisk handling" : known ? "definisjonen erklærer ikke handlingen bindbar til autonom ACT" : "handlingen er ikke registrert i verktøyregisteret (ukjent verktøy/handling)"}); bindingen er ikke slettet - fjern eller erstatt den` : ""}${pauseUnknown ? " · domene-pausene kunne ikke leses (ukjent om domenet er pauset)" : ""} · endret ${rel(p.updated_at)}${deps.autonomyRevoke === true && !ownSpace ? ` · tilbakekall krever en økt i rommet «${p.memory_space_id}» (kontrollsenteret tilbakekaller kun bindinger i økta sitt eget rom: ${ctx.identity.memory_space_id})` : ""}`,
             facts: { tool: p.tool_id, action: p.action, ...(scoped ? { scope: scopeKey } : {}), ...(!scoped && inDomain.length > 1 ? { bindings_in_domain: inDomain.length } : {}), risk_class: deps.toolGateway.get(p.tool_id, p.action)?.capability_class ?? "ukjent", enabled: p.enabled, domain_paused: pausesR.ok ? paused : null, space: p.memory_space_id, ...(notBindable !== null ? { not_bindable: notBindable.code } : {}) }
           });
@@ -328,22 +348,97 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
             const first = group[0]!;
             if (first.memory_space_id !== ctx.identity.memory_space_id) continue;
             const ordered = [...group].sort((a, b) => (scopeOf(a) === "*" ? "" : scopeOf(a)).localeCompare(scopeOf(b) === "*" ? "" : scopeOf(b), "en"));
-            const hasBroad = ordered.some((r) => scopeOf(r) === "*");
             // Løftet står FØRST (beskrivelsen kappes ved 400 tegn); selve skoplisten sist.
             actions.push(controlAction({
               id: `authority.revoke_autonomy:${first.memory_space_id}:${first.domain}`, label: `Tilbakekall autonomi: ${first.domain}`, endpoint: "/executive/mutate",
               body: { action: "revoke_autonomy_binding", parameters: { domain: first.domain } },
               risk_class: riskOf(deps.toolGateway, "executive", "revoke_autonomy_binding"), requires_step_up: actionRequiresStepUp("revoke_autonomy_binding"), reversible: false,
               description_no: `Fjerner ${ordered.length === 1 ? "bindingen" : `ALLE ${ordered.length} bindingene`} i domenet «${first.domain}» (rommet ${first.memory_space_id}): etterpå utfører Jarvis ingenting selv i domenet (fail-closed) før du binder på nytt. Før-bildet (inkl. parametre) skrives til revisjonssporet først. Gjelder: ${ordered.map((r) => (scopeOf(r) === "*" ? "hele domenet" : scopeOf(r))).join(", ")}.`,
-              rollback_no: "Kan ikke angres herfra: bind domenet på nytt med situations.set_autonomy_policy (én gang per skop; handling og parametre står i før-bildet i revisjonsraden `autonomy_binding.revoke_requested`).",
-              section_id: "autonomy", item_id: hasBroad ? `${first.memory_space_id}:${first.domain}` : `${first.memory_space_id}:${first.domain}:${scopeOf(ordered[0]!)}`
+              rollback_no: deps.autonomyRestore === true
+                ? "Angres med «Gjenopprett autonomi» her (når parametrene ikke er redigert), eller bind domenet på nytt med executive.set_autonomy_binding (verdiene står i før-bildet i revisjonssporet)."
+                : "Kan ikke angres herfra: bind domenet på nytt med situations.set_autonomy_policy (én gang per skop; handling og parametre står i før-bildet i revisjonsraden `autonomy_binding.revoke_requested`).",
+              section_id: "autonomy", item_id: rowItemId(ordered[0]!)
             }));
           }
+        }
+        [...oddGroups.values()].forEach((group, index) => {
+          const first = group[0]!;
+          const id = `odd_domain:${index + 1}`;
+          const shown = visibleDomainName(first.domain);
+          const removable = deps.autonomyRevoke === true && first.memory_space_id === ctx.identity.memory_space_id && first.domain.length <= DOMAIN_NAME_MAX_LENGTH;
+          items.push(controlItem({
+            id, label: `Ugyldig domenenavn (${first.memory_space_id}): ${shown}`, status: "WARN", observed_at: first.updated_at,
+            detail_no: `${group.length === 1 ? "Bindingen" : `${group.length} bindinger`} vises ikke som vanlig rad: domenenavnet har blanktegn eller kontrolltegn, eller er for langt. Tilbakekall ${removable ? "her" : "med situations.clear_autonomy_policy i rommet den ligger i"}, og gi bindingen på nytt med et gyldig navn.`,
+            facts: { space: first.memory_space_id, bindings: group.length, invalid_domain_name: true }
+          }));
+          if (!removable) return;
+          actions.push(controlAction({
+            id: `authority.revoke_autonomy_odd:${index + 1}`, label: `Tilbakekall autonomi: ${shown}`, endpoint: "/executive/mutate",
+            body: { action: "revoke_autonomy_binding", parameters: { domain: first.domain } },
+            risk_class: riskOf(deps.toolGateway, "executive", "revoke_autonomy_binding"), requires_step_up: actionRequiresStepUp("revoke_autonomy_binding"), reversible: false,
+            description_no: `Fjerner ${group.length === 1 ? "bindingen" : `ALLE ${group.length} bindingene`} i domenet med ugyldig navn (rommet ${first.memory_space_id}): etterpå utfører Jarvis ingenting selv i domenet. Før-bildet skrives til revisjonssporet først.`,
+            rollback_no: "Kan ikke gjenopprettes med samme navn: gi en ny binding med et gyldig navn.", section_id: "autonomy", item_id: id
+          }));
+        });
+        const bindingCount = autonomyR.value.rows.length;
+        let restoreNoteNo = "";
+        if (revokedR !== null) {
+          restoreNoteNo = revokedR.ok ? " «Gjenopprett autonomi» angrer det siste tilbakekallet for et domene." : ` Tilbakekalte bindinger kunne ikke leses (${revokedR.category}).`;
+          const bound = new Set(autonomyR.value.rows.map((r) => `${r.memory_space_id}:${r.domain}`));
+          let oddRevoked = 0;
+          const todayStartMs = Math.floor(nowMs / 86_400_000) * 86_400_000;
+          for (const { domain, image } of revokedR.ok ? revokedR.value : []) {
+            if (bound.has(`${space}:${domain}`)) continue;
+            if (!isValidDomainName(domain)) { oddRevoked += 1; continue; }
+            const id = `revoked:${space}:${domain}`;
+            const shownDomain = domain.length > 60 ? `${domain.slice(0, 60)}…` : domain;
+            const count = image.complete ? image.bindings.length : 0;
+            // Slik bildet vil virke etter gjenopprettingen (motorens egen presedens): av og utløpte bindinger forblir uvirksomme, og et avslått tak stopper også de smale.
+            const restored = (image.complete ? image.bindings : []).map((b) => ({ ...b, active: b.enabled && (b.expires_at === null || Date.parse(b.expires_at) > nowMs) }));
+            const inactive = restored.filter((b) => !b.active).length;
+            const effective = new Set([null, ...RULES.filter((r) => r.domain === domain).map((r) => r.rule_key)].flatMap((k) => {
+              const picked = pickEffectiveBinding(restored, k);
+              return picked.kind === "binding" ? [picked.row as (typeof restored)[number]] : [];
+            }));
+            // Dagens forbruk gjenopprettes sammen med bindingen: er døgntaket alt nådd, utføres ingenting før neste UTC-døgn.
+            const spent = [...effective].filter((b) => b.acts_window_start !== null && Date.parse(b.acts_window_start) === todayStartMs && b.acts_in_window >= b.max_acts_per_day).length;
+            // En handling som ikke (lenger) kan bindes, avslås av motoren: da tilbys ingen knapp.
+            const blocked = restored.map((b) => autonomyBindBlocker(b.tool_id, b.action, (t, a) => deps.toolGateway.get(t, a))).find((x) => x !== null);
+            const restorable = image.complete && blocked === undefined;
+            const limits = [inactive > 0 ? `${inactive} av ${count} er av eller utløpt og forblir det` : "", spent > 0 ? `${spent} har brukt opp døgnkvoten til neste UTC-døgn` : ""].filter((t) => t !== "");
+            const effect = !killR.ok ? "Det er ukjent om kill switch er på."
+              : killR.value !== null ? "Kill switch er på: gjenopprettingen avvises så lenge den er på, og Jarvis utfører ingenting selv."
+                : !pausesR.ok ? "Det er ukjent om domenet er pauset."
+                  : allPaused || pausedDomains.has(domain) ? "Domenet er pauset: Jarvis utfører ingenting selv før pausen oppheves."
+                    : effective.size === 0 ? "Jarvis utfører ingenting selv før en binding slås på eller får ny utløpstid."
+                      : spent === effective.size ? "Døgnkvoten er brukt opp: Jarvis utfører ingenting selv før neste UTC-døgn."
+                        : limits.length > 0 ? `${limits.join("; ")}; ellers utfører Jarvis selv igjen.`
+                          : "Jarvis utfører deretter handlingene selv igjen.";
+            items.push(controlItem({
+              id, label: `${shownDomain} (${space}) · tilbakekalt`, status: "OK", observed_at: image.revoked_at === "" ? null : image.revoked_at,
+              detail_no: `Autonomien er tilbakekalt ${rel(image.revoked_at)}; Jarvis utfører ingenting selv i domenet. ${!image.complete
+                ? "Kan IKKE gjenopprettes herfra (parametrene er redigert eller raden er fra en eldre form): gi bindingen på nytt med executive.set_autonomy_binding."
+                : blocked !== undefined
+                  ? `Kan IKKE gjenopprettes: ${blocked.tool_id}.${blocked.action} kan ikke lenger bindes til autonom utførelse. Gi en ny binding med en handling som kan bindes.`
+                  : `${count === 1 ? "Bindingen" : `${count} bindinger`} kan gjenopprettes: ${restored.map((b) => `${b.tool_id}.${b.action}${b.active ? "" : b.enabled ? " (utløpt)" : " (av)"}`).join(", ")}.`}`,
+              facts: { revoked: true, space, restorable, ...(image.complete ? { bindings: count } : {}) }
+            }));
+            if (!restorable) continue;
+            actions.push(controlAction({
+              id: `authority.restore_autonomy:${space}:${domain}`, label: `Gjenopprett autonomi: ${shownDomain}`, endpoint: "/executive/mutate",
+              body: { action: "restore_autonomy_binding", parameters: { domain } },
+              risk_class: riskOf(deps.toolGateway, "executive", "restore_autonomy_binding"), requires_step_up: actionRequiresStepUp("restore_autonomy_binding"), reversible: true,
+              description_no: `Gjenoppretter ${count === 1 ? "bindingen" : `alle ${count} bindingene`} som ble tilbakekalt i domenet «${shownDomain}» (rommet ${space}), slik de sto (parametre, døgntak og utløp). ${effect}`,
+              rollback_no: "Tilbakekall autonomi for domenet igjen.",
+              section_id: "autonomy", item_id: id
+            }));
+          }
+          if (oddRevoked > 0) restoreNoteNo += ` ${oddRevoked} tilbakekalte domene(r) med ugyldig navn kan ikke gjenopprettes (gi bindingen på nytt med et gyldig navn).`;
         }
         items.sort(bySeverityThenLabel);
         sections.push(controlSection({
           id: "autonomy", title_no: "Delegert autonomi (Jarvis handler selv)", source: "situation_autonomy_policies (tenant + minnerom-RLS; parametre vises aldri)", observed_at: nowIso,
-          summary_no: `${items.length} autonomi-bindinger (${autonomyR.value.rows.filter((p) => p.enabled).length} aktive)${autonomyR.value.health_count > 0 ? `; ${autonomyR.value.health_count} i health-rommet (isolert, ikke listet)` : ""}. Pause domenet under «Pauser og tilbakekall» for å stanse auto-ACT; ${deps.autonomyRevoke === true ? "«Tilbakekall autonomi» fjerner selve bindingen og alle regel-/kategoribindinger i samme domene (kun i økta sitt eget rom; bindinger i health-rommet er isolert og kan ikke tilbakekalles herfra)." : "tilbakekall av selve bindingen er DEFERRED (ingen rute)."}`,
+          summary_no: `${bindingCount} autonomi-bindinger (${autonomyR.value.rows.filter((p) => p.enabled).length} aktive)${autonomyR.value.health_count > 0 ? `; ${autonomyR.value.health_count} i health-rommet (isolert, ikke listet)` : ""}. Pause domenet under «Pauser og tilbakekall» for å stanse auto-ACT; ${deps.autonomyRevoke === true ? "«Tilbakekall autonomi» fjerner selve bindingen og alle regel-/kategoribindinger i samme domene (kun i økta sitt eget rom; bindinger i health-rommet er isolert og kan ikke tilbakekalles herfra)." : "tilbakekall av selve bindingen er DEFERRED (ingen rute)."}${restoreNoteNo}`,
           items
         }));
       } else {
@@ -436,8 +531,27 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
           for (const p of autonomyR.value.rows) domains.add(p.domain);
           for (const d of autonomyR.value.situation_domains) domains.add(d);
         }
+        let oddPaused = 0;
         for (const domain of [...domains].sort((a, b) => (a === "*" ? -1 : b === "*" ? 1 : a.localeCompare(b, "nb")))) {
           const pause = pausedDomains.get(domain);
+          if (!isValidDomainName(domain)) {
+            // Et ugyldig navn kan ikke få en id: kun en aktiv pause vises (som eget varsel med gjenopptakelse, som aldri avviser på navnet).
+            if (pause === undefined) continue;
+            oddPaused += 1;
+            const id = `odd_paused:${oddPaused}`;
+            pauseItems.push(controlItem({
+              id, label: `Pauset domene med ugyldig navn: ${visibleDomainName(domain)}`, status: "WARN", observed_at: pause.paused_at,
+              detail_no: `PAUSET ${rel(pause.paused_at)}. Navnet har blanktegn eller kontrolltegn, eller er for langt: du kan gjenoppta her (å pause på nytt med samme navn avvises).`,
+              facts: { paused: true, invalid_domain_name: true }
+            }));
+            actions.push(controlAction({
+              id: `authority.resume_odd:${oddPaused}`, label: `Gjenoppta ${visibleDomainName(domain)}`, endpoint: "/executive/mutate",
+              body: { action: "resume_domain", parameters: { domain } },
+              risk_class: riskOf(deps.toolGateway, "executive", "resume_domain"), requires_step_up: actionRequiresStepUp("resume_domain"), reversible: false,
+              description_no: "Opphever pausen av domenet med ugyldig navn.", section_id: "pauses", item_id: id
+            }));
+            continue;
+          }
           const all = domain === "*";
           const effective = pause !== undefined || (!all && allPaused);
           pauseItems.push(controlItem({
