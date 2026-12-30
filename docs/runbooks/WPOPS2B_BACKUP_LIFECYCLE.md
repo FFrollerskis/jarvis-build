@@ -47,9 +47,10 @@ Exit: `0` i orden · `1` konfig/bruk · `2` kontrollen feilet · `3` opptatt (et
 * **LKG** = nyeste sett med bestått restore-verifisering, intakt integritet og faktisk tilgjengelig (se under). `lkg_offsite` = samme, men off-site-bekreftet.
 * **Tilgjengelig** betyr SETT: lokalt på disken nå, eller i off-site-målet sist det ble listet (`catalog show`: `offsite_state` = `seen` / `not_found` / `unknown`). Tikket og `offsite-retention apply`
   oppdaterer `<state>/offsite-inventory.json`; listingen gjelder bare samme mål og utløper etter 3 × backup-intervallet. `catalog verify` og `show` lister målet direkte (kun lesing). Et sett katalogen bare
-  *har ført* som sendt, vises ikke som tilgjengelig. **Grense (`DEFERRED`, kun visning):** «sett» er bare mappenavnet i målet, og bekreftelsen er ikke bundet til målet. Et sett som siden er
-  delvis slettet eller delvis sendt på nytt (også til et annet mål) kan derfor vises som tilgjengelig og `lkg_offsite`. Sletting påvirkes ikke: den krever alltid en ny SHA-256-verifisering mot det
-  gjeldende målet.
+  *har ført* som sendt, vises ikke som tilgjengelig. **Grense (`DEFERRED`):** «sett» er bare mappenavnet i målet, og bekreftelsen er ikke bundet til målet. Et sett som siden er
+  delvis slettet eller delvis sendt på nytt (også til et annet mål) kan derfor vises som tilgjengelig og `lkg_offsite`. Det gjelder også vernet mot sletting: sletting fjerner bare sett som har minst
+  `KEEP_NEWEST` komplette (SHA-256 kontrollert i samme kjøring) nyere sett, men det sist verifiserte settet vernes på **navnet**. Er kopien av det skadet, blir den likevel stående, mens eldre,
+  verifiserte sett kan slettes. Lokal retensjon verner det samme settet; er den lokale kopien også borte, kan du ende uten noen komplett kopi som har bestått restore-verifisering.
 * **Dom eller bare feil:** `restore_failed` (og dom-koden `verify_integrity` / `verify_mismatch` i kvitteringen) skrives kun når verifiseringen FANT et avvik i settet: en fil som finnes men
   avviker fra sjekksummen, ugyldig manifest eller globals, tabell-/radavvik eller et isolasjonsbrudd. Et isolasjonsbrudd har ingen egen feilkode: kvitteringen beholder `error_code: verify_failed`
   og bærer dommen i feltet `verdict` (en eldre NAS-versjon ser bort fra feltet). Alt annet (verktøykrasj, Docker nede, nettfeil ved henting, off-site ikke à jour, filer
@@ -77,7 +78,7 @@ Rekkefølgen er fast (også i `plan`, som aldri sletter): (1) pauser uten nettve
 * **Bekreftet** = SHA-256 kontrollert i samme kjøring mot det lokale manifestet; for et sett uten lokal kopi mot filsummene katalogen fikk da det ble sendt (krever katalogen på). `size_only` og `rsync`-sjekken
   bekrefter aldri, og et delvis opplastet sett teller aldri. **Et sett slettes bare når minst `KEEP_NEWEST` bekreftede sett er NYERE enn det**; ellers `too_few_confirmed_sets` og ingenting slettes.
   Følger: rclone mot en leverandør uten SHA-256 sletter aldri; er `KEEP_NEWEST` større enn antallet lokale sett, trengs katalogen.
-* **Aldri slettet:** de N nyeste bekreftede og alt nyere enn det eldste av dem, siste off-site-bekreftede sett, siste restore-verifiserte sett, LKG-settene (og nyeste gode som faktisk finnes i målet), navn
+* **Aldri slettet:** de N nyeste bekreftede og alt nyere enn det eldste av dem, siste off-site-bekreftede sett, siste restore-verifiserte sett, LKG-settene (og nyeste gode som faktisk finnes i målet; vernet følger navnet, se §4), navn
   som ikke er ekte daterte settnavn eller ligger i fremtiden, og alt som er yngre enn `RETAIN_DAYS` (alderen leses fra navnet, aldri fra fjernlagerets mtime).
 * **Ufullstendige sett:** med retensjon på sender tikket lokale sett som finnes i målet men ikke består `verify` (avbrutt opplasting) på nytt, til `KEEP_NEWEST` er komplette. `local` overskriver aldri et
   skadet sett (det logges som `offsite_backfill_failed`; fjern det for hånd).
