@@ -27,7 +27,7 @@ import { ALL_DOMAINS, type DomainPauseRegistry } from "./domain-pause.ts";
 import { INFRA_DOMAIN } from "./infra-incident-bridge.ts";
 import { NEVER_ACT_DOMAINS } from "./signal-types.ts";
 import { autonomyActionBlocker, autonomyBindBlocker, SituationActActionForbiddenError, type AutonomyActionBlock, type AutonomyDefinitionLookup } from "./autonomy-guard.ts";
-import { DOMAIN_WIDE_SCOPE, describeScope, pickEffectiveBinding, removalWidens, scopeKeyFor, type AutonomyScopeInput, type EffectiveBinding, type EffectivePolicyRow } from "./autonomy-scope.ts";
+import { DOMAIN_WIDE_SCOPE, describeScope, onlyTightens, pickEffectiveBinding, removalWidens, scopeKeyFor, type AutonomyScopeInput, type EffectiveBinding, type EffectivePolicyRow } from "./autonomy-scope.ts";
 import { AUTONOMY_NEVER_EXPIRES, SituationAutonomyGrantRefusedError, SituationAutonomyRestoreError, assertGrantIdentity, assertGrantableBinding, assertWideningRemoval, type AutonomyGrantOptions, type RevokedAutonomyBinding } from "./autonomy-grant-guard.ts";
 import { isValidDomainName } from "./domain-name.ts";
 import {
@@ -1992,11 +1992,11 @@ export class SituationEngine {
   }
 
   /** Gjør fjerningen av den skopede raden effektiv autonomi videre? Lest i fjerningens egen transaksjon (under domenelåsen), av databaseklokken. */
-  private async scopedRemovalWidens(client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, domain: string, scopeKey: string): Promise<boolean> {
+  private async scopedRemovalWidens(client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, domain: string, scopeKey: string, lock: "" | " FOR UPDATE"): Promise<boolean> {
     const { rows } = await client.query(
       `SELECT scope_key, tool_id, action, parameters, max_acts_per_day, expires_at, (enabled AND (expires_at IS NULL OR expires_at > now())) AS active,
               CASE WHEN acts_window_start IS NOT DISTINCT FROM (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') THEN GREATEST(max_acts_per_day - acts_in_window, 0) ELSE max_acts_per_day END AS remaining_today
-       FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3 FOR UPDATE`,
+       FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3${lock}`,
       [tenantId, memorySpace, domain]
     );
     return removalWidens(
@@ -2081,22 +2081,29 @@ export class SituationEngine {
     const blocker = autonomyBindingBlocker(value.tool_id, value.action);
     if (blocker !== null) throw new SituationAutonomyUnbindableError(value.tool_id, value.action, blocker);
     if (grant !== undefined) this.assertGrantable(tenantId, actorPersonId as string, value.domain, value.tool_id, value.action, value.parameters ?? {});
+    const readRow = async (client: pg.PoolClient, lock: "" | " FOR UPDATE"): Promise<(SituationAutonomyPolicy & { expired: boolean }) | null> => ((await client.query(
+      `SELECT *, (expires_at IS NOT NULL AND expires_at <= now()) AS expired FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3 AND scope_key = $4${lock}`, [tenantId, memorySpace, value.domain, scopeKey]
+    )).rows[0] as (SituationAutonomyPolicy & { expired: boolean }) | undefined) ?? null;
+    // Raden slik skrivingen vil bli, og om den bare strammer inn. Strengeste regel ved erstatning (kun innvilgelsesflyten): det kallet ikke sier noe om (av/på, utløp), beholder raden - en avslått binding slås ikke på, og et utløp forsvinner ikke.
+    const planned = (current: (SituationAutonomyPolicy & { expired: boolean }) | null) => {
+      const inherited = grant === undefined ? null : current;
+      const enabled = value.enabled ?? inherited?.enabled ?? true;
+      const inheritsExpiry = inherited !== null && value.expires_at === undefined && !neverExpires;
+      const expiresAt: string | null = inheritsExpiry ? inherited.expires_at : expiresAtIso;
+      const maxActs = value.max_acts_per_day ?? current?.max_acts_per_day ?? DEFAULT_MAX_ACTS_PER_DAY;
+      const brake = onlyTightens(current, { enabled, tool_id: value.tool_id, action: value.action, parameters: value.parameters ?? {}, max_acts_per_day: maxActs, expires_at: expiresAt });
+      return { enabled, expiresAt, expiryPassed: inheritsExpiry && inherited.expired, brake };
+    };
+    // En brems (bare innstramming) venter til den lander; alt annet har eierfristen. Valgt på raden slik den er nå, og vurdert på nytt under låsen.
+    const brake = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => planned(await readRow(client, "")).brake);
     return withOwnerCommandLocks(this.pool, [value.domain], (assertInTime) =>
       withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+        const current = await readRow(client, " FOR UPDATE");
         // WP-AUTONOMY1: før-bildet (raden som erstattes, eller `null`), lest og låst i samme transaksjon som skrivingen.
-        const before = grant === undefined ? null : ((await client.query(
-          `SELECT *, (expires_at IS NOT NULL AND expires_at <= now()) AS expired FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3 AND scope_key = $4 FOR UPDATE`, [tenantId, memorySpace, value.domain, scopeKey]
-        )).rows[0] as (SituationAutonomyPolicy & { expired: boolean }) | undefined) ?? null;
-        // Strengeste regel ved erstatning: det kallet ikke sier noe om (av/på, utløp), beholder raden - en avslått binding slås ikke på, og et utløp forsvinner ikke. Et arvet utløp som er passert avslås (ny tid eller eksplisitt uten).
-        let enabled = value.enabled ?? true;
-        let expiresAt: string | null = expiresAtIso;
-        if (before !== null) {
-          if (value.enabled === undefined) enabled = before.enabled;
-          if (value.expires_at === undefined && !neverExpires) {
-            if (before.expired) throw new SituationAutonomyGrantRefusedError("expiry_passed_give_new_or_null");
-            expiresAt = before.expires_at;
-          }
-        }
+        const before = grant === undefined ? null : current;
+        const plan = planned(current);
+        // Et arvet utløp som er passert avslås (ny tid eller eksplisitt uten).
+        if (plan.expiryPassed) throw new SituationAutonomyGrantRefusedError("expiry_passed_give_new_or_null");
         if (grant !== undefined) await this.assertOwnerIsMember(client, tenantId, value.parameters ?? {});
         const { rows } = await client.query(
           `INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, tool_id, action, parameters, enabled, actor_person_id, expires_at, scope_key, max_acts_per_day)
@@ -2107,14 +2114,14 @@ export class SituationEngine {
                  max_acts_per_day = COALESCE($11::integer, situation_autonomy_policies.max_acts_per_day), updated_at = now()
            RETURNING *`,
           // WP-SECFIX9 (T2): `max_acts_per_day` utelatt = standardverdien ved ny binding og UENDRET verdi ved erstatning; tellerne (vindu/antall) røres aldri her, så en erstatning av raden for samme skop nullstiller ikke dagens forbruk (et tilbakekall sletter raden, og en ny binding starter på null).
-          [tenantId, memorySpace, value.domain, value.tool_id, value.action, JSON.stringify(value.parameters ?? {}), enabled, actorPersonId, expiresAt, scopeKey, value.max_acts_per_day ?? null, DEFAULT_MAX_ACTS_PER_DAY]
+          [tenantId, memorySpace, value.domain, value.tool_id, value.action, JSON.stringify(value.parameters ?? {}), plan.enabled, actorPersonId, plan.expiresAt, scopeKey, value.max_acts_per_day ?? null, DEFAULT_MAX_ACTS_PER_DAY]
         );
         const written = rows[0] as SituationAutonomyPolicy;
         if (grant !== undefined) await grant.audit(client, { kind: "granted", identity: identity as IdentityContext, domain: value.domain, memory_space: memorySpace, scope_key: scopeKey, before, after: written });
-        assertInTime();
+        if (!plan.brake) assertInTime();
         return written;
-      })
-    );
+      }),
+    { brake });
   }
 
   /**
@@ -2215,11 +2222,12 @@ export class SituationEngine {
     this.assertAutonomyAuthority(actorPersonId);
     const scopeKey = scopeKeyFor(domain, scope);
     const domainWide = scopeKey === DOMAIN_WIDE_SCOPE;
+    // Domenebredt tilbakekall og innsnevrende fjerninger er bremser (venter til de lander); en utvidende fjerning har eierfristen. Valgt på radene slik de er nå, og vurdert på nytt under låsen.
+    const brake = domainWide || !(await withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => this.scopedRemovalWidens(client, tenantId, memorySpace, domain, scopeKey, "")));
     return withOwnerCommandLocks(this.pool, [domain], (assertInTime) =>
       withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-        if (!domainWide && (await this.scopedRemovalWidens(client, tenantId, memorySpace, domain, scopeKey))) {
-          assertWideningRemoval(identity, actorPersonId, { modelServed: origin.modelServed === true, requireStepUp: this.stepUpForWidening });
-        }
+        const widens = !domainWide && (await this.scopedRemovalWidens(client, tenantId, memorySpace, domain, scopeKey, " FOR UPDATE"));
+        if (widens) assertWideningRemoval(identity, actorPersonId, { modelServed: origin.modelServed === true, requireStepUp: this.stepUpForWidening });
         // WP-H3 (N6): `RETURNING *` gir de HELE radene som faktisk ble slettet (til revisjonen), ikke bare skopnøklene.
         const { rows } = domainWide
           ? await client.query(`DELETE FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3 RETURNING *`, [tenantId, memorySpace, domain])
@@ -2230,10 +2238,10 @@ export class SituationEngine {
           if (identity === undefined) throw new Error("autonomy_clear_audit_identity_missing");
           await this.autonomyClearAudit(client, { identity, domain, memory_space: memorySpace, removed });
         }
-        assertInTime();
+        if (widens) assertInTime();
         return removed.map((r) => r.scope_key).sort();
-      })
-    );
+      }),
+    { brake });
   }
 
   /**

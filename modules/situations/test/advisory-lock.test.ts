@@ -6,7 +6,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createPool } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
-import { OWNER_COMMAND_COMMIT_BY_MS, OWNER_COMMAND_LOCK_WAIT_MS, withDomainAdvisoryLocks, withOwnerCommandLocks } from "../src/advisory-lock.ts";
+import { MAX_LOCK_WAITERS, OWNER_COMMAND_COMMIT_BY_MS, OWNER_COMMAND_LOCK_WAIT_MS, withDomainAdvisoryLocks, withOwnerCommandLocks } from "../src/advisory-lock.ts";
 
 /**
  * D-222: `withDomainAdvisoryLocks()` sin `finally`-blokk hadde
@@ -154,6 +154,34 @@ describe("withOwnerCommandLocks: eierens kommandoer venter begrenset og skriver 
     expect(returned).toHaveBeenCalledTimes(1);
     expect(fn).not.toHaveBeenCalled();
   }, 30_000);
+
+  it("en brems venter forbi fristen, på plass og på lås, uten kødgrense, og lander når det blir ledig; alt annet avslås", async () => {
+    const small = new pg.Pool({ host: "127.0.0.1", port: PORT, database: "jarvis_test", user: "postgres", password: "pw", max: 3 }); // én plass
+    small.on("error", () => undefined);
+    let release = (): void => undefined;
+    const held = withDomainAdvisoryLocks(small, ["brems-plass"], () => new Promise<void>((resolve) => { release = resolve; }));
+    const holder = await pool.connect();
+    const ran: string[] = [];
+    try {
+      await holder.query("SELECT pg_advisory_lock(hashtext('brems-holdt')::bigint)");
+      // køen fylles helt, så bremsene må inn i tillegg
+      const queued = Array.from({ length: MAX_LOCK_WAITERS }, () => withDomainAdvisoryLocks(small, ["brems-koe"], async () => undefined, { waitMs: 60_000 }));
+      await expect(withDomainAdvisoryLocks(small, ["brems-koe"], async () => undefined)).rejects.toThrow("domain_lock_busy:queue_full");
+      const slotBrake = withOwnerCommandLocks(small, ["brems-plass-eier"], async () => { ran.push("plass"); }, { brake: true });
+      const lockBrake = withOwnerCommandLocks(pool, ["brems-holdt"], async (_, client) => { ran.push("lås"); return (await client.query("SHOW lock_timeout")).rows[0]; }, { brake: true });
+      await new Promise((resolve) => setTimeout(resolve, OWNER_COMMAND_LOCK_WAIT_MS + 1_000));
+      expect(ran).toEqual([]);
+      release();
+      await holder.query("SELECT pg_advisory_unlock(hashtext('brems-holdt')::bigint)");
+      await Promise.all([held, ...queued, slotBrake]);
+      await expect(lockBrake).resolves.toEqual({ lock_timeout: "0" });
+      expect(ran.sort()).toEqual(["lås", "plass"]);
+    } finally {
+      release();
+      holder.release();
+      await small.end();
+    }
+  }, 60_000);
 
   it("`assertInTime` slipper gjennom innen fristen og stanser skrivingen etter den", async () => {
     await expect(withOwnerCommandLocks(pool, ["eier-frist"], async (assertInTime) => {

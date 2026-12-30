@@ -95,6 +95,27 @@ export function pickEffectiveBinding(rows: readonly EffectivePolicyRow[], ruleKe
   return { kind: "none", reason: "no_binding" };
 }
 
+/** En bindingsrad før og etter en skriving. Utløp: ISO-tekst, `Date` fra databasen eller `null` (uten). */
+export interface WrittenRow {
+  enabled: boolean;
+  tool_id: string;
+  action: string;
+  parameters: Record<string, JsonValue>;
+  max_acts_per_day: number;
+  expires_at: string | Date | null;
+}
+
+/**
+ * Strammer skrivingen av ÉN bindingsrad bare inn? En avslått rad utfører ingenting og blokkerer skopet sitt (`pickEffectiveBinding` faller aldri gjennom til en bredere rad). Ellers må raden finnes fra før og være på, med samme mål og
+ * parametre, og verken høyere døgntak eller senere utløp. Alt annet regnes som utvidelse (strengeste valg), også en ny, smalere rad.
+ */
+export function onlyTightens(before: WrittenRow | null, after: WrittenRow): boolean {
+  if (!after.enabled) return true;
+  const end = (at: string | Date | null): number => (at === null ? Number.POSITIVE_INFINITY : new Date(at).getTime());
+  return before !== null && before.enabled && before.tool_id === after.tool_id && before.action === after.action && canonicalizeStrict(before.parameters) === canonicalizeStrict(after.parameters)
+    && after.max_acts_per_day <= before.max_acts_per_day && end(after.expires_at) <= end(before.expires_at);
+}
+
 /** Raden slik utvidelsesvurderingen trenger den: presedensen pluss døgntak, utløp (millisekunder, `null` = uten) og resten av dagens kvote (databaseklokken). */
 export interface RemovalRow extends EffectivePolicyRow {
   max_acts_per_day: number;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pickEffectiveBinding, removalWidens, type RemovalRow } from "../src/autonomy-scope.ts";
+import { onlyTightens, pickEffectiveBinding, removalWidens, type RemovalRow, type WrittenRow } from "../src/autonomy-scope.ts";
 import { DOMAIN_NAME_MAX_LENGTH, isValidDomainName, visibleDomainName } from "../src/domain-name.ts";
 import { assertWideningRemoval } from "../src/autonomy-grant-guard.ts";
 import { SetSituationAutonomyPolicyInputSchema } from "../src/types.ts";
@@ -92,6 +92,30 @@ describe("removalWidens: fjerningen gir en situasjon MER autonomi enn før", () 
     const rows = [row("*"), row(`rule:${DOOR}`, { active: false })];
     expect(pickEffectiveBinding(rows, DOOR)).toEqual({ kind: "none", reason: "specific_binding_inactive" });
     expect(pickEffectiveBinding([rows[0]!], DOOR).kind).toBe("binding");
+  });
+});
+
+describe("onlyTightens: skrivingen av en rad strammer bare inn (en brems)", () => {
+  const written = (over: Partial<WrittenRow> = {}): WrittenRow => ({ enabled: true, tool_id: "business", action: "create_followup", parameters: { a: "1", b: "2" }, max_acts_per_day: 5, expires_at: "2030-01-01T00:00:00Z", ...over });
+
+  it("en avslått rad utfører ingenting: alltid en innstramming, også uten rad fra før og med nytt mål", () => {
+    expect(onlyTightens(null, written({ enabled: false }))).toBe(true);
+    expect(onlyTightens(written({ enabled: false }), written({ enabled: false, tool_id: "telegram", max_acts_per_day: 100, expires_at: null }))).toBe(true);
+  });
+
+  it("uendret mål og parametre med samme eller lavere tak og samme eller tidligere utløp strammer inn; databasens `Date` leses likt", () => {
+    const before = written({ expires_at: new Date("2030-01-01T00:00:00Z") });
+    for (const after of [written(), written({ parameters: { b: "2", a: "1" } }), written({ max_acts_per_day: 4 }), written({ expires_at: "2029-01-01T00:00:00Z" })]) expect(onlyTightens(before, after)).toBe(true);
+    expect(onlyTightens(written({ expires_at: null }), written())).toBe(true);
+    expect(onlyTightens(written({ expires_at: null }), written({ expires_at: null }))).toBe(true);
+  });
+
+  it("alt annet utvider: ny rad, avslått rad slås på, annet mål, høyere tak, senere eller intet utløp", () => {
+    expect(onlyTightens(null, written())).toBe(false);
+    expect(onlyTightens(written({ enabled: false }), written())).toBe(false);
+    for (const after of [written({ tool_id: "telegram" }), written({ action: "assign_open_loop" }), written({ parameters: { a: "1" } }), written({ max_acts_per_day: 6 }), written({ expires_at: "2031-01-01T00:00:00Z" }), written({ expires_at: null })]) {
+      expect(onlyTightens(written(), after), JSON.stringify(after)).toBe(false);
+    }
   });
 });
 

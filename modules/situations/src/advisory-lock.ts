@@ -32,7 +32,8 @@ import type pg from "pg";
  * WP-G4 fiks-runde (A-MEDIUM-5, ARVET dødlås): hver kaller holdt ÉN pool-forbindelse for sesjonslåsene - også mens den VENTET på dem. Pool max 10 uten connectionTimeout: noen få samtidige ventere (to
  * `pause_domain` mot én pågående `actOn`) tømte poolen, og `actOn` fikk aldri en forbindelse til sine egne spørringer (reviewer-probe R4: pool på 3 = dødlås). Den delte poolen røres IKKE. I stedet begrenser en
  * PROSESS-LOKAL semafor (per pool) hvor mange kallere som har en forbindelse samtidig til `max(1, floor(poolMax/2) - 1)`; resten venter i en FIFO-kø UTEN forbindelse (begrenset ventetid og køstørrelse: raskt
- * `DomainLockBusyError`, «ikke utført, prøv igjen»). Selve låsene er uendret blokkerende gjensidig utelukkelse mellom `actOn` og pause/binding. Begrensning (ærlig): semaforen gjelder innen ÉN prosess.
+ * `DomainLockBusyError`, «ikke utført, prøv igjen»; eierens bremser venter uten grense, se `withOwnerCommandLocks`). Selve låsene er uendret blokkerende gjensidig utelukkelse mellom `actOn` og pause/binding. Begrensning (ærlig): semaforen
+ * gjelder innen ÉN prosess, og en brems som venter går tapt om prosessen stopper (eieren har da fått «uavklart utfall», aldri «utført»).
  */
 export class DomainLockBusyError extends Error {
   constructor(public readonly reason: "wait_timeout" | "queue_full" | "not_executed") {
@@ -44,8 +45,8 @@ export class DomainLockBusyError extends Error {
 /** Standard ventetid på en plass før `DomainLockBusyError("wait_timeout")`. */
 export const DEFAULT_LOCK_WAIT_MS = 30_000;
 /**
- * Eierens kommando-veier (binding, gjenoppretting, tilbakekall, pause, frigjøring av claim) venter høyst så lenge på domenelåsen: plass, forbindelse og selve låsen til sammen. Verktøyfristen (10 s) avbryter IKKE arbeidet bak kallet,
- * så uten en grense kunne skrivingen skje etter at eieren hadde fått «feilet». Motorens egne veier (`actOn`) venter som før.
+ * Eierens kommandoer som UTVIDER (binding, gjenoppretting, gjenopptak, frigjøring av claim, fjerning av et unntak) venter høyst så lenge på domenelåsen: plass, forbindelse og selve låsen til sammen. Verktøyfristen (10 s) avbryter IKKE
+ * arbeidet bak kallet, så uten en grense kunne autonomien bli videre etter at eieren hadde fått «feilet». BREMSER (`brake`) og motorens egne veier (`actOn`) har ikke denne grensen.
  */
 export const OWNER_COMMAND_LOCK_WAIT_MS = 5_000;
 /** Seneste commit for en eierkommando, regnet fra kallet startet: annen venting (radlås, forbindelse) skal også ende uten skriving, aldri i en skriving etter verktøyfristen. */
@@ -53,10 +54,14 @@ export const OWNER_COMMAND_COMMIT_BY_MS = 8_000;
 /** Maks ventere i køen; kall nummer MAX+1 avvises umiddelbart (`queue_full`). */
 export const MAX_LOCK_WAITERS = 100;
 
+interface LockWaiter {
+  grant: () => void;
+  timer?: NodeJS.Timeout;
+}
 interface LockGate {
   cap: number;
   active: number;
-  waiters: Array<{ grant: () => void; timer: NodeJS.Timeout }>;
+  waiters: LockWaiter[];
 }
 const gates = new WeakMap<pg.Pool, LockGate>();
 
@@ -76,8 +81,8 @@ function gateFor(pool: pg.Pool): LockGate {
   return gate;
 }
 
-/** Tar en plass (venter UTEN forbindelse hvis full) og gir tilbake frigjøringen. En plass overdras direkte til første ventende (aktiv teller uendret), ellers telles den ned. */
-async function acquireSlot(pool: pg.Pool, waitMs: number): Promise<() => void> {
+/** Tar en plass (venter UTEN forbindelse hvis full) og gir tilbake frigjøringen. En plass overdras direkte til første ventende (aktiv teller uendret), ellers telles den ned. `waitMs = null` (brems): ingen frist og ingen kødgrense. */
+async function acquireSlot(pool: pg.Pool, waitMs: number | null): Promise<() => void> {
   const gate = gateFor(pool);
   const release = (): void => {
     const next = gate.waiters.shift();
@@ -92,17 +97,17 @@ async function acquireSlot(pool: pg.Pool, waitMs: number): Promise<() => void> {
     gate.active += 1;
     return release;
   }
-  if (gate.waiters.length >= MAX_LOCK_WAITERS) throw new DomainLockBusyError("queue_full");
+  if (waitMs !== null && gate.waiters.length >= MAX_LOCK_WAITERS) throw new DomainLockBusyError("queue_full");
   await new Promise<void>((resolve, reject) => {
-    const waiter = {
-      grant: resolve,
-      timer: setTimeout(() => {
+    const waiter: LockWaiter = { grant: resolve };
+    if (waitMs !== null) {
+      waiter.timer = setTimeout(() => {
         const index = gate.waiters.indexOf(waiter);
         if (index >= 0) gate.waiters.splice(index, 1);
         reject(new DomainLockBusyError("wait_timeout"));
-      }, Math.max(1, waitMs))
-    };
-    waiter.timer.unref();
+      }, Math.max(1, waitMs));
+      waiter.timer.unref();
+    }
     gate.waiters.push(waiter);
   });
   return release;
@@ -118,19 +123,22 @@ export async function withDomainAdvisoryLocks<T>(pool: pg.Pool, domains: readonl
 }
 
 /**
- * Domenelåsen for eierens kommandoer: begrenset ventetid, og `assertInTime()` som skriveren kaller rett før den committer. Begge fristene gir `DomainLockBusyError("not_executed")`: ingenting er skrevet.
- * `lockClient` er forbindelsen som holder låsen, ledig for en skriving uten egen transaksjonskontekst.
+ * Domenelåsen for eierens kommandoer. `lockClient` er forbindelsen som holder låsen, ledig for en skriving uten egen transaksjonskontekst.
+ *  - Uten `brake`: begrenset ventetid, og `assertInTime()` som skriveren kaller rett før den committer noe som UTVIDER. Begge fristene gir `DomainLockBusyError("not_executed")`: ingenting er skrevet.
+ *  - Med `brake` (kallet bare strammer inn): venter til den får låsen, uten frist og uten kødgrense, og lander også etter verktøyfristen. Å lande sent er trygg retning; å forkaste en brems er det ikke. Eieren får da «uavklart utfall»
+ *    (verktøyfristen), aldri «ikke utført». `assertInTime()` er bare for skrivingen som under låsen viser seg å utvide likevel.
  */
-export async function withOwnerCommandLocks<T>(pool: pg.Pool, domains: readonly string[], fn: (assertInTime: () => void, lockClient: pg.PoolClient) => Promise<T>): Promise<T> {
+export async function withOwnerCommandLocks<T>(pool: pg.Pool, domains: readonly string[], fn: (assertInTime: () => void, lockClient: pg.PoolClient) => Promise<T>, options: { brake?: boolean } = {}): Promise<T> {
+  const brake = options.brake === true;
   const started = Date.now();
-  const releaseSlot = await acquireSlot(pool, OWNER_COMMAND_LOCK_WAIT_MS).catch((err: unknown) => {
+  const releaseSlot = await acquireSlot(pool, brake ? null : OWNER_COMMAND_LOCK_WAIT_MS).catch((err: unknown) => {
     throw err instanceof DomainLockBusyError ? new DomainLockBusyError("not_executed") : err;
   });
   const assertInTime = (): void => {
     if (Date.now() - started > OWNER_COMMAND_COMMIT_BY_MS) throw new DomainLockBusyError("not_executed");
   };
   try {
-    return await withConnectionLocks(pool, domains, (client) => fn(assertInTime, client), started + OWNER_COMMAND_LOCK_WAIT_MS);
+    return await withConnectionLocks(pool, domains, (client) => fn(assertInTime, client), brake ? undefined : started + OWNER_COMMAND_LOCK_WAIT_MS);
   } finally {
     releaseSlot();
   }

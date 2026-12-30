@@ -90,21 +90,6 @@ export class DomainPauseUnauthorizedError extends Error {
   }
 }
 
-/** Én skriving under eierens domenelås, i egen transaksjon på låsforbindelsen: er commit-fristen passert (f.eks. etter venting på en radlås), rulles den tilbake. */
-async function writeUnderOwnerLock(pool: pg.Pool, domain: string, sql: string, values: readonly unknown[]): Promise<void> {
-  await withOwnerCommandLocks(pool, [domain], async (assertInTime, client) => {
-    await client.query("BEGIN");
-    try {
-      await client.query(sql, [...values]);
-      assertInTime();
-      await client.query("COMMIT");
-    } catch (err) {
-      await client.query("ROLLBACK");
-      throw err;
-    }
-  });
-}
-
 export class DomainPauseRegistry {
   private readonly paused = new Map<string, string>();
 
@@ -166,32 +151,45 @@ export class DomainPauseRegistry {
    * domenet en `actOn()` FAKTISK er i flukt for MÅ derfor vente til DEN
    * er helt ferdig (uansett utfall), og et NYTT `actOn()`-forsøk startet
    * ETTER at denne skrivingen har committet SER pausen GARANTERT.
-   * Ventingen er begrenset (`withOwnerCommandLocks`): holdes domenet lenger,
-   * skrives INGEN pause og kallet feiler med «ikke utført, prøv igjen» (den
-   * globale kill switchen tar ingen domenelås).
+   * Pausen er en BREMS (`brake`): den venter til den får låsen og lander
+   * også etter verktøyfristen (kallet har da «uavklart utfall»).
    */
   async pauseDurable(domain: string, reason: string, actorPersonId?: string): Promise<void> {
     this.assertAuthorized(actorPersonId);
     // Navnet valideres kun ved SKRIVING av en ny pause; `unpauseDurable()` avviser aldri på navnet (en allerede lagret rad skal kunne ryddes).
     if (!isValidDomainName(domain)) throw new InvalidDomainNameError();
     if (this.pool) {
-      await writeUnderOwnerLock(
+      await withOwnerCommandLocks(
         this.pool,
-        domain,
-        `INSERT INTO situation_domain_pauses (domain, reason, paused_by, paused_at)
-         VALUES ($1, $2, $3, now())
-         ON CONFLICT (domain) DO UPDATE SET reason = EXCLUDED.reason, paused_by = EXCLUDED.paused_by, paused_at = now()`,
-        [domain, reason, actorPersonId ?? null]
+        [domain],
+        (_, client) =>
+          client.query(
+            `INSERT INTO situation_domain_pauses (domain, reason, paused_by, paused_at)
+             VALUES ($1, $2, $3, now())
+             ON CONFLICT (domain) DO UPDATE SET reason = EXCLUDED.reason, paused_by = EXCLUDED.paused_by, paused_at = now()`,
+            [domain, reason, actorPersonId ?? null]
+          ),
+        { brake: true }
       );
     }
     this.pause(domain, reason);
   }
 
-  /** Samme advisory-lås-disiplin som `pauseDurable()` (Funn 1, runde 3) - se der. */
+  /** Samme advisory-lås som `pauseDurable()` (Funn 1, runde 3), men gjenopptak UTVIDER: begrenset venting, egen transaksjon og commit-frist, ellers «ikke utført» uten skriving. */
   async unpauseDurable(domain: string, actorPersonId?: string): Promise<void> {
     this.assertAuthorized(actorPersonId);
     if (this.pool) {
-      await writeUnderOwnerLock(this.pool, domain, `DELETE FROM situation_domain_pauses WHERE domain = $1`, [domain]);
+      await withOwnerCommandLocks(this.pool, [domain], async (assertInTime, client) => {
+        await client.query("BEGIN");
+        try {
+          await client.query(`DELETE FROM situation_domain_pauses WHERE domain = $1`, [domain]);
+          assertInTime();
+          await client.query("COMMIT");
+        } catch (err) {
+          await client.query("ROLLBACK");
+          throw err;
+        }
+      });
     }
     this.unpause(domain);
   }

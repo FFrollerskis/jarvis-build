@@ -34,7 +34,12 @@ Parametrene bestemmer hvor handlingen skriver: `business.create_followup` og `bu
 
 ### 1.4 Når domenet er opptatt
 
-Eierens kommandoer (binding, gjenoppretting, tilbakekall, pause, gjenopptak og frigjøring av en fastlåst claim) deler domenelåsen med auto-ACT og venter høyst 5 sekunder på den. Går det ikke, svarer de «ikke utført, prøv igjen» og ingenting skrives. En skriving som blir ventende på noe annet forbi 8 sekunder rulles også tilbake: verktøyfristen på 10 sekunder avbryter ikke arbeidet, så ingenting skal kunne lande etter at eieren har fått feil. Motorens egne veier venter som før. Må autonomien stanses med en gang mens et domene er opptatt, bruk kill switch (den tar ingen domenelås).
+Eierens kommandoer deler domenelåsen med auto-ACT. Verktøyfristen på 10 sekunder avbryter ikke arbeidet bak kallet, så de to retningene behandles ulikt:
+
+* **Det som utvider** (binding, gjenoppretting, gjenopptak, frigjøring av en fastlåst claim og fjerning av et unntak) venter høyst 5 sekunder og committer ikke senere enn 8 sekunder etter at kallet startet. Går det ikke, svarer det «ikke utført, prøv igjen» og ingenting skrives. Venter skrivingen på noe annet enn domenelåsen, kan verktøyfristen gå først («uavklart»); den rulles da likevel tilbake.
+* **Bremser** (pause, domenebredt tilbakekall, innsnevrende fjerning og en `set` som bare strammer inn: `enabled: false`, eller samme handling og parametre med lavere eller likt tak og tidligere eller likt utløp) venter til de får låsen og lander også etter verktøyfristen. Svaret er da «uavklart utfall» (`409 outcome_unconfirmed`), aldri «ikke utført»: se i kontrollsenteret når domenet er ledig. En brems som venter, går tapt om api-prosessen stopper.
+
+Motorens egne veier venter som før. Må autonomien stanses med en gang mens et domene er opptatt, bruk kill switch (den tar ingen domenelås).
 
 ## 2. Forutsetning (bindende)
 

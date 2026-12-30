@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import type pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { BusinessService, BusinessTransport } from "@jarvis/business";
 import { canonicalizeStrict, type IdentityContext, type JsonValue, type MemorySpace } from "@jarvis/contracts";
 import { PgApprovalStore } from "@jarvis/core";
 import { ControlCenterRegistry, ExecutiveService, ExecutiveTransport, executiveToolDefinitions, type ControlCenterReport, type ExecutiveServiceOptions } from "@jarvis/executive";
 import { InMemoryDeviceRegistry, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { DomainPauseRegistry, SituationEngine, SituationsTransport, situationsToolDefinitions, type AutonomyGrantOptions, type SituationEngineOptions } from "@jarvis/situations";
-import { ToolGateway, buildToolManifest, firstWaveTools, type SecretProvider, type ToolResult } from "@jarvis/tool-gateway";
+import { ToolGateway, buildToolManifest, firstWaveTools, isUnconfirmedOutcomeReason, type SecretProvider, type ToolResult } from "@jarvis/tool-gateway";
 import { withDomainAdvisoryLocks } from "../../../modules/situations/src/advisory-lock.ts";
 import { autonomyClearAuditInTx, autonomyClearAuditRestorableInTx, autonomyGrantAuditInTx, createAutonomyAudit, readRevokedAutonomyInTx } from "../src/autonomy-audit.ts";
 import { createAuthorityCenter } from "../src/control-center/authority.ts";
@@ -1009,86 +1009,158 @@ describe("registreringen: gjenoppretting tilbys kun når grant-verktøyene er ko
   });
 });
 
-describe("eierens kommandoer mot en opptatt domenelås eller radlås: aldri en skriving etter at eieren har fått «feilet»", () => {
+describe("eierens kommandoer mot en opptatt domenelås eller radlås: det som utvider forkastes, bremser lander", () => {
   const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
   const advisory = (client: pg.PoolClient, call: "pg_advisory_lock" | "pg_advisory_unlock", domain: string) => client.query(`SELECT ${call}(hashtext($1)::bigint)`, [domain]);
   const followupBinding = (domain: string, title: string) => ({ domain, tool_id: "business", action: "create_followup", parameters: followup(TENANT_A, title) });
+  const PAUSE_SQL = "INSERT INTO situation_domain_pauses (domain, reason, paused_by) VALUES ($1, 'r', $2)";
+  const domainCommand = (action: "pause_domain" | "resume_domain", domain: string) =>
+    wire().gateway.execute({ identity: owner, tool_id: "executive", action, parameters: { domain, ...(action === "pause_domain" ? { reason: "r" } : {}) } });
+  const clearScope = (domain: string, rule: string) => wire().gateway.execute({ identity: owner, tool_id: "situations", action: "clear_autonomy_policy", parameters: { domain, rule } });
+  const pauseRows = async (domains: string[]) => (await db.adminPool.query("SELECT domain, paused_by FROM situation_domain_pauses WHERE domain = ANY($1::text[]) ORDER BY domain", [domains])).rows;
+  const audits = async (domains: string[]): Promise<Record<string, number>> => Object.fromEntries(await Promise.all(domains.flatMap((domain) =>
+    ["granted", "restored", "revoked"].map(async (kind) => [`${kind}:${domain}`, (await auditOf(`autonomy_binding.${kind}`, domain)).length] as const))));
+  const pauseCallAudits = async (): Promise<number> =>
+    (await db.adminPool.query("SELECT 1 FROM audit_events WHERE tenant_id = $1 AND tool_id = 'situations' AND action = 'pause_domain' AND type = 'tool.failed' AND payload->>'outcome_unknown' = 'true'", [TENANT_A])).rows.length;
+  /** Svaret på en brems som venter: utfallet er uavklart, aldri «ikke utført» - den kan fortsatt lande. */
+  const expectUnsettled = (results: ToolResult[]): void => {
+    for (const r of results) {
+      expect(isUnconfirmedOutcomeReason(reasonOf(r)), reasonOf(r)).toBe(true);
+      expect(reasonOf(r)).not.toContain("ikke utført");
+    }
+  };
 
-  it("domenelåsen holdt over verktøyfristen (som ved en auto-ACT i flukt): binding, gjenoppretting, tilbakekall og pause svarer «ikke utført, prøv igjen», 0 rader og 0 revisjon etterpå; motorens egen vei venter som før", async () => {
-    const [held, empty] = ["ag-las", "ag-las-tom"];
-    expect((await set(wire(), followupBinding(held, "behold"))).ok).toBe(true);
+  it("domenelåsen holdt over verktøyfristen (som ved en auto-ACT i flukt): pause, tilbakekall og annen innstramming lander og revideres, svaret er uavklart; det som utvider svarer «ikke utført, prøv igjen» uten skriving", async () => {
+    const [revoked, off, capped, paused, held, empty, resumed] = ["ag-las-tilbake", "ag-las-av", "ag-las-tak", "ag-las-pause", "ag-las", "ag-las-tom", "ag-las-gjenoppta"];
+    const INCIDENT = "incident:incident_active";
+    for (const domain of [revoked, off, capped, held]) expect((await set(wire(), followupBinding(domain, "behold"))).ok).toBe(true);
+    // en smal binding uten bred bak (å fjerne den strammer inn) og et unntak under en bred (å fjerne det utvider)
+    await scopedDelete("infra");
+    await scopedDelete("home");
+    expect((await set(wire(), { ...followupBinding("infra", "smal"), rule: INCIDENT })).ok).toBe(true);
+    expect((await set(wire(), followupBinding("home", "bred"))).ok).toBe(true);
+    expect((await set(wire(), { ...followupBinding("home", "bred"), rule: DOOR, enabled: false })).ok).toBe(true);
     await fakeRevocation(empty, [image()]);
-    const rows = await rowsOf(held);
-    const audits = async (): Promise<number[]> =>
-      Promise.all(["granted", "restored", "revoked"].flatMap((kind) => [held, empty].map(async (domain) => (await auditOf(`autonomy_binding.${kind}`, domain)).length)));
-    const auditsBefore = await audits();
+    await db.adminPool.query(PAUSE_SQL, [resumed, OWNER]);
+    const domains = [revoked, off, capped, paused, held, empty, resumed, "infra", "home"];
+    const rows = async () => Promise.all([revoked, off, capped, held, empty, "infra", "home"].map(async (d) => (await rowsOf(d)).map((r) => `${r.scope_key} ${String(r.enabled)} ${r.max_acts_per_day} ${String(r.parameters["title"])}`)));
+    const [rowsBefore, auditsBefore, pauseAuditsBefore] = [await rows(), await audits(domains), await pauseCallAudits()];
     const holder = await db.adminPool.connect();
     let engineDone = false;
     let engine: Promise<string> | undefined;
     try {
-      for (const domain of [held, empty]) await advisory(holder, "pg_advisory_lock", domain);
+      for (const domain of domains) await advisory(holder, "pg_advisory_lock", domain);
       const started = Date.now();
       engine = withDomainAdvisoryLocks(db.adminPool, [held], async () => "kjørt").finally(() => { engineDone = true; });
-      const results = await Promise.all([
-        set(wire(), followupBinding(held, "for-sent")),
-        restore(wire(), empty),
-        revoke(wire(), held),
-        wire().gateway.execute({ identity: owner, tool_id: "executive", action: "pause_domain", parameters: { domain: held, reason: "r" } })
+      const brakes = Promise.all([
+        domainCommand("pause_domain", paused),
+        revoke(wire(), revoked),
+        set(wire(), { ...followupBinding(off, "behold"), enabled: false }),
+        set(wire(), { ...followupBinding(capped, "behold"), max_acts_per_day: 2 }),
+        clearScope("infra", INCIDENT)
       ]);
-      for (const r of results) expect(reasonOf(r)).toContain("ikke utført, prøv igjen");
+      const widening = await Promise.all([set(wire(), followupBinding(held, "for-sent")), restore(wire(), empty), domainCommand("resume_domain", resumed), clearScope("home", DOOR)]);
+      for (const r of widening) expect(reasonOf(r)).toContain("ikke utført, prøv igjen");
       expect(Date.now() - started).toBeLessThan(10_000);
+      expectUnsettled(await brakes);
       await sleep(11_000 - (Date.now() - started)); // låsen holdes også forbi verktøyfristen
+      expect(await rows(), "ingen brems har landet ennå").toEqual(rowsBefore);
       expect(engineDone, "motorens ventetid er ikke kortet ned").toBe(false);
     } finally {
-      for (const domain of [held, empty]) await advisory(holder, "pg_advisory_unlock", domain);
+      for (const domain of domains) await advisory(holder, "pg_advisory_unlock", domain);
+      holder.release();
     }
     await expect(engine).resolves.toBe("kjørt");
-    // en kommando som fortsatt sto i kø hadde fått låsen før denne
-    for (const domain of [held, empty]) {
-      await advisory(holder, "pg_advisory_lock", domain);
-      await advisory(holder, "pg_advisory_unlock", domain);
-    }
-    holder.release();
-    await sleep(500);
-    expect(await rowsOf(held)).toEqual(rows);
-    expect(await rowsOf(empty)).toEqual([]);
-    expect(await audits()).toEqual(auditsBefore);
-    expect((await db.adminPool.query("SELECT 1 FROM situation_domain_pauses WHERE domain = $1", [held])).rows).toEqual([]);
+    const expected = { ...auditsBefore, [`revoked:${revoked}`]: 1, [`granted:${off}`]: 2, [`granted:${capped}`]: 2, "revoked:infra": auditsBefore["revoked:infra"]! + 1 };
+    await vi.waitFor(async () => {
+      expect(await audits(domains)).toEqual(expected);
+      expect(await pauseRows([paused])).toEqual([{ domain: paused, paused_by: OWNER }]);
+    }, { timeout: 20_000, interval: 250 });
+    expect(await rows()).toEqual([[], ["* false 10 behold"], ["* true 2 behold"], rowsBefore[3], [], [], rowsBefore[6]]);
+    expect(await pauseRows([resumed]), "gjenopptaket er forkastet").toEqual([{ domain: resumed, paused_by: OWNER }]);
+    expect(await pauseCallAudits()).toBe(pauseAuditsBefore + 1);
+    await db.adminPool.query("DELETE FROM situation_domain_pauses WHERE domain = ANY($1::text[])", [[paused, resumed]]);
+    await scopedDelete("home");
   }, 60_000);
 
-  it("venter skrivingen på noe annet (en radlås) forbi fristen, rulles den tilbake i stedet for å lande etter svaret: binding, tilbakekall, gjenoppretting, pause og gjenopptak", async () => {
-    const [bound, cleared, restored, paused, resumed] = ["ag-radlas", "ag-radlas-slett", "ag-radlas-gjen", "ag-radlas-pause", "ag-radlas-gjenoppta"];
-    const pause = "INSERT INTO situation_domain_pauses (domain, reason, paused_by) VALUES ($1, 'r', $2)";
-    for (const domain of [bound, cleared]) expect((await set(wire(), followupBinding(domain, "behold"))).ok).toBe(true);
+  it("venter skrivingen på noe annet (en radlås) forbi fristen: det som utvider rulles tilbake i stedet for å lande etter svaret, bremsene lander når raden blir ledig", async () => {
+    const [bound, cleared, disabled, restored, paused, resumed] = ["ag-radlas", "ag-radlas-slett", "ag-radlas-av", "ag-radlas-gjen", "ag-radlas-pause", "ag-radlas-gjenoppta"];
+    const domains = [bound, cleared, disabled, restored, paused, resumed];
+    for (const domain of [bound, cleared, disabled]) expect((await set(wire(), followupBinding(domain, "behold"))).ok).toBe(true);
+    // et unntak under en bred binding: å fjerne det utvider
+    await scopedDelete("home");
+    expect((await set(wire(), followupBinding("home", "bred"))).ok).toBe(true);
+    expect((await set(wire(), { ...followupBinding("home", "bred"), rule: DOOR, enabled: false })).ok).toBe(true);
     await fakeRevocation(restored, [image()]);
-    await db.adminPool.query(pause, [resumed, OWNER]);
-    const domainCommand = (action: "pause_domain" | "resume_domain", domain: string) => wire().gateway.execute({ identity: owner, tool_id: "executive", action, parameters: { domain, ...(action === "pause_domain" ? { reason: "r" } : {}) } });
+    await db.adminPool.query(PAUSE_SQL, [resumed, OWNER]);
+    const auditsBefore = await audits(domains);
     const holder = await db.adminPool.connect();
     try {
       await holder.query("BEGIN");
-      await holder.query("SELECT 1 FROM situation_autonomy_policies WHERE domain = ANY($1::text[]) FOR UPDATE", [[bound, cleared]]);
+      await holder.query("SELECT 1 FROM situation_autonomy_policies WHERE domain = ANY($1::text[]) FOR UPDATE", [[bound, cleared, disabled, "home"]]);
       await holder.query("SELECT 1 FROM situation_domain_pauses WHERE domain = $1 FOR UPDATE", [resumed]);
       // en uferdig innsetting på samme nøkkel får gjenopprettingen og pausen til å vente
       await holder.query("INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, scope_key, tool_id, action, parameters, actor_person_id) VALUES ($1, 'personal', $2, '*', 'telegram', 'notify', '{}', $3)", [TENANT_A, restored, OWNER]);
-      await holder.query(pause, [paused, OWNER]);
-      // verktøyfristen (10 s) går mens alle fem venter
-      const late = await Promise.all([set(wire(), followupBinding(bound, "for-sent")), revoke(wire(), cleared), restore(wire(), restored), domainCommand("pause_domain", paused), domainCommand("resume_domain", resumed)]);
-      expect(late.map((r) => r.ok)).toEqual([false, false, false, false, false]);
+      await holder.query(PAUSE_SQL, [paused, OWNER]);
+      // verktøyfristen (10 s) går mens kommandoene venter
+      const [brakes, widening] = await Promise.all([
+        Promise.all([revoke(wire(), cleared), set(wire(), { ...followupBinding(disabled, "behold"), enabled: false }), domainCommand("pause_domain", paused)]),
+        Promise.all([set(wire(), followupBinding(bound, "for-sent")), restore(wire(), restored), domainCommand("resume_domain", resumed), clearScope("home", DOOR)])
+      ]);
+      expectUnsettled(brakes);
+      expect(widening.map((r) => r.ok)).toEqual([false, false, false, false]);
     } finally {
       await holder.query("ROLLBACK");
     }
-    // de forlatte skrivingene får nå radene; domenelåsen er ledig først når de er ferdige
-    for (const domain of [bound, cleared, restored, paused, resumed]) {
+    await vi.waitFor(async () => {
+      expect(await rowsOf(cleared)).toEqual([]);
+      expect((await rowsOf(disabled)).map((r) => r.enabled)).toEqual([false]);
+      expect(await pauseRows([paused])).toEqual([{ domain: paused, paused_by: OWNER }]);
+    }, { timeout: 20_000, interval: 250 });
+    // domenelåsen er ledig først når de forlatte skrivingene er ferdige
+    for (const domain of [...domains, "home"]) {
       await advisory(holder, "pg_advisory_lock", domain);
       await advisory(holder, "pg_advisory_unlock", domain);
     }
     holder.release();
-    for (const domain of [bound, cleared]) expect((await rowsOf(domain)).map((r) => r.parameters["title"]), domain).toEqual(["behold"]);
+    expect((await rowsOf(bound)).map((r) => r.parameters["title"])).toEqual(["behold"]);
+    expect((await rowsOf("home")).map((r) => r.scope_key)).toEqual(["*", `rule:${DOOR}`]);
     expect(await rowsOf(restored)).toEqual([]);
-    expect(await auditOf("autonomy_binding.granted", bound)).toHaveLength(1);
-    expect(await auditOf("autonomy_binding.revoked", cleared)).toEqual([]);
-    expect(await auditOf("autonomy_binding.restored", restored)).toEqual([]);
-    expect((await db.adminPool.query("SELECT domain FROM situation_domain_pauses WHERE domain = ANY($1::text[])", [[paused, resumed]])).rows).toEqual([{ domain: resumed }]);
-    await db.adminPool.query("DELETE FROM situation_domain_pauses WHERE domain = $1", [resumed]);
+    expect(await pauseRows([resumed])).toEqual([{ domain: resumed, paused_by: OWNER }]);
+    expect(await audits(domains)).toEqual({ ...auditsBefore, [`revoked:${cleared}`]: 1, [`granted:${disabled}`]: 2 });
+    await db.adminPool.query("DELETE FROM situation_domain_pauses WHERE domain = ANY($1::text[])", [[paused, resumed]]);
+    await scopedDelete("home");
+  }, 60_000);
+
+  it("en brems som i mellomtiden ville utvide (bindingene endret mens den ventet på domenet), forkastes i stedet for å lande sent", async () => {
+    const raced = "ag-kapplop";
+    const INCIDENT = "incident:incident_active";
+    await scopedDelete("infra");
+    expect((await set(wire(), followupBinding(raced, "behold"))).ok).toBe(true);
+    expect((await set(wire(), { ...followupBinding("infra", "smal"), rule: INCIDENT })).ok).toBe(true);
+    const auditsBefore = await audits([raced, "infra"]);
+    const holder = await db.adminPool.connect();
+    try {
+      for (const domain of [raced, "infra"]) await advisory(holder, "pg_advisory_lock", domain);
+      const started = Date.now();
+      // begge er innstramminger slik radene er nå: lavere døgntak, og en smal binding uten bred bak
+      const pending = Promise.all([set(wire(), { ...followupBinding(raced, "behold"), max_acts_per_day: 5 }), clearScope("infra", INCIDENT)]);
+      await sleep(3_000);
+      await db.adminPool.query("UPDATE situation_autonomy_policies SET max_acts_per_day = 2 WHERE domain = $1", [raced]);
+      await db.adminPool.query("INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, scope_key, tool_id, action, parameters, actor_person_id) VALUES ($1, 'personal', 'infra', '*', 'business', 'create_followup', '{}', $2)", [TENANT_A, OWNER]);
+      expectUnsettled(await pending);
+      await sleep(10_500 - (Date.now() - started));
+    } finally {
+      for (const domain of [raced, "infra"]) await advisory(holder, "pg_advisory_unlock", domain);
+    }
+    for (const domain of [raced, "infra"]) {
+      await advisory(holder, "pg_advisory_lock", domain);
+      await advisory(holder, "pg_advisory_unlock", domain);
+    }
+    holder.release();
+    expect((await rowsOf(raced)).map((r) => r.max_acts_per_day)).toEqual([2]);
+    expect((await rowsOf("infra")).map((r) => r.scope_key)).toEqual(["*", `rule:${INCIDENT}`]);
+    expect(await audits([raced, "infra"])).toEqual(auditsBefore);
+    await scopedDelete("infra");
   }, 60_000);
 });
