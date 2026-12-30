@@ -11,7 +11,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { withMemoryTransaction } from "@jarvis/memory";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { ToolGateway, firstWaveTools } from "@jarvis/tool-gateway";
-import { CARD_PUSH_WAIT_MS, CardService, type UpdateSpendPolicyInput, type WallesterCredentials } from "../src/card-service.ts";
+import { CARD_INFLIGHT_WAIT_MS, CardService, type UpdateSpendPolicyInput, type WallesterCredentials } from "../src/card-service.ts";
 import { FinanceService } from "../src/service.ts";
 import { FinancePayoutCapError, createAdSpendCapPort, exposureFrames, exposureIncrease, judgePayoutCap, judgePayoutCaps, minFrames } from "../src/index.ts";
 import { classifyProviderFailure } from "../src/submit-guard.ts";
@@ -118,15 +118,15 @@ interface World {
   units: Array<string | undefined>;
 }
 const WEBHOOK = { username: "sf34-webhook", password: ["sf34", "wh", "fixture"].join("-") };
-interface WorldOptions { pool?: pg.Pool; noCredentials?: boolean; gw?: CardGateway; environment?: "sandbox" | "production"; unit?: string; pushWaitMs?: number; pushLeaseMs?: number }
-const pushOptions = (opts: { pushWaitMs?: number; pushLeaseMs?: number }) => ({ ...(opts.pushWaitMs !== undefined ? { pushWaitMs: opts.pushWaitMs } : {}), ...(opts.pushLeaseMs !== undefined ? { pushLeaseMs: opts.pushLeaseMs } : {}) });
+interface WorldOptions { pool?: pg.Pool; noCredentials?: boolean; gw?: CardGateway; environment?: "sandbox" | "production"; unit?: string; inflightWaitMs?: number; inflightLeaseMs?: number }
+const inflightOptions = (opts: { inflightWaitMs?: number; inflightLeaseMs?: number }) => ({ ...(opts.inflightWaitMs !== undefined ? { inflightWaitMs: opts.inflightWaitMs } : {}), ...(opts.inflightLeaseMs !== undefined ? { inflightLeaseMs: opts.inflightLeaseMs } : {}) });
 function world(tenant: string, opts: WorldOptions = {}): World {
   const gw = opts.gw ?? new CardGateway();
   const units: Array<string | undefined> = [];
   const environment = opts.environment ?? "sandbox";
   const cards = new CardService(
     opts.pool ?? poolA, { getCredentials: async () => (opts.noCredentials === true ? null : { ...creds, environment }) },
-    (_credentials, unit) => { units.push(unit); return gw; }, () => WEBHOOK, () => tenant, { amountUnit: () => opts.unit, ...pushOptions(opts) }
+    (_credentials, unit) => { units.push(unit); return gw; }, () => WEBHOOK, () => tenant, { amountUnit: () => opts.unit, ...inflightOptions(opts) }
   );
   return { tenant, cards, gw, units };
 }
@@ -230,8 +230,8 @@ function fakeWallester() {
   return { state, calls, hooks, stub, parts };
 }
 /** En verden med den EKTE transporten (kun `fetch` er faket). */
-function realWorld(tenant: string, opts: { pool?: pg.Pool; unit?: string; pushWaitMs?: number } = {}): World {
-  const cards = new CardService(opts.pool ?? poolA, { getCredentials: async () => ({ ...creds, environment: "sandbox" as const }) }, undefined, () => WEBHOOK, () => tenant, { amountUnit: () => opts.unit ?? "minor", ...pushOptions(opts) });
+function realWorld(tenant: string, opts: { pool?: pg.Pool; unit?: string; inflightWaitMs?: number } = {}): World {
+  const cards = new CardService(opts.pool ?? poolA, { getCredentials: async () => ({ ...creds, environment: "sandbox" as const }) }, undefined, () => WEBHOOK, () => tenant, { amountUnit: () => opts.unit ?? "minor", ...inflightOptions(opts) });
   return { tenant, cards, gw: new CardGateway(), units: [] };
 }
 /** Det som teller for eieren: ønsket, anvendt og status. */
@@ -562,7 +562,7 @@ describe("update_spend_policy: økningen teller, senking teller ikke", () => {
     }
     expect((await ledger(tenant)).at(-1)).toMatchObject({ state: "unknown", day_minor: "200" });
     expect((await policyRow(id))["sync_state"]).toBe("pending");
-    expect((await policyRow(id))["push_token"]).toBeNull(); // markøren er sluppet: neste endring går straks
+    expect((await policyRow(id))["inflight_marker"]).toBeNull(); // markøren er sluppet: neste endring går straks
   });
 
   it("et avslått løft sendes aldri på nytt: en kanal-endring sender bare sikkerhetsinnstillingene, veies ikke og gir ingen reservasjon", async () => {
@@ -631,7 +631,7 @@ describe("update_spend_policy: økningen teller, senking teller ikke", () => {
 
   it("en senking som fortsatt er i luften da en heving bekreftes (utløpt markør), er historikk når den ender ukjent (den kan være anvendt sist)", async () => {
     const tenant = await freshTenant("overlap");
-    const w = world(tenant, { pushLeaseMs: 1 });
+    const w = world(tenant, { inflightLeaseMs: 1 });
     const id = await submitted(w, { day: 200 });
     let fail!: (err: Error) => void;
     w.gw.updateImpl = () => new Promise<WallesterCardLimitsApplied>((_resolve, reject) => { fail = reject; });
@@ -1177,7 +1177,7 @@ describe("revisjon og verktøyveien", () => {
   it("ventetiden på en annen push lar minst fem sekunder av verktøyets tidsfrist til leverandørkallet", () => {
     const tools = firstWaveTools({ finance_wallester: new WallesterFinanceTransport(world("t-sf34-frist").cards) });
     const tool = tools.find((t) => t.tool_id === "finance_wallester" && t.action === "update_spend_policy")!;
-    expect(CARD_PUSH_WAIT_MS + 5_000).toBeLessThanOrEqual(tool.timeout_ms);
+    expect(CARD_INFLIGHT_WAIT_MS + 5_000).toBeLessThanOrEqual(tool.timeout_ms);
   });
 
   it("gjennom ToolGateway: grensekoden kommer ut, leverandøren kalles ikke og connector-helsen røres ikke", async () => {
@@ -1562,14 +1562,14 @@ describe("høyst én push i luften pr kort: leverandøren kan aldri få en eldre
 
   it("henger en push over ventetiden: tydelig avslag fra hvilken som helst prosess og intet nytt kall; frys og nødbryter virker; etterpå går det", async () => {
     const tenant = await freshTenant("henger");
-    const w = world(tenant, { pushWaitMs: 400 });
-    const other = world(tenant, { pushWaitMs: 400, pool: poolB, gw: w.gw }); // api og worker: to prosesser mot samme database
+    const w = world(tenant, { inflightWaitMs: 400 });
+    const other = world(tenant, { inflightWaitMs: 400, pool: poolB, gw: w.gw }); // api og worker: to prosesser mot samme database
     const id = await submitted(w, { day: 100 });
     const push = held(w);
     const running = update(w, id, { requested_daily_limit_ore: 90 });
     await vi.waitFor(() => expect(w.gw.pushes).toHaveLength(1));
     // markøren dekker hele den lengste pushen (to PATCH, tre forsøk à 20 s)
-    const { rows } = await admin.query("SELECT EXTRACT(EPOCH FROM (push_expires_at - clock_timestamp())) AS seconds FROM card_spend_policies WHERE card_id = $1", [id]);
+    const { rows } = await admin.query("SELECT EXTRACT(EPOCH FROM (inflight_expires_at - clock_timestamp())) AS seconds FROM card_spend_policies WHERE card_id = $1", [id]);
     expect(Number((rows[0] as { seconds: string }).seconds)).toBeGreaterThan(125);
     await expect(update(other, id, { requested_online_enabled: false })).rejects.toThrow("card_push_in_flight: endringen av dette kortet sendes akkurat nå, prøv igjen");
     expect(w.gw.pushes).toHaveLength(1);
@@ -1585,21 +1585,21 @@ describe("høyst én push i luften pr kort: leverandøren kan aldri få en eldre
 
   it("en markør fra en død prosess utløper: uutløpt avslås uten kall, utløpt går gjennom og ryddes", async () => {
     const tenant = await freshTenant("dodprosess");
-    const w = world(tenant, { pushWaitMs: 200 });
+    const w = world(tenant, { inflightWaitMs: 200 });
     const id = await submitted(w, { day: 100 });
-    await admin.query("UPDATE card_spend_policies SET push_token = 'push-dead', push_expires_at = clock_timestamp() + interval '1 hour' WHERE card_id = $1", [id]);
+    await admin.query("UPDATE card_spend_policies SET inflight_marker = 'inflight-dead', inflight_expires_at = clock_timestamp() + interval '1 hour' WHERE card_id = $1", [id]);
     await expect(update(w, id, { requested_daily_limit_ore: 90 })).rejects.toThrow("card_push_in_flight");
     expect(w.gw.pushes).toHaveLength(0);
-    await admin.query("UPDATE card_spend_policies SET push_expires_at = clock_timestamp() - interval '1 second' WHERE card_id = $1", [id]);
+    await admin.query("UPDATE card_spend_policies SET inflight_expires_at = clock_timestamp() - interval '1 second' WHERE card_id = $1", [id]);
     expect(await verdictOf(update(w, id, { requested_daily_limit_ore: 90 }))).toBe("ok");
-    expect(await policyRow(id)).toMatchObject({ push_token: null, push_expires_at: null });
+    expect(await policyRow(id)).toMatchObject({ inflight_marker: null, inflight_expires_at: null });
   });
 
   it.each([["lykkes", null], ["feiler sikkert", () => rejected(400)], ["feiler uavklart", timeout]] as Array<[string, (() => Error) | null]>)(
     "en push hvis markør er utløpt og overtatt, rører ikke den nyere policyen når den %s",
     async (_name, fail) => {
       const tenant = await freshTenant("utlopt");
-      const w = world(tenant, { pushLeaseMs: 1 });
+      const w = world(tenant, { inflightLeaseMs: 1 });
       const id = await submitted(w, { day: 100 });
       const push = held(w);
       const late = update(w, id, { requested_daily_limit_ore: 60 }).catch((err: unknown) => err);
@@ -1923,8 +1923,8 @@ describe("det innsendingen faktisk sendte er grunnlag (endringer mens den pågå
     const w = world(tenant);
     const id = await submitted(w, { tx: 10, day: 100, week: 500 });
     expect((await policyRow(id))["submitted_policy"]).toEqual({ transaction: 10, daily: 100, weekly: 500, monthly: null, atm: false, online: true, contactless: true });
-    // push-kolonnene er interne: de er aldri en del av policyen kalleren får
-    for (const column of ["submitted_policy", "push_token", "push_expires_at", "push_busy"]) {
+    // markør- og grunnlagskolonnene er interne: de er aldri en del av policyen kalleren får
+    for (const column of ["submitted_policy", "inflight_marker", "inflight_expires_at", "inflight_busy"]) {
       expect(await update(w, id, { requested_daily_limit_ore: 100 })).not.toHaveProperty(column);
       expect(await w.cards.getSpendPolicy(tenant, "business", id)).not.toHaveProperty(column);
     }

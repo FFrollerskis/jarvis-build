@@ -125,8 +125,8 @@ function rowToCard(row: Record<string, unknown>): ProviderCard {
   return { ...(row as unknown as ProviderCard), anomaly_flags: (row["anomaly_flags"] as string[] | null) ?? [] };
 }
 
-/** Kolonnene som styrer pushen; de hører ikke til policyen kalleren får se. */
-const INTERNAL_POLICY_COLUMNS = ["push_token", "push_expires_at", "push_busy", "submitted_policy"] as const;
+/** Kolonnene som styrer endringen i luften; de hører ikke til policyen kalleren får se. */
+const INTERNAL_POLICY_COLUMNS = ["inflight_marker", "inflight_expires_at", "inflight_busy", "submitted_policy"] as const;
 
 function rowToPolicy(row: Record<string, unknown>): CardSpendPolicy {
   const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
@@ -172,14 +172,14 @@ interface PendingPush {
   readonly desired: PolicyValues;
   readonly reservation: Reservation | null;
   /** Markøren i raden: høyst én push i luften pr kort. Har en nyere push tatt den over, skriver denne ikke policyen. */
-  readonly token: string;
+  readonly marker: string;
 }
 
-/** Hvor lenge en push-markør holder: over den lengste pushen (to PATCH med tre forsøk à 20 s og ventetid), så en død prosess aldri låser kortet. */
-export const CARD_PUSH_LEASE_MS = 180_000;
+/** Hvor lenge i-lufta-markøren holder: over den lengste pushen (to PATCH med tre forsøk à 20 s og ventetid), så en død prosess aldri låser kortet. */
+export const CARD_INFLIGHT_LEASE_MS = 180_000;
 /** Hvor lenge en ny endring venter på den forrige før den avslås. */
-export const CARD_PUSH_WAIT_MS = 15_000;
-const CARD_PUSH_POLL_MS = 200;
+export const CARD_INFLIGHT_WAIT_MS = 15_000;
+const CARD_INFLIGHT_POLL_MS = 200;
 
 /** WP-FIN2 (K8): avviksflagget som markerer en kortinnsending med ukjent utfall (se `CardAnomalyType`). */
 const CARD_SUBMIT_UNKNOWN_FLAG = "CARD_SUBMIT_OUTCOME_UNKNOWN";
@@ -189,9 +189,9 @@ export interface CardServiceOptions {
   submitLeaseMs?: number;
   /** WP-SECFIX34 (D-497): eierens `JARVIS_WALLESTER_AMOUNT_UNIT`, lest ved hvert oppslag (`wallester-amount.ts`). */
   amountUnit?: () => string | undefined;
-  /** WP-SECFIX34: push-markørens varighet og ventetiden på forrige push (kun tester/drift-tuning) - standard `CARD_PUSH_LEASE_MS`/`CARD_PUSH_WAIT_MS`. */
-  pushLeaseMs?: number;
-  pushWaitMs?: number;
+  /** WP-SECFIX34: i-lufta-markørens varighet og ventetiden på forrige push (kun tester/drift-tuning) - standard `CARD_INFLIGHT_LEASE_MS`/`CARD_INFLIGHT_WAIT_MS`. */
+  inflightLeaseMs?: number;
+  inflightWaitMs?: number;
 }
 
 /** Leverandøroppslaget gjort i forkant: `refusal` != null = ingen grense skrives; `open` gir transporten eller kaster oppslagsfeilen ved selve leverandørsteget. */
@@ -212,8 +212,8 @@ function classifyCardSubmitFailure(err: unknown): ProviderFailureClass {
 export class CardService {
   private readonly submitLeaseMs: number;
   private readonly amountUnit: () => string | undefined;
-  private readonly pushLeaseMs: number;
-  private readonly pushWaitMs: number;
+  private readonly inflightLeaseMs: number;
+  private readonly inflightWaitMs: number;
 
   constructor(
     private readonly pool: pg.Pool,
@@ -225,8 +225,8 @@ export class CardService {
   ) {
     this.submitLeaseMs = options.submitLeaseMs ?? SUBMIT_INFLIGHT_LEASE_MS;
     this.amountUnit = options.amountUnit ?? (() => undefined);
-    this.pushLeaseMs = options.pushLeaseMs ?? CARD_PUSH_LEASE_MS;
-    this.pushWaitMs = options.pushWaitMs ?? CARD_PUSH_WAIT_MS;
+    this.inflightLeaseMs = options.inflightLeaseMs ?? CARD_INFLIGHT_LEASE_MS;
+    this.inflightWaitMs = options.inflightWaitMs ?? CARD_INFLIGHT_WAIT_MS;
   }
 
   /** Legitimasjonen (miljøet avgjør om grensene kan skrives) hentes utenfor transaksjon. Uten den skrives ingenting uansett: leverandørsteget kaster som før. */
@@ -617,11 +617,11 @@ export class CardService {
    */
   async updateSpendPolicy(tenantId: string, memorySpace: MemorySpace, cardId: string, input: UpdateSpendPolicyInput, actorPersonId?: string): Promise<CardSpendPolicy> {
     const provider = await this.prepareGateway(tenantId);
-    const deadline = Date.now() + this.pushWaitMs;
+    const deadline = Date.now() + this.inflightWaitMs;
     let prepared = await this.preparePush(tenantId, memorySpace, cardId, input, provider, actorPersonId);
     while (prepared === null) {
       if (Date.now() >= deadline) throw new CardPolicyPushInFlightError();
-      await financeBackoff(CARD_PUSH_POLL_MS);
+      await financeBackoff(CARD_INFLIGHT_POLL_MS);
       prepared = await this.preparePush(tenantId, memorySpace, cardId, input, provider, actorPersonId);
     }
 
@@ -654,13 +654,13 @@ export class CardService {
     } catch (err) {
       // Leverandøren HAR svart, men lagringen feilet: aldri frigitt.
       if (push.reservation !== null) await this.settleCardReservation(tenantId, memorySpace, cardId, push.reservation, "unknown");
-      await this.releasePush(tenantId, memorySpace, cardId, push);
+      await this.releaseInflight(tenantId, memorySpace, cardId, push);
       throw err;
     }
   }
 
   /**
-   * Forbereder endringen i en kort transaksjon (kort- og policyraden låst): nødbryter, enhet, fjerning og utbetalingsgrense avgjøres, ønsket policy og push-markøren skrives. `null` = en annen push er i luften.
+   * Forbereder endringen i en kort transaksjon (kort- og policyraden låst): nødbryter, enhet, fjerning og utbetalingsgrense avgjøres, ønsket policy og i-lufta-markøren skrives. `null` = en annen push er i luften.
    * Ingenting er sendt når den returnerer eller kaster.
    */
   private preparePush(
@@ -669,13 +669,13 @@ export class CardService {
     return auditingPayoutCap(this.pool, this.capSubject(tenantId, "update_spend_policy", cardId, actorPersonId), () => withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const card = await this.requireCard(client, tenantId, cardId, true);
       const { rows } = await client.query(
-        `SELECT *, (push_token IS NOT NULL AND push_expires_at > clock_timestamp()) AS push_busy FROM card_spend_policies WHERE tenant_id = $1 AND card_id = $2 FOR UPDATE`,
+        `SELECT *, (inflight_marker IS NOT NULL AND inflight_expires_at > clock_timestamp()) AS inflight_busy FROM card_spend_policies WHERE tenant_id = $1 AND card_id = $2 FOR UPDATE`,
         [tenantId, cardId]
       );
       if (rows.length === 0) throw new CardNotFoundError(cardId);
       const row = rows[0] as Record<string, unknown>;
       const atProvider = card.provider_card_id !== null;
-      if (atProvider && row["push_busy"] === true) return null;
+      if (atProvider && row["inflight_busy"] === true) return null;
       const current = rowToPolicy(row);
       // Lagres før leverandørkallet, så et utkast med uavklart innsending har den også: der brukes den ikke (ingenting finnes hos leverandøren før kortet er knyttet).
       const sent = atProvider ? sentPolicy(row["submitted_policy"]) : null;
@@ -695,7 +695,7 @@ export class CardService {
       const desired = mergedPolicy(input, current);
       const writes = atProvider ? requestedWrites(input, current, plan.loosening) : null;
       const written = writes?.before ?? desired;
-      const token = atProvider ? `push-${randomUUID()}` : null;
+      const marker = atProvider ? `inflight-${randomUUID()}` : null;
       const sendsSecurity = atProvider && plan.scope !== "limits";
       // En push setter 'pending' før kallet; en ren kanal-push rydder aldri 'rejected'. En kanal som sendes PÅ har ikke lenger noe «av»-ekko.
       await client.query(
@@ -703,38 +703,38 @@ export class CardService {
            requested_transaction_limit_ore = $3, requested_daily_limit_ore = $4, requested_weekly_limit_ore = $5, requested_monthly_limit_ore = $6,
            requested_atm_enabled = $7, requested_online_enabled = $8, requested_contactless_enabled = $9,
            sync_state = CASE WHEN $10 AND sync_state = 'rejected' THEN sync_state ELSE 'pending' END,
-           push_token = $11::text, push_expires_at = CASE WHEN $11::text IS NULL THEN NULL ELSE clock_timestamp() + make_interval(secs => $12) END,
+           inflight_marker = $11::text, inflight_expires_at = CASE WHEN $11::text IS NULL THEN NULL ELSE clock_timestamp() + make_interval(secs => $12) END,
            applied_atm_enabled = CASE WHEN $13 AND applied_atm_enabled IS FALSE THEN NULL ELSE applied_atm_enabled END,
            applied_online_enabled = CASE WHEN $14 AND applied_online_enabled IS FALSE THEN NULL ELSE applied_online_enabled END,
            applied_contactless_enabled = CASE WHEN $15 AND applied_contactless_enabled IS FALSE THEN NULL ELSE applied_contactless_enabled END,
            requested_at = clock_timestamp(), updated_at = now()
          WHERE tenant_id = $1 AND card_id = $2`,
         [
-          tenantId, cardId, ...limitParams(written.limits), ...channelParams(written.channels), atProvider && plan.scope === "security", token, this.pushLeaseMs / 1000,
+          tenantId, cardId, ...limitParams(written.limits), ...channelParams(written.channels), atProvider && plan.scope === "security", marker, this.inflightLeaseMs / 1000,
           sendsSecurity && plan.payload.atmEnabled, sendsSecurity && plan.payload.onlineEnabled, sendsSecurity && plan.payload.contactlessEnabled
         ]
       );
       await this.logCardEvent(client, tenantId, memorySpace, cardId, "limits_requested", { requested: { ...desired.limits, ...desired.channels }, rules: POLICY_RULES }, actorPersonId);
       // Reservert SIST (grensens lås er alltid den siste), så økningen holdes før leverandørkallet.
       const reservation = exposure === null ? null : await reserveExposure(client, this.capReservation(tenantId, memorySpace, card, "update_spend_policy", actorPersonId), exposure.after, exposure.increase);
-      const push: PendingPush | null = writes === null || token === null ? null : { current, plan, writes, desired, reservation, token };
+      const push: PendingPush | null = writes === null || marker === null ? null : { current, plan, writes, desired, reservation, marker };
       return { card, push };
     }, { isolation: "read committed" }));
   }
 
   /** Slipper markøren hvis den fortsatt er vår; `false` = den løp ut og en nyere push har overtatt den. */
-  private async takePushMarker(client: pg.PoolClient, tenantId: string, cardId: string, push: PendingPush): Promise<boolean> {
+  private async takeInflightMarker(client: pg.PoolClient, tenantId: string, cardId: string, push: PendingPush): Promise<boolean> {
     const { rowCount } = await client.query(
-      `UPDATE card_spend_policies SET push_token = NULL, push_expires_at = NULL, updated_at = now() WHERE tenant_id = $1 AND card_id = $2 AND push_token = $3`,
-      [tenantId, cardId, push.token]
+      `UPDATE card_spend_policies SET inflight_marker = NULL, inflight_expires_at = NULL, updated_at = now() WHERE tenant_id = $1 AND card_id = $2 AND inflight_marker = $3`,
+      [tenantId, cardId, push.marker]
     );
     return rowCount === 1;
   }
 
   /** Frigjør markøren når utfallet ikke lot seg skrive (raden står da 'pending' fra før kallet). En sekundærfeil logges; markøren utløper uansett. */
-  private async releasePush(tenantId: string, memorySpace: MemorySpace, cardId: string, push: PendingPush): Promise<void> {
-    await withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => this.takePushMarker(client, tenantId, cardId, push)).catch((err) => {
-      console.error(JSON.stringify({ msg: "card_spend_policy_push_release_failed", card_id: cardId, error: redactForLog((err as Error).message, 120) }));
+  private async releaseInflight(tenantId: string, memorySpace: MemorySpace, cardId: string, push: PendingPush): Promise<void> {
+    await withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => this.takeInflightMarker(client, tenantId, cardId, push)).catch((err) => {
+      console.error(JSON.stringify({ msg: "card_spend_policy_inflight_release_failed", card_id: cardId, error: redactForLog((err as Error).message, 120) }));
     });
   }
 
@@ -746,7 +746,7 @@ export class CardService {
     const sendsLimits = plan.scope !== "security";
     const sendsSecurity = plan.scope !== "limits";
     await this.requireCard(client, tenantId, cardId, true); // samme låserekkefølge som forberedelsen: kort, så policy
-    const owner = await this.takePushMarker(client, tenantId, cardId, push);
+    const owner = await this.takeInflightMarker(client, tenantId, cardId, push);
     const limitsEchoed = applied.confirmed || (sendsLimits && echoesLimits(plan.payload, applied));
     // Reservasjonen gjelder grensene: uten ekko på dem er utfallet uavklart og den teller videre. Manglende kanal-ekko gjør ikke grensene uavklarte.
     if (reservation !== null) await settleReservation(client, tenantId, reservation, owner && limitsEchoed ? "confirmed" : "unknown");
@@ -897,7 +897,7 @@ export class CardService {
     const previous: PolicyValues = { limits: requestedLimits(push.current), channels: requestedChannels(push.current) };
     await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       await this.requireCard(client, tenantId, cardId, true);
-      if (!(await this.takePushMarker(client, tenantId, cardId, push))) {
+      if (!(await this.takeInflightMarker(client, tenantId, cardId, push))) {
         // En nyere push har overtatt: bare usikkerheten føres (det strengeste, uavklart).
         if (!notExecuted || limitsApplied) await this.keepStrictest(client, tenantId, cardId, push);
         return;
@@ -932,7 +932,7 @@ export class CardService {
       }
     }).catch(async (secondary) => {
       console.error(JSON.stringify({ msg: "card_spend_policy_settle_failed", card_id: cardId, error: redactForLog((secondary as Error).message, 120) }));
-      await this.releasePush(tenantId, memorySpace, cardId, push);
+      await this.releaseInflight(tenantId, memorySpace, cardId, push);
     });
   }
 

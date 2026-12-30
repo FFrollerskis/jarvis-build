@@ -13,7 +13,7 @@
 -- personpeker uten FK (raden skal aldri hindre noe annet). Erasure (`modules/erasure/src/plan.ts`) sletter radene for tenant og minneområde.
 --
 -- KORTPOLICYEN (nederst): tre kolonner på `card_spend_policies` (klassifiseringen der er uendret):
---   * `push_token`/`push_expires_at`: høyst ÉN endring av et kort er i luften mot leverandøren om gangen (på tvers av api og worker, uten å holde en tilkobling under kallet). Markøren utløper, så en død prosess
+--   * `inflight_marker`/`inflight_expires_at`: høyst ÉN endring av et kort er i luften mot leverandøren om gangen (på tvers av api og worker, uten å holde en tilkobling under kallet). Markøren utløper, så en død prosess
 --     ikke låser kortet. Frys, lukking og nødbryteren leser den aldri.
 --   * `submitted_policy`: det innsendingen sender (kun beløp i minste enhet og av/på), lagret FØR leverandørkallet, så en verdi uten leverandør-ekko har et kjent grunnlag også etter et uavklart utfall (har et
 --     tidligere forsøk uavklart utfall: det laveste av de to). NULL for kort sendt inn før kolonnen fantes, og for utkast etter et sikkert avslag.
@@ -80,8 +80,8 @@ CREATE POLICY finance_payout_cap_res_space ON finance_payout_cap_reservations AS
 GRANT SELECT, INSERT, UPDATE, DELETE ON finance_payout_cap_reservations TO jarvis_app;
 
 ALTER TABLE card_spend_policies
-  ADD COLUMN push_token text,
-  ADD COLUMN push_expires_at timestamptz,
+  ADD COLUMN inflight_marker text,
+  ADD COLUMN inflight_expires_at timestamptz,
   ADD COLUMN submitted_policy jsonb,
-  ADD CONSTRAINT card_spend_policies_push_ck CHECK ((push_token IS NULL) = (push_expires_at IS NULL) AND (push_token IS NULL OR push_token ~ '^push-[0-9a-f-]{1,40}$')),
+  ADD CONSTRAINT card_spend_policies_inflight_ck CHECK ((inflight_marker IS NULL) = (inflight_expires_at IS NULL) AND (inflight_marker IS NULL OR inflight_marker ~ '^inflight-[0-9a-f-]{1,40}$')),
   ADD CONSTRAINT card_spend_policies_submitted_ck CHECK (submitted_policy IS NULL OR jsonb_typeof(submitted_policy) = 'object');

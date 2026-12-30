@@ -118,7 +118,7 @@ Kode fra før pakken leser ikke tabellen; migreringen kan stå. Kortgrenser og a
 
 `finance_payout_cap_reservations`: beløpsøkninger og rammer i minste enhet, mål (kort-id eller kampanje-/annonsesett-id), person, sesjon og utfall. RLS (tenant og minnerom). Slettes et minnerom, fjernes radene i det, og summen for inneværende døgn og måned blir tilsvarende lavere.
 
-`card_spend_policies` får `push_token`/`push_expires_at` (markøren i §3) og `submitted_policy` (grensene og kanalene innsendingen sender, i minste enhet, lagret før kallet). Ingen av dem vises i policyen kalleren får.
+`card_spend_policies` får `inflight_marker`/`inflight_expires_at` (markøren i §3) og `submitted_policy` (grensene og kanalene innsendingen sender, i minste enhet, lagret før kallet). Ingen av dem vises i policyen kalleren får.
 
 ## 11. NOT VERIFIED
 
