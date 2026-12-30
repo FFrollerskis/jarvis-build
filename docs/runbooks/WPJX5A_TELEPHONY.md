@@ -38,8 +38,9 @@ Flagg (alle gjelder api-prosessen): `JARVIS_TELEPHONY` (kun eksakt `on` slår p�
 1. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST (og bekreft at enheten din har passkey), deretter `JARVIS_TELEPHONY=on` i NAS-`.env`, og gjenoppta api (`docker compose ... up -d api`).
 2. Bekreft i oppstartsloggen: `telephony_enabled` med `status: "NOT_VERIFIED"`, og at `provider` er `null` (ingen ekte leverandør finnes; en `fake` i produksjon stopper oppstarten).
 3. Registrer et tjenestenummer: `POST /telephony/action` med `configure_number` (step-up). Kontroller med `list_numbers`.
-4. Uten leverandør finnes `POST /webhooks/telephony/events` ikke (404), og `place_call` avvises med `telephony_provider_not_configured`. Det er riktig oppførsel i produksjon til en ekte adapter finnes.
+4. Uten leverandør finnes `POST /webhooks/telephony/events` ikke (404), og `place_call` avvises (preflight: `preflight_invalid:telephony_provider_not_configured`). Det er riktig oppførsel i produksjon til en ekte adapter finnes.
 5. Full øvelse med falsk leverandør gjøres KUN på en ikke-produksjonsinstans (`JARVIS_ENV=dev`, `JARVIS_TELEPHONY_PROVIDER=fake`, egen webhook-hemmelighet), med testnumre. Ingen ekte person ringes.
+6. Forutsetninger for å RINGE (i rekkefølgen gatewayen kontrollerer dem): (a) flaggene for utgående (§3) og `JARVIS_COMMS_CONTENT_PEPPER` (minst 32 tegn); (b) en autorisert telefonkonto for tjenestenummeret i `comms` (`POST /comms/action`, `authorize_account`, kanal `phone`, `account_ref` = tjenestenummeret i E.164, leverandør `twilio` eller `telnyx`), ellers `credential_ref_unresolved`; leverandørnøkkelen (`JARVIS_TWILIO_AUTH_TOKEN` eller `JARVIS_TELNYX_API_KEY`) må finnes i hemmelighetsporten; (c) en klar klasse D-varsling (Telegram: `JARVIS_TELEGRAM_TOKEN` og `JARVIS_TELEGRAM_CHAT_ID`), ellers `class_d_notifier_not_ready` og ingen ringes; (d) en leverandør (kun `fake`, og bare utenfor produksjon).
 
 ## 6. DEFERRED / PARTIAL / NOT_BUILT / BLOCKED_EXTERNAL
 
