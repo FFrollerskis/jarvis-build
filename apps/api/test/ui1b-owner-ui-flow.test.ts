@@ -66,9 +66,14 @@ async function writeForm(page: PageHarness, action: string, values: Record<strin
   submitForm(page, action);
   await waitDialog(page);
 }
+/** Trykker radknappen når den er tegnet: etter en skriving leses tabellen på nytt, og under last kan knappen mangle et øyeblikk. */
+async function press(page: PageHarness, action: string, rowId: string): Promise<void> {
+  await page.waitFor(() => rowButton(page, action, rowId) !== undefined, `radknapp ${action}`);
+  clickRow(page, action, rowId);
+}
 /** Åpner en radhandlings skjema (handlinger med `form`), fyller, sender og venter på dialogen. */
 async function rowForm(page: PageHarness, action: string, rowId: string, values: Record<string, string> = {}): Promise<void> {
-  clickRow(page, action, rowId);
+  await press(page, action, rowId);
   await page.waitFor(() => page.document.getElementById(`form-${domId(action)}`) !== null, `skjema for ${action}`);
   await writeForm(page, action, values);
 }
@@ -119,6 +124,7 @@ describe("FLYT syn: registrer -> endre -> be om bilde -> kort ned oppbevaring ->
 
     // 4. Kort ned oppbevaringen: serveren krever skrevet rom (409), dialogen viser hva som berøres, og en NY eierhandling sender bekreftelsen.
     await done(page, "vision.capture.request");
+    await page.waitFor(() => buttonsFor(page, "vision.retention.set").length > 0, "radknappen for oppbevaring");
     clickRow(page, "vision.retention.set", buttonsFor(page, "vision.retention.set")[0]?.getAttribute("data-row-id") ?? "");
     await page.waitFor(() => page.document.getElementById("form-vision-retention-set") !== null, "skjema");
     await writeForm(page, "vision.retention.set", { retention_days: "7" });
@@ -131,13 +137,13 @@ describe("FLYT syn: registrer -> endre -> be om bilde -> kort ned oppbevaring ->
 
     // 5. Fjern: skrevet kamera-id; feil id gir ingenting, riktig id fjerner raden.
     await done(page, "vision.retention.set");
-    clickRow(page, "vision.cameras.remove", id);
+    await press(page, "vision.cameras.remove", id);
     await waitDialog(page);
     expect(dialogState(page)).toMatchObject({ cls: "klasse D", typedShown: true, typedLabel: `Skriv «${id}» for å bekrefte`, okDisabled: true, reversible: "kan IKKE angres" });
     answerDialog(page, "ok", "cam-feil");
     await page.waitFor(() => !dialogOpen(page) && messageOf(page, "vision.cameras.remove").includes("Avbrutt"), "avvist bekreftelse");
     expect(callsTo(page, "/vision/cameras/remove")).toHaveLength(0);
-    clickRow(page, "vision.cameras.remove", id);
+    await press(page, "vision.cameras.remove", id);
     await waitDialog(page);
     answerDialog(page, "ok", id);
     await until(cameras, (r) => r.length === 0, "kameraet er fjernet");
@@ -156,7 +162,7 @@ describe("FLYT ledger: køen -> avgjør en rad", () => {
     await world.seedLedger("ui1b:flow:1", "unverified", 100, { tool: "rt_c", external: "ref-syntetisk", reason: "no_readback" });
     const page = await openLedger();
     expect(resultText(page, "ledger-queue")).toContain("rt_c");
-    clickRow(page, "ledger.resolve", "ui1b:flow:1");
+    await press(page, "ledger.resolve", "ui1b:flow:1");
     await page.waitFor(() => page.document.getElementById("form-ledger-resolve") !== null, "skjema");
     expect(page.byId("f-ledger-resolve-provider_checked").checked).toBe(false);
     setField(page, "ledger.resolve", "resolution", "executed");
@@ -194,7 +200,7 @@ describe("FLYT nødbrems PÅ: banner, opptak avvist, fjerning krever skrevet bek
     await page.waitFor(() => messageOf(page, "vision.capture.request").includes("kill switch"), "avslaget vises");
     expect(await captureStates()).toEqual([]);
 
-    clickRow(page, "vision.cameras.remove", id);
+    await press(page, "vision.cameras.remove", id);
     await waitDialog(page);
     expect(dialogState(page)).toMatchObject({ typedShown: true, lockdownShown: true, okDisabled: true });
     expect(dialogState(page).lockdownText).toContain("kill switch er aktiv eller kan ikke leses; denne handlingen stoppes ikke av den");
