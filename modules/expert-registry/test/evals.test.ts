@@ -219,6 +219,9 @@ describe("registerEvalDossier: nekter med lukket kode og uten å lagre", () => {
     expect(await evalRows(c.expert_id)).toEqual([]);
     const all = await h.db.adminPool.query("SELECT payload::text AS t FROM audit_events");
     expect(all.rows.map((x) => x.t).join("\n")).not.toContain(secretShaped);
+    // vakten går FØR skjemaet: også i et felt skjemaet ikke kjenner (ellers ville svaret vært `dossier_invalid`)
+    const unknownField = { ...c.submission, dossier: { ...c.submission.dossier, note: secretShaped } };
+    expect(await registerEvalDossier(deps, req(c, { submission: unknownField }))).toMatchObject({ ok: false, code: "invalid_input", detail: "secret_shaped" });
   });
 
   it("en nektet registrering gir en revisjonsrad med kun lukkede koder", async () => {

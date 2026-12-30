@@ -542,6 +542,10 @@ describe("rekkefølgen er låst", () => {
     kit.authority.deny = "approval_expired";
     expect(await publishVersion(kit.deps, publishRequest(pro.version_id))).toMatchObject({ code: "professional_review_required" });
     expect(kit.log).toEqual(["constitution"]);
+    // (iv) NÅ-vurderingen slår (v): lagret port er godkjent, men gjennomgangen er for gammel nå (og fagpersonregelen ville feilet)
+    const aged = await prepared(h, kit, "high", { domain: "law" }, { reviewer_kind: "human" });
+    const later = createKit(h, { now: () => new Date(kit.deps.clock.now().getTime() + 200 * 86_400_000) });
+    expect(await publishVersion(later.deps, publishRequest(aged.version_id))).toMatchObject({ code: "eval_gate_failed", detail: "human_review_stale" });
     // (vi) slår (vii): autoriteten nekter, ingen skriving
     const last = await prepared(h, kit);
     expect(await publishVersion(kit.deps, publishRequest(last.version_id))).toMatchObject({ code: "authority_denied" });
