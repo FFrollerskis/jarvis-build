@@ -184,6 +184,10 @@ const linkCard = (cardId: string) => admin.query(
     WHERE card_id = $1 AND state = 'draft' AND provider_card_id IS NULL`, [cardId, `wc-linked-${cardId}`]);
 const releaseSubmit = (cardId: string) => admin.query(
   `UPDATE provider_cards SET submitted_at = NULL, anomaly_flags = anomaly_flags - 'CARD_SUBMIT_OUTCOME_UNKNOWN', updated_at = now() WHERE card_id = $1 AND state = 'draft' AND provider_card_id IS NULL`, [cardId]);
+/** A.1s andre setning: grunnlaget fra det døde forsøket fjernes, bare om frigivelsen har skjedd. */
+const clearSubmitted = (cardId: string) => admin.query(
+  `UPDATE card_spend_policies SET submitted_policy = NULL, updated_at = now() WHERE card_id = $1
+     AND EXISTS (SELECT 1 FROM provider_cards c WHERE c.tenant_id = card_spend_policies.tenant_id AND c.card_id = card_spend_policies.card_id AND c.state = 'draft' AND c.provider_card_id IS NULL AND c.submitted_at IS NULL)`, [cardId]);
 const policyRow = async (cardId: string) => (await admin.query("SELECT * FROM card_spend_policies WHERE card_id = $1", [cardId])).rows[0] as Record<string, unknown>;
 const cardRow = async (cardId: string) => (await admin.query("SELECT submitted_at, provider_card_id, state, anomaly_flags FROM provider_cards WHERE card_id = $1", [cardId])).rows[0] as Record<string, unknown>;
 const audits = async (tenant: string) =>
@@ -2110,6 +2114,59 @@ describe("grunnlaget når innsendingens utfall er uavklart", () => {
     await expect(update(w, id, { requested_daily_limit_ore: 500 })).rejects.toThrow(/kill_switch/);
     await update(w, id, { requested_weekly_limit_ore: 900 });
     expect(w.gw.pushes.at(-1)).toMatchObject({ dailyLimitOre: 100, weeklyLimitOre: 900, atmEnabled: false });
+  });
+
+  it("et nytt forsøk strengere enn det uavklarte blir grunnlaget: en senere heving på utkastet sendes ikke etter tilknytning", async () => {
+    const tenant = await freshTenant("strengereforsok");
+    const w = world(tenant);
+    await cap(tenant, 1_000_000);
+    const id = await unknownSubmit(w, { day: 500 });
+    await releaseSubmit(id);
+    await update(w, id, { requested_daily_limit_ore: 100, requested_online_enabled: false });
+    w.gw.createImpl = async () => { throw timeout(); };
+    await expect(submit(w, id)).rejects.toThrow();
+    expect(await basis(id)).toMatchObject({ daily: 100, online: false });
+    await update(w, id, { requested_daily_limit_ore: 500, requested_online_enabled: true });
+    await linkCard(id);
+    await killOn(tenant);
+    await update(w, id, { requested_weekly_limit_ore: 900 });
+    expect(w.gw.pushes.at(-1)).toMatchObject({ dailyLimitOre: 100, onlineEnabled: false, weeklyLimitOre: 900 });
+    await expect(update(w, id, { requested_daily_limit_ore: 500 })).rejects.toThrow(/kill_switch/);
+  });
+
+  it("ved et nytt forsøk får reservasjonen den laveste rammen, så en senere heving teller derfra", async () => {
+    const tenant = await freshTenant("rammenyttforsok");
+    const w = world(tenant);
+    await cap(tenant, 1_000_000);
+    const id = await unknownSubmit(w, { day: 100 });
+    await releaseSubmit(id);
+    await update(w, id, { requested_daily_limit_ore: 500 });
+    w.gw.createImpl = created;
+    await submit(w, id);
+    expect((await ledger(tenant)).at(-1)).toMatchObject({ state: "confirmed", day_minor: "500", day_frame_minor: "100" });
+    await update(w, id, { requested_daily_limit_ore: 600 });
+    expect((await ledger(tenant)).at(-1)).toMatchObject({ day_minor: "500", day_frame_minor: "600" });
+  });
+
+  it("etter A.1 (frigivelse og fjernet grunnlag) gjelder bare det nye forsøket: senking går under nødbryteren, og en urelatert endring sender ikke gamle verdier", async () => {
+    const tenant = await freshTenant("a1fjernet");
+    const w = world(tenant);
+    await cap(tenant, 1_000_000);
+    const id = await draft(w, { day: 100, week: 400 });
+    await update(w, id, { requested_online_enabled: false });
+    w.gw.createImpl = async () => { throw timeout(); };
+    await expect(submit(w, id)).rejects.toThrow();
+    expect((await clearSubmitted(id)).rowCount).toBe(0); // ikke frigitt ennå: ingenting fjernes
+    await releaseSubmit(id);
+    expect((await clearSubmitted(id)).rowCount).toBe(1);
+    await update(w, id, { requested_daily_limit_ore: 500, requested_weekly_limit_ore: null, requested_online_enabled: true });
+    w.gw.createImpl = created;
+    await submit(w, id);
+    await killOn(tenant);
+    await update(w, id, { requested_transaction_limit_ore: 40 });
+    expect(w.gw.pushes.at(-1)).toMatchObject({ dailyLimitOre: 500, weeklyLimitOre: null, onlineEnabled: true, transactionLimitOre: 40 });
+    expect(await verdictOf(update(w, id, { requested_daily_limit_ore: 300 }))).toBe("ok");
+    expect(w.gw.pushes.at(-1)).toMatchObject({ dailyLimitOre: 300 });
   });
 
   it("et sikkert avslått forsøk etterlater ikke noe grunnlag, og lar et tidligere uavklart stå", async () => {
