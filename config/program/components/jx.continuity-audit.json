@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.1",
+    "version": "0.1.0",
     "schema_version": null,
     "files": [
       "config/continuity/single-owner.json"
