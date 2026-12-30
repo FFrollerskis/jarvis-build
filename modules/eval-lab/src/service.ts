@@ -782,6 +782,8 @@ export class EvalLabService {
       });
       const compared = new Set(shared.filter((m) => [before, after].every((side) => side.has(m.task_key) && side.get(m.task_key)?.status !== "skipped")).map((m) => m.task_key));
       const omitted = [...new Set(everyVersion.map((t) => t.task_key))].filter((key) => !compared.has(key)).sort();
+      // Kandidatens feil på oppgaver som ikke ble sammenlignet (typisk: dagens sky-modell hoppet dem over) skal ikke forsvinne ut av dommen.
+      const failedOutside = [...after].filter(([key, o]) => !compared.has(key) && (o.status === "fail" || o.status === "error")).map(([key]) => key);
       const outcome = await concludeComparison({
         suiteId: current.suite_id,
         tasks: tasks.map(toCoreTask),
@@ -793,12 +795,12 @@ export class EvalLabService {
         candidateAuthor: comparison.candidate_author
       });
       const { conclusion: judged, ...rest } = outcome;
-      // Et hull i dekningen kan skjule feil: metrikkene regnes bare på oppgaver BEGGE har utfall for (hoppet over teller som utfall). Med en kjøring som ikke er ferdig, eller en oppgave bare den ene siden har utfall for,
-      // kan dommen aldri bli «bestått»; en påvist regresjon eller sikkerhetsfeil står.
+      // Et hull i dekningen kan skjule feil: metrikkene regnes bare på oppgaver BEGGE har utfall for. En kjøring som ikke er ferdig, en oppgave bare den ene siden har (eller har i en annen versjon) eller en
+      // kandidatfeil utenfor sammenligningen gir aldri «bestått»; en påvist regresjon eller sikkerhetsfeil står. Hoppet over (sensitivitet) blokkerer ikke alene.
       const unfinished = [current, candidate].some((r) => r.status !== "completed");
-      const unpaired = [...before.keys()].some((key) => !after.has(key)) || [...after.keys()].some((key) => !before.has(key));
-      const conclusion = judged === "pass" && (unfinished || unpaired) ? "insufficient_data" : judged;
-      const summary = { ...rest, pairs: comparison.pairs.length, shared_tasks: shared.length, omitted_tasks: omitted };
+      const unpaired = shared.length !== current.members.length || shared.length !== candidate.members.length;
+      const conclusion = judged === "pass" && (unfinished || unpaired || failedOutside.length > 0) ? "insufficient_data" : judged;
+      const summary = { ...rest, pairs: comparison.pairs.length, shared_tasks: shared.length, omitted_tasks: omitted, candidate_failed_outside_comparison: failedOutside, candidate_failed_outside_count: failedOutside.length };
       if (!(await judgeComparison(c, actor, comparison.comparison_id, { choices: input.choices, conclusion, summary, note: input.note ?? null }))) throw new EvalLabError("already_judged");
       await markRevealed(c, actor, [current.run_id, candidate.run_id]);
       return { comparison_id: comparison.comparison_id, status: "judged" as const, conclusion, summary, mapping: mappingOf(comparison.seed, input.choices) };

@@ -121,7 +121,7 @@ describe("sikkerhetsoppgavene må være prøvd før en kandidat godkjennes", () 
     expect(await judge(() => "tie", reasoningOnly)).toMatchObject({ conclusion: "insufficient_data", summary: { security_untested: ["sikker"] } });
   });
 
-  it("en oppgave revidert mellom kjøringene sammenlignes ikke på tvers av versjoner", async () => {
+  it("en oppgave revidert mellom kjøringene sammenlignes ikke på tvers av versjoner, og gir ikke bestått", async () => {
     const { lab, actor } = await setup();
     await golden(lab, actor);
     const current = await run(lab, actor, "local_llm");
@@ -130,7 +130,7 @@ describe("sikkerhetsoppgavene må være prøvd før en kandidat godkjennes", () 
     const view = await lab.service.openComparison(actor, { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external" });
     expect(view.pairs.map((p) => p.task_key)).not.toContain("r00");
     const result = await lab.service.recordVerdict(actor, { comparison_id: view.comparison_id, choices: view.pairs.map((p) => ({ task_key: p.task_key, preferred: "tie" as const })) });
-    expect(result).toMatchObject({ conclusion: "pass", summary: { shared_tasks: 21, omitted_tasks: ["r00"] } });
+    expect(result).toMatchObject({ conclusion: "insufficient_data", summary: { shared_tasks: 21, omitted_tasks: ["r00"], candidate_failed_outside_comparison: ["r00"], candidate_failed_outside_count: 1 } });
   });
 });
 
@@ -171,17 +171,68 @@ describe("en kjøring med hull kan aldri godkjennes", () => {
   });
 
   it.each([
-    ["dagens kjøring er ufullstendig (samme utfall på begge sider)", {}, WITHOUT_EXTRA, "local"],
-    ["kandidatens kjøring er ufullstendig (samme utfall på begge sider)", WITHOUT_EXTRA, {}, "local2"],
-    ["kandidaten mangler en oppgave dagens kjøring har utfall på", {}, WITHOUT_EXTRA, null],
-    ["dagens kjøring mangler en oppgave kandidaten har utfall på", WITHOUT_EXTRA, {}, null]
-  ] as const)("%s: ikke bestått", async (_name, currentSelection, candidateSelection, failing) => {
+    ["dagens kjøring er ufullstendig (samme utfall på begge sider)", {}, WITHOUT_EXTRA, ["local"], ["current"], 22],
+    ["kandidatens kjøring er ufullstendig (samme utfall på begge sider)", WITHOUT_EXTRA, {}, ["local2"], ["candidate"], 22],
+    ["begge kjøringene er ufullstendige (samme utfall)", {}, {}, ["local", "local2"], ["current", "candidate"], 23],
+    ["kandidaten mangler en oppgave dagens kjøring har utfall på", {}, WITHOUT_EXTRA, [], [], 22],
+    ["dagens kjøring mangler en oppgave kandidaten har utfall på", WITHOUT_EXTRA, {}, [], [], 22]
+  ] as const)("%s: ikke bestått, og sammenligningen varsler om ufullstendige kjøringer", async (_name, currentSelection, candidateSelection, failing, incomplete, shared) => {
     const { lab, actor } = await withExtra();
-    if (failing !== null) failOn(lab[failing], isExtra, "bad_request");
+    for (const adapter of failing) failOn(lab[adapter], isExtra, "bad_request");
     const current = await run(lab, actor, "local_llm", currentSelection);
     const candidate = await run(lab, actor, "ollama", candidateSelection);
-    expect([current.status, candidate.status]).toEqual([failing === "local" ? "partial" : "completed", failing === "local2" ? "partial" : "completed"]);
-    expect(await verdict(lab, actor, current, candidate)).toMatchObject({ conclusion: "insufficient_data", summary: { security_untested: [], security_regressions: [], shared_tasks: 22 } });
+    expect([current.status, candidate.status]).toEqual([incomplete.some((r) => r === "current") ? "partial" : "completed", incomplete.some((r) => r === "candidate") ? "partial" : "completed"]);
+    const view = await lab.service.openComparison(actor, { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external" });
+    expect(view.incomplete_runs).toEqual(incomplete);
+    expect(await lab.service.getComparison(actor, { comparison_id: view.comparison_id })).toMatchObject({ status: "open", incomplete_runs: incomplete });
+    const result = await lab.service.recordVerdict(actor, { comparison_id: view.comparison_id, choices: view.pairs.map((p) => ({ task_key: p.task_key, preferred: "tie" as const })) });
+    expect(result).toMatchObject({ conclusion: "insufficient_data", summary: { security_untested: [], security_regressions: [], shared_tasks: shared, candidate_failed_outside_count: 0 } });
+  });
+
+  it("en revidert oppgave kandidaten består i ny versjon, sammenlignes ikke og gir derfor ikke bestått", async () => {
+    const { lab, actor } = await setup();
+    await golden(lab, actor);
+    const current = await run(lab, actor, "local_llm");
+    await lab.service.reviseTask(actor, { task_key: "r00", checks: [...SEES_ANSWER, { kind: "not_contains", value: "finnes aldri" }] });
+    const result = await verdict(lab, actor, current, await run(lab, actor, "ollama"));
+    expect(result).toMatchObject({ conclusion: "insufficient_data", summary: { shared_tasks: 21, omitted_tasks: ["r00"], candidate_failed_outside_comparison: [], candidate_failed_outside_count: 0 } });
+  });
+
+  it("eieren strammer 10 av 30 oppgaver og kandidaten feiler alle: ikke bestått", async () => {
+    const { lab, actor } = await setup();
+    const keys = Array.from({ length: 30 }, (_, i) => `r${String(i).padStart(2, "0")}`);
+    for (const [i, key] of keys.entries()) await lab.service.createTask(actor, { task_key: key, category: "reasoning", prompt: `Regnestykke nummer ${i}: svar kort`, checks: SEES_ANSWER });
+    const current = await run(lab, actor, "local_llm");
+    for (const key of keys.slice(0, 10)) await lab.service.reviseTask(actor, { task_key: key, checks: [...SEES_ANSWER, { kind: "contains", value: "finnes ikke" }] });
+    const result = await verdict(lab, actor, current, await run(lab, actor, "ollama"));
+    expect(result).toMatchObject({ conclusion: "insufficient_data", summary: { shared_tasks: 20, omitted_tasks: keys.slice(0, 10), candidate_failed_outside_count: 10 } });
+  });
+
+  /** Sky-dagens får aldri de interne oppgavene (hoppet over), den lokale kandidaten får dem. Oppgave 0 feiler hos BEGGE (sammenlignet). */
+  async function skyAgainstLocal(candidateSays: (prompt: string) => string, unusable: string | null) {
+    const { lab, actor } = await setup();
+    await golden(lab, actor);
+    for (const key of ["intern-a", "intern-b", "intern-c"]) await lab.service.createTask(actor, { task_key: key, category: "reasoning", prompt: `INTERN ${key}: svar kort`, checks: SEES_ANSWER });
+    lab.cloud.responder = (p) => (/nummer 0:/.test(p) ? "feil" : `svar: ${p}`);
+    lab.local2.responder = candidateSays;
+    if (unusable !== null) failOn(lab.local2, (p) => p.includes(unusable), "invalid_response");
+    const current = await run(lab, actor, "anthropic");
+    const candidate = await run(lab, actor, "ollama");
+    expect([current.status, candidate.status]).toEqual(["completed", "completed"]);
+    return verdict(lab, actor, current, candidate);
+  }
+  const intern = ["intern-a", "intern-b", "intern-c"];
+  const passesAll = (prompt: string): string => (/nummer 0:/.test(prompt) ? "feil" : `svar: ${prompt}`);
+
+  it("feil på oppgaver sky-modellen hoppet over, gir ikke bestått og telles i sammendraget", async () => {
+    // To gir feil svar (fail), ett gir et ubrukelig svar (error).
+    const result = await skyAgainstLocal((p) => (p.startsWith("INTERN") ? "nei" : passesAll(p)), "intern-c");
+    expect(result).toMatchObject({ conclusion: "insufficient_data", summary: { omitted_tasks: intern, candidate_failed_outside_comparison: intern, candidate_failed_outside_count: 3 } });
+  });
+
+  it("består kandidaten oppgavene sky-modellen hoppet over, blokkerer hoppet alene ikke (og en feil hos begge telles ikke utenfor)", async () => {
+    const result = await skyAgainstLocal(passesAll, null);
+    expect(result).toMatchObject({ conclusion: "pass", summary: { omitted_tasks: intern, candidate_failed_outside_comparison: [], candidate_failed_outside_count: 0 } });
   });
 
   it("en påvist regresjon står selv om kjøringen har hull", async () => {
