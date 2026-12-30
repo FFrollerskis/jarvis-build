@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { declaredEventTypes, eventDigestLines, eventEvidence, eventViolations, type EventInput, type EventRegister, type EventWaiver } from "../support/event-rules.ts";
+import { componentEvents, declaredEventTypes, eventDigestLines, eventEvidence, eventViolations, type EventInput, type EventRegister, type EventWaiver } from "../support/event-rules.ts";
 import { unwiredFiles } from "../support/unwired-rules.ts";
 import { MAX_EXPIRY, digestOf, knownOwnerWps, readConfig, todayUtc } from "../support/waivers.ts";
 import { repoView, type RepoView } from "../support/wiring-graph.ts";
@@ -52,6 +52,12 @@ describe("AC6: hendelsestyper (ekte kilder)", () => {
 describe("AC6: rødbevis", () => {
   it("en ny deklarert type uten produsent og konsument feller på begge sider", () => {
     expect(violations({ declared: [...declared, "ZzNewEvent"] })).toEqual(["event_no_producer:ZzNewEvent", "event_no_consumer:ZzNewEvent"]);
+  });
+
+  it("en hendelsestype bare programindeksen kjenner (events_out/events_in) er deklarert og må dekkes", () => {
+    const withExtra = declaredEventTypes([...componentEvents(), { events_out: [{ type: "ZzFromIndexOut" }], events_in: ["ZzFromIndexIn"] }]);
+    expect(withExtra.filter((type) => !declared.includes(type))).toEqual(["ZzFromIndexIn", "ZzFromIndexOut"]);
+    expect(violations({ declared: withExtra })).toEqual(["event_no_producer:ZzFromIndexIn", "event_no_consumer:ZzFromIndexIn", "event_no_producer:ZzFromIndexOut", "event_no_consumer:ZzFromIndexOut"]);
   });
 
   it("forsvinner den eneste produsentens literal, meldes typen uten produsent", () => {

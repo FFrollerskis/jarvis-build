@@ -34,6 +34,11 @@ describe("AC5: rødbevis", () => {
     expect(violations(bare)).toEqual(["session_without_waiver:(uten økt):1"]);
   });
 
+  it("en utsatt rutefamilie teller også: en ny familie i en økt uten waiver feller", () => {
+    const family: CoverageFile = { ...coverage, families: [...coverage.families, { prefix: "/zz/", category: "deferred", session: "MC99", reason: "testrad for rødbevis" }] };
+    expect(violations(family)).toEqual(["session_without_waiver:MC99:1"]);
+  });
+
   it("utløpt waiver feller (utløpsdagen er siste gyldige dag)", () => {
     expect(violations(coverage, register, "2027-03-31")).toEqual([]);
     expect(violations(coverage, register, "2027-04-01").filter((v) => v.startsWith("waiver_expired:")).length).toBe(8);

@@ -28,11 +28,21 @@ export interface EventRegister {
   readonly waivers: readonly EventWaiver[];
 }
 
-export function declaredEventTypes(root: string = REPO_ROOT): string[] {
-  const out = new Set<string>([...DEFAULT_EVENT_TYPES.map((t) => t.type), ...CI_EVENT_TYPES]);
+export interface ComponentEvents {
+  readonly events_out?: readonly unknown[];
+  readonly events_in?: readonly unknown[];
+}
+
+export function componentEvents(root: string = REPO_ROOT): ComponentEvents[] {
   const dir = join(root, "config", "program", "components");
-  for (const file of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
-    const component = JSON.parse(readFileSync(join(dir, file), "utf8")) as { events_out?: unknown[]; events_in?: unknown[] };
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".json"))
+    .map((file) => JSON.parse(readFileSync(join(dir, file), "utf8")) as ComponentEvents);
+}
+
+export function declaredEventTypes(components: readonly ComponentEvents[] = componentEvents()): string[] {
+  const out = new Set<string>([...DEFAULT_EVENT_TYPES.map((t) => t.type), ...CI_EVENT_TYPES]);
+  for (const component of components) {
     for (const event of [...(component.events_out ?? []), ...(component.events_in ?? [])]) {
       const type = typeof event === "string" ? event : (event as { type?: string }).type;
       if (type !== undefined) out.add(type);

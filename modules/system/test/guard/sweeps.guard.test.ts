@@ -109,6 +109,7 @@ describe("AC10: rødbevis", () => {
     expect(violations(tested("executive-drain", (t) => ({ ...t, test: flowTest, calls: ["runDailyJobs"] })))).toContain(`test_not_in_suite:executive-drain:${flowTest}`);
     expect(violations(tested("executive-drain", (t) => ({ ...t, test: "apps/api/test/zz.test.ts" })))).toEqual(["test_missing:executive-drain:apps/api/test/zz.test.ts"]);
     expect(violations(tested("executive-drain", (t) => ({ ...t, calls: [] })))).toEqual(["test_no_calls_listed:executive-drain"]);
+    expect(violations(tested("executive-drain", (t) => ({ ...t, file: "apps/api/src/zz-gone.ts" })))).toEqual(["registration_missing:executive-drain"]);
   });
 
   it("flytbeviset må finnes: flytrad, flytfil og runDailyJobs", () => {
@@ -132,6 +133,7 @@ describe("AC10: rødbevis", () => {
     expect(violations({ view, reached: unwiredFiles(view).reached })).toEqual([`timer_unclassified:${server}`]);
     expect(violations(withRegister((r) => ({ ...r, not_jobs: [...r.not_jobs, { file: "apps/web/src/server.ts", reason: "Ingen tidtaker her, raden er foreldet." }] })))).toEqual(["not_job_stale:apps/web/src/server.ts"]);
     expect(violations(withRegister((r) => ({ ...r, not_jobs: [] })))).toEqual(["timer_unclassified:apps/voice-gateway/src/server.ts"]);
+    expect(violations(withRegister((r) => ({ ...r, not_jobs: r.not_jobs.map((n) => ({ ...n, reason: "kort" })) })))).toEqual(["not_job_reason_short:apps/voice-gateway/src/server.ts"]);
   });
 
   it("uekte waivere feller: utløpt, ukjent jobb, og uten waiveren er jobben ubevist", () => {
