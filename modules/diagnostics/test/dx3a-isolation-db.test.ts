@@ -190,6 +190,28 @@ describe("B: tenant- og minneområde-isolasjon (negativ A/B)", () => {
       });
     }
   });
+
+  it("WITH CHECK alene (brukertriggerne slått av, ingen RETURNING) avviser rader merket en annen tenant eller et annet rom", async () => {
+    // Uten RETURNING: ellers ville lese-policyen (USING) maskert en svekket WITH CHECK.
+    const plain = (c: pg.PoolClient, table: string, values: Record<string, unknown>) => {
+      const keys = Object.keys(values);
+      return c.query(`INSERT INTO ${table} (${keys.join(", ")}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(", ")})`, keys.map((k) => values[k]));
+    };
+    await admin.query("ALTER TABLE incident_fingerprint_matches DISABLE TRIGGER USER; ALTER TABLE incident_edges DISABLE TRIGGER USER");
+    try {
+      for (const [tenant, space, incident] of [[B, "business", b.second], [A, "personal", aPersonal.second]] as const) {
+        for (const [table, values] of [
+          ["fault_fingerprints", fingerprintValues(tenant, space)],
+          ["incident_fingerprint_matches", matchValues(tenant, space, incident, null)],
+          ["incident_edges", edgeValues(tenant, space, incident)]
+        ] as const) {
+          await asApp(A, "business", async (c) => expect(plain(c, table, values), `${table} ${tenant}/${space}`).rejects.toThrow(/row-level security/));
+        }
+      }
+    } finally {
+      await admin.query("ALTER TABLE incident_fingerprint_matches ENABLE TRIGGER USER; ALTER TABLE incident_edges ENABLE TRIGGER USER");
+    }
+  });
 });
 
 describe("C: tenant/rom-bindingen holder selv for en skriver uten RLS (trigger og sammensatt fremmednøkkel)", () => {

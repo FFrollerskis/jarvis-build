@@ -181,6 +181,8 @@ describe("for få trekk gir INTET avtrykk (aldri et svakt avtrykk)", () => {
     ["prototypenøkkel som kilde", snap({ source_kind: "toString", dedupe_key: "toString:x", evidence: ev("health_check") }), "unsupported_source"],
     ["ingen dedupe-nøkkel", snap({ source_kind: "scheduler", dedupe_key: null, evidence: ev("scheduler_job") }), "no_subject"],
     ["nøkkel fra en annen kilde", snap({ source_kind: "scheduler", dedupe_key: "watchdog:db", evidence: ev("scheduler_job") }), "no_subject"],
+    ["jobbnavn med mellomrom", snap({ source_kind: "scheduler", dedupe_key: "scheduler:job a", evidence: ev("scheduler_job") }), "unsafe_subject"],
+    ["sjekknavn med skråstrek", snap({ source_kind: "watchdog", dedupe_key: "watchdog:a/b", evidence: ev("health_check") }), "unsafe_subject"],
     ["tomt subjekt", snap({ source_kind: "scheduler", dedupe_key: "scheduler:", evidence: ev("scheduler_job") }), "no_subject"],
     ["mangler produsentens bevis", snap({ source_kind: "scheduler", dedupe_key: "scheduler:j", evidence: ev("health_check") }), "missing_evidence"],
     ["ingen bevis", snap({ source_kind: "watchdog", dedupe_key: "watchdog:database", evidence: [] }), "missing_evidence"],
@@ -225,6 +227,14 @@ describe("trekk og komponenter", () => {
     });
     if (d.outcome !== "matched") return;
     expect(JSON.stringify(d.features)).not.toContain("exec-");
+  });
+
+  it("infra: hvert mislykket utfall har sin egen feilklasse", () => {
+    const classOf = (outcome: string) => {
+      const d = deriveFaultFeatures(infra("infra.coolify", "deploy_service", outcome, "coolify").build(1));
+      return d.outcome === "matched" ? d.features.failure_class : d.reason;
+    };
+    expect([classOf("FAILED"), classOf("PARTIAL"), classOf("UNKNOWN")]).toEqual(["infra_failed", "infra_partial", "infra_unknown"]);
   });
 
   it("tilkobling: avhengigheten er tilkoblingen selv; jobb og sjekk har ingen", () => {
