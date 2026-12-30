@@ -680,6 +680,9 @@ export class EvalLabService {
 
   private async comparisonView(c: pg.PoolClient, actor: EvalActor, comparison: ComparisonRow) {
     const current = await runById(c, actor, comparison.current_run_id);
+    const candidate = await runById(c, actor, comparison.candidate_run_id);
+    // Varsel før dommen bruker opp kjøringene: med en ufullstendig kjøring kan den aldri bli «bestått». Kun roller, aldri id-er (sidene X/Y er fortsatt skjult).
+    const incomplete = ([["current", current], ["candidate", candidate]] as const).filter(([, run]) => run.status !== "completed").map(([role]) => role);
     const currentResults = new Map((await resultsOf(c, actor, comparison.current_run_id)).map((r) => [r.task_key, r.output]));
     const candidateResults = new Map((await resultsOf(c, actor, comparison.candidate_run_id)).map((r) => [r.task_key, r.output]));
     const tasks = await tasksOf(c, actor, current.suite_id, comparison.pairs);
@@ -688,6 +691,7 @@ export class EvalLabService {
       comparison_id: comparison.comparison_id,
       status: "open" as const,
       candidate_author: comparison.candidate_author,
+      incomplete_runs: incomplete,
       pairs: tasks.map((task) => {
         const side = blindAssign(comparison.seed, task.task_key);
         const before = currentResults.get(task.task_key) ?? "";

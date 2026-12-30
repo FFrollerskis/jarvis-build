@@ -345,6 +345,23 @@ describe("eierens flyt: oppgaver -> budsjett -> kjøring -> rapport -> blind A/B
     expect((await ok("query", "get_comparison", { comparison_id: comparisonId }))["status"]).toBe("judged");
   });
 
+  it("en ufullstendig kjøring varsles i API-svaret når sammenligningen åpnes, og dommen blir aldri bestått", async () => {
+    const complete = await ok("mutate", "run_suite", { request_id: requestId(), provider: "local_llm" });
+    local.onCall = () => {
+      brake.on = true;
+    };
+    const partial = await ok("mutate", "run_suite", { request_id: requestId(), provider: "local_llm" });
+    local.onCall = undefined;
+    brake.on = false;
+    expect([complete["status"], partial["status"]]).toEqual(["completed", "partial"]);
+    const opened = await ok("mutate", "open_comparison", { current_run_id: complete["run_id"], candidate_run_id: partial["run_id"], candidate_author: "external" });
+    expect(opened["incomplete_runs"]).toEqual(["candidate"]);
+    const comparisonId = String(opened["comparison_id"]);
+    expect((await ok("query", "get_comparison", { comparison_id: comparisonId }))["incomplete_runs"]).toEqual(["candidate"]);
+    const verdict = await ok("mutate", "record_verdict", { comparison_id: comparisonId, choices: (opened["pairs"] as Json[]).map((p) => ({ task_key: p["task_key"], preferred: "tie" })) });
+    expect(verdict["conclusion"]).toBe("insufficient_data");
+  });
+
   it("merking: fasit og menneskelig vurdering lagres med hvem og når, og rapporten teller vurderingen", async () => {
     const reference = await ok("mutate", "record_label", { kind: "reference_answer", task_key: "fri-tekst", answer: "Høsten farger bjørka gul." });
     expect(reference["task_key"]).toBe("fri-tekst");
