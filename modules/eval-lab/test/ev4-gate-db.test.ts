@@ -230,9 +230,22 @@ describe("en kjøring med hull kan aldri godkjennes", () => {
     expect(result).toMatchObject({ conclusion: "insufficient_data", summary: { omitted_tasks: intern, candidate_failed_outside_comparison: intern, candidate_failed_outside_count: 3 } });
   });
 
+  it("én enkelt feil på en oppgave sky-modellen hoppet over, holder til at dommen ikke blir bestått", async () => {
+    const result = await skyAgainstLocal((p) => (p.startsWith("INTERN intern-b") ? "nei" : passesAll(p)), null);
+    expect(result).toMatchObject({ conclusion: "insufficient_data", summary: { candidate_failed_outside_comparison: ["intern-b"], candidate_failed_outside_count: 1 } });
+  });
+
   it("består kandidaten oppgavene sky-modellen hoppet over, blokkerer hoppet alene ikke (og en feil hos begge telles ikke utenfor)", async () => {
     const result = await skyAgainstLocal(passesAll, null);
     expect(result).toMatchObject({ conclusion: "pass", summary: { omitted_tasks: intern, candidate_failed_outside_comparison: [], candidate_failed_outside_count: 0 } });
+  });
+
+  it("oppgaver kandidaten selv hoppet over, telles ikke som feil (sky mot sky)", async () => {
+    const { lab, actor } = await setup();
+    await golden(lab, actor);
+    await lab.service.createTask(actor, { task_key: "intern-a", category: "reasoning", prompt: "INTERN intern-a: svar kort", checks: SEES_ANSWER });
+    const result = await verdict(lab, actor, await run(lab, actor, "anthropic"), await run(lab, actor, "openai"));
+    expect(result).toMatchObject({ conclusion: "pass", summary: { omitted_tasks: ["intern-a"], candidate_failed_outside_comparison: [], candidate_failed_outside_count: 0 } });
   });
 
   it("en påvist regresjon står selv om kjøringen har hull", async () => {
