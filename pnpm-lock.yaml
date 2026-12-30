@@ -89,6 +89,9 @@ importers:
       '@jarvis/knowledge':
         specifier: workspace:*
         version: link:../../modules/knowledge
+      '@jarvis/learning':
+        specifier: workspace:*
+        version: link:../../modules/learning
       '@jarvis/location':
         specifier: workspace:*
         version: link:../../modules/location
@@ -893,6 +896,31 @@ importers:
       embedded-postgres:
         specifier: 16.14.0-beta.17
         version: 16.14.0-beta.17
+
+  modules/learning:
+    dependencies:
+      '@jarvis/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@jarvis/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@jarvis/erasure':
+        specifier: workspace:*
+        version: link:../erasure
+      '@jarvis/policy':
+        specifier: workspace:*
+        version: link:../policy
+      '@types/pg':
+        specifier: ^8.15.6
+        version: 8.21.0
+      embedded-postgres:
+        specifier: 16.14.0-beta.17
+        version: 16.14.0-beta.17
+      pg:
+        specifier: ^8.16.3
+        version: 8.23.0
 
   modules/location:
     dependencies:
