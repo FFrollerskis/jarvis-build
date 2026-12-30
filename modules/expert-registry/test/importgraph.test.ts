@@ -139,13 +139,15 @@ describe("pakkens inngangspunkter", () => {
     const known = [
       "EXPERTISE_FLAG_NAME", "GENESIS_HASH", "PACK_SCOPES", "PgScopeResolver", "REGISTRY_ERROR_CODES", "RegistryError", "TRANSITION_CHAIN_DOMAIN",
       "buildCatalog", "companyRefOf", "exportVersion", "firstBrokenSeq", "freshnessSnapshotOf", "isPackScope", "isRegistryError", "listExperts", "onlyTenant", "parseExpertiseFlag",
-      "registryStatus", "showVersion", "stateOf", "systemClock", "tenantKnown", "transitionEntryHash", "verifyRegistry"
+      "previewRoute", "registryStatus", "showVersion", "stateOf", "systemClock", "tenantKnown", "transitionEntryHash", "verifyRegistry"
     ];
     expect(Object.keys(barrel).sort()).toEqual([...known].sort());
   });
 
-  it("skrive-flaten eksporterer kun registreringen, eval-evidensen, publiseringen, størrelsesgrensen og karantenehåndtaket", () => {
-    expect(Object.keys(writer).sort()).toEqual(["MAX_PACK_BYTES", "preparePublication", "publishVersion", "quarantineRawText", "registerEvalDossier", "registerVersion"]);
+  it("skrive-flaten eksporterer kun registreringen, eval-evidensen, publiseringen, ferskhet, tilbakekalling, bruksregisteret, størrelsesgrensen og karantenehåndtaket", () => {
+    expect(Object.keys(writer).sort()).toEqual([
+      "MAX_PACK_BYTES", "preparePublication", "publishVersion", "quarantineRawText", "recallVersion", "recordFreshnessCheck", "recordUsageEvent", "registerEvalDossier", "registerVersion"
+    ]);
   });
 
   it("leseren importerer kun lese-funksjoner (pluss transaksjonsgrensen) fra SQL-laget", () => {
@@ -153,7 +155,7 @@ describe("pakkens inngangspunkter", () => {
     expect(refs).toHaveLength(1);
     // `inRegistryTx` er transaksjonsgrensen som fører hver databasefeil gjennom `mapDatabaseError`: ingen skriving i seg selv (eksportens revisjonsrad går via `writeAudit`)
     const allowed = [
-      "allTransitions", "chainRows", "claimRows", "findExpert", "findVersion", "inRegistryTx", "listExpertRows", "registryCounts", "registryTablesPresent", "sourceRows", "spaceForScope", "verifyInDatabase", "versionSummaryRows",
+      "allTransitions", "anchorRows", "chainRows", "claimRows", "findExpert", "findVersion", "inRegistryTx", "listExpertRows", "registryCounts", "registryTablesPresent", "sourceRows", "spaceForScope", "verifyInDatabase", "versionSummaryRows",
       "ClaimDbRow", "ExpertRow", "RegistryCounts", "RegistrySpace", "SourceDbRow", "TransitionDbRow", "VersionRow", "VersionSummaryRow"
     ];
     expect([...refs[0]!.names].sort()).toEqual([...allowed].sort());
@@ -172,8 +174,9 @@ describe("pakkens inngangspunkter", () => {
     expect(importers("./service.ts")).toEqual(["writer.ts"]);
     expect(importers("./evals.ts")).toEqual(["publish.ts", "writer.ts"]);
     expect(importers("./publish.ts")).toEqual(["writer.ts"]);
-    expect(importers("./store.ts")).toEqual(["evals.ts", "publish.ts", "reader.ts", "service.ts", "validate.ts", "write-common.ts"]);
-    expect(importers("./write-common.ts")).toEqual(["evals.ts", "publish.ts"]);
+    expect(importers("./lifecycle.ts")).toEqual(["writer.ts"]);
+    expect(importers("./store.ts")).toEqual(["evals.ts", "lifecycle.ts", "publish.ts", "reader.ts", "service.ts", "validate.ts", "write-common.ts"]);
+    expect(importers("./write-common.ts")).toEqual(["evals.ts", "lifecycle.ts", "publish.ts"]);
     expect(importers("./writer.ts")).toEqual([]);
     const validate = importsOf(readFileSync(join(PKG, "src", "validate.ts"), "utf8"), "validate.ts").filter((r) => r.specifier === "./store.ts");
     expect(validate).toHaveLength(1);

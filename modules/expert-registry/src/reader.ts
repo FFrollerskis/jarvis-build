@@ -1,15 +1,16 @@
 import type pg from "pg";
 import { writeAudit } from "@jarvis/core";
+import { ANCHOR_TYPES, anchorsOf, checkpointMismatch, type Anchors } from "./anchors.ts";
 import {
-  CatalogEntrySchema, canonicalPackJson, deriveMaxPackScope, exportPack, parseExpertPack, versionIdOf,
-  type AudienceRefsInput, type CatalogEntry, type ExcludedItem, type ExpertPack, type FreshnessSnapshot, type PackScope
+  CatalogEntrySchema, canonicalPackJson, deriveMaxPackScope, exportPack, parseExpertPack, routeExperts, versionIdOf,
+  type AudienceRefsInput, type CatalogEntry, type ExcludedItem, type ExpertPack, type FreshnessSnapshot, type PackScope, type RouteDecision, type RouteTask
 } from "./expertise-adapter.ts";
 import { firstBrokenSeq, stateOf, type FreshnessOutcome, type TransitionKind, type VersionState } from "./chain.ts";
 import { RegistryError } from "./errors.ts";
 import { identityDifference, packFacts, projectClaims, projectSources, type ClaimProjection, type SourceProjection } from "./projections.ts";
-import type { RegistryClock } from "./ports.ts";
+import type { RegistryClock, ScopeResolver } from "./ports.ts";
 import {
-  allTransitions, chainRows, claimRows, findExpert, findVersion, inRegistryTx, listExpertRows, registryCounts, registryTablesPresent, sourceRows, spaceForScope, verifyInDatabase, versionSummaryRows,
+  allTransitions, anchorRows, chainRows, claimRows, findExpert, findVersion, inRegistryTx, listExpertRows, registryCounts, registryTablesPresent, sourceRows, spaceForScope, verifyInDatabase, versionSummaryRows,
   type ClaimDbRow, type ExpertRow, type RegistryCounts, type RegistrySpace, type SourceDbRow, type TransitionDbRow, type VersionRow, type VersionSummaryRow
 } from "./store.ts";
 import { actorMetaOf, assertTenantId, safeToken, type ActorInput } from "./validate.ts";
@@ -209,14 +210,25 @@ async function loadVerified(client: pg.PoolClient, tenantId: string, versionId: 
     tally.foreign += 1;
     expert = null;
   }
+  // ankrene FØR kjeden (se anchors.ts)
+  const anchors = await loadAnchors(client, tenantId, tally, row.expert_id);
   const chain = onlyTenant(tenantId, await chainRows(client, tenantId, row.expert_id), tally);
   if (firstBrokenSeq(chain) !== null) throw new RegistryError("chain_broken");
+  if (checkpointMismatch(anchors, row.expert_id, chain)) throw new RegistryError("chain_broken", "checkpoint");
   const verified = await verifyContent(client, tenantId, row, expert ?? undefined, tally);
   if (!verified.ok) throw new RegistryError("integrity_failed", verified.problem);
-  const state = stateOf(chain.filter((t) => t.version_id === row.version_id).map((t) => t.kind));
+  const state = effectiveState(anchors, row.version_id, stateOf(chain.filter((t) => t.version_id === row.version_id).map((t) => t.kind)));
   if (state === null || expert === null) throw new RegistryError("integrity_failed", "not_registered");
   return { row, pack: verified.pack, expert, chain, state };
 }
+
+/** Revisjonsankrene (publisering, tilbakekalling, ferskhet) for tenanten eller én ekspert; fremmede rader telles og forkastes. */
+async function loadAnchors(client: pg.PoolClient, tenantId: string, tally: Tally, expertId: string | null): Promise<Anchors> {
+  return anchorsOf(onlyTenant(tenantId, await anchorRows(client, tenantId, ANCHOR_TYPES, expertId), tally));
+}
+
+/** Et tilbakekallingsanker vinner over radene: versjonen er tilbakekalt selv om tilbakekallingsraden mangler. */
+const effectiveState = (anchors: Anchors, versionId: string, fromChain: VersionState | null): VersionState | null => (fromChain !== null && anchors.recalled.has(versionId) ? "recalled" : fromChain);
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Status, liste, visning
@@ -281,13 +293,16 @@ interface TenantData {
   readonly experts: readonly ExpertRow[];
   readonly versions: readonly VersionSummaryRow[];
   readonly chains: ReadonlyMap<string, readonly TransitionDbRow[]>;
+  readonly anchors: Anchors;
 }
 
 async function loadTenantData(client: pg.PoolClient, tenantId: string, tally: Tally): Promise<TenantData> {
+  // ankrene FØR kjedene (se anchors.ts)
+  const anchors = await loadAnchors(client, tenantId, tally, null);
   const experts = onlyTenant(tenantId, await listExpertRows(client, tenantId), tally);
   const versions = onlyTenant(tenantId, await versionSummaryRows(client, tenantId), tally);
   const transitions = onlyTenant(tenantId, await allTransitions(client, tenantId), tally);
-  return { experts, versions, chains: groupBy(transitions, (t) => t.expert_id) };
+  return { experts, versions, chains: groupBy(transitions, (t) => t.expert_id), anchors };
 }
 
 export async function listExperts(deps: RegistryReadDeps, tenantId: string): Promise<ExpertSummary[]> {
@@ -302,7 +317,7 @@ export async function listExperts(deps: RegistryReadDeps, tenantId: string): Pro
         return {
           version_id: v.version_id,
           previous_version_id: v.previous_version_id,
-          state: stateOf(own.map((t) => t.kind)),
+          state: effectiveState(data.anchors, v.version_id, stateOf(own.map((t) => t.kind))),
           risk_class: v.risk_class,
           claim_count: v.claim_count,
           source_count: v.source_count,
@@ -395,10 +410,12 @@ export async function verifyRegistry(deps: RegistryReadDeps, tenantId: string, o
       const brokenInDb = await verifyInDatabase(client, tenantId, expert.expert_id);
       if (brokenInDb !== null) problems.push(`chain_broken_db:${safeToken(brokenInDb, 20)}`);
       if (chain.length === 0 || chain[0]?.kind !== "registered") problems.push("chain_without_registration");
+      if (checkpointMismatch(data.anchors, expert.expert_id, chain)) problems.push("chain_checkpoint_mismatch");
       const versions = versionsByExpert.get(expert.expert_id) ?? [];
       for (const summary of versions) {
         const label = summary.version_id.slice(0, 17);
         if (!chain.some((t) => t.version_id === summary.version_id && t.kind === "registered")) problems.push(`${label}:not_registered`);
+        if (data.anchors.recalled.has(summary.version_id) && !chain.some((t) => t.version_id === summary.version_id && t.kind === "recalled")) problems.push(`${label}:recall_anchor_without_transition`);
         const row = await findVersion(client, tenantId, summary.version_id);
         if (row === null) {
           problems.push(`${label}:version_unknown`);
@@ -461,8 +478,9 @@ function earliestExpiry(pack: ExpertPack): string | null {
   return best;
 }
 
-function catalogEntryOf(pack: ExpertPack, published: TransitionDbRow, chain: readonly TransitionDbRow[], now: Date): unknown {
+function catalogEntryOf(pack: ExpertPack, published: TransitionDbRow, chain: readonly TransitionDbRow[], now: Date, recalledByAnchor: boolean): unknown {
   const own = chain.filter((t) => t.version_id === published.version_id);
+  const freshness = freshnessSnapshotOf(own, pack.expert.freshness_window_days);
   return {
     expert_id: pack.expert.expert_id,
     version_id: published.version_id,
@@ -474,7 +492,7 @@ function catalogEntryOf(pack: ExpertPack, published: TransitionDbRow, chain: rea
     published_at: published.at_text,
     rights_ceiling: deriveMaxPackScope(pack, now),
     rights_valid_until: earliestExpiry(pack),
-    freshness: freshnessSnapshotOf(own, pack.expert.freshness_window_days)
+    freshness: recalledByAnchor ? { ...freshness, recalled: true } : freshness
   };
 }
 
@@ -501,6 +519,11 @@ export async function buildCatalog(deps: RegistryReadDeps, tenantId: string): Pr
         drop(tally, expert.expert_id, "chain_broken");
         continue;
       }
+      // fjernet eller erstattet historikk (ankrene): eksperten utelates helt, så en eldre versjon aldri tar plassen
+      if (checkpointMismatch(data.anchors, expert.expert_id, chain)) {
+        drop(tally, expert.expert_id, "chain_checkpoint");
+        continue;
+      }
       const newest = chain.filter((t) => t.kind === "published").at(-1);
       if (newest === undefined) continue;
       const row = await findVersion(client, tenantId, newest.version_id);
@@ -515,7 +538,7 @@ export async function buildCatalog(deps: RegistryReadDeps, tenantId: string): Pr
       }
       let candidate: unknown;
       try {
-        candidate = catalogEntryOf(verified.pack, newest, chain, now);
+        candidate = catalogEntryOf(verified.pack, newest, chain, now, data.anchors.recalled.has(newest.version_id));
       } catch {
         drop(tally, expert.expert_id, "rights_unresolvable");
         continue;
@@ -529,6 +552,40 @@ export async function buildCatalog(deps: RegistryReadDeps, tenantId: string): Pr
     }
     return { entries, dropped: [...tally.dropped] };
   });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Tørrvalg (ruting uten pakketekst)
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+export interface PreviewRouteDeps extends RegistryReadDeps {
+  readonly scopes: ScopeResolver;
+}
+
+export interface PreviewRouteRequest {
+  readonly tenant_id: string;
+  readonly person_id: string;
+  /** Et `RouteTask` (ruteren validerer det; en ugyldig oppgave nektes lukket). */
+  readonly task: unknown;
+  /** Scopet svaret kan vises i (et `PackScope`). */
+  readonly output_scope: string;
+  readonly max_packs?: number;
+}
+
+export type RoutePreview = RouteDecision & { readonly dropped: CatalogResult["dropped"] };
+
+/** Hva ruteren ville valgt for en person: kun id-er og avslagskoder, aldri pakketekst. Skriver ingenting. */
+export async function previewRoute(deps: PreviewRouteDeps, request: PreviewRouteRequest): Promise<RoutePreview> {
+  assertTenantId(request.tenant_id);
+  const caller = await deps.scopes.routerCallerFor(request.tenant_id, request.person_id);
+  const catalog = await buildCatalog(deps, request.tenant_id);
+  const decision = routeExperts(request.task as RouteTask, catalog.entries, {
+    now: deps.clock.now(),
+    caller,
+    output_scope: request.output_scope as PackScope,
+    ...(request.max_packs === undefined ? {} : { max_packs: request.max_packs })
+  });
+  return { ...decision, dropped: catalog.dropped };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------

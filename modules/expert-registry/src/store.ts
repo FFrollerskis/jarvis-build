@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { serializeMemorySpaces } from "@jarvis/contracts";
 import { containsSecret, scanStructuredForSecrets, withTenantTransaction } from "@jarvis/core";
+import type { AnchorRow } from "./anchors.ts";
 import type { FreshnessOutcome, StoredChainRow, TransitionKind } from "./chain.ts";
 import { RegistryError, isDriverError, mapDatabaseError } from "./errors.ts";
 import type { ClaimProjection, PackFacts, SourceProjection } from "./projections.ts";
@@ -278,9 +279,76 @@ export async function insertTransition(client: pg.PoolClient, tenantId: string, 
   return r.rows[0] as TransitionDbRow;
 }
 
-export async function findTransitionByKey(client: pg.PoolClient, tenantId: string, key: string): Promise<{ version_id: string; kind: TransitionKind } | null> {
-  const r = await client.query<{ version_id: string; kind: TransitionKind }>("SELECT version_id, kind FROM expert_version_transitions WHERE tenant_id = $1 AND idempotency_key = $2", [tenantId, key]);
+export async function findTransitionByKey(client: pg.PoolClient, tenantId: string, key: string): Promise<{ version_id: string; kind: TransitionKind; freshness_outcome: FreshnessOutcome | null } | null> {
+  const r = await client.query<{ version_id: string; kind: TransitionKind; freshness_outcome: FreshnessOutcome | null }>("SELECT version_id, kind, freshness_outcome FROM expert_version_transitions WHERE tenant_id = $1 AND idempotency_key = $2", [tenantId, key]);
   return r.rows[0] ?? null;
+}
+
+/** Revisjonsankrene (publisering, tilbakekalling, ferskhet) for tenanten eller én ekspert. LESES FØR kjeden (se `anchors.ts`). */
+export async function anchorRows(client: pg.PoolClient, tenantId: string, types: readonly string[], expertId: string | null = null): Promise<AnchorRow[]> {
+  const r = await client.query<AnchorRow>(
+    `SELECT tenant_id, type, payload->>'expert_id' AS expert_id, payload->>'version_id' AS version_id, payload->>'seq' AS seq, payload->>'entry_hash' AS entry_hash, payload->>'genesis_hash' AS genesis_hash
+       FROM audit_events WHERE tenant_id = $1 AND type = ANY($2::text[])${expertId === null ? "" : " AND payload->>'expert_id' = $3"}`,
+    expertId === null ? [tenantId, [...types]] : [tenantId, [...types], expertId]
+  );
+  return r.rows;
+}
+
+export interface RecallEventInsert {
+  readonly recall_id: string;
+  readonly expert_id: string;
+  readonly version_id: string;
+  readonly space: RegistrySpace;
+  readonly reason: string;
+  readonly plan_digest: string;
+  readonly impact_count: number;
+  readonly idempotency_key: string;
+  readonly meta: ActorMeta;
+}
+
+export async function insertRecallEvent(client: pg.PoolClient, tenantId: string, input: RecallEventInsert): Promise<void> {
+  assertNoSecretsInMeta({ ...input.meta, idempotency_key: input.idempotency_key });
+  await client.query(
+    `INSERT INTO expert_recall_events (tenant_id, recall_id, expert_id, version_id, memory_space_id, reason, plan_digest, impact_count, actor_ref, source, task_id, session_id, idempotency_key)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+    [tenantId, input.recall_id, input.expert_id, input.version_id, input.space, input.reason, input.plan_digest, input.impact_count, input.meta.actor_ref, input.meta.source, input.meta.task_id, input.meta.session_id, input.idempotency_key]
+  );
+}
+
+export interface UsageEventRow {
+  readonly tenant_id: string;
+  readonly event_id: string;
+  readonly expert_id: string;
+  readonly version_id: string;
+  readonly kind: string;
+  readonly action_class: string | null;
+  readonly binding: boolean;
+  readonly risk_class: string;
+  readonly company_ref: string | null;
+  readonly occurred_at: string;
+  readonly audit_ref: string;
+}
+
+const USAGE_COLUMNS = "tenant_id, event_id, expert_id, version_id, kind, action_class, binding, risk_class, company_ref, occurred_at, audit_ref";
+
+export async function findUsageEvent(client: pg.PoolClient, tenantId: string, eventId: string): Promise<UsageEventRow | null> {
+  const r = await client.query<UsageEventRow>(`SELECT ${USAGE_COLUMNS} FROM expert_usage_events WHERE tenant_id = $1 AND event_id = $2`, [tenantId, eventId]);
+  return r.rows[0] ?? null;
+}
+
+/** Alle brukshendelser for én versjon (konsekvensanalysen ved tilbakekalling). */
+export async function usageEventsForVersion(client: pg.PoolClient, tenantId: string, versionId: string): Promise<UsageEventRow[]> {
+  const r = await client.query<UsageEventRow>(`SELECT ${USAGE_COLUMNS} FROM expert_usage_events WHERE tenant_id = $1 AND version_id = $2 ORDER BY created_at, event_id COLLATE "C"`, [tenantId, versionId]);
+  return r.rows;
+}
+
+export async function insertUsageEvent(client: pg.PoolClient, tenantId: string, space: RegistrySpace, event: Omit<UsageEventRow, "tenant_id">, meta: ActorMeta): Promise<void> {
+  assertNoSecretsInMeta({ ...meta, event_id: event.event_id, company_ref: event.company_ref, audit_ref: event.audit_ref });
+  await client.query(
+    `INSERT INTO expert_usage_events (tenant_id, event_id, expert_id, version_id, memory_space_id, kind, action_class, binding, risk_class, company_ref, occurred_at, audit_ref, actor_ref, source, task_id, session_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+    [tenantId, event.event_id, event.expert_id, event.version_id, space, event.kind, event.action_class, event.binding, event.risk_class, event.company_ref, event.occurred_at, event.audit_ref, meta.actor_ref, meta.source, meta.task_id, meta.session_id]
+  );
 }
 
 /** Hele kjeden til én ekspert slik hash-funksjonen ser den, i rekkefølge. */

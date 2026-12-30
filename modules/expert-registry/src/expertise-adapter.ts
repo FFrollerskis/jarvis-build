@@ -4,9 +4,10 @@
  * utover typene en konsument må kunne navngi.
  */
 export {
-  CanonicalizationError, CatalogEntrySchema, EvalDossierSchema, PACK_HASH_DOMAIN, PACK_SCOPES, RouterCallerSchema, SuiteDefinitionSchema, canonicalJson, canonicalPackJson, compileDraftPack, deriveMaxPackScope, evaluateEvalPublication, evaluatePublication,
-  exportPack, isPackScope, parseExpertPack, quarantineRawText, routeExperts, sha256Hex, strengthenPolicy, suiteDigest, versionIdOf
+  CanonicalizationError, CatalogEntrySchema, EvalDossierSchema, PACK_HASH_DOMAIN, PACK_SCOPES, RECALL_REASONS, RouterCallerSchema, SuiteDefinitionSchema, UsageEventSchema, canonicalJson, canonicalPackJson, compileDraftPack, deriveMaxPackScope,
+  evaluateEvalPublication, evaluatePublication, exportPack, isPackScope, parseExpertPack, planRecall, quarantineRawText, routeExperts, sha256Hex, strengthenPolicy, suiteDigest, versionIdOf
 } from "@jarvis/expertise";
 export type {
-  AudienceRefsInput, CatalogEntry, CompileReport, CompileResult, EvalDossier, ExcludedItem, ExpertPack, FilterResult, FreshnessSnapshot, PackScope, PackScopeRef, QuarantinedText, RouteContext, RouteDecision, RouteTask, RouterCaller, ScopeCeiling, SuiteDefinition
+  AudienceRefsInput, CatalogEntry, CompileReport, CompileResult, EvalDossier, ExcludedItem, ExpertPack, FilterResult, FreshnessSnapshot, PackScope, PackScopeRef, QuarantinedText, RecallReason, RouteContext, RouteDecision, RouteTask, RouterCaller, ScopeCeiling,
+  SuiteDefinition
 } from "@jarvis/expertise";

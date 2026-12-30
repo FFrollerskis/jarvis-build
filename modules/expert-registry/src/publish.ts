@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { writeAudit } from "@jarvis/core";
+import { ANCHOR_TYPES, anchorsOf, checkpointMismatch } from "./anchors.ts";
 import { evaluatePublication, sha256Hex, strengthenPolicy, type EvalDossier } from "./expertise-adapter.ts";
 import { firstBrokenSeq, stateOf } from "./chain.ts";
 import { assertModelsRegistered, assertRefsResolve, assertTaskContent, evaluateWithChain, loadAcceptedChain, parseDossier, parseSubmission, EVAL_ENVELOPE_SCHEMA } from "./evals.ts";
@@ -7,7 +8,7 @@ import { RegistryError, isRegistryError } from "./errors.ts";
 import { professionalVerdict, type DomainFamily } from "./professional.ts";
 import type { ConstitutionCheck, ConstitutionGatePort, ModelCatalogPort, PublicationAuthorityPort, PublicationProof, PublicationRequest, RegistryClock, ScopeResolver } from "./ports.ts";
 import { loadVersion, type LoadedVersion } from "./reader.ts";
-import { chainRows, inRegistryTx, insertAcceptedSuite, insertTransition, latestDossierRow, lockExpert, type EvalRow } from "./store.ts";
+import { anchorRows, chainRows, inRegistryTx, insertAcceptedSuite, insertTransition, latestDossierRow, lockExpert, type EvalRow } from "./store.ts";
 import { acceptedSuiteEnvelope, type AcceptedSuite, type TaskContentRow } from "./suite-chain.ts";
 import { actorMetaOf, assertTenantId, type ActorInput } from "./validate.ts";
 import { Denial, runWrite, type Denied } from "./write-common.ts";
@@ -205,10 +206,13 @@ async function write(deps: PublishDeps, request: PublishRequest, checked: Checke
   const { row } = checked.loaded;
   return inRegistryTx(deps.pool, request.tenant_id, [row.memory_space_id], async (client) => {
     await lockExpert(client, request.tenant_id, row.expert_id);
+    // ankrene FØR kjeden (se anchors.ts)
+    const anchors = anchorsOf(await anchorRows(client, request.tenant_id, ANCHOR_TYPES, row.expert_id));
     const chain = await chainRows(client, request.tenant_id, row.expert_id);
     if (firstBrokenSeq(chain) !== null) throw new Denial("chain_broken");
+    if (checkpointMismatch(anchors, row.expert_id, chain)) throw new Denial("chain_broken", "checkpoint");
     const state = stateOf(chain.filter((t) => t.version_id === row.version_id).map((t) => t.kind));
-    if (state === "recalled") throw new Denial("version_recalled");
+    if (state === "recalled" || anchors.recalled.has(row.version_id)) throw new Denial("version_recalled");
     if (state === "published") throw new Denial("already_published");
     const latest = await latestDossierRow(client, request.tenant_id, row.version_id);
     if (latest === null || latest.envelope_digest !== checked.publication.dossier_digest) throw new Denial("concurrent_write", "dossier");

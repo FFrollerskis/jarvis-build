@@ -19,9 +19,9 @@ export { PgScopeResolver, companyRefOf } from "./scope-resolver.ts";
 export { TRANSITION_CHAIN_DOMAIN, GENESIS_HASH, firstBrokenSeq, stateOf, transitionEntryHash } from "./chain.ts";
 export type { TransitionKind, VersionState } from "./chain.ts";
 
-export { buildCatalog, exportVersion, freshnessSnapshotOf, listExperts, onlyTenant, registryStatus, showVersion, tenantKnown, verifyRegistry } from "./reader.ts";
+export { buildCatalog, exportVersion, freshnessSnapshotOf, listExperts, onlyTenant, previewRoute, registryStatus, showVersion, tenantKnown, verifyRegistry } from "./reader.ts";
 export type {
-  CatalogResult, ExpertSummary, ExpertVerification, ExportOptions, ExportResult, IntegrityProblem, RegistryReadDeps, RegistryStatus, TransitionSummary, VerifyResult, VersionDetail, VersionSummary
+  CatalogResult, ExpertSummary, ExpertVerification, ExportOptions, ExportResult, IntegrityProblem, PreviewRouteDeps, PreviewRouteRequest, RegistryReadDeps, RegistryStatus, RoutePreview, TransitionSummary, VerifyResult, VersionDetail, VersionSummary
 } from "./reader.ts";
 
 export { PACK_SCOPES, isPackScope } from "./expertise-adapter.ts";
