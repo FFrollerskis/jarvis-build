@@ -24,7 +24,7 @@ export interface KnownPolicy {
   /** Kanalfeltene må sendes med neste push: en sperring leverandøren ikke har ekkoet som av (ikke dikt opp at den er av), eller en tillatt kanal uten ekko. */
   readonly resendChannels: boolean;
 }
-/** Det en innsending faktisk sendte (`submitted_policy`); `null` = kort fra før kolonnen (den forsiktige regelen gjelder). */
+/** Det en innsending sender (`submitted_policy`, lagret før kallet); `null` = innsendt før kolonnen (den forsiktige regelen gjelder). */
 export interface SentPolicy {
   readonly limits: Limits;
   readonly channels: Channels;
@@ -40,6 +40,27 @@ export function sentPolicy(value: unknown): SentPolicy | null {
   return {
     limits: { transaction: amount(v["transaction"]), daily: amount(v["daily"]), weekly: amount(v["weekly"]), monthly: amount(v["monthly"]) },
     channels: { atm: v["atm"] === true, online: v["online"] === true, contactless: v["contactless"] === true }
+  };
+}
+
+/** Det en innsending sender til leverandøren. */
+export const sentFromLimits = (l: WallesterCardLimitsInput): SentPolicy => ({
+  limits: { transaction: l.transactionLimitOre, daily: l.dailyLimitOre, weekly: l.weeklyLimitOre, monthly: l.monthlyLimitOre },
+  channels: { atm: l.atmEnabled, online: l.onlineEnabled, contactless: l.contactlessEnabled }
+});
+
+/** Lagret form (`submitted_policy`), den `sentPolicy` leser. */
+export const storedSent = (sent: SentPolicy): string => JSON.stringify({ ...sent.limits, ...sent.channels });
+
+/**
+ * Grunnlaget for et nytt forsøk når et tidligere har uavklart utfall: det laveste av de to (strengeste grense, kanal på bare om den er på i begge). Leverandøren kan ha kortet fra hvilket som helst av forsøkene,
+ * så et nytt forsøk gjør aldri grunnlaget løsere.
+ */
+export function lowestSent(earlier: SentPolicy | null, now: SentPolicy): SentPolicy {
+  if (earlier === null) return now;
+  return {
+    limits: byKey(LIMIT_KEYS, (k) => strictest(earlier.limits[k], now.limits[k])),
+    channels: byKey(CHANNEL_KEYS, (c) => earlier.channels[c] && now.channels[c])
   };
 }
 
@@ -60,7 +81,7 @@ export function removesHeldLimit(input: UpdateSpendPolicyInput, current: CardSpe
 
 /**
  * Det leverandøren kjennes å ha. Med et ekko teller det (aldri over det ønskede). Uten ekko teller det innsendingen sendte, der den strengeste av ønsket og sendt gjelder: en endring som kom mens innsendingen
- * pågikk ble aldri sendt. Kort uten lagret sendt policy: `trusted` = `requested_*` bærer bare bekreftede eller strengere verdier (et utkast, et kort sendt inn og aldri endret, eller bare endret av denne koden);
+ * pågikk ble aldri sendt. Kort uten lagret sendt policy: `trusted` = `requested_*` bærer bare bekreftede eller strengere verdier (et utkast, eller et kort Jarvis selv sendte inn og ikke endret før pakken);
  * ellers er verdien ukjent, også en tom (en grense «fjernet» før pakken ble utelatt i PATCH og kan stå hos leverandøren), og en kanal uten ekko regnes som av.
  */
 export function knownPolicy(policy: CardSpendPolicy, trusted: boolean, sent: SentPolicy | null): KnownPolicy {

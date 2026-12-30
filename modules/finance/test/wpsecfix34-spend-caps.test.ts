@@ -11,7 +11,7 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { withMemoryTransaction } from "@jarvis/memory";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { ToolGateway, firstWaveTools } from "@jarvis/tool-gateway";
-import { CardService, type UpdateSpendPolicyInput, type WallesterCredentials } from "../src/card-service.ts";
+import { CARD_PUSH_WAIT_MS, CardService, type UpdateSpendPolicyInput, type WallesterCredentials } from "../src/card-service.ts";
 import { FinanceService } from "../src/service.ts";
 import { FinancePayoutCapError, createAdSpendCapPort, exposureFrames, exposureIncrease, judgePayoutCap, judgePayoutCaps, minFrames } from "../src/index.ts";
 import { classifyProviderFailure } from "../src/submit-guard.ts";
@@ -178,6 +178,12 @@ async function forgetLedger(tenant: string): Promise<void> {
   await admin.query("UPDATE card_events SET detail = detail - 'rules' WHERE tenant_id = $1 AND event_type = 'limits_requested'", [tenant]);
   await admin.query("UPDATE card_spend_policies SET submitted_policy = NULL WHERE tenant_id = $1", [tenant]);
 }
+/** Eierens avklaring som databaseadministrator etter en uavklart innsending (FINANCE_D_CHAIN §11.3 A): leverandøren HAR kortet (knytt det) eller har det IKKE (frigi). */
+const linkCard = (cardId: string) => admin.query(
+  `UPDATE provider_cards SET provider_card_id = $2, provider_account_id = 'wacc-sf34', provider_state = 'unknown', state = 'pending_provider', anomaly_flags = anomaly_flags - 'CARD_SUBMIT_OUTCOME_UNKNOWN', updated_at = now()
+    WHERE card_id = $1 AND state = 'draft' AND provider_card_id IS NULL`, [cardId, `wc-linked-${cardId}`]);
+const releaseSubmit = (cardId: string) => admin.query(
+  `UPDATE provider_cards SET submitted_at = NULL, anomaly_flags = anomaly_flags - 'CARD_SUBMIT_OUTCOME_UNKNOWN', updated_at = now() WHERE card_id = $1 AND state = 'draft' AND provider_card_id IS NULL`, [cardId]);
 const policyRow = async (cardId: string) => (await admin.query("SELECT * FROM card_spend_policies WHERE card_id = $1", [cardId])).rows[0] as Record<string, unknown>;
 const cardRow = async (cardId: string) => (await admin.query("SELECT submitted_at, provider_card_id, state, anomaly_flags FROM provider_cards WHERE card_id = $1", [cardId])).rows[0] as Record<string, unknown>;
 const audits = async (tenant: string) =>
@@ -1164,6 +1170,12 @@ describe("revisjon og verktøyveien", () => {
     expect(JSON.stringify(rows)).not.toMatch(/123456|999999|777000/);
   });
 
+  it("ventetiden på en annen push lar minst fem sekunder av verktøyets tidsfrist til leverandørkallet", () => {
+    const tools = firstWaveTools({ finance_wallester: new WallesterFinanceTransport(world("t-sf34-frist").cards) });
+    const tool = tools.find((t) => t.tool_id === "finance_wallester" && t.action === "update_spend_policy")!;
+    expect(CARD_PUSH_WAIT_MS + 5_000).toBeLessThanOrEqual(tool.timeout_ms);
+  });
+
   it("gjennom ToolGateway: grensekoden kommer ut, leverandøren kalles ikke og connector-helsen røres ikke", async () => {
     const tenant = await freshTenant("gateway");
     const w = world(tenant);
@@ -1674,6 +1686,37 @@ describe("aldri «anvendt» etter et uavklart utfall", () => {
     expect(await view(id)).toMatchObject({ sync: "rejected" });
     expect((await cardRow(id))["anomaly_flags"]).toEqual(["CARD_SPEND_POLICY_REJECTED"]);
   });
+
+  it("en ren kanal-push fjerner ikke avvisningsflagget mens et grenseutfall fortsatt er uavklart; en bekreftet grense-push gjør det", async () => {
+    const tenant = await freshTenant("flagguavklart");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 100 });
+    failWith(w, () => rejected(422));
+    await expect(update(w, id, { requested_daily_limit_ore: 200 })).rejects.toThrow("wallester_api_failed_422");
+    failWith(w, timeout);
+    await expect(update(w, id, { requested_daily_limit_ore: 150 })).rejects.toThrow("fetch failed");
+    expect(await view(id)).toMatchObject({ sync: "pending" });
+    succeed(w);
+    await update(w, id, { requested_online_enabled: false });
+    expect((await cardRow(id))["anomaly_flags"]).toEqual(["CARD_SPEND_POLICY_REJECTED"]);
+    await update(w, id, { requested_daily_limit_ore: 90 });
+    expect((await cardRow(id))["anomaly_flags"]).toEqual([]);
+  });
+
+  it("et forsøk som aldri ble sendt (frigitt) teller ikke som uavklart: en kanal-push kan fjerne flagget", async () => {
+    const tenant = await freshTenant("flaggfrigitt");
+    const w = world(tenant);
+    const id = await submitted(w, { day: 100 });
+    w.gw.updateImpl = async () => { throw Object.assign(rejected(400), { limitsApplied: true, limitsEcho: { transactionLimitOre: null, dailyLimitOre: 90, weeklyLimitOre: null, monthlyLimitOre: null } }); };
+    await expect(update(w, id, { requested_daily_limit_ore: 90, requested_online_enabled: false })).rejects.toThrow("wallester_api_failed_400");
+    expect((await cardRow(id))["anomaly_flags"]).toEqual(["CARD_SPEND_POLICY_REJECTED"]);
+    succeed(w);
+    const offline = world(tenant, { noCredentials: true, gw: w.gw });
+    await expect(update(offline, id, { requested_daily_limit_ore: 300 })).rejects.toThrow("wallester_credentials_unavailable");
+    expect((await ledger(tenant)).at(-1)).toMatchObject({ state: "released" });
+    await update(w, id, { requested_online_enabled: false });
+    expect((await cardRow(id))["anomaly_flags"]).toEqual([]);
+  });
 });
 
 describe("kanal-ekko diktes aldri opp", () => {
@@ -1770,6 +1813,74 @@ describe("kanal-ekko diktes aldri opp", () => {
     failWith(w, timeout);
     await expect(update(w, id, { requested_daily_limit_ore: 90, requested_online_enabled: true })).rejects.toThrow("fetch failed");
     expect(await view(id)).toMatchObject({ online: [false, false], sync: "pending" });
+  });
+
+  it("uten kanal-ekko teller hevingene bare den faktiske økningen (ekte transport)", async () => {
+    const tenant = await freshTenant("utenkanalekko");
+    await cap(tenant, 1_000_000_000);
+    const fake = fakeWallester();
+    vi.stubGlobal("fetch", fake.stub);
+    const w = realWorld(tenant);
+    const id = await draft(w, { day: 100 });
+    await submit(w, id);
+    fake.hooks.security = () => new Response("");
+    for (const day of [200, 300, 400]) await update(w, id, { requested_daily_limit_ore: day });
+    expect((await counted(tenant))[0]).toBe(400);
+    expect((await ledger(tenant)).map((row) => row.state)).toEqual(["confirmed", "confirmed", "confirmed", "confirmed"]);
+    expect(await view(id)).toMatchObject({ day: [400, 400], sync: "pending" });
+  });
+
+  it.each(["online", "atm"] as const)("et kjøp i en sperret kanal flagges også uten kanal-ekko (%s)", async (channel) => {
+    const tenant = await freshTenant(`sperretkjop${channel}`);
+    await cap(tenant, 1_000_000_000);
+    const fake = fakeWallester();
+    vi.stubGlobal("fetch", fake.stub);
+    const w = realWorld(tenant);
+    const id = await draft(w, { day: 500 });
+    await submit(w, id);
+    fake.hooks.security = () => new Response("");
+    if (channel === "online") await update(w, id, { requested_online_enabled: false }); // minibank er av fra opprettelsen
+    const transaction = { id: `tx-${tenant}`, card_id: String((await cardRow(id))["provider_card_id"]), status: "settled", transaction_type: "purchase", amount: 100, currency: "NOK", channel };
+    const auth = `Basic ${Buffer.from(`${WEBHOOK.username}:${WEBHOOK.password}`).toString("base64")}`;
+    await expect(w.cards.ingestWallesterWebhookEvent(Buffer.from(JSON.stringify({ event: "notification", type: "transaction", data: transaction })), auth)).resolves.toMatchObject({ status: "processed" });
+    await w.cards.runCardAnomalyDetection(tenant, "business");
+    const { rows } = await admin.query("SELECT anomaly_flags FROM card_transactions WHERE tenant_id = $1", [tenant]);
+    expect(rows[0]?.anomaly_flags).toContain(channel === "online" ? "UNEXPECTED_ONLINE_PURCHASE" : "UNEXPECTED_CASH_WITHDRAWAL");
+  });
+
+  it.each([["en heving", 600, "100"], ["en senking", 400, "0"]])(
+    "delvis utført, %s: grense-ekkoet lagres, raden står ventende (ikke avvist) og reservasjonen er bekreftet (ekte transport)",
+    async (_name, day, counted_) => {
+      const tenant = await freshTenant("delvis");
+      await cap(tenant, 1_000_000_000);
+      const fake = fakeWallester();
+      vi.stubGlobal("fetch", fake.stub);
+      const w = realWorld(tenant);
+      const id = await draft(w, { day: 500 });
+      await submit(w, id);
+      fake.hooks.security = () => new Response(JSON.stringify({ error: "nei" }), { status: 400 });
+      await expect(update(w, id, { requested_daily_limit_ore: day })).rejects.toThrow("wallester_api_failed_400");
+      expect(fake.state.daily).toBe(day);
+      expect(await view(id)).toMatchObject({ day: [day, day], sync: "pending" });
+      expect((await ledger(tenant)).at(-1)).toMatchObject({ state: "confirmed", day_minor: counted_, day_frame_minor: String(day) });
+      // kanaldelen ble avslått: det følges opp
+      expect((await cardRow(id))["anomaly_flags"]).toContain("CARD_SPEND_POLICY_REJECTED");
+    }
+  );
+
+  it("delvis utført uten grense-ekko: reservasjonen står uavklart og ingenting regnes som anvendt (ekte transport)", async () => {
+    const tenant = await freshTenant("delvistomt");
+    await cap(tenant, 1_000_000_000);
+    const fake = fakeWallester();
+    vi.stubGlobal("fetch", fake.stub);
+    const w = realWorld(tenant);
+    const id = await draft(w, { day: 500 });
+    await submit(w, id);
+    fake.hooks.limits = () => new Response("");
+    fake.hooks.security = () => new Response("", { status: 400 });
+    await expect(update(w, id, { requested_daily_limit_ore: 600 })).rejects.toThrow("wallester_api_failed_400");
+    expect(await view(id)).toMatchObject({ day: [600, null], sync: "pending" });
+    expect((await ledger(tenant)).at(-1)).toMatchObject({ state: "unknown", day_minor: "100" });
   });
 
   it("«anvendt» krever bekreftede kanaler: en bekreftet grense-push med en ukjent kanal står som ventende", async () => {
@@ -1899,6 +2010,147 @@ describe("det innsendingen faktisk sendte er grunnlag (endringer mens den pågå
     await expect(update(w, id, { requested_transaction_limit_ore: 60 })).rejects.toThrow(/kill_switch/);
     await update(w, id, { requested_daily_limit_ore: 90 });
     expect(w.gw.pushes.at(-1)).toMatchObject({ transactionLimitOre: 50, dailyLimitOre: 90 });
+  });
+});
+
+describe("grunnlaget når innsendingens utfall er uavklart", () => {
+  /** Et utkast innsendt med ukjent utfall (flagget, avventer eierens avklaring). */
+  async function unknownSubmit(w: World, limits: Limits): Promise<string> {
+    const id = await draft(w, limits);
+    w.gw.createImpl = async () => { throw timeout(); };
+    await expect(submit(w, id)).rejects.toThrow();
+    expect((await cardRow(id))["anomaly_flags"]).toContain("CARD_SUBMIT_OUTCOME_UNKNOWN");
+    return id;
+  }
+  const created = async (): Promise<WallesterCardObject> => ({ id: `wc-${randomUUID()}`, status: "active", maskedCardNumber: null, accountId: "wacc-sf34", tokenizationStatus: null });
+  const killOn = (tenant: string) => new FinanceService(poolA).enableKillSwitch(tenant, OWNER, "test");
+  const basis = async (id: string) => (await policyRow(id))["submitted_policy"];
+
+  it("innsendingens verdier er lagret før leverandøren svarer", async () => {
+    const tenant = await freshTenant("lagretfor");
+    const w = world(tenant);
+    await cap(tenant, 1_000_000);
+    const id = await draft(w, { day: 100 });
+    let release!: () => void;
+    w.gw.createImpl = () => new Promise<WallesterCardObject>((resolve) => { release = () => void created().then(resolve); });
+    const sending = submit(w, id);
+    await vi.waitFor(() => expect(w.gw.creates).toHaveLength(1));
+    expect(await basis(id)).toMatchObject({ daily: 100, online: true, atm: false });
+    release();
+    await sending;
+    expect(await basis(id)).toMatchObject({ daily: 100 });
+  });
+
+  it("en endring på utkastet etter innsendingen blir aldri grunnlag når kortet knyttes manuelt: hevingen går ikke ut, og ny heving stoppes", async () => {
+    const tenant = await freshTenant("knyttetheving");
+    const w = world(tenant);
+    await cap(tenant, 1_000);
+    const id = await unknownSubmit(w, { day: 100 });
+    await update(w, id, { requested_daily_limit_ore: 50_000 });
+    await linkCard(id);
+    await killOn(tenant);
+    await update(w, id, { requested_weekly_limit_ore: 60_000 });
+    expect(w.gw.pushes.at(-1)).toMatchObject({ dailyLimitOre: 100, weeklyLimitOre: 60_000 });
+    await expect(update(w, id, { requested_daily_limit_ore: 50_000 })).rejects.toThrow(/kill_switch/);
+    expect((await counted(tenant))[0]).toBe(100);
+  });
+
+  it("en grense fjernet på utkastet etter innsendingen gjør ikke en senere heving til en innstramming", async () => {
+    const tenant = await freshTenant("knyttetfjernet");
+    const w = world(tenant);
+    await cap(tenant, 1_000);
+    const id = await unknownSubmit(w, { day: 100, week: 500 });
+    await update(w, id, { requested_daily_limit_ore: null });
+    await linkCard(id);
+    await killOn(tenant);
+    await expect(update(w, id, { requested_daily_limit_ore: 50_000 })).rejects.toThrow(/kill_switch/);
+    expect(w.gw.pushes).toHaveLength(0);
+  });
+
+  it("en endring mens en innsending med ukjent utfall er i luften, sendes ikke etter manuell tilknytning", async () => {
+    const tenant = await freshTenant("knyttetiluften");
+    const w = world(tenant);
+    await cap(tenant, 1_000);
+    const id = await draft(w, { day: 100 });
+    let fail!: () => void;
+    w.gw.createImpl = () => new Promise<WallesterCardObject>((_resolve, reject) => { fail = () => reject(timeout()); });
+    const sending = submit(w, id).catch((err: unknown) => err);
+    await vi.waitFor(() => expect(w.gw.creates).toHaveLength(1));
+    await update(w, id, { requested_daily_limit_ore: 10_000 });
+    fail();
+    await sending;
+    await linkCard(id);
+    await killOn(tenant);
+    await update(w, id, { requested_transaction_limit_ore: 40 });
+    expect(w.gw.pushes.at(-1)).toMatchObject({ dailyLimitOre: 100, transactionLimitOre: 40 });
+  });
+
+  it("en heving etter manuell tilknytning teller fra det innsendingen sendte, ikke hele rammen på nytt", async () => {
+    const tenant = await freshTenant("knyttettelling");
+    const w = world(tenant);
+    await cap(tenant, 1_000);
+    const id = await unknownSubmit(w, { day: 100 });
+    await linkCard(id);
+    await update(w, id, { requested_daily_limit_ore: 300 });
+    expect((await counted(tenant))[0]).toBe(300);
+  });
+
+  it("et nytt forsøk etter frigivelse senker aldri grunnlaget fra det forrige uavklarte: det laveste gjelder", async () => {
+    const tenant = await freshTenant("nyttforsok");
+    const w = world(tenant);
+    await cap(tenant, 1_000_000);
+    const id = await unknownSubmit(w, { day: 100 });
+    await releaseSubmit(id);
+    await update(w, id, { requested_daily_limit_ore: 500, requested_atm_enabled: true });
+    w.gw.createImpl = created;
+    await submit(w, id);
+    expect(w.gw.creates.at(-1)!.limits).toMatchObject({ dailyLimitOre: 500, atmEnabled: true });
+    expect(await basis(id)).toMatchObject({ daily: 100, atm: false });
+    await killOn(tenant);
+    await expect(update(w, id, { requested_daily_limit_ore: 500 })).rejects.toThrow(/kill_switch/);
+    await update(w, id, { requested_weekly_limit_ore: 900 });
+    expect(w.gw.pushes.at(-1)).toMatchObject({ dailyLimitOre: 100, weeklyLimitOre: 900, atmEnabled: false });
+  });
+
+  it("et sikkert avslått forsøk etterlater ikke noe grunnlag, og lar et tidligere uavklart stå", async () => {
+    const tenant = await freshTenant("avslattgrunnlag");
+    const w = world(tenant);
+    await cap(tenant, 1_000_000);
+    const first = await draft(w, { day: 100 });
+    w.gw.createImpl = async () => { throw rejected(422); };
+    await expect(submit(w, first)).rejects.toThrow("wallester_api_failed_422");
+    expect(await basis(first)).toBeNull();
+
+    const second = await unknownSubmit(w, { day: 100 });
+    await releaseSubmit(second);
+    await update(w, second, { requested_daily_limit_ore: 500 });
+    w.gw.createImpl = async () => { throw rejected(422); };
+    await expect(submit(w, second)).rejects.toThrow("wallester_api_failed_422");
+    expect(await basis(second)).toMatchObject({ daily: 100 });
+  });
+
+  it("endringer på et utkast med uavklart innsending vurderes mot det raden ber om, ikke mot det innsendingen sendte", async () => {
+    const tenant = await freshTenant("utkastvurdering");
+    const w = world(tenant);
+    await cap(tenant, 1_000);
+    const id = await unknownSubmit(w, { day: 100 });
+    await update(w, id, { requested_daily_limit_ore: 500 });
+    await killOn(tenant);
+    expect(await verdictOf(update(w, id, { requested_daily_limit_ore: 300 }))).toBe("ok");
+    expect(w.gw.pushes).toHaveLength(0);
+  });
+
+  it("et manuelt tilknyttet kort uten lagret innsending mistros: ingen verdi i raden er grunnlag", async () => {
+    const tenant = await freshTenant("eldretilknytning");
+    const w = world(tenant);
+    await cap(tenant, 1_000);
+    const id = await unknownSubmit(w, { day: 100 });
+    await admin.query("UPDATE card_spend_policies SET submitted_policy = NULL WHERE card_id = $1", [id]); // innsendt før kolonnen fantes
+    await update(w, id, { requested_daily_limit_ore: 50_000 });
+    await linkCard(id);
+    await killOn(tenant);
+    await expect(update(w, id, { requested_weekly_limit_ore: 60_000 })).rejects.toThrow(/kill_switch/);
+    expect(w.gw.pushes).toHaveLength(0);
   });
 });
 

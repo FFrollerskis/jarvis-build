@@ -15,7 +15,8 @@
 -- KORTPOLICYEN (nederst): tre kolonner på `card_spend_policies` (klassifiseringen der er uendret):
 --   * `push_token`/`push_expires_at`: høyst ÉN endring av et kort er i luften mot leverandøren om gangen (på tvers av api og worker, uten å holde en tilkobling under kallet). Markøren utløper, så en død prosess
 --     ikke låser kortet. Frys, lukking og nødbryteren leser den aldri.
---   * `submitted_policy`: det innsendingen faktisk sendte (kun beløp i minste enhet og av/på), så en verdi uten leverandør-ekko har et kjent grunnlag. NULL for kort sendt inn før kolonnen fantes.
+--   * `submitted_policy`: det innsendingen sender (kun beløp i minste enhet og av/på), lagret FØR leverandørkallet, så en verdi uten leverandør-ekko har et kjent grunnlag også etter et uavklart utfall (har et
+--     tidligere forsøk uavklart utfall: det laveste av de to). NULL for kort sendt inn før kolonnen fantes, og for utkast etter et sikkert avslag.
 --
 -- Tilbakerulling: eldre kode leser ikke tabellen eller kolonnene; skjemaet kan stå urørt (forover-only; migratoren har ingen ned-migrasjoner).
 

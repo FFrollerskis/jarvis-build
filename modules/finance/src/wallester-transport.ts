@@ -189,6 +189,9 @@ export interface WallesterCardLimitsApplied extends Omit<WallesterCardLimitsInpu
   confirmed: boolean;
 }
 
+/** Grense-ekkoet alene (det en delvis utført push vet). */
+export type WallesterLimitsEcho = Pick<WallesterCardLimitsApplied, "transactionLimitOre" | "dailyLimitOre" | "weeklyLimitOre" | "monthlyLimitOre">;
+
 /** WP-SECFIX34: hvilke deler av policyen en push sender (`limits` = PATCH .../limits, `security` = PATCH .../security). Det som ikke endres, sendes ikke. */
 export type WallesterLimitScope = "all" | "limits" | "security";
 
@@ -431,29 +434,32 @@ export class WallesterTransport implements WallesterGateway {
     const rawLimits: Record<string, unknown> = sendsLimits
       ? expectRecord(await this.request(ctx, "PATCH", `/v1/cards/${encodeURIComponent(providerCardId)}/limits`, this.mapLimitsBody(limits, currency)), ctx, "limits_body")
       : {};
-    let rawSecurity: Record<string, unknown> = {};
-    if (sendsSecurity) {
-      try {
-        rawSecurity = expectRecord(await this.request(ctx, "PATCH", `/v1/cards/${encodeURIComponent(providerCardId)}/security`, this.mapSecurityBody(limits)), ctx, "security_body");
-      } catch (err) {
-        // WP-SECFIX34: grensene ER satt selv om kanalene feilet - kalleren må ikke frigi reservasjonen i utbetalingsgrensen.
-        if (sendsLimits && typeof err === "object" && err !== null) (err as { limitsApplied?: boolean }).limitsApplied = true;
-        throw err;
-      }
-    }
     // Ekkoet leses i minste enhet; et ekko som ikke kan tolkes er ubekreftet.
     const num = (v: unknown): number | null => {
       if (this.amountUnit === "minor") return typeof v === "number" && Number.isFinite(v) ? v : null;
       const parsed = currency === undefined ? null : parseProviderAmount(v, this.amountUnit, currency);
       return parsed?.ok === true ? parsed.value : null;
     };
-    // Et manglende eller ikke-boolsk kanalfelt er UKJENT: det dikter aldri at endringen er utført.
-    const bool = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
-    const applied: Omit<WallesterCardLimitsApplied, "confirmed"> = {
+    const limitsEcho: WallesterLimitsEcho = {
       transactionLimitOre: num(rawLimits["transaction_purchase"]),
       dailyLimitOre: num(rawLimits["daily_purchase"]),
       weeklyLimitOre: num(rawLimits["weekly_purchase"]),
-      monthlyLimitOre: num(rawLimits["monthly_purchase"]),
+      monthlyLimitOre: num(rawLimits["monthly_purchase"])
+    };
+    let rawSecurity: Record<string, unknown> = {};
+    if (sendsSecurity) {
+      try {
+        rawSecurity = expectRecord(await this.request(ctx, "PATCH", `/v1/cards/${encodeURIComponent(providerCardId)}/security`, this.mapSecurityBody(limits)), ctx, "security_body");
+      } catch (err) {
+        // WP-SECFIX34: grensene ER satt selv om kanalene feilet - kalleren må ikke frigi reservasjonen i utbetalingsgrensen, og får ekkoet av det som ble satt.
+        if (sendsLimits && typeof err === "object" && err !== null) Object.assign(err, { limitsApplied: true, limitsEcho });
+        throw err;
+      }
+    }
+    // Et manglende eller ikke-boolsk kanalfelt er UKJENT: det dikter aldri at endringen er utført.
+    const bool = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
+    const applied: Omit<WallesterCardLimitsApplied, "confirmed"> = {
+      ...limitsEcho,
       atmEnabled: bool(rawSecurity["withdrawal_enabled"]),
       onlineEnabled: bool(rawSecurity["internet_purchase_enabled"]),
       contactlessEnabled: bool(rawSecurity["contactless_enabled"])
