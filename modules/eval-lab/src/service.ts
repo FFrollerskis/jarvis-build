@@ -483,7 +483,7 @@ export class EvalLabService {
       if (signal?.aborted === true) return "cancelled";
       if (attempted > 0 && this.now().getTime() - started >= slice) return "time_slice";
       attempted += 1;
-      const outcome = await runner.execute(member);
+      const outcome = await runner.runMember(member);
       if (outcome.stop !== undefined) return outcome.stop;
     }
     return null;

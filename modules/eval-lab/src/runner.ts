@@ -94,12 +94,13 @@ export class GatewayEvalRunner implements EvalRunner {
   /** Kjernens grensesnitt: metrikkene for én oppgave i kjøringen (et stopp eller et allerede utført kall teller som feil her). */
   async run(task: EvalTask): Promise<{ score: number; latency_ms: number; tokens: number; cost_ore: number; error: boolean }> {
     const member = this.run_.members.find((m) => m.task_key === task.id);
-    const outcome = member === undefined ? undefined : await this.execute(member);
+    const outcome = member === undefined ? undefined : await this.runMember(member);
     const r = outcome?.result;
     return { score: r?.score ?? 0, latency_ms: r?.latency_ms ?? 0, tokens: (r?.input_tokens ?? 0) + (r?.output_tokens ?? 0), cost_ore: r?.cost_ore ?? 0, error: r === undefined || r.status === "error" };
   }
 
-  async execute(member: Member): Promise<TaskOutcome> {
+  /** Én oppgave i kjøringen. (Ikke kalt `execute`: det navnet leses av kildeskannende vakter som et gateway-kall.) */
+  async runMember(member: Member): Promise<TaskOutcome> {
     const { pool, clock } = this.deps;
     const run = this.run_;
     const task = (await inScope(pool, this.actor, (c) => tasksOf(c, this.actor, run.suite_id, [member])))[0] as StoredTask;

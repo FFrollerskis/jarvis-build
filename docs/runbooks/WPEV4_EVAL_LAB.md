@@ -36,7 +36,7 @@ Alle kall er `POST` med `{"grant_token": "...", "action": "...", "parameters": {
 | `create_task` | mutate | B | `task_key`, `category`, `prompt`, `checks?`, `sensitivity?`, `holdout?`, `anchor?`, `requires_human?`, `reference_answer?` |
 | `intake_task` | mutate | B | `task_id` (ÉN jobb), `task_key`, `category` |
 | `revise_task`, `retire_task` | mutate | B | `task_key`, `approve_weakening`, `reason` |
-| `set_budget` | mutate | C | `per_run_nok`, `per_day_nok` |
+| `set_budget` | mutate | B | `per_run_nok`, `per_day_nok` |
 | `run_suite`, `continue_run` | mutate | B | `request_id`, `provider`, `categories?`, `holdout?`, `max_cost_nok?`, `max_tokens?` / `run_id` |
 | `open_comparison`, `record_verdict` | mutate | B | `current_run_id`, `candidate_run_id`, `candidate_author` / `comparison_id`, `choices` |
 | `reveal_outputs`, `record_label` | mutate | B | `run_id`, `task_keys?` / `kind`, `task_key`, `score?`, `answer?` |

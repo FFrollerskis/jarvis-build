@@ -1,5 +1,7 @@
 /** WP-EV4: de rene delene - deterministiske dommere, anti-lettere-porten, flermetrisk konklusjon og kostnadsanslaget. */
 import { describe, expect, it } from "vitest";
+import { BudgetExceededError, ClaudeBudgetBlockedError, EgressDeniedError, LocalModelUnavailableError, NoEligibleProviderError, PaidModelsDisabledError } from "@jarvis/model-gateway";
+import { ProviderError } from "@jarvis/provider-adapters";
 import { blindAssign } from "@jarvis/self-modification";
 import {
   checkPasses,
@@ -11,6 +13,7 @@ import {
   judgeOutput,
   judgeSuiteChange,
   labSuiteDigest,
+  nothingSentReason,
   toCoreTask,
   type Outcome,
   type SuiteTask
@@ -230,5 +233,27 @@ describe("kostnadsanslaget", () => {
     expect(estimate).toBeGreaterThan(estimateCallOre(TEST_PRICING, "anthropic", "anthropic-model", "hei", 100));
     expect(estimateCallOre(TEST_PRICING, "anthropic", "anthropic-model", "å".repeat(1000), 1000)).toBeGreaterThan(estimateCallOre(TEST_PRICING, "anthropic", "anthropic-model", "a".repeat(1000), 1000));
     expect(estimateCallOre(TEST_PRICING, "local_llm", "x", "hei", 1000)).toBe(0);
+  });
+
+  it("all innsats prises som skriving til prompt-cache (dyreste sats), tre forsøk", () => {
+    // 10 000 byte ekstra ledetekst x tre forsøk x 125 øre per 1k (innsats 100 x 1,25).
+    const difference = estimateCallOre(TEST_PRICING, "anthropic", "anthropic-model", "a".repeat(10_000), 100) - estimateCallOre(TEST_PRICING, "anthropic", "anthropic-model", "", 100);
+    expect(difference).toBeGreaterThanOrEqual(3749);
+  });
+
+  it("bare avslag FØR sending frigir reservasjonen; alt annet er ukjent utfall", () => {
+    const refusals = [
+      [BudgetExceededError, "monthly_budget"],
+      [ClaudeBudgetBlockedError, "ai_budget"],
+      [EgressDeniedError, "egress_denied"],
+      [NoEligibleProviderError, "provider_unavailable"],
+      [PaidModelsDisabledError, "provider_unavailable"],
+      [LocalModelUnavailableError, "provider_unavailable"]
+    ] as const;
+    for (const [type, reason] of refusals) expect(nothingSentReason(Object.create(type.prototype) as Error), type.name).toBe(reason);
+    expect(nothingSentReason(new ProviderError("anthropic", "not_configured", "x"))).toBe("provider_unavailable");
+    expect(nothingSentReason(new Error("rate_limited: for mange kall"))).toBe("rate_limited");
+    expect(nothingSentReason(new ProviderError("anthropic", "network", "x"))).toBeUndefined();
+    expect(nothingSentReason(new Error("forbindelsen falt"))).toBeUndefined();
   });
 });

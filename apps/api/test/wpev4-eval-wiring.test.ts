@@ -84,7 +84,8 @@ describe("flaten", () => {
       expect(inferEffect(d.tool_id, d.action), d.action).toBe(d.capability_class === "A" ? "read" : "write");
     }
     expect(sorted(definitions.filter((d) => d.output_trust === "untrusted").map((d) => d.action))).toEqual(["get_comparison", "get_suite", "open_comparison", "reveal_outputs"]);
-    expect(definitions.find((d) => d.action === "set_budget")?.capability_class).toBe("C");
+    // SECURITY_MODEL: B = reversible interne handlinger. Taket er Jarvis' egen rad (ingen ekstern effekt); eier, signert økt og step-up gjelder uansett.
+    expect(definitions.find((d) => d.action === "set_budget")?.capability_class).toBe("B");
   });
 
   it("ingen skrivehandling krever idempotensnøkkel (eierens rute sender ingen; tjenesten dedupliserer selv)", () => {
@@ -102,6 +103,32 @@ describe("flaten", () => {
   });
 });
 
+describe("transporten håndhever eier, egen tenant, ingen delegat og signert økt selv (uansett hvordan gatewayen er koblet)", () => {
+  const service = { listTasks: async () => "lest", createTask: async () => "skrevet" };
+  const transport = new EvalLabTransport(service as never, { person_id: "eier", tenant_ids: ["t"] });
+  const owner = { person_id: "eier", tenant_id: "t", memory_space_id: "business", session_id: "s", auth_strength: "signed", channel: "web" };
+  const invoke = (action: string, identity: Record<string, unknown>) => transport.invoke(action, {}, "c", { identity } as never);
+
+  it("eierens signerte økt leser og skriver", async () => {
+    await expect(invoke("list_tasks", owner)).resolves.toEqual({ data: "lest" });
+    await expect(invoke("create_task", owner)).resolves.toEqual({ data: "skrevet" });
+  });
+
+  it.each([
+    ["en annen person", { person_id: "annen" }],
+    ["en annen tenant", { tenant_id: "annen" }],
+    ["en delegat", { delegation_id: "d1" }]
+  ])("%s avvises for lesing og skriving", async (_label, over) => {
+    for (const action of ["list_tasks", "create_task"]) await expect(invoke(action, { ...owner, ...over }), action).rejects.toThrow("eval_lab_owner_required");
+  });
+
+  it("usignert økt kan lese, men ikke skrive; ukjent handling avvises", async () => {
+    await expect(invoke("list_tasks", { ...owner, auth_strength: "passive" })).resolves.toEqual({ data: "lest" });
+    await expect(invoke("create_task", { ...owner, auth_strength: "passive" })).rejects.toThrow("eval_lab_step_up_required");
+    await expect(invoke("toString", owner)).rejects.toThrow("eval_lab_unknown_action");
+  });
+});
+
 describe("main.ts gir verktøy og ruter bare gjennom koblingen", () => {
   const main = read("apps/api/src/main.ts");
 
@@ -109,6 +136,14 @@ describe("main.ts gir verktøy og ruter bare gjennom koblingen", () => {
     expect(main).toContain("...evalLab.tools,");
     expect(main).toContain("...(evalLab.on ? { evalLab: { gateway: toolGateway } } : {}),");
     expect(main.match(/evalLabWiringOrExit\(/g)).toHaveLength(1);
+  });
+
+  it("koblingen får eierens egne bremser (nødstopp og frys, holdbart lest) og bare eierens tenanter", () => {
+    const call = main.slice(main.indexOf("evalLabWiringOrExit(process.env"), main.indexOf("evalLabWiringOrExit(process.env") + 500);
+    expect(call).toContain("braked: () => killSwitch.isActiveDurable()");
+    expect(call).toContain("frozen: (toolId) => ownerControls.isFrozenDurable(toolId)");
+    expect(call).toContain("owner: { person_id: owner.owner_person_id, tenant_ids: ownerTenants }");
+    expect(call).toContain("models: gateway");
   });
 
   it("flagget leses kun i koblingen, og workeren kjenner verken flagget, koblingen eller pakken", () => {

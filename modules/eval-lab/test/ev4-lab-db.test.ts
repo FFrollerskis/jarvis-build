@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ProviderError } from "@jarvis/provider-adapters";
 import { runSuite as coreRunSuite } from "@jarvis/self-modification";
 import { estimateCallOre, GatewayEvalRunner, toCoreSuite, type EvalActor, type EvalLabDeps } from "../src/index.ts";
-import { runById, tasksOf, latestSuite, inScope } from "../src/store.ts";
+import { runById, tasksOf, latestSuite, inScope, insertResult } from "../src/store.ts";
 import { seedTenant, startEvalDb, type EvalDb } from "./support/db.ts";
 import { actorFor, fakeSecret, makeLab, requestId, SpyAdapter, TEST_PRICING, type Lab } from "./support/harness.ts";
 
@@ -195,6 +195,30 @@ describe("kostnadsporten", () => {
     expect(await lab.service.continueRun(actor, { run_id: run.run_id })).toMatchObject({ status: "completed", tasks_done: 2 });
   });
 
+  it("ukjent tokenbruk (0/0) regnes som hele anslaget, merket som anslag", async () => {
+    const { lab, actor } = await setup();
+    await cloudTask(lab, actor);
+    await lab.service.setBudget(actor, { per_run_nok: 1000, per_day_nok: 1000 });
+    lab.cloud.usage = { input_tokens: 0, output_tokens: 0 };
+    const run = await lab.service.runSuite(actor, { request_id: requestId(), provider: "anthropic" });
+    expect(run.cost_ore).toBe(estimate());
+    await lab.service.revealOutputs(actor, { run_id: run.run_id }); // rader med svar vises først når svarene er vist
+    expect((await lab.service.getReport(actor, { run_id: run.run_id })).per_task).toEqual([expect.objectContaining({ cost_basis: "estimate", cost_ore: estimate() })]);
+  });
+
+  it("en «lokal» modell som i navnet kjører i skyen regnes som sky: ingen sensitiv oppgave dit", async () => {
+    const tenant = `ev4-remote-${Date.now().toString(36)}`;
+    await seedTenant(db.adminPool, tenant);
+    const remote = new SpyAdapter("gemma_local", "gemma3:27b-cloud");
+    const lab = makeLab(db, {}, [remote]);
+    const actor = actorFor(tenant);
+    await lab.service.createTask(actor, { task_key: "hemmelig", category: "reasoning", prompt: MATH });
+    const run = await lab.service.runSuite(actor, { request_id: requestId(), provider: "gemma_local" });
+    expect(run).toMatchObject({ status: "completed", locality: "cloud", paid: false });
+    expect(run.counts!.skipped).toBe(1);
+    expect(remote.calls).toHaveLength(0);
+  });
+
   it("bremsen (eller en brems som ikke kan leses) stopper før første kall", async () => {
     const braked = await setup({ braked: async () => true });
     await braked.lab.service.createTask(braked.actor, { task_key: "t", category: "reasoning", prompt: MATH });
@@ -339,6 +363,41 @@ describe("hemmeligheter, historikk og rom", () => {
     expect(await sqlstate(() => db.adminPool.query("TRUNCATE eval_labels"))).toBe("EV001");
     const appSees = await inScope(db.appPool, actor, async (c) => (await c.query("SELECT has_table_privilege('eval_results', 'UPDATE') AS u")).rows[0] as { u: boolean });
     expect(appSees.u).toBe(false);
+  });
+
+  it("rad-sikkerheten skiller rommene i HVER tabell, også uten romfilter i spørringen", async () => {
+    const { lab, actor, tenant } = await setup();
+    await lab.service.createTask(actor, { task_key: "t", category: "reasoning", prompt: MATH, checks: [{ kind: "contains", value: "svar" }], reference_answer: "Fire." });
+    await lab.service.setBudget(actor, { per_run_nok: 1, per_day_nok: 1 });
+    const current = await lab.service.runSuite(actor, { request_id: requestId(), provider: "local_llm" });
+    const candidate = await lab.service.runSuite(actor, { request_id: requestId(), provider: "ollama" });
+    await lab.service.openComparison(actor, { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external" });
+    const tables = ["eval_task_versions", "eval_suite_versions", "eval_runs", "eval_results", "eval_labels", "eval_comparisons", "eval_spend", "eval_budget_settings"];
+    const visible = (room: string, table: string) => inScope(db.appPool, { ...actor, memory_space_id: room }, async (c) => Number((await c.query<{ n: string }>(`SELECT count(*) AS n FROM ${table} WHERE tenant_id = $1`, [tenant])).rows[0]?.n));
+    for (const table of tables) {
+      expect(await visible("business", table), table).toBeGreaterThan(0);
+      expect(await visible("personal", table), table).toBe(0);
+    }
+  });
+
+  it("databasen selv nekter uerklært svekkelse, nytt oppgjør og uredigert hemmelighet, uansett kaller", async () => {
+    const { lab, actor, tenant } = await setup();
+    await lab.service.createTask(actor, { task_key: "t", category: "reasoning", prompt: MATH });
+    const run = await lab.service.runSuite(actor, { request_id: requestId(), provider: "local_llm" });
+    const version = (approved: boolean) =>
+      db.adminPool.query(
+        "INSERT INTO eval_suite_versions (tenant_id, memory_space_id, suite_id, suite_version, members, suite_digest, change_kind, changed_task_key, weakenings, weakening_approved, actor_person_id, session_id, source) VALUES ($1, 'business', 'golden', 99, '[]', repeat('0', 64), 'task_retired', 't', '[\"task_removed:t\"]', $2, 'p', 's', 'owner_tool')",
+        [tenant, approved]
+      );
+    expect(await sqlstate(() => version(false))).toBe("23514");
+    expect(await sqlstate(() => version(true))).toBe("ok");
+    expect(await sqlstate(() => db.adminPool.query("UPDATE eval_spend SET settled_ore = 1 WHERE tenant_id = $1", [tenant]))).toBe("EV003");
+    await inScope(db.appPool, actor, (c) =>
+      insertResult(c, actor, { run_id: run.run_id, task_key: "direkte", task_version: 1, status: "fail", score: 0, error_code: null, output: `her: ${fakeSecret()}`, secret_in_output: true, latency_ms: 0, input_tokens: 0, output_tokens: 0, cost_ore: 0, cost_basis: "none" }, "direkte")
+    );
+    const stored = (await db.adminPool.query<{ output: string }>("SELECT output FROM eval_results WHERE tenant_id = $1 AND task_key = 'direkte'", [tenant])).rows[0]?.output;
+    expect(stored).toContain("her:");
+    expect(stored).not.toContain(fakeSecret());
   });
 
   it("annet rom og annen tenant ser ingenting; helse og gjest avvises", async () => {

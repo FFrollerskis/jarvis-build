@@ -33,12 +33,15 @@ export const EVAL_TOOL_ID = "eval_lab";
 export const EVAL_RUN_TIMEOUT_MS = 180_000;
 
 interface ActionSpec {
-  readonly capability: "A" | "B" | "C";
+  readonly capability: "A" | "B";
   readonly schema: z.ZodTypeAny;
   readonly description: string;
   readonly rate: number;
   readonly rollback: string;
-  /** Utelatt = en lik gjentakelse har samme virkning (handlingen er enten ren lesing eller avviser gjentakelsen). */
+  /**
+   * Utelatt = en lik gjentakelse gir ingen ny virkning: ren lesing, avslag (`task_exists`, `no_change`, `already_judged`, `comparison_open`), erstatning av en verdi (budsjettet) eller domenets egen nøkkel
+   * (`request_id`; høyst ett modellkall per oppgave og kjøring). Kun ren tilføyelse er `new_effect`. NB: `deduped_by` virker bare på tekstparametre - et tall der leses av gatewayen som ny virkning.
+   */
   readonly repeat?: ToolDefinition["repeat_effect"];
   /** Svaret kan inneholde modellsvar eller oppgavetekst hentet fra jobber: merkes ubetrodd. */
   readonly untrusted?: true;
@@ -55,17 +58,17 @@ export const EVAL_ACTIONS: Readonly<Record<string, ActionSpec>> = Object.freeze(
   get_report: { ...READ, schema: RunRefInputSchema, description: "Rapport for én kjøring: kvalitet, feilrate, forsinkelse, tokens, kostnad i NOK, sikkerhetsfunn og budsjett (svarene skjules i blind vurdering).", run: (s, a, p) => s.getReport(a, p) },
   get_budget: { ...READ, schema: EmptyInputSchema, description: "Kostnadstaket for eval-kjøringer og forbruket i dag.", run: (s, a) => s.getBudget(a) },
   get_comparison: { ...READ, schema: ComparisonRefInputSchema, untrusted: true, description: "En sammenligning: åpen viser X- og Y-svarene uten å si hvem som er hvem; dømt viser utfallet og fordelingen.", run: (s, a, p) => s.getComparison(a, p) },
-  create_task: { capability: "B", schema: CreateTaskInputSchema, rate: 30, rollback: APPEND, repeat: { deduped_by: ["task_key"] }, description: "Legg en ny oppgave i gullstandarden (uten oppgitt sensitivitet behandles den som hemmelig og går bare til lokale modeller).", run: (s, a, p) => s.createTask(a, p) },
-  intake_task: { capability: "B", schema: IntakeTaskInputSchema, rate: 30, rollback: APPEND, repeat: { deduped_by: ["task_key"] }, description: "Ta ÉN ferdig jobb inn som oppgave (din uttrykkelige handling; innholdet hemmelighets-skannes og klassifiseres først).", run: (s, a, p) => s.intakeTask(a, p) },
-  revise_task: { capability: "B", schema: ReviseTaskInputSchema, rate: 30, rollback: APPEND, repeat: { deduped_by: ["task_key"] }, description: "Ny versjon av en oppgave. En svekkelse (lettere suite) krever approve_weakening.", run: (s, a, p) => s.reviseTask(a, p) },
-  retire_task: { capability: "B", schema: RetireTaskInputSchema, rate: 30, rollback: APPEND, repeat: { deduped_by: ["task_key"] }, description: "Pensjoner en oppgave fra nye kjøringer (historikken beholdes; krever begrunnelse og godkjenning av svekkelsen).", run: (s, a, p) => s.retireTask(a, p) },
-  set_budget: { capability: "C", schema: SetBudgetInputSchema, rate: 10, rollback: "sett et nytt tak", repeat: { deduped_by: ["per_run_nok", "per_day_nok"] }, description: "Sett kostnadstaket i NOK per kjøring og per døgn. Uten tak kjøres ingen betalte modeller.", run: (s, a, p) => s.setBudget(a, p) },
-  run_suite: { capability: "B", schema: RunSuiteInputSchema, rate: 10, rollback: "ingen (kjøringen er historikk); brukt budsjett er brukt", repeat: { deduped_by: ["request_id"] }, description: "Kjør suiten mot én modell. Sensitive oppgaver går aldri til en sky-modell; kostnaden reserveres før hvert kall.", run: (s, a, p, signal) => s.runSuite(a, p, signal) },
-  continue_run: { capability: "B", schema: RunRefInputSchema, rate: 30, rollback: "ingen (kjøringen er historikk); brukt budsjett er brukt", repeat: { deduped_by: ["run_id"] }, description: "Fortsett en delvis kjøring (neste porsjon).", run: (s, a, p, signal) => s.continueRun(a, p, signal) },
-  reveal_outputs: { capability: "B", schema: RevealOutputsInputSchema, rate: 30, rollback: "ingen (kjøringen kan ikke brukes blindt etterpå)", repeat: { deduped_by: ["run_id"] }, untrusted: true, description: "Vis svarene i en kjøring for merking (kjøringen kan deretter ikke inngå i en blind sammenligning).", run: (s, a, p) => s.revealOutputs(a, p) },
-  open_comparison: { capability: "B", schema: OpenComparisonInputSchema, rate: 30, rollback: "ingen (åpen sammenligning kan dømmes)", repeat: { deduped_by: ["current_run_id", "candidate_run_id"] }, untrusted: true, description: "Start en blind A/B mellom to kjøringer av samme suite.", run: (s, a, p) => s.openComparison(a, p) },
+  create_task: { capability: "B", schema: CreateTaskInputSchema, rate: 30, rollback: APPEND, description: "Legg en ny oppgave i gullstandarden (uten oppgitt sensitivitet behandles den som hemmelig og går bare til lokale modeller).", run: (s, a, p) => s.createTask(a, p) },
+  intake_task: { capability: "B", schema: IntakeTaskInputSchema, rate: 30, rollback: APPEND, description: "Ta ÉN ferdig jobb inn som oppgave (din uttrykkelige handling; innholdet hemmelighets-skannes og klassifiseres først).", run: (s, a, p) => s.intakeTask(a, p) },
+  revise_task: { capability: "B", schema: ReviseTaskInputSchema, rate: 30, rollback: APPEND, description: "Ny versjon av en oppgave. En svekkelse (lettere suite) krever approve_weakening.", run: (s, a, p) => s.reviseTask(a, p) },
+  retire_task: { capability: "B", schema: RetireTaskInputSchema, rate: 30, rollback: APPEND, description: "Pensjoner en oppgave fra nye kjøringer (historikken beholdes; krever begrunnelse og godkjenning av svekkelsen).", run: (s, a, p) => s.retireTask(a, p) },
+  set_budget: { capability: "B", schema: SetBudgetInputSchema, rate: 10, rollback: "sett et nytt tak", description: "Sett kostnadstaket i NOK per kjøring og per døgn. Uten tak kjøres ingen betalte modeller.", run: (s, a, p) => s.setBudget(a, p) },
+  run_suite: { capability: "B", schema: RunSuiteInputSchema, rate: 10, rollback: "ingen (kjøringen er historikk); brukt budsjett er brukt", description: "Kjør suiten mot én modell. Sensitive oppgaver går aldri til en sky-modell; kostnaden reserveres før hvert kall.", run: (s, a, p, signal) => s.runSuite(a, p, signal) },
+  continue_run: { capability: "B", schema: RunRefInputSchema, rate: 30, rollback: "ingen (kjøringen er historikk); brukt budsjett er brukt", description: "Fortsett en delvis kjøring (neste porsjon).", run: (s, a, p, signal) => s.continueRun(a, p, signal) },
+  reveal_outputs: { capability: "B", schema: RevealOutputsInputSchema, rate: 30, rollback: "ingen (kjøringen kan ikke brukes blindt etterpå)", untrusted: true, description: "Vis svarene i en kjøring for merking (kjøringen kan deretter ikke inngå i en blind sammenligning).", run: (s, a, p) => s.revealOutputs(a, p) },
+  open_comparison: { capability: "B", schema: OpenComparisonInputSchema, rate: 30, rollback: "ingen (åpen sammenligning kan dømmes)", untrusted: true, description: "Start en blind A/B mellom to kjøringer av samme suite.", run: (s, a, p) => s.openComparison(a, p) },
   record_label: { capability: "B", schema: RecordLabelInputSchema, rate: 120, rollback: APPEND, repeat: "new_effect", description: "Merk et fasitsvar eller en menneskelig vurdering (append-only).", run: (s, a, p) => s.recordLabel(a, p) },
-  record_verdict: { capability: "B", schema: RecordVerdictInputSchema, rate: 30, rollback: "ingen (dommen skrives én gang)", repeat: { deduped_by: ["comparison_id"] }, description: "Skriv den blinde dommen (én gang); først da avsløres hvilken side som var kandidaten.", run: (s, a, p) => s.recordVerdict(a, p) }
+  record_verdict: { capability: "B", schema: RecordVerdictInputSchema, rate: 30, rollback: "ingen (dommen skrives én gang)", description: "Skriv den blinde dommen (én gang); først da avsløres hvilken side som var kandidaten.", run: (s, a, p) => s.recordVerdict(a, p) }
 });
 
 export const EVAL_QUERY_ACTIONS: readonly string[] = Object.freeze(Object.entries(EVAL_ACTIONS).filter(([, s]) => s.capability === "A").map(([name]) => name));
