@@ -18,7 +18,8 @@ const PINNED = {
   partialCeiling: 14,
   /** Nedre grense for antall WIRED-rader (validering før retur koblet inn). */
   // 35 etter WP-JX3a: de tre lesingene i forpliktelsesmotorens store (WIRED fra start).
-  wiredFloor: 35,
+  // 44 etter WP-JX5a: de ni lesingene i telefonilageret som gir rader til en kaller eller en endring (WIRED fra start).
+  wiredFloor: 44,
   /** Øvre grense for antall hvitelistede symboler (lesinger som ikke er retrieval). */
   // 149 etter fiksrunde 1 (F9): 12 skrivestier (RETURNING) i eksisterende røtter + 76 symboler i apps/api/src og modules/erasure/src (drift, aggregater, operatør-CLI, oppstartskobling).
   // 151 etter flettingen av WP-EV11: to nye lesinger som ikke er retrieval: `readGrowthSources` (innlesing til den nattlige føringen inn i utfallslageret, kun strukturelle kolonner) og `outcomeLedgerDecisionIdsOfPerson` (id-liste i slettplanen).
@@ -32,9 +33,10 @@ const PINNED = {
   // 167 etter WP-SECFIX26: romslettingen velger hvilke entiteter som skal slettes (`entitiesToEraseWithSpace`) og leser id-ene til målene for koblinger fra andre områder (`planCrossRoomLinks`): kun id-mengder til slettplanleggeren.
   // 169 etter WP-AUTONOMY1: `readRevokedAutonomy` leser eierens egen revisjonsrad for siste tilbakekall (gjenoppretting og kontrollsenterets «Gjenopprett autonomi»; aldri parametre til visning), og
   // `autonomyClearAuditRestorableInTx` spør i tilbakekallets transaksjon kun om domenet fortsatt har bindinger (SELECT 1, ingen innhold).
-  allowlistSymbolCeiling: 169,
+  // 177 etter WP-JX5a: seks kontroller som avgjør en skriving eller gjenspilling (ja/nei, tall og id-er) og to vedlikeholdslesinger (`listDue`, `purgeExpired`); ingen rad til en kaller.
+  allowlistSymbolCeiling: 177,
   /** Skanneomfanget kan bare vokse: disse rotene/filene må alltid være med. */
-  scanRoots: ["modules/memory/src", "modules/knowledge/src", "modules/vision/src", "modules/conversation-graph/src", "modules/context/src", "apps/api/src", "modules/erasure/src", "modules/commitments/src"],
+  scanRoots: ["modules/memory/src", "modules/knowledge/src", "modules/vision/src", "modules/conversation-graph/src", "modules/context/src", "apps/api/src", "modules/erasure/src", "modules/commitments/src", "modules/telephony/src"],
   scanFiles: ["modules/core/src/services/context-builder.ts", "modules/core/src/services/message-store.ts", "apps/api/src/control-center/memory.ts"]
 };
 

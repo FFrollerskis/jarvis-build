@@ -4,6 +4,7 @@ import { OwnerControlsTransport, ownerControlsToolDefinitions } from "@jarvis/ow
 import { SituationSignalsTransport, SituationsTransport, situationSignalsToolDefinitions, situationsToolDefinitions } from "@jarvis/situations";
 import { GROWTH_WRITE_PROVIDERS, growthExperimentToolDefinitions, growthWriteToolDefinitions } from "@jarvis/growth";
 import { commsToolDefinitions } from "@jarvis/comms";
+import { telephonyToolDefinitions } from "@jarvis/telephony";
 import {
   KnowledgeSearchTransport, MemorySearchTransport, carCriticalToolDefinitions, cloudControlToolDefinitions, firstWaveTools, homeAssistantTools, homeCriticalToolDefinitions,
   knowledgeToolDefinitions, memoryToolDefinitions, type CarCriticalConfig, type HomeCriticalConfig, type ToolDefinition, type ToolGateway, type ToolTransport
@@ -38,6 +39,7 @@ export function productionClassCUniverse(personal: { home?: HomeCriticalConfig; 
       ...growthWriteToolDefinitions({ platforms: new Set(GROWTH_WRITE_PROVIDERS), targets: new Map(), creativeHosts: new Set() }, growthTransports as never),
       ...growthExperimentToolDefinitions(t),
       ...commsToolDefinitions({ transport: t, store: {} as never, vendorReads: true, contacts: true, meetings: true, calls: true }),
+      ...telephonyToolDefinitions({ transport: t, outbound: {} as never }),
       // Ventetiden (og dermed fristen) kan settes av kalleren (`personal`), ellers 1 ms.
       ...homeCriticalToolDefinitions(t, personal.home ?? { targets: new Set(), settleMs: 1, pollMs: 1 }),
       ...carCriticalToolDefinitions(t, personal.car ?? { targets: new Set(), settleMs: 1, pollMs: 1 })

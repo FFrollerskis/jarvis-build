@@ -150,7 +150,8 @@ const BRAKE_REASON = {
   card_close: "lukker ÉT kort permanent hos kortleverandøren (klasse C, irreversibelt, historikken bevares): ikke en bremse, for den reversible kortbremsen er `freeze_card` med `unfreeze_card` (begge brytere); en irreversibel lukking skal følge policyens klasse C-regler, ikke hoppe over dem som en bryter",
   situation_config: "konfigurasjon av situasjonsmotoren (fjerner ett hendelsesabonnement eller tilbakestiller én regel til standardterskel; situasjoner og logg består): verken en bremse på autonomien eller en frigjøring av en stengt bryter; pause og tilbakekall av autonomi-bindinger er bryterne",
   productivity: "fullfører eller arkiverer ett element i eierens oppgave- eller tavleverktøy hos en ekstern leverandør (klasse B, vanlig produktivitetshandling som kan åpnes igjen hos leverandøren): ingen bremse på Jarvis' tilgang eller autoritet",
-  capability_grant: "gir Jarvis MER autonomi (eierens gjenoppretting av en tilbakekalt autonomi-binding, WP-AUTONOMY1): en innvilgelse skal følge ALLE policyens klasseregler og aldri hoppe over dem som en bryter; et nektet kall lar systemet stå trygt uten autonomi (ingen låsesituasjon)"
+  capability_grant: "gir Jarvis MER autonomi (eierens gjenoppretting av en tilbakekalt autonomi-binding, WP-AUTONOMY1): en innvilgelse skal følge ALLE policyens klasseregler og aldri hoppe over dem som en bryter; et nektet kall lar systemet stå trygt uten autonomi (ingen låsesituasjon)",
+  call_flow: "avbryter eller avklarer ÉN køet eller ventende telefonsamtale (eller merker en tilbakeringing som utført) i eierens telefoniflate (WP-JX5a): flyten på én post, ringer ingen; den raske bremsen for utgående ringing er kill switch og `freeze_connector`, som stopper utsendelsen"
 } as const;
 type BrakeReason = keyof typeof BRAKE_REASON;
 
@@ -163,6 +164,8 @@ const BRAKE_NAME_EXCEPTIONS: Readonly<Record<string, BrakeReason>> = Object.free
   "finance_spend:cancel_procurement_item": "finance_flow", "finance:cancel_payment_intent": "finance_flow", "finance_vipps:cancel_payment": "finance_flow",
   "finance:revoke_vendor_provider_binding": "vendor_binding", "finance_neonomics:revoke_consent": "vendor_binding",
   "comms:revoke_account": "account_admin",
+  // WP-JX5a: å slutte å svare på et tjenestenummer er kontoadministrasjon; å avbryte eller avklare én samtale er samtaleflyten.
+  "telephony:revoke_number": "account_admin", "telephony:cancel_call": "call_flow", "telephony:close_call": "call_flow",
   "docker:stop_container": "infra_resource", "gce:stop_instance": "infra_resource", "github:cancel_workflow_run": "infra_resource", "n8n:deactivate_workflow": "infra_resource",
   "postgres_ops:cancel_query": "infra_resource", "postgres_ops:terminate_backend": "infra_resource", "vercel:cancel_deployment": "infra_resource",
   "business:cancel_followup": "biz_flow", "growth:cancel_execution_command": "biz_flow",
@@ -212,30 +215,30 @@ describe("C (fiks-runde 2, dB-L2): hver registrert handling med brems- eller fri
     expect(result.unclassified, "klassifiser disse: en bryter i `SAFETY_SWITCH_ACTIONS` eller et begrunnet unntak her").toEqual([]);
     expect(result.both, "et unntak kan ikke også være en bryter").toEqual([]);
     expect(result.dead, "et unntak som ikke lenger treffer skal fjernes").toEqual([]);
-    // 45 unntak (31 + de tolv fra fiks-runde 3 + de to gjenopprettingene fra WP-AUTONOMY1) + de 30 registerbaserte klasse B-D-bryterne (alle har bremse- eller frigjøringsnavn; de fire lesingene er klasse A og vurderes ikke) = 75 sjekkede handlinger
-    expect(Object.keys(BRAKE_NAME_EXCEPTIONS)).toHaveLength(45);
-    expect(result.checked).toBe(75);
+    // 48 unntak (31 + de tolv fra fiks-runde 3 + de to gjenopprettingene fra WP-AUTONOMY1 + de tre telefonihandlingene fra WP-JX5a) + de 30 registerbaserte klasse B-D-bryterne (alle har bremse- eller frigjøringsnavn; de fire lesingene er klasse A og vurderes ikke) = 78 sjekkede handlinger
+    expect(Object.keys(BRAKE_NAME_EXCEPTIONS)).toHaveLength(48);
+    expect(result.checked).toBe(78);
     for (const reason of Object.values(BRAKE_REASON)) expect(reason.length).toBeGreaterThan(80);
     for (const category of new Set(Object.values(BRAKE_NAME_EXCEPTIONS))) expect(Object.hasOwn(BRAKE_REASON, category), category).toBe(true);
     // hver kategori er brukt (ingen ubrukt begrunnelse)
     expect(new Set(Object.values(BRAKE_NAME_EXCEPTIONS))).toEqual(new Set(Object.keys(BRAKE_REASON)));
   });
 
-  it("fiks-runde 3 (dB2-2): fjerne-/avslutte-familien (`clear`, `close`, `remove`, `reset`, `expire`, `end`) gir NØYAKTIG disse 13 klasse B-D-treffene i registeret: én bryter (`situations:clear_autonomy_policy`) og tolv begrunnede unntak, og aldri en klasse A-lesing", () => {
+  it("fiks-runde 3 (dB2-2): fjerne-/avslutte-familien (`clear`, `close`, `remove`, `reset`, `expire`, `end`) gir NØYAKTIG disse 14 klasse B-D-treffene i registeret: én bryter (`situations:clear_autonomy_policy`) og tretten begrunnede unntak, og aldri en klasse A-lesing", () => {
     const family = /^(clear|close|remove|reset|expire|end)/;
     const hits = defs.filter((d) => d.capability_class !== "A" && family.test(d.action)).map((d) => `${d.tool_id}:${d.action}`).sort();
     expect(hits).toEqual([
       "business:clear_manual_override", "business:close_lead", "business:close_opportunity", "finance_wallester:close_card", "gce:reset_instance", "growth_googleads:remove_campaign", "growth_googleads:remove_keyword",
-      "growth_searchconsole:remove_sitemap", "situations:clear_autonomy_policy", "situations:remove_subscription", "situations:reset_rule_tuning", "todoist:close_task", "trello:close_card"
+      "growth_searchconsole:remove_sitemap", "situations:clear_autonomy_policy", "situations:remove_subscription", "situations:reset_rule_tuning", "telephony:close_call", "todoist:close_task", "trello:close_card"
     ]);
     expect(hits.filter(isSwitchKey)).toEqual(["situations:clear_autonomy_policy"]);
-    expect(hits.filter((key) => Object.hasOwn(BRAKE_NAME_EXCEPTIONS, key))).toHaveLength(12);
+    expect(hits.filter((key) => Object.hasOwn(BRAKE_NAME_EXCEPTIONS, key))).toHaveLength(13);
     expect(hits.filter((key) => isSwitchKey(key) !== !Object.hasOwn(BRAKE_NAME_EXCEPTIONS, key)), "hvert treff er enten bryter eller unntak, aldri begge").toEqual([]);
-    // hvert av de tolv unntakene har den kategorien (begrunnelsen) det ble klassifisert med, håndskrevet: et bytte av kategori (feil begrunnelse på et unntak) feller testen
+    // hvert av de tretten unntakene har den kategorien (begrunnelsen) det ble klassifisert med, håndskrevet: et bytte av kategori (feil begrunnelse på et unntak) feller testen
     expect(Object.fromEntries(hits.filter((key) => Object.hasOwn(BRAKE_NAME_EXCEPTIONS, key)).map((key) => [key, BRAKE_NAME_EXCEPTIONS[key]]))).toEqual({
       "business:clear_manual_override": "biz_flow", "business:close_lead": "biz_flow", "business:close_opportunity": "biz_flow", "finance_wallester:close_card": "card_close", "gce:reset_instance": "infra_resource",
       "growth_googleads:remove_campaign": "ads", "growth_googleads:remove_keyword": "ads", "growth_searchconsole:remove_sitemap": "ads", "situations:remove_subscription": "situation_config",
-      "situations:reset_rule_tuning": "situation_config", "todoist:close_task": "productivity", "trello:close_card": "productivity"
+      "situations:reset_rule_tuning": "situation_config", "telephony:close_call": "call_flow", "todoist:close_task": "productivity", "trello:close_card": "productivity"
     });
     // kortlukking er et BEVISST unntak (irreversibelt; den reversible kortbremsen er `freeze_card`/`unfreeze_card`, begge brytere)
     expect(BRAKE_NAME_EXCEPTIONS["finance_wallester:close_card"]).toBe("card_close");

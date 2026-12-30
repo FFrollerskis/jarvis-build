@@ -4,6 +4,7 @@ import { GROWTH_WRITE_PROVIDERS, growthExperimentToolDefinitions, growthWriteCon
 import { GovernanceTransport, governanceToolDefinitions } from "@jarvis/governance";
 import { OwnerControlsTransport, ownerControlsToolDefinitions } from "@jarvis/owner-controls";
 import { SituationSignalsTransport, SituationsTransport, situationSignalsToolDefinitions, situationsToolDefinitions } from "@jarvis/situations";
+import { telephonyToolDefinitions } from "@jarvis/telephony";
 import {
   KnowledgeSearchTransport, MemorySearchTransport, carCriticalConfigFromEnv, carCriticalToolDefinitions, cloudControlToolDefinitions, firstWaveTools, homeAssistantTools,
   homeCriticalConfigFromEnv, homeCriticalToolDefinitions, knowledgeToolDefinitions, memoryToolDefinitions, type ToolDefinition, type ToolGateway
@@ -39,6 +40,8 @@ export const COVERED_FACTORIES: Readonly<Record<string, () => ToolDefinition[]>>
   growthExperimentToolDefinitions: () => growthExperimentToolDefinitions({} as never),
   "situationSignals.tools": () => situationSignalsToolDefinitions(new SituationSignalsTransport({} as never), { feedback: true }),
   "commsRuntime.tools": () => commsToolDefinitions({ transport: {} as never, store: {} as never, vendorReads: true, calls: true, contacts: true, meetings: true }),
+  // WP-JX5a: alle telefonihandlingene (også de utgående, som kun finnes med ringing på).
+  "telephonyRuntime.tools": () => telephonyToolDefinitions({ transport: {} as never, outbound: {} as never }),
   "personal.tools": () => [
     ...homeCriticalToolDefinitions({} as never, homeCriticalConfigFromEnv({})),
     ...carCriticalToolDefinitions({} as never, carCriticalConfigFromEnv({}))

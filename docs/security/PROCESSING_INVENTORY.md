@@ -352,6 +352,15 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Eksterne mottakere:** Ingen. Kjernen har ingen utsendelse, modell eller connector; `CommitmentClosed` går til en utskiftbar publiser-port (ingen publisering som standard).
 - **Tabeller:** `commitment_command_keys`, `commitment_events`, `commitment_items`, `commitment_source_links`
 
+### Telefoni: eierens numre, samtalesesjoner og hendelser (WP-JX5a, migrasjon 223; DORMANT bak `JARVIS_TELEPHONY=on`, `NOT VERIFIED`)
+
+- **Formål:** (a) hvilke numre som er eierens, og hvilken tenant og hvilket memory space en innkommende samtale hører til (nummeret som ringes avgjør, aldri innringeren eller en modell), (b) tilstanden til hver samtale (13 tilstander) med append-only historikk, (c) den utgående køen: hvem som skal ringes, formål og bevis for at reglene (avmelding, ringevindu, takt, markedsføringskontroll) var oppfylt. Nødsituasjoner rutes til menneske/offentlig nødnummer av en fast regel.
+- **Memory space/tenant:** personal/business/project/shared (aldri health/home/guest); alle tre tabeller er tenant-skopet med FORCE RLS (tenant + RESTRICTIVE memory space) og klassifisert ORG_OWNED.
+- **Datakategori:** Persondata om samtaleparten. Telefonnummeret lagres kun mens sesjonen er åpen (nødvendig for å ringe eller ringe tilbake) og nullstilles når den blir terminal; historikken beholder en tenant-bundet hash og et maskert hint (hash er pseudonymisering, ikke anonymisering). Eierens egne numre og overføringsnummer lagres i klartekst. For utgående lagres eierens eget manus (kun mens sesjonen er åpen), formål, et kort grunnlag eieren har oppgitt, en innholds-hash og for markedsføring et datert kontrollbevis (reservasjon og samtykke). En innkommende innringer får et identitets-HINT med konfidens (`unknown`/`uncertain`/`matched`/`owner_corrected`), aldri tilgang. INGEN opptak, transkripsjon, sammendrag, stemningsanalyse eller annen fritekst fra samtalen (L7); det innringeren sier brukes bare til nødregelen og lagres ikke. Telefonnumre står aldri i logger, hendelser eller feilmeldinger.
+- **Retensjon:** En avsluttet sesjon og dens hendelser slettes av telefonisveipet når oppbevaringsfristen er ute (`JARVIS_TELEPHONY_RETENTION_DAYS`, 1-730, standard 90); en levende samtale kan aldri gjøres slettbar (databasen krever `closed_at` før `retention_until`). Numre beholdes til de tilbakekalles og slettes kun ved sletting av rommet/tenanten. Tenant- og rom-sletting (erasure) tar alle tre tabellene (barn først); DELETE er ellers nektet av databasen. Utgående journal (`comms_outbound_log`) følger sin egen retensjon.
+- **Eksterne mottakere:** Ingen i denne pakken: den eneste leverandøren er den falske (`fake`, nektes i produksjon). En ekte telefonileverandør (WP-JX5c) er IKKE valgt, og ingen databehandleravtale, region eller leverandør-retensjon er kontrollert. Ingen modellflate har `telephony`-verktøy (eier-kun).
+- **Tabeller:** `telephony_call_session_events`, `telephony_call_sessions`, `telephony_numbers`
+
 ## 2. Eksterne behandlere av innhold
 
 ### 2a. Modellleverandører (LLM) - erstatter `TBD`-raden i `PROCESSOR_REGION_MATRIX.md`

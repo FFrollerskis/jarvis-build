@@ -416,18 +416,22 @@ const UNPROVEN = [
   { key: "situations.restore_autonomy_policy", file: "modules/situations/src/service.ts", scope: "SituationEngine", method: "restoreAutonomyPolicies" },
   { key: "situations.release_stuck_act_claim", file: "modules/situations/src/service.ts", scope: "SituationEngine", method: "releaseStuckActClaim" },
   { key: "comms.authorize_account", file: "modules/comms/src/store.ts", scope: "CommsStore", method: "authorizeAccount" },
-  { key: "comms.decide_contact_conflict", file: "modules/comms/src/store.ts", scope: "CommsStore", method: "decideContactConflict" }
+  { key: "comms.decide_contact_conflict", file: "modules/comms/src/store.ts", scope: "CommsStore", method: "decideContactConflict" },
+  // WP-JX5a: nummerkonfigurasjon og innleggelse i den utgående køen skriver telefonitabellene uten revisjonsrad (gatewayen reviderer kallet).
+  { key: "telephony.configure_number", file: "modules/telephony/src/admin.ts", scope: "AdminService", method: "configureNumber" },
+  { key: "telephony.enqueue_call", file: "modules/telephony/src/outbound.ts", scope: "OutboundService", method: "enqueue" }
 ] as const;
-/** Filene som ALDRI skriver revisjonsrader (dekker de øvrige `internal_registration`-handlingene i comms-laget og identitetsgrafen). */
-const NO_AUDIT_FILES = ["modules/comms/src/store.ts", "modules/comms/src/meetings.ts", "modules/comms/src/contacts.ts", "modules/comms/src/owner-actions.ts", "modules/conversation-graph/src/service.ts"] as const;
+/** Filene som ALDRI skriver revisjonsrader (dekker de øvrige `internal_registration`-handlingene i comms-laget, identitetsgrafen og telefonikjernen). */
+const NO_AUDIT_FILES = ["modules/comms/src/store.ts", "modules/comms/src/meetings.ts", "modules/comms/src/contacts.ts", "modules/comms/src/owner-actions.ts", "modules/conversation-graph/src/service.ts", "modules/telephony/src/admin.ts", "modules/telephony/src/outbound.ts", "modules/telephony/src/store.ts"] as const;
 
 describe("C: handlinger uten revisjon i samme transaksjon står fortsatt som utsatt, og begrunnelsen er selv vaktet", () => {
-  it("de tretten `internal_registration`-handlingene er pinnet, og ingen av dem er internal_audited", () => {
+  it("de femten `internal_registration`-handlingene er pinnet, og ingen av dem er internal_audited", () => {
     const keys = Object.entries(CLASS_C_COVERAGE).filter(([, e]) => e.category === "internal_registration").map(([key]) => key).sort();
     expect(keys).toEqual([
       "comms.authorize_account", "comms.contacts_unlink", "comms.decide_contact_conflict", "comms.meeting_confirm_participant", "comms.meeting_decide_commitment", "comms.meeting_ingest_text",
       "executive.restore_autonomy_binding", "executive.set_autonomy_binding",
-      "situations.clear_autonomy_policy", "situations.release_stuck_act_claim", "situations.restore_autonomy_policy", "situations.set_autonomy_policy", "situations.set_notification_policy"
+      "situations.clear_autonomy_policy", "situations.release_stuck_act_claim", "situations.restore_autonomy_policy", "situations.set_autonomy_policy", "situations.set_notification_policy",
+      "telephony.configure_number", "telephony.enqueue_call"
     ].sort());
     for (const key of keys) expect(CLASS_C_COVERAGE[key]!.status, key).toBe("deferred");
   });

@@ -97,14 +97,16 @@ export const OWNER_ONLY_NAMESPACES: ReadonlySet<string> = new Set([
   // WP-G1 (UA-7, D-463): utgående kommunikasjon til tredjepart (egen felles policy, journal og konto-allowlist) - eier-eksklusivt, aldri en modellflate.
   "comms",
   // WP-G2 (D-464, UA-8): bilhandlingene (`car`) - eier-eksklusivt, aldri på en modellflate.
-  "car"
+  "car",
+  // WP-JX5a: telefonikjernen - eier-eksklusiv (samtalepartnere, numre og utgående ringing), aldri på en modellflate.
+  "telephony"
 ]);
 
 const PAID_MEDIA = new Set(["openai_images", "runway", "kling", "google_veo", "higgsfield"]);
 const SMS_LIKE = new Set(["twilio", "telnyx", "whatsapp", "comms"]);
 const METERED = new Set(["brave_search", "tavily", "exa", "google_maps", "google_places", "google_routes"]);
 const OWNER_CONFIGURED_URL = new Set(["jira", "pipedrive", "grafana", "prometheus", "n8n", "make", "finance_wallester", "home-assistant"]);
-const PRIVATE_NAMESPACES = new Set(["email", "calendar", "drive", "gmail", "microsoft_outlook", "memory", "knowledge", "dropbox", "onedrive", "notion", "slack", "discord", "telegram", "whatsapp", "twilio", "telnyx", "google_sheets", "spotify", "home-assistant", "comms", "car"]);
+const PRIVATE_NAMESPACES = new Set(["email", "calendar", "drive", "gmail", "microsoft_outlook", "memory", "knowledge", "dropbox", "onedrive", "notion", "slack", "discord", "telegram", "whatsapp", "twilio", "telnyx", "google_sheets", "spotify", "home-assistant", "comms", "car", "telephony"]);
 
 const READ_VERB = /^(read|get|list|search|query|find|fetch|lookup|describe|inspect|check|status|test|health|count|summar|show|view|browse|explain|rank|evaluate|resolve|upcoming|due|overdue|cancellable|campaign_performance|geocode|reverse_geocode|web_search|news_search|extract|screenshot|navigate)/;
 const SEND_VERB = /(^|_)(send|notify|reply|forward|publish|broadcast|invite|call_tool|run_scenario|activate_workflow|dispatch_workflow|comment_on_issue|rerun_workflow_run|cancel_workflow_run)(_|$)/;
@@ -186,6 +188,8 @@ const EFFECT_OVERRIDES: Record<string, Effect> = {
   [k("comms", "meeting_get")]: "read",
   [k("comms", "meeting_commitments")]: "read",
   [k("comms", "meeting_check_target")]: "read",
+  // WP-JX5a: å ringe en tredjepart er en UTSENDELSE (navneinferensen ville gitt «write»): manifestinvariantene og nøkkelkravet skal behandle den som «send».
+  [k("telephony", "place_call")]: "send",
   // WP-G2 (D-464, P1a): de kritiske hjemmehandlingene (lås, alarm, cover, ventil, bryter, scene, skript, klima-modus) styrer fysisk utstyr = effekt «control» (navneinferensen ville gitt «write»). Da forbyr
   // manifestinvariantene (`pay/control kan aldri stå på en modellflate`) strukturelt at de noen gang havner på en modellflate, uavhengig av tildelingslistene.
   [k("home-assistant", "critical_lock")]: "control",
