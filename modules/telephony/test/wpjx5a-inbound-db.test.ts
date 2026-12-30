@@ -7,6 +7,7 @@ import { EMERGENCY_TEXT } from "../src/emergency.ts";
 import { InboundService, MAX_WEBHOOK_BYTES, MIN_WEBHOOK_SECRET_CHARS } from "../src/inbound.ts";
 import { GREETING } from "../src/responses.ts";
 import { TelephonyStore, type NumberRow } from "../src/store.ts";
+import { sweepTelephony } from "../src/sweep.ts";
 import { seedTenants, startTelephonyDb, testNumber, type TelephonyDb } from "./support/db.ts";
 
 /**
@@ -251,6 +252,21 @@ describe("overføring, tilbakeringing og nød", () => {
     const emergency = await send(speech(mainA, call, "Ambulanse"));
     expect(says(emergency)).not.toContain("->");
     expect(says(emergency)).toContain("113");
+  });
+});
+
+describe("innkommende uten livstegn", () => {
+  it("sveipet gjør en hengende innkommende samtale til en tilbakeringing (aldri «ukjent» og aldri tapt)", async () => {
+    const event = incoming(mainA);
+    const call = event["provider_call_id"] as string;
+    await send(event);
+    expect((await session(call))["state"]).toBe("active");
+    const later = new TelephonyStore(db.appPool, { retentionDays: 30, clock: () => new Date(Date.now() + 3 * 3_600_000) });
+    await sweepTelephony({ store: later, comms: null, provider: "fake" }, A);
+    const row = await session(call);
+    expect(row["state"]).toBe("callback_pending");
+    expect((row["expires_at"] as Date).getTime()).toBeGreaterThan(Date.now() + 13 * 86_400_000);
+    expect((await events(call)).map((e) => [e["event_type"], e["actor_kind"], e["channel"]]).at(-1)).toEqual(["timed_out", "system", "sweep"]);
   });
 });
 

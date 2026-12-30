@@ -332,7 +332,9 @@ describe("flagg AV og fravær av leverandør", () => {
 
 describe("ingen lekkasje", () => {
   it("logger og revisjon bærer verken telefonnumre, manus eller ytringer", async () => {
-    const haystack = `${logLines.join("\n")}\n${JSON.stringify((await db.adminPool.query("SELECT reason, payload, type FROM audit_events")).rows)}`;
+    const ledger = (await db.adminPool.query("SELECT * FROM tool_executions")).rows;
+    expect(ledger.length, "idempotensjournalen har rader fra flytene").toBeGreaterThan(0);
+    const haystack = `${logLines.join("\n")}\n${JSON.stringify((await db.adminPool.query("SELECT reason, payload, type FROM audit_events")).rows)}\n${JSON.stringify(ledger)}`;
     for (const number of [NUMBER, TRANSFER, ...adapter().dials.map((d) => d.to)]) expect(haystack, "nummer i logg/revisjon").not.toContain(number.slice(3));
     for (const text of ["avtalen", "puster", WEBHOOK_SECRET, CALL_SECRET]) expect(haystack).not.toContain(text);
   });

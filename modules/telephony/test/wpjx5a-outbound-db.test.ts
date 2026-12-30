@@ -266,6 +266,21 @@ describe("markedsføring", () => {
     await drain();
   });
 
+  it("beviset hentes for seg: trekkes samtykket (eller endres registeret) mellom policyen og beviset, legges ingenting i kø", async () => {
+    for (const which of ["consent", "reservation"] as const) {
+      let consentReads = 0;
+      let registerReads = 0;
+      // Første avlesning er policyens (i `enqueue`), andre er bevisets.
+      const changing: MarketingBasisPort = {
+        priorConsent: async () => (which === "consent" ? (consentReads += 1) === 1 : true),
+        reservationRegister: async () => (which === "reservation" && (registerReads += 1) > 1 ? "reserved" : "not_reserved")
+      };
+      const recipient = nextRecipient();
+      await expect(service({ marketing: changing }).enqueue(ctxA, promo(recipient))).rejects.toThrow("telephony_marketing_check_failed");
+      expect((await db.adminPool.query("SELECT count(*)::int AS n FROM telephony_call_sessions WHERE remote_hash = $1", [recipientHash(A, "phone", recipient)])).rows[0]).toEqual({ n: 0 });
+    }
+  });
+
   it("beviset må være ferskt og kontrollen kjøres på nytt ved utsendelse", async () => {
     consent = true;
     reservation = "not_reserved";
