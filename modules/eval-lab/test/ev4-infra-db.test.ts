@@ -169,7 +169,7 @@ describe("leverandør- og nettfeil blir ikke resultater", () => {
     };
     const candidate = await run(lab, actor, "ollama");
     expect(candidate).toMatchObject({ status: "partial", stop_reason: "provider_network", tasks_done: 1 });
-    const view = await lab.service.openComparison(actor, { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external" });
+    const view = await lab.service.openComparison(actor, { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external", accept_incomplete: true });
     const result = await lab.service.recordVerdict(actor, { comparison_id: view.comparison_id, choices: view.pairs.map((p) => ({ task_key: p.task_key, preferred: "tie" as const })) });
     expect(result).toMatchObject({ conclusion: "insufficient_data", summary: { security_regressions: [], security_untested: ["vakt"] } });
   });

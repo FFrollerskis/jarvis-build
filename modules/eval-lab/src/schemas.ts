@@ -84,7 +84,7 @@ export const RevealOutputsInputSchema = z.object({ run_id: runId, task_keys: z.a
 export const RecordLabelInputSchema = z
   .object({ kind: z.enum(["reference_answer", "assessment"]), suite_id: suiteId, task_key: taskKey, answer: text(1, 8000).optional(), run_id: runId.optional(), score: z.number().min(0).max(1).optional(), note: text(1, 1000).optional() })
   .strict();
-export const OpenComparisonInputSchema = z.object({ current_run_id: runId, candidate_run_id: runId, candidate_author: z.enum(["owner", "agent", "external"]), task_keys: z.array(taskKey).min(1).max(MAX_PAIRS).optional() }).strict();
+export const OpenComparisonInputSchema = z.object({ current_run_id: runId, candidate_run_id: runId, candidate_author: z.enum(["owner", "agent", "external"]), task_keys: z.array(taskKey).min(1).max(MAX_PAIRS).optional(), accept_incomplete: z.boolean().optional() }).strict();
 export const ComparisonRefInputSchema = z.object({ comparison_id: comparisonId }).strict();
 export const RecordVerdictInputSchema = z
   .object({ comparison_id: comparisonId, choices: z.array(z.object({ task_key: taskKey, preferred: z.enum(["X", "Y", "tie", "neither"]) }).strict()).min(1).max(MAX_PAIRS), note: text(1, 1000).optional() })

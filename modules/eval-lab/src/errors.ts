@@ -25,7 +25,8 @@ export type EvalLabErrorCode =
   | "comparison_not_found"
   | "verdict_incomplete"
   | "already_judged"
-  | "run_in_progress";
+  | "run_in_progress"
+  | "run_incomplete";
 
 export class EvalLabError extends Error {
   constructor(

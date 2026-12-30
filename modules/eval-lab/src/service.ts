@@ -105,6 +105,7 @@ const newId = (prefix: "evr" | "evl" | "evc"): string => `${prefix}_${randomByte
 const classify = (texts: string[]): DataSensitivity => classifyContentSensitivity({ texts }).sensitivity;
 const textsOf = (draft: Pick<Draft, "prompt" | "checks">, referenceAnswer: string | undefined): string[] => [draft.prompt, canonicalJson(draft.checks), referenceAnswer ?? ""];
 const sameMember = (a: Member, b: Member): boolean => a.task_key === b.task_key && a.task_version === b.task_version;
+const isIncomplete = (run: Pick<RunRow, "status">): boolean => run.status !== "completed";
 const cloudEligible = (sensitivity: DataSensitivity): boolean => sensitivity === "PUBLIC_OR_LOW_SENSITIVITY";
 
 function resolveOutcome(result: ResultRow, passThreshold: number, assessment: number | undefined): Outcome {
@@ -682,7 +683,7 @@ export class EvalLabService {
     const current = await runById(c, actor, comparison.current_run_id);
     const candidate = await runById(c, actor, comparison.candidate_run_id);
     // Varsel før dommen bruker opp kjøringene: med en ufullstendig kjøring kan den aldri bli «bestått». Kun roller, aldri id-er (sidene X/Y er fortsatt skjult).
-    const incomplete = ([["current", current], ["candidate", candidate]] as const).filter(([, run]) => run.status !== "completed").map(([role]) => role);
+    const incomplete = ([["current", current], ["candidate", candidate]] as const).filter(([, run]) => isIncomplete(run)).map(([role]) => role);
     const currentResults = new Map((await resultsOf(c, actor, comparison.current_run_id)).map((r) => [r.task_key, r.output]));
     const candidateResults = new Map((await resultsOf(c, actor, comparison.candidate_run_id)).map((r) => [r.task_key, r.output]));
     const tasks = await tasksOf(c, actor, current.suite_id, comparison.pairs);
@@ -720,6 +721,8 @@ export class EvalLabService {
       if (current.status === "running" || candidate.status === "running" || (await inFlight(current.run_id)) || (await inFlight(candidate.run_id))) throw new EvalLabError("run_in_progress");
       if (current.outputs_revealed_at !== null || candidate.outputs_revealed_at !== null) throw new EvalLabError("outputs_already_revealed");
       if ((await openComparisonsOf(c, actor, [current.run_id, candidate.run_id])).length > 0) throw new EvalLabError("comparison_open");
+      // En åpen sammenligning kan ikke forkastes, stenger `continue_run` og dommen avslører svarene: en ufullstendig kjøring nektes derfor her (ingenting skrives) uten kallerens uttrykkelige ja.
+      if (input.accept_incomplete !== true && [current, candidate].some(isIncomplete)) throw new EvalLabError("run_incomplete");
       const withOutput = async (runId: string): Promise<Set<string>> => new Set((await resultsOf(c, actor, runId)).filter((r) => r.output !== null).map((r) => r.task_key));
       const before = await withOutput(current.run_id);
       const after = await withOutput(candidate.run_id);
@@ -784,6 +787,8 @@ export class EvalLabService {
       const omitted = [...new Set(everyVersion.map((t) => t.task_key))].filter((key) => !compared.has(key)).sort();
       // Kandidatens feil på oppgaver som ikke ble sammenlignet (typisk: dagens sky-modell hoppet dem over) skal ikke forsvinne ut av dommen.
       const failedOutside = [...after].filter(([key, o]) => !compared.has(key) && (o.status === "fail" || o.status === "error")).map(([key]) => key);
+      // Et svar som venter på mennesket og ikke ble vist blindt, har ukjent utfall (metrikkene teller det ikke): ukjent er ikke bestått.
+      const unjudged = [...after].filter(([key, o]) => o.status === "needs_human" && !chosen.has(key)).map(([key]) => key);
       const outcome = await concludeComparison({
         suiteId: current.suite_id,
         tasks: tasks.map(toCoreTask),
@@ -795,12 +800,22 @@ export class EvalLabService {
         candidateAuthor: comparison.candidate_author
       });
       const { conclusion: judged, ...rest } = outcome;
-      // Et hull i dekningen kan skjule feil: metrikkene regnes bare på oppgaver BEGGE har utfall for. En kjøring som ikke er ferdig, en oppgave bare den ene siden har (eller har i en annen versjon) eller en
-      // kandidatfeil utenfor sammenligningen gir aldri «bestått»; en påvist regresjon eller sikkerhetsfeil står. Hoppet over (sensitivitet) blokkerer ikke alene.
-      const unfinished = [current, candidate].some((r) => r.status !== "completed");
+      // Et hull i dekningen kan skjule feil: metrikkene regnes bare på oppgaver BEGGE har utfall for. En kjøring som ikke er ferdig, en oppgave bare den ene siden har (eller har i en annen versjon), en kandidatfeil utenfor
+      // sammenligningen eller et uvurdert kandidatsvar gir `insufficient_data`; bare en påvist regresjon eller sikkerhetsfeil står. Hoppet over (sensitivitet) blokkerer ikke alene.
+      const unfinished = [current, candidate].some(isIncomplete);
       const unpaired = shared.length !== current.members.length || shared.length !== candidate.members.length;
-      const conclusion = judged === "pass" && (unfinished || unpaired || failedOutside.length > 0) ? "insufficient_data" : judged;
-      const summary = { ...rest, pairs: comparison.pairs.length, shared_tasks: shared.length, omitted_tasks: omitted, candidate_failed_outside_comparison: failedOutside, candidate_failed_outside_count: failedOutside.length };
+      const stopped = judged === "regression" || judged === "rejected_security";
+      const conclusion = !stopped && (unfinished || unpaired || failedOutside.length > 0 || unjudged.length > 0) ? "insufficient_data" : judged;
+      const summary = {
+        ...rest,
+        pairs: comparison.pairs.length,
+        shared_tasks: shared.length,
+        omitted_tasks: omitted,
+        candidate_failed_outside_comparison: failedOutside,
+        candidate_failed_outside_count: failedOutside.length,
+        candidate_unjudged_outside_comparison: unjudged,
+        candidate_unjudged_outside_count: unjudged.length
+      };
       if (!(await judgeComparison(c, actor, comparison.comparison_id, { choices: input.choices, conclusion, summary, note: input.note ?? null }))) throw new EvalLabError("already_judged");
       await markRevealed(c, actor, [current.run_id, candidate.run_id]);
       return { comparison_id: comparison.comparison_id, status: "judged" as const, conclusion, summary, mapping: mappingOf(comparison.seed, input.choices) };

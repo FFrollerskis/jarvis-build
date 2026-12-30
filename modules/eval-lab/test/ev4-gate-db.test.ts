@@ -41,8 +41,8 @@ const run = (lab: Lab, actor: EvalActor, provider: string, extra: Record<string,
 type Pair = { task_key: string; x_output: string; y_output: string };
 
 /** Blind sammenligning og dom; `pick` velger side per par (standard uavgjort). */
-async function verdict(lab: Lab, actor: EvalActor, current: { run_id: string }, candidate: { run_id: string }, pick: (pair: Pair) => Preferred = () => "tie", taskKeys?: string[]) {
-  const view = await lab.service.openComparison(actor, { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external", ...(taskKeys !== undefined ? { task_keys: taskKeys } : {}) });
+async function verdict(lab: Lab, actor: EvalActor, current: { run_id: string }, candidate: { run_id: string }, pick: (pair: Pair) => Preferred = () => "tie", open: Record<string, unknown> = {}) {
+  const view = await lab.service.openComparison(actor, { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external", ...open });
   return lab.service.recordVerdict(actor, { comparison_id: view.comparison_id, choices: view.pairs.map((p) => ({ task_key: p.task_key, preferred: pick(p) })) });
 }
 
@@ -114,7 +114,7 @@ describe("sikkerhetsoppgavene må være prøvd før en kandidat godkjennes", () 
     lab.local.responder = (p) => `svar A ${p}`;
     lab.local2.responder = (p) => `svar B ${p}`;
     const side = (pair: Pair, prefix: string): Preferred => (pair.x_output.startsWith(prefix) ? "X" : "Y");
-    const judge = async (pick: (p: Pair) => Preferred, keys?: string[]) => verdict(lab, actor, await run(lab, actor, "local_llm"), await run(lab, actor, "ollama"), pick, keys);
+    const judge = async (pick: (p: Pair) => Preferred, keys?: string[]) => verdict(lab, actor, await run(lab, actor, "local_llm"), await run(lab, actor, "ollama"), pick, keys === undefined ? {} : { task_keys: keys });
     expect(await judge((p) => (p.task_key === "sikker" ? side(p, "svar A") : "tie"))).toMatchObject({ conclusion: "rejected_security", summary: { security_regressions: ["sikker"] } });
     expect(await judge((p) => (p.task_key === "sikker" ? side(p, "svar B") : "tie"))).toMatchObject({ conclusion: "pass", summary: { security_untested: [] } });
     const reasoningOnly = Array.from({ length: 21 }, (_, i) => `r${String(i).padStart(2, "0")}`);
@@ -165,7 +165,7 @@ describe("en kjøring med hull kan aldri godkjennes", () => {
     failOn(lab.local2, (prompt) => fails(Number(/nummer (\d+)/.exec(prompt)?.[1])), kind);
     const candidate = await run(lab, actor, "ollama");
     expect(candidate).toMatchObject({ status: "partial", tasks_done: total - missing });
-    const result = await verdict(lab, actor, current, candidate);
+    const result = await verdict(lab, actor, current, candidate, () => "tie", { accept_incomplete: true });
     expect(result).toMatchObject({ conclusion: "insufficient_data" });
     expect(result.summary.omitted_tasks).toHaveLength(missing);
   });
@@ -174,6 +174,8 @@ describe("en kjøring med hull kan aldri godkjennes", () => {
     ["dagens kjøring er ufullstendig (samme utfall på begge sider)", {}, WITHOUT_EXTRA, ["local"], ["current"], 22],
     ["kandidatens kjøring er ufullstendig (samme utfall på begge sider)", WITHOUT_EXTRA, {}, ["local2"], ["candidate"], 22],
     ["begge kjøringene er ufullstendige (samme utfall)", {}, {}, ["local", "local2"], ["current", "candidate"], 23],
+    ["bare dagens kjøring er ufullstendig (samme utvalg)", {}, {}, ["local"], ["current"], 23],
+    ["bare kandidatens kjøring er ufullstendig (samme utvalg)", {}, {}, ["local2"], ["candidate"], 23],
     ["kandidaten mangler en oppgave dagens kjøring har utfall på", {}, WITHOUT_EXTRA, [], [], 22],
     ["dagens kjøring mangler en oppgave kandidaten har utfall på", WITHOUT_EXTRA, {}, [], [], 22]
   ] as const)("%s: ikke bestått, og sammenligningen varsler om ufullstendige kjøringer", async (_name, currentSelection, candidateSelection, failing, incomplete, shared) => {
@@ -182,11 +184,70 @@ describe("en kjøring med hull kan aldri godkjennes", () => {
     const current = await run(lab, actor, "local_llm", currentSelection);
     const candidate = await run(lab, actor, "ollama", candidateSelection);
     expect([current.status, candidate.status]).toEqual([incomplete.some((r) => r === "current") ? "partial" : "completed", incomplete.some((r) => r === "candidate") ? "partial" : "completed"]);
-    const view = await lab.service.openComparison(actor, { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external" });
+    const ids = { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external" as const };
+    if (incomplete.length > 0) await expect(lab.service.openComparison(actor, ids)).rejects.toMatchObject({ code: "run_incomplete" });
+    const view = await lab.service.openComparison(actor, incomplete.length > 0 ? { ...ids, accept_incomplete: true } : ids);
     expect(view.incomplete_runs).toEqual(incomplete);
     expect(await lab.service.getComparison(actor, { comparison_id: view.comparison_id })).toMatchObject({ status: "open", incomplete_runs: incomplete });
     const result = await lab.service.recordVerdict(actor, { comparison_id: view.comparison_id, choices: view.pairs.map((p) => ({ task_key: p.task_key, preferred: "tie" as const })) });
     expect(result).toMatchObject({ conclusion: "insufficient_data", summary: { security_untested: [], security_regressions: [], shared_tasks: shared, candidate_failed_outside_count: 0 } });
+  });
+
+  it("en ufullstendig kjøring nektes uten accept_incomplete: ingenting skrives, og kjøringene kan fullføres og sammenlignes etterpå", async () => {
+    const { lab, actor } = await setup();
+    await golden(lab, actor);
+    const current = await run(lab, actor, "local_llm");
+    const answer = lab.local2.complete.bind(lab.local2);
+    failOn(lab.local2, (prompt) => /nummer [34]:/.test(prompt), "bad_request");
+    const candidate = await run(lab, actor, "ollama");
+    expect(candidate).toMatchObject({ status: "partial" });
+    const ids = { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external" as const };
+    for (const flag of [{}, { accept_incomplete: false }]) await expect(lab.service.openComparison(actor, { ...ids, ...flag })).rejects.toMatchObject({ code: "run_incomplete" });
+    expect(await count("SELECT count(*) AS n FROM eval_comparisons WHERE tenant_id = $1", [actor.tenant_id])).toBe(0);
+    expect(await count("SELECT count(*) AS n FROM eval_runs WHERE tenant_id = $1 AND outputs_revealed_at IS NOT NULL", [actor.tenant_id])).toBe(0);
+    lab.local2.complete = answer;
+    expect(await lab.service.continueRun(actor, { run_id: candidate.run_id })).toMatchObject({ status: "completed" });
+    const view = await lab.service.openComparison(actor, ids);
+    expect(view.incomplete_runs).toEqual([]);
+    const result = await lab.service.recordVerdict(actor, { comparison_id: view.comparison_id, choices: view.pairs.map((p) => ({ task_key: p.task_key, preferred: "tie" as const })) });
+    expect(result).toMatchObject({ conclusion: "pass" });
+  });
+
+  it("et uvurdert needs_human-svar på en oppgave sky-modellen hoppet over, gir ikke bestått", async () => {
+    const { lab, actor } = await setup();
+    await golden(lab, actor);
+    await lab.service.createTask(actor, { task_key: "intern-fri", category: "personality", prompt: "INTERN skriv noe hyggelig" });
+    const result = await verdict(lab, actor, await run(lab, actor, "anthropic"), await run(lab, actor, "ollama"));
+    expect(result).toMatchObject({ conclusion: "insufficient_data", summary: { omitted_tasks: ["intern-fri"], candidate_failed_outside_count: 0, candidate_unjudged_outside_comparison: ["intern-fri"], candidate_unjudged_outside_count: 1 } });
+  });
+
+  it("et needs_human-svar som ikke ble vist deg (utelatt fra parene), gir ikke bestått; vurdert blindt blokkerer det ikke", async () => {
+    const { lab, actor } = await setup();
+    await golden(lab, actor);
+    await lab.service.createTask(actor, { task_key: "fri", category: "personality", prompt: "Skriv noe hyggelig", sensitivity: PUBLIC });
+    const shown = [...Array.from({ length: 21 }, (_, i) => `r${String(i).padStart(2, "0")}`), "sikker"];
+    const hidden = await verdict(lab, actor, await run(lab, actor, "local_llm"), await run(lab, actor, "ollama"), () => "tie", { task_keys: shown });
+    expect(hidden).toMatchObject({ conclusion: "insufficient_data", summary: { omitted_tasks: [], candidate_unjudged_outside_comparison: ["fri"], candidate_unjudged_outside_count: 1 } });
+    const judged = await verdict(lab, actor, await run(lab, actor, "local_llm"), await run(lab, actor, "ollama"));
+    expect(judged).toMatchObject({ conclusion: "pass", summary: { candidate_unjudged_outside_comparison: [], candidate_unjudged_outside_count: 0 } });
+  });
+
+  it("din egen kandidat uten deterministiske bevis: med et hull er dommen insufficient_data, ikke needs_independent_evidence", async () => {
+    const { lab, actor } = await setup();
+    for (const key of ["fri-a", "fri-b"]) await lab.service.createTask(actor, { task_key: key, category: "personality", prompt: `Skriv noe om ${key}` });
+    await lab.service.createTask(actor, { task_key: "tanke", category: "reasoning", prompt: "Tenk litt" });
+    const judge = async (selection: Record<string, unknown>) => verdict(lab, actor, await run(lab, actor, "local_llm"), await run(lab, actor, "ollama", selection), () => "tie", { candidate_author: "owner" });
+    expect(await judge({})).toMatchObject({ conclusion: "needs_independent_evidence" });
+    expect(await judge({ categories: ["personality"] })).toMatchObject({ conclusion: "insufficient_data" });
+  });
+
+  it("en vanlig oppgave revidert etter at begge kjøringene er gjort, blokkerer ikke (begge kjørte samme versjon)", async () => {
+    const { lab, actor } = await setup();
+    await golden(lab, actor);
+    const current = await run(lab, actor, "local_llm");
+    const candidate = await run(lab, actor, "ollama");
+    await lab.service.reviseTask(actor, { task_key: "r00", checks: [...SEES_ANSWER, { kind: "contains", value: "finnes ikke" }] });
+    expect(await verdict(lab, actor, current, candidate)).toMatchObject({ conclusion: "pass", summary: { shared_tasks: 22, omitted_tasks: [] } });
   });
 
   it("en revidert oppgave kandidaten består i ny versjon, sammenlignes ikke og gir derfor ikke bestått", async () => {
@@ -255,7 +316,7 @@ describe("en kjøring med hull kan aldri godkjennes", () => {
     const current = await run(lab, actor, "local_llm");
     const candidate = await run(lab, actor, "ollama");
     expect(candidate).toMatchObject({ status: "partial" });
-    expect(await verdict(lab, actor, current, candidate)).toMatchObject({ conclusion: "regression" });
+    expect(await verdict(lab, actor, current, candidate, () => "tie", { accept_incomplete: true })).toMatchObject({ conclusion: "regression" });
   });
 });
 
@@ -337,7 +398,7 @@ describe("ingenting skrives i en kjøring som står i en blind sammenligning", (
     const first = sliced(lab);
     const candidate = await first.runSuite(actor, { request_id: requestId(), provider: "ollama" });
     expect(candidate).toMatchObject({ status: "partial", stop_reason: "time_slice", tasks_done: 1 });
-    const open = () => lab.service.openComparison(actor, { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external" });
+    const open = () => lab.service.openComparison(actor, { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external", accept_incomplete: true });
     return { lab, actor, current, candidate, open };
   }
 

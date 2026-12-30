@@ -345,7 +345,7 @@ describe("eierens flyt: oppgaver -> budsjett -> kjøring -> rapport -> blind A/B
     expect((await ok("query", "get_comparison", { comparison_id: comparisonId }))["status"]).toBe("judged");
   });
 
-  it("en ufullstendig kjøring varsles i API-svaret når sammenligningen åpnes, og dommen blir aldri bestått", async () => {
+  it("en ufullstendig kjøring nektes uten accept_incomplete; med den varsles det i API-svaret, og dommen blir aldri bestått", async () => {
     const complete = await ok("mutate", "run_suite", { request_id: requestId(), provider: "local_llm" });
     local.onCall = () => {
       brake.on = true;
@@ -354,7 +354,13 @@ describe("eierens flyt: oppgaver -> budsjett -> kjøring -> rapport -> blind A/B
     local.onCall = undefined;
     brake.on = false;
     expect([complete["status"], partial["status"]]).toEqual(["completed", "partial"]);
-    const opened = await ok("mutate", "open_comparison", { current_run_id: complete["run_id"], candidate_run_id: partial["run_id"], candidate_author: "external" });
+    const ids = { current_run_id: complete["run_id"], candidate_run_id: partial["run_id"], candidate_author: "external" };
+    const comparisons = async (): Promise<number> => Number((await admin.query("SELECT count(*) AS n FROM eval_comparisons WHERE tenant_id = $1", [T])).rows[0].n);
+    const before = await comparisons();
+    const refused = await call("mutate", "open_comparison", ids);
+    expect([refused.status, refused.body["reason"]]).toEqual([403, "tool_failed:run_incomplete"]);
+    expect(await comparisons()).toBe(before);
+    const opened = await ok("mutate", "open_comparison", { ...ids, accept_incomplete: true });
     expect(opened["incomplete_runs"]).toEqual(["candidate"]);
     const comparisonId = String(opened["comparison_id"]);
     expect((await ok("query", "get_comparison", { comparison_id: comparisonId }))["incomplete_runs"]).toEqual(["candidate"]);
