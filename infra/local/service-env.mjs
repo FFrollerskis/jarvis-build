@@ -611,8 +611,9 @@ export const SERVICE_ENV = {
     // WP-EX0b (HF4 EX-0 del b): ekspertregister-CLI-en (ops/nas/expert-registry.sh) kjører her og leser flagget; det leses KUN av CLI-en (ikke api, worker eller noen annen tjeneste: ingen forbruker finnes før EX1, så de er uendret med flagget av og på). Kun eksakt
     // `true` er PÅ; usatt, tom eller `false` er AV (alle skrivende kommandoer nektes helt); ALT annet er ugyldig og nektes. Ingen hemmeligheter.
     "JARVIS_EXPERTISE",
-    // WP-EX0b del b: publisering i samme CLI verifiserer konstitusjonen ferskt (festet nøkkelfingeravtrykk og versjonsterskel, som i api/worker) og slår opp modellfeltene i eval-dossieret i samme modellkatalog. Ingen av delene er hemmeligheter.
-    "JARVIS_CONSTITUTION_PUBKEY_SHA256", "JARVIS_CONSTITUTION_MIN_VERSION", "JARVIS_MODEL_CATALOG",
+    // WP-EX0b del b: publisering i samme CLI verifiserer konstitusjonen ferskt (festet nøkkelfingeravtrykk og versjonsterskel, som i api/worker). Ingen av delene er hemmeligheter. `JARVIS_MODEL_CATALOG` videresendes IKKE hit (invarianten «migrate får ingen
+    // modellnøkler/-konfigurasjon»): CLI-en slår opp dossierets modellfelt i kodestandardens katalog.
+    "JARVIS_CONSTITUTION_PUBKEY_SHA256", "JARVIS_CONSTITUTION_MIN_VERSION",
     "JARVIS_MC_VAULT_V2", "INFISICAL_ENV"],
   voice: ["OPENAI_API_KEY", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_DEEPGRAM_LANG", "JARVIS_ELEVENLABS_API_KEY", "JARVIS_ELEVENLABS_VOICE_ID", "JARVIS_VOICE_VAD_THRESHOLD", "JARVIS_VOICE_VAD_HANGOVER_MS", "JARVIS_VOICE_PORT",
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.

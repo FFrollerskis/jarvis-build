@@ -415,7 +415,7 @@ const HINTS: Readonly<Record<string, string>> = {
   dossier_version_mismatch: "dossieret gjelder en annen versjon",
   task_content_mismatch: "innholdshashene per oppgave stemmer ikke med suitene i dossieret",
   ref_unresolvable: "en referanse i dossieret kan ikke bevises (user:-referanser må ha medlemskap i tenanten; professional: er eier-attestert; alt annet avvises)",
-  model_unregistered: "et modellfelt i dossieret står ikke i modellkatalogen",
+  model_unregistered: "et modellfelt i dossieret står ikke i modellkatalogen (CLI-en bruker kodestandardens katalog; JARVIS_MODEL_CATALOG videresendes ikke til migrate-tjenesten)",
   suite_chain_dropped: "en tidligere akseptert eval-suite mangler i dossieret",
   suite_chain_mismatch: "previous_accepted i dossieret stemmer ikke med registerets egen suite-kjede",
   suite_chain_missing: "en suite med versjon over 1 krever en akseptert forgjenger i registeret",
