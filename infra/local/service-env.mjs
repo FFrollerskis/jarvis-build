@@ -609,7 +609,7 @@ export const SERVICE_ENV = {
     // WP-MC6b: AI-grense-CLI-en (ops/nas/ai-egress.sh) kjører her; flagget leses kun for å vise modusen i `status` (registeret kan forberedes også med flagget AV). Ingen hemmeligheter.
     "JARVIS_MC_AI_EGRESS",
     // WP-EX0b (HF4 EX-0 del b): ekspertregister-CLI-en (ops/nas/expert-registry.sh) kjører her og leser flagget; det leses KUN av CLI-en (ikke api, worker eller noen annen tjeneste: ingen forbruker finnes før EX1, så de er uendret med flagget av og på). Kun eksakt
-    // `true` er PÅ; usatt, tom eller `false` er AV (alle skrivende kommandoer nektes helt); ALT annet er ugyldig og nektes. Ingen hemmeligheter.
+    // `true` er PÅ; usatt, tom eller `false` er AV (alle skrivende kommandoer unntatt `recall`, en ren innstramming, nektes helt); ALT annet er ugyldig og nektes. Ingen hemmeligheter.
     "JARVIS_EXPERTISE",
     // WP-EX0b del b: publisering i samme CLI verifiserer konstitusjonen ferskt (festet nøkkelfingeravtrykk og versjonsterskel, som i api/worker). Ingen av delene er hemmeligheter. `JARVIS_MODEL_CATALOG` videresendes IKKE hit (invarianten «migrate får ingen
     // modellnøkler/-konfigurasjon»): CLI-en slår opp dossierets modellfelt i kodestandardens katalog.
