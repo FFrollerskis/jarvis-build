@@ -27,7 +27,7 @@ export interface StartOptions {
   readonly name?: string;
   /** Start denne prosessen med en ANNEN profil enn systemets (tilbakerulling: samme database, færre flagg). Profilens faste stderr-tillatelser legges til. */
   readonly profile?: string;
-  /** Klokkeforskyvningen installeres før applikasjonen lastes, så `shiftTime` også flytter rategrensene (de fanger `Date.now` ved oppstart). */
+  /** Klokkeforskyvningen installeres før applikasjonen lastes, så `shiftTime` også flytter rategrensene (de måler med den monotone klokken, som da forskyves sammen med `Date`). */
   readonly earlyClock?: boolean;
 }
 

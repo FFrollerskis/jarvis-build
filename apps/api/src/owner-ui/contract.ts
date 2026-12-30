@@ -13,7 +13,7 @@
 export const OWNER_UI_CONTRACT_VERSION = 1;
 
 /** Flatene som finnes i koden. `JARVIS_OWNER_UI_SURFACES` kan bare navngi disse (ukjent id = ignorert og meldt i oppstartsloggen). Ingen `*`/`all`. */
-export const OWNER_UI_SURFACE_IDS = ["situations"] as const;
+export const OWNER_UI_SURFACE_IDS = ["situations", "vision", "ledger"] as const;
 export type OwnerUiSurfaceId = (typeof OWNER_UI_SURFACE_IDS)[number];
 
 /** Katalogruten (eneste NYE serverrute i UI1a). */
@@ -22,15 +22,20 @@ export const OWNER_UI_CATALOG_ENDPOINT = "/owner/surfaces";
 /**
  * Den LUKKEDE allowlisten: hver rute en flate kan kalle. Speilet i `apps/web/owner.html` (`ENDPOINT_ALLOWLIST`), låst likt av en kildetest. En flate som legger til en rute må legge den hit (og i siden) i SAMME commit.
  * UI1a: situasjonsflaten (`/situations/signals/*`, nøyaktig nøklene i rutetabellen i `situation-signal-routes.ts`).
+ * UI1b: syn (`/vision/*` i `vision-routes.ts`, uten de to ENHETSRUTENE `capture/pending` og `capture/upload`) og verktøy-ledger (`/tool-ledger/*` i `tool-ledger-routes.ts`).
  */
 export const OWNER_UI_ENDPOINTS: readonly string[] = Object.freeze([
   "/situations/signals/subscriptions/list", "/situations/signals/status", "/situations/signals/log", "/situations/signals/assessments", "/situations/signals/simulate", "/situations/signals/rule-tuning",
   "/situations/signals/subscriptions/subscribe", "/situations/signals/subscriptions/set-enabled", "/situations/signals/subscriptions/remove", "/situations/signals/quiet-bypass",
-  "/situations/signals/feedback", "/situations/signals/rule-tuning/reset"
+  "/situations/signals/feedback", "/situations/signals/rule-tuning/reset",
+  "/vision/cameras/list", "/vision/status", "/vision/last-seen", "/vision/inventory", "/vision/retention/get",
+  "/vision/cameras/register", "/vision/cameras/update", "/vision/cameras/remove", "/vision/capture/request", "/vision/retention/set",
+  "/tool-ledger/queue", "/tool-ledger/resolve"
 ]);
 
 export type OwnerUiCapabilityClass = "A" | "B" | "C" | "D";
-export type OwnerUiFieldKind = "text" | "number" | "boolean" | "enum" | "json";
+/** `string_list` = tekstfelt med verdier skilt av komma eller mellomrom (sendes som liste); `ack` = avkrysning eieren SELV må sette (aldri forhåndsutfylt, sender `true`). */
+export type OwnerUiFieldKind = "text" | "number" | "boolean" | "enum" | "json" | "string_list" | "ack";
 export type OwnerUiMode = "read" | "write";
 /** `none` = ingen bekreftelse (lesing), `dialog` = bekreftelsesdialog med merkene FØR trykk, `typed` = dialog + skrevet ressurs-/handlings-id (klasse D og ALL destruktiv endring). */
 export type OwnerUiConfirm = "none" | "dialog" | "typed";
@@ -51,11 +56,15 @@ export interface OwnerUiField {
   readonly required: boolean;
   readonly help_no?: string;
   readonly placeholder_no?: string;
-  /** text/json: høyeste lengde i tegn (serverens grense). */
+  /** text/json: høyeste lengde i tegn (serverens grense). `string_list`: høyeste lengde per verdi. */
   readonly max_length?: number;
   /** number: heltall innenfor grensene (serverens grenser). */
   readonly min?: number;
   readonly max?: number;
+  /** `string_list`: høyeste antall verdier (serverens grense). */
+  readonly max_items?: number;
+  /** number: et TOMT felt sendes som `null` (serverens eksplisitte «standard»), aldri utelatt. */
+  readonly empty_as_null?: boolean;
   readonly options?: readonly OwnerUiOption[];
   /** Avhengige valg: `field` er et annet felt i samme handling, eller `$space` (valgt rom); `map` gir valgene per verdi. En verdi uten oppføring gir ingen valg. */
   readonly options_by?: { readonly field: string; readonly map: Readonly<Record<string, readonly OwnerUiOption[]>> };
@@ -71,6 +80,8 @@ export interface OwnerUiTypedConfirm {
   readonly echo_key?: string;
   /** Feltet i handlingen hvis verdi eieren må skrive (ressurs-id). Utelatt = handlingens id. */
   readonly echo_field?: string;
+  /** Radhandling uten eget id-felt: eieren skriver disse radkolonnene satt sammen med punktum (f.eks. verktøy og handling). Kun klientside; aldri en nøkkel. */
+  readonly echo_row_columns?: readonly string[];
 }
 
 export interface OwnerUiResultColumn {
@@ -85,6 +96,10 @@ export interface OwnerUiResultSpec {
   readonly path: string;
   readonly columns?: readonly OwnerUiResultColumn[];
   readonly empty_no?: string;
+  /** Verdien på `path` er ETT objekt: vis den som en tabell med én rad (så radknapper kan bindes til den). */
+  readonly single_row?: boolean;
+  /** Punktsti til det TOTALE antallet i svaret; er det større enn antall rader, sier flaten at listen er kuttet. */
+  readonly count_path?: string;
 }
 
 export interface OwnerUiRowBinding {
@@ -94,6 +109,21 @@ export interface OwnerUiRowBinding {
   readonly map: Readonly<Record<string, string>>;
   /** Knappen vises kun på rader der `row[key] === equals` (f.eks. kun justerte regler kan tilbakestilles). Utelatt = alle rader. */
   readonly when?: { readonly key: string; readonly equals: string | number | boolean };
+  /** Radknappen åpner et skjema med feltene som IKKE står i `map` (forhåndsutfylt med `default_from_row`), i stedet for å sende direkte. */
+  readonly form?: boolean;
+  /** Sammen med `form`: bare felt eieren har ENDRET sendes (pluss feltene i `map`); ingen endring = ingen forespørsel. */
+  readonly only_changed?: boolean;
+  /**
+   * Kroppsnøkkelen tas ORDRETT fra radkolonnen. KUN `idempotency_key` (verktøy-ledgeren avgjør RADENS nøkkel), og kun for en handling som ikke lager egne nøkler (`idempotency_key: false`). Ingen andre veier kan sette denne nøkkelen.
+   */
+  readonly row_key?: { readonly body_key: "idempotency_key"; readonly column: string };
+}
+
+/** Koder i et 409 `confirmation_required`-svar (lister) vist for eieren FØR den skrevne bekreftelsen (hva blir berørt). */
+export interface OwnerUiReplyDetail {
+  readonly reply_key: string;
+  readonly label_no: string;
+  readonly values_no: Readonly<Record<string, string>>;
 }
 
 export interface OwnerSurfaceAction {
@@ -106,11 +136,11 @@ export interface OwnerSurfaceAction {
   readonly fields: readonly OwnerUiField[];
   readonly wrap: OwnerUiWrap;
   readonly mode: OwnerUiMode;
-  /** AVLEDET fra verktøydefinisjonen, aldri kopiert for hånd. */
+  /** AVLEDET fra verktøydefinisjonen, aldri kopiert for hånd. Ruter uten verktøydefinisjon (`/vision/*`, `/tool-ledger/*`) bærer klassen fra runbookens tabell, låst av test. */
   readonly capability_class: OwnerUiCapabilityClass;
-  /** AVLEDET fra rutetabellen (`access === "owner_write"`). */
+  /** AVLEDET fra rutetabellen (`access === "owner_write"`; ledger: en skriverute etter nødbremse-registeret), låst mot `route_auth` i samme register av test. */
   readonly step_up: boolean;
-  /** AVLEDET fra verktøydefinisjonen. */
+  /** AVLEDET fra verktøydefinisjonen (ruter uten verktøydefinisjon: flatens egen, strengeste vurdering). */
   readonly reversible: boolean;
   readonly rollback_no?: string;
   readonly destructive: boolean;
@@ -123,8 +153,14 @@ export interface OwnerSurfaceAction {
   readonly row_binding?: OwnerUiRowBinding;
   /** En lesehandling som viser tilstanden før/etter (avstemming etter et ukjent utfall). */
   readonly preview_action?: string;
-  /** Eierens tekst for rutens egne domenekoder ved 404 (nøkkelen er svarets `reason`, ellers `error`). Siden kjenner ingen domener selv, så uten en tekst her viser den kun koden. */
+  /** Eierens tekst for rutens egne domenekoder (nøkkelen er svarets `code`, `reason` eller `error`). Siden kjenner ingen domener selv, så uten en tekst her viser den kun koden. */
   readonly error_texts?: Readonly<Record<string, string>>;
+  /** `refused` = nødbremsen AVVISER ruten (effekt utenfor Jarvis; avledet fra nødbremse-registeret). Utelatt = bremsen stopper den ikke, og dialogen sier nettopp det. */
+  readonly under_lockdown?: "refused";
+  /** Det et 409 `confirmation_required`-svar viser eieren før den skrevne bekreftelsen. */
+  readonly confirm_details?: readonly OwnerUiReplyDetail[];
+  /** Setningen om gjentatte forsøk i «utfall ukjent»-meldingen (utelatt = standardteksten om uavklarte handlinger). */
+  readonly unknown_hint_no?: string;
 }
 
 export interface OwnerUiSection {
@@ -146,7 +182,7 @@ export interface OwnerSurface {
   readonly id: OwnerUiSurfaceId;
   readonly title_no: string;
   readonly description_no: string;
-  /** Rommene et grant kan være scopet til for denne flaten (første = standard). Rommet kommer ALLTID fra grantet, aldri fra en kropp. */
+  /** Rommene et grant kan være scopet til for denne flaten (første = standard). Rommet kommer ALLTID fra grantet, aldri fra en kropp. Tom = flaten er ikke romdelt (tenant-nivå). */
   readonly spaces: readonly OwnerUiSpace[];
   readonly sections: readonly OwnerUiSection[];
   readonly actions: readonly OwnerSurfaceAction[];

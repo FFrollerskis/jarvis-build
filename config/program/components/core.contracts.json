@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.27.0",
+    "version": "0.29.0",
     "schema_version": null,
     "files": [
       "packages/contracts/src/approval-v2.ts",
@@ -55,8 +55,8 @@
       "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:337c6f3916e51eeada977e58ac46c5c0deabcec78b4aae15c8f14035c1606b37",
-    "changed_at": "2026-12-28T18:39:20.261Z"
+    "fingerprint": "sha256:9715fbedc753f0063fb7d2cdafd88d205fe16cb00a0b8e58f5619c976a5097ff",
+    "changed_at": "2026-12-30T20:59:12.036Z"
   },
   "code_paths": [
     "packages/contracts"
@@ -90,6 +90,7 @@
     "0.24.0: AI-grensens typer eksporteres fra pakken, og svaret på taleautorisasjonen kan bære grensens avgjørelse (WP-MC6b).",
     "0.25.0: org-runtimens portkoder og revisjonstype (WP-MC9 del b) er flettet inn sammen med AI-grensens typer.",
     "0.26.0: step-up-bindingen fikk en syvende flagg-gruppe for eierens betalingsflyt (WP-WIRE-FIN); ingen eksisterende grupper er endret.",
-    "0.27.0: typer og avslagskoder for samlet utbetalingsgrense i finance-org (WP-SECFIX28); ingen eksisterende typer er endret."
+    "0.27.0: typer og avslagskoder for samlet utbetalingsgrense i finance-org (WP-SECFIX28); ingen eksisterende typer er endret.",
+    "0.29.0: pakken eksporterer feilfingeravtrykkenes typer (WP-DX3a); ingen eksisterende typer er endret."
   ]
 }

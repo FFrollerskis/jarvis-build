@@ -89,6 +89,8 @@ export interface ControlCenterWiring {
   /** Miljøet sentrene leser konfigurasjon fra (injiserbart for tester). Verdier av hemmelige variabler leses ALDRI - kun om de er satt. */
   env: Readonly<Record<string, string | undefined>>;
   now?: () => Date;
+  /** WP-AUTONOMY1: `true` når `JARVIS_CONTROL_AUTONOMY_GRANT` er effektiv (portstyrt miljø) - gir «Gjenopprett autonomi» i Autoritet-senteret. */
+  autonomyRestore?: boolean;
   /** Integration Center: den ene ToolGateway-instansen (presence, helse, verktøyregister) og eier-kontrollene (frosset/tilbakekalt). Uten disse registreres ikke senteret (det står da som «ikke koblet inn»). */
   toolGateway?: IntegrationCenterDeps["toolGateway"] & AuthorityCenterDeps["toolGateway"];
   ownerControls?: IntegrationCenterDeps["ownerControls"];
@@ -199,7 +201,9 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
       ...(wiring.infraGate ? { infraGate: wiring.infraGate } : {}),
       ...(wiring.policyAudit ? { policyAudit: wiring.policyAudit } : {}),
       // WP-H2: per-binding tilbakekall-knapp i Autoritet-senteret - kun med JARVIS_CONTROL_AUTONOMY_REVOKE=on (uten flagg er senteret uendret fra H0).
-      ...(flagOn(wiring.env, CONTROL_FEATURE_FLAGS.autonomyRevoke) ? { autonomyRevoke: true } : {})
+      ...(flagOn(wiring.env, CONTROL_FEATURE_FLAGS.autonomyRevoke) ? { autonomyRevoke: true } : {}),
+      // WP-AUTONOMY1: «Gjenopprett autonomi» - kun når grant-verktøyene faktisk er registrert (`main.ts` avgjør det fra den portstyrte miljø-kopien; `env` her er den RÅ kopien og brukes aldri til det).
+      ...(wiring.autonomyRestore === true && flagOn(wiring.env, CONTROL_FEATURE_FLAGS.autonomyRevoke) ? { autonomyRestore: true } : {})
     }));
   }
   // WP-H1: Finans, Minne og Agenter - hver bak sitt flagg (AV som standard), kun lesing av eksisterende tabeller. Uten verktøyregisteret (risikoklasse for knappene) registreres ikke Finans/Agenter.

@@ -49,8 +49,9 @@ function productionDefinitions(options: Parameters<typeof executiveToolDefinitio
   });
 }
 const defsOff = productionDefinitions();
-// WP-B3 (D-475, EV-23): `evolutionApproval` er den tredje flaggstyrte executive-handlingen (egen testfil: wpb3-evolution-approval-tools.test.ts); her slås den på så mutasjonslisten (13 + 3) kan låses i sin helhet.
-const defsOn = productionDefinitions({ goldenSuite: true, autonomyRevoke: true, evolutionApproval: true, deviceTrust: true });
+// WP-B3 (D-475, EV-23): `evolutionApproval` er den tredje flaggstyrte executive-handlingen (egen testfil: wpb3-evolution-approval-tools.test.ts); her slås den på så mutasjonslisten (13 + 6) kan låses i sin helhet.
+// WP-AUTONOMY1 (D-41) la til `set_autonomy_binding` og `restore_autonomy_binding` (flagget `autonomyGrant`).
+const defsOn = productionDefinitions({ goldenSuite: true, autonomyRevoke: true, autonomyGrant: true, evolutionApproval: true, deviceTrust: true });
 const find = (list: ToolDefinition[], action: string): ToolDefinition | undefined => list.find((d) => d.tool_id === "executive" && d.action === action);
 
 /** `registry: null` = ingen register i tjenesten (fail-closed-sjekken); utelatt = eier-registeret. (`undefined` ville falt tilbake til standardverdien.) */
@@ -105,9 +106,9 @@ describe("manifest og modellflate for de fire nye", () => {
     }
   });
 
-  it("de to flaggstyrte handlingene står på INGEN modellflate og ikke i noe nivå", () => {
+  it("de flaggstyrte handlingene står på INGEN modellflate og ikke i noe nivå", () => {
     const manifest = buildToolManifest(defsOn);
-    for (const a of ["run_golden_suite", "revoke_autonomy_binding"]) {
+    for (const a of ["run_golden_suite", "revoke_autonomy_binding", "set_autonomy_binding", "restore_autonomy_binding"]) {
       expect(manifest.get(keyOf(a))?.surfaces, a).toEqual([]);
       for (const tier of [CHAT_READ_TIER, MODEL_SURFACE_ALLOWLIST, CHAT_ACT_TIER, CHAT_DELEGATE_TIER]) expect(tier.some((g) => `${g.tool_id}.${g.action}` === keyOf(a)), a).toBe(false);
       for (const surface of Object.keys(SURFACE_TOOL_GRANTS) as Array<keyof typeof SURFACE_TOOL_GRANTS>) expect(SURFACE_TOOL_GRANTS[surface].some((g) => `${g.tool_id}.${g.action}` === keyOf(a)), `${surface}/${a}`).toBe(false);
@@ -164,7 +165,7 @@ describe("utvalg per melding", () => {
   });
 });
 
-describe("de to flaggstyrte executive-handlingene: finnes kun med flagg", () => {
+describe("de flaggstyrte executive-handlingene: finnes kun med flagg", () => {
   it("AV (standard): verken `run_golden_suite` eller `revoke_autonomy_binding` er registrert - H0/H1-verktøylisten er uendret", () => {
     for (const list of [defsOff, withRegistry(), withRegistry({})]) {
       expect(find(list, "run_golden_suite")).toBeUndefined();
@@ -181,6 +182,36 @@ describe("de to flaggstyrte executive-handlingene: finnes kun med flagg", () => 
     const revoke = withRegistry({ autonomyRevoke: true });
     expect(find(revoke, "revoke_autonomy_binding")).toBeDefined();
     expect(find(revoke, "run_golden_suite")).toBeUndefined();
+  });
+
+  it("autonomiGrant (D-41): opprett og gjenopprett finnes kun med flagget, er klasse C, effekt control med step-up, kun eier fra en skriftlig eierflate; skjemaet har ingen identitetsfelt", () => {
+    for (const list of [defsOff, withRegistry(), withRegistry({ autonomyRevoke: true })]) {
+      expect(find(list, "set_autonomy_binding")).toBeUndefined();
+      expect(find(list, "restore_autonomy_binding")).toBeUndefined();
+    }
+    const on = withRegistry({ autonomyRevoke: true, autonomyGrant: true });
+    for (const a of ["set_autonomy_binding", "restore_autonomy_binding"]) {
+      const def = find(on, a)!;
+      expect(def, a).toMatchObject({ capability_class: "C", step_up_required: true, owner_only: true, rate_limit_per_minute: 10 });
+      expect(inferEffect("executive", a), a).toBe("control");
+      expect(scopeFieldsOf(def), a).toEqual([]);
+      expect(def.parameterAuthorizer?.({ domain: "d" }, owner), a).toEqual({ allowed: true, reason: "owner" });
+      for (const channel of ["voice", "telegram", "watch", "system", "slack"] as const) {
+        expect(def.parameterAuthorizer?.({ domain: "d" }, { ...owner, channel }), `${a}/${channel}`).toEqual({ allowed: false, reason: `written_surface_required:channel_${channel}_not_allowed` });
+      }
+      expect(def.parameterAuthorizer?.({ domain: "d" }, { ...owner, delegation_id: "deleg-1" }), a).toMatchObject({ allowed: false });
+      expect(def.parameterAuthorizer?.({ domain: "d" }, { ...owner, person_id: "person-member" }), a).toMatchObject({ allowed: false, reason: "control_center_owner_only" });
+    }
+    const set = find(on, "set_autonomy_binding")!;
+    const parse = (p: Record<string, unknown>) => set.input_schema.safeParse(p).success;
+    expect(parse({ domain: "pipeline", tool_id: "business", action: "create_followup", parameters: { a: 1 }, enabled: false, max_acts_per_day: 5, expires_at: "2030-01-01T00:00:00Z", rule: "r", category: "c" })).toBe(true);
+    expect(parse({ domain: "pipeline", tool_id: "business", action: "create_followup" })).toBe(true);
+    for (const bad of [{}, { domain: "p", action: "a" }, { domain: "", tool_id: "t", action: "a" }, { domain: "p", tool_id: "t", action: "a", tenant_id: "andre" }, { domain: "p", tool_id: "t", action: "a", actor_person_id: "x" }, { domain: "p", tool_id: "t", action: "a", memory_space: "business" }, { domain: "p", tool_id: "t", action: "a", max_acts_per_day: 0 }, { domain: "p", tool_id: "t", action: "a", max_acts_per_day: 501 }]) {
+      expect(parse(bad), JSON.stringify(bad)).toBe(false);
+    }
+    const back = find(on, "restore_autonomy_binding")!;
+    expect(back.input_schema.safeParse({ domain: "pipeline" }).success).toBe(true);
+    for (const bad of [{}, { domain: "p", scope_key: "*" }, { domain: "p", tenant_id: "andre" }]) expect(back.input_schema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
   });
 
   it("run_golden_suite: klasse A, effekt read, parameterløst strengt skjema, 6 kall/min, uten identitetsfelt", () => {
@@ -232,15 +263,15 @@ describe("de to flaggstyrte executive-handlingene: finnes kun med flagg", () => 
 });
 
 describe("kontrakten: ruten, allowlisten og step-up", () => {
-  it("de flaggstyrte handlingene står i den FLAGGSTYRTE listen (ikke i main sin allowliste på 13), og kontraktens allowlist speiler rutens kjente navn NØYAKTIG (13 + 4 = 17; WP-B3 la til `record_evolution_decision`, WP-MC4a `revoke_all_devices`)", () => {
+  it("de flaggstyrte handlingene står i den FLAGGSTYRTE listen (ikke i main sin allowliste på 13), og kontraktens allowlist speiler rutens kjente navn NØYAKTIG (13 + 6 = 19; WP-B3 la til `record_evolution_decision`, WP-MC4a `revoke_all_devices`, WP-AUTONOMY1 opprett/gjenopprett av autonomi-binding)", () => {
     expect(EXECUTIVE_MUTATE_ACTIONS).toHaveLength(13);
-    expect([...EXECUTIVE_MUTATE_FLAGGED_ACTIONS].sort()).toEqual(["record_evolution_decision", "revoke_all_devices", "revoke_autonomy_binding", "run_golden_suite"]);
+    expect([...EXECUTIVE_MUTATE_FLAGGED_ACTIONS].sort()).toEqual(["record_evolution_decision", "restore_autonomy_binding", "revoke_all_devices", "revoke_autonomy_binding", "run_golden_suite", "set_autonomy_binding"]);
     expect([...EXECUTIVE_MUTATE_ACTIONS, ...EXECUTIVE_MUTATE_FLAGGED_ACTIONS].sort()).toEqual([...(CONTROL_ACTION_ALLOWED["/executive/mutate"] ?? [])].sort());
     for (const a of EXECUTIVE_MUTATE_FLAGGED_ACTIONS) expect(EXECUTIVE_MUTATE_ACTIONS as readonly string[]).not.toContain(a);
   });
 
-  it("begge KREVER step-up (signert enhet fra en eier-kanal): ikke unntatt, og passiv/Telegram/tale nektes av ruten", () => {
-    for (const a of ["revoke_autonomy_binding", "run_golden_suite"]) {
+  it("alle KREVER step-up (signert enhet fra en eier-kanal): ikke unntatt, og passiv/Telegram/tale nektes av ruten", () => {
+    for (const a of ["revoke_autonomy_binding", "run_golden_suite", "set_autonomy_binding", "restore_autonomy_binding"]) {
       expect(STEP_UP_EXEMPT_ACTIONS.has(a), a).toBe(false);
       expect(actionRequiresStepUp(a), a).toBe(true);
       expect(stepUpDenial({ auth_strength: "signed", channel: "web" }, a), a).toBeUndefined();

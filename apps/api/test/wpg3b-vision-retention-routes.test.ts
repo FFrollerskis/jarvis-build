@@ -410,10 +410,18 @@ describe("aldri et modellverktøy: eier-ruten er eneste vei til skriving av vind
     expect(all.length).toBeGreaterThan(300); // skanningen er ikke tom
     expect(all.filter((f) => f.code.includes("applyRetentionPolicy")).map((f) => f.file).sort()).toEqual(["apps/api/src/vision-routes.ts", "modules/vision/src/service.ts"]);
     expect(all.filter((f) => f.code.includes("vision.retention_set")).map((f) => f.file)).toEqual(["modules/vision/src/service.ts"]);
-    expect(all.filter((f) => /\/vision\/retention\//.test(f.code)).map((f) => f.file)).toEqual(["apps/api/src/vision-routes.ts"]);
+    // WP-UI1b: eierflatens webside er en KLIENT av eier-rutene (grant, eier, step-up håndheves i ruten), aldri en ny skriver og aldri et modellverktøy: kontraktens lukkede endepunktliste nevner stiene, og synflatens KATALOG (ren beskrivelse,
+    // `owner-ui/surfaces/vision.ts`) navngir handlingene. Kun disse to filene er unntatt, og katalogfilen er låst under til ikke å kunne kalle tjenesten, databasen eller HTTP.
+    const OWNER_UI_PATH_LIST = "apps/api/src/owner-ui/contract.ts";
+    const OWNER_UI_VISION_CATALOG = "apps/api/src/owner-ui/surfaces/vision.ts";
+    expect(all.filter((f) => /\/vision\/retention\//.test(f.code)).map((f) => f.file).sort()).toEqual([OWNER_UI_PATH_LIST, "apps/api/src/vision-routes.ts"]);
     expect(all.filter((f) => /setRetentionPolicy\(/.test(f.code) && /tool|intent|transport/i.test(f.file)).map((f) => f.file)).toEqual([]);
     // ingen modellvendt verktøydefinisjon nevner retensjonsruten eller de to tjenestemetodene
-    expect(all.filter((f) => /(tool|intent|surface|capabilit)/i.test(f.file) && /(retention_set|retention_get|applyRetentionPolicy|getRetentionView)/.test(f.code)).map((f) => f.file)).toEqual([]);
+    expect(all.filter((f) => /(tool|intent|surface|capabilit)/i.test(f.file) && /(retention_set|retention_get|applyRetentionPolicy|getRetentionView)/.test(f.code)).map((f) => f.file)).toEqual([OWNER_UI_VISION_CATALOG]);
+    const catalog = all.find((f) => f.file === OWNER_UI_VISION_CATALOG)?.code ?? "";
+    expect(catalog.length).toBeGreaterThan(1000);
+    expect(catalog).not.toMatch(/applyRetentionPolicy|getRetentionView|fetch\(|\.query\(|\bpool\b|VisionService\b|handleVisionRoute|\.gateway\b|ToolGateway/);
+    expect(catalog.match(/^import [^;]*?from "[^"]+";/gms)?.map((line) => /from "([^"]+)"/.exec(line)?.[1]).sort()).toEqual(["../../control-center/shared.ts", "../../vision-routes.ts", "../contract.ts", "./common.ts", "@jarvis/contracts", "@jarvis/vision"]);
   });
 
   it("den gamle `setRetentionPolicy` er merket `@internal` (omgår advisory-lås, typet bekreftelse, grenser og revisjon), og INGEN produksjonskode som bruker `@jarvis/vision` kaller den - `applyRetentionPolicy` via eier-ruten er eneste vei", () => {

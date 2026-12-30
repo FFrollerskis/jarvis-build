@@ -11,6 +11,7 @@ import { OpenLoopService } from "@jarvis/business";
 import { CardService } from "../src/card-service.ts";
 import type { WallesterCredentials, WallesterCredentialsProvider } from "../src/card-service.ts";
 import { FinanceService } from "../src/service.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 import { CardInvalidStateError, CardNotSubmittedError, WallesterCredentialsUnavailableError } from "../src/card-types.ts";
 import { FinanceKillSwitchActiveError, InvalidWebhookSignatureError } from "../src/types.ts";
 import {
@@ -150,6 +151,7 @@ beforeAll(async () => {
     `INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT_A}', 'Wall Svc A', 'business'), ('${TENANT_B}', 'Wall Svc B', 'business')`
   );
   await adminPool.query(`INSERT INTO people (person_id, display_name) VALUES ('person-wall-owner', 'Owner Wall')`);
+  await seedPayoutCaps(adminPool, [TENANT_A, TENANT_B], ["EUR"]); // WP-SECFIX34: kortets rammer er eksponering mot den samlede utbetalingsgrensen
   appPool = createPool({ host: "127.0.0.1", port: PORT, database: "jarvis_test", user: "jarvis_wall_svc_test", password: "pw2" });
 }, 240_000);
 
@@ -165,7 +167,7 @@ beforeEach(async () => {
   // Rekkefølge: barn-FK før forelder.
   for (const table of [
     "business_open_loops", "wallester_webhook_events", "card_transactions", "card_authorizations",
-    "card_events", "card_spend_policies", "provider_cards", "finance_recurring_commitments", "finance_kill_switch"
+    "card_events", "card_spend_policies", "provider_cards", "finance_recurring_commitments", "finance_kill_switch", "finance_payout_cap_reservations"
   ]) {
     await adminPool.query(`DELETE FROM ${table}`);
   }
@@ -181,7 +183,7 @@ function freshServices(withCredentials = true): void {
 
 async function activeCard(input: Partial<Parameters<CardService["createCard"]>[2]> = {}): Promise<{ card_id: string; provider_card_id: string }> {
   const draft = await cards.createCard(TENANT_A, "business", {
-    idempotency_key: `card-idem-${randomUUID()}`, name: "Testkort", purpose: "Test", card_type: "virtual", currency: "EUR", ...input
+    idempotency_key: `card-idem-${randomUUID()}`, name: "Testkort", purpose: "Test", card_type: "virtual", currency: "EUR", requested_monthly_limit_ore: 5_000_000, ...input
   });
   const submitted = await cards.submitCard(TENANT_A, "business", draft.card_id);
   return { card_id: submitted.card_id, provider_card_id: submitted.provider_card_id! };
@@ -198,7 +200,7 @@ async function activeCard(input: Partial<Parameters<CardService["createCard"]>[2
  */
 async function pendingCard(input: Partial<Parameters<CardService["createCard"]>[2]> = {}): Promise<{ card_id: string; provider_card_id: string }> {
   const draft = await cards.createCard(TENANT_A, "business", {
-    idempotency_key: `card-idem-${randomUUID()}`, name: "Testkort", purpose: "Test", card_type: "physical", currency: "EUR", ...input
+    idempotency_key: `card-idem-${randomUUID()}`, name: "Testkort", purpose: "Test", card_type: "physical", currency: "EUR", requested_monthly_limit_ore: 5_000_000, ...input
   });
   const previousOnCreateCard = gateway.onCreateCard;
   gateway.onCreateCard = async () => ({
@@ -257,7 +259,7 @@ describe("A: kortopprettelse + idempotens", () => {
   it("entydig avvist provider-feil (4xx) UNDER innsending etterlater kortet i draft - korrigert retry er trygg", async () => {
     // WP-FIN2 (D-486, K8): en 5xx/tidsavbrudd er UKJENT utfall (flagg + blokkert retry, se fin2-card-submit-reservation.test.ts); kun en entydig avvisning (4xx) kan prøves på nytt.
     freshServices();
-    const draft = await cards.createCard(TENANT_A, "business", { idempotency_key: `card-idem-${randomUUID()}`, name: "K", purpose: "P", card_type: "virtual" });
+    const draft = await cards.createCard(TENANT_A, "business", { idempotency_key: `card-idem-${randomUUID()}`, name: "K", purpose: "P", card_type: "virtual", requested_monthly_limit_ore: 5_000_000 });
     gateway.onCreateCard = async () => {
       throw new WallesterApiError("wallester_api_failed_422:ugyldig", 422, false);
     };
@@ -271,7 +273,7 @@ describe("A: kortopprettelse + idempotens", () => {
 
   it("finans-nødbryteren blokkerer provider-innsending av nytt kort (spend-muliggjørende)", async () => {
     freshServices();
-    const draft = await cards.createCard(TENANT_A, "business", { idempotency_key: `card-idem-${randomUUID()}`, name: "K", purpose: "P", card_type: "virtual" });
+    const draft = await cards.createCard(TENANT_A, "business", { idempotency_key: `card-idem-${randomUUID()}`, name: "K", purpose: "P", card_type: "virtual", requested_monthly_limit_ore: 5_000_000 });
     await finance.enableKillSwitch(TENANT_A, "person-wall-owner", "test");
     await expect(cards.submitCard(TENANT_A, "business", draft.card_id)).rejects.toThrow(FinanceKillSwitchActiveError);
     expect(gateway.createCalls).toHaveLength(0);
@@ -279,7 +281,7 @@ describe("A: kortopprettelse + idempotens", () => {
 
   it("credential_unavailable fail-closed uten Wallester-credentials", async () => {
     freshServices(false);
-    const draft = await cards.createCard(TENANT_A, "business", { idempotency_key: `card-idem-${randomUUID()}`, name: "K", purpose: "P", card_type: "virtual" });
+    const draft = await cards.createCard(TENANT_A, "business", { idempotency_key: `card-idem-${randomUUID()}`, name: "K", purpose: "P", card_type: "virtual", requested_monthly_limit_ore: 5_000_000 });
     await expect(cards.submitCard(TENANT_A, "business", draft.card_id)).rejects.toThrow(WallesterCredentialsUnavailableError);
   });
 
@@ -450,7 +452,8 @@ describe("C: programmerbare spend-kontroller (ønsket vs provider-anvendt)", () 
     const after = await cards.getSpendPolicy(TENANT_A, "business", card_id);
     expect(after?.sync_state).toBe("rejected");
     expect(after?.applied_daily_limit_ore).toBe(100_000); // uendret provider-sannhet.
-    expect(after?.requested_daily_limit_ore).toBe(200_000); // ærlig requested-vs-applied-avvik.
+    // WP-SECFIX34 (D-497): et avslått løft blir ikke liggende i ønsket policy (det ble sendt på nytt av neste endring); avvisningen vises som `rejected` og i hendelsesloggen.
+    expect(after?.requested_daily_limit_ore).toBe(100_000);
   });
 
   it("UA-6 closeout (D-115): en avvist grenseendring flagger kortet CARD_SPEND_POLICY_REJECTED - overflates av card_anomaly_attention, IKKE lenger kun synlig i card_events", async () => {

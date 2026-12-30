@@ -14,6 +14,7 @@ import { rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_DATABASES, runBackup } from "./lib/backup.mjs";
+import { catalogEnabled } from "./lib/env.mjs";
 import { backupAgeHours, pruneBackupSets, runRestoreVerify } from "./lib/restore-verify.mjs";
 import { makeRunner } from "./lib/runner.mjs";
 
@@ -49,7 +50,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       databases: flags.databases ? String(flags.databases).split(",") : DEFAULT_DATABASES,
       outDir: resolve(flags.out),
       recipient: env.JARVIS_BACKUP_AGE_RECIPIENT,
-      log
+      log,
+      // OPS2b A1: valgfritt `schema_head` i manifestet (kun med katalogflagget PÅ; uten det er manifestet uendret).
+      recordSchemaHead: catalogEnabled(env)
     });
     let pruned = [];
     if (flags["retain-days"]) pruned = pruneBackupSets(resolve(flags.out), Number(flags["retain-days"]), new Date(), (d) => rmSync(d, { recursive: true, force: true }));

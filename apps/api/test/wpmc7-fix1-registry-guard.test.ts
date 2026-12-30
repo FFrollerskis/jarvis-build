@@ -149,7 +149,8 @@ const BRAKE_REASON = {
   task_cancel: "avbryter én bakgrunnsjobb eller agent (eier-kun via verktøydefinisjonens parameterAuthorizer, step-up-unntatt, ingen frigjøring); stopper én jobb, ikke Jarvis' tilgang eller autoritet. MULIG UTVIDELSE (forslag til lead): vurder den som containment",
   card_close: "lukker ÉT kort permanent hos kortleverandøren (klasse C, irreversibelt, historikken bevares): ikke en bremse, for den reversible kortbremsen er `freeze_card` med `unfreeze_card` (begge brytere); en irreversibel lukking skal følge policyens klasse C-regler, ikke hoppe over dem som en bryter",
   situation_config: "konfigurasjon av situasjonsmotoren (fjerner ett hendelsesabonnement eller tilbakestiller én regel til standardterskel; situasjoner og logg består): verken en bremse på autonomien eller en frigjøring av en stengt bryter; pause og tilbakekall av autonomi-bindinger er bryterne",
-  productivity: "fullfører eller arkiverer ett element i eierens oppgave- eller tavleverktøy hos en ekstern leverandør (klasse B, vanlig produktivitetshandling som kan åpnes igjen hos leverandøren): ingen bremse på Jarvis' tilgang eller autoritet"
+  productivity: "fullfører eller arkiverer ett element i eierens oppgave- eller tavleverktøy hos en ekstern leverandør (klasse B, vanlig produktivitetshandling som kan åpnes igjen hos leverandøren): ingen bremse på Jarvis' tilgang eller autoritet",
+  capability_grant: "gir Jarvis MER autonomi (eierens gjenoppretting av en tilbakekalt autonomi-binding, WP-AUTONOMY1): en innvilgelse skal følge ALLE policyens klasseregler og aldri hoppe over dem som en bryter; et nektet kall lar systemet stå trygt uten autonomi (ingen låsesituasjon)"
 } as const;
 type BrakeReason = keyof typeof BRAKE_REASON;
 
@@ -172,7 +173,9 @@ const BRAKE_NAME_EXCEPTIONS: Readonly<Record<string, BrakeReason>> = Object.free
   "growth_googleads:remove_campaign": "ads", "growth_googleads:remove_keyword": "ads", "growth_searchconsole:remove_sitemap": "ads",
   "finance_wallester:close_card": "card_close",
   "situations:remove_subscription": "situation_config", "situations:reset_rule_tuning": "situation_config",
-  "todoist:close_task": "productivity", "trello:close_card": "productivity"
+  "todoist:close_task": "productivity", "trello:close_card": "productivity",
+  // WP-AUTONOMY1: gjenoppretting av autonomi (frigjøring av tilbakekallet) holdes BEVISST utenfor bryterne (strengeste regel)
+  "executive:restore_autonomy_binding": "capability_grant", "situations:restore_autonomy_policy": "capability_grant"
 });
 
 interface TripDef { readonly tool_id: string; readonly action: string; readonly capability_class: string }
@@ -209,9 +212,9 @@ describe("C (fiks-runde 2, dB-L2): hver registrert handling med brems- eller fri
     expect(result.unclassified, "klassifiser disse: en bryter i `SAFETY_SWITCH_ACTIONS` eller et begrunnet unntak her").toEqual([]);
     expect(result.both, "et unntak kan ikke også være en bryter").toEqual([]);
     expect(result.dead, "et unntak som ikke lenger treffer skal fjernes").toEqual([]);
-    // 43 unntak (31 + de tolv fra fiks-runde 3) + de 30 registerbaserte klasse B-D-bryterne (alle har bremse- eller frigjøringsnavn; de fire lesingene er klasse A og vurderes ikke) = 73 sjekkede handlinger
-    expect(Object.keys(BRAKE_NAME_EXCEPTIONS)).toHaveLength(43);
-    expect(result.checked).toBe(73);
+    // 45 unntak (31 + de tolv fra fiks-runde 3 + de to gjenopprettingene fra WP-AUTONOMY1) + de 30 registerbaserte klasse B-D-bryterne (alle har bremse- eller frigjøringsnavn; de fire lesingene er klasse A og vurderes ikke) = 75 sjekkede handlinger
+    expect(Object.keys(BRAKE_NAME_EXCEPTIONS)).toHaveLength(45);
+    expect(result.checked).toBe(75);
     for (const reason of Object.values(BRAKE_REASON)) expect(reason.length).toBeGreaterThan(80);
     for (const category of new Set(Object.values(BRAKE_NAME_EXCEPTIONS))) expect(Object.hasOwn(BRAKE_REASON, category), category).toBe(true);
     // hver kategori er brukt (ingen ubrukt begrunnelse)
@@ -390,6 +393,8 @@ const SWITCH_TOOL_OWNER: Readonly<Record<string, string>> = Object.freeze({
 
 /** Begrunnede unntak: nøstede kall i pakkene over som verken er en bryter eller en klasse A-lesing. Hver rad forklarer hvorfor en bryter aldri gjøres strengere enn v1 av det. */
 const NESTED_EXCEPTIONS: Readonly<Record<string, string>> = Object.freeze({
+  "modules/executive/src/service.ts#situations:set_autonomy_policy": "gjennomslaget bak `executive:set_autonomy_binding` (eierens INNVILGELSE av autonomi, klasse C): den ytre handlingen er ingen bryter, så det nøstede kallet kan ikke gjøre en bryter strengere enn v1; en innvilgelse skal følge alle policyreglene",
+  "modules/executive/src/service.ts#situations:restore_autonomy_policy": "gjennomslaget bak `executive:restore_autonomy_binding` (gjenoppretting av et tilbakekall, klasse C): den ytre handlingen er med vilje ingen bryter (se `capability_grant`), så det nøstede kallet følger de vanlige policyreglene",
   "modules/executive/src/service.ts#situations:resolve": "gjennomslaget bak `executive:resolve_situation` (klasse B, en vanlig handling som lukker en situasjon; step-up-unntatt men IKKE en bryter): den ytre handlingen er ingen bryter, så det nøstede kallet kan ikke gjøre en bryter strengere enn v1",
   "modules/executive/src/service.ts#toolId:action": "hjelperen `requireData` har ingen egne navn (de kommer fra parameterne); alle kallestedene har bokstavelige verktøy og handling og skannes som `requireData`-kall (klasse A-lesinger)",
   "modules/owner-controls/src/transport.ts#definition.live_test.tool_id:definition.live_test.action": "`owner_controls:test_connector` (klasse A, step-up-unntatt men IKKE en bryter) kjører connectorens egen registrerte lese-probe; kallet nøstes aldri fra en bryter",
@@ -441,10 +446,10 @@ describe("E (fiks-runde 3, dB2-1): kjedevakt: hvert nøstet verktøykall i pakke
     expect(result.unregistered, "et nøstet kall til et verktøy som ikke finnes i registeret").toEqual([]);
     expect(result.dead, "et unntak som ikke lenger treffer skal fjernes").toEqual([]);
     for (const [id, why] of Object.entries(NESTED_EXCEPTIONS)) expect(why.length, id).toBeGreaterThan(80);
-    expect(Object.keys(NESTED_EXCEPTIONS)).toHaveLength(6);
+    expect(Object.keys(NESTED_EXCEPTIONS)).toHaveLength(8);
   });
 
-  it("det vakten FANT (pinnet): seksten nøstede bryterkall og tre klasse A-lesinger i `executive/service.ts`, seks unntak (alle utenfor bryter-gjennomslagene); `situations:clear_autonomy_policy` er blant bryterne", () => {
+  it("det vakten FANT (pinnet): seksten nøstede bryterkall og tre klasse A-lesinger i `executive/service.ts`, åtte unntak (alle utenfor bryter-gjennomslagene); `situations:clear_autonomy_policy` er blant bryterne", () => {
     const result = classifyNestedCalls(real.calls, realRules);
     expect(result.switches).toEqual([...PASS_THROUGH_SWITCHES].sort());
     expect(result.switches).toHaveLength(16);
@@ -465,9 +470,9 @@ describe("E (fiks-runde 3, dB2-1): kjedevakt: hvert nøstet verktøykall i pakke
     const service = real.sources.find((s) => s.file === "modules/executive/src/service.ts")?.text ?? "";
     const needle = 'action: "clear_autonomy_policy"';
     expect(service.split(needle)).toHaveLength(2);
-    const changed = scanNestedCalls("modules/executive/src/service.ts", service.replace(needle, 'action: "set_autonomy_policy"'));
+    const changed = scanNestedCalls("modules/executive/src/service.ts", service.replace(needle, 'action: "set_notification_policy"'));
     const result = classifyNestedCalls(changed.calls, realRules);
-    expect(result.unclassified).toEqual(["modules/executive/src/service.ts#situations:set_autonomy_policy"]);
+    expect(result.unclassified).toEqual(["modules/executive/src/service.ts#situations:set_notification_policy"]);
     // og en handling som ikke finnes i registeret
     const typo = scanNestedCalls("modules/executive/src/service.ts", service.replace(needle, 'action: "clear_autonomy_policyy"'));
     expect(classifyNestedCalls(typo.calls, realRules).unregistered).toEqual(["modules/executive/src/service.ts#situations:clear_autonomy_policyy"]);

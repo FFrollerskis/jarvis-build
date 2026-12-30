@@ -35,12 +35,12 @@ export interface ToolLedgerRouteHelpers {
   requestId(): string;
 }
 
-interface RouteSpec {
+export interface RouteSpec {
   action: string;
   keys: readonly string[];
 }
 
-const ROUTES: Readonly<Record<string, RouteSpec>> = {
+export const ROUTES: Readonly<Record<string, RouteSpec>> = {
   "/tool-ledger/queue": { action: "ledger_queue", keys: ["limit"] },
   "/tool-ledger/resolve": { action: "ledger_resolve", keys: ["idempotency_key", "resolution", "provider_checked", "note"] }
 };

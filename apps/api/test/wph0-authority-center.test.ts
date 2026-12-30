@@ -178,7 +178,7 @@ describe("seksjonene og eier-/delegert autoritet", () => {
     expect(physical.status).toBe("WARN");
     expect(physical.detail_no).toContain("fysisk/kritisk handling");
     expect(physical.facts).toMatchObject({ not_bindable: "physical_action_not_bindable" });
-    const scoped = item(r, "autonomy", "business:finance:rule:home_assistant:water_leak");
+    const scoped = item(r, "autonomy", "scoped:business:rule:home_assistant:water_leak:finance");
     expect(scoped.status).toBe("OK");
     expect(scoped.detail_no).toContain("gjelder KUN skopet rule:home_assistant:water_leak");
     expect(scoped.facts).toMatchObject({ scope: "rule:home_assistant:water_leak" });
@@ -234,10 +234,22 @@ describe("seksjonene og eier-/delegert autoritet", () => {
     expect(item(r, "autonomy", "personal:finance").facts).not.toHaveProperty("bindings_in_domain");
     // en RENT smal rad (ingen bred) har nå også en knapp, festet til den smale raden som finnes
     const vision = r.actions.find((a) => a.id === "authority.revoke_autonomy:personal:vision")!;
-    expect(vision.item_id).toBe("personal:vision:rule:vision:motion_detected");
+    expect(vision.item_id).toBe("scoped:personal:rule:vision:motion_detected:vision");
     expect(vision.description_no).toContain("rule:vision:motion_detected");
     // uten tilbakekall-flagget finnes ingen knapp (som H0)
     expect((await build({ policies }).run()).actions.some((a) => a.id.startsWith("authority.revoke_autonomy:"))).toBe(false);
+  });
+
+  it("et domenenavn med `:` som ligner en skopet rad-id velter aldri senteret: radene får hver sin id og knappene (også kill switch) står", async () => {
+    const lookalike = "home:rule:home_assistant:water_leak";
+    const row = (domain: string, scope_key: string) => ({ memory_space_id: "personal", domain, scope_key, tool_id: "telegram", action: "notify", enabled: true, updated_at: ago(30 * H) });
+    const r = await build({ autonomyRevoke: true, policies: [row("home", "rule:home_assistant:water_leak"), row(lookalike, "*")] }).run();
+    expect(section(r, "autonomy").status).not.toBe("UNKNOWN");
+    expect(section(r, "autonomy").items.map((i) => i.id).sort()).toEqual([`personal:${lookalike}`, "scoped:personal:rule:home_assistant:water_leak:home"]);
+    expect(r.actions.some((a) => a.id === "authority.kill_switch.activate")).toBe(true);
+    for (const [domain, itemId] of [["home", "scoped:personal:rule:home_assistant:water_leak:home"], [lookalike, `personal:${lookalike}`]] as const) {
+      expect(r.actions.find((a) => a.id === `authority.revoke_autonomy:personal:${domain}`), domain).toMatchObject({ item_id: itemId, body: { parameters: { domain } } });
+    }
   });
 });
 

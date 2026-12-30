@@ -330,6 +330,8 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   add(result, "card_authorizations", await run(client, mode, "card_authorizations", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "card_events", await run(client, mode, "card_events", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "card_spend_policies", await run(client, mode, "card_spend_policies", "tenant_id = $1 AND memory_space_id = $2", tv));
+  // WP-SECFIX34 (320): reservasjonene i utbetalingsgrensen (kort- og annonseeksponering; ingen FK til kortet).
+  add(result, "finance_payout_cap_reservations", await run(client, mode, "finance_payout_cap_reservations", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "provider_cards", await run(client, mode, "provider_cards", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "finance_recurring_commitments", await run(client, mode, "finance_recurring_commitments", "tenant_id = $1 AND memory_space_id = $2", tv));
   // UA-6 closeout (D-115, 044_finance_procurement_openloop.sql):

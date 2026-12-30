@@ -215,17 +215,21 @@ describe("preload: leverandørruting, selvtest, kanaler og håndtrykk", () => {
     await p.stop();
   }, 60_000);
 
-  it("earlyClock: en `Date.now` fanget ved oppstart følger tidsflyttet (ellers ikke), og uten flytt er klokken urørt", async () => {
-    const captured = async (p: ManagedProcess): Promise<number> => {
+  it("earlyClock: en `Date.now` fanget ved oppstart og den monotone klokken følger tidsflyttet (ellers ingen av dem), og uten flytt er klokkene urørt", async () => {
+    const read = async (p: ManagedProcess): Promise<{ captured: number; mono: number }> => {
       const r = await p.request("PROBE_NOW", "PROBE_NOW_RESULT", {}, 5_000);
-      return Number(r["captured"]) - Number(r["real"]);
+      return { captured: Number(r["captured"]) - Number(r["real"]), mono: Number(r["mono"]) };
     };
     for (const [name, early, expected] of [["clock-late", false, 0], ["clock-early", true, 3_600_000]] as const) {
       const p = probe(name, "idle-probe.mjs", [], early ? { earlyClock: true } : {});
       await p.start();
-      expect(Math.abs(await captured(p)), `${name} før flytt`).toBeLessThan(2_000);
+      const before = await read(p);
+      expect(Math.abs(before.captured), `${name} før flytt`).toBeLessThan(2_000);
+      expect(Math.abs(before.mono), `${name} monoton før flytt`).toBeLessThan(2_000);
       await p.shiftTime(3_600_000);
-      expect(Math.abs((await captured(p)) - expected), `${name} etter flytt`).toBeLessThan(2_000);
+      const after = await read(p);
+      expect(Math.abs(after.captured - expected), `${name} etter flytt`).toBeLessThan(2_000);
+      expect(Math.abs(after.mono - expected), `${name} monoton etter flytt`).toBeLessThan(2_000);
       await p.stop();
     }
   }, 60_000);

@@ -6,7 +6,7 @@ import {
 } from "../../../src/index.ts";
 
 /**
- * CH-07: «list PR-er i bakgrunnen». Eierens melding i chatten går hurtigbanen (ingen modell) og api-prosessen oppretter en bakgrunnsjobb via Tool Gateway og policy; den ENE
+ * CH-07: «hent PR-er i bakgrunnen». Eierens bestilling i chatten går hurtigbanen (ingen modell) og api-prosessen oppretter en bakgrunnsjobb via Tool Gateway og policy; den ENE
  * worker-prosessen plukker jobben (agentprofil executive), kjører modellens verktøytur mot GitHub-fakene (kun lesing, kun eierens repo), og resultatet lagres, hentes via
  * /chat/jobs og leveres tilbake som en melding i samtalen og et Telegram-varsel. En worker som dør midt i jobben (SIGKILL) gir verken tapt eller duplisert resultat etter restart(): jobben holdes av leasen
  * (60 s, assertet mot databaseklokken) til den er utløpt, og api-prosessen eier ikke køen (en ny jobb mens workeren er død ligger urørt til den nye workeren tar den, FØR den gamle jobben).
@@ -28,11 +28,11 @@ const GITHUB_TOKEN = `sys-gh-${hex(12)}`;
 const TELEGRAM_TOKEN = `sys-tg-${hex(10)}`;
 const TELEGRAM_CHAT_ID = String(41_000_000 + (randomBytes(2).readUInt16BE(0) % 9_000));
 
-const ASK_OPEN = "list åpne PR-er på GitHub i bakgrunnen";
-const ASK_OTHER = "list åpne PR-er i et annet repo i bakgrunnen";
-const ASK_KILL = "list åpne PR-er på GitHub igjen i bakgrunnen";
-const ASK_IDLE = "list åpne PR-er mens workeren er nede i bakgrunnen";
-const ASK_B = "list åpne PR-er for tenant b i bakgrunnen";
+const ASK_OPEN = "hent åpne PR-er på GitHub i bakgrunnen";
+const ASK_OTHER = "hent åpne PR-er i et annet repo i bakgrunnen";
+const ASK_KILL = "hent åpne PR-er på GitHub igjen i bakgrunnen";
+const ASK_IDLE = "hent åpne PR-er mens workeren er nede i bakgrunnen";
+const ASK_B = "hent åpne PR-er for tenant b i bakgrunnen";
 const RESULT_OPEN = `Åpne PR-er i ${SLUG}: #41 Rett feil i kø-sveipet (fix/kosveip), #42 Utkast: ny eksport (feature/eksport, utkast). (sys-fake)`;
 const RESULT_KILL = `Åpne PR-er etter gjenopptakelsen: #41 og #42. (sys-fake)`;
 const RESULT_IDLE = "Ingen verktøy trengtes for denne jobben (sys-fake).";
@@ -86,7 +86,7 @@ const payloadOf = (row: Row | undefined): Record<string, unknown> => (row?.["pay
 const contractOf = (row: Row | undefined): { agent_profile: string; allowed_tools: string[]; max_steps: number; model_budget_ore: number; input: { provenance: string; data: Record<string, unknown> } } =>
   (row?.["contract"] ?? {}) as ReturnType<typeof contractOf>;
 
-describe(`${flow.id} «list PR-er i bakgrunnen»: api oppretter jobben, worker utfører den mot GitHub, resultatet kommer tilbake i samtalen og i Telegram`, () => {
+describe(`${flow.id} «hent PR-er i bakgrunnen»: api oppretter jobben, worker utfører den mot GitHub, resultatet kommer tilbake i samtalen og i Telegram`, () => {
   let system: System;
   let api: ApiHandle;
   let worker: ManagedProcess;
@@ -211,7 +211,7 @@ describe(`${flow.id} «list PR-er i bakgrunnen»: api oppretter jobben, worker u
     expect(await jobsOf(ownerActor())).toEqual([]);
   });
 
-  flow.step("«list PR-er i bakgrunnen» tar hurtigbanen: api oppretter jobben via Tool Gateway og policy, knyttet til samtalen, uten modellkall fra chat-turen", async () => {
+  flow.step("«hent PR-er i bakgrunnen» tar hurtigbanen: api oppretter jobben via Tool Gateway og policy, knyttet til samtalen, uten modellkall fra chat-turen", async () => {
     system.vendors.model.script({ kind: "tool_calls", calls: [{ name: TOOL }] }, { kind: "reply", text: RESULT_OPEN });
     const { res, taskId } = await delegate(ownerActor(), ASK_OPEN);
     openJob = taskId;

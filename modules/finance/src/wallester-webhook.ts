@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
-import { requiredWebhookAmount, requiredWebhookCurrency, safeProviderId, safeToken } from "./webhook-guard.ts";
+import { parseProviderAmount, type WallesterAmountUnit } from "./wallester-amount.ts";
+import { rejectionCode, requiredWebhookAmount, requiredWebhookCurrency, safeProviderId, safeToken } from "./webhook-guard.ts";
 
 /**
  * UA-6 Slice 6 (D-112, korrigert D-11x runde 4): Wallester webhook-
@@ -125,7 +126,7 @@ function classifyKind(eventType: string): WallesterEventKind {
   }
 }
 
-export function parseWallesterEventEnvelope(rawBody: Buffer): WallesterEventEnvelope {
+export function parseWallesterEventEnvelope(rawBody: Buffer, amountUnit: WallesterAmountUnit = "minor"): WallesterEventEnvelope {
   let parsed: Record<string, unknown>;
   try {
     const json: unknown = JSON.parse(rawBody.toString("utf8"));
@@ -159,9 +160,15 @@ export function parseWallesterEventEnvelope(rawBody: Buffer): WallesterEventEnve
   let amountOre: number | null = null;
   let currency: string | null = null;
   if (kind === "authorization" || kind === "authorization_release" || kind === "transaction") {
-    const a = requiredWebhookAmount(data["amount"]);
-    if (a.ok) amountOre = a.value; else reject(a.rejection);
     const c = requiredWebhookCurrency(data["currency"]);
+    if (amountUnit === "minor") {
+      const a = requiredWebhookAmount(data["amount"]);
+      if (a.ok) amountOre = a.value; else reject(a.rejection);
+    } else if (c.ok) {
+      // Under `major` avgjør valutaen antall desimaler: uten gyldig valuta avvises hendelsen på den. En ugyldig enhet tolker ingen beløp.
+      const a = parseProviderAmount(data["amount"], amountUnit, c.value);
+      if (a.ok) amountOre = a.value; else reject(rejectionCode("amount_invalid", a.reason));
+    }
     if (c.ok) currency = c.value; else reject(c.rejection);
   }
 

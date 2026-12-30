@@ -148,7 +148,7 @@ describe("B2: worker-minste-privilegium (D-434/D-437)", () => {
   });
 
   it("modusvariabler som velger endepunkt (Vipps/Neonomics/Wallester) følger med, så en transport aldri stille velger test/sandbox", () => {
-    for (const n of ["JARVIS_VIPPS_ENVIRONMENT", "JARVIS_NEONOMICS_ENVIRONMENT", "JARVIS_NEONOMICS_REALM", "JARVIS_WALLESTER_ENVIRONMENT", "JARVIS_SUPPORT_INBOX_EMAILS"]) {
+    for (const n of ["JARVIS_VIPPS_ENVIRONMENT", "JARVIS_NEONOMICS_ENVIRONMENT", "JARVIS_NEONOMICS_REALM", "JARVIS_WALLESTER_ENVIRONMENT", "JARVIS_WALLESTER_AMOUNT_UNIT", "JARVIS_SUPPORT_INBOX_EMAILS"]) {
       expect(worker.has(n), n).toBe(true);
     }
   });
