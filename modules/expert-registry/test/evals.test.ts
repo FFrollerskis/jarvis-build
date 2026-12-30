@@ -229,6 +229,12 @@ describe("registerEvalDossier: nekter med lukket kode og uten å lagre", () => {
     expect(rows).toHaveLength(before + 1);
     expect(rows.at(-1)).toMatchObject({ decision: "deny", reason: "task_content_mismatch", payload: { code: "task_content_mismatch", detail: "missing" } });
   });
+
+  it("en konvolutt over tabellens grense nektes med en egen lukket kode (`pack_too_large`/envelope) og skriver ingenting", async () => {
+    const c = await fresh("low", {}, {}, { coverage_tasks: 4000 });
+    expect(await registerEvalDossier(deps, req(c))).toMatchObject({ ok: false, code: "pack_too_large", detail: "envelope" });
+    expect(await evalRows(c.expert_id)).toEqual([]);
+  }, 60_000);
 });
 
 describe("suite-kjeden: `previous_accepted` kommer fra registeret", () => {
@@ -320,6 +326,11 @@ describe("suite-kjeden: `previous_accepted` kommer fra registeret", () => {
     const d = c2.submission.dossier;
     const reviewed = { ...d, suites: d.suites.map((s) => ({ ...s, review: { reviewer_ref: "professional:reviewer-1", reviewed_at: "2026-11-25T00:00:00.000Z", outcome: "approved" as const, suite_digest: suiteDigest(s.definition) } })) };
     expect(await evaluate(c2, { dossier: reviewed, task_content: changedContent })).toMatchObject({ ok: true, plan: { gate_ok: true } });
+    // en review av en ANNEN definisjon (feil avtrykk) dekker ikke det endrede innholdet
+    const stale = { ...d, suites: reviewed.suites.map((s) => ({ ...s, review: { ...s.review, suite_digest: "0".repeat(64) } })) };
+    const other = await evaluate(c2, { dossier: stale, task_content: changedContent });
+    expect(other).toMatchObject({ ok: true, plan: { gate_ok: false } });
+    if (other.ok) expect(other.plan.gate_codes).toContain("task_content_changed_without_review");
   });
 });
 

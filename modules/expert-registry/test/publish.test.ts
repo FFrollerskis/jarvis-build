@@ -3,9 +3,9 @@ import { registerEvalDossier } from "../src/evals.ts";
 import { preparePublication, publishVersion } from "../src/publish.ts";
 import { buildCatalog, showVersion } from "../src/reader.ts";
 import { candidate, contentFor } from "./support/evidence.ts";
-import { asApp, insertRecall, insertRecalled, tamper, uid } from "./support/seed.ts";
+import { asApp, envelopeDigestOf, insertRecall, insertRecalled, tamper, uid } from "./support/seed.ts";
 import { T_A, actorOf, registerOk, startHarness, type Harness } from "./support/harness.ts";
-import { approvalOf, createKit, prepared, publishRequest, type Kit, type Registered } from "./support/publish-kit.ts";
+import { CONSTITUTION_DIGEST, approvalOf, commitWhileWaiting, createKit, prepared, publishRequest, type Kit, type Registered } from "./support/publish-kit.ts";
 
 /**
  * WP-EX0b del b, punkt 7: `publishVersion` i FAST rekkefølge, hver nekt med egen kode og revisjon. (i) konstitusjon, (ii) lagret tekst re-verifiseres, (iii) `evaluatePublication`, (iv) eval-port med registerets suite-kjede, (v) fagpersonregelen,
@@ -343,6 +343,63 @@ describe("(vii) skrivingen", () => {
     expect(await publishVersion(deps, publishRequest(c.version_id, { approval }))).toMatchObject({ ok: false, code: "concurrent_write", detail: "dossier" });
     await nothingPublished(c);
     expect(await approvals(approval.nonce)).toBe(1);
+    // en egen revisjonsrad sier at godkjenningen er brent og at en ny må signeres
+    const burned = (await audits("expertise.approval_burned")).filter((a) => a.payload["version_id"] === c.version_id);
+    expect(burned).toEqual([expect.objectContaining({ decision: "deny", reason: "concurrent_write", capability_class: "D", payload: { version_id: c.version_id, code: "concurrent_write" } })]);
+  });
+
+  it("en nektet publisering som IKKE har forbrukt noe, sier ikke at en godkjenning er brent", async () => {
+    const c = await prepared(h, kit);
+    kit.authority.deny = "approval_expired";
+    await refused(c, "authority_denied", "approval_expired");
+    expect((await audits("expertise.approval_burned")).filter((a) => a.payload["version_id"] === c.version_id)).toEqual([]);
+  });
+
+  it("en tilbakekalling som committes mens publiseringen venter på ekspertlåsen, vinner (`version_recalled`)", async () => {
+    const c = await prepared(h, kit);
+    const ref = { tenant: T_A, expert_id: c.expert_id, version_id: c.version_id, space: "business" as const };
+    const { result, waited } = await commitWhileWaiting(h, c.expert_id, async (client) => insertRecalled(client, ref, await insertRecall(client, ref, { key: uid("k") })), () => publish(c));
+    expect(waited).toBe(true);
+    expect(result).toMatchObject({ ok: false, code: "version_recalled" });
+    await nothingPublished(c);
+  });
+
+  it("en fjernet rad i historikken som oppdages ETTER at autoriteten har svart stopper skrivingen (`chain_broken`/checkpoint)", async () => {
+    const c1 = await prepared(h, kit);
+    const c2 = candidate("low", { expert_id: c1.expert_id, variant: "after-tamper", previous_version_id: c1.version_id }, { now: kit.deps.clock.now() });
+    await registerOk(h, T_A, c2.draft);
+    expect(await registerEvalDossier(kit.deps, { tenant_id: T_A, version_id: c2.version_id, submission: c2.submission, ...actorOf() })).toMatchObject({ ok: true });
+    expect((await publish(c1)).ok).toBe(true);
+    const deps = {
+      ...kit.deps,
+      authority: {
+        authorize: async (request: Parameters<typeof kit.deps.authority.authorize>[0], a: unknown) => {
+          const result = await kit.deps.authority.authorize(request, a);
+          // den SISTE raden (publiseringen av forrige versjon) fjernes: kjeden som er igjen er hel, men revisjonsankeret finnes
+          expect(await tamper(h.db, "DELETE FROM expert_version_transitions WHERE tenant_id = $1 AND expert_id = $2 AND kind = 'published'", [T_A, c1.expert_id])).toBe(1);
+          return result;
+        }
+      }
+    };
+    expect(await publishVersion(deps, publishRequest(c2.version_id))).toMatchObject({ ok: false, code: "chain_broken", detail: "checkpoint" });
+    expect(await transitions(c1.expert_id)).toEqual([]);
+  });
+
+  it("en endret rad i historikken som oppdages ETTER at autoriteten har svart stopper skrivingen (`chain_broken`)", async () => {
+    const c = await prepared(h, kit);
+    const deps = {
+      ...kit.deps,
+      authority: {
+        authorize: async (request: Parameters<typeof kit.deps.authority.authorize>[0], a: unknown) => {
+          const result = await kit.deps.authority.authorize(request, a);
+          expect(await tamper(h.db, "UPDATE expert_version_transitions SET actor_ref = 'user:person-b' WHERE tenant_id = $1 AND expert_id = $2 AND seq = 1", [T_A, c.expert_id])).toBe(1);
+          return result;
+        }
+      }
+    };
+    const r = await publishVersion(deps, publishRequest(c.version_id));
+    expect(r).toMatchObject({ ok: false, code: "chain_broken", detail: null });
+    expect(await transitions(c.expert_id)).toEqual([]);
   });
 
   it("to samtidige publiseringer av samme versjon: nøyaktig én vinner, den andre får `already_published`", async () => {
@@ -371,6 +428,91 @@ describe("(vii) skrivingen", () => {
     };
     expect(await publishVersion(deps, publishRequest(c2.version_id))).toMatchObject({ ok: false, code: "concurrent_write", detail: "suite_chain" });
     expect((await transitions(c1.expert_id)).map((t) => t["version_id"])).toEqual([c1.version_id]);
+  });
+});
+
+describe("ubetrodde eller skadede svar og lagrede bevis gir nekt, aldri publisering", () => {
+  interface Envelope {
+    version_id: string;
+    dossier: { version_id: string };
+    task_content: unknown[];
+    definition: { tasks: Array<{ threshold: number }> };
+  }
+  const stored = async (versionId: string, rowKind: string, suiteId: string | null = null) =>
+    (await h.db.adminPool.query<{ eval_id: string; envelope_json: string }>("SELECT eval_id, envelope_json FROM expert_evals WHERE tenant_id = $1 AND version_id = $2 AND row_kind = $3 AND ($4::text IS NULL OR suite_id = $4)", [T_A, versionId, rowKind, suiteId])).rows[0]!;
+  /** Skriver om en lagret konvolutt MED gyldig avtrykk (databasens CHECK binder teksten til avtrykket, så en administrator må endre begge). */
+  const rewrite = async (evalId: string, json: string): Promise<void> => {
+    expect(await tamper(h.db, "UPDATE expert_evals SET envelope_json = $3, envelope_digest = $4 WHERE tenant_id = $1 AND eval_id = $2", [T_A, evalId, json, envelopeDigestOf(json)])).toBe(1);
+  };
+
+  it.each([
+    ["avtrykket er ikke hex", { ok: true, version: 3, digest: "nei" }],
+    ["versjon 0", { ok: true, version: 0, digest: CONSTITUTION_DIGEST }],
+    ["brøkversjon", { ok: true, version: 1.5, digest: CONSTITUTION_DIGEST }],
+    ["ikke ok, men med versjon og avtrykk", { ok: false, code: "constitution_not_verified", version: 3, digest: CONSTITUTION_DIGEST }]
+  ])("konstitusjonsporten svarer at %s: `constitution_not_verified`", async (_name, answer) => {
+    const c = await prepared(h, kit);
+    const deps = { ...kit.deps, constitution: { verify: async () => answer as never } };
+    expect(await publishVersion(deps, publishRequest(c.version_id))).toMatchObject({ ok: false, code: "constitution_not_verified" });
+    await nothingPublished(c);
+  });
+
+  it.each([
+    ["approval_nonce", "x"],
+    ["request_digest", "Z".repeat(64)],
+    ["approver_device_id", "bad device"],
+    ["policy_version", -1],
+    ["policy_version", 1.5]
+  ])("autoritetsporten svarer med ugyldig %s (%s): `authority_denied`/proof", async (field, value) => {
+    const c = await prepared(h, kit);
+    const proof = { approval_nonce: "nonce-abcdefgh12345678", request_digest: "a".repeat(64), approver_device_id: "device-1", policy_version: 7, [field]: value };
+    const deps = { ...kit.deps, authority: { authorize: async () => ({ ok: true as const, proof }) } };
+    expect(await publishVersion(deps, publishRequest(c.version_id))).toMatchObject({ ok: false, code: "authority_denied", detail: "proof" });
+    await nothingPublished(c);
+  });
+
+  it("et dossier som ble lagret som underkjent nektes FØR autoriteten, selv om porten ville gått bra nå (ingen godkjenning brennes)", async () => {
+    const c = await prepared(h, kit);
+    expect(await tamper(h.db, "UPDATE expert_evals SET gate_ok = false, gate_codes = '{suite_failed}' WHERE tenant_id = $1 AND version_id = $2 AND row_kind = 'dossier'", [T_A, c.version_id])).toBe(1);
+    await refused(c, "eval_gate_failed", "suite_failed");
+    expect(kit.log).toEqual(["constitution"]);
+    await nothingPublished(c);
+  });
+
+  it.each([
+    ["en annen versjons-ID i konvolutten", (e: Envelope) => void (e.version_id = `exv1_${"3".repeat(64)}`), "integrity_failed", "dossier"],
+    ["et dossier for en annen versjon", (e: Envelope) => void (e.dossier.version_id = `exv1_${"4".repeat(64)}`), "integrity_failed", "dossier"],
+    ["manglende oppgaveinnhold", (e: Envelope) => void e.task_content.pop(), "task_content_mismatch", "missing"]
+  ])("et lagret dossier med %s nektes lukket", async (_name, change, code, detail) => {
+    const c = await prepared(h, kit);
+    const row = await stored(c.version_id, "dossier");
+    const envelope = JSON.parse(row.envelope_json) as Envelope;
+    change(envelope);
+    await rewrite(row.eval_id, JSON.stringify(envelope));
+    await refused(c, code, detail);
+    expect(kit.log).toEqual(["constitution"]);
+  });
+
+  it("et tuklet ledd i suite-kjeden (lettere terskel, gyldig konvoluttavtrykk) nektes (`integrity_failed`/suite_chain)", async () => {
+    const c1 = await prepared(h, kit);
+    expect((await publish(c1)).ok).toBe(true);
+    const c2 = { ...candidate("low", { expert_id: c1.expert_id, variant: "chain-tamper", previous_version_id: c1.version_id }, { now: kit.deps.clock.now() }), expert_id: c1.expert_id };
+    await registerOk(h, T_A, c2.draft);
+    expect(await registerEvalDossier(kit.deps, { tenant_id: T_A, version_id: c2.version_id, submission: c2.submission, ...actorOf() })).toMatchObject({ ok: true });
+    const row = await stored(c1.version_id, "suite_accepted", "suite-coverage");
+    const link = JSON.parse(row.envelope_json) as Envelope;
+    for (const task of link.definition.tasks) task.threshold = 0.1;
+    await rewrite(row.eval_id, JSON.stringify(link));
+    await refused(c2, "integrity_failed", "suite_chain");
+    expect((await transitions(c1.expert_id)).map((t) => t["version_id"])).toEqual([c1.version_id]);
+  });
+
+  it("en versjons-ID i fritekst gjengis aldri i revisjonen", async () => {
+    const text = "<script>alert(1)</script>";
+    expect(await publishVersion(kit.deps, publishRequest(text))).toMatchObject({ ok: false, code: "invalid_input", detail: "version_id" });
+    const last = (await audits("expertise.publish_denied")).at(-1)!;
+    expect(last.payload).not.toHaveProperty("version_id");
+    expect(JSON.stringify(last)).not.toContain("script");
   });
 });
 

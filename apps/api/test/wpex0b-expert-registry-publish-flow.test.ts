@@ -412,8 +412,26 @@ describe("ex.registry.publish_denied: godkjenningen må gjelde NØYAKTIG denne p
     const other = await cli(argv, { stdin: JSON.stringify(c.submission), env: { JARVIS_MODEL_CATALOG: JSON.stringify([{ provider: "example", model: "m", tier: "fast", cost_class: 1 }]) } });
     expect(other.code).toBe(3);
     expect(other.errText).toContain("avvist: model_unregistered:grader");
-    expect(Number((await h.db.adminPool.query<{ n: string }>("SELECT count(*) AS n FROM expert_evals WHERE version_id = $1", [c.version_id])).rows[0]?.n)).toBe(0);
+    const evalRows = async (): Promise<number> => Number((await h.db.adminPool.query<{ n: string }>("SELECT count(*) AS n FROM expert_evals WHERE version_id = $1", [c.version_id])).rows[0]?.n);
+    expect(await evalRows()).toBe(0);
+    // uten --confirm er registreringen en dry-run: alle kontrollene kjøres, ingenting skrives
+    const dry = await cli(["eval-register", "--tenant", T_A, "--version", c.version_id, "--stdin"], { stdin: JSON.stringify(c.submission) });
+    expect(dry.code, dry.text).toBe(0);
+    expect(dry.text).toContain("DRY-RUN: ingenting er skrevet");
+    expect(await evalRows()).toBe(0);
     expect((await cli(argv, { stdin: JSON.stringify(c.submission) })).code).toBe(0);
+    expect(await evalRows()).toBe(1);
+  });
+
+  it("en engangs-ID som alt er forbrukt av en annen forespørsel avvises VED FORBRUKET (skrivingen nås aldri)", async () => {
+    const spent = await evaluated(T_A, "low", { expert_id: "flow-consumed", domain: "growth" });
+    const approval = signRequest(await requestFor(spent.version_id));
+    await insertApproval(h.db.adminPool, T_A, { nonce: approval.nonce, request_digest: "f".repeat(64) });
+    const run = await publish(spent.version_id, approval);
+    expect(run.code, run.text).toBe(3);
+    expect(run.errText).toContain("avvist: authority_denied:nonce_already_used");
+    expect(await publishedRows(spent.version_id)).toEqual([]);
+    expect(await approvalRows(approval.nonce)).toBe(1);
   });
 });
 

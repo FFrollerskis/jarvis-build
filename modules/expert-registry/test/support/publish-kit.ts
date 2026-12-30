@@ -1,9 +1,10 @@
+import type pg from "pg";
 import type { PublishDeps, PublishRequest } from "../../src/publish.ts";
 import type { PublicationRequest, RegistryClock } from "../../src/ports.ts";
 import { registerEvalDossier } from "../../src/evals.ts";
 import { candidate, type Candidate, type DossierOptions, type SuiteOptions } from "./evidence.ts";
 import type { DraftOptions } from "./fixtures.ts";
-import { sha256, uid, insertApproval } from "./seed.ts";
+import { asApp, sha256, uid, insertApproval } from "./seed.ts";
 import { P_A, T_A, actorOf, registerOk, type Harness } from "./harness.ts";
 
 /**
@@ -63,6 +64,40 @@ export function createKit(h: Harness, clock: RegistryClock = h.clock): Kit {
     }
   };
   return kit;
+}
+
+/** Venter til minst én sesjon står og venter på en rådgivende lås (høyst ca. 5 s); sier om det skjedde. Brukes til å flette inn en endring FØR en transaksjon som venter på ekspertlåsen får den. */
+export async function waitForBlockedLock(h: Harness): Promise<boolean> {
+  for (let i = 0; i < 200; i += 1) {
+    const r = await h.db.adminPool.query<{ n: string }>("SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
+    if (Number(r.rows[0]?.n) > 0) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
+}
+
+/** Holder ekspertlåsen i en egen transaksjon (som `jarvis_app`), kjører `inside` og starter så `run`. Når `run` venter på låsen, committes transaksjonen. Gir svaret fra `run` og om den faktisk ventet. */
+export async function commitWhileWaiting<T>(h: Harness, expertId: string, inside: (client: pg.PoolClient) => Promise<void>, run: () => Promise<T>): Promise<{ result: T; waited: boolean }> {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let ready!: () => void;
+  const locked = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  const holder = asApp(h.db, T_A, async (client) => {
+    await client.query("SELECT expert_registry_lock($1, $2)", [T_A, expertId]);
+    await inside(client);
+    ready();
+    await released;
+  });
+  await locked;
+  const running = run();
+  const waited = await waitForBlockedLock(h);
+  release();
+  await holder;
+  return { result: await running, waited };
 }
 
 export type Registered = Candidate & { expert_id: string };

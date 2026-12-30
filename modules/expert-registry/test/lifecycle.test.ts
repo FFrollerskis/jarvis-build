@@ -4,10 +4,11 @@ import { recordFreshnessCheck, recallVersion, recordUsageEvent } from "../src/li
 import { publishVersion } from "../src/publish.ts";
 import { buildCatalog, previewRoute, showVersion, verifyRegistry, type CatalogResult } from "../src/reader.ts";
 import { registerVersion } from "../src/service.ts";
+import { registerEvalDossier } from "../src/evals.ts";
 import { candidate } from "./support/evidence.ts";
-import { tamper, uid } from "./support/seed.ts";
+import { asApp, insertFreshness, insertRecall, insertRecalled, publishViaGate, tamper, uid } from "./support/seed.ts";
 import { P_A, T_A, actorOf, startHarness, type Harness } from "./support/harness.ts";
-import { createKit, prepared, publishRequest, type Kit, type Registered } from "./support/publish-kit.ts";
+import { commitWhileWaiting, createKit, prepared, publishRequest, type Kit, type Registered } from "./support/publish-kit.ts";
 import type { RegistryClock } from "../src/ports.ts";
 
 /**
@@ -45,7 +46,6 @@ const published = async (risk: "low" | "high" = "low", opts: Parameters<typeof p
 /** En ny versjon av samme ekspert, registrert, vurdert og publisert. */
 async function publishNext(previous: Registered, variant: string): Promise<Registered> {
   const c = candidate("low", { expert_id: previous.expert_id, variant, previous_version_id: previous.version_id }, { now: liveClock.now() });
-  const { registerEvalDossier } = await import("../src/evals.ts");
   const reg = await registerVersion(h.write, { tenant_id: T_A, draft: c.draft, ...actorOf() });
   if (!reg.ok) throw new Error(`register: ${reg.code}`);
   const evals = await registerEvalDossier(kit.deps, { tenant_id: T_A, version_id: c.version_id, submission: c.submission, ...actorOf() });
@@ -104,6 +104,23 @@ describe("ferskhetskontroll (LB8)", () => {
     expect(await check(c.version_id, "verified", { idempotency_key: key })).toMatchObject({ ok: true, outcome: "already_recorded" });
     expect(await check(c.version_id, "failed", { idempotency_key: key })).toMatchObject({ ok: false, code: "idempotency_conflict" });
     expect((await transitions(c.expert_id)).filter((t) => t["kind"] === "freshness_checked")).toHaveLength(1);
+  });
+
+  it("en tilbakekalling som committes mens kontrollen eller eval-registreringen venter på ekspertlåsen, vinner", async () => {
+    const recalledRow = (target: Registered) => async (client: pg.PoolClient): Promise<void> => {
+      const ref = { tenant: T_A, expert_id: target.expert_id, version_id: target.version_id, space: "business" as const };
+      await insertRecalled(client, ref, await insertRecall(client, ref, { key: uid("k") }));
+    };
+    const fresh = await published();
+    const checked = await commitWhileWaiting(h, fresh.expert_id, recalledRow(fresh), () => check(fresh.version_id, "verified"));
+    expect(checked.waited).toBe(true);
+    expect(checked.result).toMatchObject({ ok: false, code: "version_recalled" });
+
+    const pending = await prepared(h, kit, "low", {}, {}, {}, false);
+    const evaluated = await commitWhileWaiting(h, pending.expert_id, recalledRow(pending), () => registerEvalDossier(kit.deps, { tenant_id: T_A, version_id: pending.version_id, submission: pending.submission, ...actorOf() }));
+    expect(evaluated.waited).toBe(true);
+    expect(evaluated.result).toMatchObject({ ok: false, code: "version_recalled" });
+    expect(await rows("expert_evals", pending.version_id)).toEqual([]);
   });
 });
 
@@ -195,6 +212,17 @@ describe("revisjonsankrene: en skriver med slette-GUC-en kan ikke angre historik
     expect(droppedFor(catalog, v1.expert_id)).toEqual(["chain_checkpoint"]);
   });
 
+  it("en ERSTATTET rad på samme `seq` (kjeden er hel, men historikken er bygget om) oppdages av avtrykket i ankeret", async () => {
+    const c = await published();
+    await check(c.version_id, "verified");
+    const seq = Number((await transitions(c.expert_id)).at(-1)!["seq"]);
+    await dropTransitions(c.expert_id, seq);
+    await asApp(h.db, T_A, (client) => insertFreshness(client, { tenant: T_A, expert_id: c.expert_id, version_id: c.version_id, space: "business" }, "failed"));
+    expect((await transitions(c.expert_id)).map((t) => Number(t["seq"])).at(-1)).toBe(seq);
+    expect(droppedFor(await buildCatalog(readDeps(), T_A), c.expert_id)).toEqual(["chain_checkpoint"]);
+    await expect(showVersion(readDeps(), T_A, c.version_id)).rejects.toMatchObject({ code: "chain_broken", detail: "checkpoint" });
+  });
+
   it("fjernet feilet kontroll: den gamle verifiseringen kommer ikke tilbake", async () => {
     const c = await published();
     await check(c.version_id, "verified");
@@ -215,6 +243,12 @@ describe("revisjonsankrene: en skriver med slette-GUC-en kan ikke angre historik
     expect((await showVersion(readDeps(), T_A, c.version_id)).state).toBe("recalled");
     expect(await publishVersion(kit.deps, publishRequest(c.version_id))).toMatchObject({ ok: false, code: "version_recalled" });
     expect(await recall(c.version_id)).toMatchObject({ ok: true, outcome: "already_recalled" });
+    // verken nye dossierer eller nye kontroller tas imot for en versjon som bare ankeret sier er tilbakekalt
+    expect(await registerEvalDossier(kit.deps, { tenant_id: T_A, version_id: c.version_id, submission: c.submission, ...actorOf() })).toMatchObject({ ok: false, code: "version_recalled" });
+    expect(await check(c.version_id, "verified")).toMatchObject({ ok: false, code: "version_recalled" });
+    // og en `published`-rad skrevet utenom porten vinner ikke over ankeret: katalogen merker versjonen som tilbakekalt
+    await publishViaGate(h.db, { tenant: T_A, expert_id: c.expert_id, version_id: c.version_id, space: "business" });
+    expect(entryFor(await buildCatalog(readDeps(), T_A), c.expert_id)).toMatchObject({ version_id: c.version_id, freshness: { recalled: true } });
   });
 
   it("en publisering som committes mellom lesingen av ankrene og kjeden gir ikke falskt avvik (ankrene leses først)", async () => {
