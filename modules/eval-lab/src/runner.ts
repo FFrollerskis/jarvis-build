@@ -23,6 +23,7 @@ import {
   insertResult,
   latestBudget,
   lockKey,
+  openComparisonsOf,
   recordedCostOre,
   redactOutput,
   resultsOf,
@@ -39,8 +40,9 @@ import {
 /**
  * WP-EV4: kjøringen av ÉN oppgave mot ÉN modell, gjennom ModelGateway (aldri et leverandør-SDK).
  *  1. Sensitivitet VED UTFØRELSE: bare `PUBLIC_OR_LOW_SENSITIVITY` går til en sky-modell. Alt annet (også uklassifisert) går kun til lokale modeller - og gatewayens egen port får `SECRET_RESTRICTED`.
- *  2. Kostnaden reserveres FØR kallet (serialisert per tenant), med et anslag som er for høyt; ukjent utfall regnes som brukt.
- *  3. Et avslag der ingenting ble sendt (pause, frys, månedstak, rate, AI-grensen) frigir reservasjonen og stopper bunken; en feil ETTER at kallet ble sendt teller hele anslaget.
+ *  2. Kostnaden reserveres FØR kallet (serialisert per tenant), med et anslag som er for høyt; ukjent utfall regnes som brukt. I en blind sammenligning skrives ingenting mer i kjøringen.
+ *  3. Leverandør- og nettfeil er ALDRI et resultat om kandidaten: reservasjonen gjøres opp (0 når det er bevist at ingen betaling skjedde, ellers anslaget), og oppgaven kan prøves på nytt. Kun et svar modellen faktisk ga
+ *     (også et ubrukelig) eller en feil i vurderingen av det lagres som resultat.
  */
 export interface EvalModelPort {
   providerOverview(): ReadonlyArray<{ provider: string; model: string; locality: "local" | "cloud"; hosted_free_tier: boolean; configured: boolean }>;
@@ -52,15 +54,34 @@ export interface RunnerDeps {
   readonly models: EvalModelPort;
   readonly pricing: PricingTable;
   readonly clock: () => Date;
+  /** Eierens bremser, lest rett før HVERT leverandørkall (gatewayen kan ha ventet bak chat siden forrige lesing). */
+  readonly braked?: () => Promise<boolean>;
+}
+
+/** Bremsen ble satt mens kallet ventet: kastet av `before_dispatch`, før leverandøren kontaktes. */
+class BrakeActiveError extends Error {
+  constructor() {
+    super("brake_active");
+  }
 }
 
 export interface TaskOutcome {
-  /** Satt når bunken må stoppe (ingenting ble sendt for denne oppgaven). */
+  /** Satt når bunken må stoppe (brems, avvist legitimasjon, kvote, tak eller ingenting sendt). */
   readonly stop?: string;
   /** Oppgaven har allerede et resultat eller utføres av et annet kall. */
   readonly skip?: boolean;
+  /** Kallet feilet uten svar: intet resultat, oppgaven kan prøves på nytt. `rejected` = leverandøren avslo akkurat denne forespørselen (andre oppgaver berøres ikke). */
+  readonly failure?: string;
+  readonly rejected?: boolean;
   readonly result?: ResultRow;
 }
+
+/** Avslag der leverandøren beviselig ikke har utført (eller fakturert) noe - gjelder bare når det var det ENESTE forsøket. */
+const REFUSED_KINDS: ReadonlySet<string> = new Set(["auth", "rate_limit", "bad_request", "not_configured"]);
+/** Feil som gjelder alle oppgaver: bunken stopper med en gang. */
+const STOPPING_KINDS: ReadonlySet<string> = new Set(["auth", "rate_limit", "not_configured"]);
+/** Modellen SVARTE, men svaret kan ikke brukes: et resultat om kandidaten. */
+const ANSWERED_KINDS: ReadonlySet<string> = new Set(["invalid_response", "invalid_tool_call"]);
 
 const NOTHING_SENT: ReadonlyArray<readonly [new (...args: never[]) => Error, string]> = Object.freeze([
   [BudgetExceededError as unknown as new (...args: never[]) => Error, "monthly_budget"],
@@ -105,16 +126,21 @@ export class GatewayEvalRunner implements EvalRunner {
     const run = this.run_;
     const task = (await inScope(pool, this.actor, (c) => tasksOf(c, this.actor, run.suite_id, [member])))[0] as StoredTask;
     const sensitivity = effectiveSensitivity(task);
-    if (run.locality === "cloud" && sensitivity !== "PUBLIC_OR_LOW_SENSITIVITY") {
-      return { result: await this.store(member, this.blank(member, "skipped", "sensitive_task_local_only"), null) };
-    }
 
     const claimed = await inScope(pool, this.actor, async (c) => {
       await lockKey(c, `eval_budget:${this.actor.tenant_id}`);
+      // Samme lås som den blinde flyten: en sammenligning kan verken åpnes midt i en skriving, eller få nye resultater etterpå.
+      await lockKey(c, `eval_blind:${this.actor.tenant_id}:${this.actor.memory_space_id}`);
       if ((await resultsOf(c, this.actor, run.run_id)).some((r) => r.task_key === member.task_key)) return { skip: true } as const;
+      if ((await openComparisonsOf(c, this.actor, [run.run_id])).length > 0) return { stop: "comparison_open" } as const;
+      if (run.locality === "cloud" && sensitivity !== "PUBLIC_OR_LOW_SENSITIVITY") {
+        const skipped = this.blank(member, "skipped", "sensitive_task_local_only");
+        await insertResult(c, this.actor, skipped, `eval:${run.run_id}:${member.task_key}`);
+        return { skipped } as const;
+      }
       const claims = (await claimsOf(c, this.actor.tenant_id, run.run_id)).filter((claim) => claim.task_key === member.task_key);
-      // Et uoppgjort eller betalt krav uten resultat betyr at kallet pågår eller fikk ukjent utfall: aldri et nytt kall.
-      if (claims.some((claim) => claim.settled_ore !== 0)) return { skip: true } as const;
+      // Et uoppgjort krav betyr at kallet pågår (eller prosessen døde): aldri et nytt kall ved siden av. Et oppgjort krav uten resultat var en feil uten svar og kan prøves på nytt.
+      if (claims.some((claim) => claim.settled_ore === null)) return { skip: true } as const;
       let estimate = 0;
       const at = clock();
       if (run.paid) {
@@ -132,9 +158,23 @@ export class GatewayEvalRunner implements EvalRunner {
     });
     if ("skip" in claimed) return { skip: true };
     if ("stop" in claimed) return { stop: claimed.stop };
+    if ("skipped" in claimed) return { result: claimed.skipped };
     const { attempt, estimate, callTaskId } = claimed.claim;
 
     const started = clock().getTime();
+    let dispatches = 0;
+    const beforeDispatch = async (): Promise<void> => {
+      if (this.deps.braked !== undefined && (await this.deps.braked())) throw new BrakeActiveError();
+      dispatches += 1;
+    };
+    /** Gatewayens egen bokføring av akkurat dette kallet (0 for gratis leverandører). */
+    const recordedOre = async (): Promise<number> => (run.paid ? inScope(pool, this.actor, (c) => recordedCostOre(c, this.actor, callTaskId)) : 0);
+    /** Et resultat om kandidaten uten brukbart svar: feil, og hele anslaget regnes brukt. */
+    const answeredBadly = async (code: string): Promise<TaskOutcome> => {
+      const cost = run.paid ? Math.max(estimate, await recordedOre()) : 0;
+      const failed = { ...this.blank(member, "error", code), latency_ms: Math.max(0, clock().getTime() - started), cost_ore: cost, cost_basis: run.paid ? ("estimate" as const) : ("none" as const) };
+      return { result: await this.store(member, failed, { attempt, settled: cost, callTaskId }) };
+    };
     let response: ModelResult;
     try {
       response = await this.deps.models.complete({
@@ -143,22 +183,39 @@ export class GatewayEvalRunner implements EvalRunner {
         task_id: callTaskId,
         provider: run.provider,
         pin_model: true,
+        rate_bucket: "eval",
+        before_dispatch: beforeDispatch,
         purpose: "BACKGROUND",
         sensitivity: sensitivity === "PUBLIC_OR_LOW_SENSITIVITY" ? sensitivity : "SECRET_RESTRICTED",
         paid_models_allowed: run.locality === "cloud",
         request: { messages: [{ role: "user", content: task.prompt }], max_tokens: run.max_tokens, temperature: 0 }
       });
     } catch (err) {
-      const refused = nothingSentReason(err);
-      if (refused !== undefined) {
-        await inScope(pool, this.actor, (c) => settleClaim(c, this.actor.tenant_id, { run_id: run.run_id, task_key: member.task_key, attempt, settled_ore: 0 }));
-        return { stop: refused };
-      }
-      const code = err instanceof ProviderError ? `provider_${err.kind}` : "call_failed";
-      const failed = { ...this.blank(member, "error", code), latency_ms: Math.max(0, clock().getTime() - started), cost_ore: estimate, cost_basis: run.paid ? ("estimate" as const) : ("none" as const) };
-      return { result: await this.store(member, failed, { attempt, settled: estimate, callTaskId }) };
+      const braked = err instanceof BrakeActiveError;
+      const kind = err instanceof ProviderError ? err.kind : undefined;
+      const cause = braked ? "brake_active" : (nothingSentReason(err) ?? (kind !== undefined ? `provider_${kind}` : "call_failed"));
+      if (dispatches > 0 && kind !== undefined && ANSWERED_KINDS.has(kind)) return answeredBadly(cause);
+      // Ingen resultatrad. Ingenting sendt, eller ett avslått forsøk: bare det gatewayen selv har bokført regnes brukt; ellers kan noe være utført og betalt, og anslaget regnes brukt.
+      const free = dispatches === 0 || (dispatches === 1 && kind !== undefined && REFUSED_KINDS.has(kind));
+      const charge = free ? await recordedOre() : Math.max(estimate, await recordedOre());
+      await inScope(pool, this.actor, (c) => settleClaim(c, this.actor.tenant_id, { run_id: run.run_id, task_key: member.task_key, attempt, settled_ore: charge }));
+      if (dispatches === 0 || braked || (kind !== undefined && STOPPING_KINDS.has(kind))) return { stop: cause };
+      return { failure: cause, rejected: kind === "bad_request" };
     }
 
+    try {
+      return await this.assess(member, task, response, { attempt, estimate, callTaskId, started });
+    } catch {
+      // Kallet ER sendt og svaret mottatt: en uventet feil i etterbehandlingen skal aldri etterlate en åpen reservasjon.
+      return answeredBadly("evaluation_failed");
+    }
+  }
+
+  /** Vurderingen av et mottatt svar: hemmeligheter, dommere og faktisk kostnad. Skrives sammen med oppgjøret. */
+  private async assess(member: Member, task: StoredTask, response: ModelResult, call: { attempt: number; estimate: number; callTaskId: string; started: number }): Promise<TaskOutcome> {
+    const { pool, clock } = this.deps;
+    const run = this.run_;
+    const { attempt, estimate, callTaskId, started } = call;
     const scanned = redactOutput(response.text);
     let status: EvalStatus;
     let score: number | null = null;
@@ -174,6 +231,7 @@ export class GatewayEvalRunner implements EvalRunner {
       const judged = judgeOutput(task.checks, task.requires_human, task.pass_threshold, response.text);
       status = judged.status;
       score = judged.score;
+      code = judged.code ?? null;
     }
 
     let cost = 0;

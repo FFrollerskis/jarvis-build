@@ -118,6 +118,23 @@ describe("kostnadsporten", () => {
     expect(unpriced.calls).toHaveLength(0);
   });
 
+  it("hver endring av taket skriver én revisjonsrad med nytt og forrige tak (mandatet kan etterprøves)", async () => {
+    const { lab, actor, tenant } = await setup();
+    await lab.service.setBudget(actor, { per_run_nok: 2, per_day_nok: 10 });
+    await lab.service.setBudget(actor, { per_run_nok: 3, per_day_nok: 20 });
+    const rows = (
+      await db.adminPool.query<{ decision: string; tool_id: string; action: string; capability_class: string; person_id: string; session_id: string; payload: Record<string, unknown> }>(
+        "SELECT decision, tool_id, action, capability_class, person_id, session_id, payload FROM audit_events WHERE tenant_id = $1 AND type = 'eval_lab.budget_set' ORDER BY audit_id",
+        [tenant]
+      )
+    ).rows;
+    const who = { decision: "ALLOW", tool_id: "eval_lab", action: "set_budget", capability_class: "C", person_id: actor.person_id, session_id: actor.session_id };
+    expect(rows).toEqual([
+      { ...who, payload: { per_run_ore: 200, per_day_ore: 1000, previous_per_run_ore: null, previous_per_day_ore: null } },
+      { ...who, payload: { per_run_ore: 300, per_day_ore: 2000, previous_per_run_ore: 200, previous_per_day_ore: 1000 } }
+    ]);
+  });
+
   it("tak per kjøring stopper FØR kallet: ingen kall, delvis kjøring", async () => {
     const { lab, actor } = await setup();
     await cloudTask(lab, actor);
@@ -169,15 +186,14 @@ describe("kostnadsporten", () => {
     expect((await lab.service.listRuns(personal)).runs).toHaveLength(1);
   });
 
-  it("feil etter at kallet er sendt: resultatet er feil og HELE anslaget regnes brukt", async () => {
+  it("feil etter at kallet er sendt: intet resultat (kan prøves på nytt) og HELE anslaget regnes brukt", async () => {
     const { lab, actor } = await setup();
     await cloudTask(lab, actor);
     await lab.service.setBudget(actor, { per_run_nok: 1000, per_day_nok: 1000 });
     lab.cloud.failure = new ProviderError("anthropic", "network", "forbindelsen falt");
     const run = await lab.service.runSuite(actor, { request_id: requestId(), provider: "anthropic" });
-    expect(run).toMatchObject({ status: "completed", cost_ore: estimate() });
-    expect(run.counts!.error).toBe(1);
-    expect((await lab.service.getReport(actor, { run_id: run.run_id })).per_task).toEqual([expect.objectContaining({ error_code: "provider_network", cost_basis: "estimate" })]);
+    expect(run).toMatchObject({ status: "partial", stop_reason: "provider_network", tasks_done: 0, cost_ore: estimate() });
+    expect((await lab.service.getReport(actor, { run_id: run.run_id })).per_task).toEqual([]);
     expect((await lab.service.getBudget(actor)).spent_today_nok).toBe(estimate() / 100);
   });
 

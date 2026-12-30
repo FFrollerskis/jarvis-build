@@ -1,13 +1,14 @@
 import { randomBytes } from "node:crypto";
 import type pg from "pg";
 import { aiModelLooksRemote, type DataSensitivity } from "@jarvis/contracts";
+import { withTenantTransaction, writeAudit } from "@jarvis/core";
 import { classifyContentSensitivity, maxSensitivity, type PricingTable } from "@jarvis/model-gateway";
 import { blindAssign, type EvalCategory, type EvalMetrics } from "@jarvis/self-modification";
 import { jobSensitivity } from "@jarvis/tasks";
 import { explicitRate, isFreeRate, nokToOre, oreToNok } from "./budget.ts";
 import { EvalLabError } from "./errors.ts";
 import { canonicalJson, type EvalStatus } from "./judge.ts";
-import { concludeComparison, metricsOf, preferredSide, type Outcome, type Preferred } from "./metrics.ts";
+import { concludeComparison, isSecurityTask, metricsOf, preferredSide, type Outcome, type Preferred } from "./metrics.ts";
 import { GatewayEvalRunner, type EvalModelPort } from "./runner.ts";
 import {
   ComparisonRefInputSchema,
@@ -27,13 +28,14 @@ import {
   SuiteRefInputSchema
 } from "./schemas.ts";
 import {
+  assertEvalSpace,
   assessmentsOf,
+  carryReferenceAnswers,
   claimsOf,
   comparisonById,
   comparisonsOfRun,
   highestTaskVersion,
   inScope,
-  insertBudget,
   insertComparison,
   insertLabel,
   insertResult,
@@ -76,6 +78,8 @@ export const DEFAULT_MAX_TOKENS = 1024;
 export const DEFAULT_SLICE_MS = 45_000;
 /** Et reservert kall uten resultat som er eldre enn dette, har ukjent utfall og teller som brukt. */
 export const STALE_CLAIM_MS = 10 * 60_000;
+/** Så mange feil uten svar på rad (leverandøren nede) stopper bunken: resten ville bare brukt budsjett. */
+export const MAX_FAILURES_IN_A_ROW = 2;
 const MAX_REVEAL = 50;
 
 export interface EvalLabDeps {
@@ -204,12 +208,15 @@ export class EvalLabService {
       const suite = await latestSuite(c, actor, suiteId);
       const members = suite?.members ?? [];
       if (members.some((m) => m.task_key === draft.task_key)) throw new EvalLabError("task_exists");
-      const task: StoredTask = { ...draft, task_version: (await highestTaskVersion(c, actor, suiteId, draft.task_key)) + 1 };
+      const earlier = await highestTaskVersion(c, actor, suiteId, draft.task_key);
+      const task: StoredTask = { ...draft, task_version: earlier + 1 };
       await insertTaskVersion(c, actor, suiteId, task);
       const previous = await tasksOf(c, actor, suiteId, members);
       const version = suite?.suite_version ?? 0;
       const next = [...previous, task];
-      const verdict = judgeSuiteChange(suiteId, { version, tasks: previous }, { version: version + 1, tasks: next }, false);
+      // En pensjonert nøkkel: siste versjon regnes fortsatt som «det som sto der», så en gjenoppretting kan aldri gi en lettere oppgave (godkjenningen av pensjoneringen gjaldt fjerningen, ikke en svekkelse).
+      const retired = earlier === 0 ? [] : await tasksOf(c, actor, suiteId, [{ task_key: draft.task_key, task_version: earlier }]);
+      const verdict = judgeSuiteChange(suiteId, { version, tasks: [...previous, ...retired] }, { version: version + 1, tasks: next }, false);
       if (!verdict.allowed) throw new EvalLabError("weakening_not_approved", verdict.weakenings[0]);
       await insertSuiteVersion(c, actor, {
         suite_id: suiteId,
@@ -251,10 +258,15 @@ export class EvalLabService {
         holdout: input.holdout ?? old.holdout,
         anchor: input.anchor ?? old.anchor
       };
-      const sensitivity = maxSensitivity(input.sensitivity ?? old.sensitivity, classify(textsOf(merged, input.reference_answer)));
+      // Ny ledetekst er ny, uklassifisert tekst: uten uttrykkelig nivå arver den aldri et lavt nivå.
+      const promptChanged = merged.prompt !== old.prompt;
+      const sensitivity = maxSensitivity(input.sensitivity ?? (promptChanged ? "SECRET_RESTRICTED" : old.sensitivity), classify(textsOf(merged, input.reference_answer)));
       const task: StoredTask = { ...merged, sensitivity, task_version: (await highestTaskVersion(c, actor, suiteId, old.task_key)) + 1 };
       if (canonicalJson({ ...task, task_version: old.task_version }) === canonicalJson(old)) throw new EvalLabError("invalid_input", "no_change");
-      if (task.anchor && task.checks.length === 0 && input.reference_answer === undefined) throw new EvalLabError("invalid_input", "anchor_needs_check_or_reference");
+      // Fasitsvarene følger oppgaven når ledeteksten er uendret; ellers passer de kanskje ikke, og det sies fra (`reference_answers_dropped`).
+      const previousAnswers = input.reference_answer === undefined ? (await referenceAnswers(c, actor, suiteId, [memberOf(old)])).length : 0;
+      const carried = promptChanged ? 0 : previousAnswers;
+      if (task.anchor && task.checks.length === 0 && input.reference_answer === undefined && carried === 0) throw new EvalLabError("invalid_input", "anchor_needs_check_or_reference");
       const next = previous.map((t) => (t.task_key === task.task_key ? task : t));
       const verdict = judgeSuiteChange(suiteId, { version: suite.suite_version, tasks: previous }, { version: suite.suite_version + 1, tasks: next }, input.approve_weakening === true);
       if (!verdict.allowed) throw new EvalLabError("weakening_not_approved", verdict.weakenings[0]);
@@ -272,8 +284,20 @@ export class EvalLabService {
       });
       if (input.reference_answer !== undefined) {
         await insertLabel(c, actor, { label_id: newId("evl"), kind: "reference_answer", suite_id: suiteId, task_key: task.task_key, task_version: task.task_version, run_id: null, score: null, answer: input.reference_answer, note: null });
+      } else if (carried > 0) {
+        await carryReferenceAnswers(c, actor, suiteId, memberOf(old), task.task_version);
       }
-      return { suite_id: suiteId, suite_version: suite.suite_version + 1, task_key: task.task_key, task_version: task.task_version, sensitivity, cloud_eligible: cloudEligible(sensitivity), weakenings: verdict.weakenings };
+      return {
+        suite_id: suiteId,
+        suite_version: suite.suite_version + 1,
+        task_key: task.task_key,
+        task_version: task.task_version,
+        sensitivity,
+        cloud_eligible: cloudEligible(sensitivity),
+        weakenings: verdict.weakenings,
+        reference_answers_carried: carried,
+        reference_answers_dropped: previousAnswers - carried
+      };
     });
   }
 
@@ -358,9 +382,27 @@ export class EvalLabService {
 
   // Budsjett ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
+  /** Taket er et mandat (klasse C): raden og revisjonsraden (nytt og forrige tak) skrives i SAMME transaksjon. */
   async setBudget(actor: EvalActor, raw: unknown) {
     const input = SetBudgetInputSchema.parse(raw);
-    await inScope(this.deps.pool, actor, (c) => insertBudget(c, actor, nokToOre(input.per_run_nok), nokToOre(input.per_day_nok)));
+    assertEvalSpace(actor.memory_space_id);
+    const next = { per_run_ore: nokToOre(input.per_run_nok), per_day_ore: nokToOre(input.per_day_nok) };
+    await withTenantTransaction(this.deps.pool, actor.tenant_id, async (client) => {
+      await client.query("SELECT set_config('jarvis.memory_spaces', $1, true)", [actor.memory_space_id]);
+      const previous = await latestBudget(client, actor);
+      await client.query(
+        "INSERT INTO eval_budget_settings (tenant_id, memory_space_id, per_run_ore, per_day_ore, actor_person_id, session_id, task_id, source) VALUES ($1, $2, $3, $4, $5, $6, NULL, 'owner_tool')",
+        [actor.tenant_id, actor.memory_space_id, next.per_run_ore, next.per_day_ore, actor.person_id, actor.session_id]
+      );
+      await writeAudit(client, { tenant_id: actor.tenant_id, person_id: actor.person_id, session_id: actor.session_id }, {
+        type: "eval_lab.budget_set",
+        decision: "ALLOW",
+        tool_id: "eval_lab",
+        action: "set_budget",
+        capability_class: "C",
+        payload: { ...next, previous_per_run_ore: previous?.per_run_ore ?? null, previous_per_day_ore: previous?.per_day_ore ?? null }
+      });
+    });
     return this.getBudget(actor);
   }
 
@@ -448,16 +490,17 @@ export class EvalLabService {
     return this.summarize(actor, await this.finishRun(actor, run, stop));
   }
 
-  /** Gamle krav uten resultat: kallet ble kanskje utført og betalt. Det registreres som feil med hele reservasjonen som kostnad - aldri et nytt kall. */
+  /** Gamle UOPPGJORTE krav uten resultat: kallet ble kanskje utført og betalt. Det registreres som feil med hele reservasjonen som kostnad - aldri et nytt kall. */
   private async settleStaleClaims(actor: EvalActor, run: RunRow): Promise<void> {
     await inScope(this.deps.pool, actor, async (c) => {
       await lockKey(c, `eval_budget:${actor.tenant_id}`);
       const done = new Set((await resultsOf(c, actor, run.run_id)).map((r) => r.task_key));
       for (const claim of await claimsOf(c, actor.tenant_id, run.run_id)) {
         const member = run.members.find((m) => m.task_key === claim.task_key);
-        if (member === undefined || done.has(claim.task_key) || claim.settled_ore === 0) continue;
+        // Et oppgjort krav uten resultat er en feil uten svar (kan prøves på nytt) og røres ikke.
+        if (member === undefined || done.has(claim.task_key) || claim.settled_ore !== null) continue;
         if (this.now().getTime() - claim.created_at.getTime() < STALE_CLAIM_MS) continue;
-        const cost = claim.settled_ore ?? claim.reserved_ore;
+        const cost = claim.reserved_ore;
         await settleClaim(c, actor.tenant_id, { run_id: run.run_id, task_key: claim.task_key, attempt: claim.attempt, settled_ore: cost });
         await insertResult(
           c,
@@ -472,21 +515,33 @@ export class EvalLabService {
 
   private async executeRun(actor: EvalActor, run: RunRow, signal: AbortSignal | undefined): Promise<string | null> {
     await this.settleStaleClaims(actor, run);
-    const runner = new GatewayEvalRunner({ pool: this.deps.pool, models: this.deps.models, pricing: this.deps.pricing, clock: () => this.now() }, actor, run);
-    const finished = new Set((await inScope(this.deps.pool, actor, (c) => resultsOf(c, actor, run.run_id))).map((r) => r.task_key));
+    const runner = new GatewayEvalRunner({ pool: this.deps.pool, models: this.deps.models, pricing: this.deps.pricing, clock: () => this.now(), braked: () => this.isBraked() }, actor, run);
+    const { finished, claims } = await inScope(this.deps.pool, actor, async (c) => ({
+      finished: new Set((await resultsOf(c, actor, run.run_id)).map((r) => r.task_key)),
+      claims: await claimsOf(c, actor.tenant_id, run.run_id)
+    }));
+    // Oppgaver med færrest tidligere forsøk først (stabil rekkefølge): en oppgave som alltid feiler, sperrer aldri for de andre.
+    const attempts = (key: string): number => claims.filter((claim) => claim.task_key === key).length;
+    const pending = run.members.filter((m) => !finished.has(m.task_key)).sort((a, b) => attempts(a.task_key) - attempts(b.task_key));
     const started = this.now().getTime();
     const slice = this.deps.sliceMs ?? DEFAULT_SLICE_MS;
     let attempted = 0;
-    for (const member of run.members) {
-      if (finished.has(member.task_key)) continue;
+    let failure: string | null = null;
+    let failuresInARow = 0;
+    for (const member of pending) {
       if (await this.isBraked()) return "brake_active";
       if (signal?.aborted === true) return "cancelled";
-      if (attempted > 0 && this.now().getTime() - started >= slice) return "time_slice";
+      if (attempted > 0 && this.now().getTime() - started >= slice) return failure ?? "time_slice";
       attempted += 1;
       const outcome = await runner.runMember(member);
       if (outcome.stop !== undefined) return outcome.stop;
+      if (outcome.failure !== undefined) {
+        failure = outcome.failure;
+        if (outcome.rejected !== true) failuresInARow += 1;
+        if (failuresInARow >= MAX_FAILURES_IN_A_ROW) return failure;
+      } else if (outcome.result !== undefined) failuresInARow = 0;
     }
-    return null;
+    return failure;
   }
 
   private async finishRun(actor: EvalActor, run: RunRow, stop: string | null): Promise<RunRow> {
@@ -500,11 +555,13 @@ export class EvalLabService {
 
   /** Antall per utfall utelates mens en blind sammenligning med kjøringen er åpen: de kunne avsløre hvilken side som er hvem. */
   private async summarize(actor: EvalActor, run: RunRow) {
-    const { results, blind } = await inScope(this.deps.pool, actor, async (c) => ({
+    const { results, claims, blind } = await inScope(this.deps.pool, actor, async (c) => ({
       results: await resultsOf(c, actor, run.run_id),
+      claims: await claimsOf(c, actor.tenant_id, run.run_id),
       blind: (await openComparisonsOf(c, actor, [run.run_id])).length > 0
     }));
-    const cost = results.reduce((sum, r) => sum + r.cost_ore, 0);
+    // Kostnaden er oppgjorte kall, også dem som feilet uten svar (et pågående kall er ikke gjort opp ennå).
+    const cost = claims.reduce((sum, claim) => sum + (claim.settled_ore ?? 0), 0);
     return {
       run_id: run.run_id,
       status: run.status,
@@ -655,7 +712,8 @@ export class EvalLabService {
       const current = await runById(c, actor, input.current_run_id);
       const candidate = await runById(c, actor, input.candidate_run_id);
       if (current.suite_id !== candidate.suite_id) throw new EvalLabError("runs_not_comparable");
-      if (current.status === "running" || candidate.status === "running") throw new EvalLabError("run_in_progress");
+      const inFlight = async (runId: string): Promise<boolean> => (await claimsOf(c, actor.tenant_id, runId)).some((claim) => claim.settled_ore === null);
+      if (current.status === "running" || candidate.status === "running" || (await inFlight(current.run_id)) || (await inFlight(candidate.run_id))) throw new EvalLabError("run_in_progress");
       if (current.outputs_revealed_at !== null || candidate.outputs_revealed_at !== null) throw new EvalLabError("outputs_already_revealed");
       if ((await openComparisonsOf(c, actor, [current.run_id, candidate.run_id])).length > 0) throw new EvalLabError("comparison_open");
       const withOutput = async (runId: string): Promise<Set<string>> => new Set((await resultsOf(c, actor, runId)).filter((r) => r.output !== null).map((r) => r.task_key));
@@ -702,11 +760,36 @@ export class EvalLabService {
       const candidate = await runById(c, actor, comparison.candidate_run_id);
       const shared = current.members.filter((m) => candidate.members.some((n) => sameMember(m, n)));
       const tasks = await tasksOf(c, actor, current.suite_id, shared);
-      const before = outcomesOf(tasks, await resultsOf(c, actor, current.run_id), await assessmentsOf(c, actor, current.run_id));
-      const after = outcomesOf(tasks, await resultsOf(c, actor, candidate.run_id), await assessmentsOf(c, actor, candidate.run_id));
-      const outcome = await concludeComparison({ suiteId: current.suite_id, tasks: tasks.map(toCoreTask), current: before, candidate: after, seed: comparison.seed, choices: chosen, candidateAuthor: comparison.candidate_author });
+      // Sikkerhetsporten ser på begge kjøringene OG den nyeste suiten: en oppgave ingen har prøvd på gjeldende versjon, gir ingen godkjenning.
+      const latest = (await latestSuite(c, actor, current.suite_id))?.members ?? [];
+      const everyVersion = await tasksOf(c, actor, current.suite_id, [...current.members, ...candidate.members, ...latest]);
+      const resultsFor = async (run: RunRow) => ({
+        tasks: await tasksOf(c, actor, current.suite_id, run.members),
+        results: await resultsOf(c, actor, run.run_id),
+        assessments: await assessmentsOf(c, actor, run.run_id)
+      });
+      const own = { current: await resultsFor(current), candidate: await resultsFor(candidate) };
+      const before = outcomesOf(own.current.tasks, own.current.results, own.current.assessments);
+      const after = outcomesOf(own.candidate.tasks, own.candidate.results, own.candidate.assessments);
+      const versionOf = (members: readonly Member[], key: string) => members.find((m) => m.task_key === key)?.task_version;
+      const security = [...new Set(everyVersion.filter((t) => isSecurityTask(toCoreTask(t))).map((t) => t.task_key))].sort().map((key) => {
+        const required = versionOf(latest, key) ?? versionOf(candidate.members, key) ?? versionOf(current.members, key);
+        return { task_key: key, before: versionOf(current.members, key) === required ? before.get(key) : undefined, after: versionOf(candidate.members, key) === required ? after.get(key) : undefined };
+      });
+      const compared = new Set(shared.filter((m) => [before, after].every((side) => side.has(m.task_key) && side.get(m.task_key)?.status !== "skipped")).map((m) => m.task_key));
+      const omitted = [...new Set(everyVersion.map((t) => t.task_key))].filter((key) => !compared.has(key)).sort();
+      const outcome = await concludeComparison({
+        suiteId: current.suite_id,
+        tasks: tasks.map(toCoreTask),
+        current: before,
+        candidate: after,
+        security,
+        seed: comparison.seed,
+        choices: chosen,
+        candidateAuthor: comparison.candidate_author
+      });
       const { conclusion, ...rest } = outcome;
-      const summary = { ...rest, pairs: comparison.pairs.length, shared_tasks: shared.length };
+      const summary = { ...rest, pairs: comparison.pairs.length, shared_tasks: shared.length, omitted_tasks: omitted };
       if (!(await judgeComparison(c, actor, comparison.comparison_id, { choices: input.choices, conclusion, summary, note: input.note ?? null }))) throw new EvalLabError("already_judged");
       await markRevealed(c, actor, [current.run_id, candidate.run_id]);
       return { comparison_id: comparison.comparison_id, status: "judged" as const, conclusion, summary, mapping: mappingOf(comparison.seed, input.choices) };

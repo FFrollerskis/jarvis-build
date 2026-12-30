@@ -23,8 +23,8 @@
       "modules/eval-lab/src/schemas.ts",
       "modules/self-modification/src/evolution/evals.ts"
     ],
-    "fingerprint": "sha256:698a18f0deb3e8e5e61883c655b57f77c96e03c8b8e38ae04c55317425c0f4d8",
-    "changed_at": "2026-12-30T13:16:41.000Z"
+    "fingerprint": "sha256:d1b28d1c083d404036324bea3a6b1844f2069bdf94c0808b3d800b6fb1db78b0",
+    "changed_at": "2026-12-30T17:31:50.153Z"
   },
   "code_paths": [
     "apps/api/src/eval-lab-wiring.ts",

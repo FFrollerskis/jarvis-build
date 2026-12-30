@@ -148,12 +148,12 @@ describe("AUTH2B-runbooken (§8): før/etter-tabellen for alle tidligere utsatte
   }
   const legend = new Map<string, string>([...AUTH2B_RUNBOOK.matchAll(/\*\*([A-Z]{1,2})\*\* `([A-Za-z0-9_./-]+\.test\.ts)`/g)].map((m) => [m[1]!, m[2]!]));
 
-  it("tabellen har 67 rader (66 utsatte på main + drive.untrash), uten duplikater, og alle står i manifestet", () => {
+  it("tabellen har 68 rader (66 utsatte på main + drive.untrash + eval_lab.set_budget), uten duplikater, og alle står i manifestet", () => {
     const keys = beforeRows.map((r) => r.key);
     expect(new Set(keys).size, "duplikate rader").toBe(keys.length);
-    expect(beforeRows).toHaveLength(67);
+    expect(beforeRows).toHaveLength(68);
     expect(beforeRows.filter((r) => r.before !== "ny handling")).toHaveLength(66);
-    expect(beforeRows.filter((r) => r.before === "ny handling").map((r) => r.key)).toEqual(["drive.untrash"]);
+    expect(beforeRows.filter((r) => r.before === "ny handling").map((r) => r.key)).toEqual(["drive.untrash", "eval_lab.set_budget"]);
     for (const row of beforeRows) expect(CLASS_C_COVERAGE[row.key], `${row.key}: står ikke i manifestet`).toBeDefined();
   });
 

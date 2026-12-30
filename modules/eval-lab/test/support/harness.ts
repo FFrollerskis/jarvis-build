@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { DEFAULT_PRICING, MemoryTraceSink, ModelGateway, type PricingTable } from "@jarvis/model-gateway";
+import { DEFAULT_PRICING, MemoryTraceSink, ModelGateway, type GatewayOptions, type PricingTable } from "@jarvis/model-gateway";
 import { ProviderError, type ModelProviderAdapter, type ModelRequest, type ModelResult } from "@jarvis/provider-adapters";
 import { EvalLabService, type EvalActor, type EvalLabDeps } from "../../src/index.ts";
 import type { EvalDb } from "./db.ts";
@@ -52,7 +52,7 @@ export interface Lab {
   readonly gateway: ModelGateway;
 }
 
-export function makeLab(db: EvalDb, overrides: Partial<EvalLabDeps> = {}, extra: ModelProviderAdapter[] = []): Lab {
+export function makeLab(db: EvalDb, overrides: Partial<EvalLabDeps> = {}, extra: ModelProviderAdapter[] = [], gatewayOptions: Partial<GatewayOptions> = {}): Lab {
   const local = new SpyAdapter("local_llm");
   const local2 = new SpyAdapter("ollama");
   const cloud = new SpyAdapter("anthropic");
@@ -62,7 +62,8 @@ export function makeLab(db: EvalDb, overrides: Partial<EvalLabDeps> = {}, extra:
     providers: [local, local2, cloud, ...extra],
     pricing: TEST_PRICING,
     maxCallsPerMinute: 10_000,
-    budget: { warn_ore: 100_000_000, approval_ore: 200_000_000, hard_limit_ore: 300_000_000, spend_approved: false }
+    budget: { warn_ore: 100_000_000, approval_ore: 200_000_000, hard_limit_ore: 300_000_000, spend_approved: false },
+    ...gatewayOptions
   });
   const service = new EvalLabService({ pool: db.appPool, models: gateway, pricing: TEST_PRICING, ...overrides });
   return { service, local, local2, cloud, gateway };
@@ -71,6 +72,24 @@ export function makeLab(db: EvalDb, overrides: Partial<EvalLabDeps> = {}, extra:
 export const actorFor = (tenant: string, space = "business", person = "owner-ev4"): EvalActor => ({ tenant_id: tenant, person_id: person, memory_space_id: space, session_id: `ses_${randomUUID().slice(0, 12)}` });
 
 export const requestId = (): string => `req-${randomUUID()}`;
+
+/** Løfte som venter til `open()` (holder et modellkall «i gang»). */
+export const gate = (): { wait: Promise<void>; open: () => void } => {
+  let open!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { wait, open };
+};
+
+/** Venter til betingelsen holder (maks ti sekunder). */
+export const until = async (ready: () => Promise<boolean> | boolean): Promise<void> => {
+  for (let i = 0; i < 500; i += 1) {
+    if (await ready()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("ventet forgjeves");
+};
 
 /** En hemmelighetslignende verdi settes sammen ved kjøring (ingen ekte-lignende verdi i kildekoden). */
 export const fakeSecret = (): string => ["sk", "ant", "api03", "Q".repeat(12), "7".repeat(12), "z".repeat(16)].join("-");

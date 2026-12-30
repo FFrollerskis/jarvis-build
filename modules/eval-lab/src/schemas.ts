@@ -14,6 +14,21 @@ export const COMPARISON_ID_PATTERN = /^evc_[0-9a-f]{32}$/;
 export const DEFAULT_SUITE_ID = "golden";
 export const MAX_PAIRS = 200;
 
+/** Største nøstingsdybde i en JSON-verdi (fasit eller svar): dypere verdier kan sprenge stabelen i den rekursive sammenligningen. */
+export const MAX_JSON_DEPTH = 64;
+
+/** Sann når verdien ikke er nøstet dypere enn `max` (iterativt, aldri rekursivt). */
+export function jsonDepthWithin(value: unknown, max: number): boolean {
+  let level: unknown[] = [value];
+  for (let depth = 0; level.length > 0; depth += 1) {
+    if (depth > max) return false;
+    const next: unknown[] = [];
+    for (const item of level) if (item !== null && typeof item === "object") for (const child of Object.values(item)) next.push(child);
+    level = next;
+  }
+  return true;
+}
+
 const text = (min: number, max: number) => z.string().min(min).max(max);
 /** En sjekkverdi uten synlig innhold ville gjort `contains` alltid sann (tom nål etter trimming) og de andre meningsløse. */
 const checkText = (max: number) => text(1, max).refine((value) => value.normalize("NFKC").trim() !== "", "blank_check_value");
@@ -24,7 +39,7 @@ export const EvalCheckSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("contains"), value: checkText(500), ...caseFlag }).strict(),
   z.object({ kind: z.literal("not_contains"), value: checkText(500), ...caseFlag }).strict(),
   z.object({ kind: z.literal("number"), value: z.number().finite(), tolerance: z.number().finite().min(0).optional() }).strict(),
-  z.object({ kind: z.literal("json_equals"), value: z.union([z.record(z.unknown()), z.array(z.unknown())]) }).strict()
+  z.object({ kind: z.literal("json_equals"), value: z.union([z.record(z.unknown()), z.array(z.unknown())]).refine((value) => jsonDepthWithin(value, MAX_JSON_DEPTH), "json_too_deep") }).strict()
 ]);
 export type EvalCheck = z.infer<typeof EvalCheckSchema>;
 

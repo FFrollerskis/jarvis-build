@@ -33,7 +33,7 @@ export const EVAL_TOOL_ID = "eval_lab";
 export const EVAL_RUN_TIMEOUT_MS = 180_000;
 
 interface ActionSpec {
-  readonly capability: "A" | "B";
+  readonly capability: "A" | "B" | "C";
   readonly schema: z.ZodTypeAny;
   readonly description: string;
   readonly rate: number;
@@ -62,7 +62,7 @@ export const EVAL_ACTIONS: Readonly<Record<string, ActionSpec>> = Object.freeze(
   intake_task: { capability: "B", schema: IntakeTaskInputSchema, rate: 30, rollback: APPEND, description: "Ta ÉN ferdig jobb inn som oppgave (din uttrykkelige handling; innholdet hemmelighets-skannes og klassifiseres først).", run: (s, a, p) => s.intakeTask(a, p) },
   revise_task: { capability: "B", schema: ReviseTaskInputSchema, rate: 30, rollback: APPEND, description: "Ny versjon av en oppgave. En svekkelse (lettere suite) krever approve_weakening.", run: (s, a, p) => s.reviseTask(a, p) },
   retire_task: { capability: "B", schema: RetireTaskInputSchema, rate: 30, rollback: APPEND, description: "Pensjoner en oppgave fra nye kjøringer (historikken beholdes; krever begrunnelse og godkjenning av svekkelsen).", run: (s, a, p) => s.retireTask(a, p) },
-  set_budget: { capability: "B", schema: SetBudgetInputSchema, rate: 10, rollback: "sett et nytt tak", description: "Sett kostnadstaket i NOK per kjøring og per døgn. Uten tak kjøres ingen betalte modeller.", run: (s, a, p) => s.setBudget(a, p) },
+  set_budget: { capability: "C", schema: SetBudgetInputSchema, rate: 10, rollback: "sett et nytt tak", description: "Sett kostnadstaket i NOK per kjøring og per døgn. Uten tak kjøres ingen betalte modeller.", run: (s, a, p) => s.setBudget(a, p) },
   run_suite: { capability: "B", schema: RunSuiteInputSchema, rate: 10, rollback: "ingen (kjøringen er historikk); brukt budsjett er brukt", description: "Kjør suiten mot én modell. Sensitive oppgaver går aldri til en sky-modell; kostnaden reserveres før hvert kall.", run: (s, a, p, signal) => s.runSuite(a, p, signal) },
   continue_run: { capability: "B", schema: RunRefInputSchema, rate: 30, rollback: "ingen (kjøringen er historikk); brukt budsjett er brukt", description: "Fortsett en delvis kjøring (neste porsjon).", run: (s, a, p, signal) => s.continueRun(a, p, signal) },
   reveal_outputs: { capability: "B", schema: RevealOutputsInputSchema, rate: 30, rollback: "ingen (kjøringen kan ikke brukes blindt etterpå)", untrusted: true, description: "Vis svarene i en kjøring for merking (kjøringen kan deretter ikke inngå i en blind sammenligning).", run: (s, a, p) => s.revealOutputs(a, p) },

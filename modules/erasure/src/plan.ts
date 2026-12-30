@@ -588,6 +588,24 @@ async function planEvalLabOfSpace(client: pg.PoolClient, mode: Mode, result: Sco
   }
 }
 
+const EVAL_ROOMS = ["personal", "business", "project", "home", "shared"] as const;
+
+/** WP-EV4: eierens tak gjelder på tvers av rom (nyeste rad). Slettes rommet med det nyeste, slettes taket også i de andre rommene: ellers ville et eldre, kanskje høyere, tak begynt å gjelde igjen (uten tak kjøres ingen betalt modell). Ett rom per RLS-kontekst. */
+async function planEvalBudgetElsewhere(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, space: string): Promise<void> {
+  let newest: { room: string; settingId: number } | undefined;
+  for (const room of EVAL_ROOMS) {
+    await setSpaceContext(client, tenantId, [room]);
+    const { rows } = await client.query<{ setting_id: string }>("SELECT setting_id FROM eval_budget_settings WHERE tenant_id = $1 AND memory_space_id = $2 ORDER BY setting_id DESC LIMIT 1", [tenantId, room]);
+    const settingId = rows[0] === undefined ? undefined : Number(rows[0].setting_id);
+    if (settingId !== undefined && (newest === undefined || settingId > newest.settingId)) newest = { room, settingId };
+  }
+  if (newest?.room !== space) return;
+  for (const room of EVAL_ROOMS.filter((other) => other !== space)) {
+    await setSpaceContext(client, tenantId, [room]);
+    add(result, "eval_budget_settings", await run(client, mode, "eval_budget_settings", "tenant_id = $1 AND memory_space_id = $2", [tenantId, room]));
+  }
+}
+
 /**
  * WP-EV4: personens del av laben innenfor den gjeldende RLS-gruppen (kalleren har satt `jarvis.memory_spaces`): egne rader, og det som ikke kan bli stående uten dem - suiteversjoner som inneholder personens oppgaver, kjøringene over
  * slike versjoner og alt under dem.
@@ -767,6 +785,7 @@ export async function planMemorySpace(client: pg.PoolClient, mode: Mode, tenantI
   const entityIds = await entitiesToEraseWithSpace(client, tenantId, space);
   const links = empty();
   await planCrossRoomLinks(client, mode, links, tenantId, [space], includeCrm);
+  await planEvalBudgetElsewhere(client, mode, links, tenantId, space);
   await setSpaceContext(client, tenantId, [space]);
   const result = await planMemorySpaceInContext(client, mode, tenantId, space, includeCrm);
   for (const [table, n] of Object.entries(links.recordCounts)) add(result, table, n);

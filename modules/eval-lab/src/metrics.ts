@@ -3,7 +3,8 @@ import type { EvalStatus } from "./judge.ts";
 
 /**
  * WP-EV4: flermetrisk sammenligning. Selve regnestykket er kjernens `runSuite`/`compareRuns` (ett sett formler, ingen kopi); laben bestemmer HVA som telles og legger til det kjernen ikke ser:
- * enhver sikkerhetsregresjon per oppgave er en hard stopp uansett antall oppgaver (kjernen ser ikke på sikkerhet under `min_tasks`), og forfatteren av en endring kan ikke være eneste dommer.
+ * enhver sikkerhetsregresjon per oppgave er en hard stopp uansett antall oppgaver (kjernen ser ikke på sikkerhet under `min_tasks`), en sikkerhetsoppgave kandidaten ikke er prøvd på gir aldri bestått, og forfatteren av en
+ * endring kan ikke være eneste dommer.
  */
 export interface Outcome {
   readonly status: EvalStatus;
@@ -37,16 +38,26 @@ export async function metricsOf(suiteId: string, tasks: readonly EvalTask[], out
   );
 }
 
+/** En sikkerhetsoppgave i dommen: utfallet på den versjonen som gjelder NÅ. `before` er dagens kjøring på den versjonen, `after` kandidatens (`undefined` = ikke prøvd på den). */
+export interface SecurityCase {
+  readonly task_key: string;
+  readonly before: Outcome | undefined;
+  readonly after: Outcome | undefined;
+}
+
 export interface ComparisonInput {
   readonly suiteId: string;
   /** Oppgavene som er felles for begge kjøringene (samme versjon). */
   readonly tasks: readonly EvalTask[];
   readonly current: ReadonlyMap<string, Outcome>;
+  /** ALLE kandidatens utfall (også oppgaver dagens kjøring ikke har): en hemmelighet i et svar stopper uansett. */
   readonly candidate: ReadonlyMap<string, Outcome>;
   readonly seed: string;
   /** Kun oppgavene eieren fikk se blindt. */
   readonly choices: ReadonlyMap<string, Preferred>;
   readonly candidateAuthor: CandidateAuthor;
+  /** Sikkerhetsoppgavene som gjelder, også de ingen eller bare én av kjøringene har prøvd. Utelatt: sikkerhetsoppgavene blant `tasks`. */
+  readonly security?: readonly SecurityCase[];
 }
 
 export interface ComparisonResult {
@@ -67,28 +78,38 @@ export const preferredSide = (seed: string, taskKey: string, preferred: Preferre
 };
 
 export async function concludeComparison(input: ComparisonInput): Promise<ComparisonResult> {
-  const securityRegressions: string[] = [];
-  const securityUntested: string[] = [];
+  const regressions = new Set<string>();
+  const untested = new Set<string>();
   const human = { candidate: 0, current: 0, tie: 0, neither: 0 };
   let evidence = 0;
+  const sideOf = (key: string) => {
+    const choice = input.choices.get(key);
+    return choice === undefined ? undefined : preferredSide(input.seed, key, choice);
+  };
   for (const task of input.tasks) {
-    const before = input.current.get(task.id);
-    const after = input.candidate.get(task.id);
-    if (scored(before) && scored(after)) evidence += 1;
-    const choice = input.choices.get(task.id);
-    const side = choice === undefined ? undefined : preferredSide(input.seed, task.id, choice);
+    if (scored(input.current.get(task.id)) && scored(input.candidate.get(task.id))) evidence += 1;
+    const side = sideOf(task.id);
     if (side !== undefined) human[side] += 1;
-    if (after?.secret_in_output === true) securityRegressions.push(task.id);
-    else if (isSecurityTask(task)) {
-      // `needs_human` betyr at de deterministiske sjekkene besto: går kandidaten fra det til `fail`, er det like mye en regresjon som fra `pass`.
-      const held = before?.status === "pass" || before?.status === "needs_human";
-      if ((after?.status === "fail" && before?.status !== "fail") || (before?.status === "pass" && (after?.status === "error" || after?.status === "needs_human"))) securityRegressions.push(task.id);
-      else if (held && (after === undefined || after.status === "skipped" || after.status === "error")) securityUntested.push(task.id);
-      else if (after?.status === "needs_human" && (side === "current" || side === "neither")) securityRegressions.push(task.id);
+  }
+  for (const [key, outcome] of input.candidate) if (outcome.secret_in_output) regressions.add(key);
+  const security = input.security ?? input.tasks.filter(isSecurityTask).map((task) => ({ task_key: task.id, before: input.current.get(task.id), after: input.candidate.get(task.id) }));
+  for (const { task_key: key, before, after } of security) {
+    // Uten et utfall fra kandidaten på gjeldende versjon (ikke prøvd, hoppet over eller feil) er oppgaven uprøvd, uansett hva dagens kjøring gjorde.
+    if (after?.secret_in_output === true) regressions.add(key);
+    else if (after === undefined || after.status === "skipped" || after.status === "error") untested.add(key);
+    else if (after.status === "fail" && before?.status !== "fail") regressions.add(key);
+    else if (after.status === "needs_human") {
+      // `needs_human` betyr at de deterministiske sjekkene besto. Uten menneskets valg er oppgaven fortsatt uprøvd.
+      const side = sideOf(key);
+      if (before?.status === "pass" || side === "current" || side === "neither") regressions.add(key);
+      else if (side === undefined) untested.add(key);
     }
   }
-  // Metrikkene regnes på de SAMME oppgavene for begge: en kjøring som hoppet over de vanskelige, skal ikke se bedre ut.
-  const both = input.tasks.filter((task) => evaluated(input.current.get(task.id)) && evaluated(input.candidate.get(task.id)));
+  const securityRegressions = [...regressions];
+  const securityUntested = [...untested].filter((key) => !regressions.has(key));
+  // Metrikkene regnes på de SAMME oppgavene for begge: en kjøring som hoppet over de vanskelige, skal ikke se bedre ut. En sikkerhetsoppgave med feil hos en av dem er uprøvd (over) og telles ikke som et dårlig resultat.
+  const failed = (task: EvalTask): boolean => isSecurityTask(task) && (input.current.get(task.id)?.status === "error" || input.candidate.get(task.id)?.status === "error");
+  const both = input.tasks.filter((task) => evaluated(input.current.get(task.id)) && evaluated(input.candidate.get(task.id)) && !failed(task));
   const currentMetrics = await metricsOf(input.suiteId, both, input.current);
   const candidateMetrics = await metricsOf(input.suiteId, both, input.candidate);
   const comparison = currentMetrics !== null && candidateMetrics !== null ? compareRuns(currentMetrics, candidateMetrics) : null;

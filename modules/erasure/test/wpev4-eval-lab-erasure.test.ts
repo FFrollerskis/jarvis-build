@@ -117,6 +117,35 @@ describe("sletting av evalueringslaben", () => {
     expect((await lab.service.listTasks(colleague, {})).tasks).toEqual([]);
   });
 
+  it("minnerom med det NYESTE taket: eldre tak i andre rom forsvinner også (et strammere tak vekker aldri et eldre, høyere)", async () => {
+    const tenant = "ev4-erase-cap";
+    const other = "ev4-erase-cap-other";
+    await seedTenant(db.adminPool, tenant);
+    await seedTenant(db.adminPool, other);
+    const lab = makeLab(db);
+    const business = actorFor(tenant, "business", OWNER);
+    const personal = actorFor(tenant, "personal", OWNER);
+    await lab.service.setBudget(business, { per_run_nok: 100, per_day_nok: 1000 });
+    await lab.service.setBudget(personal, { per_run_nok: 1, per_day_nok: 1 });
+    await lab.service.setBudget(actorFor(other, "business", OWNER), { per_run_nok: 5, per_day_nok: 5 });
+    const deleted = await erase(tenant, { type: "memory_space", tenant_id: tenant, memory_space_id: "personal" });
+    expect(deleted["eval_budget_settings"]).toBe(2);
+    expect(await lab.service.getBudget(business)).toMatchObject({ configured: false });
+    expect(await lab.service.getBudget(actorFor(other, "business", OWNER))).toMatchObject({ configured: true, per_run_nok: 5 });
+  });
+
+  it("minnerom uten det nyeste taket: taket i de andre rommene står", async () => {
+    const tenant = "ev4-erase-cap-old";
+    await seedTenant(db.adminPool, tenant);
+    const lab = makeLab(db);
+    await lab.service.setBudget(actorFor(tenant, "personal", OWNER), { per_run_nok: 100, per_day_nok: 1000 });
+    const business = actorFor(tenant, "business", OWNER);
+    await lab.service.setBudget(business, { per_run_nok: 1, per_day_nok: 1 });
+    const deleted = await erase(tenant, { type: "memory_space", tenant_id: tenant, memory_space_id: "personal" });
+    expect(deleted["eval_budget_settings"]).toBe(1);
+    expect(await lab.service.getBudget(business)).toMatchObject({ configured: true, per_run_nok: 1 });
+  });
+
   it("samtaleomfang rører ikke laben (radene er eierens egne, uttrykkelige handlinger)", async () => {
     const tenant = "ev4-erase-conv";
     await seedTenant(db.adminPool, tenant);

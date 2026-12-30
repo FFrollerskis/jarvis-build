@@ -84,8 +84,9 @@ describe("flaten", () => {
       expect(inferEffect(d.tool_id, d.action), d.action).toBe(d.capability_class === "A" ? "read" : "write");
     }
     expect(sorted(definitions.filter((d) => d.output_trust === "untrusted").map((d) => d.action))).toEqual(["get_comparison", "get_suite", "open_comparison", "reveal_outputs"]);
-    // SECURITY_MODEL: B = reversible interne handlinger. Taket er Jarvis' egen rad (ingen ekstern effekt); eier, signert økt og step-up gjelder uansett.
-    expect(definitions.find((d) => d.action === "set_budget")?.capability_class).toBe("B");
+    // Taket bestemmer hva en senere kjøring kan bruke: klasse C (dekningsregisteret: `internal_audited`, revisjonsraden i samme transaksjon). Eierens vei er den samme (SOVEREIGN + signert økt).
+    expect(definitions.find((d) => d.action === "set_budget")?.capability_class).toBe("C");
+    expect(definitions.filter((d) => d.capability_class === "C").map((d) => d.action)).toEqual(["set_budget"]);
   });
 
   it("ingen skrivehandling krever idempotensnøkkel (eierens rute sender ingen; tjenesten dedupliserer selv)", () => {

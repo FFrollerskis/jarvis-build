@@ -52,9 +52,9 @@ describe("A: hver klasse C-handling i produksjonsregisteret har en stilling", ()
     expect(Object.keys(CLASS_C_COVERAGE).sort()).toEqual(classC.map(key).sort());
   });
 
-  it("fordelingen er pinnet (en endring er en bevisst beslutning): 28 dekket (8 fra AUTH2a + 17 + 3 fra AUTH2b), 16 egen kjede, 21 eierens kontrollhandlinger (19 + de to `revoke_all_devices` fra WP-MC4a), 6 internal_audited, resten utsatt (112 totalt: `drive.untrash` er ny)", () => {
+  it("fordelingen er pinnet (en endring er en bevisst beslutning): 28 dekket (8 fra AUTH2a + 17 + 3 fra AUTH2b), 16 egen kjede, 21 eierens kontrollhandlinger (19 + de to `revoke_all_devices` fra WP-MC4a), 7 internal_audited (6 + `eval_lab.set_budget` fra WP-EV4), resten utsatt (113 totalt: `drive.untrash` og `eval_lab.set_budget` er nye)", () => {
     const by = (status: string) => Object.values(CLASS_C_COVERAGE).filter((e) => e.status === status).length;
-    expect({ covered: by("covered"), existing_chain: by("existing_chain"), owner_override: by("owner_override"), internal_audited: by("internal_audited"), deferred: by("deferred") }).toEqual({ covered: 28, existing_chain: 16, owner_override: 21, internal_audited: 6, deferred: 41 });
+    expect({ covered: by("covered"), existing_chain: by("existing_chain"), owner_override: by("owner_override"), internal_audited: by("internal_audited"), deferred: by("deferred") }).toEqual({ covered: 28, existing_chain: 16, owner_override: 21, internal_audited: 7, deferred: 41 });
     expect(by("covered")).toBeLessThanOrEqual(COVERED_CAP);
     expect(by("covered")).toBeGreaterThan(AUTH2A_COVERED);
   });

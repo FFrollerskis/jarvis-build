@@ -314,16 +314,6 @@ export async function latestBudget(client: pg.PoolClient, actor: EvalActor): Pro
   });
 }
 
-export async function insertBudget(client: pg.PoolClient, actor: EvalActor, perRunOre: number, perDayOre: number): Promise<void> {
-  await client.query("INSERT INTO eval_budget_settings (tenant_id, memory_space_id, per_run_ore, per_day_ore, actor_person_id, session_id, task_id, source) VALUES ($1, $2, $3, $4, $5, $6, $7, 'owner_tool')", [
-    actor.tenant_id,
-    actor.memory_space_id,
-    perRunOre,
-    perDayOre,
-    ...tags(actor, null)
-  ]);
-}
-
 /** Forbruket for døgnet (Europe/Oslo) og for kjøringen: et uoppgjort (ukjent) kall teller med hele reservasjonen. */
 export async function spent(client: pg.PoolClient, actor: EvalActor, runId: string, at: Date): Promise<{ day_ore: number; run_ore: number }> {
   return acrossRooms(client, actor, async () => {
@@ -382,6 +372,16 @@ export async function insertLabel(client: pg.PoolClient, actor: EvalActor, label
     `INSERT INTO eval_labels (tenant_id, memory_space_id, label_id, kind, suite_id, task_key, task_version, run_id, score, answer, note, actor_person_id, session_id, task_id, source)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'owner_tool')`,
     [actor.tenant_id, actor.memory_space_id, label.label_id, label.kind, label.suite_id, label.task_key, label.task_version, label.run_id, label.score, label.answer, label.note, ...tags(actor, null)]
+  );
+}
+
+/** Fasitsvarene til en tidligere versjon kopieres til den nye (samme merker, rom og tidspunkt; `task_id` viser at de er videreført). */
+export async function carryReferenceAnswers(client: pg.PoolClient, actor: EvalActor, suiteId: string, from: Member, toVersion: number): Promise<void> {
+  await client.query(
+    `INSERT INTO eval_labels (tenant_id, memory_space_id, label_id, kind, suite_id, task_key, task_version, run_id, score, answer, note, actor_person_id, session_id, task_id, source, created_at)
+     SELECT tenant_id, memory_space_id, 'evl_' || replace(gen_random_uuid()::text, '-', ''), kind, suite_id, task_key, $6, NULL, NULL, answer, note, actor_person_id, session_id, $7, source, created_at
+       FROM eval_labels WHERE tenant_id = $1 AND memory_space_id = $2 AND suite_id = $3 AND task_key = $4 AND task_version = $5 AND kind = 'reference_answer'`,
+    [actor.tenant_id, actor.memory_space_id, suiteId, from.task_key, from.task_version, toVersion, `eval:carried:v${from.task_version}`]
   );
 }
 

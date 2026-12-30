@@ -75,7 +75,7 @@ const closers: Array<() => Promise<void>> = [];
 const local = new Provider("local_llm");
 const cloud = new Provider("anthropic");
 const killSwitch = new KillSwitch();
-const brake = { on: false, frozen: new Set<string>(), frozenAsked: [] as string[] };
+const brake = { on: false, unreadable: false, frozen: new Set<string>(), frozenAsked: [] as string[] };
 
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), "jarvis-pg-ev4f-"));
@@ -110,7 +110,10 @@ beforeAll(async () => {
     models,
     pricing: PRICING,
     owner: { person_id: OWNER, tenant_ids: [T] },
-    braked: async () => brake.on,
+    braked: async () => {
+      if (brake.unreadable) throw new Error("bremsen kan ikke leses");
+      return brake.on;
+    },
     frozen: async (toolId) => {
       brake.frozenAsked.push(toolId);
       return brake.frozen.has(toolId);
@@ -300,6 +303,12 @@ describe("eierens flyt: oppgaver -> budsjett -> kjøring -> rapport -> blind A/B
     expect(frozenRun).toMatchObject({ status: "partial", stop_reason: "brake_active", tasks_done: 1 });
     expect(local.calls).toHaveLength(calls + 1);
     expect(new Set(brake.frozenAsked)).toEqual(new Set(["eval_lab"]));
+    // Kan bremsen ikke leses, kjøres det ikke (koblingen svelger aldri feilen).
+    brake.unreadable = true;
+    const blind = await ok("mutate", "continue_run", { run_id: run["run_id"] });
+    brake.unreadable = false;
+    expect(blind).toMatchObject({ status: "partial", stop_reason: "brake_active", tasks_done: 1 });
+    expect(local.calls).toHaveLength(calls + 1);
     expect(await ok("mutate", "continue_run", { run_id: run["run_id"] })).toMatchObject({ status: "completed", tasks_done: 3 });
   });
 
