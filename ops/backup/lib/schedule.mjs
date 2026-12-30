@@ -616,7 +616,8 @@ export async function runTick(config, deps, env = process.env) {
       status.offsite.adapter = deps.sink.adapter;
       if (status.offsite.state === "not_configured") status.offsite.state = "pending";
     }
-    if (status.restore_verify.last_attempt_at === null) status.restore_verify.state = verifyEnabled ? "never_run" : "not_configured";
+    // En «failed» står også når tidspunktet er forkastet (klokken stilt tilbake): ellers ville /fail og sletteperren glemt feilen.
+    if (status.restore_verify.last_attempt_at === null && status.restore_verify.state !== "failed") status.restore_verify.state = verifyEnabled ? "never_run" : "not_configured";
     if (config.offsiteRetentionError) recordOffsiteRetention({ state: "failed", code: "offsite_retention_config_invalid", candidates: 0, removed: [] }, null);
     const peerReport = readPeerVerifyReport(config.stateDir);
     const peerMerged = mergePeerVerifyReport(status, peerReport, t0);

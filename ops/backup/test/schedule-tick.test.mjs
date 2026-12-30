@@ -352,6 +352,42 @@ describe("WP-C2 tick: planlagt backup (falsk backup/klokke, ekte filsystem)", ()
       expect(h.hb.slice(-2)).toEqual(["start", "success"]);
     });
 
+    it("klokken stilt tilbake etter en feilkvittering: «failed» står (/fail og sletteperren beholdes) til en ny verifisering lykkes", async () => {
+      const h = harness(); // NAS: ingen privatnøkkel, kun kvitteringer utenfra
+      ranBefore(h);
+      for (let i = 0; i < 12; i++) makeSet(h.out, new Date(T0.getTime() - (40 + i) * D)); // eldre enn retensjonen
+      makeSet(h.out, hoursAgo(T0, 1));
+      receipt(h, false);
+      await h.tick();
+      expect(h.status().restore_verify.state).toBe("failed");
+      h.advance(-2 * H);
+      const after = await h.tick();
+      expect(h.status().restore_verify).toMatchObject({ state: "failed", last_attempt_at: null });
+      expect(after.retention).toMatchObject({ paused: "verify_failing", pruned: 0 });
+      expect(h.hb.slice(-2)).toEqual(["start", "fail"]);
+      h.advance(3 * H);
+      receipt(h, true);
+      await h.tick();
+      expect(h.status().restore_verify.state).toBe("ok");
+      h.advance(D);
+      expect((await h.tick()).retention.paused).toBeNull();
+      expect(h.hb.slice(-2)).toEqual(["start", "success"]);
+    });
+
+    it("klokken stilt tilbake etter en egen feil: «failed» står til det nye forsøket lykkes", async () => {
+      const h = harness({ identity: true });
+      failedBefore(h);
+      h.advance(-2 * H);
+      const after = await h.tick();
+      expect(h.status().restore_verify).toMatchObject({ state: "failed", last_attempt_at: null });
+      expect(after).toMatchObject({ actions: ["backup"], retention: { paused: "verify_failing" } });
+      expect(h.hb).toEqual(["start", "fail"]);
+      h.set(h.status().restore_verify.retry_after);
+      expect((await h.tick()).actions).toEqual(["verify"]);
+      expect(h.status().restore_verify.state).toBe("ok");
+      expect(h.hb.slice(-2)).toEqual(["start", "success"]);
+    });
+
     it("en gammel egen feil låser ikke /fail når verify-rollen er av; en kvittering utenfra teller uansett", async () => {
       const off = harness({ flags: { roles: "backup" } });
       failedBefore(off);
