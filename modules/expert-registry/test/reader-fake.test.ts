@@ -239,7 +239,7 @@ describe("tenantvakten når forfilteret svikter", () => {
     // et sjekkpunkt for en ANNEN kjede (annen genesis), en annen eksperts sjekkpunkt og et ufullstendig/uleselig anker teller ikke
     const here = full({ genesis_hash: genesis });
     const malformed = [
-      null, "[REDACTED:openai_key]", [], {}, { ...here, seq: 0 }, { ...here, seq: "2" }, { ...here, entry: [1, 2, 3] }, { ...here, entry: [...here.entry.slice(1), 2 ** 32] }, { ...here, genesis: [...here.genesis.slice(1), 1.5] }, { ...here, expert: null }
+      null, "[REDACTED:openai_key]", [], {}, { ...here, seq: 0 }, { ...here, seq: "2" }, { ...here, entry: [1, 2, 3] }, { ...here, entry: [...here.entry.slice(1), 2 ** 32] }, { ...here, entry: [...here.entry.slice(1), 1.5] }, { ...here, expert: null }
     ];
     const other = new FakeDb({
       ...a.data,
