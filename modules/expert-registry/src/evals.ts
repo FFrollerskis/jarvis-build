@@ -8,7 +8,7 @@ import { loadVersion, type LoadedVersion } from "./reader.ts";
 import { acceptedSuiteRows, chainRows, findEvalByKeyOrId, inRegistryTx, insertDossierEval, lockExpert } from "./store.ts";
 import { applySuiteChain, parseAcceptedSuite, type AcceptedSuite, type TaskContentRow } from "./suite-chain.ts";
 import { actorMetaOf, assertIdempotencyKey, assertTenantId, draftLimitExceeded, type ActorInput } from "./validate.ts";
-import { Denial, runWrite, type Denied } from "./write-common.ts";
+import { Denial, runWrite, versionPayload, type Denied } from "./write-common.ts";
 
 /**
  * WP-EX0b del b (punkt 6, B-L5/B-L6/F-B6/I-B7): `registerEvalDossier`. Dossieret lagres kanonisk med avtrykk i en REGISTERKONVOLUTT (bibliotekets dossierskjema er uendret: det flytter digest-vektorene) sammen med innholdshashen per oppgave, og portens utfall
@@ -177,7 +177,7 @@ export function evaluateWithChain(loaded: LoadedVersion, dossier: EvalDossier, t
 const isRecalled = (kinds: readonly string[]): boolean => stateOf(kinds as Parameters<typeof stateOf>[0]) === "recalled";
 
 export async function registerEvalDossier(deps: EvalDeps, request: RegisterEvalRequest): Promise<RegisterEvalResult> {
-  return runWrite(deps.pool, request, { type: "expertise.eval_denied", action: "register_eval", capability_class: "B" }, async (): Promise<RegisterEvalResult> => {
+  return runWrite(deps.pool, request, { type: "expertise.eval_denied", action: "register_eval", capability_class: "B", payload: versionPayload(request.version_id) }, async (): Promise<RegisterEvalResult> => {
     assertTenantId(request.tenant_id);
     const meta = actorMetaOf(request);
     if (request.idempotency_key !== undefined) assertIdempotencyKey(request.idempotency_key);

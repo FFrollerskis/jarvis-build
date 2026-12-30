@@ -11,7 +11,7 @@ import {
   type ActorMeta, type RegistrySpace, type TransitionDbRow, type UsageEventRow, type VersionRow
 } from "./store.ts";
 import { actorMetaOf, assertTenantId, type ActorInput } from "./validate.ts";
-import { Denial, runWrite, type Denied } from "./write-common.ts";
+import { Denial, runWrite, versionPayload, type Denied } from "./write-common.ts";
 
 /**
  * WP-EX0b del b (punkt 8): ferskhetskontroll, tilbakekalling og bruksregister. Alle er append-only, revidert og uten signatur: ferskhet er en eierregistrert kontroll, tilbakekalling STRAMMER (krever bare bekreftelse i CLI-en) og bruksregisteret er
@@ -26,8 +26,6 @@ const BOTH: readonly RegistrySpace[] = ["personal", "business"];
 const VERSION_ID = /^exv1_[a-f0-9]{64}$/;
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export const RECALL_PLAN_DOMAIN = "jarvis.expertise.recall-plan/v1";
-
-const versionPayload = (versionId: string): Record<string, unknown> => (VERSION_ID.test(versionId) ? { version_id: versionId } : {});
 
 /** Kjeden og ankrene for én ekspert, under ekspertlåsen: ankrene først. */
 async function lockedState(client: pg.PoolClient, tenantId: string, expertId: string): Promise<{ anchors: Anchors; chain: TransitionDbRow[] }> {

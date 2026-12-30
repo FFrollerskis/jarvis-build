@@ -33,6 +33,11 @@ export interface WriteRequestBase extends ActorInput {
   readonly dry_run?: boolean;
 }
 
+const VERSION_ID = /^exv1_[a-f0-9]{64}$/;
+
+/** Versjonen en nektrad gjelder: KUN når id-en har det faste mønsteret (ellers utelates den; innsendt tekst havner aldri i revisjonen). */
+export const versionPayload = (versionId: unknown): Record<string, unknown> => (typeof versionId === "string" && VERSION_ID.test(versionId) ? { version_id: versionId } : {});
+
 export async function runWrite<T>(pool: pg.Pool, request: WriteRequestBase, audit: DenialAudit, fn: () => Promise<T>): Promise<T | Denied> {
   let denied: RegistryError;
   try {

@@ -11,7 +11,7 @@ import { loadVersion, type LoadedVersion } from "./reader.ts";
 import { anchorRows, chainRows, inRegistryTx, insertAcceptedSuite, insertTransition, latestDossierRow, lockExpert, type EvalRow } from "./store.ts";
 import { acceptedSuiteEnvelope, type AcceptedSuite, type TaskContentRow } from "./suite-chain.ts";
 import { actorMetaOf, assertTenantId, type ActorInput } from "./validate.ts";
-import { Denial, runWrite, type Denied } from "./write-common.ts";
+import { Denial, runWrite, versionPayload, type Denied } from "./write-common.ts";
 
 /**
  * WP-EX0b del b (punkt 7, D-Q7 a): den ENE publiseringsveien. ALLTID en enhetssignert v2-godkjenning (også for eieren og uavhengig av api/worker sine innstillinger). Rekkefølgen er FAST og fail-closed, hver nekt har egen kode og revisjon:
@@ -260,7 +260,7 @@ const DENIAL_AUDIT = { type: "expertise.publish_denied", action: "publish_versio
 
 /** (i)-(v) uten godkjenning: gir forespørselen enheten skal signere. Skriver ingenting registerdata (nekt revideres). */
 export async function preparePublication(deps: PublishDeps, request: PreparePublicationRequest): Promise<PreparePublicationResult> {
-  return runWrite(deps.pool, request, { ...DENIAL_AUDIT, payload: { stage: "request" } }, async (): Promise<PreparePublicationResult> => {
+  return runWrite(deps.pool, request, { ...DENIAL_AUDIT, payload: { stage: "request", ...versionPayload(request.version_id) } }, async (): Promise<PreparePublicationResult> => {
     const checked = await checkPublishable(deps, request, undefined);
     return { ok: true, publication: checked.publication, plan: checked.plan };
   });
@@ -268,7 +268,7 @@ export async function preparePublication(deps: PublishDeps, request: PreparePubl
 
 export async function publishVersion(deps: PublishDeps, request: PublishRequest): Promise<PublishResult> {
   let consumed = false;
-  return runWrite(deps.pool, request, { ...DENIAL_AUDIT, payload: { stage: "publish" } }, async (): Promise<PublishResult> => {
+  return runWrite(deps.pool, request, { ...DENIAL_AUDIT, payload: { stage: "publish", ...versionPayload(request.version_id) } }, async (): Promise<PublishResult> => {
     const checked = await checkPublishable(deps, request, request.approval);
     if (request.dry_run === true) return { ok: true, outcome: "would_publish", plan: checked.plan };
     const nonce = peek(request.approval, "nonce");
