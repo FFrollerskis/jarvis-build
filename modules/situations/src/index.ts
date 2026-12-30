@@ -1,4 +1,5 @@
 export * from "./types.ts";
+export * from "./domain-name.ts";
 export * from "./domain-pause.ts";
 export * from "./service.ts";
 export * from "./open-loop-bridge.ts";
@@ -26,6 +27,8 @@ export * from "./simulation.ts";
 export * from "./anomaly-detectors.ts";
 // WP-G4 fiks-runde (A-HIGH-1): delt, fail-closed regel for fysiske/kritiske handlinger (bind-tid, kjøring og simulering).
 export * from "./autonomy-guard.ts";
+// WP-AUTONOMY1 (D-41): reglene for å GI autonomi gjennom produktet (identitet, risikoklasse, parametre) og typene for revisjon/gjenoppretting.
+export * from "./autonomy-grant-guard.ts";
 // WP-G4b K2 (D-484): autonomi-binding per regel/kategori (skopnøkkel, presedens, tak).
 export * from "./autonomy-scope.ts";
 // WP-G4b K5 (D-484): morgenoppsummering av nattlige kamerahendelser (nøytral, idempotent).

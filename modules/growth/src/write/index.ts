@@ -13,7 +13,7 @@ import { YoutubeWriteTransport, youtubeWriteSpec } from "./youtube-write.ts";
 export * from "./config.ts";
 export * from "./executor.ts";
 export * from "./journal.ts";
-export { GrowthWriteTransportBase, buildGrowthToolDefinitions, composeValidator, killSwitchOpen, type OpSpec, type ProviderToolSpec, type WriteTransportDeps } from "./tool-factory.ts";
+export { GrowthWriteTransportBase, buildGrowthToolDefinitions, composeValidator, killSwitchOpen, type OpSpec, type ProviderToolSpec, type SpendBudgetChange, type WriteTransportDeps } from "./tool-factory.ts";
 export { GoogleAdsWriteTransport, googleAdsWriteSpec } from "./google-ads-write.ts";
 export { MetaAdsWriteTransport, metaAdsWriteSpec, TWO_DECIMAL_CURRENCIES } from "./meta-ads-write.ts";
 export { Ga4WriteTransport, ga4WriteSpec } from "./ga4-write.ts";
@@ -57,7 +57,7 @@ export interface GrowthWriteRuntime extends WriteTransportDeps {
 /** Bygger transportene for de PLATTFORMENE som står i `JARVIS_GROWTH_WRITE_PLATFORMS`. Ingen plattform i listen = ingen transport = ingen verktøy (flagg AV er identisk med main). */
 export function createGrowthWriteTransports(config: GrowthWriteConfig, runtime: GrowthWriteRuntime): Partial<Record<GrowthProvider, ToolTransport>> {
   const specs = growthWriteSpecs(config);
-  const common = { ...(runtime.financeKillSwitch ? { financeKillSwitch: runtime.financeKillSwitch } : {}), ...(runtime.sleep ? { sleep: runtime.sleep } : {}) };
+  const common = { ...(runtime.financeKillSwitch ? { financeKillSwitch: runtime.financeKillSwitch } : {}), ...(runtime.spendCap ? { spendCap: runtime.spendCap } : {}), ...(runtime.sleep ? { sleep: runtime.sleep } : {}) };
   const google = { ...common, ...(runtime.googleAccessToken ? { accessToken: runtime.googleAccessToken } : {}) };
   const base = (key: GrowthProvider | "gbp_v4" | "search_console_inspect") => (runtime.baseUrls?.[key] !== undefined ? { baseUrl: runtime.baseUrls[key] as string } : {});
   const out: Partial<Record<GrowthProvider, ToolTransport>> = {};

@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IdentityContext, JobContract } from "@jarvis/contracts";
-import { NoEligibleProviderError, type CompleteInput, type ModelGateway, type ToolExecutor } from "@jarvis/model-gateway";
+import { EgressDeniedError, NoEligibleProviderError, type CompleteInput, type ModelGateway, type ToolExecutor } from "@jarvis/model-gateway";
 import { ProviderError, type ToolCallRequest, type ToolResultMessage } from "@jarvis/provider-adapters";
 import type { ClaimedTask, JobContext } from "@jarvis/tasks";
 import type { MeshToolMapping } from "@jarvis/tool-gateway";
@@ -272,6 +272,15 @@ describe("D-449: skyrute for delegerte verktøyjobber (executive-handler)", () =
       expect(h.executorFor).toHaveBeenCalledTimes(1);
     }
     expect(errors().filter((l) => l["msg"] === "d449_job_cloud_tools_failed_fallback_local")).toHaveLength(failures.length);
+  });
+
+  it("SYSFIX1: nektet av AI-grensen logges med egen årsak (egress_denied + grunnkoden), aldri «ikke konfigurert», og faller tilbake lokalt", async () => {
+    const { errors } = captureLogs();
+    const h = build({ behaviours: [async () => { throw new EgressDeniedError("anthropic", "provider_terms_not_approved"); }] });
+    const result = await h.handler(makeTask(delegated()), ctx);
+    expect(result["route"]).toBe("local_fallback");
+    const lines = errors().filter((l) => l["msg"] === "d449_job_cloud_tools_failed_fallback_local");
+    expect(lines).toEqual([expect.objectContaining({ kind: "egress_denied", reason: "provider_terms_not_approved" })]);
   });
 
   it("etter at et verktøy er utført gjentas aldri jobben: feilen går videre (ærlig feil), ingen lokal gjentakelse", async () => {

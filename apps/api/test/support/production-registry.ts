@@ -21,9 +21,9 @@ export const fakeGw = { list: () => [], health: new Map(), hasSecret: async () =
 /** Alle fabrikkene `main.ts` spreder inn i `additionalTools`, og hvordan guardene bygger dem (offline). */
 export const COVERED_FACTORIES: Readonly<Record<string, () => ToolDefinition[]>> = {
   homeAssistantTools: () => homeAssistantTools({ invoke: async () => ({}) } as never),
-  situationsToolDefinitions: () => situationsToolDefinitions(new SituationsTransport({} as never, {} as never), { autonomyExpiry: true, autonomyScope: true }),
+  situationsToolDefinitions: () => situationsToolDefinitions(new SituationsTransport({} as never, {} as never), { autonomyExpiry: true, autonomyScope: true, autonomyGrant: true }),
   executiveToolDefinitions: () => executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(fakeGw)), {
-    goldenSuite: true, autonomyRevoke: true, evolutionApproval: true, deviceTrust: true, controlCenters: [...ALL_CONTROL_CENTER_IDS]
+    goldenSuite: true, autonomyRevoke: true, autonomyGrant: true, evolutionApproval: true, deviceTrust: true, controlCenters: [...ALL_CONTROL_CENTER_IDS]
   }),
   ownerControlsToolDefinitions: () => ownerControlsToolDefinitions(new OwnerControlsTransport({} as never, fakeGw), { deviceTrust: true }),
   governanceToolDefinitions: () => governanceToolDefinitions(new GovernanceTransport({} as never)),

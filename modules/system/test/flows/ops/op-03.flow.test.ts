@@ -184,6 +184,7 @@ describe(`${flow.id} vakthund, nødbrems, hendelser, Telegram og dead man's swit
     const seen = (await system.startupFailures()).join("\n");
     expect(seen).toContain("watchdog_alert_revocation_check_failed");
     expect(seen).toContain("watchdog_heartbeat_selfcheck_failed");
+    expect(seen).toContain("readiness_check_failed");
     for (const rule of OUTAGE_STDERR) system.allowStderr(rule);
     expect(await system.startupFailures()).toEqual([]);
   });
@@ -203,5 +204,6 @@ const OUTAGE_STDERR: readonly StderrAllow[] = [
   { msg: "watchdog_stuck_tasks_enumeration_failed", reason: "jobbsjekken kan ikke lese tenantene mens databasen er borte og melder selv fra" },
   { msg: "uptime_heartbeat_selfcheck_failed", reason: "nettopp stillheten flyten beviser: selvsjekken feiler, så api-et sender ingen ping" },
   { msg: "watchdog_heartbeat_selfcheck_failed", reason: "nettopp stillheten flyten beviser: selvsjekken feiler, så workeren sender ingen ping" },
-  { msg: "chat_job_sweep_error", reason: "api-ets sveip av chat-jobber kan ikke lese mens databasen er borte" }
+  { msg: "chat_job_sweep_error", reason: "api-ets sveip av chat-jobber kan ikke lese mens databasen er borte" },
+  { msg: "readiness_check_failed", match: { check: "database" }, reason: "flyten venter selv på /ready 503 under utfallet, og sonden logger det" }
 ];

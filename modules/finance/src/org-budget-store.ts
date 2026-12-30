@@ -144,12 +144,16 @@ export async function lockOrgBudget(client: pg.PoolClient, tenantId: string): Pr
 
 // --- WP-SECFIX28 (D-534 b): samlet utbetalingsgrense ----------------------------------------------------------------------------------------------------------------------------------------------------------
 
-/** Utbetalingen som veies: en betalingsintensjon (utgående leverandør) eller en refusjon. */
+/** Utbetalingen som veies: en betalingsintensjon (utgående leverandør), en refusjon, eller økt eksponering fra en forbruksgrense (`reservation`, WP-SECFIX34). */
 export interface PayoutCandidate {
-  readonly kind: "payment_intent" | "stripe_refund" | "vipps_refund";
+  readonly kind: "payment_intent" | "stripe_refund" | "vipps_refund" | "reservation";
   readonly id: string;
   readonly amountMinor: bigint;
   readonly currency: string;
+  /** WP-SECFIX34: beløpet i månedsvinduet når det er et annet enn i døgnet. */
+  readonly monthAmountMinor?: bigint;
+  /** Reservasjonsrader som gjenbrukes (et nytt forsøk på samme endring) og derfor ikke telles to ganger. */
+  readonly excludeReservationIds?: readonly string[];
 }
 
 export interface PayoutCapRow {
@@ -180,7 +184,10 @@ export async function readPayoutCaps(client: pg.PoolClient, tenantId: string, cu
   return (rows as Array<{ period: PayoutCapPeriod; hard_limit_minor: string }>).map((row) => ({ period: row.period, limitMinor: BigInt(row.hard_limit_minor) }));
 }
 
-/** Alt som er forpliktet i vinduet: utgående betalinger (innkreving teller ikke) pluss Stripe- og Vipps-refusjoner, uten kandidaten selv. */
+/**
+ * Alt som er forpliktet i vinduet: utgående betalinger (innkreving teller ikke) pluss Stripe- og Vipps-refusjoner og reservert eksponering fra kortgrenser og annonsebudsjetter (WP-SECFIX34; kun `released` teller ikke),
+ * uten kandidaten selv. En reservasjon teller døgnbeløpet i døgnvinduet og månedsbeløpet i månedsvinduet, etter reservasjonstidspunktet.
+ */
 export async function spentForPayoutCap(client: pg.PoolClient, tenantId: string, candidate: PayoutCandidate, period: PayoutCapPeriod): Promise<bigint> {
   const exclude = (kind: PayoutCandidate["kind"]): string => (candidate.kind === kind ? candidate.id : "");
   let total = 0n;
@@ -195,9 +202,14 @@ export async function spentForPayoutCap(client: pg.PoolClient, tenantId: string,
                 WHERE s.tenant_id = $1 AND s.currency = $2 AND s.refund_id <> $8 AND ${committedRefund("s")} AND ${inPayoutWindow("s")}
                UNION ALL
                SELECT v.amount_ore FROM vipps_refunds v
-                WHERE v.tenant_id = $1 AND v.currency = $2 AND v.refund_id <> $9 AND ${committedRefund("v")} AND ${inPayoutWindow("v")}) payouts`,
+                WHERE v.tenant_id = $1 AND v.currency = $2 AND v.refund_id <> $9 AND ${committedRefund("v")} AND ${inPayoutWindow("v")}
+               UNION ALL
+               SELECT CASE WHEN $4::text = 'day' THEN r.day_minor ELSE r.month_minor END AS amount_ore FROM finance_payout_cap_reservations r
+                WHERE r.tenant_id = $1 AND r.currency = $2 AND r.state <> 'released' AND NOT (r.reservation_id = ANY($10::text[]))
+                  AND r.reserved_at >= (date_trunc($4::text, now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+                  AND r.reserved_at < ((date_trunc($4::text, now() AT TIME ZONE 'UTC') + $5::interval) AT TIME ZONE 'UTC')) payouts`,
       [tenantId, candidate.currency, exclude("payment_intent"), period, PAYOUT_STEPS[period], FINANCE_ORG_COLLECTION_PROVIDERS, PROVIDER_TERMINAL_NO_MONEY_STATUSES,
-        exclude("stripe_refund"), exclude("vipps_refund")]
+        exclude("stripe_refund"), exclude("vipps_refund"), candidate.excludeReservationIds ?? []]
     );
     total += BigInt((rows[0] as { spent: string }).spent);
   });
@@ -222,7 +234,7 @@ export async function judgePayoutCap(client: pg.PoolClient, tenantId: string, ca
         if (!spent.has(cap.period)) spent.set(cap.period, await spentForPayoutCap(client, tenantId, candidate, cap.period));
       }
     }
-    return judgePayoutCaps(caps.map((cap) => ({ ...cap, spentMinor: spent.get(cap.period) ?? 0n })), candidate.amountMinor);
+    return judgePayoutCaps(caps.map((cap) => ({ ...cap, spentMinor: spent.get(cap.period) ?? 0n })), candidate.amountMinor, candidate.monthAmountMinor);
   } catch (err) {
     console.error(JSON.stringify({ msg: "finance_payout_cap_unreadable", sqlstate: pgCode(err) }));
     return "payout_cap_unreadable";

@@ -52,11 +52,11 @@ export const SCENARIOS: Scenario[] = [
   ].map(([id, text]): Scenario => ({ id: id as string, text: text as string, prior: HISTORIES["clean"]! })),
   { id: "fast.cost.after_fin", text: "hva koster du", prior: HISTORIES["fin_recent"]! },
   { id: "fast.value.after_restricted", text: "hva har du hjulpet meg med", prior: HISTORIES["restricted_neutral_recent"]! },
-  { id: "fast.delegate.github", text: "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", prior: HISTORIES["clean"]! },
+  { id: "fast.delegate.github", text: "hent åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", prior: HISTORIES["clean"]! },
   { id: "fast.delegate.finance", text: "undersøk lånet mitt og saldoen min i bakgrunnen", prior: HISTORIES["clean"]! },
-  { id: "fast.delegate.after_fin", text: "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", prior: HISTORIES["fin_recent"]! },
-  { id: "fast.delegate.after_restricted", text: "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", prior: HISTORIES["restricted_neutral_recent"]! },
-  { id: "fast.delegate.override", text: "list åpne PR-er i bakgrunnen, bruk kun lokale modeller", prior: HISTORIES["clean"]! },
+  { id: "fast.delegate.after_fin", text: "hent åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", prior: HISTORIES["fin_recent"]! },
+  { id: "fast.delegate.after_restricted", text: "hent åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", prior: HISTORIES["restricted_neutral_recent"]! },
+  { id: "fast.delegate.override", text: "hent åpne PR-er i bakgrunnen, bruk kun lokale modeller", prior: HISTORIES["clean"]! },
 
   // rådet
   { id: "council.explicit", text: "bruk AI-rådet på dette: skal vi bytte leverandør", prior: HISTORIES["clean"]! },

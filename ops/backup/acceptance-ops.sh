@@ -41,7 +41,7 @@ COMPOSE_FILE="${JARVIS_COMPOSE_FILE:-$ROOT/infra/local/docker-compose.yml}"
 PASS=0; FAIL=0; INCOMPLETE=0
 ROWS=()
 
-CHECKS_NAS=(O01_scheduled_backup O02_set_encrypted O03_offsite_copy O04_heartbeat_received O05_status_export O06_api_sees_status O07_api_uptime_heartbeat O08_rpo)
+CHECKS_NAS=(O01_scheduled_backup O02_set_encrypted O03_offsite_copy O04_heartbeat_received O05_status_export O06_api_sees_status O07_api_uptime_heartbeat O08_rpo O09_key_not_colocated)
 CHECKS_DRILL=(D01_restore_verify D02_rto D03_rpo D04_report_for_nas)
 CHECKS_REPORT=(R01_status)
 
@@ -166,6 +166,17 @@ if [ "$MODE" = "nas" ]; then
     else record O08_rpo FAIL "verste tilfelle ≈ $worst t (intervall ${interval} t + 15 min tikk) > mål ${JARVIS_RPO_TARGET_HOURS} t - senk JARVIS_BACKUP_INTERVAL_HOURS"; fi
   else
     record O08_rpo UNKNOWN "INFO: verste tilfelle ≈ $worst t (intervall ${interval} t + 15 min tikk); eierens RPO-mål er ikke satt (JARVIS_RPO_TARGET_HOURS) - fyll inn i runbook §6.7"
+  fi
+
+  # O09: den private age-nøkkelen skal ikke ligge sammen med backupene (kun lesing; kun stiklasser og ord skrives ut, aldri stier eller innhold)
+  if [ ! -x "$HERE/nas-lifecycle.sh" ]; then record O09_key_not_colocated UNKNOWN "nas-lifecycle.sh mangler"
+  else
+    "$HERE/nas-lifecycle.sh" "$DIR" key-check --json > "$TMP/keycheck.json" 2> "$TMP/keycheck.err"
+    coloc="$(jget "$TMP/keycheck.json" key_colocation)"; recipient="$(jget "$TMP/keycheck.json" recipient_check)"; coverage="$(jget "$TMP/keycheck.json" coverage)"
+    if [ "$coloc" = "detected" ]; then record O09_key_not_colocated FAIL "privat nøkkelfil funnet sammen med backupene (sted: $(jget "$TMP/keycheck.json" detected_in)) - flytt den bort fra alle backupsteder og vurder nøkkelbytte (runbook WPOPS2B)"
+    elif [ "$recipient" = "mismatch" ]; then record O09_key_not_colocated FAIL "de nyeste settene er IKKE kryptert til den konfigurerte offentlige nøkkelen (nøkkelbytte? behold da den gamle privatnøkkelen for eldre sett)"
+    elif [ "$coloc" = "none" ] && [ "$recipient" = "match" ]; then record O09_key_not_colocated PASS "ingen privatnøkkel funnet (dekning: ${coverage:-ukjent}; PARTIAL = fjernmål kun sjekket på filnavn), mottakersjekk: match"
+    else record O09_key_not_colocated UNKNOWN "kunne ikke avgjøre (nøkkel: ${coloc:-ukjent}; mottakersjekk: ${recipient:-ukjent} - PASS krever match; dekning: ${coverage:-ukjent}); siste feillinje: $(tail -n1 "$TMP/keycheck.err" 2>/dev/null | cut -c1-160)"; fi
   fi
 fi
 

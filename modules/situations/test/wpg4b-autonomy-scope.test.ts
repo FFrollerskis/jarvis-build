@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { JsonValue } from "@jarvis/contracts";
+import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { DOMAIN_WIDE_SCOPE, SituationAutonomyScopeError, pickEffectiveBinding, scopeKeyFor, type EffectivePolicyRow } from "../src/autonomy-scope.ts";
@@ -218,10 +218,13 @@ describe("B: motoren mot ekte Postgres (ekte buss, gateway og claim-vakt)", () =
     expect(await scopes()).toEqual(["*", "category:leak", `rule:${DOOR}`]);
     expect((await db.engine.getAutonomyPolicy(TENANT_A, "home", "home", `rule:${DOOR}`))?.tool_id).toBe("telegram");
     expect((await db.engine.getAutonomyPolicy(TENANT_A, "home", "home"))?.tool_id).toBe("test_actuator");
-    expect(await db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { rule: DOOR })).toBe(true);
+    // under en domenebred binding UTVIDER enhver skopet fjerning autonomien for regelen og krever eierens signerte økt
+    await expect(db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { rule: DOOR })).rejects.toThrow("widening_refused:identity_missing");
+    const signed: IdentityContext = { ...identity(TENANT_A, "home"), auth_strength: "signed" };
+    expect(await db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { rule: DOOR }, signed)).toBe(true);
     expect(await scopes()).toEqual(["*", "category:leak"]);
     expect(await db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { rule: DOOR })).toBe(false);
-    expect(await db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { category: "leak" })).toBe(true);
+    expect(await db.engine.clearAutonomyPolicy(TENANT_A, "home", "home", OWNER, { category: "leak" }, signed)).toBe(true);
     expect(await scopes()).toEqual(["*"]);
     await bind({ rule: DOOR });
     await bind({ category: "leak" });
@@ -238,9 +241,9 @@ describe("B: motoren mot ekte Postgres (ekte buss, gateway og claim-vakt)", () =
       if (d.action === "set_autonomy_policy" || d.action === "clear_autonomy_policy") gateway.register(d);
     }
     const id = identity(TENANT_A, "home");
-    // WP-SECFIX9 (T4): å sette en binding krever step-up (signert økt); tilbakekallet (bremsen) kjøres bevisst med den vanlige økten.
+    // WP-SECFIX9 (T4): å sette en binding krever step-up (signert økt), og det samme gjør en skopet fjerning under en bred binding; det domenebrede tilbakekallet (bremsen) kjøres bevisst med den vanlige økten.
     const call = (action: string, parameters: Record<string, JsonValue>, key: string) =>
-      gateway.execute({ identity: action === "set_autonomy_policy" ? { ...id, auth_strength: "signed" } : id, tool_id: "situations", action, parameters, idempotency_key: key });
+      gateway.execute({ identity: action === "set_autonomy_policy" || "rule" in parameters || "category" in parameters ? { ...id, auth_strength: "signed" } : id, tool_id: "situations", action, parameters, idempotency_key: key });
     const base = { domain: "home", tool_id: "test_actuator", action: "close", parameters: { situation_id: "{{situation_id}}" } };
     const scopes = async (): Promise<string[]> => (await db.engine.listAutonomyPolicies(TENANT_A, "home")).map((p) => p.scope_key).sort();
     expect((await call("set_autonomy_policy", { ...base, rule: DOOR }, "pb10-1")).ok).toBe(true);

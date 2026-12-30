@@ -539,6 +539,42 @@ describe("G: Funn 2 (arkitekt-review runde 2, PR #85) - krasj-gjenopprettings-re
     expect(actuatorOk.calls.filter((c) => c.action === "flip")).toHaveLength(1);
   });
 
+  it("holdes domenelåsen (en auto-ACT i flukt) lenger enn eierkommandoen venter, avslås frigjøringen som «ikke utført» og claimen står", async () => {
+    const { situation } = await engine.evaluateCandidate(TENANT_OWNER, "business", {
+      domain: "infra", detection_key: "infra:actuator:locked-claim", priority: "high", confidence: 0.9, reason: "Simulert krasj FØR transportkall"
+    });
+    const situationId = situation.situation_id;
+    await adminPool.query(
+      `UPDATE situations SET act_claimed_at = now(), act_idempotency_key = $1, act_operation_fingerprint = $2, act_notify_message = $4 WHERE situation_id = $3`,
+      [`situation:${situationId}:locked`, computeActOperationFingerprint(situationId, "test_actuator", "flip", {}), situationId, buildNotifyMessage("Simulert krasj FØR transportkall", "test_actuator", "flip")]
+    );
+    const holder = await adminPool.connect();
+    let release: Promise<string> | undefined;
+    try {
+      await holder.query("SELECT pg_advisory_lock(hashtext('infra')::bigint)");
+      release = engine.releaseStuckActClaim(TENANT_OWNER, "business", situationId, ownerIdentity).then(() => "frigjort", (e: Error) => e.message);
+      const outcome = await Promise.race([release, new Promise<string>((resolve) => setTimeout(() => resolve("venter fortsatt"), 9_000))]);
+      expect(outcome).toBe("domain_lock_busy: ikke utført, prøv igjen");
+    } finally {
+      await holder.query("SELECT pg_advisory_unlock(hashtext('infra')::bigint)");
+      await release;
+    }
+    // en radlås på situasjonen forbi fristen: frigjøringen rulles tilbake i stedet for å lande sent
+    let late: Promise<string> | undefined;
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT 1 FROM situations WHERE situation_id = $1 FOR UPDATE", [situationId]);
+      late = engine.releaseStuckActClaim(TENANT_OWNER, "business", situationId, ownerIdentity).then(() => "frigjort", (e: Error) => e.message);
+      await new Promise((resolve) => setTimeout(resolve, 8_500));
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
+    expect(await late).toBe("domain_lock_busy: ikke utført, prøv igjen");
+    const { rows } = await adminPool.query(`SELECT act_idempotency_key FROM situations WHERE situation_id = $1`, [situationId]);
+    expect(rows).toEqual([{ act_idempotency_key: `situation:${situationId}:locked` }]);
+  }, 40_000);
+
   it("en claim med et FAKTISK tool_executions-bevis (act_result likevel NULL - krasj MELLOM transportkallet og sluttpersisteringen) rekonsilieres AUTOMATISK - INGEN nytt transportkall, releaseStuckActClaim() nekter (SituationActClaimNotReleasableError)", async () => {
     const { situation } = await engine.evaluateCandidate(TENANT_OWNER, "business", {
       domain: "infra", detection_key: "infra:actuator:evidence-recovery", priority: "high", confidence: 0.9, reason: "Simulert krasj MELLOM execute() og persistering"

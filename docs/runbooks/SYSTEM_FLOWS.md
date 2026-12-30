@@ -38,7 +38,7 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 | `OwnerDevice` | `owner-device.ts` | Ekte Ed25519-enhetsnøkkel, ekte billett-CLI, `/devices/register`, `/session/authorize`, `/chat` (JSON og SSE) |
 | Hjelpere (SYS2a) | `scheduler.ts`, `frozen.ts` | `settleDailySchedulers` markerer api-ets daglige jobber som kjørt i dag før oppstart (flyter over ett minutt, se «Kjente hull (SYS2a)»); `scanFrozenSurface` leter i produksjonskilden etter spor av en frosset funksjon (EV-02) |
 | `Rows`, `LogScanner` | `rows.ts`, `log-scanner.ts` | Leser revisjon/kost/meldinger/trace som runtime-rolle under RLS (`isolationReport`, med `proven`/`blind`, §7); hemmeligheter (kanarier, §5), feillinjer (`*_failed`, `*_error`, `*_unhandled*`, `startup_failed`, ...) og ALL stderr i prosesslogger (§5, «stderr-regelen») |
-| Flytregister | `flows.ts`, `config/system/flows.json` | 80 rader fra flytmatrisen (76 + UI-04 og UI-05, nettleserflytene for eier-flaten, + OP-14 og OP-15 fra WP-OPS2b: byggeportene `pnpm ci:gates` og forsyningskjede-funnene; de to er `planned`, dekket av tester under `ops/`); `defineFlow(id)` knytter en testfil til en rad og registrerer testene selv; `defineSelfCheck()` er den ene selvkontrollfilen utenfor matrisen |
+| Flytregister | `flows.ts`, `config/system/flows.json` | 82 rader fra flytmatrisen (76 + UI-04 og UI-05, nettleserflytene for eier-flaten, + OP-08, OP-09, OP-14 og OP-15 fra WP-OPS2b: backup-katalog, off-site-retensjon, byggeportene `pnpm ci:gates` og forsyningskjede-funnene; de fire er `planned`, dekket av tester under `ops/` og `modules/core/test`); `defineFlow(id)` knytter en testfil til en rad og registrerer testene selv; `defineSelfCheck()` er den ene selvkontrollfilen utenfor matrisen |
 
 ## 3. Profiler og flagg
 
@@ -410,8 +410,8 @@ FakeWorld og embedded Postgres. Ikke bevist:
   det også helt uten dem. Nedgradering av selve koden (eldre image mot nyere skjema) er ikke prøvd.
 - **Ruteutledningen** i `test/support/full-flow.ts` legger til stiliteraler under delegerte prefikser, fordi trekkeren alene ikke leser alle
   delegerte ruter.
-- **Tid:** api-ets rategrenser holder en referanse til `Date.now` fra oppstart. En flyt som flytter klokken og sender flere forespørsler bruker
-  `earlyClock: true` (forskyvningen lastes før applikasjonen) eller starter api-et på nytt etter tidsflyttet.
+- **Tid:** api-ets rategrenser måler vinduene med den monotone klokken. En flyt som flytter klokken og sender flere forespørsler bruker
+  `earlyClock: true` (forskyvningen, også av `performance.now`, lastes før applikasjonen) eller starter api-et på nytt etter tidsflyttet.
 - **Dato:** `runtime.jobsDay` (Oslo-datoen da full-kjøretiden ble satt opp) er ukesbriefens ukedag. `runDailyJobs` kjører de daglige jobbene kl. 23 den
   datoen (er klokken alt forbi, med en gang), men fra 23:50 og etter et døgnskifte samme ukedag en uke senere (`jobsRunDay`): klokken skrus aldri bakover til en dato Postgres har passert (da
   ser hendelsesprodusentene jobbradene som ikke fullført og skriver hendelser midt i XX-03). Org-tenanten er ikke suveren (Q-54), så briefen hoppes bevisst
@@ -424,15 +424,15 @@ FakeWorld og embedded Postgres. Ikke bevist:
 
 ### Kjente hull (SYS10: driftsflyter)
 
-OP-01, OP-02, OP-03, OP-05 og OP-07 er `tested`; OP-04 og OP-06 står `planned` med delbevis (`partialProof`). Flytene ligger i `test/flows/ops/`. OP-14 og OP-15 (byggeporter) dekkes av tester under `ops/`, ikke her.
+OP-01, OP-02, OP-03, OP-05 og OP-07 er `tested`; OP-04 og OP-06 står `planned` med delbevis (`partialProof`). Flytene ligger i `test/flows/ops/`. OP-14 og OP-15 (byggeporter) dekkes av tester under `ops/`, ikke her. OP-08 (backup-katalog) og OP-09 (off-site-retensjon) er `planned` uten flytfil: dekket av `ops/backup/test/wpops2b-*` og `modules/core/test/wpops2b-lifecycle-e2e.test.ts`.
 
 - **OP-01 og OP-02** bruker ekte `pg_dump`, `pg_restore` og `age` (verten må ha dem). Gjenopprettingen går til en ny database på samme Postgres-server: ny vert eller klynge (globale roller), compose-rekkefølgen, NAS, cron og en ekte off-site-leverandør er ikke prøvd.
 - **OP-03** setter `cost_events` direkte; det finnes ingen klokke-fake eller ekstern monitor, og heartbeat-mottakeren er en fake.
-- **OP-04:** standard-seed lager bare eierens personlige rom, mens produsentene skriver i virksomhetsrommet; drift må opprette raden før `/incidents/*` kan brukes (`WPUI1_OWNER_UI.md` §4 trinn 5). Docker-utførelsen er ikke bevist (harnessen nekter prosesstart).
+- **OP-04:** standard-seed lager eierens personlige rom og virksomhetsrommet (WP-SYSFIX1), så `/incidents/*` virker uten driftsinngrep. Docker-utførelsen er ikke bevist (harnessen nekter prosesstart).
 - **OP-05:** den ekte vertstjenesten (`ops/job-runner`) kjører som egen prosess under harnessens rotmappe (`test/support/host-runner.ts`), fordi preloaden bare slipper Unix-sockets derfra; api og worker får fortsatt ikke starte prosesser. Docker-daemonen (riggens fake kjører kommandoene uten isolasjon), `claude`-CLI-en og GitHub-API-et er testdobler. Isolasjonen dekkes av `ops/job-runner/acceptance.sh` på verten.
 - **OP-06 og OP-07:** databasefeilen under drift simuleres ved at rollen mister `LOGIN`, og compose-helsesjekker kjøres ikke; selvdiagnosen går den raske banen uten språkmodell, så verktøyturen via modell er ikke dekket.
 - **OP-06, «DB nede gir helse-modus» er ikke oppfylt:** helse-modus betyr api UTEN databasekonfig. Med konfig og død base ved oppstart avslutter api-et med kode 1 (fail-closed, compose starter det på nytt). Å falle tilbake til helse-modus ville svart 200 på `/health` og aldri koblet til igjen.
-- **OP-06, feiltekst i `/health` og `/ready`:** api-et viser driverens feiltekst etter redaksjon av hemmeligheter. Ved avvist innlogging står verken vert eller port der, men ved `ECONNREFUSED` står vert:port i svaret, og feil fra Postgres kan nevne rollenavnet.
+- **OP-06, feiltekst i `/health` og `/ready`:** komponentstatusen er en lukket kode eller klasse (`unavailable:<errno/SQLSTATE>`, `unavailable:timeout` eller `unavailable:error`), aldri driverens tekst (WP-SYSFIX1).
 - **Fakene** (heartbeat, GitHub Actions, commits og PR-opprettelse) følger adapternes egen transport og er `NOT VERIFIED` mot leverandørenes dokumentasjon.
 
 ### Kjente hull (ruter)

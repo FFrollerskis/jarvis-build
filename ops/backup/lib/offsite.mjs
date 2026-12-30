@@ -3,7 +3,7 @@ import {
   chmodSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync,
   renameSync, rmSync, writeFileSync
 } from "node:fs";
-import { chmod, lstat, mkdir, open as openFile, readdir, rename, rm, stat } from "node:fs/promises";
+import { chmod, lstat, mkdir, open as openFile, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { sha256File } from "./backup.mjs";
@@ -16,7 +16,7 @@ import { assertAgeRecipient, requireBinary } from "./tools.mjs";
  * og statusen sier ærlig `not_configured`. Valg av faktisk mål er eierens - rclone er et VERKTØY (dekker bucket/sftp/drive/... via eierens egen,
  * ferdig-konfigurerte remote), ikke en leverandør, og bygges ikke inn her.
  *
- * Tre adaptere bak ett grensesnitt (`list` / `push` / `verify` / `fetch`):
+ * Tre adaptere bak ett grensesnitt (`list` / `push` / `verify` / `fetch`, og `remove` der adapteren kan slette trygt: lokal sti og rclone - ikke rsync_ssh):
  *   rclone     JARVIS_BACKUP_OFFSITE_RCLONE_REMOTE=navn:sti
  *   rsync_ssh  JARVIS_BACKUP_OFFSITE_SSH=bruker@vert:/sti  (kun nøkkelbasert: BatchMode=yes, StrictHostKeyChecking=yes)
  *   local      JARVIS_BACKUP_OFFSITE_LOCAL_DIR=/sti        (USB/annen disk; krever markørfil + annen enhet, så en avmontert disk ikke «lykkes»)
@@ -28,8 +28,9 @@ import { assertAgeRecipient, requireBinary } from "./tools.mjs";
  *  - Manifestet (tabellnavn + radtall) sendes IKKE i klartekst: det krypteres med samme offentlige nøkkel til `manifest.json.age`. Krypteringsmodellen er uendret.
  *  - Ingen arbitrær kommando fra konfig (ingen `..._CMD`), ingen shell: alltid `spawn(fil, argv[])`. Verdiene valideres mot et lukket tegnsett, og
  *    kan aldri begynne med `-` (ingen flagginjeksjon). Underprosessene får et MINIMALT miljø - aldri DB-passordet.
- *  - Ingen sletting av fjerndata (`copy`, aldri `sync`/`--delete`). Opprydding av gamle off-site-sett er eierens (leverandørens livssyklusregler). ENESTE unntak: den lokale
- *    adapteren fjerner sine EGNE foreldede `.incoming-<sett>-<hex>`-kataloger (rester etter en kopi som døde midt i), kun nøyaktig det mønsteret og kun ekte kataloger.
+ *  - Ingen sletting av fjerndata i kopieringen (`copy`, aldri `sync`/`--delete`). Unntakene: (1) den lokale adapteren fjerner sine EGNE foreldede `.incoming-<sett>-<hex>`-kataloger (rester etter en
+ *    kopi som døde midt i), kun nøyaktig det mønsteret og kun ekte kataloger; (2) OPS2b: off-site-retensjonen (`offsite-retention.mjs`) kaller `remove(<settnavn>)` på ETT eksakt sett - kun når eieren har
+ *    satt `JARVIS_BACKUP_OFFSITE_RETAIN_DAYS` OG valgt `apply`. Uten det kalles `remove` aldri (leverandørens livssyklusregler er da eierens).
  *  - Den lokale adapteren kopierer fra et ÅPNET håndtak med O_NOFOLLOW (`copyRegularNoFollow`): en fil som byttes ut med en symlenke etter forhåndssjekken følges ikke, og
  *    ingenting skrives til målet før første blokk har age-headeren.
  */
@@ -267,6 +268,9 @@ function pruneNonAge(dir) {
   for (const n of readdirSync(dir)) if (!AGE_FILE.test(n)) rmSync(join(dir, n), { recursive: true, force: true });
 }
 
+/** `parseLsjson` leser høyst så mange oppføringer; en rekursiv listing på grensen regnes som avkuttet. */
+export const LSJSON_MAX_ENTRIES = 5000;
+
 export function parseLsjson(stdout) {
   let arr;
   try {
@@ -275,7 +279,7 @@ export function parseLsjson(stdout) {
     throw new OffsiteError("offsite_failed", "rclone lsjson ga ugyldig JSON");
   }
   if (!Array.isArray(arr)) throw new OffsiteError("offsite_failed", "rclone lsjson ga uventet format");
-  return arr.slice(0, 5000).map((e) => ({
+  return arr.slice(0, LSJSON_MAX_ENTRIES).map((e) => ({
     name: String(e?.Name ?? e?.Path ?? ""),
     isDir: e?.IsDir === true,
     size: Number.isInteger(e?.Size) ? e.Size : -1,
@@ -305,6 +309,14 @@ export function compareRemoteListing(prepared, entries) {
 function joinRemote(remote, ...segments) {
   const tail = segments.join("/");
   return remote.endsWith(":") ? `${remote}${tail}` : `${remote}/${tail}`;
+}
+
+/**
+ * OPS2b A2: `rclone purge <remote>/<sett>` - settets katalog med innholdet. Kun et EKSAKT settnavn når hit (se `remove`). Aldri `sync`/`--delete`. Argv og exit-koder er prøvd mot ekte rclone
+ * (lokal backend, `test/wpops2b-real-tools`); NOT VERIFIED mot rclones dokumentasjon (rclone.org er ikke lesbar herfra), en leverandør eller NAS.
+ */
+export function rclonePurgeArgs({ remote, setName }) {
+  return ["purge", "--contimeout", "30s", "--timeout", "10m", "--retries", "3", joinRemote(remote, setName)];
 }
 
 export function rcloneCopyArgs({ remote, setName, srcDir, listFile }) {
@@ -343,6 +355,24 @@ class RcloneSink {
   async verify(prepared) {
     const res = await this.#run(["lsjson", "--hash", "--no-modtime", "--no-mimetype", joinRemote(this.config.remote, prepared.name)], "rclone lsjson");
     return compareRemoteListing(prepared, parseLsjson(res.stdout));
+  }
+
+  /** OPS2b A6 (kun lesing): filnavnene i hele målet (rekursivt) til nøkkelhygiene-sjekken. Prøvd mot ekte rclone (lokal backend); NOT VERIFIED mot en leverandør. */
+  async listNames() {
+    const res = await this.deps.run("rclone", ["lsjson", "-R", "--no-modtime", "--no-mimetype", this.config.remote], { timeoutMs: this.config.timeoutMs });
+    if (res.code === 3) return { names: [], truncated: false };
+    this.deps.check(res, "rclone lsjson -R");
+    const entries = parseLsjson(res.stdout);
+    return { names: entries.filter((e) => !e.isDir).map((e) => e.name.split("/").at(-1)), truncated: res.truncated === true || entries.length >= LSJSON_MAX_ENTRIES };
+  }
+
+  /** OPS2b A2 (kun off-site-retensjonen). Et sett som alt er borte (exit 3) er ikke en feil: `removed: false`. */
+  async remove(name) {
+    if (!SET_NAME_RE.test(name)) throw ineligible("ugyldig settnavn");
+    const res = await this.deps.run("rclone", rclonePurgeArgs({ remote: this.config.remote, setName: name }), { timeoutMs: this.config.timeoutMs });
+    if (res.code === 3) return { removed: false };
+    this.deps.check(res, "rclone purge");
+    return { removed: true };
   }
 
   /** `maxBytes`: tak PER FIL (`--max-size`, i KiB med `K`-suffiks). En fil over taket hoppes over av rclone, og settet blir da ufullstendig (feiler integritetssjekken) i stedet for å fylle disken. NOT VERIFIED mot en ekte rclone. */
@@ -407,6 +437,18 @@ class RsyncSshSink {
       if (m) names.push(String(m[1]));
     }
     return names.sort();
+  }
+
+  /** OPS2b A6 (kun lesing): filnavnene rekursivt til nøkkelhygiene-sjekken. Parsingen er prøvd mot ekte rsync (lokale stier); NOT VERIFIED over ssh. */
+  async listNames() {
+    const res = await this.deps.run("rsync", ["--list-only", "-r", "-e", this.ssh, "--timeout=60", "--", `${this.config.target.spec}/`], { timeoutMs: this.config.timeoutMs });
+    this.deps.check(res, "rsync --list-only -r");
+    const names = [];
+    for (const line of res.stdout.split("\n")) {
+      const m = /^-\S+\s+[\d,.]+\s+\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}\s+(.+?)\s*$/.exec(line);
+      if (m) names.push(String(m[1]).split("/").at(-1));
+    }
+    return { names, truncated: res.truncated === true };
   }
 
   async push(prepared) {
@@ -560,7 +602,7 @@ class LocalSink {
     this.deps = deps;
     this.label = `local:${basename(config.dir)}`;
     // Filsystem-kallene kan byttes ut i tester (en hengt disk lar seg ikke lage ellers).
-    this.fs = { stat, lstat, readdir, mkdir, copyFile: copyRegularNoFollow, chmod, rename, rm, ...(deps.fs ?? {}) };
+    this.fs = { stat, lstat, readdir, mkdir, copyFile: copyRegularNoFollow, chmod, rename, rm, realpath, ...(deps.fs ?? {}) };
   }
 
   #budget() {
@@ -592,15 +634,26 @@ class LocalSink {
       throw configError(`off-site-målet mangler markørfilen ${LOCAL_MARKER} (opprett den én gang på den riktige disken: touch <sti>/${LOCAL_MARKER}) - er disken montert?`);
     }
     const source = this.deps.sourceDir;
-    if (source !== undefined) {
-      const s = resolve(source);
-      const d = resolve(dir);
-      if (d === s || d.startsWith(`${s}${sep}`)) throw configError("off-site-målet ligger inne i backup-mappen");
-      if (!this.config.allowSameDevice && (await budget.run("stat av backup-mappen", () => this.fs.stat(source))).dev === st.dev) {
-        throw configError("off-site-målet ligger på SAMME enhet som backup-mappen (ingen beskyttelse mot diskfeil) - sett JARVIS_BACKUP_OFFSITE_LOCAL_ALLOW_SAME_DEVICE=true kun hvis det er bevisst");
-      }
+    // Symlenker LØSES på begge sider: en lenke inn i backup-mappen ville ellers gitt off-site-retensjonen adgang til å slette LOKALE sett.
+    const target = await this.#realPath(budget, dir);
+    for (const [label, other] of [["backup-mappen", source], ["state-mappen", this.deps.stateDir]]) {
+      if (other === undefined) continue;
+      const real = await this.#realPath(budget, other);
+      if (target === real || target.startsWith(`${real}${sep}`)) throw configError(`off-site-målet ligger inne i ${label}`);
+    }
+    if (source !== undefined && !this.config.allowSameDevice && (await budget.run("stat av backup-mappen", () => this.fs.stat(source))).dev === st.dev) {
+      throw configError("off-site-målet ligger på SAMME enhet som backup-mappen (ingen beskyttelse mot diskfeil) - sett JARVIS_BACKUP_OFFSITE_LOCAL_ALLOW_SAME_DEVICE=true kun hvis det er bevisst");
     }
     return dir;
+  }
+
+  async #realPath(budget, path) {
+    try {
+      return await budget.run(`sti til ${basename(path)}`, () => this.fs.realpath(path));
+    } catch (err) {
+      if (err instanceof OffsiteError) throw err;
+      return resolve(path); // finnes ikke ennå (f.eks. state-mappen før første kjøring)
+    }
   }
 
   /**
@@ -632,6 +685,34 @@ class LocalSink {
       if ((await budget.run(`lstat ${n}`, () => this.fs.lstat(join(dir, n)))).isDirectory()) sets.push(n);
     }
     return sets;
+  }
+
+  /**
+   * OPS2b A2 (kun off-site-retensjonen): fjerner ETT sett. Eksakt settnavn, bare en EKTE katalog (lstat: en symlenke eller fil røres aldri) under et mål med markørfilen. Samme forbehold som
+   * den andre rekursive slettingen (BACKUP_RESTORE_RUNBOOK §6.9): Node kan ikke lukke kappløpet mot en annen prosess med skrivetilgang til målet som bytter katalogen mens den slettes.
+   * @returns {Promise<{ removed: boolean }>} false = settet fantes ikke (alt borte)
+   */
+  async remove(name) {
+    if (!SET_NAME_RE.test(name)) throw ineligible("ugyldig settnavn");
+    const budget = this.#budget();
+    const root = await this.#assertTarget(budget);
+    const path = join(root, name);
+    let st;
+    try {
+      st = await budget.run(`lstat ${name}`, () => this.fs.lstat(path));
+    } catch (err) {
+      if (err instanceof OffsiteError) throw err;
+      if (err?.code === "ENOENT") return { removed: false };
+      throw new OffsiteError("offsite_failed", `kunne ikke lese settet i off-site-målet: ${err?.code ?? "feil"}`);
+    }
+    if (!st.isDirectory()) throw ineligible("settet i off-site-målet er ikke en ekte katalog og røres ikke");
+    try {
+      await budget.run(`slette ${name}`, () => this.fs.rm(path, { recursive: true, force: false }));
+    } catch (err) {
+      if (err instanceof OffsiteError) throw err;
+      throw new OffsiteError("offsite_failed", `kunne ikke slette settet i off-site-målet: ${err?.code ?? "feil"}`);
+    }
+    return { removed: true };
   }
 
   /** `.age`-filene i et sett i målet, med størrelsen slik oppslaget (lstat) så den. */
@@ -730,9 +811,10 @@ class LocalSink {
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 /**
  * @param config resultatet av `parseOffsiteConfig` (ikke null)
- * @param options `run` (injiserbar prosesskjører for tester), `redact` (feiltekst), `sourceDir` (backup-mappen, for «annen enhet»-sjekken), `fs`/`cleanupMs` (filsystem-kall og oppryddingsfrist for den lokale adapteren; kun tester)
+ * @param options `run` (injiserbar prosesskjører for tester), `redact` (feiltekst), `sourceDir`/`stateDir` (backup- og state-mappen: et lokalt mål inni dem nektes, og `sourceDir` brukes til «annen enhet»-sjekken),
+ *   `fs`/`cleanupMs` (filsystem-kall og oppryddingsfrist for den lokale adapteren; kun tester)
  */
-export function createOffsiteSink(config, { run, redact = (s) => String(s), sourceDir, fs, cleanupMs } = {}) {
+export function createOffsiteSink(config, { run, redact = (s) => String(s), sourceDir, stateDir, fs, cleanupMs } = {}) {
   const runner = run ?? ((file, args, o) => runProcess(file, args, { env: minimalEnv(), ...o }));
   const check = (res, what) => {
     if (res.spawnError) throw new OffsiteError("offsite_failed", `${what}: kunne ikke starte (${res.spawnError}) - er verktøyet installert og i PATH?`);
@@ -740,7 +822,7 @@ export function createOffsiteSink(config, { run, redact = (s) => String(s), sour
     if (res.code !== 0) throw new OffsiteError("offsite_failed", `${what}: exit ${res.code}: ${redact(String(res.stderr).split("\n").filter(Boolean).slice(-3).join(" "), 200)}`);
     return res;
   };
-  const deps = { run: runner, check, sourceDir, fs, cleanupMs };
+  const deps = { run: runner, check, sourceDir, stateDir, fs, cleanupMs };
   if (config.adapter === "rclone") return new RcloneSink(config, deps);
   if (config.adapter === "rsync_ssh") return new RsyncSshSink(config, deps);
   return new LocalSink(config, deps);

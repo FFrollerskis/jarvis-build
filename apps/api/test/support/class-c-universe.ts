@@ -25,10 +25,10 @@ export function productionClassCUniverse(personal: { home?: HomeCriticalConfig; 
     classCExtensions: true,
     additionalTools: [
       ...homeAssistantTools({ invoke: async () => ({}) } as never),
-      ...executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(fakeGw)), { controlCenters: [...ALL_CONTROL_CENTER_IDS], goldenSuite: true, autonomyRevoke: true, evolutionApproval: true, deviceTrust: true }),
+      ...executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(fakeGw)), { controlCenters: [...ALL_CONTROL_CENTER_IDS], goldenSuite: true, autonomyRevoke: true, autonomyGrant: true, evolutionApproval: true, deviceTrust: true }),
       ...ownerControlsToolDefinitions(new OwnerControlsTransport({} as never, fakeGw), { deviceTrust: true }),
       ...governanceToolDefinitions(new GovernanceTransport({} as never)),
-      ...situationsToolDefinitions(new SituationsTransport({} as never, {} as never), { autonomyExpiry: true, autonomyScope: true }),
+      ...situationsToolDefinitions(new SituationsTransport({} as never, {} as never), { autonomyExpiry: true, autonomyScope: true, autonomyGrant: true }),
       ...situationSignalsToolDefinitions(new SituationSignalsTransport({} as never), { feedback: true }),
       ...memoryToolDefinitions(new MemorySearchTransport({} as never, {} as never)),
       ...knowledgeToolDefinitions(new KnowledgeSearchTransport({} as never), { claimWrites: true } as never),

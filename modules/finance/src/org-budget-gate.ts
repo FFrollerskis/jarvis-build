@@ -5,6 +5,7 @@ import {
 } from "@jarvis/contracts";
 import { withTenantTransaction, writeAudit } from "@jarvis/core";
 import { PolicyDeniedError } from "@jarvis/tool-gateway";
+import { WallesterAmountUnitError } from "./card-types.ts";
 import type { BudgetJudgement } from "./org-budget.ts";
 import { judgeOrgBudget, judgePayoutCap, lockOrgBudget, lockPayoutCap, type BudgetIntent, type PayoutCandidate } from "./org-budget-store.ts";
 
@@ -68,17 +69,30 @@ export class FinanceOrgBudgetDeniedError extends PolicyDeniedError {
   }
 }
 
-/** Meldingene holdes under gatewayens 80 tegn (`tool_failed:` klipper der). Valutaen er trygg å vise; beløp og grense vises aldri. */
-const PAYOUT_CAP_TEXT: Readonly<Record<PayoutCapDenyCode, (currency: string) => string>> = {
-  payout_cap_missing: (currency) => `payout_cap_missing: ingen dagsgrense for ${currency} - utbetalingen er ikke sendt`,
-  payout_cap_exceeded: (currency) => `payout_cap_exceeded: utbetalingsgrensen for ${currency} er nådd - ikke sendt`,
-  payout_cap_unreadable: () => "payout_cap_unreadable: utbetalingsgrensen kan ikke leses - ikke sendt"
-};
+/** Hva et avslag gjelder, for teksten: en utbetaling, et kort eller et annonsebudsjett. */
+export type PayoutCapWording = "payout" | "card" | "ad_budget";
 
-/** WP-SECFIX28: Jarvis' eget avslag av en utbetaling (ikke en leverandørfeil: connector-helsen røres ikke). Kastes INNE i reservasjonstransaksjonen, før noe leverandørkall. */
+/** Meldingene holdes under gatewayens 80 tegn (`tool_failed:` klipper der). Valutaen er trygg å vise; beløp og grense vises aldri. */
+function payoutCapText(code: PayoutCapDenyCode, currency: string, wording: PayoutCapWording): string {
+  const payout = wording === "payout";
+  switch (code) {
+    case "payout_cap_missing":
+      return `payout_cap_missing: ingen dagsgrense for ${currency} - ${payout ? "utbetalingen er" : "endringen er"} ikke sendt`;
+    case "payout_cap_exceeded":
+      return `payout_cap_exceeded: utbetalingsgrensen for ${currency} er nådd - ${payout ? "" : "endringen "}ikke sendt`;
+    case "payout_cap_unreadable":
+      return "payout_cap_unreadable: utbetalingsgrensen kan ikke leses - ikke sendt";
+    case "payout_cap_limit_required":
+      return wording === "ad_budget" ? "payout_cap_limit_required: budsjettet har ingen ramme - ikke sendt" : "payout_cap_limit_required: sett en dag-, uke- eller månedsgrense på kortet";
+    case "payout_cap_limit_removal":
+      return "payout_cap_limit_removal: grensen kan ikke fjernes - sett et høyere tall";
+  }
+}
+
+/** WP-SECFIX28: Jarvis' eget avslag av en utbetaling eller økt ramme (ikke en leverandørfeil: connector-helsen røres ikke). Kastes INNE i reservasjonstransaksjonen, før noe leverandørkall. */
 export class FinancePayoutCapError extends PolicyDeniedError {
-  constructor(readonly denyCode: PayoutCapDenyCode, readonly currency: string) {
-    super(PAYOUT_CAP_TEXT[denyCode](currency.slice(0, 3)));
+  constructor(readonly denyCode: PayoutCapDenyCode, readonly currency: string, wording: PayoutCapWording = "payout") {
+    super(payoutCapText(denyCode, currency.slice(0, 3), wording));
     this.name = "FinancePayoutCapError";
   }
 }
@@ -86,23 +100,40 @@ export class FinancePayoutCapError extends PolicyDeniedError {
 /** Hva et avslag fra utbetalingsgrensen gjaldt (kun pekere, aldri beløp, grense, mottaker eller leverandørreferanse). */
 export interface PayoutCapSubject {
   readonly tenantId: string;
-  readonly toolId: "finance" | "finance_stripe" | "finance_vipps";
-  readonly action: "submit_payment_intent" | "submit_refund";
-  readonly subjectKind: "payment_intent" | "stripe_refund" | "vipps_refund";
+  readonly toolId: string;
+  readonly action: string;
+  readonly subjectKind: "payment_intent" | "stripe_refund" | "vipps_refund" | "card" | "ad_budget";
   readonly subjectId: string;
   readonly actorPersonId?: string;
   readonly sessionId?: string;
   readonly deviceId?: string;
 }
 
+/** WP-SYSFIX1: aktør og sporing til et refusjonsavslag (samme regel som `orgBudgetSubject`: den betrodde identiteten når den finnes). */
+export function payoutCapSubject(
+  base: Pick<PayoutCapSubject, "tenantId" | "toolId" | "action" | "subjectKind" | "subjectId">,
+  actorPersonId: string | undefined,
+  correlation: { personId?: string; sessionId?: string; deviceId?: string } | undefined
+): PayoutCapSubject {
+  const actor = correlation?.personId ?? actorPersonId;
+  return {
+    ...base,
+    ...(actor !== undefined ? { actorPersonId: actor } : {}),
+    ...(correlation?.sessionId !== undefined ? { sessionId: correlation.sessionId } : {}),
+    ...(correlation?.deviceId !== undefined ? { deviceId: correlation.deviceId } : {})
+  };
+}
+
 /**
- * Kjører reservasjonen og reviderer et avslag fra utbetalingsgrensen (`finance.payout_cap_denied`) ETTER at transaksjonen er rullet tilbake, i en egen transaksjon (raden overlever). En feil i revisjonsskriveren endrer aldri avgjørelsen.
+ * Kjører reservasjonen og reviderer et avslag fra utbetalingsgrensen (`finance.payout_cap_denied`) eller fra den ukjente beløpsenheten hos kortleverandøren (`finance.card_limit_unit_denied`, WP-SECFIX34)
+ * ETTER at transaksjonen er rullet tilbake, i en egen transaksjon (raden overlever). En feil i revisjonsskriveren endrer aldri avgjørelsen.
  */
 export async function auditingPayoutCap<T>(pool: pg.Pool, subject: PayoutCapSubject, run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (err) {
-    if (err instanceof FinancePayoutCapError) {
+    if (err instanceof FinancePayoutCapError || err instanceof WallesterAmountUnitError) {
+      const capped = err instanceof FinancePayoutCapError;
       try {
         await withTenantTransaction(pool, subject.tenantId, (client) =>
           writeAudit(client, {
@@ -110,8 +141,8 @@ export async function auditingPayoutCap<T>(pool: pg.Pool, subject: PayoutCapSubj
             ...(subject.sessionId !== undefined ? { session_id: subject.sessionId } : {}),
             ...(subject.deviceId !== undefined ? { device_id: subject.deviceId } : {})
           }, {
-            type: "finance.payout_cap_denied", decision: "deny", reason: err.denyCode, tool_id: subject.toolId, action: subject.action, capability_class: "D",
-            payload: { code: err.denyCode, currency: err.currency, subject_kind: subject.subjectKind, subject_id: subject.subjectId }
+            type: capped ? "finance.payout_cap_denied" : "finance.card_limit_unit_denied", decision: "deny", reason: err.denyCode, tool_id: subject.toolId, action: subject.action, capability_class: "D",
+            payload: { code: err.denyCode, ...(err instanceof FinancePayoutCapError ? { currency: err.currency } : {}), subject_kind: subject.subjectKind, subject_id: subject.subjectId }
           })
         );
       } catch {

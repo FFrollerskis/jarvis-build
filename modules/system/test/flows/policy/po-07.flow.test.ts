@@ -6,12 +6,12 @@ import {
 } from "../../../src/index.ts";
 
 /**
- * PO-07 (delbevis): eierens tilbakekall av autonomi avslutter bindingene, og den autonome handlingen utføres ikke mer. Ekte api-prosess, ekte Postgres (RLS),
- * ekte situasjonsløper (15 s) og ekte Telegram-kall mot faken.
+ * PO-07: eieren gir en autonomi-binding, løperen utfører den, eieren tilbakekaller den, og handlingen utføres ikke mer; deretter gjenopprettes den og en ny gis, og den virker igjen. Ekte api-prosess,
+ * ekte Postgres (RLS), ekte situasjonsløper (15 s) og ekte Telegram-kall mot faken. Bindingene opprettes og gjenopprettes gjennom eier-flaten (`/executive/mutate`).
  *
- * Forutsetninger satt som databaseadministrator: bindingene (`situation_autonomy_policies`) og situasjonene i stadiet `suggest`. Det finnes ingen produktvei som
- * oppretter en binding, og `suggest` nås ellers bare fra hjemmesignaler (ingen HA-fake) eller de daglige sveipene. Selve utvalget, kravet om binding, kallet
- * gjennom verktøyporten, tilbakekallingen og førbildet i revisjonssporet går hele den ekte veien.
+ * Forutsetninger satt som databaseadministrator: situasjonene i stadiet `suggest` (nås ellers bare fra hjemmesignaler, ingen HA-fake, eller de daglige sveipene) og tenant B sin binding (B har ingen eier-vei,
+ * se den negative testen). Utvalget, kravet om binding, kallet gjennom verktøyporten, tilbakekallingen, gjenopprettingen og revisjonssporet går hele den ekte veien. En negativ test skriver dessuten en rad med blanktegn
+ * i domenenavnet utenom applikasjonen (slik en rad fra før navneregelen kunne se ut) og viser at Autoritet-senteret tåler den.
  *
  * Domenet `sys-po07-behold` beholder bindingen sin og viser at løperen fortsatt handler etter tilbakekallingen, så «ingen handling» i det andre domenet ikke er tomt.
  */
@@ -26,9 +26,11 @@ const MARK_BROAD = marker("bred");
 const MARK_RULE = marker("regel");
 const MARK_KEPT = marker("behold");
 const MARK_B = marker("b");
+const MARK_NEW = marker("ny");
+const RULE = "incident:incident_active";
 const TICK_MS = 15_000;
 
-describe(`${flow.id} tilbakekall av autonomi: bindingene slettes og den autonome handlingen utføres ikke mer`, () => {
+describe(`${flow.id} autonomi: gi, utføre, tilbakekalle, gjenopprette og gi på nytt`, () => {
   let system: System;
   let api: ApiHandle;
   let owner: TenantSeed;
@@ -39,15 +41,20 @@ describe(`${flow.id} tilbakekall av autonomi: bindingene slettes og den autonome
   let situationCount = 0;
 
   const sent = (text: string): number => system.vendors.telegram.sent.filter((message) => message.text.includes(text)).length;
-  const revoke = (device: OwnerDevice, domain: string): Promise<HttpResult> =>
-    device.post("/executive/mutate", { grant_token: device.grantToken, action: "revoke_autonomy_binding", parameters: { domain } });
+  const mutate = (device: OwnerDevice, action: string, parameters: Record<string, unknown>): Promise<HttpResult> => device.post("/executive/mutate", { grant_token: device.grantToken, action, parameters });
+  const revoke = (device: OwnerDevice, domain: string): Promise<HttpResult> => mutate(device, "revoke_autonomy_binding", { domain });
+  const restore = (device: OwnerDevice, domain: string): Promise<HttpResult> => mutate(device, "restore_autonomy_binding", { domain });
+  const give = (device: OwnerDevice, domain: string, message: unknown, extra: Record<string, unknown> = {}): Promise<HttpResult> =>
+    mutate(device, "set_autonomy_binding", { domain, tool_id: "telegram", action: "notify", parameters: { message }, ...extra });
+  const auditRows = async (type: string): Promise<Row[]> => (await system.rows.audit(owner.tenantId)).filter((row) => row["type"] === type);
   const bindings = (tenant: TenantSeed): Promise<Row[]> => system.rows.of("situation_autonomy_policies", tenant.tenantId);
   const scopes = async (tenant: TenantSeed): Promise<string[]> => (await bindings(tenant)).map((row) => `${String(row["domain"])}|${String(row["scope_key"])}`).sort();
 
-  const bind = async (tenant: TenantSeed, domain: string, message: string, scopeKey = "*"): Promise<void> => {
+  /** Kun tenant B (som ikke har en eier-vei): bindingen settes i databasen til isolasjonsproben. */
+  const bindDirect = async (tenant: TenantSeed, domain: string, message: string): Promise<void> => {
     await system.db.adminPool.query(
-      "INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, scope_key, tool_id, action, parameters, actor_person_id) VALUES ($1, 'business', $2, $3, 'telegram', 'notify', $4, $5)",
-      [tenant.tenantId, domain, scopeKey, JSON.stringify({ message }), tenant.personId]
+      "INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, scope_key, tool_id, action, parameters, actor_person_id) VALUES ($1, 'business', $2, '*', 'telegram', 'notify', $3, $4)",
+      [tenant.tenantId, domain, JSON.stringify({ message }), tenant.personId]
     );
   };
   /** En situasjon som venter på handling (stadium `suggest`), slik motoren ville lagret den. Begrunnelsen bærer id-en, så varslene kan knyttes til situasjonen. */
@@ -83,7 +90,7 @@ describe(`${flow.id} tilbakekall av autonomi: bindingene slettes og den autonome
     await settleDailySchedulers(system.db.adminPool);
     api = await system.startApi({
       flags: {
-        JARVIS_CONTROL_AUTONOMY_REVOKE: "on", JARVIS_SITUATION_SIGNALS: "on", JARVIS_SITUATION_INCIDENTS: "on", JARVIS_SITUATION_BUS_INTERVAL_SECONDS: "15",
+        JARVIS_CONTROL_AUTONOMY_REVOKE: "on", JARVIS_CONTROL_AUTONOMY_GRANT: "on", JARVIS_SITUATION_SIGNALS: "on", JARVIS_SITUATION_INCIDENTS: "on", JARVIS_SITUATION_BUS_INTERVAL_SECONDS: "15",
         JARVIS_STEPUP_CHANNEL_BINDING: "enforce", JARVIS_TELEGRAM_TOKEN: TELEGRAM_TOKEN, JARVIS_TELEGRAM_CHAT_ID: TELEGRAM_CHAT_ID, JARVIS_POLICY_AUDIT_SINK: "db"
       }
     });
@@ -103,14 +110,23 @@ describe(`${flow.id} tilbakekall av autonomi: bindingene slettes og den autonome
     }
   }, 60_000);
 
+  flow.step("eieren gir bindingene gjennom eier-flaten: rad og revisjon med før-bilde `null`, svaret gjentar aldri parametrene", async () => {
+    for (const [domain, message, extra] of [[REVOKED, MARK_BROAD, {}], [REVOKED, MARK_RULE, { rule: RULE }], [KEPT, MARK_KEPT, {}]] as const) {
+      const res = await give(web, domain, message, extra);
+      expect(res.status, res.text).toBe(200);
+      expect(res.body).toMatchObject({ ok: true, data: { domain, memory_space: "business", tool_id: "telegram", action: "notify", enabled: true, replaced: false } });
+      expect(res.text).not.toContain(message);
+    }
+    await bindDirect(tenantB, REVOKED, MARK_B);
+    expect(await scopes(owner)).toEqual([`${REVOKED}|*`, `${REVOKED}|rule:${RULE}`, `${KEPT}|*`]);
+    const granted = await auditRows("autonomy_binding.granted");
+    expect(granted.map((row) => [(row["payload"] as { domain: string }).domain, (row["payload"] as { before: unknown }).before])).toEqual([[REVOKED, null], [REVOKED, null], [KEPT, null]]);
+  }, 30_000);
+
   flow.step("med binding: situasjonsløperen utfører den bundne handlingen for begge domener", async () => {
     // Løperen handler bare i rom der eieren har et påslått abonnement (ekte rute).
     const subscribed = await web.post("/situations/signals/subscriptions/subscribe", { grant_token: web.grantToken, source: "incident", event_type: "incident_active", filter: {}, enabled: true });
     expect(subscribed.status, subscribed.text).toBe(200);
-    await bind(owner, REVOKED, MARK_BROAD);
-    await bind(owner, REVOKED, MARK_RULE, "rule:incident:incident_active");
-    await bind(owner, KEPT, MARK_KEPT);
-    await bind(tenantB, REVOKED, MARK_B);
     await suggest(REVOKED, tenantB);
     const first = await suggest(REVOKED);
     const kept = await suggest(KEPT);
@@ -140,6 +156,23 @@ describe(`${flow.id} tilbakekall av autonomi: bindingene slettes og den autonome
     expect(denied.map((row) => [row["tool_id"], row["action"], row["reason"]])).toEqual([["executive", "revoke_autonomy_binding", "class_c_no_mandate"]]);
     expect(await scopes(owner)).toEqual(before);
     expect(await scopes(tenantB)).toEqual([`${REVOKED}|*`]);
+  }, 30_000);
+
+  flow.negative("å gi eller gjenopprette autonomi krever signert eierkanal og eieren selv, og et ukjent mål eller en ugyldig parameter avslås; ingenting skrives", async () => {
+    const before = await scopes(owner);
+    const granted = (await auditRows("autonomy_binding.granted")).length;
+    for (const res of [await give(watch, REVOKED, "x"), await restore(watch, REVOKED)]) {
+      expect([res.status, res.body]).toEqual([403, { error: "step_up_required", reason: "step_up_required:channel_watch_not_allowed" }]);
+    }
+    // Tenant B sin eier er ikke plattformeieren: handlingene er eier-kun i selve definisjonen.
+    for (const res of [await give(bWeb, REVOKED, "x"), await restore(bWeb, REVOKED)]) expect([res.status, res.body]).toEqual([403, { error: "tool_denied", reason: "owner_only" }]);
+    const unknown = await mutate(web, "set_autonomy_binding", { domain: REVOKED, tool_id: "finnes_ikke", action: "gjor_noe" });
+    expect([unknown.status, (unknown.body as { reason: string }).reason]).toEqual([403, expect.stringContaining("action_not_bindable")]);
+    const invalid = await give(web, REVOKED, 7);
+    expect([invalid.status, (invalid.body as { reason: string }).reason]).toEqual([403, expect.stringContaining("bad_parameters:message:invalid_type")]);
+    expect(await scopes(owner)).toEqual(before);
+    expect(await scopes(tenantB)).toEqual([`${REVOKED}|*`]);
+    expect(await auditRows("autonomy_binding.granted")).toHaveLength(granted);
   }, 30_000);
 
   flow.step("eieren tilbakekaller: alle bindinger i domenet slettes med førbilde i revisjonssporet", async () => {
@@ -174,13 +207,77 @@ describe(`${flow.id} tilbakekall av autonomi: bindingene slettes og den autonome
     expect([untouched["stage"], untouched["status"], untouched["act_tool_id"], untouched["act_idempotency_key"]]).toEqual(["suggest", "open", null, null]);
   }, 90_000);
 
+  flow.step("eieren gjenoppretter fra Autoritet-senteret: bindingene kommer tilbake nøyaktig, og den ventende situasjonen blir utført", async () => {
+    const center = await web.post("/control/center", { grant_token: web.grantToken, center: "authority" });
+    expect(center.status, center.text).toBe(200);
+    const actions = ((center.body as { data: { report: { actions: Array<{ id: string; endpoint: string; body: unknown }> } } }).data.report?.actions) ?? [];
+    const action = actions.find((a) => a.id === `authority.restore_autonomy:business:${REVOKED}`);
+    expect(action, JSON.stringify(actions.map((a) => a.id))).toMatchObject({ endpoint: "/executive/mutate", body: { action: "restore_autonomy_binding", parameters: { domain: REVOKED } } });
+    const pending = (await system.rows.of("situations", owner.tenantId)).filter((row) => row["domain"] === REVOKED && row["act_idempotency_key"] === null);
+    expect(pending).toHaveLength(1);
+
+    const res = await restore(web, REVOKED);
+    expect(res.status, res.text).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, data: { restored: true, restored_scopes: ["*", `rule:${RULE}`] } });
+    expect(await scopes(owner)).toEqual([`${REVOKED}|*`, `${REVOKED}|rule:${RULE}`, `${KEPT}|*`]);
+    const restored = await auditRows("autonomy_binding.restored");
+    expect(restored).toHaveLength(1);
+    expect((restored[0]?.["payload"] as { restored_count: number; source_audit_id: unknown }).restored_count).toBe(2);
+    await until("acts again", async () => (sent(MARK_BROAD) === 2 && actedNotices() === 4 ? true : undefined), 3 * TICK_MS, 250);
+    expect((await situation(String(pending[0]?.["situation_id"])))["act_result"]).toBe("succeeded");
+    const again = await restore(web, REVOKED);
+    expect([again.status, again.body]).toMatchObject([200, { ok: true, data: { restored: false } }]);
+    expect(await auditRows("autonomy_binding.restored")).toHaveLength(1);
+  }, 90_000);
+
+  flow.step("etter et nytt tilbakekall gir eieren en ny binding, og den virker", async () => {
+    expect((await revoke(web, REVOKED)).status).toBe(200);
+    const res = await give(web, REVOKED, MARK_NEW);
+    expect(res.status, res.text).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, data: { replaced: false } });
+    const next = await suggest(REVOKED);
+    await until("new binding acts", async () => (sent(MARK_NEW) === 1 && actedNotices() === 5 ? true : undefined), 3 * TICK_MS, 250);
+    expect([sent(MARK_BROAD), sent(MARK_RULE), sent(MARK_B)]).toEqual([2, 0, 0]);
+    expect((await situation(next))["act_result"]).toBe("succeeded");
+  }, 90_000);
+
+  flow.negative("et domenenavn med blanktegn avslås på eier-flaten, og en slik rad som alt er skrevet tar ikke ned Autoritet-senteret; den fjernes fra senteret", async () => {
+    const odd = `${REVOKED} `;
+    const before = await scopes(owner);
+    for (const res of [await give(web, odd, "x"), await restore(web, odd), await mutate(web, "pause_domain", { domain: odd, reason: "r" })]) {
+      expect([res.status, res.body]).toEqual([403, { error: "tool_denied", reason: "invalid_parameters" }]);
+    }
+    expect(await scopes(owner)).toEqual(before);
+
+    // En rad skrevet før regelen fantes (her: utenom applikasjonen). `REVOKED` har bindinger, så uten skillet ville to rader fått samme id.
+    await system.db.adminPool.query(
+      "INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, scope_key, tool_id, action, parameters, actor_person_id) VALUES ($1, 'business', $2, '*', 'telegram', 'notify', $3, $4)",
+      [owner.tenantId, odd, JSON.stringify({ message: "x" }), owner.personId]
+    );
+    type Report = { sections: Array<{ id: string; items: Array<{ id: string; status: string }> }>; actions: Array<{ id: string; body: { action: string; parameters: Record<string, unknown> } }> };
+    const center = async (): Promise<Report> => {
+      const res = await web.post("/control/center", { grant_token: web.grantToken, center: "authority" });
+      expect(res.status, res.text).toBe(200);
+      return (res.body as { data: { report: Report } }).data.report;
+    };
+    const report = await center();
+    expect(report.actions.map((a) => a.id)).toEqual(expect.arrayContaining(["authority.kill_switch.activate", `authority.revoke_autonomy:business:${KEPT}`, `authority.revoke_autonomy:business:${REVOKED}`]));
+    expect(report.sections.find((s) => s.id === "autonomy")!.items.find((i) => i.id === "odd_domain:1")).toMatchObject({ status: "WARN" });
+    const remove = report.actions.find((a) => a.id === "authority.revoke_autonomy_odd:1")!;
+    expect(remove.body).toEqual({ action: "revoke_autonomy_binding", parameters: { domain: odd } });
+    const gone = await mutate(web, remove.body.action, remove.body.parameters);
+    expect(gone.status, gone.text).toBe(200);
+    expect(await scopes(owner)).toEqual(before);
+    expect((await center()).sections.find((s) => s.id === "autonomy")!.items.some((i) => i.id.startsWith("odd_domain"))).toBe(false);
+  }, 60_000);
+
   flow.tenantProbe("tenant B sin binding berøres ikke av eierens tilbakekall, og ingen av dem ser den andres rader", async () => {
     expect(await scopes(tenantB)).toEqual([`${REVOKED}|*`]);
     const b = await system.rows.of("situations", tenantB.tenantId);
     expect(b.map((row) => [row["stage"], row["status"], row["act_tool_id"]])).toEqual([["suggest", "open", null]]);
-    const mine = `${owner.tenantId}|${KEPT}`;
+    const mine = [`${owner.tenantId}|${REVOKED}`, `${owner.tenantId}|${KEPT}`];
     const theirs = `${tenantB.tenantId}|${REVOKED}`;
-    expect([await seenAs(owner, "situation_autonomy_policies"), await seenAs(tenantB, "situation_autonomy_policies")]).toEqual([[mine], [theirs]]);
+    expect([await seenAs(owner, "situation_autonomy_policies"), await seenAs(tenantB, "situation_autonomy_policies")]).toEqual([mine, [theirs]]);
     expect([...new Set(await seenAs(tenantB, "situations"))]).toEqual([theirs]);
     expect((await seenAs(owner, "situations")).filter((row) => !row.startsWith(`${owner.tenantId}|`))).toEqual([]);
     expect(await seenAs(owner, "situation_autonomy_policies", "personal"), "uten rommet i konteksten er bindingen usynlig også for eieren").toEqual([]);
