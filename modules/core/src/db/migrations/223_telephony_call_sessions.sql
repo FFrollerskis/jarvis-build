@@ -68,6 +68,8 @@ CREATE TABLE telephony_call_sessions (
   script              text,
   purpose             text,
   purpose_basis       text,
+  -- Eierens eget korte grunnlag (ikke samtaleinnhold); journalføres av kommunikasjonspolicyen ved utsending.
+  purpose_basis_note  text,
   content_sha256      text,
   -- Markedsføring: datert, BESTÅTT reservasjons-/samtykkekontroll lagret på anropsintensjonen.
   marketing_check     jsonb,
@@ -110,11 +112,12 @@ CREATE TABLE telephony_call_sessions (
   ),
   CONSTRAINT telephony_call_sessions_script_ck CHECK (script IS NULL OR char_length(script) BETWEEN 1 AND 2000),
   CONSTRAINT telephony_call_sessions_purpose_ck CHECK (purpose IS NULL OR purpose IN ('transactional', 'agreed', 'marketing')),
+  CONSTRAINT telephony_call_sessions_note_ck CHECK (purpose_basis_note IS NULL OR char_length(purpose_basis_note) BETWEEN 1 AND 200),
   -- Utgående har alltid formål og mottaker; innkommende har aldri formål, manus eller markedsføringsbevis. NULL-sikret.
   CONSTRAINT telephony_call_sessions_direction_ck CHECK (COALESCE(
     CASE direction
       WHEN 'outbound' THEN purpose IS NOT NULL AND remote_hash IS NOT NULL AND request_digest IS NOT NULL AND content_sha256 IS NOT NULL
-      ELSE purpose IS NULL AND script IS NULL AND marketing_check IS NULL AND callback_of IS NULL AND comms_log_id IS NULL
+      ELSE purpose IS NULL AND purpose_basis IS NULL AND purpose_basis_note IS NULL AND script IS NULL AND marketing_check IS NULL AND callback_of IS NULL AND comms_log_id IS NULL
     END, false)),
   -- Markedsføring uten bestått, datert kontroll kan ikke engang lagres (fail-closed i databasen, ikke bare i tjenesten).
   CONSTRAINT telephony_call_sessions_marketing_ck CHECK (
@@ -359,9 +362,9 @@ BEGIN
     NEW.updated_at := NEW.created_at;
     RETURN NEW;
   END IF;
-  IF (NEW.call_id, NEW.tenant_id, NEW.memory_space_id, NEW.direction, NEW.number_id, NEW.idempotency_key, NEW.request_digest, NEW.remote_hash, NEW.remote_hint, NEW.purpose, NEW.purpose_basis,
+  IF (NEW.call_id, NEW.tenant_id, NEW.memory_space_id, NEW.direction, NEW.number_id, NEW.idempotency_key, NEW.request_digest, NEW.remote_hash, NEW.remote_hint, NEW.purpose, NEW.purpose_basis, NEW.purpose_basis_note,
       NEW.content_sha256, NEW.marketing_check, NEW.callback_of, NEW.actor_person_id, NEW.task_id, NEW.session_id, NEW.source, NEW.created_at)
-     IS DISTINCT FROM (OLD.call_id, OLD.tenant_id, OLD.memory_space_id, OLD.direction, OLD.number_id, OLD.idempotency_key, OLD.request_digest, OLD.remote_hash, OLD.remote_hint, OLD.purpose, OLD.purpose_basis,
+     IS DISTINCT FROM (OLD.call_id, OLD.tenant_id, OLD.memory_space_id, OLD.direction, OLD.number_id, OLD.idempotency_key, OLD.request_digest, OLD.remote_hash, OLD.remote_hint, OLD.purpose, OLD.purpose_basis, OLD.purpose_basis_note,
       OLD.content_sha256, OLD.marketing_check, OLD.callback_of, OLD.actor_person_id, OLD.task_id, OLD.session_id, OLD.source, OLD.created_at) THEN
     RAISE EXCEPTION 'telephony_call_identity_is_immutable' USING ERRCODE = '23514';
   END IF;

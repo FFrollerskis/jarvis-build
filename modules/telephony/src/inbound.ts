@@ -255,11 +255,19 @@ export class InboundService {
     if (session.state !== "ringing" && session.state !== "active" && session.state !== "unknown") return done;
     if (status === "completed") {
       await store.transition(client, session, { to: "completed", event: "ended", reason: "provider_completed", context, patch: { end_reason: "completed_normal" }, delivery });
+      // En BESVART tilbakeringing avslutter den ventende tilbakeringingen den gjaldt (samme rom).
+      if (session.state === "active" && session.callback_of !== null) await this.resolveCallback(client, session.tenant_id, session.callback_of, context);
       return done;
     }
     const endReason = status === "busy" ? "busy" : status === "no_answer" ? "no_answer" : "provider_error";
     await store.transition(client, session, { to: "failed", event: "failed", reason: `provider_${status}`, context, patch: { end_reason: endReason }, delivery });
     return done;
+  }
+
+  private async resolveCallback(client: Client, tenantId: string, callId: string, context: EventContext): Promise<void> {
+    const source = await this.deps.store.lockSession(client, tenantId, callId);
+    if (source === null || source.direction !== "inbound" || source.state !== "callback_pending") return;
+    await this.deps.store.transition(client, source, { to: "completed", event: "callback_resolved", reason: "callback_answered", context, patch: { end_reason: "callback_resolved" } });
   }
 
   private async transferResult(client: Client, session: SessionRow, result: "completed" | "failed", context: EventContext, eventId: string, hmac: string): Promise<WebhookReply> {

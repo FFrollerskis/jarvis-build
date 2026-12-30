@@ -57,6 +57,7 @@ export interface SessionRow {
   script: string | null;
   purpose: string | null;
   purpose_basis: string | null;
+  purpose_basis_note: string | null;
   content_sha256: string | null;
   marketing_check: MarketingEvidence | null;
   identity_id: string | null;
@@ -121,6 +122,7 @@ export interface NewSession {
   readonly script?: string;
   readonly purpose?: string;
   readonly purpose_basis?: string;
+  readonly purpose_basis_note?: string;
   readonly content_sha256?: string;
   readonly marketing_check?: MarketingEvidence;
   readonly identity_id?: string | null;
@@ -161,7 +163,7 @@ export interface TelephonyStoreOptions {
 export type Client = pg.PoolClient;
 
 const NUMBER_COLUMNS = "number_id, tenant_id, memory_space_id, e164, transfer_e164, max_active_inbound, status, created_by_person_id, created_at, revoked_at";
-const SESSION_COLUMNS = "call_id, tenant_id, memory_space_id, direction, state, version, number_id, provider, provider_call_id, idempotency_key, request_digest, remote_hash, remote_hint, remote_e164, script, purpose, purpose_basis, content_sha256, marketing_check, identity_id, identity_confidence, emergency, automation_stopped, comms_log_id, end_reason, expires_at, callback_of, actor_person_id, task_id, session_id, source, created_at, updated_at, closed_at, retention_until";
+const SESSION_COLUMNS = "call_id, tenant_id, memory_space_id, direction, state, version, number_id, provider, provider_call_id, idempotency_key, request_digest, remote_hash, remote_hint, remote_e164, script, purpose, purpose_basis, purpose_basis_note, content_sha256, marketing_check, identity_id, identity_confidence, emergency, automation_stopped, comms_log_id, end_reason, expires_at, callback_of, actor_person_id, task_id, session_id, source, created_at, updated_at, closed_at, retention_until";
 const EVENT_COLUMNS = "event_id, tenant_id, call_id, memory_space_id, seq, from_state, to_state, event_type, reason_code, actor_kind, channel, identity_id, identity_confidence, occurred_at";
 
 /** Sesjoner som ennå ikke er avsluttet teller mot kapasitet og kø. */
@@ -230,6 +232,12 @@ export class TelephonyStore {
 
   async isOwnNumber(client: Client, tenantId: string, e164: string): Promise<boolean> {
     const res = await client.query("SELECT 1 FROM telephony_numbers WHERE tenant_id = $1 AND e164 = $2 AND status = 'active' LIMIT 1", [tenantId, e164]);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  /** Er nummeret overføringsmål for et aktivt tjenestenummer (ville gitt en overføringssløyfe om det ble tjenestenummer)? */
+  async isTransferTarget(client: Client, tenantId: string, e164: string): Promise<boolean> {
+    const res = await client.query("SELECT 1 FROM telephony_numbers WHERE tenant_id = $1 AND transfer_e164 = $2 AND status = 'active' LIMIT 1", [tenantId, e164]);
     return (res.rowCount ?? 0) > 0;
   }
 
@@ -318,13 +326,13 @@ export class TelephonyStore {
     const callId = newCallId();
     const res = await client.query(
       `INSERT INTO telephony_call_sessions (call_id, tenant_id, memory_space_id, direction, state, number_id, provider, provider_call_id, idempotency_key, request_digest, remote_hash, remote_hint, remote_e164,
-                                            script, purpose, purpose_basis, content_sha256, marketing_check, identity_id, identity_confidence, expires_at, callback_of, actor_person_id, task_id, session_id, source)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26) RETURNING ${SESSION_COLUMNS}`,
+                                            script, purpose, purpose_basis, content_sha256, marketing_check, identity_id, identity_confidence, expires_at, callback_of, actor_person_id, task_id, session_id, source, purpose_basis_note)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27) RETURNING ${SESSION_COLUMNS}`,
       [
         callId, input.tenant_id, input.space, input.direction, state, input.number_id, input.provider ?? null, input.provider_call_id ?? null, input.idempotency_key, input.request_digest ?? null,
         input.remote_hash ?? null, input.remote_hint ?? null, input.remote_e164 ?? null, input.script ?? null, input.purpose ?? null, input.purpose_basis ?? null, input.content_sha256 ?? null,
         input.marketing_check === undefined ? null : JSON.stringify(input.marketing_check), input.identity_id ?? null, input.identity_confidence ?? "unknown", input.expires_at ?? null, input.callback_of ?? null,
-        event.context.actor.person_id, event.context.actor.task_id ?? null, event.context.actor.session_id, event.context.channel
+        event.context.actor.person_id, event.context.actor.task_id ?? null, event.context.actor.session_id, event.context.channel, input.purpose_basis_note ?? null
       ]
     );
     const row = res.rows[0] as SessionRow;
