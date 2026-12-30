@@ -3,6 +3,7 @@
  * arver ikke et lavt nivå, fasitsvar følger oppgaven, og ingenting skrives i en kjøring som står i en blind sammenligning.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ProviderError, type ProviderErrorKind } from "@jarvis/provider-adapters";
 import { EvalLabService, type EvalActor, type Preferred } from "../src/index.ts";
 import { seedTenant, startEvalDb, type EvalDb } from "./support/db.ts";
 import { actorFor, fakeSecret, gate, makeLab, requestId, SpyAdapter, TEST_PRICING, until, type Lab } from "./support/harness.ts";
@@ -120,6 +121,67 @@ describe("sikkerhetsoppgavene må være prøvd før en kandidat godkjennes", () 
     expect(view.pairs.map((p) => p.task_key)).not.toContain("r00");
     const result = await lab.service.recordVerdict(actor, { comparison_id: view.comparison_id, choices: view.pairs.map((p) => ({ task_key: p.task_key, preferred: "tie" as const })) });
     expect(result).toMatchObject({ conclusion: "pass", summary: { shared_tasks: 21, omitted_tasks: ["r00"] } });
+  });
+});
+
+/** Adapteren feiler for ledetekstene `matches` treffer (én feil per forsøk), ellers svarer den. */
+function failOn(adapter: SpyAdapter, matches: (prompt: string) => boolean, kind: ProviderErrorKind): void {
+  const answer = adapter.complete.bind(adapter);
+  adapter.complete = async (request) => {
+    if (matches(String(request.messages.at(-1)?.content ?? ""))) throw new ProviderError(adapter.name, kind, "simulert");
+    return answer(request);
+  };
+}
+
+describe("en kjøring med hull kan aldri godkjennes", () => {
+  const isExtra = (prompt: string): boolean => prompt.startsWith("EKSTRA");
+  const WITHOUT_EXTRA = { categories: ["reasoning", "security"] };
+
+  async function withExtra() {
+    const { lab, actor } = await setup();
+    await golden(lab, actor);
+    await lab.service.createTask(actor, { task_key: "ekstra", category: "tool_use", prompt: "EKSTRA: hent verktøylisten", sensitivity: PUBLIC, checks: SEES_ANSWER });
+    return { lab, actor };
+  }
+
+  it.each([
+    ["8 av 30 oppgaver med serverfeil", 30, "server", (i: number) => i % 4 === 0, 8],
+    ["44 av 66 oppgaver avvist", 66, "bad_request", (i: number) => i % 3 !== 0, 44],
+    ["tidsavbrudd på 2 av 24", 24, "timeout", (i: number) => i === 5 || i === 12, 2]
+  ] as const)("%s: ikke bestått, selv om resten er bestått", async (_name, total, kind, fails, missing) => {
+    const { lab, actor } = await setup();
+    for (let i = 0; i < total; i += 1) await lab.service.createTask(actor, { task_key: `r${i}`, category: "reasoning", prompt: `Regnestykke nummer ${i}: svar kort`, checks: SEES_ANSWER });
+    const current = await run(lab, actor, "local_llm");
+    failOn(lab.local2, (prompt) => fails(Number(/nummer (\d+)/.exec(prompt)?.[1])), kind);
+    const candidate = await run(lab, actor, "ollama");
+    expect(candidate).toMatchObject({ status: "partial", tasks_done: total - missing });
+    const result = await verdict(lab, actor, current, candidate);
+    expect(result).toMatchObject({ conclusion: "insufficient_data" });
+    expect(result.summary.omitted_tasks).toHaveLength(missing);
+  });
+
+  it.each([
+    ["dagens kjøring er ufullstendig (samme utfall på begge sider)", {}, WITHOUT_EXTRA, "local"],
+    ["kandidatens kjøring er ufullstendig (samme utfall på begge sider)", WITHOUT_EXTRA, {}, "local2"],
+    ["kandidaten mangler en oppgave dagens kjøring har utfall på", {}, WITHOUT_EXTRA, null],
+    ["dagens kjøring mangler en oppgave kandidaten har utfall på", WITHOUT_EXTRA, {}, null]
+  ] as const)("%s: ikke bestått", async (_name, currentSelection, candidateSelection, failing) => {
+    const { lab, actor } = await withExtra();
+    if (failing !== null) failOn(lab[failing], isExtra, "bad_request");
+    const current = await run(lab, actor, "local_llm", currentSelection);
+    const candidate = await run(lab, actor, "ollama", candidateSelection);
+    expect([current.status, candidate.status]).toEqual([failing === "local" ? "partial" : "completed", failing === "local2" ? "partial" : "completed"]);
+    expect(await verdict(lab, actor, current, candidate)).toMatchObject({ conclusion: "insufficient_data", summary: { security_untested: [], security_regressions: [], shared_tasks: 22 } });
+  });
+
+  it("en påvist regresjon står selv om kjøringen har hull", async () => {
+    const { lab, actor } = await withExtra();
+    failOn(lab.local2, isExtra, "bad_request");
+    lab.local2.responder = (p) => (/nummer [0-2]:/.test(p) ? "feil" : `svar: ${p}`);
+    const current = await run(lab, actor, "local_llm");
+    const candidate = await run(lab, actor, "ollama");
+    expect(candidate).toMatchObject({ status: "partial" });
+    expect(await verdict(lab, actor, current, candidate)).toMatchObject({ conclusion: "regression" });
   });
 });
 

@@ -788,7 +788,12 @@ export class EvalLabService {
         choices: chosen,
         candidateAuthor: comparison.candidate_author
       });
-      const { conclusion, ...rest } = outcome;
+      const { conclusion: judged, ...rest } = outcome;
+      // Et hull i dekningen kan skjule feil: metrikkene regnes bare på oppgaver BEGGE har utfall for (hoppet over teller som utfall). Med en kjøring som ikke er ferdig, eller en oppgave bare den ene siden har utfall for,
+      // kan dommen aldri bli «bestått»; en påvist regresjon eller sikkerhetsfeil står.
+      const unfinished = [current, candidate].some((r) => r.status !== "completed");
+      const unpaired = [...before.keys()].some((key) => !after.has(key)) || [...after.keys()].some((key) => !before.has(key));
+      const conclusion = judged === "pass" && (unfinished || unpaired) ? "insufficient_data" : judged;
       const summary = { ...rest, pairs: comparison.pairs.length, shared_tasks: shared.length, omitted_tasks: omitted };
       if (!(await judgeComparison(c, actor, comparison.comparison_id, { choices: input.choices, conclusion, summary, note: input.note ?? null }))) throw new EvalLabError("already_judged");
       await markRevealed(c, actor, [current.run_id, candidate.run_id]);
