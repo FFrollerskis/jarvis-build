@@ -28,8 +28,11 @@ export const ERROR_CODES = Object.freeze([
 ]);
 export const OFFSITE_ADAPTERS = Object.freeze(["rclone", "rsync_ssh", "local"]);
 export const VERIFICATION_KINDS = Object.freeze(["sha256", "size_only", "checksum_dry_run"]);
-/** Feilkoder som sier noe om SETTET (dommer). Konfigurasjonsfeil og tidsavbrudd gjør det ikke. */
-export const VERDICT_CODES = Object.freeze(["verify_failed", "verify_integrity", "verify_mismatch"]);
+/**
+ * Feilkoder som sier noe om SETTET (dommer). Kun disse føres som `restore_failed` fra en kvittering eller status, og de skrives KUN når verifiseringen faktisk fant et avvik.
+ * `verify_failed` betyr at verifiseringen ikke kom til en dom (verktøyfeil, Docker nede, nettfeil, feil nøkkel, full disk) - konfigurasjonsfeil og tidsavbrudd gjør heller ikke settet dårlig.
+ */
+export const VERDICT_CODES = Object.freeze(["verify_integrity", "verify_mismatch"]);
 
 const SET_NAME_RE = /^jarvis-backup-\d{8}T\d{6}Z$/;
 const MAX_FUTURE_SKEW_MS = 5 * 60_000;
@@ -245,7 +248,9 @@ export function buildVerifyReport(record) {
     tables: count(record.tables ?? null),
     rows: count(record.rows ?? null),
     source: oneOf(record.source, ["local", "offsite"], null),
-    error_code: code(record.error_code ?? null)
+    error_code: code(record.error_code ?? null),
+    // Dom som feilkoden alene ikke uttrykker (isolasjonsbrudd etter restore). Feltet finnes bare da, så kvitteringen er ellers uendret.
+    ...(VERDICT_CODES.includes(record.verdict) ? { verdict: record.verdict } : {})
   };
 }
 

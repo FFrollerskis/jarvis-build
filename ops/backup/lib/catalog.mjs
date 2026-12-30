@@ -326,15 +326,19 @@ const ageHours = (createdAt, name, now) => {
 /** Varsles i god tid før taket (samme andel for `status` og eksporten). */
 export const CATALOG_WARN_RATIO = 0.75;
 
-/** `"near_limit"` / `"full"` / null: hvor nær katalogen er taket. */
-export const catalogWarning = (sizeBytes, { full = false, maxBytes = MAX_CATALOG_BYTES } = {}) => (full ? "full" : sizeBytes >= maxBytes * CATALOG_WARN_RATIO ? "near_limit" : null);
+/** `"near_limit"` / `"full"` / null: hvor nær katalogen er taket. `full` = en linje så stor som den lengste katalogen har (`lineBytes`) får ikke plass, eller en skriving er alt avvist. */
+export const catalogWarning = (sizeBytes, { full = false, maxBytes = MAX_CATALOG_BYTES, lineBytes = 0 } = {}) =>
+  full || sizeBytes + lineBytes > maxBytes ? "full" : sizeBytes >= maxBytes * CATALOG_WARN_RATIO ? "near_limit" : null;
+
+const lineBytesOf = (entry) => Buffer.byteLength(canonicalJson(entry), "utf8") + 1;
+const longestLine = (entries) => entries.reduce((max, e) => Math.max(max, lineBytesOf(e)), 0);
 
 /** For `schedule.mjs status`: er katalogen til å stole på? Kun lukkede ord; kun lesing. */
 export function catalogHealth(file, head, { maxBytes = MAX_CATALOG_BYTES } = {}) {
   const read = readCatalog(file);
   const problem = read.problems[0]?.code ?? (!read.exists && head !== null ? "catalog_missing" : headProblem(read.entries, head));
   if (problem !== null) return { state: "broken", problem };
-  const warning = catalogWarning(fileBytes(file), { maxBytes });
+  const warning = catalogWarning(fileBytes(file), { maxBytes, lineBytes: longestLine(read.entries) });
   return { state: read.entries.length === 0 ? "empty" : "ok", ...(warning === null ? {} : { warning }) };
 }
 
@@ -370,6 +374,7 @@ export function openCatalogRecorder({ file, head = null, log = () => undefined, 
     if (atHead !== null) problems = [atHead];
   }
   const entries = read.entries;
+  let longest = longestLine(entries);
   let broken = problems.length > 0;
   if (broken) log("error", "catalog_broken", { reason: problems[0], note: "backup-katalogen skrives ikke (avvik fra kjeden eller statusens hode) - kjør `lifecycle.mjs catalog verify`; ingen ny kjede lages i stillhet" });
 
@@ -379,6 +384,7 @@ export function openCatalogRecorder({ file, head = null, log = () => undefined, 
     try {
       const entry = appendCatalogEntry(file, fields, entries.at(-1) ?? null, { maxBytes });
       entries.push(entry);
+      longest = Math.max(longest, lineBytesOf(entry));
       onHead({ seq: entry.seq, hash: entry.hash });
       return entry;
     } catch (err) {
@@ -401,7 +407,7 @@ export function openCatalogRecorder({ file, head = null, log = () => undefined, 
   const recorder = {
     get broken() { return broken; },
     get problems() { return problems; },
-    get warning() { return catalogWarning(fileBytes(file), { full, maxBytes }); },
+    get warning() { return catalogWarning(fileBytes(file), { full, maxBytes, lineBytes: longest }); },
     entries,
     record,
     ensureSet(set) {
@@ -439,7 +445,7 @@ export function openCatalogRecorder({ file, head = null, log = () => undefined, 
      */
     peerVerdict(report, nowMs) {
       if (report === null || report.ok || report.finished_at === null || Date.parse(report.finished_at) > nowMs + FUTURE_SKEW_MS) return null;
-      const code = report.error_code ?? "verify_failed";
+      const code = report.verdict ?? report.error_code;
       if (!VERDICT_CODES.includes(code) || !entries.some((e) => e.set === report.set)) return null;
       return recorder.verification(report.set, { ok: false, source: "external", code }, report.finished_at);
     },

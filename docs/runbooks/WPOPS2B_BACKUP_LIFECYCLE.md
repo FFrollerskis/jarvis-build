@@ -47,15 +47,25 @@ Exit: `0` i orden · `1` konfig/bruk · `2` kontrollen feilet · `3` opptatt (et
 * **LKG** = nyeste sett med bestått restore-verifisering, intakt integritet og faktisk tilgjengelig (se under). `lkg_offsite` = samme, men off-site-bekreftet.
 * **Tilgjengelig** betyr SETT: lokalt på disken nå, eller i off-site-målet sist det ble listet (`catalog show`: `offsite_state` = `seen` / `not_found` / `unknown`). Tikket og `offsite-retention apply`
   oppdaterer `<state>/offsite-inventory.json`; listingen gjelder bare samme mål og utløper etter 3 × backup-intervallet. `catalog verify` og `show` lister målet direkte (kun lesing). Et sett katalogen bare
-  *har ført* som sendt, vises ikke som tilgjengelig.
-* En **feilet restore-verifisering fra PC-en** føres av tikket, `offsite-retention apply` eller `catalog rebuild`, og et feilet sett er aldri LKG.
+  *har ført* som sendt, vises ikke som tilgjengelig. **Grense (`DEFERRED`, kun visning):** «sett» er bare mappenavnet i målet, og bekreftelsen er ikke bundet til målet. Et sett som siden er
+  delvis slettet eller delvis sendt på nytt (også til et annet mål) kan derfor vises som tilgjengelig og `lkg_offsite`. Sletting påvirkes ikke: den krever alltid en ny SHA-256-verifisering mot det
+  gjeldende målet.
+* **Dom eller bare feil:** `restore_failed` (og dom-koden `verify_integrity` / `verify_mismatch` i kvitteringen) skrives kun når verifiseringen FANT et avvik i settet: en fil som finnes men
+  avviker fra sjekksummen, ugyldig manifest eller globals, tabell-/radavvik eller et isolasjonsbrudd. Et isolasjonsbrudd har ingen egen feilkode: kvitteringen beholder `error_code: verify_failed`
+  og bærer dommen i feltet `verdict` (en eldre NAS-versjon ser bort fra feltet). Alt annet (verktøykrasj, Docker nede, nettfeil ved henting, off-site ikke à jour, filer
+  som mangler i en hentet kopi, feil privatnøkkel, full scratch-disk eller annet i selve restore-steget) er ingen dom: status og heartbeat melder feilen og off-site-retensjonen pauser, men
+  siste kjente gode står. Et sett som virkelig ikke lar seg gjenopprette i restore-steget står derfor som uverifisert (aldri LKG). Et feilet sett er aldri LKG; en dom fra PC-en føres av tikket,
+  `offsite-retention apply` eller `catalog rebuild`.
+* **Kvittering fra før oppgraderingen:** `verify_failed` føres aldri. `verify_integrity` / `verify_mismatch` føres som før; hadde den gamle verifisereren hentet en ufullstendig off-site-kopi og
+  meldt den som integritetsfeil, kan det gi én feillinje (den kan ikke skilles fra en ekte dom).
 * Med flagget på skriver backupen også `schema_head` (nyeste migrasjonsnavn) i manifestet (en manuell `nas-backup.sh` gjør ikke det), og statuseksporten får seksjonen `catalog {state, restore_points, last_known_good, head_seq}`.
 * **Brudd** (kjeden brutt, halen avkortet, eller filen borte mens statusen har et hode): **ingenting skrives** (aldri en ny kjede i stillhet), tikket logger `catalog_broken`, eksporten sier `state: "broken"` med
   `problem`, `schedule.mjs status` viser `catalog` og gir exit 1 (etter de andre feilene), og off-site-retensjonen pauser. `rebuild` overskriver aldri en linje.
 * **Reparasjon:** `catalog repair` retter KUN en halvskrevet siste linje (krasj midt i en skriving): originalen beholdes som `backup-catalog.jsonl.damaged-…`, og de fullstendige linjene står uendret. Alt annet
   nektes; da er veien `catalog rebuild --accept-lost-catalog`, som **arkiverer** filen (`….archived-…`, beholdes) og bygger en ny fra disken og statusen. Historikken før ligger da bare i arkivfilen.
-* **Tak:** 32 MiB. Fra 75 % viser `status`-kommandoen og eksporten `warning: "near_limit"`; ved taket føres ingenting mer (loggen sier `catalog_full`, eksporten `warning: "full"`; katalogen står lesbar og
-  gyldig). Utvei: `catalog rebuild --accept-lost-catalog` (arkiverer en nesten full katalog og bygger en ny).
+* **Tak:** 32 MiB. Fra 75 % viser `status`-kommandoen og eksporten `warning: "near_limit"`, og tikket logger `catalog_capacity` (ett warn per tikk). Når en linje så stor som den lengste ikke
+  får plass (eller en skriving er avvist) heter det `full` i status, eksport og logg; ingenting mer føres (et avvist skriveforsøk logges `catalog_full`), og katalogen står lesbar og gyldig.
+  Utvei: `catalog rebuild --accept-lost-catalog` (arkiverer en nesten full katalog og bygger en ny).
 * `verify` hasher hver fil i hvert lokale sett (tar tid). Kjøres `verify`/`show` mens et tikk skriver, kan de melde en forbigående `catalog_tail_incomplete`; kjør på nytt.
 * **Ærlig grense:** kjeden er manipulasjons**evidens**, ikke en signatur: den som kan skrive i state-mappen, kan skrive både kjeden og statusen på nytt. Signering og off-site-kopi av katalogen er `DEFERRED`.
 
@@ -123,6 +133,7 @@ liggende. Akseptansesjekken `O09` er ikke flaggstyrt. Det eneste som ikke kan ru
 ## 9. `DEFERRED`
 
 Restore til produksjon, migrasjonsøvelse og drill-bevis (A3–A5) · kobling til API-et og migrasjonsvakten (del c) · signert katalog og off-site-kopi av den · fjernsletting for `rsync_ssh` · katalog og
-retensjon i selvdiagnosen og varsling (API-leseren ignorerer de nye eksportseksjonene til del c; i dag synes de bare i statusfilen, eksporten og kommandoutdata).
+retensjon i selvdiagnosen og varsling (API-leseren ignorerer de nye eksportseksjonene til del c; i dag synes de bare i statusfilen, eksporten og kommandoutdata) · binde off-site-bekreftelsen til
+målet og kontrollere innholdet før et punkt vises som `lkg_offsite` (§4).
 
 D-41-hull (eierstyring som ikke finnes ennå): slette ett valgt off-site-sett etter navn · merke et sett «behold alltid» · avstemme katalogen mot en off-site-liste (føre sett som er forsvunnet fra målet).

@@ -381,6 +381,7 @@ export function buildDefaultDeps(config, env = process.env, overrides = {}) {
     verify: overrides.verify ?? defaultVerify(config, env),
     prepareSet: overrides.prepareSet ?? prepareSetForOffsite,
     materializeManifest: overrides.materializeManifest ?? materializeManifest,
+    catalogMaxBytes: overrides.catalogMaxBytes,
     remove: overrides.remove ?? ((dir) => rmSync(dir, { recursive: true, force: true })),
     // Foreldreløse settkataloger fjernes med `rmdir` (ikke rekursivt): er noe dukket opp i katalogen siden skanningen, feiler fjerningen i stedet for å slette det (review runde 2, M3/L3).
     removeEmptyDir: overrides.removeEmptyDir ?? ((dir) => rmdirSync(dir)),
@@ -409,6 +410,25 @@ function verifyOutcome(result) {
   // Annen verktøyfeil (stderr fra pg_restore/psql kan sitere ubetrodd SQL) kommer aldri hit.
   const guarded = (report.stage === "manifest" || report.stage === "scratch_guard" || report.stage === "globals") && typeof report.error === "string";
   return { ok, code, tables: sum("tables_restored"), rows: sum("total_rows_expected"), detail: guarded ? `restore-verifisering stoppet (${report.stage}): ${report.error}`.slice(0, 280) : null };
+}
+
+/**
+ * En DOM om settet krever et positivt funn i rapporten: en fil som finnes men avviker fra sjekksummen, ugyldig manifest eller globals, tabell-/radavvik eller et isolasjonsbrudd.
+ * Restore-steget (`restore`) alene er ingen dom: feil privatnøkkel, full scratch-disk og en drept container ser like ut. Det er heller ikke filer som mangler (den hentede kopien kan være
+ * avkortet av plass-taket eller fortsatt under opplasting). `setDir` må finnes mens dette avgjøres.
+ * @returns {"verify_integrity" | "verify_mismatch" | null} dom-koden, eller null når verifiseringen ikke kom til en dom
+ */
+function verdictCode(report, setDir) {
+  const dbs = Array.isArray(report.databases) ? report.databases : [];
+  if (report.stage === "integrity") {
+    const bad = Array.isArray(report.integrity) ? report.integrity.filter((i) => i?.ok === false) : [];
+    const allMissing = bad.length > 0 && bad.every((i) => typeof i.file === "string" && !existsSync(join(setDir, i.file)));
+    return allMissing ? null : "verify_integrity";
+  }
+  if (report.stage === "manifest" || report.stage === "globals") return "verify_integrity";
+  if (dbs.some((d) => d?.ok === false)) return "verify_mismatch";
+  // Isolasjonsbeviset: brudd (telt) eller skriptets egen avbrytelse (`stage`) er funn; et skript som ikke kunne kjøres eller leses er ikke det.
+  return dbs.some((d) => d?.isolation?.ok === false && (d.isolation.violations_total > 0 || typeof d.isolation.stage === "string")) ? "verify_mismatch" : null;
 }
 
 /**
@@ -610,6 +630,7 @@ export async function runTick(config, deps, env = process.env) {
     if (config.catalog === true) {
       catalog = openCatalogRecorder({
         file: join(config.stateDir, CATALOG_FILE), head: status.catalog_head ?? null, now,
+        ...(deps.catalogMaxBytes === undefined ? {} : { maxBytes: deps.catalogMaxBytes }),
         onHead: (head) => { status.catalog_head = head; },
         // Et brudd meldes høyt når tikket faktisk gjør noe; et tikk uten forfall skal være stille.
         log: (level, event, fields) => log(event === "catalog_broken" && !work ? "debug" : level, event, fields)
@@ -735,6 +756,9 @@ export async function runTick(config, deps, env = process.env) {
     else if (failed.includes("offsite")) exitCode = EXIT.OFFSITE_FAILED;
     else if (overdue) exitCode = EXIT.OVERDUE;
     if (overdue) log("error", "backup_overdue", { newest_set: newest?.name ?? null, newest_at: newest?.createdAt ?? null, interval_hours: config.intervalMs / 3_600_000 });
+    // Katalogens tak meldes i loggen så lenge det gjelder (ett warn per tikk): ellers ser bare den som leser eksporten eller kjører `status` det.
+    const catalogCapacity = catalog === null || catalog.broken ? null : catalog.warning;
+    if (catalogCapacity !== null) log("warn", "catalog_capacity", { warning: catalogCapacity, note: "backup-katalogen nærmer seg taket (eller er full) - se runbooken: `lifecycle.mjs catalog rebuild --accept-lost-catalog` arkiverer den og bygger en ny" });
     commit();
     if (storeFailed && exitCode === EXIT.OK) exitCode = EXIT.USAGE;
     const outcome = failed.length > 0 ? "failed" : overdue ? "overdue" : actions.length > 0 ? "ok" : "nothing_due";
@@ -1010,6 +1034,7 @@ export async function runTick(config, deps, env = process.env) {
       let setName = null;
       // En DOM om settet føres med kvitteringens tidspunkt (`finishedAt` under): da blir egen kvittering og katalogen aldri to hendelser (`peerVerdict`).
       let failedVerdict = null;
+      let answered = false;
       stage = "verify";
       try {
         if (config.verifyError !== null) throw new ScheduleError("verify_config_invalid", config.verifyError);
@@ -1019,6 +1044,7 @@ export async function runTick(config, deps, env = process.env) {
         if (config.verify.source === "offsite") {
           if (!sinkPresent) throw new ScheduleError("verify_config_invalid", "kilde off-site krever en off-site-adapter");
           const name = await chooseOffsiteSet();
+          setName = name; // kvitteringen navngir settet som ble forsøkt, også når henting eller dekryptering feiler
           mkdirSync(config.out, { recursive: true, mode: 0o700 });
           tmpRoot = mkdtempSync(join(config.out, ".verify-tmp-"));
           setDir = join(tmpRoot, name);
@@ -1028,7 +1054,6 @@ export async function runTick(config, deps, env = process.env) {
           await deps.sink.fetch(name, setDir, { maxBytes });
           await deps.materializeManifest(setDir, config.verify.identityFile, { env });
           fetchSeconds = Math.round((now().getTime() - f0) / 1000);
-          setName = name;
         } else {
           const newest4 = readSets().at(-1);
           if (newest4 === undefined) throw new ScheduleError("verify_failed", "ingen sett å verifisere");
@@ -1039,17 +1064,18 @@ export async function runTick(config, deps, env = process.env) {
         const v0 = now().getTime();
         const result = await deps.verify({ setDir, identityFile: config.verify.identityFile });
         const outcome = verifyOutcome(result);
+        answered = true;
         v.duration_s = Math.round((now().getTime() - v0) / 1000);
         v.fetch_duration_s = fetchSeconds;
         v.last_set = setName;
         v.tables = outcome.tables;
         v.rows = outcome.rows;
-        // OPS2b A1: manifest-SHA-en leses mens settet ligger der (en off-site-arbeidsmappe fjernes under). En DOM om settet føres i katalogen; konfigurasjonsfeil gjør ikke settet dårlig.
+        // OPS2b A1: manifest-SHA-en leses mens settet ligger der (en off-site-arbeidsmappe fjernes under). Kun en DOM om settet føres i katalogen (og får dom-kode i kvitteringen).
         const seen = catalog === null ? null : manifestSha256(setDir);
         if (!outcome.ok) {
-          const code = outcome.code ?? "verify_failed";
-          if (VERDICT_CODES.includes(code)) failedVerdict = { ok: false, source: config.verify.source, code, manifestSha256: seen };
-          throw new ScheduleError(code, outcome.detail ?? "restore-verifisering avdekket avvik (se rapporten fra verktøyet)");
+          const verdict = verdictCode(result.report, setDir);
+          if (verdict !== null) failedVerdict = { ok: false, source: config.verify.source, code: verdict, manifestSha256: seen };
+          throw new ScheduleError(outcome.code ?? "verify_failed", outcome.detail ?? "restore-verifisering avdekket avvik (se rapporten fra verktøyet)");
         }
         v.state = "ok";
         v.last_success_at = iso(now());
@@ -1071,11 +1097,14 @@ export async function runTick(config, deps, env = process.env) {
       const finishedAt = iso(now());
       v.last_attempt_at = finishedAt;
       if (failedVerdict !== null) cat((c) => c.verification(setName, failedVerdict, finishedAt));
-      // Kvittering som eieren kan kopiere til NAS-ens state-mappe: kun oppramsede verdier.
+      // Kvittering som eieren kan kopiere til NAS-ens state-mappe: kun oppramsede verdier. NAS-en fører en dom i katalogen fra dom-koden i `error_code`, eller fra `verdict` når
+      // feilkoden er generell (isolasjonsbrudd). Uten en ekte dom skrives aldri en dom-kode. Settet som ble forsøkt navngis, og tallene står kun når verktøyet svarte for det.
+      const errorCode = v.state === "ok" ? null : (failedVerdict === null && VERDICT_CODES.includes(v.last_error_code) ? "verify_failed" : v.last_error_code);
       try {
         writeJsonAtomic(join(config.stateDir, VERIFY_REPORT_FILE), buildVerifyReport({
-          finished_at: finishedAt, ok: v.state === "ok", set: v.last_set, duration_s: v.duration_s, fetch_duration_s: v.fetch_duration_s,
-          tables: v.tables, rows: v.rows, source: v.source, error_code: v.state === "ok" ? null : v.last_error_code
+          finished_at: finishedAt, ok: v.state === "ok", set: setName ?? v.last_set, source: v.source, error_code: errorCode,
+          verdict: failedVerdict?.code === errorCode ? null : failedVerdict?.code,
+          ...(answered ? { duration_s: v.duration_s, fetch_duration_s: v.fetch_duration_s, tables: v.tables, rows: v.rows } : {})
         }), { mode: 0o600, dirMode: 0o700 });
       } catch (err) {
         log("warn", "verify_report_write_failed", { code: err?.code ?? "unknown" });

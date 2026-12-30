@@ -475,24 +475,32 @@ describe("OPS2b katalog: rebuild og verify", () => {
   });
 });
 
-// Review B-M1 (vekst): taket varsles i god tid, katalogen blir aldri uleselig av seg selv, og det finnes en utvei.
+// Vekst: taket varsles i god tid, katalogen blir aldri uleselig av seg selv, og det finnes en utvei.
 describe("OPS2b fiks: katalogen har et tak med varsel og utvei", () => {
-  it("ved 75 % av taket varsles near_limit; forbi taket skrives ikke (full), og katalogen står lesbar og gyldig", () => {
+  it("ved 75 % av taket varsles near_limit; uten plass til en linje til er den full (også for status), og forbi taket skrives ikke - katalogen står lesbar og gyldig", () => {
     const w = world();
-    for (const h of [72, 48, 24]) w.set(h);
+    for (const h of [120, 96, 72, 48, 24]) w.set(h);
     recorderFor(w).ensureSet(w.sets()[0]);
     const one = statSync(w.file).size;
-    const r = openCatalogRecorder({ file: w.file, maxBytes: Math.round(one * 2.5), log: w.log, now: () => new Date(T0) });
+    const maxBytes = Math.round(one * 6.5);
+    const r = openCatalogRecorder({ file: w.file, maxBytes, log: w.log, now: () => new Date(T0) });
     expect(r.warning).toBeNull();
-    r.ensureSet(w.sets()[1]);
-    expect(r.warning).toBe("near_limit");
-    expect(r.ensureSet(w.sets()[2])).toBeNull();
-    expect(r.verification(w.sets()[0].name, { ok: true, source: "local" }, T0.toISOString())).toBeNull();
-    expect([r.warning, r.broken, r.entries.length]).toEqual(["full", false, 2]);
+    for (const s of w.sets().slice(1)) r.ensureSet(s);
+    expect([r.warning, r.entries.length]).toEqual(["near_limit", 5]);
+    expect(catalogHealth(w.file, null, { maxBytes })).toEqual({ state: "ok", warning: "near_limit" });
+    w.set(12);
+    expect(r.ensureSet(w.sets().at(-1))).not.toBeNull();
+    expect(r.warning).toBe("full"); // ingen plass til en linje til, før et eneste skriveforsøk har feilet
+    expect(catalogHealth(w.file, null, { maxBytes })).toEqual({ state: "ok", warning: "full" });
+    w.set(6);
+    expect(r.ensureSet(w.sets().at(-1))).toBeNull();
+    expect([r.warning, r.broken, r.entries.length]).toEqual(["full", false, 6]);
     expect(w.logs.filter((l) => l.event === "catalog_full")).toHaveLength(1);
     expect(readCatalog(w.file)).toMatchObject({ problems: [], exists: true });
-    expect(catalogHealth(w.file, null, { maxBytes: Math.round(one * 2.5) })).toEqual({ state: "ok", warning: "near_limit" });
     expect(catalogHealth(w.file, null)).toEqual({ state: "ok" });
+    const fresh = openCatalogRecorder({ file: join(w.state, "tom.jsonl"), maxBytes: Math.round(one * 1.5), log: w.log, now: () => new Date(T0) });
+    fresh.ensureSet(w.sets()[0]); // den lengste linjen regnes også når den først skrives i denne kjøringen
+    expect(fresh.warning).toBe("full");
   });
 
   it("nesten full katalog: rebuild --accept-lost-catalog arkiverer den (beholdes) og bygger en ny; en frisk katalog arkiveres ikke", () => {

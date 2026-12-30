@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { CATALOG_FILE, INVENTORY_FILE, openCatalogRecorder, readCatalog } from "../lib/catalog.mjs";
+import { CATALOG_FILE, INVENTORY_FILE, localFacts, openCatalogRecorder, readCatalog, restorePoints } from "../lib/catalog.mjs";
 import { loadScheduleConfig } from "../lib/config.mjs";
 import { ConfigError } from "../lib/env.mjs";
 import { acquireLock } from "../lib/lock.mjs";
@@ -700,7 +700,7 @@ describe("OPS2b A2 lifecycle.mjs offsite-retention", () => {
     expect([r.code, r.json.state, r.json.reason]).toEqual([CLI_EXIT.USAGE, "unsupported", "offsite_retention_unsupported_adapter"]);
   });
 
-  // Review A-M1: et feilet verifikat fra PC-en skal nå katalogen FØR noe annet, også når `apply` har skrevet statusen før neste tikk.
+  // Et feilet verifikat fra PC-en skal nå katalogen FØR noe annet, også når `apply` har skrevet statusen før neste tikk.
   it("apply fletter en FEILET PC-kvittering og fører den i katalogen: settet mister «siste kjente gode», og neste tikk fører den ikke to ganger", async () => {
     const c = cli();
     const catalog = { JARVIS_BACKUP_CATALOG: "on" };
@@ -717,6 +717,27 @@ describe("OPS2b A2 lifecycle.mjs offsite-retention", () => {
     expect(failed()).toHaveLength(1);
   });
 
+  it("apply: en PC-kvittering om en feil i selve verifiseringen pauser slettingen, men er ingen dom: ingen restore_failed og settet beholder «siste kjente gode»", async () => {
+    const c = cli();
+    const catalog = { JARVIS_BACKUP_CATALOG: "on" };
+    const st = JSON.parse(readFileSync(c.statusFile, "utf8"));
+    const file = join(c.state, CATALOG_FILE);
+    const sets = () => listCompleteSets(c.out, { nowMs: T0.getTime() });
+    const earlier = openCatalogRecorder({ file, now: () => new Date(T0) });
+    earlier.ensureSet(sets().at(-1));
+    earlier.verification(c.newest.name, { ok: true, source: "local" }, at(2).toISOString());
+    Object.assign(st, { catalog_head: { seq: earlier.entries.length, hash: earlier.entries.at(-1).hash } });
+    Object.assign(st.restore_verify, { state: "ok", last_set: c.newest.name, last_success_set: c.newest.name, last_success_at: at(2).toISOString(), last_attempt_at: at(2).toISOString(), source: "local", reported_by: "local" });
+    writeFileSync(c.statusFile, JSON.stringify(st));
+    writeFileSync(join(c.state, "restore-verify-report.json"), JSON.stringify({ schema: 1, finished_at: at(0.1).toISOString(), ok: false, set: c.newest.name, duration_s: 1, source: "offsite", error_code: "verify_failed" }));
+    const r = await c.run("apply", { ...PRUNE_APPLY, ...catalog });
+    expect([r.json.state, r.json.reason]).toEqual(["paused", "verify_failing"]);
+    const entries = readCatalog(file).entries;
+    expect(entries.filter((e) => e.kind === "restore_failed")).toEqual([]);
+    const points = restorePoints(entries, { local: localFacts(c.out, entries.map((e) => e.set), sets()) });
+    expect(points.find((p) => p.last_known_good)?.set).toBe(c.newest.name);
+  });
+
   it("apply med katalogen i bruk husker hva målet viser (uten det slettede); plan skriver ingenting", async () => {
     const c = cli();
     const env = { JARVIS_BACKUP_CATALOG: "on" };
@@ -729,7 +750,7 @@ describe("OPS2b A2 lifecycle.mjs offsite-retention", () => {
   });
 });
 
-// Review B-M2: vernet av «siste kjente gode» bygger ikke bare på det katalogen har ført.
+// Vernet av «siste kjente gode» bygger ikke bare på det katalogen har ført.
 describe("OPS2b fiks: den ført nyeste gode mangler i målet - den nyeste som FINNES der vernes", () => {
   it("et eldre verifisert sett i målet slettes ikke selv om et nyere (borte) er ført som siste gode", async () => {
     const out = tempDir("ops2b-fix-seen-out-");
@@ -757,7 +778,7 @@ describe("OPS2b fiks: den ført nyeste gode mangler i målet - den nyeste som FI
   });
 });
 
-// Review A-H1: et NAVN i målet er ikke en komplett kopi. Invarianten: et sett X slettes bare når minst KEEP_NEWEST BEKREFTET komplette sett (SHA-256) er nyere enn X.
+// Et NAVN i målet er ikke en komplett kopi. Invarianten: et sett X slettes bare når minst KEEP_NEWEST BEKREFTET komplette sett (SHA-256) er nyere enn X.
 describe("OPS2b fiks: bare bekreftet komplette sett teller i «de N nyeste»", () => {
   /** Lokale sett (alder i døgn) + fjernnavn. `run()` er ett `apply`-kjør med dagens klokke; alt som fjernes, måles mot invarianten. */
   function scene({ localDays, remoteDays, partial = [], keepNewest = 2, catalogFile, head = null, localSets }) {

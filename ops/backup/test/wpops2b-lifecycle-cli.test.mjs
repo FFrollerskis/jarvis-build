@@ -155,7 +155,7 @@ describe("lifecycle.mjs catalog", () => {
   });
 });
 
-// Review B-M1: en halvskrevet siste linje repareres uten å miste historikk, og et brudd synes - aldri som «ok».
+// En halvskrevet siste linje repareres uten å miste historikk, og et brudd synes - aldri som «ok».
 describe("OPS2b fiks: lifecycle.mjs catalog repair og utveien ut av en ødelagt katalog", () => {
   const preservedIn = (state, label) => readdirSync(state).filter((n) => n.startsWith(`${CATALOG_FILE}.${label}-`));
 

@@ -1,22 +1,23 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { CATALOG_FILE } from "../lib/catalog.mjs";
+import { CATALOG_FILE, readCatalog, rebuildCatalog } from "../lib/catalog.mjs";
 import { loadScheduleConfig } from "../lib/config.mjs";
 import { OffsiteError, prepareSetForOffsite } from "../lib/offsite.mjs";
-import { ScheduleError, buildDefaultDeps, runTick } from "../lib/schedule.mjs";
-import { VERIFY_REPORT_FILE, buildVerifyReport, emptyStatus, readStatusFile } from "../lib/state.mjs";
-import { RECIPIENT, cleanupTempDirs, fakeEncryptManifest, hoursAgo, makeSet, tempDir } from "./helpers.mjs";
+import { ScheduleError, buildDefaultDeps, listCompleteSets, runTick } from "../lib/schedule.mjs";
+import { VERIFY_REPORT_FILE, buildVerifyReport, emptyStatus, readPeerVerifyReport, readStatusFile } from "../lib/state.mjs";
+import { RECIPIENT, cleanupTempDirs, fakeEncryptManifest, hoursAgo, makeSet, stampOf, tempDir } from "./helpers.mjs";
 
 afterAll(cleanupTempDirs);
 const T0 = new Date("2026-10-09T02:00:00.000Z");
 const H = 3_600_000;
 const D = 24 * H;
 const sha = (text) => createHash("sha256").update(text).digest("hex");
+const nameOf = (msAfterT0) => `jarvis-backup-${stampOf(new Date(T0.getTime() + msAfterT0))}`;
 
 function fakeSink() {
-  const state = { remote: new Set(), pushes: [], failWith: null, listFails: false };
+  const state = { remote: new Set(), pushes: [], failWith: null, listFails: false, fetchFails: false };
   return {
     state, adapter: "local", label: "local:fake",
     list: async () => {
@@ -31,6 +32,7 @@ function fakeSink() {
     },
     verify: async (prepared) => ({ verification: "sha256", files: prepared.files.length, bytes: prepared.bytes }),
     fetch: async (name, dest) => {
+      if (state.fetchFails) throw new OffsiteError("offsite_failed", "nettverksfeil ved henting");
       mkdirSync(dest, { recursive: true });
       writeFileSync(join(dest, "jarvis.dump.age"), "x");
       return ["jarvis.dump.age"];
@@ -52,7 +54,7 @@ function harness({ flags = {}, env = {}, sink = fakeSink(), identity = true, onH
   const config = loadScheduleConfig({ out, mode: "direct", "status-export-dir": exportDir, ...flags }, baseEnv);
   const logs = [];
   const h = {
-    out, config, logs, sink, env: baseEnv, verifyResult: null, verifyError: null, now,
+    out, config, logs, sink, env: baseEnv, verifyResult: null, verifyError: null, catalogMaxBytes: undefined, materialize: () => "{}", now,
     advance: (ms) => { current = new Date(current.getTime() + ms); },
     status: () => readStatusFile(config.statusFile).status,
     statusBytes: () => readFileSync(config.statusFile, "utf8"),
@@ -78,7 +80,8 @@ function harness({ flags = {}, env = {}, sink = fakeSink(), identity = true, onH
         last: () => ({ last_ping_at: null, last_ping_kind: null, last_ping_ok: null, last_error_code: null })
       },
       prepareSet: (dir, opts) => prepareSetForOffsite(dir, { ...opts, encryptManifest: fakeEncryptManifest }),
-      materializeManifest: async (dir) => { writeFileSync(join(dir, "manifest.json"), "{}"); return true; }
+      materializeManifest: async (dir) => { writeFileSync(join(dir, "manifest.json"), h.materialize(dir)); return true; },
+      catalogMaxBytes: h.catalogMaxBytes
     }), baseEnv)
   };
   return h;
@@ -297,7 +300,7 @@ describe("OPS2b tikk: brutt katalog velter aldri backupen", () => {
   });
 });
 
-// Review A-M1: et FEILET verifikat fra PC-en når alltid katalogen, også når statusen ikke lenger bærer det.
+// Et FEILET verifikat fra PC-en når alltid katalogen, også når statusen ikke lenger bærer det.
 describe("OPS2b fiks: PC-ens FEIL-funn føres rett fra kvitteringen", () => {
   it("eldre enn et nyere forsøk (statusen tar den ikke): føres likevel, og settet mister «siste kjente gode»", async () => {
     const h = harness({ env: catalogOn });
@@ -325,7 +328,200 @@ describe("OPS2b fiks: PC-ens FEIL-funn føres rett fra kvitteringen", () => {
   });
 });
 
-// Review B-M2: et punkt som bare finnes off-site vises som tilgjengelig kun når kopien faktisk er SETT i det gjeldende målet.
+// Kun et positivt funn om innholdet er en DOM om settet. En feil i selve verifiseringen sier ingenting om settet og fører aldri `restore_failed`: lokalt, off-site, ved
+// gjenoppbygging eller på NAS-en (som leser kvitteringen).
+describe("OPS2b: en feil i verifiseringen er aldri en dom om et sett", () => {
+  const VERDICT_RECEIPT_CODES = ["verify_integrity", "verify_mismatch"];
+  const failures = (h) => h.lines().filter((l) => l.kind === "restore_failed");
+  const receiptPath = (h) => join(h.config.stateDir, VERIFY_REPORT_FILE);
+  const receipt = (h) => JSON.parse(readFileSync(receiptPath(h), "utf8"));
+  const report = (stage, extra = {}) => ({ exitCode: 1, report: { ok: false, stage, databases: [], ...extra } });
+  /** Verifisering fra off-site: det dekrypterte manifestet er det samme som det lokale (som i drift). */
+  const offsiteHarness = () => {
+    const h = harness({ env: { ...catalogOn, JARVIS_BACKUP_VERIFY_SOURCE: "offsite", ...localTarget() } });
+    h.materialize = (dir) => readFileSync(join(h.out, basename(dir), "manifest.json"));
+    return h;
+  };
+
+  /** A verifiseres OK; 8 døgn senere tas B og verifiseringen feiler (`breakIt`); 15 min senere leser tikket kvitteringen (uten ny verifisering). */
+  async function secondVerifyFails(h, breakIt) {
+    await h.tick();
+    const a = h.lines()[0].set;
+    h.advance(8 * D);
+    breakIt(h);
+    const second = await h.tick();
+    expect(second.failed).toContain("verify");
+    const b = h.lines().findLast((l) => l.kind === "set_created").set;
+    h.verifyError = null;
+    h.verifyResult = null;
+    h.sink.state.failWith = null;
+    h.sink.state.fetchFails = false;
+    h.advance(H / 4);
+    await h.tick();
+    return { a, b };
+  }
+
+  const INFRASTRUCTURE_LOCAL = [
+    ["verktøyet krasjer", (h) => { h.verifyError = new Error("docker daemon not available"); }],
+    ["verktøyet gir ingen rapport", (h) => { h.verifyError = new ScheduleError("verify_failed", "restore-verifisering ga ingen rapport (exit 125)"); }],
+    ["restore-steget feiler (feil privatnøkkel eller full scratch-disk)", (h) => { h.verifyResult = report("restore", { error: "age: no identity matched" }); }],
+    ["isolasjonsskriptet kan ikke kjøres", (h) => { h.verifyResult = report("isolation", { databases: [{ database: "jarvis", ok: true, isolation: { ok: false, error: "isolasjonsskriptet feilet" } }] }); }],
+    ["ok-rapport med exit-kode ≠ 0", (h) => { h.verifyResult = { exitCode: 1, report: { ok: true, stage: "complete", databases: [] } }; }]
+  ];
+  for (const [label, breakIt] of INFRASTRUCTURE_LOCAL) {
+    it(`lokalt, ${label}: ingen restore_failed, A er fortsatt siste kjente gode, kvitteringen navngir B uten dom-kode`, async () => {
+      const h = harness({ env: catalogOn });
+      const { a, b } = await secondVerifyFails(h, breakIt);
+      expect(failures(h)).toEqual([]);
+      expect(h.exported().catalog.last_known_good).toMatchObject({ set: a });
+      expect(receipt(h)).toMatchObject({ ok: false, set: b });
+      expect(VERDICT_RECEIPT_CODES).not.toContain(receipt(h).error_code);
+      expect(h.status().restore_verify.state).toBe("failed"); // feilen meldes fortsatt
+    });
+  }
+
+  const INFRASTRUCTURE_OFFSITE = [
+    ["det nyeste settet mangler i off-site-målet", (h) => { h.sink.state.failWith = new OffsiteError("offsite_failed", "disken er borte"); }],
+    ["henting fra off-site feiler", (h) => { h.sink.state.fetchFails = true; }],
+    ["den hentede kopien mangler filer (plass-taket eller pågående opplasting)", (h) => { h.verifyResult = report("integrity", { integrity: [{ file: "infisical.dump.age", ok: false }] }); }]
+  ];
+  for (const [label, breakIt] of INFRASTRUCTURE_OFFSITE) {
+    it(`off-site, ${label}: ingen restore_failed og A er fortsatt siste kjente gode`, async () => {
+      const h = offsiteHarness();
+      const { a } = await secondVerifyFails(h, breakIt);
+      expect(failures(h)).toEqual([]);
+      expect(h.exported().catalog.last_known_good).toMatchObject({ set: a });
+      expect(VERDICT_RECEIPT_CODES).not.toContain(receipt(h).error_code);
+    });
+  }
+
+  it("off-site, henting feiler: kvitteringen navngir settet som ble forsøkt (B) og bærer ingen tall fra forrige kjøring", async () => {
+    const h = offsiteHarness();
+    const { b } = await secondVerifyFails(h, (x) => { x.sink.state.fetchFails = true; });
+    expect(receipt(h)).toMatchObject({ ok: false, set: b, error_code: "verify_failed", duration_s: null, fetch_duration_s: null, tables: null, rows: null });
+  });
+
+  const isolated = (finding) => (h) => { h.verifyResult = report("isolation", { databases: [{ database: "jarvis", ok: true, isolation: { ok: false, ...finding } }] }); };
+  /** [navn, feil, koden i katalogen, kvitteringens kodefelter]. Isolasjonsbrudd har ingen egen feilkode: `error_code` er uendret og dommen står i `verdict`. */
+  const VERDICTS = [
+    ["ugyldig manifest", (h) => { h.verifyResult = report("manifest", { error: "manifest.json har ugyldig form" }); }, "verify_integrity", { error_code: "verify_integrity" }],
+    ["avviste roller i globals", (h) => { h.verifyResult = report("globals", { error: "ukjent setning" }); }, "verify_integrity", { error_code: "verify_integrity" }],
+    ["en fil avviker fra sjekksummen", (h) => { h.verifyResult = report("integrity"); }, "verify_integrity", { error_code: "verify_integrity" }],
+    ["radavvik etter at et senere steg stoppet", (h) => { h.verifyResult = report("restore", { databases: [{ database: "jarvis", ok: false }] }); }, "verify_mismatch", { error_code: "verify_mismatch" }],
+    ["isolasjonsbrudd", isolated({ violations_total: 2 }), "verify_mismatch", { error_code: "verify_failed", verdict: "verify_mismatch" }],
+    ["isolasjonsskriptet avbrøt på et funn", isolated({ stage: "event_trigger", error: "hendelsestrigger" }), "verify_mismatch", { error_code: "verify_failed", verdict: "verify_mismatch" }]
+  ];
+  for (const [label, breakIt, code, fields] of VERDICTS) {
+    it(`en ekte dom (${label}) føres én gang på B, med ${code} i katalogen`, async () => {
+      const h = harness({ env: catalogOn });
+      const { b } = await secondVerifyFails(h, breakIt);
+      expect(failures(h).map((l) => [l.set, l.detail])).toEqual([[b, { source: "local", code }]]);
+      expect(receipt(h)).toMatchObject({ ok: false, set: b, ...fields });
+      expect(Object.hasOwn(receipt(h), "verdict")).toBe(fields.verdict !== undefined);
+    });
+  }
+
+  it("off-site: en hentet fil som finnes, men avviker, er en dom (source offsite)", async () => {
+    const h = offsiteHarness();
+    const { b } = await secondVerifyFails(h, (x) => { x.verifyResult = report("integrity", { integrity: [{ file: "jarvis.dump.age", ok: false }, { file: "infisical.dump.age", ok: false }] }); });
+    expect(failures(h).map((l) => [l.set, l.detail])).toEqual([[b, { source: "offsite", code: "verify_integrity" }]]);
+    expect(receipt(h)).toMatchObject({ set: b, error_code: "verify_integrity" });
+  });
+
+  const freshRebuild = (h) => {
+    const file = join(tempDir("ops2b-rebuild-"), CATALOG_FILE);
+    const result = rebuildCatalog({
+      file, head: null, outDir: h.out, sets: listCompleteSets(h.out, { nowMs: h.now().getTime() }), status: h.status(),
+      peerReport: readPeerVerifyReport(h.config.stateDir), now: h.now, acceptLost: true
+    });
+    expect(result.ok).toBe(true);
+    return readCatalog(file).entries.filter((e) => e.kind === "restore_failed");
+  };
+
+  it("gjenoppbygging (tom katalog, samme status og kvittering): en infrastrukturfeil fører ingen dom, en ekte dom kommer tilbake", async () => {
+    const infra = harness({ env: catalogOn });
+    await secondVerifyFails(infra, (x) => { x.verifyError = new Error("docker daemon not available"); });
+    expect(freshRebuild(infra)).toEqual([]);
+    for (const [breakIt, code] of [[(x) => { x.verifyResult = report("manifest"); }, "verify_integrity"], [isolated({ violations_total: 2 }), "verify_mismatch"]]) {
+      const bad = harness({ env: catalogOn });
+      const { b } = await secondVerifyFails(bad, breakIt);
+      expect(freshRebuild(bad).map((e) => [e.set, e.detail.code])).toEqual([[b, code]]);
+    }
+  });
+
+  /** NAS-en: uten privatnøkkel, med de samme to settene, og PC-ens kvittering kopiert inn i state-mappen. */
+  async function nasTick(copyReceipt) {
+    const nas = harness({ env: catalogOn, identity: false });
+    ranBefore(nas);
+    makeSet(nas.out, T0);
+    makeSet(nas.out, new Date(T0.getTime() + 8 * D));
+    nas.advance(8 * D + H);
+    mkdirSync(nas.config.stateDir, { recursive: true });
+    copyReceipt(receiptPath(nas));
+    await nas.tick();
+    return nas;
+  }
+
+  it("fra PC til NAS: PC-ens infrastrukturfeil fører ingen dom på NAS-en, men meldes der; en ekte dom føres, og feilkoden NAS-en melder er uendret", async () => {
+    const cases = [
+      [(x) => { x.verifyError = new Error("docker daemon not available"); }, [], "verify_failed"],
+      [(x) => { x.verifyResult = report("manifest"); }, ["verify_integrity"], "verify_integrity"],
+      [isolated({ violations_total: 2 }), ["verify_mismatch"], "verify_failed"]
+    ];
+    for (const [breakIt, recorded, shown] of cases) {
+      const pc = harness({ env: catalogOn });
+      await secondVerifyFails(pc, breakIt);
+      const nas = await nasTick((target) => writeFileSync(target, readFileSync(receiptPath(pc))));
+      expect(failures(nas).map((l) => l.detail.code)).toEqual(recorded);
+      expect(nas.status().restore_verify).toMatchObject({ state: "failed", reported_by: "external_verifier", last_error_code: shown });
+    }
+  });
+
+  it("kvitteringskoder uten dom (også en eldre verifiserer sin verify_failed) føres aldri; integritet og avvik føres", async () => {
+    const written = (code, verdict) => (target) => writeFileSync(target, JSON.stringify({
+      ...buildVerifyReport({ finished_at: new Date(T0.getTime() + 8 * D).toISOString(), ok: false, set: nameOf(8 * D), duration_s: 1, source: "offsite", error_code: code }),
+      ...(verdict === undefined ? {} : { verdict })
+    }));
+    for (const code of ["verify_failed", "verify_timeout", "verify_config_invalid", "internal_error", null]) {
+      expect(failures(await nasTick(written(code))), String(code)).toEqual([]);
+    }
+    for (const code of VERDICT_RECEIPT_CODES) expect(failures(await nasTick(written(code))).map((l) => l.detail.code), code).toEqual([code]);
+    for (const verdict of ["verify_failed", "verify_timeout", "noe annet", true]) {
+      expect(failures(await nasTick(written("verify_failed", verdict))), String(verdict)).toEqual([]);
+    }
+  });
+});
+
+describe("OPS2b: taket meldes i loggen", () => {
+  it("ett warn per tikk ved near_limit (også uten forfall) og full når neste linje ikke får plass; ingenting under taket", async () => {
+    const h = harness({ env: catalogOn });
+    await h.tick();
+    for (let day = 0; day < 4; day += 1) {
+      h.advance(D + H);
+      await h.tick();
+    }
+    const warns = () => h.logs.filter((l) => l.event === "catalog_capacity").map((l) => [l.level, l.warning]);
+    expect(warns()).toEqual([]);
+    const size = statSync(h.catalogFile).size;
+    const longest = Math.max(...readFileSync(h.catalogFile, "utf8").split("\n").map((l) => Buffer.byteLength(l) + 1));
+    const idle = async (maxBytes) => {
+      h.catalogMaxBytes = maxBytes;
+      h.advance(H / 4);
+      expect((await h.tick()).actions).toEqual([]);
+    };
+    await idle(size + longest + 1);
+    expect(warns()).toEqual([["warn", "near_limit"]]);
+    expect(h.exported().catalog.warning).toBe("near_limit");
+    await idle(size + 1);
+    expect(warns()).toEqual([["warn", "near_limit"], ["warn", "full"]]);
+    expect(h.exported().catalog.warning).toBe("full");
+    const off = harness();
+    await off.tick();
+    expect(off.logs.filter((l) => l.event === "catalog_capacity")).toEqual([]);
+  });
+});
+
+// Et punkt som bare finnes off-site vises som tilgjengelig kun når kopien faktisk er SETT i det gjeldende målet.
 describe("OPS2b fiks: restore-punkter off-site bare når kopien er sett", () => {
   it("listingen feiler: den forrige gjelder til den er for gammel; borte fra målet: punktet teller ikke", async () => {
     const h = harness({ env: { ...catalogOn, ...localTarget() } });
