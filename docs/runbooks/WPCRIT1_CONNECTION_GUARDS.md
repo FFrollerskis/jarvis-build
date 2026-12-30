@@ -27,7 +27,8 @@ utløpsdato senest 2027-12-31. Dagen etter utløp er vakten rød.
 - AC1: 117 filer i 28 grupper (74 ukoblet, 32 kun verktøy, 11 frosset) og 15 `built_unwired`-komponenter.
 - AC5: 87 utsatte ruter (86 pluss én rutefamilie) fordelt på 9 økter.
 - AC6: 51 manglende sider (23 uten produsent, 28 uten konsument) av 28 deklarerte typer.
-- AC10: 52 jobber: 28 daglige bevist av flyt XX-02, 22 av en test i standardsuiten (21 i nødbremsregisteret, 1 i job-runneren), 2 waivet.
+- AC10: 52 jobber: 28 daglige via flyt XX-02 (**delbevis**: raden er `planned` med `partialProof`, og tre av synkjobbene ender med `last_error` for org-tenanten, Q-48),
+  22 av en test i standardsuiten (21 i nødbremsregisteret, 1 i job-runneren), 2 waivet.
 - AC11: 45 manglende sider (25 uten skriver, 20 uten leser) på 26 tabeller.
 
 ## Legge til eller fjerne en waiver
