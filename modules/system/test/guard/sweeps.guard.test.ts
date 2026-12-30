@@ -47,7 +47,8 @@ describe("AC10: planlagte kjøringer (ekte kilder)", () => {
   it("vakten ser jobber, tidtakere og kjørebeviset for de daglige jobbene (ingen tom kontroll)", () => {
     const view = repoView();
     expect(registerJobs(view).length).toBeGreaterThanOrEqual(40);
-    expect(excludedFromDailyRun(view, dailyJobNames(readApiSources()))).toBeDefined();
+    // Eksakt: slutter dagkjøreren å vente på de daglige jobbene (eller filtrerer bort flere), er flyt-beviset tomt.
+    expect(excludedFromDailyRun(view, dailyJobNames(readApiSources()))).toEqual(["evolution-radar-sweep"]);
     expect(timerFiles(view, unwiredFiles(view).reached).length).toBeGreaterThan(0);
   });
 
@@ -150,6 +151,9 @@ describe("AC10: rødbevis: bevisraden", () => {
     expect(run({ files: { [TEST]: unused, "apps/api/src/zz-elsewhere.ts": "export function zzOther(): void {}\nexport function zzElsewhere(): void {}\n" }, ...tick({ calls: ["zzElsewhere"] }) })).toEqual(["call_not_in_registration:zz-tick:zzElsewhere", "test_not_importing:zz-tick"]);
     const files = { [WIRING]: 'import "./zz-via.ts";\nexport const zzStart = () => setInterval(() => 1, 1000);\n', "apps/api/src/zz-via.ts": "export function zzTick(): void {}\n", [TEST]: 'import { zzTick } from "../src/zz-via.ts";\nit("x", () => { zzTick(); });\n' };
     expect(run({ files, ...tick({ via: "apps/api/src/zz-via.ts" }) })).toEqual([]);
+    // Via-filen finnes og har funksjonen, men registreringsfilen importerer den ikke.
+    const loose = { ...files, [WIRING]: "export const zzStart = () => setInterval(() => 1, 1000);\n" };
+    expect(run({ files: loose, ...tick({ via: "apps/api/src/zz-via.ts" }) })).toEqual(["via_not_imported:zz-tick:apps/api/src/zz-via.ts"]);
     expect(run({ ...tick({ via: "apps/api/src/zz-gone.ts" }) })).toEqual(["via_not_imported:zz-tick:apps/api/src/zz-gone.ts", "call_not_in_registration:zz-tick:zzTick"]);
   });
 

@@ -59,6 +59,8 @@ describe("AC11: rødbevis: hva som teller som skriver og leser", () => {
     expect(run(TABLE)).toEqual(MISSING);
     expect(run(TABLE, code(WRITE, READ))).toEqual([]);
     expect(run(TABLE, code(WRITE, READ), { reached: new Set<string>() })).toEqual(MISSING);
+    // SQL som står inne i en mal-innsetting leses også.
+    expect(run(TABLE, `export const zz = (f: boolean) => [${JSON.stringify(WRITE)}, \`SELECT id \${f ? "FROM zz_a" : ""}\`];\n`)).toEqual([]);
   });
 
   it("prosa, DELETE, UPDATE, små bokstaver og tabellnavn satt inn dynamisk er verken skriver eller leser", () => {

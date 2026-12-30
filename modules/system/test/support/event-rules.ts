@@ -4,7 +4,7 @@ import ts from "typescript";
 import { REPO_ROOT } from "../../src/paths.ts";
 import { DEFAULT_EVENT_TYPES } from "../../../../packages/contracts/src/event-types.ts";
 import { CI_EVENT_TYPES } from "../../../../packages/contracts/src/learning-events.ts";
-import { isCleanupOf, sqlStatements, withoutComments } from "./sql-reads.ts";
+import { isCleanupOf, sqlStatements, sqlStrings, withoutComments } from "./sql-reads.ts";
 import { waiverRowViolations, type WaiverRow, type WaiverRules } from "./waivers.ts";
 import type { RepoView } from "./wiring-graph.ts";
 
@@ -14,7 +14,7 @@ import type { RepoView } from "./wiring-graph.ts";
  * Deklarert = hendelsestype-registeret (`DEFAULT_EVENT_TYPES`), læringslagets katalog (`CI_EVENT_TYPES`) og `events_out`/`events_in` i programindeksen.
  * PRODUSENT = en nådd fil som bruker `EventWriter` eller `appendEventV2` og nevner typen: en literal, eller en eksportert toppnivå-konstant med typen som verdi som filen IMPORTERER
  *   (et lokalt navn som tilfeldigvis heter det samme beviser ingenting).
- * KONSUMENT = en nådd fil som bruker `consumeEvents` eller leser `FROM events` og nevner typen på samme måte. En ren opprydding (`DELETE FROM events` uten `RETURNING`) er ikke konsum.
+ * KONSUMENT = en nådd fil som bruker `consumeEvents` eller leser `FROM events` (store SQL-nøkkelord, hele malen lest som én tekst) og nevner typen på samme måte. En ren opprydding (`DELETE FROM events` uten `RETURNING`) er ikke konsum.
  * GRENSE: navnebasert bevis. At typen faktisk når skriveren/leseren i kjøring bevises ikke her (det gjør flyttestene). En fil som både skriver og leser teller på begge sider.
  */
 
@@ -69,9 +69,9 @@ const literalOf = (expression: ts.Expression | undefined): string | undefined =>
   return inner !== undefined && ts.isStringLiteralLike(inner) ? inner.text : undefined;
 };
 
-/** Leser denne SQL-teksten `events` (en ren opprydding og utkommentert SQL teller ikke)? */
+/** Leser denne SQL-teksten `events` (en ren opprydding, utkommentert SQL og prosa med små bokstaver teller ikke)? */
 const consumesEvents = (text: string): boolean =>
-  sqlStatements(withoutComments(text)).some((statement) => /\bFROM\s+(?:public\.)?events\b/i.test(statement) && !isCleanupOf(statement, "events"));
+  sqlStatements(withoutComments(text)).some((statement) => /\bFROM\s+(?:public\.)?events\b/.test(statement) && !isCleanupOf(statement, "events"));
 
 function fileFacts(view: RepoView, rel: string): FileFacts {
   const info = view.module(rel);
@@ -81,16 +81,14 @@ function fileFacts(view: RepoView, rel: string): FileFacts {
   const names = new Set<string>();
   const strings = new Set<string>();
   const constants = new Map<string, string>();
-  let readsEvents = false;
   const visit = (node: ts.Node): void => {
     if (ts.isIdentifier(node)) names.add(node.text);
-    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
-      strings.add(node.text);
-      if (consumesEvents(node.text)) readsEvents = true;
-    }
+    // Kun hele tekster: en del av en mal (`Type${x}`) er ikke typen.
+    if (ts.isStringLiteralLike(node)) strings.add(node.text);
     ts.forEachChild(node, visit);
   };
   visit(sf);
+  const readsEvents = sqlStrings(rel, view.read(rel)).some(consumesEvents);
   for (const statement of sf.statements) {
     if (!ts.isVariableStatement(statement)) continue;
     for (const declaration of statement.declarationList.declarations) {

@@ -25,7 +25,8 @@ utløpsdato senest 2027-12-31. Dagen etter utløp er vakten rød.
 ## Reglene som er lette å bomme på
 
 - **Hendelser:** en type «nevnes» av en tekst i filen, eller av en eksportert toppnivå-konstant filen **importerer**. Et lokalt navn som tilfeldigvis heter det samme beviser ingenting.
-- **SQL:** utkommentert SQL teller ikke. En ren opprydding (`DELETE FROM t` uten `RETURNING`, også inne i `prune_…()`) er ikke lesing; `UPDATE`/`DELETE ... RETURNING kolonne` er det.
+- **SQL:** skrevet med store nøkkelord, og en mal leses som én tekst. Utkommentert SQL teller ikke. En ren opprydding (`DELETE FROM t` uten `RETURNING`, også inne i `prune_…()`) er ikke lesing;
+  `UPDATE`/`DELETE ... RETURNING kolonne` er det.
 - **AC1:** en hel-import (`import * as`, `import()`, `export * as`) av en tønne meldes (`barrel_whole_import`), siden den ville koblet alt bak den. En nettside må pekes på fra kjørende api-kode eller fra
   en side som allerede er nådd. En operatør-CLI må stå i driften (infra/, ops/ eller runbook) med hele filnavnet, ikke som del av et lengre navn.
 - **AC10:** et bevis er et kall utenfor `.skip`/`.todo`/`.skipIf`/`.runIf`, av en funksjon registreringsfilen nevner, i en test som **importerer** den filen (eller filen funksjonen er definert i).
@@ -62,7 +63,10 @@ En ny fil, tabell, hendelsestype, jobb eller utsatt rute uten kobling gjør vakt
 
 - «Nådd» betyr importert av en inngang, ikke at funksjonen faktisk kalles (eller at flagget som slår den på er på).
 - Flyt- og testbevis er statiske. Vakten viser at en test kaller funksjonen, ikke at tidtakeren fyrte; flytene (`pnpm test:system`) kjøres **ikke** av CI.
-- Testbeviset er navnebasert: et generisk navn (`run`, `start`, `get`) definert i en fil testen også importerer, kan godtas. Kall bak `if` og løkker av typen `while (…) await vent()` ses ikke.
+- Testbeviset er navnebasert: importen er ikke knyttet til selve kallet, og et generisk navn (`run`, `start`, `get`) definert i en fil testen også importerer, kan godtas. Kall bak `if` og løkker av
+  typen `while (…) await vent()` ses ikke.
+- Dagkjøreren kontrolleres mot jobbnavnene `runDailyJobs` nevner; et filter lagt oppå (f.eks. på prefiks) ses ikke.
+- `UPDATE`/`DELETE ... RETURNING` teller som lesing også når raden bare telles. En hel-import av en tønne med bare navngitte re-eksporter (uten `export *`) meldes ikke.
 - Komponent-waiverne speiler programindeksen og er **ikke** kontrollert mot grafen; indeksen er foreldet for minst `core.erasure`.
 - Dynamisk SQL (tabellnavn satt inn i strengen), hendelsestyper bygd ved kjøring og beregnede `import()` ses ikke. Sletteplanens tellinger kan telle som «leser».
 - Ingen waiver kan gjelde lenger enn 2027-12-31 (`MAX_EXPIRY`); etter den datoen må grensen flyttes bevisst i koden før noen rad kan fornyes.

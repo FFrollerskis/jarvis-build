@@ -65,7 +65,7 @@ describe("AC6: rødbevis: hva som teller som produsent og konsument", () => {
   });
 
   it("en ren opprydding, utkommentert SQL og en annen tabell er ikke konsum; public.events og lesing i en annen opprydding er det", () => {
-    for (const sql of ["DELETE FROM events WHERE type = $1", "DELETE FROM public.events WHERE id IN (SELECT id FROM events WHERE old)", "SELECT 1 -- FROM events", "SELECT /* FROM events */ 1", "SELECT * FROM events_archive WHERE type = $1", "INSERT INTO events (type) VALUES ($1)"]) {
+    for (const sql of ["DELETE FROM events WHERE type = $1", "DELETE FROM public.events WHERE id IN (SELECT id FROM events WHERE old)", "SELECT 1 -- FROM events", "SELECT /* FROM events */ 1", "SELECT * FROM events_archive WHERE type = $1", "INSERT INTO events (type) VALUES ($1)", "varsel hentet from events i natt"]) {
       expect(run({ ...writer(), ...reader(sql) }), sql).toEqual(NO_CONSUMER);
     }
     for (const sql of ["SELECT * FROM public.events WHERE type = $1", "DELETE FROM queue WHERE id IN (SELECT id FROM events WHERE type = $1)", "DELETE FROM events WHERE type = $1 RETURNING payload", "DELETE FROM events WHERE old; SELECT * FROM events WHERE type = $1"]) {
@@ -73,13 +73,17 @@ describe("AC6: rødbevis: hva som teller som produsent og konsument", () => {
     }
   });
 
-  it("SQL i en mal med innsettinger leses", () => {
-    const template = { [READER]: "export const zzRead = (db: Db, tenant: string) => db.query(`SELECT * FROM events WHERE tenant = ${tenant} AND type = $1`, [\"ZzAlpha\"]);\n" };
-    expect(run({ ...writer(), ...template })).toEqual([]);
+  it("SQL i en mal med innsettinger leses som én tekst, ikke bit for bit", () => {
+    const templated = (sql: string): Record<string, string> => ({ [READER]: `export const zzRead = (db: Db, x: string) => db.query(\`${sql}\`, ["ZzAlpha"]);\n` });
+    expect(run({ ...writer(), ...templated("SELECT * FROM events WHERE tenant = ${x} AND type = $1") })).toEqual([]);
+    expect(run({ ...writer(), ...templated("DELETE FROM events WHERE id = ${x} RETURNING payload") })).toEqual([]);
+    expect(run({ ...writer(), ...templated("DELETE FROM events WHERE id IN (${x}) AND id IN (SELECT id FROM events WHERE old)") })).toEqual(NO_CONSUMER);
   });
 
   it("et navn som ligner typen beviser ingenting: typen må stå som tekst eller komme fra en importert konstant", () => {
     expect(run({ ...writer("const ZzAlpha = 1; w.append(ZzAlpha)"), ...reader() })).toEqual(NO_PRODUCER);
+    // En del av en mal bygger en annen tekst enn typen.
+    expect(run({ ...writer("w.append(`ZzAlpha${x}`)"), ...reader() })).toEqual(NO_PRODUCER);
   });
 
   it("en lokal konstant i en ren konsument gjør ikke en skriver andre steder til produsent", () => {

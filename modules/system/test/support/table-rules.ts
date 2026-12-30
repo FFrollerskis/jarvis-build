@@ -1,9 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import ts from "typescript";
 import { REPO_ROOT } from "../../src/paths.ts";
 import { blankSqlNoise, parseMigrationSet } from "../../../../packages/contracts/src/program/sql-schema.ts";
-import { isCleanupOf, returnsRows, sqlStatements, withoutComments } from "./sql-reads.ts";
+import { isCleanupOf, returnsRows, sqlStatements, sqlStrings, withoutComments } from "./sql-reads.ts";
 import { waiverRowViolations, type WaiverRow, type WaiverRules } from "./waivers.ts";
 import type { RepoView } from "./wiring-graph.ts";
 
@@ -14,7 +13,7 @@ import type { RepoView } from "./wiring-graph.ts";
  * en trigger når tabellen den står på skrives, en policy/standardverdi når tabellen brukes, en visning når den leses. Såing (`INSERT` utenfor funksjoner) teller som skriver.
  * SKRIVER = `INSERT INTO`, `COPY ... FROM`, `MERGE INTO` (UPDATE/DELETE skaper ingen rader). LESER = `FROM`/`JOIN`/`USING <tabell>` eller `UPDATE`/`DELETE ... RETURNING` (ikke `DELETE FROM` alene,
  * ikke en ren opprydding av samme tabell, ikke i kommentarer).
- * GRENSER: tabellnavn satt inn dynamisk (`${"`"}${"$"}{tabell}${"`"}`) ses ikke; en «leser» beviser ikke at verdiene brukes.
+ * GRENSER: tabellnavn satt inn dynamisk (`${tabell}`) ses ikke; en «leser» beviser ikke at verdiene brukes.
  */
 
 export type TableSide = "writer" | "reader";
@@ -100,23 +99,6 @@ export function parseSql(migrations: readonly Migration[]): MigrationSql {
     topLevel.push(rest.replace(/\bCREATE\s+POLICY[\s\S]*?;/gi, " ").replace(/\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:MATERIALIZED\s+)?VIEW[\s\S]*?;/gi, " "));
   }
   return { functions, views, triggers, policies, definitions, topLevel };
-}
-
-/** Alle strenger og maldeler i en TS-fil; `${...}` blir ` ? ` så tabellnavn satt inn dynamisk ikke gjettes. */
-export function sqlStrings(rel: string, text: string): string[] {
-  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, rel.endsWith(".ts") ? ts.ScriptKind.TS : ts.ScriptKind.JS);
-  const out: string[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) out.push(node.text);
-    else if (ts.isTemplateExpression(node)) {
-      out.push(node.head.text + node.templateSpans.map((s) => ` ? ${s.literal.text}`).join(""));
-      for (const span of node.templateSpans) visit(span.expression);
-      return;
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-  return out;
 }
 
 const stringCache = new WeakMap<object, readonly string[]>();
