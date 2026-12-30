@@ -16,7 +16,9 @@ Teller (i vinduet): sendt, bekreftet, oppgjort og **ukjent utfall** (utkast med 
 
 Teller ikke: Stripe/Vipps-innkreving og Vipps-capture (penger inn), lokalt avbrutt utkast, registrerte eksterne utgifter (`finance_spend_records`) og modellforbruk (egen port).
 
-**Utenfor grensen (intet beløpstak herfra):** automasjonsverktøyene `mcp_zapier.call_tool`, `make.run_scenario` og `n8n.activate_workflow`, Wallester-kort (kun eventuelle grenser på selve kortet) og annonsekjøp. Grensen dekker bare betalingene og refusjonene i punkt 1; ta hensyn til det når du setter den.
+**Kort og annonsebudsjetter** (økt eksponering) teller mot samme grense fra WP-SECFIX34, se [WPSECFIX34_SPEND_CAPS.md](WPSECFIX34_SPEND_CAPS.md).
+
+**Utenfor grensen (intet beløpstak herfra):** automasjonsverktøyene `mcp_zapier.call_tool`, `make.run_scenario` og `n8n.activate_workflow` og andre kall uten beløp. Grensen dekker ellers betalingene og refusjonene i punkt 1; ta hensyn til det når du setter den.
 
 **Sletting:** slettes et minnerom, fjernes også pengeradene i rommet, og summen for inneværende døgn og måned blir tilsvarende lavere.
 

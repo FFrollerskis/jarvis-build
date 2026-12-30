@@ -260,6 +260,10 @@ export interface InformDeliveryResult {
   deferred: number;
   /** D-396: hoppet over fordi domenet (eller alle domener) er satt på pause. */
   paused: number;
+  /** WP-SYSFIX1: kun satt når > 0. Gatewayen nektet legitimasjonsbindingen (eierens Telegram gjelder ikke identiteten, D-377). En feil med mindre kjøringen vet at det er forventet (`withheld`). Forblir ventende. */
+  blocked?: number;
+  /** WP-SYSFIX1: kun satt når > 0. Samme nektelse, men for en tenant eieren ikke er suveren i: bevisst, ikke en feil. Varslene blir stående i køen. */
+  withheld?: number;
   /** WP-SECFIX9: kun satt når > 0. Eksternt utløste forslag dekket av ETT samlevarsel denne syklusen (står i køen, aldri tapt). */
   summarised?: number;
   /** WP-SECFIX9: kun satt når > 0. Eksternt utløste forslag over avsendertaket som IKKE ble dekket (samlevarsel-taket per døgn er nådd): holdt til neste døgn, ikke en feil. */

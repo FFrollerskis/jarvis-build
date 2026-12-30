@@ -194,7 +194,7 @@ describe("A: ekte Postgres - leveringen fra en LÅST jobbstart lagres begrenset 
     try {
       const { gateway, submitted } = buildChain();
       const e = engine([], delegateRun(gateway), true);
-      await e.handle(id("s-ctrl"), "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen");
+      await e.handle(id("s-ctrl"), "hent åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen");
       expect((await rows("s-ctrl")).map((r) => r.restricted)).toEqual([false, false]);
       expect(Object.keys(data(await contractOf(submitted[0]!.task_id)))).not.toContain("restricted_origin");
       const saved = await completeAndSweep(submitted[0]!.task_id, "s-ctrl");
@@ -210,7 +210,7 @@ describe("A: ekte Postgres - leveringen fra en LÅST jobbstart lagres begrenset 
       expect(failed).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
       const cancelled = await startTerminateAndSweep("s-cancel", LOCKED_REQUEST, "cancelled");
       expect(cancelled).toEqual([{ argc: 4, opts: { restricted: true, taint: DELIVERY } }]);
-      const open = "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen";
+      const open = "hent åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen";
       const control = await startTerminateAndSweep("s-failctl", open, "failed", "FEILTEKST tjenesten svarte ikke");
       expect(control).toEqual([{ argc: 4, opts: { taint: DELIVERY } }]);
       const sensitiveError = await startTerminateAndSweep("s-failword", open, "failed");
@@ -229,7 +229,7 @@ describe("A: ekte Postgres - leveringen fra en LÅST jobbstart lagres begrenset 
 });
 
 describe("WP-SECFIX5b: et jobbsvar merket `restricted` (bygget på begrensede data) leveres begrenset selv om jobbstarten ikke var låst", () => {
-  const JOB = "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen";
+  const JOB = "hent åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen";
 
   it("levering: raden lagres restricted=true og holdes utenfor neste skytur - kontrakten har ingen restricted_origin", async () => {
     const restore = silence();

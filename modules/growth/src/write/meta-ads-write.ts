@@ -78,7 +78,7 @@ export function metaAdsWriteSpec(config: Pick<GrowthWriteConfig, "creativeHosts"
     }),
     {
       action: "set_ad_set_budget", risk: "D", spend: "directional", targetParam: "ad_account_id", stateAction: "get_ad_set_state", scopes,
-      description: "Sett annonsesettets DAGSBUDSJETT (absolutt, i øre = kontovalutaens minste enhet; kun støttede 2-desimal-valutaer). Opp krever åpen finans-nødbryter; ned er alltid tillatt.",
+      description: "Sett annonsesettets DAGSBUDSJETT (absolutt, i øre = kontovalutaens minste enhet; kun støttede 2-desimal-valutaer). Opp krever åpen finans-nødbryter og plass under den samlede utbetalingsgrensen; ned er alltid tillatt.",
       shape: { ...adSetShape, daily_budget_ore: zOre, expected_daily_budget_ore: zOre.optional() },
       rollback: "set_ad_set_budget med forrige dagsbudsjett (daily_budget_minor i før-tilstanden er journalført) gjenoppretter budsjettet",
       targetCheck: sameAccount,
@@ -95,6 +95,13 @@ export function metaAdsWriteSpec(config: Pick<GrowthWriteConfig, "creativeHosts"
       noop: (s, p) => num(asObj(s)["daily_budget_minor"]) === assertOre(p["daily_budget_ore"], "daily_budget_ore"),
       post: (a, p) => num(asObj(a)["daily_budget_minor"]) === assertOre(p["daily_budget_ore"], "daily_budget_ore"),
       target: (p) => `${refAdSet(p)}:daily_budget`,
+      spendBudget: {
+        toolId: "growth_metaads",
+        change: (s, p) => {
+          const current = num(asObj(s)["daily_budget_minor"]);
+          return { currency: str(asObj(s)["currency"]), before: current === null ? null : { dayOre: BigInt(current) }, after: { dayOre: BigInt(assertOre(p["daily_budget_ore"], "daily_budget_ore")) } };
+        }
+      },
       summary: (s, p) => `Meta Ads: sett dagsbudsjett for ${refAdSet(p)} til ${String(p["daily_budget_ore"])} øre (før: ${String(num(asObj(s)["daily_budget_minor"]) ?? "ukjent")} øre)`
     },
     {

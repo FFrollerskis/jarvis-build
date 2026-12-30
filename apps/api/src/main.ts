@@ -147,11 +147,11 @@ import { OwnerControlsTransport, ownerControlsToolDefinitions } from "@jarvis/ow
 import {
   FinanceService, FinanceTransport, SpendService, SpendTransport, StripeFinanceTransport, VippsFinanceTransport,
   BankingService, NeonomicsFinanceTransport, runNeonomicsSweepForAllTenants,
-  CardService, WallesterFinanceTransport, runWallesterSweepForAllTenants, createRsaJwtSigner,
+  CardService, WallesterFinanceTransport, runWallesterSweepForAllTenants, createRsaJwtSigner, wallesterEnvironment,
   type WallesterCredentials, type WallesterCredentialsProvider,
   type NeonomicsCredentials, type NeonomicsCredentialsProvider,
   runFinanceSpendIntegritySweepForAllTenants, runStripePaymentSyncForAllTenants, runVippsPaymentSyncForAllTenants, findPaymentIntentSpaces,
-  FinanceReconciliationService, createFikenPostingReader, runFinanceReconciliationForAllTenants,
+  FinanceReconciliationService, createFikenPostingReader, runFinanceReconciliationForAllTenants, createAdSpendCapPort,
   type FikenCredentials, type FikenCredentialsProvider, type StripeCredentials, type StripeCredentialsProvider,
   type VippsCredentials, type VippsCredentialsProvider
 } from "@jarvis/finance";
@@ -779,7 +779,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       return {
         baseUrl, apiKey, accountId,
         sign: createRsaJwtSigner(privateKeyPem),
-        environment: process.env["JARVIS_WALLESTER_ENVIRONMENT"] === "production" ? "production" : "sandbox"
+        // WP-SECFIX34: miljøet styrer kun om kortgrenser kan skrives uten `JARVIS_WALLESTER_AMOUNT_UNIT`.
+        environment: wallesterEnvironment(process.env["JARVIS_WALLESTER_ENVIRONMENT"])
       };
     }
   };
@@ -796,7 +797,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     financeOrg.serviceOptions
   );
   const bankingService = new BankingService(pool, neonomicsCredentialsProvider);
-  const cardService = new CardService(pool, wallesterCredentialsProvider, undefined, wallesterWebhookBasicAuthProvider, wallesterTenantResolver);
+  const cardService = new CardService(pool, wallesterCredentialsProvider, undefined, wallesterWebhookBasicAuthProvider, wallesterTenantResolver, { amountUnit: () => process.env["JARVIS_WALLESTER_AMOUNT_UNIT"] });
   // UA-6 Finance & Spend Integrity Gateway - ANDRE slice (Slice 2): egen
   // tjeneste over SAMME runtime-pool - ZERO ekstern leverandør (kun
   // interne kilder Jarvis allerede eier, se spend-service.ts). Avviks-
@@ -1021,7 +1022,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ? createGrowthWriteTransports(growthWriteConfig, {
         readSecret: (ref) => readSecretProvider.get(ref), env: process.env,
         // UA-6: pengeøkende handlinger nektes mens eierens finans-nødbryter er på OG når tilstanden er ukjent (fail-closed i fabrikken); det er ikke et beløpstak.
-        financeKillSwitch: async (tenantId) => (await financeService.getKillSwitch(tenantId))?.enabled === true
+        financeKillSwitch: async (tenantId) => (await financeService.getKillSwitch(tenantId))?.enabled === true,
+        // WP-SECFIX34: en økt annonseramme reserveres i den samlede utbetalingsgrensen før mutasjonen (uten aktiv dagsgrense i valutaen nektes økningen).
+        spendCap: createAdSpendCapPort(pool)
       })
     : {};
   const growthExperimentRegistry = growthExperimentsEnabled ? new ExperimentRegistryService(pool) : undefined;
@@ -2158,7 +2161,8 @@ porter: se docs/RUNTIME_GATES.md`;
     gateway: toolGateway,
     identityFor: (tenantId, memorySpace) => ({
       ...ownerIdentity, tenant_id: tenantId, memory_space_id: memorySpace, session_id: `${ownerIdentity.session_id}-situation-sweep`
-    })
+    }),
+    ownerTenants
   }).then(assertSituationSweepHealthy));
   // WP-G4 (D-466): hendelsesløperen starter KUN med hovedbryteren på (ingen effekt ellers). Første tikk etter ett intervall; eier-kontrollene (kill switch, pause) gjelder per tikk.
   situationSignals.start();

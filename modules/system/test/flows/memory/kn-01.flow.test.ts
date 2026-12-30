@@ -118,8 +118,7 @@ describe(`${flow.id} kilder synkes til kunnskapslaget og spørres fra samtalen, 
       }
     });
     owner = system.db.owner;
-    // Testtenanten har bare rommet «personal»; eieren får også «business» (Drive-kilden ligger der).
-    await system.db.adminPool.query("INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ($1, $2, 'business')", ["space-sys-kn01-business", owner.tenantId]);
+    // Drive-kilden ligger i «business», som standard-seed lager for eierens tenant.
     tenantB = await system.db.addTenant("b");
     deviceA = await OwnerDevice.enroll({ baseUrl: api.baseUrl, db: system.db, tenant: owner, deviceId: "dev-kn01-a", kind: "web_browser" });
     await deviceA.authorize({ channel: "web" });

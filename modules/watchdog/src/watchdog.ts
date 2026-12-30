@@ -484,6 +484,15 @@ export function databaseCheck(pool: pg.Pool): HealthCheck {
  * privilegie-/RLS-endring. Hardgrensen forblir tenant-skopet (per design -
  * `cost_events` sin egen RLS-policy garanterer dette strukturelt).
  */
+/** WP-SYSFIX1: vakthundens nødstopp handler under eierens autoritet (se `costExplosionCheck`), så aktør-id-en skiller ikke. Teksten her er det eneste som viser at det var vakthunden. */
+export function costExplosionStopReason(spentOre: number, hardLimitOre: number): string {
+  return `kostnadseksplosjon: ${spentOre} øre >= ${hardLimitOre}`;
+}
+
+export function isCostExplosionStopReason(reason: unknown): boolean {
+  return typeof reason === "string" && /^kostnadseksplosjon: \d+ øre >= \d+(\.\d+)?$/.test(reason);
+}
+
 export function costExplosionCheck(
   pool: pg.Pool,
   killSwitch: KillSwitch,
@@ -508,7 +517,7 @@ export function costExplosionCheck(
       if (alreadyActive) {
         return { ok: false, severity: "critical", message: "over hardgrense (kill switch allerede aktiv)" };
       }
-      await killSwitch.activateDurable(`kostnadseksplosjon: ${spent} øre >= ${hardLimitOre}`, ownerPersonId);
+      await killSwitch.activateDurable(costExplosionStopReason(spent, hardLimitOre), ownerPersonId);
       return { ok: false, severity: "critical", message: `kill switch aktivert (${(spent / 100).toFixed(0)} kr)`, shared_message: "kill switch aktivert" };
     }
   };
