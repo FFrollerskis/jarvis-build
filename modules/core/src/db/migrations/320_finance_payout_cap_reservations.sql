@@ -12,7 +12,12 @@
 -- PERSONVERN: ingen kortnummer, mottaker, leverandørreferanse, kampanjenavn eller fritekst. `subject_id` er en kort id-streng (kort-id eller målstreng av id-er, mønsterlåst); `actor_person_id` er en
 -- personpeker uten FK (raden skal aldri hindre noe annet). Erasure (`modules/erasure/src/plan.ts`) sletter radene for tenant og minneområde.
 --
--- Tilbakerulling: eldre kode leser ikke tabellen; skjemaet kan stå urørt (forover-only; migratoren har ingen ned-migrasjoner).
+-- KORTPOLICYEN (nederst): tre kolonner på `card_spend_policies` (klassifiseringen der er uendret):
+--   * `push_token`/`push_expires_at`: høyst ÉN endring av et kort er i luften mot leverandøren om gangen (på tvers av api og worker, uten å holde en tilkobling under kallet). Markøren utløper, så en død prosess
+--     ikke låser kortet. Frys, lukking og nødbryteren leser den aldri.
+--   * `submitted_policy`: det innsendingen faktisk sendte (kun beløp i minste enhet og av/på), så en verdi uten leverandør-ekko har et kjent grunnlag. NULL for kort sendt inn før kolonnen fantes.
+--
+-- Tilbakerulling: eldre kode leser ikke tabellen eller kolonnene; skjemaet kan stå urørt (forover-only; migratoren har ingen ned-migrasjoner).
 
 -- jarvis-class: finance_payout_cap_reservations ORG_OWNED
 
@@ -72,3 +77,10 @@ CREATE POLICY finance_payout_cap_res_space ON finance_payout_cap_reservations AS
   WITH CHECK (memory_space_id = ANY (string_to_array(current_setting('jarvis.memory_spaces', true), ',')));
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON finance_payout_cap_reservations TO jarvis_app;
+
+ALTER TABLE card_spend_policies
+  ADD COLUMN push_token text,
+  ADD COLUMN push_expires_at timestamptz,
+  ADD COLUMN submitted_policy jsonb,
+  ADD CONSTRAINT card_spend_policies_push_ck CHECK ((push_token IS NULL) = (push_expires_at IS NULL) AND (push_token IS NULL OR push_token ~ '^push-[0-9a-f-]{1,40}$')),
+  ADD CONSTRAINT card_spend_policies_submitted_ck CHECK (submitted_policy IS NULL OR jsonb_typeof(submitted_policy) = 'object');

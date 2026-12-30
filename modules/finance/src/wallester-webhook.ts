@@ -165,8 +165,8 @@ export function parseWallesterEventEnvelope(rawBody: Buffer, amountUnit: Wallest
       const a = requiredWebhookAmount(data["amount"]);
       if (a.ok) amountOre = a.value; else reject(a.rejection);
     } else if (c.ok) {
-      // Under `major` avgjør valutaen antall desimaler: uten gyldig valuta avvises hendelsen på den.
-      const a = parseProviderAmount(data["amount"], "major", c.value);
+      // Under `major` avgjør valutaen antall desimaler: uten gyldig valuta avvises hendelsen på den. En ugyldig enhet tolker ingen beløp.
+      const a = parseProviderAmount(data["amount"], amountUnit, c.value);
       if (a.ok) amountOre = a.value; else reject(rejectionCode("amount_invalid", a.reason));
     }
     if (c.ok) currency = c.value; else reject(c.rejection);

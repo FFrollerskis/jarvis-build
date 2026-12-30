@@ -211,9 +211,17 @@ export class WallesterTenantNotConfiguredError extends Error {
 export class WallesterAmountUnitError extends PolicyDeniedError {
   constructor(readonly denyCode: WallesterAmountUnitDenyCode) {
     super(denyCode === "wallester_amount_unit_missing"
-      ? "wallester_amount_unit_missing: beløpsenheten er ikke satt - ingen grense sendt"
-      : "wallester_amount_unit_invalid: beløpsenheten er ugyldig - ingen grense sendt");
+      ? "wallester_amount_unit_missing: ingen grense sendt - kanalendring alene virker"
+      : "wallester_amount_unit_invalid: ingen grense sendt - kanalendring alene virker");
     this.name = "WallesterAmountUnitError";
+  }
+}
+
+/** WP-SECFIX34: høyst én push i luften pr kort; den forrige var ikke ferdig innen ventetiden. Ingenting er sendt. Meldingen holdes under 80 tegn. */
+export class CardPolicyPushInFlightError extends PolicyDeniedError {
+  constructor() {
+    super("card_push_in_flight: endringen av dette kortet sendes akkurat nå, prøv igjen");
+    this.name = "CardPolicyPushInFlightError";
   }
 }
 

@@ -4,8 +4,8 @@ import type { WallesterCardLimitsInput, WallesterLimitScope } from "./wallester-
 
 /**
  * WP-SECFIX34 (D-497): hva en endring av kortpolicyen sender til leverandøren, og hva den kan løsne der.
- * Jarvis vet bare det leverandøren har ekkoet (`applied_*`) og - når ingenting ubekreftet ligger i raden - det Jarvis har bedt om. `requested_*` får derfor aldri et løft før leverandøren har bekreftet det, og en
- * push sender bare det eieren endrer pluss det leverandøren kjennes å ha.
+ * Jarvis vet bare det leverandøren har ekkoet (`applied_*`), det innsendingen sendte (`submitted_policy`) og - når ingenting ubekreftet ligger i raden - det Jarvis har bedt om. `requested_*` får derfor aldri et løft
+ * før leverandøren har bekreftet det, og en push sender bare det eieren endrer pluss det leverandøren kjennes å ha.
  */
 
 export type LimitKey = "transaction" | "daily" | "weekly" | "monthly";
@@ -21,8 +21,26 @@ export type KnownLimits = Record<LimitKey, number | null | undefined>;
 export interface KnownPolicy {
   readonly limits: KnownLimits;
   readonly channels: Channels;
-  /** En kanal leverandøren har ekkoet på, men eieren siden har bedt om å få av: sperringen er uavklart og sendes på nytt med neste push. */
-  readonly unconfirmedBlock: boolean;
+  /** Kanalfeltene må sendes med neste push: en sperring leverandøren ikke har ekkoet som av (ikke dikt opp at den er av), eller en tillatt kanal uten ekko. */
+  readonly resendChannels: boolean;
+}
+/** Det en innsending faktisk sendte (`submitted_policy`); `null` = kort fra før kolonnen (den forsiktige regelen gjelder). */
+export interface SentPolicy {
+  readonly limits: Limits;
+  readonly channels: Channels;
+}
+
+/** Den strengeste av to grenser (`null` = ingen grense). */
+export const strictest = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.min(a, b));
+
+export function sentPolicy(value: unknown): SentPolicy | null {
+  if (typeof value !== "object" || value === null) return null;
+  const v = value as Record<string, unknown>;
+  const amount = (x: unknown): number | null => (typeof x === "number" ? x : null);
+  return {
+    limits: { transaction: amount(v["transaction"]), daily: amount(v["daily"]), weekly: amount(v["weekly"]), monthly: amount(v["monthly"]) },
+    channels: { atm: v["atm"] === true, online: v["online"] === true, contactless: v["contactless"] === true }
+  };
 }
 
 export const requestedLimits = (p: CardSpendPolicy): Limits => ({ transaction: p.requested_transaction_limit_ore, daily: p.requested_daily_limit_ore, weekly: p.requested_weekly_limit_ore, monthly: p.requested_monthly_limit_ore });
@@ -32,23 +50,38 @@ const inputLimits = (i: UpdateSpendPolicyInput): KnownLimits => ({ transaction: 
 const inputChannels = (i: UpdateSpendPolicyInput): Record<ChannelKey, boolean | undefined> => ({ atm: i.requested_atm_enabled, online: i.requested_online_enabled, contactless: i.requested_contactless_enabled });
 const byKey = <K extends string, V>(keys: readonly K[], value: (key: K) => V): Record<K, V> => Object.fromEntries(keys.map((key) => [key, value(key)])) as Record<K, V>;
 
+/** En grense leverandøren kan holde (ønsket, ekkoet eller sendt) kan ikke fjernes: et utelatt felt i PATCH står urørt hos leverandøren. */
+export function removesHeldLimit(input: UpdateSpendPolicyInput, current: CardSpendPolicy, sent: SentPolicy | null): boolean {
+  const limits = inputLimits(input);
+  const requested = requestedLimits(current);
+  const applied = appliedLimits(current);
+  return LIMIT_KEYS.some((k) => limits[k] === null && [requested[k], applied[k], sent?.limits[k] ?? null].some((value) => value !== null));
+}
+
 /**
- * Det leverandøren kjennes å ha. `trusted` = `requested_*` bærer bare bekreftede eller strengere verdier (et utkast, et kort sendt inn og aldri endret, eller bare endret av denne koden). Ellers teller kun ekkoet:
- * en verdi uten ekko er ukjent, også en tom (en grense «fjernet» før pakken ble utelatt i PATCH og kan stå hos leverandøren), og en kanal uten ekko regnes som av.
+ * Det leverandøren kjennes å ha. Med et ekko teller det (aldri over det ønskede). Uten ekko teller det innsendingen sendte, der den strengeste av ønsket og sendt gjelder: en endring som kom mens innsendingen
+ * pågikk ble aldri sendt. Kort uten lagret sendt policy: `trusted` = `requested_*` bærer bare bekreftede eller strengere verdier (et utkast, et kort sendt inn og aldri endret, eller bare endret av denne koden);
+ * ellers er verdien ukjent, også en tom (en grense «fjernet» før pakken ble utelatt i PATCH og kan stå hos leverandøren), og en kanal uten ekko regnes som av.
  */
-export function knownPolicy(policy: CardSpendPolicy, trusted: boolean): KnownPolicy {
+export function knownPolicy(policy: CardSpendPolicy, trusted: boolean, sent: SentPolicy | null): KnownPolicy {
   const requested = requestedLimits(policy);
   const applied = appliedLimits(policy);
   const wanted = requestedChannels(policy);
   const echo: Record<ChannelKey, boolean | null> = { atm: policy.applied_atm_enabled, online: policy.applied_online_enabled, contactless: policy.applied_contactless_enabled };
+  const channels = byKey(CHANNEL_KEYS, (c) => {
+    if (echo[c] !== null) return wanted[c] && echo[c] === true;
+    if (sent !== null) return wanted[c] && sent.channels[c];
+    return trusted && wanted[c];
+  });
   return {
     limits: byKey(LIMIT_KEYS, (k) => {
       const seen = applied[k];
       if (seen !== null) return Math.min(seen, requested[k] ?? seen);
+      if (sent !== null) return strictest(requested[k], sent.limits[k]);
       return trusted ? requested[k] : undefined;
     }),
-    channels: byKey(CHANNEL_KEYS, (c) => (echo[c] !== null ? wanted[c] && echo[c] === true : trusted && wanted[c])),
-    unconfirmedBlock: CHANNEL_KEYS.some((c) => !wanted[c] && echo[c] === true)
+    channels,
+    resendChannels: CHANNEL_KEYS.some((c) => (wanted[c] ? echo[c] === null && channels[c] : echo[c] !== false))
   };
 }
 
@@ -81,7 +114,7 @@ export function planPush(input: UpdateSpendPolicyInput, known: KnownPolicy): Pus
   };
   const channel = (c: ChannelKey): boolean => channels[c] ?? known.channels[c];
   return {
-    scope: hasLimits ? (hasChannels || known.unconfirmedBlock ? "all" : "limits") : hasChannels ? "security" : "all",
+    scope: hasLimits ? (hasChannels || known.resendChannels ? "all" : "limits") : hasChannels ? "security" : "all",
     payload: {
       transactionLimitOre: limit("transaction"), dailyLimitOre: limit("daily"), weeklyLimitOre: limit("weekly"), monthlyLimitOre: limit("monthly"),
       atmEnabled: channel("atm"), onlineEnabled: channel("online"), contactlessEnabled: channel("contactless")
@@ -119,19 +152,18 @@ export function requestedWrites(input: UpdateSpendPolicyInput, current: CardSpen
   const channels = inputChannels(input);
   const stored = requestedLimits(current);
   const wanted = requestedChannels(current);
-  // En fjernet grense (null) utelates i PATCH og står fortsatt hos leverandøren: den skrives derfor aldri som fjernet på et sendt kort.
-  const removed = (k: LimitKey): boolean => limits[k] === null;
-  const tightenedLimit = (k: LimitKey): boolean => limits[k] !== undefined && !removed(k) && !loosening.has(k);
+  // Å fjerne en grense leverandøren kan holde er avslått før dette (`removesHeldLimit`), så en `null` her står alltid tom fra før.
+  const tightenedLimit = (k: LimitKey): boolean => limits[k] !== undefined && !loosening.has(k);
   const tightenedChannel = (c: ChannelKey): boolean => channels[c] !== undefined && !loosening.has(c);
   return {
     before: {
-      limits: byKey(LIMIT_KEYS, (k) => (tightenedLimit(k) ? (limits[k] as number) : stored[k])),
+      limits: byKey(LIMIT_KEYS, (k) => (tightenedLimit(k) ? (limits[k] as number | null) : stored[k])),
       channels: byKey(CHANNEL_KEYS, (c) => (tightenedChannel(c) ? (channels[c] as boolean) : wanted[c]))
     },
     tightened: {
-      limits: byKey(LIMIT_KEYS, (k) => (tightenedLimit(k) ? (limits[k] as number) : null)),
+      limits: byKey(LIMIT_KEYS, (k) => (tightenedLimit(k) ? (limits[k] as number | null) : null)),
       channels: byKey(CHANNEL_KEYS, (c) => (tightenedChannel(c) ? (channels[c] as boolean) : true))
     },
-    loosened: new Set([...loosening].filter((key) => !(LIMIT_KEYS.includes(key as LimitKey) && removed(key as LimitKey))))
+    loosened: loosening
   };
 }

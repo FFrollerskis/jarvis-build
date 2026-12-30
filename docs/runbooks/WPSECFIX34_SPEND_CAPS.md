@@ -27,21 +27,23 @@ Hver reservasjon har to tall: økningen i døgnvinduet og økningen i månedsvin
 
 - Annonse: fersk lesing hos leverandøren rett før skrivingen. Kan den ikke leses (ingen budsjettmodus eller intet beløp), teller hele det nye.
 - Kort: det laveste av det Jarvis har satt og fått bekreftet (reservasjonene) og leverandørens ekko. Et ubekreftet utfall kan bare senke dette grunnlaget, aldri lage det.
-- Kort fra før pakken: ekkoet, ellers ønsket policy når ingen endring er forsøkt siden innsendingen (en endring inntil to minutter før innsendingen ble fullført regnes med), ellers **ukjent** (hele det nye teller). Det samme gjelder et felt uten ekko på et slikt kort: en grense fjernet før pakken kan fortsatt stå hos leverandøren.
+- Kort sendt inn med pakken: uten ekko gjelder **det innsendingen sendte** (`submitted_policy`), med den strengeste av ønsket og sendt. En endring gjort mens innsendingen pågikk (også under et avslått forsøk) ble aldri sendt og mistror ikke grunnlaget: et løft går først ut når eieren gjør endringen på nytt, en innstramming følger med neste push av samme del.
+- Kort fra før pakken (ingen lagret sendt policy): ekkoet, ellers ønsket policy når ingen endring er forsøkt siden innsendingen (en endring inntil to minutter før innsendingen ble fullført regnes med), ellers **ukjent** (hele det nye teller). Det samme gjelder et felt uten ekko på et slikt kort: en grense fjernet før pakken kan fortsatt stå hos leverandøren.
 - En grense Jarvis aldri har satt er «ikke satt» (ubegrenset), ikke null kroner. Å legge til en første grense på et ubegrenset kort er derfor en innstramming (teller 0).
 
 Annonsebeløp oppgis i øre (1/100 av kontovalutaen) og regnes om til valutaens minste enhet: valutaer uten desimaler rundes opp, valutaer med tre desimaler ganges med 10. Uleselig kontovaluta nektes.
 
 ## 3. Endringer på et sendt kort
 
-- Bare det eieren endrer sendes, pluss det leverandøren kjennes å ha. En ren kanal-endring sender bare sikkerhetsinnstillingene (`.../security`), en ren grense-endring bare grensene (`.../limits`).
-- En **uavklart sperring** (kanalen står på ifølge ekkoet, men er bedt slått av) sendes på nytt sammen med neste grense-endring, så raden ikke sier `applied` mens kanalen står på.
-- **Ønsket policy får et løft først når leverandøren har bekreftet det.** Et avslått eller uavklart løft blir ikke liggende og sendes aldri på nytt av en senere endring. Et sikkert avslag setter feltene tilbake; et ukjent utfall beholder den strengeste verdien.
+- Bare det eieren endrer sendes, pluss det leverandøren kjennes å ha. En ren kanal-endring sender bare sikkerhetsinnstillingene (`.../security`). En grense-endring sender grensene (`.../limits`), og sikkerhetsinnstillingene sendes med så lenge en sperret kanal ikke er **ekkoet som av** (eller en tillatt kanal mangler ekko). Etter innsendingen har ingen kanal ekko, så den første grense-endringen sender begge.
+- **Høyst én push i luften per kort** (markør i raden, på tvers av api og worker, ingen DB-tilkobling holdt over leverandørkallet). En ny endring venter inntil 15 sekunder på den forrige og leser så fersk tilstand; er den fortsatt i luften, avslås endringen (`card_push_in_flight`). Markøren utløper etter 3 minutter, så en død prosess låser ikke kortet; en push som er blitt overtatt, skriver ikke policyen (raden blir `pending`). Frys, lukking og nødbryteren påvirkes ikke. Verktøykallet har selv 20 sekunders frist: går den ut under et leverandørkall etter lang venting, er utfallet ukjent (`pending`).
+- **Ønsket policy får et løft først når leverandøren har bekreftet det.** Et avslått eller uavklart løft blir ikke liggende og sendes aldri på nytt av en senere endring. Et sikkert avslag setter feltene og statusen tilbake; et ukjent utfall beholder den strengeste verdien.
+- **Kanal-ekko diktes aldri opp.** Mangler feltet i svaret, er kanalen ukjent (forrige verdi beholdes, og endringen er ubekreftet). Et forsøk på å slå på en kanal fjerner et tidligere «av»-ekko (settes tilbake når sikkerhetsinnstillingene sikkert ikke ble utført).
+- **`sync_state`:** hver push setter `pending` før kallet. `applied` krever at leverandøren har bekreftet både grensene som ble sendt og kanalene. En ren kanal-push gjenoppretter bare `applied` når raden var `applied` før den; den rydder aldri et uavklart utfall eller `rejected`. `rejected` settes bare ved et sikkert avslag (4xx unntatt 408/409 og 429) av en grense-endring.
 - En ren innstramming (lavere grense, kanal av) nektes aldri av taket eller nødbryteren.
 - Nødbryteren nekter alt som kan løsne noe hos leverandøren, sammenlignet med det Jarvis vet (ikke med det som er forsøkt).
-- **Gammelt kort med forsøkte, aldri bekreftede endringer:** Jarvis vet ikke hva leverandøren har. Der regnes enhver ny grense som en mulig heving (den veies, og med nødbryter på nektes den, også om den er lavere), og endres én kanal, sendes de ukjente kanalene som av. Slå av kanaler eller frys kortet i stedet.
-- Per-kjøp-grensen kan ikke fjernes hos leverandøren (`null` utelates i PATCH): den blir stående i Jarvis også. Sett et høyere tall i stedet.
-- `sync_state` står som `pending` så lenge en endring er ubekreftet.
+- **Gammelt kort med forsøkte, aldri bekreftede endringer:** Jarvis vet ikke hva leverandøren har. Der regnes enhver ny grense som en mulig heving (den veies, og med nødbryter på nektes den, også om den er lavere). Når sikkerhetsinnstillingene sendes (ved en kanal-endring, eller med en grense-endring så lenge en sperret kanal ikke er ekkoet som av), går de ukjente kanalene ut som **av**, også om eieren vil ha dem på: slå dem på igjen etterpå (veies av nødbryteren). Slå av kanaler eller frys kortet i stedet for å heve.
+- Grenser (også per kjøp) kan **ikke fjernes** på et sendt kort (`null` utelates i PATCH og grensen blir stående): endringen avslås uttrykkelig. Sett et høyere tall i stedet.
 
 ## 4. Avslag
 
@@ -51,9 +53,10 @@ Annonsebeløp oppgis i øre (1/100 av kontovalutaen) og regnes om til valutaens 
 | `payout_cap_exceeded: utbetalingsgrensen for <valuta> er nådd - endringen ikke sendt` | vent til neste vindu eller hev grensen |
 | `payout_cap_unreadable: utbetalingsgrensen kan ikke leses - ikke sendt` | databasefeil, uleselig valuta eller porten ikke koblet |
 | `payout_cap_limit_required: sett en dag-, uke- eller månedsgrense på kortet` | kortet har ingen periodegrense: innsending, eller en endring som løsner kortet (eller der kortets gjeldende grenser er ukjente) |
-| `payout_cap_limit_removal: grensen kan ikke fjernes - sett et høyere tall` | dag-, uke- og månedsgrenser kan heves, ikke nulles |
-| `wallester_amount_unit_missing: beløpsenheten er ikke satt - ingen grense sendt` | utenfor sandkassen: sett `JARVIS_WALLESTER_AMOUNT_UNIT` (§6) |
-| `wallester_amount_unit_invalid: beløpsenheten er ugyldig - ingen grense sendt` | verdien må være `minor` eller `major` |
+| `payout_cap_limit_removal: grensen kan ikke fjernes - sett et høyere tall` | grenser på et sendt kort (dag, uke, måned, per kjøp) kan heves, ikke nulles |
+| `wallester_amount_unit_missing: ingen grense sendt - kanalendring alene virker` | utenfor sandkassen: sett `JARVIS_WALLESTER_AMOUNT_UNIT` (§6) |
+| `wallester_amount_unit_invalid: ingen grense sendt - kanalendring alene virker` | verdien må være `minor` eller `major` |
+| `card_push_in_flight: endringen av dette kortet sendes akkurat nå, prøv igjen` | en tidligere endring av samme kort er ikke ferdig (§3) |
 
 Ved avslag er ingenting reservert og ingen leverandør kalt. Connector-helsen røres ikke. Hvert avslag fra taket revideres som `finance.payout_cap_denied`, fra enheten som `finance.card_limit_unit_denied` (kode og hvilken rad; aldri beløp).
 
@@ -70,8 +73,9 @@ Ved avslag er ingenting reservert og ingen leverandør kalt. Connector-helsen r�
 
 Enheten i Wallesters beløpsfelt er ikke verifisert mot leverandørdokumentasjon, så Jarvis gjetter den ikke ved skriving:
 
-- `JARVIS_WALLESTER_AMOUNT_UNIT` = `minor` (heltall i øre/cent) eller `major` (desimaltall i hovedenheten, etter valutaens antall desimaler). Taket og databasen regner alltid i minste enhet; konverteringen skjer i transporten og webhook-leseren, begge veier.
+- `JARVIS_WALLESTER_AMOUNT_UNIT` = `minor` (heltall i øre/cent) eller `major` (desimaltall i hovedenheten, etter valutaens antall desimaler); store/små bokstaver og mellomrom godtas. Taket og databasen regner alltid i minste enhet; konverteringen skjer i transporten og webhook-leseren, begge veier.
 - Uten verdi skrives grenser bare når `JARVIS_WALLESTER_ENVIRONMENT` er uttrykkelig `sandbox` (da brukes `minor`). Ellers, også uten miljøvariabel, nektes innsending av kort med grenser og enhver endring av grenser, også senking. Kanal-sperring, frys og lukking virker.
+- En annen, ikke-tom verdi er **ugyldig**: verken skriving eller lesing av beløp. Saldo og synk feiler synlig (`amount_unit_invalid`), og webhook-hendelser med beløp lagres ikke, men ber leverandøren levere på nytt (ingen gjetting). Kanal-sperring, frys og lukking virker.
 - Uten verdi **leses** beløp som `minor`. Bruker leverandøren hovedenheter, avvises desimalbeløp i webhooks, men hele tall leses 100 ganger for lavt i kort-transaksjonene (ikke i taket).
 - Aktivering og opphevet frys gjør tidligere sendte grenser aktive. De er ikke gated av enheten: kontroller grensene på gamle kort i Wallesters portal før du aktiverer dem.
 
@@ -94,7 +98,7 @@ Enheten i Wallesters beløpsfelt er ikke verifisert mot leverandørdokumentasjon
 
 ## 8. Utrulling
 
-1. Kjør migreringen (320, kun utvidende).
+1. Kjør migreringen (320, kun utvidende: reservasjonstabellen og tre kolonner på `card_spend_policies`).
 2. Publiser dagsgrense (og eventuelt månedsgrense) for **hver valuta** som kortene og annonsekontoene bruker, før api og worker startes på ny kode (eller straks etter). Imellom nektes alle kortinnsendinger og økninger; senking går. Kommandoene står i WPSECFIX28 §3.
 3. Sett månedsgrensen med dag×31 i tankene: ett dagsbudsjett på 1 000 kr teller 31 000 kr i måneden.
 4. Kort uten dag-, uke- eller månedsgrense må få en før innsending.
@@ -108,10 +112,13 @@ Kode fra før pakken leser ikke tabellen; migreringen kan stå. Kortgrenser og a
 
 `finance_payout_cap_reservations`: beløpsøkninger og rammer i minste enhet, mål (kort-id eller kampanje-/annonsesett-id), person, sesjon og utfall. RLS (tenant og minnerom). Slettes et minnerom, fjernes radene i det, og summen for inneværende døgn og måned blir tilsvarende lavere.
 
+`card_spend_policies` får `push_token`/`push_expires_at` (markøren i §3) og `submitted_policy` (grensene og kanalene innsendingen sendte, i minste enhet). Ingen av dem vises i policyen kalleren får.
+
 ## 11. NOT VERIFIED
 
 - Ingen kjøring mot Wallester, Google Ads, Meta, LinkedIn, TikTok eller på NAS; alt er bevist mot lokale falske leverandører og lokal Postgres.
 - Enheten i Wallesters beløpsfelt (§6).
 - Hva Wallester gjør med et utelatt felt i PATCH (antatt: feltet står urørt), og at PATCH er delvis oppdatering for både grenser og sikkerhetsinnstillinger. Jarvis har ikke noe lese-endepunkt for kortets grenser.
+- Hvilke felt Wallester ekkoer i PATCH-svaret. Uten dem står raden som `pending` og sikkerhetsinnstillingene sendes med hver grense-endring.
 - Taket vurderes i kortets valuta. At Wallester belaster kortet i den valutaen (og ikke i kontoens) er ikke verifisert.
 - TikToks sti og felt for budsjett er fortsatt uverifiserte (merket i verktøyet fra før).

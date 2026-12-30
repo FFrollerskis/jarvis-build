@@ -180,7 +180,11 @@ export interface WallesterCardLimitsInput {
   contactlessEnabled: boolean;
 }
 
-export interface WallesterCardLimitsApplied extends WallesterCardLimitsInput {
+export interface WallesterCardLimitsApplied extends Omit<WallesterCardLimitsInput, "atmEnabled" | "onlineEnabled" | "contactlessEnabled"> {
+  /** Kanal-ekkoet; `null` = svaret sier ingenting om kanalen (ukjent, aldri antatt lik det som ble bedt om). */
+  atmEnabled: boolean | null;
+  onlineEnabled: boolean | null;
+  contactlessEnabled: boolean | null;
   /** Provider-ekko: hva Wallester FAKTISK anvendte (autoritativt over requested - §7). */
   confirmed: boolean;
 }
@@ -440,18 +444,19 @@ export class WallesterTransport implements WallesterGateway {
     // Ekkoet leses i minste enhet; et ekko som ikke kan tolkes er ubekreftet.
     const num = (v: unknown): number | null => {
       if (this.amountUnit === "minor") return typeof v === "number" && Number.isFinite(v) ? v : null;
-      const parsed = currency === undefined ? null : parseProviderAmount(v, "major", currency);
+      const parsed = currency === undefined ? null : parseProviderAmount(v, this.amountUnit, currency);
       return parsed?.ok === true ? parsed.value : null;
     };
-    const bool = (v: unknown, fallback: boolean): boolean => (typeof v === "boolean" ? v : fallback);
+    // Et manglende eller ikke-boolsk kanalfelt er UKJENT: det dikter aldri at endringen er utført.
+    const bool = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
     const applied: Omit<WallesterCardLimitsApplied, "confirmed"> = {
       transactionLimitOre: num(rawLimits["transaction_purchase"]),
       dailyLimitOre: num(rawLimits["daily_purchase"]),
       weeklyLimitOre: num(rawLimits["weekly_purchase"]),
       monthlyLimitOre: num(rawLimits["monthly_purchase"]),
-      atmEnabled: bool(rawSecurity["withdrawal_enabled"], limits.atmEnabled),
-      onlineEnabled: bool(rawSecurity["internet_purchase_enabled"], limits.onlineEnabled),
-      contactlessEnabled: bool(rawSecurity["contactless_enabled"], limits.contactlessEnabled)
+      atmEnabled: bool(rawSecurity["withdrawal_enabled"]),
+      onlineEnabled: bool(rawSecurity["internet_purchase_enabled"]),
+      contactlessEnabled: bool(rawSecurity["contactless_enabled"])
     };
     // D-392 (JARVIS-071): `confirmed` skal bety at leverandøren FAKTISK ekkoet de forespurte verdiene - ikke at kallet ikke kastet.
     // Mangler ekkoet (null/ikke-boolsk) eller avviker det fra det som ble bedt om, er utfallet ubekreftet.

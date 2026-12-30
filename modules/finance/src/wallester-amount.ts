@@ -5,13 +5,18 @@ import { MAX_AMOUNT_MINOR_UNITS, minorUnitExponent, parseMinorUnitsStrict, type 
  *   - `minor`: heltall i valutaens minste enhet (øre/cent),
  *   - `major`: desimaltall i hovedenheten (to desimaler; valutaer med null eller tre desimaler bruker sine egne).
  * Jarvis regner og lagrer ALLTID i minste enhet; konverteringen skjer i transporten og webhook-leseren, begge veier, uten flyttallsregning.
+ * Store/små bokstaver og mellomrom godtas. En annen ikke-tom verdi er `invalid`: verken skriving ELLER lesing av beløp (ingen gjetting); frys, lukking og kanaler bærer ingen beløp og virker.
  */
-export type WallesterAmountUnit = "minor" | "major";
+export type WallesterAmountUnit = "minor" | "major" | "invalid";
 export type WallesterAmountUnitDenyCode = "wallester_amount_unit_missing" | "wallester_amount_unit_invalid";
 
-/** Enheten beløp tolkes i. Uten gyldig verdi: `minor` (slik koden alltid har lest). */
+const normalized = (configured: string | undefined): string => configured?.trim().toLowerCase() ?? "";
+
+/** Enheten beløp tolkes i. Uten verdi: `minor` (slik koden alltid har lest). */
 export function wallesterAmountUnit(configured: string | undefined): WallesterAmountUnit {
-  return configured?.trim() === "major" ? "major" : "minor";
+  const value = normalized(configured);
+  if (value === "major") return "major";
+  return value === "" || value === "minor" ? "minor" : "invalid";
 }
 
 /** `JARVIS_WALLESTER_ENVIRONMENT`: bare et uttrykkelig «sandbox» er sandkasse (uten verdi kreves en satt beløpsenhet før en grense skrives). */
@@ -21,7 +26,7 @@ export function wallesterEnvironment(configured: string | undefined): "sandbox" 
 
 /** `null` = kortgrenser kan skrives hos leverandøren. Uten verdi går det bare i sandkassen (så enheten kan prøves); en ugyldig verdi går aldri. */
 export function wallesterWriteRefusal(configured: string | undefined, environment: "sandbox" | "production"): WallesterAmountUnitDenyCode | null {
-  const value = configured?.trim() ?? "";
+  const value = normalized(configured);
   if (value === "minor" || value === "major") return null;
   if (value !== "") return "wallester_amount_unit_invalid";
   return environment === "sandbox" ? null : "wallester_amount_unit_missing";
@@ -32,6 +37,7 @@ export function wallesterWriteRefusal(configured: string | undefined, environmen
  * (`classifyProviderFailure` regner den som «ikke utført»).
  */
 export function toProviderAmount(minor: number, unit: WallesterAmountUnit, currency: string | undefined): number {
+  if (unit === "invalid") throw new Error("invalid_amount_ore:amount_unit_invalid");
   if (unit === "minor") return minor;
   if (currency === undefined) throw new Error("invalid_amount_ore:currency_required");
   if (!Number.isSafeInteger(minor) || minor < 0 || minor > MAX_AMOUNT_MINOR_UNITS) throw new Error(`invalid_amount_ore:${String(minor).slice(0, 20)}`);
@@ -43,6 +49,7 @@ export function toProviderAmount(minor: number, unit: WallesterAmountUnit, curre
 
 /** Et beløp fra leverandøren til minste enhet, strengt: høyst valutaens antall desimaler, aldri eksponent, fortegn eller avrunding. */
 export function parseProviderAmount(value: unknown, unit: WallesterAmountUnit, currency: string): MinorUnitsResult {
+  if (unit === "invalid") return { ok: false, reason: "amount_unit_invalid" };
   if (unit === "minor") return parseMinorUnitsStrict(value);
   if (typeof value !== "number" && typeof value !== "string") return { ok: false, reason: value === null || value === undefined ? "amount_missing" : "amount_wrong_type" };
   const exponent = minorUnitExponent(currency);
