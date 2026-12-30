@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, createReadStream, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isJarvisDatabase } from "./post-restore-isolation.mjs";
 import { INVENTORY_SQL, PsqlSession, psqlOnce } from "./psql-session.mjs";
 import { assertAgeRecipient, requireBinary, utcStamp } from "./tools.mjs";
 
@@ -9,6 +10,20 @@ export const MANIFEST_VERSION = 1;
 /** Postgres sin `system_identifier` (pg_control): 64-bit heltall som er unikt per initdb og følger klyngen (også en fysisk standby). Heltall som tekst, evt. negativt (bigint). */
 export const SYSTEM_IDENTIFIER_RE = /^-?\d{1,20}$/;
 export const DEFAULT_DATABASES = ["jarvis", "infisical", "langfuse"];
+/** OPS2b A1: et migrasjonsfilnavn (`schema_migrations.name`). Det ENESTE formen manifestfeltet `schema_head` kan ha. */
+export const SCHEMA_HEAD_RE = /^\d{3}_[a-z0-9_]+\.sql$/;
+
+/**
+ * OPS2b A1: høyeste anvendte migrasjon, lest i SAMME snapshot-økt som `pg_dump` bruker (transaksjonen er READ ONLY). Kalles kun for en Jarvis-database. Ukjent form gir null (feltet utelates), aldri en feil.
+ * Kolonnen sjekkes først: en spørring som feiler ville drept psql-økten (ON_ERROR_STOP) og dermed snapshotet.
+ * @param {{ query: (sql: string) => Promise<string> }} session
+ */
+export async function readSchemaHead(session) {
+  const hasName = (await session.query("SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'schema_migrations' AND column_name = 'name'")).trim();
+  if (hasName !== "1") return null;
+  const name = (await session.query('SELECT name FROM public.schema_migrations ORDER BY name COLLATE "C" DESC LIMIT 1')).trim();
+  return SCHEMA_HEAD_RE.test(name) ? name : null;
+}
 
 export function sha256File(path) {
   return new Promise((resolve, reject) => {
@@ -56,7 +71,7 @@ async function readSystemIdentifier(runner, database) {
   }
 }
 
-async function snapshotAndInventory(runner, database) {
+async function snapshotAndInventory(runner, database, { recordSchemaHead }) {
   const session = new PsqlSession(runner, database);
   try {
     await session.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
@@ -67,7 +82,8 @@ async function snapshotAndInventory(runner, database) {
     for (const table of tables) {
       counts.push({ table, rows: Number((await session.query(`SELECT count(*) FROM ${table}`)).trim()) });
     }
-    return { session, snapshot, version, counts };
+    const schemaHead = recordSchemaHead && isJarvisDatabase({ tables: counts }) ? await readSchemaHead(session) : null;
+    return { session, snapshot, version, counts, schemaHead };
   } catch (err) {
     await session.close().catch(() => undefined);
     throw err;
@@ -80,7 +96,7 @@ async function snapshotAndInventory(runner, database) {
  * restore verification can compare exact counts even while the source keeps changing.
  * Never inspects or records row data - only table names and counts.
  */
-export async function runBackup({ runner, databases = DEFAULT_DATABASES, outDir, recipient, now = new Date(), log = () => undefined }) {
+export async function runBackup({ runner, databases = DEFAULT_DATABASES, outDir, recipient, now = new Date(), log = () => undefined, recordSchemaHead = false }) {
   assertAgeRecipient(recipient);
   requireBinary("age");
   const stamp = utcStamp(now);
@@ -90,10 +106,12 @@ export async function runBackup({ runner, databases = DEFAULT_DATABASES, outDir,
   if (existsSync(setDir)) throw new Error(`backup set already exists: ${setDir}`);
   mkdirSync(setDir, { mode: 0o700 });
   const entries = [];
+  let schemaHead = null;
   try {
     for (const database of databases) {
       log(`backing up ${database}`);
-      const { session, snapshot, version, counts } = await snapshotAndInventory(runner, database);
+      const { session, snapshot, version, counts, schemaHead: head } = await snapshotAndInventory(runner, database, { recordSchemaHead });
+      if (head !== null && (schemaHead === null || head > schemaHead)) schemaHead = head;
       const file = `${database}.dump.age`;
       const outFile = join(setDir, file);
       try {
@@ -126,7 +144,8 @@ export async function runBackup({ runner, databases = DEFAULT_DATABASES, outDir,
       source: { endpoint: runner.endpoint, mode: runner.mode, ...(systemIdentifier === null ? {} : { system_identifier: systemIdentifier }) },
       recipient_fingerprint: createHash("sha256").update(recipient).digest("hex").slice(0, 16),
       globals: { file: globalsFile, sha256: await sha256File(join(setDir, globalsFile)) },
-      databases: entries
+      databases: entries,
+      ...(schemaHead === null ? {} : { schema_head: schemaHead })
     };
     writeFileSync(join(setDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
     const sums = [...entries.map((e) => `${e.sha256}  ${e.file}`), `${manifest.globals.sha256}  ${globalsFile}`].join("\n");
