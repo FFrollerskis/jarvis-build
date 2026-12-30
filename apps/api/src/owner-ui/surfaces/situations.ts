@@ -2,8 +2,9 @@ import { SIGNAL_EVENT_TYPES, SIGNAL_SOURCES, SOURCE_SPACES } from "@jarvis/situa
 import { ROUTES, type RouteSpec } from "../../situation-signal-routes.ts";
 import {
   confirmLevel,
-  type OwnerSurface, type OwnerSurfaceAction, type OwnerUiCapabilityClass, type OwnerUiField, type OwnerUiOption, type OwnerUiResultSpec, type OwnerUiRowBinding, type OwnerUiSection, type OwnerUiSpace, type OwnerUiTypedConfirm
+  type OwnerSurface, type OwnerSurfaceAction, type OwnerUiCapabilityClass, type OwnerUiField, type OwnerUiOption, type OwnerUiResultSpec, type OwnerUiRowBinding, type OwnerUiSection, type OwnerUiSpace
 } from "../contract.ts";
+import { assertRouteKeys, refusedUnderLockdown, typedConfirmOf } from "./common.ts";
 
 /**
  * WP-UI1 (UI1a): flaten «Situasjoner» (`/owner#situations`). ALT her er AVLEDET fra de to eksisterende kildene, aldri kopiert for hånd (en test låser at de ikke kan drive fra hverandre):
@@ -212,15 +213,6 @@ export function situationActionId(path: string): string {
   return `situations.${path.slice(PREFIX.length).replace(/\//g, ".").replace(/-/g, "_")}`;
 }
 
-/** Skrevet bekreftelse AVLEDET fra rutens egne bekreftelsesnøkler (`confirm` + `confirm_<felt>`): ruten krever selv at kroppen gjentar ressurs-id-en. */
-function typedConfirmOf(keys: readonly string[]): OwnerUiTypedConfirm | undefined {
-  const echoKey = keys.find((key) => key.startsWith("confirm_"));
-  if (echoKey === undefined) return undefined;
-  const echoField = echoKey.slice("confirm_".length);
-  if (!keys.includes(echoField)) return undefined;
-  return { ...(keys.includes("confirm") ? { flag_key: "confirm" } : {}), echo_key: echoKey, echo_field: echoField };
-}
-
 function metaFor(tools: readonly OwnerUiToolMeta[], action: string): OwnerUiToolMeta {
   const hit = tools.find((tool) => tool.tool_id === TOOL_ID && tool.action === action);
   if (hit === undefined) throw new Error(`owner_ui_tool_definition_missing:${action}`);
@@ -233,11 +225,7 @@ function actionOf(path: string, spec: RouteSpec, tools: readonly OwnerUiToolMeta
   const destructive = DESTRUCTIVE_ACTIONS.includes(spec.action);
   const keyed = typedConfirmOf(spec.keys);
   const typed = keyed ?? (destructive && present.typed_field !== undefined ? { echo_field: present.typed_field } : undefined);
-  const covered = new Set<string>(present.fields.map((field) => field.name));
-  const uncovered = spec.keys.filter((key) => !covered.has(key) && key !== keyed?.flag_key && key !== keyed?.echo_key);
-  if (uncovered.length > 0) throw new Error(`owner_ui_route_key_without_field:${spec.action}:${uncovered.join(",").slice(0, 80)}`);
-  const extra = [...covered].filter((name) => !spec.keys.includes(name));
-  if (extra.length > 0) throw new Error(`owner_ui_field_not_a_route_key:${spec.action}:${extra.join(",").slice(0, 80)}`);
+  assertRouteKeys(spec.action, spec.keys, present.fields, [keyed?.flag_key, keyed?.echo_key]);
   const untrusted = meta.output_trust === "untrusted" || present.external_text === true;
   return {
     id: situationActionId(path), endpoint: path, label_no: present.label_no, description_no: present.description_no, body: {}, fields: present.fields, wrap: "top_level", mode,
@@ -246,7 +234,8 @@ function actionOf(path: string, spec: RouteSpec, tools: readonly OwnerUiToolMeta
     destructive, confirm: confirmLevel(mode, meta.capability_class, destructive), ...(mode === "write" && typed !== undefined ? { typed_confirm: typed } : {}),
     idempotency_key: false, output_trust: untrusted ? "untrusted" : "internal", result: present.result,
     ...(present.row_binding !== undefined ? { row_binding: present.row_binding } : {}), ...(present.preview_action !== undefined ? { preview_action: present.preview_action } : {}),
-    ...(present.error_texts !== undefined ? { error_texts: present.error_texts } : {})
+    ...(present.error_texts !== undefined ? { error_texts: present.error_texts } : {}),
+    ...(mode === "write" && refusedUnderLockdown(path) ? { under_lockdown: "refused" as const } : {})
   };
 }
 

@@ -173,7 +173,8 @@ describe("«katalog = ruter»: ingen handling i katalogen svarer 404, og katalog
     const res = await world.call(on.base, "/owner/surfaces", "owner-signed");
     const endpoints = endpointsOf(res);
     expect(endpoints).toEqual(Object.keys(ROUTES).sort());
-    expect(endpoints).toEqual([...OWNER_UI_ENDPOINTS].sort());
+    // Situasjonsdelen av den lukkede listen (UI1b: listen er unionen av alle flater; at HVER rute i den hører til en flate, låses i ui1b-owner-ui-catalog.test.ts).
+    expect(endpoints).toEqual([...OWNER_UI_ENDPOINTS].filter((path) => path.startsWith("/situations/")).sort());
     expect(await reachable(on)).toEqual(endpoints);
     expect(new Set(endpoints).size).toBe(12);
   });

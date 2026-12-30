@@ -1745,7 +1745,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   if (oidcWiring.log) (oidcWiring.state === "on" ? console.log : console.error)(JSON.stringify(oidcWiring.log));
   if (oidcWiring.state === "invalid_config") process.exit(1);
   // WP-UI1 (UI1a): eier-flaten (`GET /owner` og `POST /owner/surfaces`), api-only og DORMANT. Uten `JARVIS_OWNER_UI=on` bygges ingenting (identisk med main). Begge flaggene er bundet til step-up-kanalbindingen (gruppen `owner_ui`): wiringen leser `stepUpGate.env` (aldri `process.env`), så de har INGEN effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`.
-  const ownerUi = createOwnerUiWiring({ env: stepUpGate.env, situations: situationSignals.api !== null ? { tools: situationSignals.tools, feedback: situationSignals.api.feedback !== undefined } : null });
+  // WP-UI1 (UI1b): syn-flaten kun når `/vision/*` er montert (`visionRuntime`); ledger-rutene monteres alltid (`toolLedger` under), så ledger-flaten har ingen egen forutsetning.
+  const ownerUi = createOwnerUiWiring({ env: stepUpGate.env, situations: situationSignals.api !== null ? { tools: situationSignals.tools, feedback: situationSignals.api.feedback !== undefined } : null, vision: visionRuntime !== null ? { status: visionRuntime.api.status !== undefined, retention: visionRuntime.api.retention !== undefined } : null, ledger: true });
   if (ownerUi.log) (ownerUi.state === "on" ? console.log : console.error)(JSON.stringify(ownerUi.log));
   const deps: ApiDeps = {
     // D-393 (JARVIS-026): `/health` svarer 503 når databasen ikke svarer (tidligere konstant «ok»).
