@@ -1,7 +1,7 @@
 import type { MemorySpace } from "@jarvis/contracts";
 import { normalizeRecipient } from "@jarvis/comms";
 import type { ConversationGraphService } from "@jarvis/conversation-graph";
-import type { CallDirection, CallEventView, CallSessionView, CallState, TelephonyNumberView } from "./contract.ts";
+import { TELEPHONY_SPACES, type CallDirection, type CallEventView, type CallSessionView, type CallState, type TelephonyNumberView } from "./contract.ts";
 import { ownerEvent, type TelephonyContext } from "./context.ts";
 import { TelephonyError } from "./errors.ts";
 import type { ConfigureNumberInput } from "./params.ts";
@@ -27,32 +27,28 @@ export class AdminService {
   async configureNumber(ctx: TelephonyContext, input: ConfigureNumberInput): Promise<TelephonyNumberView> {
     const e164 = input.e164 === undefined ? undefined : phone(input.e164);
     const transfer = input.transfer_e164 === undefined || input.transfer_e164 === null ? input.transfer_e164 : phone(input.transfer_e164);
-    // Ingen overføringssløyfe: målet er aldri et av tenantens tjenestenumre, og et tjenestenummer er aldri et overføringsmål (alle rom).
-    await this.store.txAllSpaces(ctx.tenantId, async (client) => {
+    // Ingen overføringssløyfe: målet er aldri et av tenantens tjenestenumre, og et tjenestenummer er aldri et overføringsmål (alle rom). Kontrollene og skrivingen skjer i ÉN transaksjon under samme lås, så to
+    // samtidige registreringer ikke begge kan bestå kontrollen. Alle rom ses for kontrollene; raden som endres eller opprettes ligger alltid i `ctx.space`.
+    return this.store.txAllSpaces(ctx.tenantId, async (client) => {
+      await this.store.lock(client, ctx.tenantId, "numbers");
       if (typeof transfer === "string" && (await this.store.isOwnNumber(client, ctx.tenantId, transfer))) throw new TelephonyError("telephony_transfer_is_own_number");
       if (e164 !== undefined && (await this.store.isTransferTarget(client, ctx.tenantId, e164))) throw new TelephonyError("telephony_number_is_transfer_target");
-    });
-    return this.store.tx(ctx.tenantId, [ctx.space], async (client) => {
-      await this.store.lock(client, ctx.tenantId, "numbers");
       let existing: NumberRow | null;
       if (input.number_id !== undefined) {
-        existing = await this.store.readNumber(client, ctx.tenantId, input.number_id, [ctx.space]);
-        if (existing === null || existing.status !== "active") throw new TelephonyError("telephony_number_not_found");
+        existing = await this.store.readNumber(client, ctx.tenantId, input.number_id, TELEPHONY_SPACES);
+        if (existing === null || existing.memory_space_id !== ctx.space || existing.status !== "active") throw new TelephonyError("telephony_number_not_found");
         if (e164 !== undefined && e164 !== existing.e164) throw new TelephonyError("telephony_number_is_immutable");
       } else {
         if (e164 === undefined) throw new TelephonyError("telephony_number_required");
         existing = await this.store.findActiveNumberByE164(client, ctx.tenantId, e164);
-      }
-      if (existing === null) {
-        return numberView(await this.store.insertNumber(client, {
-          tenant_id: ctx.tenantId, space: ctx.space, e164: e164 as string, transfer_e164: transfer ?? null, max_active_inbound: input.max_active_inbound ?? DEFAULT_CAPACITY, actor: ctx.actor
-        }));
+        if (existing !== null && existing.memory_space_id !== ctx.space) throw new TelephonyError("telephony_number_in_use");
       }
       const next = {
-        transfer_e164: transfer === undefined ? existing.transfer_e164 : transfer,
-        max_active_inbound: input.max_active_inbound ?? existing.max_active_inbound
+        transfer_e164: transfer === undefined ? (existing?.transfer_e164 ?? null) : transfer,
+        max_active_inbound: input.max_active_inbound ?? existing?.max_active_inbound ?? DEFAULT_CAPACITY
       };
-      if (next.transfer_e164 === existing.e164) throw new TelephonyError("telephony_transfer_is_own_number");
+      if (next.transfer_e164 !== null && next.transfer_e164 === (existing?.e164 ?? e164)) throw new TelephonyError("telephony_transfer_is_own_number");
+      if (existing === null) return numberView(await this.store.insertNumber(client, { tenant_id: ctx.tenantId, space: ctx.space, e164: e164 as string, ...next, actor: ctx.actor }));
       return numberView(await this.store.updateNumber(client, ctx.tenantId, existing.number_id, next));
     });
   }
