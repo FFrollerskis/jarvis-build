@@ -408,6 +408,20 @@ describe("nødbremsen: hver skriving krever skrevet bekreftelse med riktig tekst
     expect(sent(run, "/vision/cameras/remove")[0]).toMatchObject({ confirm: true, confirm_camera_id: "cam-1" });
   });
 
+  it("oppbevaring under bremsen: handlingens id skrives (skrevet nivå), men sendes ALDRI som bekreftelsesfelt (`confirm`/`confirm_memory_space` betyr rommet, ikke handlingen)", async () => {
+    const run = await bootB("#vision", { braked: true });
+    await openForm(run, "vision.retention.set", "home");
+    setField(run.page, "vision.retention.set", "retention_days", "60");
+    submitForm(run.page, "vision.retention.set");
+    await waitDialog(run.page);
+    expect(dialogState(run.page)).toMatchObject({ typedShown: true, lockdownShown: true, typedLabel: "Skriv «vision.retention.set» for å bekrefte" });
+    answerDialog(run.page, "ok", "vision.retention.set");
+    await settled(run.page, "vision.retention.set", "Utført");
+    const [body] = sent(run, "/vision/retention/set");
+    expect(business(body ?? {})).toEqual(["retention_days", "snapshot_retention_days"]);
+    expect(run.server.retention.retention_days).toBe(60);
+  });
+
   it("ledger-avgjørelsen under bremsen: fortsatt skrevet, med teksten om at den ikke stoppes", async () => {
     const run = await bootB("#ledger", { braked: true });
     await openForm(run, "ledger.resolve", "k-1");
