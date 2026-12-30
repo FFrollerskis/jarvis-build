@@ -61,7 +61,9 @@
     { "job": "job-runner-sweep", "file": "ops/job-runner/server.mjs", "test": "ops/job-runner/test/lifecycle.test.mjs", "calls": ["sweep"] }
   ],
   "not_jobs": [
-    { "file": "apps/voice-gateway/src/server.ts", "reason": "Holder en taleforbindelse i live med ping; ingen planlagt kjøring av forretningsarbeid." }
+    { "file": "apps/voice-gateway/src/server.ts", "reason": "Holder en taleforbindelse i live med ping; ingen planlagt kjøring av forretningsarbeid." },
+    { "file": "modules/model-gateway/src/job-relay.ts", "reason": "Overvåker én pågående videresending og avbryter den når nødbremsen eller pausen slår inn; lever bare så lenge forespørselen, ingen planlagt kjøring." },
+    { "file": "modules/vision/src/poller.ts", "reason": "Løkken er selve synspolleren: jobben vision-poller er registrert i vision-runtime.ts og bevist over, ikke en egen jobb her." }
   ],
   "waivers": [
     { "id": "incident-producers", "job": "incident-producers", "reason": "Ingen test i standardsuiten kaller startApiIncidentProducers; flyten XX-02 (manuell) starter produsentene i full, men kontrollerer ingenting om dem.","owner_wp": "UNASSIGNED", "expires": "2027-03-31" },

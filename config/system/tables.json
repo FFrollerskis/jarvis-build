@@ -28,6 +28,8 @@
       "tables": ["event_consumer_cursors"] },
     { "id": "events-log-reader", "missing": "reader", "reason": "Hendelsesloggen skrives for sporbarhet, men ingen kjørende funksjon leser hendelsene tilbake.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31",
       "tables": ["events"] },
+    { "id": "policy-journal-reader", "missing": "reader", "reason": "Journalen over policyavgjørelser skrives av appen, men ingen kjørende funksjon leser den; eneste oppslag er oppryddingen prune_policy_decisions().", "owner_wp": "UNASSIGNED", "expires": "2027-06-30",
+      "tables": ["policy_decisions"] },
     { "id": "self-modification-writer", "missing": "writer", "reason": "Selvendringstjenesten er frosset; forespørselsraden skrives ikke av kjørende kode.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31",
       "tables": ["self_modification_requests"] },
     { "id": "self-modification-reader", "missing": "reader", "reason": "Selvendringstjenesten er frosset; forespørselsraden leses ikke av kjørende kode.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31",

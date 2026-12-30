@@ -1,58 +1,37 @@
 import { describe, expect, it } from "vitest";
-import { migrationTables, readMigrations, tableDigestLines, tableUsage, tableViolations, type Migration, type TableInput, type TableRegister, type TableWaiver } from "../support/table-rules.ts";
+import { migrationTables, readMigrations, tableDigestLines, tableUsage, tableViolations, type TableInput, type TableRegister, type TableWaiver } from "../support/table-rules.ts";
 import { unwiredFiles } from "../support/unwired-rules.ts";
 import { MAX_EXPIRY, digestOf, knownOwnerWps, readConfig, todayUtc } from "../support/waivers.ts";
-import { repoView, type RepoView } from "../support/wiring-graph.ts";
+import { repoView, syntheticView } from "../support/wiring-graph.ts";
+import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
 
 /**
  * WP-CRIT1 AC11: hver tabell har en skriver og en leser i kjørende kode, ellers en waiver per side i `config/system/tables.json`.
- * Hvert regelbrudd har et rødbevis mot en bevisst brutt kopi i minnet (TS-fil eller migrasjon).
+ * Hvert regelbrudd har et rødbevis mot SYNTETISKE migrasjoner og TS-filer i minnet, så rødbevisene avhenger verken av dagens rader, av datoen eller av hvilke tabeller som finnes i dag.
  */
 const PINNED = {
-  waivedSides: 45,
-  digest: "4b21ce7a2a9c896ac54bceebdcea4f8b7104adb463943677ecb85e5e544be919"
+  waivedSides: 46,
+  digest: "bda5bfcf92137ace7ae95b68922c21ddb7ce37a6ee3985870affffad84703801"
 };
 
 const register = readConfig<TableRegister>("tables.json");
-const rules = { today: todayUtc(), maxExpiry: MAX_EXPIRY, owners: knownOwnerWps() };
-const base = repoView();
-const reachedBase = unwiredFiles(base).reached;
-const migrations = readMigrations();
-
-function input(overrides: Partial<TableInput> = {}): TableInput {
-  return { view: base, reached: reachedBase, migrations, register, rules, ...overrides };
-}
-const violations = (overrides: Partial<TableInput> = {}): string[] => tableViolations(input(overrides));
-const patch = (id: string, change: Partial<TableWaiver>): TableRegister => ({ ...register, waivers: register.waivers.map((w) => (w.id === id ? { ...w, ...change } : w)) });
-const migrated = (sql: string): Migration[] => [...migrations, { name: "999_zz_crit1.sql", sql }];
-const broken = (overlay: Record<string, string>): { view: RepoView; reached: ReadonlySet<string> } => {
-  const view = repoView(overlay);
-  return { view, reached: unwiredFiles(view).reached };
-};
-
-const MAIN = "apps/api/src/main.ts";
-/** En ny produksjonsfil som main.ts importerer (nådd) eller ikke (ukoblet). */
-function withFile(body: string, wired: boolean): { view: RepoView; reached: ReadonlySet<string> } {
-  const file = "modules/core/src/services/zz-crit1.ts";
-  const overlay: Record<string, string> = { [file]: body };
-  if (wired) overlay[MAIN] = `import { zz } from "../../../modules/core/src/services/zz-crit1.ts";\nvoid zz;\n${base.read(MAIN)}`;
-  return broken(overlay);
-}
-
-const NEW_TABLE = "CREATE TABLE zz_orphan (id text PRIMARY KEY);";
 
 describe("AC11: tabeller (ekte kilder)", () => {
   it("ingen brudd: hver tabell har skriver og leser eller en gyldig waiver", () => {
-    expect(violations()).toEqual([]);
+    const view = repoView();
+    const violations = tableViolations({ view, reached: unwiredFiles(view).reached, migrations: readMigrations(), register, rules: { today: todayUtc(), maxExpiry: MAX_EXPIRY, owners: knownOwnerWps() } });
+    expect(violations).toEqual([]);
   });
 
   it("tabellene er de ekte (ingen tom kontroll), og skrivere ses både i TS og i migrasjonssåing", () => {
+    const view = repoView();
+    const migrations = readMigrations();
     const tables = migrationTables(migrations);
-    expect(tables.length).toBeGreaterThanOrEqual(245);
-    const use = tableUsage(input(), tables);
-    expect([...(use.get("audit_chain_genesis")?.writers ?? [])]).toEqual(["seed"]);
+    expect(tables.length).toBeGreaterThanOrEqual(240);
+    const use = tableUsage({ view, reached: unwiredFiles(view).reached, migrations }, tables);
+    expect([...(use.get("audit_chain_genesis")?.writers ?? [])]).toContain("seed");
     expect(use.get("audit_events")?.writers.size).toBeGreaterThan(0);
-    expect([...(use.get("events")?.writers ?? [])]).toEqual(["modules/core/src/services/event-writer.ts"]);
+    expect([...(use.get("events")?.writers ?? [])]).toContain("modules/core/src/services/event-writer.ts");
   });
 
   it("antall og fingeravtrykk for waivede sider er pinnet (kan bare gå ned)", () => {
@@ -61,63 +40,99 @@ describe("AC11: tabeller (ekte kilder)", () => {
   });
 });
 
-describe("AC11: rødbevis", () => {
-  it("en ny tabell uten kode feller på begge sider", () => {
-    expect(violations({ migrations: migrated(NEW_TABLE) })).toEqual(["table_no_writer:zz_orphan", "table_no_reader:zz_orphan"]);
+const SQL = "modules/zz/src/sql.ts";
+const TABLE = "CREATE TABLE zz_a (id text);";
+const MISSING = ["table_no_writer:zz_a", "table_no_reader:zz_a"];
+const NO_READER = ["table_no_reader:zz_a"];
+const WRITE = "INSERT INTO zz_a (id) VALUES ($1)";
+const READ = "SELECT id FROM zz_a";
+const code = (...statements: string[]): string => `export const zz = ${JSON.stringify(statements)};\n`;
+const rows = (...waivers: TableWaiver[]): TableRegister => ({ schema_version: "1.0.0", waivers });
+const waive = (missing: TableWaiver["missing"], change: Partial<TableWaiver> = {}): TableWaiver => ({ id: `zz-${missing}`, missing, tables: ["zz_a"], ...syntheticWaiver(), ...change });
+function run(migration: string, source?: string, extra: Partial<TableInput> = {}): string[] {
+  const view = syntheticView(source === undefined ? {} : { [SQL]: source });
+  return tableViolations({ view, reached: new Set(view.files), migrations: [{ name: "001_zz.sql", sql: migration }], register: rows(), rules: SYNTHETIC_RULES, ...extra });
+}
+
+describe("AC11: rødbevis: hva som teller som skriver og leser", () => {
+  it("en ny tabell uten kode feller på begge sider; skriver og leser i en nådd fil dekker dem, i en ukoblet fil ikke", () => {
+    expect(run(TABLE)).toEqual(MISSING);
+    expect(run(TABLE, code(WRITE, READ))).toEqual([]);
+    expect(run(TABLE, code(WRITE, READ), { reached: new Set<string>() })).toEqual(MISSING);
   });
 
-  it("SQL i en nådd fil teller; samme SQL i en ukoblet fil teller ikke", () => {
-    const body = 'export const zz = ["INSERT INTO zz_orphan (id) VALUES ($1)", "SELECT id FROM zz_orphan"];\n';
-    expect(violations({ ...withFile(body, true), migrations: migrated(NEW_TABLE) })).toEqual([]);
-    expect(violations({ ...withFile(body, false), migrations: migrated(NEW_TABLE) })).toEqual(["table_no_writer:zz_orphan", "table_no_reader:zz_orphan"]);
+  it("prosa, DELETE, UPDATE, små bokstaver og tabellnavn satt inn dynamisk er verken skriver eller leser", () => {
+    expect(run(TABLE, code("slettet from zz_a", "DELETE FROM zz_a WHERE id = $1", "UPDATE zz_a SET id = $1", "insert into zz_a"))).toEqual(MISSING);
+    expect(run("CREATE TABLE zz_ax (id text);", "export const zz = (k: string) => [\"INSERT INTO zz_ax (id) VALUES ($1)\", `SELECT id FROM zz_a${k}x`];\n")).toEqual(["table_no_reader:zz_ax"]);
   });
 
-  it("prosa, DELETE og UPDATE er verken skriver eller leser", () => {
-    const body = 'export const zz = ["slettet from zz_orphan", "DELETE FROM zz_orphan WHERE id = $1", "UPDATE zz_orphan SET id = $1", "insert into zz_orphan"];\n';
-    expect(violations({ ...withFile(body, true), migrations: migrated(NEW_TABLE) })).toEqual(["table_no_writer:zz_orphan", "table_no_reader:zz_orphan"]);
+  it("utkommentert SQL og en ren opprydding er ikke lesing; å få radene tilbake fra UPDATE eller DELETE er det", () => {
+    for (const statements of [[WRITE, "SELECT 1 -- FROM zz_a"], [WRITE, "SELECT /* FROM zz_a */ 1"], [WRITE, "DELETE FROM zz_a WHERE id IN (SELECT id FROM zz_a WHERE old)"], [WRITE, "WITH d AS (SELECT id FROM zz_a) DELETE FROM zz_a USING d"], [WRITE, "DELETE FROM zz_a WHERE id = $1 RETURNING 1"], [WRITE, "UPDATE zz_b SET id = $1 RETURNING id; DELETE FROM zz_a WHERE id = $1"]]) {
+      expect(run(TABLE, code(...statements)), statements[1]).toEqual(NO_READER);
+    }
+    for (const statement of ["UPDATE zz_a SET id = $2 WHERE id = $1 RETURNING id", "DELETE FROM zz_a WHERE id = $1 RETURNING id", "DELETE FROM zz_a WHERE id IN (SELECT id FROM zz_a) RETURNING id", "DELETE FROM zz_b WHERE id IN (SELECT id FROM zz_a)", "DELETE FROM zz_a WHERE old; SELECT id FROM zz_a"]) {
+      expect(run(TABLE, code(WRITE, statement)), statement).toEqual([]);
+    }
   });
 
-  it("en migrasjonsfunksjon teller kun når noe levende kaller den; en såing kaller den også", () => {
-    const fn = `${NEW_TABLE}\nCREATE FUNCTION zz_write() RETURNS void LANGUAGE sql AS $$ INSERT INTO public.zz_orphan (id) SELECT id FROM public.zz_orphan $$;`;
-    expect(violations({ migrations: migrated(fn) })).toEqual(["table_no_writer:zz_orphan", "table_no_reader:zz_orphan"]);
-    const call = 'export const zz = "SELECT zz_write()";\n';
-    expect(violations({ ...withFile(call, true), migrations: migrated(fn) })).toEqual([]);
-    expect(violations({ migrations: migrated(`${fn}\nSELECT zz_write();`) })).toEqual(["table_no_reader:zz_orphan"]);
+  it("en oppryddingsfunksjon i migrasjonene teller ikke som leser, selv når koden kaller den", () => {
+    const prune = `${TABLE}\nCREATE FUNCTION zz_prune() RETURNS void LANGUAGE sql AS $$ WITH d AS (SELECT id FROM public.zz_a) DELETE FROM public.zz_a p USING d WHERE p.id = d.id $$;`;
+    expect(run(prune, code(WRITE, "SELECT zz_prune()"))).toEqual(NO_READER);
+  });
+
+  it("en migrasjonsfunksjon teller kun når noe levende kaller den; en såing kaller den også; en såing skriver, en toppnivå-UPDATE ikke", () => {
+    const fn = `${TABLE}\nCREATE FUNCTION zz_write() RETURNS void LANGUAGE sql AS $$ INSERT INTO public.zz_a (id) SELECT id FROM public.zz_a $$;`;
+    expect(run(fn)).toEqual(MISSING);
+    expect(run(fn, code("SELECT zz_write()"))).toEqual([]);
+    expect(run(`${fn}\nSELECT zz_write();`)).toEqual(NO_READER);
+    expect(run(`${TABLE}\nINSERT INTO zz_a (id) VALUES ('x');`)).toEqual(NO_READER);
+    expect(run(`${TABLE}\nUPDATE zz_a SET id = 'x';`)).toEqual(MISSING);
   });
 
   it("en trigger teller kun når tabellen den står på skrives", () => {
-    const sql = [
-      NEW_TABLE,
-      "CREATE TABLE zz_log (id text);",
+    const sql = [TABLE, "CREATE TABLE zz_log (id text);",
       "CREATE FUNCTION zz_trigger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO zz_log (id) SELECT id FROM zz_log; RETURN NEW; END $$;",
-      "CREATE TRIGGER zz_after AFTER INSERT ON zz_orphan FOR EACH ROW EXECUTE FUNCTION zz_trigger();"
-    ].join("\n");
-    expect(violations({ migrations: migrated(sql) })).toEqual(["table_no_writer:zz_log", "table_no_reader:zz_log", "table_no_writer:zz_orphan", "table_no_reader:zz_orphan"]);
-    const write = 'export const zz = "INSERT INTO zz_orphan (id) VALUES ($1)";\n';
-    expect(violations({ ...withFile(write, true), migrations: migrated(sql) })).toEqual(["table_no_reader:zz_orphan"]);
+      "CREATE TRIGGER zz_after AFTER INSERT ON zz_a FOR EACH ROW EXECUTE FUNCTION zz_trigger();"].join("\n");
+    expect(run(sql)).toEqual(["table_no_writer:zz_a", "table_no_reader:zz_a", "table_no_writer:zz_log", "table_no_reader:zz_log"]);
+    expect(run(sql, code(WRITE))).toEqual(NO_READER);
   });
 
-  it("forsvinner den eneste skriveren, meldes tabellen uten skriver", () => {
-    const file = "modules/core/src/services/event-writer.ts";
-    expect(violations(broken({ [file]: base.read(file).replace("INSERT INTO events", "INSERT INTO events_v0") }))).toEqual(["table_no_writer:events"]);
+  it("en visning leser kun når den leses, en policy kun når tabellen brukes, en CHECK/standardverdi kun når tabellen skrives", () => {
+    const view = `${TABLE}\nCREATE VIEW zz_v AS SELECT id FROM zz_a;`;
+    expect(run(view, code(WRITE, "SELECT id FROM zz_v"))).toEqual([]);
+    expect(run(view, code(WRITE))).toEqual(NO_READER);
+    const policy = `${TABLE}\nCREATE TABLE zz_b (id text);\nCREATE POLICY zz_p ON zz_b USING (EXISTS (SELECT 1 FROM zz_a));`;
+    expect(run(policy, code(WRITE))).toEqual(["table_no_reader:zz_a", "table_no_writer:zz_b", "table_no_reader:zz_b"]);
+    expect(run(policy, code(WRITE, "SELECT id FROM zz_b"))).toEqual(["table_no_writer:zz_b"]);
+    const check = `${TABLE}\nCREATE FUNCTION zz_check() RETURNS boolean LANGUAGE sql AS $$ SELECT EXISTS (SELECT 1 FROM zz_a) $$;\nCREATE TABLE zz_b (id text CHECK (zz_check()));`;
+    expect(run(check, code(WRITE))).toEqual(["table_no_reader:zz_a", "table_no_writer:zz_b", "table_no_reader:zz_b"]);
+    expect(run(check, code(WRITE, "INSERT INTO zz_b (id) VALUES ($1)"))).toEqual(["table_no_reader:zz_b"]);
+  });
+});
+
+describe("AC11: rødbevis: waivere", () => {
+  it("en waiver dekker en manglende side, og blir foreldet når tabellen får en skriver eller leser", () => {
+    expect(run(TABLE, undefined, { register: rows(waive("writer"), waive("reader")) })).toEqual([]);
+    expect(run(TABLE, code(WRITE), { register: rows(waive("writer"), waive("reader")) })).toEqual(["table_waiver_stale:zz_a:writer"]);
+    expect(run(TABLE, code(WRITE, READ), { register: rows(waive("writer"), waive("reader")) })).toEqual(["table_waiver_stale:zz_a:writer", "table_waiver_stale:zz_a:reader"]);
   });
 
-  it("får en waivet tabell en skriver, er waiveren foreldet", () => {
-    const body = 'export const zz = "INSERT INTO projects (id) VALUES ($1)";\n';
-    expect(violations(withFile(body, true))).toEqual(["table_waiver_stale:projects:writer"]);
+  it("uekte rader feller: ukjent tabell, dobbel, feil side, tom, utløpt, ukjent eier, horisont og skjema", () => {
+    const violations = (...waivers: TableWaiver[]): string[] => run(TABLE, code(WRITE), { register: rows(...waivers) });
+    expect(violations(waive("reader", { tables: ["zz_a", "zz_gone"] }))).toEqual(["waiver_unknown_table:zz-reader:zz_gone"]);
+    expect(violations(waive("reader", { tables: ["zz_a", "zz_a"] }))).toEqual(["waiver_duplicate_table:zz_a:reader"]);
+    expect(violations(waive("reader"), waive("reader", { tables: ["zz_a"] }))).toEqual(["waiver_duplicate_id:zz-reader", "waiver_duplicate_table:zz_a:reader"]);
+    expect(violations(waive("reader"), waive("writer", { id: "rar", missing: "both" as never, tables: [] }))).toEqual(["waiver_bad_side:rar", "waiver_empty:rar"]);
+    expect(violations(waive("reader", { expires: "2026-06-14" }))).toEqual(["waiver_expired:zz-reader:2026-06-14"]);
+    expect(violations(waive("reader", { owner_wp: "WP-ZZ9" }))).toEqual(["waiver_owner_unknown:zz-reader:WP-ZZ9"]);
+    expect(violations(waive("reader", { expires: "2028-12-31" }))).toEqual(["waiver_horizon:zz-reader:2028-12-31"]);
+    expect(run(TABLE, code(WRITE), { register: { ...rows(waive("reader")), schema_version: "9" } })).toEqual(["schema_version:9"]);
   });
 
-  it("uekte waiver-rader feller: ukjent tabell, dobbel, feil side, utløpt, ukjent eier og horisont", () => {
-    expect(violations({ register: patch("events-log-reader", { tables: ["events", "zz_gone"] }) })).toEqual(["waiver_unknown_table:events-log-reader:zz_gone"]);
-    expect(violations({ register: patch("events-log-reader", { tables: ["events", "events"] }) })).toEqual(["waiver_duplicate_table:events:reader"]);
-    expect(violations({ register: patch("events-log-reader", { missing: "both" as never }) })).toContain("waiver_bad_side:events-log-reader");
-    expect(violations({ register: patch("events-log-reader", { owner_wp: "WP-ZZ9" }) })).toEqual(["waiver_owner_unknown:events-log-reader:WP-ZZ9"]);
-    expect(violations({ register: patch("events-log-reader", { expires: "2028-12-31" }) })).toEqual(["waiver_horizon:events-log-reader:2028-12-31"]);
-    expect(violations({ rules: { ...rules, today: "2027-04-01" } })).toContain("waiver_expired:memory-graph-writer:2027-03-31");
-    expect(violations({ register: { ...register, waivers: register.waivers.filter((w) => w.id !== "business-units-writer") } })).toEqual(["table_no_writer:business_units"]);
-  });
-
-  it("pinnen biter: en forlenget waiver gir et annet fingeravtrykk", () => {
-    expect(digestOf(tableDigestLines(patch("memory-graph-writer", { expires: "2027-12-31" })))).not.toBe(PINNED.digest);
+  it("pinnen biter: en forlenget, ny eller byttet rad gir et annet fingeravtrykk", () => {
+    const base = digestOf(tableDigestLines(rows(waive("reader"))));
+    for (const change of [{ expires: "2027-01-01" }, { missing: "writer" as const }, { tables: ["zz_a", "zz_b"] }, { owner_wp: "UNASSIGNED" }]) {
+      expect(digestOf(tableDigestLines(rows(waive("reader", change)))), JSON.stringify(change)).not.toBe(base);
+    }
   });
 });

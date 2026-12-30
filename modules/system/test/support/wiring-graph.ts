@@ -21,7 +21,8 @@ const DECLARATION = /\.d\.(?:ts|mts|cts)$/;
 const HARNESS_DIR = "modules/system/";
 
 export interface ModuleInfo {
-  readonly imports: ReadonlyArray<{ readonly spec: string; readonly names: readonly string[]; readonly whole: boolean }>;
+  /** `sideEffect` = `import "x"` uten bindinger (kjører modulen, men gir ingen navn). */
+  readonly imports: ReadonlyArray<{ readonly spec: string; readonly names: readonly string[]; readonly whole: boolean; readonly sideEffect?: boolean }>;
   readonly reexports: ReadonlyArray<{ readonly exported: string; readonly imported: string; readonly spec: string }>;
   readonly starExports: readonly string[];
   readonly starAs: ReadonlyArray<{ readonly name: string; readonly spec: string }>;
@@ -111,7 +112,7 @@ const metaUrlTarget = (node: ts.NewExpression, sf: ts.SourceFile): string | unde
 
 export function parseModule(rel: string, text: string): ModuleInfo {
   const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, rel.endsWith(".ts") || rel.endsWith(".mts") ? ts.ScriptKind.TS : ts.ScriptKind.JS);
-  const imports: Array<{ spec: string; names: string[]; whole: boolean }> = [];
+  const imports: Array<{ spec: string; names: string[]; whole: boolean; sideEffect?: boolean }> = [];
   const reexports: Array<{ exported: string; imported: string; spec: string }> = [];
   const starExports: string[] = [];
   const starAs: Array<{ name: string; spec: string }> = [];
@@ -125,7 +126,7 @@ export function parseModule(rel: string, text: string): ModuleInfo {
       const spec = (statement.moduleSpecifier as ts.StringLiteral).text;
       const clause = statement.importClause;
       if (clause === undefined) {
-        imports.push({ spec, names: [], whole: true });
+        imports.push({ spec, names: [], whole: true, sideEffect: true });
         hasRuntime = true;
         continue;
       }
@@ -215,21 +216,24 @@ export function parseModule(rel: string, text: string): ModuleInfo {
 
 const baseModules = new Map<string, ModuleInfo>();
 
+const PRODUCTION = /^(?:apps|modules|packages)\/[^/]+\/src\//;
+const isProduction = (rel: string): boolean => PRODUCTION.test(rel) && !rel.startsWith(HARNESS_DIR) && SOURCE.test(rel) && !DECLARATION.test(rel);
+
 /**
  * Repoet slik grafen leser det. `overlay` endrer KUN det vakten ser (ingenting skrives): en tekst legger til eller erstatter en fil, `null` sletter den.
- * Slik bevises hver regel rød mot en bevisst brutt kopi av de ekte kildene.
+ * Slik bevises hver regel rød mot en bevisst brutt kopi av de ekte kildene. `isolated` = KUN overlay-filene finnes (ingen disk).
  */
-export function repoView(overlay: Readonly<Record<string, string | null>> = {}): RepoView {
+export function repoView(overlay: Readonly<Record<string, string | null>> = {}, isolated = false): RepoView {
   const touched = new Map(Object.entries(overlay));
   const overlayModules = new Map<string, ModuleInfo>();
-  const has = (rel: string): boolean => (touched.has(rel) ? touched.get(rel) !== null : isFile(rel));
+  const has = (rel: string): boolean => (touched.has(rel) ? touched.get(rel) !== null : !isolated && isFile(rel));
   const read = (rel: string): string => {
     const changed = touched.get(rel);
-    if (changed === null) throw new Error(`wiring_file_removed:${rel}`);
+    if (changed === null || (changed === undefined && isolated)) throw new Error(`wiring_file_removed:${rel}`);
     return changed ?? readFileSync(join(REPO_ROOT, rel), "utf8");
   };
-  const listed = listProductionFiles();
-  const added = [...touched.keys()].filter((rel) => touched.get(rel) !== null && !listed.includes(rel) && /^(?:apps|modules|packages)\/[^/]+\/src\//.test(rel) && !rel.startsWith(HARNESS_DIR));
+  const listed = isolated ? [] : listProductionFiles();
+  const added = [...touched.keys()].filter((rel) => touched.get(rel) !== null && !listed.includes(rel) && isProduction(rel));
   const files = touched.size === 0 ? listed : [...listed.filter((rel) => touched.get(rel) !== null), ...added].sort();
   const tryFile = (rel: string): string | undefined => [rel, `${rel}.ts`, `${rel}.mts`, `${rel}.mjs`, `${rel}.js`, `${rel}/index.ts`].find(has);
 
@@ -257,6 +261,11 @@ export function repoView(overlay: Readonly<Record<string, string | null>> = {}):
     }
   };
 }
+
+/**
+ * Et helt syntetisk repo for selvtestene: KUN de gitte filene finnes, så et rødbevis aldri avhenger av hvilke filer, rader eller datoer de ekte kildene har i dag.
+ */
+export const syntheticView = (files: Readonly<Record<string, string>>): RepoView => repoView(files, true);
 
 export interface Reach {
   /** Filer som er nådd fra minst én inngang. */

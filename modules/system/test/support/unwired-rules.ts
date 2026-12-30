@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import ts from "typescript";
 import { REPO_ROOT } from "../../src/paths.ts";
 import { waiverRowViolations, type WaiverRow, type WaiverRules } from "./waivers.ts";
 import { reach, type RepoView } from "./wiring-graph.ts";
@@ -81,6 +82,15 @@ export function programComponents(root: string = REPO_ROOT): ProgramComponentSta
     return { id: component.component_id, runtime_state: component.runtime_state };
   });
 }
+
+const escapeRe = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Nevnt som egen sti, ikke som del av et lengre navn (`export-main.ts` må ikke dekkes av `sanitized-export-main.ts`, `board.html` ikke av `dashboard.html`). */
+export const mentionsPath = (text: string, path: string): boolean => new RegExp(`(?<![\\w.-])${escapeRe(path)}(?![\\w-])`).test(text);
+
+/** Er inngangen nevnt i driftsteksten? Full sti, eller filnavnet for `*-main.ts` (slik compose og runbooker skriver dem). */
+export const entryReferenced = (operations: string, entry: string): boolean =>
+  mentionsPath(operations, entry) || (/-main\.ts$/.test(entry) && mentionsPath(operations, entry.slice(entry.lastIndexOf("/") + 1)));
 
 /** Teksten driften kjenner: infra, ops (uten testmapper) og runbookene. */
 export function operationalText(root: string = REPO_ROOT): string {
@@ -172,14 +182,54 @@ export function unwiredViolations(input: UnwiredInput): string[] {
   }
   for (const [id, state] of declared) if (state === "built_unwired" && !componentRows.has(id)) out.push(`component_without_waiver:${id}`);
 
-  // Nettsidene har ingen import-graf inn: en fil i apps/web må pekes på av api-serveren eller av en annen side.
-  const apiText = view.files.filter((f) => f.startsWith("apps/api/src/")).map((f) => view.read(f)).join("\n");
-  for (const file of input.webFiles) {
-    const name = file.slice("apps/web/".length);
-    const linked = apiText.includes(`web/${name}`) || input.webFiles.some((other) => other !== file && view.read(other).includes(name));
-    if (!linked) out.push(`web_unreferenced:${file}`);
+  // En `import * as x`, `import()` eller `export * as` av en tønne tar ALT bak den, også ubrukte filer: meldes, så grafen ikke stilltiende regner dem koblet.
+  for (const file of reached) {
+    const info = view.module(file);
+    for (const spec of [...info.imports.filter((i) => i.whole).map((i) => i.spec), ...info.dynamic, ...info.starAs.map((s) => s.spec)]) {
+      const target = view.resolve(file, spec);
+      if (typeof target === "string" && view.module(target).starExports.length > 0) out.push(`barrel_whole_import:${file}:${target}`);
+    }
   }
+
+  const served = servedWebFiles(view, reached, input.webFiles);
+  for (const file of input.webFiles) if (!served.has(file)) out.push(`web_unreferenced:${file}`);
   return out;
+}
+
+const textCache = new WeakMap<object, readonly string[]>();
+/** Strengene i en kildefil (kommentarer teller ikke). */
+function literalsOf(view: RepoView, rel: string): readonly string[] {
+  const info = view.module(rel);
+  let found = textCache.get(info);
+  if (found === undefined) {
+    const out: string[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) out.push(node.text);
+      ts.forEachChild(node, visit);
+    };
+    visit(ts.createSourceFile(rel, view.read(rel), ts.ScriptTarget.Latest, true));
+    textCache.set(info, (found = out));
+  }
+  return found;
+}
+
+/**
+ * Nettsidene har ingen import-graf inn. En fil i apps/web er nådd når en streng i kjørende api-kode peker på `web/<navn>`, eller en nådd side nevner den (transitivt: to sider som bare lenker hverandre teller ikke).
+ */
+export function servedWebFiles(view: RepoView, reached: ReadonlySet<string>, webFiles: readonly string[]): ReadonlySet<string> {
+  const literals = [...reached].filter((f) => f.startsWith("apps/api/src/") && view.read(f).includes("web/")).flatMap((f) => literalsOf(view, f));
+  const served = new Set(webFiles.filter((file) => literals.some((text) => mentionsPath(text, file.slice("apps/".length)))));
+  const queue = [...served];
+  for (let i = 0; i < queue.length; i += 1) {
+    const page = view.read(queue[i] as string);
+    for (const file of webFiles) {
+      if (!served.has(file) && mentionsPath(page, file.slice("apps/web/".length))) {
+        served.add(file);
+        queue.push(file);
+      }
+    }
+  }
+  return served;
 }
 
 /** Fingeravtrykk-linjene for pinnen: hver waivet fil med type, eier og utløp, og hver komponentrad. */

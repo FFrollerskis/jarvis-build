@@ -4,6 +4,7 @@ import ts from "typescript";
 import { REPO_ROOT } from "../../src/paths.ts";
 import { DEFAULT_EVENT_TYPES } from "../../../../packages/contracts/src/event-types.ts";
 import { CI_EVENT_TYPES } from "../../../../packages/contracts/src/learning-events.ts";
+import { isCleanupOf, sqlStatements, withoutComments } from "./sql-reads.ts";
 import { waiverRowViolations, type WaiverRow, type WaiverRules } from "./waivers.ts";
 import type { RepoView } from "./wiring-graph.ts";
 
@@ -11,9 +12,10 @@ import type { RepoView } from "./wiring-graph.ts";
  * WP-CRIT1 AC6: hver deklarert hendelsestype har en produsent og en konsument i KJØRENDE kode, ellers en waiver per side.
  *
  * Deklarert = hendelsestype-registeret (`DEFAULT_EVENT_TYPES`), læringslagets katalog (`CI_EVENT_TYPES`) og `events_out`/`events_in` i programindeksen.
- * PRODUSENT = en nådd fil som bruker `EventWriter` eller `appendEventV2` og nevner typen (literal, eller en eksportert strengkonstant med typen som verdi).
- * KONSUMENT = en nådd fil som bruker `consumeEvents` eller leser `FROM events` og nevner typen.
- * GRENSE: navnebasert bevis. At typen faktisk når skriveren/leseren i kjøring bevises ikke her (det gjør flyttestene).
+ * PRODUSENT = en nådd fil som bruker `EventWriter` eller `appendEventV2` og nevner typen: en literal, eller en eksportert toppnivå-konstant med typen som verdi som filen IMPORTERER
+ *   (et lokalt navn som tilfeldigvis heter det samme beviser ingenting).
+ * KONSUMENT = en nådd fil som bruker `consumeEvents` eller leser `FROM events` og nevner typen på samme måte. En ren opprydding (`DELETE FROM events` uten `RETURNING`) er ikke konsum.
+ * GRENSE: navnebasert bevis. At typen faktisk når skriveren/leseren i kjøring bevises ikke her (det gjør flyttestene). En fil som både skriver og leser teller på begge sider.
  */
 
 export type EventSide = "producer" | "consumer";
@@ -55,10 +57,21 @@ interface FileFacts {
   readonly names: ReadonlySet<string>;
   readonly strings: ReadonlySet<string>;
   readonly readsEvents: boolean;
+  /** Eksporterte toppnivå-konstanter med strengverdi (`export const X = "..."`), navn -> verdi. */
   readonly constants: ReadonlyMap<string, string>;
 }
 
 const facts = new WeakMap<object, FileFacts>();
+
+const literalOf = (expression: ts.Expression | undefined): string | undefined => {
+  let inner = expression;
+  while (inner !== undefined && (ts.isAsExpression(inner) || ts.isSatisfiesExpression(inner) || ts.isParenthesizedExpression(inner))) inner = inner.expression;
+  return inner !== undefined && ts.isStringLiteralLike(inner) ? inner.text : undefined;
+};
+
+/** Leser denne SQL-teksten `events` (en ren opprydding og utkommentert SQL teller ikke)? */
+const consumesEvents = (text: string): boolean =>
+  sqlStatements(withoutComments(text)).some((statement) => /\bFROM\s+(?:public\.)?events\b/i.test(statement) && !isCleanupOf(statement, "events"));
 
 function fileFacts(view: RepoView, rel: string): FileFacts {
   const info = view.module(rel);
@@ -73,15 +86,63 @@ function fileFacts(view: RepoView, rel: string): FileFacts {
     if (ts.isIdentifier(node)) names.add(node.text);
     if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
       strings.add(node.text);
-      if (/\bFROM\s+events\b/i.test(node.text)) readsEvents = true;
+      if (consumesEvents(node.text)) readsEvents = true;
     }
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined && ts.isStringLiteralLike(node.initializer)) constants.set(node.name.text, node.initializer.text);
     ts.forEachChild(node, visit);
   };
   visit(sf);
+  for (const statement of sf.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      const value = ts.isIdentifier(declaration.name) ? literalOf(declaration.initializer) : undefined;
+      if (value !== undefined && info.exports.has((declaration.name as ts.Identifier).text)) constants.set((declaration.name as ts.Identifier).text, value);
+    }
+  }
   found = { names, strings, readsEvents, constants };
   facts.set(info, found);
   return found;
+}
+
+/** Verdien konstanten `name` har når den importeres fra `rel`: egen eksport, eller gjennom re-eksport og `export *`. */
+function constantOf(view: RepoView, rel: string, name: string, seen: Set<string>): string | undefined {
+  const key = `${rel}#${name}`;
+  if (seen.has(key)) return undefined;
+  seen.add(key);
+  const own = fileFacts(view, rel).constants.get(name);
+  if (own !== undefined) return own;
+  const info = view.module(rel);
+  const through = (spec: string, imported: string): string | undefined => {
+    const next = view.resolve(rel, spec);
+    return typeof next === "string" ? constantOf(view, next, imported, seen) : undefined;
+  };
+  const reexport = info.reexports.find((r) => r.exported === name);
+  if (reexport !== undefined) return through(reexport.spec, reexport.imported);
+  // Filen eksporterer selv navnet: enten videre fra en import (`import { X } from "./a"; export { X };`) eller noe annet enn en tekstkonstant.
+  if (info.exports.has(name)) {
+    const relayed = info.imports.find((i) => i.names.includes(name));
+    return relayed === undefined ? undefined : through(relayed.spec, name);
+  }
+  for (const spec of info.starExports) {
+    const value = through(spec, name);
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
+/** Konstant-verdiene filen har IMPORTERT (navngitt import, eller `navnerom.KONSTANT`). */
+function importedConstants(view: RepoView, rel: string): ReadonlySet<string> {
+  const info = view.module(rel);
+  const own = fileFacts(view, rel);
+  const out = new Set<string>();
+  for (const item of info.imports) {
+    const target = view.resolve(rel, item.spec);
+    if (typeof target !== "string" || item.sideEffect === true) continue;
+    for (const name of item.whole ? own.names : item.names) {
+      const value = constantOf(view, target, name, new Set());
+      if (value !== undefined) out.add(value);
+    }
+  }
+  return out;
 }
 
 export interface EventEvidence {
@@ -91,18 +152,16 @@ export interface EventEvidence {
 
 /** Finner produsenter og konsumenter av hver deklarert type i de nådde filene. */
 export function eventEvidence(view: RepoView, reached: ReadonlySet<string>, declared: readonly string[]): EventEvidence {
-  const files = view.files.filter((f) => reached.has(f)).map((file) => ({ file, facts: fileFacts(view, file) }));
-  const constants = new Map<string, string>();
-  for (const { facts: f } of files) for (const [name, value] of f.constants) if (declared.includes(value)) constants.set(name, value);
   const producers = new Map<string, string[]>();
   const consumers = new Map<string, string[]>();
-  for (const { file, facts: f } of files) {
+  for (const file of view.files.filter((f) => reached.has(f))) {
+    const f = fileFacts(view, file);
     const writes = f.names.has("EventWriter") || f.names.has("appendEventV2");
     const reads = f.readsEvents || f.names.has("consumeEvents");
     if (!writes && !reads) continue;
+    const imported = importedConstants(view, file);
     for (const type of declared) {
-      const mentions = f.strings.has(type) || [...constants].some(([name, value]) => value === type && f.names.has(name));
-      if (!mentions) continue;
+      if (!f.strings.has(type) && !imported.has(type)) continue;
       if (writes) producers.set(type, [...(producers.get(type) ?? []), file]);
       if (reads) consumers.set(type, [...(consumers.get(type) ?? []), file]);
     }

@@ -4,7 +4,8 @@ import { waiverRowViolations, type WaiverRow, type WaiverRules } from "./waivers
 /**
  * WP-CRIT1 AC5: `route-coverage.json` klassifiserer allerede hver rute (klient, eier-UI, webhook, edge-agent, idp, dev) og krever økt og begrunnelse for `deferred`. Det den manglet: et utløp.
  * Hver økt med utsatte ruter har derfor en rad i `config/system/route-waivers.json` (begrunnelse, eier-WP, utløpsdato); en utløpt eller manglende rad feller, og en rad uten utsatte ruter er foreldet.
- * Antallet utsatte ruter er fortsatt pinnet av dekningsvakten (`deferredMax`), så det finnes ikke to tellinger.
+ * Antallet utsatte ruter er fortsatt pinnet av dekningsvakten (`deferredMax`). Hvilken ØKT hver utsatte rute hører til pinnes i tillegg her (`deferredDigestLines`):
+ * ellers kunne et utløp skyves ved å flytte ruten til en senere økt uten at noe ble rødt.
  */
 export interface RouteWaiver extends WaiverRow {
   readonly session: string;
@@ -42,3 +43,7 @@ export function routeWaiverViolations(coverage: CoverageFile, register: RouteWai
 }
 
 export const routeWaiverDigestLines = (register: RouteWaiverRegister): string[] => register.waivers.map((w) => `${w.session}|${w.owner_wp}|${w.expires}`);
+
+/** Én linje per utsatt rute og rutefamilie: nøkkelen og økten den er utsatt til. */
+export const deferredDigestLines = (coverage: CoverageFile): string[] =>
+  [...deferredSessions(coverage)].flatMap(([session, keys]) => keys.map((key) => `${key}|${session}`));

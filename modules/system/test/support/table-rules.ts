@@ -3,6 +3,7 @@ import { join } from "node:path";
 import ts from "typescript";
 import { REPO_ROOT } from "../../src/paths.ts";
 import { blankSqlNoise, parseMigrationSet } from "../../../../packages/contracts/src/program/sql-schema.ts";
+import { isCleanupOf, returnsRows, sqlStatements, withoutComments } from "./sql-reads.ts";
 import { waiverRowViolations, type WaiverRow, type WaiverRules } from "./waivers.ts";
 import type { RepoView } from "./wiring-graph.ts";
 
@@ -11,7 +12,8 @@ import type { RepoView } from "./wiring-graph.ts";
  *
  * KILDER: (1) strenger i nådde TS-filer, med STORE SQL-nøkkelord (slik repoet skriver SQL; norsk prosa med «from» teller ikke); (2) SQL i migrasjonene som faktisk kan kjøre: en funksjon når den kalles fra noe levende,
  * en trigger når tabellen den står på skrives, en policy/standardverdi når tabellen brukes, en visning når den leses. Såing (`INSERT` utenfor funksjoner) teller som skriver.
- * SKRIVER = `INSERT INTO`, `COPY ... FROM`, `MERGE INTO` (UPDATE/DELETE skaper ingen rader). LESER = `FROM`/`JOIN`/`USING <tabell>` (ikke `DELETE FROM`).
+ * SKRIVER = `INSERT INTO`, `COPY ... FROM`, `MERGE INTO` (UPDATE/DELETE skaper ingen rader). LESER = `FROM`/`JOIN`/`USING <tabell>` eller `UPDATE`/`DELETE ... RETURNING` (ikke `DELETE FROM` alene,
+ * ikke en ren opprydding av samme tabell, ikke i kommentarer).
  * GRENSER: tabellnavn satt inn dynamisk (`${"`"}${"$"}{tabell}${"`"}`) ses ikke; en «leser» beviser ikke at verdiene brukes.
  */
 
@@ -121,7 +123,7 @@ const stringCache = new WeakMap<object, readonly string[]>();
 function cachedStrings(view: RepoView, rel: string): readonly string[] {
   const info = view.module(rel);
   let found = stringCache.get(info);
-  if (found === undefined) stringCache.set(info, (found = sqlStrings(rel, view.read(rel))));
+  if (found === undefined) stringCache.set(info, (found = sqlStrings(rel, view.read(rel)).map(withoutComments)));
   return found;
 }
 
@@ -156,7 +158,11 @@ function scanAccess(sql: string, flags: "g" | "gi"): Access {
       ...take(`\\bCOPY ${NAME} ?(?:\\([^)]*\\) )?FROM`),
       ...take(`\\bMERGE INTO ${NAME}`)
     ],
-    reads: [...take(`(?<!DELETE )\\b(?:FROM|JOIN) (?:ONLY )?${NAME}`), ...take(`\\bUSING ${NAME}`)],
+    reads: sqlStatements(text).flatMap((statement) => {
+      const found = (pattern: string): string[] => [...statement.matchAll(new RegExp(pattern, flags))].map((m) => (m[1] as string).toLowerCase());
+      const taken = returnsRows(statement) ? [...found(`\\bUPDATE (?:ONLY )?${NAME}(?: (?:AS )?[a-z_]+)? SET\\b`), ...found(`\\bDELETE FROM (?:ONLY )?${NAME}`)] : [];
+      return [...found(`\\b(?:FROM|JOIN) (?:ONLY )?${NAME}`), ...found(`\\bUSING ${NAME}`), ...taken].filter((table) => !isCleanupOf(statement, table));
+    }),
     updates: [...take(`\\bUPDATE (?:ONLY )?${NAME}(?: (?:AS )?[a-z_]+)? SET\\b`), ...take(`\\bDELETE FROM (?:ONLY )?${NAME}`)],
     calls: [...new Set([...text.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)].map((m) => (m[1] as string).toLowerCase()))]
   };
