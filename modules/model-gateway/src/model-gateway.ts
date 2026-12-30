@@ -156,8 +156,18 @@ export interface CompleteInput {
   preferenceFailover?: boolean;
   /** WP-D4 (L6): se `RouteInput.excludeProviders` - leverandører som allerede er forsøkt i turen og ikke skal prøves igjen i den scorede ruten (samtalemotorens siste reserve). Udefinert = uendret. */
   excludeProviders?: readonly string[];
-  /** WP-EV4: aldri rådgiverbytte av modell for dette kallet (en evaluering må måle den modellen den sier den måler). Udefinert = uendret. */
+  /** WP-EV4: nøyaktig modellen det bes om, ellers ingenting: verken rådgiveren eller Claude-kreditten bytter modell for dette kallet (en evaluering må måle den modellen den sier den måler). Udefinert = uendret. */
   pin_model?: boolean;
+  /**
+   * WP-EV4: en ekstra, strengere delgrense for en bakgrunnsflate. Kall med samme bøtte teller BÅDE i den felles per-tenant-grensen og i bøttens egen (halvparten av den felles, minst 1), så flaten aldri kan
+   * bruke opp chattens kvote. Udefinert = uendret.
+   */
+  rate_bucket?: string;
+  /**
+   * WP-EV4: siste ord rett før HVERT leverandørkall (etter køen bak chat, grensene, egress-porten og ruteren). Kaster den, sendes ingenting mer og feilen når kalleren uendret (verken leverandørfeil eller reserve).
+   * Udefinert = uendret.
+   */
+  before_dispatch?: () => Promise<void>;
   /**
    * WP-D4 (JARVIS-033): kalles for HVERT mislykket leverandørforsøk i hovedkallet (aldri critic, aldri brukeravbrudd) - også når en senere kandidat eller retry lykkes, og også når hele planen til slutt feiler.
    * Gir flatene (chatten) synlighet i reservebruk: hvem som ikke svarte før noen gjorde det (hvem som svarte står i resultatet). Gjennom verktøyløkker rapporteres alle runder, ikke bare den siste.
@@ -833,7 +843,7 @@ export class ModelGateway {
     const started = Date.now();
     const traceId = `trace-${randomUUID()}`;
 
-    this.enforceRateLimit(input.tenant_id);
+    this.enforceRateLimit(input.tenant_id, input.rate_bucket);
 
     const budget = await this.guard.evaluate(input.tenant_id);
     if (budget.level === "hard_blocked" || budget.level === "needs_approval") {
@@ -943,7 +953,15 @@ export class ModelGateway {
         continue;
       }
       // D-399: per-kall modell for DENNE kandidaten (kun når rådgiveren valgte en annen enn adapterens standard).
-      const request = this.requestWithPacingModel(this.requestForCandidate(baseRequest, candidate.model, adapter.model), candidate.provider, pacing);
+      const unpaced = this.requestForCandidate(baseRequest, candidate.model, adapter.model);
+      const request = this.requestWithPacingModel(unpaced, candidate.provider, pacing);
+      // WP-EV4: slipper Claude-kreditten et pinnet kall bare med en ANNEN (billigere) modell, sendes ingenting (samme nektelse som ved oppbrukt kreditt) i stedet for å betale for et svar kalleren må forkaste.
+      if (input.pin_model === true && pacing !== undefined && request.model !== unpaced.model && request.model !== adapter.model) {
+        lastError = pacing.blockedError();
+        this.notifyAttemptFailed(input, adapter.name, "ai_budget", isCritic);
+        failedProviders.push(candidate.provider);
+        continue;
+      }
       if (failedProviders.length > 0 && streamOpts) {
         throwIfCancelled(adapter.name); // ingen `fallback`-event og ingen ny kandidat etter at brukeren har avbrutt
         streamOpts.onEvent({
@@ -955,6 +973,9 @@ export class ModelGateway {
       }
       const maxTries = 2; // 1 + maks én retry for transient/invalid_response på samme provider
       for (let attempt = 1; attempt <= maxTries; attempt++) {
+        // WP-EV4: utenfor `try`, så et avslag herfra aldri blir en leverandørfeil (og før noe telles eller startes).
+        if (input.before_dispatch !== undefined) await input.before_dispatch();
+        let refusedBeforeRetry = false;
         const attemptStart = Date.now();
         // WP-D4: startet dette kallet mens et annet leverandørkall pågikk (council/samarbeid kjører medlemmene parallelt)? Brukes kun til latensmålingen per leverandør (`ProviderHealthTracker.details`).
         const concurrent = this.inFlightCalls > 0;
@@ -1081,6 +1102,9 @@ export class ModelGateway {
             throwIfCancelled(adapter.name); // avbrutt tur: aldri start et nytt (betalt) retry-kall
             const budgetPermits = await this.adaptiveRetryPermittedByBudget(input.tenant_id);
             if (budgetPermits) {
+              refusedBeforeRetry = true;
+              if (input.before_dispatch !== undefined) await input.before_dispatch();
+              refusedBeforeRetry = false;
               const retryStart = Date.now();
               try {
                 const retryRequest: ModelRequest = {
@@ -1164,6 +1188,7 @@ export class ModelGateway {
           this.notifyAttemptFailed(input, adapter.name, "invalid_response", isCritic);
           break;
         } catch (err) {
+          if (refusedBeforeRetry) throw err; // avslaget før det nye forsøket: aldri en leverandørfeil
           const pe =
             err instanceof ProviderError
               ? err
@@ -1242,7 +1267,7 @@ export class ModelGateway {
     const input = this.lockRestrictedMedia(this.applyTimeoutOverride(rawInput));
     const started = Date.now();
     const traceId = `trace-${randomUUID()}`;
-    this.enforceRateLimit(input.tenant_id);
+    this.enforceRateLimit(input.tenant_id, input.rate_bucket);
     const budget = await this.guard.evaluate(input.tenant_id);
     if (budget.level === "hard_blocked" || budget.level === "needs_approval") {
       throw new BudgetExceededError(budget.level, budget.spent_ore);
@@ -1831,15 +1856,23 @@ export class ModelGateway {
     }
   }
 
-  private enforceRateLimit(tenantId: string): void {
+  private enforceRateLimit(tenantId: string, bucket?: string): void {
     const limit = this.opts.maxCallsPerMinute ?? 60;
     const now = Date.now();
-    const stamps = (this.callTimestamps.get(tenantId) ?? []).filter((t) => now - t < 60_000);
-    if (stamps.length >= limit) {
+    const recent = (key: string): number[] => (this.callTimestamps.get(key) ?? []).filter((t) => now - t < 60_000);
+    const stamps = recent(tenantId);
+    // WP-EV4: en bakgrunnsflate har i tillegg en egen, lavere delgrense. Den sjekkes før noe telles, så et avslag aldri bruker den felles kvoten.
+    const bucketKey = bucket === undefined ? undefined : JSON.stringify([tenantId, bucket]);
+    const bucketStamps = bucketKey === undefined ? undefined : recent(bucketKey);
+    if (stamps.length >= limit || (bucketStamps !== undefined && bucketStamps.length >= Math.max(1, Math.floor(limit / 2)))) {
       throw new Error("rate_limited: for mange modellkall per minutt");
     }
     stamps.push(now);
     this.callTimestamps.set(tenantId, stamps);
+    if (bucketKey !== undefined && bucketStamps !== undefined) {
+      bucketStamps.push(now);
+      this.callTimestamps.set(bucketKey, bucketStamps);
+    }
   }
 }
 
