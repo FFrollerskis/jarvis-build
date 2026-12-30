@@ -6,13 +6,14 @@ import type pg from "pg";
 import { dependsOn, deployedAfter, recurredAs, repairedBy, retryOf, type EdgeDraft } from "./edges.ts";
 import { deriveFaultFeatures } from "./fingerprint.ts";
 import type { FailureHoldback } from "./holdback.ts";
-import { findPreviousResolved, insertEdge, insertMatch, listUnlinkedRepairs, listUnlinkedRetries, listUnmatchedIncidents, loadSnapshot, upsertFingerprint, type CandidateIncident, type ProjectionScope } from "./store.ts";
+import { findNextAfterResolved, findPreviousResolved, insertEdge, insertMatch, listUnlinkedRepairs, listUnlinkedRetries, listUnmatchedIncidents, loadSnapshot, upsertFingerprint, type CandidateIncident, type ProjectionScope } from "./store.ts";
 
 /**
  * WP-DX3a (HF6 DX-3): PROSJEKTOREN. En intern, deterministisk jobb uten ekstern virkning: den leser hendelser som allerede finnes, gir hver av dem et avtrykk (eller sier ærlig at trekkene er
  * for få), lenker dem til det Jarvis allerede har registrert, og skriver kun de tre diagnosetabellene og revisjonsspor med id-er. Ingen modell, ingen ToolGateway-handling, ingen hendelse åpnes
  * eller endres, og ingenting merkes VERIFIED. Kjører i ÉN transaksjon: erasure-vernet tas først, så en rådgivende lås per tenant (samtidige kjøringer serialiseres). Hver hendelse har sitt
- * eget savepoint, og etterlenkingen har sitt (og ett pr. kant), så én feil verken velter bunken eller stopper de andre.
+ * eget savepoint; etterlenkingen har sitt, ett pr. oppslag og ett pr. kant, så en feil ikke ruller tilbake bunken. En feilende HENDELSE holdes tilbake en stund (`FailureHoldback`, likt for
+ * alle slags feil); en feilende KANT har ingen tilbakeholdstid.
  */
 export interface DiagnosticProjectionInput {
   tenantId: string;
@@ -67,7 +68,7 @@ export async function runDiagnosticProjection(
           result[done.outcome] += 1;
           result.edges += done.edges;
         } catch (err) {
-          // Meldes til tilbakeholdet FØR tilbakerullingen, så også en feil som tar forbindelsen ikke blir prøvd igjen straks.
+          // Meldes til tilbakeholdet FØR tilbakerullingen, så også en feil som tar forbindelsen ikke blir prøvd igjen straks. Alle feil behandles likt; SQLSTATE går kun til loggen.
           deps.holdback?.failed(incident.incident_id);
           await client.query("ROLLBACK TO SAVEPOINT dx_incident");
           await client.query("RELEASE SAVEPOINT dx_incident");
@@ -99,6 +100,9 @@ async function projectIncident(client: pg.PoolClient, scope: ProjectionScope, in
     drafts.push(dependsOn(incident.incident_id, derived.features.dependency));
     const previous = await findPreviousResolved(client, scope, fingerprintId, incident.incident_id);
     if (previous !== null) drafts.push(recurredAs(previous, incident.incident_id));
+    // En eldre hendelse kan bli indeksert ETTER en nyere (den feilet og ventet): da fant den nyere ingen forrige, så kanten lages her.
+    const next = await findNextAfterResolved(client, scope, fingerprintId, incident.incident_id);
+    if (next !== null) drafts.push(recurredAs(incident.incident_id, next));
   }
   if (loaded.deploymentRepo !== null && loaded.earliestObservedAt !== null) {
     const suspect = await findSuspectDeploymentIn(client, scope.tenantId, loaded.deploymentRepo, loaded.earliestObservedAt);
@@ -120,7 +124,7 @@ async function projectIncident(client: pg.PoolClient, scope: ProjectionScope, in
 }
 
 /** Kjører `fn` i et savepoint: en feil ruller kun tilbake det `fn` skrev, og returneres i stedet for å velte transaksjonen. */
-async function attempt<T>(client: pg.PoolClient, name: "dx_links" | "dx_link", fn: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
+async function attempt<T>(client: pg.PoolClient, name: "dx_links" | "dx_listing" | "dx_link", fn: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
   await client.query(`SAVEPOINT ${name}`);
   try {
     const value = await fn();
@@ -133,13 +137,24 @@ async function attempt<T>(client: pg.PoolClient, name: "dx_links" | "dx_link", f
   }
 }
 
-/** Reparasjonsoppgaver og gjenopprettingsforsøk registrert etter at hendelsen fikk treff. Feiler noe, står treffene, de andre kantene skrives, og resten prøves igjen neste runde. */
+/**
+ * Reparasjonsoppgaver og gjenopprettingsforsøk registrert etter at hendelsen fikk treff. Hvert oppslag og hver kant har sitt savepoint: et oppslag som feiler stopper bare sin kanttype, en kant
+ * som feiler bare seg selv. Feiler revisjonssporet, rulles rundens etterlenkede kanter tilbake (ingen kant uten spor). Alt prøves igjen neste runde, uten tilbakeholdstid: nok kanter som ALLTID
+ * feiler kan derfor sulte nyere kanter av samme type (PARTIAL).
+ */
 async function linkLaterRows(client: pg.PoolClient, scope: ProjectionScope, limit: number, log: (line: string) => void): Promise<number> {
   const errors: unknown[] = [];
   const linked = await attempt(client, "dx_links", async () => {
+    const listings: Array<() => Promise<Array<EdgeDraft | null>>> = [
+      async () => (await listUnlinkedRepairs(client, scope, FAULT_SIGNATURE_VERSION, limit)).map((row) => repairedBy(row.incident_id, row.task_id)),
+      async () => (await listUnlinkedRetries(client, scope, FAULT_SIGNATURE_VERSION, limit)).map((row) => retryOf(row.incident_id, row.execution_id))
+    ];
     const drafts: Array<EdgeDraft | null> = [];
-    for (const row of await listUnlinkedRepairs(client, scope, FAULT_SIGNATURE_VERSION, limit)) drafts.push(repairedBy(row.incident_id, row.task_id));
-    for (const row of await listUnlinkedRetries(client, scope, FAULT_SIGNATURE_VERSION, limit)) drafts.push(retryOf(row.incident_id, row.execution_id));
+    for (const listing of listings) {
+      const found = await attempt(client, "dx_listing", listing);
+      if (found.ok) drafts.push(...found.value);
+      else errors.push(found.error);
+    }
     const added: string[] = [];
     for (const draft of drafts) {
       if (draft === null) continue;

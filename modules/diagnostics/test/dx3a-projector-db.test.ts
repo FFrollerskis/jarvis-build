@@ -42,6 +42,8 @@ beforeAll(async () => {
     INSERT INTO person_tenants (person_id, tenant_id) VALUES ('${OWNER}','${A}'), ('${OWNER}','${B}');
   `);
   app = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: "jarvis_dx3a", password: "pw2" });
+  // En test kutter forbindelsen midt i en transaksjon: klienten må ha en feillytter.
+  app.on("connect", (client) => client.on("error", () => undefined));
   incidents = new IncidentService(app);
 }, 240_000);
 
@@ -109,7 +111,7 @@ async function recovery(incidentId: string, executionId: string): Promise<string
 }
 
 /** Kaster `syntetisk_feil` (SQLSTATE P0001) ved innsetting i `table` når `condition` er sann; fjernes av `drop`. */
-async function failingInsert(table: "incident_fingerprint_matches" | "incident_edges", condition: string): Promise<{ drop: () => Promise<void> }> {
+async function failingInsert(table: "incident_fingerprint_matches" | "incident_edges" | "audit_events", condition: string): Promise<{ drop: () => Promise<void> }> {
   await admin.query(
     `CREATE FUNCTION dx3a_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF ${condition} THEN RAISE EXCEPTION 'syntetisk_feil'; END IF; RETURN NEW; END $$;
      CREATE TRIGGER dx3a_test_fail BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION dx3a_test_fail();`
@@ -127,6 +129,7 @@ const fingerprint = async (id: string) =>
 interface EdgeRow { from_incident_id: string; kind: string; to_kind: string; to_ref: string; to_incident_id: string | null; basis: string; truth: string }
 const edgesOf = async (incidentId: string): Promise<EdgeRow[]> =>
   (await admin.query("SELECT from_incident_id, kind, to_kind, to_ref, to_incident_id, basis, truth FROM incident_edges WHERE from_incident_id = $1 ORDER BY kind, to_ref", [incidentId])).rows as EdgeRow[];
+const recurredTo = async (incidentId: string) => (await edgesOf(incidentId)).filter((e) => e.kind === "recurred_as").map((e) => e.to_incident_id);
 const counts = async () => (await admin.query("SELECT (SELECT count(*)::int FROM fault_fingerprints) AS f, (SELECT count(*)::int FROM incident_fingerprint_matches) AS m, (SELECT count(*)::int FROM incident_edges) AS e, (SELECT count(*)::int FROM audit_events WHERE type LIKE 'diagnostic.%') AS a")).rows[0] as { f: number; m: number; e: number; a: number };
 const auditFor = async (incidentId: string) =>
   (await admin.query("SELECT type, payload, person_id, actor_kind, trace_id FROM audit_events WHERE type LIKE 'diagnostic.%' AND payload->>'incident_id' = $1", [incidentId])).rows as Array<{ type: string; payload: Record<string, unknown>; person_id: string; actor_kind: string; trace_id: string | null }>;
@@ -453,24 +456,119 @@ describe("E: en feil som gjentar seg stopper verken køen eller resten av kjøri
     expect(await repaired()).toEqual([broken, whole]);
   });
 
-  it("en feil i selve etterkoblingen (her: manglende leserett) ruller ikke tilbake bunken", async () => {
+  it("et oppslag i etterkoblingen som feiler (her: manglende leserett) stopper bare sin egen kanttype, og ruller ikke tilbake bunken", async () => {
+    for (const [table, blocked, other, job] of [["infra_recovery_actions", "retry_of", "repaired_by", "job-read-a"], ["incident_repair_tasks", "repaired_by", "retry_of", "job-read-b"]] as const) {
+      await project();
+      const linked = await open(A, fact("scheduler", job));
+      await project();
+      await repairTask(linked, `task-${randomUUID()}`);
+      await recovery(linked, await execution(A, "infra.coolify", "restart_service", "FAILED"));
+      const fresh = await open(A, fact("scheduler", `${job}-fresh`));
+      const kinds = async () => (await edgesOf(linked)).map((e) => e.kind);
+      const lines: string[] = [];
+      await admin.query(`REVOKE SELECT ON ${table} FROM jarvis_app`);
+      try {
+        const r = await runDiagnosticProjection({ pool: app, log: (l) => lines.push(l) }, { tenantId: A, spaceId: "business", limit: 100 });
+        expect(r, blocked).toMatchObject({ matched: 1, edges: 1, failed: 0 });
+        expect(await matchOf(fresh)).toBeDefined();
+        expect(await kinds()).toEqual([other]);
+        expect(lines.map((l) => JSON.parse(l))).toEqual([{ msg: "diagnostic_linking_failed", failed: 1, error: "error", code: "42501" }]);
+      } finally {
+        await admin.query(`GRANT SELECT ON ${table} TO jarvis_app`);
+      }
+      expect((await project()).edges).toBe(1);
+      expect(await kinds()).toEqual(["repaired_by", "retry_of"]);
+    }
+  });
+
+  it("feiler revisjonssporet i etterkoblingen, rulles rundens etterlenkede kanter tilbake (ingen kant uten spor), men ikke bunken", async () => {
     await project();
-    const linked = await open(A, fact("scheduler", "job-link-read"));
+    const linked = await open(A, fact("scheduler", "job-link-audit"));
     await project();
-    const task = await repairTask(linked, `task-${randomUUID()}`);
-    const fresh = await open(A, fact("scheduler", "job-link-read-fresh"));
+    await repairTask(linked, `task-${randomUUID()}`);
+    const fresh = await open(A, fact("scheduler", "job-link-audit-fresh"));
+    const fail = await failingInsert("audit_events", "NEW.type = 'diagnostic.edges_linked'");
     const lines: string[] = [];
-    await admin.query("REVOKE SELECT ON infra_recovery_actions FROM jarvis_app");
     try {
       const r = await runDiagnosticProjection({ pool: app, log: (l) => lines.push(l) }, { tenantId: A, spaceId: "business", limit: 100 });
-      expect(r).toEqual({ examined: 1, matched: 1, insufficient: 0, edges: 0, failed: 0 });
+      expect(r).toMatchObject({ matched: 1, edges: 0, failed: 0 });
       expect(await matchOf(fresh)).toBeDefined();
-      expect(lines.map((l) => JSON.parse(l))).toEqual([{ msg: "diagnostic_linking_failed", failed: 1, error: "error", code: "42501" }]);
+      expect(await edgesOf(linked)).toEqual([]);
+      expect(lines.map((l) => JSON.parse(l))).toEqual([{ msg: "diagnostic_linking_failed", failed: 1, error: "error", code: "P0001" }]);
     } finally {
-      await admin.query("GRANT SELECT ON infra_recovery_actions TO jarvis_app");
+      await fail.drop();
     }
     expect((await project()).edges).toBe(1);
-    expect((await edgesOf(linked)).map((e) => e.to_ref)).toEqual([task]);
+  });
+
+  it("en eldre hendelse som indekseres ETTER den nyere (holdt tilbake, eller sist i samme bunke) får likevel recurred_as til den", async () => {
+    for (const sameBatch of [false, true]) {
+      await project();
+      let time = 1_000_000;
+      const holdback = createFailureHoldback({ holdMs: 600_000, now: () => time });
+      const run = () => runDiagnosticProjection({ pool: app, log: () => undefined, holdback }, { tenantId: A, spaceId: "business", limit: 100 });
+      const again = async () => open(A, fact("infra_execution", await execution(A, "docker", "restart_container", "FAILED", "docker", sameBatch ? "late-batch" : "late-held")));
+      const older = await again();
+      const fail = await failingInsert("incident_fingerprint_matches", `NEW.incident_id = '${older}'`);
+      try {
+        expect(await run()).toMatchObject({ examined: 1, failed: 1 });
+      } finally {
+        await fail.drop();
+      }
+      await resolve(A, older);
+      const newer = await again();
+      if (!sameBatch) {
+        expect(await run()).toMatchObject({ examined: 1, matched: 1 });
+        expect(await recurredTo(older)).toEqual([]);
+      }
+      time += 600_000;
+      expect(await run()).toMatchObject({ examined: sameBatch ? 2 : 1, failed: 0 });
+      expect(await recurredTo(older), String(sameBatch)).toEqual([newer]);
+    }
+  });
+
+  it("den sene kanten går kun fra en LØST hendelse, og til den NÆRMESTE som ble åpnet etter at den ble løst", async () => {
+    await project();
+    let time = 1_000_000;
+    const holdback = createFailureHoldback({ holdMs: 600_000, now: () => time });
+    const run = () => runDiagnosticProjection({ pool: app, log: () => undefined, holdback }, { tenantId: A, spaceId: "business", limit: 100 });
+    const again = async (target: string) => open(A, fact("infra_execution", await execution(A, "docker", "restart_container", "FAILED", "docker", target)));
+    const older = await again("late-nearest");
+    const unresolved = await again("late-unresolved");
+    const fail = await failingInsert("incident_fingerprint_matches", `NEW.incident_id IN ('${older}', '${unresolved}')`);
+    try {
+      expect(await run()).toMatchObject({ examined: 2, failed: 2 });
+    } finally {
+      await fail.drop();
+    }
+    await again("late-nearest"); // åpnet mens `older` ennå var åpen: ikke en gjentakelse etter løsningen
+    await resolve(A, older);
+    const nearest = await again("late-nearest");
+    await again("late-nearest");
+    await again("late-unresolved");
+    expect(await run()).toMatchObject({ examined: 4, matched: 4 });
+    time += 600_000;
+    expect(await run()).toMatchObject({ examined: 2, matched: 2 });
+    expect(await recurredTo(older)).toEqual([nearest]);
+    expect(await recurredTo(unresolved)).toEqual([]);
+  });
+
+  it("en tapt forbindelse midt i en hendelse: den som var i arbeid holdes tilbake straks, også når tilbakerullingen feiler", async () => {
+    await project();
+    const holdback = createFailureHoldback({ holdMs: 600_000 });
+    const run = () => runDiagnosticProjection({ pool: app, log: () => undefined, holdback }, { tenantId: A, spaceId: "business", limit: 100 });
+    const id = await open(A, fact("scheduler", "job-lost-connection"));
+    await admin.query(
+      `CREATE FUNCTION dx3a_test_kill() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); PERFORM pg_sleep(0.2); RETURN NEW; END $$;
+       CREATE TRIGGER dx3a_test_kill BEFORE INSERT ON incident_fingerprint_matches FOR EACH ROW EXECUTE FUNCTION dx3a_test_kill();`
+    );
+    try {
+      await expect(run()).rejects.toThrow();
+    } finally {
+      await admin.query("DROP TRIGGER dx3a_test_kill ON incident_fingerprint_matches; DROP FUNCTION dx3a_test_kill();");
+    }
+    expect(holdback.held()).toEqual([id]);
+    expect(await run()).toMatchObject({ examined: 0 });
   });
 
   it("etterkoblingen: allerede lenkede og utrygge referanser fyller aldri bunken (grense 1)", async () => {
@@ -515,17 +613,22 @@ describe("F: mål, hendelsestid, eldste bevis og signaturversjon", () => {
   });
 
   it("first_seen_at og last_seen_at er hendelsens tid (incidents.opened_at), uansett hvilken rekkefølge hendelsene vurderes i", async () => {
-    const openedAt = async (day: string) => {
+    // Mikrosekunder: verdiene skal være EKSAKT `incidents.opened_at` (en avkorting til dag, sekund eller millisekund feiler).
+    const march = "2026-03-01 12:34:56.123456+00", january = "2026-01-01 23:59:59.999999+00", may = "2026-05-01 00:00:00.000001+00", february = "2026-02-01 08:07:06.543219+00";
+    const openedAt = async (moment: string) => {
       const id = await open(A, fact("infra_execution", await execution(A, "docker", "stop_container", "FAILED", "docker", "event-time")));
-      await admin.query("UPDATE incidents SET opened_at = $2 WHERE incident_id = $1", [id, `${day}T12:00:00Z`]);
+      await admin.query("UPDATE incidents SET opened_at = $2 WHERE incident_id = $1", [id, moment]);
       await project();
-      const r = (await admin.query("SELECT first_seen_at, last_seen_at, occurrence_count FROM fault_fingerprints WHERE fingerprint_id = $1", [(await matchOf(id))!.fingerprint_id])).rows[0] as { first_seen_at: Date; last_seen_at: Date; occurrence_count: number };
-      return [r.first_seen_at.toISOString().slice(0, 10), r.last_seen_at.toISOString().slice(0, 10), r.occurrence_count];
+      const r = (await admin.query(
+        "SELECT f.first_seen_at = $2::timestamptz AS first_march, f.first_seen_at = $3::timestamptz AS first_january, f.last_seen_at = $2::timestamptz AS last_march, f.last_seen_at = $4::timestamptz AS last_may, f.occurrence_count AS n FROM fault_fingerprints f WHERE f.fingerprint_id = $1",
+        [(await matchOf(id))!.fingerprint_id, march, january, may]
+      )).rows[0] as { first_march: boolean; first_january: boolean; last_march: boolean; last_may: boolean; n: number };
+      return r;
     };
-    expect(await openedAt("2026-03-01")).toEqual(["2026-03-01", "2026-03-01", 1]);
-    expect(await openedAt("2026-01-01")).toEqual(["2026-01-01", "2026-03-01", 2]);
-    expect(await openedAt("2026-05-01")).toEqual(["2026-01-01", "2026-05-01", 3]);
-    expect(await openedAt("2026-02-01")).toEqual(["2026-01-01", "2026-05-01", 4]);
+    expect(await openedAt(march)).toEqual({ first_march: true, first_january: false, last_march: true, last_may: false, n: 1 });
+    expect(await openedAt(january)).toEqual({ first_march: false, first_january: true, last_march: true, last_may: false, n: 2 });
+    expect(await openedAt(may)).toEqual({ first_march: false, first_january: true, last_march: false, last_may: true, n: 3 });
+    expect(await openedAt(february)).toEqual({ first_march: false, first_january: true, last_march: false, last_may: true, n: 4 });
   });
 
   it("eldste bevis gjelder: utrullingskonteksten tas fra det eldste utrullingsbeviset, og deployed_after regnes fra det eldste beviset uansett type", async () => {

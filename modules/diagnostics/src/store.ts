@@ -37,7 +37,10 @@ export interface FailedIncidents {
   due: readonly string[];
 }
 
-/** Hendelser uten treffrad for signaturversjonen, eldste først (så et gjentak alltid vurderes ETTER den forrige). */
+/**
+ * Hendelser uten treffrad for signaturversjonen, eldste først. Tilbakeholdte og nylig frigitte hendelser bryter rekkefølgen, så en eldre hendelse kan bli vurdert etter en nyere
+ * (derfor slår prosjektoren også opp den NESTE, se `findNextAfterResolved`).
+ */
 export async function listUnmatchedIncidents(
   client: pg.PoolClient,
   scope: ProjectionScope,
@@ -162,6 +165,24 @@ export async function findPreviousResolved(client: pg.PoolClient, scope: Project
       WHERE m.tenant_id = $1 AND m.fingerprint_id = $2 AND m.incident_id <> $3 AND p.memory_space_id = $4
         AND p.status = 'resolved' AND p.resolved_at IS NOT NULL AND p.resolved_at <= n.opened_at
       ORDER BY p.resolved_at DESC, p.incident_id DESC
+      LIMIT 1`,
+    [scope.tenantId, fingerprintId, currentId, scope.spaceId]
+  );
+  return rows[0]?.incident_id ?? null;
+}
+
+/**
+ * Nærmeste NYERE hendelse på samme avtrykk, åpnet etter at `currentId` var løst. Trengs når den eldre indekseres sist (den feilet og ventet): da fant den nyere ingen forrige da den fikk treff.
+ */
+export async function findNextAfterResolved(client: pg.PoolClient, scope: ProjectionScope, fingerprintId: string, currentId: string): Promise<string | null> {
+  const { rows } = await client.query<{ incident_id: string }>(
+    `SELECT n.incident_id
+       FROM incident_fingerprint_matches m
+       JOIN incidents n ON n.tenant_id = m.tenant_id AND n.incident_id = m.incident_id
+       JOIN incidents p ON p.tenant_id = m.tenant_id AND p.incident_id = $3
+      WHERE m.tenant_id = $1 AND m.fingerprint_id = $2 AND m.incident_id <> $3 AND n.memory_space_id = $4
+        AND p.status = 'resolved' AND p.resolved_at IS NOT NULL AND p.resolved_at <= n.opened_at
+      ORDER BY n.opened_at, n.incident_id
       LIMIT 1`,
     [scope.tenantId, fingerprintId, currentId, scope.spaceId]
   );

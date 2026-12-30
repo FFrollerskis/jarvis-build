@@ -1,6 +1,7 @@
 /**
  * WP-DX3a: tilbakeholdstid for hendelser som nettopp feilet, KUN i minnet. Uten den ville en hendelse som alltid feiler eie hodet av køen (eldste først) og kunne sulte ut alle nyere.
  * Den utelates i `holdMs`, prøves igjen etterpå (etter alle andre), og en omstart glemmer alt. Antall oppføringer er avgrenset: den eldste feilen glemmes først.
+ * ALLE feil gir samme tilbakehold, også forbigående (vranglås, tidsavbrudd, tapt forbindelse): SQLSTATE brukes kun i loggen.
  */
 export interface FailureHoldback {
   /** Id-er som holdes tilbake NÅ. */

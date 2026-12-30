@@ -30,6 +30,7 @@ samme tiltak på ulike mål gir ulike avtrykk. `first_seen_at`/`last_seen_at` er
 | Flere tenanter | `DEFERRED` | kun eier-tenanten i `business`-rommet, samme som produsentene |
 | `causal_parent`, `triggered_by` | `PARTIAL` | finnes i vokabularet, utledes ikke (krever årsaks-id-er) |
 | Feilkode i avtrykket | `PARTIAL` | ingen produsent stempler en registrert feilkode ennå; feltet er tomt |
+| Tilbakehold for etterlenkede kanter | `PARTIAL` | kun hendelser har tilbakeholdstid. En `repaired_by`-/`retry_of`-kant som ALLTID feiler prøves hver runde, og nok slike eldste kanter (minst en hel bunke) kan sulte nyere kanter av samme type. Ingen kjent vei til en slik feil (oppslagene filtrerer etter databasens grenser) |
 | `deployed_after` | `PARTIAL` | utledes kun for utrullingshendelser (andre kilder har intet repo) og peker på nyeste utrulling av repoet før det eldste beviset. Det kan være den FEILEDE utrullingen selv (avhengig av tidspresisjonen). Kanten er derfor IKKE en mistenkt årsak, og DX3b skal ikke bruke den som det |
 
 ## 3. Aktivering
@@ -39,14 +40,18 @@ samme tiltak på ulike mål gir ulike avtrykk. `first_seen_at`/`last_seen_at` er
    (1-500, standard 50). En ugyldig verdi med flagget PÅ stopper oppstarten (`jarvis-api startup_failed` med variabelnavnet).
 3. Start api på nytt. Uten hendelser (produsentene AV og ingen manuelle hendelser) er det ingenting å indeksere.
 4. Kontroller: loggen har `{"msg":"diagnostic_index_run",...}` (kun tall) når noe skjedde; en rolig runde er stille. `diagnostic_index_error` (feilklasse og eventuell SQLSTATE, aldri meldingen) betyr at
-   runden feilet og prøves igjen neste intervall. `diagnostic_projection_failed` (hendelses-id, feilklasse og SQLSTATE) betyr at én hendelse ble hoppet over: den holdes tilbake i 10 minutter (kun i minnet,
-   en omstart prøver den straks) og prøves så igjen etter de andre, så en vedvarende feil ikke stopper køen. `diagnostic_linking_failed` (antall, feilklasse og SQLSTATE) betyr at etterlenking av
-   `repaired_by`/`retry_of` feilet; treffene og de andre kantene står, og den prøves igjen neste runde. Revisjonsspor: `diagnostic.*` i `audit_events` (kun id-er).
+   runden feilet og prøves igjen neste intervall. `diagnostic_projection_failed` (hendelses-id, feilklasse og SQLSTATE) betyr at én hendelse ble hoppet over. ALLE feil behandles likt, også forbigående
+   (vranglås, tidsavbrudd, tapt forbindelse): hendelsen som var i arbeid holdes tilbake i 10 minutter (kun i minnet, en omstart prøver den straks) og prøves så igjen etter de andre. SQLSTATE bare logges
+   og styrer ingenting. `diagnostic_linking_failed` (antall feil, og feilklasse/SQLSTATE for den første) betyr at noe i etterlenkingen av `repaired_by`/`retry_of` feilet: et oppslag som feiler stopper bare
+   sin kanttype, en kant som feiler bare seg selv, og feiler revisjonssporet, rulles rundens etterlenkede kanter tilbake. Treffene står uansett, og det prøves igjen neste runde.
+   Revisjonsspor: `diagnostic.*` i `audit_events` (kun id-er).
 
 ## 4. Slik leses resultatet
 
 - Samme avtrykk betyr «samme sted og samme slags svikt», ikke «samme årsak».
 - En kant er en korrelasjon eller en fremmednøkkel-referanse, aldri bevis for årsak.
+- `recurred_as` går fra en LØST hendelse til en nyere med samme avtrykk, og lages også når den eldre indekseres sist (etter en feil). Da kan den nyere ha MER ENN ÉN innkommende kant (for eksempel X→B
+  i tillegg til A→B, fordi B ble indeksert mens A ventet, og fant X). Kanter slettes ikke (append-only), så X→B blir stående.
 - En hendelse som gjenåpnes innen incident-domenets 24-timers vindu er samme hendelse: avtrykkstelleren øker kun for NYE hendelser.
 - En manuell hendelse uten `dedupe_key` gir `insufficient_features` med hensikt.
 - Treffraden skrives én gang per signaturversjon, og `deployed_after` utledes bare da: en utrulling som registreres ETTER at hendelsen er vurdert gir ingen kant. `repaired_by` og `retry_of` ettersamles.
