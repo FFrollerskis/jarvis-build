@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.1",
+    "version": "0.2.0",
     "schema_version": "1.0.0",
     "files": [
       "apps/api/src/golden-suite-runner.ts",
@@ -23,8 +23,8 @@
       "modules/eval-lab/src/schemas.ts",
       "modules/self-modification/src/evolution/evals.ts"
     ],
-    "fingerprint": "sha256:d1b28d1c083d404036324bea3a6b1844f2069bdf94c0808b3d800b6fb1db78b0",
-    "changed_at": "2026-12-30T17:31:50.153Z"
+    "fingerprint": "sha256:eded532094146c9610df122b1ba1bf5d466a41c22328bec52b7886fdceac9b3c",
+    "changed_at": "2026-12-30T23:48:34.699Z"
   },
   "code_paths": [
     "apps/api/src/eval-lab-wiring.ts",
@@ -119,6 +119,7 @@
   "pending_work": [],
   "notes": [
     "JARVIS_CANONICAL (D-64): oppgavene, resultatene, etikettene, sammenligningene og kostnadstaket eies av Jarvis; modellene nås kun gjennom ModelGateway og ingen ekstern eval-plattform brukes.",
-    "Kun modell-subjektet kjøres i dag; kolonnen subject_kind reserverer prompt, ekspert og endring for senere pakker i SAMME lab."
+    "Kun modell-subjektet kjøres i dag; kolonnen subject_kind reserverer prompt, ekspert og endring for senere pakker i SAMME lab.",
+    "0.2.0: open_comparison nekter en ufullstendig kjøring (ny feilkode run_incomplete) uten accept_incomplete: true; svaret har incomplete_runs, og dommens sammendrag har tellefelt for kandidatens feil og uvurderte svar utenfor sammenligningen."
   ]
 }
