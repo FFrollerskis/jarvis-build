@@ -379,10 +379,8 @@ describe("C: porten mot databasen (runtime-rollen)", () => {
     expect(would.map((r) => [r.decision, r.person_id, r.reason, r.action])).toEqual([["would_deny", "system", "provider_terms_not_approved", "model_gateway"]]);
     expect(hard.map((r) => [r.decision, r.person_id, r.reason, r.action])).toEqual([["deny", "p-1", "provider_terms_not_approved", "model_gateway"]]);
     expect(would[0]!.payload).toEqual({ provider_id: "hermes", service: "llm", data_class: "S2", locality: "external", purpose: "CHAT" });
-    expect(log).toEqual([
-      "[jarvis] ai_egress.would_deny surface=model_gateway provider=hermes service=llm class=S2 reason=provider_terms_not_approved",
-      "[jarvis] ai_egress.denied surface=model_gateway provider=hermes service=llm class=S2 reason=provider_terms_not_approved"
-    ]);
+    // Hver linje er én strukturert JSON-post med kun koder og id-er (SYSFIX1).
+    expect(log.map((line) => JSON.parse(line) as unknown)).toEqual(["ai_egress.would_deny", "ai_egress.denied"].map((msg) => ({ msg, surface: "model_gateway", provider: "hermes", service: "llm", data_class: "S2", reason: "provider_terms_not_approved" })));
     // Tillatt = verken revisjon eller logg.
     const before = log.length;
     // (openai/llm er deaktivert av en tidligere test i fila; anthropic godkjennes her.)
@@ -415,7 +413,7 @@ describe("C: porten mot databasen (runtime-rollen)", () => {
     const log: string[] = [];
     const g = new AiEgressGate({ mode: "enforce", reader: reader(), audit: { record: async () => { throw new Error("boom"); } }, log: (l) => void log.push(l) });
     expect((await g.authorize(llm(t, "hermes"), { tenant_id: t }, { surface: "model_gateway" })).block).toBe(true);
-    expect(log.at(-1)).toBe("[jarvis] ai_egress_audit_failed surface=model_gateway provider=hermes");
+    expect(JSON.parse(log.at(-1)!)).toEqual({ msg: "ai_egress_audit_failed", surface: "model_gateway", provider: "hermes" });
     expect(log.join(" ")).not.toContain("boom");
     const thrower = new AiEgressGate({ mode: "enforce", reader: reader(), audit: { record: () => { throw new Error("boom"); } }, log: (l) => void log.push(l) });
     expect((await thrower.authorize(llm(t, "hermes"), { tenant_id: t }, { surface: "model_gateway" })).block).toBe(true);
@@ -505,7 +503,7 @@ describe("D: porten holder aldri noen ventende lenge", () => {
       expect(denied.value).toMatchObject({ block: true, reason: "provider_terms_not_approved" });
       expect(denied.ms).toBeLessThan(2_800);
       await new Promise((r) => setTimeout(r, AI_EGRESS_AUDIT_DB_TIMEOUT_MS + 500));
-      expect(log.at(-1)).toBe("[jarvis] ai_egress_audit_failed surface=model_gateway provider=hermes");
+      expect(JSON.parse(log.at(-1)!)).toEqual({ msg: "ai_egress_audit_failed", surface: "model_gateway", provider: "hermes" });
       const waiting = await kit.db.admin.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'");
       expect(waiting.rows[0]?.n).toBe(0);
       expect(await kit.auditRows(t, "ai_egress.denied")).toEqual([]);

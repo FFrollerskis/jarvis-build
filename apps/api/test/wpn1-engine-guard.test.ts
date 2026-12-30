@@ -294,16 +294,16 @@ describe("B: hvert lagringssted merkes riktig", () => {
     expect(locked.marks).toBe(1);
     expect(savedAssistant(locked)[0]!.restricted).toBe(true);
     expect(locked.delegate[0]!.cloud_allowed).toBe(false);
-    const clean = await run({ text: "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", prior: HISTORIES["clean"]! });
+    const clean = await run({ text: "hent åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", prior: HISTORIES["clean"]! });
     expect(clean.marks).toBe(0);
     expect(clean.delegate[0]!.cloud_allowed).toBe(true);
-    const variant = await run({ text: "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", prior: HISTORIES["fin_recent"]! });
+    const variant = await run({ text: "hent åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", prior: HISTORIES["fin_recent"]! });
     expect(variant.delegate[0]!.cloud_allowed).toBe(true);
     expect(variant.marks).toBe(0);
-    const afterMarked = await run({ text: "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", prior: HISTORIES["restricted_neutral_recent"]! });
+    const afterMarked = await run({ text: "hent åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen", prior: HISTORIES["restricted_neutral_recent"]! });
     expect(afterMarked.delegate[0]!.cloud_allowed).toBe(true); // merkede rader holdes utenfor skyvarianten også for jobben
     expect(afterMarked.marks).toBe(0);
-    const override = await run({ text: "list åpne PR-er i bakgrunnen, bruk kun lokale modeller", prior: HISTORIES["clean"]! });
+    const override = await run({ text: "hent åpne PR-er i bakgrunnen, bruk kun lokale modeller", prior: HISTORIES["clean"]! });
     expect(override.delegate[0]!.cloud_allowed).toBe(false);
     expect(override.marks).toBe(0); // et eier-valg om lokal modell er ikke en sensitivitetslås
   });

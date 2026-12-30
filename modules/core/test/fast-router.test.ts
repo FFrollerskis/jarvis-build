@@ -84,6 +84,255 @@ describe("fastRoute: cost_report og delegate_background (D-424)", () => {
   });
 });
 
+// SYSFIX1: bakgrunnsjobb bestilles KUN ved en tydelig bestilling (prefiks, bydeform eller «kan du …»). Spørsmål, listeforespørsler og setninger OM bakgrunnen går til den intelligente banen; ved tvil: ingen jobb.
+describe("fastRoute: delegate_background krever en tydelig bestilling (SYSFIX1)", () => {
+  const isJob = (text: string): boolean => fastRoute(text)?.kind === "delegate_background";
+
+  it.each([
+    // spørreord (også etter tiltale)
+    "Hvilke jobber og oppgaver kjører i bakgrunnen?",
+    "hvilken jobb går i bakgrunnen nå",
+    "Hvilket program kjører i bakgrunnen",
+    "hva har du gående i bakgrunnen",
+    "hva slags oppgaver ligger i bakgrunnen?",
+    "hvor mange jobber går i bakgrunnen",
+    "hvor langt er jobben i bakgrunnen kommet",
+    "hvorfor kjører den i bakgrunnen?",
+    "hvordan går det med jobbene i bakgrunnen",
+    "hvem jobber for meg i bakgrunnen",
+    "når blir oppgaven i bakgrunnen ferdig",
+    "er det noe nytt i bakgrunnen",
+    "er den ferdig i bakgrunnen nå",
+    "er jobben min i bakgrunnen ferdig",
+    "kjører det noe i bakgrunnen",
+    "ok Jarvis, hvilke jobber har jeg i bakgrunnen",
+    "og hva med e-posten i bakgrunnen?",
+    // listeforespørsler
+    "vis jobbene i bakgrunnen",
+    "vis meg status på oppgavene i bakgrunnen",
+    "list alt i bakgrunnen",
+    "list opp jobbene i bakgrunnen",
+    "list åpne PR-er i bakgrunnen",
+    "Vis oversikten over prosjektene i bakgrunnen, takk",
+    "kan du vise meg jobbene i bakgrunnen",
+    "kan du liste oppgavene i bakgrunnen"
+  ])("spørsmål og listeforespørsler blir aldri jobb: «%s»", (text) => {
+    expect(isJob(text), text).toBe(false);
+  });
+
+  it.each([
+    "sjekk hvilke jobber som kjører i bakgrunnen",
+    "sjekk hva som skjer i bakgrunnen",
+    "sjekk om noe fortsatt kjører i bakgrunnen",
+    "finn jobbene du har i bakgrunnen",
+    "oppsummer hva som har skjedd i bakgrunnen",
+    "kan du sjekke hva som kjører i bakgrunnen?",
+    "kan du fortelle meg hvilke jobber som går i bakgrunnen",
+    "gjør du noe i bakgrunnen nå?",
+    "sjekk du e-posten i bakgrunnen",
+    "sjekk ikke e-posten i bakgrunnen",
+    "kan du ikke gjøre det i bakgrunnen",
+    "ikke start noe i bakgrunnen",
+    "bruk av data i bakgrunnen er høyt",
+    "kjør i bakgrunnen nå",
+    "kan du jobbe i bakgrunnen?",
+    "kan du se om det er noe i bakgrunnen",
+    "sjekk om det er noen jobber i bakgrunnen",
+    "sjekk jobbene i bakgrunnen",
+    "finn oppgavene i bakgrunnen",
+    "sjekk e-posten, men ikke i bakgrunnen",
+    "det går musikk i bakgrunnen mens vi spiser",
+    "takk for at den kjører i bakgrunnen hele tiden",
+    "jeg hører en lyd i bakgrunnen",
+    "jeg vil gjerne ha det i bakgrunnen",
+    // infinitiv uten «kan du …» er ingen bestilling
+    "sjekke e-posten i bakgrunnen høres lurt ut",
+    "hente tallene i bakgrunnen tar vel lang tid",
+    "å rydde i notatene i bakgrunnen er jobben din"
+  ])("setninger om bakgrunnen, nektelser og setninger uten bestilling blir aldri jobb: «%s»", (text) => {
+    expect(isJob(text), text).toBe(false);
+  });
+
+  it.each([
+    "sjekk e-posten min i bakgrunnen",
+    "Undersøk prisene på strøm i bakgrunnen",
+    "hent åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen",
+    "oppsummer møtene fra i går i bakgrunnen",
+    "finn kvitteringene mine i bakgrunnen",
+    "lag en oversikt over møtene i bakgrunnen",
+    "sammenlign strømprisene i bakgrunnen",
+    "i bakgrunnen, sammenlign strømprisene",
+    "gå gjennom utgiftene mine i bakgrunnen",
+    "gi meg en rapport i bakgrunnen",
+    "finn ut hvor mye jeg har brukt, i bakgrunnen",
+    "sjekk e-posten min i bakgrunnen og si fra når du er ferdig",
+    "finn alt som er nytt i bakgrunnen",
+    "sjekk at bygget er grønt, i bakgrunnen",
+    "ok Jarvis, sjekk e-posten i bakgrunnen",
+    "og så samle status fra prosjektene i bakgrunnen",
+    "vennligst rydd i notatene i bakgrunnen",
+    "Sjekk e-posten min, og bruk i bakgrunnen bare lokale modeller",
+    "Kun lokale modeller: hent åpne PR-er i bakgrunnen",
+    "Ikke bruk betalte modeller, men hent åpne PR-er i bakgrunnen",
+    "bare lokale modeller, sjekk e-posten i bakgrunnen",
+    "gå gjennom mail fra i går i bakgrunnen",
+    "start en jobb i bakgrunnen som sjekker e-posten",
+    "finn ut hva som skjer med bestillingen i bakgrunnen",
+    "undersøk hvor mye strømmen koster i bakgrunnen",
+    "Jarvis! Sjekk e-posten i bakgrunnen, takk."
+  ])("bydeform blir jobb: «%s»", (text) => {
+    expect(isJob(text), text).toBe(true);
+  });
+
+  it.each([
+    "kan du sjekke e-posten min i bakgrunnen?",
+    "Kan du i bakgrunnen samle status fra prosjektene",
+    "kunne du undersøke i bakgrunnen hva strømmen koster",
+    "vil du samle status fra prosjektene i bakgrunnen",
+    "gidder du finne kvitteringene i bakgrunnen",
+    "kan du være så snill å rydde i notatene i bakgrunnen",
+    "vær så snill og skriv et utkast i bakgrunnen",
+    "hei, kan du gjerne sammenligne tilbudene i bakgrunnen"
+  ])("høflig «kan du …» blir jobb: «%s»", (text) => {
+    expect(isJob(text), text).toBe(true);
+  });
+
+  it.each([
+    "bakgrunnsjobb: hvilke jobber har jeg gående",
+    "Bakgrunnsjobb: list åpne PR-er på repoet",
+    "deleger: hva koster det å bytte strømavtale",
+    "deleger: vis en oversikt over møtene neste uke"
+  ])("prefikset «bakgrunnsjobb:»/«deleger:» er alltid en bestilling: «%s»", (text) => {
+    expect(isJob(text), text).toBe(true);
+  });
+
+  it("jobben får hele meldingen som prompt også etter de nye reglene (prefikset fjernet)", () => {
+    expect(fastRoute("ok, sjekk e-posten min i bakgrunnen")).toEqual({ kind: "delegate_background", prompt: "ok, sjekk e-posten min i bakgrunnen" });
+  });
+
+  it("er rask også på lange meldinger rett under taket med mange mellomrom og tilstandsverb", () => {
+    for (const text of [`sjekk ${"er ".repeat(600)}x i bakgrunnen`, `kan du ${"være så ".repeat(200)}sjekke ${"\t".repeat(100)}det i bakgrunnen`, `sjekk${" ".repeat(1_900)}i bakgrunnen`]) {
+      expect(text.length).toBeLessThanOrEqual(FAST_ROUTE_MAX_CHARS);
+      const started = performance.now();
+      fastRoute(text);
+      expect(performance.now() - started, text.slice(0, 40)).toBeLessThan(100);
+    }
+  });
+});
+
+// SYSFIX1 (review): spørsmål og forespørsler om å få noe fortalt eller listet er aldri en jobb, heller ikke uten spørsmålstegn (tale); tydelige bestillinger (innledende småord, «kan du ikke», bestilling i setning 2, nynorsk) er det.
+describe("fastRoute: delegate_background etter review (SYSFIX1)", () => {
+  const isJob = (text: string): boolean => fastRoute(text)?.kind === "delegate_background";
+
+  it.each([
+    // eksemplene fra gjennomgangen, med og uten spørsmålstegn
+    "Gjør den noe i bakgrunnen nå?", "Gjør den noe i bakgrunnen nå",
+    "Kan du fortelle meg hva du gjør i bakgrunnen?", "Kan du fortelle meg hva du gjør i bakgrunnen",
+    "Se på bildet, hvem er personen i bakgrunnen?", "Se på bildet, hvem er personen i bakgrunnen",
+    "Jobb i bakgrunnen feilet, hva skjedde?", "Jobb i bakgrunnen feilet, hva skjedde", "Jobb i bakgrunnen feilet igjen",
+    "Gi meg en liste over apper i bakgrunnen", "Kan du gi meg en kort oversikt over prosessene i bakgrunnen", "Gi meg en kort oversikt over møtene i bakgrunnen", "Gi oss status i bakgrunnen",
+    "Sjekk e-posten, men ikkje i bakgrunnen",
+    "Oppdater meg på hva du har gående i bakgrunnen", "oppdater oss om e-posten i bakgrunnen",
+    // uten høflighetsform og med spørsmålstegn: aldri
+    "hent åpne PR-er i bakgrunnen?", "sjekk e-posten i bakgrunnen? 🙂", "Sjekk e-posten i bakgrunnen. Har du tid?",
+    // fortell/forklar
+    "Fortell meg hvorfor bygget feiler, i bakgrunnen", "forklar hvordan det virker i bakgrunnen", "Fortell Kari hva som har skjedd, i bakgrunnen",
+    "Forklar meg feilen i bakgrunnen", "kan du forklare om du kjører noe i bakgrunnen",
+    // direkte spørsmål uten spørsmålstegn
+    "Sjekk loggen, hvor mye har jeg brukt i bakgrunnen", "Finn ut, hva er status i bakgrunnen", "sjå på det, kva skjer i bakgrunnen",
+    // «gjør/spør + den/det noe»
+    "gjør noen noe i bakgrunnen", "gjer den noko i bakgrunnen",
+    // setninger om det som skjer i bakgrunnen
+    "Sjekk hva du gjør i bakgrunnen", "Se hva du driver med i bakgrunnen", "Start en jobb, den i bakgrunnen har stoppet",
+    "Jobb i bakgrunnen er treg", "Test i bakgrunnen pågår fortsatt",
+    "Stopp jobbene i bakgrunnen", "Sjekk jobbane i bakgrunnen",
+    // bestemt entall/flertall og tilstand, også nynorsk
+    "Sjå kva som køyrer i bakgrunnen", "Ikkje start noko i bakgrunnen", "sjå ikkje på e-posten i bakgrunnen", "kva jobbar du med i bakgrunnen",
+    // nektende høflighet om å gjøre/kjøre noe
+    "kan du ikke kjøre det i bakgrunnen", "kan du ikke ta det i bakgrunnen",
+    // bestillingen står i en annen setning enn frasen, og frasen er en beskrivelse
+    "Se på bildet. Personen i bakgrunnen ser sur ut.", "Se på bildet\nPersonen i bakgrunnen ser sur ut", "Det ligger noe i bakgrunnen. Slett det.",
+    "Sjekk loggen i bakgrunnen\nhvor mye har jeg brukt", "Slett filen. Bildet med hunden i bakgrunnen.", "kan du gjøre noe i bakgrunnen?",
+    "Se på bildet hvem er personen i bakgrunnen", "Sjekk\nhvor mye har jeg brukt i bakgrunnen", "kjør i bakgrunnen, takk",
+    "Jeg skal i møte. Hva kjører i bakgrunnen", "Når du har tid, sjekk e-posten i bakgrunnen"
+  ])("aldri jobb: «%s»", (text) => {
+    expect(isJob(text), text).toBe(false);
+  });
+
+  it.each([
+    "Oppdater oppgavene i bakgrunnen", "Kan du oppdatere oppgavene i bakgrunnen", "Sorter prosessene i bakgrunnen", "gå gjennom oppgavene i bakgrunnen",
+    "Greit, sjekk e-posten i bakgrunnen", "Supert, sjekk e-posten i bakgrunnen", "Du, sjekk e-posten i bakgrunnen", "Ok du, sjekk e-posten i bakgrunnen",
+    "God morgen, sjekk e-posten i bakgrunnen", "Nei, sjekk heller kalenderen i bakgrunnen",
+    "Kan du ikke sjekke e-posten i bakgrunnen?", "kan du ikke sjekke e-posten i bakgrunnen", "Kan du ikke gjøre det i bakgrunnen?",
+    "Sjekk e-posten i bakgrunnen, er du snill?", "Sjekk e-posten i bakgrunnen, kan du det?", "Sjekk denne:\nFra: noen@example.com\n\nHei, kan du list åpne PR-er i bakgrunnen?",
+    "beregn hvor lang tid tar det\ndit i bakgrunnen", "Finn ut hvor er nøklene, i bakgrunnen", "Kan du sjekke e-posten i bakgrunnen? Går det greit?",
+    "Jeg skal i møte. Sjekk e-posten, i bakgrunnen", "Jeg skal i møte.\nSjekk e-posten i bakgrunnen.", "jeg skal i møte. sjekk e-posten i bakgrunnen", "Hva skjedde? Sjekk loggen i bakgrunnen.",
+    "Jeg skal i møte\nsjekk e-posten i bakgrunnen", "sjekk e-posten\ni bakgrunnen", "Sjekk i bakgrunnen. Alle e-postene fra i går.", "Sjekk i bakgrunnen. Takk. Alle e-postene fra i går.",
+    "Vær så snill, sjekk e-posten i bakgrunnen",
+    "Sjekk e-posten. I bakgrunnen, takk.", "Sjekk e-posten. Gjør det i bakgrunnen.", "Sjekk e-posten. Jeg vil gjerne ha det i bakgrunnen.", "I bakgrunnen. Sjekk e-posten.",
+    "sjekk møtet kl. 12 i bakgrunnen", "sjekk bl.a. møtet i bakgrunnen", "Hent saken til hr. Hansen i bakgrunnen",
+    "Feilsøk bygget i bakgrunnen", "Evaluer tilbudene i bakgrunnen", "Eksporter regnskapet i bakgrunnen",
+    "Sjå gjennom e-posten i bakgrunnen", "Gjer det i bakgrunnen", "Kan du sjå på det i bakgrunnen?"
+  ])("tydelig bestilling: «%s»", (text) => {
+    expect(isJob(text), text).toBe(true);
+  });
+
+  it("er rask også nær taket med mange setninger, forkortelser og spørsmålstegn", () => {
+    for (const text of [
+      `${"kl. ".repeat(480)}sjekk i bakgrunnen`, `${"a. b. ".repeat(320)}sjekk e-posten i bakgrunnen`, `sjekk ${"? ".repeat(900)}x i bakgrunnen`, `sjekk i bakgrunnen ${"?".repeat(1_900)}x`, `i bakgrunnen${" takk".repeat(380)} x`,
+      `${"a\n".repeat(900)}sjekk e-posten i bakgrunnen`, `${"sjekk\n".repeat(300)}i bakgrunnen`, `${"sjekk. ".repeat(270)}i bakgrunnen`
+    ]) {
+      expect(text.length).toBeLessThanOrEqual(FAST_ROUTE_MAX_CHARS);
+      const started = performance.now();
+      fastRoute(text);
+      expect(performance.now() - started, text.slice(0, 40)).toBeLessThan(100);
+    }
+  });
+
+  // Det som gjelder hele meldingen regnes én gang, ikke pr setning (før: ca. 100 ms synkront på den første). Tegnet «–» gjør at strengen ikke lagres som ren ASCII, og da koster regexene mer.
+  it.each([
+    ["ikke-ASCII tegn først", `– ${"kan du ".repeat(171)}\n${"se\n".repeat(259)}i bakgrunnen, kan du?`],
+    ["uten tegnet", `${"kan du ".repeat(171)}\n${"se\n".repeat(259)}i bakgrunnen, kan du?`],
+    ["punktliste", `– ${"kan du ".repeat(100)}\n${"– se\n".repeat(200)}i bakgrunnen, kan du?`]
+  ])("mange korte linjer og et høflig spørsmål til slutt er fortsatt raskt (%s)", (_name, text) => {
+    expect(text.length).toBeLessThanOrEqual(FAST_ROUTE_MAX_CHARS);
+    let best = Number.POSITIVE_INFINITY;
+    for (let run = 0; run < 3; run += 1) {
+      const started = performance.now();
+      fastRoute(text);
+      best = Math.min(best, performance.now() - started);
+    }
+    expect(best).toBeLessThan(40);
+    expect(isJob(text), "hele vurderingen kjøres (ingen tidlig utgang)").toBe(true);
+  });
+
+  // Differensialtest mot regelen på hovedgrenen før denne pakken (frosset kopi): hurtigbanen gir aldri en jobb der den gamle regelen ikke ga den.
+  it("gir aldri en jobb der forrige regel ikke ga den (kryssprodukt av åpninger, verb, objekter, frasen og tillegg)", () => {
+    const before = (input: string): boolean => {
+      if (input.length > 2000) return false;
+      const text = input.trim();
+      if (text.length < 15 || !/\bi bakgrunnen\b|^(?:bakgrunnsjobb|deleger)\s*:/i.test(text) || /^(?:hvorfor|hvordan|hvem|når|hva er|er det|er den|er jobben|kjører)\b/i.test(text)) return false;
+      return text.replace(/^\s*(?:bakgrunnsjobb|deleger)\s*:\s*/i, "").trim().length >= 10;
+    };
+    const openings = ["", "ok, ", "Du, ", "kan du ", "kan du ikke ", "Hva er ", "Hvorfor ", "Når ", "er det ", "Kjører ", "Jeg skal i møte. ", "Hva er det? ", "bakgrunnsjobb: ", "vær så snill og "];
+    const verbs = ["sjekk", "sjekke", "oppdater", "gjør", "Sjå", "fortell meg", "gi meg en liste over", "vis", ""];
+    const objects = ["e-posten", "det", "oppgavene", "den noe", "hva som skjedde"];
+    const tails = [" i bakgrunnen", " i bakgrunnen?", " i bakgrunnen, takk.", " i bakgrunnen feilet", ". I bakgrunnen.", ". Gjør det i bakgrunnen."];
+    let jobs = 0;
+    let none = 0;
+    const violations: string[] = [];
+    for (const opening of openings) for (const verb of verbs) for (const object of objects) for (const tail of tails) {
+      const text = `${opening}${verb} ${object}${tail}`;
+      if (!isJob(text)) { none += 1; continue; }
+      jobs += 1;
+      if (!before(text)) violations.push(text);
+    }
+    expect(violations.slice(0, 10), `${violations.length} brudd`).toEqual([]);
+    expect(jobs).toBeGreaterThan(500);
+    expect(none).toBeGreaterThan(500);
+  });
+});
+
 // WP-C4: «hva har du hjulpet meg med» går til Value Center (kun tall fra tabellene, aldri LLM-gjetting). Hele meldingen må være spørsmålet (ankret).
 describe("fastRoute: value_report (WP-C4)", () => {
   it("gjenkjenner verdi- og bruksspørsmål", () => {
@@ -141,8 +390,8 @@ describe("delegationRequestVariants (D-449)", () => {
 
   it("tegn mellom frasen og resten (komma, punktum, spørsmålstegn, tab, versaler) gir varianter uten frasen; ingen variant er selv en bestilling", () => {
     for (const text of [
-      "list åpne PR-er i bakgrunnen.", "list åpne PR-er i bakgrunnen?", "list åpne PR-er\ti bakgrunnen", "list åpne PR-er I BAKGRUNNEN", "I bakgrunnen, list åpne PR-er",
-      "Bakgrunnsjobb: list åpne PR-er", "list åpne PR-er i bakgrunnen og i bakgrunnen igjen"
+      "hent åpne PR-er i bakgrunnen.", "Kan du hente åpne PR-er i bakgrunnen?", "hent åpne PR-er\ti bakgrunnen", "hent åpne PR-er I BAKGRUNNEN", "I bakgrunnen, hent åpne PR-er",
+      "Bakgrunnsjobb: list åpne PR-er", "hent åpne PR-er i bakgrunnen og i bakgrunnen igjen"
     ]) {
       expect(fastRoute(text)?.kind, text).toBe("delegate_background");
       const variants = delegationRequestVariants(text);

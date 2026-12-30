@@ -125,6 +125,11 @@ export class EgressDeniedError extends ProviderError {
   }
 }
 
+/** Loggfelt for en leverandørfeil (kun koder, aldri innhold): AI-grensens nei er en EGEN årsak (`egress_denied` og grunnkoden), ikke «ikke konfigurert». */
+export function providerFailureLog(err: ProviderError): { kind: string; reason?: AiEgressDenialReason } {
+  return err instanceof EgressDeniedError ? { kind: "egress_denied", reason: err.egress_reason } : { kind: err.kind };
+}
+
 /** WP-D4 (JARVIS-033): ett mislykket leverandørforsøk (se `CompleteInput.onAttemptFailed`). Kun leverandørnavn og feilklasse - aldri innhold eller feilmelding. */
 export interface AttemptFailure {
   provider: string;

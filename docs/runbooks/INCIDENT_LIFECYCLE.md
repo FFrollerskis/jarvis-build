@@ -68,8 +68,8 @@ JARVIS_INCIDENT_DEPLOY_REFS=main                # api
 JARVIS_INCIDENT_DEPLOY_REPOS=                   # api, tom = ingen polling av GitHub
 ```
 Restart api og worker. Hendelsene lages for eier-tenanten i `business`-rommet (samme rom situasjonssveipet leser) og flyter via den uendrede infra-broen til oppmerksomhetskøen. **NB:** situasjonssveipet leser kun *business-tenanter*.
-**Rom (aktiveringsvilkår):** standard-seed lager kun `personal`, så eieren kan se hendelsene i `/infra/overview`, men får `unknown_memory_space` for et `business`-grant (og dermed ingen `/incidents/*`) før rommet er opprettet:
-`docs/runbooks/WPUI1_OWNER_UI.md` §4 trinn 5 (bevist i systemflyten OP-04).
+**Rom:** standard-seed (`migrate-main.ts`) lager eierens `personal`- og `business`-rom (idempotent, et rom som finnes fra før endres ikke), så eieren får `business`-grant og `/incidents/*` uten driftsinngrep
+(bevist i systemflyten OP-04). Eksisterende installasjoner får rommet neste gang migreringen kjøres.
 
 ## 4. Driftsstatus (klasse A)
 
