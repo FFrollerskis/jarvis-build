@@ -1,0 +1,63 @@
+# WP-JX5a: telefonikjernen mot FALSK leverandør (HF5 JX-5 del a)
+
+**Status: BYGGET OG KOBLET (`WIRED`), `DORMANT`, `NOT VERIFIED` på eierens NAS/host.** Testet mot embedded Postgres og den falske leverandøren. Ingen ekte telefonsamtale kan ringes eller besvares: det finnes ingen ekte leverandøradapter, og den falske nektes i produksjon (`JARVIS_ENV=prod`).
+
+## 1. Hva som er bygget
+
+| Del | Innhold | Status |
+|---|---|---|
+| Pakke | `modules/telephony` (`@jarvis/telephony`): samtaletilstand, hendelseslogg, inngang, utgående kø, eierhandlinger, verktøy, sveip, leverandørport | `WIRED` |
+| Migrasjon | `modules/core/src/db/migrations/223_telephony_call_sessions.sql`: `telephony_numbers`, `telephony_call_sessions`, `telephony_call_session_events` (RLS med tenant- og romgrense, lukket tilstandsmaskin i database-CHECK og utløser, append-only historikk, sletting kun i oppbevarings- eller sletteforløp) | `WIRED` |
+| Inngang | `POST /webhooks/telephony/events`: signaturverifisert (HMAC-SHA256 over tidsstempel og råinnhold, 300 s toleranse, `x-telephony-timestamp` og `x-telephony-signature`), idempotent per hendelses-id | `WIRED` (kun med valgt leverandør) |
+| Eierflate | `POST /telephony/action` (grant, kun eier, step-up for alt unntatt lesing og avbrytelse) og verktøyene `telephony.*` i ToolGateway (kun eier, aldri en modellflate) | `WIRED` |
+| Utgående kø | innleggelse og utsendelse (to faser: `queued`, så `dialing` committes FØR leverandøren kalles); utsendelse er eierens eksplisitte `place_call` (klasse D) | `WIRED` (kun når `comms`-ringing er på) |
+| Sveip | `telephony-sweep`: utløper kø og tilbakeringinger, avgjør avbrutte utsendelser fra journalen, sletter etter oppbevaringsfrist; ringer aldri | `WIRED` |
+| Leverandørport | `TelephonyAdapter` + `FakeTelephonyAdapter` | `FAKE_PROVIDER` |
+
+## 2. Autoritetsmodell (det viktigste)
+
+- **Tenant avgjøres av nummeret som ble RINGT**, aldri av innringeren, innholdet eller en modell. Ukjent eller tilbakekalt nummer: legg på, ingenting lagres.
+- **Innringer-ID kan forfalskes.** Identitetsoppslaget gir kun en konfidens (`unknown`, `uncertain`, `matched`, `owner_corrected`) til eieren og gir ALDRI tilgang til data. Svaret er det samme for kjente og ukjente numre.
+- **Nødregel (deterministisk, ikke prompt):** norske og engelske nødord, nødnumre og uklare rop stopper automatisk dialog; samtalen går til menneske eller nødnummer (113 medisinsk, 110 brann, 112 politi). Jarvis er aldri en nødtjeneste og sier det aldri. Ved svikt i ruting eller lagring får innringeren likevel nødnumrene (logget `telephony_emergency_not_recorded`).
+- **Overflow, overføring og tilbakeringing** er tilstander. Uten overføringsnummer blir det tilbakeringing (ventetid 14 dager).
+- **Utgående:** mottaker, avmelding (STOPP), formål og grunnlag, AI-opplysning først, ringevindu, ratetak og hemmelighetsskann er `comms` sine regler gjennom dens offentlige flate, kontrollert før innleggelse OG igjen før utsendelse. Markedsføring uten bestått, datert reservasjons- og samtykkekontroll (høyst 24 t gammel) stoppes; standardporten svarer «ikke verifisert», så markedsføring er i praksis stengt. Jarvis ringer aldri sine egne numre.
+- **Ett anrop ringes høyst én gang.** Uavklart utfall blir `unknown` og ringes aldri automatisk på nytt; bare et BEVIST usendt forsøk går tilbake til køen.
+- **Nødbremsen** stopper utsendelse (lest før kravet og igjen rett før leverandørkallet), automatisk dialog og overføring; inntak, tilbakeringing og nødnumre virker videre. En ulesbar bryter regnes som på. En samtale som allerede pågår legges ikke på av Jarvis (**DEFERRED**).
+- **Person, rom, tenant og sesjon** står på hver rad og hendelse. Numre, manus og ytringer havner aldri i logger, hendelser eller feilmeldinger (kun hash, maskert hint og lukkede koder); ytringer lagres aldri. Manus og fullt mottakernummer slettes fra raden når samtalen er avsluttet.
+
+## 3. Flagg og miljø
+
+Flagg (alle gjelder api-prosessen): `JARVIS_TELEPHONY` (kun eksakt `on` slår på; alt annet = AV og byte-identisk atferd), `JARVIS_TELEPHONY_PROVIDER` (tom eller `fake`; annen verdi stopper oppstarten; `fake` nektes i produksjon), `JARVIS_TELEPHONY_RETENTION_DAYS` (1-730, standard 90), `JARVIS_TELEPHONY_WEBHOOK_SECRET` (minst 32 tegn, via hemmelighetsporten; mangler eller er kort: 503 `telephony_not_configured`). Utgående krever i tillegg `JARVIS_COMMS_OUTBOUND=on`, kanalen `phone` og `JARVIS_COMMS_CALLS=on`.
+
+## 4. Forutsetning: step-up-bindingen (WP-S1)
+
+`JARVIS_TELEPHONY` er bundet til `JARVIS_STEPUP_CHANNEL_BINDING=enforce` (registeret `STEPUP_BOUND_FLAG_GROUPS`, gruppen `telephony`): uten `enforce` fjernes flagget før oppstarten leser det, ingen rute og ingen verktøy finnes, og årsaken `stepup_binding_not_enforced` vises i `/infra/status`, Telegram-`/status` og oppstartsloggen. Det gamle forbeholdet om en klient-påstått step-up-kanal er lukket av WP-S1 (`docs/runbooks/WPS1_STEPUP_CHANNEL_BINDING.md`). Telefonikjernen er likevel `NOT VERIFIED` på NAS.
+
+## 5. Aktivering (eierens steg; NOT VERIFIED)
+
+1. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST (og bekreft at enheten din har passkey), deretter `JARVIS_TELEPHONY=on` i NAS-`.env`, og gjenoppta api (`docker compose ... up -d api`).
+2. Bekreft i oppstartsloggen: `telephony_enabled` med `status: "NOT_VERIFIED"`, og at `provider` er `null` (ingen ekte leverandør finnes; en `fake` i produksjon stopper oppstarten).
+3. Registrer et tjenestenummer: `POST /telephony/action` med `configure_number` (step-up). Kontroller med `list_numbers`.
+4. Uten leverandør finnes `POST /webhooks/telephony/events` ikke (404), og `place_call` avvises med `telephony_provider_not_configured`. Det er riktig oppførsel i produksjon til en ekte adapter finnes.
+5. Full øvelse med falsk leverandør gjøres KUN på en ikke-produksjonsinstans (`JARVIS_ENV=dev`, `JARVIS_TELEPHONY_PROVIDER=fake`, egen webhook-hemmelighet), med testnumre. Ingen ekte person ringes.
+
+## 6. DEFERRED / PARTIAL / NOT_BUILT / BLOCKED_EXTERNAL
+
+| Punkt | Status | Merknad |
+|---|---|---|
+| Ekte leverandøradapter (JX5c) | `BLOCKED_EXTERNAL` | krever konto, nummer, avtale og betaling; hører til en egen pakke. Signaturformatet her er den falske leverandørens eget og sier INGENTING om en ekte leverandør |
+| Automatisk oppringing fra køen | `DEFERRED` | køen sendes kun av eierens `place_call`; en automatisk utsender er et eget valg (kostnad, ringevindu, vakt) |
+| Legge på en pågående samtale ved nødbrems | `DEFERRED` | porten har ingen operasjon for det |
+| Opptak, transkripsjon, sammendrag, sentiment | `NOT_BUILT` | egen personvernport kreves (L7); ingen fritekst fra samtaler lagres |
+| Tale inn/ut (STT/TTS) i samtalen | `NOT_BUILT` | egen pakke mot `SpeechAdapter` |
+| Brukergrensesnitt | `NOT_BUILT` | kun rute og verktøy |
+| Markedsføring | `DEFERRED` | krever en ekte reservasjonsregister-/samtykkeadapter bak `MarketingBasisPort`; uten den stoppes alt |
+| Fler-rom og organisasjoner | `PARTIAL` | kun eierens tenants rutes; andre tenants numre gir «legg på» |
+
+## 7. Tilbakerulling
+
+Sett `JARVIS_TELEPHONY=off` (eller fjern linjen) og gjenoppta api: ingen rute, ingen verktøy, ingen sveip, ingen skriving. Tabellene blir liggende (additiv migrasjon); innholdet slettes av sveipet mens flagget er på, og av den vanlige sletteflyten (`/owner/memory-data`) uansett flagg.
+
+## 8. Tester
+
+`modules/telephony/test/wpjx5a-*.test.ts` (tilstandsmaskin, nødregel, database/RLS, inngang, utgående kø) og flyttestene i `apps/api/test/wpjx5a-*.test.ts`. Databasetester kjøres som OS-brukeren `postgres`.

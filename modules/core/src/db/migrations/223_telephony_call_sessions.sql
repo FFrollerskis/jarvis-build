@@ -139,7 +139,8 @@ CREATE TABLE telephony_call_sessions (
     END, false)),
   CONSTRAINT telephony_call_sessions_closed_ck CHECK (
     (state IN ('completed', 'transferred', 'failed', 'canceled', 'expired')) = (closed_at IS NOT NULL)
-    AND (closed_at IS NULL OR retention_until IS NOT NULL)
+    -- Oppbevaringsfristen finnes hvis og bare hvis sesjonen er avsluttet: en levende samtale kan aldri gjøres slettbar.
+    AND (closed_at IS NULL) = (retention_until IS NULL)
     AND (closed_at IS NULL OR (remote_e164 IS NULL AND script IS NULL))
   ),
   CONSTRAINT telephony_call_sessions_expiry_ck CHECK (state NOT IN ('queued', 'callback_pending') OR expires_at IS NOT NULL),

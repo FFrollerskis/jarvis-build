@@ -32,6 +32,7 @@ import {
   COMMS_CONTACT_READ_ACTIONS, COMMS_KNOWN_ACTIONS, COMMS_MEETING_READ_ACTIONS, COMMS_READ_ACTIONS, COMMS_VENDOR_READ_ACTIONS, WEBHOOK_MAX_BYTES_BY_PROVIDER as COMMS_WEBHOOK_MAX_BYTES_BY_PROVIDER, executeCommsOwnerAction, previewCommsSend,
   type CommsWebhookProvider, type CommsWebhookService, type OutboundFunnel, type PreSignatureRejection
 } from "@jarvis/comms";
+import { MAX_WEBHOOK_BYTES as TELEPHONY_WEBHOOK_MAX_BYTES, TELEPHONY_KNOWN_ACTIONS, TELEPHONY_STEP_UP_EXEMPT, executeTelephonyOwnerAction, type InboundService } from "@jarvis/telephony";
 import { IncompleteCouncilError, LocalModelUnavailableError, NoEligibleProviderError } from "@jarvis/model-gateway";
 import type { ConversationEngine } from "./conversation.ts";
 import { handlePersonalRoute, type PersonalApiDeps } from "./personal-routes.ts";
@@ -253,6 +254,16 @@ export interface ApiDeps {
     /** `bodyRead` (FIX-2, runde 2): lesefrist og global samtidighetsgrense for store kropper; utelatt = standardverdiene (`DEFAULT_WEBHOOK_BODY_READ`). Kun testene setter den. */
     webhooks?: { service: CommsWebhookService; providers: ReadonlySet<CommsWebhookProvider>; bodyRead?: Partial<WebhookBodyReadConfig> };
     outbound?: { gateway: ToolGateway; funnel: OutboundFunnel };
+  };
+  /**
+   * WP-JX5a: telefonikjernen. DORMANT og `NOT VERIFIED`: `main.ts` setter den KUN med `JARVIS_TELEPHONY=on`; uten den finnes ingen av rutene (404, identisk med main) og de er ikke i den strenge per-IP-grensen.
+   *  - `webhook`: `POST /webhooks/telephony/events` - KUN når en leverandør er valgt. SAMME «signatur ER autentisering»-prinsipp som de andre webhookene: rå kropp med hard størrelsesgrense FØR signaturen; hvilket nummer
+   *    som ble ringt avgjør tenant, aldri innringeren. Ytringer vurderes av nødregelen og lagres aldri.
+   *  - `action`: eierens `POST /telephony/action`. Grant -> KUN den suverene eieren -> step-up (unntatt lesing og avbrytelse) -> `gateway.execute()` (`telephony.*`; ringing er klasse D).
+   */
+  telephony?: {
+    webhook?: Pick<InboundService, "handle">;
+    action: { gateway: ToolGateway };
   };
   /**
    * Remediering del 2 (JARVIS-065): den ENE validerte eier-identiteten (fra `loadOwnerConfig`). Brukes KUN til å fylle
@@ -875,6 +886,10 @@ const COMMS_ACTION_BODY_KEYS = ["grant_token", "action", "parameters", "idempote
 const COMMS_PREVIEW_BODY_KEYS = ["grant_token", "parameters"] as const;
 const COMMS_STEP_UP_EXEMPT: ReadonlySet<string> = new Set([...COMMS_READ_ACTIONS, ...COMMS_VENDOR_READ_ACTIONS, ...COMMS_CONTACT_READ_ACTIONS, ...COMMS_MEETING_READ_ACTIONS, "record_opt_out"]);
 
+/** WP-JX5a: kroppsnøklene til eierens telefoniflate, og leverandør-webhookens sti (kun i den strenge per-IP-grensen når `deps.telephony.webhook` finnes). */
+const TELEPHONY_ACTION_BODY_KEYS = ["grant_token", "action", "parameters", "idempotency_key"] as const;
+const TELEPHONY_WEBHOOK_PATH = "/webhooks/telephony/events";
+
 /**
  * B-M5: ÉN normalisering av forespørselsstien, brukt av BÅDE de strenge per-IP-begrenserne og rutingen (`route()` bruker `new URL(...).pathname`). Begrenseren nøklet før på den RÅ stien, så `/webhooks/comms/./slack` og
  * `/webhooks/comms/%2e/slack` (samme rute etter URL-normalisering) aldri traff grensen (kun den romslige 600/min/IP-grensen gjaldt). Samme mønster gjaldt de eksisterende `AUTH_ROUTES`. Ugyldig URL faller tilbake til den rå stien.
@@ -909,6 +924,8 @@ export function createApiServer(deps?: ApiDeps): Server {
   if (deps !== undefined) brakeRegister(); // WP-SECFIX4: registeret leses og valideres ved oppstart (en ugyldig eller manglende fil stopper her, aldri midt i en forespørsel)
   const limiters = limitersFor({ ...DEFAULT_RATE_LIMITS, ...(deps?.rateLimits ?? {}) });
   const commsStrict = commsStrictRoutes(deps);
+  // WP-JX5a: leverandør-webhooken får den strenge per-IP-grensen KUN når den finnes (uten `deps.telephony.webhook` er mengden tom: identisk med main).
+  const telephonyStrict: ReadonlySet<string> = deps?.telephony?.webhook !== undefined ? new Set([TELEPHONY_WEBHOOK_PATH]) : new Set<string>();
   // WP-MC1a: start/callback er uautentiserte og får den strenge per-IP-grensen KUN når OIDC er på (uten `deps.oidc` er mengden tom: identisk med main).
   const oidcStrict: ReadonlySet<string> = deps?.oidc !== undefined ? new Set(OIDC_STRICT_PATHS) : new Set<string>();
   // WP-MC3: `/session/switch-org` og `/me/memberships` får den strenge per-IP-grensen (som `AUTH_ROUTES`) KUN når org-sesjoner er på (uten `deps.orgSessions` er mengden tom: identisk med main).
@@ -925,7 +942,7 @@ export function createApiServer(deps?: ApiDeps): Server {
     registerBrakeRoute(res, req.method, path);
     // WP-SECFIX20: talegatewayens revalidering har egen bøtte (bare når talerutene er koblet; ellers er stien en vanlig 404 innenfor den generelle grensen).
     const general = deps?.voiceAuthority !== undefined && path === VOICE_VALIDATE_PATH ? limiters.voiceValidate : limiters.ip;
-    const allowed = general.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path) || oidcStrict.has(path) || orgSessionStrict.has(path) || recoveryStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
+    const allowed = general.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path) || telephonyStrict.has(path) || oidcStrict.has(path) || orgSessionStrict.has(path) || recoveryStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
     if (!allowed) {
       req.resume();
       res.setHeader("retry-after", String(general.retryAfterSeconds(peer)));
@@ -2439,6 +2456,57 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       return json(res, 400, { error: "malformed_request", reason: result.reason, request_id: requestIdOf(res) });
     }
     if (answeredUnconfirmed(res, result, deps.comms.outbound.gateway, "comms", action)) return;
+    return json(res, 403, { error: "tool_denied", reason: result.reason, request_id: requestIdOf(res) });
+  }
+
+  // WP-JX5a: signert leverandørhendelse for telefoni. Finnes ikke uten en valgt leverandør (404). Rå kropp med hard grense FØR signaturen vurderes i tjenesten; svaret er instruksjoner til leverandøren, aldri data fra Jarvis.
+  if (deps.telephony?.webhook !== undefined && req.method === "POST" && url.pathname === "/webhooks/telephony/events") {
+    const rawBody = await readRawBodyLimited(req, TELEPHONY_WEBHOOK_MAX_BYTES);
+    const reply = await deps.telephony.webhook.handle({ headers: req.headers, rawBody });
+    res.writeHead(reply.status, { "content-type": reply.content_type });
+    res.end(reply.body);
+    return;
+  }
+
+  // WP-JX5a: eierens telefoniflate (som `/comms/action`): gyldig handling -> grant -> KUN suveren eier -> step-up (unntatt lesing og avbrytelse) -> gateway. Finnes ikke uten `deps.telephony` (404). Ingen egen ringevei.
+  if (deps.telephony !== undefined && req.method === "POST" && url.pathname === "/telephony/action") {
+    const parsedBody = grantBodyOrReject(res, await readBodyOrUndefined(req), TELEPHONY_ACTION_BODY_KEYS);
+    if (!parsedBody) return;
+    const action = parsedBody["action"];
+    if (typeof action !== "string" || !TELEPHONY_KNOWN_ACTIONS.includes(action)) {
+      return json(res, 400, { error: "malformed_request", reason: "action_not_allowed", request_id: requestIdOf(res) });
+    }
+    if (parsedBody["parameters"] !== undefined && (typeof parsedBody["parameters"] !== "object" || parsedBody["parameters"] === null || Array.isArray(parsedBody["parameters"]))) {
+      return json(res, 400, { error: "malformed_request", reason: "parameters_malformed", request_id: requestIdOf(res) });
+    }
+    if (parsedBody["idempotency_key"] !== undefined && typeof parsedBody["idempotency_key"] !== "string") {
+      return json(res, 400, { error: "malformed_request", reason: "idempotency_key_malformed", request_id: requestIdOf(res) });
+    }
+    const resolved = await resolveFromGrant(deps, parsedBody["grant_token"] as string, res);
+    if (!resolved.ok) {
+      if (resolved.responded) return;
+      return json(res, 403, { error: "identity_denied", reason: resolved.reason, request_id: requestIdOf(res) });
+    }
+    if (!(await requireOwner(res, deps, resolved.identity, { tool_id: "telephony", action }))) return;
+    const stepUp = TELEPHONY_STEP_UP_EXEMPT.has(action) ? undefined : ownerStepUpDenial(resolved.identity);
+    if (stepUp !== undefined) {
+      return json(res, 403, { error: "step_up_required", reason: stepUp, request_id: requestIdOf(res) });
+    }
+    const result = await executeTelephonyOwnerAction({ gateway: deps.telephony.action.gateway, ownerGate: deps.ownerGate }, resolved.identity, {
+      action, parameters: (parsedBody["parameters"] ?? {}) as Record<string, JsonValue>,
+      ...(typeof parsedBody["idempotency_key"] === "string" ? { idempotency_key: parsedBody["idempotency_key"] } : {})
+    });
+    if (result.ok) {
+      return json(res, 200, {
+        ok: true, ...(result.external_id !== undefined ? { external_id: result.external_id } : {}), data: result.data, output_trust: result.output_trust,
+        deduplicated: result.deduplicated, session_id: resolved.identity.session_id
+      });
+    }
+    if (result.status === "rejected") {
+      if (result.reason === "owner_required") return json(res, 403, { error: "owner_required", reason: "owner_required", request_id: requestIdOf(res) });
+      return json(res, 400, { error: "malformed_request", reason: result.reason, request_id: requestIdOf(res) });
+    }
+    if (answeredUnconfirmed(res, result, deps.telephony.action.gateway, "telephony", action)) return;
     return json(res, 403, { error: "tool_denied", reason: result.reason, request_id: requestIdOf(res) });
   }
 

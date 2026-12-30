@@ -53,7 +53,7 @@ function tokens(input: string): string[] {
     .toLowerCase()
     .replace(/ø/g, "o")
     .replace(/æ/g, "ae")
-    .replace(/[^\u0000-\u007f]/g, (ch) => HOMOGLYPHS[ch] ?? ch)
+    .replace(/\P{ASCII}/gu, (ch) => HOMOGLYPHS[ch] ?? ch)
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
   return folded === "" ? [] : mergeSingles(folded.split(" ").map(deleet)).map(collapse);

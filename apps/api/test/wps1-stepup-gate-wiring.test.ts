@@ -289,8 +289,12 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
   // WP-WIRE-FIN: eierbetalinger er den sjuende gruppen (`finance_owner_payments`): flagget leses kun via `financeOwnerPaymentsEnabled(stepUpGate.env)`, og modulene som bruker det nevner aldri `process`.
   const FINANCE_ACTIONS = "apps/api/src/finance-actions.ts";
   const FINANCE_OWNER_WIRING = "apps/api/src/finance-owner-wiring.ts";
+  // WP-JX5a: telefonien er den niende gruppen (`telephony`): flagget leses kun av `parseTelephonyConfig` fra `stepUpGate.env`, og wiringen nevner aldri `process`.
+  const TELEPHONY_WIRING = "apps/api/src/telephony-wiring.ts";
   const RULES: GateRules = {
     guardedCalls: {
+      buildTelephonyRuntime: { [MAIN]: 1 },
+      parseTelephonyConfig: { [TELEPHONY_WIRING]: 1 },
       growthWriteConfigFromEnv: { [MAIN]: 1 },
       parseGrowthWritePlatforms: { "modules/growth/src/write/config.ts": "some" },
       parseCommsConfig: { [COMMS_WIRING]: 1 },
@@ -321,9 +325,11 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
       { fn: "situationFlagOn", file: "modules/situations/src/flags.ts", position: "arg0", allowed: ["env"] },
       { fn: "personalFlagOn", file: PERSONAL_WIRING, position: "arg0", allowed: ["env"] },
       { fn: "financeOwnerPaymentsEnabled", file: MAIN, position: "arg0", allowed: ["stepUpGate.env"] },
-      { fn: "autonomyGrantEnabled", file: MAIN, position: "arg0", allowed: ["stepUpGate.env"] }
+      { fn: "autonomyGrantEnabled", file: MAIN, position: "arg0", allowed: ["stepUpGate.env"] },
+      { fn: "buildTelephonyRuntime", file: MAIN, position: "env-prop", allowed: ["stepUpGate.env"] },
+      { fn: "parseTelephonyConfig", file: TELEPHONY_WIRING, position: "arg0", allowed: ["input.env"] }
     ],
-    envFreeFiles: ["modules/comms/src/config.ts", "modules/growth/src/write/config.ts", "modules/situations/src/flags.ts", "modules/tool-gateway/src/personal/flags.ts", COMMS_WIRING, PERSONAL_WIRING, SITUATION_WIRING, OIDC_WIRING, OWNER_UI_FLAGS, OWNER_UI_WIRING, FINANCE_ACTIONS, FINANCE_OWNER_WIRING],
+    envFreeFiles: ["modules/comms/src/config.ts", "modules/growth/src/write/config.ts", "modules/situations/src/flags.ts", "modules/tool-gateway/src/personal/flags.ts", "modules/telephony/src/config.ts", COMMS_WIRING, PERSONAL_WIRING, SITUATION_WIRING, OIDC_WIRING, OWNER_UI_FLAGS, OWNER_UI_WIRING, FINANCE_ACTIONS, FINANCE_OWNER_WIRING, TELEPHONY_WIRING],
     gateFunction: "applyStepUpBindingGate",
     gateFile: MAIN,
     boundFlagNames: new Set(STEPUP_BOUND_FLAG_GROUPS.flatMap((g) => g.flags.map((f) => f.name)))
@@ -587,9 +593,9 @@ describe("G: STRUKTURELL (AST) vakt - parser-/wiring-funksjonene for de fire fam
     expect(violations(MAIN, clean)).toEqual([]);
   });
 
-  it("registeret og analysen deler flaggnavn: alle 19 koblede flagg (14 + JARVIS_OIDC siden MC1a fiks-runde 1 + JARVIS_OWNER_UI og JARVIS_OWNER_UI_SURFACES siden WP-UI1 + JARVIS_FINANCE_OWNER_PAYMENTS siden WP-WIRE-FIN + JARVIS_CONTROL_AUTONOMY_GRANT siden WP-AUTONOMY1) er under L7, og ingen annen konstant er med", () => {
+  it("registeret og analysen deler flaggnavn: alle 20 koblede flagg (14 + JARVIS_OIDC siden MC1a fiks-runde 1 + JARVIS_OWNER_UI og JARVIS_OWNER_UI_SURFACES siden WP-UI1 + JARVIS_FINANCE_OWNER_PAYMENTS siden WP-WIRE-FIN + JARVIS_CONTROL_AUTONOMY_GRANT siden WP-AUTONOMY1 + JARVIS_TELEPHONY siden WP-JX5a) er under L7, og ingen annen konstant er med", () => {
     expect([...RULES.boundFlagNames].sort()).toEqual(STEPUP_BOUND_FLAG_GROUPS.flatMap((g) => g.flags.map((f) => f.name)).sort());
-    expect(RULES.boundFlagNames.size).toBe(19);
+    expect(RULES.boundFlagNames.size).toBe(20);
     expect(RULES.boundFlagNames.has("JARVIS_OIDC")).toBe(true);
     expect(RULES.boundFlagNames.has("JARVIS_OWNER_UI")).toBe(true);
     expect(RULES.boundFlagNames.has("JARVIS_OWNER_UI_SURFACES")).toBe(true);

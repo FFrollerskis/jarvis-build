@@ -11,7 +11,9 @@ import { NOT_TENANT_PROBED, PROBES, type Probe } from "../support/tenant-probes.
 const PINNED_NOT_PROBED = [
   "/devices/challenge", "/devices/register", "/session/authorize", "/voice/session/authorize",
   "/recovery/cancel", "/recovery/confirm", "/recovery/contact/cancel",
-  "/webhooks/comms/meta", "/webhooks/comms/slack", "/webhooks/comms/telnyx", "/webhooks/comms/twilio", "/webhooks/neonomics", "/webhooks/product-usage", "/webhooks/stripe", "/webhooks/vipps", "/webhooks/wallester"
+  "/webhooks/comms/meta", "/webhooks/comms/slack", "/webhooks/comms/telnyx", "/webhooks/comms/twilio", "/webhooks/neonomics", "/webhooks/product-usage", "/webhooks/stripe", "/webhooks/vipps", "/webhooks/wallester",
+  // WP-JX5a: leverandørsignert inngang; tenant avgjøres av det RINGTE nummeret (kryss-tenant prøves i telefonimodulens egne tester).
+  "/webhooks/telephony/events"
 ] as const;
 
 const missingProbes = (routes: Iterable<string>, probes: Readonly<Record<string, Probe>>): string[] => [...routes].filter((path) => !(path in probes)).sort();

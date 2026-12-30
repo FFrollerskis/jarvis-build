@@ -75,6 +75,6 @@ describe("assertOrgDirectWrite", () => {
   });
 
   it("kildelisten er lukket og festet", () => {
-    expect(ORG_DIRECT_WRITE_SOURCES).toEqual(["stripe_webhook", "vipps_webhook", "neonomics_webhook", "wallester_webhook", "product_usage_webhook", "comms_webhook", "chat_message", "memory"]);
+    expect(ORG_DIRECT_WRITE_SOURCES).toEqual(["stripe_webhook", "vipps_webhook", "neonomics_webhook", "wallester_webhook", "product_usage_webhook", "comms_webhook", "telephony_webhook", "chat_message", "memory"]);
   });
 });

@@ -28,11 +28,13 @@ const FAMILY_RUNBOOKS: Readonly<Record<string, { file: string; flags: RegExp[] }
   // WP-WIRE-FIN: den sjuende gruppen, eierbetalinger (opprettelsesruten og oppslag av eierens egne intensjoner)
   finance_owner_payments: { file: "docs/runbooks/WPWIREFIN_OWNER_PAYMENTS.md", flags: [/JARVIS_FINANCE_OWNER_PAYMENTS/] },
   // WP-AUTONOMY1: den åttende gruppen, eierens opprettelse/gjenoppretting av autonomi-bindinger
-  autonomy_grant: { file: "docs/runbooks/WPAUTONOMY1_AUTONOMY_GRANT.md", flags: [/JARVIS_CONTROL_AUTONOMY_GRANT/] }
+  autonomy_grant: { file: "docs/runbooks/WPAUTONOMY1_AUTONOMY_GRANT.md", flags: [/JARVIS_CONTROL_AUTONOMY_GRANT/] },
+  // WP-JX5a: den niende gruppen, eierens telefonihandlinger (numre, overføringsnummer, kø og ringing)
+  telephony: { file: "docs/runbooks/WPJX5A_TELEPHONY.md", flags: [/JARVIS_TELEPHONY\b/] }
 };
 
 describe("A: hver familie-runbook sier at flaggene krever enforce, og hva eieren ser uten", () => {
-  it("registeret har akkurat de åtte gruppene denne vakten dekker (de fire eldre familiene, OIDC-koblingene, eier-flaten, eierbetalinger og autonomi-innvilgelsen)", () => {
+  it("registeret har akkurat de ni gruppene denne vakten dekker (de fire eldre familiene, OIDC-koblingene, eier-flaten, eierbetalinger, autonomi-innvilgelsen og telefonien)", () => {
     expect(STEPUP_BOUND_FLAG_GROUPS.map((g) => g.id).sort()).toEqual(Object.keys(FAMILY_RUNBOOKS).sort());
   });
 
@@ -61,7 +63,9 @@ describe("B: trinnene som slår flagget på setter enforce FØRST", () => {
     // WP-WIRE-FIN: aktiveringstrinn 1 i WPWIREFIN_OWNER_PAYMENTS.md §4 setter enforce før flagget
     { file: "docs/runbooks/WPWIREFIN_OWNER_PAYMENTS.md", line: /^1\. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST/m, flag: "JARVIS_FINANCE_OWNER_PAYMENTS=on" },
     // WP-AUTONOMY1: aktiveringstrinn 1 i WPAUTONOMY1_AUTONOMY_GRANT.md setter enforce før flagget
-    { file: "docs/runbooks/WPAUTONOMY1_AUTONOMY_GRANT.md", line: /^1\. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST/m, flag: "JARVIS_CONTROL_AUTONOMY_GRANT=on" }
+    { file: "docs/runbooks/WPAUTONOMY1_AUTONOMY_GRANT.md", line: /^1\. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST/m, flag: "JARVIS_CONTROL_AUTONOMY_GRANT=on" },
+    // WP-JX5a: aktiveringstrinn 1 i WPJX5A_TELEPHONY.md setter enforce før hovedbryteren
+    { file: "docs/runbooks/WPJX5A_TELEPHONY.md", line: /^1\. Sett `JARVIS_STEPUP_CHANNEL_BINDING=enforce` FØRST/m, flag: "JARVIS_TELEPHONY=on" }
   ];
   for (const { file, line, flag } of ORDERED) {
     it(`${file}: «${flag}» står etter «${ENFORCE}» i samme trinn`, () => {

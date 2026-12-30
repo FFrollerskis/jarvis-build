@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ConversationGraphService } from "@jarvis/conversation-graph";
+import { OrgDirectWriteDeniedError, setOrgDirectWritePort } from "@jarvis/core";
 import { FakeTelephonyAdapter, TELEPHONY_WEBHOOK_SECRET_REF, signFakeWebhook, type Instruction } from "../src/adapter.ts";
 import { EMERGENCY_TEXT } from "../src/emergency.ts";
-import { InboundService } from "../src/inbound.ts";
+import { InboundService, MIN_WEBHOOK_SECRET_CHARS } from "../src/inbound.ts";
 import { GREETING } from "../src/responses.ts";
 import { TelephonyStore, type NumberRow } from "../src/store.ts";
 import { seedTenants, startTelephonyDb, testNumber, type TelephonyDb } from "./support/db.ts";
@@ -263,10 +264,16 @@ describe("forfalskning, gjenspilling og feil nummer", () => {
     expect(await sessionCount()).toBe(before);
   });
 
-  it("uten hemmelighet er ruten død (503), ikke åpen", async () => {
-    const closed = new InboundService({ store, adapter, graph, secrets: { get: async () => null }, brakeClear: async () => true, tenants: [A, B] });
+  it("uten hemmelighet, eller med en for kort, er ruten død (503), ikke åpen", async () => {
+    for (const secret of [null, "", "x".repeat(MIN_WEBHOOK_SECRET_CHARS - 1)]) {
+      const closed = new InboundService({ store, adapter, graph, secrets: { get: async () => secret }, brakeClear: async () => true, tenants: [A, B] });
+      const rawBody = Buffer.from(JSON.stringify(incoming(mainA)));
+      expect((await closed.handle({ headers: signFakeWebhook(secret ?? "", rawBody, new Date()), rawBody })).status).toBe(503);
+    }
+    const exact = "y".repeat(MIN_WEBHOOK_SECRET_CHARS);
+    const open = new InboundService({ store, adapter, graph, secrets: { get: async () => exact }, brakeClear: async () => true, tenants: [A, B] });
     const rawBody = Buffer.from(JSON.stringify(incoming(mainA)));
-    expect((await closed.handle({ headers: signFakeWebhook("", rawBody, new Date()), rawBody })).status).toBe(503);
+    expect((await open.handle({ headers: signFakeWebhook(exact, rawBody, new Date()), rawBody })).status).toBe(200);
   });
 
   it("samme leveranse igjen gir samme svar uten ny virkning; annet innhold under samme id avvises", async () => {
@@ -297,10 +304,60 @@ describe("forfalskning, gjenspilling og feil nummer", () => {
     const event = incoming(mainA);
     const call = event["provider_call_id"] as string;
     await send(event);
-    const moved = await send(speech(mainB, call, "Hjelp meg"));
+    const moved = await send(speech(mainB, call, "Jeg har et spørsmål om fakturaen"));
     expect(moved.status).toBe(409);
     expect((await session(call))["state"]).toBe("active");
     expect((await send(speech(mainA, "ukjent-anrop", "Hei"))).status).toBe(404);
+    // Nødord på en inkonsistent hendelse: innringeren får likevel nødnumrene, men samtalen flyttes ikke og ingenting endres.
+    const before = await events(call);
+    const urgent = await send(speech(mainB, call, "Hjelp meg"));
+    expect(urgent.status).toBe(200);
+    expect(says(urgent)).toContain("113");
+    expect(says(urgent)).not.toContain("->");
+    expect((await session(call))["state"]).toBe("active");
+    expect(await events(call)).toEqual(before);
+  });
+
+  it("nødord når lagringen er nede: innringeren får nødnumrene; annen tale feiler lukket", async () => {
+    const event = incoming(mainA);
+    const call = event["provider_call_id"] as string;
+    await send(event);
+    const warnings: Record<string, unknown>[] = [];
+    const broken = Object.create(store) as TelephonyStore;
+    broken.txAllSpaces = async () => {
+      throw new Error("db_down");
+    };
+    const degraded = new InboundService({ store: broken, adapter, graph, secrets: { get: async () => SECRET }, brakeClear: async () => true, tenants: [A, B], warn: (e) => void warnings.push(e) });
+    const request = (utterance: string): { headers: Record<string, string>; rawBody: Buffer } => {
+      const rawBody = Buffer.from(JSON.stringify(speech(mainA, call, utterance)));
+      return { headers: signFakeWebhook(SECRET, rawBody, new Date()), rawBody };
+    };
+    const reply = await degraded.handle(request("Det brenner, ring brannvesenet"));
+    expect(reply.status).toBe(200);
+    expect(reply.body).toContain("110");
+    expect(warnings.map((w) => w["msg"])).toEqual(["telephony_emergency_not_recorded"]);
+    await expect(degraded.handle(request("Når åpner dere i morgen"))).rejects.toThrow("db_down");
+  });
+
+  it("organisasjonens skrivesperre gjelder webhooken: ingen sesjon skrives, men nødord får fortsatt nødnumrene", async () => {
+    const existing = incoming(mainA);
+    const call = existing["provider_call_id"] as string;
+    await send(existing);
+    setOrgDirectWritePort({ pool: db.appPool, gate: async () => ({ denied: true, reason: "org_write_denied:suspended" }) });
+    try {
+      const before = await sessionCount();
+      const incomingRaw = Buffer.from(JSON.stringify(incoming(mainA)));
+      await expect(service.handle({ headers: signFakeWebhook(SECRET, incomingRaw, new Date()), rawBody: incomingRaw })).rejects.toThrow(OrgDirectWriteDeniedError);
+      const plain = Buffer.from(JSON.stringify(speech(mainA, call, "Kan noen ringe meg tilbake")));
+      await expect(service.handle({ headers: signFakeWebhook(SECRET, plain, new Date()), rawBody: plain })).rejects.toThrow(OrgDirectWriteDeniedError);
+      const urgent = await send(speech(mainA, call, "Jeg får ikke puste"));
+      expect(urgent.status).toBe(200);
+      expect(says(urgent)).toContain("113");
+      expect(await sessionCount()).toBe(before);
+      expect((await session(call))["state"]).toBe("active");
+    } finally {
+      setOrgDirectWritePort(undefined);
+    }
   });
 
   it("legger på før overføring = tilbakeringing; status etter terminal gjør ingenting", async () => {

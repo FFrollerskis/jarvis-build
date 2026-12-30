@@ -92,7 +92,8 @@ beforeEach(() => {
 });
 
 const session = async (callId: string): Promise<Record<string, unknown>> => (await db.adminPool.query("SELECT * FROM telephony_call_sessions WHERE call_id = $1", [callId])).rows[0] as Record<string, unknown>;
-const journal = async (callId: string): Promise<Array<Record<string, unknown>>> => (await db.adminPool.query("SELECT * FROM comms_outbound_log WHERE request_id LIKE $1 ORDER BY created_at", [`tel-${callId}-%`])).rows as Array<Record<string, unknown>>;
+// Sortert på forsøkets versjonsnummer i request_id (`tel-<anrop>-<versjon>`): testklokken gir like tidsstempler, så `created_at` kan ikke rangere radene.
+const journal = async (callId: string): Promise<Array<Record<string, unknown>>> => (await db.adminPool.query("SELECT * FROM comms_outbound_log WHERE request_id LIKE $1 ORDER BY length(request_id), request_id", [`tel-${callId}-%`])).rows as Array<Record<string, unknown>>;
 const dialsTo = (recipient: string): number => adapter.dials.filter((d) => d.to === recipient).length;
 /** Lukker alle åpne utgående anrop i tenant A, så tak og køgrense ikke flyter mellom testene. */
 const drain = async (): Promise<void> => {

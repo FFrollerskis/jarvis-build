@@ -190,6 +190,12 @@ describe("historikk og tilstand kan aldri skille lag", () => {
     expect(immutable?.message).toContain("permission denied");
   });
 
+  it("oppbevaringsfristen kan bare stå på en avsluttet sesjon (en levende samtale kan aldri gjøres slettbar)", async () => {
+    const s = await inbound();
+    const early = await failureOf(() => inContext(app, A, ["business"], () => app.query("UPDATE telephony_call_sessions SET retention_until = now() - interval '1 day', version = version + 1 WHERE call_id = $1", [s.call_id])));
+    expect(early?.message).toContain("telephony_call_sessions_closed_ck");
+  });
+
   it("markedsføring uten datert, bestått kontroll kan ikke engang lagres", async () => {
     const attempt = (check: unknown): Promise<unknown> => store.tx(A, ["business"], (c) => store.createSession(c, {
       tenant_id: A, space: "business", direction: "outbound", number_id: numberA.number_id, idempotency_key: newKey(), request_digest: "0".repeat(64), remote_hash: (keys.toString(16) + "f".repeat(64)).slice(0, 64),

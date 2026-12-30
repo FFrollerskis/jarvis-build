@@ -116,6 +116,7 @@
     { "key": "POST /situations/signals/subscriptions/set-enabled", "category": "owner_ui", "surface": "situations" },
     { "key": "POST /situations/signals/subscriptions/subscribe", "category": "owner_ui", "surface": "situations" },
     { "key": "POST /tasks/submit", "category": "deferred", "session": "UNASSIGNED", "reason": "oppgaveinnsending har ingen klient i dag (brukes internt); ingen økt tildelt ennå" },
+    { "key": "POST /telephony/action", "category": "deferred", "session": "UNASSIGNED", "reason": "telefoni (WP-JX5a) har ingen klient ennå; kun falsk leverandør, ingen økt tildelt" },
     { "key": "POST /tool-ledger/queue", "category": "deferred", "session": "UI1b", "reason": "Syn og verktøy-ledger bygges i UI1b" },
     { "key": "POST /tool-ledger/resolve", "category": "deferred", "session": "UI1b", "reason": "Syn og verktøy-ledger bygges i UI1b" },
     { "key": "POST /tools/critical-demo", "category": "dev", "reason": "utviklerrute bak enableDevRoutes, aldri i produksjon" },
@@ -142,6 +143,7 @@
     { "key": "POST /webhooks/neonomics", "category": "webhook", "reason": "innkommende leverandør-webhook (maskin til maskin), ingen UI" },
     { "key": "POST /webhooks/product-usage", "category": "webhook", "reason": "innkommende leverandør-webhook (maskin til maskin), ingen UI" },
     { "key": "POST /webhooks/stripe", "category": "webhook", "reason": "innkommende leverandør-webhook (maskin til maskin), ingen UI" },
+    { "key": "POST /webhooks/telephony/events", "category": "webhook", "reason": "innkommende leverandør-webhook (maskin til maskin), ingen UI" },
     { "key": "POST /webhooks/vipps", "category": "webhook", "reason": "innkommende leverandør-webhook (maskin til maskin), ingen UI" },
     { "key": "POST /webhooks/wallester", "category": "webhook", "reason": "innkommende leverandør-webhook (maskin til maskin), ingen UI" },
     { "key": "POST /worker/tick", "category": "dev", "reason": "utviklerrute bak enableDevRoutes, aldri i produksjon" }

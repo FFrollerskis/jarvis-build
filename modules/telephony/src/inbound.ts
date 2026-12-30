@@ -6,6 +6,7 @@
 import { createHmac } from "node:crypto";
 import { isRelationshipEvidence, normalizeRecipient, recipientHash, recipientHint } from "@jarvis/comms";
 import type { ConversationGraphService } from "@jarvis/conversation-graph";
+import { assertOrgDirectWrite } from "@jarvis/core";
 import { TELEPHONY_WEBHOOK_SECRET_REF, type Instruction, type ProviderEvent, type TelephonyAdapter, type WebhookRequest } from "./adapter.ts";
 import { isTerminalState, type CallState, type ResponseCode, type TelephonySpace } from "./contract.ts";
 import { classifyUtterance } from "./emergency.ts";
@@ -15,6 +16,8 @@ import type { Client, Delivery, EventContext, NumberRow, SessionRow, TelephonySt
 
 export const MAX_WEBHOOK_BYTES = 256 * 1024;
 export const CALLBACK_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+/** Korteste godtatte signaturhemmelighet (samme gulv som innholds-pepperen): en kort nøkkel kan gjettes, og da kan hendelser forfalskes. */
+export const MIN_WEBHOOK_SECRET_CHARS = 32;
 const WEBHOOK_SESSION_ID = "telephony-webhook";
 
 /** `true` KUN når nødbryteren beviselig er av. Alt annet (på eller uleselig) stopper automatikken. */
@@ -27,6 +30,7 @@ export interface InboundDeps {
   readonly secrets: { get(ref: string): Promise<string | null | undefined> };
   readonly brakeClear: BrakeCheck;
   readonly tenants: readonly string[];
+  readonly warn?: (event: Record<string, unknown>) => void;
 }
 
 export interface WebhookReply {
@@ -46,18 +50,27 @@ export class InboundService {
   async handle(request: WebhookRequest): Promise<WebhookReply> {
     if (request.rawBody.length > MAX_WEBHOOK_BYTES) return errorReply(413, "telephony_body_too_large");
     const secret = (await this.deps.secrets.get(TELEPHONY_WEBHOOK_SECRET_REF)) ?? "";
-    if (secret === "") return errorReply(503, "telephony_not_configured");
+    if (secret.length < MIN_WEBHOOK_SECRET_CHARS) return errorReply(503, "telephony_not_configured");
     const { adapter, store } = this.deps;
     if (!adapter.verifyWebhook(request, secret, store.now())) return errorReply(401, "telephony_signature_invalid");
     const event = adapter.parseEvent(request.rawBody);
     if (event === null) return errorReply(400, "telephony_event_invalid");
     const hmac = createHmac("sha256", secret).update(request.rawBody).digest("hex");
+    // L6: ved nødord får innringeren nødnumrene selv om ruting eller lagring svikter (DB, organisasjon uten skrivetilgang, konflikt, ukjent samtale). Teksten vurderes her og lagres aldri.
+    const urgent = event.type === "speech" && classifyUtterance(event.utterance).emergency;
     try {
-      return event.type === "incoming_call" ? await this.incoming(event, hmac) : await this.followUp(event, hmac);
+      const reply = event.type === "incoming_call" ? await this.incoming(event, hmac) : await this.followUp(event, hmac);
+      return urgent && reply.status !== 200 ? this.emergencyFallback(reply.status) : reply;
     } catch (err) {
+      if (urgent) return this.emergencyFallback(500);
       if (err instanceof TelephonyError) return errorReply(409, err.code);
       throw err;
     }
+  }
+
+  private emergencyFallback(status: number): WebhookReply {
+    this.deps.warn?.({ msg: "telephony_emergency_not_recorded", status });
+    return this.respond("emergency_callback", null);
   }
 
   private render(instructions: readonly Instruction[]): WebhookReply {
@@ -136,6 +149,7 @@ export class InboundService {
     // Ukjent eller tilbakekalt nummer: legg på. Ingenting lagres om den som ringte.
     if (route === null) return this.render([{ kind: "hangup" }]);
     const { tenant } = route;
+    await assertOrgDirectWrite(tenant, "telephony_webhook");
     const space = route.number.memory_space_id;
     const normalized = event.remote_number === null ? null : normalizeRecipient("phone", event.remote_number);
     const remote = normalized?.ok === true ? normalized.value : null;
@@ -184,6 +198,7 @@ export class InboundService {
     const found = await this.routeCall(event.provider_call_id);
     if (found === null) return errorReply(404, "telephony_call_unknown");
     const { tenant } = found;
+    await assertOrgDirectWrite(tenant, "telephony_webhook");
     const space = found.session.memory_space_id;
     // Ytringen vurderes FØR transaksjonen og forlater aldri denne funksjonen.
     const verdict = event.type === "speech" ? classifyUtterance(event.utterance) : null;

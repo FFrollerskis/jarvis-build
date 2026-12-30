@@ -81,6 +81,11 @@ export const PROBES: Readonly<Record<string, Probe>> = {
     ...["list_inbound", "list_outbound", "list_opt_outs", "list_accounts", "contacts_list", "meeting_list"].map((action) => read({ action, parameters: {} })),
     b(() => ({ action: "send", parameters: slackMessage(), idempotency_key: "sys-xx03-kryss" }), { write: true })
   ),
+  // WP-JX5a: eierens telefoniflate (eier-kun): lesing avgrenses til egen tenant; et skriveforsøk mot et fremmed anrop (gyldig form, ukjent id) må nektes.
+  "/telephony/action": grant(
+    ...["list_numbers", "list_calls"].map((action) => read({ action, parameters: {} })),
+    b(() => ({ action: "cancel_call", parameters: { call_id: `tcl_${"a".repeat(26)}` } }), { write: true })
+  ),
   "/confirmations": grant(
     read({ action: "list" }),
     b((v) => ({ action: "decide", parameters: { confirmation_id: v.id("confirmation"), decision: "approve" } }), { write: true })
@@ -258,6 +263,7 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/webhooks/neonomics": open(b(() => ({}), { write: true })),
   "/webhooks/product-usage": open(b(() => ({}), { write: true })),
   "/webhooks/stripe": open(b(() => ({}), { write: true })),
+  "/webhooks/telephony/events": open(b(() => ({}), { write: true })),
   "/webhooks/vipps": open(b(() => ({}), { write: true })),
   "/webhooks/wallester": open(b(() => ({}), { write: true }))
 };
@@ -281,6 +287,7 @@ export const NOT_TENANT_PROBED: Readonly<Record<string, string>> = {
   "/webhooks/neonomics": "leverandørsignert inngang: tenant kommer fra konfigurasjonen, ikke fra kalleren",
   "/webhooks/product-usage": "leverandørsignert inngang: tenant kommer fra konfigurasjonen, ikke fra kalleren",
   "/webhooks/stripe": "leverandørsignert inngang: tenant kommer fra konfigurasjonen, ikke fra kalleren",
+  "/webhooks/telephony/events": "leverandørsignert inngang: tenant kommer fra det ringte nummeret, ikke fra kalleren",
   "/webhooks/vipps": "leverandørsignert inngang: tenant kommer fra konfigurasjonen, ikke fra kalleren",
   "/webhooks/wallester": "leverandørsignert inngang: tenant kommer fra konfigurasjonen, ikke fra kalleren"
 };
