@@ -15,6 +15,8 @@ En intern, deterministisk prosjektor leser hendelser Jarvis allerede har (`incid
 | `incident_edges` | pekere: `deployed_after`, `depends_on`, `repaired_by`, `retry_of`, `recurred_as`; alle `PROVISIONAL` |
 
 Avtrykket i v1 er SHA-256 av (kilde, subjekt, feilklasse, komponent, feilkode, avhengighet). Flyktige felt (id-er, tidspunkter, tellere, sammendrag) og bygg/versjon inngår ikke.
+For infra-eksekusjoner er subjektet `verktøy:handling:utfall:<mål-hash>`, der mål-hashen er de 16 første heks-tegnene av SHA-256 av målet i journalen (pid og starttid fjernes fra Postgres-økter; målet selv lagres aldri i diagnosetabellene):
+samme tiltak på ulike mål gir ulike avtrykk. `first_seen_at`/`last_seen_at` er HENDELSENS tid (`incidents.opened_at` for den eldste og nyeste hendelsen med avtrykket), ikke når den ble indeksert.
 
 ## 2. Koblet og IKKE koblet
 
@@ -28,6 +30,7 @@ Avtrykket i v1 er SHA-256 av (kilde, subjekt, feilklasse, komponent, feilkode, a
 | Flere tenanter | `DEFERRED` | kun eier-tenanten i `business`-rommet, samme som produsentene |
 | `causal_parent`, `triggered_by` | `PARTIAL` | finnes i vokabularet, utledes ikke (krever årsaks-id-er) |
 | Feilkode i avtrykket | `PARTIAL` | ingen produsent stempler en registrert feilkode ennå; feltet er tomt |
+| `deployed_after` | `PARTIAL` | utledes kun for utrullingshendelser (andre kilder har intet repo) og peker på nyeste utrulling av repoet før det eldste beviset. Det kan være den FEILEDE utrullingen selv (avhengig av tidspresisjonen). Kanten er derfor IKKE en mistenkt årsak, og DX3b skal ikke bruke den som det |
 
 ## 3. Aktivering
 
@@ -36,7 +39,9 @@ Avtrykket i v1 er SHA-256 av (kilde, subjekt, feilklasse, komponent, feilkode, a
    (1-500, standard 50). En ugyldig verdi med flagget PÅ stopper oppstarten (`jarvis-api startup_failed` med variabelnavnet).
 3. Start api på nytt. Uten hendelser (produsentene AV og ingen manuelle hendelser) er det ingenting å indeksere.
 4. Kontroller: loggen har `{"msg":"diagnostic_index_run",...}` (kun tall) når noe skjedde; en rolig runde er stille. `diagnostic_index_error` (feilklasse og eventuell SQLSTATE, aldri meldingen) betyr at
-   runden feilet og prøves igjen neste intervall; `diagnostic_projection_failed` (hendelses-id og feilklasse) betyr at én hendelse ble hoppet over og prøves igjen. Revisjonsspor: `diagnostic.*` i `audit_events` (kun id-er).
+   runden feilet og prøves igjen neste intervall. `diagnostic_projection_failed` (hendelses-id, feilklasse og SQLSTATE) betyr at én hendelse ble hoppet over: den holdes tilbake i 10 minutter (kun i minnet,
+   en omstart prøver den straks) og prøves så igjen etter de andre, så en vedvarende feil ikke stopper køen. `diagnostic_linking_failed` (antall, feilklasse og SQLSTATE) betyr at etterlenking av
+   `repaired_by`/`retry_of` feilet; treffene og de andre kantene står, og den prøves igjen neste runde. Revisjonsspor: `diagnostic.*` i `audit_events` (kun id-er).
 
 ## 4. Slik leses resultatet
 
@@ -49,8 +54,11 @@ Avtrykket i v1 er SHA-256 av (kilde, subjekt, feilklasse, komponent, feilkode, a
 
 ## 5. Sletting og personvern
 
-Radene er avledet av hendelsene og inneholder ingen fritekst, titler eller sammendrag: kun koder, referanser (jobb-, sjekk-, SLO-, tilkoblings- og kjørings-id-er, `repo@ref`, Sentry-issue-nummer) og tidspunkter.
-Sletting av et minneområde eller en tenant fjerner dem. Ved personsletting følger de samme regel som hendelsene (delte virksomhetsdata, ikke persondata om en enkeltperson).
+Radene er avledet av hendelsene og inneholder ingen fritekst, titler eller sammendrag: kun koder, referanser (jobb-, sjekk-, SLO-, tilkoblings- og kjørings-id-er, `repo@ref`, Sentry-issue-nummer, hash av et infra-mål) og tidspunkter.
+Sletting av et minneområde eller en tenant fjerner dem.
+
+Ved personsletting BEHOLDES avtrykk, treff og kanter. Begrunnelse: de har ingen personbundne data (ingen person-kolonne og ingen fritekst), og de er avledet av hendelsene, som selv beholdes ved personsletting
+(virksomhetens delte data). Kilden beholdes, så avledningen beholdes; slettes hendelsene (minneområde- eller tenant-sletting), forsvinner den med dem.
 
 ## 6. Rollback
 

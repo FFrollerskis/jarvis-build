@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DIAGNOSTIC_SOURCE_KINDS, ERROR_CODES, FAULT_SIGNATURE_VERSION, FaultFeaturesSchema } from "@jarvis/contracts";
-import { SOURCE_RULES, computeSignature, deriveFaultFeatures, signatureInput, type IncidentSnapshot } from "../src/fingerprint.ts";
+import { SOURCE_RULES, computeSignature, deriveFaultFeatures, normalizeTarget, signatureInput, type IncidentSnapshot } from "../src/fingerprint.ts";
 
 /**
  * WP-DX3a: korpus for det deterministiske avtrykket. SYNTETISKE data. «Samme feil» = identiske stabile trekk med andre id-er, tall, rekkefølge og bygg; «lik men ulik» = en annen feil som
@@ -49,15 +49,18 @@ const deployment = (subject: string): Fault => ({
   })
 });
 
-const infra = (tool_id: string, action: string, outcome: string, provider: string | null): Fault => ({
-  name: `infra:${tool_id}.${action}:${outcome}:${provider ?? "-"}`,
-  // Ny kjøring = ny kjørings-id (flyktig) i dedupe-nøkkelen og beviset; samme verktøy, handling og utfall.
+const infra = (tool_id: string, action: string, outcome: string, provider: string | null, target: string | ((variant: number) => string) = "app"): Fault => ({
+  name: `infra:${tool_id}.${action}:${outcome}:${provider ?? "-"}:${typeof target === "string" ? target : target(0)}`,
+  // Ny kjøring = ny kjørings-id (flyktig) i dedupe-nøkkelen og beviset; samme verktøy, handling, utfall og mål.
   build: (v) => snap({
     source_kind: "infra_execution", dedupe_key: `infra_execution:exec-${rid(`x-${tool_id}-${action}-${v}`)}`,
     evidence: evidenceVariant("infra_execution", `exec-${rid(`x2-${v}`)}`, v),
-    execution: { tool_id, action, verification_outcome: outcome, provider }
+    execution: { tool_id, action, verification_outcome: outcome, provider, target: typeof target === "string" ? target : target(v) }
   })
 });
+
+/** Ny Postgres-økt: ny pid og starttid, samme database (`scalar(undefined)` i journalen gir `?`). */
+const backend = (database: string) => (v: number): string => `postgres:${database}:backend:${v === 6 ? "?@?" : `${4100 + v}@2026-03-0${1 + (v % 7)}T10:0${v % 6}:00.123456+00`}`;
 
 const SAME_FAULTS: Fault[] = [
   simple("scheduler", "nightly-backup"),
@@ -67,7 +70,9 @@ const SAME_FAULTS: Fault[] = [
   simple("sentry", "issue-40012345"),
   deployment("acme/api@main"),
   infra("infra.coolify", "deploy_service", "FAILED", "coolify"),
-  infra("infra.postgres", "apply_migration", "UNKNOWN", null)
+  infra("infra.postgres", "apply_migration", "UNKNOWN", null),
+  infra("postgres_ops", "terminate_backend", "FAILED", "postgres_ops", backend("jarvis")),
+  infra("postgres_ops", "cancel_query", "UNKNOWN", "postgres_ops", backend("jarvis"))
 ];
 
 /** Nøyaktig én annen feil pr. par: ulikt subjekt, kilde, handling, utfall, avhengighet, gren eller repo. */
@@ -89,7 +94,14 @@ const SIMILAR_BUT_DIFFERENT: Array<[string, Fault, Fault]> = [
   ["utfall", infra("infra.coolify", "deploy_service", "FAILED", "coolify"), infra("infra.coolify", "deploy_service", "PARTIAL", "coolify")],
   ["utfall ukjent", infra("infra.coolify", "deploy_service", "FAILED", "coolify"), infra("infra.coolify", "deploy_service", "UNKNOWN", "coolify")],
   ["avhengighet", infra("infra.coolify", "deploy_service", "FAILED", "coolify"), infra("infra.coolify", "deploy_service", "FAILED", "portainer")],
-  ["avhengighet mot ingen", infra("infra.coolify", "deploy_service", "FAILED", "coolify"), infra("infra.coolify", "deploy_service", "FAILED", null)]
+  ["avhengighet mot ingen", infra("infra.coolify", "deploy_service", "FAILED", "coolify"), infra("infra.coolify", "deploy_service", "FAILED", null)],
+  ["mål: container", infra("docker", "restart_container", "FAILED", "docker", "jarvis-api"), infra("docker", "restart_container", "FAILED", "docker", "jarvis-postgres")],
+  ["mål: sone", infra("cloudflare", "purge_cache", "FAILED", "cloudflare", "cloudflare:zone-a:cache"), infra("cloudflare", "purge_cache", "FAILED", "cloudflare", "cloudflare:zone-b:cache")],
+  ["mål: WAF-regel", infra("cloudflare", "update_waf_rule", "FAILED", "cloudflare", "cloudflare:zone-a:waf:custom:rule-1"), infra("cloudflare", "update_waf_rule", "FAILED", "cloudflare", "cloudflare:zone-a:waf:custom:rule-2")],
+  ["mål: soneinnstilling", infra("cloudflare", "update_zone_setting", "PARTIAL", "cloudflare", "cloudflare:zone-a:setting:ssl"), infra("cloudflare", "update_zone_setting", "PARTIAL", "cloudflare", "cloudflare:zone-a:setting:min_tls_version")],
+  ["mål: tabell", infra("postgres_ops", "vacuum_analyze", "FAILED", "postgres_ops", "postgres:jarvis:table:public.incidents"), infra("postgres_ops", "vacuum_analyze", "FAILED", "postgres_ops", "postgres:jarvis:table:public.events")],
+  ["mål: database (økter)", infra("postgres_ops", "terminate_backend", "FAILED", "postgres_ops", backend("jarvis")), infra("postgres_ops", "terminate_backend", "FAILED", "postgres_ops", backend("jarvis_reporting"))],
+  ["mål: rotasjon", infra("infisical", "rotate_secrets", "UNKNOWN", "infisical", "infisical:rotation:api"), infra("infisical", "rotate_secrets", "UNKNOWN", "infisical", "infisical:rotation:worker")]
 ];
 
 const signatureOf = (snapshot: IncidentSnapshot): string => {
@@ -147,6 +159,25 @@ describe("gyldne verdier: kodingen er stabil (en endring her krever ny FAULT_SIG
     expect(computeSignature({ ...features, dependency: "postgres" })).not.toBe(base);
     expect(computeSignature({ ...features, dependency: "postgres" })).not.toBe(computeSignature({ ...features, dependency: "redis" }));
   });
+
+  /** Pr. kildetype: fast verdi (SHA-256 av den kanoniske strengen), så komponent, feilklasse, subjektform og avhengighet er festet. */
+  const pinned: Array<[string, IncidentSnapshot, string]> = [
+    ["scheduler", simple("scheduler", "nightly-backup").build(0), "25425570e454ff74a67a13e1ccd04a68439c93c86cdab920f2d3d18539246a5d"],
+    ["watchdog", simple("watchdog", "database").build(0), "ca61b1f1ed65aaaef0f255a70598ab0d0685e95667d1d7df421c09f7e0cd1954"],
+    ["slo", simple("slo", "chat_success").build(0), "b8b874996d6f9297c66e6097184b49b3909ab81e41c903f6b971b48c46c5376d"],
+    ["provider", simple("provider", "google_drive").build(0), "9e57182e153d541c9d0d7e1a5acac33e53c729e6bfb801b2e9ee82bfeb95db55"],
+    ["deployment", deployment("acme/api@main").build(0), "a8998807df4d3ecb8b7559a37ef5ab55b4b34acf62256f19e5f7bf234c0bce08"],
+    ["sentry", simple("sentry", "issue-40012345").build(0), "f28ca63d3925b5943331d68c3c3f4a4d08d112d9b76de49427e41e4f961b5d89"],
+    ["infra_execution", infra("docker", "restart_container", "FAILED", "docker", "jarvis-api").build(0), "5bce91292bb1ca9e98cbb0e2f1afa3f2e32a924aecce8593a5b74a18a61775cd"]
+  ];
+
+  it("hver kildetype med en regel har en festet verdi", () => {
+    expect(pinned.map(([kind]) => kind).sort()).toEqual(Object.keys(SOURCE_RULES).sort());
+  });
+
+  it.each(pinned)("%s", (_kind, snapshot, expected) => {
+    expect(signatureOf(snapshot)).toBe(expected);
+  });
 });
 
 describe("feilkoder: kun registrerte koder (formatet) tas inn", () => {
@@ -189,11 +220,13 @@ describe("for få trekk gir INTET avtrykk (aldri et svakt avtrykk)", () => {
     ["subjekt med token-lignende løp", snap({ source_kind: "scheduler", dedupe_key: `scheduler:job_${"a1b2c3d4e5".repeat(3)}`, evidence: ev("scheduler_job") }), "unsafe_subject"],
     ["utrulling uten gren", snap({ source_kind: "deployment", dedupe_key: "deployment:acme/api", evidence: ev("deployment") }), "unsafe_subject"],
     ["sentry uten issue-form", snap({ source_kind: "sentry", dedupe_key: "sentry:TypeError_in_handler", evidence: ev("application_error") }), "unsafe_subject"],
+    ["sentry med annet enn et issue-nummer", snap({ source_kind: "sentry", dedupe_key: "sentry:issue-abc@x", evidence: ev("application_error") }), "unsafe_subject"],
     ["infra uten eksekusjonsrad", snap({ source_kind: "infra_execution", dedupe_key: "infra_execution:exec-1", evidence: ev("infra_execution") }), "missing_source_row"],
-    ["infra som lyktes", snap({ source_kind: "infra_execution", dedupe_key: "infra_execution:exec-1", evidence: ev("infra_execution"), execution: { tool_id: "infra.x", action: "a", verification_outcome: "SUCCESS", provider: null } }), "no_failure"],
-    ["infra med prototypenøkkel som utfall", snap({ source_kind: "infra_execution", dedupe_key: "infra_execution:exec-1", evidence: ev("infra_execution"), execution: { tool_id: "infra.x", action: "a", verification_outcome: "constructor", provider: null } }), "no_failure"],
-    ["infra med kolon i verktøyet", snap({ source_kind: "infra_execution", dedupe_key: "infra_execution:exec-1", evidence: ev("infra_execution"), execution: { tool_id: "infra:x", action: "a", verification_outcome: "FAILED", provider: null } }), "unsafe_subject"],
-    ["infra med token-lignende handling", snap({ source_kind: "infra_execution", dedupe_key: "infra_execution:exec-1", evidence: ev("infra_execution"), execution: { tool_id: "infra.x", action: "a".repeat(30), verification_outcome: "FAILED", provider: null } }), "unsafe_subject"]
+    ["infra som lyktes", snap({ source_kind: "infra_execution", dedupe_key: "infra_execution:exec-1", evidence: ev("infra_execution"), execution: { tool_id: "infra.x", action: "a", verification_outcome: "SUCCESS", provider: null, target: "app" } }), "no_failure"],
+    ["infra med prototypenøkkel som utfall", snap({ source_kind: "infra_execution", dedupe_key: "infra_execution:exec-1", evidence: ev("infra_execution"), execution: { tool_id: "infra.x", action: "a", verification_outcome: "constructor", provider: null, target: "app" } }), "no_failure"],
+    ["infra med kolon i verktøyet", snap({ source_kind: "infra_execution", dedupe_key: "infra_execution:exec-1", evidence: ev("infra_execution"), execution: { tool_id: "infra:x", action: "a", verification_outcome: "FAILED", provider: null, target: "app" } }), "unsafe_subject"],
+    ["infra med token-lignende handling", snap({ source_kind: "infra_execution", dedupe_key: "infra_execution:exec-1", evidence: ev("infra_execution"), execution: { tool_id: "infra.x", action: "a".repeat(30), verification_outcome: "FAILED", provider: null, target: "app" } }), "unsafe_subject"],
+    ["infra uten mål", snap({ source_kind: "infra_execution", dedupe_key: "infra_execution:exec-1", evidence: ev("infra_execution"), execution: { tool_id: "infra.x", action: "a", verification_outcome: "FAILED", provider: null, target: "  " } }), "no_subject"]
   ];
 
   it.each(cases)("%s", (_name, snapshot, reason) => {
@@ -203,10 +236,19 @@ describe("for få trekk gir INTET avtrykk (aldri et svakt avtrykk)", () => {
   it("et avhengighetsnavn som ikke består formatet utelates, det gjør ikke avtrykket ugyldig", () => {
     const d = deriveFaultFeatures(snap({
       source_kind: "infra_execution", dedupe_key: "infra_execution:exec-1", evidence: ev("infra_execution"),
-      execution: { tool_id: "infra.x", action: "a", verification_outcome: "FAILED", provider: "https://vert.example/with spaces" }
+      execution: { tool_id: "infra.x", action: "a", verification_outcome: "FAILED", provider: "https://vert.example/with spaces", target: "app" }
     }));
     expect(d.outcome === "matched" && d.features.dependency).toBe(null);
     expect(d.outcome === "matched" && d.features.context.provider).toBeUndefined();
+  });
+
+  it("et token-lignende løp i en valgfri verdi utelates også (avtrykket står)", () => {
+    const run = "a1b2c3".repeat(5);
+    const infraRun = deriveFaultFeatures(infra("infra.x", "a", "FAILED", run).build(1));
+    expect(infraRun.outcome === "matched" && [infraRun.features.dependency, infraRun.features.context.provider]).toEqual([null, undefined]);
+    const base = deployment("acme/api@main").build(1);
+    const d = deriveFaultFeatures({ ...base, deployment: { commit_sha: sha("c").slice(0, 40), source: run } });
+    expect(d.outcome === "matched" && d.features.context).toEqual({ build_ref: sha("c").slice(0, 12) });
   });
 });
 
@@ -220,13 +262,22 @@ describe("trekk og komponenter", () => {
     expect(d.features.failure_class).toBe("deployment_failed");
   });
 
-  it("infra: subjekt er verktøy:handling:utfall og aldri kjørings-id-en", () => {
-    const d = deriveFaultFeatures(infra("infra.coolify", "deploy_service", "PARTIAL", "coolify").build(2));
+  it("infra: subjekt er verktøy:handling:utfall og en forkortet hash av målet - aldri kjørings-id-en eller målet selv", () => {
+    const d = deriveFaultFeatures(infra("infra.coolify", "deploy_service", "PARTIAL", "coolify", "jarvis-api").build(2));
     expect(d.outcome === "matched" && d.features).toMatchObject({
-      subject_ref: "infra.coolify:deploy_service:PARTIAL", failure_class: "infra_partial", dependency: "coolify", component_id: "ua.incidents"
+      subject_ref: `infra.coolify:deploy_service:PARTIAL:${sha("jarvis-api").slice(0, 16)}`, failure_class: "infra_partial", dependency: "coolify", component_id: "ua.incidents"
     });
     if (d.outcome !== "matched") return;
     expect(JSON.stringify(d.features)).not.toContain("exec-");
+    expect(JSON.stringify(d.features)).not.toContain("jarvis-api");
+  });
+
+  it("infra: kun pid og starttid fjernes fra en Postgres-økt - database, tabell og andre mål står uendret", () => {
+    expect(normalizeTarget("postgres:jarvis:backend:4101@2026-03-01T10:00:00.123456+00")).toBe("postgres:jarvis:backend");
+    expect(normalizeTarget("postgres:jarvis:backend:4102@2026-03-02 10:00:00+00")).toBe("postgres:jarvis:backend");
+    for (const stable of ["postgres:jarvis:table:public.backend", "cloudflare:zone-a:dns:A:host.example", "jarvis-api", "infisical:rotation:backend:1@2"]) {
+      expect(normalizeTarget(stable), stable).toBe(stable);
+    }
   });
 
   it("infra: hvert mislykket utfall har sin egen feilklasse", () => {

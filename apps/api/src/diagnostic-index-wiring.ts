@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
 import { registerSignalDrain, type SignalDrainProc } from "@jarvis/core";
-import { runDiagnosticProjection, type DiagnosticProjectionResult } from "@jarvis/diagnostics";
+import { createFailureHoldback, describeError, runDiagnosticProjection, type DiagnosticProjectionResult } from "@jarvis/diagnostics";
 
 /**
  * WP-DX3a (HF6 DX-3): kobler diagnoseprosjektoren (`@jarvis/diagnostics`) til API-prosessen. Den leser hendelser Jarvis allerede har, gir dem et deterministisk avtrykk og lenker dem, og
@@ -18,6 +18,8 @@ export const DIAGNOSTIC_INDEX_BATCH_MIN = 1;
 export const DIAGNOSTIC_INDEX_BATCH_MAX = 500;
 /** Nedstenging venter høyst så lenge på en pågående kjøring (transaksjonen rulles ellers tilbake av databasen og tas på nytt neste gang). */
 export const DIAGNOSTIC_INDEX_DRAIN_DEADLINE_MS = 5_000;
+/** En hendelse som feilet prøves igjen tidligst etter denne tiden (kun i minnet), så den ikke sulter ut nyere. */
+export const DIAGNOSTIC_INDEX_FAILURE_HOLD_MS = 600_000;
 
 export interface DiagnosticIndexConfig {
   enabled: boolean;
@@ -67,8 +69,7 @@ export function createDiagnosticIndexLoop(opts: {
       if (r.examined > 0 || r.edges > 0 || r.failed > 0) log({ msg: "diagnostic_index_run", ...r });
       return r;
     } catch (err) {
-      const code = (err as { code?: unknown }).code;
-      log({ msg: "diagnostic_index_error", error: err instanceof Error ? err.name : "non_error", ...(typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? { code } : {}) });
+      log({ msg: "diagnostic_index_error", ...describeError(err) });
       return null;
     }
   };
@@ -115,11 +116,12 @@ export function startDiagnosticIndexProjector(deps: DiagnosticIndexDeps): Diagno
   const config = parseDiagnosticIndexConfig(deps.env);
   if (!config.enabled) return undefined;
   const log = deps.log ?? ((line: Record<string, unknown>) => console.log(JSON.stringify(line)));
+  const holdback = createFailureHoldback({ holdMs: DIAGNOSTIC_INDEX_FAILURE_HOLD_MS });
   const loop = createDiagnosticIndexLoop({
     intervalMs: config.intervalMs,
     log,
     run: () => runDiagnosticProjection(
-      { pool: deps.pool, log: (line) => console.error(line) },
+      { pool: deps.pool, log: (line) => console.error(line), holdback },
       { tenantId: deps.tenantId, spaceId: DIAGNOSTIC_INDEX_MEMORY_SPACE, limit: config.batch }
     )
   });

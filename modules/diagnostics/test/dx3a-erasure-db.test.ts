@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
-import { ErasureService } from "@jarvis/erasure";
+import { ERASURE_DERIVED_TABLES, ErasureService, buildErasurePlanView, erasureRetainedFor } from "@jarvis/erasure";
 import { IncidentService } from "@jarvis/incidents";
 import { LocalHashEmbedding } from "@jarvis/memory";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
@@ -92,6 +92,15 @@ afterAll(async () => {
   await stop?.();
 }, 120_000);
 
+describe("sletteplanens klassifisering", () => {
+  it("alle tre tabellene er avledet data, og ved personsletting beholdes avtrykket sammen med hendelsene (ingen personbundne data)", () => {
+    for (const table of TABLES) expect(ERASURE_DERIVED_TABLES.has(table), table).toBe(true);
+    const kept = erasureRetainedFor("person").find((r) => r.id === "person_scope_shared_data")!;
+    expect(kept.tables).toEqual(expect.arrayContaining(["incidents", "fault_fingerprints"]));
+    for (const scope of ["memory_space", "tenant"] as const) expect(erasureRetainedFor(scope).flatMap((r) => r.tables), scope).not.toContain("fault_fingerprints");
+  });
+});
+
 describe("sletting av et minneområde", () => {
   it("forhåndsvisningen teller avtrykket, og utførelsen etterlater ingen diagnoserad i rommet; andre rom og tenanter urørt", async () => {
     const before = await rows(A, "business");
@@ -101,6 +110,8 @@ describe("sletting av et minneområde", () => {
     const scope = { type: "memory_space" as const, tenant_id: A, memory_space_id: "business" as const };
     const preview = await service.previewErasure(scope);
     expect(preview.affected["fault_fingerprints"]).toBe(before["fault_fingerprints"]);
+    // Planvisningen merker avtrykkene som AVLEDET (treff og kanter kaskaderer og telles ikke for seg).
+    expect(buildErasurePlanView(scope, preview).deleted.find((t) => t.table === "fault_fingerprints")).toEqual({ table: "fault_fingerprints", count: before["fault_fingerprints"], class: "derived" });
     const result = await service.executeErasure({ scope, requestId: "req-dx3er-space-1", identity: identity(A) });
     expect(result.status, result.error).toBe("completed");
     expect(await rows(A, "business")).toEqual(NONE);

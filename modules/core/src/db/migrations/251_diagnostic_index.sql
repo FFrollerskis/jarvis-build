@@ -24,6 +24,7 @@ CREATE TABLE fault_fingerprints (
     AND NOT jsonb_path_exists(features, 'strict $.* ? (!(@ like_regex "^[A-Za-z0-9_.:@/+-]{1,100}$") || @ like_regex "[A-Za-z0-9]{25,}")')
     AND octet_length(features::text) <= 600
   ),
+  -- HENDELSESTID (`incidents.opened_at` for den eldste og den nyeste hendelsen med avtrykket), satt av prosjektoren; ikke når hendelsen ble projisert.
   first_seen_at      timestamptz NOT NULL DEFAULT now(),
   last_seen_at       timestamptz NOT NULL DEFAULT now(),
   occurrence_count   integer NOT NULL DEFAULT 1 CHECK (occurrence_count >= 1),
@@ -69,22 +70,19 @@ CREATE INDEX incident_edges_target_idx ON incident_edges (tenant_id, to_incident
 SELECT jarvis_scope_fk('incident_edges', 'from_incident_id', 'incidents', 'incident_id');
 SELECT jarvis_scope_fk('incident_edges', 'to_incident_id', 'incidents', 'incident_id');
 
--- DB-stemplet tid og en teller som ikke kan minske (kjøretidsrollen kan uansett kun endre de to kolonnene, se GRANT under).
-CREATE FUNCTION fault_fingerprints_stamp() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+-- Retningen voktes av databasen: telleren kan ikke minske, først-sett kan aldri flyttes senere og sist-sett aldri tidligere (kjøretidsrollen kan uansett kun endre disse tre kolonnene, se GRANT under).
+CREATE FUNCTION fault_fingerprints_guard_update() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
-  IF TG_OP = 'INSERT' THEN
-    NEW.first_seen_at := now();
-  ELSE
-    IF NEW.occurrence_count < OLD.occurrence_count THEN
-      RAISE EXCEPTION 'fault_fingerprints_count_decrease' USING ERRCODE = '23514';
-    END IF;
-    NEW.first_seen_at := OLD.first_seen_at;
+  IF NEW.occurrence_count < OLD.occurrence_count THEN
+    RAISE EXCEPTION 'fault_fingerprints_count_decrease' USING ERRCODE = '23514';
   END IF;
-  NEW.last_seen_at := now();
+  IF NEW.first_seen_at > OLD.first_seen_at OR NEW.last_seen_at < OLD.last_seen_at THEN
+    RAISE EXCEPTION 'fault_fingerprints_seen_window_narrowed' USING ERRCODE = '23514';
+  END IF;
   RETURN NEW;
 END;
 $$;
-CREATE TRIGGER fault_fingerprints_stamp_trg BEFORE INSERT OR UPDATE ON fault_fingerprints FOR EACH ROW EXECUTE FUNCTION fault_fingerprints_stamp();
+CREATE TRIGGER fault_fingerprints_guard_update_trg BEFORE UPDATE ON fault_fingerprints FOR EACH ROW EXECUTE FUNCTION fault_fingerprints_guard_update();
 
 -- Treff og kanter må ha SAMME tenant og minneområde som foreldrehendelsen(e) og avtrykket: fremmednøkkelen alene sammenligner kun tenant.
 CREATE FUNCTION incident_fingerprint_matches_scope() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
@@ -151,9 +149,9 @@ END;
 $$;
 CREATE TRIGGER incident_edges_guard_delete_trg BEFORE DELETE ON incident_edges FOR EACH ROW EXECUTE FUNCTION incident_edges_guard_delete();
 
--- Minste rettigheter: ingen UPDATE på treff/kanter; på avtrykk kun teller og sist-sett. DELETE trengs for Q-20-erasure (kaskaden krever DELETE på barnetabellene).
+-- Minste rettigheter: ingen UPDATE på treff/kanter; på avtrykk kun teller, først-sett og sist-sett. DELETE trengs for Q-20-erasure (kaskaden krever DELETE på barnetabellene).
 GRANT SELECT, INSERT, DELETE ON fault_fingerprints TO jarvis_app;
-GRANT UPDATE (last_seen_at, occurrence_count) ON fault_fingerprints TO jarvis_app;
+GRANT UPDATE (first_seen_at, last_seen_at, occurrence_count) ON fault_fingerprints TO jarvis_app;
 GRANT SELECT, INSERT, DELETE ON incident_fingerprint_matches TO jarvis_app;
 GRANT SELECT, INSERT, DELETE ON incident_edges TO jarvis_app;
 

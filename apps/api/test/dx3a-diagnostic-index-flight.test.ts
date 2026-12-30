@@ -185,6 +185,33 @@ describe("diagnoseindeksen ende til ende", () => {
     expect(signals.listeners()).toBe(0);
   }, 120_000);
 
+  it("en hendelse som feiler ved lagring holdes tilbake mellom rundene (i koblingens minne); en omstart prøver den straks igjen", async () => {
+    health.set("conn-dx3fl-stuck", { state: "unavailable", at: new Date().toISOString() });
+    expect((await runProducers()).find((s) => s.producer === "provider")).toMatchObject({ opened: 1 });
+    health.delete("conn-dx3fl-stuck");
+    const [stuck] = await incidentOf("provider:conn-dx3fl-stuck");
+    await admin.query(
+      `CREATE FUNCTION dx3fl_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.incident_id = '${stuck}' THEN RAISE EXCEPTION 'syntetisk_feil'; END IF; RETURN NEW; END $$;
+       CREATE TRIGGER dx3fl_fail BEFORE INSERT ON incident_fingerprint_matches FOR EACH ROW EXECUTE FUNCTION dx3fl_fail();`
+    );
+    // Lengste intervall: rundene kjøres kun av testen.
+    const start = () => startDiagnosticIndexProjector({ pool: app, env: { JARVIS_DIAGNOSTIC_INDEX_ENABLED: "true", JARVIS_DIAGNOSTIC_INDEX_INTERVAL_MS: "600000" }, tenantId: A, proc: fakeProc().proc, log: () => undefined })!;
+    const running = start();
+    try {
+      expect(await running.tick()).toMatchObject({ examined: 1, failed: 1 });
+      expect(await running.tick()).toMatchObject({ examined: 0, failed: 0 });
+    } finally {
+      await running.stop();
+      await admin.query("DROP TRIGGER dx3fl_fail ON incident_fingerprint_matches; DROP FUNCTION dx3fl_fail();");
+    }
+    const restarted = start();
+    try {
+      expect(await restarted.tick()).toMatchObject({ examined: 1, matched: 1, failed: 0 });
+    } finally {
+      await restarted.stop();
+    }
+  });
+
   it("en annen tenant og et annet rom ser ingenting (RLS), tenanten selv ser radene", async () => {
     const own = await visibleAs(A, "business");
     expect(Object.values(own).every((n) => n > 0), JSON.stringify(own)).toBe(true);

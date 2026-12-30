@@ -9,7 +9,10 @@ import type { MemorySpace } from "@jarvis/contracts";
 import { createPool, lockErasureFenceForErasure, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { IncidentService, type IncidentFact } from "@jarvis/incidents";
+import { withMemoryTransaction } from "@jarvis/memory";
+import { createFailureHoldback } from "../src/holdback.ts";
 import { runDiagnosticProjection, type DiagnosticProjectionResult } from "../src/projector.ts";
+import { listUnmatchedIncidents } from "../src/store.ts";
 
 /**
  * WP-DX3a: prosjektoren mot EKTE Postgres som den begrensede app-rollen (FORCE RLS). Hendelsene åpnes og løses gjennom den samme tjenesten produsentene bruker
@@ -70,23 +73,48 @@ async function resolve(tenant: string, incidentId: string, space: MemorySpace = 
   });
 }
 
-async function execution(tenant: string, tool: string, action: string, outcome: string, provider = "coolify"): Promise<string> {
-  const id = `exec-${randomUUID()}`;
+async function execution(tenant: string, tool: string, action: string, outcome: string, provider = "coolify", target = "app", id = `exec-${randomUUID()}`): Promise<string> {
   await admin.query(
     `INSERT INTO infra_executions (execution_id, tenant_id, target, provider, tool_id, action, risk_class, idempotency_key, requested_operation, recovery_plan, verification_outcome)
-     VALUES ($1, $2, 'app', $3, $4, $5, 'B', $6, 'syntetisk', 'none', $7)`,
-    [id, tenant, provider, tool, action, id, outcome]
+     VALUES ($1, $2, $3, $4, $5, $6, 'B', $7, 'syntetisk', 'none', $8)`,
+    [id, tenant, target, provider, tool, action, id, outcome]
   );
   return id;
 }
 
-async function deploymentRow(tenant: string, repo: string, ref: string, deployedAt: string, status = "failure"): Promise<string> {
+async function deploymentRow(tenant: string, repo: string, ref: string, deployedAt: string, status = "failure", commit = "abcdef0123456789abcdef0123456789abcdef01"): Promise<string> {
   const id = `dep-${randomUUID()}`;
   await admin.query(
-    `INSERT INTO deployments (deployment_id, tenant_id, source, repo, commit_sha, ref, status, deployed_at) VALUES ($1, $2, 'manual', $3, 'abcdef0123456789abcdef0123456789abcdef01', $4, $5, $6)`,
-    [id, tenant, repo, ref, status, deployedAt]
+    `INSERT INTO deployments (deployment_id, tenant_id, source, repo, commit_sha, ref, status, deployed_at) VALUES ($1, $2, 'manual', $3, $4, $5, $6, $7)`,
+    [id, tenant, repo, commit, ref, status, deployedAt]
   );
   return id;
+}
+
+/** Reparasjonsoppgave knyttet til hendelsen (samme form som `proposeRepairTask` lagrer). */
+async function repairTask(incidentId: string, taskId: string): Promise<string> {
+  await admin.query("INSERT INTO tasks (task_id, tenant_id, owner_person_id, goal, status, contract) VALUES ($1, $2, $3, 'reparasjon', 'created', '{}'::jsonb)", [taskId, A, OWNER]);
+  await admin.query("INSERT INTO incident_repair_tasks (incident_id, task_id, tenant_id) VALUES ($1, $2, $3)", [incidentId, taskId, A]);
+  return taskId;
+}
+
+/** Gjenopprettingsforsøk for en tidligere eksekusjon, registrert på hendelsen. */
+async function recovery(incidentId: string, executionId: string): Promise<string> {
+  await admin.query(
+    `INSERT INTO infra_recovery_actions (recovery_id, tenant_id, tool_id, action, idempotency_key, incident_id, recovery_strategy, status, recovery_of_execution_id)
+     VALUES ($1, $2, 'infra.coolify', 'restart_service', $1, $3, 'retry', 'FAILED', $4)`,
+    [`rec-${randomUUID()}`, A, incidentId, executionId]
+  );
+  return executionId;
+}
+
+/** Kaster `syntetisk_feil` (SQLSTATE P0001) ved innsetting i `table` når `condition` er sann; fjernes av `drop`. */
+async function failingInsert(table: "incident_fingerprint_matches" | "incident_edges", condition: string): Promise<{ drop: () => Promise<void> }> {
+  await admin.query(
+    `CREATE FUNCTION dx3a_test_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF ${condition} THEN RAISE EXCEPTION 'syntetisk_feil'; END IF; RETURN NEW; END $$;
+     CREATE TRIGGER dx3a_test_fail BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION dx3a_test_fail();`
+  );
+  return { drop: async () => { await admin.query(`DROP TRIGGER dx3a_test_fail ON ${table}; DROP FUNCTION dx3a_test_fail();`); } };
 }
 
 interface MatchRow { incident_id: string; outcome: string; fingerprint_id: string | null }
@@ -214,15 +242,8 @@ describe("C: kanter fra det Jarvis allerede har registrert", () => {
   it("repaired_by og retry_of etterlenkes også når de kommer ETTER treffet (én gang, ikke to)", async () => {
     const id = await open(A, fact("scheduler", "job-repair"));
     await project();
-    const taskId = `task-${randomUUID()}`;
-    await admin.query("INSERT INTO tasks (task_id, tenant_id, owner_person_id, goal, status, contract) VALUES ($1, $2, $3, 'reparasjon', 'created', '{}'::jsonb)", [taskId, A, OWNER]);
-    await admin.query("INSERT INTO incident_repair_tasks (incident_id, task_id, tenant_id) VALUES ($1, $2, $3)", [id, taskId, A]);
-    const original = await execution(A, "infra.coolify", "restart_service", "FAILED");
-    await admin.query(
-      `INSERT INTO infra_recovery_actions (recovery_id, tenant_id, tool_id, action, idempotency_key, incident_id, recovery_strategy, status, recovery_of_execution_id)
-       VALUES ($1, $2, 'infra.coolify', 'restart_service', $1, $3, 'retry', 'FAILED', $4)`,
-      [`rec-${randomUUID()}`, A, id, original]
-    );
+    const taskId = await repairTask(id, `task-${randomUUID()}`);
+    const original = await recovery(id, await execution(A, "infra.coolify", "restart_service", "FAILED"));
     const r = await project();
     expect(r).toMatchObject({ examined: 0, edges: 2 });
     expect(await edgesOf(id)).toEqual([
@@ -266,9 +287,10 @@ describe("D: tenant, minneområde, samtidighet og feil i én hendelse", () => {
   it("samme feil i to minneområder gir TO avtrykk; en business-kjøring ser ikke personal-hendelser", async () => {
     const personal = await open(A, fact("watchdog", "shared-check"), "personal");
     const business = await open(A, fact("watchdog", "shared-check"), "business");
-    await project(A, "business");
+    // Ingen feil heller: et annet roms hendelse er ikke en kandidat, ikke bare avvist av en vakt.
+    expect(await project(A, "business")).toMatchObject({ failed: 0 });
     expect(await matchOf(personal)).toBeUndefined();
-    await project(A, "personal");
+    expect(await project(A, "personal")).toMatchObject({ failed: 0 });
     const p = await matchOf(personal);
     const b = await matchOf(business);
     expect(p!.fingerprint_id).not.toBe(b!.fingerprint_id);
@@ -370,13 +392,168 @@ describe("D: tenant, minneområde, samtidighet og feil i én hendelse", () => {
       expect(await matchOf(fine)).toBeDefined();
       const orphan = (await admin.query("SELECT count(*)::int AS n FROM fault_fingerprints WHERE subject_ref = 'job-poison'")).rows[0] as { n: number };
       expect(orphan.n).toBe(0);
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain(poisoned);
+      expect(lines.map((l) => JSON.parse(l))).toEqual([{ msg: "diagnostic_projection_failed", incident_id: poisoned, error: "error", code: "P0001" }]);
       expect(lines[0]).not.toContain("syntetisk_feil");
     } finally {
       await admin.query("DROP TRIGGER dx3a_test_poison ON incident_fingerprint_matches; DROP FUNCTION dx3a_test_poison();");
     }
     expect((await project()).matched).toBe(1);
     expect(await matchOf(poisoned)).toBeDefined();
+  });
+});
+
+describe("E: en feil som gjentar seg stopper verken køen eller resten av kjøringen", () => {
+  it("eldre hendelser som alltid feiler holdes tilbake en stund så nyere blir indeksert, og prøves igjen senere - etter de andre", async () => {
+    await project();
+    const stuck1 = await open(A, fact("scheduler", "job-stuck-1"));
+    const stuck2 = await open(A, fact("scheduler", "job-stuck-2"));
+    const behind = await open(A, fact("scheduler", "job-behind"));
+    const fail = await failingInsert("incident_fingerprint_matches", `NEW.incident_id IN ('${stuck1}', '${stuck2}')`);
+    let time = 1_000_000;
+    const holdback = createFailureHoldback({ holdMs: 600_000, now: () => time });
+    const run = (limit: number) => runDiagnosticProjection({ pool: app, log: () => undefined, holdback }, { tenantId: A, spaceId: "business", limit });
+    try {
+      expect(await run(2)).toMatchObject({ examined: 2, matched: 0, failed: 2 });
+      expect(await run(2)).toMatchObject({ examined: 1, matched: 1, failed: 0 });
+      expect(await matchOf(behind)).toBeDefined();
+      expect(await run(2)).toMatchObject({ examined: 0, failed: 0 });
+      time += 600_000;
+      const newer = await open(A, fact("scheduler", "job-newer"));
+      expect(await run(1)).toMatchObject({ examined: 1, matched: 1, failed: 0 });
+      expect(await matchOf(newer)).toBeDefined();
+      expect(await run(2)).toMatchObject({ examined: 2, failed: 2 });
+    } finally {
+      await fail.drop();
+    }
+    time += 600_000;
+    expect(await run(2)).toMatchObject({ examined: 2, matched: 2, failed: 0 });
+    expect([holdback.held(), holdback.due()]).toEqual([[], []]);
+  });
+
+  it("en feil på én kant i etterkoblingen ruller verken tilbake bunken eller de andre kantene, og kanten prøves igjen", async () => {
+    await project();
+    const linked = await open(A, fact("scheduler", "job-link-edge"));
+    await project();
+    const broken = await repairTask(linked, `task-broken-${randomUUID()}`);
+    const whole = await repairTask(linked, `task-whole-${randomUUID()}`);
+    const fresh = await open(A, fact("scheduler", "job-link-fresh"));
+    const fail = await failingInsert("incident_edges", `NEW.to_ref = '${broken}'`);
+    const lines: string[] = [];
+    const repaired = async () => (await edgesOf(linked)).filter((e) => e.kind === "repaired_by").map((e) => e.to_ref);
+    try {
+      const r = await runDiagnosticProjection({ pool: app, log: (l) => lines.push(l) }, { tenantId: A, spaceId: "business", limit: 100 });
+      expect(r).toEqual({ examined: 1, matched: 1, insufficient: 0, edges: 1, failed: 0 });
+      expect(await matchOf(fresh)).toBeDefined();
+      expect(await repaired()).toEqual([whole]);
+      expect(lines.map((l) => JSON.parse(l))).toEqual([{ msg: "diagnostic_linking_failed", failed: 1, error: "error", code: "P0001" }]);
+    } finally {
+      await fail.drop();
+    }
+    expect((await project()).edges).toBe(1);
+    expect(await repaired()).toEqual([broken, whole]);
+  });
+
+  it("en feil i selve etterkoblingen (her: manglende leserett) ruller ikke tilbake bunken", async () => {
+    await project();
+    const linked = await open(A, fact("scheduler", "job-link-read"));
+    await project();
+    const task = await repairTask(linked, `task-${randomUUID()}`);
+    const fresh = await open(A, fact("scheduler", "job-link-read-fresh"));
+    const lines: string[] = [];
+    await admin.query("REVOKE SELECT ON infra_recovery_actions FROM jarvis_app");
+    try {
+      const r = await runDiagnosticProjection({ pool: app, log: (l) => lines.push(l) }, { tenantId: A, spaceId: "business", limit: 100 });
+      expect(r).toEqual({ examined: 1, matched: 1, insufficient: 0, edges: 0, failed: 0 });
+      expect(await matchOf(fresh)).toBeDefined();
+      expect(lines.map((l) => JSON.parse(l))).toEqual([{ msg: "diagnostic_linking_failed", failed: 1, error: "error", code: "42501" }]);
+    } finally {
+      await admin.query("GRANT SELECT ON infra_recovery_actions TO jarvis_app");
+    }
+    expect((await project()).edges).toBe(1);
+    expect((await edgesOf(linked)).map((e) => e.to_ref)).toEqual([task]);
+  });
+
+  it("etterkoblingen: allerede lenkede og utrygge referanser fyller aldri bunken (grense 1)", async () => {
+    await project();
+    const id = await open(A, fact("scheduler", "job-link-batch"));
+    await project();
+    const unsafe = `0${"a".repeat(30)}`;
+    await repairTask(id, unsafe);
+    await recovery(id, await execution(A, "infra.coolify", "restart_service", "FAILED", "coolify", "app", unsafe));
+    const tasks = [await repairTask(id, `task-1-${randomUUID()}`), await repairTask(id, `task-2-${randomUUID()}`)];
+    const originals: string[] = [];
+    for (const n of [1, 2]) originals.push(await recovery(id, await execution(A, "infra.coolify", "restart_service", "FAILED", "coolify", "app", `exec-${n}-${randomUUID()}`)));
+    for (let round = 0; round < 2; round += 1) await project(A, "business", 1);
+    expect((await edgesOf(id)).map((e) => [e.kind, e.to_ref])).toEqual([
+      ["repaired_by", tasks[0]], ["repaired_by", tasks[1]], ["retry_of", originals[0]], ["retry_of", originals[1]]
+    ]);
+  });
+});
+
+describe("F: mål, hendelsestid, eldste bevis og signaturversjon", () => {
+  it("samme handling og utfall på et ANNET mål er en annen feil; en ny Postgres-økt er ikke et annet mål", async () => {
+    await project();
+    const run = async (tool: string, action: string, target: string) => open(A, fact("infra_execution", await execution(A, tool, action, "FAILED", tool, target)));
+    const recurred = async (id: string) => (await edgesOf(id)).filter((e) => e.kind === "recurred_as").map((e) => e.to_incident_id);
+    const api = await run("docker", "restart_container", "jarvis-api");
+    await project();
+    await resolve(A, api);
+    const database = await run("docker", "restart_container", "jarvis-postgres");
+    await project();
+    expect((await matchOf(database))!.fingerprint_id).not.toBe((await matchOf(api))!.fingerprint_id);
+    expect(await recurred(api)).toEqual([]);
+    const session1 = await run("postgres_ops", "terminate_backend", "postgres:jarvis:backend:101@2026-03-01T10:00:00.000000+00");
+    await project();
+    await resolve(A, session1);
+    const session2 = await run("postgres_ops", "terminate_backend", "postgres:jarvis:backend:202@2026-03-02T11:30:00.000000+00");
+    await project();
+    expect((await matchOf(session2))!.fingerprint_id).toBe((await matchOf(session1))!.fingerprint_id);
+    expect(await recurred(session1)).toEqual([session2]);
+    const stored = JSON.stringify((await admin.query("SELECT subject_ref, features FROM fault_fingerprints")).rows);
+    expect(stored).not.toContain("jarvis-api");
+    expect(stored).not.toContain("postgres:jarvis");
+  });
+
+  it("first_seen_at og last_seen_at er hendelsens tid (incidents.opened_at), uansett hvilken rekkefølge hendelsene vurderes i", async () => {
+    const openedAt = async (day: string) => {
+      const id = await open(A, fact("infra_execution", await execution(A, "docker", "stop_container", "FAILED", "docker", "event-time")));
+      await admin.query("UPDATE incidents SET opened_at = $2 WHERE incident_id = $1", [id, `${day}T12:00:00Z`]);
+      await project();
+      const r = (await admin.query("SELECT first_seen_at, last_seen_at, occurrence_count FROM fault_fingerprints WHERE fingerprint_id = $1", [(await matchOf(id))!.fingerprint_id])).rows[0] as { first_seen_at: Date; last_seen_at: Date; occurrence_count: number };
+      return [r.first_seen_at.toISOString().slice(0, 10), r.last_seen_at.toISOString().slice(0, 10), r.occurrence_count];
+    };
+    expect(await openedAt("2026-03-01")).toEqual(["2026-03-01", "2026-03-01", 1]);
+    expect(await openedAt("2026-01-01")).toEqual(["2026-01-01", "2026-03-01", 2]);
+    expect(await openedAt("2026-05-01")).toEqual(["2026-01-01", "2026-05-01", 3]);
+    expect(await openedAt("2026-02-01")).toEqual(["2026-01-01", "2026-05-01", 4]);
+  });
+
+  it("eldste bevis gjelder: utrullingskonteksten tas fra det eldste utrullingsbeviset, og deployed_after regnes fra det eldste beviset uansett type", async () => {
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    const before = await deploymentRow(A, "acme/oldest", "main", ago(5), "success", "c".repeat(40));
+    const first = await deploymentRow(A, "acme/oldest", "main", ago(3), "failure", "a".repeat(40));
+    const latest = await deploymentRow(A, "acme/oldest", "main", ago(1), "failure", "b".repeat(40));
+    const id = await open(A, { ...fact("deployment", "acme/oldest@main", { source_ref: latest }), observed_at: ago(1) });
+    // Lagt til ETTERPÅ, men observert tidligere: et eldre utrullingsbevis og et enda eldre loggbevis.
+    for (const [type, ref, hours] of [["deployment", first, 3], ["log", null, 4]] as const) {
+      await admin.query(
+        "INSERT INTO incident_evidence (evidence_id, tenant_id, memory_space_id, incident_id, source_type, source_ref, summary, observed_at) VALUES ($1, $2, 'business', $3, $4, $5, 'syntetisk', $6)",
+        [`ev-${randomUUID()}`, A, id, type, ref, ago(hours)]
+      );
+    }
+    await project();
+    const match = await matchOf(id);
+    expect(match).toMatchObject({ outcome: "matched" });
+    expect((await fingerprint(match!.fingerprint_id!)).features).toEqual({ build_ref: "a".repeat(12), deploy_source: "manual" });
+    expect((await edgesOf(id)).map((e) => [e.kind, e.to_ref])).toEqual([["deployed_after", before]]);
+  });
+
+  it("en ny signaturversjon vurderer hendelsene på nytt, ved siden av de gamle treffene", async () => {
+    const id = await open(A, fact("scheduler", "job-version"));
+    await project();
+    const unmatched = (version: number) => withMemoryTransaction(app, A, ["business"], async (client) =>
+      (await listUnmatchedIncidents(client, { tenantId: A, spaceId: "business" }, version, 500)).map((i) => i.incident_id));
+    expect(await unmatched(1)).not.toContain(id);
+    expect(await unmatched(2)).toContain(id);
   });
 });

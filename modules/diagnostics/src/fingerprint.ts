@@ -19,8 +19,8 @@ export interface IncidentSnapshot {
   evidence: ReadonlyArray<{ source_type: string; source_ref: string | null }>;
   /** Utrullingsraden et `deployment`-bevis peker til (kun kontekst). */
   deployment: { commit_sha: string; source: string } | null;
-  /** Den journalførte eksekusjonen for `infra_execution` (emnet i hendelsen er kjørings-id-en, som er flyktig). */
-  execution: { tool_id: string; action: string; verification_outcome: string; provider: string | null } | null;
+  /** Den journalførte eksekusjonen for `infra_execution` (emnet i hendelsen er kjørings-id-en, som er flyktig). `target` er journalens mål-streng og forlater aldri `deriveFaultFeatures` i klartekst. */
+  execution: { tool_id: string; action: string; verification_outcome: string; provider: string | null; target: string } | null;
   /** Feilkoden en kilderad bærer; ingen produsent stempler en i dag. */
   error_code: string | null;
 }
@@ -61,6 +61,14 @@ export const SOURCE_RULES: Readonly<Record<Exclude<DiagnosticSourceKind, "manual
 
 const INFRA_CLASSES: Readonly<Record<string, FailureClass>> = Object.freeze({ FAILED: "infra_failed", PARTIAL: "infra_partial", UNKNOWN: "infra_unknown" });
 
+/** En Postgres-økt navngis `postgres:<db>:backend:<pid>@<starttid>`: pid og starttid er nye for hver økt, så samme slags svikt på samme database er samme mål. */
+const BACKEND_SESSION = /^(postgres:.*?:backend):[^@]*@.*$/s;
+
+export const normalizeTarget = (target: string): string => target.trim().replace(BACKEND_SESSION, "$1");
+
+/** Målet inngår KUN som forkortet sha256 (16 heks-tegn): navnet på containeren, sonen eller tabellen lagres ikke, men ulike mål gir ulike avtrykk. */
+const targetDigest = (target: string): string => createHash("sha256").update(target, "utf8").digest("hex").slice(0, 16);
+
 const insufficient = (reason: InsufficientReason): Derivation => ({ outcome: "insufficient_features", reason });
 
 const safeToken = (value: string | null | undefined, format: RegExp): string | null => (typeof value === "string" && isSafeRef(value, format) ? value : null);
@@ -93,7 +101,9 @@ export function deriveFaultFeatures(snapshot: IncidentSnapshot): Derivation {
     const failed = Object.hasOwn(INFRA_CLASSES, execution.verification_outcome) ? INFRA_CLASSES[execution.verification_outcome] : undefined;
     if (failed === undefined) return insufficient("no_failure");
     if (![execution.tool_id, execution.action].every((part) => isSafeRef(part, PART))) return insufficient("unsafe_subject");
-    subject_ref = `${execution.tool_id}:${execution.action}:${execution.verification_outcome}`;
+    const target = normalizeTarget(execution.target);
+    if (target === "") return insufficient("no_subject");
+    subject_ref = `${execution.tool_id}:${execution.action}:${execution.verification_outcome}:${targetDigest(target)}`;
     failure_class = failed;
     dependency = safeToken(execution.provider, DEPENDENCY_FORMAT);
     extra = context([["tool_id", execution.tool_id], ["action", execution.action], ["outcome", execution.verification_outcome], ["provider", execution.provider]]);

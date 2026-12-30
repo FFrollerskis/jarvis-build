@@ -19,6 +19,8 @@ export interface CandidateIncident {
   source_kind: string;
   dedupe_key: string | null;
   correlation_id: string | null;
+  /** Hendelsestid (databasens tekstform, full presisjon): avtrykkets `first_seen_at`/`last_seen_at`. */
+  opened_at: string;
 }
 
 export interface LoadedSnapshot {
@@ -29,16 +31,29 @@ export interface LoadedSnapshot {
   deploymentRepo: string | null;
 }
 
+/** Hendelser som nettopp har feilet (`FailureHoldback`): `held` utelates helt, `due` (tiden er ute) tas etter alle andre. */
+export interface FailedIncidents {
+  held: readonly string[];
+  due: readonly string[];
+}
+
 /** Hendelser uten treffrad for signaturversjonen, eldste først (så et gjentak alltid vurderes ETTER den forrige). */
-export async function listUnmatchedIncidents(client: pg.PoolClient, scope: ProjectionScope, signatureVersion: number, limit: number): Promise<CandidateIncident[]> {
+export async function listUnmatchedIncidents(
+  client: pg.PoolClient,
+  scope: ProjectionScope,
+  signatureVersion: number,
+  limit: number,
+  failed: FailedIncidents = { held: [], due: [] }
+): Promise<CandidateIncident[]> {
   const { rows } = await client.query<CandidateIncident>(
-    `SELECT i.incident_id, i.source_kind, i.dedupe_key, i.correlation_id
+    `SELECT i.incident_id, i.source_kind, i.dedupe_key, i.correlation_id, i.opened_at::text AS opened_at
        FROM incidents i
       WHERE i.tenant_id = $1 AND i.memory_space_id = $2
         AND NOT EXISTS (SELECT 1 FROM incident_fingerprint_matches m WHERE m.tenant_id = i.tenant_id AND m.incident_id = i.incident_id AND m.signature_version = $3)
-      ORDER BY i.opened_at, i.incident_id
+        AND i.incident_id <> ALL($5::text[])
+      ORDER BY i.incident_id = ANY($6::text[]), i.opened_at, i.incident_id
       LIMIT $4`,
-    [scope.tenantId, scope.spaceId, signatureVersion, limit]
+    [scope.tenantId, scope.spaceId, signatureVersion, limit, failed.held, failed.due]
   );
   return rows;
 }
@@ -68,7 +83,7 @@ export async function loadSnapshot(client: pg.PoolClient, scope: ProjectionScope
     const id = subjectOf("infra_execution", incident.dedupe_key);
     if (id !== null) {
       const row = await client.query<NonNullable<IncidentSnapshot["execution"]>>(
-        `SELECT tool_id, action, verification_outcome, provider FROM infra_executions WHERE tenant_id = $1 AND execution_id = $2`,
+        `SELECT tool_id, action, verification_outcome, provider, target FROM infra_executions WHERE tenant_id = $1 AND execution_id = $2`,
         [scope.tenantId, id]
       );
       execution = row.rows[0] ?? null;
@@ -90,17 +105,22 @@ export async function loadSnapshot(client: pg.PoolClient, scope: ProjectionScope
   };
 }
 
-/** Atomisk upsert: samme signatur i samme (tenant, minneområde, versjon) gir SAMME rad med teller +1. */
-export async function upsertFingerprint(client: pg.PoolClient, scope: ProjectionScope, version: number, signature: string, features: FaultFeatures): Promise<string> {
+/**
+ * Atomisk upsert: samme signatur i samme (tenant, minneområde, versjon) gir SAMME rad med teller +1. `seenAt` er HENDELSENS tid (`incidents.opened_at`), ikke når den ble projisert:
+ * `first_seen_at` er den eldste og `last_seen_at` den nyeste hendelsen med avtrykket, uansett rekkefølgen de vurderes i.
+ */
+export async function upsertFingerprint(client: pg.PoolClient, scope: ProjectionScope, version: number, signature: string, features: FaultFeatures, seenAt: string): Promise<string> {
   const { rows } = await client.query<{ fingerprint_id: string }>(
-    `INSERT INTO fault_fingerprints (fingerprint_id, tenant_id, memory_space_id, signature_version, signature_hash, source_kind, subject_ref, failure_class, component_id, error_code, dependency, features)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
+    `INSERT INTO fault_fingerprints (fingerprint_id, tenant_id, memory_space_id, signature_version, signature_hash, source_kind, subject_ref, failure_class, component_id, error_code, dependency, features, first_seen_at, last_seen_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::timestamptz, $13::timestamptz)
      ON CONFLICT (tenant_id, memory_space_id, signature_version, signature_hash)
-       DO UPDATE SET occurrence_count = fault_fingerprints.occurrence_count + 1, last_seen_at = now()
+       DO UPDATE SET occurrence_count = fault_fingerprints.occurrence_count + 1,
+                     first_seen_at = LEAST(fault_fingerprints.first_seen_at, EXCLUDED.first_seen_at),
+                     last_seen_at = GREATEST(fault_fingerprints.last_seen_at, EXCLUDED.last_seen_at)
      RETURNING fingerprint_id`,
     [
       `flt-${randomUUID()}`, scope.tenantId, scope.spaceId, version, signature, features.source_kind, features.subject_ref, features.failure_class, features.component_id,
-      features.error_code, features.dependency, JSON.stringify(features.context)
+      features.error_code, features.dependency, JSON.stringify(features.context), seenAt
     ]
   );
   return rows[0]!.fingerprint_id;

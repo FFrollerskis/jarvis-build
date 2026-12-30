@@ -128,7 +128,7 @@ describe("A: oppsett - RLS, policyer og rettigheter", () => {
     }
   });
 
-  it("app-rollen har SELECT/INSERT/DELETE, aldri TRUNCATE/REFERENCES/TRIGGER, og UPDATE kun på fingeravtrykkets teller og sist-sett", async () => {
+  it("app-rollen har SELECT/INSERT/DELETE, aldri TRUNCATE/REFERENCES/TRIGGER, og UPDATE kun på fingeravtrykkets teller, først-sett og sist-sett", async () => {
     const has = async (t: string, p: string) => ((await admin.query("SELECT has_table_privilege('jarvis_app', $1, $2) AS v", [t, p])).rows[0] as { v: boolean }).v;
     for (const table of TABLES) {
       for (const p of ["SELECT", "INSERT", "DELETE"]) expect(await has(table, p), `${table} ${p}`).toBe(true);
@@ -138,7 +138,7 @@ describe("A: oppsett - RLS, policyer og rettigheter", () => {
       "SELECT table_name, column_name FROM information_schema.column_privileges WHERE grantee = 'jarvis_app' AND privilege_type = 'UPDATE' AND table_name = ANY($1) ORDER BY 1, 2",
       [[...TABLES]]
     )).rows;
-    expect(columns).toEqual([{ table_name: "fault_fingerprints", column_name: "last_seen_at" }, { table_name: "fault_fingerprints", column_name: "occurrence_count" }]);
+    expect(columns).toEqual(["first_seen_at", "last_seen_at", "occurrence_count"].map((column_name) => ({ table_name: "fault_fingerprints", column_name })));
   });
 });
 
@@ -259,27 +259,32 @@ describe("D: runtime-rollen kan ikke endre eller slette et treff eller en kant; 
   it("direkte DELETE mens hendelsen finnes avvises av vakten", async () => {
     await ctx(async (c) => expect(c.query("DELETE FROM incident_fingerprint_matches WHERE incident_id = $1", [a.first])).rejects.toThrow(/incident_fingerprint_matches_append_only/));
     await ctx(async (c) => expect(c.query("DELETE FROM incident_edges WHERE from_incident_id = $1", [a.first])).rejects.toThrow(/incident_edges_append_only/));
+    // Kanten mellom to hendelser (begge finnes): samme vakt, også når den er den eneste raden i setningen.
+    await ctx(async (c) => expect(c.query("DELETE FROM incident_edges WHERE from_incident_id = $1 AND kind = 'recurred_as'", [a.first])).rejects.toThrow(/incident_edges_append_only/));
+    expect(await n(admin, "SELECT count(*)::int AS n FROM incident_edges WHERE from_incident_id = $1 AND kind = 'recurred_as'", [a.first])).toBe(1);
   });
 
   it("et avtrykk med treff på levende hendelser kan ikke slettes (kaskaden treffer vakten)", async () => {
     await ctx(async (c) => expect(c.query("DELETE FROM fault_fingerprints WHERE fingerprint_id = $1", [a.fingerprint])).rejects.toThrow(/append_only/));
   });
 
-  it("kun teller og sist-sett kan oppdateres, telleren kan ikke senkes, og databasen stempler sist-sett", async () => {
+  it("kun teller og sett-tidene kan oppdateres; telleren kan ikke senkes, først-sett ikke flyttes senere og sist-sett ikke tidligere", async () => {
+    const set = (assignment: string) => ctx((c) => c.query(`UPDATE fault_fingerprints SET ${assignment} WHERE fingerprint_id = $1`, [a.fingerprint]));
     await ctx(async (c) => expect(c.query("UPDATE fault_fingerprints SET signature_hash = $1", ["f".repeat(64)])).rejects.toThrow(/permission denied/));
     await ctx(async (c) => expect(c.query("UPDATE fault_fingerprints SET subject_ref = 'x'")).rejects.toThrow(/permission denied/));
-    await ctx(async (c) => expect(c.query("UPDATE fault_fingerprints SET occurrence_count = occurrence_count - 1 WHERE fingerprint_id = $1", [a.fingerprint])).rejects.toThrow(/fault_fingerprints_count_decrease/));
-    await ctx(async (c) => {
-      const r = (await c.query("UPDATE fault_fingerprints SET occurrence_count = occurrence_count + 1, last_seen_at = '2000-01-01' WHERE fingerprint_id = $1 RETURNING last_seen_at > now() - interval '1 hour' AS fresh", [a.fingerprint])).rows[0];
-      expect(r).toEqual({ fresh: true });
-    });
+    await expect(set("occurrence_count = occurrence_count - 1")).rejects.toThrow(/fault_fingerprints_count_decrease/);
+    await expect(set("first_seen_at = first_seen_at + interval '1 second'")).rejects.toThrow(/fault_fingerprints_seen_window_narrowed/);
+    await expect(set("last_seen_at = last_seen_at - interval '1 second'")).rejects.toThrow(/fault_fingerprints_seen_window_narrowed/);
+    expect((await set("occurrence_count = occurrence_count + 1, first_seen_at = first_seen_at - interval '1 second', last_seen_at = last_seen_at + interval '1 second'")).rowCount).toBe(1);
   });
 
-  it("databasen stempler tidene ved innsetting, uansett hva skriveren sender", async () => {
+  it("treff- og kanttid stemples av databasen, uansett hva skriveren sender; avtrykkets tider er hendelsestid fra skriveren (nå når ingen er gitt)", async () => {
     await ctx(async (c) => {
-      const fp = (await insert(c, "fault_fingerprints", fingerprintValues(A, "business", { first_seen_at: "2000-01-01", last_seen_at: "2000-01-01" }))).rows[0] as { first_seen_at: Date; last_seen_at: Date };
-      expect(fp.first_seen_at.getFullYear()).toBeGreaterThan(2020);
-      expect(fp.last_seen_at.getFullYear()).toBeGreaterThan(2020);
+      const given = (await insert(c, "fault_fingerprints", fingerprintValues(A, "business", { first_seen_at: "2000-01-01T00:00:00Z", last_seen_at: "2000-01-02T00:00:00Z" }))).rows[0] as { first_seen_at: Date; last_seen_at: Date };
+      expect([given.first_seen_at.toISOString(), given.last_seen_at.toISOString()]).toEqual(["2000-01-01T00:00:00.000Z", "2000-01-02T00:00:00.000Z"]);
+      const defaulted = (await insert(c, "fault_fingerprints", fingerprintValues(A, "business"))).rows[0] as { first_seen_at: Date; last_seen_at: Date };
+      expect(defaulted.first_seen_at.getFullYear()).toBeGreaterThan(2020);
+      expect(defaulted.last_seen_at.getFullYear()).toBeGreaterThan(2020);
       const m = (await insert(c, "incident_fingerprint_matches", { ...matchValues(A, "business", a.first, null), matched_at: "2000-01-01" })).rows[0] as { matched_at: Date };
       expect(m.matched_at.getFullYear()).toBeGreaterThan(2020);
       const e = (await insert(c, "incident_edges", { ...edgeValues(A, "business", a.first), created_at: "2000-01-01" })).rows[0] as { created_at: Date };
