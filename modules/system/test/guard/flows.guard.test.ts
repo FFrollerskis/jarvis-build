@@ -22,9 +22,9 @@ import { analyzeFlowFile } from "../support/flow-file-rules.ts";
  * (tunge), så vakten under leser dem som syntakstrær (`test/support/flow-file-rules.ts`).
  */
 const PINNED = {
-  totalRows: 79,
+  totalRows: 80,
   /** SHA-256 over de sorterte linjene `<id>|<prioritet>|<D>|<N>|<T>` (D = klasse D, N = har negativ test, T = har tenant-probe, `-` ellers). */
-  rowsDigest: "4b16161cba815834121578c4297b83491de93ddd6a0a2f0024b57677fe730942",
+  rowsDigest: "a962eeafe83ae50e3a1811d978082b87c27326aeb7bebb3f87e432b09d63cef0",
   /** Antall `planned`-rader (nøyaktig): en ferdig flyt blir `tested` og senker tallet, i samme commit. */
   plannedMax: 43,
   /** P1-flyter som fortsatt er `planned` (nøyaktig). */
@@ -32,7 +32,7 @@ const PINNED = {
   /** Kun disse kan stå som `blocked_external` (krever ytre handling, med begrunnelse i `note`). */
   blockedExternalIds: ["MC-07", "VO-02"],
   /** Disse har en ekte flytfil og kan aldri nedgraderes; listen er NØYAKTIG settet av `tested`-rader. */
-  testedIds: ["CH-01", "CH-02", "CH-03", "CH-07", "CO-01", "CO-02", "CO-04", "CO-05", "EV-02", "FI-01", "FI-02", "FI-04", "MC-01", "MC-02", "MC-03", "MC-04", "ME-01", "ME-03", "ME-04", "ME-05", "ME-06", "OP-01", "OP-02", "OP-03", "OP-05", "OP-07", "PO-01","PO-02", "PO-03", "PO-04", "PO-05", "PO-06", "UI-04", "XX-01"],
+  testedIds: ["CH-01", "CH-02", "CH-03", "CH-07", "CO-01", "CO-02", "CO-04", "CO-05", "EV-02", "FI-01", "FI-02", "FI-04", "MC-01", "MC-02", "MC-03", "MC-04", "ME-01", "ME-03", "ME-04", "ME-05", "ME-06", "OP-01", "OP-02", "OP-03", "OP-05", "OP-07", "PO-01","PO-02", "PO-03", "PO-04", "PO-05", "PO-06", "UI-04", "UI-05", "XX-01"],
   /** `planned`-rader med delbevis (`partialProof`): NØYAKTIG disse har en flytfil uten å være `tested` (radtittelen dekker mer enn det som er koblet). */
   partialProofIds: ["CO-03", "CO-07", "FI-03", "KN-01", "ME-02", "OP-04", "OP-06", "PE-01", "PO-07", "XX-02", "XX-03", "XX-04"],
   /** Flyter uten kryss-tenant-probe (hver med forklaring i `note`) og flyter uten negativ test: NØYAKTIG disse radene (kan bare bli færre). */
@@ -82,7 +82,7 @@ const byStatus = (status: FlowRow["status"]): FlowRow[] => rows.filter((r) => r.
 const idsOf = (list: readonly FlowRow[]): string[] => list.map((r) => r.id).sort();
 
 describe("flytregisteret: ratchet (kan bare bli bedre, og fremgang må pinnes)", () => {
-  it("matrisen er lukket: 79 rader med fast id, prioritet, klasse D-merke og negativ-/tenant-probe-merke", () => {
+  it("matrisen er lukket: 80 rader med fast id, prioritet, klasse D-merke og negativ-/tenant-probe-merke", () => {
     expect(rows).toHaveLength(PINNED.totalRows);
     const lines = rows.map((r) => `${r.id}|${r.priority}|${r.classD ? "D" : "-"}|${r.negative ? "N" : "-"}|${r.tenantProbe ? "T" : "-"}`).sort();
     const digest = createHash("sha256").update(lines.join("\n")).digest("hex");
