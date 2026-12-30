@@ -72,9 +72,11 @@ describe("AC10: rødbevis", () => {
     expect(violations({ view })).toEqual(["job_unproven:zz-new-sweep"]);
   });
 
-  it("en ny DailyScheduler uten registerrad feller", () => {
+  it("en ny DailyScheduler uten registerrad feller, også når navnet ikke er en literal", () => {
     const zz = { file: "zz.ts", text: 'new DailyScheduler(pool, "zz-daily", 3).start();' };
-    expect(violations({ apiSources: [...apiSources, zz] })).toEqual(["daily_job_unregistered:zz-daily"]);
+    expect(violations({ apiSources: [...apiSources, zz] })).toEqual(["daily_job_unregistered:zz-daily", "daily_scheduler_count:30:29"]);
+    const hidden = { file: "zz.ts", text: 'const name = "zz-hidden"; new DailyScheduler(pool, name, 3).start(); const s = "new DailyScheduler(pool)"; // new DailyScheduler(' };
+    expect(violations({ apiSources: [...apiSources, hidden] })).toEqual(["daily_scheduler_count:30:29"]);
   });
 
   it("fjernes en testet rad, meldes jobben ubevist; en ukjent og en dobbel rad meldes", () => {

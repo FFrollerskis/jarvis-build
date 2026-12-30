@@ -48,6 +48,22 @@ export function registerJobs(view: RepoView): RegisterJob[] {
 
 const source = (view: RepoView, rel: string): ts.SourceFile => ts.createSourceFile(rel, view.read(rel), ts.ScriptTarget.Latest, true, rel.endsWith(".ts") ? ts.ScriptKind.TS : ts.ScriptKind.JS);
 
+const constructionCache = new Map<string, number>();
+function constructionsOf(file: { readonly file: string; readonly text: string }, name: string): number {
+  if (!file.text.includes(name)) return 0;
+  const key = `${name}:${file.text}`;
+  const known = constructionCache.get(key);
+  if (known !== undefined) return known;
+  let count = 0;
+  const visit = (node: ts.Node): void => {
+    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === name) count += 1;
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(file.file, file.text, ts.ScriptTarget.Latest, true));
+  constructionCache.set(key, count);
+  return count;
+}
+
 const lastName = (expression: ts.Expression): string | undefined =>
   ts.isIdentifier(expression) ? expression.text : ts.isPropertyAccessExpression(expression) ? expression.name.text : undefined;
 
@@ -127,6 +143,10 @@ export function sweepViolations(input: SweepInput): string[] {
   const otherNames = new Set(register.other_jobs.map((j) => j.job));
   const daily = dailyJobNames(input.apiSources);
   for (const name of daily) if (!byName.has(name)) out.push(`daily_job_unregistered:${name}`);
+  // Telles også på syntaks: en `new DailyScheduler(` med et ikke-literalt navn ville navneuttrekket ikke se.
+  const constructed = input.apiSources.reduce((n, f) => n + constructionsOf(f, "DailyScheduler"), 0);
+  const registered = jobs.filter((j) => j.kind === "daily").length;
+  if (constructed !== registered) out.push(`daily_scheduler_count:${constructed}:${registered}`);
 
   const proven = new Map<string, number>();
   const note = (name: string): void => {
