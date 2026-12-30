@@ -1496,6 +1496,7 @@ export class SituationEngine {
       throw new SituationRecoveryUnauthorizedError(situationId, identity.person_id);
     }
 
+    const calledAt = Date.now();
     const target = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(`SELECT domain FROM situations WHERE tenant_id = $1 AND situation_id = $2`, [tenantId, situationId]);
       if (!rows[0]) throw new SituationNotFoundError(situationId);
@@ -1528,10 +1529,10 @@ export class SituationEngine {
            RETURNING *`,
           [tenantId, situationId]
         );
-        assertInTime();
+        await assertInTime(client);
         return rows[0] as Situation;
-      })
-    );
+      }),
+    { calledAt });
   }
 
   // ---------------------------------------------------------------------
@@ -1991,19 +1992,10 @@ export class SituationEngine {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => this.effectiveBindingWith(client, tenantId, memorySpace, domain, ruleKey));
   }
 
-  /** Gjør fjerningen av den skopede raden effektiv autonomi videre? Lest i fjerningens egen transaksjon (under domenelåsen), av databaseklokken. */
+  /** Gjør fjerningen av den skopede raden effektiv autonomi videre? Lest i fjerningens egen transaksjon (under domenelåsen). */
   private async scopedRemovalWidens(client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, domain: string, scopeKey: string, lock: "" | " FOR UPDATE"): Promise<boolean> {
-    const { rows } = await client.query(
-      `SELECT scope_key, tool_id, action, parameters, max_acts_per_day, expires_at, (enabled AND (expires_at IS NULL OR expires_at > now())) AS active,
-              CASE WHEN acts_window_start IS NOT DISTINCT FROM (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') THEN GREATEST(max_acts_per_day - acts_in_window, 0) ELSE max_acts_per_day END AS remaining_today
-       FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3${lock}`,
-      [tenantId, memorySpace, domain]
-    );
-    return removalWidens(
-      (rows as Array<EffectivePolicyRow & { max_acts_per_day: number; expires_at: Date | null; remaining_today: number }>).map((r) => ({ ...r, expires_ms: r.expires_at === null ? null : new Date(r.expires_at).getTime() })),
-      scopeKey,
-      domain
-    );
+    const { rows } = await client.query(`SELECT scope_key FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3${lock}`, [tenantId, memorySpace, domain]);
+    return removalWidens(rows as Array<{ scope_key: string }>, scopeKey, domain);
   }
 
   /**
@@ -2044,6 +2036,7 @@ export class SituationEngine {
     /** WP-AUTONOMY1: kallerens betrodde identitet. Påkrevd (og bare brukt) når motoren har `autonomyGrant`. */
     identity?: IdentityContext
   ): Promise<SituationAutonomyPolicy> {
+    const calledAt = Date.now();
     this.assertAutonomyAuthority(actorPersonId);
     const grant = this.autonomyGrant;
     if (grant !== undefined) assertGrantIdentity(identity, actorPersonId);
@@ -2118,10 +2111,10 @@ export class SituationEngine {
         );
         const written = rows[0] as SituationAutonomyPolicy;
         if (grant !== undefined) await grant.audit(client, { kind: "granted", identity: identity as IdentityContext, domain: value.domain, memory_space: memorySpace, scope_key: scopeKey, before, after: written });
-        if (!plan.brake) assertInTime();
+        if (!plan.brake) await assertInTime(client);
         return written;
       }),
-    { brake });
+    { brake, calledAt });
   }
 
   /**
@@ -2173,7 +2166,7 @@ export class SituationEngine {
           written.push(rows[0] as SituationAutonomyPolicy);
         }
         await grant.audit(client, { kind: "restored", identity: identity as IdentityContext, domain, memory_space: memorySpace, after: written, source_audit_id: image.source_audit_id });
-        assertInTime();
+        await assertInTime(client);
         return { restored: true, scopes };
       })
     );
@@ -2216,9 +2209,11 @@ export class SituationEngine {
    *    som `actOn()` også holder. Dermed kan ingen smal binding utføre noe etterpå før eieren eksplisitt har gitt en NY binding; taket (en avslått/utløpt bred rad) kan ikke «forsvinne» og gjenopplive smale bindinger.
    *    (Før hadde domenet én rad, så dette er den samme virkningen som på main.)
    *  - MED `scope` (`rule` eller `category`) fjernes akkurat den ene regel-/kategoribindingen; den brede og de øvrige smale står urørt.
-   *  - En skopet fjerning som gjør effektiv autonomi VIDERE krever samme myndighet som å gi (`assertWideningRemoval`); under en domenebred rad regnes enhver skopet fjerning slik (`removalWidens`). Domenebredt tilbakekall fjerner alt og utvider aldri.
+   *  - En skopet fjerning som gjør effektiv autonomi VIDERE krever samme myndighet som å gi (`assertWideningRemoval`); det gjelder enhver skopet fjerning under en bredere rad (domenebred, eller regelens kategorirad), også når den er
+   *    avslått eller utløpt (`removalWidens`). Domenebredt tilbakekall fjerner alt og utvider aldri.
    */
   async clearAutonomyPolicyScopes(tenantId: string, memorySpace: MemorySpace, domain: string, actorPersonId: string | undefined, scope?: AutonomyScopeInput, identity?: IdentityContext, origin: { modelServed?: boolean } = {}): Promise<string[]> {
+    const calledAt = Date.now();
     this.assertAutonomyAuthority(actorPersonId);
     const scopeKey = scopeKeyFor(domain, scope);
     const domainWide = scopeKey === DOMAIN_WIDE_SCOPE;
@@ -2238,10 +2233,10 @@ export class SituationEngine {
           if (identity === undefined) throw new Error("autonomy_clear_audit_identity_missing");
           await this.autonomyClearAudit(client, { identity, domain, memory_space: memorySpace, removed });
         }
-        if (widens) assertInTime();
+        if (widens) await assertInTime(client);
         return removed.map((r) => r.scope_key).sort();
       }),
-    { brake });
+    { brake, calledAt });
   }
 
   /**

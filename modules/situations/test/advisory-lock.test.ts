@@ -183,16 +183,18 @@ describe("withOwnerCommandLocks: eierens kommandoer venter begrenset og skriver 
     }
   }, 60_000);
 
-  it("`assertInTime` slipper gjennom innen fristen og stanser skrivingen etter den", async () => {
-    await expect(withOwnerCommandLocks(pool, ["eier-frist"], async (assertInTime) => {
-      assertInTime();
+  it("`assertInTime` slipper gjennom innen fristen og stanser skrivingen etter den, regnet fra kallets start", async () => {
+    await expect(withOwnerCommandLocks(pool, ["eier-frist"], async (assertInTime, client) => {
+      await assertInTime(client);
       const now = Date.now();
       const clock = vi.spyOn(Date, "now").mockReturnValue(now + OWNER_COMMAND_COMMIT_BY_MS + 1_000);
       try {
-        assertInTime();
+        await assertInTime(client);
       } finally {
         clock.mockRestore();
       }
     })).rejects.toThrow(BUSY);
+    const calledAt = Date.now() - OWNER_COMMAND_COMMIT_BY_MS - 1_000;
+    await expect(withOwnerCommandLocks(pool, ["eier-frist"], (assertInTime, client) => assertInTime(client), { calledAt })).rejects.toThrow(BUSY);
   });
 });

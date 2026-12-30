@@ -26,7 +26,7 @@ Begge er klasse C (step-up, 10 kall/min) og gis kun til eieren fra en skriftlig 
 
 ### 1.2 Fjerning som utvider autonomien (gjelder uavhengig av flaggene)
 
-`situations.clear_autonomy_policy` med `rule` eller `category` kan gjøre autonomien VIDERE: fjernes et unntak, tar en bredere binding over. Finnes det en domenebred binding, regnes fjerning av en regel- eller kategoribinding ALLTID som utvidelse, også når den brede er avslått eller utløpt (den kan slås på igjen). Uten domenebred binding sammenlignes motorens egen oppslagsregel før og etter (annet mål eller andre parametre, høyere døgntak, senere eller intet utløp, eller mer igjen av dagens kvote). En utvidende fjerning krever samme myndighet som å gi: eieren selv, ikke delegat, ikke et modellbetjent kall, og step-up (enhetssignert økt fra en skriftlig eierflate) når `JARVIS_STEPUP_CHANNEL_BINDING=enforce`. Avslaget er `widening_refused:<årsak>` og ingenting slettes. Domenebredt tilbakekall og innsnevrende fjerninger nektes aldri.
+`situations.clear_autonomy_policy` med `rule` eller `category` kan gjøre autonomien VIDERE: fjernes et unntak, tar en bredere binding over. Står det en bredere binding over den fjernede (den domenebrede, eller for en regelbinding regelens kategoribinding), regnes fjerningen ALLTID som utvidelse, også når den brede er avslått eller utløpt (den kan slås på igjen). Uten bredere binding utføres ingenting etter fjerningen. En utvidende fjerning krever samme myndighet som å gi: eieren selv, ikke delegat, ikke et modellbetjent kall, og step-up (enhetssignert økt fra en skriftlig eierflate) når `JARVIS_STEPUP_CHANNEL_BINDING=enforce`. Avslaget er `widening_refused:<årsak>` og ingenting slettes. Domenebredt tilbakekall og innsnevrende fjerninger nektes aldri.
 
 ### 1.3 Hva `memory_space` i parametrene får lov til
 
@@ -64,6 +64,8 @@ Slå av `JARVIS_CONTROL_AUTONOMY_GRANT`. Handlingene og knappen forsvinner, og `
 ## 5. Kjente begrensninger (`PARTIAL`, `DEFERRED`, `NOT VERIFIED`)
 
 * `NOT VERIFIED`: ikke kjørt på NAS eller mot en ekte klient.
+* Fire ventende bremser på ett opptatt domene kan fylle alle låseplassene: andre bremser (også `pause_all`) venter da til låsen slippes, og utvidelser får «ikke utført». Ingen brems forkastes.
+* En NY, strengere regelbinding under en bred regnes forsiktig som utvidelse: den har eierfristen (§1.4), ikke bremsens venting.
 * Autoritet-senterets tilbakekallingsknapp fjerner ALLE bindinger i domenet. Én enkelt skopet binding kan slås av med `set_autonomy_binding` og `enabled: false` for samme skop, eller fjernes alene med `situations.clear_autonomy_policy` (se §1.2; krever `JARVIS_SITUATION_SIGNALS=on`).
 * `memory_space` i parametrene er ikke begrenset til bindingens eget rom (§1.3).
 * Et tilbakekall gjort av en eldre versjon (før fingeravtrykket i før-bildet) kan ikke gjenopprettes; gi bindingen på nytt.

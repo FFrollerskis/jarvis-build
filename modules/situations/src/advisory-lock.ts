@@ -49,7 +49,7 @@ export const DEFAULT_LOCK_WAIT_MS = 30_000;
  * arbeidet bak kallet, så uten en grense kunne autonomien bli videre etter at eieren hadde fått «feilet». BREMSER (`brake`) og motorens egne veier (`actOn`) har ikke denne grensen.
  */
 export const OWNER_COMMAND_LOCK_WAIT_MS = 5_000;
-/** Seneste commit for en eierkommando, regnet fra kallet startet: annen venting (radlås, forbindelse) skal også ende uten skriving, aldri i en skriving etter verktøyfristen. */
+/** Seneste commit for en eierkommando, regnet fra kallet startet: annen venting (radlås, forbindelse, revisjonskjeden) skal også ende uten skriving, aldri i en skriving etter verktøyfristen. */
 export const OWNER_COMMAND_COMMIT_BY_MS = 8_000;
 /** Maks ventere i køen; kall nummer MAX+1 avvises umiddelbart (`queue_full`). */
 export const MAX_LOCK_WAITERS = 100;
@@ -124,18 +124,26 @@ export async function withDomainAdvisoryLocks<T>(pool: pg.Pool, domains: readonl
 
 /**
  * Domenelåsen for eierens kommandoer. `lockClient` er forbindelsen som holder låsen, ledig for en skriving uten egen transaksjonskontekst.
- *  - Uten `brake`: begrenset ventetid, og `assertInTime()` som skriveren kaller rett før den committer noe som UTVIDER. Begge fristene gir `DomainLockBusyError("not_executed")`: ingenting er skrevet.
+ *  - Uten `brake`: begrenset ventetid, og `assertInTime(tx)` som skriveren kaller på skrivetransaksjonen rett før den committer noe som UTVIDER. Den kjører først de utsatte triggerne (revisjonskjedens lås tas ellers først i COMMIT) og sjekker
+ *    så fristen, regnet fra `calledAt` (kallets start, før en førlesning). Begge fristene gir `DomainLockBusyError("not_executed")`: ingenting er skrevet.
  *  - Med `brake` (kallet bare strammer inn): venter til den får låsen, uten frist og uten kødgrense, og lander også etter verktøyfristen. Å lande sent er trygg retning; å forkaste en brems er det ikke. Eieren får da «uavklart utfall»
  *    (verktøyfristen), aldri «ikke utført». `assertInTime()` er bare for skrivingen som under låsen viser seg å utvide likevel.
  */
-export async function withOwnerCommandLocks<T>(pool: pg.Pool, domains: readonly string[], fn: (assertInTime: () => void, lockClient: pg.PoolClient) => Promise<T>, options: { brake?: boolean } = {}): Promise<T> {
+export async function withOwnerCommandLocks<T>(
+  pool: pg.Pool,
+  domains: readonly string[],
+  fn: (assertInTime: (tx: pg.PoolClient) => Promise<void>, lockClient: pg.PoolClient) => Promise<T>,
+  options: { brake?: boolean; calledAt?: number } = {}
+): Promise<T> {
   const brake = options.brake === true;
   const started = Date.now();
+  const calledAt = options.calledAt ?? started;
   const releaseSlot = await acquireSlot(pool, brake ? null : OWNER_COMMAND_LOCK_WAIT_MS).catch((err: unknown) => {
     throw err instanceof DomainLockBusyError ? new DomainLockBusyError("not_executed") : err;
   });
-  const assertInTime = (): void => {
-    if (Date.now() - started > OWNER_COMMAND_COMMIT_BY_MS) throw new DomainLockBusyError("not_executed");
+  const assertInTime = async (tx: pg.PoolClient): Promise<void> => {
+    await tx.query("SET CONSTRAINTS ALL IMMEDIATE");
+    if (Date.now() - calledAt > OWNER_COMMAND_COMMIT_BY_MS) throw new DomainLockBusyError("not_executed");
   };
   try {
     return await withConnectionLocks(pool, domains, (client) => fn(assertInTime, client), brake ? undefined : started + OWNER_COMMAND_LOCK_WAIT_MS);

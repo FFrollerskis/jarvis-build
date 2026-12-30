@@ -659,18 +659,14 @@ describe("en skopet fjerning som utvider autonomien krever samme myndighet som �
     expect(await scopes()).toEqual(["*"]);
   });
 
-  it("innsnevrende fjerning (ingen bred rad bak) og domenebredt tilbakekall nektes aldri", async () => {
+  it("innsnevrende fjerning (ingen bredere rad bak) og domenebredt tilbakekall nektes aldri", async () => {
     const base = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup() };
     const voice = idFor(OWNER, TENANT_A, { channel: "voice" });
-    // alene, og med et likt tilbakefall på kategorien: fjerningen gir ikke mer
-    for (const fallback of [false, true]) {
-      await scopedDelete("home");
-      if (fallback) expect((await set(wire(), { ...base, category: "opening" })).ok).toBe(true);
-      expect((await set(wire(), { ...base, rule: DOOR })).ok).toBe(true);
-      const narrow = await clearRule(wire(), voice);
-      expect(narrow.ok, reasonOf(narrow)).toBe(true);
-      expect(await scopes()).toEqual(fallback ? ["category:opening"] : []);
-    }
+    await scopedDelete("home");
+    expect((await set(wire(), { ...base, rule: DOOR })).ok).toBe(true);
+    const narrow = await clearRule(wire(), voice);
+    expect(narrow.ok, reasonOf(narrow)).toBe(true);
+    expect(await scopes()).toEqual([]);
     await seedException();
     const all = await wire().gateway.execute({ identity: voice, tool_id: "situations", action: "clear_autonomy_policy", parameters: { domain: "home" } });
     expect(all, reasonOf(all)).toMatchObject({ ok: true, data: { removed: true } });
@@ -703,37 +699,38 @@ describe("en skopet fjerning som utvider autonomien krever samme myndighet som �
     await scopedDelete("home");
   });
 
-  it("et utløpt tilbakefall gir ingenting: å fjerne regelraden over en utløpt kategorirad (uten bred rad) nektes aldri", async () => {
-    await scopedDelete("home");
+  it("over en avslått eller utløpt kategorirad (uten bred rad) er fjerning av et regelunntak fortsatt en utvidelse: kategorien kan slås på igjen", async () => {
     const base = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup() };
-    expect((await set(wire(), { ...base, category: "opening", expires_at: EXPIRES })).ok).toBe(true);
-    expect((await set(wire(), { ...base, rule: DOOR, parameters: followup(TENANT_A, "annen") })).ok).toBe(true);
-    await db.adminPool.query("UPDATE situation_autonomy_policies SET expires_at = now() - interval '1 hour' WHERE domain = 'home' AND scope_key = 'category:opening'");
-    const r = await clearRule(wire(), idFor(OWNER, TENANT_A, { channel: "voice" }));
-    expect(r.ok, reasonOf(r)).toBe(true);
-    expect(await scopes()).toEqual(["category:opening"]);
+    const category = { ...base, category: "opening" };
+    const inactivate = {
+      avslått: async () => expect((await set(wire(), { ...category, enabled: false })).ok).toBe(true),
+      utløpt: async () => db.adminPool.query("UPDATE situation_autonomy_policies SET expires_at = now() - interval '1 hour' WHERE domain = 'home' AND scope_key = 'category:opening'")
+    };
+    for (const [label, makeInactive] of Object.entries(inactivate)) {
+      await scopedDelete("home");
+      expect((await set(wire(), { ...category, expires_at: EXPIRES })).ok).toBe(true);
+      expect((await set(wire(), { ...base, rule: DOOR, enabled: false })).ok).toBe(true);
+      await makeInactive();
+      for (const [identity, extra] of [[idFor(OWNER, TENANT_A, { channel: "voice" }), {}], [owner, { servingModel: { provider: "ollama", model: "m" } }]] as const) {
+        expect(reasonOf(await clearRule(wire(), identity, extra)), label).toContain("widening_refused:");
+        expect(await scopes(), label).toEqual(["category:opening", `rule:${DOOR}`]);
+      }
+      expect((await clearRule(wire(), owner)).ok, label).toBe(true);
+      expect(await scopes()).toEqual(["category:opening"]);
+    }
     await scopedDelete("home");
   });
 
-  it("uten bred rad: høyere døgntak, senere utløp eller mer igjen i dag ved tilbakefallet er også en utvidelse", async () => {
+  it("under en aktiv kategorirad er enhver fjerning av en regelrad en utvidelse, også når tilbakefallet er likt eller strammere", async () => {
     const base = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup() };
-    const fallback = { ...base, category: "opening" };
     const voice = idFor(OWNER, TENANT_A, { channel: "voice" });
-    for (const [label, over] of [["lavere tak", { max_acts_per_day: 1 }], ["tidligere utløp", { expires_at: EXPIRES }]] as const) {
+    for (const [label, over] of [["likt", {}], ["lavere tak på unntaket", { max_acts_per_day: 1 }], ["tidligere utløp på unntaket", { expires_at: EXPIRES }]] as const) {
       await scopedDelete("home");
-      expect((await set(wire(), fallback)).ok).toBe(true);
+      expect((await set(wire(), { ...base, category: "opening" })).ok).toBe(true);
       expect((await set(wire(), { ...base, rule: DOOR, ...over })).ok).toBe(true);
       expect(reasonOf(await clearRule(wire(), voice)), label).toContain("widening_refused:");
+      expect(await scopes()).toEqual(["category:opening", `rule:${DOOR}`]);
     }
-    // forbruket teller: unntaket har brukt av dagens kvote, tilbakefallet har alt igjen
-    await scopedDelete("home");
-    expect((await set(wire(), fallback)).ok).toBe(true);
-    expect((await set(wire(), { ...base, rule: DOOR })).ok).toBe(true);
-    await db.adminPool.query("UPDATE situation_autonomy_policies SET acts_in_window = 4, acts_window_start = (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') WHERE domain = 'home' AND scope_key LIKE 'rule:%'");
-    expect(reasonOf(await clearRule(wire(), voice))).toContain("widening_refused:");
-    // et forbruk fra et tidligere døgn teller ikke
-    await db.adminPool.query("UPDATE situation_autonomy_policies SET acts_window_start = now() - interval '3 days' WHERE domain = 'home' AND scope_key LIKE 'rule:%'");
-    expect((await clearRule(wire(), voice)).ok).toBe(true);
     await scopedDelete("home");
   });
 });
@@ -1162,5 +1159,115 @@ describe("eierens kommandoer mot en opptatt domenelås eller radlås: det som ut
     expect((await rowsOf("infra")).map((r) => r.scope_key)).toEqual(["*", `rule:${INCIDENT}`]);
     expect(await audits([raced, "infra"])).toEqual(auditsBefore);
     await scopedDelete("infra");
+  }, 60_000);
+
+  const HOLD_RESUME = "test-hold-resume";
+  const waitingForLock = async (): Promise<number> => (await db.adminPool.query(
+    "SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+  )).rows[0].n as number;
+  /** Kallene venter på hver sin domenelås. Revisjonskjedens lås (migrasjon 180) tas før domenene slippes, og slippes først etter commit-fristen og verktøyfristen: skrivingene står da i den utsatte triggeren. */
+  const behindChainLock = async (domains: string[], calls: () => Array<Promise<ToolResult>>, beforeRelease: () => Promise<void> = async () => undefined): Promise<ToolResult[]> => {
+    const holder = await db.adminPool.connect();
+    try {
+      for (const domain of domains) await advisory(holder, "pg_advisory_lock", domain);
+      const started = Date.now();
+      const pending = Promise.all(calls());
+      await vi.waitFor(async () => expect(await waitingForLock()).toBe(domains.length), { timeout: 4_000, interval: 50 });
+      await holder.query("SELECT pg_advisory_lock(hashtextextended('jarvis_audit_chain:' || $1, 0)), pg_advisory_lock(hashtext($2)::bigint)", [TENANT_A, HOLD_RESUME]);
+      for (const domain of domains) await advisory(holder, "pg_advisory_unlock", domain);
+      await sleep(11_000 - (Date.now() - started));
+      await beforeRelease();
+      await holder.query("SELECT pg_advisory_unlock_all()");
+      const results = await pending;
+      // domenelåsene er ledige først når skrivingene bak kallene er ferdige
+      for (const domain of domains) {
+        await advisory(holder, "pg_advisory_lock", domain);
+        await advisory(holder, "pg_advisory_unlock", domain);
+      }
+      return results;
+    } finally {
+      await holder.query("SELECT pg_advisory_unlock_all()");
+      holder.release();
+    }
+  };
+
+  it("commit-fristen sjekkes etter de utsatte triggerne: venter en utvidelse på revisjonskjeden forbi fristen, rulles den tilbake (binding, gjenoppretting, utvidende fjerning, gjenopptak)", async () => {
+    const [bound, restored, resumed] = ["ag-kjede", "ag-kjede-gjen", "ag-kjede-gjenoppta"];
+    const domains = [bound, restored, "home", resumed];
+    expect((await set(wire(), followupBinding(bound, "behold"))).ok).toBe(true);
+    await fakeRevocation(restored, [image()]);
+    await scopedDelete("home");
+    expect((await set(wire(), followupBinding("home", "bred"))).ok).toBe(true);
+    expect((await set(wire(), { ...followupBinding("home", "bred"), rule: DOOR, enabled: false })).ok).toBe(true);
+    await db.adminPool.query(PAUSE_SQL, [resumed, OWNER]);
+    const auditsBefore = await audits(domains);
+    // gjenopptak reviderer ikke i skrivetransaksjonen: en utsatt trigger bare for testen gir samme venting i COMMIT
+    await db.adminPool.query(`CREATE FUNCTION test_hold_resume() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(hashtext('${HOLD_RESUME}')::bigint); RETURN NULL; END $$`);
+    await db.adminPool.query("CREATE CONSTRAINT TRIGGER test_hold_resume AFTER DELETE ON situation_domain_pauses DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION test_hold_resume()");
+    try {
+      const results = await behindChainLock(domains, () => [set(wire(), followupBinding(bound, "for-sent")), restore(wire(), restored), clearScope("home", DOOR), domainCommand("resume_domain", resumed)]);
+      expect(results.map((r) => r.ok)).toEqual([false, false, false, false]);
+    } finally {
+      await db.adminPool.query("DROP TRIGGER test_hold_resume ON situation_domain_pauses");
+      await db.adminPool.query("DROP FUNCTION test_hold_resume()");
+    }
+    expect((await rowsOf(bound)).map((r) => r.parameters["title"])).toEqual(["behold"]);
+    expect(await rowsOf(restored)).toEqual([]);
+    expect((await rowsOf("home")).map((r) => r.scope_key)).toEqual(["*", `rule:${DOOR}`]);
+    expect(await pauseRows([resumed])).toEqual([{ domain: resumed, paused_by: OWNER }]);
+    expect(await audits(domains)).toEqual(auditsBefore);
+    await db.adminPool.query("DELETE FROM situation_domain_pauses WHERE domain = $1", [resumed]);
+    await scopedDelete("home");
+  }, 60_000);
+
+  it("bremser påvirkes ikke: venter de på revisjonskjeden forbi fristen, lander og revideres de likevel", async () => {
+    const [revoked, off] = ["ag-kjede-tilbake", "ag-kjede-av"];
+    const INCIDENT = "incident:incident_active";
+    const domains = [revoked, off, "infra"];
+    for (const domain of [revoked, off]) expect((await set(wire(), followupBinding(domain, "behold"))).ok).toBe(true);
+    await scopedDelete("infra");
+    expect((await set(wire(), { ...followupBinding("infra", "smal"), rule: INCIDENT })).ok).toBe(true);
+    const auditsBefore = await audits(domains);
+    const results = await behindChainLock(
+      domains,
+      () => [revoke(wire(), revoked), set(wire(), { ...followupBinding(off, "behold"), enabled: false }), clearScope("infra", INCIDENT)],
+      async () => expect((await rowsOf(revoked)).length, "ennå ikke landet").toBe(1)
+    );
+    for (const r of results) expect(reasonOf(r)).not.toContain("ikke utført");
+    expect(await rowsOf(revoked)).toEqual([]);
+    expect((await rowsOf(off)).map((r) => r.enabled)).toEqual([false]);
+    expect(await rowsOf("infra")).toEqual([]);
+    expect(await audits(domains)).toEqual({ ...auditsBefore, [`revoked:${revoked}`]: 1, [`granted:${off}`]: 2, "revoked:infra": auditsBefore["revoked:infra"]! + 1 });
+  }, 60_000);
+
+  it("fristen regnes fra kallet startet: venter førlesningen på en mettet pool forbi den, skrives ingenting (binding, utvidende fjerning, frigjøring av claim)", async () => {
+    const [bound, claimed] = ["ag-mettet", "ag-mettet-claim"];
+    const situationId = `sit-${claimed}`;
+    expect((await set(wire(), followupBinding(bound, "behold"))).ok).toBe(true);
+    await scopedDelete("home");
+    expect((await set(wire(), followupBinding("home", "bred"))).ok).toBe(true);
+    expect((await set(wire(), { ...followupBinding("home", "bred"), rule: DOOR, enabled: false })).ok).toBe(true);
+    await db.adminPool.query(
+      "INSERT INTO situations (situation_id, tenant_id, memory_space_id, domain, detection_key, stage, priority, confidence, reason, act_claimed_at, act_idempotency_key, act_operation_fingerprint, act_notify_message) VALUES ($1, $2, 'personal', $3, $1, 'suggest', 'high', 0.9, 'r', now(), 'k', 'f', 'm')",
+      [situationId, TENANT_A, claimed]
+    );
+    const engine = newEngine();
+    const outcome = (call: Promise<unknown>): Promise<string> => call.then(() => "skrevet", (e: Error) => e.message);
+    const taken = await Promise.all(Array.from({ length: 10 }, () => db.appPool.connect())); // hele poolen
+    const calls = Promise.all([
+      outcome(engine.setAutonomyPolicy(TENANT_A, "personal", followupBinding(bound, "for-sent") as Parameters<SituationEngine["setAutonomyPolicy"]>[2], OWNER, owner)),
+      outcome(engine.clearAutonomyPolicyScopes(TENANT_A, "personal", "home", OWNER, { rule: DOOR }, owner)),
+      outcome(engine.releaseStuckActClaim(TENANT_A, "personal", situationId, owner))
+    ]);
+    try {
+      await sleep(9_000);
+    } finally {
+      for (const client of taken) client.release();
+    }
+    expect(await calls).toEqual(Array(3).fill("domain_lock_busy: ikke utført, prøv igjen"));
+    expect((await rowsOf(bound)).map((r) => r.parameters["title"])).toEqual(["behold"]);
+    expect((await rowsOf("home")).map((r) => r.scope_key)).toEqual(["*", `rule:${DOOR}`]);
+    expect((await db.adminPool.query("SELECT act_idempotency_key FROM situations WHERE situation_id = $1", [situationId])).rows).toEqual([{ act_idempotency_key: "k" }]);
+    await scopedDelete("home");
   }, 60_000);
 });

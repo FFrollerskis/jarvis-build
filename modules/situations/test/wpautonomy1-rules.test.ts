@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { onlyTightens, pickEffectiveBinding, removalWidens, type RemovalRow, type WrittenRow } from "../src/autonomy-scope.ts";
+import { onlyTightens, removalWidens, type WrittenRow } from "../src/autonomy-scope.ts";
 import { DOMAIN_NAME_MAX_LENGTH, isValidDomainName, visibleDomainName } from "../src/domain-name.ts";
 import { assertWideningRemoval } from "../src/autonomy-grant-guard.ts";
 import { SetSituationAutonomyPolicyInputSchema } from "../src/types.ts";
@@ -34,64 +34,43 @@ describe("domenenavn: ingen blanktegn, kontroll- eller usynlige tegn og ikke for
 });
 
 const DOOR = "home_assistant:door_open_too_long";
-const row = (scope_key: string, over: Partial<RemovalRow> = {}): RemovalRow => ({
-  scope_key, tool_id: "business", action: "create_followup", parameters: { title: "a" }, active: true, max_acts_per_day: 10, expires_ms: null, remaining_today: 10, ...over
-});
+/** `active: false` = avslått eller utløpt. */
+const row = (scope_key: string, active = true) => ({ scope_key, active });
 
-describe("removalWidens: fjerningen gir en situasjon MER autonomi enn før", () => {
-  const widens = (rows: RemovalRow[], removed = `rule:${DOOR}`): boolean => removalWidens(rows, removed, "home");
-  // uten domenebred rad er det kategoribindingen regelen faller tilbake til
-  const fallback = (over: Partial<RemovalRow> = {}): RemovalRow => row("category:opening", over);
+describe("removalWidens: en bredere rad står igjen over den fjernede", () => {
+  const widens = (rows: ReturnType<typeof row>[], removed = `rule:${DOOR}`): boolean => removalWidens(rows, removed, "home");
 
   it("under en domenebred rad regnes fjerningen av en regel- eller kategoribinding ALLTID som utvidelse, også når den brede er avslått eller utløpt", () => {
-    expect(widens([row("*"), row(`rule:${DOOR}`, { active: false })])).toBe(true);
-    expect(widens([row("*"), row("category:opening", { active: false })], "category:opening")).toBe(true);
-    // den brede er av eller utløpt nå, men kan slås på igjen: da må unntaket fortsatt stå
-    expect(widens([row("*", { active: false }), row(`rule:${DOOR}`, { active: false })])).toBe(true);
-    expect(widens([row("*", { active: false }), row(`rule:${DOOR}`)])).toBe(true);
-    // også et unntak som ikke skiller seg fra den brede
-    expect(widens([row("*"), row(`rule:${DOOR}`)])).toBe(true);
+    for (const broad of [row("*"), row("*", false)]) {
+      expect(widens([broad, row(`rule:${DOOR}`, false)])).toBe(true);
+      expect(widens([broad, row(`rule:${DOOR}`)])).toBe(true);
+      expect(widens([broad, row("category:opening", false)], "category:opening")).toBe(true);
+      expect(widens([broad, row("category:opening")], "category:opening")).toBe(true);
+    }
     // en fjerning av noe som ikke finnes endrer ingenting
     expect(widens([row("*")])).toBe(false);
     expect(widens([row("*")], "category:opening")).toBe(false);
   });
 
-  it("uten bred rad: et annet mål, andre parametre, høyere tak, senere eller intet utløp, eller mer igjen i dag ved tilbakefallet", () => {
-    for (const exception of [
-      { tool_id: "telegram" }, { action: "annen" }, { parameters: { title: "b" } }, { max_acts_per_day: 1, remaining_today: 1 }, { expires_ms: 1_000 }, { remaining_today: 0 }, { active: false }
-    ] as const) {
-      expect(widens([fallback(), row(`rule:${DOOR}`, exception)]), JSON.stringify(exception)).toBe(true);
+  it("over regelens kategorirad (uten bred rad) regnes fjerningen av regelraden ALLTID som utvidelse, også når kategorien er avslått eller utløpt", () => {
+    for (const category of [row("category:opening"), row("category:opening", false)]) {
+      expect(widens([category, row(`rule:${DOOR}`, false)])).toBe(true);
+      expect(widens([category, row(`rule:${DOOR}`)])).toBe(true);
     }
-    expect(widens([fallback({ expires_ms: 2_000 }), row(`rule:${DOOR}`, { expires_ms: 1_000 })])).toBe(true);
-    expect(widens([fallback({ max_acts_per_day: 11, remaining_today: 11 }), row(`rule:${DOOR}`)])).toBe(true);
-    // høyere tak gjelder fra i morgen, selv om tilbakefallet har MINDRE igjen i dag
-    expect(widens([fallback({ max_acts_per_day: 20, remaining_today: 3 }), row(`rule:${DOOR}`)])).toBe(true);
+    expect(widens([row("category:opening", false), row("rule:vision:opening_detected")], "rule:vision:opening_detected")).toBe(true);
   });
 
-  it("uten bred rad: innsnevrende og nøytrale fjerninger er ikke utvidelser", () => {
-    // ingenting å falle tilbake til: etter fjerningen utføres ingenting
+  it("uten bredere rad utføres ingenting etter fjerningen: en innsnevring", () => {
     expect(widens([row(`rule:${DOOR}`)])).toBe(false);
-    // tilbakefallet er avslått: etter fjerningen utføres fortsatt ingenting
-    expect(widens([fallback({ active: false }), row(`rule:${DOOR}`)])).toBe(false);
-    // samme mål, samme vilkår
-    expect(widens([fallback(), row(`rule:${DOOR}`)])).toBe(false);
-    // tilbakefallet er strammere (lavere tak, tidligere utløp, mindre igjen)
-    expect(widens([fallback({ max_acts_per_day: 2, remaining_today: 2, expires_ms: 1_000 }), row(`rule:${DOOR}`)])).toBe(false);
-    // begge har utløp i samme øyeblikk
-    expect(widens([fallback({ expires_ms: 1_000 }), row(`rule:${DOOR}`, { expires_ms: 1_000 })])).toBe(false);
+    // en annen kategoris rad dekker ikke regelen
+    expect(widens([row("category:leak"), row(`rule:${DOOR}`)])).toBe(false);
+    // en kategorirad har bare den domenebrede over seg; regelraden under den står
+    expect(widens([row("category:opening"), row(`rule:${DOOR}`)], "category:opening")).toBe(false);
   });
 
-  it("parametrene sammenlignes kanonisk (nøkkelrekkefølgen teller ikke) og kun domenets egne regler vurderes", () => {
-    expect(widens([fallback({ parameters: { a: "1", b: "2" } }), row(`rule:${DOOR}`, { parameters: { b: "2", a: "1" } })])).toBe(false);
-    // en rad for en regel utenfor domenet påvirker ingen situasjon i domenet
-    expect(removalWidens([row("*"), row("rule:incident:incident_active", { active: false })], "rule:incident:incident_active", "home")).toBe(false);
-    expect(removalWidens([row("*"), row("rule:incident:incident_active", { active: false })], "rule:incident:incident_active", "infra")).toBe(true);
-  });
-
-  it("vurderingen bruker motorens egen presedens", () => {
-    const rows = [row("*"), row(`rule:${DOOR}`, { active: false })];
-    expect(pickEffectiveBinding(rows, DOOR)).toEqual({ kind: "none", reason: "specific_binding_inactive" });
-    expect(pickEffectiveBinding([rows[0]!], DOOR).kind).toBe("binding");
+  it("kun domenets egne regler vurderes", () => {
+    expect(removalWidens([row("*"), row("rule:incident:incident_active", false)], "rule:incident:incident_active", "home")).toBe(false);
+    expect(removalWidens([row("*"), row("rule:incident:incident_active", false)], "rule:incident:incident_active", "infra")).toBe(true);
   });
 });
 

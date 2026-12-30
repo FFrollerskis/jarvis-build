@@ -183,7 +183,7 @@ export class DomainPauseRegistry {
         await client.query("BEGIN");
         try {
           await client.query(`DELETE FROM situation_domain_pauses WHERE domain = $1`, [domain]);
-          assertInTime();
+          await assertInTime(client);
           await client.query("COMMIT");
         } catch (err) {
           await client.query("ROLLBACK");
