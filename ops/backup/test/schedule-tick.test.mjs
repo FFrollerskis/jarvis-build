@@ -9,7 +9,7 @@ import {
   EXIT, FETCH_FALLBACK_MAX_BYTES, ScheduleError, backupDecision, buildDefaultDeps, dropFutureTimestamps, findFutureSets, findHollowSets, findOrphanSets, findStaleTempDirs, listCompleteSets, offsiteDecision, retryDelayMs,
   runTick, setFileProblems, setNameMs, setsToPrune, verifyDecision
 } from "../lib/schedule.mjs";
-import { emptyStatus, readStatusFile } from "../lib/state.mjs";
+import { buildVerifyReport, emptyStatus, readStatusFile } from "../lib/state.mjs";
 import { RECIPIENT, cleanupTempDirs, fakeEncryptManifest, hoursAgo, makeSet, tempDir } from "./helpers.mjs";
 
 afterAll(cleanupTempDirs);
@@ -269,6 +269,99 @@ describe("WP-C2 tick: planlagt backup (falsk backup/klokke, ekte filsystem)", ()
     expect((await h.tick()).exitCode).toBe(EXIT.OK);
     expect(h.status().backup).toMatchObject({ consecutive_failures: 0, retry_after: null, last_error_code: null, last_error: null });
     expect(h.logs.some((l) => JSON.stringify(l).includes(PASSWORD))).toBe(false);
+  });
+
+  const restoreFails = { exitCode: 2, report: { ok: false, stage: "restore", error: "restore step failed", databases: [] } };
+  // Verifiseringen når over ett døgns ventetid allerede med standardoppsettet (6, 12, 24, 48 t); backup og off-site når dit med en lang grunnventetid.
+  const LONG_RETRY = { JARVIS_BACKUP_RETRY_MINUTES: "720" };
+  const REPEATED_FAILURES = [
+    ["backup", "backup", { env: LONG_RETRY }, (h) => { h.backupError = new ScheduleError("backup_failed", "disk full"); }],
+    ["offsite", "offsite", { env: LONG_RETRY, sink: fakeSink() }, (h) => { makeSet(h.out, hoursAgo(T0, 1)); h.sink.state.failWith = new OffsiteError("offsite_failed", "mål borte"); }],
+    ["restore_verify", "verify", { identity: true }, (h) => { makeSet(h.out, hoursAgo(T0, 1)); h.verifyResult = restoreFails; }]
+  ];
+  for (const [section, action, setup, breakIt] of REPEATED_FAILURES) {
+    it(`mange feil på rad (${section}): ventetiden holder til neste forsøk (retry_after forkastes ikke), og tikket imellom forsøker ikke igjen`, async () => {
+      const h = harness(setup);
+      breakIt(h);
+      for (let attempt = 1; attempt <= 6; attempt++) {
+        expect((await h.tick()).actions, `forsøk ${attempt}`).toContain(action);
+        const retryAfter = h.status()[section].retry_after;
+        expect(h.status()[section].consecutive_failures).toBe(attempt);
+        h.advance(15 * 60_000);
+        expect((await h.tick()).actions, `tikket etter forsøk ${attempt}`).not.toContain(action);
+        expect(h.status()[section].retry_after).toBe(retryAfter);
+        h.set(retryAfter);
+      }
+      expect(h.logs.filter((l) => l.event === "status_timestamps_in_future_dropped")).toEqual([]);
+    });
+  }
+
+  it("ventetiden kappes under grensen for hva et tikk godtar, også med største tillatte grunnventetid", () => {
+    for (const failures of [1, 2, 4, 99]) {
+      const delay = retryDelayMs(failures, 1440 * 60_000);
+      expect(delay).toBeLessThanOrEqual(D - 5 * 60_000);
+      const status = emptyStatus();
+      for (const section of [status.backup, status.offsite, status.restore_verify]) section.retry_after = new Date(T0.getTime() + delay).toISOString();
+      expect(dropFutureTimestamps(status, T0.getTime() - 5 * 60_000)).toEqual([]); // klokken stilt 5 min tilbake
+    }
+  });
+
+  describe("hjerteslaget følger restore-verifiseringen", () => {
+    const receipt = (h, ok) => writeFileSync(join(h.config.stateDir, "restore-verify-report.json"), JSON.stringify(buildVerifyReport({
+      finished_at: new Date(h.now().getTime() - 60_000).toISOString(), ok, set: listCompleteSets(h.out).at(-1).name, duration_s: 1, source: "offsite", error_code: ok ? null : "verify_failed"
+    })));
+    const failedBefore = (h, over = {}) => ranBefore(h, (st) => {
+      Object.assign(st.restore_verify, {
+        state: "failed", reported_by: "local", last_attempt_at: new Date(T0.getTime() - H).toISOString(), retry_after: new Date(T0.getTime() + 5 * H).toISOString(), last_error_code: "verify_failed", consecutive_failures: 1, ...over
+      });
+    });
+
+    it("NAS med PC-ens feilkvittering: /fail med en gang den flettes inn og i senere tikk; success igjen etter en vellykket kvittering", async () => {
+      const h = harness();
+      ranBefore(h);
+      makeSet(h.out, hoursAgo(T0, 1));
+      expect((await h.tick()).actions).toEqual([]);
+      expect(h.hb).toEqual([]); // ingenting å gjøre og ingen kvittering: stille
+      receipt(h, false);
+      h.advance(15 * 60_000);
+      expect((await h.tick()).actions).toEqual([]);
+      expect(h.hb).toEqual(["fail"]);
+      expect(h.status().heartbeat).toMatchObject({ last_ping_kind: "fail" });
+      h.advance(15 * 60_000);
+      await h.tick();
+      expect(h.hb).toEqual(["fail"]); // kun tikket som fletter den inn: ikke ett ping per tikk
+      h.advance(D);
+      expect(await h.tick()).toMatchObject({ exitCode: EXIT.OK, actions: ["backup"], failed: [] });
+      expect(h.hb).toEqual(["fail", "start", "fail"]);
+      h.advance(15 * 60_000);
+      receipt(h, true);
+      expect((await h.tick()).actions).toEqual([]);
+      expect(h.hb).toEqual(["fail", "start", "fail"]); // en god kvittering alene sender ikke success - det gjør neste tikk som har arbeid
+      h.advance(D);
+      await h.tick();
+      expect(h.hb.slice(-2)).toEqual(["start", "success"]);
+    });
+
+    it("egen feil mellom forsøkene: et tikk som ellers lykkes sender /fail til en verifisering har lyktes", async () => {
+      const h = harness({ identity: true });
+      failedBefore(h);
+      expect(await h.tick()).toMatchObject({ exitCode: EXIT.OK, actions: ["backup"], failed: [] });
+      expect(h.hb).toEqual(["start", "fail"]);
+      h.set(h.status().restore_verify.retry_after);
+      expect((await h.tick()).actions).toEqual(["verify"]);
+      expect(h.hb.slice(-2)).toEqual(["start", "success"]);
+    });
+
+    it("en gammel egen feil låser ikke /fail når verify-rollen er av; en kvittering utenfra teller uansett", async () => {
+      const off = harness({ flags: { roles: "backup" } });
+      failedBefore(off);
+      await off.tick();
+      expect(off.hb).toEqual(["start", "success"]);
+      const external = harness({ flags: { roles: "backup" } });
+      failedBefore(external, { reported_by: "external_verifier" });
+      await external.tick();
+      expect(external.hb).toEqual(["start", "fail"]);
+    });
   });
 
   it("tidsavbrudd i backup får egen feilkode; en backup som meldte OK uten komplett sett på disk regnes som feil", async () => {

@@ -57,9 +57,12 @@ export class ScheduleError extends Error {
 const iso = (d) => d.toISOString();
 const msOf = (value) => (typeof value === "string" ? Date.parse(value) : Number.NaN);
 
-/** 1× base ved første feil, deretter dobling opp til 8× (30 → 60 → 120 → 240 min ved standard). */
+/** Lenger frem enn dette godtar et tikk ikke en `retry_after` (klokkeavvik eller redigert fil, se `dropFutureTimestamps`). */
+const RETRY_AFTER_LIMIT_MS = 24 * 3_600_000;
+
+/** 1× base ved første feil, deretter dobling opp til 8× (30 → 60 → 120 → 240 min ved standard), men alltid under grensen over: en lengre ventetid ville blitt forkastet ved neste tikk. */
 export function retryDelayMs(failures, baseMs) {
-  return baseMs * Math.min(2 ** Math.max(0, failures - 1), 8);
+  return Math.min(baseMs * Math.min(2 ** Math.max(0, failures - 1), 8), RETRY_AFTER_LIMIT_MS - FUTURE_SKEW_MS);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -153,7 +156,7 @@ export function dropFutureTimestamps(status, nowMs) {
     for (const [key, value] of Object.entries(obj)) {
       if (typeof value !== "string" || !(key.endsWith("_at") || key === "retry_after" || key === "hold_until")) continue;
       const t = Date.parse(value);
-      const limit = key === "retry_after" ? nowMs + 24 * 3_600_000 : key === "hold_until" ? nowMs + 7 * 24 * 3_600_000 : nowMs + FUTURE_SKEW_MS;
+      const limit = key === "retry_after" ? nowMs + RETRY_AFTER_LIMIT_MS : key === "hold_until" ? nowMs + 7 * 24 * 3_600_000 : nowMs + FUTURE_SKEW_MS;
       if (Number.isFinite(t) && t > limit) {
         obj[key] = null;
         dropped.push(`${section}.${key}`);
@@ -744,9 +747,13 @@ export async function runTick(config, deps, env = process.env) {
     const sets = readSets();
     const newest = sets.at(-1) ?? null;
     const overdue = config.roles.has("backup") && !(backupRan && !failed.includes("backup")) && (newest === null || now().getTime() - newest.createdMs > OVERDUE_FACTOR * config.intervalMs);
-    if (actions.length > 0) {
+    // Så lenge siste restore-verifisering står som feilet, sendes aldri `success`. Egne feil teller mens verify-rollen er på (ellers kunne en gammel feil låst /fail for alltid), en kvittering
+    // utenfra alltid. Et tikk uten annet arbeid som fletter inn en feilkvittering pinger /fail, så feilen synes med en gang (aldri `success` her: det kunne skjult en feilet backup).
+    const rv = status.restore_verify;
+    const verifyFailing = rv.state === "failed" && (rv.reported_by === "external_verifier" || config.roles.has("verify"));
+    if (actions.length > 0 || (peerMerged && verifyFailing)) {
       // Review F3: `success` bare når tikket også ender med exit 0. En forfalt backup (exit 3, f.eks. i backoff mens off-site/verify likevel kjørte) er IKKE suksess - monitoren skal få /fail.
-      if (failed.length === 0 && !overdue) await heartbeat.success();
+      if (failed.length === 0 && !overdue && !verifyFailing) await heartbeat.success();
       else await heartbeat.fail();
       recordHeartbeat();
     }
