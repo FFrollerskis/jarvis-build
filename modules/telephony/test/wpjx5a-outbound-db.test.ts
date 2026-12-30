@@ -217,6 +217,20 @@ describe("kø og utsendelse", () => {
   }, 120_000);
 });
 
+describe("utgående samtaler avslått", () => {
+  it("uten `JARVIS_COMMS_CALLS` legges ingenting i kø og ingenting ringes, selv for et allerede køet anrop", async () => {
+    const recipient = nextRecipient();
+    const id = await queued(recipient);
+    const off = service({ config: parseCommsConfig({ JARVIS_COMMS_OUTBOUND: "on", JARVIS_COMMS_CHANNELS: "phone" }) });
+    await expect(off.enqueue(ctxA, call(nextRecipient()))).rejects.toThrow("telephony_calls_not_enabled");
+    await expect(off.place(ctxA, id, "c")).rejects.toThrow("telephony_calls_not_enabled");
+    expect(await off.check(ctxA, id)).toMatchObject({ allowed: false, denial_codes: expect.arrayContaining(["telephony_calls_not_enabled"]) });
+    expect(dialsTo(recipient)).toBe(0);
+    expect((await session(id))["state"]).toBe("queued");
+    await drain();
+  });
+});
+
 describe("lagringslaget", () => {
   it("nekter hemmelighetsformet manus, grunnlagsnotat og kontekst-id uansett vei inn (lukket kode, ingen rad)", async () => {
     // Satt sammen ved kjøring: ingen hemmelighetsformet literal i repoet.

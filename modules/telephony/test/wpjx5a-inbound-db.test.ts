@@ -4,7 +4,7 @@ import { ConversationGraphService } from "@jarvis/conversation-graph";
 import { OrgDirectWriteDeniedError, setOrgDirectWritePort } from "@jarvis/core";
 import { FakeTelephonyAdapter, TELEPHONY_WEBHOOK_SECRET_REF, signFakeWebhook, type Instruction } from "../src/adapter.ts";
 import { EMERGENCY_TEXT } from "../src/emergency.ts";
-import { InboundService, MIN_WEBHOOK_SECRET_CHARS } from "../src/inbound.ts";
+import { InboundService, MAX_WEBHOOK_BYTES, MIN_WEBHOOK_SECRET_CHARS } from "../src/inbound.ts";
 import { GREETING } from "../src/responses.ts";
 import { TelephonyStore, type NumberRow } from "../src/store.ts";
 import { seedTenants, startTelephonyDb, testNumber, type TelephonyDb } from "./support/db.ts";
@@ -266,6 +266,12 @@ describe("forfalskning, gjenspilling og feil nummer", () => {
     expect((await send({ type: "incoming_call", event_id: id("evt") })).status).toBe(400);
     expect((await send({ ...event, extra: "felt" })).status).toBe(400);
     expect((await service.handle({ headers: {}, rawBody: Buffer.alloc(300_000) })).status).toBe(413);
+    expect(await sessionCount()).toBe(before);
+  });
+
+  it("en for stor kropp avvises (413) før signaturen vurderes og uten spor", async () => {
+    const before = await sessionCount();
+    expect((await service.handle({ headers: {}, rawBody: Buffer.alloc(MAX_WEBHOOK_BYTES + 1, 32) })).status).toBe(413);
     expect(await sessionCount()).toBe(before);
   });
 

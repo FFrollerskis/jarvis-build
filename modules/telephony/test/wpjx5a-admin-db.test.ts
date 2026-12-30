@@ -82,6 +82,9 @@ describe("tjenestenumre", () => {
     const updated = await admin.configureNumber(owner(A), { e164, transfer_e164: next() });
     expect(updated).toMatchObject({ number_id: created.number_id, max_active_inbound: 3 });
     expect((await admin.configureNumber(owner(A), { number_id: created.number_id, transfer_e164: null })).transfer_e164).toBeNull();
+    // Id-en alene gir aldri endring fra et annet rom eller en annen tenant.
+    await expect(admin.configureNumber(owner(A, "personal"), { number_id: created.number_id, max_active_inbound: 9 })).rejects.toThrow("telephony_number_not_found");
+    await expect(admin.configureNumber(owner(B), { number_id: created.number_id, max_active_inbound: 9 })).rejects.toThrow("telephony_number_not_found");
     await expect(admin.revokeNumber(owner(B), created.number_id)).rejects.toThrow("telephony_number_not_found");
     await expect(admin.revokeNumber(owner(A, "personal"), created.number_id)).rejects.toThrow("telephony_number_not_found");
     expect(await admin.revokeNumber(owner(A), created.number_id)).toMatchObject({ status: "revoked" });
