@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BudgetExceededError, ClaudeBudgetEnforcer, DEFAULT_PRICING, MemoryTraceSink, ModelGateway, budgetWindow, claudeBudgetConfigFromEnv } from "@jarvis/model-gateway";
 import { ProviderError, type ModelRequest, type ModelResult, type ProviderErrorKind } from "@jarvis/provider-adapters";
-import { estimateCallOre, EvalLabService, GatewayEvalRunner, type EvalActor, type EvalModelPort } from "../src/index.ts";
+import { estimateCallOre, EvalLabService, GatewayEvalRunner, REFUSED_KINDS, type EvalActor, type EvalModelPort } from "../src/index.ts";
 import { inScope, runById } from "../src/store.ts";
 import { seedTenant, startEvalDb, type EvalDb } from "./support/db.ts";
 import { actorFor, fakeSecret, makeLab, requestId, SpyAdapter, TEST_PRICING, type Lab } from "./support/harness.ts";
@@ -172,6 +172,51 @@ describe("leverandør- og nettfeil blir ikke resultater", () => {
     const view = await lab.service.openComparison(actor, { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external" });
     const result = await lab.service.recordVerdict(actor, { comparison_id: view.comparison_id, choices: view.pairs.map((p) => ({ task_key: p.task_key, preferred: "tie" as const })) });
     expect(result).toMatchObject({ conclusion: "insufficient_data", summary: { security_regressions: [], security_untested: ["vakt"] } });
+  });
+});
+
+describe("et nytt forsøk som lykkes", () => {
+  type Attempt = "server" | "length";
+  /** De første forsøkene får en forbigående feil eller et avkortet, tomt svar; deretter svarer modellen. */
+  function firstAttempts(adapter: SpyAdapter, script: readonly Attempt[]): void {
+    const answer = adapter.complete.bind(adapter);
+    let call = 0;
+    adapter.complete = async (request: ModelRequest): Promise<ModelResult> => {
+      const step = script[call++];
+      if (step === undefined) return answer(request);
+      adapter.calls.push(request);
+      if (step === "server") throw new ProviderError(adapter.name, "server", "simulert");
+      return { text: "", usage: { ...adapter.usage }, provider: adapter.name, model: request.model ?? adapter.model, finish_reason: "length" };
+    };
+  }
+
+  // Svaret koster 3 øre (10 tokens inn og 10 ut); et avkortet forsøk bokfører gatewayen i tillegg.
+  it.each([
+    ["en forbigående feil", ["server"], 3, 1],
+    ["et avkortet svar", ["length"], 6, 1],
+    ["en feil og så et avkortet svar", ["server", "length"], 6, 2]
+  ] as const)("%s før svaret: hvert tidligere forsøk regnes brukt i tillegg til det bokførte", async (_name, script, booked, earlier) => {
+    const { lab, actor, tenant } = await setup();
+    await tasks(lab, actor, ["a"]);
+    firstAttempts(lab.cloud, script);
+    const result = await run(lab, actor);
+    expect(result).toMatchObject({ status: "completed", counts: { pass: 1 }, cost_ore: booked + earlier * estimate() });
+    expect(lab.cloud.calls).toHaveLength(script.length + 1);
+    expect(await spentToday(lab, actor)).toBe(booked + earlier * estimate());
+    // Metrikkene viser fortsatt kostnaden for svaret.
+    expect((await db.adminPool.query("SELECT cost_ore FROM eval_results WHERE tenant_id = $1", [tenant])).rows).toEqual([{ cost_ore: booked }]);
+  });
+
+  it("en port som ikke melder forsøkene, gir aldri et redusert oppgjør", async () => {
+    const { lab, actor } = await setup();
+    await tasks(lab, actor, ["a"]);
+    const silent: EvalModelPort = { providerOverview: () => lab.gateway.providerOverview(), complete: ({ before_dispatch: _unused, ...input }) => lab.gateway.complete(input) };
+    expect(await new EvalLabService({ pool: db.appPool, models: silent, pricing: TEST_PRICING }).runSuite(actor, { request_id: requestId(), provider: "anthropic" })).toMatchObject({ status: "completed", cost_ore: 3 });
+  });
+
+  it("ingen avslagsfeil prøves på nytt mot samme leverandør, så et tidligere forsøk kan aldri være bevist ubetalt", () => {
+    expect(REFUSED_KINDS.size).toBeGreaterThan(0);
+    for (const kind of REFUSED_KINDS) expect(new ProviderError("x", kind as ProviderErrorKind, "y").retryableSameProvider, kind).toBe(false);
   });
 });
 

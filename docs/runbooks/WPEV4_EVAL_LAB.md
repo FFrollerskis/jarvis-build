@@ -69,6 +69,7 @@ Lange kjøringer deles i porsjoner: et svar med `status: "partial"` fortsettes m
 
 - Betalt modell uten budsjett i NOK nektes (`budget_not_set`), og en sky-modell uten eksplisitt pris nektes (`price_missing`). Gratis og lokale veier koster 0.
 - Før hvert betalte kall reserveres et anslag som med vilje er for høyt (hele ledeteksten som skriving til prompt-cache, tre forsøk og utvidet svarlengde). Kall med ukjent utfall teller som brukt med hele reservasjonen.
+- Kom svaret først etter nytt forsøk hos gatewayen (forbigående feil eller avkortet svar), kan det første være fakturert: anslaget for hvert tidligere forsøk regnes da som brukt, i tillegg til det bokførte (et avkortet forsøk telles dermed to ganger; med vilje for høyt). Kostnaden per oppgave i rapporten gjelder svaret; kjøringens og døgnets forbruk inkluderer tillegget.
 - Taket gjelder per kjøring og per døgn (Europe/Oslo), per tenant. `max_cost_nok` på en kjøring kan bare senke taket. ModelGatewayens eget månedstak gjelder i tillegg.
 - Slettes minnerommet som har det nyeste taket, slettes taket også i de andre rommene (et eldre, kanskje høyere, tak gjenopplives aldri); da kjøres ingen betalt modell før du setter taket på nytt. Forbruket i det slettede rommet teller ikke lenger mot døgntaket.
 - En betalt kandidat sammenlignet med en gratis dagens modell får alltid en kostnadsregresjon (bevisst konservativt, kjernens sammenligning er uendret; en egen avveiing av kost mot kvalitet er `DEFERRED`).

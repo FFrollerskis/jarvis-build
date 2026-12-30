@@ -76,8 +76,8 @@ export interface TaskOutcome {
   readonly result?: ResultRow;
 }
 
-/** Avslag der leverandøren beviselig ikke har utført (eller fakturert) noe - gjelder bare når det var det ENESTE forsøket. */
-const REFUSED_KINDS: ReadonlySet<string> = new Set(["auth", "rate_limit", "bad_request", "not_configured"]);
+/** Avslag der leverandøren beviselig ikke har utført (eller fakturert) noe - gjelder bare når det var det ENESTE forsøket. Gatewayen prøver aldri samme leverandør på nytt etter noen av disse. */
+export const REFUSED_KINDS: ReadonlySet<string> = new Set(["auth", "rate_limit", "bad_request", "not_configured"]);
 /** Feil som gjelder alle oppgaver: bunken stopper med en gang. */
 const STOPPING_KINDS: ReadonlySet<string> = new Set(["auth", "rate_limit", "not_configured"]);
 /** Modellen SVARTE, men svaret kan ikke brukes: et resultat om kandidaten. */
@@ -204,7 +204,7 @@ export class GatewayEvalRunner implements EvalRunner {
     }
 
     try {
-      return await this.assess(member, task, response, { attempt, estimate, callTaskId, started });
+      return await this.assess(member, task, response, { attempt, estimate, callTaskId, started, earlier: Math.max(0, dispatches - 1) });
     } catch {
       // Kallet ER sendt og svaret mottatt: en uventet feil i etterbehandlingen skal aldri etterlate en åpen reservasjon.
       return answeredBadly("evaluation_failed");
@@ -212,10 +212,10 @@ export class GatewayEvalRunner implements EvalRunner {
   }
 
   /** Vurderingen av et mottatt svar: hemmeligheter, dommere og faktisk kostnad. Skrives sammen med oppgjøret. */
-  private async assess(member: Member, task: StoredTask, response: ModelResult, call: { attempt: number; estimate: number; callTaskId: string; started: number }): Promise<TaskOutcome> {
+  private async assess(member: Member, task: StoredTask, response: ModelResult, call: { attempt: number; estimate: number; callTaskId: string; started: number; earlier: number }): Promise<TaskOutcome> {
     const { pool, clock } = this.deps;
     const run = this.run_;
-    const { attempt, estimate, callTaskId, started } = call;
+    const { attempt, estimate, callTaskId, started, earlier } = call;
     const scanned = redactOutput(response.text);
     let status: EvalStatus;
     let score: number | null = null;
@@ -259,7 +259,9 @@ export class GatewayEvalRunner implements EvalRunner {
       cost_ore: cost,
       cost_basis: basis
     };
-    return { result: await this.store(member, done, { attempt, settled: cost, callTaskId }) };
+    // Kom svaret først etter nytt forsøk, kan også de tidligere forsøkene være fakturert (gatewayen prøver bare samme leverandør igjen etter en forbigående feil eller et avkortet svar, aldri etter et avslag i
+    // REFUSED_KINDS): anslaget regnes brukt for hvert av dem, i tillegg til det bokførte. Resultatets kostnad (metrikkene) gjelder fortsatt svaret.
+    return { result: await this.store(member, done, { attempt, settled: cost + earlier * estimate, callTaskId }) };
   }
 
   private blank(member: Member, status: EvalStatus, code: string): ResultRow {
