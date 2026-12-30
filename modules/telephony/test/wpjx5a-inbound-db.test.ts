@@ -1,0 +1,317 @@
+import { randomBytes } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { ConversationGraphService } from "@jarvis/conversation-graph";
+import { FakeTelephonyAdapter, TELEPHONY_WEBHOOK_SECRET_REF, signFakeWebhook, type Instruction } from "../src/adapter.ts";
+import { EMERGENCY_TEXT } from "../src/emergency.ts";
+import { InboundService } from "../src/inbound.ts";
+import { GREETING } from "../src/responses.ts";
+import { TelephonyStore, type NumberRow } from "../src/store.ts";
+import { seedTenants, startTelephonyDb, testNumber, type TelephonyDb } from "./support/db.ts";
+
+/**
+ * WP-JX5a L4/L6: innkommende samtaler mot ekte Postgres og falsk leverandør. Negativt og adversarielt: forfalsket/gammel signatur, gjenspilling, annet innhold under samme id, feil nummer/tenant,
+ * injeksjon i innringer-ID, samtidighet, nødord, brems. Ingen ytring og intet fullt nummer i hendelsene.
+ */
+const A = "jx5a-in-a";
+const B = "jx5a-in-b";
+const SECRET = randomBytes(24).toString("hex");
+
+let db: TelephonyDb;
+let store: TelephonyStore;
+let graph: ConversationGraphService;
+let brake = true;
+let service: InboundService;
+const adapter = new FakeTelephonyAdapter();
+let mainA: NumberRow;
+let smallA: NumberRow;
+let mainB: NumberRow;
+
+const register = (tenant: string, person: string, space: "business" | "project", e164: string, transfer: string | null, capacity: number): Promise<NumberRow> =>
+  store.tx(tenant, [space], (c) => store.insertNumber(c, { tenant_id: tenant, space, e164, transfer_e164: transfer, max_active_inbound: capacity, actor: { person_id: person, session_id: "s-setup" } }));
+
+beforeAll(async () => {
+  db = await startTelephonyDb("jx5a-inbound");
+  await seedTenants(db.adminPool, [{ tenant_id: A, person_id: "p-a" }, { tenant_id: B, person_id: "p-b" }]);
+  store = new TelephonyStore(db.appPool, { retentionDays: 30 });
+  graph = new ConversationGraphService(db.appPool);
+  // Samtalene i testene avsluttes ikke alle: hovednumrene har kapasitet så de ikke selv utløser overflow.
+  mainA = await register(A, "p-a", "business", testNumber(100), testNumber(101), 50);
+  smallA = await register(A, "p-a", "project", testNumber(102), null, 1);
+  mainB = await register(B, "p-b", "business", testNumber(103), testNumber(104), 50);
+  service = new InboundService({ store, adapter, graph, secrets: { get: async (ref) => (ref === TELEPHONY_WEBHOOK_SECRET_REF ? SECRET : null) }, brakeClear: async () => brake, tenants: [A, B] });
+}, 240_000);
+
+afterAll(async () => {
+  await db?.stop();
+}, 60_000);
+
+beforeEach(() => {
+  brake = true;
+});
+
+let seq = 0;
+const id = (prefix: string): string => `${prefix}-${(seq += 1)}`;
+
+interface Sent {
+  readonly status: number;
+  readonly body: { instructions?: Instruction[]; error?: string };
+}
+
+async function send(event: Record<string, unknown>, options: { secret?: string; skewSeconds?: number; tamper?: boolean } = {}): Promise<Sent> {
+  const rawBody = Buffer.from(JSON.stringify(event));
+  const headers = signFakeWebhook(options.secret ?? SECRET, rawBody, new Date(Date.now() + (options.skewSeconds ?? 0) * 1000));
+  const reply = await service.handle({ headers, rawBody: options.tamper === true ? Buffer.concat([rawBody, Buffer.from(" ")]) : rawBody });
+  return { status: reply.status, body: JSON.parse(reply.body) as Sent["body"] };
+}
+
+const incoming = (number: NumberRow, remote: string | null = testNumber(200), call = id("call")): Record<string, unknown> => ({ type: "incoming_call", event_id: id("evt"), provider_call_id: call, service_number: number.e164, remote_number: remote });
+const speech = (number: NumberRow, call: string, utterance: string): Record<string, unknown> => ({ type: "speech", event_id: id("evt"), provider_call_id: call, service_number: number.e164, utterance });
+const status = (number: NumberRow, call: string, value: string): Record<string, unknown> => ({ type: "status", event_id: id("evt"), provider_call_id: call, service_number: number.e164, status: value });
+const transferResult = (number: NumberRow, call: string, value: "completed" | "failed"): Record<string, unknown> => ({ type: "transfer_result", event_id: id("evt"), provider_call_id: call, service_number: number.e164, result: value });
+
+const session = async (call: string): Promise<Record<string, unknown>> => (await db.adminPool.query("SELECT * FROM telephony_call_sessions WHERE provider_call_id = $1", [call])).rows[0] as Record<string, unknown>;
+const events = async (call: string): Promise<Array<Record<string, unknown>>> =>
+  (await db.adminPool.query("SELECT e.* FROM telephony_call_session_events e JOIN telephony_call_sessions s USING (tenant_id, call_id) WHERE s.provider_call_id = $1 ORDER BY e.seq", [call])).rows as Array<Record<string, unknown>>;
+const sessionCount = async (): Promise<number> => ((await db.adminPool.query("SELECT count(*)::int AS n FROM telephony_call_sessions")).rows[0] as { n: number }).n;
+const says = (sent: Sent): string => (sent.body.instructions ?? []).map((i) => (i.kind === "say" ? i.text : i.kind === "transfer" ? `->${i.to}` : i.kind)).join(" | ");
+
+describe("ruting og hilsen", () => {
+  it("et ukjent nummer legges på uten å lagre noe", async () => {
+    const before = await sessionCount();
+    const sent = await send({ type: "incoming_call", event_id: id("evt"), provider_call_id: id("call"), service_number: testNumber(999), remote_number: testNumber(200) });
+    expect(sent.status).toBe(200);
+    expect(sent.body.instructions).toEqual([{ kind: "hangup" }]);
+    expect(await sessionCount()).toBe(before);
+  });
+
+  it("hilsen med AI-opplysning og nødnummer, lytting, og sesjonen er aktiv i nummerets tenant og rom", async () => {
+    const event = incoming(mainA);
+    const sent = await send(event);
+    expect(sent.body.instructions).toEqual([{ kind: "say", text: GREETING }, { kind: "gather_speech" }]);
+    expect(GREETING.indexOf("AI-assistent")).toBeGreaterThan(-1);
+    expect(GREETING).toContain("113");
+    const row = await session(event["provider_call_id"] as string);
+    expect(row).toMatchObject({ tenant_id: A, memory_space_id: "business", state: "active", direction: "inbound", identity_confidence: "unknown", identity_id: null, emergency: false, actor_person_id: "p-a", source: "webhook" });
+    expect(row["remote_hint"]).not.toContain(testNumber(200));
+    expect((await events(row["provider_call_id"] as string)).map((e) => e["event_type"])).toEqual(["received", "accepted"]);
+  });
+
+  it("tenant avgjøres av nummeret som ringes, aldri av innringeren", async () => {
+    const event = incoming(mainB);
+    await send(event);
+    expect((await session(event["provider_call_id"] as string))["tenant_id"]).toBe(B);
+  });
+
+  it("innringer-ID gir kun konfidens: svaret er identisk for kjent og ukjent, og svak lenke er «uncertain»", async () => {
+    const known = testNumber(201);
+    const weak = testNumber(202);
+    await graph.linkChannelIdentity(A, "business", { channel: "phone", channel_identifier: known, confidence: 1, match_method: "exact_phone_e164", display_name: "Kjent" });
+    await graph.linkChannelIdentity(A, "business", { channel: "phone", channel_identifier: weak, confidence: 0.4, match_method: "manual", display_name: "Kanskje" });
+    const stranger = await send(incoming(mainA, testNumber(203)));
+    const matched = incoming(mainA, known);
+    const matchedReply = await send(matched);
+    const uncertain = incoming(mainA, weak);
+    await send(uncertain);
+    expect(matchedReply.body).toEqual(stranger.body);
+    expect((await session(matched["provider_call_id"] as string))["identity_confidence"]).toBe("matched");
+    expect((await session(uncertain["provider_call_id"] as string))["identity_confidence"]).toBe("uncertain");
+    // Tenant B har samme nummer lenket i egen graf? Nei: A sin lenke gir ALDRI treff for B.
+    const cross = incoming(mainB, known);
+    await send(cross);
+    expect((await session(cross["provider_call_id"] as string))["identity_confidence"]).toBe("unknown");
+  });
+
+  it("injeksjon og søppel i innringer-ID lagres aldri: behandles som skjult nummer", async () => {
+    for (const bad of ["'; DROP TABLE telephony_call_sessions; --", "<script>alert(1)</script>", "anonymous", "+47", "x".repeat(150)]) {
+      const event = incoming(mainA, bad);
+      const sent = await send(event);
+      expect(sent.status, bad).toBe(200);
+      const row = await session(event["provider_call_id"] as string);
+      expect(row).toMatchObject({ remote_e164: null, remote_hash: null, remote_hint: null });
+      expect(JSON.stringify(await events(event["provider_call_id"] as string))).not.toContain("DROP");
+    }
+    expect(await sessionCount()).toBeGreaterThan(0);
+  });
+});
+
+describe("overføring, tilbakeringing og nød", () => {
+  it("vanlig tale -> menneskelig overføring -> fullført", async () => {
+    const event = incoming(mainA);
+    const call = event["provider_call_id"] as string;
+    await send(event);
+    const sent = await send(speech(mainA, call, "Jeg lurer på en bestilling"));
+    expect(sent.body.instructions).toEqual([{ kind: "say", text: "Jeg setter deg over til et menneske." }, { kind: "transfer", to: mainA.transfer_e164 }]);
+    expect((await session(call))["state"]).toBe("transfer_pending");
+    expect((await send(transferResult(mainA, call, "completed"))).body.instructions).toEqual([]);
+    const row = await session(call);
+    expect(row).toMatchObject({ state: "transferred", end_reason: "transferred_to_human", remote_e164: null });
+    expect(row["closed_at"]).not.toBeNull();
+  });
+
+  it("mislykket overføring blir en tilbakeringing med frist", async () => {
+    const event = incoming(mainA);
+    const call = event["provider_call_id"] as string;
+    await send(event);
+    await send(speech(mainA, call, "Jeg vil snakke med noen"));
+    await send(transferResult(mainA, call, "failed"));
+    const row = await session(call);
+    expect(row["state"]).toBe("callback_pending");
+    expect((row["expires_at"] as Date).getTime()).toBeGreaterThan(Date.now() + 13 * 86_400_000);
+    expect(row["remote_e164"]).toBe(testNumber(200));
+  });
+
+  it("nummer uten overføring: tilbakeringing, aldri en tom overføring", async () => {
+    const event = incoming(smallA);
+    const call = event["provider_call_id"] as string;
+    await send(event);
+    const sent = await send(speech(smallA, call, "Jeg vil snakke med noen"));
+    expect(says(sent)).not.toContain("->");
+    expect((await session(call))["state"]).toBe("callback_pending");
+    await send(status(smallA, call, "completed"));
+    expect((await session(call))["state"]).toBe("callback_pending");
+  });
+
+  it("nødord: fast nødmelding, overføring til menneske, automatikken stoppet og ytringen lagres ALDRI", async () => {
+    const event = incoming(mainA);
+    const call = event["provider_call_id"] as string;
+    await send(event);
+    const marker = "hemmelig-markør-nabo";
+    const utterance = `Hjelp, han puster ikke ${marker}`;
+    const sent = await send(speech(mainA, call, utterance));
+    expect(sent.body.instructions).toEqual([{ kind: "say", text: `${EMERGENCY_TEXT} Jeg setter deg over til et menneske nå.` }, { kind: "transfer", to: mainA.transfer_e164 }]);
+    const row = await session(call);
+    expect(row).toMatchObject({ state: "transfer_pending", emergency: true, automation_stopped: true });
+    const history = await events(call);
+    expect(history.map((e) => e["reason_code"])).toContain("emergency_medical");
+    const dump = JSON.stringify([await db.adminPool.query("SELECT * FROM telephony_call_sessions"), await db.adminPool.query("SELECT * FROM telephony_call_session_events")].map((r) => r.rows));
+    expect(dump).not.toContain(marker);
+    expect(dump).not.toContain("puster");
+    // En ny ytring i samme samtale går aldri tilbake til automatikken.
+    const again = await send(speech(mainA, call, "Takk, alt er bra"));
+    expect(again.body.instructions).toEqual([]);
+  });
+
+  it("nødord uten overføringsnummer: nødmeldingen og tilbakeringing, og gjentatte nødord er idempotente i tilstand", async () => {
+    const event = incoming(smallA);
+    const call = event["provider_call_id"] as string;
+    await send(event);
+    const first = await send(speech(smallA, call, "Det brenner"));
+    expect(says(first)).toContain("110");
+    expect(says(first)).toContain("hangup");
+    await send(speech(smallA, call, "Det brenner fortsatt"));
+    expect((await session(call))["state"]).toBe("callback_pending");
+    await send(status(smallA, call, "completed"));
+  });
+
+  it("overflow: kapasiteten er nådd -> overføring eller tilbakeringing, aldri en ny automatisk samtale", async () => {
+    const holder = incoming(smallA);
+    await send(holder);
+    const second = incoming(smallA);
+    const sent = await send(second);
+    expect(says(sent)).toContain("Alle linjer er opptatt");
+    expect(says(sent)).not.toContain(GREETING);
+    const row = await session(second["provider_call_id"] as string);
+    expect(row["state"]).toBe("callback_pending");
+    expect((await events(second["provider_call_id"] as string)).map((e) => e["event_type"])).toEqual(["received", "overflowed", "callback_requested"]);
+    await send(status(smallA, holder["provider_call_id"] as string, "completed"));
+    const third = incoming(smallA);
+    expect((await send(third)).body.instructions?.[0]).toEqual({ kind: "say", text: GREETING });
+    await send(status(smallA, third["provider_call_id"] as string, "completed"));
+  });
+
+  it("samtidige innkommende til et nummer med kapasitet 1: nøyaktig én blir aktiv", async () => {
+    const calls = [incoming(smallA), incoming(smallA), incoming(smallA)];
+    await Promise.all(calls.map((c) => send(c)));
+    const states = await Promise.all(calls.map(async (c) => (await session(c["provider_call_id"] as string))["state"]));
+    expect(states.filter((s) => s === "active")).toHaveLength(1);
+    expect(states.filter((s) => s === "callback_pending")).toHaveLength(2);
+    for (const c of calls) await send(status(smallA, c["provider_call_id"] as string, "completed"));
+  });
+
+  it("brems på (eller uleselig): ingen automatikk og ingen overføring, men innringeren får nødnummeret og en tilbakeringing", async () => {
+    brake = false;
+    const event = incoming(mainA);
+    const sent = await send(event);
+    expect(says(sent)).toContain("113");
+    expect(says(sent)).not.toContain("->");
+    expect(says(sent)).not.toContain(GREETING);
+    expect((await session(event["provider_call_id"] as string))["state"]).toBe("callback_pending");
+    // Nødord under brems: ingen overføring.
+    brake = true;
+    const other = incoming(mainA);
+    const call = other["provider_call_id"] as string;
+    await send(other);
+    brake = false;
+    const emergency = await send(speech(mainA, call, "Ambulanse"));
+    expect(says(emergency)).not.toContain("->");
+    expect(says(emergency)).toContain("113");
+  });
+});
+
+describe("forfalskning, gjenspilling og feil nummer", () => {
+  it("forfalsket signatur, gammel tidsstempel og endret innhold avvises uten spor", async () => {
+    const before = await sessionCount();
+    const event = incoming(mainA);
+    expect((await send(event, { secret: "wrong-" + SECRET })).status).toBe(401);
+    expect((await send(event, { skewSeconds: -3600 })).status).toBe(401);
+    expect((await send(event, { skewSeconds: 3600 })).status).toBe(401);
+    expect((await send(event, { tamper: true })).status).toBe(401);
+    expect((await service.handle({ headers: {}, rawBody: Buffer.from(JSON.stringify(event)) })).status).toBe(401);
+    expect((await send({ type: "incoming_call", event_id: id("evt") })).status).toBe(400);
+    expect((await send({ ...event, extra: "felt" })).status).toBe(400);
+    expect((await service.handle({ headers: {}, rawBody: Buffer.alloc(300_000) })).status).toBe(413);
+    expect(await sessionCount()).toBe(before);
+  });
+
+  it("uten hemmelighet er ruten død (503), ikke åpen", async () => {
+    const closed = new InboundService({ store, adapter, graph, secrets: { get: async () => null }, brakeClear: async () => true, tenants: [A, B] });
+    const rawBody = Buffer.from(JSON.stringify(incoming(mainA)));
+    expect((await closed.handle({ headers: signFakeWebhook("", rawBody, new Date()), rawBody })).status).toBe(503);
+  });
+
+  it("samme leveranse igjen gir samme svar uten ny virkning; annet innhold under samme id avvises", async () => {
+    const event = incoming(mainA);
+    const first = await send(event);
+    const history = await events(event["provider_call_id"] as string);
+    const replayed = await send(event);
+    expect(replayed).toEqual(first);
+    expect(await events(event["provider_call_id"] as string)).toEqual(history);
+    const conflicting = await send({ ...event, remote_number: testNumber(299) });
+    expect(conflicting.status).toBe(409);
+    expect(conflicting.body.error).toBe("telephony_event_conflict");
+    // Samme anrop, ny hendelses-id: ingen ny sesjon.
+    const before = await sessionCount();
+    const again = await send({ ...event, event_id: id("evt") });
+    expect(again.body.instructions).toEqual([]);
+    expect(await sessionCount()).toBe(before);
+  });
+
+  it("samtidige duplikater av samme anrop gir én sesjon", async () => {
+    const event = incoming(mainA);
+    const replies = await Promise.all([send(event), send(event), send(event)]);
+    expect(new Set(replies.map((r) => JSON.stringify(r.body))).size).toBe(1);
+    expect((await db.adminPool.query("SELECT count(*)::int AS n FROM telephony_call_sessions WHERE provider_call_id = $1", [event["provider_call_id"]])).rows[0]).toEqual({ n: 1 });
+  });
+
+  it("en oppfølgingshendelse kan ikke flyttes til et annet nummer (eller en annen tenant)", async () => {
+    const event = incoming(mainA);
+    const call = event["provider_call_id"] as string;
+    await send(event);
+    const moved = await send(speech(mainB, call, "Hjelp meg"));
+    expect(moved.status).toBe(409);
+    expect((await session(call))["state"]).toBe("active");
+    expect((await send(speech(mainA, "ukjent-anrop", "Hei"))).status).toBe(404);
+  });
+
+  it("legger på før overføring = tilbakeringing; status etter terminal gjør ingenting", async () => {
+    const event = incoming(mainA);
+    const call = event["provider_call_id"] as string;
+    await send(event);
+    await send(status(mainA, call, "no_answer"));
+    expect((await session(call))["state"]).toBe("callback_pending");
+    const before = await events(call);
+    await send(status(mainA, call, "completed"));
+    await send(transferResult(mainA, call, "completed"));
+    expect(await events(call)).toEqual(before);
+  });
+});
