@@ -322,6 +322,77 @@ export async function registryTablesPresent(pool: pg.Pool): Promise<boolean> {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Eval-evidens (del b): dossierkonvolutter og suite-kjeden
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+export interface EvalRow {
+  readonly tenant_id: string;
+  readonly eval_id: string;
+  readonly expert_id: string;
+  readonly version_id: string;
+  readonly row_kind: "dossier" | "suite_accepted";
+  readonly envelope_json: string;
+  readonly envelope_digest: string;
+  readonly gate_ok: boolean | null;
+  readonly gate_codes: string[];
+}
+
+const EVAL_COLUMNS = "tenant_id, eval_id, expert_id, version_id, row_kind, envelope_json, envelope_digest, gate_ok, gate_codes";
+
+export async function findEvalByKeyOrId(client: pg.PoolClient, tenantId: string, key: string, evalId: string): Promise<EvalRow | null> {
+  const r = await client.query<EvalRow>(`SELECT ${EVAL_COLUMNS} FROM expert_evals WHERE tenant_id = $1 AND (idempotency_key = $2 OR eval_id = $3) ORDER BY (idempotency_key = $2) DESC LIMIT 1`, [tenantId, key, evalId]);
+  return r.rows[0] ?? null;
+}
+
+export interface DossierInsert {
+  readonly eval_id: string;
+  readonly expert_id: string;
+  readonly version_id: string;
+  readonly space: RegistrySpace;
+  readonly envelope_json: string;
+  readonly envelope_digest: string;
+  readonly gate_ok: boolean;
+  readonly gate_codes: readonly string[];
+  readonly idempotency_key: string;
+  readonly meta: ActorMeta;
+}
+
+export async function insertDossierEval(client: pg.PoolClient, tenantId: string, input: DossierInsert): Promise<void> {
+  assertNoSecretsInMeta({ ...input.meta, idempotency_key: input.idempotency_key });
+  // Konvolutten er en fritekstkolonne (SEC2): tjenesten skanner innsendingen, og SQL-laget skanner teksten på nytt rett før innsettingen.
+  if (containsSecret(input.envelope_json)) throw new RegistryError("invalid_input", "secret_shaped");
+  await client.query(
+    `INSERT INTO expert_evals (tenant_id, eval_id, expert_id, version_id, memory_space_id, row_kind, envelope_json, envelope_digest, gate_ok, gate_codes, actor_ref, source, task_id, session_id, idempotency_key)
+     VALUES ($1, $2, $3, $4, $5, 'dossier', $6, $7, $8, $9::text[], $10, $11, $12, $13, $14)`,
+    [
+      tenantId, input.eval_id, input.expert_id, input.version_id, input.space, input.envelope_json, input.envelope_digest, input.gate_ok, [...input.gate_codes],
+      input.meta.actor_ref, input.meta.source, input.meta.task_id, input.meta.session_id, input.idempotency_key
+    ]
+  );
+}
+
+export interface AcceptedSuiteRow {
+  readonly tenant_id: string;
+  readonly suite_id: string;
+  readonly suite_version: number;
+  readonly suite_digest: string;
+  readonly task_content_digest: string;
+  readonly envelope_json: string;
+  readonly envelope_digest: string;
+}
+
+/** Det NYESTE godkjente leddet per suite for eksperten (høyeste suite-versjon, deretter nyeste rad). */
+export async function acceptedSuiteRows(client: pg.PoolClient, tenantId: string, expertId: string): Promise<AcceptedSuiteRow[]> {
+  const r = await client.query<AcceptedSuiteRow>(
+    `SELECT DISTINCT ON (suite_id COLLATE "C") tenant_id, suite_id, suite_version, suite_digest, task_content_digest, envelope_json, envelope_digest
+       FROM expert_evals WHERE tenant_id = $1 AND expert_id = $2 AND row_kind = 'suite_accepted'
+      ORDER BY suite_id COLLATE "C", suite_version DESC, created_at DESC, eval_id COLLATE "C" DESC`,
+    [tenantId, expertId]
+  );
+  return r.rows;
+}
+
 /** Databasens egen verifisering (`expert_version_transitions_verify`): første ødelagte `seq`, ellers null. Krever riktig tenant- og romkontekst under RLS (ellers feil, aldri et tomt «intakt»). */
 export async function verifyInDatabase(client: pg.PoolClient, tenantId: string, expertId: string): Promise<string | null> {
   const r = await client.query<{ broken: string | null }>("SELECT expert_version_transitions_verify($1, $2)::text AS broken", [tenantId, expertId]);

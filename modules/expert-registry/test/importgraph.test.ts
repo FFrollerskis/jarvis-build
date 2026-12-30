@@ -144,8 +144,8 @@ describe("pakkens inngangspunkter", () => {
     expect(Object.keys(barrel).sort()).toEqual([...known].sort());
   });
 
-  it("skrive-flaten eksporterer kun registreringen, størrelsesgrensen og karantenehåndtaket", () => {
-    expect(Object.keys(writer).sort()).toEqual(["MAX_PACK_BYTES", "quarantineRawText", "registerVersion"]);
+  it("skrive-flaten eksporterer kun registreringen, eval-evidensen, størrelsesgrensen og karantenehåndtaket", () => {
+    expect(Object.keys(writer).sort()).toEqual(["MAX_PACK_BYTES", "quarantineRawText", "registerEvalDossier", "registerVersion"]);
   });
 
   it("leseren importerer kun lese-funksjoner (pluss transaksjonsgrensen) fra SQL-laget", () => {
@@ -160,7 +160,7 @@ describe("pakkens inngangspunkter", () => {
     for (const name of refs[0]!.names) expect(name, name).not.toMatch(/^(insert|lock|delete|update)/);
   });
 
-  it("internt: service.ts importeres kun av writer.ts, store.ts kun av service.ts, reader.ts og (kun typen) validate.ts, og ingen importerer writer.ts", () => {
+  it("internt: skrivestiene (service, evals) importeres kun av writer.ts, store.ts kun av skrivestiene, rammen, reader.ts og (kun typen) validate.ts, og ingen importerer writer.ts", () => {
     const importers = (target: string): string[] => {
       const out: string[] = [];
       for (const file of srcFiles) {
@@ -170,7 +170,9 @@ describe("pakkens inngangspunkter", () => {
       return out.sort();
     };
     expect(importers("./service.ts")).toEqual(["writer.ts"]);
-    expect(importers("./store.ts")).toEqual(["reader.ts", "service.ts", "validate.ts"]);
+    expect(importers("./evals.ts")).toEqual(["writer.ts"]);
+    expect(importers("./store.ts")).toEqual(["evals.ts", "reader.ts", "service.ts", "validate.ts", "write-common.ts"]);
+    expect(importers("./write-common.ts")).toEqual(["evals.ts"]);
     expect(importers("./writer.ts")).toEqual([]);
     const validate = importsOf(readFileSync(join(PKG, "src", "validate.ts"), "utf8"), "validate.ts").filter((r) => r.specifier === "./store.ts");
     expect(validate).toHaveLength(1);

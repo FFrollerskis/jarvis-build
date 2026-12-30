@@ -187,6 +187,14 @@ interface Loaded {
   readonly state: VersionState;
 }
 
+/** En re-verifisert versjon for skrivestiene (del b). Skriveren må likevel sjekke tilstanden på nytt under ekspertlåsen i sin egen transaksjon. */
+export type LoadedVersion = Loaded;
+
+export async function loadVersion(deps: RegistryReadDeps, tenantId: string, versionId: string): Promise<LoadedVersion> {
+  assertTenantId(tenantId);
+  return readTx(deps, tenantId, (client, tally) => loadVerified(client, tenantId, versionId, tally));
+}
+
 /** Laster og re-verifiserer EN versjon (kaster en lukket `RegistryError`). En rad fra feil tenant gir `version_unknown` (aldri en orakel-forskjell) og telles. */
 async function loadVerified(client: pg.PoolClient, tenantId: string, versionId: string, tally: Tally): Promise<Loaded> {
   if (typeof versionId !== "string" || !VERSION_ID.test(versionId)) throw new RegistryError("invalid_input", "version_id");
