@@ -66,6 +66,7 @@ Slå av `JARVIS_CONTROL_AUTONOMY_GRANT`. Handlingene og knappen forsvinner, og `
 * `NOT VERIFIED`: ikke kjørt på NAS eller mot en ekte klient.
 * Fire ventende bremser på ett opptatt domene kan fylle alle låseplassene: andre bremser (også `pause_all`) venter da til låsen slippes, og utvidelser får «ikke utført». Ingen brems forkastes.
 * En NY, strengere regelbinding under en bred regnes forsiktig som utvidelse: den har eierfristen (§1.4), ikke bremsens venting.
+* 8-sekundersfristen for utvidelser regnes fra situasjonstjenesten kalles. Går kallet via executive og verktøyporten venter lenge på en mettet databasepool før det, kan en utvidelse fortsatt bli skrevet etter at eieren har fått «uavklart utfall» (`PARTIAL`, ikke prøvd). Kontroller da bindingen i kontrollsenteret.
 * Autoritet-senterets tilbakekallingsknapp fjerner ALLE bindinger i domenet. Én enkelt skopet binding kan slås av med `set_autonomy_binding` og `enabled: false` for samme skop, eller fjernes alene med `situations.clear_autonomy_policy` (se §1.2; krever `JARVIS_SITUATION_SIGNALS=on`).
 * `memory_space` i parametrene er ikke begrenset til bindingens eget rom (§1.3).
 * Et tilbakekall gjort av en eldre versjon (før fingeravtrykket i før-bildet) kan ikke gjenopprettes; gi bindingen på nytt.
