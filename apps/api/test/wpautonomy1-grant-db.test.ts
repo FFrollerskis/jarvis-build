@@ -1056,24 +1056,29 @@ describe("eierens kommandoer mot en opptatt domenelås eller radlås: aldri en s
     expect((await db.adminPool.query("SELECT 1 FROM situation_domain_pauses WHERE domain = $1", [held])).rows).toEqual([]);
   }, 60_000);
 
-  it("venter skrivingen på noe annet (en radlås) forbi fristen, rulles den tilbake i stedet for å lande etter svaret: binding, tilbakekall og gjenoppretting", async () => {
-    const [bound, cleared, restored] = ["ag-radlas", "ag-radlas-slett", "ag-radlas-gjen"];
+  it("venter skrivingen på noe annet (en radlås) forbi fristen, rulles den tilbake i stedet for å lande etter svaret: binding, tilbakekall, gjenoppretting, pause og gjenopptak", async () => {
+    const [bound, cleared, restored, paused, resumed] = ["ag-radlas", "ag-radlas-slett", "ag-radlas-gjen", "ag-radlas-pause", "ag-radlas-gjenoppta"];
+    const pause = "INSERT INTO situation_domain_pauses (domain, reason, paused_by) VALUES ($1, 'r', $2)";
     for (const domain of [bound, cleared]) expect((await set(wire(), followupBinding(domain, "behold"))).ok).toBe(true);
     await fakeRevocation(restored, [image()]);
+    await db.adminPool.query(pause, [resumed, OWNER]);
+    const domainCommand = (action: "pause_domain" | "resume_domain", domain: string) => wire().gateway.execute({ identity: owner, tool_id: "executive", action, parameters: { domain, ...(action === "pause_domain" ? { reason: "r" } : {}) } });
     const holder = await db.adminPool.connect();
     try {
       await holder.query("BEGIN");
       await holder.query("SELECT 1 FROM situation_autonomy_policies WHERE domain = ANY($1::text[]) FOR UPDATE", [[bound, cleared]]);
-      // en uferdig innsetting på samme nøkkel får gjenopprettingen til å vente
+      await holder.query("SELECT 1 FROM situation_domain_pauses WHERE domain = $1 FOR UPDATE", [resumed]);
+      // en uferdig innsetting på samme nøkkel får gjenopprettingen og pausen til å vente
       await holder.query("INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, scope_key, tool_id, action, parameters, actor_person_id) VALUES ($1, 'personal', $2, '*', 'telegram', 'notify', '{}', $3)", [TENANT_A, restored, OWNER]);
-      // verktøyfristen (10 s) går mens alle tre venter
-      const late = await Promise.all([set(wire(), followupBinding(bound, "for-sent")), revoke(wire(), cleared), restore(wire(), restored)]);
-      expect(late.map((r) => r.ok)).toEqual([false, false, false]);
+      await holder.query(pause, [paused, OWNER]);
+      // verktøyfristen (10 s) går mens alle fem venter
+      const late = await Promise.all([set(wire(), followupBinding(bound, "for-sent")), revoke(wire(), cleared), restore(wire(), restored), domainCommand("pause_domain", paused), domainCommand("resume_domain", resumed)]);
+      expect(late.map((r) => r.ok)).toEqual([false, false, false, false, false]);
     } finally {
       await holder.query("ROLLBACK");
     }
     // de forlatte skrivingene får nå radene; domenelåsen er ledig først når de er ferdige
-    for (const domain of [bound, cleared, restored]) {
+    for (const domain of [bound, cleared, restored, paused, resumed]) {
       await advisory(holder, "pg_advisory_lock", domain);
       await advisory(holder, "pg_advisory_unlock", domain);
     }
@@ -1083,5 +1088,7 @@ describe("eierens kommandoer mot en opptatt domenelås eller radlås: aldri en s
     expect(await auditOf("autonomy_binding.granted", bound)).toHaveLength(1);
     expect(await auditOf("autonomy_binding.revoked", cleared)).toEqual([]);
     expect(await auditOf("autonomy_binding.restored", restored)).toEqual([]);
+    expect((await db.adminPool.query("SELECT domain FROM situation_domain_pauses WHERE domain = ANY($1::text[])", [[paused, resumed]])).rows).toEqual([{ domain: resumed }]);
+    await db.adminPool.query("DELETE FROM situation_domain_pauses WHERE domain = $1", [resumed]);
   }, 60_000);
 });
