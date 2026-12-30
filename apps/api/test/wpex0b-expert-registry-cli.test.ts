@@ -223,7 +223,7 @@ const WRITING_CASES: string[][] = [...GATED_CASES, ...RECALL_CASES];
 
 describe("utskriften av en publisering (det eieren leser før signering)", () => {
   const plan = {
-    expert_id: "eksempel-ekspert", version_id: VERSION, target_scope: "company", domain: "tax", risk_class: "low", family: "tax" as const, professional_family: true, newer_recalled: [] as string[],
+    expert_id: "eksempel-ekspert", version_id: VERSION, target_scope: "company", domain: "tax", risk_class: "low", family: "tax" as const, professional_family: true, newer_recalled: [] as string[], newer_published: null as string | null,
     dossier_digest: "d".repeat(64), constitution_version: 2, constitution_digest: "c".repeat(64)
   };
   const warnings = (over: Partial<Parameters<typeof describePublication>[0]>): string[] => describePublication({ ...plan, ...over }).filter((line) => line.includes("ADVARSEL"));
@@ -244,6 +244,12 @@ describe("utskriften av en publisering (det eieren leser før signering)", () =>
     const [many] = warnings({ newer_recalled: newer, risk_class: "high" });
     expect(many).toContain(`(${newer.slice(0, 3).join(", ")} og 2 til)`);
     expect(many).not.toContain(newer[3]);
+  });
+
+  it("en ELDRE versjon enn den publiserte varsles med den publiserte versjonen", () => {
+    const current = `exv1_${"a".repeat(64)}`;
+    expect(warnings({ newer_published: current, risk_class: "high" })).toEqual([`  ADVARSEL: denne versjonen er ELDRE enn den publiserte versjonen av samme ekspert (${current}). Publiseres den, bytter ruteren til den ELDRE versjonen.`]);
+    expect(warnings({ risk_class: "high" })).toEqual([]);
   });
 });
 

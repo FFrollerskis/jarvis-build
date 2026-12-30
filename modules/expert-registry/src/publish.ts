@@ -57,6 +57,8 @@ export interface PublicationPlan {
   readonly professional_family: boolean;
   /** Tilbakekalte versjoner av samme ekspert som er NYERE enn denne (tom: ingen). Publisering gir da en eldre versjon plassen: et varsel, aldri en sperre. */
   readonly newer_recalled: readonly string[];
+  /** Den publiserte, ikke tilbakekalte versjonen ruteren bruker NÅ, når den er NYERE enn denne (null: ingen). Publisering bytter da til en ELDRE versjon: et varsel, aldri en sperre. */
+  readonly newer_published: string | null;
   readonly dossier_digest: string;
   readonly constitution_version: number;
   readonly constitution_digest: string;
@@ -90,16 +92,30 @@ interface Checked {
 
 const chainKey = (chain: readonly AcceptedSuite[]): string => JSON.stringify([...chain].map((c) => [c.suite_id, c.suite_version, c.suite_digest, c.task_content_digest]).sort());
 
-/** Tilbakekalte versjoner av SAMME ekspert (rader og ankre) som er registrert ETTER `versionId`, eller uten registreringsrad lenger (ukjent rekkefølge varsles også). Sortert. */
-export function newerRecalledVersions(chain: ReadonlyArray<{ readonly seq: string; readonly kind: string; readonly version_id: string }>, anchored: ReadonlySet<string>, versionId: string): string[] {
+type HistoryRow = { readonly seq: string; readonly kind: string; readonly version_id: string };
+
+/** De tilbakekalte versjonene (rader OG ankre) i ÉN eksperts kjede, og registreringsrekkefølgen. En versjon uten registreringsrad regnes som NYERE (ukjent rekkefølge varsles også). */
+function versionHistory(chain: readonly HistoryRow[], anchored: ReadonlySet<string>): { readonly recalled: ReadonlySet<string>; readonly newerThan: (other: string, versionId: string) => boolean } {
   const registeredAt = new Map<string, number>();
   const recalled = new Set<string>(anchored);
   for (const t of chain) {
     if (t.kind === "registered" && !registeredAt.has(t.version_id)) registeredAt.set(t.version_id, Number(t.seq));
     if (t.kind === "recalled") recalled.add(t.version_id);
   }
-  const own = registeredAt.get(versionId) ?? 0;
-  return [...recalled].filter((id) => id !== versionId && (registeredAt.get(id) ?? Number.POSITIVE_INFINITY) > own).sort();
+  return { recalled, newerThan: (other, versionId) => (registeredAt.get(other) ?? Number.POSITIVE_INFINITY) > (registeredAt.get(versionId) ?? 0) };
+}
+
+/** Tilbakekalte versjoner av SAMME ekspert som er registrert ETTER `versionId`. Sortert. */
+export function newerRecalledVersions(chain: readonly HistoryRow[], anchored: ReadonlySet<string>, versionId: string): string[] {
+  const history = versionHistory(chain, anchored);
+  return [...history.recalled].filter((id) => id !== versionId && history.newerThan(id, versionId)).sort();
+}
+
+/** Den publiserte versjonen ruteren bruker NÅ (nyeste `published`-overgang), når den ikke er tilbakekalt og er registrert ETTER `versionId`: publisering av `versionId` bytter da til en ELDRE versjon. Ellers null. `chain` er sortert på `seq`. */
+export function newerPublishedVersion(chain: readonly HistoryRow[], anchored: ReadonlySet<string>, versionId: string): string | null {
+  const history = versionHistory(chain, anchored);
+  const current = chain.filter((t) => t.kind === "published").at(-1)?.version_id;
+  return current !== undefined && !history.recalled.has(current) && history.newerThan(current, versionId) ? current : null;
 }
 
 /** (i): konstitusjonen verifiseres nå; en port som kaster er et nekt, aldri «ukjent». */
@@ -197,6 +213,7 @@ async function checkPublishable(deps: PublishDeps, request: PreparePublicationRe
       expert_id: row.expert_id, version_id: row.version_id, target_scope: target, risk_class: row.risk_class, domain: pack.expert.domain, family: professional.family,
       professional_family: professional.family !== null && PROFESSIONAL_FAMILIES.includes(professional.family),
       newer_recalled: newerRecalledVersions(loaded.chain, loaded.anchor_recalled, row.version_id),
+      newer_published: newerPublishedVersion(loaded.chain, loaded.anchor_recalled, row.version_id),
       dossier_digest: publication.dossier_digest, constitution_version: constitution.version, constitution_digest: constitution.digest
     },
     dossier: evaluated.dossier,
@@ -222,7 +239,7 @@ async function authorize(deps: PublishDeps, publication: PublicationRequest, app
 }
 
 /** (vii): alt under ekspertlåsen i én transaksjon; tilstanden, det nyeste dossieret og kjeden sjekkes PÅ NYTT. */
-async function write(deps: PublishDeps, request: PublishRequest, checked: Checked, proof: PublicationProof): Promise<{ seq: string; newer_recalled: string[] }> {
+async function write(deps: PublishDeps, request: PublishRequest, checked: Checked, proof: PublicationProof): Promise<{ seq: string; newer_recalled: string[]; newer_published: string | null }> {
   const meta = actorMetaOf(request);
   const { row } = checked.loaded;
   return inRegistryTx(deps.pool, request.tenant_id, [row.memory_space_id], async (client) => {
@@ -256,7 +273,9 @@ async function write(deps: PublishDeps, request: PublishRequest, checked: Checke
         suite_id: suite.definition.suite_id, suite_version: suite.definition.suite_version, suite_digest: link.suite_digest, task_content_digest: link.task_content_digest, idempotency_key: `suite:${id}`, meta
       });
     }
+    // `chain` er lest FØR den nye `published`-overgangen: «publisert nå» er versjonen ruteren brukte til nå
     const newer = newerRecalledVersions(chain, anchors.recalled, row.version_id);
+    const replaced = newerPublishedVersion(chain, anchors.recalled, row.version_id);
     const anchored = await writeAnchoredAudit(
       client,
       { tenant_id: request.tenant_id, person_id: request.person_id },
@@ -268,7 +287,7 @@ async function write(deps: PublishDeps, request: PublishRequest, checked: Checke
         capability_class: "D",
         // `subject` (ekspert-id-en) står i et EGET objekt, så skanneren ikke limer den sammen med de andre feltene
         payload: {
-          subject: { expert_id: row.expert_id }, version_id: row.version_id, older_than_recalled: newer.length > 0, newer_recalled: newer.slice(0, 20),
+          subject: { expert_id: row.expert_id }, version_id: row.version_id, older_than_recalled: newer.length > 0, newer_recalled: newer.slice(0, 20), older_than_published: replaced !== null, newer_published: replaced,
           target_scope: checked.publication.target_scope, risk_class: row.risk_class, dossier_digest: checked.publication.dossier_digest, constitution_version: checked.publication.constitution_version,
           constitution_digest: checked.publication.constitution_digest, policy_version: proof.policy_version, request_digest: proof.request_digest, approver_device_id: proof.approver_device_id
         },
@@ -278,7 +297,7 @@ async function write(deps: PublishDeps, request: PublishRequest, checked: Checke
     );
     // et sjekkpunkt som ikke kan leses tilbake gir ingen publisering: alt rulles tilbake (godkjenningen er forbrukt og meldes som brent)
     if (!anchored) throw new Denial("anchor_unverified");
-    return { seq: transition.seq, newer_recalled: newer };
+    return { seq: transition.seq, newer_recalled: newer, newer_published: replaced };
   });
 }
 
@@ -304,7 +323,7 @@ export async function publishVersion(deps: PublishDeps, request: PublishRequest)
     const proof = await authorize(deps, checked.publication, request.approval);
     consumed = true;
     const written = await write(deps, request, checked, proof);
-    return { ok: true, outcome: "published", plan: { ...checked.plan, newer_recalled: written.newer_recalled }, seq: written.seq };
+    return { ok: true, outcome: "published", plan: { ...checked.plan, newer_recalled: written.newer_recalled, newer_published: written.newer_published }, seq: written.seq };
   }).then(async (result) => {
     if (!result.ok && consumed) await recordBurnedApproval(deps, request, result.code);
     return result;

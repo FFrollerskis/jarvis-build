@@ -385,6 +385,9 @@ export function describePublication(plan: PublicationPlan): string[] {
     const more = plan.newer_recalled.length > 3 ? ` og ${plan.newer_recalled.length - 3} til` : "";
     lines.push(`  ADVARSEL: denne versjonen er ELDRE enn tilbakekalt versjon av samme ekspert (${shown}${more}). Publiseres den, er det den ELDRE versjonen ruteren bruker.`);
   }
+  if (plan.newer_published !== null) {
+    lines.push(`  ADVARSEL: denne versjonen er ELDRE enn den publiserte versjonen av samme ekspert (${plan.newer_published}). Publiseres den, bytter ruteren til den ELDRE versjonen.`);
+  }
   lines.push(`  dossier-avtrykk: ${plan.dossier_digest}`, `  konstitusjon: versjon ${plan.constitution_version}   avtrykk: ${plan.constitution_digest}`);
   return lines;
 }

@@ -173,7 +173,8 @@ describe("tilbakekalling", () => {
     expect(await publishVersion(kit.deps, publishRequest(older.version_id, { dry_run: true }))).toMatchObject({ ok: true, outcome: "would_publish", plan: { newer_recalled: [newer.version_id] } });
     expect(await publishVersion(kit.deps, publishRequest(older.version_id))).toMatchObject({ ok: true, outcome: "published", plan: { newer_recalled: [newer.version_id] } });
     const [audit] = await audits("expertise.version_published", older.version_id);
-    expect(audit!.payload).toMatchObject({ older_than_recalled: true, newer_recalled: [newer.version_id] });
+    // den tilbakekalte er ikke «publisert nå»: kun tilbakekallingsvarselet gjelder
+    expect(audit!.payload).toMatchObject({ older_than_recalled: true, newer_recalled: [newer.version_id], older_than_published: false, newer_published: null });
     // og det er den eldre versjonen ruteren nå får (det er nettopp det eieren varsles om)
     expect(entryFor(await buildCatalog(readDeps(), T_A), older.expert_id)).toMatchObject({ version_id: older.version_id, freshness: { recalled: false } });
   });
@@ -189,6 +190,38 @@ describe("tilbakekalling", () => {
     expect(await registerVersion(h.write, { tenant_id: T_A, draft: older.draft, ...actorOf() })).toMatchObject({ ok: true });
     expect(await registerEvalDossier(kit.deps, { tenant_id: T_A, version_id: older.version_id, submission: older.submission, ...actorOf() })).toMatchObject({ ok: true });
     expect(await preparePublication(kit.deps, { tenant_id: T_A, version_id: older.version_id, ...actorOf() })).toMatchObject({ ok: true, plan: { newer_recalled: [newer.version_id] } });
+    // publiseringen leser ankrene på nytt under låsen: revisjonen merker det også
+    expect(await publishVersion(kit.deps, publishRequest(older.version_id))).toMatchObject({ ok: true, outcome: "published", plan: { newer_recalled: [newer.version_id] } });
+    const [audit] = await audits("expertise.version_published", older.version_id);
+    expect(audit!.payload).toMatchObject({ older_than_recalled: true, newer_recalled: [newer.version_id], older_than_published: false, newer_published: null });
+  });
+
+  it("en ELDRE versjon enn den publiserte (ikke tilbakekalte) varsles og merkes; målestokken er versjonen ruteren bruker NÅ", async () => {
+    const v1 = await prepared(h, kit);
+    const register = async (variant: string): Promise<Registered> => {
+      const c = candidate("low", { expert_id: v1.expert_id, variant, previous_version_id: v1.version_id }, { now: liveClock.now() });
+      expect(await registerVersion(h.write, { tenant_id: T_A, draft: c.draft, ...actorOf() })).toMatchObject({ ok: true });
+      expect(await registerEvalDossier(kit.deps, { tenant_id: T_A, version_id: c.version_id, submission: c.submission, ...actorOf() })).toMatchObject({ ok: true });
+      return { ...c, expert_id: v1.expert_id };
+    };
+    const v2 = await register("second");
+    const v3 = await register("third");
+    const routed = async (): Promise<string | undefined> => entryFor(await buildCatalog(readDeps(), T_A), v1.expert_id)?.version_id;
+    expect(await publishVersion(kit.deps, publishRequest(v3.version_id))).toMatchObject({ ok: true, plan: { newer_published: null, family: "business", professional_family: false } });
+
+    const request = { tenant_id: T_A, version_id: v1.version_id, ...actorOf() };
+    expect(await preparePublication(kit.deps, request)).toMatchObject({ ok: true, plan: { newer_published: v3.version_id, newer_recalled: [] } });
+    expect(await publishVersion(kit.deps, publishRequest(v1.version_id, { dry_run: true }))).toMatchObject({ ok: true, outcome: "would_publish", plan: { newer_published: v3.version_id } });
+    expect(await publishVersion(kit.deps, publishRequest(v1.version_id))).toMatchObject({ ok: true, outcome: "published", plan: { newer_published: v3.version_id } });
+    const [older] = await audits("expertise.version_published", v1.version_id);
+    expect(older!.payload).toMatchObject({ older_than_published: true, newer_published: v3.version_id, older_than_recalled: false, newer_recalled: [] });
+    expect(await routed()).toBe(v1.version_id);
+
+    // v2 er eldre enn den tidligere publiserte v3, men NYERE enn den ruteren bruker nå (v1): ingen advarsel
+    expect(await publishVersion(kit.deps, publishRequest(v2.version_id))).toMatchObject({ ok: true, plan: { newer_published: null } });
+    const [upgrade] = await audits("expertise.version_published", v2.version_id);
+    expect(upgrade!.payload).toMatchObject({ older_than_published: false, newer_published: null });
+    expect(await routed()).toBe(v2.version_id);
   });
 
   it("en tilbakekalt ELDRE versjon gir ingen advarsel når en nyere publiseres", async () => {

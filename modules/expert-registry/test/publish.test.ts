@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { anchorRecord } from "../src/anchors.ts";
 import { registerEvalDossier } from "../src/evals.ts";
-import { newerRecalledVersions, preparePublication, publishVersion } from "../src/publish.ts";
+import { newerPublishedVersion, newerRecalledVersions, preparePublication, publishVersion } from "../src/publish.ts";
 import { buildCatalog, showVersion } from "../src/reader.ts";
 import { candidate, contentFor } from "./support/evidence.ts";
 import { asApp, envelopeDigestOf, insertRecall, insertRecalled, tamper, uid } from "./support/seed.ts";
@@ -78,7 +78,7 @@ describe("den lykkelige veien", () => {
     const [audit] = (await audits("expertise.version_published")).filter((a) => a.payload["version_id"] === c.version_id);
     expect(audit).toMatchObject({
       decision: "allow", capability_class: "D",
-      payload: { subject: { expert_id: c.expert_id }, version_id: c.version_id, older_than_recalled: false, newer_recalled: [], target_scope: "global", dossier_digest: dossier.envelope_digest, constitution_version: 3, policy_version: 7 }
+      payload: { subject: { expert_id: c.expert_id }, version_id: c.version_id, older_than_recalled: false, newer_recalled: [], older_than_published: false, newer_published: null, target_scope: "global", dossier_digest: dossier.envelope_digest, constitution_version: 3, policy_version: 7 }
     });
     const genesis = (await h.db.adminPool.query("SELECT entry_hash FROM expert_version_transitions WHERE tenant_id = $1 AND expert_id = $2 AND seq = 1", [T_A, c.expert_id])).rows[0] as { entry_hash: string };
     expect(audit!.payload["anchor"]).toEqual(anchorRecord({ expert_id: c.expert_id, version_id: c.version_id, seq: String(row!["seq"]), entry_hash: row!["entry_hash"] as string, genesis_hash: genesis.entry_hash }));
@@ -565,5 +565,24 @@ describe("newerRecalledVersions (ren regel)", () => {
     // en versjon kun ankeret kjenner (radene er slettet) varsles, uansett rekkefølge
     expect(newerRecalledVersions(chain, new Set(["z", "d", "a"]), "c")).toEqual(["d", "z"]);
     expect(newerRecalledVersions([row("1", "registered", "a")], new Set(["a"]), "a")).toEqual([]);
+  });
+});
+
+describe("newerPublishedVersion (ren regel)", () => {
+  const row = (seq: string, kind: string, version_id: string) => ({ seq, kind, version_id });
+  const registered = [row("1", "registered", "a"), row("2", "registered", "b"), row("3", "registered", "c")];
+  const published = [...registered, row("4", "published", "c"), row("5", "published", "b")];
+
+  it("sammenligner med versjonen ruteren bruker NÅ (siste `published`) og bare når den er nyere enn kandidaten", () => {
+    expect(newerPublishedVersion(registered, new Set(), "a")).toBeNull();
+    expect(newerPublishedVersion(published, new Set(), "a")).toBe("b");
+    expect(newerPublishedVersion(published, new Set(), "b")).toBeNull();
+    // `c` er nyere enn den ruteren bruker: ingen advarsel
+    expect(newerPublishedVersion(published, new Set(), "c")).toBeNull();
+  });
+
+  it("en tilbakekalt versjon er ikke «publisert nå», enten raden eller bare ankeret sier det", () => {
+    expect(newerPublishedVersion([...published, row("6", "recalled", "b")], new Set(), "a")).toBeNull();
+    expect(newerPublishedVersion(published, new Set(["b"]), "a")).toBeNull();
   });
 });

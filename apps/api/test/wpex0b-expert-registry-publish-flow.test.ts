@@ -554,8 +554,31 @@ describe("ex.registry.route_recall: tilbakekalling avviser og faller aldri tilba
     expect(done.code, done.text).toBe(0);
     expect(done.text).toContain("ADVARSEL: denne versjonen er ELDRE enn tilbakekalt versjon");
     const [audit] = await audits("expertise.version_published", v1.version_id);
-    expect(audit!.payload).toMatchObject({ older_than_recalled: true, newer_recalled: [v2.version_id] });
+    expect(audit!.payload).toMatchObject({ older_than_recalled: true, newer_recalled: [v2.version_id], older_than_published: false, newer_published: null });
     expect(selected(await route("ads", "low"))).toEqual([v1.version_id]);
+  });
+
+  it("en ELDRE versjon enn den PUBLISERTE: forespørsel, dry-run og publisering varsler, og revisjonen merker det", async () => {
+    const v1 = await evaluated(T_A, "low", { expert_id: "flow-behind", domain: "ads" });
+    const v2 = await evaluated(T_A, "low", { expert_id: "flow-behind", domain: "ads", variant: "newer", previous_version_id: v1.version_id });
+    await publishOk(v2.version_id);
+    const warning = `ADVARSEL: denne versjonen er ELDRE enn den publiserte versjonen av samme ekspert (${v2.version_id})`;
+    const request = await cli(["request-publish", "--tenant", T_A, "--version", v1.version_id, "--stdout"]);
+    expect(request.code, request.text).toBe(0);
+    expect(request.errText).toContain(warning);
+    expect(request.errText).not.toContain("tilbakekalt versjon");
+    // `business` er ikke en fagfamilie: ingen fagpersonadvarsel
+    expect(request.errText).not.toContain("fagpersonkravet");
+    const approval = signRequest(JSON.parse(request.raw.join("")) as SigningRequest);
+    expect((await publish(v1.version_id, approval, { confirm: false })).text).toContain(warning);
+    const done = await publish(v1.version_id, approval);
+    expect(done.code, done.text).toBe(0);
+    expect(done.text).toContain(warning);
+    const [audit] = await audits("expertise.version_published", v1.version_id);
+    expect(audit!.payload).toMatchObject({ older_than_published: true, newer_published: v2.version_id, older_than_recalled: false, newer_recalled: [] });
+    const routed = selected(await route("ads", "low"));
+    expect(routed).toContain(v1.version_id);
+    expect(routed).not.toContain(v2.version_id);
   });
 });
 
