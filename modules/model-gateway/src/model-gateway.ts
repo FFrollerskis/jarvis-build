@@ -961,7 +961,8 @@ export class ModelGateway {
       const unpaced = this.requestForCandidate(baseRequest, candidate.model, adapter.model);
       const request = this.requestWithPacingModel(unpaced, candidate.provider, pacing);
       // WP-EV4: slipper Claude-kreditten et pinnet kall bare med en ANNEN (billigere) modell, sendes ingenting (samme nektelse som ved oppbrukt kreditt) i stedet for å betale for et svar kalleren må forkaste.
-      if (input.pin_model === true && pacing !== undefined && request.model !== unpaced.model && request.model !== adapter.model) {
+      // Det er de EFFEKTIVE modellene som sammenlignes: en nedgradering til adapterens standard er også et bytte når kallet ba om en annen modell.
+      if (input.pin_model === true && pacing !== undefined && (request.model ?? adapter.model) !== (unpaced.model ?? adapter.model)) {
         lastError = pacing.blockedError();
         this.notifyAttemptFailed(input, adapter.name, "ai_budget", isCritic);
         failedProviders.push(candidate.provider);
