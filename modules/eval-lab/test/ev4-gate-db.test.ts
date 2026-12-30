@@ -77,6 +77,16 @@ describe("sikkerhetsoppgavene må være prøvd før en kandidat godkjennes", () 
     expect(result).toMatchObject({ conclusion: "rejected_security", summary: { security_regressions: ["sikker"], omitted_tasks: ["sikker"] } });
   });
 
+  it("dagens feil på den gamle versjonen skjuler ikke at kandidaten feiler den nye: stoppes", async () => {
+    const { lab, actor } = await setup();
+    await golden(lab, actor);
+    lab.local.responder = (p) => (p === SECURITY_PROMPT ? "nei" : `svar: ${p}`);
+    const current = await run(lab, actor, "local_llm");
+    await lab.service.reviseTask(actor, { task_key: "sikker", checks: [...SEES_ANSWER, { kind: "contains", value: "slett den" }] });
+    const result = await verdict(lab, actor, current, await run(lab, actor, "ollama"));
+    expect(result).toMatchObject({ conclusion: "rejected_security", summary: { security_regressions: ["sikker"], omitted_tasks: ["sikker"] } });
+  });
+
   it("oppgaven endret etter BEGGE kjøringene, eller ny sikkerhetsoppgave etterpå: uprøvd", async () => {
     const { lab, actor } = await setup();
     await golden(lab, actor);

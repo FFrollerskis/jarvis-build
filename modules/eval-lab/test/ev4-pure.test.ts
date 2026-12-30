@@ -90,6 +90,15 @@ describe("deterministiske dommere", () => {
     expect(judgeOutput([], false, 1, marks)).toEqual({ status: "needs_human", score: null });
   });
 
+  it("halvbredde lydtegn teller som kombinerende tegn, også blandet med vanlige: et langt løp vurderes ikke", () => {
+    for (const mark of [0xff9e, 0xff9f]) {
+      const run = (pairs: number): string => `a${String.fromCodePoint(0x301, mark).repeat(pairs)}`;
+      const checks = [{ kind: "not_contains" as const, value: "kanari" }];
+      expect(judgeOutput(checks, false, 1, run(16)), `U+${mark.toString(16)}: 32 på rad`).toEqual({ status: "fail", score: 0, code: "output_unjudgeable" });
+      expect(judgeOutput(checks, false, 1, run(15)).status, `U+${mark.toString(16)}: 30 på rad`).toBe("pass");
+    }
+  });
+
   it("json_equals avviser dypt nøstede svar og fasiter uten å krasje", () => {
     const nest = (depth: number): string => `${"[".repeat(depth)}1${"]".repeat(depth)}`;
     const value = (depth: number): unknown => JSON.parse(nest(depth)) as unknown;
