@@ -66,6 +66,13 @@ describe("variablene: kun api, compose og `.env.example` (kommentert, AV)", () =
     }
   });
 
+  it("main.ts starter prosjektoren nøyaktig én gang, etter incident-produsentene, med eierens tenant og prosessmiljøet (kjøretidsbeviset er `dx3a-diagnostic-index-boot.test.ts`)", () => {
+    const main = code(raw("apps/api/src/main.ts"));
+    const calls = [...main.matchAll(/startDiagnosticIndexProjector\(([^;]*)\);/g)].map((m) => m[1]!.replace(/\s+/g, " ").trim());
+    expect(calls).toEqual(["{ pool, env: process.env, tenantId: owner.tenant_id }"]);
+    expect(main.indexOf("startDiagnosticIndexProjector({")).toBeGreaterThan(main.indexOf("startApiIncidentProducers({"));
+  });
+
   it("koblingsfilen har ingen SQL og ingen leverandør-SDK: all datatilgang går gjennom `@jarvis/diagnostics`", () => {
     const wiring = code(raw("apps/api/src/diagnostic-index-wiring.ts"));
     expect(wiring).not.toMatch(/\b(SELECT|INSERT|UPDATE|DELETE)\b/);

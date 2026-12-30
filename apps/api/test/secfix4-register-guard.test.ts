@@ -308,7 +308,7 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
       "apps/api/src/follow-up-push.ts": ["startFollowUpPush"], "apps/api/src/heartbeat-sender.ts": ["startUptimeHeartbeat"], "apps/api/src/incident-producers.ts": ["startApiIncidentProducers"],
       // WP-DX3a: diagnoseprosjektoren (bak JARVIS_DIAGNOSTIC_INDEX_ENABLED); jobben `diagnostic-index-projector` i registeret
       "apps/api/src/diagnostic-index-wiring.ts": ["startDiagnosticIndexProjector"],
-      "apps/api/src/main.ts": ["startApiIncidentProducers", "startFollowUpPush", "startSweeps", "startUptimeHeartbeat", "startWorkerRegistry"], "apps/api/src/mc-membership.ts": ["startMcMembershipV2"],
+      "apps/api/src/main.ts": ["startApiIncidentProducers", "startDiagnosticIndexProjector", "startFollowUpPush", "startSweeps", "startUptimeHeartbeat", "startWorkerRegistry"], "apps/api/src/mc-membership.ts": ["startMcMembershipV2"],
       "apps/api/src/mc-security-events.ts": ["startMcSecurityEvents"], "apps/api/src/org-sessions-wiring.ts": ["startOrgSessions"],
       // WP-EV11: oppstartskoblingen (bygger kjøretiden og returnerer den); selve nattjobben `evolution-outcome-ledger-sweep` er en DailyScheduler-jobb i main.ts og står i registeret
       "apps/api/src/outcome-ledger-wiring.ts": ["startOutcomeLedger"],
