@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { FORBIDDEN_IDENTITY_BODY_KEYS } from "../src/http-guard.ts";
 import { brakeRegister } from "../src/kill-switch-brake.ts";
 import { OWNER_UI_ENDPOINTS, confirmLevel, type OwnerSurface, type OwnerSurfaceAction, type OwnerUiCatalog, type OwnerUiSurfaceId } from "../src/owner-ui/contract.ts";
+import { actionIdOf, assertRouteKeys, isReadRoute, refusedUnderLockdown, typedConfirmOf } from "../src/owner-ui/surfaces/common.ts";
 import { ROUTES as SITUATION_ROUTES } from "../src/situation-signal-routes.ts";
 import { ROUTES as LEDGER_ROUTES } from "../src/tool-ledger-routes.ts";
 import { ROUTES as VISION_ROUTES } from "../src/vision-routes.ts";
@@ -317,5 +318,33 @@ describe("steg-opp: hver skriving i de nye flatene avvises FØR noe skrives uten
     const b = await world.call(all.base, "/tool-ledger/resolve", "owner-active", { idempotency_key: "ui1b:b", resolution: "executed", provider_checked: true });
     expect(b.status).toBe(200);
     expect((await world.db.adminPool.query(`SELECT idempotency_key FROM tool_executions WHERE tenant_id = $1 AND status = 'unverified' ORDER BY 1`, [TENANT_A])).rows.map((r) => (r as { idempotency_key: string }).idempotency_key)).toEqual(["ui1b:c", "ui1b:d", "ui1b:x"]);
+  });
+});
+
+describe("felles avledning (fail closed): ukjente ruter, manglende felt og bekreftelsesnøkler", () => {
+  it("en uregistrert rute regnes som skriving OG avvist av nødbremsen; en registrert lese-rute er lesing", () => {
+    for (const path of ["/vision/finnes-ikke", "/tool-ledger/finnes-ikke", "/vision/cameras/register/", ""]) {
+      expect(isReadRoute(path), path).toBe(false);
+      expect(refusedUnderLockdown(path), path).toBe(true);
+    }
+    expect([isReadRoute("/vision/cameras/list"), refusedUnderLockdown("/vision/cameras/list")]).toEqual([true, false]);
+    expect([isReadRoute("/vision/capture/request"), refusedUnderLockdown("/vision/capture/request")]).toEqual([false, true]);
+    expect([isReadRoute("/vision/cameras/remove"), refusedUnderLockdown("/vision/cameras/remove")]).toEqual([false, false]);
+  });
+
+  it("hver rutenøkkel må være dekket og intet felt utenfor ruten: ellers kastes (flaten vises ikke)", () => {
+    const fields = [{ name: "camera_id", kind: "text" as const, label_no: "x", required: true }];
+    expect(() => assertRouteKeys("t", ["camera_id", "confirm"], fields, ["confirm"])).not.toThrow();
+    expect(() => assertRouteKeys("t", ["camera_id", "confirm"], fields, [])).toThrow("owner_ui_route_key_without_field:t:confirm");
+    expect(() => assertRouteKeys("t", ["confirm"], fields, ["confirm"])).toThrow("owner_ui_field_not_a_route_key:t:camera_id");
+  });
+
+  it("bekreftelsesnøklene avledes av rutens egne (`confirm_<felt>`): flagg kun når ruten har `confirm`, felt kun når ruten har det", () => {
+    expect(typedConfirmOf(["camera_id", "confirm", "confirm_camera_id"])).toEqual({ flag_key: "confirm", echo_key: "confirm_camera_id", echo_field: "camera_id" });
+    expect(typedConfirmOf(["retention_days", "confirm", "confirm_memory_space"])).toEqual({ flag_key: "confirm", echo_key: "confirm_memory_space" });
+    expect(typedConfirmOf(["camera_id", "confirm_camera_id"])).toEqual({ echo_key: "confirm_camera_id", echo_field: "camera_id" });
+    expect(typedConfirmOf(["camera_id", "confirm"])).toBeUndefined();
+    expect(actionIdOf("vision", "/vision/", "/vision/last-seen")).toBe("vision.last_seen");
+    expect(() => actionIdOf("vision", "/vision/", "/situations/signals/status")).toThrow("owner_ui_route_outside_surface");
   });
 });
