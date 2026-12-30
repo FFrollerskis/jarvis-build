@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.27.0",
+    "version": "0.28.0",
     "schema_version": null,
     "files": [
       "packages/contracts/src/approval-v2.ts",
@@ -55,8 +55,8 @@
       "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:cf7c3a49d0799b59f2cc9c8544a5930701f6666e3f7147ce09a5921d06d03245",
-    "changed_at": "2026-12-28T18:25:38.395Z"
+    "fingerprint": "sha256:98cc280dc5bf45879b5328814f79df998dfdeed00f0a77a9fabceea2e5595e3d",
+    "changed_at": "2026-12-30T17:20:58.198Z"
   },
   "code_paths": [
     "packages/contracts"
