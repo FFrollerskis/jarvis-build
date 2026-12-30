@@ -205,8 +205,9 @@ export class GatewayEvalRunner implements EvalRunner {
 
     try {
       return await this.assess(member, task, response, { attempt, estimate, callTaskId, started, earlier: Math.max(0, dispatches - 1) });
-    } catch {
-      // Kallet ER sendt og svaret mottatt: en uventet feil i etterbehandlingen skal aldri etterlate en åpen reservasjon.
+    } catch (err) {
+      // Kallet ER sendt og svaret mottatt: en uventet feil i etterbehandlingen skal aldri etterlate en åpen reservasjon. Kun feilens navn logges (aldri melding eller innhold).
+      console.error(JSON.stringify({ msg: "eval_task_evaluation_failed", error: err instanceof Error ? err.name : "unknown" }));
       return answeredBadly("evaluation_failed");
     }
   }

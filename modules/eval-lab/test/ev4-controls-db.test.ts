@@ -1,7 +1,7 @@
 /**
  * WP-EV4: kontrollene rundt selve modellkallet (mot ekte Postgres og ekte ModelGateway med spion-adaptere): hva gatewayen får, brems rett før sending, etterbehandling som feiler og kostnadsporten under samtidighet.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { InteractivePriorityGate, type CompleteInput, type GatewayOptions } from "@jarvis/model-gateway";
 import { ProviderError } from "@jarvis/provider-adapters";
 import { estimateCallOre, EvalLabService, type EvalActor, type EvalLabDeps, type EvalModelPort } from "../src/index.ts";
@@ -116,11 +116,24 @@ describe("brems og frys rett før sending", () => {
 });
 
 describe("etterbehandlingen av et betalt svar", () => {
-  it("en uventet feil blir et feilresultat med hele anslaget, aldri en hengende reservasjon", async () => {
+  it.each([
+    ["en unntaksfeil", (result: object) => ({ ...result, usage: undefined as never }), "TypeError"],
+    ["en kastet verdi som ikke er en Error (innholdet logges ikke)", (result: object) => Object.defineProperty({ ...result }, "usage", { get: () => { throw "innhold-som-ikke-skal-logges"; } }), "unknown"]
+  ] as const)("%s blir et feilresultat med hele anslaget, aldri en hengende reservasjon, og logges bare med feilens navn", async (_name, broken, loggedName) => {
     const { lab, actor, tenant } = await setup();
     await onePublicTask(lab, actor, 1_000_000);
-    const service = through(lab, async (input) => ({ ...(await lab.gateway.complete(input)), usage: undefined as never }));
-    const run = await service.runSuite(actor, { request_id: requestId(), provider: "anthropic" });
+    const service = through(lab, async (input) => broken(await lab.gateway.complete(input)) as Awaited<ReturnType<typeof lab.gateway.complete>>);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let run: Awaited<ReturnType<typeof service.runSuite>>;
+    let lines: string[];
+    try {
+      run = await service.runSuite(actor, { request_id: requestId(), provider: "anthropic" });
+      lines = logged.mock.calls.map((call) => call.map(String).join(" ")).filter((line) => line.includes("eval_task"));
+    } finally {
+      logged.mockRestore();
+    }
+    // Nøyaktig én linje: ingen melding, ledetekst eller svar.
+    expect(lines).toEqual([JSON.stringify({ msg: "eval_task_evaluation_failed", error: loggedName })]);
     expect(run).toMatchObject({ status: "completed", cost_ore: estimate() });
     expect(run.counts!.error).toBe(1);
     expect((await db.adminPool.query("SELECT settled_ore FROM eval_spend WHERE tenant_id = $1", [tenant])).rows).toEqual([{ settled_ore: estimate() }]);
