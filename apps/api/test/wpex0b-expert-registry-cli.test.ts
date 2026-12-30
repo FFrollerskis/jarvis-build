@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  ExpertRegistryUsageError, MAX_APPROVAL_BYTES, MAX_DRAFT_BYTES, MAX_QUARANTINE_BYTES, MAX_QUARANTINE_SOURCES, MAX_ROUTE_VALUES, MAX_SUBMISSION_BYTES, describeExport, describePlan, describeUnexpectedError, guardedIo, jsonTerminalSafe, parseExpertRegistryArgs, runExpertRegistryCli,
+  ExpertRegistryUsageError, MAX_APPROVAL_BYTES, MAX_DRAFT_BYTES, MAX_QUARANTINE_BYTES, MAX_QUARANTINE_SOURCES, MAX_ROUTE_VALUES, MAX_SUBMISSION_BYTES, describeExport, describePlan, describePublication, describeUnexpectedError, guardedIo, jsonTerminalSafe, parseExpertRegistryArgs, runExpertRegistryCli,
   type ExpertRegistryContext, type ExpertRegistryIo, type ExpertRegistryPorts
 } from "../src/expert-registry-cli.ts";
 import { FileLimitError, NotUtf8Error, openNewFile, readRegularFile, readStreamCapped } from "../src/expert-registry-io.ts";
@@ -203,8 +203,8 @@ describe("A: argumentene (lukket, streng, ingen skjønn)", () => {
   });
 });
 
-/** De skrivende kommandoene i del b (dry-run og bekreftet), for flagg-matrisen. */
-const WRITING_CASES: string[][] = [
+/** De skrivende kommandoene i del b (dry-run og bekreftet) som flagget slår av, for flagg-matrisen. */
+const GATED_CASES: string[][] = [
   ["eval-register", "--tenant", T, "--version", VERSION, "--stdin"],
   ["eval-register", "--tenant", T, "--version", VERSION, "--stdin", "--confirm", T],
   ["request-publish", "--tenant", T, "--version", VERSION, "--stdout"],
@@ -212,10 +212,40 @@ const WRITING_CASES: string[][] = [
   ["publish", "--tenant", T, "--version", VERSION, "--approval-stdin"],
   ["publish", "--tenant", T, "--version", VERSION, "--approval-file", "/data/a.json", "--confirm", T],
   ["record-check", "--tenant", T, "--version", VERSION, "--outcome", "verified"],
-  ["record-check", "--tenant", T, "--version", VERSION, "--outcome", "failed", "--confirm", T],
+  ["record-check", "--tenant", T, "--version", VERSION, "--outcome", "failed", "--confirm", T]
+];
+/** `recall` virker uansett flagget (ren innstramming); et ugyldig flagg stopper den likevel. */
+const RECALL_CASES: string[][] = [
   ["recall", "--tenant", T, "--version", VERSION, "--reason", "factual_defect"],
   ["recall", "--tenant", T, "--version", VERSION, "--reason", "factual_defect", "--confirm", T]
 ];
+const WRITING_CASES: string[][] = [...GATED_CASES, ...RECALL_CASES];
+
+describe("utskriften av en publisering (det eieren leser før signering)", () => {
+  const plan = {
+    expert_id: "eksempel-ekspert", version_id: VERSION, target_scope: "company", domain: "tax", risk_class: "low", family: "tax" as const, professional_family: true, newer_recalled: [] as string[],
+    dossier_digest: "d".repeat(64), constitution_version: 2, constitution_digest: "c".repeat(64)
+  };
+  const warnings = (over: Partial<Parameters<typeof describePublication>[0]>): string[] => describePublication({ ...plan, ...over }).filter((line) => line.includes("ADVARSEL"));
+
+  it("domenefamilie og risikoklasse står tydelig, med at klassen er forfatter-erklært; jus, skatt og medisin under `high` varsles", () => {
+    expect(describePublication(plan)).toContain("  DOMENEFAMILIE: tax   RISIKOKLASSE: low (erklært av pakkens forfatter; registeret vurderer den ikke)");
+    expect(describePublication({ ...plan, family: null, professional_family: false })).toContain("  DOMENEFAMILIE: uklassifisert   RISIKOKLASSE: low (erklært av pakkens forfatter; registeret vurderer den ikke)");
+    for (const risk_class of ["low", "medium"]) expect(warnings({ risk_class })).toEqual([expect.stringContaining("fagpersonkravet gjelder kun risikoklasse high")]);
+    expect(warnings({ risk_class: "high" })).toEqual([]);
+    expect(warnings({ family: "business", professional_family: false })).toEqual([]);
+  });
+
+  it("en ELDRE versjon enn en tilbakekalt varsles med versjonene (høyst tre, resten telles)", () => {
+    const newer = [1, 2, 3, 4, 5].map((n) => `exv1_${String(n).repeat(64)}`);
+    const [line] = warnings({ newer_recalled: newer.slice(0, 1), risk_class: "high" });
+    expect(line).toContain(`(${newer[0]})`);
+    expect(line).toContain("det den ELDRE versjonen ruteren bruker");
+    const [many] = warnings({ newer_recalled: newer, risk_class: "high" });
+    expect(many).toContain(`(${newer.slice(0, 3).join(", ")} og 2 til)`);
+    expect(many).not.toContain(newer[3]);
+  });
+});
 
 describe("B: bruksfeil, flagg og input avgjøres FØR databasen (giftpoolen berøres aldri)", () => {
   it("bruksfeil gir exit 2 med bruksteksten, uavhengig av flagget, uten å lese input eller røre databasen", async () => {
@@ -267,7 +297,7 @@ describe("B: bruksfeil, flagg og input avgjøres FØR databasen (giftpoolen ber�
       ["export", "--tenant", T, "--version", VERSION, "--stdout"],
       ["export", "--tenant", T, "--version", VERSION, "--stdout", "--confirm", T],
       ["export", "--tenant", T, "--version", VERSION, "--out", "/data/p.json", "--confirm", T],
-      ...WRITING_CASES
+      ...GATED_CASES
     ];
     for (const env of [{}, { JARVIS_EXPERTISE: "" }, { JARVIS_EXPERTISE: "false" }]) {
       for (const argv of cases) {
@@ -278,6 +308,17 @@ describe("B: bruksfeil, flagg og input avgjøres FØR databasen (giftpoolen ber�
         expect(h.raw).toEqual([]);
         expect(h.touches()).toBe(0);
         expect(h.calls.readStdin + h.calls.readFile.length + h.calls.openNewFile.length).toBe(0);
+      }
+    }
+  });
+
+  it("flagget AV: `recall` nektes IKKE av flagget (den går videre til databasen, som her er giftig)", async () => {
+    for (const env of [{}, { JARVIS_EXPERTISE: "" }, { JARVIS_EXPERTISE: "false" }]) {
+      for (const argv of RECALL_CASES) {
+        const h = harness({ env });
+        expect(await run(argv, h), argv.join(" ")).toBe(3);
+        expect(h.err.join("\n")).not.toContain("expertise_disabled");
+        expect(h.touches()).toBeGreaterThan(0);
       }
     }
   });

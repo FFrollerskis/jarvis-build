@@ -1,7 +1,8 @@
 import type pg from "pg";
-import { writeAudit } from "@jarvis/core";
+import { writeAudit, type AuditEntry, type AuditSubject } from "@jarvis/core";
+import type { AnchorRecord } from "./anchors.ts";
 import { RegistryError, isDriverError, isRegistryError, mapDatabaseError, type RegistryErrorCode } from "./errors.ts";
-import { inRegistryTx } from "./store.ts";
+import { anchorCount, inRegistryTx } from "./store.ts";
 import { actorMetaOf, assertTenantId, type ActorInput } from "./validate.ts";
 
 /**
@@ -34,6 +35,16 @@ export interface WriteRequestBase extends ActorInput {
 }
 
 const VERSION_ID = /^exv1_[a-f0-9]{64}$/;
+
+/**
+ * Skriver en revisjonsrad MED anker (`payload.anchor`) og leser den tilbake i SAMME transaksjon: `true` bare når det finnes nøyaktig én rad MER av typen med nettopp det ankeret vi skrev. En framtidig skannerregel (eller en trigger) som endrer
+ * nyttelasten ville ellers gitt et sjekkpunkt som aldri finnes, uten at noe varsler. Kalleren bestemmer følgen: publisering og `verified` rulles tilbake, stramming (tilbakekalling, `failed`, `source_changed`) går igjennom med et varsel.
+ */
+export async function writeAnchoredAudit(client: pg.PoolClient, subject: AuditSubject, entry: AuditEntry, anchor: AnchorRecord): Promise<boolean> {
+  const before = await anchorCount(client, subject.tenant_id, entry.type, anchor);
+  await writeAudit(client, subject, { ...entry, payload: { ...entry.payload, anchor } });
+  return (await anchorCount(client, subject.tenant_id, entry.type, anchor)) === before + 1;
+}
 
 /** Versjonen en nektrad gjelder: KUN når id-en har det faste mønsteret (ellers utelates den; innsendt tekst havner aldri i revisjonen). */
 export const versionPayload = (versionId: unknown): Record<string, unknown> => (typeof versionId === "string" && VERSION_ID.test(versionId) ? { version_id: versionId } : {});

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { anchorRecord } from "../src/anchors.ts";
 import { registerEvalDossier } from "../src/evals.ts";
-import { preparePublication, publishVersion } from "../src/publish.ts";
+import { newerRecalledVersions, preparePublication, publishVersion } from "../src/publish.ts";
 import { buildCatalog, showVersion } from "../src/reader.ts";
 import { candidate, contentFor } from "./support/evidence.ts";
 import { asApp, envelopeDigestOf, insertRecall, insertRecalled, tamper, uid } from "./support/seed.ts";
@@ -77,10 +78,10 @@ describe("den lykkelige veien", () => {
     const [audit] = (await audits("expertise.version_published")).filter((a) => a.payload["version_id"] === c.version_id);
     expect(audit).toMatchObject({
       decision: "allow", capability_class: "D",
-      payload: { expert_id: c.expert_id, version_id: c.version_id, seq: row!["seq"], entry_hash: row!["entry_hash"], target_scope: "global", dossier_digest: dossier.envelope_digest, constitution_version: 3, policy_version: 7 }
+      payload: { subject: { expert_id: c.expert_id }, version_id: c.version_id, older_than_recalled: false, newer_recalled: [], target_scope: "global", dossier_digest: dossier.envelope_digest, constitution_version: 3, policy_version: 7 }
     });
     const genesis = (await h.db.adminPool.query("SELECT entry_hash FROM expert_version_transitions WHERE tenant_id = $1 AND expert_id = $2 AND seq = 1", [T_A, c.expert_id])).rows[0] as { entry_hash: string };
-    expect(audit!.payload["genesis_hash"]).toBe(genesis.entry_hash);
+    expect(audit!.payload["anchor"]).toEqual(anchorRecord({ expert_id: c.expert_id, version_id: c.version_id, seq: String(row!["seq"]), entry_hash: row!["entry_hash"] as string, genesis_hash: genesis.entry_hash }));
     expect((await showVersion(h.read, T_A, c.version_id)).state).toBe("published");
     const catalog = await buildCatalog(h.read, T_A);
     expect(catalog.entries.find((e) => e.expert_id === c.expert_id)).toMatchObject({ version_id: c.version_id, published: true });
@@ -550,5 +551,19 @@ describe("rekkefølgen er låst", () => {
     const last = await prepared(h, kit);
     expect(await publishVersion(kit.deps, publishRequest(last.version_id))).toMatchObject({ code: "authority_denied" });
     await nothingPublished(last);
+  });
+});
+
+describe("newerRecalledVersions (ren regel)", () => {
+  const row = (seq: string, kind: string, version_id: string) => ({ seq, kind, version_id });
+  const chain = [row("1", "registered", "a"), row("2", "registered", "b"), row("3", "recalled", "a"), row("4", "registered", "c"), row("5", "recalled", "c")];
+
+  it("tar kun tilbakekalte versjoner registrert ETTER kandidaten (eller uten registreringsrad), sortert, aldri kandidaten selv", () => {
+    expect(newerRecalledVersions(chain, new Set(), "b")).toEqual(["c"]);
+    expect(newerRecalledVersions(chain, new Set(), "a")).toEqual(["c"]);
+    expect(newerRecalledVersions(chain, new Set(), "c")).toEqual([]);
+    // en versjon kun ankeret kjenner (radene er slettet) varsles, uansett rekkefølge
+    expect(newerRecalledVersions(chain, new Set(["z", "d", "a"]), "c")).toEqual(["d", "z"]);
+    expect(newerRecalledVersions([row("1", "registered", "a")], new Set(["a"]), "a")).toEqual([]);
   });
 });

@@ -5,7 +5,7 @@
 //
 // Autoritet (samme argument som `org-admin-main.ts`/`device-trust-main.ts`/`authority-policy-main.ts`, D-131): du har tilgang til maskinen og kjørte kommandoen selv. Ingenting kjører automatisk, og dette er IKKE api, worker, en rute, et
 // modellverktøy eller en jobb. Til forskjell fra authority-policy kjører CLI-en med RUNTIME-rollen (NOSUPERUSER NOBYPASSRLS: RLS, minnerom-policyene og triggerne i migrasjon 190 gjelder): starten feiler lukket hvis rollen omgår RLS.
-// Flagget JARVIS_EXPERTISE leses KUN i CLI-logikken (skrivende kommandoer nektes når det er av; ugyldig verdi nektes), aldri i api eller worker.
+// Flagget JARVIS_EXPERTISE leses KUN i CLI-logikken (skrivende kommandoer unntatt recall nektes når det er av; ugyldig verdi nektes), aldri i api eller worker.
 //
 // Bruk (på NAS, fra repoets rot - kjører i `migrate`-tjenesten som har runtime-rollens påloggingsopplysninger; utkast på stdin og eksport på stdout, ingen volummontering):
 //   ops/nas/expert-registry.sh status --tenant tenant-eksempel

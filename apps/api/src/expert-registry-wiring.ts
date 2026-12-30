@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
 import {
-  APPROVAL_V2_CONTRACT_VERSION, DEFAULT_DEVICE_TRUST_POLICY, authorityResolveStoredReason, hashApprovalParameters, requestDigest,
-  type AuthorityPolicy, type IdentityContext, type JsonValue, type ToolCall
+  APPROVAL_V2_CONTRACT_VERSION, AuthStrengthSchema, DEFAULT_DEVICE_TRUST_POLICY, authorityResolveStoredReason, hashApprovalParameters, requestDigest,
+  type AuthStrength, type AuthorityPolicy, type IdentityContext, type JsonValue, type ToolCall
 } from "@jarvis/contracts";
 import { PgApprovalConsumerV2, PgApproverRegistryV2, PgAuthorityAuditWriter, PgAuthorityFacts, withTenantTransaction, writeAudit } from "@jarvis/core";
 import type { ConstitutionCheck, ConstitutionGatePort, ModelCatalogPort, PublicationRequest, RegistryClock } from "@jarvis/expert-registry";
@@ -20,11 +20,13 @@ import type { ExpertRegistryPorts } from "./expert-registry-cli.ts";
  *  - konstitusjonen verifiseres FERSKT i hvert kall, med SAMME filer og pinning som oppstartssjekken (`ev0-boot.ts`: manifest, signatur og offentlig nøkkel i `config/evolution/`, `JARVIS_CONSTITUTION_PUBKEY_SHA256` og `JARVIS_CONSTITUTION_MIN_VERSION`);
  *  - modellfeltene i et dossier må stå i modellkatalogen (`modelCatalogFromEnv`), som aldri kopieres hit;
  *  - publiseringsautoriteten er MC-7s EGNE deler (`AuthorityV2Gate.verifyApproval` + `consumeApproval`, `mode: "enforce"`, de samme Postgres-portene som api), UAVHENGIG av `JARVIS_MC_AUTHORITY_V2` i api og worker. `evaluate()` brukes bevisst IKKE: kravet er
- *    ubetinget, også for den suverene eieren. Tenanten må ha en PUBLISERT authority-policy (den implisitte kodestandarden er ikke nok), og en policy som nekter klasse D nekter publisering.
+ *    ubetinget, også for den suverene eieren. Tenanten må ha en PUBLISERT authority-policy (den implisitte kodestandarden er ikke nok); en policy som nekter klasse D, eller krever sterkere autentisering (`min_auth_strength`) enn CLI-ens `active`, nekter publisering.
  */
 export const EXPERT_PUBLISH_TOOL_ID = "expertise";
 export const EXPERT_PUBLISH_ACTION = "publish_version";
 const CLI_SESSION = "cli-expert-registry";
+/** Styrken CLI-ens egen eierkommando har. Enhetssignaturen på godkjenningen regnes IKKE som en sterkere sesjon: et policykrav over dette nekter publiseringen (`auth_strength_insufficient`). */
+const CLI_AUTH_STRENGTH: AuthStrength = "active";
 const REQUIRE_REASON = "policy_approval_only";
 const CONSTITUTION_DIR = fileURLToPath(new URL("../../../config/evolution/", import.meta.url));
 const NOT_VERIFIED: ConstitutionCheck = Object.freeze({ ok: false, code: "constitution_not_verified" });
@@ -85,14 +87,20 @@ const identityOf = (publication: PublicationRequest, owner: string): IdentityCon
   session_id: CLI_SESSION,
   device_id: CLI_SESSION,
   channel: "system",
-  auth_strength: "active"
+  auth_strength: CLI_AUTH_STRENGTH
 });
+
+/** `AuthStrengthSchema` er ordnet fra svakest til sterkest; et ukjent krav (-1) regnes som ikke oppfylt. */
+const strengthSuffices = (required: AuthStrength): boolean => {
+  const need = AuthStrengthSchema.options.indexOf(required);
+  return need >= 0 && need <= AuthStrengthSchema.options.indexOf(CLI_AUTH_STRENGTH);
+};
 
 const toolCallOf = (publication: PublicationRequest): ToolCall => ({ tool_id: EXPERT_PUBLISH_TOOL_ID, action: EXPERT_PUBLISH_ACTION, capability_class: "D", parameters: publicationParameters(publication) });
 
 type PolicyLookup = { readonly ok: true; readonly version: number; readonly policy: AuthorityPolicy } | { readonly ok: false; readonly code: string };
 
-/** Den PUBLISERTE policyen (høyeste versjon). Ingen rad, en uleselig rad eller et forbud mot klasse D er et nekt. */
+/** Den PUBLISERTE policyen (høyeste versjon). Ingen rad, en uleselig rad, et forbud mot klasse D eller et sterkere autentiseringskrav enn CLI-ens er et nekt. */
 async function publishedPolicy(facts: PgAuthorityFacts, tenantId: string, ownerPersonId: string): Promise<PolicyLookup> {
   let loaded;
   try {
@@ -103,6 +111,7 @@ async function publishedPolicy(facts: PgAuthorityFacts, tenantId: string, ownerP
   if (loaded.policy_unreadable) return { ok: false, code: "authority_policy_unreadable" };
   if (loaded.policy === null) return { ok: false, code: "authority_policy_missing" };
   if (loaded.policy.policy.classes.D.authority === "deny") return { ok: false, code: "authority_policy_denies" };
+  if (!strengthSuffices(loaded.policy.policy.classes.D.min_auth_strength)) return { ok: false, code: "auth_strength_insufficient" };
   return { ok: true, version: loaded.policy.version, policy: loaded.policy.policy };
 }
 

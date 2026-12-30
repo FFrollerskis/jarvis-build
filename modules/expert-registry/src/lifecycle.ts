@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { writeAudit } from "@jarvis/core";
-import { ANCHOR_TYPES, anchorsOf, checkpointMismatch, type Anchors } from "./anchors.ts";
+import { ANCHOR_TYPES, anchorRecord, anchorsOf, checkpointMismatch, type AnchorRecord, type Anchors } from "./anchors.ts";
 import { RECALL_REASONS, UsageEventSchema, canonicalJson, planRecall, sha256Hex, type RecallReason } from "./expertise-adapter.ts";
 import { FRESHNESS_OUTCOMES, firstBrokenSeq, stateOf, type FreshnessOutcome } from "./chain.ts";
 import type { RegistryClock } from "./ports.ts";
@@ -11,7 +11,7 @@ import {
   type ActorMeta, type RegistrySpace, type TransitionDbRow, type UsageEventRow, type VersionRow
 } from "./store.ts";
 import { actorMetaOf, assertTenantId, type ActorInput } from "./validate.ts";
-import { Denial, runWrite, versionPayload, type Denied } from "./write-common.ts";
+import { Denial, runWrite, versionPayload, writeAnchoredAudit, type Denied } from "./write-common.ts";
 
 /**
  * WP-EX0b del b (punkt 8): ferskhetskontroll, tilbakekalling og bruksregister. Alle er append-only, revidert og uten signatur: ferskhet er en eierregistrert kontroll, tilbakekalling STRAMMER (krever bare bekreftelse i CLI-en) og bruksregisteret er
@@ -37,11 +37,38 @@ async function lockedState(client: pg.PoolClient, tenantId: string, expertId: st
 const isRecalled = (anchors: Anchors, chain: readonly TransitionDbRow[], versionId: string): boolean =>
   anchors.recalled.has(versionId) || stateOf(chain.filter((t) => t.version_id === versionId).map((t) => t.kind)) === "recalled";
 
-/** Ankerfeltene for en ny overgang (genesis = kjedens første avtrykk). */
-const anchorFields = (chain: readonly TransitionDbRow[], transition: TransitionDbRow): Record<string, unknown> => ({ seq: transition.seq, entry_hash: transition.entry_hash, genesis_hash: chain[0]?.entry_hash ?? transition.entry_hash });
+interface Ids {
+  readonly expert_id: string;
+  readonly version_id: string;
+}
 
-async function auditTransition(client: pg.PoolClient, tenantId: string, personId: string, meta: ActorMeta, type: string, action: string, payload: Record<string, unknown>): Promise<void> {
-  await writeAudit(client, { tenant_id: tenantId, person_id: personId }, { type, decision: "allow", tool_id: "expertise", action, capability_class: "B", payload, ...(meta.task_id === null ? {} : { task_id: meta.task_id }) });
+/** Ankeret for en ny overgang (genesis = kjedens første avtrykk). */
+const anchorOf = (chain: readonly TransitionDbRow[], transition: TransitionDbRow, ids: Ids): AnchorRecord =>
+  anchorRecord({ ...ids, seq: transition.seq, entry_hash: transition.entry_hash, genesis_hash: chain[0]?.entry_hash ?? transition.entry_hash });
+
+interface TransitionAudit {
+  readonly type: string;
+  readonly action: string;
+  readonly ids: Ids;
+  /** Lukkede koder, tellere, id-er og avtrykk. `subject` (ekspert-id-en) står i et EGET objekt, så skanneren ikke limer den sammen med de andre feltene. */
+  readonly payload: Record<string, unknown>;
+  readonly anchor: AnchorRecord;
+}
+
+/** Revisjonsraden for en overgang, med anker. `false`: ankeret kunne ikke leses tilbake (en egen varselrad skrives, og kalleren bestemmer følgen). */
+async function auditTransition(client: pg.PoolClient, tenantId: string, personId: string, meta: ActorMeta, audit: TransitionAudit): Promise<boolean> {
+  const subject = { tenant_id: tenantId, person_id: personId };
+  const task = meta.task_id === null ? {} : { task_id: meta.task_id };
+  const anchored = await writeAnchoredAudit(
+    client,
+    subject,
+    { type: audit.type, decision: "allow", tool_id: "expertise", action: audit.action, capability_class: "B", payload: { subject: { expert_id: audit.ids.expert_id }, version_id: audit.ids.version_id, ...audit.payload }, ...task },
+    audit.anchor
+  );
+  if (!anchored) {
+    await writeAudit(client, subject, { type: "expertise.anchor_unverified", decision: "deny", reason: "anchor_unverified", tool_id: "expertise", action: audit.action, capability_class: "B", payload: { version_id: audit.ids.version_id }, ...task });
+  }
+  return anchored;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -57,7 +84,9 @@ export interface FreshnessCheckRequest extends ActorInput {
   readonly dry_run?: boolean;
 }
 
-export type FreshnessCheckResult = { readonly ok: true; readonly outcome: "recorded" | "already_recorded" | "would_record"; readonly expert_id: string; readonly version_id: string; readonly freshness_outcome: FreshnessOutcome } | Denied;
+export type FreshnessCheckResult =
+  | { readonly ok: true; readonly outcome: "recorded" | "already_recorded" | "would_record"; readonly expert_id: string; readonly version_id: string; readonly freshness_outcome: FreshnessOutcome; readonly anchor_unverified?: true }
+  | Denied;
 
 const outcomeOf = (value: string): FreshnessOutcome => {
   const found = FRESHNESS_OUTCOMES.find((o) => o === value);
@@ -89,8 +118,11 @@ export async function recordFreshnessCheck(deps: LifecycleDeps, request: Freshne
       }
       if (request.dry_run === true) return { ok: true, outcome: "would_record", ...result };
       const transition = await insertTransition(client, request.tenant_id, { expert_id: row.expert_id, version_id: row.version_id, space: row.memory_space_id, kind: "freshness_checked", freshness_outcome: outcome, idempotency_key: key, meta });
-      await auditTransition(client, request.tenant_id, request.person_id, meta, "expertise.freshness_recorded", "record_freshness", { expert_id: row.expert_id, version_id: row.version_id, outcome, ...anchorFields(chain, transition) });
-      return { ok: true, outcome: "recorded", ...result };
+      const ids = { expert_id: row.expert_id, version_id: row.version_id };
+      const anchored = await auditTransition(client, request.tenant_id, request.person_id, meta, { type: "expertise.freshness_recorded", action: "record_freshness", ids, payload: { outcome }, anchor: anchorOf(chain, transition, ids) });
+      // en `verified` uten sjekkpunkt kunne fjernes sporløst: rull tilbake. `failed`/`source_changed` STRAMMER og beholdes (med varsel).
+      if (!anchored && outcome === "verified") throw new Denial("anchor_unverified");
+      return { ok: true, outcome: "recorded", ...result, ...(anchored ? {} : { anchor_unverified: true as const }) };
     });
   });
 }
@@ -108,7 +140,7 @@ export interface RecallRequest extends ActorInput {
 }
 
 export type RecallVersionResult =
-  | { readonly ok: true; readonly outcome: "recalled" | "would_recall"; readonly expert_id: string; readonly version_id: string; readonly reason: RecallReason; readonly impact_count: number; readonly review_tasks: number; readonly plan_digest: string; readonly warnings: readonly string[] }
+  | { readonly ok: true; readonly outcome: "recalled" | "would_recall"; readonly expert_id: string; readonly version_id: string; readonly reason: RecallReason; readonly impact_count: number; readonly review_tasks: number; readonly plan_digest: string; readonly warnings: readonly string[]; readonly anchor_unverified?: true }
   | { readonly ok: true; readonly outcome: "already_recalled"; readonly expert_id: string; readonly version_id: string }
   | Denied;
 
@@ -152,10 +184,12 @@ export async function recallVersion(deps: LifecycleDeps, request: RecallRequest)
       const recall_id = `recall-${randomUUID().replaceAll("-", "")}`;
       await insertRecallEvent(client, request.tenant_id, { recall_id, ...ids, space: row.memory_space_id, reason, plan_digest: plan.plan_digest, impact_count: plan.impact_count, idempotency_key: `recall:${recall_id}`, meta });
       const transition = await insertTransition(client, request.tenant_id, { ...ids, space: row.memory_space_id, kind: "recalled", recall: { recall_id, reason }, idempotency_key: `recall:${recall_id}`, meta });
-      await auditTransition(client, request.tenant_id, request.person_id, meta, "expertise.version_recalled", "recall_version", {
-        ...ids, recall_id, reason, impact_count: plan.impact_count, review_tasks: plan.review_tasks, plan_digest: plan.plan_digest, warnings: plan.warnings, ...anchorFields(chain, transition)
+      const anchored = await auditTransition(client, request.tenant_id, request.person_id, meta, {
+        type: "expertise.version_recalled", action: "recall_version", ids,
+        payload: { recall_id, reason, impact_count: plan.impact_count, review_tasks: plan.review_tasks, plan_digest: plan.plan_digest, warnings: plan.warnings }, anchor: anchorOf(chain, transition, ids)
       });
-      return { ok: true, outcome: "recalled", ...ids, reason, ...plan };
+      // stramming avbrytes ALDRI: uten sjekkpunkt gjelder tilbakekallingen fortsatt (overgangsraden), men eieren varsles
+      return { ok: true, outcome: "recalled", ...ids, reason, ...plan, ...(anchored ? {} : { anchor_unverified: true as const }) };
     });
   });
 }

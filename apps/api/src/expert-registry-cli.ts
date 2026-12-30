@@ -33,8 +33,8 @@ import { terminalSafe } from "./device-trust-cli.ts";
  * Sikkerhet:
  *  - `import`, `export`, `eval-register`, `publish`, `record-check` og `recall` er en DRY-RUN uten `--confirm`; `--confirm` må være NØYAKTIG tenant-id-en (kontrolleres FØR noe leses eller skrives). Ukjente flagg og duplikater avvises (unntatt `--quarantine`,
  *    høyst ti ganger med ulike kilde-id-er, og `--domain`/`--jurisdiction`, høyst tjue ganger).
- *  - FLAGGET `JARVIS_EXPERTISE` leses KUN her (aldri i api eller worker): `true` = på; usatt, tom eller `false` = av; alt annet = ugyldig og nektes (exit 2, aldri en stille av/på). AV: alle skrivende kommandoer (import, export, eval-register, request-publish,
- *    publish, record-check, recall) nektes HELT (også som dry-run) med `expertise_disabled` uten noen databasetilgang; lesekommandoene (status, list, show, verify, route) virker og sier at flagget er av.
+ *  - FLAGGET `JARVIS_EXPERTISE` leses KUN her (aldri i api eller worker): `true` = på; usatt, tom eller `false` = av; alt annet = ugyldig og nektes (exit 2, aldri en stille av/på). AV: de skrivende kommandoene (import, export, eval-register, request-publish,
+ *    publish, record-check) nektes HELT (også som dry-run) med `expertise_disabled` uten noen databasetilgang; lesekommandoene (status, list, show, verify, route) virker og sier at flagget er av. `recall` virker UANSETT flagget (ren innstramming, ingen signatur).
  *  - PUBLISERING: konstitusjonen verifiseres ferskt, og godkjenningen forbrukes av MC-7s egne deler (se `expert-registry-wiring.ts`); ingen HTTP-rute, ingen modellverktøy og ingen jobb kan publisere.
  *  - Pakketekst er ubetrodd DATA: den skrives aldri ut (ingen claim-tekst, ingen utdrag), aldri i en feilmelding og aldri i en revisjon. Funn av hemmeligheter gjengis aldri (ikke engang type eller sti). En feil som ikke er en lukket registerfeil skrives
  *    kun som navn og kode, aldri som databasens eller systemets tekst.
@@ -96,8 +96,8 @@ export class ExpertRegistryUsageError extends Error {}
 export type ExpertRegistryCommand = "status" | "list" | "show" | "verify" | "import" | "export" | "eval-register" | "request-publish" | "publish" | "record-check" | "recall" | "route";
 
 const COMMANDS: readonly ExpertRegistryCommand[] = ["status", "list", "show", "verify", "import", "export", "eval-register", "request-publish", "publish", "record-check", "recall", "route"];
-/** Kommandoene som skriver, utleverer med revisjonsrad eller forbereder en publisering: nektes HELT når flagget er av (også som dry-run). */
-const WRITING: ReadonlySet<ExpertRegistryCommand> = new Set<ExpertRegistryCommand>(["import", "export", "eval-register", "request-publish", "publish", "record-check", "recall"]);
+/** Kommandoene som skriver, utleverer med revisjonsrad eller forbereder en publisering: nektes HELT når flagget er av (også som dry-run). `recall` er BEVISST utenfor: en ren innstramming må virke også når registeret er slått av. */
+const WRITING: ReadonlySet<ExpertRegistryCommand> = new Set<ExpertRegistryCommand>(["import", "export", "eval-register", "request-publish", "publish", "record-check"]);
 
 /** Et utkast kan være pent formatert og dermed større enn sin kanoniske form; selve pakketaket (`pack_too_large`) gjelder den kanoniske teksten. */
 export const MAX_DRAFT_BYTES = 2 * MAX_PACK_BYTES;
@@ -270,7 +270,7 @@ export function parseExpertRegistryArgs(argv: readonly string[]): ExpertRegistry
   };
 }
 
-const USAGE = `bruk: expert-registry-main.ts <${COMMANDS.join("|")}> --tenant <id> ... (skrivende kommandoer krever ${EXPERTISE_FLAG_NAME}=true og, unntatt request-publish, er en dry-run uten --confirm <tenant-id>; se docs/runbooks/WPEX0B_EXPERT_REGISTRY.md)`;
+const USAGE = `bruk: expert-registry-main.ts <${COMMANDS.join("|")}> --tenant <id> ... (skrivende kommandoer krever ${EXPERTISE_FLAG_NAME}=true (recall virker uansett) og, unntatt request-publish, er en dry-run uten --confirm <tenant-id>; se docs/runbooks/WPEX0B_EXPERT_REGISTRY.md)`;
 
 /** Pakker `io` slik at HVER linje går gjennom `terminalSafe` (MC-4a); kun `raw` (den eksporterte pakkens JSON) går urørt videre, og er allerede gjort terminalsikker av `jsonTerminalSafe`. */
 export function guardedIo(io: ExpertRegistryIo): ExpertRegistryIo {
@@ -372,12 +372,21 @@ export function describeEvalPlan(plan: EvalPlan): string[] {
 }
 
 export function describePublication(plan: PublicationPlan): string[] {
-  return [
+  const lines = [
     `  ekspert: ${plan.expert_id}   versjon: ${plan.version_id}   målscope: ${plan.target_scope}`,
-    `  domene: ${plan.domain}   risikoklasse: ${plan.risk_class}   fagfamilie: ${plan.family ?? "-"}`,
-    `  dossier-avtrykk: ${plan.dossier_digest}`,
-    `  konstitusjon: versjon ${plan.constitution_version}   avtrykk: ${plan.constitution_digest}`
+    `  domene: ${plan.domain}`,
+    `  DOMENEFAMILIE: ${plan.family ?? "uklassifisert"}   RISIKOKLASSE: ${plan.risk_class} (erklært av pakkens forfatter; registeret vurderer den ikke)`
   ];
+  if (plan.professional_family && plan.risk_class !== "high") {
+    lines.push(`  ADVARSEL: fagpersonkravet gjelder kun risikoklasse high. Familien er ${plan.family ?? "-"}, men pakken er erklært ${plan.risk_class}, så ingen fagperson er krevd. Sjekk klassen før du signerer.`);
+  }
+  if (plan.newer_recalled.length > 0) {
+    const shown = plan.newer_recalled.slice(0, 3).join(", ");
+    const more = plan.newer_recalled.length > 3 ? ` og ${plan.newer_recalled.length - 3} til` : "";
+    lines.push(`  ADVARSEL: denne versjonen er ELDRE enn tilbakekalt versjon av samme ekspert (${shown}${more}). Publiseres den, er det den ELDRE versjonen ruteren bruker.`);
+  }
+  lines.push(`  dossier-avtrykk: ${plan.dossier_digest}`, `  konstitusjon: versjon ${plan.constitution_version}   avtrykk: ${plan.constitution_digest}`);
+  return lines;
 }
 
 export function describeRecall(result: Extract<RecallVersionResult, { outcome: "recalled" | "would_recall" }>): string[] {
@@ -409,7 +418,8 @@ export function describeRoute(decision: RoutePreview): string[] {
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 const HINTS: Readonly<Record<string, string>> = {
-  expertise_disabled: `${EXPERTISE_FLAG_NAME} er av: skrivende kommandoer er avslått (også som dry-run). Ingenting er lest eller skrevet i databasen.`,
+  expertise_disabled: `${EXPERTISE_FLAG_NAME} er av: skrivende kommandoer er avslått (også som dry-run; recall virker uansett). Ingenting er lest eller skrevet i databasen.`,
+  anchor_unverified: "revisjonsankeret kunne ikke leses tilbake slik det ble skrevet, så ingenting er publisert eller registrert som verifisert (meld dette; en publisering krever en ny godkjenning)",
   dossier_invalid: "eval-dossieret er ugyldig (detaljen etter kolonet navngir feltet eller årsaken)",
   dossier_missing: "det finnes ikke noe eval-dossier for versjonen: kjør eval-register først",
   dossier_version_mismatch: "dossieret gjelder en annen versjon",
@@ -576,7 +586,7 @@ async function statusCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps,
   io.out("  migrasjon 190: kjørt");
   io.out(`  eksperter: ${status.counts.experts}   versjoner: ${status.counts.versions}   overganger: ${status.counts.transitions}`);
   const writing = [...WRITING].join(", ");
-  io.out(on ? `  skrivende kommandoer (${writing}): tillatt` : `  skrivende kommandoer (${writing}): avslått (${EXPERTISE_FLAG_NAME} er av)`);
+  io.out(on ? `  skrivende kommandoer (${writing}): tillatt` : `  skrivende kommandoer (${writing}): avslått (${EXPERTISE_FLAG_NAME} er av); recall (tilbakekalling) virker uansett`);
   io.out("  MERK: kun denne CLI-en bruker registeret. api, worker og modellene leser det ikke (ingen rute, ingen verktøy, ingen jobb); flagget leses ikke utenfor CLI-en.");
   return 0;
 }
@@ -767,6 +777,9 @@ async function readJson(
   }
 }
 
+/** Stramming avbrytes aldri av et anker som ikke kan leses tilbake; da varsles det tydelig (selve overgangen gjelder). */
+const ANCHOR_WARNING = "ADVARSEL: endringen er utført, men revisjonsankeret kunne ikke leses tilbake (sjekkpunktet utenfor registertabellene mangler). Meld dette; se revisjonsraden expertise.anchor_unverified.";
+
 const publishDeps = (ctx: ExpertRegistryContext): PublishDeps => ({
   pool: ctx.pool,
   scopes: new PgScopeResolver(ctx.pool),
@@ -793,7 +806,7 @@ async function evalRegisterCommand(ctx: ExpertRegistryContext, read: RegistryRea
   for (const line of describeEvalPlan(result.plan)) io.out(line);
   if (result.outcome === "would_register") io.out(`  DRY-RUN: ingenting er skrevet. Kjør igjen med --confirm ${args.tenant} for å registrere evidensen.`);
   else if (result.outcome === "registered") io.out("  Utført: dossieret er registrert. Revisjon: expertise.eval_registered.");
-  else io.out("  Allerede registrert: samme dossier, ingenting er endret og ingenting er skrevet.");
+  else io.out("  Allerede registrert: samme dossier, ingenting er endret og ingenting er skrevet. Portvurderingen over er den LAGREDE (fra registreringen); et annet utfall krever en ny eval-kjøring.");
   io.out("");
   return 0;
 }
@@ -867,6 +880,7 @@ async function recordCheckCommand(ctx: ExpertRegistryContext, read: RegistryRead
   io.out(`Ferskhetskontroll i ${args.tenant}${confirmed ? "" : " (DRY-RUN)"}:`);
   io.out(`  ekspert: ${result.expert_id}   versjon: ${result.version_id}   utfall: ${result.freshness_outcome}`);
   io.out(confirmed ? "  Utført: kontrollen er registrert. Revisjon: expertise.freshness_recorded." : `  DRY-RUN: ingenting er skrevet. Kjør igjen med --confirm ${args.tenant} for å registrere kontrollen.`);
+  if (result.anchor_unverified === true) io.err(ANCHOR_WARNING);
   io.out("");
   return 0;
 }
@@ -886,6 +900,7 @@ async function recallCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps,
   } else {
     for (const line of describeRecall(result)) io.out(line);
     io.out(confirmed ? "  Utført: versjonen er tilbakekalt for godt. Revisjon: expertise.version_recalled." : `  DRY-RUN: ingenting er skrevet. Tilbakekalling kan ikke angres. Kjør igjen med --confirm ${args.tenant}.`);
+    if (result.anchor_unverified === true) io.err(ANCHOR_WARNING);
   }
   io.out("");
   return 0;

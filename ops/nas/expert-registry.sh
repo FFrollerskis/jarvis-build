@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ekspertregisteret på NAS-en (WP-EX0b, HF4 EX-0 del b) - ÉN kommando fra repoets rot. Skrivende kommandoer krever JARVIS_EXPERTISE=true i `migrate`-tjenestens miljø (ellers nektes de helt) og er, unntatt request-publish, en DRY-RUN uten typet --confirm:
+# Ekspertregisteret på NAS-en (WP-EX0b, HF4 EX-0 del b) - ÉN kommando fra repoets rot. Skrivende kommandoer krever JARVIS_EXPERTISE=true i `migrate`-tjenestens miljø (ellers nektes de helt; recall virker uansett) og er, unntatt request-publish, en DRY-RUN uten typet --confirm:
 #   ops/nas/expert-registry.sh status --tenant tenant-<slug>                                                                     # les: flagget, migrasjon 190 og tellere
 #   ops/nas/expert-registry.sh list   --tenant tenant-<slug>                                                                     # les: eksperter og versjoner (tilstand fra den hash-kjedede overgangsloggen)
 #   ops/nas/expert-registry.sh show   --tenant tenant-<slug> --version exv1_<64 hex>                                             # les: én re-verifisert versjon (aldri pakketeksten)
@@ -26,7 +26,7 @@ COMPOSE_FILE="${JARVIS_COMPOSE_FILE:-$ROOT/infra/local/docker-compose.yml}"
 ENV_FILE="${JARVIS_ENV_FILE:-$ROOT/.env}"
 
 usage() {
-  echo 'bruk: ops/nas/expert-registry.sh <status|list|show|verify|route|import|export|eval-register|request-publish|publish|record-check|recall> --tenant <id> [--flagg verdi]... (skrivende kommandoer krever JARVIS_EXPERTISE=true og er dry-run uten --confirm)' >&2
+  echo 'bruk: ops/nas/expert-registry.sh <status|list|show|verify|route|import|export|eval-register|request-publish|publish|record-check|recall> --tenant <id> [--flagg verdi]... (skrivende kommandoer krever JARVIS_EXPERTISE=true, recall unntatt, og er dry-run uten --confirm)' >&2
   exit 2
 }
 

@@ -1,9 +1,10 @@
+import { spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { OWNER_DEFAULT_POLICY, authorityPolicyDigest, signApprovalV2, type AuthorityPolicy, type SignedApprovalV2 } from "@jarvis/contracts";
 import { canonicalizeManifest, publicKeyFingerprint } from "@jarvis/self-modification";
@@ -271,7 +272,8 @@ describe("ex.registry.publish: forespørsel, signatur, publisering og ruting gje
     const stored = (await h.db.adminPool.query("SELECT contract_version, tool_id, action, request_digest, approver_person_id FROM approvals WHERE nonce = $1", [approval.nonce])).rows[0];
     expect(stored).toMatchObject({ contract_version: 2, tool_id: "expertise", action: "publish_version", request_digest: approval.request_digest, approver_person_id: P_A });
     const [published] = await audits("expertise.version_published", c.version_id);
-    expect(published).toMatchObject({ decision: "allow", capability_class: "D", payload: { expert_id: "flow-publish", target_scope: "company", approver_device_id: DEVICE_A, policy_version: 1 } });
+    expect(published).toMatchObject({ decision: "allow", capability_class: "D", payload: { subject: { expert_id: "flow-publish" }, target_scope: "company", approver_device_id: DEVICE_A, policy_version: 1 } });
+    expect((published!.payload as { anchor: Record<string, unknown> }).anchor["seq"]).toBe(Number(row!["seq"]));
     expect(selected(await route("saas_pricing", "low"))).toContain(c.version_id);
     const show = await cli(["show", "--tenant", T_A, "--version", c.version_id]);
     expect(show.text).toContain("published");
@@ -401,6 +403,29 @@ describe("ex.registry.publish_denied: godkjenningen må gjelde NØYAKTIG denne p
     await denied(other.version_id, forged, /avvist: authority_denied:authority_policy_denies/, { tenant: T_B });
   });
 
+  it("policyens styrkekrav for klasse D: «signed» nekter forespørsel og publisering (ingenting forbrukt); «active» (CLI-ens styrke) tillater", async () => {
+    const c = await evaluated(T_A, "low", { expert_id: "flow-strength", domain: "growth" });
+    const requiring = (min: "signed" | "active"): AuthorityPolicy => {
+      const policy = JSON.parse(JSON.stringify(OWNER_DEFAULT_POLICY)) as AuthorityPolicy;
+      (policy.classes.D as { min_auth_strength: string }).min_auth_strength = min;
+      return policy;
+    };
+    const approval = signRequest(await requestFor(c.version_id));
+    try {
+      await publishPolicy(T_A, requiring("signed"));
+      const refused = await cli(["request-publish", "--tenant", T_A, "--version", c.version_id, "--stdout"]);
+      expect(refused.code, refused.text).toBe(3);
+      expect(refused.errText).toContain("avvist: authority_denied:auth_strength_insufficient");
+      expect(refused.raw).toEqual([]);
+      await denied(c.version_id, approval, /avvist: authority_denied:auth_strength_insufficient/);
+      await publishPolicy(T_A, requiring("active"));
+      await publishOk(c.version_id);
+      expect(await publishedRows(c.version_id)).toHaveLength(1);
+    } finally {
+      await publishPolicy(T_A, OWNER_DEFAULT_POLICY);
+    }
+  });
+
   it("en ugyldig JARVIS_MODEL_CATALOG stopper eval-registreringen (ingen stille standard); en modell utenfor katalogen gir model_unregistered", async () => {
     const c = candidate("low", { expert_id: "flow-models", variant: "flow-models", scope: companyScope(T_A), domain: "growth" }, { now: realClock.now() });
     expect((await cli(["import", "--tenant", T_A, "--stdin", "--confirm", T_A], { stdin: JSON.stringify(c.draft) })).code).toBe(0);
@@ -461,6 +486,14 @@ describe("ex.registry.publish_professional: høy risiko i jus, skatt og medisin,
     expect(selected(await route("tax", "high", JURISDICTION))).not.toContain(c.version_id);
   });
 
+  it("jus, skatt og medisin erklært under high: ingen fagperson kreves, men forespørselen varsler tydelig at klassen er forfatter-erklært", async () => {
+    const c = await evaluated(T_A, "low", { expert_id: "flow-tax-low", domain: "tax" });
+    const request = await cli(["request-publish", "--tenant", T_A, "--version", c.version_id, "--stdout"]);
+    expect(request.code, request.text).toBe(0);
+    expect(request.errText).toContain("DOMENEFAMILIE: tax   RISIKOKLASSE: low (erklært av pakkens forfatter");
+    expect(request.errText).toContain("ADVARSEL: fagpersonkravet gjelder kun risikoklasse high. Familien er tax, men pakken er erklært low");
+  });
+
   it("høy risiko i jus med reviewer_kind = human gir professional_review_required: ingenting å signere, ingenting forbrukt", async () => {
     const c = await evaluated(T_A, "high", { expert_id: "flow-law", domain: "contract_law", jurisdictions: ["NO"] }, { reviewer_kind: "human" });
     const request = await cli(["request-publish", "--tenant", T_A, "--version", c.version_id, "--stdout"]);
@@ -504,6 +537,131 @@ describe("ex.registry.route_recall: tilbakekalling avviser og faller aldri tilba
     const again = await cli(["request-publish", "--tenant", T_A, "--version", v2.version_id, "--stdout"]);
     expect(again.errText).toContain("avvist: version_recalled");
   });
+
+  it("en ELDRE versjon etter en tilbakekalt nyere: forespørsel og dry-run varsler tydelig, og publiseringsrevisjonen merker det", async () => {
+    const v1 = await evaluated(T_A, "low", { expert_id: "flow-older", domain: "ads" });
+    const v2 = await evaluated(T_A, "low", { expert_id: "flow-older", domain: "ads", variant: "newer", previous_version_id: v1.version_id });
+    await publishOk(v2.version_id);
+    expect((await cli(["recall", "--tenant", T_A, "--version", v2.version_id, "--reason", "factual_defect", "--confirm", T_A])).code).toBe(0);
+    const request = await cli(["request-publish", "--tenant", T_A, "--version", v1.version_id, "--stdout"]);
+    expect(request.code, request.text).toBe(0);
+    expect(request.errText).toContain("DOMENEFAMILIE: business   RISIKOKLASSE: low (erklært av pakkens forfatter");
+    expect(request.errText).toContain(`ADVARSEL: denne versjonen er ELDRE enn tilbakekalt versjon av samme ekspert (${v2.version_id})`);
+    const approval = signRequest(JSON.parse(request.raw.join("")) as SigningRequest);
+    const dry = await publish(v1.version_id, approval, { confirm: false });
+    expect(dry.text).toContain("ADVARSEL: denne versjonen er ELDRE enn tilbakekalt versjon");
+    const done = await publish(v1.version_id, approval);
+    expect(done.code, done.text).toBe(0);
+    expect(done.text).toContain("ADVARSEL: denne versjonen er ELDRE enn tilbakekalt versjon");
+    const [audit] = await audits("expertise.version_published", v1.version_id);
+    expect(audit!.payload).toMatchObject({ older_than_recalled: true, newer_recalled: [v2.version_id] });
+    expect(selected(await route("ads", "low"))).toEqual([v1.version_id]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+// ex.registry.publish (revisjonsankeret leses tilbake)
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+describe("ex.registry.publish: et revisjonsanker som ikke kan leses tilbake vises tydelig i CLI-en", () => {
+  /** En test-trigger som ødelegger ankeret i revisjonsraden, slik en ny redigeringsregel ville gjort. */
+  async function withMangledAnchor<T>(run: () => Promise<T>): Promise<T> {
+    await h.db.adminPool.query(`CREATE FUNCTION test_mangle_anchor() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.payload ? 'anchor' THEN NEW.payload := jsonb_set(NEW.payload, '{anchor}', '"[REDACTED:test]"'::jsonb); END IF; RETURN NEW; END $$`);
+    await h.db.adminPool.query("CREATE TRIGGER test_mangle_anchor BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION test_mangle_anchor()");
+    try {
+      return await run();
+    } finally {
+      await h.db.adminPool.query("DROP TRIGGER test_mangle_anchor ON audit_events");
+      await h.db.adminPool.query("DROP FUNCTION test_mangle_anchor()");
+    }
+  }
+
+  it("publisering nektes (anchor_unverified med forklaring); `failed`-kontroll og tilbakekalling gjelder og varsler", async () => {
+    const c = await evaluated(T_A, "low", { expert_id: "flow-anchor", domain: "operations" });
+    const approval = signRequest(await requestFor(c.version_id));
+    const refused = await withMangledAnchor(() => publish(c.version_id, approval));
+    expect(refused.code, refused.text).toBe(3);
+    expect(refused.errText).toContain("avvist: anchor_unverified");
+    expect(refused.errText).toContain("revisjonsankeret kunne ikke leses tilbake");
+    expect(await publishedRows(c.version_id)).toEqual([]);
+    await publishOk(c.version_id);
+    const failed = await withMangledAnchor(() => cli(["record-check", "--tenant", T_A, "--version", c.version_id, "--outcome", "failed", "--confirm", T_A]));
+    expect(failed.code, failed.text).toBe(0);
+    expect(failed.errText).toContain("ADVARSEL: endringen er utført, men revisjonsankeret kunne ikke leses tilbake");
+    const recalled = await withMangledAnchor(() => cli(["recall", "--tenant", T_A, "--version", c.version_id, "--reason", "factual_defect", "--confirm", T_A]));
+    expect(recalled.code, recalled.text).toBe(0);
+    expect(recalled.text).toContain("Utført: versjonen er tilbakekalt for godt");
+    expect(recalled.errText).toContain("ADVARSEL: endringen er utført, men revisjonsankeret kunne ikke leses tilbake");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+// ex.registry.publish (prosess-inngangen)
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+describe("ex.registry.publish: den EKTE prosess-inngangen (expert-registry-main.ts) publiserer med eieren og miljøet fra prosessen", () => {
+  const PROC_ROLE = "jarvis_ex0b_pubproc";
+  const script = fileURLToPath(new URL("../src/expert-registry-main.ts", import.meta.url));
+  const TIMEOUT = 110_000;
+  let password: string;
+  let preload: string;
+
+  beforeAll(async () => {
+    password = randomUUID().replace(/-/g, "");
+    await h.db.adminPool.query(`CREATE ROLE ${PROC_ROLE} LOGIN PASSWORD '${password}' NOSUPERUSER NOBYPASSRLS`);
+    await h.db.adminPool.query(`GRANT jarvis_app TO ${PROC_ROLE}`);
+    // Den ekte inngangen tar ingen katalog for konstitusjonen (med vilje). Testen leder derfor KUN lesingen av de tre innsjekkede filene til den test-signerte kopien, i barneprosessen; repoets filer røres aldri.
+    preload = join(work, "redirect-constitution.mjs");
+    writeFileSync(preload, [
+      'import fs from "node:fs";',
+      'import { syncBuiltinESMExports } from "node:module";',
+      "const map = new Map(Object.entries(JSON.parse(process.env.WPEX0B_TEST_REDIRECT)));",
+      "const real = fs.promises.readFile;",
+      "fs.promises.readFile = function (path, ...rest) { return real.call(this, map.get(String(path)) ?? path, ...rest); };",
+      "syncBuiltinESMExports();"
+    ].join("\n"));
+  });
+
+  function main(args: readonly string[], over: { env?: Record<string, string>; input?: string } = {}): { status: number | null; stdout: string; stderr: string } {
+    const redirect = Object.fromEntries(["constitution.v1.json", "constitution.v1.sig", "constitution.pub.pem"].map((name) => [join(REPO_CONFIG, name), join(signedDir, name)]));
+    const result = spawnSync(process.execPath, ["--experimental-transform-types", "--import", pathToFileURL(preload).href, script, ...args], {
+      env: {
+        PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "/tmp",
+        JARVIS_TENANT_ID: T_A, JARVIS_OWNER_PERSON_ID: P_A, JARVIS_OWNER_NAME: "Test Owner",
+        JARVIS_DB_HOST: "127.0.0.1", JARVIS_DB_PORT: String(h.db.port), JARVIS_DB_NAME: "jarvis_test", JARVIS_DB_USER: PROC_ROLE, JARVIS_DB_PASSWORD: password,
+        JARVIS_EXPERTISE: "true", JARVIS_CONSTITUTION_PUBKEY_SHA256: pin, WPEX0B_TEST_REDIRECT: JSON.stringify(redirect),
+        ...over.env
+      },
+      encoding: "utf8",
+      timeout: TIMEOUT,
+      ...(over.input === undefined ? {} : { input: over.input })
+    });
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+  }
+
+  it("forespørsel og publisering gjennom prosessen: eieren fra miljøet, konstitusjonskravene fra miljøet, og godkjenningen på stdin", async () => {
+    const c = await evaluated(T_A, "low", { expert_id: "flow-main", domain: "operations" });
+    const requestArgs = ["request-publish", "--tenant", T_A, "--version", c.version_id, "--stdout"];
+    // prosessens miljø når portene: et krav om en nyere konstitusjon enn den signerte (versjon 2) nekter
+    const tooOld = main(requestArgs, { env: { JARVIS_CONSTITUTION_MIN_VERSION: "3" } });
+    expect(tooOld.status, tooOld.stderr).toBe(3);
+    expect(tooOld.stderr).toContain("avvist: constitution_not_verified");
+    expect(tooOld.stdout).toBe("");
+    const requested = main(requestArgs);
+    expect(requested.status, requested.stderr).toBe(0);
+    const request = JSON.parse(requested.stdout) as SigningRequest;
+    expect(request).toMatchObject({ tenant_id: T_A, person_id: P_A, tool_id: "expertise", action: "publish_version" });
+    expect(request.parameters).toMatchObject({ version_id: c.version_id, constitution_version: 2 });
+    const approval = signRequest(request);
+    const published = main(["publish", "--tenant", T_A, "--version", c.version_id, "--approval-stdin", "--confirm", T_A], { input: JSON.stringify(approval) });
+    expect(published.status, published.stderr).toBe(0);
+    expect(published.stdout).toContain("Utført: versjonen er publisert");
+    expect(await approvalRows(approval.nonce)).toBe(1);
+    const [row] = await publishedRows(c.version_id);
+    expect(row).toMatchObject({ actor_ref: `user:${P_A}`, source: "cli", approval_nonce: approval.nonce });
+    const [audit] = await audits("expertise.version_published", c.version_id);
+    expect(audit).toMatchObject({ decision: "allow", capability_class: "D" });
+  }, TIMEOUT * 3 + 60_000);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------

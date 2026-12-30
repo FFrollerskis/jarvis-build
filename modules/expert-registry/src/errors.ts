@@ -36,6 +36,8 @@ export const REGISTRY_ERROR_CODES = [
   "professional_review_required",
   "approval_nonce_unsupported",
   "authority_denied",
+  // revisjonsankeret kunne ikke leses tilbake slik det ble skrevet (publisering og `verified` rulles tilbake)
+  "anchor_unverified",
   // lesing og integritet
   "version_unknown",
   "version_recalled",

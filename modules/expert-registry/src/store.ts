@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { serializeMemorySpaces } from "@jarvis/contracts";
 import { containsSecret, scanStructuredForSecrets, withTenantTransaction } from "@jarvis/core";
-import type { AnchorRow } from "./anchors.ts";
+import { expertRef, type AnchorRecord, type AnchorRow } from "./anchors.ts";
 import type { FreshnessOutcome, StoredChainRow, TransitionKind } from "./chain.ts";
 import { RegistryError, isDriverError, mapDatabaseError } from "./errors.ts";
 import type { ClaimProjection, PackFacts, SourceProjection } from "./projections.ts";
@@ -287,11 +287,17 @@ export async function findTransitionByKey(client: pg.PoolClient, tenantId: strin
 /** Revisjonsankrene (publisering, tilbakekalling, ferskhet) for tenanten eller én ekspert. LESES FØR kjeden (se `anchors.ts`). */
 export async function anchorRows(client: pg.PoolClient, tenantId: string, types: readonly string[], expertId: string | null = null): Promise<AnchorRow[]> {
   const r = await client.query<AnchorRow>(
-    `SELECT tenant_id, type, payload->>'expert_id' AS expert_id, payload->>'version_id' AS version_id, payload->>'seq' AS seq, payload->>'entry_hash' AS entry_hash, payload->>'genesis_hash' AS genesis_hash
-       FROM audit_events WHERE tenant_id = $1 AND type = ANY($2::text[])${expertId === null ? "" : " AND payload->>'expert_id' = $3"}`,
-    expertId === null ? [tenantId, [...types]] : [tenantId, [...types], expertId]
+    `SELECT tenant_id, type, payload->'anchor' AS anchor
+       FROM audit_events WHERE tenant_id = $1 AND type = ANY($2::text[])${expertId === null ? "" : " AND payload->'anchor'->'expert' = $3::jsonb"}`,
+    expertId === null ? [tenantId, [...types]] : [tenantId, [...types], JSON.stringify(expertRef(expertId))]
   );
   return r.rows;
+}
+
+/** Antall revisjonsrader av typen som har NØYAKTIG dette ankeret (tilbakelesingen etter skriving; `jsonb`-likhet, så en endret verdi gir ingen treff). */
+export async function anchorCount(client: pg.PoolClient, tenantId: string, type: string, anchor: AnchorRecord): Promise<number> {
+  const r = await client.query<{ n: number }>("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = $2 AND payload->'anchor' = $3::jsonb", [tenantId, type, JSON.stringify(anchor)]);
+  return r.rows[0]?.n ?? 0;
 }
 
 export interface RecallEventInsert {

@@ -214,7 +214,8 @@ export async function registerEvalDossier(deps: EvalDeps, request: RegisterEvalR
       const existing = await findEvalByKeyOrId(client, request.tenant_id, key, evalId);
       if (existing !== null) {
         if (existing.envelope_digest !== evaluated.envelope_digest || existing.version_id !== row.version_id) throw new Denial("idempotency_conflict");
-        return { ok: true, outcome: "already_registered", plan: { ...plan, eval_id: existing.eval_id } };
+        // den LAGREDE portvurderingen (nå-vurderingen kan avvike, men det er raden publiseringen leser; et annet utfall krever en ny eval-kjøring)
+        return { ok: true, outcome: "already_registered", plan: { ...plan, eval_id: existing.eval_id, gate_ok: existing.gate_ok === true, gate_codes: existing.gate_codes } };
       }
       if (request.dry_run === true) return { ok: true, outcome: "would_register", plan };
       await insertDossierEval(client, request.tenant_id, {

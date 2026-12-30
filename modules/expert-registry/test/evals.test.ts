@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { registerEvalDossier, type EvalDeps, type RegisterEvalRequest } from "../src/evals.ts";
-import { canonicalJson, suiteDigest, type SuiteDefinition } from "../src/expertise-adapter.ts";
-import { acceptedSuiteEnvelope } from "../src/suite-chain.ts";
-import { AUTHOR_REF, candidate, contentFor, type Candidate } from "./support/evidence.ts";
+import { canonicalJson, suiteDigest, type EvalDossier, type SuiteDefinition } from "../src/expertise-adapter.ts";
+import { TASK_CONTENT_CHANGED_CODE, acceptedSuiteEnvelope, applySuiteChain, parseAcceptedSuite, type AcceptedSuite } from "../src/suite-chain.ts";
+import { AUTHOR_REF, candidate, contentFor, dossierFor, suiteDefinitions, type Candidate } from "./support/evidence.ts";
 import { asApp, envelopeDigestOf, sha256, uid } from "./support/seed.ts";
 import { P_A, T_A, T_B, actorOf, registerOk, startHarness, type Harness } from "./support/harness.ts";
 
@@ -95,6 +95,27 @@ describe("registerEvalDossier: et godkjennbart dossier", () => {
       expect(again.plan.eval_id).toBe(first.plan.eval_id);
     }
     expect(await evalRows(c.expert_id)).toHaveLength(1);
+  });
+
+  it("`already_registered` viser den LAGREDE portvurderingen, også når en ny vurdering ville gått bra", async () => {
+    const later = new Date(h.clock.now().getTime() + 3 * 86_400_000);
+    // resultatene er datert `later`: ved registreringen ligger de i framtiden, to dager senere gjør de ikke det
+    const c = await fresh("low", {}, { now: later });
+    const first = await registerEvalDossier(deps, req(c));
+    expect(first).toMatchObject({ ok: true, outcome: "registered", plan: { gate_ok: false, gate_codes: ["result_in_future"] } });
+    const afterwards = { ...deps, clock: { now: () => new Date(later.getTime() + 86_400_000) } };
+    expect(await registerEvalDossier(afterwards, req(c))).toMatchObject({ ok: true, outcome: "already_registered", plan: { gate_ok: false, gate_codes: ["result_in_future"] } });
+    expect(await evalRows(c.expert_id)).toHaveLength(1);
+    // kontroll: en ny evaluering av samme innsending på det senere tidspunktet ville gått bra
+    const other = await fresh("low", {}, { now: later });
+    expect(await registerEvalDossier(afterwards, req(other))).toMatchObject({ ok: true, outcome: "registered", plan: { gate_ok: true } });
+  });
+
+  it("en nektet DRY-RUN skriver heller ingen nektrad", async () => {
+    const c = await fresh();
+    const before = (await audits("expertise.eval_denied")).length;
+    expect(await registerEvalDossier(deps, req(c, { dry_run: true, submission: { ...c.submission, task_content: [] } }))).toMatchObject({ ok: false, code: "task_content_mismatch" });
+    expect((await audits("expertise.eval_denied")).length).toBe(before);
   });
 
   it("samme idempotensnøkkel med et annet dossier er `idempotency_conflict`", async () => {
@@ -204,6 +225,9 @@ describe("registerEvalDossier: nekter med lukket kode og uten å lagre", () => {
     await refuse(c, withDossier({ ...d, graders: [{ ...d.graders[0]!, provider: null, model: null, model_family: null }] }), "model_unregistered", "grader");
     // en regelgrader uten modellfelt er lov
     const rule = { grader_id: "g-rule", kind: "rule" as const, provider: null, model: null, model_family: null, author_ref: "professional:reviewer-1", derived_from_builder_output: false, graded_suite_ids: c.definitions.map((x) => x.suite_id) };
+    // en regel- eller menneskegrader som OPPGIR modellfelt må også holde seg til katalogen
+    await refuse(c, withDossier({ ...d, graders: [{ ...rule, provider: "acme", model: "made-up-1", model_family: "made-up" }] }), "model_unregistered", "grader");
+    await refuse(c, withDossier({ ...d, graders: [{ ...rule, model_family: "made-up" }] }), "model_unregistered", "grader");
     const ok = await registerEvalDossier(deps, req(c, { submission: withDossier({ ...d, graders: [rule], builder: { ...d.builder, models: [{ provider: "anthropic", model: "claude-sonnet-5-5", model_family: "claude" }] } }) }));
     expect(ok.ok, JSON.stringify(ok)).toBe(true);
   });
@@ -334,6 +358,33 @@ describe("suite-kjeden: `previous_accepted` kommer fra registeret", () => {
     const other = await evaluate(c2, { dossier: stale, task_content: changedContent });
     expect(other).toMatchObject({ ok: true, plan: { gate_ok: false } });
     if (other.ok) expect(other.plan.gate_codes).toContain("task_content_changed_without_review");
+  });
+});
+
+describe("suite-review av endret oppgaveinnhold (ren regel)", () => {
+  const now = new Date("2026-12-01T00:00:00.000Z");
+  const chain = (): AcceptedSuite[] => {
+    const v1 = suiteDefinitions("low");
+    const rows = contentFor(v1, "v1");
+    return v1.map((d) => {
+      const link = acceptedSuiteEnvelope(d, rows);
+      return parseAcceptedSuite({ suite_id: d.suite_id, suite_version: d.suite_version, suite_digest: link.suite_digest, task_content_digest: link.task_content_digest, envelope_json: link.envelope_json })!;
+    });
+  };
+  const v2 = suiteDefinitions("low", { version: 2 });
+  const codes = (over: { reviewer_ref?: string; reviewed_at?: string; outcome?: "approved" | "rejected" }): readonly string[] => {
+    const d = dossierFor(`exv1_${"a".repeat(64)}`, v2, "low", { now });
+    const reviewed: EvalDossier = { ...d, suites: d.suites.map((s) => ({ ...s, review: { reviewer_ref: over.reviewer_ref ?? "professional:reviewer-1", reviewed_at: over.reviewed_at ?? "2026-11-25T00:00:00.000Z", outcome: over.outcome ?? "approved", suite_digest: suiteDigest(s.definition) } })) };
+    const r = applySuiteChain(reviewed, contentFor(v2, "v2"), chain(), now);
+    expect(r.ok).toBe(true);
+    return r.ok ? r.codes : [];
+  };
+
+  it("en uavhengig, godkjent og fortidig review dekker endringen; byggerens egen, en fremtidsdatert og en avvist review dekker den ikke", () => {
+    expect(codes({})).toEqual([]);
+    expect(codes({ reviewer_ref: AUTHOR_REF })).toEqual([TASK_CONTENT_CHANGED_CODE]);
+    expect(codes({ reviewed_at: "2027-01-01T00:00:00.000Z" })).toEqual([TASK_CONTENT_CHANGED_CODE]);
+    expect(codes({ outcome: "rejected" })).toEqual([TASK_CONTENT_CHANGED_CODE]);
   });
 });
 

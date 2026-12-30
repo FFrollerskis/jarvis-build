@@ -186,6 +186,8 @@ interface Loaded {
   readonly expert: ExpertRow;
   readonly chain: readonly TransitionDbRow[];
   readonly state: VersionState;
+  /** Versjons-id-er av denne eksperten med et tilbakekallingsanker (også når radene mangler). */
+  readonly anchor_recalled: ReadonlySet<string>;
 }
 
 /** En re-verifisert versjon for skrivestiene (del b). Skriveren må likevel sjekke tilstanden på nytt under ekspertlåsen i sin egen transaksjon. */
@@ -219,7 +221,7 @@ async function loadVerified(client: pg.PoolClient, tenantId: string, versionId: 
   if (!verified.ok) throw new RegistryError("integrity_failed", verified.problem);
   const state = effectiveState(anchors, row.version_id, stateOf(chain.filter((t) => t.version_id === row.version_id).map((t) => t.kind)));
   if (state === null || expert === null) throw new RegistryError("integrity_failed", "not_registered");
-  return { row, pack: verified.pack, expert, chain, state };
+  return { row, pack: verified.pack, expert, chain, state, anchor_recalled: anchors.recalled };
 }
 
 /** Revisjonsankrene (publisering, tilbakekalling, ferskhet) for tenanten eller én ekspert; fremmede rader telles og forkastes. */

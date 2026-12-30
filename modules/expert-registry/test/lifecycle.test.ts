@@ -1,7 +1,8 @@
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { anchorRecord } from "../src/anchors.ts";
 import { recordFreshnessCheck, recallVersion, recordUsageEvent } from "../src/lifecycle.ts";
-import { publishVersion } from "../src/publish.ts";
+import { preparePublication, publishVersion } from "../src/publish.ts";
 import { buildCatalog, previewRoute, showVersion, verifyRegistry, type CatalogResult } from "../src/reader.ts";
 import { registerVersion } from "../src/service.ts";
 import { registerEvalDossier } from "../src/evals.ts";
@@ -35,6 +36,9 @@ const transitions = async (expertId: string): Promise<Array<Record<string, unkno
   (await h.db.adminPool.query("SELECT * FROM expert_version_transitions WHERE tenant_id = $1 AND expert_id = $2 ORDER BY seq", [T_A, expertId])).rows;
 const audits = async (type: string, versionId: string): Promise<Array<{ decision: string; capability_class: string; payload: Record<string, unknown> }>> =>
   (await h.db.adminPool.query("SELECT decision, capability_class, payload FROM audit_events WHERE tenant_id = $1 AND type = $2 AND payload->>'version_id' = $3 ORDER BY audit_id", [T_A, type, versionId])).rows;
+/** Ankeret slik det SKAL stå for denne overgangsraden (kjedens første rad er genesis). */
+const anchorFor = async (c: Registered, row: Record<string, unknown>) =>
+  anchorRecord({ expert_id: c.expert_id, version_id: row["version_id"] as string, seq: String(row["seq"]), entry_hash: row["entry_hash"] as string, genesis_hash: (await transitions(c.expert_id))[0]!["entry_hash"] as string });
 
 const published = async (risk: "low" | "high" = "low", opts: Parameters<typeof prepared>[3] = {}): Promise<Registered> => {
   const c = await prepared(h, kit, risk, opts);
@@ -72,8 +76,8 @@ describe("ferskhetskontroll (LB8)", () => {
     expect(verified).toMatchObject({ kind: "freshness_checked", freshness_outcome: "verified", actor_ref: `user:${P_A}`, approval_nonce: null });
     expect((await fresh()).last_verified_at).not.toBeNull();
     const [audit] = await audits("expertise.freshness_recorded", c.version_id);
-    expect(audit).toMatchObject({ decision: "allow", capability_class: "B", payload: { expert_id: c.expert_id, outcome: "verified", seq: verified["seq"], entry_hash: verified["entry_hash"] } });
-    expect(audit!.payload["genesis_hash"]).toBe((await transitions(c.expert_id))[0]!["entry_hash"]);
+    expect(audit).toMatchObject({ decision: "allow", capability_class: "B", payload: { subject: { expert_id: c.expert_id }, outcome: "verified" } });
+    expect(audit!.payload["anchor"]).toEqual(await anchorFor(c, verified));
 
     await check(c.version_id, "source_changed");
     expect(await fresh()).toMatchObject({ source_changed_since_verified: true, monitor_failed: false });
@@ -148,11 +152,54 @@ describe("tilbakekalling", () => {
     const last = (await transitions(v1.expert_id)).at(-1)!;
     expect(last).toMatchObject({ kind: "recalled", version_id: v2.version_id, recall_id: event!["recall_id"], recall_reason: "rights_breach" });
     const [audit] = await audits("expertise.version_recalled", v2.version_id);
-    expect(audit).toMatchObject({ decision: "allow", capability_class: "B", payload: { expert_id: v1.expert_id, reason: "rights_breach", impact_count: 2, seq: last["seq"], entry_hash: last["entry_hash"] } });
+    expect(audit).toMatchObject({ decision: "allow", capability_class: "B", payload: { subject: { expert_id: v1.expert_id }, reason: "rights_breach", impact_count: 2 } });
+    expect(audit!.payload["anchor"]).toEqual(await anchorFor(v2, last));
     const entry = entryFor(await buildCatalog(readDeps(), T_A), v1.expert_id)!;
     expect(entry).toMatchObject({ version_id: v2.version_id, freshness: { recalled: true } });
     expect((await showVersion(readDeps(), T_A, v2.version_id)).state).toBe("recalled");
     expect((await showVersion(readDeps(), T_A, v1.version_id)).state).toBe("published");
+  });
+
+  it("en ELDRE versjon kan publiseres etter at en nyere er tilbakekalt, men planen, resultatet og publiseringsrevisjonen merker det", async () => {
+    const older = await prepared(h, kit);
+    const newer = candidate("low", { expert_id: older.expert_id, variant: "newer-then-recalled", previous_version_id: older.version_id }, { now: liveClock.now() });
+    expect(await registerVersion(h.write, { tenant_id: T_A, draft: newer.draft, ...actorOf() })).toMatchObject({ ok: true });
+    expect(await registerEvalDossier(kit.deps, { tenant_id: T_A, version_id: newer.version_id, submission: newer.submission, ...actorOf() })).toMatchObject({ ok: true });
+    expect(await publishVersion(kit.deps, publishRequest(newer.version_id))).toMatchObject({ ok: true, plan: { newer_recalled: [] } });
+    await recall(newer.version_id);
+
+    const request = { tenant_id: T_A, version_id: older.version_id, ...actorOf() };
+    expect(await preparePublication(kit.deps, request)).toMatchObject({ ok: true, plan: { newer_recalled: [newer.version_id] } });
+    expect(await publishVersion(kit.deps, publishRequest(older.version_id, { dry_run: true }))).toMatchObject({ ok: true, outcome: "would_publish", plan: { newer_recalled: [newer.version_id] } });
+    expect(await publishVersion(kit.deps, publishRequest(older.version_id))).toMatchObject({ ok: true, outcome: "published", plan: { newer_recalled: [newer.version_id] } });
+    const [audit] = await audits("expertise.version_published", older.version_id);
+    expect(audit!.payload).toMatchObject({ older_than_recalled: true, newer_recalled: [newer.version_id] });
+    // og det er den eldre versjonen ruteren nå får (det er nettopp det eieren varsles om)
+    expect(entryFor(await buildCatalog(readDeps(), T_A), older.expert_id)).toMatchObject({ version_id: older.version_id, freshness: { recalled: false } });
+  });
+
+  it("også når den tilbakekalte versjonen bare finnes i ankeret (alle rader slettet, den eldre registrert på nytt) varsles den", async () => {
+    const older = await prepared(h, kit);
+    const newer = candidate("low", { expert_id: older.expert_id, variant: "gone-with-its-rows", previous_version_id: older.version_id }, { now: liveClock.now() });
+    expect(await registerVersion(h.write, { tenant_id: T_A, draft: newer.draft, ...actorOf() })).toMatchObject({ ok: true });
+    await recall(newer.version_id);
+    for (const table of ["expert_version_transitions", "expert_usage_events", "expert_recall_events", "expert_evals", "expert_claims", "expert_sources", "expert_versions", "experts"]) {
+      await tamper(h.db, `DELETE FROM ${table} WHERE tenant_id = $1 AND expert_id = $2`, [T_A, older.expert_id]);
+    }
+    expect(await registerVersion(h.write, { tenant_id: T_A, draft: older.draft, ...actorOf() })).toMatchObject({ ok: true });
+    expect(await registerEvalDossier(kit.deps, { tenant_id: T_A, version_id: older.version_id, submission: older.submission, ...actorOf() })).toMatchObject({ ok: true });
+    expect(await preparePublication(kit.deps, { tenant_id: T_A, version_id: older.version_id, ...actorOf() })).toMatchObject({ ok: true, plan: { newer_recalled: [newer.version_id] } });
+  });
+
+  it("en tilbakekalt ELDRE versjon gir ingen advarsel når en nyere publiseres", async () => {
+    const older = await published();
+    await recall(older.version_id);
+    const newer = candidate("low", { expert_id: older.expert_id, variant: "after-recalled-older", previous_version_id: older.version_id }, { now: liveClock.now() });
+    expect(await registerVersion(h.write, { tenant_id: T_A, draft: newer.draft, ...actorOf() })).toMatchObject({ ok: true });
+    expect(await registerEvalDossier(kit.deps, { tenant_id: T_A, version_id: newer.version_id, submission: newer.submission, ...actorOf() })).toMatchObject({ ok: true });
+    expect(await publishVersion(kit.deps, publishRequest(newer.version_id))).toMatchObject({ ok: true, plan: { newer_recalled: [] } });
+    const [audit] = await audits("expertise.version_published", newer.version_id);
+    expect(audit!.payload).toMatchObject({ older_than_recalled: false, newer_recalled: [] });
   });
 
   it("er idempotent: en ny tilbakekalling gir `already_recalled` uten nye rader", async () => {
@@ -251,6 +298,41 @@ describe("revisjonsankrene: en skriver med slette-GUC-en kan ikke angre historik
     expect(entryFor(await buildCatalog(readDeps(), T_A), c.expert_id)).toMatchObject({ version_id: c.version_id, freshness: { recalled: true } });
   });
 
+  // REGRESJON (fiks-runde 1): ekspert-id-er som skanneren regnet som en del av en hemmelighet når de sto ved siden av avtrykkene i revisjonsraden (id-en, versjonen og sjekkpunktet ble lagret som [REDACTED])
+  it.each(["sk-law", "law-bearer", "sk-pricing", "ya29.law", "glpat-law", "enr_law"])("%s: ankeret leses tilbake, så tilbakekallingen og sjekkpunktet holder selv når radene slettes og innholdet registreres på nytt", async (expert_id) => {
+    const c = await published("low", { expert_id });
+    const [publishedAudit] = await audits("expertise.version_published", c.version_id);
+    expect(publishedAudit!.payload["anchor"]).toEqual(await anchorFor(c, (await transitions(expert_id)).find((t) => t["kind"] === "published")!));
+    expect(await recall(c.version_id)).not.toHaveProperty("anchor_unverified");
+    const [recalledAudit] = await audits("expertise.version_recalled", c.version_id);
+    expect(recalledAudit!.payload["anchor"]).toEqual(await anchorFor(c, (await transitions(expert_id)).at(-1)!));
+    // tilbakekallingsraden fjernes: sjekkpunktet og ankeret sier fra
+    await dropTransitions(expert_id, Number((await transitions(expert_id)).at(-1)!["seq"]));
+    expect(droppedFor(await buildCatalog(readDeps(), T_A), expert_id)).toEqual(["chain_checkpoint"]);
+    expect((await verifyRegistry(readDeps(), T_A, { expert_id })).experts[0]!.problems).toContain(`${c.version_id.slice(0, 17)}:recall_anchor_without_transition`);
+    // ALT om eksperten slettes og samme innhold registreres på nytt: fortsatt tilbakekalt, og aldri publiserbar
+    for (const table of ["expert_version_transitions", "expert_usage_events", "expert_recall_events", "expert_evals", "expert_claims", "expert_sources", "expert_versions", "experts"]) {
+      await tamper(h.db, `DELETE FROM ${table} WHERE tenant_id = $1 AND expert_id = $2`, [T_A, expert_id]);
+    }
+    expect(await registerVersion(h.write, { tenant_id: T_A, draft: c.draft, ...actorOf() })).toMatchObject({ ok: true });
+    expect((await showVersion(readDeps(), T_A, c.version_id)).state).toBe("recalled");
+    expect(await publishVersion(kit.deps, publishRequest(c.version_id))).toMatchObject({ ok: false, code: "version_recalled" });
+  });
+
+  it("sjekkpunktet kontrolleres igjen UNDER ekspertlåsen: en overgang fjernet mens kontrollen venter, stopper den", async () => {
+    const c = await published();
+    await check(c.version_id, "verified");
+    const dropNewest = async (client: pg.PoolClient): Promise<void> => {
+      await client.query("SET LOCAL jarvis.erasure_in_progress = 'true'");
+      const r = await client.query("DELETE FROM expert_version_transitions WHERE tenant_id = $1 AND expert_id = $2 AND seq = (SELECT max(seq) FROM expert_version_transitions WHERE tenant_id = $1 AND expert_id = $2)", [T_A, c.expert_id]);
+      expect(r.rowCount).toBe(1);
+    };
+    const raced = await commitWhileWaiting(h, c.expert_id, dropNewest, () => check(c.version_id, "failed"));
+    expect(raced.waited).toBe(true);
+    expect(raced.result).toMatchObject({ ok: false, code: "chain_broken" });
+    expect((await transitions(c.expert_id)).map((t) => t["kind"])).toEqual(["registered", "published"]);
+  });
+
   it("en publisering som committes mellom lesingen av ankrene og kjeden gir ikke falskt avvik (ankrene leses først)", async () => {
     const c = await published();
     let raced = false;
@@ -277,6 +359,52 @@ describe("revisjonsankrene: en skriver med slette-GUC-en kan ikke angre historik
     } as unknown as pg.Pool;
     expect((await showVersion({ pool: racingPool, clock: liveClock }, T_A, c.version_id)).state).toBe("published");
     expect(raced).toBe(true);
+  });
+});
+
+describe("revisjonsankeret leses tilbake i samme transaksjon (fail-closed mot en framtidig skannerregel)", () => {
+  /** En test-trigger som ødelegger ankeret i revisjonsraden, slik en ny redigeringsregel ville gjort. */
+  async function withMangledAnchor<T>(run: () => Promise<T>): Promise<T> {
+    await h.db.adminPool.query(`CREATE FUNCTION test_mangle_anchor() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.payload ? 'anchor' THEN NEW.payload := jsonb_set(NEW.payload, '{anchor}', '"[REDACTED:test]"'::jsonb); END IF; RETURN NEW; END $$`);
+    await h.db.adminPool.query("CREATE TRIGGER test_mangle_anchor BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION test_mangle_anchor()");
+    try {
+      return await run();
+    } finally {
+      await h.db.adminPool.query("DROP TRIGGER test_mangle_anchor ON audit_events");
+      await h.db.adminPool.query("DROP FUNCTION test_mangle_anchor()");
+    }
+  }
+
+  it("publisering rulles tilbake med `anchor_unverified` og den forbrukte godkjenningen meldes som brent", async () => {
+    const c = await prepared(h, kit);
+    const result = await withMangledAnchor(() => publishVersion(kit.deps, publishRequest(c.version_id)));
+    expect(result).toMatchObject({ ok: false, code: "anchor_unverified" });
+    expect((await transitions(c.expert_id)).map((t) => t["kind"])).toEqual(["registered"]);
+    expect(await audits("expertise.version_published", c.version_id)).toEqual([]);
+    expect(await audits("expertise.approval_burned", c.version_id)).toEqual([expect.objectContaining({ decision: "deny", capability_class: "D", payload: { version_id: c.version_id, code: "anchor_unverified" } })]);
+    // uten ødeleggelsen går den gjennom (en ny godkjenning)
+    expect(await publishVersion(kit.deps, publishRequest(c.version_id))).toMatchObject({ ok: true });
+  });
+
+  it("`verified` (gjør ferskere) rulles tilbake; `failed` og `source_changed` (strammer) gjelder likevel og varsles", async () => {
+    const c = await published();
+    expect(await withMangledAnchor(() => check(c.version_id, "verified"))).toMatchObject({ ok: false, code: "anchor_unverified" });
+    expect((await transitions(c.expert_id)).filter((t) => t["kind"] === "freshness_checked")).toEqual([]);
+    expect(await audits("expertise.freshness_recorded", c.version_id)).toEqual([]);
+    for (const outcome of ["failed", "source_changed"]) {
+      expect(await withMangledAnchor(() => check(c.version_id, outcome)), outcome).toMatchObject({ ok: true, outcome: "recorded", anchor_unverified: true });
+    }
+    expect((await transitions(c.expert_id)).filter((t) => t["kind"] === "freshness_checked").map((t) => t["freshness_outcome"])).toEqual(["failed", "source_changed"]);
+    const warnings = await audits("expertise.anchor_unverified", c.version_id);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toMatchObject({ decision: "deny", payload: { version_id: c.version_id } });
+  });
+
+  it("tilbakekalling avbrytes ALDRI: den gjelder, og svaret og revisjonen sier at sjekkpunktet mangler", async () => {
+    const c = await published();
+    expect(await withMangledAnchor(() => recall(c.version_id))).toMatchObject({ ok: true, outcome: "recalled", anchor_unverified: true });
+    expect((await showVersion(readDeps(), T_A, c.version_id)).state).toBe("recalled");
+    expect(await audits("expertise.anchor_unverified", c.version_id)).toHaveLength(1);
   });
 });
 

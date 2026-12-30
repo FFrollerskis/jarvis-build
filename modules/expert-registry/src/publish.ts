@@ -1,17 +1,17 @@
 import type pg from "pg";
 import { writeAudit } from "@jarvis/core";
-import { ANCHOR_TYPES, anchorsOf, checkpointMismatch } from "./anchors.ts";
+import { ANCHOR_TYPES, anchorRecord, anchorsOf, checkpointMismatch } from "./anchors.ts";
 import { evaluatePublication, sha256Hex, strengthenPolicy, type EvalDossier } from "./expertise-adapter.ts";
 import { firstBrokenSeq, stateOf } from "./chain.ts";
 import { assertModelsRegistered, assertRefsResolve, assertTaskContent, evaluateWithChain, loadAcceptedChain, parseDossier, parseSubmission, EVAL_ENVELOPE_SCHEMA } from "./evals.ts";
 import { RegistryError, isRegistryError } from "./errors.ts";
-import { professionalVerdict, type DomainFamily } from "./professional.ts";
+import { PROFESSIONAL_FAMILIES, professionalVerdict, type DomainFamily } from "./professional.ts";
 import type { ConstitutionCheck, ConstitutionGatePort, ModelCatalogPort, PublicationAuthorityPort, PublicationProof, PublicationRequest, RegistryClock, ScopeResolver } from "./ports.ts";
 import { loadVersion, type LoadedVersion } from "./reader.ts";
 import { anchorRows, chainRows, inRegistryTx, insertAcceptedSuite, insertTransition, latestDossierRow, lockExpert, type EvalRow } from "./store.ts";
 import { acceptedSuiteEnvelope, type AcceptedSuite, type TaskContentRow } from "./suite-chain.ts";
 import { actorMetaOf, assertTenantId, type ActorInput } from "./validate.ts";
-import { Denial, runWrite, versionPayload, type Denied } from "./write-common.ts";
+import { Denial, runWrite, versionPayload, writeAnchoredAudit, type Denied } from "./write-common.ts";
 
 /**
  * WP-EX0b del b (punkt 7, D-Q7 a): den ENE publiseringsveien. ALLTID en enhetssignert v2-godkjenning (også for eieren og uavhengig av api/worker sine innstillinger). Rekkefølgen er FAST og fail-closed, hver nekt har egen kode og revisjon:
@@ -53,6 +53,10 @@ export interface PublicationPlan {
   readonly risk_class: string;
   readonly domain: string;
   readonly family: DomainFamily | null;
+  /** Jus, skatt eller medisin: fagpersonkravet (LB6) gjelder når pakkens forfatter har erklært risikoklasse `high`. */
+  readonly professional_family: boolean;
+  /** Tilbakekalte versjoner av samme ekspert som er NYERE enn denne (tom: ingen). Publisering gir da en eldre versjon plassen: et varsel, aldri en sperre. */
+  readonly newer_recalled: readonly string[];
   readonly dossier_digest: string;
   readonly constitution_version: number;
   readonly constitution_digest: string;
@@ -85,6 +89,18 @@ interface Checked {
 }
 
 const chainKey = (chain: readonly AcceptedSuite[]): string => JSON.stringify([...chain].map((c) => [c.suite_id, c.suite_version, c.suite_digest, c.task_content_digest]).sort());
+
+/** Tilbakekalte versjoner av SAMME ekspert (rader og ankre) som er registrert ETTER `versionId`, eller uten registreringsrad lenger (ukjent rekkefølge varsles også). Sortert. */
+export function newerRecalledVersions(chain: ReadonlyArray<{ readonly seq: string; readonly kind: string; readonly version_id: string }>, anchored: ReadonlySet<string>, versionId: string): string[] {
+  const registeredAt = new Map<string, number>();
+  const recalled = new Set<string>(anchored);
+  for (const t of chain) {
+    if (t.kind === "registered" && !registeredAt.has(t.version_id)) registeredAt.set(t.version_id, Number(t.seq));
+    if (t.kind === "recalled") recalled.add(t.version_id);
+  }
+  const own = registeredAt.get(versionId) ?? 0;
+  return [...recalled].filter((id) => id !== versionId && (registeredAt.get(id) ?? Number.POSITIVE_INFINITY) > own).sort();
+}
 
 /** (i): konstitusjonen verifiseres nå; en port som kaster er et nekt, aldri «ukjent». */
 async function freshConstitution(port: ConstitutionGatePort): Promise<Extract<ConstitutionCheck, { ok: true }>> {
@@ -177,7 +193,12 @@ async function checkPublishable(deps: PublishDeps, request: PreparePublicationRe
   return {
     loaded,
     publication,
-    plan: { expert_id: row.expert_id, version_id: row.version_id, target_scope: target, risk_class: row.risk_class, domain: pack.expert.domain, family: professional.family, dossier_digest: publication.dossier_digest, constitution_version: constitution.version, constitution_digest: constitution.digest },
+    plan: {
+      expert_id: row.expert_id, version_id: row.version_id, target_scope: target, risk_class: row.risk_class, domain: pack.expert.domain, family: professional.family,
+      professional_family: professional.family !== null && PROFESSIONAL_FAMILIES.includes(professional.family),
+      newer_recalled: newerRecalledVersions(loaded.chain, loaded.anchor_recalled, row.version_id),
+      dossier_digest: publication.dossier_digest, constitution_version: constitution.version, constitution_digest: constitution.digest
+    },
     dossier: evaluated.dossier,
     task_content,
     chain_key: chainKey(evidence.chain)
@@ -201,7 +222,7 @@ async function authorize(deps: PublishDeps, publication: PublicationRequest, app
 }
 
 /** (vii): alt under ekspertlåsen i én transaksjon; tilstanden, det nyeste dossieret og kjeden sjekkes PÅ NYTT. */
-async function write(deps: PublishDeps, request: PublishRequest, checked: Checked, proof: PublicationProof): Promise<string> {
+async function write(deps: PublishDeps, request: PublishRequest, checked: Checked, proof: PublicationProof): Promise<{ seq: string; newer_recalled: string[] }> {
   const meta = actorMetaOf(request);
   const { row } = checked.loaded;
   return inRegistryTx(deps.pool, request.tenant_id, [row.memory_space_id], async (client) => {
@@ -235,7 +256,8 @@ async function write(deps: PublishDeps, request: PublishRequest, checked: Checke
         suite_id: suite.definition.suite_id, suite_version: suite.definition.suite_version, suite_digest: link.suite_digest, task_content_digest: link.task_content_digest, idempotency_key: `suite:${id}`, meta
       });
     }
-    await writeAudit(
+    const newer = newerRecalledVersions(chain, anchors.recalled, row.version_id);
+    const anchored = await writeAnchoredAudit(
       client,
       { tenant_id: request.tenant_id, person_id: request.person_id },
       {
@@ -244,15 +266,19 @@ async function write(deps: PublishDeps, request: PublishRequest, checked: Checke
         tool_id: "expertise",
         action: "publish_version",
         capability_class: "D",
+        // `subject` (ekspert-id-en) står i et EGET objekt, så skanneren ikke limer den sammen med de andre feltene
         payload: {
-          expert_id: row.expert_id, version_id: row.version_id, seq: transition.seq, entry_hash: transition.entry_hash, genesis_hash: chain[0]?.entry_hash ?? transition.entry_hash,
+          subject: { expert_id: row.expert_id }, version_id: row.version_id, older_than_recalled: newer.length > 0, newer_recalled: newer.slice(0, 20),
           target_scope: checked.publication.target_scope, risk_class: row.risk_class, dossier_digest: checked.publication.dossier_digest, constitution_version: checked.publication.constitution_version,
           constitution_digest: checked.publication.constitution_digest, policy_version: proof.policy_version, request_digest: proof.request_digest, approver_device_id: proof.approver_device_id
         },
         ...(meta.task_id === null ? {} : { task_id: meta.task_id })
-      }
+      },
+      anchorRecord({ expert_id: row.expert_id, version_id: row.version_id, seq: transition.seq, entry_hash: transition.entry_hash, genesis_hash: chain[0]?.entry_hash ?? transition.entry_hash })
     );
-    return transition.seq;
+    // et sjekkpunkt som ikke kan leses tilbake gir ingen publisering: alt rulles tilbake (godkjenningen er forbrukt og meldes som brent)
+    if (!anchored) throw new Denial("anchor_unverified");
+    return { seq: transition.seq, newer_recalled: newer };
   });
 }
 
@@ -277,8 +303,8 @@ export async function publishVersion(deps: PublishDeps, request: PublishRequest)
     if (device !== null && !DEVICE_ON_ROW.test(device)) throw new Denial("approval_nonce_unsupported", "device");
     const proof = await authorize(deps, checked.publication, request.approval);
     consumed = true;
-    const seq = await write(deps, request, checked, proof);
-    return { ok: true, outcome: "published", plan: checked.plan, seq };
+    const written = await write(deps, request, checked, proof);
+    return { ok: true, outcome: "published", plan: { ...checked.plan, newer_recalled: written.newer_recalled }, seq: written.seq };
   }).then(async (result) => {
     if (!result.ok && consumed) await recordBurnedApproval(deps, request, result.code);
     return result;
