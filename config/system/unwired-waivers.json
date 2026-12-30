@@ -1,0 +1,196 @@
+{
+  "schema_version": "1.0.0",
+  "description": "WP-CRIT1 AC1: produksjonsfiler og programkomponenter som er bygget uten å være koblet inn i en kjørende sammensetning. Hver rad har begrunnelse, eier-WP og utløpsdato; antall og fingeravtrykk er pinnet i unwired.guard.test.ts. Se docs/runbooks/WPCRIT1_CONNECTION_GUARDS.md.",
+  "waivers": [
+    { "id": "context-engine", "kind": "unwired", "reason": "Den personlige kontekstmotoren og avledningene brukes ikke av noen rute, verktøy eller jobb; tabellen for kontekstobservasjoner verken skrives eller leses i drift.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31", "files": [
+      "modules/context/src/derive.ts",
+      "modules/context/src/service.ts",
+      "modules/context/src/types.ts"
+    ] },
+    { "id": "memory-export", "kind": "unwired", "reason": "Den menneskelesbare minneeksporten (MEMORY_ARCHITECTURE §8) er ikke koblet til noen rute, jobb eller kommando.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31", "files": [
+      "modules/memory/src/export.ts"
+    ] },
+    { "id": "anomaly-detectors", "kind": "unwired", "reason": "Detektorene for kostnadstopp og stillestående jobb er bygget og testet, men ingen kilde i drift kaller dem.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31", "files": [
+      "modules/situations/src/anomaly-detectors.ts"
+    ] },
+    { "id": "capability-registry", "kind": "unwired", "reason": "Registeret over lærte evner er bygget (del a), men ingen tjeneste eller gateway-hook bruker det; kobling venter på neste del.", "owner_wp": "WP-EV18b", "expires": "2027-06-30", "files": [
+      "modules/capability-registry/src/drift.ts",
+      "modules/capability-registry/src/errors.ts",
+      "modules/capability-registry/src/index.ts",
+      "modules/capability-registry/src/json.ts",
+      "modules/capability-registry/src/lifecycle.ts",
+      "modules/capability-registry/src/ports.ts",
+      "modules/capability-registry/src/reader.ts",
+      "modules/capability-registry/src/risk.ts",
+      "modules/capability-registry/src/service.ts",
+      "modules/capability-registry/src/skill.ts",
+      "modules/capability-registry/src/store.ts",
+      "modules/capability-registry/src/writer.ts",
+      "packages/contracts/src/capability-registry.ts"
+    ] },
+    { "id": "commitments", "kind": "unwired", "reason": "Forpliktelseskjernen (skjema, tilstandsmaskin, lesemodeller) er bygget uten kildeadaptere, ruter eller jobber.", "owner_wp": "WP-JX3a", "expires": "2027-06-30", "files": [
+      "modules/commitments/src/contract.ts",
+      "modules/commitments/src/index.ts",
+      "modules/commitments/src/machine.ts",
+      "modules/commitments/src/ports.ts",
+      "modules/commitments/src/service.ts",
+      "modules/commitments/src/store.ts"
+    ] },
+    { "id": "event-envelope-outbox", "kind": "unwired", "reason": "Hendelseskonvolutt v2 og utboks er bygget, men ingen produsent eller konsument er koblet i drift.", "owner_wp": "WP-DX1b", "expires": "2027-06-30", "files": [
+      "modules/core/src/services/event-outbox.ts",
+      "packages/contracts/src/event-v2.ts"
+    ] },
+    { "id": "ci-contracts", "kind": "unwired", "reason": "Kontraktene for læringslaget (fasevakt og oppgavefamilier) er rene data uten kjørende bruker før projektoren bygges.", "owner_wp": "WP-CI1a", "expires": "2027-06-30", "files": [
+      "packages/contracts/src/learning-phases.ts",
+      "packages/contracts/src/task-family.ts"
+    ] },
+    { "id": "expertise-core", "kind": "unwired", "reason": "Deler av ekspertisekjernen (nøkler, lag, gjenkalling, finansiering, evalport) har ingen kjørende bruker.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30", "files": [
+      "modules/expertise/src/cache-key.ts",
+      "modules/expertise/src/dependency-contract.ts",
+      "modules/expertise/src/eval-gate.ts",
+      "modules/expertise/src/funding.ts",
+      "modules/expertise/src/layers.ts",
+      "modules/expertise/src/recall.ts",
+      "modules/expertise/src/scope-rights-suite.ts",
+      "modules/expertise/src/tool-requirements.ts"
+    ] },
+    { "id": "ai-collaboration", "kind": "unwired", "reason": "Flermodell-samarbeidet (ulike delopppgaver til ulike modeller) har ingen kaller i drift.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30", "files": [
+      "modules/model-gateway/src/collaboration.ts"
+    ] },
+    { "id": "specialist-delegation", "kind": "unwired", "reason": "Verktøyet for spesialistdelegering ble fjernet fra samtaleflaten ved inneslutningen; kontrollsenteret viser det som ikke koblet.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30", "files": [
+      "modules/model-gateway/src/specialist-delegation.ts"
+    ] },
+    { "id": "outcome-ledger-export", "kind": "unwired", "reason": "Eierens eksport av utfallslageret finnes som funksjon, men HTTP-ruten for den er utsatt.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30", "files": [
+      "modules/outcome-ledger/src/export.ts"
+    ] },
+    { "id": "confidence-gate", "kind": "unwired", "reason": "Metrikkbasert tillitsport er bygget, men brukes ikke av noen beslutningsvei.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30", "files": [
+      "modules/executive/src/self-model/confidence-gate.ts"
+    ] },
+    { "id": "watchdog-backup-service", "kind": "unwired", "reason": "App-nivå backup/restore-tjenesten brukes ikke i drift; driften bruker skriptene under ops/backup.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30", "files": [
+      "modules/watchdog/src/backup.ts"
+    ] },
+    { "id": "tool-gateway-test-registers", "kind": "unwired", "reason": "Dekningsregistre som bare leses av vakttester (klasse C, eksterne tekstfelt, gjennomgåtte lesinger, personlig status); ingen kjørende kode bruker dem.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "modules/tool-gateway/src/class-c-coverage.ts",
+      "modules/tool-gateway/src/external-text-fields.ts",
+      "modules/tool-gateway/src/personal/status.ts",
+      "modules/tool-gateway/src/reviewed-internal-reads.ts"
+    ] },
+    { "id": "empire-core", "kind": "unwired", "reason": "Empire-kjernen (grants, epoker, aggregatcache) er bygget bak kontrakter uten noen kjørende sammensetning.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "modules/empire/src/aggregate-cache.ts",
+      "modules/empire/src/epoch-book.ts",
+      "modules/empire/src/epochs.ts",
+      "modules/empire/src/grant.ts",
+      "modules/empire/src/identifiers.ts",
+      "modules/empire/src/index.ts",
+      "modules/empire/src/instant.ts",
+      "modules/empire/src/metrics.ts",
+      "modules/empire/src/ports.ts",
+      "modules/empire/src/replay-guard.ts",
+      "modules/empire/src/tier-change.ts",
+      "modules/empire/src/tiers.ts",
+      "modules/empire/src/verify-grant.ts"
+    ] },
+    { "id": "object-ports", "kind": "unwired", "reason": "Porter for et fremtidig objektlager og plattformhvelv: kontrakten finnes, ingen produksjonsvei bruker kjøretidsdelen (valg av lager er en egen eierbeslutning).", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "modules/core/src/isolation/object-claims.ts",
+      "modules/core/src/isolation/object-key-policy.ts",
+      "modules/core/src/platform-secrets/provider-port.ts"
+    ] },
+    { "id": "policy-memory-stores", "kind": "unwired", "reason": "Minneimplementasjonene av enhetsregister og nonce-lager brukes bare av tester; driften bruker databaselagrene i core.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "modules/policy/src/device-registry.ts",
+      "modules/policy/src/nonce-store.ts"
+    ] },
+    { "id": "voice-acceptance-tools", "kind": "unwired", "reason": "Hjelpere for akseptanse og latensmåling av talekjeden; brukes bare av live-skript og tester.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "apps/voice-gateway/src/acceptance.ts",
+      "apps/voice-gateway/src/benchmark.ts"
+    ] },
+    { "id": "model-eval-tools", "kind": "unwired", "reason": "Logikk bak eierens modellmåling og mesh-røyktest; brukes bare av live-skript og tester.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "modules/model-gateway/src/bakeoff.ts",
+      "modules/model-gateway/src/mesh-smoke.ts"
+    ] },
+    { "id": "coding-agent-eval", "kind": "unwired", "reason": "Evaluering av kodeagenten: brukes bare av live-skriptet og tester.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "modules/tasks/src/coding-agent-eval.ts",
+      "modules/tasks/src/eval-fixture-repo.ts"
+    ] },
+    { "id": "process-sandbox", "kind": "unwired", "reason": "Sandkasse-kjørerne er erstattet av jobbcontaineren i drift; brukes bare av tester og et live-skript.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "modules/tasks/src/sandbox.ts"
+    ] },
+    { "id": "github-sandbox-guard", "kind": "unwired", "reason": "Vern for live- og akseptanseskript mot produksjonsrepoer; brukes ikke av noen kjørende prosess.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "modules/tool-gateway/src/github-sandbox-guard.ts"
+    ] },
+    { "id": "audit-evidence-helpers", "kind": "unwired", "reason": "Hjelpere for live-skript som leser revisjonsrader for én kjøring; ingen kjørende bruker.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "modules/owner-controls/src/audit-evidence.ts"
+    ] },
+    { "id": "location-schemas", "kind": "unwired", "reason": "Inndataskjemaene for lokasjon har ingen kjørende bruker; kun typene importeres.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "modules/location/src/types.ts"
+    ] },
+    { "id": "mobility-contract", "kind": "unwired", "reason": "Leverandørnøytral kontrakt for mobilitet uten valgt leverandør; kun typer og en fake.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "packages/contracts/src/mobility.ts"
+    ] },
+    { "id": "self-modification-frozen", "kind": "frozen", "reason": "Selvendring er frosset (D-397): ingen produksjonsvei får konstruere eller registrere disse.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "modules/self-modification/src/budget-lock.ts",
+      "modules/self-modification/src/evolution/diff-paths.ts",
+      "modules/self-modification/src/evolution/expression-state.ts",
+      "modules/self-modification/src/evolution/migration-gate.ts",
+      "modules/self-modification/src/evolution/personality.ts",
+      "modules/self-modification/src/evolution/proposal.ts",
+      "modules/self-modification/src/evolution/status-block.ts",
+      "modules/self-modification/src/evolution/supply-chain.ts",
+      "modules/self-modification/src/github-client.ts",
+      "modules/self-modification/src/service.ts",
+      "modules/self-modification/src/transport.ts"
+    ] },
+    { "id": "connector-manifest-tooling", "kind": "tooling", "reason": "Connector-manifestvakten og -rapporten: CI-verktøy og tester, ingen kjørende prosess leser manifestene.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "modules/connector-sdk/src/builders.ts",
+      "modules/connector-sdk/src/catalogue.ts",
+      "modules/connector-sdk/src/derive.ts",
+      "modules/connector-sdk/src/guard.ts",
+      "modules/connector-sdk/src/manifest.ts",
+      "modules/connector-sdk/src/manifests/cloudflare.ts",
+      "modules/connector-sdk/src/manifests/github.ts",
+      "modules/connector-sdk/src/manifests/index.ts",
+      "modules/connector-sdk/src/manifests/skeleton-frozen.ts",
+      "modules/connector-sdk/src/manifests/stripe.ts",
+      "modules/connector-sdk/src/production-definitions.ts",
+      "modules/connector-sdk/src/validate.ts"
+    ] },
+    { "id": "program-index-tooling", "kind": "tooling", "reason": "Programindeks og porter (PG): verktøy for CI og leder, ikke del av noen kjørende prosess.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
+      "packages/contracts/src/program/baseline-origin.ts",
+      "packages/contracts/src/program/baseline.ts",
+      "packages/contracts/src/program/evidence-header.ts",
+      "packages/contracts/src/program/file-lock.ts",
+      "packages/contracts/src/program/findings.ts",
+      "packages/contracts/src/program/fingerprint-tool.ts",
+      "packages/contracts/src/program/frozen-rules.ts",
+      "packages/contracts/src/program/fs-loader.ts",
+      "packages/contracts/src/program/gate-events.ts",
+      "packages/contracts/src/program/gate-recorder.ts",
+      "packages/contracts/src/program/gates.ts",
+      "packages/contracts/src/program/hash.ts",
+      "packages/contracts/src/program/ids.ts",
+      "packages/contracts/src/program/index-builder.ts",
+      "packages/contracts/src/program/mode.ts",
+      "packages/contracts/src/program/run.ts",
+      "packages/contracts/src/program/scan.ts",
+      "packages/contracts/src/program/schema.ts",
+      "packages/contracts/src/program/semver.ts",
+      "packages/contracts/src/program/sql-schema.ts"
+    ] }
+  ],
+  "components": [
+    { "id": "ci.contracts", "reason": "Kontraktene for læringslaget er bygget uten kobling (dormant data).", "owner_wp": "WP-CI1a", "expires": "2027-06-30" },
+    { "id": "client.mobile", "reason": "Swift-klienten har ikke bygg eller utrulling i dette repoet; ingen importgraf kan bevise at den er koblet.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
+    { "id": "core.erasure", "reason": "Programindeksen fører slettetjenesten som ikke koblet, men den kobles i main.ts bak flagg: indeksen er foreldet og må oppdateres.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31" },
+    { "id": "core.event-transport", "reason": "Hendelseskonvolutt v2 og utboks har ingen produsenter eller konsumenter i drift.", "owner_wp": "WP-DX1b", "expires": "2027-06-30" },
+    { "id": "dx.correlation", "reason": "Typene og hjelperne importeres, men ingen kallsted stempler korrelasjon (trace/span) ennå.", "owner_wp": "WP-DX1b", "expires": "2027-06-30" },
+    { "id": "dx.error-codes", "reason": "Katalogen importeres av kontraktene, men ingen kjørende kodevei bruker kodene ennå.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
+    { "id": "ev.capability-registry", "reason": "Registeret over lærte evner er bygget, men ikke koblet til gateway eller tjeneste.", "owner_wp": "WP-EV18b", "expires": "2027-06-30" },
+    { "id": "ex.expertise-core", "reason": "Ekspertisekjernen er bare delvis nådd (via ekspertregisteret); lag, gjenkalling, finansiering og evalport har ingen kjørende bruker.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30" },
+    { "id": "jx.commitments", "reason": "Forpliktelseskjernen er bygget uten kildeadaptere, ruter eller jobber.", "owner_wp": "WP-JX3a", "expires": "2027-06-30" },
+    { "id": "jx.continuity-audit", "reason": "Kontinuitetsmatrisen er verktøy og datafiler uten kjørende produksjonsflate.", "owner_wp": "WP-JX8", "expires": "2027-12-31" },
+    { "id": "jx.crm-calls", "reason": "CRM-inventar og importport er operatørverktøy; samtaledelen er ikke bygget.", "owner_wp": "WP-JX4b", "expires": "2027-12-31" },
+    { "id": "mc.empire-core", "reason": "Empire-kjernen er bygget uten kjørende sammensetning.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
+    { "id": "program.canonical-index", "reason": "Programindeksen er CI-verktøy og data, ikke en kjørende flate.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
+    { "id": "program.operational-gates", "reason": "Porter og evidensverktøy er CI-/leder-verktøy, ikke en kjørende flate.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
+    { "id": "sys.flows", "reason": "Systemharnessen er en ren testpakke; den skal ikke kobles inn i drift.", "owner_wp": "WP-SYS1b", "expires": "2027-12-31" }
+  ]
+}
