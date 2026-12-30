@@ -145,6 +145,16 @@ describe(`${flow.id} eier-flatene Syn og Uavklarte utførelser i ekte Chromium (
     for (const problem of earlyProblems) expect(problem).toMatch(/^console\.error@\/(session\/authorize|devices\/challenge): Failed to load resource: the server responded with a status of 403 \(Forbidden\)$/);
   });
 
+  flow.step("tverrpakke: de eksisterende sidene og /control/centers svarer som før i samme oppsett (flaggene PÅ)", async () => {
+    for (const path of ["/", "/chat", "/dashboard", "/control", "/voice"]) {
+      const res = await fetch(`${api.baseUrl}${path}`);
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get("content-security-policy") ?? "", path).toMatch(/script-src 'nonce-/);
+    }
+    const centers = await ownerScript.post("/control/centers", { grant_token: await ownerScript.authorize() });
+    expect(centers.status, centers.text).toBe(200);
+  });
+
   flow.step("registrer -> endre (kun det endrede feltet) -> be om bilde (klasse C, kan ikke angres, ny nøkkel, ventende rad)", async () => {
     cameraA = await registerCamera("Telefon i gangen", "iphone-ui05-a");
 

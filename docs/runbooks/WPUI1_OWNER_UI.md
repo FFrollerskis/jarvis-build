@@ -1,4 +1,4 @@
-# WP-UI1 (økt UI1a): eier-flaten og flaten «Situasjoner» (runbook)
+# WP-UI1 (øktene UI1a og UI1b): eier-flaten med «Situasjoner», «Syn» og «Uavklarte utførelser» (runbook)
 
 **Status: `DORMANT` og `NOT VERIFIED`.** Flaten er AV som standard (`JARVIS_OWNER_UI` slår KUN på ved den eksakte verdien `on`, og først etter `JARVIS_STEPUP_CHANNEL_BINDING=enforce`); med flaggene AV er `GET /owner` og `POST /owner/surfaces` byte-identiske med en ukjent rute (404). Alt er bevist i byggemiljøet (embedded Postgres, fake-DOM og en ekte Chromium lokalt), ingenting er kjørt på eierens NAS eller mot eierens enheter.
 Ordforråd (kun disse brukes): `WIRED`, `DORMANT`, `BUILT_UNWIRED`, `PARTIAL`, `DEFERRED`, `BLOCKED_EXTERNAL`, `NOT_BUILT`, `NOT VERIFIED`. Migrasjon: **ingen**. Ny avhengighet: **ingen**. `CORE_DEPENDENCY_DECISION_REQUIRED=false` (ingen leverandør; flaten er en klient mot Jarvis' egne ruter, D-64 uberørt).
@@ -88,12 +88,12 @@ Målt med kill switch PÅ og med kill switch som ikke kan leses (`apps/api/test/
 
 ## 8. `DEFERRED` / `PARTIAL` / `NOT VERIFIED`
 
-- `DEFERRED` (UI1b og senere, ikke i UI1a): flatene for øvrige domener (MC11, EV22, EX8, JX2a og resten av del C), lenke INN til `/owner` fra HUD og `/control`, preview-/readback-visning for klasse D (det finnes ingen klasse D-handling i `situations`).
+- `DEFERRED` (UI1c og senere; UI1b har bygget «Syn» og «Uavklarte utførelser», §11): flatene for øvrige domener (MC11, EV22, EX8, JX2a og resten av del C), lenke INN til `/owner` fra HUD og `/control`, preview-/readback-visning for klasse D-handlinger som har forhåndsvisning hos en leverandør (UI1b sine klasse D-handlinger har ingen: fjerning viser raden, avgjørelsen viser raden).
 - `PARTIAL`: rom utenom `personal` krever `memory_spaces`-rader som ingen kode oppretter i dag (§2 og §4 trinn 5). Situasjonsrutene tar ingen `idempotency_key`; mekanismen (ny nøkkel per eierhandling, aldri gjenbrukt, aldri automatisk nytt forsøk) er bygget i siden og testet mot en syntetisk katalog. En nettleser kan i tillegg sende et POST på nytt av seg selv (f.eks. når en gjenbrukt forbindelse lukkes uten svar), så uten nøkkel kan én skriving registreres mer enn én gang.
 - `PARTIAL` (vaskens kjente grenser): for å finne en hemmelighet delt av CR, CRLF, U+0085, U+2028 eller U+2029 settes linjene også sammen uten skille og med noen linjeskilletegn beholdt, og da kan vanlig tekst skjules for mye (den trygge siden), f.eks. en CRLF-kolonne med tall, to lange heks-id-er på hver sin linje eller en adresse med port fulgt av en e-postadresse på neste linje. Omvendt kan en delt hemmelighet fortsatt vises: (a) med et ord eller tall rett før eller etter, når ingen av søkene både føyer delene sammen og beholder skillet mot ordet (f.eks. en heks-streng delt av CR, med ordet etter U+2028), fordi mønsteret krever ordgrense; (b) klistret rett inntil et annet, også delt, token uten skille, når bare en vask av den helt sammensatte teksten ville gitt ordgrensen (f.eks. en heks-streng delt av CR rett foran en nøkkel delt av U+2029).
 - `PARTIAL`: registreringskallet (`/devices/register`) har ingen egen frist; det startes bare av eieren (skjemaet eller billetten i adressen) og gjentas ikke av seg selv.
 - `DEFERRED` (krav til UI1c-UI1e): svaret fra en skriving merkes ikke som ubetrodd i meldingen. UI1a har ingen ekstern tekst i skrivesvar (svarene er eierens egne verdier og flagg), så det er ingen gap i dag. Før en flate tar i bruk en skrivehandling som kan bære ekstern tekst i svaret, SKAL siden merke den som ubetrodd (samme `output_trust`-merking som lesinger).
-- Rutedekning (L11) er bygget og kjører i vaktsuiten (§10); `DEFERRED` er 86 oppføringer (85 ruter og én rutefamilie) som UI1b-UI1h og MC11 tar ned, tre av dem (`/brief`, `/tasks/submit`, `/finance/actions`) uten eier-økt (`UNASSIGNED`, se rapporten).
+- Rutedekning (L11) er bygget og kjører i vaktsuiten (§10); `DEFERRED` er 75 oppføringer (74 ruter og én rutefamilie) etter UI1b, som UI1c-UI1h og MC11 tar ned, fire av dem uten eier-økt (`UNASSIGNED`).
 - `NOT VERIFIED`: alt mot en ekte NAS, en ekte enhet og en ekte brukers nettleser; real-Chromium-testen kjører lokalt i byggemiljøet (ikke i CI uten Chromium); innrulling av en `web_browser`-enhet med en ekte billett; at `enforce` er rullet ut etter WPS1-runbooken; at situasjonskildene (HA, kamera, helse, hendelser) leverer ekte data.
 - Sikkerhetsmodell: siden bærer grantet kun i minnet (aldri `localStorage`/`sessionStorage`), fornyer det ved utløp, og viser `step_up_required` med innrullingsveiledning i stedet for å prøve en annen vei. Alt tekstinnhold fra svar settes med `textContent`, avkortes, og merkes «ubetrodd» der svaret sier det; ingenting tolkes som HTML, lenke eller instruks. Usynlige tegn fjernes; linjeskilletegn (CR, CRLF, U+0085, U+2028, U+2029) vises som vanlige linjeskift, og et token-lignende treff på tvers av dem skjules i sin helhet (grensene står over).
 
@@ -128,4 +128,75 @@ Vakten `owner-ui-route-coverage.guard.test.ts` (kjører i guard-suiten og bruker
 
 Slik legger en flate-økt til sin flate: legg rutene i `OWNER_UI_ENDPOINTS` (kontrakten) og i `ENDPOINT_ALLOWLIST` i siden, flytt radene fra `deferred` til `owner_ui` (med `surface`, uten `session` og `reason`), og SENK `DEFERRED_MAX` i vakten med nøyaktig det antallet; `owner.html`, `contract.ts` og dekningsfilen er kun-tillegg mellom øktene.
 
+Etter UI1b (målt mot dekningsfilen): 143 ruter og 1 rutefamilie, `owner_ui` 26, `client` 24, `webhook` 9, `edge_agent` 3, `idp` 2, `dev` 5 og `deferred` 75 (74 ruter og familien): UI1c 4, UI1d 2, UI1e 7, UI1f 26, UI1g 1, UI1h 23, MC11 8 og `UNASSIGNED` 4 (`DEFERRED_MAX` 87 -> 75).
+
 Tall ved UI1a: 141 ruter og 1 rutefamilie. Før UI1a fantes ingen dekningsfil (0 av 141 klassifisert). Nå: `owner_ui` 14 (de 12 situasjonsrutene, siden `GET /owner` og katalogen), `client` 23, `webhook` 9, `edge_agent` 3, `idp` 2, `dev` 5 og `deferred` 86 (85 ruter og familien): UI1b 12, UI1c 4, UI1d 2, UI1e 7, UI1f 26, UI1g 1, UI1h 23, MC11 8 og `UNASSIGNED` 3 (`/brief`, `/tasks/submit`, `/finance/actions`: ingen økt eier dem ennå).
+
+## 11. UI1b: flatene «Syn» (`/owner#vision`) og «Uavklarte utførelser» (`/owner#ledger`)
+
+**Status `DORMANT` og `NOT VERIFIED`.** Samme flagg, samme side, samme grant- og eierport som §1-§9: flatene er AV til `JARVIS_OWNER_UI=on`, `enforce` er satt og flate-id-en står i `JARVIS_OWNER_UI_SURFACES`. Ingen migrasjon, ingen ny avhengighet, ingen ny rute, ingen ny skrivevei: hver knapp kaller en rute som fantes fra før (`/vision/*`, `/tool-ledger/*`). `CORE_DEPENDENCY_DECISION_REQUIRED=false`.
+
+### 11.1 Aktivering
+
+1. Fullfør §4 trinn 1 (`enforce` FØRST, deretter `JARVIS_OWNER_UI=on`).
+2. «Syn» krever at visjonsrutene er montert (`JARVIS_VISION_ENABLED=on`, `docs/runbooks/WPG3_VISION.md`); uten dem meldes flaten `inactive` (`domain_disabled`). Status- og oppbevaringsblokkene vises bare når tjenesten finnes. «Uavklarte utførelser» har ingen egen forutsetning: ledger-rutene monteres alltid (flagget `JARVIS_TOOL_LEDGER_RECONCILE` styrer bare det automatiske utløpssveipet, ikke rutene).
+3. Sett `JARVIS_OWNER_UI_SURFACES=situations,vision,ledger` (eller et utvalg) og start på nytt. Oppstartsloggen `owner_ui` viser flatene. Nettleseren innrulleres som i §4 trinn 6.
+4. «Syn» velger rommet `home` som standard (kameraer hører normalt hjemme): opprett raden for `home` som i §4 trinn 5, ellers avviser `/session/authorize` rommet. «Uavklarte utførelser» er ikke rombundet (grantet for `personal` brukes).
+
+### 11.2 Rute til flate
+
+Klasse, step-up og nødbrems-virkning er AVLEDET (rutetabellene, nødbremse-registeret og runbook-klassene i WPG3 §4) og låst av tester. Ingen enhetsrute (`/vision/capture/pending`, `/vision/capture/upload`) er en eierflate.
+
+| Rute (alle `POST`) | Flate / seksjon | Type | Klasse | Step-up | Bekreftelse før trykk | Angres | Kill switch |
+|---|---|---|---|---|---|---|---|
+| `/vision/status` | Syn / Status | les | A | nei | ingen | (lesing) | `read` |
+| `/vision/cameras/list` | Syn / Kameraer | les (kun metadata, aldri bilder) | A | nei | ingen | (lesing) | `read` |
+| `/vision/cameras/register` | Syn / Kameraer | skriv | B | ja | dialog | `cameras/remove` | `config` |
+| `/vision/cameras/update` | Syn / Kameraer (radskjema) | skriv, kun endrede felt | B | ja | dialog | sett forrige verdier tilbake | `config` |
+| `/vision/cameras/remove` | Syn / Kameraer (radknapp) | skriv, destruktiv | D | ja | TYPET (kamera-id) | kan IKKE angres (bilder slettes; historikk beholdes til egen oppbevaringstid) | `stop` |
+| `/vision/capture/request` | Syn / Kameraer (kun iPhone) | skriv, ny nøkkel per trykk | C | ja | dialog | kan IKKE angres (ingen avbryt-rute; utløper selv) | `effect` |
+| `/vision/last-seen` | Syn / Sist sett | les (ubetrodd modelltekst) | A | nei | ingen | (lesing) | `read` |
+| `/vision/inventory` | Syn / Inventar | les (ubetrodde etiketter) | A | nei | ingen | (lesing) | `read` |
+| `/vision/retention/get` | Syn / Oppbevaring | les | A | nei | ingen | (lesing) | `read` |
+| `/vision/retention/set` | Syn / Oppbevaring | skriv | B | ja | dialog; ved KORTERE vindu svarer serveren 409 og krever skrevet rom (ny eierhandling) | sett vinduet tilbake (utløpte data kommer ikke tilbake) | `config` |
+| `/tool-ledger/queue` | Uavklarte utførelser | les (ubetrodd leverandørreferanse) | A | nei | ingen | (lesing) | `read` |
+| `/tool-ledger/resolve` | Uavklarte utførelser (radskjema) | skriv, destruktiv, radens egen nøkkel | D | ja (serveren krever signert økt for klasse C, D og ukjent verktøy; B med eierport) | avkrysning «sjekket hos leverandøren» (aldri forhåndsutfylt) og TYPET «verktøy.handling» | kan IKKE angres | `config` |
+
+Regler siden holder: idempotensnøkkelen lages på nytt for hver eierhandling (opptak) og gjenbrukes aldri, unntatt ledger-avgjørelsen der `idempotency_key` er radens egen nøkkel og sendes ordrett; under nødbrems skrives handlingens id, men den sendes aldri som bekreftelsesfelt; tapt svar gir «utfall ukjent», handlingen låses og teksten viser til lesingen; tekst fra kameraer, modell og leverandør vises som tekst (aldri lenke, HTML eller forespørsel), merket ubetrodd og avkortet.
+
+### 11.3 Kill switch-tabellen for de nye rutene (målt)
+
+Målt mot ekte `createApiServer`, ekte visjons- og ledgertjenester og embedded Postgres, med bremsen PÅ og uleselig (`apps/api/test/ui1b-owner-ui-killswitch.test.ts`; testen låser tabellen mot registeret):
+
+| Rute | Bremsen PÅ | Bremsen uleselig |
+|---|---|---|
+| lesingene (`status`, `cameras/list`, `last-seen`, `inventory`, `retention/get`, `tool-ledger/queue`) | uberørt | uberørt |
+| `cameras/register`, `cameras/update`, `retention/set`, `tool-ledger/resolve` | ikke stoppet; svaret bærer `kill_switch: "active"` | ikke stoppet; `"unreadable"` |
+| `cameras/remove` | bevisst unntak (reduserer risiko), virker | virker |
+| `capture/request` | STOPPET: `503 effect_blocked` (`kill_switch_active`), ingen rad | STOPPET (`kill_switch_unreadable`), ingen rad |
+
+Siden viser banneret og krever skrevet bekreftelse for HVER skriving under bremsen, med forskjellig tekst: «serveren avviser denne handlingen så lenge bremsen er på» (opptaket) eller «denne handlingen stoppes ikke av den» (resten). En brems slått på et annet sted leses på nytt rett før hver bekreftelse (og ellers ved neste oppfriskning).
+
+### 11.4 Rollback
+
+Fjern `vision`/`ledger` fra `JARVIS_OWNER_UI_SURFACES` (eller slå av flagget) og start på nytt: flatene finnes ikke i katalogen. Ingenting i databasen endres av flatene selv; endringer gjort via dem angres med kolonnen «Angres» i §11.2. Ledger-avgjørelser kan ikke angres.
+
+### 11.5 `DEFERRED` / `PARTIAL` / `NOT VERIFIED`
+
+- `DEFERRED`: «fjern kamera OG historikken» (hendelser, inventar, vektorer) finnes ikke i noen rute og er ikke bygget (hører til UI1g); avbryt av en opptaksforespørsel har ingen rute (`VisionCaptureService.cancel` finnes, men er ikke eksponert); visning av bilder.
+- `PARTIAL`: rom utenom `personal` krever `memory_spaces`-rader som ingen kode oppretter (§2); ledger-raden kan ikke forhåndsvises hos leverandøren (eieren sjekker selv).
+- `NOT VERIFIED`: alt mot NAS, ekte kameraer, ekte iPhone-opptaker, ekte Home Assistant og ekte leverandørutførelser; Chromium-flyten UI-05 kjører lokalt (hoppes over uten binær).
+
+### 11.6 Tester og bevis (UI1b)
+
+| Fil | Tester | Hva den låser |
+|---|---|---|
+| `apps/api/test/ui1b-owner-ui-catalog.test.ts` | 21 | katalog = ruter for hver domenekombinasjon, eierport (ikke-eier, delegat, annen tenant), flagg-AV-paritet, `no-store`, avledning av klasse/step-up/nødbrems/bekreftelsesnivå, step-up håndheves FØR skriving, fail-closed felles avledning |
+| `apps/api/test/ui1b-owner-ui-page.test.ts` | 22 | siden i fake-DOM: tabeller, skjema og dialoger, ny nøkkel per trykk, radens nøkkel, «utfall ukjent», forkorting med 409 og skrevet rom, nødbrems-tekster, åpent radskjema overlever oppfriskning |
+| `apps/api/test/ui1b-owner-ui-adversarial.test.ts` | 17 | ubetrodd innhold er inert (XSS, skjulte tegn, token-former), ondsinnet katalog forkastes (endepunkt utenfor listen, identitetsfelt, annen radnøkkel, senket bekreftelsesnivå), avslag (usignert, feil kanal, utløpt grant) og brems slått på etter lasting |
+| `apps/api/test/ui1b-owner-ui-killswitch.test.ts` | 26 | tabellen i §11.3 mot ekte server og database |
+| `apps/api/test/ui1b-owner-ui-flow.test.ts` | 6 | hele reisen mot ekte server: database- og revisjonsrader, nødbrems, feil identitet/tenant, flagg AV |
+| `modules/system/test/flows/control/ui-05.flow.test.ts` | 10 | samme reise i EKTE Chromium mot ekte `main.ts` (de øvrige sidene og `/control/centers` uendret, kryss-tenant-probe, nødbrems, flagg AV); hoppes over uten Chromium |
+
+Mutasjonskjøring (`/tmp/lead/scratch/mutpg.py`): 39 mutanter over felles avledning, flatebyggere, wiring, flagg, katalogrute, kontrakt, side og dekningsfil, pluss 2 i `main.ts`-koblingen (kjørt med UI-05). Første kjøring drepte 40 av 41; den overlevende (bekreftelsesfeltene sendt også når verdien er handlingens id under nødbrems) var et testhull som fikk en egen test, og er deretter drept.
+
