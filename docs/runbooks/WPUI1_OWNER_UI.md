@@ -160,7 +160,9 @@ Klasse, step-up og nødbrems-virkning er AVLEDET (rutetabellene, nødbremse-regi
 | `/vision/retention/get` | Syn / Oppbevaring | les | A | nei | ingen | (lesing) | `read` |
 | `/vision/retention/set` | Syn / Oppbevaring | skriv | B | ja | dialog; ved KORTERE vindu svarer serveren 409 og krever skrevet rom (ny eierhandling) | sett vinduet tilbake (utløpte data kommer ikke tilbake) | `config` |
 | `/tool-ledger/queue` | Uavklarte utførelser | les (ubetrodd leverandørreferanse) | A | nei | ingen | (lesing) | `read` |
-| `/tool-ledger/resolve` | Uavklarte utførelser (radskjema) | skriv, destruktiv, radens egen nøkkel | D | ja (serveren krever signert økt for klasse C, D og ukjent verktøy; B med eierport) | avkrysning «sjekket hos leverandøren» (aldri forhåndsutfylt) og TYPET «verktøy.handling» | kan IKKE angres | `config` |
+| `/tool-ledger/resolve` | Uavklarte utførelser (radskjema) | skriv, destruktiv, radens egen nøkkel | D | ja (serveren krever signert økt for klasse C, D og ukjent verktøy; B med eierport) | avkrysning «sjekket hos leverandøren» (aldri forhåndsutfylt); dialogen viser ALLE radens kolonner; TYPET «verktøy.handling.nøkkelslutt» (de siste 8 bokstavene/tallene i radens nøkkel) | kan IKKE angres | `config` |
+
+Avbrytes den skrevne dialogen etter serverens 409 (forkortet oppbevaring), sier siden at ingenting er endret (ett kall er sendt og avvist); avbrytes den første dialogen, sier den at ingenting er sendt.
 
 Regler siden holder: idempotensnøkkelen lages på nytt for hver eierhandling (opptak) og gjenbrukes aldri, unntatt ledger-avgjørelsen der `idempotency_key` er radens egen nøkkel og sendes ordrett; under nødbrems skrives handlingens id, men den sendes aldri som bekreftelsesfelt; tapt svar gir «utfall ukjent», handlingen låses og teksten viser til lesingen; tekst fra kameraer, modell og leverandør vises som tekst (aldri lenke, HTML eller forespørsel), merket ubetrodd og avkortet.
 
@@ -192,11 +194,13 @@ Fjern `vision`/`ledger` fra `JARVIS_OWNER_UI_SURFACES` (eller slå av flagget) o
 | Fil | Tester | Hva den låser |
 |---|---|---|
 | `apps/api/test/ui1b-owner-ui-catalog.test.ts` | 21 | katalog = ruter for hver domenekombinasjon, eierport (ikke-eier, delegat, annen tenant), flagg-AV-paritet, `no-store`, avledning av klasse/step-up/nødbrems/bekreftelsesnivå, step-up håndheves FØR skriving, fail-closed felles avledning |
-| `apps/api/test/ui1b-owner-ui-page.test.ts` | 22 | siden i fake-DOM: tabeller, skjema og dialoger, ny nøkkel per trykk, radens nøkkel, «utfall ukjent», forkorting med 409 og skrevet rom, nødbrems-tekster, åpent radskjema overlever oppfriskning |
+| `apps/api/test/ui1b-owner-ui-page.test.ts` | 29 | siden i fake-DOM: tabeller, skjema og dialoger, ny nøkkel per trykk, radens nøkkel, to like rader gir ulike dialoger, «utfall ukjent», forkorting med 409 og skrevet rom, avbrudd før og etter avslaget, avslåtte opptak, nødbrems-tekster, åpent radskjema overlever oppfriskning |
 | `apps/api/test/ui1b-owner-ui-adversarial.test.ts` | 17 | ubetrodd innhold er inert (XSS, skjulte tegn, token-former), ondsinnet katalog forkastes (endepunkt utenfor listen, identitetsfelt, annen radnøkkel, senket bekreftelsesnivå), avslag (usignert, feil kanal, utløpt grant) og brems slått på etter lasting |
 | `apps/api/test/ui1b-owner-ui-killswitch.test.ts` | 26 | tabellen i §11.3 mot ekte server og database |
-| `apps/api/test/ui1b-owner-ui-flow.test.ts` | 6 | hele reisen mot ekte server: database- og revisjonsrader, nødbrems, feil identitet/tenant, flagg AV |
+| `apps/api/test/ui1b-owner-ui-flow.test.ts` | 7 | hele reisen mot ekte server: database- og revisjonsrader, nødbrems, feil identitet/tenant, flagg AV |
 | `modules/system/test/flows/control/ui-05.flow.test.ts` | 10 | samme reise i EKTE Chromium mot ekte `main.ts` (de øvrige sidene og `/control/centers` uendret, kryss-tenant-probe, nødbrems, flagg AV); hoppes over uten Chromium |
+
+Fiksrunde etter uavhengig gjennomgang: fem mutanter mot rettelsene (dialogen, nøkkelslutten, avbruddsmeldingen, `.quoted` i radskjemaet, opptakets feiltekster) er alle fanget.
 
 Mutasjonskjøring (`/tmp/lead/scratch/mutpg.py`): 39 mutanter over felles avledning, flatebyggere, wiring, flagg, katalogrute, kontrakt, side og dekningsfil, pluss 2 i `main.ts`-koblingen (kjørt med UI-05). Første kjøring drepte 40 av 41; den overlevende (bekreftelsesfeltene sendt også når verdien er handlingens id under nødbrems) var et testhull som fikk en egen test, og er deretter drept.
 

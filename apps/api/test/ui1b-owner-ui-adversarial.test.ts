@@ -93,12 +93,16 @@ describe("ubetrodd innhold er data: aldri element, lenke eller forespørsel", ()
     const second = buttonsFor(run.page, "ledger.resolve")[1];
     second?.dispatch("click");
     await run.page.waitFor(() => run.page.document.getElementById("form-ledger-resolve") !== null, "skjema");
+    // Radens verdier i skjemaet er merket ubetrodd (sitert), slik tabellen er.
+    const quoted = run.page.byId("form-ledger-resolve").findAll((el) => el.className === "quoted");
+    expect(quoted).toHaveLength(1);
+    expect(quoted[0]?.textContent).toContain("<img src=x");
     setField(run.page, "ledger.resolve", "resolution", "executed");
     run.page.byId("f-ledger-resolve-provider_checked").checked = true;
     submitForm(run.page, "ledger.resolve");
     await waitDialog(run.page);
     expectInert(run.page);
-    answerDialog(run.page, "ok", "rt_b.mutate");
+    answerDialog(run.page, "ok", "rt_b.mutate.t2script");
     await run.page.waitFor(() => run.server.writes.length === 1, "sendt");
     expect(run.server.writes[0]?.body["idempotency_key"]).toBe(`k-${XSS}`);
     expectOnlyAllowedRequests(run.page);
@@ -181,7 +185,7 @@ describe("avslag fra serveren vises og gjentas aldri av siden", () => {
     run.page.byId("f-ledger-resolve-provider_checked").checked = true;
     submitForm(run.page, "ledger.resolve");
     await waitDialog(run.page);
-    answerDialog(run.page, "ok", "rt_c.mutate");
+    answerDialog(run.page, "ok", "rt_c.mutate.k1");
   }
   const cases: Array<{ name: string; status: number; body: Record<string, unknown>; text: string }> = [
     { name: "usignert økt", status: 403, body: { error: "step_up_required", reason: "step_up_required:signed_device_session" }, text: "krever en signert enhetsøkt" },

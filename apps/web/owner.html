@@ -1127,21 +1127,26 @@
       else resolve({ confirmed: false, typed: null }); // ingen dialogstøtte: fail closed, ingenting sendes
     });
   }
+  // Enden av en radnøkkel (kun bokstaver og tall, så den kan skrives): gjør den skrevne frasen til RADENS egen, ikke bare handlingstypens.
+  function rowKeyTail(rowKey) { return typeof rowKey === "string" ? rowKey.replace(/[^A-Za-z0-9]/g, "").slice(-8) : ""; }
   function typedNameFor(action, values, fromServer, context) {
     if (typeof fromServer === "string" && fromServer.length > 0 && fromServer.length <= 200) return fromServer;
     const field = action.typed_confirm && action.typed_confirm.echo_field;
     if (field && Object.prototype.hasOwnProperty.call(values, field) && (typeof values[field] === "string" || typeof values[field] === "number")) return String(values[field]);
     const columns = action.typed_confirm && action.typed_confirm.echo_row_columns;
+    let name = action.id;
     if (columns && context) {
       const parts = columns.map((c) => context.row[c]);
-      if (parts.every((part) => typeof part === "string" && part.length > 0 && part.length <= 100)) return parts.join(".");
+      if (parts.every((part) => typeof part === "string" && part.length > 0 && part.length <= 100)) name = parts.join(".");
     }
-    return action.id;
+    const tail = context ? rowKeyTail(context.rowKey) : "";
+    return tail === "" ? name : name + "." + tail;
   }
-  // Raden handlingen gjelder, vist i bekreftelsen for det som fjerner noe eller fylles ut fra en rad.
+  // Raden handlingen gjelder, vist i bekreftelsen for det som fjerner noe eller fylles ut fra en rad. En handling på RADENS nøkkel viser ALLE kolonnene (referanse, tidspunkt, nøkkel): to like rader skal aldri gi samme dialog.
   function rowLines(action, context) {
     if (!context || !(action.destructive || (action.row_binding && (action.row_binding.form || action.row_binding.row_key)))) return [];
-    return context.source.result.columns.slice(0, 5).filter((c) => Object.prototype.hasOwnProperty.call(context.row, c.key)).map((c) => c.label_no + ": " + formatCell(context.row[c.key], c.kind));
+    const columns = action.row_binding && action.row_binding.row_key ? context.source.result.columns : context.source.result.columns.slice(0, 5);
+    return columns.filter((c) => Object.prototype.hasOwnProperty.call(context.row, c.key)).map((c) => c.label_no + ": " + formatCell(context.row[c.key], c.kind));
   }
   // Koder i et 409 «confirmation_required»-svar (hva blir berørt), med flatens tekster.
   function replyDetails(action, body) {
@@ -1200,7 +1205,8 @@
         const typedName = level === "typed" ? typedNameFor(action, values, serverTyped, context) : null;
         const note = serverTyped === null ? "" : action.confirm_details.length > 0 ? ["Serveren krever skrevet bekreftelse før denne endringen utføres."].concat(serverDetails).join(" ") : "Serveren krever at du skriver id-en på nytt.";
         const outcome = await confirmAction(surface, action, values, typedName, note, braked, rowLines(action, context));
-        if (!outcome.confirmed) { setMessage(msg, "", "Avbrutt: ingenting er sendt."); return; }
+        // Etter serverens avslag (409) er ett kall ALT sendt: da sier meldingen at ingenting er endret, ikke at ingenting er sendt.
+        if (!outcome.confirmed) { setMessage(msg, "", serverTyped === null ? "Avbrutt: ingenting er sendt." : "Avbrutt: ingenting er endret (serveren avviste forsøket uten skrevet bekreftelse)."); return; }
         const payload = buildPayload(action, values);
         if (rowKey !== undefined) payload.idempotency_key = rowKey; // RADENS nøkkel, ordrett: aldri en ny
         const typed = action.typed_confirm;

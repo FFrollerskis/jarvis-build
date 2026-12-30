@@ -5,7 +5,7 @@ import { describe, launchChromium, waitUntilTrue, type ChromiumHandle, type Page
 /**
  * UI-05: eier-flatene «Syn» (`/owner#vision`) og «Uavklarte utførelser» (`/owner#ledger`) i EKTE Chromium mot den EKTE `main.ts` (baseline + eierflaten og syn PÅ) og embedded Postgres. Flyten er den eieren gjør:
  * innrullering via `?enroll=`, registrer et iPhone-kamera, endre det, be om et bilde (ventende rad), kort ned oppbevaringen (skrevet rom), fjern kameraet med skrevet id (feil id avvises), avgjør en uavklart rad i ledgeren (avkrysning og
- * skrevet «verktøy.handling»), og så nødbremsen PÅ: banner, opptaksforespørselen avvist uten rad, fjerning krever skrevet bekreftelse med nødbrems-tekst og virker. Negative: feil id, avkrysning ikke satt, flagg AV uten spor.
+ * skrevet «verktøy.handling.nøkkelslutt»), og så nødbremsen PÅ: banner, opptaksforespørselen avvist uten rad, fjerning krever skrevet bekreftelse med nødbrems-tekst og virker. Negative: feil id, avkrysning ikke satt, flagg AV uten spor.
  * Kryss-tenant: en annen tenants enhet får 403 og RLS skjuler kameraraden. Hele filen hoppes over (feiler ikke) når nettleserbinæren mangler.
  */
 const flow = defineFlow("UI-05");
@@ -22,7 +22,8 @@ const A = {
   retention: "vision.retention.set", retentionGet: "vision.retention.get", status: "vision.status", queue: "ledger.queue", resolve: "ledger.resolve"
 } as const;
 const LEDGER_KEY = "ui05:uavklart:1";
-const LEDGER_TYPED = "gmail.send_message";
+/** `verktøy.handling` og slutten av radens nøkkel (kun bokstaver og tall). */
+const LEDGER_TYPED = "gmail.send_message.avklart1";
 /** Samme regel som sidens `domId`: alt som ikke er bokstav/tall/_/- blir `-`. */
 const dom = (text: string): string => text.replace(/[^A-Za-z0-9_-]/g, "-");
 const field = (action: string, name: string): string => `#f-${dom(action)}-${dom(name)}`;
@@ -242,7 +243,7 @@ describe(`${flow.id} eier-flatene Syn og Uavklarte utførelser i ekte Chromium (
     expect(await auditTypes()).toEqual(["vision.camera_registered", "vision.camera_updated", "vision.capture_requested", "vision.retention_set", "vision.camera_removed"]);
   });
 
-  flow.step("ledger: en uavklart rad står i køen; uten avkrysning åpnes ingen dialog; med avkrysning og skrevet «verktøy.handling» får raden utfallet", async () => {
+  flow.step("ledger: en uavklart rad står i køen; uten avkrysning åpnes ingen dialog; med avkrysning og skrevet «verktøy.handling.nøkkelslutt» får raden utfallet", async () => {
     await system.db.adminPool.query(
       `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at, postcondition_reason, external_id)
        VALUES ($1, $2, 'gmail', 'send_message', 'unverified', now() - interval '100 minutes', 'no_readback', 'ref-syntetisk')`,
@@ -262,6 +263,8 @@ describe(`${flow.id} eier-flatene Syn og Uavklarte utførelser i ekte Chromium (
     await page.click(button(A.resolve), POLL);
     await waitFor("dialog åpen", dialogIs(true));
     expect(await page.textContent("#confirm-typed-label")).toBe(`Skriv «${LEDGER_TYPED}» for å bekrefte`);
+    const summary = await page.textContent("#confirm-summary");
+    for (const part of ["ref-syntetisk", LEDGER_KEY]) expect(summary, part).toContain(part);
     await page.fill("#confirm-typed", LEDGER_TYPED);
     await page.click("#confirm-ok");
     const resolved = await until("ledger_row", async () => {

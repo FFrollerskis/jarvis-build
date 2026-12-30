@@ -216,6 +216,25 @@ describe("syn: endre, fjerne og be om bilde fra raden", () => {
   });
 });
 
+describe("syn: avslåtte opptak forklares", () => {
+  it.each([
+    ["camera_not_found", 404, "Kameraet finnes ikke"],
+    ["camera_disabled", 409, "Kameraet er slått av. Slå det på med «Endre»"],
+    ["camera_not_iphone", 409, "Bare iPhone-kameraer kan be om bilde."],
+    ["camera_policy_discard", 409, "Kameraets policy forkaster bilder."],
+    ["too_many_pending", 429, "Det venter allerede 3 forespørsler for dette kameraet."]
+  ])("%s (%i): flatens egen forklaring, ett kall", async (code, status, text) => {
+    const run = await bootB("#vision", { override: (call) => (call.path === "/vision/capture/request" ? { status, body: { error: "vision_capture", code, request_id: "req-1" } } : undefined) });
+    await openForm(run, "vision.capture.request", "cam-2");
+    submitForm(run.page, "vision.capture.request");
+    await waitDialog(run.page);
+    answerDialog(run.page, "ok");
+    await settled(run.page, "vision.capture.request", text);
+    expect(messageOf(run.page, "vision.capture.request")).toContain("Ingenting er utført");
+    expect(run.page.fetchCalls.filter((c) => c.path === "/vision/capture/request")).toHaveLength(1);
+  });
+});
+
 describe("syn: oppbevaring", () => {
   it("forlenging: vanlig dialog, begge felt (tomt bildevindu = null), uten bekreftelsesfelt", async () => {
     const run = await bootB("#vision");
@@ -268,8 +287,22 @@ describe("syn: oppbevaring", () => {
     await run.page.waitFor(() => dialogOpen(run.page) && dialogState(run.page).typedShown, "skrevet bekreftelse");
     answerDialog(run.page, "cancel");
     await settled(run.page, "vision.retention.set", "Avbrutt");
+    // Ett kall ER sendt og avvist: meldingen sier ikke «ingenting er sendt», men at ingenting er endret.
+    expect(messageOf(run.page, "vision.retention.set")).toContain("ingenting er endret");
+    expect(messageOf(run.page, "vision.retention.set")).not.toContain("ingenting er sendt");
     expect(sent(run, "/vision/retention/set")).toHaveLength(1);
     expect(run.server.retention.retention_days).toBe(30);
+  });
+
+  it("avbrutt i den første dialogen: ingenting er sendt", async () => {
+    const run = await bootB("#vision");
+    await openForm(run, "vision.retention.set", "home");
+    setField(run.page, "vision.retention.set", "retention_days", "5");
+    submitForm(run.page, "vision.retention.set");
+    await waitDialog(run.page);
+    answerDialog(run.page, "cancel");
+    await settled(run.page, "vision.retention.set", "Avbrutt: ingenting er sendt.");
+    expect(sent(run, "/vision/retention/set")).toHaveLength(0);
   });
 });
 
@@ -299,7 +332,7 @@ describe("ledger: kø og avgjørelse", () => {
     expect(resultText(run.page, "ledger.queue")).toContain("Ubetrodd data");
   });
 
-  it("avgjørelsen: ingen standardverdier, avkrysningen må settes selv, skrevet verktøy.handling, og RADENS nøkkel sendes (ingen ny nøkkel, ingen bekreftelsesfelt)", async () => {
+  it("avgjørelsen: ingen standardverdier, avkrysningen må settes selv, skrevet verktøy.handling.nøkkelslutt, og RADENS nøkkel sendes (ingen ny nøkkel, ingen bekreftelsesfelt)", async () => {
     const run = await bootB("#ledger");
     await openForm(run, "ledger.resolve", "k-1");
     expect(fieldValue(run.page, "ledger.resolve", "resolution")).toBe("");
@@ -317,15 +350,51 @@ describe("ledger: kø og avgjørelse", () => {
     await waitDialog(run.page);
     const state = dialogState(run.page);
     expect(state).toMatchObject({ typedShown: true, okDisabled: true, cls: "klasse D", reversible: "kan IKKE angres" });
-    expect(state.typedLabel).toContain("rt_c.mutate");
+    expect(state.typedLabel).toBe("Skriv «rt_c.mutate.k1» for å bekrefte");
     expect(state.summary).toContain("Verktøy: rt_c");
-    answerDialog(run.page, "ok", "rt_c.mutate");
+    answerDialog(run.page, "ok", "rt_c.mutate.k1");
     await settled(run.page, "ledger.resolve", "Utført");
     const [body] = sent(run, "/tool-ledger/resolve");
     expect(business(body ?? {})).toEqual(["idempotency_key", "note", "provider_checked", "resolution"]);
     expect(body).toMatchObject({ idempotency_key: "k-1", resolution: "not_executed", provider_checked: true, note: "sjekket i portalen" });
     await run.page.waitFor(() => resultText(run.page, "ledger.queue").includes("Ingen uavklarte"), "køen er oppdatert");
     expect(sent(run, "/tool-ledger/resolve")).toHaveLength(1);
+  });
+
+  it("to like uavklarte rader gir ulike bekreftelser: alle radens kolonner vises og den skrevne frasen peker på raden", async () => {
+    const rows = [
+      ledgerEntry("kall-0001-aaaa1111", { external_id: "ref-forste", executed_at: "2026-12-01T08:00:00.000Z", age_minutes: 1500 }),
+      ledgerEntry("kall-0001-bbbb2222", { external_id: "ref-andre", executed_at: "2026-12-02T09:00:00.000Z", age_minutes: 60 })
+    ];
+    const run = await bootB("#ledger", { entries: rows });
+    const dialogFor = async (key: string): Promise<ReturnType<typeof dialogState>> => {
+      await openForm(run, "ledger.resolve", key);
+      setField(run.page, "ledger.resolve", "resolution", "not_executed");
+      byId(run.page, "f-ledger-resolve-provider_checked").checked = true;
+      submitForm(run.page, "ledger.resolve");
+      await waitDialog(run.page);
+      return dialogState(run.page);
+    };
+    const first = await dialogFor("kall-0001-aaaa1111");
+    answerDialog(run.page, "cancel");
+    await settled(run.page, "ledger.resolve", "Avbrutt");
+    const second = await dialogFor("kall-0001-bbbb2222");
+    expect(first.typedLabel).toBe("Skriv «rt_c.mutate.aaaa1111» for å bekrefte");
+    expect(second.typedLabel).toBe("Skriv «rt_c.mutate.bbbb2222» for å bekrefte");
+    const lines = (state: typeof first): string => state.summary.join("\n");
+    for (const part of ["ref-forste", "2026-12-01T08:00:00.000Z", "1500", "kall-0001-aaaa1111"]) {
+      expect(lines(first), part).toContain(part);
+      expect(lines(second), part).not.toContain(part);
+    }
+    for (const part of ["ref-andre", "2026-12-02T09:00:00.000Z", "kall-0001-bbbb2222"]) expect(lines(second), part).toContain(part);
+    for (const label of ["Leverandørreferanse", "Utført", "Alder (min)", "Nøkkel", "Årsak", "Hva skal sjekkes"]) expect(lines(second), label).toContain(`${label}`);
+    // Den ANDRE radens frase åpner ikke for denne raden: ingenting sendes før radens egen er skrevet.
+    byId(run.page, "confirm-typed").value = "rt_c.mutate.aaaa1111";
+    byId(run.page, "confirm-typed").dispatch("input");
+    expect(byId(run.page, "confirm-ok").disabled).toBe(true);
+    answerDialog(run.page, "ok", "rt_c.mutate.bbbb2222");
+    await settled(run.page, "ledger.resolve", "Utført");
+    expect(sent(run, "/tool-ledger/resolve").map((b) => b["idempotency_key"])).toEqual(["kall-0001-bbbb2222"]);
   });
 
   it("domenefeil fra serveren gir flatens egne tekster; feilen er aldri et nytt forsøk", async () => {
@@ -344,7 +413,7 @@ describe("ledger: kø og avgjørelse", () => {
       byId(run.page, "f-ledger-resolve-provider_checked").checked = true;
       submitForm(run.page, "ledger.resolve");
       await waitDialog(run.page);
-      answerDialog(run.page, "ok", "rt_c.mutate");
+      answerDialog(run.page, "ok", "rt_c.mutate.k1");
       await settled(run.page, "ledger.resolve", text);
       expect(messageOf(run.page, "ledger.resolve")).toContain("Ingenting er utført");
     }
@@ -358,7 +427,7 @@ describe("ledger: kø og avgjørelse", () => {
     byId(run.page, "f-ledger-resolve-provider_checked").checked = true;
     submitForm(run.page, "ledger.resolve");
     await waitDialog(run.page);
-    answerDialog(run.page, "ok", "rt_c.mutate");
+    answerDialog(run.page, "ok", "rt_c.mutate.k1");
     await settled(run.page, "ledger.resolve", "Utfall ukjent");
     expect(messageOf(run.page, "ledger.resolve")).toContain("Oppdater køen");
     expect(run.page.fetchCalls.filter((c) => c.path === "/tool-ledger/resolve")).toHaveLength(1);

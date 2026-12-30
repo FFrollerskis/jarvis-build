@@ -9,7 +9,7 @@ import { OWNER_SOURCE, answerDialog, businessCalls, buttonsFor, callsTo, clickRo
 /**
  * WP-UI1 (UI1b), FLYTTEST mot den EKTE serveren (kjører alltid, krever ingen nettleser): den serverte siden `apps/web/owner.html` i fake-DOM, alt unntatt enhetsbevis og `/session/authorize` som EKTE HTTP til `createApiServer` med ekte
  * syn- og ledger-tjenester mot embedded Postgres (app-rolle, FORCE RLS). Samme reise som den ekte nettleserflyten UI-05: registrer kamera -> endre -> be om bilde -> korte ned oppbevaring (skrevet rom) -> fjern med skrevet id; ledger-køen ->
- * avgjør en rad (avkrysning + skrevet «verktøy.handling»); nødbremsen PÅ (banner, opptak avvist, fjerning krever skrevet bekreftelse og virker); database- og revisjonsrader; feil identitet og flagg AV.
+ * avgjør en rad (avkrysning + skrevet «verktøy.handling.nøkkelslutt»); nødbremsen PÅ (banner, opptak avvist, fjerning krever skrevet bekreftelse og virker); database- og revisjonsrader; feil identitet og flagg AV.
  */
 let world: OwnerUiWorld;
 let server: OwnerUiServer;
@@ -157,8 +157,21 @@ describe("FLYT syn: registrer -> endre -> be om bilde -> kort ned oppbevaring ->
   }, 90_000);
 });
 
+describe("FLYT syn: avslått opptak", () => {
+  it("serverens egen avslagskode for et avslått kamera vises med flatens forklaring, og ingen rad lagres", async () => {
+    world.grants.set("flow-off-camera", world.grant());
+    const created = await world.call(server.base, "/vision/cameras/register", "flow-off-camera", { label: "Avslått", ...CAMERA, enabled: false });
+    const id = (created.body["data"] as { camera_id: string }).camera_id;
+    const page = await openVision();
+    await rowForm(page, "vision.capture.request", id);
+    answerDialog(page, "ok");
+    await page.waitFor(() => messageOf(page, "vision.capture.request").includes("Kameraet er slått av"), "avslaget forklares");
+    expect(await captureStates()).toEqual([]);
+  }, 60_000);
+});
+
 describe("FLYT ledger: køen -> avgjør en rad", () => {
-  it("avkrysningen settes av eieren, den skrevne «verktøy.handling» kreves, radens nøkkel sendes, og raden får utfallet med revisjonsrad", async () => {
+  it("avkrysningen settes av eieren, den skrevne «verktøy.handling.nøkkelslutt» kreves, radens nøkkel sendes, og raden får utfallet med revisjonsrad", async () => {
     await world.seedLedger("ui1b:flow:1", "unverified", 100, { tool: "rt_c", external: "ref-syntetisk", reason: "no_readback" });
     const page = await openLedger();
     expect(resultText(page, "ledger-queue")).toContain("rt_c");
@@ -173,8 +186,8 @@ describe("FLYT ledger: køen -> avgjør en rad", () => {
     page.byId("f-ledger-resolve-provider_checked").checked = true;
     submitForm(page, "ledger.resolve");
     await waitDialog(page);
-    expect(dialogState(page)).toMatchObject({ cls: "klasse D", typedShown: true, typedLabel: "Skriv «rt_c.mutate» for å bekrefte" });
-    answerDialog(page, "ok", "rt_c.mutate");
+    expect(dialogState(page)).toMatchObject({ cls: "klasse D", typedShown: true, typedLabel: "Skriv «rt_c.mutate.i1bflow1» for å bekrefte" });
+    answerDialog(page, "ok", "rt_c.mutate.i1bflow1");
     const rows = await until(() => q<{ status: string; resolution: string; resolved_by: string }>("SELECT status, resolution, resolved_by FROM tool_executions WHERE tenant_id = $1", [TENANT_A]), (r) => r[0]?.status === "succeeded", "raden er avgjort");
     expect(rows[0]).toMatchObject({ resolution: "executed", resolved_by: OWNER });
     expect(callsTo(page, "/tool-ledger/resolve")[0]?.body).toMatchObject({ idempotency_key: "ui1b:flow:1", resolution: "executed", provider_checked: true });
