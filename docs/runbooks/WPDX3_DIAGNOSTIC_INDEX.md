@@ -30,7 +30,7 @@ samme tiltak på ulike mål gir ulike avtrykk. `first_seen_at`/`last_seen_at` er
 | Flere tenanter | `DEFERRED` | kun eier-tenanten i `business`-rommet, samme som produsentene |
 | `causal_parent`, `triggered_by` | `PARTIAL` | finnes i vokabularet, utledes ikke (krever årsaks-id-er) |
 | Feilkode i avtrykket | `PARTIAL` | ingen produsent stempler en registrert feilkode ennå; feltet er tomt |
-| Tilbakehold for etterlenkede kanter | `PARTIAL` | kun hendelser har tilbakeholdstid. En `repaired_by`-/`retry_of`-kant som ALLTID feiler prøves hver runde, og nok slike eldste kanter (minst en hel bunke) kan sulte nyere kanter av samme type. Ingen kjent vei til en slik feil (oppslagene filtrerer etter databasens grenser) |
+| Tilbakehold for etterlenkede kanter | `PARTIAL` | kun hendelser har tilbakeholdstid. En `repaired_by`-/`retry_of`-kant som ALLTID feiler prøves hver runde, og nok slike kanter først i bunken (minst en hel bunke) kan sulte de andre av samme type. Ingen kjent vei til en slik feil (oppslagene filtrerer etter databasens grenser) |
 | `deployed_after` | `PARTIAL` | utledes kun for utrullingshendelser (andre kilder har intet repo) og peker på nyeste utrulling av repoet før det eldste beviset. Det kan være den FEILEDE utrullingen selv (avhengig av tidspresisjonen). Kanten er derfor IKKE en mistenkt årsak, og DX3b skal ikke bruke den som det |
 
 ## 3. Aktivering
@@ -51,7 +51,8 @@ samme tiltak på ulike mål gir ulike avtrykk. `first_seen_at`/`last_seen_at` er
 - Samme avtrykk betyr «samme sted og samme slags svikt», ikke «samme årsak».
 - En kant er en korrelasjon eller en fremmednøkkel-referanse, aldri bevis for årsak.
 - `recurred_as` går fra en LØST hendelse til en nyere med samme avtrykk, og lages også når den eldre indekseres sist (etter en feil). Da kan den nyere ha MER ENN ÉN innkommende kant (for eksempel X→B
-  i tillegg til A→B, fordi B ble indeksert mens A ventet, og fant X). Kanter slettes ikke (append-only), så X→B blir stående.
+  i tillegg til A→B, fordi B ble indeksert mens A ventet, og fant X). Kanter slettes ikke (append-only), så X→B blir stående. Holdes flere på rad tilbake, kan en hendelse også få to utgående kanter
+  (A→C ved siden av A→B): les kantene som «kom igjen etter», ikke som en lineær kjede.
 - En hendelse som gjenåpnes innen incident-domenets 24-timers vindu er samme hendelse: avtrykkstelleren øker kun for NYE hendelser.
 - En manuell hendelse uten `dedupe_key` gir `insufficient_features` med hensikt.
 - Treffraden skrives én gang per signaturversjon, og `deployed_after` utledes bare da: en utrulling som registreres ETTER at hendelsen er vurdert gir ingen kant. `repaired_by` og `retry_of` ettersamles.
