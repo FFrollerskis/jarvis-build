@@ -6,7 +6,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createPool } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
-import { withDomainAdvisoryLocks } from "../src/advisory-lock.ts";
+import { OWNER_COMMAND_COMMIT_BY_MS, OWNER_COMMAND_LOCK_WAIT_MS, withDomainAdvisoryLocks, withOwnerCommandLocks } from "../src/advisory-lock.ts";
 
 /**
  * D-222: `withDomainAdvisoryLocks()` sin `finally`-blokk hadde
@@ -98,5 +98,73 @@ describe("D-222: withDomainAdvisoryLocks() sitt unlock-feil-sikkerhetsnett", () 
     } finally {
       errorSpy.mockRestore();
     }
+  });
+});
+
+describe("withOwnerCommandLocks: eierens kommandoer venter begrenset og skriver aldri for sent", () => {
+  const BUSY = "domain_lock_busy: ikke utført, prøv igjen";
+
+  it("holder domenelåsen mens `fn` kjører, og etterlater ingen `lock_timeout` på forbindelsen (motorens venting er uendret)", async () => {
+    const seen = await withOwnerCommandLocks(pool, ["eier-fri"], async (_, client) => ({
+      timeout: (await client.query("SHOW lock_timeout")).rows[0] as { lock_timeout: string },
+      free: (await pool.query("SELECT pg_try_advisory_lock(hashtext($1)::bigint) AS free", ["eier-fri"])).rows[0] as { free: boolean }
+    }));
+    expect(seen).toEqual({ timeout: { lock_timeout: "0" }, free: { free: false } });
+  });
+
+  it("holdes låsen av andre: avslag etter fristen, `fn` kjøres aldri; etterpå virker domenet igjen", async () => {
+    const holder = await pool.connect();
+    const fn = vi.fn(async () => "skrevet");
+    try {
+      await holder.query("SELECT pg_advisory_lock(hashtext('eier-holdt')::bigint)");
+      const started = Date.now();
+      await expect(withOwnerCommandLocks(pool, ["eier-holdt"], fn)).rejects.toThrow(BUSY);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(OWNER_COMMAND_LOCK_WAIT_MS - 100);
+    } finally {
+      await holder.query("SELECT pg_advisory_unlock(hashtext('eier-holdt')::bigint)");
+      holder.release();
+    }
+    expect(fn).not.toHaveBeenCalled();
+    await expect(withOwnerCommandLocks(pool, ["eier-holdt"], fn)).resolves.toBe("skrevet");
+  }, 30_000);
+
+  it("ingen ledig plass innen fristen: samme avslag", async () => {
+    const small = new pg.Pool({ host: "127.0.0.1", port: PORT, database: "jarvis_test", user: "postgres", password: "pw", max: 3 }); // én plass
+    small.on("error", () => undefined);
+    let release = (): void => undefined;
+    const held = withDomainAdvisoryLocks(small, ["eier-plass-motor"], () => new Promise<void>((resolve) => { release = resolve; }));
+    const fn = vi.fn(async () => "skrevet");
+    try {
+      await expect(withOwnerCommandLocks(small, ["eier-plass"], fn)).rejects.toThrow(BUSY);
+      expect(fn).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await held;
+      await small.end();
+    }
+  }, 30_000);
+
+  it("en forbindelse som kommer for sent leveres rett tilbake til poolen, og ingenting kjøres", async () => {
+    const returned = vi.fn();
+    const slow = { connect: () => new Promise((resolve) => setTimeout(() => resolve({ release: returned }), OWNER_COMMAND_LOCK_WAIT_MS + 500)) } as unknown as pg.Pool;
+    const fn = vi.fn(async () => "skrevet");
+    await expect(withOwnerCommandLocks(slow, ["eier-sen"], fn)).rejects.toThrow(BUSY);
+    expect(returned).not.toHaveBeenCalled();
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    expect(returned).toHaveBeenCalledTimes(1);
+    expect(fn).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it("`assertInTime` slipper gjennom innen fristen og stanser skrivingen etter den", async () => {
+    await expect(withOwnerCommandLocks(pool, ["eier-frist"], async (assertInTime) => {
+      assertInTime();
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now + OWNER_COMMAND_COMMIT_BY_MS + 1_000);
+      try {
+        assertInTime();
+      } finally {
+        clock.mockRestore();
+      }
+    })).rejects.toThrow(BUSY);
   });
 });

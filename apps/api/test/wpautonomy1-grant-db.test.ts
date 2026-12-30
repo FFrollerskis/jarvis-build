@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BusinessService, BusinessTransport } from "@jarvis/business";
 import { canonicalizeStrict, type IdentityContext, type JsonValue, type MemorySpace } from "@jarvis/contracts";
@@ -7,6 +8,7 @@ import { ControlCenterRegistry, ExecutiveService, ExecutiveTransport, executiveT
 import { InMemoryDeviceRegistry, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { DomainPauseRegistry, SituationEngine, SituationsTransport, situationsToolDefinitions, type AutonomyGrantOptions, type SituationEngineOptions } from "@jarvis/situations";
 import { ToolGateway, buildToolManifest, firstWaveTools, type SecretProvider, type ToolResult } from "@jarvis/tool-gateway";
+import { withDomainAdvisoryLocks } from "../../../modules/situations/src/advisory-lock.ts";
 import { autonomyClearAuditInTx, autonomyClearAuditRestorableInTx, autonomyGrantAuditInTx, createAutonomyAudit, readRevokedAutonomyInTx } from "../src/autonomy-audit.ts";
 import { createAuthorityCenter } from "../src/control-center/authority.ts";
 import { createControlCenterRegistry, registerControlCenters } from "../src/control-center/register.ts";
@@ -50,10 +52,10 @@ const newEngine = (options: Partial<SituationEngineOptions> & { grant?: boolean 
 
 interface Wired { gateway: ToolGateway; engine: SituationEngine; service: ExecutiveService; registry: ControlCenterRegistry }
 /** Ny gateway pr. kall (rate-grensen er pr. gateway). `grant: false` = flagget AV: verken motorkrok, definisjoner eller tjenesteport. */
-function wire(options: { grant?: boolean; engine?: SituationEngine; serviceOptions?: ExecutiveServiceOptions } = {}): Wired {
+function wire(options: { grant?: boolean; engine?: SituationEngine; serviceOptions?: ExecutiveServiceOptions; killSwitch?: KillSwitch } = {}): Wired {
   const grant = options.grant !== false;
   const engine = options.engine ?? newEngine({ grant });
-  const policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new PgApprovalStore(db.appPool), killSwitch: new KillSwitch(), authority });
+  const policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new PgApprovalStore(db.appPool), killSwitch: options.killSwitch ?? new KillSwitch(), authority });
   const gateway = new ToolGateway(db.appPool, policy, secrets);
   const pauses = new DomainPauseRegistry(db.appPool, { owner_person_id: OWNER });
   for (const tool of situationsToolDefinitions(new SituationsTransport(engine, pauses), { autonomyExpiry: true, autonomyScope: true, ...(grant ? { autonomyGrant: true } : {}) })) gateway.register(tool);
@@ -65,6 +67,8 @@ function wire(options: { grant?: boolean; engine?: SituationEngine; serviceOptio
   return { gateway, engine, service, registry };
 }
 
+/** Senterets verktøyoppslag slik komposisjonsroten har det: ett register med de gatede verktøyene OG målene en binding peker på. */
+const centerTools = (w: Wired) => ({ list: () => w.gateway.list(), get: (t: string, a: string) => w.gateway.get(t, a) ?? productionLookup(t, a) });
 const set = (w: Wired, parameters: Record<string, JsonValue>, identity: IdentityContext = owner, extra: { idempotency_key?: string } = {}) =>
   w.gateway.execute({ identity, tool_id: "executive", action: "set_autonomy_binding", parameters, ...extra });
 const restore = (w: Wired, domain: string, identity: IdentityContext = owner) => w.gateway.execute({ identity, tool_id: "executive", action: "restore_autonomy_binding", parameters: { domain } });
@@ -307,7 +311,7 @@ describe("gjenoppretting av siste tilbakekall: alt eller ingenting, nøyaktig sl
 describe("kontrollsenteret: «Gjenopprett autonomi» fra samme sted som tilbakekallet", () => {
   const report = async (w: Wired, restoreOn: boolean): Promise<ControlCenterReport> => {
     const center = createAuthorityCenter({
-      pool: db.appPool, env: {}, authority, toolGateway: w.gateway, autonomyRevoke: true, ...(restoreOn ? { autonomyRestore: true } : {}),
+      pool: db.appPool, env: {}, authority, toolGateway: centerTools(w), autonomyRevoke: true, ...(restoreOn ? { autonomyRestore: true } : {}),
       ownerControls: { listFrozenConnectorsDurable: async () => [], listRevokedCredentialsDurable: async () => [] }, killSwitch: { currentStateDurable: async () => null }
     });
     const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => new Date() });
@@ -421,6 +425,9 @@ describe("gjenopprettingens vakter, hver for seg: revisjonsraden prøves som en 
   it("kun eieren: motorens egen eier-port gjelder selv med en annen persons signerte økt", async () => {
     await fakeRevocation("ag-r-eier", [image()]);
     await expect(newEngine().restoreAutonomyPolicies(TENANT_A, "personal", "ag-r-eier", MEMBER, idFor(MEMBER, TENANT_A))).rejects.toThrow("unauthorized");
+    // eierens navn som aktør er ikke nok: identiteten må være eierens egen, og aldri en delegats
+    await expect(newEngine().restoreAutonomyPolicies(TENANT_A, "personal", "ag-r-eier", OWNER, idFor(MEMBER, TENANT_A))).rejects.toThrow("identity_mismatch");
+    await expect(newEngine().restoreAutonomyPolicies(TENANT_A, "personal", "ag-r-eier", OWNER, idFor(OWNER, TENANT_A, { delegation_id: "del-1" }))).rejects.toThrow("delegated_identity");
     await nothingRestored("ag-r-eier");
   });
 
@@ -652,18 +659,36 @@ describe("en skopet fjerning som utvider autonomien krever samme myndighet som �
     expect(await scopes()).toEqual(["*"]);
   });
 
-  it("innsnevrende fjerning og domenebredt tilbakekall nektes aldri", async () => {
-    await scopedDelete("home");
-    const broad = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup() };
-    expect((await set(wire(), { ...broad, enabled: false })).ok).toBe(true);
-    expect((await set(wire(), { ...broad, rule: DOOR })).ok).toBe(true);
+  it("innsnevrende fjerning (ingen bred rad bak) og domenebredt tilbakekall nektes aldri", async () => {
+    const base = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup() };
     const voice = idFor(OWNER, TENANT_A, { channel: "voice" });
-    expect((await clearRule(wire(), voice)).ok).toBe(true);
-    expect(await scopes()).toEqual(["*"]);
+    // alene, og med et likt tilbakefall på kategorien: fjerningen gir ikke mer
+    for (const fallback of [false, true]) {
+      await scopedDelete("home");
+      if (fallback) expect((await set(wire(), { ...base, category: "opening" })).ok).toBe(true);
+      expect((await set(wire(), { ...base, rule: DOOR })).ok).toBe(true);
+      const narrow = await clearRule(wire(), voice);
+      expect(narrow.ok, reasonOf(narrow)).toBe(true);
+      expect(await scopes()).toEqual(fallback ? ["category:opening"] : []);
+    }
     await seedException();
     const all = await wire().gateway.execute({ identity: voice, tool_id: "situations", action: "clear_autonomy_policy", parameters: { domain: "home" } });
     expect(all, reasonOf(all)).toMatchObject({ ok: true, data: { removed: true } });
     expect(await scopes()).toEqual([]);
+  });
+
+  it("under en AVSLÅTT bred binding er fjerning av et unntak fortsatt en utvidelse: den brede kan slås på igjen", async () => {
+    await scopedDelete("home");
+    const broad = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup() };
+    expect((await set(wire(), { ...broad, enabled: false })).ok).toBe(true);
+    expect((await set(wire(), { ...broad, rule: DOOR, enabled: false })).ok).toBe(true);
+    for (const [identity, extra] of [[idFor(OWNER, TENANT_A, { channel: "voice" }), {}], [owner, { servingModel: { provider: "ollama", model: "m" } }]] as const) {
+      expect(reasonOf(await clearRule(wire(), identity, extra))).toContain("widening_refused:");
+      expect(await scopes()).toEqual(["*", `rule:${DOOR}`]);
+    }
+    expect((await clearRule(wire(), owner)).ok).toBe(true);
+    expect(await scopes()).toEqual(["*"]);
+    await scopedDelete("home");
   });
 
   it("et UTLØPT unntak er også uvirksomt: å fjerne det slipper den brede løs og krever samme myndighet", async () => {
@@ -678,36 +703,36 @@ describe("en skopet fjerning som utvider autonomien krever samme myndighet som �
     await scopedDelete("home");
   });
 
-  it("en utløpt bred binding er et tak: å fjerne en smalere rad under den utvider ingenting og nektes aldri", async () => {
+  it("et utløpt tilbakefall gir ingenting: å fjerne regelraden over en utløpt kategorirad (uten bred rad) nektes aldri", async () => {
     await scopedDelete("home");
-    const broad = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup(), expires_at: EXPIRES };
-    expect((await set(wire(), broad)).ok).toBe(true);
-    expect((await set(wire(), { ...broad, rule: DOOR, parameters: followup(TENANT_A, "annen") })).ok).toBe(true);
-    await db.adminPool.query("UPDATE situation_autonomy_policies SET expires_at = now() - interval '1 hour' WHERE domain = 'home' AND scope_key = '*'");
+    const base = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup() };
+    expect((await set(wire(), { ...base, category: "opening", expires_at: EXPIRES })).ok).toBe(true);
+    expect((await set(wire(), { ...base, rule: DOOR, parameters: followup(TENANT_A, "annen") })).ok).toBe(true);
+    await db.adminPool.query("UPDATE situation_autonomy_policies SET expires_at = now() - interval '1 hour' WHERE domain = 'home' AND scope_key = 'category:opening'");
     const r = await clearRule(wire(), idFor(OWNER, TENANT_A, { channel: "voice" }));
     expect(r.ok, reasonOf(r)).toBe(true);
-    expect(await scopes()).toEqual(["*"]);
+    expect(await scopes()).toEqual(["category:opening"]);
     await scopedDelete("home");
   });
 
-  it("høyere døgntak eller senere utløp ved fallet tilbake til den brede er også en utvidelse", async () => {
-    await scopedDelete("home");
-    const broad = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup() };
+  it("uten bred rad: høyere døgntak, senere utløp eller mer igjen i dag ved tilbakefallet er også en utvidelse", async () => {
+    const base = { domain: "home", tool_id: "business", action: "create_followup", parameters: followup() };
+    const fallback = { ...base, category: "opening" };
     const voice = idFor(OWNER, TENANT_A, { channel: "voice" });
     for (const [label, over] of [["lavere tak", { max_acts_per_day: 1 }], ["tidligere utløp", { expires_at: EXPIRES }]] as const) {
       await scopedDelete("home");
-      expect((await set(wire(), broad)).ok).toBe(true);
-      expect((await set(wire(), { ...broad, rule: DOOR, ...over })).ok).toBe(true);
+      expect((await set(wire(), fallback)).ok).toBe(true);
+      expect((await set(wire(), { ...base, rule: DOOR, ...over })).ok).toBe(true);
       expect(reasonOf(await clearRule(wire(), voice)), label).toContain("widening_refused:");
     }
-    // forbruket teller: unntaket har brukt opp dagens kvote, den brede har alt igjen
+    // forbruket teller: unntaket har brukt av dagens kvote, tilbakefallet har alt igjen
     await scopedDelete("home");
-    expect((await set(wire(), broad)).ok).toBe(true);
-    expect((await set(wire(), { ...broad, rule: DOOR })).ok).toBe(true);
-    await db.adminPool.query("UPDATE situation_autonomy_policies SET acts_in_window = 4, acts_window_start = (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') WHERE domain = 'home' AND scope_key <> '*'");
+    expect((await set(wire(), fallback)).ok).toBe(true);
+    expect((await set(wire(), { ...base, rule: DOOR })).ok).toBe(true);
+    await db.adminPool.query("UPDATE situation_autonomy_policies SET acts_in_window = 4, acts_window_start = (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') WHERE domain = 'home' AND scope_key LIKE 'rule:%'");
     expect(reasonOf(await clearRule(wire(), voice))).toContain("widening_refused:");
     // et forbruk fra et tidligere døgn teller ikke
-    await db.adminPool.query("UPDATE situation_autonomy_policies SET acts_window_start = now() - interval '3 days' WHERE domain = 'home' AND scope_key <> '*'");
+    await db.adminPool.query("UPDATE situation_autonomy_policies SET acts_window_start = now() - interval '3 days' WHERE domain = 'home' AND scope_key LIKE 'rule:%'");
     expect((await clearRule(wire(), voice)).ok).toBe(true);
     await scopedDelete("home");
   });
@@ -773,9 +798,9 @@ describe("domenenavn med blanktegn eller kontrolltegn", () => {
 });
 
 describe("kontrollsenteret tåler gamle rader med ugyldig domenenavn", () => {
-  const report = async (w: Wired): Promise<ControlCenterReport> => {
+  const report = async (w: Wired, revokeOn = true): Promise<ControlCenterReport> => {
     const center = createAuthorityCenter({
-      pool: db.appPool, env: {}, authority, toolGateway: w.gateway, autonomyRevoke: true, autonomyRestore: true,
+      pool: db.appPool, env: {}, authority, toolGateway: centerTools(w), ...(revokeOn ? { autonomyRevoke: true, autonomyRestore: true } : {}),
       ownerControls: { listFrozenConnectorsDurable: async () => [], listRevokedCredentialsDurable: async () => [] }, killSwitch: { currentStateDurable: async () => null }
     });
     const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => new Date() });
@@ -812,6 +837,10 @@ describe("kontrollsenteret tåler gamle rader med ugyldig domenenavn", () => {
       expect(removals).toHaveLength(1);
       const remove = removals[0]!;
       expect(remove.body).toEqual({ action: "revoke_autonomy_binding", parameters: { domain: BAD } });
+      // uten tilbakekallet slått på finnes varselet, men ingen knapp som kaller det
+      const withoutRevoke = await report(wire(), false);
+      expect(withoutRevoke.sections.find((s) => s.id === "autonomy")!.items.filter((i) => i.id.startsWith("odd_domain:"))).toHaveLength(3);
+      expect(withoutRevoke.actions.some((a) => a.id.startsWith("authority.revoke_autonomy"))).toBe(false);
       const w = wire();
       const gone = await w.gateway.execute({ identity: owner, tool_id: "executive", action: "revoke_autonomy_binding", parameters: remove.body["parameters"] as Record<string, JsonValue> });
       expect(gone.ok, reasonOf(gone)).toBe(true);
@@ -827,16 +856,17 @@ describe("kontrollsenteret tåler gamle rader med ugyldig domenenavn", () => {
 });
 
 describe("gjenoppretting i kontrollsenteret lover aldri utførelse for en uvirksom binding", () => {
-  const description = async (domain: string): Promise<string> => {
+  type KillState = () => Promise<{ reason: string; actor_person_id: string | null; changed_at: string } | null>;
+  const view = async (killState: KillState = async () => null): Promise<ControlCenterReport> => {
     const center = createAuthorityCenter({
-      pool: db.appPool, env: {}, authority, toolGateway: wire().gateway, autonomyRevoke: true, autonomyRestore: true,
-      ownerControls: { listFrozenConnectorsDurable: async () => [], listRevokedCredentialsDurable: async () => [] }, killSwitch: { currentStateDurable: async () => null }
+      pool: db.appPool, env: {}, authority, toolGateway: centerTools(wire()), autonomyRevoke: true, autonomyRestore: true,
+      ownerControls: { listFrozenConnectorsDurable: async () => [], listRevokedCredentialsDurable: async () => [] }, killSwitch: { currentStateDurable: killState }
     });
     const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => new Date() });
     registry.register(center);
-    const r = (await registry.report("authority", owner)) as ControlCenterReport;
-    return r.actions.find((a) => a.id === `authority.restore_autonomy:personal:${domain}`)!.description_no;
+    return (await registry.report("authority", owner)) as ControlCenterReport;
   };
+  const description = async (domain: string, killState?: KillState): Promise<string> => (await view(killState)).actions.find((a) => a.id === `authority.restore_autonomy:personal:${domain}`)!.description_no;
   const PROMISE = "Jarvis utfører deretter handlingene selv igjen.";
 
   it("aktiv: lover utførelse. Avslått, utløpt eller pauset: sier at ingenting utføres av seg selv; delvis: sier hvor mange som forblir uvirksomme", async () => {
@@ -867,13 +897,67 @@ describe("gjenoppretting i kontrollsenteret lover aldri utførelse for en uvirks
     } finally {
       await pauses.unpauseDurable("ag-tekst-pause", OWNER);
     }
+    // global pause (alle domener) gjelder også et domene uten egen pause
+    await pauses.pauseAllDurable("r", OWNER);
+    try {
+      const text = await description("ag-tekst-aktiv");
+      expect(text).toContain("pauset");
+      expect(text).not.toContain(PROMISE);
+    } finally {
+      await pauses.unpauseAllDurable(OWNER);
+    }
+  });
+
+  it("oppbrukt døgnkvote: ingenting før neste UTC-døgn (delvis: sier hvor mange); gårsdagens forbruk teller ikke", async () => {
+    const today = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+    const spent = (dayStart: number, over: Record<string, unknown> = {}) => image({ acts_window_start: new Date(dayStart).toISOString(), acts_in_window: 5, ...over });
+    await fakeRevocation("ag-tekst-kvote", [spent(today)]);
+    const full = await description("ag-tekst-kvote");
+    expect(full).toContain("Døgnkvoten er brukt opp");
+    expect(full).not.toContain(PROMISE);
+    await fakeRevocation("ag-tekst-kvote-gammel", [spent(today - 86_400_000)]);
+    expect(await description("ag-tekst-kvote-gammel")).toContain(PROMISE);
+    await fakeRevocation("home", [image(), spent(today, { scope_key: `rule:${DOOR}` })]);
+    await scopedDelete("home");
+    const partial = await description("home");
+    expect(partial).toContain("1 har brukt opp døgnkvoten til neste UTC-døgn");
+    expect(partial).not.toContain(PROMISE);
+  });
+
+  it("aktiv eller ulesbar kill switch: intet løfte om utførelse, og gjenopprettingen avvises faktisk så lenge den er på", async () => {
+    await fakeRevocation("ag-tekst-kill", [image()]);
+    const active = await description("ag-tekst-kill", async () => ({ reason: "r", actor_person_id: OWNER, changed_at: new Date().toISOString() }));
+    expect(active).toContain("Kill switch er på: gjenopprettingen avvises");
+    expect(active).not.toContain(PROMISE);
+    const unknown = await description("ag-tekst-kill", async () => { throw new Error("db_down"); });
+    expect(unknown).toContain("ukjent om kill switch");
+    expect(unknown).not.toContain(PROMISE);
+    const killSwitch = new KillSwitch();
+    killSwitch.activate("r");
+    expect(reasonOf(await restore(wire({ killSwitch }), "ag-tekst-kill"))).toContain("kill_switch");
+    await nothingRestored("ag-tekst-kill");
+  });
+
+  it("en handling som ikke lenger kan bindes: ingen knapp (den ville alltid feilet), og raden sier hvorfor", async () => {
+    const gone = image({ action: "complete_followup", parameters: { tenant_id: TENANT_A, followup_id: "f1" } });
+    await fakeRevocation("ag-tekst-sperret", [gone]);
+    await fakeRevocation("home", [image(), { ...gone, scope_key: `rule:${DOOR}` }]);
+    await scopedDelete("home");
+    const r = await view();
+    for (const domain of ["ag-tekst-sperret", "home"]) {
+      expect(r.actions.some((a) => a.id === `authority.restore_autonomy:personal:${domain}`), domain).toBe(false);
+      const row = r.sections.find((s) => s.id === "autonomy")!.items.find((i) => i.id === `revoked:personal:${domain}`)!;
+      expect(row.detail_no, domain).toContain("Kan IKKE gjenopprettes: business.complete_followup kan ikke lenger bindes");
+      expect(row.facts, domain).toMatchObject({ restorable: false });
+      expect(reasonOf(await restore(wire(), domain)), domain).toContain("action_not_bindable");
+    }
   });
 });
 
 describe("senterets liste over tilbakekalte domener: kun egne (ikke health), kun gjenopprettbare får knapp, 90 dagers vindu", () => {
   const view = async (identity: IdentityContext): Promise<ControlCenterReport> => {
     const center = createAuthorityCenter({
-      pool: db.appPool, env: {}, authority, toolGateway: wire().gateway, autonomyRevoke: true, autonomyRestore: true,
+      pool: db.appPool, env: {}, authority, toolGateway: centerTools(wire()), autonomyRevoke: true, autonomyRestore: true,
       ownerControls: { listFrozenConnectorsDurable: async () => [], listRevokedCredentialsDurable: async () => [] }, killSwitch: { currentStateDurable: async () => null }
     });
     const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => new Date() });
@@ -908,7 +992,7 @@ describe("registreringen: gjenoppretting tilbys kun når grant-verktøyene er ko
     const w = wire();
     const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => new Date() });
     registerControlCenters(registry, {
-      pool: db.appPool, env, authority, toolGateway: w.gateway, ...(autonomyRestore === undefined ? {} : { autonomyRestore }),
+      pool: db.appPool, env, authority, toolGateway: centerTools(w), ...(autonomyRestore === undefined ? {} : { autonomyRestore }),
       ownerControls: { listFrozenConnectorsDurable: async () => [], listRevokedCredentialsDurable: async () => [] }, killSwitch: { currentStateDurable: async () => null }
     } as never);
     const r = (await registry.report("authority", owner)) as ControlCenterReport;
@@ -923,4 +1007,81 @@ describe("registreringen: gjenoppretting tilbys kun når grant-verktøyene er ko
     expect(await entries(revokeOn, false)).toBe(0);
     expect(await entries({}, true)).toBe(0);
   });
+});
+
+describe("eierens kommandoer mot en opptatt domenelås eller radlås: aldri en skriving etter at eieren har fått «feilet»", () => {
+  const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+  const advisory = (client: pg.PoolClient, call: "pg_advisory_lock" | "pg_advisory_unlock", domain: string) => client.query(`SELECT ${call}(hashtext($1)::bigint)`, [domain]);
+  const followupBinding = (domain: string, title: string) => ({ domain, tool_id: "business", action: "create_followup", parameters: followup(TENANT_A, title) });
+
+  it("domenelåsen holdt over verktøyfristen (som ved en auto-ACT i flukt): binding, gjenoppretting, tilbakekall og pause svarer «ikke utført, prøv igjen», 0 rader og 0 revisjon etterpå; motorens egen vei venter som før", async () => {
+    const [held, empty] = ["ag-las", "ag-las-tom"];
+    expect((await set(wire(), followupBinding(held, "behold"))).ok).toBe(true);
+    await fakeRevocation(empty, [image()]);
+    const rows = await rowsOf(held);
+    const audits = async (): Promise<number[]> =>
+      Promise.all(["granted", "restored", "revoked"].flatMap((kind) => [held, empty].map(async (domain) => (await auditOf(`autonomy_binding.${kind}`, domain)).length)));
+    const auditsBefore = await audits();
+    const holder = await db.adminPool.connect();
+    let engineDone = false;
+    let engine: Promise<string> | undefined;
+    try {
+      for (const domain of [held, empty]) await advisory(holder, "pg_advisory_lock", domain);
+      const started = Date.now();
+      engine = withDomainAdvisoryLocks(db.adminPool, [held], async () => "kjørt").finally(() => { engineDone = true; });
+      const results = await Promise.all([
+        set(wire(), followupBinding(held, "for-sent")),
+        restore(wire(), empty),
+        revoke(wire(), held),
+        wire().gateway.execute({ identity: owner, tool_id: "executive", action: "pause_domain", parameters: { domain: held, reason: "r" } })
+      ]);
+      for (const r of results) expect(reasonOf(r)).toContain("ikke utført, prøv igjen");
+      expect(Date.now() - started).toBeLessThan(10_000);
+      await sleep(11_000 - (Date.now() - started)); // låsen holdes også forbi verktøyfristen
+      expect(engineDone, "motorens ventetid er ikke kortet ned").toBe(false);
+    } finally {
+      for (const domain of [held, empty]) await advisory(holder, "pg_advisory_unlock", domain);
+    }
+    await expect(engine).resolves.toBe("kjørt");
+    // en kommando som fortsatt sto i kø hadde fått låsen før denne
+    for (const domain of [held, empty]) {
+      await advisory(holder, "pg_advisory_lock", domain);
+      await advisory(holder, "pg_advisory_unlock", domain);
+    }
+    holder.release();
+    await sleep(500);
+    expect(await rowsOf(held)).toEqual(rows);
+    expect(await rowsOf(empty)).toEqual([]);
+    expect(await audits()).toEqual(auditsBefore);
+    expect((await db.adminPool.query("SELECT 1 FROM situation_domain_pauses WHERE domain = $1", [held])).rows).toEqual([]);
+  }, 60_000);
+
+  it("venter skrivingen på noe annet (en radlås) forbi fristen, rulles den tilbake i stedet for å lande etter svaret: binding, tilbakekall og gjenoppretting", async () => {
+    const [bound, cleared, restored] = ["ag-radlas", "ag-radlas-slett", "ag-radlas-gjen"];
+    for (const domain of [bound, cleared]) expect((await set(wire(), followupBinding(domain, "behold"))).ok).toBe(true);
+    await fakeRevocation(restored, [image()]);
+    const holder = await db.adminPool.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT 1 FROM situation_autonomy_policies WHERE domain = ANY($1::text[]) FOR UPDATE", [[bound, cleared]]);
+      // en uferdig innsetting på samme nøkkel får gjenopprettingen til å vente
+      await holder.query("INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, scope_key, tool_id, action, parameters, actor_person_id) VALUES ($1, 'personal', $2, '*', 'telegram', 'notify', '{}', $3)", [TENANT_A, restored, OWNER]);
+      // verktøyfristen (10 s) går mens alle tre venter
+      const late = await Promise.all([set(wire(), followupBinding(bound, "for-sent")), revoke(wire(), cleared), restore(wire(), restored)]);
+      expect(late.map((r) => r.ok)).toEqual([false, false, false]);
+    } finally {
+      await holder.query("ROLLBACK");
+    }
+    // de forlatte skrivingene får nå radene; domenelåsen er ledig først når de er ferdige
+    for (const domain of [bound, cleared, restored]) {
+      await advisory(holder, "pg_advisory_lock", domain);
+      await advisory(holder, "pg_advisory_unlock", domain);
+    }
+    holder.release();
+    for (const domain of [bound, cleared]) expect((await rowsOf(domain)).map((r) => r.parameters["title"]), domain).toEqual(["behold"]);
+    expect(await rowsOf(restored)).toEqual([]);
+    expect(await auditOf("autonomy_binding.granted", bound)).toHaveLength(1);
+    expect(await auditOf("autonomy_binding.revoked", cleared)).toEqual([]);
+    expect(await auditOf("autonomy_binding.restored", restored)).toEqual([]);
+  }, 60_000);
 });

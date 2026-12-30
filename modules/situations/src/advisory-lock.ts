@@ -35,14 +35,21 @@ import type pg from "pg";
  * `DomainLockBusyError`, «ikke utført, prøv igjen»). Selve låsene er uendret blokkerende gjensidig utelukkelse mellom `actOn` og pause/binding. Begrensning (ærlig): semaforen gjelder innen ÉN prosess.
  */
 export class DomainLockBusyError extends Error {
-  constructor(public readonly reason: "wait_timeout" | "queue_full") {
-    super(`domain_lock_busy:${reason}`);
+  constructor(public readonly reason: "wait_timeout" | "queue_full" | "not_executed") {
+    super(reason === "not_executed" ? "domain_lock_busy: ikke utført, prøv igjen" : `domain_lock_busy:${reason}`);
     this.name = "DomainLockBusyError";
   }
 }
 
 /** Standard ventetid på en plass før `DomainLockBusyError("wait_timeout")`. */
 export const DEFAULT_LOCK_WAIT_MS = 30_000;
+/**
+ * Eierens kommando-veier (binding, gjenoppretting, tilbakekall, pause, frigjøring av claim) venter høyst så lenge på domenelåsen: plass, forbindelse og selve låsen til sammen. Verktøyfristen (10 s) avbryter IKKE arbeidet bak kallet,
+ * så uten en grense kunne skrivingen skje etter at eieren hadde fått «feilet». Motorens egne veier (`actOn`) venter som før.
+ */
+export const OWNER_COMMAND_LOCK_WAIT_MS = 5_000;
+/** Seneste commit for en eierkommando, regnet fra kallet startet: annen venting (radlås, forbindelse) skal også ende uten skriving, aldri i en skriving etter verktøyfristen. */
+export const OWNER_COMMAND_COMMIT_BY_MS = 8_000;
 /** Maks ventere i køen; kall nummer MAX+1 avvises umiddelbart (`queue_full`). */
 export const MAX_LOCK_WAITERS = 100;
 
@@ -110,13 +117,66 @@ export async function withDomainAdvisoryLocks<T>(pool: pg.Pool, domains: readonl
   }
 }
 
-async function withConnectionLocks<T>(pool: pg.Pool, domains: readonly string[], fn: () => Promise<T>): Promise<T> {
-  const client = await pool.connect();
+/**
+ * Domenelåsen for eierens kommandoer: begrenset ventetid, og `assertInTime()` som skriveren kaller rett før den committer. Begge fristene gir `DomainLockBusyError("not_executed")`: ingenting er skrevet.
+ * `lockClient` er forbindelsen som holder låsen, ledig for en skriving uten egen transaksjonskontekst.
+ */
+export async function withOwnerCommandLocks<T>(pool: pg.Pool, domains: readonly string[], fn: (assertInTime: () => void, lockClient: pg.PoolClient) => Promise<T>): Promise<T> {
+  const started = Date.now();
+  const releaseSlot = await acquireSlot(pool, OWNER_COMMAND_LOCK_WAIT_MS).catch((err: unknown) => {
+    throw err instanceof DomainLockBusyError ? new DomainLockBusyError("not_executed") : err;
+  });
+  const assertInTime = (): void => {
+    if (Date.now() - started > OWNER_COMMAND_COMMIT_BY_MS) throw new DomainLockBusyError("not_executed");
+  };
+  try {
+    return await withConnectionLocks(pool, domains, (client) => fn(assertInTime, client), started + OWNER_COMMAND_LOCK_WAIT_MS);
+  } finally {
+    releaseSlot();
+  }
+}
+
+/** Som `pool.connect()`, men gir opp ved `by`; en forbindelse som kommer for sent, går rett tilbake til poolen. */
+async function connectBy(pool: pg.Pool, by: number): Promise<pg.PoolClient> {
+  const pending = pool.connect();
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), Math.max(1, by - Date.now())); });
+  try {
+    const client = await Promise.race([pending, late]);
+    if (client !== undefined) return client;
+  } finally {
+    clearTimeout(timer);
+  }
+  void pending.then((c) => c.release(), () => undefined);
+  throw new DomainLockBusyError("not_executed");
+}
+
+/** Tar låsene i gitt rekkefølge. Med `by`: `lock_timeout` settes til det som gjenstår, KUN for denne transaksjonen (selve sesjonslåsen overlever `COMMIT`). */
+async function takeLocks(client: pg.PoolClient, domains: readonly string[], by: number | undefined): Promise<void> {
+  const lock = (domain: string): Promise<unknown> => client.query("SELECT pg_advisory_lock(hashtext($1)::bigint)", [domain]);
+  if (by === undefined) {
+    for (const domain of domains) await lock(domain);
+    return;
+  }
+  await client.query("BEGIN");
   try {
     for (const domain of domains) {
-      await client.query("SELECT pg_advisory_lock(hashtext($1)::bigint)", [domain]);
+      await client.query("SELECT set_config('lock_timeout', $1, true)", [`${Math.max(1, by - Date.now())}ms`]);
+      await lock(domain);
     }
-    return await fn();
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    if ((err as { code?: unknown }).code === "55P03") throw new DomainLockBusyError("not_executed");
+    throw err;
+  }
+}
+
+async function withConnectionLocks<T>(pool: pg.Pool, domains: readonly string[], fn: (client: pg.PoolClient) => Promise<T>, lockBy?: number): Promise<T> {
+  const client = lockBy === undefined ? await pool.connect() : await connectBy(pool, lockBy);
+  try {
+    await takeLocks(client, domains, lockBy);
+    return await fn(client);
   } finally {
     for (const domain of domains) {
       // D-222: tidligere `.catch(() => undefined)` - en unlock-feil (f.eks. en

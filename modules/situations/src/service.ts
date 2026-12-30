@@ -22,7 +22,7 @@ import {
   type SituationPriority,
   type SituationStage
 } from "./types.ts";
-import { DomainLockBusyError, withDomainAdvisoryLocks } from "./advisory-lock.ts";
+import { DomainLockBusyError, withDomainAdvisoryLocks, withOwnerCommandLocks } from "./advisory-lock.ts";
 import { ALL_DOMAINS, type DomainPauseRegistry } from "./domain-pause.ts";
 import { INFRA_DOMAIN } from "./infra-incident-bridge.ts";
 import { NEVER_ACT_DOMAINS } from "./signal-types.ts";
@@ -1502,7 +1502,7 @@ export class SituationEngine {
       return rows[0] as { domain: string };
     });
 
-    return withDomainAdvisoryLocks(this.pool, [target.domain, ALL_DOMAINS], () =>
+    return withOwnerCommandLocks(this.pool, [target.domain, ALL_DOMAINS], (assertInTime) =>
       withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
         const { rows: existingRows } = await client.query(
           `SELECT * FROM situations WHERE tenant_id = $1 AND situation_id = $2 FOR UPDATE`,
@@ -1528,6 +1528,7 @@ export class SituationEngine {
            RETURNING *`,
           [tenantId, situationId]
         );
+        assertInTime();
         return rows[0] as Situation;
       })
     );
@@ -2080,7 +2081,7 @@ export class SituationEngine {
     const blocker = autonomyBindingBlocker(value.tool_id, value.action);
     if (blocker !== null) throw new SituationAutonomyUnbindableError(value.tool_id, value.action, blocker);
     if (grant !== undefined) this.assertGrantable(tenantId, actorPersonId as string, value.domain, value.tool_id, value.action, value.parameters ?? {});
-    return withDomainAdvisoryLocks(this.pool, [value.domain], () =>
+    return withOwnerCommandLocks(this.pool, [value.domain], (assertInTime) =>
       withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
         // WP-AUTONOMY1: før-bildet (raden som erstattes, eller `null`), lest og låst i samme transaksjon som skrivingen.
         const before = grant === undefined ? null : ((await client.query(
@@ -2110,6 +2111,7 @@ export class SituationEngine {
         );
         const written = rows[0] as SituationAutonomyPolicy;
         if (grant !== undefined) await grant.audit(client, { kind: "granted", identity: identity as IdentityContext, domain: value.domain, memory_space: memorySpace, scope_key: scopeKey, before, after: written });
+        assertInTime();
         return written;
       })
     );
@@ -2137,7 +2139,7 @@ export class SituationEngine {
     assertGrantIdentity(identity, actorPersonId);
     if (!isValidDomainName(domain)) throw new SituationEngineValidationError("domain", "invalid_domain_name");
     if (NEVER_ACT_DOMAINS.has(domain)) throw new SituationActDomainForbiddenError(domain);
-    return withDomainAdvisoryLocks(this.pool, [domain], () =>
+    return withOwnerCommandLocks(this.pool, [domain], (assertInTime) =>
       withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
         const image = await grant.readRevoked(client, tenantId, memorySpace, domain);
         if (image === null) throw new SituationAutonomyRestoreError("nothing_to_restore");
@@ -2164,6 +2166,7 @@ export class SituationEngine {
           written.push(rows[0] as SituationAutonomyPolicy);
         }
         await grant.audit(client, { kind: "restored", identity: identity as IdentityContext, domain, memory_space: memorySpace, after: written, source_audit_id: image.source_audit_id });
+        assertInTime();
         return { restored: true, scopes };
       })
     );
@@ -2206,13 +2209,13 @@ export class SituationEngine {
    *    som `actOn()` også holder. Dermed kan ingen smal binding utføre noe etterpå før eieren eksplisitt har gitt en NY binding; taket (en avslått/utløpt bred rad) kan ikke «forsvinne» og gjenopplive smale bindinger.
    *    (Før hadde domenet én rad, så dette er den samme virkningen som på main.)
    *  - MED `scope` (`rule` eller `category`) fjernes akkurat den ene regel-/kategoribindingen; den brede og de øvrige smale står urørt.
-   *  - En skopet fjerning som gjør effektiv autonomi VIDERE (f.eks. et avslått unntak forsvinner) krever samme myndighet som å gi (`assertWideningRemoval`). Domenebredt tilbakekall fjerner alt og utvider aldri.
+   *  - En skopet fjerning som gjør effektiv autonomi VIDERE krever samme myndighet som å gi (`assertWideningRemoval`); under en domenebred rad regnes enhver skopet fjerning slik (`removalWidens`). Domenebredt tilbakekall fjerner alt og utvider aldri.
    */
   async clearAutonomyPolicyScopes(tenantId: string, memorySpace: MemorySpace, domain: string, actorPersonId: string | undefined, scope?: AutonomyScopeInput, identity?: IdentityContext, origin: { modelServed?: boolean } = {}): Promise<string[]> {
     this.assertAutonomyAuthority(actorPersonId);
     const scopeKey = scopeKeyFor(domain, scope);
     const domainWide = scopeKey === DOMAIN_WIDE_SCOPE;
-    return withDomainAdvisoryLocks(this.pool, [domain], () =>
+    return withOwnerCommandLocks(this.pool, [domain], (assertInTime) =>
       withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
         if (!domainWide && (await this.scopedRemovalWidens(client, tenantId, memorySpace, domain, scopeKey))) {
           assertWideningRemoval(identity, actorPersonId, { modelServed: origin.modelServed === true, requireStepUp: this.stepUpForWidening });
@@ -2227,6 +2230,7 @@ export class SituationEngine {
           if (identity === undefined) throw new Error("autonomy_clear_audit_identity_missing");
           await this.autonomyClearAudit(client, { identity, domain, memory_space: memorySpace, removed });
         }
+        assertInTime();
         return removed.map((r) => r.scope_key).sort();
       })
     );

@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { withDomainAdvisoryLocks } from "./advisory-lock.ts";
+import { withOwnerCommandLocks } from "./advisory-lock.ts";
 import { isValidDomainName } from "./domain-name.ts";
 
 /**
@@ -151,15 +151,17 @@ export class DomainPauseRegistry {
    * domenet en `actOn()` FAKTISK er i flukt for MÅ derfor vente til DEN
    * er helt ferdig (uansett utfall), og et NYTT `actOn()`-forsøk startet
    * ETTER at denne skrivingen har committet SER pausen GARANTERT.
+   * Ventingen er begrenset (`withOwnerCommandLocks`): holdes domenet lenger,
+   * skrives INGEN pause og kallet feiler med «ikke utført, prøv igjen» (den
+   * globale kill switchen tar ingen domenelås).
    */
   async pauseDurable(domain: string, reason: string, actorPersonId?: string): Promise<void> {
     this.assertAuthorized(actorPersonId);
     // Navnet valideres kun ved SKRIVING av en ny pause; `unpauseDurable()` avviser aldri på navnet (en allerede lagret rad skal kunne ryddes).
     if (!isValidDomainName(domain)) throw new InvalidDomainNameError();
     if (this.pool) {
-      const pool = this.pool;
-      await withDomainAdvisoryLocks(pool, [domain], () =>
-        pool.query(
+      await withOwnerCommandLocks(this.pool, [domain], (_, client) =>
+        client.query(
           `INSERT INTO situation_domain_pauses (domain, reason, paused_by, paused_at)
            VALUES ($1, $2, $3, now())
            ON CONFLICT (domain) DO UPDATE SET reason = EXCLUDED.reason, paused_by = EXCLUDED.paused_by, paused_at = now()`,
@@ -174,8 +176,7 @@ export class DomainPauseRegistry {
   async unpauseDurable(domain: string, actorPersonId?: string): Promise<void> {
     this.assertAuthorized(actorPersonId);
     if (this.pool) {
-      const pool = this.pool;
-      await withDomainAdvisoryLocks(pool, [domain], () => pool.query(`DELETE FROM situation_domain_pauses WHERE domain = $1`, [domain]));
+      await withOwnerCommandLocks(this.pool, [domain], (_, client) => client.query(`DELETE FROM situation_domain_pauses WHERE domain = $1`, [domain]));
     }
     this.unpause(domain);
   }

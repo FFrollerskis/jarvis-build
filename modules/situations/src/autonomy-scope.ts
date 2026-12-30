@@ -103,12 +103,16 @@ export interface RemovalRow extends EffectivePolicyRow {
 }
 
 /**
- * Gjør fjerningen av ÉN rad effektiv autonomi VIDERE for noen situasjon i domenet (en av domenets regler, eller ingen regel)? Sammenligner motorens egen presedens (`pickEffectiveBinding`) før og etter.
- * Utvidelse = fra ingen binding til en binding, en annen handling eller andre parametre, høyere døgntak, senere eller intet utløp, eller mer igjen av dagens kvote.
+ * Gjør fjerningen av ÉN rad effektiv autonomi VIDERE for noen situasjon i domenet (en av domenets regler, eller ingen regel)?
+ *  - Strengeste regel: finnes det en domenebred rad, regnes fjerning av en av domenets regel-/kategoribindinger ALLTID som utvidelse, også når den brede er avslått eller utløpt (den kan slås på igjen, og da er unntaket borte).
+ *  - Ellers sammenlignes motorens egen presedens (`pickEffectiveBinding`) før og etter: utvidelse = fra ingen binding til en binding, en annen handling eller andre parametre, høyere døgntak, senere eller intet utløp, eller mer
+ *    igjen av dagens kvote.
  */
 export function removalWidens(rows: readonly RemovalRow[], removedScopeKey: string, domain: string): boolean {
   const after = rows.filter((r) => r.scope_key !== removedScopeKey);
   const ruleKeys: Array<string | null> = [null, ...RULES.filter((r) => r.domain === domain).map((r) => r.rule_key)];
+  const underBroad = after.length < rows.length && rows.some((r) => r.scope_key === DOMAIN_WIDE_SCOPE);
+  if (underBroad && ruleKeys.some((k) => k !== null && (removedScopeKey === `rule:${k}` || removedScopeKey === `category:${RULE_CATEGORY[k]}`))) return true;
   return ruleKeys.some((ruleKey) => {
     const now = pickEffectiveBinding(rows, ruleKey);
     const then = pickEffectiveBinding(after, ruleKey);
