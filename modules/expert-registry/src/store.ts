@@ -230,6 +230,18 @@ export interface TransitionDbRow extends StoredChainRow {
 const TRANSITION_COLUMNS = `t.prev_hash, t.tenant_id, t.expert_id, t.memory_space_id, t.seq::text AS seq, t.version_id, t.kind, t.freshness_outcome, t.recall_reason, t.recall_id, t.approval_nonce, t.request_digest, t.approver_device_id,
   t.policy_version, t.dossier_digest, t.constitution_version, t.constitution_digest, t.target_scope, t.actor_ref, t.source, t.task_id, t.session_id, t.idempotency_key, expert_registry_at_text(t.at) AS at_text, t.entry_hash`;
 
+/** BEVISET på en `published`-rad (approvals ryddes av retensjonen, så raden bærer det selv). */
+export interface TransitionProof {
+  readonly approval_nonce: string;
+  readonly request_digest: string;
+  readonly approver_device_id: string;
+  readonly policy_version: number;
+  readonly dossier_digest: string;
+  readonly constitution_version: number;
+  readonly constitution_digest: string;
+  readonly target_scope: string;
+}
+
 export interface TransitionInsert {
   readonly expert_id: string;
   readonly version_id: string;
@@ -237,19 +249,31 @@ export interface TransitionInsert {
   readonly kind: TransitionKind;
   readonly idempotency_key: string;
   readonly meta: ActorMeta;
+  /** Kun `published`. */
+  readonly proof?: TransitionProof;
+  /** Kun `recalled`. */
+  readonly recall?: { readonly recall_id: string; readonly reason: string };
+  /** Kun `freshness_checked`. */
+  readonly freshness_outcome?: FreshnessOutcome;
 }
 
 /** Setter inn én overgang. Databasen setter `seq`, `prev_hash`, tid og `entry_hash` (triggeren) og håndhever lovlige overganger og publiseringssperren som siste skanse. */
 export async function insertTransition(client: pg.PoolClient, tenantId: string, input: TransitionInsert): Promise<TransitionDbRow> {
   assertNoSecretsInMeta({ ...input.meta, idempotency_key: input.idempotency_key });
+  const p = input.proof;
   const r = await client.query<TransitionDbRow>(
     `WITH ins AS (
-       INSERT INTO expert_version_transitions (tenant_id, expert_id, version_id, memory_space_id, kind, actor_ref, source, task_id, session_id, idempotency_key)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       INSERT INTO expert_version_transitions (tenant_id, expert_id, version_id, memory_space_id, kind, actor_ref, source, task_id, session_id, idempotency_key,
+                                               approval_nonce, request_digest, approver_device_id, policy_version, dossier_digest, constitution_version, constitution_digest, target_scope, recall_id, recall_reason, freshness_outcome)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
        RETURNING *
      )
      SELECT ${TRANSITION_COLUMNS} FROM ins t`,
-    [tenantId, input.expert_id, input.version_id, input.space, input.kind, input.meta.actor_ref, input.meta.source, input.meta.task_id, input.meta.session_id, input.idempotency_key]
+    [
+      tenantId, input.expert_id, input.version_id, input.space, input.kind, input.meta.actor_ref, input.meta.source, input.meta.task_id, input.meta.session_id, input.idempotency_key,
+      p?.approval_nonce ?? null, p?.request_digest ?? null, p?.approver_device_id ?? null, p?.policy_version ?? null, p?.dossier_digest ?? null, p?.constitution_version ?? null, p?.constitution_digest ?? null, p?.target_scope ?? null,
+      input.recall?.recall_id ?? null, input.recall?.reason ?? null, input.freshness_outcome ?? null
+    ]
   );
   return r.rows[0] as TransitionDbRow;
 }
@@ -380,6 +404,44 @@ export interface AcceptedSuiteRow {
   readonly task_content_digest: string;
   readonly envelope_json: string;
   readonly envelope_digest: string;
+}
+
+/** Den NYESTE dossierraden for versjonen (det er den publiseringen bruker: en ny, feilende evaluering kan aldri dekkes av en eldre godkjent). */
+export async function latestDossierRow(client: pg.PoolClient, tenantId: string, versionId: string): Promise<EvalRow | null> {
+  const r = await client.query<EvalRow>(
+    `SELECT ${EVAL_COLUMNS} FROM expert_evals WHERE tenant_id = $1 AND version_id = $2 AND row_kind = 'dossier' ORDER BY created_at DESC, eval_id COLLATE "C" DESC LIMIT 1`,
+    [tenantId, versionId]
+  );
+  return r.rows[0] ?? null;
+}
+
+export interface AcceptedSuiteInsert {
+  readonly eval_id: string;
+  readonly expert_id: string;
+  readonly version_id: string;
+  readonly space: RegistrySpace;
+  readonly envelope_json: string;
+  readonly envelope_digest: string;
+  readonly suite_id: string;
+  readonly suite_version: number;
+  readonly suite_digest: string;
+  readonly task_content_digest: string;
+  readonly idempotency_key: string;
+  readonly meta: ActorMeta;
+}
+
+/** Ett ledd i suite-kjeden. Kalles KUN av publiseringstransaksjonen. */
+export async function insertAcceptedSuite(client: pg.PoolClient, tenantId: string, input: AcceptedSuiteInsert): Promise<void> {
+  assertNoSecretsInMeta({ ...input.meta, idempotency_key: input.idempotency_key });
+  if (containsSecret(input.envelope_json)) throw new RegistryError("invalid_input", "secret_shaped");
+  await client.query(
+    `INSERT INTO expert_evals (tenant_id, eval_id, expert_id, version_id, memory_space_id, row_kind, envelope_json, envelope_digest, gate_codes, suite_id, suite_version, suite_digest, task_content_digest, actor_ref, source, task_id, session_id, idempotency_key)
+     VALUES ($1, $2, $3, $4, $5, 'suite_accepted', $6, $7, '{}', $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+    [
+      tenantId, input.eval_id, input.expert_id, input.version_id, input.space, input.envelope_json, input.envelope_digest, input.suite_id, input.suite_version, input.suite_digest, input.task_content_digest,
+      input.meta.actor_ref, input.meta.source, input.meta.task_id, input.meta.session_id, input.idempotency_key
+    ]
+  );
 }
 
 /** Det NYESTE godkjente leddet per suite for eksperten (høyeste suite-versjon, deretter nyeste rad). */

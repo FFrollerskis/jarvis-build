@@ -9,6 +9,9 @@ export type { CompileSummary, RegisterRequest, RegisterResult, RegistrationPlan,
 export { registerEvalDossier } from "./evals.ts";
 export type { EvalDeps, EvalPlan, RegisterEvalRequest, RegisterEvalResult } from "./evals.ts";
 
+export { preparePublication, publishVersion } from "./publish.ts";
+export type { PreparePublicationRequest, PreparePublicationResult, PublicationPlan, PublishDeps, PublishRequest, PublishResult } from "./publish.ts";
+
 /** Håndtaket til karantenert råkildetekst (X17): brukes KUN som input til kompileringen (ordrett-kontrollen); teksten kan ikke leses ut igjen. */
 export { quarantineRawText } from "./expertise-adapter.ts";
 export type { QuarantinedText } from "./expertise-adapter.ts";

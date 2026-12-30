@@ -27,6 +27,15 @@ export const REGISTRY_ERROR_CODES = [
   "suite_chain_missing",
   "suite_version_regressed",
   "suite_content_changed",
+  // publisering (del b)
+  "constitution_not_verified",
+  "target_scope_mismatch",
+  "publication_rejected",
+  "eval_gate_failed",
+  "domain_unclassified",
+  "professional_review_required",
+  "approval_nonce_unsupported",
+  "authority_denied",
   // lesing og integritet
   "version_unknown",
   "version_recalled",
