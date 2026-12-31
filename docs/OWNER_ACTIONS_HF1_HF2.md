@@ -655,13 +655,13 @@ SECFIX26, SECFIX28 og SYS10 (kjede 5; PR #136 til #138), SECFIX30, SECFIX31, SEC
 
 ## 21. Bølge 15 (2026-12-31): kjede 8 (UI1b, DX3a, EV4, EX0b del b og CRIT1) og eierens trinn
 
-Kjede 8 er bygget, gjennomgått og verifisert på toppen `a1ffd8d3`. UI1b (PR #150) og DX3a (PR #151) er merget til `main` (`2265e9a4`); EV4, EX0b del b og CRIT1 er IKKE merget ennå, og stegene for dem gjelder først når de er det. Alt er `NOT VERIFIED`: ingenting er kjørt på din PC, på NAS eller mot ekte leverandører. Kjør `migrate` ved oppgradering: migrasjonene 251 og 287 er forover-only. De nye bryterne (`JARVIS_DIAGNOSTIC_INDEX_ENABLED` med `_INTERVAL_MS` og `_BATCH`, og `JARVIS_EV_EVAL_RUNS`) er av som standard.
+Kjede 8 er bygget, gjennomgått og verifisert på toppen `a1ffd8d3` og merget til `main` 2026-12-31 (PR #150 til #154; `15f2d3c7`). Alt er `NOT VERIFIED`: ingenting er kjørt på din PC, på NAS eller mot ekte leverandører. Kjør `migrate` ved oppgradering: migrasjonene 251 og 287 er forover-only. De nye bryterne (`JARVIS_DIAGNOSTIC_INDEX_ENABLED` med `_INTERVAL_MS` og `_BATCH`, og `JARVIS_EV_EVAL_RUNS`) er av som standard.
 
 ### 21.1 Lead har gjort (ingen handling fra deg)
 
 | # | Hva | Hvor |
 |---|---|---|
-| L48 | Bygget og gjennomgått kjede 8 og verifisert kjedetoppen `a1ffd8d3` med full testsuite (unntatt `embedded-postgres-ipv4-contention*`, som henger i sandkassen). UI1b og DX3a er merget 2026-12-31 (PR #150 og #151; to-forelder-merge), resten ikke ennå; ingenting er kjørt på din PC eller NAS, og ingen ekte leverandør er brukt. | D-614 til D-618 |
+| L48 | Bygget og gjennomgått kjede 8 og verifisert kjedetoppen `a1ffd8d3` med full testsuite (unntatt `embedded-postgres-ipv4-contention*`, som henger i sandkassen). Kjede 8 er merget 2026-12-31 (PR #150 til #154; to-forelder-merge); ingenting er kjørt på din PC eller NAS, og ingen ekte leverandør er brukt. | D-614 til D-618 |
 | L49 | Førte pakkene inn i fellesdokumentene (WP-DOCW15, docs bølge 15): D-614 til D-618, Q-125 til Q-129, statuslinjer i funnregisteret og disse radene. | `docs/DECISIONS_AND_ASSUMPTIONS.md`; `docs/remediation/FINDINGS_LEDGER.md`; `docs/OPEN_QUESTIONS.md` |
 
 ### 21.2 Eier må gjøre
