@@ -81,6 +81,30 @@ describe("svakeste verktøy", () => {
     expect(pickIntegrationWindow(rows, FROM, TO).subject).toBe("test_alpha");
     expect(pickIntegrationWindow([...rows].reverse(), FROM, TO).subject).toBe("test_alpha");
   });
+
+  it("nøyaktig på målet med uavklarte er innfridd; en til gjør det UKJENT", () => {
+    const at = (uncertain: number) => evaluateSlo(def("integration_success"), window({ count: 9, ok: 9, uncertain }), NOW).status;
+    expect([at(1), at(2)]).toEqual(["OK", "UNKNOWN"]);
+  });
+
+  it("et verktøy med nok kall bare på grunn av uavklarte utfall gjemmes ikke bak et friskt verktøy", () => {
+    const w = pickIntegrationWindow([row("test_alpha", 2, 0, 8), row("test_beta", 20, 0)], FROM, TO);
+    expect(w).toMatchObject({ subject: "test_alpha", count: 2, ok: 2, uncertain: 8 });
+    const r = evaluateSlo(def("integration_success"), w, NOW);
+    expect(r.status).toBe("UNKNOWN");
+    expect(r.detail).toContain("8 kall har uavklart utfall");
+  });
+
+  it("et verktøy med to eller flere mislykkede kall, men for få til å vurderes, gjør et ellers innfridd mål UKJENT (ikke ett enkelt)", () => {
+    const rest = row("test_alpha", 20, 0);
+    const judge = (...rows: ReturnType<typeof row>[]) => evaluateSlo(def("integration_success"), pickIntegrationWindow(rows, FROM, TO), NOW);
+    const hidden = judge(rest, row("test_beta", 0, 2));
+    expect(hidden.status).toBe("UNKNOWN");
+    expect(hidden.detail).toContain("1 verktøy har flere mislykkede eller uavklarte kall, men for få kall til å vurderes");
+    expect(judge(rest, row("test_beta", 1, 1, 1)).status).toBe("UNKNOWN");
+    expect(judge(rest, row("test_beta", 0, 1)).status).toBe("OK");
+    expect(judge(row("test_alpha", 4, 6), row("test_beta", 0, 2)).status).toBe("BREACH");
+  });
 });
 
 describe("worker-tilgjengelighet", () => {
@@ -198,7 +222,7 @@ describe("hva som ikke er målt", () => {
     expect(extendedNotMeasured({ ...coverage, outcomes: "failed" }).join(" ")).toContain("kunne ikke leses");
     expect(extendedNotMeasured({ ...coverage, outcomes_without_cost: 3 }).join(" ")).toContain("3 vellykkede utfall uten kostnadsføring");
     expect(extendedNotMeasured({ ...coverage, outcomes_truncated: true }).join(" ")).toContain("avkortet");
-    expect(extendedNotMeasured({ ...coverage, eval_needs_human: 2, eval_errors: 1 }).join(" ")).toContain("2 til manuell vurdering og 1 feil");
+    expect(extendedNotMeasured({ ...coverage, eval_needs_human: 2, eval_errors: 1 }).join(" ")).toContain("2 merket for manuell vurdering (eierens vurdering leses ikke) og 1 feil");
     expect(extendedNotMeasured({ ...coverage, evals: "failed" }).join(" ")).toContain("Eval-score: kunne ikke leses");
   });
 
@@ -245,6 +269,15 @@ describe("rapporten og skyen", () => {
     expect(cloud.drift?.findings.map((f) => f.metric)).toEqual(["eval_score"]);
     expect(cloud.slos[0]).toMatchObject({ status: "OK", value: 1, subject: "test_alpha" });
     expect(cloud.not_measured).toEqual(["Voice: ikke målt"]);
+  });
+
+  it("når bare finansverktøy har nok data, har sky-visningen ingen subjekt: finansnavnet og hendelsesteksten tas ut", () => {
+    const only: SloResult[] = [{ ...slos[0]!, evidence_detail: "finansverktøy: 10 % (…)", cloud_view: { status: "UNKNOWN", value: null, samples: 0, detail: "For få målinger" } }];
+    const cloud = shapeSloReportForCloud(composeSloReport({ as_of: NOW, slos: only, drift: null, data_quality: null }));
+    expect(cloud.slos[0]).toMatchObject({ status: "UNKNOWN", detail: "For få målinger" });
+    expect(cloud.slos[0]).not.toHaveProperty("subject");
+    expect(cloud.slos[0]).not.toHaveProperty("evidence_detail");
+    expect(JSON.stringify(cloud)).not.toMatch(/finance_stripe|finansverktøy/);
   });
 
   it("AV-rapporten (uten de nye feltene) formes nøyaktig som før", () => {

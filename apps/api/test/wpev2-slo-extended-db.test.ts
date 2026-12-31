@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PgWorkerRegistry } from "@jarvis/core";
 import type { IdentityContext } from "@jarvis/contracts";
 import { ExecutiveService, ExecutiveTransport, shapeSloReportForCloud, type Observation, type ObservationReader, type SloReport, type SloResult } from "@jarvis/executive";
@@ -8,7 +8,7 @@ import type { ToolGateway, ToolInvocationContext } from "@jarvis/tool-gateway";
 import { runWithModelScope } from "../../../modules/tool-gateway/src/model-scope.ts";
 import type { ExtendedSloPorts } from "../src/slo-extended-source.ts";
 import { buildSloReaders, createSloReportProvider } from "../src/slo-source.ts";
-import { EXPECTED_CORRUPTED, EXPECTED_STALE_SOURCES, insertOutcomeCost, NOW, replica, seedAllSources, startSloDb, T, type SloDb } from "./support/wpev2-seed.ts";
+import { EXPECTED_CORRUPTED, EXPECTED_STALE_SOURCES, insertCost, insertEvalRun, insertMemory, insertOutcomeCost, insertSync, NOW, replica, seedAllSources, startSloDb, T, type SloDb } from "./support/wpev2-seed.ts";
 
 /**
  * WP-EV2 (flagg PÅ) mot ekte Postgres (RLS som jarvis_app) med den ekte hjerteslag-lesingen og utfallslager-leseporten. Testdataene har rader hos annen tenant, i `health`/`guest`, utenfor vinduene, i åpne blindsammenligninger
@@ -18,11 +18,12 @@ const EMPTY_TENANT = "ev2x-tenant-empty";
 const UNSURE_TENANT = "ev2x-tenant-unsure";
 const INTERNAL_TENANT = "ev2x-tenant-internal";
 const REPEAT_TENANT = "ev2x-tenant-repeat";
+const DETECTOR_TENANT = "ev2x-tenant-detectors";
 
 let db: SloDb;
 beforeAll(async () => {
   db = await startSloDb("jarvis_ev2x_on");
-  await db.admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${EMPTY_TENANT}','Tom','person'), ('${UNSURE_TENANT}','Uavklart','person'), ('${INTERNAL_TENANT}','Interne','person'), ('${REPEAT_TENANT}','Gjentatte','person')`);
+  await db.admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${EMPTY_TENANT}','Tom','person'), ('${UNSURE_TENANT}','Uavklart','person'), ('${INTERNAL_TENANT}','Interne','person'), ('${REPEAT_TENANT}','Gjentatte','person'), ('${DETECTOR_TENANT}','Detektorer','person')`);
   await seedAllSources(db.admin);
 }, 240_000);
 afterAll(async () => {
@@ -130,21 +131,41 @@ describe("WP-EV2: de nye tjenestemålene", () => {
     expect(r.drift?.insufficient).toContain("outcome:cost");
   });
 
-  it("en database som nekter verktøytabellen gir UNKNOWN for verktøymålene (også i sky-visningen), resten virker", async () => {
-    const failing = {
+  /** En pool der spørringer mot `table` avvises (alt annet går til den ekte databasen). */
+  const denying = (table: string): pg.Pool =>
+    ({
       query: db.app.query.bind(db.app),
       connect: async () => {
         const client = await db.app.connect();
         const original = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
         return Object.assign(Object.create(client) as pg.PoolClient, {
-          query: (...args: unknown[]) => (typeof args[0] === "string" && args[0].includes("tool_executions") ? Promise.reject(new Error("tool table denied")) : original(...args)),
+          query: (...args: unknown[]) => (typeof args[0] === "string" && args[0].includes(table) ? Promise.reject(new Error("tool table denied")) : original(...args)),
           release: client.release.bind(client)
         });
       }
-    } as unknown as pg.Pool;
+    }) as unknown as pg.Pool;
+
+  it("en database som nekter verktøytabellen gir UNKNOWN for verktøymålene (også i sky-visningen), resten virker", async () => {
+    const failing = denying("tool_executions");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const r = await createSloReportProvider(failing, T, { now: () => NOW, extended: ports() })();
     expect(slo(r, "integration_success")).toMatchObject({ status: "UNKNOWN", value: null, cloud_view: { status: "UNKNOWN", detail: "måling feilet" } });
     expect(slo(r, "memory_extract_success").status).toBe("BREACH");
+    // Feilen logges med del og feilklasse, aldri feilteksten.
+    const logged = warn.mock.calls.map((c) => String(c[0])).join("\n");
+    warn.mockRestore();
+    expect(logged).toContain('"msg":"ev2_slo_read_failed","part":"integration","error":"Error"');
+    expect(logged).not.toContain("tool table denied");
+  });
+
+  it("en eval-lesing som feiler gir «kunne ikke leses», aldri stabil eval-score", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const r = await createSloReportProvider(denying("eval_runs"), T, { now: () => NOW, extended: ports() })();
+    expect(warn.mock.calls.map((c) => String(c[0])).join("\n")).toContain('"part":"eval"');
+    warn.mockRestore();
+    expect(r.not_measured).toContain("Eval-score: kunne ikke leses");
+    expect(r.drift?.insufficient).toContain("eval:score");
+    expect(r.drift?.findings.filter((f) => f.metric === "eval_score")).toEqual([]);
   });
 });
 
@@ -163,7 +184,7 @@ describe("WP-EV2: baselines", () => {
     const f = r.drift?.findings.filter((x) => x.metric === "cost_per_outcome_ore") ?? [];
     expect(f).toEqual([expect.objectContaining({ subject: "business", baseline: 1000, recent: 3000, change: 2, baseline_samples: 12, recent_samples: 6 })]);
     expect(r.not_measured).toContain("Kost per vellykket utfall: 2 vellykkede utfall uten kostnadsføring er holdt utenfor");
-    expect(r.not_measured).toContain("Eval-score: 2 til manuell vurdering og 1 feil er holdt utenfor scoren");
+    expect(r.not_measured).toContain("Eval-score: 2 merket for manuell vurdering (eierens vurdering leses ikke) og 1 feil er holdt utenfor scoren");
     // «tiny», den andre modellen og den endrede suiten har svar, men ikke nok i begge vinduer: de sies, aldri stilt som stabile.
     expect(r.not_measured).toContain("Eval-score: 3 sammenlikningsgrunnlag (suite og modell) har for få svar til å vurdere forverring");
     // «personal» har bare tre utfall siste uken og ingen før: rommet sies, aldri stilt som stabilt.
@@ -222,6 +243,55 @@ describe("WP-EV2: datakvalitet", () => {
     expect(drift.status).toBe("DEGRADED");
     expect(drift.detail).toContain("eval:score");
     expect(drift.detail).toContain("outcome:cost");
+  });
+});
+
+describe("WP-EV2: detektorene, hver for seg", () => {
+  const at = (hours: number): string => new Date(NOW.getTime() - hours * 3_600_000).toISOString();
+
+  it("korrupte data: U+FFFD eller kontrolltegn i emnet alene, C1 eller DEL i innholdet og bare blanke teller; gyldighet til og med starten er lov", async () => {
+    await replica(db.admin, async (c) => {
+      const tenant = DETECTOR_TENANT;
+      await insertMemory(c, { id: "d-subject-replacement", tenant, subject: `emne ${String.fromCodePoint(0xfffd)}` });
+      await insertMemory(c, { id: "d-subject-control", tenant, subject: `emne ${String.fromCodePoint(7)}` });
+      await insertMemory(c, { id: "d-content-c1", tenant, content: `innhold ${String.fromCodePoint(0x92)}` });
+      await insertMemory(c, { id: "d-content-del", tenant, content: `innhold ${String.fromCodePoint(0x7f)}` });
+      await insertMemory(c, { id: "d-content-blank", tenant, content: "   \n\t " });
+      await insertMemory(c, { id: "d-ok-same-day", tenant, valid_from: "2020-05-01T00:00:00Z", valid_to: "2020-05-01T00:00:00Z" });
+    });
+    expect(check(await report(DETECTOR_TENANT), "corrupted")?.count).toBe(5);
+  });
+
+  it("foreldede kilder: vannmerket har 72 t og full lesing 336 t (ikke omvendt), og manglende vannmerke teller", async () => {
+    await replica(db.admin, async (c) => {
+      const tenant = DETECTOR_TENANT;
+      await insertSync(c, { tenant, instance: "wm-old-a", watermark: at(100), full: at(1) });
+      await insertSync(c, { tenant, instance: "wm-old-b", watermark: at(100), full: at(1) });
+      await insertSync(c, { tenant, instance: "full-within", watermark: at(1), full: at(200) });
+      await insertSync(c, { tenant, instance: "no-watermark", watermark: null, full: at(1) });
+    });
+    expect(check(await report(DETECTOR_TENANT), "stale_integration")?.count).toBe(3);
+  });
+
+  it("minne-uttrekk teller bare modellkall til uttrekk, ikke andre bakgrunnsformål", async () => {
+    await replica(db.admin, async (c) => {
+      for (let i = 0; i < 12; i++) {
+        await insertCost(c, { tenant: DETECTOR_TENANT, at: at(i + 1), purpose: "EXTRACT" });
+        await insertCost(c, { tenant: DETECTOR_TENANT, at: at(i + 1), purpose: "SUMMARIZE", success: false });
+      }
+    });
+    expect(slo(await report(DETECTOR_TENANT), "memory_extract_success")).toMatchObject({ status: "OK", samples: 12, value: 1 });
+  });
+
+  it("eval-score sammenliknes innenfor ett minnerom: personlig basis og forretningens siste uke blir aldri ett grunnlag", async () => {
+    await replica(db.admin, async (c) => {
+      await insertEvalRun(c, { n: 9001, tenant: DETECTOR_TENANT, space: "personal", suite: "split-suite", finished: at(20 * 24), scores: Array.from({ length: 20 }, () => 1) });
+      await insertEvalRun(c, { n: 9002, tenant: DETECTOR_TENANT, space: "business", suite: "split-suite", finished: at(2 * 24), scores: Array.from({ length: 10 }, () => 0) });
+    });
+    const r = await report(DETECTOR_TENANT);
+    expect(r.drift?.findings.filter((f) => f.metric === "eval_score")).toEqual([]);
+    expect(r.drift?.insufficient).toContain("eval:score");
+    expect(r.not_measured).toContain("Eval-score: 2 sammenlikningsgrunnlag (suite og modell) har for få svar til å vurdere forverring");
   });
 });
 

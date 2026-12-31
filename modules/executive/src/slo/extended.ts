@@ -17,6 +17,8 @@ export const EXTENDED_SLO_CATALOG: readonly SloDefinition[] = [...SLO_CATALOG, .
 export const EXTENDED_THRESHOLDS = {
   integration_min_calls: 5,
   integration_target: 0.9,
+  /** Så mange mislykkede eller uavklarte kall på et verktøy med for få kall til å vurderes, gjør et ellers innfridd mål UKJENT. */
+  integration_weak_calls: 2,
   /** 12 fullførte 5-minutters bøtter = en time. */
   worker_min_buckets: 12,
   eval_recent_days: 7,
@@ -48,6 +50,7 @@ export interface IntegrationRow {
 
 /**
  * Det svakeste verktøyet MED nok kall (målt brudd først, så «kan være brutt» på grunn av uavklarte utfall, så ellers laveste andel). Uten noe verktøy med nok kall: ingen subjekt og for få målinger (UKJENT).
+ * Et verktøy med for få kall til å vurderes, men med flere mislykkede eller uavklarte, merkes (kun antall verktøy): et friskt verktøy skal verken skjule det eller lukke en hendelse som det ga.
  */
 export function pickIntegrationWindow(rows: readonly IntegrationRow[], from: Date, to: Date): SeriesWindow {
   const stats = rows.map((r) => {
@@ -55,6 +58,8 @@ export function pickIntegrationWindow(rows: readonly IntegrationRow[], from: Dat
     const total = known + r.uncertain;
     return { ...r, known, total, pessimistic: total === 0 ? 0 : r.ok / total };
   });
+  const weak = stats.filter((r) => r.total < X.integration_min_calls && r.failed + r.uncertain >= X.integration_weak_calls).length;
+  const unmeasured = weak === 0 ? {} : { unmeasured: `${weak} verktøy har flere mislykkede eller uavklarte kall, men for få kall til å vurderes` };
   const ranked = stats
     .filter((r) => r.total >= X.integration_min_calls)
     .map((r) => {
@@ -65,9 +70,9 @@ export function pickIntegrationWindow(rows: readonly IntegrationRow[], from: Dat
     })
     .sort((a, b) => a.rank - b.rank || a.score - b.score || b.known - a.known || byText(a.tool_id, b.tool_id));
   const worst = ranked[0];
-  if (worst) return { ...emptyWindow(from, to), count: worst.known, ok: worst.ok, uncertain: worst.uncertain, subject: worst.tool_id };
+  if (worst) return { ...emptyWindow(from, to), count: worst.known, ok: worst.ok, uncertain: worst.uncertain, subject: worst.tool_id, ...unmeasured };
   const most = [...stats].sort((a, b) => b.known - a.known || byText(a.tool_id, b.tool_id))[0];
-  return { ...emptyWindow(from, to), count: most?.known ?? 0, ok: most?.ok ?? 0 };
+  return { ...emptyWindow(from, to), count: most?.known ?? 0, ok: most?.ok ?? 0, ...unmeasured };
 }
 
 export interface RoleAvailability {
@@ -194,6 +199,9 @@ export function detectOutcomeCostDrift(spaces: readonly OutcomeCostSpaceWindows[
   return { series: "outcome:cost", findings, sufficient, skipped };
 }
 
+/** Driftseriene utvidelsen legger til. De gjør aldri alene forverring «uendret»: det krever minst én grunnserie med data. */
+export const EXTENDED_DRIFT_SERIES: readonly DriftSeriesId[] = ["eval:score", "outcome:cost", "user:corrections"];
+
 /** Slår baselinene sammen med grunnseriene. Brukerkorrigeringer har ingen produsent: alltid for lite data. */
 export function mergeDrift(base: DriftReport, extra: readonly BaselineDrift[]): DriftReport {
   const findings = [...base.findings, ...extra.flatMap((e) => e.findings).sort((a, b) => byText(a.series, b.series) || byText(a.subject ?? "", b.subject ?? ""))];
@@ -236,7 +244,7 @@ export function extendedNotMeasured(c: ExtendedCoverage): string[] {
   if (c.outcomes_skipped > 0) lines.push(`${OUTCOME_COST_NOTE_PREFIX} ${c.outcomes_skipped} minnerom har for lite grunnlag til å vurdere forverring`);
   if (c.evals === "failed") lines.push("Eval-score: kunne ikke leses");
   else {
-    if (c.eval_needs_human + c.eval_errors > 0) lines.push(`Eval-score: ${c.eval_needs_human} til manuell vurdering og ${c.eval_errors} feil er holdt utenfor scoren`);
+    if (c.eval_needs_human + c.eval_errors > 0) lines.push(`Eval-score: ${c.eval_needs_human} merket for manuell vurdering (eierens vurdering leses ikke) og ${c.eval_errors} feil er holdt utenfor scoren`);
     if (c.eval_skipped > 0) lines.push(`Eval-score: ${c.eval_skipped} sammenlikningsgrunnlag (suite og modell) har for få svar til å vurdere forverring`);
   }
   return lines;

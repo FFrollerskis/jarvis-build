@@ -10,13 +10,14 @@ import { insertTool, startSloDb, type SloDb } from "./support/wpev2-seed.ts";
  */
 const TENANT = "ev2x-tenant-ledger";
 const TENANT_INCIDENT = "ev2x-tenant-ledger-inc";
+const TENANT_FINANCE = "ev2x-tenant-ledger-fin";
 const hoursAgo = (h: number): string => new Date(Date.now() - h * 3_600_000).toISOString();
 
 let db: SloDb;
 let serial = 0;
 beforeAll(async () => {
   db = await startSloDb("jarvis_ev2x_ledger");
-  await db.admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}','Journal','person'), ('${TENANT_INCIDENT}','Journal hendelse','person')`);
+  await db.admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}','Journal','person'), ('${TENANT_INCIDENT}','Journal hendelse','person'), ('${TENANT_FINANCE}','Journal finans','person')`);
 }, 240_000);
 afterAll(async () => {
   await db?.stop();
@@ -71,5 +72,20 @@ describe("uavklarte kall etter avstemmingssveipet", () => {
     expect(now.status).not.toBe("resolved");
     const evidence = await incidents.listEvidence(TENANT_INCIDENT, "business", opened!.incident_id);
     expect(evidence.filter((e) => e.asserted_by === "check")).toEqual([]);
+  }, 120_000);
+
+  it("et brudd på et finansverktøy navngir det ikke i hendelsesbeviset (hendelser har ingen eier-port), men eierens rapport gjør", async () => {
+    await add(TENANT_FINANCE, "failed", 1, 6, "finance_stripe");
+    const incidents = new IncidentService(db.app);
+    const report = () => createSloReportProvider(db.app, TENANT_FINANCE, { extended: {} })();
+    const full = (await report()).slos.find((s) => s.id === "integration_success")!;
+    expect(full).toMatchObject({ status: "BREACH", subject: "finance_stripe" });
+    expect(full.detail).toContain("finance_stripe");
+    expect(full.evidence_detail).toMatch(/^finansverktøy: 0 % /);
+    await runIncidentProducers({ incidents, runs: new ProducerRunStore(db.app) }, TENANT_FINANCE, "business", [sloProducer({ report })]);
+    const opened = (await incidents.listIncidents(TENANT_FINANCE, "business", "all")).find((i) => i.title.includes("Integrasjoner"))!;
+    const evidence = await incidents.listEvidence(TENANT_FINANCE, "business", opened.incident_id);
+    expect(evidence.map((e) => e.summary).join(" ")).toContain("finansverktøy: 0 %");
+    expect(JSON.stringify([opened, evidence])).not.toMatch(/finance|stripe/i);
   }, 120_000);
 });

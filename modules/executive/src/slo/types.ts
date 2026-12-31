@@ -66,6 +66,8 @@ export interface SloResult {
   detail: string;
   /** WP-EV2: hvem tallet gjelder. */
   subject?: string;
+  /** WP-EV2: detaljteksten til hendelsesbevis når `detail` navngir et finansverktøy (hendelser har ingen eier-port). */
+  evidence_detail?: string;
   /** WP-EV2: det samme målet uten finansverktøy, slik en sky-/ukjent modell får det (`shapeSloReportForCloud` erstatter feltene med dette). */
   cloud_view?: Pick<SloResult, "status" | "value" | "samples" | "detail" | "subject">;
 }

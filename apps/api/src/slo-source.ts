@@ -3,7 +3,7 @@ import type pg from "pg";
 import { withTenantTransaction } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import {
-  composeSloReport, computeDataQuality, computeDrift, evaluateAllSlos,
+  composeSloReport, computeDataQuality, computeDrift, evaluateAllSlos, BASE_DRIFT_SERIES_COUNT, EXTENDED_DRIFT_SERIES, EXTENDED_SLOS,
   type DataQualityCounts, type Observation, type ObservationReader, type SeriesId, type SeriesWindow, type SloReport, type SloSource
 } from "@jarvis/executive";
 import { createExtendedSloComposer, type ExtendedSloPorts } from "./slo-extended-source.ts";
@@ -118,6 +118,11 @@ export function buildSloReaders(report: () => Promise<SloReport>): Record<string
       const base = { source: `cost_events/tool_executions/tasks${workers} (SLO-katalog, forslag)`, observed_at: r.as_of, data };
       if (breaches.length > 0) return { ...base, status: "DEGRADED", detail: `${breaches.length} tjenestemål brutt: ${breaches.map((s) => `${s.label} - ${s.detail}`).join(" | ")}` };
       if (ok.length === 0) return { status: "UNKNOWN", source: base.source, observed_at: null, detail: "For få målinger til å vurdere noen tjenestemål (SLO).", data };
+      // WP-EV2: et utvidet mål (f.eks. hjerteslaget) alene sier ikke at tjenestene virker: minst ett grunnmål må være innfridd.
+      if (ok.every((s) => EXTENDED_SLOS.some((d) => d.id === s.id))) {
+        const what = ok.length === 1 ? "1 utvidet mål er innfridd" : `${ok.length} utvidede mål er innfridd`;
+        return { status: "UNKNOWN", source: base.source, observed_at: null, detail: `${what}, men grunnmålene har for lite data: tjenestenivået kan ikke vurderes.`, data };
+      }
       return { ...base, status: "OK", detail: `${ok.length} av ${r.slos.length} tjenestemål er innfridd; ${data.unknown} har for lite data.` };
     },
     async drift(): Promise<Observation> {
@@ -127,7 +132,8 @@ export function buildSloReaders(report: () => Promise<SloReport>): Record<string
       if (r.drift.findings.length > 0) {
         return { status: "DEGRADED", source, observed_at: r.as_of, detail: `Gradvis forverring: ${r.drift.findings.map((f) => `${f.series}: ${f.detail}`).join(" | ")}`, data: { findings: r.drift.findings.length } };
       }
-      if (r.drift.insufficient.length >= (r.drift.series_total ?? 4)) return { status: "UNKNOWN", source, observed_at: null, detail: "For lite data (baseline) til å vurdere forverring." };
+      // Alle grunnseriene mangler data: de utvidede seriene alene sier ikke at ingenting har forverret seg.
+      if (r.drift.insufficient.filter((s) => !EXTENDED_DRIFT_SERIES.includes(s)).length >= BASE_DRIFT_SERIES_COUNT) return { status: "UNKNOWN", source, observed_at: null, detail: "For lite data (baseline) til å vurdere forverring." };
       return { status: "OK", source, observed_at: r.as_of, detail: r.drift.insufficient.length > 0 ? `Ingen forverring funnet; for lite data for: ${r.drift.insufficient.join(", ")}.` : "Ingen gradvis forverring funnet." };
     },
     async data_quality(): Promise<Observation> {

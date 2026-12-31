@@ -46,6 +46,11 @@ const STALE_SQL = `SELECT count(*)::int AS rows,
 
 const isFinance = (toolId: string): boolean => isFinanceToolId(toolId) || isFinanceConnectorId(toolId);
 
+/** En lesing som feiler logges kun med del, feilklasse og kode (aldri feilteksten, som kan bære innhold). */
+const readFailed = (part: string, err: unknown): void => {
+  console.warn(JSON.stringify({ msg: "ev2_slo_read_failed", part, error: (err as Error).name, code: (err as { code?: unknown }).code }));
+};
+
 /**
  * Verktøy-id-ene integrasjonsmålet gjelder (id-en journalen fører kallet under): connector-registeret (`live_test.tool_id`, ellers id-en), infra-målene, og annonseleverandørene som bevisst står utenfor registeret (D-335).
  * Interne Jarvis-verktøy (`tasks`, `memory`, `executive`, `finance_spend` ...) er ikke integrasjoner.
@@ -94,7 +99,8 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
         const overview = deriveWorkerOverview(await ports.workers.read(tenantId, to.getTime()), to.getTime(), WORKER_EXPECTED_ROLES);
         return pickWorkerWindow(overview.availability, WORKER_EXPECTED_ROLES, from, to);
       }
-      if (series === "integrations") return pickIntegrationWindow(await integrationRows(from, to), from, to);
+      // Integrasjonsmålet evalueres av `integrationSlo` (det trenger også visningen uten finansverktøy), aldri herfra.
+      if (series === "integrations") throw new Error("integrations evalueres av integrationSlo");
       return source.window(series, from, to);
     }
   };
@@ -105,10 +111,14 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
     const nowIso = at.toISOString();
     try {
       const rows = await integrationRows(from, at);
-      const full = evaluateSlo(def, pickIntegrationWindow(rows, from, at), nowIso);
+      const picked = pickIntegrationWindow(rows, from, at);
+      const full = evaluateSlo(def, picked, nowIso);
+      // Hendelsesbeviset (ingen eier-port) navngir aldri et finansverktøy.
+      const neutral = picked.subject !== undefined && isFinance(picked.subject) ? { evidence_detail: evaluateSlo(def, { ...picked, subject: "finansverktøy" }, nowIso).detail } : {};
       const cloud = evaluateSlo(def, pickIntegrationWindow(rows.filter((r) => !isFinance(r.tool_id)), from, at), nowIso);
-      return { ...full, cloud_view: { status: cloud.status, value: cloud.value, samples: cloud.samples, detail: cloud.detail, ...(cloud.subject === undefined ? {} : { subject: cloud.subject }) } };
-    } catch {
+      return { ...full, ...neutral, cloud_view: { status: cloud.status, value: cloud.value, samples: cloud.samples, detail: cloud.detail, ...(cloud.subject === undefined ? {} : { subject: cloud.subject }) } };
+    } catch (err) {
+      readFailed("integration", err);
       const failed = { status: "UNKNOWN" as const, value: null, samples: 0, detail: "måling feilet" };
       return { id: def.id, label: def.label, target: def.target, metric: def.metric, window_hours: def.window_hours, source: "tool_executions (skrivehandlinger per leverandørverktøy)", observed_at: nowIso, ...failed, cloud_view: failed };
     }
@@ -145,7 +155,8 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
       for (const run of baseline) add(run, "baseline");
       for (const run of recent) add(run, "recent");
       return { state: "on", suites: [...groups.values()], needs_human, errors };
-    } catch {
+    } catch (err) {
+      readFailed("eval", err);
       return { state: "failed", suites: [], needs_human: 0, errors: 0 };
     }
   }
@@ -180,18 +191,24 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
         out.push(entry);
       }
       return { state: "on", spaces: out, with_cost, without_cost, truncated };
-    } catch {
+    } catch (err) {
+      readFailed("outcomes", err);
       return { state: "failed", ...nothing };
     }
   }
 
+  /** Datakvalitetsberegningen fanger feilen selv («måling feilet»); her logges den bare. */
+  const logged = <T>(part: string, work: Promise<T>): Promise<T> =>
+    work.catch((err: unknown) => {
+      readFailed(part, err);
+      throw err;
+    });
   const extendedCounts: DataQualityCounts = {
     ...counts,
-    corrupted: async () => Number((await inSpaces<{ n: number }>(CORRUPTED_SQL, [REPLACEMENT_CHARACTER, C0_CONTROL, C1_CONTROL]))[0]?.n ?? 0),
-    staleIntegration: async (now) => {
-      const [r] = await inSpaces<{ rows: number; stale: number }>(STALE_SQL, [new Date(now.getTime() - DATA_QUALITY_THRESHOLDS.sync_stale_hours * 3_600_000), new Date(now.getTime() - DATA_QUALITY_THRESHOLDS.full_listing_stale_hours * 3_600_000)]);
-      return r === undefined || Number(r.rows) === 0 ? null : Number(r.stale);
-    }
+    corrupted: () => logged("corrupted", inSpaces<{ n: number }>(CORRUPTED_SQL, [REPLACEMENT_CHARACTER, C0_CONTROL, C1_CONTROL]).then((rows) => Number(rows[0]?.n ?? 0))),
+    staleIntegration: (now) =>
+      logged("stale", inSpaces<{ rows: number; stale: number }>(STALE_SQL, [new Date(now.getTime() - DATA_QUALITY_THRESHOLDS.sync_stale_hours * 3_600_000), new Date(now.getTime() - DATA_QUALITY_THRESHOLDS.full_listing_stale_hours * 3_600_000)])
+        .then(([r]) => (r === undefined || Number(r.rows) === 0 ? null : Number(r.stale))))
   };
 
   return async (at: Date): Promise<SloReport> => {

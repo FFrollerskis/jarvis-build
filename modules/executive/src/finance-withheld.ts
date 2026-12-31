@@ -86,6 +86,7 @@ export function shapeSloReportForCloud(report: SloReport): SloReport & FinanceWi
     if (s.cloud_view === undefined) return s;
     const { cloud_view, ...rest } = s;
     delete rest.subject;
+    delete rest.evidence_detail;
     return { ...rest, ...cloud_view };
   });
   const not_measured = report.not_measured.filter((line) => !line.startsWith(OUTCOME_COST_NOTE_PREFIX));

@@ -34,13 +34,20 @@ annonseleverandørene (`googleads`, `metaads`). Interne verktøy (`tasks`, `memo
 DELVIS: et uleselig modellsvar teller som vellykket, et forsøk før fallback teller som feil, og kunnskapens entitetspass bruker
 samme formål og er med.
 
-UKJENT (aldri OK) også når: en forventet rolle har under en times måling, eller uavklarte verktøykall kunne snudd et ellers innfridd
-integrasjonsmål. Uavklart er alt annet enn `succeeded` og `failed`: `unverified`, reservasjoner eldre enn 5 minutter og de statusene
+UKJENT (aldri OK) også når: en forventet rolle har under en times måling, uavklarte verktøykall kunne snudd et ellers innfridd
+integrasjonsmål, eller et verktøy med for få kall til å vurderes har minst to mislykkede eller uavklarte (kun antallet verktøy
+nevnes). Uavklart er alt annet enn `succeeded` og `failed`: `unverified`, reservasjoner eldre enn 5 minutter og de statusene
 avstemmingssveipet (`JARVIS_TOOL_LEDGER_RECONCILE`) flytter dem til (`unknown_outcome`, `needs_resolution`). Et brudd vises uansett.
 
 **Virkninger av et brudd** er de samme som for de andre målene: hendelse med alvorlighet «normal» når
 `JARVIS_INCIDENT_PRODUCERS_ENABLED=true` og teller i «change freeze». Et nytt mål alene teller aldri som observerbarhet (det kan
-ikke oppheve en frys). V5-forslagene har ingen regel for de nye målene og sier det.
+ikke oppheve en frys). V5-forslagene har ingen regel for de nye målene og sier det. Hendelsesbeviset navngir aldri et
+finansverktøy (hendelser har ingen eier-port; rapporten for eieren gjør). Hendelsen er nøklet på målet, ikke verktøyet (DELVIS):
+slutter et ødelagt verktøy å bli kalt, eller har det høyst ett mislykket eller uavklart kall igjen i vinduet, kan et annet verktøys
+OK løse den.
+
+**Selvdiagnosen:** `slo` er OK bare når minst ett av grunnmålene er innfridd (et utvidet mål alene, f.eks. hjerteslaget, sier ikke
+at tjenestene virker), og `drift` er UKJENT når alle de fire grunnseriene mangler data. Brudd og funn teller alltid.
 
 ## Forverring (funn, ikke brudd)
 
@@ -50,7 +57,8 @@ ikke oppheve en frys). V5-forslagene har ingen regel for de nye målene og sier 
 | `outcome:cost` | samme vinduer, per rom: AI-kost per vellykket utfall | øker minst 50 % og minst 1 kr | 5 og 10 utfall |
 | `user:corrections` | ingen: ingen produsent registrerer korrigeringer ennå | aldri | alltid «for lite data» |
 
-Eval: kun fullførte kjøringer; kjøringer i en åpen blindsammenligning utelates; `needs_human`/`error` holdes utenfor scoren og telles.
+Eval: kun fullførte kjøringer; kjøringer i en åpen blindsammenligning utelates; `needs_human`/`error` holdes utenfor scoren og telles
+(`needs_human` også etter at eieren har vurdert svaret: `eval_labels` leses ikke).
 En ny modell eller endret suite har ingen basis (starter på nytt). Utfall: kun gjeldende `SUCCESS`-observasjoner, hvert utfall telles
 (oppgavens kostnad telles én gang); utfall uten kostnadsføring holdes utenfor og telles; et avkortet utvalg (over 5000 utfall)
 vurderes ikke. Grunnlag (suite og modell, eller
@@ -67,11 +75,12 @@ minnerom) med data men for få målinger står under «ikke målt» med antallet
 ## Sikkerhet og personvern
 
 - Kun aggregater: ingen minnetekst, emner, spørsmål, svar, parametre eller person-id-er i rapporten. Tenant-RLS og rom-RLS.
-- En **sky- eller ukjent modell** får aldri AI-kost (verken funn eller «ikke målt»-linjen om kost), finansverktøy (egen visning
-  av integrasjonsmålet uten dem) eller suite-navn og modell (eval-funnet gjøres nøytralt). Eieren og en lokal modell får alt.
+- **Skyvernet gjelder bare med `JARVIS_RESTRICTED_CONTEXT_GUARD=on`** (standard er av; `full.env` har den på). Da får en sky- eller
+  ukjent modell aldri AI-kost (verken funn eller «ikke målt»-linjen om kost), finansverktøy (egen visning av integrasjonsmålet uten
+  dem) eller suite-navn og modell (eval-funnet gjøres nøytralt), og selvdiagnosen holdes helt tilbake. Eieren og en lokal modell får
+  alt. Med vakten av får også skyen hele rapporten (samme mønster som før).
 - Samtalesvaret «tjenestemål» lagres som annet verktøysvar (holder senere turer minst PRIVATE; med begrenset-vakten på regnes
   det som begrenset, som i dag).
-- Selvdiagnosen holdes helt tilbake fra sky (uendret).
 
 ## Kjente begrensninger (DEFERRED)
 
@@ -82,10 +91,14 @@ minnerom) med data men for få målinger står under «ikke målt» med antallet
   `task_id`, som ikke har kostnadsføring; rapporten sier det under «ikke målt». Målet virker først når utfall føres med
   arbeidsoppgavens `task_id` (egen endring i produsenten, DEFERRED).
 - Synk-tilstanden skrives bare for kilder worker synker med `JARVIS_KNOWLEDGE_SYNC_STATE=on`; en fjernet kilde beholder radene.
+- Terskelen for full lesing (336 t) følger ikke `JARVIS_KNOWLEDGE_FULL_RESYNC_HOURS` (worker, standard 168 t): et lengre intervall
+  enn 336 t gir falske «foreldet», og ved et kortere oppdages en uteblitt full lesing først etter 336 t (DELVIS).
 
 ## Feilsøking
 
-- «måling feilet» / «kunne ikke leses»: se api-loggen for databasefeil; andre deler av rapporten virker.
+- «måling feilet» / «kunne ikke leses»: api-loggen har linjen `ev2_slo_read_failed` med del (`integration`, `eval`, `outcomes`,
+  `corrupted`, `stale`), feilklasse og kode (aldri feilteksten). For hjerteslag og uttrekk står feilen i målets detaljtekst. Andre
+  deler av rapporten virker.
 - Hjerteslag alltid UKJENT: sjekk at `JARVIS_WORKER_REGISTRY=on` i **både** api og worker, og at begge har kjørt i over en time.
 - Rapporten caches i 30 sekunder.
 

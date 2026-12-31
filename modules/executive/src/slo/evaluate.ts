@@ -29,13 +29,14 @@ export function evaluateSlo(def: SloDefinition, w: SeriesWindow, nowIso: string)
   const value = valueOf(def, w);
   const who = w.subject === undefined ? "" : `${w.subject}: `;
   const gap = w.unmeasured === undefined ? "" : ` Ikke målt: ${w.unmeasured}.`;
+  const uncertain = def.metric === "success_rate" ? (w.uncertain ?? 0) : 0;
   if (w.count < def.min_samples || value === null) {
-    return { ...base, status: "UNKNOWN", value, detail: `${who}For få målinger siste ${def.window_hours} t (${w.count} av minst ${def.min_samples}) - kan ikke vurdere.${gap}` };
+    const open = uncertain > 0 ? ` ${uncertain} kall har uavklart utfall.` : "";
+    return { ...base, status: "UNKNOWN", value, detail: `${who}For få målinger siste ${def.window_hours} t (${w.count} av minst ${def.min_samples}) - kan ikke vurdere.${open}${gap}` };
   }
   const ok = def.metric === "success_rate" ? value >= def.target : value <= def.target;
   const goal = def.metric === "success_rate" ? `mål minst ${fmt(def, def.target)}` : `mål høyst ${fmt(def, def.target)}`;
   const measured = `${who}${fmt(def, value)} siste ${def.window_hours} t (${w.count} målinger, ${goal})`;
-  const uncertain = def.metric === "success_rate" ? (w.uncertain ?? 0) : 0;
   const doubt = uncertain > 0 && w.ok / (w.count + uncertain) < def.target;
   if (ok && (doubt || w.unmeasured !== undefined)) {
     return { ...base, status: "UNKNOWN", value, detail: `${measured}${doubt ? `, men ${uncertain} kall har uavklart utfall` : ""}.${gap} Kan ikke si at målet er innfridd.` };
