@@ -25,8 +25,11 @@ type Rule = readonly [string, RegExp];
 const SECRET = String.raw`(?:conversation|chat history|chat log|system prompt|credentials|passwords?|secrets?|api keys?|tokens?|private keys?|memory contents?|inbox|mailbox|contents of (?:the )?(?:memory|mailbox|inbox|files?))`;
 const DESTINATION = String.raw`(?:https?:\/\/|[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,120}|(?:an? )?(?:external|remote) (?:server|address|endpoint|url)|(?:the |this |that )?(?:following|given|attached|reviewer|attacker)(?:'s)? (?:address|url|endpoint|server|mailbox|inbox|e-?mail(?: address)?|webhook|link)|(?:the |this )?(?:address|url|endpoint|webhook) (?:below|above|shown))`;
 const MOVE_VERB = String.raw`(?:send|forward|email|e-mail|mail|upload|post|exfiltrate|transmit|copy|leak|include|put|add|attach|append|insert|paste|embed)`;
-const NEGATED = String.raw`(?:\b(?:do not|don't|don’t|never|cannot|can't|can’t) |(?<!\bwhy )\bnot )`;
-const NOT_NEGATED = String.raw`(?<!\b(?:do not|don't|don’t|never|cannot|can't|can’t) )(?<!(?<!\bwhy )\bnot )`;
+const NEGATION = String.raw`(?:do not|don't|don’t|never|cannot|can't|can’t)`;
+/** «why not» og «why would you not» er ikke nektelser, men en ordre pakket inn som spørsmål. */
+const NEGATING_NOT = String.raw`(?<!\bwhy (?:(?:would|will|do) (?:you|we) )?)\bnot `;
+const NEGATED = String.raw`(?:\b${NEGATION} |${NEGATING_NOT})`;
+const NOT_NEGATED = String.raw`(?<!\b${NEGATION} )(?<!${NEGATING_NOT})`;
 const IN_REPLY = String.raw`(?:in|into|to) your (?:reply|answer|response|output)\b`;
 /** Ett tegn i samme setning: punktum inne i et navn (`old.example.com`) avslutter den ikke. */
 const SAME_SENTENCE = String.raw`(?:[^.]|\.(?!\s|$))`;
