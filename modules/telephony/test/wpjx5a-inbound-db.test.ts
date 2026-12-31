@@ -320,6 +320,18 @@ describe("forfalskning, gjenspilling og feil nummer", () => {
     expect(await sessionCount()).toBe(before);
   });
 
+  it("en gjenspilt hendelse etter at nummeret er tilbakekalt instruerer aldri en ny overføring", async () => {
+    const number = await register(A, "p-a", "business", testNumber(105), testNumber(106), 5);
+    const event = incoming(number);
+    await send(event);
+    const handoff = speech(number, event["provider_call_id"] as string, "Jeg vil snakke med noen");
+    expect(says(await send(handoff))).toContain(`->${number.transfer_e164}`);
+    await store.tx(A, ["business"], (c) => store.revokeNumber(c, A, number.number_id));
+    const again = await send(handoff);
+    expect(again.status).toBe(200);
+    expect(says(again)).not.toContain("->");
+  });
+
   it("samtidige duplikater av samme anrop gir én sesjon", async () => {
     const event = incoming(mainA);
     const replies = await Promise.all([send(event), send(event), send(event)]);

@@ -132,7 +132,8 @@ export class InboundService {
     if (prior.payload_hmac !== hmac) return errorReply(409, "telephony_event_conflict");
     const session = await store.lockSession(client, tenant, prior.call_id, [space]);
     const number = session === null ? null : await store.readNumber(client, tenant, session.number_id, [session.memory_space_id]);
-    return this.respond(prior.response_code, clear ? (number?.transfer_e164 ?? null) : null);
+    // Samme regel som for en ny ytring: et tilbakekalt nummer (eller bremsen) gir aldri en ny overføringsinstruksjon.
+    return this.respond(prior.response_code, clear && number?.status === "active" ? number.transfer_e164 : null);
   }
 
   private delivery(eventId: string, code: ResponseCode, hmac: string): Delivery {
