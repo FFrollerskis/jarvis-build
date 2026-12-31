@@ -237,6 +237,7 @@ describe("split: endrede rader rapporteres og overskrives aldri", () => {
     const done = await doMerge(t, "company", a, b);
     await rejectsWith(merge.splitMerge(t, SP, { merge_id: "biz-mg-finnes-ikke", source_name: "x", target_name: "y" }, ctx), "merge_not_found");
     await rejectsWith(merge.splitMerge(t, SP, { merge_id: done.merge_id, source_name: "Feil navn", target_name: await nameOf("company", b) }, ctx), "name_mismatch");
+    await rejectsWith(merge.splitMerge(t, SP, { merge_id: done.merge_id, source_name: await nameOf("company", a), target_name: "Feil navn" }, ctx), "name_mismatch");
     await db.admin.query("UPDATE business_companies SET merged_into_id = $1 WHERE company_id = $2", [c, a]);
     await rejectsWith(doSplit(t, done.merge_id, "company", a, b), "merge_state_changed");
     await db.admin.query("UPDATE business_companies SET merged_into_id = $1 WHERE company_id = $2", [b, a]);
@@ -316,6 +317,22 @@ describe("idempotens og samtidighet", () => {
     expect(replay).toMatchObject({ split_id: split.split_id, merge_id: first.merge_id, restored: split.restored, replayed: true });
     await rejectsWith(doSplit(t, first.merge_id, "company", a, b, { idempotency_key: mergeReplay }), "idempotency_key_conflict");
     expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(2);
+  });
+
+  it("samme nøkkel samtidig: én effekt, og den andre får den samme kvitteringen (aldri en feil), også for split", async () => {
+    const t = await tenant();
+    for (let round = 0; round < 4; round += 1) {
+      const [a, b] = [await seedCompany(db.admin, t, `${t}-${round}a`), await seedCompany(db.admin, t, `${t}-${round}b`)];
+      const mergeKey = ["jx4b", "samtidig", "merge", t, round].join("-");
+      const merges = await Promise.all([doMerge(t, "company", a, b, { idempotency_key: mergeKey }), doMerge(t, "company", a, b, { idempotency_key: mergeKey })]);
+      expect(new Set(merges.map((m) => m.merge_id)).size).toBe(1);
+      expect(merges.filter((m) => m.replayed === true)).toHaveLength(1);
+      const splitKey = ["jx4b", "samtidig", "split", t, round].join("-");
+      const splits = await Promise.all([doSplit(t, merges[0]!.merge_id, "company", a, b, { idempotency_key: splitKey }), doSplit(t, merges[0]!.merge_id, "company", a, b, { idempotency_key: splitKey })]);
+      expect(new Set(splits.map((x) => x.split_id)).size).toBe(1);
+      expect(splits.filter((x) => x.replayed === true)).toHaveLength(1);
+    }
+    expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(8);
   });
 
   it("en idempotensnøkkel er et lukket token: fritekst avvises før noe leses eller skrives (den lagres i endringsloggen)", async () => {
