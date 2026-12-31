@@ -51,20 +51,36 @@ afterAll(async () => {
   await h.stop();
 });
 
+const GUARDED = { restrictedContextGuard: true } as const;
+
 describe("flagget", () => {
   it("KUN eksakt `on` registrerer verktøyene; alt annet gir en tom liste, og en ugyldig verdi logges", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     for (const raw of [undefined, "", "off"]) {
       expect(parseExpertLookupFlag(raw), String(raw)).toBe(false);
-      expect(expertLookupTools(raw === undefined ? {} : { JARVIS_EXPERT_LOOKUP: raw }, h.db.appPool), String(raw)).toEqual([]);
+      expect(expertLookupTools(raw === undefined ? {} : { JARVIS_EXPERT_LOOKUP: raw }, h.db.appPool, GUARDED), String(raw)).toEqual([]);
     }
     expect(error).not.toHaveBeenCalled();
     for (const raw of ["ON", "On", " on", "on\n", "true", "1", "yes", "enforce", "observe"]) {
-      expect(expertLookupTools({ JARVIS_EXPERT_LOOKUP: raw }, h.db.appPool), JSON.stringify(raw)).toEqual([]);
+      expect(expertLookupTools({ JARVIS_EXPERT_LOOKUP: raw }, h.db.appPool, GUARDED), JSON.stringify(raw)).toEqual([]);
     }
     expect(error).toHaveBeenCalledTimes(9);
-    expect(expertLookupTools({ JARVIS_EXPERT_LOOKUP: "on" }, h.db.appPool).map((d) => `${d.tool_id}.${d.action}`).sort()).toEqual(["expert.read_pack", "expert.search_packs"]);
+    expect(expertLookupTools({ JARVIS_EXPERT_LOOKUP: "on" }, h.db.appPool, GUARDED).map((d) => `${d.tool_id}.${d.action}`).sort()).toEqual(["expert.read_pack", "expert.search_packs"]);
     error.mockRestore();
+  });
+
+  it("flagget på uten begrenset-kontekst-vakten gir ingen verktøy, og det logges; flagget av logger ingenting", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      expect(expertLookupTools({}, h.db.appPool, { restrictedContextGuard: false })).toEqual([]);
+      expect(expertLookupTools({ JARVIS_EXPERT_LOOKUP: "off" }, h.db.appPool, { restrictedContextGuard: false })).toEqual([]);
+      expect(error).not.toHaveBeenCalled();
+      expect(expertLookupTools({ JARVIS_EXPERT_LOOKUP: "on" }, h.db.appPool, { restrictedContextGuard: false })).toEqual([]);
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(String(error.mock.calls[0]?.[0])).toContain("expert_lookup_requires_restricted_context_guard");
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it("verktøyets seksjoner og risikoklasser er registerets egne (ingen avvikende kopi)", () => {
@@ -177,7 +193,7 @@ describe("hele veien fra verktøydefinisjonen", () => {
   }) as unknown as IdentityContext;
 
   it("transporten leverer innhold som data med ubetrodd-merknaden; en fremmed tenant får ingenting", async () => {
-    const readDef = expertLookupTools({ JARVIS_EXPERT_LOOKUP: "on" }, h.db.appPool).find((d) => d.action === "read_pack")!;
+    const readDef = expertLookupTools({ JARVIS_EXPERT_LOOKUP: "on" }, h.db.appPool, GUARDED).find((d) => d.action === "read_pack")!;
     const out = (await readDef.transport.invoke("read_pack", { expert_id: "pricing", section: "claims" }, "c", { identity: identity() })).data as Record<string, unknown>;
     expect(out).toMatchObject({ ok: true, notice: expect.stringContaining("ubetrodd DATA") });
     expect(JSON.stringify(out["units"])).toContain("list price");

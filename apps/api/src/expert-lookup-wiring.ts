@@ -4,10 +4,11 @@ import { withTenantTransaction, writeAudit } from "@jarvis/core";
 import { PgScopeResolver, readExpertPack, searchExpertPacks, systemClock, type LookupDeps, type LookupUse, type RegistryClock } from "@jarvis/expert-registry";
 import { recordUsageEvent } from "@jarvis/expert-registry/usage";
 import { ExpertPackTransport, expertToolDefinitions, type ExpertLookupPort, type ToolDefinition } from "@jarvis/tool-gateway";
+import { RESTRICTED_CONTEXT_GUARD_FLAG } from "./restricted-context-guard.ts";
 
 /**
  * WP-EX1 (HF4 EX-1): composition root for de to lese-verktøyene `expert.search_packs`/`expert.read_pack` (kun api-prosessen). Pakken `@jarvis/expert-registry` kan ikke importeres av tool-gateway (avhengighetsgrafen), så porten
- * kobles her. Flagget `JARVIS_EXPERT_LOOKUP` er AV som standard: av finnes verktøyene ikke, og ingen ting annet i oppførselen endres.
+ * kobles her. Flagget `JARVIS_EXPERT_LOOKUP` er AV som standard: av finnes verktøyene ikke, og ingen ting annet i oppførselen endres. Flagget krever at begrenset-kontekst-vakten er på (se `expertLookupTools`).
  *
  * Hver LESING registreres som bruk (`expert_usage_events`, samme tenant, grunnlaget for konsekvensanalysen ved tilbakekalling) og får en revisjonsrad, FØR innholdet leveres; lykkes ikke begge, leveres ingenting.
  */
@@ -82,8 +83,20 @@ export function expertLookupPort(pool: pg.Pool, clock: RegistryClock = systemClo
   };
 }
 
-/** Verktøyene som registreres i gatewayen: tom liste uten `JARVIS_EXPERT_LOOKUP=on` (ingen verktøy, ingen transport, ingen tilgang til registeret). */
-export function expertLookupTools(env: Readonly<Record<string, string | undefined>>, pool: pg.Pool, clock: RegistryClock = systemClock): ToolDefinition[] {
+/**
+ * Verktøyene som registreres i gatewayen: tom liste uten `JARVIS_EXPERT_LOOKUP=on` (ingen verktøy, ingen transport, ingen tilgang til registeret).
+ * Beskyttet pakkeinnhold en lokal modell har lest, står igjen i samtalehistorikken, og bare begrenset-kontekst-vakten holder det unna skyen i senere turer. Uten vakten (`restrictedContextGuard` er den ferdig tolkede verdien,
+ * ingen ny env-leser) registreres derfor ingen verktøy, og det logges.
+ */
+export function expertLookupTools(
+  env: Readonly<Record<string, string | undefined>>,
+  pool: pg.Pool,
+  options: { readonly restrictedContextGuard: boolean; readonly clock?: RegistryClock }
+): ToolDefinition[] {
   if (!parseExpertLookupFlag(env["JARVIS_EXPERT_LOOKUP"])) return [];
-  return expertToolDefinitions(new ExpertPackTransport(expertLookupPort(pool, clock)));
+  if (!options.restrictedContextGuard) {
+    console.error(JSON.stringify({ msg: "expert_lookup_requires_restricted_context_guard", reason: `JARVIS_EXPERT_LOOKUP=on krever ${RESTRICTED_CONTEXT_GUARD_FLAG}=on; ingen ekspertverktøy registreres` }));
+    return [];
+  }
+  return expertToolDefinitions(new ExpertPackTransport(expertLookupPort(pool, options.clock)));
 }

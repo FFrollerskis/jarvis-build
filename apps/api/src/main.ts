@@ -1463,7 +1463,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       // finnes KUN med JARVIS_KNOWLEDGE_CLAIM_WRITES=on, og står uansett på ingen modellflate.
       ...knowledgeToolDefinitions(new KnowledgeSearchTransport(knowledgeRetriever, knowledgeClaims), { claimWrites: knowledgeClaimWrites }),
       // WP-EX1 (HF4 EX-1): `expert.search_packs`/`expert.read_pack` over ekspertregisteret (klasse A, eier-kun, ubetrodd output). Tom liste uten JARVIS_EXPERT_LOOKUP=on = identisk med uten koblingen.
-      ...expertLookupTools(process.env, pool),
+      ...expertLookupTools(process.env, pool, { restrictedContextGuard: restrictedContextGuard.enabled }),
       // D-416: delegeringsnivået (opprett lesende bakgrunnsjobb / les jobbstatus) over SAMME `taskService` (policy + kontraktsregler).
       // WP-N1 (F2-B1), WP-SECFIX13 (D-378): `get_task_status` holder tittel/resultat/feil fra en begrenset jobb tilbake fra skymodeller - uansett begrenset-vakten (standarden i transporten).
       ...tasksDelegateToolDefinitions(new TasksDelegateTransport(taskService, chatJobs)),

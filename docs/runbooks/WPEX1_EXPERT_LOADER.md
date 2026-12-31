@@ -22,7 +22,7 @@
 
 ## 2. Slik virker et oppslag (rekkefølgen er fast og fail-closed)
 
-1. **Flagg:** `JARVIS_EXPERT_LOOKUP` nøyaktig `on`. Alt annet er AV (ugyldig verdi logger `expert_lookup_flag_invalid`). AV finnes verktøyene ikke: samme verktøyliste og atferd som uten koblingen; med PÅ får systemprompten ett fast tillegg i verktøykatalogen (aldri pakkedata).
+1. **Flagg:** `JARVIS_EXPERT_LOOKUP` nøyaktig `on`. Alt annet er AV (ugyldig verdi logger `expert_lookup_flag_invalid`). AV finnes verktøyene ikke: samme verktøyliste og atferd som uten koblingen; med PÅ får systemprompten ett fast tillegg i verktøykatalogen (aldri pakkedata). **Krav:** `JARVIS_RESTRICTED_CONTEXT_GUARD=on`. Det en lokal modell har lest av en beskyttet pakke, står igjen i samtalehistorikken, og bare begrenset-kontekst-vakten holder det unna skyen i senere turer. Uten vakten registreres ingen ekspertverktøy (logglinjen `expert_lookup_requires_restricted_context_guard`).
 2. **Gateway:** klasse A, Policy Gateway, eier-kun, rategrense, revisjon `tool.executed`.
 3. **Hvem:** tenant, person, rom og kanal kommer fra den signerte identiteten, aldri fra argumentene (ukjente argumenter avvises av skjemaet).
 4. **Synlighet:** global pakke for alle medlemmer; selskapspakke kun i `business` og privat pakke kun i `personal` for eieren, begge kun på en kanal som viser beskyttede data. Ikke-synlig og ikke-eksisterende gir samme svar.
@@ -41,7 +41,7 @@ Avslag er lukkede koder med faste tekster: `not_available`, `version_not_current
 
 ## 4. Konfigurasjon
 
-- `JARVIS_EXPERT_LOOKUP` videresendes kun til `api` (`infra/local/service-env.mjs`, `docker-compose.yml`, `.env.example`); registeret `config/system/gates.json` merker den `on` i full-profilen (`infra/local/profiles/full.env`).
+- `JARVIS_EXPERT_LOOKUP` videresendes kun til `api` (`infra/local/service-env.mjs`, `docker-compose.yml`, `.env.example`); registeret `config/system/gates.json` merker den `on` i full-profilen (`infra/local/profiles/full.env`) og krever `JARVIS_RESTRICTED_CONTEXT_GUARD=on` (samme profil har begge på).
 - Uavhengig av `JARVIS_EXPERTISE` (som styrer eier-CLI-ens skrivinger).
 - Ingen ny hemmelighet: verktøyene bruker samme interne referanse som de andre interne verktøyene.
 
