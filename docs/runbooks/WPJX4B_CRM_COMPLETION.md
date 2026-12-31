@@ -64,6 +64,8 @@ SELECT m.merge_id, m.tenant_id, m.memory_space_id, m.entity_type, m.source_id, m
 * Bekreftelseskortet viser begge navnene og id-ene, men ikke hvor mange rader som flyttes; det kommer i svaret etterpå.
 * Et navn med skjulte eller styrende tegn gir ikke noe kort (`CONFIRMATION_HIDDEN_CHARACTERS`): raden kan da ikke slås sammen fra chatten.
 * Rader i et annet minneområde som peker på kilden flyttes ikke (sammenslåingen ser dem ikke, og databasevakten gjelder innen området).
+* Slås to kontakter i ulike selskaper sammen, beholder hver flyttet rad sitt `company_id`: en sak eller avtale kan da ha en kontakt som står på et annet selskap (opprettelsesregelen i support/avtaler/drift/produkt håndheves ikke av sammenslåingen). Oppdeling gjenoppretter utgangspunktet; slå heller sammen selskapene først.
+* Samtykke etter sammenslåing: en tilbaketrekking eller et avslag på EN kontakt i gruppen gjelder til DEN kontakten får en ny beslutning (en ny registrering på den aktive kontakten opphever den ikke). Nytt samtykke for hele posten registreres på den sammenslåtte id-en også, eller etter oppdeling.
 * Ingen UI utover bekreftelseskortet; ingen automatisk sammenslåing.
 * Sammenslåing av samtaleidentiteter (`conversation_identity_merges`) er en egen, eksisterende mekanisme og er ikke endret.
 
