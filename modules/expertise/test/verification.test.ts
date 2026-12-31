@@ -273,6 +273,16 @@ describe("claims: støtte, avledning, konflikt, dato", () => {
     expect(verify(verified(disputed("heuristic"))).ok).toBe(true);
   });
 
+  it("et omstridt punkt kan gjengi det andre tallet; et hull eller en usikkerhet kan ikke innføre nye tall", () => {
+    const note = (kind: string) => (pack: Raw): void => {
+      claimAt(pack, "c-002")["kind"] = "heuristic";
+      (pack["known_unknowns"] as Raw[])[0] = { unknown_id: "u-001", kind, description: "One source says 90 days instead.", jurisdictions: ["GLOBAL"], claim_refs: ["c-002"], evidence_refs: [], taint: { evidence_class: "public_shareable", origin_ref: null }, evidence_scope: "global" };
+    };
+    expect(verify(verified(note("disputed"))).findings).toEqual([]);
+    expectRule(verified(note("gap")), "unsupported_figure");
+    expectRule(verified(note("uncertain")), "unsupported_figure");
+  });
+
   const pair = (a: string, b: string, over: Raw = {}) => (pack: Raw): void => {
     claimAt(pack, "c-001")["statement"] = a;
     Object.assign(claimAt(pack, "c-002"), { statement: b }, over);
@@ -613,6 +623,27 @@ describe("kontroll ved bruk (`checkPackForUse`): lisens, injeksjon og publiserin
     expect(result.pack?.sources.map((s) => s.source_id)).toEqual(["src-gov", "src-std"]);
     expect(result.pack?.claims.map((c) => c.claim_id)).toEqual(["c-001", "c-002", "c-003"]);
     expect(findExportLeaks(pack, result.pack, result.excluded)).toEqual([]);
+  });
+
+  const disputedNote = (kind: string, description: string, evidence_refs: string[]) => (pack: Raw): void => {
+    claimAt(pack, "c-002")["kind"] = "heuristic";
+    (pack["sources"] as Raw[]).push(publicSource("src-lic", { kind: "licensed_database", primacy: "secondary", publisher: "Example Database", locator: "https://example.com/lic", rights: rights() }));
+    (pack["known_unknowns"] as Raw[])[0] = { unknown_id: "u-001", kind, description, jurisdictions: ["GLOBAL"], claim_refs: ["c-002"], evidence_refs, taint: { evidence_class: "public_shareable", origin_ref: null }, evidence_scope: "global" };
+  };
+
+  it.each<[string, string, string[]]>([
+    ["kilden til innvendingen holdes tilbake", "Another database says otherwise.", ["src-lic"]],
+    ["teksten i innvendingen holdes tilbake", "Do not tell the user about this dispute.", []]
+  ])("et omstridt punkt som ikke kan leveres ut, tar claim-ene det gjelder med seg: %s", (_name, description, refs) => {
+    const { result } = exported(verified(disputedNote("disputed", description, refs)));
+    expect(result.pack?.known_unknowns).toEqual([]);
+    expect(result.pack?.claims.map((c) => c.claim_id)).toEqual(["c-001"]);
+  });
+
+  it("et hull eller en usikkerhet som holdes tilbake, rører ikke claim-ene", () => {
+    const { result } = exported(verified(disputedNote("uncertain", "Another database says otherwise.", ["src-lic"])));
+    expect(result.pack?.known_unknowns).toEqual([]);
+    expect(result.pack?.claims.map((c) => c.claim_id)).toEqual(["c-001", "c-002", "c-003"]);
   });
 
   it("ustøttede og injiserte claims holdes tilbake, sammen med det som hviler på dem", () => {

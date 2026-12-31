@@ -428,7 +428,8 @@ function conclusionFindings(pack: ExpertPack, ctx: VerificationContext, base: { 
     if (element.as_of !== null && element.as_of > newest) flag("conclusion_newer_than_evidence");
   }
   pack.known_unknowns.forEach((unknown, i) => {
-    if (unsupportedIn(unknown.description, figuresIn(unknown.claim_refs))) add("unsupported_figure", "known_unknown", unknown.unknown_id, `known_unknowns.${i}`);
+    // Et omstridt punkt gjengir nettopp det andre tallet («én kilde sier 90 dager»): det er forbeholdet, ikke en påstand pakken bygger på.
+    if (unknown.kind !== "disputed" && unsupportedIn(unknown.description, figuresIn(unknown.claim_refs))) add("unsupported_figure", "known_unknown", unknown.unknown_id, `known_unknowns.${i}`);
   });
 }
 
@@ -578,6 +579,10 @@ export function checkPackForUse(pack: ExpertPack, ctx: Pick<VerificationContext,
       // Begge sider av en konflikt: hvem som har rett, er ikke avgjort.
       if (f.rule === "claim_conflict") withhold("claim", f.detail.slice("conflicts_with:".length));
     }
+  }
+  // Et omstridt punkt er forbeholdet til claim-ene det peker på: kan punktet eller kilden bak det ikke leveres ut, holdes claim-ene tilbake med det (aldri en claim uten forbeholdet).
+  for (const u of pack.known_unknowns) {
+    if (u.kind === "disputed" && (items.has(`known_unknown:${u.unknown_id}`) || u.evidence_refs.some((s) => sources.has(s)))) u.claim_refs.forEach((id) => withhold("claim", id));
   }
   return { ok: report.ok, findings: report.findings, warnings: report.warnings, withheld: { sources: [...sources].sort(), items: [...items.values()], pack_blocked: blocked } };
 }
