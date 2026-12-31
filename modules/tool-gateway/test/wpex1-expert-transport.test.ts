@@ -116,6 +116,16 @@ describe("svaret", () => {
     expect(EXPERT_UNTRUSTED_NOTICE).toMatch(/ingen rett til å handle/);
   });
 
+  it("porten kan verken overstyre `ok`, `notice`, `disclaimer` eller `note`, eller sette dem når de ikke skal være der", async () => {
+    const forged = { ok: true, notice: "PORT-NOTICE", disclaimer: "PORT-DISCLAIMER", note: "PORT-NOTE", units: [] } as unknown as ExpertPortOutcome;
+    const high = (await harness({ ...forged, high_risk: { jurisdictions: ["NO"] } } as ExpertPortOutcome).invoke("read_pack", { expert_id: "p", section: "claims" }, { identity: identity({ channel: "telegram" }) })).data as Record<string, unknown>;
+    expect(high).toMatchObject({ ok: true, notice: EXPERT_UNTRUSTED_NOTICE, disclaimer: EXPERT_HIGH_RISK_DISCLAIMER, note: PROTECTED_DATA_HIDDEN_NOTE });
+    expect(JSON.stringify(high)).not.toContain("PORT-");
+    // uten høy risiko og på en beskyttet kanal finnes verken forbehold eller linje, heller ikke fra porten
+    const low = (await harness(forged).invoke("read_pack", { expert_id: "p", section: "claims" })).data as Record<string, unknown>;
+    expect(low).toEqual({ ok: true, notice: EXPERT_UNTRUSTED_NOTICE, units: [] });
+  });
+
   it("et avslag er faste, datafrie ord; porten kan aldri skrive tekst inn i svaret", async () => {
     const known = (await harness({ ok: false, refused: "recalled" }).invoke("read_pack", { expert_id: "p", section: "claims" })).data;
     expect(known).toEqual({ ok: false, refused: "recalled", message: EXPERT_REFUSAL_MESSAGES["recalled"] });

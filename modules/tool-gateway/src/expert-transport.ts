@@ -119,7 +119,11 @@ export class ExpertPackTransport implements ToolTransport {
     }
     const disclaimer = outcome.high_risk === undefined ? {} : { disclaimer: EXPERT_HIGH_RISK_DISCLAIMER };
     // Rekkefølgen er en del av kontrakten: merknader, forbehold, høyrisiko og ferskhet FØR innholdet. En lokal modell får bare de første tegnene av resultatet, og da er det slutten av innholdet som eventuelt faller, aldri forbeholdet.
+    // `ok` og de faste merknadene kan porten aldri skrive: de tas ut av det den ga, også når transporten ikke setter dem selv.
     const { ok, high_risk, freshness, units, results, ...rest } = outcome as unknown as Record<string, JsonValue>;
+    delete rest["notice"];
+    delete rest["disclaimer"];
+    delete rest["note"];
     const data = {
       ok, notice: EXPERT_UNTRUSTED_NOTICE, ...disclaimer, ...note,
       ...(high_risk === undefined ? {} : { high_risk }),
