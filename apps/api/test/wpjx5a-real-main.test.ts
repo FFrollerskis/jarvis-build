@@ -360,6 +360,19 @@ describe("oppstart: sveipet og produksjonsvernet er koblet i main.ts", () => {
     }
   }, 240_000);
 
+  it("egne numre gjelder i ALLE eierens tenants: main.ts gir telefonien hele eierlisten", async () => {
+    // Et tjenestenummer i en annen eier-tenant (satt inn direkte: eieren har ingen enhet der i denne riggen).
+    const foreign = num(900);
+    await admin.query("INSERT INTO telephony_numbers (number_id, tenant_id, memory_space_id, e164, created_by_person_id, session_id) VALUES ($1, $2, 'personal', $3, $4, 's-jx5arm-setup')",
+      [`tnu_${"b".repeat(26)}`, T_OTHER, foreign, P_OWNER]);
+    api = await startApi({ ...onEnv(), JARVIS_OWNER_EXTRA_TENANTS: T_OTHER });
+    await authorizeWeb(owner);
+    const looped = await act(owner, "configure_number", { number_id: numberId, transfer_e164: foreign });
+    expect(looped.status, JSON.stringify(looped.body)).not.toBe(200);
+    expect(JSON.stringify(looped.body)).toContain("telephony_transfer_is_own_number");
+    expect(await row("SELECT transfer_e164 FROM telephony_numbers WHERE number_id = $1", [numberId])).toEqual({ transfer_e164: TRANSFER });
+  }, 240_000);
+
   it("den falske leverandøren nektes i produksjon: oppstarten feiler", async () => {
     await expect(startApi({ ...onEnv(), JARVIS_ENV: "production" })).rejects.toThrow("ikke tillatt i produksjon");
   }, 240_000);
