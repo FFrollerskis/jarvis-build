@@ -137,7 +137,7 @@ const MAX_FILE_CHARS = 16 * 1024 * 1024;
  * (`modules/ü/package.json`) levert som `"modules/\303\274/package.json"` - sitert, aldri funnet av filteret - og en typosquat der ga «Ingen avhengighetsendringer» (M3 a). Mellomrom, anførselstegn og
  * linjeskift i stinavn er også trygge, siden ingenting splittes på linjeskift. `node_modules` utelates kun når et helt stiledd heter det.
  */
-function listFiles(ref: string | "WORKTREE", cwd: string): string[] {
+export function listFiles(ref: string | "WORKTREE", cwd: string): string[] {
   const list = ref === "WORKTREE" ? nulList(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd) : trackedFiles(ref, cwd);
   return list.filter((p) => !p.split("/").includes("node_modules"));
 }
@@ -237,7 +237,7 @@ function entryExists(path: string): boolean {
 }
 
 /** Innholdet, eller null KUN når filen ikke finnes i arbeidstreet (slettet; en symlenke uten mål er ikke slettet). Alt annet som går galt kaster: aldri «fraværende» ved feil. */
-function readAt(ref: string | "WORKTREE", path: string, cwd: string): string | null {
+export function readAt(ref: string | "WORKTREE", path: string, cwd: string): string | null {
   let text: string;
   try {
     text = ref === "WORKTREE" ? readFileSync(`${cwd}/${path}`, "utf8") : git(["-c", "core.quotePath=false", "show", `${ref}:${path}`], cwd);

@@ -1,0 +1,274 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { commitAll, gitRepo, write } from "../../evolution/test/supply-fixtures.mjs";
+import { buildSbom, diffSbom, loadSbomInputs, renderSbom } from "../sbom.ts";
+
+/** WP-EV7: SBOM (CycloneDX 1.5) generert deterministisk fra lockfilen, npm-lockfiler og byggfiler. Syntetiske data, ingen nettverk. */
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const CLI = join(REPO, "ops/supply/sbom.ts");
+
+const integrity = (seed) => `sha512-${createHash("sha512").update(seed).digest("base64")}`;
+const hex = (seed) => createHash("sha512").update(seed).digest("hex");
+const digest = (c) => c.repeat(64);
+
+const pkgEntry = (key) => [`  ${/^@|:/.test(key) ? `'${key}'` : key}:`, `    resolution: {integrity: ${integrity(key)}}`, ""];
+
+function lockfile({ extraPackages = [], extraSnapshots = [] } = {}) {
+  const packages = ["devtool@1.0.0", "inner@1.0.0", "left@2.0.0", "native@1.0.0", "peer@1.0.0", "real@1.0.0", "shared@1.0.0", "@scope/pure@3.1.0"];
+  return [
+    "lockfileVersion: '9.0'", "",
+    "settings:", "  autoInstallPeers: true", "  excludeLinksFromLockfile: false", "",
+    "importers:", "",
+    "  .:", "    devDependencies:", "      devtool:", "        specifier: ^1.0.0", "        version: 1.0.0", "",
+    "  apps/api:", "    dependencies:",
+    "      '@acme/lib':", "        specifier: workspace:*", "        version: link:../../packages/lib",
+    "      left:", "        specifier: ^2.0.0", "        version: 2.0.0(peer@1.0.0)",
+    "      aliased:", "        specifier: npm:real@^1.0.0", "        version: real@1.0.0",
+    "      '@scope/pure':", "        specifier: 3.1.0", "        version: 3.1.0",
+    "    optionalDependencies:", "      native:", "        specifier: 1.0.0", "        version: 1.0.0", "",
+    "  packages/lib:", "    dependencies:", "      inner:", "        specifier: 1.0.0", "        version: 1.0.0", "",
+    "packages:", "",
+    ...packages.flatMap(pkgEntry), ...extraPackages,
+    "snapshots:", "",
+    "  '@scope/pure@3.1.0': {}", "",
+    "  devtool@1.0.0:", "    dependencies:", "      shared: 1.0.0", "",
+    "  inner@1.0.0: {}", "",
+    "  left@2.0.0(peer@1.0.0):", "    dependencies:", "      peer: 1.0.0", "      shared: 1.0.0", "",
+    "  native@1.0.0:", "    optional: true", "",
+    "  peer@1.0.0: {}", "",
+    "  real@1.0.0: {}", "",
+    "  shared@1.0.0: {}", "",
+    ...extraSnapshots
+  ].join("\n");
+}
+
+const npmLock = (packages) => JSON.stringify({ name: "job", version: "1.0.0", lockfileVersion: 3, requires: true, packages: { "": { name: "job", version: "1.0.0" }, ...packages } });
+const npmEntry = (name, version, seed = `${name}@${version}`) => ({ version, resolved: `https://registry.npmjs.org/${name}/-/${name.split("/").pop()}-${version}.tgz`, integrity: integrity(seed) });
+
+const DOCKERFILE = [
+  `FROM node:22-alpine@sha256:${digest("a")} AS build`,
+  "RUN pnpm install --frozen-lockfile",
+  "FROM build",
+  "COPY --from=build /x /y",
+  `COPY --from=busybox:1.36@sha256:${digest("b")} /bin/busybox /bin/busybox`,
+  ""
+].join("\n");
+const COMPOSE = [
+  "services:",
+  "  db:",
+  `    image: pgvector/pgvector:pg16@sha256:${digest("c")}`,
+  "  app:",
+  "    build:",
+  "      context: ..",
+  "    image: jarvis-app:local",
+  ""
+].join("\n");
+
+const inputs = (over = {}) => ({
+  rootManifest: { name: "jarvis", version: "0.1.0" },
+  lockfile: lockfile(),
+  manifests: {
+    "apps/api/package.json": { name: "@acme/api", version: "0.1.0" },
+    "packages/lib/package.json": { name: "@acme/lib", version: "0.2.0" }
+  },
+  npmLockfiles: { "infra/job/package-lock.json": npmLock({ "node_modules/tool": { ...npmEntry("tool", "2.0.0"), hasInstallScript: true } }) },
+  dockerfiles: { "infra/local/app.Dockerfile": DOCKERFILE },
+  composeFiles: { "infra/local/docker-compose.yml": COMPOSE },
+  unverifiedDownloads: { schema: "ci-unverified-downloads/v1", entries: [{ file: "infra/local/app.Dockerfile", kind: "download", url: "https://example.invalid/models/m.bin", pinned_by: "none", status: "UNVERIFIED", reason: "syntetisk" }] },
+  ...over
+});
+
+const byRef = (bom) => Object.fromEntries(bom.components.map((c) => [c["bom-ref"], c]));
+const prop = (component, name) => component.properties?.filter((p) => p.name === name).map((p) => p.value) ?? [];
+const codes = (findings) => findings.map((f) => f.code).sort();
+
+describe("CycloneDX-form og determinisme", () => {
+  const { bom, findings } = buildSbom(inputs());
+
+  it("er CycloneDX 1.5 uten tidsstempel, med serienummer avledet av innholdet og ingen audit-funn", () => {
+    expect(bom.bomFormat).toBe("CycloneDX");
+    expect(bom.specVersion).toBe("1.5");
+    expect(bom.version).toBe(1);
+    expect(bom.serialNumber).toMatch(/^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(renderSbom(bom)).not.toMatch(/timestamp|\d{4}-\d\d-\d\dT/);
+    expect(bom.metadata.component).toMatchObject({ type: "application", name: "jarvis", version: "0.1.0", "bom-ref": "jarvis" });
+    expect(findings).toEqual([]);
+  });
+
+  it("samme innhold i en annen nøkkelrekkefølge gir byte-lik utdata; endret innhold gir annet serienummer", () => {
+    const i = inputs();
+    const flipped = { ...i, manifests: Object.fromEntries(Object.entries(i.manifests).reverse()) };
+    expect(renderSbom(buildSbom(flipped).bom)).toBe(renderSbom(bom));
+    const other = buildSbom(inputs({ rootManifest: { name: "jarvis", version: "0.1.1" } })).bom;
+    expect(other.serialNumber).not.toBe(bom.serialNumber);
+  });
+
+  it("registerpakker har purl, sha512 i hex og kilde; scoped navn får %40", () => {
+    const c = byRef(bom);
+    expect(c["pkg:npm/left@2.0.0"]).toMatchObject({ type: "library", name: "left", version: "2.0.0", purl: "pkg:npm/left@2.0.0", hashes: [{ alg: "SHA-512", content: hex("left@2.0.0") }] });
+    expect(c["pkg:npm/%40scope/pure@3.1.0"]).toMatchObject({ group: "@scope", name: "pure", version: "3.1.0" });
+    expect(prop(c["pkg:npm/left@2.0.0"], "jarvis:source")).toEqual(["pnpm-lock.yaml"]);
+    expect(prop(c["pkg:npm/tool@2.0.0"], "jarvis:source")).toEqual(["infra/job/package-lock.json"]);
+    expect(prop(c["pkg:npm/tool@2.0.0"], "jarvis:install-script")).toEqual(["true"]);
+  });
+
+  it("scope: required/optional fra produksjonslukningen (workspace-lenker følges), excluded for kun-utvikling", () => {
+    const scope = Object.fromEntries(bom.components.map((c) => [c["bom-ref"], c.scope]));
+    for (const ref of ["pkg:npm/left@2.0.0", "pkg:npm/peer@1.0.0", "pkg:npm/shared@1.0.0", "pkg:npm/real@1.0.0", "pkg:npm/inner@1.0.0", "pkg:npm/%40scope/pure@3.1.0"]) expect(scope[ref], ref).toBe("required");
+    expect(scope["pkg:npm/native@1.0.0"]).toBe("optional");
+    expect(scope["pkg:npm/devtool@1.0.0"]).toBe("excluded");
+  });
+
+  it("arbeidsområdepakker er komponenter og kantene følger alias og workspace-lenker", () => {
+    const c = byRef(bom);
+    expect(c["pkg:npm/%40acme/lib@0.2.0"]).toMatchObject({ type: "library", group: "@acme", name: "lib" });
+    expect(prop(c["pkg:npm/%40acme/lib@0.2.0"], "jarvis:workspace")).toEqual(["packages/lib"]);
+    const deps = Object.fromEntries(bom.dependencies.map((d) => [d.ref, d.dependsOn]));
+    expect(deps["pkg:npm/%40acme/api@0.1.0"]).toEqual(["pkg:npm/%40acme/lib@0.2.0", "pkg:npm/%40scope/pure@3.1.0", "pkg:npm/left@2.0.0", "pkg:npm/native@1.0.0", "pkg:npm/real@1.0.0"]);
+    expect(deps["pkg:npm/%40acme/lib@0.2.0"]).toEqual(["pkg:npm/inner@1.0.0"]);
+    expect(deps["pkg:npm/left@2.0.0"]).toEqual(["pkg:npm/peer@1.0.0", "pkg:npm/shared@1.0.0"]);
+    expect(deps["jarvis"]).toContain("pkg:npm/%40acme/api@0.1.0");
+    // hver kant peker på en komponent som finnes
+    const refs = new Set([...bom.components.map((x) => x["bom-ref"]), "jarvis"]);
+    for (const d of bom.dependencies) for (const r of [d.ref, ...d.dependsOn]) expect(refs.has(r), r).toBe(true);
+  });
+
+  it("containerbilder er pinnede referanser (stadier og byggebilder hoppes over); uverifiserte nedlastinger merkes", () => {
+    const containers = bom.components.filter((x) => x.type === "container").map((x) => x.purl).sort();
+    expect(containers).toEqual([
+      `pkg:oci/busybox@sha256%3A${digest("b")}?repository_url=docker.io/library/busybox&tag=1.36`,
+      `pkg:oci/node@sha256%3A${digest("a")}?repository_url=docker.io/library/node&tag=22-alpine`,
+      `pkg:oci/pgvector@sha256%3A${digest("c")}?repository_url=docker.io/pgvector/pgvector&tag=pg16`
+    ]);
+    const file = bom.components.find((x) => x.type === "file");
+    expect(file).toMatchObject({ name: "m.bin", externalReferences: [{ type: "distribution", url: "https://example.invalid/models/m.bin" }] });
+    expect(prop(file, "jarvis:verification")).toEqual(["unverified"]);
+    expect(JSON.stringify(bom)).not.toContain("jarvis-app:local");
+  });
+});
+
+describe("revisjonen av lås- og byggfiler feiler lukket", () => {
+  const tarball = ["  evil@1.0.0:", `    resolution: {integrity: ${integrity("x")}, tarball: https://example.invalid/e.tgz}`, "    version: 1.0.0", ""];
+  const noIntegrity = ["  bare@1.0.0:", "    resolution: {}", ""];
+
+  it("en pakke utenfor registeret eller uten integritet gir funn", () => {
+    const { findings } = buildSbom(inputs({ lockfile: lockfile({ extraPackages: [...tarball, ...noIntegrity], extraSnapshots: ["  bare@1.0.0: {}", "", "  evil@1.0.0: {}", ""] }) }));
+    expect(codes(findings)).toEqual(["lock_entry_not_registry:bare@1.0.0", "lock_entry_not_registry:evil@1.0.0"]);
+  });
+
+  it("npm-lockfil: annen vert, manglende integritet eller ulik integritet for samme navn@versjon gir funn", () => {
+    const bad = npmLock({
+      "node_modules/elsewhere": { version: "1.0.0", resolved: "https://mirror.example.invalid/elsewhere-1.0.0.tgz", integrity: integrity("e") },
+      "node_modules/nohash": { version: "1.0.0", resolved: "https://registry.npmjs.org/nohash/-/nohash-1.0.0.tgz" },
+      "node_modules/shared": npmEntry("shared", "1.0.0", "annet innhold")
+    });
+    const { findings } = buildSbom(inputs({ npmLockfiles: { "infra/job/package-lock.json": bad } }));
+    expect(codes(findings)).toEqual(["integrity_conflict:shared@1.0.0", "npm_entry_not_registry:infra/job/package-lock.json:elsewhere@1.0.0", "npm_entry_not_registry:infra/job/package-lock.json:nohash@1.0.0"]);
+  });
+
+  it("upinnet eller uavklarbart bilde gir funn (også i COPY --from)", () => {
+    const dockerfile = ["FROM node:22-alpine", "FROM ${BASE}", "COPY --from=nginx:1 /a /b", ""].join("\n");
+    const compose = ["services:", "  db:", "    image: postgres:16", ""].join("\n");
+    const { findings } = buildSbom(inputs({ dockerfiles: { "x/Dockerfile": dockerfile }, composeFiles: { "x/docker-compose.yml": compose } }));
+    expect(codes(findings)).toEqual(["image_unpinned:x/Dockerfile:1", "image_unpinned:x/Dockerfile:3", "image_unpinned:x/docker-compose.yml:3", "image_unresolvable:x/Dockerfile:2"]);
+  });
+
+  it("en importør uten package.json gir funn", () => {
+    const { findings } = buildSbom(inputs({ manifests: { "apps/api/package.json": { name: "@acme/api", version: "0.1.0" } } }));
+    expect(codes(findings)).toEqual(["importer_without_manifest:packages/lib"]);
+  });
+
+  it("en npm-lockfil med ugyldig form kaster (aldri en tom liste)", () => {
+    expect(() => buildSbom(inputs({ npmLockfiles: { "a/package-lock.json": "{" } }))).toThrow(/package-lock/);
+    expect(() => buildSbom(inputs({ npmLockfiles: { "a/package-lock.json": JSON.stringify({ lockfileVersion: 1, dependencies: {} }) } }))).toThrow(/lockfileVersion/);
+  });
+});
+
+describe("verifisering mot treet", () => {
+  const files = () => ({
+    "package.json": { name: "jarvis", version: "0.1.0" },
+    "pnpm-workspace.yaml": "packages:\n  - \"apps/*\"\n  - \"packages/*\"\n",
+    "apps/api/package.json": { name: "@acme/api", version: "0.1.0" },
+    "packages/lib/package.json": { name: "@acme/lib", version: "0.2.0" },
+    "pnpm-lock.yaml": lockfile(),
+    "infra/local/app.Dockerfile": DOCKERFILE,
+    "infra/local/docker-compose.yml": COMPOSE,
+    ".gitignore": "ops/supply/out/\n"
+  });
+  const sbomRun = (cwd, ...args) => spawnSync(process.execPath, ["--experimental-transform-types", "--no-warnings", CLI, ...args, "--cwd", cwd], { encoding: "utf8" });
+
+  it("generate skriver filen, verify er grønn, og tukling eller foreldelse gir exit 1", () => {
+    const dir = gitRepo(files());
+    try {
+      const out = join(dir, "ops/supply/out/sbom.cdx.json");
+      expect(sbomRun(dir, "generate").status).toBe(0);
+      expect(sbomRun(dir, "verify", "--sbom", out).status).toBe(0);
+      const original = readFileSync(out, "utf8");
+      writeFileSync(out, original.replace(hex("left@2.0.0"), hex("noe helt annet")));
+      const tampered = sbomRun(dir, "verify", "--sbom", out);
+      expect(tampered.status).toBe(1);
+      expect(tampered.stdout).toContain("pkg:npm/left@2.0.0");
+      const removed = JSON.parse(original);
+      removed.components = removed.components.filter((c) => c["bom-ref"] !== "pkg:npm/shared@1.0.0");
+      writeFileSync(out, `${JSON.stringify(removed, null, 2)}\n`);
+      expect(sbomRun(dir, "verify", "--sbom", out).status).toBe(1);
+      writeFileSync(out, original);
+      write(dir, { "pnpm-lock.yaml": lockfile({ extraPackages: ["  extra@1.0.0:", `    resolution: {integrity: ${integrity("extra@1.0.0")}}`, ""], extraSnapshots: ["  extra@1.0.0: {}", ""] }) });
+      commitAll(dir);
+      const stale = sbomRun(dir, "verify", "--sbom", out);
+      expect(stale.status).toBe(1);
+      expect(stale.stdout).toContain("pkg:npm/extra@1.0.0");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("check er 0 for et rent tre, 1 ved funn og 2 når det ikke kan kjøre", () => {
+    const dir = gitRepo(files());
+    try {
+      expect(sbomRun(dir, "check").status).toBe(0);
+      write(dir, { "infra/local/bad.Dockerfile": "FROM alpine:3\n" });
+      const bad = sbomRun(dir, "check");
+      expect(bad.status).toBe(1);
+      expect(bad.stdout).toContain("image_unpinned:infra/local/bad.Dockerfile:1");
+      expect(sbomRun(dir, "verify", "--sbom", join(dir, "finnes-ikke.json")).status).toBe(2);
+      expect(sbomRun(dir, "check", "--ukjent").status).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    const empty = mkdtempSync(join(tmpdir(), "sbom-tom-"));
+    try {
+      expect(sbomRun(empty, "check").status).toBe(2);
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("diffSbom navngir lagt til, fjernet og endrede komponenter", () => {
+    const a = buildSbom(inputs()).bom;
+    const b = JSON.parse(JSON.stringify(a));
+    b.components = b.components.filter((c) => c["bom-ref"] !== "pkg:npm/real@1.0.0");
+    b.components.push({ type: "library", "bom-ref": "pkg:npm/new@1.0.0", name: "new", version: "1.0.0", purl: "pkg:npm/new@1.0.0" });
+    b.components.find((c) => c["bom-ref"] === "pkg:npm/inner@1.0.0").scope = "excluded";
+    expect(diffSbom(a, b)).toEqual({ added: ["pkg:npm/new@1.0.0"], removed: ["pkg:npm/real@1.0.0"], changed: ["pkg:npm/inner@1.0.0"] });
+  });
+});
+
+describe("dette repoet", () => {
+  it("SBOM-revisjonen av det faktiske treet har ingen funn og dekker hver pakke i lockfilen", () => {
+    const loaded = loadSbomInputs(REPO);
+    const { bom, findings } = buildSbom(loaded);
+    expect(findings).toEqual([]);
+    const locked = [...loaded.lockfile.matchAll(/^ {2}'?((?:@[^@'/]+\/)?[^@'\s]+)@[^:']+'?:\n {4}resolution:/gm)].length;
+    expect(locked).toBeGreaterThan(200);
+    expect(bom.components.filter((c) => c.properties?.some((p) => p.name === "jarvis:source" && p.value === "pnpm-lock.yaml"))).toHaveLength(locked);
+    expect(bom.components.some((c) => c.type === "container")).toBe(true);
+    // to generasjoner av samme tre er byte-like
+    expect(renderSbom(buildSbom(loadSbomInputs(REPO)).bom)).toBe(renderSbom(bom));
+  });
+});

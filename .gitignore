@@ -27,3 +27,6 @@ ops/acceptance/out/
 
 # WP-OPS2b: bevisfiler fra `pnpm ci:gates` (ci-gates-evidence/v1; lokale, aldri i git)
 ops/ci/out/
+
+# WP-EV7: genererte SBOM-er og den lokale proveniens-ledgeren (lokale, aldri i git)
+ops/supply/out/

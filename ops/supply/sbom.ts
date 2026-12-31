@@ -1,0 +1,486 @@
+// Kjøres direkte: `node --experimental-transform-types ops/supply/sbom.ts <generate|check|verify> [--cwd <mappe>] [--out <fil>|-] [--sbom <fil>]`
+//
+// WP-EV7: SBOM (CycloneDX 1.5 JSON) for det repoet bygger: pnpm-lockfilen, npm-lockfiler (jobb-imaget), containerbilder og nedlastinger som ikke verifiseres. Egen generator
+// uten avhengigheter og uten nettverk. Deterministisk: samme innhold gir samme bytes (ingen tidsstempel; serienummeret er avledet av innholdet), så `verify` kan sammenligne
+// en lagret SBOM mot treet bit for bit og finne tukling og foreldelse. OS-pakker i basebildene (apt/apk) er IKKE opplistet.
+//
+// Exit: 0 = i orden, 1 = funn (revisjonen) eller avvik (verify), 2 = bruksfeil / kan ikke kjøre.
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, posix, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { composeImageRefs, dockerImageRefs, buildFileKind, isTestPath, parseImageRef, type ImageRef } from "../evolution/build-files.ts";
+import { isDirectRun, listFiles, readAt } from "../evolution/dependency-check.ts";
+import { classifyLockEntry, parseLockfile, removeDepSuffix } from "../evolution/lockfile.ts";
+import { parseLockYaml, type LockNode } from "../evolution/lockfile-yaml.ts";
+
+const NPM_REGISTRY = "https://registry.npmjs.org/";
+export const DEFAULT_SBOM_PATH = "ops/supply/out/sbom.cdx.json";
+
+export interface SbomInputs {
+  rootManifest: unknown;
+  lockfile: string;
+  /** `importørsti/package.json` → tolket innhold (arbeidsområdepakkene). */
+  manifests: Readonly<Record<string, unknown>>;
+  /** Sti → rå tekst for `package-lock.json`/`npm-shrinkwrap.json`. */
+  npmLockfiles: Readonly<Record<string, string>>;
+  dockerfiles: Readonly<Record<string, string>>;
+  composeFiles: Readonly<Record<string, string>>;
+  /** `config/ci/unverified-downloads.json` (ratchetlisten), eller null. */
+  unverifiedDownloads: unknown;
+}
+
+export interface SbomFinding {
+  code: string;
+  detail: string;
+}
+
+export interface Property {
+  name: string;
+  value: string;
+}
+
+export interface Component {
+  type: "application" | "library" | "container" | "file";
+  "bom-ref": string;
+  group?: string;
+  name: string;
+  version?: string;
+  scope?: "required" | "optional" | "excluded";
+  hashes?: { alg: "SHA-1" | "SHA-256" | "SHA-384" | "SHA-512"; content: string }[];
+  purl?: string;
+  externalReferences?: { type: string; url: string }[];
+  properties?: Property[];
+}
+
+export interface Sbom {
+  bomFormat: "CycloneDX";
+  specVersion: "1.5";
+  serialNumber: string;
+  version: 1;
+  metadata: { tools: { components: { type: "application"; name: string; version: string }[] }; component: Component; properties: Property[] };
+  components: Component[];
+  dependencies: { ref: string; dependsOn: string[] }[];
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const byString = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+
+/** pnpm/npm `integrity` (`sha512-<base64>`, evt. flere skilt med mellomrom) → CycloneDX-hasher i hex. Ukjent form gir ingen hash (og fanges av revisjonen). */
+export function integrityHashes(integrity: string): NonNullable<Component["hashes"]> {
+  const algorithms = { sha1: "SHA-1", sha256: "SHA-256", sha384: "SHA-384", sha512: "SHA-512" } as const;
+  return integrity.split(/\s+/).flatMap((part) => {
+    const m = /^(sha1|sha256|sha384|sha512)-([A-Za-z0-9+/]+={0,2})$/.exec(part);
+    return m === null ? [] : [{ alg: algorithms[m[1] as keyof typeof algorithms], content: Buffer.from(m[2] as string, "base64").toString("hex") }];
+  });
+}
+
+const splitName = (name: string): { group?: string; bare: string } => {
+  const m = /^(@[^/]+)\/(.+)$/.exec(name);
+  return m ? { group: m[1] as string, bare: m[2] as string } : { bare: name };
+};
+export const npmPurl = (name: string, version: string): string => `pkg:npm/${name.startsWith("@") ? `%40${name.slice(1)}` : name}@${version}`;
+const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// Rå lockfiltre: importørenes seksjoner og snapshotenes (valgfrie) kanter. `parseLockfile` har alt validert formen.
+
+interface Edge { name: string; value: string; optional: boolean }
+
+const entries = (node: LockNode | undefined): [string, LockNode][] => (node instanceof Map ? [...node] : []);
+const text = (node: LockNode | undefined): string => (typeof node === "string" ? node : "");
+
+/** Importørsti → produksjonskanter (`dependencies`/`optionalDependencies`) og utviklingskanter. */
+function importerEdges(doc: Map<string, LockNode>): Map<string, { prod: Edge[]; dev: Edge[] }> {
+  return new Map(entries(doc.get("importers")).map(([dir, node]) => {
+    const section = (name: string, optional: boolean): Edge[] => entries(node instanceof Map ? node.get(name) : undefined).map(([dep, value]) => ({ name: dep, value: text(value instanceof Map ? value.get("version") : undefined), optional }));
+    return [dir, { prod: [...section("dependencies", false), ...section("optionalDependencies", true)], dev: section("devDependencies", false) }];
+  }));
+}
+
+function snapshotEdges(doc: Map<string, LockNode>): Map<string, Edge[]> {
+  return new Map(entries(doc.get("snapshots")).map(([key, node]) => {
+    const section = (name: string, optional: boolean): Edge[] => entries(node instanceof Map ? node.get(name) : undefined).map(([dep, value]) => ({ name: dep, value: text(value), optional }));
+    return [key, [...section("dependencies", false), ...section("optionalDependencies", true)]];
+  }));
+}
+
+/** Hvor en kant peker: en snapshot-nøkkel (registerpakke/alias) eller en arbeidsområdemappe (`link:`/`file:`), ellers null. `base` = mappen en importørs lenke regnes fra. */
+function target(edge: Edge, base: string): { snapshot: string } | { workspace: string } | null {
+  const protocol = /^(?:link|file):(.*)$/.exec(edge.value);
+  if (protocol !== null) return { workspace: posix.normalize(posix.join(base, protocol[1] as string)).replace(/\/+$/, "") || "." };
+  const core = removeDepSuffix(edge.value);
+  if (SEMVER.test(core)) return { snapshot: `${edge.name}@${edge.value}` };
+  return core.indexOf("@", 1) > 0 ? { snapshot: edge.value } : null;
+}
+
+/** Snapshot-nøklene som nås fra `roots` (kun kanter som oppfyller `follow`). */
+function reach(roots: readonly Edge[], snapshots: ReadonlyMap<string, readonly Edge[]>, follow: (edge: Edge) => boolean): Set<string> {
+  const seen = new Set<string>();
+  const queue: string[] = [];
+  const push = (edge: Edge): void => {
+    const t = follow(edge) ? target(edge, ".") : null;
+    if (t !== null && "snapshot" in t && !seen.has(t.snapshot)) {
+      seen.add(t.snapshot);
+      queue.push(t.snapshot);
+    }
+  };
+  roots.forEach(push);
+  for (let key = queue.pop(); key !== undefined; key = queue.pop()) for (const edge of snapshots.get(key) ?? []) push(edge);
+  return seen;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// npm-lockfiler (lockfileVersion 2/3)
+
+interface NpmPackage { file: string; name: string; version: string; integrity: string; resolved: string; scope: "required" | "optional" | "excluded"; installScript: boolean; checkRegistry: boolean }
+
+function npmPackages(file: string, raw: string): NpmPackage[] {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(raw.replace(/^\uFEFF/, ""));
+  } catch {
+    throw new Error(`${file}: ugyldig JSON (npm-lockfil)`);
+  }
+  if (!isRecord(doc) || (doc["lockfileVersion"] !== 2 && doc["lockfileVersion"] !== 3) || !isRecord(doc["packages"])) throw new Error(`${file}: støtter kun npm lockfileVersion 2 og 3 med «packages»`);
+  return Object.entries(doc["packages"]).flatMap(([key, value]) => {
+    if (key === "") return [];
+    if (!isRecord(value)) throw new Error(`${file}: ugyldig oppføring ${JSON.stringify(key.slice(0, 80))}`);
+    if (value["link"] === true) return [];
+    const at = key.lastIndexOf("node_modules/");
+    const name = typeof value["name"] === "string" ? value["name"] : at >= 0 ? key.slice(at + "node_modules/".length) : key;
+    const field = (k: string): string => (typeof value[k] === "string" ? (value[k] as string) : "");
+    const scope = value["dev"] === true ? "excluded" : value["optional"] === true ? "optional" : "required";
+    return [{ file, name, version: field("version"), integrity: field("integrity"), resolved: field("resolved"), scope, installScript: value["hasInstallScript"] === true, checkRegistry: value["inBundle"] !== true }];
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// Sammensetting
+
+const SCOPE_RANK = { required: 2, optional: 1, excluded: 0 } as const;
+
+/** Komponent med egenskaper som et sett (navn+verdi), så samme kilde ikke dobbeltføres. */
+class Components {
+  private readonly items = new Map<string, Component>();
+  private readonly properties = new Map<string, Set<string>>();
+
+  add(component: Component, properties: readonly Property[]): void {
+    const ref = component["bom-ref"];
+    const existing = this.items.get(ref);
+    if (existing === undefined) this.items.set(ref, component);
+    else if (component.scope !== undefined && (existing.scope === undefined || SCOPE_RANK[component.scope] > SCOPE_RANK[existing.scope])) existing.scope = component.scope;
+    const set = this.properties.get(ref) ?? new Set<string>();
+    for (const p of properties) set.add(JSON.stringify([p.name, p.value]));
+    this.properties.set(ref, set);
+  }
+
+  get(ref: string): Component | undefined {
+    return this.items.get(ref);
+  }
+
+  list(): Component[] {
+    return [...this.items.keys()].sort(byString).map((ref) => {
+      const props = [...(this.properties.get(ref) as Set<string>)].sort(byString).map((s) => { const [name, value] = JSON.parse(s) as [string, string]; return { name, value }; });
+      const component = this.items.get(ref) as Component;
+      return props.length === 0 ? component : { ...component, properties: props };
+    });
+  }
+}
+
+const prop = (name: string, value: string): Property => ({ name, value });
+
+/** Bygger SBOM-en og revisjonsfunnene. Rene inndata; kaster hvis en lockfil ikke kan tolkes sikkert. */
+export function buildSbom(input: SbomInputs): { bom: Sbom; findings: SbomFinding[] } {
+  const findings: SbomFinding[] = [];
+  const finding = (code: string, detail: string): void => { findings.push({ code, detail }); };
+  const parsed = parseLockfile(input.lockfile);
+  const doc = parseLockYaml(input.lockfile);
+  const importers = importerEdges(doc);
+  const snapshots = snapshotEdges(doc);
+  const components = new Components();
+  const rootName = isRecord(input.rootManifest) && typeof input.rootManifest["name"] === "string" ? input.rootManifest["name"] : "rot";
+  const rootVersion = isRecord(input.rootManifest) && typeof input.rootManifest["version"] === "string" ? input.rootManifest["version"] : "0.0.0";
+  const root: Component = { type: "application", "bom-ref": rootName, name: rootName, version: rootVersion };
+
+  // Arbeidsområdepakkene
+  const workspaceRefs = new Map<string, string>([[".", root["bom-ref"]]]);
+  for (const dir of [...importers.keys()].sort(byString)) {
+    if (dir === ".") continue;
+    const manifest = input.manifests[`${dir}/package.json`];
+    if (!isRecord(manifest) || typeof manifest["name"] !== "string") {
+      finding(`importer_without_manifest:${dir}`, `importøren ${dir} i lockfilen har ingen package.json med navn`);
+      workspaceRefs.set(dir, `urn:jarvis:workspace:${dir}`);
+      components.add({ type: "library", "bom-ref": `urn:jarvis:workspace:${dir}`, name: dir, scope: "required" }, [prop("jarvis:workspace", dir)]);
+      continue;
+    }
+    const name = manifest["name"];
+    const version = typeof manifest["version"] === "string" ? manifest["version"] : "0.0.0";
+    const { group, bare } = splitName(name);
+    const ref = npmPurl(name, version);
+    workspaceRefs.set(dir, ref);
+    components.add({ type: "library", "bom-ref": ref, ...(group === undefined ? {} : { group }), name: bare, version, scope: "required", purl: ref }, [prop("jarvis:workspace", dir)]);
+  }
+
+  // Rekkevidde: alle importørers produksjonskanter er røtter (imagene installerer hele arbeidsområdet med --prod).
+  const prodRoots = [...importers.values()].flatMap((i) => i.prod);
+  const required = reach(prodRoots, snapshots, (e) => !e.optional);
+  const produced = reach(prodRoots, snapshots, () => true);
+  const scopeOfPackage = new Map<string, "required" | "optional">();
+  for (const key of produced) {
+    const pkgKey = removeDepSuffix(key);
+    if (required.has(key)) scopeOfPackage.set(pkgKey, "required");
+    else if (!scopeOfPackage.has(pkgKey)) scopeOfPackage.set(pkgKey, "optional");
+  }
+
+  // Registerpakkene i pnpm-lockfilen
+  const hashesByPurl = new Map<string, Set<string>>();
+  const remember = (ref: string, integrity: string): void => {
+    const set = hashesByPurl.get(ref) ?? new Set<string>();
+    for (const h of integrityHashes(integrity)) set.add(`${h.alg}:${h.content}`);
+    hashesByPurl.set(ref, set);
+  };
+  for (const entry of parsed.packages.values()) {
+    const classified = classifyLockEntry(entry);
+    if (!classified.registry) finding(`lock_entry_not_registry:${entry.key}`, `${entry.key} i pnpm-lock.yaml er ikke en vanlig registerpakke med integritet (${classified.reason})`);
+    const integrity = entry.resolution?.["integrity"] ?? "";
+    const { group, bare } = splitName(entry.name);
+    const ref = npmPurl(entry.name, entry.version);
+    remember(ref, integrity);
+    const hashes = integrityHashes(integrity);
+    components.add(
+      { type: "library", "bom-ref": ref, ...(group === undefined ? {} : { group }), name: bare, version: entry.version, scope: scopeOfPackage.get(entry.key) ?? "excluded", ...(hashes.length > 0 ? { hashes } : {}), purl: ref },
+      [prop("jarvis:source", "pnpm-lock.yaml")]
+    );
+  }
+
+  // npm-lockfiler (jobb-imaget)
+  for (const file of Object.keys(input.npmLockfiles).sort(byString)) {
+    for (const p of npmPackages(file, input.npmLockfiles[file] as string)) {
+      const id = `${p.name}@${p.version}`;
+      if (p.checkRegistry && (!p.resolved.startsWith(NPM_REGISTRY) || !p.integrity.startsWith("sha512-") || !SEMVER.test(p.version))) finding(`npm_entry_not_registry:${file}:${id}`, `${id} i ${file} hentes ikke fra det offentlige npm-registeret med sha512-integritet`);
+      const ref = npmPurl(p.name, p.version);
+      const hashes = integrityHashes(p.integrity);
+      const before = hashesByPurl.get(ref);
+      if (before !== undefined && hashes.length > 0 && !hashes.some((h) => before.has(`${h.alg}:${h.content}`))) finding(`integrity_conflict:${id}`, `${id} har ulik integritet i to lockfiler: samme navn og versjon skal være samme innhold`);
+      remember(ref, p.integrity);
+      const { group, bare } = splitName(p.name);
+      components.add(
+        { type: "library", "bom-ref": ref, ...(group === undefined ? {} : { group }), name: bare, version: p.version, scope: p.scope, ...(hashes.length > 0 ? { hashes } : {}), purl: ref },
+        [prop("jarvis:source", file), ...(p.installScript ? [prop("jarvis:install-script", "true")] : [])]
+      );
+    }
+  }
+
+  // Containerbilder
+  const addImage = (file: string, image: ImageRef): void => {
+    if (!image.resolvable) {
+      finding(`image_unresolvable:${file}:${image.line}`, `${file} linje ${image.line}: bildereferansen inneholder en variabel og kan ikke avgjøres`);
+      return;
+    }
+    const { repository, name, tag, digest } = parseImageRef(image.ref);
+    if (digest === null) {
+      finding(`image_unpinned:${file}:${image.line}`, `${file} linje ${image.line}: bildet ${name} er ikke pinnet til en @sha256-digest`);
+      return;
+    }
+    const purl = `pkg:oci/${name}@${digest.replace(":", "%3A")}?repository_url=${repository}${tag === null ? "" : `&tag=${tag}`}`;
+    components.add({ type: "container", "bom-ref": purl, name, version: digest, purl }, [prop("jarvis:source", file)]);
+  };
+  for (const file of Object.keys(input.dockerfiles).sort(byString)) for (const image of dockerImageRefs(input.dockerfiles[file] as string)) addImage(file, image);
+  for (const file of Object.keys(input.composeFiles).sort(byString)) for (const image of composeImageRefs(input.composeFiles[file] as string)) addImage(file, image);
+
+  // Nedlastinger i byggfiler som ikke verifiseres (fra ratchetlisten)
+  const ratchet = isRecord(input.unverifiedDownloads) && Array.isArray(input.unverifiedDownloads["entries"]) ? input.unverifiedDownloads["entries"] : [];
+  for (const raw of ratchet) {
+    if (!isRecord(raw) || typeof raw["url"] !== "string") throw new Error("config/ci/unverified-downloads.json: ugyldig oppføring");
+    const url = raw["url"];
+    const name = url.split(/[?#]/)[0]?.replace(/\/+$/, "").split("/").pop() || "nedlasting";
+    components.add(
+      { type: "file", "bom-ref": `urn:jarvis:download:${sha256(url).slice(0, 32)}`, name, externalReferences: [{ type: raw["kind"] === "git_clone" ? "vcs" : "distribution", url }] },
+      [prop("jarvis:source", String(raw["file"] ?? "")), prop("jarvis:verification", "unverified"), prop("jarvis:pinned-by", String(raw["pinned_by"] ?? "none"))]
+    );
+  }
+
+  // Kanter: rot → arbeidsområdepakker og egne avhengigheter; hver arbeidsområdepakke og hver registerpakke.
+  const edges = new Map<string, Set<string>>();
+  const link = (from: string, to: string | undefined): void => {
+    if (to === undefined || (components.get(to) === undefined && to !== root["bom-ref"])) return;
+    const set = edges.get(from) ?? new Set<string>();
+    set.add(to);
+    edges.set(from, set);
+  };
+  const resolveEdge = (edge: Edge, base: string): string | undefined => {
+    const t = target(edge, base);
+    if (t === null) return undefined;
+    if ("workspace" in t) return workspaceRefs.get(t.workspace);
+    const key = removeDepSuffix(t.snapshot);
+    const at = key.indexOf("@", 1);
+    return at > 0 ? npmPurl(key.slice(0, at), key.slice(at + 1)) : undefined;
+  };
+  for (const [dir, ref] of workspaceRefs) {
+    edges.set(ref, edges.get(ref) ?? new Set());
+    if (dir !== ".") link(root["bom-ref"], ref);
+    const own = importers.get(dir);
+    for (const edge of [...(own?.prod ?? []), ...(own?.dev ?? [])]) link(ref, resolveEdge(edge, dir));
+  }
+  for (const entry of parsed.packages.values()) {
+    const ref = npmPurl(entry.name, entry.version);
+    edges.set(ref, edges.get(ref) ?? new Set());
+  }
+  for (const [key, list] of snapshots) {
+    const at = removeDepSuffix(key).indexOf("@", 1);
+    const from = npmPurl(removeDepSuffix(key).slice(0, at), removeDepSuffix(key).slice(at + 1));
+    for (const edge of list) link(from, resolveEdge(edge, "."));
+  }
+
+  const body = {
+    bomFormat: "CycloneDX" as const,
+    specVersion: "1.5" as const,
+    version: 1 as const,
+    metadata: {
+      tools: { components: [{ type: "application" as const, name: "jarvis ops/supply/sbom", version: "1" }] },
+      component: root,
+      properties: [prop("jarvis:limitation", "OS-pakker i basebilder (apt/apk) er ikke opplistet"), prop("jarvis:limitation", "innholdet i nedlastede filer og modeller er ikke inspisert")]
+    },
+    components: components.list(),
+    dependencies: [...edges.keys()].sort(byString).map((ref) => ({ ref, dependsOn: [...(edges.get(ref) as Set<string>)].sort(byString) }))
+  };
+  const h = sha256(JSON.stringify(body));
+  const variant = ((Number.parseInt(h[16] as string, 16) & 0x3) | 0x8).toString(16);
+  const serialNumber = `urn:uuid:${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  const bom: Sbom = { bomFormat: body.bomFormat, specVersion: body.specVersion, serialNumber, version: body.version, metadata: body.metadata, components: body.components, dependencies: body.dependencies };
+  findings.sort((a, b) => byString(a.code, b.code));
+  return { bom, findings };
+}
+
+export const renderSbom = (bom: Sbom): string => `${JSON.stringify(bom, null, 2)}\n`;
+
+/** Forskjellen mellom to SBOM-er, per komponent (bom-ref). */
+export function diffSbom(before: { components?: unknown }, after: { components?: unknown }): { added: string[]; removed: string[]; changed: string[] } {
+  const index = (bom: { components?: unknown }): Map<string, string> => new Map((Array.isArray(bom.components) ? bom.components : []).filter(isRecord).map((c) => [String(c["bom-ref"]), JSON.stringify(c)]));
+  const [a, b] = [index(before), index(after)];
+  return {
+    added: [...b.keys()].filter((k) => !a.has(k)).sort(byString),
+    removed: [...a.keys()].filter((k) => !b.has(k)).sort(byString),
+    changed: [...b.keys()].filter((k) => a.has(k) && a.get(k) !== b.get(k)).sort(byString)
+  };
+}
+
+/** Leser inndataene fra et utsjekket tre (sporede og ikke-ignorerte filer, som avhengighetsporten). Testmapper og fixturer er ikke med. */
+export function loadSbomInputs(cwd: string): SbomInputs {
+  const files = listFiles("WORKTREE", cwd);
+  const present = new Set(files);
+  const read = (path: string): string => {
+    const value = present.has(path) ? readAt("WORKTREE", path, cwd) : null;
+    if (value === null) throw new Error(`${path}: finnes ikke`);
+    return value;
+  };
+  const json = (path: string): unknown => {
+    try {
+      return JSON.parse(read(path).replace(/^\uFEFF/, "")) as unknown;
+    } catch (err) {
+      throw new Error(`${path}: ${err instanceof SyntaxError ? "ugyldig JSON" : (err as Error).message}`);
+    }
+  };
+  const lockfile = read("pnpm-lock.yaml");
+  const importers = [...parseLockfile(lockfile).importers.keys()].filter((dir) => dir !== ".");
+  const shipped = files.filter((p) => !isTestPath(p));
+  const collect = (match: (path: string) => boolean): Record<string, string> => Object.fromEntries(shipped.filter(match).sort(byString).map((p) => [p, read(p)]));
+  return {
+    rootManifest: json("package.json"),
+    lockfile,
+    manifests: Object.fromEntries(importers.filter((dir) => present.has(`${dir}/package.json`)).map((dir) => [`${dir}/package.json`, json(`${dir}/package.json`)])),
+    npmLockfiles: collect((p) => /^(?:package-lock|npm-shrinkwrap)\.json$/i.test(posix.basename(p))),
+    dockerfiles: collect((p) => buildFileKind(p) === "dockerfile"),
+    composeFiles: collect((p) => buildFileKind(p) === "compose"),
+    unverifiedDownloads: present.has("config/ci/unverified-downloads.json") ? json("config/ci/unverified-downloads.json") : null
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// Kommandolinje
+
+const USAGE = "Bruk: node --experimental-transform-types ops/supply/sbom.ts <generate|check|verify> [--cwd <mappe>] [--out <fil>|-] [--sbom <fil>]";
+const UNPRINTABLE = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
+/** Ingen kontrolltegn eller eldre CI-kommandoform i utskriften (navn og stier kommer fra filer i repoet). */
+const printable = (text: string): string => text.replace(UNPRINTABLE, "?").split("##[").join("##(");
+
+class UsageError extends Error {}
+
+interface Options { command: "generate" | "check" | "verify"; cwd: string; out: string | null; sbom: string | null }
+
+function parseArgs(argv: readonly string[]): Options {
+  const [command, ...rest] = argv;
+  if (command !== "generate" && command !== "check" && command !== "verify") throw new UsageError("mangler kommando");
+  const opts: Options = { command, cwd: process.cwd(), out: null, sbom: null };
+  for (let i = 0; i < rest.length; i++) {
+    const flag = rest[i] as string;
+    const value = rest[++i];
+    if (value === undefined || value === "") throw new UsageError(`${flag} mangler verdi`);
+    if (flag === "--cwd") opts.cwd = value;
+    else if (flag === "--out" && command === "generate") opts.out = value;
+    else if (flag === "--sbom" && command === "verify") opts.sbom = value;
+    else throw new UsageError(`ukjent argument: ${flag}`);
+  }
+  if (command === "verify" && opts.sbom === null) throw new UsageError("verify krever --sbom <fil>");
+  return opts;
+}
+
+const report = (findings: readonly SbomFinding[]): void => {
+  for (const f of findings) console.log(printable(`FUNN ${f.code}: ${f.detail}`));
+};
+
+export function run(argv: readonly string[]): number {
+  try {
+    const opts = parseArgs(argv);
+    const { bom, findings } = buildSbom(loadSbomInputs(opts.cwd));
+    const rendered = renderSbom(bom);
+    const count = (type: Component["type"]): number => bom.components.filter((c) => c.type === type).length;
+    const summary = `SBOM ${bom.serialNumber}: ${count("library")} bibliotek, ${count("container")} containerbilder, ${count("file")} uverifiserte nedlastinger`;
+    if (opts.command === "generate") {
+      if (opts.out === "-") process.stdout.write(rendered);
+      else {
+        const out = resolve(opts.cwd, opts.out ?? DEFAULT_SBOM_PATH);
+        mkdirSync(dirname(out), { recursive: true });
+        writeFileSync(out, rendered);
+        console.log(printable(`${summary} skrevet til ${out}`));
+      }
+      report(findings);
+      return findings.length > 0 ? 1 : 0;
+    }
+    if (opts.command === "check") {
+      // To uavhengige lesninger av treet må gi samme bytes.
+      const again = renderSbom(buildSbom(loadSbomInputs(opts.cwd)).bom);
+      if (again !== rendered) console.log("FUNN sbom_not_deterministic: to genereringer av samme tre ga ulik SBOM");
+      report(findings);
+      console.log(printable(findings.length === 0 && again === rendered ? `${summary}. Revisjonen har ingen funn.` : `${summary}. Revisjonen har ${findings.length} funn.`));
+      return findings.length > 0 || again !== rendered ? 1 : 0;
+    }
+    let stored: string;
+    let storedBom: { components?: unknown };
+    try {
+      stored = readFileSync(resolve(opts.cwd, opts.sbom as string), "utf8");
+      storedBom = JSON.parse(stored) as { components?: unknown };
+    } catch {
+      console.error("sbom: kan ikke lese SBOM-filen (finnes ikke eller er ugyldig JSON)");
+      return 2;
+    }
+    report(findings);
+    if (stored === rendered) {
+      console.log(printable(`${summary}. Lagret SBOM stemmer med treet.`));
+      return findings.length > 0 ? 1 : 0;
+    }
+    const diff = diffSbom(storedBom, bom);
+    console.log("AVVIK: lagret SBOM stemmer IKKE med treet (tuklet eller foreldet).");
+    for (const [label, items] of [["mangler i lagret SBOM", diff.added], ["finnes ikke i treet", diff.removed], ["endret", diff.changed]] as const) if (items.length > 0) console.log(printable(`  ${label}: ${items.slice(0, 20).join(", ")}${items.length > 20 ? ` (og ${items.length - 20} til)` : ""}`));
+    return 1;
+  } catch (err) {
+    const usage = err instanceof UsageError;
+    console.error(printable(`sbom: ${usage ? "bruksfeil" : "kunne ikke kjøre"}: ${(err as Error).message.split("\n")[0] ?? ""}`));
+    if (usage) console.error(USAGE);
+    return 2;
+  }
+}
+
+if (isDirectRun(process.argv[1], fileURLToPath(import.meta.url))) process.exit(run(process.argv.slice(2)));
