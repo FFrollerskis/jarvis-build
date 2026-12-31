@@ -432,22 +432,35 @@ describe("oppbevaringsoppryddingen", () => {
     const expired = row(tenant, { observedAt: old, occurredAt: old, outcomeObservedAt: old });
     const fresh = row(tenant, {});
     const situation = row(tenant, { sourceId: "situation_signal_log", experienceType: "situation_observed", situationDigest: keyDigest("sit"), features: { stage: "ignore", priority: "normal", notified: false } });
+    const held = row(tenant, { sourceId: "situation_signal_log", experienceType: "situation_observed", situationDigest: keyDigest("sit2"), features: { stage: "ignore", priority: "normal", notified: false } });
     const auditLog: Array<Record<string, unknown>> = [];
     await asApp(tenant, "business", async (c) => {
       await writeExperience(c, expired);
       await writeExperience(c, fresh);
       await writeExperience(c, situation);
+      await writeExperience(c, held);
       await c.query("COMMIT");
     });
-    // En utløpt unnlatelse og en utløpt korreksjon (med erfaringer som ikke er utløpt): begge skal bort for seg.
-    await db.admin.query(
-      `INSERT INTO ci_missed_opportunities (tenant_id, opportunity_id, memory_space_id, experience_id, person_id, situation_digest, hindsight_boundary, decision_stage, decision_priority, decision_notified,
-         why_no_action, later_signal_digest, later_stage, later_priority, later_observed_at, severity, retain_until)
-       SELECT tenant_id, $2, memory_space_id, experience_id, person_id, situation_digest, observed_at, 'ignore', 'normal', false, 'engine_stage_ignore', $3, 'escalate', 'high', observed_at + interval '1 minute', 'high', now() - interval '1 day'
-         FROM ci_experiences WHERE tenant_id = $1 AND experience_id = $4`,
-      [tenant, `mop_${randomUUID().replaceAll("-", "")}`, keyDigest("senere"), situation.experienceId]
-    );
+    const missed = async (experienceId: string, days: number): Promise<string> => {
+      const id = `mop_${randomUUID().replaceAll("-", "")}`;
+      await db.admin.query(
+        `INSERT INTO ci_missed_opportunities (tenant_id, opportunity_id, memory_space_id, experience_id, person_id, situation_digest, hindsight_boundary, decision_stage, decision_priority, decision_notified,
+           why_no_action, later_signal_digest, later_stage, later_priority, later_observed_at, severity, retain_until)
+         SELECT tenant_id, $2, memory_space_id, experience_id, person_id, situation_digest, observed_at, 'ignore', 'normal', false, 'engine_stage_ignore', $3, 'escalate', 'high', observed_at + interval '1 minute', 'high', now() + make_interval(days => $5)
+           FROM ci_experiences WHERE tenant_id = $1 AND experience_id = $4`,
+        [tenant, id, keyDigest("senere"), experienceId, days]
+      );
+      return id;
+    };
+    // En utløpt unnlatelse og en utløpt korreksjon (med erfaringer som ikke er utløpt) skal bort for seg; én av hver som IKKE er utløpt skal stå.
+    await missed(situation.experienceId, -1);
+    const heldMissed = await missed(held.experienceId, 30);
     await insertExpiredDelta(db.admin, tenant);
+    await db.admin.query(
+      `INSERT INTO ci_session_deltas (tenant_id, delta_id, memory_space_id, event_digest, correction_type, correction_scope, confirmation, prior_ref, corrected_at, retain_until)
+       VALUES ($1, 'sd_' || md5('ikke-utlopt'), 'personal', 'k_' || md5('ikke-utlopt'), 'correction', 'session', 'confirmed', 'session:k_' || md5('ikke-utlopt'), now(), now() + interval '30 days')`,
+      [tenant]
+    );
     const mark = (source: string, digest: string, disposition: string, daysAgo: number): Promise<unknown> =>
       db.admin.query("INSERT INTO ci_capture_marks (tenant_id, source_id, source_digest, disposition, source_state, anchor_at) VALUES ($1, $2, $3, $4, 's', now() - make_interval(days => $5))", [tenant, source, keyDigest(digest), disposition, daysAgo]);
     await mark("situation_signal_log", "gammelt", "captured", 38);
@@ -462,8 +475,9 @@ describe("oppbevaringsoppryddingen", () => {
     const result = await purgeExpiredExperiences({ pool: db.app, tenantId: tenant, windows, ports: testPorts({ auditLog }) });
     expect(result).toEqual(dry);
     const left = (await db.admin.query("SELECT experience_id FROM ci_experiences WHERE tenant_id = $1 ORDER BY 1", [tenant])).rows.map((r) => (r as { experience_id: string }).experience_id);
-    expect(left).toEqual([fresh.experienceId, situation.experienceId].sort());
-    for (const table of ["ci_missed_opportunities", "ci_session_deltas"]) expect((await db.admin.query(`SELECT 1 FROM ${table} WHERE tenant_id = $1`, [tenant])).rows, table).toHaveLength(0);
+    expect(left).toEqual([fresh.experienceId, situation.experienceId, held.experienceId].sort());
+    expect((await db.admin.query("SELECT opportunity_id FROM ci_missed_opportunities WHERE tenant_id = $1", [tenant])).rows).toEqual([{ opportunity_id: heldMissed }]);
+    expect((await db.admin.query("SELECT delta_id = 'sd_' || md5('ikke-utlopt') AS held FROM ci_session_deltas WHERE tenant_id = $1", [tenant])).rows).toEqual([{ held: true }]);
     expect((await db.admin.query("SELECT source_digest FROM ci_capture_marks WHERE tenant_id = $1 ORDER BY 1", [tenant])).rows.map((r) => (r as { source_digest: string }).source_digest).sort()).toEqual(
       [keyDigest("nådetid"), keyDigest("glemt"), keyDigest("nyere")].sort()
     );
