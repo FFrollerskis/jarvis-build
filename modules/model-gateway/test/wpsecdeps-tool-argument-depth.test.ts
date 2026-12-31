@@ -17,7 +17,7 @@ function nested(levels: number): Record<string, unknown> {
 
 const SCHEMA = { type: "object", properties: { payload: {} }, required: ["payload"], additionalProperties: false };
 
-async function runTurn(args: Record<string, unknown>): Promise<{ executed: ToolCallRequest[]; results: ToolResultMessage[] }> {
+async function runTurn(args: Record<string, unknown>): Promise<{ executed: ToolCallRequest[]; results: ToolResultMessage[]; echoed: ToolCallRequest[] }> {
   const executed: ToolCallRequest[] = [];
   const executor: ToolExecutor = {
     async execute(call, ctx) {
@@ -31,7 +31,8 @@ async function runTurn(args: Record<string, unknown>): Promise<{ executed: ToolC
   );
   const gateway = new ModelGateway({ pool: fakePool(), trace: new MemoryTraceSink(), providers: [adapter] });
   await gateway.completeWithTools({ tenant_id: "tenant-a", request: { messages: [{ role: "user", content: "test" }] } }, { tools: [{ name: "save", description: "Lagre", input_schema: SCHEMA }], executor });
-  return { executed, results: adapter.calls.find((r) => r.tool_exchanges)?.tool_exchanges?.[0]?.results ?? [] };
+  const exchange = adapter.calls.find((r) => r.tool_exchanges)?.tool_exchanges?.[0];
+  return { executed, results: exchange?.results ?? [], echoed: exchange?.calls ?? [] };
 }
 
 describe("nestingsgrensen for verktøyargumenter", () => {
@@ -40,14 +41,21 @@ describe("nestingsgrensen for verktøyargumenter", () => {
     expect(validateToolArgs(SCHEMA, nested(64))).toBeNull();
     expect(validateToolArgs(SCHEMA, nested(65))).toBe("too_deep");
     expect(validateToolArgs(SCHEMA, { payload: Array.from({ length: 1000 }, () => ({ a: [1] })) })).toBeNull();
+    // Hvert søsken gjennomgås, ikke bare det første eller det siste.
+    expect(validateToolArgs(SCHEMA, { payload: [1, nested(64)] })).toBe("too_deep");
+    expect(validateToolArgs(SCHEMA, { payload: [nested(64), 1] })).toBe("too_deep");
   });
 
   it("verktøyløkken utfører ikke et for dypt kall og gir modellen en normalisert feil; et vanlig nestet kall utføres", async () => {
     const deep = await runTurn(nested(20_000));
     expect(deep.executed).toHaveLength(0);
     expect(deep.results.map((r) => [r.success, r.error_category])).toEqual([[false, "INVALID_ARGUMENTS:too_deep"]]);
+    // Utvekslingen sendes tilbake til leverandøren og serialiseres der: den må kunne serialiseres.
+    expect(() => JSON.stringify(deep.echoed)).not.toThrow();
+    expect(deep.echoed.map((c) => c.arguments)).toEqual([{}]);
     const normal = await runTurn(nested(64));
     expect(normal.executed).toHaveLength(1);
     expect(normal.results.map((r) => r.success)).toEqual([true]);
+    expect(normal.echoed.map((c) => c.arguments)).toEqual([nested(64)]);
   });
 });

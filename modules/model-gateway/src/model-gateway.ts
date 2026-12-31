@@ -1416,7 +1416,8 @@ export class ModelGateway {
           return true;
         }, opts.executor));
       }
-      exchanges.push({ calls, results });
+      // For dype argumenter sendes ikke tilbake til leverandøren: adapterne serialiserer dem, og `JSON.stringify` kaster ved noen tusen nivåer (feilen ville blitt bokført som nettfeil hos leverandøren).
+      exchanges.push({ calls: calls.map((c) => (nestsDeeperThan(c.arguments, MAX_TOOL_ARGUMENT_DEPTH) ? { ...c, arguments: {} } : c)), results });
       // Kun cache-treff i runden = modellen looper på samme kall → tving syntese (§19).
       if (executed.size === sizeBefore && results.every((r) => r.success)) {
         forceFinal = true;
