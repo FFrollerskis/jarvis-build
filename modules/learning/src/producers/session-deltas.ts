@@ -59,6 +59,9 @@ async function processRow(client: LearningClient, ctx: ProducerContext, row: Row
   const prior = refFromScopedRef(parsed.data.experience_ref);
   const target = parsed.data.target_ref === undefined ? null : refFromScopedRef(parsed.data.target_ref);
   if (prior === null || (parsed.data.target_ref !== undefined && target === null)) return done("invalid");
+  // Eieren har glemt erfaringen korreksjonen peker på (gravstein fra `forgetExperience`): den skal heller ikke læres av gjennom korreksjonen.
+  const forgotten = await client.query("SELECT 1 FROM ci_capture_marks WHERE tenant_id = $1 AND source_id = 'events' AND source_digest = $2 AND disposition = 'suppressed'", [ctx.tenantId, keyDigest(prior)]);
+  if ((forgotten.rowCount ?? 0) > 0) return done("suppressed");
 
   const inserted = await client.query(
     `INSERT INTO ci_session_deltas (tenant_id, delta_id, memory_space_id, person_id, session_id, task_id, event_digest, correction_type, correction_scope, confirmation, prior_ref, target_ref, corrected_at, retain_until)

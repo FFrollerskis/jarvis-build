@@ -1,6 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import { withTenantTransaction } from "@jarvis/core";
-import { setLearningSpaces } from "./db.ts";
+import { lockExperienceLedger, setLearningSpaces } from "./db.ts";
 import { readErasureCutoffs } from "./erasure-cutoffs.ts";
 import { detectMissedOpportunities } from "./missed.ts";
 import { sessionDeltaCandidates } from "./producers/session-deltas.ts";
@@ -32,7 +32,7 @@ export async function runExperienceProjection(deps: ProjectorDeps): Promise<Proj
   return withTenantTransaction(deps.pool, deps.tenantId, async (client) => {
     await deps.ports.fence(client, deps.tenantId);
     await setLearningSpaces(client);
-    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`jarvis_experience_projection:${deps.tenantId}`]);
+    await lockExperienceLedger(client, deps.tenantId);
     const ctx: ProducerContext = { tenantId: deps.tenantId, ports: deps.ports, windows: deps.windows, batch, cutoffs: await readErasureCutoffs(client, deps.tenantId) };
     const report = emptyReport();
     for (const producer of PRODUCERS) {

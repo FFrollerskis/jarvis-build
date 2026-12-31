@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import { withTenantTransaction } from "@jarvis/core";
-import { setLearningSpaces } from "./db.ts";
-import { sqlKeyDigest } from "./ids.ts";
+import { lockExperienceLedger, setLearningSpaces } from "./db.ts";
+import { keyDigest } from "./ids.ts";
 import { isLearningSpace } from "./classify.ts";
 import type { ExperiencePorts, LearningClient, LearningPool, LearningSpace, OutcomeStatus } from "./types.ts";
 
@@ -147,13 +147,14 @@ export interface ForgetResult {
 }
 
 /**
- * Glem én erfaring: slett den (med unnlatelser og korreksjoner som peker på den, og unnlatelser den var senere bevis for), og merk kilderaden - og korreksjonshendelser som peker på den - som `suppressed`,
- * så den aldri fanges igjen. Kilderaden i den autoritative kilden røres ikke (den eies av sin egen modul).
+ * Glem én erfaring: slett den (med unnlatelser og korreksjoner som peker på den, og unnlatelser den var senere bevis for), merk kilderaden som `suppressed` og legg en gravstein for erfaringsreferansen,
+ * så den aldri fanges igjen, heller ikke gjennom korreksjoner som peker på den. Kilderaden i den autoritative kilden røres ikke (den eies av sin egen modul).
  */
 export async function forgetExperience(deps: ForgetDeps, experienceId: string, actorPersonId: string): Promise<ForgetResult> {
   return withTenantTransaction(deps.pool, deps.tenantId, async (client) => {
     await deps.ports.fence(client, deps.tenantId);
     await setLearningSpaces(client);
+    await lockExperienceLedger(client, deps.tenantId);
     const found = await client.query<{ source_id: string; source_digest: string; anchor_at: string }>(
       "SELECT source_id, source_digest, observed_at::text AS anchor_at FROM ci_experiences WHERE tenant_id = $1 AND experience_id = $2 FOR UPDATE",
       [deps.tenantId, experienceId]
@@ -166,13 +167,12 @@ export async function forgetExperience(deps: ForgetDeps, experienceId: string, a
        ON CONFLICT (tenant_id, source_id, source_digest) DO UPDATE SET disposition = 'suppressed', marked_at = now()`,
       [deps.tenantId, target.source_id, target.source_digest, target.anchor_at]
     );
-    // Korreksjonshendelser som peker på erfaringen, men ikke er fanget ennå, skal heller aldri fanges.
+    // Gravstein for selve referansen: en korreksjon som peker på det glemte (skrevet før eller etter glemmingen) leser dette merket i produsenten og fanges ikke.
     await client.query(
       `INSERT INTO ci_capture_marks AS m (tenant_id, source_id, source_digest, disposition, source_state, anchor_at)
-       SELECT e.tenant_id, 'events', ${sqlKeyDigest("e.event_id::text")}, 'suppressed', 'forgotten', e.recorded_at FROM events e
-        WHERE e.tenant_id = $1 AND e.type = 'CorrectionReceived' AND e.payload -> 'experience_ref' ->> 'kind' = 'experience' AND e.payload -> 'experience_ref' ->> 'id' = $2
+       VALUES ($1, 'events', $2, 'suppressed', 'forgotten', $3::timestamptz)
        ON CONFLICT (tenant_id, source_id, source_digest) DO UPDATE SET disposition = 'suppressed', marked_at = now()`,
-      [deps.tenantId, experienceId]
+      [deps.tenantId, keyDigest(`experience:${experienceId}`), target.anchor_at]
     );
     const missed =
       (await client.query("DELETE FROM ci_missed_opportunities WHERE tenant_id = $1 AND (experience_id = $2 OR later_signal_digest = $3)", [deps.tenantId, experienceId, target.source_digest])).rowCount ?? 0;

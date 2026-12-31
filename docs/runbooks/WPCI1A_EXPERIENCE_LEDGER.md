@@ -34,9 +34,10 @@ blokkerer læring (`learning_eligible=false`).
 
 ## 3. Idempotens og etterpåklokskap
 
-Deterministiske id-er av (tenant, kilde, nøkkel) og merker gir nøyaktig én erfaring selv etter retry eller krasj midt i en runde. Et verifisert utfall erstattes aldri av `UNKNOWN`; motsatt verifisert utfall
-kun etter eierens avklaring. Unnlatelser bygger KUN på det som var kjent på avgjørelsestidspunktet (feltene kopieres fra erfaringen fra da); det senere står i egne `later_*`-felt, og databasen håndhever at
-beviset er nyere. Glemte, utelatte og undertrykte signaler teller aldri som senere bevis.
+Deterministiske id-er av (tenant, kilde, nøkkel) og merker gir nøyaktig én erfaring selv etter retry eller krasj midt i en runde. Utfallet følger kilden: `UNKNOWN` kan bli verifisert, og et verifisert utfall
+endres kun av et strengt NYERE skriv i kilden (ny utførelse under samme nøkkel, eller eierens avklaring), aldri av en eldre eller samme observasjon. Unnlatelser bygger KUN på det som var kjent på
+avgjørelsestidspunktet (feltene kopieres fra erfaringen fra da); det senere står i egne `later_*`-felt, og databasen håndhever at beviset er nyere. Glemte, utelatte og undertrykte signaler teller aldri som senere bevis.
+Prosjektoren og «glem dette» deler en lås per tenant, så en runde som pågår kan ikke skrive en glemt erfaring tilbake.
 
 ## 4. Kjøring
 
@@ -52,7 +53,7 @@ beviset er nyere. Glemte, utelatte og undertrykte signaler teller aldri som sene
   - `POST /owner/experience-ledger/forget` med `experience_id` og `confirm: true`; krever signert enhet (step-up). Sletter erfaringen, unnlatelsen og korreksjonen og SPERRER kilden mot ny fangst.
 - Terminal: `ops/nas/experience-ledger.sh <status|list|show|forget> --tenant <id> [...]`. `forget` er en dry-run uten `--confirm <tenant>`. Med flagget AV viser kun `status` (flagget); alt annet nektes.
 - Sletting av minneområde, person og tenant (`ErasureService`) fjerner erfaringene; merkene (kun digest) beholdes ved person- og områdesletting og slettes med tenanten. Sletting av en samtale fjerner ikke
-  erfaringer. En korreksjon som peker på det glemte, fanges aldri.
+  erfaringer. En korreksjon som peker på det glemte, fanges aldri, heller ikke når den skrives etter glemmingen.
 
 ## 6. Slå på (eierbeslutning, ikke utført)
 

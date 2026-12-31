@@ -196,8 +196,20 @@ describe("idempotens: gjentak, krasj og samtidighet gir nøyaktig én erfaring",
     const tenant = await seedThree();
     await project(tenant);
     await db.admin.query("DELETE FROM ci_capture_marks WHERE tenant_id = $1", [tenant]);
-    expect(await project(tenant)).toMatchObject({ captured: 0 });
+    expect(await project(tenant)).toMatchObject({ captured: 0, invalid: 0, failed: 0 });
     expect(await experiences(tenant)).toHaveLength(3);
+    expect((await marks(tenant)).map((m) => m.disposition)).not.toContain("invalid");
+  });
+
+  it("en observasjon som er eldre enn utfallet som står, endrer ingenting og merkes ikke som datafeil", async () => {
+    const { tenant, person } = await freshTenant(db.admin);
+    const taskId = await insertTask(db.admin, { tenant, person });
+    const key = await insertToolExecution(db.admin, { tenant, person, taskId });
+    await project(tenant);
+    await db.admin.query("UPDATE tool_executions SET status = 'failed', executed_at = executed_at - interval '1 minute' WHERE tenant_id = $1 AND idempotency_key = $2", [tenant, key]);
+    expect(await project(tenant)).toMatchObject({ captured: 0, upgraded: 0, invalid: 0, failed: 0 });
+    expect(await bySourceRef(tenant, key)).toMatchObject({ outcome_status: "SUCCESS", outcome_basis: "read_completed" });
+    expect((await marks(tenant)).map((m) => m.disposition)).not.toContain("invalid");
   });
 
   it("vernet mot sletting tas FØRST: feiler det, skrives ingenting", async () => {
@@ -293,6 +305,21 @@ describe("rå nyttelast lagres aldri (kanari)", () => {
     const audit = await db.admin.query("SELECT coalesce(string_agg(payload::text, ' '), '') AS p FROM audit_events WHERE tenant_id = $1", [tenant]);
     expect((audit.rows[0] as { p: string }).p).not.toContain("KANARI");
   });
+
+  it("en verdi som ser ut som en hemmelighet lagres verken som trekk eller som referanse", async () => {
+    const { tenant, person } = await freshTenant(db.admin);
+    // Settes sammen ved kjøring: skanneren tar den for en nøkkel, men den er ingen.
+    const secretShaped = ["AK", "IA", "ABCDEFGH", "IJKLMNOP"].join("");
+    const taskId = await insertTask(db.admin, { tenant, person });
+    const key = await insertToolExecution(db.admin, { tenant, person, taskId, action: secretShaped });
+    await db.admin.query("UPDATE tool_executions SET trace_id = $3 WHERE tenant_id = $1 AND idempotency_key = $2", [tenant, key, secretShaped]);
+    await project(tenant);
+    const row = await bySourceRef(tenant, key);
+    expect(row).toBeDefined();
+    expect(row!["trace_ref"]).toBeNull();
+    expect(row!["features"]).toMatchObject({ tool_id: "notes" });
+    expect(await dumpCiRows(db.admin)).not.toContain(secretShaped);
+  });
 });
 
 describe("unnlatelser: etterpåklokskapsgrensen", () => {
@@ -317,8 +344,11 @@ describe("unnlatelser: etterpåklokskapsgrensen", () => {
     expect(await project(tenant)).toMatchObject({ missed: 0 });
   });
 
-  it("ingen unnlatelse når motoren varslet/foreslo, når eskaleringen kom før eller etter vinduet, eller fra en annen situasjon", async () => {
+  it("ingen unnlatelse når motoren varslet/foreslo, det senere signalet ikke var en eskalering, det kom før eller etter vinduet, eller fra en annen situasjon", async () => {
     const { tenant, person } = await freshTenant(db.admin);
+    const calm = await insertSituation(db.admin, { tenant });
+    await insertSignal(db.admin, { tenant, person, situationId: calm, stage: "ignore", recordedDaysAgo: 3 });
+    await insertSignal(db.admin, { tenant, person, situationId: calm, stage: "inform", recordedDaysAgo: 1 });
     const suggested = await insertSituation(db.admin, { tenant });
     await insertSignal(db.admin, { tenant, person, situationId: suggested, stage: "suggest", recordedDaysAgo: 3 });
     await insertSignal(db.admin, { tenant, person, situationId: suggested, stage: "escalate", priority: "high", recordedDaysAgo: 1 });

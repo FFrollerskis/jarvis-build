@@ -99,6 +99,21 @@ describe("sletting av en person", () => {
     expect(await project(s.tenant)).toMatchObject({ captured: 0 });
     expect(await refs(s.tenant)).toEqual(s.qExperiences);
   });
+
+  it("en erfaring som hører til personens jobb slettes også når en annen aktør utførte den", async () => {
+    const s = await scenario();
+    const key = await insertToolExecution(db.admin, { tenant: s.tenant, person: s.q, taskId: s.pTask });
+    await project(s.tenant);
+    const acted = experienceIdFor(s.tenant, "tool_executions", key);
+    expect(await refs(s.tenant)).toContain(acted);
+    const scope: ErasureScope = { type: "person", tenant_id: s.tenant, person_id: s.p };
+    const erasure = service(s.p, [s.tenant]);
+    const preview = await erasure.previewErasure(scope);
+    expect(preview.affected).toMatchObject({ ci_experiences: 4 });
+    const result = await erasure.executeErasure({ scope, requestId: `req-${randomUUID()}`, identity: identity(s.tenant, s.p), expectedCounts: preview.affected });
+    expect(result.status, result.error).toBe("completed");
+    expect(await refs(s.tenant)).toEqual(s.qExperiences);
+  });
 });
 
 describe("sletting av et minneområde", () => {

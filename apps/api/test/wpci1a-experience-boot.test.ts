@@ -43,8 +43,10 @@ const sources = new Map<string, { taskId: string; toolKey: string; signalId: str
 type KeyPair = { publicKey: KeyObject; privateKey: KeyObject };
 const newKeys = (): KeyPair => generateKeyPairSync("ed25519");
 interface Principal { person: string; tenant: string; device: string; keys: KeyPair; token: string }
-const principal = (person: string, tenant: string, device: string): Principal => ({ person, tenant, device, keys: newKeys(), token: "" });
+const principal = (person: string, tenant: string, device: string, keys: KeyPair = newKeys()): Principal => ({ person, tenant, device, keys, token: "" });
 const owner = principal(P_OWNER, T_MAIN, "dev-ci1aboot-owner");
+/** Samme eier og enhet, men fra talekanalen: signert, og likevel ikke god nok for sletting. */
+const ownerVoice = principal(P_OWNER, T_MAIN, "dev-ci1aboot-owner", owner.keys);
 const member = principal(P_MEMBER, T_MAIN, "dev-ci1aboot-member");
 const other = principal(P_OTHER, T_OTHER, "dev-ci1aboot-other");
 
@@ -132,6 +134,15 @@ async function authorize(api: Running, who: Principal): Promise<void> {
   const granted = await post(api, "/session/authorize", { channel: "web", person_id: who.person, tenant_id: who.tenant, device_id: who.device, memory_space: "personal", device_proof: { challenge, signature } });
   who.token = (granted.body["grant"] as { grant_token?: string } | undefined)?.grant_token ?? "";
   expect(who.token, `${who.person}: fikk ikke grant (${granted.status})`).not.toBe("");
+}
+
+async function authorizeVoice(api: Running, who: Principal): Promise<void> {
+  const issued = await post(api, "/devices/challenge", { device_id: who.device, purpose: "voice_session" });
+  const challenge = issued.body["challenge"] as string;
+  const signature = signDeviceProof(who.keys.privateKey, { purpose: "voice_session", challenge });
+  const granted = await post(api, "/voice/session/authorize", { person_id: who.person, tenant_id: who.tenant, device_id: who.device, memory_space: "personal", device_proof: { challenge, signature } });
+  who.token = (granted.body["grant"] as { grant_token?: string } | undefined)?.grant_token ?? "";
+  expect(who.token, `${who.person}: fikk ikke talegrant (${granted.status})`).not.toBe("");
 }
 
 async function seedDatabase(database: string): Promise<void> {
@@ -240,8 +251,18 @@ describe("WP-CI1a kobling: den ekte main.ts startes som egen prosess", () => {
       expect((await post(api, "/owner/experience-ledger", { grant_token: owner.token, action: "purge" })).status).toBe(400);
       expect((await post(api, "/owner/experience-ledger", { grant_token: owner.token, action: "get", experience_id: "exp_x" })).status).toBe(400);
       expect((await post(api, "/owner/experience-ledger", { grant_token: owner.token, action: "list", tenant_id: T_OTHER })).status).toBe(400);
+      // Felt som ikke hører til handlingen avvises, de ignoreres ikke.
+      for (const body of [{ action: "list", experience_id: id }, { action: "stats", limit: 1 }, { action: "get", experience_id: id, outcome: "SUCCESS" }]) {
+        const mixed = await post(api, "/owner/experience-ledger", { grant_token: owner.token, ...body });
+        expect({ status: mixed.status, reason: mixed.body["reason"] }, mixed.text).toEqual({ status: 400, reason: "field_not_allowed_for_action" });
+      }
       const unconfirmed = await post(api, "/owner/experience-ledger/forget", { grant_token: owner.token, experience_id: id });
       expect({ status: unconfirmed.status, reason: unconfirmed.body["reason"] }).toEqual({ status: 400, reason: "confirm_required" });
+      // Sletting krever step-up: eieren fra talekanalen nektes, også med gyldig signert talegrant og confirm.
+      await authorizeVoice(api, ownerVoice);
+      const byVoice = await post(api, "/owner/experience-ledger/forget", { grant_token: ownerVoice.token, experience_id: id, confirm: true });
+      expect({ status: byVoice.status, error: byVoice.body["error"] }, byVoice.text).toEqual({ status: 403, error: "step_up_required" });
+      expect(await count(database, "ci_experiences", T_MAIN)).toBe(3);
       const forgotten = await post(api, "/owner/experience-ledger/forget", { grant_token: owner.token, experience_id: id, confirm: true });
       expect(forgotten.status, forgotten.text).toBe(200);
       expect((forgotten.body["data"] as Record<string, unknown>)["forgotten"]).toBe(true);

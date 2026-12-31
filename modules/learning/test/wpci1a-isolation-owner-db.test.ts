@@ -5,7 +5,7 @@ import {
   experienceIdFor, experienceStats, forgetExperience, getExperience, keyDigest, listExperiences, parseListFilter, purgeExpiredExperiences, retentionWindows, runExperienceProjection,
   type ListFilter, type ProjectionReport
 } from "../src/index.ts";
-import { writeExperience, type ExperienceRow } from "../src/store.ts";
+import { setMark, writeExperience, type ExperienceRow } from "../src/store.ts";
 import {
   appendCorrection, dumpCiRows, freshTenant, insertSignal, insertSituation, insertTask, insertToolExecution, startCiDb, testPorts, type CiDb
 } from "./support/ci-db.ts";
@@ -61,6 +61,33 @@ async function asApp<T>(tenant: string | null, spaces: string | null, fn: (c: pg
     await client.query("ROLLBACK");
     client.release();
   }
+}
+
+/** En pool som holder transaksjonen igjen rett før den første setningen som treffer `pattern`, til `release()` kalles. */
+function holdBefore(pool: pg.Pool, pattern: RegExp): { pool: pg.Pool; held: Promise<void>; release: () => void } {
+  let release = (): void => undefined;
+  let reached = (): void => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const held = new Promise<void>((resolve) => { reached = resolve; });
+  let stopped = false;
+  const wrapped = {
+    connect: async () => {
+      const client = await pool.connect();
+      const run = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+      return {
+        query: async (...args: unknown[]) => {
+          if (!stopped && typeof args[0] === "string" && pattern.test(args[0])) {
+            stopped = true;
+            reached();
+            await gate;
+          }
+          return run(...args);
+        },
+        release: () => client.release()
+      };
+    }
+  };
+  return { pool: wrapped as unknown as pg.Pool, held, release };
 }
 
 const ALL = "personal,business,project,home,shared,health,guest";
@@ -125,6 +152,17 @@ describe("APPC-04: RLS avviser en annen tenant, også for rå SQL fra runtime-ro
         )
       ).rejects.toThrow(/check constraint/);
     }
+  });
+
+  it("databasen nekter å lagre SECRET_RESTRICTED, også når admin skriver direkte", async () => {
+    await expect(
+      db.admin.query(
+        `INSERT INTO ci_experiences (tenant_id, experience_id, memory_space_id, source_id, source_digest, source_ref, experience_type, task_family, family_reason, data_sensitivity, learning_eligible, learning_blocks,
+           outcome_status, outcome_basis, outcome_observed_at, occurred_at, observed_at, retain_until)
+         VALUES ($1, $2, 'business', 'tasks', $3, 'r', 'task_outcome', 'UNKNOWN', 'no_rule', 'SECRET_RESTRICTED', false, '{facts_missing}', 'UNKNOWN', 'no_evidence', now(), now(), now(), now() + interval '1 day')`,
+        [a.tenant, `exp_${"3".repeat(32)}`, keyDigest("restricted")]
+      )
+    ).rejects.toThrow(/check constraint/);
   });
 
   it("runtime-rollen kan bare endre utfallet og merkets tilstand (kolonnerettigheter), aldri trekk, familie, unnlatelser eller korreksjoner", async () => {
@@ -229,6 +267,18 @@ describe("«glem dette / ikke lær av det»", () => {
     expect((await db.admin.query("SELECT 1 FROM ci_session_deltas WHERE tenant_id = $1", [tenant])).rows).toHaveLength(0);
   });
 
+  it("en korreksjon som skrives ETTER glemmingen og peker på det glemte, fanges heller aldri", async () => {
+    const { tenant, person } = await freshTenant(db.admin);
+    const taskId = await insertTask(db.admin, { tenant, person });
+    const key = await insertToolExecution(db.admin, { tenant, person, taskId });
+    await project(tenant);
+    const id = experienceIdFor(tenant, "tool_executions", key);
+    await forgetExperience({ pool: db.app, tenantId: tenant, ports: testPorts() }, id, person);
+    await appendCorrection(db.app, { tenant, person, experienceRef: { kind: "experience", id } });
+    expect(await project(tenant)).toMatchObject({ deltas: 0, suppressed: 1 });
+    expect((await db.admin.query("SELECT 1 FROM ci_session_deltas WHERE tenant_id = $1", [tenant])).rows).toHaveLength(0);
+  });
+
   it("et «glemt» merke kan ikke oppheves, og slettes bare av en slettetransaksjon", async () => {
     const s = await seed();
     await forgetExperience({ pool: db.app, tenantId: s.tenant, ports: testPorts() }, s.toolExperience, s.person);
@@ -236,11 +286,41 @@ describe("«glem dette / ikke lær av det»", () => {
     await expect(db.admin.query(`UPDATE ci_capture_marks SET disposition = 'captured' WHERE ${where}`, [s.tenant])).rejects.toThrow("ci_suppression_is_final");
     await expect(db.admin.query(`DELETE FROM ci_capture_marks WHERE ${where}`, [s.tenant])).rejects.toThrow("ci_suppression_is_final");
     await expect(asApp(s.tenant, ALL, (c) => c.query(`DELETE FROM ci_capture_marks WHERE ${where}`, [s.tenant]))).rejects.toThrow("ci_suppression_is_final");
-    // To merker: verktøyraden og korreksjonshendelsen som pekte på erfaringen.
+    // To merker: verktøyraden og gravsteinen for erfaringsreferansen.
     expect(await asApp(s.tenant, ALL, async (c) => {
       await c.query("SELECT set_config('jarvis.erasure_in_progress', 'true', true)");
       return (await c.query(`DELETE FROM ci_capture_marks WHERE ${where}`, [s.tenant])).rowCount;
     })).toBe(2);
+  });
+
+  it("prosjektorens merkeskriving rører aldri et sperret merke og feiler ikke på det", async () => {
+    await asApp(a.tenant, ALL, async (c) => {
+      const mark = { sourceId: "tasks" as const, sourceDigest: keyDigest("sperret-merke"), state: "x", anchorAt: new Date().toISOString() };
+      await setMark(c, a.tenant, { ...mark, disposition: "suppressed" });
+      await setMark(c, a.tenant, { ...mark, disposition: "captured" });
+      expect((await c.query("SELECT disposition FROM ci_capture_marks WHERE tenant_id = $1 AND source_digest = $2", [a.tenant, mark.sourceDigest])).rows).toEqual([{ disposition: "suppressed" }]);
+    });
+  });
+
+  it("en glemming midt i en projeksjonsrunde gjenoppliver ikke erfaringen", async () => {
+    const { tenant, person } = await freshTenant(db.admin);
+    const taskId = await insertTask(db.admin, { tenant, person });
+    const key = await insertToolExecution(db.admin, { tenant, person, taskId });
+    await project(tenant);
+    const id = experienceIdFor(tenant, "tool_executions", key);
+    // Kilden skrives på nytt, så neste runde har raden som kandidat og må oppdatere den fangede erfaringen.
+    await db.admin.query("UPDATE tool_executions SET executed_at = now() + interval '1 second' WHERE tenant_id = $1 AND idempotency_key = $2", [tenant, key]);
+    const round = holdBefore(db.app, /UPDATE ci_experiences SET outcome_status/);
+    const projecting = runExperienceProjection({ pool: round.pool, tenantId: tenant, ports: testPorts(), windows });
+    await round.held;
+    const forgetting = forgetExperience({ pool: db.app, tenantId: tenant, ports: testPorts() }, id, person);
+    // Uten felles lås ville glemmingen fullført her, og runden etterpå skrevet erfaringen tilbake.
+    await Promise.race([forgetting, new Promise((resolve) => setTimeout(resolve, 1_500))]);
+    round.release();
+    await projecting;
+    expect(await forgetting).toMatchObject({ forgotten: true });
+    expect(await getExperience(db.app, tenant, id)).toBeUndefined();
+    expect((await db.admin.query("SELECT disposition FROM ci_capture_marks WHERE tenant_id = $1 AND source_id = 'tool_executions'", [tenant])).rows).toEqual([{ disposition: "suppressed" }]);
   });
 });
 
