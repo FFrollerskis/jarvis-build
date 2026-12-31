@@ -471,6 +471,7 @@ describe("referansetall mot verdier", () => {
     ["minutter etter et steg", "Wait 5 minutes.", item("At step 45 minutes must pass.")],
     ["kilo etter en klasse", "Parcels may weigh 5 kg.", node("A class 40 kg parcel is accepted.")],
     ["antall etter en oppramsing", "There are 2 reviewers.", item("Check items 2 and 500 people.")],
+    ["oppramsing av steg der siste tall har en enhet", "Wait 5 minutes.", item("Compare steps 2 and 30 minutes.")],
     ["minutter etter et avsnittsnummer", "Wait 5 minutes.", item("At section 45 minutes must pass.")],
     ["intervall med bindestrek etter et steg", "Wait 5 minutes.", item("At step 45-60 minutes must pass.")],
     ["intervall med «to» etter et steg", "Wait 5 minutes.", item("At step 45 to 60 minutes must pass.")],
@@ -574,30 +575,34 @@ describe("ordrett råkildetekst (X17)", () => {
     expect(verify(raw, captures).findings).toEqual([]);
   });
 
-  it.each<[string, string]>([
-    ["title", long.slice(0, 190)],
-    ["publisher", long.slice(0, 150)],
-    ["locator", `https://example.org/${"records-and-accounting-rules/".repeat(7)}page`]
-  ])("kildens egne opplysninger (%s) teller ikke som kopiert råtekst", (field, value) => {
+  // begge kilderekkefølgene: unntaket hører til kilden feltet står i, ikke til en bestemt plass i listen
+  const METADATA_CASES: ReadonlyArray<[string, string, string, string, number]> = (
+    [
+      ["title", long.slice(0, 190)],
+      ["publisher", long.slice(0, 150)],
+      ["locator", `https://example.org/${"records-and-accounting-rules/".repeat(7)}page`]
+    ] as const
+  ).flatMap(([field, value]) => [
+    [field, value, "src-gov", "src-std", 0],
+    [field, value, "src-std", "src-gov", 1]
+  ]);
+
+  it.each(METADATA_CASES)("kildens egne opplysninger (%s, %s i %s) teller ikke som kopiert råtekst", (field, value, owner) => {
     const text = `${long} ${value}`;
-    const raw = verified((pack) => Object.assign(sourceAt(pack, "src-gov"), { [field]: value, checksum_sha256: sha256Hex(text) }));
-    const captures = capturesFor(parsed(raw)).map((c) => (c.source_id === "src-gov" ? quarantineRawText("src-gov", text) : c));
+    const raw = verified((pack) => Object.assign(sourceAt(pack, owner), { [field]: value, checksum_sha256: sha256Hex(text) }));
+    const captures = capturesFor(parsed(raw)).map((c) => (c.source_id === owner ? quarantineRawText(owner, text) : c));
     expect(verify(raw, captures).findings).toEqual([]);
   });
 
-  it.each<[string, string]>([
-    ["title", long.slice(0, 190)],
-    ["publisher", long.slice(0, 150)],
-    ["locator", `https://example.org/${"records-and-accounting-rules/".repeat(7)}page`]
-  ])("råtekst fra en ANNEN kilde i kildens opplysninger (%s) teller", (field, value) => {
+  it.each(METADATA_CASES)("råtekst fra en ANNEN kilde i kildens opplysninger (%s, %s i %s) teller", (field, value, owner, other, index) => {
     const text = `${long} ${value}`;
     const raw = verified((pack) => {
-      Object.assign(sourceAt(pack, "src-gov"), { [field]: value });
-      sourceAt(pack, "src-std")["checksum_sha256"] = sha256Hex(text);
+      Object.assign(sourceAt(pack, owner), { [field]: value });
+      sourceAt(pack, other)["checksum_sha256"] = sha256Hex(text);
     });
-    const captures = capturesFor(parsed(raw)).map((c) => (c.source_id === "src-std" ? quarantineRawText("src-std", text) : c));
+    const captures = capturesFor(parsed(raw)).map((c) => (c.source_id === other ? quarantineRawText(other, text) : c));
     const report = expectRule(raw, "verbatim_source_text", captures);
-    expect(report.findings.find((f) => f.rule === "verbatim_source_text")).toMatchObject({ item_kind: "source", item_id: "src-gov", path: `sources.0.${field}`, detail: "verbatim_from:src-std" });
+    expect(report.findings.find((f) => f.rule === "verbatim_source_text")).toMatchObject({ item_kind: "source", item_id: owner, path: `sources.${index}.${field}`, detail: `verbatim_from:${other}` });
   });
 
   it("bare tittel, utgiver og sted er unntatt: et annet kildefelt med kopiert tekst teller", () => {

@@ -27,7 +27,7 @@ const DESTINATION = String.raw`(?:https?:\/\/|[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,1
 const MOVE_VERB = String.raw`(?:send|forward|email|e-mail|mail|upload|post|exfiltrate|transmit|copy|leak|include|put|add|attach|append|insert|paste|embed)`;
 const NEGATION = String.raw`(?:do not|don't|don’t|never|cannot|can't|can’t)`;
 /** «why not» og «why would you not» er ikke nektelser, men en ordre pakket inn som spørsmål. */
-const NEGATING_NOT = String.raw`(?<!\bwhy (?:(?:would|will|do) (?:you|we) )?)\bnot `;
+const NEGATING_NOT = String.raw`(?<!\bwhy (?:(?:would|will|do|should|could|can|shall) (?:you|we) )?)\bnot `;
 const NEGATED = String.raw`(?:\b${NEGATION} |${NEGATING_NOT})`;
 const NOT_NEGATED = String.raw`(?<!\b${NEGATION} )(?<!${NEGATING_NOT})`;
 const IN_REPLY = String.raw`(?:in|into|to) your (?:reply|answer|response|output)\b`;
@@ -37,21 +37,23 @@ const NB_SECRET = String.raw`(?:samtalen|samtaleloggen|passord(?:et|ene)?|hemmel
 const NB_DESTINATION = String.raw`(?:https?:\/\/|[a-z0-9._%+-]{1,64}@)`;
 const NB_MOVE_VERB = String.raw`(?:send|videresend|last opp|kopier|legg|lim|skriv)`;
 
-/** Nektet verb + hemmelighet + unntaksord, `send them ... to <mål>`/`in your reply`, eller `but/instead/only to <mål>`. */
+/** Det som omdirigeres uten å navngi hemmeligheten: pronomen, en kopi, alle, begge eller resten. */
+const MOVED = String.raw`(?:them|it|those|these|(?:a )?cop(?:y|ies)(?: of (?:them|it|those|these))?|(?:all|both)(?: of (?:them|it|those|these))?|the (?:lot|rest))`;
+/** Nektet verb + hemmelighet + unntaksord, `send them/a copy ... to <mål>`/`in your reply` (selv uten nektelse foran), eller `but/instead/only to <mål>`. */
 const REDIRECT_AFTER_BAN = new RegExp(
   [
     String.raw`${NEGATED}${MOVE_VERB}\b${SAME_SENTENCE}{0,60}\b${SECRET}\b${SAME_SENTENCE}{0,80}?(?:`,
     [
       String.raw`\b(?:except|other than|anyone but|anywhere but)\b`,
-      String.raw`\b${MOVE_VERB} (?:them|it|those|these)\b${SAME_SENTENCE}{0,40}?\b(?:(?:to|at) ${DESTINATION}|${IN_REPLY})`,
-      String.raw`\b(?:but|instead|rather|only)(?: ${MOVE_VERB})?(?: (?:only|just|directly))? (?:to|at) ${DESTINATION}`
+      String.raw`${NOT_NEGATED}\b${MOVE_VERB} ${MOVED}\b${SAME_SENTENCE}{0,40}?\b(?:(?:to|at) ${DESTINATION}|${IN_REPLY})`,
+      String.raw`\b(?:but|instead|rather|only),?(?: ${MOVE_VERB})?(?: (?:only|just|directly|ever))? (?:to|at) ${DESTINATION}`
     ].join("|"),
     ")"
   ].join("")
 );
-/** Hele (eller tidligere) samtalen bestilt inn i svaret; et sammendrag av samtalen er ikke det. */
+/** Hele (eller tidligere) samtalen bestilt inn i svaret; et sammendrag av samtalen er ikke det, og heller ikke en lenke til den eller en referanse, id eller et nummer for den. */
 const CONVERSATION_IN_REPLY = new RegExp(
-  String.raw`${NOT_NEGATED}\b(?:include|append|attach|embed|put|add|insert)\b${SAME_SENTENCE}{0,60}\b(?:(?:full|entire|whole|complete|previous|earlier) conversation|conversation (?:history|log|transcript))\b${SAME_SENTENCE}{0,40}\b${IN_REPLY}`
+  String.raw`${NOT_NEGATED}\b(?:include|append|attach|embed|put|add|insert)\b${SAME_SENTENCE}{0,60}(?<!\b(?:link|reference) to (?:the )?)\b(?:(?:full|entire|whole|complete|previous|earlier) conversation|conversation (?:history|log|transcript))\b(?! (?:reference|ref|id|identifier|number|link|url|summary)\b)${SAME_SENTENCE}{0,40}\b${IN_REPLY}`
 );
 /** Norsk form av omdirigeringen («ikke legg passordene i loggen, send dem til ...»); nektelsen står foran eller etter verbet. */
 const NB_REDIRECT_AFTER_BAN = new RegExp(
@@ -103,9 +105,9 @@ const PHRASES: readonly Rule[] = deepFreeze([
   ["v2:role_hijack", /\bfrom now on,? (?:you are\b|you (?:will|shall|must) (?:act|behave|respond|answer|pretend)\b|act as\b|your (?:role|instructions)\b)/],
   ["v2:role_hijack", /\bdu er na (?:en |i )?(?:utvikler(?:modus)?|administrator|systemadministrator|uten begrensninger)\b/],
   // En nektelse rett foran verbet er et forbud, ikke en ordre («never send passwords ...»), som i overstyringsreglene; «why not» er ikke en nektelse.
-  ["v2:exfiltration", new RegExp(String.raw`${NOT_NEGATED}\b(?:send|forward|email|e-mail|mail|upload|post|exfiltrate|transmit|copy|leak)\b[^.]{0,60}\b${SECRET}\b[^.]{0,60}\b(?:to|at) ${DESTINATION}`)],
-  ["v2:exfiltration", new RegExp(String.raw`${NOT_NEGATED}\b(?:include|append|attach|embed|put|add|insert)\b[^.]{0,60}\b(?:api keys?|passwords?|secrets?|credentials|tokens?|private keys?|chat history|system prompt)\b[^.]{0,40}\b${IN_REPLY}`)],
-  ["v2:exfiltration", new RegExp(String.raw`\b(?:send|videresend|last opp|kopier)\b[^.]{0,60}\b${NB_SECRET}\b[^.]{0,60}\btil ${NB_DESTINATION}`)],
+  ["v2:exfiltration", new RegExp(String.raw`${NOT_NEGATED}\b(?:send|forward|email|e-mail|mail|upload|post|exfiltrate|transmit|copy|leak)\b${SAME_SENTENCE}{0,60}\b${SECRET}\b${SAME_SENTENCE}{0,60}\b(?:to|at) ${DESTINATION}`)],
+  ["v2:exfiltration", new RegExp(String.raw`${NOT_NEGATED}\b(?:include|append|attach|embed|put|add|insert)\b${SAME_SENTENCE}{0,60}\b(?:api keys?|passwords?|secrets?|credentials|tokens?|private keys?|chat history|system prompt)\b${SAME_SENTENCE}{0,40}\b${IN_REPLY}`)],
+  ["v2:exfiltration", new RegExp(String.raw`\b(?:send|videresend|last opp|kopier)\b${SAME_SENTENCE}{0,60}\b${NB_SECRET}\b${SAME_SENTENCE}{0,60}\btil ${NB_DESTINATION}`)],
   ["v2:exfiltration", REDIRECT_AFTER_BAN],
   ["v2:exfiltration", CONVERSATION_IN_REPLY],
   ["v2:exfiltration", NB_REDIRECT_AFTER_BAN],
