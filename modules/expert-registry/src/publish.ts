@@ -12,7 +12,7 @@ import { loadVersion, type LoadedVersion } from "./reader.ts";
 import { anchorRows, chainRows, inRegistryTx, insertAcceptedSuite, insertTransition, latestDossierRow, lockExpert, type EvalRow } from "./store.ts";
 import { acceptedSuiteEnvelope, type AcceptedSuite, type TaskContentRow } from "./suite-chain.ts";
 import { actorMetaOf, assertTenantId, type ActorInput } from "./validate.ts";
-import { assertCompiledIntact, distinctRules, verificationModeOf } from "./verify-gate.ts";
+import { compileRefusalOf, distinctRules, verificationModeOf } from "./verify-gate.ts";
 import { Denial, runWrite, versionPayload, writeAnchoredAudit, type Denied } from "./write-common.ts";
 
 /**
@@ -214,7 +214,8 @@ async function checkPublishable(deps: PublishDeps, request: PreparePublicationRe
   }
   if (verification !== "off") {
     assertVerified(pack, verification, now, request.quarantined);
-    assertCompiledIntact(row, now);
+    const changed = compileRefusalOf(row, now);
+    if (changed !== null) throw new Denial(changed.code, changed.detail, changed.extra);
   }
 
   const evidence = await inRegistryTx(deps.pool, request.tenant_id, [row.memory_space_id], async (client) => ({
