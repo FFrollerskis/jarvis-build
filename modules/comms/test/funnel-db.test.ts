@@ -345,22 +345,28 @@ describe("F: tenant-isolasjon, minnerom og journalens tilstandsmaskin", () => {
 
   it("retensjonssveipet sletter kun utløpte rader (og kun for angitt tenant)", async () => {
     const saved = now;
-    now = new Date(now.getTime() + 500 * 86_400_000);
+    // fristen settes som superbruker (replica-rolle omgår triggerne - appen kan aldri det), regnet fra DATABASENS klokke
+    const setJournalRetention = async (expression: string): Promise<void> => {
+      const admin = await db.admin.connect();
+      try {
+        await admin.query("BEGIN");
+        await admin.query("SET LOCAL session_replication_role = replica");
+        await admin.query(`UPDATE comms_outbound_log SET retention_until = ${expression} WHERE tenant_id = $1`, [TENANT_A]);
+        await admin.query("COMMIT");
+      } finally {
+        admin.release();
+      }
+    };
+    // radene over er skrevet med den faste appklokken (frist = den + 400 døgn): flytt fristen frem på databasens klokke, ellers er de utløpt også der så snart kalenderen passerer den
+    await setJournalRetention("now() + interval '400 days'");
+    now = new Date(Date.now() + 500 * 86_400_000);
     // WP-G1c K1 (142): databasen avviser sletting av en JOURNALRAD før `retention_until` har gått ut på DATABASENS klokke - en injisert fremtidig appklokke er ikke nok, og sveipet hopper over slike rader i stedet for å feile.
     const first = await store.purgeExpired(TENANT_A, "business");
     expect(first.inbound).toBeGreaterThan(0);
     expect(first.journal, "journalrader som ikke er utløpt på databasens klokke slettes ikke").toBe(0);
     expect(((await db.admin.query("SELECT count(*)::int AS n FROM comms_outbound_log WHERE tenant_id = $1", [TENANT_A])).rows[0] as { n: number }).n).toBeGreaterThan(0);
-    // frista flyttes tilbake som superbruker (replica-rolle omgår triggerne - appen kan aldri det): NÅ er radene utløpt også for databasen
-    const admin = await db.admin.connect();
-    try {
-      await admin.query("BEGIN");
-      await admin.query("SET LOCAL session_replication_role = replica");
-      await admin.query("UPDATE comms_outbound_log SET retention_until = now() - interval '1 day' WHERE tenant_id = $1", [TENANT_A]);
-      await admin.query("COMMIT");
-    } finally {
-      admin.release();
-    }
+    // frista flyttes tilbake: NÅ er radene utløpt også for databasen
+    await setJournalRetention("now() - interval '1 day'");
     const purged = await store.purgeExpired(TENANT_A, "business");
     expect(purged.journal).toBeGreaterThan(0);
     expect((await db.admin.query("SELECT count(*)::int AS n FROM comms_inbound_events WHERE tenant_id = $1", [TENANT_B])).rows[0]).toEqual({ n: 1 });

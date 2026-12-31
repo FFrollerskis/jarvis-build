@@ -96,8 +96,9 @@ describe("gjennomgang M1: verktøyene registreres KUN for sentre med flagget på
     expect(actionsOf(productionDefinitions(ownerOnly, ["finance", "agent"]))).toEqual(["get_agent_center", "get_control_center", "get_finance_center"]);
   });
 
-  it("OPTIONAL_TIER_KEYS er nøyaktig nøklene til tabellen (ingen mer, ingen mindre) - og alle står i web-chattens lese-nivå", () => {
-    expect([...OPTIONAL_TIER_KEYS].sort()).toEqual(TOOLS.map((t) => keyOf(t.action)).sort());
+  it("OPTIONAL_TIER_KEYS er nøyaktig nøklene til tabellen + de to ekspertoppslagene (ingen mer, ingen mindre) - og alle står i web-chattens lese-nivå", () => {
+    // WP-EX1: ekspertoppslagene er også flagg-betinget (JARVIS_EXPERT_LOOKUP, AV som standard); ingen andre valgfrie nøkler finnes.
+    expect([...OPTIONAL_TIER_KEYS].sort()).toEqual([...TOOLS.map((t) => keyOf(t.action)), "expert.read_pack", "expert.search_packs"].sort());
     for (const key of OPTIONAL_TIER_KEYS) expect(CHAT_READ_TIER.some((g) => `${g.tool_id}.${g.action}` === key), key).toBe(true);
   });
 
