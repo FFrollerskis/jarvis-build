@@ -143,22 +143,28 @@ export async function readRawBodyGuarded(req: IncomingMessage, maxBytes: number,
   }
 }
 
-/** Vinduet-basert teller. Enkel og deterministisk (klokke injiserbar for test). */
+/** Vinduet-basert teller. Enkel og deterministisk (klokke injiserbar for test; standard er en MONOTON klokke, så et hopp i veggklokken flytter aldri et vindu). */
 export class RateLimiter {
   private readonly buckets = new Map<string, { count: number; resetAt: number }>();
 
   constructor(
     private readonly limit: number,
     private readonly windowMs: number,
-    private readonly now: () => number = Date.now,
+    private readonly now: () => number = () => performance.now(),
     /** Øvre grense for antall nøkler - minnet er aldri ubegrenset (JARVIS-063). */
     private readonly maxKeys = 10_000
   ) {}
+
+  /** Går en (injisert) klokke bakover, forankres vinduet på nytt: tellingen beholdes, men det kan aldri vare mer enn ett vindu fra nå. */
+  private reanchor(bucket: { resetAt: number }, t: number): void {
+    if (bucket.resetAt - t > this.windowMs) bucket.resetAt = t + this.windowMs;
+  }
 
   /** `true` = innenfor grensen, `false` = avvis (429). */
   take(key: string): boolean {
     const t = this.now();
     let bucket = this.buckets.get(key);
+    if (bucket) this.reanchor(bucket, t);
     if (!bucket || bucket.resetAt <= t) {
       if (this.buckets.size >= this.maxKeys) {
         this.sweep(t);
@@ -181,6 +187,7 @@ export class RateLimiter {
 
   private sweep(t: number): void {
     for (const [key, bucket] of this.buckets) {
+      this.reanchor(bucket, t);
       if (bucket.resetAt <= t) {
         this.buckets.delete(key);
       }

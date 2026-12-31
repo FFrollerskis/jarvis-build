@@ -623,14 +623,13 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
       expect([...new Set(rows.map((row) => row["tenant_id"]))], actor.key).toEqual([actor.tenantId]);
     }
 
-    // Hver tillatt linje er vist først (ellers ville en tillatelse kunne skjule en tom detektor): rutesondenes avslag, hjerteslagets første sjekk og Q-48.
+    // Hver tillatt linje er vist først (ellers ville en tillatelse kunne skjule en tom detektor): rutesondenes avslag og Q-48.
     const lines = await system.startupFailures();
-    for (const message of ["finance_webhook_refused", "comms_webhook_rejected", "product_usage_webhook_rejected", "route_domain_failure", "watchdog_heartbeat_selfcheck_failed", "support_inbox_sync_tenant_failed"]) {
+    for (const message of ["finance_webhook_refused", "comms_webhook_rejected", "product_usage_webhook_rejected", "route_domain_failure", "support_inbox_sync_tenant_failed"]) {
       expect(lines.filter((line) => line.includes(message)).length, message).toBeGreaterThan(0);
     }
     allowProbeRefusals(system);
     system.allowStderr({ msg: "route_domain_failure", match: { code: "correlation_failed", error: "incident_not_found" }, reason: "rutesonden mot en annen tenants hendelses-id: finnes ikke" });
-    system.allowStderr({ msg: "watchdog_heartbeat_selfcheck_failed", match: { silent_ticks: 1 }, reason: "hjerteslaget sjekker 15 s etter oppstart, før vakthundens første tikk (60 s)" });
     allowQ48(system, runtime.orgTenantId);
 
     expect(await system.startupFailures()).toEqual([]);
