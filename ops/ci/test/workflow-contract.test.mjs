@@ -146,12 +146,12 @@ describe("kontrakten: paritet mot config/ci/gates.json", () => {
     expect(pins.actions["actions/setup-node"].version).toMatch(/^v4\./);
   });
 
-  it("de tre jobbene ruleset-main.draft.json krever er uendret; forslaget legger til NØYAKTIG én ny jobb (supply-chain), som eieren må gjøre til påkrevd sjekk når forslaget tas i bruk", () => {
+  it("ruleset-main.draft.json krever nøyaktig jobbene i den levende ci.yml: de tre før adopsjon, også supply-chain (den ene nye jobben) etter", () => {
     const ruleset = JSON.parse(read("ops/security/github-governance/ruleset-main.draft.json"));
     const required = JSON.stringify(ruleset).match(/"context"\s*:\s*"([^"]+)"/g)?.map((s) => s.split('"')[3]) ?? [];
-    expect(required.sort()).toEqual(["build-test", "gitleaks", "windows-git-auth"]);
-    expect(required.every((job) => Object.hasOwn(manifest.jobs, job))).toBe(true);
-    expect(Object.keys(manifest.jobs).filter((job) => !required.includes(job))).toEqual(["supply-chain"]);
+    const adopted = /^ {2}supply-chain:\s*$/m.test(read(".github/workflows/ci.yml"));
+    expect(Object.keys(manifest.jobs).sort()).toEqual(["build-test", "gitleaks", "supply-chain", "windows-git-auth"]);
+    expect(required.sort()).toEqual(Object.keys(manifest.jobs).filter((job) => adopted || job !== "supply-chain").sort());
     expect(ruleset.enforcement).toBe("disabled");
   });
 
