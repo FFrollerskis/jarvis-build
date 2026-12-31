@@ -274,13 +274,16 @@ describe("claims: støtte, avledning, konflikt, dato", () => {
   });
 
   it("et omstridt punkt kan gjengi det andre tallet; et hull eller en usikkerhet kan ikke innføre nye tall", () => {
-    const note = (kind: string) => (pack: Raw): void => {
+    const note = (kind: string, claim_refs: string[] = ["c-002"]) => (pack: Raw): void => {
       claimAt(pack, "c-002")["kind"] = "heuristic";
-      (pack["known_unknowns"] as Raw[])[0] = { unknown_id: "u-001", kind, description: "One source says 90 days instead.", jurisdictions: ["GLOBAL"], claim_refs: ["c-002"], evidence_refs: [], taint: { evidence_class: "public_shareable", origin_ref: null }, evidence_scope: "global" };
+      const evidence_refs = claim_refs.length === 0 ? ["src-gov"] : [];
+      (pack["known_unknowns"] as Raw[])[0] = { unknown_id: "u-001", kind, description: "One source says 90 days instead.", jurisdictions: ["GLOBAL"], claim_refs, evidence_refs, taint: { evidence_class: "public_shareable", origin_ref: null }, evidence_scope: "global" };
     };
     expect(verify(verified(note("disputed"))).findings).toEqual([]);
     expectRule(verified(note("gap")), "unsupported_figure");
     expectRule(verified(note("uncertain")), "unsupported_figure");
+    // uten en claim å ta forbehold om er tallet en påstand som alle andre
+    expectRule(verified(note("disputed", [])), "unsupported_figure");
   });
 
   const pair = (a: string, b: string, over: Raw = {}) => (pack: Raw): void => {
@@ -471,9 +474,21 @@ describe("referansetall mot verdier", () => {
     ["minutter etter et avsnittsnummer", "Wait 5 minutes.", item("At section 45 minutes must pass.")],
     ["intervall med bindestrek etter et steg", "Wait 5 minutes.", item("At step 45-60 minutes must pass.")],
     ["intervall med «to» etter et steg", "Wait 5 minutes.", item("At step 45 to 60 minutes must pass.")],
-    ["personer etter et steg", "There are 2 reviewers.", item("At step 500 people are moved.")]
+    ["personer etter et steg", "There are 2 reviewers.", item("At step 500 people are moved.")],
+    ["kilo etter et steg", "Parcels may weigh 5 kg.", item("At step 40 kg is the limit.")],
+    // claim-en bærer sluttallet, så bare starttallet avgjør: et intervall er ingen henvisning
+    ["intervall der bare sluttallet støttes, bindestrek", "Wait 60 minutes.", item("At step 45-60 minutes must pass.")],
+    ["intervall der bare sluttallet støttes, tankestrek", "Wait 60 minutes.", item(`At step 45${String.fromCodePoint(0x2014)}60 minutes must pass.`)],
+    ["intervall der bare sluttallet støttes, «to»", "Wait 60 minutes.", item("At step 45 to 60 minutes must pass.")],
+    ["intervall der bare sluttallet støttes, «til»", "Wait 60 minutes.", item("Ved trinn 45 til 60 minutter må ventes.")],
+    ["paragrafnummer som claim-en viser til", "\u00a7 45 applies to this.", item("Wait 45 minutes.")],
+    ["avsnittsnummer som claim-en viser til", "Section 45 of the act applies.", item("Wait 45 minutes.")]
   ])("verdi som claim-en ikke bærer (%s)", (_name, claimText, set) => {
     expectRule(verified(stated(claimText, set)), "unsupported_figure");
+  });
+
+  it.each(["g", "l", "m", "h", "min", "s", "mmol", "bar"])("et trinnummer fulgt av enheten «%s» er en verdi", (unit) => {
+    expectRule(verified(stated("Wait 5 minutes.", item(`At step 45 ${unit} is the limit.`))), "unsupported_figure");
   });
 
   it("en claim med referanseord foran tallet støtter tallet uten ordet", () => {
@@ -490,7 +505,19 @@ describe("referansetall mot verdier", () => {
     ["Repeat step 2\nAfterwards stop."],
     ["Les punktene 2 og 3."],
     ["See section 5 before you start."],
-    ["Compare steps 2 and 3."]
+    ["Compare steps 2 and 3."],
+    ["Step 2 requires written approval."],
+    ["Step 2 is optional."],
+    ["After step 2 you can continue."],
+    ["Do step 3 now."],
+    ["Repeat step 2 carefully."],
+    ["Return to step 1 as needed."],
+    ["Trinn 2 krever skriftlig godkjenning."],
+    ["Etter trinn 2 kan du fortsette."],
+    ["Gjenta punkt 4 ved behov."],
+    ["Følg trinn 3 nøye."],
+    ["Se punkt 2 for detaljer."],
+    ["Punkt 3 gjelder også her."]
   ])("vanlig henvisning er fortsatt ikke en verdi: %s", (text) => {
     expect(verify(verified(stated("Follow the plan.", item(text)))).findings).toEqual([]);
   });
@@ -506,7 +533,11 @@ describe("referansetall mot verdier", () => {
   it.each<[string, string]>([
     ["The limit is level 0.2 permille.", "The limit is level 0.8 permille."],
     [`The limit is level 0.2${String.fromCodePoint(0x2030)}.`, `The limit is level 0.8${String.fromCodePoint(0x2030)}.`],
-    [`Take dose level 5 ${String.fromCodePoint(0xb5)}g.`, `Take dose level 50 ${String.fromCodePoint(0xb5)}g.`]
+    [`Take dose level 5 ${String.fromCodePoint(0xb5)}g.`, `Take dose level 50 ${String.fromCodePoint(0xb5)}g.`],
+    ["The limit is level 5 g.", "The limit is level 50 g."],
+    ["The limit is level 5 mmol/L.", "The limit is level 50 mmol/L."],
+    ["The limit is level 5 m.", "The limit is level 50 m."],
+    ["The limit is level 5 min.", "The limit is level 50 min."]
   ])("ulike måltall etter «level» er en motsigelse: %s / %s", (a, b) => {
     expect(rulesOf(verify(verified(pair(a, b))))).toContain("claim_conflict");
   });
@@ -552,6 +583,30 @@ describe("ordrett råkildetekst (X17)", () => {
     const raw = verified((pack) => Object.assign(sourceAt(pack, "src-gov"), { [field]: value, checksum_sha256: sha256Hex(text) }));
     const captures = capturesFor(parsed(raw)).map((c) => (c.source_id === "src-gov" ? quarantineRawText("src-gov", text) : c));
     expect(verify(raw, captures).findings).toEqual([]);
+  });
+
+  it.each<[string, string]>([
+    ["title", long.slice(0, 190)],
+    ["publisher", long.slice(0, 150)],
+    ["locator", `https://example.org/${"records-and-accounting-rules/".repeat(7)}page`]
+  ])("råtekst fra en ANNEN kilde i kildens opplysninger (%s) teller", (field, value) => {
+    const text = `${long} ${value}`;
+    const raw = verified((pack) => {
+      Object.assign(sourceAt(pack, "src-gov"), { [field]: value });
+      sourceAt(pack, "src-std")["checksum_sha256"] = sha256Hex(text);
+    });
+    const captures = capturesFor(parsed(raw)).map((c) => (c.source_id === "src-std" ? quarantineRawText("src-std", text) : c));
+    const report = expectRule(raw, "verbatim_source_text", captures);
+    expect(report.findings.find((f) => f.rule === "verbatim_source_text")).toMatchObject({ item_kind: "source", item_id: "src-gov", path: `sources.0.${field}`, detail: "verbatim_from:src-std" });
+  });
+
+  it("bare tittel, utgiver og sted er unntatt: et annet kildefelt med kopiert tekst teller", () => {
+    // Skjemaet holder de andre kildefeltene under vinduet; testen går utenom skjemaet og låser selve unntaket.
+    const pack = parsed(verified((raw) => (sourceAt(raw, "src-gov")["checksum_sha256"] = sha256Hex(long))));
+    const altered: ExpertPack = { ...pack, sources: pack.sources.map((s) => (s.source_id === "src-gov" ? { ...s, quarantine_ref: long.slice(0, 190) } : s)) };
+    const captures = capturesFor(altered).map((c) => (c.source_id === "src-gov" ? quarantineRawText("src-gov", long) : c));
+    const report = verifyExpertPack(altered, { now: NOW, support, captures, require_captures: true });
+    expect(report.findings).toContainEqual(expect.objectContaining({ rule: "verbatim_source_text", path: "sources.0.quarantine_ref" }));
   });
 });
 

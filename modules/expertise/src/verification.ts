@@ -84,7 +84,8 @@ export interface VerificationReport {
 }
 
 const DAY_MS = 86_400_000;
-const SOURCE_METADATA_PATH = /^sources\.\d+\.(?:title|locator|publisher)$/;
+/** Kildens egne opplysninger (tittel, sted, utgiver); gruppe 1 er kildens plass i pakken. */
+const SOURCE_METADATA_PATH = /^sources\.(\d+)\.(?:title|locator|publisher)$/;
 const INTERNAL_KINDS: ReadonlySet<Source["kind"]> = new Set<Source["kind"]>(["company_internal", "user_provided"]);
 /** Arter som påstår noe sikkert. En ren avledning eller et omstridt punkt kan ikke være en av dem. */
 const ASSERTIVE_KINDS: readonly Claim["kind"][] = deepFreeze(["fact", "rule", "definition", "metric"]);
@@ -104,41 +105,42 @@ const SCRIPT_AFTER_DIGIT = /(?<=\d)(?=[\u00b2\u00b3\u00b9\u2070-\u209f])/g;
 const VULGAR_FRACTION = /[\u00bc-\u00be\u2150-\u215f\u2189]/g;
 
 /**
- * Referansetall er ikke verdier: `§ 5-2`, `sections 4.2 and 4.3`, `punktene 4, 5 og 6`. To lister med ulik strenghet:
- *  - `REFERENCE` (tallstøtten for avledninger og elementer): kun paragraf- og kapittelhenvisninger, og trinn- og punktnumre som ikke etterfølges av noe de kan telle.
+ * Referansetall er ikke verdier: `§ 5-2`, `sections 4.2 and 4.3`, `punktene 4, 5 og 6`. Tre mønstre med ulik strenghet:
+ *  - `REFERENCE` (tallstøtten for avledninger og elementer): paragraf- og kapittelhenvisninger, og trinn- og punktnumre (ett eller to siffer, ikke et intervall).
+ *  - `SECTION_ONLY` (claim-siden): bare paragraf- og kapittelhenvisninger. Det en claim ellers sier med et ord foran («dose level 3 mg»), støtter det samme uten ordet, men «§ 45» støtter ikke «45 minutter».
  *  - `IDENTIFIER` (motsigelsesformen): også klasse-, type- og nivåord. Tallet er da en del av utsagnets identitet («Tier 1 …» og «Tier 2 …» er to utsagn, ikke en motsigelse).
- * Begge slipper tallet løs igjen når en enhet følger (`step 45 percent`, `level 0.8 permille`).
+ * Alle slipper tallet løs igjen når en enhet følger (`step 45 percent`, `level 0.8 permille`).
  */
 const REFERENCE_NUMBER = String.raw`\d{1,4}(?:\.\d{1,3})*(?!\d|[.,]\d)`;
 const LIST_JOIN = String.raw`\s*(?:[-–,&]|(?:and|og|to|til)(?!\p{L}))\s*`;
 const WORD_START = String.raw`(?<![\p{L}\p{N}_])`;
 const RANGE = String.raw`(?:[-–]${REFERENCE_NUMBER})*`;
 const LISTING = String.raw`(?:${LIST_JOIN}${REFERENCE_NUMBER})*`;
-const UNITS = String.raw`percent|prosent|permille|promille|kroner|kr|nok|sek|dkk|usd|eur|gbp|dollars?|euros?|seconds?|sekunder|minutes?|minutter|hours?|timer|days?|dager|weeks?|uker|months?|maneder|years?|ar|kg|mg|mcg|\u{3bc}g|ml|cl|dl|km|cm|mm|db|degrees?|grader`;
+const UNITS = String.raw`percent|prosent|permille|promille|kroner|kr|nok|sek|dkk|usd|eur|gbp|dollars?|euros?|seconds?|sekunder|minutes?|minutter|hours?|timer|days?|dager|weeks?|uker|months?|maneder|years?|ar|kg|mg|mcg|\u{3bc}g|g|ml|cl|dl|l|km|cm|mm|m|db|degrees?|grader|h|min|s|mmol|bar`;
 /** `\u{2030}` er promilletegnet. */
 const NO_UNIT = String.raw`(?!\s*(?:%|\u{2030}|°|(?:${UNITS})(?![\p{L}\p{N}])))`;
-/**
- * Det som kan følge et trinn- eller punktnummer uten å gjøre det til en mengde: tegnsetting, linjeslutt, bindeord og stedsord. `to`/`til` teller ikke foran et tall (intervall), og adverb bare når setningen
- * slutter der. Ordene er skrevet slik `figureText` leser dem (`så` er `sa`).
- */
-const AFTER_STEP = String.raw`(?=[ \t]*(?:$|[\r\n]|[.,;:!?()\[\]{}"'«»“”’]|[-–—](?!\s*\d)|(?:and|or|then|before|after|if|when|while|unless|until|once|because|so|but|of|in|on|og|eller|sa|før|etter|hvis|nar|mens|om|fordi|men|deretter|i|av|pa)(?![\p{L}\p{N}])|(?:to|til)(?![\p{L}\p{N}])(?!\s*\d)|(?:first|again|above|below|først|igjen|ovenfor|nedenfor)(?=[ \t]*(?:$|[\r\n]|[.,;:!?)]))))`;
+/** Trinn- og punktnumre har ett eller to siffer; større tall er mengder («step 500 people»). */
+const STEP_NUMBER = String.raw`\d{1,2}(?!\d|[.,]\d)`;
 const SECTION_REFERENCES: readonly string[] = [
   String.raw`${WORD_START}(?:sections|paragraphs|chapters|articles|kapitlene|paragrafene|artiklene)\s*${REFERENCE_NUMBER}${LISTING}`,
   String.raw`${WORD_START}(?:section|sec\.|paragraph|para\.|chapter|article|art\.|kapittel|paragrafen|paragraf|artikkelen|artikkel|leddet|ledd)\s*${REFERENCE_NUMBER}${RANGE}`,
   String.raw`§§\s*${REFERENCE_NUMBER}${LISTING}`,
   String.raw`§\s*${REFERENCE_NUMBER}${RANGE}`
 ];
+const SECTION_SPANS: readonly string[] = SECTION_REFERENCES.map((pattern) => `${pattern}${NO_UNIT}`);
+const SECTION_ONLY = new RegExp(SECTION_SPANS.join("|"), "giu");
 const REFERENCE = new RegExp(
   [
-    ...SECTION_REFERENCES.map((pattern) => `${pattern}${NO_UNIT}`),
-    String.raw`${WORD_START}(?:steps|punktene|trinnene)\s*${REFERENCE_NUMBER}${LISTING}${NO_UNIT}${AFTER_STEP}`,
-    String.raw`${WORD_START}(?:step|punktet|punkt|trinnet|trinn)\s*${REFERENCE_NUMBER}${RANGE}${NO_UNIT}${AFTER_STEP}`
+    ...SECTION_SPANS,
+    String.raw`${WORD_START}(?:steps|punktene|trinnene)\s*${STEP_NUMBER}(?:${LIST_JOIN}${STEP_NUMBER})*${NO_UNIT}`,
+    // et tall som åpner et intervall («step 45-60», «trinn 45 til 60») er ingen henvisning
+    String.raw`${WORD_START}(?:step|punktet|punkt|trinnet|trinn)\s*${STEP_NUMBER}(?!\s*(?:to|til|[-–—])\s*\d)${NO_UNIT}`
   ].join("|"),
   "giu"
 );
 const IDENTIFIER = new RegExp(
   [
-    ...SECTION_REFERENCES.map((pattern) => `${pattern}${NO_UNIT}`),
+    ...SECTION_SPANS,
     String.raw`${WORD_START}(?:categories|classes|steps|tiers|items|punktene|trinnene)\s*${REFERENCE_NUMBER}${LISTING}${NO_UNIT}`,
     String.raw`${WORD_START}(?:class|category|type|level|step|tier|item|nr\.?|no\.|klasse|punktet|punkt|trinnet|trinn)\s*${REFERENCE_NUMBER}${RANGE}${NO_UNIT}`
   ].join("|"),
@@ -178,10 +180,10 @@ function normalizeFigure(raw: string): string {
   return fraction === "" ? integer : `${integer}.${fraction}`;
 }
 
-/** Verdiene i en tekst: alle tall som ikke er en henvisning (`references`). Uten mønster leses alle tall. */
-function figuresOf(text: string, references: RegExp | null = REFERENCE): string[] {
+/** Verdiene i en tekst: alle tall som ikke er en henvisning (`references`). */
+function figuresOf(text: string, references: RegExp = REFERENCE): string[] {
   const read = figureText(text).replace(LIST_MARKER, "");
-  const spans = references === null ? [] : spansOf(references, read);
+  const spans = spansOf(references, read);
   return [...read.matchAll(FIGURE)].flatMap((m) => (insideSpan(spans, m.index, m[0].length) ? [] : [normalizeFigure(m[0])]));
 }
 
@@ -321,8 +323,8 @@ function conclusionFindings(pack: ExpertPack, ctx: VerificationContext, base: { 
   const { nowMs, today, unusable } = base;
   const sourceById = new Map(pack.sources.map((s) => [s.source_id, s]));
   const claimById = new Map(pack.claims.map((c) => [c.claim_id, c]));
-  // Claim-siden leses uten henvisningsfilteret: det claim-en sier med et tall foran («dose level 3 mg»), støtter det samme sagt uten ordet («give 3 mg»).
-  const claimFigures = new Map(pack.claims.map((c) => [c.claim_id, figuresOf(c.statement, null)]));
+  // Claim-siden leses bare uten paragraf- og kapittelnumre: det claim-en sier med et ord foran («dose level 3 mg»), støtter det samme sagt uten ordet («give 3 mg»).
+  const claimFigures = new Map(pack.claims.map((c) => [c.claim_id, figuresOf(c.statement, SECTION_ONLY)]));
   const figuresIn = (claimIds: readonly string[]): Set<string> => new Set(claimIds.flatMap((id) => claimFigures.get(id) ?? []));
   const unsupportedIn = (text: string, available: ReadonlySet<string>): boolean => figuresOf(text).some((f) => !available.has(f));
 
@@ -429,8 +431,9 @@ function conclusionFindings(pack: ExpertPack, ctx: VerificationContext, base: { 
     if (element.as_of !== null && element.as_of > newest) flag("conclusion_newer_than_evidence");
   }
   pack.known_unknowns.forEach((unknown, i) => {
-    // Et omstridt punkt gjengir nettopp det andre tallet («én kilde sier 90 dager»): det er forbeholdet, ikke en påstand pakken bygger på.
-    if (unknown.kind !== "disputed" && unsupportedIn(unknown.description, figuresIn(unknown.claim_refs))) add("unsupported_figure", "known_unknown", unknown.unknown_id, `known_unknowns.${i}`);
+    // Et omstridt punkt gjengir nettopp det andre tallet («én kilde sier 90 dager»): det er forbeholdet til claim-ene, ikke en påstand pakken bygger på. Uten claim-er å ta forbehold om gjelder tallkravet.
+    const caveat = unknown.kind === "disputed" && unknown.claim_refs.length > 0;
+    if (!caveat && unsupportedIn(unknown.description, figuresIn(unknown.claim_refs))) add("unsupported_figure", "known_unknown", unknown.unknown_id, `known_unknowns.${i}`);
   });
 }
 
@@ -521,8 +524,9 @@ export function verifyExpertPack(pack: ExpertPack, ctx: VerificationContext): Ve
   if (captured.size > 0) {
     const leaves = new Map(textLeaves(pack).map((leaf) => [leaf.path, leaf]));
     for (const copy of findVerbatimSourceText(pack, [...captured.values()])) {
-      // Kildens egne opplysninger (tittel, sted, utgiver) står naturlig i dokumentet de beskriver og er ikke utdrag av innholdet.
-      if (SOURCE_METADATA_PATH.test(copy.path)) continue;
+      // Kildens egne opplysninger (tittel, sted, utgiver) står naturlig i dokumentet de beskriver og er ikke utdrag av innholdet. Tekst fra en ANNEN kilde i de samme feltene teller.
+      const metadata = SOURCE_METADATA_PATH.exec(copy.path);
+      if (metadata !== null && pack.sources[Number(metadata[1])]?.source_id === copy.source_id) continue;
       const leaf = leaves.get(copy.path);
       add("verbatim_source_text", leaf?.item_kind ?? "pack", leaf?.item_id ?? "pack", copy.path, `verbatim_from:${copy.source_id}`);
     }
