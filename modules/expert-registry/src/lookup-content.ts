@@ -37,6 +37,8 @@ export interface LookupUnit {
   readonly refs?: readonly string[];
   readonly escalation?: string;
   readonly protected: boolean;
+  /** Gruppen enheten hører til står ikke samlet på denne siden (større enn en side, eller lesingen startet midt i den). */
+  readonly partial?: true;
 }
 
 export interface ContentContext {
@@ -292,6 +294,13 @@ function neutralized(unit: RawUnit, now: Date): LookupUnit | null {
   return JSON.stringify(out).length > MAX_UNIT_CHARS ? null : out;
 }
 
+/** Merket en enhet får når gruppen den hører til ikke står samlet på siden (se `pageOfSection`), og plassen det tar i budsjettet. */
+const PARTIAL_MARK_CHARS = JSON.stringify({ partial: true }).length;
+
+/**
+ * En side av en seksjon. En gruppe (prosedyre, sjekkliste, tre) legges ikke over to sider når den får plass på én: siden stopper heller foran den. Er gruppen større enn en side, deles den, og hver del merkes `partial`
+ * (skyskjermen kan ikke kontrollere en del og holder den tilbake). Usikre grupper utelates i sin helhet.
+ */
 export function pageOfSection(view: PackView, request: { readonly section: LookupSection; readonly offset: number; readonly limit: number }, now: Date): ContentPage {
   const groups = groupsOf(view, request.section);
   const total = groups.reduce((n, g) => n + g.length, 0);
@@ -307,20 +316,31 @@ export function pageOfSection(view: PackView, request: { readonly section: Looku
     index += group.length;
     if (index <= offset) continue;
     if (start >= end) break;
+    const from = Math.max(0, offset - start);
     const cleaned = group.map((u) => neutralized(u, now));
     const unsafe = cleaned.includes(null);
-    for (let i = Math.max(0, offset - start); i < group.length && start + i < end; i += 1) {
+    const mark = group.length > 1 ? PARTIAL_MARK_CHARS : 0;
+    const sizeOf = (unit: LookupUnit): number => JSON.stringify(unit).length + 1 + mark;
+    // noe er allerede lest (også utelatt): får ikke resten av gruppen plass, begynner neste side med den
+    if (consumed > offset && group.length > 1) {
+      const rest = unsafe ? 0 : (cleaned.slice(from) as LookupUnit[]).reduce((n, u) => n + sizeOf(u), 0);
+      if (start + group.length > end || chars + rest > MAX_PAGE_CHARS) break;
+    }
+    const before = units.length;
+    for (let i = from; i < group.length && start + i < end; i += 1) {
       const unit = cleaned[i];
       if (unsafe || unit === null || unit === undefined) {
         removed += 1;
       } else {
-        const size = JSON.stringify(unit).length + 1;
-        if (units.length > 0 && chars + size > MAX_PAGE_CHARS) break page;
+        if (units.length > 0 && chars + sizeOf(unit) > MAX_PAGE_CHARS) break;
         units.push(unit);
-        chars += size;
+        chars += sizeOf(unit);
       }
       consumed = start + i + 1;
     }
+    const shown = units.length - before;
+    if (shown > 0 && shown < group.length) for (let i = before; i < units.length; i += 1) units[i] = { ...units[i]!, partial: true };
+    if (consumed < Math.min(index, end)) break page;
   }
   return { units, total_units: total, next_offset: consumed < total ? consumed : null, removed_units: removed };
 }

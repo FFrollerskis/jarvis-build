@@ -6,6 +6,9 @@ import { EXPERT_HIGH_RISK_DISCLAIMER, EXPERT_REFUSAL_MESSAGES, EXPERT_UNTRUSTED_
 import { EXPERT_WITHHELD_ALL_NOTE, EXPERT_WITHHELD_PART_NOTE, chatExpertWithheldNote, screenExpertResultForCloud } from "../src/cloud-expert-screen.ts";
 import { CLOUD_SCREEN_COVERAGE, chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, screenToolResultForCloud, servedByCloudModel } from "../src/cloud-tool-screen.ts";
 import { stripSystemNotes } from "../src/tool-turn-route.ts";
+import { parseExpertPack } from "../../../modules/expert-registry/src/expertise-adapter.ts";
+import { pageOfSection, viewOfPack } from "../../../modules/expert-registry/src/lookup-content.ts";
+import { NOW, draftPack } from "../../../modules/expert-registry/test/support/fixtures.ts";
 
 /** WP-EX1: skyskjermen for ekspertverktøyene. Formene her speiler registerets utdata (den ekte formen kontrolleres mot Postgres i `wpex1-expert-lookup-wiring.test.ts`). */
 type Bag = Record<string, unknown>;
@@ -109,6 +112,62 @@ describe("begrenset innhold går aldri til en skymodell", () => {
     expect(screen(null).withheld).toBe(0);
     const whole = screen("tekst");
     expect(screenExpertResultForCloud(whole.result).result).toBe(whole.result);
+  });
+});
+
+describe("en gruppe (prosedyre, sjekkliste, tre) går aldri halvt til en skymodell", () => {
+  const head = (ref: string, type = "procedure"): Bag => unit({ type, ref, text: "Send an offer", detail: undefined });
+  const member = (ref: string, part_of: string, over: Bag = {}, type = "step"): Bag => unit({ type, ref, part_of, text: "Confirm the buyer.", detail: undefined, ...over });
+  const refsOf = (out: { result: ToolResultMessage }): string[] => (out.result.output as { units: Bag[] }).units.map((u) => u["ref"] as string);
+  const grouped = (section: string, units: Bag[]) => screen(read({ section, units, total_units: units.length }));
+
+  it.each(["procedures", "checklists", "decision_trees"])("%s: er ett element i en gruppe utrygt, holdes HELE gruppen tilbake; de andre gruppene går", (section) => {
+    const type = section === "procedures" ? "procedure" : section === "checklists" ? "checklist" : "decision_tree";
+    const out = grouped(section, [head("g-1", type), member("m-1", "g-1"), member("m-2", "g-1", { text: "Pasienten har diabetes og følges opp." }), member("m-3", "g-1"), head("g-2", type), member("m-4", "g-2")]);
+    expect(refsOf(out)).toEqual(["g-2", "m-4"]);
+    expect(out.withheld).toBe(4);
+    expect(out.result.output).toMatchObject({ withheld_note: EXPERT_WITHHELD_PART_NOTE });
+    expect(screenExpertResultForCloud(out.result).result).toBe(out.result);
+  });
+
+  it("et utrygt gruppehode holder medlemmene tilbake", () => {
+    const out = grouped("procedures", [{ ...head("g-1"), protected: true }, member("m-1", "g-1"), head("g-2"), member("m-2", "g-2")]);
+    expect(refsOf(out)).toEqual(["g-2", "m-2"]);
+  });
+
+  it("en gruppe som bare er delvis på siden (merket `partial`) kan ikke kontrolleres og holdes tilbake", () => {
+    const out = grouped("procedures", [member("m-7", "g-1", { partial: true }), member("m-8", "g-1", { partial: true }), head("g-2"), member("m-9", "g-2")]);
+    expect(refsOf(out)).toEqual(["g-2", "m-9"]);
+  });
+
+  it("kan gruppen til en enhet ikke avgjøres, holdes hele resultatet tilbake", () => {
+    for (const units of [[head("g-1"), unit({ type: "step", ref: "m-1" })], [head("g-1"), "tekst"], [head("g-1"), member("m-1", "g-1", { part_of: 7 })]]) {
+      expect(screen(read({ section: "procedures", units })).result.output, JSON.stringify(units)).toEqual(wholeOutput);
+    }
+  });
+
+  it("registerets egne sider: et utrygt steg holder hele prosedyren tilbake, også på side 2 der steget ikke selv står", () => {
+    const draft = draftPack();
+    const procedure = (draft["procedures"] as Array<Record<string, unknown>>)[0]!;
+    procedure["preconditions"] = [];
+    procedure["steps"] = [
+      { step_id: "s-1", text: "Stop and do not send the offer when the customer mentions a diagnosis or medication.", claim_refs: ["c-001"] },
+      { step_id: "s-2", text: "Confirm the customer identity.", claim_refs: ["c-001"] },
+      { step_id: "s-3", text: "Send the offer to the customer.", claim_refs: ["c-002"] }
+    ];
+    const parsed = parseExpertPack(draft);
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed.violations));
+    const view = viewOfPack(parsed.pack, { now: NOW, company_ref: "company:tenant-a", user_ref: "user:person-a", protected_channel: true });
+    if (!view.ok) throw new Error(view.reason);
+    for (const limit of [2, 20]) {
+      let offset: number | null = 0;
+      while (offset !== null) {
+        const page = pageOfSection(view.view, { section: "procedures", offset, limit }, NOW);
+        const out = screen(read({ section: "procedures", offset, units: page.units, total_units: page.total_units, next_offset: page.next_offset }));
+        expect(refsOf(out), `limit ${limit}, offset ${offset}`).toEqual([]);
+        offset = page.next_offset;
+      }
+    }
   });
 });
 

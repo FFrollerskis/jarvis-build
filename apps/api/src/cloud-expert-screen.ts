@@ -36,7 +36,10 @@ const SEARCH_FIELDS = keys(...COMMON_FIELDS, "results", "uncovered_domains", "un
 const EXPERT_FIELDS = keys("expert_id", "version_id", "title", "domain", "jurisdictions", "language", "risk_class", "scope", "protected");
 const UNIT_STRINGS = ["type", "ref", "part_of", "text", "detail", "publisher", "locator", "as_of", "valid_until", "escalation"] as const;
 const UNIT_LISTS = ["jurisdictions", "refs"] as const;
-const UNIT_FIELDS = keys(...UNIT_STRINGS, ...UNIT_LISTS, "protected");
+const UNIT_FIELDS = keys(...UNIT_STRINGS, ...UNIT_LISTS, "protected", "partial");
+/** Avsnittene der enhetene danner grupper (et hode og medlemmene dets), og hodenes type. */
+const GROUP_SECTIONS: ReadonlySet<string> = new Set(["procedures", "checklists", "decision_trees"]);
+const GROUP_HEADS: ReadonlySet<string> = new Set(["procedure", "checklist", "decision_tree"]);
 const FRESHNESS_FIELDS = keys("state", "last_verified_at", "age_days", "window_days", "warning", "confidence");
 const HIGH_RISK_FIELDS = keys("jurisdictions", "as_of", "last_verified_at", "confidence", "escalation");
 const RESULT_FIELDS = keys("expert_id", "version_id", "title", "domain", "jurisdictions", "risk_class", "scope", "protected", "freshness_state", "confidence", "warnings", "requires_jurisdiction", "counts");
@@ -49,9 +52,17 @@ const flatRecord = (value: unknown, known: ReadonlySet<string>): value is Bag =>
 /** Teksten må ikke være `SECRET_RESTRICTED` (samme klassifisering som minne- og kunnskapsskjermen; ekspertkunnskap har ikke noe minnerom). */
 const cloudSafeText = (texts: string[]): boolean => classifyContentSensitivity({ memory_spaces: [], texts }).sensitivity !== "SECRET_RESTRICTED";
 
-/** Én enhet kan til skymodellen: ubeskyttet, kjent form og trygg tekst. */
+/** Gruppen en enhet i et gruppeavsnitt hører til (hodets `ref`); `undefined` når det ikke kan avgjøres. */
+function groupOf(unit: unknown): string | undefined {
+  if (!isRecord(unit)) return undefined;
+  const key = unit["part_of"] === undefined && GROUP_HEADS.has(String(unit["type"])) ? unit["ref"] : unit["part_of"];
+  return typeof key === "string" ? key : undefined;
+}
+
+/** Én enhet kan til skymodellen: ubeskyttet, hele gruppen på siden, kjent form og trygg tekst. */
 function unitIsCloudSafe(unit: unknown): boolean {
   if (!isRecord(unit) || !onlyKnownKeys(unit, UNIT_FIELDS) || unit["protected"] !== false) return false;
+  if (unit["partial"] !== undefined && unit["partial"] !== false) return false;
   const texts: string[] = [];
   for (const field of UNIT_STRINGS) {
     const value = unit[field];
@@ -131,7 +142,12 @@ function screenPack(out: ToolResultMessage, output: Bag, whole: () => ExpertScre
   const freshness = (output["freshness"] ?? {}) as Bag;
   if (typeof freshness["warning"] === "string" && !cloudSafeText([freshness["warning"]])) return whole();
   const units = output["units"] as unknown[];
-  const kept = units.filter(unitIsCloudSafe);
+  // En gruppe går aldri halvt til skyen: er én enhet i den utrygg (eller bare del av gruppen på siden), holdes hele gruppen tilbake.
+  const grouped = GROUP_SECTIONS.has(output["section"] as string);
+  if (grouped && units.some((unit) => groupOf(unit) === undefined)) return whole();
+  const safe = units.map(unitIsCloudSafe);
+  const blocked = new Set(grouped ? units.filter((_, i) => !safe[i]).map(groupOf) : []);
+  const kept = units.filter((unit, i) => safe[i] === true && !(grouped && blocked.has(groupOf(unit))));
   if (kept.length === units.length) return untouched();
   const withheld = units.length - kept.length;
   return { result: { ...out, output: { ...output, units: kept, withheld_count: withheld, withheld_note: EXPERT_WITHHELD_PART_NOTE } as never }, withheld };

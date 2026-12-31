@@ -314,6 +314,50 @@ describe("utelukkelser fra bruk-tids-porten", () => {
   });
 });
 
+describe("grupper og sidegrenser", () => {
+  const steps = (n: number, prefix: string, size = 0): Raw[] => Array.from({ length: n }, (_, i) => ({ step_id: `s-${prefix}${i + 1}`, text: `Step ${i + 1} of the routine.${size === 0 ? "" : ` ${"Check the numbers again. ".repeat(size)}`}`.trim(), claim_refs: ["c-001"] }));
+  /** To prosedyrer: hver et hode og `n` steg. */
+  const twoProcedures = (n = 2, size = 0): Raw => {
+    const d = draftPack();
+    const p = (d["procedures"] as Raw[])[0]!;
+    d["procedures"] = [
+      { ...p, procedure_id: "p-001", preconditions: [], steps: steps(n, "a", size) },
+      { ...p, procedure_id: "p-002", preconditions: [], steps: steps(n, "b", size) }
+    ];
+    return d;
+  };
+  const marks = (page: { units: readonly LookupUnit[] }): Array<[string, boolean]> => page.units.map((u) => [u.ref, u.partial === true]);
+
+  it("en gruppe som får plass på en side deles ikke: siden stopper foran den", () => {
+    const d = twoProcedures();
+    const first = units(d, "procedures", {}, 0, 4);
+    expect(marks(first)).toEqual([["p-001", false], ["s-a1", false], ["s-a2", false]]);
+    expect(first.next_offset).toBe(3);
+    const second = units(d, "procedures", {}, 3, 4);
+    expect(marks(second)).toEqual([["p-002", false], ["s-b1", false], ["s-b2", false]]);
+    expect(second.next_offset).toBeNull();
+    // det samme når det er tegnbudsjettet som er grensen (hver gruppe får plass, de to sammen ikke)
+    const long = units(twoProcedures(3, 23), "procedures", {}, 0, 20);
+    expect(JSON.stringify(long.units).length).toBeLessThanOrEqual(MAX_PAGE_CHARS);
+    expect(marks(long)).toEqual([["p-001", false], ["s-a1", false], ["s-a2", false], ["s-a3", false]]);
+    expect(long.next_offset).toBe(4);
+  });
+
+  it("en gruppe som er større enn en side deles, og hver del merkes `partial` (også når lesingen starter midt i den)", () => {
+    const d = twoProcedures();
+    const pages: Array<Array<[string, boolean]>> = [];
+    for (let offset: number | null = 0; offset !== null; ) {
+      const page = units(d, "procedures", {}, offset, 2);
+      pages.push(marks(page));
+      offset = page.next_offset;
+    }
+    expect(pages).toEqual([[["p-001", true], ["s-a1", true]], [["s-a2", true]], [["p-002", true], ["s-b1", true]], [["s-b2", true]]]);
+    expect(marks(units(d, "procedures", {}, 1, 20))).toEqual([["s-a1", true], ["s-a2", true], ["p-002", false], ["s-b1", false], ["s-b2", false]]);
+    // enkeltstående enheter (claims) merkes aldri
+    expect(marks(units(d, "claims", {}, 1, 1))).toEqual([["c-002", false]]);
+  });
+});
+
 describe("sidedeling", () => {
   const many = (n: number, size = 20): Raw => withClaims(Array.from({ length: n }, (_, i) => claim(`c-${String(i).padStart(3, "0")}`, { statement: `Fact number ${i} ${"x".repeat(size)}.` })));
 
