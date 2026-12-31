@@ -180,6 +180,18 @@ describe("nødbremsen: prosjektoren hoppes over når bremsen er på eller ulesba
   });
 });
 
+describe("nedstenging", () => {
+  it("oppstarten melder registeret på nedstengingen (SIGTERM og SIGINT), og `stop` melder det av igjen", async () => {
+    const calls: string[] = [];
+    const proc = { once: (signal: string) => { calls.push(`once:${signal}`); }, off: (signal: string) => { calls.push(`off:${signal}`); }, kill: () => true, pid: 1 } as unknown as NonNullable<ExperienceLedgerDeps["proc"]>;
+    const pool = { connect: async () => { throw new Error("ingen database i denne testen"); } } as unknown as ExperienceLedgerDeps["pool"];
+    const ledger = startExperienceLedger({ env: { [EXPERIENCE_FLAG]: "true" }, pool, gateway: { get: () => undefined }, killSwitch: { isActiveDurable: async () => true }, tenantId: "tenant-syn", log: () => undefined, proc })!;
+    expect([...calls].sort()).toEqual(["once:SIGINT", "once:SIGTERM"]);
+    await ledger.stop();
+    expect([...calls].sort()).toEqual(["off:SIGINT", "off:SIGTERM", "once:SIGINT", "once:SIGTERM"]);
+  });
+});
+
 describe("faktaportene: kun lukkede fakta, og manglende fakta utelates (aldri gjettes)", () => {
   const tool = (partial: Partial<ToolDefinition>): ToolDefinition => ({ tool_id: "home-assistant", action: "critical_switch", capability_class: "D", ...partial }) as ToolDefinition;
 
@@ -219,6 +231,9 @@ describe("faktaportene: kun lukkede fakta, og manglende fakta utelates (aldri gj
     expect(signalFactsOf({ source: "vision", event_type: "motion_detected", domain: "vision", memory_space: "home" })).toEqual({ restricted: true });
     expect(signalFactsOf({ source: "home_assistant", event_type: "ukjent_hendelse", domain: "home", memory_space: "home" })).toEqual({ restricted: false });
     expect(signalFactsOf({ source: "ukjent_kilde", event_type: "water_leak", domain: "home", memory_space: "home" })).toEqual({ restricted: false });
+    // Uten regel: domenet eller kilden alene utelater.
+    expect(signalFactsOf({ source: "home_assistant", event_type: "ukjent_hendelse", domain: "health", memory_space: "home" })).toEqual({ restricted: true });
+    expect(signalFactsOf({ source: "vision", event_type: "ukjent_hendelse", domain: "home", memory_space: "home" })).toEqual({ restricted: true });
     const known = signalFactsOf({ source: "home_assistant", event_type: "water_leak", domain: "home", memory_space: "home" });
     expect(known).toEqual({ restricted: false, data_sensitivity: classifyContentSensitivity({ memory_spaces: ["home"] }).sensitivity });
   });

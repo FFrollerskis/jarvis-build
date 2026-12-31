@@ -4,7 +4,7 @@ import type { DataSensitivity } from "@jarvis/contracts";
 import { enterErasureFence, redactForLog, registerSignalDrain, writeAudit, type SignalDrainProc } from "@jarvis/core";
 import {
   experienceStats, forgetExperience, getExperience, listExperiences, purgeExpiredExperiences, retentionWindows, runExperienceProjection,
-  type ExperiencePorts, type SignalFacts, type TaskFacts, type ToolFacts
+  type ExperiencePorts, type RetentionWindows, type SignalFacts, type TaskFacts, type ToolFacts
 } from "@jarvis/learning";
 import { classifyContentSensitivity } from "@jarvis/model-gateway";
 import { boundedInt, DEFAULT_SIGNAL_LOG_RETENTION_DAYS, isSignalSource, RESTRICTED_DOMAINS, ruleFor, SIGNAL_LOG_RETENTION_BOUNDS } from "@jarvis/situations";
@@ -59,6 +59,11 @@ export function toolFactsOf(definition: ToolDefinition): ToolFacts {
     data_sensitivity: isFinancialNamespace(definition.tool_id) ? "SECRET_RESTRICTED" : SENSITIVITY_LEVEL[toolDataSensitivity(definition.tool_id, definition.action)],
     verified_on_success: verifiedOnSuccess
   };
+}
+
+/** Oppbevaringsvinduene. Situasjonsloggens KONFIGURERTE vindu kan bare gjøre registerets vindu kortere enn kildens eget. Brukes av jobben og av eierens CLI. */
+export function experienceRetentionWindows(env: Readonly<Record<string, string | undefined>>): RetentionWindows {
+  return retentionWindows(boundedInt(env["JARVIS_SITUATION_LOG_RETENTION_DAYS"], SIGNAL_LOG_RETENTION_BOUNDS.min, SIGNAL_LOG_RETENTION_BOUNDS.max, DEFAULT_SIGNAL_LOG_RETENTION_DAYS));
 }
 
 /** Fakta utledet av en jobbkontrakt i flukt (kontrakten lagres aldri av registeret). En sensitivitet som ikke kan bestemmes utelates, og da mangler fakta. */
@@ -190,8 +195,7 @@ export function createExperienceLedger(deps: ExperienceLedgerDeps): ExperienceLe
   if (!parseExperienceFlag(deps.env)) return undefined;
   const log = deps.log ?? ((line: Record<string, unknown>) => console.log(JSON.stringify(line)));
   const ports = createExperiencePorts(deps.gateway);
-  // Situasjonsloggens CONFIGURERTE vindu kan bare gjøre registerets vindu kortere enn kildens eget.
-  const windows = retentionWindows(boundedInt(deps.env["JARVIS_SITUATION_LOG_RETENTION_DAYS"], SIGNAL_LOG_RETENTION_BOUNDS.min, SIGNAL_LOG_RETENTION_BOUNDS.max, DEFAULT_SIGNAL_LOG_RETENTION_DAYS));
+  const windows = experienceRetentionWindows(deps.env);
   const { pool, tenantId, killSwitch } = deps;
 
   // Prosjektoren skriver (passivt) i ci_*-tabellene og står under nødbremsen; oppryddingen sletter kun utløpte rader og kjører også med bremsen på.

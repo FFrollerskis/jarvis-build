@@ -1,16 +1,16 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import {
-  experienceStats, forgetExperience, getExperience, isExperienceId, listExperiences, parseListFilter,
+  experienceStats, forgetExperience, getExperience, isExperienceId, listExperiences, parseListFilter, purgeExpiredExperiences,
   type LearningPool
 } from "@jarvis/learning";
-import { experienceWritePorts, parseExperienceFlag } from "./experience-ledger-wiring.ts";
+import { experienceRetentionWindows, experienceWritePorts, parseExperienceFlag } from "./experience-ledger-wiring.ts";
 
 /**
- * WP-CI1a: eierens kommandolinje for erfaringsregisteret (status, list, show, forget). Samme tjenester og samme RLS som HTTP-rutene, kjørt av den som har tilgang til maskinen. `list`, `show` og `forget` krever at
- * `JARVIS_CI_EXPERIENCE=true` i miljøet (AV = ingen lesing og ingen skriving); `status` viser alltid flagget. `forget` er en dry-run uten `--confirm <tenant>`. Ingen hemmeligheter og intet innhold skrives ut:
- * registeret har kun referanser, lukkede trekk og tellere.
+ * WP-CI1a: eierens kommandolinje for erfaringsregisteret (status, list, show, forget, purge). Samme tjenester og samme RLS som HTTP-rutene, kjørt av den som har tilgang til maskinen. Eierens innsyn og sletting
+ * virker UANSETT `JARVIS_CI_EXPERIENCE`: avslått flagg stopper fangsten og den automatiske oppryddingen, aldri eierens rett til å se og fjerne. `status` viser flagget. `forget` og `purge` (utløpte rader) er
+ * tørrkjøringer uten `--confirm <tenant>`. Ingen hemmeligheter og intet innhold skrives ut: registeret har kun referanser, lukkede trekk og tellere.
  */
-export const EXPERIENCE_CLI_USAGE = "bruk: experience-ledger <status|list|show|forget> --tenant <id> [--id exp_...] [--space <rom>] [--family <familie>] [--outcome SUCCESS|FAILED|UNKNOWN] [--limit n] [--before exp_...] [--confirm <tenant>]";
+export const EXPERIENCE_CLI_USAGE = "bruk: experience-ledger <status|list|show|forget|purge> --tenant <id> [--id exp_...] [--space <rom>] [--family <familie>] [--outcome SUCCESS|FAILED|UNKNOWN] [--limit n] [--before exp_...] [--confirm <tenant>]";
 
 export interface ExperienceCliDeps {
   pool: LearningPool;
@@ -23,7 +23,8 @@ const FLAGS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   status: ["tenant"],
   list: ["tenant", "space", "family", "outcome", "limit", "before"],
   show: ["tenant", "id"],
-  forget: ["tenant", "id", "confirm"]
+  forget: ["tenant", "id", "confirm"],
+  purge: ["tenant", "confirm"]
 });
 
 function parseArgs(argv: readonly string[]): { command: string; flags: Record<string, string> } | undefined {
@@ -51,20 +52,26 @@ export async function runExperienceLedgerCli(argv: readonly string[], deps: Expe
   const tenantId = flags["tenant"] as string;
   const print = (value: unknown): void => deps.io.out(JSON.stringify(value));
 
-  let enabled: boolean;
-  try {
-    enabled = parseExperienceFlag(deps.env);
-  } catch {
-    deps.io.err("nektet: ci_experience_flag_invalid (JARVIS_CI_EXPERIENCE har en ukjent verdi)");
-    return 4;
-  }
+  // Kun `status` leser flagget: innsyn og sletting (list, show, forget, purge) skal virke også når det er av eller feilskrevet.
   if (command === "status") {
-    print({ flag: enabled ? "on" : "off", tenant: tenantId, ...(enabled ? { stats: await experienceStats(deps.pool, tenantId) } : {}) });
+    let enabled: boolean;
+    try {
+      enabled = parseExperienceFlag(deps.env);
+    } catch {
+      deps.io.err("nektet: ci_experience_flag_invalid (JARVIS_CI_EXPERIENCE har en ukjent verdi)");
+      return 4;
+    }
+    print({ flag: enabled ? "on" : "off", tenant: tenantId, stats: await experienceStats(deps.pool, tenantId) });
     return 0;
   }
-  if (!enabled) {
-    deps.io.err("nektet: ci_experience_disabled (slå på JARVIS_CI_EXPERIENCE=true for å lese eller slette)");
-    return 4;
+  if (command === "purge") {
+    const dryRun = flags["confirm"] !== tenantId;
+    const result = await purgeExpiredExperiences({
+      pool: deps.pool, tenantId, windows: experienceRetentionWindows(deps.env), ports: experienceWritePorts(), dryRun, actorPersonId: deps.owner.owner_person_id
+    });
+    print(dryRun ? { dry_run: true, would_purge: result } : { purged: result });
+    if (dryRun) deps.io.err(`dry-run: legg til --confirm ${tenantId} for å slette de utløpte radene`);
+    return 0;
   }
   if (command === "list") {
     const filter = parseListFilter({

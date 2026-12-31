@@ -6,10 +6,10 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { retentionWindows, runExperienceProjection } from "@jarvis/learning";
 import { runExperienceLedgerCli, type ExperienceCliDeps } from "../src/experience-ledger-cli.ts";
-import { freshTenant, insertSituation, insertSignal, insertTask, startCiDb, testPorts, CANARY, type CiDb } from "../../../modules/learning/test/support/ci-db.ts";
+import { freshTenant, insertExpiredDelta, insertExpiredExperience, insertSituation, insertSignal, insertTask, startCiDb, testPorts, CANARY, type CiDb } from "../../../modules/learning/test/support/ci-db.ts";
 
 /**
- * WP-CI1a: eierens kommandolinje (status, list, show, forget) mot ekte Postgres. Logikken kjøres direkte med en ekte runtime-rolle; prosessinngangen (`experience-ledger-main.ts`) startes én gang som egen prosess.
+ * WP-CI1a: eierens kommandolinje (status, list, show, forget, purge) mot ekte Postgres. Logikken kjøres direkte med en ekte runtime-rolle; prosessinngangen (`experience-ledger-main.ts`) startes én gang som egen prosess.
  */
 const API_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const run = promisify(execFile);
@@ -49,23 +49,45 @@ describe("argumenter og flagg", () => {
     }
   });
 
-  it("flagget AV: `status` viser kun flagget (uten tellere); list, show og forget nektes (exit 4) uten å lese eller slette; ukjent verdi nektes", async () => {
+  it("innsyn og sletting virker uansett flagg: av og feilskrevet flagg stopper aldri list, show, forget eller purge; kun `status` leser flagget", async () => {
     const off = await cli(["status", "--tenant", tenant], {});
-    expect(off).toMatchObject({ code: 0, out: [{ flag: "off", tenant }] });
-    expect(off.out[0]).not.toHaveProperty("stats");
-    const before = await rows();
-    const id = (await experiences())[0]!["experience_id"] as string;
-    for (const argv of [["list", "--tenant", tenant], ["show", "--tenant", tenant, "--id", id], ["forget", "--tenant", tenant, "--id", id, "--confirm", tenant]]) {
-      const r = await cli(argv, {});
-      expect({ code: r.code, out: r.out }, argv[0]).toEqual({ code: 4, out: [] });
-      expect(r.err.join(" "), argv[0]).toContain("ci_experience_disabled");
-    }
-    expect(await rows()).toBe(before);
+    expect(off).toMatchObject({ code: 0, out: [{ flag: "off", tenant, stats: {} }] });
     for (const value of ["on", "TRUE"]) {
       const r = await cli(["status", "--tenant", tenant], { JARVIS_CI_EXPERIENCE: value });
       expect({ code: r.code, out: r.out }, value).toEqual({ code: 4, out: [] });
       expect(r.err.join(" "), value).toContain("ci_experience_flag_invalid");
     }
+    const target = await insertExpiredExperience(db.admin, tenant);
+    for (const env of [{}, { JARVIS_CI_EXPERIENCE: "TRUE" }]) {
+      const listed = await cli(["list", "--tenant", tenant], env);
+      expect(listed.code).toBe(0);
+      expect(((listed.out[0] as { experiences: unknown[] }).experiences).length).toBeGreaterThan(0);
+      expect((await cli(["show", "--tenant", tenant, "--id", target], env)).code).toBe(0);
+      expect((await cli(["forget", "--tenant", tenant, "--id", target], env)).out[0]).toMatchObject({ dry_run: true, would_forget: target });
+    }
+    const before = await rows();
+    const forgotten = await cli(["forget", "--tenant", tenant, "--id", target, "--confirm", tenant], {});
+    expect(forgotten.out[0]).toMatchObject({ forgotten: true });
+    expect(await rows()).toBe(before - 1);
+  });
+
+  it("purge: tørrkjøring teller de utløpte radene uten å slette; kun med --confirm <tenant> slettes de, og de andre beholdes (flagget AV)", async () => {
+    await insertExpiredExperience(db.admin, tenant);
+    await insertExpiredDelta(db.admin, tenant);
+    const before = await rows();
+    const audits = async (): Promise<Array<Record<string, unknown>>> => (await db.admin.query("SELECT person_id, payload FROM audit_events WHERE tenant_id = $1 AND type = 'ci.retention_purged'", [tenant])).rows;
+    for (const argv of [["purge", "--tenant", tenant], ["purge", "--tenant", tenant, "--confirm", "feil-tenant"]]) {
+      const dry = await cli(argv, {});
+      expect(dry.code).toBe(0);
+      expect(dry.out[0]).toMatchObject({ dry_run: true, would_purge: { experiences: 1, deltas: 1 } });
+    }
+    expect(await rows()).toBe(before);
+    expect(await audits()).toEqual([]);
+    const done = await cli(["purge", "--tenant", tenant, "--confirm", tenant], {});
+    expect(done).toMatchObject({ code: 0, out: [{ purged: { experiences: 1, deltas: 1 } }] });
+    expect(await rows()).toBe(before - 1);
+    expect((await db.admin.query("SELECT 1 FROM ci_session_deltas WHERE tenant_id = $1 AND retain_until <= now()", [tenant])).rows).toHaveLength(0);
+    expect(await audits()).toMatchObject([{ person_id: person, payload: { experiences: 1, deltas: 1 } }]);
   });
 });
 

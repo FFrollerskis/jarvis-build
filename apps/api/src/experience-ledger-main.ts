@@ -1,6 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 //
-// WP-CI1a: EIER-CLI for erfaringsregisteret (status, list, show, forget) på NAS-en. All logikk ligger i `experience-ledger-cli.ts`; denne filen er kun prosess-inngangen. Se `docs/runbooks/WPCI1A_EXPERIENCE_LEDGER.md`.
+// WP-CI1a: EIER-CLI for erfaringsregisteret (status, list, show, forget, purge) på NAS-en. All logikk ligger i `experience-ledger-cli.ts`; denne filen er kun prosess-inngangen. Se `docs/runbooks/WPCI1A_EXPERIENCE_LEDGER.md`.
 // Autoritet: du har tilgang til maskinen og kjørte kommandoen selv. CLI-en kobler til som RUNTIME-rolle (RLS og triggerne i migrasjon 255 gjelder), og starten feiler lukket hvis rollen omgår RLS.
 //
 //   ops/nas/experience-ledger.sh status --tenant tenant-eksempel

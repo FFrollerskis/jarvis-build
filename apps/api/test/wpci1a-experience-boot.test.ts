@@ -12,7 +12,7 @@ import { signDeviceProof } from "@jarvis/contracts";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { seedOwner } from "../src/seed.ts";
-import { CANARY, dumpCiRows, insertSignal, insertSituation, insertTask, insertToolExecution } from "../../../modules/learning/test/support/ci-db.ts";
+import { CANARY, dumpCiRows, insertExpiredExperience, insertSignal, insertSituation, insertTask, insertToolExecution } from "../../../modules/learning/test/support/ci-db.ts";
 
 /**
  * WP-CI1a kobling (FLYT): den EKTE `main.ts` startes som egen prosess (samme kommando som i docker-compose) mot ekte Postgres med alle migrasjoner, som app-rolle uten RLS-omgåelse, med ekte enhetsbevis.
@@ -21,10 +21,13 @@ import { CANARY, dumpCiRows, insertSignal, insertSituation, insertTask, insertTo
  *   B2  flagget usatt: ingen ci_-rad, ingen `ci_experience`-linje og rutene finnes ikke (404)
  *   B3  nødbremsen PÅ ved oppstart: prosjektoren hoppes over (logglinje) og skriver ingenting
  *   B4  ukjent flaggverdi: oppstarten nektes (exit 1) og verdien gjengis ikke
+ *   C1  eierens CLI som egen prosess: virker med flagget AV, nekter en rolle som omgår RLS, og gjengir aldri en feilmelding
  * Alt er syntetisk; ingen leverandør, ingen modell, ingen nettverk utenfor loopback.
  */
 const API_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const RT_USER = "jarvis_ci1a_boot_rt";
+/** En rolle som omgår RLS: CLI-en skal nekte å bruke den. */
+const BYPASS_USER = "jarvis_ci1a_boot_bypass";
 const RT_PW = `rt-${randomBytes(9).toString("hex")}`;
 const PG_PW = `pg-${randomBytes(9).toString("hex")}`;
 const T_MAIN = "tenant-ci1aboot-main";
@@ -64,25 +67,41 @@ async function freePort(): Promise<string> {
   });
 }
 
+const processEnv = (database: string): NodeJS.ProcessEnv => ({
+  PATH: process.env["PATH"] ?? "",
+  HOME: process.env["HOME"] ?? tmpdir(),
+  JARVIS_ENV: "dev",
+  JARVIS_DB_HOST: "127.0.0.1",
+  JARVIS_DB_PORT: String(pgPort),
+  JARVIS_DB_NAME: database,
+  JARVIS_DB_USER: RT_USER,
+  JARVIS_DB_PASSWORD: RT_PW,
+  JARVIS_DB_ADMIN_USER: "postgres",
+  JARVIS_TENANT_ID: T_MAIN,
+  JARVIS_OWNER_PERSON_ID: P_OWNER,
+  JARVIS_OWNER_NAME: "Owner"
+});
+
+/** Eierens CLI slik `ops/nas/experience-ledger.sh` starter den: egen prosess, ingen flagg satt. */
+async function runCli(database: string, extra: Record<string, string>, argv: string[]): Promise<{ code: number | null; out: string; err: string }> {
+  const child = spawn(process.execPath, ["--experimental-transform-types", "--no-warnings", join(API_DIR, "src", "experience-ledger-main.ts"), ...argv], {
+    env: { ...processEnv(database), ...extra }, cwd: await mkdtemp(join(tmpdir(), "jarvis-ci1a-cli-")), stdio: ["ignore", "pipe", "pipe"]
+  });
+  children.push(child);
+  let out = "";
+  let err = "";
+  child.stdout?.on("data", (buf: Buffer) => { out += buf.toString(); });
+  child.stderr?.on("data", (buf: Buffer) => { err += buf.toString(); });
+  const code = await new Promise<number | null>((done, fail) => {
+    const timer = setTimeout(() => { child.kill("SIGKILL"); fail(new Error(`cli timeout: ${err.slice(-1500)}`)); }, 120_000);
+    child.on("close", (exit) => { clearTimeout(timer); done(exit); });
+  });
+  return { code, out, err };
+}
+
 async function spawnApi(database: string, extra: Record<string, string>): Promise<Running> {
   const port = await freePort();
-  const env: NodeJS.ProcessEnv = {
-    PATH: process.env["PATH"] ?? "",
-    HOME: process.env["HOME"] ?? tmpdir(),
-    JARVIS_ENV: "dev",
-    JARVIS_DB_HOST: "127.0.0.1",
-    JARVIS_DB_PORT: String(pgPort),
-    JARVIS_DB_NAME: database,
-    JARVIS_DB_USER: RT_USER,
-    JARVIS_DB_PASSWORD: RT_PW,
-    JARVIS_DB_ADMIN_USER: "postgres",
-    JARVIS_TENANT_ID: T_MAIN,
-    JARVIS_OWNER_PERSON_ID: P_OWNER,
-    JARVIS_OWNER_NAME: "Owner",
-    JARVIS_STEPUP_CHANNEL_BINDING: "enforce",
-    JARVIS_API_PORT: port,
-    ...extra
-  };
+  const env: NodeJS.ProcessEnv = { ...processEnv(database), JARVIS_STEPUP_CHANNEL_BINDING: "enforce", JARVIS_API_PORT: port, ...extra };
   const child = spawn(process.execPath, ["--experimental-transform-types", "--no-warnings", join(API_DIR, "src", "main.ts")], {
     env, cwd: await mkdtemp(join(tmpdir(), "jarvis-ci1a-boot-")), stdio: ["ignore", "pipe", "pipe"]
   });
@@ -121,10 +140,10 @@ async function killAndWait(child: ChildProcess): Promise<void> {
   });
 }
 
-async function post(api: Running, path: string, body: unknown): Promise<{ status: number; body: Record<string, unknown>; text: string }> {
+async function post(api: Running, path: string, body: unknown): Promise<{ status: number; body: Record<string, unknown>; text: string; cache: string | null }> {
   const res = await fetch(`${api.baseUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const text = await res.text();
-  return { status: res.status, body: text.startsWith("{") ? (JSON.parse(text) as Record<string, unknown>) : {}, text };
+  return { status: res.status, body: text.startsWith("{") ? (JSON.parse(text) as Record<string, unknown>) : {}, text, cache: res.headers.get("cache-control") };
 }
 
 async function authorize(api: Running, who: Principal): Promise<void> {
@@ -154,7 +173,7 @@ async function seedDatabase(database: string): Promise<void> {
   admin.on("error", () => undefined);
   admins.set(database, admin);
   await runMigrations(admin);
-  await admin.query(`GRANT jarvis_app TO ${RT_USER}`);
+  await admin.query(`GRANT jarvis_app TO ${RT_USER}, ${BYPASS_USER}`);
   await admin.query(`
     INSERT INTO tenants (tenant_id, name, kind) VALUES ('${T_MAIN}','Main','person'), ('${T_OTHER}','Other','person') ON CONFLICT DO NOTHING;
     INSERT INTO people (person_id, display_name) VALUES ('${P_OWNER}','Owner'), ('${P_MEMBER}','Member'), ('${P_OTHER}','Other') ON CONFLICT DO NOTHING;
@@ -196,6 +215,7 @@ beforeAll(async () => {
   const bootstrap = new pg.Pool({ host: "127.0.0.1", port: pgPort, database: "postgres", user: "postgres", password: PG_PW });
   bootstrap.on("error", () => undefined);
   await bootstrap.query(`CREATE ROLE ${RT_USER} LOGIN PASSWORD '${RT_PW}' NOSUPERUSER NOBYPASSRLS`);
+  await bootstrap.query(`CREATE ROLE ${BYPASS_USER} LOGIN PASSWORD '${RT_PW}' NOSUPERUSER BYPASSRLS`);
   await bootstrap.end();
   for (const database of DBS) await seedDatabase(database);
 }, 420_000);
@@ -225,6 +245,7 @@ describe("WP-CI1a kobling: den ekte main.ts startes som egen prosess", () => {
       for (const who of [owner, member, other]) await authorize(api, who);
       const listed = await post(api, "/owner/experience-ledger", { grant_token: owner.token, action: "list" });
       expect(listed.status, listed.text).toBe(200);
+      expect(listed.cache).toBe("no-store");
       const experiences = (listed.body["data"] as { experiences: Array<Record<string, unknown>> }).experiences;
       expect(experiences).toHaveLength(3);
       expect(listed.text).not.toContain(CANARY);
@@ -265,6 +286,7 @@ describe("WP-CI1a kobling: den ekte main.ts startes som egen prosess", () => {
       expect(await count(database, "ci_experiences", T_MAIN)).toBe(3);
       const forgotten = await post(api, "/owner/experience-ledger/forget", { grant_token: owner.token, experience_id: id, confirm: true });
       expect(forgotten.status, forgotten.text).toBe(200);
+      expect([got.cache, unconfirmed.cache, byVoice.cache, forgotten.cache]).toEqual(["no-store", "no-store", "no-store", "no-store"]);
       expect((forgotten.body["data"] as Record<string, unknown>)["forgotten"]).toBe(true);
       expect(await count(database, "ci_experiences", T_MAIN)).toBe(2);
       expect((await post(api, "/owner/experience-ledger/forget", { grant_token: owner.token, experience_id: id, confirm: true })).status).toBe(404);
@@ -276,12 +298,16 @@ describe("WP-CI1a kobling: den ekte main.ts startes som egen prosess", () => {
     } finally {
       await killAndWait(api.child);
     }
-    // En omstart fanger IKKE den glemte kilden igjen (sperremerket), og de to andre er ikke duplisert.
+    // En omstart fanger IKKE den glemte kilden igjen (sperremerket), og de to andre er ikke duplisert. En utløpt rad som ligger der, fjernes av oppryddingen ved oppstart.
+    await insertExpiredExperience(admins.get(database)!, T_MAIN);
+    expect(await count(database, "ci_experiences", T_MAIN)).toBe(3);
     const again = await listening(database, { JARVIS_CI_EXPERIENCE: "true" });
     try {
+      await waitFor(async () => (await count(database, "ci_experiences", T_MAIN)) === 2, 90_000, "oppryddingen fjerner den utløpte raden", again);
       await new Promise((r) => setTimeout(r, 6_000));
       expect(await count(database, "ci_experiences", T_MAIN)).toBe(2);
       expect(linesWith(again.log(), "ci_experience_projection_failed")).toEqual([]);
+      expect(linesWith(again.log(), "ci_experience_retention_failed")).toEqual([]);
     } finally {
       await killAndWait(again.child);
     }
@@ -329,4 +355,20 @@ describe("WP-CI1a kobling: den ekte main.ts startes som egen prosess", () => {
       await killAndWait(api.child);
     }
   }, 300_000);
+
+  it("C1 eierens CLI: virker med flagget AV; en rolle som omgår RLS nektes; en databasefeil gjengir aldri meldingen", async () => {
+    const ok = await runCli("jarvis_ci1a_off", {}, ["status", "--tenant", T_MAIN]);
+    expect(ok, ok.err).toMatchObject({ code: 0 });
+    expect(JSON.parse(ok.out)).toMatchObject({ flag: "off", tenant: T_MAIN, stats: {} });
+
+    const bypass = await runCli("jarvis_ci1a_off", { JARVIS_DB_USER: BYPASS_USER }, ["status", "--tenant", T_MAIN]);
+    expect({ code: bypass.code, out: bypass.out }, bypass.err).toEqual({ code: 3, out: "" });
+    expect(bypass.err).toContain("runtime_db_role_unsafe:");
+
+    const missing = ["jarvis_ci1a", "finnes", "ikke"].join("_");
+    const broken = await runCli(missing, {}, ["status", "--tenant", T_MAIN]);
+    expect({ code: broken.code, out: broken.out }, broken.err).toEqual({ code: 3, out: "" });
+    expect(broken.err).toContain("meldingen gjengis ikke");
+    expect(broken.err).not.toContain(missing);
+  }, 400_000);
 });

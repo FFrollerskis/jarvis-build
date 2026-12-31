@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Erfaringsregisteret på NAS-en (WP-CI1a, HF6 CI-1) - ÉN kommando fra repoets rot. `list`, `show` og `forget` krever JARVIS_CI_EXPERIENCE=true i `migrate`-tjenestens miljø (ellers nektes de); `forget` er en dry-run uten --confirm:
+# Erfaringsregisteret på NAS-en (WP-CI1a, HF6 CI-1) - ÉN kommando fra repoets rot. Eierens innsyn og sletting virker uansett JARVIS_CI_EXPERIENCE; `forget` og `purge` er tørrkjøringer uten --confirm:
 #   ops/nas/experience-ledger.sh status --tenant tenant-<slug>                                        # les: flagget og tellere
 #   ops/nas/experience-ledger.sh list   --tenant tenant-<slug> [--space business] [--outcome FAILED]  # les: erfaringer (kun referanser og lukkede felt)
 #   ops/nas/experience-ledger.sh show   --tenant tenant-<slug> --id exp_<32 hex>                      # les: én erfaring med unnlatelser og korreksjoner
 #   ops/nas/experience-ledger.sh forget --tenant tenant-<slug> --id exp_<32 hex> [--confirm tenant-<slug>]   # glem: slett og aldri fang kilden igjen
+#   ops/nas/experience-ledger.sh purge  --tenant tenant-<slug> [--confirm tenant-<slug>]              # slett utløpte rader (den automatiske jobben går ikke med flagget av)
 # Via `migrate`-tjenesten: den har runtime-rollens påloggingsopplysninger og eierens id (som de andre eier-CLI-ene). CLI-en kobler til som RUNTIME-rolle (aldri admin).
 # Se docs/runbooks/WPCI1A_EXPERIENCE_LEDGER.md. Valgfritt miljø: JARVIS_ENV_FILE, JARVIS_COMPOSE_FILE.
 set -euo pipefail
@@ -14,13 +15,13 @@ COMPOSE_FILE="${JARVIS_COMPOSE_FILE:-$ROOT/infra/local/docker-compose.yml}"
 ENV_FILE="${JARVIS_ENV_FILE:-$ROOT/.env}"
 
 usage() {
-  echo 'bruk: ops/nas/experience-ledger.sh <status|list|show|forget> --tenant <id> [--flagg verdi]... (list, show og forget krever JARVIS_CI_EXPERIENCE=true)' >&2
+  echo 'bruk: ops/nas/experience-ledger.sh <status|list|show|forget|purge> --tenant <id> [--flagg verdi]...' >&2
   exit 2
 }
 
 [ $# -ge 1 ] || usage
 case "$1" in
-  status|list|show|forget) ;;
+  status|list|show|forget|purge) ;;
   *) usage ;;
 esac
 
