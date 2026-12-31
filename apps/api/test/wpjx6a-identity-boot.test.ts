@@ -256,6 +256,11 @@ describe("B-E: flaggene PÅ", () => {
       expect(denied.text).not.toContain("Synnøve");
       expect((await post(api, path, body)).status, path).toBe(401);
     }
+    // Selvdiagnosen er eier-kun (`EXECUTIVE_OWNER_ONLY_READS`): et medlem får verken profilen eller tilstedeværelsen i svaret.
+    const memberAsks = await chat(api, member, "hva er galt med deg");
+    expect(memberAsks).not.toContain("Hvem jeg er");
+    expect(memberAsks).not.toContain("Synnøve");
+    expect(memberAsks).not.toContain("Tilstedeværelse");
     const issued = await post(api, "/devices/challenge", { device_id: WEB.device_id, purpose: "voice_session" });
     const challenge = issued.body["challenge"] as string;
     const signature = signDeviceProof((keys[WEB.device_id] as TestDeviceKey).privateKey, { purpose: "voice_session", challenge });

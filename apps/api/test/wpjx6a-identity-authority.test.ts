@@ -53,10 +53,12 @@ describe("ingen autoritet: hvem rører profilen (pinnet; en ny forbruker må arg
     expect(mentions(/\bdeps\.(save|rollback)\(/)).toEqual([ROUTES]);
   });
 
-  it("de eneste filene som kjenner profilen er koblingen, rutene, lageret, hovedfilene, selvdiagnosens tre filer, sletteplanen og migrasjonen (ingen policy, ruting, modell, verktøy, jobb eller prompt)", () => {
+  it("de eneste filene som kjenner profilen er koblingen, rutene, lageret, hovedfilene, selvdiagnosens tre filer, sletteplanen, migrasjonen og skriveportens kildeliste (ingen policy, ruting, modell, verktøy, jobb eller prompt)", () => {
     expect(mentions(/identityProfile|identity_profile|IdentityProfile/)).toEqual([
       WIRING, ROUTES, STORE, "apps/api/src/main.ts", "apps/api/src/server.ts", MIGRATION, "modules/erasure/src/plan.ts",
-      "modules/executive/src/self-model/render.ts", "modules/executive/src/self-model/types.ts", "modules/executive/src/service.ts"
+      "modules/executive/src/self-model/render.ts", "modules/executive/src/self-model/types.ts", "modules/executive/src/service.ts",
+      // Skriveportens lukkede kildeliste (MC9): `identity_profile` er en kildekode for et avslag, ikke en leser av profilen.
+      "modules/core/src/services/org-direct-write.ts"
     ].sort());
   });
 });

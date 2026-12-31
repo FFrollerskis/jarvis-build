@@ -5,7 +5,7 @@ import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
-import { createPool, lockErasureFenceForErasure, RetrievalGuard, runMigrations, type RetrievalViolation, type RetrievalViolationSink } from "@jarvis/core";
+import { createPool, lockErasureFenceForErasure, ORG_DIRECT_WRITE_AUDIT_TYPE, OrgDirectWriteDeniedError, RetrievalGuard, runMigrations, setOrgDirectWritePort, type RetrievalViolation, type RetrievalViolationSink } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { planScope } from "../../../modules/erasure/src/plan.ts";
 import type { ErasureScope } from "../../../modules/erasure/src/scope.ts";
@@ -162,6 +162,26 @@ describe("versjonering, historikk og tilbakerulling", () => {
       await pending;
     }
     expect(await rowCount(t)).toBe(1);
+  });
+
+  it("organisasjonens skriveport gjelder: en org uten skrivetilgang får verken lagre eller rulle tilbake (revisjon med kun kilden), lesing virker", async () => {
+    const t = await freshTenant();
+    await saved(t, input("en"));
+    await saved(t, input("to"));
+    const gate = async (tenant: string): Promise<{ denied: true; reason: string } | { denied: false }> => (tenant === t ? { denied: true, reason: "org_write_denied:suspended" } : { denied: false });
+    setOrgDirectWritePort({ pool: appPool, gate });
+    try {
+      await expect(store.save(identity(t), input("tre"))).rejects.toBeInstanceOf(OrgDirectWriteDeniedError);
+      await expect(store.rollback(identity(t), 1)).rejects.toMatchObject({ code: "org_write_denied", source: "identity_profile" });
+      expect(await rowCount(t)).toBe(2);
+      expect((await store.active(t))?.name).toBe("to");
+      expect((await store.history(t)).length).toBe(2);
+      const denied = await adminPool.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = $2", [t, ORG_DIRECT_WRITE_AUDIT_TYPE]);
+      expect(denied.rows.map((r) => (r as { payload: unknown }).payload)).toEqual([{ source: "identity_profile" }, { source: "identity_profile" }]);
+    } finally {
+      setOrgDirectWritePort(undefined);
+    }
+    expect((await store.save(identity(t), input("tre"))).ok).toBe(true);
   });
 
   it("revisjonen sier hva som skjedde (versjonsnumre), aldri innholdet", async () => {

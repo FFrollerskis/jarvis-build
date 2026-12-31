@@ -7,7 +7,7 @@ Status: **DORMANT** (begge flagg AV). Ingenting er kjørt på NAS: **NOT VERIFIE
 | Del | Hva | Flagg |
 | --- | --- | --- |
 | Profil | Tabell `identity_profile_versions` (migrasjon 225): navn, rolle, oppdrag, verdier, arbeidsmåte. Append-only, én aktiv versjon pr tenant, tilbakerulling = ny versjon, FORCE RLS, hemmelighetsskann ved skriving, revisjonsrad pr ny versjon. | `JARVIS_IDENTITY_PROFILE` |
-| Tilstedeværelse | Ren funksjon over det verifiserte grantet (kanal, økt, enhet, rom) og context-signalene (sted, møte, aktivitet). Ingen lagring. | `JARVIS_PRESENCE` |
+| Tilstedeværelse | Ren funksjon over det verifiserte grantet (kanal, økt, samtale, enhet, rom) og context-signalene (sted, møte, aktivitet). Ingen lagring. Samtale-id-en står kun i dataene, ikke i teksten. | `JARVIS_PRESENCE` |
 | Kapabilitetspåstander | Selvdiagnosen presenterer aldri stanset, tilbakekalt, usunn, uprøvd eller ikke-tilkoblet kapabilitet som virksom. Alltid på (feilretting, ikke flagg). | ingen |
 
 Profilen og tilstedeværelsen er **lesefelt i selvdiagnosen** og gir ingen rettigheter: ingen policy, ruting, verktøyvalg, jobb eller systemprompt leser dem. Profilteksten behandles som data: står den i et svar, er den merket som eierskrevet tekst, på én linje.

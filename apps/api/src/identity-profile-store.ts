@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
-import { enterErasureFence, RetrievalGuard, scanForSecrets, writeAudit } from "@jarvis/core";
+import { assertOrgDirectWrite, enterErasureFence, RetrievalGuard, scanForSecrets, writeAudit } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 
 /**
@@ -149,12 +149,14 @@ export class IdentityProfileStore {
     });
   }
 
-  private write(
+  private async write(
     identity: IdentityContext,
     expectedVersion: number | undefined,
     pick: (client: pg.PoolClient) => Promise<{ ok: true; content: Content; source: "owner_write" | "owner_rollback"; restoredFrom: number | null } | IdentityProfileFailure>
   ): Promise<IdentityProfileResult> {
     const tenant = identity.tenant_id;
+    // Direkte skriver (ikke via ToolGateway): en organisasjon uten skrivetilgang tar ikke imot profilen (samme port som chat og minne; uten JARVIS_MC_MEMBERSHIP_V2 en ren gjennomgang).
+    await assertOrgDirectWrite(identity.tenant_id, "identity_profile");
     return withMemoryTransaction<IdentityProfileResult>(this.pool, tenant, ["personal"], async (client) => {
       await enterErasureFence(client, tenant);
       // Én skriver om gangen per tenant: versjonsnummeret og «den aktive» leses og skrives uten hull.
