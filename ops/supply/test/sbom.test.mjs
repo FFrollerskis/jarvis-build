@@ -220,6 +220,8 @@ describe("revisjonen av lås- og byggfiler feiler lukket", () => {
       "node_modules/older": { ...npmEntry("older", "1.0.0"), version: "2.0.0" },
       // et navn som ville blitt normalisert til en annen pakke i URL-en
       "node_modules/walk": { name: "walk/../evil", version: "1.0.0", resolved: "https://registry.npmjs.org/walk/../evil/-/evil-1.0.0.tgz", integrity: integrity("walk") },
+      // ikke et gyldig pakkenavn, selv når adressen er bygd nøyaktig av navnet
+      "node_modules/dots": { name: "..", version: "1.0.0", resolved: "https://registry.npmjs.org/../-/..-1.0.0.tgz", integrity: integrity("dots") },
       "node_modules/query": { ...npmEntry("query", "1.0.0"), resolved: `${npmEntry("query", "1.0.0").resolved}?x=1` },
       "node_modules/meta": npmEntry("meta", "1.0.0+b"),
       // alias: adressen gjelder «name», ikke nøkkelen
@@ -227,7 +229,7 @@ describe("revisjonen av lås- og byggfiler feiler lukket", () => {
       "node_modules/ok-alias": { name: "real", ...npmEntry("real", "1.0.0") },
       "node_modules/@scope/ok": npmEntry("@scope/ok", "1.0.0")
     });
-    notRegistry(lock, "@acme/tool@1.0.0", "keyed@1.0.0", "meta@1.0.0+b", "older@2.0.0", "query@1.0.0", "walk/../evil@1.0.0");
+    notRegistry(lock, "..@1.0.0", "@acme/tool@1.0.0", "keyed@1.0.0", "meta@1.0.0+b", "older@2.0.0", "query@1.0.0", "walk/../evil@1.0.0");
   });
 
   it("npm-lockfil: en forelder som bundler et annet navn fritar ikke en vanlig avhengighet uten kilde og hash", () => {
@@ -261,6 +263,9 @@ describe("revisjonen av lås- og byggfiler feiler lukket", () => {
       "node_modules/parent/node_modules/peered": bundled(),
       "node_modules/parent/node_modules/dev": bundled(),
       "node_modules/parent/node_modules/stray": bundled(),
+      // listen som objekt teller også
+      "node_modules/objparent": { ...npmEntry("objparent", "1.0.0"), bundleDependencies: { held: "1.0.0" } },
+      "node_modules/objparent/node_modules/held": bundled(),
       // en bundler uten egen kilde har ingen tarball
       "node_modules/unsourced": { version: "1.0.0", bundleDependencies: ["x"] },
       "node_modules/unsourced/node_modules/x": bundled()

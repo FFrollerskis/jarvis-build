@@ -240,14 +240,17 @@ describe("nye pakker mellom base og head", () => {
       "node_modules/later": canonical("later", 3),
       "node_modules/both": canonical("both", 4),
       "node_modules/outer": canonical("outer", 2, { bundleDependencies: ["carrier"] }),
-      "node_modules/outer/node_modules/carrier": bundled({ dependencies: { fresh: "1.0.0", known: "1.0.0", both: "1.0.0" } }),
+      "node_modules/outer/node_modules/carrier": bundled({ dependencies: { fresh: "1.0.0", known: "1.0.0", both: "1.0.0", zeta: "1.0.0" } }),
       "node_modules/outer/node_modules/fresh": bundled(),
       "node_modules/outer/node_modules/known": bundled(),
-      "node_modules/outer/node_modules/both": bundled()
+      "node_modules/outer/node_modules/both": bundled(),
+      // den upinnede forekomsten leses først: den pinnede skal fortsatt gi hashen
+      "node_modules/outer/node_modules/zeta": bundled(),
+      "node_modules/zeta": canonical("zeta", 5)
     });
     const r = newPackages(npmOnly(base), npmOnly(head));
     expect(r.integrityChanged).toEqual([]);
-    expect(r.added.map((p) => [p.name, p.integrity, p.registry, p.unpinned === true])).toEqual([["both", INTEGRITY(4), true, true], ["fresh", "", true, true], ["later", INTEGRITY(3), true, false]]);
+    expect(r.added.map((p) => [p.name, p.integrity, p.registry, p.unpinned === true])).toEqual([["both", INTEGRITY(4), true, true], ["fresh", "", true, true], ["later", INTEGRITY(3), true, false], ["zeta", INTEGRITY(5), true, true]]);
   });
 
   it("samme versjon fra en annen lockfil uten endring er ikke ny", () => {
