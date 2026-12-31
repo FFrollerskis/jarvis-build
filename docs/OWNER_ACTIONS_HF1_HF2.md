@@ -661,7 +661,7 @@ Kjede 8 er bygget, gjennomgått og verifisert på toppen `a1ffd8d3`. UI1b (PR #1
 
 | # | Hva | Hvor |
 |---|---|---|
-| L48 | Bygget og gjennomgått kjede 8 og verifisert kjedetoppen `a1ffd8d3` med full testsuite. UI1b og DX3a er merget 2026-12-31 (PR #150 og #151; to-forelder-merge), resten ikke ennå; ingenting er kjørt på din PC eller NAS, og ingen ekte leverandør er brukt. | D-614 til D-618 |
+| L48 | Bygget og gjennomgått kjede 8 og verifisert kjedetoppen `a1ffd8d3` med full testsuite (unntatt `embedded-postgres-ipv4-contention*`, som henger i sandkassen). UI1b og DX3a er merget 2026-12-31 (PR #150 og #151; to-forelder-merge), resten ikke ennå; ingenting er kjørt på din PC eller NAS, og ingen ekte leverandør er brukt. | D-614 til D-618 |
 | L49 | Førte pakkene inn i fellesdokumentene (WP-DOCW15, docs bølge 15): D-614 til D-618, Q-125 til Q-129, statuslinjer i funnregisteret og disse radene. | `docs/DECISIONS_AND_ASSUMPTIONS.md`; `docs/remediation/FINDINGS_LEDGER.md`; `docs/OPEN_QUESTIONS.md` |
 
 ### 21.2 Eier må gjøre
@@ -670,12 +670,12 @@ Kjede 8 er bygget, gjennomgått og verifisert på toppen `a1ffd8d3`. UI1b (PR #1
 |---|---|---|---|
 | N96 | **WP-DX3a (D-615): diagnoseindeksen (valgfritt, av).** [runbooks/WPDX3_DIAGNOSTIC_INDEX.md](runbooks/WPDX3_DIAGNOSTIC_INDEX.md) §3: (1) `migrate` (251); (2) sett `JARVIS_DIAGNOSTIC_INDEX_ENABLED=true` (kun eksakt `true`), eventuelt `JARVIS_DIAGNOSTIC_INDEX_INTERVAL_MS` og `_BATCH`, og start api på nytt. Slås av igjen ved å fjerne flagget; tabellene blir stående. | BESLUTNING + VERT | At like feil får samme fingeravtrykk og kobles til hendelsene |
 | N97 | **WP-EV4 (D-616): evalueringslaboratoriet (valgfritt, av).** [runbooks/WPEV4_EVAL_LAB.md](runbooks/WPEV4_EVAL_LAB.md) §2 og §3: (1) `migrate` (287); (2) sett `JARVIS_BUSINESS_INTERNAL_TOKEN` hvis den ikke alt er satt; (3) sett `JARVIS_EV_EVAL_RUNS=on` og start api på nytt; (4) legg inn oppgaver, og sett budsjett (`set_budget`: tak i NOK per kjøring og per døgn) før en betalt kjøring. Alt som skriver, krever signert eierøkt. | HANDLING + VERT + BESLUTNING | At du kan måle en modell mot dine egne oppgaver og sammenligne blindt før du eventuelt bytter |
-| N98 | **WP-EX0b del b (D-617; JARVIS-134): publisering i ekspertregisteret (blokkert til signering).** [runbooks/WPEX0B_EXPERT_REGISTRY.md](runbooks/WPEX0B_EXPERT_REGISTRY.md) §7 og §9. Publisering virker først når (1) konstitusjonens beskyttelsesliste er gjennomgått i en egen sveip og konstitusjonen signert (E1; vilkåret i §19.3 gjelder uendret: signer IKKE før lead har meldt at de beskyttede stiene er ferdige); (2) `JARVIS_CONSTITUTION_PUBKEY_SHA256` (og eventuelt `JARVIS_CONSTITUTION_MIN_VERSION`) står i `.env`; (3) en authority-policy er publisert for tenanten; (4) en signeringsenhet er registrert og betrodd; (5) eval-dossieret består. Registeret slås på med `JARVIS_EXPERTISE=true` (N64). | HANDLING + VERT + FYSISK + BESLUTNING | At du kan publisere ekspertversjoner med enhetssignert godkjenning |
+| N98 | **WP-EX0b del b (D-617; JARVIS-134): publisering i ekspertregisteret (blokkert til signering).** [runbooks/WPEX0B_EXPERT_REGISTRY.md](runbooks/WPEX0B_EXPERT_REGISTRY.md) §7 og §9. Publisering virker først når (1) konstitusjonens beskyttelsesliste er gjennomgått i en egen sveip og konstitusjonen signert (E1; vilkåret i §19.3 gjelder uendret: signer IKKE før lead har meldt at de beskyttede stiene er ferdige); (2) `JARVIS_CONSTITUTION_PUBKEY_SHA256` (og eventuelt `JARVIS_CONSTITUTION_MIN_VERSION`) står i `.env`; (3) en authority-policy er publisert for tenanten; (4) en signeringsenhet er registrert og betrodd; (5) eval-dossieret består. Registeret slås på med `JARVIS_EXPERTISE=true` (N64). Valgene: Q-128. | HANDLING + VERT + FYSISK + BESLUTNING | At du kan publisere ekspertversjoner med enhetssignert godkjenning |
 
 ### 21.3 Det som gjelder uendret eller utvidet fra tidligere bølger
 
 - **E1 (signering av konstitusjonen):** vilkåret i §19.3 og §20.3 er uendret, og beskyttelseslisten må gjennomgås i en egen sveip FØR signering (runbook WPEX0B_EXPERT_REGISTRY.md §9).
 - **UI1b (D-614):** «Syn» og «Uavklarte utførelser» aktiveres som i N70, med `vision` og `ledger` i `JARVIS_OWNER_UI_SURFACES` ([runbooks/WPUI1_OWNER_UI.md](runbooks/WPUI1_OWNER_UI.md) §11.1); «Syn» krever også `JARVIS_VISION_ENABLED=on`.
-- **CRIT1 (D-618):** ingen eierhandling; koblingsvaktenes unntak utløper 2027-03-31 (Q-129).
+- **CRIT1 (D-618):** ingen eierhandling; 16 av koblingsvaktenes 89 unntaksrader utløper 2027-03-31, resten 2027-06-30 eller senere (Q-129).
 - **Åpne valg:** Q-125 til Q-129 i `docs/OPEN_QUESTIONS.md`; ingen blokkerer.
 - **Ingen nye E-id-er:** antallet EIER-punkter som venter, er uendret.

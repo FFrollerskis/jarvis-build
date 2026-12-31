@@ -178,7 +178,7 @@ Reviewerfunne hull (del a): de to uavhengige reviewene hadde til sammen 20 ulike
 - En enhetstilbakekalling (revoke-all) rører ikke publiserte pakker: `published` er et historisk faktum i kjeden, ikke en enhetsbundet autoritet. Etter en kompromittert enhet må berørte versjoner tilbakekalles eksplisitt.
 - `NOT VERIFIED`: NAS-drift, ekte signeringsenhet, signert konstitusjon, ytelse under last.
 
-### 9.1 Lead-beslutninger (lead-beslutning under D-497; D-nummeret tildeles i docs-bølgen)
+### 9.1 Lead-beslutninger (lead-beslutning under D-497; ført i D-553 (del a) og D-617 (del b))
 
 1. **Personreferanse (K5):** `actor_ref` (`user:<person_id>`) på overganger og rader til en selskapspakke bevares ved personsletting som REVISJONSBEVIS (samme presedens som `audit_events.person_id`) og pseudonymiseres ikke i ettertid (kjeden er hash-bundet); oppbevaringen varer til tenant-sletting. `people.person_id` er fritekst i identitetsmodellen, så mønsteret strammes ikke; konvensjonen er «intern id, aldri et navn» (`PARTIAL`). Aktiveringsvilkår: eieren bekrefter beslutningen før noen andre enn eieren bruker registeret.
 2. **Tilbakekalling og skriverrollen:** kravet fra del a (den første tilbakekallingsskriveren MÅ komme sammen med et kjedehode-sjekkpunkt eller erasure uten DELETE for runtime-rollen) er oppfylt av revisjonsankrene i `audit_events` (§3.2): en slettet tilbakekalling gjør ikke versjonen brukbar igjen. `PARTIAL` fordi ankrene bor i samme database.
