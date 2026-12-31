@@ -540,6 +540,17 @@ describe("ordrett råkildetekst (X17)", () => {
     const { raw, captures } = copied("Registered traders must keep accounting records for five years.");
     expect(verify(raw, captures).findings).toEqual([]);
   });
+
+  it.each<[string, string]>([
+    ["title", long.slice(0, 190)],
+    ["publisher", long.slice(0, 150)],
+    ["locator", `https://example.org/${"records-and-accounting-rules/".repeat(7)}page`]
+  ])("kildens egne opplysninger (%s) teller ikke som kopiert råtekst", (field, value) => {
+    const text = `${long} ${value}`;
+    const raw = verified((pack) => Object.assign(sourceAt(pack, "src-gov"), { [field]: value, checksum_sha256: sha256Hex(text) }));
+    const captures = capturesFor(parsed(raw)).map((c) => (c.source_id === "src-gov" ? quarantineRawText("src-gov", text) : c));
+    expect(verify(raw, captures).findings).toEqual([]);
+  });
 });
 
 describe("injeksjon i pakkefelt", () => {

@@ -84,6 +84,7 @@ export interface VerificationReport {
 }
 
 const DAY_MS = 86_400_000;
+const SOURCE_METADATA_PATH = /^sources\.\d+\.(?:title|locator|publisher)$/;
 const INTERNAL_KINDS: ReadonlySet<Source["kind"]> = new Set<Source["kind"]>(["company_internal", "user_provided"]);
 /** Arter som påstår noe sikkert. En ren avledning eller et omstridt punkt kan ikke være en av dem. */
 const ASSERTIVE_KINDS: readonly Claim["kind"][] = deepFreeze(["fact", "rule", "definition", "metric"]);
@@ -520,6 +521,8 @@ export function verifyExpertPack(pack: ExpertPack, ctx: VerificationContext): Ve
   if (captured.size > 0) {
     const leaves = new Map(textLeaves(pack).map((leaf) => [leaf.path, leaf]));
     for (const copy of findVerbatimSourceText(pack, [...captured.values()])) {
+      // Kildens egne opplysninger (tittel, sted, utgiver) står naturlig i dokumentet de beskriver og er ikke utdrag av innholdet.
+      if (SOURCE_METADATA_PATH.test(copy.path)) continue;
       const leaf = leaves.get(copy.path);
       add("verbatim_source_text", leaf?.item_kind ?? "pack", leaf?.item_id ?? "pack", copy.path, `verbatim_from:${copy.source_id}`);
     }
