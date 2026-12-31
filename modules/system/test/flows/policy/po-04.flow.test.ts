@@ -217,7 +217,7 @@ describe(`${flow.id} idempotensnøkkel: avvist uten nøkkel, samme resultat ved 
     // Gulvet: selv med radens riktige merkelapp kan en ung `reserved`-rad ikke avgjøres (kallet kan fortsatt pågå).
     const tooEarly = await resolve(web, lostLedgerKey, await realTagOf(lostLedgerKey));
     expect(tooEarly.status, tooEarly.text).toBe(409);
-    expect(tooEarly.body).toMatchObject({ error: "ledger_resolve_too_early" });
+    expect(tooEarly.body).toMatchObject({ error: "ledger_resolve_too_early", ledger_status: "reserved" });
     // En merkelapp eieren aldri har fått avvises for seg, før aldersgulvet, uten å røre raden.
     const unseen = await resolve(web, lostLedgerKey, UNSEEN_TAG);
     expect(unseen.status, unseen.text).toBe(409);
