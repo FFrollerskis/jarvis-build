@@ -36,7 +36,8 @@ export const CALL_EVENT_TYPES = [
 export type CallEventType = (typeof CALL_EVENT_TYPES)[number];
 
 export const END_REASONS = [
-  "completed_normal", "callback_resolved", "owner_closed", "transferred_to_human", "provider_rejected", "provider_error", "not_sent", "no_answer", "busy", "canceled_by_owner", "queue_expired", "callback_expired"
+  "completed_normal", "callback_resolved", "owner_closed", "transferred_to_human", "provider_rejected", "provider_error", "not_sent", "no_answer", "busy", "canceled_by_owner", "queue_expired", "callback_expired",
+  "unresolved_expired"
 ] as const;
 export type EndReason = (typeof END_REASONS)[number];
 
@@ -46,7 +47,7 @@ export const END_REASONS_BY_STATE: Readonly<Record<TerminalCallState, readonly E
   transferred: ["transferred_to_human"],
   failed: ["provider_rejected", "provider_error", "not_sent", "no_answer", "busy", "owner_closed"],
   canceled: ["canceled_by_owner"],
-  expired: ["queue_expired", "callback_expired"]
+  expired: ["queue_expired", "callback_expired", "unresolved_expired"]
 });
 
 export const ACTOR_KINDS = ["owner", "system", "provider"] as const;

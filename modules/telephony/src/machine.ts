@@ -36,6 +36,8 @@ const OUTBOUND: readonly Transition[] = Object.freeze([
   ...each(["ringing", "active"], "timed_out", "unknown"),
   t("unknown", "owner_closed", "completed"),
   t("unknown", "owner_closed", "failed"),
+  // Uavklart for lenge (30 dager): en nøytral slutt-tilstand, aldri «fullført»/«feilet» uten bevis. Nummer og manus slettes, deretter vanlig oppbevaring.
+  t("unknown", "expired", "expired"),
   // Nødord på en utgående samtale (kan bare komme fra en leverandør som sender tale vi ikke ba om): automatikken merkes stoppet, tilstanden endres ikke.
   ...(["ringing", "active", "unknown"] as const).map((state) => t(state, "emergency_detected", state))
 ]);

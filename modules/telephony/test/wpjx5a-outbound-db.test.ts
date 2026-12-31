@@ -457,6 +457,21 @@ describe("brems, feil og gjenoppretting", () => {
     expect(await session(stale)).toMatchObject({ state: "expired", end_reason: "queue_expired" });
     expect((await session(sent.id))["state"]).toBe("unknown");
     expect(adapter.dials.length).toBe(before);
+
+    // Et uavklart utfall beholder ikke persondata for alltid: etter 30 dager uten avklaring går det til en nøytral slutt-tilstand (aldri «fullført» eller «feilet» uten bevis), og vanlig oppbevaring tar over.
+    nowMs = Date.now() + 29 * 86_400_000;
+    await sweepTelephony({ store, comms, provider: "fake" }, A);
+    expect(await session(requested.id)).toMatchObject({ state: "unknown", end_reason: null });
+    expect((await session(requested.id))["remote_e164"]).not.toBeNull();
+    nowMs = Date.now() + 31 * 86_400_000;
+    await sweepTelephony({ store, comms, provider: "fake" }, A);
+    for (const id of [requested.id, sent.id]) {
+      expect(await session(id)).toMatchObject({ state: "expired", end_reason: "unresolved_expired", remote_e164: null, script: null });
+      expect((await session(id))["retention_until"]).not.toBeNull();
+    }
+    expect((await db.adminPool.query("SELECT event_type, reason_code, actor_kind, channel FROM telephony_call_session_events WHERE call_id = $1 ORDER BY seq DESC LIMIT 1", [requested.id])).rows[0])
+      .toEqual({ event_type: "expired", reason_code: "unresolved_expired", actor_kind: "system", channel: "sweep" });
+    expect(adapter.dials.length).toBe(before);
     await drain();
   });
 });

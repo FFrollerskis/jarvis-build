@@ -21,7 +21,7 @@
 - **Nødregel (deterministisk, ikke prompt):** norske og engelske nødord, nødnumre og uklare rop stopper automatisk dialog; samtalen går til menneske eller nødnummer (113 medisinsk, 110 brann, 112 politi). Jarvis er aldri en nødtjeneste og sier det aldri. Ved svikt i ruting eller lagring får innringeren likevel nødnumrene (logget `telephony_emergency_not_recorded`).
 - **Overflow, overføring og tilbakeringing** er tilstander. Uten overføringsnummer blir det tilbakeringing (ventetid 14 dager).
 - **Utgående:** mottaker, avmelding (STOPP), formål og grunnlag, AI-opplysning først, ringevindu, ratetak og hemmelighetsskann er `comms` sine regler gjennom dens offentlige flate, kontrollert før innleggelse OG igjen før utsendelse. Markedsføring uten bestått, datert reservasjons- og samtykkekontroll (høyst 24 t gammel) stoppes; standardporten svarer «ikke verifisert», så markedsføring er i praksis stengt. Jarvis ringer aldri sine egne numre.
-- **Ett anrop ringes høyst én gang.** Uavklart utfall blir `unknown` og ringes aldri automatisk på nytt; bare et BEVIST usendt forsøk går tilbake til køen.
+- **Ett anrop ringes høyst én gang.** Uavklart utfall blir `unknown` og ringes aldri automatisk på nytt; bare et BEVIST usendt forsøk går tilbake til køen. Eieren avklarer `unknown` med `close_call`; det som ikke er avklart etter 30 dager avslutter sveipet nøytralt (`expired`, `unresolved_expired` - aldri «fullført»/«feilet» uten bevis), og nummer og manus slettes.
 - **Nødbremsen** stopper utsendelse (lest før kravet og igjen rett før leverandørkallet), automatisk dialog og overføring; inntak, tilbakeringing og nødnumre virker videre. En ulesbar bryter regnes som på. En samtale som allerede pågår legges ikke på av Jarvis (**DEFERRED**).
 - **Person, rom, tenant og sesjon** står på hver rad og hendelse. Numre, manus og ytringer havner aldri i logger, hendelser eller feilmeldinger (kun hash, maskert hint og lukkede koder); ytringer lagres aldri. Manus og fullt mottakernummer slettes fra raden når samtalen er avsluttet.
 
@@ -59,7 +59,7 @@ Flagg (alle gjelder api-prosessen): `JARVIS_TELEPHONY` (kun eksakt `on` slår p�
 
 Sett `JARVIS_TELEPHONY=off` (eller fjern linjen) og gjenoppta api: ingen rute, ingen verktøy, ingen sveip, ingen skriving. Tabellene blir liggende (additiv migrasjon); innholdet slettes av sveipet mens flagget er på, og av den vanlige sletteflyten (`/owner/memory-data`) uansett flagg.
 
-Med flagget av går verken utløp eller oppbevaringsrydding: køede anrop og ventende tilbakeringinger beholder da fulle numre. Skal de bort straks, avbryt dem (`cancel_call`, med step-up) FØR flagget slås av (avsluttede sesjoner har aldri fullt nummer eller manus).
+Med flagget av går verken utløp eller oppbevaringsrydding: køede anrop, ventende tilbakeringinger og uavklarte (`unknown`) anrop beholder da fulle numre. Skal de bort straks, gjør dette FØR flagget slås av (avsluttede sesjoner har aldri fullt nummer eller manus): avbryt køede anrop og tilbakeringinger (`cancel_call`, med step-up) og avklar `unknown` (`close_call`, med step-up; finn dem med `list_calls` og `state: "unknown"`).
 
 ## 8. Tester
 

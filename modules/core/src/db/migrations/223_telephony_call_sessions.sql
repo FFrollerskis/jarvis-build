@@ -134,7 +134,7 @@ CREATE TABLE telephony_call_sessions (
       WHEN 'transferred' THEN end_reason = 'transferred_to_human'
       WHEN 'failed' THEN end_reason IN ('provider_rejected', 'provider_error', 'not_sent', 'no_answer', 'busy', 'owner_closed')
       WHEN 'canceled' THEN end_reason = 'canceled_by_owner'
-      WHEN 'expired' THEN end_reason IN ('queue_expired', 'callback_expired')
+      WHEN 'expired' THEN end_reason IN ('queue_expired', 'callback_expired', 'unresolved_expired')
       ELSE end_reason IS NULL
     END, false)),
   CONSTRAINT telephony_call_sessions_closed_ck CHECK (
@@ -209,7 +209,7 @@ CREATE TABLE telephony_call_session_events (
     (direction || ':' || COALESCE(from_state, '') || '>' || to_state || ':' || event_type) = ANY (ARRAY[
       'outbound:>queued:enqueued', 'outbound:queued>dialing:dispatch_started', 'outbound:dialing>queued:dispatch_denied', 'outbound:dialing>ringing:provider_accepted',
       'outbound:dialing>failed:provider_rejected', 'outbound:dialing>unknown:outcome_unknown', 'outbound:dialing>ringing:recovered', 'outbound:dialing>failed:recovered',
-      'outbound:dialing>unknown:recovered', 'outbound:unknown>ringing:recovered', 'outbound:queued>canceled:canceled', 'outbound:queued>expired:expired', 'outbound:ringing>active:answered',
+      'outbound:dialing>unknown:recovered', 'outbound:unknown>ringing:recovered', 'outbound:queued>canceled:canceled', 'outbound:queued>expired:expired', 'outbound:unknown>expired:expired', 'outbound:ringing>active:answered',
       'outbound:unknown>active:answered', 'outbound:ringing>completed:ended', 'outbound:active>completed:ended', 'outbound:unknown>completed:ended', 'outbound:ringing>failed:failed',
       'outbound:active>failed:failed', 'outbound:unknown>failed:failed', 'outbound:ringing>unknown:timed_out', 'outbound:active>unknown:timed_out',
       'outbound:unknown>completed:owner_closed', 'outbound:unknown>failed:owner_closed', 'outbound:ringing>ringing:emergency_detected', 'outbound:active>active:emergency_detected',

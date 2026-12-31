@@ -9,10 +9,12 @@ import type { EventContext, SessionRow, TelephonyStore } from "./store.ts";
  *  - utløpt kø og utløpt tilbakeringing avsluttes,
  *  - et anrop som ble stående i `dialing` (krasj midt i utsendelsen) avgjøres fra journalen: uavklart = `unknown`; bevislig usendt = `failed` (aldri tilbake i køen av seg selv),
  *  - innkommende samtaler uten livstegn blir en tilbakeringing; utgående blir `unknown`,
+ *  - et `unknown` eieren ikke har avklart på 30 dager avsluttes nøytralt (`expired`, aldri «fullført»/«feilet» uten bevis), så nummer og manus ikke beholdes for alltid,
  *  - utløpte, avsluttede sesjoner slettes (oppbevaringsfrist).
  */
 export const STALE_DIALING_MS = 5 * 60_000;
 export const STALE_LIVE_MS = 2 * 3_600_000;
+export const UNKNOWN_MAX_MS = 30 * 86_400_000;
 const SWEEP_SESSION_ID = "telephony-sweep";
 
 export interface SweepDeps {
@@ -36,7 +38,7 @@ export async function sweepTelephony(deps: SweepDeps, tenantId: string, limit = 
   const now = store.now();
   const result: SweepResult = { expired: 0, recovered: 0, timed_out: 0, purged: 0, failed: 0 };
   const due = await store.txAllSpaces(tenantId, (client) =>
-    store.listDue(client, tenantId, { now, staleDialing: new Date(now.getTime() - STALE_DIALING_MS), staleLive: new Date(now.getTime() - STALE_LIVE_MS) }, limit));
+    store.listDue(client, tenantId, { now, staleDialing: new Date(now.getTime() - STALE_DIALING_MS), staleLive: new Date(now.getTime() - STALE_LIVE_MS), staleUnknown: new Date(now.getTime() - UNKNOWN_MAX_MS) }, limit));
 
   for (const row of due) {
     try {
@@ -65,6 +67,9 @@ async function settle(deps: SweepDeps, client: Parameters<Parameters<TelephonySt
     result.expired += 1;
   } else if (row.state === "callback_pending") {
     await store.transition(client, row, { to: "expired", event: "callback_expired", reason: "callback_expired", context, patch: { end_reason: "callback_expired" } });
+    result.expired += 1;
+  } else if (row.state === "unknown") {
+    await store.transition(client, row, { to: "expired", event: "expired", reason: "unresolved_expired", context, patch: { end_reason: "unresolved_expired" } });
     result.expired += 1;
   } else if (row.state === "dialing") {
     if (deps.comms === null) await store.transition(client, row, { to: "unknown", event: "recovered", reason: "outcome_unknown", context });

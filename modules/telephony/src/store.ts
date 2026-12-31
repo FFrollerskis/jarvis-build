@@ -415,15 +415,16 @@ export class TelephonyStore {
 
   // ---------------------------------------------------------------- vedlikehold
 
-  async listDue(client: Client, tenantId: string, cutoffs: { now: Date; staleDialing: Date; staleLive: Date }, limit: number): Promise<SessionRow[]> {
+  async listDue(client: Client, tenantId: string, cutoffs: { now: Date; staleDialing: Date; staleLive: Date; staleUnknown: Date }, limit: number): Promise<SessionRow[]> {
     const res = await client.query(
       `SELECT ${SESSION_COLUMNS} FROM telephony_call_sessions
         WHERE tenant_id = $1 AND (
               (state IN ('queued', 'callback_pending') AND expires_at <= $2)
            OR (state = 'dialing' AND updated_at <= $3)
-           OR (state IN ('ringing', 'active', 'overflow', 'transfer_pending') AND updated_at <= $4))
-        ORDER BY updated_at, call_id LIMIT $5 FOR UPDATE SKIP LOCKED`,
-      [tenantId, cutoffs.now, cutoffs.staleDialing, cutoffs.staleLive, limit]
+           OR (state IN ('ringing', 'active', 'overflow', 'transfer_pending') AND updated_at <= $4)
+           OR (state = 'unknown' AND updated_at <= $5))
+        ORDER BY updated_at, call_id LIMIT $6 FOR UPDATE SKIP LOCKED`,
+      [tenantId, cutoffs.now, cutoffs.staleDialing, cutoffs.staleLive, cutoffs.staleUnknown, limit]
     );
     return res.rows as SessionRow[];
   }
