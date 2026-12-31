@@ -180,11 +180,13 @@ export function evaluateInstallScripts(input: { cwd: string; lockfile: string; n
   const allowed = new Map(input.allowlist.map((e) => [`${e.name}@${e.version}`, e]));
   const withScripts: string[] = [];
   const known = new Set(locked);
+  const runs = new Set<string>();
   const fail = (code: string, detail: string): void => { findings.push({ code, detail }); };
 
   for (const key of [...expected].sort()) if (!installed.hooks.has(key)) fail(`not_inspected:${key}`, `${key} står i lockfilen og skal installeres her, men ble ikke funnet i node_modules (kan ikke avgjøres)`);
   for (const [key, set] of [...installed.hooks].sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (set.size === 0) continue;
+    runs.add(key);
     const hooks = HOOKS.filter((h) => set.has(h));
     withScripts.push(`${key} (${hooks.join(", ")})`);
     const entry = allowed.get(key);
@@ -197,12 +199,17 @@ export function evaluateInstallScripts(input: { cwd: string; lockfile: string; n
       const key = `${p.name}@${p.version}`;
       known.add(key);
       if (!p.installScript) continue;
+      runs.add(key);
       withScripts.push(`${key} (${file})`);
       if (!allowed.has(key)) fail(`script_not_allowed:${key}`, `${key} i ${file} har installasjonsskript (npm kjører det ved npm ci) og står ikke i ${DEFAULT_ALLOWLIST}`);
     }
   }
 
-  for (const key of allowed.keys()) if (!known.has(key)) fail(`allowlist_stale:${key}`, `${key} står i ${DEFAULT_ALLOWLIST}, men finnes ikke i noen lockfil: fjern oppføringen`);
+  for (const key of allowed.keys()) {
+    if (!known.has(key)) fail(`allowlist_stale:${key}`, `${key} står i ${DEFAULT_ALLOWLIST}, men finnes ikke i noen lockfil: fjern oppføringen`);
+    // bare kjent når den er inspisert her (pnpm) eller bare finnes i en npm-lockfil (som npm leser skriptflagget fra); en pakke for en annen plattform kan ikke avgjøres
+    else if (!runs.has(key) && (installed.hooks.has(key) || !locked.has(key))) fail(`allowlist_stale:${key}`, `${key} står i ${DEFAULT_ALLOWLIST}, men kjører ingen kode ved installasjon: fjern oppføringen (en forhåndsoppføring kunne dekke en senere versjon)`);
+  }
   findings.sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
   return { findings, withScripts, skipped: [...locked].filter((key) => !expected.has(key)).sort() };
 }
@@ -237,7 +244,8 @@ export function run(argv: readonly string[]): number {
     for (const f of report.findings) console.log(printable(`FUNN ${f.code}: ${f.detail}`));
     console.log(printable(`${report.findings.length === 0 ? "I orden" : `${report.findings.length} funn`}: ${report.withScripts.length} pakke(r) kjører installasjonsskript; ${report.skipped.length} lockfilpakke(r) installeres ikke på denne plattformen og er ikke inspisert her.`));
     const exit = report.findings.length > 0 ? 1 : 0;
-    if (json) console.log(JSON.stringify({ exit_code: exit, ...report }));
+    // også JSON-utskriften sensureres: nøkler fra lockfilen kan være URL-er med legitimasjon
+    if (json) console.log(JSON.stringify({ exit_code: exit, ...report }, (_key, value: unknown) => (typeof value === "string" ? printable(value) : value)));
     return exit;
   } catch (err) {
     console.error(printable(`install-scripts: kunne ikke kjøre: ${(err as Error).message.split("\n")[0] ?? ""}`));

@@ -435,29 +435,10 @@ function allowlistEntries(text: string | null): { id: string; name: string; hook
   }
 }
 
-/** Alt basen allerede installerer: `navn@versjon` fra pnpm-lockfilen og npm-lockfilene. */
-function lockedIds(files: SupplyFiles): Set<string> {
-  const ids = new Set<string>(files.lockfile === null ? [] : [...parseLockfile(files.lockfile).packages.keys()]);
-  for (const raw of Object.values(files.npmLockfiles ?? {})) {
-    let packages: unknown;
-    try {
-      packages = (JSON.parse(raw.replace(/^\uFEFF/, "")) as { packages?: unknown }).packages;
-    } catch {
-      continue;
-    }
-    for (const [key, value] of Object.entries(typeof packages === "object" && packages !== null ? packages : {})) {
-      const entry = value as { name?: unknown; version?: unknown };
-      const at = key.lastIndexOf("node_modules/");
-      if (at >= 0) ids.add(`${typeof entry?.name === "string" ? entry.name : key.slice(at + "node_modules/".length)}@${String(entry?.version)}`);
-    }
-  }
-  return ids;
-}
-
 /**
- * WP-EV7: listen over pakker som får kjøre kode ved installasjon. En versjonsbump av en godkjent pakke (samme navn, ingen nye kroker) er vanlig E2 (avhengighetsendringen vurderes for seg).
- * Et nytt navn som ikke allerede står i basens lockfiler, eller nye kroker på et godkjent navn, kan åpne for et skript i samme endring som koden kommer inn: det krever eieren
- * (porten kjører før `pnpm -r rebuild`, så jobben stopper).
+ * WP-EV7: listen over pakker som får kjøre kode ved installasjon. En versjonsbump av en godkjent pakke (samme navn, ingen nye kroker) er vanlig E2 (avhengighetsendringen vurderes for seg), og
+ * fjerninger strammer inn. Ethvert NYTT navn i listen, eller nye kroker på et godkjent navn, krever eieren - også når basen alt har pakken i en lockfil: en oppføring lagt inn før pakken får et
+ * skript ville ellers slippe en senere versjonsbump med skript gjennom (porten kjører før `pnpm -r rebuild`, så jobben stopper).
  */
 function compareInstallAllowlist(before: SupplyFiles, after: SupplyFiles): SupplyFinding[] {
   const [a, b] = [before.installAllowlist ?? null, after.installAllowlist ?? null];
@@ -468,10 +449,9 @@ function compareInstallAllowlist(before: SupplyFiles, after: SupplyFiles): Suppl
   const head = allowlistEntries(b);
   if (head === null) return [{ code: `install_allowlist_unreadable:${path}`, path, severity: "owner_review", detail: "installasjonsskript-listen på head kan ikke leses" }];
   const approved = allowlistEntries(a) ?? [];
-  const known = lockedIds(before);
   const covered = (entry: { name: string; hooks: string[] }): boolean => approved.some((old) => old.name === entry.name && entry.hooks.every((hook) => old.hooks.includes(hook)));
-  const opened = [...new Set(head.filter((entry) => !covered(entry) && (approved.some((old) => old.name === entry.name) || !known.has(entry.id))).map((entry) => entry.id))].sort();
-  if (opened.length === 0) return info("installasjonsskript-listen er endret (versjonsbump av godkjente pakker, pakker basen allerede har, eller fjerninger)");
+  const opened = [...new Set(head.filter((entry) => !covered(entry)).map((entry) => entry.id))].sort();
+  if (opened.length === 0) return info("installasjonsskript-listen er endret (versjonsbump av godkjente pakker eller fjerninger)");
   return opened.map((id) => ({ code: `install_allowlist_new_package:${id}`, path, severity: "owner_review", detail: `${id} får kjøre kode ved installasjon: ny pakke, eller nye kroker, som listen i basen ikke dekker` }));
 }
 

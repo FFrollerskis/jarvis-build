@@ -74,6 +74,26 @@ describe("install-scripts: utskriften", () => {
       expect(r.out).toContain("not_inspected:remote@https://***@pkg.example.invalid");
       expect(r.out).toContain("manifest_mismatch:node_modules/.pnpm/remote@https+++***@pkg.example.invalid");
       expect(r.out + r.err).not.toContain(secret);
+      const asJson = check(tmp, "--json");
+      expect(JSON.parse(asJson.out.slice(asJson.out.indexOf("\n{") + 1)).findings.map((f) => f.code)).toContain("not_inspected:remote@https://***@pkg.example.invalid/x.tgz");
+      expect(asJson.out + asJson.err).not.toContain(secret);
+    });
+  });
+
+  it("--json skriver verken legitimasjon, kontrolltegn eller eldre CI-kommandoform, heller ikke i listen over uinspiserte pakker", () => {
+    const secret = ["passord", "-", "1357913"].join("");
+    const url = `https://bruker:${secret}@pkg.example.invalid/y.tgz`;
+    const lockfile = lock({
+      deps: ["plain"],
+      extra: ["    optionalDependencies:", "      other:", `        specifier: ${url}`, `        version: other@${url}`],
+      packages: [`  'other@${url}':`, `    resolution: {tarball: ${url}}`, `    os: [${OTHER_OS}]`, ""],
+      snapshots: [`  'other@${url}':`, "    optional: true", ""]
+    });
+    withTree({ lockfile, allowlist: allow(), packages: { plain: {} } }, (tmp) => {
+      const r = check(tmp, "--json");
+      const report = JSON.parse(r.out.slice(r.out.indexOf("\n{") + 1));
+      expect(report.skipped).toEqual(["other@https://***@pkg.example.invalid/y.tgz"]);
+      expect(r.out + r.err).not.toContain(secret);
     });
   });
 });
@@ -97,6 +117,8 @@ describe("install-scripts: funn (exit 1)", () => {
     ["installasjonsskript i en pakke ingen har listet", { packages: { "native-thing": { scripts: { postinstall: "x" } }, plain: { scripts: { install: "curl x" } } } }, "script_not_allowed:plain@1.0.0"],
     ["en pakke i lockfilen som ikke kan inspiseres", { packages: { "native-thing": { scripts: { postinstall: "x" } } } }, "not_inspected:plain@1.0.0"],
     ["en listet pakke som ikke finnes i noen lockfil", { allowlist: allow(entry("native-thing"), entry("gone")) }, "allowlist_stale:gone@1.0.0"],
+    ["en listet pakke som er inspisert og ikke kjører noe (en forhåndsoppføring)", { allowlist: allow(entry("native-thing"), entry("plain")) }, "allowlist_stale:plain@1.0.0"],
+    ["en listet npm-oppføring uten installasjonsskript", { allowlist: allow(entry("native-thing"), entry("quiet")), files: { "infra/job/package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/quiet": { version: "1.0.0" } } }) } }, "allowlist_stale:quiet@1.0.0"],
     ["en package.json som ikke kan leses", { files: { "node_modules/.pnpm/broken@1.0.0/node_modules/broken/package.json": "{" } }, "unreadable_manifest:"]
   ])("%s", (_label, options, code) => {
     withTree(options, (dir) => {
@@ -158,12 +180,20 @@ describe("install-scripts: plattformfiltrerte pakker", () => {
   const snapshots = ["  other-os-native@1.0.0:", "    optional: true", "    dependencies:", "      child-of-other: 1.0.0", "", "  child-of-other@1.0.0:", "    optional: true", ""];
   const lockfile = lock({ extra: ["    optionalDependencies:", "      other-os-native:", "        specifier: ^1.0.0", "        version: 1.0.0"], packages, snapshots });
 
-  it("en valgfri pakke som utelukker denne plattformen (`!os`) installeres ikke her", () => {
-    const excluded = lock({
-      extra: ["    optionalDependencies:", "      not-here:", "        specifier: ^1.0.0", "        version: 1.0.0"],
-      packages: ["  not-here@1.0.0:", `    resolution: {integrity: ${integrity("n")}}`, `    os: ['!${PLATFORM.os}']`, ""],
-      snapshots: ["  not-here@1.0.0:", "    optional: true", ""]
+  const excluded = lock({
+    extra: ["    optionalDependencies:", "      not-here:", "        specifier: ^1.0.0", "        version: 1.0.0"],
+    packages: ["  not-here@1.0.0:", `    resolution: {integrity: ${integrity("n")}}`, `    os: ['!${PLATFORM.os}']`, ""],
+    snapshots: ["  not-here@1.0.0:", "    optional: true", ""]
+  });
+
+  it("en listet pakke som ikke installeres her kan ikke inspiseres og regnes ikke som foreldet", () => {
+    withTree({ lockfile: excluded, allowlist: allow(entry("native-thing"), entry("not-here")) }, (dir) => {
+      const r = check(dir);
+      expect(r.code, r.out).toBe(0);
     });
+  });
+
+  it("en valgfri pakke som utelukker denne plattformen (`!os`) installeres ikke her", () => {
     withTree({ lockfile: excluded }, (dir) => {
       const r = check(dir, "--json");
       expect(r.code, r.out).toBe(0);
@@ -348,11 +378,10 @@ describe("gjennom avhengighetsporten: listen kan ikke åpne for en ny pakke i sa
     expect(r.out).toContain("KREVER EIERENS OPPMERKSOMHET (installasjonsskript-listen");
   });
 
-  it("oppføring for en pakke som alt står i basen er en E2-endring uten krav om eierens oppmerksomhet", () => {
+  it("et nytt navn i listen krever eieren, også når basen alt har pakken i en lockfil (forhåndsgodkjenning i to steg)", () => {
     const r = gate({ [DEFAULT_ALLOWLIST]: allow(entry("zod", ["postinstall"], "3.25.76")) });
-    expect(r.code).toBe(0);
-    expect(r.json).toMatchObject({ exit_code: 0, change_class: "E2" });
-    expect(r.json.findings.map((f) => [f.code, f.severity])).toEqual([["install_allowlist_changed:config/ci/install-scripts.json", "info"]]);
+    expect(r.code).toBe(1);
+    expect(r.json.findings.map((f) => [f.code, f.severity])).toEqual([["install_allowlist_new_package:zod@3.25.76", "owner_review"]]);
   });
 
   it("en ny krok på en godkjent pakke basen alt har, krever eieren", () => {
@@ -362,11 +391,11 @@ describe("gjennom avhengighetsporten: listen kan ikke åpne for en ny pakke i sa
     expect(r.json.findings.map((f) => f.code)).toContain("install_allowlist_new_package:zod@3.25.76");
   });
 
-  it("en pakke basen bare har i en npm-lockfil er også kjent", () => {
+  it("det samme gjelder en pakke basen bare har i en npm-lockfil", () => {
     const npmLock = JSON.stringify({ name: "job", lockfileVersion: 3, packages: { "": { name: "job" }, "node_modules/native-job": { version: "1.0.0", hasInstallScript: true } } });
     const r = gate({ [DEFAULT_ALLOWLIST]: allow(entry("native-job")) }, { base: { "infra/job/package-lock.json": npmLock, [DEFAULT_ALLOWLIST]: allow() } });
-    expect(r.code, r.out).toBe(0);
-    expect(r.json.findings.map((f) => f.code)).toEqual(["install_allowlist_changed:config/ci/install-scripts.json"]);
+    expect(r.code, r.out).toBe(1);
+    expect(r.json.findings.map((f) => f.code)).toEqual(["install_allowlist_new_package:native-job@1.0.0"]);
   });
 
   it("versjonsbump av en godkjent pakke (samme navn, ingen nye kroker) er ikke en ny pakke", () => {

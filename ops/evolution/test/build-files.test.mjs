@@ -268,6 +268,17 @@ describe("compose og ARG: navnet på et eget bygg er ingen kilde", () => {
     }
   });
 
+  it("en annen pull_policy enn build/never gjør ikke navnet til resultatet: compose kan hente det først", () => {
+    for (const policy of ["always", "missing", "if_not_present", "daily", "weekly", "every_12h"]) {
+      expect(refs(`services:\n  a:\n    build: .\n    image: acme/app:1\n    pull_policy: ${policy}\n`), policy).toEqual(["acme/app:1"]);
+    }
+  });
+
+  it("uten build er et lokalt-lignende navn en kilde: compose henter det fra et register", () => {
+    expect(refs("services:\n  a:\n    image: app:local\n")).toEqual(["app:local"]);
+    expect(refs("services:\n  a:\n    image: app:local\n  b:\n    build: .\n    image: other:local\n")).toEqual(["app:local"]);
+  });
+
   it("en annen tjeneste som gjenbruker det lokalt bygde navnet, og ankeret som bærer build, er ingen kilde", () => {
     expect(refs("services:\n  api:\n    build: .\n    image: app:local\n  worker:\n    image: app:local\n  db:\n    image: postgres:16\n")).toEqual(["postgres:16"]);
     expect(refs("x-app: &app\n  build: .\n  image: app:local\nservices:\n  api:\n    <<: *app\n  worker:\n    <<: *app\n    image: worker:local\n  cache:\n    image: redis:7\n")).toEqual(["redis:7"]);
@@ -465,9 +476,15 @@ describe("tillatelseslisten for installasjonsskript gjennom avhengighetsporten",
     expect(r.out).toContain("installasjonsskript-listen dekker en ny pakke");
   });
 
-  it("en oppføring for en pakke basen alt har, og en fjernet liste, er bare informasjon (E2)", () => {
-    for (const change of [(dir) => write(dir, { [ALLOW]: list("zod@3.25.76") }), (dir) => rmSync(join(dir, ALLOW))]) {
-      const r = run({ [ALLOW]: list() }, change);
+  it("en ny oppføring for en pakke basen alt har i lockfilen krever eieren (ellers kan den forhåndsgodkjennes før en versjon med skript)", () => {
+    const r = run({ [ALLOW]: list() }, (dir) => write(dir, { [ALLOW]: list("zod@3.25.76") }));
+    expect(r.code).toBe(1);
+    expect(codes(r)).toEqual(["install_allowlist_new_package:zod@3.25.76"]);
+  });
+
+  it("en versjonsbump av et godkjent navn, en fjernet oppføring og en fjernet liste er bare informasjon (E2)", () => {
+    for (const change of [(dir) => write(dir, { [ALLOW]: list("zod@3.25.77") }), (dir) => write(dir, { [ALLOW]: list() }), (dir) => rmSync(join(dir, ALLOW))]) {
+      const r = run({ [ALLOW]: list("zod@3.25.76") }, change);
       expect(r.code).toBe(0);
       expect(codes(r)).toEqual([`install_allowlist_changed:${ALLOW}`]);
       expect(r.json.change_class).toBe("E2");
