@@ -7,6 +7,7 @@ import {
   type MergeEntityType, type MergeErrorCode, type MergeResult
 } from "../src/index.ts";
 import { BusinessCrossScopeReferenceError } from "../src/references.ts";
+import { BusinessTransport } from "../src/transport.ts";
 import { CHILD_SEEDERS, OWNER, seedCompany, seedContact, seedTenant, snapshot, startMergeDb, type ChildLink, type MergeDb } from "./support/merge-db.ts";
 
 /**
@@ -591,5 +592,32 @@ describe("duplikatkandidater: deterministiske, lukkede årsaker, aldri automatis
     expect(normalizeEmail("  Kari@Eksempel.NO ")).toBe("kari@eksempel.no");
     for (const bad of [null, "", "kari", "kari@eksempel", "a b@c.no"]) expect(normalizeEmail(bad), String(bad)).toBeNull();
     expect(normalizeName("  Ola   TEST ")).toBe("ola test");
+  });
+});
+
+describe("transporten: identiteten må eie tenanten, en skriving krever en person, og uten tjenesten finnes ingenting", () => {
+  const transport = (withMerge = true): BusinessTransport => new BusinessTransport({} as never, {} as never, db.app, {} as never, {} as never, [], withMerge ? merge : undefined);
+  const identityOf = (tenantId: string, personId: string | null = OWNER) => ({ identity: { person_id: personId, tenant_id: tenantId, memory_space_id: SP, session_id: "ses-jx4b", device_id: "dev-jx4b", channel: "api", auth_strength: "active" } }) as never;
+
+  it("feil tenant i identiteten avvises for lesing, preflight og skriving; uten person avvises skriving; uten tjeneste avvises alt; ingenting endres", async () => {
+    const t = await tenant();
+    const [a, b] = [await seedCompany(db.admin, t, `${t}-a`), await seedCompany(db.admin, t, `${t}-b`)];
+    const input = { tenant_id: t, entity_type: "company", source_id: a, target_id: b, source_name: `Selskap ${a}`, target_name: `Selskap ${b}` };
+    const foreign = identityOf("tenant-jx4b-annen");
+    for (const action of ["list_duplicate_candidates", "inspect_merge", "merge_records", "inspect_split", "split_merge"]) {
+      await expect(transport().invoke(action, input, undefined, foreign), action).rejects.toThrow("business_merge:scope_mismatch");
+    }
+    for (const action of ["merge_records", "split_merge"]) {
+      await expect(transport().invoke(action, input, undefined, identityOf(t, null)), action).rejects.toThrow("business_merge:identity_required");
+      await expect(transport().invoke(action, input), action).rejects.toThrow("business_merge:identity_required");
+    }
+    for (const action of ["list_duplicate_candidates", "inspect_merge", "merge_records", "inspect_split", "split_merge"]) {
+      await expect(transport(false).invoke(action, input, undefined, identityOf(t)), action).rejects.toThrow("business_merge_not_configured");
+    }
+    expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(0);
+    // Positiv kontroll: samme kall med riktig identitet virker.
+    const merged = await transport().invoke("merge_records", input, undefined, identityOf(t));
+    expect(merged.external_id).toBeDefined();
+    expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(1);
   });
 });
