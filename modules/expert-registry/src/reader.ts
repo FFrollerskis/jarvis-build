@@ -14,7 +14,7 @@ import {
   type ClaimDbRow, type ExpertRow, type RegistryCounts, type RegistrySpace, type SourceDbRow, type TransitionDbRow, type VersionRow, type VersionSummaryRow
 } from "./store.ts";
 import { actorMetaOf, assertTenantId, safeToken, type ActorInput } from "./validate.ts";
-import { verificationModeOf } from "./verify-gate.ts";
+import { distinctRules, verificationModeOf } from "./verify-gate.ts";
 
 /**
  * WP-EX0b: LESESTIEN. Hver lesing er tenant-forfiltrert i SQL (`tenant_id = $1`, RLS og romkontekst), og HVER rad valideres på nytt FØR den returneres: en rad fra feil tenant fjernes, telles og gir en revisjonsrad (aldri returnert) selv om filteret skulle
@@ -610,6 +610,13 @@ export interface ExportResult {
   readonly pack: ExpertPack | null;
   /** Revisjonsutdata til INTERN bruk: serialiseres aldri inn i en eksportert pakke og vises kun som tellere. */
   readonly excluded: readonly ExcludedItem[];
+  /** WP-EX4: hva brukskontrollen fant (kun regelnavn fra den lukkede listen og antall, aldri id-er eller innhold); `null` med flagget AV. */
+  readonly verification: ExportVerification | null;
+}
+
+export interface ExportVerification {
+  readonly withheld_rules: readonly string[];
+  readonly warnings: Readonly<Record<string, number>>;
 }
 
 /** WP-EX4: eksport krever et uttrykkelig valg av verifikasjon (`"off"` eller portene). */
@@ -636,7 +643,7 @@ export async function exportVersion(deps: ExportDeps, tenantId: string, versionI
 }
 
 /** WP-EX4: samme kontroll ved bruk som alle andre brukssteder kaller (`checkPackForUse`); kan den ikke kjøres, nektes utleveringen. */
-function withheldForUse(pack: ExpertPack, verification: Exclude<RegistryVerification, "off">, now: Date): PackUseWithheld {
+function withheldForUse(pack: ExpertPack, verification: Exclude<RegistryVerification, "off">, now: Date): { held: PackUseWithheld; summary: ExportVerification } {
   let check: PackUseCheck;
   try {
     check = checkPackForUse(pack, { now, support: verification.support });
@@ -644,7 +651,9 @@ function withheldForUse(pack: ExpertPack, verification: Exclude<RegistryVerifica
     throw new RegistryError("verification_unavailable", "error");
   }
   if (check.withheld.pack_blocked) throw new RegistryError("verification_rejected", "pack_injected");
-  return check.withheld;
+  const warnings: Record<string, number> = {};
+  for (const w of check.warnings) warnings[w.rule] = (warnings[w.rule] ?? 0) + 1;
+  return { held: check.withheld, summary: { withheld_rules: distinctRules(check), warnings } };
 }
 
 /** Best effort: avslaget står uansett, og raden bærer kun koder og versjons-ID-en. */
@@ -677,7 +686,8 @@ async function exportVerified(deps: ExportDeps, tenantId: string, versionId: str
     const l = await loadVerified(client, tenantId, versionId, tally);
     if (l.state === "recalled") throw new RegistryError("version_recalled");
     // WP-EX4: versjoner registrert uten verifikasjon kan bære materiale porten ville stoppet: det holdes tilbake ved eksport.
-    const held = verification === "off" ? null : withheldForUse(l.pack, verification, now);
+    const use = verification === "off" ? null : withheldForUse(l.pack, verification, now);
+    const held = use?.held ?? null;
     const filtered = exportPack(l.pack, {
       now,
       ...(options.audience_scope === undefined ? {} : { audience_scope: options.audience_scope }),
@@ -710,6 +720,6 @@ async function exportVerified(deps: ExportDeps, tenantId: string, versionId: str
         }
       );
     }
-    return { expert_id: l.row.expert_id, version_id: l.row.version_id, state: l.state, pack: filtered.pack, excluded: filtered.excluded };
+    return { expert_id: l.row.expert_id, version_id: l.row.version_id, state: l.state, pack: filtered.pack, excluded: filtered.excluded, verification: use?.summary ?? null };
   });
 }

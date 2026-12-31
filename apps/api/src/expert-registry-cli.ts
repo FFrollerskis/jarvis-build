@@ -366,15 +366,30 @@ export function describeVerification(result: VerifyResult): string[] {
   return lines;
 }
 
-/** Hva rettighetsfilteret utelot, KUN som tellere per type (id-er og årsaker kan avsløre at en kilde finnes, og vises aldri). */
-export function describeExport(result: Pick<ExportResult, "version_id" | "state" | "pack" | "excluded">): string[] {
+/** Verifikasjonens funn ved bruk (flagget PÅ): kun regelnavn fra den lukkede listen og antall. */
+function describeUseVerification(verification: ExportResult["verification"]): string[] {
+  if (verification === null) return [];
+  const warnings = Object.keys(verification.warnings).sort().map((rule) => `${rule}=${verification.warnings[rule] ?? 0}`);
+  if (verification.withheld_rules.length === 0 && warnings.length === 0) return ["  verifikasjonen: ingen regler slo til og ingen bruksadvarsler"];
+  return [
+    ...(verification.withheld_rules.length === 0 ? [] : [`  holdt tilbake av verifikasjonen etter regel: ${verification.withheld_rules.join(", ")}`]),
+    ...(warnings.length === 0 ? [] : [`  bruksadvarsler: ${warnings.join(" ")}`])
+  ];
+}
+
+/** Hva filteret utelot, KUN som tellere per type (id-er kan avsløre at en kilde finnes, og vises aldri). */
+export function describeExport(result: Pick<ExportResult, "version_id" | "state" | "pack" | "excluded"> & { readonly verification?: ExportResult["verification"] }): string[] {
   const kinds = new Map<string, number>();
   for (const item of result.excluded) kinds.set(item.kind, (kinds.get(item.kind) ?? 0) + 1);
   const byKind = [...kinds.keys()].sort().map((kind) => `${kind}=${kinds.get(kind) ?? 0}`).join(" ");
+  const verification = result.verification ?? null;
+  const filter = verification === null ? "rettighetsfilteret" : "rettighetsfilteret og verifikasjonen";
+  const hidden = verification === null ? "hvilke og hvorfor vises aldri her" : "hvilke vises aldri her";
   return [
     `  versjon: ${result.version_id}   tilstand: ${result.state}`,
     `  tas med: claims=${result.pack?.claims.length ?? 0} kilder=${result.pack?.sources.length ?? 0}`,
-    `  utelatt av rettighetsfilteret: ${result.excluded.length === 0 ? "ingenting" : `${result.excluded.length} (${byKind}); hvilke og hvorfor vises aldri her`}`
+    `  utelatt av ${filter}: ${result.excluded.length === 0 ? "ingenting" : `${result.excluded.length} (${byKind}); ${hidden}`}`,
+    ...describeUseVerification(verification)
   ];
 }
 

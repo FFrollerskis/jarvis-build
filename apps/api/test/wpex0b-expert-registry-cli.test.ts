@@ -539,6 +539,15 @@ describe("C: utskriften er terminalsikker (MC-4a), og pakketekst skrives aldri",
     expect(describeExport({ version_id: VERSION, state: "published", pack: null, excluded: [] }).join("\n")).toContain("ingenting");
   });
 
+  it("describeExport: verifikasjonens regelnavn og advarsler vises, og ingenting når den er av", () => {
+    const base = { version_id: VERSION, state: "registered" as const, pack: null, excluded: [] };
+    const lines = describeExport({ ...base, verification: { withheld_rules: ["injection_detected", "unsupported_claim"], warnings: { source_stale: 2 } } }).join("\n");
+    expect(lines).toContain("holdt tilbake av verifikasjonen etter regel: injection_detected, unsupported_claim");
+    expect(lines).toContain("bruksadvarsler: source_stale=2");
+    expect(describeExport({ ...base, verification: { withheld_rules: [], warnings: {} } }).join("\n")).toContain("verifikasjonen: ingen regler slo til og ingen bruksadvarsler");
+    expect(describeExport({ ...base, verification: null }).join("\n")).not.toMatch(/verifikasjon|bruksadvars/);
+  });
+
   it("describeUnexpectedError: kun navn og en kort kode, aldri meldingen (en databasefeil kan bære adresse, bruker eller verdier)", () => {
     const withCode = Object.assign(new Error("connect ECONNREFUSED 10.1.2.3:5432 password=hunter2"), { code: "ECONNREFUSED" });
     expect(describeUnexpectedError(withCode)).toBe("Error ECONNREFUSED");

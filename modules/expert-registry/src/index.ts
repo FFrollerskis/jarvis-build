@@ -21,7 +21,7 @@ export type { FreshnessOutcome, TransitionKind, VersionState } from "./chain.ts"
 
 export { buildCatalog, exportVersion, freshnessSnapshotOf, listExperts, onlyTenant, previewRoute, registryStatus, showVersion, tenantKnown, verifyRegistry } from "./reader.ts";
 export type {
-  CatalogResult, ExpertSummary, ExpertVerification, ExportDeps, ExportOptions, ExportResult, IntegrityProblem, PreviewRouteDeps, PreviewRouteRequest, RegistryReadDeps, RegistryStatus, RoutePreview, TransitionSummary, VerifyResult, VersionDetail, VersionSummary
+  CatalogResult, ExpertSummary, ExpertVerification, ExportDeps, ExportOptions, ExportResult, ExportVerification, IntegrityProblem, PreviewRouteDeps, PreviewRouteRequest, RegistryReadDeps, RegistryStatus, RoutePreview, TransitionSummary, VerifyResult, VersionDetail, VersionSummary
 } from "./reader.ts";
 
 export { PACK_SCOPES, RECALL_REASONS, RISK_CLASSES, isPackScope } from "./expertise-adapter.ts";
