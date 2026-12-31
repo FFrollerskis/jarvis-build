@@ -6,9 +6,6 @@ import { EXPERT_HIGH_RISK_DISCLAIMER, EXPERT_REFUSAL_MESSAGES, EXPERT_UNTRUSTED_
 import { EXPERT_WITHHELD_ALL_NOTE, EXPERT_WITHHELD_PART_NOTE, chatExpertWithheldNote, screenExpertResultForCloud } from "../src/cloud-expert-screen.ts";
 import { CLOUD_SCREEN_COVERAGE, chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, screenToolResultForCloud, servedByCloudModel } from "../src/cloud-tool-screen.ts";
 import { stripSystemNotes } from "../src/tool-turn-route.ts";
-import { parseExpertPack } from "../../../modules/expert-registry/src/expertise-adapter.ts";
-import { pageOfSection, viewOfPack } from "../../../modules/expert-registry/src/lookup-content.ts";
-import { NOW, claim, draftPack } from "../../../modules/expert-registry/test/support/fixtures.ts";
 
 /** WP-EX1: skyskjermen for ekspertverktøyene. Formene her speiler registerets utdata (den ekte formen kontrolleres mot Postgres i `wpex1-expert-lookup-wiring.test.ts`). */
 type Bag = Record<string, unknown>;
@@ -143,42 +140,6 @@ describe("en gruppe (prosedyre, sjekkliste, tre) går aldri halvt til en skymode
   it("kan gruppen til en enhet ikke avgjøres, holdes hele resultatet tilbake", () => {
     for (const units of [[head("g-1"), unit({ type: "step", ref: "m-1" })], [head("g-1"), "tekst"], [head("g-1"), member("m-1", "g-1", { part_of: 7 })]]) {
       expect(screen(read({ section: "procedures", units })).result.output, JSON.stringify(units)).toEqual(wholeOutput);
-    }
-  });
-
-  it("registerets egne enheter med blandet proveniens (offentlig OG lisensiert bevis) går ikke til skyen", () => {
-    const draft = draftPack({ licensed: true });
-    (draft["claims"] as Bag[]).push(claim("c-mix", { kind: "summary", statement: "A summary over both bases.", evidence_refs: [], derived_from: ["c-001", "c-lic"], evidence_scope: "company" }));
-    const parsed = parseExpertPack(draft);
-    if (!parsed.ok) throw new Error(JSON.stringify(parsed.violations));
-    const view = viewOfPack(parsed.pack, { now: NOW, company_ref: "company:tenant-a", user_ref: "user:person-a", protected_channel: true });
-    if (!view.ok) throw new Error(view.reason);
-    const page = pageOfSection(view.view, { section: "claims", offset: 0, limit: 20 }, NOW);
-    expect(page.units.map((u) => u.ref)).toEqual(["c-001", "c-002", "c-003", "c-lic", "c-mix"]);
-    expect(refsOf(screen(read({ units: page.units, total_units: page.total_units })))).toEqual(["c-001", "c-002", "c-003"]);
-  });
-
-  it("registerets egne sider: et utrygt steg holder hele prosedyren tilbake, også på side 2 der steget ikke selv står", () => {
-    const draft = draftPack();
-    const procedure = (draft["procedures"] as Array<Record<string, unknown>>)[0]!;
-    procedure["preconditions"] = [];
-    procedure["steps"] = [
-      { step_id: "s-1", text: "Stop and do not send the offer when the customer mentions a diagnosis or medication.", claim_refs: ["c-001"] },
-      { step_id: "s-2", text: "Confirm the customer identity.", claim_refs: ["c-001"] },
-      { step_id: "s-3", text: "Send the offer to the customer.", claim_refs: ["c-002"] }
-    ];
-    const parsed = parseExpertPack(draft);
-    if (!parsed.ok) throw new Error(JSON.stringify(parsed.violations));
-    const view = viewOfPack(parsed.pack, { now: NOW, company_ref: "company:tenant-a", user_ref: "user:person-a", protected_channel: true });
-    if (!view.ok) throw new Error(view.reason);
-    for (const limit of [2, 20]) {
-      let offset: number | null = 0;
-      while (offset !== null) {
-        const page = pageOfSection(view.view, { section: "procedures", offset, limit }, NOW);
-        const out = screen(read({ section: "procedures", offset, units: page.units, total_units: page.total_units, next_offset: page.next_offset }));
-        expect(refsOf(out), `limit ${limit}, offset ${offset}`).toEqual([]);
-        offset = page.next_offset;
-      }
     }
   });
 });

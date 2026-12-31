@@ -7,7 +7,7 @@ import { screenToolResultForCloud } from "../src/cloud-tool-screen.ts";
 import { expertLookupPort, expertLookupTools, parseExpertLookupFlag } from "../src/expert-lookup-wiring.ts";
 import { T_A, P_A, registerOk, startHarness, type Harness } from "../../../modules/expert-registry/test/support/harness.ts";
 import { asApp, insertFreshness, publishViaGate, type VersionRef } from "../../../modules/expert-registry/test/support/seed.ts";
-import { companyScope, draftPack, type Raw } from "../../../modules/expert-registry/test/support/fixtures.ts";
+import { claim, companyScope, draftPack, type Raw } from "../../../modules/expert-registry/test/support/fixtures.ts";
 
 /**
  * WP-EX1: koblingen (flagg, port, bruksregistrering) mot ekte Postgres. Registerets regler har egne tester i `modules/expert-registry`; flyten gjennom main.ts står i `wpex1-expert-lookup-flow.test.ts`.
@@ -184,6 +184,39 @@ describe("skyskjermen mot registerets ekte utdata", () => {
     const out = await toolResult("read_pack", { expert_id: "finnes-ikke", section: "claims" });
     expect(out.output).toMatchObject({ ok: false, refused: "not_available" });
     expect(screenToolResultForCloud(out).result).toBe(out);
+  });
+
+  // Disse publiserer egne pakker, så de står etter søketesten over.
+  it("en prosedyre med ett steg som ikke kan til skyen holdes tilbake i sin helhet, også på sidene steget ikke selv står på", async () => {
+    const draft = draftPack({ expert_id: "routine", domain: "routine" });
+    const procedure = (draft["procedures"] as Raw[])[0]!;
+    procedure["preconditions"] = [];
+    procedure["steps"] = [
+      { step_id: "s-1", text: "Check whether the customer has a diagnosis or takes medication.", claim_refs: ["c-001"] },
+      { step_id: "s-2", text: "Confirm the customer identity.", claim_refs: ["c-001"] },
+      { step_id: "s-3", text: "Send the offer to the customer.", claim_refs: ["c-002"] }
+    ];
+    await publish(draft);
+    for (const limit of [2, 20]) {
+      const seen: string[] = [];
+      let offset: number | null = 0;
+      while (offset !== null && seen.length < 20) {
+        const out = await toolResult("read_pack", { expert_id: "routine", section: "procedures", offset, limit });
+        seen.push(...unitsOf(out).map((u) => u["ref"] as string));
+        expect(unitsOf(screenToolResultForCloud(out).result), `limit ${limit}, offset ${offset}`).toEqual([]);
+        offset = (out.output as { next_offset: number | null }).next_offset;
+      }
+      expect(seen).toEqual(["p-001", "s-1", "s-2", "s-3"]);
+    }
+  });
+
+  it("en claim utledet av offentlig OG lisensiert bevis går ikke til skyen", async () => {
+    const draft = draftPack({ expert_id: "mixed", domain: "mixed", licensed: true });
+    (draft["claims"] as Raw[]).push(claim("c-mix", { kind: "summary", statement: "A summary over both bases.", evidence_refs: [], derived_from: ["c-001", "c-lic"], taint: { evidence_class: "licensed_restricted", origin_ref: null }, evidence_scope: "company" }));
+    await publish(draft);
+    const out = await toolResult("read_pack", { expert_id: "mixed", section: "claims" });
+    expect(unitsOf(out).map((u) => u["ref"])).toEqual(["c-001", "c-002", "c-003", "c-lic", "c-mix"]);
+    expect(unitsOf(screenToolResultForCloud(out).result).map((u) => u["ref"])).toEqual(["c-001", "c-002", "c-003"]);
   });
 });
 
