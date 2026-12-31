@@ -176,6 +176,7 @@ import { buildSloReaders, createSloReportProvider } from "./slo-source.ts";
 import { parseIncidentProducerConfig, startApiIncidentProducers } from "./incident-producers.ts";
 import { startDiagnosticIndexProjector } from "./diagnostic-index-wiring.ts";
 import { startExperienceLedger } from "./experience-ledger-wiring.ts";
+import { startKnowledgeGaps } from "./knowledge-gap-wiring.ts";
 import { createInfraStatusSource } from "./infra-status-source.ts";
 import { createRadarState, radarSweepFailures } from "./evolution-radar.ts";
 import { radarPersistenceOrExit } from "./evolution-radar-wiring.ts";
@@ -1793,6 +1794,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   if (ownerUi.log) (ownerUi.state === "on" ? console.log : console.error)(JSON.stringify(ownerUi.log));
   // WP-CI1a (HF6 CI-1): erfaringsregisteret (passiv fangst av referanser og lukkede trekk) med prosjektoren (under nødbremsen) og oppryddingen (kun sletting av utløpte rader). AV uten `JARVIS_CI_EXPERIENCE=true` (ingen porter, timere, ruter eller databasekall); en ukjent verdi stopper oppstarten.
   const experienceLedger = startExperienceLedger({ pool, env: process.env, gateway: toolGateway, killSwitch, tenantId: owner.tenant_id });
+  // WP-JX7a (HF5 JX-7a): kunnskapshull fra pålitelige signaler (passiv deteksjon under nødbremsen, opprydding og eierens innsynsflate). AV uten `JARVIS_KNOWLEDGE_GAP=on` (ingen porter, timere, ruter, logglinjer eller databasekall).
+  const knowledgeGaps = startKnowledgeGaps({ pool, env: process.env, gateway: toolGateway, killSwitch, tenantId: owner.tenant_id, ownerPersonId: owner.owner_person_id });
   const deps: ApiDeps = {
     // D-393 (JARVIS-026): `/health` svarer 503 når databasen ikke svarer (tidligere konstant «ok»).
     readiness: makeReadiness({ database: () => pool.query("SELECT 1") }),
@@ -1869,6 +1872,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(memoryData ? { memoryData } : {}),
     // WP-CI1a: eierens innsyn i erfaringsregisteret (`/owner/experience-ledger`, `.../forget`) finnes KUN med JARVIS_CI_EXPERIENCE=true. Eier-porten er `ownerGate` over.
     ...(experienceLedger ? { experienceLedger: experienceLedger.api } : {}),
+    // WP-JX7a: eierens innsyn i kunnskapshullene (`/owner/knowledge-gaps`, `.../dismiss`) finnes KUN med JARVIS_KNOWLEDGE_GAP=on. Eier-porten er `ownerGate` over.
+    ...(knowledgeGaps ? { knowledgeGaps: knowledgeGaps.api } : {}),
     // WP-MC6b: eierens rute for AI-grensen (status og innstramming) finnes KUN med JARVIS_MC_AI_EGRESS=observe|enforce. Eier-porten er `ownerGate` over.
     ...(aiEgress.port !== undefined ? { aiEgressOwner: { pool, mode: aiEgress.port.mode }, aiEgressVoice: aiEgress.port } : {}),
     // WP-D2 (UA-3 «churn/product usage»): produktbruk-webhooken er AV som standard - ruten finnes først når eieren har satt JARVIS_PRODUCT_USAGE_TENANT_ID (en bedrifts-tenant;

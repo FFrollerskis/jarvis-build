@@ -588,7 +588,9 @@ export const SERVICE_ENV = {
     // WP-JX5a: telefonikjernen mot FALSK leverandør (samtalesesjoner, innkommende ruting, utgående kø). api-only; DORMANT og NOT VERIFIED. `JARVIS_TELEPHONY` er hovedbryter (AV som standard; kun eksakt `on`; bundet til step-up-gruppen `telephony`:
     // ingen effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`). `JARVIS_TELEPHONY_PROVIDER` er tom eller `fake` (nektes i produksjon), `JARVIS_TELEPHONY_RETENTION_DAYS` er 1-730 (standard 90). `JARVIS_TELEPHONY_WEBHOOK_SECRET` er en
     // HEMMELIGHET (vault-først, env kun som fallback) for leverandørsignaturen; den gjengis aldri i logg, revisjon eller feilmelding. Ingen ekte leverandør og ingen leverandør-SDK (JX5c).
-    "JARVIS_TELEPHONY", "JARVIS_TELEPHONY_PROVIDER", "JARVIS_TELEPHONY_RETENTION_DAYS", "JARVIS_TELEPHONY_WEBHOOK_SECRET"],
+    "JARVIS_TELEPHONY", "JARVIS_TELEPHONY_PROVIDER", "JARVIS_TELEPHONY_RETENTION_DAYS", "JARVIS_TELEPHONY_WEBHOOK_SECRET",
+    // WP-JX7a (HF5 JX-7a): kunnskapshull-detektoren (migrasjon 224). DORMANT: AV som standard, kun eksakt `on`; api-only (worker leser den ikke). Ingen hemmelighet. Aktivering krever eierens navngitte beslutning.
+    "JARVIS_KNOWLEDGE_GAP"],
   worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER",
     // WP-C1 (D-32 / Q-45a): vertsside job-runner (JARVIS_JOB_RUNNER=host). Socket-katalogen og tokenfilen monteres inn via infra/job-runner/docker-compose.job-runner.yml
     // (valgfri override) - uten den, og med tomme verdier her, feiler hver kodejobb lukket som før.
