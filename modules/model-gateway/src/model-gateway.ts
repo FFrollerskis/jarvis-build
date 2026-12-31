@@ -307,8 +307,26 @@ export interface ToolLoopOptions {
   sensitivityFloor?: () => DataSensitivity | undefined;
 }
 
-/** Minimal, deterministisk JSON-Schema-validering (§25): required + ukjente felter. */
+/** Høyeste antall nøstede objekter/lister i verktøyargumenter fra et modellsvar, argumentobjektet medregnet (samme tall som for HTTP-kroppene i API-et). */
+export const MAX_TOOL_ARGUMENT_DEPTH = 64;
+
+/** Iterativ (ingen rekursjon): sann når verdien har flere enn `max` nivåer av objekter og lister. */
+function nestsDeeperThan(value: unknown, max: number): boolean {
+  const pending: Array<[unknown, number]> = [[value, 1]];
+  while (pending.length > 0) {
+    const [item, depth] = pending.pop() as [unknown, number];
+    if (item === null || typeof item !== "object") continue;
+    if (depth > max) return true;
+    for (const child of Object.values(item)) pending.push([child, depth + 1]);
+  }
+  return false;
+}
+
+/** Minimal, deterministisk JSON-Schema-validering (§25): nestingsgrense, required + ukjente felter. */
 export function validateToolArgs(schema: Record<string, unknown>, args: Record<string, unknown>): string | null {
+  if (nestsDeeperThan(args, MAX_TOOL_ARGUMENT_DEPTH)) {
+    return "too_deep";
+  }
   const required = (schema["required"] as string[] | undefined) ?? [];
   for (const field of required) {
     if (!(field in args)) {
@@ -1398,7 +1416,8 @@ export class ModelGateway {
           return true;
         }, opts.executor));
       }
-      exchanges.push({ calls, results });
+      // For dype argumenter sendes ikke tilbake til leverandøren: adapterne serialiserer dem, og `JSON.stringify` kaster ved noen tusen nivåer (feilen ville blitt bokført som nettfeil hos leverandøren).
+      exchanges.push({ calls: calls.map((c) => (nestsDeeperThan(c.arguments, MAX_TOOL_ARGUMENT_DEPTH) ? { ...c, arguments: {} } : c)), results });
       // Kun cache-treff i runden = modellen looper på samme kall → tving syntese (§19).
       if (executed.size === sizeBefore && results.every((r) => r.success)) {
         forceFinal = true;
