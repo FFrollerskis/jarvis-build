@@ -293,6 +293,8 @@ describe("G: ÉN lokalitetsregel (fiks-runde 1, FIX-7/A80): ingen ny leverandør
    * tar en LOKALITETSbeslutning (bruk i så fall `financeLockServedLocally`/`servedByCloud`, aldri en egen liste) før du legger filen inn her.
    */
   const ALLOWED: Readonly<Record<string, number>> = {
+    // WP-EX4: leverandørfamilien (samme eier) utelukkes samlet, slik at kontrolløren er uavhengig av byggeren - ingen lokalitetsavgjørelse.
+    "apps/api/src/expert-verification.ts": 1,
     "apps/api/src/chat-candidates.ts": 1, "apps/api/src/control-center/ai.ts": 3, "apps/api/src/conversation.ts": 1, "apps/api/src/evolution-source.ts": 4, "apps/api/src/golden-suite.ts": 1, "apps/api/src/local-model-endpoints.ts": 3, "apps/api/src/main.ts": 2,
     "apps/api/src/run-rate.ts": 1, "apps/api/src/self-model-readers.ts": 1, "apps/api/src/vision-runtime.ts": 1, "apps/api/src/worker-main.ts": 1, "modules/executive/src/ai-mesh/report.ts": 1, "modules/memory/src/embedding.ts": 2,
     "modules/model-gateway/src/capability-registry.ts": 5, "modules/model-gateway/src/council.ts": 3, "modules/model-gateway/src/mesh-smoke.ts": 3, "modules/model-gateway/src/model-gateway.ts": 1,
@@ -323,6 +325,8 @@ describe("G: ÉN lokalitetsregel (fiks-runde 1, FIX-7/A80): ingen ny leverandør
     "modules/model-gateway/src/override-parser.ts": 1, "modules/model-gateway/src/pricing.ts": 5, "modules/situations/src/assist.ts": 3, "modules/tasks/src/coding.ts": 1, "modules/vision/src/classifier.ts": 1,
     // WP-E3PP: kun filnavnet `ollama.ts` i listene over beskyttede stier (mønster og sonde), ingen lokalitetsavgjørelse.
     "modules/self-modification/src/constitution.ts": 1, "modules/self-modification/src/policy.ts": 1,
+    // WP-EX4: leverandørfamilie-gruppering for uavhengig kontrollør (kjent eier av modellen), ingen lokalitetsavgjørelse.
+    "apps/api/src/expert-verification.ts": 1, "modules/expertise/src/injection-review.ts": 1,
     "packages/provider-adapters/src/index.ts": 2, "packages/provider-adapters/src/local-llm.ts": 1, "packages/provider-adapters/src/ollama.ts": 1, "packages/provider-adapters/src/scripted.ts": 3
   };
 
