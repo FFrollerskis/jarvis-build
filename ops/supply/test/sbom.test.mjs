@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { commitAll, gitRepo, write } from "../../evolution/test/supply-fixtures.mjs";
+import { evaluateRisk, newPackages } from "../risk.ts";
 import { buildSbom, diffSbom, loadSbomInputs, renderSbom } from "../sbom.ts";
 
 /** WP-EV7: SBOM (CycloneDX 1.5) generert deterministisk fra lockfilen, npm-lockfiler og byggfiler. Syntetiske data, ingen nettverk. */
@@ -271,6 +272,38 @@ describe("revisjonen av lås- og byggfiler feiler lukket", () => {
       "node_modules/unsourced/node_modules/x": bundled()
     });
     notRegistry(lock, "dev@1.0.0", "stray@1.0.0", "unsourced@1.0.0", "x@1.0.0");
+  });
+
+  it("npm-lockfil: et listet navn dekker bare seg selv og det som ligger under det, ikke et navn som bare begynner likt", () => {
+    notRegistry(npmLock({
+      "node_modules/linked": { ...npmEntry("linked", "1.0.0"), bundleDependencies: ["e"] },
+      "node_modules/linked/node_modules/evil": { version: "1.0.0", inBundle: true, hasInstallScript: true }
+    }), "evil@1.0.0");
+  });
+
+  it("npm-lockfil: har en oppføring begge skrivemåtene av bundle-listen, gjelder «bundleDependencies»", () => {
+    notRegistry(npmLock({
+      "node_modules/linked": { ...npmEntry("linked", "1.0.0"), bundleDependencies: ["x"], bundledDependencies: ["evil"] },
+      "node_modules/linked/node_modules/evil": { version: "1.0.0", inBundle: true, hasInstallScript: true }
+    }), "evil@1.0.0");
+  });
+
+  it("npm-lockfil: en «inBundle»-merket løftet oppføring med egen «resolved» kontrolleres av både SBOM- og risikoporten", async () => {
+    const tree = (carrier, extra = {}) => npmLock({
+      "node_modules/known": npmEntry("known", "1.0.0"),
+      "node_modules/outer": { ...npmEntry("outer", "1.0.0"), bundleDependencies: ["carrier"] },
+      "node_modules/outer/node_modules/carrier": { version: "1.0.0", inBundle: true, ...carrier },
+      ...extra
+    });
+    const head = tree({ dependencies: { known: "1.0.0" } }, {
+      "node_modules/outer/node_modules/known": { version: "1.0.0", inBundle: true, hasInstallScript: true, resolved: npmEntry("evil", "1.0.0").resolved }
+    });
+    notRegistry(head, "known@1.0.0");
+    const npmOnly = (lock) => ({ lockfile: null, npmLockfiles: { "infra/job/package-lock.json": lock } });
+    const changes = newPackages(npmOnly(tree({})), npmOnly(head));
+    const offline = async () => ({ status: "unavailable", reason: "test" });
+    const report = await evaluateRisk({ ...changes, source: { packument: offline, advisories: offline }, now: new Date("2026-12-31T00:00:00Z") });
+    expect(codes(report.findings)).toEqual(["integrity_changed:known@1.0.0"]);
   });
 
   it("upinnet eller uavklarbart bilde gir funn (også i COPY --from)", () => {
