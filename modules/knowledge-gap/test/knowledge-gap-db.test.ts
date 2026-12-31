@@ -235,15 +235,22 @@ describe("WP-JX7a: signaler -> gap", () => {
   });
 
   it("sidegrensen meldes som avkortet, og sidemarkøren tåler like og tettliggende tidspunkter (mikrosekunder)", async () => {
-    const org = await freshOrg(db.admin);
     const second = new Date(NOW - HOUR).toISOString().slice(0, 19).replace("T", " ");
-    for (const [i, fraction] of [".000100", ".000100", ".000300", ".000700"].entries()) {
-      await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: `kq:page-${i}`, recordedText: `${second}${fraction}+00` });
-    }
+    const seeded = async (): Promise<Org> => {
+      const org = await freshOrg(db.admin);
+      for (const [i, fraction] of [".000100", ".000100", ".000300", ".000700"].entries()) {
+        await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: `kq:page-${i}`, recordedText: `${second}${fraction}+00` });
+      }
+      return org;
+    };
     const paged: SignalLimits = { events: 1, tool_failures: 10, task_failures: 10, sources: 10 };
-    expect(await detect(org, { limits: { ...paged, event_pages: 2 } })).toMatchObject({ facts: 2, inserted: 2, truncated: 1 });
-    expect(await detect(org, { now: NOW + MINUTE, limits: paged })).toMatchObject({ facts: 2, inserted: 2, truncated: 0 });
-    expect(await rows(db.admin, org.tenant)).toHaveLength(4);
+    // Én rad per side: de to like tidspunktene skilles av event_id, så ingen hoppes over.
+    const whole = await seeded();
+    expect(await detect(whole, { limits: paged })).toMatchObject({ facts: 4, inserted: 4, truncated: 0 });
+    const capped = await seeded();
+    expect(await detect(capped, { limits: { ...paged, event_pages: 2 } })).toMatchObject({ facts: 2, inserted: 2, truncated: 1 });
+    expect(await detect(capped, { now: NOW + MINUTE, limits: paged })).toMatchObject({ facts: 2, inserted: 2, truncated: 0 });
+    expect(await rows(db.admin, capped.tenant)).toHaveLength(4);
   });
 
   it("en pågående sletting holder deteksjonen til den er ferdig (slettevernet tas først)", async () => {
@@ -543,13 +550,12 @@ describe("WP-JX7a: sletting forplanter seg til kommende runder", () => {
     expect((await rows(db.admin, org.tenant)).map((r) => r["question_ref"])).toEqual(["kq:kept"]);
   });
 
-  it("flere fullførte slettinger: den siste gjelder, uansett rekkefølgen de ble skrevet i", async () => {
+  it("flere fullførte slettinger: den SENEST fullførte gjelder, også når en lang sletting startet før en kort", async () => {
     const org = await freshOrg(db.admin);
     await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:between", recordedAt: NOW - 5 * HOUR });
-    await completedErasure(db.admin, org.tenant, { type: "person", person: org.person }, NOW - 2 * HOUR);
-    await completedErasure(db.admin, org.tenant, { type: "person", person: org.person }, NOW - 10 * HOUR);
-    expect(await detect(org)).toMatchObject({ erased: 1, inserted: 0 });
-    await completedErasure(db.admin, org.tenant, { type: "memory_space", space: "personal" }, NOW - 6 * HOUR);
+    // Den lange startet tidligst og ble sist ferdig; den korte startet senere og ble ferdig før hendelsen.
+    await completedErasure(db.admin, org.tenant, { type: "person", person: org.person }, NOW - 2 * HOUR, NOW - 10 * HOUR);
+    await completedErasure(db.admin, org.tenant, { type: "person", person: org.person }, NOW - 330 * MINUTE, NOW - 6 * HOUR);
     expect(await detect(org)).toMatchObject({ erased: 1, inserted: 0 });
   });
 

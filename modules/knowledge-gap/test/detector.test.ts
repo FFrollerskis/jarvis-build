@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DataSensitivity } from "@jarvis/contracts";
 import { DEFAULT_THRESHOLDS, detectGaps, eventSourceDigest, knowledgeSourceSubjectDigest, scopeOfSpace, type DetectorContext, type GapFact } from "../src/detector.ts";
-import { signalErasedSince } from "../src/erasure-cutoffs.ts";
+import { readGapErasureCutoffs, signalErasedSince } from "../src/erasure-cutoffs.ts";
 import { GapCandidateSchema, type GapSpace } from "../src/types.ts";
 
 /**
@@ -339,6 +339,20 @@ describe("WP-JX7a detektor: determinisme", () => {
     expect(signalErasedSince(cutoffs, 4_000, "annen", "personal", "s")).toBe(true);
     expect(signalErasedSince(cutoffs, 4_000, "annen", "personal", "annen-økt")).toBe(false);
     expect(signalErasedSince({ tenantMs: 3_000, persons: {}, spaces: {}, sessions: {} }, 3_000, "annen", null, null)).toBe(true);
+  });
+
+  it("flere slettinger av samme omfang: den seneste gjelder, uansett radrekkefølgen fra databasen", async () => {
+    const rows = [
+      { scope_type: "person", person_id: "p", memory_space_id: null, session_id: null, at_ms: 2_000 },
+      { scope_type: "person", person_id: "p", memory_space_id: null, session_id: null, at_ms: 1_000 },
+      { scope_type: "tenant", person_id: null, memory_space_id: null, session_id: null, at_ms: 500 },
+      { scope_type: "tenant", person_id: null, memory_space_id: null, session_id: null, at_ms: 100 }
+    ];
+    for (const ordered of [rows, [...rows].reverse()]) {
+      const client = { query: async () => ({ rows: ordered }) } as unknown as Parameters<typeof readGapErasureCutoffs>[0];
+      const cutoffs = await readGapErasureCutoffs(client, "t");
+      expect([cutoffs.persons["p"], cutoffs.tenantMs]).toEqual([2_000, 500]);
+    }
   });
 
   it("en ugyldig tidsverdi eller signal-id droppes", () => {

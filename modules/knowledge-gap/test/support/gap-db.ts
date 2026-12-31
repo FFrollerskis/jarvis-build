@@ -226,10 +226,10 @@ export async function insertSyncedDocument(admin: pg.Pool, seed: { tenant: strin
   );
 }
 
-export async function completedErasure(admin: pg.Pool, tenant: string, scope: { type: "tenant" | "person" | "memory_space" | "conversation"; person?: string; space?: string; session?: string }, completedAt: number): Promise<void> {
+export async function completedErasure(admin: pg.Pool, tenant: string, scope: { type: "tenant" | "person" | "memory_space" | "conversation"; person?: string; space?: string; session?: string }, completedAt: number, startedAt = completedAt): Promise<void> {
   await admin.query(
-    `INSERT INTO erasure_requests (request_id, tenant_id, scope_type, scope_summary, status, started_at, completed_at) VALUES ($1, $2, $3, $4::jsonb, 'completed', $5, $5)`,
-    [`erase-${randomUUID()}`, tenant, scope.type, JSON.stringify({ ...(scope.person ? { person_id: scope.person } : {}), ...(scope.space ? { memory_space_id: scope.space } : {}), ...(scope.session ? { session_id: scope.session } : {}) }), at(completedAt)]
+    `INSERT INTO erasure_requests (request_id, tenant_id, scope_type, scope_summary, status, started_at, completed_at) VALUES ($1, $2, $3, $4::jsonb, 'completed', $5, $6)`,
+    [`erase-${randomUUID()}`, tenant, scope.type, JSON.stringify({ ...(scope.person ? { person_id: scope.person } : {}), ...(scope.space ? { memory_space_id: scope.space } : {}), ...(scope.session ? { session_id: scope.session } : {}) }), at(startedAt), at(completedAt)]
   );
 }
 
