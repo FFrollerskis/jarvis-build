@@ -73,7 +73,9 @@ export const FORBIDDEN_MODEL_TOOL_IDS: ReadonlyArray<string> = [
   "growth_youtube",
   "growth_tiktok",
   // WP-G1 (UA-7, D-463): utgående kommunikasjon (send/rediger/slett/reager, konto-allowlist, avmelding) - aldri på en modellflate. Modellen kan foreslå og utkaste; utsendelse går via eierens rute.
-  "comms"
+  "comms",
+  // WP-EV4: eval-laboratoriet - innholdet (oppgaver, svar, dommer) går aldri inn i en modellkontekst, og en modell kan aldri merke eller dømme seg selv.
+  "eval_lab"
 ];
 
 /** Handlingsnavn som indikerer skriving/sletting/sending/betaling/merge/kontroll. */

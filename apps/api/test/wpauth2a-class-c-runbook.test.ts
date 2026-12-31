@@ -148,12 +148,12 @@ describe("AUTH2B-runbooken (§8): før/etter-tabellen for alle tidligere utsatte
   }
   const legend = new Map<string, string>([...AUTH2B_RUNBOOK.matchAll(/\*\*([A-Z]{1,2})\*\* `([A-Za-z0-9_./-]+\.test\.ts)`/g)].map((m) => [m[1]!, m[2]!]));
 
-  it("tabellen har 70 rader (66 utsatte på main + drive.untrash + de tre autonomi-handlingene fra WP-AUTONOMY1), uten duplikater, og alle står i manifestet", () => {
+  it("tabellen har 71 rader (66 utsatte på main + drive.untrash + eval_lab.set_budget + de tre autonomi-handlingene fra WP-AUTONOMY1), uten duplikater, og alle står i manifestet", () => {
     const keys = beforeRows.map((r) => r.key);
     expect(new Set(keys).size, "duplikate rader").toBe(keys.length);
-    expect(beforeRows).toHaveLength(70);
+    expect(beforeRows).toHaveLength(71);
     expect(beforeRows.filter((r) => r.before !== "ny handling")).toHaveLength(66);
-    expect(beforeRows.filter((r) => r.before === "ny handling").map((r) => r.key).sort()).toEqual(["drive.untrash", "executive.restore_autonomy_binding", "executive.set_autonomy_binding", "situations.restore_autonomy_policy"]);
+    expect(beforeRows.filter((r) => r.before === "ny handling").map((r) => r.key).sort()).toEqual(["drive.untrash", "eval_lab.set_budget", "executive.restore_autonomy_binding", "executive.set_autonomy_binding", "situations.restore_autonomy_policy"]);
     for (const row of beforeRows) expect(CLASS_C_COVERAGE[row.key], `${row.key}: står ikke i manifestet`).toBeDefined();
   });
 
