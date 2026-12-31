@@ -1,0 +1,172 @@
+import type pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { PgWorkerRegistry } from "@jarvis/core";
+import { shapeSloReportForCloud, type Observation, type ObservationReader, type SloReport, type SloResult } from "@jarvis/executive";
+import { PgOutcomeLedgerReader } from "@jarvis/outcome-ledger";
+import type { ExtendedSloPorts } from "../src/slo-extended-source.ts";
+import { buildSloReaders, createSloReportProvider } from "../src/slo-source.ts";
+import { EXPECTED_CORRUPTED, EXPECTED_STALE_SOURCES, NOW, seedAllSources, startSloDb, T, type SloDb } from "./support/wpev2-seed.ts";
+
+/**
+ * WP-EV2 (flagg PÅ) mot ekte Postgres (RLS som jarvis_app) med den ekte hjerteslag-lesingen og utfallslager-leseporten. Testdataene har rader hos annen tenant, i `health`/`guest`, utenfor vinduene, i åpne blindsammenligninger
+ * og erstattede observasjoner: ingen av dem skal telle.
+ */
+const EMPTY_TENANT = "ev2x-tenant-empty";
+
+let db: SloDb;
+beforeAll(async () => {
+  db = await startSloDb("jarvis_ev2x_on");
+  await db.admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${EMPTY_TENANT}','Tom','person')`);
+  await seedAllSources(db.admin);
+}, 240_000);
+afterAll(async () => {
+  await db?.stop();
+}, 120_000);
+
+const ports = (pool: pg.Pool = db.app) => ({ workers: new PgWorkerRegistry(pool), outcomes: new PgOutcomeLedgerReader(pool) });
+const report = (tenant = T, extended: ExtendedSloPorts = ports()) => createSloReportProvider(db.app, tenant, { now: () => NOW, extended })();
+const slo = (r: SloReport, id: string): SloResult => r.slos.find((s) => s.id === id)!;
+const check = (r: SloReport, kind: string) => r.data_quality?.checks.find((c) => c.kind === kind);
+/** Selvmodell-leserne gir én observasjon per område. */
+const observe = async (readers: Record<string, ObservationReader>, id: string): Promise<Observation> => (await readers[id]!()) as Observation;
+
+describe("WP-EV2: de nye tjenestemålene", () => {
+  it("hjerteslag: svakeste forventede rolle med 248 av 288 bøtter er et brudd", async () => {
+    const s = slo(await report(), "worker_availability");
+    expect(s).toMatchObject({ status: "BREACH", subject: "worker", samples: 288, source: "worker_measurements (hjerteslag)" });
+    expect(s.value).toBeCloseTo(248 / 288, 5);
+    expect(s.detail).toMatch(/^worker: 86,1 %|^worker: 86\.1 %/);
+  });
+
+  it("integrasjoner: svakeste verktøy med nok kall, og en visning uten finansverktøy for skyen", async () => {
+    const s = slo(await report(), "integration_success");
+    expect(s).toMatchObject({ status: "BREACH", subject: "finance_stripe", samples: 6 });
+    expect(s.value).toBeCloseTo(1 / 6, 5);
+    expect(s.cloud_view).toMatchObject({ status: "BREACH", subject: "test_beta", samples: 6, value: 0.5 });
+  });
+
+  it("minne-uttrekk: 9 av 12 siste døgn er et brudd; den andre tenantens 50 feil teller ikke", async () => {
+    expect(slo(await report(), "memory_extract_success")).toMatchObject({ status: "BREACH", samples: 12, value: 0.75 });
+  });
+
+  it("de seks grunnmålene er med, i samme rekkefølge, foran de tre nye", async () => {
+    expect((await report()).slos.map((s) => s.id)).toEqual(["chat_success", "chat_ttft_p95", "chat_latency_p95", "background_success", "tools_success", "jobs_success", "worker_availability", "integration_success", "memory_extract_success"]);
+  });
+
+  it("uten data er alle de nye målene UNKNOWN, ingen synk-tilstand er UKJENT (aldri 0) og baselines for lite data", async () => {
+    const r = await report(EMPTY_TENANT);
+    for (const id of ["worker_availability", "integration_success", "memory_extract_success"]) expect(slo(r, id).status, id).toBe("UNKNOWN");
+    expect(r.drift?.findings).toEqual([]);
+    expect(r.drift?.insufficient).toEqual(["eval:score", "jobs", "model:BACKGROUND", "model:CHAT", "outcome:cost", "tools", "user:corrections"]);
+    expect(r.drift?.series_total).toBe(7);
+    expect(check(r, "corrupted")?.count).toBe(0);
+    expect(check(r, "stale_integration")).toMatchObject({ count: null, deferred: "ingen synk-tilstand registrert" });
+    const readers = buildSloReaders(() => Promise.resolve(r));
+    expect((await observe(readers, "drift")).status).toBe("UNKNOWN");
+    expect((await observe(readers, "slo")).status).toBe("UNKNOWN");
+  });
+
+  it("uten hjerteslag- og utfallsporten er det ærlig UKJENT med årsak", async () => {
+    const r = await report(T, {});
+    expect(slo(r, "worker_availability")).toMatchObject({ status: "UNKNOWN", samples: 0 });
+    expect(slo(r, "worker_availability").detail).toContain("JARVIS_WORKER_REGISTRY");
+    expect(r.drift?.insufficient).toContain("outcome:cost");
+    expect(r.drift?.findings.map((f) => f.metric)).not.toContain("cost_per_outcome_ore");
+    expect(r.not_measured.join(" ")).toContain("JARVIS_EV_OUTCOME_LEDGER");
+  });
+
+  it("en kilde som svikter gir UNKNOWN og ærlig tekst, aldri en feil fra rapporten", async () => {
+    const boom = { read: async () => { throw new Error("boom"); }, successTaskIds: async () => { throw new Error("boom"); } };
+    const r = await report(T, { workers: boom, outcomes: boom });
+    expect(slo(r, "worker_availability")).toMatchObject({ status: "UNKNOWN" });
+    expect(slo(r, "worker_availability").detail).toContain("måling feilet");
+    expect(r.not_measured.join(" ")).toContain("utfallene kunne ikke leses");
+    expect(r.drift?.insufficient).toContain("outcome:cost");
+  });
+
+  it("en database som nekter verktøytabellen gir UNKNOWN for verktøymålene (også i sky-visningen), resten virker", async () => {
+    const failing = {
+      query: db.app.query.bind(db.app),
+      connect: async () => {
+        const client = await db.app.connect();
+        const original = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+        return Object.assign(Object.create(client) as pg.PoolClient, {
+          query: (...args: unknown[]) => (typeof args[0] === "string" && args[0].includes("tool_executions") ? Promise.reject(new Error("tool table denied")) : original(...args)),
+          release: client.release.bind(client)
+        });
+      }
+    } as unknown as pg.Pool;
+    const r = await createSloReportProvider(failing, T, { now: () => NOW, extended: ports() })();
+    expect(slo(r, "integration_success")).toMatchObject({ status: "UNKNOWN", value: null, cloud_view: { status: "UNKNOWN", detail: "måling feilet" } });
+    expect(slo(r, "memory_extract_success").status).toBe("BREACH");
+  });
+});
+
+describe("WP-EV2: baselines", () => {
+  it("eval-score faller fra 90 % til 60 % i samme suite og modell; åpne sammenligninger, delvise, andre modeller og annen tenant teller ikke", async () => {
+    const f = (await report()).drift?.findings.filter((x) => x.metric === "eval_score") ?? [];
+    expect(f).toHaveLength(1);
+    expect(f[0]).toMatchObject({ series: "eval:score", subject: "chat-basics", baseline_samples: 25, recent_samples: 12 });
+    expect(f[0]?.baseline).toBeCloseTo(0.9, 5);
+    expect(f[0]?.recent).toBeCloseTo(0.6, 5);
+    expect(f[0]?.detail).toContain("testprovider/testmodel");
+  });
+
+  it("kostnad per vellykket utfall går fra 1000 til 3000 øre i business; FAILED, erstattede og annen tenant teller ikke, og utfall uten kostnad telles", async () => {
+    const r = await report();
+    const f = r.drift?.findings.filter((x) => x.metric === "cost_per_outcome_ore") ?? [];
+    expect(f).toEqual([expect.objectContaining({ subject: "business", baseline: 1000, recent: 3000, change: 2, baseline_samples: 12, recent_samples: 6 })]);
+    expect(r.not_measured).toContain("Kost per vellykket utfall: 2 vellykkede utfall uten kostnadsføring er holdt utenfor");
+    expect(r.not_measured).toContain("Eval-score: 2 til manuell vurdering og 1 feil er holdt utenfor scoren");
+  });
+
+  it("brukerkorrigeringer er alltid for lite data og UKJENT, aldri 0 eller OK", async () => {
+    const r = await report();
+    expect(r.drift?.insufficient).toContain("user:corrections");
+    expect(r.not_measured.find((l) => l.startsWith("Brukerkorrigeringsrate"))).toContain("UKJENT");
+    expect(r.slos.map((s) => s.id).join(" ")).not.toContain("correction");
+    expect(r.summary_no).toContain("Brukerkorrigeringsrate: UKJENT");
+  });
+});
+
+describe("WP-EV2: datakvalitet", () => {
+  it(`teller ${EXPECTED_CORRUPTED} korrupte rader og ${EXPECTED_STALE_SOURCES} foreldede kilder (kun tall), aldri health/guest eller annen tenant`, async () => {
+    const r = await report();
+    expect(check(r, "corrupted")?.count).toBe(EXPECTED_CORRUPTED);
+    expect(check(r, "stale_integration")?.count).toBe(EXPECTED_STALE_SOURCES);
+    expect(check(r, "expired_but_active")?.count).toBe(1);
+    expect(check(r, "stale_quarantine")?.count).toBe(1);
+    const text = JSON.stringify(r);
+    expect(text.match(/tekst (c|ok|no)-|s\.(c|ok|no)-|linje en|apostrof|æøå|stale-watermark|stale-full|health-stale/)).toBeNull();
+  });
+
+  it("selvmodellen sier hva som er funnet og hva den bygger på", async () => {
+    const provider = createSloReportProvider(db.app, T, { now: () => NOW, extended: ports() });
+    const readers = buildSloReaders(provider);
+    const dq = await observe(readers, "data_quality");
+    expect(dq).toMatchObject({ status: "DEGRADED", source: "memory_items og knowledge_sync_state (dataskvalitet)" });
+    expect(dq.detail).toContain(`${EXPECTED_CORRUPTED} korrupte data`);
+    expect(dq.detail).toContain(`${EXPECTED_STALE_SOURCES} foreldede integrasjonsdata`);
+    expect((await observe(readers, "slo")).source).toContain("worker_measurements");
+    const drift = await observe(readers, "drift");
+    expect(drift.status).toBe("DEGRADED");
+    expect(drift.detail).toContain("eval:score");
+    expect(drift.detail).toContain("outcome:cost");
+  });
+});
+
+describe("WP-EV2: skyformet rapport", () => {
+  it("har ingen kostnad, ingen finansverktøy, ingen suite-navn og ingen kostlinjer; eierens rapport har dem", async () => {
+    const full = await report();
+    // Beløp står alltid som «<tall> øre» (ordet «fullføres» inneholder også «øre»).
+    expect(JSON.stringify(full)).toMatch(/\d øre/);
+    expect(JSON.stringify(full)).toContain("finance_stripe");
+    const cloud = shapeSloReportForCloud(full);
+    const text = JSON.stringify(cloud);
+    expect(text.match(/\d øre|finance_stripe|stripe|chat-basics|testprovider|cost_per|Kost per|cloud_view|cloud_detail/)).toBeNull();
+    expect(cloud.finance_withheld).toBe(true);
+    expect(cloud.drift?.findings.map((f) => f.metric)).toEqual(["success_rate", "eval_score"]);
+    expect(slo(cloud, "integration_success")).toMatchObject({ status: "BREACH", subject: "test_beta", value: 0.5 });
+    expect(cloud.summary_no).toContain("test_beta");
+  });
+});

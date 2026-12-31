@@ -161,8 +161,8 @@ const BELL = String.fromCodePoint(7);
 const C1 = String.fromCodePoint(0x92);
 
 /**
- * Ni korrupte rader som SKAL telle (tom content, blankt emne, U+FFFD, C0-kontrolltegn, C1-kontrolltegn, valid_to < valid_from, confidence 1.5 / NaN, ett karanteneforslag), pluss rader som IKKE skal telle
- * (linjeskift/tab/CR, æøå, confidence 0 og 1, erstattet rad, health, guest, annen tenant). `confidence -0.1` sjekkes av en egen rad (10 totalt).
+ * Ti korrupte rader som SKAL telle (tom content, blankt emne, U+FFFD, C0-kontrolltegn, C1-kontrolltegn, valid_to < valid_from, confidence 1.5 / -0.1 / NaN, ett karanteneforslag), pluss rader som IKKE skal telle
+ * (linjeskift/tab/CR, æøå, confidence 0 og 1, erstattet rad, health, guest, annen tenant).
  */
 export const EXPECTED_CORRUPTED = 10;
 async function seedMemory(c: pg.ClientBase): Promise<void> {
@@ -216,13 +216,13 @@ async function seedSync(c: pg.ClientBase): Promise<void> {
 const hex32 = (n: number): string => n.toString(16).padStart(32, "0");
 export const runId = (n: number): string => `evr_${hex32(n)}`;
 
-export async function insertEvalRun(c: pg.ClientBase, row: { n: number; tenant?: string; space?: string; suite: string; status?: string; finished: string; scores: ReadonlyArray<number | "needs_human" | "error" | "skipped"> }): Promise<void> {
+export async function insertEvalRun(c: pg.ClientBase, row: { n: number; tenant?: string; space?: string; suite: string; status?: string; finished: string; model?: string; digest?: string; scores: ReadonlyArray<number | "needs_human" | "error" | "skipped"> }): Promise<void> {
   const tenant = row.tenant ?? T;
   const space = row.space ?? "business";
   await c.query(
     `INSERT INTO eval_runs (tenant_id, memory_space_id, run_id, request_id, suite_id, suite_version, suite_digest, subject_kind, provider, model, locality, paid, max_tokens, members, status, actor_person_id, session_id, source, created_at, updated_at)
-     VALUES ($1,$2,$3,$4,$5,1,$6,'model','testprovider','testmodel','local',false,256,'[]'::jsonb,$7,$8,'session-1','owner_tool',$9,$9)`,
-    [tenant, space, runId(row.n), `request-${row.n}-x`, row.suite, "b".repeat(64), row.status ?? "completed", PERSON, row.finished]
+     VALUES ($1,$2,$3,$4,$5,1,$6,'model','testprovider',$7,'local',false,256,'[]'::jsonb,$8,$9,'session-1','owner_tool',$10,$10)`,
+    [tenant, space, runId(row.n), `request-${row.n}-x`, row.suite, row.digest ?? "b".repeat(64), row.model ?? "testmodel", row.status ?? "completed", PERSON, row.finished]
   );
   for (const [i, s] of row.scores.entries()) {
     const status = typeof s === "string" ? s : s >= 0.5 ? "pass" : "fail";
@@ -258,6 +258,9 @@ async function seedEval(c: pg.ClientBase): Promise<void> {
   await insertEvalRun(c, { n: 7, tenant: T2, suite: "chat-basics", finished: ago(DAY), scores: repeat(0.0, 30) });
   await insertEvalRun(c, { n: 8, suite: "tiny", finished: ago(2 * DAY), scores: repeat(0.1, 3) });
   await insertEvalRun(c, { n: 9, suite: "tiny", finished: ago(12 * DAY), scores: repeat(0.9, 3) });
+  // En annen modell og et endret suite-innhold har ingen sammenliknbar basis: de drar aldri ned snittet til grunnlaget.
+  await insertEvalRun(c, { n: 10, suite: "chat-basics", model: "othermodel", finished: ago(2 * DAY), scores: repeat(0.0, 20) });
+  await insertEvalRun(c, { n: 11, suite: "chat-basics", digest: "d".repeat(64), finished: ago(2 * DAY), scores: repeat(0.0, 20) });
   await insertEvalComparison(c, { n: 1, current: 5, candidate: 4, judged: false });
   await insertEvalComparison(c, { n: 2, current: 2, candidate: 3, judged: true });
 }

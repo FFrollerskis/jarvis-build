@@ -363,6 +363,19 @@ export async function latestObservations(client: pg.PoolClient, scope: LedgerSco
   return rows.map(observationFrom);
 }
 
+/** WP-EV2: oppgavene med en gjeldende (ikke erstattet) SUCCESS-observasjon registrert i `[from, to)`. Kun task-id-er. */
+export async function successTaskIds(client: pg.PoolClient, scope: LedgerScope, from: Date, to: Date, limit: number): Promise<string[]> {
+  const rows = await seen(
+    client,
+    `SELECT DISTINCT o.task_id FROM outcome_ledger_observations o
+      WHERE o.tenant_id = $1 AND o.memory_space_id = $2 AND o.outcome_state = 'SUCCESS' AND o.recorded_at >= $3 AND o.recorded_at < $4
+        AND NOT EXISTS (SELECT 1 FROM outcome_ledger_observations s WHERE s.tenant_id = o.tenant_id AND s.memory_space_id = o.memory_space_id AND s.supersedes = o.id)
+      ORDER BY o.task_id LIMIT $5`,
+    [scope.tenant_id, scope.memory_space_id, from, to, limit]
+  );
+  return rows.map((r) => r["task_id"] as string);
+}
+
 /** DB-klokka som tekst (mikrosekunder, UTC). */
 export async function dbNow(client: pg.PoolClient): Promise<string> {
   const rows = await seen(client, `SELECT ${TS("clock_timestamp()")} AS at`, []);

@@ -341,7 +341,11 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   });
   await ownerControls.restore();
   // EV-2 (D-417): SLO/drift/dataskvalitet fra eksisterende observerbarhet (cost_events, tool_executions, tasks, memory_items) - ingen parallell telemetri.
-  const sloReports = createSloReportProvider(pool, owner.tenant_id);
+  // WP-EV2: flere tjenestemål, baselines (eval-score, kost per vellykket utfall) og datakvalitetstellinger KUN med `JARVIS_EV_SLO_EXTENDED=on` (eksakt, lest én gang her). AV (standard) er rapporten uendret. Hjerteslag og vellykkede utfall leses bare når sine egne flagg er på.
+  const { successTasks } = outcomeLedger;
+  const sloReports = createSloReportProvider(pool, owner.tenant_id, process.env["JARVIS_EV_SLO_EXTENDED"] === "on"
+    ? { extended: { ...(workerRegistryConfig === null ? {} : { workers: new PgWorkerRegistry(pool) }), ...(successTasks === undefined ? {} : { outcomes: successTasks }) } }
+    : {});
   Object.assign(selfModelReaders, buildSloReaders(sloReports));
   // WP-B (D-452): evolusjonsportene (EV-0…EV-23) i OBSERVASJONSMODUS - kun lesing av eksisterende observerbarhet, `acts: false`. Selvendring er fortsatt frosset (D-397).
   // EV-3: radaren er INERT uten `JARVIS_RADAR_SOURCES` (ingen nettverkskall). Kildene velges av eieren; innholdet går gjennom sikkerhetssonen og vises aldri (kun status og tall). Lagres bare med `JARVIS_EV_RADAR_PERSIST=on` (WP-EV3).

@@ -6,6 +6,7 @@ import {
   composeSloReport, computeDataQuality, computeDrift, evaluateAllSlos,
   type DataQualityCounts, type Observation, type ObservationReader, type SeriesId, type SeriesWindow, type SloReport, type SloSource
 } from "@jarvis/executive";
+import { createExtendedSloComposer, type ExtendedSloPorts } from "./slo-extended-source.ts";
 
 /**
  * EV-2 (D-417): datakilden for SLO/drift/dataskvalitet. Leser KUN eksisterende observerbarhet (`cost_events`, `tool_executions`, `tasks`,
@@ -71,22 +72,27 @@ export function createDataQualityCounts(pool: Pool, tenantId: string): DataQuali
   };
 }
 
-/** Rapport-leverandør med kort cache (selvdiagnose + verktøy + hurtigbane skal ikke gi N dyre aggregeringer). Feilende deler blir UNKNOWN, aldri en feil. */
+/**
+ * Rapport-leverandør med kort cache (selvdiagnose + verktøy + hurtigbane skal ikke gi N dyre aggregeringer). Feilende deler blir UNKNOWN, aldri en feil.
+ * `extended` (WP-EV2, `JARVIS_EV_SLO_EXTENDED=on`): flere tjenestemål, baselines og datakvalitetstellinger (se `slo-extended-source.ts`); utelatt er rapporten nøyaktig som før.
+ */
 export function createSloReportProvider(
   pool: Pool,
   tenantId: string,
-  options: { now?: () => Date; ttlMs?: number } = {}
+  options: { now?: () => Date; ttlMs?: number; extended?: ExtendedSloPorts } = {}
 ): () => Promise<SloReport> {
   const now = options.now ?? (() => new Date());
   const ttl = options.ttlMs ?? 30_000;
   const source = createSloSource(pool, tenantId);
   const counts = createDataQualityCounts(pool, tenantId);
+  const extended = options.extended === undefined ? undefined : createExtendedSloComposer({ pool: pool as pg.Pool, tenantId, source, counts, spaces: QUALITY_SPACES, ports: options.extended });
   let cached: { at: number; report: Promise<SloReport> } | undefined;
   return () => {
     const t = now().getTime();
     if (cached && t - cached.at < ttl) return cached.report;
     const report = (async () => {
       const at = now();
+      if (extended) return extended(at);
       const [slos, drift, data_quality] = await Promise.all([
         evaluateAllSlos(source, at),
         computeDrift(source, at).catch(() => null),
@@ -100,7 +106,7 @@ export function createSloReportProvider(
   };
 }
 
-/** Selvmodell-lesere (EV-1) for områdene EV-2 leverer: `slo`, `drift`, `data_quality`. Ukjent er UNKNOWN - aldri «frisk». */
+/** Selvmodell-lesere (EV-1) for områdene EV-2 leverer: `slo`, `drift`, `data_quality`. Ukjent er UNKNOWN - aldri «frisk». Teksten følger rapporten: de utvidede kildene (WP-EV2) nevnes bare når de er med. */
 export function buildSloReaders(report: () => Promise<SloReport>): Record<string, ObservationReader> {
   return {
     async slo(): Promise<Observation> {
@@ -108,29 +114,32 @@ export function buildSloReaders(report: () => Promise<SloReport>): Record<string
       const breaches = r.slos.filter((s) => s.status === "BREACH");
       const ok = r.slos.filter((s) => s.status === "OK");
       const data = { breached: breaches.length, ok: ok.length, unknown: r.slos.length - breaches.length - ok.length };
-      const base = { source: "cost_events/tool_executions/tasks (SLO-katalog, forslag)", observed_at: r.as_of, data };
+      const workers = r.slos.some((s) => s.id === "worker_availability") ? "/worker_measurements" : "";
+      const base = { source: `cost_events/tool_executions/tasks${workers} (SLO-katalog, forslag)`, observed_at: r.as_of, data };
       if (breaches.length > 0) return { ...base, status: "DEGRADED", detail: `${breaches.length} tjenestemål brutt: ${breaches.map((s) => `${s.label} - ${s.detail}`).join(" | ")}` };
       if (ok.length === 0) return { status: "UNKNOWN", source: base.source, observed_at: null, detail: "For få målinger til å vurdere noen tjenestemål (SLO).", data };
       return { ...base, status: "OK", detail: `${ok.length} av ${r.slos.length} tjenestemål er innfridd; ${data.unknown} har for lite data.` };
     },
     async drift(): Promise<Observation> {
       const r = await report();
-      const source = "cost_events/tool_executions/tasks (siste døgn mot uken før)";
+      const source = r.drift?.series_total === undefined ? "cost_events/tool_executions/tasks (siste døgn mot uken før)" : "cost_events/tool_executions/tasks/eval_results/utfall (siste periode mot forrige)";
       if (!r.drift) return { status: "UNKNOWN", source, observed_at: null, detail: "Forverring (drift) kunne ikke måles." };
       if (r.drift.findings.length > 0) {
         return { status: "DEGRADED", source, observed_at: r.as_of, detail: `Gradvis forverring: ${r.drift.findings.map((f) => `${f.series}: ${f.detail}`).join(" | ")}`, data: { findings: r.drift.findings.length } };
       }
-      if (r.drift.insufficient.length >= 4) return { status: "UNKNOWN", source, observed_at: null, detail: "For lite data (baseline) til å vurdere forverring." };
+      if (r.drift.insufficient.length >= (r.drift.series_total ?? 4)) return { status: "UNKNOWN", source, observed_at: null, detail: "For lite data (baseline) til å vurdere forverring." };
       return { status: "OK", source, observed_at: r.as_of, detail: r.drift.insufficient.length > 0 ? `Ingen forverring funnet; for lite data for: ${r.drift.insufficient.join(", ")}.` : "Ingen gradvis forverring funnet." };
     },
     async data_quality(): Promise<Observation> {
       const r = await report();
-      const source = "memory_items (dataskvalitet)";
       const dq = r.data_quality;
+      const source = dq?.checks.some((c) => c.kind === "stale_integration") ? "memory_items og knowledge_sync_state (dataskvalitet)" : "memory_items (dataskvalitet)";
       if (!dq || dq.checks.every((c) => c.count === null)) return { status: "UNKNOWN", source, observed_at: null, detail: "Dataskvalitet kunne ikke måles." };
       const bad = dq.checks.filter((c) => (c.count ?? 0) > 0);
       if (bad.length > 0) return { status: "DEGRADED", source, observed_at: dq.observed_at, detail: `Dataskvalitet: ${bad.map((c) => `${c.count} ${c.label}`).join(", ")}.` };
-      return { status: "OK", source, observed_at: dq.observed_at, detail: "Ingen funn i det som er målt (korrupte data er ikke målt ennå)." };
+      if (dq.checks.some((c) => c.kind === "corrupted" && c.count === null)) return { status: "OK", source, observed_at: dq.observed_at, detail: "Ingen funn i det som er målt (korrupte data er ikke målt ennå)." };
+      const unmeasured = dq.checks.filter((c) => c.count === null).map((c) => c.label);
+      return { status: "OK", source, observed_at: dq.observed_at, detail: `Ingen funn i det som er målt.${unmeasured.length > 0 ? ` Ikke målt: ${unmeasured.join(", ")}.` : ""}` };
     }
   };
 }

@@ -105,9 +105,11 @@ export interface EvalWindow {
   errors: number;
 }
 
+/** Ett sammenliknbart grunnlag: samme rom, suite (samme innhold) og modell. */
 export interface EvalSuiteWindows {
   space: string;
   suite_id: string;
+  model?: string;
   baseline: EvalWindow;
   recent: EvalWindow;
 }
@@ -119,11 +121,11 @@ export interface BaselineDrift {
   sufficient: boolean;
 }
 
-/** Fall i eval-score per suite (per minnerom), siste `eval_recent_days` mot de `eval_baseline_days` før. */
+/** Fall i eval-score per sammenliknbart grunnlag, siste `eval_recent_days` mot de `eval_baseline_days` før. */
 export function detectEvalDrift(suites: readonly EvalSuiteWindows[]): BaselineDrift {
   const findings: DriftFinding[] = [];
   let sufficient = false;
-  for (const s of [...suites].sort((a, b) => byText(a.space, b.space) || byText(a.suite_id, b.suite_id))) {
+  for (const s of [...suites].sort((a, b) => byText(a.space, b.space) || byText(a.suite_id, b.suite_id) || byText(a.model ?? "", b.model ?? ""))) {
     if (s.recent.scored < X.eval_min_recent_scored || s.baseline.scored < X.eval_min_baseline_scored) continue;
     sufficient = true;
     const before = s.baseline.score_sum / s.baseline.scored;
@@ -132,7 +134,7 @@ export function detectEvalDrift(suites: readonly EvalSuiteWindows[]): BaselineDr
     findings.push({
       series: "eval:score", metric: "eval_score", baseline: before, recent: after, change: before - after, baseline_samples: s.baseline.scored, recent_samples: s.recent.scored,
       source: "eval_runs/eval_results (lukkede kjøringer)", subject: s.suite_id,
-      detail: `Eval-suite ${s.suite_id} (${s.space}): score falt fra ${pct(before)} til ${pct(after)} (siste ${X.eval_recent_days} døgn mot de ${X.eval_baseline_days} før).`,
+      detail: `Eval-suite ${s.suite_id} (${s.space}${s.model === undefined ? "" : `, ${s.model}`}): score falt fra ${pct(before)} til ${pct(after)} (siste ${X.eval_recent_days} døgn mot de ${X.eval_baseline_days} før).`,
       cloud_detail: `En eval-suite: eval-score falt fra ${pct(before)} til ${pct(after)}.`
     });
   }
