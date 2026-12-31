@@ -476,6 +476,13 @@ describe("WP-JX7a: kunnskapskilder gjennom livsløpet", () => {
     expect(await detect(org, { now: NOW + MINUTE })).toMatchObject({ inserted: 1 });
   });
 
+  it("en kilde som aldri er listet ferdig meldes ikke foreldet (markør eller sjekkpunkt er ikke nok)", async () => {
+    const org = await freshOrg(db.admin);
+    await insertSyncState(db.admin, { tenant: org.tenant, instance: "/synthetic/first-run", kind: "listing_cursor", watermarkAt: NOW - 20 * DAY });
+    await insertSyncState(db.admin, { tenant: org.tenant, instance: "/synthetic/checkpoint", kind: "ingest_checkpoint", watermarkAt: NOW - 20 * DAY });
+    expect(await detect(org)).toMatchObject({ facts: 0, inserted: 0 });
+  });
+
   it("et avkortet tilstandssett lukker ingenting (ukjent er ikke friskt)", async () => {
     const org = await freshOrg(db.admin);
     for (const instance of ["/synthetic/a", "/synthetic/b"]) await insertSyncState(db.admin, { tenant: org.tenant, instance, watermarkAt: NOW - 20 * DAY });
