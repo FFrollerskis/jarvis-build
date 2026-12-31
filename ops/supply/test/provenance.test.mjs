@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { baseFiles, commitAll, gitRepo, write } from "../../evolution/test/supply-fixtures.mjs";
-import { pae, verifyLedger } from "../provenance.ts";
+import { buildStatement, pae, sealStatement, verifyLedger } from "../provenance.ts";
 
 /** WP-EV7: lokal, deterministisk proveniens (in-toto/SLSA-form i en DSSE-konvolutt) i en hash-kjedet ledger. Nøkler lages her, aldri i repoet. */
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -264,6 +264,17 @@ describe("record nekter det som gir verdiløs proveniens eller lekker en nøkkel
 describe("verifyLedger (ren funksjon)", () => {
   it("en tom ledger er et funn, aldri grønt", () => {
     expect(verifyLedger("", {}).map((f) => f.code)).toEqual(["ledger_empty"]);
+  });
+
+  it("plassen i det signerte utsagnet må stemme med kjeden, både løpenummeret og forrige", () => {
+    const tree = { commit: "c".repeat(40), dirty: false, sbom: "{}", materials: [] };
+    const first = "0".repeat(64);
+    for (const position of [{ seq: 7, prev: first }, { seq: 1, prev: "f".repeat(64) }, { seq: 1, prev: first }]) {
+      const envelope = sealStatement(buildStatement({ tree, subjects: [], startedOn: "2026-01-01T00:00:00.000Z", position }), readFileSync(join(keys, "a.key"), "utf8"));
+      const entry = { seq: 1, prev: first, envelope };
+      const found = verifyLedger(`${JSON.stringify({ ...entry, hash: sha256(canonical(entry)) })}\n`, { publicKeyPem: readFileSync(join(keys, "a.pub"), "utf8") }).map((f) => f.code);
+      expect(found, JSON.stringify(position)).toEqual(position.seq === 1 && position.prev === first ? [] : ["payload_position:1"]);
+    }
   });
 
   it("en riktig kjedet oppføring som ikke er et proveniensutsagn er et funn", () => {

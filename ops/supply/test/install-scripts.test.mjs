@@ -222,6 +222,17 @@ describe("install-scripts: en ikke-valgfri pakke for en annen plattform installe
     });
   });
 
+  it.each([
+    ["en annen mappe enn pakkenavnet", "node_modules/.pnpm/native-thing@1.0.0/node_modules/other-folder"],
+    ["en mappe der versjonen bare er et prefiks (uten skilletegnet `_`)", "node_modules/.pnpm/native-thing@1.0.0-beta.1/node_modules/native-thing"]
+  ])("et manifest i %s tilskrives ikke pakken", (_label, at) => {
+    withTree({ files: { [`${at}/package.json`]: { name: "native-thing", version: "1.0.0", scripts: { postinstall: "x" } } } }, (dir) => {
+      const r = check(dir);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(`manifest_mismatch:${at}`);
+    });
+  });
+
   it("en ny versjon (via alias) som oppgir den listede versjonen gir funn", () => {
     const lockfile = lock({
       extra: ["      native-next:", "        specifier: npm:native-thing@1.0.1", "        version: native-thing@1.0.1"],
@@ -342,6 +353,13 @@ describe("gjennom avhengighetsporten: listen kan ikke åpne for en ny pakke i sa
     expect(r.code).toBe(0);
     expect(r.json).toMatchObject({ exit_code: 0, change_class: "E2" });
     expect(r.json.findings.map((f) => [f.code, f.severity])).toEqual([["install_allowlist_changed:config/ci/install-scripts.json", "info"]]);
+  });
+
+  it("en ny krok på en godkjent pakke basen alt har, krever eieren", () => {
+    const base = { [DEFAULT_ALLOWLIST]: allow(entry("zod", ["postinstall"], "3.25.76")) };
+    const r = gate({ [DEFAULT_ALLOWLIST]: allow(entry("zod", ["install", "postinstall"], "3.25.76")) }, { base });
+    expect(r.code).toBe(1);
+    expect(r.json.findings.map((f) => f.code)).toContain("install_allowlist_new_package:zod@3.25.76");
   });
 
   it("en pakke basen bare har i en npm-lockfil er også kjent", () => {

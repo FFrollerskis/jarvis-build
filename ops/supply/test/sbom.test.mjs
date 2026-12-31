@@ -199,10 +199,15 @@ describe("revisjonen av lås- og byggfiler feiler lukket", () => {
       "node_modules/hashonly": { version: "1.0.0", inBundle: true, integrity: integrity("h") },
       "node_modules/loose": { version: "1.0.0", inBundle: true },
       "node_modules/plain-parent": npmEntry("plain-parent", "1.0.0"),
-      "node_modules/plain-parent/node_modules/child": { version: "1.0.0", inBundle: true }
+      "node_modules/plain-parent/node_modules/child": { version: "1.0.0", inBundle: true },
+      // under en bundlende forelder, men med egen kilde eller egen hash: kontrolleres likevel
+      "node_modules/bundler/node_modules/own-source": { version: "1.0.0", inBundle: true, resolved: "https://elsewhere.invalid/own-source.tgz" },
+      "node_modules/bundler/node_modules/own-hash": { version: "1.0.0", inBundle: true, integrity: integrity("o") },
+      // forelderen finnes ikke i lockfilen: ingen bundler
+      "node_modules/ghost/node_modules/orphan": { version: "1.0.0", inBundle: true }
     });
     const { findings } = buildSbom(inputs({ npmLockfiles: { "infra/job/package-lock.json": lock } }));
-    expect(codes(findings)).toEqual(["child", "hashonly", "loose", "sourced"].map((n) => `npm_entry_not_registry:infra/job/package-lock.json:${n}@1.0.0`));
+    expect(codes(findings)).toEqual(["child", "hashonly", "loose", "orphan", "own-hash", "own-source", "sourced"].map((n) => `npm_entry_not_registry:infra/job/package-lock.json:${n}@1.0.0`));
   });
 
   it("upinnet eller uavklarbart bilde gir funn (også i COPY --from)", () => {
@@ -304,6 +309,19 @@ describe("verifisering mot treet", () => {
       rmSync(join(dir, "infra/local"));
       rmSync(join(dir, "pnpm-lock.yaml"));
       expect(sbomRun(dir, "check").status).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("legitimasjon i en npm-lockfil-nøkkel vises aldri i en feilmelding fra kommandoen", () => {
+    const secret = ["passord", "-", "1357913"].join("");
+    const dir = gitRepo({ ...files(), "infra/job/package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { [`https://bruker:${secret}@pkg.example.invalid/x`]: "x" } }) });
+    try {
+      const r = sbomRun(dir, "check");
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain("https://***@pkg.example.invalid");
+      expect(r.stdout + r.stderr).not.toContain(secret);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
