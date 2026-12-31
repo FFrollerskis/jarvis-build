@@ -37,7 +37,8 @@
     "runtime_tables": [],
     "migrations": [
       "046_conversation_graph.sql",
-      "117_conversation_channels_expand.sql"
+      "117_conversation_channels_expand.sql",
+      "226_crm_merge.sql"
     ],
     "services": [],
     "files": []

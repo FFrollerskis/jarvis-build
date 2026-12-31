@@ -38,7 +38,8 @@
       "business_opportunities",
       "business_scores",
       "product_usage_accounts",
-      "product_usage_events"
+      "product_usage_events",
+      "business_merge_ledger"
     ],
     "planned_tables": [],
     "runtime_tables": [],
@@ -62,7 +63,8 @@
       "089_business_pipeline_writes.sql",
       "090_business_product_usage_churn.sql",
       "091_business_open_loop_calibration.sql",
-      "306_crm_erasure_delete_grant.sql"
+      "306_crm_erasure_delete_grant.sql",
+      "226_crm_merge.sql"
     ],
     "services": [],
     "files": []
