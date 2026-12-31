@@ -73,6 +73,7 @@ interface GapSeed {
   kind?: string;
   subject?: string;
   status?: "open" | "routed" | "dismissed" | "expired";
+  session?: string;
 }
 
 /** En rad skrevet av admin (triggerne krever «åpen ved innsetting»; andre statuser settes med gyldige overganger). Returnerer gap-id-en. */
@@ -82,8 +83,8 @@ async function gap(seed: GapSeed = {}): Promise<string> {
   const kind = seed.kind ?? "repeated_task_failure";
   await admin.query(
     `INSERT INTO knowledge_gap_requests (tenant_id, gap_id, memory_space_id, person_id, source_kind, source_digest, subject_digest, dedupe_key, session_id, trigger_kind, impact, urgency, scope, sensitivity, signal_at, created_at, updated_at, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'session-seed', 'task_failure', 'low', 'routine', 'private', 'PRIVATE', $9, $9, $9, $10)`,
-    [tenant, id, seed.space ?? "personal", seed.person ?? P, kind, hex(`${id}:source`), seed.subject ?? hex(`${id}:subject`), hex(`${id}:dedupe`), new Date(NOW), new Date(NOW + 30 * 86_400_000)]
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $11, 'task_failure', 'low', 'routine', 'private', 'PRIVATE', $9, $9, $9, $10)`,
+    [tenant, id, seed.space ?? "personal", seed.person ?? P, kind, hex(`${id}:source`), seed.subject ?? hex(`${id}:subject`), hex(`${id}:dedupe`), new Date(NOW), new Date(NOW + 30 * 86_400_000), seed.session ?? "session-seed"]
   );
   if (seed.status === "routed") await admin.query("UPDATE knowledge_gap_requests SET status = 'routed', ex_ref = 'expert:seed' WHERE tenant_id = $1 AND gap_id = $2", [tenant, id]);
   if (seed.status === "dismissed" || seed.status === "expired") await admin.query("UPDATE knowledge_gap_requests SET status = $3 WHERE tenant_id = $1 AND gap_id = $2", [tenant, id, seed.status]);
@@ -146,6 +147,22 @@ describe("WP-JX7a: kunnskapshull følger slettingen", () => {
     expect(preview.affected["knowledge_gap_requests"]).toBe(2);
     await erase(scope);
     expect(await ids()).toEqual(sorted(...kept));
+  });
+
+  it("samtalesletting fjerner hull avledet av samtalen, i alle rom og statuser; andre samtaler og tenanter står", async () => {
+    await clean();
+    const session = "ses-conversation-erase";
+    await gap({ session });
+    await gap({ session, space: "home", status: "routed" });
+    await gap({ session, space: "business", status: "dismissed", person: Q });
+    const kept = [await gap({ session: "ses-another" }), await gap()];
+    const foreign = await gap({ tenant: OTHER, session });
+    const scope: ErasureScope = { type: "conversation", tenant_id: T, session_id: session };
+    const preview = await svc.previewErasure(scope);
+    expect(preview.affected["knowledge_gap_requests"]).toBe(3);
+    await erase(scope);
+    expect(await ids()).toEqual(sorted(...kept));
+    expect(await ids(OTHER)).toEqual([foreign]);
   });
 
   it("tenantsletting fjerner alt i tenanten, inkludert aktive hull, og rører ikke den andre", async () => {

@@ -474,6 +474,39 @@ describe("WP-JX7a: sletting forplanter seg til kommende runder", () => {
     expect((await rows(db.admin, org.tenant)).map((r) => r["question_ref"])).toEqual(["kq:after"]);
   });
 
+  it("en fullført samtalesletting: samtalens signaler blir aldri hull igjen, andre samtaler gjør det", async () => {
+    const org = await freshOrg(db.admin);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:gone", sessionId: "ses-gone", recordedAt: NOW - 3 * HOUR });
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:kept", sessionId: "ses-kept", recordedAt: NOW - 3 * HOUR });
+    const taskId = await insertTask(db.admin, { tenant: org.tenant, person: org.person, spaces: ["home"], status: "completed" });
+    for (let i = 0; i < 3; i += 1) await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId, sessionId: "ses-gone", executedAt: NOW - 3 * HOUR });
+    await completedErasure(db.admin, org.tenant, { type: "conversation", session: "ses-gone" }, NOW - HOUR);
+    expect(await detect(org)).toMatchObject({ erased: 4, inserted: 1 });
+    expect((await rows(db.admin, org.tenant)).map((r) => r["question_ref"])).toEqual(["kq:kept"]);
+  });
+
+  it("flere fullførte slettinger: den siste gjelder, uansett rekkefølgen de ble skrevet i", async () => {
+    const org = await freshOrg(db.admin);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:between", recordedAt: NOW - 5 * HOUR });
+    await completedErasure(db.admin, org.tenant, { type: "person", person: org.person }, NOW - 2 * HOUR);
+    await completedErasure(db.admin, org.tenant, { type: "person", person: org.person }, NOW - 10 * HOUR);
+    expect(await detect(org)).toMatchObject({ erased: 1, inserted: 0 });
+    await completedErasure(db.admin, org.tenant, { type: "memory_space", space: "personal" }, NOW - 6 * HOUR);
+    expect(await detect(org)).toMatchObject({ erased: 1, inserted: 0 });
+  });
+
+  it("en fullført tenantsletting gjelder alle, og eierens sletting gjelder signaler uten egen person (kildene)", async () => {
+    const tenantWide = await freshOrg(db.admin);
+    await insertKnowledgeNeeded(db.admin, { tenant: tenantWide.tenant, person: tenantWide.person, questionRef: "kq:old", recordedAt: NOW - 3 * HOUR });
+    await completedErasure(db.admin, tenantWide.tenant, { type: "tenant" }, NOW - HOUR);
+    await insertKnowledgeNeeded(db.admin, { tenant: tenantWide.tenant, person: tenantWide.person, questionRef: "kq:new", recordedAt: NOW - MINUTE });
+    expect(await detect(tenantWide)).toMatchObject({ erased: 1, inserted: 1 });
+    const owned = await freshOrg(db.admin);
+    await insertSyncState(db.admin, { tenant: owned.tenant, kind: "listing_cursor", invalidatedAt: NOW - 30 * HOUR });
+    await completedErasure(db.admin, owned.tenant, { type: "person", person: owned.person }, NOW - 26 * HOUR);
+    expect(await detect(owned)).toMatchObject({ erased: 1, inserted: 0 });
+  });
+
   it("en fullført romsletting gjelder kun det rommet", async () => {
     const org = await freshOrg(db.admin);
     await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, space: "home", questionRef: "kq:home", recordedAt: NOW - 3 * HOUR });

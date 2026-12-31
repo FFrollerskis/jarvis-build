@@ -39,7 +39,7 @@ export const ERASURE_DERIVED_TABLES: ReadonlySet<string> = new Set([
   "fault_fingerprints", "incident_fingerprint_matches", "incident_edges",
   // WP-CI1a (migrasjon 255): erfaringsregisteret er en projeksjon av kildene (referanser og lukkede trekk) og slettes sammen med dem.
   "ci_experiences", "ci_missed_opportunities", "ci_session_deltas", "ci_capture_marks",
-  // WP-JX7a (migrasjon 224): kunnskapshullene er avledet av signalene (koder, digester og referanser) og slettes sammen med kildens rom, person eller instans.
+  // WP-JX7a (migrasjon 224): kunnskapshullene er avledet av signalene (koder, digester og referanser) og slettes sammen med kildens rom, person, samtale eller instans.
   "knowledge_gap_requests"
 ]);
 

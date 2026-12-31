@@ -298,12 +298,14 @@ describe("WP-JX7a detektor: determinisme", () => {
   });
 
   it("et signal som skjedde før eller nøyaktig da en sletting ble fullført, undertrykkes (i tvil utelates det)", () => {
-    const cutoffs = { tenantMs: undefined, persons: { p: 1_000 }, spaces: { home: 2_000 } };
-    expect(signalErasedSince(cutoffs, 1_000, "p", "personal")).toBe(true);
-    expect(signalErasedSince(cutoffs, 1_001, "p", "personal")).toBe(false);
-    expect(signalErasedSince(cutoffs, 2_000, "annen", "home")).toBe(true);
-    expect(signalErasedSince(cutoffs, 2_000, "annen", "personal")).toBe(false);
-    expect(signalErasedSince({ tenantMs: 3_000, persons: {}, spaces: {} }, 3_000, "annen", null)).toBe(true);
+    const cutoffs = { tenantMs: undefined, persons: { p: 1_000 }, spaces: { home: 2_000 }, sessions: { s: 4_000 } };
+    expect(signalErasedSince(cutoffs, 1_000, "p", "personal", null)).toBe(true);
+    expect(signalErasedSince(cutoffs, 1_001, "p", "personal", null)).toBe(false);
+    expect(signalErasedSince(cutoffs, 2_000, "annen", "home", null)).toBe(true);
+    expect(signalErasedSince(cutoffs, 2_000, "annen", "personal", null)).toBe(false);
+    expect(signalErasedSince(cutoffs, 4_000, "annen", "personal", "s")).toBe(true);
+    expect(signalErasedSince(cutoffs, 4_000, "annen", "personal", "annen-økt")).toBe(false);
+    expect(signalErasedSince({ tenantMs: 3_000, persons: {}, spaces: {}, sessions: {} }, 3_000, "annen", null, null)).toBe(true);
   });
 
   it("en ugyldig tidsverdi eller signal-id droppes", () => {

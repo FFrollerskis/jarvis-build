@@ -863,9 +863,14 @@ export async function planMemorySpace(client: pg.PoolClient, mode: Mode, tenantI
 }
 
 export async function planConversation(client: pg.PoolClient, mode: Mode, tenantId: string, sessionId: string): Promise<ScopePlanResult> {
-  await setTenantOnlyContext(client, tenantId);
-  const result = empty();
   const tv = [tenantId, sessionId];
+  // WP-JX7a (224): kunnskapshull avledet av samtalen (samme `session_id`) fjernes. Tabellen har en RESTRICTIVE rompolicy, så det gjøres per romgruppe (uten rom i konteksten ville slettingen stille truffet 0 rader).
+  const result = await forEachSpaceGroup(client, tenantId, async () => {
+    const gaps = empty();
+    add(gaps, "knowledge_gap_requests", await run(client, mode, "knowledge_gap_requests", "tenant_id = $1 AND session_id = $2", tv));
+    return gaps;
+  });
+  await setTenantOnlyContext(client, tenantId);
   add(result, "messages", await run(client, mode, "messages", "tenant_id = $1 AND session_id = $2", tv));
   add(result, "confirmations_content", await clearConfirmations(client, mode, "tenant_id = $1 AND session_id = $2", tv));
   add(result, "sessions", await run(client, mode, "sessions", "tenant_id = $1 AND session_id = $2", tv));

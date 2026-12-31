@@ -50,7 +50,7 @@ export interface DetectionReport {
 }
 
 const erasedFact = (cutoffs: Awaited<ReturnType<typeof readGapErasureCutoffs>>, fact: GapFact, ownerPersonId: string): boolean =>
-  signalErasedSince(cutoffs, fact.at_ms, fact.person_id ?? ownerPersonId, fact.space);
+  signalErasedSince(cutoffs, fact.at_ms, fact.person_id ?? ownerPersonId, fact.space, fact.session_id);
 
 export async function runKnowledgeGapDetection(deps: DetectionDeps): Promise<DetectionReport> {
   const now = deps.now();
