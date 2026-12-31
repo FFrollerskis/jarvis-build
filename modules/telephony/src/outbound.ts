@@ -322,8 +322,14 @@ export class OutboundService {
       },
       call: async (target, credential) => {
         if (!(await this.clear())) throw new PolicyDeniedError("telephony_brake_active");
-        const current = await this.deps.store.tx(ctx.tenantId, [ctx.space], (client) => this.deps.store.readSession(client, ctx.tenantId, claimed.call_id, [ctx.space]));
+        // Kravet og avsendernummeret leses på nytt i SAMME transaksjon rett før ringingen: et nummer tilbakekalt etter at kravet ble tatt ringer aldri.
+        const fresh = await this.deps.store.tx(ctx.tenantId, [ctx.space], async (client) => ({
+          session: await this.deps.store.readSession(client, ctx.tenantId, claimed.call_id, [ctx.space]),
+          number: await this.deps.store.readNumber(client, ctx.tenantId, claimed.number_id, [ctx.space])
+        }));
+        const current = fresh.session;
         if (current === null || current.state !== "dialing" || current.version !== claimed.version) throw new PolicyDeniedError("telephony_claim_lost");
+        if (fresh.number === null || fresh.number.status !== "active") throw new PolicyDeniedError("telephony_number_not_active");
         try {
           const placed = await adapter.placeCall({ from: target.account_ref, to: target.recipient, script: target.script, idempotency_key: dialRequestId(claimed.call_id, claimed.version) }, credential);
           return { provider_message_id: placed.provider_call_id };

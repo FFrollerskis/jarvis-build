@@ -355,6 +355,32 @@ describe("forfalskning, gjenspilling og feil nummer", () => {
     expect(says(again)).not.toContain("->");
   });
 
+  it("tilbakekalt mens anropet venter på nummerlåsen: legg på, ingen sesjon", async () => {
+    const number = await register(A, "p-a", "business", testNumber(107), testNumber(108), 5);
+    const holder = await db.adminPool.connect();
+    const before = await sessionCount();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 223))", [`telephony:${A}:number:${number.number_id}`]);
+      await holder.query("UPDATE telephony_numbers SET status = 'revoked' WHERE number_id = $1", [number.number_id]);
+      const pending = send(incoming(number));
+      // Vent til anropet faktisk står og venter på låsen (det har da allerede funnet nummeret som aktivt).
+      let waiting = 0;
+      for (let attempt = 0; attempt < 200 && waiting === 0; attempt += 1) {
+        await new Promise((r) => setTimeout(r, 25));
+        waiting = ((await db.adminPool.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")).rows[0] as { n: number }).n;
+      }
+      expect(waiting).toBeGreaterThan(0);
+      await holder.query("COMMIT");
+      const reply = await pending;
+      expect(reply.body.instructions).toEqual([{ kind: "hangup" }]);
+      expect(await sessionCount()).toBe(before);
+    } finally {
+      await holder.query("ROLLBACK").catch(() => undefined);
+      holder.release();
+    }
+  });
+
   it("samtidige duplikater av samme anrop gir én sesjon", async () => {
     const event = incoming(mainA);
     const replies = await Promise.all([send(event), send(event), send(event)]);

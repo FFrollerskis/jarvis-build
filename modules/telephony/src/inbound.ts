@@ -161,9 +161,12 @@ export class InboundService {
       const replayed = await this.replay(client, tenant, space, event.event_id, hmac, clear);
       if (replayed !== null) return replayed;
       if ((await store.findByProviderCall(client, tenant, adapter.provider, event.provider_call_id, [space])) !== null) return this.respond("acknowledge", null);
-      const number = await store.findActiveNumberByE164(client, tenant, event.service_number, [space]);
-      if (number === null || number.memory_space_id !== space) return this.render([{ kind: "hangup" }]);
-      await store.lock(client, tenant, `number:${number.number_id}`);
+      const found = await store.findActiveNumberByE164(client, tenant, event.service_number, [space]);
+      if (found === null || found.memory_space_id !== space) return this.render([{ kind: "hangup" }]);
+      await store.lock(client, tenant, `number:${found.number_id}`);
+      // Tilbakekallingen tar samme lås: lest på nytt ETTER den, så et nummer som ble tilbakekalt mens vi ventet aldri tar imot.
+      const number = await store.readNumber(client, tenant, found.number_id, [space]);
+      if (number === null || number.status !== "active") return this.render([{ kind: "hangup" }]);
       const busy = await store.countActiveInbound(client, tenant, number.number_id);
       const context = this.context(number);
       let session = await store.createSession(

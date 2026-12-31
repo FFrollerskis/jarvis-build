@@ -344,6 +344,36 @@ describe("brems, feil og gjenoppretting", () => {
     await drain();
   });
 
+  it("et avsendernummer som tilbakekalles ringer aldri: verken etter innleggelsen eller mellom kravet og ringingen", async () => {
+    const register = async (): Promise<string> => {
+      const e164 = nextRecipient();
+      const id = (await admin.configureNumber(ctxA, { e164 })).number_id;
+      await comms.authorizeAccount(A, "business", { channel: "phone", account_ref: e164, provider: "twilio", source: "tool" }, ctxA.actor);
+      return id;
+    };
+    const before = adapter.dials.length;
+
+    const early = await register();
+    const first = (await outbound.enqueue(ctxA, call(nextRecipient(), { number_id: early }))).call.call_id;
+    await admin.revokeNumber(ctxA, early);
+    expect(await outbound.check(ctxA, first)).toMatchObject({ allowed: false, denial_codes: expect.arrayContaining(["telephony_number_not_active"]) });
+    await expect(outbound.place(ctxA, first, "c")).rejects.toThrow("telephony_number_not_active");
+    expect((await session(first))["state"]).toBe("queued");
+
+    const late = await register();
+    const second = (await outbound.enqueue(ctxA, call(nextRecipient(), { number_id: late }))).call.call_id;
+    let reads = 0;
+    brake = async () => {
+      // Andre avlesning er den i adapterbroen: kravet er allerede tatt og committet.
+      if ((reads += 1) === 2) await admin.revokeNumber(ctxA, late);
+      return true;
+    };
+    await expect(outbound.place(ctxA, second, "c")).rejects.toThrow("telephony_number_not_active");
+    expect((await session(second))["state"]).toBe("queued");
+    expect(adapter.dials.length).toBe(before);
+    await drain();
+  });
+
   it("mottakeren ble et av eierens egne numre etter innleggelsen: ringes aldri, og preflight sier hvorfor", async () => {
     const recipient = nextRecipient();
     const id = await queued(recipient);
