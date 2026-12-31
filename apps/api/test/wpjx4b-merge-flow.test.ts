@@ -34,12 +34,15 @@ const keys: Record<string, TestDeviceKey> = { [WEB.device_id]: generateDeviceKey
 
 const TARGET = { id: "biz-co-jx4b-target", name: "Syntetisk Nord AS" } as const;
 const SOURCE = { id: "biz-co-jx4b-source", name: "Syntetisk Nord" } as const;
+// Et navn med en retningsoverstyring (U+202E, satt sammen ved kjøring): kortet kan ikke vise det trygt, så det lages ikke noe kort.
+const HIDDEN = { id: "biz-co-jx4b-hidden", name: `Syntetisk ${String.fromCharCode(0x202e)}mar` } as const;
 const CONTACT = "biz-ct-jx4b-1";
 const FOLLOWUP = "biz-fu-jx4b-1";
 
 const ASK_LIST = "Finnes det duplikater blant selskapene?";
 const ASK_MERGE = "Slå sammen de to selskapene i duplikatlista";
 const ASK_SPLIT = "Del opp sammenslåingen av selskapene igjen";
+const ASK_HIDDEN = "Slå sammen det merkelige selskapet";
 const CRM_TOOLS = ["business__list_duplicate_candidates", "business__merge_records", "business__split_merge"];
 
 interface Msg { role: string; content: unknown; tool_calls?: unknown }
@@ -51,6 +54,9 @@ function decide(userText: string, toolResults: string[]): { name: string; argume
   if (userText === ASK_LIST && toolResults.length === 0) return { name: "business__list_duplicate_candidates", arguments: {} };
   if (userText === ASK_MERGE && toolResults.length === 0) {
     return { name: "business__merge_records", arguments: { entity_type: "company", source_id: SOURCE.id, target_id: TARGET.id, source_name: SOURCE.name, target_name: TARGET.name } };
+  }
+  if (userText === ASK_HIDDEN && toolResults.length === 0) {
+    return { name: "business__merge_records", arguments: { entity_type: "company", source_id: HIDDEN.id, target_id: TARGET.id, source_name: HIDDEN.name, target_name: TARGET.name } };
   }
   if (userText === ASK_SPLIT && toolResults.length === 0) return { name: "business__list_duplicate_candidates", arguments: {} };
   if (userText === ASK_SPLIT && toolResults.length === 1) {
@@ -222,6 +228,7 @@ beforeAll(async () => {
   const insert = (sql: string, params: unknown[]): Promise<unknown> => admin.query(sql, params);
   await insert("INSERT INTO business_companies (company_id, tenant_id, memory_space_id, name, domain, created_at) VALUES ($1,$2,'business',$3,'syntetisk-nord.example', now() - interval '2 days')", [TARGET.id, TENANT, TARGET.name]);
   await insert("INSERT INTO business_companies (company_id, tenant_id, memory_space_id, name, domain, created_at) VALUES ($1,$2,'business',$3,'www.syntetisk-nord.example', now() - interval '1 day')", [SOURCE.id, TENANT, SOURCE.name]);
+  await insert("INSERT INTO business_companies (company_id, tenant_id, memory_space_id, name) VALUES ($1,$2,'business',$3)", [HIDDEN.id, TENANT, HIDDEN.name]);
   await insert("INSERT INTO business_contacts (contact_id, tenant_id, memory_space_id, company_id, name) VALUES ($1,$2,'business',$3,'Syntetisk Kontakt')", [CONTACT, TENANT, SOURCE.id]);
   await insert("INSERT INTO business_followups (followup_id, tenant_id, memory_space_id, company_id, title, due_at) VALUES ($1,$2,'business',$3,'Syntetisk oppfølging', now() + interval '1 day')", [FOLLOWUP, TENANT, SOURCE.id]);
 }, 420_000);
@@ -305,6 +312,14 @@ describe("JARVIS_CRM_IMPORT=on i den ekte sammensetningen", () => {
     expect(refused.status, JSON.stringify(refused.body)).toBe(409);
     expect(refused.body["data"]).toMatchObject({ executed: true, result: { ok: false, reason: "owner_only" } });
     expect(await state()).toEqual(before);
+
+    // Et skjult tegn i et navn: eieren kunne ikke lest hva som godkjennes, så det lages ikke noe kort i det hele tatt (lukket kode til modellen).
+    const hidden = await chat(on, ASK_HIDDEN);
+    expect(hidden.offered).toContain("business__merge_records");
+    expect(hidden.toolResults.join(" ")).toContain("CONFIRMATION_HIDDEN_CHARACTERS");
+    expect(await cards(on)).toHaveLength(0);
+    expect(await state()).toEqual(before);
+    expect((await one("SELECT merged_into_id FROM business_companies WHERE company_id = $1", [HIDDEN.id]))["merged_into_id"]).toBeNull();
   }, 300_000);
 
   it("uten flagget tilbys ingen av verktøyene, og et oppdiktet kall utføres ikke", async () => {

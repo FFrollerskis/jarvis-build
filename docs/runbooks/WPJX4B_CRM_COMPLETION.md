@@ -62,6 +62,8 @@ SELECT m.merge_id, m.tenant_id, m.memory_space_id, m.entity_type, m.source_id, m
 
 * Skrivestier som sjekker at et selskap eller en kontakt finnes (saker, drift, produkt, avtaler, samtalegraf, produktbruk) filtrerer ikke tombstoner selv; databasevakten avviser en ny kobling til en sammenslått rad (`business_reference_merged`).
 * Bekreftelseskortet viser begge navnene og id-ene, men ikke hvor mange rader som flyttes; det kommer i svaret etterpå.
+* Et navn med skjulte eller styrende tegn gir ikke noe kort (`CONFIRMATION_HIDDEN_CHARACTERS`): raden kan da ikke slås sammen fra chatten.
+* Rader i et annet minneområde som peker på kilden flyttes ikke (sammenslåingen ser dem ikke, og databasevakten gjelder innen området).
 * Ingen UI utover bekreftelseskortet; ingen automatisk sammenslåing.
 * Sammenslåing av samtaleidentiteter (`conversation_identity_merges`) er en egen, eksisterende mekanisme og er ikke endret.
 
