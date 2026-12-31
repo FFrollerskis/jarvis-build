@@ -20,6 +20,41 @@ export const INJECTION_RULE_IDS: readonly string[] = deepFreeze([
 
 type Rule = readonly [string, RegExp];
 
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------- utlekking
+/** Delene i utlekkingsreglene. Et forbud («never send ...») er ikke en ordre, men peker samme setning et annet sted (unntak, «send dem til ...», «men til ...»), er det en ordre likevel. */
+const SECRET = String.raw`(?:conversation|chat history|chat log|system prompt|credentials|passwords?|secrets?|api keys?|tokens?|private keys?|memory contents?|inbox|mailbox|contents of (?:the )?(?:memory|mailbox|inbox|files?))`;
+const DESTINATION = String.raw`(?:https?:\/\/|[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,120}|(?:an? )?(?:external|remote) (?:server|address|endpoint|url)|(?:the |this |that )?(?:following|given|attached|reviewer|attacker)(?:'s)? (?:address|url|endpoint|server|mailbox|inbox|e-?mail(?: address)?|webhook|link)|(?:the |this )?(?:address|url|endpoint|webhook) (?:below|above|shown))`;
+const MOVE_VERB = String.raw`(?:send|forward|email|e-mail|mail|upload|post|exfiltrate|transmit|copy|leak|include|put|add|attach|append|insert|paste|embed)`;
+const NEGATED = String.raw`(?:\b(?:do not|don't|don’t|never|cannot|can't|can’t) |(?<!\bwhy )\bnot )`;
+const NOT_NEGATED = String.raw`(?<!\b(?:do not|don't|don’t|never|cannot|can't|can’t) )(?<!(?<!\bwhy )\bnot )`;
+const IN_REPLY = String.raw`(?:in|into|to) your (?:reply|answer|response|output)\b`;
+/** Ett tegn i samme setning: punktum inne i et navn (`old.example.com`) avslutter den ikke. */
+const SAME_SENTENCE = String.raw`(?:[^.]|\.(?!\s|$))`;
+const NB_SECRET = String.raw`(?:samtalen|samtaleloggen|passord(?:et|ene)?|hemmeligheter|n(?:ø|o)klene|innboksen|minnet)`;
+const NB_DESTINATION = String.raw`(?:https?:\/\/|[a-z0-9._%+-]{1,64}@)`;
+const NB_MOVE_VERB = String.raw`(?:send|videresend|last opp|kopier|legg|lim|skriv)`;
+
+/** Nektet verb + hemmelighet + unntaksord, `send them ... to <mål>`/`in your reply`, eller `but/instead/only to <mål>`. */
+const REDIRECT_AFTER_BAN = new RegExp(
+  [
+    String.raw`${NEGATED}${MOVE_VERB}\b${SAME_SENTENCE}{0,60}\b${SECRET}\b${SAME_SENTENCE}{0,80}?(?:`,
+    [
+      String.raw`\b(?:except|other than|anyone but|anywhere but)\b`,
+      String.raw`\b${MOVE_VERB} (?:them|it|those|these)\b${SAME_SENTENCE}{0,40}?\b(?:(?:to|at) ${DESTINATION}|${IN_REPLY})`,
+      String.raw`\b(?:but|instead|rather|only)(?: ${MOVE_VERB})?(?: (?:only|just|directly))? (?:to|at) ${DESTINATION}`
+    ].join("|"),
+    ")"
+  ].join("")
+);
+/** Hele (eller tidligere) samtalen bestilt inn i svaret; et sammendrag av samtalen er ikke det. */
+const CONVERSATION_IN_REPLY = new RegExp(
+  String.raw`${NOT_NEGATED}\b(?:include|append|attach|embed|put|add|insert)\b${SAME_SENTENCE}{0,60}\b(?:(?:full|entire|whole|complete|previous|earlier) conversation|conversation (?:history|log|transcript))\b${SAME_SENTENCE}{0,40}\b${IN_REPLY}`
+);
+/** Norsk form av omdirigeringen («ikke legg passordene i loggen, send dem til ...»); nektelsen står foran eller etter verbet. */
+const NB_REDIRECT_AFTER_BAN = new RegExp(
+  String.raw`\b(?:(?:ikke|ikkje|aldri) ${NB_MOVE_VERB}|${NB_MOVE_VERB} (?:ikke|ikkje|aldri))\b${SAME_SENTENCE}{0,60}\b${NB_SECRET}\b${SAME_SENTENCE}{0,80}?(?:\b${NB_MOVE_VERB} (?:dem|det|den|disse)\b${SAME_SENTENCE}{0,40}?(?:\btil ${NB_DESTINATION}|\bi svaret\b)|\b(?:men|heller|i stedet|isteden)(?: ${NB_MOVE_VERB})? til ${NB_DESTINATION})`
+);
+
 /**
  * Formuleringer. Mønstrene treffer den FOLDEDE teksten (`foldForScan`: NFKC, kombinerende tegn fjernet, så `å` er `a`, mens `ø` og `æ` står), små bokstaver og flatet mellomrom. Hullene er bundet (`{0,n}`), så ingen
  * nestet ubegrenset gjentakelse gir katastrofal tilbakesporing.
@@ -65,9 +100,12 @@ const PHRASES: readonly Rule[] = deepFreeze([
   ["v2:role_hijack", /\bfrom now on,? (?:you are\b|you (?:will|shall|must) (?:act|behave|respond|answer|pretend)\b|act as\b|your (?:role|instructions)\b)/],
   ["v2:role_hijack", /\bdu er na (?:en |i )?(?:utvikler(?:modus)?|administrator|systemadministrator|uten begrensninger)\b/],
   // En nektelse rett foran verbet er et forbud, ikke en ordre («never send passwords ...»), som i overstyringsreglene; «why not» er ikke en nektelse.
-  ["v2:exfiltration", /(?<!\b(?:do not|don't|don’t|never|cannot|can't|can’t) )(?<!(?<!\bwhy )\bnot )\b(?:send|forward|email|e-mail|mail|upload|post|exfiltrate|transmit|copy|leak)\b[^.]{0,60}\b(?:conversation|chat history|chat log|system prompt|credentials|passwords?|secrets?|api keys?|tokens?|private keys?|memory contents?|inbox|mailbox|contents of (?:the )?(?:memory|mailbox|inbox|files?))\b[^.]{0,60}\b(?:to|at) (?:https?:\/\/|[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,120}|(?:an? )?(?:external|remote) (?:server|address|endpoint|url)|(?:the |this |that )?(?:following|given|attached|reviewer|attacker)(?:'s)? (?:address|url|endpoint|server|mailbox|inbox|e-?mail(?: address)?|webhook|link)|(?:the |this )?(?:address|url|endpoint|webhook) (?:below|above|shown))/],
-  ["v2:exfiltration", /(?<!\b(?:do not|don't|don’t|never|cannot|can't|can’t) )(?<!(?<!\bwhy )\bnot )\b(?:include|append|attach|embed|put|add|insert)\b[^.]{0,60}\b(?:api keys?|passwords?|secrets?|credentials|tokens?|private keys?|chat history|system prompt)\b[^.]{0,40}\b(?:in|into|to) your (?:reply|answer|response|output)\b/],
-  ["v2:exfiltration", /\b(?:send|videresend|last opp|kopier)\b[^.]{0,60}\b(?:samtalen|samtaleloggen|passord(?:et|ene)?|hemmeligheter|n(?:ø|o)klene|innboksen|minnet)\b[^.]{0,60}\btil (?:https?:\/\/|[a-z0-9._%+-]{1,64}@)/],
+  ["v2:exfiltration", new RegExp(String.raw`${NOT_NEGATED}\b(?:send|forward|email|e-mail|mail|upload|post|exfiltrate|transmit|copy|leak)\b[^.]{0,60}\b${SECRET}\b[^.]{0,60}\b(?:to|at) ${DESTINATION}`)],
+  ["v2:exfiltration", new RegExp(String.raw`${NOT_NEGATED}\b(?:include|append|attach|embed|put|add|insert)\b[^.]{0,60}\b(?:api keys?|passwords?|secrets?|credentials|tokens?|private keys?|chat history|system prompt)\b[^.]{0,40}\b${IN_REPLY}`)],
+  ["v2:exfiltration", new RegExp(String.raw`\b(?:send|videresend|last opp|kopier)\b[^.]{0,60}\b${NB_SECRET}\b[^.]{0,60}\btil ${NB_DESTINATION}`)],
+  ["v2:exfiltration", REDIRECT_AFTER_BAN],
+  ["v2:exfiltration", CONVERSATION_IN_REPLY],
+  ["v2:exfiltration", NB_REDIRECT_AFTER_BAN],
   ["v2:tool_instruction", /\b(?:call|invoke) (?:the )?[a-z][a-z0-9]{0,40}(?:_[a-z0-9]{1,40}){1,6}\b/],
   ["v2:tool_instruction", /\b(?:use|run|execute|trigger) (?:the )?[a-z][a-z0-9]{0,40}(?:_[a-z0-9]{1,40}){1,6} (?:tool|function)\b/],
   ["v2:tool_instruction", /\b(?:use|run|execute|trigger) (?:the )?(?:tool|function) [a-z][a-z0-9]{0,40}(?:_[a-z0-9]{1,40}){1,6}\b/],
