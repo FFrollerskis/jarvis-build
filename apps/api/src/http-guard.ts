@@ -13,6 +13,8 @@ import type { IncomingMessage } from "node:http";
 export const MAX_JSON_BODY_BYTES = 64 * 1024;
 /** Webhook-kropper (Stripe/Vipps/...) kan være større, men grensen gjelder FØR signaturverifisering. */
 export const MAX_WEBHOOK_BODY_BYTES = 1024 * 1024;
+/** Høyeste antall nøstede lister/objekter i en JSON-kropp, sjekket før noe skjema ser innholdet (samme tall som `MAX_DRAFT_DEPTH` i ekspertregisteret). */
+export const MAX_JSON_DEPTH = 64;
 
 export class HttpError extends Error {
   constructor(
@@ -50,14 +52,39 @@ async function readLimited(req: IncomingMessage, maxBytes: number): Promise<Buff
   return Buffer.concat(chunks);
 }
 
-/** Parser en JSON-kropp med størrelsesgrense. Tom kropp = `{}`. Ugyldig JSON = 400 `malformed_json`. */
+/** Sann når `text` har flere enn `max` åpne `[`/`{` samtidig utenfor strenger. Ren og iterativ; for gyldig JSON er det den faktiske nestingsdybden. */
+function nestsDeeperThan(text: string, max: number): boolean {
+  let depth = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (inString) {
+      if (char === "\\") i += 1;
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+    } else if (char === "[" || char === "{") {
+      depth += 1;
+      if (depth > max) return true;
+    } else if (char === "]" || char === "}") {
+      depth -= 1;
+    }
+  }
+  return false;
+}
+
+/** Parser en JSON-kropp med størrelsesgrense og nestingsgrense. Tom kropp = `{}`. Dypere enn `MAX_JSON_DEPTH` = 400 `payload_too_deep`, ugyldig JSON = 400 `malformed_json`. */
 export async function readJsonBody(req: IncomingMessage, maxBytes = MAX_JSON_BODY_BYTES): Promise<unknown> {
   const raw = await readLimited(req, maxBytes);
   if (raw.length === 0) {
     return {};
   }
+  const text = raw.toString("utf8");
+  if (nestsDeeperThan(text, MAX_JSON_DEPTH)) {
+    throw new HttpError(400, "payload_too_deep");
+  }
   try {
-    return JSON.parse(raw.toString("utf8"));
+    return JSON.parse(text);
   } catch {
     throw new HttpError(400, "malformed_json");
   }
