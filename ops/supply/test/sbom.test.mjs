@@ -198,14 +198,14 @@ describe("verifisering mot treet", () => {
     "pnpm-lock.yaml": lockfile(),
     "infra/local/app.Dockerfile": DOCKERFILE,
     "infra/local/docker-compose.yml": COMPOSE,
-    ".gitignore": "ops/supply/out/\n"
+    ".gitignore": "dist/\n"
   });
   const sbomRun = (cwd, ...args) => spawnSync(process.execPath, ["--experimental-transform-types", "--no-warnings", CLI, ...args, "--cwd", cwd], { encoding: "utf8" });
 
   it("generate skriver filen, verify er grønn, og tukling eller foreldelse gir exit 1", () => {
     const dir = gitRepo(files());
     try {
-      const out = join(dir, "ops/supply/out/sbom.cdx.json");
+      const out = join(dir, "dist/supply/sbom.cdx.json");
       expect(sbomRun(dir, "generate").status).toBe(0);
       expect(sbomRun(dir, "verify", "--sbom", out).status).toBe(0);
       const original = readFileSync(out, "utf8");

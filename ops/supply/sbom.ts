@@ -16,7 +16,8 @@ import { parseLockYaml } from "../evolution/lockfile-yaml.ts";
 import { importerEdges, reach, snapshotEdges, target, type Edge } from "./lock-graph.ts";
 
 const NPM_REGISTRY = "https://registry.npmjs.org/";
-export const DEFAULT_SBOM_PATH = "ops/supply/out/sbom.cdx.json";
+/** `dist/` er byggeutdata (ignorert av git og utenfor containment-flaten): SBOM-en navngir test-pakker og hører ikke hjemme blant kildene. */
+export const DEFAULT_SBOM_PATH = "dist/supply/sbom.cdx.json";
 
 export interface SbomInputs {
   rootManifest: unknown;
