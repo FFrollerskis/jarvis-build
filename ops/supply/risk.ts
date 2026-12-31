@@ -43,7 +43,7 @@ function locked(input: LockInputs): Locked[] {
   }
   for (const [file, raw] of Object.entries(input.npmLockfiles).sort(([a], [b]) => byString(a, b))) {
     for (const p of npmPackages(file, raw)) {
-      // innebygde pakker (inBundle) er en del av foreldrepakkens tarball og slås ikke opp for seg
+      // ekte innebygde pakker (se npmPackages) er en del av foreldrepakkens tarball og slås ikke opp for seg
       if (p.checkRegistry) out.push({ name: p.name, version: p.version, integrity: p.integrity, registry: p.resolved.startsWith(`${REGISTRY}/`) && p.integrity.startsWith("sha512-"), source: file });
     }
   }

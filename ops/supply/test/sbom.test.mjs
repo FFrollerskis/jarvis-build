@@ -171,6 +171,21 @@ describe("revisjonen av lås- og byggfiler feiler lukket", () => {
     expect(codes(findings)).toEqual(["integrity_conflict:shared@1.0.0", "npm_entry_not_registry:infra/job/package-lock.json:elsewhere@1.0.0", "npm_entry_not_registry:infra/job/package-lock.json:nohash@1.0.0"]);
   });
 
+  it("npm-lockfil: «inBundle» fritar kun en oppføring uten egen kilde og hash, under en pakke som faktisk bundler", () => {
+    const lock = npmLock({
+      "node_modules/bundler": { ...npmEntry("bundler", "1.0.0"), bundleDependencies: ["inner"] },
+      "node_modules/bundler/node_modules/inner": { version: "1.0.0", inBundle: true },
+      "node_modules/bundler/node_modules/deeper": { version: "1.0.0", inBundle: true },
+      "node_modules/sourced": { version: "1.0.0", inBundle: true, resolved: "https://elsewhere.invalid/sourced.tgz", integrity: integrity("s") },
+      "node_modules/hashonly": { version: "1.0.0", inBundle: true, integrity: integrity("h") },
+      "node_modules/loose": { version: "1.0.0", inBundle: true },
+      "node_modules/plain-parent": npmEntry("plain-parent", "1.0.0"),
+      "node_modules/plain-parent/node_modules/child": { version: "1.0.0", inBundle: true }
+    });
+    const { findings } = buildSbom(inputs({ npmLockfiles: { "infra/job/package-lock.json": lock } }));
+    expect(codes(findings)).toEqual(["child", "hashonly", "loose", "sourced"].map((n) => `npm_entry_not_registry:infra/job/package-lock.json:${n}@1.0.0`));
+  });
+
   it("upinnet eller uavklarbart bilde gir funn (også i COPY --from)", () => {
     const dockerfile = ["FROM node:22-alpine", "FROM ${BASE}", "COPY --from=nginx:1 /a /b", ""].join("\n");
     const compose = ["services:", "  db:", "    image: postgres:16", ""].join("\n");

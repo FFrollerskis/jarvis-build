@@ -123,6 +123,20 @@ describe("nye pakker mellom base og head", () => {
     expect(newPackages(empty, empty).added).toEqual([]);
   });
 
+  it("en «inBundle»-merket npm-oppføring med egen kilde regnes med; uten kilde og uten bundlende forelder er den ikke en registerpakke", () => {
+    const base = npmLock({ "node_modules/tool": { version: "1.0.0", integrity: INTEGRITY(1), resolved: `${REGISTRY}/tool/-/tool-1.0.0.tgz` } });
+    const head = npmLock({
+      "node_modules/tool": { version: "1.0.0", inBundle: true, integrity: INTEGRITY(7), resolved: "https://elsewhere.invalid/tool.tgz" },
+      "node_modules/loose": { version: "1.0.0", inBundle: true },
+      "node_modules/bundler": { version: "1.0.0", integrity: INTEGRITY(2), resolved: `${REGISTRY}/bundler/-/bundler-1.0.0.tgz`, bundleDependencies: ["inner"] },
+      "node_modules/bundler/node_modules/inner": { version: "1.0.0", inBundle: true }
+    });
+    const same = { "a@1.0.0": res({ integrity: INTEGRITY(3) }) };
+    const r = newPackages(inputs(same, { "x/package-lock.json": base }), inputs(same, { "x/package-lock.json": head }));
+    expect(r.integrityChanged).toEqual(["tool@1.0.0"]);
+    expect(r.added.map((p) => [`${p.name}@${p.version}`, p.registry])).toEqual([["bundler@1.0.0", true], ["loose@1.0.0", false]]);
+  });
+
   it("samme versjon fra en annen lockfil uten endring er ikke ny", () => {
     const before = inputs({ "a@1.0.0": res({ integrity: INTEGRITY(1) }) });
     const after = inputs({ "a@1.0.0": res({ integrity: INTEGRITY(1) }) }, { "x/package-lock.json": npmLock({ "node_modules/a": { version: "1.0.0", integrity: INTEGRITY(1), resolved: `${REGISTRY}/a/-/a-1.0.0.tgz` } }) });

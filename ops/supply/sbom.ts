@@ -90,6 +90,22 @@ const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 export interface NpmPackage { file: string; name: string; version: string; integrity: string; resolved: string; scope: "required" | "optional" | "excluded"; installScript: boolean; checkRegistry: boolean }
 
+/**
+ * Bare en EKTE innebygd oppføring slipper registerkontrollen: merket `inBundle`, uten egen kilde (`resolved`) og hash (`integrity`), og under en pakke som selv bundler (`bundleDependencies`).
+ * `npm ci` avgjør ikke dette ut fra flagget: en oppføring uten en bundlende forelder hentes fra registeret og installeres.
+ */
+function isBundled(packages: Record<string, unknown>, key: string, entry: Record<string, unknown>): boolean {
+  if (entry["inBundle"] !== true || entry["resolved"] !== undefined || entry["integrity"] !== undefined) return false;
+  for (let at = key.lastIndexOf("/node_modules/"); at > 0; at = key.lastIndexOf("/node_modules/", at - 1)) {
+    const parent = packages[key.slice(0, at)];
+    if (!isRecord(parent)) return false;
+    if (parent["inBundle"] === true) continue;
+    const bundles = parent["bundleDependencies"] ?? parent["bundledDependencies"];
+    return bundles === true || (Array.isArray(bundles) && bundles.length > 0);
+  }
+  return false;
+}
+
 export function npmPackages(file: string, raw: string): NpmPackage[] {
   let doc: unknown;
   try {
@@ -98,7 +114,8 @@ export function npmPackages(file: string, raw: string): NpmPackage[] {
     throw new Error(`${file}: ugyldig JSON (npm-lockfil)`);
   }
   if (!isRecord(doc) || (doc["lockfileVersion"] !== 2 && doc["lockfileVersion"] !== 3) || !isRecord(doc["packages"])) throw new Error(`${file}: støtter kun npm lockfileVersion 2 og 3 med «packages»`);
-  return Object.entries(doc["packages"]).flatMap(([key, value]) => {
+  const packages = doc["packages"];
+  return Object.entries(packages).flatMap(([key, value]) => {
     if (key === "") return [];
     if (!isRecord(value)) throw new Error(`${file}: ugyldig oppføring ${JSON.stringify(key.slice(0, 80))}`);
     if (value["link"] === true) return [];
@@ -106,7 +123,7 @@ export function npmPackages(file: string, raw: string): NpmPackage[] {
     const name = typeof value["name"] === "string" ? value["name"] : at >= 0 ? key.slice(at + "node_modules/".length) : key;
     const field = (k: string): string => (typeof value[k] === "string" ? (value[k] as string) : "");
     const scope = value["dev"] === true ? "excluded" : value["optional"] === true ? "optional" : "required";
-    return [{ file, name, version: field("version"), integrity: field("integrity"), resolved: field("resolved"), scope, installScript: value["hasInstallScript"] === true, checkRegistry: value["inBundle"] !== true }];
+    return [{ file, name, version: field("version"), integrity: field("integrity"), resolved: field("resolved"), scope, installScript: value["hasInstallScript"] === true, checkRegistry: !isBundled(packages, key, value) }];
   });
 }
 
