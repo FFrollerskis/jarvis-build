@@ -24,7 +24,7 @@ import { comparePackageManagers, compareSupplyFiles, packageDirsOf, shortList, t
  * `packageManager` i hver `package.json` må være eksakt `pnpm@X.Y.Z` (eventuelt `+sha<bits>.<hex>`), ellers AVVIST på head; enhver endring av feltet mot basen krever eierens oppmerksomhet.
  * WP-EV7 (`build-files.ts`): byggfilene (Dockerfile, compose, skall-skript, arbeidsflyter, env-filer, package.json, Makefile, systemd-enheter): en NY registry-/speil-innstilling, avslått TLS-/signaturkontroll,
  * upinnet installasjon, GitHub-handling uten commit-SHA eller upinnet bilde krever eierens oppmerksomhet (bokstavelig legitimasjon i en registerinnstilling = AVVIST); et nytt pinnet basebilde er E2.
- * `config/ci/install-scripts.json` (hvem som får kjøre kode ved installasjon): en ny oppføring for en pakke basen ikke allerede har, krever eieren; andre endringer er E2.
+ * `config/ci/install-scripts.json` (hvem som får kjøre kode ved installasjon): et nytt navn basen ikke har, eller nye kroker på et godkjent navn, krever eieren; en versjonsbump uten nye kroker og andre endringer er E2.
  *
  * KOBLING (nøyaktig det som er koblet): port i `config/ci/gates.json` (lokalt `pnpm ci:gates --only dependency-check`); kjører i GitHub Actions først når eieren slår Actions på. Til da kjøres den av en person.
  * `.github/workflows` er en beskyttet sti: den ekte `ci.yml` er uendret, og forslaget til CI-steg ligger i `ops/ci/ci.yml.proposed`. Aldri av Jarvis selv.
@@ -367,7 +367,7 @@ export function renderDependencyCheckNo(r: DependencyCheckResult): string {
   if (managerInvalid.length > 0) lines.push(`AVVIST (ugyldig packageManager): ${short(managerInvalid)}`);
   if (buildCredential.length > 0) lines.push(`AVVIST (legitimasjon i registeroppsett i en byggfil): ${short(buildCredential)}`);
   if (buildReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (byggfiler: registry/speil, TLS-kontroll, upinnet installasjon, handling eller bilde): ${short(buildReview)}`);
-  if (installReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (installasjonsskript-listen dekker en ny pakke eller kan ikke leses): ${short(installReview)}`);
+  if (installReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (installasjonsskript-listen dekker en ny pakke eller nye kroker, eller kan ikke leses): ${short(installReview)}`);
   if (pkgReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (ikke-registerkilde, install-skript, override/resolution/patch eller alias): ${list(pkgReview)}`);
   if (gypReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (binding.gyp, implisitt install-skript): ${short(gypReview)}`);
   if (gypiReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (*.gypi, byggeoppsett for node-gyp): ${short(gypiReview)}`);

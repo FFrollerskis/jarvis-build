@@ -419,14 +419,17 @@ function explainedByEmptyImporters(before: SupplyFiles, after: SupplyFiles, pack
 const INSTALL_ALLOWLIST_PATH = "config/ci/install-scripts.json";
 const PACKAGE_ID = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/i;
 
-/** `navn@versjon` i listen, eller null når den ikke kan leses (formen ellers kontrolleres av porten `install-scripts`). */
-function allowlistIds(text: string | null): string[] | null {
+/** Oppføringene i listen (`navn@versjon`, navn og kroker), eller null når den ikke kan leses (formen ellers kontrolleres av porten `install-scripts`). */
+function allowlistEntries(text: string | null): { id: string; name: string; hooks: string[] }[] | null {
   if (text === null) return [];
   try {
     const doc = JSON.parse(text.replace(/^\uFEFF/, "")) as { entries?: unknown };
     if (!Array.isArray(doc.entries)) return null;
-    const ids = doc.entries.map((e) => (typeof e === "object" && e !== null ? `${String((e as { name?: unknown }).name)}@${String((e as { version?: unknown }).version)}` : ""));
-    return ids.every((id) => PACKAGE_ID.test(id)) ? ids : null;
+    const out = doc.entries.map((e) => {
+      const { name, version, hooks } = (typeof e === "object" && e !== null ? e : {}) as { name?: unknown; version?: unknown; hooks?: unknown };
+      return { id: `${String(name)}@${String(version)}`, name: String(name), hooks: Array.isArray(hooks) ? hooks.map(String) : [] };
+    });
+    return out.every((entry) => PACKAGE_ID.test(entry.id)) ? out : null;
   } catch {
     return null;
   }
@@ -452,8 +455,9 @@ function lockedIds(files: SupplyFiles): Set<string> {
 }
 
 /**
- * WP-EV7: listen over pakker som får kjøre kode ved installasjon. En NY oppføring for en `navn@versjon` som ikke allerede står i basens lockfiler kan åpne for et skript i samme endring som pakken kommer inn:
- * den krever eieren (porten kjører før `pnpm -r rebuild`, så jobben stopper). Andre endringer i listen er en vanlig E2-endring.
+ * WP-EV7: listen over pakker som får kjøre kode ved installasjon. En versjonsbump av en godkjent pakke (samme navn, ingen nye kroker) er vanlig E2 (avhengighetsendringen vurderes for seg).
+ * Et nytt navn som ikke allerede står i basens lockfiler, eller nye kroker på et godkjent navn, kan åpne for et skript i samme endring som koden kommer inn: det krever eieren
+ * (porten kjører før `pnpm -r rebuild`, så jobben stopper).
  */
 function compareInstallAllowlist(before: SupplyFiles, after: SupplyFiles): SupplyFinding[] {
   const [a, b] = [before.installAllowlist ?? null, after.installAllowlist ?? null];
@@ -461,13 +465,14 @@ function compareInstallAllowlist(before: SupplyFiles, after: SupplyFiles): Suppl
   const path = INSTALL_ALLOWLIST_PATH;
   const info = (detail: string): SupplyFinding[] => [{ code: `install_allowlist_changed:${path}`, path, severity: "info", detail }];
   if (b === null) return info("installasjonsskript-listen er fjernet (porten install-scripts feiler da)");
-  const head = allowlistIds(b);
+  const head = allowlistEntries(b);
   if (head === null) return [{ code: `install_allowlist_unreadable:${path}`, path, severity: "owner_review", detail: "installasjonsskript-listen på head kan ikke leses" }];
-  const approved = new Set(allowlistIds(a) ?? []);
+  const approved = allowlistEntries(a) ?? [];
   const known = lockedIds(before);
-  const opened = [...new Set(head.filter((id) => !approved.has(id) && !known.has(id)))].sort();
-  if (opened.length === 0) return info("installasjonsskript-listen er endret (kun pakker basen allerede har, eller fjerninger)");
-  return opened.map((id) => ({ code: `install_allowlist_new_package:${id}`, path, severity: "owner_review", detail: `${id} får kjøre kode ved installasjon og er ikke i basens lockfiler` }));
+  const covered = (entry: { name: string; hooks: string[] }): boolean => approved.some((old) => old.name === entry.name && entry.hooks.every((hook) => old.hooks.includes(hook)));
+  const opened = [...new Set(head.filter((entry) => !covered(entry) && (approved.some((old) => old.name === entry.name) || !known.has(entry.id))).map((entry) => entry.id))].sort();
+  if (opened.length === 0) return info("installasjonsskript-listen er endret (versjonsbump av godkjente pakker, pakker basen allerede har, eller fjerninger)");
+  return opened.map((id) => ({ code: `install_allowlist_new_package:${id}`, path, severity: "owner_review", detail: `${id} får kjøre kode ved installasjon: ny pakke, eller nye kroker, som listen i basen ikke dekker` }));
 }
 
 export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx: { dependencyChangeInPackageJson: boolean; packageDirs?: ReadonlySet<string>; packageJson?: { before: Readonly<Record<string, unknown>>; after: Readonly<Record<string, unknown>> } }): SupplyReport {

@@ -305,6 +305,25 @@ describe("gjennom avhengighetsporten: listen kan ikke åpne for en ny pakke i sa
     expect(r.json.findings.map((f) => [f.code, f.severity])).toEqual([["install_allowlist_changed:config/ci/install-scripts.json", "info"]]);
   });
 
+  it("versjonsbump av en godkjent pakke (samme navn, ingen nye kroker) er ikke en ny pakke", () => {
+    const base = { [DEFAULT_ALLOWLIST]: allow(entry("evil", ["preinstall", "postinstall"], "0.9.0")) };
+    for (const hooks of [["preinstall", "postinstall"], ["postinstall", "preinstall"], ["postinstall"]]) {
+      const r = gate({ ...newPackage, [DEFAULT_ALLOWLIST]: allow(entry("evil", hooks)) }, { base });
+      expect(r.json.findings.map((f) => f.code).filter((c) => c.startsWith("install_allowlist_")), hooks.join()).toEqual(["install_allowlist_changed:config/ci/install-scripts.json"]);
+    }
+  });
+
+  it.each([
+    ["et annet navn", entry("evil-two", ["postinstall"]), "install_allowlist_new_package:evil-two@1.0.0"],
+    ["en ny krok", entry("evil", ["postinstall", "install"]), "install_allowlist_new_package:evil@1.0.0"],
+    ["en ny krok på en oppføring som alt er godkjent", entry("evil", ["preinstall"], "0.9.0"), "install_allowlist_new_package:evil@0.9.0"]
+  ])("en ny oppføring med %s krever eieren", (_label, added, code) => {
+    const base = { [DEFAULT_ALLOWLIST]: allow(entry("evil", ["postinstall"], "0.9.0")) };
+    const r = gate({ ...newPackage, [DEFAULT_ALLOWLIST]: allow(added) }, { base });
+    expect(r.code).toBe(1);
+    expect(r.json.findings.map((f) => f.code)).toContain(code);
+  });
+
   it("kun fjernede oppføringer strammer inn: E2, ikke funn; en uleselig liste krever eieren", () => {
     const base = { [DEFAULT_ALLOWLIST]: allow(entry("zod", ["postinstall"], "3.25.76")) };
     const removed = gate({ [DEFAULT_ALLOWLIST]: allow() }, { base });
