@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
 import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
+import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import { ownerBriefReader, ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { parseVoiceGatewayHosts } from "./voice-gateway-hosts.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
@@ -146,11 +147,11 @@ import { OwnerControlsTransport, ownerControlsToolDefinitions } from "@jarvis/ow
 import {
   FinanceService, FinanceTransport, SpendService, SpendTransport, StripeFinanceTransport, VippsFinanceTransport,
   BankingService, NeonomicsFinanceTransport, runNeonomicsSweepForAllTenants,
-  CardService, WallesterFinanceTransport, runWallesterSweepForAllTenants, createRsaJwtSigner,
+  CardService, WallesterFinanceTransport, runWallesterSweepForAllTenants, createRsaJwtSigner, wallesterEnvironment,
   type WallesterCredentials, type WallesterCredentialsProvider,
   type NeonomicsCredentials, type NeonomicsCredentialsProvider,
   runFinanceSpendIntegritySweepForAllTenants, runStripePaymentSyncForAllTenants, runVippsPaymentSyncForAllTenants, findPaymentIntentSpaces,
-  FinanceReconciliationService, createFikenPostingReader, runFinanceReconciliationForAllTenants,
+  FinanceReconciliationService, createFikenPostingReader, runFinanceReconciliationForAllTenants, createAdSpendCapPort,
   type FikenCredentials, type FikenCredentialsProvider, type StripeCredentials, type StripeCredentialsProvider,
   type VippsCredentials, type VippsCredentialsProvider
 } from "@jarvis/finance";
@@ -171,9 +172,11 @@ import { loadPersonalityConfig } from "./personality-config.ts";
 import { executiveHandler } from "./executive.ts";
 import { buildSloReaders, createSloReportProvider } from "./slo-source.ts";
 import { parseIncidentProducerConfig, startApiIncidentProducers } from "./incident-producers.ts";
+import { startDiagnosticIndexProjector } from "./diagnostic-index-wiring.ts";
 import { createInfraStatusSource } from "./infra-status-source.ts";
 import { createRadarState, radarSweepFailures } from "./evolution-radar.ts";
 import { radarPersistenceOrExit } from "./evolution-radar-wiring.ts";
+import { evalLabWiringOrExit } from "./eval-lab-wiring.ts";
 import { createEvolutionReadinessProvider, createEvolutionReportProvider, type EvolutionSourceDeps } from "./evolution-source.ts";
 import { createEvolutionDecisionRecorder } from "./evolution-decisions.ts";
 import { createAiMeshReportProvider } from "./ai-mesh-source.ts";
@@ -190,8 +193,8 @@ import { createOwnerUiWiring } from "./owner-ui/wiring.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
 import { RunRateService, RunRateTransport, runRateToolDefinitions } from "./run-rate.ts";
 import { createControlCenterRegistry, ownerPredicate, registerControlCenters } from "./control-center/register.ts";
-import { CONTROL_FEATURE_FLAGS, controlCentersWithTools, flagOn } from "./control-center/shared.ts";
-import { autonomyClearAuditInTx, createAutonomyAudit } from "./autonomy-audit.ts";
+import { CONTROL_FEATURE_FLAGS, assertAutonomyGrantDependencies, autonomyGrantEnabled, controlCentersWithTools, flagOn } from "./control-center/shared.ts";
+import { autonomyClearAuditInTx, autonomyClearAuditRestorableInTx, autonomyGrantAuditInTx, createAutonomyAudit, readRevokedAutonomyInTx } from "./autonomy-audit.ts";
 import { createGoldenSuiteRunner } from "./golden-suite-runner.ts";
 import { FINANCE_EXECUTION_LOCK, createDeliverySaver, financeLockServedLocally, parseRestrictedContextGuard } from "./restricted-context-guard.ts";
 import { assertRuntimeGuardSwitches, effectiveGuardModes } from "./guard-modes.ts";
@@ -251,6 +254,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // av eierens egne intensjoner fra chatten. AV (standard) = identisk med før: ingen ny handling, kun bedriftstenanter i jobbene og ingen oppslag.
   const financeOwnerPayments = financeOwnerPaymentsEnabled(stepUpGate.env);
   const financeSweepOptions = financeOwnerPayments ? { ownerFinanceTenantId: owner.tenant_id } : {};
+  // WP-AUTONOMY1: eierens vei til å gi/gjenopprette autonomi (`JARVIS_CONTROL_AUTONOMY_GRANT=on`, krever tilbakekallet og kanalbindingen i enforce). AV (standard) = ingen ny handling og motoren er uendret.
+  assertAutonomyGrantDependencies(stepUpGate.env);
+  const autonomyGrantOn = autonomyGrantEnabled(stepUpGate.env);
   const pool = createPool(configFromEnv());
   // Migrasjoner kjøres av admin-bruker i drift (compose: `migrate`-tjenesten); her antas app-bruker å ha skjema fra før.
   // D-395 (JARVIS-075): flagget kjører migratoren med ADMIN-konfig i en egen, kortlivet pool - aldri med runtime-rollen (Q-21) - og feiler
@@ -775,7 +781,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       return {
         baseUrl, apiKey, accountId,
         sign: createRsaJwtSigner(privateKeyPem),
-        environment: process.env["JARVIS_WALLESTER_ENVIRONMENT"] === "production" ? "production" : "sandbox"
+        // WP-SECFIX34: miljøet styrer kun om kortgrenser kan skrives uten `JARVIS_WALLESTER_AMOUNT_UNIT`.
+        environment: wallesterEnvironment(process.env["JARVIS_WALLESTER_ENVIRONMENT"])
       };
     }
   };
@@ -792,7 +799,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     financeOrg.serviceOptions
   );
   const bankingService = new BankingService(pool, neonomicsCredentialsProvider);
-  const cardService = new CardService(pool, wallesterCredentialsProvider, undefined, wallesterWebhookBasicAuthProvider, wallesterTenantResolver);
+  const cardService = new CardService(pool, wallesterCredentialsProvider, undefined, wallesterWebhookBasicAuthProvider, wallesterTenantResolver, { amountUnit: () => process.env["JARVIS_WALLESTER_AMOUNT_UNIT"] });
   // UA-6 Finance & Spend Integrity Gateway - ANDRE slice (Slice 2): egen
   // tjeneste over SAMME runtime-pool - ZERO ekstern leverandør (kun
   // interne kilder Jarvis allerede eier, se spend-service.ts). Avviks-
@@ -844,7 +851,11 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-H3 (N6): tilbakekallets revisjonsrad skrives i SAMME transaksjon som slettingen - kun med JARVIS_CONTROL_AUTONOMY_REVOKE=on (flagget AV = motoren er uendret fra main).
   const situationEngine = new SituationEngine(pool, situationDomainPauses, { owner_person_id: ownerIdentity.person_id }, {
     definitionLookup: (toolId, action) => toolGateway.get(toolId, action),
-    ...(flagOn(process.env, CONTROL_FEATURE_FLAGS.autonomyRevoke) ? { autonomyClearAudit: autonomyClearAuditInTx } : {})
+    ...(flagOn(process.env, CONTROL_FEATURE_FLAGS.autonomyRevoke) ? { autonomyClearAudit: autonomyClearAuditInTx } : {}),
+    // En skopet fjerning som utvider autonomien krever step-up der kanalbindingen håndheves (eier/ikke delegat/ikke modellbetjent kreves alltid).
+    stepUpForWidening: stepUpGate.setting.enforced,
+    // WP-AUTONOMY1: med grant på validerer motoren identitet, risikoklasse og parametre for HVER innvilgelse og reviderer (med før-bildet) i samme transaksjon; gjenopprettingen leser tilbakekallets revisjonsrad der (som derfor får de ekstra feltene).
+    ...(autonomyGrantOn ? { autonomyGrant: { audit: autonomyGrantAuditInTx, readRevoked: readRevokedAutonomyInTx }, autonomyClearAudit: autonomyClearAuditRestorableInTx } : {})
   });
   // Task #118 ("Charlie"-minne-verifisering): hevet ut hit (FØR register-
   // løkken) slik at DEN SAMME instansen kan registreres som
@@ -976,6 +987,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const visionControlRef: { runtime: VisionRuntime | null } = { runtime: null };
   registerControlCenters(controlCenters, {
     pool, env: process.env, toolGateway, ownerControls, meshStatus: () => gateway.meshStatus(),
+    ...(autonomyGrantOn ? { autonomyRestore: true } : {}),
     authority: ownerAuthority, killSwitch, infraGate,
     ...(policyAuditSink ? { policyAudit: () => ({ gateway: policy.auditStats(), sink: policyAuditSink.stats() }) } : {}),
     modelGateway: gateway, runRate: new RunRateService(pool), councilLimiter: councilAutoLimiter, evolutionReport: evolutionReports, maxActiveJobs: MAX_ACTIVE_JOBS,
@@ -1012,7 +1024,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ? createGrowthWriteTransports(growthWriteConfig, {
         readSecret: (ref) => readSecretProvider.get(ref), env: process.env,
         // UA-6: pengeøkende handlinger nektes mens eierens finans-nødbryter er på OG når tilstanden er ukjent (fail-closed i fabrikken); det er ikke et beløpstak.
-        financeKillSwitch: async (tenantId) => (await financeService.getKillSwitch(tenantId))?.enabled === true
+        financeKillSwitch: async (tenantId) => (await financeService.getKillSwitch(tenantId))?.enabled === true,
+        // WP-SECFIX34: en økt annonseramme reserveres i den samlede utbetalingsgrensen før mutasjonen (uten aktiv dagsgrense i valutaen nektes økningen).
+        spendCap: createAdSpendCapPort(pool)
       })
     : {};
   const growthExperimentRegistry = growthExperimentsEnabled ? new ExperimentRegistryService(pool) : undefined;
@@ -1034,6 +1048,11 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const personal = createPersonalWiring({ env: stepUpGate.env, pool, gateway: toolGateway, readSecret: (ref) => readSecretProvider.get(ref), ownerPersonId: owner.owner_person_id, controls: { killSwitch, ownerControls } });
   const personalLog = personal.describe();
   if (personalLog) console.log(JSON.stringify(personalLog));
+  // WP-EV4 (HF2 EV-4): eval-laboratoriet, KUN med JARVIS_EV_EVAL_RUNS=on (ellers tom verktøyliste og ingen rute, identisk med main). Kjøringer starter bare når eieren ber om det - ingen cron.
+  const evalLab = evalLabWiringOrExit(process.env, {
+    pool, models: gateway, pricing: pricingFromEnv(), owner: { person_id: owner.owner_person_id, tenant_ids: ownerTenants },
+    braked: () => killSwitch.isActiveDurable(), frozen: (toolId) => ownerControls.isFrozenDurable(toolId)
+  });
   // WP-G4 (D-466, UA-10): samlet hendelsesabonnement (abonnementsregister, inntaksbuss, hendelsesløper, kildeporter). ALT er AV som standard: uten `JARVIS_SITUATION_SIGNALS=on` er `tools` tom, `runner` null og ingenting logges
   // (verktøylister, utvalg, intents, rate-grenser, ruter og det daglige sveipet er identiske med main). Helse-/visjonsporten tas strukturelt inn fra de ALLEREDE konstruerte tjenestene (denne filen er en godkjent helse-importør).
   const situationSignals = createSituationSignalsWiring({
@@ -1335,6 +1354,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       // ekte transporten fra `transports`-recorden over - samme ene register-løkke som resten.
       ...homeAssistantTools(new HomeAssistantTransport(() => readSecretProvider.get("JARVIS_HA_BASE_URL"), () => readSecretProvider.get("JARVIS_HA_ROOMS"))),
       ...situationsToolDefinitions(new SituationsTransport(situationEngine, situationDomainPauses)),
+      // WP-AUTONOMY1: gjenopprettingen av et tilbakekall (`situations.restore_autonomy_policy`, eier-kun, step-up) finnes KUN med grant på; `set_autonomy_policy` får da også eierens eksplisitte «uten utløp» (`expires_at: "never"`).
+      ...(autonomyGrantOn ? situationsToolDefinitions(new SituationsTransport(situationEngine, situationDomainPauses), { autonomyGrant: true }).filter((d) => d.action === "restore_autonomy_policy" || d.action === "set_autonomy_policy") : []),
       // WP-H2: tjenesten legger seg i `executiveRef` (`holder`) så Drift-/Verdi-sentrene kan lese rapportene dens (late funksjoner over); `run_golden_suite` og `revoke_autonomy_binding` registreres KUN med sine flagg.
       ...executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(toolGateway, { modelSurface: [...MODEL_SURFACE_ALLOWLIST, ...MODEL_SURFACE_QUARANTINE_WRITES, ...CHAT_READ_TIER, ...CHAT_ACT_TIER],
         selfModel: {
@@ -1380,6 +1401,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         ...(goldenSuiteRunner ? { goldenSuite: goldenSuiteRunner } : {}),
         // WP-H2 (gjennomgang L1): før-bildet av en autonomi-binding skrives og committes i revisjonssporet FØR `revoke_autonomy_binding` sletter den (kun brukt når verktøyet er registrert, JARVIS_CONTROL_AUTONOMY_REVOKE=on).
         autonomyAudit: createAutonomyAudit(pool),
+        // WP-AUTONOMY1: `set_autonomy_binding`/`restore_autonomy_binding` avvises lukket med mindre motoren faktisk reviderer innvilgelsene i transaksjonen; preflight og tilbakelesing leser rett fra motoren (deler ikke rate-grense med eierens list-kall).
+        ...(autonomyGrantOn ? { autonomyGrantAudited: () => situationEngine.auditsAutonomyGrants, readAutonomyBindings: (identity: IdentityContext) => situationEngine.listAutonomyPolicies(identity.tenant_id, identity.memory_space_id as MemorySpace) } : {}),
         // WP-B3 (D-475, EV-23): skriveren (kun revisjonssporet; aldri endringsregisteret) finnes KUN når avgjørelsesverktøyet er registrert.
         ...(evolutionApprovalOn ? { evolutionDecisions: createEvolutionDecisionRecorder(pool) } : {}),
         holder: executiveRef
@@ -1387,6 +1410,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         // WP-H1/H2 (gjennomgang M1): per-senter lese-verktøyene (`get_<senter>_center`) registreres KUN for sentrene hvis flagg er på - flagg AV er identisk med main (ingen verktøy, ingen utvalgstreff, ingen rate-endring).
         // Gjennomgang L5: OG som faktisk er registrert i registeret (en slått-på flagg uten sine avhengigheter gir et uregistrert senter) - et verktøy for et senter som ikke finnes skal aldri listes som tilgjengelig (`get_capability_status`).
         controlCenters: controlCentersWithTools(process.env, controlCenters),
+        // WP-AUTONOMY1: gi/gjenopprett autonomi (`/executive/mutate`), kun med grant på (portstyrt miljø).
+        ...(autonomyGrantOn ? { autonomyGrant: true } : {}),
         // WP-H2 (M1): `run_golden_suite` og `revoke_autonomy_binding` registreres KUN med sine egne flagg (uten flagg finnes verktøyene ikke - og `/executive/mutate` godtar ikke navnene, se `server.ts`).
         goldenSuite: goldenSuiteRunner !== undefined,
         autonomyRevoke: flagOn(process.env, CONTROL_FEATURE_FLAGS.autonomyRevoke),
@@ -1430,6 +1455,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       ...tasksDelegateToolDefinitions(new TasksDelegateTransport(taskService, chatJobs)),
       // D-421 (UA0-RUNRATE): run-rate og connector maintenance ledger (kun lesing for modellen; skriving via dashbord-ruten).
       ...runRateToolDefinitions(new RunRateTransport(new RunRateService(pool))),
+      // WP-EV4: `eval_lab` (eierens, aldri på en modellflate). Tom liste uten JARVIS_EV_EVAL_RUNS=on = identisk med main.
+      ...evalLab.tools,
       // WP-E1 (UA-5): de kontrollerte skymålene (Cloudflare nå; Langfuse/Infisical/Postgres-drift legges til i samme fabrikk). SOVENDE uten credential;
       // skriving krever sone i JARVIS_CLOUDFLARE_MUTATION_ZONES (kun på verten) og går alltid gjennom klasse D-kjeden + InfraExecutionGate.
       ...cloudControlToolDefinitions(
@@ -1745,7 +1772,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   if (oidcWiring.log) (oidcWiring.state === "on" ? console.log : console.error)(JSON.stringify(oidcWiring.log));
   if (oidcWiring.state === "invalid_config") process.exit(1);
   // WP-UI1 (UI1a): eier-flaten (`GET /owner` og `POST /owner/surfaces`), api-only og DORMANT. Uten `JARVIS_OWNER_UI=on` bygges ingenting (identisk med main). Begge flaggene er bundet til step-up-kanalbindingen (gruppen `owner_ui`): wiringen leser `stepUpGate.env` (aldri `process.env`), så de har INGEN effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`.
-  const ownerUi = createOwnerUiWiring({ env: stepUpGate.env, situations: situationSignals.api !== null ? { tools: situationSignals.tools, feedback: situationSignals.api.feedback !== undefined } : null });
+  // WP-UI1 (UI1b): syn-flaten kun når `/vision/*` er montert (`visionRuntime`); ledger-rutene monteres alltid (`toolLedger` under), så ledger-flaten har ingen egen forutsetning.
+  const ownerUiVision = visionRuntime === null ? null : { status: visionRuntime.api.status !== undefined, retention: visionRuntime.api.retention !== undefined };
+  const ownerUi = createOwnerUiWiring({ env: stepUpGate.env, situations: situationSignals.api !== null ? { tools: situationSignals.tools, feedback: situationSignals.api.feedback !== undefined } : null, vision: ownerUiVision, ledger: true });
   if (ownerUi.log) (ownerUi.state === "on" ? console.log : console.error)(JSON.stringify(ownerUi.log));
   const deps: ApiDeps = {
     // D-393 (JARVIS-026): `/health` svarer 503 når databasen ikke svarer (tidligere konstant «ok»).
@@ -1798,6 +1827,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // query` i server.ts begrenser seg selv til et hardkodet lese-kun
     // allowlist, ingen ny autorisasjonsmekanisme her.
     executive: { gateway: toolGateway },
+    // WP-EV4: `/evals/query` og `/evals/mutate` finnes KUN med JARVIS_EV_EVAL_RUNS=on (ellers 404, identisk med main).
+    ...(evalLab.on ? { evalLab: { gateway: toolGateway } } : {}),
     confirmations: confirmationStore,
     chatJobs,
     // WP-MC7b: inngangen for signerte godkjenninger finnes KUN når authority v2 håndhever (`enforce`); av/observe: identisk med main.
@@ -2143,7 +2174,8 @@ porter: se docs/RUNTIME_GATES.md`;
     gateway: toolGateway,
     identityFor: (tenantId, memorySpace) => ({
       ...ownerIdentity, tenant_id: tenantId, memory_space_id: memorySpace, session_id: `${ownerIdentity.session_id}-situation-sweep`
-    })
+    }),
+    ownerTenants
   }).then(assertSituationSweepHealthy));
   // WP-G4 (D-466): hendelsesløperen starter KUN med hovedbryteren på (ingen effekt ellers). Første tikk etter ett intervall; eier-kontrollene (kill switch, pause) gjelder per tikk.
   situationSignals.start();
@@ -2347,6 +2379,8 @@ porter: se docs/RUNTIME_GATES.md`;
   } else {
     console.log(JSON.stringify({ msg: "incident_producers_disabled" }));
   }
+  // WP-DX3a: diagnoseindeksen over de samme hendelsene (avtrykk, treff, kanter). AV uten `JARVIS_DIAGNOSTIC_INDEX_ENABLED=true`; skriver kun Jarvis' egne diagnosetabeller.
+  startDiagnosticIndexProjector({ pool, env: process.env, tenantId: owner.tenant_id });
   // D-411 (EV-0): KUN observasjon - logger om Safety Constitution er verifisert og om endringsregisterets hash-kjede er hel. Kaster aldri,
   // blokkerer ikke oppstart, og endrer ingenting (selvendring er fortsatt frosset, D-397).
   void checkEv0Boot({

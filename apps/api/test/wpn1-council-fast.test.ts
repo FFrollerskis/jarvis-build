@@ -83,7 +83,7 @@ describe("A: rådet - handlingsutvalgets finanslås (D-381) låser og merker tur
 });
 
 // --------------------------------------------------------------------------------------------- B. hurtigbanens bakgrunnsjobb
-const DELEGATE_TEXT = "list åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen";
+const DELEGATE_TEXT = "hent åpne PR-er på tsworkflow/jarvisbuild i bakgrunnen";
 const MARKED_PRIOR = [{ role: "user", content: "hva ble det av det", restricted: true }, { role: "assistant", content: "Det er 45 000 igjen.", restricted: true }];
 
 async function fast(opts: { guard: boolean; historyThrows?: boolean; started?: boolean; noTools?: boolean; prior?: typeof MARKED_PRIOR; mark?: "ok" | "false" | "throw"; text?: string; extra?: Record<string, unknown> }) {

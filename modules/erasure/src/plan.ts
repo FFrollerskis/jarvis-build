@@ -330,6 +330,8 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   add(result, "card_authorizations", await run(client, mode, "card_authorizations", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "card_events", await run(client, mode, "card_events", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "card_spend_policies", await run(client, mode, "card_spend_policies", "tenant_id = $1 AND memory_space_id = $2", tv));
+  // WP-SECFIX34 (320): reservasjonene i utbetalingsgrensen (kort- og annonseeksponering; ingen FK til kortet).
+  add(result, "finance_payout_cap_reservations", await run(client, mode, "finance_payout_cap_reservations", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "provider_cards", await run(client, mode, "provider_cards", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "finance_recurring_commitments", await run(client, mode, "finance_recurring_commitments", "tenant_id = $1 AND memory_space_id = $2", tv));
   // UA-6 closeout (D-115, 044_finance_procurement_openloop.sql):
@@ -452,6 +454,9 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   add(result, "incident_diagnoses", await run(client, mode, "incident_diagnoses", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "incident_evidence", await run(client, mode, "incident_evidence", "tenant_id = $1 AND memory_space_id = $2", tv));
   add(result, "incidents", await run(client, mode, "incidents", "tenant_id = $1 AND memory_space_id = $2", tv));
+  // WP-DX3a (251_diagnostic_index.sql): feilfingeravtrykkene er AVLEDET av hendelsene og slettes ETTER dem. Treff- og kantradene kaskaderer
+  // fra `incidents` (linjen over), så rekkefølgen er bindende: et avtrykk med treff på en levende hendelse kan ikke slettes (vakt i databasen).
+  add(result, "fault_fingerprints", await run(client, mode, "fault_fingerprints", "tenant_id = $1 AND memory_space_id = $2", tv));
   // UA-3 Native Jarvis Operations Core (D-129, 048_operations.sql): registrer
   // driftsdomene-tabellene i erasure-planen (SAMME mønster/begrunnelse som
   // support_*/contract_*/product_* over). En driftsoppgave-tilknyttet
@@ -574,7 +579,56 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // evidensmodell uten fritekst: space- og tenant-scope tar ALT i rommet. `session_id`/`task_id` i radene er rene korrelasjons-id-er (ingen FK), så conversation-scope røres bevisst IKKE (se docs/runbooks/WPEV11_OUTCOME_LEDGER.md).
   await planCommitmentsOfSpace(client, mode, result, tenantId, space);
   await planOutcomeLedgerOfSpace(client, mode, result, tenantId, space);
+  await planEvalLabOfSpace(client, mode, result, tenantId, space);
   return result;
+}
+
+// WP-EV4 (migrasjon 287): evalueringslaben (oppgaver, suiteversjoner, kjøringer, resultater, etiketter, sammenligninger, forbruk, budsjett). Oppgavetekst, referansesvar og modellsvar kan inneholde persondata; DELETE er kun tillatt i en
+// slettetransaksjon. Alle åtte er tenant+space-skopet med RESTRICTIVE memory-space-RLS. Barn før foreldre: FK-ene kaskaderer, men tellingen må være lik slettingen. Samtale- og kunnskapsomfang rører laben bevisst ikke (radene er eierens
+// egne, uttrykkelige handlinger; `session_id`/`task_id` er rene korrelasjons-id-er).
+/** Evalueringslaben i ÉTT rom, alle aktører. Kalleren har satt rommets RLS-kontekst. */
+async function planEvalLabOfSpace(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, space: string): Promise<void> {
+  for (const table of ["eval_comparisons", "eval_labels", "eval_results", "eval_spend", "eval_runs", "eval_suite_versions", "eval_task_versions", "eval_budget_settings"]) {
+    add(result, table, await run(client, mode, table, "tenant_id = $1 AND memory_space_id = $2", [tenantId, space]));
+  }
+}
+
+const EVAL_ROOMS = ["personal", "business", "project", "home", "shared"] as const;
+
+/** WP-EV4: eierens tak gjelder på tvers av rom (nyeste rad). Slettes rommet med det nyeste, slettes taket også i de andre rommene: ellers ville et eldre, kanskje høyere, tak begynt å gjelde igjen (uten tak kjøres ingen betalt modell). Ett rom per RLS-kontekst. */
+async function planEvalBudgetElsewhere(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, space: string): Promise<void> {
+  let newest: { room: string; settingId: number } | undefined;
+  for (const room of EVAL_ROOMS) {
+    await setSpaceContext(client, tenantId, [room]);
+    const { rows } = await client.query<{ setting_id: string }>("SELECT setting_id FROM eval_budget_settings WHERE tenant_id = $1 AND memory_space_id = $2 ORDER BY setting_id DESC LIMIT 1", [tenantId, room]);
+    const settingId = rows[0] === undefined ? undefined : Number(rows[0].setting_id);
+    if (settingId !== undefined && (newest === undefined || settingId > newest.settingId)) newest = { room, settingId };
+  }
+  if (newest?.room !== space) return;
+  for (const room of EVAL_ROOMS.filter((other) => other !== space)) {
+    await setSpaceContext(client, tenantId, [room]);
+    add(result, "eval_budget_settings", await run(client, mode, "eval_budget_settings", "tenant_id = $1 AND memory_space_id = $2", [tenantId, room]));
+  }
+}
+
+/**
+ * WP-EV4: personens del av laben innenfor den gjeldende RLS-gruppen (kalleren har satt `jarvis.memory_spaces`): egne rader, og det som ikke kan bli stående uten dem - suiteversjoner som inneholder personens oppgaver, kjøringene over
+ * slike versjoner og alt under dem.
+ */
+async function planEvalLabOfPerson(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, personId: string): Promise<void> {
+  const values = [tenantId, personId];
+  const suites = `SELECT s.memory_space_id, s.suite_id, s.suite_version FROM eval_suite_versions s WHERE s.tenant_id = $1 AND (s.actor_person_id = $2 OR EXISTS (SELECT 1 FROM eval_task_versions t WHERE t.tenant_id = s.tenant_id
+      AND t.memory_space_id = s.memory_space_id AND t.suite_id = s.suite_id AND t.actor_person_id = $2 AND s.members @> jsonb_build_array(jsonb_build_object('task_key', t.task_key, 'task_version', t.task_version))))`;
+  const runs = `SELECT r.run_id FROM eval_runs r WHERE r.tenant_id = $1 AND (r.actor_person_id = $2 OR (r.memory_space_id, r.suite_id, r.suite_version) IN (${suites}))`;
+  const ownTasks = "SELECT memory_space_id, suite_id, task_key, task_version FROM eval_task_versions WHERE tenant_id = $1 AND actor_person_id = $2";
+  add(result, "eval_comparisons", await run(client, mode, "eval_comparisons", `tenant_id = $1 AND (actor_person_id = $2 OR current_run_id IN (${runs}) OR candidate_run_id IN (${runs}))`, values));
+  add(result, "eval_labels", await run(client, mode, "eval_labels", `tenant_id = $1 AND (actor_person_id = $2 OR run_id IN (${runs}) OR (memory_space_id, suite_id, task_key, task_version) IN (${ownTasks}))`, values));
+  add(result, "eval_results", await run(client, mode, "eval_results", `tenant_id = $1 AND (actor_person_id = $2 OR run_id IN (${runs}))`, values));
+  add(result, "eval_runs", await run(client, mode, "eval_runs", `tenant_id = $1 AND run_id IN (${runs})`, values));
+  add(result, "eval_suite_versions", await run(client, mode, "eval_suite_versions", `tenant_id = $1 AND (memory_space_id, suite_id, suite_version) IN (${suites})`, values));
+  add(result, "eval_task_versions", await run(client, mode, "eval_task_versions", "tenant_id = $1 AND actor_person_id = $2", values));
+  add(result, "eval_spend", await run(client, mode, "eval_spend", "tenant_id = $1 AND actor_person_id = $2", values));
+  add(result, "eval_budget_settings", await run(client, mode, "eval_budget_settings", "tenant_id = $1 AND actor_person_id = $2", values));
 }
 
 // WP-JX3a (migrasjon 220): forpliktelsesmotoren. Tittelen er persondata; hendelser, kildelenker og idempotensnøkler har ingen fritekst. Alle fire er tenant+space-skopet med RESTRICTIVE memory-space-RLS, og DELETE er kun tillatt i en
@@ -736,6 +790,7 @@ export async function planMemorySpace(client: pg.PoolClient, mode: Mode, tenantI
   const entityIds = await entitiesToEraseWithSpace(client, tenantId, space);
   const links = empty();
   await planCrossRoomLinks(client, mode, links, tenantId, [space], includeCrm);
+  await planEvalBudgetElsewhere(client, mode, links, tenantId, space);
   await setSpaceContext(client, tenantId, [space]);
   const result = await planMemorySpaceInContext(client, mode, tenantId, space, includeCrm);
   for (const [table, n] of Object.entries(links.recordCounts)) add(result, table, n);
@@ -1068,6 +1123,7 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     // handlinger og beslutninger i mengden (hvilken som helst aktør i treet), og deretter personens egne eksperimenter. Eksperimentene sist: alle beslutninger som peker på dem er allerede i mengden (FK uten kaskade). `health`-gruppen har aldri
     // rader her (CHECK forbyr helse og gjest), og gir 0 uten feil.
     await planOutcomeLedgerOfPerson(client, mode, result, tenantId, personId);
+    await planEvalLabOfPerson(client, mode, result, tenantId, personId);
     return result;
   });
   // Grafens entiteter til slutt: koblingene og relasjonene er slettet i ALLE romgruppene over (en lenke kan ligge i et annet rom enn entiteten, og fremmednøkkelen har ingen kaskade).

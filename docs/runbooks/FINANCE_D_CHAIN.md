@@ -116,7 +116,7 @@ Uten credentials er alt dormant: handlingene gir `credential_unavailable` (fail-
 | Stripe | `JARVIS_STRIPE_SECRET_KEY`, `JARVIS_STRIPE_WEBHOOK_SECRET`, `JARVIS_STRIPE_TENANT_ID` (test: `JARVIS_STRIPE_TEST_SECRET_KEY`) | `POST /webhooks/stripe` (`Stripe-Signature`, toleranse 300 s) | Opprett webhook-endepunkt i Stripe Dashboard |
 | Vipps | `JARVIS_VIPPS_CLIENT_ID`, `_CLIENT_SECRET`, `_SUBSCRIPTION_KEY`, `_MSN`, `_ENVIRONMENT`, `_WEBHOOK_SECRET`, `_TENANT_ID` | `POST /webhooks/vipps` (HMAC over metode/sti/dato/vert/innholds-hash) | Registrer webhook i Vipps-portalen (gir hemmeligheten). **Før aktivering:** sjekk i Vipps' sandbox at capture/cancel/refund svarer 2xx med et JSON-objekt (en 204/tom kropp gir `outcome_unknown`, §11.5) |
 | Neonomics | `JARVIS_NEONOMICS_CLIENT_ID`, `_CLIENT_SECRET`, `_DEVICE_ID`, `_ENVIRONMENT`, `_REALM`, `_WEBHOOK_API_KEY`, `_TENANT_ID` | `POST /webhooks/neonomics` (header `x-api-key`) | Merchant-portalen; BankID/SCA hos banken er en menneskelig handling |
-| Wallester | `JARVIS_WALLESTER_ACCOUNT_ID`, `_API_BASE_URL`, `_API_KEY`, `_PRIVATE_KEY_PEM`, `_ENVIRONMENT`, `_WEBHOOK_BASIC_USER`, `_WEBHOOK_BASIC_PASSWORD`, `_TENANT_ID` | `POST /webhooks/wallester` (Basic-auth) | KYC/avtale hos Wallester. **Enhet for `amount` (minste enhet vs. desimal) er ikke verifisert mot primærkilden** - et desimalt beløp AVVISES (ikke feilskalert) |
+| Wallester | `JARVIS_WALLESTER_ACCOUNT_ID`, `_API_BASE_URL`, `_API_KEY`, `_PRIVATE_KEY_PEM`, `_ENVIRONMENT`, `_AMOUNT_UNIT`, `_WEBHOOK_BASIC_USER`, `_WEBHOOK_BASIC_PASSWORD`, `_TENANT_ID` | `POST /webhooks/wallester` (Basic-auth) | KYC/avtale hos Wallester. **Enhet for `amount` (minste enhet vs. desimal) er ikke verifisert mot primærkilden**: eieren bekrefter den og setter `_AMOUNT_UNIT` ([WPSECFIX34](WPSECFIX34_SPEND_CAPS.md) §6); uten den leses `minor` (et desimalt beløp AVVISES, ikke feilskalert) og utenfor sandkassen skrives ingen kortgrense |
 
 Valgfritt: `JARVIS_FINANCE_RECONCILE_HOUR` (standard 5), `JARVIS_STRIPE_SYNC_HOUR`, `JARVIS_VIPPS_SYNC_HOUR`, `JARVIS_NEONOMICS_SYNC_HOUR` (3), `JARVIS_FINANCE_SPEND_SWEEP_HOUR` (4), `JARVIS_WALLESTER_SYNC_HOUR` (5).
 
@@ -245,6 +245,14 @@ Alle SQL-setningene under er kjørt mot ekte Postgres i testene (`fin2-card-subm
       AND submitted_at < now() - interval '5 minutes';
    ```
    Et kort med en reservasjon UTEN flagg (prosessen døde midt i Wallester-kallet) vises i attention-køen (`card_anomaly_attention`) når reservasjonen er eldre enn 5 minutter (fiks-runde 1, FIX-8) - før dette ble den først synlig når eieren prøvde å sende kortet inn igjen.
+
+   Traff frigivelsen **nøyaktig 1 rad**, kjør også denne før kortet sendes inn på nytt. Den fjerner grunnlaget fra forsøket som aldri ble utført (`WPSECFIX34_SPEND_CAPS.md` §2), så bare det nye forsøket gjelder; uten en frigivelse treffer den 0 rader:
+   ```sql
+   UPDATE card_spend_policies SET submitted_policy = NULL, updated_at = now() WHERE tenant_id = '<tenant>' AND card_id = '<card-...>'
+      AND EXISTS (SELECT 1 FROM provider_cards c WHERE c.tenant_id = card_spend_policies.tenant_id AND c.card_id = card_spend_policies.card_id
+                     AND c.state = 'draft' AND c.provider_card_id IS NULL AND c.submitted_at IS NULL);
+   ```
+   Kontroller grensene i Wallesters portal etter den nye innsendingen.
 2. Wallester **HAR** kortet - knytt det til raden (aldri en ny innsending), og kjør så `sync_card_state` (henter status/maskert nummer):
    ```sql
    UPDATE provider_cards SET provider_card_id = '<id fra Wallester>', provider_account_id = '<konto-id>', provider_state = 'unknown', state = 'pending_provider',

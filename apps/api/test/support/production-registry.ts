@@ -10,6 +10,7 @@ import {
 } from "@jarvis/tool-gateway";
 import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../../src/chat-jobs.ts";
 import { RunRateTransport, runRateToolDefinitions } from "../../src/run-rate.ts";
+import { EvalLabTransport, evalLabToolDefinitions } from "../../src/eval-lab.ts";
 
 /**
  * De REELLE produksjonsdefinisjonene (`firstWaveTools(...)` + hver fabrikk `main.ts` spreder inn i `additionalTools`), bygget offline med tomme/stubbede transporter og ALLE flagg på, slik at de flaggstyrte verktøyene også er med.
@@ -21,9 +22,9 @@ export const fakeGw = { list: () => [], health: new Map(), hasSecret: async () =
 /** Alle fabrikkene `main.ts` spreder inn i `additionalTools`, og hvordan guardene bygger dem (offline). */
 export const COVERED_FACTORIES: Readonly<Record<string, () => ToolDefinition[]>> = {
   homeAssistantTools: () => homeAssistantTools({ invoke: async () => ({}) } as never),
-  situationsToolDefinitions: () => situationsToolDefinitions(new SituationsTransport({} as never, {} as never), { autonomyExpiry: true, autonomyScope: true }),
+  situationsToolDefinitions: () => situationsToolDefinitions(new SituationsTransport({} as never, {} as never), { autonomyExpiry: true, autonomyScope: true, autonomyGrant: true }),
   executiveToolDefinitions: () => executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(fakeGw)), {
-    goldenSuite: true, autonomyRevoke: true, evolutionApproval: true, deviceTrust: true, controlCenters: [...ALL_CONTROL_CENTER_IDS]
+    goldenSuite: true, autonomyRevoke: true, autonomyGrant: true, evolutionApproval: true, deviceTrust: true, controlCenters: [...ALL_CONTROL_CENTER_IDS]
   }),
   ownerControlsToolDefinitions: () => ownerControlsToolDefinitions(new OwnerControlsTransport({} as never, fakeGw), { deviceTrust: true }),
   governanceToolDefinitions: () => governanceToolDefinitions(new GovernanceTransport({} as never)),
@@ -42,7 +43,8 @@ export const COVERED_FACTORIES: Readonly<Record<string, () => ToolDefinition[]>>
   "personal.tools": () => [
     ...homeCriticalToolDefinitions({} as never, homeCriticalConfigFromEnv({})),
     ...carCriticalToolDefinitions({} as never, carCriticalConfigFromEnv({}))
-  ]
+  ],
+  "evalLab.tools": () => evalLabToolDefinitions(new EvalLabTransport({} as never, { person_id: "eier", tenant_ids: ["t"] }))
 };
 
 export function productionDefinitions(): ToolDefinition[] {

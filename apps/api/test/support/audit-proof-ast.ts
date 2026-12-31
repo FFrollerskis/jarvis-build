@@ -284,6 +284,42 @@ export function caseCalls(sourceText: string, action: string, called: string, fi
   return found;
 }
 
+/** Verdien til egenskapen `name` i et objektliteral (metodeform gir selve metoden), eller null. */
+function objectMember(object: ts.ObjectLiteralExpression, name: string): ts.Node | null {
+  for (const property of object.properties) {
+    if (ts.isPropertyAssignment(property) && nameText(property.name) === name) return strip(property.initializer);
+    if (ts.isMethodDeclaration(property) && nameText(property.name) === name) return property;
+  }
+  return null;
+}
+
+/**
+ * Kaller `<mapName>[<entry>].run` (en handlingstabell i stedet for en `switch`) en metode som heter `called`? Tabellen er en toppnivå-`const`, eventuelt pakket i `Object.freeze(...)`. Kun `run` i den navngitte oppføringen leses, så et kall i en
+ * annen oppføring eller i en annen egenskap teller ikke.
+ */
+export function mapEntryCalls(sourceText: string, mapName: string, entry: string, called: string, fileName = "source.ts"): boolean {
+  let table: ts.ObjectLiteralExpression | null = null;
+  for (const statement of parse(sourceText, fileName).statements) {
+    if (!ts.isVariableStatement(statement) || (statement.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (!isIdent(declaration.name, mapName) || declaration.initializer === undefined) continue;
+      let value = strip(declaration.initializer);
+      if (ts.isCallExpression(value) && ts.isPropertyAccessExpression(value.expression) && isIdent(value.expression.expression, "Object") && value.expression.name.text === "freeze" && value.arguments[0] !== undefined) value = strip(value.arguments[0]);
+      if (ts.isObjectLiteralExpression(value)) table = value;
+    }
+  }
+  if (table === null) return false;
+  const spec = objectMember(table, entry);
+  if (spec === null || !ts.isObjectLiteralExpression(spec)) return false;
+  const run = objectMember(spec, "run");
+  if (run === null) return false;
+  let found = false;
+  walk(run, (node) => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === called) found = true;
+  });
+  return found;
+}
+
 /** Kaller metoden `scope.method` et kall som heter `called` (`x.called(...)`)? (Andre ledd for handlinger som går via en tjeneste.) */
 export function methodCalls(sourceText: string, target: AuditProofTarget, called: string, fileName = "source.ts"): boolean {
   const scope = findScope(parse(sourceText, fileName), target.scope);

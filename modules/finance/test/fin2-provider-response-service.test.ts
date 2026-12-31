@@ -47,6 +47,7 @@ beforeAll(async () => {
   await adminPool.query(`GRANT jarvis_app TO ${APP_ROLE}`);
   await adminPool.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}', 'FIN2 response', 'business')`);
   await seedPayoutCaps(adminPool, [TENANT]); // WP-SECFIX28: utgående betalinger krever en dagsgrense
+  await seedPayoutCaps(adminPool, [TENANT], ["EUR"]); // WP-SECFIX34: kortets rammer i EUR mot samme grense
   appPool = createPool({ ...base, user: APP_ROLE, password: "pw2" });
 }, 240_000);
 
@@ -161,7 +162,7 @@ describe("K7: ugyldig 2xx ved innsending = ukjent utfall, aldri en lagret «unde
       { getCredentials: async () => ({ baseUrl: "https://wallester.test", apiKey: fixtureToken("key", "fixture"), sign: createRsaJwtSigner(privateKey), accountId: "acc-1", environment: "sandbox" as const }) },
       (c) => new WallesterTransport(c.baseUrl, c.apiKey, c.sign, c.accountId), () => null, () => TENANT
     );
-    const draft = await cards.createCard(TENANT, "business", { idempotency_key: `card-${randomUUID()}`, name: "K", purpose: "P", card_type: "virtual", currency: "EUR" });
+    const draft = await cards.createCard(TENANT, "business", { idempotency_key: `card-${randomUUID()}`, name: "K", purpose: "P", card_type: "virtual", currency: "EUR", requested_monthly_limit_ore: 100_000 });
     const fetchSpy = stubFetch({ status: "Active" }); // id mangler
     const err = await cards.submitCard(TENANT, "business", draft.card_id).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ProviderOutcomeUnknownError);

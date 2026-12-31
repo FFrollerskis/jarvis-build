@@ -45,6 +45,7 @@ beforeAll(async () => {
   await adminPool.query(`GRANT jarvis_app TO ${APP_ROLE}`);
   await adminPool.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT_A}', 'K9 A', 'business'), ('${TENANT_B}', 'K9 B', 'business'), ('${TENANT_C}', 'K9 C', 'business')`);
   await seedPayoutCaps(adminPool, [TENANT_A, TENANT_B, TENANT_C]); // WP-SECFIX28: utgående betalinger krever en dagsgrense
+  await seedPayoutCaps(adminPool, [TENANT_A], ["EUR"]); // WP-SECFIX34: kortets rammer i EUR mot samme grense
   appPool = createPool({ ...base, user: APP_ROLE, password: "pw2" });
 }, 240_000);
 
@@ -74,7 +75,7 @@ describe("K9a: oppgjør lenkes kun mot autorisasjoner på SAMME kort", () => {
   beforeAll(() => { cards = new CardService(appPool, { getCredentials: async () => creds }, () => gateway, () => null, () => TENANT_A); });
 
   async function submittedCard(): Promise<{ cardId: string; providerCardId: string }> {
-    const draft = await cards.createCard(TENANT_A, "business", { idempotency_key: `k-${randomUUID()}`, name: "K9a", purpose: "P", card_type: "virtual", currency: "EUR" });
+    const draft = await cards.createCard(TENANT_A, "business", { idempotency_key: `k-${randomUUID()}`, name: "K9a", purpose: "P", card_type: "virtual", currency: "EUR", requested_monthly_limit_ore: 100_000 });
     const submitted = await cards.submitCard(TENANT_A, "business", draft.card_id);
     return { cardId: draft.card_id, providerCardId: submitted.provider_card_id! };
   }

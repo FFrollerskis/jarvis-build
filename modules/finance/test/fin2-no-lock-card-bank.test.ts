@@ -16,6 +16,7 @@ import {
   type WallesterCredentials,
   type WallesterGateway
 } from "../src/index.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 const fixtureToken = (...parts: string[]): string => parts.join("-"); // fikstur-tokens bygges sammensatt ved kjøring (aldri en bokstavelig nøkkelform i kilden)
 
 /**
@@ -44,6 +45,7 @@ beforeAll(async () => {
   await adminPool.query(`GRANT jarvis_app TO ${APP_ROLE}`);
   await adminPool.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}', 'FIN2 nolock', 'business')`);
   await adminPool.query("INSERT INTO people (person_id, display_name) VALUES ('person-fin2-nolock', 'Owner') ON CONFLICT DO NOTHING");
+  await seedPayoutCaps(adminPool, [TENANT], ["EUR"]); // WP-SECFIX34: kortets rammer er eksponering mot den samlede utbetalingsgrensen
   appPool = createPool({ ...base, user: APP_ROLE, password: "pw2" });
 }, 240_000);
 
@@ -136,7 +138,7 @@ describe("B: CardService - leverandørkallet holder verken transaksjon eller rad
     await svc.syncTransactions(TENANT, "business", cardId);
     await svc.closeCard(TENANT, "business", cardId);
     // activateCard: et nytt kort som står i pending_provider
-    const second = await svc.createCard(TENANT, "business", { idempotency_key: `k-${randomUUID()}`, name: "K2", purpose: "P", card_type: "virtual", currency: "EUR" });
+    const second = await svc.createCard(TENANT, "business", { idempotency_key: `k-${randomUUID()}`, name: "K2", purpose: "P", card_type: "virtual", currency: "EUR", requested_daily_limit_ore: 50_000 });
     cardId = second.card_id;
     gateway.createCard = (async () => { await record("createCard#2"); return card("awaitingactivation"); }) as never;
     await svc.submitCard(TENANT, "business", cardId);
@@ -150,7 +152,7 @@ describe("B: CardService - leverandørkallet holder verken transaksjon eller rad
   it("en provider-feil i submitCard rydder uten å holde lås (siste probe er fortsatt ren)", async () => {
     const failing = { ...gateway, createCard: async () => { await record("createCard#fail"); throw Object.assign(new Error("wallester_api_failed_422:x"), { httpStatus: 422 }); } } as unknown as WallesterGateway;
     const svc = new CardService(appPool, { getCredentials: async () => creds }, () => failing, () => null, () => TENANT);
-    const draft = await svc.createCard(TENANT, "business", { idempotency_key: `k-${randomUUID()}`, name: "K3", purpose: "P", card_type: "virtual", currency: "EUR" });
+    const draft = await svc.createCard(TENANT, "business", { idempotency_key: `k-${randomUUID()}`, name: "K3", purpose: "P", card_type: "virtual", currency: "EUR", requested_daily_limit_ore: 50_000 });
     cardId = draft.card_id;
     await expect(svc.submitCard(TENANT, "business", cardId)).rejects.toThrow("wallester_api_failed_422");
     expect(observed.find((o) => o.op === "createCard#fail")!.probe).toEqual(CLEAN);

@@ -117,7 +117,9 @@ export const CONTROL_ACTION_ALLOWED: Readonly<Record<ControlActionEndpoint, read
     // WP-B3 (D-475, EV-23; additivt): `record_evolution_decision` (klasse C, eier + signert enhet + step-up; KUN registrering i revisjonssporet, ingen virkning; kun med JARVIS_CONTROL_EVOLUTION_APPROVAL=on).
     "record_evolution_decision",
     // WP-MC4a (K6; additivt): `revoke_all_devices` («logg ut alle enheter», klasse C, eier + signert enhet + step-up; kun med JARVIS_MC_DEVICE_TRUST=observe eller enforce). Ingen kontrollsenter-knapp bygges (MC-11); navnet står her kun fordi listen speiler rutens allowlist.
-    "revoke_all_devices"
+    "revoke_all_devices",
+    // WP-AUTONOMY1 (D-41; additivt): `set_autonomy_binding` og `restore_autonomy_binding` (klasse C, eier + skriftlig eierflate + step-up; kun med JARVIS_CONTROL_AUTONOMY_GRANT=on). Bare gjenopprettingen har en knapp: en ny binding krever verdier eieren selv oppgir.
+    "set_autonomy_binding", "restore_autonomy_binding"
   ],
   "/owner-controls/connector-credentials": ["test_connector"]
 };

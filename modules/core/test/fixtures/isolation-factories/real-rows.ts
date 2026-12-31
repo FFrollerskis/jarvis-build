@@ -50,5 +50,15 @@ export const strict: Record<string, RowFactory> = {
   brief_seen: async (a) => {
     await ensureTenant(a);
     return { tenant_id: a.tenant, item_key: `item-${a.seq}` };
+  },
+  // WP-DX3a (migrasjon 251): kun avtrykket kan bevises med ekte constraints/triggere. Treff og kanter har en BEFORE DELETE-vakt som (med vilje) avviser direkte sletting av en rad hvis
+  // hendelse finnes, så deres negative A/B-bevis med ekte vakter står i `modules/diagnostics/test/dx3a-isolation-db.test.ts`; den automatiske fixturen dekker dem også.
+  fault_fingerprints: async (a) => {
+    await ensureTenant(a);
+    const hex = String(a.seq).padStart(4, "0");
+    return {
+      fingerprint_id: `flt-00000000-0000-4000-8000-${hex.padStart(12, "0")}`, tenant_id: a.tenant, memory_space_id: a.space, signature_version: 1,
+      signature_hash: hex.padStart(64, "0"), source_kind: "watchdog", subject_ref: `iso-check-${a.seq}`, failure_class: "health_check", component_id: "core.watchdog", features: {}
+    };
   }
 };

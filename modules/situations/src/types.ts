@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { JsonValue } from "@jarvis/contracts";
+import { isValidDomainName } from "./domain-name.ts";
 
 /**
  * UA-10 Proactive Situation Engine: provider-nøytral, JARVIS_CANONICAL
@@ -222,7 +223,7 @@ const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
 export const SetSituationAutonomyPolicyInputSchema = z
   .object({
     /** Aldri `*` - en autonomi-policy binder ETT domene (speiler DB-CHECK-en i 057). */
-    domain: z.string().min(1).refine((d) => d !== "*", { message: "domain kan ikke være '*' - en autonomi-policy binder ett domene" }),
+    domain: z.string().min(1).refine((d) => d !== "*", { message: "domain kan ikke være '*' - en autonomi-policy binder ett domene" }).refine(isValidDomainName, { message: "invalid_domain_name" }),
     tool_id: z.string().min(1),
     action: z.string().min(1),
     parameters: z.record(JsonValueSchema).optional(),
@@ -259,6 +260,10 @@ export interface InformDeliveryResult {
   deferred: number;
   /** D-396: hoppet over fordi domenet (eller alle domener) er satt på pause. */
   paused: number;
+  /** WP-SYSFIX1: kun satt når > 0. Gatewayen nektet legitimasjonsbindingen (eierens Telegram gjelder ikke identiteten, D-377). En feil med mindre kjøringen vet at det er forventet (`withheld`). Forblir ventende. */
+  blocked?: number;
+  /** WP-SYSFIX1: kun satt når > 0. Samme nektelse, men for en tenant eieren ikke er suveren i: bevisst, ikke en feil. Varslene blir stående i køen. */
+  withheld?: number;
   /** WP-SECFIX9: kun satt når > 0. Eksternt utløste forslag dekket av ETT samlevarsel denne syklusen (står i køen, aldri tapt). */
   summarised?: number;
   /** WP-SECFIX9: kun satt når > 0. Eksternt utløste forslag over avsendertaket som IKKE ble dekket (samlevarsel-taket per døgn er nådd): holdt til neste døgn, ikke en feil. */

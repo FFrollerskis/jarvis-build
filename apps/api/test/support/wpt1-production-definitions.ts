@@ -8,6 +8,7 @@ import {
 } from "@jarvis/tool-gateway";
 import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../../src/chat-jobs.ts";
 import { RunRateTransport, runRateToolDefinitions } from "../../src/run-rate.ts";
+import { EvalLabTransport, evalLabToolDefinitions } from "../../src/eval-lab.ts";
 
 /**
  * WP-T1: produksjonsregisteret slik komposisjonsroten bygger det (samme sammensetning som `part3-tool-manifest.test.ts` og `wpt1-idempotency-decisions.test.ts`): `firstWaveTools` + tilleggsdefinisjonene, stemplet med nøkkelkravet.
@@ -47,6 +48,11 @@ export function conditionalDefinitionsStamped(): ToolDefinition[] {
     ...classCExtensionTools(() => ({ invoke: async () => ({}) }) as never),
     // WP-MC4a: «logg ut alle enheter» registreres KUN med JARVIS_MC_DEVICE_TRUST=observe|enforce (kun den ene handlingen; resten av familiene står i `productionDefinitions`).
     ...ownerControlsToolDefinitions(new OwnerControlsTransport({} as never, fakeGw), { deviceTrust: true }).filter((d) => d.action === "revoke_all_devices"),
-    ...executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(fakeGw)), { deviceTrust: true }).filter((d) => d.action === "revoke_all_devices")
+    ...executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(fakeGw)), { deviceTrust: true }).filter((d) => d.action === "revoke_all_devices"),
+    // WP-AUTONOMY1: gi/gjenopprett autonomi registreres KUN med JARVIS_CONTROL_AUTONOMY_GRANT=on (kun de flaggstyrte handlingene; resten av familiene står i `productionDefinitions`).
+    ...executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(fakeGw)), { autonomyGrant: true }).filter((d) => d.action === "set_autonomy_binding" || d.action === "restore_autonomy_binding"),
+    ...situationsToolDefinitions(new SituationsTransport({} as never, {} as never), { autonomyGrant: true }).filter((d) => d.action === "restore_autonomy_policy"),
+    // WP-EV4: eval-laboratoriet registreres KUN med JARVIS_EV_EVAL_RUNS=on.
+    ...evalLabToolDefinitions(new EvalLabTransport({} as never, { person_id: "eier", tenant_ids: ["t"] }))
   ]);
 }

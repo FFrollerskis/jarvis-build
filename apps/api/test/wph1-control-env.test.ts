@@ -14,12 +14,13 @@ const COMPOSE = readFileSync(fileURLToPath(new URL("../../../infra/local/docker-
 // WP-H2 la til fire senterflagg (i CONTROL_CENTER_FLAGS) og to enkeltfunksjoner (CONTROL_FEATURE_FLAGS: golden-suite og tilbakekall av autonomi-binding) - alle må nå containeren.
 // WP-B3 (D-475) la til tilleggssenterflagget JARVIS_CONTROL_CENTER_EVOLUTION (i CONTROL_CENTER_FLAGS) og enkeltfunksjonsflagget JARVIS_CONTROL_EVOLUTION_APPROVAL (i CONTROL_FEATURE_FLAGS) - begge må nå containeren.
 // WP-H3 la til enkeltfunksjonsflagget JARVIS_CONTROL_CENTER_MEMORY_ERASURE (i CONTROL_FEATURE_FLAGS: eierens eksport/slettplan/sletting) - må også nå containeren.
+// WP-AUTONOMY1 la til enkeltfunksjonsflagget JARVIS_CONTROL_AUTONOMY_GRANT (i CONTROL_FEATURE_FLAGS: gi/gjenopprett autonomi) - må også nå containeren.
 const FLAGS: string[] = [...Object.values(CONTROL_CENTER_FLAGS), ...Object.values(CONTROL_FEATURE_FLAGS), "JARVIS_GOVERNANCE_PROVENANCE"];
 
 describe("kontrollsenter-flaggene og proveniens-flagget når api-containeren", () => {
-  it("alle tretten flagg (åtte senterflagg inkl. tilleggssenteret Evolusjon + fire enkeltfunksjoner inkl. eierens avgjørelse om forslag og eksport/sletting av minne + proveniens) er med - ingen er glemt", () => {
-    expect(FLAGS).toHaveLength(13);
-    expect(new Set(FLAGS).size).toBe(13);
+  it("alle fjorten flagg (åtte senterflagg inkl. tilleggssenteret Evolusjon + fem enkeltfunksjoner inkl. eierens avgjørelse om forslag, eksport/sletting av minne og gi/gjenopprett autonomi + proveniens) er med - ingen er glemt", () => {
+    expect(FLAGS).toHaveLength(14);
+    expect(new Set(FLAGS).size).toBe(14);
   });
 
   it("hvert flagg står i SERVICE_ENV.api - og ikke i worker, voice, browser eller migrate (kun api leser dem)", () => {

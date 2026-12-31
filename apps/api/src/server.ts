@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
-import { BusinessTenantProvisioningError, ChallengeLimitError, OrgDirectWriteDeniedError, clipRedacted, previewBusinessTenant, provisionBusinessTenant, type ConfirmationStore } from "@jarvis/core";
+import { BusinessTenantProvisioningError, ChallengeLimitError, OrgDirectWriteDeniedError, previewBusinessTenant, provisionBusinessTenant, redactForLog, type ConfirmationStore } from "@jarvis/core";
 import type {
   ChannelSessionAuthority, DeviceEnrollmentService, DeviceService, IdentityService, OrgWriteGate,
   SessionGrantService, SessionService, VerifiedSessionGrant, VoiceSessionAuthority
@@ -224,6 +224,10 @@ export interface ApiDeps {
    */
   toolLedger?: ToolLedgerApiDeps;
   /**
+   * WP-EV4: eval-laboratoriets ruter (`/evals/query`, `/evals/mutate`). DORMANT: uten verdien finnes ingen av rutene (404); `main.ts` setter den KUN med `JARVIS_EV_EVAL_RUNS=on`. Aldri et modellverktøy.
+   */
+  evalLab?: { gateway: Pick<ToolGateway, "execute" | "get"> };
+  /**
    * WP-H3 (JARVIS-060): eierens eksport av minne, slettplan og bekreftet sletting (`POST /owner/memory-data`, se `memory-data-routes.ts`). DORMANT: uten verdien finnes ikke ruten (404, identisk med main);
    * `main.ts` setter den KUN med `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`. Aldri et modellverktøy.
    */
@@ -334,6 +338,32 @@ export interface ReadinessResult {
   checks: Record<string, "ok" | string>;
 }
 
+/** Sondens egen frist (skilles fra andre feil uten å lese meldingen). */
+class ReadinessTimeout extends Error {}
+
+/** WP-SYSFIX1: `/health` og `/ready` er uautentiserte: kun en lukket kode eller klasse, aldri driverens tekst (den kan nevne vert, port og rollenavn). Feilkoder er korte, store bokstaver, tall og understrek (errno og SQLSTATE). */
+function readinessFailureCode(err: unknown): string {
+  if (err instanceof ReadinessTimeout) return "timeout";
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === "string" && /^[A-Z0-9_]{2,40}$/.test(code) ? code : "error";
+}
+
+/** WP-SYSFIX1: sondens feiltekst til egen logg (svaret utad bærer den aldri): hemmelighetsskannet, og uten adresser, porter og navn i anførselstegn (rolle, bruker, database, vert). */
+function readinessLogDetail(err: unknown): string {
+  return redactForLog(err, 600)
+    .replace(/[a-z][a-z0-9+.-]{0,20}:\/{2}[^\s]+/gi, "…")
+    .replace(/"[^"]*"|'[^']*'|«[^»]*»/g, "…")
+    .replace(/\b(getaddrinfo [A-Z_]+|connect [A-Z_]+) [^\s]+/g, "$1 …")
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?/g, "…")
+    .replace(/(?:[0-9a-f]{0,4}:){2,}[0-9a-f.]{0,45}/gi, "…")
+    .replace(/\b(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]+(?::\d+)?\b/gi, "…")
+    .replace(/(?:\b[a-z0-9_-]{1,63})?:\d{2,5}\b/gi, "…")
+    .slice(0, 200);
+}
+
+/** Høyst én logglinje per sonde i vinduet, så en vaklende avhengighet ikke fyller loggen; et skifte inne i vinduet logges i første runde etter det. */
+const READINESS_LOG_WINDOW_MS = 30_000;
+
 /** Bygger en readiness-sjekk som kjører hver sonde med tidsavbrudd og gjenbruker siste svar kort (ingen sonde-storm fra helsesjekker). */
 export function makeReadiness(
   probes: Record<string, () => Promise<unknown>>,
@@ -342,23 +372,35 @@ export function makeReadiness(
   const timeoutMs = options.timeoutMs ?? 2000;
   const cacheMs = options.cacheMs ?? 3000;
   const now = options.now ?? Date.now;
+  const monotonic = options.now ?? (() => performance.now());
   let cached: { at: number; result: ReadinessResult } | undefined;
+  const reported: Record<string, { state: string; at: number }> = {};
+  const report = (name: string, state: string, failure: unknown): void => {
+    const previous = reported[name];
+    if (state === (previous?.state ?? "ok") || (previous && monotonic() - previous.at < READINESS_LOG_WINDOW_MS)) return;
+    reported[name] = { state, at: monotonic() };
+    if (state === "ok") console.log(JSON.stringify({ msg: "readiness_check_recovered", check: name }));
+    else console.error(JSON.stringify({ msg: "readiness_check_failed", check: name, state, detail: readinessLogDetail(failure) }));
+  };
   return async () => {
     if (cached && now() - cached.at < cacheMs) return cached.result;
     const checks: Record<string, "ok" | string> = {};
     await Promise.all(Object.entries(probes).map(async ([name, probe]) => {
       let timer: NodeJS.Timeout | undefined;
+      let failure: unknown;
       try {
         await Promise.race([
           probe(),
-          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), timeoutMs); })
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new ReadinessTimeout()), timeoutMs); })
         ]);
         checks[name] = "ok";
       } catch (err) {
-        checks[name] = `unavailable:${clipRedacted((err as Error).message, 60)}`; // skann FØRST, kutt etterpå: /ready er HTTP-synlig (fiks-runde 1, review B L2)
+        failure = err;
+        checks[name] = `unavailable:${readinessFailureCode(err)}`;
       } finally {
         if (timer) clearTimeout(timer);
       }
+      report(name, checks[name]!, failure);
     }));
     const result: ReadinessResult = { ready: Object.values(checks).every((v) => v === "ok"), checks };
     cached = { at: now(), result };
@@ -456,6 +498,14 @@ const CONTROL_CENTER_BODY_KEYS = ["grant_token", "center"] as const;
  */
 const RUN_RATE_QUERY_ACTIONS = ["get_cost_overview", "list_connector_maintenance"] as const;
 const RUN_RATE_MUTATE_ACTIONS = ["record_connector_maintenance"] as const;
+
+/**
+ * WP-EV4: eval-laboratoriets to ruter med egne hardkodede allowlister (lesing og skriving adskilt), kun montert med `JARVIS_EV_EVAL_RUNS=on`. En vakttest (wpev4-wiring) holder listene lik verktøyets handlinger.
+ */
+export const EVAL_ROUTE_QUERY_ACTIONS: readonly string[] = Object.freeze(["list_tasks", "get_suite", "list_runs", "get_report", "get_budget", "get_comparison"]);
+export const EVAL_ROUTE_MUTATE_ACTIONS: readonly string[] = Object.freeze([
+  "create_task", "intake_task", "revise_task", "retire_task", "set_budget", "run_suite", "continue_run", "reveal_outputs", "open_comparison", "record_label", "record_verdict"
+]);
 
 /**
  * WP-C4: Value Center (bruk per verdiløkke, kun tall). EGEN lese-rute med EGET hardkodet allowlist (`/executive/query` forblir uendret og lese-kun): kun `get_value_report`, ingen skriving finnes. Ruten krever et grant;
@@ -586,7 +636,9 @@ export const EXECUTIVE_MUTATE_ACTIONS = [
  */
 // WP-MC4a (K6): en FJERDE flaggstyrt handling, `revoke_all_devices` («logg ut alle enheter», klasse C, eier + signert enhet + step-up, gjennomslag til owner_controls.revoke_all_devices; skjemaet krever en bokstavelig bekreftelse). Kjent for ruten KUN når verktøyet faktisk er
 // registrert (JARVIS_MC_DEVICE_TRUST=observe eller enforce); ellers 400 `action_not_allowed` som for ethvert ukjent navn (nøyaktig som main).
-export const EXECUTIVE_MUTATE_FLAGGED_ACTIONS = ["revoke_autonomy_binding", "run_golden_suite", "record_evolution_decision", "revoke_all_devices"] as const;
+// WP-AUTONOMY1 (D-41): `set_autonomy_binding` og `restore_autonomy_binding` - eierens vei til å GI og gjenopprette autonomi (klasse C, eier + skriftlig eierflate + step-up; gatewayen krever det også selv). Samme regel: kjent KUN når
+// verktøyene er registrert (JARVIS_CONTROL_AUTONOMY_GRANT=on, som krever tilbakekallet på og kanalbindingen i enforce).
+export const EXECUTIVE_MUTATE_FLAGGED_ACTIONS = ["revoke_autonomy_binding", "run_golden_suite", "record_evolution_decision", "revoke_all_devices", "set_autonomy_binding", "restore_autonomy_binding"] as const;
 
 /**
  * D-475: er `center` et kjent valg for `/control/center`? Masterplanens ti alltid; et TILLEGGSSENTER (Evolusjon) kun når lese-verktøyet er registrert i gatewayen (flagget på og senteret koblet). Med flagget AV er «evolution» et ukjent senter og
@@ -1486,6 +1538,35 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     if (answeredUnconfirmed(res, result, deps.executive.gateway, "run_rate", action)) return;
     if (!result.ok) return json(res, 403, { error: "tool_denied", reason: result.reason });
     return json(res, 200, { ok: true, data: result.data });
+  }
+
+  if (deps.evalLab && req.method === "POST" && (url.pathname === "/evals/query" || url.pathname === "/evals/mutate")) {
+    // WP-EV4 (HF2 EV-4): eierens vei til eval-laboratoriet (verktøyet `eval_lab`). Kun den autentiserte eieren (ikke delegat, ikke annen tenant); alt som skriver krever enhetssignert eier-økt. Verktøyet håndhever det samme selv.
+    const mutate = url.pathname === "/evals/mutate";
+    const raw: unknown = await readBodyOrUndefined(req);
+    const parsedBody = grantBodyOrReject(res, raw, EXECUTIVE_QUERY_BODY_KEYS);
+    if (!parsedBody) return;
+    const action = typeof parsedBody["action"] === "string" ? parsedBody["action"] : "";
+    if (!(mutate ? EVAL_ROUTE_MUTATE_ACTIONS : EVAL_ROUTE_QUERY_ACTIONS).includes(action)) return json(res, 400, { error: "malformed_request", reason: "action_not_allowed" });
+    const parameters =
+      typeof parsedBody["parameters"] === "object" && parsedBody["parameters"] !== null && !Array.isArray(parsedBody["parameters"])
+        ? (parsedBody["parameters"] as Record<string, JsonValue>)
+        : {};
+    const resolved = await resolveFromGrant(deps, parsedBody["grant_token"] as string, res);
+    if (!resolved.ok) {
+      if (resolved.responded) return;
+      return json(res, 403, { error: "identity_denied", reason: resolved.reason });
+    }
+    if (!(await requireOwner(res, deps, resolved.identity, { tool_id: "eval_lab", action }))) return;
+    if (mutate) {
+      // Ingen eval-handling er unntatt step-up (ulikt nødbryterne, som går gjennom `stepUpDenial` med et unntakssett): regelen er gatewayens egen.
+      const stepUp = ownerStepUpDenial(resolved.identity);
+      if (stepUp) return json(res, 403, { error: "step_up_required", reason: stepUp });
+    }
+    const result = await deps.evalLab.gateway.execute({ identity: resolved.identity, tool_id: "eval_lab", action, parameters });
+    if (answeredUnconfirmed(res, result, deps.evalLab.gateway, "eval_lab", action)) return;
+    if (!result.ok) return json(res, 403, { error: "tool_denied", reason: result.reason });
+    return json(res, 200, { ok: true, data: result.data }, { "cache-control": "no-store" });
   }
 
   if (deps.executive && req.method === "POST" && url.pathname === "/value/query") {
@@ -2639,6 +2720,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       const outcome = await ingestGithubDeployment({ gateway, deployments }, authed.identity, {
         repo: fieldString(authed.body, "repo"), workflow_run_id: fieldString(authed.body, "workflow_run_id")
       });
+      // WP-SYSFIX1: en nektet credential-binding er et autorisasjonsavslag (403 `tool_denied`, som andre verktøyruter), aldri en leverandørfeil (502).
+      if (outcome.status === "provider_unavailable" && outcome.reason === "credential_not_bound_to_identity") return json(res, 403, { error: "tool_denied", reason: outcome.reason, request_id: requestIdOf(res) });
       if (outcome.status === "provider_unavailable") return json(res, 502, { error: "provider_unavailable", reason: outcome.reason });
       if (outcome.status === "invalid_provider_response") return json(res, 422, { error: "invalid_provider_response", reason: outcome.reason });
       return json(res, 200, { deployment: outcome.deployment, created: outcome.created, provenance: outcome.provenance });
@@ -2666,6 +2749,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
           ...(until !== undefined ? { until } : {}), ...(tail !== undefined ? { tail } : {})
         }
       );
+      // WP-SYSFIX1: som over - avslag på credential-binding er 403, en feil hos leverandøren er fortsatt 502.
+      if (outcome.status === "unavailable" && outcome.reason === "credential_not_bound_to_identity") return json(res, 403, { error: "tool_denied", reason: outcome.reason, request_id: requestIdOf(res) });
       if (outcome.status === "unavailable") return json(res, 502, { error: "acquisition_unavailable", reason: outcome.reason });
       return json(res, 200, { evidence: outcome.evidence });
     }
@@ -3020,7 +3105,9 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
         infra_mode_shared_readable: infra.shared_readable,
         // false = en innstramming gjelder KUN denne prosessen (f.eks. en pause som ikke fikk lagret) eller den delte modusen kan ikke leses: workeren er da ikke nødvendigvis stanset.
         infra_mode_in_sync: infra.in_sync,
-        connector_health: Object.fromEntries(gateway.health),
+        // WP-SYSFIX1: verktøyhelsen (navn, tilstand og detalj per tilkobling) er en eier-opplysning, som fryselisten under: kun for den suverene eieren; alle andre får `{}` og readable=false.
+        connector_health: isOwner ? Object.fromEntries(gateway.health) : {},
+        connector_health_readable: isOwner,
         // gateway.health er PER PROSESS (denne API-prosessen): workerens helse sees ikke her (JARVIS-025-resten er DEFERRED).
         connector_health_scope: "api_process",
         frozen_connectors: frozen,

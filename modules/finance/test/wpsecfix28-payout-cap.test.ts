@@ -13,7 +13,7 @@ import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { ToolGateway, firstWaveTools, type ClassDNotification, type ClassDNotifier } from "@jarvis/tool-gateway";
 import {
   BankingService, FinancePayoutCapError, FinanceService, FinanceTransport, FikenCredentialsUnavailableError, NeonomicsCredentialsUnavailableError, StripeCredentialsUnavailableError,
-  VippsCredentialsUnavailableError, isPayoutClass, judgePayoutCap, judgePayoutCaps, spentForPayoutCap,
+  VippsCredentialsUnavailableError, isPayoutClass, judgePayoutCap, judgePayoutCaps, spentForPayoutCap, StripeFinanceTransport, VippsFinanceTransport,
   type FikenCredentials, type NeonomicsCredentials, type PaymentIntent, type StripeCredentials, type VippsCredentials
 } from "../src/index.ts";
 import type { InitiateNeonomicsPaymentInput, NeonomicsGateway, NeonomicsPaymentObject } from "../src/neonomics-transport.ts";
@@ -255,6 +255,19 @@ describe("fail closed: utbetaling uten konfigurert dagsgrense nektes FØR levera
     for (const [table, id] of [["stripe_refunds", sr.refund_id], ["vipps_refunds", vr.refund_id]] as const) {
       expect(await row(table, "refund_id", id), table).toMatchObject({ state: "draft", submitted_at: null, first_submit_attempt_at: null });
     }
+  });
+
+  it("WP-SYSFIX1: revisjonsraden for et refusjonsavslag bærer sesjon og enhet fra den betrodde konteksten (Stripe og Vipps)", async () => {
+    const tenant = await freshTenant("refund-audit");
+    const w = wire(tenant);
+    const sr = await stripeRefund(w, 700);
+    const vr = await vippsRefund(w, 700);
+    const context = { identity: { person_id: OWNER, session_id: "sess-sf28-refund", device_id: "dev-sf28" } };
+    for (const [transport, refundId] of [[new StripeFinanceTransport(w.finance), sr.refund_id], [new VippsFinanceTransport(w.finance), vr.refund_id]] as const) {
+      await expect(transport.invoke("submit_refund", { tenant_id: tenant, memory_space: "business", refund_id: refundId, actor_person_id: OWNER }, undefined, context)).rejects.toThrow(/payout_cap_missing/);
+    }
+    const { rows } = await admin.query("SELECT tool_id, person_id, session_id, device_id FROM audit_events WHERE tenant_id = $1 AND type = 'finance.payout_cap_denied' ORDER BY tool_id", [tenant]);
+    expect(rows).toEqual(["finance_stripe", "finance_vipps"].map((tool_id) => ({ tool_id, person_id: OWNER, session_id: "sess-sf28-refund", device_id: "dev-sf28" })));
   });
 
   it("kun månedsgrense, pensjonert dagsgrense, et vanlig org-budsjett og en dagsgrense i en annen valuta er ingen konfigurert dagsgrense", async () => {

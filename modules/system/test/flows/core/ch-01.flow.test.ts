@@ -263,13 +263,15 @@ describe(`${flow.id} enroll, authorize og /chat «status» (rask bane)`, () => {
     await until("ready_200_igjen", async () => ((await status("/ready")) === 200 ? true : undefined), 30_000, 250);
     const again = await deviceA.chat("status");
     expect(again.status).toBe(200);
-    // Utfallet står i loggen (en `_error`-linje som ikke slutter på `_failed`), og flyten tillater den uttrykkelig: alt annet i stderr er fortsatt en feil.
+    // Utfallet står i loggen (poolens `_error`-linje og beredskapssondens egen), og flyten tillater dem uttrykkelig: alt annet i stderr er fortsatt en feil.
     const failures = await until("pg_pool_idle_client_error_i_logg", async () => {
       const lines = await system.startupFailures();
       return lines.some((line) => line.includes("pg_pool_idle_client_error")) ? lines : undefined;
     }, 15_000, 250);
-    expect(failures.every((line) => line.includes("pg_pool_idle_client_error")), failures.join("\n")).toBe(true);
+    expect(failures.every((line) => line.includes("pg_pool_idle_client_error") || line.includes("readiness_check_failed")), failures.join("\n")).toBe(true);
+    expect(failures.join("\n")).toContain("readiness_check_failed");
     system.allowStderr({ msg: "pg_pool_idle_client_error", reason: "flyten avbryter selv databasetilkoblingene (rollen mister LOGIN) for å bevise 503 under utfall" });
+    system.allowStderr({ msg: "readiness_check_failed", match: { check: "database" }, reason: "flyten venter selv på /ready 503 under utfallet, og sonden logger det" });
     expect(await system.startupFailures()).toEqual([]);
   });
 

@@ -313,6 +313,7 @@ export const CONNECTOR_ENV = [
   "JARVIS_VIPPS_SYNC_HOUR",
   "JARVIS_VIPPS_TENANT_ID",
   "JARVIS_WALLESTER_ACCOUNT_ID",
+  "JARVIS_WALLESTER_AMOUNT_UNIT",
   "JARVIS_WALLESTER_API_BASE_URL",
   "JARVIS_WALLESTER_API_KEY",
   "JARVIS_WALLESTER_ENVIRONMENT",
@@ -351,6 +352,7 @@ export const WORKER_CONNECTOR_ENV = [
   "JARVIS_TELEGRAM_CHAT_ID",
   "JARVIS_TELEGRAM_TOKEN",
   "JARVIS_VIPPS_ENVIRONMENT",
+  "JARVIS_WALLESTER_AMOUNT_UNIT",
   "JARVIS_WALLESTER_ENVIRONMENT"
 ];
 /** Webhook-hemmeligheter - KUN api (mottar webhooks). */
@@ -485,6 +487,8 @@ export const SERVICE_ENV = {
     "JARVIS_EV_VERIFIED_GATES", "JARVIS_EV_PREAPPROVED_FAILOVER",
     // EV-3 (D-452): radar-kilder eieren selv velger (inert uten) og klokkeslett for det planlagte sveipet. WP-EV3: lagring av de kontrollerte elementene (standard av).
     "JARVIS_RADAR_SOURCES", "JARVIS_RADAR_SWEEP_HOUR", "JARVIS_EV_RADAR_PERSIST",
+    // WP-EV4: eval-laboratoriet (eierens vei og kjøringer mot ModelGateway), standard av. Ingen planlagt kjøring.
+    "JARVIS_EV_EVAL_RUNS",
     // D-414: «chat først» - bakgrunnsformål venter mens chat pågår (maks / stillhet, ms).
     "JARVIS_BACKGROUND_YIELD_MAX_MS", "JARVIS_BACKGROUND_YIELD_QUIET_MS", "JARVIS_TRACE_FILE", "JARVIS_VOICE_URL", "JARVIS_COUNCIL_AUTO_MAX_PER_HOUR",
     // WP-D4 (JARVIS-033): kandidatkjeden for vanlig prat og om den siste reserven (D-354/D-404) er tillatt.
@@ -497,6 +501,9 @@ export const SERVICE_ENV = {
     "JARVIS_BUSINESS_EVENTS_SYNC_HOUR", "JARVIS_BUSINESS_SCORING_HOUR", "JARVIS_BUSINESS_SWEEP_HOUR", "JARVIS_BUSINESS_WEEKLY_BRIEF_HOUR", "JARVIS_BUSINESS_WEEKLY_BRIEF_WEEKDAY", "JARVIS_CONNECTOR_HEALTH_SWEEP_HOUR", "JARVIS_CONVERSATION_GRAPH_SYNC_HOUR", "JARVIS_FINANCE_RECONCILE_HOUR", "JARVIS_FINANCE_SPEND_SWEEP_HOUR", "JARVIS_GROWTH_RECOMMENDATION_SWEEP_HOUR", "JARVIS_HEALTH_RETENTION_SWEEP_HOUR", "JARVIS_LOCATION_RETENTION_SWEEP_HOUR", "JARVIS_SITUATION_SWEEP_HOUR", "JARVIS_SUPPORT_INBOX_SYNC_HOUR", "JARVIS_VISION_RETENTION_SWEEP_HOUR", "JARVIS_STREAM_DEBUG",
     // WP-E1 (JARVIS-068): incident-produsentene i api-prosessen - intervall (ms), grener hvis utrullinger teller, og repoer som leses aktivt for nye Actions-kjøringer (tom = ingen polling). Ingen hemmeligheter.
     "JARVIS_INCIDENT_PRODUCERS_INTERVAL_MS", "JARVIS_INCIDENT_DEPLOY_REFS", "JARVIS_INCIDENT_DEPLOY_REPOS",
+    // WP-DX3a (HF6 DX-3): diagnoseindeksen over hendelser (avtrykk, treff, kanter; migrasjon 251). `JARVIS_DIAGNOSTIC_INDEX_ENABLED` er bryteren: AV som standard, kun eksakt «true»; de to andre (intervall ms 5000-600000, bunke
+    // 1-500) kontrolleres kun når bryteren er PÅ, og en ugyldig verdi stopper oppstarten. Api-only (worker leser dem ikke); ingen hemmeligheter. Vakt: `wpdx3a-env.test.ts`.
+    "JARVIS_DIAGNOSTIC_INDEX_ENABLED", "JARVIS_DIAGNOSTIC_INDEX_INTERVAL_MS", "JARVIS_DIAGNOSTIC_INDEX_BATCH",
     // WP-K (D-471, JARVIS-053): oppbevaring (dager, 30..3650, standard 90) for den varige policy-journalen - retensjonssveipet kjører i api-prosessen.
     "JARVIS_POLICY_AUDIT_RETENTION_DAYS",
     // WP-D2 (JARVIS-044/Q-48): dashbord-ruten for å opprette en bedrifts-tenant er AV som standard (api-only; CLI-en trenger ikke flagget).
@@ -513,6 +520,9 @@ export const SERVICE_ENV = {
     "JARVIS_CONTROL_CENTER_FINANCE", "JARVIS_CONTROL_CENTER_MEMORY", "JARVIS_CONTROL_CENTER_AGENT", "JARVIS_GOVERNANCE_PROVENANCE",
     // WP-H2 (UA-11): kontrollsentrene Drift/Verdi/Personvern/Sikkerhet og de to enkeltfunksjonene golden-suite-knappen og tilbakekall av autonomi-binding. Alle AV som standard (kun eksakt «on»), api-only, ingen hemmeligheter.
     "JARVIS_CONTROL_CENTER_OPERATIONS", "JARVIS_CONTROL_CENTER_VALUE", "JARVIS_CONTROL_CENTER_PRIVACY", "JARVIS_CONTROL_CENTER_SECURITY", "JARVIS_CONTROL_GOLDEN_SUITE", "JARVIS_CONTROL_AUTONOMY_REVOKE",
+    // WP-AUTONOMY1: eierens opprettelse/erstatning og gjenoppretting av autonomi-bindinger (`/executive/mutate`). AV som standard (kun eksakt «on»); krever JARVIS_CONTROL_AUTONOMY_REVOKE=on og er bundet til step-up-kanalbindingen
+    // (gruppen `autonomy_grant`): ingen effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`. Api-only, ingen hemmeligheter. Vakt: `wpautonomy1-wiring.test.ts` og `wph1-control-env.test.ts`.
+    "JARVIS_CONTROL_AUTONOMY_GRANT",
     // WP-D3 (UA-4 Growth, D-459): skrivehandlinger mot annonse-/analyseplattformene (plattformliste, eierens EGNE konto-/eiendoms-id-er, tillatte kreativ-verter) og eksperimentregisteret. ALLE AV som standard
     // (tom/manglende = ingen verktøy, ingen rute). Api-only (bakgrunnsflaten er read-only). Ingen hemmeligheter - kun flagg og eksakte, ikke-hemmelige id-er; credentials er vault-referansene i CONNECTOR_ENV.
     "JARVIS_GROWTH_WRITE_PLATFORMS", "JARVIS_GROWTH_WRITE_TARGETS", "JARVIS_GROWTH_CREATIVE_URL_HOSTS", "JARVIS_GROWTH_EXPERIMENTS",

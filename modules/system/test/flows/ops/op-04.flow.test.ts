@@ -5,7 +5,7 @@ import { OwnerDevice, System, defineFlow, settleDailySchedulers, until, type Api
 /**
  * OP-04: hendelsesløkken med ekte api-, worker- og Postgres-prosesser; GitHub er eneste ytre grense (fake). Produsenten leser Actions og åpner hendelsen i eierens virksomhetsrom, eieren korrelerer og
  * diagnostiserer, reparasjonen (klasse D: signert eierøkt) lager kodejobben, eieren driver overgangene, og en ny vellykket kjøring lukker hendelsen med bekreftet bevis.
- * Virksomhetsrommet for eierens tenant finnes ikke i standard-seed: flyten oppretter det med setningen fra `docs/runbooks/WPUI1_OWNER_UI.md` §4 trinn 5 (dokumentert eier-/driftshandling).
+ * Virksomhetsrommet for eierens tenant kommer fra standard-seed (`seed.ts`): flyten oppretter ingenting selv.
  *
  * Bevist: produsent -> hendelse -> korrelasjon -> diagnose -> reparasjon -> overgang -> automatisk løsning, alt med varig historikk; portene (tale-kanal uten step-up, tom testkommando,
  * selvpåstått VERIFIED, ulovlig overgang, annen tenant) nekter uten jobb eller statusendring; kodejobben feiler lukket uten vertsløper.
@@ -113,12 +113,9 @@ describe(`${flow.id} hendelsesløkken: feilet utrulling til løst hendelse`, () 
     expect(stored.map((i) => [i["title"], i["status"], i["severity"], i["memory_space_id"]])).toEqual([[TITLE, "open", "high", "business"]]);
   }, 120_000);
 
-  flow.step("virksomhetsrommet må opprettes av drift før livssyklusen kan brukes (standard-seed lager kun personlig rom), deretter leser eieren hendelsen med bevis", async () => {
-    const refused = await device.tryAuthorize({ memorySpace: "business" });
-    expect([refused.ok, refused.ok ? "" : refused.status]).toEqual([false, 403]);
-    await system.db.adminPool.query(
-      `INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ('ms-${owner.tenantId}-business', '${owner.tenantId}', 'business') ON CONFLICT (tenant_id, space) DO NOTHING`
-    );
+  flow.step("virksomhetsrommet finnes fra standard-seed: eieren får grant i rommet uten driftsinngrep og leser hendelsen med bevis", async () => {
+    const rooms = await system.rows.of("memory_spaces", owner.tenantId, { column: "space", value: "business" });
+    expect(rooms.map((r) => r["memory_space_id"])).toEqual([`ms-${owner.tenantId}-business`]);
     grant = await device.authorize({ memorySpace: "business" });
     const voice = await device.tryAuthorize({ channel: "voice", memorySpace: "business" });
     if (!voice.ok) throw new Error(`voice_grant_refused:${voice.status}`);

@@ -2,6 +2,8 @@ import { z } from "zod";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
 import type { JsonValue, MemorySpace } from "@jarvis/contracts";
 import type { ToolDefinition, ToolInvocationContext, ToolTransport } from "@jarvis/tool-gateway";
+import { AUTONOMY_NEVER_EXPIRES } from "./autonomy-grant-guard.ts";
+import { isValidDomainName } from "./domain-name.ts";
 import type { DomainPauseRegistry } from "./domain-pause.ts";
 import type { SituationEngine } from "./service.ts";
 
@@ -108,6 +110,7 @@ export class SituationsTransport implements ToolTransport {
         return { data: rows as unknown as JsonValue };
       }
       case "set_autonomy_policy": {
+        assertNotModelServed(context);
         const row = await this.engine.setAutonomyPolicy(
           tenantId,
           memorySpace,
@@ -125,9 +128,16 @@ export class SituationsTransport implements ToolTransport {
             // WP-SECFIX9 (T2): eierens døgntak for autonome handlinger på bindingen (utelatt = standard 10 ved ny binding / uendret ved erstatning). Verktøyet krever step-up (T4).
             ...(typeof parameters["max_acts_per_day"] === "number" ? { max_acts_per_day: parameters["max_acts_per_day"] } : {})
           },
-          actor
+          actor,
+          identity
         );
         return { external_id: `${row.tenant_id}:${row.memory_space_id}:${row.domain}`, data: row as unknown as JsonValue };
+      }
+      case "restore_autonomy_policy": {
+        // WP-AUTONOMY1: finnes kun med `autonomyGrant` (se `situationsToolDefinitions`); hele identiteten er den betrodde context-identiteten.
+        assertNotModelServed(context);
+        const result = await this.engine.restoreAutonomyPolicies(tenantId, memorySpace, requireString(parameters, "domain"), actor, identity);
+        return { external_id: `${tenantId}:${memorySpace}:${requireString(parameters, "domain")}`, data: result as unknown as JsonValue };
       }
       case "clear_autonomy_policy": {
         // WP-G4b K2 + fiks-runde 1 (FIX-2/2b, Q-G4-15): uten `rule`/`category` er dette et DOMENEBREDT TILBAKEKALL som fjerner ALLE bindinger i (rom, domene) - den brede og alle regel-/kategoribindinger; med ett av dem akkurat den
@@ -136,7 +146,7 @@ export class SituationsTransport implements ToolTransport {
           ...(typeof parameters["rule"] === "string" ? { rule: parameters["rule"] } : {}),
           ...(typeof parameters["category"] === "string" ? { category: parameters["category"] } : {})
         };
-        const removedScopes = await this.engine.clearAutonomyPolicyScopes(tenantId, memorySpace, requireString(parameters, "domain"), actor, scope, identity);
+        const removedScopes = await this.engine.clearAutonomyPolicyScopes(tenantId, memorySpace, requireString(parameters, "domain"), actor, scope, identity, { modelServed: context?.servingModel !== undefined });
         return { data: { removed: removedScopes.length > 0, removed_scopes: removedScopes } };
       }
       case "release_stuck_act_claim": {
@@ -155,6 +165,14 @@ function requireString(parameters: Record<string, JsonValue>, key: string): stri
   if (typeof value !== "string" || value.length === 0) throw new Error(`missing_parameter:${key}`);
   return value;
 }
+
+/** Å GI autonomi (opprette, erstatte, gjenopprette) er en menneskehandling: et modellbetjent kall avvises her, uansett hva modellflatens tillatelsesliste måtte slippe gjennom. */
+function assertNotModelServed(context: ToolInvocationContext | undefined): void {
+  if (context?.servingModel !== undefined) throw new Error("autonomy_grant_model_origin_denied");
+}
+
+/** Domenenavn ved SKRIVING (`domain-name.ts`). Fjerning (`unpause_domain`, `clear_autonomy_policy`) avviser aldri på navnet. */
+const writtenDomain = (base: z.ZodString = z.string()) => base.refine(isValidDomainName, "invalid_domain_name");
 
 /** `strict()`: INGEN identitetsfelt (`tenant_id`/`memory_space`/`actor_person_id`/`identity`) finnes i noe skjema - et parameterobjekt som prøver, avvises som `invalid_parameters` av ToolGateway. */
 const record = (shape: z.ZodRawShape) => z.object(shape).strict() as unknown as z.ZodType<Record<string, JsonValue>>;
@@ -181,6 +199,8 @@ export interface SituationsToolOptions {
   autonomyExpiry?: boolean;
   /** WP-G4b K2: gi `set_autonomy_policy` og `clear_autonomy_policy` valgfrie `rule`/`category` (skop for bindingen). Standard (utelatt) = skjemaene er identiske med main. */
   autonomyScope?: boolean;
+  /** WP-AUTONOMY1: registrer `restore_autonomy_policy` (gjenoppretting av siste tilbakekall). Kun sammen med `autonomyGrant` på motoren. Standard (utelatt) = verktøysettet er identisk med main. */
+  autonomyGrant?: boolean;
 }
 
 export function situationsToolDefinitions(transport: SituationsTransport, options: SituationsToolOptions = {}): ToolDefinition[] {
@@ -213,7 +233,7 @@ export function situationsToolDefinitions(transport: SituationsTransport, option
       capability_class: "B", scopes: ["situations.write"], reversible: true,
       rollback_procedure: "en ny deteksjon gjenåpner situasjonen automatisk", idempotent_external: true, ...common
     },
-    control("pause_domain", "Pause auto-ACT for ETT situasjonsdomene umiddelbart (aktør = kallerens betrodde identitet)", { domain: z.string(), reason: z.string() }, "unpause_domain"),
+    control("pause_domain", "Pause auto-ACT for ETT situasjonsdomene umiddelbart (aktør = kallerens betrodde identitet)", { domain: writtenDomain(), reason: z.string() }, "unpause_domain"),
     control("unpause_domain", "Opphev pause for ETT situasjonsdomene", { domain: z.string() }, "pause_domain"),
     control("pause_all", "Pause HELE Situation Engine (alle domener) umiddelbart", { reason: z.string() }, "unpause_all"),
     control("unpause_all", "Opphev pausen for hele Situation Engine", {}, "pause_all"),
@@ -221,11 +241,15 @@ export function situationsToolDefinitions(transport: SituationsTransport, option
       { quiet_hours_start_utc: z.number().nullable().optional(), quiet_hours_end_utc: z.number().nullable().optional(), resuppress_hours: z.number().optional() },
       "sett forrige verdier tilbake"),
     control("set_autonomy_policy", "Bind (eller erstatt) eierens auto-ACT-handling for ett domene",
-      { domain: z.string(), tool_id: z.string(), action: z.string(), parameters: z.record(z.unknown()).optional(), enabled: z.boolean().optional(), max_acts_per_day: z.number().int().min(1).max(500).optional(), ...(options.autonomyExpiry === true ? { expires_at: z.string().optional() } : {}), ...(options.autonomyScope === true ? { rule: z.string().optional(), category: z.string().optional() } : {}) },
+      { domain: writtenDomain(), tool_id: z.string(), action: z.string(), parameters: z.record(z.unknown()).optional(), enabled: z.boolean().optional(), max_acts_per_day: z.number().int().min(1).max(500).optional(), ...(options.autonomyExpiry === true ? { expires_at: z.string().optional() } : options.autonomyGrant === true ? { expires_at: z.literal(AUTONOMY_NEVER_EXPIRES).optional() } : {}), ...(options.autonomyScope === true ? { rule: z.string().optional(), category: z.string().optional() } : {}) },
       "clear_autonomy_policy",
       // WP-SECFIX9 (T4): å GI autonomi (opprette/endre en binding, inkludert døgntaket) krever eieren OG step-up (enhetssignert økt fra en eier-kanal), håndhevet av ToolGateway uavhengig av motorens egen eier-vakt.
       // Bremsene (`clear_autonomy_policy`, pauser) og lesingene er BEVISST uten step-up: å stoppe autonomi skal aldri kunne hindres.
       { step_up_required: true, owner_only: true }),
+    ...(options.autonomyGrant === true
+      ? [control("restore_autonomy_policy", "Gjenopprett det siste tilbakekallet av eierens auto-ACT-bindinger for ett domene, slik de sto (alt eller ingenting; kun inn i et domene uten bindinger)",
+        { domain: writtenDomain(z.string().min(1).max(100)) }, "clear_autonomy_policy", { step_up_required: true, owner_only: true })]
+      : []),
     control("clear_autonomy_policy",
       options.autonomyScope === true
         ? "Fjern eierens auto-ACT-binding(er) for ett domene: UTEN rule/category = domenebredt tilbakekall som fjerner ALLE bindinger i domenet (den brede og alle regel-/kategoribindinger); MED rule eller category akkurat den ene skopede bindingen (den brede står)"
