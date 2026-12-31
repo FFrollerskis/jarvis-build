@@ -1,0 +1,582 @@
+import type pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { MemorySpace } from "@jarvis/contracts";
+import { withMemoryTransaction } from "@jarvis/memory";
+import {
+  BusinessMergeError, BusinessMergeService, BusinessService, MERGE_MOVES, companyDomainKey, normalizeEmail, normalizeName,
+  type MergeEntityType, type MergeErrorCode, type MergeResult
+} from "../src/index.ts";
+import { BusinessCrossScopeReferenceError } from "../src/references.ts";
+import { CHILD_SEEDERS, OWNER, seedCompany, seedContact, seedTenant, snapshot, startMergeDb, type ChildLink, type MergeDb } from "./support/merge-db.ts";
+
+/**
+ * WP-JX4b del a mot EKTE Postgres som APP-ROLLE (RLS gjelder): merge/split er reversibel (egenskapstest), avvisningene endrer ingenting, samtidighet og idempotens holder, databasevaktene hindrer nye referanser til en
+ * sammenslått rad, lesingene skjuler tombstoner (og er uendret uten sammenslåinger) og duplikatforslagene er deterministiske. Kun syntetiske verdier.
+ */
+let db: MergeDb;
+let merge: BusinessMergeService;
+let business: BusinessService;
+
+/** Enkel, deterministisk normalisering i testen: tjenesten får normalisereren injisert (i produksjon `normalizeE164` fra samtalegrafen). */
+const fakeNormalizePhone = (raw: string): string | null => {
+  const digits = raw.replace(/[^\d+]/g, "");
+  if (digits.startsWith("+")) return digits.length >= 9 ? digits : null;
+  return digits.length === 8 ? `+47${digits}` : null;
+};
+
+const SP = "business" as const;
+const ctx = { actor_person_id: OWNER };
+let counter = 0;
+const tenant = async (): Promise<string> => {
+  const id = `tenant-jx4b-${(counter += 1)}`;
+  await seedTenant(db.admin, id);
+  return id;
+};
+
+beforeAll(async () => {
+  db = await startMergeDb("merge");
+  merge = new BusinessMergeService(db.app, { normalizePhone: fakeNormalizePhone });
+  business = new BusinessService(db.app);
+}, 240_000);
+afterAll(async () => {
+  await db?.stop();
+}, 120_000);
+
+const count = async (sql: string, params: unknown[] = []): Promise<number> => ((await db.admin.query(sql, params)).rows[0] as { n: number }).n;
+const value = async <T>(sql: string, params: unknown[]): Promise<T> => ((await db.admin.query(sql, params)).rows[0] as { v: T }).v;
+const rejectsWith = async (promise: Promise<unknown>, code: MergeErrorCode): Promise<void> => {
+  await expect(promise).rejects.toBeInstanceOf(BusinessMergeError);
+  await expect(promise).rejects.toMatchObject({ code });
+};
+
+const nameOf = async (type: MergeEntityType, id: string): Promise<string> =>
+  value<string>(type === "company" ? "SELECT name AS v FROM business_companies WHERE company_id = $1" : "SELECT name AS v FROM business_contacts WHERE contact_id = $1", [id]);
+
+async function doMerge(t: string, type: MergeEntityType, source: string, target: string, extra: { idempotency_key?: string } = {}): Promise<MergeResult> {
+  return merge.mergeRecords(t, SP, { entity_type: type, source_id: source, target_id: target, source_name: await nameOf(type, source), target_name: await nameOf(type, target) }, { ...ctx, ...extra });
+}
+async function doSplit(t: string, mergeId: string, type: MergeEntityType, source: string, target: string, extra: { idempotency_key?: string } = {}) {
+  return merge.splitMerge(t, SP, { merge_id: mergeId, source_name: await nameOf(type, source), target_name: await nameOf(type, target) }, { ...ctx, ...extra });
+}
+
+/** Ingen barnerad (og ingen kontakt) peker på en sammenslått rad, og hver tombstone ender i en aktiv rad. */
+async function assertNoDanglingReferences(t: string): Promise<void> {
+  for (const type of ["company", "contact"] as const) {
+    const parent = type === "company" ? "business_companies" : "business_contacts";
+    const key = type === "company" ? "company_id" : "contact_id";
+    for (const move of MERGE_MOVES[type]) {
+      expect(await count(`SELECT count(*)::int AS n FROM ${move.table} c JOIN ${parent} p ON p.tenant_id = c.tenant_id AND p.${key} = c.${move.column} WHERE c.tenant_id = $1 AND p.merged_into_id IS NOT NULL`, [t]),
+        `${move.table}.${move.column} peker på en tombstone`).toBe(0);
+    }
+    expect(await count(
+      `WITH RECURSIVE chain(start_id, id, into_id, depth) AS (
+         SELECT ${key}, ${key}, merged_into_id, 0 FROM ${parent} WHERE tenant_id = $1 AND merged_into_id IS NOT NULL
+         UNION ALL SELECT c.start_id, p.${key}, p.merged_into_id, c.depth + 1 FROM chain c JOIN ${parent} p ON p.tenant_id = $1 AND p.${key} = c.into_id WHERE c.depth < 20
+       ) SELECT count(DISTINCT start_id)::int AS n FROM chain c WHERE NOT EXISTS (SELECT 1 FROM chain e WHERE e.start_id = c.start_id AND e.into_id IS NULL)`, [t]
+    ), "tombstone uten aktiv ende (sirkel)").toBe(0);
+  }
+}
+
+/** Liten deterministisk tilfeldighetsgenerator (mulberry32). */
+function randomSource(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let x = Math.imul(state ^ (state >>> 15), 1 | state);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+async function seedConsentRow(t: string, contact: string, state: "granted" | "denied" | "withdrawn", n: number): Promise<void> {
+  await db.admin.query(
+    "INSERT INTO consent_decisions (decision_id, tenant_id, memory_space_id, contact_id, purpose, state, legal_basis, evidence, policy_version, actor_person_id) VALUES ($1, $2, 'business', $3, 'tracking', $4, 'consent', '{}', 'v1', $5)",
+    [`jx4b-cd-${t}-${n}`, t, contact, state, OWNER]
+  );
+}
+
+async function randomGraph(t: string, random: () => number): Promise<{ companies: string[]; contacts: string[] }> {
+  const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)] as T;
+  const companies: string[] = [];
+  for (let i = 0; i < 4; i += 1) companies.push(await seedCompany(db.admin, t, `${t}-co-${i}`));
+  const contacts: string[] = [];
+  for (let i = 0; i < 5; i += 1) contacts.push(await seedContact(db.admin, t, `${t}-ct-${i}`, { company: random() < 0.8 ? pick(companies) : null }));
+  for (const [table, seed] of Object.entries(CHILD_SEEDERS)) {
+    const rows = Math.floor(random() * 4);
+    for (let i = 0; i < rows; i += 1) {
+      const link: ChildLink = { company: random() < 0.75 ? pick(companies) : null, contact: random() < 0.75 ? pick(contacts) : null };
+      if (table === "conversation_identities" && link.contact === null) link.contact = pick(contacts);
+      if (table === "business_churn_assessments" && link.company === null) link.company = pick(companies);
+      await seed(db.admin, t, link);
+    }
+  }
+  for (let i = 0; i < 3; i += 1) await seedConsentRow(t, pick(contacts), pick(["granted", "denied", "withdrawn"] as const), i);
+  return { companies, contacts };
+}
+
+describe("merge: flytter hver referanse, og ledger/endringslogg/revisjon har kun id-er", () => {
+  it.each(["company", "contact"] as const)("%s: alle barnetabellene følger med til målet", async (type) => {
+    const t = await tenant();
+    const seedParent = type === "company" ? seedCompany : seedContact;
+    const source = await seedParent(db.admin, t, `${t}-src`, { name: "Kildenavn Hemmelig" });
+    const target = await seedParent(db.admin, t, `${t}-dst`, { name: "Målnavn Hemmelig" });
+    const keys: Record<string, string[]> = {};
+    for (const [table, seed] of Object.entries(CHILD_SEEDERS)) {
+      const move = MERGE_MOVES[type].find((m) => m.table === table);
+      if (move === undefined) continue;
+      keys[`${table}.${move.column}`] = await seed(db.admin, t, type === "company" ? { company: source } : { contact: source });
+    }
+    const result = await doMerge(t, type, source, target);
+    for (const move of MERGE_MOVES[type]) {
+      const name = `${move.table}.${move.column}`;
+      expect(result.moved[name], name).toBe(1);
+      expect(await count(`SELECT count(*)::int AS n FROM ${move.table} WHERE tenant_id = $1 AND ${move.column} = $2`, [t, source]), `${name} fortsatt på kilden`).toBe(0);
+      expect(await count(`SELECT count(*)::int AS n FROM ${move.table} WHERE tenant_id = $1 AND ${move.column} = $2`, [t, target]), `${name} på målet`).toBe(1);
+    }
+    const parentTable = type === "company" ? "business_companies" : "business_contacts";
+    const parentKey = type === "company" ? "company_id" : "contact_id";
+    expect(await value(`SELECT merged_into_id AS v FROM ${parentTable} WHERE ${parentKey} = $1`, [source])).toBe(target);
+    const ledger = (await db.admin.query("SELECT * FROM business_merge_ledger WHERE tenant_id = $1", [t])).rows;
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]).toMatchObject({ merge_id: result.merge_id, action: "merge", entity_type: type, source_id: source, target_id: target, performed_by_person_id: OWNER, source: "business.merge_records", reverses_merge_id: null });
+    expect(ledger[0].moved).toEqual(Object.fromEntries(Object.entries(keys).map(([name, key]) => [name, [key]])));
+    const change = (await db.admin.query("SELECT * FROM business_change_log WHERE tenant_id = $1", [t])).rows;
+    expect(change).toHaveLength(1);
+    expect(change[0]).toMatchObject({ entity_type: type, entity_id: source, action: "merge", actor_person_id: OWNER, changed_fields: ["merged_into_id"] });
+    expect(change[0].after_state).toEqual({ merged_into_id: target, merge_id: result.merge_id });
+    const audit = (await db.admin.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = 'business.records_merged'", [t])).rows;
+    expect(audit).toHaveLength(1);
+    expect(JSON.stringify([ledger, change, audit])).not.toMatch(/Hemmelig/);
+  });
+});
+
+describe("egenskap: merge etterfulgt av split gir nøyaktig utgangspunktet", () => {
+  it("25 tilfeldige grafer, også to og tre sammenslåinger i kjede delt opp i omvendt rekkefølge", async () => {
+    const random = randomSource(20260401);
+    for (let round = 0; round < 25; round += 1) {
+      const t = await tenant();
+      const graph = await randomGraph(t, random);
+      const before = await snapshot(db.admin, t);
+      const chain: Array<{ type: MergeEntityType; source: string; target: string; mergeId: string }> = [];
+      const length = 1 + Math.floor(random() * 3);
+      const type: MergeEntityType = random() < 0.5 ? "company" : "contact";
+      const pool = [...(type === "company" ? graph.companies : graph.contacts)];
+      for (let i = 0; i < length && pool.length > 1; i += 1) {
+        const source = pool.splice(Math.floor(random() * pool.length), 1)[0] as string;
+        const target = pool[Math.floor(random() * pool.length)] as string;
+        const result = await doMerge(t, type, source, target);
+        chain.push({ type, source, target, mergeId: result.merge_id });
+        await assertNoDanglingReferences(t);
+      }
+      expect(chain.length, `runde ${round}`).toBeGreaterThan(0);
+      for (const step of chain.reverse()) {
+        const split = await doSplit(t, step.mergeId, step.type, step.source, step.target);
+        expect(split.changed, `runde ${round}`).toEqual([]);
+        expect(split.missing, `runde ${round}`).toEqual([]);
+        expect(split.created_after_merge, `runde ${round}`).toEqual([]);
+      }
+      expect(await snapshot(db.admin, t), `runde ${round} (${type}, ${chain.length} ledd)`).toBe(before);
+      await assertNoDanglingReferences(t);
+    }
+  }, 240_000);
+});
+
+describe("split: endrede rader rapporteres og overskrives aldri", () => {
+  it("flyttet videre, slettet og laget etter merge", async () => {
+    const t = await tenant();
+    const source = await seedContact(db.admin, t, `${t}-src`);
+    const target = await seedContact(db.admin, t, `${t}-dst`);
+    const third = await seedContact(db.admin, t, `${t}-third`);
+    const [movedOn] = await CHILD_SEEDERS["business_leads"]!(db.admin, t, { contact: source });
+    const [deleted] = await CHILD_SEEDERS["business_leads"]!(db.admin, t, { contact: source });
+    const [kept] = await CHILD_SEEDERS["business_leads"]!(db.admin, t, { contact: source });
+    const [older] = await CHILD_SEEDERS["business_leads"]!(db.admin, t, { contact: target });
+    const result = await doMerge(t, "contact", source, target);
+    await db.admin.query("UPDATE business_leads SET contact_id = $1 WHERE lead_id = $2", [third, movedOn]);
+    await db.admin.query("DELETE FROM business_leads WHERE lead_id = $1", [deleted]);
+    const [newer] = await CHILD_SEEDERS["business_leads"]!(db.admin, t, { contact: target });
+    const split = await doSplit(t, result.merge_id, "contact", source, target);
+    expect(split.restored).toEqual({ "business_leads.contact_id": 1 });
+    expect(split.changed).toEqual([{ table: "business_leads", column: "contact_id", key: [movedOn] }]);
+    expect(split.missing).toEqual([{ table: "business_leads", column: "contact_id", key: [deleted] }]);
+    expect(split.created_after_merge).toEqual([{ table: "business_leads", column: "contact_id", key: [newer] }]);
+    const contactOf = (lead: string) => value<string>("SELECT contact_id AS v FROM business_leads WHERE lead_id = $1", [lead]);
+    expect(await contactOf(kept!)).toBe(source);
+    expect(await contactOf(movedOn!)).toBe(third);
+    expect(await contactOf(older!)).toBe(target);
+    expect(await contactOf(newer!)).toBe(target);
+    expect(await value("SELECT merged_into_id AS v FROM business_contacts WHERE contact_id = $1", [source])).toBeNull();
+    const rows = (await db.admin.query("SELECT action, reverses_merge_id, reason_code, moved FROM business_merge_ledger WHERE tenant_id = $1 ORDER BY created_at", [t])).rows;
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toMatchObject({ action: "split", reverses_merge_id: result.merge_id, reason_code: "split_requested", moved: { "business_leads.contact_id": [[kept]] } });
+    expect(await count("SELECT count(*)::int AS n FROM business_change_log WHERE tenant_id = $1 AND action = 'split'", [t])).toBe(1);
+    const audit = (await db.admin.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = 'business.merge_split'", [t])).rows;
+    expect(audit[0].payload).toMatchObject({ merge_id: result.merge_id, changed: 1, missing: 1, created_after_merge: 1 });
+  });
+
+  it("rekkefølge: et senere ledd i kjeden må deles opp først, og samme split kan ikke gjentas", async () => {
+    const t = await tenant();
+    const [a, b, c] = [await seedCompany(db.admin, t, `${t}-a`), await seedCompany(db.admin, t, `${t}-b`), await seedCompany(db.admin, t, `${t}-c`)];
+    await CHILD_SEEDERS["business_leads"]!(db.admin, t, { company: a });
+    const before = await snapshot(db.admin, t);
+    const first = await doMerge(t, "company", a, b);
+    const second = await doMerge(t, "company", b, c);
+    await rejectsWith(doSplit(t, first.merge_id, "company", a, b), "blocked_by_later_merge");
+    await doSplit(t, second.merge_id, "company", b, c);
+    await rejectsWith(doSplit(t, second.merge_id, "company", b, c), "already_split");
+    await doSplit(t, first.merge_id, "company", a, b);
+    expect(await snapshot(db.admin, t)).toBe(before);
+  });
+
+  it("ukjent merge, en split-rad, endret tilstand og feil navn avvises uten effekt", async () => {
+    const t = await tenant();
+    const a = await seedCompany(db.admin, t, `${t}-a`);
+    const b = await seedCompany(db.admin, t, `${t}-b`);
+    const c = await seedCompany(db.admin, t, `${t}-c`);
+    const done = await doMerge(t, "company", a, b);
+    await rejectsWith(merge.splitMerge(t, SP, { merge_id: "biz-mg-finnes-ikke", source_name: "x", target_name: "y" }, ctx), "merge_not_found");
+    await rejectsWith(merge.splitMerge(t, SP, { merge_id: done.merge_id, source_name: "Feil navn", target_name: await nameOf("company", b) }, ctx), "name_mismatch");
+    await db.admin.query("UPDATE business_companies SET merged_into_id = $1 WHERE company_id = $2", [c, a]);
+    await rejectsWith(doSplit(t, done.merge_id, "company", a, b), "merge_state_changed");
+    await db.admin.query("UPDATE business_companies SET merged_into_id = $1 WHERE company_id = $2", [b, a]);
+    const split = await doSplit(t, done.merge_id, "company", a, b);
+    await rejectsWith(merge.splitMerge(t, SP, { merge_id: split.split_id, source_name: await nameOf("company", a), target_name: await nameOf("company", b) }, ctx), "merge_not_found");
+    expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(2);
+  });
+});
+
+describe("merge: avvisninger endrer ingenting", () => {
+  it("annen tenant, annet område, ukjent id, samme id, allerede sammenslått, feil navn og ugyldig input", async () => {
+    const t = await tenant();
+    const other = await tenant();
+    const a = await seedCompany(db.admin, t, `${t}-a`, { name: "Alfa AS" });
+    const b = await seedCompany(db.admin, t, `${t}-b`, { name: "Beta AS" });
+    const c = await seedCompany(db.admin, t, `${t}-c`, { name: "Gamma AS" });
+    const personal = await seedCompany(db.admin, t, `${t}-p`, { name: "Privat", space: "personal" });
+    const foreign = await seedCompany(db.admin, other, `${other}-x`, { name: "Annen AS" });
+    await CHILD_SEEDERS["business_leads"]!(db.admin, t, { company: a });
+    await doMerge(t, "company", c, b);
+    const before = await snapshot(db.admin, t);
+    const beforeOther = await snapshot(db.admin, other);
+    const input = (source: string, target: string, source_name: string, target_name: string) => ({ entity_type: "company", source_id: source, target_id: target, source_name, target_name });
+    await rejectsWith(merge.mergeRecords(t, SP, input(a, foreign, "Alfa AS", "Annen AS"), ctx), "record_not_found");
+    await rejectsWith(merge.mergeRecords(other, SP, input(a, b, "Alfa AS", "Beta AS"), ctx), "record_not_found");
+    await rejectsWith(merge.mergeRecords(t, SP, input(a, personal, "Alfa AS", "Privat"), ctx), "record_not_found");
+    await rejectsWith(merge.mergeRecords(t, SP, input(a, "biz-co-finnes-ikke", "Alfa AS", "x"), ctx), "record_not_found");
+    await rejectsWith(merge.mergeRecords(t, SP, input(a, a, "Alfa AS", "Alfa AS"), ctx), "invalid_input");
+    await rejectsWith(merge.mergeRecords(t, SP, input(c, a, "Gamma AS", "Alfa AS"), ctx), "already_merged");
+    await rejectsWith(merge.mergeRecords(t, SP, input(a, c, "Alfa AS", "Gamma AS"), ctx), "already_merged");
+    await rejectsWith(merge.mergeRecords(t, SP, input(a, b, "alfa as", "Beta AS"), ctx), "name_mismatch");
+    await rejectsWith(merge.mergeRecords(t, SP, input(a, b, "Alfa AS", "Beta"), ctx), "name_mismatch");
+    await rejectsWith(merge.mergeRecords(t, SP, { ...input(a, b, "Alfa AS", "Beta AS"), entity_type: "person" }, ctx), "invalid_input");
+    await rejectsWith(merge.mergeRecords(t, SP, input("a b", b, "Alfa AS", "Beta AS"), ctx), "invalid_input");
+    await rejectsWith(merge.mergeRecords(t, SP, input(a, b, "x".repeat(501), "Beta AS"), ctx), "invalid_input");
+    await rejectsWith(merge.mergeRecords(t, SP, { entity_type: "company", source_id: a, target_id: b }, ctx), "invalid_input");
+    expect(await snapshot(db.admin, t)).toBe(before);
+    expect(await snapshot(db.admin, other)).toBe(beforeOther);
+    expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = ANY($1::text[])", [[t, other]])).toBe(1);
+    // Uvesentlige mellomromsforskjeller i det viste navnet godtas (NFC/whitespace), men aldri store/små bokstaver.
+    await merge.mergeRecords(t, SP, input(a, b, "  Alfa   AS ", "Beta AS"), ctx);
+  });
+
+  it("fiendtlige navn (formel, HTML, bidi, hemmelighetslignende) er data: merge virker og ledger/logg bærer ingen av dem", async () => {
+    const t = await tenant();
+    const hostile = ["=HYPERLINK(\"x\";\"y\")", "<img src=x onerror=alert(1)>", "Kunde‮gnp.exe", `sk-${"a".repeat(40)}`];
+    for (const [i, name] of hostile.entries()) {
+      const a = await seedCompany(db.admin, t, `${t}-a${i}`, { name });
+      const b = await seedCompany(db.admin, t, `${t}-b${i}`, { name: `Mål ${i}` });
+      await doMerge(t, "company", a, b);
+    }
+    const stored = JSON.stringify([
+      (await db.admin.query("SELECT * FROM business_merge_ledger WHERE tenant_id = $1", [t])).rows,
+      (await db.admin.query("SELECT * FROM business_change_log WHERE tenant_id = $1", [t])).rows,
+      (await db.admin.query("SELECT payload FROM audit_events WHERE tenant_id = $1", [t])).rows
+    ]);
+    for (const name of hostile) expect(stored).not.toContain(name);
+    expect(stored).not.toContain("onerror");
+  });
+});
+
+// Gjentakelsesreferansene settes sammen ved kjøring (ingen nøkkel-lignende literaler i filen).
+const [mergeReplay, splitReplay, followupReplay] = ["sammenslaing", "oppdeling", "oppfolging"].map((part) => ["jx4b", part, "1"].join("-")) as [string, string, string];
+
+describe("idempotens og samtidighet", () => {
+  it("samme nøkkel og innhold gir én effekt; samme nøkkel med annet innhold avvises (merge og split)", async () => {
+    const t = await tenant();
+    const [a, b, c] = [await seedCompany(db.admin, t, `${t}-a`), await seedCompany(db.admin, t, `${t}-b`), await seedCompany(db.admin, t, `${t}-c`)];
+    await CHILD_SEEDERS["business_leads"]!(db.admin, t, { company: a });
+    const first = await doMerge(t, "company", a, b, { idempotency_key: mergeReplay });
+    const again = await doMerge(t, "company", a, b, { idempotency_key: mergeReplay });
+    expect(again).toEqual({ ...first, replayed: true });
+    await rejectsWith(doMerge(t, "company", c, b, { idempotency_key: mergeReplay }), "idempotency_key_conflict");
+    expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(1);
+    const split = await doSplit(t, first.merge_id, "company", a, b, { idempotency_key: splitReplay });
+    const replay = await doSplit(t, first.merge_id, "company", a, b, { idempotency_key: splitReplay });
+    expect(replay).toMatchObject({ split_id: split.split_id, merge_id: first.merge_id, restored: split.restored, replayed: true });
+    await rejectsWith(doSplit(t, first.merge_id, "company", a, b, { idempotency_key: mergeReplay }), "idempotency_key_conflict");
+    expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(2);
+  });
+
+  it("to motsatte merger samtidig: nøyaktig én lykkes; to inn i samme mål: begge; en kjede: aldri en sirkel eller en hengende referanse", async () => {
+    const t = await tenant();
+    const ids = async (prefix: string) => [await seedCompany(db.admin, t, `${t}-${prefix}a`), await seedCompany(db.admin, t, `${t}-${prefix}b`), await seedCompany(db.admin, t, `${t}-${prefix}c`)] as const;
+    for (let round = 0; round < 5; round += 1) {
+      const [a, b] = await ids(`o${round}-`);
+      await CHILD_SEEDERS["business_leads"]!(db.admin, t, { company: a });
+      const results = await Promise.allSettled([doMerge(t, "company", a!, b!), doMerge(t, "company", b!, a!)]);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason).toMatchObject({ code: "already_merged" });
+      const [x, y, z] = await ids(`i${round}-`);
+      expect((await Promise.allSettled([doMerge(t, "company", x!, z!), doMerge(t, "company", y!, z!)])).map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
+      const [p, q, r] = await ids(`k${round}-`);
+      await CHILD_SEEDERS["business_leads"]!(db.admin, t, { company: p });
+      await Promise.allSettled([doMerge(t, "company", p!, q!), doMerge(t, "company", q!, r!)]);
+      await assertNoDanglingReferences(t);
+    }
+  }, 60_000);
+
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const gate = () => {
+    let open!: () => void;
+    const promise = new Promise<void>((resolve) => (open = resolve));
+    return { promise, open };
+  };
+
+  it("en ubekreftet innsetting som peker på kilden: merge venter og flytter den etterpå", async () => {
+    const t = await tenant();
+    const a = await seedCompany(db.admin, t, `${t}-a`);
+    const b = await seedCompany(db.admin, t, `${t}-b`);
+    const inserted = gate();
+    const release = gate();
+    const writer = withMemoryTransaction(db.app, t, [SP], async (client) => {
+      await client.query("INSERT INTO business_leads (lead_id, tenant_id, memory_space_id, company_id, title) VALUES ($1, $2, 'business', $3, 'Sen lead')", [`${t}-late`, t, a]);
+      inserted.open();
+      await release.promise;
+    });
+    await inserted.promise;
+    let finished = false;
+    const merging = doMerge(t, "company", a, b).then((r) => {
+      finished = true;
+      return r;
+    });
+    await pause(400);
+    expect(finished, "merge skal vente på den ubekreftede skrivingen").toBe(false);
+    release.open();
+    await writer;
+    const result = await merging;
+    expect(result.moved["business_leads.company_id"]).toBe(1);
+    expect(await value("SELECT company_id AS v FROM business_leads WHERE lead_id = $1", [`${t}-late`])).toBe(b);
+  });
+
+  it("en pågående merge: en samtidig innsetting som peker på kilden venter og avvises etter bekreftelsen", async () => {
+    const t = await tenant();
+    const a = await seedCompany(db.admin, t, `${t}-a`);
+    const b = await seedCompany(db.admin, t, `${t}-b`);
+    const locked = gate();
+    const release = gate();
+    const merging = withMemoryTransaction(db.app, t, [SP], async (client) => {
+      await client.query("SELECT company_id FROM business_companies WHERE company_id = ANY($1::text[]) ORDER BY company_id FOR UPDATE", [[a, b]]);
+      await client.query("UPDATE business_companies SET merged_into_id = $2 WHERE company_id = $1", [a, b]);
+      locked.open();
+      await release.promise;
+    });
+    await locked.promise;
+    let settled = false;
+    const writing = withMemoryTransaction(db.app, t, [SP], (client) =>
+      client.query("INSERT INTO business_leads (lead_id, tenant_id, memory_space_id, company_id, title) VALUES ($1, $2, 'business', $3, 'Sen lead')", [`${t}-late`, t, a])
+    ).then(() => ({ ok: true as const }), (err: Error) => ({ ok: false as const, message: err.message })).finally(() => {
+      settled = true;
+    });
+    await pause(400);
+    expect(settled, "innsettingen skal vente på merge-transaksjonen").toBe(false);
+    release.open();
+    await merging;
+    expect(await writing).toMatchObject({ ok: false, message: expect.stringContaining("business_reference_merged") });
+    expect(await count("SELECT count(*)::int AS n FROM business_leads WHERE tenant_id = $1", [t])).toBe(0);
+  });
+});
+
+describe("databasevaktene (gjelder ALLE skrivere, også utenfor tjenesten)", () => {
+  async function merged(t: string, type: MergeEntityType) {
+    const seed = type === "company" ? seedCompany : seedContact;
+    const source = await seed(db.admin, t, `${t}-${type}-src`);
+    const target = await seed(db.admin, t, `${t}-${type}-dst`);
+    await doMerge(t, type, source, target);
+    return { source, target };
+  }
+  const asApp = <T>(t: string, fn: (client: pg.PoolClient) => Promise<T>, spaces: MemorySpace[] = [SP]): Promise<T> => withMemoryTransaction(db.app, t, spaces, fn);
+
+  it.each(["company", "contact"] as const)("%s: verken ny rad eller flytting kan peke på en sammenslått rad, i noen av barnetabellene", async (type) => {
+    const t = await tenant();
+    const { source, target } = await merged(t, type);
+    const link = type === "company" ? { company: target } : { contact: target };
+    for (const move of MERGE_MOVES[type]) {
+      const seed = CHILD_SEEDERS[move.table]!;
+      const [key] = await seed(db.admin, t, link);
+      await expect(seed(db.admin, t, type === "company" ? { company: source } : { contact: source }), `${move.table} INSERT`).rejects.toThrow(/business_reference_merged/);
+      await expect(
+        asApp(t, (client) => client.query(`UPDATE ${move.table} SET ${move.column} = $1 WHERE tenant_id = $2 AND ${move.key[0]} = $3`, [source, t, key])),
+        `${move.table} UPDATE`
+      ).rejects.toThrow(/business_reference_merged/);
+    }
+  });
+
+  it("merged_into_id kan bare peke på en aktiv rad i samme tenant og område", async () => {
+    const t = await tenant();
+    const { source } = await merged(t, "company");
+    const other = await seedCompany(db.admin, t, `${t}-other`);
+    const personal = await seedCompany(db.admin, t, `${t}-personal`, { space: "personal" });
+    const setInto = (into: string) => db.admin.query("UPDATE business_companies SET merged_into_id = $1 WHERE company_id = $2", [into, other]);
+    await expect(setInto(source)).rejects.toThrow(/business_merge_target_invalid/);
+    await expect(setInto(personal)).rejects.toThrow(/business_merge_target_invalid/);
+    await expect(setInto(other)).rejects.toThrow(/business_companies_merged_into_not_self|violates check constraint/);
+  });
+
+  it("tjenestens skriveveier: ny kobling til en sammenslått rad avvises som før (kryss-omfang), men gjentakelser av en eldre skriving virker", async () => {
+    const t = await tenant();
+    const a = await seedCompany(db.admin, t, `${t}-a`);
+    const b = await seedCompany(db.admin, t, `${t}-b`);
+    const leadInput = { title: "Fra kilde", company_id: a, source_type: "gmail", source_instance_id: "konto", external_id: "melding-1" };
+    const lead = await business.createLead(t, SP, leadInput);
+    const activityInput = { activity_type: "note" as const, summary: "Fra kilde", company_id: a, source_type: "gmail", source_instance_id: "konto", external_id: "melding-2" };
+    const activity = await business.recordActivity(t, SP, activityInput);
+    const followupInput = { title: "Ring", company_id: a, due_at: "2027-02-01T09:00:00Z", idempotency_key: followupReplay };
+    const followup = await business.createFollowup(t, SP, followupInput);
+    await doMerge(t, "company", a, b);
+    expect((await business.createLead(t, SP, leadInput)).lead_id).toBe(lead.lead_id);
+    expect((await business.recordActivity(t, SP, activityInput)).activity_id).toBe(activity.activity_id);
+    expect((await business.createFollowup(t, SP, followupInput)).followup_id).toBe(followup.followup_id);
+    await expect(business.createLead(t, SP, { title: "Ny", company_id: a })).rejects.toBeInstanceOf(BusinessCrossScopeReferenceError);
+    await expect(business.createContact(t, SP, { name: "Ny", company_id: a })).rejects.toBeInstanceOf(BusinessCrossScopeReferenceError);
+    await expect(business.createFollowup(t, SP, { title: "Ny", company_id: a, due_at: "2027-02-01T09:00:00Z" })).rejects.toBeInstanceOf(BusinessCrossScopeReferenceError);
+    await business.createLead(t, SP, { title: "Mot målet", company_id: b });
+  });
+
+  it("ledgeren er append-only for runtimerollen, bare sletteløpet kan fjerne rader, og rader fra andre tenanter/områder er usynlige", async () => {
+    const t = await tenant();
+    const other = await tenant();
+    await merged(t, "company");
+    for (const sql of ["UPDATE business_merge_ledger SET reason_code = 'manual' WHERE tenant_id = $1", "DELETE FROM business_merge_ledger WHERE tenant_id = $1"]) {
+      await expect(asApp(t, (client) => client.query(sql, [t])), sql).rejects.toThrow(/business_merge_ledger|permission denied/);
+    }
+    await expect(db.admin.query("TRUNCATE business_merge_ledger")).rejects.toThrow(/business_merge_ledger/);
+    expect((await asApp(other, (client) => client.query("SELECT 1 FROM business_merge_ledger"))).rowCount).toBe(0);
+    expect((await asApp(t, (client) => client.query("SELECT 1 FROM business_merge_ledger"), ["personal"])).rowCount).toBe(0);
+    expect((await asApp(t, (client) => client.query("SELECT 1 FROM business_merge_ledger"))).rowCount).toBe(1);
+    await expect(asApp(t, (client) => client.query(
+      "INSERT INTO business_merge_ledger (merge_id, tenant_id, memory_space_id, entity_type, action, source_id, target_id, moved, reason_code, performed_by_person_id, source) VALUES ('biz-mg-x', $1, 'business', 'company', 'merge', 'a', 'b', $2, 'manual', 'p', 'test')",
+      [t, JSON.stringify({ "business_leads.lead_id": [["Ola Nordmann"]] })]
+    ))).rejects.toThrow(/check constraint/);
+    await expect(asApp(other, (client) => client.query(
+      "INSERT INTO business_merge_ledger (merge_id, tenant_id, memory_space_id, entity_type, action, source_id, target_id, reason_code, performed_by_person_id, source) VALUES ('biz-mg-y', $1, 'business', 'company', 'merge', 'a', 'b', 'manual', 'p', 'test')",
+      [t]
+    ))).rejects.toThrow(/row-level security/);
+    await asApp(t, async (client) => {
+      await client.query("SELECT set_config('jarvis.erasure_in_progress', 'true', true)");
+      await client.query("DELETE FROM business_merge_ledger WHERE tenant_id = $1", [t]);
+    });
+    expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(0);
+  });
+});
+
+describe("lesingene: tombstonen er borte, uten sammenslåinger er alt som før", () => {
+  it("uten sammenslåinger har ingen svar en merged_into_id-nøkkel og rekkefølgen er navnesorteringen", async () => {
+    const t = await tenant();
+    const company = await business.createCompany(t, SP, { name: "Nordlys AS", domain: "nordlys.example" });
+    await business.createCompany(t, SP, { name: "Nordlys Øst", domain: "ost.example" });
+    const contact = await business.createContact(t, SP, { name: "Kari Test", company_id: company.company_id, email: "kari@nordlys.example" });
+    const results = [
+      company, contact,
+      ...(await business.findCompanies(t, SP, "Nordlys")),
+      ...(await business.findContacts(t, SP, "Kari")),
+      ...(await business.findContactsByEmail(t, SP, "KARI@nordlys.example")),
+      (await business.getContact(t, SP, contact.contact_id))!,
+      (await business.customerOverview(t, SP, company.company_id))!.company,
+      ...(await business.customerOverview(t, SP, company.company_id))!.contacts
+    ];
+    expect(results.length).toBeGreaterThanOrEqual(9);
+    for (const row of results) expect(row).not.toHaveProperty("merged_into_id");
+    expect((await business.findCompanies(t, SP, "Nordlys")).map((c) => c.name)).toEqual(["Nordlys AS", "Nordlys Øst"]);
+  });
+
+  it("etter en sammenslåing finner søk, e-post, oppslag, kundebilde og tidslinje den aktive raden (også gjennom en kjede)", async () => {
+    const t = await tenant();
+    const old = await business.createCompany(t, SP, { name: "Gammelt Navn AS", domain: "gammelt.example" });
+    const middle = await business.createCompany(t, SP, { name: "Mellom Navn AS" });
+    const current = await business.createCompany(t, SP, { name: "Nytt Navn AS" });
+    const oldContact = await business.createContact(t, SP, { name: "Gammel Kontakt", company_id: old.company_id, email: "gammel@eksempel.example" });
+    const newContact = await business.createContact(t, SP, { name: "Ny Kontakt", company_id: current.company_id, email: "ny@eksempel.example" });
+    await business.recordActivity(t, SP, { activity_type: "note", summary: "Gammel hendelse", company_id: old.company_id, contact_id: oldContact.contact_id });
+    await doMerge(t, "company", old.company_id, middle.company_id);
+    await doMerge(t, "company", middle.company_id, current.company_id);
+    await doMerge(t, "contact", oldContact.contact_id, newContact.contact_id);
+
+    for (const query of ["Gammelt", "gammelt.example", "Mellom", "Nytt"]) expect((await business.findCompanies(t, SP, query)).map((c) => c.company_id), query).toEqual([current.company_id]);
+    expect((await business.findCompanies(t, SP, "Navn")).map((c) => c.company_id)).toEqual([current.company_id]);
+    expect((await business.findContacts(t, SP, "Gammel")).map((c) => c.contact_id)).toEqual([newContact.contact_id]);
+    expect((await business.findContactsByEmail(t, SP, "gammel@eksempel.example")).map((c) => c.contact_id)).toEqual([newContact.contact_id]);
+    expect((await business.getContact(t, SP, oldContact.contact_id))?.contact_id).toBe(newContact.contact_id);
+    const overview = (await business.customerOverview(t, SP, old.company_id))!;
+    expect(overview.company.company_id).toBe(current.company_id);
+    expect(overview.contacts.map((c) => c.contact_id)).toEqual([newContact.contact_id]);
+    expect(overview.recent_activities).toHaveLength(1);
+    expect((await business.companyTimeline(t, SP, old.company_id))).toEqual(await business.companyTimeline(t, SP, current.company_id));
+    expect((await business.companyTimeline(t, SP, old.company_id))).toHaveLength(1);
+  });
+});
+
+describe("duplikatkandidater: deterministiske, lukkede årsaker, aldri automatisk", () => {
+  it("e-post, telefon, navn i samme selskap og domene (ikke fri e-post); eldste er foreslått mål; ingenting endres", async () => {
+    const t = await tenant();
+    const co = await seedCompany(db.admin, t, `${t}-co1`, { name: "Alfa", domain: "https://www.Alfa.example/om", createdAt: "2026-01-01T00:00:00Z" });
+    const co2 = await seedCompany(db.admin, t, `${t}-co2`, { name: "Alfa gruppen", domain: "alfa.example", createdAt: "2026-02-01T00:00:00Z" });
+    await seedCompany(db.admin, t, `${t}-fri1`, { name: "Fri 1", domain: "gmail.com" });
+    await seedCompany(db.admin, t, `${t}-fri2`, { name: "Fri 2", domain: "gmail.com" });
+    await seedCompany(db.admin, t, `${t}-pers`, { name: "Alfa privat", domain: "alfa.example", space: "personal" });
+    const other = await tenant();
+    await seedCompany(db.admin, other, `${other}-co`, { name: "Alfa", domain: "alfa.example" });
+    const p1 = await seedContact(db.admin, t, `${t}-p1`, { name: "Ola Test", company: co, email: "Ola@Alfa.example ", phone: "00 00 00 01", createdAt: "2026-01-01T00:00:00Z" });
+    const p2 = await seedContact(db.admin, t, `${t}-p2`, { name: "ola   test", company: co, email: "ola@alfa.example", createdAt: "2026-02-01T00:00:00Z" });
+    const p3 = await seedContact(db.admin, t, `${t}-p3`, { name: "Annen", phone: "+47 00 00 00 01", createdAt: "2026-03-01T00:00:00Z" });
+    await seedContact(db.admin, t, `${t}-p4`, { name: "Ola Test", company: co2, createdAt: "2026-03-01T00:00:00Z" });
+    const before = await snapshot(db.admin, t);
+    const list = await merge.listCandidates(t, SP);
+    expect(list.truncated).toBe(false);
+    expect(list.active_merges).toEqual([]);
+    expect(list.candidates.map((c) => [c.entity_type, c.source.id, c.target.id, c.reasons])).toEqual([
+      ["contact", p2, p1, ["email_exact", "name_same_company"]],
+      ["contact", p3, p1, ["phone_e164"]],
+      ["company", co2, co, ["company_domain"]]
+    ]);
+    expect(await snapshot(db.admin, t)).toBe(before);
+    expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(0);
+    expect((await merge.listCandidates(t, SP, { entity_type: "company" })).candidates).toHaveLength(1);
+    expect(await merge.listCandidates(t, SP, { limit: 1 })).toMatchObject({ truncated: true, candidates: [{ source: { id: p2 } }] });
+    await rejectsWith(merge.listCandidates(t, SP, { entity_type: "lead" }), "invalid_input");
+  });
+
+  it("en sammenslått rad er ikke lenger kandidat, sammenslåingen listes som aktiv, og etter split merkes paret", async () => {
+    const t = await tenant();
+    const a = await seedContact(db.admin, t, `${t}-a`, { name: "A", email: "x@eksempel.example", createdAt: "2026-01-01T00:00:00Z" });
+    const b = await seedContact(db.admin, t, `${t}-b`, { name: "B", email: "x@eksempel.example", createdAt: "2026-02-01T00:00:00Z" });
+    const done = await doMerge(t, "contact", b, a);
+    const after = await merge.listCandidates(t, SP);
+    expect(after.candidates).toEqual([]);
+    expect(after.active_merges).toEqual([expect.objectContaining({ merge_id: done.merge_id, entity_type: "contact", source_id: b, source_name: "B", target_id: a, target_name: "A", reason_code: "email_exact" })]);
+    await doSplit(t, done.merge_id, "contact", b, a);
+    const again = await merge.listCandidates(t, SP);
+    expect(again.active_merges).toEqual([]);
+    expect(again.candidates).toEqual([expect.objectContaining({ previously_split: true, reasons: ["email_exact"] })]);
+  });
+
+  it("normaliseringene", () => {
+    expect(companyDomainKey("HTTPS://www.Eksempel.NO:443/sti?q=1")).toBe("eksempel.no");
+    expect(companyDomainKey("eksempel.no.")).toBe("eksempel.no");
+    expect(companyDomainKey("post@eksempel.no")).toBe("eksempel.no");
+    for (const free of ["gmail.com", "outlook.com", "online.no", "icloud.com"]) expect(companyDomainKey(free), free).toBeNull();
+    for (const bad of [null, "", "eksempel", "et navn med mellomrom", "http://"]) expect(companyDomainKey(bad), String(bad)).toBeNull();
+    expect(normalizeEmail("  Kari@Eksempel.NO ")).toBe("kari@eksempel.no");
+    for (const bad of [null, "", "kari", "kari@eksempel", "a b@c.no"]) expect(normalizeEmail(bad), String(bad)).toBeNull();
+    expect(normalizeName("  Ola   TEST ")).toBe("ola test");
+  });
+});

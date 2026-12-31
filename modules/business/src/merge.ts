@@ -1,0 +1,590 @@
+import { createHash, randomUUID } from "node:crypto";
+import type pg from "pg";
+import { canonicalStringify, type JsonValue, type MemorySpace } from "@jarvis/contracts";
+import { writeAudit } from "@jarvis/core";
+import { withMemoryTransaction } from "@jarvis/memory";
+
+/**
+ * WP-JX4b del a: REVERSIBEL sammenslåing og oppdeling av selskaper og kontakter (runbook `docs/runbooks/WPJX4B_CRM_COMPLETION.md`, migrasjon 226).
+ *
+ * Garantier, alle i ÉN transaksjon:
+ *  - **Merge** krever samme tenant og område, to AKTIVE rader (ingen av dem sammenslått fra før) og navnene eieren ser. Hver barne-rad som peker på kilden flyttes til målet og id-ene skrives i
+ *    `business_merge_ledger` (append-only, kun id-er). Kilden blir stående som tombstone (`merged_into_id`). Ingen feltverdier slås sammen og ingen tekst kopieres.
+ *  - **Split** flytter tilbake NØYAKTIG radene merge flyttet og som fortsatt peker på målet. Rader som er flyttet videre eller slettet rapporteres og overskrives aldri; rader laget etter merge blir stående og listes.
+ *  - **Samtykke** flyttes aldri (`consent_decisions`/`consent_enforcement_events` er append-only): `@jarvis/consent` løser tilstanden over merge-gruppen fra ledgeren (strengeste vinner).
+ *  - **Duplikatkandidater** er deterministiske med lukkede årsakskoder og slås ALDRI sammen automatisk.
+ *  - Serialisert per tenant og område (advisory lock) og med radlås (`FOR UPDATE`); databasevaktene i 226 gjør at en samtidig skriving aldri kan feste en ny referanse til en sammenslått rad.
+ * Ingen modell, ingen leverandør, ingen nettverk.
+ */
+
+export type MergeEntityType = "company" | "contact";
+export const MERGE_ENTITY_TYPES: readonly MergeEntityType[] = Object.freeze(["company", "contact"]);
+export type MergeMatchReason = "email_exact" | "phone_e164" | "name_same_company" | "company_domain";
+export type MergeReasonCode = MergeMatchReason | "manual";
+/** Rekkefølgen er styrken: den første som gjelder et par blir `reason_code`, og kandidatene sorteres etter den. */
+const MATCH_ORDER: readonly MergeMatchReason[] = Object.freeze(["email_exact", "phone_e164", "name_same_company", "company_domain"]);
+
+export type MergeErrorCode =
+  | "invalid_input" | "record_not_found" | "already_merged" | "name_mismatch" | "merge_not_found" | "already_split"
+  | "blocked_by_later_merge" | "merge_state_changed" | "idempotency_key_conflict";
+
+export class BusinessMergeError extends Error {
+  constructor(readonly code: MergeErrorCode, detail?: string) {
+    super(detail === undefined ? `business_merge:${code}` : `business_merge:${code}: ${detail}`);
+    this.name = "BusinessMergeError";
+  }
+}
+
+export interface MergeContext {
+  actor_person_id: string;
+  task_id?: string | undefined;
+  session_id?: string | undefined;
+  idempotency_key?: string | undefined;
+}
+
+export interface MergeInput {
+  entity_type: MergeEntityType;
+  source_id: string;
+  target_id: string;
+  /** Navnene eieren ser på bekreftelseskortet: stemmer de ikke med radene, utføres ingenting. */
+  source_name: string;
+  target_name: string;
+}
+
+export interface MergeResult {
+  merge_id: string;
+  entity_type: MergeEntityType;
+  source_id: string;
+  target_id: string;
+  reason_code: MergeReasonCode;
+  /** Antall flyttede rader pr `tabell.kolonne` (aldri innhold). */
+  moved: Record<string, number>;
+  replayed?: true;
+}
+
+export interface SplitInput {
+  merge_id: string;
+  source_name: string;
+  target_name: string;
+}
+
+export interface MergeRowRef { table: string; column: string; key: string[] }
+
+export interface SplitResult {
+  split_id: string;
+  merge_id: string;
+  entity_type: MergeEntityType;
+  source_id: string;
+  target_id: string;
+  restored: Record<string, number>;
+  /** Flyttet av merge, men peker ikke lenger på målet: står urørt. */
+  changed: MergeRowRef[];
+  /** Flyttet av merge, men finnes ikke lenger. */
+  missing: MergeRowRef[];
+  /** Laget etter merge og peker på målet: blir stående (flyttes ikke). */
+  created_after_merge: MergeRowRef[];
+  replayed?: true;
+}
+
+export interface CandidateRecord { id: string; name: string; email?: string; phone?: string; domain?: string; company_id?: string }
+
+export interface MergeCandidate {
+  entity_type: MergeEntityType;
+  /** Forslaget: den NYESTE slås inn i den ELDSTE (`target`). Eieren velger. */
+  source: CandidateRecord;
+  target: CandidateRecord;
+  reasons: MergeMatchReason[];
+  /** Paret har vært slått sammen og delt opp igjen før. */
+  previously_split?: true;
+}
+
+export interface ActiveMerge {
+  merge_id: string;
+  entity_type: MergeEntityType;
+  source_id: string;
+  source_name: string;
+  target_id: string;
+  target_name: string;
+  reason_code: MergeReasonCode;
+  created_at: string;
+}
+
+export interface CandidateList { candidates: MergeCandidate[]; truncated: boolean; active_merges: ActiveMerge[] }
+
+export interface MoveSpec {
+  readonly table: string;
+  readonly column: "company_id" | "contact_id" | "linked_business_contact_id";
+  /** Radens nøkkel (primærnøkkelen uten tenant). */
+  readonly key: readonly string[];
+}
+
+const spec = (table: string, column: MoveSpec["column"], ...key: string[]): MoveSpec => Object.freeze({ table, column, key: Object.freeze(key) });
+
+/** Hver kolonne en merge flytter. Katalogvakten (`wpjx4b-merge-catalog.test.ts`) krever at HVER referanse til et selskap eller en kontakt enten står her eller er begrunnet som «merge-bevisst lesing». */
+export const MERGE_MOVES: Readonly<Record<MergeEntityType, readonly MoveSpec[]>> = Object.freeze({
+  company: Object.freeze([
+    spec("business_contacts", "company_id", "contact_id"),
+    spec("business_leads", "company_id", "lead_id"),
+    spec("business_opportunities", "company_id", "opportunity_id"),
+    spec("business_activities", "company_id", "activity_id"),
+    spec("business_followups", "company_id", "followup_id"),
+    spec("business_open_loops", "company_id", "open_loop_id"),
+    spec("support_tickets", "company_id", "ticket_id"),
+    spec("contracts", "company_id", "contract_id"),
+    spec("product_items", "company_id", "item_id"),
+    spec("operations_vendors", "company_id", "vendor_id"),
+    spec("product_usage_accounts", "company_id", "account_ref"),
+    spec("business_churn_assessments", "company_id", "account_ref", "rule_version")
+  ]),
+  contact: Object.freeze([
+    spec("business_leads", "contact_id", "lead_id"),
+    spec("business_opportunities", "contact_id", "opportunity_id"),
+    spec("business_activities", "contact_id", "activity_id"),
+    spec("business_followups", "contact_id", "followup_id"),
+    spec("business_open_loops", "contact_id", "open_loop_id"),
+    spec("support_tickets", "contact_id", "ticket_id"),
+    spec("contracts", "contact_id", "contract_id"),
+    spec("product_items", "contact_id", "item_id"),
+    spec("operations_vendors", "contact_id", "vendor_id"),
+    spec("conversation_identities", "linked_business_contact_id", "identity_id")
+  ])
+});
+
+/** Frie e-postdomener: et felles domene her sier ingenting om at to selskaper er det samme. */
+const FREE_MAIL_DOMAINS: readonly string[] = Object.freeze([
+  "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "hotmail.no", "live.com", "live.no", "msn.com", "yahoo.com", "yahoo.no", "icloud.com", "me.com", "proton.me",
+  "protonmail.com", "aol.com", "gmx.com", "mail.com", "zoho.com", "yandex.com", "online.no", "getmail.no", "broadpark.no", "frisurf.no", "c2i.net", "lyse.net", "altibox.no", "start.no"
+]);
+
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const NAME_MAX = 500;
+const DEFAULT_LIMIT = 50;
+const MAX_LIMIT = 200;
+/** Flere rader enn dette pr type gir `truncated` i stedet for et stille utvalg som ser komplett ut. */
+const MAX_SCANNED = 20_000;
+
+const ENTITY = Object.freeze({
+  company: Object.freeze({
+    table: "business_companies", id: "company_id",
+    select: "company_id AS id, name, NULL::text AS email, NULL::text AS phone, domain, NULL::text AS company_id, merged_into_id, created_at"
+  }),
+  contact: Object.freeze({
+    table: "business_contacts", id: "contact_id",
+    select: "contact_id AS id, name, email, phone, NULL::text AS domain, company_id, merged_into_id, created_at"
+  })
+});
+
+/** `$4` er det nye målet (null ved split). */
+const TOMBSTONE_SQL = Object.freeze({
+  company: "UPDATE business_companies SET merged_into_id = $4 WHERE tenant_id = $1 AND memory_space_id = $2 AND company_id = $3",
+  contact: "UPDATE business_contacts SET merged_into_id = $4 WHERE tenant_id = $1 AND memory_space_id = $2 AND contact_id = $3"
+});
+
+const INSERT_LEDGER_SQL = `INSERT INTO business_merge_ledger
+  (merge_id, tenant_id, memory_space_id, entity_type, action, source_id, target_id, moved, reason_code, performed_by_person_id, source, task_id, session_id, reverses_merge_id)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`;
+const INSERT_CHANGE_SQL = `INSERT INTO business_change_log
+  (change_id, tenant_id, memory_space_id, entity_type, entity_id, action, idempotency_key, request_hash, actor_person_id, changed_fields, before_state, after_state)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`;
+
+type Moved = Record<string, string[][]>;
+
+interface RecordRow {
+  id: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  domain: string | null;
+  company_id: string | null;
+  merged_into_id: string | null;
+  created_at: Date;
+}
+
+interface LedgerRow {
+  merge_id: string;
+  entity_type: MergeEntityType;
+  action: "merge" | "split";
+  source_id: string;
+  target_id: string;
+  moved: Moved;
+  reason_code: MergeReasonCode | "split_requested";
+  reverses_merge_id: string | null;
+}
+
+export function normalizeName(value: string): string {
+  return value.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+export function normalizeEmail(value: string | null): string | null {
+  if (value === null) return null;
+  const email = value.trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
+}
+
+/** Domenenøkkel for selskapskandidater: uten skjema, sti, port og `www.`; `null` for frie e-postdomener og for tekst som ikke er et domene. */
+export function companyDomainKey(value: string | null): string | null {
+  if (value === null) return null;
+  const host = (value.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").split(/[/?#]/)[0] ?? "").replace(/^[^@]*@/, "").replace(/:\d+$/, "").replace(/^www\./, "").replace(/\.+$/, "");
+  if (!/^[^\s@/:]+\.[^\s@/:.]{2,}$/.test(host)) return null;
+  return FREE_MAIL_DOMAINS.includes(host) ? null : host;
+}
+
+/** Hvordan navnet sammenlignes mot det eieren så: kun Unicode-form og mellomrom (aldri store/små bokstaver). */
+function shownName(value: string): string {
+  return value.normalize("NFC").replace(/\s+/g, " ").trim();
+}
+
+function requireId(value: unknown, field: string): string {
+  if (typeof value !== "string" || !ID_RE.test(value)) throw new BusinessMergeError("invalid_input", `${field}: ugyldig id`);
+  return value;
+}
+
+function requireName(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.trim().length === 0 || value.length > NAME_MAX) throw new BusinessMergeError("invalid_input", `${field}: ugyldig navn`);
+  return value;
+}
+
+export function parseEntityType(value: unknown): MergeEntityType {
+  if (value === "company" || value === "contact") return value;
+  throw new BusinessMergeError("invalid_input", "entity_type: company eller contact");
+}
+
+export function parseMergeInput(raw: Record<string, unknown>): MergeInput {
+  const entity_type = parseEntityType(raw["entity_type"]);
+  const source_id = requireId(raw["source_id"], "source_id");
+  const target_id = requireId(raw["target_id"], "target_id");
+  if (source_id === target_id) throw new BusinessMergeError("invalid_input", "source_id og target_id er samme rad");
+  return { entity_type, source_id, target_id, source_name: requireName(raw["source_name"], "source_name"), target_name: requireName(raw["target_name"], "target_name") };
+}
+
+export function parseSplitInput(raw: Record<string, unknown>): SplitInput {
+  return { merge_id: requireId(raw["merge_id"], "merge_id"), source_name: requireName(raw["source_name"], "source_name"), target_name: requireName(raw["target_name"], "target_name") };
+}
+
+function auditId(value: string | undefined): string | null {
+  return value !== undefined && ID_RE.test(value) ? value : null;
+}
+
+function requestHash(kind: string, tenantId: string, space: string, input: object): string {
+  return createHash("sha256").update(canonicalStringify({ kind, tenantId, space, input } as unknown as JsonValue)).digest("hex");
+}
+
+function countsOf(moved: Moved): Record<string, number> {
+  return Object.fromEntries(Object.entries(moved).map(([name, rows]) => [name, rows.length]));
+}
+
+const keyText = (parts: readonly unknown[]): string => JSON.stringify(parts);
+
+/** `(k1, k2) IN (SELECT c0, c1 FROM unnest($n::text[], $m::text[]) AS u(c0, c1))` - like godt for én og flere nøkkeldeler. */
+function keyFilter(move: MoveSpec, firstParameter: number): string {
+  const columns = move.key.map((_, i) => `c${i}`).join(", ");
+  const arrays = move.key.map((_, i) => `$${firstParameter + i}::text[]`).join(", ");
+  return `(${move.key.join(", ")}) IN (SELECT ${columns} FROM unnest(${arrays}) AS u(${columns}))`;
+}
+
+const keyArrays = (move: MoveSpec, rows: readonly string[][]): string[][] => move.key.map((_, i) => rows.map((row) => row[i] as string));
+const keyOf = (move: MoveSpec, row: Record<string, unknown>): string[] => move.key.map((column) => String(row[column]));
+
+export class BusinessMergeService {
+  constructor(private readonly pool: pg.Pool, private readonly options: { normalizePhone?: (raw: string) => string | null } = {}) {}
+
+  // -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  // Lesing
+  // -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+  /** Deterministiske duplikatforslag (lukkede årsakskoder) og de sammenslåingene som fortsatt kan deles opp. Kun lesing. */
+  async listCandidates(tenantId: string, space: MemorySpace, options: { entity_type?: unknown; limit?: unknown } = {}): Promise<CandidateList> {
+    const types = options.entity_type === undefined ? MERGE_ENTITY_TYPES : [parseEntityType(options.entity_type)];
+    const limit = typeof options.limit === "number" && Number.isFinite(options.limit) ? Math.min(Math.max(Math.trunc(options.limit), 1), MAX_LIMIT) : DEFAULT_LIMIT;
+    return withMemoryTransaction(this.pool, tenantId, [space], async (client) => {
+      const ledger = (await client.query(
+        `SELECT m.merge_id, m.entity_type, m.source_id, m.target_id, m.reason_code, m.created_at,
+                EXISTS (SELECT 1 FROM business_merge_ledger s WHERE s.tenant_id = m.tenant_id AND s.reverses_merge_id = m.merge_id) AS reversed
+           FROM business_merge_ledger m WHERE m.tenant_id = $1 AND m.memory_space_id = $2 AND m.action = 'merge' ORDER BY m.created_at DESC, m.merge_id`,
+        [tenantId, space]
+      )).rows as Array<{ merge_id: string; entity_type: MergeEntityType; source_id: string; target_id: string; reason_code: MergeReasonCode; created_at: Date; reversed: boolean }>;
+      const splitPairs = ledger.filter((m) => m.reversed).map((m) => keyText([m.entity_type, ...[m.source_id, m.target_id].sort()]));
+      let truncated = false;
+      const candidates: MergeCandidate[] = [];
+      const names = new Map<string, string>();
+      for (const type of types) {
+        const { table, id, select } = ENTITY[type];
+        const rows = (await client.query(
+          `SELECT ${select} FROM ${table} WHERE tenant_id = $1 AND memory_space_id = $2 ORDER BY created_at, ${id} LIMIT ${MAX_SCANNED + 1}`, [tenantId, space]
+        )).rows as RecordRow[];
+        if (rows.length > MAX_SCANNED) {
+          truncated = true;
+          rows.length = MAX_SCANNED;
+        }
+        for (const row of rows) names.set(keyText([type, row.id]), row.name);
+        candidates.push(...this.#candidatePairs(type, rows.filter((row) => row.merged_into_id === null), splitPairs));
+      }
+      candidates.sort((a, b) => MATCH_ORDER.indexOf(a.reasons[0] as MergeMatchReason) - MATCH_ORDER.indexOf(b.reasons[0] as MergeMatchReason)
+        || (a.target.id < b.target.id ? -1 : a.target.id > b.target.id ? 1 : 0) || (a.source.id < b.source.id ? -1 : a.source.id > b.source.id ? 1 : 0));
+      if (candidates.length > limit) truncated = true;
+      const active = ledger.filter((m) => !m.reversed && types.includes(m.entity_type)).slice(0, limit).map((m) => ({
+        merge_id: m.merge_id, entity_type: m.entity_type,
+        source_id: m.source_id, source_name: names.get(keyText([m.entity_type, m.source_id])) ?? "",
+        target_id: m.target_id, target_name: names.get(keyText([m.entity_type, m.target_id])) ?? "",
+        reason_code: m.reason_code, created_at: new Date(m.created_at).toISOString()
+      }));
+      return { candidates: candidates.slice(0, limit), truncated, active_merges: active };
+    });
+  }
+
+  /** `rows` er aktive rader, eldste først: den eldste i hver gruppe er foreslått mål. */
+  #candidatePairs(type: MergeEntityType, rows: readonly RecordRow[], splitPairs: readonly string[]): MergeCandidate[] {
+    const groups = new Map<string, RecordRow[]>();
+    for (const row of rows) {
+      for (const [reason, value] of this.#matchKeys(type, row)) {
+        const group = keyText([reason, value]);
+        groups.set(group, [...(groups.get(group) ?? []), row]);
+      }
+    }
+    const pairs = new Map<string, { source: RecordRow; target: RecordRow; reasons: MergeMatchReason[] }>();
+    for (const [group, members] of groups) {
+      const [target, ...others] = members;
+      if (target === undefined) continue;
+      for (const source of others) {
+        const pair = keyText([source.id, target.id]);
+        const entry = pairs.get(pair) ?? { source, target, reasons: [] };
+        entry.reasons.push((JSON.parse(group) as [MergeMatchReason, string])[0]);
+        pairs.set(pair, entry);
+      }
+    }
+    return [...pairs.values()].map(({ source, target, reasons }) => ({
+      entity_type: type, source: candidateRecord(source), target: candidateRecord(target),
+      reasons: MATCH_ORDER.filter((r) => reasons.includes(r)),
+      ...(splitPairs.includes(keyText([type, ...[source.id, target.id].sort()])) ? { previously_split: true as const } : {})
+    }));
+  }
+
+  /** (årsak, normalisert verdi) for en rad: samme årsak og verdi = kandidat. */
+  #matchKeys(type: MergeEntityType, row: RecordRow): Array<[MergeMatchReason, string]> {
+    const keys: Array<[MergeMatchReason, string]> = [];
+    if (type === "company") {
+      const domain = companyDomainKey(row.domain);
+      if (domain !== null) keys.push(["company_domain", domain]);
+      return keys;
+    }
+    const email = normalizeEmail(row.email);
+    if (email !== null) keys.push(["email_exact", email]);
+    const phone = row.phone === null ? null : (this.options.normalizePhone?.(row.phone) ?? null);
+    if (phone !== null) keys.push(["phone_e164", phone]);
+    if (row.company_id !== null) keys.push(["name_same_company", keyText([row.company_id, normalizeName(row.name)])]);
+    return keys;
+  }
+
+  #reasonFor(type: MergeEntityType, a: RecordRow, b: RecordRow): MergeReasonCode {
+    const left = this.#matchKeys(type, a);
+    const right = this.#matchKeys(type, b).map(keyText);
+    const shared = left.filter((key) => right.includes(keyText(key))).map(([reason]) => reason);
+    return MATCH_ORDER.find((reason) => shared.includes(reason)) ?? "manual";
+  }
+
+  /** Klasse C-preflight og readback for merge: kun id-er og tilstand (havner i revisjonen), aldri navn. */
+  async inspectMerge(tenantId: string, space: MemorySpace, raw: Record<string, unknown>): Promise<JsonValue> {
+    const input = parseMergeInput(raw);
+    return withMemoryTransaction(this.pool, tenantId, [space], async (client) => {
+      const { table, id } = ENTITY[input.entity_type];
+      const rows = (await client.query(
+        `SELECT ${id} AS id, merged_into_id FROM ${table} WHERE tenant_id = $1 AND memory_space_id = $2 AND ${id} = ANY($3::text[])`, [tenantId, space, [input.source_id, input.target_id]]
+      )).rows as Array<{ id: string; merged_into_id: string | null }>;
+      const state = (recordId: string): JsonValue => {
+        const row = rows.find((r) => r.id === recordId);
+        return row === undefined ? null : { id: row.id, merged_into_id: row.merged_into_id };
+      };
+      return { entity_type: input.entity_type, source: state(input.source_id), target: state(input.target_id) };
+    });
+  }
+
+  /** Klasse C-preflight og readback for split. */
+  async inspectSplit(tenantId: string, space: MemorySpace, raw: Record<string, unknown>): Promise<JsonValue> {
+    const input = parseSplitInput(raw);
+    return withMemoryTransaction(this.pool, tenantId, [space], async (client) => {
+      const merge = await this.#ledgerRow(client, tenantId, space, input.merge_id);
+      if (merge === null) return null;
+      const reversed = (await client.query("SELECT 1 FROM business_merge_ledger WHERE tenant_id = $1 AND reverses_merge_id = $2", [tenantId, input.merge_id])).rows.length > 0;
+      const { table, id } = ENTITY[merge.entity_type];
+      const source = (await client.query(`SELECT merged_into_id FROM ${table} WHERE tenant_id = $1 AND ${id} = $2`, [tenantId, merge.source_id])).rows[0] as { merged_into_id: string | null } | undefined;
+      return {
+        merge_id: merge.merge_id, action: merge.action, entity_type: merge.entity_type, source_id: merge.source_id, target_id: merge.target_id,
+        reversed, source_merged_into_id: source?.merged_into_id ?? null
+      };
+    });
+  }
+
+  // -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  // Endring
+  // -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+  async mergeRecords(tenantId: string, space: MemorySpace, raw: Record<string, unknown>, context: MergeContext): Promise<MergeResult> {
+    const input = parseMergeInput(raw);
+    const hash = requestHash("merge", tenantId, space, input);
+    return withMemoryTransaction(this.pool, tenantId, [space], async (client) => {
+      await this.#lock(client, tenantId, space);
+      const replay = await this.#replay(client, tenantId, context.idempotency_key, hash);
+      if (replay !== null) {
+        return { merge_id: replay.merge_id, entity_type: replay.entity_type, source_id: replay.source_id, target_id: replay.target_id, reason_code: replay.reason_code as MergeReasonCode, moved: countsOf(replay.moved), replayed: true as const };
+      }
+      const { source, target } = await this.#lockPair(client, tenantId, space, input.entity_type, input.source_id, input.target_id);
+      if (source === undefined || target === undefined) throw new BusinessMergeError("record_not_found");
+      if (source.merged_into_id !== null || target.merged_into_id !== null) throw new BusinessMergeError("already_merged");
+      if (shownName(source.name) !== shownName(input.source_name)) throw new BusinessMergeError("name_mismatch", "source_name stemmer ikke med raden");
+      if (shownName(target.name) !== shownName(input.target_name)) throw new BusinessMergeError("name_mismatch", "target_name stemmer ikke med raden");
+      const reason = this.#reasonFor(input.entity_type, source, target);
+      const moved: Moved = {};
+      for (const move of MERGE_MOVES[input.entity_type]) {
+        const result = await client.query(
+          `UPDATE ${move.table} SET ${move.column} = $4 WHERE tenant_id = $1 AND memory_space_id = $2 AND ${move.column} = $3 RETURNING ${move.key.join(", ")}`,
+          [tenantId, space, input.source_id, input.target_id]
+        );
+        if (result.rows.length > 0) moved[`${move.table}.${move.column}`] = result.rows.map((row) => keyOf(move, row as Record<string, unknown>));
+      }
+      await client.query(TOMBSTONE_SQL[input.entity_type], [tenantId, space, input.source_id, input.target_id]);
+      const merge_id = `biz-mg-${randomUUID()}`;
+      await client.query(INSERT_LEDGER_SQL, [
+        merge_id, tenantId, space, input.entity_type, "merge", input.source_id, input.target_id, JSON.stringify(moved), reason,
+        context.actor_person_id, "business.merge_records", auditId(context.task_id), auditId(context.session_id), null
+      ]);
+      await client.query(INSERT_CHANGE_SQL, [
+        `biz-chg-${randomUUID()}`, tenantId, space, input.entity_type, input.source_id, "merge", context.idempotency_key ?? null, hash, context.actor_person_id,
+        ["merged_into_id"], JSON.stringify({ merged_into_id: null }), JSON.stringify({ merged_into_id: input.target_id, merge_id })
+      ]);
+      await writeAudit(client, { tenant_id: tenantId, person_id: context.actor_person_id }, {
+        type: "business.records_merged", decision: "ALLOW", tool_id: "business", action: "merge_records",
+        ...(context.task_id !== undefined ? { task_id: context.task_id } : {}),
+        payload: { merge_id, entity_type: input.entity_type, source_id: input.source_id, target_id: input.target_id, reason_code: reason, moved: countsOf(moved) }
+      });
+      return { merge_id, entity_type: input.entity_type, source_id: input.source_id, target_id: input.target_id, reason_code: reason, moved: countsOf(moved) };
+    });
+  }
+
+  async splitMerge(tenantId: string, space: MemorySpace, raw: Record<string, unknown>, context: MergeContext): Promise<SplitResult> {
+    const input = parseSplitInput(raw);
+    const hash = requestHash("split", tenantId, space, input);
+    return withMemoryTransaction(this.pool, tenantId, [space], async (client) => {
+      await this.#lock(client, tenantId, space);
+      const replay = await this.#replay(client, tenantId, context.idempotency_key, hash);
+      if (replay !== null) {
+        return { split_id: replay.merge_id, merge_id: replay.reverses_merge_id as string, entity_type: replay.entity_type, source_id: replay.source_id, target_id: replay.target_id, restored: countsOf(replay.moved), changed: [], missing: [], created_after_merge: [], replayed: true as const };
+      }
+      const merge = await this.#ledgerRow(client, tenantId, space, input.merge_id);
+      if (merge === null || merge.action !== "merge") throw new BusinessMergeError("merge_not_found");
+      const done = await client.query("SELECT 1 FROM business_merge_ledger WHERE tenant_id = $1 AND reverses_merge_id = $2", [tenantId, input.merge_id]);
+      if (done.rows.length > 0) throw new BusinessMergeError("already_split");
+      const { source, target } = await this.#lockPair(client, tenantId, space, merge.entity_type, merge.source_id, merge.target_id);
+      if (source === undefined || target === undefined) throw new BusinessMergeError("record_not_found");
+      if (target.merged_into_id !== null) throw new BusinessMergeError("blocked_by_later_merge", "målet er senere slått sammen med en annen rad: del den opp først");
+      if (source.merged_into_id !== merge.target_id) throw new BusinessMergeError("merge_state_changed");
+      if (shownName(source.name) !== shownName(input.source_name)) throw new BusinessMergeError("name_mismatch", "source_name stemmer ikke med raden");
+      if (shownName(target.name) !== shownName(input.target_name)) throw new BusinessMergeError("name_mismatch", "target_name stemmer ikke med raden");
+      // Pekeren fjernes FØRST: databasevakten avviser ellers å flytte en referanse tilbake til en sammenslått rad.
+      await client.query(TOMBSTONE_SQL[merge.entity_type], [tenantId, space, merge.source_id, null]);
+      const restored: Moved = {};
+      const changed: MergeRowRef[] = [];
+      const missing: MergeRowRef[] = [];
+      const createdAfter: MergeRowRef[] = [];
+      for (const move of MERGE_MOVES[merge.entity_type]) {
+        const name = `${move.table}.${move.column}`;
+        const listed = merge.moved[name] ?? [];
+        const where = (row: string[]): MergeRowRef => ({ table: move.table, column: move.column, key: row });
+        if (listed.length > 0) {
+          const back = await client.query(
+            `UPDATE ${move.table} SET ${move.column} = $4 WHERE tenant_id = $1 AND memory_space_id = $2 AND ${move.column} = $3 AND ${keyFilter(move, 5)} RETURNING ${move.key.join(", ")}`,
+            [tenantId, space, merge.target_id, merge.source_id, ...keyArrays(move, listed)]
+          );
+          const moved = back.rows.map((row) => keyOf(move, row as Record<string, unknown>));
+          if (moved.length > 0) restored[name] = moved;
+          const restoredKeys = moved.map(keyText);
+          const rest = listed.filter((row) => !restoredKeys.includes(keyText(row)));
+          if (rest.length > 0) {
+            const present = (await client.query(
+              `SELECT ${move.key.join(", ")} FROM ${move.table} WHERE tenant_id = $1 AND memory_space_id = $2 AND ${keyFilter(move, 3)}`,
+              [tenantId, space, ...keyArrays(move, rest)]
+            )).rows.map((row) => keyText(keyOf(move, row as Record<string, unknown>)));
+            for (const row of rest) (present.includes(keyText(row)) ? changed : missing).push(where(row));
+          }
+        }
+        const newer = (await client.query(
+          `SELECT ${move.key.join(", ")} FROM ${move.table} WHERE tenant_id = $1 AND memory_space_id = $2 AND ${move.column} = $3
+              AND created_at > (SELECT created_at FROM business_merge_ledger WHERE tenant_id = $1 AND merge_id = $4) ORDER BY ${move.key.join(", ")}`,
+          [tenantId, space, merge.target_id, merge.merge_id]
+        )).rows.map((row) => keyOf(move, row as Record<string, unknown>));
+        const listedKeys = listed.map(keyText);
+        for (const row of newer) if (!listedKeys.includes(keyText(row))) createdAfter.push(where(row));
+      }
+      const split_id = `biz-mg-${randomUUID()}`;
+      await client.query(INSERT_LEDGER_SQL, [
+        split_id, tenantId, space, merge.entity_type, "split", merge.source_id, merge.target_id, JSON.stringify(restored), "split_requested",
+        context.actor_person_id, "business.split_merge", auditId(context.task_id), auditId(context.session_id), merge.merge_id
+      ]);
+      await client.query(INSERT_CHANGE_SQL, [
+        `biz-chg-${randomUUID()}`, tenantId, space, merge.entity_type, merge.source_id, "split", context.idempotency_key ?? null, hash, context.actor_person_id,
+        ["merged_into_id"], JSON.stringify({ merged_into_id: merge.target_id }), JSON.stringify({ merged_into_id: null, split_id, merge_id: merge.merge_id })
+      ]);
+      await writeAudit(client, { tenant_id: tenantId, person_id: context.actor_person_id }, {
+        type: "business.merge_split", decision: "ALLOW", tool_id: "business", action: "split_merge",
+        ...(context.task_id !== undefined ? { task_id: context.task_id } : {}),
+        payload: {
+          split_id, merge_id: merge.merge_id, entity_type: merge.entity_type, source_id: merge.source_id, target_id: merge.target_id,
+          restored: countsOf(restored), changed: changed.length, missing: missing.length, created_after_merge: createdAfter.length
+        }
+      });
+      return {
+        split_id, merge_id: merge.merge_id, entity_type: merge.entity_type, source_id: merge.source_id, target_id: merge.target_id,
+        restored: countsOf(restored), changed, missing, created_after_merge: createdAfter
+      };
+    });
+  }
+
+  // -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  // Hjelpere
+  // -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+  /** Serialiserer merge/split pr tenant og område: to samtidige endringer kan aldri danne en sirkel eller flytte hverandres rader. */
+  async #lock(client: pg.PoolClient, tenantId: string, space: string): Promise<void> {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 7340003))", [`${tenantId}|${space}|business_merge`]);
+  }
+
+  async #lockPair(client: pg.PoolClient, tenantId: string, space: string, type: MergeEntityType, sourceId: string, targetId: string): Promise<{ source: RecordRow | undefined; target: RecordRow | undefined }> {
+    const { table, id, select } = ENTITY[type];
+    const rows = (await client.query(
+      `SELECT ${select} FROM ${table} WHERE tenant_id = $1 AND memory_space_id = $2 AND ${id} = ANY($3::text[]) ORDER BY ${id} FOR UPDATE`,
+      [tenantId, space, [sourceId, targetId]]
+    )).rows as RecordRow[];
+    return { source: rows.find((r) => r.id === sourceId), target: rows.find((r) => r.id === targetId) };
+  }
+
+  async #ledgerRow(client: pg.PoolClient, tenantId: string, space: string, mergeId: string): Promise<LedgerRow | null> {
+    const { rows } = await client.query(
+      `SELECT merge_id, entity_type, action, source_id, target_id, moved, reason_code, reverses_merge_id
+         FROM business_merge_ledger WHERE tenant_id = $1 AND memory_space_id = $2 AND merge_id = $3`,
+      [tenantId, space, mergeId]
+    );
+    return (rows[0] as LedgerRow | undefined) ?? null;
+  }
+
+  /** Samme nøkkel + samme innhold = samme effekt, aldri to ganger (den lagrede raden returneres); samme nøkkel med annet innhold avvises. */
+  async #replay(client: pg.PoolClient, tenantId: string, key: string | undefined, hash: string): Promise<LedgerRow | null> {
+    if (key === undefined) return null;
+    const prior = (await client.query("SELECT request_hash, after_state, memory_space_id FROM business_change_log WHERE tenant_id = $1 AND idempotency_key = $2", [tenantId, key]))
+      .rows[0] as { request_hash: string | null; after_state: { merge_id?: unknown; split_id?: unknown } | null; memory_space_id: string } | undefined;
+    if (prior === undefined) return null;
+    const ledgerId = prior.after_state?.split_id ?? prior.after_state?.merge_id;
+    if (prior.request_hash !== hash || typeof ledgerId !== "string") throw new BusinessMergeError("idempotency_key_conflict");
+    const row = await this.#ledgerRow(client, tenantId, prior.memory_space_id, ledgerId);
+    if (row === null) throw new BusinessMergeError("idempotency_key_conflict");
+    return row;
+  }
+}
+
+function candidateRecord(row: RecordRow): CandidateRecord {
+  return {
+    id: row.id, name: row.name,
+    ...(row.email !== null ? { email: row.email } : {}),
+    ...(row.phone !== null ? { phone: row.phone } : {}),
+    ...(row.domain !== null ? { domain: row.domain } : {}),
+    ...(row.company_id !== null ? { company_id: row.company_id } : {})
+  };
+}
