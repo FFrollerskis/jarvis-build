@@ -10,9 +10,10 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import {
-  LEDGER_FINALIZE_LOST, ToolGateway, ledgerReconcileFlagOn, resolveLedgerEntry, shortFingerprint, sweepLedgerTenant,
+  LEDGER_FINALIZE_LOST, ToolGateway, ledgerReconcileFlagOn, shortFingerprint, sweepLedgerTenant,
   type ClassDNotification, type ClassDNotifier, type RequestDigestMode, type ToolDefinition, type ToolTransport
 } from "../src/index.ts";
+import { resolveNow } from "./support/ledger-tag.ts";
 
 /**
  * WP-T1 fiks-runde 1 (gateway): A-L1 (re-arm binder digesten), A-L2 (mismatch avgjøres FØR godkjenningens nonce brennes), B-F2 (sen suksess: ærlig status + revisjonsspor) og B-F3 (ABA: et gammelt kalls ferdigstilling kan ikke skrive inn i en NY
@@ -404,7 +405,7 @@ describe("D: B-F2 - sen suksess: ærlig status og revisjonsspor (UPDATE traff 0 
     await sweepLedgerTenant(app, TENANT, CFG);
     t.gates[0]!.open();
     expect(await pending).toMatchObject({ ok: false });
-    expect(await resolveLedgerEntry(deps(g), stepped, resolution(key, "executed"))).toMatchObject({ ok: true, to_status: "succeeded" });
+    expect(await resolveNow(admin, deps(g), stepped, resolution(key, "executed"))).toMatchObject({ ok: true, to_status: "succeeded" });
     expect(await run(g, key, { a: 2 })).toMatchObject({ ok: true, deduplicated: true });
     expect(t.calls).toBe(1);
     expect((await auditOf("tool.ledger_finalize_lost", key))[0]?.payload["external_id"]).toBe("ext-call-1");
@@ -453,7 +454,7 @@ describe("D: B-F2 - sen suksess: ærlig status og revisjonsspor (UPDATE traff 0 
     await waitFor(async () => (await rowOf(key))?.status === "reserved" && t.calls === 1);
     await age(key);
     await sweepLedgerTenant(app, TENANT, CFG);
-    expect(await resolveLedgerEntry(deps(g), stepped, resolution(key, "not_executed"))).toMatchObject({ ok: true, to_status: "failed" });
+    expect(await resolveNow(admin, deps(g), stepped, resolution(key, "not_executed"))).toMatchObject({ ok: true, to_status: "failed" });
     t.gates[0]!.open();
     expect(await pending).toMatchObject({ ok: false });
     expect(await rowOf(key)).toMatchObject({ status: "failed", resolution: "not_executed", external_id: null });
@@ -503,7 +504,7 @@ describe("D: B-F2 - sen suksess: ærlig status og revisjonsspor (UPDATE traff 0 
     await waitFor(async () => (await rowOf(key))?.status === "reserved" && t.calls === 1);
     await age(key);
     await sweepLedgerTenant(app, TENANT, CFG);
-    expect(await resolveLedgerEntry(deps(g), stepped, resolution(key, "executed"))).toMatchObject({ ok: true, to_status: "succeeded" });
+    expect(await resolveNow(admin, deps(g), stepped, resolution(key, "executed"))).toMatchObject({ ok: true, to_status: "succeeded" });
     t.gates[0]!.open();
     expect(await pending).toEqual({ ok: false, reason: "postcondition_unverified:ledger_finalize_failed" });
     expect(await rowOf(key)).toMatchObject({ status: "succeeded", external_id: null });
@@ -521,7 +522,7 @@ describe("E: B-F3 - ABA: et gammelt kalls ferdigstilling kan ikke skrive inn i e
     await waitFor(async () => (await rowOf(key))?.status === "reserved" && t.calls === 1);
     await age(key);
     await sweepLedgerTenant(app, TENANT, CFG);
-    expect(await resolveLedgerEntry(deps(g), stepped, resolution(key, "not_executed"))).toMatchObject({ ok: true, to_status: "failed" });
+    expect(await resolveNow(admin, deps(g), stepped, resolution(key, "not_executed"))).toMatchObject({ ok: true, to_status: "failed" });
     const second = run(g, key, { a: 6 });
     await waitFor(async () => t.calls === 2);
     expect((await rowOf(key))?.status).toBe("reserved");

@@ -10,9 +10,10 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import {
-  LEDGER_FINALIZE_LOST, ToolGateway, resolveLedgerEntry, sweepLedgerTenant,
+  LEDGER_FINALIZE_LOST, ToolGateway, sweepLedgerTenant,
   type ClassDNotification, type ClassDNotifier, type RequestDigestMode, type ResolveLedgerInput, type ToolDefinition, type ToolTransport
 } from "../src/index.ts";
+import { resolveNow } from "./support/ledger-tag.ts";
 
 /**
  * WP-HARD1 (T1b DA-3 + B-N1): TESTHULL i ledger-bindingen som de to delta-reviewerne fant med mutanter som overlevde HELE T1-testsuiten. Hver test under er rød-først mot sin mutant (se `docs/runbooks/WPT1_REQUEST_DIGEST.md` §13):
@@ -156,7 +157,7 @@ async function waitFor(fn: () => Promise<boolean>, ms = 20_000): Promise<void> {
   throw new Error("waitFor_timeout");
 }
 const deps = (g: ToolGateway) => ({ pool: app, gateway: g, ownerGate });
-const rin = (key: string, r: "executed" | "not_executed" = "not_executed", over: Partial<ResolveLedgerInput> = {}): ResolveLedgerInput => ({ idempotency_key: key, resolution: r, provider_checked: true, ...over });
+const rin = (key: string, r: "executed" | "not_executed" = "not_executed", over: Partial<ResolveLedgerInput> = {}): Omit<ResolveLedgerInput, "state_tag"> => ({ idempotency_key: key, resolution: r, provider_checked: true, ...over });
 /** Reservasjonen får en «gammel» executed_at via kolonnens default (en ekte INSERT; tokenet fra RETURNING er gyldig). */
 async function withAgedDefault<T>(fn: () => Promise<T>): Promise<T> {
   await admin.query("ALTER TABLE tool_executions ALTER COLUMN executed_at SET DEFAULT now() - interval '2 hours'");
@@ -199,7 +200,7 @@ describe("H1 (G17/G17b, G23/G25): ABA og reservasjonstoken i digest-modusene (ob
       });
       expect((await rowOf(key))?.request_digest).toMatch(/^[0-9a-f]{64}$/);
       await sweepLedgerTenant(app, TENANT, CFG);
-      expect(await resolveLedgerEntry(deps(g), stepped, rin(key, "not_executed"))).toMatchObject({ ok: true, to_status: "failed" });
+      expect(await resolveNow(admin, deps(g), stepped, rin(key, "not_executed"))).toMatchObject({ ok: true, to_status: "failed" });
       const py = run(g, key, { a: 1 });
       await waitFor(async () => t.calls === 2 && (await rowOf(key))?.status === "reserved");
       t.gates[0]!.open();
@@ -225,13 +226,13 @@ describe("H1 (G17/G17b, G23/G25): ABA og reservasjonstoken i digest-modusene (ob
         await waitFor(async () => (await rowOf(key))?.status === "reserved" && t.calls === 1);
       });
       await sweepLedgerTenant(app, TENANT, CFG);
-      expect(await resolveLedgerEntry(deps(g), stepped, rin(key, "not_executed"))).toMatchObject({ ok: true });
+      expect(await resolveNow(admin, deps(g), stepped, rin(key, "not_executed"))).toMatchObject({ ok: true });
       const py = run(g, key, { a: 2 });
       await waitFor(async () => t.calls === 2 && (await rowOf(key))?.status === "reserved");
       // Y sin reservasjon eldes (tid går): da kan sveipet flytte den, og eieren frigi den.
       await admin.query("UPDATE tool_executions SET executed_at = now() - interval '2 hours' WHERE tenant_id = $1 AND idempotency_key = $2", [TENANT, key]);
       await sweepLedgerTenant(app, TENANT, CFG);
-      expect(await resolveLedgerEntry(deps(g), stepped, rin(key, "not_executed"))).toMatchObject({ ok: true });
+      expect(await resolveNow(admin, deps(g), stepped, rin(key, "not_executed"))).toMatchObject({ ok: true });
       const pz = run(g, key, { a: 2 });
       await waitFor(async () => t.calls === 3 && (await rowOf(key))?.status === "reserved");
       t.gates[1]!.open(); // Y fullfører mens Z pågår

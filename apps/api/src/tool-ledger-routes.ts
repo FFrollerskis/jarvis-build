@@ -11,6 +11,7 @@ import { listLedgerQueue, resolveLedgerEntry, type ResolveLedgerFailure, type Re
  * Begge rutene er `POST` med JSON-kropp og `grant_token` (som resten av kontrollrutene): identitet, tenant og person kommer UTELUKKENDE fra det verifiserte grantet - kroppen kan aldri bære dem (`authed` avviser identitetsfelt og
  * ukjente felt FØR grantet løses). Begge krever den suverene eieren (`deps.ownerGate`, fail-closed). `resolve` er KLASSE-BEVISST: step-up (enhetssignert økt fra en eier-kanal) kreves for klasse C/D og for et verktøy som ikke er
  * registrert i prosessen (fail-closed, som D); klasse A/B holder med eierporten. Eierens uttrykkelige bekreftelse (`provider_checked: true`) kreves alltid. Svarene bærer faste koder, aldri leverandørtekst.
+ * WP-LEDGERH1: køen gir hver rad en `state_tag`; `resolve` KREVER den (400 uten) og avviser med 409 `ledger_state_changed` når raden har endret seg siden køen ble lest (ingenting endres).
  */
 export interface ToolLedgerApiDeps {
   pool: pg.Pool;
@@ -42,7 +43,7 @@ export interface RouteSpec {
 
 export const ROUTES: Readonly<Record<string, RouteSpec>> = {
   "/tool-ledger/queue": { action: "ledger_queue", keys: ["limit"] },
-  "/tool-ledger/resolve": { action: "ledger_resolve", keys: ["idempotency_key", "resolution", "provider_checked", "note"] }
+  "/tool-ledger/resolve": { action: "ledger_resolve", keys: ["idempotency_key", "resolution", "provider_checked", "note", "state_tag"] }
 };
 
 /** Stabile HTTP-statuser per feilkode fra avgjørelsen. `step_up_required:...` er alltid 403; en ukjent kode er 400. */
@@ -51,8 +52,10 @@ const RESOLVE_STATUS: Readonly<Record<string, number>> = {
   invalid_idempotency_key: 400,
   invalid_resolution: 400,
   provider_check_not_confirmed: 400,
+  invalid_state_tag: 400,
   not_found: 404,
   not_resolvable: 409,
+  state_changed: 409,
   resolve_too_early: 409,
   concurrent_change: 409
 };
@@ -86,11 +89,13 @@ export async function handleToolLedgerRoute(req: IncomingMessage, pathname: stri
   const resolution = body["resolution"];
   const checked = body["provider_checked"];
   const note = body["note"];
+  const stateTag = body["state_tag"];
   if (typeof key !== "string") return bad("idempotency_key");
   if (typeof resolution !== "string") return bad("resolution");
   if (typeof checked !== "boolean") return bad("provider_checked");
   if (note !== undefined && (typeof note !== "string" || note.length > MAX_NOTE_CHARS)) return bad("note");
-  const input: ResolveLedgerInput = { idempotency_key: key, resolution: resolution as ResolveLedgerInput["resolution"], provider_checked: checked, ...(note !== undefined ? { note } : {}) };
+  if (typeof stateTag !== "string") return bad("state_tag");
+  const input: ResolveLedgerInput = { idempotency_key: key, resolution: resolution as ResolveLedgerInput["resolution"], provider_checked: checked, state_tag: stateTag, ...(note !== undefined ? { note } : {}) };
   const result = await resolveLedgerEntry({ pool: deps.pool, gateway: deps.gateway, ownerGate: deps.ownerGate }, identity, input);
   if (result.ok) {
     h.json(200, {

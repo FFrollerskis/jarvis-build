@@ -10,9 +10,10 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import {
-  IDEMPOTENCY_KEY_MAX_BYTES, LEDGER_RESERVED_FLOOR_MINUTES, ToolGateway, listLedgerQueue, parseLedgerReconcileConfig, resolveLedgerEntry, runLedgerReconcileForAllTenants, sanitizeLedgerNote, shortFingerprint, sweepLedgerTenant,
+  IDEMPOTENCY_KEY_MAX_BYTES, LEDGER_RESERVED_FLOOR_MINUTES, ToolGateway, listLedgerQueue, parseLedgerReconcileConfig, runLedgerReconcileForAllTenants, sanitizeLedgerNote, shortFingerprint, sweepLedgerTenant,
   type RequestDigestMode, type ResolveLedgerInput, type ToolDefinition, type ToolTransport
 } from "../src/index.ts";
+import { resolveNow } from "./support/ledger-tag.ts";
 
 /**
  * WP-T1 K5 (JARVIS-103, Q-63 pkt 7): avstemming og utløp av `reserved`/`unverified` i ToolGateway-ledgeren, eierens kø og eierens avgjørelse - mot EKTE embedded Postgres (migrasjon 154) og en EKTE `ToolGateway`.
@@ -102,7 +103,7 @@ const audit = async (type: string, key: string, tenant = TENANT) =>
 const CFG = { reservedTtlMinutes: 60, unverifiedTtlHours: 24 };
 /** `gate === null` betyr «ingen eierport i det hele tatt» (en parameterstandard ville ellers erstattet `undefined` med den ekte porten). */
 const deps = (g: ToolGateway, gate: ((i: IdentityContext) => boolean) | null = ownerGate) => ({ pool: app, gateway: g, ownerGate: gate === null ? undefined : gate });
-const input = (key: string, over: Partial<ResolveLedgerInput> = {}): ResolveLedgerInput => ({ idempotency_key: key, resolution: "not_executed", provider_checked: true, ...over });
+const input = (key: string, over: Partial<ResolveLedgerInput> = {}): Omit<ResolveLedgerInput, "state_tag"> & { state_tag?: string } => ({ idempotency_key: key, resolution: "not_executed", provider_checked: true, ...over });
 
 describe("A: konfigurasjon (flagg AV som standard, streng validering)", () => {
   it("tom/usatt/off = av med standardverdier; kun eksakt `on` slår på", () => {
@@ -410,10 +411,10 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     await seed(key, "unverified", 100);
     const gates: Array<((i: IdentityContext) => boolean) | null> = [null, () => { throw new Error("x"); }, () => false, (i) => i.person_id === "someone-else", (() => "yes") as unknown as (i: IdentityContext) => boolean];
     for (const gate of gates) {
-      expect(await resolveLedgerEntry(deps(g, gate), stepped, input(key))).toEqual({ ok: false, reason: "owner_required" });
+      expect(await resolveNow(admin, deps(g, gate), stepped, input(key))).toEqual({ ok: false, reason: "owner_required" });
     }
     // En person som ikke er eieren (porten sier nei) får heller ikke gjennom med step-up.
-    expect(await resolveLedgerEntry(deps(g), { ...stepped, person_id: "person-intruder" }, input(key))).toEqual({ ok: false, reason: "owner_required" });
+    expect(await resolveNow(admin, deps(g), { ...stepped, person_id: "person-intruder" }, input(key))).toEqual({ ok: false, reason: "owner_required" });
     expect((await rowOf(key))?.status).toBe("unverified");
     expect(await audit("tool.ledger_resolved", key)).toEqual([]);
   });
@@ -422,20 +423,20 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     const { g } = classC();
     const key = newKey();
     await seed(key, "unverified", 100);
-    expect(await resolveLedgerEntry(deps(g), stepped, input(""))).toEqual({ ok: false, reason: "invalid_idempotency_key" });
+    expect(await resolveNow(admin, deps(g), stepped, input(""))).toEqual({ ok: false, reason: "invalid_idempotency_key" });
     // Fiks-1 (B-F4): samme TEGNREGLER som gatewayen (`idempotencyKeyProblem`): kun det som IKKE kan lagres er ugyldig (tom, NUL, ensomt surrogat). Kontrolltegn, linjeskift og lange nøkler er lovlige (bundet parameter); lengden er IKKE en grense for et
     // oppslag av en eksisterende rad (en lang, komprimerbar nøkkel kan ha blitt lagret i `off`/`observe`), så en nøkkel over gatewayens byte-grense er bare ukjent (`not_found`).
     for (const bad of [`nul${String.fromCharCode(0)}key`, `lone${String.fromCharCode(0xd800)}surrogate`]) {
-      expect(await resolveLedgerEntry(deps(g), stepped, input(bad)), JSON.stringify(bad).slice(0, 40)).toEqual({ ok: false, reason: "invalid_idempotency_key" });
+      expect(await resolveNow(admin, deps(g), stepped, input(bad)), JSON.stringify(bad).slice(0, 40)).toEqual({ ok: false, reason: "invalid_idempotency_key" });
     }
     for (const lawful of ["a\nb", "tab\tkey", "x".repeat(301), "x".repeat(IDEMPOTENCY_KEY_MAX_BYTES), "x".repeat(IDEMPOTENCY_KEY_MAX_BYTES + 1), "ø".repeat(IDEMPOTENCY_KEY_MAX_BYTES / 2 + 1), "y".repeat(100_000), `${String.fromCodePoint(0x2028)}sep`, `${String.fromCodePoint(0x7f)}del`]) {
-      expect(await resolveLedgerEntry(deps(g), stepped, input(lawful)), JSON.stringify(lawful).slice(0, 40)).toEqual({ ok: false, reason: "not_found" });
+      expect(await resolveNow(admin, deps(g), stepped, input(lawful)), JSON.stringify(lawful).slice(0, 40)).toEqual({ ok: false, reason: "not_found" });
     }
     // Nøkkelen er valgt av kalleren: mellomrom og ikke-ASCII er lovlig (eksakt, bundet oppslag), og en ukjent nøkkel av den typen er `not_found`.
-    expect(await resolveLedgerEntry(deps(g), stepped, input("n\u00f8kkel med mellomrom"))).toEqual({ ok: false, reason: "not_found" });
-    expect(await resolveLedgerEntry(deps(g), stepped, { ...input(key), resolution: "retry" as never })).toEqual({ ok: false, reason: "invalid_resolution" });
-    expect(await resolveLedgerEntry(deps(g), stepped, { ...input(key), provider_checked: false })).toEqual({ ok: false, reason: "provider_check_not_confirmed" });
-    expect(await resolveLedgerEntry(deps(g), stepped, { ...input(key), provider_checked: "true" as never })).toEqual({ ok: false, reason: "provider_check_not_confirmed" });
+    expect(await resolveNow(admin, deps(g), stepped, input("n\u00f8kkel med mellomrom"))).toEqual({ ok: false, reason: "not_found" });
+    expect(await resolveNow(admin, deps(g), stepped, { ...input(key), resolution: "retry" as never })).toEqual({ ok: false, reason: "invalid_resolution" });
+    expect(await resolveNow(admin, deps(g), stepped, { ...input(key), provider_checked: false })).toEqual({ ok: false, reason: "provider_check_not_confirmed" });
+    expect(await resolveNow(admin, deps(g), stepped, { ...input(key), provider_checked: "true" as never })).toEqual({ ok: false, reason: "provider_check_not_confirmed" });
     expect((await rowOf(key))?.status).toBe("unverified");
   });
 
@@ -443,7 +444,7 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     const { g } = classC();
     const key = `n\u00f8kkel med mellomrom ${randomUUID()}`;
     await seed(key, "unverified", 100);
-    expect(await resolveLedgerEntry(deps(g), stepped, input(key))).toMatchObject({ ok: true, idempotency_key: key, to_status: "failed" });
+    expect(await resolveNow(admin, deps(g), stepped, input(key))).toMatchObject({ ok: true, idempotency_key: key, to_status: "failed" });
     expect((await rowOf(key))?.status).toBe("failed");
     expect(JSON.stringify(await audit("tool.ledger_resolved", key))).not.toContain("mellomrom");
   });
@@ -454,14 +455,14 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     await seed(c, "unverified", 100);
     await seed(b, "unverified", 100, { tool: "t1b" });
     await seed(unknown, "unverified", 100, { tool: "removed_tool", action: "gone" });
-    expect(await resolveLedgerEntry(deps(g), identity, input(c))).toEqual({ ok: false, reason: "step_up_required:signed_device_session" });
-    expect(await resolveLedgerEntry(deps(g), { ...stepped, channel: "telegram" }, input(c))).toEqual({ ok: false, reason: "step_up_required:channel_telegram_not_allowed" });
-    expect(await resolveLedgerEntry(deps(g), { ...stepped, channel: "voice" }, input(unknown))).toEqual({ ok: false, reason: "step_up_required:channel_voice_not_allowed" });
-    expect(await resolveLedgerEntry(deps(g), identity, input(unknown))).toEqual({ ok: false, reason: "step_up_required:signed_device_session" });
+    expect(await resolveNow(admin, deps(g), identity, input(c))).toEqual({ ok: false, reason: "step_up_required:signed_device_session" });
+    expect(await resolveNow(admin, deps(g), { ...stepped, channel: "telegram" }, input(c))).toEqual({ ok: false, reason: "step_up_required:channel_telegram_not_allowed" });
+    expect(await resolveNow(admin, deps(g), { ...stepped, channel: "voice" }, input(unknown))).toEqual({ ok: false, reason: "step_up_required:channel_voice_not_allowed" });
+    expect(await resolveNow(admin, deps(g), identity, input(unknown))).toEqual({ ok: false, reason: "step_up_required:signed_device_session" });
     expect((await rowOf(c))?.status).toBe("unverified");
-    expect(await resolveLedgerEntry(deps(g), identity, input(b))).toMatchObject({ ok: true, to_status: "failed", capability_class: "B" });
-    expect(await resolveLedgerEntry(deps(g), stepped, input(c))).toMatchObject({ ok: true, to_status: "failed", capability_class: "C" });
-    expect(await resolveLedgerEntry(deps(g), stepped, input(unknown))).toMatchObject({ ok: true, capability_class: null });
+    expect(await resolveNow(admin, deps(g), identity, input(b))).toMatchObject({ ok: true, to_status: "failed", capability_class: "B" });
+    expect(await resolveNow(admin, deps(g), stepped, input(c))).toMatchObject({ ok: true, to_status: "failed", capability_class: "C" });
+    expect(await resolveNow(admin, deps(g), stepped, input(unknown))).toMatchObject({ ok: true, capability_class: null });
   });
 
   it("KLASSE D (B-F1): uten enhetssignert eier-økt avvises avgjørelsen med årsakskode og raden er uendret; med signert økt går den gjennom - `not_executed` frigir nøkkelen, så dette er pakkens viktigste port", async () => {
@@ -469,15 +470,15 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     const d = newKey(); const dTelegram = newKey();
     await seed(d, "unverified", 100, { tool: "t1d" });
     await seed(dTelegram, "reserved", 700, { tool: "t1d" });
-    expect(await resolveLedgerEntry(deps(g), identity, input(d))).toEqual({ ok: false, reason: "step_up_required:signed_device_session" });
-    expect(await resolveLedgerEntry(deps(g), { ...stepped, channel: "telegram" }, input(d))).toEqual({ ok: false, reason: "step_up_required:channel_telegram_not_allowed" });
-    expect(await resolveLedgerEntry(deps(g), { ...stepped, channel: "voice" }, input(dTelegram))).toEqual({ ok: false, reason: "step_up_required:channel_voice_not_allowed" });
-    expect(await resolveLedgerEntry(deps(g), identity, input(dTelegram, { resolution: "executed" }))).toEqual({ ok: false, reason: "step_up_required:signed_device_session" });
+    expect(await resolveNow(admin, deps(g), identity, input(d))).toEqual({ ok: false, reason: "step_up_required:signed_device_session" });
+    expect(await resolveNow(admin, deps(g), { ...stepped, channel: "telegram" }, input(d))).toEqual({ ok: false, reason: "step_up_required:channel_telegram_not_allowed" });
+    expect(await resolveNow(admin, deps(g), { ...stepped, channel: "voice" }, input(dTelegram))).toEqual({ ok: false, reason: "step_up_required:channel_voice_not_allowed" });
+    expect(await resolveNow(admin, deps(g), identity, input(dTelegram, { resolution: "executed" }))).toEqual({ ok: false, reason: "step_up_required:signed_device_session" });
     expect((await rowOf(d))?.status).toBe("unverified");
     expect((await rowOf(dTelegram))?.status).toBe("reserved");
     expect(await audit("tool.ledger_resolved", d)).toEqual([]);
-    expect(await resolveLedgerEntry(deps(g), stepped, input(d))).toMatchObject({ ok: true, to_status: "failed", capability_class: "D" });
-    expect(await resolveLedgerEntry(deps(g), stepped, input(dTelegram, { resolution: "executed" }))).toMatchObject({ ok: true, to_status: "succeeded", capability_class: "D" });
+    expect(await resolveNow(admin, deps(g), stepped, input(d))).toMatchObject({ ok: true, to_status: "failed", capability_class: "D" });
+    expect(await resolveNow(admin, deps(g), stepped, input(dTelegram, { resolution: "executed" }))).toMatchObject({ ok: true, to_status: "succeeded", capability_class: "D" });
     expect((await audit("tool.ledger_resolved", d))[0]).toMatchObject({ capability_class: "D", payload: { step_up: true } });
   });
 
@@ -487,7 +488,7 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     await seed(key, "unverified", 150, { reason: "postcondition_unverified:no_provider_id", external: "ext-9" });
     await sweepLedgerTenant(app, TENANT, { reservedTtlMinutes: 60, unverifiedTtlHours: 2 });
     expect((await rowOf(key))?.status).toBe("needs_resolution");
-    const result = await resolveLedgerEntry(deps(g), stepped, input(key, { resolution: "executed", note: "Sjekket i leverandørens portal:\n  meldingen finnes." }));
+    const result = await resolveNow(admin, deps(g), stepped, input(key, { resolution: "executed", note: "Sjekket i leverandørens portal:\n  meldingen finnes." }));
     expect(result).toEqual({ ok: true, idempotency_key: key, tool_id: "t1c", action: "mutate", from_status: "needs_resolution", to_status: "succeeded", resolution: "executed", capability_class: "C" });
     expect(await rowOf(key)).toMatchObject({ status: "succeeded", resolution: "executed", resolved_by: OWNER, status_before_reconcile: "unverified", postcondition_reason: "postcondition_unverified:no_provider_id", external_id: "ext-9" });
     expect((await rowOf(key))?.resolved_at).toBeInstanceOf(Date);
@@ -505,7 +506,7 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     const { g, t } = classC();
     const key = newKey();
     await seed(key, "reserved", 700);
-    const result = await resolveLedgerEntry(deps(g), stepped, input(key, { resolution: "not_executed" }));
+    const result = await resolveNow(admin, deps(g), stepped, input(key, { resolution: "not_executed" }));
     expect(result).toMatchObject({ ok: true, from_status: "reserved", to_status: "failed", resolution: "not_executed" });
     expect(await rowOf(key)).toMatchObject({ status: "failed", resolution: "not_executed" });
     const retry = await g.execute({ identity, tool_id: "t1c", action: "mutate", parameters: { a: 1 }, idempotency_key: key });
@@ -523,12 +524,12 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     await seed(k.youngReserved, "reserved", LEDGER_RESERVED_FLOOR_MINUTES - 2);
     await seed(k.succeeded, "succeeded", 100);
     await seed(k.failed, "failed", 100);
-    expect(await resolveLedgerEntry(deps(g), stepped, input(k.unverified, { resolution: "executed" }))).toMatchObject({ ok: true, to_status: "succeeded" });
-    expect(await resolveLedgerEntry(deps(g), stepped, input(k.oldReserved))).toMatchObject({ ok: true, to_status: "failed" });
-    expect(await resolveLedgerEntry(deps(g), stepped, input(k.youngReserved))).toEqual({ ok: false, reason: "resolve_too_early", status: "reserved" });
-    expect(await resolveLedgerEntry(deps(g), stepped, input(k.succeeded))).toEqual({ ok: false, reason: "not_resolvable", status: "succeeded" });
-    expect(await resolveLedgerEntry(deps(g), stepped, input(k.failed))).toEqual({ ok: false, reason: "not_resolvable", status: "failed" });
-    expect(await resolveLedgerEntry(deps(g), stepped, input(k.missing))).toEqual({ ok: false, reason: "not_found" });
+    expect(await resolveNow(admin, deps(g), stepped, input(k.unverified, { resolution: "executed" }))).toMatchObject({ ok: true, to_status: "succeeded" });
+    expect(await resolveNow(admin, deps(g), stepped, input(k.oldReserved))).toMatchObject({ ok: true, to_status: "failed" });
+    expect(await resolveNow(admin, deps(g), stepped, input(k.youngReserved))).toEqual({ ok: false, reason: "resolve_too_early", status: "reserved" });
+    expect(await resolveNow(admin, deps(g), stepped, input(k.succeeded))).toEqual({ ok: false, reason: "not_resolvable", status: "succeeded" });
+    expect(await resolveNow(admin, deps(g), stepped, input(k.failed))).toEqual({ ok: false, reason: "not_resolvable", status: "failed" });
+    expect(await resolveNow(admin, deps(g), stepped, input(k.missing))).toEqual({ ok: false, reason: "not_found" });
     expect((await rowOf(k.youngReserved))?.status).toBe("reserved");
     expect((await rowOf(k.succeeded))?.resolution).toBeNull();
   });
@@ -538,8 +539,8 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     const key = newKey();
     await seed(key, "unverified", 100);
     const results = await Promise.all([
-      resolveLedgerEntry(deps(g), stepped, input(key, { resolution: "executed" })),
-      resolveLedgerEntry(deps(g), stepped, input(key, { resolution: "not_executed" }))
+      resolveNow(admin, deps(g), stepped, input(key, { resolution: "executed" })),
+      resolveNow(admin, deps(g), stepped, input(key, { resolution: "not_executed" }))
     ]);
     expect(results.filter((r) => r.ok)).toHaveLength(1);
     const loser = results.find((r) => !r.ok) as { reason: string };
@@ -553,7 +554,7 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     const { g } = classC();
     const key = newKey();
     await seed(key, "unverified", 100);
-    expect(await resolveLedgerEntry(deps(g), otherOwnerStepped, input(key))).toEqual({ ok: false, reason: "not_found" });
+    expect(await resolveNow(admin, deps(g), otherOwnerStepped, input(key))).toEqual({ ok: false, reason: "not_found" });
     expect((await rowOf(key))?.status).toBe("unverified");
   });
 
@@ -562,8 +563,8 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     const key = newKey(); const key2 = newKey();
     await seed(key, "unverified", 100); await seed(key2, "unverified", 100);
     const hidden = String.fromCodePoint(0x202e);
-    await resolveLedgerEntry(deps(g), stepped, input(key, { note: `a${hidden}b\u0000c\n${"x".repeat(400)}` }));
-    await resolveLedgerEntry(deps(g), stepped, input(key2));
+    await resolveNow(admin, deps(g), stepped, input(key, { note: `a${hidden}b\u0000c\n${"x".repeat(400)}` }));
+    await resolveNow(admin, deps(g), stepped, input(key2));
     const note = (await audit("tool.ledger_resolved", key))[0]?.payload["note"] as string;
     expect(Array.from(note).length).toBeLessThanOrEqual(200);
     expect(note.startsWith("ab c xxx")).toBe(true);
@@ -584,7 +585,7 @@ describe("E: eierens avgjørelse (klasse-bevisst)", () => {
     const key = newKey();
     await g.execute({ identity, tool_id: "t1c", action: "mutate", parameters: { amount: 1 }, idempotency_key: key });
     await admin.query("UPDATE tool_executions SET status = 'unverified', postcondition_reason = 'postcondition_unverified:no_provider_id' WHERE tenant_id = $1 AND idempotency_key = $2", [TENANT, key]);
-    expect(await resolveLedgerEntry(deps(g), stepped, input(key, { resolution: "not_executed" }))).toMatchObject({ ok: true, to_status: "failed" });
+    expect(await resolveNow(admin, deps(g), stepped, input(key, { resolution: "not_executed" }))).toMatchObject({ ok: true, to_status: "failed" });
     expect(await g.execute({ identity, tool_id: "t1c", action: "mutate", parameters: { amount: 2 }, idempotency_key: key })).toEqual({ ok: false, reason: "idempotency_key_reuse_mismatch" });
     expect(await g.execute({ identity, tool_id: "t1c", action: "mutate", parameters: { amount: 1 }, idempotency_key: key })).toMatchObject({ ok: true, deduplicated: false });
     expect(t.mutations).toBe(2);

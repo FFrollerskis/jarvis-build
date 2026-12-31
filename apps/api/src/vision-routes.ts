@@ -4,7 +4,7 @@ import { ownerStepUpDenial } from "@jarvis/tool-gateway";
 import { clientKey, type RateLimiter } from "./http-guard.ts";
 import {
   DEFAULT_RETENTION_DAYS, DEFAULT_SNAPSHOT_RETENTION_DAYS, MAX_RETENTION_DAYS, MAX_SNAPSHOT_RETENTION_DAYS, MIN_RETENTION_DAYS, VisionCameraValidationError, VisionCaptureError, VisionObservationValidationError,
-  VisionRetentionConfirmationRequiredError, type CaptureRequest, type DerivedWindowDays, type SignedCaptureUpload, type VisionCameraService, type VisionCaptureService, type VisionInventoryService, type VisionLastSeenService,
+  VisionRetentionConfirmationRequiredError, VisionRetentionStaleError, type CaptureRequest, type DerivedWindowDays, type SignedCaptureUpload, type VisionCameraService, type VisionCaptureService, type VisionInventoryService, type VisionLastSeenService,
   type VisionRetentionView, type VisionService
 } from "@jarvis/vision";
 
@@ -18,6 +18,7 @@ import {
  *   - eier-SKRIV (`cameras/register|update|remove`, `capture/request`, `retention/set`): grant + eier-port + STEP-UP (enhetssignert økt fra en eier-kanal, samme regel som øvrige kontrollhandlinger).
  *     `remove` krever i tillegg TYPET bekreftelse (`confirm: true` + `confirm_camera_id` = kameraets id; ingen destruktiv handling uten eksplisitt bekreftelse, CLAUDE.md regel 8).
  *     `retention/set` (WP-G3b, D-485) krever TYPET bekreftelse (`confirm: true` + `confirm_memory_space` = grantets space) KUN når et effektivt vindu blir KORTERE; å forlenge eller gjenspille krever den ikke. Se `retentionData` og runbook §4.
+ *     (WP-LEDGERH1) `retention/set` krever også `expected_retention_days` og `expected_snapshot_retention_days` (vinduene eieren så): stemmer de ikke med raden, 409 `retention_changed` og ingenting skrives.
  *   - ENHET (`capture/pending`, `capture/upload`): grant der `device_id` KOMMER FRA GRANTET (aldri fra kroppen). Opplastingen er i tillegg enhetssignert (Ed25519 over request_id/tenant/person/enhet/hash/
  *     lengde/type/tid, se `captureSigningBytes`) og engangs - se modules/vision/src/capture.ts. Enhetens økt må ha SAMME memory space som kameraet (grantets scope).
  * Svar inneholder aldri bildebytes, modellens rå tekst eller hemmeligheter; opplastingssvaret har kun utfallskoder og antall.
@@ -113,7 +114,7 @@ export const ROUTES: Readonly<Record<string, RouteSpec>> = {
   "/vision/cameras/update": { access: "owner_write", action: "camera_update", keys: ["camera_id", "label", "zone_kind", "route_policy", "cooldown_seconds", "enabled", "trigger_entities"] },
   "/vision/cameras/remove": { access: "owner_write", action: "camera_remove", keys: ["camera_id", "confirm", "confirm_camera_id"] },
   "/vision/capture/request": { access: "owner_write", action: "capture_request", keys: ["camera_id", "idempotency_key", "ttl_seconds"] },
-  "/vision/retention/set": { access: "owner_write", action: "retention_set", keys: ["retention_days", "snapshot_retention_days", "confirm", "confirm_memory_space"] },
+  "/vision/retention/set": { access: "owner_write", action: "retention_set", keys: ["retention_days", "snapshot_retention_days", "confirm", "confirm_memory_space", "expected_retention_days", "expected_snapshot_retention_days"] },
   "/vision/capture/pending": { access: "device", action: "capture_pending", keys: [] },
   "/vision/capture/upload": { access: "device", action: "capture_upload", keys: ["request_id", "media_type", "byte_length", "sha256", "issued_at", "signature", "data_base64"], upload: true }
 };
@@ -300,6 +301,12 @@ export async function handleVisionRoute(req: IncomingMessage, pathname: string, 
           h.json(503, { error: "retention_unavailable", request_id: requestId });
           return true;
         }
+        // WP-LEDGERH1: vinduene eieren så (fra `get`) er PÅKREVD - ellers kunne to enheter stille overskrive hverandre. Sammenlignes av tjenesten i samme låste transaksjon som skrivingen.
+        const expectedRetention = body["expected_retention_days"];
+        const expectedSnapshot = body["expected_snapshot_retention_days"];
+        const positiveInteger = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+        if (!positiveInteger(expectedRetention)) return bad("expected_retention_days");
+        if (expectedSnapshot !== null && !positiveInteger(expectedSnapshot)) return bad("expected_snapshot_retention_days");
         // TYPET bekreftelse KUN for en forkorting (avgjøres av tjenesten mot raden den overskriver, inne i den låste transaksjonen): `confirm: true` OG `confirm_memory_space` lik grantets space. Overflødig bekreftelse er ufarlig (ignoreres).
         const confirmed = body["confirm"] === true && body["confirm_memory_space"] === space;
         try {
@@ -307,6 +314,7 @@ export async function handleVisionRoute(req: IncomingMessage, pathname: string, 
             tenant, space, { retention_days: body["retention_days"], snapshot_retention_days: body["snapshot_retention_days"] },
             {
               actor_person_id: person, confirm_shortening: confirmed, task_id: "vision-api:retention_set", session_id: identity.session_id, device_id: identity.device_id, audit: true,
+              expected_current: { retention_days: expectedRetention, snapshot_retention_days: expectedSnapshot as number | null },
               ...(deps.signalSituationWindowDays !== undefined ? { derived_window_days: deps.signalSituationWindowDays } : {})
             }
           );
@@ -314,6 +322,10 @@ export async function handleVisionRoute(req: IncomingMessage, pathname: string, 
           const shortened = (["retention_days", "snapshot_retention_days"] as const).filter((field) => result.shortened[field]);
           h.json(200, { ok: true, data: { changed: result.changed, shortened, retention: retentionData(result.current, space, deps.signalSituationWindowDays !== undefined) } });
         } catch (err) {
+          if (err instanceof VisionRetentionStaleError) {
+            h.json(409, { error: "retention_changed", request_id: requestId });
+            return true;
+          }
           if (!(err instanceof VisionRetentionConfirmationRequiredError)) throw err;
           // `affects_existing` (kun når DENNE endringen gjør det avledede G4-vinduet kortere): å bekrefte kan la neste sveip slette eksisterende avledede situasjoner (også åpne og `security_alert`). Stabile koder, aldri fri tekst.
           h.json(409, {

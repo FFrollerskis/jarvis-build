@@ -9,7 +9,8 @@ import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
-import { ToolGateway, isUnconfirmedOutcomeReason, listLedgerQueue, resolveLedgerEntry, type ToolDefinition, type ToolTransport } from "../src/index.ts";
+import { ToolGateway, isUnconfirmedOutcomeReason, listLedgerQueue, type ToolDefinition, type ToolTransport } from "../src/index.ts";
+import { resolveNow } from "./support/ledger-tag.ts";
 
 /**
  * WP-SECFIX32: et tidsavbrudd eller et brudd etter at en skriving er sendt er et UKJENT utfall, aldri «ikke utført». Før kallet er det fortsatt «ikke utført». En gjentakelse av en skriving med ukjent utfall utføres ikke
@@ -97,7 +98,7 @@ function gateway(defs: ToolDefinition[]): ToolGateway {
 const run = (g: ToolGateway, tool: string, parameters: Record<string, JsonValue> = { n: 1 }, key?: string, who: IdentityContext = identity) =>
   g.execute({ identity: who, tool_id: tool, action: "mutate", parameters, ...(key !== undefined ? { idempotency_key: key } : {}) });
 const resolve = (g: ToolGateway, key: string, resolution: "executed" | "not_executed") =>
-  resolveLedgerEntry({ pool: app, gateway: g, ownerGate }, stepped, { idempotency_key: key, resolution, provider_checked: true });
+  resolveNow(admin, { pool: app, gateway: g, ownerGate }, stepped, { idempotency_key: key, resolution, provider_checked: true });
 const reasonOf = (result: { ok: boolean; reason?: string }): string => result.reason ?? "";
 const UNVERIFIED = "postcondition_unverified:tool_timeout_outcome_unknown";
 

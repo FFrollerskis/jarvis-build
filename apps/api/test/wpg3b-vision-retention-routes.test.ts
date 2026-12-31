@@ -90,9 +90,15 @@ const call = async (path: string, token: string, body: Record<string, unknown> =
   return { status: res.status, body: parsed, text };
 };
 const get = (token = "owner-signed", base = url) => call("/vision/retention/get", token, {}, base);
-const set = (body: Record<string, unknown>, token = "owner-signed", base = url) => call("/vision/retention/set", token, body, base);
 const row = async (tenant = T.tenant, space = "home"): Promise<Json | undefined> =>
   (await db.admin.query(`SELECT retention_days, snapshot_retention_days, actor_person_id, updated_at FROM vision_retention_policies WHERE tenant_id = $1 AND memory_space_id = $2`, [tenant, space])).rows[0] as Json | undefined;
+/** Vinduene eierflaten sender med (WP-LEDGERH1): de gjeldende for grantets (tenant, space), standardene uten rad. Testen kan overstyre dem (også med `undefined` = utelatt). */
+const currentExpected = async (token: string): Promise<Record<string, unknown>> => {
+  const g = grants.get(token);
+  const current = g === undefined ? undefined : await row(g.tenant_id, g.memory_space);
+  return { expected_retention_days: current?.["retention_days"] ?? 30, expected_snapshot_retention_days: current === undefined ? null : current["snapshot_retention_days"] };
+};
+const set = async (body: Record<string, unknown>, token = "owner-signed", base = url) => call("/vision/retention/set", token, { ...(await currentExpected(token)), ...body }, base);
 const auditCount = async (tenant = T.tenant): Promise<number> => ((await db.admin.query(`SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = 'vision.retention_set'`, [tenant])).rows[0] as { n: number }).n;
 const DEFAULT_VIEW = { configured: false, retention_days: 30, snapshot_retention_days: null, effective_snapshot_retention_days: 7, updated_at: null };
 const STATIC_PART = {
@@ -358,6 +364,91 @@ describe("typet bekreftelse KUN for forkorting (effektivt kortere hendelses- ell
   });
 });
 
+describe("WP-LEDGERH1: forventede gjeldende vinduer - to enheter kan aldri stille overskrive hverandre", () => {
+  /** Det en enhet sender etter å ha lest `seen`. */
+  const from = (seen: Json, over: Record<string, unknown>): Record<string, unknown> => ({ expected_retention_days: seen["retention_days"], expected_snapshot_retention_days: seen["snapshot_retention_days"], ...over });
+  const view = async (): Promise<Json> => (await get()).body["data"]["retention"] as Json;
+
+  it("enhet A leste før enhet B skrev: A får 409 `retention_changed` (kun feilkode), ingenting skrives og ingen revisjonsrad - også uten rad (standardene) som utgangspunkt", async () => {
+    const seenByA = await view(); // ingen rad: 30 / null
+    expect((await set({ retention_days: 60, snapshot_retention_days: 14 })).status).toBe(200); // enhet B
+    const before = { row: await row(), audit: await auditCount() };
+    const res = await set(from(seenByA, { retention_days: 90, snapshot_retention_days: null }));
+    expect(res.status, res.text).toBe(409);
+    expect(res.body).toEqual({ error: "retention_changed", request_id: expect.any(String) });
+    expect(await row()).toEqual(before.row);
+    expect(await auditCount()).toBe(before.audit);
+    // etter ny lesing går den samme endringen gjennom
+    expect((await set(from(await view(), { retention_days: 90, snapshot_retention_days: null, confirm: true, confirm_memory_space: "home" }))).status).toBe(200);
+  });
+
+  it("hvert av de to vinduene teller: bare bildevinduet eller bare hendelsesvinduet avviker -> 409; også `null` (standard) mot et tall", async () => {
+    expect((await set({ retention_days: 60, snapshot_retention_days: 14 })).status).toBe(200);
+    const body = { retention_days: 90, snapshot_retention_days: 14 };
+    for (const [name, days, snapshot] of [["bildevindu", 60, 13], ["bildevindu null", 60, null], ["hendelsesvindu", 59, 14], ["begge", 30, null]] as const) {
+      expect((await set({ ...body, expected_retention_days: days, expected_snapshot_retention_days: snapshot })).status, name).toBe(409);
+    }
+    expect(await row()).toMatchObject({ retention_days: 60, snapshot_retention_days: 14 });
+    expect((await set({ ...body, expected_retention_days: 60, expected_snapshot_retention_days: 14 })).status).toBe(200);
+  });
+
+  it("forkorting med utdatert forventning: 409 `retention_changed`, ikke bekreftelseskravet (eieren skal aldri bekrefte en tilstand de ikke så), også når bekreftelsen er sendt", async () => {
+    expect((await set({ retention_days: 60, snapshot_retention_days: 14 })).status).toBe(200);
+    const stale = { expected_retention_days: 30, expected_snapshot_retention_days: null };
+    for (const extra of [{}, { confirm: true, confirm_memory_space: "home" }]) {
+      const res = await set({ retention_days: 5, snapshot_retention_days: null, ...stale, ...extra });
+      expect(res.body["error"], JSON.stringify(extra)).toBe("retention_changed");
+    }
+    expect(await row()).toMatchObject({ retention_days: 60 });
+  });
+
+  it("en gjenspilling av den SAMME forespørselen (med de gamle forventede verdiene) er fortsatt en no-op, ikke en konflikt", async () => {
+    const body = { retention_days: 60, snapshot_retention_days: 14, expected_retention_days: 30, expected_snapshot_retention_days: null };
+    expect((await set(body)).body["data"]["changed"]).toBe(true);
+    const audit = await auditCount();
+    const replay = await set(body);
+    expect(replay.status, replay.text).toBe(200);
+    expect(replay.body["data"]["changed"]).toBe(false);
+    expect(await auditCount()).toBe(audit);
+  });
+
+  it("begge forventede felt er PÅKREVD og må være heltall (bildevinduet også `null`): ellers 400 og ingenting skrives", async () => {
+    const good = { retention_days: 60, snapshot_retention_days: 14 };
+    const cases: Array<[string, Record<string, unknown>, string]> = [
+      ["mangler hendelsesforventningen", { expected_retention_days: undefined }, "expected_retention_days"],
+      ["mangler bildeforventningen", { expected_snapshot_retention_days: undefined }, "expected_snapshot_retention_days"],
+      ["null som hendelsesforventning", { expected_retention_days: null }, "expected_retention_days"],
+      ["streng", { expected_retention_days: "30" }, "expected_retention_days"],
+      ["flyttall", { expected_retention_days: 30.5 }, "expected_retention_days"],
+      ["null-dager", { expected_retention_days: 0 }, "expected_retention_days"],
+      ["bildeforventning streng", { expected_snapshot_retention_days: "null" }, "expected_snapshot_retention_days"],
+      ["bildeforventning 0", { expected_snapshot_retention_days: 0 }, "expected_snapshot_retention_days"],
+      ["bildeforventning boolsk", { expected_snapshot_retention_days: false }, "expected_snapshot_retention_days"]
+    ];
+    const audit = await auditCount();
+    for (const [name, over, reason] of cases) {
+      const res = await set({ ...good, ...over });
+      expect(res.status, name).toBe(400);
+      expect(res.body, name).toMatchObject({ error: "malformed_request", reason });
+    }
+    expect(await row()).toBeUndefined();
+    expect(await auditCount()).toBe(audit);
+  });
+
+  it("samtidige skrivinger fra samme lesing: nøyaktig én vinner, resten får 409 `retention_changed` (20 samtidige, hver sin verdi)", async () => {
+    expect((await set({ retention_days: 100, snapshot_retention_days: 14 })).status).toBe(200);
+    const seen = await view();
+    const audit = await auditCount();
+    grants.set("owner-race", grant({ session_id: "s-race", device_id: "web-race" })); // egen enhet: enhetsgrensen (120/min) deles ikke med resten av filen
+    const results = await Promise.all(Array.from({ length: 20 }, (_, i) => set(from(seen, { retention_days: 101 + i, snapshot_retention_days: 14 }), "owner-race")));
+    expect(results.filter((r) => r.status === 200)).toHaveLength(1);
+    expect(results.filter((r) => r.status === 409 && r.body["error"] === "retention_changed")).toHaveLength(19);
+    const winner = results.find((r) => r.status === 200)!.body["data"]["retention"]["retention_days"] as number;
+    expect(await row()).toMatchObject({ retention_days: winner });
+    expect(await auditCount()).toBe(audit + 1);
+  });
+});
+
 describe("isolasjon: space og tenant", () => {
   it("(tenant, space) er nøkkelen: en setting i `home` rører ikke `personal` eller en annen tenant, og hver eier ser kun sitt eget", async () => {
     expect((await set({ retention_days: 45, snapshot_retention_days: 10 })).status).toBe(200); // 7 -> 10 er en forlengelse (5 ville forkortet bildene)
@@ -436,7 +527,7 @@ describe("aldri et modellverktøy: eier-ruten er eneste vei til skriving av vind
   it("ruten er `owner_write`/`owner_read` i rutetabellen (aldri `device`), og `confirm`-nøklene finnes bare på `set`", () => {
     const code = strip(readFileSync(`${ROOT}apps/api/src/vision-routes.ts`, "utf8"));
     expect(code).toContain('"/vision/retention/get": { access: "owner_read", action: "retention_get", keys: [] }');
-    expect(code).toContain('"/vision/retention/set": { access: "owner_write", action: "retention_set", keys: ["retention_days", "snapshot_retention_days", "confirm", "confirm_memory_space"] }');
+    expect(code).toContain('"/vision/retention/set": { access: "owner_write", action: "retention_set", keys: ["retention_days", "snapshot_retention_days", "confirm", "confirm_memory_space", "expected_retention_days", "expected_snapshot_retention_days"] }');
     expect(code.match(/confirm_memory_space/g)?.length).toBeGreaterThanOrEqual(2);
   });
 });

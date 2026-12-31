@@ -254,12 +254,14 @@ Uten flagget finnes ikke rutene (404, identisk med main). Ingen av dem er et mod
 
 **`POST /tool-ledger/queue`** - kropp `{ "grant_token": "<eierens grant>", "limit": 50 }` (`limit` valgfri, heltall 1-200, standard 100). Svar `{ ok: true, data: { total, entries } }`, eldst først, kun for grantets tenant. Hver oppføring:
 `idempotency_key`, `tool_id`, `action`, `capability_class` (`null` = verktøyet er ikke registrert i prosessen), `step_up_required`, `status` (`reserved` eldre enn 10 min, `unverified`, `unknown_outcome`, `needs_resolution`), `status_before_reconcile`, `reason` (fast kode, aldri leverandørtekst), `external_id` (leverandørens referanse, hvis kjent: det eieren slår opp hos leverandøren),
-`executed_at`, `reconciled_at`, `age_minutes`, `recovery` (handlingens rollback-prosedyre: hva som skal sjekkes). Leseruten krever IKKE step-up.
+`executed_at`, `reconciled_at`, `age_minutes`, `recovery` (handlingens rollback-prosedyre: hva som skal sjekkes), `state_tag` (WP-LEDGERH1: 32 hex-tegn; digest over nøkkel, `status`, `executed_at` med full mikrosekundpresisjon og `postcondition_reason`; aldri innhold). Leseruten krever IKKE step-up.
 
-**`POST /tool-ledger/resolve`** - kropp `{ "grant_token": "...", "idempotency_key": "<fra køen>", "resolution": "executed" | "not_executed", "provider_checked": true, "note": "<valgfri merknad>" }`.
+**`POST /tool-ledger/resolve`** - kropp `{ "grant_token": "...", "idempotency_key": "<fra køen>", "state_tag": "<fra samme kørad>", "resolution": "executed" | "not_executed", "provider_checked": true, "note": "<valgfri merknad>" }`.
 Svar `200 { ok: true, data: { idempotency_key, tool_id, action, from_status, to_status, resolution, capability_class } }`. Regler:
 
 - `provider_checked: true` kreves ALLTID (eieren bekrefter at hen har sjekket hos leverandøren; `false`/manglende gir `400 provider_check_not_confirmed`).
+- WP-LEDGERH1: `state_tag` er PÅKREVD (mangler den: `400 malformed_request` med `state_tag`; feil form: `invalid_state_tag`). Raden sammenlignes i samme `FOR UPDATE`-transaksjon som skrivingen: har den endret seg siden køen ble lest (re-armert, ny årsak, nytt tidspunkt, sveipet har flyttet den, eller merkelappen hører til en annen rad), svarer ruten `409 ledger_state_changed` (med `ledger_status`), INGENTING endres, og avslaget revideres som `tool.ledger_resolve_rejected` (`DENY`, kun kort avtrykk, nåværende status og ønsket avgjørelse; aldri innhold).
+  Les køen på nytt, se over raden, og avgjør deretter. En avsluttet rad gir fortsatt `409 ledger_not_resolvable` (et gammelt forsøk revideres likevel). Rekkefølgen i avgjørelsen er: eier, inndata, raden finnes, avsluttet, merkelapp, minstealder, step-up.
 - KLASSE-BEVISST: for klasse C/D og for et verktøy som ikke er registrert (fail-closed, som D) kreves i tillegg step-up (enhetssignert økt fra en eier-kanal: `403 step_up_required` med årsakskode); klasse A/B holder med eierporten.
 - En `reserved`-rad yngre enn 10 minutter kan ikke avgjøres (`409 ledger_resolve_too_early`: kallet kan fortsatt pågå). Endelige rader (`succeeded`/`failed`) og allerede avgjorte rader gir `409 ledger_not_resolvable` (med `ledger_status`); to samtidige avgjørelser: nøyaktig én lykkes, den andre får `409`. Ukjent nøkkel (eller annen tenant): `404 ledger_entry_not_found`.
 - Merknaden (maks 200 tegn etter rensing) NORMALISERES først (usynlige tegn - `Cf` og `Default_Ignorable`: nullbredde mellomrom/bindere, myk bindestrek, BOM, retningstegn, tag-tegn, utfyllingstegn - fjernes uten erstatning, kontrolltegn og linjeskift blir mellomrom, ensomme surrogater blir «?»), DERETTER kjører den sentrale hemmelighetsskanneren på akkurat den teksten som lagres,
@@ -283,7 +285,7 @@ Eksempel (fra en maskin som når api-en; `$API` er api-ets basisadresse, `$GRANT
 curl -sS -X POST "$API/tool-ledger/queue" -H 'content-type: application/json' \
   -d "{\"grant_token\":\"$GRANT\",\"limit\":50}"
 curl -sS -X POST "$API/tool-ledger/resolve" -H 'content-type: application/json' \
-  -d "{\"grant_token\":\"$GRANT\",\"idempotency_key\":\"<fra køen>\",\"resolution\":\"not_executed\",\"provider_checked\":true,\"note\":\"sjekket hos leverandøren\"}"
+  -d "{\"grant_token\":\"$GRANT\",\"idempotency_key\":\"<fra køen>\",\"state_tag\":\"<state_tag fra samme kørad>\",\"resolution\":\"not_executed\",\"provider_checked\":true,\"note\":\"sjekket hos leverandøren\"}"
 ```
 
 ### 6.4 Migrasjon 154

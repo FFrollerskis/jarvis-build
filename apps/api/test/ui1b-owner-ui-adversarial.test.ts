@@ -144,6 +144,21 @@ describe("ondsinnet katalog: fail closed", () => {
     await dropped((c) => { actionInB(c, "ledger.resolve")["row_binding"] = { row_key: { body_key: "idempotency_key", column: "idempotency_key" } }; }, "ledger.resolve", "#ledger");
   });
 
+  it("WP-LEDGERH1: `row_binding.expect` må være 1–4 trygge kroppsfelt mot radens egne kolonner, uten kollisjon med felt, radnøkkel, identitet eller bekreftelsesnøkkel; ellers forkastes avgjørelsen (aldri en skriving uten forventningen)", async () => {
+    for (const bad of [null, "state_tag", [], {}, { a: "c", b: "c", d: "c", e: "c", f: "c" }, { grant_token: "state_tag" }, { tenant_id: "state_tag" }, { resolution: "state_tag" }, { idempotency_key: "state_tag" }, { State: "state_tag" }, { state_tag: 5 }, { state_tag: "x".repeat(65) }]) {
+      await dropped((c) => { (actionInB(c, "ledger.resolve")["row_binding"] as Record<string, unknown>)["expect"] = bad; }, "ledger.resolve", "#ledger");
+    }
+    // Uten en gyldig radbinding finnes ingen forventning å fylle: handlingen forkastes heller enn å vises uten.
+    await dropped((c) => { actionInB(c, "vision.retention.set")["row_binding"] = { expect: { expected_retention_days: "retention_days" } }; }, "vision.retention.set");
+  });
+
+  it("WP-LEDGERH1: en forventning mot en kolonne raden ikke har gir ingen radknapp (aldri en skriving uten tilstanden eieren så)", async () => {
+    const run = await bootB("#ledger", { catalog: mutatedB((c) => { (actionInB(c, "ledger.resolve")["row_binding"] as Record<string, unknown>)["expect"] = { state_tag: "finnes_ikke" }; }) });
+    expect(run.page.byId("notices").textContent).not.toContain("oppfylte ikke kontrakten");
+    expect(buttonsFor(run.page, "ledger.resolve")).toEqual([]);
+    expect(run.server.writes).toEqual([]);
+  });
+
   it("uten kildehandlingen vises en radnøkkel-handling aldri som eget skjema (nøkkelen kan aldri skrives inn for hånd)", async () => {
     const run = await bootB("#ledger", { catalog: mutatedB((c) => { (actionInB(c, "ledger.resolve")["row_binding"] as Record<string, unknown>)["source_action"] = "ledger.finnes_ikke"; }) });
     expect(run.page.document.getElementById("form-ledger-resolve")).toBeNull();

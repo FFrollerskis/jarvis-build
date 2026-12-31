@@ -39,7 +39,7 @@ interface Sent { url: string; body: Record<string, unknown> }
 type Reply = { status: number; body: unknown };
 const entry = (over: Record<string, unknown> = {}) => ({
   idempotency_key: "key-1", tool_id: "todoist", action: "close_task", capability_class: "B", step_up_required: false, status: "unverified", status_before_reconcile: null,
-  reason: "postcondition_unverified:tool_timeout_outcome_unknown", external_id: "ref-9", executed_at: "2026-12-28T10:00:00Z", reconciled_at: null, age_minutes: 4, recovery: "reopen_task", ...over
+  reason: "postcondition_unverified:tool_timeout_outcome_unknown", external_id: "ref-9", executed_at: "2026-12-28T10:00:00Z", reconciled_at: null, age_minutes: 4, recovery: "reopen_task", state_tag: "0123456789abcdef0123456789abcdef", ...over
 });
 
 function panel(replies: Record<string, Reply[]>, answer = true) {
@@ -114,7 +114,8 @@ describe("panelet «Uavklarte handlinger»", () => {
     const p = panel({ "/tool-ledger/queue": [queue(entry()), queue()], "/tool-ledger/resolve": [resolved()] });
     await p.load();
     await p.click(label);
-    expect(p.sent[1]).toEqual({ url: "/tool-ledger/resolve", body: { grant_token: "g", idempotency_key: "key-1", resolution, provider_checked: true } });
+    expect(p.asked).toHaveLength(1);
+    expect(p.sent[1]).toEqual({ url: "/tool-ledger/resolve", body: { grant_token: "g", idempotency_key: "key-1", resolution, provider_checked: true, state_tag: "0123456789abcdef0123456789abcdef" } });
     expect(p.result.textContent).toBe(message);
     expect(p.sent.map((s) => s.url)).toEqual(["/tool-ledger/queue", "/tool-ledger/resolve", "/tool-ledger/queue"]);
   });
@@ -129,12 +130,35 @@ describe("panelet «Uavklarte handlinger»", () => {
     expect(p.result.textContent).toBe("");
   });
 
-  it("«utført» sendes uten ekstra spørsmål", async () => {
-    const p = panel({ "/tool-ledger/queue": [queue(entry()), queue()], "/tool-ledger/resolve": [resolved()] }, false);
+  it("«utført» spør også først: hva det betyr, at det ikke kan angres; avbryter eieren, sendes ingenting", async () => {
+    const p = panel({ "/tool-ledger/queue": [queue(entry())] }, false);
+    await p.load();
+    const button = await p.click("Jeg har sjekket: utført");
+    expect(p.asked).toEqual(["Merke todoist.close_task (startet for 4 min siden) som utført?\n\nDet kan ikke angres. Jarvis regner handlingen som gjennomført og kjører den ikke på nytt."]);
+    expect(p.sent).toHaveLength(1);
+    expect(button.disabled).toBe(false);
+    expect(p.result.textContent).toBe("");
+  });
+
+  it.each([
+    { error: "ledger_state_changed" },
+    { error: "ledger_not_resolvable" }
+  ])("raden har endret seg siden listen ($error): ingenting er avgjort, listen lastes på nytt og teksten sier det", async ({ error }) => {
+    const p = panel({ "/tool-ledger/queue": [queue(entry()), queue(entry({ state_tag: "f".repeat(32), age_minutes: 0 }))], "/tool-ledger/resolve": [{ status: 409, body: { error } }] });
     await p.load();
     await p.click("Jeg har sjekket: utført");
-    expect(p.asked).toEqual([]);
-    expect(p.sent[1]?.body).toMatchObject({ resolution: "executed" });
+    expect(p.result.textContent).toBe("Handlingen har endret seg siden listen ble hentet. Ingenting er avgjort. Listen er oppdatert: se over den før du velger.");
+    expect(p.sent.map((s) => s.url)).toEqual(["/tool-ledger/queue", "/tool-ledger/resolve", "/tool-ledger/queue"]);
+    expect(p.list.textContent).toContain("0 min siden");
+  });
+
+  it("den nye listens merkelapp sendes ved neste valg (aldri den gamle)", async () => {
+    const fresh = "a".repeat(32);
+    const p = panel({ "/tool-ledger/queue": [queue(entry()), queue(entry({ state_tag: fresh })), queue()], "/tool-ledger/resolve": [{ status: 409, body: { error: "ledger_state_changed" } }, resolved()] });
+    await p.load();
+    await p.click("Jeg har sjekket: utført");
+    await p.click("Jeg har sjekket: utført");
+    expect(p.sent.filter((s) => s.url === "/tool-ledger/resolve").map((s) => s.body["state_tag"])).toEqual(["0123456789abcdef0123456789abcdef", fresh]);
   });
 
   it("step-up: ingenting er endret, og knappen kan brukes igjen", async () => {

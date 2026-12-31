@@ -3,7 +3,7 @@ import type { FetchAnswer, FetchCall, PageHarness } from "./support/fake-dom.ts"
 import {
   OWNER_SOURCE, answerDialog, buttonsFor, clickRow, dialogOpen, dialogState, domId, messageOf, need, rowButton, setField, sleep, submitForm, waitDialog
 } from "./support/owner-ui-page.ts";
-import { bootB, camera, item, ledgerEntry, phoneCamera, type UiBRun } from "./support/owner-ui-b-page.ts";
+import { bootB, camera, item, ledgerEntry, ledgerTag, phoneCamera, type UiBRun } from "./support/owner-ui-b-page.ts";
 
 /**
  * WP-UI1b: atferden til flatene «Syn» og «Uavklarte utførelser» i eier-siden (falsk DOM, ekte katalog, skriptet server i rutenes former). Bevist: radskjemaene (endre/opptak/oppbevaring/avgjør) sender kun det eieren har
@@ -250,8 +250,8 @@ describe("syn: oppbevaring", () => {
     await settled(run.page, "vision.retention.set", "Utført");
     expect(sent(run, "/vision/retention/set")).toHaveLength(1);
     const [body] = sent(run, "/vision/retention/set");
-    expect(business(body ?? {})).toEqual(["retention_days", "snapshot_retention_days"]);
-    expect(body).toMatchObject({ retention_days: 60, snapshot_retention_days: null });
+    expect(business(body ?? {})).toEqual(["expected_retention_days", "expected_snapshot_retention_days", "retention_days", "snapshot_retention_days"]);
+    expect(body).toMatchObject({ retention_days: 60, snapshot_retention_days: null, expected_retention_days: 30, expected_snapshot_retention_days: null });
   });
 
   it("forkorting: serverens 409 gir en NY dialog der rommet må skrives, med hva som blir berørt; deretter sendes bekreftelsen", async () => {
@@ -304,6 +304,53 @@ describe("syn: oppbevaring", () => {
     await settled(run.page, "vision.retention.set", "Avbrutt: ingenting er sendt.");
     expect(sent(run, "/vision/retention/set")).toHaveLength(0);
   });
+
+  /** Lesingen er hentet på nytt etter avslaget: knappen er tegnet og åpen igjen. */
+  const redrawn = (run: UiBRun, actionId: string, rowId: string): Promise<void> => run.page.waitFor(() => rowButton(run.page, actionId, rowId)?.disabled === false, "raden er tegnet på nytt");
+
+  it("WP-LEDGERH1: en annen enhet endrer vinduene mens skjemaet står åpent: 409 gir «verdiene er endret», ingenting skrives, skjemaet lukkes, lesingen hentes på nytt og neste forsøk sender de NYE verdiene", async () => {
+    const run = await bootB("#vision");
+    await openForm(run, "vision.retention.set", "home");
+    run.server.retention = { retention_days: 90, snapshot_retention_days: 14, configured: true };
+    setField(run.page, "vision.retention.set", "retention_days", "60");
+    submitForm(run.page, "vision.retention.set");
+    await waitDialog(run.page);
+    answerDialog(run.page, "ok");
+    await settled(run.page, "vision.retention.set", "Verdiene er endret");
+    expect(messageOf(run.page, "vision.retention.set")).toContain("Ingenting er utført");
+    expect(sent(run, "/vision/retention/set")).toHaveLength(1);
+    expect(sent(run, "/vision/retention/set")[0]).toMatchObject({ retention_days: 60, expected_retention_days: 30, expected_snapshot_retention_days: null });
+    expect(run.server.retention).toEqual({ retention_days: 90, snapshot_retention_days: 14, configured: true });
+    await redrawn(run, "vision.retention.set", "home");
+    expect(run.page.document.getElementById("form-vision-retention-set")).toBeNull(); // skjemaet med de gamle verdiene er borte
+    await openForm(run, "vision.retention.set", "home");
+    expect(fieldValue(run.page, "vision.retention.set", "retention_days")).toBe("90");
+    expect(fieldValue(run.page, "vision.retention.set", "snapshot_retention_days")).toBe("14");
+    setField(run.page, "vision.retention.set", "retention_days", "120");
+    submitForm(run.page, "vision.retention.set");
+    await waitDialog(run.page);
+    answerDialog(run.page, "ok");
+    await settled(run.page, "vision.retention.set", "Utført");
+    expect(sent(run, "/vision/retention/set")[1]).toMatchObject({ retention_days: 120, expected_retention_days: 90, expected_snapshot_retention_days: 14 });
+    expect(run.server.retention.retention_days).toBe(120);
+  });
+
+  it("WP-LEDGERH1: endres vinduene mens den skrevne dialogen (forkorting) står, avvises også det andre kallet: de samme forventede verdiene sendes i begge", async () => {
+    const run = await bootB("#vision");
+    await openForm(run, "vision.retention.set", "home");
+    setField(run.page, "vision.retention.set", "retention_days", "7");
+    submitForm(run.page, "vision.retention.set");
+    await waitDialog(run.page);
+    answerDialog(run.page, "ok");
+    await run.page.waitFor(() => dialogOpen(run.page) && dialogState(run.page).typedShown, "skrevet bekreftelse");
+    run.server.retention = { retention_days: 14, snapshot_retention_days: null, configured: true };
+    answerDialog(run.page, "ok", "home");
+    await settled(run.page, "vision.retention.set", "Verdiene er endret");
+    const bodies = sent(run, "/vision/retention/set");
+    expect(bodies).toHaveLength(2);
+    expect(bodies.map((b) => [b["expected_retention_days"], b["expected_snapshot_retention_days"]])).toEqual([[30, null], [30, null]]);
+    expect(run.server.retention.retention_days).toBe(14); // ingen forkorting ble utført
+  });
 });
 
 describe("syn: lesinger", () => {
@@ -355,8 +402,8 @@ describe("ledger: kø og avgjørelse", () => {
     answerDialog(run.page, "ok", "rt_c.mutate.k1");
     await settled(run.page, "ledger.resolve", "Utført");
     const [body] = sent(run, "/tool-ledger/resolve");
-    expect(business(body ?? {})).toEqual(["idempotency_key", "note", "provider_checked", "resolution"]);
-    expect(body).toMatchObject({ idempotency_key: "k-1", resolution: "not_executed", provider_checked: true, note: "sjekket i portalen" });
+    expect(business(body ?? {})).toEqual(["idempotency_key", "note", "provider_checked", "resolution", "state_tag"]);
+    expect(body).toMatchObject({ idempotency_key: "k-1", resolution: "not_executed", provider_checked: true, note: "sjekket i portalen", state_tag: ledgerTag("k-1") });
     await run.page.waitFor(() => resultText(run.page, "ledger.queue").includes("Ingen uavklarte"), "køen er oppdatert");
     expect(sent(run, "/tool-ledger/resolve")).toHaveLength(1);
   });
@@ -402,12 +449,15 @@ describe("ledger: kø og avgjørelse", () => {
       { status: 409, body: { error: "ledger_not_resolvable", ledger_status: "succeeded" } },
       { status: 409, body: { error: "ledger_resolve_too_early" } },
       { status: 404, body: { error: "ledger_entry_not_found" } },
-      { status: 409, body: { error: "ledger_concurrent_change" } }
+      { status: 409, body: { error: "ledger_concurrent_change" } },
+      { status: 409, body: { error: "ledger_state_changed", ledger_status: "unverified" } }
     ];
-    const expected = ["statusen har endret seg", "eldre enn ti minutter", "finnes ikke lenger", "endret samtidig"];
+    const expected = ["statusen har endret seg", "eldre enn ti minutter", "finnes ikke lenger", "endret samtidig", "Raden har endret seg siden du så den"];
     let n = 0;
     const run = await bootB("#ledger", { override: (call) => (call.path === "/tool-ledger/resolve" ? answers[n++] : undefined) });
     for (const text of expected) {
+      // Etter et 409 hentes køen på nytt (WP-LEDGERH1): vent til radknappen er tegnet og åpen igjen.
+      await run.page.waitFor(() => rowButton(run.page, "ledger.resolve", "k-1")?.disabled === false, "raden er tegnet");
       await openForm(run, "ledger.resolve", "k-1");
       setField(run.page, "ledger.resolve", "resolution", "executed");
       byId(run.page, "f-ledger-resolve-provider_checked").checked = true;
@@ -417,7 +467,39 @@ describe("ledger: kø og avgjørelse", () => {
       await settled(run.page, "ledger.resolve", text);
       expect(messageOf(run.page, "ledger.resolve")).toContain("Ingenting er utført");
     }
-    expect(run.page.fetchCalls.filter((c) => c.path === "/tool-ledger/resolve")).toHaveLength(4);
+    expect(run.page.fetchCalls.filter((c) => c.path === "/tool-ledger/resolve")).toHaveLength(5);
+  });
+
+  it("WP-LEDGERH1: raden er endret på serveren mens dialogen står (re-armert): 409 med flatens tekst, ingenting avgjøres, køen hentes på nytt og neste valg sender den NYE merkelappen", async () => {
+    const run = await bootB("#ledger");
+    const decide = async (): Promise<void> => {
+      await openForm(run, "ledger.resolve", "k-1");
+      setField(run.page, "ledger.resolve", "resolution", "executed");
+      byId(run.page, "f-ledger-resolve-provider_checked").checked = true;
+      submitForm(run.page, "ledger.resolve");
+      await waitDialog(run.page);
+    };
+    await decide();
+    run.server.entries = [ledgerEntry("k-1", { state_tag: "f".repeat(32), external_id: "ext-ny" })];
+    const reads = run.page.fetchCalls.filter((c) => c.path === "/tool-ledger/queue").length;
+    answerDialog(run.page, "ok", "rt_c.mutate.k1");
+    await settled(run.page, "ledger.resolve", "Raden har endret seg siden du så den");
+    expect(messageOf(run.page, "ledger.resolve")).toContain("Ingenting er utført");
+    expect(run.server.entries).toHaveLength(1); // ikke avgjort
+    expect(sent(run, "/tool-ledger/resolve").map((b) => b["state_tag"])).toEqual([ledgerTag("k-1")]);
+    await run.page.waitFor(() => resultText(run.page, "ledger.queue").includes("ext-ny") && rowButton(run.page, "ledger.resolve", "k-1")?.disabled === false, "køen er hentet på nytt");
+    expect(run.page.fetchCalls.filter((c) => c.path === "/tool-ledger/queue").length).toBe(reads + 1);
+    expect(run.page.document.getElementById("form-ledger-resolve")).toBeNull();
+    await decide();
+    answerDialog(run.page, "ok", "rt_c.mutate.k1");
+    await settled(run.page, "ledger.resolve", "Utført");
+    expect(sent(run, "/tool-ledger/resolve")[1]).toMatchObject({ state_tag: "f".repeat(32) });
+  });
+
+  it("WP-LEDGERH1: en rad uten brukbar merkelapp får ingen «Avgjør»-knapp (ingen avgjørelse uten tilstanden eieren så)", async () => {
+    const entries = [ledgerEntry("k-ok"), ledgerEntry("k-uten", { state_tag: undefined }), ledgerEntry("k-objekt", { state_tag: { a: 1 } }), ledgerEntry("k-lang", { state_tag: "a".repeat(4001) })];
+    const run = await bootB("#ledger", { override: (call) => (call.path === "/tool-ledger/queue" ? { body: { ok: true, data: { total: 4, entries } } } : undefined) });
+    expect(buttonsFor(run.page, "ledger.resolve").map((b) => b.getAttribute("data-row-id"))).toEqual(["k-ok"]);
   });
 
   it("tapt svar: «utfall ukjent» viser til køen, ikke til en annen flate", async () => {
@@ -487,7 +569,7 @@ describe("nødbremsen: hver skriving krever skrevet bekreftelse med riktig tekst
     answerDialog(run.page, "ok", "vision.retention.set");
     await settled(run.page, "vision.retention.set", "Utført");
     const [body] = sent(run, "/vision/retention/set");
-    expect(business(body ?? {})).toEqual(["retention_days", "snapshot_retention_days"]);
+    expect(business(body ?? {})).toEqual(["expected_retention_days", "expected_snapshot_retention_days", "retention_days", "snapshot_retention_days"]);
     expect(run.server.retention.retention_days).toBe(60);
   });
 
