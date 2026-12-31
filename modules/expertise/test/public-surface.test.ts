@@ -26,12 +26,12 @@ const LOCKED_SURFACE: readonly string[] = [
   "ExpertRisk", "FALLBACK_MODES", "FRESHNESS_EVENTS", "FRESHNESS_STATES", "FRESHNESS_TRANSITIONS", "FallbackMode", "FilterContext", "FilterPurpose", "FilterResult",
   "FreshnessAssessment", "FreshnessBlockReason", "FreshnessEvent", "FreshnessSnapshot", "FreshnessSnapshotSchema", "FreshnessState", "FreshnessUsePolicy",
   "FreshnessWarning", "FundingDecision", "FundingInput", "FundingInputSchema", "FundingIssue", "FundingIssueCode", "GATE_RULE_REFERENCE", "GateRule", "GateViolation",
-  "Grader", "GraderSchema", "HumanReviewSchema", "ID_PATTERN", "INITIAL_FRESHNESS_STATE", "INTERNAL_EVIDENCE_CLASSES", "IdSchema", "ImpactFlag", "ImpactPriority",
-  "ImpactRow", "IndependenceVerdict", "InjectionScan", "InvisibleMode", "IsoDateSchema", "IsoDateTimeSchema", "ItemKey", "ItemKind", "ItemProvenance",
+  "Grader", "GraderSchema", "HumanReviewSchema", "ID_PATTERN", "INITIAL_FRESHNESS_STATE", "INJECTION_REVIEW_OUTCOMES", "INJECTION_REVIEW_TASK", "INJECTION_RULE_IDS", "INTERNAL_EVIDENCE_CLASSES", "IdSchema", "ImpactFlag", "ImpactPriority",
+  "ImpactRow", "IndependenceVerdict", "InjectionReviewContext", "InjectionReviewFlag", "InjectionReviewOutcome", "InjectionReviewRequest", "InjectionReviewResponse", "InjectionReviewResult", "InjectionReviewer", "InjectionScan", "InvisibleMode", "IsoDateSchema", "IsoDateTimeSchema", "ItemKey", "ItemKind", "ItemProvenance",
   "JURISDICTION_PATTERN", "JurisdictionSchema", "KNOWLEDGE_LAYERS", "KNOWN_UNKNOWN_KINDS", "KnowledgeLayer", "KnownUnknown", "KnownUnknownSchema", "LANGUAGE_PATTERN",
   "LanguageSchema", "LayerItem", "LayerViolationError", "MAX_CACHE_TTL_SECONDS", "MAX_COMPILE_FIELD_CHARS", "MAX_ECHO_CHARS", "MAX_FRESHNESS_WINDOW_DAYS",
   "MODEL_NAME_PATTERN", "NeutralizeAction", "NeutralizedField", "NeutralizedText", "OrgIdentity", "OrgIdentitySchema", "PACK_HASH_DOMAIN", "PACK_SCHEMA_VERSION",
-  "PACK_SCOPES", "PackScope", "PackScopeRef", "PackScopeRefSchema", "PackScopeSchema", "PhaseGateDecision", "PhaseGateOptions", "PhaseRequirement",
+  "PACK_SCOPES", "PackScope", "PackScopeRef", "PackScopeRefSchema", "PackScopeSchema", "PackUseCheck", "PackUseWithheld", "PhaseGateDecision", "PhaseGateOptions", "PhaseRequirement",
   "PhaseRequirementSchema", "Procedure", "ProcedureSchema", "ProcedureStepSchema", "ProvenanceReport", "PublicationContext", "PublicationDecision", "QuarantinedText",
   "RECALL_REASONS", "REDISTRIBUTION_LEVELS", "REF_PATTERN", "REJECTION_PRIORITY", "RIGHTS_PURPOSES", "RIGHT_STATES", "RISK_CLASSES", "RecallAction", "RecallEvidence",
   "RecallPlan", "RecallReason", "RecallTarget", "RedistributionLevel", "RefSchema", "RejectedField", "Rejection", "RejectionCode", "ResolvedToolRequirement",
@@ -39,14 +39,14 @@ const LOCKED_SURFACE: readonly string[] = [
   "RouterCaller", "RouterCallerSchema", "SCOPE_BREADTH", "SEMVER_PATTERN", "SHA256_HEX_PATTERN", "SLICE_PATTERN", "SOURCE_KINDS", "SOURCE_PRIMACY",
   "STRUCTURAL_MARKER_IDS", "SUITE_CATEGORIES", "ScopeCeiling", "ScopeCeilingSchema", "ScopeRightsSuite", "Selection", "Sha256HexSchema", "Source", "SourceRights",
   "SourceRightsSchema", "SourceSchema", "StripResult", "SuiteCase", "SuiteCategory", "SuiteChange", "SuiteDefinition", "SuiteDefinitionSchema", "SuiteOps",
-  "SuiteReport", "SuiteResultSchema", "SuiteReviewSchema", "SuiteSampling", "SuiteTask", "SuiteTaskSchema", "TAINT_RESTRICTIONS", "TOOL_ACTION_PATTERN",
+  "SuiteReport", "SuiteResultSchema", "SuiteReviewSchema", "SuiteSampling", "SuiteTask", "SuiteTaskSchema", "SupportEvaluator", "SupportEvidence", "SupportResult", "TAINT_RESTRICTIONS", "TOOL_ACTION_PATTERN",
   "TOOL_ID_PATTERN", "TOOL_NECESSITY", "Taint", "TaintLabel", "TaintLabelSchema", "TaintRestriction", "TaskRefusal", "ToolRequirementFinding",
   "ToolRequirementFindingCode", "ToolRequirementSchema", "ToolRequirements", "ToolRequirementsOptions", "ToolRequirementsSchema", "ToolRequirementsValidation",
-  "TransitionResult", "USAGE_KINDS", "UsageEvent", "UsageEventSchema", "UsageKind", "VERBATIM_WINDOW_CHARS", "VERSION_ID_PATTERN", "ValidatedFunding",
-  "VerbatimFinding", "VersionIdSchema", "analyzeProvenance", "asCompanyKnowledge", "asCurrentContext", "asExpertise", "asMemory", "assertFundingMatches", "assertLayer",
+  "TransitionResult", "USAGE_KINDS", "UsageEvent", "UsageEventSchema", "UsageKind", "VERBATIM_WINDOW_CHARS", "VERIFICATION_RULES", "VERSION_ID_PATTERN", "ValidatedFunding",
+  "VerbatimFinding", "VerificationContext", "VerificationFinding", "VerificationReport", "VerificationRule", "VersionIdSchema", "analyzeProvenance", "asCompanyKnowledge", "asCurrentContext", "asExpertise", "asMemory", "assertFundingMatches", "assertLayer",
   "assertSuiteNotEasier", "assertValidNow", "assessFreshness", "audienceFor", "audienceOfContext", "audienceOfScope", "audienceViolations", "buildExpertCacheKey",
   "buildScopeRightsSuite", "cacheKeysToInvalidate", "canonicalJson", "canonicalPackJson", "catalogFromEntries", "ceilingLeq", "ceilingMeet", "ceilingOfTaint",
-  "classCeiling", "combineAllTaints", "combineTaint", "compareSemver", "compileDraftPack", "composeContext", "containsPackContent", "crossLayer",
+  "checkPackForUse", "classCeiling", "combineAllTaints", "combineTaint", "compareSemver", "compileDraftPack", "composeContext", "containsPackContent", "crossLayer",
   "decisionTreeGraphIssues", "decodeTagCharacters", "deepFreeze", "deriveClaim", "deriveMaxPackScope", "eligibleScopes", "evaluateEvalPublication",
   "evaluateFreshness", "evaluateGlobalPublication", "evaluateJobFunding", "evaluatePhaseGate", "evaluatePublication", "evaluateRecallClosure",
   "evaluateSourceRights", "evidenceClassRank", "exportDenied", "exportPack", "filterPackByRights", "findAuthorityKeys", "findExportLeaks", "findVerbatimSourceText",
@@ -54,14 +54,17 @@ const LOCKED_SURFACE: readonly string[] = [
   "isIndependentGrader", "isInternalClass", "isKnowledgeLayer", "isLayerItem", "isLicenseExpired", "isPackScope", "isReviewOverdue", "isValidIsoDate",
   "isValidIsoDateTime", "isValidatedFunding", "isoToMs", "itemKeyString", "itemScopeBelowAudience", "jurisdictionCovers", "locatorIssue", "makeTaint",
   "neutralizeText", "normalizeKey", "packScopeAllowed", "parseExpertPack", "parseSemver", "planRecall", "planScopeRightsSuite", "quarantineRawText",
-  "redistributionCeiling", "refKind", "requireValidatedFunding", "resolveCacheHit", "retentionPolicyOf", "routeExperts", "runScopeRightsSuite", "safeIssueMessage",
-  "sanitizeEcho", "sanitizeUntrustedText", "scanForInjection", "scanQuarantined", "scopeLeq", "scopeMeet", "sha256Hex", "shareCeilingOfRights", "sortedUnique",
+  "redistributionCeiling", "refKind", "requireValidatedFunding", "resolveCacheHit", "retentionPolicyOf", "routeExperts", "runInjectionReview", "runScopeRightsSuite", "safeIssueMessage",
+  "sanitizeEcho", "sanitizeUntrustedText", "scanForInjection", "scanInjectionDeep", "scanQuarantined", "scopeLeq", "scopeMeet", "sha256Hex", "shareCeilingOfRights", "sortedUnique",
   "strengthenPolicy", "strictestClass", "stringSet", "stripInvisible", "suiteDigest", "tagLayer", "taintEquals", "taintLeq", "taintOfLabel", "taintOfSource",
-  "textSchema", "transitionFreshness", "validatePackToolRequirements", "validateToolRequirements", "versionIdOf", "versionIdOfPack"
+  "textSchema", "transitionFreshness", "validatePackToolRequirements", "validateToolRequirements", "verifyExpertPack", "versionIdOf", "versionIdOfPack"
 ];
 
 /** Navn en modul bevisst eksporterer uten at de er offentlige (modulens filnavn -> navn). Tom: alt som en modul eksporterer er offentlig. En oppfoering her maa begrunnes i diffen. */
-const INTERNAL_EXPORTS: Readonly<Record<string, readonly string[]>> = {};
+const INTERNAL_EXPORTS: Readonly<Record<string, readonly string[]>> = {
+  // WP-EX4: delt traversering av tekstfeltene mellom den deterministiske verifikasjonen og den modellbaserte kontrollen; ikke en offentlig API.
+  "verification.ts": ["TextLeaf", "textLeaves"]
+};
 
 const indexText = read(join(PKG, "src", "index.ts"));
 const moduleFiles = listFiles(join(PKG, "src"), /\.ts$/).filter((f) => !f.endsWith("/index.ts"));
@@ -84,7 +87,7 @@ describe("A-L9: den offentlige flaten er en eksplisitt, laast liste", () => {
     expect([...fromIndex].sort()).toEqual([...LOCKED_SURFACE]);
     expect([...LOCKED_SURFACE]).toEqual([...LOCKED_SURFACE].sort());
     expect(new Set(LOCKED_SURFACE).size).toBe(LOCKED_SURFACE.length);
-    expect(LOCKED_SURFACE.length).toBe(386);
+    expect(LOCKED_SURFACE.length).toBe(410);
   });
 
   it("alle verdi-eksporter finnes ved kjoring, og ingenting utenfor listen er eksportert ved kjoring", () => {

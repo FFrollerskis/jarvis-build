@@ -60,7 +60,7 @@ Kortet sier hvor delen står, hvor lang den er og at den sendes uendret, og vert
 - Noen verdier står i anførselstegn der de før sto uten.
 - En verdi under en `password`-lignende nøkkel som ligner en nøkkel er skjult (merket med lengde) der den før sto i klartekst. Et passord med mellomrom leses som vanlig tekst og vises.
 - En mottaker der noe ville vært skjult gir intet kort. Kjente unntak som også avslås: et tall på 13 til 16 sifre uten `+` som består kortnummerkontrollen, og et brukernavn som er et hemmelighetsord (for eksempel `@auth:…`).
-- En tekst over 8000 tegn avslås (ingen kuttet visning).
+- En tekst over 8000 tegn avslås (ingen kuttet visning). Unntak: filinnhold og regnearkverdier (Drive, Dropbox, Sheets) i en ren tur vises da som lengde, sha256 og de første 500 tegnene og kan godkjennes (se «Ellers»).
 
 ## Ikke verifisert / kjente begrensninger
 

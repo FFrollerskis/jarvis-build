@@ -4,10 +4,11 @@
  * utover typene en konsument må kunne navngi.
  */
 export {
-  CanonicalizationError, CatalogEntrySchema, EvalDossierSchema, PACK_HASH_DOMAIN, PACK_SCOPES, RECALL_REASONS, RISK_CLASSES, RouterCallerSchema, SuiteDefinitionSchema, UsageEventSchema, analyzeProvenance, canonicalJson, canonicalPackJson, compileDraftPack, deriveMaxPackScope,
-  evaluateEvalPublication, evaluatePublication, exportPack, filterPackByRights, isPackScope, itemKeyString, jurisdictionCovers, neutralizeText, parseExpertPack, planRecall, quarantineRawText, routeExperts, sha256Hex, strengthenPolicy, suiteDigest, taintOfSource, versionIdOf
+  CanonicalizationError, CatalogEntrySchema, EvalDossierSchema, PACK_HASH_DOMAIN, PACK_SCOPES, RECALL_REASONS, RISK_CLASSES, RouterCallerSchema, SuiteDefinitionSchema, UsageEventSchema, analyzeProvenance, canonicalJson, canonicalPackJson, checkPackForUse, compileDraftPack,
+  deriveMaxPackScope, evaluateEvalPublication, evaluatePublication, exportPack, filterPackByRights, isPackScope, itemKeyString, jurisdictionCovers, neutralizeText, parseExpertPack, planRecall, quarantineRawText, routeExperts, runInjectionReview, sha256Hex, strengthenPolicy, suiteDigest,
+  taintOfSource, verifyExpertPack, versionIdOf
 } from "@jarvis/expertise";
 export type {
   AudienceRefsInput, CatalogEntry, CompileReport, CompileResult, EvalDossier, ExcludedItem, ExpertPack, ExpertRisk, FilterResult, FreshnessSnapshot, ItemKind, PackScope, PackScopeRef, QuarantinedText, RecallReason, RouteContext, RouteDecision, RouteTask, RouterCaller, ScopeCeiling,
-  SuiteDefinition
+  InjectionReviewRequest, InjectionReviewResponse, InjectionReviewer, PackUseCheck, PackUseWithheld, SuiteDefinition, SupportEvaluator, SupportEvidence, SupportResult, VerificationReport
 } from "@jarvis/expertise";

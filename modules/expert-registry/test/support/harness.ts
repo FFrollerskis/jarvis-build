@@ -1,6 +1,6 @@
 import { PgScopeResolver } from "../../src/scope-resolver.ts";
 import type { RegistryClock } from "../../src/ports.ts";
-import type { RegistryReadDeps } from "../../src/reader.ts";
+import type { ExportDeps } from "../../src/reader.ts";
 import { registerVersion, type RegisterRequest, type RegisterResult, type RegistryWriteDeps } from "../../src/service.ts";
 import { seedTenants, startRegistryDb, type RegistryDb } from "./db.ts";
 import { NOW, type Raw } from "./fixtures.ts";
@@ -19,7 +19,7 @@ export interface Harness {
   readonly clock: RegistryClock;
   readonly scopes: PgScopeResolver;
   readonly write: RegistryWriteDeps;
-  readonly read: RegistryReadDeps;
+  readonly read: ExportDeps;
   stop(): Promise<void>;
 }
 
@@ -36,8 +36,9 @@ export async function startHarness(prefix = "ex0b"): Promise<Harness> {
     db,
     clock: fixedClock,
     scopes,
-    write: { pool: db.appPool, scopes, clock: fixedClock },
-    read: { pool: db.appPool, clock: fixedClock },
+    // WP-EX4: verifikasjonen er AV i disse testene (slik flagget står som standard); `verification-gate.test.ts` dekker PÅ.
+    write: { pool: db.appPool, scopes, clock: fixedClock, verification: "off" },
+    read: { pool: db.appPool, clock: fixedClock, verification: "off" },
     stop: () => db.stop()
   };
 }
@@ -45,7 +46,7 @@ export async function startHarness(prefix = "ex0b"): Promise<Harness> {
 export const actorOf = (person: string = P_A): { person_id: string; source: string } => ({ person_id: person, source: "test" });
 
 /** Bare skrivetjenesten, mot en ALLEREDE migrert database (flytsuiter med egen database og en kjørende prosess ved siden av). */
-export const writeDepsOn = (appPool: RegistryDb["appPool"]): Pick<Harness, "write"> => ({ write: { pool: appPool, scopes: new PgScopeResolver(appPool), clock: fixedClock } });
+export const writeDepsOn = (appPool: RegistryDb["appPool"]): Pick<Harness, "write"> => ({ write: { pool: appPool, scopes: new PgScopeResolver(appPool), clock: fixedClock, verification: "off" } });
 
 /** Registrerer et utkast og krever at det går bra (feil gir en tydelig feilmelding med den lukkede koden). */
 export async function registerOk(h: Pick<Harness, "write">, tenant: string, draft: Raw, over: Partial<RegisterRequest> = {}): Promise<Extract<RegisterResult, { ok: true }>> {
