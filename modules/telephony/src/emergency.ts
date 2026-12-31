@@ -72,8 +72,8 @@ const nth = (words: readonly string[], index: number): string => words[index] ??
 // ---------------------------------------------------------------- unntak for vanlig tale
 
 /**
- * Sier at AKKURAT denne forekomsten er vanlig tale (`start`..`end` er frasen). Kun der sammenhengen er entydig ufarlig; alt annet treffer. Unntakene leser ordene slik de ble sagt (doble bokstaver teller), så
- * «Bill reagerer ikke» aldri blir «bil reagerer ikke».
+ * Sier at AKKURAT denne forekomsten er vanlig tale (`start`..`end` er frasen). Kun der sammenhengen er entydig ufarlig; ved tvil treffer den. Unntakene leser ordene slik de ble sagt (doble bokstaver teller), så
+ * «billen reagerer ikke» aldri blir «bilen reagerer ikke».
  */
 type Harmless = (words: readonly string[], start: number, end: number) => boolean;
 const key = (word: string): string => spell(word).raw[0] ?? "";
@@ -94,10 +94,11 @@ const BREAKABLES = keys([
   "nøkkel", "nøkkelen", "nøklene", "stol", "stolen", "bord", "bordet", "håndtak", "håndtaket", "kontakt", "kontakten", "lader", "laderen", "kabel", "kabelen", "ledning", "ledningen", "rør", "røret", "stang", "stangen", "gren", "grenen", "kvist", "kvisten",
   "skrue", "skruen", "bolt", "bolten", "spaken", "knotten", "døren", "døra", "vindu", "vinduet", "glass", "glasset", "rute", "ruten", "lås", "låsen"
 ]);
-/** Kroppsdeler: et brudd på en av disse er alltid en skade, uansett hva som skjedde. */
+/** Kroppsdeler: nevnes en av disse etter et brudd eller en skade, er det alltid en skade. */
 const BODY_PARTS = keys([
-  "armen", "arm", "beinet", "bein", "benet", "foten", "fot", "hofta", "hoften", "lårhalsen", "lårbeinet", "ryggen", "rygg", "nakken", "nakke", "ribben", "ribbein", "ribbeina", "kneet", "kne", "ankelen", "ankel", "håndleddet", "håndledd", "hånda", "hånden", "hånd",
-  "fingeren", "finger", "nesa", "nesen", "nese", "kjeven", "kjeve", "skulderen", "skulder", "kragebeinet", "leggen", "albuen", "albue", "bekkenet", "tann", "tanna", "tannen"
+  "armen", "arm", "armene", "beinet", "beina", "beinene", "bein", "benet", "foten", "fot", "føttene", "hofta", "hoften", "hoftebeinet", "lårhalsen", "lårbeinet", "lårbenet", "skinnebeinet", "halebeinet", "ryggen", "rygg", "korsryggen", "ryggraden", "nakken", "nakke",
+  "ribben", "ribbein", "ribbeina", "brystbeinet", "brystet", "halsen", "kneet", "kne", "knærne", "ankelen", "ankel", "håndleddet", "håndledd", "hånda", "hånden", "hånd", "hendene", "fingeren", "finger", "fingrene", "tommelen", "tåa", "tåen", "tærne",
+  "hodet", "hode", "skallen", "kraniet", "ansiktet", "kinnbeinet", "nesa", "nesen", "nese", "nesebeinet", "kjeven", "kjeve", "kjevebeinet", "skulderen", "skulder", "skulderbladet", "kragebeinet", "leggen", "albuen", "albue", "bekkenet", "tann", "tanna", "tannen"
 ]);
 /** Arrangementer som «faller i vannet» (avlyses). «det» er ikke med: det kan vise til et barn. */
 const EVENTS = keys(["møtet", "turen", "planen", "planene", "festen", "avtalen", "arrangementet", "konserten", "bryllupet", "ferien", "reisen", "kampen"]);
@@ -106,11 +107,25 @@ const ADMIN_TOPICS = keys([
   "regningen", "regninger", "faktura", "fakturaen", "strømregningen", "bestillingen", "bestilling", "avtalen", "timen", "time", "abonnementet", "abonnement", "passordet", "kontoen", "innloggingen", "skjemaet", "søknaden", "pakken", "leveringen", "tilbudet", "betalingen", "kvitteringen",
   "logge", "bestille", "avbestille", "endre", "betale", "registrere", "oppdatere", "app", "appen", "nettsiden", "pc", "pcen", "printeren", "skriveren", "mobilen", "telefonen", "nettet", "internettet", "systemet"
 ]);
-const DETERMINERS = keys(["en", "et", "ei", "den", "det", "de", "min", "mi", "mitt", "mine", "vår", "vårt", "denne", "dette", "å", "siste", "forrige", "neste", "nye", "gamle"]);
+const DETERMINERS = keys(["en", "et", "ei", "den", "det", "de", "min", "mi", "mitt", "mine", "vår", "vårt", "denne", "dette", "å", "siste", "forrige", "neste", "nye", "gamle", "hele"]);
+/** Adjektivene blant dem: rett etter et bindeord innleder de ikke noe nytt subjekt («den røde og nye bilen»). */
+const ADJECTIVES = keys(["siste", "forrige", "neste", "nye", "gamle"]);
 const MODALS = keys(["må", "skal", "bør", "trenger", "behøver"]);
-const PREPOSITIONS = keys(["i", "på", "ved", "av", "med", "til", "fra", "under", "over", "bak", "foran", "mot", "hos", "inni", "utenfor", "oppå", "mellom"]);
-/** «for» er her «fordi» («jeg ringer for appen reagerer ikke»). */
-const CONJUNCTIONS = keys(["og", "men", "så", "at", "når", "fordi", "for"]);
+/** Ord som kan stå foran et subjekt inne i en ytring («hei, appen …», «… for appen …»). Ikke «så»: det er også «så tv». */
+const LEADS = keys(["hei", "hallo", "ja", "jo", "nei", "og", "men", "at", "fordi", "for"]);
+const EXISTENTIAL = keys(["har", "er"]);
+const RELATIVE = key("som");
+/** Foran «en skjøt» når det er en rørskjøt. */
+const JOINT_LEADS = keys(["fra", "i", "ved", "på", "har"]);
+/** Noe fast i svelget kan være kvelning, ikke en sår hals. */
+const STUCK = keys(["fast", "sitter", "satt"]);
+/** Andre enn innringeren selv: nevnes en av dem, kan en setning om en ting handle om dem («porten beveger seg ikke, han ligger under»). */
+const PEOPLE = keys([
+  "han", "ham", "hun", "henne", "hans", "hennes", "mann", "mannen", "kvinne", "kvinnen", "dame", "damen", "barn", "barnet", "barna", "gutt", "gutten", "jente", "jenta", "unge", "ungen", "ungene", "baby", "babyen", "sønnen", "datteren", "mamma", "pappa", "mor", "far",
+  "kona", "konen", "kjæresten", "samboeren", "bestemor", "bestefar", "naboen", "sjåføren", "noen", "personen", "folk"
+]);
+/** Foran «under» sier disse at noen ligger under noe («jeg er under porten»). */
+const PINNING = keys(["jeg", "ligger", "sitter", "havnet", "kom", "kommet", "fanget"]);
 /** Ord mellom subjektet og verbet («appen min», «prisen har bare», «en app som»). */
 const FILLERS = keys(["har", "er", "hadde", "var", "ble", "blir", "bare", "helt", "plutselig", "akkurat", "visst", "liksom", "også", "fortsatt", "nå", "min", "mi", "mitt", "vår", "vårt", "din", "di", "ditt", "deres", "som"]);
 /** «PC-en» blir to ord. */
@@ -132,50 +147,64 @@ function headWord(words: readonly string[], index: number): string {
   return nth(words, at);
 }
 
-/** Står ordet i en preposisjonsfrase («mannen i den blå bilen» handler om mannen)? Ser høyst fire ord bakover, aldri forbi et bindeord. */
-function inPrepositionalPhrase(words: readonly string[], index: number): boolean {
-  for (let at = index - 1; at >= 0 && at >= index - 4; at -= 1) {
-    if (CONJUNCTIONS.has(nth(words, at))) return false;
-    if (PREPOSITIONS.has(nth(words, at))) return true;
-  }
-  return false;
-}
-
-/** Ordet rett foran verbet passer `test` og er selv subjektet. */
+/** Ordet rett foran verbet passer `test` og STÅR som subjekt: først, etter et av LEADS-ordene, eller «har/er en … som». En ting som er objekt («mistet telefonen») er ikke subjektet. */
 function subjectIs(words: readonly string[], start: number, test: (word: string) => boolean): boolean {
   let at = start - 1;
-  while (at >= 0 && FILLERS.has(nth(words, at))) at -= 1;
+  let relative = false;
+  while (at >= 0 && FILLERS.has(nth(words, at))) {
+    relative ||= nth(words, at) === RELATIVE;
+    at -= 1;
+  }
   if (at > 0 && SUFFIXES.has(nth(words, at)) && isThing(nth(words, at - 1))) at -= 1;
-  return at >= 0 && test(nth(words, at)) && !inPrepositionalPhrase(words, at);
+  if (at < 0 || !test(nth(words, at))) return false;
+  let lead = at - 1;
+  while (lead >= 0 && DETERMINERS.has(nth(words, lead))) lead -= 1;
+  if (lead < 0) return true;
+  if (LEADS.has(nth(words, lead))) return !ADJECTIVES.has(nth(words, lead + 1));
+  return relative && EXISTENTIAL.has(nth(words, lead)) && ARTICLES.has(nth(words, lead + 1));
 }
 
-/** En ting (eller «dere», som er bedriften) reagerer ikke: ingen person er skadet. Navn og «han/hun/det/den» treffer. */
-const noVictim: Harmless = (words, start) => subjectIs(words, start, (word) => isThing(word) || word === key("dere"));
+/** Er noen andre nevnt, eller er noen (også innringeren) klemt, fast eller under noe, kan en setning om en ting handle om et menneske. */
+const concernsSomeone = (words: readonly string[]): boolean =>
+  words.some(
+    (word, at) =>
+      PEOPLE.has(word) ||
+      word === key("klemt") ||
+      (word === key("under") && words.slice(Math.max(0, at - 3), at).some((before) => PINNING.has(before))) ||
+      (word === key("fast") && is(words, at - 2, "jeg") && !is(words, at - 1, "har"))
+  );
+const bodyMentioned = (words: readonly string[], from: number): boolean => words.slice(from).some((word) => BODY_PARTS.has(word));
+
+/** En ting (eller «dere», som er bedriften) reagerer ikke og ingen kan være rammet: ingen person er skadet. Navn og «han/hun/det/den» treffer. */
+const noVictim: Harmless = (words, start) => !concernsSomeone(words) && subjectIs(words, start, (word) => isThing(word) || word === key("dere"));
 const priceFell: Harmless = (words, start) => subjectIs(words, start, isPrice);
-const calledOff: Harmless = (words, start) => subjectIs(words, start, (word) => isThing(word) || EVENTS.has(word));
+/** «Møtet falt i vannet» er en avlysning; en bil eller annen ting i vannet er det ikke. */
+const calledOff: Harmless = (words, start) => subjectIs(words, start, (word) => EVENTS.has(word));
 const objectIsThing: Harmless = (words, _start, end) => isThing(headWord(words, end));
-const thingBroke: Harmless = (words, start, end) => !BODY_PARTS.has(headWord(words, end)) && (isBreakable(headWord(words, end)) || subjectIs(words, start, isBreakable));
+const thingBroke: Harmless = (words, start, end) =>
+  !bodyMentioned(words, end) && (isBreakable(headWord(words, end)) || (!concernsSomeone(words) && subjectIs(words, start, isBreakable)));
 /** «Jeg har selv skadet bilen» er en skademelding, ikke selvskading. */
 const damagedSomething: Harmless = (words, _start, end) => {
   const damaged = headWord(words, end);
-  return isBreakable(damaged) || ADMIN_TOPICS.has(damaged);
+  return !bodyMentioned(words, end) && (isBreakable(damaged) || ADMIN_TOPICS.has(damaged));
 };
-/** «vondt i svelget» er en sår hals; «noe i svelget» kan være kvelning. */
-const soreThroat: Harmless = (words, start) => is(words, start - 1, "i") && THROAT_COMPLAINTS.has(nth(words, start - 2));
-/** «en skjøt» er en rørskjøt, men «en skjøt meg» er ikke det. */
-const pipeJoint: Harmless = (words, start, end) => ARTICLES.has(nth(words, start - 1)) && !OBJECT_PRONOUNS.has(nth(words, end));
+/** «vondt i svelget» er en sår hals; «noe fast i svelget» kan være kvelning. */
+const soreThroat: Harmless = (words, start) => is(words, start - 1, "i") && THROAT_COMPLAINTS.has(nth(words, start - 2)) && !words.some((word) => STUCK.has(word));
+/** «lekkasje fra en skjøt» er en rørskjøt; «en skjøt» alene kan være et skudd. */
+const pipeJoint: Harmless = (words, start, end) => ARTICLES.has(nth(words, start - 1)) && JOINT_LEADS.has(nth(words, start - 2)) && !OBJECT_PRONOUNS.has(nth(words, end));
 const itStrikesMe: Harmless = (words, start, end) => is(words, start - 1, "det") && is(words, end, "at");
 const itAnnoysMe: Harmless = (words, start, end) => is(words, start - 1, "det") && is(words, end, "meg") && is(words, end + 1, "at");
-/** «Dere kutter meg av» og «linja kutter seg ut» er klager på samtalen. */
-const cuttingOff: Harmless = (words, start, end) => (is(words, start - 1, "dere") || is(words, start - 1, "du")) && is(words, end, "av");
+/** «Dere kutter meg av» og «linja kutter seg ut» er klager på samtalen; «av og til» er ikke det. */
+const cuttingOff: Harmless = (words, start, end) =>
+  (is(words, start - 1, "dere") || is(words, start - 1, "du")) && is(words, end, "av") && !(is(words, end + 1, "og") && is(words, end + 2, "til"));
 const cuttingOut: Harmless = (words, _start, end) => is(words, end, "ut");
 const onAList: Harmless = (words, _start, end) => is(words, end, "på") && LISTS.has(nth(words, end + 1));
 const inTheQueue: Harmless = (words, _start, end) => is(words, is(words, end, "i") ? end + 1 : end, "køen");
-/** «Må det være noen i huset?» er et spørsmål om oppmøte; «det kan være noen i huset» er ikke det. */
+/** «Må det være noen i huset?» (verbet først) er et spørsmål om oppmøte; «da må det være noen i huset» er en slutning. */
 const attendanceQuestion: Harmless = (words, start) => {
   if (!is(words, start - 1, "være")) return false;
   const at = is(words, start - 2, "å") ? start - 3 : start - 2;
-  return is(words, at, "det") && MODALS.has(nth(words, at - 1));
+  return at === 1 && is(words, at, "det") && MODALS.has(nth(words, at - 1));
 };
 /** «Kan noen hjelpe meg med regningen» er en henvendelse; «kan noen hjelpe» og «… med mamma» er et rop. */
 const helpWithPaperwork: Harmless = (words, _start, end) => {
@@ -190,7 +219,7 @@ const helpWithPaperwork: Harmless = (words, _start, end) => {
 type Entry = string | readonly [phrase: string, harmless: Harmless];
 
 /**
- * Frasetabellen. `*` bak et ord betyr «ordet begynner slik». `=` foran en frase betyr at doble bokstaver teller (`gun` er ikke navnet med dobbel n, «bitt av» er ikke «en bit av», «brukket» er ikke «bruket»). Flerordsfraser matches også
+ * Frasetabellen. `*` bak et ord betyr «ordet begynner slik». `=` foran en frase betyr at doble bokstaver teller (`gun` er ikke «gunn», «bitt av» er ikke «en bit av», «brukket» er ikke «bruket»). Flerordsfraser matches også
  * skrevet i ett ord («hjelpmeg»). Delte ord fra talegjenkjenning eller særskriving («selv mord», «hjerte infarkt», «hje lp meg») står uttrykkelig. Prefikser brukes kun der det ikke fanger vanlige ord etter
  * sammentrekningen (`bran*` ville fanget «bransje»). Rekkefølgen avgjør hvilken kategori som meldes ved flere treff.
  */
@@ -198,21 +227,21 @@ const PHRASES: ReadonlyArray<readonly [EmergencyCategory, readonly Entry[]]> = [
   ["self_harm", [
     "selvmord*", "selv mord*", "sel vmord", "selv skade", "selv skading", ["selv skadet", damagedSomething], ["selv skader", damagedSomething], "suicid*", "selvskad*",
     "ta mitt eget liv", "tar mitt eget liv", "ta mitt liv", "tar mitt liv", "tatt mitt liv", "ta livet mitt", "tar livet mitt", "ta livet av", "tar livet av", "tatt livet av", "drepe meg selv", "drept meg selv", "lyst til å drepe meg",
-    ["henge meg", onAList], "hengt meg", "hoppe fra", "hoppe utfor", ["hoppe foran", inTheQueue], "for mange piller", "for mange tabletter", "for mange sovetabletter", "haug med piller", "haug med tabletter", "haug piller", "haug tabletter",
+    ["henge meg", onAList], "hengt meg", "hoppe fra", "hoppe utfor", ["hoppe foran", inTheQueue], "for mange piller", "for mange tabletter", "for mange sovetabletter", "for mange sove tabletter", "haug med piller", "haug med tabletter", "haug piller", "haug tabletter",
     "tatt for mye medisin", "tatt for mye insulin", "kuttet meg", ["kutter meg", cuttingOff], "kutte meg", ["kutter seg", cuttingOut], "kuttet seg", "skader meg selv", "vil ikke leve", "orker ikke leve", "orker ikke mer", "vil dø", "ønsker å dø", "skade meg selv", "kill myself", "end my life", "want to die"
   ]],
   ["medical", [
-    "ambulanse*", "amb ulanse", "ambu lanse", "ambulance*", "sykebil*", "syke bil*", "legevakt*", "lege vakt*", "trenger lege", "trenger en lege", "ring lege", "need a doctor",
+    "ambulanse*", "amb ulanse", "ambu lanse", "ambulan se", "ambulance*", "sykebil*", "syke bil*", "legevakt*", "lege vakt*", "trenger lege", "trenger en lege", "ring lege", "need a doctor",
     "hjerteinfarkt*", "hjerte infarkt*", "hjertestans*", "hjerte stans*", "hjertestopp*", "hjerte stopp*", "hjerteattakk*", "hjerte attakk*", "hjerteanfall*", "astmaanfall*", "epilepsianfall*", "hjerneslag*", "hjerne slag*", "heart attack", "cardiac arrest", "stroke",
     "puster ikke", "ikke puster", "pust er ikke", "pustet ikke", "sluttet å puste", "slutter å puste", "vanskelig å puste", "tungt å puste", "får ikke puste", "klarer ikke å puste", "pustevansker*", "puste vansker*", "pusteproblem*", "puste problem*",
-    "tungpust*", "tung pust*", "not breathing", "can t breathe", "cannot breathe", "bevisstløs*", "bevisst løs*", "mistet bevisstheten", "mister bevisstheten", "ikke ved bevissthet", "besvimt", "besvimte", "svimte av", "unconscious", "livløs*", "liv løs*",
+    "tungpust*", "tung pust*", "not breathing", "can t breathe", "cannot breathe", "bevisstløs*", "bevisst løs*", "be visstløs*", "mistet bevisstheten", "mister bevisstheten", "ikke ved bevissthet", "besvimt", "besvimte", "svimte av", "unconscious", "livløs*", "liv løs*",
     ["reagerer ikke", noVictim], ["ikke reagerer", noVictim], ["våkner ikke", noVictim], ["ikke våkner", noVictim], ["beveger seg ikke", noVictim], ["rører seg ikke", noVictim], ["får ikke liv i", objectIsThing], "ikke puls", "ingen puls",
     "blør", "blødning*", "bleeding", "forgiftet", "forgiftning*", "poisoned", "poisoning", "overdose*", "over dose*", ["svelget", soreThroat], "fått i seg", "kveles", "kvelning*", "fast i halsen", "satt i halsen", "choking", "blå i ansiktet", "blå i leppene",
     "allergisk reaksjon", "anafylakt*", "anaphyla*", "allergisjokk*", "allergi sjokk*", "insulinsjokk*", "insulin sjokk*", "har føling", "krampeanfall*", "krampe anfall*", "krampe", "kramper", "krampene", "epileptisk anfall", "anfall", "anfallet", "seizure",
     "får et slag", "fått et slag", "har fått slag", "hjertet stopper", "hjertet stoppet", "hjerteflimmer*", "hjerte flimmer*", "trykk i brystet", "vondt i hjertet", "smerter i hjertet", "vondt i brystet", "smerter i brystet", "chest pain",
-    "vannet har gått", "fostervann*", "foster vann*", "rier", "har rier", "riene har", "babyen kommer", "høy feber", ["=brukket", thingBroke], "brekt", "lårhalsbrudd*", "lårhals brudd*", "brent seg", "brent meg", "forbrent", "brannskade*", "hjernerystelse*",
+    "vannet har gått", "fostervann*", "foster vann*", "rier", "har rier", "riene har", "babyen kommer", "høy feber", ["=brukket", thingBroke], "brekt", "lårhalsbrudd*", "lårhals brudd*", "lår hals brudd*", "brent seg", "brent meg", "forbrent", "brannskade*", "hjernerystelse*",
     "hjerne rystelse*", "kommer meg ikke opp", "får ikke reist meg", "klarer ikke å reise meg", "huggorm*", "hugg orm*", "=bitt av", "strøm i seg", "holder på å dø", "døende", "han dør", "hun dør", "jeg dør", "han er død", "hun er død", "alvorlig skadet", "hardt skadet",
-    "skadet seg"
+    "skadet seg", "skadet meg"
   ]],
   ["fire", [
     "brann", "brannen", "b rann", "=bra nn", "branner", "brannalarm*", "brannbil*", "brannvesen*", "brannfare*", "brenner", "tar fyr", "tatt fyr", "tok fyr", "flamme", "flammer", "flammene", "lukter brent", "lukter røyk", "lukt av røyk", "røyk i", "røyk overalt",
@@ -220,7 +249,7 @@ const PHRASES: ReadonlyArray<readonly [EmergencyCategory, readonly Entry[]]> = [
     "explosion", "on fire", "a fire", "fire in"
   ]],
   ["violence", [
-    "vold", "volden", "voldelig", "voldtekt*", "voldta*", "voldtok", "overfall*", "over fall*", "overfalt", "over falt", "ranet", "ranere", "innbrudd*", "inn brudd*", "bryter seg inn", "bryte seg inn", "brutt seg inn", "brøt seg inn",
+    "vold", "volden", "voldelig", "voldtekt*", "volds tekt*", "voldta*", "voldtok", "overfall*", "over fall*", "overfalt", "over falt", "ranet", "ranere", "innbrudd*", "inn brudd*", "bryter seg inn", "bryte seg inn", "brutt seg inn", "brøt seg inn",
     ["noen i huset", attendanceQuestion], ["noen i leiligheten", attendanceQuestion], ["noen inne i huset", attendanceQuestion], ["noen inne i leiligheten", attendanceQuestion],
     "truer", "truet", "trues", "threatening", ["slår meg", itStrikesMe], "slår henne", "slår han", "slår ham", "slår oss", "slår kona", "slår barna", "slår ungene", "slått meg", "slått henne", "slått ham", "slått oss", "banker meg", "banker henne",
     "banker ham", "banket opp", "angriper", "angrep", "angrepet", "angrepne", "forfulgt", "forfølger meg", "følger etter meg", "stikker meg", "stukket meg", "stakk meg", "stukket ned", "knivst*", "kveler*", "kvelt", "våpen*",
@@ -283,13 +312,16 @@ function matches(spelling: Spelling, form: Form): boolean {
   return false;
 }
 
+/** Hele ytringen OG hvert ledd for seg vurderes: `spell` fjerner tegnsettingen, så uten leddene ville «Bilen! Reagerer ikke!» lese bilen som subjekt. Leddene kan bare gi FLERE treff. */
+const CLAUSE_BREAK = /[.!?;:,…–—\n]+/u;
+
+const isCryOrNumber = ({ words }: Spelling): boolean =>
+  words.every((w) => LONE_CRIES.includes(w)) || LONE_CRIES.includes(collapse(words.join(""))) || words.some((w) => EMERGENCY_NUMBER.test(w));
+
 export function classifyUtterance(utterance: string): EmergencyVerdict {
-  const spelling = spell(utterance);
-  const { words } = spelling;
-  if (words.length === 0) return { emergency: false, category: null };
+  const spellings = [...new Set([utterance, ...utterance.split(CLAUSE_BREAK)])].map(spell).filter((spelling) => spelling.words.length > 0);
   for (const [category, forms] of COMPILED) {
-    if (forms.some((form) => matches(spelling, form))) return { emergency: true, category };
+    if (spellings.some((spelling) => forms.some((form) => matches(spelling, form)))) return { emergency: true, category };
   }
-  if (words.every((w) => LONE_CRIES.includes(w)) || LONE_CRIES.includes(collapse(words.join(""))) || words.some((w) => EMERGENCY_NUMBER.test(w))) return { emergency: true, category: "distress" };
-  return { emergency: false, category: null };
+  return spellings.some(isCryOrNumber) ? { emergency: true, category: "distress" } : { emergency: false, category: null };
 }

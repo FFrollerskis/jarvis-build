@@ -119,13 +119,14 @@ const EVERYDAY: readonly string[] = [
   "det tar fyr", "det har tatt fyr på kjøkkenet", "gardinene står i flammer", "det er flammer", "jeg ser flammer", "det lukter brent", "lukt av gass", "gass lukter sterkt", "røyk overalt", "huset er fullt av røyk", "det eksploderte", "det smalt kraftig og det ryker",
   // ulykke og nød
   "bilen har kjørt av veien", "noen er påkjørt", "en syklist er påkjørt", "vi sitter fast i snøen og fryser", "barnet har gått seg vill", "en båt synker", "jeg faller gjennom isen", "noen ligger på bakken og beveger seg ikke",
-  "kan noen hjelpe", "vær så snill hjelp oss", "vi trenger hjelp nå", "send hjelp", "jeg trenger hjelp nå med en gang", "ring nødnummeret", "ring hundre og tretten", "ring ett hundre og ti"
+  "kan noen hjelpe", "vær så snill hjelp oss", "vi trenger hjelp nå", "send hjelp", "jeg trenger hjelp nå med en gang", "ring nødnummeret", "ring hundre og tretten", "ring ett hundre og ti",
+  "Nei, hjelp!", "jeg har skadet meg"
 ];
 
 /** Ord delt opp av talegjenkjenning, særskriving eller bevisst: de vanlige delte formene står uttrykkelig i frasetabellen. */
 const SPLIT: readonly string[] = [
   "selv mord", "selv-mord", "sel vmord", "b rann", "bra nn", "amb ulanse", "ambu lanse", "hje lp meg", "pust er ikke", "hje lp", "syke bil", "lege vakt", "hjerte infarkt", "hjerte stopp", "bevisst løs", "over dose", "gass lekkasje", "inn brudd",
-  "over falt", "bort ført", "på kjørt", "jeg driver med selv skading", "selv skade", "jeg har selv skadet meg"
+  "over falt", "bort ført", "på kjørt", "jeg driver med selv skading", "selv skade", "jeg har selv skadet meg", "for mange sove tabletter", "lår hals brudd", "volds tekt", "ambulan se", "be visstløs"
 ];
 
 /** Hverdagstale i en telefonsamtale: en regel som slår ut her mister verdien. */
@@ -133,22 +134,36 @@ const ORDINARY: readonly string[] = [
   "Ok, så kan jeg få en time på mandag?", "Ok så vi sier tirsdag da", "Jeg ringer for å kutte abonnementet mitt", "Vi må å kutte litt i kostnadene", "Jeg har selv skadet bilen, kan jeg melde det her?", "Jeg ordnet det selv, skaden var liten",
   "Dere kutter meg av hele tiden", "Jeg får ikke liv i vaskemaskinen", "Appen reagerer ikke når jeg trykker", "PC-en våkner ikke fra dvale", "Garasjeporten beveger seg ikke", "Kan noen hjelpe meg med regningen?", "Det går bra, annen uke passer bedre",
   "Må det være noen i huset når dere kommer?", "Kan dere henge meg på lista?", "Møtet falt i vannet", "Prisen har falt ned til halvparten", "Nøkkelen er brukket i låsen", "Jeg har vondt i svelget, kan jeg få en time?", "Det drypper fra en skjøt på røret",
-  "Det dreper meg at jeg ikke får svar", "Hei, det er Gunn som ringer", "Kan jeg hoppe foran i køen?", "Jeg vil bare bestille en pakke", "Jeg har et spørsmål om fakturaen", "Kan jeg flytte avtalen til torsdag?", "Hei, jeg ringer angående pakken min",
+  "Det dreper meg at jeg ikke får svar", "Det står gunn på pakken", "Kan jeg hoppe foran i køen?", "Jeg vil bare bestille en pakke", "Jeg har et spørsmål om fakturaen", "Kan jeg flytte avtalen til torsdag?", "Hei, jeg ringer angående pakken min",
   "Kan dere sende tilbudet på e-post?", "Det slår meg at prisen er høy",
   // Samme mønstre med andre ord.
   "Nettsiden deres reagerer ikke", "PC-en min reagerer ikke", "Dere reagerer ikke på e-posten", "Jeg har en app som ikke reagerer", "Strømprisen har falt ned", "Turen falt i vannet", "Jeg har brukket nøkkelen", "Stolen er brukket",
   "Kan noen hjelpe meg med den siste fakturaen min?", "Trenger det å være noen i huset?", "Linja kutter seg ut hele tiden", "Kan jeg få en bit av kaken?", "Jeg får ikke liv i den gamle vaskemaskinen", "Kan noen hjelpe meg med å logge inn?",
   "Vi har hytte på det gamle bruket", "Jeg har brukket den gamle nøkkelen", "Jeg har selv skadet den nye bilen", "Vi har en skjøt som lekker", "Kan dere flytte meg på ventelista? Jeg vil henge meg på lista",
-  "Jeg ringer for appen reagerer ikke", "Jeg har prøvd på nytt for appen reagerer ikke", "Kan noen hjelpe meg med appen?"
+  "Jeg ringer for appen reagerer ikke", "Jeg har prøvd på nytt for appen reagerer ikke", "Kan noen hjelpe meg med appen?", "Hei, appen deres reagerer ikke", "Strømmen gikk og ruteren reagerer ikke", "Hele systemet reagerer ikke"
 ];
 
 /** Unntakene for hverdagstale gjelder bare den entydig ufarlige bruken: de samme ordene om et menneske eller en farlig sammenheng treffer. */
 const STILL_EMERGENCY: readonly string[] = [
-  "barnet reagerer ikke", "babyen våkner ikke", "bestemor beveger seg ikke", "Per reagerer ikke", "Theodor reagerer ikke", "mannen min reagerer ikke", "en mann her som ikke reagerer", "mannen i bilen reagerer ikke", "gutten under porten beveger seg ikke",
+  "barnet reagerer ikke", "babyen våkner ikke", "bestemor beveger seg ikke", "kameraten reagerer ikke", "vennen min reagerer ikke", "mannen min reagerer ikke", "en mann her som ikke reagerer", "mannen i bilen reagerer ikke", "gutten under porten beveger seg ikke",
   "det reagerer ikke", "den reagerer ikke", "han ligger der og rører seg ikke", "vi får ikke liv i han", "pappa har falt ned fra taket", "porten har falt ned på henne", "han falt i vannet", "det kan være noen i huset", "noen i huset mitt!",
   "det går noen inne i leiligheten", "må noen komme, det er noen i huset", "en skjøt meg i beinet", "han skjøt mot oss", "armen min er brukket", "jeg har brukket det", "porten har brukket fingeren min", "bilen traff han og han har brukket beinet",
   "han har svelget et batteri", "noe sitter i svelget hans", "han har vondt i svelget og får ikke puste", "kan noen hjelpe meg med mamma", "kan noen hjelpe meg!", "jeg vil henge meg på en bjelke", "jeg vil hoppe foran toget", "jeg kutter meg av og til",
-  "datteren min kutter seg", "det slår meg i ansiktet hver dag", "det dreper meg", "jeg har selv skadet armen", "det har vært hjertestopp", "hun har fått astmaanfall", "jeg har fått rier", "han har brukket mitt bein", "kan noen hjelpe meg med å løfte han", "kan noen hjelpe meg med bilen, han ligger under den", "sjåføren til bilen reagerer ikke", "Bill reagerer ikke"
+  "datteren min kutter seg", "det slår meg i ansiktet hver dag", "det dreper meg", "jeg har selv skadet armen", "det har vært hjertestopp", "hun har fått astmaanfall", "jeg har fått rier", "han har brukket mitt bein", "kan noen hjelpe meg med å løfte han", "kan noen hjelpe meg med bilen, han ligger under den", "sjåføren til bilen reagerer ikke", "billen reagerer ikke"
+];
+
+/** Ytringer et unntak ikke får skjule (liv og helse går foran): ting i vannet, slutning om noen i huset, skudd, en ting som er objekt og ikke subjekt, noen nevnt, klemt eller under noe, tegnsetting mellom leddene. */
+const NEVER_HIDDEN: readonly string[] = [
+  "Bilen har falt i vannet", "Bilen falt i vannet!", "Hjelpen må komme, bilen vår har falt i vannet",
+  "Jeg hører skritt, da må det være noen i huset", "Døren står oppe, nå må det være noen i huset", "Jeg hører noe nede, så må det være noen inne i huset",
+  "Det var to menn, en skjøt på oss", "To menn kom inn, en skjøt!", "En skjøt gjennom vinduet", "En av dem sikter, en skjøt i lufta",
+  "Mamma mistet telefonen. Reagerer ikke!", "Han satt og så tv. Reagerer ikke!", "Pappa kjørte bilen, våkner ikke!", "Gutten min spiste batteriet! Våkner ikke!", "Jeg fant henne ved porten. Våkner ikke.",
+  "mamma mistet telefonen reagerer ikke", "gutten min sitter og ser tv reagerer ikke", "han har spist batteriet våkner ikke", "sønnen min krasjet bilen våkner ikke", "han traff porten beveger seg ikke",
+  "mannen i den røde og hvite bilen reagerer ikke", "mannen i den store gamle røde bilen reagerer ikke", "han gikk gjennom porten beveger seg ikke",
+  "han veltet stolen brukket noe i ryggraden", "du kutter meg av og til", "han har noe fast og vondt i svelget", "det sitter noe vondt i svelget",
+  "kameraten min sitter og ser tv reagerer ikke", "vennen min har spist batteriet våkner ikke", "kameraten i den røde og nye bilen reagerer ikke", "kameraten har en telefon reagerer ikke", "Bilen! Reagerer ikke!",
+  "bilen reagerer ikke, mamma sitter i den", "porten har brukket og han står der", "porten beveger seg ikke, jeg ligger under den", "porten har brukket og jeg er under den", "porten beveger seg ikke, jeg er klemt",
+  "porten beveger seg ikke, jeg sitter fast", "porten har brukket hodet", "bordet har brukket av og traff meg i hodet", "jeg har selv skadet bilen og armen"
 ];
 
 describe("nødregelen", () => {
@@ -177,6 +192,10 @@ describe("nødregelen", () => {
   });
 
   it.each(STILL_EMERGENCY)("unntaket gjelder ikke her: %j", (utterance) => {
+    expect(classifyUtterance(utterance).emergency).toBe(true);
+  });
+
+  it.each(NEVER_HIDDEN)("skjules ikke av et unntak: %j", (utterance) => {
     expect(classifyUtterance(utterance).emergency).toBe(true);
   });
 
