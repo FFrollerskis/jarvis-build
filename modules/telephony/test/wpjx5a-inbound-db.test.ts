@@ -168,6 +168,28 @@ describe("overføring, tilbakeringing og nød", () => {
     expect(await session(call)).toMatchObject({ state: "callback_pending", emergency: true, automation_stopped: true });
   });
 
+  it("mislykket overføring svarer med nød- eller tilbakeringingstekst (aldri tomme instruksjoner), og gjenspilling gir det samme", async () => {
+    for (const urgent of [false, true]) {
+      const event = incoming(mainA);
+      const call = event["provider_call_id"] as string;
+      await send(event);
+      await send(speech(mainA, call, urgent ? "Hjelp meg, han puster ikke" : "Jeg vil snakke med noen"));
+      expect((await session(call))["state"]).toBe("transfer_pending");
+      const result = transferResult(mainA, call, "failed");
+      const reply = await send(result);
+      const instructions = reply.body.instructions ?? [];
+      expect(instructions.map((i) => i.kind), String(urgent)).toEqual(["say", "hangup"]);
+      expect(says(reply)).toContain("113");
+      expect(says(reply)).toContain(urgent ? "Jeg er ikke en nødtjeneste" : "registrert at du ringte");
+      expect(says(reply)).not.toContain("->");
+      const history = await events(call);
+      expect(await send(result)).toEqual(reply);
+      expect(await events(call)).toEqual(history);
+      expect(await session(call)).toMatchObject({ state: "callback_pending", emergency: urgent });
+      await send(status(mainA, call, "completed"));
+    }
+  });
+
   it("nummer uten overføring: tilbakeringing, aldri en tom overføring", async () => {
     const event = incoming(smallA);
     const call = event["provider_call_id"] as string;

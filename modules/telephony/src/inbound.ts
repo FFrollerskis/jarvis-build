@@ -296,7 +296,9 @@ export class InboundService {
       await store.transition(client, session, { to: "transferred", event: "transfer_completed", reason: "human_answered", context, patch: { end_reason: "transferred_to_human" }, delivery });
       return done;
     }
-    await store.transition(client, session, { to: "callback_pending", event: "transfer_failed", reason: "human_unavailable", context, patch: { expires_at: this.expiry() }, delivery });
-    return done;
+    // Innringeren er fortsatt på linja: svaret skal aldri være tomme instruksjoner, men nød- eller tilbakeringingsteksten med nødnummeret. Samme kode lagres, så en gjenspilling gir det samme.
+    const code: ResponseCode = session.emergency ? "emergency_callback" : "handoff_callback";
+    await store.transition(client, session, { to: "callback_pending", event: "transfer_failed", reason: "human_unavailable", context, patch: { expires_at: this.expiry() }, delivery: this.delivery(eventId, code, hmac) });
+    return this.respond(code, null);
   }
 }
