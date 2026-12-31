@@ -32,6 +32,7 @@ zod 3.25.76 har ett høy-alvorlig funn om høy minnebruk ved parsing av store li
 | Voice Gateway, meldinger fra klient | 64 KiB | nei |
 | Browser Gateway | 64 KiB | nei |
 | Modellsvar | `max_tokens` på kallet (typisk 500 til 1600) | ja, noen steder |
+| Innlogging (OIDC) | svaret maks 128 KiB; signaturen sjekkes og `amr` begrenses til 16 før zod | ja |
 | Ekspertpakker (eierens CLI) | 2 MiB per pakke, og strukturell forhåndssjekk (5000 elementer per liste, 500 000 noder, dybde 64) | ja |
 
 Målt på byggemaskinen ved grensen på 64 KiB (syntetisk innhold): under 70 MB midlertidig minne og under 0,25 s per parsing. Verktøyporten forkaster feilobjektet og gir kun koden `invalid_parameters` videre.
