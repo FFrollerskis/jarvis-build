@@ -72,5 +72,5 @@ SELECT m.merge_id, m.tenant_id, m.memory_space_id, m.entity_type, m.source_id, m
 ## 8. NOT VERIFIED / eksterne steg
 
 * Ikke kjørt på NAS eller mot ekte data; migrasjon 226 er kun testet mot innebygd Postgres.
-* Flagget er AV; å slå det på er eierens beslutning (NAS: sett `JARVIS_CRM_IMPORT=on` for api-tjenesten og restart api).
+* Flagget er AV; å slå det på er eierens beslutning, etter aktiveringsportene for JX-4 i `config/continuity/activation.json` (G01, G02, G04, G12, HF1-DOD-06) (NAS: sett `JARVIS_CRM_IMPORT=on` for api-tjenesten og restart api).
 * Del b (import) og del c (kundebilde) er ikke bygget.
