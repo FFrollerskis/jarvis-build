@@ -99,9 +99,10 @@ describe("begrenset innhold går aldri til en skymodell", () => {
     expect(JSON.stringify(out.result.output)).not.toMatch(/Diabetes|"co"|"lic"/);
   });
 
-  it("ukjent form holdes tilbake: avkortet forhåndsvisning, streng, liste, uten `ok`, feilet med innhold", () => {
-    for (const output of [{ truncated: true, preview: "{\"ok\":true,\"units\":[...]" }, "tekst", [unit()], { results: [] }, { units: [unit()] }]) {
-      expect(screen(output).result.output, JSON.stringify(output).slice(0, 40)).toEqual(wholeOutput);
+  it("ukjent form holdes tilbake: avkortet forhåndsvisning, streng, liste, uten `ok`, `ok` uten innholdsliste, ukjente søkefelt, feilet med innhold", () => {
+    const shapes = [{ truncated: true, preview: "{\"ok\":true,\"units\":[...]" }, "tekst", [unit()], { results: [] }, { units: [unit()] }, { ok: true }, { ok: true, results: "x" }, { ok: true, expert: expert(), notice: EXPERT_UNTRUSTED_NOTICE }];
+    for (const output of [...shapes, search({ internal_notes: "x" }), search({ uncovered_domains: [1] })]) {
+      expect(screen(output).result.output, JSON.stringify(output).slice(0, 60)).toEqual(wholeOutput);
     }
     expect(screen(read(), { success: false }).result.output).toEqual(wholeOutput);
     expect(screen({ error: "expert_missing_invocation_context" }, { success: false }).withheld).toBe(0);

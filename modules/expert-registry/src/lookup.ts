@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { LOOKUP_SECTIONS, MAX_PAGE_UNITS, countsOfView, isUseExclusions, pageOfSection, viewOfPack, type ContentPage, type LookupSection, type LookupUnit, type PackView, type SectionCounts, type UseExclusions } from "./lookup-content.ts";
-import { RISK_CLASSES, jurisdictionCovers, neutralizeText, routeExperts, type CatalogEntry, type ExpertPack, type ExpertRisk, type PackScope, type RouterCaller } from "./expertise-adapter.ts";
+import { RISK_CLASSES, jurisdictionCovers, routeExperts, type CatalogEntry, type ExpertPack, type ExpertRisk, type PackScope, type RouterCaller } from "./expertise-adapter.ts";
 import type { RegistryClock, ScopeResolver } from "./ports.ts";
 import { buildCatalog, loadVersion, type LoadedVersion } from "./reader.ts";
 
@@ -204,7 +204,6 @@ async function memberView(deps: LookupDeps, caller: LookupCaller): Promise<Membe
 interface Opened {
   readonly loaded: LoadedVersion;
   readonly view: PackView;
-  readonly title: string;
 }
 
 /** Laster versjonen på nytt (full re-verifisering) og bygger visningen; en lukket årsak når den ikke kan vises. */
@@ -229,9 +228,7 @@ async function open(deps: LookupDeps, caller: LookupCaller, member: Member, vers
   }
   const built = viewOfPack(loaded.pack, { now, company_ref: member.refs.company_ref, user_ref: member.refs.user_ref, protected_channel: caller.protected_channel, ...(exclusions === undefined ? {} : { exclusions }) });
   if (!built.ok) return built.reason;
-  const title = neutralizeText(loaded.pack.expert.title, now);
-  if (title.action === "rejected" || title.text === "") return "unsafe_content";
-  return { loaded, view: built.view, title: title.text };
+  return { loaded, view: built.view };
 }
 
 export async function searchExpertPacks(deps: LookupDeps, caller: LookupCaller, query: SearchQuery = {}): Promise<SearchOutcome> {
@@ -257,7 +254,7 @@ export async function searchExpertPacks(deps: LookupDeps, caller: LookupCaller, 
     results.push({
       expert_id: selection.expert_id,
       version_id: selection.version_id,
-      title: opened.title,
+      title: opened.view.title,
       domain: selection.domain,
       jurisdictions: [...pack.expert.jurisdictions],
       risk_class: selection.risk_class,
@@ -323,7 +320,7 @@ export async function readExpertPack(deps: LookupDeps, caller: LookupCaller, que
     expert: {
       expert_id: entry.expert_id,
       version_id: entry.version_id,
-      title: opened.title,
+      title: opened.view.title,
       domain: entry.domain,
       jurisdictions: [...pack.expert.jurisdictions],
       language: pack.expert.language,

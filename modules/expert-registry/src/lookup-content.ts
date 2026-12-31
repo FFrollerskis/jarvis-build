@@ -68,6 +68,8 @@ export function isUseExclusions(value: unknown): value is UseExclusions {
 }
 
 export interface PackView {
+  /** Pakkens tittel, allerede nøytralisert. */
+  readonly title: string;
   /** Kun det som kan vises (rettigheter, gyldighet, kanal). Ikke nøytralisert ennå. */
   readonly pack: ExpertPack;
   /** Hele pakken er beskyttet (scopet er ikke `global`). */
@@ -140,16 +142,12 @@ function withoutExcluded(pack: ExpertPack, x: UseExclusions): ExpertPack | null 
   return without(pack, { claims: new Set(ofKind("claim")), sources: new Set([...x.sources, ...ofKind("source")]), items: new Set(x.items.map((i) => keyOf(i.kind, i.id))) });
 }
 
-/** Nøklene til alt som BEVISELIG er offentlig delbart (alt utenfor denne mengden er beskyttet: fail closed). */
+/** Nøklene til alt som BEVISELIG er offentlig delbart (alt utenfor denne mengden er beskyttet: fail closed). Kilder er ikke med i analysen og vurderes hver for seg. */
 function publicKeys(pack: ExpertPack, now: Date): ReadonlySet<string> {
   const out = new Set<string>();
   const onlyPublic = (classes: readonly string[]): boolean => classes.length > 0 && classes.every((c) => c === "public_shareable");
   for (const [key, item] of analyzeProvenance(pack, now).byKey) if (onlyPublic(item.effective.classes)) out.add(key);
-  for (const source of pack.sources) {
-    const key = keyOf("source", source.source_id);
-    if (onlyPublic(taintOfSource(source, now).classes)) out.add(key);
-    else out.delete(key);
-  }
+  for (const source of pack.sources) if (onlyPublic(taintOfSource(source, now).classes)) out.add(keyOf("source", source.source_id));
   return out;
 }
 
@@ -161,10 +159,13 @@ export function viewOfPack(pack: ExpertPack, ctx: ContentContext): ViewResult {
   if (valid === null) return { ok: false, reason: "expired" };
   const current = ctx.exclusions === undefined ? valid : withoutExcluded(valid, ctx.exclusions);
   if (current === null) return { ok: false, reason: "unsafe_content" };
+  const heading = neutralizeText(pack.expert.title, ctx.now);
+  if (heading.action === "rejected" || heading.text === "") return { ok: false, reason: "unsafe_content" };
+  const title = heading.text;
   const open = publicKeys(pack, ctx.now);
   const protected_pack = pack.expert.scope.kind !== "global";
   const isProtected = (kind: ItemKind, id: string): boolean => protected_pack || !open.has(keyOf(kind, id));
-  if (ctx.protected_channel) return { ok: true, view: { pack: current, protected_pack, isProtected } };
+  if (ctx.protected_channel) return { ok: true, view: { title, pack: current, protected_pack, isProtected } };
   const shown: ExpertPack = {
     ...current,
     sources: current.sources.filter((s) => !isProtected("source", s.source_id)),
@@ -175,7 +176,7 @@ export function viewOfPack(pack: ExpertPack, ctx: ContentContext): ViewResult {
     checklists: current.checklists.filter((c) => !isProtected("checklist", c.checklist_id)),
     known_unknowns: current.known_unknowns.filter((k) => !isProtected("known_unknown", k.unknown_id))
   };
-  return { ok: true, view: { pack: shown, protected_pack, isProtected } };
+  return { ok: true, view: { title, pack: shown, protected_pack, isProtected } };
 }
 
 export function countsOfView(view: PackView): SectionCounts {

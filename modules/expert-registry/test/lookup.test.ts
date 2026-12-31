@@ -135,6 +135,26 @@ describe("lese innhold", () => {
     expect(await read("newest-pack", { version_id: refs.get("newest-v1")!.version_id })).toEqual({ ok: false, refused: "version_not_current" });
   });
 
+  it("en tilbakekalling mellom katalog og lasting stoppes av lastingen selv (forsvar mot kappløp)", async () => {
+    const ref = await publish("race", pack("race-pack"));
+    let connects = 0;
+    // 1. tilkobling = katalogen, 2. = lastingen: tilbakekall akkurat mellom dem
+    const racing = {
+      connect: async () => {
+        connects += 1;
+        if (connects === 2) {
+          const recallId = await asApp(h.db, T_A, (c) => insertRecall(c, ref));
+          await asApp(h.db, T_A, (c) => insertRecalled(c, ref, recallId));
+        }
+        return h.db.appPool.connect();
+      }
+    } as unknown as LookupDeps["pool"];
+    const rec = recorder({ pool: racing });
+    expect(await readExpertPack(rec.deps, caller(), { expert_id: "race-pack", section: "claims" })).toEqual({ ok: false, refused: "recalled" });
+    expect(connects).toBe(2);
+    expect(rec.uses).toEqual([]);
+  });
+
   it("kun den nyeste publiserte versjonen kan leses", async () => {
     expect(await read("sup-pack", { version_id: refs.get("sup-v1")!.version_id })).toEqual({ ok: false, refused: "version_not_current" });
     const newest = await read("sup-pack", { version_id: refs.get("sup-v2")!.version_id });
