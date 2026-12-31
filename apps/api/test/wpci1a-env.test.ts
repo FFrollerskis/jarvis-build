@@ -7,7 +7,7 @@ import type { ToolDefinition } from "@jarvis/tool-gateway";
 // @ts-expect-error - ren .mjs uten typer (genererer compose-blokkene)
 import { SERVICE_ENV } from "../../../infra/local/service-env.mjs";
 import {
-  createExperienceLedger, createExperienceLoop, createExperiencePorts, parseExperienceFlag, signalFactsOf, startExperienceLedger, taskFactsOf, toolFactsOf,
+  createExperienceLedger, createExperienceLoop, createExperiencePorts, experienceRetentionWindows, parseExperienceFlag, signalFactsOf, startExperienceLedger, taskFactsOf, toolFactsOf,
   EXPERIENCE_DRAIN_DEADLINE_MS, EXPERIENCE_FLAG, EXPERIENCE_PROJECTOR_INTERVAL_MS, EXPERIENCE_RETENTION_INTERVAL_MS, type ExperienceLedgerDeps
 } from "../src/experience-ledger-wiring.ts";
 
@@ -177,6 +177,15 @@ describe("nødbremsen: prosjektoren hoppes over når bremsen er på eller ulesba
     const result = await run({ isActiveDurable: async () => false });
     expect(result.afterProjector).toBeGreaterThan(0);
     expect(result.lines.map((l) => l["msg"])).toContain("ci_experience_projection_failed");
+  });
+});
+
+describe("oppbevaringsvinduene", () => {
+  it("situasjonsloggens konfigurerte vindu kan bare gjøre registerets vindu kortere enn kildens eget (jobben og kommandolinjen bruker samme funksjon)", () => {
+    const source = experienceRetentionWindows({}).situation_signal_log;
+    expect(source).toBe(30);
+    expect(experienceRetentionWindows({ JARVIS_SITUATION_LOG_RETENTION_DAYS: "10" }).situation_signal_log).toBe(10);
+    expect(experienceRetentionWindows({ JARVIS_SITUATION_LOG_RETENTION_DAYS: "90" }).situation_signal_log).toBe(source);
   });
 });
 
