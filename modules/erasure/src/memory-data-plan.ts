@@ -33,6 +33,8 @@ export const ERASURE_DERIVED_TABLES: ReadonlySet<string> = new Set([
   "expert_claims", "expert_sources",
   // WP-JX3a (migrasjon 220): historikk, kildelenker og idempotensnøkler hører til en `commitment_items`-rad og slettes sammen med den.
   "commitment_events", "commitment_source_links", "commitment_command_keys",
+  // WP-JX5a (migrasjon 223): samtalehistorikken hører til en `telephony_call_sessions`-rad og slettes sammen med den.
+  "telephony_call_session_events",
   // WP-DX3a (migrasjon 251): diagnoseindeksen er en projeksjon av hendelsene (avtrykk, treff, kanter) og slettes sammen med dem.
   "fault_fingerprints", "incident_fingerprint_matches", "incident_edges",
   // WP-CI1a (migrasjon 255): erfaringsregisteret er en projeksjon av kildene (referanser og lukkede trekk) og slettes sammen med dem.
@@ -193,9 +195,10 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
       "marketing_experiment_variants", "marketing_experiments", "marketing_spend_events", "neonomics_webhook_events", "operations_runbooks", "operations_task_events",
       "operations_tasks", "operations_vendors", "payment_intent_events", "payment_intents", "product_item_events", "product_items", "product_usage_accounts",
       "product_usage_events", "provider_cards", "situation_rule_tuning", "situations", "stripe_refunds", "stripe_webhook_events",
-      "support_ticket_events", "support_tickets", "vipps_captures", "vipps_refunds", "vipps_webhook_events", "vision_retention_policies", "wallester_webhook_events"
+      "support_ticket_events", "support_tickets", "telephony_call_session_events", "telephony_call_sessions", "telephony_numbers", "vipps_captures", "vipps_refunds", "vipps_webhook_events",
+      "vision_retention_policies", "wallester_webhook_events"
     ],
-    reason_no: "Virksomhetens og tenantens delte data og konfigurasjon (økonomi, betalinger, kontrakter, support, vekst, drift, produkt, kommunikasjon, samtalegraf, samtykker, hendelser med diagnoseindeksen over dem, situasjoner, retensjonsvalg, leverandørhendelser og radarfunn fra offentlige kilder) er ikke personens minne. Noen rader bærer en person-id som ansvarlig eller aktør, og innholdet kan omtale personen; alt beholdes. Ekspertpakker som ikke er personens private, beholdes også. Bruk minneområde- eller tenant-omfanget for å fjerne dette.",
+    reason_no: "Virksomhetens og tenantens delte data og konfigurasjon (økonomi, betalinger, kontrakter, support, vekst, drift, produkt, kommunikasjon, telefoni, samtalegraf, samtykker, hendelser med diagnoseindeksen over dem, situasjoner, retensjonsvalg, leverandørhendelser og radarfunn fra offentlige kilder) er ikke personens minne. Noen rader bærer en person-id som ansvarlig eller aktør, og innholdet kan omtale personen; alt beholdes. Ekspertpakker som ikke er personens private, beholdes også. Bruk minneområde- eller tenant-omfanget for å fjerne dette.",
     doc: "docs/DATA_ERASURE.md §3", scopes: ["person"]
   },
   {

@@ -275,7 +275,7 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
     // Antall REFERANSER til setInterval per fil (kall, alias og typeof). worker-registry-wiring har 3 kall + 2 typereferanser.
     const EXPECTED_INTERVALS: Record<string, number> = {
       "apps/api/src/main.ts": 4, "apps/api/src/follow-up-push.ts": 1, "apps/api/src/heartbeat-sender.ts": 1, "apps/api/src/claude-budget-surfaces.ts": 1, "apps/api/src/recovery-wiring.ts": 1,
-      "apps/api/src/comms-wiring.ts": 1, "apps/api/src/mc-security-events.ts": 1, "apps/api/src/incident-producers.ts": 1, "apps/api/src/worker-registry-wiring.ts": 5, "apps/api/src/diagnostic-index-wiring.ts": 1,
+      "apps/api/src/comms-wiring.ts": 1, "apps/api/src/mc-security-events.ts": 1, "apps/api/src/incident-producers.ts": 1, "apps/api/src/worker-registry-wiring.ts": 5, "apps/api/src/telephony-wiring.ts": 1, "apps/api/src/diagnostic-index-wiring.ts": 1,
       // WP-CI1a: ÉN referanse i den felles løkkefabrikken for BEGGE jobbene (`experience-ledger-projector`, `experience-ledger-retention`)
       "apps/api/src/experience-ledger-wiring.ts": 1
     };
@@ -326,7 +326,9 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
       // ikke jobber: en dato-hjelper, et varselsfelt og en CLI-rotasjon
       "apps/api/src/personal-family-readers.ts": ["startOfLocalDayMs"], "apps/api/src/recovery-routes.ts": ["startNotification"], "apps/api/src/vault-refs-cli.ts": ["startRotation"],
       "apps/api/src/recovery-wiring.ts": ["startRecovery"], "apps/api/src/vault-v2-wiring.ts": ["startVaultV2"], "apps/api/src/vision-runtime.ts": ["startVisionPoller"],
-      "apps/api/src/watchdog-heartbeat.ts": ["startWatchdogHeartbeat"], "apps/api/src/worker-registry-wiring.ts": ["startWorkerRegistry"]
+      "apps/api/src/watchdog-heartbeat.ts": ["startWatchdogHeartbeat"], "apps/api/src/worker-registry-wiring.ts": ["startWorkerRegistry"],
+      // WP-JX5a: telefonisveipet (utløp, gjenoppretting, oppbevaring; aldri oppringing) - jobben `telephony-sweep` står i registeret.
+      "apps/api/src/telephony-wiring.ts": ["startSweeps"]
     };
     const found: Record<string, string[]> = {};
     for (const rel of apiSources()) {

@@ -245,7 +245,7 @@ En uavhengig dokumentasjonskontroll leste de offisielle sidene DIREKTE 2026-12-1
 
 ## 8. Alle tidligere utsatte handlinger: før, etter og bevis
 
-Tabellen dekker ALLE 66 handlinger som sto `deferred` på main, pluss de nye `drive.untrash` og `eval_lab.set_budget` (WP-EV4) (68 rader; ordren til AUTH2b oppga 67, se telleavviket øverst) og de tre autonomi-handlingene fra WP-AUTONOMY1 (71 rader). Bevis: `fil:linje` relativt til `modules/` (adapteren og manifestlinjen i `class-c-coverage.ts`; vaktet av drift-testen), og testfilene med forkortelsene: **U** `apps/api/test/wpauth2b-class-c-adapters-unit.test.ts` · **F** `apps/api/test/wpauth2b-class-c-flow.test.ts` (hele `ToolGateway.execute()` mot embedded Postgres) · **FG** `apps/api/test/wpauth2b-class-c-flow-growth.test.ts` · **T** `modules/tool-gateway/test/wpauth2b-class-c-adapters.test.ts` · **TA** `modules/tool-gateway/test/wpauth2a-class-c-adapters.test.ts` · **C** `modules/comms/test/wpauth2b-class-c-adapter.test.ts` · **GA** `modules/growth/test/wpauth2a-class-c-adapter.test.ts` · **AG** `apps/api/test/wpauth2b-internal-audit-guard.test.ts` · **K** `apps/api/test/wpauth2a-class-c-coverage.test.ts` (K6-vakten). Etter-kolonnen er manifestets status og kategori. En `deferred` har alltid en målt årsak i manifestet og i denne tabellen; `NOT VERIFIED` betyr ikke lest mot offisiell dokumentasjon.
+Tabellen dekker ALLE 66 handlinger som sto `deferred` på main, pluss de nye `drive.untrash` og `eval_lab.set_budget` (WP-EV4) (68 rader; ordren til AUTH2b oppga 67, se telleavviket øverst), de tre autonomi-handlingene fra WP-AUTONOMY1 (71 rader) og de to telefonihandlingene fra WP-JX5a (73 rader). Bevis: `fil:linje` relativt til `modules/` (adapteren og manifestlinjen i `class-c-coverage.ts`; vaktet av drift-testen), og testfilene med forkortelsene: **U** `apps/api/test/wpauth2b-class-c-adapters-unit.test.ts` · **F** `apps/api/test/wpauth2b-class-c-flow.test.ts` (hele `ToolGateway.execute()` mot embedded Postgres) · **FG** `apps/api/test/wpauth2b-class-c-flow-growth.test.ts` · **T** `modules/tool-gateway/test/wpauth2b-class-c-adapters.test.ts` · **TA** `modules/tool-gateway/test/wpauth2a-class-c-adapters.test.ts` · **C** `modules/comms/test/wpauth2b-class-c-adapter.test.ts` · **GA** `modules/growth/test/wpauth2a-class-c-adapter.test.ts` · **AG** `apps/api/test/wpauth2b-internal-audit-guard.test.ts` · **K** `apps/api/test/wpauth2a-class-c-coverage.test.ts` (K6-vakten). Etter-kolonnen er manifestets status og kategori. En `deferred` har alltid en målt årsak i manifestet og i denne tabellen; `NOT VERIFIED` betyr ikke lest mot offisiell dokumentasjon.
 
 | Handling | Kategori før | Etter | Bevis og årsak |
 |---|---|---|---|
@@ -312,6 +312,8 @@ Tabellen dekker ALLE 66 handlinger som sto `deferred` på main, pluss de nye `dr
 | `situations.subscribe` | `internal_registration` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:136`; AG |
 | `slack.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:139`; K; lesing krever historikk-scopes (nytt eier-samtykke) |
 | `support.reply` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:140`; K; dekkes av klasse D-kjeden for nøstet `email.send` |
+| `telephony.configure_number` | `ny handling` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:153`; K, AG; nummerraden skrives uten revisjon i samme transaksjon (målt); adapter via `list_numbers` mulig |
+| `telephony.enqueue_call` | `ny handling` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:154`; K, AG; sesjon og hendelse skrives uten `writeAudit` (målt); adapter via `get_call` mulig |
 | `telnyx.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:141`; K; ingen lesing av levert melding; Telnyx NOT VERIFIED |
 | `twilio.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:142`; K; lesing finnes, men status er asynkron (akseptert, ikke levert) |
 | `vercel.promote_deployment` | `effect_not_observable` | `deferred` / `effect_not_observable` | `tool-gateway/src/class-c-coverage.ts:143`; K; uobserverbar produksjonspeker (`readySubstate` ikke normalisert), asynkron |
@@ -319,7 +321,7 @@ Tabellen dekker ALLE 66 handlinger som sto `deferred` på main, pluss de nye `dr
 | `vercel.upsert_env` | `effect_not_observable` | `covered` | `tool-gateway/src/class-c-adapter-vercel.ts:154`, `tool-gateway/src/class-c-coverage.ts:145`; T, U, K |
 | `whatsapp.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:146`; K; status kun via webhooks; GET NOT VERIFIED |
 | `drive.untrash` | `ny handling` | `covered` | `tool-gateway/src/class-c-adapter-drive.ts:316`, `tool-gateway/src/class-c-coverage.ts:149`; T, U, K |
-| `eval_lab.set_budget` | `ny handling` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:153`; AG |
+| `eval_lab.set_budget` | `ny handling` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:156`; AG |
 
 ## 9. Flagg, utrulling og rollback
 

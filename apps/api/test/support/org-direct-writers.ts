@@ -45,6 +45,9 @@ export const ORG_DIRECT_WRITERS: readonly OrgWriterEntry[] = [
   webhook("/webhooks/wallester", "ingestWallesterWebhookEvent(", "modules/finance/src/card-service.ts", "assertOrgDirectWrite(tenantId, \"wallester_webhook\")"),
   webhook("/webhooks/product-usage", "productUsage.service.ingestWebhook(", "modules/business/src/product-usage-service.ts", "assertOrgDirectWrite(tenantId, \"product_usage_webhook\")"),
   comms("slack"), comms("meta"), comms("twilio"), comms("telnyx"),
+  // WP-JX5a: leverandørsignert telefonihendelse; porten sitter i tjenesten etter at det ringte nummeret har avgjort tenant.
+  webhook("/webhooks/telephony/events", "telephony.webhook.handle(", "modules/telephony/src/inbound.ts", "assertOrgDirectWrite(tenant, \"telephony_webhook\")"),
+  viaGateway("/telephony/action", "executeTelephonyOwnerAction(", "modules/telephony/src/owner-actions.ts"),
   post("/chat", "port", { inRoute: "conversation", file: "modules/core/src/services/message-store.ts", needle: "assertOrgDirectWrite(identity.tenant_id, \"chat_message\")" }),
   post("/tasks/submit", "port", { inRoute: "orgWriteGate(", file: SERVER, needle: "orgWriteGate(authed.identity.tenant_id)" }),
   post("/incidents/repair", "port", { inRoute: "orgWriteGate(", file: SERVER, needle: "orgWriteGate(authed.identity.tenant_id)" }),

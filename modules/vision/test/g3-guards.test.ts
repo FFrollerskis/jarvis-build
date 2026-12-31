@@ -226,11 +226,17 @@ const migrations = (): Array<{ name: string; sql: string }> =>
 /* ----------------------------------- 1. no_biometric ----------------------------------- */
 
 describe("no_biometric: ingen kolonne/tabell/modelloppgave for ansiktsgjenkjenning eller biometrisk identitet", () => {
-  // Kjente, GRANSKEDE treff i streng-literaler: forbuds-/avvisningslister (ordene finnes der for å FORBY dem).
+  // Kjente, GRANSKEDE treff i streng-literaler: forbuds-/avvisningslister (ordene finnes der for å FORBY dem) og nødregelens skadeord (eksakt sjekket under).
   const LITERAL_ALLOWLIST: Readonly<Record<string, string>> = {
     "modules/vision/src/classifier.ts": "systemprompten FORBYR å identifisere/gjenkjenne personer og lister «faces»; PERSON_WORDS er listen over ord som FJERNES fra modellens etiketter",
-    "modules/business/src/scoring-rules.ts": "liste over SENSITIVE nøkkelord («biometric») som business-scoring ikke skal bruke"
+    "modules/business/src/scoring-rules.ts": "liste over SENSITIVE nøkkelord («biometric») som business-scoring ikke skal bruke",
+    "modules/telephony/src/emergency.ts": "nødregelens ordliste: kroppsdelen «ansiktet» (skade) og «blå i ansiktet» (kvelning) for å gjenkjenne akutt hjelpebehov i tekst; ikke ansiktsgjenkjenning (eksakt sjekket under)"
   };
+
+  it("nødregelens ordliste: kun de to skadeuttrykkene med «ansiktet», ingen andre biometri-ord", () => {
+    const literals = scanLiterals(readFileSync(join(ROOT, "modules/telephony/src/emergency.ts"), "utf8")).map((literal) => literal.slice(1, -1));
+    expect(literals).toEqual(["ansiktet", "blå i ansiktet"]);
+  });
 
   it("repo-bred: ingen identifikator (funksjon/variabel/type/felt) i produksjonskode har et biometri-/ansiktsdelord", () => {
     const offenders: string[] = [];
@@ -250,7 +256,7 @@ describe("no_biometric: ingen kolonne/tabell/modelloppgave for ansiktsgjenkjenni
     expect(offenders).toEqual([]);
   });
 
-  it("streng-literaler: kun de to granskede forbudslistene nevner ordene, og allowlisten er ikke foreldet", () => {
+  it("streng-literaler: kun de granskede listene nevner ordene, og allowlisten er ikke foreldet", () => {
     const flagged = new Set<string>();
     for (const file of productionSources()) if (scanLiterals(readFileSync(file, "utf8")).length > 0) flagged.add(rel(file));
     expect([...flagged].sort()).toEqual(Object.keys(LITERAL_ALLOWLIST).sort());

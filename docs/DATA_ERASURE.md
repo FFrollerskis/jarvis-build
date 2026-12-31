@@ -32,6 +32,7 @@ Kartlagt ved lesing av faktisk skjema (`modules/core/src/db/migrations/*.sql`), 
 | `commitments.content` | Forpliktelsestekst |
 | `commitment_items.title` | Tittel i forpliktelsesmotoren (WP-JX3a, migrasjon 220): kort fritekst. Hendelser, kildelenker og idempotensnøkler har ingen fritekst |
 | `deadlines.title` | Fristtittel |
+| `telephony_call_sessions.remote_e164`, `.script`, `.purpose_basis_note` | Telefonikjernen (WP-JX5a, migrasjon 223): motpartens nummer og manuset finnes KUN mens sesjonen er åpen (nullstilles når den avsluttes); tenant-bundet hash og maskert hint beholdes til oppbevaringsfristen. Eierens egne numre: `telephony_numbers.e164`/`transfer_e164`. Ingen samtaletekst lagres |
 | `knowledge_documents.title`, `knowledge_documents.content` | Ingestert dokumentinnhold (UA-2 P0) |
 | `artifacts.content` | Jobb-genererte artefakter (tekst/kode/filinnhold) |
 | `expert_versions.canonical_json` | Kuratert ekspertpakke (WP-EX0b, migrasjon 190): kunnskap som kan være selskapsintern, og private pakker (`experts.owner_person_id`). Rå kildetekst lagres aldri her (kun sjekksum og karantene-referanse) |
@@ -55,6 +56,7 @@ Se D-358 i DECISIONS_AND_ASSUMPTIONS.md.
 | `entities`, `relations`, `memory_item_entities` | Utledet minnegraf, space-skopet |
 | `memory_versions` | Historiske snapshots av en `memory_item` |
 | `commitment_events`, `commitment_source_links`, `commitment_command_keys` | Historikk, kildelenker og huskede svar per idempotensnøkkel for en `commitment_items`-rad; slettes sammen med den |
+| `telephony_call_session_events` | Append-only samtalehistorikk (tilstander, koder og id-er) for en `telephony_call_sessions`-rad; slettes sammen med den |
 | `expert_claims`, `expert_sources` | Projeksjoner av en ekspertversjons kanoniske tekst (`expert_versions`); slettes sammen med versjonen |
 | `expert_evals`, `expert_recall_events`, `expert_usage_events`, `expert_version_transitions` | Bevis- og loggrader knyttet til ekspertversjonen (eval-dossier, tilbakekalling, bruk, hash-kjedet overgangslogg). Slettes som HELE kjeder: én eksperts kjede ligger helt i ett minnerom, så en sletting etterlater aldri en kjede med hull |
 
@@ -130,7 +132,7 @@ håndhevelse som resten av systemet (Q-21), ALDRI en superbruker/BYPASSRLS-tilko
 |---|---|
 | `knowledge_document` | Én `knowledge_documents`-rad + tilhørende `knowledge_embeddings`-rad |
 | `knowledge_source` | Alle `knowledge_documents`/`knowledge_embeddings` for én (tenant, source_type, source_instance_id) |
-| `memory_space` | Alt minneinnhold (`memory_items`+avledet) OG alle knowledge-dokumenter i det spacet (samme tenant) OG domenedataene i spacet, deriblant CRM-kjernen (WP-SECFIX33) OG alle ekspertregister-tabeller (WP-EX0b: `experts` med versjoner, projeksjoner, eval-, tilbakekallings-, bruks- og overgangsrader) i spacet, og forpliktelsesmotorens fire tabeller (WP-JX3a). Samtaler (`messages`/`sessions`) har ikke noe område og beholdes; planen sier det (`conversation_history`) |
+| `memory_space` | Alt minneinnhold (`memory_items`+avledet) OG alle knowledge-dokumenter i det spacet (samme tenant) OG domenedataene i spacet, deriblant CRM-kjernen (WP-SECFIX33) OG alle ekspertregister-tabeller (WP-EX0b: `experts` med versjoner, projeksjoner, eval-, tilbakekallings-, bruks- og overgangsrader) i spacet, og forpliktelsesmotorens fire tabeller (WP-JX3a) og telefonikjernens tre tabeller (WP-JX5a: numre, samtalesesjoner og historikk). Samtaler (`messages`/`sessions`) har ikke noe område og beholdes; planen sier det (`conversation_history`) |
 | `conversation` | `messages` + `sessions`-raden for én session |
 | `person` | Alt gjenfinnbart om personen i alle spaces: `memory_items` med versjoner, lenker, koblinger og vektorer; episoder; sammendrag og profiler som bygger på personens minner; entiteter og relasjoner ingen andres minner bruker; beslutninger og forpliktelser med kilde i personens samtaler eller minner; conversations (sessions+messages); innholdet i personens oppgaver (raden står) og deres artefakter; innholdet i bekreftelseskort og selvendringsforespørsler; personens egne mål, beslutninger, risikoer og scenarier utenfor virksomhetsrommene (`business`/`project`); det personen la til eller opprettet i familiesirkelen; personkoblede domenedata; personens PRIVATE ekspertpakker (`experts.owner_person_id`, hele kjeder); personens egne forpliktelser utenfor virksomhetsrommene (`commitment_items.owner_person_id`, med historikk, lenker og idempotensnøkler); virksomhetens (`business`/`project`) beholdes |
 | `tenant` | Union av alt over for hele tenanten + `artifacts` (se residual-notat §2) |
@@ -203,6 +205,9 @@ Transaksjonell, FK-trygg rekkefølge per scope (barn før foreldre):
 - **forpliktelsesmotoren** (WP-JX3a, del av `memory_space`/`person`/`tenant`): `commitment_source_links` → `commitment_command_keys` →
   `commitment_events` → `commitment_items`. `DELETE` er kun tillatt i slettetransaksjonen (trigger, samme GUC som over), også for `jarvis_app`. Kildene lenkene
   peker på slettes av sine egne regler, ikke herfra. Rom uten `memory_spaces`-rad er dekket som for alle andre tabeller (se §3).
+
+- **telefonikjernen** (WP-JX5a, del av `memory_space`/`tenant`): `telephony_call_session_events` → `telephony_call_sessions` → `telephony_numbers`. `DELETE` er kun tillatt i slettetransaksjonen (trigger, samme GUC), eller for
+  UTLØPTE sesjoner i oppbevaringsryddingen; et nummer slettes bare av en sletting. `person`-omfanget beholder radene som tenantens delte journal (som kommunikasjonsjournalen).
 
 Feiler ett steg: HELE transaksjonen rulles tilbake (ingen delvis sletting), request markeres `failed`
 med en TRYGG (ikke-payload) feilmelding, og resultatet rapporteres ALDRI som `COMPLETE`.

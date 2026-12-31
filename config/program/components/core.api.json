@@ -136,6 +136,11 @@
       "max": "0.x"
     },
     {
+      "component_id": "jx.telephony",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "ua.agreements",
       "min": "0.1.0",
       "max": "0.x"

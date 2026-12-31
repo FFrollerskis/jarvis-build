@@ -71,21 +71,21 @@
       "id": "JX5-04",
       "label_no": "Innkommende ruting, innringer-konfidens, tenantvalg, overløp, overføring og tilbakeringing",
       "plan_ref": "JX-5",
-      "status": "PARTIAL",
-      "owner_component": "jx.crm-calls",
+      "status": "BUILT_DORMANT",
+      "owner_component": "jx.telephony",
       "owner_gap": null,
       "evidence": [
-        "modules/conversation-graph/src/service.ts",
-        "docs/runbooks/WPG1_COMMS.md",
-        "modules/conversation-graph/test/wpg1-channels.test.ts"
+        "modules/telephony/src/inbound.ts",
+        "apps/api/src/telephony-wiring.ts",
+        "modules/telephony/test/wpjx5a-inbound-db.test.ts",
+        "apps/api/test/wpjx5a-flow.test.ts",
+        "docs/runbooks/WPJX5A_TELEPHONY.md"
       ],
-      "absence_terms": [
-        "call_session"
-      ],
+      "absence_terms": [],
       "wp": "WP-JX5a",
       "gates": [],
       "flags": [
-        "JARVIS_CALLS_INBOUND"
+        "JARVIS_TELEPHONY"
       ],
       "external_steps": [],
       "pc_refs": []
@@ -94,24 +94,22 @@
       "id": "JX5-05",
       "label_no": "Utgående kø med mottaker, autoritet, formål, rate og reservasjonskontroll",
       "plan_ref": "JX-5, D-JX-06",
-      "status": "PARTIAL",
-      "owner_component": "ua.comms",
+      "status": "BUILT_DORMANT",
+      "owner_component": "jx.telephony",
       "owner_gap": null,
       "evidence": [
+        "modules/telephony/src/outbound.ts",
         "modules/comms/src/funnel.ts",
         "modules/comms/src/channels.ts",
-        "modules/comms/src/transport.ts",
-        "docs/runbooks/WPG1_COMMS.md",
-        "modules/comms/test/funnel-db.test.ts",
-        "modules/comms/test/calls-reads-gateway.test.ts"
+        "modules/telephony/test/wpjx5a-outbound-db.test.ts",
+        "apps/api/test/wpjx5a-flow.test.ts",
+        "docs/runbooks/WPJX5A_TELEPHONY.md"
       ],
-      "absence_terms": [
-        "outbound_call_queue"
-      ],
+      "absence_terms": [],
       "wp": "WP-JX5a",
       "gates": [],
       "flags": [
-        "JARVIS_CALLS_QUEUE"
+        "JARVIS_TELEPHONY"
       ],
       "external_steps": [
         "reservasjonsregister og samtykkeregister er eksterne (JARVIS-084)"
@@ -149,8 +147,11 @@
       "owner_gap": null,
       "evidence": [
         "modules/comms/src/adapters.ts",
+        "modules/telephony/src/outbound.ts",
+        "modules/telephony/src/config.ts",
         "docs/UA7_COMMUNICATIONS_DPIA.md",
-        "modules/comms/test/adapters.test.ts"
+        "modules/comms/test/adapters.test.ts",
+        "modules/telephony/test/wpjx5a-outbound-db.test.ts"
       ],
       "absence_terms": [
         "call_policy"
@@ -169,13 +170,17 @@
       "id": "JX5-08",
       "label_no": "Nød- og helsesamtaler går deterministisk til menneske eller offentlig kanal",
       "plan_ref": "JX-5",
-      "status": "NOT_BUILT",
-      "owner_component": "jx.crm-calls",
+      "status": "BUILT_DORMANT",
+      "owner_component": "jx.telephony",
       "owner_gap": null,
-      "evidence": [],
-      "absence_terms": [
-        "emergency_call"
+      "evidence": [
+        "modules/telephony/src/emergency.ts",
+        "modules/telephony/src/inbound.ts",
+        "modules/telephony/test/wpjx5a-emergency.test.ts",
+        "modules/telephony/test/wpjx5a-inbound-db.test.ts",
+        "docs/runbooks/WPJX5A_TELEPHONY.md"
       ],
+      "absence_terms": [],
       "wp": "WP-JX5a",
       "gates": [],
       "flags": [],
@@ -186,16 +191,17 @@
       "id": "JX5-09",
       "label_no": "Samtaleobjekt med åttetrinns livssyklus fra innkommende ringing til gjenoppretting",
       "plan_ref": "JX-5",
-      "status": "NOT_BUILT",
-      "owner_component": "jx.crm-calls",
+      "status": "PARTIAL",
+      "owner_component": "jx.telephony",
       "owner_gap": null,
       "evidence": [
-        "modules/core/src/db/migrations/142_comms_journal_integrity.sql"
+        "modules/telephony/src/machine.ts",
+        "modules/telephony/src/sweep.ts",
+        "modules/core/src/db/migrations/223_telephony_call_sessions.sql",
+        "modules/telephony/test/wpjx5a-machine.test.ts",
+        "modules/telephony/test/wpjx5a-schema-db.test.ts"
       ],
-      "absence_terms": [
-        "call_session",
-        "call_session_events"
-      ],
+      "absence_terms": [],
       "wp": "WP-JX5a",
       "gates": [],
       "flags": [],
@@ -275,7 +281,10 @@
         "apps/voice-gateway/src/failover.ts",
         "apps/voice-gateway/src/deadline.ts",
         "apps/voice-gateway/src/session.ts",
-        "apps/voice-gateway/test/wpv2-k4-failover.test.ts"
+        "modules/telephony/src/sweep.ts",
+        "docs/runbooks/WPJX5A_TELEPHONY.md",
+        "apps/voice-gateway/test/wpv2-k4-failover.test.ts",
+        "modules/telephony/test/wpjx5a-outbound-db.test.ts"
       ],
       "absence_terms": [
         "call_transfer"
@@ -295,7 +304,9 @@
       "owner_gap": null,
       "evidence": [
         "modules/conversation-graph/src/service.ts",
-        "modules/conversation-graph/test/service.test.ts"
+        "modules/telephony/src/admin.ts",
+        "modules/conversation-graph/test/service.test.ts",
+        "modules/telephony/test/wpjx5a-admin-db.test.ts"
       ],
       "absence_terms": [
         "call_transcript"
@@ -310,14 +321,16 @@
       "id": "JX5-15",
       "label_no": "Ingen utgående samtale til feil tenant, nummer eller mottaker; markedsføring stoppes",
       "plan_ref": "JX-5, D-JX-06",
-      "status": "PARTIAL",
-      "owner_component": "ua.comms",
+      "status": "BUILT_DORMANT",
+      "owner_component": "jx.telephony",
       "owner_gap": null,
       "evidence": [
+        "modules/telephony/src/outbound.ts",
         "modules/comms/src/channels.ts",
         "modules/comms/src/funnel.ts",
-        "modules/comms/test/funnel-db.test.ts",
-        "modules/comms/test/outbound-integrity.test.ts"
+        "modules/telephony/test/wpjx5a-outbound-db.test.ts",
+        "apps/api/test/wpjx5a-flow.test.ts",
+        "modules/comms/test/funnel-db.test.ts"
       ],
       "absence_terms": [],
       "wp": "WP-JX5a",

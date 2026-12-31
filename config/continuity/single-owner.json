@@ -24,7 +24,8 @@
     "jx.crm-calls": ["ua.business", "ua.comms"],
     "jx.impact-ledger": ["ev.outcome-ledger", "ua.executive"],
     "jx.knowledge-gap-workspace": ["ua.knowledge"],
-    "jx.resilience": ["core.tasks", "core.watchdog"]
+    "jx.resilience": ["core.tasks", "core.watchdog"],
+    "jx.telephony": ["ua.comms", "ua.conversation-graph"]
   },
   "global_table_regex": "(^|_)(authorit(y|ies)|polic(y|ies)|tenants?|credentials?|connections?|memor(y|ies)|voices?|dashboards?|self_?models?|goals?|capabilit(y|ies))_?(registr(y|ies)|stores?|engines?)($|_)",
   "jx_shape": { "forbidden_kinds": ["app", "service"], "forbid_compose_services": true, "action_class_needs_activation_gates": ["B", "C", "D"] },

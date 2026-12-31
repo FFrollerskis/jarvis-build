@@ -90,11 +90,6 @@
       "reserved_migrations": []
     },
     {
-      "wp": "WP-JX5a",
-      "note": "Planlagt: samtaleobjekt, utgående kø og regler per tenant bak en leverandørport med falsk leverandør. Ingen leverandør velges. Migrasjonsnummer (220-249) tildeles av lead.",
-      "reserved_migrations": []
-    },
-    {
       "wp": "WP-JX5b",
       "note": "Planlagt: telefoniadapter bak Voice Gateway, etter WP-V2. Ingen migrasjon.",
       "reserved_migrations": []
@@ -107,6 +102,7 @@
   ],
   "notes": [
     "WP-JX4a: verktøyene under ops/crm er bygget og kjøres for hånd; ingen kjøretidskode, rute, flagg, migrasjon eller DB. CRM-mappen er ikke levert, så inventar og rapport over den er BLOCKED_EXTERNAL og alt er NOT VERIFIED til eieren har kjørt dem (se runbook).",
-    "PC-5: opptak og transkripsjon av tredjepart forblir AV til §5-porten i personvernvurderingen (UA7-DPIA) er passert; transkript bygges som dormant referanse, ikke som aktivert funksjon."
+    "PC-5: opptak og transkripsjon av tredjepart forblir AV til §5-porten i personvernvurderingen (UA7-DPIA) er passert; transkript bygges som dormant referanse, ikke som aktivert funksjon.",
+    "WP-JX5a (samtaleobjekt, utgående kø, nødregel og leverandørport med falsk leverandør) er bygget i komponenten jx.telephony (DORMANT); CRM-utfall og samtalefullføring (CRMOutcome, CallCompleted) er fortsatt planlagt her."
   ]
 }

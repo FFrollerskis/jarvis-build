@@ -11,7 +11,7 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  */
 const PINNED = {
   waivedSides: 50,
-  digest: "058357c67d0888ce5007134ccc52bfea0cae4959c40a1c1e19ebae3aa1cb8ba3"
+  digest: "3978738d6462e4b52b00ea42f3b9e7f7ec3a942a4b6cb3e2f6f9c15874e90461"
 };
 
 const register = readConfig<EventRegister>("event-waivers.json");

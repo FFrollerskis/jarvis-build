@@ -14,7 +14,7 @@ import type { OrgWriteGate, OrgWriteGateResult } from "./org-lifecycle.ts";
  * Inventaret over direkte skrivere (med og uten port) og ratchet-vakten: `apps/api/test/wpmc9d-direct-writers.test.ts`.
  */
 export const ORG_DIRECT_WRITE_SOURCES = [
-  "stripe_webhook", "vipps_webhook", "neonomics_webhook", "wallester_webhook", "product_usage_webhook", "comms_webhook", "chat_message", "memory"
+  "stripe_webhook", "vipps_webhook", "neonomics_webhook", "wallester_webhook", "product_usage_webhook", "comms_webhook", "telephony_webhook", "chat_message", "memory"
 ] as const;
 export type OrgDirectWriteSource = (typeof ORG_DIRECT_WRITE_SOURCES)[number];
 

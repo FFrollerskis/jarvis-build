@@ -10,7 +10,7 @@
       "types": ["CommitmentClosed", "ReminderMissed"] },
     { "id": "capability-producer", "side": "producer", "reason": "Evneregisteret er ikke koblet til tjeneste eller gateway, så tilstandsendringer sendes aldri i drift.", "owner_wp": "WP-EV18b", "expires": "2027-06-30",
       "types": ["CapabilityStateChanged"] },
-    { "id": "call-producers", "side": "producer", "reason": "Samtaleobjektet og telefonien er ikke bygget ennå; ingen produsent finnes.", "owner_wp": "WP-JX5a", "expires": "2027-06-30",
+    { "id": "call-producers", "side": "producer", "reason": "Samtaleobjektet er bygget mot falsk leverandør (WP-JX5a), men sender verken CallCompleted eller CRMOutcome; samtalefullføringen bak Voice Gateway må produsere dem.", "owner_wp": "WP-JX5b", "expires": "2027-06-30",
       "types": ["CRMOutcome", "CallCompleted"] },
     { "id": "knowledge-needed-producer", "side": "producer", "reason": "Læringslagets produsent av kunnskapsbehov er ikke bygget ennå.", "owner_wp": "WP-CI2", "expires": "2027-06-30",
       "types": ["KnowledgeNeeded"] },
