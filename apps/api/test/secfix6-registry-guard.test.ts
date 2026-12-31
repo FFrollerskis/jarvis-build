@@ -132,6 +132,9 @@ const AUTHORIZER_GATED: readonly string[] = [
   "executive.get_privacy_center", "executive.get_security_center", "executive.get_evolution_center", "executive.get_infra_status", "executive.cancel_task", "executive.run_golden_suite"
 ];
 
+/** WP-AUTONOMY1: executive-KONTROLLER (klasse C, step-up, egen autorisator) som i tillegg bærer `owner_only` - strengere enn de øvrige kontrollene, som avgjøres av mandatet. */
+const EXECUTIVE_OWNER_ONLY_CONTROLS: readonly string[] = ["set_autonomy_binding", "restore_autonomy_binding"];
+
 /** Autorisatorer som KUN begrenser flaten (kanalen), ikke personen: handlingen nås fortsatt av en ikke-eier og telles derfor med i familietabellen. */
 const CHANNEL_GATED: readonly string[] = ["memory.approve_proposal"];
 
@@ -181,10 +184,14 @@ describe("B (R15): hvert verktøy en ikke-eier når er klassifisert, og (ii) er 
     }
   });
 
-  it("mengden `EXECUTIVE_OWNER_ONLY_READS` er nøyaktig executive-handlingene som er `owner_only`", () => {
+  it("mengden `EXECUTIVE_OWNER_ONLY_READS` + de navngitte eier-kun-kontrollene er nøyaktig executive-handlingene som er `owner_only`", () => {
     const flagged = ALL.filter((d) => d.tool_id === "executive" && d.owner_only === true).map((d) => d.action).sort();
-    expect(flagged).toEqual([...EXECUTIVE_OWNER_ONLY_READS].sort());
-    expect(OWNER_INFORMATION.filter((k) => k.startsWith("executive.")).map((k) => k.slice("executive.".length)).sort()).toEqual(flagged);
+    expect(flagged).toEqual([...EXECUTIVE_OWNER_ONLY_READS, ...EXECUTIVE_OWNER_ONLY_CONTROLS].sort());
+    expect(OWNER_INFORMATION.filter((k) => k.startsWith("executive.")).map((k) => k.slice("executive.".length)).sort()).toEqual([...EXECUTIVE_OWNER_ONLY_READS].sort());
+    for (const action of EXECUTIVE_OWNER_ONLY_CONTROLS) {
+      const def = ALL.find((d) => key(d) === `executive.${action}`);
+      expect([def?.capability_class, def?.step_up_required, typeof def?.parameterAuthorizer], action).toEqual(["C", true, "function"]);
+    }
   });
 
   it("verktøyene som er eier-kun via `parameterAuthorizer` bærer den", () => {

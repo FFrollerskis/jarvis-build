@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
-import { clipUtf16Safe, redactForLog, writeAudit } from "@jarvis/core";
+import { USABLE_MEMBERSHIP_SQL, clipUtf16Safe, redactForLog, writeAudit } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
-import type { JsonValue, MemorySpace, IdentityContext } from "@jarvis/contracts";
+import { canonicalizeStrict, type JsonValue, type MemorySpace, type IdentityContext } from "@jarvis/contracts";
 import { autonomyBindingBlocker, isUnconfirmedOutcomeReason, type ToolGateway, type ToolResult } from "@jarvis/tool-gateway";
 import {
   SetSituationAutonomyPolicyInputSchema,
@@ -22,12 +22,14 @@ import {
   type SituationPriority,
   type SituationStage
 } from "./types.ts";
-import { DomainLockBusyError, withDomainAdvisoryLocks } from "./advisory-lock.ts";
+import { DomainLockBusyError, withDomainAdvisoryLocks, withOwnerCommandLocks } from "./advisory-lock.ts";
 import { ALL_DOMAINS, type DomainPauseRegistry } from "./domain-pause.ts";
 import { INFRA_DOMAIN } from "./infra-incident-bridge.ts";
 import { NEVER_ACT_DOMAINS } from "./signal-types.ts";
 import { autonomyActionBlocker, autonomyBindBlocker, SituationActActionForbiddenError, type AutonomyActionBlock, type AutonomyDefinitionLookup } from "./autonomy-guard.ts";
-import { DOMAIN_WIDE_SCOPE, pickEffectiveBinding, scopeKeyFor, type AutonomyScopeInput, type EffectiveBinding, type EffectivePolicyRow } from "./autonomy-scope.ts";
+import { DOMAIN_WIDE_SCOPE, describeScope, onlyTightens, pickEffectiveBinding, removalWidens, scopeKeyFor, type AutonomyScopeInput, type EffectiveBinding, type EffectivePolicyRow } from "./autonomy-scope.ts";
+import { AUTONOMY_NEVER_EXPIRES, SituationAutonomyGrantRefusedError, SituationAutonomyRestoreError, assertGrantIdentity, assertGrantableBinding, assertWideningRemoval, type AutonomyGrantOptions, type RevokedAutonomyBinding } from "./autonomy-grant-guard.ts";
+import { isValidDomainName } from "./domain-name.ts";
 import {
   AUTO_ACT_CAP_KEY_PREFIX,
   AUTO_ACT_SCAN_LIMIT,
@@ -473,6 +475,16 @@ export function renderAutonomyParameters(
   return missing ? null : rendered;
 }
 
+/** WP-AUTONOMY1: er radene i domenet nøyaktig bindingene i bildet (samme skop, handling, av/på, parametre, utløp og døgntak)? Dagens forbruk sammenlignes ikke. */
+function sameBindings(rows: readonly SituationAutonomyPolicy[], bindings: readonly RevokedAutonomyBinding[]): boolean {
+  if (rows.length !== bindings.length) return false;
+  const iso = (value: unknown): string | null => (value === null || value === undefined ? null : new Date(value as string).toISOString());
+  const key = (r: { scope_key: string; tool_id: string; action: string; enabled: boolean; parameters: unknown; expires_at: unknown; max_acts_per_day: number }): string =>
+    canonicalizeStrict([r.scope_key, r.tool_id, r.action, r.enabled, r.parameters, iso(r.expires_at), r.max_acts_per_day]);
+  const wanted = new Set(bindings.map(key));
+  return rows.every((r) => wanted.has(key(r)));
+}
+
 /**
  * Kastet ved `setAutonomyPolicy()` for en binding som ALDRI kan lykkes (WP-G2 fiks-runde review A LOW-4): de kritiske hjem-/bilhandlingene krever en enhetssignert eier-økt, og sveipens identitet har ikke den. Fail-closed
  * ved BINDING, ikke først ved kjøring (der den bare ville blitt nektet og situasjonen eskalert).
@@ -640,6 +652,16 @@ export interface SituationEngineOptions {
    * at et før-bilde ble lest). Settes i drift KUN med `JARVIS_CONTROL_AUTONOMY_REVOKE=on`; UTELATT (flagget AV) = tilbakekallet er uendret fra main.
    */
   autonomyClearAudit?: AutonomyClearAuditHook;
+  /**
+   * WP-AUTONOMY1: å GI autonomi gjennom produktet. Satt (kun med `JARVIS_CONTROL_AUTONOMY_GRANT=on`) validerer `setAutonomyPolicy` identitet, risikoklasse og parametre mot målets skjema og reviderer med før-bildet i SAMME
+   * transaksjon, og `restoreAutonomyPolicies` kan gjenskape siste tilbakekall. UTELATT = skrivingen er uendret og det finnes ingen gjenoppretting.
+   */
+  autonomyGrant?: AutonomyGrantOptions;
+  /**
+   * WP-AUTONOMY1: krever en UTVIDENDE fjerning (`clearAutonomyPolicyScopes` som gjør effektiv autonomi videre) step-up? Standard JA (fail-closed). `false` settes i drift kun når kanalbindingen ikke håndheves (kanalen er da ikke bekreftet).
+   * Eier, ikke delegat og ikke modellbetjent kreves uansett.
+   */
+  stepUpForWidening?: boolean;
 }
 
 /** WP-H3 (N6): hva revisjonskroken får: kallerens (betrodde) identitet, domenet/rommet og HELE radene som ble slettet. Skrives med den GITTE klienten (samme transaksjon som slettingen). */
@@ -654,6 +676,8 @@ export type AutonomyClearAuditHook = (client: pg.PoolClient, entry: AutonomyClea
 export class SituationEngine {
   private readonly definitionLookup: AutonomyDefinitionLookup | undefined;
   private readonly autonomyClearAudit: AutonomyClearAuditHook | undefined;
+  private readonly autonomyGrant: AutonomyGrantOptions | undefined;
+  private readonly stepUpForWidening: boolean;
 
   constructor(
     private readonly pool: pg.Pool,
@@ -664,6 +688,13 @@ export class SituationEngine {
   ) {
     this.definitionLookup = options.definitionLookup;
     this.autonomyClearAudit = options.autonomyClearAudit;
+    this.autonomyGrant = options.autonomyGrant;
+    this.stepUpForWidening = options.stepUpForWidening !== false;
+  }
+
+  /** WP-AUTONOMY1: `true` når motoren validerer og reviderer hver innvilgelse i samme transaksjon (executive nekter å innvilge uten). */
+  get auditsAutonomyGrants(): boolean {
+    return this.autonomyGrant !== undefined;
   }
 
   // ---------------------------------------------------------------------
@@ -1465,13 +1496,14 @@ export class SituationEngine {
       throw new SituationRecoveryUnauthorizedError(situationId, identity.person_id);
     }
 
+    const calledAt = Date.now();
     const target = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(`SELECT domain FROM situations WHERE tenant_id = $1 AND situation_id = $2`, [tenantId, situationId]);
       if (!rows[0]) throw new SituationNotFoundError(situationId);
       return rows[0] as { domain: string };
     });
 
-    return withDomainAdvisoryLocks(this.pool, [target.domain, ALL_DOMAINS], () =>
+    return withOwnerCommandLocks(this.pool, [target.domain, ALL_DOMAINS], (assertInTime) =>
       withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
         const { rows: existingRows } = await client.query(
           `SELECT * FROM situations WHERE tenant_id = $1 AND situation_id = $2 FOR UPDATE`,
@@ -1497,9 +1529,10 @@ export class SituationEngine {
            RETURNING *`,
           [tenantId, situationId]
         );
+        await assertInTime(client);
         return rows[0] as Situation;
-      })
-    );
+      }),
+    { calledAt });
   }
 
   // ---------------------------------------------------------------------
@@ -1971,6 +2004,12 @@ export class SituationEngine {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => this.effectiveBindingWith(client, tenantId, memorySpace, domain, ruleKey));
   }
 
+  /** Gjør fjerningen av den skopede raden effektiv autonomi videre? Lest i fjerningens egen transaksjon (under domenelåsen). */
+  private async scopedRemovalWidens(client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, domain: string, scopeKey: string, lock: "" | " FOR UPDATE"): Promise<boolean> {
+    const { rows } = await client.query(`SELECT scope_key FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3${lock}`, [tenantId, memorySpace, domain]);
+    return removalWidens(rows as Array<{ scope_key: string }>, scopeKey, domain);
+  }
+
   /**
    * WP-SECFIX9 (T2): døgntaket for EN binding, talt ATOMISK i claim-transaksjonen (samme klient, under domenelåsen som `actOn()` og `setAutonomyPolicy()` også tar). ÉN setning teller og avgjør: i et nytt UTC-døgn starter telleren på 1 og markøren
    * nullstilles; i et pågående døgn øker den KUN når den er under taket. Ingen rad endret = taket er nådd: markøren `cap_reached_at` settes (committes av kalleren, som RETURNERER i stedet for å kaste), og forsøket gir ingen claim og intet kall.
@@ -2005,10 +2044,17 @@ export class SituationEngine {
     tenantId: string,
     memorySpace: MemorySpace,
     input: SetSituationAutonomyPolicyInput,
-    actorPersonId: string | undefined
+    actorPersonId: string | undefined,
+    /** WP-AUTONOMY1: kallerens betrodde identitet. Påkrevd (og bare brukt) når motoren har `autonomyGrant`. */
+    identity?: IdentityContext
   ): Promise<SituationAutonomyPolicy> {
+    const calledAt = Date.now();
     this.assertAutonomyAuthority(actorPersonId);
-    const parsed = SetSituationAutonomyPolicyInputSchema.safeParse(input);
+    const grant = this.autonomyGrant;
+    if (grant !== undefined) assertGrantIdentity(identity, actorPersonId);
+    // Eierens eksplisitte «uten utløp» (kun med innvilgelsesflyten). Uten den betyr et utelatt utløp/av-på ved erstatning at raden beholder sitt (se under).
+    const neverExpires = grant !== undefined && input.expires_at === AUTONOMY_NEVER_EXPIRES;
+    const parsed = SetSituationAutonomyPolicyInputSchema.safeParse(neverExpires ? { ...input, expires_at: undefined } : input);
     if (!parsed.success) {
       const firstIssue = parsed.error.issues[0];
       throw new SituationEngineValidationError(firstIssue?.path.join(".") || "input", firstIssue?.message ?? "schema_validation_failed");
@@ -2039,8 +2085,31 @@ export class SituationEngine {
     // Fail-closed ved BINDING: en binding som aldri kan lykkes (kritisk hjem-/bilhandling som krever en enhetssignert eier-økt) avvises nå, ikke først ved kjøring.
     const blocker = autonomyBindingBlocker(value.tool_id, value.action);
     if (blocker !== null) throw new SituationAutonomyUnbindableError(value.tool_id, value.action, blocker);
-    return withDomainAdvisoryLocks(this.pool, [value.domain], () =>
+    if (grant !== undefined) this.assertGrantable(tenantId, actorPersonId as string, value.domain, value.tool_id, value.action, value.parameters ?? {});
+    const readRow = async (client: pg.PoolClient, lock: "" | " FOR UPDATE"): Promise<(SituationAutonomyPolicy & { expired: boolean }) | null> => ((await client.query(
+      `SELECT *, (expires_at IS NOT NULL AND expires_at <= now()) AS expired FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3 AND scope_key = $4${lock}`, [tenantId, memorySpace, value.domain, scopeKey]
+    )).rows[0] as (SituationAutonomyPolicy & { expired: boolean }) | undefined) ?? null;
+    // Raden slik skrivingen vil bli, og om den bare strammer inn. Strengeste regel ved erstatning (kun innvilgelsesflyten): det kallet ikke sier noe om (av/på, utløp), beholder raden - en avslått binding slås ikke på, og et utløp forsvinner ikke.
+    const planned = (current: (SituationAutonomyPolicy & { expired: boolean }) | null) => {
+      const inherited = grant === undefined ? null : current;
+      const enabled = value.enabled ?? inherited?.enabled ?? true;
+      const inheritsExpiry = inherited !== null && value.expires_at === undefined && !neverExpires;
+      const expiresAt: string | null = inheritsExpiry ? inherited.expires_at : expiresAtIso;
+      const maxActs = value.max_acts_per_day ?? current?.max_acts_per_day ?? DEFAULT_MAX_ACTS_PER_DAY;
+      const brake = onlyTightens(current, { enabled, tool_id: value.tool_id, action: value.action, parameters: value.parameters ?? {}, max_acts_per_day: maxActs, expires_at: expiresAt });
+      return { enabled, expiresAt, expiryPassed: inheritsExpiry && inherited.expired, brake };
+    };
+    // En brems (bare innstramming) venter til den lander; alt annet har eierfristen. Valgt på raden slik den er nå, og vurdert på nytt under låsen.
+    const brake = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => planned(await readRow(client, "")).brake);
+    return withOwnerCommandLocks(this.pool, [value.domain], (assertInTime) =>
       withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+        const current = await readRow(client, " FOR UPDATE");
+        // WP-AUTONOMY1: før-bildet (raden som erstattes, eller `null`), lest og låst i samme transaksjon som skrivingen.
+        const before = grant === undefined ? null : current;
+        const plan = planned(current);
+        // Et arvet utløp som er passert avslås (ny tid eller eksplisitt uten).
+        if (plan.expiryPassed) throw new SituationAutonomyGrantRefusedError("expiry_passed_give_new_or_null");
+        if (grant !== undefined) await this.assertOwnerIsMember(client, tenantId, value.parameters ?? {});
         const { rows } = await client.query(
           `INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, tool_id, action, parameters, enabled, actor_person_id, expires_at, scope_key, max_acts_per_day)
            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, COALESCE($11::integer, $12::integer))
@@ -2050,16 +2119,100 @@ export class SituationEngine {
                  max_acts_per_day = COALESCE($11::integer, situation_autonomy_policies.max_acts_per_day), updated_at = now()
            RETURNING *`,
           // WP-SECFIX9 (T2): `max_acts_per_day` utelatt = standardverdien ved ny binding og UENDRET verdi ved erstatning; tellerne (vindu/antall) røres aldri her, så en erstatning av raden for samme skop nullstiller ikke dagens forbruk (et tilbakekall sletter raden, og en ny binding starter på null).
-          [tenantId, memorySpace, value.domain, value.tool_id, value.action, JSON.stringify(value.parameters ?? {}), value.enabled ?? true, actorPersonId, expiresAtIso, scopeKey, value.max_acts_per_day ?? null, DEFAULT_MAX_ACTS_PER_DAY]
+          [tenantId, memorySpace, value.domain, value.tool_id, value.action, JSON.stringify(value.parameters ?? {}), plan.enabled, actorPersonId, plan.expiresAt, scopeKey, value.max_acts_per_day ?? null, DEFAULT_MAX_ACTS_PER_DAY]
         );
-        return rows[0] as SituationAutonomyPolicy;
+        const written = rows[0] as SituationAutonomyPolicy;
+        if (grant !== undefined) await grant.audit(client, { kind: "granted", identity: identity as IdentityContext, domain: value.domain, memory_space: memorySpace, scope_key: scopeKey, before, after: written });
+        if (!plan.brake) await assertInTime(client);
+        return written;
+      }),
+    { brake, calledAt });
+  }
+
+  /**
+   * WP-AUTONOMY1: målet og de rendrete parametrene for en binding (kun med `autonomyGrant`). Plassholderne får eksempelverdier i riktig form, så skjemaet prøves slik den autonome kallet faktisk vil se det.
+   */
+  private assertGrantable(tenantId: string, actorPersonId: string, domain: string, toolId: string, action: string, parameters: Record<string, JsonValue>): void {
+    const rendered = renderAutonomyParameters(parameters, {
+      situation_id: "sit-00000000-0000-4000-8000-000000000000", source_open_loop_id: "biz-ol-00000000-0000-4000-8000-000000000000", domain, detection_key: `${domain}:sample`
+    });
+    if (rendered === null) throw new SituationAutonomyPlaceholderError("unresolved");
+    assertGrantableBinding(toolId, action, this.definitionLookup?.(toolId, action) as { capability_class?: unknown; input_schema?: unknown } | undefined, rendered, { tenant_id: tenantId, person_id: actorPersonId });
+  }
+
+  /**
+   * WP-AUTONOMY1: gjenoppretter det SISTE tilbakekallet for (rom, domene) slik bindingene sto da de ble slettet (handling, parametre, av/på, utløp, døgntak og dagens forbruk). Alt eller ingenting, under domenelåsen:
+   * hver binding prøves mot de SAMME vaktene som en ny, bare inn i et domene uten bindinger (identiske bindinger = allerede gjenopprettet, ingen endring), og revisjonsraden skrives i samme transaksjon.
+   */
+  async restoreAutonomyPolicies(tenantId: string, memorySpace: MemorySpace, domain: string, actorPersonId: string | undefined, identity?: IdentityContext): Promise<{ restored: boolean; scopes: string[] }> {
+    this.assertAutonomyAuthority(actorPersonId);
+    const grant = this.autonomyGrant;
+    if (grant === undefined) throw new SituationAutonomyRestoreError("grant_not_configured");
+    assertGrantIdentity(identity, actorPersonId);
+    if (!isValidDomainName(domain)) throw new SituationEngineValidationError("domain", "invalid_domain_name");
+    if (NEVER_ACT_DOMAINS.has(domain)) throw new SituationActDomainForbiddenError(domain);
+    return withOwnerCommandLocks(this.pool, [domain], (assertInTime) =>
+      withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+        const image = await grant.readRevoked(client, tenantId, memorySpace, domain);
+        if (image === null) throw new SituationAutonomyRestoreError("nothing_to_restore");
+        if (!image.complete) throw new SituationAutonomyRestoreError("image_incomplete");
+        for (const binding of image.bindings) {
+          this.assertRestorable(tenantId, actorPersonId as string, domain, binding);
+          await this.assertOwnerIsMember(client, tenantId, binding.parameters);
+        }
+        const scopes = image.bindings.map((b) => b.scope_key).sort();
+        const existing = (await client.query(
+          `SELECT * FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3 FOR UPDATE`, [tenantId, memorySpace, domain]
+        )).rows as SituationAutonomyPolicy[];
+        if (existing.length > 0) {
+          if (sameBindings(existing, image.bindings)) return { restored: false, scopes };
+          throw new SituationAutonomyRestoreError("domain_has_bindings");
+        }
+        const written: SituationAutonomyPolicy[] = [];
+        for (const b of image.bindings) {
+          const { rows } = await client.query(
+            `INSERT INTO situation_autonomy_policies (tenant_id, memory_space_id, domain, tool_id, action, parameters, enabled, actor_person_id, expires_at, scope_key, max_acts_per_day, acts_window_start, acts_in_window)
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+            [tenantId, memorySpace, domain, b.tool_id, b.action, JSON.stringify(b.parameters), b.enabled, actorPersonId, b.expires_at, b.scope_key, b.max_acts_per_day, b.acts_window_start, b.acts_in_window]
+          );
+          written.push(rows[0] as SituationAutonomyPolicy);
+        }
+        await grant.audit(client, { kind: "restored", identity: identity as IdentityContext, domain, memory_space: memorySpace, after: written, source_audit_id: image.source_audit_id });
+        await assertInTime(client);
+        return { restored: true, scopes };
       })
     );
   }
 
+  /** WP-AUTONOMY1: en gjenopprettet binding må bestå de samme vaktene som en ny (utløpstiden beholdes slik den var: en utløpt binding er uvirksom og kan fortsatt være et unntak fra den brede). */
+  private assertRestorable(tenantId: string, actorPersonId: string, domain: string, binding: RevokedAutonomyBinding): void {
+    const bindBlock = autonomyBindBlocker(binding.tool_id, binding.action, this.definitionLookup);
+    if (bindBlock !== null) throw new SituationActActionForbiddenError(bindBlock.tool_id, bindBlock.action, bindBlock.code);
+    const scope = describeScope(binding.scope_key);
+    if (scope === null || scopeKeyFor(domain, scope.kind === "rule" ? { rule: scope.rule } : scope.kind === "category" ? { category: scope.category } : {}) !== binding.scope_key) {
+      throw new SituationAutonomyRestoreError("image_incomplete");
+    }
+    const used = new Set<string>();
+    collectPlaceholders(binding.parameters, used);
+    for (const name of used) {
+      if (!(AUTONOMY_PLACEHOLDERS as readonly string[]).includes(name)) throw new SituationAutonomyPlaceholderError(name);
+    }
+    const blocker = autonomyBindingBlocker(binding.tool_id, binding.action);
+    if (blocker !== null) throw new SituationAutonomyUnbindableError(binding.tool_id, binding.action, blocker);
+    this.assertGrantable(tenantId, actorPersonId, domain, binding.tool_id, binding.action, binding.parameters);
+  }
+
+  /** WP-AUTONOMY1: en `owner_person_id` i parametrene må være et brukbart medlem av bindingens tenant (oppfølgingen tildeles aldri en utenforstående). */
+  private async assertOwnerIsMember(client: pg.PoolClient, tenantId: string, parameters: Record<string, JsonValue>): Promise<void> {
+    const owner = parameters["owner_person_id"];
+    if (owner === undefined || owner === null) return;
+    const found = await client.query(`SELECT 1 FROM person_tenants pt WHERE pt.tenant_id = $1 AND pt.person_id = $2 AND ${USABLE_MEMBERSHIP_SQL}`, [tenantId, String(owner)]);
+    if (found.rows.length === 0) throw new SituationAutonomyGrantRefusedError("owner_not_in_tenant");
+  }
+
   /** `true` hvis minst én binding ble fjernet. Se `clearAutonomyPolicyScopes` for hva som fjernes. */
-  async clearAutonomyPolicy(tenantId: string, memorySpace: MemorySpace, domain: string, actorPersonId: string | undefined, scope?: AutonomyScopeInput): Promise<boolean> {
-    return (await this.clearAutonomyPolicyScopes(tenantId, memorySpace, domain, actorPersonId, scope)).length > 0;
+  async clearAutonomyPolicy(tenantId: string, memorySpace: MemorySpace, domain: string, actorPersonId: string | undefined, scope?: AutonomyScopeInput, identity?: IdentityContext): Promise<boolean> {
+    return (await this.clearAutonomyPolicyScopes(tenantId, memorySpace, domain, actorPersonId, scope, identity)).length > 0;
   }
 
   /**
@@ -2068,13 +2221,20 @@ export class SituationEngine {
    *    som `actOn()` også holder. Dermed kan ingen smal binding utføre noe etterpå før eieren eksplisitt har gitt en NY binding; taket (en avslått/utløpt bred rad) kan ikke «forsvinne» og gjenopplive smale bindinger.
    *    (Før hadde domenet én rad, så dette er den samme virkningen som på main.)
    *  - MED `scope` (`rule` eller `category`) fjernes akkurat den ene regel-/kategoribindingen; den brede og de øvrige smale står urørt.
+   *  - En skopet fjerning som gjør effektiv autonomi VIDERE krever samme myndighet som å gi (`assertWideningRemoval`); det gjelder enhver skopet fjerning under en bredere rad (domenebred, eller regelens kategorirad), også når den er
+   *    avslått eller utløpt (`removalWidens`). Domenebredt tilbakekall fjerner alt og utvider aldri.
    */
-  async clearAutonomyPolicyScopes(tenantId: string, memorySpace: MemorySpace, domain: string, actorPersonId: string | undefined, scope?: AutonomyScopeInput, identity?: IdentityContext): Promise<string[]> {
+  async clearAutonomyPolicyScopes(tenantId: string, memorySpace: MemorySpace, domain: string, actorPersonId: string | undefined, scope?: AutonomyScopeInput, identity?: IdentityContext, origin: { modelServed?: boolean } = {}): Promise<string[]> {
+    const calledAt = Date.now();
     this.assertAutonomyAuthority(actorPersonId);
     const scopeKey = scopeKeyFor(domain, scope);
     const domainWide = scopeKey === DOMAIN_WIDE_SCOPE;
-    return withDomainAdvisoryLocks(this.pool, [domain], () =>
+    // Domenebredt tilbakekall og innsnevrende fjerninger er bremser (venter til de lander); en utvidende fjerning har eierfristen. Valgt på radene slik de er nå, og vurdert på nytt under låsen.
+    const brake = domainWide || !(await withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => this.scopedRemovalWidens(client, tenantId, memorySpace, domain, scopeKey, "")));
+    return withOwnerCommandLocks(this.pool, [domain], (assertInTime) =>
       withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+        const widens = !domainWide && (await this.scopedRemovalWidens(client, tenantId, memorySpace, domain, scopeKey, " FOR UPDATE"));
+        if (widens) assertWideningRemoval(identity, actorPersonId, { modelServed: origin.modelServed === true, requireStepUp: this.stepUpForWidening });
         // WP-H3 (N6): `RETURNING *` gir de HELE radene som faktisk ble slettet (til revisjonen), ikke bare skopnøklene.
         const { rows } = domainWide
           ? await client.query(`DELETE FROM situation_autonomy_policies WHERE tenant_id = $1 AND memory_space_id = $2 AND domain = $3 RETURNING *`, [tenantId, memorySpace, domain])
@@ -2085,9 +2245,10 @@ export class SituationEngine {
           if (identity === undefined) throw new Error("autonomy_clear_audit_identity_missing");
           await this.autonomyClearAudit(client, { identity, domain, memory_space: memorySpace, removed });
         }
+        if (widens) await assertInTime(client);
         return removed.map((r) => r.scope_key).sort();
-      })
-    );
+      }),
+    { brake, calledAt });
   }
 
   /**

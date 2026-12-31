@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { checkEv0Boot, getLastEv0BootStatus, logEv0Boot } from "./ev0-boot.ts";
 import { applyStepUpBindingGate, assertNoSweepFailures, describeStepUpBinding, envHour, envInt, envPort, failOnSweepFailures, stepUpBindingLogEvent, stepUpBindingStatusLine, systemIdentity } from "@jarvis/contracts";
+import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import { ownerBriefReader, ownerConfigOrExit, ownerTenantsOrExit } from "./owner.ts";
 import { parseVoiceGatewayHosts } from "./voice-gateway-hosts.ts";
 import { mcMembershipV2OrExit } from "./mc-membership.ts";
@@ -190,8 +191,8 @@ import { createOwnerUiWiring } from "./owner-ui/wiring.ts";
 import { guardTenantRuntimeFromPlatform } from "./platform-vault-wiring.ts";
 import { RunRateService, RunRateTransport, runRateToolDefinitions } from "./run-rate.ts";
 import { createControlCenterRegistry, ownerPredicate, registerControlCenters } from "./control-center/register.ts";
-import { CONTROL_FEATURE_FLAGS, controlCentersWithTools, flagOn } from "./control-center/shared.ts";
-import { autonomyClearAuditInTx, createAutonomyAudit } from "./autonomy-audit.ts";
+import { CONTROL_FEATURE_FLAGS, assertAutonomyGrantDependencies, autonomyGrantEnabled, controlCentersWithTools, flagOn } from "./control-center/shared.ts";
+import { autonomyClearAuditInTx, autonomyClearAuditRestorableInTx, autonomyGrantAuditInTx, createAutonomyAudit, readRevokedAutonomyInTx } from "./autonomy-audit.ts";
 import { createGoldenSuiteRunner } from "./golden-suite-runner.ts";
 import { FINANCE_EXECUTION_LOCK, createDeliverySaver, financeLockServedLocally, parseRestrictedContextGuard } from "./restricted-context-guard.ts";
 import { assertRuntimeGuardSwitches, effectiveGuardModes } from "./guard-modes.ts";
@@ -251,6 +252,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // av eierens egne intensjoner fra chatten. AV (standard) = identisk med før: ingen ny handling, kun bedriftstenanter i jobbene og ingen oppslag.
   const financeOwnerPayments = financeOwnerPaymentsEnabled(stepUpGate.env);
   const financeSweepOptions = financeOwnerPayments ? { ownerFinanceTenantId: owner.tenant_id } : {};
+  // WP-AUTONOMY1: eierens vei til å gi/gjenopprette autonomi (`JARVIS_CONTROL_AUTONOMY_GRANT=on`, krever tilbakekallet og kanalbindingen i enforce). AV (standard) = ingen ny handling og motoren er uendret.
+  assertAutonomyGrantDependencies(stepUpGate.env);
+  const autonomyGrantOn = autonomyGrantEnabled(stepUpGate.env);
   const pool = createPool(configFromEnv());
   // Migrasjoner kjøres av admin-bruker i drift (compose: `migrate`-tjenesten); her antas app-bruker å ha skjema fra før.
   // D-395 (JARVIS-075): flagget kjører migratoren med ADMIN-konfig i en egen, kortlivet pool - aldri med runtime-rollen (Q-21) - og feiler
@@ -845,7 +849,11 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-H3 (N6): tilbakekallets revisjonsrad skrives i SAMME transaksjon som slettingen - kun med JARVIS_CONTROL_AUTONOMY_REVOKE=on (flagget AV = motoren er uendret fra main).
   const situationEngine = new SituationEngine(pool, situationDomainPauses, { owner_person_id: ownerIdentity.person_id }, {
     definitionLookup: (toolId, action) => toolGateway.get(toolId, action),
-    ...(flagOn(process.env, CONTROL_FEATURE_FLAGS.autonomyRevoke) ? { autonomyClearAudit: autonomyClearAuditInTx } : {})
+    ...(flagOn(process.env, CONTROL_FEATURE_FLAGS.autonomyRevoke) ? { autonomyClearAudit: autonomyClearAuditInTx } : {}),
+    // En skopet fjerning som utvider autonomien krever step-up der kanalbindingen håndheves (eier/ikke delegat/ikke modellbetjent kreves alltid).
+    stepUpForWidening: stepUpGate.setting.enforced,
+    // WP-AUTONOMY1: med grant på validerer motoren identitet, risikoklasse og parametre for HVER innvilgelse og reviderer (med før-bildet) i samme transaksjon; gjenopprettingen leser tilbakekallets revisjonsrad der (som derfor får de ekstra feltene).
+    ...(autonomyGrantOn ? { autonomyGrant: { audit: autonomyGrantAuditInTx, readRevoked: readRevokedAutonomyInTx }, autonomyClearAudit: autonomyClearAuditRestorableInTx } : {})
   });
   // Task #118 ("Charlie"-minne-verifisering): hevet ut hit (FØR register-
   // løkken) slik at DEN SAMME instansen kan registreres som
@@ -977,6 +985,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const visionControlRef: { runtime: VisionRuntime | null } = { runtime: null };
   registerControlCenters(controlCenters, {
     pool, env: process.env, toolGateway, ownerControls, meshStatus: () => gateway.meshStatus(),
+    ...(autonomyGrantOn ? { autonomyRestore: true } : {}),
     authority: ownerAuthority, killSwitch, infraGate,
     ...(policyAuditSink ? { policyAudit: () => ({ gateway: policy.auditStats(), sink: policyAuditSink.stats() }) } : {}),
     modelGateway: gateway, runRate: new RunRateService(pool), councilLimiter: councilAutoLimiter, evolutionReport: evolutionReports, maxActiveJobs: MAX_ACTIVE_JOBS,
@@ -1338,6 +1347,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       // ekte transporten fra `transports`-recorden over - samme ene register-løkke som resten.
       ...homeAssistantTools(new HomeAssistantTransport(() => readSecretProvider.get("JARVIS_HA_BASE_URL"), () => readSecretProvider.get("JARVIS_HA_ROOMS"))),
       ...situationsToolDefinitions(new SituationsTransport(situationEngine, situationDomainPauses)),
+      // WP-AUTONOMY1: gjenopprettingen av et tilbakekall (`situations.restore_autonomy_policy`, eier-kun, step-up) finnes KUN med grant på; `set_autonomy_policy` får da også eierens eksplisitte «uten utløp» (`expires_at: "never"`).
+      ...(autonomyGrantOn ? situationsToolDefinitions(new SituationsTransport(situationEngine, situationDomainPauses), { autonomyGrant: true }).filter((d) => d.action === "restore_autonomy_policy" || d.action === "set_autonomy_policy") : []),
       // WP-H2: tjenesten legger seg i `executiveRef` (`holder`) så Drift-/Verdi-sentrene kan lese rapportene dens (late funksjoner over); `run_golden_suite` og `revoke_autonomy_binding` registreres KUN med sine flagg.
       ...executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(toolGateway, { modelSurface: [...MODEL_SURFACE_ALLOWLIST, ...MODEL_SURFACE_QUARANTINE_WRITES, ...CHAT_READ_TIER, ...CHAT_ACT_TIER],
         selfModel: {
@@ -1383,6 +1394,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         ...(goldenSuiteRunner ? { goldenSuite: goldenSuiteRunner } : {}),
         // WP-H2 (gjennomgang L1): før-bildet av en autonomi-binding skrives og committes i revisjonssporet FØR `revoke_autonomy_binding` sletter den (kun brukt når verktøyet er registrert, JARVIS_CONTROL_AUTONOMY_REVOKE=on).
         autonomyAudit: createAutonomyAudit(pool),
+        // WP-AUTONOMY1: `set_autonomy_binding`/`restore_autonomy_binding` avvises lukket med mindre motoren faktisk reviderer innvilgelsene i transaksjonen; preflight og tilbakelesing leser rett fra motoren (deler ikke rate-grense med eierens list-kall).
+        ...(autonomyGrantOn ? { autonomyGrantAudited: () => situationEngine.auditsAutonomyGrants, readAutonomyBindings: (identity: IdentityContext) => situationEngine.listAutonomyPolicies(identity.tenant_id, identity.memory_space_id as MemorySpace) } : {}),
         // WP-B3 (D-475, EV-23): skriveren (kun revisjonssporet; aldri endringsregisteret) finnes KUN når avgjørelsesverktøyet er registrert.
         ...(evolutionApprovalOn ? { evolutionDecisions: createEvolutionDecisionRecorder(pool) } : {}),
         holder: executiveRef
@@ -1390,6 +1403,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         // WP-H1/H2 (gjennomgang M1): per-senter lese-verktøyene (`get_<senter>_center`) registreres KUN for sentrene hvis flagg er på - flagg AV er identisk med main (ingen verktøy, ingen utvalgstreff, ingen rate-endring).
         // Gjennomgang L5: OG som faktisk er registrert i registeret (en slått-på flagg uten sine avhengigheter gir et uregistrert senter) - et verktøy for et senter som ikke finnes skal aldri listes som tilgjengelig (`get_capability_status`).
         controlCenters: controlCentersWithTools(process.env, controlCenters),
+        // WP-AUTONOMY1: gi/gjenopprett autonomi (`/executive/mutate`), kun med grant på (portstyrt miljø).
+        ...(autonomyGrantOn ? { autonomyGrant: true } : {}),
         // WP-H2 (M1): `run_golden_suite` og `revoke_autonomy_binding` registreres KUN med sine egne flagg (uten flagg finnes verktøyene ikke - og `/executive/mutate` godtar ikke navnene, se `server.ts`).
         goldenSuite: goldenSuiteRunner !== undefined,
         autonomyRevoke: flagOn(process.env, CONTROL_FEATURE_FLAGS.autonomyRevoke),

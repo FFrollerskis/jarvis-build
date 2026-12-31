@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { JsonValue } from "@jarvis/contracts";
+import { isValidDomainName } from "./domain-name.ts";
 
 /**
  * UA-10 Proactive Situation Engine: provider-nøytral, JARVIS_CANONICAL
@@ -222,7 +223,7 @@ const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
 export const SetSituationAutonomyPolicyInputSchema = z
   .object({
     /** Aldri `*` - en autonomi-policy binder ETT domene (speiler DB-CHECK-en i 057). */
-    domain: z.string().min(1).refine((d) => d !== "*", { message: "domain kan ikke være '*' - en autonomi-policy binder ett domene" }),
+    domain: z.string().min(1).refine((d) => d !== "*", { message: "domain kan ikke være '*' - en autonomi-policy binder ett domene" }).refine(isValidDomainName, { message: "invalid_domain_name" }),
     tool_id: z.string().min(1),
     action: z.string().min(1),
     parameters: z.record(JsonValueSchema).optional(),

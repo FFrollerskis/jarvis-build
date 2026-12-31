@@ -17,7 +17,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.2.1",
+    "version": "0.3.0",
     "schema_version": null,
     "files": [
       "apps/api/src/self-model-readers.ts",
@@ -36,8 +36,8 @@
       "modules/executive/src/slo/report.ts",
       "modules/executive/src/slo/types.ts"
     ],
-    "fingerprint": "sha256:80e554e2cf907a769e17a680c4a50e10f01954360be125dd9d25d36ea2bcea18",
-    "changed_at": "2026-12-17T00:01:51.291Z"
+    "fingerprint": "sha256:171548d565c63b8e6d7c7cff11e499c9461bbdd38f126df4f7497ade607c7cab",
+    "changed_at": "2026-12-30T17:20:58.350Z"
   },
   "code_paths": [
     "apps/api/src/self-model-readers.ts",
