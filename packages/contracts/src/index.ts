@@ -67,3 +67,5 @@ export * from "./outcome-ledger.ts";
 export * from "./finance-org.ts";
 // WP-EV3 (HF2 EV-3): radarkontraktene (formater, typer, neste-steg-koder, fakta med lukkede nøkler, adapter-/verifikator-/sluk-/lese-porter). Eneste definisjon av radartypene og opportunity-faktorene. DORMANT bak JARVIS_EV_RADAR_PERSIST.
 export * from "./evolution-radar.ts";
+// WP-DX3a (HF6 DX-3): diagnoseindeksen (signaturversjon, typede trekk, hendelseskanter, id-formater). DORMANT bak JARVIS_DIAGNOSTIC_INDEX_ENABLED; ingen hashing her.
+export * from "./diagnostics.ts";

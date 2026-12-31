@@ -20,6 +20,7 @@
     "@jarvis/contracts": "workspace:*",
     "@jarvis/conversation-graph": "workspace:*",
     "@jarvis/core": "workspace:*",
+    "@jarvis/diagnostics": "workspace:*",
     "@jarvis/erasure": "workspace:*",
     "@jarvis/evolution-radar": "workspace:*",
     "@jarvis/executive": "workspace:*",

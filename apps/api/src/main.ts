@@ -172,6 +172,7 @@ import { loadPersonalityConfig } from "./personality-config.ts";
 import { executiveHandler } from "./executive.ts";
 import { buildSloReaders, createSloReportProvider } from "./slo-source.ts";
 import { parseIncidentProducerConfig, startApiIncidentProducers } from "./incident-producers.ts";
+import { startDiagnosticIndexProjector } from "./diagnostic-index-wiring.ts";
 import { createInfraStatusSource } from "./infra-status-source.ts";
 import { createRadarState, radarSweepFailures } from "./evolution-radar.ts";
 import { radarPersistenceOrExit } from "./evolution-radar-wiring.ts";
@@ -2368,6 +2369,8 @@ porter: se docs/RUNTIME_GATES.md`;
   } else {
     console.log(JSON.stringify({ msg: "incident_producers_disabled" }));
   }
+  // WP-DX3a: diagnoseindeksen over de samme hendelsene (avtrykk, treff, kanter). AV uten `JARVIS_DIAGNOSTIC_INDEX_ENABLED=true`; skriver kun Jarvis' egne diagnosetabeller.
+  startDiagnosticIndexProjector({ pool, env: process.env, tenantId: owner.tenant_id });
   // D-411 (EV-0): KUN observasjon - logger om Safety Constitution er verifisert og om endringsregisterets hash-kjede er hel. Kaster aldri,
   // blokkerer ikke oppstart, og endrer ingenting (selvendring er fortsatt frosset, D-397).
   void checkEv0Boot({

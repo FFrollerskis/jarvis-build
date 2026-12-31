@@ -69,8 +69,9 @@ describe("SECFIX4 register: streng parser", () => {
     // WP-MC6b: +1 rute (`POST /owner/ai-egress`, klasse stop: kan bare NEKTE en leverandør): 136 -> 137 og stop 9 -> 10.
     expect(reg.routes.size).toBe(137);
     expect(count(reg.routes)).toEqual({ effect: 10, config: 19, stop: 10, read: 49, guarded: 31, inbound: 9, exempt: 9 });
-    expect(reg.jobs.size).toBe(51); // 47 i api-prosessen + 4 egne for worker-containeren (SECFIX4b: worker-executive-drain, knowledge-sync-runner, worker-watchdog-tick, worker-watchdog-heartbeat)
-    expect(count(reg.jobs)).toEqual({ effect: 13, guarded: 11, config: 11, stop: 8, exempt: 7, read: 1 });
+    // WP-DX3a: +1 jobb (`diagnostic-index-projector`, klasse config: kun skriving i Jarvis' egne diagnosetabeller): 51 -> 52 og config 11 -> 12.
+    expect(reg.jobs.size).toBe(52); // 48 i api-prosessen + 4 egne for worker-containeren (SECFIX4b: worker-executive-drain, knowledge-sync-runner, worker-watchdog-tick, worker-watchdog-heartbeat)
+    expect(count(reg.jobs)).toEqual({ effect: 13, guarded: 11, config: 12, stop: 8, exempt: 7, read: 1 });
     expect(brakeRegister()).toBe(reg); // statiske data leses én gang (bremsetilstanden caches aldri)
   });
 
