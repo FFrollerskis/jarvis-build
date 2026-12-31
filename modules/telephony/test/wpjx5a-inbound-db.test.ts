@@ -142,7 +142,8 @@ describe("overføring, tilbakeringing og nød", () => {
     const call = event["provider_call_id"] as string;
     await send(event);
     const sent = await send(speech(mainA, call, "Jeg lurer på en bestilling"));
-    expect(sent.body.instructions).toEqual([{ kind: "say", text: "Jeg setter deg over til et menneske." }, { kind: "transfer", to: mainA.transfer_e164 }]);
+    // Nødnummeret nevnes også i den vanlige overføringen: en nødsak som ikke ble gjenkjent skal aldri gå uten det.
+    expect(sent.body.instructions).toEqual([{ kind: "say", text: "Jeg setter deg over til et menneske. Ved fare for liv eller helse, ring 113." }, { kind: "transfer", to: mainA.transfer_e164 }]);
     expect((await session(call))["state"]).toBe("transfer_pending");
     expect((await send(transferResult(mainA, call, "completed"))).body.instructions).toEqual([]);
     const row = await session(call);

@@ -9,9 +9,9 @@ const LIFE_AT_RISK = "Ved fare for liv eller helse, ring 113.";
 const TEXTS: Readonly<Record<Exclude<ResponseCode, "greet_gather" | "acknowledge">, string>> = Object.freeze({
   emergency_transfer: `${EMERGENCY_TEXT} Jeg setter deg over til et menneske nå.`,
   emergency_callback: `${EMERGENCY_TEXT} Ring nødnummeret nå, ikke vent på at noen ringer tilbake.`,
-  handoff_transfer: "Jeg setter deg over til et menneske.",
+  handoff_transfer: `Jeg setter deg over til et menneske. ${LIFE_AT_RISK}`,
   handoff_callback: `Jeg kan ikke hjelpe deg videre selv. Jeg har registrert at du ringte, så noen kan ta kontakt. ${LIFE_AT_RISK}`,
-  overflow_transfer: "Alle linjer er opptatt. Jeg setter deg over.",
+  overflow_transfer: `Alle linjer er opptatt. Jeg setter deg over. ${LIFE_AT_RISK}`,
   overflow_callback: `Alle linjer er opptatt. Jeg har registrert at du ringte, så noen kan ta kontakt. ${LIFE_AT_RISK}`,
   brake_callback: `Tjenesten er satt på pause. Jeg har registrert at du ringte. ${LIFE_AT_RISK}`,
   goodbye: "Takk for samtalen."
