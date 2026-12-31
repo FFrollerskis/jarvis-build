@@ -32,7 +32,7 @@ describe("sikkerhetsgulv for ws i pnpm-lock.yaml", () => {
   });
 
   it("gulvet skiller gamle og rettede versjoner", () => {
-    for (const version of ["8.21.3", "8.23.3", "8.23.4-rc.1", "7.5.15", "6.2.8", "5.2.9", "4.1.0", "9.0.0", "latest"]) expect([version, belowFloor(version)]).toEqual([version, true]);
+    for (const version of ["8.21.3", "8.23.3", "8.23.4-rc.1", "7.5.15", "6.2.8", "5.2.9", "4.1.0", "9.0.0", "latest", "file:vendor/ws-8.23.4", "8.23.4_x"]) expect([version, belowFloor(version)]).toEqual([version, true]);
     for (const version of ["8.23.4", "8.23.5", "8.24.0", "7.5.16", "6.2.9", "5.2.10"]) expect([version, belowFloor(version)]).toEqual([version, false]);
   });
 });
