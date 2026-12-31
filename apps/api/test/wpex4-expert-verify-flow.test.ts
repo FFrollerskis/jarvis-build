@@ -301,6 +301,14 @@ describe("ex.registry.verify_denied: ustøttet, injisert og rettighetsugyldig ma
     }
   });
 
+  it("en versjon der importen uten verifikasjon fjernet tegn, verken forespørres publisert eller merkes `verified` med PÅ", async () => {
+    const p = await candidateOf(pack((d) => ((d["claims"] as Raw[])[0] = claim("c-001", { statement: `The fee is fix${String.fromCodePoint(0x00ad)}ed.`, evidence_refs: ["src-gov", "src-std"], as_of: day(5).slice(0, 10) }))));
+    for (const run of [await requestPublish(p), await cli(["record-check", "--tenant", T_A, "--version", p.version_id, "--outcome", "verified", "--confirm", T_A])]) {
+      expect(run.code, run.text).toBe(3);
+      expect(run.text).toContain("avvist: verification_rejected:compile_changed");
+    }
+  });
+
   it("en ugyldig flaggverdi slår aldri porten av i stillhet", async () => {
     const p = await candidateOf(pack());
     for (const value of ["true", "1", "ON", "on ", "yes"]) {
