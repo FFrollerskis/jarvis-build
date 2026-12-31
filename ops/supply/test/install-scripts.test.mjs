@@ -344,6 +344,13 @@ describe("gjennom avhengighetsporten: listen kan ikke åpne for en ny pakke i sa
     expect(r.json.findings.map((f) => [f.code, f.severity])).toEqual([["install_allowlist_changed:config/ci/install-scripts.json", "info"]]);
   });
 
+  it("en pakke basen bare har i en npm-lockfil er også kjent", () => {
+    const npmLock = JSON.stringify({ name: "job", lockfileVersion: 3, packages: { "": { name: "job" }, "node_modules/native-job": { version: "1.0.0", hasInstallScript: true } } });
+    const r = gate({ [DEFAULT_ALLOWLIST]: allow(entry("native-job")) }, { base: { "infra/job/package-lock.json": npmLock, [DEFAULT_ALLOWLIST]: allow() } });
+    expect(r.code, r.out).toBe(0);
+    expect(r.json.findings.map((f) => f.code)).toEqual(["install_allowlist_changed:config/ci/install-scripts.json"]);
+  });
+
   it("versjonsbump av en godkjent pakke (samme navn, ingen nye kroker) er ikke en ny pakke", () => {
     const base = { [DEFAULT_ALLOWLIST]: allow(entry("evil", ["preinstall", "postinstall"], "0.9.0")) };
     for (const hooks of [["preinstall", "postinstall"], ["postinstall", "preinstall"], ["postinstall"]]) {
