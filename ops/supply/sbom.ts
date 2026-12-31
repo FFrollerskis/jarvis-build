@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { composeImageRefs, dockerImageRefs, buildFileKind, isTestPath, parseImageRef, unparsedLines, type ImageRef } from "../evolution/build-files.ts";
 import { isDirectRun, listFiles, readAt } from "../evolution/dependency-check.ts";
 import { classifyLockEntry, parseLockfile, removeDepSuffix } from "../evolution/lockfile.ts";
+import { censorUrls } from "../evolution/redact.ts";
 import { parseLockYaml } from "../evolution/lockfile-yaml.ts";
 import { importerEdges, reach, snapshotEdges, target, type Edge } from "./lock-graph.ts";
 
@@ -206,11 +207,19 @@ export function buildSbom(input: SbomInputs): { bom: Sbom; findings: SbomFinding
   }
 
   // Registerpakkene i pnpm-lockfilen
-  const hashesByPurl = new Map<string, Set<string>>();
-  const remember = (ref: string, integrity: string): void => {
-    const set = hashesByPurl.get(ref) ?? new Set<string>();
-    for (const h of integrityHashes(integrity)) set.add(`${h.alg}:${h.content}`);
-    hashesByPurl.set(ref, set);
+  // Alle hasher for samme pakke og algoritme må være like, på tvers av lockfiler og innenfor én oppføring (npm godtar en tarball som matcher en hvilken som helst av dem).
+  const hashesByPurl = new Map<string, Map<string, string>>();
+  const conflicted = new Set<string>();
+  const remember = (ref: string, id: string, integrity: string): void => {
+    const seen = hashesByPurl.get(ref) ?? new Map<string, string>();
+    for (const h of integrityHashes(integrity)) {
+      if (!seen.has(h.alg)) seen.set(h.alg, h.content);
+      else if (seen.get(h.alg) !== h.content && !conflicted.has(ref)) {
+        conflicted.add(ref);
+        finding(`integrity_conflict:${id}`, `${id} har ulik integritet for samme navn og versjon: samme versjon skal være samme innhold`);
+      }
+    }
+    hashesByPurl.set(ref, seen);
   };
   for (const entry of parsed.packages.values()) {
     const classified = classifyLockEntry(entry);
@@ -218,7 +227,7 @@ export function buildSbom(input: SbomInputs): { bom: Sbom; findings: SbomFinding
     const integrity = entry.resolution?.["integrity"] ?? "";
     const { group, bare } = splitName(entry.name);
     const ref = npmPurl(entry.name, entry.version);
-    remember(ref, integrity);
+    remember(ref, `${entry.name}@${entry.version}`, integrity);
     const hashes = integrityHashes(integrity);
     components.add(
       { type: "library", "bom-ref": ref, ...(group === undefined ? {} : { group }), name: bare, version: entry.version, scope: scopeOfPackage.get(entry.key) ?? "excluded", ...(hashes.length > 0 ? { hashes } : {}), purl: ref },
@@ -233,9 +242,7 @@ export function buildSbom(input: SbomInputs): { bom: Sbom; findings: SbomFinding
       if (p.checkRegistry && (!p.resolved.startsWith(NPM_REGISTRY) || !p.integrity.startsWith("sha512-") || !SEMVER.test(p.version))) finding(`npm_entry_not_registry:${file}:${id}`, `${id} i ${file} hentes ikke fra det offentlige npm-registeret med sha512-integritet`);
       const ref = npmPurl(p.name, p.version);
       const hashes = integrityHashes(p.integrity);
-      const before = hashesByPurl.get(ref);
-      if (before !== undefined && hashes.length > 0 && !hashes.some((h) => before.has(`${h.alg}:${h.content}`))) finding(`integrity_conflict:${id}`, `${id} har ulik integritet i to lockfiler: samme navn og versjon skal være samme innhold`);
-      remember(ref, p.integrity);
+      remember(ref, id, p.integrity);
       const { group, bare } = splitName(p.name);
       components.add(
         { type: "library", "bom-ref": ref, ...(group === undefined ? {} : { group }), name: bare, version: p.version, scope: p.scope, ...(hashes.length > 0 ? { hashes } : {}), purl: ref },
@@ -269,7 +276,7 @@ export function buildSbom(input: SbomInputs): { bom: Sbom; findings: SbomFinding
   const ratchet = isRecord(input.unverifiedDownloads) && Array.isArray(input.unverifiedDownloads["entries"]) ? input.unverifiedDownloads["entries"] : [];
   for (const raw of ratchet) {
     if (!isRecord(raw) || typeof raw["url"] !== "string") throw new Error("config/ci/unverified-downloads.json: ugyldig oppføring");
-    const url = raw["url"];
+    const url = censorUrls(raw["url"]);
     const name = url.split(/[?#]/)[0]?.replace(/\/+$/, "").split("/").pop() || "nedlasting";
     components.add(
       { type: "file", "bom-ref": `urn:jarvis:download:${sha256(url).slice(0, 32)}`, name, externalReferences: [{ type: raw["kind"] === "git_clone" ? "vcs" : "distribution", url }] },
@@ -309,7 +316,9 @@ export function buildSbom(input: SbomInputs): { bom: Sbom; findings: SbomFinding
     for (const edge of list) link(from, resolveEdge(edge, "."));
   }
 
-  const body = {
+  // Legitimasjon i en URL (lockfil-nøkkel, git- eller tarball-avhengighet) lagres aldri i SBOM-en; serienummeret regnes av det sensurerte innholdet.
+  const censored = <T,>(value: T): T => JSON.parse(censorUrls(JSON.stringify(value))) as T;
+  const body = censored({
     bomFormat: "CycloneDX" as const,
     specVersion: "1.5" as const,
     version: 1 as const,
@@ -320,13 +329,13 @@ export function buildSbom(input: SbomInputs): { bom: Sbom; findings: SbomFinding
     },
     components: components.list(),
     dependencies: [...edges.keys()].sort(byString).map((ref) => ({ ref, dependsOn: [...(edges.get(ref) as Set<string>)].sort(byString) }))
-  };
+  });
   const h = sha256(JSON.stringify(body));
   const variant = ((Number.parseInt(h[16] as string, 16) & 0x3) | 0x8).toString(16);
   const serialNumber = `urn:uuid:${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
   const bom: Sbom = { bomFormat: body.bomFormat, specVersion: body.specVersion, serialNumber, version: body.version, metadata: body.metadata, components: body.components, dependencies: body.dependencies };
   findings.sort((a, b) => byString(a.code, b.code));
-  return { bom, findings };
+  return { bom, findings: censored(findings) };
 }
 
 export const renderSbom = (bom: Sbom): string => `${JSON.stringify(bom, null, 2)}\n`;
@@ -382,7 +391,7 @@ export function loadSbomInputs(cwd: string): SbomInputs {
 const USAGE = "Bruk: node --experimental-transform-types ops/supply/sbom.ts <generate|check|verify> [--cwd <mappe>] [--out <fil>|-] [--sbom <fil>]";
 const UNPRINTABLE = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
 /** Ingen kontrolltegn eller eldre CI-kommandoform i utskriften (navn og stier kommer fra filer i repoet). */
-const printable = (text: string): string => text.replace(UNPRINTABLE, "?").split("##[").join("##(");
+const printable = (text: string): string => censorUrls(text).replace(UNPRINTABLE, "?").split("##[").join("##(");
 
 class UsageError extends Error {}
 

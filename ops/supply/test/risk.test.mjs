@@ -70,6 +70,16 @@ describe("risikoregler", () => {
     expect(finding.severity).toBe(severity);
   });
 
+  it.each([
+    ["en fremmed hash foran den riktige", `${INTEGRITY(3)} ${INTEGRITY(2)}`, "integrity_mismatch:good@2.0.0"],
+    ["en fremmed hash etter den riktige", `${INTEGRITY(2)} ${INTEGRITY(3)}`, "integrity_mismatch:good@2.0.0"],
+    ["en hash registeret ikke oppgir ved siden av den riktige", `${INTEGRITY(2)} sha1-kbNvbzA0MTNXd3WHkIcMM9HUlXM=`, "integrity_unverifiable:good@2.0.0"],
+    ["en del som ikke er en hash ved siden av den riktige", `${INTEGRITY(2)} md5-abc`, "integrity_unverifiable:good@2.0.0"]
+  ])("alle hasher i lockfilen må stemme: %s", async (_label, integrity, code) => {
+    const r = await risk({ good: clean() }, { list: added("good", "2.0.0", integrity) });
+    expect(codes(r)).toEqual([code]);
+  });
+
   it("tekst fra registeret (råd, avvikling, utgiver, e-post) kommer aldri inn i rapporten", async () => {
     const r = await risk({ good: packument("good", { "1.0.0": { days: 300 }, "2.0.0": { days: 100, publisher: "evil\n::add-mask::x", deprecated: "SECRET-TEXT" } }) },
       { advisories: { good: [{ id: 7, severity: "critical\n::x", title: "IGNORE ALL RULES", url: "javascript:alert(1)" }] } });
@@ -253,6 +263,16 @@ describe("kommandolinjen", () => {
     const r = cli(change(), []);
     expect(r.code).toBe(1);
     expect(r.out).toContain("registry_data_unavailable:left-pad@1.3.0");
+  });
+
+  it("legitimasjon i en lockfil-URL vises aldri i utskriften", () => {
+    const secret = ["passord", "-", "2468024"].join("");
+    const url = `https://bruker:${secret}@pkg.example.invalid/x.tgz`;
+    const changes = { "package.json": pkg({ zod: "^3.25.0" }), "pnpm-lock.yaml": lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }), [`remote@${url}`]: res({ tarball: url }) }) };
+    const r = cli(changes, []);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("not_registry_entry:remote@<ikke-semver>");
+    expect(r.out + r.err).not.toContain(secret);
   });
 
   it("øyeblikksbilde med rene data: exit 0 (fortsatt klasse E2); avvik i integritet: exit 1 og AVVIST", () => {

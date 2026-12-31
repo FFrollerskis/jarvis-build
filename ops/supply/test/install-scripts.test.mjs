@@ -57,6 +57,27 @@ const withTree = (options, body) => {
   }
 };
 
+describe("install-scripts: utskriften", () => {
+  it("legitimasjon i en lockfil-URL, også slik pnpm skriver den i mappenavnet, vises aldri", () => {
+    const secret = ["passord", "-", "7654321"].join("");
+    const url = `https://bruker:${secret}@pkg.example.invalid/x.tgz`;
+    const lockfile = lock({
+      deps: ["plain"],
+      extra: ["      remote:", `        specifier: ${url}`, `        version: remote@${url}`],
+      packages: [`  'remote@${url}':`, `    resolution: {tarball: ${url}}`, ""],
+      snapshots: [`  'remote@${url}': {}`, ""]
+    });
+    const dir = `remote@https+++bruker+${secret}@pkg.example.invalid+x.tgz`;
+    withTree({ lockfile, allowlist: allow(), packages: { plain: {} }, files: { [`node_modules/.pnpm/${dir}/node_modules/remote/package.json`]: { name: "andre", version: "9.0.0", scripts: { postinstall: "node x.js" } } } }, (tmp) => {
+      const r = check(tmp);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("not_inspected:remote@https://***@pkg.example.invalid");
+      expect(r.out).toContain("manifest_mismatch:node_modules/.pnpm/remote@https+++***@pkg.example.invalid");
+      expect(r.out + r.err).not.toContain(secret);
+    });
+  });
+});
+
 describe("install-scripts: det listen dekker", () => {
   it("pakker med skript som står i listen (samme versjon og samme kroker) gir exit 0", () => {
     withTree({}, (dir) => {

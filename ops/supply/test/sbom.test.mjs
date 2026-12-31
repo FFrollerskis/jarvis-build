@@ -171,6 +171,14 @@ describe("revisjonen av lås- og byggfiler feiler lukket", () => {
     expect(codes(findings)).toEqual(["integrity_conflict:shared@1.0.0", "npm_entry_not_registry:infra/job/package-lock.json:elsewhere@1.0.0", "npm_entry_not_registry:infra/job/package-lock.json:nohash@1.0.0"]);
   });
 
+  it("en ekstra, fremmed hash ved siden av den riktige er en integritetskonflikt", () => {
+    const extra = { ...npmEntry("shared", "1.0.0"), integrity: `${integrity("shared@1.0.0")} ${integrity("annet")}` };
+    const { findings } = buildSbom(inputs({ npmLockfiles: { "infra/job/package-lock.json": npmLock({ "node_modules/shared": extra }) } }));
+    expect(codes(findings)).toEqual(["integrity_conflict:shared@1.0.0"]);
+    const alone = buildSbom(inputs({ npmLockfiles: { "infra/job/package-lock.json": npmLock({ "node_modules/tool": { ...npmEntry("tool", "2.0.0"), integrity: `${integrity("tool@2.0.0")} ${integrity("annet")}` } }) } }));
+    expect(codes(alone.findings)).toEqual(["integrity_conflict:tool@2.0.0"]);
+  });
+
   it("npm-lockfil: «inBundle» fritar kun en oppføring uten egen kilde og hash, under en pakke som faktisk bundler", () => {
     const lock = npmLock({
       "node_modules/bundler": { ...npmEntry("bundler", "1.0.0"), bundleDependencies: ["inner"] },
@@ -202,6 +210,19 @@ describe("revisjonen av lås- og byggfiler feiler lukket", () => {
       composeFiles: { "x/docker-compose.yml": "services:\n  a: {image: evil/image:latest}\n" }
     })).findings;
     expect(codes(odd)).toEqual(["build_file_unparsed:x/Dockerfile:1", "build_file_unparsed:x/docker-compose.yml:2"]);
+  });
+
+  it("legitimasjon i en URL fra lockfilen eller nedlastingslisten vises aldri, verken i funn eller i SBOM-en", () => {
+    const secret = ["passord", "-", "1234567"].join("");
+    const url = `https://bruker:${secret}@pkg.example.invalid/x.tgz`;
+    const { bom, findings } = buildSbom(inputs({
+      lockfile: lockfile({ extraPackages: [`  'remote@${url}':`, `    resolution: {tarball: ${url}}`, ""], extraSnapshots: [`  'remote@${url}': {}`, ""] }),
+      unverifiedDownloads: { entries: [{ url: `https://bruker:${secret}@dl.example.invalid`, kind: "download", file: "x/Dockerfile" }] }
+    }));
+    expect(codes(findings).some((c) => c.startsWith("lock_entry_not_registry:remote@https://***@"))).toBe(true);
+    const all = JSON.stringify(findings) + renderSbom(bom);
+    expect(all).not.toContain(secret);
+    expect(all).toContain("https://***@dl.example.invalid");
   });
 
   it("en importør uten package.json gir funn", () => {

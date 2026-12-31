@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { isDirectRun, listFiles, readAt } from "../evolution/dependency-check.ts";
 import { parseLockfile, removeDepSuffix } from "../evolution/lockfile.ts";
 import { parseLockYaml, type LockNode } from "../evolution/lockfile-yaml.ts";
+import { censorUrls } from "../evolution/redact.ts";
 import { importerEdges, reach, snapshotEdges, target } from "./lock-graph.ts";
 import { isNpmLockfile, npmPackages } from "./sbom.ts";
 
@@ -208,7 +209,7 @@ export function evaluateInstallScripts(input: { cwd: string; lockfile: string; n
 
 const UNPRINTABLE = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
 /** Ingen kontrolltegn eller eldre CI-kommandoform i utskriften (navn kommer fra installerte pakker). */
-const printable = (text: string): string => text.replace(UNPRINTABLE, "?").split("##[").join("##(");
+const printable = (text: string): string => censorUrls(text).replace(UNPRINTABLE, "?").split("##[").join("##(");
 
 export function run(argv: readonly string[]): number {
   try {

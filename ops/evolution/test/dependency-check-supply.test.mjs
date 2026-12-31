@@ -156,6 +156,16 @@ describe("dependency-check: lockfil", () => {
   });
 });
 
+describe("dependency-check: URL-er i utskriften", () => {
+  it("legitimasjon i en lockfil-URL skrives aldri, verken i teksten eller i --json", () => {
+    const secret = [SECRET, "url"].join("-");
+    const url = `https://bruker:${secret}@${HOST}/x.tgz`;
+    const r = scenario(lockAs({ [`remote@${url}`]: res({ tarball: url }) }), { committed: true });
+    expect(codesOf(r).some((c) => c.startsWith("lockfile_non_registry_resolution:remote@https://***@"))).toBe(true);
+    expect(r.all).not.toContain(secret);
+  });
+});
+
 describe("dependency-check: pnpm-workspace.yaml", () => {
   const base = baseFiles({ "pnpm-workspace.yaml": `${WORKSPACE}catalog:\n  zod: ^3.25.0\noverrides:\n  lodash: 4.17.21\nonlyBuiltDependencies:\n  - esbuild\n` });
   const edit = (from, to) => (dir) => write(dir, { "pnpm-workspace.yaml": base["pnpm-workspace.yaml"].replace(from, to) });
@@ -1159,7 +1169,7 @@ describe("dependency-check: kobling, utdata og ingen nettverk", () => {
   });
   it("kildefilene har ingen nettverkskonstruksjoner (ingen registeroppslag)", () => {
     const forbidden = [/\bfetch\s*\(/, /node:(?:https?|net|dns|tls|dgram|http2)\b/, /\bXMLHttpRequest\b/, /\bWebSocket\b/, /\brequire\s*\(\s*["'](?:https?|net|dns|tls)["']/];
-    const pure = ["ops/evolution/supply-files.ts", "ops/evolution/lockfile.ts", "ops/evolution/lockfile-yaml.ts", "ops/evolution/build-files.ts"];
+    const pure = ["ops/evolution/supply-files.ts", "ops/evolution/lockfile.ts", "ops/evolution/lockfile-yaml.ts", "ops/evolution/build-files.ts", "ops/evolution/redact.ts"];
     const lookalikeModule = "modules/self-modification/src/evolution/supply-chain.ts";
     for (const path of [...pure, "ops/evolution/dependency-check.ts", lookalikeModule]) {
       for (const re of forbidden) expect(source(path), `${path} ${re}`).not.toMatch(re);

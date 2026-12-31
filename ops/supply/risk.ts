@@ -11,6 +11,7 @@ import { lookalikes } from "../../modules/self-modification/src/evolution/supply
 import { isDirectRun, listFiles, readAt } from "../evolution/dependency-check.ts";
 import { isTestPath } from "../evolution/build-files.ts";
 import { classifyLockEntry, parseLockfile } from "../evolution/lockfile.ts";
+import { censorUrls } from "../evolution/redact.ts";
 import { REGISTRY, httpRegistrySource, type Lookup, type RegistrySource } from "./registry-fetch.ts";
 import { isNpmLockfile, npmPackages } from "./sbom.ts";
 
@@ -80,10 +81,11 @@ export function newPackages(before: LockInputs, after: LockInputs): { added: New
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // Risikoregler
 
-const integrityParts = (value: string): Map<string, string> => new Map(value.split(/\s+/).flatMap((part) => {
+/** Hver del av `integrity` som [algoritme, verdi]; en del i ukjent form får tom algoritme (den kan ikke kontrolleres). */
+const integrityParts = (value: string): [string, string][] => value.split(/\s+/).filter((part) => part !== "").map((part) => {
   const m = /^(sha(?:1|256|384|512))-(.+)$/.exec(part);
-  return m === null ? [] : [[m[1] as string, m[2] as string] as const];
-}));
+  return m === null ? ["", part] : [m[1] as string, m[2] as string];
+});
 const timeOf = (value: unknown): number | null => {
   const at = typeof value === "string" ? Date.parse(value) : Number.NaN;
   return Number.isFinite(at) ? at : null;
@@ -119,10 +121,12 @@ function packageFindings(p: NewPackage, lookup: Lookup, now: number, report: (ru
 
   if (typeof dist["integrity"] !== "string") report("registry_integrity_missing", "owner_review", "registeret oppgir ingen integritet for versjonen");
   else {
+    // ALLE hasher må stemme: npm godtar en tarball som matcher en hvilken som helst av dem.
     const [ours, theirs] = [integrityParts(p.integrity), integrityParts(dist["integrity"])];
-    const shared = [...ours.keys()].filter((algorithm) => theirs.has(algorithm));
-    if (shared.length === 0) report("integrity_unverifiable", "owner_review", "lockfilen og registeret har ingen felles integritetsalgoritme");
-    else if (shared.some((algorithm) => ours.get(algorithm) !== theirs.get(algorithm))) report("integrity_mismatch", "rejected", "lockfilens integritet er IKKE registerets for samme versjon");
+    const accepted = new Set(theirs.map(([algorithm, value]) => `${algorithm}-${value}`));
+    const comparable = ours.filter(([algorithm]) => algorithm !== "" && theirs.some(([other]) => other === algorithm));
+    if (comparable.some(([algorithm, value]) => !accepted.has(`${algorithm}-${value}`))) report("integrity_mismatch", "rejected", "lockfilens integritet er IKKE registerets for samme versjon");
+    else if (comparable.length === 0 || comparable.length < ours.length) report("integrity_unverifiable", "owner_review", "lockfilen har en hash registeret ikke kan bekrefte (ingen felles algoritme, eller en ekstra del)");
   }
   if (typeof dist["tarball"] !== "string" || !dist["tarball"].startsWith(`${REGISTRY}/`)) report("tarball_host_unexpected", "rejected", "tarballen hentes ikke fra det offentlige registeret");
 
@@ -243,7 +247,7 @@ function lockInputs(ref: string | "WORKTREE", cwd: string): LockInputs {
 }
 
 const UNPRINTABLE = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
-const printable = (text: string): string => text.replace(UNPRINTABLE, "?").split("##[").join("##(");
+const printable = (text: string): string => censorUrls(text).replace(UNPRINTABLE, "?").split("##[").join("##(");
 const USAGE = "Bruk: node --experimental-transform-types ops/supply/risk.ts [--cwd <mappe>] [--base <ref>] [--head <ref>] (--fetch | --snapshot <fil>) [--json]";
 
 export async function run(argv: readonly string[]): Promise<number> {

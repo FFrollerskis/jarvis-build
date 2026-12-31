@@ -5,6 +5,7 @@ import { posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluateDependencyChange, type DependencyVerdict } from "../../modules/self-modification/src/evolution/supply-chain.ts";
 import { buildFileKind } from "./build-files.ts";
+import { censorUrls } from "./redact.ts";
 import { comparePackageManagers, compareSupplyFiles, packageDirsOf, shortList, type SupplyFiles, type SupplyFinding } from "./supply-files.ts";
 
 /**
@@ -281,8 +282,11 @@ const UNPRINTABLE = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
 const noLegacyCommand = (json: string): string => json.split("##[").join("##\\u005b");
 /** JSON uten tegn en logg eller terminal kan tolke: DEL, C1 og U+2028/U+2029 (som `JSON.stringify` lar stå) skrives som escape, og `##[` likeså; verdien ved tolking er den samme. */
 const safeJson = (value: unknown): string => noLegacyCommand(JSON.stringify(value).replace(UNPRINTABLE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
-/** Navnet som det er, eller som JSON-streng når det har slike tegn eller `##[`. */
-const printable = (text: string): string => (text.search(UNPRINTABLE) === -1 && !text.includes("##[") ? text : safeJson(text));
+/** Navnet som det er, eller som JSON-streng når det har slike tegn eller `##[`. Legitimasjon i en URL (lockfil-nøkler) sensureres. */
+const printable = (text: string): string => {
+  const clean = censorUrls(text);
+  return clean.search(UNPRINTABLE) === -1 && !clean.includes("##[") ? clean : safeJson(clean);
+};
 const list = (items: readonly string[]): string => items.map(printable).join(", ");
 const short = (items: readonly string[]): string => shortList(items.map(printable));
 
@@ -425,7 +429,7 @@ export function run(argv: string[]): number {
     if (headRef !== "WORKTREE") assertNoLinkedInputs(headRef, opts.cwd);
     const result = checkDependencyChanges(packageFilesAt(base, opts.cwd), packageFilesAt(headRef, opts.cwd), { before: supplyFilesAt(base, opts.cwd), after: supplyFilesAt(headRef, opts.cwd) });
     console.log(renderDependencyCheckNo(result));
-    if (opts.json) console.log(safeJson(result));
+    if (opts.json) console.log(censorUrls(safeJson(result)));
     return result.exit_code;
   } catch (err) {
     const usage = err instanceof UsageError;
