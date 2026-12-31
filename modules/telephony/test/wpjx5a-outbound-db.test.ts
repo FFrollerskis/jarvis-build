@@ -507,6 +507,54 @@ describe("brems, feil og gjenoppretting", () => {
 });
 
 describe("tilbakeringing", () => {
+  /** En innkommende samtale under brems blir en ventende tilbakeringing i tenant A. */
+  const pendingCallback = async (): Promise<{ caller: string; sourceId: string }> => {
+    const caller = nextRecipient();
+    brake = async () => false;
+    const raw = Buffer.from(JSON.stringify({ type: "incoming_call", event_id: `evt-pending-${recipients}`, provider_call_id: `call-pending-${recipients}`, service_number: NUMBER_A, remote_number: caller }));
+    expect((await inbound.handle({ headers: signFakeWebhook(SECRET, raw, clock()), rawBody: raw })).status).toBe(200);
+    brake = async () => true;
+    const sourceId = String((await db.adminPool.query("SELECT call_id FROM telephony_call_sessions WHERE remote_e164 = $1 AND direction = 'inbound'", [caller])).rows[0].call_id);
+    return { caller, sourceId };
+  };
+  const callbackFor = async (sourceId: string): Promise<string> =>
+    (await outbound.enqueue(ctxA, { request_id: nextRequest(), number_id: numberA, callback_of: sourceId, purpose: "transactional", purpose_basis: "recipient_requested_contact", text: "Vi ringer tilbake." })).call.call_id;
+
+  it("en køet tilbakeringing ringes bare så lenge kilden fortsatt venter: avbrutt kilde (også mellom kravet og ringingen) stopper den", async () => {
+    const first = await pendingCallback();
+    const queuedFirst = await callbackFor(first.sourceId);
+    await admin.cancel(ctxA, first.sourceId);
+    expect(await outbound.check(ctxA, queuedFirst)).toMatchObject({ allowed: false, denial_codes: expect.arrayContaining(["telephony_callback_not_pending"]) });
+    await expect(outbound.place(ctxA, queuedFirst, "c")).rejects.toThrow("telephony_callback_not_pending");
+    expect((await session(queuedFirst))["state"]).toBe("queued");
+    expect(dialsTo(first.caller)).toBe(0);
+    await drain();
+
+    const second = await pendingCallback();
+    const queuedSecond = await callbackFor(second.sourceId);
+    let reads = 0;
+    brake = async () => {
+      // Andre avlesning er den i adapterbroen: kravet er allerede tatt og committet.
+      if ((reads += 1) === 2) await admin.cancel(ctxA, second.sourceId);
+      return true;
+    };
+    await expect(outbound.place(ctxA, queuedSecond, "c")).rejects.toThrow("telephony_callback_not_pending");
+    expect((await session(queuedSecond))["state"]).toBe("queued");
+    expect(dialsTo(second.caller)).toBe(0);
+    await drain();
+  });
+
+  it("en tilbakeringing kan aldri gjelde en samtale som fortsatt pågår", async () => {
+    const caller = nextRecipient();
+    const raw = Buffer.from(JSON.stringify({ type: "incoming_call", event_id: `evt-live-${recipients}`, provider_call_id: `call-live-${recipients}`, service_number: NUMBER_A, remote_number: caller }));
+    expect((await inbound.handle({ headers: signFakeWebhook(SECRET, raw, clock()), rawBody: raw })).status).toBe(200);
+    const live = (await db.adminPool.query("SELECT call_id, state FROM telephony_call_sessions WHERE remote_e164 = $1", [caller])).rows[0] as { call_id: string; state: string };
+    expect(live.state).toBe("active");
+    await expect(callbackFor(live.call_id)).rejects.toThrow("telephony_callback_not_pending");
+    const hangup = Buffer.from(JSON.stringify({ type: "status", event_id: `evt-live-end-${recipients}`, provider_call_id: `call-live-${recipients}`, service_number: NUMBER_A, status: "completed" }));
+    await inbound.handle({ headers: signFakeWebhook(SECRET, hangup, clock()), rawBody: hangup });
+  });
+
   it("en ventende tilbakeringing legges i kø med innringerens nummer og avsluttes når den er besvart", async () => {
     const caller = nextRecipient();
     brake = async () => false;

@@ -213,9 +213,16 @@ export class OutboundService {
     });
   }
 
+  /** En køet tilbakeringing ringes bare mens kilden (den innkommende samtalen) fortsatt venter: avbrutt, utløpt eller utført kilde stopper den. Låsen holder kilden fast til kravet er committet. */
+  private async sourcePending(client: Client, ctx: TelephonyContext, sourceId: string): Promise<boolean> {
+    const source = await this.deps.store.lockSession(client, ctx.tenantId, sourceId, [ctx.space]);
+    return source !== null && source.direction === "inbound" && source.state === "callback_pending";
+  }
+
   /** Kontrollene som må holde for å ringe et køet anrop (brukt av preflight og av utsendelsen). */
   private async blockers(client: Client, ctx: TelephonyContext, session: SessionRow): Promise<{ codes: string[]; number: NumberRow | null }> {
     const codes: string[] = [];
+    if (session.callback_of !== null && !(await this.sourcePending(client, ctx, session.callback_of))) codes.push("telephony_callback_not_pending");
     if (session.expires_at === null || session.expires_at.getTime() <= this.deps.store.now().getTime()) codes.push("telephony_call_expired");
     const number = await this.deps.store.readNumber(client, ctx.tenantId, session.number_id, [ctx.space]);
     if (number === null || number.status !== "active") codes.push("telephony_number_not_active");
@@ -322,14 +329,16 @@ export class OutboundService {
       },
       call: async (target, credential) => {
         if (!(await this.clear())) throw new PolicyDeniedError("telephony_brake_active");
-        // Kravet og avsendernummeret leses på nytt i SAMME transaksjon rett før ringingen: et nummer tilbakekalt etter at kravet ble tatt ringer aldri.
+        // Kravet, avsendernummeret og (for en tilbakeringing) kilden leses på nytt i SAMME transaksjon rett før ringingen: det som er tilbakekalt eller avbrutt etter at kravet ble tatt ringer aldri.
         const fresh = await this.deps.store.tx(ctx.tenantId, [ctx.space], async (client) => ({
           session: await this.deps.store.readSession(client, ctx.tenantId, claimed.call_id, [ctx.space]),
-          number: await this.deps.store.readNumber(client, ctx.tenantId, claimed.number_id, [ctx.space])
+          number: await this.deps.store.readNumber(client, ctx.tenantId, claimed.number_id, [ctx.space]),
+          sourcePending: claimed.callback_of === null || (await this.sourcePending(client, ctx, claimed.callback_of))
         }));
         const current = fresh.session;
         if (current === null || current.state !== "dialing" || current.version !== claimed.version) throw new PolicyDeniedError("telephony_claim_lost");
         if (fresh.number === null || fresh.number.status !== "active") throw new PolicyDeniedError("telephony_number_not_active");
+        if (!fresh.sourcePending) throw new PolicyDeniedError("telephony_callback_not_pending");
         try {
           const placed = await adapter.placeCall({ from: target.account_ref, to: target.recipient, script: target.script, idempotency_key: dialRequestId(claimed.call_id, claimed.version) }, credential);
           return { provider_message_id: placed.provider_call_id };
