@@ -1,8 +1,11 @@
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PgWorkerRegistry } from "@jarvis/core";
-import { shapeSloReportForCloud, type Observation, type ObservationReader, type SloReport, type SloResult } from "@jarvis/executive";
+import type { IdentityContext } from "@jarvis/contracts";
+import { ExecutiveService, ExecutiveTransport, shapeSloReportForCloud, type Observation, type ObservationReader, type SloReport, type SloResult } from "@jarvis/executive";
 import { PgOutcomeLedgerReader } from "@jarvis/outcome-ledger";
+import type { ToolGateway, ToolInvocationContext } from "@jarvis/tool-gateway";
+import { runWithModelScope } from "../../../modules/tool-gateway/src/model-scope.ts";
 import type { ExtendedSloPorts } from "../src/slo-extended-source.ts";
 import { buildSloReaders, createSloReportProvider } from "../src/slo-source.ts";
 import { EXPECTED_CORRUPTED, EXPECTED_STALE_SOURCES, NOW, seedAllSources, startSloDb, T, type SloDb } from "./support/wpev2-seed.ts";
@@ -168,5 +171,20 @@ describe("WP-EV2: skyformet rapport", () => {
     expect(cloud.drift?.findings.map((f) => f.metric)).toEqual(["success_rate", "eval_score"]);
     expect(slo(cloud, "integration_success")).toMatchObject({ status: "BREACH", subject: "test_beta", value: 0.5 });
     expect(cloud.summary_no).toContain("test_beta");
+  });
+
+  it("verktøyet `executive.get_slo_report` under et sky-skop gir den skyformede rapporten, lokalt skop og uten skop (eier) hele", async () => {
+    const provider = createSloReportProvider(db.app, T, { now: () => NOW, extended: ports() });
+    const transport = new ExecutiveTransport(new ExecutiveService({ list: () => [] } as unknown as ToolGateway, { slo: { report: provider } }));
+    const identity: IdentityContext = { person_id: "ev2x-person", tenant_id: T, memory_space_id: "business", session_id: "s", device_id: "d", channel: "api", auth_strength: "active" };
+    const call = async (): Promise<string> => JSON.stringify((await transport.invoke("get_slo_report", {}, "", { identity } as ToolInvocationContext)).data);
+    const cloud = await runWithModelScope({ servingModel: { provider: "anthropic", model: "claude" }, cloud: true }, call);
+    expect(cloud.match(/\d øre|finance_stripe|chat-basics|testprovider|cost_per|Kost per/)).toBeNull();
+    expect(cloud).toContain("finance_withheld");
+    const local = await runWithModelScope({ servingModel: { provider: "local", model: "m" }, cloud: false }, call);
+    for (const text of [local, await call()]) {
+      expect(text).toMatch(/\d øre/);
+      expect(text).toContain("finance_stripe");
+    }
   });
 });

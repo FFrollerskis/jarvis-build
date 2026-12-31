@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  EXTENDED_SLOS, EXTENDED_SLO_CATALOG, EXTENDED_THRESHOLDS as X, OUTCOME_COST_NOTE_PREFIX, SLO_CATALOG, SLO_NOT_MEASURED, composeSloReport, computeDataQuality, detectEvalDrift,
+  EXTENDED_SLOS, EXTENDED_SLO_CATALOG, EXTENDED_THRESHOLDS as X, ExecutiveService, OUTCOME_COST_NOTE_PREFIX, SLO_CATALOG, SLO_NOT_MEASURED, composeSloReport, computeDataQuality, detectEvalDrift,
   detectOutcomeCostDrift, evaluateSlo, extendedNotMeasured, mergeDrift, pickIntegrationWindow, pickWorkerWindow, shapeSloReportForCloud,
-  type DataQualityCounts, type DriftReport, type EvalSuiteWindows, type OutcomeCostSpaceWindows, type SeriesWindow, type SloDefinition, type SloResult
+  type DataQualityCounts, type DriftReport, type EvalSuiteWindows, type OutcomeCostSpaceWindows, type SeriesWindow, type SloDefinition, type SloResult, type SloStatus, type ValueRuntimeFacts
 } from "../src/index.ts";
+import type { ToolGateway } from "@jarvis/tool-gateway";
 
 /** WP-EV2 (rene regler): nye tjenestemål, baselines og «ikke målt». Ukjent er aldri OK, og brukerkorrigeringer er aldri null. */
 const FROM = new Date("2026-12-20T00:00:00.000Z");
@@ -244,5 +245,30 @@ describe("datakvalitet med korrupte data og foreldede integrasjoner", () => {
     expect(none.checks.at(-1)).toMatchObject({ count: null, deferred: expect.stringContaining("ingen synk-tilstand") });
     const failed = await computeDataQuality({ ...counts, corrupted: async () => { throw new Error("x"); }, staleIntegration: async () => { throw new Error("y"); } }, TO);
     expect(failed.checks.slice(-2).map((c) => c.count)).toEqual([null, null]);
+  });
+});
+
+describe("change freeze (V3-beredskap) og de utvidede målene", () => {
+  const gateway = { list: () => [], hasSecret: async () => false, health: new Map() } as unknown as ToolGateway;
+  const facts: ValueRuntimeFacts = {
+    v1_delivery_configured: true, v2_push: { enabled: false, channel_configured: true, max_per_day: 3, quiet_hours: "22-07" }, v5_proposals_enabled: false,
+    ev0: { constitution_verified: true, ledger_ok: true }, kill_switch_active: false, declared_gates: []
+  };
+  const result = (id: string, status: SloStatus): SloResult => ({ id, label: id, status, value: null, target: 1, metric: "success_rate", samples: 0, window_hours: 24, source: "t", observed_at: NOW, detail: "" });
+  const freeze = async (slos: SloResult[]) => {
+    const svc = new ExecutiveService(gateway, {
+      value: { source: { measure: async () => ({ windows: { d7: { from: NOW, to: NOW }, d30: { from: NOW, to: NOW } }, measurements: [{ id: "ops.incidents_open_now", state: "measured" as const, now: 0 }] }) }, facts: () => facts },
+      slo: { report: async () => composeSloReport({ as_of: NOW, slos, drift: null, data_quality: null }) }
+    });
+    return (await svc.getValueReport("tenant-A")).builder_loop.requirements.find((q) => q.id === "change_freeze_off")?.met;
+  };
+
+  it("kun utvidede mål med data er ikke observerbarhet (frys), et grunnmål er", async () => {
+    expect(await freeze([result("chat_success", "UNKNOWN"), result("worker_availability", "OK"), result("integration_success", "OK")])).toBe(false);
+    expect(await freeze([result("chat_success", "OK"), result("worker_availability", "UNKNOWN")])).toBe(true);
+  });
+
+  it("et brudd på et utvidet mål teller som brudd (strengere, aldri løsere)", async () => {
+    expect(await freeze([result("chat_success", "OK"), result("memory_extract_success", "BREACH")])).toBe(false);
   });
 });
