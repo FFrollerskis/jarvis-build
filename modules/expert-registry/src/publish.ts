@@ -12,7 +12,7 @@ import { loadVersion, type LoadedVersion } from "./reader.ts";
 import { anchorRows, chainRows, inRegistryTx, insertAcceptedSuite, insertTransition, latestDossierRow, lockExpert, type EvalRow } from "./store.ts";
 import { acceptedSuiteEnvelope, type AcceptedSuite, type TaskContentRow } from "./suite-chain.ts";
 import { actorMetaOf, assertTenantId, type ActorInput } from "./validate.ts";
-import { distinctRules, verificationModeOf } from "./verify-gate.ts";
+import { assertCompiledIntact, distinctRules, verificationModeOf } from "./verify-gate.ts";
 import { Denial, runWrite, versionPayload, writeAnchoredAudit, type Denied } from "./write-common.ts";
 
 /**
@@ -212,7 +212,10 @@ async function checkPublishable(deps: PublishDeps, request: PreparePublicationRe
     const rules = [...new Set(eligibility.violations.map((v) => v.rule))].sort();
     throw new Denial("publication_rejected", rules[0], { rules: rules.slice(0, 20), violation_count: eligibility.violations.length });
   }
-  if (verification !== "off") assertVerified(pack, verification, now, request.quarantined);
+  if (verification !== "off") {
+    assertVerified(pack, verification, now, request.quarantined);
+    assertCompiledIntact(row, now);
+  }
 
   const evidence = await inRegistryTx(deps.pool, request.tenant_id, [row.memory_space_id], async (client) => ({
     dossier: await latestDossierRow(client, request.tenant_id, row.version_id),

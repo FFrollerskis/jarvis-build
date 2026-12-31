@@ -11,7 +11,7 @@ import {
   type ActorMeta, type RegistrySpace, type TransitionDbRow, type UsageEventRow, type VersionRow
 } from "./store.ts";
 import { actorMetaOf, assertTenantId, type ActorInput } from "./validate.ts";
-import { distinctRules, verificationModeOf } from "./verify-gate.ts";
+import { assertCompiledIntact, distinctRules, verificationModeOf } from "./verify-gate.ts";
 import { Denial, runWrite, versionPayload, writeAnchoredAudit, type Denied } from "./write-common.ts";
 
 /**
@@ -130,7 +130,10 @@ export async function recordFreshnessCheck(deps: FreshnessDeps, request: Freshne
     const { row } = loaded;
     if (loaded.state === "recalled") throw new Denial("version_recalled");
     // `failed` og `source_changed` strammer og trenger ikke kontrollen.
-    if (outcome === "verified" && verification !== "off") assertVerifiable(loaded.pack, verification, deps.clock.now());
+    if (outcome === "verified" && verification !== "off") {
+      assertVerifiable(loaded.pack, verification, deps.clock.now());
+      assertCompiledIntact(row, deps.clock.now());
+    }
     return inRegistryTx(deps.pool, request.tenant_id, [row.memory_space_id], async (client): Promise<FreshnessCheckResult> => {
       const { anchors, chain } = await lockedState(client, request.tenant_id, row.expert_id);
       if (firstBrokenSeq(chain) !== null) throw new Denial("chain_broken");
