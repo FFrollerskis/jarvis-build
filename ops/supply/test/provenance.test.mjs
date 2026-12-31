@@ -113,6 +113,31 @@ describe("DSSE og ledger", () => {
     expect(run("verify", "--public-key", join(keys, "b.pub")).status).toBe(1);
   }, 60_000);
 
+  it("en fjernet midtoppføring med nytt løpenummer og ny hash avsløres av lenken bakover", () => {
+    reset();
+    for (let i = 0; i < 3; i++) expect(run("record").status).toBe(0);
+    const [first, , third] = lines();
+    const renumbered = { seq: 2, prev: third.prev, envelope: third.envelope };
+    rewrite([first, { ...renumbered, hash: sha256(canonical(renumbered)) }]);
+    const r = run("verify");
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain("chain_prev:2");
+    expect(r.stdout).not.toContain("chain_seq");
+    expect(r.stdout).not.toContain("chain_hash");
+  }, 60_000);
+
+  it("en ødelagt ledger utvides aldri", () => {
+    reset();
+    expect(run("record").status).toBe(0);
+    const [entry] = lines();
+    rewrite([{ ...entry, hash: "0".repeat(64) }]);
+    const before = readFileSync(ledgerPath(), "utf8");
+    const r = run("record");
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("ødelagt");
+    expect(readFileSync(ledgerPath(), "utf8")).toBe(before);
+  }, 60_000);
+
   it("artefakter navngis relativt til repoet (utenfor: bare filnavnet) og en egen ledger-sti virker", () => {
     reset();
     const outside = join(keys, "image.tar");
@@ -192,6 +217,18 @@ describe("record nekter det som gir verdiløs proveniens eller lekker en nøkkel
 describe("verifyLedger (ren funksjon)", () => {
   it("en tom ledger er et funn, aldri grønt", () => {
     expect(verifyLedger("", {}).map((f) => f.code)).toEqual(["ledger_empty"]);
+  });
+
+  it("en riktig kjedet oppføring som ikke er et proveniensutsagn er et funn", () => {
+    const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64");
+    const sealed = (envelope) => {
+      const entry = { seq: 1, prev: "0".repeat(64), envelope };
+      return `${JSON.stringify({ ...entry, hash: sha256(canonical(entry)) })}\n`;
+    };
+    for (const envelope of [
+      { payloadType: "application/vnd.in-toto+json", payload: encode({ _type: "noe annet" }), signatures: [] },
+      { payloadType: "text/plain", payload: encode({ _type: "https://in-toto.io/Statement/v1", predicateType: "https://slsa.dev/provenance/v1", subject: [], predicate: {} }), signatures: [] }
+    ]) expect(verifyLedger(sealed(envelope), {}).map((f) => f.code), envelope.payloadType).toEqual(["payload_invalid:1"]);
   });
 });
 

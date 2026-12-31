@@ -51,6 +51,7 @@ describe("risikoregler", () => {
     ["versjonen finnes ikke", { good: packument("good", { "1.0.0": { days: 300 } }) }, {}, "registry_not_found:good@2.0.0", "rejected"],
     ["lockfilen har en annen integritet enn registeret", { good: packument("good", { "2.0.0": { days: 100, integrity: INTEGRITY(3) } }) }, {}, "integrity_mismatch:good@2.0.0", "rejected"],
     ["registeret har ingen integritet", { good: packument("good", { "2.0.0": { days: 100, integrity: null } }) }, {}, "registry_integrity_missing:good@2.0.0", "owner_review"],
+    ["ingen felles integritetsalgoritme (kan ikke sammenlignes)", { good: clean() }, { list: added("good", "2.0.0", "sha1-kbNvbzA0MTNXd3WHkIcMM9HUlXM=") }, "integrity_unverifiable:good@2.0.0", "owner_review"],
     ["tarballen ligger på en annen vert", { good: packument("good", { "2.0.0": { days: 100, distExtra: { tarball: "https://elsewhere.invalid/good.tgz" } } }) }, {}, "tarball_host_unexpected:good@2.0.0", "rejected"],
     ["publiseringstidspunktet mangler", { good: packument("good", { "2.0.0": {} }) }, {}, "publish_time_unknown:good@2.0.0", "owner_review"],
     ["versjonen er nylig publisert", { good: packument("good", { "1.0.0": { days: 300 }, "2.0.0": { days: 2 } }) }, {}, "version_too_new:good@2.0.0", "owner_review"],
@@ -98,6 +99,10 @@ describe("risikoregler", () => {
     expect(codes(git)).toEqual(["not_registry_entry:x@<ikke-semver>"]);
     expect(JSON.stringify(git)).not.toContain("hunter2");
     expect(git.looked_up).toEqual([]);
+    // en oppføring utenfor registeret godtas ikke selv om versjonen ser ut som en vanlig versjon
+    const tarball = await risk({ good: clean() }, { list: [{ name: "good", version: "2.0.0", integrity: "", registry: false, sources: ["pnpm-lock.yaml"] }] });
+    expect(codes(tarball)).toEqual(["not_registry_entry:good@2.0.0"]);
+    expect(tarball.looked_up).toEqual([]);
   });
 });
 

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -239,6 +239,60 @@ describe("gjennom avhengighetsporten", () => {
     const r = scenario({ "infra/local/api.Dockerfile": `FROM node:22@sha256:${DIGEST("b")}\nRUN pnpm install --frozen-lockfile --prod\n` });
     expect(r.code).toBe(0);
     expect(r.json).toMatchObject({ exit_code: 0, change_class: "E2", supply_changed: true, rejected: [], owner_review: [] });
+  });
+});
+
+describe("tillatelseslisten for installasjonsskript gjennom avhengighetsporten", () => {
+  const ALLOW = "config/ci/install-scripts.json";
+  const list = (...ids) => ({ schema: "ci-install-scripts/v1", entries: ids.map((id) => ({ name: id.slice(0, id.lastIndexOf("@")), version: id.slice(id.lastIndexOf("@") + 1), hooks: ["postinstall"], reason: "test" })) });
+  const run = (base, change, args = []) => {
+    const dir = gitRepo(baseFiles(base));
+    try {
+      change(dir);
+      commitAll(dir);
+      const r = spawnSync(process.execPath, ["--experimental-transform-types", "--no-warnings", CLI, "--cwd", dir, "--base", "base", "--json", ...args], { encoding: "utf8" });
+      const at = r.stdout.indexOf("\n{");
+      return { code: r.status, out: r.stdout, err: r.stderr, json: at >= 0 ? JSON.parse(r.stdout.slice(at + 1)) : null };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const codes = (r) => r.json.findings.map((f) => f.code);
+
+  it("en ny oppføring for en pakke basen ikke har i noen lockfil, krever eieren", () => {
+    const r = run({ [ALLOW]: list("zod@3.25.76") }, (dir) => write(dir, { [ALLOW]: list("zod@3.25.76", "newpkg@1.0.0") }));
+    expect(r.code).toBe(1);
+    expect(codes(r)).toEqual(["install_allowlist_new_package:newpkg@1.0.0"]);
+    expect(r.json.owner_review).toEqual([ALLOW]);
+    expect(r.out).toContain("installasjonsskript-listen dekker en ny pakke");
+  });
+
+  it("en oppføring for en pakke basen alt har, og en fjernet liste, er bare informasjon (E2)", () => {
+    for (const change of [(dir) => write(dir, { [ALLOW]: list("zod@3.25.76") }), (dir) => rmSync(join(dir, ALLOW))]) {
+      const r = run({ [ALLOW]: list() }, change);
+      expect(r.code).toBe(0);
+      expect(codes(r)).toEqual([`install_allowlist_changed:${ALLOW}`]);
+      expect(r.json.change_class).toBe("E2");
+    }
+  });
+
+  it("en uleselig liste krever eieren", () => {
+    for (const content of ["{", JSON.stringify({ schema: "ci-install-scripts/v1" }), JSON.stringify({ entries: [{ name: "x", version: "git+https://example.invalid/x" }] })]) {
+      const r = run({ [ALLOW]: list() }, (dir) => write(dir, { [ALLOW]: content }));
+      expect(r.code, content).toBe(1);
+      expect(codes(r), content).toEqual([`install_allowlist_unreadable:${ALLOW}`]);
+    }
+  });
+
+  it("en byggfil eller listen som er en symlenke på head kan ikke vurderes fra en ref (exit 2)", () => {
+    for (const path of ["tools/build.sh", ALLOW]) {
+      const r = run({}, (dir) => {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        symlinkSync("../package.json", join(dir, path));
+      }, ["--head", "HEAD"]);
+      expect(r.code, path).toBe(2);
+      expect(r.err, path).toContain("symlenke");
+    }
   });
 });
 
