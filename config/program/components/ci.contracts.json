@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "component_id": "ci.contracts",
   "title": "Læringslagets kontrakter",
-  "summary": "Typede konsument-minimum-kontrakter for hendelsene læringslaget leser, baseline-oppgavefamilier med kilde- og oppbevaringskart, og fase- og portvakten (CI-0..CI-11). Bygd, ikke koblet til noen kjøretid.",
+  "summary": "Typede konsument-minimum-kontrakter for hendelsene læringslaget leser, baseline-oppgavefamilier med kilde- og oppbevaringskart, og fase- og portvakten (CI-0..CI-11). Oppgavefamiliene og kildekartet brukes av erfaringsregisteret (ci.experience-ledger, flagg AV); fasevakten er ikke koblet til noen kjøretid.",
   "kind": "package",
   "canonical_owner": {
     "plan": "HF6",
@@ -12,7 +12,7 @@
       "D-497"
     ]
   },
-  "runtime_state": "built_unwired",
+  "runtime_state": "dormant",
   "verification": "NOT_VERIFIED",
   "last_verified": null,
   "evidence_ref": null,

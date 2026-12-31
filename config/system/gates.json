@@ -37,6 +37,7 @@
     "JARVIS_CONTROL_GOLDEN_SUITE": { "services": ["api"], "off": "", "full": "on" },
     "JARVIS_COUNCIL_PROPOSALS": { "services": ["api"], "off": "", "full": "on" },
     "JARVIS_DIAGNOSTIC_INDEX_ENABLED": { "services": ["api"], "off": "", "full": "true" },
+    "JARVIS_EV_EVAL_RUNS": { "services": ["api"], "off": "off", "full": "on", "note": "ingen planlagt kjøring: flagget monterer kun eierens ruter og verktøy; betalte modellkall krever budsjett satt av eieren" },
     "JARVIS_EV_OUTCOME_LEDGER": { "services": ["api"], "off": "off", "full": "on" },
     "JARVIS_EV_PREAPPROVED_FAILOVER": { "services": ["api"], "off": "", "waiver": "forhåndsgodkjent failover lemper en kostnadsport: eierbeslutning" },
     "JARVIS_EV_RADAR_PERSIST": { "services": ["api"], "off": "off", "full": "on", "note": "uten radarkilder (se JARVIS_RADAR_SOURCES) kobles bare lageret opp ved boot; sveipet bevises i radarpakkens tester" },

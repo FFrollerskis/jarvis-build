@@ -22,6 +22,7 @@
     "@jarvis/core": "workspace:*",
     "@jarvis/diagnostics": "workspace:*",
     "@jarvis/erasure": "workspace:*",
+    "@jarvis/eval-lab": "workspace:*",
     "@jarvis/evolution-radar": "workspace:*",
     "@jarvis/executive": "workspace:*",
     "@jarvis/expert-registry": "workspace:*",

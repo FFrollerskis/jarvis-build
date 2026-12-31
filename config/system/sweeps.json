@@ -1,0 +1,75 @@
+{
+  "schema_version": "1.0.0",
+  "description": "WP-CRIT1 AC10: bevis for hver planlagt kjøring (nødbremsregisteret config/security/kill-switch-routes.json pluss andre prosesser). Daglige jobber bevises av flyt XX-02 (manuell kjøring), resten av en test i standardsuiten som kaller funksjonen. Vakt: sweeps.guard.test.ts. Se docs/runbooks/WPCRIT1_CONNECTION_GUARDS.md.",
+  "flow_jobs": {
+    "flow": "XX-02",
+    "jobs": [
+      "business-events-sync",
+      "business-open-loop-sweep",
+      "business-scoring-recalc",
+      "business-weekly-brief",
+      "connector-health-sweep",
+      "conversation-graph-sync",
+      "daily-brief",
+      "evolution-outcome-ledger-sweep",
+      "finance-reconcile-sweep",
+      "finance-spend-integrity-sweep",
+      "growth-action-recommendation-sweep",
+      "health-retention-sweep",
+      "location-retention-sweep",
+      "memory-profile-sweep",
+      "memory-reembed-sweep",
+      "memory-resensitize-sweep",
+      "memory-retention-sweep",
+      "neonomics-sweep",
+      "operational-retention-sweep",
+      "policy-decision-retention-sweep",
+      "situation-sweep",
+      "stripe-payment-sync",
+      "support-inbox-sync",
+      "tool-ledger-reconcile",
+      "vipps-payment-sync",
+      "vision-maintenance-sweep",
+      "vision-retention-sweep",
+      "wallester-sweep"
+    ]
+  },
+  "tested_jobs": [
+    { "job": "evolution-radar-sweep", "test": "apps/api/test/wpb-evolution-radar-scheduling.test.ts", "calls": ["createRadarState"] },
+    { "job": "diagnostic-index-projector", "test": "apps/api/test/dx3a-diagnostic-index-flight.test.ts", "calls": ["startDiagnosticIndexProjector"] },
+    { "job": "chat-job-delivery-sweep", "test": "apps/api/test/d416-chat-jobs-db.test.ts", "calls": ["sweepDeliveries"] },
+    { "job": "executive-drain", "test": "apps/api/test/secfix4-api-drain-gate.test.ts", "calls": ["executiveDrainTick"] },
+    { "job": "vision-light-maintenance", "test": "apps/api/test/wpg3-vision-runtime-db.test.ts", "calls": ["lightMaintenance"] },
+    { "job": "vision-poller", "test": "modules/vision/test/g3-poller.test.ts", "calls": ["startVisionPoller"] },
+    { "job": "memory-reembed-boot-kick", "test": "apps/api/test/wpmc9-jumps.test.ts", "calls": ["runMemoryReembedSweepForAllTenants"] },
+    { "job": "follow-up-push", "test": "apps/api/test/wpc4-follow-up-push-db.test.ts", "calls": ["startFollowUpPush"] },
+    { "job": "uptime-heartbeat", "test": "apps/api/test/wpc2-heartbeat-sender.test.ts", "calls": ["startUptimeHeartbeat"] },
+    { "job": "worker-registry-heartbeat", "test": "apps/api/test/wph3-worker-registry-wiring.test.ts", "calls": ["startWorkerRegistry"] },
+    { "job": "recovery-sweep", "test": "apps/api/test/wpmc4b-startup-wiring.test.ts", "calls": ["startRecovery"] },
+    { "job": "security-events-outbox", "test": "apps/api/test/wpmc13a-startup-wiring.test.ts", "calls": ["startMcSecurityEvents"] },
+    { "job": "claude-budget-alerts", "test": "apps/api/test/wpb4-claude-budget-surfaces.test.ts", "calls": ["startClaudeBudgetAlerts"] },
+    { "job": "comms-reply-sweep", "test": "apps/api/test/secfix4-reply-sweep-brake.test.ts", "calls": ["startSweeps"] },
+    { "job": "comms-retention-sweep", "test": "modules/comms/test/retention.test.ts", "calls": ["startRetentionSweep"] },
+    { "job": "telegram-command-poller", "test": "modules/tool-gateway/test/d125-telegram-inbound-poller.test.ts", "calls": ["TelegramCommandPoller"] },
+    { "job": "situation-signals", "test": "apps/api/test/wpg4-signals-wiring.test.ts", "calls": ["createSituationSignalsWiring"] },
+    { "job": "connections-event-queue", "test": "apps/api/test/wpmc6a-connections-wiring.test.ts", "calls": ["startConnections"], "via": "apps/api/src/connections-wiring.ts" },
+    { "job": "worker-executive-drain", "test": "apps/api/test/secfix4-worker-brake-db.test.ts", "calls": ["executiveDrainTick"] },
+    { "job": "knowledge-sync-runner", "test": "apps/api/test/secfix4-running-task-db.test.ts", "calls": ["KnowledgeSyncRunner", "tick"] },
+    { "job": "worker-watchdog-tick", "test": "modules/watchdog/test/e1-tick-observer.test.ts", "calls": ["Watchdog", "tick"] },
+    { "job": "worker-watchdog-heartbeat", "test": "apps/api/test/wpops2a-fix1-heartbeat-wiring.test.ts", "calls": ["startWatchdogHeartbeat"] },
+    { "job": "experience-ledger-projector", "test": "modules/learning/test/wpci1a-projector-db.test.ts", "calls": ["runExperienceProjection"] },
+    { "job": "experience-ledger-retention", "test": "modules/learning/test/wpci1a-isolation-owner-db.test.ts", "calls": ["purgeExpiredExperiences"] }
+  ],
+  "other_jobs": [
+    { "job": "job-runner-sweep", "file": "ops/job-runner/server.mjs", "test": "ops/job-runner/test/lifecycle.test.mjs", "calls": ["sweep"] }
+  ],
+  "not_jobs": [
+    { "file": "apps/voice-gateway/src/server.ts", "reason": "Holder en taleforbindelse i live med ping; ingen planlagt kjøring av forretningsarbeid." },
+    { "file": "modules/model-gateway/src/job-relay.ts", "reason": "Overvåker én pågående videresending og avbryter den når nødbremsen eller pausen slår inn; lever bare så lenge forespørselen, ingen planlagt kjøring." },
+    { "file": "modules/vision/src/poller.ts", "reason": "Løkken er selve synspolleren: jobben vision-poller er registrert i vision-runtime.ts og bevist over, ikke en egen jobb her." }
+  ],
+  "waivers": [
+    { "id": "incident-producers", "job": "incident-producers", "reason": "Ingen test i standardsuiten kaller startApiIncidentProducers; flyten XX-02 (manuell) starter produsentene i full, men kontrollerer ingenting om dem.","owner_wp": "UNASSIGNED", "expires": "2027-03-31" },
+    { "id": "device-registry-refresh", "job": "device-registry-refresh", "reason": "Tidtakeren kaller PgDeviceRegistry.refresh(), som er en tom bakoverkompatibel metode: det finnes ingen kjøring å bevise.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30" }
+  ]
+}

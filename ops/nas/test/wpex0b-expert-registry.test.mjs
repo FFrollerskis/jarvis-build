@@ -6,15 +6,15 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 /**
- * WP-EX0b: `ops/nas/expert-registry.sh`. Samme teknikk som `wpmc7-authority-policy.test.mjs`: en falsk `docker` på PATH logger argumentene. Skriptet kjører CLI-en i `migrate`-tjenesten (runtime-rollens påloggingsopplysninger), godtar bare de seks
- * kommandoene, validerer FØR docker (exit 2), sender hvert argument videre som ÉN streng (aldri tolket av skallet) og kobler terminalen fra (`-T`) KUN når utkastet leses fra stdin eller pakken skrives til stdout. Valideringen av verdiene gjør CLI-en
+ * WP-EX0b: `ops/nas/expert-registry.sh`. Samme teknikk som `wpmc7-authority-policy.test.mjs`: en falsk `docker` på PATH logger argumentene. Skriptet kjører CLI-en i `migrate`-tjenesten (runtime-rollens påloggingsopplysninger), godtar bare de tolv
+ * kommandoene, validerer FØR docker (exit 2), sender hvert argument videre som ÉN streng (aldri tolket av skallet) og kobler terminalen fra (`-T`) KUN når innholdet leses fra stdin eller skrives til stdout. Valideringen av verdiene gjør CLI-en
  * selv (`apps/api/test/wpex0b-expert-registry-cli.test.ts`).
  */
 const ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const SCRIPT = join(ROOT, "ops/nas/expert-registry.sh");
 const DEFAULT_COMPOSE = join(ROOT, "infra/local/docker-compose.yml");
 const SENTINEL = ["ikke", "i", "args", "eller", "utdata"].join("_");
-const COMMANDS = ["status", "list", "show", "verify", "import", "export"];
+const COMMANDS = ["status", "list", "show", "verify", "route", "import", "export", "eval-register", "request-publish", "publish", "record-check", "recall"];
 const VERSION = `exv1_${"a".repeat(64)}`;
 
 const shellQuote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -44,7 +44,7 @@ describe("ops/nas/expert-registry.sh", () => {
     expect(statSync(SCRIPT).mode & 0o111).not.toBe(0);
   });
 
-  it("alle seks kommandoer kjører CLI-en i migrate-tjenesten med argumentene uendret - aldri api/worker, og uten -T", () => {
+  it("alle tolv kommandoer kjører CLI-en i migrate-tjenesten med argumentene uendret - aldri api/worker, og uten -T", () => {
     for (const command of COMMANDS) {
       const cli = [command, "--tenant", "tenant-eksempel"];
       const r = run(cli);
@@ -63,11 +63,26 @@ describe("ops/nas/expert-registry.sh", () => {
     expect(r.dockerArgs).toEqual(BASE(r, cli, ["-T"]));
   });
 
-  it("--stdout kobler terminalen fra (-T) slik at stdout kun er pakken, og argumentene er ellers uendret", () => {
-    const cli = ["export", "--tenant", "tenant-eksempel", "--version", VERSION, "--stdout", "--audience", "company"];
-    const r = run(cli);
-    expect(r.status, r.out).toBe(0);
-    expect(r.dockerArgs).toEqual(BASE(r, cli, ["-T"]));
+  it("--stdout kobler terminalen fra (-T) slik at stdout kun er pakken eller forespørselen, og argumentene er ellers uendret", () => {
+    for (const cli of [
+      ["export", "--tenant", "tenant-eksempel", "--version", VERSION, "--stdout", "--audience", "company"],
+      ["request-publish", "--tenant", "tenant-eksempel", "--version", VERSION, "--stdout"]
+    ]) {
+      const r = run(cli);
+      expect(r.status, r.out).toBe(0);
+      expect(r.dockerArgs).toEqual(BASE(r, cli, ["-T"]));
+    }
+  });
+
+  it("eval-register --stdin og publish --approval-stdin kobler også terminalen fra (-T)", () => {
+    for (const cli of [
+      ["eval-register", "--tenant", "tenant-eksempel", "--version", VERSION, "--stdin", "--confirm", "tenant-eksempel"],
+      ["publish", "--tenant", "tenant-eksempel", "--version", VERSION, "--approval-stdin", "--confirm", "tenant-eksempel"]
+    ]) {
+      const r = run(cli);
+      expect(r.status, r.out).toBe(0);
+      expect(r.dockerArgs).toEqual(BASE(r, cli, ["-T"]));
+    }
   });
 
   it("--file, --out og --quarantine (stier inne i containeren) gir IKKE -T", () => {
@@ -92,22 +107,27 @@ describe("ops/nas/expert-registry.sh", () => {
   });
 
   it("ukjent eller manglende kommando avvises FØR docker kjøres (exit 2)", () => {
-    for (const args of [[], ["slett"], ["STATUS"], ["status;ls"], ["--tenant", "tenant-x"], ["publish"], ["recall"], ["set"], [""]]) {
+    for (const args of [[], ["slett"], ["STATUS"], ["status;ls"], ["--tenant", "tenant-x"], ["approve"], ["quarantine"], ["set"], ["publish|recall"], [""]]) {
       const r = run(args);
       expect(r.status, JSON.stringify(args)).toBe(2);
       expect(r.dockerArgs, JSON.stringify(args)).toBeNull();
     }
   });
 
-  it.skipIf(!HAS_SCRIPT)("--stdin med en terminal som stdin avvises FØR docker (exit 2, med bruksmelding), mens en omdirigert stdin slipper gjennom", () => {
-    const cli = ["import", "--tenant", "tenant-eksempel", "--stdin"];
-    const onTerminal = run(cli, { tty: true });
-    expect(onTerminal.status, onTerminal.out).toBe(2);
-    expect(onTerminal.out).toContain("--stdin leser utkastet fra stdin");
-    expect(onTerminal.dockerArgs).toBeNull();
-    const redirected = run(cli);
-    expect(redirected.status, redirected.out).toBe(0);
-    expect(redirected.dockerArgs).toEqual(BASE(redirected, cli, ["-T"]));
+  it.skipIf(!HAS_SCRIPT)("--stdin og --approval-stdin med en terminal som stdin avvises FØR docker (exit 2, med bruksmelding), mens en omdirigert stdin slipper gjennom", () => {
+    for (const cli of [
+      ["import", "--tenant", "tenant-eksempel", "--stdin"],
+      ["publish", "--tenant", "tenant-eksempel", "--version", VERSION, "--approval-stdin"]
+    ]) {
+      const flag = cli.at(-1);
+      const onTerminal = run(cli, { tty: true });
+      expect(onTerminal.status, onTerminal.out).toBe(2);
+      expect(onTerminal.out).toContain(`${flag} leser innholdet fra stdin`);
+      expect(onTerminal.dockerArgs).toBeNull();
+      const redirected = run(cli);
+      expect(redirected.status, redirected.out).toBe(0);
+      expect(redirected.dockerArgs).toEqual(BASE(redirected, cli, ["-T"]));
+    }
   });
 
   it("feil fra docker/compose gir samme avslutningskode videre (ingen stille suksess)", () => {
@@ -121,7 +141,8 @@ describe("ops/nas/expert-registry.sh", () => {
     const code = readFileSync(SCRIPT, "utf8").split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
     expect(code).not.toMatch(/PASSWORD|SECRET|TOKEN/);
     expect(code).not.toMatch(/grep .*"\$ENV_FILE"/);
-    expect(code).not.toMatch(/\btee\b|>>|\beval\b/);
+    // skallets `eval` (kommandoen `eval-register` er en annen ting: ordet er fulgt av en bindestrek)
+    expect(code).not.toMatch(/\btee\b|>>|\beval(?![-\w])/);
   });
 
   it("skriptet kjører kun CLI-en i migrate-tjenesten: ingen annen tjeneste, ingen volummontering og ingen miljøvariabler satt (flagget JARVIS_EXPERTISE kommer fra compose, aldri fra skriptet)", () => {

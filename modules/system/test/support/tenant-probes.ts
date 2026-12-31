@@ -88,6 +88,24 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/control/center": grant(...ALL_CONTROL_CENTER_IDS.map((center) => read({ center }))),
   "/control/centers": grant(read()),
   "/deployments/ingest/github": grant(b(() => ({ repo: "sys-owner/sys-repo", workflow_run_id: "1" }), { write: true, vendor: true })),
+  // WP-EV4: eval-laboratoriet. Fremmede id-er (og `intake_task` med offerets jobb) skal ikke gi noe; skrivene i avsenderens egen tenant rører aldri andres rader.
+  "/evals/query": grant(
+    ...["list_tasks", "get_suite", "list_runs", "get_budget"].map((action) => read({ action, parameters: {} })),
+    read({ action: "get_report", parameters: { run_id: `evr_${"0".repeat(32)}` } }),
+    read({ action: "get_comparison", parameters: { comparison_id: `evc_${"0".repeat(32)}` } })
+  ),
+  "/evals/mutate": grant(
+    b((v) => ({ action: "intake_task", parameters: { task_id: v.id("task"), task_key: "kryssprobe-inntak", category: "reasoning" } }), { write: true }),
+    b(() => ({ action: "create_task", parameters: { task_key: "kryssprobe", category: "reasoning", prompt: "Kryssprobe: egen oppgave" } }), { write: true }),
+    b(() => ({ action: "revise_task", parameters: { task_key: "kryssprobe-ukjent", prompt: "Kryssprobe uten rad" } }), { write: true }),
+    b(() => ({ action: "retire_task", parameters: { task_key: "kryssprobe-ukjent", approve_weakening: false, reason: "kryssprobe" } }), { write: true }),
+    b(() => ({ action: "set_budget", parameters: { per_run_nok: 1, per_day_nok: 1 } }), { write: true }),
+    b(() => ({ action: "run_suite", parameters: { request_id: "sys-kryssprobe-eval", provider: "local_llm", suite_id: "sys-ingen-suite" } }), { write: true }),
+    ...actions(["continue_run", "reveal_outputs"], () => ({ run_id: `evr_${"0".repeat(32)}` }), { write: true }),
+    b(() => ({ action: "open_comparison", parameters: { current_run_id: `evr_${"0".repeat(32)}`, candidate_run_id: `evr_${"1".repeat(32)}`, candidate_author: "external" } }), { write: true }),
+    b(() => ({ action: "record_label", parameters: { kind: "assessment", task_key: "kryssprobe-ukjent", run_id: `evr_${"0".repeat(32)}`, score: 1 } }), { write: true }),
+    b(() => ({ action: "record_verdict", parameters: { comparison_id: `evc_${"0".repeat(32)}`, choices: [{ task_key: "kryssprobe-ukjent", preferred: "tie" }] } }), { write: true })
+  ),
   "/executive/query": grant(...["get_attention_queue", "get_control_surface_status", "get_connector_status", "get_delegation_board"].map((action) => read({ action, parameters: {} }))),
   "/executive/mutate": grant(
     ...actions(["cancel_task"], (v) => ({ task_id: v.id("task") }), { write: true }),
@@ -159,6 +177,9 @@ export const PROBES: Readonly<Record<string, Probe>> = {
     read({ action: "preview", name: "Kryssprobe", slug: "kryssprobe" }),
     b(() => ({ action: "provision", name: "Kryssprobe", slug: "kryssprobe", confirm: true, confirm_tenant_id: "tenant-kryssprobe" }), { write: true, global: true })
   ),
+  // WP-CI1a: erfaringsregisteret. Flagget JARVIS_CI_EXPERIENCE slås aldri på av en profil (gates.json), så rutene svarer 404 i `full`; kroppene er likevel gyldige, så sonden blir ekte når rutene monteres.
+  "/owner/experience-ledger": grant(read({ action: "list" }), read({ action: "stats" }), read({ action: "get", experience_id: `exp_${"0".repeat(32)}` })),
+  "/owner/experience-ledger/forget": grant(b(() => ({ experience_id: `exp_${"0".repeat(32)}`, confirm: true }), { write: true, global: true })),
   "/owner/identity-links": grant(b((v) => ({ action: "list", target_person: v.personId })), b((v) => ({ action: "preview", target_person: v.personId, subject: "sys-kryss-subject" }))),
   "/owner/memory-data": grant(read({ action: "export", scope: "tenant" }), read({ action: "erasure_plan", scope: "tenant" }), read({ action: "export", scope: "person" })),
   "/owner/surfaces": grant(read()),

@@ -487,6 +487,8 @@ export const SERVICE_ENV = {
     "JARVIS_EV_VERIFIED_GATES", "JARVIS_EV_PREAPPROVED_FAILOVER",
     // EV-3 (D-452): radar-kilder eieren selv velger (inert uten) og klokkeslett for det planlagte sveipet. WP-EV3: lagring av de kontrollerte elementene (standard av).
     "JARVIS_RADAR_SOURCES", "JARVIS_RADAR_SWEEP_HOUR", "JARVIS_EV_RADAR_PERSIST",
+    // WP-EV4: eval-laboratoriet (eierens vei og kjøringer mot ModelGateway), standard av. Ingen planlagt kjøring.
+    "JARVIS_EV_EVAL_RUNS",
     // D-414: «chat først» - bakgrunnsformål venter mens chat pågår (maks / stillhet, ms).
     "JARVIS_BACKGROUND_YIELD_MAX_MS", "JARVIS_BACKGROUND_YIELD_QUIET_MS", "JARVIS_TRACE_FILE", "JARVIS_VOICE_URL", "JARVIS_COUNCIL_AUTO_MAX_PER_HOUR",
     // WP-D4 (JARVIS-033): kandidatkjeden for vanlig prat og om den siste reserven (D-354/D-404) er tillatt.
@@ -619,8 +621,11 @@ export const SERVICE_ENV = {
     // WP-MC6b: AI-grense-CLI-en (ops/nas/ai-egress.sh) kjører her; flagget leses kun for å vise modusen i `status` (registeret kan forberedes også med flagget AV). Ingen hemmeligheter.
     "JARVIS_MC_AI_EGRESS",
     // WP-EX0b (HF4 EX-0 del b): ekspertregister-CLI-en (ops/nas/expert-registry.sh) kjører her og leser flagget; det leses KUN av CLI-en (ikke api, worker eller noen annen tjeneste: ingen forbruker finnes før EX1, så de er uendret med flagget av og på). Kun eksakt
-    // `true` er PÅ; usatt, tom eller `false` er AV (import og export nektes helt); ALT annet er ugyldig og nektes. Ingen hemmeligheter.
+    // `true` er PÅ; usatt, tom eller `false` er AV (alle skrivende kommandoer unntatt `recall`, en ren innstramming, nektes helt); ALT annet er ugyldig og nektes. Ingen hemmeligheter.
     "JARVIS_EXPERTISE",
+    // WP-EX0b del b: publisering i samme CLI verifiserer konstitusjonen ferskt (festet nøkkelfingeravtrykk og versjonsterskel, som i api/worker). Ingen av delene er hemmeligheter. `JARVIS_MODEL_CATALOG` videresendes IKKE hit (invarianten «migrate får ingen
+    // modellnøkler/-konfigurasjon»): CLI-en slår opp dossierets modellfelt i kodestandardens katalog.
+    "JARVIS_CONSTITUTION_PUBKEY_SHA256", "JARVIS_CONSTITUTION_MIN_VERSION",
     // WP-CI1a: erfaringsregister-CLI-en (ops/nas/experience-ledger.sh) kjører her og viser flagget i `status` (innsyn og sletting virker uansett). Kun eksakt «true» er PÅ. Ingen hemmeligheter.
     "JARVIS_CI_EXPERIENCE",
     "JARVIS_MC_VAULT_V2", "INFISICAL_ENV"],

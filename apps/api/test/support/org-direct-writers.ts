@@ -60,10 +60,11 @@ export const ORG_DIRECT_WRITERS: readonly OrgWriterEntry[] = [
   viaGateway("/infra/recovery/attempt", "attemptRecovery(", "modules/incidents/src/recovery.ts"),
   viaGateway("/growth/mutate", "executeGrowthWrite(", "modules/growth/src/write/executor.ts"),
   viaGateway("/growth/experiments", "gateway.execute("),
+  viaGateway("/evals/mutate", "gateway.execute("),
   post("/personal/actions/mutate", "gateway", { inRoute: "actions.run(", file: "modules/tool-gateway/src/personal/action-executor.ts", needle: "gateway.execute(" }),
 
   ...group("read", [
-    "/chat/jobs", "/executive/query", "/control/centers", "/control/center", "/runrate/query", "/value/query", "/infra/overview", "/governance/query", "/comms/preview", "/incidents/get", "/incidents/list",
+    "/chat/jobs", "/executive/query", "/evals/query", "/control/centers", "/control/center", "/runrate/query", "/value/query", "/infra/overview", "/governance/query", "/comms/preview", "/incidents/get", "/incidents/list",
     "/incidents/correlate", "/incidents/correlate/db", "/incidents/diagnosis/list", "/infra/execution/get", "/infra/cloud/read", "/growth/read", "/growth/writes/list", "/observability/docker/status",
     "/infra/status", "/owner/surfaces", "/voice/session/validate", "/tool-ledger/queue",
     "/vision/cameras/list", "/vision/status", "/vision/last-seen", "/vision/inventory", "/vision/retention/get",

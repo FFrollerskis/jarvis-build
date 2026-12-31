@@ -177,6 +177,7 @@ import { startExperienceLedger } from "./experience-ledger-wiring.ts";
 import { createInfraStatusSource } from "./infra-status-source.ts";
 import { createRadarState, radarSweepFailures } from "./evolution-radar.ts";
 import { radarPersistenceOrExit } from "./evolution-radar-wiring.ts";
+import { evalLabWiringOrExit } from "./eval-lab-wiring.ts";
 import { createEvolutionReadinessProvider, createEvolutionReportProvider, type EvolutionSourceDeps } from "./evolution-source.ts";
 import { createEvolutionDecisionRecorder } from "./evolution-decisions.ts";
 import { createAiMeshReportProvider } from "./ai-mesh-source.ts";
@@ -1048,6 +1049,11 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const personal = createPersonalWiring({ env: stepUpGate.env, pool, gateway: toolGateway, readSecret: (ref) => readSecretProvider.get(ref), ownerPersonId: owner.owner_person_id, controls: { killSwitch, ownerControls } });
   const personalLog = personal.describe();
   if (personalLog) console.log(JSON.stringify(personalLog));
+  // WP-EV4 (HF2 EV-4): eval-laboratoriet, KUN med JARVIS_EV_EVAL_RUNS=on (ellers tom verktøyliste og ingen rute, identisk med main). Kjøringer starter bare når eieren ber om det - ingen cron.
+  const evalLab = evalLabWiringOrExit(process.env, {
+    pool, models: gateway, pricing: pricingFromEnv(), owner: { person_id: owner.owner_person_id, tenant_ids: ownerTenants },
+    braked: () => killSwitch.isActiveDurable(), frozen: (toolId) => ownerControls.isFrozenDurable(toolId)
+  });
   // WP-G4 (D-466, UA-10): samlet hendelsesabonnement (abonnementsregister, inntaksbuss, hendelsesløper, kildeporter). ALT er AV som standard: uten `JARVIS_SITUATION_SIGNALS=on` er `tools` tom, `runner` null og ingenting logges
   // (verktøylister, utvalg, intents, rate-grenser, ruter og det daglige sveipet er identiske med main). Helse-/visjonsporten tas strukturelt inn fra de ALLEREDE konstruerte tjenestene (denne filen er en godkjent helse-importør).
   const situationSignals = createSituationSignalsWiring({
@@ -1450,6 +1456,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       ...tasksDelegateToolDefinitions(new TasksDelegateTransport(taskService, chatJobs)),
       // D-421 (UA0-RUNRATE): run-rate og connector maintenance ledger (kun lesing for modellen; skriving via dashbord-ruten).
       ...runRateToolDefinitions(new RunRateTransport(new RunRateService(pool))),
+      // WP-EV4: `eval_lab` (eierens, aldri på en modellflate). Tom liste uten JARVIS_EV_EVAL_RUNS=on = identisk med main.
+      ...evalLab.tools,
       // WP-E1 (UA-5): de kontrollerte skymålene (Cloudflare nå; Langfuse/Infisical/Postgres-drift legges til i samme fabrikk). SOVENDE uten credential;
       // skriving krever sone i JARVIS_CLOUDFLARE_MUTATION_ZONES (kun på verten) og går alltid gjennom klasse D-kjeden + InfraExecutionGate.
       ...cloudControlToolDefinitions(
@@ -1822,6 +1830,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // query` i server.ts begrenser seg selv til et hardkodet lese-kun
     // allowlist, ingen ny autorisasjonsmekanisme her.
     executive: { gateway: toolGateway },
+    // WP-EV4: `/evals/query` og `/evals/mutate` finnes KUN med JARVIS_EV_EVAL_RUNS=on (ellers 404, identisk med main).
+    ...(evalLab.on ? { evalLab: { gateway: toolGateway } } : {}),
     confirmations: confirmationStore,
     chatJobs,
     // WP-MC7b: inngangen for signerte godkjenninger finnes KUN når authority v2 håndhever (`enforce`); av/observe: identisk med main.

@@ -23,13 +23,16 @@ interface Row {
   recorded_ms: number;
 }
 
+/** Den ene hendelsestypen registeret leser (som spørringsparameter, så koblingsvakten ser hvem som konsumerer typen). */
+const CONSUMED_EVENT_TYPE = "CorrectionReceived";
+
 const CANDIDATES_SQL = `
   SELECT e.event_id::text AS event_id, e.person_id, e.session_id, e.task_id, e.memory_space_id, e.trust_level, e.payload, e.recorded_at::text AS recorded_at,
          (extract(epoch FROM e.recorded_at) * 1000)::float8 AS recorded_ms
     FROM events e
     LEFT JOIN ci_capture_marks m ON m.tenant_id = e.tenant_id AND m.source_id = 'events' AND m.source_digest = ${sqlKeyDigest("e.event_id::text")}
    WHERE e.tenant_id = $1
-     AND e.type = 'CorrectionReceived'
+     AND e.type = $4
      AND e.envelope_version = 2
      AND e.recorded_at > now() - make_interval(days => $2)
      AND m.source_digest IS NULL
@@ -37,7 +40,7 @@ const CANDIDATES_SQL = `
    LIMIT $3`;
 
 export async function sessionDeltaCandidates(client: LearningClient, ctx: ProducerContext): Promise<readonly Candidate[]> {
-  const { rows } = await client.query<Row>(CANDIDATES_SQL, [ctx.tenantId, ctx.windows.events, ctx.batch]);
+  const { rows } = await client.query<Row>(CANDIDATES_SQL, [ctx.tenantId, ctx.windows.events, ctx.batch, CONSUMED_EVENT_TYPE]);
   return rows.map((row) => ({
     sourceId: "events" as const,
     sourceDigest: keyDigest(row.event_id),
