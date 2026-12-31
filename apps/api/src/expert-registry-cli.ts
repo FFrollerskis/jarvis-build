@@ -110,12 +110,14 @@ const VERIFIES: ReadonlySet<ExpertRegistryCommand> = new Set<ExpertRegistryComma
 export const MAX_DRAFT_BYTES = 2 * MAX_PACK_BYTES;
 export const MAX_QUARANTINE_BYTES = 4_194_304;
 export const MAX_QUARANTINE_SOURCES = 10;
-/** WP-EX4: publisering med verifikasjon krever rådata for HVER kilde, så taket er høyere der, med et samlet byte-tak. */
-export const MAX_PUBLISH_QUARANTINE_SOURCES = 100;
+/** WP-EX4: publisering med verifikasjon krever rådata for HVER kilde, så taket er registerets tak på kilder per pakke (testet likt), med et samlet byte-tak. */
+export const MAX_PUBLISH_QUARANTINE_SOURCES = 2000;
 export const MAX_QUARANTINE_TOTAL_BYTES = 33_554_432;
 /** Et eval-dossier (registeret lagrer høyst 1 MiB kanonisk konvolutt) og en signert godkjenning. */
 export const MAX_SUBMISSION_BYTES = 4_194_304;
 export const MAX_APPROVAL_BYTES = 65_536;
+/** Konvolutten med råkilder og godkjenning på stdin: råteksten kan bli dobbelt så stor som JSON (escaping). */
+const MAX_BUNDLE_BYTES = 2 * MAX_QUARANTINE_TOTAL_BYTES + MAX_APPROVAL_BYTES;
 export const MAX_ROUTE_VALUES = 20;
 const MAX_PATH_CHARS = 4096;
 
@@ -136,8 +138,8 @@ const SPECS: Readonly<Record<ExpertRegistryCommand, Spec>> = {
   import: { flags: ["tenant", "file", "confirm"], required: ["tenant"], switches: ["stdin"], repeatable: ["quarantine"] },
   export: { flags: ["tenant", "version", "out", "audience", "confirm"], required: ["tenant", "version"], switches: ["stdout"] },
   "eval-register": { flags: ["tenant", "version", "file", "confirm"], required: ["tenant", "version"], switches: ["stdin"] },
-  "request-publish": { flags: ["tenant", "version", "out"], required: ["tenant", "version"], switches: ["stdout"], repeatable: ["quarantine"] },
-  publish: { flags: ["tenant", "version", "approval-file", "confirm"], required: ["tenant", "version"], switches: ["approval-stdin"], repeatable: ["quarantine"] },
+  "request-publish": { flags: ["tenant", "version", "out"], required: ["tenant", "version"], switches: ["stdout", "bundle-stdin"], repeatable: ["quarantine"] },
+  publish: { flags: ["tenant", "version", "approval-file", "confirm"], required: ["tenant", "version"], switches: ["approval-stdin", "bundle-stdin"], repeatable: ["quarantine"] },
   "record-check": { flags: ["tenant", "version", "outcome", "confirm"], required: ["tenant", "version", "outcome"] },
   recall: { flags: ["tenant", "version", "reason", "confirm"], required: ["tenant", "version", "reason"] },
   route: { flags: ["tenant", "person", "risk-class", "output-scope"], required: ["tenant", "risk-class"], repeatable: ["domain", "jurisdiction"] }
@@ -157,6 +159,8 @@ export interface ExpertRegistryArgs {
   readonly confirm: string | null;
   readonly approvalFile: string | null;
   readonly approvalStdin: boolean;
+  /** WP-EX4: råkildene (og ved publisering godkjenningen) i én konvolutt på stdin. */
+  readonly bundleStdin: boolean;
   readonly outcome: string | null;
   readonly reason: string | null;
   readonly person: string | null;
@@ -251,8 +255,10 @@ export function parseExpertRegistryArgs(argv: readonly string[]): ExpertRegistry
   const approvalFile = values.get("approval-file") ?? null;
   if (approvalFile !== null) assertPath("--approval-file", approvalFile);
   const approvalStdin = switches.has("approval-stdin");
-  if (name === "publish" && approvalStdin === (approvalFile !== null)) throw usage("oppgi NØYAKTIG én av --approval-file <sti> og --approval-stdin");
+  const bundleStdin = switches.has("bundle-stdin");
+  if (name === "publish" && [approvalStdin, approvalFile !== null, bundleStdin].filter(Boolean).length !== 1) throw usage("oppgi NØYAKTIG én av --approval-file <sti>, --approval-stdin og --bundle-stdin");
   const quarantine = parseQuarantine(repeated.get("quarantine") ?? [], name === "import" ? MAX_QUARANTINE_SOURCES : MAX_PUBLISH_QUARANTINE_SOURCES);
+  if (bundleStdin && quarantine.length > 0) throw usage("--bundle-stdin kan ikke kombineres med --quarantine (råkildene ligger i konvolutten)");
   const audienceRaw = values.get("audience") ?? null;
   if (audienceRaw !== null && !isPackScope(audienceRaw)) throw usage(`--audience må være en av ${PACK_SCOPES.join(", ")}`);
   const outcome = values.get("outcome") ?? null;
@@ -276,7 +282,7 @@ export function parseExpertRegistryArgs(argv: readonly string[]): ExpertRegistry
   if (confirm !== null && confirm !== tenant) throw usage(`--confirm må være NØYAKTIG tenant-id-en (${tenant})`);
   return {
     command: name, tenant, version, expert, file, stdin, quarantine, out, stdout, audience: audienceRaw, confirm,
-    approvalFile, approvalStdin, outcome, reason, person, riskClass, outputScope: scopeRaw, domains: routeValues("domain"), jurisdictions: routeValues("jurisdiction")
+    approvalFile, approvalStdin, bundleStdin, outcome, reason, person, riskClass, outputScope: scopeRaw, domains: routeValues("domain"), jurisdictions: routeValues("jurisdiction")
   };
 }
 
@@ -452,7 +458,7 @@ const HINTS: Readonly<Record<string, string>> = {
   professional_review_required: "høy risiko i jus, skatt eller medisin krever en godkjent, uavhengig fagpersonvurdering (reviewer_kind professional) som også er den nyeste",
   approval_nonce_unsupported: "godkjenningens nonce eller enhets-id har en form databasen ikke kan lagre: signer en ny (bokstav eller siffer først)",
   authority_denied: "autoritetsporten avviste godkjenningen (detaljen navngir den lukkede årsaken)",
-  verification_rejected: "verifikasjonen av kilder, rettigheter og injeksjon avviste pakken (detaljen navngir den første regelen; alle er revisjonsført; se docs/runbooks/WPEX4_EXPERT_VERIFICATION.md)",
+  verification_rejected: "verifikasjonen av kilder, rettigheter og injeksjon avviste pakken (detaljen navngir den første regelen; et avslag som ikke er tørrkjøring revisjonsføres; se docs/runbooks/WPEX4_EXPERT_VERIFICATION.md)",
   verification_unavailable: "verifikasjonen er på, men kunne ikke kjøres: ingenting er publisert, registrert eller utlevert",
   injection_review_rejected: "modellkontrollen flagget innhold i pakken (kun antallet er revisjonsført, aldri teksten)",
   injection_review_unavailable: "modellkontrollen er konfigurert, men ga ikke et gyldig og uavhengig svar (detaljen navngir utfallet): godkjenningen er ikke forbrukt",
@@ -551,8 +557,8 @@ export async function runExpertRegistryCli(argv: readonly string[], rawCtx: Expe
     io.err(`${EXPERT_VERIFY_FLAG_NAME} har en ugyldig verdi: kun «on» (på) eller usatt, tom eller «off» (av) er gyldig. Ingenting er lest eller skrevet.`);
     return 2;
   }
-  if (verifyFlag !== "on" && (args.command === "publish" || args.command === "request-publish") && args.quarantine.length > 0) {
-    io.err(`--quarantine brukes ved ${args.command} kun når ${EXPERT_VERIFY_FLAG_NAME}=on (verifikasjonen er av): ingenting er lest eller skrevet.`);
+  if (verifyFlag !== "on" && (args.command === "publish" || args.command === "request-publish") && (args.quarantine.length > 0 || args.bundleStdin)) {
+    io.err(`${args.bundleStdin ? "--bundle-stdin" : "--quarantine"} brukes ved ${args.command} kun når ${EXPERT_VERIFY_FLAG_NAME}=on (verifikasjonen er av): ingenting er lest eller skrevet.`);
     return 2;
   }
   if (!on && WRITING.has(args.command)) {
@@ -679,6 +685,7 @@ function printRegister(ctx: ExpertRegistryContext, tenant: string, result: Regis
 function readQuarantine(ctx: ExpertRegistryContext, args: ExpertRegistryArgs): { readonly ok: true; readonly value: QuarantinedText[] } | { readonly ok: false; readonly code: number } {
   const { io } = ctx;
   const value: QuarantinedText[] = [];
+  const capped = parseExpertVerifyFlag(ctx.env) === "on";
   let total = 0;
   for (const entry of args.quarantine) {
     let raw: string;
@@ -690,10 +697,60 @@ function readQuarantine(ctx: ExpertRegistryContext, args: ExpertRegistryArgs): {
       return { ok: false, code: 2 };
     }
     total += Buffer.byteLength(raw, "utf8");
-    if (total > MAX_QUARANTINE_TOTAL_BYTES) return { ok: false, code: rejectInput(io, "quarantine_too_large", `karantenekildene er til sammen for store (høyst ${MAX_QUARANTINE_TOTAL_BYTES} byte)`) };
+    if (capped && total > MAX_QUARANTINE_TOTAL_BYTES) return { ok: false, code: rejectInput(io, "quarantine_too_large", `karantenekildene er til sammen for store (høyst ${MAX_QUARANTINE_TOTAL_BYTES} byte)`) };
     value.push(quarantineRawText(entry.source_id, raw));
   }
   return { ok: true, value };
+}
+
+const recordOf = (value: unknown): Record<string, unknown> | null => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null);
+/** Enslige surrogater (ikke gyldig Unicode): ville blitt erstattet stille ved UTF-8-koding, så sjekksummen aldri kunne stemme. */
+const LONE_SURROGATE = /\p{Cs}/u;
+
+/**
+ * WP-EX4: råkildene (og ved publisering godkjenningen) i ÉN konvolutt på stdin, så ingen fil trengs i containeren: `{"captures":{<kilde-id>:<tekst>},"approval":{...}}`. Ubetrodd input: alt annet enn
+ * nøyaktig formen avvises, med samme grenser som filvarianten, og innholdet gjengis aldri.
+ */
+async function readBundle(
+  ctx: ExpertRegistryContext, withApproval: boolean
+): Promise<{ readonly ok: true; readonly value: QuarantinedText[]; readonly approval: unknown } | { readonly ok: false; readonly code: number }> {
+  const { io } = ctx;
+  const invalid = (hint: string, detail = "bundle_invalid"): { readonly ok: false; readonly code: number } => ({ ok: false, code: rejectInput(io, detail, hint) });
+  let text: string;
+  try {
+    text = await ctx.readStdin(MAX_BUNDLE_BYTES);
+  } catch (error) {
+    if (isNotUtf8(error)) return invalid("konvolutten er ikke gyldig UTF-8 tekst", "bundle_not_utf8");
+    io.err(`kunne ikke lese konvolutten fra stdin (høyst ${MAX_BUNDLE_BYTES} byte)`);
+    return { ok: false, code: 2 };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripBom(text));
+  } catch {
+    return invalid("konvolutten er ikke gyldig JSON");
+  }
+  const envelope = recordOf(parsed);
+  const fields = withApproval ? ["approval", "captures"] : ["captures"];
+  if (envelope === null || Object.keys(envelope).sort().join() !== fields.join()) return invalid(`konvolutten må være et JSON-objekt med nøyaktig ${fields.map((f) => `«${f}»`).join(" og ")}`);
+  const captures = recordOf(envelope["captures"]);
+  if (captures === null) return invalid("«captures» må være et objekt fra kilde-id til råtekst");
+  const entries = Object.entries(captures);
+  if (entries.length > MAX_PUBLISH_QUARANTINE_SOURCES) return invalid(`høyst ${MAX_PUBLISH_QUARANTINE_SOURCES} råkilder`);
+  const value: QuarantinedText[] = [];
+  let total = 0;
+  for (const [sourceId, raw] of entries) {
+    if (!QUARANTINE_ID_PATTERN.test(sourceId)) return invalid("«captures»: kilde-id må være a-z, A-Z, 0-9, punktum, bindestrek og understrek (1-96 tegn)");
+    if (typeof raw !== "string" || LONE_SURROGATE.test(raw)) return invalid("«captures»: hver verdi må være en gyldig tekst");
+    const bytes = Buffer.byteLength(raw, "utf8");
+    if (bytes > MAX_QUARANTINE_BYTES) return invalid(`hver råkilde er høyst ${MAX_QUARANTINE_BYTES} byte`);
+    total += bytes;
+    if (total > MAX_QUARANTINE_TOTAL_BYTES) return invalid(`råkildene er til sammen for store (høyst ${MAX_QUARANTINE_TOTAL_BYTES} byte)`, "quarantine_too_large");
+    value.push(quarantineRawText(sourceId, raw));
+  }
+  const approval = envelope["approval"];
+  if (withApproval && Buffer.byteLength(JSON.stringify(approval), "utf8") > MAX_APPROVAL_BYTES) return invalid(`godkjenningen er høyst ${MAX_APPROVAL_BYTES} byte`);
+  return { ok: true, value, approval };
 }
 
 /** WP-EX4: `"off"` når flagget er av, ellers de ekte portene for tenanten. En ugyldig verdi er allerede avvist. */
@@ -792,11 +849,12 @@ async function exportCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps,
 
 const actorOf = (ctx: ExpertRegistryContext): { readonly person_id: string; readonly source: string } => ({ person_id: ctx.owner.owner_person_id, source: "cli" });
 
-/** Et lukket nekt: `avvist: <kode>[:<detalj>]` med hint (exit 3). */
-function printDenied(io: ExpertRegistryIo, denied: { readonly code: string; readonly detail: string | null }): number {
+/** Et lukket nekt: `avvist: <kode>[:<detalj>]` med hint (exit 3). Regelnavnene (lukket vokabular) skrives alle, også i tørrkjøring. */
+function printDenied(io: ExpertRegistryIo, denied: { readonly code: string; readonly detail: string | null; readonly rules?: readonly string[] }): number {
   io.err(`avvist: ${closed(denied.code, denied.detail)}`);
   const hint = hintFor(denied.code, denied.detail);
   if (hint !== undefined) io.err(`  ${hint}`);
+  if (denied.rules !== undefined) io.err(`  regler: ${denied.rules.join(", ")}`);
   return 3;
 }
 
@@ -860,7 +918,7 @@ async function requestPublishCommand(ctx: ExpertRegistryContext, read: RegistryR
   const { io } = ctx;
   // `--stdout`: stdout er KUN forespørselen; alle menneskelinjer går til stderr
   const say = args.stdout ? (line: string): void => io.err(line) : (line: string): void => io.out(line);
-  const captured = readQuarantine(ctx, args);
+  const captured = args.bundleStdin ? await readBundle(ctx, false) : readQuarantine(ctx, args);
   if (!captured.ok) return captured.code;
   const blocked = await preflight(ctx, read, args.tenant);
   if (blocked !== null) return blocked;
@@ -900,13 +958,24 @@ async function requestPublishCommand(ctx: ExpertRegistryContext, read: RegistryR
 async function publishCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps, args: ExpertRegistryArgs): Promise<number> {
   const { io } = ctx;
   const confirmed = args.confirm !== null;
-  const approval = await readJson(ctx, { file: args.approvalFile, stdin: args.approvalStdin }, MAX_APPROVAL_BYTES, "approval", "godkjenningen");
-  if (!approval.ok) return approval.code;
-  const captured = readQuarantine(ctx, args);
-  if (!captured.ok) return captured.code;
+  let approval: unknown;
+  let quarantined: QuarantinedText[];
+  if (args.bundleStdin) {
+    const bundle = await readBundle(ctx, true);
+    if (!bundle.ok) return bundle.code;
+    approval = bundle.approval;
+    quarantined = bundle.value;
+  } else {
+    const file = await readJson(ctx, { file: args.approvalFile, stdin: args.approvalStdin }, MAX_APPROVAL_BYTES, "approval", "godkjenningen");
+    if (!file.ok) return file.code;
+    const captured = readQuarantine(ctx, args);
+    if (!captured.ok) return captured.code;
+    approval = file.value;
+    quarantined = captured.value;
+  }
   const blocked = await preflight(ctx, read, args.tenant);
   if (blocked !== null) return blocked;
-  const result = await publishVersion(publishDeps(ctx, args.tenant), { tenant_id: args.tenant, version_id: args.version as string, approval: approval.value, ...(captured.value.length === 0 ? {} : { quarantined: captured.value }), ...actorOf(ctx), dry_run: !confirmed });
+  const result = await publishVersion(publishDeps(ctx, args.tenant), { tenant_id: args.tenant, version_id: args.version as string, approval, ...(quarantined.length === 0 ? {} : { quarantined }), ...actorOf(ctx), dry_run: !confirmed });
   if (!result.ok) return printDenied(io, result);
   io.out("");
   io.out(`Publisering i ${args.tenant}${confirmed ? "" : " (DRY-RUN)"}:`);

@@ -9,7 +9,7 @@ import { OWNER_DEFAULT_POLICY, authorityPolicyDigest, signApprovalV2, type Signe
 import { MemoryTraceSink, ModelGateway } from "@jarvis/model-gateway";
 import type { ModelProviderAdapter, ModelRequest, ModelResult } from "@jarvis/provider-adapters";
 import { canonicalizeManifest, publicKeyFingerprint } from "@jarvis/self-modification";
-import { runExpertRegistryCli, type ExpertRegistryContext, type SigningRequest } from "../src/expert-registry-cli.ts";
+import { MAX_APPROVAL_BYTES, MAX_PUBLISH_QUARANTINE_SOURCES, MAX_QUARANTINE_BYTES, parseExpertRegistryArgs, runExpertRegistryCli, type ExpertRegistryContext, type SigningRequest } from "../src/expert-registry-cli.ts";
 import { openNewFile, readRegularFile, readStreamCapped } from "../src/expert-registry-io.ts";
 import { expertRegistryPorts } from "../src/expert-registry-wiring.ts";
 import type { ReviewerGateway } from "../src/expert-verification.ts";
@@ -17,6 +17,7 @@ import { contentFor, dossierFor, draftWithSuites, suiteDefinitions, type Dossier
 import { compiled } from "../../../modules/expert-registry/test/support/compile.ts";
 import { claim, companyScope, publicSource, rights, type Raw } from "../../../modules/expert-registry/test/support/fixtures.ts";
 import { P_A, T_A, startHarness, type Harness } from "../../../modules/expert-registry/test/support/harness.ts";
+import { MAX_PACK_SOURCES } from "../../../modules/expert-registry/src/validate.ts";
 
 /**
  * WP-EX4 FLYT- OG KOBLINGSTEST: verifikasjonen går gjennom den EKTE eier-CLI-en, de ekte portene (`expert-registry-wiring.ts`, Q-26-regelen fra `@jarvis/knowledge`, MC-7-autoriteten) og ekte embedded Postgres med ALLE migrasjoner som runtime-rollen,
@@ -71,7 +72,7 @@ interface Run {
 }
 
 interface CliOptions {
-  readonly stdin?: string;
+  readonly stdin?: string | Buffer;
   /** `null`: flagget usatt. */
   readonly verify?: string | null;
   readonly reviewer?: ReviewerGateway;
@@ -398,5 +399,117 @@ describe("ex.registry.verify_model_review: modellkontrollen går gjennom ModelGa
     expect(run.text).toContain("avvist: injection_review_unavailable:unavailable");
     expect(onlyBuilder.seen).toEqual([]);
     expect(await approvalUsed(signed.nonce)).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Råkilder uten filer i containeren, grensene og avslagsmeldingene
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+describe("ex.registry.verify_publish: råkilder og godkjenning i én konvolutt på stdin", () => {
+  const capturesOf = (p: Pack): Record<string, string> => Object.fromEntries((p.draft["sources"] as Raw[]).map((s) => [s["source_id"] as string, textOf(s["source_id"] as string)]));
+  const withBundle = (p: Pack, envelope: unknown, command: "request-publish" | "publish" = "request-publish", options: CliOptions = {}): Promise<Run> =>
+    cli([command, "--tenant", T_A, "--version", p.version_id, ...(command === "publish" ? ["--confirm", T_A] : ["--stdout"]), "--bundle-stdin"], { stdin: typeof envelope === "string" || Buffer.isBuffer(envelope) ? envelope : JSON.stringify(envelope), ...options });
+
+  it("forespørsel og publisering går gjennom hele veien", async () => {
+    const p = await candidateOf(pack(), "on");
+    const request = await withBundle(p, { captures: capturesOf(p) });
+    expect(request.code, request.text).toBe(0);
+    const approval = approvalFor(JSON.parse(request.raw.join("")) as SigningRequest);
+    const run = await withBundle(p, { captures: capturesOf(p), approval }, "publish");
+    expect(run.code, run.text).toBe(0);
+    expect(await published(p.version_id)).toBe(1);
+    expect(await lastAudit("expertise.version_published", p.version_id)).toMatchObject({ verification: { captures: 2 } });
+  });
+
+  it("feil tekst i konvolutten nektes av verifikasjonen", async () => {
+    const p = await candidateOf(pack(), "on");
+    const run = await withBundle(p, { captures: { ...capturesOf(p), "src-gov": "Another text altogether." } });
+    expect(run.code, run.text).toBe(3);
+    expect(run.text).toContain("avvist: verification_rejected:capture_checksum_mismatch");
+  });
+
+  const MARK = "MARKER-kildeinnhold";
+  it.each<[string, (p: Pack) => unknown]>([
+    ["ikke JSON", () => `{"captures": ${MARK}`],
+    ["en liste", () => [MARK]],
+    ["ukjent felt", (p) => ({ captures: capturesOf(p), note: MARK })],
+    ["uten captures", () => ({ note: MARK })],
+    ["godkjenning ved forespørsel", (p) => ({ captures: capturesOf(p), approval: { note: MARK } })],
+    ["captures som liste", () => ({ captures: [MARK] })],
+    ["ugyldig kilde-id", () => ({ captures: { "src gov": MARK } })],
+    ["reservert nøkkel", () => `{"captures":{"__proto__":"${MARK}"}}`],
+    ["verdi som ikke er tekst", () => ({ captures: { "src-gov": [MARK] } })],
+    ["ugyldig Unicode", () => `{"captures":{"src-gov":"${MARK}\\ud800"}}`],
+    ["for stor kilde", () => ({ captures: { "src-gov": `${MARK}${"a".repeat(MAX_QUARANTINE_BYTES)}` } })],
+    ["for mange kilder", () => ({ captures: Object.fromEntries(Array.from({ length: MAX_PUBLISH_QUARANTINE_SOURCES + 1 }, (_, i) => [`s${i}`, MARK])) })]
+  ])("ugyldig konvolutt (%s) avvises lukket uten å gjenta innholdet", async (_name, envelopeOf) => {
+    const p = pack();
+    const run = await withBundle(p, envelopeOf(p));
+    expect(run.code, run.text).toBe(2);
+    expect(run.text).toContain("avvist: invalid_input:bundle_invalid");
+    expect(run.text).not.toContain(MARK);
+    expect(run.raw).toEqual([]);
+  });
+
+  it("publisering krever godkjenningen i konvolutten, og godkjenningen er like avgrenset som filen", async () => {
+    const p = pack();
+    for (const envelope of [{ captures: capturesOf(p) }, { captures: capturesOf(p), approval: "a".repeat(MAX_APPROVAL_BYTES) }]) {
+      const run = await withBundle(p, envelope, "publish");
+      expect(run.code, run.text).toBe(2);
+      expect(run.text).toContain("avvist: invalid_input:bundle_invalid");
+    }
+  });
+
+  it("samlet tekst over taket og bytes som ikke er UTF-8 avvises", async () => {
+    const p = pack();
+    const large = { captures: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`s${i}`, "a".repeat(MAX_QUARANTINE_BYTES)])) };
+    expect((await withBundle(p, large)).text).toContain("avvist: invalid_input:quarantine_too_large");
+    const run = await withBundle(p, Buffer.from([0x7b, 0x22, 0xff, 0xfe, 0x22, 0x7d]));
+    expect(run.code, run.text).toBe(2);
+    expect(run.text).toContain("avvist: invalid_input:bundle_not_utf8");
+  });
+
+  it("konvolutten hører til når flagget er på, og aldri sammen med andre kilder til samme data", async () => {
+    const p = pack();
+    for (const verify of [null, "off"]) {
+      const run = await withBundle(p, { captures: capturesOf(p) }, "request-publish", { verify });
+      expect(run.code, run.text).toBe(2);
+      expect(run.text).toContain("kun når JARVIS_EXPERT_VERIFY=on");
+    }
+    const head = ["--tenant", T_A, "--version", p.version_id, "--bundle-stdin"];
+    expect((await cli(["request-publish", ...head, "--stdout", ...p.captures])).text).toContain("kan ikke kombineres med --quarantine");
+    for (const extra of [["--approval-stdin"], ["--approval-file", "/a.json"]]) {
+      const run = await cli(["publish", ...head, ...extra]);
+      expect(run.code, run.text).toBe(2);
+      expect(run.text).toContain("NØYAKTIG én av --approval-file");
+    }
+  });
+
+  it("publisering tar like mange råkilder som registeret tar kilder", () => {
+    expect(MAX_PUBLISH_QUARANTINE_SOURCES).toBe(MAX_PACK_SOURCES);
+    const sources = Array.from({ length: 101 }, (_, i) => ["--quarantine", `s${i}=/q/${i}`]).flat();
+    expect(parseExpertRegistryArgs(["publish", "--tenant", T_A, "--version", `exv1_${"a".repeat(64)}`, "--approval-stdin", ...sources]).quarantine).toHaveLength(101);
+  });
+
+  it("det samlede taket på råtekst gjelder når flagget er på, ikke ellers", async () => {
+    const p = pack();
+    const path = join(work, "stor-kilde.txt");
+    writeFileSync(path, "a".repeat(MAX_QUARANTINE_BYTES));
+    const quarantine = Array.from({ length: 9 }, (_, i) => ["--quarantine", `s${i}=${path}`]).flat();
+    const importWith = (verify: string | null): Promise<Run> => cli(["import", "--tenant", T_A, "--stdin", ...quarantine], { stdin: JSON.stringify(p.draft), verify });
+    expect((await importWith("on")).text).toContain("avvist: invalid_input:quarantine_too_large");
+    const off = await importWith(null);
+    expect(off.code, off.text).toBe(0);
+  });
+
+  it("avslaget viser alle regelnavnene, ikke bare det første", async () => {
+    const p = await candidateOf(pack((d) => {
+      (d["claims"] as Raw[])[0] = claim("c-001", { statement: "A sole-sourced claim.", evidence_refs: ["src-gov"], as_of: day(5).slice(0, 10) });
+      Object.assign((d["sources"] as Raw[])[1]!, { rights: rights({ retention: "unknown" }) });
+    }));
+    const run = await requestPublish(p);
+    expect(run.code, run.text).toBe(3);
+    expect(run.text).toMatch(/regler: [a-z_, ]*source_retention_not_permitted[a-z_, ]*unsupported_claim/);
   });
 });
