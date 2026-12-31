@@ -486,6 +486,8 @@ describe("brems, feil og gjenoppretting", () => {
       if (status !== "requested") await comms.settleAttempt(A, "business", begin.log_id, { status, ...(status === "sent" ? { provider_message_id: `fake-${id}` } : {}) });
       return { id, recipient };
     };
+    // Sveipet måler appklokkens «nå» mot databasens `updated_at`, mens køfristen regnes fra appklokken: begge må ankres i den virkelige klokka (ikke i den faste onsdagen), ellers avhenger utfallet av dagens dato.
+    nowMs = Date.now();
     const none = await claim("none");
     const requested = await claim("requested");
     const sent = await claim("sent");
@@ -500,7 +502,7 @@ describe("brems, feil og gjenoppretting", () => {
     expect((await session(requested.id))["state"]).toBe("unknown");
     expect(await session(sent.id)).toMatchObject({ state: "ringing", provider_call_id: `fake-${sent.id}` });
     expect((await session(stale))["state"]).toBe("queued");
-    nowMs = WEDNESDAY_11 + 74 * 3_600_000;
+    nowMs = Date.now() + 74 * 3_600_000;
     await sweepTelephony({ store, comms, provider: "fake" }, A);
     expect(await session(stale)).toMatchObject({ state: "expired", end_reason: "queue_expired" });
     expect((await session(sent.id))["state"]).toBe("unknown");
