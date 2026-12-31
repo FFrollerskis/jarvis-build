@@ -283,7 +283,7 @@ describe("merge: avvisninger endrer ingenting", () => {
 
   it("fiendtlige navn (formel, HTML, bidi, hemmelighetslignende) er data: merge virker og ledger/logg bærer ingen av dem", async () => {
     const t = await tenant();
-    const hostile = ["=HYPERLINK(\"x\";\"y\")", "<img src=x onerror=alert(1)>", "Kunde‮gnp.exe", `sk-${"a".repeat(40)}`];
+    const hostile = ["=HYPERLINK(\"x\";\"y\")", "<img src=x onerror=alert(1)>", "Kunde\u202Egnp.exe", `sk-${"a".repeat(40)}`];
     for (const [i, name] of hostile.entries()) {
       const a = await seedCompany(db.admin, t, `${t}-a${i}`, { name });
       const b = await seedCompany(db.admin, t, `${t}-b${i}`, { name: `Mål ${i}` });
@@ -306,15 +306,22 @@ describe("idempotens og samtidighet", () => {
   it("samme nøkkel og innhold gir én effekt; samme nøkkel med annet innhold avvises (merge og split)", async () => {
     const t = await tenant();
     const [a, b, c] = [await seedCompany(db.admin, t, `${t}-a`), await seedCompany(db.admin, t, `${t}-b`), await seedCompany(db.admin, t, `${t}-c`)];
+    const [movedOn] = await CHILD_SEEDERS["business_leads"]!(db.admin, t, { company: a });
+    const [deleted] = await CHILD_SEEDERS["business_leads"]!(db.admin, t, { company: a });
     await CHILD_SEEDERS["business_leads"]!(db.admin, t, { company: a });
     const first = await doMerge(t, "company", a, b, { idempotency_key: mergeReplay });
     const again = await doMerge(t, "company", a, b, { idempotency_key: mergeReplay });
     expect(again).toEqual({ ...first, replayed: true });
     await rejectsWith(doMerge(t, "company", c, b, { idempotency_key: mergeReplay }), "idempotency_key_conflict");
     expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(1);
+    // Endret, slettet og nytt etter sammenslåingen: oppdelingen rapporterer alle tre, og gjentakelsen får NØYAKTIG samme kvittering (ikke en som ser ren ut).
+    await db.admin.query("UPDATE business_leads SET company_id = $1 WHERE lead_id = $2", [c, movedOn]);
+    await db.admin.query("DELETE FROM business_leads WHERE lead_id = $1", [deleted]);
+    await CHILD_SEEDERS["business_leads"]!(db.admin, t, { company: b });
     const split = await doSplit(t, first.merge_id, "company", a, b, { idempotency_key: splitReplay });
+    expect([split.changed.length, split.missing.length, split.created_after_merge.length]).toEqual([1, 1, 1]);
     const replay = await doSplit(t, first.merge_id, "company", a, b, { idempotency_key: splitReplay });
-    expect(replay).toMatchObject({ split_id: split.split_id, merge_id: first.merge_id, restored: split.restored, replayed: true });
+    expect(replay).toEqual({ ...split, replayed: true });
     await rejectsWith(doSplit(t, first.merge_id, "company", a, b, { idempotency_key: mergeReplay }), "idempotency_key_conflict");
     expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(2);
   });

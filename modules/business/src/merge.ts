@@ -198,6 +198,15 @@ const INSERT_CHANGE_SQL = `INSERT INTO business_change_log
 
 type Moved = Record<string, string[][]>;
 
+/** Endringsloggens `after_state` for en merge/split (kun id-er). Split lagrer også hva den IKKE flyttet tilbake, så en gjentatt forespørsel får nøyaktig samme kvittering. */
+interface StoredAfter {
+  merge_id?: unknown;
+  split_id?: unknown;
+  changed?: MergeRowRef[];
+  missing?: MergeRowRef[];
+  created_after_merge?: MergeRowRef[];
+}
+
 interface RecordRow {
   id: string;
   name: string;
@@ -435,7 +444,8 @@ export class BusinessMergeService {
       await this.#lock(client, tenantId, space);
       const replay = await this.#replay(client, tenantId, key, hash);
       if (replay !== null) {
-        return { merge_id: replay.merge_id, entity_type: replay.entity_type, source_id: replay.source_id, target_id: replay.target_id, reason_code: replay.reason_code as MergeReasonCode, moved: countsOf(replay.moved), replayed: true as const };
+        const { row } = replay;
+        return { merge_id: row.merge_id, entity_type: row.entity_type, source_id: row.source_id, target_id: row.target_id, reason_code: row.reason_code as MergeReasonCode, moved: countsOf(row.moved), replayed: true as const };
       }
       const { source, target } = await this.#lockPair(client, tenantId, space, input.entity_type, input.source_id, input.target_id);
       if (source === undefined || target === undefined) throw new BusinessMergeError("record_not_found");
@@ -478,7 +488,11 @@ export class BusinessMergeService {
       await this.#lock(client, tenantId, space);
       const replay = await this.#replay(client, tenantId, key, hash);
       if (replay !== null) {
-        return { split_id: replay.merge_id, merge_id: replay.reverses_merge_id as string, entity_type: replay.entity_type, source_id: replay.source_id, target_id: replay.target_id, restored: countsOf(replay.moved), changed: [], missing: [], created_after_merge: [], replayed: true as const };
+        const { row, after } = replay;
+        return {
+          split_id: row.merge_id, merge_id: row.reverses_merge_id as string, entity_type: row.entity_type, source_id: row.source_id, target_id: row.target_id, restored: countsOf(row.moved),
+          changed: after.changed ?? [], missing: after.missing ?? [], created_after_merge: after.created_after_merge ?? [], replayed: true as const
+        };
       }
       const merge = await this.#ledgerRow(client, tenantId, space, input.merge_id);
       if (merge === null || merge.action !== "merge") throw new BusinessMergeError("merge_not_found");
@@ -532,7 +546,7 @@ export class BusinessMergeService {
       ]);
       await client.query(INSERT_CHANGE_SQL, [
         `biz-chg-${randomUUID()}`, tenantId, space, merge.entity_type, merge.source_id, "split", key ?? null, hash, context.actor_person_id,
-        ["merged_into_id"], JSON.stringify({ merged_into_id: merge.target_id }), JSON.stringify({ merged_into_id: null, split_id, merge_id: merge.merge_id })
+        ["merged_into_id"], JSON.stringify({ merged_into_id: merge.target_id }), JSON.stringify({ merged_into_id: null, split_id, merge_id: merge.merge_id, changed, missing, created_after_merge: createdAfter })
       ]);
       await writeAudit(client, { tenant_id: tenantId, person_id: context.actor_person_id }, {
         type: "business.merge_split", decision: "ALLOW", tool_id: "business", action: "split_merge",
@@ -577,16 +591,16 @@ export class BusinessMergeService {
   }
 
   /** Samme nøkkel + samme innhold = samme effekt, aldri to ganger (den lagrede raden returneres); samme nøkkel med annet innhold avvises. */
-  async #replay(client: pg.PoolClient, tenantId: string, key: string | undefined, hash: string): Promise<LedgerRow | null> {
+  async #replay(client: pg.PoolClient, tenantId: string, key: string | undefined, hash: string): Promise<{ row: LedgerRow; after: StoredAfter } | null> {
     if (key === undefined) return null;
     const prior = (await client.query("SELECT request_hash, after_state, memory_space_id FROM business_change_log WHERE tenant_id = $1 AND idempotency_key = $2", [tenantId, key]))
-      .rows[0] as { request_hash: string | null; after_state: { merge_id?: unknown; split_id?: unknown } | null; memory_space_id: string } | undefined;
+      .rows[0] as { request_hash: string | null; after_state: StoredAfter | null; memory_space_id: string } | undefined;
     if (prior === undefined) return null;
     const ledgerId = prior.after_state?.split_id ?? prior.after_state?.merge_id;
     if (prior.request_hash !== hash || typeof ledgerId !== "string") throw new BusinessMergeError("idempotency_key_conflict");
     const row = await this.#ledgerRow(client, tenantId, prior.memory_space_id, ledgerId);
     if (row === null) throw new BusinessMergeError("idempotency_key_conflict");
-    return row;
+    return { row, after: prior.after_state as StoredAfter };
   }
 }
 
