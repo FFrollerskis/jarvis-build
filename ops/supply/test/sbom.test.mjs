@@ -297,6 +297,11 @@ describe("verifisering mot treet", () => {
       symlinkSync("finnes-ikke", join(dir, "infra/local/app.Dockerfile"));
       expect(sbomRun(dir, "check").status).toBe(2);
       rmSync(join(dir, "infra/local/app.Dockerfile"));
+      // en lesefeil som ikke er «finnes ikke» (her en symlenke-løkke i stien) regnes aldri som slettet
+      rmSync(join(dir, "infra/local"), { recursive: true });
+      symlinkSync("local", join(dir, "infra/local"));
+      expect(sbomRun(dir, "check").status).toBe(2);
+      rmSync(join(dir, "infra/local"));
       rmSync(join(dir, "pnpm-lock.yaml"));
       expect(sbomRun(dir, "check").status).toBe(2);
     } finally {
