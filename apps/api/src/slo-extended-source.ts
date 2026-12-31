@@ -18,8 +18,8 @@ import { CONNECTOR_REGISTRY, isFinanceConnectorId, isFinanceToolId } from "@jarv
 export interface ExtendedSloPorts {
   /** Hjerteslag-lesingen (WP-H3). Utelatt = worker-registeret er av (`JARVIS_WORKER_REGISTRY`). */
   workers?: WorkerRegistryReader;
-  /** Lesingen av vellykkede utfall (kun task-id). Utelatt = utfallslageret er avslått. */
-  outcomes?: { successTaskIds(scope: OutcomeReadScope, from: Date, to: Date): Promise<{ task_ids: string[]; truncated: boolean }> };
+  /** Lesingen av vellykkede utfall (kun task-id, én per utfall). Utelatt = utfallslageret er avslått. */
+  outcomes?: { successOutcomeTaskIds(scope: OutcomeReadScope, from: Date, to: Date): Promise<{ task_ids: string[]; truncated: boolean }> };
 }
 
 const DAY_MS = 86_400_000;
@@ -150,35 +150,38 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
     }
   }
 
-  /** Kostnad per vellykket utfall per rom: task-id-er fra utfallslageret (lesepporten) koblet til `cost_events`. Oppgaver uten kostnadsføring holdes utenfor og telles. */
-  async function outcomeBaseline(at: Date): Promise<{ state: "on" | "off" | "failed"; spaces: OutcomeCostSpaceWindows[]; without_cost: number; truncated: boolean }> {
+  /** Kostnad per vellykket utfall per rom: task-id-en til hvert utfall (lesepporten) koblet til `cost_events`. Hvert utfall telles; oppgavens kostnad telles én gang. Utfall uten kostnadsføring holdes utenfor og telles. */
+  async function outcomeBaseline(at: Date): Promise<{ state: "on" | "off" | "failed"; spaces: OutcomeCostSpaceWindows[]; with_cost: number; without_cost: number; truncated: boolean }> {
     const reader = ports.outcomes;
-    if (reader === undefined) return { state: "off", spaces: [], without_cost: 0, truncated: false };
+    const nothing = { spaces: [], with_cost: 0, without_cost: 0, truncated: false };
+    if (reader === undefined) return { state: "off", ...nothing };
     const recentFrom = new Date(at.getTime() - X.cost_recent_days * DAY_MS);
     const baselineFrom = new Date(recentFrom.getTime() - X.cost_baseline_days * DAY_MS);
     try {
       const out: OutcomeCostSpaceWindows[] = [];
+      let with_cost = 0;
       let without_cost = 0;
       let truncated = false;
       for (const space of OUTCOME_LEARNABLE_SPACES) {
         const scope = { tenant_id: tenantId, memory_space_id: space };
-        const base = await reader.successTaskIds(scope, baselineFrom, recentFrom);
-        const recent = await reader.successTaskIds(scope, recentFrom, at);
+        const base = await reader.successOutcomeTaskIds(scope, baselineFrom, recentFrom);
+        const recent = await reader.successOutcomeTaskIds(scope, recentFrom, at);
         const ids = [...new Set([...base.task_ids, ...recent.task_ids])];
         const rows = ids.length === 0 ? [] : await q<{ task_id: string; cost: string }>("SELECT task_id, sum(amount_ore) AS cost FROM cost_events WHERE task_id = ANY($1::text[]) GROUP BY task_id", [ids]);
         const costs = new Map(rows.map((r) => [r.task_id, Number(r.cost)]));
         const window = (result: { task_ids: string[]; truncated: boolean }): OutcomeCostWindow => {
           const paid = result.task_ids.filter((id) => costs.has(id));
-          return { tasks: paid.length, cost_ore: paid.reduce((sum, id) => sum + (costs.get(id) ?? 0), 0), without_cost: result.task_ids.length - paid.length, truncated: result.truncated };
+          return { outcomes: paid.length, cost_ore: [...new Set(paid)].reduce((sum, id) => sum + (costs.get(id) ?? 0), 0), without_cost: result.task_ids.length - paid.length, truncated: result.truncated };
         };
         const entry = { space, baseline: window(base), recent: window(recent) };
+        with_cost += entry.baseline.outcomes + entry.recent.outcomes;
         without_cost += entry.baseline.without_cost + entry.recent.without_cost;
         truncated ||= entry.baseline.truncated || entry.recent.truncated;
         out.push(entry);
       }
-      return { state: "on", spaces: out, without_cost, truncated };
+      return { state: "on", spaces: out, with_cost, without_cost, truncated };
     } catch {
-      return { state: "failed", spaces: [], without_cost: 0, truncated: false };
+      return { state: "failed", ...nothing };
     }
   }
 
@@ -205,7 +208,7 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
     return composeSloReport({
       as_of: at.toISOString(), slos, drift, data_quality,
       not_measured: extendedNotMeasured({
-        outcomes: outcomes.state, outcomes_without_cost: outcomes.without_cost, outcomes_truncated: outcomes.truncated, outcomes_skipped: costDrift.skipped,
+        outcomes: outcomes.state, outcomes_with_cost: outcomes.with_cost, outcomes_without_cost: outcomes.without_cost, outcomes_truncated: outcomes.truncated, outcomes_skipped: costDrift.skipped,
         evals: evals.state, eval_needs_human: evals.needs_human, eval_errors: evals.errors, eval_skipped: evalDrift.skipped
       })
     });

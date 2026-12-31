@@ -8,7 +8,7 @@ import type { ToolGateway, ToolInvocationContext } from "@jarvis/tool-gateway";
 import { runWithModelScope } from "../../../modules/tool-gateway/src/model-scope.ts";
 import type { ExtendedSloPorts } from "../src/slo-extended-source.ts";
 import { buildSloReaders, createSloReportProvider } from "../src/slo-source.ts";
-import { EXPECTED_CORRUPTED, EXPECTED_STALE_SOURCES, NOW, seedAllSources, startSloDb, T, type SloDb } from "./support/wpev2-seed.ts";
+import { EXPECTED_CORRUPTED, EXPECTED_STALE_SOURCES, insertOutcomeCost, NOW, replica, seedAllSources, startSloDb, T, type SloDb } from "./support/wpev2-seed.ts";
 
 /**
  * WP-EV2 (flagg PÅ) mot ekte Postgres (RLS som jarvis_app) med den ekte hjerteslag-lesingen og utfallslager-leseporten. Testdataene har rader hos annen tenant, i `health`/`guest`, utenfor vinduene, i åpne blindsammenligninger
@@ -17,11 +17,12 @@ import { EXPECTED_CORRUPTED, EXPECTED_STALE_SOURCES, NOW, seedAllSources, startS
 const EMPTY_TENANT = "ev2x-tenant-empty";
 const UNSURE_TENANT = "ev2x-tenant-unsure";
 const INTERNAL_TENANT = "ev2x-tenant-internal";
+const REPEAT_TENANT = "ev2x-tenant-repeat";
 
 let db: SloDb;
 beforeAll(async () => {
   db = await startSloDb("jarvis_ev2x_on");
-  await db.admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${EMPTY_TENANT}','Tom','person'), ('${UNSURE_TENANT}','Uavklart','person'), ('${INTERNAL_TENANT}','Interne','person')`);
+  await db.admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${EMPTY_TENANT}','Tom','person'), ('${UNSURE_TENANT}','Uavklart','person'), ('${INTERNAL_TENANT}','Interne','person'), ('${REPEAT_TENANT}','Gjentatte','person')`);
   await seedAllSources(db.admin);
 }, 240_000);
 afterAll(async () => {
@@ -121,7 +122,7 @@ describe("WP-EV2: de nye tjenestemålene", () => {
   });
 
   it("en kilde som svikter gir UNKNOWN og ærlig tekst, aldri en feil fra rapporten", async () => {
-    const boom = { read: async () => { throw new Error("boom"); }, successTaskIds: async () => { throw new Error("boom"); } };
+    const boom = { read: async () => { throw new Error("boom"); }, successOutcomeTaskIds: async () => { throw new Error("boom"); } };
     const r = await report(T, { workers: boom, outcomes: boom });
     expect(slo(r, "worker_availability")).toMatchObject({ status: "UNKNOWN" });
     expect(slo(r, "worker_availability").detail).toContain("måling feilet");
@@ -167,6 +168,26 @@ describe("WP-EV2: baselines", () => {
     expect(r.not_measured).toContain("Eval-score: 3 sammenlikningsgrunnlag (suite og modell) har for få svar til å vurdere forverring");
     // «personal» har bare tre utfall siste uken og ingen før: rommet sies, aldri stilt som stabilt.
     expect(r.not_measured).toContain("Kost per vellykket utfall: 1 minnerom har for lite grunnlag til å vurdere forverring");
+  });
+
+  it("hvert utfall telles, mens oppgavens kostnad telles én gang (samme oppgave med flere utfall)", async () => {
+    await replica(db.admin, async (c) => {
+      const day = (days: number, i: number): string => new Date(NOW.getTime() - days * 86_400_000 + i * 60_000).toISOString();
+      // Basis: 6 oppgaver à 2000 øre med to utfall hver (1000 per utfall). Siste uke: 2 oppgaver à 9000 øre med tre utfall hver (3000 per utfall).
+      for (let i = 0; i < 12; i++) await insertOutcomeCost(c, { tenant: REPEAT_TENANT, task_id: `rb-${i % 6}`, recorded_at: day(20, i), cost_ore: i < 6 ? 2000 : null });
+      for (let i = 0; i < 6; i++) await insertOutcomeCost(c, { tenant: REPEAT_TENANT, task_id: `rr-${i % 2}`, recorded_at: day(2, i), cost_ore: i < 2 ? 9000 : null });
+    });
+    const f = (await report(REPEAT_TENANT)).drift?.findings.filter((x) => x.metric === "cost_per_outcome_ore") ?? [];
+    expect(f).toEqual([expect.objectContaining({ subject: "business", baseline: 1000, recent: 3000, baseline_samples: 12, recent_samples: 6 })]);
+  });
+
+  it("et avkortet utvalg sies, og vurderes aldri", async () => {
+    const real = new PgOutcomeLedgerReader(db.app);
+    const cut = { successOutcomeTaskIds: async (...args: Parameters<PgOutcomeLedgerReader["successOutcomeTaskIds"]>) => ({ ...(await real.successOutcomeTaskIds(...args)), truncated: true }) };
+    const r = await report(T, { outcomes: cut });
+    expect(r.drift?.findings.filter((x) => x.metric === "cost_per_outcome_ore")).toEqual([]);
+    expect(r.drift?.insufficient).toContain("outcome:cost");
+    expect(r.not_measured).toContain("Kost per vellykket utfall: utvalget er avkortet, så det vurderes ikke");
   });
 
   it("brukerkorrigeringer er alltid for lite data og UKJENT, aldri 0 eller OK", async () => {

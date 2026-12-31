@@ -60,6 +60,16 @@ export async function seedOutcomeObservation(
   return { decision, observation };
 }
 
+/** WP-EV2: `copies` rå kopier av en observasjon (nye id-er og idempotensnøkler), for avkortingstesten av lesetaket. Krever en superbruker-tilkobling i `replica`-modus. */
+export async function copyObservation(client: pg.ClientBase, observationId: string, copies: number): Promise<void> {
+  await client.query(
+    `INSERT INTO outcome_ledger_observations
+       SELECT (jsonb_populate_record(NULL::outcome_ledger_observations, to_jsonb(o) || jsonb_build_object('id', 'oob_' || md5(o.id || g::text), 'idempotency_key', 'copy-' || g))).*
+         FROM outcome_ledger_observations o, generate_series(1, $2::int) AS g WHERE o.id = $1`,
+    [observationId, copies]
+  );
+}
+
 /**
  * WP-MC9a: en UTLØPT beslutning (uten handlinger og observasjoner) i `tenant`/`space`, `ageMs` gammel, satt inn rått utenom skriveporten. Krever en superbruker-tilkobling i `replica`-modus (triggeren som stempler `recorded_at` fra DB-klokka gjelder da ikke; samme teknikk som
  * `wpev11-retention-db.test.ts`). Brukes av fan-out-testen i `apps/api` til å bevise at oppbevaringen faktisk kjørte for en org (raden er borte etterpå) eller IKKE gjorde det (raden står igjen). Tabellnavnet står bare her, i pakken (importgraf-vakten).

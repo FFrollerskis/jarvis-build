@@ -297,7 +297,7 @@ export interface OutcomeLedgerStartupArgs {
 /** Lesingen av vellykkede utfall (WP-EV2), bundet til leseren; `undefined` når leseren (en testport) ikke har den. */
 function successTaskReaderOf(reader: OutcomeLedgerReader): OutcomeSuccessTaskReader | undefined {
   const candidate = reader as Partial<OutcomeSuccessTaskReader>;
-  return typeof candidate.successTaskIds === "function" ? { successTaskIds: (scope, from, to) => (reader as OutcomeLedgerReader & OutcomeSuccessTaskReader).successTaskIds(scope, from, to) } : undefined;
+  return typeof candidate.successOutcomeTaskIds === "function" ? { successOutcomeTaskIds: (scope, from, to) => (reader as OutcomeLedgerReader & OutcomeSuccessTaskReader).successOutcomeTaskIds(scope, from, to) } : undefined;
 }
 
 /** Kaster ved en ugyldig konfigurasjon eller en manglende migrasjon (`outcomeLedgerOrExit` stopper prosessen). Uten flagget leses ingenting. */

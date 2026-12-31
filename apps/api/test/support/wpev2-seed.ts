@@ -57,7 +57,7 @@ export async function startSloDb(role = "jarvis_ev2x"): Promise<SloDb> {
 }
 
 /** Rå innsetting uten triggere og fremmednøkler (CHECK-vaktene gjelder fortsatt): bare slik kan historiske tidspunkter settes i tabellene som stempler `recorded_at` fra DB-klokka. */
-async function replica<R>(admin: pg.Pool, fn: (client: pg.PoolClient) => Promise<R>): Promise<R> {
+export async function replica<R>(admin: pg.Pool, fn: (client: pg.PoolClient) => Promise<R>): Promise<R> {
   const client = await admin.connect();
   try {
     await client.query("SET session_replication_role = 'replica'");

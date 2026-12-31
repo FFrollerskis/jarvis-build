@@ -26,8 +26,8 @@ export const EXTENDED_THRESHOLDS = {
   eval_score_drop: 0.1,
   cost_recent_days: 7,
   cost_baseline_days: 28,
-  cost_min_recent_tasks: 5,
-  cost_min_baseline_tasks: 10,
+  cost_min_recent_outcomes: 5,
+  cost_min_baseline_outcomes: 10,
   cost_increase: 0.5,
   cost_min_delta_ore: 100
 } as const;
@@ -149,10 +149,10 @@ export function detectEvalDrift(suites: readonly EvalSuiteWindows[]): BaselineDr
 }
 
 export interface OutcomeCostWindow {
-  /** Vellykkede oppgaver MED kostnadsføring. */
-  tasks: number;
+  /** Vellykkede utfall MED kostnadsføring på oppgaven. */
+  outcomes: number;
   cost_ore: number;
-  /** Vellykkede oppgaver uten kostnadsføring (holdt utenfor). */
+  /** Vellykkede utfall uten kostnadsføring (holdt utenfor). */
   without_cost: number;
   truncated: boolean;
 }
@@ -169,13 +169,13 @@ export function detectOutcomeCostDrift(spaces: readonly OutcomeCostSpaceWindows[
   let sufficient = false;
   let skipped = 0;
   for (const s of [...spaces].sort((a, b) => byText(a.space, b.space))) {
-    const hasData = s.baseline.tasks + s.recent.tasks > 0;
-    if (s.recent.truncated || s.baseline.truncated || s.recent.tasks < X.cost_min_recent_tasks || s.baseline.tasks < X.cost_min_baseline_tasks) {
+    const hasData = s.baseline.outcomes + s.recent.outcomes > 0;
+    if (s.recent.truncated || s.baseline.truncated || s.recent.outcomes < X.cost_min_recent_outcomes || s.baseline.outcomes < X.cost_min_baseline_outcomes) {
       if (hasData) skipped += 1;
       continue;
     }
-    const before = s.baseline.cost_ore / s.baseline.tasks;
-    const after = s.recent.cost_ore / s.recent.tasks;
+    const before = s.baseline.cost_ore / s.baseline.outcomes;
+    const after = s.recent.cost_ore / s.recent.outcomes;
     // Uten en positiv basis finnes det ingen relativ endring: en økning fra null kan ikke vurderes (UKJENT), null til null er uendret.
     if (before <= 0 && after > 0) {
       skipped += 1;
@@ -186,7 +186,7 @@ export function detectOutcomeCostDrift(spaces: readonly OutcomeCostSpaceWindows[
     const rel = (after - before) / before;
     if (rel < X.cost_increase || after - before < X.cost_min_delta_ore) continue;
     findings.push({
-      series: "outcome:cost", metric: "cost_per_outcome_ore", baseline: before, recent: after, change: rel, baseline_samples: s.baseline.tasks, recent_samples: s.recent.tasks,
+      series: "outcome:cost", metric: "cost_per_outcome_ore", baseline: before, recent: after, change: rel, baseline_samples: s.baseline.outcomes, recent_samples: s.recent.outcomes,
       source: "utfallslageret (vellykkede) og cost_events", subject: s.space,
       detail: `Kostnad per vellykket utfall (${s.space}) økte fra ${round1(before)} til ${round1(after)} øre (+${pct(rel)}), siste ${X.cost_recent_days} døgn mot de ${X.cost_baseline_days} før.`
     });
@@ -206,6 +206,7 @@ export const OUTCOME_COST_NOTE_PREFIX = "Kost per vellykket utfall:";
 
 export interface ExtendedCoverage {
   outcomes: "on" | "off" | "failed";
+  outcomes_with_cost: number;
   outcomes_without_cost: number;
   outcomes_truncated: boolean;
   outcomes_skipped: number;
@@ -229,6 +230,7 @@ export function extendedNotMeasured(c: ExtendedCoverage): string[] {
   ];
   if (c.outcomes === "off") lines.push(`${OUTCOME_COST_NOTE_PREFIX} utfallslageret er av (JARVIS_EV_OUTCOME_LEDGER)`);
   else if (c.outcomes === "failed") lines.push(`${OUTCOME_COST_NOTE_PREFIX} utfallene kunne ikke leses`);
+  else if (c.outcomes_with_cost === 0) lines.push(`${OUTCOME_COST_NOTE_PREFIX} kan ikke vurderes ennå: ingen vellykkede utfall har kostnadsføring, og dagens produsent fører utfallssveipets task_id i stedet for arbeidsoppgavens`);
   if (c.outcomes_without_cost > 0) lines.push(`${OUTCOME_COST_NOTE_PREFIX} ${c.outcomes_without_cost} vellykkede utfall uten kostnadsføring er holdt utenfor`);
   if (c.outcomes_truncated) lines.push(`${OUTCOME_COST_NOTE_PREFIX} utvalget er avkortet, så det vurderes ikke`);
   if (c.outcomes_skipped > 0) lines.push(`${OUTCOME_COST_NOTE_PREFIX} ${c.outcomes_skipped} minnerom har for lite grunnlag til å vurdere forverring`);

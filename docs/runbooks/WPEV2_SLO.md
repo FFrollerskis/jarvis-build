@@ -47,12 +47,13 @@ ikke oppheve en frys). V5-forslagene har ingen regel for de nye målene og sier 
 | Serie | Sammenlikning | Funn når | Krever minst |
 |---|---|---|---|
 | `eval:score` | siste 7 døgn mot de 28 før, per rom, suite-innhold og modell | snittet faller minst 0,10 | 10 og 20 svar |
-| `outcome:cost` | samme vinduer, per rom: AI-kost per vellykket utfall | øker minst 50 % og minst 1 kr | 5 og 10 oppgaver |
+| `outcome:cost` | samme vinduer, per rom: AI-kost per vellykket utfall | øker minst 50 % og minst 1 kr | 5 og 10 utfall |
 | `user:corrections` | ingen: ingen produsent registrerer korrigeringer ennå | aldri | alltid «for lite data» |
 
 Eval: kun fullførte kjøringer; kjøringer i en åpen blindsammenligning utelates; `needs_human`/`error` holdes utenfor scoren og telles.
-En ny modell eller endret suite har ingen basis (starter på nytt). Utfall: kun gjeldende `SUCCESS`-observasjoner; utfall uten
-kostnadsføring holdes utenfor og telles; et avkortet utvalg (over 5000 oppgaver) vurderes ikke. Grunnlag (suite og modell, eller
+En ny modell eller endret suite har ingen basis (starter på nytt). Utfall: kun gjeldende `SUCCESS`-observasjoner, hvert utfall telles
+(oppgavens kostnad telles én gang); utfall uten kostnadsføring holdes utenfor og telles; et avkortet utvalg (over 5000 utfall)
+vurderes ikke. Grunnlag (suite og modell, eller
 minnerom) med data men for få målinger står under «ikke målt» med antallet: at ett grunnlag kunne vurderes gjør ikke de andre stabile.
 
 ## Datakvalitet (kun tall)
@@ -77,8 +78,9 @@ minnerom) med data men for få målinger står under «ikke målt» med antallet
 - Tale-, mobil-, Watch- og Core-latens har ingen lagret telemetri. Forretningsflyter dekkes bare av `jobs_success`
   (sveipekjøringer lagres ikke). Hallusinasjon måles ikke direkte.
 - Brukerkorrigeringer: ingen produsent (WP-DX1b).
-- Utfallslageret føres i dag av det nattlige sveipet, og oppgave-id-en der har normalt ingen egne modellkall: kost per utfall
-  vil ofte være «for lite data» til utfall føres av oppgaver med kostnad.
+- **Kost per vellykket utfall kan ikke vurderes i dag.** Eneste produsent (utfallssveipet) fører hvert utfall med sveipets egen
+  `task_id`, som ikke har kostnadsføring; rapporten sier det under «ikke målt». Målet virker først når utfall føres med
+  arbeidsoppgavens `task_id` (egen endring i produsenten, DEFERRED).
 - Synk-tilstanden skrives bare for kilder worker synker med `JARVIS_KNOWLEDGE_SYNC_STATE=on`; en fjernet kilde beholder radene.
 
 ## Feilsøking

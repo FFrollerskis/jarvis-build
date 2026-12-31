@@ -37,12 +37,12 @@ export const OBSERVATION_SCAN_CAP = 5000;
 export const STRATEGY_DECISION_CAP = 1000;
 /** Største side en markørlesing returnerer. */
 export const MAX_PAGE = 500;
-/** WP-EV2: tak for oppgaver per lesing av vellykkede utfall; flere gir `truncated: true`, aldri en stille avkorting. */
-export const SUCCESS_TASK_CAP = 5000;
+/** WP-EV2: tak for vellykkede utfall per lesing; flere gir `truncated: true`, aldri en stille avkorting. */
+export const SUCCESS_OUTCOME_CAP = 5000;
 
-/** WP-EV2: den smale lesingen av hvilke oppgaver som endte i et gjeldende SUCCESS-utfall i `[from, to)`. KUN task-id-er (aldri beslutningsinnhold, måletall eller en tillatelse), ett (tenant, rom) per kall. */
+/** WP-EV2: den smale lesingen av task-id-en til hvert gjeldende SUCCESS-utfall i `[from, to)` (én oppføring per utfall). KUN task-id-er (aldri beslutningsinnhold, måletall eller en tillatelse), ett (tenant, rom) per kall. */
 export interface OutcomeSuccessTaskReader {
-  successTaskIds(scope: OutcomeReadScope, from: Date, to: Date): Promise<{ task_ids: string[]; truncated: boolean }>;
+  successOutcomeTaskIds(scope: OutcomeReadScope, from: Date, to: Date): Promise<{ task_ids: string[]; truncated: boolean }>;
 }
 
 function scopeOf(raw: OutcomeReadScope): LedgerScope {
@@ -89,12 +89,12 @@ const compareRows = (a: { at: string; id: string }, b: { at: string; id: string 
 export class PgOutcomeLedgerReader implements OutcomeLedgerReader, OutcomeSuccessTaskReader {
   constructor(private readonly pool: pg.Pool) {}
 
-  async successTaskIds(rawScope: OutcomeReadScope, from: Date, to: Date): Promise<{ task_ids: string[]; truncated: boolean }> {
+  async successOutcomeTaskIds(rawScope: OutcomeReadScope, from: Date, to: Date): Promise<{ task_ids: string[]; truncated: boolean }> {
     const scope = scopeOf(rawScope);
     if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || from.getTime() >= to.getTime()) throw new OutcomeLedgerError("invalid_input");
     return store.inScope(this.pool, scope, async (client) => {
-      const ids = await store.successTaskIds(client, scope, from, to, SUCCESS_TASK_CAP + 1);
-      return { task_ids: ids.slice(0, SUCCESS_TASK_CAP), truncated: ids.length > SUCCESS_TASK_CAP };
+      const ids = await store.successOutcomeTaskIds(client, scope, from, to, SUCCESS_OUTCOME_CAP + 1);
+      return { task_ids: ids.slice(0, SUCCESS_OUTCOME_CAP), truncated: ids.length > SUCCESS_OUTCOME_CAP };
     });
   }
 

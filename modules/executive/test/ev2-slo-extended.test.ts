@@ -134,14 +134,14 @@ describe("eval-score som baseline", () => {
   });
 });
 
-const cost = (tasks: number, mean: number, over: Partial<{ without_cost: number; truncated: boolean }> = {}) => ({ tasks, cost_ore: tasks * mean, without_cost: 0, truncated: false, ...over });
+const cost = (outcomes: number, mean: number, over: Partial<{ without_cost: number; truncated: boolean }> = {}) => ({ outcomes, cost_ore: outcomes * mean, without_cost: 0, truncated: false, ...over });
 const space = (baseline: ReturnType<typeof cost>, recent: ReturnType<typeof cost>, name = "business"): OutcomeCostSpaceWindows => ({ space: name, baseline, recent });
 
 describe("kost per vellykket utfall som baseline", () => {
   it("krever nok utfall i begge vinduer og en kostnad over null", () => {
     expect(detectOutcomeCostDrift([])).toMatchObject({ series: "outcome:cost", sufficient: false });
-    expect(detectOutcomeCostDrift([space(cost(X.cost_min_baseline_tasks - 1, 1000), cost(20, 9000))]).sufficient).toBe(false);
-    expect(detectOutcomeCostDrift([space(cost(20, 1000), cost(X.cost_min_recent_tasks - 1, 9000))]).sufficient).toBe(false);
+    expect(detectOutcomeCostDrift([space(cost(X.cost_min_baseline_outcomes - 1, 1000), cost(20, 9000))]).sufficient).toBe(false);
+    expect(detectOutcomeCostDrift([space(cost(20, 1000), cost(X.cost_min_recent_outcomes - 1, 9000))]).sufficient).toBe(false);
     // En økning fra null kan ikke vurderes relativt: UKJENT, ikke «stabil». Null til null er uendret.
     expect(detectOutcomeCostDrift([space(cost(20, 0), cost(20, 5000))])).toMatchObject({ sufficient: false, findings: [] });
     expect(detectOutcomeCostDrift([space(cost(20, 0), cost(20, 0))])).toMatchObject({ sufficient: true, findings: [] });
@@ -177,7 +177,7 @@ describe("samlet forverring", () => {
 });
 
 describe("hva som ikke er målt", () => {
-  const coverage = { outcomes: "on", outcomes_without_cost: 0, outcomes_truncated: false, outcomes_skipped: 0, evals: "on", eval_needs_human: 0, eval_errors: 0, eval_skipped: 0 } as const;
+  const coverage = { outcomes: "on", outcomes_with_cost: 5, outcomes_without_cost: 0, outcomes_truncated: false, outcomes_skipped: 0, evals: "on", eval_needs_human: 0, eval_errors: 0, eval_skipped: 0 } as const;
 
   it("sier at korrigeringsraten er UKJENT (aldri 0), og at tale/mobil/Core ikke måles", () => {
     const lines = extendedNotMeasured(coverage);
@@ -200,6 +200,13 @@ describe("hva som ikke er målt", () => {
     expect(extendedNotMeasured({ ...coverage, outcomes_truncated: true }).join(" ")).toContain("avkortet");
     expect(extendedNotMeasured({ ...coverage, eval_needs_human: 2, eval_errors: 1 }).join(" ")).toContain("2 til manuell vurdering og 1 feil");
     expect(extendedNotMeasured({ ...coverage, evals: "failed" }).join(" ")).toContain("Eval-score: kunne ikke leses");
+  });
+
+  it("sier ærlig at kost per utfall ikke kan vurderes når ingen utfall har kostnadsføring (med kostprefikset, så skyen får den ikke)", () => {
+    const line = `${OUTCOME_COST_NOTE_PREFIX} kan ikke vurderes ennå: ingen vellykkede utfall har kostnadsføring, og dagens produsent fører utfallssveipets task_id i stedet for arbeidsoppgavens`;
+    expect(extendedNotMeasured({ ...coverage, outcomes_with_cost: 0 })).toContain(line);
+    expect(extendedNotMeasured({ ...coverage, outcomes_with_cost: 1 })).not.toContain(line);
+    expect(extendedNotMeasured({ ...coverage, outcomes: "off", outcomes_with_cost: 0 })).not.toContain(line);
   });
 
   it("sier hvor mange grunnlag som ikke kunne vurderes; kostlinjen har kostprefikset, så skyen får den ikke", () => {
