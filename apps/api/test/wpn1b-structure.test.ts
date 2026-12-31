@@ -239,7 +239,8 @@ describe("F: K2-klassifiseringen dekker hele modellflaten (ukjent = finans: et n
       handled: ["list_open_loops", "read_open_loop", "get_attention_queue", "get_business_brief", "get_calibration_report"],
       handled_h2: [],
       // CRM/scoring: ingen `finance_*`-avledning. `get_churn_overview` bærer ANTALL forfalte kundefakturaer fra produktbruk-fakturasignalet (ikke `finance*`) og `read_metrics`/`get_customer_overview` pipeline-verdi (CRM): kartlagt, se runbooken.
-      read_no_finance: ["explain_score", "find_companies", "find_contacts", "get_churn_overview", "get_customer_overview", "get_lead_score", "get_opportunity_score", "list_overdue_followups", "rank_leads", "rank_opportunities", "read_company_timeline", "read_metrics"]
+      // WP-JX4b: `list_duplicate_candidates` leser kun CRM-radene og sammenslåingsloggen (ingen `finance_*`-avledning).
+      read_no_finance: ["explain_score", "find_companies", "find_contacts", "get_churn_overview", "get_customer_overview", "get_lead_score", "get_opportunity_score", "list_duplicate_candidates", "list_overdue_followups", "rank_leads", "rank_opportunities", "read_company_timeline", "read_metrics"]
     },
     conversation_graph: {
       handled: ["read_cross_channel_attention", "read_cross_channel_commitment_view"],
