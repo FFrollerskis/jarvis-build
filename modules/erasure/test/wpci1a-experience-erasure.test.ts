@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import { ERASURE_DERIVED_TABLES, ErasureService, buildErasurePlanView, erasureRetainedFor, type ErasureScope } from "@jarvis/erasure";
-import { experienceIdFor, forgetExperience, retentionWindows, runExperienceProjection } from "@jarvis/learning";
+import { experienceIdFor, forgetExperience, keyDigest, retentionWindows, runExperienceProjection } from "@jarvis/learning";
 import { LocalHashEmbedding } from "@jarvis/memory";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import {
@@ -119,6 +119,34 @@ describe("sletting av en person", () => {
     const result = await erasure.executeErasure({ scope, requestId: `req-${randomUUID()}`, identity: identity(s.tenant, s.p), expectedCounts: preview.affected });
     expect(result.status, result.error).toBe("completed");
     expect((await db.admin.query("SELECT person_id FROM ci_session_deltas WHERE tenant_id = $1", [s.tenant])).rows).toEqual([{ person_id: s.q }]);
+  });
+
+  it("en korreksjon i et annet rom enn erfaringen slettes også når rommet ikke har en `memory_spaces`-rad (egen slettegruppe med eget romsyn)", async () => {
+    const s = await scenario();
+    // Tenanten har bare rad for `personal` og `business` (slik oppstartsdataene lager dem): hvert annet rom slettes da i sin egen RLS-gruppe, der bare det rommets rader synes.
+    await db.admin.query("DELETE FROM memory_spaces WHERE tenant_id = $1 AND space NOT IN ('personal', 'business')", [s.tenant]);
+    const inHome = async (person: string): Promise<string> =>
+      ((await db.admin.query("SELECT experience_id FROM ci_experiences WHERE tenant_id = $1 AND person_id = $2 AND memory_space_id = 'home'", [s.tenant, person])).rows[0] as { experience_id: string }).experience_id;
+    const pAtHome = await inHome(s.p);
+    const qAtHome = await inHome(s.q);
+    const byOther = (space: string, experienceRef: { kind: string; id: string }, targetRef?: { kind: string; id: string }): Promise<string> =>
+      appendCorrection(db.app, { tenant: s.tenant, person: s.q, space, experienceRef, ...(targetRef === undefined ? {} : { targetRef }) });
+    await byOther("personal", { kind: "experience", id: pAtHome }); // erfaringen i rommet uten rad
+    await byOther("personal", { kind: "session", id: "q-maal" }, { kind: "experience", id: pAtHome });
+    await byOther("project", { kind: "experience", id: experienceIdFor(s.tenant, "tool_executions", s.pKey) }); // korreksjonen i rommet uten rad
+    await byOther("shared", { kind: "tool_execution", id: s.pKey }); // og på kildens digest
+    await byOther("project", { kind: "session", id: "q-egen" });
+    await byOther("personal", { kind: "experience", id: qAtHome });
+    await project(s.tenant);
+    expect(await counts(s.tenant)).toMatchObject({ ci_session_deltas: 7 });
+    const scope: ErasureScope = { type: "person", tenant_id: s.tenant, person_id: s.p };
+    const erasure = service(s.p, [s.tenant]);
+    const preview = await erasure.previewErasure(scope);
+    expect(preview.affected).toMatchObject({ ci_session_deltas: 5 });
+    const result = await erasure.executeErasure({ scope, requestId: `req-${randomUUID()}`, identity: identity(s.tenant, s.p), expectedCounts: preview.affected });
+    expect(result.status, result.error).toBe("completed");
+    const left = (await db.admin.query("SELECT prior_ref FROM ci_session_deltas WHERE tenant_id = $1", [s.tenant])).rows.map((r) => (r as { prior_ref: string }).prior_ref);
+    expect(left.sort()).toEqual([`experience:${qAtHome}`, `session:${keyDigest("q-egen")}`].sort());
   });
 
   it("en erfaring som hører til personens jobb slettes også når en annen aktør utførte den", async () => {

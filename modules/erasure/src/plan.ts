@@ -597,23 +597,36 @@ async function planExperiencesOfSpace(client: pg.PoolClient, mode: Mode, result:
  */
 const signalKeyDigest = (column: string): string => `('k_' || substr(encode(sha256(convert_to(${column}, 'UTF8')), 'hex'), 1, 32))`;
 
+/** Personens egne erfaringer (`$1` = tenant, `$2` = person): de personen selv står på, og de som hører til personens jobber. */
+const OWN_EXPERIENCES = "tenant_id = $1 AND (person_id = $2 OR task_id IN (SELECT task_id FROM tasks WHERE tenant_id = $1 AND owner_person_id = $2))";
+
 /**
- * Personens erfaringer, korreksjoner og unnlatelser i den gjeldende RLS-gruppen: egne (`person_id`), de som hører til personens jobber, og korreksjoner som peker på en slik erfaring (`experience:<id>` eller
- * `<slag>:<kildedigest>`, samme former som `correctionRefsOf` i `@jarvis/learning`; id og digest har ulike prefikser og kan ikke forveksles). En unnlatelse der et av personens SIGNALER er det senere beviset
- * tas med (digest av `signal_id`), derfor FØR signalloggen slettes. Unnlatelser og korreksjoner telles og slettes før erfaringene (kaskaden ville ellers tatt unnlatelsene uten at de telles, og
- * korreksjonene ville mistet koblingen).
+ * Referansene en korreksjon kan bruke på personens erfaringer (`experience:<id>` og `<slag>:<kildedigest>`, samme former som `correctionRefsOf` i `@jarvis/learning`). Hentes i ALLE romgruppene FØR noe slettes: korreksjonen
+ * kan ligge i et annet rom enn erfaringen (et rom uten `memory_spaces`-rad er en egen RLS-gruppe), og inne i én gruppe ser RLS bare gruppens rom. Begge ref-slagene dannes for hver digest; et slag uten treff sletter ingenting.
  */
-async function planExperiencesOfPerson(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, personId: string): Promise<void> {
+async function collectExperienceRefsOfPerson(client: pg.PoolClient, tenantId: string, personId: string, groups: readonly string[][]): Promise<string[]> {
+  const refs = new Set<string>();
+  for (const group of groups) {
+    await setSpaceContext(client, tenantId, group);
+    const { rows } = await client.query<{ experience_id: string; source_digest: string }>(`SELECT experience_id, source_digest FROM ci_experiences WHERE ${OWN_EXPERIENCES}`, [tenantId, personId]);
+    for (const row of rows) for (const ref of [`experience:${row.experience_id}`, `tool_execution:${row.source_digest}`, `task:${row.source_digest}`]) refs.add(ref);
+  }
+  return [...refs];
+}
+
+/**
+ * Personens erfaringer, korreksjoner og unnlatelser i den gjeldende RLS-gruppen: egne (`person_id`), de som hører til personens jobber, og korreksjoner som peker på en av personens erfaringer (`experienceRefs`, hentet på
+ * tvers av rommene). En unnlatelse der et av personens SIGNALER er det senere beviset tas med (digest av `signal_id`), derfor FØR signalloggen slettes. Unnlatelser og korreksjoner telles og slettes før erfaringene
+ * (kaskaden ville ellers tatt unnlatelsene uten at de telles).
+ */
+async function planExperiencesOfPerson(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, personId: string, experienceRefs: readonly string[]): Promise<void> {
   const values = [tenantId, personId];
-  const own = "tenant_id = $1 AND (person_id = $2 OR task_id IN (SELECT task_id FROM tasks WHERE tenant_id = $1 AND owner_person_id = $2))";
   const later = `later_signal_digest IN (SELECT ${signalKeyDigest("s.signal_id")} FROM situation_signal_log s WHERE s.tenant_id = $1 AND s.person_id = $2)`;
-  const missed = `tenant_id = $1 AND (person_id = $2 OR ${later} OR experience_id IN (SELECT experience_id FROM ci_experiences WHERE ${own}))`;
+  const missed = `tenant_id = $1 AND (person_id = $2 OR ${later} OR experience_id IN (SELECT experience_id FROM ci_experiences WHERE ${OWN_EXPERIENCES}))`;
   add(result, "ci_missed_opportunities", await run(client, mode, "ci_missed_opportunities", missed, values));
-  const refersToOwn = (ref: "prior_ref" | "target_ref"): string =>
-    `${ref} IN (SELECT 'experience:' || experience_id FROM ci_experiences WHERE ${own}) OR split_part(${ref}, ':', 2) IN (SELECT source_digest FROM ci_experiences WHERE ${own})`;
-  const deltas = `tenant_id = $1 AND (person_id = $2 OR task_id IN (SELECT task_id FROM tasks WHERE tenant_id = $1 AND owner_person_id = $2) OR ${refersToOwn("prior_ref")} OR ${refersToOwn("target_ref")})`;
-  add(result, "ci_session_deltas", await run(client, mode, "ci_session_deltas", deltas, values));
-  add(result, "ci_experiences", await run(client, mode, "ci_experiences", own, values));
+  const deltas = "tenant_id = $1 AND (person_id = $2 OR task_id IN (SELECT task_id FROM tasks WHERE tenant_id = $1 AND owner_person_id = $2) OR prior_ref = ANY($3::text[]) OR target_ref = ANY($3::text[]))";
+  add(result, "ci_session_deltas", await run(client, mode, "ci_session_deltas", deltas, [...values, experienceRefs]));
+  add(result, "ci_experiences", await run(client, mode, "ci_experiences", OWN_EXPERIENCES, values));
 }
 
 // WP-JX3a (migrasjon 220): forpliktelsesmotoren. Tittelen er persondata; hendelser, kildelenker og idempotensnøkler har ingen fritekst. Alle fire er tenant+space-skopet med RESTRICTIVE memory-space-RLS, og DELETE er kun tillatt i en
@@ -936,7 +949,9 @@ async function redactTasksOfPerson(client: pg.PoolClient, mode: Mode, tenantId: 
 }
 
 export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: string, personId: string): Promise<ScopePlanResult> {
-  const derived = await collectPersonDerived(client, tenantId, personId, erasureRoomGroups(await tenantSpaces(client, tenantId)));
+  const groups = erasureRoomGroups(await tenantSpaces(client, tenantId));
+  const derived = await collectPersonDerived(client, tenantId, personId, groups);
+  const experienceRefs = await collectExperienceRefsOfPerson(client, tenantId, personId, groups);
   // WP-JX3a: personens egne forpliktelser (eieren = personen) UTENFOR virksomhetsrommene, innenfor den gjeldende RLS-konteksten; virksomhetens (business/project) er delte data og beholdes. Barn først (hendelser, lenker og nøkler har ingen person-kolonne som eier).
   const planOwnCommitments = async (result: ScopePlanResult): Promise<void> => {
     const values = [tenantId, personId];
@@ -1084,7 +1099,7 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     // regelkonfigurasjon for rommet; `updated_by_person_id` er kun «sist endret av» - sletting ville fjernet terskler som fortsatt gjelder resten av rommet, samme prinsipp som `*_retention_policies` over) og `situations` selv (ingen person-kolonne:
     // rommets avledede kø, som ryddes av G4-retensjonen og forsvinner med memory_space-/tenant-scope; samme mønster som situasjoner avledet av kamera-/helsehendelser over).
     // WP-CI1a: erfaringsregisteret FØR signalloggen (se `planExperiencesOfPerson`).
-    await planExperiencesOfPerson(client, mode, result, tenantId, personId);
+    await planExperiencesOfPerson(client, mode, result, tenantId, personId, experienceRefs);
     add(result, "situation_signal_log", await run(client, mode, "situation_signal_log", "tenant_id = $1 AND person_id = $2", ownedValues));
     add(result, "situation_assessments", await run(client, mode, "situation_assessments", "tenant_id = $1 AND person_id = $2", ownedValues));
     add(result, "situation_feedback", await run(client, mode, "situation_feedback", "tenant_id = $1 AND actor_person_id = $2", ownedValues));
