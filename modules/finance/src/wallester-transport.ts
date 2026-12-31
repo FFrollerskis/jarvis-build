@@ -67,14 +67,14 @@ const BUSINESS_JWT_LIFETIME_SECONDS = 5;
 const RECORDS_COUNT = 100;
 
 import { financeBackoff, financeFetch, isRetrySafe } from "./http.ts";
-import { parseMinorUnitsStrict } from "./ore.ts";
 import { ProviderResponseInvalidError, expectArray, expectId, expectRecord, expectStatus, optionalId, optionalStatus, type ResponseContext } from "./provider-response.ts";
+import { parseProviderAmount, toProviderAmount, type WallesterAmountUnit } from "./wallester-amount.ts";
 
 /**
  * WP-F1 (D-462, JARVIS-020/070): beløp og valuta fra leverandøren leses STRENGT - aldri `Number(x ?? 0)` (som gjorde et manglende beløp til 0, tekst til NaN og brøk til en
  * bigint-feil i databasen) og aldri en stille standardvaluta. Et ugyldig svar kaster (kortets synk feiler synlig og isoleres av sveipet), det lagres aldri som et gjettet tall.
- * MERK (åpen, ikke verifisert mot primærkilden): Wallesters enhet for `amount` (minste enhet vs. desimal hovedenhet) er ikke bekreftet i dette miljøet - et desimalt beløp
- * AVVISES her i stedet for å bli feilskalert.
+ * Wallesters enhet for beløp (minste enhet eller desimal hovedenhet) er ikke verifisert mot primærkilden: eieren velger den (WP-SECFIX34, `wallester-amount.ts`), og uten valg
+ * leses `minor`, der et desimalt beløp AVVISES i stedet for å bli feilskalert.
  */
 export class WallesterPayloadError extends Error {
   constructor(readonly what: string, readonly reason: string) {
@@ -83,8 +83,9 @@ export class WallesterPayloadError extends Error {
   }
 }
 
-function strictProviderAmount(value: unknown, what: string): number {
-  const parsed = parseMinorUnitsStrict(value);
+/** Beløp til minste enhet. Under `major` avgjør valutaen antall desimaler, så den må være gyldig. */
+function strictProviderAmount(value: unknown, currency: unknown, what: string, unit: WallesterAmountUnit): number {
+  const parsed = parseProviderAmount(value, unit, unit === "major" ? strictProviderCurrency(currency, what) : "");
   if (!parsed.ok) throw new WallesterPayloadError(what, parsed.reason);
   return parsed.value;
 }
@@ -179,10 +180,20 @@ export interface WallesterCardLimitsInput {
   contactlessEnabled: boolean;
 }
 
-export interface WallesterCardLimitsApplied extends WallesterCardLimitsInput {
+export interface WallesterCardLimitsApplied extends Omit<WallesterCardLimitsInput, "atmEnabled" | "onlineEnabled" | "contactlessEnabled"> {
+  /** Kanal-ekkoet; `null` = svaret sier ingenting om kanalen (ukjent, aldri antatt lik det som ble bedt om). */
+  atmEnabled: boolean | null;
+  onlineEnabled: boolean | null;
+  contactlessEnabled: boolean | null;
   /** Provider-ekko: hva Wallester FAKTISK anvendte (autoritativt over requested - §7). */
   confirmed: boolean;
 }
+
+/** Grense-ekkoet alene (det en delvis utført push vet). */
+export type WallesterLimitsEcho = Pick<WallesterCardLimitsApplied, "transactionLimitOre" | "dailyLimitOre" | "weeklyLimitOre" | "monthlyLimitOre">;
+
+/** WP-SECFIX34: hvilke deler av policyen en push sender (`limits` = PATCH .../limits, `security` = PATCH .../security). Det som ikke endres, sendes ikke. */
+export type WallesterLimitScope = "all" | "limits" | "security";
 
 export interface WallesterAuthorizationObject {
   id: string;
@@ -235,7 +246,8 @@ export interface WallesterGateway {
   blockCard(providerCardId: string): Promise<WallesterCardObject>;
   unblockCard(providerCardId: string): Promise<WallesterCardObject>;
   closeCard(providerCardId: string): Promise<WallesterCardObject>;
-  updateCardLimits(providerCardId: string, limits: WallesterCardLimitsInput): Promise<WallesterCardLimitsApplied>;
+  /** `currency` er kortets valuta (trengs for å sende beløp i hovedenhet); `scope` sier hvilke deler som sendes (standard: begge). */
+  updateCardLimits(providerCardId: string, limits: WallesterCardLimitsInput, currency?: string, scope?: WallesterLimitScope): Promise<WallesterCardLimitsApplied>;
   listAuthorizations(providerCardId: string, pageToken: string | null): Promise<WallesterPage<WallesterAuthorizationObject>>;
   listTransactions(providerCardId: string, pageToken: string | null): Promise<WallesterPage<WallesterTransactionObject>>;
   getAccountBalance(): Promise<WallesterAccountBalance>;
@@ -258,7 +270,9 @@ export class WallesterTransport implements WallesterGateway {
     private readonly apiKey: string,
     private readonly sign: WallesterBusinessJwtSigner,
     /** Business Account-ID kortene/saldoen tilhører (enkelt-global-konto-mønsteret, SAMME presedens som Stripe/Vipps/Neonomics). */
-    private readonly accountId: string
+    private readonly accountId: string,
+    /** Enheten beløpene sendes og leses i (se `wallester-amount.ts`). */
+    private readonly amountUnit: WallesterAmountUnit = "minor"
   ) {}
 
   private async request(ctx: ResponseContext, method: string, path: string, body?: unknown): Promise<unknown> {
@@ -341,7 +355,7 @@ export class WallesterTransport implements WallesterGateway {
       name: input.name,
       currency: input.currency,
       ...(input.cardholderName ? { cardholder_name: input.cardholderName } : {}),
-      limits: this.mapLimitsBody(input.limits),
+      limits: this.mapLimitsBody(input.limits, input.currency),
       security: this.mapSecurityBody(input.limits)
     });
     return this.mapCard(raw, ctx);
@@ -356,12 +370,13 @@ export class WallesterTransport implements WallesterGateway {
    * til de generelle "_purchase"-feltene (semantisk eksakt); per-kanal-
    * beløpsgrensene og `all_time_*` sendes ALDRI gjettet/uinitialisert.
    */
-  private mapLimitsBody(limits: WallesterCardLimitsInput): Record<string, unknown> {
+  private mapLimitsBody(limits: WallesterCardLimitsInput, currency: string | undefined): Record<string, unknown> {
+    const amount = (minor: number): number => toProviderAmount(minor, this.amountUnit, currency);
     return {
-      ...(limits.transactionLimitOre !== null ? { transaction_purchase: limits.transactionLimitOre } : {}),
-      ...(limits.dailyLimitOre !== null ? { daily_purchase: limits.dailyLimitOre } : {}),
-      ...(limits.weeklyLimitOre !== null ? { weekly_purchase: limits.weeklyLimitOre } : {}),
-      ...(limits.monthlyLimitOre !== null ? { monthly_purchase: limits.monthlyLimitOre } : {})
+      ...(limits.transactionLimitOre !== null ? { transaction_purchase: amount(limits.transactionLimitOre) } : {}),
+      ...(limits.dailyLimitOre !== null ? { daily_purchase: amount(limits.dailyLimitOre) } : {}),
+      ...(limits.weeklyLimitOre !== null ? { weekly_purchase: amount(limits.weeklyLimitOre) } : {}),
+      ...(limits.monthlyLimitOre !== null ? { monthly_purchase: amount(limits.monthlyLimitOre) } : {})
     };
   }
 
@@ -412,34 +427,58 @@ export class WallesterTransport implements WallesterGateway {
    * primærkilde) - CardService sin ØNSKET-vs-ANVENDT-invariant forblir
    * ETT sammenslått resultat (minst mulig arkitekturendring, §7 uendret).
    */
-  async updateCardLimits(providerCardId: string, limits: WallesterCardLimitsInput): Promise<WallesterCardLimitsApplied> {
+  async updateCardLimits(providerCardId: string, limits: WallesterCardLimitsInput, currency?: string, scope: WallesterLimitScope = "all"): Promise<WallesterCardLimitsApplied> {
     const ctx: ResponseContext = { operation: "wallester.update_card_limits", mutation: true };
-    const rawLimits = expectRecord(await this.request(ctx, "PATCH", `/v1/cards/${encodeURIComponent(providerCardId)}/limits`, this.mapLimitsBody(limits)), ctx, "limits_body");
-    const rawSecurity = expectRecord(await this.request(ctx, "PATCH", `/v1/cards/${encodeURIComponent(providerCardId)}/security`, this.mapSecurityBody(limits)), ctx, "security_body");
-    const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
-    const bool = (v: unknown, fallback: boolean): boolean => (typeof v === "boolean" ? v : fallback);
-    const applied: Omit<WallesterCardLimitsApplied, "confirmed"> = {
+    const sendsLimits = scope !== "security";
+    const sendsSecurity = scope !== "limits";
+    const rawLimits: Record<string, unknown> = sendsLimits
+      ? expectRecord(await this.request(ctx, "PATCH", `/v1/cards/${encodeURIComponent(providerCardId)}/limits`, this.mapLimitsBody(limits, currency)), ctx, "limits_body")
+      : {};
+    // Ekkoet leses i minste enhet; et ekko som ikke kan tolkes er ubekreftet.
+    const num = (v: unknown): number | null => {
+      if (this.amountUnit === "minor") return typeof v === "number" && Number.isFinite(v) ? v : null;
+      const parsed = currency === undefined ? null : parseProviderAmount(v, this.amountUnit, currency);
+      return parsed?.ok === true ? parsed.value : null;
+    };
+    const limitsEcho: WallesterLimitsEcho = {
       transactionLimitOre: num(rawLimits["transaction_purchase"]),
       dailyLimitOre: num(rawLimits["daily_purchase"]),
       weeklyLimitOre: num(rawLimits["weekly_purchase"]),
-      monthlyLimitOre: num(rawLimits["monthly_purchase"]),
-      atmEnabled: bool(rawSecurity["withdrawal_enabled"], limits.atmEnabled),
-      onlineEnabled: bool(rawSecurity["internet_purchase_enabled"], limits.onlineEnabled),
-      contactlessEnabled: bool(rawSecurity["contactless_enabled"], limits.contactlessEnabled)
+      monthlyLimitOre: num(rawLimits["monthly_purchase"])
+    };
+    let rawSecurity: Record<string, unknown> = {};
+    if (sendsSecurity) {
+      try {
+        rawSecurity = expectRecord(await this.request(ctx, "PATCH", `/v1/cards/${encodeURIComponent(providerCardId)}/security`, this.mapSecurityBody(limits)), ctx, "security_body");
+      } catch (err) {
+        // WP-SECFIX34: grensene ER satt selv om kanalene feilet - kalleren må ikke frigi reservasjonen i utbetalingsgrensen, og får ekkoet av det som ble satt.
+        if (sendsLimits && typeof err === "object" && err !== null) Object.assign(err, { limitsApplied: true, limitsEcho });
+        throw err;
+      }
+    }
+    // Et manglende eller ikke-boolsk kanalfelt er UKJENT: det dikter aldri at endringen er utført.
+    const bool = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
+    const applied: Omit<WallesterCardLimitsApplied, "confirmed"> = {
+      ...limitsEcho,
+      atmEnabled: bool(rawSecurity["withdrawal_enabled"]),
+      onlineEnabled: bool(rawSecurity["internet_purchase_enabled"]),
+      contactlessEnabled: bool(rawSecurity["contactless_enabled"])
     };
     // D-392 (JARVIS-071): `confirmed` skal bety at leverandøren FAKTISK ekkoet de forespurte verdiene - ikke at kallet ikke kastet.
     // Mangler ekkoet (null/ikke-boolsk) eller avviker det fra det som ble bedt om, er utfallet ubekreftet.
+    // Bare det som er sendt kan bekreftes.
     const echoed = (requested: number | null, got: number | null): boolean => requested === null || got === requested;
     const echoedBool = (raw: unknown, requested: boolean): boolean => typeof raw === "boolean" && raw === requested;
-    const confirmed =
+    const limitsConfirmed = !sendsLimits || (
       echoed(limits.transactionLimitOre, applied.transactionLimitOre) &&
       echoed(limits.dailyLimitOre, applied.dailyLimitOre) &&
       echoed(limits.weeklyLimitOre, applied.weeklyLimitOre) &&
-      echoed(limits.monthlyLimitOre, applied.monthlyLimitOre) &&
+      echoed(limits.monthlyLimitOre, applied.monthlyLimitOre));
+    const securityConfirmed = !sendsSecurity || (
       echoedBool(rawSecurity["withdrawal_enabled"], limits.atmEnabled) &&
       echoedBool(rawSecurity["internet_purchase_enabled"], limits.onlineEnabled) &&
-      echoedBool(rawSecurity["contactless_enabled"], limits.contactlessEnabled);
-    return { ...applied, confirmed };
+      echoedBool(rawSecurity["contactless_enabled"], limits.contactlessEnabled));
+    return { ...applied, confirmed: limitsConfirmed && securityConfirmed };
   }
 
   private mapAuthorization(item: unknown, ctx: ResponseContext): WallesterAuthorizationObject {
@@ -452,7 +491,7 @@ export class WallesterTransport implements WallesterGateway {
       id: expectId(raw, "id", ctx),
       cardId: String(raw["card_id"] ?? raw["cardId"] ?? ""),
       status: knownStatus ? (status as WallesterAuthorizationObject["status"]) : "unknown",
-      amountOre: strictProviderAmount(raw["amount"], "authorization"),
+      amountOre: strictProviderAmount(raw["amount"], raw["currency"], "authorization", this.amountUnit),
       currency: strictProviderCurrency(raw["currency"], "authorization"),
       merchantName: str(raw["merchant_name"]),
       merchantCategoryCode: str(raw["merchant_category_code"]),
@@ -485,7 +524,7 @@ export class WallesterTransport implements WallesterGateway {
       cardId: String(raw["card_id"] ?? raw["cardId"] ?? ""),
       authorizationId: str(raw["authorization_id"]),
       type: knownType ? (type as WallesterTransactionObject["type"]) : "unknown",
-      amountOre: strictProviderAmount(raw["amount"], "transaction"),
+      amountOre: strictProviderAmount(raw["amount"], raw["currency"], "transaction", this.amountUnit),
       currency: strictProviderCurrency(raw["currency"], "transaction"),
       merchantName: str(raw["merchant_name"]),
       merchantCategoryCode: str(raw["merchant_category_code"]),
@@ -511,7 +550,7 @@ export class WallesterTransport implements WallesterGateway {
     const raw = expectRecord(await this.request(ctx, "GET", `/v1/accounts/${encodeURIComponent(this.accountId)}`), ctx);
     return {
       accountId: this.accountId,
-      availableAmountOre: strictProviderAmount(raw["available_amount"], "balance"),
+      availableAmountOre: strictProviderAmount(raw["available_amount"], raw["currency"], "balance", this.amountUnit),
       currency: strictProviderCurrency(raw["currency"], "balance")
     };
   }

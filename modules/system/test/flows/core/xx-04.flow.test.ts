@@ -384,12 +384,11 @@ describe(`${flow.id} tilbakerulling: full til baseline på samme database`, () =
   flow.step("til slutt: begge prosessene lever, arbeidstreet er urørt, ingen uventet utgående trafikk, ingen hemmeligheter i logg og bare forventede feillinjer", async () => {
     await healthy();
     expect(gitStatus()).toBe(treeBefore);
-    // Hver tillatt linje er vist først (ellers ville en tillatelse kunne skjule en tom detektor): hjerteslagets første sjekk i full og Q-48 fra full-kjøringens daglige jobber (webhook-avslagene er vist i rutesteget).
+    // Hver tillatt linje er vist først (ellers ville en tillatelse kunne skjule en tom detektor): Q-48 fra full-kjøringens daglige jobber (webhook-avslagene er vist i rutesteget).
     const lines = await system.startupFailures();
-    for (const message of ["watchdog_heartbeat_selfcheck_failed", "support_inbox_sync_tenant_failed"]) {
+    for (const message of ["support_inbox_sync_tenant_failed"]) {
       expect(lines.filter((line) => line.includes(message)).length, message).toBeGreaterThan(0);
     }
-    system.allowStderr({ msg: "watchdog_heartbeat_selfcheck_failed", match: { silent_ticks: 1 }, reason: "hjerteslaget sjekker 15 s etter oppstart, før vakthundens første tikk (60 s)" });
     allowQ48(system, runtime.orgTenantId);
 
     expect(await system.startupFailures()).toEqual([]);

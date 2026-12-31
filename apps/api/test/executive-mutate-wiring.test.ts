@@ -44,7 +44,8 @@ describe("A: EXECUTIVE_MUTATE_ACTIONS inneholder NØYAKTIG de 13 executive.*-han
     expect(match).not.toBeNull();
     const actions = (match?.[1] ?? "").split(",").map((s) => s.trim().replace(/"/g, "")).filter(Boolean);
     // WP-B3 (D-475, EV-23) la til `record_evolution_decision` (samme regler: kjent for ruten KUN når verktøyet er registrert). WP-MC4a la til `revoke_all_devices` («logg ut alle enheter»; samme regler, flagget JARVIS_MC_DEVICE_TRUST).
-    expect(actions.sort()).toEqual(["record_evolution_decision", "revoke_all_devices", "revoke_autonomy_binding", "run_golden_suite"]);
+    // WP-AUTONOMY1 (D-41) la til opprett og gjenopprett av autonomi-binding (samme regler, flagget JARVIS_CONTROL_AUTONOMY_GRANT).
+    expect(actions.sort()).toEqual(["record_evolution_decision", "restore_autonomy_binding", "revoke_all_devices", "revoke_autonomy_binding", "run_golden_suite", "set_autonomy_binding"]);
     const fn = serverSource.match(/function executiveMutateActionKnown\([\s\S]*?\n\}\n/);
     expect(fn).not.toBeNull();
     expect(fn?.[0]).toContain('gateway.get("executive", action) !== undefined');

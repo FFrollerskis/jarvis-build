@@ -66,6 +66,14 @@ export function providerAmountEchoMatches(echo: unknown, expectedOre: number): b
   return parsed.ok && parsed.value === expectedOre;
 }
 
+const THREE_DECIMAL: ReadonlySet<string> = new Set(["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"]);
+const ZERO_DECIMAL: ReadonlySet<string> = new Set(["BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF"]);
+
+/** Antall desimaler i valutaens minste enhet (ISO 4217): 0, 2 eller 3. */
+export function minorUnitExponent(currency: string): 0 | 2 | 3 {
+  return THREE_DECIMAL.has(currency) ? 3 : ZERO_DECIMAL.has(currency) ? 0 : 2;
+}
+
 /** Gyldig ISO 4217-formet valutakode (tre store bokstaver). Leverandørens valutaekko normaliseres IKKE (en liten-bokstav-kode fra Stripe er ikke det samme som en feil kode, men sjekkes eksplisitt av kallerne). */
 export function isCurrencyCode(value: unknown): value is string {
   return typeof value === "string" && /^[A-Z]{3}$/.test(value);

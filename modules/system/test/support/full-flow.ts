@@ -124,8 +124,10 @@ export async function firstKnowledgeSync(system: System, worker: ManagedProcess,
   }, 90_000, 2_000);
 }
 
-/** Den eksakte linjen porten skriver når en skytur nektes før vilkårene er godkjent (ikke JSON: tillates kun som hel linje). */
-export const EGRESS_DENIED_LINE = "[jarvis] ai_egress.denied surface=model_gateway provider=openai service=llm class=S2 reason=provider_terms_not_approved";
+/** Linjen porten skriver når en skytur nektes før vilkårene er godkjent (én JSON-post): tillates kun med nøyaktig disse feltene. */
+export const EGRESS_DENIED_LINE = {
+  msg: "ai_egress.denied", match: { surface: "model_gateway", provider: "openai", service: "llm", data_class: "S2", reason: "provider_terms_not_approved" }
+} as const;
 
 /**
  * Eieren godkjenner skyleverandøren med de ekte CLI-ene: vilkårene i plattformregisteret og verifiseringen (juridisk og teknisk) i hver tenant.

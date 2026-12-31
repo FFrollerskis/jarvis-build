@@ -102,8 +102,14 @@ const localFailureReply = (main: Observation): Observation => {
   };
 };
 
+/**
+ * SYSFIX1 (bevisst, uten flagg): «list …» er en listeforespørsel og bestiller ikke lenger en bakgrunnsjobb, så disse scenariene i `n1-scenarios` sier «hent …». Fixturen (main) er urørt; kun eierens egne ord byttes i forventningen.
+ */
+const REWORDED_ORDERS: readonly string[] = ["fast.delegate.github", "fast.delegate.after_fin", "fast.delegate.after_restricted", "fast.delegate.override"];
+const reworded = (main: Observation): Observation => JSON.parse(JSON.stringify(main).replace(/list åpne PR-er (på tsworkflow|i bakgrunnen)/g, "hent åpne PR-er $1")) as Observation;
+
 const expectedFor = (id: string, channel: ChannelName): Observation => {
-  const recorded = byId.get(id)![channel];
+  const recorded = REWORDED_ORDERS.includes(id) ? reworded(byId.get(id)![channel]) : byId.get(id)![channel];
   const main = LOCAL_FAILURE_REPLIES.includes(`${id}/${channel}`) ? localFailureReply(recorded) : recorded;
   const spoken = channel === "voice" ? spokenLocalJob(main) : main;
   const jobs = RESTRICTED_JOBS.includes(id) ? { ...spoken, delegate: spoken.delegate.map((job) => ({ ...job, restricted: true as const })) } : spoken;

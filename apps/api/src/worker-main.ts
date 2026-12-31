@@ -45,7 +45,7 @@ import { OperationsService, OperationsTransport } from "@jarvis/operations";
 import {
   FinanceService, FinanceTransport, SpendService, SpendTransport, StripeFinanceTransport, VippsFinanceTransport,
   BankingService, NeonomicsFinanceTransport,
-  CardService, WallesterFinanceTransport, createRsaJwtSigner, FinanceReconciliationService,
+  CardService, WallesterFinanceTransport, createRsaJwtSigner, wallesterEnvironment, FinanceReconciliationService,
   type WallesterCredentials, type WallesterCredentialsProvider,
   type NeonomicsCredentials, type NeonomicsCredentialsProvider,
   type FikenCredentials, type FikenCredentialsProvider, type StripeCredentials, type StripeCredentialsProvider,
@@ -455,7 +455,7 @@ const wallesterCredentialsProvider: WallesterCredentialsProvider = {
     return {
       baseUrl, apiKey, accountId,
       sign: createRsaJwtSigner(privateKeyPem),
-      environment: process.env["JARVIS_WALLESTER_ENVIRONMENT"] === "production" ? "production" : "sandbox"
+      environment: wallesterEnvironment(process.env["JARVIS_WALLESTER_ENVIRONMENT"])
     };
   }
 };
@@ -472,7 +472,7 @@ const financeService = new FinanceService(
   financeOrg.serviceOptions
 );
 const bankingService = new BankingService(pool, neonomicsCredentialsProvider);
-const cardService = new CardService(pool, wallesterCredentialsProvider, undefined, wallesterWebhookBasicAuthProvider, wallesterTenantResolver);
+const cardService = new CardService(pool, wallesterCredentialsProvider, undefined, wallesterWebhookBasicAuthProvider, wallesterTenantResolver, { amountUnit: () => process.env["JARVIS_WALLESTER_AMOUNT_UNIT"] });
 // UA-6 Finance & Spend Integrity Gateway - ANDRE slice (Slice 2): identisk
 // wiring-mønster som apps/api/src/main.ts - workeren sin mesh-tool-executor
 // maa kunne kalle finance_spend.*-handlingene identisk.

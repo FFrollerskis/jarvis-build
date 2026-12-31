@@ -48,6 +48,8 @@ const NEW_NAMES = ["run_golden_suite", "revoke_autonomy_binding"] as const;
 const WPB3_NAMES = ["record_evolution_decision"] as const;
 // WP-MC4a: en FJERDE flaggstyrt handling (`revoke_all_devices`, flagget JARVIS_MC_DEVICE_TRUST). Samme bevis som WP-B3: opptaket har ingen oppføring, så med flagget AV skal ruten svare som på ethvert ukjent navn.
 const WPMC4A_NAMES = ["revoke_all_devices"] as const;
+// WP-AUTONOMY1 (D-41): FEMTE og SJETTE flaggstyrte handling (flagget JARVIS_CONTROL_AUTONOMY_GRANT). Samme bevis: opptaket har ingen oppføring, så med flagget AV skal ruten svare som på ethvert ukjent navn.
+const WPAUTONOMY1_NAMES = ["set_autonomy_binding", "restore_autonomy_binding"] as const;
 
 function executiveDefs(options: Parameters<typeof executiveToolDefinitions>[1] = {}): ToolDefinition[] {
   return executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(fakeGw, {})), options);
@@ -118,13 +120,13 @@ describe("1. /executive/mutate med flaggene AV svarer NØYAKTIG som ren main", (
 
   it("main sin allowliste er uendret (13 handlinger) - de flaggstyrte (to fra H2 + `record_evolution_decision` fra WP-B3) står i en egen liste og er aldri med uten registrering", () => {
     expect(EXECUTIVE_MUTATE_ACTIONS).toHaveLength(13);
-    expect([...EXECUTIVE_MUTATE_FLAGGED_ACTIONS].sort()).toEqual([...NEW_NAMES, ...WPB3_NAMES, ...WPMC4A_NAMES].sort());
-    for (const name of [...NEW_NAMES, ...WPB3_NAMES, ...WPMC4A_NAMES]) expect(EXECUTIVE_MUTATE_ACTIONS as readonly string[]).not.toContain(name);
+    expect([...EXECUTIVE_MUTATE_FLAGGED_ACTIONS].sort()).toEqual([...NEW_NAMES, ...WPB3_NAMES, ...WPMC4A_NAMES, ...WPAUTONOMY1_NAMES].sort());
+    for (const name of [...NEW_NAMES, ...WPB3_NAMES, ...WPMC4A_NAMES, ...WPAUTONOMY1_NAMES]) expect(EXECUTIVE_MUTATE_ACTIONS as readonly string[]).not.toContain(name);
   });
 
   it("WP-B3: `record_evolution_decision` med flagget AV svarer NØYAKTIG som main svarer på et ukjent navn (opptaket for `totally_unknown_action`): 400 action_not_allowed, ingen gateway-kall - også med eierens gyldige grant", async () => {
     const route = await startRoute(executiveDefs());
-    for (const name of [...WPB3_NAMES, ...WPMC4A_NAMES]) {
+    for (const name of [...WPB3_NAMES, ...WPMC4A_NAMES, ...WPAUTONOMY1_NAMES]) {
       expect(await mutate(route, name), name).toEqual(mutateBaseline.responses["totally_unknown_action"]);
       expect(await mutate(route, name, "BAD"), `${name}/bad grant`).toEqual(mutateBaseline.responses["totally_unknown_action"]);
     }
@@ -174,7 +176,7 @@ describe("2. executive-verktøyene med flaggene AV er identiske med ren main (ha
     expect(off.map(summarize)).toEqual(expected);
     const actions = off.map((d) => d.action);
     for (const t of CONTROL_CENTER_READ_TOOLS) expect(actions, t.action).not.toContain(t.action);
-    for (const name of [...NEW_NAMES, ...WPB3_NAMES, ...WPMC4A_NAMES]) expect(actions, name).not.toContain(name);
+    for (const name of [...NEW_NAMES, ...WPB3_NAMES, ...WPMC4A_NAMES, ...WPAUTONOMY1_NAMES]) expect(actions, name).not.toContain(name);
     expect(off.find((d) => d.action === "get_control_center")?.rate_limit_per_minute).toBe(30);
   });
 
@@ -182,6 +184,7 @@ describe("2. executive-verktøyene med flaggene AV er identiske med ren main (ha
     const extra = (defs: ToolDefinition[]): string[] => defs.map((d) => d.action).filter((a) => !toolsBaseline.tools.some((t) => t.action === a)).sort();
     expect(extra(executiveDefs({ goldenSuite: true }))).toEqual(["run_golden_suite"]);
     expect(extra(executiveDefs({ autonomyRevoke: true }))).toEqual(["revoke_autonomy_binding"]);
+    expect(extra(executiveDefs({ autonomyGrant: true }))).toEqual(["restore_autonomy_binding", "set_autonomy_binding"]);
     expect(extra(executiveDefs({ evolutionApproval: true }))).toEqual(["record_evolution_decision"]);
     for (const t of CONTROL_CENTER_READ_TOOLS) expect(extra(executiveDefs({ controlCenters: [t.center] })), t.center).toEqual([t.action]);
     expect(extra(executiveDefs({ controlCenters: CONTROL_CENTER_READ_TOOLS.map((t) => t.center) }))).toEqual(CONTROL_CENTER_READ_TOOLS.map((t) => t.action).sort());

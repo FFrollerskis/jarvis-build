@@ -61,4 +61,10 @@ export async function seedOwner(pool: pg.Pool, owner: OwnerConfig): Promise<void
     "INSERT INTO memory_spaces (memory_space_id,tenant_id,space) VALUES ('personal',$1,'personal') ON CONFLICT DO NOTHING",
     [tenant]
   );
+  // WP-SYSFIX1: hendelsesprodusentene skriver i eierens virksomhetsrom, så uten raden avviser `/incidents/*` rommet. `memory_space_id` er primærnøkkel for hele tabellen, derfor bærer den tenant-id-en (samme form som provisjoneringen og
+  // runbookene). Konflikt på (tenant, rom) gjør ingenting: et rom drift har opprettet fra før endres aldri.
+  await pool.query(
+    "INSERT INTO memory_spaces (memory_space_id,tenant_id,space) VALUES ($1,$2,'business') ON CONFLICT (tenant_id,space) DO NOTHING",
+    [`ms-${tenant}-business`, tenant]
+  );
 }

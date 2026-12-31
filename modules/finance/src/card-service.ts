@@ -2,12 +2,20 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { withMemoryTransaction } from "@jarvis/memory";
 import type { MemorySpace } from "@jarvis/contracts";
-import { WallesterApiError, WallesterTransport, type WallesterGateway, type WallesterCardLimitsInput, type WallesterAccountBalance, type WallesterBusinessJwtSigner } from "./wallester-transport.ts";
+import { WallesterApiError, WallesterTransport, type WallesterGateway, type WallesterCardLimitsApplied, type WallesterCardLimitsInput, type WallesterAccountBalance, type WallesterBusinessJwtSigner, type WallesterLimitsEcho } from "./wallester-transport.ts";
+import { FinancePayoutCapError, auditingPayoutCap, type PayoutCapSubject } from "./org-budget-gate.ts";
+import { exposureFrames, exposureIncrease, minFrames, type ExposureFrames, type ExposureIncrease } from "./org-budget.ts";
+import { readFrameHistory, reserveExposure, settleReservation, type Reservation, type ReservationOutcome, type ReservationSubject } from "./spend-cap.ts";
 import { parseWallesterEventEnvelope, verifyWallesterWebhookBasicAuth, WallesterEventEnvelopeError, type WallesterEventEnvelope } from "./wallester-webhook.ts";
+import { wallesterAmountUnit, wallesterWriteRefusal, type WallesterAmountUnit, type WallesterAmountUnitDenyCode } from "./wallester-amount.ts";
+import { knownPolicy, lowestSent, mergedPolicy, planPush, removesHeldLimit, requestedChannels, requestedLimits, requestedWrites, sentFromLimits, sentPolicy, storedSent, type Channels, type Limits, type PushPlan, type RequestedWrites, type SentPolicy } from "./card-policy.ts";
+import { financeBackoff } from "./http.ts";
 import {
   CardInvalidStateError,
   CardNotFoundError,
   CardNotSubmittedError,
+  CardPolicyPushInFlightError,
+  WallesterAmountUnitError,
   WallesterCredentialsUnavailableError,
   WallesterTenantNotConfiguredError,
   isValidCardTransition,
@@ -74,10 +82,10 @@ export interface WallesterCredentialsProvider {
   getCredentials(tenantId: string): Promise<WallesterCredentials | null>;
 }
 
-export type WallesterGatewayFactory = (credentials: WallesterCredentials) => WallesterGateway;
+export type WallesterGatewayFactory = (credentials: WallesterCredentials, amountUnit: WallesterAmountUnit) => WallesterGateway;
 
-export const defaultWallesterGatewayFactory: WallesterGatewayFactory = (c) =>
-  new WallesterTransport(c.baseUrl, c.apiKey, c.sign, c.accountId);
+export const defaultWallesterGatewayFactory: WallesterGatewayFactory = (c, amountUnit) =>
+  new WallesterTransport(c.baseUrl, c.apiKey, c.sign, c.accountId, amountUnit);
 
 /** Webhook-Basic-credential (kunde-konfigurert hos Wallester) - `null` = webhook ikke konfigurert (fail-closed). */
 export type WallesterWebhookBasicAuthProvider = () => { username: string; password: string } | null;
@@ -117,10 +125,15 @@ function rowToCard(row: Record<string, unknown>): ProviderCard {
   return { ...(row as unknown as ProviderCard), anomaly_flags: (row["anomaly_flags"] as string[] | null) ?? [] };
 }
 
+/** Kolonnene som styrer endringen i luften; de hører ikke til policyen kalleren får se. */
+const INTERNAL_POLICY_COLUMNS = ["inflight_marker", "inflight_expires_at", "inflight_busy", "submitted_policy"] as const;
+
 function rowToPolicy(row: Record<string, unknown>): CardSpendPolicy {
   const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+  const visible: Record<string, unknown> = { ...row };
+  for (const column of INTERNAL_POLICY_COLUMNS) delete visible[column];
   return {
-    ...(row as unknown as CardSpendPolicy),
+    ...(visible as unknown as CardSpendPolicy),
     requested_transaction_limit_ore: num(row["requested_transaction_limit_ore"]),
     requested_daily_limit_ore: num(row["requested_daily_limit_ore"]),
     requested_weekly_limit_ore: num(row["requested_weekly_limit_ore"]),
@@ -132,12 +145,59 @@ function rowToPolicy(row: Record<string, unknown>): CardSpendPolicy {
   };
 }
 
+/** WP-SECFIX34: kortets periodegrenser som rammer i grensenes enhet (per kjøp teller ikke: rammene begrenser). */
+const periodFrames = (day: number | null | undefined, week: number | null | undefined, month: number | null | undefined): ExposureFrames => {
+  const big = (value: number | null | undefined): bigint | null => (value === null || value === undefined ? null : BigInt(value));
+  return exposureFrames({ dayOre: big(day), weekOre: big(week), monthOre: big(month) });
+};
+
+/** Bekrefter ekkoet hver grense som ble sendt? En utelatt grense kreves ikke. */
+const echoesLimits = (sent: WallesterCardLimitsInput, got: WallesterLimitsEcho): boolean =>
+  (["transactionLimitOre", "dailyLimitOre", "weeklyLimitOre", "monthlyLimitOre"] as const).every((key) => sent[key] === null || got[key] === sent[key]);
+
+const NO_INCREASE: ExposureIncrease = { dayMinor: 0n, monthMinor: 0n };
+/** Merket på `limits_requested` fra denne pakken: raden deretter bærer bare bekreftede eller strengere verdier. */
+const POLICY_RULES = "sf34";
+
+/** Rekkefølgen kolonnene skrives i: per kjøp, dag, uke, måned og minibank, nett, kontaktløst. */
+const limitParams = (limits: Limits): Array<number | null> => [limits.transaction, limits.daily, limits.weekly, limits.monthly];
+const channelParams = (channels: Channels): boolean[] => [channels.atm, channels.online, channels.contactless];
+type PolicyValues = { readonly limits: Limits; readonly channels: Channels };
+
+/** En push som er forberedt (committet) og ikke avgjort. */
+interface PendingPush {
+  readonly current: CardSpendPolicy;
+  readonly plan: PushPlan;
+  readonly writes: RequestedWrites;
+  readonly desired: PolicyValues;
+  readonly reservation: Reservation | null;
+  /** Markøren i raden: høyst én push i luften pr kort. Har en nyere push tatt den over, skriver denne ikke policyen. */
+  readonly marker: string;
+}
+
+/** Hvor lenge i-lufta-markøren holder: over den lengste pushen (to PATCH med tre forsøk à 20 s og ventetid), så en død prosess aldri låser kortet. */
+export const CARD_INFLIGHT_LEASE_MS = 180_000;
+/** Hvor lenge en ny endring venter på den forrige før den avslås. */
+export const CARD_INFLIGHT_WAIT_MS = 15_000;
+const CARD_INFLIGHT_POLL_MS = 200;
+
 /** WP-FIN2 (K8): avviksflagget som markerer en kortinnsending med ukjent utfall (se `CardAnomalyType`). */
 const CARD_SUBMIT_UNKNOWN_FLAG = "CARD_SUBMIT_OUTCOME_UNKNOWN";
 
 export interface CardServiceOptions {
   /** Overstyrer hvor lenge en kortreservasjon regnes som pågående (kun tester/drift-tuning) - standard `SUBMIT_INFLIGHT_LEASE_MS`. */
   submitLeaseMs?: number;
+  /** WP-SECFIX34 (D-497): eierens `JARVIS_WALLESTER_AMOUNT_UNIT`, lest ved hvert oppslag (`wallester-amount.ts`). */
+  amountUnit?: () => string | undefined;
+  /** WP-SECFIX34: i-lufta-markørens varighet og ventetiden på forrige push (kun tester/drift-tuning) - standard `CARD_INFLIGHT_LEASE_MS`/`CARD_INFLIGHT_WAIT_MS`. */
+  inflightLeaseMs?: number;
+  inflightWaitMs?: number;
+}
+
+/** Leverandøroppslaget gjort i forkant: `refusal` != null = ingen grense skrives; `open` gir transporten eller kaster oppslagsfeilen ved selve leverandørsteget. */
+interface PreparedGateway {
+  readonly refusal: WallesterAmountUnitDenyCode | null;
+  open(): WallesterGateway;
 }
 
 /**
@@ -151,6 +211,9 @@ function classifyCardSubmitFailure(err: unknown): ProviderFailureClass {
 
 export class CardService {
   private readonly submitLeaseMs: number;
+  private readonly amountUnit: () => string | undefined;
+  private readonly inflightLeaseMs: number;
+  private readonly inflightWaitMs: number;
 
   constructor(
     private readonly pool: pg.Pool,
@@ -161,12 +224,35 @@ export class CardService {
     options: CardServiceOptions = {}
   ) {
     this.submitLeaseMs = options.submitLeaseMs ?? SUBMIT_INFLIGHT_LEASE_MS;
+    this.amountUnit = options.amountUnit ?? (() => undefined);
+    this.inflightLeaseMs = options.inflightLeaseMs ?? CARD_INFLIGHT_LEASE_MS;
+    this.inflightWaitMs = options.inflightWaitMs ?? CARD_INFLIGHT_WAIT_MS;
+  }
+
+  /** Legitimasjonen (miljøet avgjør om grensene kan skrives) hentes utenfor transaksjon. Uten den skrives ingenting uansett: leverandørsteget kaster som før. */
+  private async prepareGateway(tenantId: string): Promise<PreparedGateway> {
+    const configured = this.amountUnit();
+    try {
+      const credentials = await this.credentialsProvider.getCredentials(tenantId);
+      if (!credentials) throw new WallesterCredentialsUnavailableError(tenantId);
+      return {
+        refusal: wallesterWriteRefusal(configured, credentials.environment),
+        open: () => this.gatewayFactory(credentials, wallesterAmountUnit(configured))
+      };
+    } catch (err) {
+      return { refusal: null, open: () => { throw err; } };
+    }
   }
 
   private async gateway(tenantId: string): Promise<WallesterGateway> {
-    const credentials = await this.credentialsProvider.getCredentials(tenantId);
-    if (!credentials) throw new WallesterCredentialsUnavailableError(tenantId);
-    return this.gatewayFactory(credentials);
+    return (await this.prepareGateway(tenantId)).open();
+  }
+
+  /** WP-SECFIX34 (D-497): ingen grense skrives hos Wallester uten en kjent beløpsenhet; kalles før noe lagres eller reserveres. En endring uten beløp (kanaler på et kort uten grenser) går. */
+  private assertAmountsWritable(refusal: WallesterAmountUnitDenyCode | null, limits: WallesterCardLimitsInput): void {
+    if (refusal === null) return;
+    const amounts = [limits.transactionLimitOre, limits.dailyLimitOre, limits.weeklyLimitOre, limits.monthlyLimitOre];
+    if (amounts.some((amount) => amount !== null)) throw new WallesterAmountUnitError(refusal);
   }
 
   /** Håndhevet i DETERMINISTISK kode i samme transaksjon som handlingen (CLAUDE.md regel 2) - aldri kun promptregler. */
@@ -266,28 +352,44 @@ export class CardService {
    * Manuell disposisjon av et flagget kort er IKKE et verktøy (K10, krever step-up = WP-S1): eieren avklarer hos Wallester og retter raden som admin (`FINANCE_D_CHAIN.md` §11).
    */
   async submitCard(tenantId: string, memorySpace: MemorySpace, cardId: string, actorPersonId?: string): Promise<ProviderCard> {
-    const prepared = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      const card = await this.requireCard(client, tenantId, cardId, true);
-      if (card.provider_card_id !== null) return { card, policy: null, submit: false };
-      if (card.state !== "draft") throw new CardInvalidStateError(cardId, card.state, "pending_provider");
-      await this.assertSubmitNotReserved(client, tenantId, card);
-      await this.assertKillSwitchInactive(client, tenantId);
-      const { rows } = await client.query(`SELECT * FROM card_spend_policies WHERE tenant_id = $1 AND card_id = $2`, [tenantId, cardId]);
-      // RESERVER: committes av `withMemoryTransaction` FØR leverandørkallet. Raden er låst, så en samtidig innsending ser markøren først når denne transaksjonen er ferdig.
-      await client.query(
-        `UPDATE provider_cards SET submitted_at = now(), updated_at = now() WHERE tenant_id = $1 AND card_id = $2 AND state = 'draft' AND provider_card_id IS NULL`,
-        [tenantId, cardId]
-      );
-      return { card, policy: rows.length > 0 ? rowToPolicy(rows[0] as Record<string, unknown>) : null, submit: true };
-    });
-    if (!prepared.submit) return prepared.card;
+    const provider = await this.prepareGateway(tenantId);
+    const prepared = await auditingPayoutCap(this.pool, this.capSubject(tenantId, "submit_card", cardId, actorPersonId), () =>
+      withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+        const card = await this.requireCard(client, tenantId, cardId, true);
+        if (card.provider_card_id !== null) return { card, reservation: null };
+        if (card.state !== "draft") throw new CardInvalidStateError(cardId, card.state, "pending_provider");
+        await this.assertSubmitNotReserved(client, tenantId, card);
+        await this.assertKillSwitchInactive(client, tenantId);
+        const { rows } = await client.query(`SELECT * FROM card_spend_policies WHERE tenant_id = $1 AND card_id = $2`, [tenantId, cardId]);
+        const policy = rows.length > 0 ? rowToPolicy(rows[0] as Record<string, unknown>) : null;
+        const sent = this.policyToLimits(policy);
+        this.assertAmountsWritable(provider.refusal, sent);
+        // RESERVER: committes av `withMemoryTransaction` FØR leverandørkallet. Raden er låst, så en samtidig innsending ser markøren først når denne transaksjonen er ferdig.
+        await client.query(
+          `UPDATE provider_cards SET submitted_at = now(), updated_at = now() WHERE tenant_id = $1 AND card_id = $2 AND state = 'draft' AND provider_card_id IS NULL`,
+          [tenantId, cardId]
+        );
+        // WP-SECFIX34 (D-497): det som sendes lagres FØR kallet, så et uavklart utfall ikke etterlater kortet uten grunnlag. Har et tidligere forsøk uavklart utfall, gjelder det laveste av de to.
+        const earlier: unknown = (rows[0] as Record<string, unknown> | undefined)?.["submitted_policy"] ?? null;
+        const basis = lowestSent(sentPolicy(earlier), sentFromLimits(sent));
+        await client.query(`UPDATE card_spend_policies SET submitted_policy = $3::jsonb, updated_at = now() WHERE tenant_id = $1 AND card_id = $2`, [tenantId, cardId, storedSent(basis)]);
+        // Kortets periodegrenser er NY eksponering mot den samlede utbetalingsgrensen. Reservert SIST (grensens lås er alltid den siste), så den holdes før leverandørkallet.
+        const frames = periodFrames(sent.dailyLimitOre, sent.weeklyLimitOre, sent.monthlyLimitOre);
+        if (frames.dayMinor === null || frames.monthMinor === null) throw new FinancePayoutCapError("payout_cap_limit_required", card.currency, "card");
+        const lowest = periodFrames(basis.limits.daily, basis.limits.weekly, basis.limits.monthly);
+        const reservation = await reserveExposure(client, this.capReservation(tenantId, memorySpace, card, "submit_card", actorPersonId), lowest, { dayMinor: frames.dayMinor, monthMinor: frames.monthMinor });
+        return { card, sent, earlier, reservation };
+      }, { isolation: "read committed" })
+    );
+    if (prepared.reservation === null) return prepared.card;
+    const { reservation, sent, earlier } = prepared;
 
-    // Credential-oppslaget (kan være et nettverkskall) skjer UTENFOR transaksjon og FØR noe sendes: feiler det, er ingenting sendt - reservasjonen frigis og feilen kastes som før.
+    // Credential-oppslaget (gjort i forkant, UTENFOR transaksjon) feiler her, FØR noe sendes: reservasjonen frigis og feilen kastes som før.
     let gw: WallesterGateway;
     try {
-      gw = await this.gateway(tenantId);
+      gw = provider.open();
     } catch (err) {
-      await this.settleFailedSubmit(tenantId, memorySpace, cardId, "not_executed", "call").catch(() => undefined);
+      await this.settleFailedSubmit(tenantId, memorySpace, cardId, "not_executed", "call", reservation, earlier).catch(() => undefined);
       throw err;
     }
 
@@ -299,11 +401,11 @@ export class CardService {
         type: prepared.card.card_type,
         currency: prepared.card.currency,
         cardholderName: null,
-        limits: this.policyToLimits(prepared.policy)
+        limits: sent
       });
     } catch (err) {
       const failureClass = classifyCardSubmitFailure(err);
-      await this.settleFailedSubmit(tenantId, memorySpace, cardId, failureClass, "call").catch((cleanupErr) => {
+      await this.settleFailedSubmit(tenantId, memorySpace, cardId, failureClass, "call", reservation, earlier).catch((cleanupErr) => {
         console.error(JSON.stringify({ msg: "card_submit_cleanup_failed", card_id: cardId, error: redactForLog((cleanupErr as Error).message, 120) }));
       });
       if (failureClass === "unknown") throw new ProviderOutcomeUnknownError(cardId, clipRedacted((err instanceof Error ? err.message : String(err)).replace(/^outcome_unknown:/, ""), 110), err);
@@ -322,11 +424,12 @@ export class CardService {
           [tenantId, cardId, providerCard.id, providerCard.accountId, providerCard.status, providerCard.maskedCardNumber, providerCard.tokenizationStatus, nextState]
         );
         await this.logCardEvent(client, tenantId, memorySpace, cardId, "submitted", { provider_card_id: providerCard.id, provider_state: providerCard.status }, actorPersonId);
+        await settleReservation(client, tenantId, reservation, "confirmed");
         return rowToCard(rows[0] as Record<string, unknown>);
       });
     } catch (applyErr) {
       // Leverandøren HAR opprettet kortet (vi har svaret), men lagringen feilet: UKJENT utfall lokalt, aldri en vanlig feil som kan prøves på nytt (ville opprettet et ANDRE kort).
-      await this.settleFailedSubmit(tenantId, memorySpace, cardId, "unknown", "local_write").catch((cleanupErr) => {
+      await this.settleFailedSubmit(tenantId, memorySpace, cardId, "unknown", "local_write", reservation, earlier).catch((cleanupErr) => {
         console.error(JSON.stringify({ msg: "card_submit_cleanup_failed", card_id: cardId, phase: "after_provider_call", error: redactForLog((cleanupErr as Error).message, 120) }));
       });
       throw new ProviderOutcomeUnknownError(cardId, clipRedacted(`provider_call_completed_local_write_failed:${applyErr instanceof Error ? applyErr.message : String(applyErr)}`, 110), applyErr);
@@ -349,19 +452,25 @@ export class CardService {
   }
 
   /**
-   * WP-FIN2 (K8): rydder etter en innsending som ikke ga et kort. `not_executed` = leverandøren har entydig ikke opprettet noe: markøren fjernes og kortet er et rent draft (ingen flagg).
+   * WP-FIN2 (K8): rydder etter en innsending som ikke ga et kort. `not_executed` = leverandøren har entydig ikke opprettet noe: markøren fjernes og kortet er et rent draft (ingen flagg), og
+   * `submitted_policy` settes tilbake til `earlier` (et tidligere uavklart forsøk gjelder fortsatt, ellers ingenting).
    * `unknown` = utfallet er uavklart: markøren BEHOLDES, flagget `CARD_SUBMIT_OUTCOME_UNKNOWN` settes og en `provider_error`-hendelse skrives (kun fase/utfall - aldri leverandørtekst).
    * Egen transaksjon på egen tilkobling; kalleren svelger og logger en sekundærfeil (den opprinnelige feilen skjules aldri).
    */
   private async settleFailedSubmit(
-    tenantId: string, memorySpace: MemorySpace, cardId: string, failureClass: ProviderFailureClass, cause: "call" | "local_write"
+    tenantId: string, memorySpace: MemorySpace, cardId: string, failureClass: ProviderFailureClass, cause: "call" | "local_write", reservation: Reservation, earlier: unknown
   ): Promise<void> {
     await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      // WP-SECFIX34: sikkert ikke utført frigir reservasjonen i utbetalingsgrensen; ukjent utfall beholder den (som for utbetalinger).
+      await settleReservation(client, tenantId, reservation, failureClass === "not_executed" ? "released" : "unknown");
       if (failureClass === "not_executed") {
-        await client.query(
+        const cleared = await client.query(
           `UPDATE provider_cards SET submitted_at = NULL, updated_at = now() WHERE tenant_id = $1 AND card_id = $2 AND state = 'draft' AND provider_card_id IS NULL`,
           [tenantId, cardId]
         );
+        if (cleared.rowCount === 1) {
+          await client.query(`UPDATE card_spend_policies SET submitted_policy = $3::jsonb WHERE tenant_id = $1 AND card_id = $2`, [tenantId, cardId, earlier === null ? null : JSON.stringify(earlier)]);
+        }
         return;
       }
       const flagged = await client.query(
@@ -497,105 +606,416 @@ export class CardService {
    * vellykket før provider bekrefter (§7). Nødbryteren blokkerer
    * grense-ØKNINGER og kanal-REAKTIVERING (spend-muliggjørende);
    * reduksjoner/deaktiveringer er alltid tillatt (§11). En ikke-retrybar
-   * provider-avvisning markerer policyen 'rejected' (ærlig requested-vs-
-   * applied-avvik) - anvendte verdier røres ikke.
+   * provider-avvisning markerer policyen 'rejected' - anvendte verdier røres
+   * ikke. Ønsket policy får et løft først når leverandøren har bekreftet det,
+   * og pushen sender bare det eieren endrer pluss det leverandøren kjennes å
+   * ha (`card-policy.ts`), så et avslått eller uavklart løft aldri sendes på
+   * nytt og en ren innstramming aldri kan nektes av tak eller nødbryter.
+   * Høyst én push i luften pr kort (markør i raden, ingen DB-tilkobling over
+   * kallet): neste endring venter og leser så fersk tilstand. En push setter
+   * 'pending' før kallet, og 'applied' krever at leverandøren har bekreftet.
    */
   async updateSpendPolicy(tenantId: string, memorySpace: MemorySpace, cardId: string, input: UpdateSpendPolicyInput, actorPersonId?: string): Promise<CardSpendPolicy> {
-    const prepared = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+    const provider = await this.prepareGateway(tenantId);
+    const deadline = Date.now() + this.inflightWaitMs;
+    let prepared = await this.preparePush(tenantId, memorySpace, cardId, input, provider, actorPersonId);
+    while (prepared === null) {
+      if (Date.now() >= deadline) throw new CardPolicyPushInFlightError();
+      await financeBackoff(CARD_INFLIGHT_POLL_MS);
+      prepared = await this.preparePush(tenantId, memorySpace, cardId, input, provider, actorPersonId);
+    }
+
+    // Kort som ennå ikke finnes hos provider: ønsket policy sendes med
+    // selve kortopprettelsen (submitCard) - forblir 'pending' her.
+    const providerCardId = prepared.card.provider_card_id;
+    const push = prepared.push;
+    if (providerCardId === null || push === null) {
+      return (await this.getSpendPolicy(tenantId, memorySpace, cardId))!;
+    }
+
+    let gw: WallesterGateway;
+    try {
+      gw = provider.open();
+    } catch (err) {
+      await this.settleFailedPush(tenantId, memorySpace, cardId, push, err, actorPersonId, "not_executed"); // ingenting er sendt
+      throw err;
+    }
+
+    let applied: WallesterCardLimitsApplied;
+    try {
+      applied = await gw.updateCardLimits(providerCardId, push.plan.payload, prepared.card.currency, push.plan.scope);
+    } catch (err) {
+      await this.settleFailedPush(tenantId, memorySpace, cardId, push, err, actorPersonId);
+      throw err;
+    }
+
+    try {
+      return await withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => this.applyPush(client, tenantId, memorySpace, cardId, push, applied, actorPersonId));
+    } catch (err) {
+      // Leverandøren HAR svart, men lagringen feilet: aldri frigitt.
+      if (push.reservation !== null) await this.settleCardReservation(tenantId, memorySpace, cardId, push.reservation, "unknown");
+      await this.releaseInflight(tenantId, memorySpace, cardId, push);
+      throw err;
+    }
+  }
+
+  /**
+   * Forbereder endringen i en kort transaksjon (kort- og policyraden låst): nødbryter, enhet, fjerning og utbetalingsgrense avgjøres, ønsket policy og i-lufta-markøren skrives. `null` = en annen push er i luften.
+   * Ingenting er sendt når den returnerer eller kaster.
+   */
+  private preparePush(
+    tenantId: string, memorySpace: MemorySpace, cardId: string, input: UpdateSpendPolicyInput, provider: PreparedGateway, actorPersonId?: string
+  ): Promise<{ card: ProviderCard; push: PendingPush | null } | null> {
+    return auditingPayoutCap(this.pool, this.capSubject(tenantId, "update_spend_policy", cardId, actorPersonId), () => withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const card = await this.requireCard(client, tenantId, cardId, true);
-      const { rows } = await client.query(`SELECT * FROM card_spend_policies WHERE tenant_id = $1 AND card_id = $2 FOR UPDATE`, [tenantId, cardId]);
+      const { rows } = await client.query(
+        `SELECT *, (inflight_marker IS NOT NULL AND inflight_expires_at > clock_timestamp()) AS inflight_busy FROM card_spend_policies WHERE tenant_id = $1 AND card_id = $2 FOR UPDATE`,
+        [tenantId, cardId]
+      );
       if (rows.length === 0) throw new CardNotFoundError(cardId);
-      const current = rowToPolicy(rows[0] as Record<string, unknown>);
+      const row = rows[0] as Record<string, unknown>;
+      const atProvider = card.provider_card_id !== null;
+      if (atProvider && row["inflight_busy"] === true) return null;
+      const current = rowToPolicy(row);
+      // Lagres før leverandørkallet, så et utkast med uavklart innsending har den også: der brukes den ikke (ingenting finnes hos leverandøren før kortet er knyttet).
+      const sent = atProvider ? sentPolicy(row["submitted_policy"]) : null;
+      // Kort uten lagret sendt policy (fra før kolonnen): den forsiktige regelen om hva raden kan bære.
+      const trusted = !atProvider || (sent === null && (await this.requestedIsTrusted(client, tenantId, card)));
+      // En fjernet grense utelates i PATCH og blir stående hos leverandøren: avslås uttrykkelig (før nødbryteren, så svaret sier hva som er galt).
+      if (atProvider && removesHeldLimit(input, current, sent)) throw new FinancePayoutCapError("payout_cap_limit_removal", card.currency, "card");
+      const plan = planPush(input, knownPolicy(current, trusted, sent));
+      // Alt som kan løsne noe hos leverandøren stoppes av nødbryteren; en ren innstramming går alltid.
+      if (plan.loosening.size > 0) await this.assertKillSwitchInactive(client, tenantId);
+      // Et utkast sendes ikke, og en ren kanal-endring bærer ingen beløp.
+      const sendsAmounts = atProvider && plan.scope !== "security";
+      if (sendsAmounts) this.assertAmountsWritable(provider.refusal, plan.payload);
+      // WP-SECFIX34 (D-497): hva pushen øker, avgjort FØR raden endres.
+      const exposure = sendsAmounts ? await this.planExposure(client, tenantId, card, current, input, plan, trusted, sent) : null;
 
-      const next = {
-        transaction: input.requested_transaction_limit_ore !== undefined ? input.requested_transaction_limit_ore : current.requested_transaction_limit_ore,
-        daily: input.requested_daily_limit_ore !== undefined ? input.requested_daily_limit_ore : current.requested_daily_limit_ore,
-        weekly: input.requested_weekly_limit_ore !== undefined ? input.requested_weekly_limit_ore : current.requested_weekly_limit_ore,
-        monthly: input.requested_monthly_limit_ore !== undefined ? input.requested_monthly_limit_ore : current.requested_monthly_limit_ore,
-        atm: input.requested_atm_enabled !== undefined ? input.requested_atm_enabled : current.requested_atm_enabled,
-        online: input.requested_online_enabled !== undefined ? input.requested_online_enabled : current.requested_online_enabled,
-        contactless: input.requested_contactless_enabled !== undefined ? input.requested_contactless_enabled : current.requested_contactless_enabled
-      };
-
-      // Spend-muliggjørende endring? Sammenlign mot PROVIDER-ANVENDT
-      // sannhet (fall tilbake til requested når ingenting er anvendt ennå).
-      // En hevet/fjernet grense og en gjenåpnet kanal er begge økninger.
-      const increases = (
-        [
-          [next.transaction, current.applied_transaction_limit_ore ?? current.requested_transaction_limit_ore],
-          [next.daily, current.applied_daily_limit_ore ?? current.requested_daily_limit_ore],
-          [next.weekly, current.applied_weekly_limit_ore ?? current.requested_weekly_limit_ore],
-          [next.monthly, current.applied_monthly_limit_ore ?? current.requested_monthly_limit_ore]
-        ] as Array<[number | null, number | null]>
-      ).some(([requested, baseline]) => baseline !== null && (requested === null || requested > baseline));
-      const reactivations =
-        (next.atm && !(current.applied_atm_enabled ?? current.requested_atm_enabled)) ||
-        (next.online && !(current.applied_online_enabled ?? current.requested_online_enabled)) ||
-        (next.contactless && !(current.applied_contactless_enabled ?? current.requested_contactless_enabled));
-      if (increases || reactivations) await this.assertKillSwitchInactive(client, tenantId);
-
+      const desired = mergedPolicy(input, current);
+      const writes = atProvider ? requestedWrites(input, current, plan.loosening) : null;
+      const written = writes?.before ?? desired;
+      const marker = atProvider ? `inflight-${randomUUID()}` : null;
+      const sendsSecurity = atProvider && plan.scope !== "limits";
+      // En push setter 'pending' før kallet; en ren kanal-push rydder aldri 'rejected'. En kanal som sendes PÅ har ikke lenger noe «av»-ekko.
       await client.query(
         `UPDATE card_spend_policies SET
            requested_transaction_limit_ore = $3, requested_daily_limit_ore = $4, requested_weekly_limit_ore = $5, requested_monthly_limit_ore = $6,
            requested_atm_enabled = $7, requested_online_enabled = $8, requested_contactless_enabled = $9,
-           sync_state = 'pending', requested_at = now(), updated_at = now()
+           sync_state = CASE WHEN $10 AND sync_state = 'rejected' THEN sync_state ELSE 'pending' END,
+           inflight_marker = $11::text, inflight_expires_at = CASE WHEN $11::text IS NULL THEN NULL ELSE clock_timestamp() + make_interval(secs => $12) END,
+           applied_atm_enabled = CASE WHEN $13 AND applied_atm_enabled IS FALSE THEN NULL ELSE applied_atm_enabled END,
+           applied_online_enabled = CASE WHEN $14 AND applied_online_enabled IS FALSE THEN NULL ELSE applied_online_enabled END,
+           applied_contactless_enabled = CASE WHEN $15 AND applied_contactless_enabled IS FALSE THEN NULL ELSE applied_contactless_enabled END,
+           requested_at = clock_timestamp(), updated_at = now()
          WHERE tenant_id = $1 AND card_id = $2`,
-        [tenantId, cardId, next.transaction, next.daily, next.weekly, next.monthly, next.atm, next.online, next.contactless]
+        [
+          tenantId, cardId, ...limitParams(written.limits), ...channelParams(written.channels), atProvider && plan.scope === "security", marker, this.inflightLeaseMs / 1000,
+          sendsSecurity && plan.payload.atmEnabled, sendsSecurity && plan.payload.onlineEnabled, sendsSecurity && plan.payload.contactlessEnabled
+        ]
       );
-      await this.logCardEvent(client, tenantId, memorySpace, cardId, "limits_requested", { requested: next }, actorPersonId);
-      return { card, limits: { transactionLimitOre: next.transaction, dailyLimitOre: next.daily, weeklyLimitOre: next.weekly, monthlyLimitOre: next.monthly, atmEnabled: next.atm, onlineEnabled: next.online, contactlessEnabled: next.contactless } satisfies WallesterCardLimitsInput };
+      await this.logCardEvent(client, tenantId, memorySpace, cardId, "limits_requested", { requested: { ...desired.limits, ...desired.channels }, rules: POLICY_RULES }, actorPersonId);
+      // Reservert SIST (grensens lås er alltid den siste), så økningen holdes før leverandørkallet.
+      const reservation = exposure === null ? null : await reserveExposure(client, this.capReservation(tenantId, memorySpace, card, "update_spend_policy", actorPersonId), exposure.after, exposure.increase);
+      const push: PendingPush | null = writes === null || marker === null ? null : { current, plan, writes, desired, reservation, marker };
+      return { card, push };
+    }, { isolation: "read committed" }));
+  }
+
+  /** Slipper markøren hvis den fortsatt er vår; `false` = den løp ut og en nyere push har overtatt den. */
+  private async takeInflightMarker(client: pg.PoolClient, tenantId: string, cardId: string, push: PendingPush): Promise<boolean> {
+    const { rowCount } = await client.query(
+      `UPDATE card_spend_policies SET inflight_marker = NULL, inflight_expires_at = NULL, updated_at = now() WHERE tenant_id = $1 AND card_id = $2 AND inflight_marker = $3`,
+      [tenantId, cardId, push.marker]
+    );
+    return rowCount === 1;
+  }
+
+  /** Frigjør markøren når utfallet ikke lot seg skrive (raden står da 'pending' fra før kallet). En sekundærfeil logges; markøren utløper uansett. */
+  private async releaseInflight(tenantId: string, memorySpace: MemorySpace, cardId: string, push: PendingPush): Promise<void> {
+    await withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => this.takeInflightMarker(client, tenantId, cardId, push)).catch((err) => {
+      console.error(JSON.stringify({ msg: "card_spend_policy_inflight_release_failed", card_id: cardId, error: redactForLog((err as Error).message, 120) }));
     });
+  }
 
-    // Kort som ennå ikke finnes hos provider: ønsket policy sendes med
-    // selve kortopprettelsen (submitCard) - forblir 'pending' her.
-    if (prepared.card.provider_card_id === null) {
-      return (await this.getSpendPolicy(tenantId, memorySpace, cardId))!;
+  /** Leverandøren har svart: ekkoet blir anvendt policy, og et bekreftet løft blir ønsket. */
+  private async applyPush(
+    client: pg.PoolClient, tenantId: string, memorySpace: MemorySpace, cardId: string, push: PendingPush, applied: WallesterCardLimitsApplied, actorPersonId?: string
+  ): Promise<CardSpendPolicy> {
+    const { plan, current, reservation } = push;
+    const sendsLimits = plan.scope !== "security";
+    const sendsSecurity = plan.scope !== "limits";
+    await this.requireCard(client, tenantId, cardId, true); // samme låserekkefølge som forberedelsen: kort, så policy
+    const owner = await this.takeInflightMarker(client, tenantId, cardId, push);
+    const limitsEchoed = applied.confirmed || (sendsLimits && echoesLimits(plan.payload, applied));
+    // Reservasjonen gjelder grensene: uten ekko på dem er utfallet uavklart og den teller videre. Manglende kanal-ekko gjør ikke grensene uavklarte.
+    if (reservation !== null) await settleReservation(client, tenantId, reservation, owner && limitsEchoed ? "confirmed" : "unknown");
+    if (!owner) {
+      // Markøren løp ut og en nyere push har overtatt: dette kallet kan ha nådd leverandøren etter den nyere, så policyen skrives ikke - den er bare uavklart.
+      const stale = await client.query(
+        `UPDATE card_spend_policies SET sync_state = CASE WHEN sync_state = 'rejected' THEN sync_state ELSE 'pending' END, updated_at = now() WHERE tenant_id = $1 AND card_id = $2 RETURNING *`,
+        [tenantId, cardId]
+      );
+      await this.logCardEvent(client, tenantId, memorySpace, cardId, "limits_applied", { applied, stale: true }, actorPersonId);
+      return rowToPolicy(stale.rows[0] as Record<string, unknown>);
     }
+    const channelsEchoed = applied.confirmed || (sendsSecurity && applied.atmEnabled === plan.payload.atmEnabled && applied.onlineEnabled === plan.payload.onlineEnabled
+      && applied.contactlessEnabled === plan.payload.contactlessEnabled);
+    await this.writeLoosened(client, tenantId, cardId, push, limitsEchoed, channelsEchoed);
+    // Uten ekko (null) beholdes forrige verdi: verken en grense eller en kanal diktes opp.
+    const channelEcho = (value: boolean | null): boolean | null => (sendsSecurity ? value : null);
+    await client.query(
+      `UPDATE card_spend_policies SET
+         applied_transaction_limit_ore = COALESCE($3::bigint, applied_transaction_limit_ore), applied_daily_limit_ore = COALESCE($4::bigint, applied_daily_limit_ore),
+         applied_weekly_limit_ore = COALESCE($5::bigint, applied_weekly_limit_ore), applied_monthly_limit_ore = COALESCE($6::bigint, applied_monthly_limit_ore),
+         applied_atm_enabled = COALESCE($7::boolean, applied_atm_enabled), applied_online_enabled = COALESCE($8::boolean, applied_online_enabled),
+         applied_contactless_enabled = COALESCE($9::boolean, applied_contactless_enabled), applied_at = now(), updated_at = now()
+       WHERE tenant_id = $1 AND card_id = $2`,
+      [
+        tenantId, cardId, applied.transactionLimitOre, applied.dailyLimitOre, applied.weeklyLimitOre, applied.monthlyLimitOre,
+        channelEcho(applied.atmEnabled), channelEcho(applied.onlineEnabled), channelEcho(applied.contactlessEnabled)
+      ]
+    );
+    // 'applied' bare når leverandøren har bekreftet og raden viser det ønskede; en ren kanal-push gjenoppretter bare 'applied' den selv satte til 'pending'.
+    const { rows } = await client.query(
+      `UPDATE card_spend_policies SET sync_state = CASE
+           WHEN sync_state = 'rejected' THEN sync_state
+           WHEN $3 AND requested_transaction_limit_ore IS NOT DISTINCT FROM applied_transaction_limit_ore AND requested_daily_limit_ore IS NOT DISTINCT FROM applied_daily_limit_ore
+             AND requested_weekly_limit_ore IS NOT DISTINCT FROM applied_weekly_limit_ore AND requested_monthly_limit_ore IS NOT DISTINCT FROM applied_monthly_limit_ore
+             AND requested_atm_enabled IS NOT DISTINCT FROM applied_atm_enabled AND requested_online_enabled IS NOT DISTINCT FROM applied_online_enabled
+             AND requested_contactless_enabled IS NOT DISTINCT FROM applied_contactless_enabled THEN 'applied'
+           ELSE 'pending' END
+       WHERE tenant_id = $1 AND card_id = $2 RETURNING *`,
+      [tenantId, cardId, applied.confirmed && (sendsLimits || current.sync_state === "applied")]
+    );
+    await this.logCardEvent(client, tenantId, memorySpace, cardId, "limits_applied", { applied }, actorPersonId);
+    // UA-6 closeout (D-115): en vellykket anvendelse superseder en TIDLIGERE avvisning - selv-korrigerende, samme prinsipp som resten av avviksdeteksjonen.
+    // En ren kanal-endring retter verken en avvist grenseendring eller et grenseutfall som fortsatt er uavklart (siste ikke-frigitte reservasjon er ikke bekreftet).
+    if (applied.confirmed && (sendsLimits || current.sync_state !== "rejected")) {
+      await client.query(
+        `UPDATE provider_cards SET anomaly_flags = anomaly_flags - 'CARD_SPEND_POLICY_REJECTED', updated_at = now()
+         WHERE tenant_id = $1 AND card_id = $2 AND anomaly_flags @> '["CARD_SPEND_POLICY_REJECTED"]'::jsonb
+           AND ($3 OR COALESCE((SELECT r.state FROM finance_payout_cap_reservations r WHERE r.tenant_id = $1 AND r.subject_kind = 'card' AND r.subject_id = $2 AND r.state <> 'released'
+                                ORDER BY r.seq DESC LIMIT 1), 'confirmed') = 'confirmed')`,
+        [tenantId, cardId, sendsLimits]
+      );
+    }
+    return rowToPolicy(rows[0] as Record<string, unknown>);
+  }
 
-    const gw = await this.gateway(tenantId);
-    try {
-      const applied = await gw.updateCardLimits(prepared.card.provider_card_id, prepared.limits);
-      return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-        const { rows } = await client.query(
-          `UPDATE card_spend_policies SET
-             applied_transaction_limit_ore = $3, applied_daily_limit_ore = $4, applied_weekly_limit_ore = $5, applied_monthly_limit_ore = $6,
-             applied_atm_enabled = $7, applied_online_enabled = $8, applied_contactless_enabled = $9,
-             sync_state = 'applied', applied_at = now(), updated_at = now()
-           WHERE tenant_id = $1 AND card_id = $2 RETURNING *`,
-          [tenantId, cardId, applied.transactionLimitOre, applied.dailyLimitOre, applied.weeklyLimitOre, applied.monthlyLimitOre, applied.atmEnabled, applied.onlineEnabled, applied.contactlessEnabled]
-        );
-        await this.logCardEvent(client, tenantId, memorySpace, cardId, "limits_applied", { applied }, actorPersonId);
-        // UA-6 closeout (D-115): en vellykket anvendelse superseder en
-        // TIDLIGERE avvisning - selv-korrigerende, samme prinsipp som
-        // resten av avviksdeteksjonen (ALDRI en stale flagg-rest).
+  /** Skriver løsningene leverandøren har bekreftet (grensene og/eller kanalene) i ønsket policy. Kalles bare mens markøren er vår, så ingen nyere endring kan stå imellom. */
+  private async writeLoosened(client: pg.PoolClient, tenantId: string, cardId: string, push: PendingPush, withLimits: boolean, withChannels: boolean): Promise<void> {
+    const { writes, desired } = push;
+    const on = (key: keyof Limits): boolean => withLimits && writes.loosened.has(key);
+    const channel = (key: keyof Channels): boolean => withChannels && writes.loosened.has(key);
+    if (writes.loosened.size === 0) return;
+    await client.query(
+      `UPDATE card_spend_policies SET
+         requested_transaction_limit_ore = CASE WHEN $3 THEN $4::bigint ELSE requested_transaction_limit_ore END,
+         requested_daily_limit_ore = CASE WHEN $5 THEN $6::bigint ELSE requested_daily_limit_ore END,
+         requested_weekly_limit_ore = CASE WHEN $7 THEN $8::bigint ELSE requested_weekly_limit_ore END,
+         requested_monthly_limit_ore = CASE WHEN $9 THEN $10::bigint ELSE requested_monthly_limit_ore END,
+         requested_atm_enabled = requested_atm_enabled OR $11, requested_online_enabled = requested_online_enabled OR $12,
+         requested_contactless_enabled = requested_contactless_enabled OR $13, updated_at = now()
+       WHERE tenant_id = $1 AND card_id = $2`,
+      [
+        tenantId, cardId, on("transaction"), desired.limits.transaction, on("daily"), desired.limits.daily, on("weekly"), desired.limits.weekly, on("monthly"), desired.limits.monthly,
+        channel("atm"), channel("online"), channel("contactless")
+      ]
+    );
+  }
+
+  /** Setter det som ble skrevet før kallet tilbake til det som sto, felt for felt, så lenge ingen har endret feltet siden. */
+  private async restoreRequested(client: pg.PoolClient, tenantId: string, cardId: string, written: PolicyValues, previous: PolicyValues, syncState: string | null): Promise<void> {
+    await client.query(
+      `UPDATE card_spend_policies SET
+         requested_transaction_limit_ore = CASE WHEN requested_transaction_limit_ore IS NOT DISTINCT FROM $3::bigint THEN $10::bigint ELSE requested_transaction_limit_ore END,
+         requested_daily_limit_ore = CASE WHEN requested_daily_limit_ore IS NOT DISTINCT FROM $4::bigint THEN $11::bigint ELSE requested_daily_limit_ore END,
+         requested_weekly_limit_ore = CASE WHEN requested_weekly_limit_ore IS NOT DISTINCT FROM $5::bigint THEN $12::bigint ELSE requested_weekly_limit_ore END,
+         requested_monthly_limit_ore = CASE WHEN requested_monthly_limit_ore IS NOT DISTINCT FROM $6::bigint THEN $13::bigint ELSE requested_monthly_limit_ore END,
+         requested_atm_enabled = CASE WHEN requested_atm_enabled = $7 THEN $14 ELSE requested_atm_enabled END,
+         requested_online_enabled = CASE WHEN requested_online_enabled = $8 THEN $15 ELSE requested_online_enabled END,
+         requested_contactless_enabled = CASE WHEN requested_contactless_enabled = $9 THEN $16 ELSE requested_contactless_enabled END,
+         sync_state = CASE WHEN sync_state = 'pending' THEN COALESCE($17, sync_state) ELSE sync_state END, updated_at = now()
+       WHERE tenant_id = $1 AND card_id = $2`,
+      [tenantId, cardId, ...limitParams(written.limits), ...channelParams(written.channels), ...limitParams(previous.limits), ...channelParams(previous.channels), syncState]
+    );
+  }
+
+  /** Ukjent utfall: ønsket holder den strengeste av det som står og det som ble skrevet før kallet, og raden er uavklart. */
+  private async keepStrictest(client: pg.PoolClient, tenantId: string, cardId: string, push: PendingPush): Promise<void> {
+    const { limits, channels } = push.writes.tightened;
+    await client.query(
+      `UPDATE card_spend_policies SET
+         requested_transaction_limit_ore = LEAST(requested_transaction_limit_ore, $3::bigint), requested_daily_limit_ore = LEAST(requested_daily_limit_ore, $4::bigint),
+         requested_weekly_limit_ore = LEAST(requested_weekly_limit_ore, $5::bigint), requested_monthly_limit_ore = LEAST(requested_monthly_limit_ore, $6::bigint),
+         requested_atm_enabled = requested_atm_enabled AND $7, requested_online_enabled = requested_online_enabled AND $8,
+         requested_contactless_enabled = requested_contactless_enabled AND $9, sync_state = CASE WHEN sync_state = 'rejected' THEN sync_state ELSE 'pending' END, updated_at = now()
+       WHERE tenant_id = $1 AND card_id = $2`,
+      [tenantId, cardId, ...limitParams(limits), ...channelParams(channels)]
+    );
+  }
+
+  /** Grense-ekkoet fra en delvis utført push; et manglende felt beholder forrige verdi. */
+  private async writeLimitsEcho(client: pg.PoolClient, tenantId: string, cardId: string, echo: WallesterLimitsEcho): Promise<void> {
+    await client.query(
+      `UPDATE card_spend_policies SET
+         applied_transaction_limit_ore = COALESCE($3::bigint, applied_transaction_limit_ore), applied_daily_limit_ore = COALESCE($4::bigint, applied_daily_limit_ore),
+         applied_weekly_limit_ore = COALESCE($5::bigint, applied_weekly_limit_ore), applied_monthly_limit_ore = COALESCE($6::bigint, applied_monthly_limit_ore),
+         applied_at = now(), updated_at = now()
+       WHERE tenant_id = $1 AND card_id = $2`,
+      [tenantId, cardId, echo.transactionLimitOre, echo.dailyLimitOre, echo.weeklyLimitOre, echo.monthlyLimitOre]
+    );
+  }
+
+  /** Sikkerhetsdelen ble ikke utført: det «av»-ekkoet som ble fjernet før kallet, gjelder fortsatt. */
+  private async restoreChannelEcho(client: pg.PoolClient, tenantId: string, cardId: string, previous: CardSpendPolicy): Promise<void> {
+    await client.query(
+      `UPDATE card_spend_policies SET applied_atm_enabled = COALESCE(applied_atm_enabled, $3::boolean), applied_online_enabled = COALESCE(applied_online_enabled, $4::boolean),
+         applied_contactless_enabled = COALESCE(applied_contactless_enabled, $5::boolean), updated_at = now()
+       WHERE tenant_id = $1 AND card_id = $2`,
+      [tenantId, cardId, previous.applied_atm_enabled, previous.applied_online_enabled, previous.applied_contactless_enabled]
+    );
+  }
+
+  /**
+   * Pushen feilet. Reservasjonen frigis bare ved et sikkert avslag der INGENTING ble utført. Delvis utført (grensene satt, kanalene feilet): grense-ekkoet lagres som anvendt, bekrefter det alle sendte grenser er
+   * reservasjonen bekreftet, og raden står ventende (aldri «rejected»). Ønsket policy: et sikkert avslag setter den og statusen tilbake, et ukjent utfall beholder den strengeste verdien, og bare grenser leverandøren
+   * har satt blir stående som løftet. «rejected» kun ved sikkert avslag av grensene. En sekundærfeil logges og skjuler aldri den opprinnelige.
+   */
+  private async settleFailedPush(
+    tenantId: string, memorySpace: MemorySpace, cardId: string, push: PendingPush, err: unknown, actorPersonId?: string, outcome: ProviderFailureClass = classifyProviderFailure(err)
+  ): Promise<void> {
+    const notExecuted = outcome === "not_executed";
+    const limitsApplied = (err as { limitsApplied?: unknown }).limitsApplied === true;
+    const echo = limitsApplied ? ((err as { limitsEcho?: WallesterLimitsEcho }).limitsEcho ?? null) : null;
+    const { scope } = push.plan;
+    const sendsLimits = scope !== "security";
+    // Kan sikkerhetsdelen ha blitt utført? Ved «alle» kommer den etter grensene.
+    const securityMayHaveRun = scope !== "limits" && !notExecuted && (scope === "security" || limitsApplied);
+    if (push.reservation !== null) await this.settleCardReservation(tenantId, memorySpace, cardId, push.reservation, notExecuted && !limitsApplied ? "released" : "unknown");
+    const previous: PolicyValues = { limits: requestedLimits(push.current), channels: requestedChannels(push.current) };
+    await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      await this.requireCard(client, tenantId, cardId, true);
+      if (!(await this.takeInflightMarker(client, tenantId, cardId, push))) {
+        // En nyere push har overtatt: bare usikkerheten føres (det strengeste, uavklart).
+        if (!notExecuted || limitsApplied) await this.keepStrictest(client, tenantId, cardId, push);
+        return;
+      }
+      if (limitsApplied) {
+        await this.writeLoosened(client, tenantId, cardId, push, true, false);
+        if (notExecuted) await this.restoreRequested(client, tenantId, cardId, { limits: previous.limits, channels: push.writes.before.channels }, previous, null);
+        if (echo !== null) await this.writeLimitsEcho(client, tenantId, cardId, echo);
+        if (push.reservation !== null && echo !== null && echoesLimits(push.plan.payload, echo)) await settleReservation(client, tenantId, push.reservation, "confirmed");
+        await this.logCardEvent(client, tenantId, memorySpace, cardId, "limits_applied", { applied: echo, partial: true }, actorPersonId);
+      } else if (notExecuted) {
+        await this.restoreRequested(client, tenantId, cardId, push.writes.before, previous, push.current.sync_state);
+      } else {
+        await this.keepStrictest(client, tenantId, cardId, push);
+      }
+      if (!securityMayHaveRun) await this.restoreChannelEcho(client, tenantId, cardId, push.current);
+      if (err instanceof WallesterApiError && !err.retryable && notExecuted) {
+        if (sendsLimits && !limitsApplied) await client.query(`UPDATE card_spend_policies SET sync_state = 'rejected', updated_at = now() WHERE tenant_id = $1 AND card_id = $2`, [tenantId, cardId]);
+        await this.logCardEvent(client, tenantId, memorySpace, cardId, "limits_rejected", { error: clipRedacted(err.message, 200) }, actorPersonId);
+        // UA-6 closeout (D-115): en avvist grenseendring ble tidligere
+        // KUN logget til card_events - card_anomaly_attention-open-loop-
+        // regelen leser `provider_cards.anomaly_flags` (ren SQL, ALDRI
+        // AI-inferert - Q-26-grensen), IKKE card_events, så avvisningen
+        // var usynlig for den automatiserte daglige sveipen. SAMME jsonb-
+        // append-mønster som CARD_PROVIDER_OBJECT_TENANT_CONFLICT over -
+        // guard mot duplikat-append ved gjentatt avvisning.
         await client.query(
-          `UPDATE provider_cards SET anomaly_flags = anomaly_flags - 'CARD_SPEND_POLICY_REJECTED', updated_at = now()
-           WHERE tenant_id = $1 AND card_id = $2 AND anomaly_flags @> '["CARD_SPEND_POLICY_REJECTED"]'::jsonb`,
+          `UPDATE provider_cards SET anomaly_flags = anomaly_flags || '["CARD_SPEND_POLICY_REJECTED"]'::jsonb, updated_at = now()
+           WHERE tenant_id = $1 AND card_id = $2 AND NOT (anomaly_flags @> '["CARD_SPEND_POLICY_REJECTED"]'::jsonb)`,
           [tenantId, cardId]
         );
-        return rowToPolicy(rows[0] as Record<string, unknown>);
-      });
-    } catch (err) {
-      if (err instanceof WallesterApiError && !err.retryable) {
-        await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-          await client.query(`UPDATE card_spend_policies SET sync_state = 'rejected', updated_at = now() WHERE tenant_id = $1 AND card_id = $2`, [tenantId, cardId]);
-          await this.logCardEvent(client, tenantId, memorySpace, cardId, "limits_rejected", { error: clipRedacted(err.message, 200) }, actorPersonId);
-          // UA-6 closeout (D-115): en avvist grenseendring ble tidligere
-          // KUN logget til card_events - card_anomaly_attention-open-loop-
-          // regelen leser `provider_cards.anomaly_flags` (ren SQL, ALDRI
-          // AI-inferert - Q-26-grensen), IKKE card_events, så avvisningen
-          // var usynlig for den automatiserte daglige sveipen. SAMME jsonb-
-          // append-mønster som CARD_PROVIDER_OBJECT_TENANT_CONFLICT over -
-          // guard mot duplikat-append ved gjentatt avvisning.
-          await client.query(
-            `UPDATE provider_cards SET anomaly_flags = anomaly_flags || '["CARD_SPEND_POLICY_REJECTED"]'::jsonb, updated_at = now()
-             WHERE tenant_id = $1 AND card_id = $2 AND NOT (anomaly_flags @> '["CARD_SPEND_POLICY_REJECTED"]'::jsonb)`,
-            [tenantId, cardId]
-          );
-        });
       }
-      throw err;
+    }).catch(async (secondary) => {
+      console.error(JSON.stringify({ msg: "card_spend_policy_settle_failed", card_id: cardId, error: redactForLog((secondary as Error).message, 120) }));
+      await this.releaseInflight(tenantId, memorySpace, cardId, push);
+    });
+  }
+
+  // === WP-SECFIX34: kortgrensenes del av den samlede utbetalingsgrensen ===================
+
+  private capSubject(tenantId: string, action: string, cardId: string, actorPersonId?: string): PayoutCapSubject {
+    return { tenantId, toolId: "finance_wallester", action, subjectKind: "card", subjectId: cardId, ...(actorPersonId !== undefined ? { actorPersonId } : {}) };
+  }
+
+  private capReservation(tenantId: string, memorySpaceId: MemorySpace, card: ProviderCard, action: string, actorPersonId?: string): ReservationSubject {
+    return {
+      tenantId, memorySpaceId, subjectKind: "card", subjectId: card.card_id, toolId: "finance_wallester", action, currency: card.currency,
+      ...(actorPersonId !== undefined ? { actorPersonId } : {})
+    };
+  }
+
+  /** Skriver utfallet i egen transaksjon. En sekundærfeil logges og skjuler aldri den opprinnelige (reservasjonen blir da stående og teller). */
+  private async settleCardReservation(tenantId: string, memorySpace: MemorySpace, cardId: string, reservation: Reservation, outcome: ReservationOutcome): Promise<void> {
+    await withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => settleReservation(client, tenantId, reservation, outcome)).catch((err) => {
+      console.error(JSON.stringify({ msg: "card_spend_reservation_settle_failed", card_id: cardId, outcome, error: redactForLog((err as Error).message, 120) }));
+    });
+  }
+
+  /**
+   * Hva en push med grenser øker (ny ramme minus det kortet kan ha nå), og avslag der det ikke finnes noe å veie: et kort uten dag-, uke- eller månedsgrense kan ikke få løsere grenser (å fjerne en grense er
+   * avslått før dette, `removesHeldLimit`). En ren innstramming øker ingenting og avslås aldri. Et utelatt felt står urørt hos leverandøren, så bare en endret periodegrense kan øke rammene.
+   */
+  private async planExposure(
+    client: pg.PoolClient, tenantId: string, card: ProviderCard, current: CardSpendPolicy, input: UpdateSpendPolicyInput, plan: PushPlan, trusted: boolean, submitted: SentPolicy | null
+  ): Promise<{ after: ExposureFrames; increase: ExposureIncrease } | null> {
+    const sent = periodFrames(plan.payload.dailyLimitOre, plan.payload.weeklyLimitOre, plan.payload.monthlyLimitOre);
+    // En periodegrense settes uten at Jarvis vet hva leverandøren har: hele den nye rammen teller.
+    const baseline = plan.setsUnknownPeriod ? null : await this.cardBaseline(client, tenantId, card, current, trusted, submitted);
+    // Rammene raden sier at kortet har: det som sendes når en periodegrense sendes, ellers det kortet alt har. Ukjent: ingen rad (en «ubegrenset» rad ville senket senere tellinger).
+    const after = plan.touchesPeriod && sent.dayMinor !== null ? sent : baseline;
+    const held = (increase: ExposureIncrease): { after: ExposureFrames; increase: ExposureIncrease } | null => (after === null ? null : { after, increase });
+    if (plan.loosening.size === 0) return held(NO_INCREASE);
+    const desired = mergedPolicy(input, current).limits;
+    if (periodFrames(desired.daily, desired.weekly, desired.monthly).dayMinor === null) {
+      const wasUnlimited = baseline !== null && baseline.dayMinor === null && baseline.monthMinor === null;
+      const oldPerTransaction = current.applied_transaction_limit_ore ?? current.requested_transaction_limit_ore;
+      const loosens = oldPerTransaction !== null && (desired.transaction === null || desired.transaction > oldPerTransaction);
+      if (!wasUnlimited || loosens) throw new FinancePayoutCapError("payout_cap_limit_required", card.currency, "card");
     }
+    const increase = plan.touchesPeriod ? exposureIncrease(baseline, sent) : NO_INCREASE;
+    if (increase === null) throw new FinancePayoutCapError("payout_cap_limit_required", card.currency, "card");
+    return held(increase);
+  }
+
+  /**
+   * Det LAVESTE kortet kan ha hos leverandøren, så langt Jarvis vet (`null` = ukjent: hele den nye grensen teller). Bekreftede reservasjonsrader sier hva Jarvis har satt, leverandør-ekkoet (`applied_*`) hva
+   * den har bekreftet. Uten bekreftet rad (et manuelt tilknyttet kort etter en uavklart innsending): ekkoet, ellers det innsendingen sendte (`submitted`). Et kort fra før reservasjonene fantes: ekkoet, ellers
+   * ønsket policy når raden bare kan bære bekreftede verdier. Uavklarte reservasjoner kan bare senke grunnlaget, aldri lage det. En grense Jarvis aldri har satt er «ikke satt» (ubegrenset), ikke null kroner.
+   * Endringer gjort utenfor Jarvis er usynlige.
+   */
+  private async cardBaseline(client: pg.PoolClient, tenantId: string, card: ProviderCard, current: CardSpendPolicy, trusted: boolean, submitted: SentPolicy | null): Promise<ExposureFrames | null> {
+    const history = await readFrameHistory(client, tenantId, "card", card.card_id);
+    const echoed = periodFrames(current.applied_daily_limit_ore, current.applied_weekly_limit_ore, current.applied_monthly_limit_ore);
+    if (history.hasConfirmed && history.frames !== null) return minFrames(history.frames, echoed);
+
+    const requested = periodFrames(current.requested_daily_limit_ore, current.requested_weekly_limit_ore, current.requested_monthly_limit_ore);
+    const fromSubmit = submitted === null ? null : periodFrames(submitted.limits.daily, submitted.limits.weekly, submitted.limits.monthly);
+    const legacy = echoed.dayMinor !== null ? minFrames(echoed, requested) : (fromSubmit ?? (trusted ? requested : null));
+    if (history.frames === null) return legacy;
+    return legacy === null ? null : minFrames(legacy, history.frames);
+  }
+
+  /**
+   * For kort UTEN lagret sendt policy (fra før pakken): `requested_*` bærer bare bekreftede eller strengere verdier når Jarvis selv fikk leverandørens svar på innsendingen (hendelsen `submitted`; et manuelt
+   * tilknyttet kort har ingen) og ingen endring fra før pakken ligger etter. `submitted_at` overskrives når leverandøren svarer, så en endring fra før pakken regnes også når den ligger inntil én
+   * innsendings-lease FØR det tidspunktet (den kan være gjort under innsendingen og aldri sendt).
+   */
+  private async requestedIsTrusted(client: pg.PoolClient, tenantId: string, card: ProviderCard): Promise<boolean> {
+    if (card.submitted_at === null) return false;
+    const { rows } = await client.query(
+      `SELECT 1 FROM provider_cards c
+        WHERE c.tenant_id = $1 AND c.card_id = $2
+          AND EXISTS (SELECT 1 FROM card_events s WHERE s.tenant_id = c.tenant_id AND s.card_id = c.card_id AND s.event_type = 'submitted')
+          AND NOT EXISTS (SELECT 1 FROM card_events e WHERE e.tenant_id = c.tenant_id AND e.card_id = c.card_id AND e.event_type = 'limits_requested'
+                            AND e.detail->>'rules' IS NULL AND e.created_at >= c.submitted_at - make_interval(secs => $3))`,
+      [tenantId, card.card_id, SUBMIT_INFLIGHT_LEASE_MS / 1000]
+    );
+    return rows.length === 1;
   }
 
   // === Passiv tilstandssynk (byggeordrens §6/§19) =========================
@@ -896,7 +1316,7 @@ export class CardService {
         `SELECT ct.card_transaction_id, ct.card_id, ct.transaction_type, ct.amount_ore, ct.currency, ct.channel, ct.merchant_name,
                 ct.transaction_at, ct.reconciliation_state, ct.anomaly_flags, ct.created_at,
                 pc.currency AS card_currency, pc.state AS card_state, pc.frozen_at, pc.closed_at, pc.commitment_id AS card_commitment_id,
-                pol.applied_transaction_limit_ore, pol.applied_atm_enabled, pol.applied_online_enabled
+                pol.applied_transaction_limit_ore, pol.applied_atm_enabled, pol.applied_online_enabled, pol.requested_atm_enabled, pol.requested_online_enabled
          FROM card_transactions ct
          JOIN provider_cards pc ON pc.card_id = ct.card_id AND pc.tenant_id = ct.tenant_id
          LEFT JOIN card_spend_policies pol ON pol.card_id = ct.card_id AND pol.tenant_id = ct.tenant_id
@@ -908,7 +1328,7 @@ export class CardService {
         channel: string; merchant_name: string | null; transaction_at: string | null; reconciliation_state: string;
         anomaly_flags: string[]; created_at: string; card_currency: string; card_state: string; frozen_at: string | null;
         closed_at: string | null; card_commitment_id: string | null; applied_transaction_limit_ore: string | null;
-        applied_atm_enabled: boolean | null; applied_online_enabled: boolean | null;
+        applied_atm_enabled: boolean | null; applied_online_enabled: boolean | null; requested_atm_enabled: boolean | null; requested_online_enabled: boolean | null;
       };
       const txRows = rows as TxRow[];
 
@@ -930,8 +1350,9 @@ export class CardService {
         if (tx.currency !== tx.card_currency) computed.add("CARD_CURRENCY_MISMATCH");
         if (tx.applied_transaction_limit_ore !== null && amount > Number(tx.applied_transaction_limit_ore)) computed.add("CARD_AMOUNT_LIMIT_BREACH");
         if ((dupKeys.get(`${tx.card_id}:${tx.amount_ore}:${tx.merchant_name ?? ""}:${tx.transaction_at ?? ""}`) ?? 0) > 1) computed.add("CARD_DUPLICATE_TRANSACTION");
-        if (tx.channel === "atm" && tx.applied_atm_enabled === false) computed.add("UNEXPECTED_CASH_WITHDRAWAL");
-        if (tx.channel === "online" && tx.applied_online_enabled === false) computed.add("UNEXPECTED_ONLINE_PURCHASE");
+        // En sperring som er ønsket men ikke bekreftet (tomt eller manglende ekko) skal fortsatt flagges.
+        if (tx.channel === "atm" && (tx.applied_atm_enabled === false || tx.requested_atm_enabled === false)) computed.add("UNEXPECTED_CASH_WITHDRAWAL");
+        if (tx.channel === "online" && (tx.applied_online_enabled === false || tx.requested_online_enabled === false)) computed.add("UNEXPECTED_ONLINE_PURCHASE");
         const txAt = tx.transaction_at ? Date.parse(tx.transaction_at) : null;
         if (txAt !== null && tx.card_state === "frozen" && tx.frozen_at && txAt > Date.parse(tx.frozen_at)) computed.add("CARD_SPEND_AFTER_FREEZE");
         if (txAt !== null && tx.closed_at && txAt > Date.parse(tx.closed_at)) computed.add("CARD_SPEND_AFTER_CLOSE");
@@ -992,13 +1413,19 @@ export class CardService {
     await assertOrgDirectWrite(tenantId, "wallester_webhook"); // WP-MC9 del d: org uten skrivetilgang behandles ikke (kaster; ruten svarer 503 så leverandøren prøver igjen).
     const memorySpace: MemorySpace = "business";
 
+    const amountUnit = wallesterAmountUnit(this.amountUnit());
     let envelope: WallesterEventEnvelope;
     try {
-      envelope = parseWallesterEventEnvelope(rawBody);
+      envelope = parseWallesterEventEnvelope(rawBody, amountUnit);
     } catch (err) {
       // WP-F1 (JARVIS-070): autentisert, men ikke identifiserbar nyttelast -> dødbrev under en hash-nøkkel + 2xx, aldri en evig 5xx-retry.
       const detail = err instanceof WallesterEventEnvelopeError ? err.message.replace(/^wallester_event_envelope_malformed:/, "") : "unparseable";
       return this.recordRejectedWebhook(tenantId, malformedWebhookKey(rawBody), "malformed", "malformed", rejectionCode("envelope_malformed", detail));
+    }
+    // WP-SECFIX34: en ugyldig beløpsenhet tolker ingen beløp. Hendelser med beløp lagres ikke (leverandøren leverer på nytt til eieren har rettet verdien), og dødbrev-behandles aldri på den grunnen.
+    if (amountUnit === "invalid" && (envelope.kind === "authorization" || envelope.kind === "authorization_release" || envelope.kind === "transaction")) {
+      console.error(JSON.stringify({ msg: "wallester_webhook_amount_unit_invalid" }));
+      return { status: "failed_retryable", eventId: envelope.dedupeKey };
     }
     if (envelope.rejection !== null) {
       // WP-F1 (JARVIS-020/070): identifiserbar hendelse med permanent ugyldig innhold (manglende/ugyldig beløp eller valuta, ugyldig id) -> dødbrev med årsak + 2xx.

@@ -669,7 +669,7 @@ const RESTRICTION_PLACES: ReadonlyArray<readonly [string, { ask: string; turn?: 
   ["rutingen (minnetreff)", { ask: BY_CONTEXT }],
   ["rutingen (egne ord)", { ask: "jeg har fått diagnosen migrene" }],
   ["hurtigkommando", { ask: "run-rate" }],
-  ["bakgrunnsjobb", { ask: `${MEMORY_ASK}: oppsummer uka i bakgrunnen` }],
+  ["bakgrunnsjobb", { ask: `oppsummer uka med ${MEMORY_ASK} i bakgrunnen` }],
   ["minnetreff lest av lokal modell", { ask: "søk i minnet etter hytta", turn: { tool: "memory.search" }, options: { outputs: new Map([["memory.search", [{ space: "personal", sensitivity: "special", subject: "x", content: "y" }]]]) } }],
   ["begrenset jobb lest av lokal modell", { ask: "hva er status på jobben?", turn: { tool: "tasks.get_task_status" }, options: { paid: false, outputs: new Map([["tasks.get_task_status", { job: { task_id: "t-1", status: "completed", restricted: true } }]]) } }],
   ["jobbstatus-kommandoen", { ask: "jobbstatus t-1", options: { job: { restricted: true, result: { sammendrag: "merke-1633" } } } }],
@@ -707,7 +707,7 @@ describe("B: brukerraden merkes på hvert sted en tur blir begrenset, uansett va
       const s = chat(await newSession(), { guard, markFails: true });
       await expect(s.say(BY_CONTEXT)).rejects.toThrow("restricted_marking_failed");
       expect(s.calls).toEqual([]);
-      await expect(s.say(`${MEMORY_ASK}: oppsummer uka i bakgrunnen`)).rejects.toThrow("restricted_marking_failed");
+      await expect(s.say(`oppsummer uka med ${MEMORY_ASK} i bakgrunnen`)).rejects.toThrow("restricted_marking_failed");
       expect(s.delegations).toEqual([]);
     });
   });

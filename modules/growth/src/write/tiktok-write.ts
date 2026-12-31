@@ -44,7 +44,7 @@ export function tiktokWriteSpec(): ProviderToolSpec {
     }),
     {
       action: "set_campaign_budget", risk: "D", spend: "directional", targetParam: "advertiser_id", stateAction: "get_campaign_state", scopes,
-      description: "Sett kampanjens budsjett (absolutt, i øre; kun støttede 2-desimal-valutaer). Sti og felt er UVERIFISERT mot primærkilde. Opp krever åpen finans-nødbryter; ned er alltid tillatt.",
+      description: "Sett kampanjens budsjett (absolutt, i øre; kun støttede 2-desimal-valutaer). Sti og felt er UVERIFISERT mot primærkilde. Opp krever åpen finans-nødbryter og plass under den samlede utbetalingsgrensen; ned er alltid tillatt.",
       shape: { ...campaignShape, budget_ore: zOre, expected_budget_ore: zOre.optional() },
       rollback: "set_campaign_budget med forrige budsjett (budget_ore i før-tilstanden er journalført) gjenoppretter budsjettet",
       validate: (s, p) => {
@@ -57,6 +57,18 @@ export function tiktokWriteSpec(): ProviderToolSpec {
       noop: (s, p) => num(asObj(s)["budget_ore"]) === assertOre(p["budget_ore"], "budget_ore"),
       post: (a, p) => num(asObj(a)["budget_ore"]) === assertOre(p["budget_ore"], "budget_ore"),
       target: (p) => `${refCampaign(p)}:budget`,
+      spendBudget: {
+        toolId: "growth_tiktok",
+        change: (s, p) => {
+          const o = asObj(s);
+          const mode = str(o["budget_mode"]);
+          const current = num(o["budget_ore"]);
+          // Totalbudsjett teller bare som total; ukjent modus (også uten kampanjebudsjett) = det gamle er ukjent (hele det nye teller).
+          const field = mode === "BUDGET_MODE_TOTAL" ? "totalOre" : "dayOre";
+          const known = current !== null && (mode === "BUDGET_MODE_TOTAL" || mode === "BUDGET_MODE_DAY" || mode === "BUDGET_MODE_DYNAMIC_DAILY_BUDGET");
+          return { currency: str(o["currency"]), before: known ? { [field]: BigInt(current as number) } : null, after: { [field]: BigInt(assertOre(p["budget_ore"], "budget_ore")) } };
+        }
+      },
       summary: (s, p) => `TikTok Ads: sett budsjett for ${refCampaign(p)} til ${String(p["budget_ore"])} øre (før: ${String(num(asObj(s)["budget_ore"]) ?? "ukjent")} øre)`
     }
   ];
