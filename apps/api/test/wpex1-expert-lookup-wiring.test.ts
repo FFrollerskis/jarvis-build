@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { IdentityContext } from "@jarvis/contracts";
+import { PROTECTED_DATA_HIDDEN_NOTE, type IdentityContext } from "@jarvis/contracts";
 import { LOOKUP_SECTIONS, PgScopeResolver, RISK_CLASSES, readExpertPack, searchExpertPacks, systemClock } from "@jarvis/expert-registry";
 import { renderToolResultTextForLocal, type ToolResultMessage } from "@jarvis/provider-adapters";
 import { EXPERT_HIGH_RISK_DISCLAIMER, EXPERT_RISK_CLASSES, EXPERT_SECTIONS, EXPERT_UNTRUSTED_NOTICE, ExpertPackTransport, type ExpertCaller } from "@jarvis/tool-gateway";
@@ -290,9 +290,9 @@ describe("delte grupper og skymodellen (`group_ok`)", () => {
     }
   });
 
-  it("en full side av en delt gruppe med størst mulig metadata (høy risiko, 30 jurisdiksjoner, `group_ok`) når den lokale modellen uavkortet", async () => {
-    // skjemaets grenser: id og domene 80 tegn, tittel 160, 30 jurisdiksjoner; punktene fyller sidebudsjettet med 20 enheter, der `group_ok` kommer utover budsjettet
-    const codes = ["NO", "SE", "DK", "FI", "IS", "LI", "AT", "BE", "BG", "HR", "CY", "CZ", "EE", "FR", "DE", "GR", "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES"];
+  it("en full side av en delt gruppe med størst mulig metadata (høy risiko, 30 jurisdiksjoner, `group_ok`) når den lokale modellen uavkortet, også med merknadslinjen", async () => {
+    // skjemaets grenser: id og domene 80 tegn, tittel 160, 30 jurisdiksjoner på 6 tegn, 8 spurte; punktene fyller sidebudsjettet, og merkene har plass i det
+    const codes = Array.from({ length: 30 }, (_, i) => `NO-A${String(i + 1).padStart(2, "0")}`);
     const id = `split-${"x".repeat(74)}`;
     const draft = draftPack({ expert_id: id, domain: `split_${"y".repeat(74)}`, title: "Pricing review ".repeat(11).slice(0, 160).trim(), risk_class: "high", jurisdictions: codes });
     const base = (draft["procedures"] as Raw[])[0]!;
@@ -301,26 +301,27 @@ describe("delte grupper og skymodellen (`group_ok`)", () => {
     const long = await publish(draft);
     await asApp(h.db, T_A, (c) => insertFreshness(c, long, "verified"));
     const transport = new ExpertPackTransport(expertLookupPort(h.db.appPool));
-    const jurisdictions = Array.from({ length: 8 }, (_, i) => `NO-0${i + 1}`);
-    let offset: number | null = 0;
-    let pages = 0;
-    while (offset !== null && pages < 10) {
-      const { data } = await transport.invoke("read_pack", { expert_id: id, section: "checklists", offset, limit: 20, jurisdictions }, "c", { identity });
-      const page = data as unknown as { ok: boolean; units: Array<{ ref: string; group_ok?: boolean }>; next_offset: number | null };
-      expect(page.ok, JSON.stringify(page).slice(0, 400)).toBe(true);
-      expect(page.units.every((u) => u.group_ok === true)).toBe(true);
-      if (pages === 0) {
+    const jurisdictions = codes.slice(0, 8);
+    // `watch` viser ikke beskyttede data: transporten legger da til merknadslinjen
+    for (const channel of ["web", "watch"]) {
+      let offset: number | null = 0;
+      let pages = 0;
+      while (offset !== null && pages < 10) {
+        const { data } = await transport.invoke("read_pack", { expert_id: id, section: "checklists", offset, limit: 20, jurisdictions }, "c", { identity: { ...identity, channel } as IdentityContext });
+        const page = data as unknown as { ok: boolean; units: Array<{ ref: string; group_ok?: boolean }>; next_offset: number | null };
+        expect(page.ok, JSON.stringify(page).slice(0, 400)).toBe(true);
+        expect(page.units.every((u) => u.group_ok === true), channel).toBe(true);
         // ellers prøver testen ikke verste fall
-        expect(page.units).toHaveLength(20);
-        expect(JSON.stringify(page.units).length).toBeGreaterThan(3_700);
+        if (pages === 0) expect(JSON.stringify(page.units).length, channel).toBeGreaterThan(3_200);
+        const message = renderToolResultTextForLocal({ tool_call_id: "c", tool_name: "expert__read_pack", execution_id: "x".repeat(120), success: true, at: new Date().toISOString(), trust: "untrusted", source: "expert.read_pack", bounds: { truncated: false, max_chars: 20_000 }, output: data! });
+        expect(message, channel).not.toContain("[avkortet]");
+        expect(message.includes(PROTECTED_DATA_HIDDEN_NOTE), channel).toBe(channel === "watch");
+        for (const unit of page.units) expect(message, channel).toContain(`"ref":"${unit.ref}"`);
+        offset = page.next_offset;
+        pages += 1;
       }
-      const message = renderToolResultTextForLocal({ tool_call_id: "c", tool_name: "expert__read_pack", execution_id: "x".repeat(120), success: true, at: new Date().toISOString(), trust: "untrusted", source: "expert.read_pack", bounds: { truncated: false, max_chars: 20_000 }, output: data! });
-      expect(message).not.toContain("[avkortet]");
-      for (const unit of page.units) expect(message).toContain(`"ref":"${unit.ref}"`);
-      offset = page.next_offset;
-      pages += 1;
+      expect(pages, channel).toBeGreaterThan(1);
     }
-    expect(pages).toBeGreaterThan(1);
   });
 });
 

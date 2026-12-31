@@ -320,13 +320,13 @@ function wholeGroupIsCloudSafe(cleaned: ReadonlyArray<Cleaned | null>, cloudSafe
   }
 }
 
-/** Merket en enhet får når gruppen den hører til ikke står samlet på siden (se `pageOfSection`), og plassen det tar i budsjettet. */
-const PARTIAL_MARK_CHARS = JSON.stringify({ partial: true }).length;
+/** Plassen merkene på en delt enhet tar i budsjettet (se `pageOfSection`): `group_ok` regnes alltid med, så sidene er like med og uten predikatet. */
+const PARTIAL_MARK_CHARS = JSON.stringify({ partial: true, group_ok: true }).length;
 
 /**
  * En side av en seksjon. En gruppe (prosedyre, sjekkliste, tre) legges ikke over to sider når den får plass på én: siden stopper heller foran den. Er gruppen større enn en side, deles den, og hver del merkes `partial`.
- * Skyskjermen kan ikke kontrollere en del, så den godtar den bare med `group_ok`, som settes når HELE gruppen består `cloudSafeUnit` (`wholeGroupIsCloudSafe`). Merket regnes ikke med i budsjettet, så sidene og `next_offset`
- * er de samme som uten; en delt side kan derfor bli inntil 16 tegn per enhet lengre enn `MAX_PAGE_CHARS`. Den må fortsatt nå den lokale modellen uavkortet: verste fall er låst av en test i `apps/api`. Usikre grupper utelates i sin helhet.
+ * Skyskjermen kan ikke kontrollere en del, så den godtar den bare med `group_ok`, som settes når HELE gruppen består `cloudSafeUnit` (`wholeGroupIsCloudSafe`). Begge merkene har plass i budsjettet, også når `group_ok`
+ * ikke settes, så en side holder seg innenfor `MAX_PAGE_CHARS` og når den lokale modellen uavkortet (verste fall er låst av en test i `apps/api`). Usikre grupper utelates i sin helhet.
  */
 export function pageOfSection(view: PackView, request: { readonly section: LookupSection; readonly offset: number; readonly limit: number }, now: Date, cloudSafeUnit?: CloudSafeUnit): ContentPage {
   const groups = groupsOf(view, request.section);
