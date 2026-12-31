@@ -50,9 +50,9 @@ export function telephonyToolDefinitions(deps: TelephonyToolDeps): ToolDefinitio
     read("get_call", "Én samtale med hendelseshistorikk; hele nummeret vises kun når en tilbakeringing venter", cast(CallRefSchema)),
     write("configure_number", "C", "Registrer eller endre et tjenestenummer: overføringsnummer og antall samtidige innkommende samtaler", cast(ConfigureNumberSchema), "tilbakekall nummeret med telephony.revoke_number eller konfigurer det på nytt", true),
     write("revoke_number", "C", "Slutt å svare på et tjenestenummer (kan registreres på nytt)", cast(RevokeNumberSchema), "registrer nummeret på nytt med telephony.configure_number", true),
-    // Step-up også i gatewayen: avbrytelse sletter innringerens nummer for en ventende tilbakeringing og kan ikke angres.
+    // Step-up også i gatewayen: begge avslutter en rad og sletter nummeret (innringerens ved en ventende tilbakeringing) og manuset, og ingen av delene kan angres.
     { ...write("cancel_call", "B", "Avbryt et køet anrop eller en ventende tilbakeringing (ringer ingen)", cast(CallRefSchema), "legg anropet i kø på nytt med telephony.enqueue_call", true, "telephony.call"), step_up_required: true },
-    write("close_call", "B", "Avklar et anrop med ukjent utfall, eller merk en tilbakeringing som utført", cast(CloseCallSchema), "historikken er varig; en feil avklaring rettes med en ny samtale", true, "telephony.call"),
+    { ...write("close_call", "B", "Avklar et anrop med ukjent utfall, eller merk en tilbakeringing som utført", cast(CloseCallSchema), "historikken er varig; en feil avklaring rettes med en ny samtale", true, "telephony.call"), step_up_required: true },
     write("correct_caller_match", "B", "Rett hvem en innringer var (eller «ingen»); gir aldri tilgang til data", cast(CorrectCallerSchema), "rett koblingen på nytt", true)
   ];
   if (outbound === undefined) return definitions;

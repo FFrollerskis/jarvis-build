@@ -227,7 +227,7 @@ describe("eierens utgående flyt gjennom ruten, gatewayen og policyen", () => {
     expect((await act("cancel_call", { call_id: queued.callId })).status).toBe(200);
   });
 
-  it("avbryte en ventende nød-tilbakeringing krever step-up (rute og gateway): passiv eller aktiv grant endrer ingenting", async () => {
+  it("avbryte eller avklare en ventende nød-tilbakeringing krever step-up (rute og gateway): passiv eller aktiv grant endrer ingenting", async () => {
     const remote = nextRecipient();
     const call = "pc-stepup-cancel";
     await webhook(incoming(call, remote));
@@ -237,18 +237,21 @@ describe("eierens utgående flyt gjennom ruten, gatewayen og policyen", () => {
     const before = await row();
     expect(before).toMatchObject({ state: "callback_pending", emergency: true, remote_e164: remote });
     const callId = String(before["call_id"]);
-    for (const token of ["owner-passive", "owner-active", "owner-voice"]) {
-      const r = await act("cancel_call", { call_id: callId }, token);
-      expect({ status: r.status, error: r.body["error"] }, token).toEqual({ status: 403, error: "step_up_required" });
+    const actions: Array<[string, Record<string, string>]> = [["cancel_call", { call_id: callId }], ["close_call", { call_id: callId, outcome: "completed" }]];
+    for (const [action, parameters] of actions) {
+      for (const token of ["owner-passive", "owner-active", "owner-voice"]) {
+        const r = await act(action, parameters, token);
+        expect({ status: r.status, error: r.body["error"] }, `${action} ${token}`).toEqual({ status: 403, error: "step_up_required" });
+      }
+      // Uavhengig av ruten: gatewayen selv nekter en passiv identitet.
+      const direct = await gateway.execute({
+        identity: { person_id: OWNER, tenant_id: TENANT, memory_space_id: "personal", session_id: "s-direct", device_id: "d-direct", channel: "web", auth_strength: "passive" },
+        tool_id: "telephony", action, parameters
+      });
+      expect(direct, action).toMatchObject({ ok: false, reason: expect.stringContaining("step_up_required") });
     }
-    // Uavhengig av ruten: gatewayen selv nekter en passiv identitet.
-    const direct = await gateway.execute({
-      identity: { person_id: OWNER, tenant_id: TENANT, memory_space_id: "personal", session_id: "s-direct", device_id: "d-direct", channel: "web", auth_strength: "passive" },
-      tool_id: "telephony", action: "cancel_call", parameters: { call_id: callId }
-    });
-    expect(direct).toMatchObject({ ok: false, reason: expect.stringContaining("step_up_required") });
     expect(await row()).toEqual(before);
-    expect((await act("cancel_call", { call_id: callId })).status).toBe(200);
+    expect((await act("close_call", { call_id: callId, outcome: "completed" })).status).toBe(200);
   });
 });
 

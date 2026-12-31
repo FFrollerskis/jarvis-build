@@ -32,8 +32,8 @@ describe("telefoniverktøyene", () => {
     expect(FORBIDDEN_MODEL_TOOL_IDS).toContain("telephony");
   });
 
-  it("cancel_call: step-up også i gatewayen (en avbrutt tilbakeringing mister innringerens nummer)", () => {
-    expect(byAction.get("cancel_call")).toMatchObject({ capability_class: "B", step_up_required: true });
+  it("cancel_call og close_call: step-up også i gatewayen (begge sletter nummeret, og ingen av delene kan angres)", () => {
+    for (const action of ["cancel_call", "close_call"]) expect(byAction.get(action), action).toMatchObject({ capability_class: "B", step_up_required: true });
   });
 
   it("place_call: step-up, ikke-idempotent hos leverandøren, preflight mot den ferske tørrkjøringen og credential per anrop", () => {
