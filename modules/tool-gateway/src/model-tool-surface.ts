@@ -75,7 +75,9 @@ export const FORBIDDEN_MODEL_TOOL_IDS: ReadonlyArray<string> = [
   // WP-G1 (UA-7, D-463): utgående kommunikasjon (send/rediger/slett/reager, konto-allowlist, avmelding) - aldri på en modellflate. Modellen kan foreslå og utkaste; utsendelse går via eierens rute.
   "comms",
   // WP-JX5a: telefonikjernen (`telephony`: ringe, kø, tjenestenumre, innringerkobling) - kun eierens rute, aldri på en modellflate.
-  "telephony"
+  "telephony",
+  // WP-EV4: eval-laboratoriet - innholdet (oppgaver, svar, dommer) går aldri inn i en modellkontekst, og en modell kan aldri merke eller dømme seg selv.
+  "eval_lab"
 ];
 
 /** Handlingsnavn som indikerer skriving/sletting/sending/betaling/merge/kontroll. */

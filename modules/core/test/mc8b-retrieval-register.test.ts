@@ -33,8 +33,10 @@ const PINNED = {
   // 167 etter WP-SECFIX26: romslettingen velger hvilke entiteter som skal slettes (`entitiesToEraseWithSpace`) og leser id-ene til målene for koblinger fra andre områder (`planCrossRoomLinks`): kun id-mengder til slettplanleggeren.
   // 169 etter WP-AUTONOMY1: `readRevokedAutonomy` leser eierens egen revisjonsrad for siste tilbakekall (gjenoppretting og kontrollsenterets «Gjenopprett autonomi»; aldri parametre til visning), og
   // `autonomyClearAuditRestorableInTx` spør i tilbakekallets transaksjon kun om domenet fortsatt har bindinger (SELECT 1, ingen innhold).
-  // 177 etter WP-JX5a: seks kontroller som avgjør en skriving eller gjenspilling (ja/nei, tall og id-er) og to vedlikeholdslesinger (`listDue`, `purgeExpired`); ingen rad til en kaller.
-  allowlistSymbolCeiling: 177,
+  // 171 etter flettingen av WP-EV4: unionen av radene over og eval-laboratoriets to (slettplanleggerens `planEvalLabOfPerson` og `planEvalBudgetElsewhere`: kun id-er).
+  // 174 etter flettingen av WP-CI1a: personsletting av erfaringsregisteret (`planExperiencesOfPerson`, `collectExperienceRefsOfPerson` og eier-predikatet `OWN_EXPERIENCES`): kun id-mengder og kildedigester til slettplanleggeren, aldri innhold til en kaller.
+  // 182 etter flettingen av WP-JX5a (8 symboler på toppen av 174): seks kontroller som avgjør en skriving eller gjenspilling (ja/nei, tall og id-er) og to vedlikeholdslesinger (`listDue`, `purgeExpired`); ingen rad til en kaller.
+  allowlistSymbolCeiling: 182,
   /** Skanneomfanget kan bare vokse: disse rotene/filene må alltid være med. */
   scanRoots: ["modules/memory/src", "modules/knowledge/src", "modules/vision/src", "modules/conversation-graph/src", "modules/context/src", "apps/api/src", "modules/erasure/src", "modules/commitments/src", "modules/telephony/src"],
   scanFiles: ["modules/core/src/services/context-builder.ts", "modules/core/src/services/message-store.ts", "apps/api/src/control-center/memory.ts"]

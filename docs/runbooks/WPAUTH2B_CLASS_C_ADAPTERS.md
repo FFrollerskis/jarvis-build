@@ -17,9 +17,9 @@ Regler som styrer arbeidet (CLAUDE.md): **D-41** (eier-tilkoblede integrasjoner 
 | `covered` | 8 | **28** (17 fra `sibling_of_covered` + 3 nye i del 2) |
 | `existing_chain` | 16 | 16 |
 | `owner_override` | 21 | 21 |
-| `internal_audited` (NY status) | - | **6** |
+| `internal_audited` (NY status) | - | **7** (6 fra AUTH2b + `eval_lab.set_budget` fra WP-EV4) |
 | `deferred` | 66 | **41** |
-| Sum | 111 | **112** (`drive.untrash` er en NY handling) |
+| Sum | 111 | **113** (`drive.untrash`, og senere `eval_lab.set_budget` fra WP-EV4, er NYE handlinger; WP-AUTONOMY1s tre senere `deferred`-handlinger er ikke talt i denne tabellen, gjeldende totaltall (116) står i WPAUTH2A §7) |
 
 | Kategori for `deferred` | Før | Etter | Hva skjedde |
 |---|---|---|---|
@@ -245,7 +245,7 @@ En uavhengig dokumentasjonskontroll leste de offisielle sidene DIREKTE 2026-12-1
 
 ## 8. Alle tidligere utsatte handlinger: før, etter og bevis
 
-Tabellen dekker ALLE 66 handlinger som sto `deferred` på main, pluss den nye `drive.untrash` (67 rader; ordren oppga 67, se telleavviket øverst) og de tre autonomi-handlingene fra WP-AUTONOMY1 (70 rader), og de to telefonihandlingene fra WP-JX5a (72 rader). Bevis: `fil:linje` relativt til `modules/` (adapteren og manifestlinjen i `class-c-coverage.ts`; vaktet av drift-testen), og testfilene med forkortelsene: **U** `apps/api/test/wpauth2b-class-c-adapters-unit.test.ts` · **F** `apps/api/test/wpauth2b-class-c-flow.test.ts` (hele `ToolGateway.execute()` mot embedded Postgres) · **FG** `apps/api/test/wpauth2b-class-c-flow-growth.test.ts` · **T** `modules/tool-gateway/test/wpauth2b-class-c-adapters.test.ts` · **TA** `modules/tool-gateway/test/wpauth2a-class-c-adapters.test.ts` · **C** `modules/comms/test/wpauth2b-class-c-adapter.test.ts` · **GA** `modules/growth/test/wpauth2a-class-c-adapter.test.ts` · **AG** `apps/api/test/wpauth2b-internal-audit-guard.test.ts` · **K** `apps/api/test/wpauth2a-class-c-coverage.test.ts` (K6-vakten). Etter-kolonnen er manifestets status og kategori. En `deferred` har alltid en målt årsak i manifestet og i denne tabellen; `NOT VERIFIED` betyr ikke lest mot offisiell dokumentasjon.
+Tabellen dekker ALLE 66 handlinger som sto `deferred` på main, pluss de nye `drive.untrash` og `eval_lab.set_budget` (WP-EV4) (68 rader; ordren til AUTH2b oppga 67, se telleavviket øverst), de tre autonomi-handlingene fra WP-AUTONOMY1 (71 rader) og de to telefonihandlingene fra WP-JX5a (73 rader). Bevis: `fil:linje` relativt til `modules/` (adapteren og manifestlinjen i `class-c-coverage.ts`; vaktet av drift-testen), og testfilene med forkortelsene: **U** `apps/api/test/wpauth2b-class-c-adapters-unit.test.ts` · **F** `apps/api/test/wpauth2b-class-c-flow.test.ts` (hele `ToolGateway.execute()` mot embedded Postgres) · **FG** `apps/api/test/wpauth2b-class-c-flow-growth.test.ts` · **T** `modules/tool-gateway/test/wpauth2b-class-c-adapters.test.ts` · **TA** `modules/tool-gateway/test/wpauth2a-class-c-adapters.test.ts` · **C** `modules/comms/test/wpauth2b-class-c-adapter.test.ts` · **GA** `modules/growth/test/wpauth2a-class-c-adapter.test.ts` · **AG** `apps/api/test/wpauth2b-internal-audit-guard.test.ts` · **K** `apps/api/test/wpauth2a-class-c-coverage.test.ts` (K6-vakten). Etter-kolonnen er manifestets status og kategori. En `deferred` har alltid en målt årsak i manifestet og i denne tabellen; `NOT VERIFIED` betyr ikke lest mot offisiell dokumentasjon.
 
 | Handling | Kategori før | Etter | Bevis og årsak |
 |---|---|---|---|
@@ -321,6 +321,7 @@ Tabellen dekker ALLE 66 handlinger som sto `deferred` på main, pluss den nye `d
 | `vercel.upsert_env` | `effect_not_observable` | `covered` | `tool-gateway/src/class-c-adapter-vercel.ts:154`, `tool-gateway/src/class-c-coverage.ts:145`; T, U, K |
 | `whatsapp.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:146`; K; status kun via webhooks; GET NOT VERIFIED |
 | `drive.untrash` | `ny handling` | `covered` | `tool-gateway/src/class-c-adapter-drive.ts:316`, `tool-gateway/src/class-c-coverage.ts:149`; T, U, K |
+| `eval_lab.set_budget` | `ny handling` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:156`; AG |
 
 ## 9. Flagg, utrulling og rollback
 

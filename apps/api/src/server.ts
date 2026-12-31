@@ -38,6 +38,7 @@ import type { ConversationEngine } from "./conversation.ts";
 import { handlePersonalRoute, type PersonalApiDeps } from "./personal-routes.ts";
 import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-routes.ts";
 import { handleMemoryDataRoute, type MemoryDataApiDeps } from "./memory-data-routes.ts";
+import { handleExperienceLedgerRoute, type ExperienceLedgerApiDeps } from "./experience-ledger-routes.ts";
 import { voiceEgressBlock } from "./ai-egress-voice.ts";
 import { handleAiEgressRoute, type AiEgressRouteDeps } from "./ai-egress-route.ts";
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
@@ -225,10 +226,19 @@ export interface ApiDeps {
    */
   toolLedger?: ToolLedgerApiDeps;
   /**
+   * WP-EV4: eval-laboratoriets ruter (`/evals/query`, `/evals/mutate`). DORMANT: uten verdien finnes ingen av rutene (404); `main.ts` setter den KUN med `JARVIS_EV_EVAL_RUNS=on`. Aldri et modellverktøy.
+   */
+  evalLab?: { gateway: Pick<ToolGateway, "execute" | "get"> };
+  /**
    * WP-H3 (JARVIS-060): eierens eksport av minne, slettplan og bekreftet sletting (`POST /owner/memory-data`, se `memory-data-routes.ts`). DORMANT: uten verdien finnes ikke ruten (404, identisk med main);
    * `main.ts` setter den KUN med `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`. Aldri et modellverktøy.
    */
   memoryData?: MemoryDataApiDeps;
+  /**
+   * WP-CI1a: eierens innsyn i erfaringsregisteret (`POST /owner/experience-ledger` og `.../forget`, se `experience-ledger-routes.ts`). DORMANT: uten verdien finnes ikke rutene (404, identisk med main);
+   * `main.ts` setter den KUN med `JARVIS_CI_EXPERIENCE=true`. Aldri et modellverktøy.
+   */
+  experienceLedger?: ExperienceLedgerApiDeps;
   /**
    * WP-MC6b (HF3 §7): eierens rute for AI-grensen (status og innstramming, se `ai-egress-route.ts`). DORMANT: `main.ts` setter den KUN med `JARVIS_MC_AI_EGRESS=observe|enforce`; uten den finnes ikke ruten (404, identisk med main).
    */
@@ -507,6 +517,14 @@ const CONTROL_CENTER_BODY_KEYS = ["grant_token", "center"] as const;
  */
 const RUN_RATE_QUERY_ACTIONS = ["get_cost_overview", "list_connector_maintenance"] as const;
 const RUN_RATE_MUTATE_ACTIONS = ["record_connector_maintenance"] as const;
+
+/**
+ * WP-EV4: eval-laboratoriets to ruter med egne hardkodede allowlister (lesing og skriving adskilt), kun montert med `JARVIS_EV_EVAL_RUNS=on`. En vakttest (wpev4-wiring) holder listene lik verktøyets handlinger.
+ */
+export const EVAL_ROUTE_QUERY_ACTIONS: readonly string[] = Object.freeze(["list_tasks", "get_suite", "list_runs", "get_report", "get_budget", "get_comparison"]);
+export const EVAL_ROUTE_MUTATE_ACTIONS: readonly string[] = Object.freeze([
+  "create_task", "intake_task", "revise_task", "retire_task", "set_budget", "run_suite", "continue_run", "reveal_outputs", "open_comparison", "record_label", "record_verdict"
+]);
 
 /**
  * WP-C4: Value Center (bruk per verdiløkke, kun tall). EGEN lese-rute med EGET hardkodet allowlist (`/executive/query` forblir uendret og lese-kun): kun `get_value_report`, ingen skriving finnes. Ruten krever et grant;
@@ -1547,6 +1565,35 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     return json(res, 200, { ok: true, data: result.data });
   }
 
+  if (deps.evalLab && req.method === "POST" && (url.pathname === "/evals/query" || url.pathname === "/evals/mutate")) {
+    // WP-EV4 (HF2 EV-4): eierens vei til eval-laboratoriet (verktøyet `eval_lab`). Kun den autentiserte eieren (ikke delegat, ikke annen tenant); alt som skriver krever enhetssignert eier-økt. Verktøyet håndhever det samme selv.
+    const mutate = url.pathname === "/evals/mutate";
+    const raw: unknown = await readBodyOrUndefined(req);
+    const parsedBody = grantBodyOrReject(res, raw, EXECUTIVE_QUERY_BODY_KEYS);
+    if (!parsedBody) return;
+    const action = typeof parsedBody["action"] === "string" ? parsedBody["action"] : "";
+    if (!(mutate ? EVAL_ROUTE_MUTATE_ACTIONS : EVAL_ROUTE_QUERY_ACTIONS).includes(action)) return json(res, 400, { error: "malformed_request", reason: "action_not_allowed" });
+    const parameters =
+      typeof parsedBody["parameters"] === "object" && parsedBody["parameters"] !== null && !Array.isArray(parsedBody["parameters"])
+        ? (parsedBody["parameters"] as Record<string, JsonValue>)
+        : {};
+    const resolved = await resolveFromGrant(deps, parsedBody["grant_token"] as string, res);
+    if (!resolved.ok) {
+      if (resolved.responded) return;
+      return json(res, 403, { error: "identity_denied", reason: resolved.reason });
+    }
+    if (!(await requireOwner(res, deps, resolved.identity, { tool_id: "eval_lab", action }))) return;
+    if (mutate) {
+      // Ingen eval-handling er unntatt step-up (ulikt nødbryterne, som går gjennom `stepUpDenial` med et unntakssett): regelen er gatewayens egen.
+      const stepUp = ownerStepUpDenial(resolved.identity);
+      if (stepUp) return json(res, 403, { error: "step_up_required", reason: stepUp });
+    }
+    const result = await deps.evalLab.gateway.execute({ identity: resolved.identity, tool_id: "eval_lab", action, parameters });
+    if (answeredUnconfirmed(res, result, deps.evalLab.gateway, "eval_lab", action)) return;
+    if (!result.ok) return json(res, 403, { error: "tool_denied", reason: result.reason });
+    return json(res, 200, { ok: true, data: result.data }, { "cache-control": "no-store" });
+  }
+
   if (deps.executive && req.method === "POST" && url.pathname === "/value/query") {
     const raw: unknown = await readBodyOrUndefined(req);
     const parsedBody = grantBodyOrReject(res, raw, EXECUTIVE_QUERY_BODY_KEYS);
@@ -1698,6 +1745,18 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
   // WP-H3 (JARVIS-060): `POST /owner/memory-data` finnes KUN når `deps.memoryData` er satt (JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up/bekreftelse (memory-data-routes.ts).
   if (deps.memoryData && req.method === "POST") {
     const handled = await handleMemoryDataRoute(req, url.pathname, deps.memoryData, {
+      authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
+      requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
+      stepUp: (identity, action) => stepUpDenial(identity, action),
+      json: (status, body, headers) => json(res, status, body, headers),
+      requestId: () => requestIdOf(res)
+    });
+    if (handled) return;
+  }
+
+  // WP-CI1a: eierens innsyn i erfaringsregisteret finnes KUN når `deps.experienceLedger` er satt (JARVIS_CI_EXPERIENCE=true); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up/bekreftelse.
+  if (deps.experienceLedger && req.method === "POST") {
+    const handled = await handleExperienceLedgerRoute(req, url.pathname, deps.experienceLedger, {
       authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
       requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
       stepUp: (identity, action) => stepUpDenial(identity, action),

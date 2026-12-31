@@ -56,9 +56,15 @@ importers:
       '@jarvis/core':
         specifier: workspace:*
         version: link:../../modules/core
+      '@jarvis/diagnostics':
+        specifier: workspace:*
+        version: link:../../modules/diagnostics
       '@jarvis/erasure':
         specifier: workspace:*
         version: link:../../modules/erasure
+      '@jarvis/eval-lab':
+        specifier: workspace:*
+        version: link:../../modules/eval-lab
       '@jarvis/evolution-radar':
         specifier: workspace:*
         version: link:../../modules/evolution-radar
@@ -86,6 +92,9 @@ importers:
       '@jarvis/knowledge':
         specifier: workspace:*
         version: link:../../modules/knowledge
+      '@jarvis/learning':
+        specifier: workspace:*
+        version: link:../../modules/learning
       '@jarvis/location':
         specifier: workspace:*
         version: link:../../modules/location
@@ -498,6 +507,37 @@ importers:
         specifier: 16.14.0-beta.17
         version: 16.14.0-beta.17
 
+  modules/diagnostics:
+    dependencies:
+      '@jarvis/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@jarvis/core':
+        specifier: workspace:*
+        version: link:../core
+      '@jarvis/incidents':
+        specifier: workspace:*
+        version: link:../incidents
+      '@jarvis/memory':
+        specifier: workspace:*
+        version: link:../memory
+      pg:
+        specifier: ^8.16.3
+        version: 8.23.0
+    devDependencies:
+      '@jarvis/erasure':
+        specifier: workspace:*
+        version: link:../erasure
+      '@jarvis/policy':
+        specifier: workspace:*
+        version: link:../policy
+      '@types/pg':
+        specifier: ^8.15.6
+        version: 8.21.0
+      embedded-postgres:
+        specifier: 16.14.0-beta.17
+        version: 16.14.0-beta.17
+
   modules/empire:
     dependencies:
       '@jarvis/contracts':
@@ -544,6 +584,43 @@ importers:
       '@jarvis/finance':
         specifier: workspace:*
         version: link:../finance
+      '@jarvis/learning':
+        specifier: workspace:*
+        version: link:../learning
+      '@types/pg':
+        specifier: ^8.15.6
+        version: 8.21.0
+      embedded-postgres:
+        specifier: 16.14.0-beta.17
+        version: 16.14.0-beta.17
+
+  modules/eval-lab:
+    dependencies:
+      '@jarvis/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@jarvis/core':
+        specifier: workspace:*
+        version: link:../core
+      '@jarvis/model-gateway':
+        specifier: workspace:*
+        version: link:../model-gateway
+      '@jarvis/provider-adapters':
+        specifier: workspace:*
+        version: link:../../packages/provider-adapters
+      '@jarvis/self-modification':
+        specifier: workspace:*
+        version: link:../self-modification
+      '@jarvis/tasks':
+        specifier: workspace:*
+        version: link:../tasks
+      pg:
+        specifier: ^8.16.3
+        version: 8.23.0
+      zod:
+        specifier: ^3.25.76
+        version: 3.25.76
+    devDependencies:
       '@types/pg':
         specifier: ^8.15.6
         version: 8.21.0
@@ -862,6 +939,25 @@ importers:
       embedded-postgres:
         specifier: 16.14.0-beta.17
         version: 16.14.0-beta.17
+
+  modules/learning:
+    dependencies:
+      '@jarvis/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@jarvis/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.15.6
+        version: 8.21.0
+      embedded-postgres:
+        specifier: 16.14.0-beta.17
+        version: 16.14.0-beta.17
+      pg:
+        specifier: ^8.16.3
+        version: 8.23.0
 
   modules/location:
     dependencies:

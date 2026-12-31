@@ -28,6 +28,7 @@ export default defineConfig({
       "@jarvis/capability-registry": fileURLToPath(new URL("./modules/capability-registry/src/index.ts", import.meta.url)),
       "@jarvis/commitments": fileURLToPath(new URL("./modules/commitments/src/index.ts", import.meta.url)),
       "@jarvis/telephony": fileURLToPath(new URL("./modules/telephony/src/index.ts", import.meta.url)),
+      "@jarvis/diagnostics": fileURLToPath(new URL("./modules/diagnostics/src/index.ts", import.meta.url)),
       // WP-EX0b: samme regel som over (`./writer` foer det brede aliaset).
       "@jarvis/expert-registry/writer": fileURLToPath(new URL("./modules/expert-registry/src/writer.ts", import.meta.url)),
       "@jarvis/expert-registry": fileURLToPath(new URL("./modules/expert-registry/src/index.ts", import.meta.url)),

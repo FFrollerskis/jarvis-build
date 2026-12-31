@@ -34,13 +34,17 @@ export const ERASURE_DERIVED_TABLES: ReadonlySet<string> = new Set([
   // WP-JX3a (migrasjon 220): historikk, kildelenker og idempotensnøkler hører til en `commitment_items`-rad og slettes sammen med den.
   "commitment_events", "commitment_source_links", "commitment_command_keys",
   // WP-JX5a (migrasjon 223): samtalehistorikken hører til en `telephony_call_sessions`-rad og slettes sammen med den.
-  "telephony_call_session_events"
+  "telephony_call_session_events",
+  // WP-DX3a (migrasjon 251): diagnoseindeksen er en projeksjon av hendelsene (avtrykk, treff, kanter) og slettes sammen med dem.
+  "fault_fingerprints", "incident_fingerprint_matches", "incident_edges",
+  // WP-CI1a (migrasjon 255): erfaringsregisteret er en projeksjon av kildene (referanser og lukkede trekk) og slettes sammen med dem.
+  "ci_experiences", "ci_missed_opportunities", "ci_session_deltas", "ci_capture_marks"
 ]);
 
 export type ErasureRetainedId =
   | "append_only_evidence" | "deletion_ledger" | "identity_scaffold" | "memory_source_pointers" | "tasks_and_tool_state" | "external_traces" | "backups" | "crm_core"
   | "identity_links_and_devices" | "secret_pointers_and_recovery" | "infra_and_deploy_journal" | "owner_policies_and_markers" | "short_lived_operational_state"
-  | "confirmation_cards" | "confirmation_cards_unscoped" | "self_modification_history"
+  | "experience_ledger_marks" | "confirmation_cards" | "confirmation_cards_unscoped" | "self_modification_history"
   | "person_scope_knowledge" | "person_scope_tasks" | "person_scope_unlinked" | "person_scope_business_governance" | "person_scope_shared_data" | "conversation_history" | "memory_space_shared_entities" | "tenant_row";
 
 export interface ErasureRetainedEntry {
@@ -140,6 +144,11 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
     doc: "modules/erasure/src/plan.ts (WP-G3: gravsteinene bevisst utenfor planen); modules/erasure/test/d395-erasure-coverage.test.ts (OPERATIONAL)"
   },
   {
+    id: "experience_ledger_marks", tables: ["ci_capture_marks"], scopes: ["person", "memory_space", "conversation", "knowledge_source", "knowledge_document"],
+    reason_no: "Erfaringsregisterets merker (ci_capture_marks) beholdes: kun kildetype, en digest av kildenøkkelen, tilstand og tidspunkt (ingen person og ingen innhold). De hindrer at slettede eller glemte kilderader fanges på nytt. Selve erfaringene, korreksjonene og unnlatelsene slettes (se tabellene over). En tenant-sletting fjerner merkene også.",
+    doc: "docs/runbooks/WPCI1A_EXPERIENCE_LEDGER.md; modules/erasure/src/plan.ts"
+  },
+  {
     id: "conversation_history", tables: ["messages", "sessions"],
     reason_no: "Samtalene (økter og meldinger) hører ikke til noe minneområde og beholdes ved dette omfanget. Person- eller tenant-omfanget sletter dem.",
     doc: "docs/DATA_ERASURE.md §3", scopes: ["memory_space"]
@@ -177,7 +186,7 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
       "card_authorizations", "card_events", "card_spend_policies", "card_transactions", "comms_authorized_accounts", "comms_contact_conflicts", "comms_inbound_events",
       "comms_inbound_receipts", "comms_meeting_commitments", "comms_meeting_participants", "comms_meetings", "comms_outbound_log", "comms_recipient_opt_outs",
       "consent_decisions", "consent_enforcement_events", "consent_enforcement_policies", "contract_events", "contract_obligations", "contract_versions", "contracts",
-      "conversation_channel_links", "conversation_identities", "conversation_identity_merges", "evolution_radar_items", "evolution_radar_opportunities", "experts", "finance_kill_switch",
+      "conversation_channel_links", "conversation_identities", "conversation_identity_merges", "evolution_radar_items", "evolution_radar_opportunities", "experts", "fault_fingerprints", "finance_kill_switch",
       "finance_payout_cap_reservations", "finance_procurement_items", "finance_reconciliation_findings", "finance_reconciliation_runs", "finance_recurring_commitments", "finance_spend_records",
       "finance_spend_sync_cursors", "finance_vendor_provider_bindings", "finance_vendors", "growth_write_journal",
       "health_retention_policies", "incident_diagnoses", "incident_evidence", "incidents", "location_retention_policies", "marketing_attributions",
@@ -189,7 +198,7 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
       "support_ticket_events", "support_tickets", "telephony_call_session_events", "telephony_call_sessions", "telephony_numbers", "vipps_captures", "vipps_refunds", "vipps_webhook_events",
       "vision_retention_policies", "wallester_webhook_events"
     ],
-    reason_no: "Virksomhetens og tenantens delte data og konfigurasjon (økonomi, betalinger, kontrakter, support, vekst, drift, produkt, kommunikasjon, telefoni, samtalegraf, samtykker, hendelser, situasjoner, retensjonsvalg, leverandørhendelser og radarfunn fra offentlige kilder) er ikke personens minne. Noen rader bærer en person-id som ansvarlig eller aktør, og innholdet kan omtale personen; alt beholdes. Ekspertpakker som ikke er personens private, beholdes også. Bruk minneområde- eller tenant-omfanget for å fjerne dette.",
+    reason_no: "Virksomhetens og tenantens delte data og konfigurasjon (økonomi, betalinger, kontrakter, support, vekst, drift, produkt, kommunikasjon, telefoni, samtalegraf, samtykker, hendelser med diagnoseindeksen over dem, situasjoner, retensjonsvalg, leverandørhendelser og radarfunn fra offentlige kilder) er ikke personens minne. Noen rader bærer en person-id som ansvarlig eller aktør, og innholdet kan omtale personen; alt beholdes. Ekspertpakker som ikke er personens private, beholdes også. Bruk minneområde- eller tenant-omfanget for å fjerne dette.",
     doc: "docs/DATA_ERASURE.md §3", scopes: ["person"]
   },
   {
@@ -230,7 +239,7 @@ export interface ErasurePlanView {
 }
 
 const SCOPE_EXPLANATION_NO: Record<ErasureScope["type"], string> = {
-  person: "Sletter alt personen har i minnet, i alle områder: minner med versjonshistorikk og lenker, det ordrette som ble sagt (episoder), vektorer, sammendrag og profiler som bygger på personens minner, entiteter i grafen bare personens minner brukte (med relasjonene deres), beslutninger og forpliktelser som kan spores til personens samtaler eller minner, samtalene (økter og meldinger), artefakter fra personens jobber og innholdet i jobbene (raden står igjen tom; telles som «tasks_content»), og personens kontekst-, helse-, posisjons-, syn-, familie- og situasjonsdata, og egne mål, beslutninger, risikoer og scenarier utenfor virksomhetsrommene. Andres minner som et slettet dagssammendrag erstattet, gjøres aktive igjen (vises som gjenopprettet, ikke som slettet). Andres elementer i familielister slettes ikke. Bekreftelseskort tømmes. Virksomhetens delte data (blant annet CRM), kunnskapsdokumenter, revisjon og sikkerhetskopier slettes IKKE (se «beholdes»). Øktene slettes også: du må logge inn på nytt etterpå.",
+  person: "Sletter alt personen har i minnet, i alle områder: minner med versjonshistorikk og lenker, det ordrette som ble sagt (episoder), vektorer, sammendrag og profiler som bygger på personens minner, entiteter i grafen bare personens minner brukte (med relasjonene deres), beslutninger og forpliktelser som kan spores til personens samtaler eller minner, samtalene (økter og meldinger), artefakter fra personens jobber og innholdet i jobbene (raden står igjen tom; telles som «tasks_content»), og personens kontekst-, helse-, posisjons-, syn-, familie- og situasjonsdata (også erfaringsregisterets erfaringer, korreksjoner og unnlatelser), og egne mål, beslutninger, risikoer og scenarier utenfor virksomhetsrommene. Andres minner som et slettet dagssammendrag erstattet, gjøres aktive igjen (vises som gjenopprettet, ikke som slettet). Andres elementer i familielister slettes ikke. Bekreftelseskort tømmes. Virksomhetens delte data (blant annet CRM), kunnskapsdokumenter, revisjon og sikkerhetskopier slettes IKKE (se «beholdes»). Øktene slettes også: du må logge inn på nytt etterpå.",
   memory_space: "Sletter dette minneområdet: minnene og avledet data, kunnskapsdokumentene og domenedata som ligger i området, blant annet CRM (selskaper, kontakter, leads, muligheter, aktiviteter og oppfølginger), finans, kontrakter, support, vekst, kommunikasjon og syn (se tabellene under). Koblingene sletteplanen kjenner fra andre områder inn hit fjernes: pekeren tømmes i radene som beholdes, og samtykker og churn-vurderinger om slettede kontakter og selskaper slettes. Referanser lagret som ren tekst i andre områder (for eksempel i attribusjonsrader og forpliktelser) blir stående som en id uten innhold. Samtalene (økter og meldinger) hører ikke til noe område og beholdes, entiteter i grafen som andre områder fortsatt bruker beholdes, og det som står under «beholdes» slettes ikke (blant annet revisjonssporet og sikkerhetskopier). Bokførte bilag og regnskapet føres i regnskapssystemet utenfor Jarvis og slettes ikke herfra, og ingenting hos bank eller betalingsleverandører endres; Jarvis' egne finansrader i området slettes.",
   tenant: "Sletter innholdet og domenedataene i hele tenanten (alle områder), inkludert CRM (selskaper, kontakter, leads, muligheter, aktiviteter og oppfølginger), samtaler og artefakter. Selve tenanten og identitetsradene beholdes, og det som står under «beholdes» slettes ikke (blant annet revisjonssporet, slettekvitteringene og sikkerhetskopier). Bokførte bilag og regnskapet føres i regnskapssystemet utenfor Jarvis og slettes ikke herfra, og ingenting hos bank eller betalingsleverandører endres; Jarvis' egne finansrader slettes, unntatt budsjettversjonene, som beholdes som historikk over hvilke tak som gjaldt. Øktene slettes også: du må logge inn på nytt etterpå.",
   knowledge_source: "Sletter alle dokumenter fra én kunnskapskilde og det som er avledet av dem.",

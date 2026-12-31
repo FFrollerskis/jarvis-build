@@ -24,7 +24,7 @@ import {
 
 /**
  * WP-EX0b: IMPORTGRAF-VAKT (AST) og tripwires for ekspertregisteret. Samme metode som kapabilitetsregisterets (EV18): skrive-flaten (`./writer`) kan bare importeres av filene som listes under, lese-flaten har ingen skrivefunksjoner, `@jarvis/expertise` importeres
- * kun av adapteren, og delene som aldri kan avhenge av registeret (tool-gateway, policy, core, contracts, expertise, erasure) importerer det aldri. Registeret er DORMANT: den eneste inngangen er eier-CLI-en i `apps/api` (`expert-registry-{cli,main}.ts`),
+ * kun av adapteren, og delene som aldri kan avhenge av registeret (tool-gateway, policy, core, contracts, expertise, erasure) importerer det aldri. Registeret er DORMANT: den eneste inngangen er eier-CLI-en i `apps/api` (`expert-registry-{cli,main,wiring}.ts`),
  * og `server.ts`, `main.ts` og `worker-main.ts` nevner det ikke. En ny importør er en bevisst, synlig endring i listene under, aldri en stille import.
  *
  * Dette er TRIPWIRES, ikke en sikkerhetsgrense og ikke bevis. Vakten leser ferdig dekodede strengverdier fra syntakstreet (escape-sekvenser, og bokstavelige biter som er slått sammen med `+` eller står i en mal, er allerede én verdi), aldri rå kildetekst, og ALLE filer
@@ -33,14 +33,15 @@ import {
 
 /** De ENESTE filene utenfor pakken som får importere skrive-flaten (`@jarvis/expert-registry/writer`): eier-CLI-en. Ingen rute, ingen jobb, ingen modellverktøy. */
 const ALLOWED_WRITER_IMPORTERS: readonly string[] = ["apps/api/src/expert-registry-cli.ts"];
-/** De ENESTE filene utenfor pakken som får importere lese-flaten (`@jarvis/expert-registry`): CLI-en, prosessinngangen (flagg og klokke) og flytsuiten (ekte komposisjon mot Postgres). */
+/** De ENESTE filene utenfor pakken som får importere lese-flaten (`@jarvis/expert-registry`): CLI-en, prosessinngangen (flagg og klokke), portene bak evidens og publisering (kun typer) og flytsuiten (ekte komposisjon mot Postgres). */
 const ALLOWED_READER_IMPORTERS: readonly string[] = [
   "apps/api/src/expert-registry-cli.ts",
   "apps/api/src/expert-registry-main.ts",
+  "apps/api/src/expert-registry-wiring.ts",
   "apps/api/test/wpex0b-expert-registry-flow.test.ts"
 ];
-/** Filene utenfor pakken som får importere pakkens test-støtte (`test/support/*`): flytsuiten gjenbruker harnessen (samme mønster som øvrige flyttester i `apps/api/test`). */
-const ALLOWED_SUPPORT_IMPORTERS: readonly string[] = ["apps/api/test/wpex0b-expert-registry-flow.test.ts"];
+/** Filene utenfor pakken som får importere pakkens test-støtte (`test/support/*`): flytsuitene gjenbruker harnessen (samme mønster som øvrige flyttester i `apps/api/test`). Publiseringsflyten går kun gjennom CLI-en og portene (aldri pakkens kildekode direkte). */
+const ALLOWED_SUPPORT_IMPORTERS: readonly string[] = ["apps/api/test/wpex0b-expert-registry-flow.test.ts", "apps/api/test/wpex0b-expert-registry-publish-flow.test.ts"];
 /** De ENESTE manifestene utenfor pakken som får deklarere pakken som avhengighet. */
 const ALLOWED_DECLARERS: readonly string[] = ["apps/api/package.json"];
 /** Aldri, uansett liste: disse delene kan ikke avhenge av registeret (syklus og beslutningsvei). `expertise` er det rene biblioteket (K10), `erasure` når tabellene kun via SQL-planen. */
@@ -137,15 +138,17 @@ describe("pakkens inngangspunkter", () => {
 
   it("lese-flatens kjøretidsnavn er nøyaktig den kjente listen (en ny eksport er en synlig endring her)", () => {
     const known = [
-      "EXPERTISE_FLAG_NAME", "GENESIS_HASH", "PACK_SCOPES", "PgScopeResolver", "REGISTRY_ERROR_CODES", "RegistryError", "TRANSITION_CHAIN_DOMAIN",
+      "EXPERTISE_FLAG_NAME", "FRESHNESS_OUTCOMES", "GENESIS_HASH", "PACK_SCOPES", "PgScopeResolver", "RECALL_REASONS", "REGISTRY_ERROR_CODES", "RISK_CLASSES", "RegistryError", "TRANSITION_CHAIN_DOMAIN",
       "buildCatalog", "companyRefOf", "exportVersion", "firstBrokenSeq", "freshnessSnapshotOf", "isPackScope", "isRegistryError", "listExperts", "onlyTenant", "parseExpertiseFlag",
-      "registryStatus", "showVersion", "stateOf", "systemClock", "tenantKnown", "transitionEntryHash", "verifyRegistry"
+      "previewRoute", "registryStatus", "showVersion", "stateOf", "systemClock", "tenantKnown", "transitionEntryHash", "verifyRegistry"
     ];
     expect(Object.keys(barrel).sort()).toEqual([...known].sort());
   });
 
-  it("skrive-flaten eksporterer kun registreringen, størrelsesgrensen og karantenehåndtaket", () => {
-    expect(Object.keys(writer).sort()).toEqual(["MAX_PACK_BYTES", "quarantineRawText", "registerVersion"]);
+  it("skrive-flaten eksporterer kun registreringen, eval-evidensen, publiseringen, ferskhet, tilbakekalling, bruksregisteret, størrelsesgrensen og karantenehåndtaket", () => {
+    expect(Object.keys(writer).sort()).toEqual([
+      "MAX_PACK_BYTES", "preparePublication", "publishVersion", "quarantineRawText", "recallVersion", "recordFreshnessCheck", "recordUsageEvent", "registerEvalDossier", "registerVersion"
+    ]);
   });
 
   it("leseren importerer kun lese-funksjoner (pluss transaksjonsgrensen) fra SQL-laget", () => {
@@ -153,14 +156,14 @@ describe("pakkens inngangspunkter", () => {
     expect(refs).toHaveLength(1);
     // `inRegistryTx` er transaksjonsgrensen som fører hver databasefeil gjennom `mapDatabaseError`: ingen skriving i seg selv (eksportens revisjonsrad går via `writeAudit`)
     const allowed = [
-      "allTransitions", "chainRows", "claimRows", "findExpert", "findVersion", "inRegistryTx", "listExpertRows", "registryCounts", "registryTablesPresent", "sourceRows", "spaceForScope", "verifyInDatabase", "versionSummaryRows",
+      "allTransitions", "anchorRows", "chainRows", "claimRows", "findExpert", "findVersion", "inRegistryTx", "listExpertRows", "registryCounts", "registryTablesPresent", "sourceRows", "spaceForScope", "verifyInDatabase", "versionSummaryRows",
       "ClaimDbRow", "ExpertRow", "RegistryCounts", "RegistrySpace", "SourceDbRow", "TransitionDbRow", "VersionRow", "VersionSummaryRow"
     ];
     expect([...refs[0]!.names].sort()).toEqual([...allowed].sort());
     for (const name of refs[0]!.names) expect(name, name).not.toMatch(/^(insert|lock|delete|update)/);
   });
 
-  it("internt: service.ts importeres kun av writer.ts, store.ts kun av service.ts, reader.ts og (kun typen) validate.ts, og ingen importerer writer.ts", () => {
+  it("internt: skrivestiene (service, evals, publish) nås kun via writer.ts, store.ts kun fra skrivestiene, rammen, reader.ts og (kun typen) validate.ts, og ingen importerer writer.ts", () => {
     const importers = (target: string): string[] => {
       const out: string[] = [];
       for (const file of srcFiles) {
@@ -170,7 +173,11 @@ describe("pakkens inngangspunkter", () => {
       return out.sort();
     };
     expect(importers("./service.ts")).toEqual(["writer.ts"]);
-    expect(importers("./store.ts")).toEqual(["reader.ts", "service.ts", "validate.ts"]);
+    expect(importers("./evals.ts")).toEqual(["publish.ts", "writer.ts"]);
+    expect(importers("./publish.ts")).toEqual(["writer.ts"]);
+    expect(importers("./lifecycle.ts")).toEqual(["writer.ts"]);
+    expect(importers("./store.ts")).toEqual(["evals.ts", "lifecycle.ts", "publish.ts", "reader.ts", "service.ts", "validate.ts", "write-common.ts"]);
+    expect(importers("./write-common.ts")).toEqual(["evals.ts", "lifecycle.ts", "publish.ts"]);
     expect(importers("./writer.ts")).toEqual([]);
     const validate = importsOf(readFileSync(join(PKG, "src", "validate.ts"), "utf8"), "validate.ts").filter((r) => r.specifier === "./store.ts");
     expect(validate).toHaveLength(1);
@@ -314,6 +321,7 @@ describe("api og worker er ikke koblet", () => {
  */
 const PACKAGE_NAME_MENTIONS: Readonly<Record<string, string>> = {
   "apps/api/test/wpex0b-expert-registry-cli.test.ts": "kildevakt: leser CLI-ens og inngangens tekst og asserterer at kun CLI-en importerer skrive-flaten (importlinjen som tekst); laster aldri pakken selv",
+  "apps/api/test/wpex0b-expert-registry-publish-flow.test.ts": "publiseringsflyten: importerer kun pakkens test-støtte (relative stier) og går gjennom eier-CLI-en og de ekte portene; importerer aldri pakken direkte",
   "modules/expertise/test/guards-repo.test.ts": "bibliotekets importørvakt (ALLOWED_IMPORTERS/ALLOWED_DECLARERS) lister den ene adapterfilen og den ene pakken som får bruke `@jarvis/expertise`; laster aldri registeret",
   "ops/security/check-containment.mjs": "containment-vakten: den eksakte listen over filer som får nevne testharnessen har denne testen som en sti (tekst); laster aldri pakken",
   "ops/security/test/check-containment.test.mjs": "containment-vaktens test låser den eksakte listen over filer som får nevne testharnessen; denne testen står der som en sti (tekst); laster aldri pakken",
@@ -333,6 +341,7 @@ const PINNED_PACKAGE_MENTIONS: Readonly<Record<string, number>> = {
  */
 const TABLE_NAME_MENTIONS: Readonly<Record<string, string>> = {
   "apps/api/test/wpex0b-expert-registry-flow.test.ts": "flytsuiten teller rader og beviser at databasen avviser UPDATE/DELETE fra applikasjonsrollen; admin-sonden `tamper` endrer rader kun for å bevise at verifiseringen ser det",
+  "apps/api/test/wpex0b-expert-registry-publish-flow.test.ts": "publiseringsflyten leser overgangs- og evidensrader som observatør (admin) og beviser at applikasjonsrollen ikke kan sette inn `published` uten en forbrukt godkjenning; ingen annen skriving i registeret",
   "modules/erasure/src/memory-data-plan.ts": "listen over tabeller med person- og minnebundne rader: claim- og kildeprojeksjonene slettes sammen med versjonen (erasure når tabellene kun via SQL-planen, aldri via pakken)",
   "modules/erasure/src/plan.ts": "slettingsplanen (DATA_ERASURE) sletter radene i de åtte tabellene med erasure-GUC-en satt; erasure har ingen import av registerpakken",
   "modules/expertise/test/guard-lib.ts": "`PLANNED_EXPERT_TABLES`: listen vakten bruker for å sikre at kun migrasjon 190 oppretter registertabellene",

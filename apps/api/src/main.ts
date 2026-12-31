@@ -174,9 +174,12 @@ import { loadPersonalityConfig } from "./personality-config.ts";
 import { executiveHandler } from "./executive.ts";
 import { buildSloReaders, createSloReportProvider } from "./slo-source.ts";
 import { parseIncidentProducerConfig, startApiIncidentProducers } from "./incident-producers.ts";
+import { startDiagnosticIndexProjector } from "./diagnostic-index-wiring.ts";
+import { startExperienceLedger } from "./experience-ledger-wiring.ts";
 import { createInfraStatusSource } from "./infra-status-source.ts";
 import { createRadarState, radarSweepFailures } from "./evolution-radar.ts";
 import { radarPersistenceOrExit } from "./evolution-radar-wiring.ts";
+import { evalLabWiringOrExit } from "./eval-lab-wiring.ts";
 import { createEvolutionReadinessProvider, createEvolutionReportProvider, type EvolutionSourceDeps } from "./evolution-source.ts";
 import { createEvolutionDecisionRecorder } from "./evolution-decisions.ts";
 import { createAiMeshReportProvider } from "./ai-mesh-source.ts";
@@ -1056,6 +1059,11 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const personal = createPersonalWiring({ env: stepUpGate.env, pool, gateway: toolGateway, readSecret: (ref) => readSecretProvider.get(ref), ownerPersonId: owner.owner_person_id, controls: { killSwitch, ownerControls } });
   const personalLog = personal.describe();
   if (personalLog) console.log(JSON.stringify(personalLog));
+  // WP-EV4 (HF2 EV-4): eval-laboratoriet, KUN med JARVIS_EV_EVAL_RUNS=on (ellers tom verktøyliste og ingen rute, identisk med main). Kjøringer starter bare når eieren ber om det - ingen cron.
+  const evalLab = evalLabWiringOrExit(process.env, {
+    pool, models: gateway, pricing: pricingFromEnv(), owner: { person_id: owner.owner_person_id, tenant_ids: ownerTenants },
+    braked: () => killSwitch.isActiveDurable(), frozen: (toolId) => ownerControls.isFrozenDurable(toolId)
+  });
   // WP-G4 (D-466, UA-10): samlet hendelsesabonnement (abonnementsregister, inntaksbuss, hendelsesløper, kildeporter). ALT er AV som standard: uten `JARVIS_SITUATION_SIGNALS=on` er `tools` tom, `runner` null og ingenting logges
   // (verktøylister, utvalg, intents, rate-grenser, ruter og det daglige sveipet er identiske med main). Helse-/visjonsporten tas strukturelt inn fra de ALLEREDE konstruerte tjenestene (denne filen er en godkjent helse-importør).
   const situationSignals = createSituationSignalsWiring({
@@ -1458,6 +1466,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       ...tasksDelegateToolDefinitions(new TasksDelegateTransport(taskService, chatJobs)),
       // D-421 (UA0-RUNRATE): run-rate og connector maintenance ledger (kun lesing for modellen; skriving via dashbord-ruten).
       ...runRateToolDefinitions(new RunRateTransport(new RunRateService(pool))),
+      // WP-EV4: `eval_lab` (eierens, aldri på en modellflate). Tom liste uten JARVIS_EV_EVAL_RUNS=on = identisk med main.
+      ...evalLab.tools,
       // WP-E1 (UA-5): de kontrollerte skymålene (Cloudflare nå; Langfuse/Infisical/Postgres-drift legges til i samme fabrikk). SOVENDE uten credential;
       // skriving krever sone i JARVIS_CLOUDFLARE_MUTATION_ZONES (kun på verten) og går alltid gjennom klasse D-kjeden + InfraExecutionGate.
       ...cloudControlToolDefinitions(
@@ -1777,8 +1787,12 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   if (oidcWiring.log) (oidcWiring.state === "on" ? console.log : console.error)(JSON.stringify(oidcWiring.log));
   if (oidcWiring.state === "invalid_config") process.exit(1);
   // WP-UI1 (UI1a): eier-flaten (`GET /owner` og `POST /owner/surfaces`), api-only og DORMANT. Uten `JARVIS_OWNER_UI=on` bygges ingenting (identisk med main). Begge flaggene er bundet til step-up-kanalbindingen (gruppen `owner_ui`): wiringen leser `stepUpGate.env` (aldri `process.env`), så de har INGEN effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`.
-  const ownerUi = createOwnerUiWiring({ env: stepUpGate.env, situations: situationSignals.api !== null ? { tools: situationSignals.tools, feedback: situationSignals.api.feedback !== undefined } : null });
+  // WP-UI1 (UI1b): syn-flaten kun når `/vision/*` er montert (`visionRuntime`); ledger-rutene monteres alltid (`toolLedger` under), så ledger-flaten har ingen egen forutsetning.
+  const ownerUiVision = visionRuntime === null ? null : { status: visionRuntime.api.status !== undefined, retention: visionRuntime.api.retention !== undefined };
+  const ownerUi = createOwnerUiWiring({ env: stepUpGate.env, situations: situationSignals.api !== null ? { tools: situationSignals.tools, feedback: situationSignals.api.feedback !== undefined } : null, vision: ownerUiVision, ledger: true });
   if (ownerUi.log) (ownerUi.state === "on" ? console.log : console.error)(JSON.stringify(ownerUi.log));
+  // WP-CI1a (HF6 CI-1): erfaringsregisteret (passiv fangst av referanser og lukkede trekk) med prosjektoren (under nødbremsen) og oppryddingen (kun sletting av utløpte rader). AV uten `JARVIS_CI_EXPERIENCE=true` (ingen porter, timere, ruter eller databasekall); en ukjent verdi stopper oppstarten.
+  const experienceLedger = startExperienceLedger({ pool, env: process.env, gateway: toolGateway, killSwitch, tenantId: owner.tenant_id });
   const deps: ApiDeps = {
     // D-393 (JARVIS-026): `/health` svarer 503 når databasen ikke svarer (tidligere konstant «ok»).
     readiness: makeReadiness({ database: () => pool.query("SELECT 1") }),
@@ -1830,6 +1844,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // query` i server.ts begrenser seg selv til et hardkodet lese-kun
     // allowlist, ingen ny autorisasjonsmekanisme her.
     executive: { gateway: toolGateway },
+    // WP-EV4: `/evals/query` og `/evals/mutate` finnes KUN med JARVIS_EV_EVAL_RUNS=on (ellers 404, identisk med main).
+    ...(evalLab.on ? { evalLab: { gateway: toolGateway } } : {}),
     confirmations: confirmationStore,
     chatJobs,
     // WP-MC7b: inngangen for signerte godkjenninger finnes KUN når authority v2 håndhever (`enforce`); av/observe: identisk med main.
@@ -1851,6 +1867,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     toolLedger: { pool, gateway: toolGateway },
     // WP-H3 (JARVIS-060): eierens eksport/slettplan/sletting (`POST /owner/memory-data`) finnes KUN med JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on (ellers 404, identisk med main). Eier-porten er `ownerGate` over; serveren gir den videre til ruten.
     ...(memoryData ? { memoryData } : {}),
+    // WP-CI1a: eierens innsyn i erfaringsregisteret (`/owner/experience-ledger`, `.../forget`) finnes KUN med JARVIS_CI_EXPERIENCE=true. Eier-porten er `ownerGate` over.
+    ...(experienceLedger ? { experienceLedger: experienceLedger.api } : {}),
     // WP-MC6b: eierens rute for AI-grensen (status og innstramming) finnes KUN med JARVIS_MC_AI_EGRESS=observe|enforce. Eier-porten er `ownerGate` over.
     ...(aiEgress.port !== undefined ? { aiEgressOwner: { pool, mode: aiEgress.port.mode }, aiEgressVoice: aiEgress.port } : {}),
     // WP-D2 (UA-3 «churn/product usage»): produktbruk-webhooken er AV som standard - ruten finnes først når eieren har satt JARVIS_PRODUCT_USAGE_TENANT_ID (en bedrifts-tenant;
@@ -2382,6 +2400,8 @@ porter: se docs/RUNTIME_GATES.md`;
   } else {
     console.log(JSON.stringify({ msg: "incident_producers_disabled" }));
   }
+  // WP-DX3a: diagnoseindeksen over de samme hendelsene (avtrykk, treff, kanter). AV uten `JARVIS_DIAGNOSTIC_INDEX_ENABLED=true`; skriver kun Jarvis' egne diagnosetabeller.
+  startDiagnosticIndexProjector({ pool, env: process.env, tenantId: owner.tenant_id });
   // D-411 (EV-0): KUN observasjon - logger om Safety Constitution er verifisert og om endringsregisterets hash-kjede er hel. Kaster aldri,
   // blokkerer ikke oppstart, og endrer ingenting (selvendring er fortsatt frosset, D-397).
   void checkEv0Boot({

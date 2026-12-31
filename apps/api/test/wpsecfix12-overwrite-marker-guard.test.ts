@@ -15,6 +15,7 @@ const BROAD_VERBS = /(?:^|_)(?:update|edit|patch|replace|set|upsert|rename|modif
 
 /** Treffer et verb over, men skriver ikke tilbake leverandørinnhold. */
 const EXEMPT: Readonly<Record<string, string>> = {
+  "eval_lab.revise_task": "legger til en NY versjon; forrige versjon består (append-only i databasen), så ingenting overskrives",
   "executive.restore_credential": "gjenoppretter en tilbakekalt nøkkel; ingen tekst",
   "executive.restore_autonomy_binding": "gjenoppretter bindinger fra revisjonsraden; kalleren gir kun domenet, ingen innholdsverdier",
   "gce.reset_instance": "starter en VM på nytt; ingen tekst",

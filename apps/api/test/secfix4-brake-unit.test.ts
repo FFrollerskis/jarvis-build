@@ -67,11 +67,14 @@ describe("SECFIX4 register: streng parser", () => {
     // WP-UI1 (UI1a): +1 rute (`POST /owner/surfaces`, klasse read): 134 -> 135 og read 47 -> 48 (runbook WPSECFIX4 §2 har de samme tallene).
     // WP-SECFIX20: +1 rute (`POST /voice/session/validate`, klasse read): 135 -> 136 og read 48 -> 49.
     // WP-MC6b: +1 rute (`POST /owner/ai-egress`, klasse stop: kan bare NEKTE en leverandør): 136 -> 137 og stop 9 -> 10.
-    // WP-JX5a: +2 ruter (`POST /telephony/action` og `POST /webhooks/telephony/events`, begge guarded): 137 -> 139 og guarded 31 -> 33; +1 jobb (`telephony-sweep`, stop).
-    expect(reg.routes.size).toBe(139);
-    expect(count(reg.routes)).toEqual({ effect: 10, config: 19, stop: 10, read: 49, guarded: 33, inbound: 9, exempt: 9 });
-    expect(reg.jobs.size).toBe(52); // 48 i api-prosessen + 4 egne for worker-containeren (SECFIX4b: worker-executive-drain, knowledge-sync-runner, worker-watchdog-tick, worker-watchdog-heartbeat)
-    expect(count(reg.jobs)).toEqual({ effect: 13, guarded: 11, config: 11, stop: 9, exempt: 7, read: 1 });
+    // WP-EV4: +2 ruter (`POST /evals/query` klasse read, `POST /evals/mutate` klasse guarded). WP-CI1a: +2 ruter (`POST /owner/experience-ledger`, klasse read; `.../forget`, klasse stop: sletter kun).
+    // WP-JX5a: +2 ruter (`POST /telephony/action` og `POST /webhooks/telephony/events`, begge guarded). Samlet: 137 -> 143, read 49 -> 51, stop 10 -> 11 og guarded 31 -> 34.
+    expect(reg.routes.size).toBe(143);
+    expect(count(reg.routes)).toEqual({ effect: 10, config: 19, stop: 11, read: 51, guarded: 34, inbound: 9, exempt: 9 });
+    // WP-DX3a: +`diagnostic-index-projector` (config: kun skriving i Jarvis' egne diagnosetabeller). WP-CI1a: +`experience-ledger-projector` (effect) og `experience-ledger-retention` (stop: sletter kun).
+    // WP-JX5a: +`telephony-sweep` (stop). Samlet: 51 -> 55, effect 13 -> 14, config 11 -> 12 og stop 8 -> 10.
+    expect(reg.jobs.size).toBe(55); // 51 i api-prosessen + 4 egne for worker-containeren (SECFIX4b: worker-executive-drain, knowledge-sync-runner, worker-watchdog-tick, worker-watchdog-heartbeat)
+    expect(count(reg.jobs)).toEqual({ effect: 14, guarded: 11, config: 12, stop: 10, exempt: 7, read: 1 });
     expect(brakeRegister()).toBe(reg); // statiske data leses én gang (bremsetilstanden caches aldri)
   });
 

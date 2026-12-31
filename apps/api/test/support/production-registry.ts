@@ -11,6 +11,7 @@ import {
 } from "@jarvis/tool-gateway";
 import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../../src/chat-jobs.ts";
 import { RunRateTransport, runRateToolDefinitions } from "../../src/run-rate.ts";
+import { EvalLabTransport, evalLabToolDefinitions } from "../../src/eval-lab.ts";
 
 /**
  * De REELLE produksjonsdefinisjonene (`firstWaveTools(...)` + hver fabrikk `main.ts` spreder inn i `additionalTools`), bygget offline med tomme/stubbede transporter og ALLE flagg på, slik at de flaggstyrte verktøyene også er med.
@@ -45,7 +46,8 @@ export const COVERED_FACTORIES: Readonly<Record<string, () => ToolDefinition[]>>
   "personal.tools": () => [
     ...homeCriticalToolDefinitions({} as never, homeCriticalConfigFromEnv({})),
     ...carCriticalToolDefinitions({} as never, carCriticalConfigFromEnv({}))
-  ]
+  ],
+  "evalLab.tools": () => evalLabToolDefinitions(new EvalLabTransport({} as never, { person_id: "eier", tenant_ids: ["t"] }))
 };
 
 export function productionDefinitions(): ToolDefinition[] {

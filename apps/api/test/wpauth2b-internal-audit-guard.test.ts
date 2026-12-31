@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { assessClassCCoverage, CLASS_C_COVERAGE, type ClassCCoverageEntry } from "@jarvis/tool-gateway";
 import { createClassCWiring } from "../src/class-c-wiring.ts";
-import { caseCalls, fileCalls, isMutatingSql, methodCalls, proveAuditInSameTransaction } from "./support/audit-proof-ast.ts";
+import { caseCalls, fileCalls, isMutatingSql, mapEntryCalls, methodCalls, proveAuditInSameTransaction } from "./support/audit-proof-ast.ts";
 import { productionClassCUniverse } from "./support/class-c-universe.ts";
 
 /**
@@ -356,7 +356,9 @@ describe("A4: KJENTE GRENSER (dokumentert i runbooken): vakten godtar dette fort
 const AUDITED = Object.entries(CLASS_C_COVERAGE).filter(([, e]) => e.status === "internal_audited");
 
 /** Handlingen går faktisk til metoden beviset gjelder (ellers kunne beviset gjelde en annen metode enn den som kjører). */
-const DISPATCH: Record<string, { file: string; action: string; calls: string; then?: { file: string; scope: string; method: string; calls: string } }> = {
+const DISPATCH: Record<string, { file: string; action: string; calls: string; map?: string; then?: { file: string; scope: string; method: string; calls: string } }> = {
+  // Handlingstabellen i eval-transporten (`EVAL_ACTIONS[handling].run`) i stedet for `switch`: samme krav (oppslaget for handlingen kaller metoden beviset gjelder).
+  "eval_lab.set_budget": { file: "apps/api/src/eval-lab.ts", action: "set_budget", calls: "setBudget", map: "EVAL_ACTIONS" },
   "situations.subscribe": { file: "modules/situations/src/signals-transport.ts", action: "subscribe", calls: "subscribe" },
   "situations.set_subscription_enabled": { file: "modules/situations/src/signals-transport.ts", action: "set_subscription_enabled", calls: "setEnabled" },
   "situations.remove_subscription": { file: "modules/situations/src/signals-transport.ts", action: "remove_subscription", calls: "remove" },
@@ -369,11 +371,20 @@ const DISPATCH: Record<string, { file: string; action: string; calls: string; th
 };
 
 describe("B: hver `internal_audited`-handling har en struktursjekk som holder mot den FAKTISKE koden", () => {
-  it("settet er pinnet (seks handlinger), og hver har audit_proof", () => {
+  it("settet er pinnet (sju handlinger), og hver har audit_proof", () => {
     expect(AUDITED.map(([key]) => key).sort()).toEqual([
-      "executive.record_evolution_decision", "situations.remove_subscription", "situations.reset_rule_tuning", "situations.set_critical_quiet_bypass", "situations.set_subscription_enabled", "situations.subscribe"
+      "eval_lab.set_budget", "executive.record_evolution_decision", "situations.remove_subscription", "situations.reset_rule_tuning", "situations.set_critical_quiet_bypass", "situations.set_subscription_enabled", "situations.subscribe"
     ]);
     for (const [key, entry] of AUDITED) expect(entry.audit_proof, key).toBeDefined();
+  });
+
+  it("handlingstabell-formen godtas bare når oppslaget for akkurat den handlingen kaller metoden", () => {
+    const source = `export const T = Object.freeze({ a: { run: (s: any, p: any) => s.doA(p) }, b: { run: (s: any, p: any) => s.doB(p) }, c: { other: (s: any) => s.doA() } });`;
+    expect(mapEntryCalls(source, "T", "a", "doA")).toBe(true);
+    expect(mapEntryCalls(source, "T", "a", "doB")).toBe(false);
+    expect(mapEntryCalls(source, "T", "c", "doA")).toBe(false);
+    expect(mapEntryCalls(source, "T", "d", "doA")).toBe(false);
+    expect(mapEntryCalls(source, "U", "a", "doA")).toBe(false);
   });
 
   it("`audit_is_effect` er kun satt for executive.record_evolution_decision (revisjonen ER effekten); alle de andre må ha en annen endring i samme transaksjon", () => {
@@ -399,7 +410,8 @@ describe("B: hver `internal_audited`-handling har en struktursjekk som holder mo
     expect(Object.keys(DISPATCH).sort()).toEqual(AUDITED.map(([key]) => key).sort());
     for (const [key, entry] of AUDITED) {
       const d = DISPATCH[key]!;
-      expect(caseCalls(read(d.file), d.action, d.calls), `${key}: ${d.file} case "${d.action}" kaller ikke ${d.calls}`).toBe(true);
+      const dispatched = d.map === undefined ? caseCalls(read(d.file), d.action, d.calls) : mapEntryCalls(read(d.file), d.map, d.action, d.calls);
+      expect(dispatched, `${key}: ${d.file} «${d.action}» kaller ikke ${d.calls}`).toBe(true);
       if (d.then !== undefined) expect(methodCalls(read(d.then.file), { scope: d.then.scope, method: d.then.method }, d.then.calls), `${key}: ${d.then.scope}.${d.then.method} kaller ikke ${d.then.calls}`).toBe(true);
       // for handlinger uten andre ledd er beviset metoden transporten kaller
       if (d.then === undefined) expect(entry.audit_proof!.method, key).toBe(d.calls);

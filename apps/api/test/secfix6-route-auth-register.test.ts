@@ -43,7 +43,10 @@ describe("R8b register: form og dekning", () => {
   it("antall per klasse er festet (en endring er en bevisst omklassifisering)", () => {
     const counts: Record<string, number> = {};
     for (const value of Object.values(AUTH)) counts[value] = (counts[value] ?? 0) + 1;
-    expect(counts).toEqual({ "anonym": 19, "grant": 49, "eier": 36, "eier+step-up": 35 });
+    // WP-EV4: +1 eier (/evals/query) og +1 eier+step-up (/evals/mutate).
+    // WP-CI1a: +`/owner/experience-ledger` (eier: kun lesing) og `.../forget` (eier+step-up).
+    // WP-JX5a: +`/webhooks/telephony/events` (anonym: leverandørsignert) og `/telephony/action` (eier+step-up). Samlet: anonym 19, eier 38, eier+step-up 37.
+    expect(counts).toEqual({ "anonym": 19, "grant": 49, "eier": 38, "eier+step-up": 37 });
   });
 });
 
@@ -214,6 +217,16 @@ describe("R8b tabellstyrte flater", () => {
 });
 
 describe("R8b øvrige moduler: markører i koden", () => {
+  it("/owner/experience-ledger: eier for lesing; glemming har i tillegg step-up, og eierporten kommer først", () => {
+    expect(claimOf("POST /owner/experience-ledger")).toBe("eier");
+    expect(claimOf("POST /owner/experience-ledger/forget")).toBe("eier+step-up");
+    const text = code("apps/api/src/experience-ledger-routes.ts");
+    expect(text).toMatch(/if \(!\(await h\.requireOwner\(identity, \{ tool_id: EXPERIENCE_LEDGER_TOOL_ID, action: label \}\)\)\) return true;/);
+    expect(text).toMatch(/if \(forgetting\) \{\s*const stepUp = h\.stepUp\(identity, "experience_ledger_forget"\);/);
+    expect(text.indexOf("h.requireOwner(identity")).toBeLessThan(text.indexOf("h.stepUp(identity"));
+    expect(text.indexOf("h.stepUp(identity")).toBeLessThan(text.indexOf("deps.forget("));
+  });
+
   it("/owner/memory-data: eier og step-up for alle handlinger", () => {
     expect(claimOf("POST /owner/memory-data")).toBe("eier+step-up");
     expect(code("apps/api/src/memory-data-routes.ts")).toMatch(/if \(!\(await h\.requireOwner\(identity, \{ tool_id: MEMORY_DATA_TOOL_ID, action: label \}\)\)\) return true;\s*const stepUp = h\.stepUp\(identity, `memory_data_\$\{label\}`\);/);

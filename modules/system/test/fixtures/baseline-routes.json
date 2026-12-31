@@ -17,6 +17,8 @@
     { "method": "POST", "path": "/deployments/ingest/github", "status": 401, "error": "grant_required" },
     { "method": "POST", "path": "/devices/challenge", "status": 400, "error": "malformed_request" },
     { "method": "POST", "path": "/devices/register", "status": 400 },
+    { "method": "POST", "path": "/evals/mutate", "status": 404, "error": "not_found", "gate": "JARVIS_EV_EVAL_RUNS" },
+    { "method": "POST", "path": "/evals/query", "status": 404, "error": "not_found", "gate": "JARVIS_EV_EVAL_RUNS" },
     { "method": "POST", "path": "/executive/mutate", "status": 401, "error": "grant_required" },
     { "method": "POST", "path": "/executive/query", "status": 401, "error": "grant_required" },
     { "method": "POST", "path": "/finance/actions", "status": 401, "error": "grant_required" },

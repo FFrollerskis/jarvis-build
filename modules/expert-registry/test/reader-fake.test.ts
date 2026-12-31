@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { describe, expect, it } from "vitest";
 import { GENESIS_HASH, transitionEntryHash, type ChainRow, type TransitionKind } from "../src/chain.ts";
+import { anchorRecord, expertRef, type AnchorInput, type AnchorRecord, type AnchorRow } from "../src/anchors.ts";
 import { packFacts, projectClaims, projectSources } from "../src/projections.ts";
 import { buildCatalog, listExperts, registryStatus, showVersion, verifyRegistry } from "../src/reader.ts";
 import type { ClaimDbRow, ExpertRow, SourceDbRow, TransitionDbRow, VersionRow } from "../src/store.ts";
@@ -19,6 +20,7 @@ interface Dataset {
   claims: Array<ForVersion<ClaimDbRow>>;
   sources: Array<ForVersion<SourceDbRow>>;
   transitions: TransitionDbRow[];
+  anchors?: AnchorRow[];
 }
 
 const AT = (n: number): string => `2026-11-26T12:00:0${n}.000000Z`;
@@ -61,7 +63,8 @@ function build(tenant: string, expertId: string, opts: { variant?: string; kinds
 }
 
 const merge = (...parts: Dataset[]): Dataset => ({
-  experts: parts.flatMap((p) => p.experts), versions: parts.flatMap((p) => p.versions), claims: parts.flatMap((p) => p.claims), sources: parts.flatMap((p) => p.sources), transitions: parts.flatMap((p) => p.transitions)
+  experts: parts.flatMap((p) => p.experts), versions: parts.flatMap((p) => p.versions), claims: parts.flatMap((p) => p.claims), sources: parts.flatMap((p) => p.sources), transitions: parts.flatMap((p) => p.transitions),
+  anchors: parts.flatMap((p) => p.anchors ?? [])
 });
 
 interface Call {
@@ -120,6 +123,7 @@ class FakeDb {
     if (t.includes("FROM expert_version_transitions t WHERE t.tenant_id = $1 ORDER BY t.expert_id")) return [...d.transitions].sort((a, b) => (a.expert_id === b.expert_id ? Number(a.seq) - Number(b.seq) : a.expert_id < b.expert_id ? -1 : 1));
     if (t.includes("FROM expert_claims WHERE tenant_id = $1 AND version_id = $2")) return d.claims.filter((c) => c.version_id === params[1]);
     if (t.includes("FROM expert_sources WHERE tenant_id = $1 AND version_id = $2")) return d.sources.filter((s) => s.version_id === params[1]);
+    if (t.includes("FROM audit_events WHERE tenant_id = $1 AND type = ANY($2::text[])")) return (d.anchors ?? []).filter((a) => params[2] === undefined || JSON.stringify((a.anchor as Partial<AnchorRecord> | null)?.expert) === params[2]);
     throw new Error(`unexpected SQL in the fake pool: ${t.slice(0, 90)}`);
   }
 }
@@ -213,6 +217,42 @@ describe("tenantvakten når forfilteret svikter", () => {
     await expect(showVersion({ pool: db.pool, clock }, A, a.version_id)).rejects.toMatchObject({ code: "integrity_failed", detail: "identity_mismatch" });
     expect(auditOf(db.audits[0]!).payload.foreign_rows).toBeGreaterThanOrEqual(1);
     expect(JSON.stringify(db.audits)).not.toContain(b.version_id);
+  });
+
+  it("revisjonsankrene følger samme tenantvakt: et fremmed tilbakekallingsanker merker aldri vår versjon og telles", async () => {
+    const a = build(A, "pricing-a", { kinds: ["registered", "published"] });
+    const full = (over: Partial<AnchorInput> = {}): AnchorRecord => anchorRecord({ expert_id: "pricing-a", version_id: a.version_id, seq: "1", entry_hash: sha("entry"), genesis_hash: sha("some-chain"), ...over });
+    // et tilbakekallingsanker som KUN bærer ekspert og versjon (ingen sjekkpunktfelt)
+    const recallOnly = { expert: expertRef("pricing-a"), version: full().version };
+    const anchor = (tenant: string, type: string, value: unknown = recallOnly): AnchorRow => ({ tenant_id: tenant, type, anchor: value });
+    const foreign = new FakeDb({ ...a.data, anchors: [anchor(B, "expertise.version_recalled")] });
+    expect((await showVersion({ pool: foreign.pool, clock }, A, a.version_id)).state).toBe("published");
+    expect(auditOf(foreign.audits[0]!).payload).toMatchObject({ foreign_rows: 1 });
+    // vårt eget anker gjør versjonen tilbakekalt, selv uten tilbakekallingsrad
+    const own = new FakeDb({ ...a.data, anchors: [anchor(A, "expertise.version_recalled")] });
+    expect((await showVersion({ pool: own.pool, clock }, A, a.version_id)).state).toBe("recalled");
+    expect((await buildCatalog({ pool: own.pool, clock }, A)).entries[0]).toMatchObject({ freshness: { recalled: true } });
+    // et sjekkpunkt for denne kjeden som ikke stemmer: fail closed
+    const genesis = a.data.transitions[0]!.entry_hash;
+    const moved = new FakeDb({ ...a.data, anchors: [anchor(A, "expertise.version_published", full({ seq: "2", entry_hash: sha("other"), genesis_hash: genesis }))] });
+    await expect(showVersion({ pool: moved.pool, clock }, A, a.version_id)).rejects.toMatchObject({ code: "chain_broken", detail: "checkpoint" });
+    // et sjekkpunkt for en ANNEN kjede (annen genesis), en annen eksperts sjekkpunkt og et ufullstendig/uleselig anker teller ikke
+    const here = full({ genesis_hash: genesis });
+    const malformed = [
+      null, "[REDACTED:openai_key]", [], {}, { ...here, seq: 0 }, { ...here, seq: "2" }, { ...here, entry: [1, 2, 3] }, { ...here, entry: [...here.entry.slice(1), 2 ** 32] }, { ...here, entry: [...here.entry.slice(1), 1.5] }, { ...here, expert: null }
+    ];
+    const other = new FakeDb({
+      ...a.data,
+      anchors: [
+        anchor(A, "expertise.version_published", full({ seq: "7", genesis_hash: sha("another-chain") })),
+        anchor(A, "expertise.version_published", anchorRecord({ expert_id: "pricing-b", version_id: a.version_id, seq: "9", entry_hash: sha("x"), genesis_hash: genesis })),
+        ...malformed.map((value) => anchor(A, "expertise.version_published", value)),
+        anchor(A, "expertise.version_recalled", { version: [1, 2] })
+      ]
+    });
+    expect((await showVersion({ pool: other.pool, clock }, A, a.version_id)).state).toBe("published");
+    // `verify` leser ankrene for HELE tenanten (uten ekspertfilter): en annen eksperts sjekkpunkt må ikke treffe denne eksperten
+    expect((await verifyRegistry({ pool: other.pool, clock }, A)).experts.flatMap((e) => e.problems)).toEqual([]);
   });
 
   it("showVersion: en egen versjon gir kun et sammendrag (aldri pakketeksten), og tilstanden utledes av overgangene", async () => {

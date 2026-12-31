@@ -580,7 +580,9 @@ describe("K7c: ingen ci.*-tabell har kolonner for credential, secret, policy, au
     }
     const planned_ = ciShards.flatMap((c) => c.state_store.planned_tables);
     // WP-EV11 (PCF-2-04): `ci_outcome_evidence` er ikke lenger planlagt her (utfallsevidens eies av `ev.outcome-ledger`, og CI-1 leser den via leseporten), så gulvet gikk bevisst fra 14 til 13.
-    expect(planned_.length).toBeGreaterThanOrEqual(13);
+    // WP-CI1a: erfaringsregisteret har bygd tre av dem (migrasjon 255): de står nå i `tables` og sjekkes i `real`-løkken over, så gulvet for PLANLAGTE gikk bevisst fra 13 til 10.
+    expect(real.map((t) => t.name)).toEqual(expect.arrayContaining(["ci_experiences", "ci_missed_opportunities", "ci_session_deltas", "ci_capture_marks"]));
+    expect(planned_.length).toBeGreaterThanOrEqual(10);
     expect(planned_).not.toContain("ci_outcome_evidence");
     for (const t of planned_) expect(ciTableNameProblem(t), t).toBeNull();
   });
@@ -729,7 +731,11 @@ describe("hjelpere er ikke vakuøse og leser det virkelige repoet", () => {
     const dir = ciCodeFiles(ROOT, [{ ...(byId.get("ci.contracts") as ComponentShard), code_paths: ["packages/contracts/src/program"] }]);
     expect(dir.length).toBeGreaterThan(10);
     expect(dir.every((f) => f.startsWith("packages/contracts/src/program/"))).toBe(true);
-    expect(ciCodeFiles(ROOT, [byId.get("ci.experience-ledger") as ComponentShard])).toEqual([]);
+    expect(ciCodeFiles(ROOT, [byId.get("ci.practice") as ComponentShard])).toEqual([]);
+    // WP-CI1a: erfaringsregisteret er bygd, så kodevaktene (K7b) gjelder nå hele modulen (uten tester).
+    const learning = ciCodeFiles(ROOT, [byId.get("ci.experience-ledger") as ComponentShard]);
+    expect(learning).toContain("modules/learning/src/index.ts");
+    expect(learning.every((f) => f.startsWith("modules/learning/src/"))).toBe(true);
   });
 
   it("selvtestverdenene bruker det virkelige manifestet (ikke en kopi): ACTIVE-regelen og prefiksene er de samme", () => {

@@ -1,10 +1,11 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 //
-// WP-EX0b (HF4 EX-0 del b): EIER-CLI for ekspertregisteret (status, list, show, verify, import, export) på NAS-en. All logikk ligger i `expert-registry-cli.ts`; denne filen er kun prosess-inngangen. Se `docs/runbooks/WPEX0B_EXPERT_REGISTRY.md`.
+// WP-EX0b (HF4 EX-0 del b): EIER-CLI for ekspertregisteret (status, list, show, verify, import, export, eval-register, request-publish, publish, record-check, recall, route) på NAS-en. All logikk ligger i `expert-registry-cli.ts`; denne filen er kun
+// prosess-inngangen og bygger de ekte portene (`expert-registry-wiring.ts`: konstitusjon, modellkatalog og autoritet). Se `docs/runbooks/WPEX0B_EXPERT_REGISTRY.md`.
 //
 // Autoritet (samme argument som `org-admin-main.ts`/`device-trust-main.ts`/`authority-policy-main.ts`, D-131): du har tilgang til maskinen og kjørte kommandoen selv. Ingenting kjører automatisk, og dette er IKKE api, worker, en rute, et
 // modellverktøy eller en jobb. Til forskjell fra authority-policy kjører CLI-en med RUNTIME-rollen (NOSUPERUSER NOBYPASSRLS: RLS, minnerom-policyene og triggerne i migrasjon 190 gjelder): starten feiler lukket hvis rollen omgår RLS.
-// Flagget JARVIS_EXPERTISE leses KUN i CLI-logikken (`import` og `export` nektes når det er av; ugyldig verdi nektes), aldri i api eller worker.
+// Flagget JARVIS_EXPERTISE leses KUN i CLI-logikken (skrivende kommandoer unntatt recall nektes når det er av; ugyldig verdi nektes), aldri i api eller worker.
 //
 // Bruk (på NAS, fra repoets rot - kjører i `migrate`-tjenesten som har runtime-rollens påloggingsopplysninger; utkast på stdin og eksport på stdout, ingen volummontering):
 //   ops/nas/expert-registry.sh status --tenant tenant-eksempel
@@ -20,6 +21,7 @@ import { systemClock } from "@jarvis/expert-registry";
 import { ownerConfigOrExit } from "./owner.ts";
 import { openNewFile, readRegularFile, readStreamCapped } from "./expert-registry-io.ts";
 import { describeUnexpectedError, runExpertRegistryCli } from "./expert-registry-cli.ts";
+import { expertRegistryPorts } from "./expert-registry-wiring.ts";
 
 // Eier fra validert konfig (fail closed uten) - samme kilde som seed og provisjonering.
 const owner = ownerConfigOrExit();
@@ -33,6 +35,8 @@ try {
     pool,
     env: process.env,
     clock: systemClock,
+    // årsaker til nekt fra konstitusjon og autoritet (kun lukkede koder og id-er) går til stderr
+    ports: expertRegistryPorts({ pool, env: process.env, owner_person_id: owner.owner_person_id, clock: systemClock, log: (line) => console.error(JSON.stringify(line)) }),
     io: {
       out: (line) => console.log(line),
       err: (line) => console.error(line),
