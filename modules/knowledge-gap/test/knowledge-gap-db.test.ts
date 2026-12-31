@@ -515,6 +515,22 @@ describe("WP-JX7a: kunnskapskilder gjennom livsløpet", () => {
     expect(await listAll(org)).toEqual([]);
   });
 
+  it("et avvist kildehull står urørt når kilden blir frisk; en ny episode undertrykkes i avvisningsperioden og gir nytt hull etterpå", async () => {
+    const org = await freshOrg(db.admin);
+    await insertSyncState(db.admin, { tenant: org.tenant, instance: INSTANCE, watermarkAt: NOW - 20 * DAY });
+    expect(await detect(org)).toMatchObject({ inserted: 1 });
+    const [gap] = await listAll(org);
+    await dismissGap(db.app, org.tenant, gap!.gap_id, { person_id: org.person, session_id: "s" }, { now_ms: NOW });
+    await insertSyncedDocument(db.admin, { tenant: org.tenant, instance: INSTANCE, syncedAt: NOW + HOUR });
+    // Gjenopprettingen lukker kun åpne og sendte hull: en avvist rad endres aldri (databasen forbyr det), så runden går igjennom.
+    expect(await detect(org, { now: NOW + 2 * HOUR })).toMatchObject({ recovered: 0, inserted: 0 });
+    expect(await statuses(org)).toEqual(["dismissed"]);
+    // 16 dager senere er kilden foreldet igjen: undertrykt så lenge avvisningen gjelder (30 dager), deretter et nytt hull.
+    expect(await detect(org, { now: NOW + 16 * DAY })).toMatchObject({ inserted: 0, duplicates: 1 });
+    expect(await detect(org, { now: NOW + 31 * DAY })).toMatchObject({ inserted: 1 });
+    expect(await statuses(org)).toEqual(["dismissed", "open"]);
+  });
+
   it("et utløpt foreldet hull blir liggende mens kilden er foreldet, og slettes når den er frisk", async () => {
     const org = await freshOrg(db.admin);
     await insertSyncState(db.admin, { tenant: org.tenant, instance: INSTANCE, watermarkAt: NOW - 20 * DAY });

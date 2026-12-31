@@ -34,7 +34,7 @@ Sensitiviteten er den strengeste av rommet, verktøyet og jobben (jobbens ukjent
 
 ### Kunnskapskilder: forutsetninger
 
-- Kildesignalene bygger på synktilstanden, som workeren kun skriver med `JARVIS_KNOWLEDGE_SYNC_STATE=on` (standard AV). Uten tilstand finnes ingen kildesignaler; gammel tilstand (flagget slått av igjen) motbevises av dokumenter synket senere.
+- Kildesignalene bygger på synktilstanden, som workeren kun skriver med `JARVIS_KNOWLEDGE_SYNC_STATE=on` (standard AV). Uten tilstand finnes ingen kildesignaler; gammel tilstand (flagget slått av igjen) motbevises bare av dokumenter synket senere. En kilde uten dokumenter (tom mappe) har ikke noe slikt motbevis og kan derfor likevel meldes som ikke oppdatert (eller fortsatt ugyldiggjort) etter at synktilstanden er slått av.
 - Feilede synkforsøk lagres ikke. En tidligere listet kilde kan derfor ikke skilles fra en kilde hvor synken er slått helt av: den meldes foreldet etter 14 dager (påstanden «ikke oppdatert» stemmer da).
 - Et kildehull lukkes (`expired`, revidert `knowledge_gap.recovered`) ved neste runde etter at kilden er frisk igjen (ikke når tilstandssettet er avkortet).
 
