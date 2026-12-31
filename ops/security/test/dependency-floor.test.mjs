@@ -20,15 +20,22 @@ function belowFloor(version) {
   return match[4] !== undefined;
 }
 
-const wsVersions = () => [...parseLockfile(readFileSync(new URL("../../../pnpm-lock.yaml", import.meta.url), "utf8")).packages.values()]
+const lockfile = () => readFileSync(new URL("../../../pnpm-lock.yaml", import.meta.url), "utf8");
+const wsVersions = (text) => [...parseLockfile(text).packages.values()]
   .filter((entry) => entry.name === "ws")
   .map((entry) => entry.version);
 
 describe("sikkerhetsgulv for ws i pnpm-lock.yaml", () => {
   it("hver låste ws-versjon er på eller over gulvet", () => {
-    const versions = wsVersions();
+    const versions = wsVersions(lockfile());
     expect(versions.length).toBeGreaterThan(0); // vakten skal ikke være tom: voice-gateway avhenger av ws
     expect(versions.filter(belowFloor)).toEqual([]);
+  });
+
+  it("en ws-nøkkel uten versjonsnummer samles inn og avvises", () => {
+    const key = "ws@file:vendor/ws-8.23.4";
+    const sample = `lockfileVersion: '9.0'\n\npackages:\n\n  ${key}:\n    resolution: {directory: vendor/ws-8.23.4, type: directory}\n\nsnapshots:\n\n  ${key}: {}\n`;
+    expect(wsVersions(sample).filter(belowFloor)).toEqual(["file:vendor/ws-8.23.4"]);
   });
 
   it("gulvet skiller gamle og rettede versjoner", () => {
