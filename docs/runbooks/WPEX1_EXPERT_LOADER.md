@@ -1,0 +1,64 @@
+# WP-EX1: ekspertlasteren og injeksjonsgrensen (`expert.search_packs` / `expert.read_pack`, HF4 EX-1)
+
+**Status: `DORMANT` (flagget `JARVIS_EXPERT_LOOKUP`, AV som standard) og `NOT VERIFIED` mot ekte pakker, ekte modell, NAS og ekte bruk. INGENTING er `VERIFIED`.** Koden er bygget og testet hermetisk, inkludert med ekte `main.ts` mot falske leverandører. I drift finnes det dessuten ingen publiserte pakker å slå opp i før publisering er mulig (`BLOCKED_EXTERNAL`, se `WPEX0B_EXPERT_REGISTRY.md`).
+`CORE_DEPENDENCY_DECISION_REQUIRED=false`: oppslaget leser Jarvis' eget register (`JARVIS_CANONICAL`, D-64); ingen ny leverandør, SaaS, rammeverk eller migrasjon.
+
+## 1. Hva er bygget, og hva er ikke bygget
+
+| Kapabilitet | Status | Bevis (test) |
+|---|---|---|
+| To lese-verktøy (klasse A, ubetrodd output, eier-kun, 30/min, 15 s) i chattens lese-nivå | `WIRED`, `DORMANT` | `modules/tool-gateway/test/wpex1-expert-transport.test.ts`; `apps/api/test/wpex1-expert-lookup-flow.test.ts` |
+| Lasteren: kun nyeste publiserte versjon, re-verifisert; rom, kanal, rettigheter, gyldighet, jurisdiksjon, ferskhet, tilbakekalling | `WIRED`, `DORMANT` | `modules/expert-registry/test/lookup.test.ts`, `lookup-content.test.ts` |
+| Bruk (`expert_usage_events`) og revisjonsrad (`expertise.lookup`) FØR levering | `WIRED`, `DORMANT` | `wpex1-expert-lookup-wiring.test.ts`, flyttesten |
+| Skyskjerm (beskyttet innhold aldri til skymodell) og merknad bak svaret | `WIRED`, `DORMANT` | `wpex1-expert-cloud-screen.test.ts`, flyttesten |
+| Bruk-tids-kontrollpunkt `excludeAtUse` (for verifikasjonen i WP-EX4) | `BUILT_UNWIRED` | `lookup.test.ts`, `lookup-content.test.ts`; se §5 |
+| Utvalg av pakker: ruteren i `@jarvis/expertise` (domene, jurisdiksjon, risiko, ferskhet) | `PARTIAL` | ingen semantisk gjenfinning og ingen automatisk domeneutledning; modellen velger `domains` |
+| Verktøyene velges bare for turer som nevner ekspert eller ekspertpakke | `PARTIAL` | `turn-context.ts` (`TOOL_INTENTS.expert`); et fagspørsmål uten slike ord får dem ikke |
+| Automatisk innlasting av pakker i prompten («context loader» som legger inn tekst selv) | `NOT_BUILT` (bevisst) | pakkeinnhold finnes kun som verktøyresultat |
+| Tale, Telegram, bakgrunnsjobber, arbeider-prosessen | `NOT_BUILT` | verktøyene står kun i web-chattens lese-nivå; koblingen er i `main.ts` |
+| Andre enn eieren (delegerte, medlemmer) | `DEFERRED` | `owner_only` ved utførelse |
+| Scope `business_unit`, `restricted`, `empire` | `NOT_BUILT` | aldri synlige |
+| Pakkens `tool_requirements` og budsjett | leveres ikke | gir aldri en rett |
+
+## 2. Slik virker et oppslag (rekkefølgen er fast og fail-closed)
+
+1. **Flagg:** `JARVIS_EXPERT_LOOKUP` nøyaktig `on`. Alt annet er AV (ugyldig verdi logger `expert_lookup_flag_invalid`). AV finnes verktøyene ikke: samme verktøyliste og atferd som uten koblingen; med PÅ får systemprompten ett fast tillegg i verktøykatalogen (aldri pakkedata).
+2. **Gateway:** klasse A, Policy Gateway, eier-kun, rategrense, revisjon `tool.executed`.
+3. **Hvem:** tenant, person, rom og kanal kommer fra den signerte identiteten, aldri fra argumentene (ukjente argumenter avvises av skjemaet).
+4. **Synlighet:** global pakke for alle medlemmer; selskapspakke kun i `business` og privat pakke kun i `personal` for eieren, begge kun på en kanal som viser beskyttede data. Ikke-synlig og ikke-eksisterende gir samme svar.
+5. **Ruteren:** publisert, ikke tilbakekalt, rettigheter, risiko (den strengeste av spørsmålets og pakkens), jurisdiksjon (påkrevd ved høy risiko), ferskhet.
+6. **Lasting:** kun nyeste publiserte versjon, re-verifisert mot hash-kjeden; `excludeAtUse` (§5); rettighetsfilter for brukeren; gyldighetsvindu (utløpte claims og alt som hviler på dem faller); nøytralisert tittel (usikker tittel nekter versjonen); kanalfilter; nøytralisering per side (et usikkert steg fjerner hele prosedyren, og en for stor enhet vises aldri kuttet).
+7. **Bruk før levering:** `expert_usage_events` og revisjonsraden `expertise.lookup` skrives; feiler noen av dem, leveres ingenting. Søk registrerer ingen bruk (kun oversikt, ikke innhold).
+8. **Ut:** resultatet er `untrusted` (turen smittes: klasse C/D og eksterne eller betalte skrivinger krever ny, bundet bekreftelse), og skyskjermen gjelder.
+
+Avslag er lukkede koder med faste tekster: `not_available`, `version_not_current`, `recalled`, `not_fresh`, `jurisdiction_required`, `jurisdiction_mismatch`, `risk_below_task`, `rights`, `expired`, `integrity`, `unsafe_content`, `usage_not_recorded`, `invalid_query`. Porten kan aldri skrive egen tekst inn i svaret.
+
+## 3. Personvern og skymodell
+
+- Verktøyturer går til skymodellen (D-431) med mindre `JARVIS_TOOL_TURN_MODEL=off` eller turen er lokal. Skyskjermen er det eneste som holder innhold tilbake: alt som ikke er bevist offentlig delbart (selskaps- og privatpakker, lisensiert og intern proveniens), all tekst som klassifiseres som helse, sterk økonomi eller hemmelighet, og alt med ukjent form holdes tilbake. Svaret får en merknad bak, og brukeren kan skrive «kun lokale modeller».
+- En lokal modell får hele resultatet; leser den noe skyen ikke ville fått, merkes turen begrenset (`memory_floor = special`).
+- Også offentlig, global ekspertkunnskap om helse og økonomi holdes i dag tilbake fra skymodellen av klassifiseringen (åpent spørsmål til eieren, se rapporten for pakken).
+
+## 4. Konfigurasjon
+
+- `JARVIS_EXPERT_LOOKUP` videresendes kun til `api` (`infra/local/service-env.mjs`, `docker-compose.yml`, `.env.example`); registeret `config/system/gates.json` merker den `on` i full-profilen (`infra/local/profiles/full.env`).
+- Uavhengig av `JARVIS_EXPERTISE` (som styrer eier-CLI-ens skrivinger).
+- Ingen ny hemmelighet: verktøyene bruker samme interne referanse som de andre interne verktøyene.
+
+## 5. Kontrollpunktet `excludeAtUse` (kobling av verifikasjonen)
+
+`LookupDeps.excludeAtUse(pack, now, { expert_id, version_id })` spørres for hver versjon som skal vises, av både søk og lesing, etter hash-kjeden og før noe bygges (`modules/expert-registry/src/lookup.ts`, funksjonen `open`). Den returnerer `{ pack_blocked, sources, items }`, samme form som `verificationExclusions` i WP-EX4 (som dermed kan kobles på direkte). Utelukkede kilder og elementer tas bort sammen med alt som hviler på dem; `pack_blocked` nekter versjonen. Kaster porten eller svarer i en ukjent form (også et løfte), nektes versjonen. Koblingen skjer i composition root (`apps/api/src/expert-lookup-wiring.ts`, `expertLookupPort`); i dag er ingenting koblet på, så versjoner publisert uten verifikasjon vises slik lasteren ellers viser dem.
+
+## 6. Verifikasjon (kommandoer)
+
+```
+# som OS-bruker postgres (embedded Postgres nekter root); én arbeider
+pnpm exec vitest run --maxWorkers=1 modules/expert-registry modules/expertise
+pnpm exec vitest run --maxWorkers=1 modules/tool-gateway/test/wpex1-expert-transport.test.ts apps/api/test/wpex1-
+```
+
+`NOT VERIFIED` (eierens handling): 1) publiser minst én ekte pakke (krever signert konstitusjon og godkjenning, se `WPEX0B_EXPERT_REGISTRY.md`); 2) sett `JARVIS_EXPERT_LOOKUP=on` for api; 3) spør i web-chatten «spør ekspertpakken om ...»; 4) kontroller raden i `expert_usage_events` og revisjonsraden `expertise.lookup`, og at en selskapspakke gir merknaden om tilbakeholdt innhold når skymodellen svarer.
+
+## 7. Rollback
+
+Fjern flagget (eller sett `off`) og start api på nytt: verktøyene forsvinner og ingen annen atferd endres. Bruksradene og revisjonen beholdes. Ingen migrasjon å rulle tilbake.
