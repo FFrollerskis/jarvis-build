@@ -277,6 +277,12 @@ describe("hvem importerer registeret", () => {
     expect(importersOf(repo().hits, (h) => isReaderSpecifier(h.specifier))).toEqual([...ALLOWED_READER_IMPORTERS].sort());
   });
 
+  it("portene bak verifikasjonen (`expert-verification.ts`) tar kun typer fra registeret, aldri verdier", () => {
+    const own = repo().hits.filter((h) => h.file === "apps/api/src/expert-verification.ts");
+    expect(own.length).toBeGreaterThan(0);
+    expect(own.filter((h) => !h.typeOnly)).toEqual([]);
+  });
+
   it("bare oppslagskoblingen får bruksregisteret (`/usage`)", () => {
     expect(importersOf(repo().hits, (h) => isUsageSpecifier(h.specifier))).toEqual([...ALLOWED_USAGE_IMPORTERS].sort());
   });
