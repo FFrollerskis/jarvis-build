@@ -1,6 +1,6 @@
 # WP-SECDEPS: sikkerhetsoppdatering av avhengigheter
 
-Kort oppdatering som fjerner kjente sikkerhetsfunn i avhengighetene. Ingen endring i applikasjonskoden, ingen migrasjoner, ingen nye flagg og ingen nye `.env`-verdier.
+Kort oppdatering som fjerner kjente sikkerhetsfunn i avhengighetene og legger en nestingsgrense på JSON-innhold. Ingen migrasjoner, ingen nye flagg og ingen nye `.env`-verdier.
 
 ## Hva som er endret
 
@@ -19,26 +19,37 @@ Kort oppdatering som fjerner kjente sikkerhetsfunn i avhengighetene. Ingen endri
 - `ops/security/test/dependency-floor.test.mjs` feiler hvis låsfilen igjen løser `ws` under laveste rettede versjon for hovedlinjen (8.23.4, 7.5.16, 6.2.9, 5.2.10). En annen hovedlinje avvises til noen har vurdert den.
   Testen gjør ingen registeroppslag: et nytt sikkerhetsråd må heve gulvet for hånd.
 
+## Nestingsgrense (64 nivåer)
+
+Grensen sjekkes før noe skjema ser innholdet, uten rekursjon, og er den samme som ekspertregisteret allerede bruker.
+
+- API-ets JSON-kropper (`readJsonBody`): dypere enn 64 gir `400 payload_too_deep`.
+- Verktøyargumenter fra modellsvar (`validateToolArgs` i verktøyløkken): dypere enn 64 utføres ikke, og modellen får `INVALID_ARGUMENTS:too_deep`.
+
+Vanlige forespørsler bruker noen få nivåer.
+
 ## zod (ikke oppgradert)
 
 zod 3.25.76 har ett høy-alvorlig funn om høy minnebruk ved parsing av store lister, og det finnes ingen retting i 3.x. `.max()` på et skjema begrenser ikke arbeidet. Tiltaket er derfor at innholdet er begrenset før zod ser det:
 
 | Inngang | Grense før parsing | Parses med zod |
 |---|---|---|
-| HTTP-API, vanlige ruter | 64 KiB (noen ruter lavere) | ja, bl.a. parametrene til verktøykall |
+| HTTP-API, vanlige ruter | 64 KiB (noen ruter lavere) og 64 nivåer | ja, bl.a. parametrene til verktøykall |
 | Webhooks (finans, bruk, kommunikasjon) | 256 KiB til 4 MiB | nei |
 | Modellvideresending for jobbkjøreren | 8 MiB | nei |
 | Bildeopplasting | ca. 7 MB | nei (ingen lister) |
 | Voice Gateway, meldinger fra klient | 64 KiB | nei |
 | Browser Gateway | 64 KiB | nei |
-| Modellsvar | `max_tokens` på kallet (typisk 500 til 1600) | ja, noen steder |
+| Modellsvar, inkl. verktøyargumenter | `max_tokens` på kallet (opptil 8192); verktøyargumenter også 64 nivåer | ja, noen steder |
 | Innlogging (OIDC) | svaret maks 128 KiB; signaturen sjekkes og `amr` begrenses til 16 før zod | ja |
 | Ekspertpakker (eierens CLI) | 2 MiB per pakke, og strukturell forhåndssjekk (5000 elementer per liste, 500 000 noder, dybde 64) | ja |
 
-Målt på byggemaskinen ved grensen på 64 KiB (syntetisk innhold): under 70 MB midlertidig minne og under 0,25 s per parsing. Verktøyporten forkaster feilobjektet og gir kun koden `invalid_parameters` videre.
-Konklusjon: ingen ubegrenset vei er funnet, så applikasjonskoden er ikke endret.
+Målt på byggemaskinen ved grensen på 64 KiB, med nestingsgrensen på plass (syntetisk innhold): enkelte skjemaformer bruker opptil ca. 100 MB midlertidig minne og opptil ca. 1 s per parsing under last. Verktøyporten forkaster feilobjektet og gir kun koden
+`invalid_parameters` videre. Ingen ubegrenset vei er funnet.
 
-**Forbehold for framtidig arbeid:** en ny inngang som parser eksternt innhold med zod må ligge under 64 KiB, eller telle elementene før parsing. Ingen automatisk vakt håndhever dette.
+Eierens ekspert-CLI kan bruke vesentlig mer minne enn dette på store eval-innsendinger. Den kjøres bare på eierens maskin, ikke i serveren.
+
+**Forbehold for framtidig arbeid:** en ny inngang som parser eksternt innhold med zod må ha en bytegrense (som de over) og gjennom nestingsgrensen, eller telle elementene før parsing. Ingen automatisk vakt håndhever dette.
 
 ## Utsatt (`DEFERRED`)
 
@@ -47,6 +58,8 @@ Disse krever ny hovedversjon og gjelder utviklings- og testverktøy, unntatt zod
 - `vitest` og `@vitest/mocker` 3 til 4, og `tinypool` 1 til 2 (følger `vitest`).
 - `minimatch` 10 til 11.
 - `zod` 3 til 4 (stor migrering i mange moduler).
+
+Utsatt i tillegg: en antallsgrense før parsing for de bredeste skjemaene (i dag begrenset av bytegrensen).
 
 ## Eierhandlinger
 
@@ -66,9 +79,10 @@ sudo docker compose --env-file .env -f infra/local/docker-compose.yml exec voice
 
 - Docker-bildene er ikke bygget, og ingenting er kjørt på NAS-en.
 - Ingen kjøring mot ekte taleleverandører.
-- Kopier av `ws` som andre pakker bygger inn i seg selv (f.eks. `playwright-core`) vises ikke i låsfilen og er ikke vurdert. Browser Gateway bruker den mot en nettleser tjenesten selv starter.
+- `playwright-core` har en innebygd kopi av `ws` (8.21.0) som ikke vises i låsfilen og ikke er oppdatert. Den brukes ikke til noen forbindelse her: Browser Gateway starter nettleseren selv og styrer den over en pipe.
+  Andre innebygde kopier i andre pakker er ikke kartlagt.
 - zod-målingen gjelder de skjemaformene som ble prøvd, ikke ethvert framtidig skjema.
 
 ## Tilbakerulling
 
-`git checkout <commit fra før oppdateringen>` og samme `up -d --build`. Ingen migrasjoner å reversere. Tilbakerulling henter også tilbake den gamle `ws`-versjonen med funnene.
+`git checkout <commit fra før oppdateringen>` og samme `up -d --build`. Ingen migrasjoner å reversere. Tilbakerulling henter også tilbake den gamle `ws`-versjonen med funnene og fjerner nestingsgrensen.
