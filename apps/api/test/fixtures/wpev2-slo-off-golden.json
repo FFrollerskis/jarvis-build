@@ -323,7 +323,7 @@
       ],
       "summary_no": "2 av 6 tjenestemål er brutt.\n❌ Chat: svar lykkes: 60 % siste 24 t (20 målinger, mål minst 95 %).\n❌ Bakgrunnsmodell: kall lykkes: 75 % siste 24 t (12 målinger, mål minst 90 %).\n✅ Chat: tid til første token (p95): 3 s siste 24 t (20 målinger, mål høyst 15 s).\n✅ Chat: total svartid (p95): 8 s siste 24 t (20 målinger, mål høyst 60 s).\n❔ Ikke nok data: Verktøy: utførelser lykkes; Jobber: fullføres.\nGradvis forverring (siste døgn mot uken før):\n⚠️ model:CHAT: Suksessraten falt fra 100 % til 60 %.\nDataskvalitet: utløpte men aktive minner: 1; forslag i karantene eldre enn 14 dager: 1.\nIkke målt: korrupte data (ingen deterministisk detektor ennå (DEFERRED)).\nIkke målt ennå: Voice (tale): ingen latens-/suksessmåling lagres ennå; Mobil/Watch: ingen telemetri finnes ennå; Forretningsflyter (løst oppgave, brukerkorrigering): ingen utfallsmåling finnes ennå; Hallusinasjon/eval-score: venter på EV-4 (Evaluation Lab); Dataskvalitet i health-/guest-minne: bevisst ikke målt (rommene er isolert).",
       "finance_withheld": true,
-      "note_no": "Finansavledet innhold (beløp, kostnad, finanstilkoblinger og økonomivarsler) er holdt tilbake fra denne modellen, fordi økonomidata kun går til en lokal modell. Ikke trekk noen slutning om økonomi ut fra det som mangler i svaret, og ikke gjett. Si det kort til Tobias, og at han kan se det på kontrollsiden eller spørre den lokale modellen."
+      "note_no": "<financeWithheldMarker().note_no>"
     },
     "self_model": {
       "slo": {

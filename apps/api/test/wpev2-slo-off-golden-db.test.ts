@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { shapeSloReportForCloud } from "@jarvis/executive";
+import { financeWithheldMarker } from "@jarvis/tool-gateway";
 import { buildSloReaders, createSloReportProvider } from "../src/slo-source.ts";
 import { NOW, seedAllSources, startSloDb, T, type SloDb } from "./support/wpev2-seed.ts";
 
@@ -10,7 +11,8 @@ import { NOW, seedAllSources, startSloDb, T, type SloDb } from "./support/wpev2-
  * databasen har rader i ALLE de nye kildene (eval, utfallslageret, worker-målinger, verktøy, uttrekk, korrupte minner, synk-tilstand).
  * Gyllen fil: tatt opp med NØYAKTIG denne testen mot uendret kode (`recorded_from`/`main_commit`) slik:
  *   WPEV2_GOLDEN_OUT=<fil> pnpm exec vitest run apps/api/test/wpev2-slo-off-golden-db.test.ts
- * og kopiert inn i `fixtures/`. Den oppdateres ALDRI fra den endrede koden.
+ * og kopiert inn i `fixtures/`. Den oppdateres ALDRI fra den endrede koden. Eneste normalisering: den faste merkelappen `note_no` (uendret kode i tool-gateway) står som plassholder i fila, fordi den bærer eierens navn;
+ * testen sammenligner den mot `financeWithheldMarker()` i stedet.
  */
 const GOLDEN = fileURLToPath(new URL("./fixtures/wpev2-slo-off-golden.json", import.meta.url));
 
@@ -27,9 +29,11 @@ async function snapshot(): Promise<Record<string, unknown>> {
   const provider = createSloReportProvider(db.app, T, { now: () => NOW });
   const report = await provider();
   const readers = buildSloReaders(provider);
+  const cloud = shapeSloReportForCloud(report);
+  expect(cloud.note_no).toBe(financeWithheldMarker().note_no);
   return {
     report,
-    cloud: shapeSloReportForCloud(report),
+    cloud: { ...cloud, note_no: "<financeWithheldMarker().note_no>" },
     self_model: { slo: await readers["slo"]!(), drift: await readers["drift"]!(), data_quality: await readers["data_quality"]!() }
   };
 }
