@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { MemorySpace } from "./identity.ts";
 
 /**
  * WP-MC10 (HF3 MC-10, D-497) del a: ORG-BUNDET FINANSBUDSJETT - kontrakter og REN logikk (ingen I/O, ingen leverandør, ingen SDK, aldri LLM).
@@ -88,8 +89,50 @@ export type FinanceBudgetKind = (typeof FINANCE_BUDGET_KINDS)[number];
 /** Periodene en utbetalingsgrense kan ha (UTC-døgn og -kalendermåned). `day` er påkrevd; `month` er valgfri i tillegg. */
 export const PAYOUT_CAP_PERIODS = ["day", "month"] as const;
 export type PayoutCapPeriod = (typeof PAYOUT_CAP_PERIODS)[number];
-export const PAYOUT_CAP_DENY_CODES = ["payout_cap_missing", "payout_cap_exceeded", "payout_cap_unreadable"] as const;
+/** `payout_cap_limit_required`/`payout_cap_limit_removal` (WP-SECFIX34): et kort uten dag-, uke- eller månedsgrense har ingen ramme å veie, og en slik grense kan ikke fjernes. */
+export const PAYOUT_CAP_DENY_CODES = ["payout_cap_missing", "payout_cap_exceeded", "payout_cap_unreadable", "payout_cap_limit_required", "payout_cap_limit_removal"] as const;
 export type PayoutCapDenyCode = (typeof PAYOUT_CAP_DENY_CODES)[number];
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// WP-SECFIX34 (D-497): samme grense teller ØKT EKSPONERING fra forbruksgrenser (kortgrenser, annonsebudsjetter). Se docs/runbooks/WPSECFIX34_SPEND_CAPS.md.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/** Et grensesett i øre (1/100 av valutaen). Udefinert eller `null` = ikke satt. */
+export interface SpendLimitSet {
+  readonly dayOre?: bigint | null;
+  readonly weekOre?: bigint | null;
+  readonly monthOre?: bigint | null;
+  readonly totalOre?: bigint | null;
+}
+
+/** Et annonsebudsjett slik det settes: det leverandøren har nå (lest ferskt) og det som blir. `before: null` = det gamle kan ikke leses (hele det nye teller). */
+export interface AdSpendCapRequest {
+  readonly tenantId: string;
+  readonly memorySpaceId: MemorySpace;
+  readonly toolId: string;
+  readonly action: string;
+  /** Stabil målstreng (kun id-er), f.eks. `googleads:<kunde>:campaign:<id>:budget`. */
+  readonly subjectId: string;
+  /** ISO 4217 slik leverandøren oppgir den; `null` = kan ikke leses (en økning nektes). */
+  readonly currency: string | null;
+  readonly before: SpendLimitSet | null;
+  readonly after: SpendLimitSet;
+  readonly actorPersonId?: string;
+  readonly sessionId?: string;
+  readonly deviceId?: string;
+}
+
+/** Reservasjonen for ett leverandørkall: `confirm` etter verifisert utførelse, `release` ved sikkert avslag, ellers `unknown` (reservasjonen beholdes). */
+export interface SpendCapHold {
+  confirm(): Promise<void>;
+  release(): Promise<void>;
+  unknown(): Promise<void>;
+}
+
+/** Porten annonseskriverne får injisert (finansmodulen implementerer den). `null` = ingen økning, ingenting å holde. Kaster et Jarvis-avslag når grensen ikke tillater økningen. */
+export interface AdSpendCapPort {
+  reserve(request: AdSpendCapRequest): Promise<SpendCapHold | null>;
+}
 
 export const FINANCE_BUDGET_STATUSES = ["active", "retired"] as const;
 export type FinanceBudgetStatus = (typeof FINANCE_BUDGET_STATUSES)[number];

@@ -360,11 +360,13 @@ async function main(): Promise<void> {
         idempotency_key: `d174-card-${runId}`, name: "D174 Host Acceptance", purpose: "host-acceptance", card_type: "physical", currency: "EUR"
       });
       cardId = draft.card_id;
-      const originalOnCreateCard = wallesterFake.onCreateCard;
-      wallesterFake.onCreateCard = async () => ({ id: `d174-wcard-${runId}`, status: "awaitingactivation", maskedCardNumber: "…4321", accountId: "wacc-live-1", tokenizationStatus: null });
-      const submitted = await stack.cardService.submitCard(OWNER_TENANT, "business", draft.card_id);
-      wallesterFake.onCreateCard = originalOnCreateCard;
-      const submittedIsPending = submitted.state === "pending_provider";
+      // Kortet settes i pending_provider direkte: en innsending ville krevd (og brukt) eierens utbetalingsgrense (WP-SECFIX34), og den er ikke det denne prøven gjelder.
+      await adminPool.query(
+        `UPDATE provider_cards SET provider_card_id = $3, provider_account_id = 'wacc-live-1', provider_state = 'awaitingactivation', state = 'pending_provider', submitted_at = now(), updated_at = now()
+          WHERE tenant_id = $1 AND card_id = $2`,
+        [OWNER_TENANT, draft.card_id, `d174-wcard-${runId}`]
+      );
+      const submittedIsPending = (await stack.cardService.getCard(OWNER_TENANT, "business", draft.card_id))?.state === "pending_provider";
 
       await stack.financeService.enableKillSwitch(OWNER_TENANT, OWNER_PERSON, `D-174 B3 host-akseptanse ${runId}`);
       const activateCallsBefore = wallesterFake.activateCalls;

@@ -115,6 +115,7 @@ beforeAll(async () => {
     INSERT INTO person_tenants (person_id, tenant_id) VALUES ('${OWNER}', '${TENANT}');
   `);
   await seedPayoutCaps(adminPool, [TENANT]); // WP-SECFIX28: utgående betalinger krever en dagsgrense
+  await seedPayoutCaps(adminPool, [TENANT], ["EUR"]); // WP-SECFIX34: kortets rammer i EUR mot samme grense
   appPool = createPool({ ...base, user: APP_ROLE, password: "pw2" });
 }, 240_000);
 
@@ -303,7 +304,7 @@ describe("K2: gatewayens tidsavbrudd avbryter finansforespørselen (ekte gateway
   it("Wallester finance_wallester.submit_card (klasse C): én kort-POST, ledger `unverified`, kortet blir `draft` med CARD_SUBMIT_OUTCOME_UNKNOWN - ny innsending blokkeres", async () => {
     handler = withTokens(HANG);
     const w = wire();
-    const card = await w.cards.createCard(TENANT, "business", { idempotency_key: `card-${randomUUID()}`, name: "K", purpose: "P", card_type: "virtual", currency: "EUR" });
+    const card = await w.cards.createCard(TENANT, "business", { idempotency_key: `card-${randomUUID()}`, name: "K", purpose: "P", card_type: "virtual", currency: "EUR", requested_monthly_limit_ore: 100_000 });
     const k = key("g-card");
     expectTimedOut(await exec(w, "finance_wallester", "submit_card", { card_id: card.card_id }, k));
     expect((await ledger(k))?.status).toBe("unverified");

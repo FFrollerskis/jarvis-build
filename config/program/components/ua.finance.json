@@ -39,6 +39,7 @@
       "card_transactions",
       "finance_budgets",
       "finance_kill_switch",
+      "finance_payout_cap_reservations",
       "finance_procurement_items",
       "finance_reconciliation_findings",
       "finance_reconciliation_runs",
@@ -72,7 +73,8 @@
       "100_finance_reconciliation.sql",
       "101_finance_money_columns_immutable.sql",
       "178_finance_budgets.sql",
-      "302_finance_payout_cap.sql"
+      "302_finance_payout_cap.sql",
+      "320_finance_payout_cap_reservations.sql"
     ],
     "services": [],
     "files": []

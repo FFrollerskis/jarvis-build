@@ -21,6 +21,7 @@ import {
   type WallesterGateway
 } from "../src/index.ts";
 import { malformedWebhookKey, rejectionCode, safeProviderId, safeToken, strictUnixSeconds, strictWebhookAmount, strictWebhookCurrency, strictWebhookTimestamp } from "../src/webhook-guard.ts";
+import { seedPayoutCaps } from "./payout-cap-fixture.ts";
 
 /**
  * WP-F1 (D-462, JARVIS-020/070): webhook-herding for ALLE fire leverandører. Streng heltallsparsing i minste enhet (ingen `Number()`-coercion; NaN/Infinity/negative/brøk/for store
@@ -187,6 +188,7 @@ beforeAll(async () => {
   await adminPool.query("CREATE ROLE jarvis_wpf1_wh LOGIN PASSWORD 'pw2' NOSUPERUSER NOBYPASSRLS");
   await adminPool.query("GRANT jarvis_app TO jarvis_wpf1_wh");
   await adminPool.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${TENANT}', 'WPF1 webhook', 'business')`);
+  await seedPayoutCaps(adminPool, [TENANT], ["EUR"]); // WP-SECFIX34: kortets rammer er eksponering mot den samlede utbetalingsgrensen
   appPool = createPool({ ...base, user: "jarvis_wpf1_wh", password: "pw2" });
   finance = new FinanceService(
     appPool, undefined, undefined, undefined, () => STRIPE_SECRET, () => TENANT,
@@ -200,7 +202,8 @@ beforeAll(async () => {
       return async () => { throw new Error(`unexpected_gateway_call:${name}`); };
     }
   }) as unknown as WallesterGateway;
-  cards = new CardService(appPool, { getCredentials: async () => ({ baseUrl: "https://wallester.test", apiKey: "k", privateKeyPem: "p", accountId: "a" }) as never }, () => gateway, () => ({ username: WAL_USER, password: WAL_PASS }), () => TENANT);
+  // WP-SECFIX34: utenfor sandkassen kreves `JARVIS_WALLESTER_AMOUNT_UNIT` for å sende grenser; denne testen gjelder webhook-mottaket.
+  cards = new CardService(appPool, { getCredentials: async () => ({ baseUrl: "https://wallester.test", apiKey: "k", privateKeyPem: "p", accountId: "a", environment: "sandbox" }) as never }, () => gateway, () => ({ username: WAL_USER, password: WAL_PASS }), () => TENANT);
 }, 240_000);
 
 afterAll(async () => {
@@ -336,7 +339,7 @@ describe("C: Stripe/Vipps/Neonomics - dødbrev `rejected` uten å røre domeneti
 
 describe("D: Wallester - samme tilstandsmaskin som de øvrige (rejected, SAVEPOINT, gjenbehandling, ukjent klasse)", () => {
   async function activeCard(): Promise<{ card_id: string; provider_card_id: string }> {
-    const draft = await cards.createCard(TENANT, "business", { idempotency_key: `card-${randomUUID()}`, name: "K", purpose: "P", card_type: "virtual", currency: "EUR" });
+    const draft = await cards.createCard(TENANT, "business", { idempotency_key: `card-${randomUUID()}`, name: "K", purpose: "P", card_type: "virtual", currency: "EUR", requested_monthly_limit_ore: 100_000 });
     const submitted = await cards.submitCard(TENANT, "business", draft.card_id);
     return { card_id: submitted.card_id, provider_card_id: submitted.provider_card_id! };
   }
