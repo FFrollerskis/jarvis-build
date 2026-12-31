@@ -540,12 +540,15 @@ describe("databasevaktene (gjelder ALLE skrivere, også utenfor tjenesten)", () 
       await expect(asApp(t, (client) => client.query(sql, [t])), sql).rejects.toThrow(/business_merge_ledger|permission denied/);
     }
     await expect(db.admin.query("TRUNCATE business_merge_ledger")).rejects.toThrow(/business_merge_ledger/);
+    // Heller ikke tabelleieren (utenfor RLS og tildelinger) kan endre eller slette uten sletteløpet: triggerne.
+    await expect(db.admin.query("UPDATE business_merge_ledger SET reason_code = 'manual' WHERE tenant_id = $1", [t])).rejects.toThrow(/business_merge_ledger:append_only/);
+    await expect(db.admin.query("DELETE FROM business_merge_ledger WHERE tenant_id = $1", [t])).rejects.toThrow(/business_merge_ledger:delete_forbidden/);
     expect((await asApp(other, (client) => client.query("SELECT 1 FROM business_merge_ledger"))).rowCount).toBe(0);
     expect((await asApp(t, (client) => client.query("SELECT 1 FROM business_merge_ledger"), ["personal"])).rowCount).toBe(0);
     expect((await asApp(t, (client) => client.query("SELECT 1 FROM business_merge_ledger"))).rowCount).toBe(1);
     await expect(asApp(t, (client) => client.query(
       "INSERT INTO business_merge_ledger (merge_id, tenant_id, memory_space_id, entity_type, action, source_id, target_id, moved, reason_code, performed_by_person_id, source) VALUES ('biz-mg-x', $1, 'business', 'company', 'merge', 'a', 'b', $2, 'manual', 'p', 'test')",
-      [t, JSON.stringify({ "business_leads.lead_id": [["Ola Nordmann"]] })]
+      [t, JSON.stringify({ "business_leads.lead_id": [["fritekst med mellomrom"]] })]
     ))).rejects.toThrow(/check constraint/);
     await expect(asApp(other, (client) => client.query(
       "INSERT INTO business_merge_ledger (merge_id, tenant_id, memory_space_id, entity_type, action, source_id, target_id, reason_code, performed_by_person_id, source) VALUES ('biz-mg-y', $1, 'business', 'company', 'merge', 'a', 'b', 'manual', 'p', 'test')",
@@ -564,12 +567,12 @@ describe("lesingene: tombstonen er borte, uten sammenslåinger er alt som før",
     const t = await tenant();
     const company = await business.createCompany(t, SP, { name: "Nordlys AS", domain: "nordlys.example" });
     await business.createCompany(t, SP, { name: "Nordlys Øst", domain: "ost.example" });
-    const contact = await business.createContact(t, SP, { name: "Kari Test", company_id: company.company_id, email: "kari@nordlys.example" });
+    const contact = await business.createContact(t, SP, { name: "Kontakt Prøve", company_id: company.company_id, email: "proeve@nordlys.example" });
     const results = [
       company, contact,
       ...(await business.findCompanies(t, SP, "Nordlys")),
-      ...(await business.findContacts(t, SP, "Kari")),
-      ...(await business.findContactsByEmail(t, SP, "KARI@nordlys.example")),
+      ...(await business.findContacts(t, SP, "Prøve")),
+      ...(await business.findContactsByEmail(t, SP, "PROEVE@nordlys.example")),
       (await business.getContact(t, SP, contact.contact_id))!,
       (await business.customerOverview(t, SP, company.company_id))!.company,
       ...(await business.customerOverview(t, SP, company.company_id))!.contacts
@@ -615,10 +618,10 @@ describe("duplikatkandidater: deterministiske, lukkede årsaker, aldri automatis
     await seedCompany(db.admin, t, `${t}-pers`, { name: "Alfa privat", domain: "alfa.example", space: "personal" });
     const other = await tenant();
     await seedCompany(db.admin, other, `${other}-co`, { name: "Alfa", domain: "alfa.example" });
-    const p1 = await seedContact(db.admin, t, `${t}-p1`, { name: "Ola Test", company: co, email: "Ola@Alfa.example ", phone: "00 00 00 01", createdAt: "2026-01-01T00:00:00Z" });
-    const p2 = await seedContact(db.admin, t, `${t}-p2`, { name: "ola   test", company: co, email: "ola@alfa.example", createdAt: "2026-02-01T00:00:00Z" });
+    const p1 = await seedContact(db.admin, t, `${t}-p1`, { name: "Kontakt Test", company: co, email: "Post@Alfa.example ", phone: "00 00 00 01", createdAt: "2026-01-01T00:00:00Z" });
+    const p2 = await seedContact(db.admin, t, `${t}-p2`, { name: "kontakt   test", company: co, email: "post@alfa.example", createdAt: "2026-02-01T00:00:00Z" });
     const p3 = await seedContact(db.admin, t, `${t}-p3`, { name: "Annen", phone: "+47 00 00 00 01", createdAt: "2026-03-01T00:00:00Z" });
-    await seedContact(db.admin, t, `${t}-p4`, { name: "Ola Test", company: co2, createdAt: "2026-03-01T00:00:00Z" });
+    await seedContact(db.admin, t, `${t}-p4`, { name: "Kontakt Test", company: co2, createdAt: "2026-03-01T00:00:00Z" });
     const before = await snapshot(db.admin, t);
     const list = await merge.listCandidates(t, SP);
     expect(list.truncated).toBe(false);
@@ -655,9 +658,9 @@ describe("duplikatkandidater: deterministiske, lukkede årsaker, aldri automatis
     expect(companyDomainKey("post@eksempel.no")).toBe("eksempel.no");
     for (const free of ["gmail.com", "outlook.com", "online.no", "icloud.com"]) expect(companyDomainKey(free), free).toBeNull();
     for (const bad of [null, "", "eksempel", "et navn med mellomrom", "http://"]) expect(companyDomainKey(bad), String(bad)).toBeNull();
-    expect(normalizeEmail("  Kari@Eksempel.NO ")).toBe("kari@eksempel.no");
-    for (const bad of [null, "", "kari", "kari@eksempel", "a b@c.no"]) expect(normalizeEmail(bad), String(bad)).toBeNull();
-    expect(normalizeName("  Ola   TEST ")).toBe("ola test");
+    expect(normalizeEmail("  Post@Eksempel.NO ")).toBe("post@eksempel.no");
+    for (const bad of [null, "", "post", "post@eksempel", "a b@c.no"]) expect(normalizeEmail(bad), String(bad)).toBeNull();
+    expect(normalizeName("  Kontakt   TEST ")).toBe("kontakt test");
   });
 });
 
