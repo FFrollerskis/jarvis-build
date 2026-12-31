@@ -678,6 +678,45 @@ describe("config kan stramme inn, aldri løsne", () => {
   });
 });
 
+describe("runbooken følger koden", () => {
+  const runbook = readFileSync(join(ROOT, "docs/runbooks/WPFT_FINETUNE_GATE.md"), "utf8");
+  const skeleton = (): string => {
+    const block = /```json\n([\s\S]*?)\n```/.exec(runbook)?.[1];
+    if (block === undefined) throw new Error("runbooken mangler evidensskjelettet");
+    return block;
+  };
+  const times: Record<string, string> = {
+    "<PASS>": "PASS",
+    "<TID-observert>": at(1),
+    "<TID-periode1-start>": at(80),
+    "<TID-periode1-slutt>": at(60),
+    "<TID-periode2-start>": at(40),
+    "<TID-periode2-slutt>": at(20)
+  };
+
+  it("skjelettet er ikke evidens slik det står, men gir adgang når plassholderne fylles med gyldige verdier (skjemaet stemmer)", () => {
+    const raw = verdict(JSON.parse(skeleton()) as unknown);
+    expect(raw.admissible).toBe(false);
+    for (const id of PORT_IDS) expect(codes(raw), id).toContain(`${id}:not_pass`);
+    const filled = skeleton().replace(/<[^>"]+>/g, (placeholder) => times[placeholder] ?? placeholder);
+    const v = verdict(JSON.parse(filled) as unknown);
+    expect(v.missing).toEqual([]);
+    expect(v.admissible).toBe(true);
+    expect(v.activation_decision).toBe(false);
+  });
+
+  it("alle porter, kravpunkter og læringsberettigede familier er nevnt, og adgang betyr bare eierens beslutning", () => {
+    for (const id of PORT_IDS) {
+      expect(runbook, id).toContain(`\`${id}\``);
+      for (const item of REQUIRED_ITEMS[id]) expect(runbook, `${id}/${item}`).toContain(`\`${item}\``);
+    }
+    for (const family of ADMISSIBLE_TASK_FAMILIES) expect(runbook, family).toContain(`\`${family}\``);
+    expect(runbook).toContain("klar for eierens beslutning");
+    expect(runbook).toContain("Standardvalget er alltid systemløsningen");
+    expect(runbook).toContain("CORE_DEPENDENCY_DECISION_REQUIRED=true");
+  });
+});
+
 describe("funksjonen er ren: ingen import, I/O, nettverk eller klokke i modulen", () => {
   it("kildeteksten til porten har ingen import, ingen klokke og ingen I/O", () => {
     const source = readFileSync(PURE_MODULE, "utf8");
