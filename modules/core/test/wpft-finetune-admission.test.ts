@@ -107,6 +107,12 @@ describe("adgang krever alle åtte porter (HF6 §23)", () => {
       const v = verdict(bad);
       expect(v.admissible, name).toBe(false);
       for (const id of PORT_IDS) expect(codes(v), `${name} ${id}`).toContain(`${id}:port_missing`);
+      if (name !== "tomt objekt") expect(codes(v), name).toContain("evidence:evidence_invalid");
+    }
+    for (const bad of ["PASS", 7, null, [], new Date()]) {
+      const v = verdict({ task_family: FAMILY, ports: bad });
+      expect(v.admissible, String(bad)).toBe(false);
+      expect(codes(v), String(bad)).toContain("ports:ports_invalid");
     }
   });
 
