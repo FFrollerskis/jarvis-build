@@ -4,7 +4,7 @@
   "rows": [
     {
       "id": "JX7-01",
-      "label_no": "Kunnskapshulldetektor sender forespørsel til EX Router fra gjentakelser, feil og møter",
+      "label_no": "Kunnskapshulldetektor til EX Router: gjentakelser, feil (jobber og skrivekall) og møter",
       "plan_ref": "JX-7, D-JX-12",
       "status": "PARTIAL",
       "owner_component": "jx.knowledge-gap-workspace",

@@ -17,11 +17,26 @@ Detektoren er en ren funksjon (fakta inn, kandidater ut). Tre signalkilder:
 | Signal | Kilde | Terskel / vindu |
 | --- | --- | --- |
 | `KnowledgeNeeded`-hendelse | `events`, kun tillit `trusted`/`internal` | 14 dager |
-| Gjentatt verktøyfeil | `tool_executions` med status `failed` | minst 3 ulike utførelser av samme verktøy og handling, 24 timer |
+| Gjentatt verktøyfeil (kun feilede skrivekall i en jobb) | `tool_executions` med status `failed` | minst 3 ulike utførelser av samme verktøy og handling, 24 timer |
 | Gjentatt jobbfeil | `tasks` med status `failed` | minst 3 ulike jobber med samme profil, 7 dager |
-| Ugyldiggjort eller foreldet kunnskapskilde | `knowledge_sync_state` | ugyldiggjort: straks; foreldet: 14 dager uten vellykket synk |
+| Ugyldiggjort eller foreldet kunnskapskilde | `knowledge_sync_state` (motbevis: `knowledge_documents.last_synced_at`) | ugyldiggjort: må ha stått i 24 timer; foreldet: 14 dager uten vellykket synk |
 
-Deteksjonen kjører hvert 5. minutt (første runde ved oppstart). Per kilde leses høyst 10 000 rader i en runde; treffer en grense, telles det i rapporten (`truncated`).
+Deteksjonen kjører hvert 5. minutt (første runde ved oppstart). Hendelsene leses i sider på 10 000 til en side ikke er full (høyst 1 000 sider); feil og kilder leses med høyst 10 000 rader i en runde. Treffer en grense, telles det i rapporten (`truncated`).
+
+### Verktøyfeil: hva som teller
+
+Verktøyledgeren får rader kun for skrivekall (klasse B-D). Derfor gir **feilede lesekall (klasse A) aldri et hull**, og heller ikke feil fra chat eller tale: de har ingen jobb, så rommet er ukjent og feilen utelates (begge deler DEFERRED). I tillegg teller ikke:
+
+- avbrutte kall som aldri ble sendt til leverandøren (`recheck_*`, `rearm_*`, `pre_invoke_error`, `class_c_preflight_missing`);
+- rader eieren allerede har avgjort, og `unverified`/`unknown_outcome`.
+
+Sensitiviteten er den strengeste av rommet, verktøyet og jobben (jobbens ukjent = utelates). Feil fra `system` tilskrives jobbens eier.
+
+### Kunnskapskilder: forutsetninger
+
+- Kildesignalene bygger på synktilstanden, som workeren kun skriver med `JARVIS_KNOWLEDGE_SYNC_STATE=on` (standard AV). Uten tilstand finnes ingen kildesignaler; gammel tilstand (flagget slått av igjen) motbevises av dokumenter synket senere.
+- Feilede synkforsøk lagres ikke. En tidligere listet kilde kan derfor ikke skilles fra en kilde hvor synken er slått helt av: den meldes foreldet etter 14 dager (påstanden «ikke oppdatert» stemmer da).
+- Et kildehull lukkes (`expired`, revidert `knowledge_gap.recovered`) ved neste runde etter at kilden er frisk igjen (ikke når tilstandssettet er avkortet).
 
 ## Hva som utelates (fail closed)
 
@@ -29,7 +44,7 @@ Deteksjonen kjører hvert 5. minutt (første runde ved oppstart). Per kilde lese
 - helse- og gjesteområdene; ukjent område gjettes aldri;
 - `SECRET_RESTRICTED` (bl.a. finansverktøy) og ukjent sensitivitet (ukjent verktøy, uleselig jobbkontrakt);
 - spørsmålsreferanser som ligner en hemmelighet;
-- jobber hvor kontrakten er slettet, og signaler fra før en fullført sletting av tenant, person eller minneområde.
+- jobber hvor kontrakten er slettet, og signaler fra før en fullført sletting av tenant, person, minneområde eller samtale.
 
 Spørsmålsteksten er en fast mal med identifikatorer fra registeret, aldri tekst fra en hendelse, jobb, verktøyutførelse eller kilde. Lagrede rader har referanser, digester og lukkede koder.
 
@@ -37,7 +52,7 @@ Spørsmålsteksten er en fast mal med identifikatorer fra registeret, aldri teks
 
 - Samme hendelse gir høyst én rad (`source_digest`). Samme hull (person, område, gjenstand) har høyst én åpen eller sendt rad (`dedupe_key`).
 - En avvist rad hindrer at samme hull gjenoppstår i 30 dager.
-- Et åpent hull utløper etter 30 dager. Avsluttede rader slettes 30 dager etter utløpet (lenger enn signalvinduene).
+- Et åpent hull utløper etter 30 dager. Avsluttede rader slettes 30 dager etter utløpet (lenger enn vinduene for hendelser og feil). **Kilderader slettes først når kilden er frisk**, så samme tilstand aldri gir hullet på nytt; en ny feil (nytt tidspunkt) gir et nytt hull, men ikke innenfor avvisningsperioden.
 - Oppryddingen kjører hver 6. time.
 
 ## Eierruter (kun når PÅ)
@@ -51,21 +66,24 @@ Ugyldige felt gir 400. Svarene er `cache-control: no-store` og har aldri digeste
 
 ## Nødbrems
 
-- `knowledge-gap-detect` er en **effect**-jobb: hoppes over med bremsen PÅ (`sweep_skipped_kill_switch`); kildene ligger urørt og tas igjen.
+- `knowledge-gap-detect` er en **effect**-jobb: hoppes over med bremsen PÅ (`sweep_skipped_kill_switch`). Signaler som fortsatt er innenfor vinduet tas igjen når bremsen er av; eldre signaler går tapt.
 - `knowledge-gap-sweep` er en **stop**-jobb: utløper og sletter kun, også med bremsen PÅ.
 - Listen er `read`, avvisningen `stop`.
 
 ## Sletting
 
-Person-, minneområde-, tenant- og kunnskapskildesletting tar med seg hullene (`modules/erasure`, `ERASURE_DERIVED_TABLES`). Samtale- og kunnskapssletting fjerner ikke hull som ikke er avledet av det slettede. Behandlingen står i `docs/security/PROCESSING_INVENTORY.md`.
+Person-, minneområde-, tenant-, samtale- og kunnskapskildesletting tar med seg hullene (`modules/erasure`, `ERASURE_DERIVED_TABLES`); samtalesletting fjerner hull med den slettede `session_id`. Sletting av et enkelt kunnskapsdokument fjerner ikke hull. Behandlingen står i `docs/security/PROCESSING_INVENTORY.md`.
 
 ## Aktivering (eierens beslutning)
 
 Aktivering krever en **navngitt D-beslutning fra eieren** og portene i `config/continuity/activation.json` for JX7: G01, G02, G07, G12 og HF1-DOD-05. Deretter:
 
 1. Kjør migrasjonene (224).
-2. Sett `JARVIS_KNOWLEDGE_GAP=on` i api-tjenestens miljø og start api på nytt.
-3. Loggen viser `{"msg":"knowledge_gap","enabled":true}`. Se hullene med eierruten. Logglinjene `knowledge_gap_detection_failed` og `knowledge_gap_sweep_failed` skal ikke komme.
+2. Skal kildesignalene virke: workeren må synke kildene med `JARVIS_KNOWLEDGE_SYNC_STATE=on`.
+3. Sett `JARVIS_KNOWLEDGE_GAP=on` i api-tjenestens miljø og start api på nytt.
+4. Loggen viser `{"msg":"knowledge_gap","enabled":true}`. Se hullene med eierruten. Logglinjene `knowledge_gap_detection_failed` og `knowledge_gap_sweep_failed` skal ikke komme.
+
+Uten en `KnowledgeNeeded`-produsent gir aktivering kun hull fra gjentatte jobbfeil, verktøyfeil i skrivejobber og (med synktilstanden på) kunnskapskilder.
 
 ## Tilbakerulling
 
@@ -73,7 +91,7 @@ Fjern flagget (eller sett noe annet enn `on`) og start api på nytt: ingenting m
 
 ## FLYT OG KOBLING
 
-1. **Inn:** `events` (KnowledgeNeeded), `tool_executions`, `tasks`, `knowledge_sync_state`, `erasure_requests` (kun for å undertrykke gamle signaler). Kun lesing.
+1. **Inn:** `events` (KnowledgeNeeded), `tool_executions`, `tasks`, `knowledge_sync_state`, `knowledge_documents` (kun siste synk), `erasure_requests` (kun for å undertrykke gamle signaler). Kun lesing.
 2. **Behandling:** `knowledge-gap-detect` (underBrake) -> signaler -> ren detektor -> nye rader i `knowledge_gap_requests` under sletteveven og RLS (tenant og minneområde).
 3. **Ut:** `ExpertRouterPort`, i dag no-op (`{accepted:false, reason:"no_router"}`): ingenting sendes, ingenting merkes som sendt. Et hull blir `routed` kun hvis en ekte ruter godtar det og gir en gyldig referanse.
 4. **Eier:** ser og avviser hull over de to rutene. Ingen varsler og ingen proaktive meldinger.
@@ -85,6 +103,10 @@ Fjern flagget (eller sett noe annet enn `on`) og start api på nytt: ingenting m
 - Selve Expert Router-koblingen (HF4); porten er no-op, og et hull som ikke ble sendt blir ikke forsøkt sendt på nytt senere.
 - Dedupe mot ekspertregisteret (lesende forhåndsvisning).
 - Produsenten av `KnowledgeNeeded` (WP-CI2) finnes ikke; konsumenten er klar.
+- Feil fra lesekall, chat og tale som verktøyfeil-signal (krever eget feilspor utenom ledgeren).
+- Varig merke for synkforsøk (skiller en avslått synk fra en ødelagt kilde).
+- Kun eierens tenant skannes: jobber, hendelser og kilder i andre tenanter gir ingen hull.
+- Revisjon av `routed`-merkingen, og brems- og slettekontroll før en ekte ruter kobles til (i dag no-op).
 - Adaptivt arbeidsområde (WP-JX7b).
 
 ## Programkonflikt-kandidater
