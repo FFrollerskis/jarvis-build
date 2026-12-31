@@ -265,6 +265,19 @@ describe("kommandolinjen", () => {
     expect(r.out).toContain("registry_data_unavailable:left-pad@1.3.0");
   });
 
+  it("en sporet npm-lockfil som er slettet uten å være staget, teller ikke (ingen nye pakker, ingen feil)", () => {
+    const npmLock = JSON.stringify({ name: "job", lockfileVersion: 3, packages: { "": { name: "job" } } });
+    const dir = gitRepo(baseFiles({ "infra/job/package-lock.json": npmLock }));
+    try {
+      rmSync(join(dir, "infra/job/package-lock.json"));
+      const r = spawnSync(process.execPath, ["--experimental-transform-types", "--no-warnings", CLI, "--cwd", dir, "--base", "base"], { encoding: "utf8" });
+      expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+      expect(r.stdout).toContain("Ingen nye pakker eller versjoner");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("legitimasjon i en lockfil-URL vises aldri i utskriften", () => {
     const secret = ["passord", "-", "2468024"].join("");
     const url = `https://bruker:${secret}@pkg.example.invalid/x.tgz`;

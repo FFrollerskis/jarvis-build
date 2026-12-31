@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lookalikes } from "../../modules/self-modification/src/evolution/supply-chain.ts";
-import { isDirectRun, listFiles, readAt } from "../evolution/dependency-check.ts";
+import { isDirectRun, listFiles, listPresentFiles, readAt } from "../evolution/dependency-check.ts";
 import { isTestPath } from "../evolution/build-files.ts";
 import { classifyLockEntry, parseLockfile } from "../evolution/lockfile.ts";
 import { censorUrls } from "../evolution/redact.ts";
@@ -234,7 +234,7 @@ const noSource: RegistrySource = {
 };
 
 function lockInputs(ref: string | "WORKTREE", cwd: string): LockInputs {
-  const files = listFiles(ref, cwd);
+  const files = ref === "WORKTREE" ? listPresentFiles(cwd) : listFiles(ref, cwd);
   const read = (path: string): string => {
     const text = readAt(ref, path, cwd);
     if (text === null) throw new Error(`${path}: finnes ikke`);

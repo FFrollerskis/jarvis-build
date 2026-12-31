@@ -10,7 +10,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { composeImageRefs, dockerImageRefs, buildFileKind, isTestPath, parseImageRef, unparsedLines, type ImageRef } from "../evolution/build-files.ts";
-import { isDirectRun, listFiles, readAt } from "../evolution/dependency-check.ts";
+import { isDirectRun, listPresentFiles, readAt } from "../evolution/dependency-check.ts";
 import { classifyLockEntry, parseLockfile, removeDepSuffix } from "../evolution/lockfile.ts";
 import { censorUrls } from "../evolution/redact.ts";
 import { parseLockYaml } from "../evolution/lockfile-yaml.ts";
@@ -356,7 +356,7 @@ export const isNpmLockfile = (path: string): boolean => /^(?:package-lock|npm-sh
 
 /** Leser inndataene fra et utsjekket tre (sporede og ikke-ignorerte filer, som avhengighetsporten). Testmapper og fixturer er ikke med. */
 export function loadSbomInputs(cwd: string): SbomInputs {
-  const files = listFiles("WORKTREE", cwd);
+  const files = listPresentFiles(cwd);
   const present = new Set(files);
   const read = (path: string): string => {
     const value = present.has(path) ? readAt("WORKTREE", path, cwd) : null;

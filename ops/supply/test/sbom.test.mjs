@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -270,6 +270,24 @@ describe("verifisering mot treet", () => {
       const stale = sbomRun(dir, "verify", "--sbom", out);
       expect(stale.status).toBe(1);
       expect(stale.stdout).toContain("pkg:npm/extra@1.0.0");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("sporede filer som er slettet uten å være staget, teller ikke (lockfil og manifest er fortsatt påkrevd; en symlenke uten mål er ikke slettet)", () => {
+    const npmLock = JSON.stringify({ name: "job", lockfileVersion: 3, packages: { "": { name: "job" } } });
+    const dir = gitRepo({ ...files(), "infra/job/package-lock.json": npmLock, "config/ci/unverified-downloads.json": JSON.stringify({ schema: "ci-unverified-downloads/v1", entries: [] }) });
+    try {
+      expect(sbomRun(dir, "check").status).toBe(0);
+      for (const path of ["infra/local/app.Dockerfile", "infra/local/docker-compose.yml", "infra/job/package-lock.json", "config/ci/unverified-downloads.json"]) rmSync(join(dir, path));
+      const gone = sbomRun(dir, "check");
+      expect(gone.status, `${gone.stdout}${gone.stderr}`).toBe(0);
+      symlinkSync("finnes-ikke", join(dir, "infra/local/app.Dockerfile"));
+      expect(sbomRun(dir, "check").status).toBe(2);
+      rmSync(join(dir, "infra/local/app.Dockerfile"));
+      rmSync(join(dir, "pnpm-lock.yaml"));
+      expect(sbomRun(dir, "check").status).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

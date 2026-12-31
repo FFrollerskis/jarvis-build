@@ -8,7 +8,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isDirectRun, listFiles, readAt } from "../evolution/dependency-check.ts";
+import { isDirectRun, listPresentFiles, readAt } from "../evolution/dependency-check.ts";
 import { parseLockfile, removeDepSuffix } from "../evolution/lockfile.ts";
 import { parseLockYaml, type LockNode } from "../evolution/lockfile-yaml.ts";
 import { censorUrls } from "../evolution/redact.ts";
@@ -220,7 +220,7 @@ export function run(argv: readonly string[]): number {
       else if (argv[i] === "--cwd" && argv[i + 1]) cwd = argv[++i] as string;
       else throw new Error(`ukjent argument: ${String(argv[i])}`);
     }
-    const files = listFiles("WORKTREE", cwd);
+    const files = listPresentFiles(cwd);
     const read = (path: string): string => {
       const text = files.includes(path) ? readAt("WORKTREE", path, cwd) : null;
       if (text === null) throw new Error(`${path}: finnes ikke`);

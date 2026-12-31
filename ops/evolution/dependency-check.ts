@@ -148,6 +148,19 @@ export function listFiles(ref: string | "WORKTREE", cwd: string): string[] {
   return list.filter((p) => !p.split("/").includes("node_modules"));
 }
 
+/** `listFiles("WORKTREE")` uten sporede stier som er slettet uten å være staget. Bare ENOENT/ENOTDIR regnes som slettet: en symlenke uten mål er en oppføring, og andre feil lar stien stå så `readAt` kaster. */
+export function listPresentFiles(cwd: string): string[] {
+  return listFiles("WORKTREE", cwd).filter((p) => {
+    try {
+      lstatSync(`${cwd}/${p}`);
+      return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      return code !== "ENOENT" && code !== "ENOTDIR";
+    }
+  });
+}
+
 /** Sporede stier: indeksen (arbeidstreet) eller treet (en ref). Dette er det som faktisk er SJEKKET INN; uversjonerte filer er ikke med, og ingenting utelates. */
 function trackedFiles(ref: string | "WORKTREE", cwd: string): string[] {
   return nulList(ref === "WORKTREE" ? ["ls-files", "-z", "--cached"] : ["ls-tree", "-r", "-z", "--name-only", ref], cwd);

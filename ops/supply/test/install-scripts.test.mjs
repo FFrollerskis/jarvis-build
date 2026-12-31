@@ -270,6 +270,18 @@ describe("install-scripts: npm-lockfiler og kjøringsfeil", () => {
     ]) expect(() => parseAllowlist(bad), bad).toThrow();
   });
 
+  it("sporede filer som er slettet uten å være staget, teller ikke; listen er fortsatt påkrevd", () => {
+    const npmLock = JSON.stringify({ name: "job", lockfileVersion: 3, packages: { "": { name: "job" } } });
+    withTree({ files: { "infra/job/package-lock.json": npmLock } }, (dir) => {
+      spawnSync("git", ["add", "-A"], { cwd: dir });
+      rmSync(join(dir, "infra/job/package-lock.json"));
+      const r = check(dir);
+      expect(r.code, `${r.out}${r.err}`).toBe(0);
+      rmSync(join(dir, DEFAULT_ALLOWLIST));
+      expect(check(dir).code).toBe(2);
+    });
+  });
+
   it("run() i prosessen gir samme exit-kontrakt", () => {
     withTree({}, (dir) => expect(run(["--cwd", dir])).toBe(0));
     expect(run(["--ukjent"])).toBe(2);
