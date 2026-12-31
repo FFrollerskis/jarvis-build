@@ -559,9 +559,6 @@ importers:
       '@jarvis/knowledge':
         specifier: workspace:*
         version: link:../knowledge
-      '@jarvis/learning':
-        specifier: workspace:*
-        version: link:../learning
       '@jarvis/memory':
         specifier: workspace:*
         version: link:../memory
@@ -581,6 +578,9 @@ importers:
       '@jarvis/finance':
         specifier: workspace:*
         version: link:../finance
+      '@jarvis/learning':
+        specifier: workspace:*
+        version: link:../learning
       '@types/pg':
         specifier: ^8.15.6
         version: 8.21.0

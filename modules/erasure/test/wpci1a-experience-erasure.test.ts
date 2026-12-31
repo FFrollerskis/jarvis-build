@@ -90,7 +90,7 @@ describe("sletting av en person", () => {
     const preview = await erasure.previewErasure(scope);
     expect(preview.affected).toMatchObject({ ci_experiences: 3, ci_missed_opportunities: 1, ci_session_deltas: 1 });
     expect(buildErasurePlanView(scope, preview).deleted.find((t) => t.table === "ci_experiences")).toEqual({ table: "ci_experiences", count: 3, class: "derived" });
-    const result = await erasure.executeErasure({ scope, requestId: `req-${randomUUID()}`, identity: identity(s.tenant, s.p), confirmedAffected: preview.affected });
+    const result = await erasure.executeErasure({ scope, requestId: `req-${randomUUID()}`, identity: identity(s.tenant, s.p), expectedCounts: preview.affected });
     expect(result.status, result.error).toBe("completed");
     expect(await refs(s.tenant)).toEqual(s.qExperiences);
     expect(await counts(s.tenant)).toMatchObject({ ci_experiences: 3, ci_missed_opportunities: 0, ci_session_deltas: 0 });
@@ -108,7 +108,7 @@ describe("sletting av et minneområde", () => {
     const erasure = service(s.p, [s.tenant]);
     const preview = await erasure.previewErasure(scope);
     expect(preview.affected).toMatchObject({ ci_experiences: 4, ci_missed_opportunities: 0, ci_session_deltas: 0 });
-    const result = await erasure.executeErasure({ scope, requestId: `req-${randomUUID()}`, identity: identity(s.tenant, s.p), confirmedAffected: preview.affected });
+    const result = await erasure.executeErasure({ scope, requestId: `req-${randomUUID()}`, identity: identity(s.tenant, s.p), expectedCounts: preview.affected });
     expect(result.status, result.error).toBe("completed");
     // Kun signalerfaringene (home) står igjen.
     const left = (await db.admin.query("SELECT DISTINCT memory_space_id, source_id FROM ci_experiences WHERE tenant_id = $1", [s.tenant])).rows;
@@ -129,7 +129,7 @@ describe("sletting av en tenant", () => {
     const erasure = service(s.p, [s.tenant, other.tenant]);
     const preview = await erasure.previewErasure(scope);
     expect(preview.affected["ci_capture_marks"]).toBeGreaterThan(5);
-    const result = await erasure.executeErasure({ scope, requestId: `req-${randomUUID()}`, identity: identity(s.tenant, s.p), confirmedAffected: preview.affected });
+    const result = await erasure.executeErasure({ scope, requestId: `req-${randomUUID()}`, identity: identity(s.tenant, s.p), expectedCounts: preview.affected });
     expect(result.status, result.error).toBe("completed");
     expect(await counts(s.tenant)).toEqual({ ci_experiences: 0, ci_missed_opportunities: 0, ci_session_deltas: 0, ci_capture_marks: 0 });
     expect(await counts(other.tenant)).toEqual(otherBefore);

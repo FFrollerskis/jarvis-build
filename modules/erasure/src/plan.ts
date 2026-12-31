@@ -1,5 +1,4 @@
 import type pg from "pg";
-import { sqlKeyDigest } from "@jarvis/learning";
 import type { ErasureScope } from "./scope.ts";
 import { erasureRoomGroups, everyRoom, setSpaceContext, setTenantOnlyContext, tenantSpaces } from "./context.ts";
 import { collectPersonDerived, type PersonDerived } from "./person-derived.ts";
@@ -593,13 +592,19 @@ async function planExperiencesOfSpace(client: pg.PoolClient, mode: Mode, result:
 }
 
 /**
+ * Samme digest som `keyDigest` i `@jarvis/learning` (`k_` + 32 heksadesimale tegn av sha256), skrevet ut her så sletteplanen ikke avhenger av en læringspakke (som for de andre modulenes tabeller). Driver de to
+ * fra hverandre, finner ikke sletteplanen signalet som var beviset, og `wpci1a-experience-erasure.test.ts` blir rød. `column` er en konstant kolonnereferanse, aldri inndata.
+ */
+const signalKeyDigest = (column: string): string => `('k_' || substr(encode(sha256(convert_to(${column}, 'UTF8')), 'hex'), 1, 32))`;
+
+/**
  * Personens erfaringer, korreksjoner og unnlatelser i den gjeldende RLS-gruppen: egne (`person_id`) og de som hører til personens jobber. En unnlatelse der et av personens SIGNALER er det senere beviset tas med
  * (digest av `signal_id`), derfor FØR signalloggen slettes. Unnlatelsene telles og slettes før erfaringene (kaskaden ville ellers tatt dem uten at de telles).
  */
 async function planExperiencesOfPerson(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, personId: string): Promise<void> {
   const values = [tenantId, personId];
   const own = "tenant_id = $1 AND (person_id = $2 OR task_id IN (SELECT task_id FROM tasks WHERE tenant_id = $1 AND owner_person_id = $2))";
-  const later = `later_signal_digest IN (SELECT ${sqlKeyDigest("s.signal_id")} FROM situation_signal_log s WHERE s.tenant_id = $1 AND s.person_id = $2)`;
+  const later = `later_signal_digest IN (SELECT ${signalKeyDigest("s.signal_id")} FROM situation_signal_log s WHERE s.tenant_id = $1 AND s.person_id = $2)`;
   const missed = `tenant_id = $1 AND (person_id = $2 OR ${later} OR experience_id IN (SELECT experience_id FROM ci_experiences WHERE ${own}))`;
   add(result, "ci_missed_opportunities", await run(client, mode, "ci_missed_opportunities", missed, values));
   add(result, "ci_session_deltas", await run(client, mode, "ci_session_deltas", "tenant_id = $1 AND person_id = $2", values));
