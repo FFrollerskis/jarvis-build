@@ -290,12 +290,14 @@ describe("delte grupper og skymodellen (`group_ok`)", () => {
     }
   });
 
-  it("en full side av en delt gruppe (høy risiko, lange metadata, `group_ok`) når den lokale modellen uavkortet", async () => {
-    const id = `split-${"x".repeat(70)}`;
-    const draft = draftPack({ expert_id: id, domain: `split_${"y".repeat(70)}`, title: "Pricing review ".repeat(10).trim(), risk_class: "high", jurisdictions: ["NO"] });
+  it("en full side av en delt gruppe med størst mulig metadata (høy risiko, 30 jurisdiksjoner, `group_ok`) når den lokale modellen uavkortet", async () => {
+    // skjemaets grenser: id og domene 80 tegn, tittel 160, 30 jurisdiksjoner; punktene fyller sidebudsjettet med 20 enheter, der `group_ok` kommer utover budsjettet
+    const codes = ["NO", "SE", "DK", "FI", "IS", "LI", "AT", "BE", "BG", "HR", "CY", "CZ", "EE", "FR", "DE", "GR", "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES"];
+    const id = `split-${"x".repeat(74)}`;
+    const draft = draftPack({ expert_id: id, domain: `split_${"y".repeat(74)}`, title: "Pricing review ".repeat(11).slice(0, 160).trim(), risk_class: "high", jurisdictions: codes });
     const base = (draft["procedures"] as Raw[])[0]!;
     draft["procedures"] = [];
-    draft["checklists"] = [{ checklist_id: "k-1", title: "Price review", items: Array.from({ length: 40 }, (_, i) => ({ item_id: `i-${i + 1}`, text: `ITEM-${i + 1} confirm the value of the offer.`, claim_refs: ["c-001"] })), claim_refs: ["c-001"], evidence_refs: [], taint: base["taint"], evidence_scope: "global" }];
+    draft["checklists"] = [{ checklist_id: "k-1", title: "Price review", items: Array.from({ length: 40 }, (_, i) => ({ item_id: `i-${i + 1}`, text: `ITEM-${i + 1} ${"check the offer and note it. ".repeat(3)}`.slice(0, 66).trim(), claim_refs: ["c-001"] })), claim_refs: ["c-001"], evidence_refs: [], taint: base["taint"], evidence_scope: "global" }];
     const long = await publish(draft);
     await asApp(h.db, T_A, (c) => insertFreshness(c, long, "verified"));
     const transport = new ExpertPackTransport(expertLookupPort(h.db.appPool));
@@ -307,6 +309,11 @@ describe("delte grupper og skymodellen (`group_ok`)", () => {
       const page = data as unknown as { ok: boolean; units: Array<{ ref: string; group_ok?: boolean }>; next_offset: number | null };
       expect(page.ok, JSON.stringify(page).slice(0, 400)).toBe(true);
       expect(page.units.every((u) => u.group_ok === true)).toBe(true);
+      if (pages === 0) {
+        // ellers prøver testen ikke verste fall
+        expect(page.units).toHaveLength(20);
+        expect(JSON.stringify(page.units).length).toBeGreaterThan(3_700);
+      }
       const message = renderToolResultTextForLocal({ tool_call_id: "c", tool_name: "expert__read_pack", execution_id: "x".repeat(120), success: true, at: new Date().toISOString(), trust: "untrusted", source: "expert.read_pack", bounds: { truncated: false, max_chars: 20_000 }, output: data! });
       expect(message).not.toContain("[avkortet]");
       for (const unit of page.units) expect(message).toContain(`"ref":"${unit.ref}"`);

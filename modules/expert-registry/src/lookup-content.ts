@@ -325,8 +325,8 @@ const PARTIAL_MARK_CHARS = JSON.stringify({ partial: true }).length;
 
 /**
  * En side av en seksjon. En gruppe (prosedyre, sjekkliste, tre) legges ikke over to sider når den får plass på én: siden stopper heller foran den. Er gruppen større enn en side, deles den, og hver del merkes `partial`.
- * Skyskjermen kan ikke kontrollere en del, så den godtar den bare med `group_ok`, som settes når HELE gruppen består `cloudSafeUnit` (`wholeGroupIsCloudSafe`). Merket påvirker ikke sidene eller `next_offset`, og legger til
- * 16 tegn per delt enhet utover `MAX_PAGE_CHARS` (godt innenfor den lokale modellens grense). Usikre grupper utelates i sin helhet.
+ * Skyskjermen kan ikke kontrollere en del, så den godtar den bare med `group_ok`, som settes når HELE gruppen består `cloudSafeUnit` (`wholeGroupIsCloudSafe`). Merket regnes ikke med i budsjettet, så sidene og `next_offset`
+ * er de samme som uten; en delt side kan derfor bli inntil 16 tegn per enhet lengre enn `MAX_PAGE_CHARS`. Den må fortsatt nå den lokale modellen uavkortet: verste fall er låst av en test i `apps/api`. Usikre grupper utelates i sin helhet.
  */
 export function pageOfSection(view: PackView, request: { readonly section: LookupSection; readonly offset: number; readonly limit: number }, now: Date, cloudSafeUnit?: CloudSafeUnit): ContentPage {
   const groups = groupsOf(view, request.section);
