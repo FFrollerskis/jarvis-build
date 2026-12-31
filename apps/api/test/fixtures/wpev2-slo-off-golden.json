@@ -1,0 +1,357 @@
+{
+  "recorded_from": "origin/main",
+  "main_commit": "0815d5b4b03b9fe62c58f74694418e55e8d0c6b8",
+  "snapshot": {
+    "report": {
+      "as_of": "2026-12-20T12:02:00.000Z",
+      "slos": [
+        {
+          "id": "chat_success",
+          "label": "Chat: svar lykkes",
+          "target": 0.95,
+          "metric": "success_rate",
+          "samples": 20,
+          "window_hours": 24,
+          "source": "cost_events (purpose=CHAT)",
+          "observed_at": "2026-12-20T12:02:00.000Z",
+          "status": "BREACH",
+          "value": 0.6,
+          "detail": "60 % siste 24 t (20 målinger, mål minst 95 %)."
+        },
+        {
+          "id": "chat_ttft_p95",
+          "label": "Chat: tid til første token (p95)",
+          "target": 15000,
+          "metric": "ttft_p95_ms",
+          "samples": 20,
+          "window_hours": 24,
+          "source": "cost_events (purpose=CHAT)",
+          "observed_at": "2026-12-20T12:02:00.000Z",
+          "status": "OK",
+          "value": 3000,
+          "detail": "3 s siste 24 t (20 målinger, mål høyst 15 s)."
+        },
+        {
+          "id": "chat_latency_p95",
+          "label": "Chat: total svartid (p95)",
+          "target": 60000,
+          "metric": "p95_ms",
+          "samples": 20,
+          "window_hours": 24,
+          "source": "cost_events (purpose=CHAT)",
+          "observed_at": "2026-12-20T12:02:00.000Z",
+          "status": "OK",
+          "value": 8000,
+          "detail": "8 s siste 24 t (20 målinger, mål høyst 60 s)."
+        },
+        {
+          "id": "background_success",
+          "label": "Bakgrunnsmodell: kall lykkes",
+          "target": 0.9,
+          "metric": "success_rate",
+          "samples": 12,
+          "window_hours": 24,
+          "source": "cost_events (bakgrunnsformål)",
+          "observed_at": "2026-12-20T12:02:00.000Z",
+          "status": "BREACH",
+          "value": 0.75,
+          "detail": "75 % siste 24 t (12 målinger, mål minst 90 %)."
+        },
+        {
+          "id": "tools_success",
+          "label": "Verktøy: utførelser lykkes",
+          "target": 0.9,
+          "metric": "success_rate",
+          "samples": 8,
+          "window_hours": 24,
+          "source": "tool_executions",
+          "observed_at": "2026-12-20T12:02:00.000Z",
+          "status": "UNKNOWN",
+          "value": 1,
+          "detail": "For få målinger siste 24 t (8 av minst 10) - kan ikke vurdere."
+        },
+        {
+          "id": "jobs_success",
+          "label": "Jobber: fullføres",
+          "target": 0.9,
+          "metric": "success_rate",
+          "samples": 0,
+          "window_hours": 168,
+          "source": "tasks",
+          "observed_at": "2026-12-20T12:02:00.000Z",
+          "status": "UNKNOWN",
+          "value": null,
+          "detail": "For få målinger siste 168 t (0 av minst 3) - kan ikke vurdere."
+        }
+      ],
+      "drift": {
+        "findings": [
+          {
+            "series": "model:CHAT",
+            "baseline_samples": 40,
+            "recent_samples": 20,
+            "source": "cost_events (CHAT)",
+            "metric": "success_rate",
+            "baseline": 1,
+            "recent": 0.6,
+            "change": 0.4,
+            "detail": "Suksessraten falt fra 100 % til 60 %."
+          },
+          {
+            "series": "model:CHAT",
+            "baseline_samples": 40,
+            "recent_samples": 20,
+            "source": "cost_events (CHAT)",
+            "metric": "cost_per_call_ore",
+            "baseline": 10,
+            "recent": 30,
+            "change": 2,
+            "detail": "Kostnad per kall økte fra 10 til 30 øre (+200 %)."
+          }
+        ],
+        "insufficient": [
+          "jobs",
+          "model:BACKGROUND",
+          "tools"
+        ],
+        "baseline_window": {
+          "from": "2026-12-12T12:02:00.000Z",
+          "to": "2026-12-19T12:02:00.000Z"
+        },
+        "recent_window": {
+          "from": "2026-12-19T12:02:00.000Z",
+          "to": "2026-12-20T12:02:00.000Z"
+        }
+      },
+      "data_quality": {
+        "checks": [
+          {
+            "kind": "contradictory",
+            "label": "motstridende minner",
+            "count": 0,
+            "source": "memory_items (has_conflict)"
+          },
+          {
+            "kind": "duplicate",
+            "label": "duplikate minner",
+            "count": 0,
+            "source": "memory_items (samme innhold i samme rom)"
+          },
+          {
+            "kind": "expired_but_active",
+            "label": "utløpte men aktive minner",
+            "count": 1,
+            "source": "memory_items (valid_to passert)"
+          },
+          {
+            "kind": "stale_quarantine",
+            "label": "forslag i karantene eldre enn 14 dager",
+            "count": 1,
+            "source": "memory_items (quarantined)"
+          },
+          {
+            "kind": "corrupted",
+            "label": "korrupte data",
+            "count": null,
+            "deferred": "ingen deterministisk detektor ennå (DEFERRED)",
+            "source": "-"
+          }
+        ],
+        "observed_at": "2026-12-20T12:02:00.000Z"
+      },
+      "not_measured": [
+        "Voice (tale): ingen latens-/suksessmåling lagres ennå",
+        "Mobil/Watch: ingen telemetri finnes ennå",
+        "Forretningsflyter (løst oppgave, brukerkorrigering): ingen utfallsmåling finnes ennå",
+        "Hallusinasjon/eval-score: venter på EV-4 (Evaluation Lab)",
+        "Dataskvalitet i health-/guest-minne: bevisst ikke målt (rommene er isolert)"
+      ],
+      "summary_no": "2 av 6 tjenestemål er brutt.\n❌ Chat: svar lykkes: 60 % siste 24 t (20 målinger, mål minst 95 %).\n❌ Bakgrunnsmodell: kall lykkes: 75 % siste 24 t (12 målinger, mål minst 90 %).\n✅ Chat: tid til første token (p95): 3 s siste 24 t (20 målinger, mål høyst 15 s).\n✅ Chat: total svartid (p95): 8 s siste 24 t (20 målinger, mål høyst 60 s).\n❔ Ikke nok data: Verktøy: utførelser lykkes; Jobber: fullføres.\nGradvis forverring (siste døgn mot uken før):\n⚠️ model:CHAT: Suksessraten falt fra 100 % til 60 %.\n⚠️ model:CHAT: Kostnad per kall økte fra 10 til 30 øre (+200 %).\nDataskvalitet: utløpte men aktive minner: 1; forslag i karantene eldre enn 14 dager: 1.\nIkke målt: korrupte data (ingen deterministisk detektor ennå (DEFERRED)).\nIkke målt ennå: Voice (tale): ingen latens-/suksessmåling lagres ennå; Mobil/Watch: ingen telemetri finnes ennå; Forretningsflyter (løst oppgave, brukerkorrigering): ingen utfallsmåling finnes ennå; Hallusinasjon/eval-score: venter på EV-4 (Evaluation Lab); Dataskvalitet i health-/guest-minne: bevisst ikke målt (rommene er isolert)."
+    },
+    "cloud": {
+      "as_of": "2026-12-20T12:02:00.000Z",
+      "slos": [
+        {
+          "id": "chat_success",
+          "label": "Chat: svar lykkes",
+          "target": 0.95,
+          "metric": "success_rate",
+          "samples": 20,
+          "window_hours": 24,
+          "source": "cost_events (purpose=CHAT)",
+          "observed_at": "2026-12-20T12:02:00.000Z",
+          "status": "BREACH",
+          "value": 0.6,
+          "detail": "60 % siste 24 t (20 målinger, mål minst 95 %)."
+        },
+        {
+          "id": "chat_ttft_p95",
+          "label": "Chat: tid til første token (p95)",
+          "target": 15000,
+          "metric": "ttft_p95_ms",
+          "samples": 20,
+          "window_hours": 24,
+          "source": "cost_events (purpose=CHAT)",
+          "observed_at": "2026-12-20T12:02:00.000Z",
+          "status": "OK",
+          "value": 3000,
+          "detail": "3 s siste 24 t (20 målinger, mål høyst 15 s)."
+        },
+        {
+          "id": "chat_latency_p95",
+          "label": "Chat: total svartid (p95)",
+          "target": 60000,
+          "metric": "p95_ms",
+          "samples": 20,
+          "window_hours": 24,
+          "source": "cost_events (purpose=CHAT)",
+          "observed_at": "2026-12-20T12:02:00.000Z",
+          "status": "OK",
+          "value": 8000,
+          "detail": "8 s siste 24 t (20 målinger, mål høyst 60 s)."
+        },
+        {
+          "id": "background_success",
+          "label": "Bakgrunnsmodell: kall lykkes",
+          "target": 0.9,
+          "metric": "success_rate",
+          "samples": 12,
+          "window_hours": 24,
+          "source": "cost_events (bakgrunnsformål)",
+          "observed_at": "2026-12-20T12:02:00.000Z",
+          "status": "BREACH",
+          "value": 0.75,
+          "detail": "75 % siste 24 t (12 målinger, mål minst 90 %)."
+        },
+        {
+          "id": "tools_success",
+          "label": "Verktøy: utførelser lykkes",
+          "target": 0.9,
+          "metric": "success_rate",
+          "samples": 8,
+          "window_hours": 24,
+          "source": "tool_executions",
+          "observed_at": "2026-12-20T12:02:00.000Z",
+          "status": "UNKNOWN",
+          "value": 1,
+          "detail": "For få målinger siste 24 t (8 av minst 10) - kan ikke vurdere."
+        },
+        {
+          "id": "jobs_success",
+          "label": "Jobber: fullføres",
+          "target": 0.9,
+          "metric": "success_rate",
+          "samples": 0,
+          "window_hours": 168,
+          "source": "tasks",
+          "observed_at": "2026-12-20T12:02:00.000Z",
+          "status": "UNKNOWN",
+          "value": null,
+          "detail": "For få målinger siste 168 t (0 av minst 3) - kan ikke vurdere."
+        }
+      ],
+      "drift": {
+        "findings": [
+          {
+            "series": "model:CHAT",
+            "baseline_samples": 40,
+            "recent_samples": 20,
+            "source": "cost_events (CHAT)",
+            "metric": "success_rate",
+            "baseline": 1,
+            "recent": 0.6,
+            "change": 0.4,
+            "detail": "Suksessraten falt fra 100 % til 60 %."
+          }
+        ],
+        "insufficient": [
+          "jobs",
+          "model:BACKGROUND",
+          "tools"
+        ],
+        "baseline_window": {
+          "from": "2026-12-12T12:02:00.000Z",
+          "to": "2026-12-19T12:02:00.000Z"
+        },
+        "recent_window": {
+          "from": "2026-12-19T12:02:00.000Z",
+          "to": "2026-12-20T12:02:00.000Z"
+        }
+      },
+      "data_quality": {
+        "checks": [
+          {
+            "kind": "contradictory",
+            "label": "motstridende minner",
+            "count": 0,
+            "source": "memory_items (has_conflict)"
+          },
+          {
+            "kind": "duplicate",
+            "label": "duplikate minner",
+            "count": 0,
+            "source": "memory_items (samme innhold i samme rom)"
+          },
+          {
+            "kind": "expired_but_active",
+            "label": "utløpte men aktive minner",
+            "count": 1,
+            "source": "memory_items (valid_to passert)"
+          },
+          {
+            "kind": "stale_quarantine",
+            "label": "forslag i karantene eldre enn 14 dager",
+            "count": 1,
+            "source": "memory_items (quarantined)"
+          },
+          {
+            "kind": "corrupted",
+            "label": "korrupte data",
+            "count": null,
+            "deferred": "ingen deterministisk detektor ennå (DEFERRED)",
+            "source": "-"
+          }
+        ],
+        "observed_at": "2026-12-20T12:02:00.000Z"
+      },
+      "not_measured": [
+        "Voice (tale): ingen latens-/suksessmåling lagres ennå",
+        "Mobil/Watch: ingen telemetri finnes ennå",
+        "Forretningsflyter (løst oppgave, brukerkorrigering): ingen utfallsmåling finnes ennå",
+        "Hallusinasjon/eval-score: venter på EV-4 (Evaluation Lab)",
+        "Dataskvalitet i health-/guest-minne: bevisst ikke målt (rommene er isolert)"
+      ],
+      "summary_no": "2 av 6 tjenestemål er brutt.\n❌ Chat: svar lykkes: 60 % siste 24 t (20 målinger, mål minst 95 %).\n❌ Bakgrunnsmodell: kall lykkes: 75 % siste 24 t (12 målinger, mål minst 90 %).\n✅ Chat: tid til første token (p95): 3 s siste 24 t (20 målinger, mål høyst 15 s).\n✅ Chat: total svartid (p95): 8 s siste 24 t (20 målinger, mål høyst 60 s).\n❔ Ikke nok data: Verktøy: utførelser lykkes; Jobber: fullføres.\nGradvis forverring (siste døgn mot uken før):\n⚠️ model:CHAT: Suksessraten falt fra 100 % til 60 %.\nDataskvalitet: utløpte men aktive minner: 1; forslag i karantene eldre enn 14 dager: 1.\nIkke målt: korrupte data (ingen deterministisk detektor ennå (DEFERRED)).\nIkke målt ennå: Voice (tale): ingen latens-/suksessmåling lagres ennå; Mobil/Watch: ingen telemetri finnes ennå; Forretningsflyter (løst oppgave, brukerkorrigering): ingen utfallsmåling finnes ennå; Hallusinasjon/eval-score: venter på EV-4 (Evaluation Lab); Dataskvalitet i health-/guest-minne: bevisst ikke målt (rommene er isolert).",
+      "finance_withheld": true,
+      "note_no": "Finansavledet innhold (beløp, kostnad, finanstilkoblinger og økonomivarsler) er holdt tilbake fra denne modellen, fordi økonomidata kun går til en lokal modell. Ikke trekk noen slutning om økonomi ut fra det som mangler i svaret, og ikke gjett. Si det kort til Tobias, og at han kan se det på kontrollsiden eller spørre den lokale modellen."
+    },
+    "self_model": {
+      "slo": {
+        "source": "cost_events/tool_executions/tasks (SLO-katalog, forslag)",
+        "observed_at": "2026-12-20T12:02:00.000Z",
+        "data": {
+          "breached": 2,
+          "ok": 2,
+          "unknown": 2
+        },
+        "status": "DEGRADED",
+        "detail": "2 tjenestemål brutt: Chat: svar lykkes - 60 % siste 24 t (20 målinger, mål minst 95 %). | Bakgrunnsmodell: kall lykkes - 75 % siste 24 t (12 målinger, mål minst 90 %)."
+      },
+      "drift": {
+        "status": "DEGRADED",
+        "source": "cost_events/tool_executions/tasks (siste døgn mot uken før)",
+        "observed_at": "2026-12-20T12:02:00.000Z",
+        "detail": "Gradvis forverring: model:CHAT: Suksessraten falt fra 100 % til 60 %. | model:CHAT: Kostnad per kall økte fra 10 til 30 øre (+200 %).",
+        "data": {
+          "findings": 2
+        }
+      },
+      "data_quality": {
+        "status": "DEGRADED",
+        "source": "memory_items (dataskvalitet)",
+        "observed_at": "2026-12-20T12:02:00.000Z",
+        "detail": "Dataskvalitet: 1 utløpte men aktive minner, 1 forslag i karantene eldre enn 14 dager."
+      }
+    }
+  }
+}

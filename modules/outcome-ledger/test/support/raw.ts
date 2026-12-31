@@ -41,6 +41,26 @@ export async function mustInsert(client: pg.ClientBase, table: string, row: Row)
 }
 
 /**
+ * WP-EV2: en beslutning med ÉN observasjon rått (utfallstilstand, tidspunkt og `task_id`), for SLO-testene i `apps/api` (tabellnavnet står bare her, i pakken). Krever en superbruker-tilkobling i `replica`-modus
+ * (stempeltriggeren og fremmednøklene gjelder da ikke). `supersedes` legger en ERSTATTENDE observasjon i SAMME tre (ingen ny beslutning).
+ */
+export async function seedOutcomeObservation(
+  client: pg.ClientBase,
+  input: { tenant: string; space: string; task_id: string; recorded_at: string; outcome_state?: string; supersedes?: { decision: string; observation: string } }
+): Promise<{ decision: string; observation: string }> {
+  const scope = { ...base(input.tenant, input.space), task_id: input.task_id };
+  const recorded = new Date(input.recorded_at).getTime();
+  const decision = input.supersedes?.decision ??
+    await mustInsert(client, "outcome_ledger_decisions", decisionRow({ ...scope, recorded_at: input.recorded_at, decided_at: new Date(recorded - 60_000).toISOString() }));
+  const observation = await mustInsert(
+    client,
+    "outcome_ledger_observations",
+    observationRow(decision, null, null, { ...scope, recorded_at: input.recorded_at, outcome_state: input.outcome_state ?? "SUCCESS", ...(input.supersedes === undefined ? {} : { supersedes: input.supersedes.observation }) })
+  );
+  return { decision, observation };
+}
+
+/**
  * WP-MC9a: en UTLØPT beslutning (uten handlinger og observasjoner) i `tenant`/`space`, `ageMs` gammel, satt inn rått utenom skriveporten. Krever en superbruker-tilkobling i `replica`-modus (triggeren som stempler `recorded_at` fra DB-klokka gjelder da ikke; samme teknikk som
  * `wpev11-retention-db.test.ts`). Brukes av fan-out-testen i `apps/api` til å bevise at oppbevaringen faktisk kjørte for en org (raden er borte etterpå) eller IKKE gjorde det (raden står igjen). Tabellnavnet står bare her, i pakken (importgraf-vakten).
  */
