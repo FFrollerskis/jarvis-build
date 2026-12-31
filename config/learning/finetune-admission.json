@@ -1,14 +1,14 @@
 {
   "schema_version": "1.0.0",
-  "note_no": "Adgangsport for finjustering. Fila inneholder BARE kravene og har bevisst ingen evidens. Ingenting her trener, velger leverandør eller aktiverer noe: svaret er «ikke adgang» til alle åtte porter er dokumentert, og selv da bare «klar for eierens beslutning». Standardvalget er den billigere systemløsningen. Skjema og bruk: docs/runbooks/WPFT_FINETUNE_GATE.md.",
+  "note_no": "Adgangsport for finjustering. Fila inneholder BARE kravene og har bevisst ingen evidens. Ingenting her trener, velger leverandør eller aktiverer noe: svaret er «ikke adgang» til alle åtte porter er dokumentert, og selv da bare «klar for eierens beslutning». Standardvalget er den billigere systemløsningen eller en nyere basemodell. Skjema og bruk: docs/runbooks/WPFT_FINETUNE_GATE.md.",
   "max_evidence_age_days": 90,
   "plateau_max_score_spread": 0.02,
   "ports": [
     {
       "id": "value",
       "title_no": "Verdi",
-      "requirement_no": "Oppgavefamilien har høy verdi, og effekten er målt: metrikk og positivt tall, med referanse til målingen.",
-      "required_items": ["high_value_task_family", "measured_effect"]
+      "requirement_no": "Oppgavefamilien har høy verdi og stabil frekvens, og effekten er målt: metrikk og positivt tall, med referanse til målingen.",
+      "required_items": ["high_value_task_family", "stable_frequency", "measured_effect"]
     },
     {
       "id": "plateau",
@@ -19,13 +19,13 @@
     {
       "id": "dataset",
       "title_no": "Datasett",
-      "requirement_no": "Dedupet og avgrenset datasett med train, validation og skjult holdout uten overlapp, og et eksplisitt svar på om det inneholder person- eller tenantdata.",
-      "required_items": ["deduplicated", "bounded", "holdout_hidden"]
+      "requirement_no": "Dedupet og avgrenset datasett med train, validation og skjult holdout uten overlapp, mange nok eksempler av høy kvalitet, helse-, økonomi-, gjesteroms- og SECRET_RESTRICTED-data holdt utenfor, og oppgitt om det har person- eller tenantdata (uten et klart «nei» regnes det som ja og krever egen review).",
+      "required_items": ["deduplicated", "bounded", "holdout_hidden", "sufficient_quality_examples", "restricted_data_excluded"]
     },
     {
       "id": "rights_privacy",
       "title_no": "Rettigheter og personvern",
-      "requirement_no": "Bruksrett og lovlig grunnlag, retensjon, sletting og bestått test mot lekkasje på tvers av tenanter.",
+      "requirement_no": "Bruksrett og lovlig grunnlag, retensjon, sletting (også i modellvektene: omtrening eller utfasing av modellen) og bestått test mot lekkasje på tvers av tenanter.",
       "required_items": ["usage_rights", "legal_basis", "retention", "deletion", "cross_tenant_test"]
     },
     {

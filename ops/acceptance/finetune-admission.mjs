@@ -6,9 +6,9 @@
 export const PORT_IDS = Object.freeze(["value", "plateau", "dataset", "rights_privacy", "economics", "security", "lifecycle", "exit_criterion"]);
 
 export const REQUIRED_ITEMS = Object.freeze({
-  value: Object.freeze(["high_value_task_family", "measured_effect"]),
+  value: Object.freeze(["high_value_task_family", "stable_frequency", "measured_effect"]),
   plateau: Object.freeze(["retrieval", "context", "skills", "tools", "prompt", "routing"]),
-  dataset: Object.freeze(["deduplicated", "bounded", "holdout_hidden"]),
+  dataset: Object.freeze(["deduplicated", "bounded", "holdout_hidden", "sufficient_quality_examples", "restricted_data_excluded"]),
   rights_privacy: Object.freeze(["usage_rights", "legal_basis", "retention", "deletion", "cross_tenant_test"]),
   economics: Object.freeze(["system_solution_cost", "finetune_cost", "benefit_estimate", "favourable_over_system_solution"]),
   security: Object.freeze(["poisoning", "memorization", "injection", "model_supply_chain"]),
@@ -19,7 +19,7 @@ export const REQUIRED_ITEMS = Object.freeze({
 /** Bare læringsberettigede oppgavefamilier (en test holder lista lik `TASK_FAMILIES` i @jarvis/contracts). UNKNOWN, ukjente og ikke-berettigede får aldri adgang. */
 export const ADMISSIBLE_TASK_FAMILIES = Object.freeze(["scheduled.briefing", "agent.readonly", "tool.read", "conversation.turn", "situation.omission"]);
 
-export const LIMITS = Object.freeze({ max_evidence_age_days: 90, plateau_max_score_spread: 0.02, min_eval_periods: 2, min_eval_period_days: 7 });
+export const LIMITS = Object.freeze({ max_evidence_age_days: 90, plateau_max_score_spread: 0.02, min_eval_periods: 2, max_eval_periods: 100, min_eval_period_days: 7 });
 
 /** Strengt: kun nøyaktig «PASS» teller. */
 const PASS = "PASS";
@@ -28,6 +28,8 @@ const DAY_MS = 86_400_000;
 const EPSILON = 1e-9;
 /** Referanse til evidens (repo-sti, artefakt- eller saks-id): ingen mellomrom, @, ? eller =, så den blir ingen fritekst, e-postadresse eller token i en spørrestreng. */
 const REF = /^[A-Za-z0-9][A-Za-z0-9._/#:-]{2,199}$/;
+/** Plassholdere er ikke evidens (prøves på stien uten `#…`, se `refParts`). */
+const PLACEHOLDER = /^(?:tbd|todo|n\/a|none|x{3,})[._:-]*$/;
 /** Kort navn på en metrikk. */
 const LABEL = /^[\p{L}\p{N}][\p{L}\p{N} ._%/-]{0,79}$/u;
 /** Strengt ISO 8601-tidspunkt med tidssone (`Date.parse` godtar også 30. februar og klokken 24). */
@@ -79,7 +81,7 @@ const PHRASES = Object.freeze({
   item_unknown: "`covered` har et ukjent kravpunkt",
   effect_invalid: "målt effekt mangler metrikk eller et positivt tall",
   periods_too_few: "minst to evalueringsperioder kreves",
-  period_invalid: "en evalueringsperiode har ugyldig start, slutt eller score",
+  period_invalid: "en evalueringsperiode har ugyldig start, slutt eller score, eller det er flere enn 100 perioder",
   period_too_short: "en evalueringsperiode er kortere enn 7 dager",
   periods_overlap: "evalueringsperiodene overlapper",
   period_after_observation: "en evalueringsperiode slutter etter observed_at",
@@ -125,12 +127,22 @@ function parseInstant(value) {
   return wall - (m[8] === "-" ? -1 : 1) * (offsetHour * 60 + offsetMinute) * 60_000;
 }
 
+/**
+ * Sammenlignbar form av en referanse: små bokstaver, uten `.`-segmenter, doble og avsluttende skråstreker.
+ * `#…` er et anker når referansen er en sti eller et filnavn (samme dokument), men i «PR#412» er nummeret selve referansen.
+ */
+function refParts(ref) {
+  const [base, ...anchor] = ref.toLowerCase().split("#");
+  const path = base.split("/").filter((part) => part !== "" && part !== ".").join("/");
+  return { path, key: anchor.length === 0 || /[/.]/.test(base) ? path : `${path}#${anchor.join("#")}` };
+}
+
 /** Felles for porter og review: eksakt PASS, en referanse og et ferskt, ikke framtidig observed_at. */
 function evidenceCodes(entry, nowMs, maxAgeMs) {
   const codes = [];
   if (own(entry, "status") !== PASS) codes.push("not_pass");
   const ref = own(entry, "ref");
-  if (typeof ref !== "string" || !REF.test(ref)) codes.push("ref_invalid");
+  if (typeof ref !== "string" || !REF.test(ref) || PLACEHOLDER.test(refParts(ref).path)) codes.push("ref_invalid");
   const seen = parseInstant(own(entry, "observed_at"));
   if (seen === null) codes.push("observed_at_invalid");
   else if (seen > nowMs) codes.push("observed_at_future");
@@ -152,10 +164,12 @@ function valueCodes(entry) {
   return isLabel(own(entry, "effect_metric")) && isFiniteNumber(effect) && effect > 0 ? [] : ["effect_invalid"];
 }
 
-/** Platå: minst to adskilte perioder på minst 7 dager (slutt FØR neste start), ingen etter observasjonen, den siste fersk, og scoren flat. */
+/** Platå: 2 til 100 adskilte perioder på minst 7 dager (slutt FØR neste start), ingen etter observasjonen, den siste fersk, og scoren flat. */
 function plateauCodes(entry, { nowMs, maxAgeMs, maxSpread }) {
   const periods = own(entry, "periods");
   if (!Array.isArray(periods) || periods.length < LIMITS.min_eval_periods) return ["periods_too_few"];
+  // Taket holder `Math.max(...)` under motorens argumentgrense: en stor liste gir nei, aldri et kast.
+  if (periods.length > LIMITS.max_eval_periods) return ["period_invalid"];
   const parsed = [];
   for (const period of periods) {
     if (!isRecord(period) || extraKeys(period, ["from", "to", "score"]).length > 0) return ["period_invalid"];
@@ -234,8 +248,8 @@ function decide(missing, taskFamily) {
     owner_decision_required: true,
     missing,
     message_no: admissible
-      ? `${taskFamily}: alle åtte porter har dokumentert evidens. Dette betyr bare at saken er klar for eierens beslutning: ingenting er startet, trent eller aktivert. Standardvalget er fortsatt den billigere systemløsningen.`
-      : `Ikke adgang til finjustering. Mangler: ${ids.join(", ")}. Standardvalget er den billigere systemløsningen (retrieval, kontekst, skills, verktøy, prompt og routing).`
+      ? `${taskFamily}: alle åtte porter har dokumentert evidens. Dette betyr bare at saken er klar for eierens beslutning: ingenting er startet, trent eller aktivert. Standardvalget er fortsatt den billigere systemløsningen eller en nyere basemodell.`
+      : `Ikke adgang til finjustering. Mangler: ${ids.join(", ")}. Standardvalget er den billigere systemløsningen (retrieval, kontekst, skills, verktøy, prompt og routing) eller en nyere basemodell.`
   };
 }
 
@@ -268,7 +282,7 @@ export function finetuneAdmissionVerdict(taskFamily, evidence, config, now) {
   if (rawPorts !== undefined && !isRecord(rawPorts)) add("ports", "ports_invalid");
   if (extraKeys(ports, PORT_IDS).length > 0) add("ports", "unknown_port");
 
-  const portRefs = [];
+  const portKeys = [];
   for (const id of PORT_IDS) {
     const entry = own(ports, id);
     if (entry === undefined) {
@@ -285,7 +299,8 @@ export function finetuneAdmissionVerdict(taskFamily, evidence, config, now) {
     const required = [...REQUIRED_ITEMS[id], ...own(configured, "required_items").filter((item) => !REQUIRED_ITEMS[id].includes(item))];
     for (const [code, item] of coveredCodes(entry, required)) add(id, code, item);
     for (const code of SPECIFIC_CHECKS[id]?.(entry, context) ?? []) add(id, code);
-    portRefs.push(own(entry, "ref"));
+    const ref = own(entry, "ref");
+    if (typeof ref === "string") portKeys.push(refParts(ref).key);
   }
 
   // Person- eller tenantdata: alt annet enn nøyaktig `false` (også ukjent) regnes som JA og krever en egen review.
@@ -299,7 +314,7 @@ export function finetuneAdmissionVerdict(taskFamily, evidence, config, now) {
     else {
       const codes = evidenceCodes(review, nowMs, maxAgeMs);
       for (const code of codes) add(REVIEW_ID, code);
-      if (codes.length === 0 && portRefs.includes(own(review, "ref"))) add(REVIEW_ID, "review_ref_reused");
+      if (codes.length === 0 && portKeys.includes(refParts(own(review, "ref")).key)) add(REVIEW_ID, "review_ref_reused");
     }
   }
   return decide(missing, taskFamily);

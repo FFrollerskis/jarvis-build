@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -98,6 +98,8 @@ describe("adgang krever alle åtte porter (HF6 §23)", () => {
     expect(v.message_no).toContain("klar for eierens beslutning");
     expect(v.message_no).toContain("ingenting er startet, trent eller aktivert");
     expect(v.message_no).toContain("systemløsningen");
+    expect(v.message_no, "billigere alternativ").toContain("nyere basemodell");
+    expect(verdict({ task_family: FAMILY, ports: {} }).message_no, "avslag").toContain("nyere basemodell");
   });
 
   it("tom eller ugyldig evidens: ikke adgang, og alle åtte porter står som manglende", () => {
@@ -140,14 +142,35 @@ describe("adgang krever alle åtte porter (HF6 §23)", () => {
 
   it("hver PASS trenger en evidensreferanse: manglende, tom, for kort, med mellomrom, @, ? eller = avvises; repo-stier og id-er godtas", () => {
     for (const id of PORT_IDS) {
-      for (const bad of [undefined, "", "ab", " evidence/ft/x", "evidence ft x", "ref@x", "kjøring?t=1", "a=b=c", "x".repeat(201), 7, true]) {
+      for (const bad of [undefined, "", "ab", " evidence/ft/x", "evidence ft x", "ref@x", "kjøring?t=1", "a=b=c", "a".repeat(201), 7, true]) {
         const v = changed((e) => {
           port(e, id)["ref"] = bad;
         });
         expectDenied(v, [`${id}:ref_invalid`], `${id} ${String(bad).slice(0, 20)}`);
       }
     }
-    for (const ok of ["abc", "docs/eval/2026-12.md", "eval:run-17", "PR#412", "x".repeat(200)]) {
+    for (const ok of ["abc", "docs/eval/2026-12.md", "eval:run-17", "PR#412", "a".repeat(200)]) {
+      const v = changed((e) => {
+        port(e, "value")["ref"] = ok;
+      });
+      expect(v.admissible, ok).toBe(true);
+    }
+  });
+
+  it("plassholdere er ikke evidens, verken i en port eller i reviewen: TBD, TODO, n/a, none og xxx uansett skrivemåte", () => {
+    for (const placeholder of ["TBD", "tbd", "ToDo", "todo#1", "n/a", "N/A", "n//a", "n/a.", "none", "None:", "xxx", "XXXX", "tbd/"]) {
+      for (const id of PORT_IDS) {
+        const v = changed((e) => {
+          port(e, id)["ref"] = placeholder;
+        });
+        expectDenied(v, [`${id}:ref_invalid`], `${id} ${placeholder}`);
+      }
+      const reviewed = changed((e) => {
+        e["privacy_security_review"] = review(placeholder);
+      });
+      expectDenied(reviewed, ["privacy_security_review:ref_invalid"], `review ${placeholder}`);
+    }
+    for (const ok of ["docs/todo-liste.md", "nonet-17", "xxxl/eval", "tbd-avklart"]) {
       const v = changed((e) => {
         port(e, "value")["ref"] = ok;
       });
@@ -222,6 +245,20 @@ describe("ferskhet: foreldet, framtidig og ugyldig observed_at", () => {
       port(e, "value")["observed_at"] = "2026-12-31T12:00:01+00:00";
     });
     expectDenied(ahead, ["value:observed_at_future"]);
+    // Negativt offset legges TIL (12:00:01Z og 12:15Z, begge etter `now`), og minuttene i offsetet teller.
+    for (const later of ["2026-12-31T07:00:01-05:00", "2026-12-31T06:45:00-05:30"]) {
+      const v = changed((e) => {
+        port(e, "value")["observed_at"] = later;
+      });
+      expectDenied(v, ["value:observed_at_future"], later);
+    }
+  });
+
+  it("brøkdeler av sekund leses som brøkdeler: «.5» er et halvt sekund, ikke fem millisekunder", () => {
+    const e = fullEvidence();
+    port(e, "value")["observed_at"] = "2026-12-31T12:00:00.5Z";
+    expectDenied(verdict(e, FAMILY, config, new Date(NOW.getTime() + 100)), ["value:observed_at_future"]);
+    expect(verdict(e, FAMILY, config, new Date(NOW.getTime() + 500)).admissible).toBe(true);
   });
 
   it("klokken er en parameter: ugyldig eller manglende `now` gir ikke adgang", () => {
@@ -232,6 +269,8 @@ describe("ferskhet: foreldet, framtidig og ugyldig observed_at", () => {
     }
     const later = verdict(fullEvidence(), FAMILY, config, new Date(NOW.getTime() + 200 * DAY));
     expect(later.admissible).toBe(false);
+    // Uten en gyldig klokke vurderes ingen port: bare klokkefeilen står, ikke åtte «porten mangler».
+    expectDenied(finetuneAdmissionVerdict(FAMILY, { task_family: FAMILY, ports: {} }, config, new Date("x")), ["input:now_invalid"]);
   });
 });
 
@@ -245,7 +284,8 @@ describe("value: høyverdi oppgavefamilie med målt effekt", () => {
     }
   });
 
-  it("begge kravpunktene må være dekket", () => {
+  it("alle tre kravpunktene må være dekket: høy verdi, stabil frekvens og målt effekt", () => {
+    expect([...REQUIRED_ITEMS.value]).toEqual(["high_value_task_family", "stable_frequency", "measured_effect"]);
     for (const item of REQUIRED_ITEMS.value) {
       const v = changed((e) => {
         port(e, "value")["covered"] = REQUIRED_ITEMS.value.filter((x) => x !== item);
@@ -267,7 +307,7 @@ describe("value: høyverdi oppgavefamilie med målt effekt", () => {
     });
     expectDenied(extra, ["value:item_unknown"]);
     const duplicated = changed((e) => {
-      port(e, "value")["covered"] = ["high_value_task_family", "high_value_task_family", "measured_effect"];
+      port(e, "value")["covered"] = ["high_value_task_family", ...REQUIRED_ITEMS.value];
     });
     expect(duplicated.admissible).toBe(true);
   });
@@ -332,7 +372,11 @@ describe("plateau: systemløsningene er forsøkt og resultatet har flatet ut", (
     expectDenied(periods([p(150, 130), { from: at(110), to: new Date(NOW.getTime() - 90 * DAY - 1).toISOString(), score: 0.81 }]), ["plateau:periods_stale"], "90 dager + 1 ms");
   });
 
-  it("flatet ut: forskjellen mellom høyeste og laveste score er høyst 0,02 (stigning, gradvis klatring og fall feller)", () => {
+  it("flatet ut: høyeste minus laveste score er høyst 0,02; klatring og fall innenfor det er platå, over feller, og toppen midt i teller", () => {
+    expect(periods([p(100, 90, 0.8), p(80, 60, 0.81), p(40, 20, 0.82)]).admissible, "jevn klatring på 0,02 totalt (trend vurderes ikke)").toBe(true);
+    expect(periods([p(80, 60, 0.82), p(40, 20, 0.805)]).admissible, "fall på 0,015").toBe(true);
+    expectDenied(periods([p(100, 90, 0.8), p(80, 60, 0.9), p(40, 20, 0.8)]), ["plateau:not_flat"], "topp midt i");
+    expectDenied(periods([p(80, 60, 0.8), p(40, 20, 0.82003)]), ["plateau:not_flat"], "0,02003 er over 0,02");
     expectDenied(periods([p(80, 60, 0.7), p(40, 20, 0.8)]), ["plateau:not_flat"], "tydelig stigning");
     expectDenied(periods([p(100, 90, 0.7), p(80, 60, 0.715), p(40, 20, 0.73)]), ["plateau:not_flat"], "små skritt, men 0,03 totalt");
     expectDenied(periods([p(80, 60, 0.82), p(40, 20, 0.7)]), ["plateau:not_flat"], "fall er ikke platå");
@@ -341,6 +385,18 @@ describe("plateau: systemløsningene er forsøkt og resultatet har flatet ut", (
     expect(periods([p(80, 60, 0.5), p(40, 20, 0.5)]).admissible).toBe(true);
     expect(periods([p(80, 60, 0), p(40, 20, 0.02)]).admissible).toBe(true);
     expect(periods([p(80, 60, 0.98), p(40, 20, 1)]).admissible).toBe(true);
+  });
+
+  it("den siste perioden er den som slutter sist, ikke den som står sist etter start", () => {
+    expectDenied(periods([p(80, 0), p(60, 40)]), ["plateau:periods_overlap", "plateau:period_after_observation"], "den lange perioden slutter etter observed_at");
+  });
+
+  it("høyst 100 perioder; en lengre liste er ugyldig og gir aldri et kast", () => {
+    // n adskilte perioder på 7 dager bakover i tid, den nyeste slutter for 2 dager siden.
+    const many = (n: number): Obj[] => Array.from({ length: n }, (_, k) => p(9 + k * 8, 2 + k * 8));
+    expect(periods(many(100)).admissible).toBe(true);
+    expectDenied(periods(many(101)), ["plateau:period_invalid"], "101");
+    expectDenied(periods(Array.from({ length: 200_000 }, () => p(40, 20))), ["plateau:period_invalid"], "200 000");
   });
 });
 
@@ -369,8 +425,8 @@ describe("dataset: dedupet, avgrenset, og uten overlapp mellom train, validation
     for (const bad of [undefined, null, [], { ...zero, ekstra: 0 }]) expectDenied(data({ overlap: bad }), ["dataset:splits_overlap"], JSON.stringify(bad) ?? "undefined");
   });
 
-  it("dedupet, avgrenset og skjult holdout må alle være dekket", () => {
-    expect([...REQUIRED_ITEMS.dataset]).toEqual(["deduplicated", "bounded", "holdout_hidden"]);
+  it("dedupet, avgrenset, skjult holdout, nok gode eksempler og begrenset innhold holdt utenfor må alle være dekket", () => {
+    expect([...REQUIRED_ITEMS.dataset]).toEqual(["deduplicated", "bounded", "holdout_hidden", "sufficient_quality_examples", "restricted_data_excluded"]);
     for (const item of REQUIRED_ITEMS.dataset) expectDenied(data({ covered: REQUIRED_ITEMS.dataset.filter((x) => x !== item) }), ["dataset:item_missing"], item);
   });
 });
@@ -433,6 +489,24 @@ describe("persondata og tenantdata (ukjent regnes som JA): egen personvern-/sikk
 
   it("reviewen kan ikke være en av portenes egne referanser (den er en EGEN vurdering)", () => {
     for (const id of PORT_IDS) expectDenied(flagged(true, review(`evidence/ft/${id}`)), ["privacy_security_review:review_ref_reused"], id);
+    // En ikke bestått review meldes bare som ikke bestått.
+    expectDenied(flagged(true, { ...review("evidence/ft/security"), status: "FAIL" }), ["privacy_security_review:not_pass"]);
+  });
+
+  it("samme dokument skrevet annerledes er fortsatt samme referanse: store bokstaver, skråstreker, «./» og anker etter en sti", () => {
+    for (const same of ["Evidence/FT/Security", "evidence/ft/security/", "evidence/ft//security", "evidence/ft/./security", "evidence/ft/security#1", "EVIDENCE/ft/security#konklusjon"]) {
+      expectDenied(flagged(true, review(same)), ["privacy_security_review:review_ref_reused"], same);
+    }
+    expect(flagged(true, review("evidence/ft/security-review")).admissible).toBe(true);
+    const pair = (portRef: string, reviewRef: string): FinetuneAdmissionVerdict =>
+      changed((e) => {
+        port(e, "security")["ref"] = portRef;
+        port(e, "dataset")["personal_or_tenant_data"] = true;
+        e["privacy_security_review"] = review(reviewRef);
+      });
+    expectDenied(pair("docs/ft.md#tiltak", "docs/ft.md#review"), ["privacy_security_review:review_ref_reused"], "to anker i samme fil");
+    expectDenied(pair("PR#412", "pr#412"), ["privacy_security_review:review_ref_reused"], "samme nummer");
+    expect(pair("PR#412", "PR#500").admissible, "i «PR#412» er nummeret selve referansen").toBe(true);
   });
 
   it("en oppgitt, men ikke bestått review feller også når datasettet sier at det ikke har persondata", () => {
@@ -612,6 +686,17 @@ describe("innsjekket config: åtte porter, ingen evidens (vakt mot avkryssing i 
   it("tom evidens mot den innsjekkede fila gir ikke adgang", () => {
     for (const family of ADMISSIBLE_TASK_FAMILIES) expect(verdict({ task_family: family, ports: {} }, family).admissible, family).toBe(false);
   });
+
+  it("kravtekstene sier det koden krever: stabil frekvens, nok gode eksempler, begrenset innhold, persondata-regelen og sletting i modellvektene", () => {
+    const text = (id: string): string => config.ports.find((p) => p.id === id)?.requirement_no ?? "";
+    expect(text("value")).toContain("stabil frekvens");
+    expect(text("dataset")).toContain("eksempler av høy kvalitet");
+    expect(text("dataset")).toContain("helse-, økonomi-, gjesteroms- og SECRET_RESTRICTED-data");
+    expect(text("dataset")).toContain("uten et klart «nei» regnes det som ja");
+    expect(text("dataset")).not.toContain("eksplisitt svar");
+    expect(text("rights_privacy")).toContain("modellvektene");
+    expect(config.note_no).toContain("nyere basemodell");
+  });
 });
 
 describe("config kan stramme inn, aldri løsne", () => {
@@ -674,10 +759,25 @@ describe("config kan stramme inn, aldri løsne", () => {
     const covered = fullEvidence();
     (port(covered, "security")["covered"] as string[]).push("red_team");
     expect(verdict(covered, FAMILY, stricter).admissible).toBe(true);
+    const tighter = JSON.parse(JSON.stringify(config)) as FinetuneAdmissionConfig;
+    tighter.plateau_max_score_spread = 0.01;
+    const wobble = fullEvidence();
+    port(wobble, "plateau")["periods"] = [{ from: at(80), to: at(60), score: 0.81 }, { from: at(40), to: at(20), score: 0.825 }];
+    expectDenied(verdict(wobble, FAMILY, tighter), ["plateau:not_flat"]);
+    expect(verdict(wobble).admissible, "innenfor 0,02 med den innsjekkede configen").toBe(true);
+  });
+
+  it("kravpunkter i config må være tekst: tall og tom tekst feller", () => {
+    for (const extra of [5, ""]) {
+      const v = tamper((c) => {
+        (portOf(c, "value").required_items as unknown[]).push(extra);
+      });
+      expectDenied(v, ["config:config_port_requirements"], JSON.stringify(extra));
+    }
   });
 
   it("gulvene i koden er pinnet", () => {
-    expect(LIMITS).toEqual({ max_evidence_age_days: 90, plateau_max_score_spread: 0.02, min_eval_periods: 2, min_eval_period_days: 7 });
+    expect(LIMITS).toEqual({ max_evidence_age_days: 90, plateau_max_score_spread: 0.02, min_eval_periods: 2, max_eval_periods: 100, min_eval_period_days: 7 });
     expect([...PORT_IDS]).toEqual(["value", "plateau", "dataset", "rights_privacy", "economics", "security", "lifecycle", "exit_criterion"]);
     expect(Object.isFrozen(PORT_IDS) && Object.isFrozen(REQUIRED_ITEMS) && Object.isFrozen(ADMISSIBLE_TASK_FAMILIES) && Object.isFrozen(LIMITS)).toBe(true);
     for (const id of PORT_IDS) expect(Object.isFrozen(REQUIRED_ITEMS[id]), id).toBe(true);
@@ -719,7 +819,31 @@ describe("runbooken følger koden", () => {
     for (const family of ADMISSIBLE_TASK_FAMILIES) expect(runbook, family).toContain(`\`${family}\``);
     expect(runbook).toContain("klar for eierens beslutning");
     expect(runbook).toContain("Standardvalget er alltid systemløsningen");
+    expect(runbook).toContain("nyere basemodell");
     expect(runbook).toContain("CORE_DEPENDENCY_DECISION_REQUIRED=true");
+  });
+
+  it("tallene, reglene og exit-kodene i teksten er kodens: endres en av dem, må teksten endres", () => {
+    const comma = (n: number): string => String(n).replace(".", ",");
+    const spread = comma(LIMITS.plateau_max_score_spread);
+    const sentences = [
+      `periodene er minst ${LIMITS.min_eval_period_days} dager`,
+      `og den siste må ha sluttet innen ${LIMITS.max_evidence_age_days} dager.`,
+      `Høyeste minus laveste score kan være høyst ${spread}.`,
+      `Trend vurderes ikke: klatring eller fall på til sammen høyst ${spread} regnes som platå.`,
+      `høyst ${LIMITS.max_eval_periods} perioder`,
+      `Eldre enn ${LIMITS.max_evidence_age_days} dager er foreldet`,
+      `høyst ${LIMITS.max_evidence_age_days} dager, høyst ${spread} slingring, minst to og høyst ${LIMITS.max_eval_periods} perioder på minst ${LIMITS.min_eval_period_days} dager`,
+      "`dataset.personal_or_tenant_data` må være nøyaktig `false` for at kravet skal bortfalle.",
+      "Reviewen må ha en egen referanse (ikke en ports).",
+      "Dommen har alltid `activation_decision: false` og `owner_decision_required: true`.",
+      "Exit 0 = klar for eierens beslutning, 1 = ikke adgang, 2 = bruksfeil eller ulesbar fil.",
+      "at helse-, økonomi-, gjesteroms- og `SECRET_RESTRICTED`-data (D-378) er holdt utenfor, dokumenteres i `dataset`-porten.",
+      "også i modellvektene"
+    ];
+    for (const sentence of sentences) expect(runbook, sentence).toContain(sentence);
+    const example = JSON.parse(skeleton()) as { ports: { dataset: { personal_or_tenant_data: unknown } } };
+    expect(typeof example.ports.dataset.personal_or_tenant_data).toBe("boolean");
   });
 });
 
@@ -734,8 +858,8 @@ describe("funksjonen er ren: ingen import, I/O, nettverk eller klokke i modulen"
 });
 
 describe("CLI: skriver dommen på norsk og avslutter med 0 bare ved adgang", () => {
-  const run = (args: string[]): { code: number | null; out: string; err: string } => {
-    const r = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", timeout: 30_000 });
+  const run = (args: string[], script: string = CLI): { code: number | null; out: string; err: string } => {
+    const r = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", timeout: 30_000 });
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
   const dir = mkdtempSync(join(tmpdir(), "wpft-"));
@@ -770,8 +894,16 @@ describe("CLI: skriver dommen på norsk og avslutter med 0 bare ved adgang", () 
     delete partial.ports["security"];
     const p = run(["--family", FAMILY, "--evidence", write("partial.json", partial)]);
     expect(p.code).toBe(1);
-    expect(p.out).toContain("security");
+    expect(p.out).toContain(" - security: porten mangler i evidensen");
     expect(run(["--family", "UNKNOWN", "--evidence", write("u.json", realEvidence())]).code).toBe(1);
+  });
+
+  it("startet gjennom en symlink gjelder samme regler: aldri en stille exit 0", () => {
+    const link = join(dir, "lenke-til-cli.mjs");
+    symlinkSync(CLI, link);
+    const r = run(["--family", FAMILY, "--evidence", write("empty-link.json", { task_family: FAMILY, ports: {} })], link);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("IKKE ADGANG");
   });
 
   it("bruksfeil og ulesbar evidens: exit 2, og innholdet i fila skrives aldri ut", () => {
@@ -779,6 +911,8 @@ describe("CLI: skriver dommen på norsk og avslutter med 0 bare ved adgang", () 
       expect(run(args).code, args.join(" ")).toBe(2);
     }
     expect(run(["--family", FAMILY, "--evidence", join(dir, "finnes-ikke.json")]).code).toBe(2);
+    // Uten oppgavefamilie er det bruksfeil selv med en gyldig fil.
+    expect(run(["--evidence", write("alene.json", realEvidence())]).code).toBe(2);
     // Et ukjent argument avvises selv om alt annet er gyldig (ingen stille «--force»).
     expect(run(["--family", FAMILY, "--evidence", write("valid.json", realEvidence()), "--force"]).code).toBe(2);
     const marker = "MARKORSOMIKKESKALUT";
@@ -791,9 +925,11 @@ describe("CLI: skriver dommen på norsk og avslutter med 0 bare ved adgang", () 
     const withExtra = realEvidence();
     withExtra["kommentar"] = marker;
     port(withExtra, "value")["effect_metric"] = marker.toLowerCase();
-    const r = run(["--family", FAMILY, "--evidence", write("extra.json", withExtra), "--json"]);
-    expect(r.code).toBe(1);
-    expect((r.out + r.err).toLowerCase()).not.toContain(marker.toLowerCase());
+    for (const flags of [["--json"], []]) {
+      const r = run(["--family", FAMILY, "--evidence", write("extra.json", withExtra), ...flags]);
+      expect(r.code, flags.join(" ")).toBe(1);
+      expect((r.out + r.err).toLowerCase(), flags.join(" ")).not.toContain(marker.toLowerCase());
+    }
   });
 
   it("uten eksplisitt oppgavefamilie i evidensen (ikke samme familie): exit 1", () => {
