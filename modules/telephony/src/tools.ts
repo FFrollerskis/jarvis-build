@@ -49,7 +49,7 @@ export function telephonyToolDefinitions(deps: TelephonyToolDeps): ToolDefinitio
     read("list_calls", "List samtaler (kø, pågående, tilbakeringinger) med tilstand og maskert nummer", cast(ListCallsSchema)),
     read("get_call", "Én samtale med hendelseshistorikk; hele nummeret vises kun når en tilbakeringing venter", cast(CallRefSchema)),
     write("configure_number", "C", "Registrer eller endre et tjenestenummer: overføringsnummer og antall samtidige innkommende samtaler", cast(ConfigureNumberSchema), "tilbakekall nummeret med telephony.revoke_number eller konfigurer det på nytt", true),
-    write("revoke_number", "C", "Slutt å svare på et tjenestenummer (kan registreres på nytt)", cast(RevokeNumberSchema), "registrer nummeret på nytt med telephony.configure_number", false),
+    write("revoke_number", "C", "Slutt å svare på et tjenestenummer (kan registreres på nytt)", cast(RevokeNumberSchema), "registrer nummeret på nytt med telephony.configure_number", true),
     write("cancel_call", "B", "Avbryt et køet anrop eller en ventende tilbakeringing (ringer ingen)", cast(CallRefSchema), "legg anropet i kø på nytt med telephony.enqueue_call", true, "telephony.call"),
     write("close_call", "B", "Avklar et anrop med ukjent utfall, eller merk en tilbakeringing som utført", cast(CloseCallSchema), "historikken er varig; en feil avklaring rettes med en ny samtale", true, "telephony.call"),
     write("correct_caller_match", "B", "Rett hvem en innringer var (eller «ingen»); gir aldri tilgang til data", cast(CorrectCallerSchema), "rett koblingen på nytt", true)

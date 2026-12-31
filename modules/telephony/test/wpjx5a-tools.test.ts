@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ToolTransport } from "@jarvis/tool-gateway";
+import { decideIdempotency, type ToolTransport } from "@jarvis/tool-gateway";
 import { telephonyToolDefinitions } from "../src/tools.ts";
 
 /**
@@ -21,6 +21,10 @@ describe("telefoniverktøyene", () => {
       place_call: "D"
     });
     for (const d of withOutbound) expect(d.owner_only, d.action).toBe(true);
+    // Eierens stopp skal aldri kunne blokkeres av et nøkkelkrav: en gjentatt tilbakekalling gir samme tilstand.
+    expect(byAction.get("revoke_number")?.idempotent_external).toBe(true);
+    expect(decideIdempotency(byAction.get("revoke_number")!).mode).toBe("optional");
+    expect(decideIdempotency(byAction.get("enqueue_call")!).mode).toBe("required");
   });
 
   it("place_call: step-up, ikke-idempotent hos leverandøren, preflight mot den ferske tørrkjøringen og credential per anrop", () => {

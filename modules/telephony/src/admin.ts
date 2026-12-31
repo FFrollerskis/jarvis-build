@@ -53,8 +53,14 @@ export class AdminService {
     });
   }
 
+  /** Eierens stopp er idempotent: et allerede tilbakekalt nummer (egen tenant og rom) er i ønsket tilstand. Låsen er den samme som innkommende opptak tar på nummeret. */
   async revokeNumber(ctx: TelephonyContext, numberId: string): Promise<TelephonyNumberView> {
-    return this.store.tx(ctx.tenantId, [ctx.space], async (client) => numberView(await this.store.revokeNumber(client, ctx.tenantId, numberId)));
+    return this.store.tx(ctx.tenantId, [ctx.space], async (client) => {
+      await this.store.lock(client, ctx.tenantId, `number:${numberId}`);
+      const current = await this.store.readNumber(client, ctx.tenantId, numberId, [ctx.space]);
+      if (current?.status === "revoked") return numberView(current);
+      return numberView(await this.store.revokeNumber(client, ctx.tenantId, numberId));
+    });
   }
 
   async listNumbers(ctx: TelephonyContext, limit = DEFAULT_LIMIT): Promise<TelephonyNumberView[]> {
