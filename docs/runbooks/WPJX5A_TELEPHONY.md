@@ -59,6 +59,8 @@ Flagg (alle gjelder api-prosessen): `JARVIS_TELEPHONY` (kun eksakt `on` slår p�
 
 Sett `JARVIS_TELEPHONY=off` (eller fjern linjen) og gjenoppta api: ingen rute, ingen verktøy, ingen sveip, ingen skriving. Tabellene blir liggende (additiv migrasjon); innholdet slettes av sveipet mens flagget er på, og av den vanlige sletteflyten (`/owner/memory-data`) uansett flagg.
 
+Med flagget av går verken utløp eller oppbevaringsrydding: køede anrop og ventende tilbakeringinger beholder da fulle numre. Skal de bort straks, avbryt dem (`cancel_call`) FØR flagget slås av (avsluttede sesjoner har aldri fullt nummer eller manus).
+
 ## 8. Tester
 
 `modules/telephony/test/wpjx5a-*.test.ts` (tilstandsmaskin, nødregel, database/RLS, inngang, utgående kø) og flyttestene i `apps/api/test/wpjx5a-*.test.ts`. Databasetester kjøres som OS-brukeren `postgres`.
