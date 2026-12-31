@@ -331,3 +331,36 @@ describe("flagg AV og PÅ uten enforce: ingen ruter og ingen spor", () => {
     await off(env);
   }, 240_000);
 });
+
+describe("oppstart: sveipet og produksjonsvernet er koblet i main.ts", () => {
+  it("en rad som var forfalt før oppstarten avsluttes av oppstartens sveip (uten at noen rører den)", async () => {
+    // Stopp den første prosessen (den sveiper på intervall), la tilbakeringingen fra brems-testen gå ut på tid, og start på nytt mot samme database.
+    await api.stop();
+    expect(await row("SELECT state FROM telephony_call_sessions WHERE provider_call_id = 'pc-rm-brake'")).toEqual({ state: "callback_pending" });
+    // Tidsreise i oppsettet: utløsere (historikkvakten) hoppes over i NØYAKTIG denne transaksjonen; alt sveipet gjør etterpå går gjennom dem.
+    const setup = await admin.connect();
+    try {
+      await setup.query("BEGIN");
+      await setup.query("SET LOCAL session_replication_role = replica");
+      await setup.query("UPDATE telephony_call_sessions SET expires_at = now() - interval '1 hour' WHERE provider_call_id = 'pc-rm-brake'");
+      await setup.query("COMMIT");
+    } finally {
+      setup.release();
+    }
+    const restarted = await startApi(onEnv());
+    try {
+      let state: unknown;
+      for (let attempt = 0; attempt < 80 && state !== "expired"; attempt += 1) {
+        await new Promise((r) => setTimeout(r, 250));
+        state = (await row("SELECT state FROM telephony_call_sessions WHERE provider_call_id = 'pc-rm-brake'"))?.["state"];
+      }
+      expect(await row("SELECT state, end_reason, remote_e164 FROM telephony_call_sessions WHERE provider_call_id = 'pc-rm-brake'")).toEqual({ state: "expired", end_reason: "callback_expired", remote_e164: null });
+    } finally {
+      await restarted.stop();
+    }
+  }, 240_000);
+
+  it("den falske leverandøren nektes i produksjon: oppstarten feiler", async () => {
+    await expect(startApi({ ...onEnv(), JARVIS_ENV: "production" })).rejects.toThrow("ikke tillatt i produksjon");
+  }, 240_000);
+});

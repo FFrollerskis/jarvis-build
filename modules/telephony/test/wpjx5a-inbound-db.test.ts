@@ -322,6 +322,11 @@ describe("forfalskning, gjenspilling og feil nummer", () => {
     expect((await send(event, { skewSeconds: -3600 })).status).toBe(401);
     expect((await send(event, { skewSeconds: 3600 })).status).toBe(401);
     expect((await send(event, { tamper: true })).status).toBe(401);
+    // Tidsstempelet er del av MAC-en: en avlyttet, gammel forespørsel kan ikke friskes opp med nytt tidsstempel.
+    const captured = Buffer.from(JSON.stringify(event));
+    const old = signFakeWebhook(SECRET, captured, new Date(Date.now() - 3_600_000));
+    const refreshed = { ...old, "x-telephony-timestamp": String(Math.floor(Date.now() / 1000)) };
+    expect((await service.handle({ headers: refreshed, rawBody: captured })).status).toBe(401);
     expect((await service.handle({ headers: {}, rawBody: Buffer.from(JSON.stringify(event)) })).status).toBe(401);
     expect((await send({ type: "incoming_call", event_id: id("evt") })).status).toBe(400);
     expect((await send({ ...event, extra: "felt" })).status).toBe(400);
