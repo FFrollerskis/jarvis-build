@@ -323,6 +323,35 @@ function wholeGroupIsCloudSafe(cleaned: ReadonlyArray<Cleaned | null>, cloudSafe
   }
 }
 
+/**
+ * Claims (og det som hviler på dem) i et omstridt punkt der forbeholdet ikke kan gå til en skymodell, merkes beskyttet: skyskjermen holder dem da tilbake sammen med forbeholdet. Den vurderer enhetene hver for seg, så uten
+ * dette kunne en skymodell få påstandene uten forbeholdet. Kaster predikatet, regnes forbeholdet som ikke trygt.
+ */
+function guardedForCloud(view: PackView, now: Date, cloudSafeUnit: CloudSafeUnit): PackView {
+  const held = view.pack.known_unknowns.filter((k) => {
+    if (k.kind !== "disputed") return false;
+    const cleaned = neutralized(unknownUnit(k, view.isProtected("known_unknown", k.unknown_id)), now);
+    if (cleaned === null) return true;
+    try {
+      return cloudSafeUnit(cleaned.unit) !== true;
+    } catch {
+      return true;
+    }
+  });
+  if (held.length === 0) return view;
+  const open = without(view.pack, { claims: new Set(), sources: new Set(), items: new Set(held.map((k) => keyOf("known_unknown", k.unknown_id))) });
+  const kept = new Set([
+    ...open.claims.map((c) => keyOf("claim", c.claim_id)),
+    ...open.sources.map((s) => keyOf("source", s.source_id)),
+    ...open.procedures.map((p) => keyOf("procedure", p.procedure_id)),
+    ...open.decision_trees.map((t) => keyOf("decision_tree", t.tree_id)),
+    ...open.examples.map((e) => keyOf("example", e.example_id)),
+    ...open.checklists.map((c) => keyOf("checklist", c.checklist_id)),
+    ...open.known_unknowns.map((k) => keyOf("known_unknown", k.unknown_id))
+  ]);
+  return { ...view, isProtected: (kind, id) => view.isProtected(kind, id) || !kept.has(keyOf(kind, id)) };
+}
+
 /** Plassen merkene på en delt enhet tar i budsjettet (se `pageOfSection`): `group_ok` regnes alltid med, så sidene er like med og uten predikatet. */
 const PARTIAL_MARK_CHARS = JSON.stringify({ partial: true, group_ok: true }).length;
 
@@ -332,7 +361,7 @@ const PARTIAL_MARK_CHARS = JSON.stringify({ partial: true, group_ok: true }).len
  * ikke settes, så en side holder seg innenfor `MAX_PAGE_CHARS` og når den lokale modellen uavkortet (verste fall er låst av en test i `apps/api`). Usikre grupper utelates i sin helhet.
  */
 export function pageOfSection(view: PackView, request: { readonly section: LookupSection; readonly offset: number; readonly limit: number }, now: Date, cloudSafeUnit?: CloudSafeUnit): ContentPage {
-  const groups = groupsOf(view, request.section);
+  const groups = groupsOf(cloudSafeUnit === undefined ? view : guardedForCloud(view, now, cloudSafeUnit), request.section);
   const total = groups.reduce((n, g) => n + g.length, 0);
   const offset = Math.max(0, Math.floor(request.offset));
   const end = offset + Math.max(1, Math.min(MAX_PAGE_UNITS, Math.floor(request.limit)));
@@ -350,7 +379,8 @@ export function pageOfSection(view: PackView, request: { readonly section: Looku
     const cleaned = group.map((u) => neutralized(u, now));
     const unsafe = cleaned.includes(null);
     const mark = group.length > 1 ? PARTIAL_MARK_CHARS : 0;
-    const sizeOf = (unit: LookupUnit): number => JSON.stringify(unit).length + 1 + mark;
+    // `protected` måles alltid som `false` (den lengste formen), så sidene er like selv om predikatet har merket en enhet beskyttet
+    const sizeOf = (unit: LookupUnit): number => JSON.stringify({ ...unit, protected: false }).length + 1 + mark;
     // noe er allerede lest (også utelatt): får ikke resten av gruppen plass, begynner neste side med den
     if (consumed > offset && group.length > 1) {
       const rest = unsafe ? 0 : (cleaned.slice(from) as Cleaned[]).reduce((n, c) => n + sizeOf(c.unit), 0);

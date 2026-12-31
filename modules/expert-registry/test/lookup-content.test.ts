@@ -646,3 +646,64 @@ describe("delte grupper og skyskjermens predikat (`group_ok`)", () => {
     expect(parseExpertPack(d).ok).toBe(false);
   });
 });
+
+describe("et omstridt punkt der forbeholdet ikke kan gå til skyen: påstandene i punktet merkes beskyttet", () => {
+  type Safe = (unit: LookupUnit) => boolean;
+  /** Etterligner skyskjermens to grunner: beskyttet, eller følsom tekst. */
+  const cloudish: Safe = (u) => u.protected === false && !/diagnos/i.test(u.text);
+  const disputed = (over: Raw = {}): Raw => {
+    const d = draftPack();
+    (d["sources"] as Raw[]).push(licensedSource("src-lic"));
+    d["claims"] = [
+      claim("c-001", { kind: "heuristic", statement: "The fee is usually 500 per year." }),
+      claim("c-002", { kind: "heuristic", statement: "The fee is usually 700 per year.", evidence_refs: ["src-std"] }),
+      claim("c-003", { statement: "The fee is paid to the registry." })
+    ];
+    d["procedures"] = [];
+    d["decision_trees"] = [];
+    d["examples"] = [];
+    d["checklists"] = [];
+    d["known_unknowns"] = [{ unknown_id: "u-dis", kind: "disputed", description: "Public sources disagree.", jurisdictions: ["GLOBAL"], claim_refs: ["c-001", "c-002"], evidence_refs: [], taint: { evidence_class: "public_shareable", origin_ref: null }, evidence_scope: "global", ...over }];
+    d["changelog"] = [{ change_id: "ch-001", at: "2026-11-01", change_type: "created", reason_code: "initial", affected_ids: ["c-001", "c-002", "c-003"], from_version_id: null }];
+    return d;
+  };
+  const flags = (d: Raw, safe?: Safe) => pageOfSection(view(d), { section: "claims", offset: 0, limit: 20 }, NOW, safe).units.map((u) => [u.ref, u.protected]);
+  const unsafe: ReadonlyArray<readonly [string, Raw]> = [
+    ["forbeholdet viser til en lisensiert kilde", { evidence_refs: ["src-lic"], taint: { evidence_class: "licensed_restricted", origin_ref: null }, evidence_scope: "company" }],
+    ["forbeholdsteksten er følsom", { description: "Sources disagree on whether people with a diagnosis count." }]
+  ];
+
+  it("trygt forbehold: påstandene står som før", () => {
+    expect(flags(disputed(), cloudish)).toEqual([["c-001", false], ["c-002", false], ["c-003", false]]);
+  });
+
+  it.each(unsafe)("%s: punktets påstander merkes beskyttet, andre ikke; uten predikat er alt som før", (_name, over) => {
+    expect(flags(disputed(over), cloudish)).toEqual([["c-001", true], ["c-002", true], ["c-003", false]]);
+    expect(flags(disputed(over))).toEqual([["c-001", false], ["c-002", false], ["c-003", false]]);
+  });
+
+  it("kaster predikatet på forbeholdet, merkes påstandene beskyttet", () => {
+    const throwing: Safe = (u) => {
+      if (u.type === "known_unknown") throw new Error("boom");
+      return true;
+    };
+    expect(flags(disputed(), throwing)).toEqual([["c-001", true], ["c-002", true], ["c-003", false]]);
+  });
+});
+
+describe("kanalfilteret gjelder også elementer som bare er beskyttet ved egen proveniens", () => {
+  const LICENSED = { claim_refs: ["c-001"], evidence_refs: ["src-lic"], taint: { evidence_class: "licensed_restricted", origin_ref: null }, evidence_scope: "company" };
+  const ONE: Record<"decision_trees" | "examples" | "checklists", Raw> = {
+    decision_trees: { tree_id: "t-1", title: "A tree", jurisdictions: ["GLOBAL"], as_of: "2026-11-01", root_node_id: "n-1", nodes: [{ node_id: "n-1", kind: "question", text: "Start.", branches: [{ when: { fact: "size", op: "exists", value: null }, next_node_id: "n-2" }], escalation: "none" }, { node_id: "n-2", kind: "outcome", text: "End.", branches: [], escalation: "none" }] },
+    examples: { example_id: "e-1", title: "An example", text: "A tier." },
+    checklists: { checklist_id: "k-1", title: "A list", items: [{ item_id: "i-1", text: "Check the tier.", claim_refs: [] }] }
+  };
+
+  it.each(["procedures", "decision_trees", "examples", "checklists"] as const)("%s: vises på en beskyttet kanal, ikke på en ubeskyttet", (section) => {
+    const d = draftPack();
+    (d["sources"] as Raw[]).push(licensedSource("src-lic"));
+    if (section === "procedures") Object.assign((d["procedures"] as Raw[])[0]!, LICENSED);
+    else d[section] = [{ ...ONE[section], ...LICENSED }];
+    expect([countsOfView(view(d))[section], countsOfView(view(d, { protected_channel: false }))[section]]).toEqual([1, 0]);
+  });
+});
