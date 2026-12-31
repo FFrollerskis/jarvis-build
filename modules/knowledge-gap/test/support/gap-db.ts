@@ -161,16 +161,21 @@ export interface ToolSeed {
   status?: string;
   key?: string;
   sessionId?: string | null;
+  /** `postcondition_reason` (standard: kanarien). */
+  reason?: string;
+  /** Satt = eieren har avgjort raden som ikke utført (`resolved_at`/`resolved_by`/`resolution`). */
+  resolvedAt?: number;
 }
 
 export async function insertToolExecution(admin: pg.Pool, seed: ToolSeed): Promise<string> {
   const key = seed.key ?? `idem-${TASK_CANARY}-${randomUUID()}`;
   await admin.query(
-    `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at, task_id, actor_person_id, actor_session_id, actor_kind, trace_id, external_id, before_state, after_state, postcondition_reason)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'person', $10, $11, $12::jsonb, $12::jsonb, $13)`,
+    `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at, task_id, actor_person_id, actor_session_id, actor_kind, trace_id, external_id, before_state, after_state, postcondition_reason, resolved_at, resolved_by, resolution)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'person', $10, $11, $12::jsonb, $12::jsonb, $13, $14, $15, $16)`,
     [
       seed.tenant, key, seed.tool ?? "home_devices", seed.action ?? "set_state", seed.status ?? "failed", at(seed.executedAt ?? NOW - HOUR), seed.taskId === undefined ? null : seed.taskId,
-      seed.person === undefined ? null : seed.person, seed.sessionId === undefined ? null : seed.sessionId, randomBytes(16).toString("hex"), `${TASK_CANARY}-ext`, JSON.stringify({ text: TASK_CANARY }), TASK_CANARY
+      seed.person === undefined ? null : seed.person, seed.sessionId === undefined ? null : seed.sessionId, randomBytes(16).toString("hex"), `${TASK_CANARY}-ext`, JSON.stringify({ text: TASK_CANARY }), seed.reason ?? TASK_CANARY,
+      seed.resolvedAt === undefined ? null : at(seed.resolvedAt), seed.resolvedAt === undefined ? null : "person-resolver", seed.resolvedAt === undefined ? null : "not_executed"
     ]
   );
   return key;

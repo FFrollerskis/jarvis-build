@@ -139,35 +139,47 @@ interface ToolRow {
   actor_session_id: string | null;
   task_id: string | null;
   owner_person_id: string | null;
-  spaces: unknown;
-  erased: string | null;
+  contract: unknown;
 }
 
+/**
+ * Årsakene gatewayen skriver når den FRIGIR en reservasjon uten å ha kalt leverandøren (brems, policy, tilkobling eller forhåndssjekk på nytt, unntak før kallet). Det er ingen verktøyfeil, så de teller ikke.
+ * Rader eieren har avgjort (`resolved_at`) teller heller ikke: avgjørelsen flytter `executed_at`, så en gammel feil ville ellers sett fersk ut.
+ */
+const NEVER_SENT_REASONS = "^(recheck_|rearm_|pre_invoke_error$|class_c_preflight_missing$)";
+
+/**
+ * Verktøyfeil = FEILEDE rader i ledgeren. Gatewayen fører kun SKRIVEKALL (klasse B-D) der: et feilet lesekall (klasse A) gir aldri en rad, og derfor aldri et hull. Minneområdet kommer fra jobben, så et skrivekall uten jobb (chat, tale)
+ * har ukjent område og utelates i detektoren.
+ */
 async function toolFailureFacts(client: GapClient, tenantId: string, window: { since: Date; until: Date }, limit: number, ports: SignalPorts): Promise<GatheredSignals> {
   const { rows } = await client.query<ToolRow>(
-    `SELECT x.idempotency_key, x.tool_id, x.action, x.executed_at, x.actor_person_id, x.actor_session_id, x.task_id, k.owner_person_id, k.contract -> 'allowed_memory_spaces' AS spaces, k.contract ->> 'erased' AS erased
+    `SELECT x.idempotency_key, x.tool_id, x.action, x.executed_at, x.actor_person_id, x.actor_session_id, x.task_id, k.owner_person_id, k.contract
        FROM tool_executions x
        LEFT JOIN tasks k ON k.tenant_id = x.tenant_id AND k.task_id = x.task_id
-      WHERE x.tenant_id = $1 AND x.status = 'failed' AND x.executed_at >= $2 AND x.executed_at <= $3
+      WHERE x.tenant_id = $1 AND x.status = 'failed' AND x.resolved_at IS NULL AND coalesce(x.postcondition_reason, '') !~ $5 AND x.executed_at >= $2 AND x.executed_at <= $3
       ORDER BY x.executed_at DESC, x.idempotency_key
       LIMIT $4`,
-    [tenantId, window.since, window.until, limit]
+    [tenantId, window.since, window.until, limit, NEVER_SENT_REASONS]
   );
   const facts: GapFact[] = [];
   for (const row of rows) {
-    if (row.erased === "true") continue;
+    const contract = contractOf(row.contract);
+    if (contract.erased === true) continue;
     facts.push({
       kind: "tool_failure",
       // En idempotensnøkkel settes av kalleren og kan bære fritekst: kun digesten går videre.
       signal_id: `x_${hex(row.idempotency_key)}`,
-      space: spaceOfContract(row.spaces),
-      person_id: row.actor_person_id ?? row.owner_person_id,
+      space: spaceOfContract(contract.allowed_memory_spaces),
+      // Et jobbsteg kan kjøre som «system»: da tilhører feilen jobbens eier (og personsletting treffer den).
+      person_id: row.actor_person_id === null || row.actor_person_id === "system" ? row.owner_person_id : row.actor_person_id,
       task_id: row.task_id,
       session_id: row.actor_session_id,
       at_ms: row.executed_at.getTime(),
       tool_id: row.tool_id,
       action: row.action,
-      tool_sensitivity: ports.toolSensitivity(row.tool_id, row.action)
+      tool_sensitivity: ports.toolSensitivity(row.tool_id, row.action),
+      task_sensitivity: row.task_id === null ? undefined : ports.taskSensitivity(row.contract)
     });
   }
   return { facts, invalid: 0, truncated: rows.length >= limit ? 1 : 0 };

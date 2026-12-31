@@ -36,8 +36,8 @@ export type GapFact =
       readonly impact: GapImpact;
       readonly urgency: GapUrgency;
     })
-  /** `tool_sensitivity` utelatt = ukjent verktøy. */
-  | (FactBase & { readonly kind: "tool_failure"; readonly tool_id: string; readonly action: string; readonly tool_sensitivity: DataSensitivity | undefined })
+  /** `tool_sensitivity` utelatt = ukjent verktøy. `task_sensitivity` er jobbens (utelatt = kan ikke bestemmes): det strengeste av de to gjelder. */
+  | (FactBase & { readonly kind: "tool_failure"; readonly tool_id: string; readonly action: string; readonly tool_sensitivity: DataSensitivity | undefined; readonly task_sensitivity: DataSensitivity | undefined })
   /** `signal_id` = jobb-id. `task_sensitivity` utelatt = kan ikke bestemmes. */
   | (FactBase & { readonly kind: "task_failure"; readonly agent_profile: string | null; readonly task_sensitivity: DataSensitivity | undefined })
   /** `at_ms` = når kilden ble ugyldiggjort, eller målepunktet (sist oppdatert). `source_instance_id` digesteres alltid (kan være en filsti eller en konto-etikett). */
@@ -250,7 +250,7 @@ export function detectGaps(facts: readonly GapFact[], context: DetectorContext):
         skip("invalid");
         continue;
       }
-      const sensitivity = sensitivityFor(space, fact.tool_sensitivity, "unknown_tool");
+      const sensitivity = sensitivityFor(space, fact.task_sensitivity === undefined ? undefined : strictest(fact.tool_sensitivity, fact.task_sensitivity), "unknown_sensitivity");
       if (sensitivity === undefined) continue;
       const subject = digestOf(["tool", fact.tool_id, fact.action]);
       addFailure(digestOf(["tool", space, person, subject]), {

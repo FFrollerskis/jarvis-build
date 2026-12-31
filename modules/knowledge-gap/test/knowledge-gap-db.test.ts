@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { DataSensitivity } from "@jarvis/contracts";
 import { lockErasureFenceForErasure } from "@jarvis/core";
 import {
   detectGaps, dismissGap, insertGap, listGaps, markGapRouted, parseGapListFilter, runKnowledgeGapDetection, sweepKnowledgeGaps, withGapTransaction, GAP_SPACES,
@@ -142,6 +143,58 @@ describe("WP-JX7a: signaler -> gap", () => {
     expect(report.skipped.restricted_sensitivity).toBeGreaterThan(0);
     expect(report.skipped.unknown_tool).toBeGreaterThan(0);
     expect(report.skipped.unknown_space).toBeGreaterThan(0);
+  });
+
+  it("avbrutte kall (aldri sendt) og rader eieren har avgjort teller ikke som verktøyfeil; en ekte feil gjør det", async () => {
+    const org = await freshOrg(db.admin);
+    const taskId = await insertTask(db.admin, { tenant: org.tenant, person: org.person, spaces: ["home"], status: "completed" });
+    for (const reason of ["recheck_kill_switch", "rearm_preflight_invalid:state", "pre_invoke_error", "class_c_preflight_missing"]) {
+      for (let i = 0; i < 3; i += 1) await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId, reason });
+    }
+    for (let i = 0; i < 3; i += 1) await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId, reason: "postcondition_unverified:tool_timeout_outcome_unknown", resolvedAt: NOW - MINUTE });
+    expect(await detect(org)).toMatchObject({ facts: 0, inserted: 0 });
+    for (let i = 0; i < 3; i += 1) await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId, reason: "tool_failed:connect ECONNREFUSED" });
+    expect(await detect(org, { now: NOW + MINUTE })).toMatchObject({ inserted: 1 });
+  });
+
+  it("verktøyfeil i en jobb med strengere eller ukjent sensitivitet følger jobben: SECRET_RESTRICTED og ukjent utelates", async () => {
+    const org = await freshOrg(db.admin);
+    const seed = async (spaces: string[], sensitivity: DataSensitivity | undefined, tool: string): Promise<void> => {
+      const taskId = await insertTask(db.admin, { tenant: org.tenant, person: org.person, spaces, status: "completed", ...(sensitivity ? { sensitivity } : {}) });
+      for (let i = 0; i < 3; i += 1) await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId, tool });
+    };
+    await seed(["home"], "SECRET_RESTRICTED", "home_secret");
+    await seed(["home"], "BUSINESS_CONFIDENTIAL", "home_confidential");
+    const report = await detect(org);
+    expect(report).toMatchObject({ inserted: 1 });
+    expect(report.skipped.restricted_sensitivity).toBe(3);
+    expect(await rows(db.admin, org.tenant)).toMatchObject([{ memory_space_id: "home", sensitivity: "BUSINESS_CONFIDENTIAL" }]);
+    // Uleselig jobbsensitivitet (porten svarer undefined): utelates, aldri gjettet.
+    const unknown = await freshOrg(db.admin);
+    const taskId = await insertTask(db.admin, { tenant: unknown.tenant, person: unknown.person, spaces: ["home"], status: "completed" });
+    for (let i = 0; i < 3; i += 1) await insertToolExecution(db.admin, { tenant: unknown.tenant, person: unknown.person, taskId });
+    const skipped = await runKnowledgeGapDetection({ pool: db.app, tenantId: unknown.tenant, ownerPersonId: unknown.person, now: () => NOW, ports: testPorts({ taskSensitivity: () => undefined }), log: () => undefined });
+    expect(skipped).toMatchObject({ inserted: 0 });
+    expect(skipped.skipped.unknown_sensitivity).toBe(3);
+  });
+
+  it("et verktøyspor fra «system» tilskrives jobbens eier, så personsletting treffer det", async () => {
+    const org = await freshOrg(db.admin);
+    const member = `kg-m-${org.person.slice(-6)}`;
+    await db.admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, 'M')", [member]);
+    await db.admin.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, 'member')", [member, org.tenant]);
+    const taskId = await insertTask(db.admin, { tenant: org.tenant, person: member, spaces: ["home"], status: "completed" });
+    for (let i = 0; i < 3; i += 1) await insertToolExecution(db.admin, { tenant: org.tenant, person: "system", taskId });
+    expect(await detect(org)).toMatchObject({ inserted: 1 });
+    expect(await rows(db.admin, org.tenant)).toMatchObject([{ person_id: member }]);
+  });
+
+  it("en idempotensnøkkel med fritekst teller, og teksten når aldri hullet", async () => {
+    const org = await freshOrg(db.admin);
+    const taskId = await insertTask(db.admin, { tenant: org.tenant, person: org.person, spaces: ["home"], status: "completed" });
+    for (let i = 0; i < 3; i += 1) await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId, key: `fri tekst nøkkel ${i} ${TASK_CANARY}` });
+    expect(await detect(org)).toMatchObject({ inserted: 1 });
+    expect(JSON.stringify(await rows(db.admin, org.tenant))).not.toContain("fri tekst");
   });
 
   it("kun feil teller: lykkede, reserverte og uverifiserte utførelser og ikke-feilede jobber gir aldri et hull", async () => {

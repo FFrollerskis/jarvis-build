@@ -53,6 +53,7 @@ const toolFailure = (overrides: Partial<Extract<GapFact, { kind: "tool_failure" 
   tool_id: "home_devices",
   action: "set_state",
   tool_sensitivity: "PRIVATE",
+  task_sensitivity: "PRIVATE",
   ...overrides
 });
 
@@ -209,9 +210,16 @@ describe("WP-JX7a detektor: gjentatte feil", () => {
     expect(unknown.skipped.unknown_tool).toBe(3);
   });
 
-  it("det strengeste av rom og verktøy vinner", () => {
-    const business = detect([toolFailure({ tool_sensitivity: "BUSINESS_CONFIDENTIAL" }), toolFailure({ tool_sensitivity: "BUSINESS_CONFIDENTIAL" }), toolFailure({ tool_sensitivity: "BUSINESS_CONFIDENTIAL" })]);
-    expect(business.candidates[0]!.sensitivity).toBe("BUSINESS_CONFIDENTIAL");
+  it("det strengeste av rom, verktøy og jobb vinner; en ukjent eller begrenset jobb utelates", () => {
+    const three = (overrides: Parameters<typeof toolFailure>[0]) => detect([toolFailure(overrides), toolFailure(overrides), toolFailure(overrides)]);
+    expect(three({ tool_sensitivity: "BUSINESS_CONFIDENTIAL" }).candidates[0]!.sensitivity).toBe("BUSINESS_CONFIDENTIAL");
+    expect(three({ task_sensitivity: "BUSINESS_CONFIDENTIAL" }).candidates[0]!.sensitivity).toBe("BUSINESS_CONFIDENTIAL");
+    const restricted = three({ task_sensitivity: "SECRET_RESTRICTED" });
+    expect(restricted.candidates).toEqual([]);
+    expect(restricted.skipped.restricted_sensitivity).toBe(3);
+    const unknown = three({ task_sensitivity: undefined });
+    expect(unknown.candidates).toEqual([]);
+    expect(unknown.skipped.unknown_sensitivity).toBe(3);
   });
 
   it("uventede navn når aldri teksten", () => {
