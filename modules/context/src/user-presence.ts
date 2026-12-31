@@ -10,7 +10,7 @@ import type { ContextBasis, ContextDimension, PersonContextSnapshot } from "./ty
  * Regler: konflikt, foreldet eller ugyldig gir `ukjent` (uten basis); et utledet signal forblir utledet og har konfidens under 1; grantets fakta kommer aldri fra et signal, og ingenting her velger identitet
  * eller gir autoritet. Verdiene er data (sted og aktivitet er fritekst).
  */
-export type PresenceDimension = "channel" | "session" | "device" | "room" | "place" | "meeting" | "activity";
+export type PresenceDimension = "channel" | "session" | "conversation" | "device" | "room" | "place" | "meeting" | "activity";
 export type PresenceReason = "identity" | "signal" | "no_signal" | "stale" | "conflict" | "not_bound";
 
 export interface PresenceFact {
@@ -92,6 +92,8 @@ export function resolveUserPresence(input: { identity: PresenceIdentity; signals
   const facts = {
     channel: identityFact(identity.channel, nowIso),
     session: identityFact(identity.auth_strength, nowIso),
+    // Samtalen er grantets egen økt; den står i dataene (korrelasjon), ikke i rapportteksten.
+    conversation: identityFact(identity.session_id, nowIso),
     device: identityFact(identity.device_id, nowIso),
     room: room === undefined ? unknownFact("not_bound") : identityFact(room, nowIso)
   } as Record<PresenceDimension, PresenceFact>;

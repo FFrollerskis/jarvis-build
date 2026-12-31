@@ -23,6 +23,7 @@ describe("identitetsfakta fra det verifiserte grantet", () => {
     expect(p.resolved_at).toBe(NOW.toISOString());
     expect(p.facts.channel).toEqual({ status: "known", value: "desktop", basis: "deterministic", confidence: 1, reason: "identity", observed_at: NOW.toISOString() });
     expect(p.facts.session).toMatchObject({ status: "known", value: "signed", basis: "deterministic", reason: "identity" });
+    expect(p.facts.conversation).toMatchObject({ status: "known", value: "session-1", basis: "deterministic", reason: "identity" });
     expect(p.facts.device).toMatchObject({ status: "known", value: "device-1", basis: "deterministic" });
     expect(p.facts.room).toEqual({ status: "unknown", value: null, basis: null, confidence: 0, reason: "not_bound", observed_at: null });
     for (const dim of ["place", "meeting", "activity"] as const) expect(p.facts[dim]).toEqual({ status: "unknown", value: null, basis: null, confidence: 0, reason: "no_signal", observed_at: null });
@@ -37,6 +38,7 @@ describe("identitetsfakta fra det verifiserte grantet", () => {
     const hostile = [
       { ...signal({ dimension: "channel" as never, value: "voice" }) },
       { ...signal({ dimension: "session" as never, value: "signed" }) },
+      { ...signal({ dimension: "conversation" as never, value: "session-evil" }) },
       { ...signal({ dimension: "device" as never, value: "device-evil" }) },
       { ...signal({ dimension: "room" as never, value: "kontor" }), person_id: "person-b", tenant_id: "tenant-b", auth_strength: "strong" } as PresenceSignal
     ];

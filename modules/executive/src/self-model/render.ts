@@ -10,7 +10,8 @@ function identityLines(p: IdentityProfileRead): string[] {
 const PRESENCE_LABELS: Record<string, string> = { channel: "kanal", session: "økt", device: "enhet", room: "rom", place: "sted", meeting: "møte", activity: "aktivitet" };
 
 function presenceLine(presence: UserPresenceRead): string {
-  const parts = Object.entries(presence.facts).map(([dimension, fact]) => {
+  // Samtalens id er korrelasjon for dataene, ikke noe eieren trenger i teksten.
+  const parts = Object.entries(presence.facts).filter(([dimension]) => dimension !== "conversation").map(([dimension, fact]) => {
     const label = PRESENCE_LABELS[dimension] ?? oneLine(dimension);
     if (fact.status !== "known" || fact.value === null) return `${label}: ukjent`;
     return `${label}: ${oneLine(fact.value)}${fact.basis === "inferred" ? ` (utledet, konfidens ${fact.confidence.toFixed(1)})` : ""}`;

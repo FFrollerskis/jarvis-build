@@ -22,8 +22,8 @@
       "apps/api/src/identity-profile-store.ts",
       "modules/context/src/user-presence.ts"
     ],
-    "fingerprint": "sha256:e3fd837b6a20be702d9076e8032fe13ef98500d68a82f2fee465ddff4fbfeaed",
-    "changed_at": "2026-12-31T17:28:01.619Z"
+    "fingerprint": "sha256:528f08c2fc62f1054130dd2e4b0a63c7b31b51a2e076942bce9fc76d3648735a",
+    "changed_at": "2026-12-31T18:25:12.707Z"
   },
   "code_paths": [
     "apps/api/src/identity-presence-wiring.ts",

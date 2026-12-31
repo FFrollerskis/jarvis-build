@@ -92,6 +92,14 @@ describe("lesefeltet: kun merkede fem felt, aldri verdier eller arbeidsmåte, og
     expect(lines[0]).toBe("Status: delvis svekket (målt 10:00 UTC).");
   });
 
+  it("tilstedeværelsen står som én linje uten samtale-id (den er korrelasjon i dataene)", () => {
+    const base: SelfDiagnosis = { as_of: "2026-12-30T10:00:00.000Z", overall: "OK", findings: [], observations: {}, unknown: [], limitations: [] };
+    const fact = (value: string) => ({ status: "known" as const, value, basis: "deterministic" as const, confidence: 1, reason: "identity", observed_at: base.as_of });
+    const text = renderSelfDiagnosisNo({ ...base, user_presence: { resolved_at: base.as_of, facts: { channel: fact("web"), conversation: fact("sess-UNIK-ID"), device: fact("dev") } } }, { includeLimitations: true });
+    expect(text).toContain("Tilstedeværelse (kun lesing; gir ingen rettigheter): kanal: web; enhet: dev.");
+    expect(text).not.toContain("UNIK-ID");
+  });
+
   it("kortsvaret (uten begrensninger) viser hverken profil eller tilstedeværelse", () => {
     const base: SelfDiagnosis = { as_of: "2026-12-30T10:00:00.000Z", overall: "OK", findings: [], observations: {}, unknown: [], limitations: [] };
     const full = { ...base, identity_profile: { note: IDENTITY_PROFILE_NOTE, version: 1, name: "UNIKTNAVN", role: "r", mission: "m" } };
