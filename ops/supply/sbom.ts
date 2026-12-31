@@ -12,7 +12,8 @@ import { fileURLToPath } from "node:url";
 import { composeImageRefs, dockerImageRefs, buildFileKind, isTestPath, parseImageRef, type ImageRef } from "../evolution/build-files.ts";
 import { isDirectRun, listFiles, readAt } from "../evolution/dependency-check.ts";
 import { classifyLockEntry, parseLockfile, removeDepSuffix } from "../evolution/lockfile.ts";
-import { parseLockYaml, type LockNode } from "../evolution/lockfile-yaml.ts";
+import { parseLockYaml } from "../evolution/lockfile-yaml.ts";
+import { importerEdges, reach, snapshotEdges, target, type Edge } from "./lock-graph.ts";
 
 const NPM_REGISTRY = "https://registry.npmjs.org/";
 export const DEFAULT_SBOM_PATH = "ops/supply/out/sbom.cdx.json";
@@ -84,59 +85,11 @@ export const npmPurl = (name: string, version: string): string => `pkg:npm/${nam
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
-// Rå lockfiltre: importørenes seksjoner og snapshotenes (valgfrie) kanter. `parseLockfile` har alt validert formen.
-
-interface Edge { name: string; value: string; optional: boolean }
-
-const entries = (node: LockNode | undefined): [string, LockNode][] => (node instanceof Map ? [...node] : []);
-const text = (node: LockNode | undefined): string => (typeof node === "string" ? node : "");
-
-/** Importørsti → produksjonskanter (`dependencies`/`optionalDependencies`) og utviklingskanter. */
-function importerEdges(doc: Map<string, LockNode>): Map<string, { prod: Edge[]; dev: Edge[] }> {
-  return new Map(entries(doc.get("importers")).map(([dir, node]) => {
-    const section = (name: string, optional: boolean): Edge[] => entries(node instanceof Map ? node.get(name) : undefined).map(([dep, value]) => ({ name: dep, value: text(value instanceof Map ? value.get("version") : undefined), optional }));
-    return [dir, { prod: [...section("dependencies", false), ...section("optionalDependencies", true)], dev: section("devDependencies", false) }];
-  }));
-}
-
-function snapshotEdges(doc: Map<string, LockNode>): Map<string, Edge[]> {
-  return new Map(entries(doc.get("snapshots")).map(([key, node]) => {
-    const section = (name: string, optional: boolean): Edge[] => entries(node instanceof Map ? node.get(name) : undefined).map(([dep, value]) => ({ name: dep, value: text(value), optional }));
-    return [key, [...section("dependencies", false), ...section("optionalDependencies", true)]];
-  }));
-}
-
-/** Hvor en kant peker: en snapshot-nøkkel (registerpakke/alias) eller en arbeidsområdemappe (`link:`/`file:`), ellers null. `base` = mappen en importørs lenke regnes fra. */
-function target(edge: Edge, base: string): { snapshot: string } | { workspace: string } | null {
-  const protocol = /^(?:link|file):(.*)$/.exec(edge.value);
-  if (protocol !== null) return { workspace: posix.normalize(posix.join(base, protocol[1] as string)).replace(/\/+$/, "") || "." };
-  const core = removeDepSuffix(edge.value);
-  if (SEMVER.test(core)) return { snapshot: `${edge.name}@${edge.value}` };
-  return core.indexOf("@", 1) > 0 ? { snapshot: edge.value } : null;
-}
-
-/** Snapshot-nøklene som nås fra `roots` (kun kanter som oppfyller `follow`). */
-function reach(roots: readonly Edge[], snapshots: ReadonlyMap<string, readonly Edge[]>, follow: (edge: Edge) => boolean): Set<string> {
-  const seen = new Set<string>();
-  const queue: string[] = [];
-  const push = (edge: Edge): void => {
-    const t = follow(edge) ? target(edge, ".") : null;
-    if (t !== null && "snapshot" in t && !seen.has(t.snapshot)) {
-      seen.add(t.snapshot);
-      queue.push(t.snapshot);
-    }
-  };
-  roots.forEach(push);
-  for (let key = queue.pop(); key !== undefined; key = queue.pop()) for (const edge of snapshots.get(key) ?? []) push(edge);
-  return seen;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // npm-lockfiler (lockfileVersion 2/3)
 
-interface NpmPackage { file: string; name: string; version: string; integrity: string; resolved: string; scope: "required" | "optional" | "excluded"; installScript: boolean; checkRegistry: boolean }
+export interface NpmPackage { file: string; name: string; version: string; integrity: string; resolved: string; scope: "required" | "optional" | "excluded"; installScript: boolean; checkRegistry: boolean }
 
-function npmPackages(file: string, raw: string): NpmPackage[] {
+export function npmPackages(file: string, raw: string): NpmPackage[] {
   let doc: unknown;
   try {
     doc = JSON.parse(raw.replace(/^\uFEFF/, ""));
@@ -367,6 +320,9 @@ export function diffSbom(before: { components?: unknown }, after: { components?:
   };
 }
 
+/** Npm-lockfilene blant stiene (alle nivåer). */
+export const isNpmLockfile = (path: string): boolean => /^(?:package-lock|npm-shrinkwrap)\.json$/i.test(posix.basename(path));
+
 /** Leser inndataene fra et utsjekket tre (sporede og ikke-ignorerte filer, som avhengighetsporten). Testmapper og fixturer er ikke med. */
 export function loadSbomInputs(cwd: string): SbomInputs {
   const files = listFiles("WORKTREE", cwd);
@@ -391,7 +347,7 @@ export function loadSbomInputs(cwd: string): SbomInputs {
     rootManifest: json("package.json"),
     lockfile,
     manifests: Object.fromEntries(importers.filter((dir) => present.has(`${dir}/package.json`)).map((dir) => [`${dir}/package.json`, json(`${dir}/package.json`)])),
-    npmLockfiles: collect((p) => /^(?:package-lock|npm-shrinkwrap)\.json$/i.test(posix.basename(p))),
+    npmLockfiles: collect(isNpmLockfile),
     dockerfiles: collect((p) => buildFileKind(p) === "dockerfile"),
     composeFiles: collect((p) => buildFileKind(p) === "compose"),
     unverifiedDownloads: present.has("config/ci/unverified-downloads.json") ? json("config/ci/unverified-downloads.json") : null

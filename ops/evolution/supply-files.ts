@@ -56,6 +56,8 @@ export interface SupplyFiles {
   gitlinks?: readonly string[];
   /** WP-EV7: byggfilene (Dockerfile, compose, skall-skript, arbeidsflyter, env-filer, package.json, Makefile, systemd-enheter; `buildFileKind`): sti → innhold. */
   buildFiles?: Readonly<Record<string, string>>;
+  /** WP-EV7: `config/ci/install-scripts.json` (hvilke pakker som får kjøre kode ved installasjon), rå tekst. */
+  installAllowlist?: string | null;
 }
 
 export interface SupplyReport {
@@ -71,7 +73,7 @@ export interface SupplyReport {
   any_change: boolean;
 }
 
-export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), yarnrc: Object.freeze({}), corepackEnv: Object.freeze({}), npmLockfiles: Object.freeze({}), pnpmElsewhere: Object.freeze({}), manifests: Object.freeze({}), bindingGyp: Object.freeze({}), gypi: Object.freeze({}), symlinks: Object.freeze({}), tracked: Object.freeze([]), gitlinks: Object.freeze([]), buildFiles: Object.freeze({}) });
+export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), yarnrc: Object.freeze({}), corepackEnv: Object.freeze({}), npmLockfiles: Object.freeze({}), pnpmElsewhere: Object.freeze({}), manifests: Object.freeze({}), bindingGyp: Object.freeze({}), gypi: Object.freeze({}), symlinks: Object.freeze({}), tracked: Object.freeze([]), gitlinks: Object.freeze([]), buildFiles: Object.freeze({}), installAllowlist: null });
 
 /** Nøkler (siste ledd, små bokstaver) som er legitimasjon i en `.npmrc`. En linje med en slik nøkkel AVVISES uansett verdi (også `${MILJØVARIABEL}`: legitimasjonsoppsett hører ikke hjemme i en innsjekket fil). */
 export const NPMRC_CREDENTIAL_KEYS: readonly string[] = Object.freeze(["_auth", "_authtoken", "_password", "username", "password", "key", "keyfile", "cert", "certfile", "token", "auth", "otp", "tokenhelper"]);
@@ -414,6 +416,60 @@ function explainedByEmptyImporters(before: SupplyFiles, after: SupplyFiles, pack
  * regnes ingen `link:`/`file:` som lovlig.
  * `packageJson` = tolkede package.json på begge sider (sti → innhold), til å avgjøre om en uendret `binding.gyp` blir aktiv; uten dem regnes ingen som aktiv.
  */
+const INSTALL_ALLOWLIST_PATH = "config/ci/install-scripts.json";
+const PACKAGE_ID = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/i;
+
+/** `navn@versjon` i listen, eller null når den ikke kan leses (formen ellers kontrolleres av porten `install-scripts`). */
+function allowlistIds(text: string | null): string[] | null {
+  if (text === null) return [];
+  try {
+    const doc = JSON.parse(text.replace(/^\uFEFF/, "")) as { entries?: unknown };
+    if (!Array.isArray(doc.entries)) return null;
+    const ids = doc.entries.map((e) => (typeof e === "object" && e !== null ? `${String((e as { name?: unknown }).name)}@${String((e as { version?: unknown }).version)}` : ""));
+    return ids.every((id) => PACKAGE_ID.test(id)) ? ids : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Alt basen allerede installerer: `navn@versjon` fra pnpm-lockfilen og npm-lockfilene. */
+function lockedIds(files: SupplyFiles): Set<string> {
+  const ids = new Set<string>(files.lockfile === null ? [] : [...parseLockfile(files.lockfile).packages.keys()]);
+  for (const raw of Object.values(files.npmLockfiles ?? {})) {
+    let packages: unknown;
+    try {
+      packages = (JSON.parse(raw.replace(/^\uFEFF/, "")) as { packages?: unknown }).packages;
+    } catch {
+      continue;
+    }
+    for (const [key, value] of Object.entries(typeof packages === "object" && packages !== null ? packages : {})) {
+      const entry = value as { name?: unknown; version?: unknown };
+      const at = key.lastIndexOf("node_modules/");
+      if (at >= 0) ids.add(`${typeof entry?.name === "string" ? entry.name : key.slice(at + "node_modules/".length)}@${String(entry?.version)}`);
+    }
+  }
+  return ids;
+}
+
+/**
+ * WP-EV7: listen over pakker som får kjøre kode ved installasjon. En NY oppføring for en `navn@versjon` som ikke allerede står i basens lockfiler kan åpne for et skript i samme endring som pakken kommer inn:
+ * den krever eieren (porten kjører før `pnpm -r rebuild`, så jobben stopper). Andre endringer i listen er en vanlig E2-endring.
+ */
+function compareInstallAllowlist(before: SupplyFiles, after: SupplyFiles): SupplyFinding[] {
+  const [a, b] = [before.installAllowlist ?? null, after.installAllowlist ?? null];
+  if (a === b) return [];
+  const path = INSTALL_ALLOWLIST_PATH;
+  const info = (detail: string): SupplyFinding[] => [{ code: `install_allowlist_changed:${path}`, path, severity: "info", detail }];
+  if (b === null) return info("installasjonsskript-listen er fjernet (porten install-scripts feiler da)");
+  const head = allowlistIds(b);
+  if (head === null) return [{ code: `install_allowlist_unreadable:${path}`, path, severity: "owner_review", detail: "installasjonsskript-listen på head kan ikke leses" }];
+  const approved = new Set(allowlistIds(a) ?? []);
+  const known = lockedIds(before);
+  const opened = [...new Set(head.filter((id) => !approved.has(id) && !known.has(id)))].sort();
+  if (opened.length === 0) return info("installasjonsskript-listen er endret (kun pakker basen allerede har, eller fjerninger)");
+  return opened.map((id) => ({ code: `install_allowlist_new_package:${id}`, path, severity: "owner_review", detail: `${id} får kjøre kode ved installasjon og er ikke i basens lockfiler` }));
+}
+
 export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx: { dependencyChangeInPackageJson: boolean; packageDirs?: ReadonlySet<string>; packageJson?: { before: Readonly<Record<string, unknown>>; after: Readonly<Record<string, unknown>> } }): SupplyReport {
   const findings: SupplyFinding[] = [];
   const lockPath = "pnpm-lock.yaml";
@@ -445,6 +501,7 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   const symlinkFindings = compareSymlinks(before.symlinks ?? {}, after.symlinks ?? {});
   const submoduleFindings = findSubmodules(after.gitlinks ?? []);
   const buildFindings = compareBuildFiles(before.buildFiles ?? {}, after.buildFiles ?? {});
+  const allowlistFindings = compareInstallAllowlist(before, after);
   /** Semantisk: kun endringer i seksjonene teller (en ren kommentar- eller blank-linje-endring er ingen endring). */
   const workspace_changed = workspaceFindings.length > 0;
   const npmrcChanged = npmrcFindings.some((f) => f.code.startsWith("npmrc_added") || f.code.startsWith("npmrc_changed") || f.code.startsWith("npmrc_removed"));
@@ -452,8 +509,8 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   if (lockfile_changed && !ctx.dependencyChangeInPackageJson && workspaceFindings.length === 0 && !npmrcChanged && !pnpmfile_changed && !explainedByEmptyImporters(before, after, ctx.packageJson)) {
     findings.push({ code: "lockfile_only_change", path: lockPath, severity: "owner_review", detail: "pnpm-lock.yaml er endret uten at noen package.json-avhengighet, workspace-seksjon, .npmrc eller pnpmfile er endret (en lockfil bør ikke endres alene)" });
   }
-  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...yarnrcFindings, ...corepackFindings, ...npmLockFindings, ...pnpmElsewhereFindings, ...manifestFindings, ...nodeModulesFindings, ...gypFindings, ...gypiFindings, ...symlinkFindings, ...submoduleFindings, ...buildFindings);
-  const otherChanged = [yarnrcFindings, corepackFindings, npmLockFindings, pnpmElsewhereFindings, manifestFindings, nodeModulesFindings, gypFindings, gypiFindings, symlinkFindings, submoduleFindings, buildFindings].some((found) => found.length > 0);
+  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...yarnrcFindings, ...corepackFindings, ...npmLockFindings, ...pnpmElsewhereFindings, ...manifestFindings, ...nodeModulesFindings, ...gypFindings, ...gypiFindings, ...symlinkFindings, ...submoduleFindings, ...buildFindings, ...allowlistFindings);
+  const otherChanged = [yarnrcFindings, corepackFindings, npmLockFindings, pnpmElsewhereFindings, manifestFindings, nodeModulesFindings, gypFindings, gypiFindings, symlinkFindings, submoduleFindings, buildFindings, allowlistFindings].some((found) => found.length > 0);
   return { findings, packages_added: added, packages_removed: removed, lockfile_changed, workspace_changed, npmrc_changed: npmrcChanged, pnpmfile_changed, any_change: lockfile_changed || workspace_changed || npmrcChanged || pnpmfile_changed || otherChanged };
 }
 

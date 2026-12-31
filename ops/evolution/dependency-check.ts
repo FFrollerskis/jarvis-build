@@ -23,6 +23,7 @@ import { comparePackageManagers, compareSupplyFiles, packageDirsOf, shortList, t
  * `packageManager` i hver `package.json` må være eksakt `pnpm@X.Y.Z` (eventuelt `+sha<bits>.<hex>`), ellers AVVIST på head; enhver endring av feltet mot basen krever eierens oppmerksomhet.
  * WP-EV7 (`build-files.ts`): byggfilene (Dockerfile, compose, skall-skript, arbeidsflyter, env-filer, package.json, Makefile, systemd-enheter): en NY registry-/speil-innstilling, avslått TLS-/signaturkontroll,
  * upinnet installasjon, GitHub-handling uten commit-SHA eller upinnet bilde krever eierens oppmerksomhet (bokstavelig legitimasjon i en registerinnstilling = AVVIST); et nytt pinnet basebilde er E2.
+ * `config/ci/install-scripts.json` (hvem som får kjøre kode ved installasjon): en ny oppføring for en pakke basen ikke allerede har, krever eieren; andre endringer er E2.
  *
  * KOBLING (nøyaktig det som er koblet): port i `config/ci/gates.json` (lokalt `pnpm ci:gates --only dependency-check`); kjører i GitHub Actions først når eieren slår Actions på. Til da kjøres den av en person.
  * `.github/workflows` er en beskyttet sti: den ekte `ci.yml` er uendret, og forslaget til CI-steg ligger i `ops/ci/ci.yml.proposed`. Aldri av Jarvis selv.
@@ -181,6 +182,8 @@ const NPM_LOCKFILE = /^(?:package-lock\.json|npm-shrinkwrap\.json)[. ]*$/;
 /** pnpm sin lockfil og arbeidsområdefil: de to i roten leses og tolkes, alle ANDRE (undermappe, annen bokstavstørrelse, punktum/mellomrom bak) får eierfunn som npm-lockfilene. */
 const PNPM_FILE = /^pnpm-(?:lock|workspace)\.yaml[. ]*$/;
 const ROOT_PNPM_FILES: readonly string[] = ["pnpm-lock.yaml", "pnpm-workspace.yaml"];
+/** WP-EV7: listen over pakker som får kjøre kode ved installasjon (leses av porten `install-scripts`; endringer sammenlignes her). */
+const INSTALL_ALLOWLIST = "config/ci/install-scripts.json";
 const isReadName = (name: string): boolean => [READ_NAMES, GYPI, COREPACK_ENV, NPM_LOCKFILE, PNPM_FILE].some((pattern) => pattern.test(name));
 
 interface Entry {
@@ -226,7 +229,7 @@ function symlinksAt(ref: string | "WORKTREE", entries: readonly Entry[], cwd: st
 
 /** `git show ref:sti` gir LENKEMÅLET for en symlenke, ikke innholdet som leses i et utsjekket tre: er en lest fil en symlenke på head-refen, kan den ikke vurderes (exit 2). Arbeidstreet følger lenken. */
 function assertNoLinkedInputs(ref: string, cwd: string): void {
-  const linked = pathsWithMode(entriesAt(ref, cwd), "120000").find((path) => isReadName(baseName(path)) || buildFileKind(path) !== null);
+  const linked = pathsWithMode(entriesAt(ref, cwd), "120000").find((path) => isReadName(baseName(path)) || buildFileKind(path) !== null || path === INSTALL_ALLOWLIST);
   if (linked !== undefined) throw new Error(`${JSON.stringify(linked)}: symlenke på head kan ikke analyseres fra en ref (kjør mot arbeidstreet)`);
 }
 
@@ -313,7 +316,8 @@ export function supplyFilesAt(ref: string | "WORKTREE", cwd: string): SupplyFile
     symlinks: symlinksAt(ref, entries, cwd),
     tracked: trackedFiles(ref, cwd),
     gitlinks: pathsWithMode(entries, "160000"),
-    buildFiles: collect((_name, path) => buildFileKind(path) !== null)
+    buildFiles: collect((_name, path) => buildFileKind(path) !== null),
+    installAllowlist: files.includes(INSTALL_ALLOWLIST) ? readAt(ref, INSTALL_ALLOWLIST, cwd) : null
   };
 }
 
@@ -350,7 +354,8 @@ export function renderDependencyCheckNo(r: DependencyCheckResult): string {
   const npmLockReview = reviewedFor("npm_lockfile_");
   const buildReview = [...new Set(reviewedFor("build_"))];
   const buildCredential = rejectedFor("build_registry_credential:");
-  const supplyReview = r.owner_review.filter((p) => !pkgPaths.has(p) && r.findings.some((f) => f.path === p && f.severity === "owner_review" && !/^(?:package_manager|binding_gyp|gypi|symlink|corepack_env|npm_lockfile|build)_/.test(f.code)));
+  const installReview = [...new Set(reviewedFor("install_allowlist_"))];
+  const supplyReview = r.owner_review.filter((p) => !pkgPaths.has(p) && r.findings.some((f) => f.path === p && f.severity === "owner_review" && !/^(?:package_manager|binding_gyp|gypi|symlink|corepack_env|npm_lockfile|build|install_allowlist)_/.test(f.code)));
   if (pkgRejected.length > 0) lines.push(`AVVIST (typosquat-mistanke): ${list(pkgRejected)}`);
   if (npmrcRejected.length > 0) lines.push(`AVVIST (legitimasjon i .npmrc): ${list(npmrcRejected)}`);
   if (nodeModules.length > 0) lines.push(`AVVIST (innsjekket node_modules): ${short(nodeModules)}`);
@@ -358,6 +363,7 @@ export function renderDependencyCheckNo(r: DependencyCheckResult): string {
   if (managerInvalid.length > 0) lines.push(`AVVIST (ugyldig packageManager): ${short(managerInvalid)}`);
   if (buildCredential.length > 0) lines.push(`AVVIST (legitimasjon i registeroppsett i en byggfil): ${short(buildCredential)}`);
   if (buildReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (byggfiler: registry/speil, TLS-kontroll, upinnet installasjon, handling eller bilde): ${short(buildReview)}`);
+  if (installReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (installasjonsskript-listen dekker en ny pakke eller kan ikke leses): ${short(installReview)}`);
   if (pkgReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (ikke-registerkilde, install-skript, override/resolution/patch eller alias): ${list(pkgReview)}`);
   if (gypReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (binding.gyp, implisitt install-skript): ${short(gypReview)}`);
   if (gypiReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (*.gypi, byggeoppsett for node-gyp): ${short(gypiReview)}`);
