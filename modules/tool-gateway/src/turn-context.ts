@@ -227,8 +227,17 @@ const SECURITY_CENTER_INTENT = /(sikkerhets-?sent(er|re)(t|et)?|sikkerhetsstatus
 // (EXECUTIVE_SELF_INTENT) og velger IKKE senteret; «endringsforslag» alene er et vanlig ord (avtaler, kontrakter) og står derfor ikke her. Å velge for få er trygt (eieren kan si «evolusjonssenteret»); å velge for mange låser turen lokalt.
 const EVOLUTION_CENTER_INTENT = /(evolusjons-?sent(er|re)(t|et)?|evolusjons-?kontroll|evolusjonsberedskap|evolusjons-?forslag|endringsregister(et)?|kostmodell(en)?|sovende (evolusjons-?)?deler)/i;
 
+// WP-JX4b: duplikater og sammenslåing/oppdeling. «slå sammen»/«del opp igjen» er selv handlingsordet (ACTION_VERBS har det ikke, og å legge det der ville endret utvalget for alle andre handlinger også uten flagget).
+const CRM_MERGE_INTENT = /(duplikat|dublett|sammenslå|slå(r|tt)?\b[^.?!\n]{0,60}\bsammen\b|\bslo\b[^.?!\n]{0,60}\bsammen\b|\b(del|dele|splitt|splitte)\b[^.?!\n]{0,40}\b(opp igjen|sammenslåingen)\b)/i;
+/** Registreres kun med JARVIS_CRM_IMPORT=on (uten dem er ingenting her nåbart). */
+const CRM_MERGE_KEYS = ["business.list_duplicate_candidates", "business.merge_records", "business.split_merge"] as const;
+const SELF_ACTION_KEYS: ReadonlySet<string> = new Set(CRM_MERGE_KEYS);
+
 /** Intensjons-nøkkelord per handling. Kun handlinger som er tildelt flaten kan velges - dette er IKKE en autorisasjon, bare utvalg. */
 const INTENT_KEYWORDS: Readonly<Record<string, RegExp>> = {
+  "business.list_duplicate_candidates": CRM_MERGE_INTENT,
+  "business.merge_records": CRM_MERGE_INTENT,
+  "business.split_merge": CRM_MERGE_INTENT,
   "executive.get_infra_status": INFRA_STATUS_INTENT,
   "executive.get_finance_center": FINANCE_CENTER_INTENT,
   "executive.get_memory_center": MEMORY_CENTER_INTENT,
@@ -444,7 +453,9 @@ const ALWAYS_PRIORITY = [
   "memory.search", "knowledge.search", "email.read_inbox", "calendar.read_events", "github.read_issues", "executive.get_capability_status", "memory.propose",
   "executive.get_finance_center", "executive.get_memory_center", "executive.get_agent_center", "executive.get_operations_center", "executive.get_value_center", "executive.get_privacy_center", "executive.get_security_center",
   // WP-B3 (D-475): tilleggssenteret Evolusjon står sist i samme gruppe (velges kun av sin egen, smale intensjon).
-  "executive.get_evolution_center"
+  "executive.get_evolution_center",
+  // WP-JX4b: velges kun av sin egen, smale intensjon; uten forrang ville de ~20 forretningslesingene (utløst av «selskap») fylt hele budsjettet.
+  ...CRM_MERGE_KEYS
 ];
 
 export interface SurfaceSelection {
@@ -503,7 +514,7 @@ export function selectSurfaceTools(
     const hit = hitFor(m, text);
     if (hit) direct.add(m.tool_id);
     // D-382: handlinger kun når eieren faktisk ber om en handling - ellers kun lesing.
-    return m.kind === "act" ? hit && wantsAction : hit;
+    return m.kind === "act" ? hit && (wantsAction || SELF_ACTION_KEYS.has(mappingKey(m))) : hit;
   });
   // D-389: oppfølgingsspørsmål uten tjenesteord arver tjenesten(e) fra eierens forrige meldinger (kun lesing + handling ved handlingsord).
   // D-425: kun når den gjeldende meldingen selv ikke peker på noe - ellers dro «sjekk github» med seg kostnads-/selvdiagnoseverktøy fra tidligere meldinger, og den lokale modellen valgte feil verktøy.

@@ -3,8 +3,8 @@ import { GovernanceTransport, governanceToolDefinitions } from "@jarvis/governan
 import { OwnerControlsTransport, ownerControlsToolDefinitions } from "@jarvis/owner-controls";
 import { SituationsTransport, situationsToolDefinitions } from "@jarvis/situations";
 import {
-  KnowledgeSearchTransport, MemorySearchTransport, classCExtensionTools, cloudControlToolDefinitions, firstWaveTools, homeAssistantSituationReadTools, homeAssistantTools, knowledgeToolDefinitions, memoryToolDefinitions, applyIdempotencyDecisions,
-  type ToolDefinition, type ToolGateway
+  KnowledgeSearchTransport, MemorySearchTransport, classCExtensionTools, cloudControlToolDefinitions, firstWaveTools, homeAssistantSituationReadTools, homeAssistantTools, knowledgeToolDefinitions, memoryToolDefinitions, applyIdempotencyDecisions, crmMergeToolDefinitions,
+  type ToolDefinition, type ToolGateway, type ToolTransport
 } from "@jarvis/tool-gateway";
 import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../../src/chat-jobs.ts";
 import { RunRateTransport, runRateToolDefinitions } from "../../src/run-rate.ts";
@@ -52,6 +52,8 @@ export function conditionalDefinitionsStamped(): ToolDefinition[] {
     // WP-AUTONOMY1: gi/gjenopprett autonomi registreres KUN med JARVIS_CONTROL_AUTONOMY_GRANT=on (kun de flaggstyrte handlingene; resten av familiene står i `productionDefinitions`).
     ...executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(fakeGw)), { autonomyGrant: true }).filter((d) => d.action === "set_autonomy_binding" || d.action === "restore_autonomy_binding"),
     ...situationsToolDefinitions(new SituationsTransport({} as never, {} as never), { autonomyGrant: true }).filter((d) => d.action === "restore_autonomy_policy"),
+    // WP-JX4b: CRM-sammenslåingsverktøyene registreres KUN med JARVIS_CRM_IMPORT=on.
+    ...crmMergeToolDefinitions({} as unknown as ToolTransport),
     // WP-EV4: eval-laboratoriet registreres KUN med JARVIS_EV_EVAL_RUNS=on.
     ...evalLabToolDefinitions(new EvalLabTransport({} as never, { person_id: "eier", tenant_ids: ["t"] }))
   ]);

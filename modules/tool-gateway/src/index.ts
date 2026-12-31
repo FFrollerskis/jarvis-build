@@ -100,6 +100,8 @@ export * from "./infisical-platform-provider.ts";
 // WP-MC5b (HF3 MC-5 del b): tenant-sidens hvelv-leser (lokator, miljø- og scope-bundet) og universal-auth-identitet per scope (DORMANT bak JARVIS_MC_VAULT_V2).
 export * from "./infisical-org-vault.ts";
 export * from "./cloud-control-tools.ts";
+// WP-JX4b: duplikatkandidater og reversibel sammenslåing/oppdeling (registreres kun med JARVIS_CRM_IMPORT=on).
+export * from "./crm-merge-tools.ts";
 export * from "./mcp-zapier-transport.ts";
 export * from "./browser-transport.ts";
 export * from "./github-rate-limit-controller.ts";

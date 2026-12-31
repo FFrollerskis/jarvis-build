@@ -36,6 +36,7 @@
     "JARVIS_CONTROL_EVOLUTION_APPROVAL": { "services": ["api"], "off": "", "full": "on" },
     "JARVIS_CONTROL_GOLDEN_SUITE": { "services": ["api"], "off": "", "full": "on" },
     "JARVIS_COUNCIL_PROPOSALS": { "services": ["api"], "off": "", "full": "on" },
+    "JARVIS_CRM_IMPORT": { "services": ["api"], "off": "", "full": "on", "note": "reversibel sammenslåing/oppdeling av selskaper og kontakter; ingen leverandør, ingen automatisk sammenslåing" },
     "JARVIS_DIAGNOSTIC_INDEX_ENABLED": { "services": ["api"], "off": "", "full": "true" },
     "JARVIS_EV_EVAL_RUNS": { "services": ["api"], "off": "off", "full": "on", "note": "ingen planlagt kjøring: flagget monterer kun eierens ruter og verktøy; betalte modellkall krever budsjett satt av eieren" },
     "JARVIS_EV_OUTCOME_LEDGER": { "services": ["api"], "off": "off", "full": "on" },
