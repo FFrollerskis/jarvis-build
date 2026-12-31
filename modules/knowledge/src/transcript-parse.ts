@@ -115,11 +115,13 @@ const NB_MONTH_NAMES = ["januar", "februar", "mars", "april", "mai", "juni", "ju
 const NB_WEEKDAY = String.raw`(?:(?:mandag|tirsdag|onsdag|torsdag|fredag|lørdag|søndag|man|tir|ons|tor|fre|lør|søn)\.?,?\s+(?:den\s+)?)?`;
 const NB_CLOCK = String.raw`(?:,?\s*(?:kl\.?\s*)?\d{1,2}[:.]\d{2})?`;
 const NB_NUMERIC_DATE = new RegExp(String.raw`^${NB_WEEKDAY}(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{4})${NB_CLOCK}$`, "i");
-const NB_WRITTEN_DATE = new RegExp(String.raw`^${NB_WEEKDAY}(\d{1,2})\.?\s+(${NB_MONTH_NAMES.join("|")})\s+(\d{4})${NB_CLOCK}$`, "i");
+const NB_WRITTEN_DATE = new RegExp(String.raw`^${NB_WEEKDAY}(\d{1,2})\.?\s*(${NB_MONTH_NAMES.join("|")})\s+(\d{4})${NB_CLOCK}$`, "i");
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:$|[T ])/;
 // Engelsk dato leses bare når dagen står rett ved månedsnavnet («16 Nov 2026», «November 16, 2026»).
 const EN_MONTH = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])`;
-const EN_DATE = new RegExp(String.raw`(?<!\d)\d{1,2}(?:st|nd|rd|th)?\.?\s+${EN_MONTH}|(?<![a-z])${EN_MONTH}\.?\s+\d{1,2}(?:st|nd|rd|th)?(?!\d)`, "i");
+const EN_DATE = new RegExp(String.raw`(?<!\d)\d{1,2}(?:st|nd|rd|th)?(?:\.?\s+|-)${EN_MONTH}|(?<![a-z])${EN_MONTH}\.?\s+\d{1,2}(?:st|nd|rd|th)?(?!\d)`, "i");
+// Et dagintervall («26.-27. november») har ingen entydig møtedag.
+const DAY_RANGE = /\d{1,2}\.?\s*(?:[-–]|og)\s*\d{1,2}\.?\s*[a-z]/i;
 
 /** Kalenderdato kl. 12 UTC (samme dato i Norge), `null` når datoen ikke finnes. */
 function noonOfDate(year: number, month: number, day: number): string | null {
@@ -137,7 +139,7 @@ function isoOrNull(value: unknown): string | null {
   if (numeric) return noonOfDate(Number(numeric[3]), Number(numeric[2]), Number(numeric[1]));
   const written = NB_WRITTEN_DATE.exec(value);
   if (written) return noonOfDate(Number(written[3]), NB_MONTH_NAMES.indexOf(written[2]!.toLowerCase()) + 1, Number(written[1]));
-  if (!ISO_DATE.test(value) && !(EN_DATE.test(value) && !/\d{1,2}\.\s?\d{1,2}\.\s?\d{4}/.test(value))) return null;
+  if (!ISO_DATE.test(value) && !(EN_DATE.test(value) && !DAY_RANGE.test(value) && !/\d{1,2}\.\s?\d{1,2}\.\s?\d{4}/.test(value))) return null;
   // Året må stå i teksten og stemme (±1 for tidssone): ellers finner `Date.parse` på et år («5.-6. april 2027» leses som 2006).
   const stated = /(?<!\d)\d{4}(?!\d)/.exec(value);
   const t = Date.parse(value);

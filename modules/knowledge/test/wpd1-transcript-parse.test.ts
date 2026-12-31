@@ -176,8 +176,10 @@ describe("C2: møtedato", () => {
   it("tvetydige eller ugyldige datoer gir ingen møtedato (aldri gjettet)", () => {
     for (const date of [
       "05/01/2027", "31.02.2027", "31. februar 2027", "16.11", "foo 2026", "møte 2026", "julemøte 2026", "i morgen", "Nov 16", "møte 2026-11-16", "16.11.2026 rom 4",
-      "5.-6. april 2027", "Uke 15, april 2027", "05.01.2027 (uke 1, november)", "April 2027"
+      "5.-6. april 2027", "26.-27. november 2026", "26. og 27. november 2026", "Uke 15, april 2027", "05.01.2027 (uke 1, november)", "April 2027"
     ]) expect(startedAt(date), date).toBeNull();
+    expect(startedAt("16.november 2026")).toBe("2026-11-16T12:00:00.000Z");
+    expect(startedAt("16-Nov-2026")?.slice(0, 4)).toBe("2026");
   });
 });
 
