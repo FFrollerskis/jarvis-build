@@ -396,11 +396,11 @@
       "tests": ["modules/core/test/mc8b-context-retrieval-isolation.test.ts"]
     },
     {
-      "id": "context:read.readCurrentContext",
+      "id": "context:ContextReader.current",
       "kind": "context",
       "file": "modules/context/src/read.ts",
-      "symbols": ["readCurrentContext"],
-      "guard_entries": ["context:read.readCurrentContext"],
+      "symbols": ["ContextReader.current"],
+      "guard_entries": ["context:ContextReader.current"],
       "scope": ["tenant", "space", "person"],
       "status": "WIRED",
       "tests": ["modules/context/test/wpjx6a-user-presence.test.ts"]

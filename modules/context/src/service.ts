@@ -3,7 +3,7 @@ import type pg from "pg";
 import type { MemorySpace } from "@jarvis/contracts";
 import { writeAudit } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
-import { DEFAULT_MAX_AGE_MS, mapContextRow, readCurrentContext } from "./read.ts";
+import { ContextReader, mapContextRow } from "./read.ts";
 import {
   CONTEXT_VALUE_SCHEMAS,
   type ContextDimension,
@@ -45,13 +45,14 @@ export class InvalidContextObservationValueError extends Error {
  * byggeordrens rapportpunkt 6, TODO).
  */
 export class ContextEngine {
-  private readonly maxAgeMs: Record<ContextDimension, number>;
+  /** Lesningen (med retrieval-vakten) bor i `read.ts`, så en leser uten skrivevei kan bruke den alene. */
+  private readonly reader: ContextReader;
 
   constructor(
     private readonly pool: pg.Pool,
     maxAgeOverrides: Partial<Record<ContextDimension, number>> = {}
   ) {
-    this.maxAgeMs = { ...DEFAULT_MAX_AGE_MS, ...maxAgeOverrides };
+    this.reader = new ContextReader(pool, { maxAgeMs: maxAgeOverrides });
   }
 
   async recordObservation(input: RecordObservationInput): Promise<RecordObservationResult> {
@@ -173,7 +174,7 @@ export class ContextEngine {
    * observasjon i det hele tatt gir `null` (ikke en fabrikkert default-verdi).
    */
   async getCurrentContext(tenantId: string, personId: string, memorySpace: MemorySpace): Promise<PersonContextSnapshot> {
-    return readCurrentContext(this.pool, tenantId, personId, memorySpace, { maxAgeMs: this.maxAgeMs });
+    return this.reader.current(tenantId, personId, memorySpace);
   }
 
   /**

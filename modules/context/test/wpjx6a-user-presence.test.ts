@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { describe, expect, it } from "vitest";
 import { RetrievalGuard, type RetrievalViolation, type RetrievalViolationSink } from "@jarvis/core";
-import { readCurrentContext } from "../src/read.ts";
+import { ContextReader } from "../src/read.ts";
 import type { PersonContextSnapshot } from "../src/types.ts";
 import { presenceSignalsFromSnapshot, resolveUserPresence, type PresenceSignal } from "../src/user-presence.ts";
 
@@ -158,14 +158,14 @@ describe("lesingen av context har en vakt (skriptet pool som gir fremmede rader 
   });
 
   it("egne rader går gjennom; en annen tenant, person eller et annet rom gir ingenting og rapporteres", async () => {
-    const own = await readCurrentContext(scripted([row()]), "tenant-a", "person-a", "personal");
+    const own = await new ContextReader(scripted([row()])).current("tenant-a", "person-a", "personal");
     expect(own.dimensions.place?.value).toEqual({ label: "Kontoret" });
     for (const foreign of [{ tenant_id: "tenant-b" }, { person_id: "person-b" }, { memory_space_id: "business" }, { tenant_id: undefined }]) {
       const reports: string[] = [];
       const sink: RetrievalViolationSink = { report: (scope, violations: readonly RetrievalViolation[]) => void reports.push(`${scope.entry}:${violations.length}`) };
-      const snapshot = await readCurrentContext(scripted([row(foreign)]), "tenant-a", "person-a", "personal", { guard: new RetrievalGuard({ sink, coalesceMs: 0 }) });
+      const snapshot = await new ContextReader(scripted([row(foreign)]), { guard: new RetrievalGuard({ sink, coalesceMs: 0 }) }).current("tenant-a", "person-a", "personal");
       expect(Object.values(snapshot.dimensions)).toEqual([null, null, null, null]);
-      expect(reports).toEqual(["context:read.readCurrentContext:1"]);
+      expect(reports).toEqual(["context:ContextReader.current:1"]);
     }
   });
 });

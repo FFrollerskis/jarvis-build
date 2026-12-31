@@ -16,7 +16,7 @@ Begrenset: context-signalene (sted, møte, aktivitet) leses, men ingen produksjo
 
 ## Ruter (kun eier; finnes bare med `JARVIS_IDENTITY_PROFILE=on`)
 
-Alle er `POST` med JSON-kropp og det vanlige grantet. Skriving krever step-up (signert enhet, eierkanal).
+Alle er `POST` med JSON-kropp og det vanlige grantet. Skriving krever step-up (signert enhet, eierkanal) og går gjennom organisasjonens skriveport for direkte skrivere (MC9): i en organisasjon uten skrivetilgang gir lagring og tilbakerulling `403 org_write_denied`, lesing virker.
 
 | Rute | Kropp | Svar |
 | --- | --- | --- |

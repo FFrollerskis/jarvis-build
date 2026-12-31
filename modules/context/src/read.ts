@@ -38,53 +38,61 @@ export function mapContextRow(row: Record<string, unknown>): ContextObservationR
   };
 }
 
-export interface ReadCurrentContextOptions {
+export interface ContextReaderOptions {
   maxAgeMs?: Partial<Record<ContextDimension, number>>;
   guard?: RetrievalGuard;
 }
 
-/**
- * Den ferskeste kjente verdien per dimensjon for (tenant, person, space) - ALLTID med eksplisitt `basis`/`stale`, aldri en stille gjetning fremstilt som fakta. En dimensjon uten observasjon gir `null`.
- * Radene valideres mot forespurt tenant, rom og person før retur.
- */
-export async function readCurrentContext(pool: pg.Pool, tenantId: string, personId: string, memorySpace: MemorySpace, options: ReadCurrentContextOptions = {}): Promise<PersonContextSnapshot> {
-  const maxAgeMs = { ...DEFAULT_MAX_AGE_MS, ...options.maxAgeMs };
-  const guard = options.guard ?? RetrievalGuard.forPool(pool);
-  return withMemoryTransaction(pool, tenantId, [memorySpace], async (client) => {
-    const { rows } = await client.query<Record<string, unknown>>(
-      `SELECT * FROM context_observations WHERE tenant_id = $1 AND person_id = $2 AND memory_space_id = $3`,
-      [tenantId, personId, memorySpace]
-    );
-    const byDimension = new Map<ContextDimension, ContextObservationRow>();
-    for (const raw of guard.admit(rows, { entry: "context:read.readCurrentContext", tenantId, spaces: [memorySpace], person: personId })) {
-      const mapped = mapContextRow(raw);
-      byDimension.set(mapped.dimension, mapped);
-    }
-    const now = Date.now();
-    const dimensions = {} as Record<ContextDimension, ContextDimensionSnapshot | null>;
-    for (const dimension of ALL_DIMENSIONS) {
-      const row = byDimension.get(dimension);
-      if (!row) {
-        dimensions[dimension] = null;
-        continue;
+export class ContextReader {
+  private readonly maxAgeMs: Record<ContextDimension, number>;
+  private readonly guard: RetrievalGuard;
+
+  constructor(private readonly pool: pg.Pool, options: ContextReaderOptions = {}) {
+    this.maxAgeMs = { ...DEFAULT_MAX_AGE_MS, ...options.maxAgeMs };
+    this.guard = options.guard ?? RetrievalGuard.forPool(pool);
+  }
+
+  /**
+   * Den ferskeste kjente verdien per dimensjon for (tenant, person, space) - ALLTID med eksplisitt `basis`/`stale`, aldri en stille gjetning fremstilt som fakta. En dimensjon uten observasjon gir `null`.
+   * Radene valideres mot forespurt tenant, rom og person før retur.
+   */
+  async current(tenantId: string, personId: string, memorySpace: MemorySpace): Promise<PersonContextSnapshot> {
+    return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      const { rows } = await client.query<Record<string, unknown>>(
+        `SELECT * FROM context_observations WHERE tenant_id = $1 AND person_id = $2 AND memory_space_id = $3`,
+        [tenantId, personId, memorySpace]
+      );
+      const byDimension = new Map<ContextDimension, ContextObservationRow>();
+      for (const raw of this.guard.admit(rows, { entry: "context:ContextReader.current", tenantId, spaces: [memorySpace], person: personId })) {
+        const mapped = mapContextRow(raw);
+        byDimension.set(mapped.dimension, mapped);
       }
-      const ageMs = now - new Date(row.observed_at).getTime();
-      dimensions[dimension] = {
-        value: row.value,
-        basis: row.basis,
-        source_type: row.source_type,
-        source_instance_id: row.source_instance_id,
-        confidence: row.confidence,
-        observed_at: row.observed_at,
-        stale: ageMs > maxAgeMs[dimension]
+      const now = Date.now();
+      const dimensions = {} as Record<ContextDimension, ContextDimensionSnapshot | null>;
+      for (const dimension of ALL_DIMENSIONS) {
+        const row = byDimension.get(dimension);
+        if (!row) {
+          dimensions[dimension] = null;
+          continue;
+        }
+        const ageMs = now - new Date(row.observed_at).getTime();
+        dimensions[dimension] = {
+          value: row.value,
+          basis: row.basis,
+          source_type: row.source_type,
+          source_instance_id: row.source_instance_id,
+          confidence: row.confidence,
+          observed_at: row.observed_at,
+          stale: ageMs > this.maxAgeMs[dimension]
+        };
+      }
+      return {
+        tenant_id: tenantId,
+        person_id: personId,
+        memory_space_id: memorySpace,
+        generated_at: new Date(now).toISOString(),
+        dimensions
       };
-    }
-    return {
-      tenant_id: tenantId,
-      person_id: personId,
-      memory_space_id: memorySpace,
-      generated_at: new Date(now).toISOString(),
-      dimensions
-    };
-  });
+    });
+  }
 }

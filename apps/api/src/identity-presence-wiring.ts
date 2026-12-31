@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
-import { presenceSignalsFromSnapshot, readCurrentContext, resolveUserPresence } from "@jarvis/context";
+import { ContextReader, presenceSignalsFromSnapshot, resolveUserPresence } from "@jarvis/context";
 import type { IdentityProfileRead, UserPresenceRead } from "@jarvis/executive";
 import type { IdentityProfileApiDeps } from "./identity-profile-routes.ts";
 import { IdentityProfileStore, type IdentityProfileVersion } from "./identity-profile-store.ts";
@@ -54,9 +54,10 @@ export async function buildIdentityPresenceWiring(pool: pg.Pool, env: Readonly<R
     };
   }
   if (presenceOn) {
-    // Kun lesefunksjonen (ingen skrivevei): tilstedeværelsen leses ved hver forespørsel, ingenting lagres.
+    // Kun leseren (ingen skrivevei): tilstedeværelsen leses ved hver forespørsel, ingenting lagres.
+    const context = new ContextReader(pool);
     wiring.selfModel.userPresence = async (identity) => {
-      const snapshot = await readCurrentContext(pool, identity.tenant_id, identity.person_id, identity.memory_space_id);
+      const snapshot = await context.current(identity.tenant_id, identity.person_id, identity.memory_space_id);
       return resolveUserPresence({ identity, signals: presenceSignalsFromSnapshot(snapshot), now: new Date() });
     };
   }

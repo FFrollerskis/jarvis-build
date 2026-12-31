@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.0",
+    "version": "0.1.1",
     "schema_version": "0.1.0",
     "files": [
       "apps/api/src/identity-presence-wiring.ts",
@@ -22,8 +22,8 @@
       "apps/api/src/identity-profile-store.ts",
       "modules/context/src/user-presence.ts"
     ],
-    "fingerprint": "sha256:528f08c2fc62f1054130dd2e4b0a63c7b31b51a2e076942bce9fc76d3648735a",
-    "changed_at": "2026-12-31T18:25:12.707Z"
+    "fingerprint": "sha256:003638829a627b45d82bb5885f80a576d52cce4942c01a6e8a53d4b729e9c6fa",
+    "changed_at": "2026-12-31T20:00:31.945Z"
   },
   "code_paths": [
     "apps/api/src/identity-presence-wiring.ts",
@@ -94,6 +94,7 @@
   ],
   "notes": [
     "Profilen er data uten autoritet: ingen policy, tillatelse, ruting, verktøyvalg, jobb eller systemprompt leser den; kun eierrutene skriver den (append-only).",
-    "Tilstedeværelsen lagres ikke; et utledet signal forblir utledet, og konflikt eller foreldet signal gir ukjent."
+    "Tilstedeværelsen lagres ikke; et utledet signal forblir utledet, og konflikt eller foreldet signal gir ukjent.",
+    "0.1.1: lagring og tilbakerulling går gjennom organisasjonens skriveport for direkte skrivere (kilde identity_profile); lesing er uendret."
   ]
 }
