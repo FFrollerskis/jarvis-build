@@ -19,6 +19,8 @@ Migrasjon: ingen. Tabeller: ingen. HTTP-ruter: ingen. Nye avhengigheter: ingen. 
 | Dependabot | `DEFERRED` (eierens valg; bare til oppdagelse) | - | - |
 | Periodisk gjennomgang av råd for pakker som ALLEREDE er i lockfilen | `DEFERRED` (porten sjekker bare nye versjoner) | - | - |
 
+**Kobling:** portene `install-scripts`, `supply-risk` og `sbom` står i `config/ci/gates.json` og er kjørt gjennom selve portkjøreren mot et syntetisk repo (`ops/ci/test/supply-gates.test.mjs`): grønt rent repo, rødt ved hvert brudd. `supply-risk` er der prøvd uten registeroppslag (ingen nettverk i tester).
+
 ## 2. Kommandoer
 
 Alle kjøres fra repo-roten med Node 22, uten installasjon av noe nytt:
