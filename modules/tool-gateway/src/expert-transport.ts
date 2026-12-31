@@ -118,7 +118,17 @@ export class ExpertPackTransport implements ToolTransport {
       return { data: { ok: false, refused: code, message: EXPERT_REFUSAL_MESSAGES[code] as string, ...note } as JsonValue };
     }
     const disclaimer = outcome.high_risk === undefined ? {} : { disclaimer: EXPERT_HIGH_RISK_DISCLAIMER };
-    return { data: { ...outcome, notice: EXPERT_UNTRUSTED_NOTICE, ...disclaimer, ...note } as unknown as JsonValue };
+    // Rekkefølgen er en del av kontrakten: merknader, forbehold, høyrisiko og ferskhet FØR innholdet. En lokal modell får bare de første tegnene av resultatet, og da er det slutten av innholdet som eventuelt faller, aldri forbeholdet.
+    const { ok, high_risk, freshness, units, results, ...rest } = outcome as unknown as Record<string, JsonValue>;
+    const data = {
+      ok, notice: EXPERT_UNTRUSTED_NOTICE, ...disclaimer, ...note,
+      ...(high_risk === undefined ? {} : { high_risk }),
+      ...(freshness === undefined ? {} : { freshness }),
+      ...rest,
+      ...(units === undefined ? {} : { units }),
+      ...(results === undefined ? {} : { results })
+    };
+    return { data: data as JsonValue };
   }
 }
 

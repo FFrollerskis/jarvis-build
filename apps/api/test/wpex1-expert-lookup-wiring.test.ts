@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import { LOOKUP_SECTIONS, RISK_CLASSES } from "@jarvis/expert-registry";
-import type { ToolResultMessage } from "@jarvis/provider-adapters";
-import { EXPERT_RISK_CLASSES, EXPERT_SECTIONS, ExpertPackTransport, type ExpertCaller } from "@jarvis/tool-gateway";
+import { renderToolResultTextForLocal, type ToolResultMessage } from "@jarvis/provider-adapters";
+import { EXPERT_HIGH_RISK_DISCLAIMER, EXPERT_RISK_CLASSES, EXPERT_SECTIONS, EXPERT_UNTRUSTED_NOTICE, ExpertPackTransport, type ExpertCaller } from "@jarvis/tool-gateway";
 import { screenToolResultForCloud } from "../src/cloud-tool-screen.ts";
 import { expertLookupPort, expertLookupTools, parseExpertLookupFlag } from "../src/expert-lookup-wiring.ts";
 import { T_A, P_A, registerOk, startHarness, type Harness } from "../../../modules/expert-registry/test/support/harness.ts";
-import { publishViaGate, type VersionRef } from "../../../modules/expert-registry/test/support/seed.ts";
+import { asApp, insertFreshness, publishViaGate, type VersionRef } from "../../../modules/expert-registry/test/support/seed.ts";
 import { companyScope, draftPack, type Raw } from "../../../modules/expert-registry/test/support/fixtures.ts";
 
 /**
@@ -184,6 +184,46 @@ describe("skyskjermen mot registerets ekte utdata", () => {
     const out = await toolResult("read_pack", { expert_id: "finnes-ikke", section: "claims" });
     expect(out.output).toMatchObject({ ok: false, refused: "not_available" });
     expect(screenToolResultForCloud(out).result).toBe(out);
+  });
+});
+
+describe("den lokale modellen ser hele siden", () => {
+  const LONG_ID = `long-${"x".repeat(75)}`;
+  /** Lange enheter (de fleste i samme størrelse, den siste så stor skjemaet tillater) og lange metadata: det verste normaltilfellet. */
+  const statement = (i: number): string => `LONGRULE-${i} ${"the price review procedure records the reasoning behind every discount level used by the sales team. ".repeat(i === 11 ? 19 : 6)}`;
+
+  it("en full side med høy risiko og lange metadata når den lokale modellen uavkortet, med forbeholdet først, og sidene dekker alle enhetene", async () => {
+    const draft = draftPack({ expert_id: LONG_ID, domain: `long_${"y".repeat(70)}`, title: "Pricing review ".repeat(10).trim(), risk_class: "high", jurisdictions: ["NO"] });
+    const template = (draft["claims"] as Raw[])[0]!;
+    draft["claims"] = Array.from({ length: 12 }, (_, i) => ({ ...template, claim_id: `c-9${String(i).padStart(2, "0")}`, statement: statement(i) }));
+    draft["procedures"] = [];
+    draft["changelog"] = [{ change_id: "ch-001", at: "2026-11-01", change_type: "created", reason_code: "initial", affected_ids: ["c-900"], from_version_id: null }];
+    const long = await publish(draft);
+    await asApp(h.db, T_A, (c) => insertFreshness(c, long, "verified"));
+
+    const identity = { person_id: P_A, tenant_id: T_A, memory_space_id: "business", session_id: "ses-long", device_id: "dev-1", channel: "web", auth_strength: "strong" } as unknown as IdentityContext;
+    const transport = new ExpertPackTransport(expertLookupPort(h.db.appPool));
+    const seen: string[] = [];
+    let offset: number | null = 0;
+    let pages = 0;
+    while (offset !== null && pages < 20) {
+      const { data } = await transport.invoke("read_pack", { expert_id: LONG_ID, section: "claims", jurisdictions: ["NO"], offset, limit: 20 }, "c", { identity });
+      const page = data as unknown as { ok: boolean; units: Array<{ ref: string }>; next_offset: number | null; removed_units?: number };
+      expect(page.ok, JSON.stringify(page).slice(0, 400)).toBe(true);
+      const message = renderToolResultTextForLocal({ tool_call_id: "c", tool_name: "expert__read_pack", execution_id: "x".repeat(120), success: true, at: new Date().toISOString(), trust: "untrusted", source: "expert.read_pack", bounds: { truncated: false, max_chars: 20_000 }, output: data! });
+      expect(message).not.toContain("[avkortet]");
+      for (const text of [EXPERT_HIGH_RISK_DISCLAIMER, EXPERT_UNTRUSTED_NOTICE, "\"high_risk\"", "\"freshness\""]) {
+        expect(message, text).toContain(text);
+        expect(message.indexOf(text), text).toBeLessThan(message.indexOf("\"units\""));
+      }
+      for (const unit of page.units) expect(message).toContain(`"ref":"${unit.ref}"`);
+      expect(page.removed_units).toBeUndefined();
+      seen.push(...page.units.map((u) => u.ref));
+      offset = page.next_offset;
+      pages += 1;
+    }
+    expect(seen).toEqual(Array.from({ length: 12 }, (_, i) => `c-9${String(i).padStart(2, "0")}`));
+    expect(pages).toBeGreaterThan(1);
   });
 });
 

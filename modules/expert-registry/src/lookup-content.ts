@@ -10,11 +10,14 @@ import { analyzeProvenance, filterPackByRights, itemKeyString, neutralizeText, t
 export const LOOKUP_SECTIONS = Object.freeze(["claims", "procedures", "checklists", "decision_trees", "examples", "known_unknowns", "sources"] as const);
 export type LookupSection = (typeof LOOKUP_SECTIONS)[number];
 
-/** Øvre tegnbudsjett for enhetene i ett svar (verktøyets svargrense er 20 000 tegn; resten av svaret og kvitteringene har god plass). */
-export const MAX_PAGE_CHARS = 11_000;
+/**
+ * Øvre tegnbudsjett for enhetene i ett svar. Den strammeste grensen er ikke verktøyets 20 000 tegn, men den lokale modellen, som får høyst 6000 tegn av hele resultatet (`renderToolResultTextForLocal`): sidene må være så små at
+ * merknader, forbehold, ferskhet, pakkeopplysninger OG alle enhetene på siden kommer fram. Resten av en seksjon hentes med `next_offset`.
+ */
+export const MAX_PAGE_CHARS = 3_500;
 export const MAX_PAGE_UNITS = 20;
 /** En enkelt enhet som er større enn dette kan ikke vises (en kuttet betingelse eller regel ville villede): gruppen utelates. */
-export const MAX_UNIT_CHARS = 8_000;
+export const MAX_UNIT_CHARS = 3_500;
 const MAX_UNIT_REFS = 40;
 
 export type LookupUnitType = "claim" | "procedure" | "precondition" | "step" | "checklist" | "check_item" | "decision_tree" | "node" | "example" | "known_unknown" | "source";
