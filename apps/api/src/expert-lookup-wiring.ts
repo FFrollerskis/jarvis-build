@@ -66,7 +66,7 @@ async function recordUse(pool: pg.Pool, clock: RegistryClock, use: LookupUse): P
         tool_id: "expert",
         action: "read_pack",
         capability_class: "A",
-        payload: { expert_id: use.expert_id, version_id: use.version_id, section: use.section, units: use.units, risk_class: use.risk_class, usage_event_id: event_id, audit_ref },
+        payload: { expert_id: use.expert_id, version_id: use.version_id, section: use.section, units: use.units, risk_class: use.risk_class, memory_space: use.memory_space, usage_event_id: event_id, audit_ref },
         ...(task_id === null ? {} : { task_id })
       }
     )

@@ -31,6 +31,8 @@ export interface LookupCaller {
 export interface LookupUse {
   readonly tenant_id: string;
   readonly person_id: string;
+  /** Rommet lesingen skjedde i (fra den signerte grant-en). Bruksraden selv bærer pakkens rom. */
+  readonly memory_space: string;
   readonly task_id: string | null;
   readonly session_id: string | null;
   readonly expert_id: string;
@@ -311,6 +313,7 @@ export async function readExpertPack(deps: LookupDeps, caller: LookupCaller, que
     recorded = await deps.recordUse({
       tenant_id: caller.tenant_id,
       person_id: caller.person_id,
+      memory_space: caller.memory_space,
       task_id: caller.task_id,
       session_id: caller.session_id,
       expert_id: entry.expert_id,
@@ -324,6 +327,14 @@ export async function readExpertPack(deps: LookupDeps, caller: LookupCaller, que
     recorded = false;
   }
   if (recorded !== true) return refuse("usage_not_recorded");
+  // Versjonen kan ha blitt tilbakekalt etter at den ble lastet: tilstanden leses på nytt rett før levering (bruksraden blir stående).
+  let current: LoadedVersion;
+  try {
+    current = await loadVersion(deps, caller.tenant_id, entry.version_id);
+  } catch {
+    return refuse("integrity");
+  }
+  if (current.state !== "published") return refuse(current.state === "recalled" ? "recalled" : "not_available");
   const { freshness } = selection;
   const confidence = freshness.policy.confidence_multiplier;
   return {

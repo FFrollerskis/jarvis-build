@@ -17,7 +17,7 @@ let ref: VersionRef;
 
 const caller = (over: Partial<ExpertCaller> = {}): ExpertCaller => ({ tenant_id: T_A, person_id: P_A, memory_space: "business", protected_channel: true, task_id: "task-1", session_id: "ses-1", ...over });
 const rows = async (sql: string): Promise<Array<Record<string, unknown>>> => (await h.db.adminPool.query(sql)).rows as Array<Record<string, unknown>>;
-const usage = () => rows("SELECT expert_id, version_id, kind, binding, risk_class, source, task_id, session_id, audit_ref, event_id FROM expert_usage_events ORDER BY occurred_at");
+const usage = () => rows("SELECT expert_id, version_id, kind, binding, risk_class, company_ref, source, task_id, session_id, audit_ref, event_id FROM expert_usage_events ORDER BY occurred_at");
 const lookupAudit = () => rows("SELECT tool_id, action, decision, capability_class, payload, task_id, session_id, person_id, tenant_id FROM audit_events WHERE type = 'expertise.lookup'");
 const read = () => expertLookupPort(h.db.appPool).read(caller(), { expert_id: "pricing", section: "claims" });
 
@@ -96,11 +96,11 @@ describe("bruken", () => {
     expect(r.ok).toBe(true);
     const used = (await usage()).slice(before);
     expect(used).toHaveLength(1);
-    expect(used[0]).toMatchObject({ expert_id: "pricing", version_id: ref.version_id, kind: "output", binding: false, risk_class: "low", source: "expert.lookup", task_id: "task-1", session_id: "ses-1" });
+    expect(used[0]).toMatchObject({ expert_id: "pricing", version_id: ref.version_id, kind: "output", binding: false, risk_class: "low", company_ref: `company:${T_A}`, source: "expert.lookup", task_id: "task-1", session_id: "ses-1" });
     const audit = await lookupAudit();
     expect(audit).toHaveLength(1);
     expect(audit[0]).toMatchObject({ tool_id: "expert", action: "read_pack", decision: "allow", capability_class: "A", tenant_id: T_A, person_id: P_A, task_id: "task-1", session_id: "ses-1" });
-    expect(audit[0]!["payload"]).toMatchObject({ expert_id: "pricing", version_id: ref.version_id, section: "claims", units: 3, usage_event_id: used[0]!["event_id"], audit_ref: used[0]!["audit_ref"] });
+    expect(audit[0]!["payload"]).toMatchObject({ expert_id: "pricing", version_id: ref.version_id, section: "claims", units: 3, risk_class: "low", memory_space: "business", usage_event_id: used[0]!["event_id"], audit_ref: used[0]!["audit_ref"] });
     // revisjonen bærer referanser og tall, aldri pakketeksten
     expect(JSON.stringify(audit[0])).not.toContain("list price");
   });
@@ -224,6 +224,8 @@ describe("den lokale modellen ser hele siden", () => {
     }
     expect(seen).toEqual(Array.from({ length: 12 }, (_, i) => `c-9${String(i).padStart(2, "0")}`));
     expect(pages).toBeGreaterThan(1);
+    // bruksraden bærer den effektive risikoen (pakkens), ikke den spørsmålet oppga
+    expect((await usage()).filter((u) => u["expert_id"] === LONG_ID).map((u) => u["risk_class"])).toEqual(Array.from({ length: pages }, () => "high"));
   });
 });
 

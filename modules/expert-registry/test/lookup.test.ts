@@ -103,7 +103,7 @@ describe("lese innhold", () => {
     expect(r.units.map((u) => u.ref)).toEqual(["c-001", "c-002", "c-003"]);
     expect(r.high_risk).toBeUndefined();
     expect(r.removed_units).toBeUndefined();
-    expect(rec.uses).toEqual([{ tenant_id: T_A, person_id: P_A, task_id: null, session_id: null, expert_id: "pricing", version_id: refs.get("pricing")!.version_id, section: "claims", units: 3, risk_class: "low", company_ref: `company:${T_A}` }]);
+    expect(rec.uses).toEqual([{ tenant_id: T_A, person_id: P_A, memory_space: "business", task_id: null, session_id: null, expert_id: "pricing", version_id: refs.get("pricing")!.version_id, section: "claims", units: 3, risk_class: "low", company_ref: `company:${T_A}` }]);
   });
 
   it("brukslogg som ikke kan skrives (false eller unntak) gir INGEN innhold", async () => {
@@ -340,6 +340,12 @@ describe("søk", () => {
     expect(one.ok && "more_results" in one).toBe(false);
   });
 
+  it("bruken merkes med rommet lesingen skjedde i", async () => {
+    const rec = recorder();
+    expect(await readExpertPack(rec.deps, caller({ memory_space: "personal" }), { expert_id: "pricing", section: "claims" })).toMatchObject({ ok: true });
+    expect(rec.uses).toMatchObject([{ memory_space: "personal" }]);
+  });
+
   it("jurisdiksjoner som dekkes av en pakke utenfor lista meldes ikke som udekket", async () => {
     await publish("tax-se", pack("tax-se", { risk_class: "high", jurisdictions: ["SE"] }), { verified: true });
     const asked = { domains: ["tax_no", "tax_se"], risk_class: "high" as const };
@@ -349,5 +355,62 @@ describe("søk", () => {
     const all = await search({ ...asked, jurisdictions: ["SE", "NO", "DK"], limit: 5 });
     expect(all).toMatchObject({ ok: true, uncovered_jurisdictions: ["DK"] });
     expect(all.ok && "more_results" in all).toBe(false);
+  });
+});
+
+// Egne pakker publiseres inne i testene her (nederst), så søkene over ikke påvirkes av dem.
+describe("vakter rundt lesingen", () => {
+  it("en selskapspakke hvis kilder bare kan deles i selskapet kan leses og søkes i business-rommet, aldri i personal", async () => {
+    const draft = draftPack({ expert_id: "co-internal", domain: "co_internal", scope: companyScope(T_A) });
+    draft["sources"] = [publicSource("src-int", { kind: "company_internal", evidence_class: "internal_company", origin_ref: `company:${T_A}`, rights: rights({ redistribution: "company", export: "denied" }) })];
+    draft["claims"] = [claim("c-001", { evidence_refs: ["src-int"], taint: { evidence_class: "internal_company", origin_ref: `company:${T_A}` }, evidence_scope: "company" })];
+    draft["procedures"] = [];
+    draft["changelog"] = [{ change_id: "ch-001", at: "2026-11-01", change_type: "created", reason_code: "initial", affected_ids: ["c-001"], from_version_id: null }];
+    await publish("co-internal", draft);
+    const business = await read("co-internal");
+    expect(business).toMatchObject({ ok: true, expert: { protected: true, scope: "company" } });
+    if (business.ok) expect(business.units.map((u) => [u.ref, u.protected])).toEqual([["c-001", true]]);
+    expect(foundIds(await search({ domains: ["co_internal"] }))).toEqual(["co-internal"]);
+    expect(await read("co-internal", {}, { memory_space: "personal" })).toEqual({ ok: false, refused: "not_available" });
+  });
+
+  it("høyrisikosvaret bærer den ELDSTE datoen blant claimene, og bruksraden den effektive risikoen", async () => {
+    const draft = draftPack({ expert_id: "tax-dated", domain: "tax_dated", risk_class: "high", jurisdictions: ["NO"] });
+    (draft["claims"] as Raw[])[1] = claim("c-002", { statement: "A tier needs a clear buyer segment (v1).", evidence_refs: ["src-std"], as_of: "2026-09-15" });
+    await publish("tax-dated", draft, { verified: true });
+    const rec = recorder();
+    const r = await readExpertPack(rec.deps, caller(), { expert_id: "tax-dated", section: "claims", jurisdictions: ["NO"] });
+    expect(r).toMatchObject({ ok: true, high_risk: { as_of: "2026-09-15" } });
+    expect(rec.uses).toMatchObject([{ risk_class: "high" }]);
+  });
+
+  it("utelatte enheter meldes (`removed_units`)", async () => {
+    const branches = Array.from({ length: 20 }, (_, i) => ({ when: { fact: "tiers", op: "in", value: Array.from({ length: 10 }, (_, j) => `option ${i}-${j} ${"x".repeat(40)}`) }, next_node_id: "n-2" }));
+    const draft = draftPack({ expert_id: "big-tree", domain: "big_tree" });
+    draft["decision_trees"] = [{ tree_id: "t-1", title: "Tree", root_node_id: "n-1", jurisdictions: ["GLOBAL"], as_of: "2026-11-01", nodes: [{ node_id: "n-1", kind: "question", text: "How many tiers?", branches, escalation: "none" }, { node_id: "n-2", kind: "outcome", text: "One tier.", branches: [], escalation: "none" }], claim_refs: ["c-001"], evidence_refs: [], taint: { evidence_class: "public_shareable", origin_ref: null }, evidence_scope: "global" }];
+    await publish("big-tree", draft);
+    expect(await read("big-tree", { section: "decision_trees" })).toMatchObject({ ok: true, units: [], total_units: 3, removed_units: 3 });
+  });
+
+  it("en tilbakekalling mellom lasting og levering stopper leveringen", async () => {
+    const ref = await publish("race-late", pack("race-late-pack"));
+    const rec = recorder({
+      recordUse: async () => {
+        const recallId = await asApp(h.db, T_A, (c) => insertRecall(c, ref));
+        await asApp(h.db, T_A, (c) => insertRecalled(c, ref, recallId));
+        return true;
+      }
+    });
+    expect(await readExpertPack(rec.deps, caller(), { expert_id: "race-late-pack", section: "claims" })).toEqual({ ok: false, refused: "recalled" });
+  });
+
+  it("kan tilstanden ikke leses på nytt etter registreringen, leveres ingenting", async () => {
+    let registered = false;
+    let afterwards = 0;
+    // databasen faller bort etter at bruken er registrert: den nye lesingen av tilstanden kan ikke gjennomføres
+    const failing = { connect: async () => { if (registered) { afterwards += 1; throw new Error("db down"); } return h.db.appPool.connect(); } } as unknown as LookupDeps["pool"];
+    const rec = recorder({ pool: failing, recordUse: async () => { registered = true; return true; } });
+    expect(await readExpertPack(rec.deps, caller(), { expert_id: "pricing", section: "claims" })).toEqual({ ok: false, refused: "integrity" });
+    expect(afterwards).toBeGreaterThan(0);
   });
 });
