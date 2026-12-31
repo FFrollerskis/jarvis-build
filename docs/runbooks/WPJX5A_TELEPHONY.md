@@ -9,7 +9,7 @@
 | Pakke | `modules/telephony` (`@jarvis/telephony`): samtaletilstand, hendelseslogg, inngang, utgående kø, eierhandlinger, verktøy, sveip, leverandørport | `WIRED` |
 | Migrasjon | `modules/core/src/db/migrations/223_telephony_call_sessions.sql`: `telephony_numbers`, `telephony_call_sessions`, `telephony_call_session_events` (RLS med tenant- og romgrense, lukket tilstandsmaskin i database-CHECK og utløser, append-only historikk, sletting kun i oppbevarings- eller sletteforløp) | `WIRED` |
 | Inngang | `POST /webhooks/telephony/events`: signaturverifisert (HMAC-SHA256 over tidsstempel og råinnhold, 300 s toleranse, `x-telephony-timestamp` og `x-telephony-signature`), idempotent per hendelses-id | `WIRED` (kun med valgt leverandør) |
-| Eierflate | `POST /telephony/action` (grant, kun eier, step-up for alt unntatt lesing og avbrytelse) og verktøyene `telephony.*` i ToolGateway (kun eier, aldri en modellflate) | `WIRED` |
+| Eierflate | `POST /telephony/action` (grant, kun eier, step-up for alt unntatt lesing) og verktøyene `telephony.*` i ToolGateway (kun eier, aldri en modellflate) | `WIRED` |
 | Utgående kø | innleggelse og utsendelse (to faser: `queued`, så `dialing` committes FØR leverandøren kalles); utsendelse er eierens eksplisitte `place_call` (klasse D) | `WIRED` (kun når `comms`-ringing er på) |
 | Sveip | `telephony-sweep`: utløper kø og tilbakeringinger, avgjør avbrutte utsendelser fra journalen, sletter etter oppbevaringsfrist; ringer aldri | `WIRED` |
 | Leverandørport | `TelephonyAdapter` + `FakeTelephonyAdapter` | `FAKE_PROVIDER` |
@@ -59,7 +59,7 @@ Flagg (alle gjelder api-prosessen): `JARVIS_TELEPHONY` (kun eksakt `on` slår p�
 
 Sett `JARVIS_TELEPHONY=off` (eller fjern linjen) og gjenoppta api: ingen rute, ingen verktøy, ingen sveip, ingen skriving. Tabellene blir liggende (additiv migrasjon); innholdet slettes av sveipet mens flagget er på, og av den vanlige sletteflyten (`/owner/memory-data`) uansett flagg.
 
-Med flagget av går verken utløp eller oppbevaringsrydding: køede anrop og ventende tilbakeringinger beholder da fulle numre. Skal de bort straks, avbryt dem (`cancel_call`) FØR flagget slås av (avsluttede sesjoner har aldri fullt nummer eller manus).
+Med flagget av går verken utløp eller oppbevaringsrydding: køede anrop og ventende tilbakeringinger beholder da fulle numre. Skal de bort straks, avbryt dem (`cancel_call`, med step-up) FØR flagget slås av (avsluttede sesjoner har aldri fullt nummer eller manus).
 
 ## 8. Tester
 

@@ -226,6 +226,30 @@ describe("eierens utgående flyt gjennom ruten, gatewayen og policyen", () => {
     }
     expect((await act("cancel_call", { call_id: queued.callId })).status).toBe(200);
   });
+
+  it("avbryte en ventende nød-tilbakeringing krever step-up (rute og gateway): passiv eller aktiv grant endrer ingenting", async () => {
+    const remote = nextRecipient();
+    const call = "pc-stepup-cancel";
+    await webhook(incoming(call, remote));
+    await webhook({ type: "speech", event_id: eventId(), provider_call_id: call, service_number: NUMBER, utterance: "Det brenner, hjelp meg" });
+    await webhook({ type: "transfer_result", event_id: eventId(), provider_call_id: call, service_number: NUMBER, result: "failed" });
+    const row = async (): Promise<Record<string, unknown>> => (await db.adminPool.query("SELECT * FROM telephony_call_sessions WHERE provider_call_id = $1", [call])).rows[0] as Record<string, unknown>;
+    const before = await row();
+    expect(before).toMatchObject({ state: "callback_pending", emergency: true, remote_e164: remote });
+    const callId = String(before["call_id"]);
+    for (const token of ["owner-passive", "owner-active", "owner-voice"]) {
+      const r = await act("cancel_call", { call_id: callId }, token);
+      expect({ status: r.status, error: r.body["error"] }, token).toEqual({ status: 403, error: "step_up_required" });
+    }
+    // Uavhengig av ruten: gatewayen selv nekter en passiv identitet.
+    const direct = await gateway.execute({
+      identity: { person_id: OWNER, tenant_id: TENANT, memory_space_id: "personal", session_id: "s-direct", device_id: "d-direct", channel: "web", auth_strength: "passive" },
+      tool_id: "telephony", action: "cancel_call", parameters: { call_id: callId }
+    });
+    expect(direct).toMatchObject({ ok: false, reason: expect.stringContaining("step_up_required") });
+    expect(await row()).toEqual(before);
+    expect((await act("cancel_call", { call_id: callId })).status).toBe(200);
+  });
 });
 
 describe("innkommende gjennom den signerte webhook-ruten", () => {

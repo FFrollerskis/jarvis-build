@@ -2471,7 +2471,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     return;
   }
 
-  // WP-JX5a: eierens telefoniflate (som `/comms/action`): gyldig handling -> grant -> KUN suveren eier -> step-up (unntatt lesing og avbrytelse) -> gateway. Finnes ikke uten `deps.telephony` (404). Ingen egen ringevei.
+  // WP-JX5a: eierens telefoniflate (som `/comms/action`): gyldig handling -> grant -> KUN suveren eier -> step-up (unntatt lesing) -> gateway. Finnes ikke uten `deps.telephony` (404). Ingen egen ringevei.
   if (deps.telephony !== undefined && req.method === "POST" && url.pathname === "/telephony/action") {
     const parsedBody = grantBodyOrReject(res, await readBodyOrUndefined(req), TELEPHONY_ACTION_BODY_KEYS);
     if (!parsedBody) return;

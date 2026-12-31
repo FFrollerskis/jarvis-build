@@ -5,7 +5,7 @@ import { TELEPHONY_KNOWN_ACTIONS, TELEPHONY_STEP_UP_EXEMPT, executeTelephonyOwne
 
 /**
  * WP-JX5a: eierflaten er fail-closed: uten eierport eller med feil identitet/rom når ingenting gatewayen; ringing og innleggelse krever idempotensnøkkel; køens `request_id` er eierens skopede nøkkel; step-up kan
- * bare hoppes over for lesing og avbrytelse.
+ * bare hoppes over for lesing (å avbryte fjerner innringerens nummer, så også det krever step-up).
  */
 const identity = (space = "business", person = "owner"): IdentityContext => ({ tenant_id: "t-1", memory_space_id: space, person_id: person, session_id: "s-1", auth_level: "strong", channel: "test" } as unknown as IdentityContext);
 
@@ -67,9 +67,9 @@ describe("eierens telefonihandlinger", () => {
     expect(call.idempotency_key).not.toBe(call.parameters["request_id"]);
   });
 
-  it("step-up kan bare hoppes over for lesing og avbrytelse", () => {
-    expect([...TELEPHONY_STEP_UP_EXEMPT].sort()).toEqual(["cancel_call", "check_queued_call", "get_call", "list_calls", "list_numbers"]);
-    for (const action of ["place_call", "enqueue_call", "configure_number", "revoke_number", "close_call", "correct_caller_match"]) {
+  it("step-up kan bare hoppes over for lesing", () => {
+    expect([...TELEPHONY_STEP_UP_EXEMPT].sort()).toEqual(["check_queued_call", "get_call", "list_calls", "list_numbers"]);
+    for (const action of ["place_call", "enqueue_call", "configure_number", "revoke_number", "cancel_call", "close_call", "correct_caller_match"]) {
       expect(TELEPHONY_STEP_UP_EXEMPT.has(action), action).toBe(false);
       expect(TELEPHONY_KNOWN_ACTIONS).toContain(action);
     }

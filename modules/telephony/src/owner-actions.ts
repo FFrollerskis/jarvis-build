@@ -11,8 +11,8 @@ export const TELEPHONY_READ_ACTIONS: readonly string[] = ["list_numbers", "list_
 export const TELEPHONY_ADMIN_ACTIONS: readonly string[] = ["configure_number", "revoke_number"];
 export const TELEPHONY_CALL_ACTIONS: readonly string[] = ["enqueue_call", "place_call", "cancel_call", "close_call", "correct_caller_match"];
 export const TELEPHONY_KNOWN_ACTIONS: readonly string[] = [...TELEPHONY_READ_ACTIONS, ...TELEPHONY_ADMIN_ACTIONS, ...TELEPHONY_CALL_ACTIONS];
-/** Uten step-up: lesing og avbrytelse (avbrytelse reduserer risiko). */
-export const TELEPHONY_STEP_UP_EXEMPT: ReadonlySet<string> = new Set([...TELEPHONY_READ_ACTIONS, "cancel_call"]);
+/** Uten step-up: KUN lesing. Avbrytelse krever step-up: en avbrutt tilbakeringing mister innringerens nummer (også etter en nødsamtale) og kan ikke angres, så en stjålet passiv økt skal ikke kunne gjøre det. */
+export const TELEPHONY_STEP_UP_EXEMPT: ReadonlySet<string> = new Set(TELEPHONY_READ_ACTIONS);
 const KEY_REQUIRED: ReadonlySet<string> = new Set(["enqueue_call", "place_call"]);
 const KEY_MAX = 160;
 const KEY = new RegExp(`^[A-Za-z0-9._:-]{8,${KEY_MAX}}$`);

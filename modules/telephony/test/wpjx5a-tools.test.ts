@@ -27,6 +27,10 @@ describe("telefoniverktøyene", () => {
     expect(decideIdempotency(byAction.get("enqueue_call")!).mode).toBe("required");
   });
 
+  it("cancel_call: step-up også i gatewayen (en avbrutt tilbakeringing mister innringerens nummer)", () => {
+    expect(byAction.get("cancel_call")).toMatchObject({ capability_class: "B", step_up_required: true });
+  });
+
   it("place_call: step-up, ikke-idempotent hos leverandøren, preflight mot den ferske tørrkjøringen og credential per anrop", () => {
     const place = byAction.get("place_call")!;
     expect(place).toMatchObject({ capability_class: "D", step_up_required: true, idempotent_external: false, reversible: false, preflight_action: "check_queued_call", class_d_profile: "outbound_message" });
