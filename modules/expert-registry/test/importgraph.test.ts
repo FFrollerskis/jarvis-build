@@ -164,7 +164,7 @@ describe("pakkens inngangspunkter", () => {
     const known = [
       "EXPERTISE_FLAG_NAME", "EXPERT_VERIFY_FLAG_NAME", "FRESHNESS_OUTCOMES", "GENESIS_HASH", "PACK_SCOPES", "PgScopeResolver", "RECALL_REASONS", "REGISTRY_ERROR_CODES", "RISK_CLASSES", "RegistryError", "TRANSITION_CHAIN_DOMAIN",
       "LOOKUP_SECTIONS", "buildCatalog", "companyRefOf", "exportVersion", "firstBrokenSeq", "freshnessSnapshotOf", "isPackScope", "isRegistryError", "listExperts", "onlyTenant", "parseExpertVerifyFlag", "parseExpertiseFlag",
-      "previewRoute", "readExpertPack", "registryStatus", "searchExpertPacks", "showVersion", "stateOf", "systemClock", "tenantKnown", "transitionEntryHash", "verifyRegistry"
+      "previewRoute", "readExpertPack", "registryStatus", "searchExpertPacks", "showVersion", "stateOf", "systemClock", "tenantKnown", "transitionEntryHash", "verificationAtUse", "verifyRegistry"
     ];
     expect(Object.keys(barrel).sort()).toEqual([...known].sort());
   });
@@ -206,7 +206,7 @@ describe("pakkens inngangspunkter", () => {
     expect(importers("./store.ts")).toEqual(["evals.ts", "lifecycle.ts", "publish.ts", "reader.ts", "service.ts", "validate.ts", "write-common.ts"]);
     expect(importers("./write-common.ts")).toEqual(["evals.ts", "lifecycle.ts", "publish.ts"]);
     expect(importers("./writer.ts")).toEqual([]);
-    expect(importers("./verify-gate.ts")).toEqual(["lifecycle.ts", "publish.ts", "reader.ts", "service.ts"]);
+    expect(importers("./verify-gate.ts")).toEqual(["lifecycle.ts", "lookup.ts", "publish.ts", "reader.ts", "service.ts"]);
     const validate = importsOf(readFileSync(join(PKG, "src", "validate.ts"), "utf8"), "validate.ts").filter((r) => r.specifier === "./store.ts");
     expect(validate).toHaveLength(1);
     expect(validate[0]!.typeOnly).toBe(true);

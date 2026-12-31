@@ -7,7 +7,7 @@ import { screenToolResultForCloud } from "../src/cloud-tool-screen.ts";
 import { expertLookupPort, expertLookupTools, parseExpertLookupFlag } from "../src/expert-lookup-wiring.ts";
 import { T_A, P_A, registerOk, startHarness, type Harness } from "../../../modules/expert-registry/test/support/harness.ts";
 import { asApp, insertFreshness, publishViaGate, type VersionRef } from "../../../modules/expert-registry/test/support/seed.ts";
-import { claim, companyScope, draftPack, type Raw } from "../../../modules/expert-registry/test/support/fixtures.ts";
+import { claim, companyScope, draftPack, supportedDraft, type Raw } from "../../../modules/expert-registry/test/support/fixtures.ts";
 
 /**
  * WP-EX1: koblingen (flagg, port, bruksregistrering) mot ekte Postgres. Registerets regler har egne tester i `modules/expert-registry`; flyten gjennom main.ts står i `wpex1-expert-lookup-flow.test.ts`.
@@ -380,5 +380,71 @@ describe("hele veien fra verktøydefinisjonen", () => {
     const foreign = (await readDef.transport.invoke("read_pack", { expert_id: "pricing", section: "claims" }, "c", { identity: identity({ tenant_id: "tenant-b", person_id: "person-b" }) })).data;
     expect(foreign).toMatchObject({ ok: false, refused: "not_available" });
     expect(JSON.stringify(foreign)).not.toContain("list price");
+  });
+});
+
+// Egne pakker publiseres inne i testene her (nederst), så testene over ikke påvirkes av dem.
+describe("JARVIS_EXPERT_VERIFY i api: verifikasjonen ved bruk", () => {
+  const identity = { person_id: P_A, tenant_id: T_A, memory_space_id: "business", session_id: "ses-v", device_id: "dev-1", channel: "web", auth_strength: "strong" } as unknown as IdentityContext;
+  const LOOKUP = { JARVIS_EXPERT_LOOKUP: "on" };
+  const VERIFY = { JARVIS_EXPERT_LOOKUP: "on", JARVIS_EXPERT_VERIFY: "on" };
+  type Env = Readonly<Record<string, string>>;
+  const call = async (env: Env, action: "read_pack" | "search_packs", parameters: Record<string, string | string[]>): Promise<Record<string, unknown>> => {
+    const def = expertLookupTools(env, h.db.appPool, GUARDED).find((d) => d.action === action)!;
+    return (await def.transport.invoke(action, parameters, "c", { identity })).data as Record<string, unknown>;
+  };
+  const readClaims = (env: Env, expert_id: string) => call(env, "read_pack", { expert_id, section: "claims" });
+  const searchFor = async (env: Env, domain: string): Promise<string[]> => ((await call(env, "search_packs", { domains: [domain] }))["results"] as Array<{ expert_id: string }>).map((r) => r.expert_id);
+
+  beforeAll(async () => {
+    await publish(supportedDraft({ expert_id: "vfy-ok", domain: "vfy_ok" }));
+    const removed = supportedDraft({ expert_id: "vfy-removed", domain: "vfy_removed" });
+    (removed["claims"] as Raw[])[0] = claim("c-001", { statement: `The fee is fix${String.fromCodePoint(0x00ad)}ed.`, evidence_refs: ["src-gov", "src-std"] });
+    await publish(removed);
+  }, 120_000);
+
+  it("KUN nøyaktig `on` kobler kontrollen på; en annen verdi gir ingen ekspertverktøy og logges, og uten oppslaget har flagget ingen virkning", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      for (const raw of [undefined, "", "off", "on"]) {
+        expect(expertLookupTools(raw === undefined ? LOOKUP : { ...LOOKUP, JARVIS_EXPERT_VERIFY: raw }, h.db.appPool, GUARDED), String(raw)).toHaveLength(2);
+      }
+      expect(error).not.toHaveBeenCalled();
+      for (const raw of ["ON", "true", "1", "on ", "yes", "enforce"]) {
+        expect(expertLookupTools({ ...LOOKUP, JARVIS_EXPERT_VERIFY: raw }, h.db.appPool, GUARDED), JSON.stringify(raw)).toEqual([]);
+      }
+      expect(error).toHaveBeenCalledTimes(6);
+      expect(String(error.mock.calls[0]?.[0])).toContain("expert_lookup_verify_flag_invalid");
+      expect(expertLookupTools({ JARVIS_EXPERT_VERIFY: "true" }, h.db.appPool, GUARDED)).toEqual([]);
+      expect(error).toHaveBeenCalledTimes(6);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("på: en pakke uten uavhengig støtte (én utgiver og ett domene) holdes tilbake i søk og lesing og registreres ikke brukt; av: den leveres som før", async () => {
+    const before = (await usage()).length;
+    expect(await readClaims(VERIFY, "pricing")).toMatchObject({ ok: false, refused: "unsafe_content" });
+    expect(await searchFor(VERIFY, "pricing")).toEqual([]);
+    expect((await usage()).length).toBe(before);
+    for (const off of [LOOKUP, { ...LOOKUP, JARVIS_EXPERT_VERIFY: "off" }]) {
+      const out = await readClaims(off, "pricing");
+      expect(out).toMatchObject({ ok: true });
+      expect(JSON.stringify(out["units"])).toContain("list price");
+      expect(await searchFor(off, "pricing")).toEqual(["pricing"]);
+    }
+  });
+
+  it("på: en pakke med to uavhengige kilder (Q-26-regelen) leveres uendret", async () => {
+    const on = await readClaims(VERIFY, "vfy-ok");
+    expect(on).toMatchObject({ ok: true });
+    expect(on["units"]).toEqual((await readClaims(LOOKUP, "vfy-ok"))["units"]);
+    expect(await searchFor(VERIFY, "vfy_ok")).toEqual(["vfy-ok"]);
+  });
+
+  it("på: en versjon der importen uten verifikasjon fjernet tegn, holdes tilbake; av: den leveres", async () => {
+    expect(await readClaims(VERIFY, "vfy-removed")).toMatchObject({ ok: false, refused: "unsafe_content" });
+    expect(await searchFor(VERIFY, "vfy_removed")).toEqual([]);
+    expect(await readClaims(LOOKUP, "vfy-removed")).toMatchObject({ ok: true });
   });
 });

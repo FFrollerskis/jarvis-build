@@ -1,15 +1,16 @@
 import type pg from "pg";
 import { LOOKUP_SECTIONS, MAX_PAGE_UNITS, countsOfView, isUseExclusions, pageOfSection, viewOfPack, type CloudSafeUnit, type ContentPage, type LookupSection, type LookupUnit, type PackView, type SectionCounts, type UseExclusions } from "./lookup-content.ts";
-import { RISK_CLASSES, jurisdictionCovers, routeExperts, type CatalogEntry, type ExpertPack, type ExpertRisk, type PackScope, type RouterCaller } from "./expertise-adapter.ts";
+import { RISK_CLASSES, checkPackForUse, jurisdictionCovers, routeExperts, type CatalogEntry, type ExpertPack, type ExpertRisk, type PackScope, type RouterCaller, type SupportEvaluator } from "./expertise-adapter.ts";
 import type { RegistryClock, ScopeResolver } from "./ports.ts";
 import { buildCatalog, loadVersion, type LoadedVersion } from "./reader.ts";
+import { compileRefusalOf } from "./verify-gate.ts";
 
 /**
  * WP-EX1 (HF4 EX-1): OPPSLAGET i registeret for en bestemt bruker, i en bestemt tenant, i et bestemt rom og på en bestemt kanal. Alt håndheves her, ved utførelse, ikke bare ved utvalg:
  *  - kun den NYESTE publiserte versjonen, re-verifisert mot hash-kjeden (tilbakekalt, upublisert eller ikke verifiserbar lastes aldri; en eldre versjon tar aldri plassen),
  *  - synlighet: global pakke for alle medlemmer; selskapspakke kun i `business` og privat pakke kun i `personal` for eieren, begge kun på en kanal som viser beskyttede data (ikke-synlig og ikke-eksisterende gir nøyaktig samme svar),
  *  - ruteren avgjør risiko, jurisdiksjon, ferskhet og rettigheter, og effektiv risiko er den strengeste av spørsmålets og pakkens,
- *  - innholdet filtreres etter rettigheter, gyldighet og kanal (`lookup-content.ts`),
+ *  - innholdet filtreres etter rettigheter, gyldighet og kanal (`lookup-content.ts`), og med `JARVIS_EXPERT_VERIFY=on` også etter verifikasjonen ved bruk (`verificationAtUse`, koblet i composition root),
  *  - en lesing leveres KUN når bruken er registrert (porten `recordUse`, fail closed).
  * Modulen leser bare: den har ingen skrivefunksjoner, gir ingen rett og kaller ingen modell. Modellen får aldri tenant, person, rom eller kanal fra argumentene.
  */
@@ -43,6 +44,14 @@ export interface LookupUse {
   readonly company_ref: string | null;
 }
 
+/** Versjonen bruk-tids-porten spørres om. Den lagrede teksten og kompileringsavtrykket er med, så porten kan avgjøre om kompileringen fjernet noe. */
+export interface UseVersion {
+  readonly expert_id: string;
+  readonly version_id: string;
+  readonly canonical_json: string;
+  readonly compile_report_digest: string;
+}
+
 export interface LookupDeps {
   readonly pool: pg.Pool;
   readonly clock: RegistryClock;
@@ -50,10 +59,10 @@ export interface LookupDeps {
   /** Registrerer bruken i samme tenant; `false` (eller unntak) betyr at innholdet IKKE leveres. */
   readonly recordUse: (use: LookupUse) => Promise<boolean>;
   /**
-   * LASTERENS ENE KONTROLLPUNKT (WP-EX4 kobles på her): spørres for hver versjon som skal vises, av både søk og lesing, etter hash-kjeden og FØR noe bygges. Utelatt: ingenting ekstra holdes tilbake.
-   * Kaster den eller svarer med en form vi ikke kjenner (også et løfte), nektes versjonen. Kontrollen ved bruk i WP-EX4 (`checkPackForUse(...).withheld`) har denne formen.
+   * LASTERENS ENE KONTROLLPUNKT: spørres for hver versjon som skal vises, av både søk og lesing, etter hash-kjeden og FØR noe bygges. Utelatt: ingenting ekstra holdes tilbake.
+   * Kaster den eller svarer med en form vi ikke kjenner (også et løfte), nektes versjonen. Verifikasjonen fra WP-EX4 kobles på her (`verificationAtUse`, bak `JARVIS_EXPERT_VERIFY`).
    */
-  readonly excludeAtUse?: (pack: ExpertPack, now: Date, version: { readonly expert_id: string; readonly version_id: string }) => UseExclusions;
+  readonly excludeAtUse?: (pack: ExpertPack, now: Date, version: UseVersion) => UseExclusions;
   /**
    * Skyskjermens spørsmål om ÉN enhet, koblet på i composition root. Brukes kun på DELTE grupper: bare når det er `true` for hver enhet i HELE gruppen får delene `group_ok`, og bare da godtar skyskjermen en delt gruppe.
    * Utelatt (eller kast, eller annet svar): ingen `group_ok`, og delte grupper holdes tilbake fra skymodeller.
@@ -161,6 +170,14 @@ const MAX_QUERY_JURISDICTIONS = 8;
 const MAX_ROUTED_DOMAINS = 100;
 const RISK_RANK: Readonly<Record<ExpertRisk, number>> = { low: 0, medium: 1, high: 2 };
 
+/**
+ * WP-EX4 på lasteren (`JARVIS_EXPERT_VERIFY=on`): kontrollen ved bruk (`checkPackForUse(...).withheld`). En lagret versjon der kompileringen fjernet noe (`compile_changed`) holdes tilbake i sin helhet, som ved publisering og eksport.
+ * Foreldet kilde og utløpt råkildevindu er bare advarsler og holder ingenting tilbake. Kaster støtteregelen, nekter lasteren versjonen.
+ */
+export function verificationAtUse(support: SupportEvaluator): NonNullable<LookupDeps["excludeAtUse"]> {
+  return (pack, now, version) => (compileRefusalOf(version, now) !== null ? { pack_blocked: true, sources: [], items: [] } : checkPackForUse(pack, { now, support }).withheld);
+}
+
 const refuse = (refused: LookupRefusal): Refused => ({ ok: false, refused });
 const isRisk = (value: unknown): boolean => (RISK_CLASSES as readonly unknown[]).includes(value);
 const isStringList = (value: unknown, max: number): boolean => Array.isArray(value) && value.length <= max && value.every((v) => typeof v === "string" && v.length <= 80);
@@ -233,7 +250,12 @@ async function open(deps: LookupDeps, caller: LookupCaller, member: Member, vers
   if (deps.excludeAtUse !== undefined) {
     let answer: unknown;
     try {
-      answer = deps.excludeAtUse(loaded.pack, now, { expert_id: loaded.pack.expert.expert_id, version_id: versionId });
+      answer = deps.excludeAtUse(loaded.pack, now, {
+        expert_id: loaded.pack.expert.expert_id,
+        version_id: versionId,
+        canonical_json: loaded.row.canonical_json,
+        compile_report_digest: loaded.row.compile_report_digest
+      });
     } catch {
       return "unsafe_content";
     }

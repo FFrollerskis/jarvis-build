@@ -57,7 +57,7 @@ export interface ContentContext {
   readonly exclusions?: UseExclusions;
 }
 
-/** Hva en bruk-tids-kontroll holder tilbake. Samme form som `withheld` fra verifikasjonens kontroll ved bruk (WP-EX4 `checkPackForUse`), så den kan kobles på uten å endre lasteren. */
+/** Hva en bruk-tids-kontroll holder tilbake: samme form som `withheld` fra verifikasjonens kontroll ved bruk (WP-EX4 `checkPackForUse`), som er koblet på lasteren med `verificationAtUse` (`lookup.ts`, bak `JARVIS_EXPERT_VERIFY`). */
 export interface UseExclusions {
   readonly pack_blocked: boolean;
   readonly sources: readonly string[];

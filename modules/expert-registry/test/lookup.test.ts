@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { readExpertPack, searchExpertPacks, type LookupCaller, type LookupDeps, type LookupUse, type ReadOutcome, type SearchOutcome } from "../src/lookup.ts";
+import { readExpertPack, searchExpertPacks, verificationAtUse, type LookupCaller, type LookupDeps, type LookupUse, type ReadOutcome, type SearchOutcome } from "../src/lookup.ts";
+import type { SupportEvaluator } from "../src/expertise-adapter.ts";
 import { systemClock } from "../src/ports.ts";
 import { T_A, T_B, P_A, P_B, registerOk, startHarness, type Harness } from "./support/harness.ts";
 import { asApp, insertFreshness, insertRecall, insertRecalled, publishViaGate, tamper, type VersionRef } from "./support/seed.ts";
-import { claim, companyScope, draftPack, privateScope, publicSource, rights, type Raw } from "./support/fixtures.ts";
+import { claim, companyScope, draftPack, privateScope, publicSource, rights, supportedDraft, type Raw } from "./support/fixtures.ts";
 
 /**
  * WP-EX1: oppslaget mot det ekte registeret (embedded Postgres, RLS, hash-kjeden). Alt som ikke kan bevises publisert, gjeldende, synlig og gyldig nå, feiler lukket med en lukket årsak og uten innhold.
@@ -261,7 +262,7 @@ describe("bruk-tids-porten `excludeAtUse` (lasterens ene kontrollpunkt; EX4-kont
     });
     await searched(deps);
     await read("pricing", {}, {}, deps);
-    const version = { expert_id: "pricing", version_id: refs.get("pricing")!.version_id };
+    const version = { expert_id: "pricing", version_id: refs.get("pricing")!.version_id, canonical_json: expect.stringContaining('"pricing"'), compile_report_digest: expect.stringMatching(/\S/) };
     expect(asked).toEqual([["pricing", true, version], ["pricing", true, version]]);
   });
 
@@ -433,5 +434,67 @@ describe("vakter rundt lesingen", () => {
     const rec = recorder({ pool: failing, recordUse: async () => { registered = true; return true; } });
     expect(await readExpertPack(rec.deps, caller(), { expert_id: "pricing", section: "claims" })).toEqual({ ok: false, refused: "integrity" });
     expect(afterwards).toBeGreaterThan(0);
+  });
+});
+
+// Egne pakker igjen (nederst): den ekte Q-26-regelen prøves i apps/api; her er støtteregelen en stubb, så det er koblingen til kontrollen som testes.
+describe("verifikasjonen ved bruk (`verificationAtUse`, WP-EX4 koblet på lasteren)", () => {
+  const met: SupportEvaluator = () => ({ met: true, reason: "ok" });
+  const twoSources: SupportEvaluator = (evidence) => (evidence.length >= 2 ? { met: true, reason: "ok" } : { met: false, reason: "rule_not_met" });
+  const none: SupportEvaluator = () => ({ met: false, reason: "rule_not_met" });
+  const gated = (support: SupportEvaluator): Recorder => recorder({ excludeAtUse: verificationAtUse(support) });
+  const search1 = (rec: Recorder, domain: string): Promise<SearchOutcome> => searchExpertPacks(rec.deps, caller(), { domains: [domain] });
+
+  beforeAll(async () => {
+    const mixed = draftPack({ expert_id: "vfy-mixed", domain: "vfy_mixed" });
+    (mixed["claims"] as Raw[])[0] = claim("c-001", { statement: "Backed by two sources.", evidence_refs: ["src-gov", "src-std"] });
+    await publish("vfy-mixed", mixed);
+    const soft = draftPack({ expert_id: "vfy-removed", domain: "vfy_removed" });
+    (soft["claims"] as Raw[])[0] = claim("c-001", { statement: `The fee is fix${String.fromCodePoint(0x00ad)}ed.` });
+    await publish("vfy-removed", soft);
+    await publish("vfy-ok", supportedDraft({ expert_id: "vfy-ok", domain: "vfy_ok" }));
+  });
+
+  it("består alt, er svaret identisk med uten porten (lesing og søk)", async () => {
+    for (const section of ["claims", "sources", "procedures"]) {
+      const rec = gated(met);
+      expect(await read("vfy-ok", { section }, {}, rec.deps)).toEqual(await read("vfy-ok", { section }));
+      expect(rec.uses).toHaveLength(1);
+    }
+    const rec = gated(met);
+    expect(await search1(rec, "vfy_ok")).toEqual(await search({ domains: ["vfy_ok"] }));
+  });
+
+  it("claims uten tilstrekkelig støtte holdes tilbake (med alt som hviler på dem), resten leveres", async () => {
+    const r = await read("vfy-mixed", {}, {}, gated(twoSources).deps);
+    expect(r.ok && r.units.map((u) => u.ref)).toEqual(["c-001"]);
+    const found = await search1(gated(twoSources), "vfy_mixed");
+    expect(found.ok && found.results[0]?.counts).toMatchObject({ claims: 1, procedures: 0 });
+    // uten porten er alt tre claims (testen over er ikke vakuøs)
+    const open = await read("vfy-mixed");
+    expect(open.ok && open.units.map((u) => u.ref)).toEqual(["c-001", "c-002", "c-003"]);
+  });
+
+  it("er ingen claim støttet, nektes versjonen: ikke i søket, ikke lesbar, ingen bruk registrert", async () => {
+    const rec = gated(none);
+    expect(await read("vfy-ok", {}, {}, rec.deps)).toEqual({ ok: false, refused: "unsafe_content" });
+    expect(await search1(rec, "vfy_ok")).toMatchObject({ ok: true, results: [] });
+    expect(rec.uses).toEqual([]);
+  });
+
+  it("en lagret versjon der kompileringen fjernet noe (`compile_changed`) holdes tilbake i sin helhet, som ved publisering og eksport", async () => {
+    const rec = gated(met);
+    expect(await read("vfy-removed", {}, {}, rec.deps)).toEqual({ ok: false, refused: "unsafe_content" });
+    expect(await search1(rec, "vfy_removed")).toMatchObject({ ok: true, results: [] });
+    expect(rec.uses).toEqual([]);
+    expect(await read("vfy-removed")).toMatchObject({ ok: true });
+  });
+
+  it("kaster støtteregelen, nektes versjonen", async () => {
+    const rec = gated(() => {
+      throw new Error("rule failed");
+    });
+    expect(await read("vfy-ok", {}, {}, rec.deps)).toEqual({ ok: false, refused: "unsafe_content" });
+    expect(rec.uses).toEqual([]);
   });
 });

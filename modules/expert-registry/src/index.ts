@@ -25,8 +25,8 @@ export type {
   CatalogResult, ExpertSummary, ExpertVerification, ExportDeps, ExportOptions, ExportResult, ExportVerification, IntegrityProblem, PreviewRouteDeps, PreviewRouteRequest, RegistryReadDeps, RegistryStatus, RoutePreview, TransitionSummary, VerifyResult, VersionDetail, VersionSummary
 } from "./reader.ts";
 
-export { readExpertPack, searchExpertPacks } from "./lookup.ts";
-export type { LookupCaller, LookupDeps, LookupFreshness, LookupHighRisk, LookupRefusal, LookupUse, ReadOutcome, ReadQuery, Refused, SearchOutcome, SearchQuery, SearchResultItem } from "./lookup.ts";
+export { readExpertPack, searchExpertPacks, verificationAtUse } from "./lookup.ts";
+export type { LookupCaller, LookupDeps, LookupFreshness, LookupHighRisk, LookupRefusal, LookupUse, ReadOutcome, ReadQuery, Refused, SearchOutcome, SearchQuery, SearchResultItem, UseVersion } from "./lookup.ts";
 export { LOOKUP_SECTIONS } from "./lookup-content.ts";
 export type { LookupSection, LookupUnit, LookupUnitType, SectionCounts, UseExclusions } from "./lookup-content.ts";
 
