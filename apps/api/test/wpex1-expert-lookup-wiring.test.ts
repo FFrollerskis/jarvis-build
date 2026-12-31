@@ -1,0 +1,188 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { IdentityContext } from "@jarvis/contracts";
+import { LOOKUP_SECTIONS, RISK_CLASSES } from "@jarvis/expert-registry";
+import type { ToolResultMessage } from "@jarvis/provider-adapters";
+import { EXPERT_RISK_CLASSES, EXPERT_SECTIONS, ExpertPackTransport, type ExpertCaller } from "@jarvis/tool-gateway";
+import { screenToolResultForCloud } from "../src/cloud-tool-screen.ts";
+import { expertLookupPort, expertLookupTools, parseExpertLookupFlag } from "../src/expert-lookup-wiring.ts";
+import { T_A, P_A, registerOk, startHarness, type Harness } from "../../../modules/expert-registry/test/support/harness.ts";
+import { publishViaGate, type VersionRef } from "../../../modules/expert-registry/test/support/seed.ts";
+import { companyScope, draftPack, type Raw } from "../../../modules/expert-registry/test/support/fixtures.ts";
+
+/**
+ * WP-EX1: koblingen (flagg, port, bruksregistrering) mot ekte Postgres. Registerets regler har egne tester i `modules/expert-registry`; flyten gjennom main.ts står i `wpex1-expert-lookup-flow.test.ts`.
+ */
+let h: Harness;
+let ref: VersionRef;
+
+const caller = (over: Partial<ExpertCaller> = {}): ExpertCaller => ({ tenant_id: T_A, person_id: P_A, memory_space: "business", protected_channel: true, task_id: "task-1", session_id: "ses-1", ...over });
+const rows = async (sql: string): Promise<Array<Record<string, unknown>>> => (await h.db.adminPool.query(sql)).rows as Array<Record<string, unknown>>;
+const usage = () => rows("SELECT expert_id, version_id, kind, binding, risk_class, source, task_id, session_id, audit_ref, event_id FROM expert_usage_events ORDER BY occurred_at");
+const lookupAudit = () => rows("SELECT tool_id, action, decision, capability_class, payload, task_id, session_id, person_id, tenant_id FROM audit_events WHERE type = 'expertise.lookup'");
+const read = () => expertLookupPort(h.db.appPool).read(caller(), { expert_id: "pricing", section: "claims" });
+
+const publish = async (draft: Raw): Promise<VersionRef> => {
+  const r = await registerOk(h, T_A, draft);
+  const published: VersionRef = { tenant: T_A, expert_id: r.plan.expert_id, version_id: r.plan.version_id, space: "business" };
+  await publishViaGate(h.db, published);
+  return published;
+};
+
+/** En pakke med alle seksjonene (og ett lisensiert claim), så skjermens feltlister prøves mot registerets ekte utdata. */
+const richPack = (expert_id: string, over: Parameters<typeof draftPack>[0] = {}): Raw => {
+  const open = { claim_refs: ["c-001"], evidence_refs: [], taint: { evidence_class: "public_shareable", origin_ref: null }, evidence_scope: "global" };
+  return {
+    ...draftPack({ expert_id, domain: expert_id.replaceAll("-", "_"), ...over }),
+    checklists: [{ ...open, checklist_id: "k-1", title: "Before launch", items: [{ item_id: "i-1", text: "Confirm the buyer segment.", claim_refs: ["c-002"] }] }],
+    decision_trees: [{ ...open, tree_id: "t-1", title: "Choose a model", root_node_id: "n-1", jurisdictions: ["GLOBAL"], as_of: "2026-11-01", nodes: [{ node_id: "n-1", kind: "question", text: "How many tiers are needed?", branches: [{ when: { fact: "tiers", op: "gt", value: 2 }, next_node_id: "n-2" }], escalation: "none" }, { node_id: "n-2", kind: "outcome", text: "Use three tiers.", branches: [], escalation: "professional_verification" }] }],
+    examples: [{ ...open, example_id: "e-1", title: "One plan", text: "A single plan was enough for the pilot." }],
+    known_unknowns: [{ ...open, unknown_id: "u-1", kind: "gap", description: "Churn data is missing.", jurisdictions: ["GLOBAL"] }]
+  };
+};
+
+beforeAll(async () => {
+  h = await startHarness("ex1wi");
+  ref = await publish(draftPack({ expert_id: "pricing", domain: "pricing" }));
+  await publish(richPack("rich", { licensed: true }));
+  await publish(richPack("house", { scope: companyScope(T_A) }));
+}, 240_000);
+
+afterAll(async () => {
+  await h.stop();
+});
+
+describe("flagget", () => {
+  it("KUN eksakt `on` registrerer verktøyene; alt annet gir en tom liste, og en ugyldig verdi logges", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    for (const raw of [undefined, "", "off"]) {
+      expect(parseExpertLookupFlag(raw), String(raw)).toBe(false);
+      expect(expertLookupTools(raw === undefined ? {} : { JARVIS_EXPERT_LOOKUP: raw }, h.db.appPool), String(raw)).toEqual([]);
+    }
+    expect(error).not.toHaveBeenCalled();
+    for (const raw of ["ON", "On", " on", "on\n", "true", "1", "yes", "enforce", "observe"]) {
+      expect(expertLookupTools({ JARVIS_EXPERT_LOOKUP: raw }, h.db.appPool), JSON.stringify(raw)).toEqual([]);
+    }
+    expect(error).toHaveBeenCalledTimes(9);
+    expect(expertLookupTools({ JARVIS_EXPERT_LOOKUP: "on" }, h.db.appPool).map((d) => `${d.tool_id}.${d.action}`).sort()).toEqual(["expert.read_pack", "expert.search_packs"]);
+    error.mockRestore();
+  });
+
+  it("verktøyets seksjoner og risikoklasser er registerets egne (ingen avvikende kopi)", () => {
+    expect([...EXPERT_SECTIONS]).toEqual([...LOOKUP_SECTIONS]);
+    expect([...EXPERT_RISK_CLASSES]).toEqual([...RISK_CLASSES]);
+  });
+});
+
+describe("bruken", () => {
+  it("en lesing registreres i samme tenant (bruksregister + revisjon) FØR innholdet leveres", async () => {
+    const before = (await usage()).length;
+    const r = await read();
+    expect(r.ok).toBe(true);
+    const used = (await usage()).slice(before);
+    expect(used).toHaveLength(1);
+    expect(used[0]).toMatchObject({ expert_id: "pricing", version_id: ref.version_id, kind: "output", binding: false, risk_class: "low", source: "expert.lookup", task_id: "task-1", session_id: "ses-1" });
+    const audit = await lookupAudit();
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ tool_id: "expert", action: "read_pack", decision: "allow", capability_class: "A", tenant_id: T_A, person_id: P_A, task_id: "task-1", session_id: "ses-1" });
+    expect(audit[0]!["payload"]).toMatchObject({ expert_id: "pricing", version_id: ref.version_id, section: "claims", units: 3, usage_event_id: used[0]!["event_id"], audit_ref: used[0]!["audit_ref"] });
+    // revisjonen bærer referanser og tall, aldri pakketeksten
+    expect(JSON.stringify(audit[0])).not.toContain("list price");
+  });
+
+  it("en korrelasjons-ID registeret ikke godtar utelates; lesingen registreres fortsatt", async () => {
+    const r = await expertLookupPort(h.db.appPool).read(caller({ task_id: "task med mellomrom", session_id: "s".repeat(200) }), { expert_id: "pricing", section: "claims" });
+    expect(r.ok).toBe(true);
+    expect((await usage()).at(-1)).toMatchObject({ task_id: null, session_id: null });
+  });
+
+  it.each(["expert_usage_events", "audit_events"])("kan ikke skrivingen til %s lykkes, leveres INGENTING", async (table) => {
+    await h.db.adminPool.query(`REVOKE INSERT ON ${table} FROM jarvis_app`);
+    try {
+      const before = { usage: (await usage()).length, audit: (await lookupAudit()).length };
+      expect(await read()).toEqual({ ok: false, refused: "usage_not_recorded" });
+      // uten bruksregistrering finnes heller ingen revisjonsrad om en lesing som ikke skjedde
+      expect((await lookupAudit()).length).toBe(before.audit);
+      if (table === "expert_usage_events") expect((await usage()).length).toBe(before.usage);
+    } finally {
+      await h.db.adminPool.query(`GRANT INSERT ON ${table} TO jarvis_app`);
+    }
+    expect(await read()).toMatchObject({ ok: true });
+  });
+
+  it("søk registrerer ingen bruk (det leveres ikke innhold)", async () => {
+    const before = (await usage()).length;
+    expect(await expertLookupPort(h.db.appPool).search(caller(), {})).toMatchObject({ ok: true });
+    expect((await usage()).length).toBe(before);
+  });
+});
+
+describe("skyskjermen mot registerets ekte utdata", () => {
+  const identity = { person_id: P_A, tenant_id: T_A, memory_space_id: "business", session_id: "ses-c", device_id: "dev-1", channel: "web", auth_strength: "strong" } as unknown as IdentityContext;
+  const toolResult = async (action: "read_pack" | "search_packs", parameters: Record<string, string | number | string[]>): Promise<ToolResultMessage> => {
+    const transport = new ExpertPackTransport(expertLookupPort(h.db.appPool));
+    const { data } = await transport.invoke(action, parameters, "c", { identity });
+    return { tool_call_id: "c", tool_name: `expert__${action}`, execution_id: "e", success: true, at: new Date().toISOString(), source: `expert.${action}`, output: data! };
+  };
+  const unitsOf = (out: ToolResultMessage): Array<Record<string, unknown>> => (out.output as { units: Array<Record<string, unknown>> }).units;
+
+  it.each(EXPERT_SECTIONS.map((section) => ({ section })))("$section: global, offentlig innhold går uendret; lisensierte enheter holdes tilbake", async ({ section }) => {
+    const out = await toolResult("read_pack", { expert_id: "rich", section });
+    expect(out.output).toMatchObject({ ok: true, section });
+    const screened = screenToolResultForCloud(out);
+    const protectedUnits = unitsOf(out).filter((u) => u["protected"] === true);
+    expect(unitsOf(out).length).toBeGreaterThan(protectedUnits.length);
+    if (protectedUnits.length === 0) {
+      expect(screened).toEqual({ result: out, withheld: 0 });
+      expect(screened.result).toBe(out);
+    } else {
+      expect(screened.withheld).toBe(protectedUnits.length);
+      expect(unitsOf(screened.result).every((u) => u["protected"] === false)).toBe(true);
+      expect(JSON.stringify(screened.result.output)).not.toContain("licensed benchmark");
+      // idempotent: det skjermede resultatet går urørt gjennom en gang til
+      expect(screenToolResultForCloud(screened.result).result).toBe(screened.result);
+    }
+  });
+
+  it("de lisensierte enhetene finnes faktisk i pakken (ellers er testen over vakuøs)", async () => {
+    const out = await toolResult("read_pack", { expert_id: "rich", section: "claims" });
+    expect(unitsOf(out).filter((u) => u["protected"] === true).map((u) => u["ref"])).toEqual(["c-lic"]);
+  });
+
+  it("en selskapspakke holdes tilbake i sin helhet, og søket viser skyen kun de globale", async () => {
+    const out = await toolResult("read_pack", { expert_id: "house", section: "claims" });
+    expect(out.output).toMatchObject({ ok: true, expert: { protected: true, scope: "company" } });
+    const screened = screenToolResultForCloud(out);
+    expect(screened.withheld).toBe(1);
+    expect(JSON.stringify(screened.result.output)).not.toMatch(/list price|house/);
+
+    const search = await toolResult("search_packs", { limit: 5 });
+    const results = (search.output as { results: Array<{ expert_id: string }> }).results;
+    expect(results.map((r) => r.expert_id).sort()).toEqual(["house", "pricing", "rich"]);
+    const searched = screenToolResultForCloud(search);
+    expect(searched.withheld).toBe(1);
+    expect((searched.result.output as { results: Array<{ expert_id: string }> }).results.map((r) => r.expert_id).sort()).toEqual(["pricing", "rich"]);
+    expect(screenToolResultForCloud(searched.result).result).toBe(searched.result);
+  });
+
+  it("et avslag fra registeret går urørt gjennom (det bærer ingen data)", async () => {
+    const out = await toolResult("read_pack", { expert_id: "finnes-ikke", section: "claims" });
+    expect(out.output).toMatchObject({ ok: false, refused: "not_available" });
+    expect(screenToolResultForCloud(out).result).toBe(out);
+  });
+});
+
+describe("hele veien fra verktøydefinisjonen", () => {
+  const identity = (over: Partial<IdentityContext> = {}): IdentityContext => ({
+    person_id: P_A, tenant_id: T_A, memory_space_id: "business", session_id: "ses-9", device_id: "dev-1", channel: "web", auth_strength: "strong", ...over
+  }) as unknown as IdentityContext;
+
+  it("transporten leverer innhold som data med ubetrodd-merknaden; en fremmed tenant får ingenting", async () => {
+    const readDef = expertLookupTools({ JARVIS_EXPERT_LOOKUP: "on" }, h.db.appPool).find((d) => d.action === "read_pack")!;
+    const out = (await readDef.transport.invoke("read_pack", { expert_id: "pricing", section: "claims" }, "c", { identity: identity() })).data as Record<string, unknown>;
+    expect(out).toMatchObject({ ok: true, notice: expect.stringContaining("ubetrodd DATA") });
+    expect(JSON.stringify(out["units"])).toContain("list price");
+    const foreign = (await readDef.transport.invoke("read_pack", { expert_id: "pricing", section: "claims" }, "c", { identity: identity({ tenant_id: "tenant-b", person_id: "person-b" }) })).data;
+    expect(foreign).toMatchObject({ ok: false, refused: "not_available" });
+    expect(JSON.stringify(foreign)).not.toContain("list price");
+  });
+});

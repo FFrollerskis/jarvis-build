@@ -517,6 +517,8 @@ export const SERVICE_ENV = {
     "JARVIS_UPTIME_HEARTBEAT_URL", "JARVIS_UPTIME_HEARTBEAT_INTERVAL_SEC", "JARVIS_BACKUP_STATUS_FILE",
     // WP-D1 (Q-26): kildeverifisering - skriving er AV som standard (kun «on» slår den på), og standard antall uavhengige kilder for VERIFIED (2..10).
     "JARVIS_KNOWLEDGE_CLAIM_WRITES", "JARVIS_KNOWLEDGE_CLAIM_MIN_SOURCES",
+    // WP-EX1 (HF4 EX-1): lese-verktøyene over ekspertregisteret (AV som standard; kun den eksakte verdien «on» slår dem på). Api-only; registeret fylles av eier-CLI-en i `migrate` (JARVIS_EXPERTISE).
+    "JARVIS_EXPERT_LOOKUP",
     // WP-H1 (UA-11, JARVIS-087 del 2): kontrollsentrene Finans/Minne/Agenter (AV som standard; kun den eksakte verdien «on» slår dem på) og proveniens på nye styringsjournal-poster (AV som standard). Api-only; ingen hemmeligheter.
     // Uten disse linjene når en verdi i `.env` aldri containeren (compose sender kun det manifestet lister) - flaggene ville vært stille virkningsløse.
     "JARVIS_CONTROL_CENTER_FINANCE", "JARVIS_CONTROL_CENTER_MEMORY", "JARVIS_CONTROL_CENTER_AGENT", "JARVIS_GOVERNANCE_PROVENANCE",

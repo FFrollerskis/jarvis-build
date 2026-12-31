@@ -42,6 +42,7 @@
     "JARVIS_EV_PREAPPROVED_FAILOVER": { "services": ["api"], "off": "", "waiver": "forhåndsgodkjent failover lemper en kostnadsport: eierbeslutning" },
     "JARVIS_EV_RADAR_PERSIST": { "services": ["api"], "off": "off", "full": "on", "note": "uten radarkilder (se JARVIS_RADAR_SOURCES) kobles bare lageret opp ved boot; sveipet bevises i radarpakkens tester" },
     "JARVIS_EXPERTISE": { "services": ["migrate"], "off": "", "full": "true" },
+    "JARVIS_EXPERT_LOOKUP": { "services": ["api"], "off": "", "full": "on", "note": "lese-verktøyene over ekspertregisteret; registeret fylles av eier-CLI-en (JARVIS_EXPERTISE)" },
     "JARVIS_FINANCE_OWNER_PAYMENTS": { "services": ["api"], "off": "", "full": "on", "requires": ["JARVIS_STEPUP_CHANNEL_BINDING=enforce"] },
     "JARVIS_GITHUB_ALLOW_OTHER_REPOS": { "services": ["api", "worker"], "off": "", "waiver": "lempelse av repo-vakten (verktøy utover eierens ene repo): eierbeslutning, står av" },
     "JARVIS_GITHUB_APP_ALLOW_PAT_FALLBACK": { "services": ["api", "worker"], "off": "", "waiver": "lempelse (PAT-reserve når GitHub App brukes); det finnes ingen GitHub App i testverdenen" },
