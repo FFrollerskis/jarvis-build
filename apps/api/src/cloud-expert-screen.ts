@@ -36,7 +36,7 @@ const SEARCH_FIELDS = keys(...COMMON_FIELDS, "results", "uncovered_domains", "un
 const EXPERT_FIELDS = keys("expert_id", "version_id", "title", "domain", "jurisdictions", "language", "risk_class", "scope", "protected");
 const UNIT_STRINGS = ["type", "ref", "part_of", "text", "detail", "publisher", "locator", "as_of", "valid_until", "escalation"] as const;
 const UNIT_LISTS = ["jurisdictions", "refs"] as const;
-const UNIT_FIELDS = keys(...UNIT_STRINGS, ...UNIT_LISTS, "protected", "partial");
+const UNIT_FIELDS = keys(...UNIT_STRINGS, ...UNIT_LISTS, "protected", "partial", "group_ok");
 /** Avsnittene der enhetene danner grupper (et hode og medlemmene dets), og hodenes type. */
 const GROUP_SECTIONS: ReadonlySet<string> = new Set(["procedures", "checklists", "decision_trees"]);
 const GROUP_HEADS: ReadonlySet<string> = new Set(["procedure", "checklist", "decision_tree"]);
@@ -59,10 +59,12 @@ function groupOf(unit: unknown): string | undefined {
   return typeof key === "string" ? key : undefined;
 }
 
-/** Én enhet kan til skymodellen: ubeskyttet, hele gruppen på siden, kjent form og trygg tekst. */
+/** Én enhet kan til skymodellen: ubeskyttet, hel gruppe (på siden, eller kontrollert av lasteren: `group_ok`), kjent form og trygg tekst. */
 function unitIsCloudSafe(unit: unknown): boolean {
   if (!isRecord(unit) || !onlyKnownKeys(unit, UNIT_FIELDS) || unit["protected"] !== false) return false;
-  if (unit["partial"] !== undefined && unit["partial"] !== false) return false;
+  const { partial, group_ok } = unit;
+  if (group_ok !== undefined && group_ok !== true) return false;
+  if (partial !== undefined && partial !== false && !(partial === true && group_ok === true)) return false;
   const texts: string[] = [];
   for (const field of UNIT_STRINGS) {
     const value = unit[field];
@@ -78,6 +80,14 @@ function unitIsCloudSafe(unit: unknown): boolean {
     texts.push(...list);
   }
   return cloudSafeText(texts);
+}
+
+/**
+ * Predikatet composition root gir lasteren (`LookupDeps.cloudSafeUnit`): samme regel, uten delingsmerket (en del vurderes som den enheten den er). Lasteren setter `group_ok` på en delt gruppe kun når dette er sant for
+ * HVER enhet i hele gruppen.
+ */
+export function expertUnitCloudSafe(unit: object): boolean {
+  return unitIsCloudSafe({ ...unit, partial: false });
 }
 
 /** Ett søketreff kan til skymodellen: global, ubeskyttet, kjent form og trygg tekst. */
@@ -142,7 +152,7 @@ function screenPack(out: ToolResultMessage, output: Bag, whole: () => ExpertScre
   const freshness = (output["freshness"] ?? {}) as Bag;
   if (typeof freshness["warning"] === "string" && !cloudSafeText([freshness["warning"]])) return whole();
   const units = output["units"] as unknown[];
-  // En gruppe går aldri halvt til skyen: er én enhet i den utrygg (eller bare del av gruppen på siden), holdes hele gruppen tilbake.
+  // En gruppe går aldri halvt til skyen: er én enhet i den utrygg (eller en del av en gruppe lasteren ikke har kontrollert hele), holdes hele gruppen på siden tilbake.
   const grouped = GROUP_SECTIONS.has(output["section"] as string);
   if (grouped && units.some((unit) => groupOf(unit) === undefined)) return whole();
   const safe = units.map(unitIsCloudSafe);

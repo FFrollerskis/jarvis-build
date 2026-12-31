@@ -404,6 +404,27 @@ describe("vakter rundt lesingen", () => {
     expect(await readExpertPack(rec.deps, caller(), { expert_id: "race-late-pack", section: "claims" })).toEqual({ ok: false, refused: "recalled" });
   });
 
+  it("ved høy risiko teller GLOBAL ikke for de spurte: en pakke for GLOBAL og NO besvarer ikke et spørsmål om NO og SE", async () => {
+    await publish("tax-global", draftPack({ expert_id: "tax-global", domain: "tax_global", risk_class: "high", jurisdictions: ["GLOBAL", "NO"] }), { verified: true });
+    const rec = recorder();
+    expect(await readExpertPack(rec.deps, caller(), { expert_id: "tax-global", section: "claims", jurisdictions: ["NO", "SE"] })).toEqual({ ok: false, refused: "jurisdiction_mismatch" });
+    expect(rec.uses).toEqual([]);
+    // samme pakke besvarer det den dekker (testen over er ikke vakuøs)
+    expect(await read("tax-global", { jurisdictions: ["NO"] })).toMatchObject({ ok: true, high_risk: { jurisdictions: ["NO"] } });
+  });
+
+  it("delene av en delt gruppe merkes `group_ok` kun når `cloudSafeUnit` sier ja; uten den eller ved kast aldri, og lesingen går likevel", async () => {
+    const marks = async (cloudSafeUnit: LookupDeps["cloudSafeUnit"]) => {
+      const r = await read("pricing", { section: "procedures", limit: 2 }, {}, recorder(cloudSafeUnit === undefined ? {} : { cloudSafeUnit }).deps);
+      if (!r.ok) throw new Error(r.refused);
+      return r.units.map((u) => [u.ref, u.partial === true, u.group_ok === true]);
+    };
+    expect(await marks(() => true)).toEqual([["p-001", true, true], ["pre-1", true, true]]);
+    for (const none of [undefined, () => false, () => { throw new Error("predicate failed"); }]) {
+      expect(await marks(none)).toEqual([["p-001", true, false], ["pre-1", true, false]]);
+    }
+  });
+
   it("kan tilstanden ikke leses på nytt etter registreringen, leveres ingenting", async () => {
     let registered = false;
     let afterwards = 0;

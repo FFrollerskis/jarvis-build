@@ -3,7 +3,7 @@ import { PROTECTED_DATA_HIDDEN_NOTE } from "@jarvis/contracts";
 import { classifyContentSensitivity, type ToolExecutor } from "@jarvis/model-gateway";
 import type { ToolCallRequest, ToolResultMessage } from "@jarvis/provider-adapters";
 import { EXPERT_HIGH_RISK_DISCLAIMER, EXPERT_REFUSAL_MESSAGES, EXPERT_UNTRUSTED_NOTICE } from "@jarvis/tool-gateway";
-import { EXPERT_WITHHELD_ALL_NOTE, EXPERT_WITHHELD_PART_NOTE, chatExpertWithheldNote, screenExpertResultForCloud } from "../src/cloud-expert-screen.ts";
+import { EXPERT_WITHHELD_ALL_NOTE, EXPERT_WITHHELD_PART_NOTE, chatExpertWithheldNote, expertUnitCloudSafe, screenExpertResultForCloud } from "../src/cloud-expert-screen.ts";
 import { CLOUD_SCREEN_COVERAGE, chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, screenToolResultForCloud, servedByCloudModel } from "../src/cloud-tool-screen.ts";
 import { stripSystemNotes } from "../src/tool-turn-route.ts";
 
@@ -140,6 +140,39 @@ describe("en gruppe (prosedyre, sjekkliste, tre) går aldri halvt til en skymode
   it("kan gruppen til en enhet ikke avgjøres, holdes hele resultatet tilbake", () => {
     for (const units of [[head("g-1"), unit({ type: "step", ref: "m-1" })], [head("g-1"), "tekst"], [head("g-1"), member("m-1", "g-1", { part_of: 7 })]]) {
       expect(screen(read({ section: "procedures", units })).result.output, JSON.stringify(units)).toEqual(wholeOutput);
+    }
+  });
+});
+
+describe("delte grupper: `partial` går til en skymodell kun sammen med `group_ok: true` (lasteren har da kontrollert HELE gruppen)", () => {
+  const step = (over: Bag = {}): Bag => unit({ type: "step", ref: "m-1", part_of: "g-1", text: "Confirm the buyer.", detail: undefined, ...over });
+  const head = (ref: string): Bag => unit({ type: "procedure", ref, text: "Send an offer", detail: undefined });
+  const grouped = (units: Bag[]) => screen(read({ section: "procedures", units, total_units: units.length }));
+  const refsOf = (out: { result: ToolResultMessage }): string[] => (out.result.output as { units: Bag[] }).units.map((u) => u["ref"] as string);
+
+  it("med `group_ok: true` går delen urørt; uten det, eller med noe annet, holdes hele gruppen tilbake", () => {
+    const marked = msg(read({ section: "procedures", units: [head("g-1"), step({ partial: true, group_ok: true })] }));
+    expect(screenExpertResultForCloud(marked).result).toBe(marked);
+    for (const over of [{ partial: true }, { partial: true, group_ok: false }, { partial: true, group_ok: "true" }, { partial: true, group_ok: 1 }, { partial: true, group_ok: null }, { partial: "yes", group_ok: true }, { group_ok: false }, { partial: false, group_ok: "x" }]) {
+      const out = grouped([step(over), step({ ref: "m-2" }), head("g-2"), step({ ref: "m-3", part_of: "g-2" })]);
+      expect(refsOf(out), JSON.stringify(over)).toEqual(["g-2", "m-3"]);
+      expect(out.withheld, JSON.stringify(over)).toBe(2);
+    }
+  });
+
+  it("`group_ok` løfter ingen annen regel", () => {
+    for (const over of [{ protected: true }, { text: "Pasienten har diabetes." }, { raw: "x" }]) {
+      expect(grouped([step({ partial: true, group_ok: true, ...over })]).withheld, JSON.stringify(over)).toBe(1);
+    }
+    // et utrygt medlem holder også de merkede i samme gruppe tilbake
+    expect(grouped([step({ partial: true, group_ok: true }), step({ ref: "m-2", partial: true, group_ok: true, text: "Pasienten har diabetes." })]).withheld).toBe(2);
+  });
+
+  it("predikatet composition root gir lasteren er skjermens egen regel, uten delingsmerket", () => {
+    expect(expertUnitCloudSafe(unit())).toBe(true);
+    expect(expertUnitCloudSafe(step({ partial: true }))).toBe(true);
+    for (const bad of [unit({ protected: true }), unit({ protected: undefined }), unit({ text: "Pasienten har diabetes." }), unit({ raw: "x" }), unit({ refs: [1] })]) {
+      expect(expertUnitCloudSafe(bad), JSON.stringify(bad)).toBe(false);
     }
   });
 });

@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { LOOKUP_SECTIONS, MAX_PAGE_UNITS, countsOfView, isUseExclusions, pageOfSection, viewOfPack, type ContentPage, type LookupSection, type LookupUnit, type PackView, type SectionCounts, type UseExclusions } from "./lookup-content.ts";
+import { LOOKUP_SECTIONS, MAX_PAGE_UNITS, countsOfView, isUseExclusions, pageOfSection, viewOfPack, type CloudSafeUnit, type ContentPage, type LookupSection, type LookupUnit, type PackView, type SectionCounts, type UseExclusions } from "./lookup-content.ts";
 import { RISK_CLASSES, jurisdictionCovers, routeExperts, type CatalogEntry, type ExpertPack, type ExpertRisk, type PackScope, type RouterCaller } from "./expertise-adapter.ts";
 import type { RegistryClock, ScopeResolver } from "./ports.ts";
 import { buildCatalog, loadVersion, type LoadedVersion } from "./reader.ts";
@@ -54,6 +54,11 @@ export interface LookupDeps {
    * Kaster den eller svarer med en form vi ikke kjenner (også et løfte), nektes versjonen. Kontrollen ved bruk i WP-EX4 (`checkPackForUse(...).withheld`) har denne formen.
    */
   readonly excludeAtUse?: (pack: ExpertPack, now: Date, version: { readonly expert_id: string; readonly version_id: string }) => UseExclusions;
+  /**
+   * Skyskjermens spørsmål om ÉN enhet, koblet på i composition root. Brukes kun på DELTE grupper: bare når det er `true` for hver enhet i HELE gruppen får delene `group_ok`, og bare da godtar skyskjermen en delt gruppe.
+   * Utelatt (eller kast, eller annet svar): ingen `group_ok`, og delte grupper holdes tilbake fra skymodeller.
+   */
+  readonly cloudSafeUnit?: CloudSafeUnit;
 }
 
 export interface SearchQuery {
@@ -307,7 +312,7 @@ export async function readExpertPack(deps: LookupDeps, caller: LookupCaller, que
   const { pack } = opened.loaded;
   const section = query.section;
   const offset = query.offset ?? 0;
-  const page: ContentPage = pageOfSection(opened.view, { section, offset, limit: query.limit ?? DEFAULT_PAGE_UNITS }, now);
+  const page: ContentPage = pageOfSection(opened.view, { section, offset, limit: query.limit ?? DEFAULT_PAGE_UNITS }, now, deps.cloudSafeUnit);
   let recorded = false;
   try {
     recorded = await deps.recordUse({

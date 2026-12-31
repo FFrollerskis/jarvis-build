@@ -39,7 +39,12 @@ export interface LookupUnit {
   readonly protected: boolean;
   /** Gruppen enheten hører til står ikke samlet på denne siden (større enn en side, eller lesingen startet midt i den). */
   readonly partial?: true;
+  /** Kun sammen med `partial`: lasteren har kontrollert HELE gruppen (se `pageOfSection`), så skyskjermen kan godta delen. */
+  readonly group_ok?: true;
 }
+
+/** Skyskjermens svar på «kan denne ene enheten gå til en skymodell?», gitt inn av composition root (lasteren kjenner ikke skjermen). Kun eksakt `true` er et ja. */
+export type CloudSafeUnit = (unit: LookupUnit) => boolean;
 
 export interface ContentContext {
   readonly now: Date;
@@ -271,16 +276,24 @@ function groupsOf(view: PackView, section: LookupSection): ReadonlyArray<Readonl
   }
 }
 
+/** En nøytralisert enhet; `altered`: minst én setning er fjernet fra teksten eller detaljen. */
+interface Cleaned {
+  readonly unit: LookupUnit;
+  readonly altered: boolean;
+}
+
 /** Enheten med nøytralisert tekst, eller null når den ikke kan vises. Adressen vises kun uendret (en delvis adresse er en annen adresse). */
-function neutralized(unit: RawUnit, now: Date): LookupUnit | null {
+function neutralized(unit: RawUnit, now: Date): Cleaned | null {
   const { strictDetail, publisher, locator, detail, ...rest } = unit;
   const text = neutralizeText(unit.text, now);
   if (text.action === "rejected" || text.text === "") return null;
   let detailText: string | undefined;
+  let altered = text.action === "neutralized";
   if (detail !== undefined) {
     const d = neutralizeText(detail, now);
     if (d.action === "rejected" || d.text === "" || (strictDetail === true && d.action !== "clean")) return null;
     detailText = d.text;
+    altered ||= d.action === "neutralized";
   }
   const publisherScan = publisher === undefined ? undefined : neutralizeText(publisher, now);
   const locatorScan = locator === undefined ? undefined : neutralizeText(locator, now);
@@ -291,17 +304,31 @@ function neutralized(unit: RawUnit, now: Date): LookupUnit | null {
     ...(publisherScan === undefined || publisherScan.action !== "clean" ? {} : { publisher: publisherScan.text }),
     ...(locatorScan === undefined || locatorScan.action !== "clean" || locatorScan.text !== locator ? {} : { locator })
   };
-  return JSON.stringify(out).length > MAX_UNIT_CHARS ? null : out;
+  return JSON.stringify(out).length > MAX_UNIT_CHARS ? null : { unit: out, altered };
+}
+
+/**
+ * Kan delene av en delt gruppe få `group_ok`? Hele gruppen vurderes, ikke bare den delen som står på siden: hver enhet må finnes, være urørt av nøytraliseringen og få ja av predikatet. Alt annet (intet predikat, et kast,
+ * et annet svar enn `true`) er nei: da holder skyskjermen delene tilbake.
+ */
+function wholeGroupIsCloudSafe(cleaned: ReadonlyArray<Cleaned | null>, cloudSafeUnit: CloudSafeUnit | undefined): boolean {
+  if (cloudSafeUnit === undefined) return false;
+  try {
+    return cleaned.every((c) => c !== null && !c.altered && cloudSafeUnit(c.unit) === true);
+  } catch {
+    return false;
+  }
 }
 
 /** Merket en enhet får når gruppen den hører til ikke står samlet på siden (se `pageOfSection`), og plassen det tar i budsjettet. */
 const PARTIAL_MARK_CHARS = JSON.stringify({ partial: true }).length;
 
 /**
- * En side av en seksjon. En gruppe (prosedyre, sjekkliste, tre) legges ikke over to sider når den får plass på én: siden stopper heller foran den. Er gruppen større enn en side, deles den, og hver del merkes `partial`
- * (skyskjermen kan ikke kontrollere en del og holder den tilbake). Usikre grupper utelates i sin helhet.
+ * En side av en seksjon. En gruppe (prosedyre, sjekkliste, tre) legges ikke over to sider når den får plass på én: siden stopper heller foran den. Er gruppen større enn en side, deles den, og hver del merkes `partial`.
+ * Skyskjermen kan ikke kontrollere en del, så den godtar den bare med `group_ok`, som settes når HELE gruppen består `cloudSafeUnit` (`wholeGroupIsCloudSafe`). Merket påvirker ikke sidene eller `next_offset`, og legger til
+ * 16 tegn per delt enhet utover `MAX_PAGE_CHARS` (godt innenfor den lokale modellens grense). Usikre grupper utelates i sin helhet.
  */
-export function pageOfSection(view: PackView, request: { readonly section: LookupSection; readonly offset: number; readonly limit: number }, now: Date): ContentPage {
+export function pageOfSection(view: PackView, request: { readonly section: LookupSection; readonly offset: number; readonly limit: number }, now: Date, cloudSafeUnit?: CloudSafeUnit): ContentPage {
   const groups = groupsOf(view, request.section);
   const total = groups.reduce((n, g) => n + g.length, 0);
   const offset = Math.max(0, Math.floor(request.offset));
@@ -323,13 +350,13 @@ export function pageOfSection(view: PackView, request: { readonly section: Looku
     const sizeOf = (unit: LookupUnit): number => JSON.stringify(unit).length + 1 + mark;
     // noe er allerede lest (også utelatt): får ikke resten av gruppen plass, begynner neste side med den
     if (consumed > offset && group.length > 1) {
-      const rest = unsafe ? 0 : (cleaned.slice(from) as LookupUnit[]).reduce((n, u) => n + sizeOf(u), 0);
+      const rest = unsafe ? 0 : (cleaned.slice(from) as Cleaned[]).reduce((n, c) => n + sizeOf(c.unit), 0);
       if (start + group.length > end || chars + rest > MAX_PAGE_CHARS) break;
     }
     const before = units.length;
     for (let i = from; i < group.length && start + i < end; i += 1) {
-      const unit = cleaned[i];
-      if (unsafe || unit === null || unit === undefined) {
+      const unit = cleaned[i]?.unit;
+      if (unsafe || unit === undefined) {
         removed += 1;
       } else {
         if (units.length > 0 && chars + sizeOf(unit) > MAX_PAGE_CHARS) break;
@@ -339,7 +366,10 @@ export function pageOfSection(view: PackView, request: { readonly section: Looku
       consumed = start + i + 1;
     }
     const shown = units.length - before;
-    if (shown > 0 && shown < group.length) for (let i = before; i < units.length; i += 1) units[i] = { ...units[i]!, partial: true };
+    if (shown > 0 && shown < group.length) {
+      const flags = wholeGroupIsCloudSafe(cleaned, cloudSafeUnit) ? { partial: true as const, group_ok: true as const } : { partial: true as const };
+      for (let i = before; i < units.length; i += 1) units[i] = { ...units[i]!, ...flags };
+    }
     if (consumed < Math.min(index, end)) break page;
   }
   return { units, total_units: total, next_offset: consumed < total ? consumed : null, removed_units: removed };

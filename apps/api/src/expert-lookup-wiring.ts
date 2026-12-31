@@ -4,6 +4,7 @@ import { withTenantTransaction, writeAudit } from "@jarvis/core";
 import { PgScopeResolver, readExpertPack, searchExpertPacks, systemClock, type LookupDeps, type LookupUse, type RegistryClock } from "@jarvis/expert-registry";
 import { recordUsageEvent } from "@jarvis/expert-registry/usage";
 import { ExpertPackTransport, expertToolDefinitions, type ExpertLookupPort, type ToolDefinition } from "@jarvis/tool-gateway";
+import { expertUnitCloudSafe } from "./cloud-expert-screen.ts";
 import { RESTRICTED_CONTEXT_GUARD_FLAG } from "./restricted-context-guard.ts";
 
 /**
@@ -76,7 +77,8 @@ async function recordUse(pool: pg.Pool, clock: RegistryClock, use: LookupUse): P
 
 export function expertLookupPort(pool: pg.Pool, clock: RegistryClock = systemClock): ExpertLookupPort {
   // En bruk-tids-kontroll (WP-EX4: `checkPackForUse(...).withheld`) kobles på her som `excludeAtUse`: lasteren spør den for hver versjon før noe bygges (`lookup.ts`, `open`).
-  const deps: LookupDeps = { pool, clock, scopes: new PgScopeResolver(pool), recordUse: (use) => recordUse(pool, clock, use) };
+  // Skyskjermens regel gis til lasteren, så den kan merke delte, trygge grupper `group_ok` (lasteren importerer ikke appen).
+  const deps: LookupDeps = { pool, clock, scopes: new PgScopeResolver(pool), recordUse: (use) => recordUse(pool, clock, use), cloudSafeUnit: expertUnitCloudSafe };
   return {
     search: (caller, query) => searchExpertPacks(deps, caller, query),
     read: (caller, query) => readExpertPack(deps, caller, query)

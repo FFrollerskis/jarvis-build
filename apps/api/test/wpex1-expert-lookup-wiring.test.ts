@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
-import { LOOKUP_SECTIONS, RISK_CLASSES } from "@jarvis/expert-registry";
+import { LOOKUP_SECTIONS, PgScopeResolver, RISK_CLASSES, readExpertPack, searchExpertPacks, systemClock } from "@jarvis/expert-registry";
 import { renderToolResultTextForLocal, type ToolResultMessage } from "@jarvis/provider-adapters";
 import { EXPERT_HIGH_RISK_DISCLAIMER, EXPERT_RISK_CLASSES, EXPERT_SECTIONS, EXPERT_UNTRUSTED_NOTICE, ExpertPackTransport, type ExpertCaller } from "@jarvis/tool-gateway";
 import { screenToolResultForCloud } from "../src/cloud-tool-screen.ts";
@@ -217,6 +217,103 @@ describe("skyskjermen mot registerets ekte utdata", () => {
     const out = await toolResult("read_pack", { expert_id: "mixed", section: "claims" });
     expect(unitsOf(out).map((u) => u["ref"])).toEqual(["c-001", "c-002", "c-003", "c-lic", "c-mix"]);
     expect(unitsOf(screenToolResultForCloud(out).result).map((u) => u["ref"])).toEqual(["c-001", "c-002", "c-003"]);
+  });
+});
+
+describe("delte grupper og skymodellen (`group_ok`)", () => {
+  const identity = { person_id: P_A, tenant_id: T_A, memory_space_id: "business", session_id: "ses-g", device_id: "dev-1", channel: "web", auth_strength: "strong" } as unknown as IdentityContext;
+  const bigStep = (n: number): string => `BIGSTEP-${n} ${"compare the value delivered with the nearest alternative and note the result. ".repeat(4)}`.slice(0, 290);
+  const ITEMS = Array.from({ length: 16 }, (_, i) => `i-${i + 1}`);
+  const STEPS = Array.from({ length: 10 }, (_, i) => `s-${i + 1}`);
+
+  /** Offentlig, global lavrisikopakke: en prosedyre på 14 enheter og en sjekkliste på 16 punkter (begge større enn en side på 12 enheter / 3500 tegn). */
+  const bigPack = (expert_id: string, lastStep = bigStep(10)): Raw => {
+    const draft = draftPack({ expert_id, domain: expert_id.replaceAll("-", "_") });
+    const base = (draft["procedures"] as Raw[])[0]!;
+    draft["procedures"] = [{ ...base, preconditions: ["The cost base is known.", "The buyer segment is known.", "The alternative is known."], steps: STEPS.map((step_id, i) => ({ step_id, text: i === 9 ? lastStep : bigStep(i + 1), claim_refs: ["c-001"] })) }];
+    draft["checklists"] = [{ checklist_id: "k-1", title: "Price review", items: ITEMS.map((item_id, i) => ({ item_id, text: `CHECKITEM-${i + 1} confirm the value.`, claim_refs: ["c-001"] })), claim_refs: ["c-001"], evidence_refs: [], taint: base["taint"], evidence_scope: "global" }];
+    return draft;
+  };
+
+  type Port = ConstructorParameters<typeof ExpertPackTransport>[0];
+  /** Alle sidene av en seksjon, gjennom den ekte transporten (samme resultatform som gatewayen gir motoren). */
+  const pagesOf = async (expert_id: string, section: string, port: Port = expertLookupPort(h.db.appPool)): Promise<ToolResultMessage[]> => {
+    const transport = new ExpertPackTransport(port);
+    const pages: ToolResultMessage[] = [];
+    for (let offset: number | null = 0; offset !== null && pages.length < 10; ) {
+      const { data } = await transport.invoke("read_pack", { expert_id, section, offset }, "c", { identity });
+      pages.push({ tool_call_id: "c", tool_name: "expert__read_pack", execution_id: "e", success: true, at: new Date().toISOString(), source: "expert.read_pack", output: data! });
+      offset = (data as unknown as { next_offset: number | null }).next_offset;
+    }
+    return pages;
+  };
+  const unitsOf = (out: ToolResultMessage): Array<Record<string, unknown>> => (out.output as { units: Array<Record<string, unknown>> }).units;
+  const refsOf = (pages: ToolResultMessage[]): unknown[] => pages.flatMap(unitsOf).map((u) => u["ref"]);
+
+  it("skymodellen får hele prosedyren og sjekklisten over flere sider, og en lokal lesing av dem er ikke noe skyen ikke ville fått", async () => {
+    await publish(bigPack("big"));
+    for (const [section, refs] of [["procedures", ["p-001", "pre-1", "pre-2", "pre-3", ...STEPS]], ["checklists", ["k-1", ...ITEMS]]] as const) {
+      const pages = await pagesOf("big", section);
+      expect(pages.length, section).toBeGreaterThan(1);
+      for (const page of pages) {
+        const screened = screenToolResultForCloud(page);
+        // `withheld === 0` er også det `conversation.ts` spør før en lokal lesing låser samtalen
+        expect(screened.withheld, section).toBe(0);
+        expect(screened.result).toBe(page);
+      }
+      expect(refsOf(pages), section).toEqual(refs);
+      expect(pages.flatMap(unitsOf).every((u) => u["partial"] === true && u["group_ok"] === true), section).toBe(true);
+    }
+  });
+
+  it("ett helsesteg på side 2 holder HELE prosedyren tilbake på side 1 og side 2", async () => {
+    await publish(bigPack("big-health", "Check whether the customer has a diagnosis or takes medication."));
+    const pages = await pagesOf("big-health", "procedures");
+    expect(pages).toHaveLength(2);
+    expect(refsOf([pages[0]!])).not.toContain("s-10");
+    expect(refsOf([pages[1]!])).toContain("s-10");
+    for (const page of pages) {
+      expect(unitsOf(page).some((u) => "group_ok" in u)).toBe(false);
+      const screened = screenToolResultForCloud(page);
+      expect(screened.withheld).toBe(unitsOf(page).length);
+      expect(unitsOf(screened.result)).toEqual([]);
+    }
+  });
+
+  it("uten predikat (lasteren alene) holdes delte grupper tilbake fra skymodellen", async () => {
+    const deps = { pool: h.db.appPool, clock: systemClock, scopes: new PgScopeResolver(h.db.appPool), recordUse: async () => true };
+    const port: Port = { search: (who, query) => searchExpertPacks(deps, who, query), read: (who, query) => readExpertPack(deps, who, query as never) };
+    for (const section of ["procedures", "checklists"]) {
+      const pages = await pagesOf("big", section, port);
+      expect(pages.length, section).toBeGreaterThan(1);
+      for (const page of pages) expect(unitsOf(screenToolResultForCloud(page).result), section).toEqual([]);
+    }
+  });
+
+  it("en full side av en delt gruppe (høy risiko, lange metadata, `group_ok`) når den lokale modellen uavkortet", async () => {
+    const id = `split-${"x".repeat(70)}`;
+    const draft = draftPack({ expert_id: id, domain: `split_${"y".repeat(70)}`, title: "Pricing review ".repeat(10).trim(), risk_class: "high", jurisdictions: ["NO"] });
+    const base = (draft["procedures"] as Raw[])[0]!;
+    draft["procedures"] = [];
+    draft["checklists"] = [{ checklist_id: "k-1", title: "Price review", items: Array.from({ length: 40 }, (_, i) => ({ item_id: `i-${i + 1}`, text: `ITEM-${i + 1} confirm the value of the offer.`, claim_refs: ["c-001"] })), claim_refs: ["c-001"], evidence_refs: [], taint: base["taint"], evidence_scope: "global" }];
+    const long = await publish(draft);
+    await asApp(h.db, T_A, (c) => insertFreshness(c, long, "verified"));
+    const transport = new ExpertPackTransport(expertLookupPort(h.db.appPool));
+    const jurisdictions = Array.from({ length: 8 }, (_, i) => `NO-0${i + 1}`);
+    let offset: number | null = 0;
+    let pages = 0;
+    while (offset !== null && pages < 10) {
+      const { data } = await transport.invoke("read_pack", { expert_id: id, section: "checklists", offset, limit: 20, jurisdictions }, "c", { identity });
+      const page = data as unknown as { ok: boolean; units: Array<{ ref: string; group_ok?: boolean }>; next_offset: number | null };
+      expect(page.ok, JSON.stringify(page).slice(0, 400)).toBe(true);
+      expect(page.units.every((u) => u.group_ok === true)).toBe(true);
+      const message = renderToolResultTextForLocal({ tool_call_id: "c", tool_name: "expert__read_pack", execution_id: "x".repeat(120), success: true, at: new Date().toISOString(), trust: "untrusted", source: "expert.read_pack", bounds: { truncated: false, max_chars: 20_000 }, output: data! });
+      expect(message).not.toContain("[avkortet]");
+      for (const unit of page.units) expect(message).toContain(`"ref":"${unit.ref}"`);
+      offset = page.next_offset;
+      pages += 1;
+    }
+    expect(pages).toBeGreaterThan(1);
   });
 });
 
