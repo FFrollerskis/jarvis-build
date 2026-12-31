@@ -234,7 +234,8 @@ const REVIEWED_KEY_EXPRESSIONS: ReviewedKeyExpression[] = [
  */
 const REVIEWED_OPTIONAL_KEY_SPREADS: ReviewedOptionalKeySpread[] = [
   { file: "apps/api/src/server.ts", spread: "(idempotencyKey !== undefined ? { idempotency_key: idempotencyKey } : {})", count: 1, guarantee: "result_surfaced", why: "`/growth/experiments`: eierens nøkkel (`fieldOptionalString`); en `required`-handling uten nøkkel avvises i enforce, og avvisningsgrunnen returneres i svaret (`ok: false, reason`)" },
-  { file: "modules/comms/src/owner-actions.ts", spread: "(idempotencyKey !== undefined ? { idempotency_key: idempotencyKey } : {})", count: 1, guarantee: "result_surfaced", why: "`executeOwnerAction`: eierens nøkkel (valgfri); `result.reason` returneres til eier-ruten (`{ ok: false, status: \"failed\", reason }`), aldri svelget" }
+  { file: "modules/comms/src/owner-actions.ts", spread: "(idempotencyKey !== undefined ? { idempotency_key: idempotencyKey } : {})", count: 1, guarantee: "result_surfaced", why: "`executeOwnerAction`: eierens nøkkel (valgfri); `result.reason` returneres til eier-ruten (`{ ok: false, status: \"failed\", reason }`), aldri svelget" },
+  { file: "modules/telephony/src/owner-actions.ts", spread: "(idempotencyKey !== undefined ? { idempotency_key: idempotencyKey } : {})", count: 1, guarantee: "result_surfaced", why: "`executeTelephonyOwnerAction` (WP-JX5a): eierens nøkkel; `enqueue_call`/`place_call` krever den før kallet (`idempotency_key_required`), og `result.reason` returneres til eier-ruten (`{ ok: false, status: \"failed\", reason }`), aldri svelget" }
 ];
 
 /** `.execute(<ikke objektliteral>)` med ÉN parameter: forespørselen bygges andre steder og er ikke synlig for skanneren. */

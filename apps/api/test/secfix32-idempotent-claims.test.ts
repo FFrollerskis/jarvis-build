@@ -70,7 +70,8 @@ const SAFE_TO_REPEAT: Record<string, string> = {
   "memory.propose": "minnet har NOOP på likt innhold",
   "situations.subscribe": "upsert på kilde, hendelse og filter",
   "support.ingest_message": "unik kilde-meldings-id",
-  "support.reply": "domenets påkrevde idempotency_key"
+  "support.reply": "domenets påkrevde idempotency_key",
+  "telephony.close_call": "tilstandsmaskin: samme avklaring igjen returnerer raden uendret, et annet utfall avvises"
 };
 
 const all = [...registry(), ...stamped(), ...conditionalDefinitionsStamped()];

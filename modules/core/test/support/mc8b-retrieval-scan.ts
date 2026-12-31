@@ -17,7 +17,7 @@ import ts from "typescript";
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 
 /** Navneformen på en retrieval-inngang: `modul:Klasse.metode` eller `modul:fil.funksjon`, valgfritt `#ledd` for en delspørring. */
-export const ENTRY_LITERAL = /^(memory|knowledge|vision|conversation-graph|core|context|commitments):[A-Za-z][A-Za-z0-9_-]*\.[A-Za-z][A-Za-z0-9_]*(#[A-Za-z0-9_]+)?$/;
+export const ENTRY_LITERAL = /^(memory|knowledge|vision|conversation-graph|core|context|commitments|telephony):[A-Za-z][A-Za-z0-9_-]*\.[A-Za-z][A-Za-z0-9_]*(#[A-Za-z0-9_]+)?$/;
 /** Case-insensitiv (fiksrunde 1, F9, A-LOW-1/B-L1): `select ... from` i små bokstaver er like mye en lesing som `SELECT ... FROM`. */
 const SELECT_SQL = /\bSELECT\b[\s\S]{0,6000}?\bFROM\b/i;
 /** `TABLE <navn>` som selvstendig setning er en lesing av hele tabellen (`SELECT * FROM`). `CREATE/ALTER/DROP TABLE` har noe foran og treffer ikke. */

@@ -579,9 +579,19 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   // evidensmodell uten fritekst: space- og tenant-scope tar ALT i rommet. `session_id`/`task_id` i radene er rene korrelasjons-id-er (ingen FK), så conversation-scope røres bevisst IKKE (se docs/runbooks/WPEV11_OUTCOME_LEDGER.md).
   await planCommitmentsOfSpace(client, mode, result, tenantId, space);
   await planOutcomeLedgerOfSpace(client, mode, result, tenantId, space);
+  await planTelephonyOfSpace(client, mode, result, tenantId, space);
   await planEvalLabOfSpace(client, mode, result, tenantId, space);
   await planExperiencesOfSpace(client, mode, result, tenantId, space);
   return result;
+}
+
+// WP-JX5a (migrasjon 223): telefonikjernen. Tre tenant+space-skopede tabeller med RESTRICTIVE memory-space-RLS; historikken og sesjonene har motpartens hash og maskerte hint (mens sesjonen er åpen også nummeret og manuset), numrene er eierens
+// egne. DELETE er kun tillatt i en slettetransaksjon (`jarvis.erasure_in_progress`) eller, for utløpte sesjoner, i oppbevaringsryddingen. Barn før forelder (sammensatte FK-er uten kaskade): hendelser, sesjoner, numre.
+/** Telefonidataene i ÉTT rom, alle aktører. Kalleren har satt rommets RLS-kontekst (nøyaktig dette rommet). */
+async function planTelephonyOfSpace(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, space: string): Promise<void> {
+  for (const table of ["telephony_call_session_events", "telephony_call_sessions", "telephony_numbers"]) {
+    add(result, table, await run(client, mode, table, "tenant_id = $1 AND memory_space_id = $2", [tenantId, space]));
+  }
 }
 
 // WP-EV4 (migrasjon 287): evalueringslaben (oppgaver, suiteversjoner, kjøringer, resultater, etiketter, sammenligninger, forbruk, budsjett). Oppgavetekst, referansesvar og modellsvar kan inneholde persondata; DELETE er kun tillatt i en

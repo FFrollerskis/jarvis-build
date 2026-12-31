@@ -46,6 +46,7 @@
     "@jarvis/situations": "workspace:*",
     "@jarvis/support": "workspace:*",
     "@jarvis/tasks": "workspace:*",
+    "@jarvis/telephony": "workspace:*",
     "@jarvis/tool-gateway": "workspace:*",
     "@jarvis/vision": "workspace:*",
     "@jarvis/watchdog": "workspace:*",

@@ -38,6 +38,8 @@ const BASELINE: Record<string, string> = {
   // WP-MC7 fiks-runde 1 (A-F5): ingen rader for authority v2-portenes minneimplementasjoner. De ligger i `modules/policy/test/support/authority-v2-in-memory.ts` (ikke i `src/`, ikke i barrelen): `FakeSecondDeviceVerifier` godtar ALT bevis som standard, så den skal aldri kunne nås
   // fra produksjonskode (da ville distinct-device kunne omgås). Baselinen er IKKE utvidet for MC-7.
   "modules/tasks/src/coding.ts#ScriptedCodingAgent": "deterministisk kodeagent for tester/dev (produksjon: ClaudeCodeAgent)",
+  // WP-JX5a (brief: leverandørport + falsk leverandør, ingen ekte leverandør i del a): den ligger i `src` fordi api-oppstarten konstruerer den ved JARVIS_TELEPHONY_PROVIDER=fake utenfor produksjon; `parseTelephonyConfig` nekter `fake` i produksjon.
+  "modules/telephony/src/adapter.ts#FakeTelephonyAdapter": "falsk telefonileverandør (ringer aldri noen): valgbar kun utenfor produksjon (JARVIS_TELEPHONY_PROVIDER=fake); ekte adaptere er en egen, senere pakke",
   "modules/tool-gateway/src/integrations.ts#FakeTransport": "test-transport brukt av mange tester via @jarvis/tool-gateway",
   "modules/tool-gateway/src/github-rate-limit-controller.ts#InMemoryGithubRateLimitStore": "prosess-lokal rate-limit-store (default)",
   "apps/voice-gateway/src/tts.ts#FakeTts": "deterministisk TTS for tester/dev bak SpeechAdapter-grensen",

@@ -44,8 +44,9 @@ describe("R8b register: form og dekning", () => {
     const counts: Record<string, number> = {};
     for (const value of Object.values(AUTH)) counts[value] = (counts[value] ?? 0) + 1;
     // WP-EV4: +1 eier (/evals/query) og +1 eier+step-up (/evals/mutate).
-    // WP-CI1a: +`/owner/experience-ledger` (eier: kun lesing) og `.../forget` (eier+step-up). Med EV4 og CI1a sammen: eier 38, eier+step-up 36.
-    expect(counts).toEqual({ "anonym": 18, "grant": 49, "eier": 38, "eier+step-up": 36 });
+    // WP-CI1a: +`/owner/experience-ledger` (eier: kun lesing) og `.../forget` (eier+step-up).
+    // WP-JX5a: +`/webhooks/telephony/events` (anonym: leverandørsignert) og `/telephony/action` (eier+step-up). Samlet: anonym 19, eier 38, eier+step-up 37.
+    expect(counts).toEqual({ "anonym": 19, "grant": 49, "eier": 38, "eier+step-up": 37 });
   });
 });
 

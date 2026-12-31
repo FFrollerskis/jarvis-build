@@ -86,7 +86,8 @@ export const DYNAMIC_TARGET_SITES: Readonly<Record<string, DynamicSite>> = {
   "incidents/src/recovery.ts": { act_tier_free: ["incidents", "docker"], why: "recovery-motoren velger start/stop av en container dynamisk (`recoveryAction`); incidents er eier-eksklusivt" },
   "knowledge/src/drive-source.ts": { act_tier_free: ["knowledge"], why: "kunnskapsinnlesing leser fra drive (list/les) fra en bakgrunnsjobb; knowledge står ikke i handlingsnivået" },
   "owner-controls/src/transport.ts": { act_tier_free: ["owner_controls"], why: "live-test av en connector (`definition.live_test`, lesing) fra eierens kontrollflate; owner_controls er eier-eksklusivt og står ikke i handlingsnivået" },
-  "situations/src/service.ts": { act_tier_free: ["situations"], why: "varsel via telegram.notify (eierens egen kanal) og den autonome utførelsen av en eier-bundet autonomi-policy (`request.tool_id`); situations står ikke i handlingsnivået, og autonomi-binding kan aldri erklæres for pay/control/delete (WP-G4b K1)" }
+  "situations/src/service.ts": { act_tier_free: ["situations"], why: "varsel via telegram.notify (eierens egen kanal) og den autonome utførelsen av en eier-bundet autonomi-policy (`request.tool_id`); situations står ikke i handlingsnivået, og autonomi-binding kan aldri erklæres for pay/control/delete (WP-G4b K1)" },
+  "telephony/src/owner-actions.ts": { act_tier_free: ["telephony"], why: "eierens telefonihandlinger (WP-JX5a) kjøres fra en eier-rute (`POST /telephony/action`) etter grant og step-up, ikke fra en modell-synlig definisjon; telephony står ikke i handlingsnivået" }
 };
 
 interface ExecuteCall { readonly file: string; readonly tool_id: string | null; readonly action: string | null }

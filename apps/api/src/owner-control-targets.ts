@@ -3,6 +3,7 @@ import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
 import { COMMS_PEPPER_REF, PROVIDER_CREDENTIAL_REFS as COMMS_PROVIDER_CREDENTIAL_REFS, WEBHOOK_SECRET_REFS } from "@jarvis/comms";
 import type { FreezeResolution, RevokeResolution } from "@jarvis/owner-controls";
 import { FREEZE_TARGET_ALIASES } from "@jarvis/policy";
+import { TELEPHONY_WEBHOOK_SECRET_REF } from "@jarvis/telephony";
 import {
   CONNECTOR_REGISTRY, FINANCE_PROVIDER_CREDENTIAL_REFS, PERSONAL_SECRET_REFS, connectorRefGroup, type ConnectorDefinition, type ToolDefinition
 } from "@jarvis/tool-gateway";
@@ -48,7 +49,7 @@ const HOME_ASSISTANT_FORMS = ["home_assistant", "home-assistant"] as const;
 export function directReaderRefs(env: NodeJS.ProcessEnv = process.env): ReadonlySet<string> {
   const refs = new Set<string>([
     "JARVIS_STRIPE_WEBHOOK_SECRET", "JARVIS_VIPPS_WEBHOOK_SECRET", "JARVIS_NEONOMICS_WEBHOOK_API_KEY", "JARVIS_PRODUCT_USAGE_WEBHOOK_SECRET", "JARVIS_FIKEN_COMPANY_SLUG",
-    ...Object.values(WEBHOOK_SECRET_REFS), COMMS_PEPPER_REF, ...Object.values(PERSONAL_SECRET_REFS)
+    ...Object.values(WEBHOOK_SECRET_REFS), COMMS_PEPPER_REF, ...Object.values(PERSONAL_SECRET_REFS), TELEPHONY_WEBHOOK_SECRET_REF
   ]);
   const oidc = env["JARVIS_OIDC_CLIENT_SECRET_REF"]; // NAVNET på OIDC-klienthemmeligheten i vaulten (konfigurert per miljø)
   if (oidc !== undefined && oidc.length > 0) refs.add(oidc);

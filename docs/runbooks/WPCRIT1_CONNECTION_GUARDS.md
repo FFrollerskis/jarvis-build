@@ -32,13 +32,13 @@ utløpsdato senest 2027-12-31. Dagen etter utløp er vakten rød.
 - **AC10:** et bevis er et kall utenfor `.skip`/`.todo`/`.skipIf`/`.runIf`, av en funksjon registreringsfilen nevner, i en test som **importerer** den filen (eller filen funksjonen er definert i).
   `runDailyJobs` kjører alle daglige jobber bortsett fra dem den nevner. Tidtakere er `setInterval` utenfor `modules/` og selvplanleggende `setTimeout`-løkker hvor som helst.
 
-## Dagens tall (2026-12-31, etter kjede 8 og WP-CI1a)
+## Dagens tall (2026-12-31, etter kjede 8, WP-CI1a og WP-JX5a)
 
 - AC1: 114 filer i 28 grupper (71 ukoblet, 32 kun verktøy, 11 frosset) og 14 `built_unwired`-komponenter.
-- AC5: 79 utsatte ruter (78 pluss én rutefamilie) fordelt på 8 økter.
+- AC5: 80 utsatte ruter (79 pluss én rutefamilie) fordelt på 8 økter.
 - AC6: 50 manglende sider (23 uten produsent, 27 uten konsument) av 28 deklarerte typer.
-- AC10: 55 jobber: 28 daglige via flyt XX-02 (**delbevis**: raden er `planned` med `partialProof`, og tre av synkjobbene ender med `last_error` for org-tenanten, Q-48),
-  25 av en test i standardsuiten (24 i nødbremsregisteret, 1 i job-runneren), 2 waivet; 3 tidtakere er klassifisert som «ikke jobb».
+- AC10: 56 jobber: 28 daglige via flyt XX-02 (**delbevis**: raden er `planned` med `partialProof`, og tre av synkjobbene ender med `last_error` for org-tenanten, Q-48),
+  26 av en test i standardsuiten (25 i nødbremsregisteret, 1 i job-runneren), 2 waivet; 3 tidtakere er klassifisert som «ikke jobb».
 - AC11: 41 manglende sider (22 uten skriver, 19 uten leser) på 23 tabeller. Ny: `policy_decisions` skrives av appen, men eneste oppslag er oppryddingen.
 
 16 waiver-rader utløper 2027-03-31; da blir AC1, AC5, AC10 og AC11 røde hvis ingenting er gjort.
