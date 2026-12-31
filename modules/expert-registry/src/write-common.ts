@@ -61,7 +61,8 @@ export async function runWrite<T>(pool: pg.Pool, request: WriteRequestBase, audi
     denied = mapped;
   }
   if (request.dry_run !== true) await auditDenial(pool, request, audit, denied);
-  const rules = denied instanceof Denial && Array.isArray(denied.extra["rules"]) ? (denied.extra["rules"] as readonly string[]) : undefined;
+  // kun verifikasjonsavslaget bærer regelnavnene i svaret: andre avslag er uendret for kalleren (de står i revisjonen)
+  const rules = denied instanceof Denial && denied.code === "verification_rejected" && Array.isArray(denied.extra["rules"]) ? (denied.extra["rules"] as readonly string[]) : undefined;
   return { ok: false, code: denied.code, detail: denied.detail, ...(rules === undefined ? {} : { rules }) };
 }
 
