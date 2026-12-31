@@ -1,10 +1,13 @@
 import type { AddressInfo } from "node:net";
 import type { IdentityContext } from "@jarvis/contracts";
+import { LocalHashEmbedding } from "@jarvis/memory";
+import { VisionCameraService, VisionCaptureService, VisionEmbeddingService, VisionInventoryService, VisionLastSeenService, VisionService, type VisionIngestPipeline } from "@jarvis/vision";
 import { FeedbackService, SignalLogService, SimulationService, SituationSignalsTransport, situationSignalsToolDefinitions } from "@jarvis/situations";
 import { OTHER, OWNER, startG4Db, TENANT_A, TENANT_B, type G4Db } from "../../../../modules/situations/test/support/wpg4-db.ts";
 import { ownerPredicate } from "../../src/control-center/register.ts";
 import { createOwnerUiWiring } from "../../src/owner-ui/wiring.ts";
 import { createApiServer, type ApiDeps } from "../../src/server.ts";
+import type { VisionApiDeps, VisionStatusReport } from "../../src/vision-routes.ts";
 import type { FetchAnswer, ScriptedFetchRoute } from "./fake-dom.ts";
 
 /**
@@ -19,6 +22,26 @@ export type Json = Record<string, any>; // eslint-disable-line @typescript-eslin
 export interface ApiReply { status: number; body: Json; headers: Headers; text: string }
 
 export const OWNER_UI_ON_ENV: Readonly<Record<string, string>> = Object.freeze({ JARVIS_OWNER_UI: "on", JARVIS_OWNER_UI_SURFACES: "situations" });
+/** WP-UI1b: alle flater (UI1a + UI1b). */
+export const OWNER_UI_ALL_ENV: Readonly<Record<string, string>> = Object.freeze({ JARVIS_OWNER_UI: "on", JARVIS_OWNER_UI_SURFACES: "situations,vision,ledger" });
+
+/** Ledger-testens registeroppslag: en klasse C-, D- og B-handling med kjent oppfølging; alt annet er ukjent (som klasse D). */
+export const LEDGER_REGISTRY = {
+  get: (toolId: string, action: string) =>
+    action === "mutate" && (toolId === "rt_c" || toolId === "rt_d" || toolId === "rt_b")
+      ? ({ capability_class: toolId === "rt_c" ? "C" : toolId === "rt_d" ? "D" : "B", rollback_procedure: `sjekk hos leverandøren (${toolId})` } as never)
+      : undefined
+};
+
+/** Et helsebilde i rutens form (uten innhold). */
+export const VISION_STATUS: VisionStatusReport = {
+  poller: { enabled: false },
+  maintenance: { light: null, full: null, light_run: { running_since: null, skipped_ticks: 0, abandoned_runs: 0 } },
+  ingest: { inventory_label_invalid: 0, inventory_label_rejected: 0, last_inventory_skip_at: null },
+  storage: { maintenance_enabled: true, writing_enabled: false },
+  classifier: false,
+  embeddings: true
+};
 /** Eier-porten som `main.ts` har den (`ownerPredicate(ownerAuthority)`): kun eieren selv i en eier-tenant, aldri en delegering og aldri en annen tenant. */
 export const OWNER_GATE: (identity: IdentityContext) => boolean = ownerPredicate({ owner_person_id: OWNER, owner_tenants: [TENANT_A] });
 /** En grant-økt-id som begynner slik gir identiteten en delegering (`delegation_id`), som den ekte eier-porten aldri godtar. */
@@ -34,7 +57,12 @@ export interface ServerOptions {
   killSwitch?: KillSwitchState | "absent";
   /** Utelat `deps.ownerUi` selv om wiringen ville bygget det (kun for paritetstester). Standard: wiringens eget resultat. */
   withoutOwner?: boolean;
+  /** WP-UI1b: `/vision/*` (ekte tjenester mot samme database). `full` har status og retensjon, `minimal` mangler begge (rutene gir 503), `off` (standard) monterer ikke `deps.vision`. */
+  vision?: "full" | "minimal" | "off";
+  /** WP-UI1b: `/tool-ledger/*` (`deps.toolLedger`). Standard `false`. */
+  ledger?: boolean;
 }
+export interface LedgerSeed { tenant?: string; tool?: string; reason?: string | null; external?: string | null; action?: string }
 export interface OwnerUiServer {
   base: string;
   deps: ApiDeps;
@@ -50,6 +78,8 @@ export interface OwnerUiWorld {
   listen(options?: ServerOptions): Promise<OwnerUiServer>;
   call(base: string, path: string, token: string | null, body?: Record<string, unknown>): Promise<ApiReply>;
   post(base: string, path: string, body: unknown): Promise<ApiReply>;
+  /** WP-UI1b: en rad i verktøyledgeren (`tool_executions`), `ageMinutes` gammel. */
+  seedLedger(key: string, status: string, ageMinutes: number, over?: LedgerSeed): Promise<void>;
   /** Siste revisjonsrader for tenant A etter testens start (`audit_events` er append-only: hver test leser kun egne rader). */
   resetAuditBaseline(): Promise<void>;
   audit(typePrefix?: string): Promise<Array<{ type: string; person_id: string; session_id: string | null; task_id: string | null; decision: string | null; payload: Json }>>;
@@ -62,6 +92,20 @@ export async function startOwnerUiWorld(label: string): Promise<OwnerUiWorld> {
   const servers: OwnerUiServer[] = [];
   let auditBaseline = 0;
   const grant = (over: Partial<Grant> = {}): Grant => ({ person_id: OWNER, tenant_id: TENANT_A, channel: "web", auth_strength: "signed", session_id: "s-owner", memory_space: "home", device_id: "web-owner", ...over });
+  const visionDeps = (full: boolean): VisionApiDeps => {
+    const cameras = new VisionCameraService(db.appPool);
+    const inventory = new VisionInventoryService(db.appPool);
+    const embeddings = new VisionEmbeddingService(db.appPool, new LocalHashEmbedding());
+    return {
+      cameras,
+      // Kun forespørselen (en rad) brukes her: bildepipelinen og enhetsregisteret er opplastingens (enhetsrutene er ikke eierflate).
+      capture: new VisionCaptureService(db.appPool, cameras, {} as unknown as VisionIngestPipeline, { approverFor: async () => undefined }),
+      lastSeen: new VisionLastSeenService(db.appPool, { embeddings, inventory }),
+      inventory,
+      maxUploadBytes: 64 * 1024,
+      ...(full ? { status: () => VISION_STATUS, retention: new VisionService(db.appPool) } : {})
+    };
+  };
 
   const world: OwnerUiWorld = {
     db, grants, grant,
@@ -76,7 +120,12 @@ export async function startOwnerUiWorld(label: string): Promise<OwnerUiWorld> {
       const situationSignals = { registry: db.registry, engine: db.engine, logs, simulation, runner, ...(feedback !== undefined ? { feedback } : {}) };
       // Verktøydefinisjonene bygges som i `situation-signals-wiring.ts`: klasse, angrebarhet og tillit i katalogen avledes derfra.
       const tools = situationSignalsToolDefinitions(new SituationSignalsTransport(situationSignals as never), { feedback: feedbackOn });
-      const wiring = createOwnerUiWiring({ env: options.env ?? OWNER_UI_ON_ENV, situations: mode === "off" ? null : { tools, feedback: feedbackOn } });
+      const visionMode = options.vision ?? "off";
+      const vision = visionMode === "off" ? undefined : visionDeps(visionMode === "full");
+      const wiring = createOwnerUiWiring({
+        env: options.env ?? OWNER_UI_ON_ENV, situations: mode === "off" ? null : { tools, feedback: feedbackOn },
+        vision: vision === undefined ? null : { status: vision.status !== undefined, retention: vision.retention !== undefined }, ledger: options.ledger === true
+      });
       const deps = {
         grants: { verify: async (token: string) => (grants.has(token) ? { ok: true, grant: grants.get(token) } : { ok: false, reason: "grant_invalid" }) },
         identity: { resolveIdentity: async (i: Record<string, string>) => ({ ok: true, identity: { ...i, memory_space_id: i["memory_space"], ...(String(i["session_id"]).startsWith(DELEGATE_SESSION_PREFIX) ? { delegation_id: "deleg-test" } : {}) } }) },
@@ -84,6 +133,8 @@ export async function startOwnerUiWorld(label: string): Promise<OwnerUiWorld> {
         ownerGate: OWNER_GATE,
         incidents: { pool: db.appPool },
         ...(mode === "off" ? {} : { situationSignals }),
+        ...(vision === undefined ? {} : { vision }),
+        ...(options.ledger === true ? { toolLedger: { pool: db.appPool, gateway: LEDGER_REGISTRY } } : {}),
         ...(wiring.api !== null && options.withoutOwner !== true ? { ownerUi: wiring.api } : {}),
         ...(state.kill === "absent" ? {} : {
           emergencyBrake: {
@@ -111,6 +162,13 @@ export async function startOwnerUiWorld(label: string): Promise<OwnerUiWorld> {
     },
     call(base: string, path: string, token: string | null, body: Record<string, unknown> = {}): Promise<ApiReply> {
       return world.post(base, path, token === null ? body : { grant_token: token, ...body });
+    },
+    async seedLedger(key: string, status: string, ageMinutes: number, over: LedgerSeed = {}): Promise<void> {
+      await db.adminPool.query(
+        `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at, postcondition_reason, external_id)
+         VALUES ($1, $2, $3, $4, $5, now() - make_interval(mins => $6::int), $7, $8)`,
+        [over.tenant ?? TENANT_A, key, over.tool ?? "rt_c", over.action ?? "mutate", status, ageMinutes, over.reason ?? null, over.external ?? null]
+      );
     },
     async resetAuditBaseline(): Promise<void> {
       auditBaseline = Number((await db.adminPool.query(`SELECT coalesce(max(audit_id), 0) AS id FROM audit_events`)).rows[0].id);

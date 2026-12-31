@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0.0",
+  "description": "WP-CRIT1 AC5: utløpsdato for rutene som står som deferred i config/owner-ui/route-coverage.json, én rad per økt. Antallet ruter pinnes av dekningsvakten; radene her pinnes i route-waivers.guard.test.ts. Se docs/runbooks/WPCRIT1_CONNECTION_GUARDS.md.",
+  "waivers": [
+    { "session": "UI1c", "owner_wp": "UI1c", "expires": "2027-03-31", "reason": "Klientflate for vekstrutene er ikke bygget ennå." },
+    { "session": "UI1d", "owner_wp": "UI1d", "expires": "2027-03-31", "reason": "Klientflate for kommunikasjonsrutene er ikke bygget ennå." },
+    { "session": "UI1e", "owner_wp": "UI1e", "expires": "2027-03-31", "reason": "Klientflate for personlige handlinger og DAV-familien er ikke bygget ennå." },
+    { "session": "UI1f", "owner_wp": "UI1f", "expires": "2027-03-31", "reason": "Klientflate for familie- og husholdningsrutene er ikke bygget ennå." },
+    { "session": "UI1g", "owner_wp": "UI1g", "expires": "2027-03-31", "reason": "Klientflate for minnedataruten er ikke bygget ennå." },
+    { "session": "UI1h", "owner_wp": "UI1h", "expires": "2027-03-31", "reason": "Klientflate for drifts-, utrullings- og hendelsesrutene er ikke bygget ennå." },
+    { "session": "MC11", "owner_wp": "MC11", "expires": "2027-06-30", "reason": "Flerleietaker-flatene (medlemskap, eierskap og gjenoppretting) hører til flerleietakerpakken." },
+    { "session": "UNASSIGNED", "owner_wp": "UNASSIGNED", "expires": "2027-03-31", "reason": "Ingen økt eier disse rutene ennå; lederen må tildele en eier." }
+  ]
+}

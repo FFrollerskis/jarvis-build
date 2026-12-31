@@ -487,6 +487,8 @@ export const SERVICE_ENV = {
     "JARVIS_EV_VERIFIED_GATES", "JARVIS_EV_PREAPPROVED_FAILOVER",
     // EV-3 (D-452): radar-kilder eieren selv velger (inert uten) og klokkeslett for det planlagte sveipet. WP-EV3: lagring av de kontrollerte elementene (standard av).
     "JARVIS_RADAR_SOURCES", "JARVIS_RADAR_SWEEP_HOUR", "JARVIS_EV_RADAR_PERSIST",
+    // WP-EV4: eval-laboratoriet (eierens vei og kjøringer mot ModelGateway), standard av. Ingen planlagt kjøring.
+    "JARVIS_EV_EVAL_RUNS",
     // D-414: «chat først» - bakgrunnsformål venter mens chat pågår (maks / stillhet, ms).
     "JARVIS_BACKGROUND_YIELD_MAX_MS", "JARVIS_BACKGROUND_YIELD_QUIET_MS", "JARVIS_TRACE_FILE", "JARVIS_VOICE_URL", "JARVIS_COUNCIL_AUTO_MAX_PER_HOUR",
     // WP-D4 (JARVIS-033): kandidatkjeden for vanlig prat og om den siste reserven (D-354/D-404) er tillatt.
@@ -499,6 +501,9 @@ export const SERVICE_ENV = {
     "JARVIS_BUSINESS_EVENTS_SYNC_HOUR", "JARVIS_BUSINESS_SCORING_HOUR", "JARVIS_BUSINESS_SWEEP_HOUR", "JARVIS_BUSINESS_WEEKLY_BRIEF_HOUR", "JARVIS_BUSINESS_WEEKLY_BRIEF_WEEKDAY", "JARVIS_CONNECTOR_HEALTH_SWEEP_HOUR", "JARVIS_CONVERSATION_GRAPH_SYNC_HOUR", "JARVIS_FINANCE_RECONCILE_HOUR", "JARVIS_FINANCE_SPEND_SWEEP_HOUR", "JARVIS_GROWTH_RECOMMENDATION_SWEEP_HOUR", "JARVIS_HEALTH_RETENTION_SWEEP_HOUR", "JARVIS_LOCATION_RETENTION_SWEEP_HOUR", "JARVIS_SITUATION_SWEEP_HOUR", "JARVIS_SUPPORT_INBOX_SYNC_HOUR", "JARVIS_VISION_RETENTION_SWEEP_HOUR", "JARVIS_STREAM_DEBUG",
     // WP-E1 (JARVIS-068): incident-produsentene i api-prosessen - intervall (ms), grener hvis utrullinger teller, og repoer som leses aktivt for nye Actions-kjøringer (tom = ingen polling). Ingen hemmeligheter.
     "JARVIS_INCIDENT_PRODUCERS_INTERVAL_MS", "JARVIS_INCIDENT_DEPLOY_REFS", "JARVIS_INCIDENT_DEPLOY_REPOS",
+    // WP-DX3a (HF6 DX-3): diagnoseindeksen over hendelser (avtrykk, treff, kanter; migrasjon 251). `JARVIS_DIAGNOSTIC_INDEX_ENABLED` er bryteren: AV som standard, kun eksakt «true»; de to andre (intervall ms 5000-600000, bunke
+    // 1-500) kontrolleres kun når bryteren er PÅ, og en ugyldig verdi stopper oppstarten. Api-only (worker leser dem ikke); ingen hemmeligheter. Vakt: `wpdx3a-env.test.ts`.
+    "JARVIS_DIAGNOSTIC_INDEX_ENABLED", "JARVIS_DIAGNOSTIC_INDEX_INTERVAL_MS", "JARVIS_DIAGNOSTIC_INDEX_BATCH",
     // WP-K (D-471, JARVIS-053): oppbevaring (dager, 30..3650, standard 90) for den varige policy-journalen - retensjonssveipet kjører i api-prosessen.
     "JARVIS_POLICY_AUDIT_RETENTION_DAYS",
     // WP-D2 (JARVIS-044/Q-48): dashbord-ruten for å opprette en bedrifts-tenant er AV som standard (api-only; CLI-en trenger ikke flagget).
@@ -614,8 +619,11 @@ export const SERVICE_ENV = {
     // WP-MC6b: AI-grense-CLI-en (ops/nas/ai-egress.sh) kjører her; flagget leses kun for å vise modusen i `status` (registeret kan forberedes også med flagget AV). Ingen hemmeligheter.
     "JARVIS_MC_AI_EGRESS",
     // WP-EX0b (HF4 EX-0 del b): ekspertregister-CLI-en (ops/nas/expert-registry.sh) kjører her og leser flagget; det leses KUN av CLI-en (ikke api, worker eller noen annen tjeneste: ingen forbruker finnes før EX1, så de er uendret med flagget av og på). Kun eksakt
-    // `true` er PÅ; usatt, tom eller `false` er AV (import og export nektes helt); ALT annet er ugyldig og nektes. Ingen hemmeligheter.
+    // `true` er PÅ; usatt, tom eller `false` er AV (alle skrivende kommandoer unntatt `recall`, en ren innstramming, nektes helt); ALT annet er ugyldig og nektes. Ingen hemmeligheter.
     "JARVIS_EXPERTISE",
+    // WP-EX0b del b: publisering i samme CLI verifiserer konstitusjonen ferskt (festet nøkkelfingeravtrykk og versjonsterskel, som i api/worker). Ingen av delene er hemmeligheter. `JARVIS_MODEL_CATALOG` videresendes IKKE hit (invarianten «migrate får ingen
+    // modellnøkler/-konfigurasjon»): CLI-en slår opp dossierets modellfelt i kodestandardens katalog.
+    "JARVIS_CONSTITUTION_PUBKEY_SHA256", "JARVIS_CONSTITUTION_MIN_VERSION",
     "JARVIS_MC_VAULT_V2", "INFISICAL_ENV"],
   voice: ["OPENAI_API_KEY", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_DEEPGRAM_LANG", "JARVIS_ELEVENLABS_API_KEY", "JARVIS_ELEVENLABS_VOICE_ID", "JARVIS_VOICE_VAD_THRESHOLD", "JARVIS_VOICE_VAD_HANGOVER_MS", "JARVIS_VOICE_PORT",
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.

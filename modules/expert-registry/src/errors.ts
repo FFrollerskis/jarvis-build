@@ -16,6 +16,28 @@ export const REGISTRY_ERROR_CODES = [
   "previous_required",
   "previous_not_found",
   "idempotency_conflict",
+  // eval-evidens og suite-kjede (del b)
+  "dossier_invalid",
+  "dossier_version_mismatch",
+  "task_content_mismatch",
+  "ref_unresolvable",
+  "model_unregistered",
+  "suite_chain_dropped",
+  "suite_chain_mismatch",
+  "suite_chain_missing",
+  "suite_version_regressed",
+  "suite_content_changed",
+  // publisering (del b)
+  "constitution_not_verified",
+  "target_scope_mismatch",
+  "publication_rejected",
+  "eval_gate_failed",
+  "domain_unclassified",
+  "professional_review_required",
+  "approval_nonce_unsupported",
+  "authority_denied",
+  // revisjonsankeret kunne ikke leses tilbake slik det ble skrevet (publisering og `verified` rulles tilbake)
+  "anchor_unverified",
   // lesing og integritet
   "version_unknown",
   "version_recalled",

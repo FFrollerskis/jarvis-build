@@ -10,6 +10,7 @@ import {
 } from "@jarvis/tool-gateway";
 import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../../src/chat-jobs.ts";
 import { RunRateTransport, runRateToolDefinitions } from "../../src/run-rate.ts";
+import { EvalLabTransport, evalLabToolDefinitions } from "../../src/eval-lab.ts";
 
 /**
  * WP-AUTH2a: HELE verktøyregisteret slik produksjonen kan registrere det - ALLE flaggstyrte sett er med, med flaggene PÅ (kontrollsentre, golden-suite, autonomi-tilbakekall, evolusjonsavgjørelse, signaler med tilbakemelding,
@@ -39,6 +40,7 @@ export function productionClassCUniverse(personal: { home?: HomeCriticalConfig; 
       ...growthExperimentToolDefinitions(t),
       ...commsToolDefinitions({ transport: t, store: {} as never, vendorReads: true, contacts: true, meetings: true, calls: true }),
       // Ventetiden (og dermed fristen) kan settes av kalleren (`personal`), ellers 1 ms.
+      ...evalLabToolDefinitions(new EvalLabTransport({} as never, { person_id: "eier", tenant_ids: ["t"] })),
       ...homeCriticalToolDefinitions(t, personal.home ?? { targets: new Set(), settleMs: 1, pollMs: 1 }),
       ...carCriticalToolDefinitions(t, personal.car ?? { targets: new Set(), settleMs: 1, pollMs: 1 })
     ]
