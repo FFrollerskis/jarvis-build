@@ -13,8 +13,13 @@ import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } 
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectRun } from "../evolution/dependency-check.ts";
-import { canonicalize, enclosingGitWorktree, fingerprint } from "../security/sign-constitution.mjs";
+// @ts-expect-error -- signeringsverktøyet er en .mjs uten deklarasjonsfil (ligger i det beskyttede ops/security); typene settes under.
+import { canonicalize as rawCanonicalize, enclosingGitWorktree as rawEnclosingGitWorktree, fingerprint as rawFingerprint } from "../security/sign-constitution.mjs";
 import { DEFAULT_SBOM_PATH, buildSbom, loadSbomInputs, renderSbom, type SbomInputs } from "./sbom.ts";
+
+const canonicalize = rawCanonicalize as (value: unknown) => string;
+const enclosingGitWorktree = rawEnclosingGitWorktree as (path: string) => string | null;
+const fingerprint = rawFingerprint as (publicKeyPem: string) => string;
 
 /** `dist/` er byggeutdata (ignorert av git og utenfor containment-flaten): SBOM-en navngir test-pakker og hører ikke hjemme blant kildene. */
 export const DEFAULT_LEDGER = "dist/supply/provenance.jsonl";

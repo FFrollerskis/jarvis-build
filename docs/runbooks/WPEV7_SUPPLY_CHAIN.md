@@ -86,6 +86,8 @@ Dockerfiler, compose, skall-skript, arbeidsflyter (også `*.yml.proposed` og `*.
 
 Rekkefølgen i byggjobben: `dependency-check` (rett etter utsjekkingen) → installasjon uten skript og pnpmfile → `install-scripts` → `supply-risk` (kun pull_request) → `sbom` → `pnpm -r rebuild` → de øvrige portene. Kontraktvakten krever rekkefølgen (`pre_rebuild_order`), og portene kan ikke laste noe fra `node_modules` (`gate-isolation.test.mjs`). Forslaget er regenerert (`node ops/ci/propose-ci.mjs --check` → `current`); den levende `.github/workflows/ci.yml` er uendret.
 
+**Beskyttelsesnivå (`PARTIAL`):** `config/ci/` (tillatelseslisten) samt `ops/ci/` og `ops/evolution/` er E3 (motoren kan aldri endre dem). `ops/supply/` er i dag bare E2 (krever eierens godkjenning). Forslag: legg katalogen inn i konstitusjonens E3-liste før eieren signerer den; det endrer konstitusjonen og er derfor ikke gjort i denne pakken.
+
 **CodeQL:** to veier, begge `NOT VERIFIED`: «default setup» i repo-innstillingene (ingen fil), eller kopier `ops/ci/codeql.yml.proposed` til `.github/workflows/codeql.yml` i en endring som også oppdaterer `.github`-vakten i `ops/ci/lib/workflow.mjs` (`githubTreeProblems`), som i dag bare tillater `ci.yml` og `CODEOWNERS`.
 
 **Bekreftet mot dokumentasjonen (lest 2026-12-31; aldri det samme som `VERIFIED`):**
