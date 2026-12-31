@@ -4,7 +4,8 @@
 //
 // WP-EV7: lokal proveniens for det repoet bygger. Hver oppføring er et in-toto-utsagn (SLSA provenance v1-form; INGEN SLSA-nivåpåstand) i en DSSE-konvolutt, evt. signert med Ed25519, i en
 // hash-kjedet JSONL-ledger (ignorert av git). Subjekt = SBOM-en av treet og evt. bilder/artefakter; materialer = kildens commit/tre, lockfiler, Dockerfiler, compose og basebildene.
-// Kjeden oppdager endring, omordning og fjerning i midten. En avkortet hale eller en helt ny kjede oppdages bare mot et hode lagret utenfor ledgeren (`--expect-head`) eller en signatur.
+// Hver nyttelast oppgir sin plass i kjeden (løpenummer og hodet foran), og plassen signeres med innholdet: med `--public-key` avsløres fjerning, omordning og gjenbruk av en gammel oppføring selv om hashene
+// regnes på nytt. En avkortet hale oppdages BARE mot et hode lagret utenfor ledgeren (`--expect-head`); uten signaturer kan hele kjeden regnes på nytt uten at noe synes.
 // Privatnøkkelen må ligge utenfor enhver git-arbeidskopi (lag par med `node ops/security/sign-constitution.mjs keygen`). Ingen nettverk, ingen avhengigheter.
 // Exit: 0 = i orden, 1 = funn, 2 = kan ikke kjøre.
 import { execFileSync } from "node:child_process";
@@ -73,6 +74,12 @@ function statementOf(envelope: Envelope): Record<string, unknown> | null {
   }
 }
 
+/** Plassen utsagnet selv oppgir (signert sammen med resten). */
+function positionOf(statement: Record<string, unknown>): { seq?: unknown; prev?: unknown } {
+  const ledger = (statement["predicate"] as { runDetails?: { metadata?: { ledger?: unknown } } }).runDetails?.metadata?.ledger;
+  return isRecord(ledger) ? ledger : {};
+}
+
 function signatureIsValid(envelope: Envelope, key: KeyObject, keyid: string): boolean {
   return envelope.signatures.some((s) => isRecord(s) && s["keyid"] === keyid && typeof s["sig"] === "string" && verify(null, pae(envelope.payloadType, Buffer.from(envelope.payload, "base64")), key, Buffer.from(s["sig"], "base64")));
 }
@@ -99,7 +106,12 @@ export function verifyLedger(text: string, options: VerifyOptions): LedgerFindin
     if (entry.prev !== prev) add(`chain_prev:${n}`, `linje ${n} peker ikke på oppføringen foran`);
     if (entry.hash !== entryHash(entry)) add(`chain_hash:${n}`, `linje ${n}: innholdet stemmer ikke med hashen`);
     prev = entry.hash;
-    if (statementOf(entry.envelope) === null) add(`payload_invalid:${n}`, `linje ${n}: innholdet er ikke et proveniensutsagn`);
+    const statement = statementOf(entry.envelope);
+    if (statement === null) add(`payload_invalid:${n}`, `linje ${n}: innholdet er ikke et proveniensutsagn`);
+    else {
+      const at = positionOf(statement);
+      if (at.seq !== entry.seq || at.prev !== entry.prev) add(`payload_position:${n}`, `linje ${n}: plassen i utsagnet (løpenummer og forrige) stemmer ikke med kjeden`);
+    }
     if (key === null) return;
     if (entry.envelope.signatures.length === 0) {
       if (!options.allowUnsigned) add(`signature_missing:${n}`, `linje ${n} er ikke signert`);
@@ -131,7 +143,10 @@ export function readTree(cwd: string): Tree {
   return { commit, tree, dirty, sbom: renderSbom(bom), materials: [{ uri: SOURCE_URI, digest: { gitCommit: commit, gitTree: tree } }, ...fileMaterials(inputs), ...images] };
 }
 
-export function buildStatement(input: { tree: Tree; subjects: readonly Subject[]; startedOn: string }): Record<string, unknown> {
+/** Plassen en oppføring får i kjeden. */
+export interface Position { seq: number; prev: string }
+
+export function buildStatement(input: { tree: Tree; subjects: readonly Subject[]; startedOn: string; position: Position }): Record<string, unknown> {
   return {
     _type: STATEMENT_TYPE,
     subject: [{ name: "sbom.cdx.json", digest: { sha256: sha256(input.tree.sbom) } }, ...input.subjects],
@@ -142,7 +157,7 @@ export function buildStatement(input: { tree: Tree; subjects: readonly Subject[]
         externalParameters: { source: { gitCommit: input.tree.commit, dirty: input.tree.dirty } },
         resolvedDependencies: input.tree.materials
       },
-      runDetails: { builder: { id: BUILDER_ID }, metadata: { startedOn: input.startedOn } }
+      runDetails: { builder: { id: BUILDER_ID }, metadata: { startedOn: input.startedOn, ledger: { seq: input.position.seq, prev: input.position.prev } } }
     }
   };
 }
@@ -156,14 +171,12 @@ export function sealStatement(statement: Record<string, unknown>, privateKeyPem:
   return { payloadType: PAYLOAD_TYPE, payload: payload.toString("base64"), signatures };
 }
 
-/** Siste oppføring må kunne kjedes på: en ødelagt ledger utvides aldri. */
-function nextEntry(text: string, envelope: Envelope): Entry {
+/** Plassen neste oppføring får. Siste oppføring må kunne kjedes på: en ødelagt ledger utvides aldri. */
+function nextPosition(text: string): Position {
   const findings = text.trim() === "" ? [] : verifyLedger(text, {});
   if (findings.length > 0) throw new Error(`ledgeren er ødelagt (${findings[0]?.code}); den utvides ikke`);
   const last = parseEntries(text).at(-1);
-  const seq = (last?.seq ?? 0) + 1;
-  const prev = last?.hash ?? GENESIS;
-  return { seq, prev, envelope, hash: entryHash({ seq, prev, envelope }) };
+  return { seq: (last?.seq ?? 0) + 1, prev: last?.hash ?? GENESIS };
 }
 
 /** Sammenligner siste oppføring med treet slik det er nå. */
@@ -181,6 +194,8 @@ function currentFindings(text: string, cwd: string): LedgerFinding[] {
     if (recorded.get(uri) !== now.get(uri)) out.push({ code: `current_mismatch:${uri === SOURCE_URI ? "commit" : uri}`, detail: "er ikke det samme som i oppføringen" });
   }
   if (tree.dirty) out.push({ code: "current_mismatch:dirty", detail: "treet har ucommittede endringer" });
+  const source = (statement["predicate"] as { buildDefinition?: { externalParameters?: { source?: { dirty?: unknown } } } }).buildDefinition?.externalParameters?.source;
+  if (source?.dirty !== false) out.push({ code: "current_mismatch:recorded_dirty", detail: "oppføringen ble laget av et tre med ucommittede endringer og kan ikke gå god for treet" });
   return out;
 }
 
@@ -248,7 +263,9 @@ function record(o: Options): number {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
-  const entry = nextEntry(existing, sealStatement(buildStatement({ tree, subjects, startedOn: new Date().toISOString() }), key));
+  const position = nextPosition(existing);
+  const envelope = sealStatement(buildStatement({ tree, subjects, startedOn: new Date().toISOString(), position }), key);
+  const entry: Entry = { ...position, envelope, hash: entryHash({ ...position, envelope }) };
   mkdirSync(dirname(ledger), { recursive: true });
   mkdirSync(dirname(resolve(o.cwd, DEFAULT_SBOM_PATH)), { recursive: true });
   writeFileSync(resolve(o.cwd, DEFAULT_SBOM_PATH), tree.sbom);

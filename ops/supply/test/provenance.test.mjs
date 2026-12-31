@@ -126,6 +126,53 @@ describe("DSSE og ledger", () => {
     expect(r.stdout).not.toContain("chain_hash");
   }, 60_000);
 
+  it("med offentlig nøkkel avsløres fjernet, omordnet og gjenbrukt oppføring selv når kjeden er regnet på nytt", () => {
+    reset();
+    for (let i = 0; i < 3; i++) expect(run("record", "--key", join(keys, "a.key")).status).toBe(0);
+    const [first, second, third] = lines();
+    const signed = () => run("verify", "--public-key", join(keys, "a.pub"));
+    expect(signed().status).toBe(0);
+    for (const [label, envelopes, line] of [
+      ["fjernet midt i", [first, third], 2],
+      ["omordnet", [third, first, second], 1],
+      ["en gammel oppføring spilt av sist", [first, second, third, first], 4]
+    ]) {
+      rewrite(rechain(envelopes));
+      expect(run("verify").stdout, label).toContain(`payload_position:${line}`);
+      const r = signed();
+      expect(r.status, label).toBe(1);
+      expect(r.stdout, label).toContain(`payload_position:${line}`);
+    }
+    // en avkortet hale er en gyldig kjede med riktige plasser: bare et lagret hode avslører den
+    rewrite([first, second]);
+    expect(signed().status).toBe(0);
+    expect(run("verify", "--public-key", join(keys, "a.pub"), "--expect-head", third.hash).status).toBe(1);
+  }, 60_000);
+
+  it("--current godtar verken en oppføring fra et skittent tre eller et tre som har ucommittede endringer nå", () => {
+    reset();
+    write(dir, { "ny-fil.txt": "x\n" });
+    try {
+      expect(run("record", "--allow-dirty").status).toBe(0);
+    } finally {
+      rmSync(join(dir, "ny-fil.txt"), { force: true });
+    }
+    const recorded = run("verify", "--current");
+    expect(recorded.status).toBe(1);
+    expect(recorded.stdout).toContain("current_mismatch:recorded_dirty");
+    reset();
+    expect(run("record").status).toBe(0);
+    write(dir, { "ny-fil.txt": "x\n" });
+    try {
+      const r = run("verify", "--current");
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain("current_mismatch:dirty");
+      expect(r.stdout).not.toContain("recorded_dirty");
+    } finally {
+      rmSync(join(dir, "ny-fil.txt"), { force: true });
+    }
+  }, 60_000);
+
   it("en ødelagt ledger utvides aldri", () => {
     reset();
     expect(run("record").status).toBe(0);
@@ -234,6 +281,15 @@ describe("verifyLedger (ren funksjon)", () => {
 
 function structured(value) {
   return JSON.parse(JSON.stringify(value));
+}
+/** Nytt løpenummer, ny lenke bakover og ny hash for de samme (evt. signerte) konvoluttene: det en som kan skrive i ledgeren, kan gjøre. */
+function rechain(entries) {
+  let prev = "0".repeat(64);
+  return entries.map((entry, index) => {
+    const next = { seq: index + 1, prev, envelope: entry.envelope };
+    prev = sha256(canonical(next));
+    return { ...next, hash: prev };
+  });
 }
 function canonical(value) {
   const sort = (v) => (Array.isArray(v) ? v.map(sort) : v !== null && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])])) : v);
