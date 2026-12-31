@@ -1,9 +1,10 @@
-import { analyzeProvenance, filterPackByRights, itemKeyString, neutralizeText, taintOfSource, type ExpertPack, type ItemKind } from "./expertise-adapter.ts";
+import { analyzeProvenance, filterPackByRights, itemKeyString, lostWithCaveats, neutralizeText, taintOfSource, type ExpertPack, type ItemKind } from "./expertise-adapter.ts";
 
 /**
  * WP-EX1: HVA av en re-verifisert ekspertpakke som kan vises for en bestemt bruker, akkurat nå, på akkurat denne kanalen (ren funksjon: ingen database, ingen klokke, ingen logging).
  * Rekkefølgen er fast og alt feiler lukket: (1) rettighetene (`filterPackByRights`, formål «share», publikum er brukeren selv), (2) claimenes gyldighetsvindu (utløpt eller ikke-gyldig-ennå, og alt som er utledet av eller peker på dem, faller bort),
  * (3) kanalen (beskyttet innhold forsvinner helt på kanaler som ikke viser beskyttede data), (4) nøytralisering per utlevert side (X18/D-EX-06: forsvar i dybden, kompileringsporten har allerede skannet pakken).
+ * I ALLE ledd holdes et omstridt punkt (`disputed`) samlet: faller forbeholdet (også når det ikke kan vises) eller én av claim-ene i punktet, faller alle claim-ene det peker på (aldri en claim uten forbeholdet).
  * «Beskyttet» er alt som ikke beviselig er offentlig delbart: en ikke-global pakke i sin helhet, og i en global pakke hver enhet med lisensiert eller intern proveniens (også arvet gjennom avledning). Skyskjermen bruker det samme merket.
  * Pakketekst returneres kun i typede felt (`text`, `detail`, ...): den får aldri gi verktøyrett, budsjett eller legitimasjon (verktøykravene i pakken leveres ikke i det hele tatt).
  */
@@ -109,22 +110,13 @@ interface Held {
   readonly items: ReadonlySet<string>;
 }
 
-/** Fjerner det som holdes tilbake og ALT som hviler på det (avledede claims, så hvert element som peker på en fjernet claim eller kilde). `null` når ingen claim er igjen. */
-function without(pack: ExpertPack, held: Held): ExpertPack | null {
+/** Fjerner det som holdes tilbake og ALT som hviler på det (avledede claims, claims i et omstridt punkt der forbeholdet eller en claim faller, så hvert element som peker på en fjernet claim eller kilde). */
+function without(pack: ExpertPack, held: Held): ExpertPack {
   const gone = new Set(held.claims);
   for (const c of pack.claims) if (c.evidence_refs.some((s) => held.sources.has(s))) gone.add(c.claim_id);
-  // avledede claims arver (til ingen nye kommer til)
-  for (let added = true; added; ) {
-    added = false;
-    for (const c of pack.claims) {
-      if (!gone.has(c.claim_id) && c.derived_from.some((p) => gone.has(p))) {
-        gone.add(c.claim_id);
-        added = true;
-      }
-    }
-  }
+  const caveatLost = (u: ExpertPack["known_unknowns"][number]): boolean => held.items.has(keyOf("known_unknown", u.unknown_id)) || u.evidence_refs.some((s) => held.sources.has(s));
+  for (const id of lostWithCaveats(pack, gone, caveatLost).keys()) gone.add(id);
   const claims = pack.claims.filter((c) => !gone.has(c.claim_id));
-  if (claims.length === 0) return null;
   const fine = (kind: ItemKind, id: string, claimRefs: readonly string[], evidenceRefs: readonly string[]): boolean =>
     !held.items.has(keyOf(kind, id)) && !claimRefs.some((r) => gone.has(r)) && !evidenceRefs.some((s) => held.sources.has(s));
   return {
@@ -139,15 +131,15 @@ function without(pack: ExpertPack, held: Held): ExpertPack | null {
   };
 }
 
-/** Pakkens claims som gjelder på datoen (UTC), og alt som fortsatt kan vises med dem. `null` når ingen claim gjelder. */
-function withinValidity(pack: ExpertPack, now: Date): ExpertPack | null {
+/** Pakkens claims som gjelder på datoen (UTC), og alt som fortsatt kan vises med dem. */
+function withinValidity(pack: ExpertPack, now: Date): ExpertPack {
   const today = now.toISOString().slice(0, 10);
   const stale = pack.claims.filter((c) => (c.valid_until !== null && c.valid_until < today) || (c.valid_from !== null && c.valid_from > today)).map((c) => c.claim_id);
   return without(pack, { claims: new Set(stale), sources: new Set(), items: new Set() });
 }
 
 /** Det bruk-tids-porten holder tilbake (claims og kilder kan komme som elementer eller, for kilder, i `sources`). */
-function withoutExcluded(pack: ExpertPack, x: UseExclusions): ExpertPack | null {
+function withoutExcluded(pack: ExpertPack, x: UseExclusions): ExpertPack {
   const ofKind = (kind: ItemKind): string[] => x.items.filter((i) => i.kind === kind).map((i) => i.id);
   return without(pack, { claims: new Set(ofKind("claim")), sources: new Set([...x.sources, ...ofKind("source")]), items: new Set(x.items.map((i) => keyOf(i.kind, i.id))) });
 }
@@ -166,26 +158,34 @@ export function viewOfPack(pack: ExpertPack, ctx: ContentContext): ViewResult {
   const filtered = filterPackByRights(pack, { now: ctx.now, purpose: "share", audience_scope: "private", audience_refs: { company_ref: ctx.company_ref, user_ref: ctx.user_ref } });
   if (filtered.pack === null) return { ok: false, reason: "rights" };
   const valid = withinValidity(filtered.pack, ctx.now);
-  if (valid === null) return { ok: false, reason: "expired" };
+  if (valid.claims.length === 0) return { ok: false, reason: "expired" };
   const current = ctx.exclusions === undefined ? valid : withoutExcluded(valid, ctx.exclusions);
-  if (current === null) return { ok: false, reason: "unsafe_content" };
+  if (current.claims.length === 0) return { ok: false, reason: "unsafe_content" };
   const heading = neutralizeText(pack.expert.title, ctx.now);
   if (heading.action === "rejected" || heading.text === "") return { ok: false, reason: "unsafe_content" };
   const title = heading.text;
   const open = publicKeys(pack, ctx.now);
   const protected_pack = pack.expert.scope.kind !== "global";
   const isProtected = (kind: ItemKind, id: string): boolean => protected_pack || !open.has(keyOf(kind, id));
-  if (ctx.protected_channel) return { ok: true, view: { title, pack: current, protected_pack, isProtected } };
-  const shown: ExpertPack = {
-    ...current,
-    sources: current.sources.filter((s) => !isProtected("source", s.source_id)),
-    claims: current.claims.filter((c) => !isProtected("claim", c.claim_id)),
-    procedures: current.procedures.filter((p) => !isProtected("procedure", p.procedure_id)),
-    decision_trees: current.decision_trees.filter((t) => !isProtected("decision_tree", t.tree_id)),
-    examples: current.examples.filter((e) => !isProtected("example", e.example_id)),
-    checklists: current.checklists.filter((c) => !isProtected("checklist", c.checklist_id)),
-    known_unknowns: current.known_unknowns.filter((k) => !isProtected("known_unknown", k.unknown_id))
-  };
+  // Et omstridt punkt som ikke kan vises (nøytraliseringen avviser det, eller det er for stort), tar claim-ene det gjelder med seg.
+  const muted = current.known_unknowns.filter((k) => k.kind === "disputed" && neutralized(unknownUnit(k, isProtected("known_unknown", k.unknown_id)), ctx.now) === null);
+  const spoken = without(current, { claims: new Set(), sources: new Set(), items: new Set(muted.map((k) => keyOf("known_unknown", k.unknown_id))) });
+  if (spoken.claims.length === 0) return { ok: false, reason: "unsafe_content" };
+  if (ctx.protected_channel) return { ok: true, view: { title, pack: spoken, protected_pack, isProtected } };
+  // Kanalen viser ikke beskyttet innhold: det holdes tilbake med alt som hviler på det (også et beskyttet forbehold tar claim-ene sine med seg).
+  const elements: ReadonlyArray<readonly [ItemKind, string]> = [
+    ...spoken.procedures.map((p) => ["procedure", p.procedure_id] as const),
+    ...spoken.decision_trees.map((t) => ["decision_tree", t.tree_id] as const),
+    ...spoken.examples.map((e) => ["example", e.example_id] as const),
+    ...spoken.checklists.map((c) => ["checklist", c.checklist_id] as const),
+    ...spoken.known_unknowns.map((k) => ["known_unknown", k.unknown_id] as const)
+  ];
+  const visible = without(spoken, {
+    claims: new Set(spoken.claims.filter((c) => isProtected("claim", c.claim_id)).map((c) => c.claim_id)),
+    sources: new Set(),
+    items: new Set(elements.filter(([kind, id]) => isProtected(kind, id)).map(([kind, id]) => keyOf(kind, id)))
+  });
+  const shown: ExpertPack = { ...visible, sources: visible.sources.filter((s) => !isProtected("source", s.source_id)) };
   return { ok: true, view: { title, pack: shown, protected_pack, isProtected } };
 }
 
@@ -202,6 +202,11 @@ interface RawUnit extends LookupUnit {
 const refs = (...lists: ReadonlyArray<readonly string[]>): readonly string[] => lists.flat().slice(0, MAX_UNIT_REFS);
 const conditionText = (when: { fact: string; op: string; value: unknown }): string =>
   when.op === "exists" ? `${when.fact} exists` : `${when.fact} ${when.op} ${Array.isArray(when.value) ? when.value.join("|") : String(when.value)}`;
+
+/** En kjent usikkerhet (også et omstridt punkt) som enhet. */
+function unknownUnit(k: ExpertPack["known_unknowns"][number], guarded: boolean): RawUnit {
+  return { type: "known_unknown", ref: k.unknown_id, text: k.description, detail: k.kind, jurisdictions: k.jurisdictions, refs: refs(k.claim_refs, k.evidence_refs), protected: guarded };
+}
 
 /** Enhetene i en seksjon, gruppert: en gruppe (hele prosedyren, treet eller sjekklisten) vises aldri halvt når noe i den er usikkert. */
 function groupsOf(view: PackView, section: LookupSection): ReadonlyArray<ReadonlyArray<RawUnit>> {
@@ -257,9 +262,7 @@ function groupsOf(view: PackView, section: LookupSection): ReadonlyArray<Readonl
     case "examples":
       return p.examples.map((e) => [{ type: "example", ref: e.example_id, text: e.title, detail: e.text, refs: refs(e.claim_refs, e.evidence_refs), protected: view.isProtected("example", e.example_id) }]);
     case "known_unknowns":
-      return p.known_unknowns.map((k) => [
-        { type: "known_unknown", ref: k.unknown_id, text: k.description, detail: k.kind, jurisdictions: k.jurisdictions, refs: refs(k.claim_refs, k.evidence_refs), protected: view.isProtected("known_unknown", k.unknown_id) }
-      ]);
+      return p.known_unknowns.map((k) => [unknownUnit(k, view.isProtected("known_unknown", k.unknown_id))]);
     case "sources":
       return p.sources.map((s) => [
         {

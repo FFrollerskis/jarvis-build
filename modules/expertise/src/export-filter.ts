@@ -1,4 +1,5 @@
-import { ExpertPackSchema, type ExpertPack, type Source } from "./pack-schema.ts";
+import { lostWithCaveats } from "./caveats.ts";
+import { ExpertPackSchema, type ExpertPack, type KnownUnknown, type Source } from "./pack-schema.ts";
 import { assertValidNow } from "./primitives.ts";
 import { analyzeProvenance, audienceFor, audienceViolations, itemKeyString, itemScopeBelowAudience, taintOfSource, type AudienceRef, type AudienceRefsInput, type ItemKey, type ItemKind } from "./provenance.ts";
 import { evaluateSourceRights, type RightsPurpose } from "./rights.ts";
@@ -95,9 +96,13 @@ export function filterPackByRights(pack: ExpertPack, ctx: FilterContext): Filter
     if (reasons.length > 0) claimReasons.set(id, reasons);
     return reasons;
   };
+  for (const c of pack.claims) claimExcluded(c.claim_id);
+  // Et omstridt punkt er forbeholdet til claim-ene det peker på: kan punktet eller én av claim-ene i det ikke vises for publikum, utelukkes alle claim-ene i punktet (aldri en claim uten forbeholdet).
+  const caveatLost = (u: KnownUnknown): boolean => u.evidence_refs.some((s) => badSources.has(s)) || audienceReasons("known_unknown", u.unknown_id).length > 0;
+  for (const [id, reason] of lostWithCaveats(pack, new Set(claimReasons.keys()), caveatLost)) claimReasons.set(id, [reason]);
   for (const c of pack.claims) {
-    const r = claimExcluded(c.claim_id);
-    if (r.length > 0) excluded.push({ kind: "claim", id: c.claim_id, reasons: r });
+    const r = claimReasons.get(c.claim_id);
+    if (r !== undefined) excluded.push({ kind: "claim", id: c.claim_id, reasons: r });
   }
 
   const refReasons = (kind: ItemKind, id: string, claimRefs: readonly string[], evidenceRefs: readonly string[]): string[] => {

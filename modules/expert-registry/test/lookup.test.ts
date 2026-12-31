@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readExpertPack, searchExpertPacks, verificationAtUse, type LookupCaller, type LookupDeps, type LookupUse, type ReadOutcome, type SearchOutcome } from "../src/lookup.ts";
-import type { SupportEvaluator } from "../src/expertise-adapter.ts";
+import { parseExpertPack, type SupportEvaluator } from "../src/expertise-adapter.ts";
 import { systemClock } from "../src/ports.ts";
 import { T_A, T_B, P_A, P_B, registerOk, startHarness, type Harness } from "./support/harness.ts";
 import { asApp, insertFreshness, insertRecall, insertRecalled, publishViaGate, tamper, type VersionRef } from "./support/seed.ts";
-import { claim, companyScope, draftPack, privateScope, publicSource, rights, supportedDraft, type Raw } from "./support/fixtures.ts";
+import { NOW, claim, companyScope, draftPack, privateScope, publicSource, rights, supportedDraft, type Raw } from "./support/fixtures.ts";
 
 /**
  * WP-EX1: oppslaget mot det ekte registeret (embedded Postgres, RLS, hash-kjeden). Alt som ikke kan bevises publisert, gjeldende, synlig og gyldig nå, feiler lukket med en lukket årsak og uten innhold.
@@ -453,6 +453,30 @@ describe("verifikasjonen ved bruk (`verificationAtUse`, WP-EX4 koblet på laster
     (soft["claims"] as Raw[])[0] = claim("c-001", { statement: `The fee is fix${String.fromCodePoint(0x00ad)}ed.` });
     await publish("vfy-removed", soft);
     await publish("vfy-ok", supportedDraft({ expert_id: "vfy-ok", domain: "vfy_ok" }));
+    const point = draftPack({ expert_id: "vfy-point", domain: "vfy_point" });
+    (point["claims"] as Raw[])[0] = claim("c-001", { kind: "heuristic", statement: "Backed by two sources.", evidence_refs: ["src-gov", "src-std"] });
+    (point["claims"] as Raw[])[1] = claim("c-002", { kind: "heuristic", statement: "Backed by one source.", evidence_refs: ["src-std"] });
+    (point["claims"] as Raw[]).push(claim("c-004", { statement: "Also backed by two sources.", evidence_refs: ["src-gov", "src-std"] }));
+    point["known_unknowns"] = [{ unknown_id: "u-dis", kind: "disputed", description: "Public sources disagree.", jurisdictions: ["GLOBAL"], claim_refs: ["c-001", "c-002"], evidence_refs: [], taint: { evidence_class: "public_shareable", origin_ref: null }, evidence_scope: "global" }];
+    (point["changelog"] as Raw[])[0]!["affected_ids"] = ["c-001", "c-002", "c-003", "c-004"];
+    await publish("vfy-point", point);
+  });
+
+  it("faller en claim i et omstridt punkt på verifikasjonen, holdes de andre i punktet tilbake også (aldri uten forbeholdet)", async () => {
+    const r = await read("vfy-point", {}, {}, gated(twoSources).deps);
+    expect(r.ok && r.units.map((u) => u.ref)).toEqual(["c-004"]);
+    const found = await search1(gated(twoSources), "vfy_point");
+    expect(found.ok && found.results[0]?.counts).toMatchObject({ claims: 1, known_unknowns: 0 });
+    const open = await read("vfy-point");
+    expect(open.ok && open.units.map((u) => u.ref)).toEqual(["c-001", "c-002", "c-003", "c-004"]);
+  });
+
+  it("kan kompileringskontrollen ikke kjøres, holdes hele versjonen tilbake (aldri «ingen innvending»)", async () => {
+    const loaded = await read("vfy-ok");
+    if (!loaded.ok) throw new Error(loaded.refused);
+    const pack = parseExpertPack(supportedDraft({ expert_id: "vfy-ok", domain: "vfy_ok" }));
+    if (!pack.ok) throw new Error("fixture does not parse");
+    expect(verificationAtUse(met)(pack.pack, NOW, { expert_id: "vfy-ok", version_id: loaded.expert.version_id, canonical_json: "{", compile_report_digest: "x" })).toEqual({ pack_blocked: true, sources: [], items: [] });
   });
 
   it("består alt, er svaret identisk med uten porten (lesing og søk)", async () => {
