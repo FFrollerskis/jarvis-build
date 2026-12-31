@@ -228,7 +228,8 @@ const SECURITY_CENTER_INTENT = /(sikkerhets-?sent(er|re)(t|et)?|sikkerhetsstatus
 const EVOLUTION_CENTER_INTENT = /(evolusjons-?sent(er|re)(t|et)?|evolusjons-?kontroll|evolusjonsberedskap|evolusjons-?forslag|endringsregister(et)?|kostmodell(en)?|sovende (evolusjons-?)?deler)/i;
 
 // WP-JX4b: duplikater og sammenslåing/oppdeling. «slå sammen»/«del opp igjen» er selv handlingsordet (ACTION_VERBS har det ikke, og å legge det der ville endret utvalget for alle andre handlinger også uten flagget).
-const CRM_MERGE_INTENT = /(duplikat|dublett|sammenslå|slå(r|tt)?\b[^.?!\n]{0,60}\bsammen\b|\bslo\b[^.?!\n]{0,60}\bsammen\b|\b(del|dele|splitt|splitte)\b[^.?!\n]{0,40}\b(opp igjen|sammenslåingen)\b)/i;
+// «slå» slutter på en ikke-ASCII bokstav: en `\b` etter det treffer aldri, så imperativen kjennes på mellomrommet etter verbet.
+const CRM_MERGE_INTENT = /(duplikat|dublett|sammenslå|slå(?:r|tt)?(?=\s)[^.?!\n]{0,60}?\bsammen\b|\bslo\b[^.?!\n]{0,60}\bsammen\b|\b(del|dele|splitt|splitte)\b[^.?!\n]{0,40}\b(opp igjen|sammenslåingen)\b)/i;
 /** Registreres kun med JARVIS_CRM_IMPORT=on (uten dem er ingenting her nåbart). */
 const CRM_MERGE_KEYS = ["business.list_duplicate_candidates", "business.merge_records", "business.split_merge"] as const;
 const SELF_ACTION_KEYS: ReadonlySet<string> = new Set(CRM_MERGE_KEYS);
