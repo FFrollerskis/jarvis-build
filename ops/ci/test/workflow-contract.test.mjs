@@ -45,7 +45,8 @@ const SUPPLY = `      - name: Dependency check (EV-7)\n        if: github.event_
 const REBUILD = "      - name: Run install scripts (after allowlist check)\n        run: pnpm -r rebuild\n\n";
 /** WP-EV7: portene mellom installasjonen og `pnpm -r rebuild`. */
 const INSTALL_SCRIPTS = `      - name: Install scripts allowlist (EV-7)\n        run: ${GATE} install-scripts\n\n`;
-const SUPPLY_RISK = `      - name: Supply risk for new packages (EV-7)\n        if: github.event_name == 'pull_request'\n        env:\n          JARVIS_CI_BASE_REF: refs/remotes/origin/\${{ github.base_ref }}\n        run: ${GATE} supply-risk\n\n`;
+/** Risikoporten kjører også når forsyningsporten er rød (`!cancelled()`): en godkjent-men-rød avhengighetsendring får likevel registeret og rådene sjekket. */
+const SUPPLY_RISK = `      - name: Supply risk for new packages (EV-7)\n        if: github.event_name == 'pull_request' && !cancelled()\n        env:\n          JARVIS_CI_BASE_REF: refs/remotes/origin/\${{ github.base_ref }}\n        run: ${GATE} supply-risk\n\n`;
 /** Forsyningsjobben står sist i filen, så dens siste steg har ingen blank linje etter seg. */
 const SUPPLY_RISK_LAST = SUPPLY_RISK.slice(0, -1);
 const SBOM = `      - name: SBOM check (EV-7)\n        run: ${GATE} sbom\n\n`;
@@ -319,7 +320,8 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["forsyningsjobben fjernet", (t) => t.slice(0, t.indexOf("\n  supply-chain:") + 1), ["job_missing:supply-chain", "gate_missing:dependency-check", "gate_missing:supply-risk"]],
     ["porten for installasjonsskript fjernet", (t) => sub(t, INSTALL_SCRIPTS, ""), ["gate_missing:install-scripts"]],
     ["if på porten for installasjonsskript (den kan hoppes over)", (t) => sub(t, "      - name: Install scripts allowlist (EV-7)\n", "      - name: Install scripts allowlist (EV-7)\n        if: false\n"), ["gate_if:install-scripts"]],
-    ["risikoportens base-referanse fjernet", (t) => sub(t, SUPPLY_RISK_LAST, SUPPLY_RISK_LAST.replace(/ {8}env:\n {10}JARVIS_CI_BASE_REF: [^\n]*\n/, "")), ["gate_env:supply-risk"]]
+    ["risikoportens base-referanse fjernet", (t) => sub(t, SUPPLY_RISK_LAST, SUPPLY_RISK_LAST.replace(/ {8}env:\n {10}JARVIS_CI_BASE_REF: [^\n]*\n/, "")), ["gate_env:supply-risk"]],
+    ["risikoporten hoppes over når forsyningsporten er rød", (t) => sub(t, "        if: github.event_name == 'pull_request' && !cancelled()\n", "        if: github.event_name == 'pull_request'\n"), ["gate_if:supply-risk"]]
   ];
 
   it.each(cases)("%s", (_name, mutate, expected) => {

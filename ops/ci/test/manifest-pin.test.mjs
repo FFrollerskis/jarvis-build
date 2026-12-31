@@ -46,7 +46,7 @@ const PINNED = [
     needs: ["git_base_ref"],
     timeout_minutes: 10,
     on: ["pull_request", "local"],
-    ci: { step_name: "Supply risk for new packages (EV-7)", if: "github.event_name == 'pull_request'", env: { JARVIS_CI_BASE_REF: "refs/remotes/origin/${{ github.base_ref }}" } }
+    ci: { step_name: "Supply risk for new packages (EV-7)", if: "github.event_name == 'pull_request' && !cancelled()", env: { JARVIS_CI_BASE_REF: "refs/remotes/origin/${{ github.base_ref }}" } }
   },
   {
     id: "sbom",

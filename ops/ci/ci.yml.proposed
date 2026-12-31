@@ -163,7 +163,7 @@ jobs:
         run: node ops/ci/run-gates.mjs --only dependency-check
 
       - name: Supply risk for new packages (EV-7)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && !cancelled()
         env:
           JARVIS_CI_BASE_REF: refs/remotes/origin/${{ github.base_ref }}
         run: node ops/ci/run-gates.mjs --only supply-risk

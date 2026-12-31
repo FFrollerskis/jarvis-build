@@ -22,7 +22,8 @@ const METRIC_KEYS = ["name", "regex", "absent_means"];
 const RATCHET_KEYS = ["metric", "max"];
 const CI_KEYS = ["step_name", "replaces", "if", "env"];
 /** `ci.if` og `ci.env` er LUKKEDE sett: teksten skrives rett inn i arbeidsflyten, og kontrakten tillater uttrykk på nettopp de linjene. */
-export const CI_IF_ALLOWED = Object.freeze(["github.event_name == 'pull_request'"]);
+/** `&& !cancelled()` fjerner GitHubs underforståtte `success()`: steget kjører også når en tidligere port er rød (strengere, aldri slakkere - det hoppes aldri over oftere enn uten). */
+export const CI_IF_ALLOWED = Object.freeze(["github.event_name == 'pull_request'", "github.event_name == 'pull_request' && !cancelled()"]);
 /** Full sti til fjerngrenen: en tag `origin/<base>` kan da ikke skygge basen. */
 export const CI_ENV_ALLOWED = Object.freeze({ JARVIS_CI_BASE_REF: "refs/remotes/origin/${{ github.base_ref }}" });
 
