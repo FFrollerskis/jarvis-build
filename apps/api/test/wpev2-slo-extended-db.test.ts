@@ -16,11 +16,12 @@ import { EXPECTED_CORRUPTED, EXPECTED_STALE_SOURCES, NOW, seedAllSources, startS
  */
 const EMPTY_TENANT = "ev2x-tenant-empty";
 const UNSURE_TENANT = "ev2x-tenant-unsure";
+const INTERNAL_TENANT = "ev2x-tenant-internal";
 
 let db: SloDb;
 beforeAll(async () => {
   db = await startSloDb("jarvis_ev2x_on");
-  await db.admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${EMPTY_TENANT}','Tom','person'), ('${UNSURE_TENANT}','Uavklart','person')`);
+  await db.admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${EMPTY_TENANT}','Tom','person'), ('${UNSURE_TENANT}','Uavklart','person'), ('${INTERNAL_TENANT}','Interne','person')`);
   await seedAllSources(db.admin);
 }, 240_000);
 afterAll(async () => {
@@ -46,7 +47,33 @@ describe("WP-EV2: de nye tjenestemålene", () => {
     const s = slo(await report(), "integration_success");
     expect(s).toMatchObject({ status: "BREACH", subject: "finance_stripe", samples: 6 });
     expect(s.value).toBeCloseTo(1 / 6, 5);
-    expect(s.cloud_view).toMatchObject({ status: "BREACH", subject: "test_beta", samples: 6, value: 0.5 });
+    expect(s.cloud_view).toMatchObject({ status: "BREACH", subject: "github", samples: 6, value: 0.5 });
+    expect(s).toMatchObject({ label: "Integrasjoner: skrivehandlinger lykkes (svakeste verktøy)", source: "tool_executions (skrivehandlinger per leverandørverktøy)" });
+  });
+
+  it("interne Jarvis-verktøy (oppgaver, minne, executive, abonnement) er ikke integrasjoner; annonseleverandørene utenfor registeret er det", async () => {
+    const at = new Date(NOW.getTime() - 60 * 60_000).toISOString();
+    let n = 0;
+    const add = async (tool_id: string, status: string, count: number) => {
+      for (let i = 0; i < count; i++) await db.admin.query("INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at) VALUES ($1,$2,$3,'act',$4,$5)", [INTERNAL_TENANT, `i-${(n += 1)}`, tool_id, status, at]);
+    };
+    for (const tool of ["tasks", "memory", "executive", "finance_spend", "business", "comms"]) await add(tool, "failed", 6);
+    expect(slo(await report(INTERNAL_TENANT), "integration_success")).toMatchObject({ status: "UNKNOWN", samples: 0, value: null });
+    await add("calendar", "succeeded", 5);
+    const ok = slo(await report(INTERNAL_TENANT), "integration_success");
+    expect(ok).toMatchObject({ status: "OK", subject: "calendar", samples: 5, value: 1 });
+    await add("googleads", "failed", 6);
+    expect(slo(await report(INTERNAL_TENANT), "integration_success")).toMatchObject({ status: "BREACH", subject: "googleads" });
+  });
+
+  it("alle connector-verktøyene og infra-målene teller, med id-en verktøyet faktisk journalføres under", async () => {
+    const at = new Date(NOW.getTime() - 60 * 60_000).toISOString();
+    let n = 0;
+    for (const tool of ["email", "home-assistant", "mcp_zapier", "browser", "gce", "postgres_ops", "finance", "metaads"]) {
+      await db.admin.query("DELETE FROM tool_executions WHERE tenant_id = $1", [INTERNAL_TENANT]);
+      for (let i = 0; i < 5; i++) await db.admin.query("INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at) VALUES ($1,$2,$3,'act','failed',$4)", [INTERNAL_TENANT, `c-${(n += 1)}`, tool, at]);
+      expect(slo(await report(INTERNAL_TENANT), "integration_success"), tool).toMatchObject({ status: "BREACH", subject: tool });
+    }
   });
 
   it("minne-uttrekk: 9 av 12 siste døgn er et brudd; den andre tenantens 50 feil teller ikke", async () => {
@@ -56,7 +83,7 @@ describe("WP-EV2: de nye tjenestemålene", () => {
   it("uavklarte kall (`unverified`, gamle reservasjoner) gjør et ellers innfridd integrasjonsmål UKJENT; ferske reservasjoner teller ikke", async () => {
     const at = (minutes: number): string => new Date(NOW.getTime() - minutes * 60_000).toISOString();
     let n = 0;
-    const add = (status: string, minutes: number) => db.admin.query("INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at) VALUES ($1,$2,'test_u','act',$3,$4)", [UNSURE_TENANT, `u-${(n += 1)}`, status, at(minutes)]);
+    const add = (status: string, minutes: number) => db.admin.query("INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at) VALUES ($1,$2,'drive','act',$3,$4)", [UNSURE_TENANT, `u-${(n += 1)}`, status, at(minutes)]);
     for (let i = 0; i < 10; i++) await add("succeeded", 60 + i);
     await add("unverified", 30);
     for (let i = 0; i < 5; i++) await add("reserved", 1);
@@ -207,8 +234,8 @@ describe("WP-EV2: skyformet rapport", () => {
     expect(text.match(/\d øre|finance_stripe|stripe|chat-basics|testprovider|cost_per|Kost per|cloud_view|cloud_detail/)).toBeNull();
     expect(cloud.finance_withheld).toBe(true);
     expect(cloud.drift?.findings.map((f) => f.metric)).toEqual(["success_rate", "eval_score"]);
-    expect(slo(cloud, "integration_success")).toMatchObject({ status: "BREACH", subject: "test_beta", value: 0.5 });
-    expect(cloud.summary_no).toContain("test_beta");
+    expect(slo(cloud, "integration_success")).toMatchObject({ status: "BREACH", subject: "github", value: 0.5 });
+    expect(cloud.summary_no).toContain("github");
   });
 
   it("verktøyet `executive.get_slo_report` under et sky-skop gir den skyformede rapporten, lokalt skop og uten skop (eier) hele", async () => {

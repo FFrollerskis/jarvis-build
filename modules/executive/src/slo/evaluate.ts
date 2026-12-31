@@ -7,7 +7,7 @@ const SOURCE: Record<string, string> = {
   tools: "tool_executions",
   jobs: "tasks",
   "model:EXTRACT": "cost_events (purpose=EXTRACT)",
-  integrations: "tool_executions (per verktøy)",
+  integrations: "tool_executions (skrivehandlinger per leverandørverktøy)",
   workers: "worker_measurements (hjerteslag)"
 };
 

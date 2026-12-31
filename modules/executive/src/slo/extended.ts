@@ -8,8 +8,9 @@ import type { DriftFinding, DriftReport, DriftSeriesId, SeriesWindow, SloDefinit
  */
 export const EXTENDED_SLOS: readonly SloDefinition[] = [
   { id: "worker_availability", label: "Prosesser: hjerteslag (svakeste rolle)", series: "workers", metric: "success_rate", target: 0.95, window_hours: 24, min_samples: 12 },
-  { id: "integration_success", label: "Integrasjoner: kall lykkes (svakeste verktøy)", series: "integrations", metric: "success_rate", target: 0.9, window_hours: 168, min_samples: 5 },
-  { id: "memory_extract_success", label: "Minne: uttrekk lykkes", series: "model:EXTRACT", metric: "success_rate", target: 0.9, window_hours: 24, min_samples: 10 }
+  // Navnene sier hva som faktisk måles: journalen fører bare skrivehandlinger (B-D), og uttrekksmålet teller modellkall med formål EXTRACT (ikke uttrekkenes innhold).
+  { id: "integration_success", label: "Integrasjoner: skrivehandlinger lykkes (svakeste verktøy)", series: "integrations", metric: "success_rate", target: 0.9, window_hours: 168, min_samples: 5 },
+  { id: "memory_extract_success", label: "Minne: modellkall til uttrekk lykkes", series: "model:EXTRACT", metric: "success_rate", target: 0.9, window_hours: 24, min_samples: 10 }
 ];
 export const EXTENDED_SLO_CATALOG: readonly SloDefinition[] = [...SLO_CATALOG, ...EXTENDED_SLOS];
 
@@ -220,6 +221,7 @@ export function extendedNotMeasured(c: ExtendedCoverage): string[] {
     "Voice (tale): ingen latens- eller suksessmåling lagres ennå (DEFERRED til den nye talekjeden)",
     "Mobil/Watch: ingen telemetri finnes ennå (DEFERRED)",
     "Core-latens: ingen lagret telemetri (DEFERRED)",
+    "Integrasjoner: bare skrivehandlinger (klasse B-D) journalføres, så lesekall (klasse A) er ikke målt; sendinger via Jarvis' egne verktøy (comms, telefoni) er heller ikke med",
     "Forretningsflyter: bare jobs_success dekker dem; sveipekjøringer lagres ikke",
     "Brukerkorrigeringsrate: UKJENT, ingen produsent registrerer korrigeringer ennå (WP-DX1b); at ingen er registrert betyr ikke null korrigeringer",
     "Hallusinasjon: ikke målt direkte (eval-score for lukkede kjøringer følges bare som forverring)",

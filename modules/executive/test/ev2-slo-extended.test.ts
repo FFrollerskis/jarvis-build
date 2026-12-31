@@ -188,6 +188,7 @@ describe("hva som ikke er målt", () => {
     expect(lines.join(" ")).toMatch(/Mobil\/Watch/);
     expect(lines.join(" ")).toMatch(/Core-latens/);
     expect(lines.join(" ")).toContain("jobs_success");
+    expect(lines).toContain("Integrasjoner: bare skrivehandlinger (klasse B-D) journalføres, så lesekall (klasse A) er ikke målt; sendinger via Jarvis' egne verktøy (comms, telefoni) er heller ikke med");
     expect(lines.join(" ")).not.toContain("venter på EV-4");
     expect(lines.some((l) => l.startsWith(OUTCOME_COST_NOTE_PREFIX))).toBe(false);
   });

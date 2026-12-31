@@ -122,7 +122,7 @@ async function seedSources(): Promise<void> {
   try {
     await client.query("SET session_replication_role = 'replica'");
     for (let i = 0; i < 12; i++) await insertCost(client, { tenant: T_MAIN, at: ago((i + 1) * HOUR), purpose: "EXTRACT", success: i < 9 });
-    for (let i = 0; i < 6; i++) await insertTool(client, { tenant: T_MAIN, tool_id: "test_beta", status: i < 3 ? "succeeded" : "failed", at: ago(2 * DAY + i * HOUR), key: `m-${i}` });
+    for (let i = 0; i < 6; i++) await insertTool(client, { tenant: T_MAIN, tool_id: "github", status: i < 3 ? "succeeded" : "failed", at: ago(2 * DAY + i * HOUR), key: `m-${i}` });
     const current = Math.floor(now / BUCKET) * BUCKET;
     for (const role of ["api", "worker"]) await insertBeatBucket(client, T_MAIN, role, current - 2 * DAY);
     for (let i = 1; i <= 288; i++) {
@@ -200,7 +200,7 @@ afterAll(async () => {
   await stopPg?.();
 }, 120_000);
 
-const EXTENDED_ONLY = ["Integrasjoner: kall lykkes", "Minne: uttrekk lykkes", "Prosesser: hjerteslag", "foreldede integrasjonsdata", "vellykket utfall", "eval:score", "Brukerkorrigeringsrate"];
+const EXTENDED_ONLY = ["Integrasjoner: skrivehandlinger lykkes", "Minne: modellkall til uttrekk lykkes", "Prosesser: hjerteslag", "foreldede integrasjonsdata", "vellykket utfall", "eval:score", "Brukerkorrigeringsrate"];
 
 describe("ekte main.ts og samtalen", () => {
   it("med JARVIS_EV_SLO_EXTENDED=on svarer «tjenestemål» med de nye målene, baselines og tellingene (hjerteslag og utfall kobles av main.ts)", async () => {
@@ -208,7 +208,8 @@ describe("ekte main.ts og samtalen", () => {
     const { reply, routed } = await ask(base, "tjenestemål");
     expect(routed).toBe("fast");
     for (const part of EXTENDED_ONLY) expect(reply, part).toContain(part);
-    expect(reply).toMatch(/test_beta: 50 %/);
+    expect(reply).toMatch(/github: 50 %/);
+    expect(reply).toContain("lesekall (klasse A) er ikke målt");
     expect(reply).toMatch(/worker: 8\d[.,]\d %/);
     expect(reply).toContain("korrupte data: 1");
     expect(reply).toContain("foreldede integrasjonsdata: 1");

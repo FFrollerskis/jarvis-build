@@ -5,11 +5,11 @@ import { deriveWorkerOverview, WORKER_EXPECTED_ROLES, withTenantTransaction, typ
 import { readClosedRunScores, type EvalRunScore } from "@jarvis/eval-lab";
 import {
   composeSloReport, computeDataQuality, computeDrift, detectEvalDrift, detectOutcomeCostDrift, evaluateAllSlos, evaluateSlo, extendedNotMeasured, mergeDrift, pickIntegrationWindow, pickWorkerWindow,
-  DATA_QUALITY_THRESHOLDS, EXTENDED_SLO_CATALOG, EXTENDED_THRESHOLDS as X,
+  DATA_QUALITY_THRESHOLDS, EXTENDED_SLO_CATALOG, EXTENDED_THRESHOLDS as X, INFRA_TARGETS,
   type DataQualityCounts, type EvalSuiteWindows, type EvalWindow, type IntegrationRow, type OutcomeCostSpaceWindows, type OutcomeCostWindow, type SeriesId, type SeriesWindow, type SloDefinition, type SloReport, type SloResult, type SloSource
 } from "@jarvis/executive";
 import { withMemoryTransaction } from "@jarvis/memory";
-import { isFinanceConnectorId, isFinanceToolId } from "@jarvis/tool-gateway";
+import { CONNECTOR_REGISTRY, isFinanceConnectorId, isFinanceToolId } from "@jarvis/tool-gateway";
 
 /**
  * WP-EV2 (HF2 EV-2): det de utvidede tjenestemålene, baselinene og datakvalitetstellingene LESER, bak `JARVIS_EV_SLO_EXTENDED`. Ingen parallell telemetri og ingen skriving: kun aggregater og antall (aldri innhold) under tenant-RLS,
@@ -46,6 +46,12 @@ const STALE_SQL = `SELECT count(*)::int AS rows,
 
 const isFinance = (toolId: string): boolean => isFinanceToolId(toolId) || isFinanceConnectorId(toolId);
 
+/**
+ * Verktøy-id-ene integrasjonsmålet gjelder (id-en journalen fører kallet under): connector-registeret (`live_test.tool_id`, ellers id-en), infra-målene, og annonseleverandørene som bevisst står utenfor registeret (D-335).
+ * Interne Jarvis-verktøy (`tasks`, `memory`, `executive`, `finance_spend` ...) er ikke integrasjoner.
+ */
+const INTEGRATION_TOOL_IDS: readonly string[] = [...new Set([...CONNECTOR_REGISTRY.map((c) => c.live_test?.tool_id ?? c.id), ...INFRA_TARGETS.map((t) => t.tool_id), "googleads", "metaads"])];
+
 interface ExtendedArgs {
   pool: pg.Pool;
   tenantId: string;
@@ -73,8 +79,8 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
               count(*) FILTER (WHERE status = 'succeeded')::int AS ok,
               count(*) FILTER (WHERE status = 'failed')::int AS failed,
               count(*) FILTER (WHERE status NOT IN ('succeeded', 'failed') AND NOT (status = 'reserved' AND executed_at >= $3))::int AS uncertain
-         FROM tool_executions WHERE executed_at >= $1 AND executed_at < $2 GROUP BY tool_id`,
-      [from, to, new Date(to.getTime() - 5 * 60_000)]
+         FROM tool_executions WHERE executed_at >= $1 AND executed_at < $2 AND tool_id = ANY($4::text[]) GROUP BY tool_id`,
+      [from, to, new Date(to.getTime() - 5 * 60_000), INTEGRATION_TOOL_IDS]
     );
 
   const extendedSource: SloSource = {
@@ -104,7 +110,7 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
       return { ...full, cloud_view: { status: cloud.status, value: cloud.value, samples: cloud.samples, detail: cloud.detail, ...(cloud.subject === undefined ? {} : { subject: cloud.subject }) } };
     } catch {
       const failed = { status: "UNKNOWN" as const, value: null, samples: 0, detail: "måling feilet" };
-      return { id: def.id, label: def.label, target: def.target, metric: def.metric, window_hours: def.window_hours, source: "tool_executions (per verktøy)", observed_at: nowIso, ...failed, cloud_view: failed };
+      return { id: def.id, label: def.label, target: def.target, metric: def.metric, window_hours: def.window_hours, source: "tool_executions (skrivehandlinger per leverandørverktøy)", observed_at: nowIso, ...failed, cloud_view: failed };
     }
   }
 

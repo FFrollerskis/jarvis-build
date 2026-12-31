@@ -24,8 +24,15 @@ Slå av: fjern linjen (eller `off`) og start api på nytt. Ingen data å rydde.
 | Id | Måler | Mål | Vindu | Minst |
 |---|---|---|---|---|
 | `worker_availability` | svakeste forventede rolle (api, worker): andel 5-min-bøtter med hjerteslag | 95 % | 24 t | 12 bøtter |
-| `integration_success` | svakeste verktøy (per `tool_id`) med nok kall: `succeeded` av `succeeded`+`failed` | 90 % | 168 t | 5 kall |
-| `memory_extract_success` | minne-uttrekk (`cost_events` med formål EXTRACT): andel vellykkede kall | 90 % | 24 t | 10 kall |
+| `integration_success` | **skrivehandlinger** (klasse B-D) per leverandørverktøy med nok kall, svakeste: `succeeded` av `succeeded`+`failed` | 90 % | 168 t | 5 kall |
+| `memory_extract_success` | **modellkall** til uttrekk (`cost_events` med formål EXTRACT): andel vellykkede kall | 90 % | 24 t | 10 kall |
+
+Hvilke verktøy som er «integrasjoner»: connector-registeret (`live_test.tool_id`, ellers id-en), infra-målene og
+annonseleverandørene (`googleads`, `metaads`). Interne verktøy (`tasks`, `memory`, `executive`, `finance_spend` ...) teller ikke.
+**Ikke målt:** lesekall (klasse A) journalføres ikke, så en leverandør der bare lesingene feiler, synes ikke her
+(leverandørhelse kan fange det); sendinger via Jarvis' egne verktøy (`comms`, `telephony`) er heller ikke med. Uttrekksmålet er
+DELVIS: et uleselig modellsvar teller som vellykket, et forsøk før fallback teller som feil, og kunnskapens entitetspass bruker
+samme formål og er med.
 
 UKJENT (aldri OK) også når: en forventet rolle har under en times måling, eller uavklarte verktøykall kunne snudd et ellers innfridd
 integrasjonsmål. Uavklart er alt annet enn `succeeded` og `failed`: `unverified`, reservasjoner eldre enn 5 minutter og de statusene

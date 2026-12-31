@@ -105,17 +105,17 @@ export async function insertTool(c: pg.ClientBase, row: { tenant?: string; tool_
   await c.query(`INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at) VALUES ($1,$2,$3,'act',$4,$5)`, [row.tenant ?? T, row.key, row.tool_id, row.status, row.at]);
 }
 
-/** test_alpha 8/8 (siste døgn), test_beta 3/6 (to døgn siden), finance_stripe 1/6 (svakest), annen tenant og rader eldre enn 7 døgn (skal ikke telle). */
+/** calendar 8/8 (siste døgn), github 3/6 (to døgn siden), finance_stripe 1/6 (svakest), annen tenant og rader eldre enn 7 døgn (skal ikke telle). Kun leverandørverktøy: interne verktøy teller ikke i integrasjonsmålet. */
 async function seedTools(c: pg.ClientBase): Promise<void> {
   let n = 0;
   const add = async (tool_id: string, status: string, at: string, tenant?: string) => insertTool(c, { tool_id, status, at, key: `k-${(n += 1)}`, ...(tenant ? { tenant } : {}) });
-  for (let i = 0; i < 8; i++) await add("test_alpha", "succeeded", ago((i + 1) * HOUR));
-  for (let i = 0; i < 3; i++) await add("test_beta", "succeeded", ago(2 * DAY + i * HOUR));
-  for (let i = 0; i < 3; i++) await add("test_beta", "failed", ago(2 * DAY + (i + 4) * HOUR));
+  for (let i = 0; i < 8; i++) await add("calendar", "succeeded", ago((i + 1) * HOUR));
+  for (let i = 0; i < 3; i++) await add("github", "succeeded", ago(2 * DAY + i * HOUR));
+  for (let i = 0; i < 3; i++) await add("github", "failed", ago(2 * DAY + (i + 4) * HOUR));
   await add("finance_stripe", "succeeded", ago(3 * DAY));
   for (let i = 0; i < 5; i++) await add("finance_stripe", "failed", ago(3 * DAY + (i + 1) * HOUR));
-  for (let i = 0; i < 10; i++) await add("test_gamma", "failed", ago((i + 1) * HOUR), T2);
-  for (let i = 0; i < 10; i++) await add("test_delta", "failed", ago(10 * DAY + i * HOUR));
+  for (let i = 0; i < 10; i++) await add("email", "failed", ago((i + 1) * HOUR), T2);
+  for (let i = 0; i < 10; i++) await add("drive", "failed", ago(10 * DAY + i * HOUR));
 }
 
 export const BUCKET = 300_000;
