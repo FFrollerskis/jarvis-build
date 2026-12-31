@@ -120,16 +120,90 @@ describe("install-scripts: funn (exit 1)", () => {
 
 describe("install-scripts: plattformfiltrerte pakker", () => {
   const packages = [`  other-os-native@1.0.0:`, `    resolution: {integrity: ${integrity("o")}}`, `    os: [${OTHER_OS}]`, "", `  child-of-other@1.0.0:`, `    resolution: {integrity: ${integrity("c")}}`, ""];
-  const snapshots = ["  other-os-native@1.0.0:", "    dependencies:", "      child-of-other: 1.0.0", "", "  child-of-other@1.0.0: {}", ""];
-  const lockfile = lock({ extra: ["      other-os-native:", "        specifier: ^1.0.0", "        version: 1.0.0"], packages, snapshots });
+  const snapshots = ["  other-os-native@1.0.0:", "    optional: true", "    dependencies:", "      child-of-other: 1.0.0", "", "  child-of-other@1.0.0:", "    optional: true", ""];
+  const lockfile = lock({ extra: ["    optionalDependencies:", "      other-os-native:", "        specifier: ^1.0.0", "        version: 1.0.0"], packages, snapshots });
 
-  it("en pakke for en annen plattform, og det bare den trenger, installeres ikke her og gir ingen funn", () => {
+  it("en valgfri pakke for en annen plattform, og det bare den trenger, installeres ikke her og gir ingen funn", () => {
     withTree({ lockfile }, (dir) => {
       const r = check(dir, "--json");
       expect(r.code).toBe(0);
       const json = JSON.parse(r.out.slice(r.out.indexOf("\n{") + 1));
       expect(json.skipped).toEqual(["child-of-other@1.0.0", "other-os-native@1.0.0"]);
       expect(json.findings).toEqual([]);
+    });
+  });
+});
+
+// pnpm 9 installerer en IKKE-valgfri avhengighet for en annen plattform likevel (med en advarsel), og pnpm velger mappenavnet ut fra lockfilen, ikke ut fra pakkens eget manifest.
+describe("install-scripts: en ikke-valgfri pakke for en annen plattform installeres, og manifestet må høre til mappen pnpm valgte", () => {
+  const helper = () => lock({
+    extra: ["      native-helper:", "        specifier: ^1.0.0", "        version: 1.0.0"],
+    packages: ["  native-helper@1.0.0:", `    resolution: {integrity: ${integrity("h")}}`, `    os: [${OTHER_OS}]`, ""],
+    snapshots: ["  native-helper@1.0.0: {}", ""]
+  });
+  const AT = "node_modules/.pnpm/native-helper@1.0.0/node_modules/native-helper";
+  const installed = (manifest) => ({ lockfile: helper(), files: { [`${AT}/package.json`]: manifest } });
+  const json = (r) => JSON.parse(r.out.slice(r.out.indexOf("\n{") + 1));
+
+  it("den må inspiseres: mangler den, er den uavklart", () => {
+    withTree({ lockfile: helper() }, (dir) => {
+      const r = check(dir, "--json");
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("not_inspected:native-helper@1.0.0");
+      expect(json(r).skipped).toEqual([]);
+    });
+  });
+
+  it("uten listeoppføring stopper skriptet porten", () => {
+    withTree(installed({ name: "native-helper", version: "1.0.0", scripts: { postinstall: "x" } }), (dir) => {
+      const r = check(dir);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("script_not_allowed:native-helper@1.0.0");
+    });
+  });
+
+  it.each([
+    ["et annet navn og en annen versjon", { name: "totally-unrelated", version: "9.9.9", scripts: { postinstall: "x" } }],
+    ["navn og versjon til en oppføring i listen", { name: "native-thing", version: "1.0.0", scripts: { postinstall: "x" } }]
+  ])("et manifest med %s tilskrives aldri en annen pakke", (_label, manifest) => {
+    withTree(installed(manifest), (dir) => {
+      const r = check(dir, "--json");
+      expect(r.code).toBe(1);
+      expect(json(r).findings.map((f) => f.code)).toEqual([`manifest_mismatch:${AT}`, "not_inspected:native-helper@1.0.0"]);
+      expect(json(r).withScripts).toEqual(["native-thing@1.0.0 (postinstall)"]);
+    });
+  });
+
+  it("en ny versjon (via alias) som oppgir den listede versjonen gir funn", () => {
+    const lockfile = lock({
+      extra: ["      native-next:", "        specifier: npm:native-thing@1.0.1", "        version: native-thing@1.0.1"],
+      packages: ["  native-thing@1.0.1:", `    resolution: {integrity: ${integrity("n")}}`, `    os: [${OTHER_OS}]`, ""],
+      snapshots: ["  native-thing@1.0.1: {}", ""]
+    });
+    const at = "node_modules/.pnpm/native-thing@1.0.1/node_modules/native-thing";
+    withTree({ lockfile, files: { [`${at}/package.json`]: { name: "native-thing", version: "1.0.0", scripts: { postinstall: "x" } } } }, (dir) => {
+      const r = check(dir, "--json");
+      expect(r.code).toBe(1);
+      expect(json(r).findings.map((f) => f.code)).toEqual([`manifest_mismatch:${at}`, "not_inspected:native-thing@1.0.1"]);
+    });
+  });
+
+  it("mappenavn med scope og peer-suffiks hører til pakken; en etterlatt mappe som stemmer med seg selv, gir ingen funn", () => {
+    const lockfile = lock({
+      deps: ["native-thing", "plain"],
+      extra: ["      '@acme/native':", "        specifier: ^1.0.0", "        version: 1.0.0(plain@1.0.0)"],
+      packages: ["  '@acme/native@1.0.0':", `    resolution: {integrity: ${integrity("s")}}`, "    peerDependencies:", "      plain: ^1.0.0", ""],
+      snapshots: ["  '@acme/native@1.0.0(plain@1.0.0)':", "    dependencies:", "      plain: 1.0.0", ""]
+    });
+    const files = {
+      "node_modules/.pnpm/@acme+native@1.0.0_plain@1.0.0/node_modules/@acme/native/package.json": { name: "@acme/native", version: "1.0.0", scripts: { postinstall: "x" } },
+      "node_modules/.pnpm/old-thing@0.5.0/node_modules/old-thing/package.json": { name: "old-thing", version: "0.5.0", scripts: { postinstall: "x" } }
+    };
+    withTree({ lockfile, files, allowlist: allow(entry("native-thing"), entry("@acme/native")) }, (dir) => {
+      const r = check(dir);
+      expect(r.out).not.toContain("FUNN");
+      expect(r.out).toContain("@acme/native@1.0.0 (postinstall)");
+      expect(r.code).toBe(0);
     });
   });
 });

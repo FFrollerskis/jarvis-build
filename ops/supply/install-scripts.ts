@@ -2,7 +2,8 @@
 //
 // WP-EV7: porten `install-scripts`. Hvilke avhengigheter kjører kode ved installasjon (preinstall/install/postinstall, implisitt `node-gyp rebuild` for `binding.gyp`, `.hooks/`)? Sammenlignes med den
 // versjonspinnede listen `config/ci/install-scripts.json`. Kjøres mellom `pnpm install --ignore-scripts` og `pnpm -r rebuild`: et skript som ikke står i listen stopper jobben FØR noe av det kjøres.
-// Regelen er den pnpm 9 bruker (`pkgRequiresBuild`/`runLifecycleHook`); pakker som bare kan installeres på en annen plattform rapporteres som ikke inspisert her (ikke som funn).
+// Regelen er den pnpm 9 bruker (`pkgRequiresBuild`/`runLifecycleHook`). pnpm hopper bare over en pakke for en annen plattform når den er VALGFRI (`optional: true` i snapshotet); slike rapporteres som ikke
+// inspisert her (ikke som funn). En pakkemappe teller bare når manifestet stemmer med mappen pnpm valgte: navn og versjon i tarballen styrer aldri hvilken pakke mappen regnes som.
 // Ingen nettverk, ingen avhengigheter. Exit: 0 = i orden, 1 = funn, 2 = kan ikke kjøre (aldri grønt ved tvil).
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, posix, relative } from "node:path";
@@ -95,23 +96,38 @@ export interface InstalledPackages {
   findings: InstallFinding[];
 }
 
-/** Leser de installerte pakkene som står i lockfilen; andre mapper (etterlatenskaper) hoppes over. */
+const STORE_DIR = /(?:^|\/)node_modules\/\.pnpm\/([^/]+)\/node_modules\/(.+)$/;
+
+/** pnpm velger mappene ut fra lockfilen: `<id>` er `navn@versjon` (`/` som `+`, evt. med peer-/patch-suffiks etter `_`) og undermappen er pakkenavnet. Manifestet i tarballen velger ingen av delene. */
+function fitsStoreDir(at: string, name: string, version: string): boolean {
+  const [, id = "", folder = ""] = STORE_DIR.exec(at) ?? [];
+  const prefix = `${name.replace("/", "+")}@${version}`;
+  return name === folder && (id === prefix || id.startsWith(`${prefix}_`));
+}
+
+/** Leser de installerte pakkene som står i lockfilen; andre mapper (etterlatenskaper) hoppes over. Et manifest som ikke hører til mappen tilskrives aldri en pakke: har mappen kroker, er det et funn. */
 export function inspectInstalled(cwd: string, keys: ReadonlySet<string>): InstalledPackages {
   const hooks = new Map<string, Set<Hook>>();
   const findings: InstallFinding[] = [];
   for (const dir of packageDirs(cwd)) {
     const manifestPath = join(dir, "package.json");
     if (!present(manifestPath)) continue;
+    const at = relative(cwd, dir).split("\\").join(posix.sep);
     let manifest: unknown;
     try {
       manifest = JSON.parse(readFileSync(manifestPath, "utf8").replace(/^\uFEFF/, ""));
     } catch {
-      const at = relative(cwd, dir).split("\\").join(posix.sep);
       findings.push({ code: `unreadable_manifest:${at}`, detail: `${at}/package.json kan ikke leses` });
       continue;
     }
     if (!isRecord(manifest)) continue;
-    const key = `${String(manifest["name"])}@${String(manifest["version"])}`;
+    const name = String(manifest["name"]);
+    const version = String(manifest["version"]);
+    if (!fitsStoreDir(at, name, version)) {
+      if (hooksOf(dir, manifest).length > 0) findings.push({ code: `manifest_mismatch:${at}`, detail: `${at}/package.json oppgir en annen pakke enn mappen; mappen kjører kode ved installasjon` });
+      continue;
+    }
+    const key = `${name}@${version}`;
     if (!keys.has(key)) continue;
     const set = hooks.get(key) ?? new Set<Hook>();
     for (const h of hooksOf(dir, manifest)) set.add(h);
@@ -145,11 +161,16 @@ export function evaluateInstallScripts(input: { cwd: string; lockfile: string; n
   const parsed = parseLockfile(input.lockfile);
   const doc = parseLockYaml(input.lockfile);
   const packageNodes = doc.get("packages");
+  const snapshotNodes = doc.get("snapshots");
   const compatible = (key: string): boolean => matchesPlatform(packageNodes instanceof Map ? packageNodes.get(key) : undefined, input.platform);
+  const optional = (key: string): boolean => {
+    const node = snapshotNodes instanceof Map ? snapshotNodes.get(key) : undefined;
+    return node instanceof Map && node.get("optional") === true;
+  };
   const roots = [...importerEdges(doc).values()].flatMap((i) => [...i.prod, ...i.dev]);
   const expected = new Set([...reach(roots, snapshotEdges(doc), (edge) => {
     const t = target(edge, ".");
-    return t === null || !("snapshot" in t) || compatible(removeDepSuffix(t.snapshot));
+    return t === null || !("snapshot" in t) || !optional(t.snapshot) || compatible(removeDepSuffix(t.snapshot));
   })].map(removeDepSuffix));
 
   const locked = new Set(parsed.packages.keys());
