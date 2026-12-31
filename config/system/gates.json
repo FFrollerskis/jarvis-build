@@ -8,7 +8,7 @@
     "JARVIS_BUDGET_APPROVED": { "services": ["api", "worker"], "off": "", "waiver": "lempelse av en kostnadsvakt: godkjenning av forbruk er en eierbeslutning, ikke en kapabilitet" },
     "JARVIS_BUSINESS_TENANT_PROVISIONING": { "services": ["api"], "off": "", "full": "true" },
     "JARVIS_CHAT_AUTO_FALLBACK": { "services": ["api"], "off": "off", "full": "on" },
-    "JARVIS_CI_EXPERIENCE": { "services": ["api", "migrate"], "off": "", "waiver": "læringsflagg: passiv erfaringsfangst er en eierbeslutning og slås aldri på av en profil; egne oppstarts- og CLI-tester dekker av og på" },
+    "JARVIS_CI_EXPERIENCE": { "services": ["api", "migrate"], "off": "", "full": "true", "note": "læringsflagg: PÅ kun i den hermetiske testprofilen full (FakeWorld); levert konfigurasjon holder det AV (D-515), og eierens drift er uendret" },
     "JARVIS_CLASS_C_PIPELINE": { "services": ["api", "worker"], "off": "off", "full": "enforce" },
     "JARVIS_CLAUDE_BUDGET_HARD_STOP": { "services": ["api", "worker"], "off": "off", "full": "on", "requires": ["JARVIS_CLAUDE_BUDGET_USD"] },
     "JARVIS_CLAUDE_BUDGET_USD": { "services": ["api", "worker"], "off": "off", "full": "100" },

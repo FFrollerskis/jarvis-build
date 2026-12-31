@@ -8,7 +8,7 @@ Gjelder pakken WP-SECFIX34 (D-497). Bygger på WP-SECFIX28 ([WPSECFIX28_PAYOUT_C
   - periodegrensene på et Wallester-kort (`submit_card`, `update_spend_policy`);
   - budsjettet i Google Ads, Meta, LinkedIn og TikTok (`set_campaign_budget`, `set_ad_set_budget`, `set_campaign_daily_budget`).
 - Samme lås, samme avslag, samme revisjon og samme behandling av ukjent utfall som for utbetalinger. Uten aktiv dagsgrense i valutaen nektes enhver økning.
-- Senking av en kjent ramme går alltid: den krever ingen grense og frigir ingenting.
+- Senking av en kjent ramme krever ingen utbetalingsgrense og frigir ingenting. To unntak: uten beløpsenhet utenfor sandkassen nektes også senking av kortgrenser (§6), og et manuelt tilknyttet kort fra før pakken kan ikke senkes mens nødbryteren er på (§3).
 - Reservasjonen skrives og committes **før** leverandørkallet (tabell `finance_payout_cap_reservations`).
 
 ## 2. Hvordan økningen regnes
@@ -105,7 +105,7 @@ Enheten i Wallesters beløpsfelt er ikke verifisert mot leverandørdokumentasjon
 ## 8. Utrulling
 
 1. Kjør migreringen (320, kun utvidende: reservasjonstabellen og tre kolonner på `card_spend_policies`).
-2. Publiser dagsgrense (og eventuelt månedsgrense) for **hver valuta** som kortene og annonsekontoene bruker, før api og worker startes på ny kode (eller straks etter). Imellom nektes alle kortinnsendinger og økninger; senking går. Kommandoene står i WPSECFIX28 §3.
+2. Publiser dagsgrense (og eventuelt månedsgrense) for **hver valuta** som kortene og annonsekontoene bruker, før api og worker startes på ny kode (eller straks etter). Imellom nektes alle kortinnsendinger og økninger; senking går (for Wallester-kort bare når beløpsenheten er satt eller miljøet er sandkasse, §6). Kommandoene står i WPSECFIX28 §3.
 3. Sett månedsgrensen med dag×31 i tankene: ett dagsbudsjett på 1 000 kr teller 31 000 kr i måneden.
 4. Kort uten dag-, uke- eller månedsgrense må få en før innsending.
 5. Wallester: bekreft enheten og svarformen (§6). Uten enheten nekter en produksjonsoppsatt installasjon alle grenseskrivinger.
