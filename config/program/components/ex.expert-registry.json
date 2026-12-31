@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "component_id": "ex.expert-registry",
   "title": "Ekspertregister",
-  "summary": "Register for ekspertversjoner over det rene biblioteket: versjoner, hash-kjedet overgangslogg, katalog, eksport, eval-evidens, publisering med signert v2-godkjenning, ferskhet, tilbakekalling og bruksregister. Koblet kun via eier-CLI-en bak flagget JARVIS_EXPERTISE (standard AV); publisering krever signert konstitusjon.",
+  "summary": "Register for ekspertversjoner: hash-kjedet logg, katalog, eksport, eval-evidens, publisering med signert v2-godkjenning, ferskhet, tilbakekalling. Kun eier-CLI-en, bak JARVIS_EXPERTISE (AV). Med JARVIS_EXPERT_VERIFY=on (AV) publiseres aldri ustøttet, injisert eller rettighetsugyldig materiale.",
   "kind": "module",
   "canonical_owner": {
     "plan": "HF4",
@@ -14,20 +14,21 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.0",
+    "version": "0.2.0",
     "schema_version": "1.0.0",
     "files": [
       "modules/expert-registry/src/index.ts",
       "modules/expert-registry/src/writer.ts"
     ],
-    "fingerprint": "sha256:5dca67dfe03cdda7b6fdcc473e5da9b2dbd21592caee7ee729389cdc85582554",
-    "changed_at": "2026-12-30T17:07:46.938Z"
+    "fingerprint": "sha256:2c90003856fd51c6178e2023c146244201d3682c8c2ada67a3170a3dd20b38a1",
+    "changed_at": "2026-12-31T06:15:54.868Z"
   },
   "code_paths": [
     "apps/api/src/expert-registry-cli.ts",
     "apps/api/src/expert-registry-io.ts",
     "apps/api/src/expert-registry-main.ts",
     "apps/api/src/expert-registry-wiring.ts",
+    "apps/api/src/expert-verification.ts",
     "modules/expert-registry",
     "ops/nas/expert-registry.sh"
   ],
@@ -97,6 +98,11 @@
       "max": "0.x"
     },
     {
+      "component_id": "ua.knowledge",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "ex.expertise-core",
       "min": "0.1.0",
       "max": "0.x"
@@ -128,6 +134,7 @@
     "Koblet kun via eier-CLI-en (apps/api/src/expert-registry-main.ts) i migrate-tjenesten bak flagget JARVIS_EXPERTISE, standard AV. server.ts, main.ts og worker-main.ts er uendret: ingen rute, ingen jobb og ingen modellverktøy.",
     "Alle åtte tabellene er ORG_OWNED med tenant- og memory_space-RLS; applikasjonsrollen har SELECT, INSERT og (kun under erasure) DELETE, aldri UPDATE. Versjonstilstand utledes av den hash-kjedede overgangsloggen.",
     "Publisering har ÉN kodevei (publishVersion): krever fersk verifisert konstitusjon, eval-dossier som består og en signert MC-7 v2-godkjenning (verktøy expertise, handling publish_version), også for eier.",
-    "Ikke verifisert på NAS (ADR-001 §2.4): evidens mangler. ExpertVersionRecalled er fortsatt planlagt (EX8)."
+    "Ikke verifisert på NAS (ADR-001 §2.4): evidens mangler. ExpertVersionRecalled er fortsatt planlagt (EX8).",
+    "WP-EX4 (bak JARVIS_EXPERT_VERIFY, standard AV): verifikasjonsport i import, publisering og eksport; Q-26-regelen fra ua.knowledge for uavhengig støtte. Den modellbaserte injeksjonskontrollen går gjennom ModelGateway, men er ikke koblet i produksjon (migrate har ingen modellnøkler). Se docs/runbooks/WPEX4_EXPERT_VERIFICATION.md."
   ]
 }
