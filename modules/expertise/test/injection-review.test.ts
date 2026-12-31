@@ -42,6 +42,7 @@ describe("runInjectionReview", () => {
     expect(await restrictedOf(pack({ sources: [publicSource("src-gov"), publicSource("src-std", { kind: "standard_body" }), licensedSource("src-lic")] }))).toEqual([true]);
     expect(await restrictedOf({ ...pack(), expert: { ...pack().expert, scope: { kind: "company", owner_ref: "company:alpha", company_ref: "company:alpha", access_ref: null } } })).toEqual([true]);
     expect(await restrictedOf({ ...pack(), claims: pack().claims.map((c, i) => (i === 0 ? { ...c, taint: { evidence_class: "internal_company" as const, origin_ref: "company:alpha" } } : c)) })).toEqual([true]);
+    expect(await restrictedOf({ ...pack(), known_unknowns: pack().known_unknowns.map((k) => ({ ...k, taint: { evidence_class: "internal_company" as const, origin_ref: "company:alpha" } })) })).toEqual([true]);
   });
 
   it("passerer når bare kanarifuglen flagges, og sender kun fritekst som JSON-data", async () => {

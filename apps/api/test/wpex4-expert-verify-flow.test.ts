@@ -17,7 +17,6 @@ import { contentFor, dossierFor, draftWithSuites, suiteDefinitions, type Dossier
 import { compiled } from "../../../modules/expert-registry/test/support/compile.ts";
 import { claim, companyScope, publicSource, rights, type Raw } from "../../../modules/expert-registry/test/support/fixtures.ts";
 import { P_A, T_A, startHarness, type Harness } from "../../../modules/expert-registry/test/support/harness.ts";
-import { MAX_PACK_SOURCES } from "../../../modules/expert-registry/src/validate.ts";
 
 /**
  * WP-EX4 FLYT- OG KOBLINGSTEST: verifikasjonen går gjennom den EKTE eier-CLI-en, de ekte portene (`expert-registry-wiring.ts`, Q-26-regelen fra `@jarvis/knowledge`, MC-7-autoriteten) og ekte embedded Postgres med ALLE migrasjoner som runtime-rollen,
@@ -257,6 +256,13 @@ describe("ex.registry.verify_denied: ustøttet, injisert og rettighetsugyldig ma
     const refused = await importPack(p);
     expect(refused.code, refused.text).toBe(3);
     expect(refused.text).toContain("avvist: verification_rejected:injection_detected");
+    expect(refused.text).toContain("claims.0.statement");
+    expect(refused.text).toContain("hendelsen er revisjonsført");
+    // en tørrkjøring reviderer ingenting, og sier det
+    const dry = await cli(["import", "--tenant", T_A, "--stdin"], { stdin: JSON.stringify(p.draft) });
+    expect(dry.code, dry.text).toBe(3);
+    expect(dry.text).toContain("tørrkjøringen er ikke revisjonsført");
+    expect(dry.text).not.toContain("hendelsen er revisjonsført");
     expect((await h.db.adminPool.query("SELECT 1 FROM expert_versions WHERE version_id = $1", [p.version_id])).rowCount).toBe(0);
     expect((await importPack(p, null)).code).toBe(0);
   });
@@ -486,10 +492,14 @@ describe("ex.registry.verify_publish: råkilder og godkjenning i én konvolutt p
     }
   });
 
-  it("publisering tar like mange råkilder som registeret tar kilder", () => {
-    expect(MAX_PUBLISH_QUARANTINE_SOURCES).toBe(MAX_PACK_SOURCES);
+  it("publisering tar like mange råkilder som registeret tar kilder", async () => {
     const sources = Array.from({ length: 101 }, (_, i) => ["--quarantine", `s${i}=/q/${i}`]).flat();
     expect(parseExpertRegistryArgs(["publish", "--tenant", T_A, "--version", `exv1_${"a".repeat(64)}`, "--approval-stdin", ...sources]).quarantine).toHaveLength(101);
+    const draft = pack().draft;
+    const withSources = async (count: number): Promise<string> =>
+      (await cli(["import", "--tenant", T_A, "--stdin"], { stdin: JSON.stringify({ ...draft, sources: Array.from({ length: count }, (_, i) => publicSource(`s-${i}`)) }), verify: null })).text;
+    expect(await withSources(MAX_PUBLISH_QUARANTINE_SOURCES + 1)).toContain("pack_too_large");
+    expect(await withSources(MAX_PUBLISH_QUARANTINE_SOURCES)).not.toContain("pack_too_large");
   });
 
   it("det samlede taket på råtekst gjelder når flagget er på, ikke ellers", async () => {

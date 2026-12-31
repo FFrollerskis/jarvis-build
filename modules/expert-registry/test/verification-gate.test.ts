@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerEvalDossier } from "../src/evals.ts";
 import { quarantineRawText, sha256Hex, type InjectionReviewer, type QuarantinedText, type SupportEvaluator } from "../src/expertise-adapter.ts";
 import { recordFreshnessCheck } from "../src/lifecycle.ts";
@@ -12,6 +12,19 @@ import { compiled } from "./support/compile.ts";
 import { uid } from "./support/seed.ts";
 import { P_A, T_A, actorOf, registerOk, startHarness, type Harness } from "./support/harness.ts";
 import { createKit, publishRequest, type Kit } from "./support/publish-kit.ts";
+
+/** Lar en test få selve verifikasjonskallet til å kaste (samme funksjon ellers). */
+const failVerification = vi.hoisted(() => ({ on: false }));
+vi.mock("../src/expertise-adapter.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/expertise-adapter.ts")>();
+  return {
+    ...actual,
+    verifyExpertPack: (...args: Parameters<typeof actual.verifyExpertPack>): ReturnType<typeof actual.verifyExpertPack> => {
+      if (failVerification.on) throw new Error("verification is not available");
+      return actual.verifyExpertPack(...args);
+    }
+  };
+});
 
 /**
  * WP-EX4: verifikasjonsporten i den EKTE publiseringsveien (ekte Postgres, ekte tjenester). AV = som før; PÅ = ustøttet, injisert eller rettighetsugyldig materiale kan aldri publiseres, og avslaget revideres uten at godkjenningen forbrukes.
@@ -222,6 +235,17 @@ describe("flagget PÅ: registrering", () => {
     expect(await stored(c.version_id)).toBe(0);
     expect((await audits("expertise.import_denied")).at(-1)?.payload).toMatchObject({ detail: "invisible_characters", fields: expect.arrayContaining(["claims.0.statement"]) });
     expect(await register(c.draft, "off")).toMatchObject({ ok: true, outcome: "registered" });
+  });
+
+  it("kan kontrollen ikke kjøres, registreres ingenting", async () => {
+    const c = verifiedCandidate();
+    failVerification.on = true;
+    try {
+      expect(await register(c.draft, ON)).toMatchObject({ ok: false, code: "verification_unavailable", detail: "error" });
+    } finally {
+      failVerification.on = false;
+    }
+    expect(await stored(c.version_id)).toBe(0);
   });
 
   it("feil rådata avvises ved registrering, og et utkast uten rådata registreres (publisering krever dem)", async () => {

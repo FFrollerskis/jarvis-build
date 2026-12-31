@@ -76,6 +76,12 @@ describe("gatewayInjectionReviewer", () => {
     expect((await capture({ excluded_providers: [], restricted: true })).sensitivity).toBe("SECRET_RESTRICTED");
   });
 
+  it("segmentenes eget innhold hever følsomheten selv når pakken ikke er begrenset", async () => {
+    const levelOf = async (text: string): Promise<string | undefined> => (await capture({ excluded_providers: [], restricted: false, segments: JSON.stringify([{ i: 0, text }]) })).sensitivity;
+    expect(await levelOf("Kunden har en avtale med oss.")).toBe("BUSINESS_CONFIDENTIAL");
+    expect(await levelOf("Vedlagt ligger en lønnsslipp.")).toBe("SECRET_RESTRICTED");
+  });
+
   it("utelukker byggerens leverandør og hele leverandørgruppen", async () => {
     expect((await capture({ excluded_providers: ["anthropic"], restricted: false })).excludeProviders).toEqual(["anthropic"]);
     expect((await capture({ excluded_providers: ["gemini", "openai"], restricted: false })).excludeProviders).toEqual(["gemini", "gemma_hosted", "gemma_local", "openai"]);

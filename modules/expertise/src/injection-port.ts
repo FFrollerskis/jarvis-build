@@ -314,12 +314,12 @@ function windowSum(text: string): number {
   return h;
 }
 
-function addWindow(index: WindowIndex, window: string, leaf: number): void {
-  const sum = windowSum(window);
+function addWindow(index: WindowIndex, chunk: string, leaf: number): void {
+  const sum = windowSum(chunk);
   const bucket = index.get(sum) ?? new Map<string, number[]>();
   index.set(sum, bucket);
-  const owners = bucket.get(window);
-  if (owners === undefined) bucket.set(window, [leaf]);
+  const owners = bucket.get(chunk);
+  if (owners === undefined) bucket.set(chunk, [leaf]);
   else owners.push(leaf);
 }
 
@@ -333,9 +333,9 @@ function copiedLeaves(haystack: string, index: WindowIndex): Set<number> {
   const matched = new Set<string>();
   let h = windowSum(haystack);
   for (let i = 0; ; i += 1) {
-    for (const [window, owners] of index.get(h) ?? []) {
-      if (matched.has(window) || !haystack.startsWith(window, i)) continue;
-      matched.add(window);
+    for (const [chunk, owners] of index.get(h) ?? []) {
+      if (matched.has(chunk) || !haystack.startsWith(chunk, i)) continue;
+      matched.add(chunk);
       for (const leaf of owners) found.add(leaf);
     }
     if (i + VERBATIM_WINDOW_CHARS >= haystack.length) return found;

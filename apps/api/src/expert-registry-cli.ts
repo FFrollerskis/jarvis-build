@@ -667,8 +667,9 @@ function printRegister(ctx: ExpertRegistryContext, tenant: string, result: Regis
     const hint = hintFor(result.code, result.detail);
     if (hint !== undefined) io.err(`  ${hint}`);
     for (const v of result.violations) io.err(`  ${v.stage} ${v.path}: ${v.detail}`);
-    const recorded = result.code === "verification_rejected" ? "regelnavn og feltstier" : "kun tellere";
-    if (result.security_event) io.err(`  INJEKSJONSFUNN: utkastet inneholdt mønstre som ligner instruksjoner til en modell; hendelsen er revisjonsført (${recorded}, aldri teksten).`);
+    const verified = result.code === "verification_rejected";
+    const recorded = verified && !confirmed ? "tørrkjøringen er ikke revisjonsført" : `hendelsen er revisjonsført (${verified ? "regelnavn og feltstier" : "kun tellere"}, aldri teksten)`;
+    if (result.security_event) io.err(`  INJEKSJONSFUNN: utkastet inneholdt mønstre som ligner instruksjoner til en modell; ${recorded}.`);
     return 3;
   }
   io.out("");

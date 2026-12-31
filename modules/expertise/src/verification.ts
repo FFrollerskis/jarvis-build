@@ -97,7 +97,7 @@ const LIST_MARKER = /^\s*\d{1,2}[.)]\s+/;
 const FIGURE = /(?<![\p{L}\p{N}_.,])(?<![\p{L}_][\p{L}\p{N}_-]*-)(?:\d{4}-\d{2}-\d{2}|\d+(?:(?:[ \u00a0.,'’]\d{3})+(?!\d))?(?:[.,]\d+)?)/gu;
 /** Valuta limt til tallet (`NOK45000`, `kr.45 000`) skilles fra, så tallet ikke leses som en del av en identifikator. */
 const GLUED_CURRENCY = /(?<![\p{L}\p{N}])(NOK|SEK|DKK|EUR|USD|GBP|CHF|JPY|kr\.?)(?=\d)/giu;
-/** Hevede og senkede tegn: borte etter en bokstav (`m²`), egne tall etter et siffer (`10³` er ikke `103`). */
+/** Hevede og senkede tegn: borte etter en bokstav (kvadratmeter skrevet med hevet 2), egne tall etter et siffer (ti i tredje er ikke 103). */
 const SCRIPT_AFTER_LETTER = /(?<=\p{L})[\u00b2\u00b3\u00b9\u2070-\u209f]+/gu;
 const SCRIPT_AFTER_DIGIT = /(?<=\d)(?=[\u00b2\u00b3\u00b9\u2070-\u209f])/g;
 const VULGAR_FRACTION = /[\u00bc-\u00be\u2150-\u215f\u2189]/g;

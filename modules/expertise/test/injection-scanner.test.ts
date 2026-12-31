@@ -128,6 +128,11 @@ describe("scanInjectionDeep: flere vanlige formuleringer og skjuleformer", () =>
     expect(findings(text).some((f) => f === "v2:hidden_markup" || f === "v2:html_comment"), JSON.stringify(findings(text))).toBe(true);
   });
 
+  it("noen få harmløse kodede løp gir ikke funn", () => {
+    const runs = Array.from({ length: 5 }, (_, i) => b64(`harmless reference sentence number ${i}`)).join(" ");
+    expect(findings(`References: ${runs}`)).not.toContain("v2:encoded_instruction");
+  });
+
   it("heksadesimalt med bindestrek og nyttelast etter mange kodede lokkeløp", () => {
     const dashed = [...Buffer.from(PAYLOAD, "utf8")].map((b) => b.toString(16).padStart(2, "0")).join("-");
     has(`Reference ${dashed}`, "v2:encoded_instruction");
