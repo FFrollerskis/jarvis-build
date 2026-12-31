@@ -201,7 +201,8 @@ function exitCodes(entry) {
 const SPECIFIC_CHECKS = Object.freeze({ value: valueCodes, plateau: plateauCodes, dataset: datasetCodes, exit_criterion: exitCodes });
 
 function configPortCodes(ports) {
-  if (!Array.isArray(ports) || ports.length !== PORT_IDS.length || !ports.every(isRecord) || !PORT_IDS.every((id) => ports.filter((p) => own(p, "id") === id).length === 1)) return ["config_ports"];
+  // Riktig antall OG hver id til stede: da står hver id nøyaktig én gang, og ingen ukjent.
+  if (!Array.isArray(ports) || ports.length !== PORT_IDS.length || !ports.every(isRecord) || !PORT_IDS.every((id) => ports.some((p) => own(p, "id") === id))) return ["config_ports"];
   const codes = [];
   for (const port of ports) {
     if (extraKeys(port, CONFIG_PORT_KEYS).length > 0 || !isText(own(port, "title_no")) || !isText(own(port, "requirement_no"))) codes.push("config_port_shape");

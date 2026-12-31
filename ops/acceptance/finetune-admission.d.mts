@@ -28,6 +28,6 @@ export interface FinetuneAdmissionVerdict {
 export const PORT_IDS: readonly FinetunePortId[];
 export const REQUIRED_ITEMS: Readonly<Record<FinetunePortId, readonly string[]>>;
 export const ADMISSIBLE_TASK_FAMILIES: readonly string[];
-export const LIMITS: Readonly<{ max_evidence_age_days: number; plateau_max_score_spread: number; min_eval_periods: number }>;
+export const LIMITS: Readonly<{ max_evidence_age_days: number; plateau_max_score_spread: number; min_eval_periods: number; min_eval_period_days: number }>;
 /** Inndata er `unknown` med vilje: alt som ikke er nøyaktig riktig form gir «ikke adgang», aldri et kast. */
 export function finetuneAdmissionVerdict(taskFamily: unknown, evidence: unknown, config: unknown, now: Date): FinetuneAdmissionVerdict;

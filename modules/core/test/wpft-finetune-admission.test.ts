@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TASK_FAMILIES, TASK_FAMILY_IDS } from "@jarvis/contracts";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   ADMISSIBLE_TASK_FAMILIES,
   LIMITS,
@@ -694,7 +694,8 @@ describe("CLI: skriver dommen på norsk og avslutter med 0 bare ved adgang", () 
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
   const dir = mkdtempSync(join(tmpdir(), "wpft-"));
-  const write = (name: string, value: unknown): string => {
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const write =(name: string, value: unknown): string => {
     const file = join(dir, name);
     writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
     return file;
@@ -733,10 +734,15 @@ describe("CLI: skriver dommen på norsk og avslutter med 0 bare ved adgang", () 
       expect(run(args).code, args.join(" ")).toBe(2);
     }
     expect(run(["--family", FAMILY, "--evidence", join(dir, "finnes-ikke.json")]).code).toBe(2);
+    // Et ukjent argument avvises selv om alt annet er gyldig (ingen stille «--force»).
+    expect(run(["--family", FAMILY, "--evidence", write("valid.json", realEvidence()), "--force"]).code).toBe(2);
     const marker = "MARKORSOMIKKESKALUT";
-    const broken = run(["--family", FAMILY, "--evidence", write("broken.json", `{ "${marker}": `)]);
-    expect(broken.code).toBe(2);
-    expect(broken.out + broken.err).not.toContain(marker);
+    // JSON-parserens feilmelding gjengir begynnelsen av et ugyldig innhold: den må aldri skrives ut.
+    for (const content of [marker, `{ "${marker}": `, `{"a": ${marker}}`]) {
+      const broken = run(["--family", FAMILY, "--evidence", write("broken.json", content)]);
+      expect(broken.code, content).toBe(2);
+      expect(broken.out + broken.err, content).not.toContain(marker);
+    }
     const withExtra = realEvidence();
     withExtra["kommentar"] = marker;
     port(withExtra, "value")["effect_metric"] = marker.toLowerCase();
