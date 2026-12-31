@@ -24,6 +24,7 @@ describe("selvmodellens slo", () => {
     expect(only).toMatchObject({ status: "UNKNOWN" });
     expect(only.detail).toContain("2 utvidede mål er innfridd, men grunnmålene har for lite data");
     expect(await observe([slo("chat_success", "OK"), slo("worker_availability", "UNKNOWN")], null, "slo")).toMatchObject({ status: "OK" });
+    expect(await observe([slo("chat_success", "OK"), slo("worker_availability", "OK")], null, "slo")).toMatchObject({ status: "OK", detail: "2 av 2 tjenestemål er innfridd; 0 har for lite data." });
   });
 
   it("et brudd på et utvidet mål gir DEGRADED", async () => {

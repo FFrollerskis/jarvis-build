@@ -1,5 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
+import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
 import { OUTCOME_LEARNABLE_SPACES, type OutcomeReadScope } from "@jarvis/contracts";
 import { deriveWorkerOverview, WORKER_EXPECTED_ROLES, withTenantTransaction, type WorkerRegistryReader } from "@jarvis/core";
 import { readClosedRunScores, type EvalRunScore } from "@jarvis/eval-lab";
@@ -8,8 +9,9 @@ import {
   DATA_QUALITY_THRESHOLDS, EXTENDED_SLO_CATALOG, EXTENDED_THRESHOLDS as X, INFRA_TARGETS,
   type DataQualityCounts, type EvalSuiteWindows, type EvalWindow, type IntegrationRow, type OutcomeCostSpaceWindows, type OutcomeCostWindow, type SeriesId, type SeriesWindow, type SloDefinition, type SloReport, type SloResult, type SloSource
 } from "@jarvis/executive";
+import { GROWTH_WRITE_TOOL_IDS } from "@jarvis/growth";
 import { withMemoryTransaction } from "@jarvis/memory";
-import { CONNECTOR_REGISTRY, isFinanceConnectorId, isFinanceToolId } from "@jarvis/tool-gateway";
+import { CAR_TOOL_ID, CONNECTOR_REGISTRY, firstWaveTools, isFinanceConnectorId, isFinanceToolId } from "@jarvis/tool-gateway";
 
 /**
  * WP-EV2 (HF2 EV-2): det de utvidede tjenestemålene, baselinene og datakvalitetstellingene LESER, bak `JARVIS_EV_SLO_EXTENDED`. Ingen parallell telemetri og ingen skriving: kun aggregater og antall (aldri innhold) under tenant-RLS,
@@ -52,10 +54,18 @@ const readFailed = (part: string, err: unknown): void => {
 };
 
 /**
- * Verktøy-id-ene integrasjonsmålet gjelder (id-en journalen fører kallet under): connector-registeret (`live_test.tool_id`, ellers id-en), infra-målene, og annonseleverandørene som bevisst står utenfor registeret (D-335).
- * Interne Jarvis-verktøy (`tasks`, `memory`, `executive`, `finance_spend` ...) er ikke integrasjoner.
+ * Verktøy-id-ene integrasjonsmålet gjelder (id-en journalen fører kallet under): connector-registeret (`live_test.tool_id`, ellers id-en), infra-målene, annonseleverandørenes synk (`googleads`, `metaads`, bevisst utenfor registeret, D-335) og
+ * skrivehandlingene (`growth_*`), og bilen. Interne Jarvis-verktøy (`tasks`, `memory`, `executive`, `finance_spend` ...) er ikke integrasjoner. Vakten i `wpev2-slo-tool-ids` holder listen mot det registrerte verktøyregisteret.
  */
-const INTEGRATION_TOOL_IDS: readonly string[] = [...new Set([...CONNECTOR_REGISTRY.map((c) => c.live_test?.tool_id ?? c.id), ...INFRA_TARGETS.map((t) => t.tool_id), "googleads", "metaads"])];
+export const INTEGRATION_TOOL_IDS: readonly string[] = [...new Set([...CONNECTOR_REGISTRY.map((c) => c.live_test?.tool_id ?? c.id), ...INFRA_TARGETS.map((t) => t.tool_id), "googleads", "metaads", ...GROWTH_WRITE_TOOL_IDS, CAR_TOOL_ID])];
+
+/**
+ * Skrivehandlinger uten leverandørkall (Jarvis sin egen hovedbok: finans-nødbryteren, leverandørregisteret, utkast). Kilden er verktøyregisteret: handlingen har den interne credential-referansen, altså ingen leverandør-nøkkel.
+ * De sier ingenting om integrasjonen og holdes utenfor, både som suksess og som feil.
+ */
+export const LEDGER_ACTIONS: readonly string[] = firstWaveTools({})
+  .filter((d) => d.capability_class !== "A" && d.credential_ref === BUSINESS_INTERNAL_CREDENTIAL_REF && !d.credential_ref_resolver)
+  .map((d) => `${d.tool_id}.${d.action}`);
 
 interface ExtendedArgs {
   pool: pg.Pool;
@@ -84,8 +94,8 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
               count(*) FILTER (WHERE status = 'succeeded')::int AS ok,
               count(*) FILTER (WHERE status = 'failed')::int AS failed,
               count(*) FILTER (WHERE status NOT IN ('succeeded', 'failed') AND NOT (status = 'reserved' AND executed_at >= $3))::int AS uncertain
-         FROM tool_executions WHERE executed_at >= $1 AND executed_at < $2 AND tool_id = ANY($4::text[]) GROUP BY tool_id`,
-      [from, to, new Date(to.getTime() - 5 * 60_000), INTEGRATION_TOOL_IDS]
+         FROM tool_executions WHERE executed_at >= $1 AND executed_at < $2 AND tool_id = ANY($4::text[]) AND (tool_id || '.' || action) <> ALL($5::text[]) GROUP BY tool_id`,
+      [from, to, new Date(to.getTime() - 5 * 60_000), INTEGRATION_TOOL_IDS, LEDGER_ACTIONS]
     );
 
   const extendedSource: SloSource = {
@@ -161,7 +171,7 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
     }
   }
 
-  /** Kostnad per vellykket utfall per rom: task-id-en til hvert utfall (lesepporten) koblet til `cost_events`. Hvert utfall telles; oppgavens kostnad telles én gang. Utfall uten kostnadsføring holdes utenfor og telles. */
+  /** Kostnad per vellykket utfall per rom: task-id-en til hvert utfall (lesepporten) koblet til `cost_events`. Hvert utfall telles; oppgavens kostnad fordeles likt på oppgavens utfall i de to vinduene. Utfall uten kostnadsføring holdes utenfor og telles. */
   async function outcomeBaseline(at: Date): Promise<{ state: "on" | "off" | "failed"; spaces: OutcomeCostSpaceWindows[]; with_cost: number; without_cost: number; truncated: boolean }> {
     const reader = ports.outcomes;
     const nothing = { spaces: [], with_cost: 0, without_cost: 0, truncated: false };
@@ -180,9 +190,11 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
         const ids = [...new Set([...base.task_ids, ...recent.task_ids])];
         const rows = ids.length === 0 ? [] : await q<{ task_id: string; cost: string }>("SELECT task_id, sum(amount_ore) AS cost FROM cost_events WHERE task_id = ANY($1::text[]) GROUP BY task_id", [ids]);
         const costs = new Map(rows.map((r) => [r.task_id, Number(r.cost)]));
+        const perTask = new Map<string, number>();
+        for (const id of [...base.task_ids, ...recent.task_ids]) perTask.set(id, (perTask.get(id) ?? 0) + 1);
         const window = (result: { task_ids: string[]; truncated: boolean }): OutcomeCostWindow => {
           const paid = result.task_ids.filter((id) => costs.has(id));
-          return { outcomes: paid.length, cost_ore: [...new Set(paid)].reduce((sum, id) => sum + (costs.get(id) ?? 0), 0), without_cost: result.task_ids.length - paid.length, truncated: result.truncated };
+          return { outcomes: paid.length, cost_ore: paid.reduce((sum, id) => sum + costs.get(id)! / perTask.get(id)!, 0), without_cost: result.task_ids.length - paid.length, truncated: result.truncated };
         };
         const entry = { space, baseline: window(base), recent: window(recent) };
         with_cost += entry.baseline.outcomes + entry.recent.outcomes;

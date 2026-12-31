@@ -104,6 +104,12 @@ describe("svakeste verktøy", () => {
     expect(judge(rest, row("test_beta", 1, 1, 1)).status).toBe("UNKNOWN");
     expect(judge(rest, row("test_beta", 0, 1)).status).toBe("OK");
     expect(judge(row("test_alpha", 4, 6), row("test_beta", 0, 2)).status).toBe("BREACH");
+    // Et verktøy med mange nok kall vurderes på andelen; to feil av 102 er ikke «for få kall».
+    expect(judge(row("test_alpha", 100, 2)).status).toBe("OK");
+    // Er alle verktøyene for små til å vurderes, sies det svake likevel.
+    const small = judge(row("test_beta", 1, 2));
+    expect(small.status).toBe("UNKNOWN");
+    expect(small.detail).toContain("1 verktøy har flere mislykkede eller uavklarte kall, men for få kall til å vurderes");
   });
 });
 

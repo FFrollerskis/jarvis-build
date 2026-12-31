@@ -19,11 +19,12 @@ const UNSURE_TENANT = "ev2x-tenant-unsure";
 const INTERNAL_TENANT = "ev2x-tenant-internal";
 const REPEAT_TENANT = "ev2x-tenant-repeat";
 const DETECTOR_TENANT = "ev2x-tenant-detectors";
+const SPLIT_TENANT = "ev2x-tenant-split";
 
 let db: SloDb;
 beforeAll(async () => {
   db = await startSloDb("jarvis_ev2x_on");
-  await db.admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${EMPTY_TENANT}','Tom','person'), ('${UNSURE_TENANT}','Uavklart','person'), ('${INTERNAL_TENANT}','Interne','person'), ('${REPEAT_TENANT}','Gjentatte','person'), ('${DETECTOR_TENANT}','Detektorer','person')`);
+  await db.admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${EMPTY_TENANT}','Tom','person'), ('${UNSURE_TENANT}','Uavklart','person'), ('${INTERNAL_TENANT}','Interne','person'), ('${REPEAT_TENANT}','Gjentatte','person'), ('${DETECTOR_TENANT}','Detektorer','person'), ('${SPLIT_TENANT}','Fordelte','person')`);
   await seedAllSources(db.admin);
 }, 240_000);
 afterAll(async () => {
@@ -124,7 +125,12 @@ describe("WP-EV2: de nye tjenestemålene", () => {
 
   it("en kilde som svikter gir UNKNOWN og ærlig tekst, aldri en feil fra rapporten", async () => {
     const boom = { read: async () => { throw new Error("boom"); }, successOutcomeTaskIds: async () => { throw new Error("boom"); } };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const r = await report(T, { workers: boom, outcomes: boom });
+    const logged = warn.mock.calls.map((c) => String(c[0])).join("\n");
+    warn.mockRestore();
+    expect(logged).toContain('"msg":"ev2_slo_read_failed","part":"outcomes","error":"Error"');
+    expect(logged).not.toContain("boom");
     expect(slo(r, "worker_availability")).toMatchObject({ status: "UNKNOWN" });
     expect(slo(r, "worker_availability").detail).toContain("måling feilet");
     expect(r.not_measured.join(" ")).toContain("utfallene kunne ikke leses");
@@ -189,9 +195,11 @@ describe("WP-EV2: baselines", () => {
     expect(r.not_measured).toContain("Eval-score: 3 sammenlikningsgrunnlag (suite og modell) har for få svar til å vurdere forverring");
     // «personal» har bare tre utfall siste uken og ingen før: rommet sies, aldri stilt som stabilt.
     expect(r.not_measured).toContain("Kost per vellykket utfall: 1 minnerom har for lite grunnlag til å vurdere forverring");
+    // Utfall med kostnadsføring finnes, så rapporten sier aldri at kostnaden ikke kan vurderes ennå.
+    expect(r.not_measured.filter((l) => l.startsWith("Kost per vellykket utfall: kan ikke vurderes"))).toEqual([]);
   });
 
-  it("hvert utfall telles, mens oppgavens kostnad telles én gang (samme oppgave med flere utfall)", async () => {
+  it("hvert utfall telles, mens oppgavens kostnad fordeles på utfallene (samme oppgave med flere utfall)", async () => {
     await replica(db.admin, async (c) => {
       const day = (days: number, i: number): string => new Date(NOW.getTime() - days * 86_400_000 + i * 60_000).toISOString();
       // Basis: 6 oppgaver à 2000 øre med to utfall hver (1000 per utfall). Siste uke: 2 oppgaver à 9000 øre med tre utfall hver (3000 per utfall).
@@ -200,6 +208,22 @@ describe("WP-EV2: baselines", () => {
     });
     const f = (await report(REPEAT_TENANT)).drift?.findings.filter((x) => x.metric === "cost_per_outcome_ore") ?? [];
     expect(f).toEqual([expect.objectContaining({ subject: "business", baseline: 1000, recent: 3000, baseline_samples: 12, recent_samples: 6 })]);
+  });
+
+  it("en oppgave med utfall i begge vinduer får kostnaden fordelt etter antall utfall, ikke talt i hvert vindu", async () => {
+    await replica(db.admin, async (c) => {
+      const day = (days: number, i: number): string => new Date(NOW.getTime() - days * 86_400_000 + i * 60_000).toISOString();
+      // Begge rommene: én oppgave à 25000 øre med 20 utfall i basis og 5 siste uke (1000 per utfall overalt).
+      for (const space of ["business", "personal"]) {
+        for (let i = 0; i < 20; i++) await insertOutcomeCost(c, { tenant: SPLIT_TENANT, space, task_id: `delt-${space}`, recorded_at: day(20, i), cost_ore: i === 0 ? 25_000 : null });
+        for (let i = 0; i < 5; i++) await insertOutcomeCost(c, { tenant: SPLIT_TENANT, space, task_id: `delt-${space}`, recorded_at: day(2, i), cost_ore: null });
+      }
+      // «personal» får i tillegg 5 dyre utfall siste uken: (5000 + 20000) / 10 = 2500 mot 1000.
+      for (let i = 0; i < 5; i++) await insertOutcomeCost(c, { tenant: SPLIT_TENANT, space: "personal", task_id: `dyr-${i}`, recorded_at: day(1, i), cost_ore: 4000 });
+    });
+    const drift = (await report(SPLIT_TENANT)).drift!;
+    expect(drift.findings.filter((x) => x.metric === "cost_per_outcome_ore")).toEqual([expect.objectContaining({ subject: "personal", baseline: 1000, recent: 2500, baseline_samples: 20, recent_samples: 10 })]);
+    expect(drift.insufficient).not.toContain("outcome:cost");
   });
 
   it("et avkortet utvalg sies, og vurderes aldri", async () => {
