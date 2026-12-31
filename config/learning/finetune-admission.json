@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0.0",
+  "note_no": "Adgangsport for finjustering. Fila inneholder BARE kravene og har bevisst ingen evidens. Ingenting her trener, velger leverandør eller aktiverer noe: svaret er «ikke adgang» til alle åtte porter er dokumentert, og selv da bare «klar for eierens beslutning». Standardvalget er den billigere systemløsningen. Skjema og bruk: docs/runbooks/WPFT_FINETUNE_GATE.md.",
+  "max_evidence_age_days": 90,
+  "plateau_max_score_spread": 0.02,
+  "ports": [
+    {
+      "id": "value",
+      "title_no": "Verdi",
+      "requirement_no": "Oppgavefamilien har høy verdi, og effekten er målt: metrikk og positivt tall, med referanse til målingen.",
+      "required_items": ["high_value_task_family", "measured_effect"]
+    },
+    {
+      "id": "plateau",
+      "title_no": "Platå i systemløsningen",
+      "requirement_no": "Retrieval, kontekst, skills, verktøy, prompt og routing er forsøkt, og scoren har flatet ut over minst to adskilte evalueringsperioder.",
+      "required_items": ["retrieval", "context", "skills", "tools", "prompt", "routing"]
+    },
+    {
+      "id": "dataset",
+      "title_no": "Datasett",
+      "requirement_no": "Dedupet og avgrenset datasett med train, validation og skjult holdout uten overlapp, og et eksplisitt svar på om det inneholder person- eller tenantdata.",
+      "required_items": ["deduplicated", "bounded", "holdout_hidden"]
+    },
+    {
+      "id": "rights_privacy",
+      "title_no": "Rettigheter og personvern",
+      "requirement_no": "Bruksrett og lovlig grunnlag, retensjon, sletting og bestått test mot lekkasje på tvers av tenanter.",
+      "required_items": ["usage_rights", "legal_basis", "retention", "deletion", "cross_tenant_test"]
+    },
+    {
+      "id": "economics",
+      "title_no": "Økonomi",
+      "requirement_no": "Kostnad og nytte av finjustering sammenlignet med systemløsningen, med konklusjonen at finjustering lønner seg bedre.",
+      "required_items": ["system_solution_cost", "finetune_cost", "benefit_estimate", "favourable_over_system_solution"]
+    },
+    {
+      "id": "security",
+      "title_no": "Sikkerhet",
+      "requirement_no": "Vurdert og testet mot forgiftning av treningsdata, memorering, injeksjon og modellens forsyningskjede.",
+      "required_items": ["poisoning", "memorization", "injection", "model_supply_chain"]
+    },
+    {
+      "id": "lifecycle",
+      "title_no": "Livsløp",
+      "requirement_no": "Modellregister, versjonering, rollback, plan for leverandør og maskinvare, og plan for utfasing.",
+      "required_items": ["model_registry", "versioning", "rollback", "vendor_hardware_plan", "sunset_plan"]
+    },
+    {
+      "id": "exit_criterion",
+      "title_no": "Utgangskriterium",
+      "requirement_no": "Definert og målbart før pilot: systemløsningens baseline på skjult holdout, et strengt bedre mål og ingen kritisk regresjon.",
+      "required_items": ["defined_before_pilot", "no_critical_regression"]
+    }
+  ]
+}
