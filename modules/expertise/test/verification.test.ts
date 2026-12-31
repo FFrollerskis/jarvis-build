@@ -436,6 +436,79 @@ describe("elementer: prosedyre, tre, sjekkliste, eksempel", () => {
   });
 });
 
+describe("referansetall mot verdier", () => {
+  const stated = (claimText: string, set: (pack: Raw) => void) => (pack: Raw): void => {
+    claimAt(pack, "c-001")["statement"] = claimText;
+    set(pack);
+  };
+  const step = (text: string) => (pack: Raw): void => {
+    ((pack["procedures"] as Raw[])[0]!["steps"] as Raw[])[0]!["text"] = text;
+  };
+  const item = (text: string) => (pack: Raw): void => {
+    ((pack["checklists"] as Raw[])[0]!["items"] as Raw[])[0]!["text"] = text;
+  };
+  const node = (text: string) => (pack: Raw): void => {
+    ((pack["decision_trees"] as Raw[])[0]!["nodes"] as Raw[])[0]!["text"] = text;
+  };
+
+  it.each<[string, string, (pack: Raw) => void]>([
+    ["promille-nivå", "The permitted blood alcohol level is 0.2 permille.", step("Stop if above level 0.8 permille.")],
+    ["minutter etter et steg", "Wait 5 minutes.", item("At step 45 minutes must pass.")],
+    ["kilo etter en klasse", "Parcels may weigh 5 kg.", node("A class 40 kg parcel is accepted.")],
+    ["antall etter en oppramsing", "There are 2 reviewers.", item("Check items 2 and 500 people.")],
+    ["minutter etter et avsnittsnummer", "Wait 5 minutes.", item("At section 45 minutes must pass.")],
+    ["intervall med bindestrek etter et steg", "Wait 5 minutes.", item("At step 45-60 minutes must pass.")],
+    ["intervall med «to» etter et steg", "Wait 5 minutes.", item("At step 45 to 60 minutes must pass.")],
+    ["personer etter et steg", "There are 2 reviewers.", item("At step 500 people are moved.")]
+  ])("verdi som claim-en ikke bærer (%s)", (_name, claimText, set) => {
+    expectRule(verified(stated(claimText, set)), "unsupported_figure");
+  });
+
+  it("en claim med referanseord foran tallet støtter tallet uten ordet", () => {
+    expect(verify(verified(stated("Use the dose level 3 mg.", item("Give 3 mg.")))).findings).toEqual([]);
+  });
+
+  it.each<[string]>([
+    ["Do step 2 first."],
+    ["Repeat step 3, then continue."],
+    ["Go back to step 2 to verify."],
+    ["See step 4 of the plan."],
+    ["Se punkt 2 i planen."],
+    ["Gå til trinn 3 og kontroller."],
+    ["Repeat step 2\nAfterwards stop."],
+    ["Les punktene 2 og 3."],
+    ["See section 5 before you start."],
+    ["Compare steps 2 and 3."]
+  ])("vanlig henvisning er fortsatt ikke en verdi: %s", (text) => {
+    expect(verify(verified(stated("Follow the plan.", item(text)))).findings).toEqual([]);
+  });
+
+  const pair = (a: string, b: string) => (pack: Raw): void => {
+    claimAt(pack, "c-001")["statement"] = a;
+    claimAt(pack, "c-002")["statement"] = b;
+    (pack["claims"] as Raw[]).splice(2, 1);
+    (pack["procedures"] as Raw[])[0]!["claim_refs"] = ["c-001"];
+    (pack["changelog"] as Raw[])[0]!["affected_ids"] = ["c-001", "c-002"];
+  };
+
+  it.each<[string, string]>([
+    ["The limit is level 0.2 permille.", "The limit is level 0.8 permille."],
+    [`The limit is level 0.2${String.fromCodePoint(0x2030)}.`, `The limit is level 0.8${String.fromCodePoint(0x2030)}.`],
+    [`Take dose level 5 ${String.fromCodePoint(0xb5)}g.`, `Take dose level 50 ${String.fromCodePoint(0xb5)}g.`]
+  ])("ulike måltall etter «level» er en motsigelse: %s / %s", (a, b) => {
+    expect(rulesOf(verify(verified(pair(a, b))))).toContain("claim_conflict");
+  });
+
+  it.each<[string, string]>([
+    ["Tier 1 customers pay the fee.", "Tier 2 customers pay the fee."],
+    ["Step 1 requires approval.", "Step 2 requires approval."],
+    ["Category 2 persons must register.", "Category 3 persons must register."],
+    ["Type 1 diabetes requires insulin.", "Type 2 diabetes requires insulin."]
+  ])("klasse- og typenumre er en del av utsagnet, ikke en motsigelse: %s / %s", (a, b) => {
+    expect(rulesOf(verify(verified(pair(a, b))))).not.toContain("claim_conflict");
+  });
+});
+
 describe("ordrett råkildetekst (X17)", () => {
   const long = `The authority requires that every registered trader keeps the accounting records for five full years after the end of the financial year in which they were created, and that they are stored safely and can be handed over on request.`;
   const copied = (statement: string): { raw: Raw; captures: QuarantinedText[] } => {

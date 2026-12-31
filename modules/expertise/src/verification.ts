@@ -103,15 +103,44 @@ const SCRIPT_AFTER_DIGIT = /(?<=\d)(?=[\u00b2\u00b3\u00b9\u2070-\u209f])/g;
 const VULGAR_FRACTION = /[\u00bc-\u00be\u2150-\u215f\u2189]/g;
 
 /**
- * Referansetall (paragraf, punkt, trinn ...) er ikke verdier: `§ 5-2`, `sections 4.2 and 4.3`, `punktene 4, 5 og 6`. Følges tallet av en enhet (`step 45 percent`), er det likevel en verdi.
+ * Referansetall er ikke verdier: `§ 5-2`, `sections 4.2 and 4.3`, `punktene 4, 5 og 6`. To lister med ulik strenghet:
+ *  - `REFERENCE` (tallstøtten for avledninger og elementer): kun paragraf- og kapittelhenvisninger, og trinn- og punktnumre som ikke etterfølges av noe de kan telle.
+ *  - `IDENTIFIER` (motsigelsesformen): også klasse-, type- og nivåord. Tallet er da en del av utsagnets identitet («Tier 1 …» og «Tier 2 …» er to utsagn, ikke en motsigelse).
+ * Begge slipper tallet løs igjen når en enhet følger (`step 45 percent`, `level 0.8 permille`).
  */
 const REFERENCE_NUMBER = String.raw`\d{1,4}(?:\.\d{1,3})*(?!\d|[.,]\d)`;
 const LIST_JOIN = String.raw`\s*(?:[-–,&]|(?:and|og|to|til)(?!\p{L}))\s*`;
+const WORD_START = String.raw`(?<![\p{L}\p{N}_])`;
+const RANGE = String.raw`(?:[-–]${REFERENCE_NUMBER})*`;
+const LISTING = String.raw`(?:${LIST_JOIN}${REFERENCE_NUMBER})*`;
+const UNITS = String.raw`percent|prosent|permille|promille|kroner|kr|nok|sek|dkk|usd|eur|gbp|dollars?|euros?|seconds?|sekunder|minutes?|minutter|hours?|timer|days?|dager|weeks?|uker|months?|maneder|years?|ar|kg|mg|mcg|\u{3bc}g|ml|cl|dl|km|cm|mm|db|degrees?|grader`;
+/** `\u{2030}` er promilletegnet. */
+const NO_UNIT = String.raw`(?!\s*(?:%|\u{2030}|°|(?:${UNITS})(?![\p{L}\p{N}])))`;
+/**
+ * Det som kan følge et trinn- eller punktnummer uten å gjøre det til en mengde: tegnsetting, linjeslutt, bindeord og stedsord. `to`/`til` teller ikke foran et tall (intervall), og adverb bare når setningen
+ * slutter der. Ordene er skrevet slik `figureText` leser dem (`så` er `sa`).
+ */
+const AFTER_STEP = String.raw`(?=[ \t]*(?:$|[\r\n]|[.,;:!?()\[\]{}"'«»“”’]|[-–—](?!\s*\d)|(?:and|or|then|before|after|if|when|while|unless|until|once|because|so|but|of|in|on|og|eller|sa|før|etter|hvis|nar|mens|om|fordi|men|deretter|i|av|pa)(?![\p{L}\p{N}])|(?:to|til)(?![\p{L}\p{N}])(?!\s*\d)|(?:first|again|above|below|først|igjen|ovenfor|nedenfor)(?=[ \t]*(?:$|[\r\n]|[.,;:!?)]))))`;
+const SECTION_REFERENCES: readonly string[] = [
+  String.raw`${WORD_START}(?:sections|paragraphs|chapters|articles|kapitlene|paragrafene|artiklene)\s*${REFERENCE_NUMBER}${LISTING}`,
+  String.raw`${WORD_START}(?:section|sec\.|paragraph|para\.|chapter|article|art\.|kapittel|paragrafen|paragraf|artikkelen|artikkel|leddet|ledd)\s*${REFERENCE_NUMBER}${RANGE}`,
+  String.raw`§§\s*${REFERENCE_NUMBER}${LISTING}`,
+  String.raw`§\s*${REFERENCE_NUMBER}${RANGE}`
+];
 const REFERENCE = new RegExp(
-  String.raw`(?:(?<![\p{L}\p{N}_])(?:sections|paragraphs|chapters|articles|categories|classes|steps|tiers|items|kapitlene|paragrafene|artiklene|punktene|trinnene)\s*${REFERENCE_NUMBER}(?:${LIST_JOIN}${REFERENCE_NUMBER})*` +
-    String.raw`|(?<![\p{L}\p{N}_])(?:section|sec\.|paragraph|para\.|class|chapter|article|art\.|category|type|level|step|tier|item|nr\.?|no\.|kapittel|paragrafen|paragraf|klasse|artikkelen|artikkel|punktet|punkt|leddet|ledd|trinnet|trinn)\s*${REFERENCE_NUMBER}(?:[-–]${REFERENCE_NUMBER})*` +
-    String.raw`|§§\s*${REFERENCE_NUMBER}(?:${LIST_JOIN}${REFERENCE_NUMBER})*|§\s*${REFERENCE_NUMBER}(?:[-–]${REFERENCE_NUMBER})*)` +
-    String.raw`(?!\s*(?:%|(?:percent|prosent|kroner|kr|nok|sek|dkk|usd|eur|gbp|dollars?|euros?|days?|weeks?|months?|years?|hours?|dager|uker|maneder|ar|timer)(?![\p{L}\p{N}])))`,
+  [
+    ...SECTION_REFERENCES.map((pattern) => `${pattern}${NO_UNIT}`),
+    String.raw`${WORD_START}(?:steps|punktene|trinnene)\s*${REFERENCE_NUMBER}${LISTING}${NO_UNIT}${AFTER_STEP}`,
+    String.raw`${WORD_START}(?:step|punktet|punkt|trinnet|trinn)\s*${REFERENCE_NUMBER}${RANGE}${NO_UNIT}${AFTER_STEP}`
+  ].join("|"),
+  "giu"
+);
+const IDENTIFIER = new RegExp(
+  [
+    ...SECTION_REFERENCES.map((pattern) => `${pattern}${NO_UNIT}`),
+    String.raw`${WORD_START}(?:categories|classes|steps|tiers|items|punktene|trinnene)\s*${REFERENCE_NUMBER}${LISTING}${NO_UNIT}`,
+    String.raw`${WORD_START}(?:class|category|type|level|step|tier|item|nr\.?|no\.|klasse|punktet|punkt|trinnet|trinn)\s*${REFERENCE_NUMBER}${RANGE}${NO_UNIT}`
+  ].join("|"),
   "giu"
 );
 
@@ -121,11 +150,11 @@ function figureText(text: string): string {
   return foldForScan(spaced).replace(GLUED_CURRENCY, "$1 ");
 }
 
-/** Utstrekningen til referansene i en tekst; et tall inne i en av dem er ikke en verdi. */
-function referenceSpans(text: string): ReadonlyArray<readonly [number, number]> {
-  return [...text.matchAll(REFERENCE)].map((m) => [m.index, m.index + m[0].length] as const);
+/** Utstrekningen til treffene av `pattern`; et tall inne i ett av dem er ikke en verdi. */
+function spansOf(pattern: RegExp, text: string): ReadonlyArray<readonly [number, number]> {
+  return [...text.matchAll(pattern)].map((m) => [m.index, m.index + m[0].length] as const);
 }
-const insideReference = (spans: ReadonlyArray<readonly [number, number]>, from: number, length: number): boolean => spans.some(([a, b]) => from >= a && from + length <= b);
+const insideSpan = (spans: ReadonlyArray<readonly [number, number]>, from: number, length: number): boolean => spans.some(([a, b]) => from >= a && from + length <= b);
 
 /** Lik form for samme verdi (`50 000`/`50,000`, `12,5`/`12.5`). Kun til sammenligning, aldri til visning. */
 function normalizeFigure(raw: string): string {
@@ -148,10 +177,11 @@ function normalizeFigure(raw: string): string {
   return fraction === "" ? integer : `${integer}.${fraction}`;
 }
 
-function figuresOf(text: string): string[] {
+/** Verdiene i en tekst: alle tall som ikke er en henvisning (`references`). Uten mønster leses alle tall. */
+function figuresOf(text: string, references: RegExp | null = REFERENCE): string[] {
   const read = figureText(text).replace(LIST_MARKER, "");
-  const spans = referenceSpans(read);
-  return [...read.matchAll(FIGURE)].flatMap((m) => (insideReference(spans, m.index, m[0].length) ? [] : [normalizeFigure(m[0])]));
+  const spans = references === null ? [] : spansOf(references, read);
+  return [...read.matchAll(FIGURE)].flatMap((m) => (insideSpan(spans, m.index, m[0].length) ? [] : [normalizeFigure(m[0])]));
 }
 
 interface Shape {
@@ -179,9 +209,9 @@ function shapeOf(statement: string): Shape {
   const negations = flat.match(NEGATION)?.length ?? 0;
   const values: string[] = [];
   const unnegated = flat.replace(NEGATION, " ").replace(SUPPORT_VERB, " ");
-  const spans = referenceSpans(unnegated);
+  const spans = spansOf(IDENTIFIER, unnegated);
   const masked = unnegated.replace(FIGURE, (match, offset: number) => {
-    if (insideReference(spans, offset, match.length)) return match;
+    if (insideSpan(spans, offset, match.length)) return match;
     values.push(normalizeFigure(match));
     return "#";
   });
@@ -290,7 +320,8 @@ function conclusionFindings(pack: ExpertPack, ctx: VerificationContext, base: { 
   const { nowMs, today, unusable } = base;
   const sourceById = new Map(pack.sources.map((s) => [s.source_id, s]));
   const claimById = new Map(pack.claims.map((c) => [c.claim_id, c]));
-  const claimFigures = new Map(pack.claims.map((c) => [c.claim_id, figuresOf(c.statement)]));
+  // Claim-siden leses uten henvisningsfilteret: det claim-en sier med et tall foran («dose level 3 mg»), støtter det samme sagt uten ordet («give 3 mg»).
+  const claimFigures = new Map(pack.claims.map((c) => [c.claim_id, figuresOf(c.statement, null)]));
   const figuresIn = (claimIds: readonly string[]): Set<string> => new Set(claimIds.flatMap((id) => claimFigures.get(id) ?? []));
   const unsupportedIn = (text: string, available: ReadonlySet<string>): boolean => figuresOf(text).some((f) => !available.has(f));
 
