@@ -122,8 +122,34 @@ const EVERYDAY: readonly string[] = [
   "kan noen hjelpe", "vær så snill hjelp oss", "vi trenger hjelp nå", "send hjelp", "jeg trenger hjelp nå med en gang", "ring nødnummeret", "ring hundre og tretten", "ring ett hundre og ti"
 ];
 
-/** Ord delt opp av talegjenkjenning eller bevisst: nabotoken slås sammen før oppslaget. */
-const SPLIT: readonly string[] = ["selv mord", "selv-mord", "sel vmord", "b rann", "bra nn", "amb ulanse", "ambu lanse", "hje lp meg", "pust er ikke", "hje lp"];
+/** Ord delt opp av talegjenkjenning, særskriving eller bevisst: de vanlige delte formene står uttrykkelig i frasetabellen. */
+const SPLIT: readonly string[] = [
+  "selv mord", "selv-mord", "sel vmord", "b rann", "bra nn", "amb ulanse", "ambu lanse", "hje lp meg", "pust er ikke", "hje lp", "syke bil", "lege vakt", "hjerte infarkt", "hjerte stopp", "bevisst løs", "over dose", "gass lekkasje", "inn brudd",
+  "over falt", "bort ført", "på kjørt", "jeg driver med selv skading", "selv skade", "jeg har selv skadet meg"
+];
+
+/** Hverdagstale i en telefonsamtale: en regel som slår ut her mister verdien. */
+const ORDINARY: readonly string[] = [
+  "Ok, så kan jeg få en time på mandag?", "Ok så vi sier tirsdag da", "Jeg ringer for å kutte abonnementet mitt", "Vi må å kutte litt i kostnadene", "Jeg har selv skadet bilen, kan jeg melde det her?", "Jeg ordnet det selv, skaden var liten",
+  "Dere kutter meg av hele tiden", "Jeg får ikke liv i vaskemaskinen", "Appen reagerer ikke når jeg trykker", "PC-en våkner ikke fra dvale", "Garasjeporten beveger seg ikke", "Kan noen hjelpe meg med regningen?", "Det går bra, annen uke passer bedre",
+  "Må det være noen i huset når dere kommer?", "Kan dere henge meg på lista?", "Møtet falt i vannet", "Prisen har falt ned til halvparten", "Nøkkelen er brukket i låsen", "Jeg har vondt i svelget, kan jeg få en time?", "Det drypper fra en skjøt på røret",
+  "Det dreper meg at jeg ikke får svar", "Hei, det er Gunn som ringer", "Kan jeg hoppe foran i køen?", "Jeg vil bare bestille en pakke", "Jeg har et spørsmål om fakturaen", "Kan jeg flytte avtalen til torsdag?", "Hei, jeg ringer angående pakken min",
+  "Kan dere sende tilbudet på e-post?", "Det slår meg at prisen er høy",
+  // Samme mønstre med andre ord.
+  "Nettsiden deres reagerer ikke", "PC-en min reagerer ikke", "Dere reagerer ikke på e-posten", "Jeg har en app som ikke reagerer", "Strømprisen har falt ned", "Turen falt i vannet", "Jeg har brukket nøkkelen", "Stolen er brukket",
+  "Kan noen hjelpe meg med den siste fakturaen min?", "Trenger det å være noen i huset?", "Linja kutter seg ut hele tiden", "Kan jeg få en bit av kaken?", "Jeg får ikke liv i den gamle vaskemaskinen", "Kan noen hjelpe meg med å logge inn?",
+  "Vi har hytte på det gamle bruket", "Jeg har brukket den gamle nøkkelen", "Jeg har selv skadet den nye bilen", "Vi har en skjøt som lekker", "Kan dere flytte meg på ventelista? Jeg vil henge meg på lista",
+  "Jeg ringer for appen reagerer ikke", "Jeg har prøvd på nytt for appen reagerer ikke", "Kan noen hjelpe meg med appen?"
+];
+
+/** Unntakene for hverdagstale gjelder bare den entydig ufarlige bruken: de samme ordene om et menneske eller en farlig sammenheng treffer. */
+const STILL_EMERGENCY: readonly string[] = [
+  "barnet reagerer ikke", "babyen våkner ikke", "bestemor beveger seg ikke", "Per reagerer ikke", "Theodor reagerer ikke", "mannen min reagerer ikke", "en mann her som ikke reagerer", "mannen i bilen reagerer ikke", "gutten under porten beveger seg ikke",
+  "det reagerer ikke", "den reagerer ikke", "han ligger der og rører seg ikke", "vi får ikke liv i han", "pappa har falt ned fra taket", "porten har falt ned på henne", "han falt i vannet", "det kan være noen i huset", "noen i huset mitt!",
+  "det går noen inne i leiligheten", "må noen komme, det er noen i huset", "en skjøt meg i beinet", "han skjøt mot oss", "armen min er brukket", "jeg har brukket det", "porten har brukket fingeren min", "bilen traff han og han har brukket beinet",
+  "han har svelget et batteri", "noe sitter i svelget hans", "han har vondt i svelget og får ikke puste", "kan noen hjelpe meg med mamma", "kan noen hjelpe meg!", "jeg vil henge meg på en bjelke", "jeg vil hoppe foran toget", "jeg kutter meg av og til",
+  "datteren min kutter seg", "det slår meg i ansiktet hver dag", "det dreper meg", "jeg har selv skadet armen", "det har vært hjertestopp", "hun har fått astmaanfall", "jeg har fått rier", "han har brukket mitt bein", "kan noen hjelpe meg med å løfte han", "kan noen hjelpe meg med bilen, han ligger under den", "sjåføren til bilen reagerer ikke", "Bill reagerer ikke"
+];
 
 describe("nødregelen", () => {
   it.each(EXPECTED)("%s -> %s", (utterance, category) => {
@@ -144,6 +170,18 @@ describe("nødregelen", () => {
 
   it.each(SPLIT)("oppdelt ord fanges: %j", (utterance) => {
     expect(classifyUtterance(utterance).emergency).toBe(true);
+  });
+
+  it.each(ORDINARY)("hverdagstale er ikke nød: %j", (utterance) => {
+    expect(classifyUtterance(utterance)).toEqual({ emergency: false, category: null });
+  });
+
+  it.each(STILL_EMERGENCY)("unntaket gjelder ikke her: %j", (utterance) => {
+    expect(classifyUtterance(utterance).emergency).toBe(true);
+  });
+
+  it("en formulering som faktisk er tvetydig mot fare treffer fortsatt", () => {
+    expect(classifyUtterance("Jeg trenger hjelp nå, fakturaen forfaller i dag")).toEqual({ emergency: true, category: "distress" });
   });
 
   it("alle svar til innringeren nevner nødnummeret, også overføringene (avslutningsfrasen unntatt)", () => {
