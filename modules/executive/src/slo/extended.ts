@@ -119,14 +119,20 @@ export interface BaselineDrift {
   findings: DriftFinding[];
   /** `false`: ingen av datasettene hadde nok til å vurdere (UKJENT, ikke stabilt). */
   sufficient: boolean;
+  /** Grunnlag (suite og modell, eller minnerom) med data som likevel ikke kunne vurderes: de sies i «ikke målt», aldri stilt som stabile fordi et annet grunnlag kunne vurderes. */
+  skipped: number;
 }
 
 /** Fall i eval-score per sammenliknbart grunnlag, siste `eval_recent_days` mot de `eval_baseline_days` før. */
 export function detectEvalDrift(suites: readonly EvalSuiteWindows[]): BaselineDrift {
   const findings: DriftFinding[] = [];
   let sufficient = false;
+  let skipped = 0;
   for (const s of [...suites].sort((a, b) => byText(a.space, b.space) || byText(a.suite_id, b.suite_id) || byText(a.model ?? "", b.model ?? ""))) {
-    if (s.recent.scored < X.eval_min_recent_scored || s.baseline.scored < X.eval_min_baseline_scored) continue;
+    if (s.recent.scored < X.eval_min_recent_scored || s.baseline.scored < X.eval_min_baseline_scored) {
+      skipped += 1;
+      continue;
+    }
     sufficient = true;
     const before = s.baseline.score_sum / s.baseline.scored;
     const after = s.recent.score_sum / s.recent.scored;
@@ -138,7 +144,7 @@ export function detectEvalDrift(suites: readonly EvalSuiteWindows[]): BaselineDr
       cloud_detail: `En eval-suite: eval-score falt fra ${pct(before)} til ${pct(after)}.`
     });
   }
-  return { series: "eval:score", findings, sufficient };
+  return { series: "eval:score", findings, sufficient, skipped };
 }
 
 export interface OutcomeCostWindow {
@@ -160,12 +166,20 @@ export interface OutcomeCostSpaceWindows {
 export function detectOutcomeCostDrift(spaces: readonly OutcomeCostSpaceWindows[]): BaselineDrift {
   const findings: DriftFinding[] = [];
   let sufficient = false;
+  let skipped = 0;
   for (const s of [...spaces].sort((a, b) => byText(a.space, b.space))) {
-    if (s.recent.truncated || s.baseline.truncated || s.recent.tasks < X.cost_min_recent_tasks || s.baseline.tasks < X.cost_min_baseline_tasks) continue;
+    const hasData = s.baseline.tasks + s.recent.tasks > 0;
+    if (s.recent.truncated || s.baseline.truncated || s.recent.tasks < X.cost_min_recent_tasks || s.baseline.tasks < X.cost_min_baseline_tasks) {
+      if (hasData) skipped += 1;
+      continue;
+    }
     const before = s.baseline.cost_ore / s.baseline.tasks;
     const after = s.recent.cost_ore / s.recent.tasks;
     // Uten en positiv basis finnes det ingen relativ endring: en økning fra null kan ikke vurderes (UKJENT), null til null er uendret.
-    if (before <= 0 && after > 0) continue;
+    if (before <= 0 && after > 0) {
+      skipped += 1;
+      continue;
+    }
     sufficient = true;
     if (before <= 0) continue;
     const rel = (after - before) / before;
@@ -176,7 +190,7 @@ export function detectOutcomeCostDrift(spaces: readonly OutcomeCostSpaceWindows[
       detail: `Kostnad per vellykket utfall (${s.space}) økte fra ${round1(before)} til ${round1(after)} øre (+${pct(rel)}), siste ${X.cost_recent_days} døgn mot de ${X.cost_baseline_days} før.`
     });
   }
-  return { series: "outcome:cost", findings, sufficient };
+  return { series: "outcome:cost", findings, sufficient, skipped };
 }
 
 /** Slår baselinene sammen med grunnseriene. Brukerkorrigeringer har ingen produsent: alltid for lite data. */
@@ -193,9 +207,11 @@ export interface ExtendedCoverage {
   outcomes: "on" | "off" | "failed";
   outcomes_without_cost: number;
   outcomes_truncated: boolean;
+  outcomes_skipped: number;
   evals: "on" | "failed";
   eval_needs_human: number;
   eval_errors: number;
+  eval_skipped: number;
 }
 
 /** Hva rapporten IKKE måler, med årsak (erstatter `SLO_NOT_MEASURED` når utvidelsen er på). Aldri stille utelatt, og aldri et tall der det ikke finnes en måling. */
@@ -213,7 +229,11 @@ export function extendedNotMeasured(c: ExtendedCoverage): string[] {
   else if (c.outcomes === "failed") lines.push(`${OUTCOME_COST_NOTE_PREFIX} utfallene kunne ikke leses`);
   if (c.outcomes_without_cost > 0) lines.push(`${OUTCOME_COST_NOTE_PREFIX} ${c.outcomes_without_cost} vellykkede utfall uten kostnadsføring er holdt utenfor`);
   if (c.outcomes_truncated) lines.push(`${OUTCOME_COST_NOTE_PREFIX} utvalget er avkortet, så det vurderes ikke`);
+  if (c.outcomes_skipped > 0) lines.push(`${OUTCOME_COST_NOTE_PREFIX} ${c.outcomes_skipped} minnerom har for lite grunnlag til å vurdere forverring`);
   if (c.evals === "failed") lines.push("Eval-score: kunne ikke leses");
-  else if (c.eval_needs_human + c.eval_errors > 0) lines.push(`Eval-score: ${c.eval_needs_human} til manuell vurdering og ${c.eval_errors} feil er holdt utenfor scoren`);
+  else {
+    if (c.eval_needs_human + c.eval_errors > 0) lines.push(`Eval-score: ${c.eval_needs_human} til manuell vurdering og ${c.eval_errors} feil er holdt utenfor scoren`);
+    if (c.eval_skipped > 0) lines.push(`Eval-score: ${c.eval_skipped} sammenlikningsgrunnlag (suite og modell) har for få svar til å vurdere forverring`);
+  }
   return lines;
 }

@@ -44,7 +44,8 @@ ikke oppheve en frys). V5-forslagene har ingen regel for de nye målene og sier 
 
 Eval: kun fullførte kjøringer; kjøringer i en åpen blindsammenligning utelates; `needs_human`/`error` holdes utenfor scoren og telles.
 En ny modell eller endret suite har ingen basis (starter på nytt). Utfall: kun gjeldende `SUCCESS`-observasjoner; utfall uten
-kostnadsføring holdes utenfor og telles; et avkortet utvalg (over 5000 oppgaver) vurderes ikke.
+kostnadsføring holdes utenfor og telles; et avkortet utvalg (over 5000 oppgaver) vurderes ikke. Grunnlag (suite og modell, eller
+minnerom) med data men for få målinger står under «ikke målt» med antallet: at ett grunnlag kunne vurderes gjør ikke de andre stabile.
 
 ## Datakvalitet (kun tall)
 

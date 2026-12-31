@@ -192,10 +192,15 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
       evalBaseline(at),
       outcomeBaseline(at)
     ]);
-    const drift = baseDrift === null ? null : mergeDrift(baseDrift, [detectEvalDrift(evals.suites), detectOutcomeCostDrift(outcomes.spaces)]);
+    const evalDrift = detectEvalDrift(evals.suites);
+    const costDrift = detectOutcomeCostDrift(outcomes.spaces);
+    const drift = baseDrift === null ? null : mergeDrift(baseDrift, [evalDrift, costDrift]);
     return composeSloReport({
       as_of: at.toISOString(), slos, drift, data_quality,
-      not_measured: extendedNotMeasured({ outcomes: outcomes.state, outcomes_without_cost: outcomes.without_cost, outcomes_truncated: outcomes.truncated, evals: evals.state, eval_needs_human: evals.needs_human, eval_errors: evals.errors })
+      not_measured: extendedNotMeasured({
+        outcomes: outcomes.state, outcomes_without_cost: outcomes.without_cost, outcomes_truncated: outcomes.truncated, outcomes_skipped: costDrift.skipped,
+        evals: evals.state, eval_needs_human: evals.needs_human, eval_errors: evals.errors, eval_skipped: evalDrift.skipped
+      })
     });
   };
 }

@@ -127,6 +127,11 @@ describe("eval-score som baseline", () => {
     expect(detectEvalDrift([suite([25, 0.9], [12, 0.85])]).findings).toEqual([]);
     expect(detectEvalDrift([suite([25, 0.9], [12, 0.8])]).findings).toHaveLength(1);
   });
+
+  it("teller grunnlag med svar men for få til å vurderes: de står aldri som stabile bare fordi et annet grunnlag kunne vurderes", () => {
+    const r = detectEvalDrift([suite([25, 0.9], [12, 0.9]), suite([3, 0.9], [3, 0.1], "tiny"), suite([0, 0], [20, 0], "ny-modell")]);
+    expect(r).toMatchObject({ sufficient: true, skipped: 2, findings: [] });
+  });
 });
 
 const cost = (tasks: number, mean: number, over: Partial<{ without_cost: number; truncated: boolean }> = {}) => ({ tasks, cost_ore: tasks * mean, without_cost: 0, truncated: false, ...over });
@@ -153,6 +158,11 @@ describe("kost per vellykket utfall som baseline", () => {
     const r = detectOutcomeCostDrift([space(cost(20, 1000, { truncated: true }), cost(20, 9000))]);
     expect(r).toMatchObject({ sufficient: false, findings: [] });
   });
+
+  it("teller rom med utfall men for lite grunnlag (eller uten positiv basis), aldri rom uten utfall", () => {
+    const r = detectOutcomeCostDrift([space(cost(12, 1000), cost(6, 1000)), space(cost(1, 100), cost(0, 0), "home"), space(cost(0, 0), cost(0, 0), "shared"), space(cost(20, 0), cost(20, 5000), "personal")]);
+    expect(r).toMatchObject({ sufficient: true, skipped: 2, findings: [] });
+  });
 });
 
 describe("samlet forverring", () => {
@@ -167,7 +177,7 @@ describe("samlet forverring", () => {
 });
 
 describe("hva som ikke er målt", () => {
-  const coverage = { outcomes: "on", outcomes_without_cost: 0, outcomes_truncated: false, evals: "on", eval_needs_human: 0, eval_errors: 0 } as const;
+  const coverage = { outcomes: "on", outcomes_without_cost: 0, outcomes_truncated: false, outcomes_skipped: 0, evals: "on", eval_needs_human: 0, eval_errors: 0, eval_skipped: 0 } as const;
 
   it("sier at korrigeringsraten er UKJENT (aldri 0), og at tale/mobil/Core ikke måles", () => {
     const lines = extendedNotMeasured(coverage);
@@ -189,6 +199,13 @@ describe("hva som ikke er målt", () => {
     expect(extendedNotMeasured({ ...coverage, outcomes_truncated: true }).join(" ")).toContain("avkortet");
     expect(extendedNotMeasured({ ...coverage, eval_needs_human: 2, eval_errors: 1 }).join(" ")).toContain("2 til manuell vurdering og 1 feil");
     expect(extendedNotMeasured({ ...coverage, evals: "failed" }).join(" ")).toContain("Eval-score: kunne ikke leses");
+  });
+
+  it("sier hvor mange grunnlag som ikke kunne vurderes; kostlinjen har kostprefikset, så skyen får den ikke", () => {
+    const lines = extendedNotMeasured({ ...coverage, eval_skipped: 3, outcomes_skipped: 2 });
+    expect(lines).toContain("Eval-score: 3 sammenlikningsgrunnlag (suite og modell) har for få svar til å vurdere forverring");
+    expect(lines).toContain(`${OUTCOME_COST_NOTE_PREFIX} 2 minnerom har for lite grunnlag til å vurdere forverring`);
+    expect(extendedNotMeasured(coverage).join(" ")).not.toContain("har for");
   });
 });
 

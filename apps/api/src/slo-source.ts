@@ -137,7 +137,8 @@ export function buildSloReaders(report: () => Promise<SloReport>): Record<string
       if (!dq || dq.checks.every((c) => c.count === null)) return { status: "UNKNOWN", source, observed_at: null, detail: "Dataskvalitet kunne ikke måles." };
       const bad = dq.checks.filter((c) => (c.count ?? 0) > 0);
       if (bad.length > 0) return { status: "DEGRADED", source, observed_at: dq.observed_at, detail: `Dataskvalitet: ${bad.map((c) => `${c.count} ${c.label}`).join(", ")}.` };
-      if (dq.checks.some((c) => c.kind === "corrupted" && c.count === null)) return { status: "OK", source, observed_at: dq.observed_at, detail: "Ingen funn i det som er målt (korrupte data er ikke målt ennå)." };
+      // Uten detektoren (flagget AV): den uendrede teksten. En detektor som FEILET listes i stedet blant det som ikke ble målt.
+      if (dq.checks.some((c) => c.kind === "corrupted" && c.count === null && c.deferred !== "måling feilet")) return { status: "OK", source, observed_at: dq.observed_at, detail: "Ingen funn i det som er målt (korrupte data er ikke målt ennå)." };
       const unmeasured = dq.checks.filter((c) => c.count === null).map((c) => c.label);
       return { status: "OK", source, observed_at: dq.observed_at, detail: `Ingen funn i det som er målt.${unmeasured.length > 0 ? ` Ikke målt: ${unmeasured.join(", ")}.` : ""}` };
     }

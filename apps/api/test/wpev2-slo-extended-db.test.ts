@@ -136,6 +136,10 @@ describe("WP-EV2: baselines", () => {
     expect(f).toEqual([expect.objectContaining({ subject: "business", baseline: 1000, recent: 3000, change: 2, baseline_samples: 12, recent_samples: 6 })]);
     expect(r.not_measured).toContain("Kost per vellykket utfall: 2 vellykkede utfall uten kostnadsføring er holdt utenfor");
     expect(r.not_measured).toContain("Eval-score: 2 til manuell vurdering og 1 feil er holdt utenfor scoren");
+    // «tiny», den andre modellen og den endrede suiten har svar, men ikke nok i begge vinduer: de sies, aldri stilt som stabile.
+    expect(r.not_measured).toContain("Eval-score: 3 sammenlikningsgrunnlag (suite og modell) har for få svar til å vurdere forverring");
+    // «personal» har bare tre utfall siste uken og ingen før: rommet sies, aldri stilt som stabilt.
+    expect(r.not_measured).toContain("Kost per vellykket utfall: 1 minnerom har for lite grunnlag til å vurdere forverring");
   });
 
   it("brukerkorrigeringer er alltid for lite data og UKJENT, aldri 0 eller OK", async () => {
@@ -170,6 +174,25 @@ describe("WP-EV2: datakvalitet", () => {
     expect(drift.status).toBe("DEGRADED");
     expect(drift.detail).toContain("eval:score");
     expect(drift.detail).toContain("outcome:cost");
+  });
+});
+
+describe("WP-EV2: selvmodellen ved en feilet måling", () => {
+  it("sier at korrupte data ikke ble målt, aldri at detektoren ikke finnes ennå", async () => {
+    const full = await report();
+    const readers = buildSloReaders(async () => ({
+      ...full,
+      data_quality: {
+        observed_at: NOW.toISOString(),
+        checks: [
+          { kind: "contradictory", label: "motstridende minner", count: 0, source: "memory_items (has_conflict)" },
+          { kind: "corrupted", label: "korrupte data", count: null, deferred: "måling feilet", source: "memory_items" }
+        ]
+      }
+    }));
+    const dq = await observe(readers, "data_quality");
+    expect(dq.detail).toContain("Ikke målt: korrupte data.");
+    expect(dq.detail).not.toContain("ikke målt ennå");
   });
 });
 
