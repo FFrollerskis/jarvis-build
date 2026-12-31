@@ -293,7 +293,7 @@ const TOOL_INTENTS: Readonly<Record<string, RegExp>> = {
   // som allerede velger Drive/Notion - en tilfeldig ordtreff skal ikke gi turen kunnskapsverktøyet (og dermed skyruten, for det er et ekte verktøy og ikke minne-reserven, Q-53 A).
   knowledge: /(kunnskapsbas|kunnskapslag|kunnskapsgraf|dokumentbas|obsidian|\bvault|møtereferat|\breferat(?:et|ene|er)?\b|transkrip(?:t|sjon)|(?:i|fra|blant) (?:alle )?(?:dokumentene|notatene|filene|referatene|vedleggene)(?: mine)?\b|søk(?:e)? (?:i|etter) (?:dokument|notat|fil|referat|vedlegg|kunnskap)|finn (?:i|det i|ut i) (?:dokument|notat|fil|referat|vedlegg)|står det noe om|hvilke (?:dokumenter|notater|filer|referater|vedlegg) (?:nevner|omtaler|handler om|inneholder)|hva henger sammen med|faktasjekk|kildeverifisering|verifiseringsstatus|er (?:det|dette|påstanden) (?:bekreftet|verifisert)|påstanden (?:om|at))/i,
   // WP-EX1: ekspertpakkene. BEVISST smalt (samme grunn som `knowledge`): ordet «ekspert» alene («jeg er ingen ekspert») skal aldri gi turen verktøyet.
-  expert: /(ekspertpakk|fagpakk|ekspertise(pakk|registeret)|(?:spør|hva sier|hent|slå opp i|sjekk med) (?:en |et |den |de |en av )?ekspert|expert[- ]pack)/i,
+  expert: /(ekspertpakk|fagpakk|ekspertregist|ekspertise(pakk|regist)|(?:spør|spørre|hva sier|hent|slå opp i|sjekk med) (?:en |et |den |de |en av )?[a-zæøå]{0,30}ekspert|har (?:du|vi) (?:en |noen )?[a-zæøå]{0,30}ekspert|hvilke [a-zæøå]{0,30}eksperter|expert[- ]pack)/i,
   finance_neonomics: /(bank|konto|saldo|neonomics|transaksjon|samtykke|kontoutskrift|innskudd|uttak)/i,
   finance_stripe: /(stripe|kortbetaling|refusjon)/i,
   finance_vipps: /(vipps)/i,

@@ -168,4 +168,13 @@ describe("flatene", () => {
       expect(selected(text).filter((k) => k.startsWith("expert.")), text).toEqual([]);
     }
   });
+
+  it("vanlig norsk velger verktøyene (sammensatte ord, spørsmål om hva som finnes, registeret), uten å fange omtale av eksperter", () => {
+    for (const text of ["Spør skatteeksperten om dette", "Har du en ekspert på prising?", "Har vi noen juseksperter?", "Hvilke eksperter har vi?", "Sjekk ekspertregisteret for personvern", "Hva ligger i ekspertiseregisteret?", "Jeg vil spørre kontraktseksperten om oppsigelse"]) {
+      expect(selected(text), text).toEqual(expect.arrayContaining(["expert.search_packs", "expert.read_pack"]));
+    }
+    for (const text of ["Jeg er ingen ekspert på dette", "Du trenger ikke være ekspert for å skjønne det", "Skriv en e-post til en ekspert vi kjenner", "Han jobbet som ekspert i mange år", "Jeg har spurt deg om dette før"]) {
+      expect(selected(text).filter((k) => k.startsWith("expert.")), text).toEqual([]);
+    }
+  });
 });
