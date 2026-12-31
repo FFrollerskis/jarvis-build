@@ -331,6 +331,55 @@ describe("idempotens og samtidighet", () => {
     expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(1);
   });
 
+  it("en samtidig skriving som peker på kilden: merge venter på radlåsen og tar raden med (aldri en hengende referanse)", async () => {
+    const t = await tenant();
+    const [a, b] = [await seedCompany(db.admin, t, `${t}-a`), await seedCompany(db.admin, t, `${t}-b`)];
+    const lead = `${t}-ld-samtidig`;
+    let release!: () => void;
+    let inserted!: () => void;
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const ready = new Promise<void>((resolve) => { inserted = resolve; });
+    const writer = withMemoryTransaction(db.app, t, [SP], async (client) => {
+      await client.query("INSERT INTO business_leads (lead_id, tenant_id, memory_space_id, company_id, title) VALUES ($1, $2, $3, $4, 'samtidig')", [lead, t, SP, a]);
+      inserted();
+      await hold;
+    });
+    await ready;
+    let settled = false;
+    const merging = doMerge(t, "company", a, b).finally(() => { settled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    expect(settled, "sammenslåingen må vente på den samtidige skriveren").toBe(false);
+    release();
+    await writer;
+    await merging;
+    expect(await value<string>("SELECT company_id AS v FROM business_leads WHERE lead_id = $1", [lead])).toBe(b);
+    await assertNoDanglingReferences(t);
+  });
+
+  it("en skriving mens en sammenslåing holder raden venter, og avvises når den ser pekeren (databasevaktens radlås)", async () => {
+    const t = await tenant();
+    const [a, b] = [await seedCompany(db.admin, t, `${t}-a`), await seedCompany(db.admin, t, `${t}-b`)];
+    const holder = await db.admin.connect();
+    let settled = false;
+    let writing: Promise<unknown> | undefined;
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT 1 FROM business_companies WHERE company_id = $1 FOR UPDATE", [a]);
+      await holder.query("UPDATE business_companies SET merged_into_id = $2 WHERE company_id = $1", [a, b]);
+      writing = withMemoryTransaction(db.app, t, [SP], async (client) => {
+        await client.query("INSERT INTO business_leads (lead_id, tenant_id, memory_space_id, company_id, title) VALUES ($1, $2, $3, $4, 'samtidig')", [`${t}-ld-sen`, t, SP, a]);
+      }).finally(() => { settled = true; });
+      writing.catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      expect(settled, "skrivingen må vente på radlåsen").toBe(false);
+      await holder.query("COMMIT");
+    } finally {
+      holder.release();
+    }
+    await expect(writing).rejects.toThrow("business_reference_merged");
+    await assertNoDanglingReferences(t);
+  });
+
   it("to motsatte merger samtidig: nøyaktig én lykkes; to inn i samme mål: begge; en kjede: aldri en sirkel eller en hengende referanse", async () => {
     const t = await tenant();
     const ids = async (prefix: string) => [await seedCompany(db.admin, t, `${t}-${prefix}a`), await seedCompany(db.admin, t, `${t}-${prefix}b`), await seedCompany(db.admin, t, `${t}-${prefix}c`)] as const;
