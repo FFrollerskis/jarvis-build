@@ -29,7 +29,7 @@ const EPSILON = 1e-9;
 /** Referanse til evidens (repo-sti, artefakt- eller saks-id): ingen mellomrom, @, ? eller =, så den blir ingen fritekst, e-postadresse eller token i en spørrestreng. */
 const REF = /^[A-Za-z0-9][A-Za-z0-9._/#:-]{2,199}$/;
 /** Plassholdere er ikke evidens (prøves på stien uten `#…`, se `refParts`). */
-const PLACEHOLDER = /^(?:tbd|todo|n\/a|none|x{3,})[._:-]*$/;
+const PLACEHOLDER = /^(?:tbd|tba|todo|n\/a|none|pending|x{3,})[._:-]*$/;
 /** Kort navn på en metrikk. */
 const LABEL = /^[\p{L}\p{N}][\p{L}\p{N} ._%/-]{0,79}$/u;
 /** Strengt ISO 8601-tidspunkt med tidssone (`Date.parse` godtar også 30. februar og klokken 24). */
@@ -128,13 +128,15 @@ function parseInstant(value) {
 }
 
 /**
- * Sammenlignbar form av en referanse: små bokstaver, uten `.`-segmenter, doble og avsluttende skråstreker.
+ * Sammenlignbar form av en referanse: små bokstaver, uten `.`-segmenter, doble og avsluttende skråstreker (også etter `#`) og tomme ankere.
  * `#…` er et anker når referansen er en sti eller et filnavn (samme dokument), men i «PR#412» er nummeret selve referansen.
  */
 function refParts(ref) {
-  const [base, ...anchor] = ref.toLowerCase().split("#");
-  const path = base.split("/").filter((part) => part !== "" && part !== ".").join("/");
-  return { path, key: anchor.length === 0 || /[/.]/.test(base) ? path : `${path}#${anchor.join("#")}` };
+  const clean = (text) => text.split("/").filter((part) => part !== "" && part !== ".").join("/");
+  const [base, ...anchors] = ref.toLowerCase().split("#");
+  const path = clean(base);
+  const anchor = anchors.map(clean).filter((part) => part !== "").join("#");
+  return { path, key: anchor === "" || /[/.]/.test(path) ? path : `${path}#${anchor}` };
 }
 
 /** Felles for porter og review: eksakt PASS, en referanse og et ferskt, ikke framtidig observed_at. */
@@ -142,7 +144,8 @@ function evidenceCodes(entry, nowMs, maxAgeMs) {
   const codes = [];
   if (own(entry, "status") !== PASS) codes.push("not_pass");
   const ref = own(entry, "ref");
-  if (typeof ref !== "string" || !REF.test(ref) || PLACEHOLDER.test(refParts(ref).path)) codes.push("ref_invalid");
+  // `..` kunne skrive samme dokument som en omvei («x/../security»).
+  if (typeof ref !== "string" || !REF.test(ref) || ref.split(/[/#]/).includes("..") || PLACEHOLDER.test(refParts(ref).path)) codes.push("ref_invalid");
   const seen = parseInstant(own(entry, "observed_at"));
   if (seen === null) codes.push("observed_at_invalid");
   else if (seen > nowMs) codes.push("observed_at_future");

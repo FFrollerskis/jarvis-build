@@ -19,7 +19,7 @@
     {
       "id": "dataset",
       "title_no": "Datasett",
-      "requirement_no": "Dedupet og avgrenset datasett med train, validation og skjult holdout uten overlapp, mange nok eksempler av høy kvalitet, helse-, økonomi-, gjesteroms- og SECRET_RESTRICTED-data holdt utenfor, og oppgitt om det har person- eller tenantdata (uten et klart «nei» regnes det som ja og krever egen review).",
+      "requirement_no": "Dedupet og avgrenset datasett med train, validation og skjult holdout uten overlapp, mange nok eksempler av høy kvalitet, helse-, økonomi-, gjesteroms- og SECRET_RESTRICTED-data og restricted-merkede meldinger holdt utenfor, og oppgitt om det har person- eller tenantdata (uten et klart «nei» regnes det som ja og krever egen review).",
       "required_items": ["deduplicated", "bounded", "holdout_hidden", "sufficient_quality_examples", "restricted_data_excluded"]
     },
     {

@@ -157,8 +157,8 @@ describe("adgang krever alle åtte porter (HF6 §23)", () => {
     }
   });
 
-  it("plassholdere er ikke evidens, verken i en port eller i reviewen: TBD, TODO, n/a, none og xxx uansett skrivemåte", () => {
-    for (const placeholder of ["TBD", "tbd", "ToDo", "todo#1", "n/a", "N/A", "n//a", "n/a.", "none", "None:", "xxx", "XXXX", "tbd/"]) {
+  it("plassholdere er ikke evidens, verken i en port eller i reviewen: TBD, TBA, TODO, n/a, none, pending og xxx uansett skrivemåte", () => {
+    for (const placeholder of ["TBD", "tbd", "TBA", "tba", "ToDo", "todo#1", "n/a", "N/A", "n//a", "n/a.", "none", "None:", "pending", "PENDING:", "xxx", "XXXX", "tbd/"]) {
       for (const id of PORT_IDS) {
         const v = changed((e) => {
           port(e, id)["ref"] = placeholder;
@@ -171,6 +171,27 @@ describe("adgang krever alle åtte porter (HF6 §23)", () => {
       expectDenied(reviewed, ["privacy_security_review:ref_invalid"], `review ${placeholder}`);
     }
     for (const ok of ["docs/todo-liste.md", "nonet-17", "xxxl/eval", "tbd-avklart"]) {
+      const v = changed((e) => {
+        port(e, "value")["ref"] = ok;
+      });
+      expect(v.admissible, ok).toBe(true);
+    }
+  });
+
+  it("`..`-segmenter avvises i en referanse (samme dokument kan ikke skrives som en omvei); to punktum inne i et navn er greit", () => {
+    for (const detour of ["evidence/ft/x/../security", "evidence/..", "a/../b", "evidence/ft/x/..#/security"]) {
+      for (const id of PORT_IDS) {
+        const v = changed((e) => {
+          port(e, id)["ref"] = detour;
+        });
+        expectDenied(v, [`${id}:ref_invalid`], `${id} ${detour}`);
+      }
+      const reviewed = changed((e) => {
+        e["privacy_security_review"] = review(detour);
+      });
+      expectDenied(reviewed, ["privacy_security_review:ref_invalid"], `review ${detour}`);
+    }
+    for (const ok of ["compare/main..feature", "docs/v1..2.md", "a.../b"]) {
       const v = changed((e) => {
         port(e, "value")["ref"] = ok;
       });
@@ -506,6 +527,11 @@ describe("persondata og tenantdata (ukjent regnes som JA): egen personvern-/sikk
       });
     expectDenied(pair("docs/ft.md#tiltak", "docs/ft.md#review"), ["privacy_security_review:review_ref_reused"], "to anker i samme fil");
     expectDenied(pair("PR#412", "pr#412"), ["privacy_security_review:review_ref_reused"], "samme nummer");
+    for (const same of ["PR#412/", "PR#412#", "PR#412#/", "PR/#412", "PR##412"]) {
+      expectDenied(pair("PR#412", same), ["privacy_security_review:review_ref_reused"], same);
+    }
+    expectDenied(pair("evidence/ft/security", "evidence/ft/security#"), ["privacy_security_review:review_ref_reused"], "tomt anker");
+    expectDenied(pair("review.md#a", "review.md#b"), ["privacy_security_review:review_ref_reused"], "to anker i samme filnavn uten sti");
     expect(pair("PR#412", "PR#500").admissible, "i «PR#412» er nummeret selve referansen").toBe(true);
   });
 
@@ -692,6 +718,7 @@ describe("innsjekket config: åtte porter, ingen evidens (vakt mot avkryssing i 
     expect(text("value")).toContain("stabil frekvens");
     expect(text("dataset")).toContain("eksempler av høy kvalitet");
     expect(text("dataset")).toContain("helse-, økonomi-, gjesteroms- og SECRET_RESTRICTED-data");
+    expect(text("dataset")).toContain("restricted-merkede meldinger");
     expect(text("dataset")).toContain("uten et klart «nei» regnes det som ja");
     expect(text("dataset")).not.toContain("eksplisitt svar");
     expect(text("rights_privacy")).toContain("modellvektene");
@@ -838,7 +865,9 @@ describe("runbooken følger koden", () => {
       "Reviewen må ha en egen referanse (ikke en ports).",
       "Dommen har alltid `activation_decision: false` og `owner_decision_required: true`.",
       "Exit 0 = klar for eierens beslutning, 1 = ikke adgang, 2 = bruksfeil eller ulesbar fil.",
-      "at helse-, økonomi-, gjesteroms- og `SECRET_RESTRICTED`-data (D-378) er holdt utenfor, dokumenteres i `dataset`-porten.",
+      "at helse-, økonomi-, gjesteroms- og `SECRET_RESTRICTED`-data (D-378) og `restricted`-merkede meldinger er holdt utenfor, dokumenteres i `dataset`-porten.",
+      "Plassholdere (`TBD`, `TBA`, `TODO`, `n/a`, `none`, `pending`, `xxx`) og `..`-segmenter avvises.",
+      "Bruk `eier/repo/pull/412`, ikke `eier/repo#412`",
       "også i modellvektene"
     ];
     for (const sentence of sentences) expect(runbook, sentence).toContain(sentence);
