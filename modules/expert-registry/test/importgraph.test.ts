@@ -337,7 +337,7 @@ describe("oppslagskoblingen (WP-EX1) nås kun fra main.ts", () => {
 });
 
 describe("api og worker er ikke koblet direkte", () => {
-  it("server.ts, main.ts og worker-main.ts nevner hverken registeret, tabellene, flagget eller biblioteket (ingen rute, ingen jobb, ingen modellverktøy)", () => {
+  it("server.ts, main.ts og worker-main.ts nevner hverken registeret, tabellene, flagget eller biblioteket (ingen rute, ingen jobb; modellverktøyene kommer kun gjennom koblingsfilen)", () => {
     for (const name of UNCONNECTED) {
       const text = readFileSync(join(ROOT, "apps", "api", "src", name), "utf8");
       expect(text.length, name).toBeGreaterThan(100);
@@ -361,7 +361,7 @@ const PACKAGE_NAME_MENTIONS: Readonly<Record<string, string>> = {
   "apps/api/test/wpex0b-expert-registry-cli.test.ts": "kildevakt: leser CLI-ens og inngangens tekst og asserterer at kun CLI-en importerer skrive-flaten (importlinjen som tekst); laster aldri pakken selv",
   "apps/api/test/wpex0b-expert-registry-publish-flow.test.ts": "publiseringsflyten: importerer kun pakkens test-støtte (relative stier) og går gjennom eier-CLI-en og de ekte portene; importerer aldri pakken direkte",
   "apps/api/test/wpex1-expert-lookup-flow.test.ts": "oppslagets flytsuite: importerer kun pakkens test-støtte (for å publisere syntetiske pakker) og går ellers gjennom main.ts som egen prosess; importerer aldri pakken direkte",
-  "modules/expertise/test/guards-repo.test.ts":"bibliotekets importørvakt (ALLOWED_IMPORTERS/ALLOWED_DECLARERS) lister den ene adapterfilen og den ene pakken som får bruke `@jarvis/expertise`; laster aldri registeret",
+  "modules/expertise/test/guards-repo.test.ts": "bibliotekets importørvakt (ALLOWED_IMPORTERS/ALLOWED_DECLARERS) lister den ene adapterfilen og den ene pakken som får bruke `@jarvis/expertise`; laster aldri registeret",
   "ops/security/check-containment.mjs": "containment-vakten: den eksakte listen over filer som får nevne testharnessen har denne testen som en sti (tekst); laster aldri pakken",
   "ops/security/test/check-containment.test.mjs": "containment-vaktens test låser den eksakte listen over filer som får nevne testharnessen; denne testen står der som en sti (tekst); laster aldri pakken",
   "modules/self-modification/src/constitution.ts": "beskyttelseslisten for selvmodifikasjon: tre filstier i pakken (de re-eksporterer E3-filer) står som sonder (tekst); laster aldri pakken",
@@ -383,7 +383,7 @@ const TABLE_NAME_MENTIONS: Readonly<Record<string, string>> = {
   "apps/api/test/wpex0b-expert-registry-publish-flow.test.ts": "publiseringsflyten leser overgangs- og evidensrader som observatør (admin) og beviser at applikasjonsrollen ikke kan sette inn `published` uten en forbrukt godkjenning; ingen annen skriving i registeret",
   "apps/api/test/wpex1-expert-lookup-flow.test.ts": "oppslagets flytsuite leser bruksradene som observatør (admin) etter et oppslag i den kjørende tjenesten, og beviser at flagget AV ikke skriver noen; ingen skriving utenom registerets egne testhjelpere",
   "apps/api/test/wpex1-expert-lookup-wiring.test.ts": "koblingstesten leser bruksradene som observatør (admin) og fjerner skriveretten midlertidig for å bevise at ingenting leveres uten bruksregistrering; ingen annen tilgang til registerets tabeller",
-  "modules/erasure/src/memory-data-plan.ts":"listen over tabeller med person- og minnebundne rader: claim- og kildeprojeksjonene slettes sammen med versjonen (erasure når tabellene kun via SQL-planen, aldri via pakken)",
+  "modules/erasure/src/memory-data-plan.ts": "listen over tabeller med person- og minnebundne rader: claim- og kildeprojeksjonene slettes sammen med versjonen (erasure når tabellene kun via SQL-planen, aldri via pakken)",
   "modules/erasure/src/plan.ts": "slettingsplanen (DATA_ERASURE) sletter radene i de åtte tabellene med erasure-GUC-en satt; erasure har ingen import av registerpakken",
   "modules/expertise/test/guard-lib.ts": "`PLANNED_EXPERT_TABLES`: listen vakten bruker for å sikre at kun migrasjon 190 oppretter registertabellene",
   "modules/expertise/test/guards-fix2.test.ts": "selvtest av SQL-relasjonsvakten (A-E3): fiksturer med registertabellnavn; ingen spørring mot noen database",
