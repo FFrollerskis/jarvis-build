@@ -17,10 +17,11 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.3.0",
+    "version": "0.4.0",
     "schema_version": null,
     "files": [
       "apps/api/src/self-model-readers.ts",
+      "apps/api/src/slo-extended-source.ts",
       "apps/api/src/slo-source.ts",
       "modules/executive/src/self-model/confidence-gate.ts",
       "modules/executive/src/self-model/diagnosis.ts",
@@ -32,15 +33,17 @@
       "modules/executive/src/slo/definitions.ts",
       "modules/executive/src/slo/drift.ts",
       "modules/executive/src/slo/evaluate.ts",
+      "modules/executive/src/slo/extended.ts",
       "modules/executive/src/slo/index.ts",
       "modules/executive/src/slo/report.ts",
       "modules/executive/src/slo/types.ts"
     ],
-    "fingerprint": "sha256:171548d565c63b8e6d7c7cff11e499c9461bbdd38f126df4f7497ade607c7cab",
-    "changed_at": "2026-12-30T17:20:58.350Z"
+    "fingerprint": "sha256:584dd170dc24d05e13056b5cffd8dd460831be5ac3dd29928179725ccd32e181",
+    "changed_at": "2026-12-31T13:49:08.760Z"
   },
   "code_paths": [
     "apps/api/src/self-model-readers.ts",
+    "apps/api/src/slo-extended-source.ts",
     "apps/api/src/slo-source.ts",
     "modules/executive/src/self-model",
     "modules/executive/src/slo"

@@ -14,14 +14,14 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.0",
+    "version": "0.2.0",
     "schema_version": "1.0.0",
     "files": [
       "modules/outcome-ledger/src/index.ts",
       "packages/contracts/src/outcome-ledger.ts"
     ],
-    "fingerprint": "sha256:de20ae0c0bc597f577110ee6d14fe032b4799e55577bbf46ffc3d4b19c82a550",
-    "changed_at": "2026-12-17T04:33:52.154Z"
+    "fingerprint": "sha256:249fbec96925366ac76811c1c3c3b0711090c8a2c16a509f55b2296dba430fd9",
+    "changed_at": "2026-12-31T13:49:08.760Z"
   },
   "code_paths": [
     "apps/api/src/outcome-ledger-projector.ts",
