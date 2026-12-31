@@ -213,6 +213,14 @@ describe("flagget PÅ: registrering", () => {
     expect(await register(c.draft, ON)).toMatchObject({ ok: true, outcome: "registered" });
   });
 
+  it("en ufullstendig kandidat (én kilde bak en claim) kan registreres med PÅ, men aldri publiseres", async () => {
+    const c = verifiedCandidate((draft) => ((draft["claims"] as Raw[])[0] = claim("c-001", { statement: "A sole-sourced claim.", evidence_refs: ["src-gov"] })));
+    expect(await register(c.draft, ON)).toMatchObject({ ok: true, outcome: "registered" });
+    const r = await registerEvalDossier(kit.deps, { tenant_id: T_A, version_id: c.version_id, submission: c.submission, ...actorOf() });
+    expect(r.ok).toBe(true);
+    await refused(c, await publishWith(c, ON, { quarantined: captures() }), "verification_rejected", "unsupported_claim");
+  });
+
   it("ugyldig konfigurasjon nekter også registrering", async () => {
     const c = verifiedCandidate();
     expect(await register(c.draft, undefined as unknown as RegistryVerification)).toMatchObject({ ok: false, code: "verification_unavailable", detail: "config" });
