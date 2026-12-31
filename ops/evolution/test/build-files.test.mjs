@@ -259,6 +259,15 @@ describe("compose og ARG: navnet på et eget bygg er ingen kilde", () => {
     expect(refs("services:\n  a:\n    build: .\n    image: acme/app:local\n    pull_policy: build\n")).toEqual([]);
   });
 
+  it("et navn som kan være et offisielt bilde (uten register og navnerom) er en kilde selv med build, med mindre taggen er `local`", () => {
+    for (const name of ["redis", "nginx:latest", "postgres:alpine", "app:dev"]) {
+      const service = `services:\n  a:\n    build: .\n    image: ${name}\n`;
+      expect(refs(service), name).toEqual([name]);
+      expect(refs(`${service}  b:\n    image: ${name}\n`), name).toEqual([name, name]);
+      expect(refs(`${service}    pull_policy: build\n`), name).toEqual([]);
+    }
+  });
+
   it("en annen tjeneste som gjenbruker det lokalt bygde navnet, og ankeret som bærer build, er ingen kilde", () => {
     expect(refs("services:\n  api:\n    build: .\n    image: app:local\n  worker:\n    image: app:local\n  db:\n    image: postgres:16\n")).toEqual(["postgres:16"]);
     expect(refs("x-app: &app\n  build: .\n  image: app:local\nservices:\n  api:\n    <<: *app\n  worker:\n    <<: *app\n    image: worker:local\n  cache:\n    image: redis:7\n")).toEqual(["redis:7"]);
@@ -346,9 +355,9 @@ describe("bilder", () => {
     expect(dockerImageRefs(text).map((r) => r.ref)).toEqual([`node:22@sha256:${DIGEST("a")}`, "alpine:3", "tools:1"]);
   });
 
-  it("compose: image uten build er en kilde, image med build er navnet på resultatet", () => {
-    const text = ["x-common: &c", "  image: common:1", "services:", "  a:", "    image: 'redis:7'", "  b:", "    build: .", "    image: local:dev", "  c:", "    environment:", "      build: nei", "    image: pg:16", "volumes:", "  v:"].join("\n");
-    expect(composeImageRefs(text).map((r) => r.ref)).toEqual(["common:1", "redis:7", "pg:16"]);
+  it("compose: image uten build er en kilde, image med build er navnet på resultatet når taggen er `local`", () => {
+    const text = ["x-common: &c", "  image: common:1", "services:", "  a:", "    image: 'redis:7'", "  b:", "    build: .", "    image: app:local", "  c:", "    environment:", "      build: nei", "    image: pg:16", "  d:", "    build: .", "    image: local:dev", "volumes:", "  v:"].join("\n");
+    expect(composeImageRefs(text).map((r) => r.ref)).toEqual(["common:1", "redis:7", "pg:16", "local:dev"]);
   });
 });
 

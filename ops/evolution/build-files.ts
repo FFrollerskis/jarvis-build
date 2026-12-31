@@ -128,8 +128,8 @@ export function dockerImageRefs(text: string): ImageRef[] {
 }
 
 const unquote = (text: string): string => text.replace(/^(["'])(.*)\1$/, "$2");
-/** Et navn ingen utenfra kan levere: uten register og navnerom, og uten tall-tagg (`node:22` er et offentlig bilde, `app:local` er det ikke). */
-const LOCAL_NAME = /^[a-z0-9][a-z0-9._-]*(?::[a-z][a-z0-9._-]*)?$/i;
+/** Et navn ingen utenfra kan levere: uten register og navnerom, og med taggen `local`. Bare et navn (`redis`, `nginx:latest`) kan være et offisielt bilde på Docker Hub, og da henter compose det før det bygger. */
+const LOCAL_NAME = /^[a-z0-9][a-z0-9._-]*:local$/;
 
 interface ComposeBlock {
   anchor: string | null;
