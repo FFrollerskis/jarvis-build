@@ -942,7 +942,7 @@ export function createApiServer(deps?: ApiDeps): Server {
     registerBrakeRoute(res, req.method, path);
     // WP-SECFIX20: talegatewayens revalidering har egen bøtte (bare når talerutene er koblet; ellers er stien en vanlig 404 innenfor den generelle grensen).
     const general = deps?.voiceAuthority !== undefined && path === VOICE_VALIDATE_PATH ? limiters.voiceValidate : limiters.ip;
-    const allowed = general.take(peer) && (!(AUTH_ROUTES.has(path) || commsStrict.has(path) || telephonyStrict.has(path) || oidcStrict.has(path) || orgSessionStrict.has(path) || recoveryStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
+    const allowed = general.take(peer) && (!(AUTH_ROUTES.has(path) || telephonyStrict.has(path) || commsStrict.has(path) || oidcStrict.has(path) || orgSessionStrict.has(path) || recoveryStrict.has(path)) || limiters.auth.take(`${peer}|${path}`));
     if (!allowed) {
       req.resume();
       res.setHeader("retry-after", String(general.retryAfterSeconds(peer)));
