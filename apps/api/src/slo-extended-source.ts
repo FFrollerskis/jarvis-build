@@ -18,7 +18,7 @@ import { isFinanceConnectorId, isFinanceToolId } from "@jarvis/tool-gateway";
 export interface ExtendedSloPorts {
   /** Hjerteslag-lesingen (WP-H3). Utelatt = worker-registeret er av (`JARVIS_WORKER_REGISTRY`). */
   workers?: WorkerRegistryReader;
-  /** Lesingen av vellykkede utfall (kun task-id). Utelatt = utfallslageret er av (`JARVIS_EV_OUTCOME_LEDGER`). */
+  /** Lesingen av vellykkede utfall (kun task-id). Utelatt = utfallslageret er avslått. */
   outcomes?: { successTaskIds(scope: OutcomeReadScope, from: Date, to: Date): Promise<{ task_ids: string[]; truncated: boolean }> };
 }
 
