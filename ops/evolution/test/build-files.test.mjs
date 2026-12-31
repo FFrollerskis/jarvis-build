@@ -182,6 +182,18 @@ describe("andre skrivemåter for det samme", () => {
     expect(kinds("x.sh", "pnpm install \\\n  --frozen-lockfile\n")).toEqual([]);
   });
 
+  it.each([
+    ["RUN echo \"installert $(npm install some-cli)\"", "unpinned_install"],
+    ["RUN echo `npm install some-cli`", "unpinned_install"],
+    [`RUN echo "registry=${MIRROR}" | tee /tmp/oppsett`, "registry_override"],
+    ["RUN pip install --require-hashes --require-hashes=false -r req.txt", "unpinned_install"]
+  ])("kommando som faktisk kjører eller sendes videre: %s", (line, kind) => expect(kinds("x.Dockerfile", line)).toEqual([kind]));
+
+  it("linjenummeret i package.json er scriptets egen linje, ikke et likt navn før `scripts`", () => {
+    const manifest = "{\n  \"setup\": \"noe annet\",\n  \"scripts\": {\n    \"setup\": \"npm install -g some-cli\"\n  }\n}\n";
+    expect(scanBuildFile("package.json", manifest)).toEqual([expect.objectContaining({ kind: "unpinned_install", line: 4 })]);
+  });
+
   it("tekst som skrives ut inn i et skall, eller inn i en variabel, leses", () => {
     for (const line of ["{ echo 'npm install some-cli'; } | sh", "for x in a; do echo 'npm install some-cli'; done | sudo bash", "printf -v cmd 'npm install some-cli'"]) expect(kinds("x.sh", line), line).toEqual(["unpinned_install"]);
   });
