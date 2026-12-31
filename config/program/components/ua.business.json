@@ -19,8 +19,8 @@
     "files": [
       "modules/business/src/index.ts"
     ],
-    "fingerprint": "sha256:662e7f1dcf687140df87255d0dadc77bf4205f929efcecc8139cea737839f72f",
-    "changed_at": "2026-12-16T17:21:20.476Z"
+    "fingerprint": "sha256:77ef8fc1ea0aae928841028643e840a491f740f877cb015bed4082bb08a4cd89",
+    "changed_at": "2026-12-31T22:24:54.319Z"
   },
   "code_paths": [
     "modules/business"
@@ -34,12 +34,12 @@
       "business_contacts",
       "business_followups",
       "business_leads",
+      "business_merge_ledger",
       "business_open_loops",
       "business_opportunities",
       "business_scores",
       "product_usage_accounts",
-      "product_usage_events",
-      "business_merge_ledger"
+      "product_usage_events"
     ],
     "planned_tables": [],
     "runtime_tables": [],
@@ -63,8 +63,8 @@
       "089_business_pipeline_writes.sql",
       "090_business_product_usage_churn.sql",
       "091_business_open_loop_calibration.sql",
-      "306_crm_erasure_delete_grant.sql",
-      "226_crm_merge.sql"
+      "226_crm_merge.sql",
+      "306_crm_erasure_delete_grant.sql"
     ],
     "services": [],
     "files": []
