@@ -838,7 +838,8 @@ async function exportCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps,
   }
   if (result.pack === null) {
     file?.abort();
-    say("  Ingenting gjenstår etter rettighetsfilteret: ingenting er utlevert og ingen fil er opprettet (revisjonsraden viser 0 utlevert).");
+    const filters = result.verification === null ? "rettighetsfilteret" : "rettighetsfilteret og verifikasjonen";
+    say(`  Ingenting gjenstår etter ${filters}: ingenting er utlevert og ingen fil er opprettet (revisjonsraden viser 0 utlevert).`);
     say("");
     return 3;
   }

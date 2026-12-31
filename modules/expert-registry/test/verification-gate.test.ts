@@ -388,6 +388,16 @@ describe("flagget PÅ: en versjon der kompileringen fjernet noe, kan verken publ
     const evaluated = await registerEvalDossier(kit.deps, { tenant_id: T_A, version_id, submission: { dossier: dossierFor(version_id, dirty.definitions, "low"), task_content: contentFor(dirty.definitions) }, ...actorOf() });
     expect(evaluated.ok, JSON.stringify(evaluated)).toBe(true);
     expect(await publishWith({ ...dirty, version_id }, ON, { quarantined: captures() })).toMatchObject({ ok: true, outcome: "published" });
+    expect((await exportVersion({ ...h.read, verification: ON }, T_A, version_id, actorOf(P_A))).pack?.claims).toHaveLength(3);
+  });
+
+  it("eksport med PÅ nekter en slik versjon og reviderer avslaget; AV eksporterer den som før", async () => {
+    const c = verifiedCandidate(stated(["Fees", "are", "due", "monthly."].join(zeroWidth)));
+    await registerOk(h, T_A, c.draft);
+    const actor = actorOf(P_A);
+    await expect(exportVersion({ ...h.read, verification: ON }, T_A, c.version_id, actor)).rejects.toMatchObject({ code: "verification_rejected", detail: "compile_changed" });
+    expect((await audits("expertise.export_denied")).at(-1)).toMatchObject({ decision: "deny", payload: { code: "verification_rejected", detail: "compile_changed", version_id: c.version_id } });
+    expect((await exportVersion({ ...h.read, verification: "off" }, T_A, c.version_id, actor)).pack?.claims).toHaveLength(3);
   });
 
   it("like verdier i et mengdefelt og råkilder ved import teller ikke som fjerning", async () => {
@@ -397,6 +407,7 @@ describe("flagget PÅ: en versjon der kompileringen fjernet noe, kan verken publ
     expect(evaluated.ok).toBe(true);
     expect(await recordVerified(c.version_id, ON)).toMatchObject({ ok: true });
     expect(await publishWith(c, ON, { quarantined: captures() })).toMatchObject({ ok: true, outcome: "published" });
+    expect((await exportVersion({ ...h.read, verification: ON }, T_A, c.version_id, actorOf(P_A))).pack?.claims).toHaveLength(3);
   });
 });
 

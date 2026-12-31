@@ -14,7 +14,7 @@ import {
   type ClaimDbRow, type ExpertRow, type RegistryCounts, type RegistrySpace, type SourceDbRow, type TransitionDbRow, type VersionRow, type VersionSummaryRow
 } from "./store.ts";
 import { actorMetaOf, assertTenantId, safeToken, type ActorInput } from "./validate.ts";
-import { distinctRules, verificationModeOf } from "./verify-gate.ts";
+import { compileRefusalOf, distinctRules, verificationModeOf } from "./verify-gate.ts";
 
 /**
  * WP-EX0b: LESESTIEN. Hver lesing er tenant-forfiltrert i SQL (`tenant_id = $1`, RLS og romkontekst), og HVER rad valideres på nytt FØR den returneres: en rad fra feil tenant fjernes, telles og gir en revisjonsrad (aldri returnert) selv om filteret skulle
@@ -685,7 +685,11 @@ async function exportVerified(deps: ExportDeps, tenantId: string, versionId: str
   return readTx(deps, tenantId, async (client, tally) => {
     const l = await loadVerified(client, tenantId, versionId, tally);
     if (l.state === "recalled") throw new RegistryError("version_recalled");
-    // WP-EX4: versjoner registrert uten verifikasjon kan bære materiale porten ville stoppet: det holdes tilbake ved eksport.
+    // WP-EX4: versjoner registrert uten verifikasjon kan bære materiale porten ville stoppet: det holdes tilbake ved eksport. Fjernet kompileringen noe, kan ord være limt sammen så skanneren ikke ser dem; da leveres ingenting.
+    if (verification !== "off") {
+      const changed = compileRefusalOf(l.row, now);
+      if (changed !== null) throw new RegistryError(changed.code, changed.detail);
+    }
     const use = verification === "off" ? null : withheldForUse(l.pack, verification, now);
     const held = use?.held ?? null;
     const filtered = exportPack(l.pack, {
