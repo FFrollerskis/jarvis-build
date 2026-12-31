@@ -316,6 +316,21 @@ describe(`${flow.id} full boot: hele systemet med alle flagg på starter, snakke
     expect(rows.filter((row) => row.last_error !== null).map((row) => row.job_name).sort()).toEqual(["business-events-sync", "conversation-graph-sync", "support-inbox-sync"]);
   }, 150_000);
 
+  flow.step("erfaringsregisteret (flagget PÅ i full): projektoren har fanget eierens jobb uten feilede eller ugyldige rader, og eieren ser den uten rå innhold", async () => {
+    const rows = await until("erfaringen fra jobben", async () => {
+      const found = await system.rows.of("ci_experiences", owner.tenantId);
+      return found.some((row) => row["source_ref"] === "task-sys-xx02") ? found : undefined;
+    }, 30_000, 250);
+    const reports = api.proc.allOutput().split("\n").filter((line) => line.includes('"msg":"ci_experience_projection"')).map((line) => JSON.parse(line.trim()) as Record<string, number>);
+    expect(reports.length, "projektoren har rapportert minst én runde").toBeGreaterThan(0);
+    expect(reports.filter((report) => report["failed"] !== 0 || report["invalid"] !== 0)).toEqual([]);
+    const listed = await web.post("/owner/experience-ledger", { grant_token: web.grantToken, action: "list" });
+    expect(listed.status, listed.text).toBe(200);
+    expect(listed.text).toContain('"task_outcome"');
+    const stored = `${JSON.stringify(rows)}\n${listed.text}`;
+    for (const raw of ["Sjekk tilkoblingene", "Møtet er flyttet", "Syntetisk mottaker", "jasminte"]) expect(stored, raw).not.toContain(raw);
+  }, 90_000);
+
   flow.step("til slutt: ingen uventet utgående trafikk, ingen hemmeligheter i logger, bare forventede feillinjer og urørt arbeidstre", async () => {
     await modelIdle(system);
     expect(api.proc.alive()).toBe(true);

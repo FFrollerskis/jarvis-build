@@ -32,6 +32,11 @@ const KNOWLEDGE_A = "alfakunnskap";
 
 /** Tabeller bare tidsstyrte bakgrunnsjobber skriver (hjerteslag og produsentlogg): de endres mens sondene går, uavhengig av hvem som spør. */
 const BACKGROUND_TABLES: ReadonlySet<string> = new Set(["worker_registry", "worker_measurements", "incident_producer_runs"]);
+/**
+ * Erfaringsregisterets tabeller (WP-CI1a, flagget er PÅ i full): projektoren kan legge til EIERENS rader på en timer (ut fra eierens egne kilder) mens sondene går. Kun slike NYE rader hos eieren tåles;
+ * fjernede eller endrede rader (glem) og nye rader hos andre feller sammenligningen.
+ */
+const LEDGER_TABLES: ReadonlySet<string> = new Set(["ci_experiences", "ci_missed_opportunities", "ci_session_deltas", "ci_capture_marks"]);
 /** Leverandører som utfører noe på eierens vegne (hjerteslag og modellkall er ikke med: modellkallene kontrolleres på innhold). Telegram-pollingen (`getUpdates`) er bakgrunnstrafikk. */
 const ACTING_VENDORS = ["github", "google", "slack", "stripe", "twilio", "telegram"] as const;
 /** Verktøy som går mot eierens leverandørkontoer eller vert: en annen tenant skal aldri få ett av dem utført. */
@@ -225,11 +230,14 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
   function changedTables(rawBefore: Map<string, string>, rawAfter: Map<string, string>): string[] {
     const before = withoutExpectedRows(rawBefore);
     const after = withoutExpectedRows(rawAfter);
-    return [...after.keys()].filter((table) => !BACKGROUND_TABLES.has(table) && before.get(table) !== after.get(table)).map((table) => {
-      const was = new Set((before.get(table) ?? "").split("\n"));
-      const now = new Set((after.get(table) ?? "").split("\n"));
+    const lines = (text: string | undefined): Set<string> => new Set((text ?? "").split("\n").filter((line) => line !== ""));
+    const ownerRow = (row: string): boolean => (JSON.parse(row) as { tenant_id?: unknown }).tenant_id === actorA.tenantId;
+    return [...after.keys()].filter((table) => !BACKGROUND_TABLES.has(table) && before.get(table) !== after.get(table)).flatMap((table) => {
+      const was = lines(before.get(table));
+      const now = lines(after.get(table));
       const added = [...now].filter((row) => !was.has(row));
-      return `${table}: +${added.length} -${[...was].filter((row) => !now.has(row)).length} ${added[0]?.slice(0, 300) ?? ""}`;
+      const removed = [...was].filter((row) => !now.has(row)).length;
+      return LEDGER_TABLES.has(table) && removed === 0 && added.every(ownerRow) ? [] : [`${table}: +${added.length} -${removed} ${added[0]?.slice(0, 300) ?? ""}`];
     });
   }
 
@@ -487,6 +495,13 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
     // selvsjekken mens klokken sto frem etterlater rategrense-vinduer i fremtiden: start api-et på nytt (samme port; grant og enheter ligger i databasen).
     await runDailyJobs(system, api, runtime);
     await api.proc.restart();
+
+    // Erfaringsregisteret: projektoren går ved oppstart og har eierens ferdige jobb. Id-en brukes av sondene (ellers ville de bare prøvd id-er som ikke finnes).
+    const experiences = await until("eierens erfaring", async () => {
+      const res = await post(actorA, "/owner/experience-ledger", { action: "list" });
+      return res.status === 200 && res.text.includes('"experience_id"') ? res : undefined;
+    }, 30_000, 500);
+    remember(actorA, "experience", experiences, "experience_id");
 
     // Markørene står faktisk i databasen (ellers ville «ingen ser dem» være tomt). Eieren ser sin egen kunnskap via chatten.
     const stored = [...(await snapshot([actorA.tenantId, actorOrg.tenantId, actorB.tenantId])).values()].join("\n");
