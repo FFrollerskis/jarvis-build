@@ -32,7 +32,8 @@ beforeAll(async () => {
   await seedTenants(db.adminPool, [{ tenant_id: A, person_id: `p-${A}` }, { tenant_id: B, person_id: `p-${B}` }]);
   store = new TelephonyStore(db.appPool, { retentionDays: 30, clock });
   graph = new ConversationGraphService(db.appPool);
-  admin = new AdminService(store, graph);
+  // A er eierens eneste tenant her; B er en annen tenant. Flere eier-tenants prøves i egen blokk nedenfor.
+  admin = new AdminService(store, graph, [A]);
   inbound = new InboundService({ store, adapter: new FakeTelephonyAdapter(), graph, secrets: { get: async (ref) => (ref === TELEPHONY_WEBHOOK_SECRET_REF ? SECRET : null) }, brakeClear: async () => true, tenants: [A, B] });
 }, 240_000);
 
@@ -115,6 +116,53 @@ describe("tjenestenumre", () => {
     for (const n of mine) expect(theirs).not.toContain(n.number_id);
     const personal = (await admin.listNumbers(owner(A, "personal"), 200)).map((n) => n.number_id);
     for (const n of mine) expect(personal).not.toContain(n.number_id);
+  });
+});
+
+describe("flere eier-tenants: egne numre og løkker gjelder alle", () => {
+  let owners: AdminService;
+  beforeAll(() => {
+    owners = new AdminService(store, graph, [A, B]);
+  });
+
+  it("et overføringsmål kan ikke være et nummer i en annen eier-tenant, og et overføringsmål blir aldri tjenestenummer i en annen", async () => {
+    const theirs = next();
+    await owners.configureNumber(owner(B, "personal"), { e164: theirs });
+    await expect(owners.configureNumber(owner(A), { e164: next(), transfer_e164: theirs })).rejects.toThrow("telephony_transfer_is_own_number");
+    const target = next();
+    const created = await owners.configureNumber(owner(A), { e164: next(), transfer_e164: target });
+    await expect(owners.configureNumber(owner(B), { e164: target })).rejects.toThrow("telephony_number_is_transfer_target");
+    // Kontrollene leser på tvers, men raden havner fortsatt i egen tenant.
+    expect((await db.adminPool.query("SELECT tenant_id, memory_space_id FROM telephony_numbers WHERE number_id = $1", [created.number_id])).rows[0]).toEqual({ tenant_id: A, memory_space_id: "business" });
+  });
+
+  it("samme lås på tvers: registrering i en tenant venter på en pågående registrering i en annen", async () => {
+    const holder = await db.adminPool.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 223))", [`telephony:${A}:numbers`]);
+      let done = false;
+      const pending = owners.configureNumber(owner(B), { e164: next() }).then(() => { done = true; });
+      await new Promise((r) => setTimeout(r, 400));
+      expect(done, "B venter på A sin nummerlås").toBe(false);
+      await holder.query("COMMIT");
+      await pending;
+      expect(done).toBe(true);
+    } finally {
+      await holder.query("ROLLBACK").catch(() => undefined);
+      holder.release();
+    }
+  });
+
+  it("samtidige motstridende registreringer i to eier-tenants danner aldri en sløyfe", async () => {
+    for (let round = 0; round < 8; round += 1) {
+      const x = next();
+      const y = next();
+      const outcomes = await Promise.allSettled([owners.configureNumber(owner(A), { e164: x, transfer_e164: y }), owners.configureNumber(owner(B), { e164: y, transfer_e164: x })]);
+      // Nøyaktig én av dem får registrere seg; den andre avvises (y er da et overføringsmål, eller x et eget nummer).
+      expect(outcomes.filter((o) => o.status === "fulfilled"), `runde ${round}`).toHaveLength(1);
+      expect((await db.adminPool.query("SELECT count(*)::int AS n FROM telephony_numbers WHERE e164 = ANY($1) AND status = 'active'", [[x, y]])).rows[0], `runde ${round}`).toEqual({ n: 1 });
+    }
   });
 });
 

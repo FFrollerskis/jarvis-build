@@ -205,6 +205,21 @@ export class TelephonyStore {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 223))", [`telephony:${tenantId}:${topic}`]);
   }
 
+  /**
+   * JA/NEI-lesing på tvers av eierens tenants i SAMME transaksjon (samme låser og rom): tenant-GUC-en byttes pr. tenant og settes tilbake etterpå, så RLS-grensen holder for hver lesing. Kun for egne-nummer- og
+   * sløyfekontrollene: proben svarer bare ja/nei, rader forlater aldri den.
+   */
+  async anyOwnerTenant(client: Client, current: string, owners: readonly string[], probe: (tenantId: string) => Promise<boolean>): Promise<boolean> {
+    let found = false;
+    for (const tenantId of new Set([current, ...owners])) {
+      await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenantId]);
+      found = await probe(tenantId);
+      if (found) break;
+    }
+    await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [current]);
+    return found;
+  }
+
   // ---------------------------------------------------------------- numre
 
   async insertNumber(client: Client, input: { tenant_id: string; space: TelephonySpace; e164: string; transfer_e164: string | null; max_active_inbound: number; actor: TelephonyActor }): Promise<NumberRow> {

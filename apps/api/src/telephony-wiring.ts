@@ -27,6 +27,8 @@ export interface TelephonyRuntimeInput {
   readonly killSwitch?: BrakeReader;
   /** `true` i produksjon: den falske leverandøren nektes da ved oppstart. */
   readonly production: boolean;
+  /** ALLE eierens tenants: egne numre og overføringssløyfer kontrolleres på tvers av dem. */
+  readonly ownerTenants: readonly string[];
   readonly clock?: () => Date;
   readonly warn?: (event: Record<string, unknown>) => void;
 }
@@ -59,9 +61,9 @@ export function buildTelephonyRuntime(input: TelephonyRuntimeInput): TelephonyRu
   // Bremsen leses PER OPERASJON fra den durable bryteren; alt annet enn beviselig «av» stopper automatikken.
   const brakeClear = async (): Promise<boolean> => (await readBrakeState(input.killSwitch)) === "off";
   const warn = input.warn ? { warn: input.warn } : {};
-  const admin = new AdminService(store, input.graph);
+  const admin = new AdminService(store, input.graph, input.ownerTenants);
   const outbound = calls
-    ? new OutboundService({ store, comms, graph: input.graph, config: commsConfig, contentHasher: async () => createContentHasher(await secrets.get(COMMS_PEPPER_REF)), adapter, brakeClear, ...warn })
+    ? new OutboundService({ store, comms, graph: input.graph, config: commsConfig, contentHasher: async () => createContentHasher(await secrets.get(COMMS_PEPPER_REF)), adapter, brakeClear, ownerTenants: input.ownerTenants, ...warn })
     : null;
   const tools = telephonyToolDefinitions({
     transport: new TelephonyTransport({ admin, outbound }),

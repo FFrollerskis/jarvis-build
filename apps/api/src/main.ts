@@ -1048,6 +1048,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     env: stepUpGate.env, commsConfig: commsRuntime.config, pool, graph: conversationGraphService, secrets: readSecretProvider,
     killSwitch, // den DELTE durable bryteren: innkommende automatikk og all utsendelse stopper (fail closed)
     production: isProductionEnv(process.env["JARVIS_ENV"]),
+    ownerTenants,
     warn: (event) => console.error(JSON.stringify({ msg: "telephony_warn", ...event }))
   });
   // WP-G2 (D-464, UA-8 Personal Twin): kritiske hjem-/bilhandlinger, familie, helse-inntak, Apple CalDAV/CardDAV, personlig økonomi-lesing og kontekstmotor. ALT er AV som standard: uten `JARVIS_PERSONAL_*`-flagg er

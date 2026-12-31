@@ -55,7 +55,7 @@ function collectingGuard(): { guard: RetrievalGuard; reports: Array<{ entry: str
 describe("superbruker-pool (RLS slått av): vakten holder alene", () => {
   it("lister, enkeltlesinger og endringer ser aldri andre tenanters eller roms rader", async () => {
     const { guard } = collectingGuard();
-    const admin = new AdminService(new TelephonyStore(db.adminPool, { retentionDays: 30, guard }), { readIdentity: async () => null });
+    const admin = new AdminService(new TelephonyStore(db.adminPool, { retentionDays: 30, guard }), { readIdentity: async () => null }, []);
     const caller = owner(A, "business");
     expect((await admin.listCalls(caller, {})).map((c) => c.call_id)).toEqual([calls["aBusiness"]!.call_id]);
     expect((await admin.listNumbers(caller)).map((n) => n.number_id)).toEqual([numbers["aBusiness"]!.number_id]);

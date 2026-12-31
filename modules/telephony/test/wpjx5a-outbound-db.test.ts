@@ -61,7 +61,7 @@ const call = (recipient: string, extra: Partial<EnqueueCallInput> = {}): Enqueue
 const config = parseCommsConfig({ JARVIS_COMMS_OUTBOUND: "on", JARVIS_COMMS_CHANNELS: "phone", JARVIS_COMMS_CALLS: "on", JARVIS_COMMS_MAX_PER_ACCOUNT_HOUR: "1000" });
 
 const service = (over: Partial<ConstructorParameters<typeof OutboundService>[0]> = {}): OutboundService =>
-  new OutboundService({ store, comms, graph, config, contentHasher: async () => createContentHasher(PEPPER), adapter, brakeClear: () => brake(), marketing, ...over });
+  new OutboundService({ store, comms, graph, config, contentHasher: async () => createContentHasher(PEPPER), adapter, brakeClear: () => brake(), marketing, ownerTenants: [A], ...over });
 
 beforeAll(async () => {
   db = await startTelephonyDb("jx5a-out");
@@ -69,7 +69,7 @@ beforeAll(async () => {
   store = new TelephonyStore(db.appPool, { retentionDays: 30, clock });
   comms = new CommsStore(db.appPool, clock);
   graph = new ConversationGraphService(db.appPool);
-  admin = new AdminService(store, graph);
+  admin = new AdminService(store, graph, [A]);
   outbound = service();
   inbound = new InboundService({ store, adapter, graph, secrets: { get: async (ref) => (ref === TELEPHONY_WEBHOOK_SECRET_REF ? SECRET : null) }, brakeClear: () => brake(), tenants: [A, B] });
   numberA = (await admin.configureNumber(ctxA, { e164: NUMBER_A, transfer_e164: testNumber(1900), max_active_inbound: 5 })).number_id;
@@ -350,6 +350,19 @@ describe("brems, feil og gjenoppretting", () => {
     await admin.configureNumber(ctxA, { e164: recipient });
     expect(await outbound.check(ctxA, id)).toMatchObject({ allowed: false, denial_codes: expect.arrayContaining(["telephony_recipient_is_own_number"]) });
     await expect(outbound.place(ctxA, id, "c")).rejects.toThrow("telephony_recipient_is_own_number");
+    expect(dialsTo(recipient)).toBe(0);
+    expect((await session(id))["state"]).toBe("queued");
+    await drain();
+  });
+
+  it("egne numre gjelder alle eierens tenants: verken kø, preflight eller ringing mot et nummer i en annen eier-tenant", async () => {
+    const both = service({ ownerTenants: [A, B] });
+    await expect(both.enqueue(ctxA, call(NUMBER_B))).rejects.toThrow("telephony_recipient_is_own_number");
+    const recipient = nextRecipient();
+    const id = (await both.enqueue(ctxA, call(recipient))).call.call_id;
+    await admin.configureNumber(ctxB, { e164: recipient });
+    expect(await both.check(ctxA, id)).toMatchObject({ allowed: false, denial_codes: expect.arrayContaining(["telephony_recipient_is_own_number"]) });
+    await expect(both.place(ctxA, id, "c")).rejects.toThrow("telephony_recipient_is_own_number");
     expect(dialsTo(recipient)).toBe(0);
     expect((await session(id))["state"]).toBe("queued");
     await drain();

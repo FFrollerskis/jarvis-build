@@ -66,6 +66,8 @@ export interface OutboundDeps {
   readonly contentHasher: () => Promise<ContentHasher | null>;
   readonly adapter: TelephonyAdapter | null;
   readonly brakeClear: BrakeCheck;
+  /** ALLE eierens tenants: et av dem sine numre er aldri en mottaker. */
+  readonly ownerTenants: readonly string[];
   readonly marketing?: MarketingBasisPort;
   readonly warn?: (event: Record<string, unknown>) => void;
 }
@@ -130,9 +132,10 @@ export class OutboundService {
     return { checked_at: this.deps.store.now().toISOString(), reservation_register: "not_reserved", prior_consent: true };
   }
 
-  /** Er mottakeren et av tenantens egne numre (i ETT AV rommene)? Jarvis ringer aldri seg selv. */
+  /** Er mottakeren et av eierens egne numre (hvilken som helst eier-tenant, hvilket som helst rom)? Jarvis ringer aldri seg selv. */
   private ownNumber(tenantId: string, e164: string): Promise<boolean> {
-    return this.deps.store.txAllSpaces(tenantId, (client) => this.deps.store.isOwnNumber(client, tenantId, e164));
+    const { store, ownerTenants } = this.deps;
+    return store.txAllSpaces(tenantId, (client) => store.anyOwnerTenant(client, tenantId, ownerTenants, (owned) => store.isOwnNumber(client, owned, e164)));
   }
 
   private async activeNumber(client: Client, ctx: TelephonyContext, numberId: string): Promise<NumberRow> {

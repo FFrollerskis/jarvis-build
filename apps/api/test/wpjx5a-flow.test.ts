@@ -102,7 +102,7 @@ beforeAll(async () => {
   runtime = buildTelephonyRuntime({
     env: { JARVIS_TELEPHONY: "on", JARVIS_TELEPHONY_PROVIDER: "fake" },
     commsConfig: parseCommsConfig({ JARVIS_COMMS_OUTBOUND: "on", JARVIS_COMMS_CHANNELS: "phone", JARVIS_COMMS_CALLS: "on" }),
-    pool: db.appPool, graph: new ConversationGraphService(db.appPool), secrets, killSwitch, production: false, clock,
+    pool: db.appPool, graph: new ConversationGraphService(db.appPool), secrets, killSwitch, production: false, clock, ownerTenants: [TENANT],
     warn: (event) => logLines.push(JSON.stringify(event))
   });
   for (const tool of runtime.tools) gateway.register({ ...tool, rate_limit_per_minute: 1_000_000 });
@@ -337,7 +337,7 @@ describe("webhookens lesefrist og takt", () => {
 
 describe("flagg AV og fravær av leverandør", () => {
   it("AV: ingen verktøy, ingen ruter (404), ingen rader; på uten leverandør: ingen webhook og ringing feiler lukket", async () => {
-    const off = buildTelephonyRuntime({ env: {}, commsConfig: parseCommsConfig({}), pool: db.appPool, graph: new ConversationGraphService(db.appPool), secrets, killSwitch, production: true });
+    const off = buildTelephonyRuntime({ env: {}, commsConfig: parseCommsConfig({}), pool: db.appPool, graph: new ConversationGraphService(db.appPool), secrets, killSwitch, production: true, ownerTenants: [TENANT] });
     expect(off.tools).toEqual([]);
     expect(off.apiDeps(gateway, [TENANT])).toBeUndefined();
     const logsBefore = logLines.length;
@@ -356,7 +356,7 @@ describe("flagg AV og fravær av leverandør", () => {
 
     const noProvider = buildTelephonyRuntime({
       env: { JARVIS_TELEPHONY: "on" }, commsConfig: parseCommsConfig({ JARVIS_COMMS_OUTBOUND: "on", JARVIS_COMMS_CHANNELS: "phone", JARVIS_COMMS_CALLS: "on" }),
-      pool: db.appPool, graph: new ConversationGraphService(db.appPool), secrets, killSwitch, production: true, clock
+      pool: db.appPool, graph: new ConversationGraphService(db.appPool), secrets, killSwitch, production: true, clock, ownerTenants: [TENANT]
     });
     expect(noProvider.adapter).toBeNull();
     expect(noProvider.apiDeps(gateway, [TENANT])?.webhook).toBeUndefined();
@@ -376,13 +376,13 @@ describe("flagg AV og fravær av leverandør", () => {
     } finally {
       await rig3.close();
     }
-    expect(() => buildTelephonyRuntime({ env: { JARVIS_TELEPHONY: "on", JARVIS_TELEPHONY_PROVIDER: "fake" }, commsConfig: parseCommsConfig({}), pool: db.appPool, graph: new ConversationGraphService(db.appPool), secrets, production: true })).toThrow(/ikke tillatt i produksjon/);
+    expect(() => buildTelephonyRuntime({ env: { JARVIS_TELEPHONY: "on", JARVIS_TELEPHONY_PROVIDER: "fake" }, commsConfig: parseCommsConfig({}), pool: db.appPool, graph: new ConversationGraphService(db.appPool), secrets, production: true, ownerTenants: [TENANT] })).toThrow(/ikke tillatt i produksjon/);
   });
 
   it("uten en kjent nødbryter stopper automatikken (fail closed)", async () => {
     const unreadable = buildTelephonyRuntime({
       env: { JARVIS_TELEPHONY: "on", JARVIS_TELEPHONY_PROVIDER: "fake" }, commsConfig: parseCommsConfig({}), pool: db.appPool,
-      graph: new ConversationGraphService(db.appPool), secrets, production: false, clock
+      graph: new ConversationGraphService(db.appPool), secrets, production: false, clock, ownerTenants: [TENANT]
     });
     const rig2 = await startRig({ telephony: unreadable.apiDeps(gateway, [TENANT]) });
     try {

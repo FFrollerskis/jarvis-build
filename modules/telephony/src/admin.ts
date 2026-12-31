@@ -22,17 +22,19 @@ function phone(raw: string): string {
 }
 
 export class AdminService {
-  constructor(private readonly store: TelephonyStore, private readonly graph: Pick<ConversationGraphService, "readIdentity">) {}
+  /** `ownerTenants`: ALLE eierens tenants. Egne numre og overføringsmål gjelder på tvers av dem (en sløyfe stopper ikke ved en tenantgrense). */
+  constructor(private readonly store: TelephonyStore, private readonly graph: Pick<ConversationGraphService, "readIdentity">, private readonly ownerTenants: readonly string[]) {}
 
   async configureNumber(ctx: TelephonyContext, input: ConfigureNumberInput): Promise<TelephonyNumberView> {
     const e164 = input.e164 === undefined ? undefined : phone(input.e164);
     const transfer = input.transfer_e164 === undefined || input.transfer_e164 === null ? input.transfer_e164 : phone(input.transfer_e164);
-    // Ingen overføringssløyfe: målet er aldri et av tenantens tjenestenumre, og et tjenestenummer er aldri et overføringsmål (alle rom). Kontrollene og skrivingen skjer i ÉN transaksjon under samme lås, så to
-    // samtidige registreringer ikke begge kan bestå kontrollen. Alle rom ses for kontrollene; raden som endres eller opprettes ligger alltid i `ctx.space`.
+    // Ingen overføringssløyfe: målet er aldri et av eierens tjenestenumre, og et tjenestenummer er aldri et overføringsmål (alle eier-tenants og alle rom). Kontrollene og skrivingen skjer i ÉN transaksjon under
+    // nummerlåsen til HVER eier-tenant (tatt i fast rekkefølge), så to samtidige registreringer ikke begge kan bestå kontrollen. Raden som endres eller opprettes ligger alltid i `ctx.tenantId` og `ctx.space`.
     return this.store.txAllSpaces(ctx.tenantId, async (client) => {
-      await this.store.lock(client, ctx.tenantId, "numbers");
-      if (typeof transfer === "string" && (await this.store.isOwnNumber(client, ctx.tenantId, transfer))) throw new TelephonyError("telephony_transfer_is_own_number");
-      if (e164 !== undefined && (await this.store.isTransferTarget(client, ctx.tenantId, e164))) throw new TelephonyError("telephony_number_is_transfer_target");
+      for (const tenantId of [...new Set([ctx.tenantId, ...this.ownerTenants])].sort()) await this.store.lock(client, tenantId, "numbers");
+      const anywhere = (probe: (tenantId: string) => Promise<boolean>): Promise<boolean> => this.store.anyOwnerTenant(client, ctx.tenantId, this.ownerTenants, probe);
+      if (typeof transfer === "string" && (await anywhere((tenantId) => this.store.isOwnNumber(client, tenantId, transfer)))) throw new TelephonyError("telephony_transfer_is_own_number");
+      if (e164 !== undefined && (await anywhere((tenantId) => this.store.isTransferTarget(client, tenantId, e164)))) throw new TelephonyError("telephony_number_is_transfer_target");
       let existing: NumberRow | null;
       if (input.number_id !== undefined) {
         existing = await this.store.readNumber(client, ctx.tenantId, input.number_id, TELEPHONY_SPACES);
