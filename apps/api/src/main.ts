@@ -29,6 +29,7 @@ import { orgRuntimeOrExit, sweepRotationTargets } from "./org-runtime-wiring.ts"
 import { aiEgressOrExit } from "./ai-egress-wiring.ts";
 import { outcomeLedgerOrExit, runOutcomeLedgerSweepForAllTenants } from "./outcome-ledger-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
+import { selfModelConnectorStatus } from "./self-model-connectors.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
 import { startUptimeHeartbeat } from "./heartbeat-sender.ts";
@@ -331,7 +332,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     tenantId: owner.tenant_id,
     meshStatus: () => gateway.meshStatus(),
     controlState: () => selfModelControls.getControlState(),
-    connectorStatus: () => listConnectorStatus(toolGateway),
+    // JX6-09: beriket med registerets stopp-regler (frys/tilbakekall/bygget/aktiv) - selvdiagnosen presenterer aldri en stanset tilkobling som virksom.
+    connectorStatus: () => selfModelConnectorStatus(toolGateway),
     // EV-0 oppstartsresultat (konstitusjon + endringsregister); null til sjekken har kjørt -> UKJENT.
     ev0Status: () => getLastEv0BootStatus(),
     build: () => ({ sha: process.env["JARVIS_BUILD_SHA"]?.trim() || null, version: process.env["JARVIS_VERSION"]?.trim() || "0.1.0" }),
