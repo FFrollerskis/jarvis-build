@@ -394,6 +394,7 @@ describe("elementer: prosedyre, tre, sjekkliste, eksempel", () => {
     ["Wait 30 days.", "Pay kr.45 000."],
     ["Wait 30 days.", "Pay \uFF14\uFF15 kroner."],
     ["The area is 5 units.", "The area is 5 units, at most 10\u00b3 m\u00b3."],
+    ["The limit is 103 units.", "The limit is 10\u00b3 units."],
     ["Wait 30 days.", "Apply step 45 percent."]
   ])("tall som claim-en (%s) ikke bærer: %s", (claimText, element) => {
     expectRule(verified(stated(claimText, element)), "unsupported_figure");

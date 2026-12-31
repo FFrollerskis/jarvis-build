@@ -495,6 +495,8 @@ describe("ex.registry.verify_publish: råkilder og godkjenning i én konvolutt p
   it("publisering tar like mange råkilder som registeret tar kilder", async () => {
     const sources = Array.from({ length: 101 }, (_, i) => ["--quarantine", `s${i}=/q/${i}`]).flat();
     expect(parseExpertRegistryArgs(["publish", "--tenant", T_A, "--version", `exv1_${"a".repeat(64)}`, "--approval-stdin", ...sources]).quarantine).toHaveLength(101);
+    const tooMany = Array.from({ length: MAX_PUBLISH_QUARANTINE_SOURCES + 1 }, (_, i) => ["--quarantine", `s${i}=/q/${i}`]).flat();
+    expect(() => parseExpertRegistryArgs(["publish", "--tenant", T_A, "--version", `exv1_${"a".repeat(64)}`, "--approval-stdin", ...tooMany])).toThrow(/høyst 2000/);
     const draft = pack().draft;
     const withSources = async (count: number): Promise<string> =>
       (await cli(["import", "--tenant", T_A, "--stdin"], { stdin: JSON.stringify({ ...draft, sources: Array.from({ length: count }, (_, i) => publicSource(`s-${i}`)) }), verify: null })).text;

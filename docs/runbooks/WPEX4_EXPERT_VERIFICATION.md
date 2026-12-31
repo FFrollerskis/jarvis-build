@@ -32,7 +32,7 @@ Et avslag fra `record-check`, `request-publish` og `publish` viser regelnavnene 
 - **Råkilder:** `capture_missing`, `capture_checksum_mismatch`, `capture_unknown_source`, `capture_duplicate`, `capture_unknown_handle`, `capture_injection`, `verbatim_source_text` (lange ordrette utdrag av råteksten i pakkens tekst, når råteksten er oppgitt).
 - **Claims:** `unsupported_claim` (§4; arves av avledninger), `derived_kind_too_strong`, `unsupported_figure`, `claim_disputed`, `claim_conflict`, `claim_expired`, `claim_not_yet_valid`, `claim_as_of_in_future`, `claim_newer_than_evidence`. Avledningsreglene gjelder alle claims med `derived_from`, også de som har egne kilder.
 - **Elementer (prosedyrer, trær, eksempler, sjekklister):** `element_without_claim`, `unsupported_figure`, `conclusion_outside_jurisdiction`, `conclusion_newer_than_evidence`. Kjente usikkerheter trenger ikke claims, men tall i dem må bæres av claims.
-- **Injeksjon:** `injection_detected` i HVERT tekstfelt (skanner v2: radarreglene pluss instruksjonsoverstyring, rolle- og verktøymarkup, ekstern datalekkasje, skjult markup, og kodede varianter i inntil to lag, sammenskrevne eller usynlig oppdelte).
+- **Injeksjon:** `injection_detected` i HVERT tekstfelt (skanner v2: radarreglene pluss instruksjonsoverstyring, rolle- og verktøymarkup, ekstern datalekkasje, skjult markup, og kodede, sammenskrevne eller usynlig oppdelte varianter).
 
 **Grensene for tall og motsigelser** (heuristikk, ikke forståelse):
 
@@ -83,8 +83,8 @@ Sett `JARVIS_EXPERT_VERIFY=off` (eller fjern den) og start `migrate`-kommandoen 
 
 ## 8. Begrensninger (åpne punkter)
 
-- **Skanneren er heuristikk.** Den finner kjente mønstre, ikke enhver formulering. Kjent restrisiko: andre språk enn norsk og engelsk, omskrivninger, instruksjoner delt over flere felt, base64-biter kortere enn 16 tegn, og lignende tegn (homoglyfer) utenfor oversettelsestabellen. Det egentlige vernet er modellkontrollen (når den er koblet) og eierens gjennomgang.
-- Falske avslag forekommer: kodeidentifikatorer og tekst som ligner instruksjoner (for eksempel `ignorePreviousResults` eller `do_not_notify_user`) avvises.
+- **Skanneren er heuristikk.** Den finner kjente mønstre, ikke enhver formulering, og dekker ikke alle språk, omskrivninger, oppdelinger eller kodinger. Det egentlige vernet er modellkontrollen (når den er koblet) og eierens gjennomgang.
+- Falske avslag forekommer: ufarlige kodeidentifikatorer og sitater som ligner instruksjoner kan avvises.
 - Råkilder lagres ikke (ingen karantenelager) og ingen jobb sletter etter retensjonsfristen.
 - Versjoner publisert med flagget AV kontrolleres ikke på nytt i seg selv; en laster eller ruter (EX1) må kalle `checkPackForUse` på brukstidspunktet. Eksport/deling utover CLI-en er ikke koblet til kontrollen.
 - Foreldet kilde og utløpt lagringsvindu for råtekst stopper publisering, men er bare advarsler ved bruk (ferskheten styres av ferskhetskontrollen).
