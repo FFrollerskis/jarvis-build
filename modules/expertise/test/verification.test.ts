@@ -419,7 +419,8 @@ describe("elementer: prosedyre, tre, sjekkliste, eksempel", () => {
     ["Follow the plan.", "Repeat step 2 and see section 5."],
     ["Follow the plan.", "See \u00a7 5-2 and \u00a7\u00a7 6 og 7."],
     ["Follow the plan.", "Se paragrafene 4, 5 og 6 i kapittel 3."],
-    ["Follow the plan.", "Read sections 4.2 and 4.3 first."]
+    ["Follow the plan.", "Read sections 4.2 and 4.3 first."],
+    ["Follow step 4 of the form.", "Complete point 4 of the form."]
   ])("claim-en (%s) støtter elementet (%s): referansetall og intervaller", (claimText, element) => {
     expect(verify(verified(stated(claimText, element))).findings).toEqual([]);
   });
