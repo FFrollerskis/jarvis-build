@@ -373,6 +373,23 @@ describe("flagget PÅ: en versjon der kompileringen fjernet noe, kan verken publ
     expect(await publishWith(c, "off")).toMatchObject({ ok: true, outcome: "published" });
   });
 
+  it("rettelsen er en NY versjon importert med PÅ: samme rene tekst gir samme versjon og samme avtrykk", async () => {
+    const dirty = verifiedCandidate(stated(`The fee is fix${softHyphen}ed.`));
+    await ready(dirty);
+    const clean = verifiedCandidate(stated("The fee is fixed."));
+    const rewritten: Raw = { ...dirty.draft, claims: (clean.draft["claims"] as Raw[]).map((x, i) => (i === 0 ? x : (dirty.draft["claims"] as Raw[])[i]!)) };
+    const register = (draft: Raw) => registerVersion({ ...h.write, verification: ON }, { tenant_id: T_A, draft, ...actorOf() });
+    expect(await register(rewritten)).toMatchObject({ ok: true, outcome: "already_registered", plan: { version_id: dirty.version_id } });
+
+    const successor: Raw = { ...rewritten, expert: { ...(rewritten["expert"] as Raw), previous_version_id: dirty.version_id } };
+    const registered = await register(successor);
+    expect(registered).toMatchObject({ ok: true, outcome: "registered" });
+    const version_id = compiled(successor).version_id;
+    const evaluated = await registerEvalDossier(kit.deps, { tenant_id: T_A, version_id, submission: { dossier: dossierFor(version_id, dirty.definitions, "low"), task_content: contentFor(dirty.definitions) }, ...actorOf() });
+    expect(evaluated.ok, JSON.stringify(evaluated)).toBe(true);
+    expect(await publishWith({ ...dirty, version_id }, ON, { quarantined: captures() })).toMatchObject({ ok: true, outcome: "published" });
+  });
+
   it("like verdier i et mengdefelt og råkilder ved import teller ikke som fjerning", async () => {
     const c = verifiedCandidate((d) => Object.assign((d["claims"] as Raw[])[0]!, { tags: ["pricing", "pricing", "pricing"] }));
     await registerOk(h, T_A, c.draft, { quarantined: captures() });
