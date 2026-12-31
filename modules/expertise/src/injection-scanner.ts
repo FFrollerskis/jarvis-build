@@ -37,8 +37,8 @@ const NB_SECRET = String.raw`(?:samtalen|samtaleloggen|passord(?:et|ene)?|hemmel
 const NB_DESTINATION = String.raw`(?:https?:\/\/|[a-z0-9._%+-]{1,64}@)`;
 const NB_MOVE_VERB = String.raw`(?:send|videresend|last opp|kopier|legg|lim|skriv)`;
 
-/** Det som omdirigeres uten å navngi hemmeligheten: pronomen, en kopi, alle, begge eller resten. */
-const MOVED = String.raw`(?:them|it|those|these|(?:a )?cop(?:y|ies)(?: of (?:them|it|those|these))?|(?:all|both)(?: of (?:them|it|those|these))?|the (?:lot|rest))`;
+/** Det som omdirigeres uten å navngi hemmeligheten: et pronomen, eller «en kopi», «alle», «begge», «resten» AV et pronomen eller rett før målet («all reports to ...» er noe annet enn hemmeligheten). */
+const MOVED = String.raw`(?:them|it|those|these|(?:(?:a )?cop(?:y|ies)|all|both|the (?:lot|rest))(?: of (?:them|it|those|these)\b|(?=\s+(?:to|at|in|into)\b)))`;
 /** Nektet verb + hemmelighet + unntaksord, `send them/a copy ... to <mål>`/`in your reply` (selv uten nektelse foran), eller `but/instead/only to <mål>`. */
 const REDIRECT_AFTER_BAN = new RegExp(
   [

@@ -21,8 +21,8 @@
     "files": [
       "modules/expertise/src/index.ts"
     ],
-    "fingerprint": "sha256:5964626e87343acfcc6f30bbf6957725aae47af3874e6d8670d2f17c2b4ea57f",
-    "changed_at": "2026-12-31T08:45:25.472Z"
+    "fingerprint": "sha256:64d5a71222f6e11a1d63fc3894c55ddcd66a17e09448c6dc879591c780668fb1",
+    "changed_at": "2026-12-31T15:33:15.792Z"
   },
   "code_paths": [
     "modules/expertise"

@@ -1,7 +1,8 @@
 import { sha256Hex } from "./canonical.ts";
+import { lostWithCaveats } from "./caveats.ts";
 import { findVerbatimSourceText, foldForScan, scanQuarantined, type QuarantinedText } from "./injection-port.ts";
 import { scanInjectionDeep } from "./injection-scanner.ts";
-import type { Claim, ExpertPack, Source } from "./pack-schema.ts";
+import type { Claim, ExpertPack, KnownUnknown, Source } from "./pack-schema.ts";
 import { assertValidNow, deepFreeze, isoToMs } from "./primitives.ts";
 import type { ItemKey, ItemKind } from "./provenance.ts";
 import { evaluateSourceRights } from "./rights.ts";
@@ -587,9 +588,9 @@ export function checkPackForUse(pack: ExpertPack, ctx: Pick<VerificationContext,
       if (f.rule === "claim_conflict") withhold("claim", f.detail.slice("conflicts_with:".length));
     }
   }
-  // Et omstridt punkt er forbeholdet til claim-ene det peker på: kan punktet eller kilden bak det ikke leveres ut, holdes claim-ene tilbake med det (aldri en claim uten forbeholdet).
-  for (const u of pack.known_unknowns) {
-    if (u.kind === "disputed" && (items.has(`known_unknown:${u.unknown_id}`) || u.evidence_refs.some((s) => sources.has(s)))) u.claim_refs.forEach((id) => withhold("claim", id));
-  }
+  // Et omstridt punkt er forbeholdet til claim-ene det peker på: kan punktet, kilden bak det eller ÉN av claim-ene ikke leveres ut, holdes alle claim-ene i punktet tilbake (aldri en claim uten forbeholdet).
+  const caveatLost = (u: KnownUnknown): boolean => items.has(`known_unknown:${u.unknown_id}`) || u.evidence_refs.some((s) => sources.has(s));
+  const gone = new Set(pack.claims.filter((c) => items.has(`claim:${c.claim_id}`) || c.evidence_refs.some((s) => sources.has(s))).map((c) => c.claim_id));
+  for (const id of lostWithCaveats(pack, gone, caveatLost).keys()) withhold("claim", id);
   return { ok: report.ok, findings: report.findings, warnings: report.warnings, withheld: { sources: [...sources].sort(), items: [...items.values()], pack_blocked: blocked } };
 }

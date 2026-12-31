@@ -85,6 +85,8 @@ export type {
   GateRule, GateViolation, PublicationContext, PublicationDecision
 } from "./publication-gate.ts";
 
+export { lostWithCaveats } from "./caveats.ts";
+
 export {
   audienceOfContext, exportPack, filterPackByRights, findExportLeaks
 } from "./export-filter.ts";
