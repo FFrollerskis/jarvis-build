@@ -717,7 +717,7 @@ describe("ex.registry.export_rights: rettighetsfiltrert utlevering (dry-run, fil
     const before = await snapshot(T_A);
     const r = await cli(["export", "--tenant", T_A, "--version", imported.version, "--out", path, "--confirm", T_A]);
     expect(r.code).toBe(3);
-    expect(r.text).toContain("Ingenting gjenstår etter rettighetsfilteret");
+    expect(r.text).toContain("Ingenting gjenstår etter rettighetsfilteret: ingenting er utlevert");
     expect(existsSync(path)).toBe(false);
     expect(r.raw).toEqual([]);
     // revisjonsraden viser 0 utlevert (en utlevering for mye, aldri for lite), og ingen registerrad er endret
