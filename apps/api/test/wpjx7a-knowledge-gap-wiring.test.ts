@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type pg from "pg";
+import type { SignalDrainProc } from "@jarvis/core";
 import type { ToolDefinition } from "@jarvis/tool-gateway";
 import {
   createKnowledgeGapPorts, createKnowledgeGaps, parseKnowledgeGapFlag, startKnowledgeGaps, type KnowledgeGapWiringDeps
@@ -90,6 +91,27 @@ describe("WP-JX7a nødbremsen", () => {
     expect(connects()).toBe(1);
     expect(lines.some((l) => l["msg"] === "knowledge_gap_sweep_failed")).toBe(true);
     await gaps.stop();
+  });
+
+  it("SIGTERM tømmer løkkene (ingen ny runde etterpå) før signalet sendes videre", async () => {
+    const { pool, connects } = counting();
+    const handlers = new Map<string, () => void>();
+    const kills: string[] = [];
+    const proc = {
+      pid: 4242,
+      once: (signal: string, handler: () => void) => { handlers.set(signal, handler); return proc; },
+      off: (signal: string) => { handlers.delete(signal); return proc; },
+      kill: (_pid: number, signal: string) => { kills.push(signal); return true; },
+      exit: () => undefined
+    } as unknown as SignalDrainProc;
+    const gaps = createKnowledgeGaps(deps({ JARVIS_KNOWLEDGE_GAP: "on" }, { pool, killSwitch: free, log: () => undefined, proc }))!;
+    gaps.start();
+    await vi.waitFor(() => expect(connects()).toBe(2));
+    handlers.get("SIGTERM")!();
+    await vi.waitFor(() => expect(kills).toEqual(["SIGTERM"]));
+    await gaps.detector.tick();
+    await gaps.sweeper.tick();
+    expect(connects()).toBe(2);
   });
 
   it("uten brems kjører deteksjonen, og en feil logges uten å velte prosessen", async () => {

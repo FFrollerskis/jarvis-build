@@ -129,6 +129,18 @@ describe("WP-JX7a: signaler -> gap", () => {
     expect(report.skipped.restricted_space).toBeGreaterThan(0);
   });
 
+  it("gjesterom i romlista vinner over et ordinært rom (verktøy- og jobbfeil utelates, aldri flyttet til det andre rommet)", async () => {
+    const org = await freshOrg(db.admin);
+    for (let i = 0; i < 3; i += 1) {
+      const taskId = await insertTask(db.admin, { tenant: org.tenant, person: org.person, spaces: ["home", "guest"], status: "completed" });
+      await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId });
+      await insertTask(db.admin, { tenant: org.tenant, person: org.person, spaces: ["personal", "guest"] });
+    }
+    const report = await detect(org);
+    expect(report).toMatchObject({ inserted: 0 });
+    expect(report.skipped.restricted_space).toBe(6);
+  });
+
   it("finansverktøy, ukjent verktøy, slettede jobber og feil uten rom utelates", async () => {
     const org = await freshOrg(db.admin);
     for (let i = 0; i < 3; i += 1) {
@@ -356,6 +368,45 @@ describe("WP-JX7a: avvisning, utløp og sveip", () => {
     expect(await listAll(org)).toEqual([]);
     const audit = await db.admin.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = 'knowledge_gap.swept'", [org.tenant]);
     expect(audit.rows).toHaveLength(2);
+  });
+
+  it("et sendt hull utløper som et åpent og beholder referansen; avviste rader slettes etter karenstiden, ikke før", async () => {
+    const routed = await seedOne("kq:routed-expiry");
+    expect(await markGapRouted(db.app, routed.org.tenant, routed.gap, "expert:routed", { now_ms: NOW })).toBe(true);
+    expect(await sweepKnowledgeGaps({ pool: db.app, tenantId: routed.org.tenant, now: () => NOW + 30 * DAY })).toEqual({ expired: 1, purged: 0 });
+    expect(await listAll(routed.org)).toMatchObject([{ status: "expired", ex_ref: "expert:routed" }]);
+
+    const dismissed = await seedOne("kq:dismissed-purge");
+    await dismissGap(db.app, dismissed.org.tenant, dismissed.gap, { person_id: dismissed.org.person, session_id: "s" }, { now_ms: NOW });
+    const sweep = (now: number) => sweepKnowledgeGaps({ pool: db.app, tenantId: dismissed.org.tenant, now: () => now });
+    expect(await sweep(NOW + 59 * DAY)).toEqual({ expired: 0, purged: 0 });
+    expect(await sweep(NOW + 61 * DAY)).toEqual({ expired: 0, purged: 1 });
+    expect(await listAll(dismissed.org)).toEqual([]);
+  });
+
+  it("feillogger er redigert: hemmeligheter fra databasen eller ruteren når aldri loggen, og en dårlig rad stanser ikke de andre", async () => {
+    const org = await freshOrg(db.admin);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:ok" });
+    for (let i = 0; i < 3; i += 1) await insertTask(db.admin, { tenant: org.tenant, person: org.person });
+    // Satt sammen ved kjøring: en hemmelighetslignende fixture skal aldri stå i klartekst i repoet.
+    const secret = "ghp_" + "Q".repeat(36);
+    await db.admin.query(`CREATE FUNCTION jx7a_boom() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'boom %', '${secret}'; END $$`);
+    await db.admin.query(`CREATE TRIGGER jx7a_boom BEFORE INSERT ON knowledge_gap_requests FOR EACH ROW WHEN (NEW.tenant_id = '${org.tenant}' AND NEW.source_kind = 'repeated_task_failure') EXECUTE FUNCTION jx7a_boom()`);
+    const lines: string[] = [];
+    try {
+      const router: ExpertRouterPort = { route: async () => { throw new Error(`router nede ${secret}`); } };
+      expect(await detect(org, { router, log: (line) => lines.push(line) })).toMatchObject({ inserted: 1, failed: 1, router_errors: 1 });
+    } finally {
+      await db.admin.query("DROP TRIGGER jx7a_boom ON knowledge_gap_requests");
+      await db.admin.query("DROP FUNCTION jx7a_boom()");
+    }
+    const logged = lines.join("\n");
+    expect(logged).toContain("knowledge_gap_insert_failed");
+    expect(logged).toContain("knowledge_gap_route_failed");
+    expect(logged).not.toContain(secret);
+    expect((await rows(db.admin, org.tenant)).map((r) => r["source_kind"])).toEqual(["knowledge_needed_event"]);
+    const audit = await db.admin.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = 'knowledge_gap.detected'", [org.tenant]);
+    expect(audit.rows).toMatchObject([{ payload: { inserted: 1, failed: 1 } }]);
   });
 
   it("sveipet rører ikke andre tenanter", async () => {
