@@ -390,6 +390,16 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **DPIA-trigger (§3):** ingen treffes av radene (ingen særlige kategorier, ikke innhold, ingen automatisert beslutning). Et senere steg som BRUKER radene må vurderes på nytt.
 - **Tabeller:** `ci_capture_marks`, `ci_experiences`, `ci_missed_opportunities`, `ci_session_deltas`
 
+### Kunnskapshull: hva Jarvis mangler kunnskap om (WP-JX7a, migrasjon 224; DORMANT bak `JARVIS_KNOWLEDGE_GAP=on`, `NOT VERIFIED`)
+
+- **Formål:** Notere at Jarvis mangler kunnskap (kunnskapsbehov fra en betrodd hendelse, gjentatte verktøy- eller jobbfeil, ugyldiggjorte eller foreldede kunnskapskilder), så eieren kan se og avvise det, og så en senere Expert Router kan få et lukket ruteoppslag. Ingen autoritet og ingen handling: ingen forskning, nettkall, modellkall, verktøy eller varsel.
+- **Memory space/tenant:** per tenant og memory space (`personal`/`business`/`project`/`home`/`shared`; helse og gjest utelates alltid), FORCE RLS med tenant-policy (WITH CHECK) og en RESTRICTIVE memory-space-policy. Klassifisert ORG_OWNED.
+- **Datakategori:** Kun lukkede koder, digester, referanser og en mal-generert setning (aldri tekst fra en hendelse, jobb, verktøyutførelse eller kunnskapskilde): signalslag, utløser, virkning, hastegrad, omfang, sensitivitet, status, pseudonym person-, jobb- og økt-id, en opak spørsmålsref og eventuelt en ruterreferanse. Verktøy-, profil- og kildetypenavn settes kun inn i malen når de matcher et lukket tegnmønster; kildeinstans (filsti, konto) lagres bare som digest. `SECRET_RESTRICTED` (bl.a. finansverktøy) og ukjent sensitivitet utelates helt; malen og refene skannes for hemmeligheter.
+- **Retensjon:** Utløper etter 30 dager; avviste og utløpte rader slettes 30 dager etter utløpet av sveipet (kjører kun når flagget er PÅ). Sletting av person, minneområde, kunnskapskilde og tenant fjerner radene; et signal som skjedde før en fullført sletting gjenskaper ikke noe hull.
+- **Eksterne mottakere:** Ingen. Ruteporten er en no-op til en Expert Router er bygget (HF4).
+- **DPIA-trigger (§3):** ingen treffes (ingen særlige kategorier, ikke innhold, ingen automatisert beslutning). Et senere steg som handler på hullene (forskning, varsler) må vurderes på nytt.
+- **Tabeller:** `knowledge_gap_requests`
+
 ## 2. Eksterne behandlere av innhold
 
 ### 2a. Modellleverandører (LLM) - erstatter `TBD`-raden i `PROCESSOR_REGION_MATRIX.md`

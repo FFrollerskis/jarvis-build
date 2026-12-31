@@ -587,6 +587,9 @@ importers:
       '@jarvis/finance':
         specifier: workspace:*
         version: link:../finance
+      '@jarvis/knowledge-gap':
+        specifier: workspace:*
+        version: link:../knowledge-gap
       '@jarvis/learning':
         specifier: workspace:*
         version: link:../learning
