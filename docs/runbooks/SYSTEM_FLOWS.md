@@ -38,7 +38,7 @@ su postgres -s /bin/bash -c 'export HOME=/tmp/pg-home PATH=/opt/node22/bin:$PATH
 | `OwnerDevice` | `owner-device.ts` | Ekte Ed25519-enhetsnøkkel, ekte billett-CLI, `/devices/register`, `/session/authorize`, `/chat` (JSON og SSE) |
 | Hjelpere (SYS2a) | `scheduler.ts`, `frozen.ts` | `settleDailySchedulers` markerer api-ets daglige jobber som kjørt i dag før oppstart (flyter over ett minutt, se «Kjente hull (SYS2a)»); `scanFrozenSurface` leter i produksjonskilden etter spor av en frosset funksjon (EV-02) |
 | `Rows`, `LogScanner` | `rows.ts`, `log-scanner.ts` | Leser revisjon/kost/meldinger/trace som runtime-rolle under RLS (`isolationReport`, med `proven`/`blind`, §7); hemmeligheter (kanarier, §5), feillinjer (`*_failed`, `*_error`, `*_unhandled*`, `startup_failed`, ...) og ALL stderr i prosesslogger (§5, «stderr-regelen») |
-| Flytregister | `flows.ts`, `config/system/flows.json` | 79 rader fra flytmatrisen (76 + UI-04, nettleserflyten for eier-flaten, + OP-14 og OP-15 fra WP-OPS2b: byggeportene `pnpm ci:gates` og forsyningskjede-funnene; de to er `planned`, dekket av tester under `ops/`); `defineFlow(id)` knytter en testfil til en rad og registrerer testene selv; `defineSelfCheck()` er den ene selvkontrollfilen utenfor matrisen |
+| Flytregister | `flows.ts`, `config/system/flows.json` | 81 rader fra flytmatrisen (76 + UI-04, nettleserflyten for eier-flaten, + OP-08, OP-09, OP-14 og OP-15 fra WP-OPS2b: backup-katalog, off-site-retensjon, byggeportene `pnpm ci:gates` og forsyningskjede-funnene; de fire er `planned`, dekket av tester under `ops/` og `modules/core/test`); `defineFlow(id)` knytter en testfil til en rad og registrerer testene selv; `defineSelfCheck()` er den ene selvkontrollfilen utenfor matrisen |
 
 ## 3. Profiler og flagg
 
@@ -424,7 +424,7 @@ FakeWorld og embedded Postgres. Ikke bevist:
 
 ### Kjente hull (SYS10: driftsflyter)
 
-OP-01, OP-02, OP-03, OP-05 og OP-07 er `tested`; OP-04 og OP-06 står `planned` med delbevis (`partialProof`). Flytene ligger i `test/flows/ops/`. OP-14 og OP-15 (byggeporter) dekkes av tester under `ops/`, ikke her.
+OP-01, OP-02, OP-03, OP-05 og OP-07 er `tested`; OP-04 og OP-06 står `planned` med delbevis (`partialProof`). Flytene ligger i `test/flows/ops/`. OP-14 og OP-15 (byggeporter) dekkes av tester under `ops/`, ikke her. OP-08 (backup-katalog) og OP-09 (off-site-retensjon) er `planned` uten flytfil: dekket av `ops/backup/test/wpops2b-*` og `modules/core/test/wpops2b-lifecycle-e2e.test.ts`.
 
 - **OP-01 og OP-02** bruker ekte `pg_dump`, `pg_restore` og `age` (verten må ha dem). Gjenopprettingen går til en ny database på samme Postgres-server: ny vert eller klynge (globale roller), compose-rekkefølgen, NAS, cron og en ekte off-site-leverandør er ikke prøvd.
 - **OP-03** setter `cost_events` direkte; det finnes ingen klokke-fake eller ekstern monitor, og heartbeat-mottakeren er en fake.

@@ -28,6 +28,11 @@ export const ERROR_CODES = Object.freeze([
 ]);
 export const OFFSITE_ADAPTERS = Object.freeze(["rclone", "rsync_ssh", "local"]);
 export const VERIFICATION_KINDS = Object.freeze(["sha256", "size_only", "checksum_dry_run"]);
+/**
+ * Feilkoder som sier noe om SETTET (dommer). Kun disse føres som `restore_failed` fra en kvittering eller status, og de skrives KUN når verifiseringen faktisk fant et avvik.
+ * `verify_failed` betyr at verifiseringen ikke kom til en dom (verktøyfeil, Docker nede, nettfeil, feil nøkkel, full disk) - konfigurasjonsfeil og tidsavbrudd gjør heller ikke settet dårlig.
+ */
+export const VERDICT_CODES = Object.freeze(["verify_integrity", "verify_mismatch"]);
 
 const SET_NAME_RE = /^jarvis-backup-\d{8}T\d{6}Z$/;
 const MAX_FUTURE_SKEW_MS = 5 * 60_000;
@@ -64,6 +69,28 @@ export function emptyStatus() {
   };
 }
 
+/** OPS2b A1: hodet i backup-katalogen (siste linje). Statusen bærer det, så en avkortet katalog oppdages. */
+function catalogHead(raw) {
+  return raw !== null && typeof raw === "object" && Number.isSafeInteger(raw.seq) && raw.seq >= 1 && typeof raw.hash === "string" && /^[0-9a-f]{64}$/.test(raw.hash)
+    ? { seq: raw.seq, hash: raw.hash } : null;
+}
+
+/** OPS2b A2: tilstandene og de LUKKEDE kodene for off-site-oppbevaring. Egen seksjon og eget kodesett: API-leserens feilkodeliste utvides ikke. */
+export const OFFSITE_RETENTION_STATES = Object.freeze(["ok", "planned", "paused", "failed", "unsupported"]);
+export const OFFSITE_RETENTION_CODES = Object.freeze([
+  "pipeline_stale", "status_unusable", "time_gap_hold", "offsite_failing", "verify_failing", "catalog_broken", "newest_remote_unverifiable", "too_few_confirmed_sets",
+  "offsite_retention_list_failed", "offsite_retention_verify_failed", "offsite_retention_remove_failed", "offsite_retention_unsupported_adapter",
+  "offsite_retention_config_invalid", "offsite_retention_timeout"
+]);
+
+function offsiteRetentionSection(raw) {
+  if (raw === null || typeof raw !== "object" || !OFFSITE_RETENTION_STATES.includes(raw.state)) return null;
+  return {
+    state: raw.state, code: oneOf(raw.code, OFFSITE_RETENTION_CODES, null), mode: oneOf(raw.mode, ["plan", "apply"], null), last_run_at: iso(raw.last_run_at),
+    candidates: count(raw.candidates, 1e6) ?? 0, removed: count(raw.removed, 1e6) ?? 0, last_pruned_at: iso(raw.last_pruned_at)
+  };
+}
+
 /** Plukker KUN kjente felt med riktig type; alt annet forkastes (en redigert/korrupt fil kan ikke smugle inn ukjente felt). */
 export function normalizeStatus(raw) {
   const d = emptyStatus();
@@ -73,6 +100,8 @@ export function normalizeStatus(raw) {
   const o = raw.offsite ?? {};
   const v = raw.restore_verify ?? {};
   const h = raw.heartbeat ?? {};
+  const head = catalogHead(raw.catalog_head ?? null);
+  const offsiteRetention = offsiteRetentionSection(raw.offsite_retention ?? null);
   return {
     schema: STATUS_SCHEMA,
     created_at: iso(raw.created_at),
@@ -103,7 +132,10 @@ export function normalizeStatus(raw) {
     heartbeat: {
       configured: h.configured === true, last_ping_at: iso(h.last_ping_at), last_ping_kind: oneOf(h.last_ping_kind, ["start", "success", "fail"], null),
       last_ping_ok: typeof h.last_ping_ok === "boolean" ? h.last_ping_ok : null, last_error_code: code(h.last_error_code)
-    }
+    },
+    // OPS2b: valgfrie nøkler - fraværende (ikke null) når funksjonen ikke er i bruk, så en status uten flaggene er byte-likt den gamle.
+    ...(head === null ? {} : { catalog_head: head }),
+    ...(offsiteRetention === null ? {} : { offsite_retention: offsiteRetention })
   };
 }
 
@@ -157,7 +189,7 @@ export function nextBackupDueAt(newestSetCreatedAt, intervalMs, retryAfter) {
 
 /**
  * Den OFFENTLIGE eksporten (0644, montert `:ro` i API-containeren). `newest` er det nyeste KOMPLETTE settet på disk (manifestet er autoriteten for
- * alder/RPO - ikke planleggerens egen påstand), `null` hvis ingen finnes.
+ * alder/RPO - ikke planleggerens egen påstand), `null` hvis ingen finnes. OPS2b: `catalog` og `offsiteRetention` gis kun når funksjonen er konfigurert (ellers uendret eksport).
  */
 export function buildExport(status, ctx) {
   const { now, intervalMs, verifyIntervalMs, newest, setsOnDisk } = ctx;
@@ -191,7 +223,9 @@ export function buildExport(status, ctx) {
       last_set: v.last_set, duration_s: v.duration_s, fetch_duration_s: v.fetch_duration_s, tables: v.tables, rows: v.rows, source: v.source,
       reported_by: v.reported_by, consecutive_failures: v.consecutive_failures, last_error_code: v.last_error_code
     },
-    heartbeat: { configured: h.configured, last_ping_at: h.last_ping_at, last_ping_kind: h.last_ping_kind, last_ping_ok: h.last_ping_ok, last_error_code: h.last_error_code }
+    heartbeat: { configured: h.configured, last_ping_at: h.last_ping_at, last_ping_kind: h.last_ping_kind, last_ping_ok: h.last_ping_ok, last_error_code: h.last_error_code },
+    ...(ctx.catalog === undefined ? {} : { catalog: ctx.catalog }),
+    ...(ctx.offsiteRetention === undefined ? {} : { offsite_retention: ctx.offsiteRetention })
   };
 }
 
@@ -214,7 +248,9 @@ export function buildVerifyReport(record) {
     tables: count(record.tables ?? null),
     rows: count(record.rows ?? null),
     source: oneOf(record.source, ["local", "offsite"], null),
-    error_code: code(record.error_code ?? null)
+    error_code: code(record.error_code ?? null),
+    // Dom som feilkoden alene ikke uttrykker (isolasjonsbrudd etter restore). Feltet finnes bare da, så kvitteringen er ellers uendret.
+    ...(VERDICT_CODES.includes(record.verdict) ? { verdict: record.verdict } : {})
   };
 }
 
