@@ -32,16 +32,16 @@ utløpsdato senest 2027-12-31. Dagen etter utløp er vakten rød.
 - **AC10:** et bevis er et kall utenfor `.skip`/`.todo`/`.skipIf`/`.runIf`, av en funksjon registreringsfilen nevner, i en test som **importerer** den filen (eller filen funksjonen er definert i).
   `runDailyJobs` kjører alle daglige jobber bortsett fra dem den nevner. Tidtakere er `setInterval` utenfor `modules/` og selvplanleggende `setTimeout`-løkker hvor som helst.
 
-## Dagens tall (2026-12-30)
+## Dagens tall (2026-12-31, etter kjede 8)
 
-- AC1: 117 filer i 28 grupper (74 ukoblet, 32 kun verktøy, 11 frosset) og 15 `built_unwired`-komponenter.
-- AC5: 87 utsatte ruter (86 pluss én rutefamilie) fordelt på 9 økter.
+- AC1: 115 filer i 28 grupper (72 ukoblet, 32 kun verktøy, 11 frosset) og 15 `built_unwired`-komponenter.
+- AC5: 77 utsatte ruter (76 pluss én rutefamilie) fordelt på 8 økter.
 - AC6: 51 manglende sider (23 uten produsent, 28 uten konsument) av 28 deklarerte typer.
-- AC10: 52 jobber: 28 daglige via flyt XX-02 (**delbevis**: raden er `planned` med `partialProof`, og tre av synkjobbene ender med `last_error` for org-tenanten, Q-48),
-  22 av en test i standardsuiten (21 i nødbremsregisteret, 1 i job-runneren), 2 waivet; 3 tidtakere er klassifisert som «ikke jobb».
-- AC11: 46 manglende sider (25 uten skriver, 21 uten leser) på 27 tabeller. Ny: `policy_decisions` skrives av appen, men eneste oppslag er oppryddingen.
+- AC10: 53 jobber: 28 daglige via flyt XX-02 (**delbevis**: raden er `planned` med `partialProof`, og tre av synkjobbene ender med `last_error` for org-tenanten, Q-48),
+  23 av en test i standardsuiten (22 i nødbremsregisteret, 1 i job-runneren), 2 waivet; 3 tidtakere er klassifisert som «ikke jobb».
+- AC11: 42 manglende sider (22 uten skriver, 20 uten leser) på 24 tabeller. Ny: `policy_decisions` skrives av appen, men eneste oppslag er oppryddingen.
 
-19 waiver-rader utløper 2027-03-31; da blir AC1, AC5, AC10 og AC11 røde hvis ingenting er gjort.
+16 waiver-rader utløper 2027-03-31; da blir AC1, AC5, AC10 og AC11 røde hvis ingenting er gjort.
 
 ## Legge til eller fjerne en waiver
 

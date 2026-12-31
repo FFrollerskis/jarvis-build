@@ -976,8 +976,8 @@
     {
       "file": "modules/erasure/src/plan.ts",
       "reason_code": "AGGREGATE_OR_OPERATIONAL",
-      "justification": "Slettplanleggeren leser id-er/noekler (identiteter, dokumentavledede rader, kilder, person, beslutninger i utfallslageret, grafens entiteter, maalene for koblinger mellom omraader) for aa planlegge sletting; resultatet er id-lister, ikke innhold til en kaller.",
-      "symbols": ["run", "gatherKnowledgeIdentities", "planDocumentDerivedRows", "planKnowledgeSource", "planPerson", "outcomeLedgerDecisionIdsOfPerson", "planPersonDerivedInContext", "redactTasksOfPerson", "rewrite", "entitiesToEraseWithSpace", "planCrossRoomLinks"]
+      "justification": "Slettplanleggeren leser id-er/noekler (identiteter, dokumentavledede rader, kilder, person, beslutninger i utfallslageret, eval-laboratoriets suiteversjoner og kjoeringer over personens oppgaver, id-en til nyeste eval-kostnadstak per rom, grafens entiteter, maalene for koblinger mellom omraader) for aa planlegge sletting; resultatet er id-lister, ikke innhold til en kaller.",
+      "symbols": ["run", "gatherKnowledgeIdentities", "planDocumentDerivedRows", "planKnowledgeSource", "planPerson", "outcomeLedgerDecisionIdsOfPerson", "planPersonDerivedInContext", "redactTasksOfPerson", "rewrite", "entitiesToEraseWithSpace", "planCrossRoomLinks", "planEvalLabOfPerson", "planEvalBudgetElsewhere"]
     },
     {
       "file": "modules/erasure/src/person-derived.ts",

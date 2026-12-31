@@ -95,7 +95,7 @@ export interface VisionRouteHelpers {
 
 type Access = "owner_read" | "owner_write" | "device";
 
-interface RouteSpec {
+export interface RouteSpec {
   access: Access;
   action: string;
   keys: readonly string[];
@@ -103,7 +103,7 @@ interface RouteSpec {
   upload?: true;
 }
 
-const ROUTES: Readonly<Record<string, RouteSpec>> = {
+export const ROUTES: Readonly<Record<string, RouteSpec>> = {
   "/vision/cameras/list": { access: "owner_read", action: "cameras_list", keys: [] },
   "/vision/status": { access: "owner_read", action: "status", keys: [] },
   "/vision/last-seen": { access: "owner_read", action: "last_seen", keys: ["query"] },

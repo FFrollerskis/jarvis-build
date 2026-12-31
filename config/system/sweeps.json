@@ -36,6 +36,7 @@
   },
   "tested_jobs": [
     { "job": "evolution-radar-sweep", "test": "apps/api/test/wpb-evolution-radar-scheduling.test.ts", "calls": ["createRadarState"] },
+    { "job": "diagnostic-index-projector", "test": "apps/api/test/dx3a-diagnostic-index-flight.test.ts", "calls": ["startDiagnosticIndexProjector"] },
     { "job": "chat-job-delivery-sweep", "test": "apps/api/test/d416-chat-jobs-db.test.ts", "calls": ["sweepDeliveries"] },
     { "job": "executive-drain", "test": "apps/api/test/secfix4-api-drain-gate.test.ts", "calls": ["executiveDrainTick"] },
     { "job": "vision-light-maintenance", "test": "apps/api/test/wpg3-vision-runtime-db.test.ts", "calls": ["lightMaintenance"] },

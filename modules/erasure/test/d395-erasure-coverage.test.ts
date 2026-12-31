@@ -184,6 +184,10 @@ const BASELINE_REASON: Record<string, string> = {
   // WP-E1 (JARVIS-068, migrasjon 096): varig overgangshistorikk. ON DELETE CASCADE fra incidents (komposittnøkkel) fjerner den når hendelsen slettes; en BEFORE DELETE-vakt
   // avviser direkte sletting så lenge hendelsen finnes (append-only), så erasure går via hendelsen - aldri ved å skrive om historikken.
   incident_transitions: "CASCADED",
+  // WP-DX3a (migrasjon 251): treff- og kantradene i diagnoseindeksen. ON DELETE CASCADE fra incidents (komposittnøkkel) fjerner dem når hendelsen slettes; en BEFORE DELETE-vakt avviser
+  // direkte sletting så lenge hendelsen(e) finnes (append-only). Avtrykkene selv (`fault_fingerprints`) står i sletteplanen og slettes ETTER hendelsene.
+  incident_fingerprint_matches: "CASCADED",
+  incident_edges: "CASCADED",
   // WP-H3 fiksrunde 1 (review A-L2): tidligere feilmerket OPERATIONAL. `incident_repair_tasks.incident_id` har `ON DELETE CASCADE` mot `incidents`, og planen sletter `incidents`: lenkeraden (to id-er, intet eget innhold) forsvinner med hendelsen.
   // Beviset er DB-sjekken i blokk C (CASCADED = nøyaktig tabellene FK-kaskaden fjerner fra planlagte tabeller), ikke dette navnet.
   incident_repair_tasks: "CASCADED",
@@ -337,6 +341,8 @@ describe("C: beholdes-katalogen dekker hele baselinen - ingenting er stille utel
  */
 const ROOM_EXCEPTIONS: Record<string, string> = {
   events: "append-only hendelseslogg (rom er valgfritt); oppbevaring er en eierbeslutning",
+  incident_edges: "kaskade fra incidents, som planen sletter",
+  incident_fingerprint_matches: "kaskade fra incidents, som planen sletter",
   incident_transitions: "kaskade fra incidents, som planen sletter",
   memory_spaces: "romkatalogen selv: identitetsstruktur (ikke innhold) som beholdes ved slettingen",
   session_grants: "kaskade fra sessions, som planen sletter",

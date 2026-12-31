@@ -167,6 +167,15 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Eksterne mottakere:** Sentry/Grafana m.fl. kun hvis koblet; eierens EGEN overvåkingsmonitor via utgående heartbeat-ping (se 2c), kun når en heartbeat-URL er satt
 - **Tabeller:** `incident_diagnoses`, `incident_diagnosis_evidence`, `incident_evidence`, `incident_producer_runs`, `incident_repair_tasks`, `incident_transitions`, `incidents`, `infra_executions`, `infra_recovery_actions`
 
+### Diagnoseindeks: feilfingeravtrykk, treff og hendelseskanter (WP-DX3a, migrasjon 251; DORMANT bak `JARVIS_DIAGNOSTIC_INDEX_ENABLED`, `NOT VERIFIED`)
+
+- **Formål:** Gjenkjenne at samme feil skjer igjen og vise hvordan hendelser henger sammen (utrulling, reparasjonsoppgave, gjenoppretting, avhengighet, gjentakelse). En avledet, deterministisk PROJEKSJON av hendelsene over; ingen modell, ingen ekstern virkning.
+- **Memory space/tenant:** tenant og minneområde følger hendelsen (FORCE RLS: tenant-policy og RESTRICTIVE minneområde-policy; en trigger krever samme tenant og minneområde som forelderhendelsen). Bibliotek på tvers av minneområde/tenant finnes ikke (`DEFERRED`).
+- **Datakategori:** Kun lukkede koder, begrensede tekniske referanser og tellere: kilde, subjekt (jobbnavn, sjekk, SLO-id, tilkoblings-id, `repo@ref`, `issue-<nr>` eller verktøy:handling:utfall med en forkortet SHA-256 av målet, aldri målet selv), feilklasse, komponent-id, avhengighet, bygg-referanse og tidsstempler (hendelsenes tid). Ingen fritekst, ingen loggutdrag, ingen sammendrag fra bevis, ingen kjørings-ID i avtrykket og ingen personopplysninger (lengde- og formatgrenser i databasen; hemmelighetslignende referanser gir intet avtrykk).
+- **Retensjon:** Slettes sammen med minneområdet (treff og kanter kaskaderer fra hendelsen; avtrykkene står i sletteplanen og slettes etter hendelsene). Ved personsletting beholdes de sammen med hendelsene (ingen personbundne data). Ingen egen aldersbasert sletting.
+- **Eksterne mottakere:** Ingen. Ingenting sendes til en modell, et verktøy eller en tredjepart.
+- **Tabeller:** `fault_fingerprints`, `incident_edges`, `incident_fingerprint_matches`
+
 ### Hendelsestransport: EventEnvelope v2 og utboksmarkører (WP-DX1a, migrasjon 250; DORMANT, ingen produsent eller konsument er koblet)
 
 - **Formål:** Én generell, tenant-sikker og gjenspillbar hendelsestransport på ren Postgres (HF6 §15, D-CI-02): den eksisterende hendelsesloggen `events` utvides additivt med korrelasjon (trace/span), aktørreferanse, skjemaversjon og leveringsrekkefølge, og `event_consumer_cursors` holder hver konsuments posisjon og eventuelle feiltilstand.
@@ -225,6 +234,16 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Eksterne mottakere:** Ingen. Sveipet gjør kun GET mot kildene (uten autorisasjonshoder eller informasjonskapsler); lagret innhold sendes aldri til en modell eller en ekstern tjeneste.
 - **DPIA-trigger (§3):** ingen av de særlige kategoriene; ingen automatisert beslutning med rettsvirkning.
 - **Tabeller:** `evolution_radar_items`, `evolution_radar_opportunities`
+
+### Evalueringslab: gullstandard-oppgaver, kjøringer, blind A/B og kostnadstak (WP-EV4, migrasjon 287; DORMANT bak `JARVIS_EV_EVAL_RUNS`, `NOT VERIFIED`)
+
+- **Formål:** Eierens eget måleverktøy (HF2 EV-4): et bibliotek av oppgaver med deterministiske sjekker og referansesvar, kjøringer mot en valgt modell gjennom ModelGateway, sammenligning av to kjøringer med blind menneskelig dom og et kostnadstak per kjøring og per døgn. Laben gir aldri rettigheter, autonomi eller modellvalg.
+- **Memory space/tenant:** tenant-skopet (ORG_OWNED) med FORCE RLS og en RESTRICTIVE memory-space-policy på oppgaver, suiter, kjøringer, resultater, etiketter og sammenligninger; kun rommene `personal`, `business`, `project`, `home`, `shared` (CHECK og skriveren avviser `health` og `guest`). Forbruk og budsjett er tenant-skopet (taket gjelder på tvers av rom) og bærer rommet de ble skrevet fra. Hver endring av taket revisjonsføres i `audit_events` (kun beløp i øre og identitet). `jarvis_app` har SELECT, INSERT, DELETE og smale UPDATE-kolonner (kjøringsstatus, dommen, oppgjøret); DELETE kun i slettetransaksjonen.
+- **Datakategori:** Fritekst: oppgavenes prompt, referansesvar, menneskelige merknader og MODELLSVAR. En oppgave fra en ekte jobb lagres bare ved eierens uttrykkelige handling på én jobb og kan inneholde personopplysninger eller forretningsdata. Uklassifisert innhold er `SECRET_RESTRICTED`. Hemmelighetsskanneren avviser en oppgave, sjekk, etikett eller merknad med funn; hemmeligheter i modellsvar redigeres og merkes. Ellers er det bare tall og id-er (latens, tokens, kostnad i øre, dom).
+- **Retensjon:** Ingen automatisk sletting (målehistorikk). Slettes kun av erasure: memory_space-, person- (aktørens egne rader, pluss suiteversjoner og kjøringer som bygger på personens oppgaver) og tenant-scope (`modules/erasure/src/plan.ts`). Slettes rommet med det nyeste kostnadstaket, slettes taket også i de andre rommene (et eldre tak skal ikke gjenopplives).
+- **Eksterne mottakere:** Kun oppgavens prompt og bare for oppgaver klassifisert `PUBLIC_OR_LOW_SENSITIVITY`, og kun når eieren starter en kjøring mot en sky-modell (modellleverandøren i §2a). Alle andre oppgaver går bare til lokale modeller. Ingen ekstern eval-plattform. Modellen kan ikke kalle laben som verktøy (`eval_lab` står i `FORBIDDEN_MODEL_TOOL_IDS`), så innholdet når heller aldri en modellkontekst den veien. Aktivering og bruk: `docs/runbooks/WPEV4_EVAL_LAB.md`.
+- **DPIA-trigger (§3):** ingen automatisert beslutning med rettsvirkning; helse- og gjestedata kan ikke lagres. Inntak av personopplysninger fra egne jobber er eierens eksplisitte handling.
+- **Tabeller:** `eval_budget_settings`, `eval_comparisons`, `eval_labels`, `eval_results`, `eval_runs`, `eval_spend`, `eval_suite_versions`, `eval_task_versions`
 
 ### Situasjonsmotor og kontroll
 

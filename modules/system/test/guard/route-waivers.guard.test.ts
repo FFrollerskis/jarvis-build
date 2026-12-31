@@ -9,9 +9,9 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  * Hvert regelbrudd har et rødbevis mot SYNTETISK dekning, egne økter og egen dato.
  */
 const PINNED = {
-  digest: "75ea18c74686140be4c6167a389e554c798476629be5c0a19e26fa10a8a8a895",
-  deferred: 87,
-  deferredDigest: "10b90074b005129b3cba7056485958a8b9b2caace5c9e784a9694f2d798701d5"
+  digest: "0c1841cc81cd812579e6ff31d541002c1f3107019d40fce345ef766a401a370e",
+  deferred: 77,
+  deferredDigest: "780a9e458ce1da199de2475778ae6c6422e20112cd9a85181b0787e1ee0e90b8"
 };
 
 const register = readConfig<RouteWaiverRegister>("route-waivers.json");

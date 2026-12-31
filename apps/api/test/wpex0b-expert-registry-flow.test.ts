@@ -15,6 +15,7 @@ import { LocalHashEmbedding } from "@jarvis/memory";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { runExpertRegistryCli, type ExpertRegistryContext } from "../src/expert-registry-cli.ts";
 import { openNewFile, readRegularFile, readStreamCapped } from "../src/expert-registry-io.ts";
+import { expertRegistryPorts } from "../src/expert-registry-wiring.ts";
 import { compiled } from "../../../modules/expert-registry/test/support/compile.ts";
 import { seedTenants } from "../../../modules/expert-registry/test/support/db.ts";
 import { GLOBAL_SCOPE, claim, companyScope, draftPack, empireScope, licensedSource, privateScope, sha, type Raw } from "../../../modules/expert-registry/test/support/fixtures.ts";
@@ -94,6 +95,8 @@ async function cli(argv: readonly string[], over: { env?: Record<string, string 
     pool: over.pool ?? h.db.appPool,
     env: over.env ?? { JARVIS_EXPERTISE: "true" },
     clock: fixedClock,
+    // de ekte portene (repoets konstitusjon er usignert, og ingen flyt i denne filen publiserer)
+    ports: expertRegistryPorts({ pool: over.pool ?? h.db.appPool, env: over.env ?? {}, owner_person_id: P_A, clock: fixedClock }),
     io: { out: (line) => out.push(line), err: (line) => err.push(line), raw: (text) => raw.push(text) },
     readFile: readRegularFile,
     readStdin: (maxBytes) => readStreamCapped(Readable.from([over.stdin ?? ""]), maxBytes),
@@ -160,7 +163,7 @@ describe("ex.registry.import_verify: status, import (dry-run og bekreftet), list
     expect(r.out).toContain("JARVIS_EXPERTISE: på");
     expect(r.out).toContain("  migrasjon 190: kjørt");
     expect(r.out).toContain("  eksperter: 0   versjoner: 0   overganger: 0");
-    expect(r.text).toContain("skrivende kommandoer (import, export): tillatt");
+    expect(r.text).toContain("skrivende kommandoer (import, export, eval-register, request-publish, publish, record-check): tillatt");
     expect(r.text).toContain("kun denne CLI-en bruker registeret");
     expect(r.err).toEqual([]);
   });
@@ -524,6 +527,30 @@ describe("ex.registry.flag_off: flagget AV gir null skriving og null lesing for 
     expect(await snapshot(T_A)).toEqual(before);
   });
 
+  it("`recall` virker med flagget AV (ren innstramming): dry-run skriver ingenting, --confirm tilbakekaller for godt, og en ny tilbakekalling er `already_recalled`", async () => {
+    const target = await importConfirmed(T_A, "flag-off-recall.json", draftPack({ expert_id: "flow-flag-off-recall", scope: companyScope(T_A), variant: "flag-off-recall" }));
+    const args = ["recall", "--tenant", T_A, "--version", target.version, "--reason", "factual_defect"];
+    for (const env of [{}, { JARVIS_EXPERTISE: "false" }, { JARVIS_EXPERTISE: "" }] as Array<Record<string, string | undefined>>) {
+      const before = await snapshot(T_A);
+      const preview = await cli(args, { env });
+      expect(preview.code, preview.text).toBe(0);
+      expect(preview.text).toContain("DRY-RUN: ingenting er skrevet. Tilbakekalling kan ikke angres");
+      expect(preview.errText).not.toContain("expertise_disabled");
+      expect(await snapshot(T_A)).toEqual(before);
+    }
+    const before = await snapshot(T_A);
+    const done = await cli([...args, "--confirm", T_A], { env: {} });
+    expect(done.code, done.text).toBe(0);
+    expect(done.text).toContain("Utført: versjonen er tilbakekalt for godt");
+    expect(done.errText).toBe("");
+    const after = await snapshot(T_A);
+    expect({ recalls: after.expert_recall_events - before.expert_recall_events, transitions: after.expert_version_transitions - before.expert_version_transitions, audit: after.audit_events - before.audit_events }).toEqual({ recalls: 1, transitions: 1, audit: 1 });
+    const again = await cli([...args, "--confirm", T_A], { env: {} });
+    expect(again.code, again.text).toBe(0);
+    expect(await snapshot(T_A)).toEqual(after);
+    expect((await cli(["show", "--tenant", T_A, "--version", target.version], { env: {} })).text).toContain("tilstand: recalled");
+  });
+
   it("en ugyldig flaggverdi gir exit 2 for ALLE kommandoer (også lesekommandoene), uten å røre poolen og uten å gjengi verdien", async () => {
     const known = (await cli(["list", "--tenant", T_A])).text.match(/exv1_[a-f0-9]{64}/)?.[0] ?? "";
     const sentinel = "ENABLED-SENTINEL-x7q";
@@ -555,7 +582,7 @@ describe("ex.registry.flag_off: flagget AV gir null skriving og null lesing for 
     const status = await cli(["status", "--tenant", T_A], { env });
     expect(status.code, status.text).toBe(0);
     expect(status.out).toContain("JARVIS_EXPERTISE: av");
-    expect(status.text).toContain("skrivende kommandoer (import, export): avslått (JARVIS_EXPERTISE er av)");
+    expect(status.text).toContain("skrivende kommandoer (import, export, eval-register, request-publish, publish, record-check): avslått (JARVIS_EXPERTISE er av); recall (tilbakekalling) virker uansett");
     const list = await cli(["list", "--tenant", T_A], { env });
     expect(list.code, list.text).toBe(0);
     expect(list.out).toContain("JARVIS_EXPERTISE: av");

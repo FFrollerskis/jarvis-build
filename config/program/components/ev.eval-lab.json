@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "component_id": "ev.eval-lab",
   "title": "Eval-laboratorium (gylden suite)",
-  "summary": "Regresjonsport med deterministiske oppgaver og suite-digest, sammenlikning av kjøringer og blind tilordning; ingen holdout-sett ennå.",
+  "summary": "Regresjonsport med deterministiske oppgaver og suite-digest (gylden suite) og det permanente eval-laboratoriet: gullstandard-oppgaver, kjøringer gjennom ModelGateway, kostnadstak, menneskemerking og blind A/B. Laboratoriet er koblet bak JARVIS_EV_EVAL_RUNS (standard av) og gir aldri rettigheter.",
   "kind": "module",
   "canonical_owner": {
     "plan": "HF2",
@@ -14,26 +14,42 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.1",
-    "schema_version": null,
+    "version": "0.2.0",
+    "schema_version": "1.0.0",
     "files": [
       "apps/api/src/golden-suite-runner.ts",
       "apps/api/src/golden-suite.ts",
+      "modules/eval-lab/src/index.ts",
+      "modules/eval-lab/src/schemas.ts",
       "modules/self-modification/src/evolution/evals.ts"
     ],
-    "fingerprint": "sha256:22d137c769783456a9115edb590fa5f895ead13077d0fa1eb3232dc02feff8f7",
-    "changed_at": "2026-12-27T21:11:27.947Z"
+    "fingerprint": "sha256:eded532094146c9610df122b1ba1bf5d466a41c22328bec52b7886fdceac9b3c",
+    "changed_at": "2026-12-30T23:48:34.699Z"
   },
   "code_paths": [
+    "apps/api/src/eval-lab-wiring.ts",
+    "apps/api/src/eval-lab.ts",
     "apps/api/src/golden-suite-runner.ts",
     "apps/api/src/golden-suite.ts",
+    "modules/eval-lab",
     "modules/self-modification/src/evolution/evals.ts"
   ],
   "state_store": {
-    "tables": [],
+    "tables": [
+      "eval_budget_settings",
+      "eval_comparisons",
+      "eval_labels",
+      "eval_results",
+      "eval_runs",
+      "eval_spend",
+      "eval_suite_versions",
+      "eval_task_versions"
+    ],
     "planned_tables": [],
     "runtime_tables": [],
-    "migrations": [],
+    "migrations": [
+      "287_evolution_eval_lab.sql"
+    ],
     "services": [],
     "files": []
   },
@@ -51,18 +67,59 @@
       "type": "EvalRequested"
     }
   ],
-  "dependencies": [],
+  "dependencies": [
+    {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.model-gateway",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.provider-adapters",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.tasks",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ev.self-modification",
+      "min": "0.1.0",
+      "max": "0.x"
+    }
+  ],
   "risk": {
-    "data_sensitivity": "PRIVATE",
-    "memory_spaces": [],
-    "max_action_class": "none",
+    "data_sensitivity": "SECRET_RESTRICTED",
+    "memory_spaces": [
+      "business",
+      "home",
+      "personal",
+      "project",
+      "shared"
+    ],
+    "max_action_class": "C",
     "authority_domain": "self_change"
   },
   "owner": {
     "role": "owner",
     "escalation": "eier",
-    "runbook": null
+    "runbook": "docs/runbooks/WPEV4_EVAL_LAB.md"
   },
   "pending_work": [],
-  "notes": []
+  "notes": [
+    "JARVIS_CANONICAL (D-64): oppgavene, resultatene, etikettene, sammenligningene og kostnadstaket eies av Jarvis; modellene nås kun gjennom ModelGateway og ingen ekstern eval-plattform brukes.",
+    "Kun modell-subjektet kjøres i dag; kolonnen subject_kind reserverer prompt, ekspert og endring for senere pakker i SAMME lab.",
+    "0.2.0: open_comparison nekter en ufullstendig kjøring (ny feilkode run_incomplete) uten accept_incomplete: true; svaret har incomplete_runs, og dommens sammendrag har tellefelt for kandidatens feil og uvurderte svar utenfor sammenligningen."
+  ]
 }

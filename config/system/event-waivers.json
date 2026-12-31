@@ -16,7 +16,7 @@
       "types": ["KnowledgeNeeded"] },
     { "id": "eval-requested-producer", "side": "producer", "reason": "Ferdighetslæringens evalueringsforespørsel er ikke bygget ennå.", "owner_wp": "WP-CI6", "expires": "2027-06-30",
       "types": ["EvalRequested"] },
-    { "id": "expert-recall-producer", "side": "producer", "reason": "Tilbakekalling av ekspertversjoner med hendelse hører til del b av ekspertregisteret.", "owner_wp": "WP-EX0b-del-b", "expires": "2027-06-30",
+    { "id": "expert-recall-producer", "side": "producer", "reason": "Tilbakekalling av ekspertversjoner finnes, men hendelsen ExpertVersionRecalled sendes ikke ennå (Recall Controller, EX8).", "owner_wp": "WP-EX8", "expires": "2027-06-30",
       "types": ["ExpertVersionRecalled"] },
     { "id": "planned-producers", "side": "producer", "reason": "Planlagte hendelser: kontrakten er deklarert, men ingen eier-pakke sender dem ennå.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31",
       "types": ["DataDeletionRequired", "DiagnosticBundleReady", "EvaluationCompleted", "FaultFingerprintMatched", "IncidentOpened", "ObservationDeferred", "OperationalGateChanged", "PersonalityProposalDisposition", "ProgramContractMismatch", "RuntimeBaselineChanged"] },

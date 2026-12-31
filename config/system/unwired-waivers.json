@@ -44,13 +44,11 @@
       "packages/contracts/src/learning-phases.ts",
       "packages/contracts/src/task-family.ts"
     ] },
-    { "id": "expertise-core", "kind": "unwired", "reason": "Deler av ekspertisekjernen (nøkler, lag, gjenkalling, finansiering, evalport) har ingen kjørende bruker.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30", "files": [
+    { "id": "expertise-core", "kind": "unwired", "reason": "Deler av ekspertisekjernen (nøkler, lag, finansiering, verktøykrav) har ingen kjørende bruker.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30", "files": [
       "modules/expertise/src/cache-key.ts",
       "modules/expertise/src/dependency-contract.ts",
-      "modules/expertise/src/eval-gate.ts",
       "modules/expertise/src/funding.ts",
       "modules/expertise/src/layers.ts",
-      "modules/expertise/src/recall.ts",
       "modules/expertise/src/scope-rights-suite.ts",
       "modules/expertise/src/tool-requirements.ts"
     ] },
@@ -184,7 +182,7 @@
     { "id": "dx.correlation", "reason": "Typene og hjelperne importeres, men ingen kallsted stempler korrelasjon (trace/span) ennå.", "owner_wp": "WP-DX1b", "expires": "2027-06-30" },
     { "id": "dx.error-codes", "reason": "Katalogen importeres av kontraktene, men ingen kjørende kodevei bruker kodene ennå.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
     { "id": "ev.capability-registry", "reason": "Registeret over lærte evner er bygget, men ikke koblet til gateway eller tjeneste.", "owner_wp": "WP-EV18b", "expires": "2027-06-30" },
-    { "id": "ex.expertise-core", "reason": "Ekspertisekjernen er bare delvis nådd (via ekspertregisteret); lag, gjenkalling, finansiering og evalport har ingen kjørende bruker.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30" },
+    { "id": "ex.expertise-core", "reason": "Ekspertisekjernen er bare delvis nådd (via ekspertregisteret); lag og finansiering har ingen kjørende bruker.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30" },
     { "id": "jx.commitments", "reason": "Forpliktelseskjernen er bygget uten kildeadaptere, ruter eller jobber.", "owner_wp": "WP-JX3a", "expires": "2027-06-30" },
     { "id": "jx.continuity-audit", "reason": "Kontinuitetsmatrisen er verktøy og datafiler uten kjørende produksjonsflate.", "owner_wp": "WP-JX8", "expires": "2027-12-31" },
     { "id": "jx.crm-calls", "reason": "CRM-inventar og importport er operatørverktøy; samtaledelen er ikke bygget.", "owner_wp": "WP-JX4b", "expires": "2027-12-31" },
