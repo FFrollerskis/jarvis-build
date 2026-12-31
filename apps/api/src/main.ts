@@ -1080,12 +1080,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   warnIfGoogleAccountMissing("api");
   // WP-JX4b: reversibel sammenslåing av selskaper og kontakter. Eksakt `on`: ellers ingen sammenslåingstjeneste, ingen verktøy og ingen handlinger (uendret register).
   const crmImportOn = process.env.JARVIS_CRM_IMPORT === "on";
-  const businessTransport = new BusinessTransport(
-    businessService, openLoopService, pool, toolGateway, scoringService,
-    [marketingMemoryBriefSource(growthService)],
-    // Telefonnummer sammenlignes med samtalegrafens E.164-regel (ingen gjetting av landkode).
-    crmImportOn ? new BusinessMergeService(pool, { normalizePhone: (raw) => normalizeE164(raw) }) : undefined
-  );
+  // Egen transport-instans for sammenslåingsverktøyene (verktøydefinisjonen bærer sin transport); den delte "business"-transporten under er uendret. Telefonnummer sammenlignes med samtalegrafens E.164-regel (ingen gjetting av landkode).
+  const crmMergeTransport = crmImportOn
+    ? new BusinessTransport(businessService, openLoopService, pool, toolGateway, scoringService, [], new BusinessMergeService(pool, { normalizePhone: (raw) => normalizeE164(raw) }))
+    : null;
   for (const tool of personal.filterTools(firstWaveTools({
     email: new GmailTransport(), calendar: new GoogleCalendarTransport(),
     github: new GithubTransport(githubRateLimitController),
@@ -1265,7 +1263,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // som allerede har BEGGE tjenestene) i stedet for at `@jarvis/business`
     // importerer `@jarvis/growth` direkte (ville vært sirkulært, se
     // `business-os-integration.ts`).
-    business: businessTransport,
+    business: new BusinessTransport(
+      businessService, openLoopService, pool, toolGateway, scoringService,
+      [marketingMemoryBriefSource(growthService)]
+    ),
     // SAMME lazy-init-mønster som BusinessTransport sin `requireEventSync()`
     // (D-49): `SupportTransport` får `toolGateway` DIREKTE (objektreferansen
     // finnes allerede, selv om selve register()-loopen ikke er ferdig ennå) -
@@ -1370,8 +1371,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       // D-388 (JARVIS-061): Home Assistant-verktøyene (definert siden fase 9, aldri registrert) registreres nå med den
       // ekte transporten fra `transports`-recorden over - samme ene register-løkke som resten.
       ...homeAssistantTools(new HomeAssistantTransport(() => readSecretProvider.get("JARVIS_HA_BASE_URL"), () => readSecretProvider.get("JARVIS_HA_ROOMS"))),
-      // WP-JX4b: duplikatkandidater og reversibel sammenslåing/oppdeling (samme "business"-transport som resten; registreres KUN med JARVIS_CRM_IMPORT=on).
-      ...(crmImportOn ? crmMergeToolDefinitions(businessTransport) : []),
+      // WP-JX4b: duplikatkandidater og reversibel sammenslåing/oppdeling (registreres KUN med JARVIS_CRM_IMPORT=on).
+      ...(crmMergeTransport === null ? [] : crmMergeToolDefinitions(crmMergeTransport)),
       ...situationsToolDefinitions(new SituationsTransport(situationEngine, situationDomainPauses)),
       // WP-AUTONOMY1: gjenopprettingen av et tilbakekall (`situations.restore_autonomy_policy`, eier-kun, step-up) finnes KUN med grant på; `set_autonomy_policy` får da også eierens eksplisitte «uten utløp» (`expires_at: "never"`).
       ...(autonomyGrantOn ? situationsToolDefinitions(new SituationsTransport(situationEngine, situationDomainPauses), { autonomyGrant: true }).filter((d) => d.action === "restore_autonomy_policy" || d.action === "set_autonomy_policy") : []),
