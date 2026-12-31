@@ -7,7 +7,7 @@ import {
   type ExpertRouterPort, type ExpertRouteRequest, type DetectionReport, type GapRecord, type SignalLimits
 } from "../src/index.ts";
 import {
-  completedErasure, DAY, freshOrg, HOUR, insertKnowledgeNeeded, insertSyncState, insertTask, insertToolExecution, MINUTE, NOW, rows, startGapDb, TASK_CANARY, testPorts, type GapDb, type Org
+  completedErasure, DAY, freshOrg, HOUR, insertKnowledgeNeeded, insertSyncedDocument, insertSyncState, insertTask, insertToolExecution, markInvalid, markSynced, MINUTE, NOW, rows, startGapDb, TASK_CANARY, testPorts, type GapDb, type Org
 } from "./support/gap-db.ts";
 
 /**
@@ -53,7 +53,7 @@ async function seedSignals(org: Org): Promise<void> {
     await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId, executedAt: NOW - (i + 1) * MINUTE });
     await insertTask(db.admin, { tenant: org.tenant, person: org.person, spaces: ["business"], finishedAt: NOW - (i + 1) * HOUR });
   }
-  await insertSyncState(db.admin, { tenant: org.tenant, instance: "/synthetic/invalidated", kind: "listing_cursor", invalidatedAt: NOW - 2 * HOUR });
+  await insertSyncState(db.admin, { tenant: org.tenant, instance: "/synthetic/invalidated", kind: "listing_cursor", invalidatedAt: NOW - 30 * HOUR });
   await insertSyncState(db.admin, { tenant: org.tenant, space: "project", instance: "/synthetic/stale", watermarkAt: NOW - 20 * DAY });
 }
 
@@ -123,7 +123,7 @@ describe("WP-JX7a: signaler -> gap", () => {
       await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId });
       await insertTask(db.admin, { tenant: org.tenant, person: org.person, spaces: ["guest"] });
     }
-    await insertSyncState(db.admin, { tenant: org.tenant, space: "health", invalidatedAt: NOW - HOUR, kind: "listing_cursor" });
+    await insertSyncState(db.admin, { tenant: org.tenant, space: "health", invalidatedAt: NOW - 30 * HOUR, kind: "listing_cursor" });
     const report = await detect(org);
     expect(report.inserted).toBe(0);
     expect(report.skipped.restricted_space).toBeGreaterThan(0);
@@ -360,6 +360,93 @@ describe("WP-JX7a: avvisning, utløp og sveip", () => {
     expect(parseGapListFilter({ limit: 0 })).toEqual({ ok: false, field: "limit" });
     expect(parseGapListFilter({ limit: 201 })).toEqual({ ok: false, field: "limit" });
     expect(parseGapListFilter({ limit: "5" })).toEqual({ ok: false, field: "limit" });
+  });
+});
+
+describe("WP-JX7a: kunnskapskilder gjennom livsløpet", () => {
+  const INSTANCE = "/synthetic/lifecycle";
+  const statuses = async (org: Org): Promise<unknown[]> => (await rows(db.admin, org.tenant)).map((r) => r["status"]).sort();
+  const sweep = (org: Org, now: number, extra: { source_limit?: number } = {}) => sweepKnowledgeGaps({ pool: db.app, tenantId: org.tenant, now: () => now, ...extra });
+
+  it("en ugyldiggjøring må ha stått i et døgn før den blir et hull", async () => {
+    const org = await freshOrg(db.admin);
+    await insertSyncState(db.admin, { tenant: org.tenant, instance: INSTANCE, kind: "listing_cursor", invalidatedAt: NOW - 23 * HOUR });
+    expect(await detect(org)).toMatchObject({ inserted: 0 });
+    expect(await detect(org, { now: NOW + 2 * HOUR })).toMatchObject({ inserted: 1 });
+  });
+
+  it("et kildehull lukkes når kilden synker igjen, og en ny feil gir et nytt hull", async () => {
+    const org = await freshOrg(db.admin);
+    await insertSyncState(db.admin, { tenant: org.tenant, instance: INSTANCE, kind: "listing_cursor", invalidatedAt: NOW - 30 * HOUR });
+    expect(await detect(org)).toMatchObject({ inserted: 1, recovered: 0 });
+    await markSynced(db.admin, org.tenant, INSTANCE, NOW + HOUR);
+    expect(await detect(org, { now: NOW + 2 * HOUR })).toMatchObject({ inserted: 0, recovered: 1 });
+    expect(await statuses(org)).toEqual(["expired"]);
+    const audit = await db.admin.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = 'knowledge_gap.recovered'", [org.tenant]);
+    expect(audit.rows).toEqual([{ payload: { recovered: 1 } }]);
+    await markInvalid(db.admin, org.tenant, INSTANCE, NOW + 3 * HOUR);
+    expect(await detect(org, { now: NOW + 30 * HOUR })).toMatchObject({ inserted: 1 });
+    expect(await statuses(org)).toEqual(["expired", "open"]);
+  });
+
+  it("et foreldet kildehull lukkes av en vellykket synk, også når det allerede er sendt videre; andre hull står", async () => {
+    const org = await freshOrg(db.admin);
+    await insertSyncState(db.admin, { tenant: org.tenant, instance: INSTANCE, watermarkAt: NOW - 20 * DAY });
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:other" });
+    expect(await detect(org)).toMatchObject({ inserted: 2 });
+    const [gap] = (await listAll(org)).filter((g) => g.source_kind === "knowledge_source_stale");
+    expect(await markGapRouted(db.app, org.tenant, gap!.gap_id, "expert:stale", { now_ms: NOW })).toBe(true);
+    await markSynced(db.admin, org.tenant, INSTANCE, NOW + HOUR);
+    expect(await detect(org, { now: NOW + 2 * HOUR })).toMatchObject({ recovered: 1 });
+    expect((await rows(db.admin, org.tenant)).map((r) => [r["source_kind"], r["status"]])).toEqual([["knowledge_needed_event", "open"], ["knowledge_source_stale", "expired"]]);
+  });
+
+  it("et dokument synket etter betingelsen motbeviser kildesignalet (tilstanden vedlikeholdes ikke); et eldre gjør det ikke", async () => {
+    const org = await freshOrg(db.admin);
+    await insertSyncState(db.admin, { tenant: org.tenant, instance: "/synthetic/off-invalid", kind: "listing_cursor", invalidatedAt: NOW - 30 * HOUR });
+    await insertSyncedDocument(db.admin, { tenant: org.tenant, instance: "/synthetic/off-invalid", syncedAt: NOW - 29 * HOUR });
+    await insertSyncState(db.admin, { tenant: org.tenant, instance: "/synthetic/off-stale", watermarkAt: NOW - 20 * DAY });
+    await insertSyncedDocument(db.admin, { tenant: org.tenant, instance: "/synthetic/off-stale", syncedAt: NOW - DAY });
+    expect(await detect(org)).toMatchObject({ facts: 0, inserted: 0 });
+    await insertSyncState(db.admin, { tenant: org.tenant, instance: "/synthetic/broken", kind: "listing_cursor", invalidatedAt: NOW - 30 * HOUR });
+    await insertSyncedDocument(db.admin, { tenant: org.tenant, instance: "/synthetic/broken", syncedAt: NOW - 31 * HOUR });
+    expect(await detect(org, { now: NOW + MINUTE })).toMatchObject({ inserted: 1 });
+  });
+
+  it("et avkortet tilstandssett lukker ingenting (ukjent er ikke friskt)", async () => {
+    const org = await freshOrg(db.admin);
+    for (const instance of ["/synthetic/a", "/synthetic/b"]) await insertSyncState(db.admin, { tenant: org.tenant, instance, watermarkAt: NOW - 20 * DAY });
+    expect(await detect(org)).toMatchObject({ inserted: 2 });
+    await markSynced(db.admin, org.tenant, "/synthetic/b", NOW);
+    const capped = await detect(org, { now: NOW + MINUTE, limits: { events: 10, tool_failures: 10, task_failures: 10, sources: 1 } });
+    expect(capped).toMatchObject({ recovered: 0, truncated: 1 });
+    expect(await statuses(org)).toEqual(["open", "open"]);
+    expect(await detect(org, { now: NOW + 2 * MINUTE })).toMatchObject({ recovered: 1 });
+  });
+
+  it("et avvist kildehull slettes ikke så lenge kilden har samme signal, og gjenoppstår aldri; frisk kilde gir sletting", async () => {
+    const org = await freshOrg(db.admin);
+    await insertSyncState(db.admin, { tenant: org.tenant, instance: INSTANCE, kind: "listing_cursor", invalidatedAt: NOW - 30 * HOUR });
+    await detect(org);
+    const [gap] = await listAll(org);
+    await dismissGap(db.app, org.tenant, gap!.gap_id, { person_id: org.person, session_id: "s" }, { now_ms: NOW });
+    expect(await sweep(org, NOW + 61 * DAY)).toEqual({ expired: 0, purged: 0 });
+    expect(await detect(org, { now: NOW + 62 * DAY })).toMatchObject({ inserted: 0, duplicates: 1 });
+    await markSynced(db.admin, org.tenant, INSTANCE, NOW + 62 * DAY);
+    expect(await sweep(org, NOW + 63 * DAY, { source_limit: 0 }), "avkortet: ukjent, aldri slettet").toEqual({ expired: 0, purged: 0 });
+    expect(await sweep(org, NOW + 63 * DAY)).toEqual({ expired: 0, purged: 1 });
+    expect(await listAll(org)).toEqual([]);
+  });
+
+  it("et utløpt foreldet hull blir liggende mens kilden er foreldet, og slettes når den er frisk", async () => {
+    const org = await freshOrg(db.admin);
+    await insertSyncState(db.admin, { tenant: org.tenant, instance: INSTANCE, watermarkAt: NOW - 20 * DAY });
+    await detect(org);
+    expect(await sweep(org, NOW + 30 * DAY)).toEqual({ expired: 1, purged: 0 });
+    expect(await sweep(org, NOW + 61 * DAY)).toEqual({ expired: 0, purged: 0 });
+    expect(await detect(org, { now: NOW + 62 * DAY })).toMatchObject({ inserted: 0 });
+    await markSynced(db.admin, org.tenant, INSTANCE, NOW + 62 * DAY);
+    expect(await sweep(org, NOW + 63 * DAY)).toEqual({ expired: 0, purged: 1 });
   });
 });
 

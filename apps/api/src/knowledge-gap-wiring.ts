@@ -125,8 +125,8 @@ export function createKnowledgeGaps(deps: KnowledgeGapWiringDeps): KnowledgeGaps
     run: async () => {
       await underBrake(killSwitch, "knowledge-gap-detect", async () => {
         const report = await runKnowledgeGapDetection({ pool, tenantId, ownerPersonId, now, ports, router, log: (line) => log(JSON.parse(line) as Record<string, unknown>) });
-        const { facts, inserted, duplicates, routed, failed, invalid, truncated, router_errors } = report;
-        if (inserted + routed + failed + invalid + truncated + router_errors > 0) log({ msg: "knowledge_gap_detection", facts, inserted, duplicates, routed, failed, invalid, truncated, router_errors });
+        const { facts, inserted, duplicates, recovered, routed, failed, invalid, truncated, router_errors } = report;
+        if (inserted + recovered + routed + failed + invalid + truncated + router_errors > 0) log({ msg: "knowledge_gap_detection", facts, inserted, duplicates, recovered, routed, failed, invalid, truncated, router_errors });
       }, { logEveryMs: KNOWLEDGE_GAP_BRAKE_LOG_EVERY_MS });
     }
   });

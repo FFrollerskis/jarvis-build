@@ -40,6 +40,18 @@ export interface GatheredSignals {
   readonly truncated: number;
 }
 
+/** En kunnskapskilde (rom og gjenstands-digest) som nå IKKE er frisk. Kildehull lukkes først når gjenstanden er borte fra denne lista. */
+export interface UnhealthySource {
+  readonly memory_space_id: string;
+  readonly subject_digest: string;
+}
+
+export interface GatheredRound extends GatheredSignals {
+  readonly unhealthy_sources: readonly UnhealthySource[];
+  /** Tilstandssettet ble avkortet: ukjent hvilke kilder som er friske, så ingen kildehull lukkes eller slettes. */
+  readonly sources_truncated: boolean;
+}
+
 const hex = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex").slice(0, 32);
 
 /** Samme regel som erfaringsregisteret: helse eller gjesterom i lista vinner (utelates), ellers det mest private rommet; tom eller ukjent liste er ukjent. */
@@ -224,40 +236,86 @@ interface SourceRow {
   memory_space_id: string;
   source_type: string;
   source_instance_id: string;
-  state_kind: string;
-  state_key: string;
   invalidated_at: Date | null;
-  watermark_at: Date | null;
+  state_synced_at: Date | null;
+  listed: boolean;
+  docs_synced_at: Date | null;
 }
 
-async function knowledgeSourceFacts(client: GapClient, tenantId: string, staleBefore: Date, limit: number): Promise<GatheredSignals> {
-  // RLS (restriktiv rompolicy) skjuler allerede helse og gjesterom for `GAP_SPACES`-konteksten; detektoren avviser dem uansett.
+export interface SourceCondition {
+  readonly memory_space_id: string;
+  readonly source_type: string;
+  readonly source_instance_id: string;
+  /** Ugyldiggjort og ingen vellykket synk siden: tidspunktet for ugyldiggjøringen (ms), ellers `null`. */
+  readonly invalidated_ms: number | null;
+  /** Ingen vellykket synk på `stale_after_ms`: tidspunktet for den siste (ms), ellers `null`. */
+  readonly stale_since_ms: number | null;
+}
+
+/**
+ * Hvilke kunnskapskilder er IKKE friske akkurat nå (én rad per kilde og rom)? «Vellykket synk» er synktilstandens målepunkt ELLER et dokument fra kilden synket senere: står `JARVIS_KNOWLEDGE_SYNC_STATE` av etter at tilstanden ble
+ * skrevet, oppdateres dokumentene fortsatt, og en frossen tilstand gir aldri «foreldet» eller «ugyldiggjort». RLS (restriktiv rompolicy) skjuler helse og gjesterom for `GAP_SPACES`-konteksten.
+ */
+export async function readSourceConditions(
+  client: GapClient,
+  tenantId: string,
+  opts: { readonly now_ms: number; readonly stale_after_ms: number; readonly limit: number }
+): Promise<{ readonly conditions: SourceCondition[]; readonly truncated: boolean }> {
+  const staleBefore = opts.now_ms - opts.stale_after_ms;
   const { rows } = await client.query<SourceRow>(
-    `SELECT memory_space_id, source_type, source_instance_id, state_kind, state_key, invalidated_at, watermark_at
-       FROM knowledge_sync_state
-      WHERE tenant_id = $1 AND memory_space_id = ANY ($2::text[]) AND (invalidated_at IS NOT NULL OR (state_kind = 'listing_watermark' AND watermark_at IS NOT NULL AND watermark_at <= $3))
-      ORDER BY updated_at DESC, memory_space_id, source_type, source_instance_id, state_kind, state_key
+    `WITH s AS (
+       SELECT memory_space_id, source_type, source_instance_id, max(invalidated_at) AS invalidated_at, max(watermark_at) AS state_synced_at,
+              bool_or(state_kind = 'listing_watermark' AND watermark_at IS NOT NULL) AS listed
+         FROM knowledge_sync_state
+        WHERE tenant_id = $1 AND memory_space_id = ANY ($2::text[])
+        GROUP BY memory_space_id, source_type, source_instance_id
+     )
+     SELECT s.*,
+            CASE WHEN s.invalidated_at IS NOT NULL OR s.state_synced_at <= $3 THEN
+              (SELECT max(d.last_synced_at) FROM knowledge_documents d
+                WHERE d.tenant_id = $1 AND d.memory_space_id = s.memory_space_id AND d.source_type = s.source_type AND d.source_instance_id = s.source_instance_id)
+            END AS docs_synced_at
+       FROM s
+      ORDER BY s.memory_space_id, s.source_type, s.source_instance_id
       LIMIT $4`,
-    [tenantId, [...GAP_SPACES], staleBefore, limit]
+    [tenantId, [...GAP_SPACES], new Date(staleBefore), opts.limit]
   );
-  const facts: GapFact[] = [];
+  const conditions: SourceCondition[] = [];
   for (const row of rows) {
-    const invalidated = row.invalidated_at !== null;
-    const at = invalidated ? (row.invalidated_at as Date) : (row.watermark_at as Date);
-    facts.push({
-      kind: "knowledge_source",
-      signal_id: `ks_${hex(JSON.stringify([row.memory_space_id, knowledgeSourceSubjectDigest(row.source_type, row.source_instance_id), row.state_kind, row.state_key, at.getTime()]))}`,
-      space: row.memory_space_id,
-      person_id: null,
-      task_id: null,
-      session_id: null,
-      at_ms: at.getTime(),
-      source_type: row.source_type,
-      source_instance_id: row.source_instance_id,
-      state: invalidated ? "invalidated" : "stale"
-    });
+    const successes = [row.state_synced_at, row.docs_synced_at].filter((d): d is Date => d !== null).map((d) => d.getTime());
+    const synced = successes.length === 0 ? null : Math.max(...successes);
+    const invalidated = row.invalidated_at !== null && (synced === null || synced <= row.invalidated_at.getTime()) ? row.invalidated_at.getTime() : null;
+    const stale = row.listed && synced !== null && synced <= staleBefore ? synced : null;
+    if (invalidated === null && stale === null) continue;
+    conditions.push({ memory_space_id: row.memory_space_id, source_type: row.source_type, source_instance_id: row.source_instance_id, invalidated_ms: invalidated, stale_since_ms: stale });
   }
-  return { facts, invalid: 0, truncated: rows.length >= limit ? 1 : 0 };
+  return { conditions, truncated: rows.length >= opts.limit };
+}
+
+export const unhealthyOf = (conditions: readonly SourceCondition[]): UnhealthySource[] =>
+  conditions.map((c) => ({ memory_space_id: c.memory_space_id, subject_digest: knowledgeSourceSubjectDigest(c.source_type, c.source_instance_id) }));
+
+function knowledgeSourceFacts(conditions: readonly SourceCondition[]): GapFact[] {
+  const facts: GapFact[] = [];
+  for (const condition of conditions) {
+    // En kilde kan være begge deler; detektoren dedupliserer dem, og en ugyldiggjøring som har stått lenge nok vinner.
+    for (const [state, at] of [["invalidated", condition.invalidated_ms], ["stale", condition.stale_since_ms]] as const) {
+      if (at === null) continue;
+      facts.push({
+        kind: "knowledge_source",
+        signal_id: `ks_${hex(JSON.stringify([condition.memory_space_id, knowledgeSourceSubjectDigest(condition.source_type, condition.source_instance_id), state, at]))}`,
+        space: condition.memory_space_id,
+        person_id: null,
+        task_id: null,
+        session_id: null,
+        at_ms: at,
+        source_type: condition.source_type,
+        source_instance_id: condition.source_instance_id,
+        state
+      });
+    }
+  }
+  return facts;
 }
 
 /** Alle signalene for én runde. Kalleren holder transaksjonen med tenant- og romkontekst. */
@@ -265,16 +323,23 @@ export async function gatherSignals(
   client: GapClient,
   tenantId: string,
   opts: { readonly now_ms: number; readonly thresholds: DetectorThresholds; readonly ports: SignalPorts; readonly limits?: SignalLimits }
-): Promise<GatheredSignals> {
+): Promise<GatheredRound> {
   const limits = opts.limits ?? DEFAULT_SIGNAL_LIMITS;
   const { thresholds, now_ms: now } = opts;
   const until = new Date(now + thresholds.clock_skew_ms);
   const since = (windowMs: number): { since: Date; until: Date } => ({ since: new Date(now - windowMs), until });
-  const groups = [
+  const groups: GatheredSignals[] = [
     await knowledgeNeededFacts(client, tenantId, since(thresholds.event_window_ms), limits.events),
     await toolFailureFacts(client, tenantId, since(thresholds.tool_failure_window_ms), limits.tool_failures, opts.ports),
-    await taskFailureFacts(client, tenantId, since(thresholds.task_failure_window_ms), limits.task_failures, opts.ports),
-    await knowledgeSourceFacts(client, tenantId, new Date(now - thresholds.stale_after_ms), limits.sources)
+    await taskFailureFacts(client, tenantId, since(thresholds.task_failure_window_ms), limits.task_failures, opts.ports)
   ];
-  return { facts: groups.flatMap((g) => g.facts), invalid: groups.reduce((n, g) => n + g.invalid, 0), truncated: groups.reduce((n, g) => n + g.truncated, 0) };
+  const sources = await readSourceConditions(client, tenantId, { now_ms: now, stale_after_ms: thresholds.stale_after_ms, limit: limits.sources });
+  groups.push({ facts: knowledgeSourceFacts(sources.conditions), invalid: 0, truncated: sources.truncated ? 1 : 0 });
+  return {
+    facts: groups.flatMap((g) => g.facts),
+    invalid: groups.reduce((n, g) => n + g.invalid, 0),
+    truncated: groups.reduce((n, g) => n + g.truncated, 0),
+    unhealthy_sources: unhealthyOf(sources.conditions),
+    sources_truncated: sources.truncated
+  };
 }

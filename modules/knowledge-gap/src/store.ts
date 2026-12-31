@@ -1,5 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import { containsSecret, enterErasureFence, withTenantTransaction, writeAudit } from "@jarvis/core";
+import { DEFAULT_THRESHOLDS } from "./detector.ts";
+import { DEFAULT_SIGNAL_LIMITS, readSourceConditions, unhealthyOf, type UnhealthySource } from "./signals.ts";
 import { GAP_ID_FORMAT, GAP_SPACES, GAP_STATUSES, GapCandidateSchema, REF_FORMAT, type GapCandidate, type GapClient, type GapPool, type GapRecord, type GapStatus } from "./types.ts";
 
 /**
@@ -9,8 +11,25 @@ import { GAP_ID_FORMAT, GAP_SPACES, GAP_STATUSES, GapCandidateSchema, REF_FORMAT
 export const DEFAULT_GAP_TTL_MS = 30 * 86_400_000;
 /** Hvor lenge et avvist hull hindrer at SAMME hull gjenoppstår. */
 export const DEFAULT_DISMISS_SUPPRESSION_MS = 30 * 86_400_000;
-/** Hvor lenge en avsluttet rad ligger etter utløpet før den slettes (lenger enn signalvinduene, så et gammelt signal ikke gjenskaper den). */
+/**
+ * Hvor lenge en avsluttet rad ligger etter utløpet før den slettes: lenger enn vinduene for hendelser og feil, så et gammelt signal ikke gjenskaper den. Kildesignaler har ikke vindu: en avsluttet kilderad blir derfor liggende så lenge
+ * kilden ikke er frisk (den samme kildetilstanden gir da aldri et nytt hull).
+ */
 export const DEFAULT_PURGE_GRACE_MS = 30 * 86_400_000;
+const SOURCE_KINDS_SQL = "('knowledge_source_invalidated', 'knowledge_source_stale')";
+/** Er radens (rom, gjenstand) blant de usunne kildene (parameterne er to like lange lister)? */
+const unhealthyMatch = (spaces: number, subjects: number): string => `EXISTS (SELECT 1 FROM unnest($${spaces}::text[], $${subjects}::text[]) AS u(space, subject) WHERE u.space = g.memory_space_id AND u.subject = g.subject_digest)`;
+const columnsOf = (unhealthy: readonly UnhealthySource[]): [string[], string[]] => [unhealthy.map((u) => u.memory_space_id), unhealthy.map((u) => u.subject_digest)];
+
+/** Kildehull lukkes (utløper) når kilden ikke lenger er usunn. Kalleren holder `lockKnowledgeGaps` og har et FULLSTENDIG sett av usunne kilder. */
+export async function expireRecoveredSourceGaps(client: GapClient, tenantId: string, unhealthy: readonly UnhealthySource[], now_ms: number): Promise<number> {
+  const res = await client.query(
+    `UPDATE knowledge_gap_requests g SET status = 'expired', updated_at = $2
+      WHERE g.tenant_id = $1 AND g.status IN ('open', 'routed') AND g.source_kind IN ${SOURCE_KINDS_SQL} AND NOT ${unhealthyMatch(3, 4)}`,
+    [tenantId, new Date(now_ms), ...columnsOf(unhealthy)]
+  );
+  return res.rowCount ?? 0;
+}
 export const GAP_LIST_LIMIT_DEFAULT = 50;
 export const GAP_LIST_LIMIT_MAX = 200;
 
@@ -146,16 +165,28 @@ export interface GapSweepResult {
   readonly purged: number;
 }
 
-/** Utløper åpne/sendte hull og sletter avsluttede rader etter karenstiden. Snevrer kun inn (ingen ny rad, ingen ny tilstand utover avslutning). */
-export async function sweepKnowledgeGaps(deps: { readonly pool: GapPool; readonly tenantId: string; readonly now: () => number; readonly purge_grace_ms?: number }): Promise<GapSweepResult> {
+export interface GapSweepDeps {
+  readonly pool: GapPool;
+  readonly tenantId: string;
+  readonly now: () => number;
+  readonly purge_grace_ms?: number;
+  readonly stale_after_ms?: number;
+  /** Høyst så mange kilder leses; avkortet = ukjent, og ingen kilderad slettes. */
+  readonly source_limit?: number;
+}
+
+/** Utløper åpne/sendte hull og sletter avsluttede rader etter karenstiden (kilderader kun når kilden er frisk). Snevrer kun inn (ingen ny rad, ingen ny tilstand utover avslutning). */
+export async function sweepKnowledgeGaps(deps: GapSweepDeps): Promise<GapSweepResult> {
   const now = deps.now();
   return withGapTransaction(deps.pool, deps.tenantId, async (client) => {
     await lockKnowledgeGaps(client, deps.tenantId);
     const expired = await client.query("UPDATE knowledge_gap_requests SET status = 'expired', updated_at = $2 WHERE tenant_id = $1 AND status IN ('open', 'routed') AND expires_at <= $2", [deps.tenantId, new Date(now)]);
-    const purged = await client.query("DELETE FROM knowledge_gap_requests WHERE tenant_id = $1 AND status IN ('dismissed', 'expired') AND expires_at <= $2", [
-      deps.tenantId,
-      new Date(now - (deps.purge_grace_ms ?? DEFAULT_PURGE_GRACE_MS))
-    ]);
+    const sources = await readSourceConditions(client, deps.tenantId, { now_ms: now, stale_after_ms: deps.stale_after_ms ?? DEFAULT_THRESHOLDS.stale_after_ms, limit: deps.source_limit ?? DEFAULT_SIGNAL_LIMITS.sources });
+    const purged = await client.query(
+      `DELETE FROM knowledge_gap_requests g WHERE g.tenant_id = $1 AND g.status IN ('dismissed', 'expired') AND g.expires_at <= $2
+         AND NOT (g.source_kind IN ${SOURCE_KINDS_SQL} AND ($3::boolean OR ${unhealthyMatch(4, 5)}))`,
+      [deps.tenantId, new Date(now - (deps.purge_grace_ms ?? DEFAULT_PURGE_GRACE_MS)), sources.truncated, ...columnsOf(unhealthyOf(sources.conditions))]
+    );
     const result = { expired: expired.rowCount ?? 0, purged: purged.rowCount ?? 0 };
     if (result.expired + result.purged > 0) await writeAudit(client, { tenant_id: deps.tenantId, person_id: "system" }, { type: "knowledge_gap.swept", payload: { ...result } });
     return result;

@@ -204,6 +204,26 @@ export async function insertSyncState(admin: pg.Pool, seed: SyncSeed): Promise<v
   );
 }
 
+/** En vellykket synk (målepunktet flyttes og ugyldig-markeringen fjernes), slik `commit` i synken gjør. */
+export async function markSynced(admin: pg.Pool, tenant: string, instance: string, syncedAt: number): Promise<void> {
+  await admin.query("UPDATE knowledge_sync_state SET watermark_at = $3, invalidated_at = NULL, invalid_reason = NULL, generation = generation + 1, updated_at = $3 WHERE tenant_id = $1 AND source_instance_id = $2", [tenant, instance, at(syncedAt)]);
+}
+
+/** Kilden ugyldiggjøres på nytt (samme vei som `invalidate`: markøren fjernes, markeringen settes). */
+export async function markInvalid(admin: pg.Pool, tenant: string, instance: string, invalidatedAt: number): Promise<void> {
+  await admin.query("UPDATE knowledge_sync_state SET invalidated_at = $3, invalid_reason = 'cursor_invalid', generation = generation + 1, updated_at = $3 WHERE tenant_id = $1 AND source_instance_id = $2", [tenant, instance, at(invalidatedAt)]);
+}
+
+/** Et dokument fra kilden, sist synket `syncedAt` (beviset på at synken kjører, også når tilstanden ikke vedlikeholdes). */
+export async function insertSyncedDocument(admin: pg.Pool, seed: { tenant: string; space?: string; sourceType?: string; instance?: string; syncedAt: number }): Promise<void> {
+  const id = `kd-${randomUUID()}`;
+  await admin.query(
+    `INSERT INTO knowledge_documents (knowledge_document_id, tenant_id, memory_space_id, source_type, source_instance_id, external_id, canonical_uri, title, content, content_type, content_hash, last_synced_at, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, 'file:///synthetic', 'Syntetisk', 'syntetisk innhold', 'text/plain', 'h', $7, $7, $7)`,
+    [id, seed.tenant, seed.space ?? "personal", seed.sourceType ?? "file", seed.instance ?? "/synthetic/docs", id, at(seed.syncedAt)]
+  );
+}
+
 export async function completedErasure(admin: pg.Pool, tenant: string, scope: { type: "tenant" | "person" | "memory_space"; person?: string; space?: string }, completedAt: number): Promise<void> {
   await admin.query(
     `INSERT INTO erasure_requests (request_id, tenant_id, scope_type, scope_summary, status, started_at, completed_at) VALUES ($1, $2, $3, $4::jsonb, 'completed', $5, $5)`,

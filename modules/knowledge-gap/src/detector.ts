@@ -59,6 +59,8 @@ export interface DetectorThresholds {
   readonly task_failure_window_ms: number;
   /** En kunnskapskilde uten vellykket synk så lenge regnes som foreldet. */
   readonly stale_after_ms: number;
+  /** En ugyldiggjøring må ha stått så lenge (en utløpt delta-markør ryddes normalt av neste synk). */
+  readonly invalidated_after_ms: number;
   /** Klokkeskjev mellom database og prosess: et signal litt «frem i tid» regnes fortsatt med. */
   readonly clock_skew_ms: number;
 }
@@ -71,6 +73,7 @@ export const DEFAULT_THRESHOLDS: DetectorThresholds = Object.freeze({
   tool_failure_window_ms: DAY_MS,
   task_failure_window_ms: 7 * DAY_MS,
   stale_after_ms: 14 * DAY_MS,
+  invalidated_after_ms: DAY_MS,
   clock_skew_ms: 300_000
 });
 
@@ -304,13 +307,9 @@ export function detectGaps(facts: readonly GapFact[], context: DetectorContext):
       });
       continue;
     }
-    // Kunnskapskilde. Ugyldiggjort er alltid aktuelt; foreldet krever at målepunktet faktisk er gammelt nok.
-    if (fact.state === "stale" && fact.at_ms > context.now_ms - thresholds.stale_after_ms) {
+    // Kunnskapskilde. Ugyldiggjort må ha stått en stund; foreldet krever at siste synk faktisk er gammel nok.
+    if (fact.at_ms > context.now_ms - (fact.state === "stale" ? thresholds.stale_after_ms : thresholds.invalidated_after_ms)) {
       skip("below_threshold");
-      continue;
-    }
-    if (fact.at_ms > context.now_ms + thresholds.clock_skew_ms) {
-      skip("outside_window");
       continue;
     }
     const space = spaceOf(fact);

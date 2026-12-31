@@ -6,7 +6,7 @@ import { DEFAULT_THRESHOLDS, detectGaps, type DetectorThresholds, type GapFact, 
 import { readGapErasureCutoffs, signalErasedSince } from "./erasure-cutoffs.ts";
 import { NOOP_EXPERT_ROUTER, type ExpertRouteRequest, type ExpertRouterPort } from "./router-port.ts";
 import { gatherSignals, type SignalLimits, type SignalPorts } from "./signals.ts";
-import { insertGap, lockKnowledgeGaps, markGapRouted, withGapTransaction } from "./store.ts";
+import { expireRecoveredSourceGaps, insertGap, lockKnowledgeGaps, markGapRouted, withGapTransaction } from "./store.ts";
 import { REF_FORMAT, type GapCandidate, type GapPool, type GapSpace } from "./types.ts";
 
 /**
@@ -42,6 +42,8 @@ export interface DetectionReport {
   readonly inserted: number;
   readonly duplicates: number;
   readonly failed: number;
+  /** Kildehull lukket fordi kilden er frisk igjen. */
+  readonly recovered: number;
   readonly routed: number;
   readonly router_errors: number;
   readonly skipped: Readonly<Record<SkipReason, number>>;
@@ -86,8 +88,11 @@ export async function runKnowledgeGapDetection(deps: DetectionDeps): Promise<Det
         payload: { inserted: inserted.length, duplicates, failed, sources: inserted.map((c) => c.source_kind) }
       });
     }
+    // Kilder som er friske igjen lukker hullene sine. Et avkortet tilstandssett sier ingenting om hvem som er frisk: da lukkes ingen.
+    const recovered = gathered.sources_truncated ? 0 : await expireRecoveredSourceGaps(client, deps.tenantId, gathered.unhealthy_sources, now);
+    if (recovered > 0) await writeAudit(client, { tenant_id: deps.tenantId, person_id: "system", session_id: runSessionId }, { type: "knowledge_gap.recovered", payload: { recovered } });
     if (gathered.truncated > 0) log(JSON.stringify({ msg: "knowledge_gap_signals_truncated", sources: gathered.truncated }));
-    return { facts: gathered.facts.length, erased: gathered.facts.length - facts.length, invalid: gathered.invalid, truncated: gathered.truncated, candidates: candidates.length, inserted, duplicates, failed, skipped };
+    return { facts: gathered.facts.length, erased: gathered.facts.length - facts.length, invalid: gathered.invalid, truncated: gathered.truncated, candidates: candidates.length, inserted, duplicates, failed, recovered, skipped };
   });
 
   let routed = 0;
@@ -124,6 +129,7 @@ export async function runKnowledgeGapDetection(deps: DetectionDeps): Promise<Det
     inserted: stored.inserted.length,
     duplicates: stored.duplicates,
     failed: stored.failed,
+    recovered: stored.recovered,
     routed,
     router_errors: routerErrors,
     skipped: stored.skipped
