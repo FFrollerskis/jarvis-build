@@ -652,3 +652,30 @@ SECFIX26, SECFIX28 og SYS10 (kjede 5; PR #136 til #138), SECFIX30, SECFIX31, SEC
 - **Bør du vite (atferd som gjelder uten bryter):** tekst du limer inn regnes som ubetrodd til «ny samtale» (SECFIX30); bekreftelseskort viser verdiene ordrett, og et kort som ikke kan vise alt, kan bare avvises; unntak: kan det strenge kortet ikke vises (typisk fordi det er for stort), vises filinnhold og regnearkverdier (Drive, Dropbox, Sheets) i en ren tur som lengde, sha256 og de første 500 tegnene og kan godkjennes (SECFIX31); et ubekreftet utfall vises som «utfall ukjent», aldri «ikke utført» (SECFIX32); sletting av et rom eller en tenant fjerner nå også CRM-data permanent, og en slettplan laget før oppgraderingen godtas ikke (SECFIX33); vedlikeholdssveip går nå også gjennom rom uten rad, og første kjøring kan gi ekstra modellkall (SECFIX26).
 - **Fra kjede 7 (gjelder uten bryter):** «list … i bakgrunnen», «vis … i bakgrunnen» og spørsmål uten høflighetsform bestiller ikke lenger en bakgrunnsjobb, og `connector_health` i `/infra/status` vises bare til deg (SYSFIX1); heartbeat sender ikke suksess så lenge siste restore-verifisering står som feilet (OPS2b a1); kortgrenser og annonsebudsjetter teller mot utbetalingsgrensen, og utenfor sandkassen skrives ingen kortgrense uten `JARVIS_WALLESTER_AMOUNT_UNIT` (SECFIX34); å fjerne et unntak under en bredere autonomi-binding krever samme myndighet som å gi den, og nye domenenavn valideres (AUTONOMY1).
 - **Ingen nye E-id-er:** antallet EIER-punkter som venter, er uendret.
+
+## 21. Bølge 15 (2026-12-31): kjede 8 (UI1b, DX3a, EV4, EX0b del b og CRIT1) og eierens trinn
+
+Kjede 8 er bygget, gjennomgått og verifisert på toppen `a1ffd8d3` og merget til `main` 2026-12-31 (PR #150 til #154; `15f2d3c7`). Alt er `NOT VERIFIED`: ingenting er kjørt på din PC, på NAS eller mot ekte leverandører. Kjør `migrate` ved oppgradering: migrasjonene 251 og 287 er forover-only. De nye bryterne (`JARVIS_DIAGNOSTIC_INDEX_ENABLED` med `_INTERVAL_MS` og `_BATCH`, og `JARVIS_EV_EVAL_RUNS`) er av som standard.
+
+### 21.1 Lead har gjort (ingen handling fra deg)
+
+| # | Hva | Hvor |
+|---|---|---|
+| L48 | Bygget og gjennomgått kjede 8 og verifisert kjedetoppen `a1ffd8d3` med full testsuite (unntatt `embedded-postgres-ipv4-contention*`, som henger i sandkassen). Kjede 8 er merget 2026-12-31 (PR #150 til #154; to-forelder-merge); ingenting er kjørt på din PC eller NAS, og ingen ekte leverandør er brukt. | D-614 til D-618 |
+| L49 | Førte pakkene inn i fellesdokumentene (WP-DOCW15, docs bølge 15): D-614 til D-618, Q-125 til Q-129, statuslinjer i funnregisteret og disse radene. | `docs/DECISIONS_AND_ASSUMPTIONS.md`; `docs/remediation/FINDINGS_LEDGER.md`; `docs/OPEN_QUESTIONS.md` |
+
+### 21.2 Eier må gjøre
+
+| # | Handling | Type | Låser opp |
+|---|---|---|---|
+| N96 | **WP-DX3a (D-615): diagnoseindeksen (valgfritt, av).** [runbooks/WPDX3_DIAGNOSTIC_INDEX.md](runbooks/WPDX3_DIAGNOSTIC_INDEX.md) §3: (1) `migrate` (251); (2) sett `JARVIS_DIAGNOSTIC_INDEX_ENABLED=true` (kun eksakt `true`), eventuelt `JARVIS_DIAGNOSTIC_INDEX_INTERVAL_MS` og `_BATCH`, og start api på nytt. Slås av igjen ved å fjerne flagget; tabellene blir stående. | BESLUTNING + VERT | At like feil får samme fingeravtrykk og kobles til hendelsene |
+| N97 | **WP-EV4 (D-616): evalueringslaboratoriet (valgfritt, av).** [runbooks/WPEV4_EVAL_LAB.md](runbooks/WPEV4_EVAL_LAB.md) §2 og §3: (1) `migrate` (287); (2) sett `JARVIS_BUSINESS_INTERNAL_TOKEN` hvis den ikke alt er satt; (3) sett `JARVIS_EV_EVAL_RUNS=on` og start api på nytt; (4) legg inn oppgaver, og sett budsjett (`set_budget`: tak i NOK per kjøring og per døgn) før en betalt kjøring. Alt som skriver, krever signert eierøkt. | HANDLING + VERT + BESLUTNING | At du kan måle en modell mot dine egne oppgaver og sammenligne blindt før du eventuelt bytter |
+| N98 | **WP-EX0b del b (D-617; JARVIS-134): publisering i ekspertregisteret (blokkert til signering).** [runbooks/WPEX0B_EXPERT_REGISTRY.md](runbooks/WPEX0B_EXPERT_REGISTRY.md) §7 og §9. Publisering virker først når (1) konstitusjonens beskyttelsesliste er gjennomgått i en egen sveip og konstitusjonen signert (E1; vilkåret i §19.3 gjelder uendret: signer IKKE før lead har meldt at de beskyttede stiene er ferdige); (2) `JARVIS_CONSTITUTION_PUBKEY_SHA256` (og eventuelt `JARVIS_CONSTITUTION_MIN_VERSION`) står i `.env`; (3) en authority-policy er publisert for tenanten; (4) en signeringsenhet er registrert og betrodd; (5) eval-dossieret består. Registeret slås på med `JARVIS_EXPERTISE=true` (N64). Valgene: Q-128. | HANDLING + VERT + FYSISK + BESLUTNING | At du kan publisere ekspertversjoner med enhetssignert godkjenning |
+
+### 21.3 Det som gjelder uendret eller utvidet fra tidligere bølger
+
+- **E1 (signering av konstitusjonen):** vilkåret i §19.3 og §20.3 er uendret, og beskyttelseslisten må gjennomgås i en egen sveip FØR signering (runbook WPEX0B_EXPERT_REGISTRY.md §9).
+- **UI1b (D-614):** «Syn» og «Uavklarte utførelser» aktiveres som i N70, med `vision` og `ledger` i `JARVIS_OWNER_UI_SURFACES` ([runbooks/WPUI1_OWNER_UI.md](runbooks/WPUI1_OWNER_UI.md) §11.1); «Syn» krever også `JARVIS_VISION_ENABLED=on`.
+- **CRIT1 (D-618):** ingen eierhandling; 16 av koblingsvaktenes 89 unntaksrader utløper 2027-03-31, resten 2027-06-30 eller senere (Q-129).
+- **Åpne valg:** Q-125 til Q-129 i `docs/OPEN_QUESTIONS.md`; ingen blokkerer.
+- **Ingen nye E-id-er:** antallet EIER-punkter som venter, er uendret.

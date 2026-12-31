@@ -35,7 +35,7 @@ const poisonPorts = (): ExpertRegistryPorts => {
   const touched = (): never => {
     throw new Error("port_touched");
   };
-  return { constitution: { verify: async () => touched() }, models: { isRegistered: () => touched() }, authority: { authorize: async () => touched() }, signingRequest: async () => touched() };
+  return { constitution: { verify: async () => touched() }, models: { isRegistered: () => touched() }, authority: { authorize: async () => touched() }, signingRequest: async () => touched(), verification: () => touched() };
 };
 
 interface Harness {
@@ -537,6 +537,15 @@ describe("C: utskriften er terminalsikker (MC-4a), og pakketekst skrives aldri",
     expect(lines).not.toContain("ikke-skal-nevnes");
     expect(lines).not.toContain("claim-to");
     expect(describeExport({ version_id: VERSION, state: "published", pack: null, excluded: [] }).join("\n")).toContain("ingenting");
+  });
+
+  it("describeExport: verifikasjonens regelnavn og advarsler vises, og ingenting når den er av", () => {
+    const base = { version_id: VERSION, state: "registered" as const, pack: null, excluded: [] };
+    const lines = describeExport({ ...base, verification: { withheld_rules: ["injection_detected", "unsupported_claim"], warnings: { source_stale: 2 } } }).join("\n");
+    expect(lines).toContain("holdt tilbake av verifikasjonen etter regel: injection_detected, unsupported_claim");
+    expect(lines).toContain("bruksadvarsler: source_stale=2");
+    expect(describeExport({ ...base, verification: { withheld_rules: [], warnings: {} } }).join("\n")).toContain("verifikasjonen: ingen regler slo til og ingen bruksadvarsler");
+    expect(describeExport({ ...base, verification: null }).join("\n")).not.toMatch(/verifikasjon|bruksadvars/);
   });
 
   it("describeUnexpectedError: kun navn og en kort kode, aldri meldingen (en databasefeil kan bære adresse, bruker eller verdier)", () => {

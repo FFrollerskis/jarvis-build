@@ -283,6 +283,11 @@ function stringLeaves(value: unknown, path: string, out: Array<[string, string]>
 export function findVerbatimSourceText(pack: ExpertPack, sources: readonly QuarantinedText[]): VerbatimFinding[] {
   const leaves: Array<[string, string]> = [];
   stringLeaves(pack, "", leaves);
+  const index: WindowIndex = new Map();
+  leaves.forEach(([, value], leaf) => {
+    const needle = compareForm(value);
+    for (let i = 0; i + VERBATIM_WINDOW_CHARS <= needle.length; i += VERBATIM_STRIDE) addWindow(index, needle.slice(i, i + VERBATIM_WINDOW_CHARS), leaf);
+  });
   const out: VerbatimFinding[] = [];
   for (const source of sources) {
     const raw = typeof source === "object" && source !== null ? quarantineStore.get(source) : undefined;
@@ -290,18 +295,52 @@ export function findVerbatimSourceText(pack: ExpertPack, sources: readonly Quara
       out.push({ path: "", source_id: handleLabel(source), reason: "unknown_handle" });
       continue;
     }
-    const haystack = compareForm(raw);
-    for (const [path, value] of leaves) {
-      const needle = compareForm(value);
-      for (let i = 0; i + VERBATIM_WINDOW_CHARS <= needle.length; i += VERBATIM_STRIDE) {
-        if (haystack.includes(needle.slice(i, i + VERBATIM_WINDOW_CHARS))) {
-          out.push({ path, source_id: source.source_id, reason: "verbatim_copy" });
-          break;
-        }
-      }
-    }
+    const copied = copiedLeaves(compareForm(raw), index);
+    for (const leaf of [...copied].sort((a, b) => a - b)) out.push({ path: (leaves[leaf] as [string, string])[0], source_id: source.source_id, reason: "verbatim_copy" });
   }
   return out;
+}
+
+/** Sum -> vindu -> feltene som har det. */
+type WindowIndex = Map<number, Map<string, number[]>>;
+
+const HASH_BASE = 1_000_003;
+/** `HASH_BASE` opphøyd i vinduslengden minus en: tegnet som går ut av vinduet trekkes fra med denne. */
+const HASH_TOP = Array.from({ length: VERBATIM_WINDOW_CHARS - 1 }).reduce<number>((top) => Math.imul(top, HASH_BASE), 1);
+
+function windowSum(text: string): number {
+  let h = 0;
+  for (let i = 0; i < VERBATIM_WINDOW_CHARS; i += 1) h = (Math.imul(h, HASH_BASE) + text.charCodeAt(i)) | 0;
+  return h;
+}
+
+function addWindow(index: WindowIndex, chunk: string, leaf: number): void {
+  const sum = windowSum(chunk);
+  const bucket = index.get(sum) ?? new Map<string, number[]>();
+  index.set(sum, bucket);
+  const owners = bucket.get(chunk);
+  if (owners === undefined) bucket.set(chunk, [leaf]);
+  else owners.push(leaf);
+}
+
+/**
+ * Hvilke felt har et vindu som står i kilden? Kilden leses ÉN gang (rullende sum over posisjonene), uansett hvor mange vinduer pakken har: et søk per vindu i en stor kilde ville latt en stor pakke
+ * holde publiseringen i timevis. Treff bekreftes alltid med strengsammenligning.
+ */
+function copiedLeaves(haystack: string, index: WindowIndex): Set<number> {
+  const found = new Set<number>();
+  if (index.size === 0 || haystack.length < VERBATIM_WINDOW_CHARS) return found;
+  const matched = new Set<string>();
+  let h = windowSum(haystack);
+  for (let i = 0; ; i += 1) {
+    for (const [chunk, owners] of index.get(h) ?? []) {
+      if (matched.has(chunk) || !haystack.startsWith(chunk, i)) continue;
+      matched.add(chunk);
+      for (const leaf of owners) found.add(leaf);
+    }
+    if (i + VERBATIM_WINDOW_CHARS >= haystack.length) return found;
+    h = (Math.imul((h - Math.imul(haystack.charCodeAt(i), HASH_TOP)) | 0, HASH_BASE) + haystack.charCodeAt(i + VERBATIM_WINDOW_CHARS)) | 0;
+  }
 }
 
 /** Kort, trygg etikett for et (mulig forfalsket) haandtak i funn og rapporter: aldri rå tekst fra et ubetrodd objekt. */

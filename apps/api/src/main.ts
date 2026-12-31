@@ -184,6 +184,7 @@ import { createEvolutionReadinessProvider, createEvolutionReportProvider, type E
 import { createEvolutionDecisionRecorder } from "./evolution-decisions.ts";
 import { createAiMeshReportProvider } from "./ai-mesh-source.ts";
 import { parseKnowledgeClaimWrites } from "./knowledge-flags.ts";
+import { expertLookupTools } from "./expert-lookup-wiring.ts";
 import { createPushSendGuard, startFollowUpPush } from "./follow-up-push.ts";
 import { buildValueRuntimeFacts } from "./value-facts.ts";
 import { createValueMeasurementSource } from "./value-source.ts";
@@ -1461,6 +1462,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       // `knowledge.get_claim_status` (Q-26: kildeverifiseringsstatus, ren lesing). Skrive-handlingene i kildeverifiseringen (registrer/evidens/tilbaketrekking/promotering som FORSLAG til karantenen)
       // finnes KUN med JARVIS_KNOWLEDGE_CLAIM_WRITES=on, og står uansett på ingen modellflate.
       ...knowledgeToolDefinitions(new KnowledgeSearchTransport(knowledgeRetriever, knowledgeClaims), { claimWrites: knowledgeClaimWrites }),
+      // WP-EX1 (HF4 EX-1): `expert.search_packs`/`expert.read_pack` over ekspertregisteret (klasse A, eier-kun, ubetrodd output). Tom liste uten JARVIS_EXPERT_LOOKUP=on = identisk med uten koblingen.
+      ...expertLookupTools(process.env, pool, { restrictedContextGuard: restrictedContextGuard.enabled }),
       // D-416: delegeringsnivået (opprett lesende bakgrunnsjobb / les jobbstatus) over SAMME `taskService` (policy + kontraktsregler).
       // WP-N1 (F2-B1), WP-SECFIX13 (D-378): `get_task_status` holder tittel/resultat/feil fra en begrenset jobb tilbake fra skymodeller - uansett begrenset-vakten (standarden i transporten).
       ...tasksDelegateToolDefinitions(new TasksDelegateTransport(taskService, chatJobs)),
