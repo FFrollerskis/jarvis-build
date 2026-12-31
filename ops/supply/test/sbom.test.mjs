@@ -271,4 +271,11 @@ describe("dette repoet", () => {
     // to generasjoner av samme tre er byte-like
     expect(renderSbom(buildSbom(loadSbomInputs(REPO)).bom)).toBe(renderSbom(bom));
   });
+
+  it("`generate --out -` skriver hele dokumentet til stdout (aldri avkortet av exit)", () => {
+    const r = spawnSync(process.execPath, ["--experimental-transform-types", "--no-warnings", CLI, "generate", "--out", "-", "--cwd", REPO], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    expect(r.status).toBe(0);
+    expect(r.stdout.length).toBeGreaterThan(100_000);
+    expect(JSON.parse(r.stdout).bomFormat).toBe("CycloneDX");
+  }, 60_000);
 });

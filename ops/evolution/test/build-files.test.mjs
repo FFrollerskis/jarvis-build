@@ -227,6 +227,14 @@ describe("gjennom avhengighetsporten", () => {
     expect(r.json.ok).toBe(false);
   });
 
+  it("en stor rapport skrives helt til et rør (exit-kallet avkorter den ikke)", () => {
+    const many = Array.from({ length: 1500 }, (_v, i) => `RUN npm install pakke-${i}`).join("\n");
+    const r = scenario({ "infra/local/api.Dockerfile": `FROM node:22@sha256:${DIGEST("a")}\n${many}\n` });
+    expect(r.code).toBe(1);
+    expect(r.out.length).toBeGreaterThan(65_536);
+    expect(r.json.findings).toHaveLength(1500);
+  }, 60_000);
+
   it("kun et nytt pinnet bilde: exit 0 med klasse E2", () => {
     const r = scenario({ "infra/local/api.Dockerfile": `FROM node:22@sha256:${DIGEST("b")}\nRUN pnpm install --frozen-lockfile --prod\n` });
     expect(r.code).toBe(0);

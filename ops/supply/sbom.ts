@@ -427,8 +427,8 @@ function parseArgs(argv: readonly string[]): Options {
   return opts;
 }
 
-const report = (findings: readonly SbomFinding[]): void => {
-  for (const f of findings) console.log(printable(`FUNN ${f.code}: ${f.detail}`));
+const report = (findings: readonly SbomFinding[], write: (line: string) => void = console.log): void => {
+  for (const f of findings) write(printable(`FUNN ${f.code}: ${f.detail}`));
 };
 
 export function run(argv: readonly string[]): number {
@@ -446,7 +446,8 @@ export function run(argv: readonly string[]): number {
         writeFileSync(out, rendered);
         console.log(printable(`${summary} skrevet til ${out}`));
       }
-      report(findings);
+      // Med `--out -` er stdout selve dokumentet: funn går til stderr.
+      report(findings, opts.out === "-" ? console.error : console.log);
       return findings.length > 0 ? 1 : 0;
     }
     if (opts.command === "check") {
@@ -483,4 +484,5 @@ export function run(argv: readonly string[]): number {
   }
 }
 
-if (isDirectRun(process.argv[1], fileURLToPath(import.meta.url))) process.exit(run(process.argv.slice(2)));
+// `exitCode`, ikke `process.exit()`: stdout til et rør skrives asynkront, og en umiddelbar avslutning avkorter store dokumenter.
+if (isDirectRun(process.argv[1], fileURLToPath(import.meta.url))) process.exitCode = run(process.argv.slice(2));

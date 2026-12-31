@@ -440,4 +440,5 @@ export function isDirectRun(entry: string | undefined = process.argv[1], self: s
   return real(entry) === real(self);
 }
 
-if (isDirectRun()) process.exit(run(process.argv.slice(2)));
+// `exitCode`, ikke `process.exit()`: stdout til et rør skrives asynkront, og en umiddelbar avslutning avkorter store rapporter (funn går tapt for leseren).
+if (isDirectRun()) process.exitCode = run(process.argv.slice(2));
