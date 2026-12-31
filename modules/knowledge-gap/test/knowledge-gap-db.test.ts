@@ -2,7 +2,7 @@ import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { lockErasureFenceForErasure } from "@jarvis/core";
 import {
-  dismissGap, listGaps, markGapRouted, parseGapListFilter, runKnowledgeGapDetection, sweepKnowledgeGaps, GAP_SPACES,
+  detectGaps, dismissGap, insertGap, listGaps, markGapRouted, parseGapListFilter, runKnowledgeGapDetection, sweepKnowledgeGaps, withGapTransaction, GAP_SPACES,
   type ExpertRouterPort, type ExpertRouteRequest, type DetectionReport, type GapRecord, type SignalLimits
 } from "../src/index.ts";
 import {
@@ -405,6 +405,18 @@ describe("WP-JX7a: isolasjon og databasens vern", () => {
       );
     await expect(clone("dismissed", `gap_${"1".repeat(32)}`, "1".repeat(64))).rejects.toThrow(/knowledge_gap_new_row_must_be_open/);
     await expect(clone("open", `gap_${"2".repeat(32)}`, "2".repeat(64))).rejects.toThrow(/knowledge_gap_requests_active_dedupe/);
+  });
+
+  it("lageret nekter en kandidat med noe som ligner en hemmelighet, også om detektoren skulle sluppet den igjennom (siste linje)", async () => {
+    const org = await freshOrg(db.admin);
+    const eventId = await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:scan" });
+    const [candidate] = detectGaps(
+      [{ kind: "knowledge_needed", signal_id: eventId, space: "personal", person_id: org.person, task_id: "task-scan", session_id: null, at_ms: NOW, trust_level: "trusted", question_ref: "kq:scan", trigger: "capture_gap", impact: "low", urgency: "routine" }],
+      { now_ms: NOW, run_session_id: "kgsweep_scan", default_person_id: org.person, spaceSensitivity: () => "PRIVATE" }
+    ).candidates;
+    const leaked = "ghp_" + "Z".repeat(36);
+    await expect(withGapTransaction(db.app, org.tenant, (c) => insertGap(c, org.tenant, { ...candidate!, question: `Syntetisk ${leaked}` }, { now_ms: NOW }))).rejects.toThrow(/knowledge_gap_secret_rejected/);
+    expect(await rows(db.admin, org.tenant)).toEqual([]);
   });
 
   it("runtime-rollen har ingen andre rettigheter enn det den trenger", async () => {
