@@ -60,6 +60,11 @@ export interface VerificationContext {
   captures?: readonly QuarantinedText[];
   /** Krev et håndtak for HVER kilde (publiseringsveien). */
   require_captures?: boolean;
+  /**
+   * `publication` (standard): alle reglene. `storage` (registrering): kun det som gjelder VARIG LAGRING - rettigheter for lagring, lisensreglene, oppgitte rådata og injeksjon. Støtte, datoer og konklusjoner er
+   * publiseringens krav (en registrert versjon er bare en kandidat).
+   */
+  stage?: "publication" | "storage";
 }
 
 export interface VerificationFinding {
@@ -221,75 +226,22 @@ function injectionFindings(pack: ExpertPack, now: Date): VerificationFinding[] {
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------ verifikasjonen
 
-export function verifyExpertPack(pack: ExpertPack, ctx: VerificationContext): VerificationReport {
-  const nowMs = assertValidNow(ctx.now);
-  const today = ctx.now.toISOString().slice(0, 10);
-  const findings: VerificationFinding[] = [];
-  const add = (rule: VerificationRule, item_kind: ItemKind | "pack", item_id: string, path: string, detail: string = rule): void => {
-    findings.push({ rule, item_kind, item_id, path, detail });
-  };
-  const unusable = new Set<string>();
+interface Element {
+  kind: ItemKind;
+  id: string;
+  path: string;
+  claimRefs: string[];
+  texts: string[];
+  jurisdictions: readonly string[] | null;
+  as_of: string | null;
+}
+
+type AddFinding = (rule: VerificationRule, item_kind: ItemKind | "pack", item_id: string, path: string, detail?: string) => void;
+
+/** Publiseringens krav til claims og elementer: datoer, avledninger, uavhengig støtte, omstridte punkter, konflikter og ustøttede konklusjoner. */
+function conclusionFindings(pack: ExpertPack, ctx: VerificationContext, base: { nowMs: number; today: string; unusable: ReadonlySet<string> }, add: AddFinding): void {
+  const { nowMs, today, unusable } = base;
   const sourceById = new Map(pack.sources.map((s) => [s.source_id, s]));
-  const emptyChecksum = sha256Hex("");
-
-  pack.sources.forEach((source, i) => {
-    const flag = (rule: VerificationRule, detail: string = rule): void => {
-      unusable.add(source.source_id);
-      add(rule, "source", source.source_id, `sources.${i}`, detail);
-    };
-    const published = source.published_at === null ? null : isoToMs(source.published_at);
-    const retrieved = isoToMs(source.retrieved_at);
-    if (source.published_at === null && !INTERNAL_KINDS.has(source.kind)) flag("source_date_missing");
-    if (source.published_at !== null && (published === null || published > nowMs)) flag("source_date_in_future");
-    if (retrieved === null || retrieved > nowMs) flag("source_retrieved_in_future");
-    else if (nowMs - retrieved > pack.expert.freshness_window_days * DAY_MS) flag("source_stale");
-    if (published !== null && retrieved !== null && published > retrieved) flag("source_published_after_retrieved");
-    if (source.quarantine_ref === null) flag("source_not_captured");
-    if (!primacyConsistent(source)) flag("source_primacy_inconsistent");
-    if (!verifiableLocator(source)) flag("source_locator_unverifiable");
-    if (source.checksum_sha256 === emptyChecksum) flag("source_checksum_empty");
-
-    const share = evaluateSourceRights(source.rights, { purpose: "share", now: ctx.now, target_scope: pack.expert.scope.kind });
-    if (!share.allowed) flag("source_rights_unusable", share.reasons[0] ?? "source_rights_unusable");
-    const retention = evaluateSourceRights(source.rights, { purpose: "raw_retention", now: ctx.now, retrieved_at: source.retrieved_at });
-    if (!retention.allowed) flag("source_retention_not_permitted", retention.reasons[0] ?? "source_retention_not_permitted");
-    if (source.kind === "licensed_database" && source.rights.license_id === null) flag("license_missing");
-    if (source.kind === "licensed_database" && source.evidence_class === "public_shareable") flag("license_class_mismatch");
-    if (source.rights.license_id !== null && source.rights.license_expires_at === null && source.rights.review_due_at === null) flag("license_review_missing");
-  });
-
-  // Rådata: hvert oppgitt håndtak må være ekte og høre til en kilde; publiseringsveien krever ett per kilde.
-  const captured = new Map<string, QuarantinedText>();
-  for (const handle of ctx.captures ?? []) {
-    const id = String(handle.source_id);
-    const scan = scanQuarantined(handle, ctx.now);
-    const flag = (rule: VerificationRule): void => {
-      unusable.add(id);
-      add(rule, "source", sourceById.has(id) ? id : "unknown", "captures");
-    };
-    if (scan.findings.length === 1 && scan.findings[0] === "scan_error") flag("capture_unknown_handle");
-    else if (!sourceById.has(id)) flag("capture_unknown_source");
-    else if (captured.has(id)) flag("capture_duplicate");
-    else {
-      captured.set(id, handle);
-      if (scan.findings.some(rawBlocks)) flag("capture_injection");
-    }
-  }
-  pack.sources.forEach((source, i) => {
-    const handle = captured.get(source.source_id);
-    if (handle === undefined) {
-      if (ctx.require_captures === true) {
-        unusable.add(source.source_id);
-        add("capture_missing", "source", source.source_id, `sources.${i}`);
-      }
-      return;
-    }
-    if (handle.checksum_sha256 !== source.checksum_sha256) {
-      unusable.add(source.source_id);
-      add("capture_checksum_mismatch", "source", source.source_id, `sources.${i}`);
-    }
-  });
-
   const claimById = new Map(pack.claims.map((c) => [c.claim_id, c]));
   const claimFigures = new Map(pack.claims.map((c) => [c.claim_id, figuresOf(c.statement)]));
   const figuresIn = (claimIds: readonly string[]): Set<string> => new Set(claimIds.flatMap((id) => claimFigures.get(id) ?? []));
@@ -364,15 +316,6 @@ export function verifyExpertPack(pack: ExpertPack, ctx: VerificationContext): Ve
   }
 
   // Elementer: må hvile på claims, og kan ikke påstå mer enn claims-ene (nye tall, bredere jurisdiksjon, nyere dato).
-  interface Element {
-    kind: ItemKind;
-    id: string;
-    path: string;
-    claimRefs: string[];
-    texts: string[];
-    jurisdictions: readonly string[] | null;
-    as_of: string | null;
-  }
   const elements: Element[] = [
     ...pack.procedures.map((p, i): Element => ({
       kind: "procedure", id: p.procedure_id, path: `procedures.${i}`, claimRefs: [...p.claim_refs, ...p.steps.flatMap((s) => s.claim_refs)],
@@ -406,6 +349,83 @@ export function verifyExpertPack(pack: ExpertPack, ctx: VerificationContext): Ve
     const newest = cited.map((c) => c.as_of).reduce((a, b) => (a > b ? a : b), "");
     if (element.as_of !== null && element.as_of > newest) flag("conclusion_newer_than_evidence");
   }
+}
+
+export function verifyExpertPack(pack: ExpertPack, ctx: VerificationContext): VerificationReport {
+  const nowMs = assertValidNow(ctx.now);
+  const publication = ctx.stage !== "storage";
+  const findings: VerificationFinding[] = [];
+  const add = (rule: VerificationRule, item_kind: ItemKind | "pack", item_id: string, path: string, detail: string = rule): void => {
+    findings.push({ rule, item_kind, item_id, path, detail });
+  };
+  const unusable = new Set<string>();
+  const sourceById = new Map(pack.sources.map((s) => [s.source_id, s]));
+  const emptyChecksum = sha256Hex("");
+
+  pack.sources.forEach((source, i) => {
+    const flag = (rule: VerificationRule, detail: string = rule): void => {
+      unusable.add(source.source_id);
+      add(rule, "source", source.source_id, `sources.${i}`, detail);
+    };
+    const published = source.published_at === null ? null : isoToMs(source.published_at);
+    const retrieved = isoToMs(source.retrieved_at);
+    if (publication) {
+      if (source.published_at === null && !INTERNAL_KINDS.has(source.kind)) flag("source_date_missing");
+      if (source.published_at !== null && (published === null || published > nowMs)) flag("source_date_in_future");
+      if (retrieved === null || retrieved > nowMs) flag("source_retrieved_in_future");
+      else if (nowMs - retrieved > pack.expert.freshness_window_days * DAY_MS) flag("source_stale");
+      if (published !== null && retrieved !== null && published > retrieved) flag("source_published_after_retrieved");
+      if (source.quarantine_ref === null) flag("source_not_captured");
+      if (!primacyConsistent(source)) flag("source_primacy_inconsistent");
+      if (!verifiableLocator(source)) flag("source_locator_unverifiable");
+      if (source.checksum_sha256 === emptyChecksum) flag("source_checksum_empty");
+      const retention = evaluateSourceRights(source.rights, { purpose: "raw_retention", now: ctx.now, retrieved_at: source.retrieved_at });
+      if (!retention.allowed) flag("source_retention_not_permitted", retention.reasons[0] ?? "source_retention_not_permitted");
+    }
+
+    // Lagring krever avledningsrett og kjent videredeling; publisering krever i tillegg at videredelingen dekker pakkens scope.
+    const use = publication
+      ? evaluateSourceRights(source.rights, { purpose: "share", now: ctx.now, target_scope: pack.expert.scope.kind })
+      : evaluateSourceRights(source.rights, { purpose: "durable_storage", now: ctx.now });
+    if (!use.allowed) flag("source_rights_unusable", use.reasons[0] ?? "source_rights_unusable");
+    if (source.kind === "licensed_database" && source.rights.license_id === null) flag("license_missing");
+    if (source.kind === "licensed_database" && source.evidence_class === "public_shareable") flag("license_class_mismatch");
+    if (source.rights.license_id !== null && source.rights.license_expires_at === null && source.rights.review_due_at === null) flag("license_review_missing");
+  });
+
+  // Rådata: hvert oppgitt håndtak må være ekte og høre til en kilde; publiseringsveien krever ett per kilde.
+  const captured = new Map<string, QuarantinedText>();
+  for (const handle of ctx.captures ?? []) {
+    const id = String(handle.source_id);
+    const scan = scanQuarantined(handle, ctx.now);
+    const flag = (rule: VerificationRule): void => {
+      unusable.add(id);
+      add(rule, "source", sourceById.has(id) ? id : "unknown", "captures");
+    };
+    if (scan.findings.length === 1 && scan.findings[0] === "scan_error") flag("capture_unknown_handle");
+    else if (!sourceById.has(id)) flag("capture_unknown_source");
+    else if (captured.has(id)) flag("capture_duplicate");
+    else {
+      captured.set(id, handle);
+      if (scan.findings.some(rawBlocks)) flag("capture_injection");
+    }
+  }
+  pack.sources.forEach((source, i) => {
+    const handle = captured.get(source.source_id);
+    if (handle === undefined) {
+      if (ctx.require_captures === true) {
+        unusable.add(source.source_id);
+        add("capture_missing", "source", source.source_id, `sources.${i}`);
+      }
+      return;
+    }
+    if (handle.checksum_sha256 !== source.checksum_sha256) {
+      unusable.add(source.source_id);
+      add("capture_checksum_mismatch", "source", source.source_id, `sources.${i}`);
+    }
+  });
+
+  if (publication) conclusionFindings(pack, ctx, { nowMs, today: ctx.now.toISOString().slice(0, 10), unusable }, add);
 
   findings.push(...injectionFindings(pack, ctx.now));
 
@@ -415,7 +435,7 @@ export function verifyExpertPack(pack: ExpertPack, ctx: VerificationContext): Ve
     counts: {
       sources: pack.sources.length,
       claims: pack.claims.length,
-      elements: elements.length + pack.known_unknowns.length,
+      elements: pack.procedures.length + pack.decision_trees.length + pack.examples.length + pack.checklists.length + pack.known_unknowns.length,
       findings: findings.length
     }
   };
