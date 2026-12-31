@@ -164,8 +164,20 @@ describe("C2: møtedato", () => {
     expect(startedAt("November 16, 2026")?.slice(0, 4)).toBe("2026");
   });
 
+  it("ukedag foran, klokkeslett med punktum eller komma, mellomrom og stor forbokstav", () => {
+    expect(startedAt("tirsdag 2. februar 2027")).toBe("2027-02-02T12:00:00.000Z");
+    expect(startedAt("fre. 5. mars 2027")).toBe("2027-03-05T12:00:00.000Z");
+    expect(startedAt("onsdag den 06.01.2027")).toBe("2027-01-06T12:00:00.000Z");
+    expect(startedAt("16.11.2026, kl. 09.00")).toBe("2026-11-16T12:00:00.000Z");
+    expect(startedAt("16. 11. 2026")).toBe("2026-11-16T12:00:00.000Z");
+    expect(startedAt("16. Desember 2026")).toBe("2026-12-16T12:00:00.000Z");
+  });
+
   it("tvetydige eller ugyldige datoer gir ingen møtedato (aldri gjettet)", () => {
-    for (const date of ["05/01/2027", "31.02.2027", "31. februar 2027", "16.11", "foo 2026", "møte 2026", "i morgen"]) expect(startedAt(date), date).toBeNull();
+    for (const date of [
+      "05/01/2027", "31.02.2027", "31. februar 2027", "16.11", "foo 2026", "møte 2026", "julemøte 2026", "i morgen", "Nov 16", "møte 2026-11-16", "16.11.2026 rom 4",
+      "5.-6. april 2027", "Uke 15, april 2027", "05.01.2027 (uke 1, november)", "April 2027"
+    ]) expect(startedAt(date), date).toBeNull();
   });
 });
 

@@ -112,10 +112,17 @@ describe("A: uttrekk av forpliktelser (rene funksjoner, ingen modell)", () => {
 
   it("grensene og vendingene: neste år høyst 150 dager frem, samme år høyst 270, retningsordet rett foran, og ingen vendinger bakover", () => {
     const december = "2026-12-15T09:00:00.000Z";
-    for (const text of ["inntil 10. januar", "til og med 10. januar", "innen fredag 8. januar", "søknadsfristen 10. januar", "deadline 10. januar", "frist:10. januar", "Seneste 10. januar"]) {
+    for (const text of [
+      "inntil 10. januar", "til og med 10. januar", "innen fredag 8. januar", "innen mandag 11. januar", "søknadsfristen 10. januar", "deadline 10. januar", "deadline er 10. januar",
+      "fristen blir 10. januar", "frist - 10. januar", "frist:10. januar", "Seneste 10. januar", "leieforhold til 10. januar", "tar stilling til budsjettet og leverer innen 10. januar"
+    ]) {
       expect(explicitDueDate(`Vi skal levere ${text}`, december)?.slice(0, 8), text).toBe("2027-01-");
     }
-    for (const text of ["hittil 1. mars", "til kunden 1. mars", "fra 1. mars", "siden 1. mars", "etter 1. mars", "tilbake til 1. mars", "i forhold til 1. mars", "fra rett før 1. mars"]) {
+    for (const text of [
+      "hittil 1. mars", "til kunden 1. mars", "fra 1. mars", "siden 1. mars", "etter 1. mars", "tilbake til 1. mars", "tilbake til den 1. mars", "tilbake til fredag 1. mars",
+      "tilbake til og med 1. mars", "i forhold til 1. mars", "knyttet til 1. mars", "stilling til 1. mars", "i henhold til 1. mars", "legge til 1. mars", "fra rett før 1. mars",
+      "siden rett før 1. mars", "fra like før 1. mars"
+    ]) {
       expect(explicitDueDate(`Vi skal se ${text}`, december), text).toBeNull();
     }
     expect(explicitDueDate("innen 14. mai", december)).toBe("2027-05-14T12:00:00.000Z");

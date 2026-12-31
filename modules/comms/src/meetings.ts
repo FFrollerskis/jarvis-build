@@ -60,9 +60,9 @@ function isoDate(year: number, month: number, day: number): string | null {
 }
 
 /** Ordet rett foran en dato som viser fremover i tid: «innen», «før», «senest», «til (og med)», «frist», «deadline» (eventuelt med ukedag og «den» foran datoen). */
-const DEADLINE_CUE = /(?<![\p{L}])(?:innen|inntil|før|seneste?|til(?:\s+og\s+med)?|\p{L}*frist(?:en)?(?:\s+er)?|deadline)(?:\s*:\s*|\s+)(?:(?:mandag|tirsdag|onsdag|torsdag|fredag|lørdag|søndag)\s+)?(?:den\s+)?$/iu;
+const DEADLINE_CUE = /(?<![\p{L}])(?:innen|inntil|før|seneste?|til(?:\s+og\s+med)?|\p{L}*frist(?:en)?(?:\s+(?:er|blir))?|deadline(?:\s+(?:er|blir))?)(?:\s*[:–-]\s*|\s+)(?:(?:mandag|tirsdag|onsdag|torsdag|fredag|lørdag|søndag)\s+)?(?:den\s+)?$/iu;
 /** Vendinger med «til» eller «før» som viser bakover («tilbake til», «i forhold til», «fra rett før»). */
-const BACKWARD_CUE = /(?<![\p{L}])(?:(?:tilbake|forhold|knyttet|stilling|henhold|legge)\s+til|(?:fra|siden)\s+(?:(?:rett|like)\s+)?før)\s+(?:den\s+)?$/iu;
+const BACKWARD_CUE = /(?<![\p{L}])(?:(?:tilbake|forhold|knyttet|stilling|henhold|legge)\s+til(?:\s+og\s+med)?|(?:fra|siden)\s+(?:(?:rett|like)\s+)?før)\s+(?:(?:mandag|tirsdag|onsdag|torsdag|fredag|lørdag|søndag)\s+)?(?:den\s+)?$/iu;
 /** Lengste hopp inn i neste år (ca. fem måneder, altså årsskiftet) og lengste frist i samme år (ca. ni måneder): lenger frem er trolig en henvisning bakover. */
 const MAX_ROLLOVER_DAYS = 150;
 const MAX_SAME_YEAR_DAYS = 270;
