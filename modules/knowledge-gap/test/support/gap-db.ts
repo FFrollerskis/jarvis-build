@@ -88,6 +88,8 @@ export interface EventSeed {
   urgency?: string;
   payload?: Record<string, unknown>;
   recordedAt?: number;
+  /** Tidsstempel som tekst med mikrosekunder (overstyrer `recordedAt`): en JS-`Date` har kun millisekunder. */
+  recordedText?: string;
   sessionId?: string | null;
   taskId?: string | null;
   key?: string;
@@ -111,7 +113,7 @@ export async function insertKnowledgeNeeded(admin: pg.Pool, seed: EventSeed): Pr
      VALUES ($1, $2, $3, $4, $5, $6, 'test.producer', $7, $8, $9::jsonb, $10, $10, 2, $11, $12, $10, '1.0.0', $13, 'test.producer', $14, $15)`,
     [
       eventId, seed.key ?? `test-${eventId}`, seed.tenant, seed.person === undefined ? null : seed.person, seed.sessionId === undefined ? "session-producer" : seed.sessionId,
-      seed.taskId === undefined ? null : seed.taskId, seed.type ?? "KnowledgeNeeded", seed.trust ?? "internal", JSON.stringify(payload), at(recordedAt),
+      seed.taskId === undefined ? null : seed.taskId, seed.type ?? "KnowledgeNeeded", seed.trust ?? "internal", JSON.stringify(payload), seed.recordedText ?? at(recordedAt),
       randomBytes(16).toString("hex"), randomBytes(8).toString("hex"), `service:test-producer`, createHash("sha256").update(JSON.stringify(payload)).digest("hex"), seed.space === undefined ? "personal" : seed.space
     ]
   );

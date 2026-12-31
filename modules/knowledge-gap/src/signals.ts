@@ -20,17 +20,20 @@ export interface SignalPorts {
 }
 
 /**
- * Øvre grense for antall rader per kilde per runde. Hendelsene leses ELDSTE først (ingen kan skyve et ventende signal bak seg), og kun betrodde hendelser i tillatte rom teller mot grensen. Treffer en kilde
- * grensen, meldes det i rapporten (`truncated`): aldri en stille avkorting.
+ * Øvre grense for antall rader per kilde per runde. Hendelsene leses i sider (`events` per side, eldste først, fortsetter etter forrige side til en side ikke er full): en hendelse som aldri gir en egen rad (duplikat, avvist eller ugyldig)
+ * kan dermed aldri skyve et nyere signal ut. Feilene og kildene leses i ett stykke. Treffer en kilde grensen, meldes det i rapporten (`truncated`): aldri en stille avkorting.
  */
 export interface SignalLimits {
   readonly events: number;
+  /** Høyst så mange sider med hendelser (standard 1000). */
+  readonly event_pages?: number;
   readonly tool_failures: number;
   readonly task_failures: number;
   readonly sources: number;
 }
 
 export const DEFAULT_SIGNAL_LIMITS: SignalLimits = Object.freeze({ events: 10_000, tool_failures: 10_000, task_failures: 10_000, sources: 10_000 });
+const DEFAULT_EVENT_PAGES = 1_000;
 
 export interface GatheredSignals {
   readonly facts: GapFact[];
@@ -85,61 +88,74 @@ interface EventRow {
   memory_space_id: string | null;
   occurred_at: Date;
   recorded_at: Date;
+  /** Fullpresisjons tekst (mikrosekunder): sidemarkøren må aldri rundes, ellers leses samme rad om igjen. */
+  recorded_key: string;
 }
 
-async function knowledgeNeededFacts(client: GapClient, tenantId: string, window: { since: Date; until: Date }, limit: number): Promise<GatheredSignals> {
-  // Tillit og rom filtreres allerede her (detektoren avviser dem også): ubetrodd støy kan aldri fylle grensen og skyve et betrodd signal ut.
-  const { rows } = await client.query<EventRow>(
-    `SELECT e.event_id, e.idempotency_key, e.person_id, e.session_id, e.task_id, e.source, e.trust_level, e.payload, e.payload_ref, e.payload_schema_version, e.actor_ref, e.memory_space_id, e.occurred_at, e.recorded_at
-       FROM events e
-      WHERE e.tenant_id = $1 AND e.type = $2 AND e.envelope_version = 2 AND e.recorded_at >= $3 AND e.recorded_at <= $4
-        AND e.trust_level IN ('trusted', 'internal') AND e.memory_space_id = ANY ($6::text[])
-        AND NOT EXISTS (SELECT 1 FROM knowledge_gap_requests g
-                         WHERE g.tenant_id = e.tenant_id AND g.source_digest = encode(sha256(convert_to('knowledge_needed_event' || chr(10) || e.event_id::text, 'UTF8')), 'hex'))
-      ORDER BY e.recorded_at, e.event_id
-      LIMIT $5`,
-    [tenantId, KNOWLEDGE_NEEDED_EVENT_TYPE, window.since, window.until, limit, [...GAP_SPACES]]
-  );
+/** `undefined` = hendelsen lar seg ikke lese som `KnowledgeNeeded` (ugyldig konvolutt eller innhold). */
+function eventFact(row: EventRow, tenantId: string): GapFact | undefined {
+  const parsed = parseCiEventFromEnvelope({
+    event_id: row.event_id,
+    event_type: KNOWLEDGE_NEEDED_EVENT_TYPE,
+    payload_schema_version: row.payload_schema_version ?? "",
+    tenant_id: tenantId,
+    ...(row.memory_space_id === null ? {} : { memory_space_id: row.memory_space_id }),
+    ...(row.actor_ref === null ? {} : { actor_ref: row.actor_ref }),
+    ...(row.task_id === null ? {} : { task_id: row.task_id }),
+    ...(row.session_id === null ? {} : { session_id: row.session_id }),
+    ...(row.source === null ? {} : { source_system: row.source }),
+    ...(row.trust_level === null ? {} : { trust_level: row.trust_level }),
+    occurred_at: row.occurred_at.toISOString(),
+    dedupe_key: row.idempotency_key,
+    payload: row.payload,
+    ...(row.payload_ref === null ? {} : { payload_ref: row.payload_ref })
+  });
+  if (!parsed.ok || parsed.type !== KNOWLEDGE_NEEDED_EVENT_TYPE) return undefined;
+  const event = parsed.view as unknown as KnowledgeNeededEvent;
+  return {
+    kind: "knowledge_needed",
+    signal_id: row.event_id,
+    trust_level: row.trust_level,
+    space: row.memory_space_id,
+    person_id: row.person_id,
+    task_id: row.task_id,
+    session_id: row.session_id,
+    at_ms: row.recorded_at.getTime(),
+    question_ref: event.question_ref,
+    trigger: event.trigger,
+    impact: event.impact,
+    urgency: event.urgency
+  };
+}
+
+async function knowledgeNeededFacts(client: GapClient, tenantId: string, window: { since: Date; until: Date }, pageSize: number, maxPages: number): Promise<GatheredSignals> {
   const facts: GapFact[] = [];
   let invalid = 0;
-  for (const row of rows) {
-    const parsed = parseCiEventFromEnvelope({
-      event_id: row.event_id,
-      event_type: KNOWLEDGE_NEEDED_EVENT_TYPE,
-      payload_schema_version: row.payload_schema_version ?? "",
-      tenant_id: tenantId,
-      ...(row.memory_space_id === null ? {} : { memory_space_id: row.memory_space_id }),
-      ...(row.actor_ref === null ? {} : { actor_ref: row.actor_ref }),
-      ...(row.task_id === null ? {} : { task_id: row.task_id }),
-      ...(row.session_id === null ? {} : { session_id: row.session_id }),
-      ...(row.source === null ? {} : { source_system: row.source }),
-      ...(row.trust_level === null ? {} : { trust_level: row.trust_level }),
-      occurred_at: row.occurred_at.toISOString(),
-      dedupe_key: row.idempotency_key,
-      payload: row.payload,
-      ...(row.payload_ref === null ? {} : { payload_ref: row.payload_ref })
-    });
-    if (!parsed.ok || parsed.type !== KNOWLEDGE_NEEDED_EVENT_TYPE) {
-      invalid += 1;
-      continue;
+  let after: { at: string; id: string } | null = null;
+  for (let page = 0; page < maxPages; page += 1) {
+    // Tillit og rom filtreres allerede her (detektoren avviser dem også): ubetrodd støy kan aldri fylle grensen og skyve et betrodd signal ut.
+    const result: { rows: EventRow[] } = await client.query<EventRow>(
+      `SELECT e.event_id, e.idempotency_key, e.person_id, e.session_id, e.task_id, e.source, e.trust_level, e.payload, e.payload_ref, e.payload_schema_version, e.actor_ref, e.memory_space_id, e.occurred_at, e.recorded_at, e.recorded_at::text AS recorded_key
+         FROM events e
+        WHERE e.tenant_id = $1 AND e.type = $2 AND e.envelope_version = 2 AND e.recorded_at >= $3 AND e.recorded_at <= $4
+          AND e.trust_level IN ('trusted', 'internal') AND e.memory_space_id = ANY ($6::text[])
+          AND ($7::timestamptz IS NULL OR (e.recorded_at, e.event_id::text) > ($7::timestamptz, $8::text))
+          AND NOT EXISTS (SELECT 1 FROM knowledge_gap_requests g
+                           WHERE g.tenant_id = e.tenant_id AND g.source_digest = encode(sha256(convert_to('knowledge_needed_event' || chr(10) || e.event_id::text, 'UTF8')), 'hex'))
+        ORDER BY e.recorded_at, e.event_id::text
+        LIMIT $5`,
+      [tenantId, KNOWLEDGE_NEEDED_EVENT_TYPE, window.since, window.until, pageSize, [...GAP_SPACES], after?.at ?? null, after?.id ?? null]
+    );
+    for (const row of result.rows) {
+      const fact = eventFact(row, tenantId);
+      if (fact === undefined) invalid += 1;
+      else facts.push(fact);
     }
-    const event = parsed.view as unknown as KnowledgeNeededEvent;
-    facts.push({
-      kind: "knowledge_needed",
-      signal_id: row.event_id,
-      trust_level: row.trust_level,
-      space: row.memory_space_id,
-      person_id: row.person_id,
-      task_id: row.task_id,
-      session_id: row.session_id,
-      at_ms: row.recorded_at.getTime(),
-      question_ref: event.question_ref,
-      trigger: event.trigger,
-      impact: event.impact,
-      urgency: event.urgency
-    });
+    const last = result.rows[result.rows.length - 1];
+    if (result.rows.length < pageSize || last === undefined) return { facts, invalid, truncated: 0 };
+    after = { at: last.recorded_key, id: String(last.event_id) };
   }
-  return { facts, invalid, truncated: rows.length >= limit ? 1 : 0 };
+  return { facts, invalid, truncated: 1 };
 }
 
 interface ToolRow {
@@ -329,7 +345,7 @@ export async function gatherSignals(
   const until = new Date(now + thresholds.clock_skew_ms);
   const since = (windowMs: number): { since: Date; until: Date } => ({ since: new Date(now - windowMs), until });
   const groups: GatheredSignals[] = [
-    await knowledgeNeededFacts(client, tenantId, since(thresholds.event_window_ms), limits.events),
+    await knowledgeNeededFacts(client, tenantId, since(thresholds.event_window_ms), limits.events, limits.event_pages ?? DEFAULT_EVENT_PAGES),
     await toolFailureFacts(client, tenantId, since(thresholds.tool_failure_window_ms), limits.tool_failures, opts.ports),
     await taskFailureFacts(client, tenantId, since(thresholds.task_failure_window_ms), limits.task_failures, opts.ports)
   ];

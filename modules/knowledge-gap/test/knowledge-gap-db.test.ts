@@ -210,16 +210,28 @@ describe("WP-JX7a: signaler -> gap", () => {
     expect(await rows(db.admin, org.tenant)).toEqual([]);
   });
 
-  it("allerede behandlede hendelser teller ikke mot grensen, så et nytt signal aldri skyves ut", async () => {
+  it("hendelser som aldri gir en egen rad (duplikater, ugyldige) kan ikke skyve et nyere signal ut, uansett hvor mange de er", async () => {
     const org = await freshOrg(db.admin);
-    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:limit-1", recordedAt: NOW - 3 * HOUR });
-    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:limit-2", recordedAt: NOW - 2 * HOUR });
-    expect((await detect(org)).inserted).toBe(2);
-    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:limit-3", recordedAt: NOW - HOUR });
-    const report = await detect(org, { now: NOW + MINUTE, limits: { events: 2, tool_failures: 10, task_failures: 10, sources: 10 } });
-    expect(report).toMatchObject({ facts: 1, inserted: 1, truncated: 0 });
-    const capped = await detect(org, { now: NOW + 2 * MINUTE, limits: { events: 0, tool_failures: 10, task_failures: 10, sources: 10 } });
-    expect(capped).toMatchObject({ inserted: 0, truncated: 1 });
+    const limits: SignalLimits = { events: 2, tool_failures: 10, task_failures: 10, sources: 10 };
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:dup", recordedAt: NOW - 6 * HOUR });
+    expect((await detect(org, { limits })).inserted).toBe(1);
+    for (let i = 1; i <= 4; i += 1) await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:dup", recordedAt: NOW - (6 - i) * HOUR + MINUTE });
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, payload: { trigger: "capture_gap" }, recordedAt: NOW - 90 * MINUTE });
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:new", recordedAt: NOW - HOUR });
+    expect(await detect(org, { now: NOW + MINUTE, limits })).toMatchObject({ facts: 5, invalid: 1, inserted: 1, truncated: 0 });
+    expect((await rows(db.admin, org.tenant)).map((r) => r["question_ref"]).sort()).toEqual(["kq:dup", "kq:new"]);
+  });
+
+  it("sidegrensen meldes som avkortet, og sidemarkøren tåler like og tettliggende tidspunkter (mikrosekunder)", async () => {
+    const org = await freshOrg(db.admin);
+    const second = new Date(NOW - HOUR).toISOString().slice(0, 19).replace("T", " ");
+    for (const [i, fraction] of [".000100", ".000100", ".000300", ".000700"].entries()) {
+      await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: `kq:page-${i}`, recordedText: `${second}${fraction}+00` });
+    }
+    const paged: SignalLimits = { events: 1, tool_failures: 10, task_failures: 10, sources: 10 };
+    expect(await detect(org, { limits: { ...paged, event_pages: 2 } })).toMatchObject({ facts: 2, inserted: 2, truncated: 1 });
+    expect(await detect(org, { now: NOW + MINUTE, limits: paged })).toMatchObject({ facts: 2, inserted: 2, truncated: 0 });
+    expect(await rows(db.admin, org.tenant)).toHaveLength(4);
   });
 
   it("en pågående sletting holder deteksjonen til den er ferdig (slettevernet tas først)", async () => {
