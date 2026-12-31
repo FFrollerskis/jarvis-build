@@ -8,7 +8,7 @@ import { CLOUD_SCREEN_COVERAGE, chatKnowledgeWithheldNote, chatWithheldNote, clo
 import { stripSystemNotes } from "../src/tool-turn-route.ts";
 import { parseExpertPack } from "../../../modules/expert-registry/src/expertise-adapter.ts";
 import { pageOfSection, viewOfPack } from "../../../modules/expert-registry/src/lookup-content.ts";
-import { NOW, draftPack } from "../../../modules/expert-registry/test/support/fixtures.ts";
+import { NOW, claim, draftPack } from "../../../modules/expert-registry/test/support/fixtures.ts";
 
 /** WP-EX1: skyskjermen for ekspertverktøyene. Formene her speiler registerets utdata (den ekte formen kontrolleres mot Postgres i `wpex1-expert-lookup-wiring.test.ts`). */
 type Bag = Record<string, unknown>;
@@ -144,6 +144,18 @@ describe("en gruppe (prosedyre, sjekkliste, tre) går aldri halvt til en skymode
     for (const units of [[head("g-1"), unit({ type: "step", ref: "m-1" })], [head("g-1"), "tekst"], [head("g-1"), member("m-1", "g-1", { part_of: 7 })]]) {
       expect(screen(read({ section: "procedures", units })).result.output, JSON.stringify(units)).toEqual(wholeOutput);
     }
+  });
+
+  it("registerets egne enheter med blandet proveniens (offentlig OG lisensiert bevis) går ikke til skyen", () => {
+    const draft = draftPack({ licensed: true });
+    (draft["claims"] as Bag[]).push(claim("c-mix", { kind: "summary", statement: "A summary over both bases.", evidence_refs: [], derived_from: ["c-001", "c-lic"], evidence_scope: "company" }));
+    const parsed = parseExpertPack(draft);
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed.violations));
+    const view = viewOfPack(parsed.pack, { now: NOW, company_ref: "company:tenant-a", user_ref: "user:person-a", protected_channel: true });
+    if (!view.ok) throw new Error(view.reason);
+    const page = pageOfSection(view.view, { section: "claims", offset: 0, limit: 20 }, NOW);
+    expect(page.units.map((u) => u.ref)).toEqual(["c-001", "c-002", "c-003", "c-lic", "c-mix"]);
+    expect(refsOf(screen(read({ units: page.units, total_units: page.total_units })))).toEqual(["c-001", "c-002", "c-003"]);
   });
 
   it("registerets egne sider: et utrygt steg holder hele prosedyren tilbake, også på side 2 der steget ikke selv står", () => {
