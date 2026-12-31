@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DataSensitivity } from "@jarvis/contracts";
 import { DEFAULT_THRESHOLDS, detectGaps, eventSourceDigest, knowledgeSourceSubjectDigest, scopeOfSpace, type DetectorContext, type GapFact } from "../src/detector.ts";
+import { signalErasedSince } from "../src/erasure-cutoffs.ts";
 import { GapCandidateSchema, type GapSpace } from "../src/types.ts";
 
 /**
@@ -286,6 +287,15 @@ describe("WP-JX7a detektor: determinisme", () => {
       expect(GapCandidateSchema.safeParse(candidate).success).toBe(true);
       expect(candidate.task_id ?? candidate.session_id).not.toBeNull();
     }
+  });
+
+  it("et signal som skjedde før eller nøyaktig da en sletting ble fullført, undertrykkes (i tvil utelates det)", () => {
+    const cutoffs = { tenantMs: undefined, persons: { p: 1_000 }, spaces: { home: 2_000 } };
+    expect(signalErasedSince(cutoffs, 1_000, "p", "personal")).toBe(true);
+    expect(signalErasedSince(cutoffs, 1_001, "p", "personal")).toBe(false);
+    expect(signalErasedSince(cutoffs, 2_000, "annen", "home")).toBe(true);
+    expect(signalErasedSince(cutoffs, 2_000, "annen", "personal")).toBe(false);
+    expect(signalErasedSince({ tenantMs: 3_000, persons: {}, spaces: {} }, 3_000, "annen", null)).toBe(true);
   });
 
   it("en ugyldig tidsverdi eller signal-id droppes", () => {

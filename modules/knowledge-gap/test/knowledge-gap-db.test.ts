@@ -1,8 +1,9 @@
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { lockErasureFenceForErasure } from "@jarvis/core";
 import {
   dismissGap, listGaps, markGapRouted, parseGapListFilter, runKnowledgeGapDetection, sweepKnowledgeGaps, GAP_SPACES,
-  type ExpertRouterPort, type ExpertRouteRequest, type DetectionReport, type GapRecord
+  type ExpertRouterPort, type ExpertRouteRequest, type DetectionReport, type GapRecord, type SignalLimits
 } from "../src/index.ts";
 import {
   completedErasure, DAY, freshOrg, HOUR, insertKnowledgeNeeded, insertSyncState, insertTask, insertToolExecution, MINUTE, NOW, rows, startGapDb, TASK_CANARY, testPorts, type GapDb, type Org
@@ -21,10 +22,10 @@ afterAll(async () => {
   await db?.stop();
 }, 120_000);
 
-const detect = (org: Org, options: { now?: number; router?: ExpertRouterPort; log?: (line: string) => void } = {}): Promise<DetectionReport> =>
+const detect = (org: Org, options: { now?: number; router?: ExpertRouterPort; limits?: SignalLimits; log?: (line: string) => void } = {}): Promise<DetectionReport> =>
   runKnowledgeGapDetection({
     pool: db.app, tenantId: org.tenant, ownerPersonId: org.person, now: () => options.now ?? NOW, ports: testPorts(),
-    ...(options.router ? { router: options.router } : {}), log: options.log ?? (() => undefined)
+    ...(options.router ? { router: options.router } : {}), ...(options.limits ? { limits: options.limits } : {}), log: options.log ?? (() => undefined)
   });
 
 const listAll = (org: Org): Promise<GapRecord[]> => listGaps(db.app, org.tenant, { limit: 200 });
@@ -141,6 +142,50 @@ describe("WP-JX7a: signaler -> gap", () => {
     expect(report.skipped.restricted_sensitivity).toBeGreaterThan(0);
     expect(report.skipped.unknown_tool).toBeGreaterThan(0);
     expect(report.skipped.unknown_space).toBeGreaterThan(0);
+  });
+
+  it("kun feil teller: lykkede, reserverte og uverifiserte utførelser og ikke-feilede jobber gir aldri et hull", async () => {
+    const org = await freshOrg(db.admin);
+    for (const status of ["succeeded", "reserved", "unverified"]) {
+      const taskId = await insertTask(db.admin, { tenant: org.tenant, person: org.person, spaces: ["home"], status: "completed" });
+      for (let i = 0; i < 3; i += 1) await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId, status });
+    }
+    for (const status of ["created", "running", "paused", "cancelled"]) {
+      for (let i = 0; i < 3; i += 1) await insertTask(db.admin, { tenant: org.tenant, person: org.person, status });
+    }
+    expect(await detect(org)).toMatchObject({ facts: 0, inserted: 0 });
+    expect(await rows(db.admin, org.tenant)).toEqual([]);
+  });
+
+  it("allerede behandlede hendelser teller ikke mot grensen, så et nytt signal aldri skyves ut", async () => {
+    const org = await freshOrg(db.admin);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:limit-1", recordedAt: NOW - 3 * HOUR });
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:limit-2", recordedAt: NOW - 2 * HOUR });
+    expect((await detect(org)).inserted).toBe(2);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:limit-3", recordedAt: NOW - HOUR });
+    const report = await detect(org, { now: NOW + MINUTE, limits: { events: 2, tool_failures: 10, task_failures: 10, sources: 10 } });
+    expect(report).toMatchObject({ facts: 1, inserted: 1, truncated: 0 });
+    const capped = await detect(org, { now: NOW + 2 * MINUTE, limits: { events: 0, tool_failures: 10, task_failures: 10, sources: 10 } });
+    expect(capped).toMatchObject({ inserted: 0, truncated: 1 });
+  });
+
+  it("en pågående sletting holder deteksjonen til den er ferdig (slettevernet tas først)", async () => {
+    const org = await freshOrg(db.admin);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:fence" });
+    const erasure = await db.admin.connect();
+    let finished = false;
+    let pending: Promise<DetectionReport> | undefined;
+    try {
+      await erasure.query("BEGIN");
+      await lockErasureFenceForErasure(erasure, org.tenant);
+      pending = detect(org).finally(() => { finished = true; });
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      expect(finished, "deteksjonen må vente på slettingen").toBe(false);
+      await erasure.query("COMMIT");
+    } finally {
+      erasure.release();
+    }
+    expect(await pending).toMatchObject({ inserted: 1 });
   });
 
   it("en ugyldig hendelse telles og lagres aldri, og den stanser ikke de gyldige", async () => {
