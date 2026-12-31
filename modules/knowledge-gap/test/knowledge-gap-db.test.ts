@@ -1,0 +1,375 @@
+import type pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  dismissGap, listGaps, markGapRouted, parseGapListFilter, runKnowledgeGapDetection, sweepKnowledgeGaps, GAP_SPACES,
+  type ExpertRouterPort, type ExpertRouteRequest, type DetectionReport, type GapRecord
+} from "../src/index.ts";
+import {
+  completedErasure, DAY, freshOrg, HOUR, insertKnowledgeNeeded, insertSyncState, insertTask, insertToolExecution, MINUTE, NOW, rows, startGapDb, TASK_CANARY, testPorts, type GapDb, type Org
+} from "./support/gap-db.ts";
+
+/**
+ * WP-JX7a: kunnskapshullene mot ekte Postgres (runtime-rollen, RLS FORCE): signaler -> gap, dedupe, port, avvisning, utløp, sletting, isolasjon og databasens egne vern. Klokken er injisert (fast NOW).
+ */
+let db: GapDb;
+
+beforeAll(async () => {
+  db = await startGapDb("jx7a");
+}, 300_000);
+
+afterAll(async () => {
+  await db?.stop();
+}, 120_000);
+
+const detect = (org: Org, options: { now?: number; router?: ExpertRouterPort; log?: (line: string) => void } = {}): Promise<DetectionReport> =>
+  runKnowledgeGapDetection({
+    pool: db.app, tenantId: org.tenant, ownerPersonId: org.person, now: () => options.now ?? NOW, ports: testPorts(),
+    ...(options.router ? { router: options.router } : {}), log: options.log ?? (() => undefined)
+  });
+
+const listAll = (org: Org): Promise<GapRecord[]> => listGaps(db.app, org.tenant, { limit: 200 });
+
+/** Kjører i en app-rolle-transaksjon med valgt kontekst og RULLER ALLTID tilbake. */
+async function asApp<T>(tenant: string | null, spaces: string | null, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+  const client = await db.app.connect();
+  try {
+    await client.query("BEGIN");
+    if (tenant !== null) await client.query("SELECT set_config('jarvis.tenant_id', $1, true)", [tenant]);
+    if (spaces !== null) await client.query("SELECT set_config('jarvis.memory_spaces', $1, true)", [spaces]);
+    return await fn(client);
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
+}
+
+/** Alle signalslagene i én tenant, med en kanari i alt som ikke får komme videre. */
+async function seedSignals(org: Org): Promise<void> {
+  await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:synthetic-a", trigger: "practice_gap", impact: "high", urgency: "blocking", taskId: "task-producer" });
+  for (let i = 0; i < 3; i += 1) {
+    const taskId = await insertTask(db.admin, { tenant: org.tenant, person: org.person, spaces: ["home"], status: "completed" });
+    await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId, executedAt: NOW - (i + 1) * MINUTE });
+    await insertTask(db.admin, { tenant: org.tenant, person: org.person, spaces: ["business"], finishedAt: NOW - (i + 1) * HOUR });
+  }
+  await insertSyncState(db.admin, { tenant: org.tenant, instance: "/synthetic/invalidated", kind: "listing_cursor", invalidatedAt: NOW - 2 * HOUR });
+  await insertSyncState(db.admin, { tenant: org.tenant, space: "project", instance: "/synthetic/stale", watermarkAt: NOW - 20 * DAY });
+}
+
+describe("WP-JX7a: signaler -> gap", () => {
+  it("alle signalslagene gir ett hull hver, fullt merket, uten tekst fra kildene", async () => {
+    const org = await freshOrg(db.admin);
+    await seedSignals(org);
+    const report = await detect(org);
+    expect(report).toMatchObject({ inserted: 5, duplicates: 0, failed: 0, routed: 0, router_errors: 0, invalid: 0, truncated: 0, erased: 0 });
+    const stored = await rows(db.admin, org.tenant);
+    expect(stored.map((r) => r["source_kind"]).sort()).toEqual([
+      "knowledge_needed_event", "knowledge_source_invalidated", "knowledge_source_stale", "repeated_task_failure", "repeated_tool_failure"
+    ]);
+    for (const row of stored) {
+      expect(row["tenant_id"]).toBe(org.tenant);
+      expect(row["person_id"]).toBe(org.person);
+      expect(GAP_SPACES).toContain(row["memory_space_id"]);
+      expect(row["task_id"] ?? row["session_id"]).not.toBeNull();
+      expect(row["status"]).toBe("open");
+      expect(row["ex_ref"]).toBeNull();
+      expect((row["created_at"] as Date).getTime()).toBe(NOW);
+      expect((row["expires_at"] as Date).getTime()).toBe(NOW + 30 * DAY);
+    }
+    const byKind = Object.fromEntries(stored.map((r) => [r["source_kind"] as string, r]));
+    expect(byKind["knowledge_needed_event"]).toMatchObject({ memory_space_id: "personal", trigger_kind: "practice_gap", impact: "high", urgency: "blocking", question_ref: "kq:synthetic-a", session_id: "session-producer", task_id: "task-producer" });
+    expect(byKind["repeated_tool_failure"]).toMatchObject({ memory_space_id: "home", trigger_kind: "task_failure", sensitivity: "PRIVATE" });
+    expect(byKind["repeated_task_failure"]).toMatchObject({ memory_space_id: "business", scope: "company", sensitivity: "BUSINESS_CONFIDENTIAL" });
+    expect(byKind["knowledge_source_stale"]).toMatchObject({ memory_space_id: "project", impact: "low", urgency: "routine", scope: "company" });
+    const dumped = JSON.stringify(stored);
+    expect(dumped).not.toContain(TASK_CANARY);
+    expect(dumped).not.toContain("/synthetic/");
+    const audit = await db.admin.query("SELECT type, payload, person_id, actor_kind, session_id FROM audit_events WHERE tenant_id = $1 AND type LIKE 'knowledge_gap.%'", [org.tenant]);
+    expect(audit.rows).toHaveLength(1);
+    expect(audit.rows[0]).toMatchObject({ type: "knowledge_gap.detected", person_id: "system", actor_kind: "system", payload: { inserted: 5 } });
+    expect(audit.rows[0].session_id).toMatch(/^kgsweep_/);
+    expect(JSON.stringify(audit.rows)).not.toContain("synthetic-a");
+  });
+
+  it("en ny runde over de samme signalene gir ingen nye rader, og samme spørsmål to ganger gir én rad", async () => {
+    const org = await freshOrg(db.admin);
+    await seedSignals(org);
+    expect((await detect(org)).inserted).toBe(5);
+    const second = await detect(org, { now: NOW + MINUTE });
+    expect(second).toMatchObject({ inserted: 0, failed: 0 });
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:synthetic-a", recordedAt: NOW + MINUTE });
+    const third = await detect(org, { now: NOW + 2 * MINUTE });
+    expect(third.inserted).toBe(0);
+    expect(third.duplicates).toBeGreaterThan(0);
+    expect((await rows(db.admin, org.tenant)).filter((r) => r["source_kind"] === "knowledge_needed_event")).toHaveLength(1);
+  });
+
+  it("ubetrodde hendelser, helse/gjesterom og ukjent rom leses aldri inn", async () => {
+    const org = await freshOrg(db.admin);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, trust: "untrusted" });
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, space: "health" });
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, space: "guest" });
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, space: null });
+    const report = await detect(org);
+    expect(report).toMatchObject({ facts: 0, inserted: 0 });
+    expect(await rows(db.admin, org.tenant)).toEqual([]);
+  });
+
+  it("helse- eller gjesterom i jobbens romliste utelater verktøy- og jobbfeilene", async () => {
+    const org = await freshOrg(db.admin);
+    for (let i = 0; i < 3; i += 1) {
+      const taskId = await insertTask(db.admin, { tenant: org.tenant, person: org.person, spaces: ["home", "health"] });
+      await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId });
+      await insertTask(db.admin, { tenant: org.tenant, person: org.person, spaces: ["guest"] });
+    }
+    await insertSyncState(db.admin, { tenant: org.tenant, space: "health", invalidatedAt: NOW - HOUR, kind: "listing_cursor" });
+    const report = await detect(org);
+    expect(report.inserted).toBe(0);
+    expect(report.skipped.restricted_space).toBeGreaterThan(0);
+  });
+
+  it("finansverktøy, ukjent verktøy, slettede jobber og feil uten rom utelates", async () => {
+    const org = await freshOrg(db.admin);
+    for (let i = 0; i < 3; i += 1) {
+      const taskId = await insertTask(db.admin, { tenant: org.tenant, person: org.person, spaces: ["business"], status: "completed" });
+      await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId, tool: "finance_ledger", action: "list" });
+      await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId, tool: "unknown_tool", action: "run" });
+      await insertToolExecution(db.admin, { tenant: org.tenant, person: org.person, taskId: null });
+      await insertTask(db.admin, { tenant: org.tenant, person: org.person, erased: true });
+    }
+    const report = await detect(org);
+    expect(report.inserted).toBe(0);
+    expect(report.skipped.restricted_sensitivity).toBeGreaterThan(0);
+    expect(report.skipped.unknown_tool).toBeGreaterThan(0);
+    expect(report.skipped.unknown_space).toBeGreaterThan(0);
+  });
+
+  it("en ugyldig hendelse telles og lagres aldri, og den stanser ikke de gyldige", async () => {
+    const org = await freshOrg(db.admin);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, payload: { question_ref: "kq:x", trigger: "capture_gap", impact: "medium", urgency: "soon", note: "ekstra felt" }, recordedAt: NOW - 2 * HOUR });
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, payload: { trigger: "capture_gap" }, recordedAt: NOW - 2 * HOUR });
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:valid" });
+    const report = await detect(org);
+    expect(report).toMatchObject({ invalid: 2, inserted: 1 });
+    expect((await rows(db.admin, org.tenant)).map((r) => r["question_ref"])).toEqual(["kq:valid"]);
+  });
+});
+
+describe("WP-JX7a: porten mot Expert Router", () => {
+  const seedOne = async (): Promise<Org> => {
+    const org = await freshOrg(db.admin);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:router" });
+    return org;
+  };
+
+  it("standardporten er no-op: hullet forblir åpent og markeres aldri som sendt", async () => {
+    const org = await seedOne();
+    const report = await detect(org);
+    expect(report).toMatchObject({ inserted: 1, routed: 0 });
+    expect(await listAll(org)).toMatchObject([{ status: "open", ex_ref: null }]);
+  });
+
+  it("en ruter som godtar merker routed med referansen, og får kun lukkede felt og mal-tekst", async () => {
+    const org = await seedOne();
+    const seen: ExpertRouteRequest[] = [];
+    const router: ExpertRouterPort = { route: async (request) => { seen.push(request); return { accepted: true, ex_ref: "expert:synthetic-1" }; } };
+    const report = await detect(org, { router });
+    expect(report).toMatchObject({ inserted: 1, routed: 1 });
+    expect(await listAll(org)).toMatchObject([{ status: "routed", ex_ref: "expert:synthetic-1" }]);
+    expect(seen).toHaveLength(1);
+    expect(Object.keys(seen[0]!).sort()).toEqual(["gap_id", "impact", "memory_space_id", "person_id", "question", "question_ref", "scope", "sensitivity", "tenant_id", "trigger", "urgency"]);
+  });
+
+  it("et svar uten gyldig referanse eller en feil i ruteren markerer ingenting", async () => {
+    const org = await seedOne();
+    const bad: ExpertRouterPort = { route: async () => ({ accepted: true, ex_ref: "ikke en ref" }) };
+    expect(await detect(org, { router: bad })).toMatchObject({ inserted: 1, routed: 0 });
+    expect(await listAll(org)).toMatchObject([{ status: "open", ex_ref: null }]);
+
+    const other = await seedOne();
+    const lines: string[] = [];
+    const throwing: ExpertRouterPort = { route: async () => { throw new Error("router nede"); } };
+    expect(await detect(other, { router: throwing, log: (line) => lines.push(line) })).toMatchObject({ inserted: 1, routed: 0, router_errors: 1 });
+    expect(await listAll(other)).toMatchObject([{ status: "open", ex_ref: null }]);
+    expect(lines.join("\n")).toContain("knowledge_gap_route_failed");
+  });
+
+  it("markGapRouted virker kun på et åpent hull med gyldig referanse", async () => {
+    const org = await seedOne();
+    await detect(org);
+    const [gap] = await listAll(org);
+    expect(await markGapRouted(db.app, org.tenant, gap!.gap_id, "ikke gyldig", { now_ms: NOW })).toBe(false);
+    expect(await markGapRouted(db.app, org.tenant, gap!.gap_id, "expert:1", { now_ms: NOW + MINUTE })).toBe(true);
+    expect(await markGapRouted(db.app, org.tenant, gap!.gap_id, "expert:2", { now_ms: NOW + MINUTE })).toBe(false);
+  });
+});
+
+describe("WP-JX7a: avvisning, utløp og sveip", () => {
+  const seedOne = async (questionRef = "kq:dismiss"): Promise<{ org: Org; gap: string }> => {
+    const org = await freshOrg(db.admin);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef });
+    await detect(org);
+    const [gap] = await listAll(org);
+    return { org, gap: gap!.gap_id };
+  };
+
+  it("eieren avviser: status, karenstid og revisjon; andre gang og ukjent id svarer riktig", async () => {
+    const { org, gap } = await seedOne();
+    const actor = { person_id: org.person, session_id: "session-owner" };
+    expect(await dismissGap(db.app, org.tenant, gap, actor, { now_ms: NOW + HOUR })).toEqual({ dismissed: true });
+    const [row] = await listAll(org);
+    expect(row).toMatchObject({ status: "dismissed", expires_at: new Date(NOW + HOUR + 30 * DAY).toISOString(), updated_at: new Date(NOW + HOUR).toISOString() });
+    expect(await dismissGap(db.app, org.tenant, gap, actor, { now_ms: NOW + HOUR })).toEqual({ dismissed: false, reason: "already_closed" });
+    expect(await dismissGap(db.app, org.tenant, `gap_${"0".repeat(32)}`, actor, { now_ms: NOW })).toEqual({ dismissed: false, reason: "not_found" });
+    const audit = await db.admin.query("SELECT person_id, session_id, payload FROM audit_events WHERE tenant_id = $1 AND type = 'knowledge_gap.dismissed'", [org.tenant]);
+    expect(audit.rows).toEqual([{ person_id: org.person, session_id: "session-owner", payload: { gap_id: gap } }]);
+  });
+
+  it("et avvist hull gjenoppstår ikke i karenstiden, men en ny hendelse etter den gir et nytt", async () => {
+    const { org, gap } = await seedOne("kq:suppress");
+    await dismissGap(db.app, org.tenant, gap, { person_id: org.person, session_id: "s" }, { now_ms: NOW + HOUR });
+    // Samme hendelse og et nytt signal med samme spørsmål i karenstiden: ingen ny rad.
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:suppress", recordedAt: NOW + DAY });
+    expect((await detect(org, { now: NOW + 2 * DAY })).inserted).toBe(0);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:suppress", recordedAt: NOW + 32 * DAY });
+    expect((await detect(org, { now: NOW + 33 * DAY })).inserted).toBe(1);
+    expect((await rows(db.admin, org.tenant)).map((r) => r["status"]).sort()).toEqual(["dismissed", "open"]);
+  });
+
+  it("utløpte hull utløper i sveipet og slettes først etter karenstiden", async () => {
+    const { org } = await seedOne("kq:expiry");
+    const sweep = (now: number) => sweepKnowledgeGaps({ pool: db.app, tenantId: org.tenant, now: () => now });
+    expect(await sweep(NOW + 29 * DAY)).toEqual({ expired: 0, purged: 0 });
+    expect(await sweep(NOW + 30 * DAY)).toEqual({ expired: 1, purged: 0 });
+    expect(await listAll(org)).toMatchObject([{ status: "expired" }]);
+    expect(await sweep(NOW + 59 * DAY)).toEqual({ expired: 0, purged: 0 });
+    expect(await sweep(NOW + 61 * DAY)).toEqual({ expired: 0, purged: 1 });
+    expect(await listAll(org)).toEqual([]);
+    const audit = await db.admin.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = 'knowledge_gap.swept'", [org.tenant]);
+    expect(audit.rows).toHaveLength(2);
+  });
+
+  it("sveipet rører ikke andre tenanter", async () => {
+    const { org } = await seedOne("kq:sweep-a");
+    const { org: other } = await seedOne("kq:sweep-b");
+    await sweepKnowledgeGaps({ pool: db.app, tenantId: org.tenant, now: () => NOW + 90 * DAY });
+    expect(await listAll(other)).toMatchObject([{ status: "open" }]);
+  });
+
+  it("listefilteret er lukket", () => {
+    expect(parseGapListFilter({})).toEqual({ ok: true, filter: { limit: 50 } });
+    expect(parseGapListFilter({ status: "dismissed", limit: 5 })).toEqual({ ok: true, filter: { status: "dismissed", limit: 5 } });
+    expect(parseGapListFilter({ status: "alle" })).toEqual({ ok: false, field: "status" });
+    expect(parseGapListFilter({ limit: 0 })).toEqual({ ok: false, field: "limit" });
+    expect(parseGapListFilter({ limit: 201 })).toEqual({ ok: false, field: "limit" });
+    expect(parseGapListFilter({ limit: "5" })).toEqual({ ok: false, field: "limit" });
+  });
+});
+
+describe("WP-JX7a: sletting forplanter seg til kommende runder", () => {
+  it("en fullført personsletting gjør at eldre signaler aldri blir hull, nye gjør det", async () => {
+    const org = await freshOrg(db.admin);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:before", recordedAt: NOW - 3 * HOUR });
+    for (let i = 0; i < 3; i += 1) await insertTask(db.admin, { tenant: org.tenant, person: org.person, finishedAt: NOW - 2 * HOUR });
+    await completedErasure(db.admin, org.tenant, { type: "person", person: org.person }, NOW - HOUR);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:after", recordedAt: NOW - MINUTE });
+    const report = await detect(org);
+    expect(report).toMatchObject({ inserted: 1, erased: 4 });
+    expect((await rows(db.admin, org.tenant)).map((r) => r["question_ref"])).toEqual(["kq:after"]);
+  });
+
+  it("en fullført romsletting gjelder kun det rommet", async () => {
+    const org = await freshOrg(db.admin);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, space: "home", questionRef: "kq:home", recordedAt: NOW - 3 * HOUR });
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, questionRef: "kq:personal", recordedAt: NOW - 3 * HOUR });
+    await completedErasure(db.admin, org.tenant, { type: "memory_space", space: "home" }, NOW - HOUR);
+    const report = await detect(org);
+    expect(report).toMatchObject({ inserted: 1, erased: 1 });
+    expect((await rows(db.admin, org.tenant)).map((r) => r["question_ref"])).toEqual(["kq:personal"]);
+  });
+});
+
+describe("WP-JX7a: isolasjon og databasens vern", () => {
+  const seedOne = async (space = "personal"): Promise<{ org: Org; gap: string }> => {
+    const org = await freshOrg(db.admin);
+    await insertKnowledgeNeeded(db.admin, { tenant: org.tenant, person: org.person, space, questionRef: "kq:iso" });
+    await detect(org);
+    const [gap] = await listAll(org);
+    return { org, gap: gap!.gap_id };
+  };
+
+  it("tenant B ser, endrer og sletter aldri tenant A (RLS som runtime-rollen)", async () => {
+    const a = await seedOne();
+    const b = await seedOne();
+    expect((await listAll(a.org)).map((g) => g.gap_id)).toEqual([a.gap]);
+    expect((await listAll(b.org)).map((g) => g.gap_id)).toEqual([b.gap]);
+    const actor = { person_id: b.org.person, session_id: "s" };
+    expect(await dismissGap(db.app, b.org.tenant, a.gap, actor, { now_ms: NOW })).toEqual({ dismissed: false, reason: "not_found" });
+    await asApp(b.org.tenant, GAP_SPACES.join(","), async (c) => {
+      expect((await c.query("SELECT 1 FROM knowledge_gap_requests WHERE gap_id = $1", [a.gap])).rows).toEqual([]);
+      expect((await c.query("UPDATE knowledge_gap_requests SET status = 'dismissed' WHERE gap_id = $1", [a.gap])).rowCount).toBe(0);
+      expect((await c.query("DELETE FROM knowledge_gap_requests WHERE gap_id = $1", [a.gap])).rowCount).toBe(0);
+    });
+    expect((await listAll(a.org))[0]!.status).toBe("open");
+  });
+
+  it("WITH CHECK: en rad kan ikke skrives for en annen tenant eller i et rom utenfor konteksten", async () => {
+    const a = await seedOne();
+    const b = await freshOrg(db.admin);
+    const insert = (c: pg.PoolClient, tenant: string, space: string) =>
+      c.query(
+        `INSERT INTO knowledge_gap_requests (tenant_id, gap_id, memory_space_id, person_id, source_kind, source_digest, subject_digest, dedupe_key, session_id, trigger_kind, impact, urgency, scope, sensitivity, signal_at, created_at, updated_at, expires_at)
+         VALUES ($1, $2, $3, 'p', 'repeated_task_failure', $4, $4, $4, 's', 'task_failure', 'low', 'routine', 'private', 'PRIVATE', $5, $5, $5, $5)`,
+        [tenant, `gap_${"a".repeat(32)}`, space, "b".repeat(64), new Date(NOW)]
+      );
+    await expect(asApp(b.tenant, "personal", (c) => insert(c, a.org.tenant, "personal"))).rejects.toThrow(/row-level security/);
+    await expect(asApp(b.tenant, "personal", (c) => insert(c, b.tenant, "home"))).rejects.toThrow(/row-level security/);
+    await expect(asApp(b.tenant, "personal,health", (c) => insert(c, b.tenant, "health"))).rejects.toThrow(/knowledge_gap_requests_space_ck|row-level security/);
+    await expect(asApp(b.tenant, "personal", (c) => insert(c, b.tenant, "personal"))).resolves.toBeDefined();
+  });
+
+  it("rom-policyen skjuler rader utenfor romkonteksten, og uten kontekst er standarden nekt", async () => {
+    const a = await seedOne("home");
+    await asApp(a.org.tenant, "personal", async (c) => expect((await c.query("SELECT 1 FROM knowledge_gap_requests")).rows).toEqual([]));
+    await asApp(a.org.tenant, null, async (c) => expect((await c.query("SELECT 1 FROM knowledge_gap_requests")).rows).toEqual([]));
+    await asApp(null, "home", async (c) => expect((await c.query("SELECT 1 FROM knowledge_gap_requests")).rows).toEqual([]));
+    await asApp(a.org.tenant, "home", async (c) => expect((await c.query("SELECT 1 FROM knowledge_gap_requests")).rows).toHaveLength(1));
+  });
+
+  it("databasen nekter å endre innhold, å hoppe i tilstanden og å slette et aktivt hull", async () => {
+    const a = await seedOne();
+    const q = (sql: string) => db.admin.query(sql, [a.org.tenant, a.gap]);
+    await expect(q("UPDATE knowledge_gap_requests SET question = 'endret' WHERE tenant_id = $1 AND gap_id = $2")).rejects.toThrow(/knowledge_gap_content_immutable/);
+    await expect(q("UPDATE knowledge_gap_requests SET ex_ref = 'x:1' WHERE tenant_id = $1 AND gap_id = $2")).rejects.toThrow(/knowledge_gap_ex_ref_only_when_routed/);
+    await expect(q("UPDATE knowledge_gap_requests SET status = 'routed' WHERE tenant_id = $1 AND gap_id = $2")).rejects.toThrow(/knowledge_gap_requests_routed_ck/);
+    await expect(q("UPDATE knowledge_gap_requests SET expires_at = expires_at + interval '1 day' WHERE tenant_id = $1 AND gap_id = $2")).rejects.toThrow(/knowledge_gap_expiry_only_on_dismiss/);
+    await expect(q("DELETE FROM knowledge_gap_requests WHERE tenant_id = $1 AND gap_id = $2")).rejects.toThrow(/knowledge_gap_delete_forbidden/);
+    await expect(asApp(a.org.tenant, "personal", (c) => c.query("UPDATE knowledge_gap_requests SET question = 'x' WHERE gap_id = $1", [a.gap]))).rejects.toThrow(/permission denied/);
+    await q("UPDATE knowledge_gap_requests SET status = 'dismissed' WHERE tenant_id = $1 AND gap_id = $2");
+    await expect(q("UPDATE knowledge_gap_requests SET status = 'open' WHERE tenant_id = $1 AND gap_id = $2")).rejects.toThrow(/knowledge_gap_transition_forbidden/);
+    await expect(q("DELETE FROM knowledge_gap_requests WHERE tenant_id = $1 AND gap_id = $2")).resolves.toBeDefined();
+  });
+
+  it("en ny rad må være åpen og uten rutereferanse, og to aktive hull med samme nøkkel avvises", async () => {
+    const a = await seedOne();
+    const clone = (status: string, gapId: string, digest: string) =>
+      db.admin.query(
+        `INSERT INTO knowledge_gap_requests (tenant_id, gap_id, memory_space_id, person_id, source_kind, source_digest, subject_digest, dedupe_key, session_id, question_ref, trigger_kind, impact, urgency, scope, sensitivity, status, signal_at, created_at, updated_at, expires_at)
+         SELECT tenant_id, $3, memory_space_id, person_id, source_kind, $4, subject_digest, dedupe_key, session_id, question_ref, trigger_kind, impact, urgency, scope, sensitivity, $5, signal_at, created_at, updated_at, expires_at
+           FROM knowledge_gap_requests WHERE tenant_id = $1 AND gap_id = $2`,
+        [a.org.tenant, a.gap, gapId, digest, status]
+      );
+    await expect(clone("dismissed", `gap_${"1".repeat(32)}`, "1".repeat(64))).rejects.toThrow(/knowledge_gap_new_row_must_be_open/);
+    await expect(clone("open", `gap_${"2".repeat(32)}`, "2".repeat(64))).rejects.toThrow(/knowledge_gap_requests_active_dedupe/);
+  });
+
+  it("runtime-rollen har ingen andre rettigheter enn det den trenger", async () => {
+    const { rows: grants } = await db.admin.query<{ privilege_type: string }>(
+      "SELECT DISTINCT privilege_type FROM information_schema.role_table_grants WHERE grantee = 'jarvis_app' AND table_name = 'knowledge_gap_requests' ORDER BY 1"
+    );
+    expect(grants.map((g) => g.privilege_type)).toEqual(["DELETE", "INSERT", "SELECT"]);
+    const { rows: columns } = await db.admin.query<{ column_name: string }>(
+      "SELECT column_name FROM information_schema.column_privileges WHERE grantee = 'jarvis_app' AND table_name = 'knowledge_gap_requests' AND privilege_type = 'UPDATE' ORDER BY 1"
+    );
+    expect(columns.map((c) => c.column_name)).toEqual(["ex_ref", "expires_at", "status", "updated_at"]);
+  });
+});
