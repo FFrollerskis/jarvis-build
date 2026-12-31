@@ -5,7 +5,7 @@ import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
-import { createPool, RetrievalGuard, runMigrations, type RetrievalViolation, type RetrievalViolationSink } from "@jarvis/core";
+import { createPool, lockErasureFenceForErasure, RetrievalGuard, runMigrations, type RetrievalViolation, type RetrievalViolationSink } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { planScope } from "../../../modules/erasure/src/plan.ts";
 import type { ErasureScope } from "../../../modules/erasure/src/scope.ts";
@@ -110,6 +110,20 @@ describe("versjonering, historikk og tilbakerulling", () => {
     expect(await rowCount(t)).toBe(1);
   });
 
+  it("tilbakerulling skanner den gamle teksten på nytt: en hemmelighet som ligger i historikken kan ikke gjøres aktiv igjen", async () => {
+    const t = await freshTenant();
+    const secret = `${["gh", "p_"].join("")}${"c".repeat(36)}`;
+    await adminPool.query(
+      "INSERT INTO identity_profile_versions (tenant_id, version, person_id, memory_space_id, session_id, source, name, role_title, mission, active, deactivated_at) VALUES ($1, 1, $2, 'personal', 's', 'owner_write', 'n', 'r', $3, false, now())",
+      [t, OWNER, `Bruk ${secret}`]);
+    await adminPool.query(
+      "INSERT INTO identity_profile_versions (tenant_id, version, person_id, memory_space_id, session_id, source, name, role_title, mission, active) VALUES ($1, 2, $2, 'personal', 's', 'owner_write', 'n', 'r', 'm', true)",
+      [t, OWNER]);
+    expect(await store.rollback(identity(t), 1)).toEqual({ ok: false, error: "secret_detected", field: "mission" });
+    expect(await rowCount(t)).toBe(2);
+    expect((await store.active(t))?.version).toBe(2);
+  });
+
   it("forventet versjon: avvik gir konflikt med den aktive versjonen og ingenting skrives; riktig verdi går gjennom; 0 betyr «ingen profil ennå»", async () => {
     const t = await freshTenant();
     expect(await store.save(identity(t), input("x"), 3)).toEqual({ ok: false, error: "version_conflict", active_version: null });
@@ -118,6 +132,36 @@ describe("versjonering, historikk og tilbakerulling", () => {
     expect((await store.save(identity(t), input("y"), 1)).ok).toBe(true);
     expect(await store.rollback(identity(t), 1, 1)).toEqual({ ok: false, error: "version_conflict", active_version: 2 });
     expect(await rowCount(t)).toBe(2);
+  });
+
+  it("historikken har en øvre grense (100) og en nedre (1) uansett hva kalleren ber om", async () => {
+    const t = await freshTenant();
+    await adminPool.query(
+      `INSERT INTO identity_profile_versions (tenant_id, version, person_id, memory_space_id, session_id, source, name, role_title, mission, active, deactivated_at)
+       SELECT $1, n, $2, 'personal', 's', 'owner_write', 'n' || n, 'r', 'm', false, now() FROM generate_series(1, 101) AS n`, [t, OWNER]);
+    expect((await store.history(t, 1000)).length).toBe(100);
+    expect((await store.history(t)).length).toBe(20);
+    for (const limit of [0, -3, Number.NaN]) expect((await store.history(t, limit)).map((v) => v.version), String(limit)).toEqual([101]);
+  });
+
+  it("skrivingen går gjennom slettevernet: den venter mens en sletting holder den eksklusive låsen", async () => {
+    const t = await freshTenant();
+    const holder = await appPool.connect();
+    let settled = false;
+    let pending: Promise<unknown> | undefined;
+    try {
+      await holder.query("BEGIN");
+      await lockErasureFenceForErasure(holder, t);
+      pending = store.save(identity(t), input("venter")).finally(() => { settled = true; });
+      await new Promise((done) => setTimeout(done, 700));
+      expect(settled).toBe(false);
+      expect(await rowCount(t)).toBe(0);
+    } finally {
+      await holder.query("COMMIT");
+      holder.release();
+      await pending;
+    }
+    expect(await rowCount(t)).toBe(1);
   });
 
   it("revisjonen sier hva som skjedde (versjonsnumre), aldri innholdet", async () => {
