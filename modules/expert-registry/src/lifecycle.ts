@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { writeAudit } from "@jarvis/core";
 import { ANCHOR_TYPES, anchorRecord, anchorsOf, checkpointMismatch, type AnchorRecord, type Anchors } from "./anchors.ts";
-import { RECALL_REASONS, UsageEventSchema, canonicalJson, planRecall, sha256Hex, verifyExpertPack, type ExpertPack, type RecallReason, type VerificationReport } from "./expertise-adapter.ts";
+import { RECALL_REASONS, UsageEventSchema, canonicalJson, checkPackForUse, planRecall, sha256Hex, type ExpertPack, type PackUseCheck, type RecallReason } from "./expertise-adapter.ts";
 import { FRESHNESS_OUTCOMES, firstBrokenSeq, stateOf, type FreshnessOutcome } from "./chain.ts";
 import type { RegistryClock, RegistryVerification } from "./ports.ts";
 import { loadVersion } from "./reader.ts";
@@ -100,17 +100,20 @@ export interface FreshnessDeps extends LifecycleDeps {
   readonly verification: RegistryVerification;
 }
 
-/** WP-EX4: med verifikasjonen på må versjonen bestå kontrollen for varig lagring før den kan merkes `verified` (den kan være registrert eller publisert med flagget av). */
+/**
+ * WP-EX4: med verifikasjonen på må versjonen bestå brukskontrollen før den kan merkes `verified` (den kan være registrert eller publisert med flagget av, og claims kan ha utløpt siden). Samme kall som alle
+ * brukssteder: publiseringens regler (støtte, datoer, konflikter, konklusjoner, rettigheter og injeksjon); aldring av kilder og råtekstvindu er bare advarsler, siden det er nettopp ferskheten kontrollen gjelder.
+ */
 function assertVerifiable(pack: ExpertPack, verification: Exclude<RegistryVerification, "off">, now: Date): void {
-  let report: VerificationReport;
+  let check: PackUseCheck;
   try {
-    report = verifyExpertPack(pack, { now, support: verification.support, stage: "storage" });
+    check = checkPackForUse(pack, { now, support: verification.support });
   } catch {
     throw new Denial("verification_unavailable", "error");
   }
-  if (report.ok) return;
-  const rules = distinctRules(report);
-  throw new Denial("verification_rejected", rules[0], { rules: rules.slice(0, 20), finding_count: report.findings.length });
+  if (check.ok) return;
+  const rules = distinctRules(check);
+  throw new Denial("verification_rejected", rules[0], { rules: rules.slice(0, 20), finding_count: check.findings.length });
 }
 
 export async function recordFreshnessCheck(deps: FreshnessDeps, request: FreshnessCheckRequest): Promise<FreshnessCheckResult> {

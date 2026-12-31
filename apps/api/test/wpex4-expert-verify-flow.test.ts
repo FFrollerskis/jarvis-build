@@ -283,6 +283,24 @@ describe("ex.registry.verify_denied: ustøttet, injisert og rettighetsugyldig ma
     expect(await checks()).toBe(2);
   });
 
+  it.each<[string, (draft: Raw) => void, string | null]>([
+    ["én kilde bak en claim", (d) => ((d["claims"] as Raw[])[0] = claim("c-001", { statement: "A sole-sourced claim.", evidence_refs: ["src-gov"], as_of: day(5).slice(0, 10) })), "unsupported_claim"],
+    ["en utløpt claim", (d) => Object.assign((d["claims"] as Raw[])[0]!, { valid_until: day(3).slice(0, 10) }), "claim_expired"],
+    ["bare en foreldet kilde", (d) => Object.assign((d["sources"] as Raw[])[0]!, { retrieved_at: day(200) }), null]
+  ])("record-check med PÅ bruker samme kontroll som bruken (%s)", async (_name, mutate, rule) => {
+    const p = await candidateOf(pack(mutate));
+    const run = await cli(["record-check", "--tenant", T_A, "--version", p.version_id, "--outcome", "verified", "--confirm", T_A]);
+    const checks = (await h.db.adminPool.query("SELECT 1 FROM expert_version_transitions WHERE version_id = $1 AND kind = 'freshness_checked'", [p.version_id])).rowCount;
+    if (rule === null) {
+      expect(run.code, run.text).toBe(0);
+      expect(checks).toBe(1);
+    } else {
+      expect(run.code, run.text).toBe(3);
+      expect(run.text).toContain(`avvist: verification_rejected:${rule}`);
+      expect(checks).toBe(0);
+    }
+  });
+
   it("en ugyldig flaggverdi slår aldri porten av i stillhet", async () => {
     const p = await candidateOf(pack());
     for (const value of ["true", "1", "ON", "on ", "yes"]) {

@@ -300,6 +300,37 @@ describe("ferskhetskontroll: `verified` krever at versjonen består kontrollen f
     expect(await checks(c.version_id)).toBe(1);
   });
 
+  /** Registrert med flagget AV, med `mutate` på utkastet. */
+  async function registeredOff(mutate: (draft: Raw) => void): Promise<string> {
+    const c = verifiedCandidate(mutate);
+    await registerOk(h, T_A, c.draft);
+    return c.version_id;
+  }
+
+  it.each<[string, (draft: Raw) => void, string]>([
+    ["én kilde bak en claim", (d) => ((d["claims"] as Raw[])[0] = claim("c-001", { statement: "A sole-sourced claim.", evidence_refs: ["src-gov"] })), "unsupported_claim"],
+    ["en utløpt claim", (d) => Object.assign((d["claims"] as Raw[])[0]!, { valid_until: "2021-01-01" }), "claim_expired"]
+  ])("PÅ nekter `verified` også når funnet bare gjelder bruk (%s)", async (_name, mutate, rule) => {
+    const versionId = await registeredOff(mutate);
+    expect(await record(versionId, "verified", ON)).toMatchObject({ ok: false, code: "verification_rejected", detail: rule });
+    expect(await checks(versionId)).toBe(0);
+    expect((await audits("expertise.freshness_denied")).at(-1)?.payload).toMatchObject({ version_id: versionId, rules: [rule] });
+  });
+
+  it("PÅ registrerer `verified` når eneste funn er en foreldet kilde (advarsel ved bruk)", async () => {
+    const versionId = await registeredOff(() => undefined);
+    const muchLater = { now: () => new Date(h.clock.now().getTime() + 400 * 86_400_000) };
+    expect(await record(versionId, "verified", ON, {}, muchLater)).toMatchObject({ ok: true, outcome: "recorded" });
+    expect(await checks(versionId)).toBe(1);
+  });
+
+  it("en uavhengighetsregel som kaster gir `verification_unavailable`, aldri godkjenning", async () => {
+    const versionId = await registeredOff(() => undefined);
+    const broken: RegistryVerification = { support: () => { throw new Error("boom"); }, reviewer: null };
+    expect(await record(versionId, "verified", broken)).toMatchObject({ ok: false, code: "verification_unavailable", detail: "error" });
+    expect(await checks(versionId)).toBe(0);
+  });
+
   it("ugyldig konfigurasjon nekter alle utfall (aldri stille av)", async () => {
     const c = verifiedCandidate();
     await registerOk(h, T_A, c.draft);

@@ -12,4 +12,4 @@ export function verificationModeOf(value: unknown): RegistryVerification | "inva
 }
 
 /** Sorterte, unike regelnavn fra en verifikasjonsrapport (lukkede tokens; aldri innhold). */
-export const distinctRules = (report: VerificationReport): string[] => [...new Set(report.findings.map((f) => f.rule))].sort();
+export const distinctRules = (report: Pick<VerificationReport, "findings">): string[] => [...new Set(report.findings.map((f) => f.rule))].sort();
