@@ -8,11 +8,13 @@ import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { signDeviceProof } from "@jarvis/contracts";
-import { runMigrations } from "@jarvis/core";
+import { signDeviceProof, type IdentityContext } from "@jarvis/contracts";
+import { createPool, PgApprovalStore, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { InMemoryDeviceRegistry, KillSwitch, PolicyGateway } from "@jarvis/policy";
+import { firstWaveTools, ToolGateway, type ToolTransport } from "@jarvis/tool-gateway";
 import { seedOwner } from "../src/seed.ts";
-import { insertKnowledgeNeeded, insertTask, insertToolExecution, TASK_CANARY } from "../../../modules/knowledge-gap/test/support/gap-db.ts";
+import { insertKnowledgeNeeded, insertTask, TASK_CANARY } from "../../../modules/knowledge-gap/test/support/gap-db.ts";
 
 /**
  * WP-JX7a kobling (FLYT): den EKTE `main.ts` startes som egen prosess (samme kommando som i docker-compose) mot ekte Postgres med alle migrasjoner, som app-rolle uten RLS-omgåelse, med ekte enhetsbevis.
@@ -148,16 +150,43 @@ async function seedDatabase(database: string): Promise<void> {
       [who.device, who.tenant, who.person, who.keys.publicKey.export({ type: "spki", format: "pem" }).toString()]
     );
   }
-  // Kildene FØR oppstart: samme kunnskapsbehov to ganger, en ubetrodd hendelse, tre feilede utførelser av et EKTE registrert verktøy og tre feilede jobber. Pluss en feilet jobb i en ANNEN tenant.
+  // Kildene FØR oppstart: samme kunnskapsbehov to ganger, en ubetrodd hendelse, tre feilede skrivekall (klasse C) og tre feilede lesekall (klasse A) gjennom den EKTE verktøygatewayen, og tre feilede jobber. Pluss en feilet jobb i en ANNEN tenant.
   const now = Date.now();
   await insertKnowledgeNeeded(admin, { tenant: T_MAIN, person: P_OWNER, questionRef: "kq:boot-1", recordedAt: now - 120_000, impact: "high" });
   await insertKnowledgeNeeded(admin, { tenant: T_MAIN, person: P_OWNER, questionRef: "kq:boot-1", recordedAt: now - 60_000 });
   await insertKnowledgeNeeded(admin, { tenant: T_MAIN, person: P_OWNER, questionRef: "kq:boot-untrusted", trust: "untrusted", recordedAt: now - 60_000 });
+  const homeTasks: string[] = [];
   for (let i = 1; i <= 3; i += 1) {
-    const taskId = await insertTask(admin, { tenant: T_MAIN, person: P_OWNER, spaces: ["home"], status: "completed", finishedAt: now - i * 60_000 });
-    await insertToolExecution(admin, { tenant: T_MAIN, person: P_OWNER, tool: "executive", action: "get_connector_status", taskId, executedAt: now - i * 60_000 });
+    homeTasks.push(await insertTask(admin, { tenant: T_MAIN, person: P_OWNER, spaces: ["home"], status: "completed", finishedAt: now - i * 60_000 }));
     await insertTask(admin, { tenant: T_MAIN, person: P_OWNER, spaces: ["business"], finishedAt: now - i * 60_000 });
     await insertTask(admin, { tenant: T_OTHER, person: P_OTHER, spaces: ["business"], finishedAt: now - i * 60_000 });
+  }
+  await failThroughGateway(database, homeTasks);
+}
+
+/** Feilende leverandørkall gjennom den ekte gatewayen (runtime-rollen): skriving (`create_event`, klasse C) gir ledger-rader, lesing (`read_events`, klasse A) gir ingen. */
+async function failThroughGateway(database: string, taskIds: readonly string[]): Promise<void> {
+  const app = createPool({ host: "127.0.0.1", port: pgPort, database, user: RT_USER, password: RT_PW });
+  app.on("error", () => undefined);
+  try {
+    const down: ToolTransport = {
+      async invoke() {
+        throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:9"), { code: "ECONNREFUSED" });
+      }
+    };
+    const policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces: new PgApprovalStore(app), killSwitch: new KillSwitch(), authority: { owner_person_id: P_OWNER, owner_tenants: [T_MAIN] } });
+    const gateway = new ToolGateway(app, policy, { name: "syntetisk", async get() { return "syntetisk"; } });
+    for (const tool of firstWaveTools({ calendar: down })) gateway.register(tool);
+    const identity: IdentityContext = { person_id: P_OWNER, tenant_id: T_MAIN, memory_space_id: "personal", session_id: "ses-jx7a-boot", device_id: owner.device, channel: "web", auth_strength: "active" };
+    const from = new Date().toISOString();
+    for (const [i, taskId] of taskIds.entries()) {
+      const write = await gateway.execute({ identity, tool_id: "calendar", action: "create_event", parameters: { title: `syntetisk-${i}`, start: from, end: from }, task_id: taskId });
+      const read = await gateway.execute({ identity, tool_id: "calendar", action: "read_events", parameters: { from, to: from }, task_id: taskId });
+      // Begge skal ha nådd leverandøren og feilet DER (ikke blitt avslått av policyen), ellers beviser lesekallet ingenting.
+      for (const result of [write, read]) expect(result, JSON.stringify(result)).toMatchObject({ ok: false, reason: expect.stringContaining("ECONNREFUSED") });
+    }
+  } finally {
+    await app.end();
   }
 }
 
@@ -195,7 +224,11 @@ describe("WP-JX7a kobling: den ekte main.ts startes som egen prosess", () => {
       const stored = await gapRows(database, T_MAIN);
       expect(stored.map((r) => r["source_kind"])).toEqual(["knowledge_needed_event", "repeated_task_failure", "repeated_tool_failure"]);
       expect(stored[0]).toMatchObject({ question_ref: "kq:boot-1", impact: "high", status: "open", ex_ref: null, person_id: P_OWNER, memory_space_id: "personal" });
-      expect(stored[2]).toMatchObject({ memory_space_id: "home", sensitivity: "PRIVATE" });
+      expect(stored[2]).toMatchObject({ memory_space_id: "home", sensitivity: "PRIVATE", question: "Verktøyet «calendar» (create_event) har feilet gjentatte ganger. Hvilken kunnskap mangler for å bruke det riktig?" });
+      // Klasse A (lesing) føres aldri i ledgeren, så et feilet lesekall gir aldri et hull: de tre lesefeilene over finnes ikke noe sted.
+      const ledger = await admins.get(database)!.query("SELECT tool_id, action, status, task_id IS NOT NULL AS jobb, count(*)::int AS n FROM tool_executions WHERE tenant_id = $1 GROUP BY 1, 2, 3, 4", [T_MAIN]);
+      expect(ledger.rows).toEqual([{ tool_id: "calendar", action: "create_event", status: "failed", jobb: true, n: 3 }]);
+      expect(JSON.stringify(stored)).not.toContain("read_events");
       expect(stored[1]).toMatchObject({ memory_space_id: "business", sensitivity: "BUSINESS_CONFIDENTIAL" });
       expect(JSON.stringify(stored)).not.toContain(TASK_CANARY);
       // Kun eierens tenant behandles.
@@ -279,14 +312,23 @@ describe("WP-JX7a kobling: den ekte main.ts startes som egen prosess", () => {
     }
   }, 400_000);
 
-  it("B3 nødbremsen PÅ ved oppstart: deteksjonen hoppes over og skriver ingenting", async () => {
+  it("B3 nødbremsen PÅ ved oppstart: deteksjonen hoppes over, men oppryddingen utløper et forfalt hull", async () => {
     const database = "jarvis_jx7a_off";
     await admins.get(database)!.query("INSERT INTO owner_control_state (control_kind, control_target, reason) VALUES ('kill_switch', 'GLOBAL', 'jx7a-boot-test')");
+    // Et åpent hull som gikk ut for ti dager siden (innenfor karenstiden: utløper, slettes ikke).
+    const day = 86_400_000;
+    await admins.get(database)!.query(
+      `INSERT INTO knowledge_gap_requests (tenant_id, gap_id, memory_space_id, person_id, source_kind, source_digest, subject_digest, dedupe_key, session_id, trigger_kind, impact, urgency, scope, sensitivity, signal_at, created_at, updated_at, expires_at)
+       VALUES ($1, $2, 'personal', $3, 'repeated_task_failure', $4, $4, $4, 'ses-jx7a-old', 'task_failure', 'low', 'routine', 'private', 'PRIVATE', $5, $5, $5, $6)`,
+      [T_MAIN, `gap_${"e".repeat(32)}`, P_OWNER, "e".repeat(64), new Date(Date.now() - 40 * day), new Date(Date.now() - 10 * day)]
+    );
     const api = await listening(database, { JARVIS_KNOWLEDGE_GAP: "on" });
     try {
+      await waitFor(async () => (await gapRows(database))[0]?.["status"] === "expired", 60_000, "det forfalte hullet utløper ved oppstart", api);
       await waitFor(() => linesWith(api.log(), "knowledge-gap-detect").length > 0, 60_000, "logglinjen om hoppet kjøring", api);
       expect(linesWith(api.log(), "knowledge-gap-detect")[0]).toContain("sweep_skipped_kill_switch");
-      expect(await gapRows(database)).toEqual([]);
+      expect(linesWith(api.log(), "knowledge_gap_sweep")[0]).toContain('"expired":1');
+      expect((await gapRows(database)).map((r) => r["status"])).toEqual(["expired"]);
     } finally {
       await killAndWait(api.child);
     }
