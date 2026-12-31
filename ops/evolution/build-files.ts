@@ -140,7 +140,7 @@ const REGISTRY_OVERRIDE: readonly RegExp[] = [
   /(?:^|[\s"'=])--(?:registry|index-url|extra-index-url|trusted-host)(?:[=\s"']|$)/,
   /\b(?:npm|pnpm|yarn)\s+(?:config|c)\s+set\s+["']?[^\s"']*(?:registry|npmregistryserver|cafile|proxy)/i,
   /\bpip_(?:extra_)?index_url\b|\bpip_trusted_host\b|\bpip3?\s+config\s+set\b/i,
-  /(?<![/\w-])add-apt-repository\b|\bapt-key\s+add\b|\/etc\/apt\/sources\.list\b|\/etc\/apk\/repositories\b|\bapk\s+(?:[^|;&]*\s)?(?:--repository|-X)(?:[=\s]|$)/,
+  /(?<![/\w-])add-apt-repository\b|\bapt-key\s+add\b|\/etc\/apt\/sources\.list\b|\/etc\/apk\/repositories\b|\bapk\s(?:[^|;&]*\s)?(?:--repository|-X)(?:[=\s]|$)/,
   /\bgoproxy\b|\bgonosumdb\b|\bgoinsecure\b|\bgosumdb\s*[=:]\s*["']?off\b/i
 ];
 
@@ -149,7 +149,7 @@ const TLS_DISABLED: readonly RegExp[] = [
   /\b(?:npm_config_)?strict[_-]ssl\s*[=:\s]\s*["']?(?:false|0)\b/i,
   /\bsslverify\s*[=:\s]\s*["']?false\b|\bGIT_SSL_NO_VERIFY\b/i,
   /--no-check-certificate\b|--allow-untrusted\b|--allow-unauthenticated\b|\btrusted=yes\b/,
-  /\bcurl\b[^|;&]*?\s(?:-[a-zA-Z]*k[a-zA-Z]*|--insecure)(?:\s|$)/
+  /\bcurl\b[^|;&]*?\s(?:-(?=[a-zA-Z]*k)[a-zA-Z]+|--insecure)(?:\s|$)/
 ];
 
 /** Upinnet installasjon, vurdert per kommandoledd (`&&`, `||`, `;`, `|`). `unless` fritar et ledd som pinner med lockfil/sjekksum. */
@@ -158,11 +158,17 @@ const UNPINNED: readonly { match: RegExp; unless?: RegExp }[] = [
   { match: /\bpnpm\s+(?:install|i)\b|\byarn\s+install\b/, unless: /--(?:frozen-lockfile|immutable)\b/ },
   { match: /\bpip3?\s+install\b/, unless: /--require-hashes\b/ }
 ];
-const PIPE_TO_SHELL = /\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/;
+const DOWNLOADER = /\b(?:curl|wget)\b/;
+const INTO_SHELL = /\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/;
+/** `curl … | sh`: to lineære søk (ett samlet uttrykk ville brukt kvadratisk tid på en fiendtlig, lang linje). */
+const pipedToShell = (text: string): boolean => {
+  const downloader = DOWNLOADER.exec(text);
+  return downloader !== null && INTO_SHELL.test(text.slice(downloader.index + downloader[0].length));
+};
 /** `uses:` i en arbeidsflyt. Lokale handlinger (`./…`) er ingen avhengighet; ellers kreves full commit-SHA (handlinger) eller `@sha256` (docker://). */
 const ACTION_USES = /^(?:-\s+)?uses:\s*["']?([^\s"'#]+)/;
 const PINNED_ACTION = /@[0-9a-f]{40}$/;
-const URL_USERINFO = /:\/\/([^/\s"'@]+(?::[^/\s"'@]*)?)@/g;
+const URL_USERINFO = /:\/\/([^/\s"'@]+)@/g;
 
 const literalCredential = (text: string): boolean => [...text.matchAll(URL_USERINFO)].some((m) => !(m[1] as string).includes("$"));
 const normalize = (text: string): string => text.replace(/\s+/g, " ").trim();
@@ -180,7 +186,7 @@ export function scanBuildFile(path: string, text: string): BuildMatch[] {
     const key = normalize(logical);
     if (REGISTRY_OVERRIDE.some((re) => re.test(logical))) add("registry_override", line, key);
     if (TLS_DISABLED.some((re) => re.test(logical))) add("tls_disabled", line, key);
-    if (PIPE_TO_SHELL.test(logical) || logical.split(/&&|\|\||;|\|/).some((segment) => UNPINNED.some((rule) => rule.match.test(segment) && !(rule.unless?.test(segment) ?? false)))) add("unpinned_install", line, key);
+    if (pipedToShell(logical) || logical.split(/&&|\|\||;|\|/).some((segment) => UNPINNED.some((rule) => rule.match.test(segment) && !(rule.unless?.test(segment) ?? false)))) add("unpinned_install", line, key);
     const uses = kind === "workflow" ? ACTION_USES.exec(logical)?.[1] : undefined;
     if (uses !== undefined && !uses.startsWith("./")) {
       if (!uses.startsWith("docker://")) {

