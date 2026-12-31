@@ -20,17 +20,21 @@ Utfallsevidens har INGEN egen tabell (den eies av `ev.outcome-ledger`, D-547).
 
 | Kilde | Leses | Leses ALDRI | Utfall |
 |---|---|---|---|
-| `tool_executions` (180 d) | verktøy, handling, status, tidspunkt, avklart av eier, aktør, jobb og spor | før-/ettertilstand, parametre, ekstern id, begrunnelser, avklaringstekst | `SUCCESS` kun: avklart av eier, håndhevet etterbetingelse (klasse D) eller ren lesing (klasse A). `failed` → `FAILED`. Alt annet `UNKNOWN` |
-| `tasks` (avsluttede) | status, forsøk, avbrytelse, kontraktens lukkede felt | mål, tekst, resultat | `completed` → `UNKNOWN` (selvrapportert), `failed` → `FAILED`, avbrutt → `UNKNOWN` |
+| `tool_executions` (180 d, kun klasse B-D har rad) | verktøy, handling, status, tidspunkt, avklart av eier, aktør, jobb og spor | før-/ettertilstand, parametre, ekstern id, begrunnelser, avklaringstekst | `SUCCESS` kun: avklart av eier eller håndhevet etterbetingelse (klasse D). `failed` → `FAILED`. Alt annet `UNKNOWN` |
+| `tasks` (avsluttede) | status, avbrytelse, kontraktens lukkede felt | mål, tekst, resultat | `completed` → `UNKNOWN` (selvrapportert), `failed` → `FAILED`, avbrutt → `UNKNOWN` |
 | `situation_signal_log` (30 d) | signalkilde, stadium, prioritet, varslet, utfall | signaltekst og grunner | `UNKNOWN` (en vurdering uten handling beviser ingenting) |
 | `events` (`CorrectionReceived`) | scoped refs og lukkede felt | korreksjonsteksten; ubetrodde hendelser ignoreres | (korreksjon, ikke erfaring) |
 
-Oppgavefamilien klassifiseres med kontraktens `classifyTaskFamily` (f.eks. `tool.read`, `agent.readonly`, `situation.omission`). Verdier som mangler gis `facts_missing`, aldri en gjetning; ukjent familie
+Oppgavefamilien klassifiseres med kontraktens `classifyTaskFamily` (f.eks. `tool.write_reversible`, `agent.mutating`, `situation.omission`). Verdier som mangler gis `facts_missing`, aldri en gjetning; ukjent familie
 blokkerer læring (`learning_eligible=false`).
+
+**PARTIAL/DEFERRED (rene lesinger):** verktøygatewayen skriver ingen `tool_executions`-rad for klasse A, så familien `tool.read` og utfallet «ren lesing fullført» oppstår aldri i produksjon (regelen finnes i koden, men nås ikke):
+registeret inneholder ingen rene lesinger. En egen lesekilde er en senere pakke. `agent.readonly` oppstår i praksis bare for oppgaver sendt manuelt til `/tasks/submit` med profilen `research` eller `verifier` (de interne
+produsentene bruker `executive` eller `coding`).
 
 **Utelatt helt:** helse- og gjesterom, `SECRET_RESTRICTED` og begrensede domener (lagres aldri, heller ikke med merkelapp); ukjent minneområde (kun merke `space_unknown`); rader fra før en fullført sletting.
 
-**PARTIAL (dokumentert):** verktøykall uten jobb har ukjent område og fanges ikke (et `memory_space`-felt på ledgeren ville lukket hullet, forslag).
+**PARTIAL (dokumentert):** verktøykall uten jobb har ukjent område og fanges ikke, f.eks. PR-publiseringen, som ikke sender `task_id` (et `memory_space`-felt på ledgeren ville lukket hullet, forslag).
 
 ## 3. Idempotens og etterpåklokskap
 
@@ -48,12 +52,15 @@ Prosjektoren og «glem dette» deler en lås per tenant, så en runde som pågå
 
 ## 5. Eierens innsyn og sletting
 
-- API (kun eier; skjermflate `DEFERRED`):
+- API (kun eier; skjermflate `DEFERRED`; rutene finnes bare med flagget PÅ):
   - `POST /owner/experience-ledger` med `action` = `list` | `get` | `stats` (filtre: `memory_space`, `task_family`, `outcome`, `limit`, `before`; `experience_id` for `get`).
-  - `POST /owner/experience-ledger/forget` med `experience_id` og `confirm: true`; krever signert enhet (step-up). Sletter erfaringen, unnlatelsen og korreksjonen og SPERRER kilden mot ny fangst.
-- Terminal: `ops/nas/experience-ledger.sh <status|list|show|forget> --tenant <id> [...]`. `forget` er en dry-run uten `--confirm <tenant>`. Med flagget AV viser kun `status` (flagget); alt annet nektes.
-- Sletting av minneområde, person og tenant (`ErasureService`) fjerner erfaringene; merkene (kun digest) beholdes ved person- og områdesletting og slettes med tenanten. Sletting av en samtale fjerner ikke
-  erfaringer. En korreksjon som peker på det glemte, fanges aldri, heller ikke når den skrives etter glemmingen.
+  - `POST /owner/experience-ledger/forget` med `experience_id` og `confirm: true`; krever signert enhet (step-up). Sletter erfaringen, unnlatelsen og korreksjonene og SPERRER kilden mot ny fangst.
+- Terminal: `ops/nas/experience-ledger.sh <status|list|show|forget|purge> --tenant <id> [...]`. `forget` og `purge` er en dry-run uten `--confirm <tenant>`. `purge` sletter utløpte rader (`retain_until` passert) slik
+  oppryddingsjobben gjør. Innsyn og sletting (`list`, `show`, `forget`, `purge`) virker uansett flagg (eierhandlinger; ingen ny oppstartsatferd når flagget er AV); `status` viser flagget og tellerne.
+- En korreksjon peker på en erfaring (`experience:<id>`) eller på en kilde som digest (`tool_execution:k_…`, `task:k_…`), aldri rå kildenøkkel. «Glem» følger både `prior_ref` og `target_ref`; en korreksjon som peker på det
+  glemte, fanges aldri, heller ikke når den skrives etter glemmingen.
+- Sletting av minneområde, person og tenant (`ErasureService`) fjerner erfaringene; merkene (kun digest) beholdes ved person- og områdesletting og slettes med tenanten. Personsletting tar også korreksjoner knyttet til
+  personens jobber og erfaringer, også når en annen har skrevet dem. Sletting av en samtale fjerner ikke erfaringer.
 
 ## 6. Slå på (eierbeslutning, ikke utført)
 
@@ -62,8 +69,9 @@ Prosjektoren og «glem dette» deler en lås per tenant, så en runde som pågå
 3. Sett `JARVIS_CI_EXPERIENCE=true` i NAS-`.env`, rull ut på nytt, sjekk loggen for `ci_experience_ledger` (oppstartslinjen) og kjør `ops/nas/experience-ledger.sh status --tenant <id>` (`flag: on`, tellere).
 4. Stikkprøve: `list` viser kun referanser og lukkede felt; ingen rå tekst.
 
-**Tilbakerulling:** fjern flagget og rull ut på nytt (ingen data endres; eksisterende rader blir liggende til `retain_until`, men oppryddingen kjører ikke med flagget AV). Skal data fjernes: `forget` før
-flagget fjernes, eller en slettetransaksjon. Migrasjonen rulles ikke tilbake (append-only); en eventuell fjerning skjer i en ny migrasjon.
+**Tilbakerulling:** fjern flagget og rull ut på nytt (ingen data endres; eksisterende rader blir liggende, og den automatiske oppryddingen kjører IKKE med flagget AV (`DEFERRED`), så de kan bli liggende forbi
+`retain_until`). Fjern dem med `ops/nas/experience-ledger.sh purge` (utløpte rader) eller `forget` (enkeltrader); begge virker med flagget AV. Migrasjonen rulles ikke tilbake (append-only); en eventuell fjerning
+skjer i en ny migrasjon.
 
 ## 7. Kjente begrensninger og åpne beslutninger
 
@@ -73,7 +81,14 @@ flagget fjernes, eller en slettetransaksjon. Migrasjonen rulles ikke tilbake (ap
 | Verifiserte utfall fra `ev.outcome-ledger` (EV-11) | `DEFERRED` (WP-CI1b) |
 | Produsenter for CRM-, samtale-, forpliktelses- og påminnelseshendelser; `CorrectionReceived` har ingen produsent ennå | `DEFERRED` / `PARTIAL` |
 | Verktøykall uten jobb (ukjent område) | `PARTIAL` |
-| Oppbevaring etter at flagget slås AV; sletting av egne rader når flagget er AV | EIERBESLUTNING |
+| Rene lesinger (klasse A, `tool.read`) fanges ikke; `agent.readonly` bare ved manuell innsending | `PARTIAL` / `DEFERRED` |
+| Automatisk opprydding mens flagget er AV (terminalens `purge`/`forget` virker) | `DEFERRED` |
+| Prosjektoren merker kun datafeil (SQLSTATE 22/23); andre feil prøves igjen hver runde, så 200 varig feilende rader (rundestørrelsen) i en kilde kan sperre nyere rader | kjent grense |
+| En jobb med både `business` og `personal` føres på `personal`; sletting av `business`-området tar ikke erfaringen (kun referanser) | kjent grense |
+| Unnlatelser: et senere signal med prioritet `high` teller uansett hva den første vurderingen hadde; alvorligheten settes av det første senere signalet | kjent grense |
+| `verified_on_success` leses fra dagens verktøyregister, også for rader opptil 180 dager gamle | kjent grense |
+| En korreksjon skrevet av en annen om en slettet persons erfaring, men prosjektert etter slettingen, blir stående som en innholdsløs peker; områdesletting tar ikke korreksjoner i andre områder som peker inn i det slettede | kjent grense |
+| `retain_until` avgrenses ikke ved INSERT (kun prosjektoren setter den); app-rollen kan sette slettemerket og fjerne «glemt»-merker (samme mønster som resten av repoet) | kjent grense |
 | Oppbevaringsvindu for `tasks`/`events` (180 d) | EIERBESLUTNING |
 | Fler-tenant (kun eierens tenant behandles) | `DEFERRED` |
 | Ingen indeks på `tool_executions(executed_at)` for prosjektorens spørring | kjent begrensning (måles på NAS) |

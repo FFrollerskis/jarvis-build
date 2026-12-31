@@ -105,11 +105,11 @@ HF1 er kilden til eierens autonomi. De øvrige radene i ADR-001 §4 har en inter
 - **Konflikt:** EV-11 skal eie utfallsdata, men HF6 har et eget utfallsevidens-spor, HF5 en egen virkningshendelse og HF4 (EX-8) egne utfallsmål. Planene krever ellers ett eierskap per funksjon (D-PROG-02).
 - **Planer og §:** HF2 EV-11; HF6 CI-1; HF5 JX-6; HF4 EX-8; D-PROG-02.
 - **Kanonisk eier (§24.1):** HF2 (EV-11 eier utfallslageret); de andre projiserer.
-- **Komponenter og kontrakter:** ingen komponent i indeksen eier EV-11-lageret ennå, og `config/continuity/single-owner.json` har ingen funksjon for det; `ci.experience-ledger` (planned) har gjort krav på tabellen `ci_outcome_evidence`; `jx.impact-ledger` er planned.
-- **Midlertidig oppførsel:** ingen plan bygger en utfallstabell før ett eierskap er ført i indeksen; HF6-projektorer poller kildetabeller til da; duplicate-owner-skanningen (PG1) fanger et dobbelt krav.
+- **Komponenter og kontrakter:** `ev.outcome-ledger` (dormant, D-547) eier EV-11-lageret, og `config/continuity/single-owner.json` fører funksjonen `outcome_evidence` på den; `ci.experience-ledger` eier ingen utfallstabell (`ci_outcome_evidence` er fjernet fra manifestet, og lesing via leseporten `OutcomeLedgerReader` er ikke koblet ennå); `jx.impact-ledger` er planned.
+- **Midlertidig oppførsel:** ingen plan bygger en utfallstabell før ett eierskap er ført i indeksen; HF6-projektorer poller kildetabeller til leseporten er koblet; duplicate-owner-skanningen (PG1) fanger et dobbelt krav.
 - **Status:** `OPEN_LEAD`
-- **Referanse:** D-498, D-512, D-515; `config/program/components/ci.experience-ledger.json`.
-- **Hvem avgjør:** lead under D-497 (bekrefte at EV-11-skjema og -port bygges først, og føre eierskapet i indeksen).
+- **Referanse:** D-498, D-512, D-515, D-541, D-547; `config/program/components/ci.experience-ledger.json`, `config/continuity/single-owner.json`.
+- **Hvem avgjør:** lead under D-497 (bekrefte at EV-11-skjema og -port bygges først, og føre eierskapet i indeksen). D-547 har gjort begge deler; lead kan lukke raden.
 
 #### PCF-2-05 · Kjøretidsinventar (EV-1) mot programindeksen og per-organisasjon-inventar
 
@@ -469,9 +469,9 @@ HF5 eier kontinuitet, forpliktelser og påminnelser, samtale- og CRM-integrasjon
 - **Referanse:** D-512, D-507, D-500, D-592; `modules/core/src/db/migrations/220_commitment_core.sql`, `modules/commitments/test/wpjx3a-schema-db.test.ts`, `packages/contracts/test/wpci0-building-blocks.test.ts`.
 - **Hvem avgjør:** ingen åpen avgjørelse; lead vedlikeholder. Samme sak som `PCF-3-03`.
 
-### 5.6 HF6 (12 rader)
+### 5.6 HF6 (13 rader)
 
-HF6 er konfliktreglene (§24) og læringslaget (CI-0 til CI-11) i ett. Radnumrene følger HF6 sin konfliktliste (E1 punkt 1-12 i analysen).
+HF6 er konfliktreglene (§24) og læringslaget (CI-0 til CI-11) i ett. Radnumrene 1-12 følger HF6 sin konfliktliste (E1 punkt 1-12 i analysen); `PCF-6-13` ble funnet under byggingen av CI-1.
 
 #### PCF-6-01 · Forrang for eierens autonomi (§24.2 trinn 5) mot ADR-001 §2.1
 
@@ -605,18 +605,29 @@ HF6 er konfliktreglene (§24) og læringslaget (CI-0 til CI-11) i ett. Radnumren
 - **Referanse:** Q-114 pkt 4, Q-86 pkt 2; ADR-001 §4 X-21; D-406, D-450; `packages/contracts/test/wpci0-ownership-guards.test.ts`.
 - **Hvem avgjør:** eieren (navngitt D-beslutning som sier hvilke linjer i listene og hvilken del av regel 10 som viker for HF6).
 
+#### PCF-6-13 · Fasetabellen for CI-1 krever en autoritetsmodul som indeksen fører som planlagt
+
+- **Konflikt:** fasevakten krever `mc.org-authority` (minst 0.1.0) for CI-1, men indeksen fører komponenten som planlagt (ingen kontrakt og ingen tabeller). Koblingen gir funnet `dependency_on_planned` for `ci.experience-ledger`, selv om organisasjonsprofil og medlemskap (migrasjon 160), organisasjonsøkter (162) og autoritetspolicyer (165) finnes bak flagg og er ført under `core.identity` og `core.policy`.
+- **Planer og §:** HF6 CI-1; HF3 MC-2, MC-3 og MC-7.
+- **Kanonisk eier (§24.1):** HF3 for organisasjons- og autoritetsmodellen; HF6 for fasevakten.
+- **Komponenter og kontrakter:** `mc.org-authority` (planned), `ci.experience-ledger`, `ci.contracts` (fasetabellen i `packages/contracts/src/learning-phases.ts`), `core.identity`, `core.policy`, `program.canonical-index`.
+- **Midlertidig oppførsel:** avhengigheten beholdes; indeksen står i rapportmodus med ett kjent funn (`dependency_on_planned`, `ci.experience-ledger` mot `mc.org-authority`); `guard.mode=enforce` settes ikke mens funnet står, og baselinen utvides ikke; CI-1-koden er sovende.
+- **Status:** `OPEN_LEAD`
+- **Referanse:** D-515, D-547, Q-115; `docs/runbooks/WPCI1A_EXPERIENCE_LEDGER.md`, `config/program/components/mc.org-authority.json`.
+- **Hvem avgjør:** lead under D-497, før `guard.mode=enforce`: enten føres `mc.org-authority` med riktig status (den kan være delvis bygd), eller CI-1-tabellen endres (`ci.contracts`-versjonen økes).
+
 ## 6. Oppsummering (talt maskinelt)
 
-Tallene er talt av et skript over radene i §5 (kommandoene i §4 gir de samme tallene per status og per plan), ikke skrevet for hånd. Status per 2026-12-27.
+Tallene er talt av et skript over radene i §5 (kommandoene i §4 gir de samme tallene per status og per plan), ikke skrevet for hånd. Status per 2026-12-31.
 
 | Status | Antall |
 |---|---|
 | `RESOLVED_BY_ADOPTION` | 5 |
 | `IMPLEMENTED_SAFE_DEFAULT` | 14 |
 | `OPEN_OWNER` | 13 |
-| `OPEN_LEAD` | 7 |
+| `OPEN_LEAD` | 8 |
 | `DEFERRED` | 9 |
-| **Sum** | **48** |
+| **Sum** | **49** |
 
 | Plan | `RESOLVED_BY_ADOPTION` | `IMPLEMENTED_SAFE_DEFAULT` | `OPEN_OWNER` | `OPEN_LEAD` | `DEFERRED` | Sum |
 |---|---|---|---|---|---|---|
@@ -625,8 +636,8 @@ Tallene er talt av et skript over radene i §5 (kommandoene i §4 gir de samme t
 | HF3 | 1 | 2 | 2 | 0 | 1 | 6 |
 | HF4 | 1 | 1 | 1 | 0 | 5 | 8 |
 | HF5 | 1 | 6 | 1 | 1 | 0 | 9 |
-| HF6 | 2 | 3 | 5 | 2 | 0 | 12 |
-| **Sum** | **5** | **14** | **13** | **7** | **9** | **48** |
+| HF6 | 2 | 3 | 5 | 3 | 0 | 13 |
+| **Sum** | **5** | **14** | **13** | **8** | **9** | **49** |
 
 **`OPEN_OWNER` (13 rader), gruppert som i Q-114.** Ingen av dem er avgjort; hver har en trygg standard som gjelder til eieren handler.
 
@@ -637,7 +648,7 @@ Tallene er talt av et skript over radene i §5 (kommandoene i §4 gir de samme t
 - Pkt 5, Domain Mastery (trading, sikkerhetsarbeid): `PCF-6-08`.
 - Pkt 6, fysisk handling, NAS, betaling og personvern: `PCF-2-09` (separat vert), `PCF-3-05` (hva NAS-en er i miljøene; Q-103 pkt 1), `PCF-5-08` (RPO og RTO; Q-107 pkt 4, Q-62), `PCF-6-07` (retensjonsvinduer; Q-99 pkt 1, Q-109 pkt 4).
 
-**`OPEN_LEAD` (7 rader).** Lead avgjør under D-497; eieren kan nedlegge veto: `PCF-2-04` (eierskap til EV-11-utfallslageret føres i indeksen), `PCF-2-08` (stagingstrategi), `PCF-2-10` (`JARVIS_EV_VERIFIED_GATES` mot evidensreferanser), `PCF-2-12` (etiketter for EV-22 og EV-23), `PCF-5-07` (flaggnavn før JX1b), `PCF-6-02` (erklæring av programindeksen; følger Q-115), `PCF-6-10` (holdout-utvidelse av EV-4 før CI-5).
+**`OPEN_LEAD` (8 rader).** Lead avgjør under D-497; eieren kan nedlegge veto: `PCF-2-04` (eierskap til EV-11-utfallslageret føres i indeksen), `PCF-2-08` (stagingstrategi), `PCF-2-10` (`JARVIS_EV_VERIFIED_GATES` mot evidensreferanser), `PCF-2-12` (etiketter for EV-22 og EV-23), `PCF-5-07` (flaggnavn før JX1b), `PCF-6-02` (erklæring av programindeksen; følger Q-115), `PCF-6-10` (holdout-utvidelse av EV-4 før CI-5), `PCF-6-13` (autoritetsmodulen i fasetabellen for CI-1).
 
 **`DEFERRED` (9 rader)** hører til navngitte pakker: EV-13-pakken (`PCF-2-03`), PG2 (`PCF-2-05`), MC-6b og EV-12 (`PCF-2-11`), MC-13 del b (`PCF-3-04`), EX3 (`PCF-4-02`), MC-E3 og MC-12 (`PCF-4-03`), MC-E1 (`PCF-4-04`), MC-9 (`PCF-4-06`) og CI-11 (`PCF-4-07`).
 
