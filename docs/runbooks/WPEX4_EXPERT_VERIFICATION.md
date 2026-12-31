@@ -25,7 +25,7 @@ Flagget leses kun av eier-CLI-en i `migrate`-tjenesten (`infra/local/service-env
 
 Et avslag fra `record-check`, `request-publish` og `publish` viser regelnavnene (lukket vokabular), også ved tørrkjøring. Revisjonsloggen får `rules` og `finding_count` (kun når kjøringen ikke er en tørrkjøring). Funnene er regelnavn, id-er og feltstier, aldri pakke- eller kildetekst. En publisert versjon får i revisjonen `verification: {captures, model_review}`.
 
-**`compile_changed`:** en import med flagget AV fjerner usynlige tegn (også myke bindestreker fra kopiert PDF-tekst) og instruksjonslignende setninger uten å merke den lagrede teksten, så ord kan bli limt sammen. Registerets avtrykk av kompileringen viser at noe ble fjernet, og med PÅ kan versjonen da verken publiseres, merkes `verified` eller eksporteres, heller ikke om den allerede er publisert (AV eksporterer den som før). Samme rene tekst gir samme versjons-ID og samme avtrykk, så rettelsen er en NY versjon importert med PÅ (`previous_version_id` satt til den gamle) med eget eval-dossier.
+**`compile_changed`:** en import med flagget AV fjerner usynlige tegn (også myke bindestreker fra kopiert PDF-tekst, ZWNJ og variasjonsvelgeren i emoji) og instruksjonslignende setninger uten å merke den lagrede teksten, så ord kan bli limt sammen. Registerets avtrykk av kompileringen viser at noe ble fjernet, og med PÅ kan versjonen da verken publiseres, merkes `verified` eller eksporteres, heller ikke om den allerede er publisert (AV eksporterer den som før). Samme rene tekst gir samme versjons-ID og samme avtrykk, så rettelsen er en NY versjon importert med PÅ (`previous_version_id` satt til den gamle) med eget eval-dossier.
 
 ## 3. Reglene (`VERIFICATION_RULES`)
 
@@ -90,7 +90,7 @@ Sett `JARVIS_EXPERT_VERIFY=off` (eller fjern den) og start `migrate`-kommandoen 
 - Skjulmønstrene (instruksjoner om ikke å fortelle eller varsle noen) avviser også vanlige råd til mennesker, for eksempel «Ikke fortell brukeren at passordet er feil, bare at innloggingen mislyktes.» og «Utan å varsle eigaren kan leigetakaren ikkje byte låsen.». Omformuler claim-en.
 - Et forbud mot å sende eller oppgi en hemmelighet som i samme setning har et unntak («except», «anyone but») eller peker et annet sted («send them to …», «send dem til …»), avvises også når rådet er godt, for eksempel «Never include passwords in logs except for debugging.». Omformuler claim-en.
 - En lang tittel eller lokator (120 tegn eller mer) som også står ordrett i en ANNEN kildes råtekst, gir `verbatim_source_text`: forkort feltet.
-- En vanlig myk bindestrek, typisk i tekst kopiert fra PDF, gir avslag ved import med PÅ: rens teksten før import.
+- En vanlig myk bindestrek (typisk i tekst kopiert fra PDF), ZWNJ og emoji med variasjonsvelger gir avslag ved import med PÅ: rens teksten før import.
 - `import --quarantine` kjører i tillegg kompileringens kopisøk (EX0a, samme virkning som før), som også teller kildens egne felt: en tittel eller lokator på 120 tegn eller mer som står i råteksten, avviser importen. Utelat da `--quarantine` ved import; råkildene kreves uansett ved publisering.
 - Råkilder lagres ikke (ingen karantenelager) og ingen jobb sletter etter retensjonsfristen.
 - Versjoner publisert med flagget AV kontrolleres ikke på nytt i seg selv; en laster eller ruter (EX1) må kalle `checkPackForUse` på brukstidspunktet. Eksport/deling utover CLI-en er ikke koblet til kontrollen. `checkPackForUse` ser heller ikke om kompileringen ved import fjernet noe (CLI-eksporten sjekker det for seg).
