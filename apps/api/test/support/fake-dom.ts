@@ -12,6 +12,8 @@ export class FakeElement {
   className = "";
   open = false;
   disabled = false;
+  /** WP-UI1b (tillegg): avkrysningsfelt (`input type=checkbox`). */
+  checked = false;
   value = "";
   returnValue = "";
   content = "";
