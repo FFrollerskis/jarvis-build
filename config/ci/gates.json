@@ -3,14 +3,15 @@
   "jobs": {
     "build-test": { "timeout_minutes": 270 },
     "windows-git-auth": { "timeout_minutes": 30 },
-    "gitleaks": { "timeout_minutes": 40 }
+    "gitleaks": { "timeout_minutes": 40 },
+    "supply-chain": { "timeout_minutes": 20 }
   },
   "gates": [
     {
       "id": "dependency-check",
       "title": "Avhengighetsendringer mot basen (EV-7: pakker, lockfile, workspace, .npmrc)",
       "argv": ["node", "--experimental-transform-types", "--no-warnings", "{tool_root}/ops/evolution/dependency-check.ts", "--cwd", "{root}", "--base", "{base_ref}"],
-      "job": "build-test",
+      "job": "supply-chain",
       "status": "active",
       "blocking": true,
       "needs": ["git_base_ref"],
@@ -38,7 +39,7 @@
       "id": "supply-risk",
       "title": "Risikoport for nye pakker og versjoner (EV-7); uten registerdata er pakken ukjent og porten rød",
       "argv": ["node", "--experimental-transform-types", "--no-warnings", "{tool_root}/ops/supply/risk.ts", "--cwd", "{root}", "--base", "{base_ref}", "--fetch"],
-      "job": "build-test",
+      "job": "supply-chain",
       "status": "active",
       "blocking": true,
       "needs": ["git_base_ref"],

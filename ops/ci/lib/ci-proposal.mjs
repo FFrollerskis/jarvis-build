@@ -1,12 +1,12 @@
-import { GATE_CALL, PNPM_INSTALL_RUN, PRE_REBUILD_GATE_IDS, REBUILD_RUN, SCRIPT_FREE_INSTALL_RUN, SUPPLY_GATE_ID, WorkflowParseError, gateRunLine, gitleaksInstallRun, parseWorkflow } from "./workflow.mjs";
+import { EXPECTED_RUNS_ON, GATE_CALL, INSTALL_GATE_ID, PNPM_INSTALL_RUN, PRE_REBUILD_GATE_IDS, REBUILD_RUN, SCRIPT_FREE_INSTALL_RUN, SUPPLY_GATE_ID, SUPPLY_JOB_GATE_IDS, WorkflowParseError, gateRunLine, gitleaksInstallRun, parseWorkflow } from "./workflow.mjs";
 
 /**
  * WP-OPS2b (B2): genererer `ops/ci/ci.yml.proposed` av den EKTE `.github/workflows/ci.yml` (som aldri røres: den er en beskyttet sti og Actions er av, D-407/JARVIS-144). Forslaget er dagens fil pluss:
  * `timeout-minutes` på hver jobb (fra manifestet), hver `uses:` pinnet til commit med versjonskommentar (fra `config/ci/pins.json`), `persist-credentials: false` på hver utsjekking, hvert legacy-steg som en port
  * erstatter (`ci.replaces`) byttet mot portstegene `node ops/ci/run-gates.mjs --only <id>` i manifestets rekkefølge, og i gitleaks-jobben et `setup-node` (kjøreren trenger det; ingen pnpm) og en nedlasting som verifiseres med `sha256sum -c`.
- * I jobben med forsyningsporten (`dependency-check`) og i gitleaks-jobben står et `setup-node` uten cache FØR utsjekkingen (det kjører da aldri i PR-ens arbeidstre; dets indre oppførsel er NOT VERIFIED). Porten kommer rett etter
- * utsjekkingen, FØR `pnpm/action-setup` og enhver pnpm-kommando (porten har ingen avhengigheter): pnpm laster PR-ens `.pnpmfile.cjs`/`.npmrc` ved hver kommando og legger `node_modules/.bin` først i PATH. Deretter installeres det
- * uten skript og pnpmfile. Portene i `PRE_REBUILD_GATE_IDS` (WP-EV7) kommer så, deretter `pnpm -r rebuild`, deretter de øvrige portene.
+ * Forsyningsportene (`SUPPLY_JOB_GATE_IDS`) står i en egen jobb som generatoren lager og legger til sist: `setup-node` uten cache FØR utsjekkingen (det kjører da aldri i PR-ens arbeidstre; dets indre oppførsel er NOT VERIFIED),
+ * utsjekking og portene, uten pnpm og uten installasjon (portene har ingen avhengigheter; pnpm laster PR-ens `.pnpmfile.cjs`/`.npmrc` ved hver kommando og legger `node_modules/.bin` først i PATH). Gitleaks-jobben får samme
+ * node-oppsett. I byggjobben (den med `install-scripts`) installeres det uten skript og pnpmfile; så portene i `PRE_REBUILD_GATE_IDS` (WP-EV7), `pnpm -r rebuild` og de øvrige portene.
  * Linjebasert og deterministisk: samme inndata gir samme tekst. Alt generatoren ikke forstår gir `ProposalError` (aldri en gjetning), og en vakt-test krever at den innsjekkede fila er nøyaktig det generatoren gir.
  */
 export class ProposalError extends Error {}
@@ -59,19 +59,30 @@ export function renderProposal(realText, manifest, pins) {
   const edits = [];
   /** `at` = første linje som erstattes (eller der det settes inn), `remove` = antall linjer som fjernes. */
   const edit = (at, remove, insert) => edits.push({ at, remove, insert, seq: edits.length });
-  if (!manifest.gates.some((g) => g.id === SUPPLY_GATE_ID && g.job !== null)) throw new ProposalError(`manifestet har ingen jobb med porten ${SUPPLY_GATE_ID}`);
+  const jobOf = (id) => manifest.gates.find((g) => g.id === id)?.job ?? null;
+  const supplyId = jobOf(SUPPLY_GATE_ID);
+  const buildId = jobOf(INSTALL_GATE_ID);
+  if (supplyId === null) throw new ProposalError(`manifestet har ingen jobb med porten ${SUPPLY_GATE_ID}`);
+  if (buildId === null) throw new ProposalError(`manifestet har ingen jobb med porten ${INSTALL_GATE_ID}`);
+  if (supplyId === buildId) throw new ProposalError(`porten ${SUPPLY_GATE_ID} må ligge i en egen jobb, ikke i jobben med ${INSTALL_GATE_ID}`);
+  const supplyGates = manifest.gates.filter((g) => g.job === supplyId);
+  if (supplyGates.some((g) => !SUPPLY_JOB_GATE_IDS.includes(g.id))) throw new ProposalError(`jobben ${supplyId} tar bare portene ${SUPPLY_JOB_GATE_IDS.join(", ")}`);
+  if (supplyGates[0].id !== SUPPLY_GATE_ID) throw new ProposalError(`jobben ${supplyId}: porten ${SUPPLY_GATE_ID} må stå først av portene`);
+  for (const [ids, anchor] of [[SUPPLY_JOB_GATE_IDS, SUPPLY_GATE_ID], [PRE_REBUILD_GATE_IDS, INSTALL_GATE_ID]]) {
+    for (const id of ids) if (jobOf(id) !== null && jobOf(id) !== jobOf(anchor)) throw new ProposalError(`porten ${id} hører hjemme i jobben med ${anchor}`);
+  }
   const wantedJobs = Object.keys(manifest.jobs);
   for (const job of doc.jobs) if (!wantedJobs.includes(job.id)) throw new ProposalError(`jobben ${job.id} finnes ikke i manifestet`);
-  for (const id of wantedJobs) if (!doc.jobs.some((j) => j.id === id)) throw new ProposalError(`manifestets jobb ${id} finnes ikke i ci.yml`);
+  for (const id of wantedJobs) if (id !== supplyId && !doc.jobs.some((j) => j.id === id)) throw new ProposalError(`manifestets jobb ${id} finnes ikke i ci.yml`);
+  if (!Object.hasOwn(EXPECTED_RUNS_ON, supplyId)) throw new ProposalError(`ingen runs-on i kontrakten for jobben ${supplyId}`);
 
   for (const job of doc.jobs) {
     if (job.runsOnLine < 0) throw new ProposalError(`jobben ${job.id} har ingen runs-on`);
     if (job.timeoutRaw !== null) throw new ProposalError(`jobben ${job.id} har allerede timeout-minutes: ci.yml er endret siden forslaget ble laget`);
+    if (job.id === supplyId) throw new ProposalError(`jobben ${supplyId} finnes allerede i ci.yml (forsyningsjobben lages av generatoren)`);
     edit(job.runsOnLine + 1, 0, [`    timeout-minutes: ${manifest.jobs[job.id].timeout_minutes}`]);
 
     const gates = manifest.gates.filter((g) => g.job === job.id);
-    const supply = gates.findIndex((g) => g.id === SUPPLY_GATE_ID);
-    if (supply > 0) throw new ProposalError(`jobben ${job.id}: porten ${SUPPLY_GATE_ID} må stå først av portene`);
     const replaces = new Map(gates.filter((g) => typeof g.ci?.replaces === "string").map((g) => [g.ci.replaces, g.id]));
     const legacy = job.steps.filter((s) => s.run !== null && replaces.has(s.run));
     if (gates.length > 0) {
@@ -80,16 +91,15 @@ export function renderProposal(realText, manifest, pins) {
       legacy.forEach((s, k) => { if (k > 0 && s.index !== legacy[k - 1].index + 1) throw new ProposalError(`jobben ${job.id}: legacy-stegene som erstattes er ikke sammenhengende`); });
       for (const s of legacy) if (s.leadStart !== s.start) throw new ProposalError(`jobben ${job.id}: et erstattet steg har kommentarer foran seg som ville gått tapt`);
     }
-    if (supply === 0) {
+    if (job.id === buildId) {
       const installs = job.steps.filter((s) => s.run === PNPM_INSTALL_RUN);
       if (installs.length !== 1 || installs[0].runBlock || installs[0].index > legacy[0].index) throw new ProposalError(`jobben ${job.id}: forventet ett installasjonssteg (\`run: ${PNPM_INSTALL_RUN}\`) foran portene`);
       edit(installs[0].runLine, 1, [`        run: ${SCRIPT_FREE_INSTALL_RUN}`]);
     }
 
-    const supplyGate = supply === 0 ? gates[0] : null;
-    // Node-oppsettet uten cache står FØR utsjekkingen (i forsyningsportens jobb og i gitleaks-jobben), så `setup-node` aldri kjører i PR-ens arbeidstre. Registreres FØR utsjekkingens egne endringer:
+    // Node-oppsettet uten cache står FØR utsjekkingen (i gitleaks-jobben, som i forsyningsjobben), så `setup-node` aldri kjører i PR-ens arbeidstre. Registreres FØR utsjekkingens egne endringer:
     // ved lik posisjon havner lavest rekkefølgenummer først.
-    if (supplyGate !== null || job.id === "gitleaks") {
+    if (job.id === "gitleaks") {
       const checkout = job.steps[0];
       if (checkout?.uses?.action !== "actions/checkout") throw new ProposalError(`jobben ${job.id}: første steg må være actions/checkout (node-oppsettet settes rett før det)`);
       edit(checkout.leadStart, 0, [...nodeSetupLines(pins), ""]);
@@ -115,25 +125,31 @@ export function renderProposal(realText, manifest, pins) {
     }
     if (job.id === "gitleaks" && !installReplaced) throw new ProposalError("gitleaks-jobben har ikke steget «Install gitleaks»");
 
-    // Forsyningsporten står rett etter utsjekkingen (og etter node-oppsettet uten cache foran den), før pnpm. Settes inn etter utsjekkingens egne endringer (samme posisjon: lavest rekkefølgenummer først).
-    if (supplyGate !== null) edit(job.steps[0].end, 0, ["", ...renderGateStep(supplyGate)]);
-
     if (gates.length > 0) {
-      const rest = supplyGate === null ? gates : gates.slice(1);
-      // Portene som leser forsyningskjeden går mellom installasjonen (uten skript) og `pnpm -r rebuild`; de må stå rett etter forsyningsporten i manifestet, ellers ville rekkefølgen i filen avvike.
-      const pre = rest.filter((g) => PRE_REBUILD_GATE_IDS.includes(g.id));
-      if (pre.length > 0 && supplyGate === null) throw new ProposalError(`jobben ${job.id}: porten ${pre[0].id} hører hjemme i jobben med ${SUPPLY_GATE_ID}`);
-      if (pre.some((g, k) => rest[k] !== g)) throw new ProposalError(`jobben ${job.id}: portene før pnpm -r rebuild må stå rett etter ${SUPPLY_GATE_ID} i manifestet`);
+      // Portene som leser forsyningskjeden går mellom installasjonen (uten skript) og `pnpm -r rebuild`; de må stå først blant byggjobbens porter i manifestet, ellers ville rekkefølgen i filen avvike.
+      const pre = job.id === buildId ? gates.filter((g) => PRE_REBUILD_GATE_IDS.includes(g.id)) : [];
+      if (pre.some((g, k) => gates[k] !== g)) throw new ProposalError(`jobben ${job.id}: portene før pnpm -r rebuild (${PRE_REBUILD_GATE_IDS.join(", ")}) må stå først i jobben ${job.id} i manifestet`);
       const block = [];
       const push = (lines) => { if (block.length > 0) block.push(""); block.push(...lines); };
       for (const g of pre) push(renderGateStep(g));
-      if (supplyGate !== null) push(["      - name: Run install scripts (after dependency check)", `        run: ${REBUILD_RUN}`]);
-      for (const g of rest.slice(pre.length)) push(renderGateStep(g));
+      if (job.id === buildId) push(["      - name: Run install scripts (after allowlist check)", `        run: ${REBUILD_RUN}`]);
+      for (const g of gates.slice(pre.length)) push(renderGateStep(g));
       const first = legacy[0];
       const last = legacy[legacy.length - 1];
       edit(first.start, last.end - first.start, block);
     }
   }
+
+  // Forsyningsjobben legges til sist: node uten cache FØR utsjekkingen, så portene. Ingen pnpm og ingen installasjon.
+  const checkoutPin = pinOf(pins, "actions/checkout");
+  const supplySteps = [
+    nodeSetupLines(pins),
+    [`      - uses: actions/checkout@${checkoutPin.sha} # ${checkoutPin.version}`, "        with:", "          fetch-depth: 0", "          persist-credentials: false"],
+    ...supplyGates.map(renderGateStep)
+  ];
+  const tail = doc.lines.at(-1) === "" ? doc.lines.length - 1 : doc.lines.length;
+  const header = ["", `  ${supplyId}:`, `    runs-on: ${EXPECTED_RUNS_ON[supplyId]}`, `    timeout-minutes: ${manifest.jobs[supplyId].timeout_minutes}`, "    steps:"];
+  edit(tail, 0, [...header, ...supplySteps.flatMap((lines, k) => (k === 0 ? lines : ["", ...lines]))]);
 
   // Anvend nedenfra og opp. Like posisjoner: lavest rekkefølgenummer havner først i utdata.
   const sorted = [...edits].sort((a, b) => b.at - a.at || b.seq - a.seq);

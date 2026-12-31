@@ -21,7 +21,7 @@ const PINNED = [
   {
     id: "dependency-check",
     argv: node("--experimental-transform-types", "--no-warnings", "{tool_root}/ops/evolution/dependency-check.ts", "--cwd", "{root}", "--base", "{base_ref}"),
-    job: "build-test",
+    job: "supply-chain",
     ...active,
     needs: ["git_base_ref"],
     timeout_minutes: 5,
@@ -41,7 +41,7 @@ const PINNED = [
   {
     id: "supply-risk",
     argv: node("--experimental-transform-types", "--no-warnings", "{tool_root}/ops/supply/risk.ts", "--cwd", "{root}", "--base", "{base_ref}", "--fetch"),
-    job: "build-test",
+    job: "supply-chain",
     ...active,
     needs: ["git_base_ref"],
     timeout_minutes: 10,
@@ -168,7 +168,7 @@ const PINNED = [
 describe("portmanifestet er festet", () => {
   it("skjema og jobbfrister", () => {
     const rest = Object.fromEntries(Object.entries(manifest).filter(([key]) => key !== "gates"));
-    expect(rest).toEqual({ schema: "ci-gates/v1", jobs: { "build-test": { timeout_minutes: 270 }, "windows-git-auth": { timeout_minutes: 30 }, gitleaks: { timeout_minutes: 40 } } });
+    expect(rest).toEqual({ schema: "ci-gates/v1", jobs: { "build-test": { timeout_minutes: 270 }, "windows-git-auth": { timeout_minutes: 30 }, gitleaks: { timeout_minutes: 40 }, "supply-chain": { timeout_minutes: 20 } } });
   });
 
   it("hver testfil en port peker på finnes i repoet (en testkjører hopper i stillhet over et filnavn den ikke finner, så halv dekning ville vært grønn)", () => {

@@ -33,9 +33,10 @@ describe("parseWorkflow: den ekte filen og forslaget", () => {
     expect(real.top.find((t) => t.key === "name").inline).toBe("CI");
   });
 
-  it("de tre jobbene, runs-on og timeout-minutes (ekte fil uten, forslag med verdiene fra manifestet)", () => {
+  it("jobbene (ekte fil tre, forslag i tillegg forsyningsjobben), runs-on og timeout-minutes (ekte fil uten, forslag med verdiene fra manifestet)", () => {
     expect(real.jobs.map((j) => j.id)).toEqual(["build-test", "windows-git-auth", "gitleaks"]);
-    expect(real.jobs.map((j) => j.runsOn)).toEqual(Object.values(EXPECTED_RUNS_ON));
+    expect(real.jobs.map((j) => j.runsOn)).toEqual(real.jobs.map((j) => EXPECTED_RUNS_ON[j.id]));
+    expect(proposal.jobs.map((j) => j.runsOn)).toEqual(Object.values(EXPECTED_RUNS_ON));
     expect(real.jobs.map((j) => j.timeoutRaw)).toEqual([null, null, null]);
     expect(proposal.jobs.map((j) => j.id)).toEqual(Object.keys(manifest.jobs));
     expect(proposal.jobs.map((j) => j.timeoutRaw)).toEqual(Object.values(manifest.jobs).map((j) => String(j.timeout_minutes)));
@@ -45,14 +46,14 @@ describe("parseWorkflow: den ekte filen og forslaget", () => {
 
   it("antall steg per jobb", () => {
     expect(real.jobs.map((j) => j.steps.length)).toEqual([9, 5, 3]);
-    expect(proposal.jobs.map((j) => j.steps.length)).toEqual([18, 5, 4]);
+    expect(proposal.jobs.map((j) => j.steps.length)).toEqual([15, 5, 4, 4]);
   });
 
   it("uses/with/ref/kommentar: den ekte filen bruker flytende @v4, forslaget commit-pinner med versjonskommentar", () => {
     const a = real.jobs[0].steps[0];
     expect(a.uses).toEqual({ action: "actions/checkout", ref: "v4", comment: null });
     expect(a.with).toEqual({ "fetch-depth": "0" });
-    const b = proposal.jobs[0].steps[1];
+    const b = proposal.jobs[0].steps[0];
     expect(b.uses).toEqual({ action: "actions/checkout", ref: pins.actions["actions/checkout"].sha, comment: pins.actions["actions/checkout"].version });
     expect(b.with).toEqual({ "fetch-depth": "0", "persist-credentials": "false" });
     expect(b.withLast).toBeGreaterThan(b.withLine);
@@ -61,13 +62,13 @@ describe("parseWorkflow: den ekte filen og forslaget", () => {
   });
 
   it("en kommentar inni with: avbryter ikke tabellen", () => {
-    const b = proposal.jobs[0].steps[1];
+    const b = proposal.jobs[0].steps[0];
     expect(proposal.lines[b.withLine + 1].trim().startsWith("# WP-MC6a")).toBe(true);
     expect(Object.keys(b.with)).toEqual(["fetch-depth", "persist-credentials"]);
   });
 
   it("if/env/run på dependency-check-steget", () => {
-    const dep = proposal.jobs[0].steps.find((s) => s.name === "Dependency check (EV-7)");
+    const dep = proposal.jobs.find((j) => j.id === "supply-chain").steps.find((s) => s.name === "Dependency check (EV-7)");
     expect(dep.ifExpr).toBe("github.event_name == 'pull_request'");
     expect(dep.env).toEqual({ JARVIS_CI_BASE_REF: "refs/remotes/origin/${{ github.base_ref }}" });
     expect(dep.run).toBe("node ops/ci/run-gates.mjs --only dependency-check");

@@ -17,9 +17,10 @@ describe("det ekte manifestet (config/ci/gates.json)", () => {
     expect(() => loadManifest(join(ROOT, "config/ci/gates.json"))).not.toThrow();
   });
 
-  it("har de forventede portene, i en fast rekkefølge, og kun tre CI-jobber", () => {
+  it("har de forventede portene, i en fast rekkefølge, og fire CI-jobber (forsyningsjobben er egen)", () => {
     expect(REAL.gates.map((g) => g.id)).toEqual(["dependency-check", "install-scripts", "supply-risk", "sbom", "backup-tooling-present", "containment", "program-index-report", "schema-classes", "lint", "typecheck", "test", "test-system", "windows-git-auth", "gitleaks"]);
-    expect(Object.keys(REAL.jobs)).toEqual(["build-test", "windows-git-auth", "gitleaks"]);
+    expect(Object.keys(REAL.jobs)).toEqual(["build-test", "windows-git-auth", "gitleaks", "supply-chain"]);
+    expect(REAL.gates.filter((g) => g.job === "supply-chain").map((g) => g.id)).toEqual(["dependency-check", "supply-risk"]);
   });
 
   it("alle porter er blokkerende (ingen report_only, ingen toleransetak i gitleaks)", () => {
