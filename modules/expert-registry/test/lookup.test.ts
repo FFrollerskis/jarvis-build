@@ -195,6 +195,18 @@ describe("høyrisiko", () => {
     expect(await read("stale-high", { jurisdictions: ["NO"] })).toEqual({ ok: false, refused: "not_fresh" });
   });
 
+  it("ved høy risiko må ALLE spurte jurisdiksjoner være dekket: svaret gjentar aldri en jurisdiksjon pakken ikke dekker", async () => {
+    const rec = recorder();
+    for (const jurisdictions of [["NO", "SE"], ["SE", "NO"], ["NO", "DK", "SE"]]) {
+      expect(await readExpertPack(rec.deps, caller(), { expert_id: "tax-no", section: "claims", jurisdictions }), jurisdictions.join()).toEqual({ ok: false, refused: "jurisdiction_mismatch" });
+    }
+    expect(rec.uses).toEqual([]);
+    // en underjurisdiksjon av en dekket er dekket
+    expect(await read("tax-no", { jurisdictions: ["NO", "NO-03"] })).toMatchObject({ ok: true, high_risk: { jurisdictions: ["NO", "NO-03"] } });
+    // ved lav risiko holder det at pakken dekker noe av det spurte (den globale pakken dekker alt)
+    expect(await read("pricing", { jurisdictions: ["NO", "SE"] })).toMatchObject({ ok: true });
+  });
+
   it("et høyrisiko-spørsmål kan ikke besvares fra en lavrisikopakke", async () => {
     expect(await read("pricing", { risk_class: "high", jurisdictions: ["NO"] })).toEqual({ ok: false, refused: "risk_below_task" });
   });

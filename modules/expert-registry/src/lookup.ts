@@ -289,6 +289,8 @@ export async function readExpertPack(deps: LookupDeps, caller: LookupCaller, que
   if (decision.refusal !== null) return refuse(decision.refusal === "high_risk_requires_jurisdiction" ? "jurisdiction_required" : "invalid_query");
   const selection = decision.selected[0];
   if (selection === undefined) return refuse(refusalOfCodes(decision.rejected[0]?.codes ?? []));
+  // Ruteren godtar at pakken dekker NOEN av de spurte jurisdiksjonene. Ved høy risiko gjentas listen i svaret (`high_risk.jurisdictions`), så da må ALLE være dekket (uten GLOBAL-fallback).
+  if (risk === "high" && !jurisdictions.every((j) => jurisdictionCovers(entry.jurisdictions, j, false))) return refuse("jurisdiction_mismatch");
   const opened = await open(deps, caller, member, entry.version_id, now);
   if (typeof opened === "string") return refuse(opened);
   const { pack } = opened.loaded;
