@@ -14,8 +14,6 @@ const NAME = z.string().min(1).max(500);
 const BASE = { tenant_id: z.string(), memory_space: z.string().optional() } as const;
 const KEY = z.string().min(8).max(128).optional();
 
-export const CRM_MERGE_TOOL_KEYS: readonly string[] = Object.freeze(["business.list_duplicate_candidates", "business.merge_records", "business.split_merge"]);
-
 export function crmMergeToolDefinitions(transport: ToolTransport): ToolDefinition[] {
   const common = { timeout_ms: 10_000, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN", transport, owner_only: true } as const;
   return [

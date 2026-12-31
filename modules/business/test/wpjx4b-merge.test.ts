@@ -317,6 +317,19 @@ describe("idempotens og samtidighet", () => {
     expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(2);
   });
 
+  it("en idempotensnøkkel er et lukket token: fritekst avvises før noe leses eller skrives (den lagres i endringsloggen)", async () => {
+    const t = await tenant();
+    const [a, b] = [await seedCompany(db.admin, t, `${t}-a`), await seedCompany(db.admin, t, `${t}-b`)];
+    for (const bad of ["kort", "nøkkel med mellomrom", "a".repeat(129), "-starter-med-strek-", "<b>nøkkel</b>-1234"]) {
+      await rejectsWith(doMerge(t, "company", a, b, { idempotency_key: bad }), "idempotency_key_invalid");
+    }
+    expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(0);
+    expect(await count("SELECT count(*)::int AS n FROM business_change_log WHERE tenant_id = $1", [t])).toBe(0);
+    const merged = await doMerge(t, "company", a, b);
+    await rejectsWith(doSplit(t, merged.merge_id, "company", a, b, { idempotency_key: "med mellomrom" }), "idempotency_key_invalid");
+    expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(1);
+  });
+
   it("to motsatte merger samtidig: nøyaktig én lykkes; to inn i samme mål: begge; en kjede: aldri en sirkel eller en hengende referanse", async () => {
     const t = await tenant();
     const ids = async (prefix: string) => [await seedCompany(db.admin, t, `${t}-${prefix}a`), await seedCompany(db.admin, t, `${t}-${prefix}b`), await seedCompany(db.admin, t, `${t}-${prefix}c`)] as const;

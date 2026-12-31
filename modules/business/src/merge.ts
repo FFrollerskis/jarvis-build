@@ -26,7 +26,7 @@ const MATCH_ORDER: readonly MergeMatchReason[] = Object.freeze(["email_exact", "
 
 export type MergeErrorCode =
   | "invalid_input" | "record_not_found" | "already_merged" | "name_mismatch" | "merge_not_found" | "already_split"
-  | "blocked_by_later_merge" | "merge_state_changed" | "idempotency_key_conflict";
+  | "blocked_by_later_merge" | "merge_state_changed" | "idempotency_key_invalid" | "idempotency_key_conflict";
 
 export class BusinessMergeError extends Error {
   constructor(readonly code: MergeErrorCode, detail?: string) {
@@ -179,6 +179,15 @@ const TOMBSTONE_SQL = Object.freeze({
   company: "UPDATE business_companies SET merged_into_id = $4 WHERE tenant_id = $1 AND memory_space_id = $2 AND company_id = $3",
   contact: "UPDATE business_contacts SET merged_into_id = $4 WHERE tenant_id = $1 AND memory_space_id = $2 AND contact_id = $3"
 });
+
+/** Samme lukkede nøkkelform som pipeline-tjenesten: nøkkelen lagres i endringsloggen, så den er et token og aldri fritekst. */
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:=-]{7,127}$/;
+
+function idempotencyKeyOf(raw: string | undefined): string | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  if (!IDEMPOTENCY_KEY_RE.test(raw)) throw new BusinessMergeError("idempotency_key_invalid", "8-128 tegn: a-z A-Z 0-9 . _ : = -");
+  return raw;
+}
 
 const INSERT_LEDGER_SQL = `INSERT INTO business_merge_ledger
   (merge_id, tenant_id, memory_space_id, entity_type, action, source_id, target_id, moved, reason_code, performed_by_person_id, source, task_id, session_id, reverses_merge_id)
@@ -420,10 +429,11 @@ export class BusinessMergeService {
 
   async mergeRecords(tenantId: string, space: MemorySpace, raw: Record<string, unknown>, context: MergeContext): Promise<MergeResult> {
     const input = parseMergeInput(raw);
+    const key = idempotencyKeyOf(context.idempotency_key);
     const hash = requestHash("merge", tenantId, space, input);
     return withMemoryTransaction(this.pool, tenantId, [space], async (client) => {
       await this.#lock(client, tenantId, space);
-      const replay = await this.#replay(client, tenantId, context.idempotency_key, hash);
+      const replay = await this.#replay(client, tenantId, key, hash);
       if (replay !== null) {
         return { merge_id: replay.merge_id, entity_type: replay.entity_type, source_id: replay.source_id, target_id: replay.target_id, reason_code: replay.reason_code as MergeReasonCode, moved: countsOf(replay.moved), replayed: true as const };
       }
@@ -448,7 +458,7 @@ export class BusinessMergeService {
         context.actor_person_id, "business.merge_records", auditId(context.task_id), auditId(context.session_id), null
       ]);
       await client.query(INSERT_CHANGE_SQL, [
-        `biz-chg-${randomUUID()}`, tenantId, space, input.entity_type, input.source_id, "merge", context.idempotency_key ?? null, hash, context.actor_person_id,
+        `biz-chg-${randomUUID()}`, tenantId, space, input.entity_type, input.source_id, "merge", key ?? null, hash, context.actor_person_id,
         ["merged_into_id"], JSON.stringify({ merged_into_id: null }), JSON.stringify({ merged_into_id: input.target_id, merge_id })
       ]);
       await writeAudit(client, { tenant_id: tenantId, person_id: context.actor_person_id }, {
@@ -462,10 +472,11 @@ export class BusinessMergeService {
 
   async splitMerge(tenantId: string, space: MemorySpace, raw: Record<string, unknown>, context: MergeContext): Promise<SplitResult> {
     const input = parseSplitInput(raw);
+    const key = idempotencyKeyOf(context.idempotency_key);
     const hash = requestHash("split", tenantId, space, input);
     return withMemoryTransaction(this.pool, tenantId, [space], async (client) => {
       await this.#lock(client, tenantId, space);
-      const replay = await this.#replay(client, tenantId, context.idempotency_key, hash);
+      const replay = await this.#replay(client, tenantId, key, hash);
       if (replay !== null) {
         return { split_id: replay.merge_id, merge_id: replay.reverses_merge_id as string, entity_type: replay.entity_type, source_id: replay.source_id, target_id: replay.target_id, restored: countsOf(replay.moved), changed: [], missing: [], created_after_merge: [], replayed: true as const };
       }
@@ -520,7 +531,7 @@ export class BusinessMergeService {
         context.actor_person_id, "business.split_merge", auditId(context.task_id), auditId(context.session_id), merge.merge_id
       ]);
       await client.query(INSERT_CHANGE_SQL, [
-        `biz-chg-${randomUUID()}`, tenantId, space, merge.entity_type, merge.source_id, "split", context.idempotency_key ?? null, hash, context.actor_person_id,
+        `biz-chg-${randomUUID()}`, tenantId, space, merge.entity_type, merge.source_id, "split", key ?? null, hash, context.actor_person_id,
         ["merged_into_id"], JSON.stringify({ merged_into_id: merge.target_id }), JSON.stringify({ merged_into_id: null, split_id, merge_id: merge.merge_id })
       ]);
       await writeAudit(client, { tenant_id: tenantId, person_id: context.actor_person_id }, {
