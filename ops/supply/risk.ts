@@ -13,7 +13,7 @@ import { isTestPath } from "../evolution/build-files.ts";
 import { classifyLockEntry, parseLockfile } from "../evolution/lockfile.ts";
 import { censorUrls } from "../evolution/redact.ts";
 import { REGISTRY, httpRegistrySource, type Lookup, type RegistrySource } from "./registry-fetch.ts";
-import { isNpmLockfile, npmPackages } from "./sbom.ts";
+import { isCanonicalNpmSource, isNpmLockfile, npmPackages } from "./sbom.ts";
 
 export const MIN_VERSION_AGE_DAYS = 7;
 export const MIN_PACKAGE_AGE_DAYS = 30;
@@ -21,7 +21,8 @@ const DAY_MS = 86_400_000;
 const SNAPSHOT_SCHEMA = "ci-registry-snapshot/v1";
 
 export interface LockInputs { lockfile: string | null; npmLockfiles: Readonly<Record<string, string>> }
-export interface NewPackage { name: string; version: string; integrity: string; registry: boolean; sources: string[] }
+/** `integrity` er tom når pakken bare finnes som upinnet forekomst (se `npmPackages`: løftet avhengighet i en bundlet pakke). */
+export interface NewPackage { name: string; version: string; integrity: string; registry: boolean; sources: string[]; unpinned?: boolean }
 export interface RiskFinding { code: string; severity: "rejected" | "owner_review"; detail: string }
 export interface RiskReport { findings: RiskFinding[]; checked: string[]; looked_up: string[] }
 
@@ -35,7 +36,8 @@ const idOf = (name: string, version: string): string => `${NAME.test(name) && na
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // Hva er nytt?
 
-interface Locked { name: string; version: string; integrity: string; registry: boolean; source: string }
+/** `integrity: null` = upinnet forekomst: verken kilde eller hash, så den sammenlignes aldri. */
+interface Locked { name: string; version: string; integrity: string | null; registry: boolean; source: string }
 
 function locked(input: LockInputs): Locked[] {
   const out: Locked[] = [];
@@ -44,35 +46,40 @@ function locked(input: LockInputs): Locked[] {
   }
   for (const [file, raw] of Object.entries(input.npmLockfiles).sort(([a], [b]) => byString(a, b))) {
     for (const p of npmPackages(file, raw)) {
-      // ekte innebygde pakker (se npmPackages) er en del av foreldrepakkens tarball og slås ikke opp for seg
-      if (p.checkRegistry) out.push({ name: p.name, version: p.version, integrity: p.integrity, registry: p.resolved.startsWith(`${REGISTRY}/`) && p.integrity.startsWith("sha512-"), source: file });
+      // ekte innebygde pakker (se npmPackages) er en del av foreldrepakkens tarball og slås ikke opp for seg; en løftet en kan npm likevel hente fra registeret
+      if (p.checkRegistry) out.push({ name: p.name, version: p.version, integrity: p.integrity, registry: isCanonicalNpmSource(p) && p.integrity.startsWith("sha512-"), source: file });
+      else if (p.unpinnedHoisted) out.push({ name: p.name, version: p.version, integrity: null, registry: true, source: file });
     }
   }
   return out;
 }
 
 export function newPackages(before: LockInputs, after: LockInputs): { added: NewPackage[]; integrityChanged: string[]; knownNames: Set<string> } {
-  const base = new Map<string, Set<string>>();
+  const base = new Set<string>();
+  const pinned = new Map<string, Set<string>>();
   const knownNames = new Set<string>();
   for (const p of locked(before)) {
     knownNames.add(p.name);
     const key = `${p.name}@${p.version}`;
-    base.set(key, (base.get(key) ?? new Set()).add(p.integrity));
+    base.add(key);
+    if (p.integrity !== null) pinned.set(key, (pinned.get(key) ?? new Set()).add(p.integrity));
   }
   const added = new Map<string, NewPackage>();
   const changed = new Set<string>();
   for (const p of locked(after)) {
     const key = `${p.name}@${p.version}`;
-    const integrities = base.get(key);
-    if (integrities !== undefined) {
-      if (!integrities.has(p.integrity)) changed.add(key);
+    // en upinnet forekomst av en kjent versjon er ikke ny; en pinnet forekomst av en versjon basen bare hadde upinnet, er ny (hashen er aldri kontrollert)
+    if (p.integrity === null ? base.has(key) : pinned.has(key)) {
+      if (p.integrity !== null && !pinned.get(key)?.has(p.integrity)) changed.add(key);
       continue;
     }
     const existing = added.get(key);
-    if (existing === undefined) added.set(key, { name: p.name, version: p.version, integrity: p.integrity, registry: p.registry, sources: [p.source] });
+    if (existing === undefined) added.set(key, { name: p.name, version: p.version, integrity: p.integrity ?? "", registry: p.registry, sources: [p.source], unpinned: p.integrity === null });
     else {
       existing.sources.push(p.source);
       existing.registry &&= p.registry;
+      existing.unpinned ||= p.integrity === null;
+      if (existing.integrity === "" && p.integrity !== null) existing.integrity = p.integrity;
     }
   }
   return { added: [...added.keys()].sort(byString).map((k) => added.get(k) as NewPackage), integrityChanged: [...changed].sort(byString), knownNames };
@@ -177,6 +184,10 @@ export async function evaluateRisk(input: { added: readonly NewPackage[]; integr
   for (const p of input.added) {
     const id = idOf(p.name, p.version);
     const report = (rule: string, severity: RiskFinding["severity"], detail: string): void => add(`${rule}:${id}`, severity, `${id}: ${detail}`);
+    if (p.unpinned === true) {
+      report("bundled_unpinned", "owner_review", "løftet avhengighet i en bundlet pakke, uten egen kilde og hash: npm henter den fra registeret uten integritetskontroll når pakkens tarball ikke har den; kontroller tarballen");
+      if (p.integrity === "") continue;
+    }
     if (!p.registry || !SEMVER.test(p.version) || !NAME.test(p.name)) {
       report("not_registry_entry", "owner_review", "ikke en vanlig registerpakke: kilden kan ikke kontrolleres mot registeret");
       continue;
@@ -280,7 +291,7 @@ export async function run(argv: readonly string[]): Promise<number> {
     console.log(printable(`${report.checked.length} ny(e) pakke(r)/versjon(er) kontrollert (klasse E2, eieren godkjenner uansett): ${report.checked.slice(0, 40).join(", ")}${report.checked.length > 40 ? ` (og ${report.checked.length - 40} til)` : ""}`));
     console.log(report.findings.length === 0 ? "Ingen funn." : `${report.findings.length} funn som krever eierens oppmerksomhet.`);
     const exit = report.findings.length > 0 ? 1 : 0;
-    if (opts.json) console.log(JSON.stringify({ exit_code: exit, ...report }));
+    if (opts.json) console.log(JSON.stringify({ exit_code: exit, ...report }, (_key, value: unknown) => (typeof value === "string" ? printable(value) : value)));
     return exit;
   } catch (err) {
     console.error(printable(`supply-risk: kunne ikke kjøre: ${(err as Error).message.split("\n")[0] ?? ""}`));

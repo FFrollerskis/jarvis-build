@@ -165,7 +165,7 @@ export function emptyImporterChanges(before: string, after: string): { added: st
   return added.length + removed.length === 0 ? null : { added, removed };
 }
 
-const isPackageName = (name: string): boolean => PACKAGE_NAME.test(name) && !name.split("/").some((part) => part === "." || part === "..");
+export const isPackageName = (name: string): boolean => PACKAGE_NAME.test(name) && !name.split("/").some((part) => part === "." || part === "..");
 
 /** Vanlig registerpakke: semver-nøkkel og en resolution med nøyaktig en ikke-tom `integrity`. `reason` er en kode, aldri en URL. */
 export function classifyLockEntry(entry: Pick<LockEntry, "name" | "version" | "resolution"> & Partial<Pick<LockEntry, "nameField" | "versionField">>): { registry: boolean; reason: string } {

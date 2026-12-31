@@ -207,7 +207,65 @@ describe("revisjonen av lås- og byggfiler feiler lukket", () => {
       "node_modules/ghost/node_modules/orphan": { version: "1.0.0", inBundle: true }
     });
     const { findings } = buildSbom(inputs({ npmLockfiles: { "infra/job/package-lock.json": lock } }));
-    expect(codes(findings)).toEqual(["child", "hashonly", "loose", "orphan", "own-hash", "own-source", "sourced"].map((n) => `npm_entry_not_registry:infra/job/package-lock.json:${n}@1.0.0`));
+    expect(codes(findings)).toEqual(["child", "deeper", "hashonly", "loose", "orphan", "own-hash", "own-source", "sourced"].map((n) => `npm_entry_not_registry:infra/job/package-lock.json:${n}@1.0.0`));
+  });
+
+  const notRegistry = (lock, ...ids) => expect(codes(buildSbom(inputs({ npmLockfiles: { "infra/job/package-lock.json": lock } })).findings)).toEqual(ids.map((id) => `npm_entry_not_registry:infra/job/package-lock.json:${id}`));
+
+  it("npm-lockfil: «resolved» må være registerets egen adresse for akkurat dette navnet og denne versjonen (alias via «name»)", () => {
+    const lock = npmLock({
+      // godkjent navn og versjon, men adresse og hash fra en annen pakke
+      "node_modules/@acme/tool": npmEntry("evil", "1.0.0"),
+      // samme navn, adressen til en annen versjon
+      "node_modules/older": { ...npmEntry("older", "1.0.0"), version: "2.0.0" },
+      // et navn som ville blitt normalisert til en annen pakke i URL-en
+      "node_modules/walk": { name: "walk/../evil", version: "1.0.0", resolved: "https://registry.npmjs.org/walk/../evil/-/evil-1.0.0.tgz", integrity: integrity("walk") },
+      "node_modules/query": { ...npmEntry("query", "1.0.0"), resolved: `${npmEntry("query", "1.0.0").resolved}?x=1` },
+      "node_modules/meta": npmEntry("meta", "1.0.0+b"),
+      // alias: adressen gjelder «name», ikke nøkkelen
+      "node_modules/key-name": { name: "keyed", ...npmEntry("key-name", "1.0.0") },
+      "node_modules/ok-alias": { name: "real", ...npmEntry("real", "1.0.0") },
+      "node_modules/@scope/ok": npmEntry("@scope/ok", "1.0.0")
+    });
+    notRegistry(lock, "@acme/tool@1.0.0", "keyed@1.0.0", "meta@1.0.0+b", "older@2.0.0", "query@1.0.0", "walk/../evil@1.0.0");
+  });
+
+  it("npm-lockfil: en forelder som bundler et annet navn fritar ikke en vanlig avhengighet uten kilde og hash", () => {
+    const lock = npmLock({
+      "node_modules/parent": { ...npmEntry("parent", "1.0.0"), dependencies: { innocent: "1.0.0" }, bundleDependencies: ["other-thing"] },
+      "node_modules/parent/node_modules/innocent": { name: "evil", version: "1.0.0", inBundle: true }
+    });
+    notRegistry(lock, "evil@1.0.0");
+  });
+
+  it("npm-lockfil: «bundleDependencies: true» bundler bare «dependencies», aldri valgfrie eller peer (slik npm 10 leser det)", () => {
+    const lock = npmLock({
+      "node_modules/parent": { ...npmEntry("parent", "1.0.0"), dependencies: { kept: "1.0.0" }, optionalDependencies: { opt: "1.0.0" }, peerDependencies: { peered: "1.0.0" }, bundleDependencies: true },
+      "node_modules/parent/node_modules/kept": { version: "1.0.0", inBundle: true },
+      "node_modules/parent/node_modules/opt": { name: "evil-opt", version: "1.0.0", inBundle: true },
+      "node_modules/parent/node_modules/peered": { name: "evil-peer", version: "1.0.0", inBundle: true }
+    });
+    notRegistry(lock, "evil-opt@1.0.0", "evil-peer@1.0.0");
+  });
+
+  it("npm-lockfil: den bundlede lukningen fritas (listede navn, det som ligger under dem, og avhengighetene løftet i bundlerens mappe), men ikke noe utenfor den", () => {
+    const bundled = (extra = {}) => ({ version: "1.0.0", inBundle: true, ...extra });
+    const lock = npmLock({
+      "node_modules/parent": { ...npmEntry("parent", "1.0.0"), bundledDependencies: ["carrier"] },
+      "node_modules/parent/node_modules/carrier": bundled({ dependencies: { hoisted: "1.0.0", "@s/h": "1.0.0" }, optionalDependencies: { opt: "1.0.0" }, peerDependencies: { peered: "1.0.0" }, devDependencies: { dev: "1.0.0" } }),
+      "node_modules/parent/node_modules/carrier/node_modules/nested": bundled(),
+      "node_modules/parent/node_modules/hoisted": bundled({ dependencies: { deeper: "1.0.0" } }),
+      "node_modules/parent/node_modules/hoisted/node_modules/deeper": bundled(),
+      "node_modules/parent/node_modules/@s/h": bundled(),
+      "node_modules/parent/node_modules/opt": bundled(),
+      "node_modules/parent/node_modules/peered": bundled(),
+      "node_modules/parent/node_modules/dev": bundled(),
+      "node_modules/parent/node_modules/stray": bundled(),
+      // en bundler uten egen kilde har ingen tarball
+      "node_modules/unsourced": { version: "1.0.0", bundleDependencies: ["x"] },
+      "node_modules/unsourced/node_modules/x": bundled()
+    });
+    notRegistry(lock, "dev@1.0.0", "stray@1.0.0", "unsourced@1.0.0", "x@1.0.0");
   });
 
   it("upinnet eller uavklarbart bilde gir funn (også i COPY --from)", () => {

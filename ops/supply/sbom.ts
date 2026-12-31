@@ -11,7 +11,7 @@ import { dirname, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { composeImageRefs, dockerImageRefs, buildFileKind, isTestPath, parseImageRef, unparsedLines, type ImageRef } from "../evolution/build-files.ts";
 import { isDirectRun, listPresentFiles, readAt } from "../evolution/dependency-check.ts";
-import { classifyLockEntry, parseLockfile, removeDepSuffix } from "../evolution/lockfile.ts";
+import { classifyLockEntry, isPackageName, parseLockfile, removeDepSuffix } from "../evolution/lockfile.ts";
 import { censorUrls } from "../evolution/redact.ts";
 import { parseLockYaml } from "../evolution/lockfile-yaml.ts";
 import { importerEdges, reach, snapshotEdges, target, type Edge } from "./lock-graph.ts";
@@ -89,22 +89,66 @@ const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // npm-lockfiler (lockfileVersion 2/3)
 
-export interface NpmPackage { file: string; name: string; version: string; integrity: string; resolved: string; scope: "required" | "optional" | "excluded"; installScript: boolean; checkRegistry: boolean }
+export interface NpmPackage { file: string; name: string; version: string; integrity: string; resolved: string; scope: "required" | "optional" | "excluded"; installScript: boolean; checkRegistry: boolean; unpinnedHoisted: boolean }
+
+/** `resolved` må være registerets egen tarball for akkurat dette navnet og denne versjonen (`<registry>/<navn>/-/<basename>-<versjon>.tgz`): `npm ci` henter det `resolved` peker på, så en annen pakkes adresse ville installert annet innhold under et godkjent navn. */
+export function isCanonicalNpmSource(p: Pick<NpmPackage, "name" | "version" | "resolved">): boolean {
+  return isPackageName(p.name) && SEMVER.test(p.version) && !p.version.includes("+") && p.resolved === `${NPM_REGISTRY}${p.name}/-/${p.name.slice(p.name.indexOf("/") + 1)}-${p.version}.tgz`;
+}
+
+/** Navnene en oppføring bundler, slik `npm ci` 10 leser dem fra lockfilen: en liste, et objekt, eller `true` = navnene i `dependencies` (aldri valgfrie eller peer). */
+function bundledNames(entry: Record<string, unknown>): string[] {
+  const value = entry["bundleDependencies"] ?? entry["bundledDependencies"];
+  if (value === true) return isRecord(entry["dependencies"]) ? Object.keys(entry["dependencies"]) : [];
+  if (Array.isArray(value)) return value.filter((name): name is string => typeof name === "string");
+  return isRecord(value) ? Object.keys(value) : [];
+}
+
+/** Avhengighetene til de listede pakkene, slått opp slik Node gjør det (egen mappe, så forfedre opp til og med bundlerens `root`). */
+function bundleClosure(packages: Record<string, unknown>, root: string, names: readonly string[]): Set<string> {
+  const found = new Set<string>();
+  const queue = names.map((name) => `${root}/node_modules/${name}`);
+  for (let from = queue.shift(); from !== undefined; from = queue.shift()) {
+    if (found.has(from)) continue;
+    found.add(from);
+    const entry = packages[from];
+    if (!isRecord(entry)) continue;
+    for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+      const deps = entry[field];
+      if (!isRecord(deps)) continue;
+      for (const name of Object.keys(deps)) {
+        for (let dir = from; dir.length >= root.length; dir = dir.slice(0, Math.max(dir.lastIndexOf("/node_modules/"), 0))) {
+          const candidate = `${dir}/node_modules/${name}`;
+          if (!Object.hasOwn(packages, candidate)) continue;
+          queue.push(candidate);
+          break;
+        }
+      }
+    }
+  }
+  return found;
+}
 
 /**
- * Bare en EKTE innebygd oppføring slipper registerkontrollen: merket `inBundle`, uten egen kilde (`resolved`) og hash (`integrity`), og under en pakke som selv bundler (`bundleDependencies`).
- * `npm ci` avgjør ikke dette ut fra flagget: en oppføring uten en bundlende forelder hentes fra registeret og installeres.
+ * Hvordan en oppføring uten egen kilde (`resolved`) og hash (`integrity`), merket `inBundle`, ligger i en annen pakkes tarball. Flagget alene avgjør ingenting.
+ * - `bundled`: et navn bundleren selv lister, eller noe under det. `npm ci` henter det aldri (målt med npm 10, også når tarballen mangler det).
+ * - `hoisted`: en avhengighet av disse, løftet opp i bundlerens mappe. `npm ci` tar den fra tarballen når den ligger der, men henter den fra registeret UTEN integritet når den bundlede pakkens egen
+ *   `package.json` ikke har kanten. Lockfilen alene avgjør ikke dette, så risikoporten viser en ny versjon til eieren.
+ * - `null`: en vanlig oppføring (registerkontrollen gjelder). Bundleren er nærmeste forfar som ikke selv er bundlet, og må ha en egen kilde (ellers finnes ingen tarball).
  */
-function isBundled(packages: Record<string, unknown>, key: string, entry: Record<string, unknown>): boolean {
-  if (entry["inBundle"] !== true || entry["resolved"] !== undefined || entry["integrity"] !== undefined) return false;
+function bundling(packages: Record<string, unknown>, key: string, entry: Record<string, unknown>): "bundled" | "hoisted" | null {
+  if (entry["inBundle"] !== true || entry["resolved"] !== undefined || entry["integrity"] !== undefined) return null;
   for (let at = key.lastIndexOf("/node_modules/"); at > 0; at = key.lastIndexOf("/node_modules/", at - 1)) {
-    const parent = packages[key.slice(0, at)];
-    if (!isRecord(parent)) return false;
-    if (parent["inBundle"] === true) continue;
-    const bundles = parent["bundleDependencies"] ?? parent["bundledDependencies"];
-    return bundles === true || (Array.isArray(bundles) && bundles.length > 0);
+    const root = key.slice(0, at);
+    const bundler = packages[root];
+    if (!isRecord(bundler)) return null;
+    if (bundler["inBundle"] === true) continue;
+    if (typeof bundler["resolved"] !== "string") return null;
+    const names = bundledNames(bundler);
+    if (names.some((name) => key === `${root}/node_modules/${name}` || key.startsWith(`${root}/node_modules/${name}/node_modules/`))) return "bundled";
+    return bundleClosure(packages, root, names).has(key) ? "hoisted" : null;
   }
-  return false;
+  return null;
 }
 
 export function npmPackages(file: string, raw: string): NpmPackage[] {
@@ -124,7 +168,8 @@ export function npmPackages(file: string, raw: string): NpmPackage[] {
     const name = typeof value["name"] === "string" ? value["name"] : at >= 0 ? key.slice(at + "node_modules/".length) : key;
     const field = (k: string): string => (typeof value[k] === "string" ? (value[k] as string) : "");
     const scope = value["dev"] === true ? "excluded" : value["optional"] === true ? "optional" : "required";
-    return [{ file, name, version: field("version"), integrity: field("integrity"), resolved: field("resolved"), scope, installScript: value["hasInstallScript"] === true, checkRegistry: !isBundled(packages, key, value) }];
+    const inTarball = bundling(packages, key, value);
+    return [{ file, name, version: field("version"), integrity: field("integrity"), resolved: field("resolved"), scope, installScript: value["hasInstallScript"] === true, checkRegistry: inTarball === null, unpinnedHoisted: inTarball === "hoisted" }];
   });
 }
 
@@ -239,7 +284,7 @@ export function buildSbom(input: SbomInputs): { bom: Sbom; findings: SbomFinding
   for (const file of Object.keys(input.npmLockfiles).sort(byString)) {
     for (const p of npmPackages(file, input.npmLockfiles[file] as string)) {
       const id = `${p.name}@${p.version}`;
-      if (p.checkRegistry && (!p.resolved.startsWith(NPM_REGISTRY) || !p.integrity.startsWith("sha512-") || !SEMVER.test(p.version))) finding(`npm_entry_not_registry:${file}:${id}`, `${id} i ${file} hentes ikke fra det offentlige npm-registeret med sha512-integritet`);
+      if (p.checkRegistry && (!isCanonicalNpmSource(p) || !p.integrity.startsWith("sha512-"))) finding(`npm_entry_not_registry:${file}:${id}`, `${id} i ${file} hentes ikke fra det offentlige npm-registerets egen adresse for dette navnet og denne versjonen, med sha512-integritet`);
       const ref = npmPurl(p.name, p.version);
       const hashes = integrityHashes(p.integrity);
       remember(ref, id, p.integrity);

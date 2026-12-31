@@ -112,6 +112,14 @@ describe("risikoregler", () => {
     expect(codes(await risk(docs, { list: added("expres"), known: new Set(["expres"]) }))).not.toContain("possible_typosquat:expres~express");
   });
 
+  it("en upinnet forekomst krever eieren; uten pinnet forekomst slås den ikke opp, med en pinnet forekomst kontrolleres den fortsatt", async () => {
+    const only = await risk({ good: clean() }, { list: [{ name: "good", version: "2.0.0", integrity: "", registry: true, unpinned: true, sources: ["x/package-lock.json"] }] });
+    expect(codes(only)).toEqual(["bundled_unpinned:good@2.0.0"]);
+    expect(only.looked_up).toEqual([]);
+    const both = await risk({ good: clean() }, { list: [{ name: "good", version: "2.0.0", integrity: INTEGRITY(9), registry: true, unpinned: true, sources: ["pnpm-lock.yaml"] }] });
+    expect(codes(both)).toEqual(["bundled_unpinned:good@2.0.0", "integrity_mismatch:good@2.0.0"]);
+  });
+
   it("endret integritet for samme navn@versjon er AVVIST; en pakke utenfor registeret slås ikke opp", async () => {
     const changed = await risk({}, { list: [], integrityChanged: ["zod@3.25.76"] });
     expect(changed.findings).toEqual([expect.objectContaining({ code: "integrity_changed:zod@3.25.76", severity: "rejected" })]);
@@ -214,6 +222,32 @@ describe("nye pakker mellom base og head", () => {
     const r = newPackages(inputs(same, { "x/package-lock.json": base }), inputs(same, { "x/package-lock.json": head }));
     expect(r.integrityChanged).toEqual(["tool@1.0.0"]);
     expect(r.added.map((p) => [`${p.name}@${p.version}`, p.registry])).toEqual([["bundler@1.0.0", true], ["loose@1.0.0", false]]);
+  });
+
+  const canonical = (name, seed, extra = {}) => ({ version: "1.0.0", integrity: INTEGRITY(seed), resolved: `${REGISTRY}/${name}/-/${name}-1.0.0.tgz`, ...extra });
+  const bundled = (extra = {}) => ({ version: "1.0.0", inBundle: true, ...extra });
+  const npmOnly = (lock) => ({ lockfile: null, npmLockfiles: lock === undefined ? {} : { "x/package-lock.json": lock } });
+
+  it("en npm-oppføring med en annen pakkes adresse er ikke en registerpakke", () => {
+    const head = npmLock({ "node_modules/good": canonical("evil", 1) });
+    expect(newPackages(npmOnly(), npmOnly(head)).added.map((p) => [p.name, p.registry])).toEqual([["good", false]]);
+  });
+
+  it("en løftet avhengighet i en bundlet pakke har verken kilde eller hash: ny versjon tas med som upinnet, og sammenlignes aldri som integritet", () => {
+    const base = npmLock({ "node_modules/known": canonical("known", 1), "node_modules/outer": canonical("outer", 2, { bundleDependencies: ["carrier"] }), "node_modules/outer/node_modules/carrier": bundled({ dependencies: { later: "1.0.0" } }), "node_modules/outer/node_modules/later": bundled() });
+    const head = npmLock({
+      "node_modules/known": canonical("known", 1),
+      "node_modules/later": canonical("later", 3),
+      "node_modules/both": canonical("both", 4),
+      "node_modules/outer": canonical("outer", 2, { bundleDependencies: ["carrier"] }),
+      "node_modules/outer/node_modules/carrier": bundled({ dependencies: { fresh: "1.0.0", known: "1.0.0", both: "1.0.0" } }),
+      "node_modules/outer/node_modules/fresh": bundled(),
+      "node_modules/outer/node_modules/known": bundled(),
+      "node_modules/outer/node_modules/both": bundled()
+    });
+    const r = newPackages(npmOnly(base), npmOnly(head));
+    expect(r.integrityChanged).toEqual([]);
+    expect(r.added.map((p) => [p.name, p.integrity, p.registry, p.unpinned === true])).toEqual([["both", INTEGRITY(4), true, true], ["fresh", "", true, true], ["later", INTEGRITY(3), true, false]]);
   });
 
   it("samme versjon fra en annen lockfil uten endring er ikke ny", () => {
@@ -340,10 +374,12 @@ describe("kommandolinjen", () => {
     const secret = ["passord", "-", "2468024"].join("");
     const url = `https://bruker:${secret}@pkg.example.invalid/x.tgz`;
     const changes = { "package.json": pkg({ zod: "^3.25.0" }), "pnpm-lock.yaml": lockText({ "zod@3.25.76": res({ integrity: INTEGRITY(1) }), [`remote@${url}`]: res({ tarball: url }) }) };
-    const r = cli(changes, []);
-    expect(r.code).toBe(1);
-    expect(r.out).toContain("not_registry_entry:remote@<ikke-semver>");
-    expect(r.out + r.err).not.toContain(secret);
+    for (const args of [[], ["--json"]]) {
+      const r = cli(changes, args);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("not_registry_entry:remote@<ikke-semver>");
+      expect(r.out + r.err).not.toContain(secret);
+    }
   });
 
   it("kontrolltegn og CI-kommandoform fra inndata når aldri utskriften", () => {
