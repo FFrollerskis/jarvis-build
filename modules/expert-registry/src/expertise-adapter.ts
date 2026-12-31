@@ -5,9 +5,9 @@
  */
 export {
   CanonicalizationError, CatalogEntrySchema, EvalDossierSchema, PACK_HASH_DOMAIN, PACK_SCOPES, RECALL_REASONS, RISK_CLASSES, RouterCallerSchema, SuiteDefinitionSchema, UsageEventSchema, canonicalJson, canonicalPackJson, compileDraftPack, deriveMaxPackScope,
-  evaluateEvalPublication, evaluatePublication, exportPack, isPackScope, parseExpertPack, planRecall, quarantineRawText, routeExperts, sha256Hex, strengthenPolicy, suiteDigest, versionIdOf
+  evaluateEvalPublication, evaluatePublication, exportPack, isPackScope, parseExpertPack, planRecall, quarantineRawText, routeExperts, runInjectionReview, sha256Hex, strengthenPolicy, suiteDigest, verificationExclusions, verifyExpertPack, versionIdOf
 } from "@jarvis/expertise";
 export type {
   AudienceRefsInput, CatalogEntry, CompileReport, CompileResult, EvalDossier, ExcludedItem, ExpertPack, FilterResult, FreshnessSnapshot, PackScope, PackScopeRef, QuarantinedText, RecallReason, RouteContext, RouteDecision, RouteTask, RouterCaller, ScopeCeiling,
-  SuiteDefinition
+  InjectionReviewRequest, InjectionReviewResponse, InjectionReviewer, SuiteDefinition, SupportEvaluator, SupportEvidence, SupportResult, VerificationReport
 } from "@jarvis/expertise";

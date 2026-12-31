@@ -2,18 +2,19 @@ import type pg from "pg";
 import { writeAudit } from "@jarvis/core";
 import { ANCHOR_TYPES, anchorsOf, checkpointMismatch, type Anchors } from "./anchors.ts";
 import {
-  CatalogEntrySchema, canonicalPackJson, deriveMaxPackScope, exportPack, parseExpertPack, routeExperts, versionIdOf,
+  CatalogEntrySchema, canonicalPackJson, deriveMaxPackScope, exportPack, parseExpertPack, routeExperts, verificationExclusions, versionIdOf,
   type AudienceRefsInput, type CatalogEntry, type ExcludedItem, type ExpertPack, type FreshnessSnapshot, type PackScope, type RouteDecision, type RouteTask
 } from "./expertise-adapter.ts";
 import { firstBrokenSeq, stateOf, type FreshnessOutcome, type TransitionKind, type VersionState } from "./chain.ts";
 import { RegistryError } from "./errors.ts";
 import { identityDifference, packFacts, projectClaims, projectSources, type ClaimProjection, type SourceProjection } from "./projections.ts";
-import type { RegistryClock, ScopeResolver } from "./ports.ts";
+import type { RegistryClock, RegistryVerification, ScopeResolver } from "./ports.ts";
 import {
   allTransitions, anchorRows, chainRows, claimRows, findExpert, findVersion, inRegistryTx, listExpertRows, registryCounts, registryTablesPresent, sourceRows, spaceForScope, verifyInDatabase, versionSummaryRows,
   type ClaimDbRow, type ExpertRow, type RegistryCounts, type RegistrySpace, type SourceDbRow, type TransitionDbRow, type VersionRow, type VersionSummaryRow
 } from "./store.ts";
 import { actorMetaOf, assertTenantId, safeToken, type ActorInput } from "./validate.ts";
+import { verificationModeOf } from "./verify-gate.ts";
 
 /**
  * WP-EX0b: LESESTIEN. Hver lesing er tenant-forfiltrert i SQL (`tenant_id = $1`, RLS og romkontekst), og HVER rad valideres på nytt FØR den returneres: en rad fra feil tenant fjernes, telles og gir en revisjonsrad (aldri returnert) selv om filteret skulle
@@ -611,21 +612,32 @@ export interface ExportResult {
   readonly excluded: readonly ExcludedItem[];
 }
 
+/** WP-EX4: eksport krever et uttrykkelig valg av verifikasjon (`"off"` eller portene). */
+export interface ExportDeps extends RegistryReadDeps {
+  readonly verification: RegistryVerification;
+}
+
 /**
  * Eksporterer en re-verifisert versjon gjennom rettighetsfilteret (`exportPack`): en kilde (og det som avledes fra den) uten eksportrett mangler i resultatet. En tilbakekalt versjon eksporteres ikke. Eksporten er en revisjonsført utlevering (klasse B):
  * revisjonsraden skrives i SAMME transaksjon som lesingen og bærer kun tellere.
  */
-export async function exportVersion(deps: RegistryReadDeps, tenantId: string, versionId: string, actor: ActorInput, options: ExportOptions = {}): Promise<ExportResult> {
+export async function exportVersion(deps: ExportDeps, tenantId: string, versionId: string, actor: ActorInput, options: ExportOptions = {}): Promise<ExportResult> {
   assertTenantId(tenantId);
   actorMetaOf(actor);
+  const verification = verificationModeOf(deps.verification);
+  if (verification === "invalid") throw new RegistryError("verification_unavailable", "config");
   const now = deps.clock.now();
   return readTx(deps, tenantId, async (client, tally) => {
     const l = await loadVerified(client, tenantId, versionId, tally);
     if (l.state === "recalled") throw new RegistryError("version_recalled");
+    // WP-EX4: versjoner registrert uten verifikasjon kan bære materiale porten ville stoppet: det holdes tilbake ved eksport.
+    const held = verification === "off" ? null : verificationExclusions(l.pack, now);
+    if (held !== null && held.pack_blocked) throw new RegistryError("verification_rejected", "pack_injected");
     const filtered = exportPack(l.pack, {
       now,
       ...(options.audience_scope === undefined ? {} : { audience_scope: options.audience_scope }),
-      ...(options.audience_refs === undefined ? {} : { audience_refs: options.audience_refs })
+      ...(options.audience_refs === undefined ? {} : { audience_refs: options.audience_refs }),
+      ...(held === null ? {} : { exclude_sources: held.sources, exclude_items: held.items })
     });
     const byKind: Record<string, number> = {};
     for (const item of filtered.excluded) byKind[item.kind] = (byKind[item.kind] ?? 0) + 1;
@@ -646,7 +658,8 @@ export async function exportVersion(deps: RegistryReadDeps, tenantId: string, ve
             included_claims: filtered.pack?.claims.length ?? 0,
             included_sources: filtered.pack?.sources.length ?? 0,
             excluded_count: filtered.excluded.length,
-            excluded_by_kind: byKind
+            excluded_by_kind: byKind,
+            ...(held === null ? {} : { verification: "on" })
           },
           ...(actor.task_id === undefined || actor.task_id === null ? {} : { task_id: actor.task_id })
         }
