@@ -330,4 +330,24 @@ describe("søk", () => {
     const r = await search({ domains: ["recalled_pack", "unpublished_pack", "expired_claims", "expired_licence", "newest_pack"] });
     expect(r).toMatchObject({ ok: true, results: [] });
   });
+
+  it("dekningen regnes av ALLE pakker som kan åpnes, ikke bare de som vises, og svaret sier fra når det finnes flere", async () => {
+    const many = await search({ domains: ["pricing", "co_pack", "sup_pack", "tax_no", "quantum_law"], limit: 3 });
+    expect(many).toMatchObject({ ok: true, more_results: true, uncovered_domains: ["quantum_law"] });
+    expect(many.ok && many.results.length).toBe(3);
+    expect(await search({ limit: 2 })).toMatchObject({ ok: true, more_results: true, uncovered_domains: [] });
+    const one = await search({ domains: ["pricing"] });
+    expect(one.ok && "more_results" in one).toBe(false);
+  });
+
+  it("jurisdiksjoner som dekkes av en pakke utenfor lista meldes ikke som udekket", async () => {
+    await publish("tax-se", pack("tax-se", { risk_class: "high", jurisdictions: ["SE"] }), { verified: true });
+    const asked = { domains: ["tax_no", "tax_se"], risk_class: "high" as const };
+    const first = await search({ ...asked, jurisdictions: ["SE", "NO"], limit: 1 });
+    expect(first).toMatchObject({ ok: true, more_results: true, uncovered_domains: [], uncovered_jurisdictions: [] });
+    expect(first.ok && first.results.length).toBe(1);
+    const all = await search({ ...asked, jurisdictions: ["SE", "NO", "DK"], limit: 5 });
+    expect(all).toMatchObject({ ok: true, uncovered_jurisdictions: ["DK"] });
+    expect(all.ok && "more_results" in all).toBe(false);
+  });
 });

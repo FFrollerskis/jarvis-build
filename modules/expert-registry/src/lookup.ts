@@ -108,7 +108,14 @@ export interface SearchResultItem {
 export type Refused = { readonly ok: false; readonly refused: LookupRefusal };
 
 export type SearchOutcome =
-  | { readonly ok: true; readonly results: readonly SearchResultItem[]; readonly uncovered_domains: readonly string[]; readonly uncovered_jurisdictions: readonly string[] }
+  | {
+      readonly ok: true;
+      readonly results: readonly SearchResultItem[];
+      /** Det finnes flere treff enn de som vises (`limit`), eller flere fagområder enn søket tar med. */
+      readonly more_results?: true;
+      readonly uncovered_domains: readonly string[];
+      readonly uncovered_jurisdictions: readonly string[];
+    }
   | Refused;
 
 export type ReadOutcome =
@@ -244,14 +251,13 @@ export async function searchExpertPacks(deps: LookupDeps, caller: LookupCaller, 
   if (domains.length === 0) return { ok: true, results: [], uncovered_domains: [], uncovered_jurisdictions: jurisdictions };
   const decision = routeExperts({ task_id: "lookup", domains, jurisdictions, risk_class: risk }, member.entries, { now, caller: member.refs, output_scope: "private", max_packs: member.entries.length });
   if (decision.refusal !== null) return refuse("invalid_query");
-  const limit = query.limit ?? DEFAULT_SEARCH_LIMIT;
-  const results: SearchResultItem[] = [];
+  // ALLE valgte pakker åpnes: dekningen regnes av det som faktisk KAN åpnes, ikke av det det ble plass til i lista.
+  const openable: SearchResultItem[] = [];
   for (const selection of decision.selected) {
-    if (results.length >= limit) break;
     const opened = await open(deps, caller, member, selection.version_id, now);
     if (typeof opened === "string") continue;
     const { pack } = opened.loaded;
-    results.push({
+    openable.push({
       expert_id: selection.expert_id,
       version_id: selection.version_id,
       title: opened.view.title,
@@ -267,11 +273,14 @@ export async function searchExpertPacks(deps: LookupDeps, caller: LookupCaller, 
       counts: countsOfView(opened.view)
     });
   }
+  const results = openable.slice(0, query.limit ?? DEFAULT_SEARCH_LIMIT);
+  const domainsCut = asked.length === 0 && new Set(member.entries.map((e) => e.domain)).size > MAX_ROUTED_DOMAINS;
   return {
     ok: true,
     results,
-    uncovered_domains: asked.filter((d) => !results.some((r) => r.domain === d)),
-    uncovered_jurisdictions: jurisdictions.filter((j) => !results.some((r) => jurisdictionCovers(r.jurisdictions, j, risk !== "high")))
+    ...(openable.length > results.length || domainsCut ? { more_results: true as const } : {}),
+    uncovered_domains: asked.filter((d) => !openable.some((r) => r.domain === d)),
+    uncovered_jurisdictions: jurisdictions.filter((j) => !openable.some((r) => jurisdictionCovers(r.jurisdictions, j, risk !== "high")))
   };
 }
 

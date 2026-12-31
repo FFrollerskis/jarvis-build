@@ -32,7 +32,7 @@ const keys = (...names: string[]): ReadonlySet<string> => new Set(names);
 const REFUSAL_FIELDS = keys("ok", "refused", "message", "note");
 const COMMON_FIELDS = ["ok", "notice", "disclaimer", "note", "withheld_count", "withheld_note"];
 const READ_FIELDS = keys(...COMMON_FIELDS, "expert", "section", "offset", "total_units", "next_offset", "units", "removed_units", "freshness", "high_risk");
-const SEARCH_FIELDS = keys(...COMMON_FIELDS, "results", "uncovered_domains", "uncovered_jurisdictions");
+const SEARCH_FIELDS = keys(...COMMON_FIELDS, "results", "uncovered_domains", "uncovered_jurisdictions", "more_results");
 const EXPERT_FIELDS = keys("expert_id", "version_id", "title", "domain", "jurisdictions", "language", "risk_class", "scope", "protected");
 const UNIT_STRINGS = ["type", "ref", "part_of", "text", "detail", "publisher", "locator", "as_of", "valid_until", "escalation"] as const;
 const UNIT_LISTS = ["jurisdictions", "refs"] as const;
@@ -156,6 +156,7 @@ function screenPack(out: ToolResultMessage, output: Bag, whole: () => ExpertScre
 function screenSearch(out: ToolResultMessage, output: Bag, whole: () => ExpertScreenOutcome, untouched: () => ExpertScreenOutcome): ExpertScreenOutcome {
   if (!onlyKnownKeys(output, SEARCH_FIELDS)) return whole();
   for (const field of ["uncovered_domains", "uncovered_jurisdictions"]) if (output[field] !== undefined && strings(output[field]) === null) return whole();
+  if (output["more_results"] !== undefined && typeof output["more_results"] !== "boolean") return whole();
   const results = output["results"] as unknown[];
   const kept = results.filter(resultIsCloudSafe);
   if (kept.length === results.length) return untouched();

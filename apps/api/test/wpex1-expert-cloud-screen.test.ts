@@ -32,7 +32,7 @@ const wholeOutput = { withheld_count: 1, note: EXPERT_WITHHELD_ALL_NOTE };
 
 describe("trygt innhold går urørt", () => {
   it("en global, ubeskyttet lesing og et søk: samme objekt, ingen ting holdt tilbake", () => {
-    for (const output of [read(), search(), read({ high_risk: { jurisdictions: ["NO"], as_of: "2026-11-01", last_verified_at: "2026-11-01T00:00:00.000Z", confidence: 1, escalation: "professional_verification" }, disclaimer: EXPERT_HIGH_RISK_DISCLAIMER, note: PROTECTED_DATA_HIDDEN_NOTE, removed_units: 1 })]) {
+    for (const output of [read(), search(), search({ more_results: true }), read({ high_risk: { jurisdictions: ["NO"], as_of: "2026-11-01", last_verified_at: "2026-11-01T00:00:00.000Z", confidence: 1, escalation: "professional_verification" }, disclaimer: EXPERT_HIGH_RISK_DISCLAIMER, note: PROTECTED_DATA_HIDDEN_NOTE, removed_units: 1 })]) {
       const m = msg(output);
       const out = screenExpertResultForCloud(m);
       expect(out.withheld).toBe(0);
@@ -104,7 +104,7 @@ describe("begrenset innhold går aldri til en skymodell", () => {
 
   it("ukjent form holdes tilbake: avkortet forhåndsvisning, streng, liste, uten `ok`, `ok` uten innholdsliste, ukjente søkefelt, feilet med innhold", () => {
     const shapes = [{ truncated: true, preview: "{\"ok\":true,\"units\":[...]" }, "tekst", [unit()], { results: [] }, { units: [unit()] }, { ok: true }, { ok: true, results: "x" }, { ok: true, expert: expert(), notice: EXPERT_UNTRUSTED_NOTICE }];
-    for (const output of [...shapes, search({ internal_notes: "x" }), search({ uncovered_domains: [1] })]) {
+    for (const output of [...shapes, search({ internal_notes: "x" }), search({ uncovered_domains: [1] }), search({ more_results: "ja" })]) {
       expect(screen(output).result.output, JSON.stringify(output).slice(0, 60)).toEqual(wholeOutput);
     }
     expect(screen(read(), { success: false }).result.output).toEqual(wholeOutput);
