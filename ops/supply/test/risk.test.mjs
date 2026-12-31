@@ -253,6 +253,17 @@ describe("nye pakker mellom base og head", () => {
     expect(r.added.map((p) => [p.name, p.integrity, p.registry, p.unpinned === true])).toEqual([["both", INTEGRITY(4), true, true], ["fresh", "", true, true], ["later", INTEGRITY(3), true, false], ["zeta", INTEGRITY(5), true, true]]);
   });
 
+  it("et listet «navn» som er en sti, teller ikke: en ny pakke under en løftet pakke vises fortsatt", () => {
+    const lock = (extra) => npmLock({
+      "node_modules/outer": canonical("outer", 2, { bundleDependencies: ["carrier", "hop/node_modules/deep"] }),
+      "node_modules/outer/node_modules/carrier": bundled({ dependencies: { hop: "1.0.0" } }),
+      "node_modules/outer/node_modules/hop": bundled({ dependencies: { deep: "1.0.0" } }),
+      ...extra
+    });
+    const r = newPackages(npmOnly(lock({})), npmOnly(lock({ "node_modules/outer/node_modules/hop/node_modules/deep": bundled() })));
+    expect(r.added.map((p) => [p.name, p.unpinned === true])).toEqual([["deep", true]]);
+  });
+
   it("samme versjon fra en annen lockfil uten endring er ikke ny", () => {
     const before = inputs({ "a@1.0.0": res({ integrity: INTEGRITY(1) }) });
     const after = inputs({ "a@1.0.0": res({ integrity: INTEGRITY(1) }) }, { "x/package-lock.json": npmLock({ "node_modules/a": { version: "1.0.0", integrity: INTEGRITY(1), resolved: `${REGISTRY}/a/-/a-1.0.0.tgz` } }) });

@@ -96,12 +96,12 @@ export function isCanonicalNpmSource(p: Pick<NpmPackage, "name" | "version" | "r
   return isPackageName(p.name) && SEMVER.test(p.version) && !p.version.includes("+") && p.resolved === `${NPM_REGISTRY}${p.name}/-/${p.name.slice(p.name.indexOf("/") + 1)}-${p.version}.tgz`;
 }
 
-/** Navnene en oppføring bundler, slik `npm ci` 10 leser dem fra lockfilen: en liste, et objekt, eller `true` = navnene i `dependencies` (aldri valgfrie eller peer). */
+/** Navnene en oppføring bundler, slik `npm ci` 10 leser dem fra lockfilen: en liste, et objekt, eller `true` = navnene i `dependencies` (aldri valgfrie eller peer). Bare gyldige pakkenavn teller (en sti i listen dekker ingenting). */
 function bundledNames(entry: Record<string, unknown>): string[] {
   const value = entry["bundleDependencies"] ?? entry["bundledDependencies"];
-  if (value === true) return isRecord(entry["dependencies"]) ? Object.keys(entry["dependencies"]) : [];
-  if (Array.isArray(value)) return value.filter((name): name is string => typeof name === "string");
-  return isRecord(value) ? Object.keys(value) : [];
+  const listed = value === true ? entry["dependencies"] : value;
+  const names: unknown[] = Array.isArray(listed) ? listed : isRecord(listed) ? Object.keys(listed) : [];
+  return names.filter((name): name is string => typeof name === "string" && isPackageName(name));
 }
 
 /** Avhengighetene til de listede pakkene, slått opp slik Node gjør det (egen mappe, så forfedre opp til og med bundlerens `root`). */
