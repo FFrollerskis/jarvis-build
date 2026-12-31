@@ -4,6 +4,7 @@ import {
   OwnerDevice, System, defineFlow, settleDailySchedulers, sleep, unsettledSchedulerRows, until,
   type ApiHandle, type HttpResult, type Row, type TenantSeed
 } from "../../../src/index.ts";
+import { LEDGER_EXECUTED_AT_TOKEN_SQL, ledgerStateTag } from "../../../../tool-gateway/src/ledger-reconcile.ts";
 
 /**
  * PO-04: idempotensnøkler og avstemming av et ukjent utfall, gjennom den ekte api-prosessen mot ekte Postgres (RLS).
@@ -66,8 +67,15 @@ describe(`${flow.id} idempotensnøkkel: avvist uten nøkkel, samme resultat ved 
   const queue = (device: OwnerDevice): Promise<HttpResult> => device.post("/tool-ledger/queue", { grant_token: device.grantToken });
   const resolve = (device: OwnerDevice, ledgerKey: string, stateTag: string): Promise<HttpResult> =>
     device.post("/tool-ledger/resolve", { grant_token: device.grantToken, idempotency_key: ledgerKey, resolution: "executed", provider_checked: true, note: "sjekket hos leverandoeren (sys-fake)", state_tag: stateTag });
-  /** Velformet merkelapp eieren aldri har fått (en ung rad står ikke i køen, så ingen ekte finnes). */
+  /** Velformet merkelapp eieren aldri har fått. */
   const UNSEEN_TAG = "0".repeat(32);
+  /** Radens EKTE merkelapp, regnet som køen gjør det. En ung rad står ikke i køen, så eieren får den ikke: testen må regne den ut for å bevise at gulvet (10 min) holder også med riktig merkelapp. */
+  const realTagOf = async (ledgerKey: string): Promise<string> => {
+    const row = (await system.db.adminPool.query<{ status: string; postcondition_reason: string | null; executed_at_token: string }>(
+      `SELECT status, postcondition_reason, ${LEDGER_EXECUTED_AT_TOKEN_SQL} AS executed_at_token FROM tool_executions WHERE tenant_id = $1 AND idempotency_key = $2`, [owner.tenantId, ledgerKey]
+    )).rows[0]!;
+    return ledgerStateTag({ idempotency_key: ledgerKey, ...row });
+  };
   const tagFromQueue = async (): Promise<string> => {
     const listed = await queue(web);
     expect(listed.status, listed.text).toBe(200);
@@ -206,9 +214,15 @@ describe(`${flow.id} idempotensnøkkel: avvist uten nøkkel, samme resultat ved 
     const retry = await act(web, "send", message(CHANNEL_B, lostText), lostKey);
     expect(retry.status, retry.text).toBe(409);
     expect(retry.body).toMatchObject({ error: "outcome_unconfirmed", reason: "execution_in_flight_or_outcome_unknown" });
-    const tooEarly = await resolve(web, lostLedgerKey, UNSEEN_TAG);
+    // Gulvet: selv med radens riktige merkelapp kan en ung `reserved`-rad ikke avgjøres (kallet kan fortsatt pågå).
+    const tooEarly = await resolve(web, lostLedgerKey, await realTagOf(lostLedgerKey));
     expect(tooEarly.status, tooEarly.text).toBe(409);
-    expect(tooEarly.body).toMatchObject({ error: "ledger_state_changed", ledger_status: "reserved" });
+    expect(tooEarly.body).toMatchObject({ error: "ledger_resolve_too_early" });
+    // En merkelapp eieren aldri har fått avvises for seg, før aldersgulvet, uten å røre raden.
+    const unseen = await resolve(web, lostLedgerKey, UNSEEN_TAG);
+    expect(unseen.status, unseen.text).toBe(409);
+    expect(unseen.body).toMatchObject({ error: "ledger_state_changed", ledger_status: "reserved" });
+    expect(await ledgerRow(lostLedgerKey)).toMatchObject({ status: "reserved", resolution: null, resolved_by: null });
     const young = await queue(web);
     expect(young.status, young.text).toBe(200);
     expect(young.body).toMatchObject({ ok: true, data: { total: 0, entries: [] } });

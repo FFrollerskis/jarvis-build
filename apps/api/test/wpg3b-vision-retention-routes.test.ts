@@ -412,6 +412,18 @@ describe("WP-LEDGERH1: forventede gjeldende vinduer - to enheter kan aldri still
     expect(await auditCount()).toBe(audit);
   });
 
+  it("raden eieren så er borte ved skrivingen (slettet imellom): 409 `retention_changed`, ingen ny rad og ingen revisjonsrad - standardene er ikke det eieren så", async () => {
+    expect((await set({ retention_days: 60, snapshot_retention_days: 14 })).status).toBe(200);
+    const seen = await view();
+    await db.admin.query(`DELETE FROM vision_retention_policies WHERE tenant_id = $1 AND memory_space_id = $2`, [T.tenant, "home"]);
+    const audit = await auditCount();
+    const res = await set(from(seen, { retention_days: 90, snapshot_retention_days: 14 }));
+    expect(res.status, res.text).toBe(409);
+    expect(res.body["error"]).toBe("retention_changed");
+    expect(await row()).toBeUndefined();
+    expect(await auditCount()).toBe(audit);
+  });
+
   it("begge forventede felt er PÅKREVD og må være heltall (bildevinduet også `null`): ellers 400 og ingenting skrives", async () => {
     const good = { retention_days: 60, snapshot_retention_days: 14 };
     const cases: Array<[string, Record<string, unknown>, string]> = [

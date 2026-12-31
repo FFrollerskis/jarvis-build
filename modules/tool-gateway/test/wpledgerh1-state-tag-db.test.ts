@@ -10,6 +10,7 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import { ToolGateway, listLedgerQueue, resolveLedgerEntry, shortFingerprint, type LedgerQueueEntry, type ResolveLedgerInput, type ToolDefinition, type ToolTransport } from "../src/index.ts";
+import { NO_STATE_TAG, currentStateTag } from "./support/ledger-tag.ts";
 
 /**
  * WP-LEDGERH1: eierens avgjørelse gjelder raden eieren SÅ. Køen gir hver rad en `state_tag` (digest over nøkkel, status, `executed_at` med full mikrosekundpresisjon og `postcondition_reason`); avgjørelsen sammenligner den mot raden i samme
@@ -19,6 +20,7 @@ import { ToolGateway, listLedgerQueue, resolveLedgerEntry, shortFingerprint, typ
 let stop: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
 let app: pg.Pool;
+let base: { host: string; port: number; database: string };
 let policy: PolicyGateway;
 const TENANT = "tenant-ledgerh1";
 const OWNER = "person-owner-h1";
@@ -34,7 +36,7 @@ beforeAll(async () => {
   const leased = await startLeasedEmbeddedPostgres((port) => new EmbeddedPostgres({ databaseDir: dir, user: "postgres", password: "pw", port, persistent: false }));
   stop = leased.stop;
   await leased.postgres.createDatabase("jarvis_test");
-  const base = { host: "127.0.0.1", port: leased.port, database: "jarvis_test" };
+  base = { host: "127.0.0.1", port: leased.port, database: "jarvis_test" };
   admin = new pg.Pool({ ...base, user: "postgres", password: "pw" });
   admin.on("error", () => undefined);
   await runMigrations(admin);
@@ -77,11 +79,11 @@ const gateway = (transport: ToolTransport = new Held()): ToolGateway => {
 const deps = (g: ToolGateway = gateway()) => ({ pool: app, gateway: g, ownerGate });
 const newKey = (): string => `k-${randomUUID()}`;
 /** En rad som venter på eierens avgjørelse, satt inn av administrator (som en tidligere utførelse ville etterlatt den). */
-async function seed(key: string, status = "unverified", reason: string | null = "postcondition_unverified:no_readback", ageSeconds = 6_000): Promise<void> {
+async function seed(key: string, status = "unverified", reason: string | null = "postcondition_unverified:no_readback", ageSeconds = 6_000, toolId = "h1"): Promise<void> {
   await admin.query(
     `INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at, postcondition_reason, external_id)
-     VALUES ($1, $2, 'h1', 'mutate', $3, date_trunc('second', now()) - make_interval(secs => $4) + interval '1 microsecond', $5, $6)`,
-    [TENANT, key, status, ageSeconds, reason, EXTERNAL]
+     VALUES ($1, $2, $7, 'mutate', $3, date_trunc('second', now()) - make_interval(secs => $4) + interval '1 microsecond', $5, $6)`,
+    [TENANT, key, status, ageSeconds, reason, EXTERNAL, toolId]
   );
 }
 const rowOf = async (key: string): Promise<Record<string, unknown>> =>
@@ -180,6 +182,41 @@ describe("avgjørelsen gjelder kun tilstanden eieren så", () => {
     await admin.query("UPDATE tool_executions SET status = 'unknown_outcome', status_before_reconcile = 'reserved', reconciled_at = now(), reconcile_basis = 'reserved_ttl_exceeded' WHERE tenant_id = $1 AND idempotency_key = $2", [TENANT, key]);
     expect(await resolveLedgerEntry(deps(), identity, input(key, seen))).toEqual(stateChanged("unknown_outcome"));
     expect((await rowOf(key))["resolution"]).toBeNull();
+  });
+
+  it("merkelappen avhenger ikke av sesjonens tidssone eller datoformat (køen og avgjørelsen kan gå på ulikt konfigurerte tilkoblinger)", async () => {
+    const key = newKey();
+    await seed(key);
+    const pool = (options: string): pg.Pool => new pg.Pool({ ...base, user: "jarvis_h1", password: "pw2", options });
+    const east = pool("-c timezone=Pacific/Kiritimati -c datestyle=German,DMY");
+    const west = pool("-c timezone=America/Adak -c datestyle=SQL,MDY");
+    try {
+      const entry = (await listLedgerQueue(east, TENANT, gateway(), { limit: 200 })).entries.find((e) => e.idempotency_key === key);
+      expect(entry?.state_tag).toBe(await tagOf(key));
+      expect(await resolveLedgerEntry({ ...deps(), pool: west }, identity, input(key, entry!.state_tag))).toMatchObject({ ok: true });
+    } finally {
+      await east.end();
+      await west.end();
+    }
+  });
+
+  it("rekkefølgen er avslaget for utdatert merkelapp FØR aldersgulvet: en ung `reserved`-rad gir `state_changed` for feil merkelapp og `resolve_too_early` for den riktige", async () => {
+    const key = newKey();
+    await seed(key, "reserved", null, 30);
+    const right = await currentStateTag(admin, TENANT, key);
+    expect(await resolveLedgerEntry(deps(), identity, input(key, NO_STATE_TAG))).toEqual(stateChanged("reserved"));
+    expect(await resolveLedgerEntry(deps(), identity, input(key, right))).toEqual({ ok: false, reason: "resolve_too_early", status: "reserved" });
+    expect((await rowOf(key))["resolution"]).toBeNull();
+  });
+
+  it("rekkefølgen er avslaget for utdatert merkelapp FØR step-up: en usignert økt på en klasse D-rad (ukjent verktøy) får `state_changed` for feil merkelapp og step-up-kravet for den riktige", async () => {
+    const key = newKey();
+    await seed(key, "unverified", "postcondition_unverified:no_readback", 6_000, "h_ukjent");
+    const unsigned: IdentityContext = { ...identity, auth_strength: "active" };
+    expect(await resolveLedgerEntry(deps(), unsigned, input(key, NO_STATE_TAG))).toEqual(stateChanged("unverified"));
+    expect(await resolveLedgerEntry(deps(), unsigned, input(key, await tagOf(key)))).toEqual({ ok: false, reason: "step_up_required:signed_device_session" });
+    expect((await rowOf(key))["resolution"]).toBeNull();
+    expect((await audits("tool.ledger_resolve_rejected", key)).map((a) => a.reason)).toEqual(["state_changed"]); // step-up-avslaget er ikke en ny revisjonstype
   });
 
   it("merkelappen til en ANNEN rad åpner ikke denne", async () => {
