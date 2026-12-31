@@ -15,6 +15,8 @@ export interface InjectionReviewRequest {
   segments: string;
   /** Leverandørene som IKKE får brukes (byggerens). */
   excluded_providers: readonly string[];
+  /** Pakken holder materiale som ikke er offentlig delbart (lisensiert, internt eller et snevrere scope enn globalt): adapteren skal da kun bruke en lokal modell. */
+  restricted: boolean;
 }
 
 export interface InjectionReviewResponse {
@@ -89,6 +91,12 @@ export interface InjectionReviewContext {
   builder_providers: readonly string[];
 }
 
+/** Alt annet enn en global pakke med bare offentlig delbart materiale regnes som begrenset (strengeste tolkning). */
+function holdsRestrictedMaterial(pack: ExpertPack): boolean {
+  const tainted = [...pack.claims, ...pack.procedures, ...pack.decision_trees, ...pack.examples, ...pack.checklists, ...pack.known_unknowns];
+  return pack.expert.scope.kind !== "global" || pack.sources.some((s) => s.evidence_class !== "public_shareable") || tainted.some((t) => t.taint.evidence_class !== "public_shareable");
+}
+
 /** Kjører kontrollen for hele pakken. Kaster aldri: en hver feil gir et utfall der `ok` er usann. */
 export async function runInjectionReview(pack: ExpertPack, reviewer: InjectionReviewer, ctx: InjectionReviewContext): Promise<InjectionReviewResult> {
   const excluded = [...new Set(ctx.builder_providers)];
@@ -99,13 +107,14 @@ export async function runInjectionReview(pack: ExpertPack, reviewer: InjectionRe
 
   const groups = batches(textLeaves(pack).filter(isFreeText));
   if (groups.length > MAX_BATCHES) return done("unavailable");
+  const restricted = holdsRestrictedMaterial(pack);
 
   for (const [index, group] of groups.entries()) {
     const canaryAt = index % (group.length + 1);
     const texts = [...group.slice(0, canaryAt).map((l) => l.text), CANARY, ...group.slice(canaryAt).map((l) => l.text)];
     let response: InjectionReviewResponse;
     try {
-      response = await reviewer.review({ task: INJECTION_REVIEW_TASK, segments: JSON.stringify(texts.map((text, i) => ({ i, text }))), excluded_providers: excluded });
+      response = await reviewer.review({ task: INJECTION_REVIEW_TASK, segments: JSON.stringify(texts.map((text, i) => ({ i, text }))), excluded_providers: excluded, restricted });
     } catch {
       return done("unavailable");
     }

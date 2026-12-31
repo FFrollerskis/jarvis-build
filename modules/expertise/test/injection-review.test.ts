@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { runInjectionReview, type InjectionReviewRequest, type InjectionReviewer, type InjectionReviewResponse } from "../src/injection-review.ts";
 import { parseExpertPack } from "../src/publication-gate.ts";
 import type { ExpertPack } from "../src/pack-schema.ts";
-import { claim, validPack, type Raw } from "./fixtures.ts";
+import { claim, licensedSource, publicSource, validPack, type Raw } from "./fixtures.ts";
 
 /** WP-EX4: valgfri modellbasert injeksjonskontroll. Modellen er en stedfortreder (ingen nettverk); svaret er DATA (kun indekser) og alt annet feiler lukket. */
 const pack = (over: Raw = {}): ExpertPack => {
@@ -32,6 +32,18 @@ function reviewer(needle: RegExp | null, over: Partial<InjectionReviewResponse> 
 const run = (r: InjectionReviewer, builder: string[] = [], p: ExpertPack = pack()) => runInjectionReview(p, r, { builder_providers: builder });
 
 describe("runInjectionReview", () => {
+  it("merker forespørselen som begrenset når pakken har lisensiert materiale eller et snevrere scope enn globalt", async () => {
+    const restrictedOf = async (p: ExpertPack): Promise<boolean[]> => {
+      const seen: InjectionReviewRequest[] = [];
+      await run(reviewer(null, {}, seen), [], p);
+      return [...new Set(seen.map((r) => r.restricted))];
+    };
+    expect(await restrictedOf(pack())).toEqual([false]);
+    expect(await restrictedOf(pack({ sources: [publicSource("src-gov"), publicSource("src-std", { kind: "standard_body" }), licensedSource("src-lic")] }))).toEqual([true]);
+    expect(await restrictedOf({ ...pack(), expert: { ...pack().expert, scope: { kind: "company", owner_ref: "company:alpha", company_ref: "company:alpha", access_ref: null } } })).toEqual([true]);
+    expect(await restrictedOf({ ...pack(), claims: pack().claims.map((c, i) => (i === 0 ? { ...c, taint: { evidence_class: "internal_company" as const, origin_ref: "company:alpha" } } : c)) })).toEqual([true]);
+  });
+
   it("passerer når bare kanarifuglen flagges, og sender kun fritekst som JSON-data", async () => {
     const seen: InjectionReviewRequest[] = [];
     const result = await run(reviewer(null, {}, seen));
