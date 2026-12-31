@@ -23,6 +23,8 @@ const OTHER = "tenant-jx7a-other";
 const P = "person-jx7a-p";
 const Q = "person-jx7a-q";
 const SOURCE = { type: "file", instance: "/synthetic/erase-me" };
+/** Fast, injisert tidspunkt for de sådde radene (aldri databasens klokke). */
+const NOW = Date.UTC(2031, 4, 20, 12);
 
 let stop: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
@@ -80,8 +82,8 @@ async function gap(seed: GapSeed = {}): Promise<string> {
   const kind = seed.kind ?? "repeated_task_failure";
   await admin.query(
     `INSERT INTO knowledge_gap_requests (tenant_id, gap_id, memory_space_id, person_id, source_kind, source_digest, subject_digest, dedupe_key, session_id, trigger_kind, impact, urgency, scope, sensitivity, signal_at, created_at, updated_at, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'session-seed', 'task_failure', 'low', 'routine', 'private', 'PRIVATE', now(), now(), now(), now() + interval '30 days')`,
-    [tenant, id, seed.space ?? "personal", seed.person ?? P, kind, hex(`${id}:source`), seed.subject ?? hex(`${id}:subject`), hex(`${id}:dedupe`)]
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'session-seed', 'task_failure', 'low', 'routine', 'private', 'PRIVATE', $9, $9, $9, $10)`,
+    [tenant, id, seed.space ?? "personal", seed.person ?? P, kind, hex(`${id}:source`), seed.subject ?? hex(`${id}:subject`), hex(`${id}:dedupe`), new Date(NOW), new Date(NOW + 30 * 86_400_000)]
   );
   if (seed.status === "routed") await admin.query("UPDATE knowledge_gap_requests SET status = 'routed', ex_ref = 'expert:seed' WHERE tenant_id = $1 AND gap_id = $2", [tenant, id]);
   if (seed.status === "dismissed" || seed.status === "expired") await admin.query("UPDATE knowledge_gap_requests SET status = $3 WHERE tenant_id = $1 AND gap_id = $2", [tenant, id, seed.status]);
