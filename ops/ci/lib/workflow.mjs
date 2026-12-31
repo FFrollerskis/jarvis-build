@@ -9,6 +9,7 @@
  * `node ops/ci/run-gates.mjs --only <id>` i riktig jobb, i manifestets rekkefølge; ingen andre `run:`-linjer enn en liten tillatelsesliste. `with:`/`env:` må stå som blokk (aldri flyt-syntaks).
  * Portene startes ALDRI gjennom pnpm: pnpm laster PR-ens `.pnpmfile.cjs` og `.npmrc` ved hver kommando og legger `node_modules/.bin` først i PATH. I jobben med forsyningsporten (`dependency-check`) står derfor et `setup-node`
  * UTEN `cache` (cachen kjører `pnpm store path`) FØR utsjekkingen, og porten rett etter utsjekkingen, før `pnpm/action-setup` og enhver pnpm-kommando; installasjonen (uten skript og pnpmfile) og `pnpm -r rebuild` kommer etter.
+ * Portene i `PRE_REBUILD_GATE_IDS` (WP-EV7) står mellom installasjonen og `pnpm -r rebuild`, så de leser treet før noe installasjonsskript har kjørt.
  * `gitleaks`-jobben installerer ingen pakker og får derfor verken pnpm-oppsett eller cache; også der står `setup-node` før utsjekkingen.
  */
 
@@ -199,6 +200,8 @@ export const PNPM_INSTALL_RUN = "pnpm install --frozen-lockfile";
 export const APT_INSTALL_RUN = "sudo apt-get update && sudo apt-get install -y age postgresql-client";
 /** Porten som vurderer avhengighetsendringer: den kjører før noe fra PR-ens avhengigheter er installert eller startet (den har selv ingen avhengigheter, så den trenger dem heller ikke). */
 export const SUPPLY_GATE_ID = "dependency-check";
+/** WP-EV7: portene som leser forsyningskjeden og MÅ kjøre før `pnpm -r rebuild` (etter installasjonen uten skript): ingen avhengighetskode har da kjørt og kunnet endre det de leser. */
+export const PRE_REBUILD_GATE_IDS = Object.freeze(["install-scripts", "supply-risk", "sbom"]);
 export const SCRIPT_FREE_INSTALL_RUN = "pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile";
 /** Kjører avhengighetenes installasjonsskript ETTER forsyningsporten. `-r` er nødvendig: uten den bygger pnpm bare rotpakkens undertre, og arbeidsområdepakkenes avhengigheter (embedded-postgres) mister symlenkene sine. */
 export const REBUILD_RUN = "pnpm -r rebuild";
@@ -400,6 +403,10 @@ export function checkWorkflowContract(text, { manifest, pins }) {
     if (gate >= 0 && !(gate === 2 && nodeThenCheckout(steps))) add(`supply_gate_not_first:${supplyJob}`);
     const before = (indexes) => indexes.length === 1 && indexes[0] < gate;
     if (gate >= 0 && (before(installs) || before(rebuilds) || (installs.length === 1 && rebuilds.length === 1 && rebuilds[0] < installs[0]))) add(`supply_order:${supplyJob}`);
+    for (const id of PRE_REBUILD_GATE_IDS) {
+      const at = indexesOf(gateRunLine(id))[0];
+      if (at !== undefined && !(installs.length === 1 && rebuilds.length === 1 && installs[0] < at && at < rebuilds[0])) add(`pre_rebuild_order:${id}`);
+    }
   }
 
   // Tekstskanning av alle linjer som ikke er rene kommentarer.

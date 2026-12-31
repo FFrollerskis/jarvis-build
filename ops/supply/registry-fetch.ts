@@ -45,7 +45,8 @@ async function readJson(response: Response, maxBytes: number): Promise<Body> {
 }
 
 export function httpRegistrySource(options: HttpOptions = {}): RegistrySource {
-  const call = options.fetch ?? fetch;
+  // eksplisitt kall (ikke bare en referanse), slik at HTTP-flatevakten (`no-http-surface.test.mjs`) ser denne fila som den ene nettklienten
+  const call: typeof fetch = options.fetch ?? ((input, init) => fetch(input, init));
   const timeoutMs = options.timeoutMs ?? 30_000;
   const maxBytes = options.maxBytes ?? 64 * 1024 * 1024;
 

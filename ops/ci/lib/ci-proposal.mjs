@@ -1,4 +1,4 @@
-import { GATE_CALL, PNPM_INSTALL_RUN, REBUILD_RUN, SCRIPT_FREE_INSTALL_RUN, SUPPLY_GATE_ID, WorkflowParseError, gateRunLine, gitleaksInstallRun, parseWorkflow } from "./workflow.mjs";
+import { GATE_CALL, PNPM_INSTALL_RUN, PRE_REBUILD_GATE_IDS, REBUILD_RUN, SCRIPT_FREE_INSTALL_RUN, SUPPLY_GATE_ID, WorkflowParseError, gateRunLine, gitleaksInstallRun, parseWorkflow } from "./workflow.mjs";
 
 /**
  * WP-OPS2b (B2): genererer `ops/ci/ci.yml.proposed` av den EKTE `.github/workflows/ci.yml` (som aldri røres: den er en beskyttet sti og Actions er av, D-407/JARVIS-144). Forslaget er dagens fil pluss:
@@ -6,7 +6,7 @@ import { GATE_CALL, PNPM_INSTALL_RUN, REBUILD_RUN, SCRIPT_FREE_INSTALL_RUN, SUPP
  * erstatter (`ci.replaces`) byttet mot portstegene `node ops/ci/run-gates.mjs --only <id>` i manifestets rekkefølge, og i gitleaks-jobben et `setup-node` (kjøreren trenger det; ingen pnpm) og en nedlasting som verifiseres med `sha256sum -c`.
  * I jobben med forsyningsporten (`dependency-check`) og i gitleaks-jobben står et `setup-node` uten cache FØR utsjekkingen (det kjører da aldri i PR-ens arbeidstre; dets indre oppførsel er NOT VERIFIED). Porten kommer rett etter
  * utsjekkingen, FØR `pnpm/action-setup` og enhver pnpm-kommando (porten har ingen avhengigheter): pnpm laster PR-ens `.pnpmfile.cjs`/`.npmrc` ved hver kommando og legger `node_modules/.bin` først i PATH. Deretter installeres det
- * uten skript og pnpmfile, og `pnpm -r rebuild` kommer før de øvrige portene.
+ * uten skript og pnpmfile. Portene i `PRE_REBUILD_GATE_IDS` (WP-EV7) kommer så, deretter `pnpm -r rebuild`, deretter de øvrige portene.
  * Linjebasert og deterministisk: samme inndata gir samme tekst. Alt generatoren ikke forstår gir `ProposalError` (aldri en gjetning), og en vakt-test krever at den innsjekkede fila er nøyaktig det generatoren gir.
  */
 export class ProposalError extends Error {}
@@ -119,11 +119,16 @@ export function renderProposal(realText, manifest, pins) {
     if (supplyGate !== null) edit(job.steps[0].end, 0, ["", ...renderGateStep(supplyGate)]);
 
     if (gates.length > 0) {
-      const block = supplyGate === null ? [] : ["      - name: Run install scripts (after dependency check)", `        run: ${REBUILD_RUN}`];
-      for (const g of supplyGate === null ? gates : gates.slice(1)) {
-        if (block.length > 0) block.push("");
-        block.push(...renderGateStep(g));
-      }
+      const rest = supplyGate === null ? gates : gates.slice(1);
+      // Portene som leser forsyningskjeden går mellom installasjonen (uten skript) og `pnpm -r rebuild`; de må stå rett etter forsyningsporten i manifestet, ellers ville rekkefølgen i filen avvike.
+      const pre = rest.filter((g) => PRE_REBUILD_GATE_IDS.includes(g.id));
+      if (pre.length > 0 && supplyGate === null) throw new ProposalError(`jobben ${job.id}: porten ${pre[0].id} hører hjemme i jobben med ${SUPPLY_GATE_ID}`);
+      if (pre.some((g, k) => rest[k] !== g)) throw new ProposalError(`jobben ${job.id}: portene før pnpm -r rebuild må stå rett etter ${SUPPLY_GATE_ID} i manifestet`);
+      const block = [];
+      const push = (lines) => { if (block.length > 0) block.push(""); block.push(...lines); };
+      for (const g of pre) push(renderGateStep(g));
+      if (supplyGate !== null) push(["      - name: Run install scripts (after dependency check)", `        run: ${REBUILD_RUN}`]);
+      for (const g of rest.slice(pre.length)) push(renderGateStep(g));
       const first = legacy[0];
       const last = legacy[legacy.length - 1];
       edit(first.start, last.end - first.start, block);

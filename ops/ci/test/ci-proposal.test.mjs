@@ -87,6 +87,9 @@ describe("renderProposal: ci.yml fra før WP-OPS2b + de nye stegene", () => {
       "- uses: pnpm/action-setup@",
       "cache: pnpm\n",
       "run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n",
+      `${gate} install-scripts\n`,
+      `${gate} supply-risk\n`,
+      `${gate} sbom\n`,
       "run: pnpm -r rebuild\n",
       `${gate} backup-tooling-present\n`,
       `${gate} test\n`
@@ -145,6 +148,8 @@ describe("renderProposal: feiler lukket når ci.yml ikke har formen generatoren 
     ["første steg i forsyningsjobben er ikke utsjekkingen (porten settes rett etter den)", real(sub(REAL, "      - uses: actions/checkout@v4\n", "      - name: Pre\n        run: echo x\n\n      - uses: actions/checkout@v4\n")), /build-test: første steg må være actions\/checkout/],
     ["første steg i gitleaks-jobben er ikke utsjekkingen (node-oppsettet settes rett før den)", real(sub(REAL, "      contents: read\n    steps:\n", "      contents: read\n    steps:\n      - name: Pre\n        run: echo x\n\n")), /gitleaks: første steg må være actions\/checkout/],
     ["forsyningsporten står ikke først av portene i jobben",{ real: REAL, manifest: manifestWith((m) => { m.gates.push(...m.gates.splice(m.gates.findIndex((g) => g.id === "dependency-check"), 1)); }), pins }, /må stå først/],
+    ["en port før rebuild står ikke rett etter forsyningsporten", { real: REAL, manifest: manifestWith((m) => { m.gates.push(...m.gates.splice(m.gates.findIndex((g) => g.id === "sbom"), 1)); }), pins }, /må stå rett etter dependency-check/],
+    ["en port før rebuild i en jobb uten forsyningsporten", { real: REAL, manifest: manifestWith((m) => { gateOf(m, "sbom").job = "gitleaks"; }), pins }, /sbom hører hjemme i jobben med dependency-check/],
     ["manifestet har ingen forsyningsport i en jobb", { real: REAL, manifest: manifestWith((m) => { gateOf(m, "dependency-check").job = null; delete gateOf(m, "dependency-check").ci; }), pins }, /ingen jobb med porten dependency-check/],
     ["installasjonssteget i forsyningsjobben mangler", real(sub(REAL, "        run: pnpm install --frozen-lockfile\n", "        run: pnpm install --prod\n")), /forventet ett installasjonssteg/],
     ["to installasjonssteg i forsyningsjobben", real(sub(REAL, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        run: pnpm install --frozen-lockfile\n\n      - name: Install again\n        run: pnpm install --frozen-lockfile\n")), /forventet ett installasjonssteg/],

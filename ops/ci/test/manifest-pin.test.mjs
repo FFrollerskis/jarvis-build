@@ -29,6 +29,36 @@ const PINNED = [
     ci: { step_name: "Dependency check (EV-7)", if: "github.event_name == 'pull_request'", env: { JARVIS_CI_BASE_REF: "refs/remotes/origin/${{ github.base_ref }}" } }
   },
   {
+    id: "install-scripts",
+    argv: node("--experimental-transform-types", "--no-warnings", "{tool_root}/ops/supply/install-scripts.ts", "--cwd", "{root}"),
+    job: "build-test",
+    ...active,
+    needs: [],
+    timeout_minutes: 5,
+    on: ALL,
+    ci: { step_name: "Install scripts allowlist (EV-7)" }
+  },
+  {
+    id: "supply-risk",
+    argv: node("--experimental-transform-types", "--no-warnings", "{tool_root}/ops/supply/risk.ts", "--cwd", "{root}", "--base", "{base_ref}", "--fetch"),
+    job: "build-test",
+    ...active,
+    needs: ["git_base_ref"],
+    timeout_minutes: 10,
+    on: ["pull_request", "local"],
+    ci: { step_name: "Supply risk for new packages (EV-7)", if: "github.event_name == 'pull_request'", env: { JARVIS_CI_BASE_REF: "refs/remotes/origin/${{ github.base_ref }}" } }
+  },
+  {
+    id: "sbom",
+    argv: node("--experimental-transform-types", "--no-warnings", "{tool_root}/ops/supply/sbom.ts", "check", "--cwd", "{root}"),
+    job: "build-test",
+    ...active,
+    needs: [],
+    timeout_minutes: 5,
+    on: ALL,
+    ci: { step_name: "SBOM check (EV-7)" }
+  },
+  {
     id: "backup-tooling-present",
     argv: node("ops/ci/check-tools.mjs", ...tools),
     job: "build-test",

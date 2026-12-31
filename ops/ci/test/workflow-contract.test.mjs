@@ -43,6 +43,10 @@ const TYPECHECK = `      - name: Typecheck\n        run: ${GATE} typecheck\n\n`;
 const INSTALL = "      - name: Install\n        run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n";
 const SUPPLY = `      - name: Dependency check (EV-7)\n        if: github.event_name == 'pull_request'\n        env:\n          JARVIS_CI_BASE_REF: refs/remotes/origin/\${{ github.base_ref }}\n        run: ${GATE} dependency-check\n\n`;
 const REBUILD = "      - name: Run install scripts (after dependency check)\n        run: pnpm -r rebuild\n\n";
+/** WP-EV7: portene mellom installasjonen og `pnpm -r rebuild`. */
+const INSTALL_SCRIPTS = `      - name: Install scripts allowlist (EV-7)\n        run: ${GATE} install-scripts\n\n`;
+const SUPPLY_RISK = `      - name: Supply risk for new packages (EV-7)\n        if: github.event_name == 'pull_request'\n        env:\n          JARVIS_CI_BASE_REF: refs/remotes/origin/\${{ github.base_ref }}\n        run: ${GATE} supply-risk\n\n`;
+const SBOM = `      - name: SBOM check (EV-7)\n        run: ${GATE} sbom\n\n`;
 /** Node-oppsett uten cache (først i byggjobben og i gitleaks-jobben, før utsjekkingen) og pnpm-oppsettet. */
 const NODE_ONLY = `      - uses: actions/setup-node@${NODE} # v4.4.0\n        with:\n          node-version: "22"\n\n`;
 const PNPM_SETUP = `      - uses: pnpm/action-setup@${PNPM} # v4.3.0\n        # Versjon leses fra packageManager-feltet i package.json\n\n`;
@@ -99,7 +103,7 @@ describe("kontrakten: paritet mot config/ci/gates.json", () => {
   it("hver port med jobb står nøyaktig én gang som `node ops/ci/run-gates.mjs --only <id>`, og ingen port uten jobb står der", () => {
     const wanted = manifest.gates.filter((g) => g.job !== null).map((g) => g.id).sort();
     expect(callsIn(PROPOSAL).sort()).toEqual(wanted);
-    expect(wanted).toHaveLength(10);
+    expect(wanted).toHaveLength(13);
     expect(callsIn(PROPOSAL)).not.toContain("test-system");
     expect(manifest.gates.find((g) => g.id === "test-system").job).toBeNull();
   });
@@ -295,7 +299,13 @@ describe("kontrakten: hver egenskap har en negativ test (mutert kopi av forslage
     ["skriptfri installasjon i en annen jobb", (t) => sub(t, "      - name: Windows git credential-helper", `${INSTALL}\n      - name: Windows git credential-helper`), ["run_not_allowed:windows-git-auth"]],
     ["if på pnpm -r rebuild (skriptene hoppes over)", (t) => sub(t, "        run: pnpm -r rebuild", "        if: false\n        run: pnpm -r rebuild"), ["step_if_not_allowed:build-test"]],
     ["env på pnpm -r rebuild", (t) => sub(t, "        run: pnpm -r rebuild", "        env:\n          X: 1\n        run: pnpm -r rebuild"), ["step_env_not_allowed:build-test"]],
-    ["pnpm-oppsettet installerer selv (run_install)", (t) => sub(t, `pnpm/action-setup@${PNPM} # v4.3.0\n        # Versjon`, `pnpm/action-setup@${PNPM} # v4.3.0\n        with:\n          run_install: true\n        # Versjon`), ["with_not_allowed:pnpm/action-setup:run_install"]]
+    ["pnpm-oppsettet installerer selv (run_install)", (t) => sub(t, `pnpm/action-setup@${PNPM} # v4.3.0\n        # Versjon`, `pnpm/action-setup@${PNPM} # v4.3.0\n        with:\n          run_install: true\n        # Versjon`), ["with_not_allowed:pnpm/action-setup:run_install"]],
+    ["porten for installasjonsskript etter pnpm -r rebuild (skriptene har da allerede kjørt)", (t) => sub(sub(t, INSTALL_SCRIPTS, ""), REBUILD, REBUILD + INSTALL_SCRIPTS), ["pre_rebuild_order:install-scripts", "gate_order:build-test"]],
+    ["SBOM-porten etter pnpm -r rebuild (avhengighetskode kan da ha endret det den leser)", (t) => sub(sub(t, SBOM, ""), REBUILD, REBUILD + SBOM), ["pre_rebuild_order:sbom"]],
+    ["risikoporten foran installasjonen", (t) => sub(sub(t, SUPPLY_RISK, ""), INSTALL, SUPPLY_RISK + INSTALL), ["pre_rebuild_order:supply-risk", "gate_order:build-test"]],
+    ["porten for installasjonsskript fjernet", (t) => sub(t, INSTALL_SCRIPTS, ""), ["gate_missing:install-scripts"]],
+    ["if på porten for installasjonsskript (den kan hoppes over)", (t) => sub(t, "      - name: Install scripts allowlist (EV-7)\n", "      - name: Install scripts allowlist (EV-7)\n        if: false\n"), ["gate_if:install-scripts"]],
+    ["risikoportens base-referanse fjernet", (t) => sub(t, SUPPLY_RISK, SUPPLY_RISK.replace(/ {8}env:\n {10}JARVIS_CI_BASE_REF: [^\n]*\n/, "")), ["gate_env:supply-risk"]]
   ];
 
   it.each(cases)("%s", (_name, mutate, expected) => {

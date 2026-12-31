@@ -18,7 +18,7 @@ describe("det ekte manifestet (config/ci/gates.json)", () => {
   });
 
   it("har de forventede portene, i en fast rekkefølge, og kun tre CI-jobber", () => {
-    expect(REAL.gates.map((g) => g.id)).toEqual(["dependency-check", "backup-tooling-present", "containment", "program-index-report", "schema-classes", "lint", "typecheck", "test", "test-system", "windows-git-auth", "gitleaks"]);
+    expect(REAL.gates.map((g) => g.id)).toEqual(["dependency-check", "install-scripts", "supply-risk", "sbom", "backup-tooling-present", "containment", "program-index-report", "schema-classes", "lint", "typecheck", "test", "test-system", "windows-git-auth", "gitleaks"]);
     expect(Object.keys(REAL.jobs)).toEqual(["build-test", "windows-git-auth", "gitleaks"]);
   });
 
@@ -33,9 +33,10 @@ describe("det ekte manifestet (config/ci/gates.json)", () => {
     for (const g of REAL.gates) expect(["node", "pnpm", "gitleaks"], g.id).toContain(g.argv[0]);
   });
 
-  it("dependency-check er kun for pull_request (og lokalt); test-system kun lokalt og uten CI-kobling", () => {
+  it("dependency-check og supply-risk er kun for pull_request (og lokalt); test-system kun lokalt og uten CI-kobling", () => {
     const by = Object.fromEntries(REAL.gates.map((g) => [g.id, g]));
     expect(by["dependency-check"].on).toEqual(["pull_request", "local"]);
+    expect(by["supply-risk"].on).toEqual(["pull_request", "local"]);
     expect(by["test-system"].on).toEqual(["local"]);
     expect(by["test-system"].job).toBeNull();
     expect(by["test-system"].ci).toBeUndefined();

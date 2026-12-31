@@ -23,6 +23,46 @@
       }
     },
     {
+      "id": "install-scripts",
+      "title": "Installasjonsskript kjører kun fra tillatelseslisten (EV-7), før pnpm -r rebuild",
+      "argv": ["node", "--experimental-transform-types", "--no-warnings", "{tool_root}/ops/supply/install-scripts.ts", "--cwd", "{root}"],
+      "job": "build-test",
+      "status": "active",
+      "blocking": true,
+      "needs": [],
+      "timeout_minutes": 5,
+      "on": ["push", "pull_request", "local"],
+      "ci": { "step_name": "Install scripts allowlist (EV-7)" }
+    },
+    {
+      "id": "supply-risk",
+      "title": "Risikoport for nye pakker og versjoner (EV-7); uten registerdata er pakken ukjent og porten rød",
+      "argv": ["node", "--experimental-transform-types", "--no-warnings", "{tool_root}/ops/supply/risk.ts", "--cwd", "{root}", "--base", "{base_ref}", "--fetch"],
+      "job": "build-test",
+      "status": "active",
+      "blocking": true,
+      "needs": ["git_base_ref"],
+      "timeout_minutes": 10,
+      "on": ["pull_request", "local"],
+      "ci": {
+        "step_name": "Supply risk for new packages (EV-7)",
+        "if": "github.event_name == 'pull_request'",
+        "env": { "JARVIS_CI_BASE_REF": "refs/remotes/origin/${{ github.base_ref }}" }
+      }
+    },
+    {
+      "id": "sbom",
+      "title": "SBOM kan bygges fra låsfilene uten funn (EV-7): kilder, integritet og bildepinning",
+      "argv": ["node", "--experimental-transform-types", "--no-warnings", "{tool_root}/ops/supply/sbom.ts", "check", "--cwd", "{root}"],
+      "job": "build-test",
+      "status": "active",
+      "blocking": true,
+      "needs": [],
+      "timeout_minutes": 5,
+      "on": ["push", "pull_request", "local"],
+      "ci": { "step_name": "SBOM check (EV-7)" }
+    },
+    {
       "id": "backup-tooling-present",
       "title": "Sikkerhetskopiverktøy (age og PostgreSQL-klient) finnes på PATH",
       "argv": ["node", "ops/ci/check-tools.mjs", "age", "age-keygen", "pg_dump", "pg_restore", "pg_dumpall", "psql"],
