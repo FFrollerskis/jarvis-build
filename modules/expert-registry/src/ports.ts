@@ -57,7 +57,7 @@ export interface ConstitutionGatePort {
   verify(): Promise<ConstitutionCheck>;
 }
 
-/** Port for den lukkede modellkatalogen (del b): adapter over den eksisterende modellkatalogen; registeret kopierer den aldri. */
+/** Port for den lukkede modellkatalogen (del b): adapter over den eksisterende modellkatalogen; registeret kopierer den aldri. Både leverandør og modell må stemme. */
 export interface ModelCatalogPort {
-  isRegistered(modelId: string): boolean;
+  isRegistered(provider: string, model: string): boolean;
 }
