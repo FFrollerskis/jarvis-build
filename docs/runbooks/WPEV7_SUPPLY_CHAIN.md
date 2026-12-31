@@ -40,7 +40,7 @@ Exit-koder overalt: `0` i orden, `1` funn eller avvik, `2` kan ikke kjøre (feil
 ## 3. SBOM
 
 CycloneDX 1.5 (JSON): pnpm-lockfilen (med avhengighetsgraf og om pakken bare brukes i utvikling), jobb-imagets npm-lockfil, containerbildene i Dockerfiler og compose-filer, og nedlastingene i `config/ci/unverified-downloads.json`. Deterministisk (ingen tidsstempel; serienummeret er avledet av innholdet), så `verify` sammenligner bit for bit.
-**Ikke med:** OS-pakker i basebildene (apt/apk), modellvekter og annet som hentes ved kjøring; lockfiler og byggfiler under `test/`, `tests/` og `fixtures/` (heller ikke portene `install-scripts` og `supply-risk` leser npm-lockfiler der). Tarball- og git-avhengigheter følges ikke i grafen (omfang `excluded`), men gir funn.
+**Ikke med:** OS-pakker i basebildene (apt/apk), modellvekter og annet som hentes ved kjøring; lockfiler og byggfiler under `test/`, `tests/` og `fixtures/`, også om en Dockerfile installerer derfra (heller ikke portene `install-scripts` og `supply-risk` leser npm-lockfiler der). Tarball- og git-avhengigheter følges ikke i grafen (omfang `excluded`), men gir funn.
 Porten `sbom` er rød ved: en lockfil-oppføring som ikke er en vanlig registerpakke med integritet (`lock_entry_not_registry`, `npm_entry_not_registry`), ulik eller ekstra integritet for samme versjon (`integrity_conflict`), et basebilde uten `@sha256` eller en bildereferanse med variabel, en form i en byggfil som ikke kan tolkes (`build_file_unparsed`), og en importør uten `package.json`. En npm-oppføring slipper registerkontrollen bare når den er ekte innebygd: `inBundle`, uten egen `resolved` og `integrity`, under en pakke som selv bundler.
 
 ## 4. Installasjonsskript
@@ -49,7 +49,7 @@ Porten `sbom` er rød ved: en lockfil-oppføring som ikke er en vanlig registerp
 
 - En mappe i pnpm-lageret tilskrives en pakke bare når navn og versjon i `package.json` stemmer med mappen pnpm valgte ut fra lockfilen (evt. med suffiks etter `_`). Stemmer de ikke og mappen har kroker: `manifest_mismatch`.
 - pnpm 9 installerer en ikke-valgfri avhengighet for en annen plattform likevel: bare pakker merket `optional: true` for andre plattformer utelates (og telles i utskriften som ikke inspisert).
-- npm-lockfiler: porten stoler på flagget `hasInstallScript` i lockfilen; tarballene leses ikke.
+- npm-lockfiler: porten stoler på flagget `hasInstallScript` i lockfilen; tarballene leses ikke. En npm-pakke med bare `binding.gyp` og uten flagget oppdages derfor ikke, selv om `npm ci` bygger den.
 - Ny oppføring: kjør porten, les hva pakken faktisk kjører, og legg oppføringen til i samme endring som avhengigheten. `dependency-check` krever eierens vurdering for et nytt pakkenavn som basens lockfiler ikke har, og for nye kroker på et godkjent navn. En versjonsbump av en godkjent pakke (samme navn, ingen nye kroker) er en opplysning.
 - Koder: `script_not_allowed`, `script_hooks_changed`, `not_inspected` (pakken skal installeres her, men ble ikke funnet), `manifest_mismatch`, `allowlist_stale`, `unreadable_manifest`.
 - **Grenser:** valgfrie pakker for andre plattformer inspiseres ikke her; ekte innebygde (`bundled`) avhengigheter inspiseres ikke for seg, og skript i repoets egne pakker dekkes ikke.
