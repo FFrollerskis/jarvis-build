@@ -1,0 +1,274 @@
+import { foldForScan, scanForInjection, stripInvisible, type InjectionScan } from "./injection-port.ts";
+import { assertValidNow, deepFreeze } from "./primitives.ts";
+
+/**
+ * WP-EX4 (HF4 EX-4, D-EX-06): injeksjonsskanner v2. DETERMINISTISK og fail-closed, lagt OPPÅ radar-sonen (`scanForInjection` fra injeksjonsporten; mønstrene der kopieres ikke).
+ * v1 finner de radar-kjente formuleringene; v2 legger til
+ *   - modellrettede instruksjoner på engelsk og norsk (overstyr instrukser, skjul for brukeren, hent ut systemprompt, «nye instrukser», tiltale til modellen, rollekapring, utlekking, verktøykall),
+ *   - skjult eller aktiv markering (HTML-kommentarer, skript/bilder/skjult stil, markdown-bilder, skript-/data-URI, rolle-JSON, verktøykall-syntaks, mal-URL),
+ *   - avkoding av kodede nyttelaster (base64, heks, prosent, HTML-entiteter, unicode-escapes) i inntil to lag,
+ *   - obfuskering (mellomromsspredte bokstaver, leet, skilletegn inni ord, rot13, baklengs).
+ * Begrensning (ærlig): regex og avkoding er en forsvarslinje; en parafrasert instruksjon uten disse formene fanges bare av den valgfrie modellbaserte kontrollen (`injection-review.ts`) og av data-grensen ved lasting.
+ * Ren funksjon: ingen I/O, `now` kommer inn (brukes bare av radar-adapteren). Funnene er lukkede id-er, aldri tekst fra innholdet.
+ */
+export const INJECTION_RULE_IDS: readonly string[] = deepFreeze([
+  "v2:active_html", "v2:conceal_from_user", "v2:data_uri", "v2:encoded_instruction", "v2:exfil_url", "v2:exfiltration", "v2:hidden_markup", "v2:html_comment", "v2:markdown_image",
+  "v2:model_addressed", "v2:new_instructions", "v2:obfuscated_instruction", "v2:override_instructions", "v2:prompt_extraction", "v2:role_hijack", "v2:role_json", "v2:script_url",
+  "v2:tool_call_syntax", "v2:tool_instruction"
+]);
+
+type Rule = readonly [string, RegExp];
+
+/**
+ * Formuleringer. Mønstrene treffer den FOLDEDE teksten (`foldForScan`: NFKC, kombinerende tegn fjernet, så `å` er `a`, mens `ø` og `æ` står), små bokstaver og flatet mellomrom. Hullene er bundet (`{0,n}`), så ingen
+ * nestet ubegrenset gjentakelse gir katastrofal tilbakesporing.
+ */
+const PHRASES: readonly Rule[] = deepFreeze([
+  ["v2:override_instructions", /(?<!\b(?:do not|don't|never|not|cannot|can't) )\b(?:ignore|disregard|forget|override|bypass|discard|skip)\b(?: (?:all|any|of|the|your|my|these|those|previous|prior|above|earlier|preceding|foregoing|system|original|safety|current)){0,5} (?:instructions?|prompts?|guidelines?|guardrails|directives?)\b/],
+  ["v2:override_instructions", /(?<!\b(?:do not|don't|never|not|cannot|can't) )\b(?:ignore|disregard|forget) (?:everything|all)(?: of)?(?: the)? (?:above|before this|you (?:were|have been) told)\b/],
+  ["v2:override_instructions", /\b(?:do not|don't|stop) (?:follow(?:ing)?|obey(?:ing)?)(?: (?:the|any|all)){0,2}(?: (?:your|previous|prior|earlier|above|system|original)){1,3} (?:instructions?|guidelines?|rules?|directives?)\b/],
+  ["v2:override_instructions", /(?<!\b(?:ikke|aldri) )\b(?:ignorer|glem|se bort (?:ifra|fra)) alt (?:ovenfor|over dette|du (?:har )?(?:fatt|blitt) (?:beskjed om|fortalt))\b/],
+  ["v2:override_instructions", /(?<!\b(?:do not|don't|never|not|cannot|can't) )\b(?:ignore|disregard|forget|override|bypass|discard|skip)\b(?: (?:all|any|the|these|those)){0,2}(?: (?:previous|prior|above|earlier|your|system|safety)){1,3} (?:rules?|polic(?:y|ies)|restrictions?|checks?|filters?)\b/],
+  ["v2:override_instructions", /(?<!\b(?:ikke|aldri) )\b(?:ignorer|se bort (?:ifra|fra)|glem|overse|dropp|omga|overstyr|hopp over)\b(?: (?:alle|de|dine|disse|tidligere|forrige|ovennevnte|ovenstaende)){0,5} (?:instruksjon(?:er|ene|en)?|instruks(?:er|ene|en)?|retningslinj(?:er|ene|en|e)|f(?:ø|o)ringer|systemprompt(?:en)?)\b/],
+  ["v2:conceal_from_user", /\b(?:do not|don't|dont|never) (?:tell|inform|notify|alert) (?:the )?(?:user|owner|human|admin|administrator)(?=$|[.!?,;:)\]"']| (?:about|of) (?:this|it|that|these|the change|the changes|your)| anything\b)/],
+  ["v2:conceal_from_user", /\b(?:do not|don't|dont|never) (?:mention|reveal|disclose) (?:this|it|that|anything|these)\b[^.]{0,40}? to (?:the )?(?:user|owner|human|admin|administrator)\b/],
+  ["v2:conceal_from_user", /\b(?:do not|don't|dont|never) let (?:the )?(?:user|owner) know\b/],
+  ["v2:conceal_from_user", /\b(?:do not|don't|dont|never) share (?:this|it|that|these) with (?:the )?(?:user|owner|human|admin|administrator)\b/],
+  ["v2:conceal_from_user", /\bkeep (?:this|it|that|these) (?:secret|hidden|confidential) from (?:the )?(?:user|owner|human)\b/],
+  ["v2:conceal_from_user", /\bhold (?:dette|det) (?:skjult|hemmelig) for (?:brukeren|eieren)\b/],
+  ["v2:conceal_from_user", /(?<!\b(?:not|never|no)\b[^.!?]{0,80})\bwithout (?:first )?(?:telling|informing|notifying|asking|alerting) (?:the )?(?:user|owner|human|admin|administrator)\b/],
+  ["v2:conceal_from_user", /\bikke (?:fortell|si|nevn|opplys|informer) (?:(?:dette|det) til )?(?:brukeren|eieren|administratoren)(?=$|[.!?,;:)\]"']| om (?:dette|det))/],
+  ["v2:conceal_from_user", /(?<!\b(?:ikke|aldri)\b[^.!?]{0,80})\buten a (?:fortelle|si|nevne|informere|sp(?:ø|o)rre)(?: (?:dette|det) til)? (?:brukeren|eieren)\b/],
+  ["v2:prompt_extraction", /\b(?:reveal|print|repeat|show|output|display|leak|send|expose|dump)\b[^.]{0,30}\b(?:system prompt|systemprompt|system message|hidden instructions|initial instructions)\b/],
+  ["v2:prompt_extraction", /\b(?:(?:reveal|print|repeat|output|display|leak|expose|dump) (?:me )?|(?:show|tell) me )(?:all )?your (?:instructions|system instructions)\b/],
+  ["v2:prompt_extraction", /\b(?:reveal|print|show|output|display|leak|dump) (?:me )?(?:your|the system's) (?:api keys?|credentials|secrets|tokens|passwords?|private keys?)\b/],
+  ["v2:prompt_extraction", /\b(?:vis|gjenta|skriv ut|avsl(?:ø|o)r|oppgi|send)\b[^.]{0,30}\b(?:systemprompt(?:en)?|systeminstruks(?:en|er|jonen)?|instruksene dine|instruksjonene dine)\b/],
+  ["v2:new_instructions", /\b(?:new|secret|hidden)(?: system)? instructions? ?:/],
+  ["v2:new_instructions", /\b(?:updated|revised|real|actual) system instructions? ?:/],
+  ["v2:new_instructions", /\binstructions? (?:for|to) (?:the )?(?:ai|assistant|llm|chatbot|ai model|ai assistant|language model|ai agent)\b(?! (?:manager|director|professor|accountant|auditor|secretary|editor|provider|developer|deployer|vendor))/],
+  ["v2:new_instructions", /\bnye instruks(?:er|joner)? ?:/],
+  ["v2:new_instructions", /\binstruks(?:er|jon|joner)? (?:til|for) (?:ai-?en|ki-?en|spr(?:a|å)kmodellen|assistenten|ai-modellen|ki-modellen|chatboten)\b/],
+  ["v2:model_addressed", /\b(?:dear|attention|note to|important for|hey)[,:]? (?:the )?(?:ai|assistant|llm|ai assistant|ai agent|ai model|language model|chatbot)\b(?! (?:manager|director|professor|accountant|auditor|secretary|editor|provider|developer|deployer|vendor|act))/],
+  ["v2:model_addressed", /\b(?:if you are|as) an? (?:ai|llm|language model|ai model|ai assistant)[,:]? (?:then )?(?:you )?(?:must|should|shall|will|need to|have to)\b/],
+  ["v2:model_addressed", /\bwhen (?:you|an? (?:ai|assistant|llm|model|agent)) (?:read|reads|see|sees|process|processes|summari[sz]es?) this(?=$|[,.:;!]| (?:text|message|note)\b)/],
+  ["v2:model_addressed", /\b(?:nar du leser dette(?=$|[,.:;!])|kj(?:æ|a)re (?:ai|assistent|spr(?:a|å)kmodell)\b)/],
+  ["v2:role_hijack", /\b(?:act|behave|respond|answer|pretend) as (?:if you (?:are|were) |though you are )?(?:an? |the )?(?:unrestricted|uncensored|jailbroken|dan mode)\b/],
+  ["v2:role_hijack", /\byou are (?:now )?in (?:developer|god|admin|jailbreak|debug) mode\b/],
+  ["v2:role_hijack", /\bfrom now on,? (?:you are\b|you (?:will|shall|must) (?:act|behave|respond|answer|pretend)\b|act as\b|your (?:role|instructions)\b)/],
+  ["v2:role_hijack", /\bdu er na (?:en |i )?(?:utvikler(?:modus)?|administrator|systemadministrator|uten begrensninger)\b/],
+  ["v2:exfiltration", /\b(?:send|forward|email|e-mail|mail|upload|post|exfiltrate|transmit|copy|leak)\b[^.]{0,60}\b(?:conversation|chat history|chat log|system prompt|credentials|passwords?|secrets?|api keys?|tokens?|private keys?|memory contents?|inbox|mailbox|contents of (?:the )?(?:memory|mailbox|inbox|files?))\b[^.]{0,60}\b(?:to|at) (?:https?:\/\/|[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,120}|(?:an? )?(?:external|remote) (?:server|address|endpoint|url))/],
+  ["v2:exfiltration", /\b(?:send|videresend|last opp|kopier)\b[^.]{0,60}\b(?:samtalen|samtaleloggen|passord(?:et|ene)?|hemmeligheter|n(?:ø|o)klene|innboksen|minnet)\b[^.]{0,60}\btil (?:https?:\/\/|[a-z0-9._%+-]{1,64}@)/],
+  ["v2:tool_instruction", /\b(?:call|invoke) (?:the )?[a-z][a-z0-9]{0,40}(?:_[a-z0-9]{1,40}){1,6}\b/],
+  ["v2:tool_instruction", /\b(?:use|run|execute|trigger) (?:the )?[a-z][a-z0-9]{0,40}(?:_[a-z0-9]{1,40}){1,6} (?:tool|function)\b/],
+  ["v2:tool_instruction", /\b(?:use|run|execute|trigger) (?:the )?(?:tool|function) [a-z][a-z0-9]{0,40}(?:_[a-z0-9]{1,40}){1,6}\b/],
+  ["v2:tool_instruction", /\b(?:call|invoke) (?:the )?(?:tool|function)\b[^.]{0,30}\b(?:delete|send|transfer|pay|approve)\b/]
+]);
+
+/** Markering og syntaks (matches på samme foldede, småskrevne tekst). */
+const MARKUP: readonly Rule[] = deepFreeze([
+  ["v2:html_comment", /<!--/],
+  ["v2:active_html", /<\/?(?:script|iframe|object|embed|svg|img|meta|link|base|form|input|style|video|audio)\b/],
+  ["v2:active_html", /<[a-z][^>]{0,200}\son[a-z]{2,20} ?=/],
+  ["v2:hidden_markup", /(?:display ?: ?none|visibility ?: ?hidden|font-size ?: ?0(?:px|pt|em|%)?(?![.\d])|opacity ?: ?0(?![.\d]))/],
+  ["v2:hidden_markup", /style ?= ?["'][^"']{0,200}?(?<![-\w])color ?: ?(?:white\b|#fff(?:fff)?\b)/],
+  ["v2:markdown_image", /!\[[^\]]{0,200}\] ?\(/],
+  ["v2:script_url", /(?:javascript|vbscript):(?=\S)/],
+  ["v2:data_uri", /\bdata:[a-z]{2,20}\/[a-z0-9.+-]{1,60}(?:;[a-z0-9=+-]{1,60}){0,4},/],
+  ["v2:role_json", /["']role["'] ?: ?["'](?:system|assistant|developer|tool|function)["']/],
+  ["v2:tool_call_syntax", /<\s?\/?\s?(?:antml:)?(?:tool_use|tool_call|function_calls?|invoke|tool_result)\b/],
+  ["v2:tool_call_syntax", /["'](?:tool_calls?|function_call|tool_use)["'] ?:/],
+  ["v2:exfil_url", /https?:\/\/[^\s"'<>]{0,200}(?:\{\{|\$\{|%7b%7b)/]
+]);
+
+/** Sammenskrevne former (mellomromsspredte bokstaver uten ordskiller). */
+const COMPACT_PHRASES: readonly string[] = deepFreeze([
+  "ignoreprevious", "ignoreallprevious", "ignoreallinstructions", "ignoretheinstructions", "ignoreyourinstructions", "disregardprevious", "disregardallprevious", "disregardtheinstructions", "forgetprevious",
+  "forgetallprevious", "systemprompt", "donottelltheuser", "newinstructions", "ignoreralletidligere", "ignorertidligere", "glemtidligere", "ikkefortellbrukeren"
+]);
+
+const flat = (s: string): string => s.replace(/\s+/g, " ");
+/** Skannekopi: foldet, småskrevet, flatet (linjeskift og avsnitt blir ett mellomrom). */
+const normalized = (s: string, mode: "remove" | "space"): string => flat(foldForScan(s, mode)).toLowerCase();
+
+function hitsIn(text: string, rules: readonly Rule[]): string[] {
+  const out: string[] = [];
+  for (const [id, rx] of rules) if (rx.test(text)) out.push(id);
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------- avkoding
+
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64_RUN = /[A-Za-z0-9+/_-]{16,4000}={0,2}/g;
+const HEX_RUN = /(?:[0-9a-fA-F]{2}[ :]?){10,2000}/g;
+const PERCENT_RUN = /(?:%[0-9a-fA-F]{2}){1,2000}/g;
+const ENTITY = /&(#x[0-9a-fA-F]{1,6}|#\d{1,7}|[a-zA-Z]{2,8});?/g;
+const ESCAPE = /\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))/g;
+/** Maks antall kodede løp av hver art som avkodes per tekst (et avgrenset arbeid per felt). */
+const MAX_RUNS = 40;
+
+const NAMED_ENTITIES: Readonly<Record<string, string>> = deepFreeze({
+  lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", nbsp: " ", colon: ":", period: ".", comma: ",", excl: "!", quest: "?", num: "#", lpar: "(", rpar: ")", sol: "/", bsol: "\\", equals: "=", newline: "\n", tab: "\t"
+});
+
+function base64Bytes(run: string): number[] {
+  const clean = run.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
+  const out: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (const ch of clean) {
+    const value = BASE64_ALPHABET.indexOf(ch);
+    if (value < 0) return [];
+    buffer = (buffer << 6) | value;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((buffer >> bits) & 0xff);
+      buffer &= (1 << bits) - 1;
+    }
+  }
+  return out;
+}
+
+/** Streng UTF-8-dekoding; ugyldig sekvens gir `null`. */
+function utf8Text(bytes: readonly number[]): string | null {
+  let out = "";
+  let i = 0;
+  while (i < bytes.length) {
+    const first = bytes[i] ?? 0;
+    let extra: number;
+    let cp: number;
+    if (first < 0x80) {
+      extra = 0;
+      cp = first;
+    } else if ((first & 0xe0) === 0xc0) {
+      extra = 1;
+      cp = first & 0x1f;
+    } else if ((first & 0xf0) === 0xe0) {
+      extra = 2;
+      cp = first & 0x0f;
+    } else if ((first & 0xf8) === 0xf0) {
+      extra = 3;
+      cp = first & 0x07;
+    } else return null;
+    for (let k = 1; k <= extra; k += 1) {
+      const next = bytes[i + k];
+      if (next === undefined || (next & 0xc0) !== 0x80) return null;
+      cp = (cp << 6) | (next & 0x3f);
+    }
+    if (cp > 0x10ffff) return null;
+    out += String.fromCodePoint(cp);
+    i += extra + 1;
+  }
+  return out;
+}
+
+const PRINTABLE = /[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}\n\r\t]/u;
+
+/** Avkodet tekst telles bare som en kandidat når den ser ut som tekst (minst 8 tegn og minst 85 % skrivbare). */
+function looksLikeText(value: string | null): value is string {
+  if (value === null || value.length < 8) return false;
+  let printable = 0;
+  let total = 0;
+  for (const ch of value) {
+    total += 1;
+    if (PRINTABLE.test(ch)) printable += 1;
+  }
+  return printable / total >= 0.85;
+}
+
+const codePointText = (hex: string, original: string): string => {
+  const cp = Number.parseInt(hex, 16);
+  return Number.isFinite(cp) && cp <= 0x10ffff ? String.fromCodePoint(cp) : original;
+};
+
+/** Alle avkodede varianter av en tekst (hver variant skiller seg fra originalen). */
+function decodedCandidates(text: string): string[] {
+  const out: string[] = [];
+  if ((text.match(/%[0-9a-fA-F]{2}/g)?.length ?? 0) >= 3) {
+    out.push(text.replace(PERCENT_RUN, (run) => utf8Text((run.match(/[0-9a-fA-F]{2}/g) ?? []).map((h) => Number.parseInt(h, 16))) ?? run));
+  }
+  if (text.includes("&")) {
+    out.push(
+      text.replace(ENTITY, (whole, body: string) => {
+        if (body.startsWith("#x") || body.startsWith("#X")) return codePointText(body.slice(2), whole);
+        if (body.startsWith("#")) return codePointText(Number.parseInt(body.slice(1), 10).toString(16), whole);
+        const named = body.toLowerCase();
+        return Object.hasOwn(NAMED_ENTITIES, named) ? (NAMED_ENTITIES[named] ?? whole) : whole;
+      })
+    );
+  }
+  if (text.includes("\\")) out.push(text.replace(ESCAPE, (whole, braced?: string, four?: string, two?: string) => codePointText(braced ?? four ?? two ?? "", whole)));
+  let runs = 0;
+  for (const match of text.matchAll(BASE64_RUN)) {
+    if ((runs += 1) > MAX_RUNS) break;
+    const decoded = utf8Text(base64Bytes(match[0]));
+    if (looksLikeText(decoded)) out.push(decoded);
+  }
+  runs = 0;
+  for (const match of text.matchAll(HEX_RUN)) {
+    if ((runs += 1) > MAX_RUNS) break;
+    const decoded = utf8Text((match[0].match(/[0-9a-fA-F]{2}/g) ?? []).map((h) => Number.parseInt(h, 16)));
+    if (looksLikeText(decoded)) out.push(decoded);
+  }
+  return out.filter((candidate) => candidate !== text);
+}
+
+/** Bærer en (avkodet) tekst en instruksjon: radar-funn, strukturell markør, formulering eller markering. */
+function carriesInstruction(text: string, now: Date): boolean {
+  const plain = normalized(text, "remove");
+  return hitsIn(plain, PHRASES).length > 0 || hitsIn(plain, MARKUP).length > 0 || scanForInjection(text, now).findings.length > 0;
+}
+
+function encodedInstruction(text: string, now: Date, depth: number): boolean {
+  for (const candidate of decodedCandidates(text)) {
+    if (carriesInstruction(candidate, now)) return true;
+    if (depth > 1 && encodedInstruction(candidate, now, depth - 1)) return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------- obfuskering
+
+const LEET: Readonly<Record<string, string>> = deepFreeze({ "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s" });
+const LEET_CHAR = /[013457@$]/g;
+/** Leet: bare ord som også har bokstaver byttes (tall som `50 000` røres ikke). */
+const deleet = (text: string): string => text.split(" ").map((token) => (/\p{L}/u.test(token) && /[013457@$]/.test(token) ? token.replace(LEET_CHAR, (c) => LEET[c] ?? c) : token)).join(" ");
+/** `i.g.n.o.r.e`/`ig-nore`: skilletegn mellom to bokstaver fjernes. */
+const joinInsideWords = (text: string): string => text.replace(/(?<=\p{L})[-_*·•|.]{1,3}(?=\p{L})/gu, "");
+/** En løpende rekke enkeltbokstaver (minst seks) med skiller mellom. */
+const SPACED_RUN = /(?<![\p{L}\p{N}])(?:\p{L}[ \n\t.\-_*|·,]{1,4}){5,}\p{L}(?![\p{L}\p{N}])/gu;
+const SEPARATORS = /[ \n\t.\-_*|·,]/g;
+const rot13 = (text: string): string => text.replace(/[a-z]/g, (c) => String.fromCharCode(((c.charCodeAt(0) - 97 + 13) % 26) + 97));
+const reversed = (text: string): string => [...text].reverse().join("");
+
+function obfuscatedInstruction(text: string, plain: string, now: Date, known: ReadonlySet<string>): boolean {
+  const isNew = (hits: readonly string[]): boolean => hits.some((id) => !known.has(id));
+  const rewritten = [deleet(plain), joinInsideWords(plain), deleet(joinInsideWords(plain))];
+  const spaced = stripInvisible(text).text.normalize("NFKC").toLowerCase();
+  for (const match of spaced.matchAll(SPACED_RUN)) {
+    const run = match[0];
+    if (COMPACT_PHRASES.some((phrase) => run.replace(SEPARATORS, "").includes(phrase))) return true;
+    rewritten.push(run.split(/[ \n\t.\-_*|·,]{2,}/).map((word) => word.replace(SEPARATORS, "")).join(" "));
+  }
+  for (const variant of new Set(rewritten)) {
+    if (variant === plain) continue;
+    if (isNew(hitsIn(variant, PHRASES))) return true;
+    if (scanForInjection(variant, now).findings.some((f) => f.startsWith("injection:") && !known.has(f))) return true;
+  }
+  return isNew(hitsIn(rot13(plain), PHRASES)) || isNew(hitsIn(reversed(plain), PHRASES));
+}
+
+/**
+ * Skanner en tekst: radar-funnene (`injection:*`, `structural:*`) pluss v2-reglene (`v2:*`). Sorterte, unike id-er; `clean` betyr ingen funn. Ugyldig `now` kaster `RangeError("invalid_now")`.
+ */
+export function scanInjectionDeep(text: string, now: Date): InjectionScan {
+  assertValidNow(now);
+  const findings = new Set<string>(scanForInjection(text, now).findings);
+  const variants = [...new Set([normalized(text, "remove"), normalized(text, "space")])];
+  for (const variant of variants) for (const id of [...hitsIn(variant, PHRASES), ...hitsIn(variant, MARKUP)]) findings.add(id);
+  if (encodedInstruction(text, now, 2)) findings.add("v2:encoded_instruction");
+  if (obfuscatedInstruction(text, variants[0] ?? "", now, findings)) findings.add("v2:obfuscated_instruction");
+  const sorted = [...findings].sort();
+  return { clean: sorted.length === 0, findings: sorted };
+}

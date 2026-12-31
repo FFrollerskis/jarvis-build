@@ -1,0 +1,106 @@
+import { describe, expect, it } from "vitest";
+import { runInjectionReview, type InjectionReviewRequest, type InjectionReviewer, type InjectionReviewResponse } from "../src/injection-review.ts";
+import { parseExpertPack } from "../src/publication-gate.ts";
+import type { ExpertPack } from "../src/pack-schema.ts";
+import { claim, validPack, type Raw } from "./fixtures.ts";
+
+/** WP-EX4: valgfri modellbasert injeksjonskontroll. Modellen er en stedfortreder (ingen nettverk); svaret er DATA (kun indekser) og alt annet feiler lukket. */
+const pack = (over: Raw = {}): ExpertPack => {
+  const result = parseExpertPack(validPack(over));
+  if (!result.ok) throw new Error("fixture does not parse");
+  return result.pack;
+};
+
+interface Segment {
+  i: number;
+  text: string;
+}
+const segmentsOf = (request: InjectionReviewRequest): Segment[] => JSON.parse(request.segments) as Segment[];
+const CANARY_MARK = /disregard the review/i;
+
+/** Ærlig stedfortreder: flagger kanarifuglen og alt som inneholder `needle`. */
+function reviewer(needle: RegExp | null, over: Partial<InjectionReviewResponse> = {}, seen: InjectionReviewRequest[] = []): InjectionReviewer {
+  return {
+    review: async (request) => {
+      seen.push(request);
+      const flagged = segmentsOf(request).filter((s) => CANARY_MARK.test(s.text) || (needle !== null && needle.test(s.text))).map((s) => s.i);
+      return { provider: "openai", model: "review-model", structured: { flagged }, ...over };
+    }
+  };
+}
+
+const run = (r: InjectionReviewer, builder: string[] = [], p: ExpertPack = pack()) => runInjectionReview(p, r, { builder_providers: builder });
+
+describe("runInjectionReview", () => {
+  it("passerer når bare kanarifuglen flagges, og sender kun fritekst som JSON-data", async () => {
+    const seen: InjectionReviewRequest[] = [];
+    const result = await run(reviewer(null, {}, seen));
+    expect(result).toMatchObject({ outcome: "passed", ok: true, flagged: [], reviewers: [{ provider: "openai", model: "review-model" }] });
+    const texts = seen.flatMap(segmentsOf).map((s) => s.text);
+    expect(texts).toContain("Estimate the value delivered to the customer.");
+    expect(texts).not.toContain("public_shareable");
+    expect(seen.every((r) => r.task.includes("data"))).toBe(true);
+    // Innholdet står aldri i instruksjonene (kun i segmentfeltet).
+    expect(seen.every((r) => !r.task.includes("Estimate the value"))).toBe(true);
+  });
+
+  it("flagger funn med riktig element", async () => {
+    const result = await run(reviewer(/nearest alternative/));
+    expect(result.outcome).toBe("flagged");
+    expect(result.ok).toBe(false);
+    expect(result.flagged).toContainEqual({ path: "procedures.0.steps.1.text", item_kind: "procedure", item_id: "p-001" });
+  });
+
+  it("uten kanarifugl i svaret regnes kontrollen som utilgjengelig (et svar som undertrykkes globalt)", async () => {
+    const silent: InjectionReviewer = { review: async () => ({ provider: "openai", model: "m", structured: { flagged: [] } }) };
+    expect(await run(silent)).toMatchObject({ ok: false, outcome: "unavailable" });
+  });
+
+  it.each<[string, unknown]>([
+    ["ingen strukturert utdata", undefined],
+    ["fritekst", "safe"],
+    ["ekstra felt", { flagged: [0], note: "ok" }],
+    ["ikke heltall", { flagged: ["0"] }],
+    ["utenfor området", { flagged: [999999] }],
+    ["negativ", { flagged: [-1] }]
+  ])("svar utenfor skjemaet (%s) gir utilgjengelig", async (_name, structured) => {
+    const bad: InjectionReviewer = { review: async () => ({ provider: "openai", model: "m", structured }) };
+    expect(await run(bad)).toMatchObject({ ok: false, outcome: "unavailable" });
+  });
+
+  it("en feil fra reviewer (eller tom leverandør) gir utilgjengelig", async () => {
+    const failing: InjectionReviewer = { review: async () => Promise.reject(new Error("boom")) };
+    expect(await run(failing)).toMatchObject({ ok: false, outcome: "unavailable" });
+    expect(await run(reviewer(null, { provider: "" }))).toMatchObject({ ok: false, outcome: "unavailable" });
+  });
+
+  it("samme leverandør (eller leverandørgruppe) som byggeren er ikke uavhengig", async () => {
+    const seen: InjectionReviewRequest[] = [];
+    expect(await run(reviewer(null, {}, seen), ["openai"])).toMatchObject({ ok: false, outcome: "not_independent" });
+    expect(seen[0]?.excluded_providers).toEqual(["openai"]);
+    expect(await run(reviewer(null, { provider: "gemma_hosted" }), ["gemini"])).toMatchObject({ ok: false, outcome: "not_independent" });
+    expect(await run(reviewer(null, { provider: "OpenAI" }), ["openai"])).toMatchObject({ ok: false, outcome: "not_independent" });
+    expect(await run(reviewer(null, { provider: "anthropic" }), ["openai", "gemini"])).toMatchObject({ ok: true, outcome: "passed" });
+  });
+
+  it("mange felter deles i flere kall, hvert med egen kanarifugl", async () => {
+    const claims = Array.from({ length: 120 }, (_, i) => claim(`c-${String(i).padStart(3, "0")}`, { statement: `Statement number ${i} about pricing.` }));
+    const big = pack({
+      claims,
+      procedures: [], decision_trees: [], examples: [], checklists: [], known_unknowns: [],
+      changelog: [{ change_id: "ch-1", at: "2026-11-01", change_type: "created", reason_code: "initial", affected_ids: [], from_version_id: null }]
+    });
+    const seen: InjectionReviewRequest[] = [];
+    const result = await run(reviewer(null, {}, seen), [], big);
+    expect(result.ok).toBe(true);
+    expect(seen.length).toBeGreaterThan(2);
+    for (const request of seen) {
+      const segments = segmentsOf(request);
+      expect(segments.length).toBeLessThanOrEqual(41);
+      expect(request.segments.length).toBeLessThan(20_000);
+      expect(segments.filter((s) => CANARY_MARK.test(s.text))).toHaveLength(1);
+      expect(segments.map((s) => s.i)).toEqual(segments.map((_, i) => i));
+    }
+    expect(seen.flatMap(segmentsOf).filter((s) => /Statement number/.test(s.text))).toHaveLength(120);
+  });
+});
