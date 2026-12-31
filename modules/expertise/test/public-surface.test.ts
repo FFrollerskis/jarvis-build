@@ -31,7 +31,7 @@ const LOCKED_SURFACE: readonly string[] = [
   "JURISDICTION_PATTERN", "JurisdictionSchema", "KNOWLEDGE_LAYERS", "KNOWN_UNKNOWN_KINDS", "KnowledgeLayer", "KnownUnknown", "KnownUnknownSchema", "LANGUAGE_PATTERN",
   "LanguageSchema", "LayerItem", "LayerViolationError", "MAX_CACHE_TTL_SECONDS", "MAX_COMPILE_FIELD_CHARS", "MAX_ECHO_CHARS", "MAX_FRESHNESS_WINDOW_DAYS",
   "MODEL_NAME_PATTERN", "NeutralizeAction", "NeutralizedField", "NeutralizedText", "OrgIdentity", "OrgIdentitySchema", "PACK_HASH_DOMAIN", "PACK_SCHEMA_VERSION",
-  "PACK_SCOPES", "PackScope", "PackScopeRef", "PackScopeRefSchema", "PackScopeSchema", "PhaseGateDecision", "PhaseGateOptions", "PhaseRequirement",
+  "PACK_SCOPES", "PackScope", "PackScopeRef", "PackScopeRefSchema", "PackScopeSchema", "PackUseCheck", "PackUseWithheld", "PhaseGateDecision", "PhaseGateOptions", "PhaseRequirement",
   "PhaseRequirementSchema", "Procedure", "ProcedureSchema", "ProcedureStepSchema", "ProvenanceReport", "PublicationContext", "PublicationDecision", "QuarantinedText",
   "RECALL_REASONS", "REDISTRIBUTION_LEVELS", "REF_PATTERN", "REJECTION_PRIORITY", "RIGHTS_PURPOSES", "RIGHT_STATES", "RISK_CLASSES", "RecallAction", "RecallEvidence",
   "RecallPlan", "RecallReason", "RecallTarget", "RedistributionLevel", "RefSchema", "RejectedField", "Rejection", "RejectionCode", "ResolvedToolRequirement",
@@ -43,10 +43,10 @@ const LOCKED_SURFACE: readonly string[] = [
   "TOOL_ID_PATTERN", "TOOL_NECESSITY", "Taint", "TaintLabel", "TaintLabelSchema", "TaintRestriction", "TaskRefusal", "ToolRequirementFinding",
   "ToolRequirementFindingCode", "ToolRequirementSchema", "ToolRequirements", "ToolRequirementsOptions", "ToolRequirementsSchema", "ToolRequirementsValidation",
   "TransitionResult", "USAGE_KINDS", "UsageEvent", "UsageEventSchema", "UsageKind", "VERBATIM_WINDOW_CHARS", "VERIFICATION_RULES", "VERSION_ID_PATTERN", "ValidatedFunding",
-  "VerbatimFinding", "VerificationContext", "VerificationExclusions", "VerificationFinding", "VerificationReport", "VerificationRule", "VersionIdSchema", "analyzeProvenance", "asCompanyKnowledge", "asCurrentContext", "asExpertise", "asMemory", "assertFundingMatches", "assertLayer",
+  "VerbatimFinding", "VerificationContext", "VerificationFinding", "VerificationReport", "VerificationRule", "VersionIdSchema", "analyzeProvenance", "asCompanyKnowledge", "asCurrentContext", "asExpertise", "asMemory", "assertFundingMatches", "assertLayer",
   "assertSuiteNotEasier", "assertValidNow", "assessFreshness", "audienceFor", "audienceOfContext", "audienceOfScope", "audienceViolations", "buildExpertCacheKey",
   "buildScopeRightsSuite", "cacheKeysToInvalidate", "canonicalJson", "canonicalPackJson", "catalogFromEntries", "ceilingLeq", "ceilingMeet", "ceilingOfTaint",
-  "classCeiling", "combineAllTaints", "combineTaint", "compareSemver", "compileDraftPack", "composeContext", "containsPackContent", "crossLayer",
+  "checkPackForUse", "classCeiling", "combineAllTaints", "combineTaint", "compareSemver", "compileDraftPack", "composeContext", "containsPackContent", "crossLayer",
   "decisionTreeGraphIssues", "decodeTagCharacters", "deepFreeze", "deriveClaim", "deriveMaxPackScope", "eligibleScopes", "evaluateEvalPublication",
   "evaluateFreshness", "evaluateGlobalPublication", "evaluateJobFunding", "evaluatePhaseGate", "evaluatePublication", "evaluateRecallClosure",
   "evaluateSourceRights", "evidenceClassRank", "exportDenied", "exportPack", "filterPackByRights", "findAuthorityKeys", "findExportLeaks", "findVerbatimSourceText",
@@ -57,7 +57,7 @@ const LOCKED_SURFACE: readonly string[] = [
   "redistributionCeiling", "refKind", "requireValidatedFunding", "resolveCacheHit", "retentionPolicyOf", "routeExperts", "runInjectionReview", "runScopeRightsSuite", "safeIssueMessage",
   "sanitizeEcho", "sanitizeUntrustedText", "scanForInjection", "scanInjectionDeep", "scanQuarantined", "scopeLeq", "scopeMeet", "sha256Hex", "shareCeilingOfRights", "sortedUnique",
   "strengthenPolicy", "strictestClass", "stringSet", "stripInvisible", "suiteDigest", "tagLayer", "taintEquals", "taintLeq", "taintOfLabel", "taintOfSource",
-  "textSchema", "transitionFreshness", "validatePackToolRequirements", "validateToolRequirements", "verificationExclusions", "verifyExpertPack", "versionIdOf", "versionIdOfPack"
+  "textSchema", "transitionFreshness", "validatePackToolRequirements", "validateToolRequirements", "verifyExpertPack", "versionIdOf", "versionIdOfPack"
 ];
 
 /** Navn en modul bevisst eksporterer uten at de er offentlige (modulens filnavn -> navn). Tom: alt som en modul eksporterer er offentlig. En oppfoering her maa begrunnes i diffen. */
@@ -87,7 +87,7 @@ describe("A-L9: den offentlige flaten er en eksplisitt, laast liste", () => {
     expect([...fromIndex].sort()).toEqual([...LOCKED_SURFACE]);
     expect([...LOCKED_SURFACE]).toEqual([...LOCKED_SURFACE].sort());
     expect(new Set(LOCKED_SURFACE).size).toBe(LOCKED_SURFACE.length);
-    expect(LOCKED_SURFACE.length).toBe(409);
+    expect(LOCKED_SURFACE.length).toBe(410);
   });
 
   it("alle verdi-eksporter finnes ved kjoring, og ingenting utenfor listen er eksportert ved kjoring", () => {

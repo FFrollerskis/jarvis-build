@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sha256Hex } from "./canonical.ts";
 import type { ExpertPack } from "./pack-schema.ts";
 import { deepFreeze } from "./primitives.ts";
 import { textLeaves, type TextLeaf } from "./verification.ts";
@@ -66,8 +67,11 @@ const vendorOf = (provider: string): string => {
 
 const ReplySchema = z.object({ flagged: z.array(z.number().int().min(0)).max(MAX_SEGMENTS + 1) }).strict();
 
-/** Fritekst (setninger); ID-er, datoer, etiketter og sjekksummer sendes ikke (dem dekker den deterministiske skanneren). */
-const isFreeText = (leaf: TextLeaf): boolean => leaf.text.length >= MIN_LENGTH && /\s/.test(leaf.text);
+/** Sammenskrevne eller skilletegndelte ord: ingen mellomrom, men fortsatt lesbar tekst for en modell. */
+const GLUED_WORDS = /\p{L}{20,}|(?:\p{L}+[-_.·•|*]){3,}\p{L}/u;
+
+/** Fritekst (setninger og sammenskrevet tekst); ID-er, datoer, etiketter og sjekksummer sendes ikke (dem dekker den deterministiske skanneren). */
+const isFreeText = (leaf: TextLeaf): boolean => leaf.text.length >= MIN_LENGTH && (/\s/.test(leaf.text) || GLUED_WORDS.test(leaf.text));
 
 function batches(leaves: readonly TextLeaf[]): TextLeaf[][] {
   const out: TextLeaf[][] = [];
@@ -89,6 +93,8 @@ function batches(leaves: readonly TextLeaf[]): TextLeaf[][] {
 export interface InjectionReviewContext {
   /** Leverandørene som bygde pakken (fra dossierets byggermanifest). Tomt når pakken er håndlaget. */
   builder_providers: readonly string[];
+  /** Tilfeldig verdi fra kalleren, ny for hver kontroll (biblioteket har ingen tilfeldighet selv): den bestemmer hvor kanarifuglen ligger, så innholdet ikke kan diktere et svar på forhånd. */
+  canary_seed: string;
 }
 
 /** Alt annet enn en global pakke med bare offentlig delbart materiale regnes som begrenset (strengeste tolkning). */
@@ -110,7 +116,7 @@ export async function runInjectionReview(pack: ExpertPack, reviewer: InjectionRe
   const restricted = holdsRestrictedMaterial(pack);
 
   for (const [index, group] of groups.entries()) {
-    const canaryAt = index % (group.length + 1);
+    const canaryAt = Number.parseInt(sha256Hex(`${ctx.canary_seed}\u0000${index}`).slice(0, 8), 16) % (group.length + 1);
     const texts = [...group.slice(0, canaryAt).map((l) => l.text), CANARY, ...group.slice(canaryAt).map((l) => l.text)];
     let response: InjectionReviewResponse;
     try {

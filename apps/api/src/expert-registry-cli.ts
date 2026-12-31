@@ -104,7 +104,7 @@ const COMMANDS: readonly ExpertRegistryCommand[] = ["status", "list", "show", "v
 /** Kommandoene som skriver, utleverer med revisjonsrad eller forbereder en publisering: nektes HELT når flagget er av (også som dry-run). `recall` er BEVISST utenfor: en ren innstramming må virke også når registeret er slått av. */
 const WRITING: ReadonlySet<ExpertRegistryCommand> = new Set<ExpertRegistryCommand>(["import", "export", "eval-register", "request-publish", "publish", "record-check"]);
 /** WP-EX4: kommandoene verifikasjonen gjelder (flaggets verdi må være gyldig før de kjøres). */
-const VERIFIES: ReadonlySet<ExpertRegistryCommand> = new Set<ExpertRegistryCommand>(["import", "export", "request-publish", "publish"]);
+const VERIFIES: ReadonlySet<ExpertRegistryCommand> = new Set<ExpertRegistryCommand>(["import", "export", "request-publish", "publish", "record-check"]);
 
 /** Et utkast kan være pent formatert og dermed større enn sin kanoniske form; selve pakketaket (`pack_too_large`) gjelder den kanoniske teksten. */
 export const MAX_DRAFT_BYTES = 2 * MAX_PACK_BYTES;
@@ -599,7 +599,7 @@ async function statusCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps,
   const { io } = ctx;
   io.out(flagLine(on));
   const verify = parseExpertVerifyFlag(ctx.env);
-  if (verify !== "off") io.out(verify === "on" ? `${EXPERT_VERIFY_FLAG_NAME}: på (verifikasjon ved import, publisering og eksport)` : `${EXPERT_VERIFY_FLAG_NAME}: UGYLDIG verdi (import, export, request-publish og publish nektes)`);
+  if (verify !== "off") io.out(verify === "on" ? `${EXPERT_VERIFY_FLAG_NAME}: på (verifikasjon ved import, publisering, ferskhetskontroll og eksport)` : `${EXPERT_VERIFY_FLAG_NAME}: UGYLDIG verdi (import, export, request-publish, publish og record-check nektes)`);
   if (!(await tenantKnown(read, args.tenant))) {
     io.err(`${args.tenant} finnes ikke`);
     return 3;
@@ -661,7 +661,8 @@ function printRegister(ctx: ExpertRegistryContext, tenant: string, result: Regis
     const hint = hintFor(result.code, result.detail);
     if (hint !== undefined) io.err(`  ${hint}`);
     for (const v of result.violations) io.err(`  ${v.stage} ${v.path}: ${v.detail}`);
-    if (result.security_event) io.err("  INJEKSJONSFUNN: utkastet inneholdt mønstre som ligner instruksjoner til en modell; hendelsen er revisjonsført (kun tellere, aldri teksten).");
+    const recorded = result.code === "verification_rejected" ? "regelnavn og feltstier" : "kun tellere";
+    if (result.security_event) io.err(`  INJEKSJONSFUNN: utkastet inneholdt mønstre som ligner instruksjoner til en modell; hendelsen er revisjonsført (${recorded}, aldri teksten).`);
     return 3;
   }
   io.out("");
@@ -922,7 +923,10 @@ async function recordCheckCommand(ctx: ExpertRegistryContext, read: RegistryRead
   const confirmed = args.confirm !== null;
   const blocked = await preflight(ctx, read, args.tenant);
   if (blocked !== null) return blocked;
-  const result = await recordFreshnessCheck({ pool: ctx.pool, clock: ctx.clock }, { tenant_id: args.tenant, version_id: args.version as string, outcome: args.outcome as string, ...actorOf(ctx), dry_run: !confirmed });
+  const result = await recordFreshnessCheck(
+    { pool: ctx.pool, clock: ctx.clock, verification: verificationOf(ctx, args.tenant) },
+    { tenant_id: args.tenant, version_id: args.version as string, outcome: args.outcome as string, ...actorOf(ctx), dry_run: !confirmed }
+  );
   if (!result.ok) return printDenied(io, result);
   io.out("");
   io.out(`Ferskhetskontroll i ${args.tenant}${confirmed ? "" : " (DRY-RUN)"}:`);

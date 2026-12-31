@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { writeAudit } from "@jarvis/core";
 import { ANCHOR_TYPES, anchorRecord, anchorsOf, checkpointMismatch } from "./anchors.ts";
@@ -113,7 +114,7 @@ function assertVerified(pack: ExpertPack, verification: Exclude<RegistryVerifica
 
 /** WP-EX4: den valgfrie modellbaserte injeksjonskontrollen fra en annen leverandør enn byggerens. Alt annet enn et rent, uavhengig svar nekter. */
 async function assertReviewed(pack: ExpertPack, reviewer: InjectionReviewer, builderProviders: readonly string[]): Promise<readonly string[]> {
-  const result = await runInjectionReview(pack, reviewer, { builder_providers: builderProviders });
+  const result = await runInjectionReview(pack, reviewer, { builder_providers: builderProviders, canary_seed: randomUUID() });
   if (!result.ok) {
     throw new Denial(result.outcome === "flagged" ? "injection_review_rejected" : "injection_review_unavailable", result.outcome, { outcome: result.outcome, flagged_count: result.flagged.length });
   }

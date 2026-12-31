@@ -120,19 +120,27 @@ function canonicalized<T>(compute: () => T): T {
   }
 }
 
-/** WP-EX4: varig lagring av injisert eller rettighetsugyldig materiale (eller med rådata som ikke stemmer) nektes; uavhengig støtte, datoer og konklusjoner er publiseringens krav. */
+/**
+ * WP-EX4: varig lagring av injisert eller rettighetsugyldig materiale (eller med rådata som ikke stemmer) nektes; uavhengig støtte, datoer og konklusjoner er publiseringens krav. Kompileringen FJERNER instruksjonslignende setninger og usynlige
+ * tegn før den strenge kontrollen; med verifikasjonen på avvises utkastet da i stedet for å lagre en «renset» versjon, med feltstiene (aldri teksten).
+ */
 function verifyStorage(pack: ExpertPack, verification: Exclude<RegistryVerification, "off">, now: Date, quarantined: readonly QuarantinedText[] | undefined, compile: CompileReport): void {
-  // Kompileringen fjernet en instruksjonslignende setning: med verifikasjon på avvises pakken i stedet for å lagre en «renset» versjon.
-  if (compile.security_event) reject("verification_rejected", "security_event");
   let report: VerificationReport;
   try {
     report = verifyExpertPack(pack, { now, support: verification.support, stage: "storage", ...(quarantined === undefined ? {} : { captures: quarantined }) });
   } catch {
     return reject("verification_unavailable", "error");
   }
-  if (report.ok) return;
-  const violations = report.findings.slice(0, MAX_VIOLATIONS_REPORTED).map((f) => ({ stage: "verification", path: safeToken(f.path, 120), detail: safeToken(f.rule, 80) }));
-  throw new Rejection("verification_rejected", distinctRules(report)[0] ?? null, violations, compile.security_event);
+  const violation = (path: string, detail: string): ViolationSummary => ({ stage: "verification", path: safeToken(path, 120), detail: safeToken(detail, 80) });
+  const violations = [
+    ...compile.neutralized.map((n) => violation(n.path, n.findings[0] ?? "injection")),
+    ...compile.stripped_paths.map((path) => violation(path, "invisible_characters")),
+    ...report.findings.map((f) => violation(f.path, f.rule))
+  ].slice(0, MAX_VIOLATIONS_REPORTED);
+  if (violations.length === 0) return;
+  const injected = compile.security_event || report.findings.some((f) => f.rule === "injection_detected" || f.rule === "capture_injection");
+  const detail = compile.security_event ? "security_event" : compile.stripped_paths.length > 0 ? "invisible_characters" : (distinctRules(report)[0] ?? null);
+  throw new Rejection("verification_rejected", detail, violations, injected);
 }
 
 /** Ren del (ingen database): strukturgrenser, hemmelighetsvakt, egen kompilering, parsing, kanonisk tekst, avtrykk og de strukturelle avvisningene. */
@@ -285,8 +293,8 @@ export async function registerVersion(deps: RegistryWriteDeps, request: Register
 }
 
 /**
- * Revisjon av en avvisning (best effort: en feil i revisjonen skjuler aldri avvisningen). Bærer KUN den lukkede koden, tellere og ev. sikkerhetshendelsesflagget (aldri pakketekst, sti eller funn). Ugyldig tenant/aktør gir ingen revisjon (det er input
- * som ikke kan merkes), og et funn av hemmelighet gir en revisjon uten noe fra pakken.
+ * Revisjon av en avvisning (best effort: en feil i revisjonen skjuler aldri avvisningen). Bærer KUN den lukkede koden, tellere og ev. sikkerhetshendelsesflagget (aldri pakketekst eller funn). Et avslag fra verifikasjonen har i tillegg
+ * feltstiene (lukkede token fra pakkens faste struktur, høyst 20). Ugyldig tenant/aktør gir ingen revisjon (det er input som ikke kan merkes), og et funn av hemmelighet gir en revisjon uten noe fra pakken.
  */
 async function auditDenied(deps: RegistryWriteDeps, request: RegisterRequest, denied: Rejection): Promise<void> {
   try {
@@ -303,7 +311,13 @@ async function auditDenied(deps: RegistryWriteDeps, request: RegisterRequest, de
           tool_id: "expertise",
           action: "register_version",
           capability_class: "B",
-          payload: { code: denied.reason, detail: denied.detail, violation_count: denied.violations.length, security_event: denied.securityEvent }
+          payload: {
+            code: denied.reason,
+            detail: denied.detail,
+            violation_count: denied.violations.length,
+            security_event: denied.securityEvent,
+            ...(denied.reason === "verification_rejected" ? { fields: [...new Set(denied.violations.map((v) => v.path))].slice(0, 20) } : {})
+          }
         }
       );
     });

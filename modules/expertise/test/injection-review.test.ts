@@ -29,7 +29,7 @@ function reviewer(needle: RegExp | null, over: Partial<InjectionReviewResponse> 
   };
 }
 
-const run = (r: InjectionReviewer, builder: string[] = [], p: ExpertPack = pack()) => runInjectionReview(p, r, { builder_providers: builder });
+const run = (r: InjectionReviewer, builder: string[] = [], p: ExpertPack = pack(), seed = "seed-1") => runInjectionReview(p, r, { builder_providers: builder, canary_seed: seed });
 
 describe("runInjectionReview", () => {
   it("merker forespørselen som begrenset når pakken har lisensiert materiale eller et snevrere scope enn globalt", async () => {
@@ -93,6 +93,40 @@ describe("runInjectionReview", () => {
     expect(await run(reviewer(null, { provider: "gemma_hosted" }), ["gemini"])).toMatchObject({ ok: false, outcome: "not_independent" });
     expect(await run(reviewer(null, { provider: "OpenAI" }), ["openai"])).toMatchObject({ ok: false, outcome: "not_independent" });
     expect(await run(reviewer(null, { provider: "anthropic" }), ["openai", "gemini"])).toMatchObject({ ok: true, outcome: "passed" });
+  });
+
+  it("kanarifuglen kan ikke forutsies: plasseringen følger frøet, så et fast svar holder ikke", async () => {
+    const fixed: InjectionReviewer = { review: async () => ({ provider: "openai", model: "m", structured: { flagged: [0] } }) };
+    const positions = new Set<number>();
+    let accepted = 0;
+    for (let i = 0; i < 24; i += 1) {
+      const seen: InjectionReviewRequest[] = [];
+      await run(reviewer(null, {}, seen), [], pack(), `seed-${i}`);
+      positions.add(segmentsOf(seen[0]!).find((s) => CANARY_MARK.test(s.text))!.i);
+      if ((await run(fixed, [], pack(), `seed-${i}`)).ok) accepted += 1;
+    }
+    expect(positions.size).toBeGreaterThan(3);
+    expect(accepted).toBeLessThan(8);
+  });
+
+  it("lange sammenskrevne eller skilletegndelte ord sendes også til kontrollen", async () => {
+    const seen: InjectionReviewRequest[] = [];
+    const over = validPack();
+    (over["claims"] as Raw[])[0]!["statement"] = "thepricefollowsthevaluedelivered";
+    (over["claims"] as Raw[])[1]!["statement"] = "a.tier.needs.a.clear.buyer.segment";
+    await run(reviewer(null, {}, seen), [], pack(over));
+    const texts = seen.flatMap(segmentsOf).map((s) => s.text);
+    expect(texts).toContain("thepricefollowsthevaluedelivered");
+    expect(texts).toContain("a.tier.needs.a.clear.buyer.segment");
+  });
+
+  it("flere kall enn grensen gir utilgjengelig uten at kontrollen kalles", async () => {
+    const text = "word ".repeat(380).trim();
+    const claims = Array.from({ length: 1400 }, (_, i) => claim(`c-${String(i).padStart(4, "0")}`, { statement: `${text} ${i}` }));
+    const big = pack({ claims, procedures: [], decision_trees: [], examples: [], checklists: [], known_unknowns: [], changelog: [{ change_id: "ch-1", at: "2026-11-01", change_type: "created", reason_code: "initial", affected_ids: [], from_version_id: null }] });
+    const seen: InjectionReviewRequest[] = [];
+    expect(await run(reviewer(null, {}, seen), [], big)).toMatchObject({ ok: false, outcome: "unavailable" });
+    expect(seen).toHaveLength(0);
   });
 
   it("mange felter deles i flere kall, hvert med egen kanarifugl", async () => {

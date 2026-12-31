@@ -181,7 +181,7 @@ describe("pakkens inngangspunkter", () => {
     expect(importers("./store.ts")).toEqual(["evals.ts", "lifecycle.ts", "publish.ts", "reader.ts", "service.ts", "validate.ts", "write-common.ts"]);
     expect(importers("./write-common.ts")).toEqual(["evals.ts", "lifecycle.ts", "publish.ts"]);
     expect(importers("./writer.ts")).toEqual([]);
-    expect(importers("./verify-gate.ts")).toEqual(["publish.ts", "reader.ts", "service.ts"]);
+    expect(importers("./verify-gate.ts")).toEqual(["lifecycle.ts", "publish.ts", "reader.ts", "service.ts"]);
     const validate = importsOf(readFileSync(join(PKG, "src", "validate.ts"), "utf8"), "validate.ts").filter((r) => r.specifier === "./store.ts");
     expect(validate).toHaveLength(1);
     expect(validate[0]!.typeOnly).toBe(true);

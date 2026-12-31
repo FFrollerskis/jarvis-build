@@ -1,5 +1,5 @@
 import { sha256Hex } from "./canonical.ts";
-import { scanQuarantined, type QuarantinedText } from "./injection-port.ts";
+import { findVerbatimSourceText, foldForScan, scanQuarantined, type QuarantinedText } from "./injection-port.ts";
 import { scanInjectionDeep } from "./injection-scanner.ts";
 import type { Claim, ExpertPack, Source } from "./pack-schema.ts";
 import { assertValidNow, deepFreeze, isoToMs } from "./primitives.ts";
@@ -12,14 +12,14 @@ import { jurisdictionCovers } from "./router.ts";
  *
  *  - kilder: dato (mangler, frem i tid, publisert etter innhenting, eldre enn domenets freshness-vindu), primærhet, etterprøvbar lokator, råtekst i karantene, tom sjekksum,
  *  - rettigheter per kilde (ukjent = nektet): deling i pakkens scope, raw-retention, lisens (mangler, feil klasse, uten utløp/gjennomgang),
- *  - rådata (`captures`): ekte karantenehåndtak, sjekksum lik kildens, ingen injeksjon i råteksten,
- *  - claims: uavhengig støtte (Q-26, injisert som `SupportEvaluator` - uavhengighetsregelen eies av kunnskapsmaskineriet, ikke herfra), avledninger som påstår mer enn foreldrene (sterkere art, nye tall,
- *    bredere jurisdiksjon, nyere `as_of`), omstridte fakta, konflikter, utløpt/ikke ennå gyldig/frem i tid,
- *  - elementer: må hvile på claims; nye tall, bredere jurisdiksjon eller nyere `as_of` er ustøttede konklusjoner,
+ *  - rådata (`captures`): ekte karantenehåndtak, sjekksum lik kildens, ingen injeksjon i råteksten, ingen lange ordrette utdrag av råteksten i pakkens tekstfelt,
+ *  - claims: uavhengig støtte (Q-26, injisert som `SupportEvaluator` - uavhengighetsregelen eies av kunnskapsmaskineriet, ikke herfra), avledninger (`derived_from`, også med egne kilder) som påstår mer enn
+ *    foreldrene (sterkere art, nye tall, bredere jurisdiksjon, nyere `as_of`), omstridte fakta, konflikter, utløpt/ikke ennå gyldig/frem i tid,
+ *  - elementer: må hvile på claims; nye tall, bredere jurisdiksjon eller nyere `as_of` er ustøttede konklusjoner (kjente usikkerheter trenger ikke claims, men tall i dem må bæres av claims),
  *  - injeksjon (`scanInjectionDeep`) i HVERT tekstfelt.
  *
  * Funnene er lukkede regelnavn og id-er; innhold fra pakken eller kilden siteres aldri. Verifikasjonen påstår IKKE at en claim er sann - bare at proveniensen, rettighetene, datoene og sporene i pakken holder mål
- * (en bygger som forfalsker både kilde og råtekst fanges ikke deterministisk).
+ * (en bygger som forfalsker både kilde og råtekst fanges ikke deterministisk). Tall sammenlignes ikke med råteksten: at en direkte claim faktisk står i kilden, er modellkontrollens og eierens vurdering.
  */
 export const VERIFICATION_RULES = deepFreeze([
   "capture_checksum_mismatch", "capture_duplicate", "capture_injection", "capture_missing", "capture_unknown_handle", "capture_unknown_source",
@@ -28,7 +28,7 @@ export const VERIFICATION_RULES = deepFreeze([
   "license_class_mismatch", "license_missing", "license_review_missing",
   "source_checksum_empty", "source_date_in_future", "source_date_missing", "source_locator_unverifiable", "source_not_captured", "source_primacy_inconsistent", "source_published_after_retrieved",
   "source_retention_not_permitted", "source_retrieved_in_future", "source_rights_unusable", "source_stale",
-  "unsupported_claim", "unsupported_figure"
+  "unsupported_claim", "unsupported_figure", "verbatim_source_text"
 ] as const);
 export type VerificationRule = (typeof VERIFICATION_RULES)[number];
 
@@ -62,9 +62,9 @@ export interface VerificationContext {
   require_captures?: boolean;
   /**
    * `publication` (standard): alle reglene. `storage` (registrering): kun det som gjelder VARIG LAGRING - rettigheter for lagring, lisensreglene, oppgitte rådata og injeksjon. Støtte, datoer og konklusjoner er
-   * publiseringens krav (en registrert versjon er bare en kandidat).
+   * publiseringens krav (en registrert versjon er bare en kandidat). `use` (bruk og deling, se `checkPackForUse`): publiseringens regler, men foreldet kilde og utløpt lagringsvindu for råtekst er advarsler.
    */
-  stage?: "publication" | "storage";
+  stage?: "publication" | "storage" | "use";
 }
 
 export interface VerificationFinding {
@@ -78,6 +78,8 @@ export interface VerificationFinding {
 export interface VerificationReport {
   ok: boolean;
   findings: VerificationFinding[];
+  /** Kun trinnet `use`: forhold som ikke stopper bruken (ferskhet styres av ferskhetskontrollen, og råteksten skal slettes, ikke innholdet). Tom ellers. */
+  warnings: VerificationFinding[];
   counts: { sources: number; claims: number; elements: number; findings: number };
 }
 
@@ -91,10 +93,39 @@ const rawBlocks = (finding: string): boolean => finding.startsWith("injection:")
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------ tall og utsagnsform
 
 const LIST_MARKER = /^\s*\d{1,2}[.)]\s+/;
-/** Tall (og ISO-datoer) som ikke er del av en identifikator (`c-001`, `A4`, `RF-1030`). */
-const FIGURE = /(?<![\p{L}\p{N}_.,])(?<![\p{L}\p{N}]-)(?:\d{4}-\d{2}-\d{2}|\d+(?:(?:[ \u00a0.,'’]\d{3})+(?!\d))?(?:[.,]\d+)?)/gu;
-/** Ord som gjør tallet etter til en referanse (ikke en verdi). */
-const IDENTIFIER_WORD = /(?:\b(?:section|sec\.|paragraph|para\.|class|chapter|article|art\.|category|type|level|step|tier|item|nr\.?|no\.|kapittel|paragraf|klasse|artikkel|punkt|ledd|trinn)|§)\s*$/i;
+/** Tall (og ISO-datoer) som ikke er del av en identifikator (`c-001`, `A4`, `RF-1030`); begge sider av et intervall (`30-90`) teller. */
+const FIGURE = /(?<![\p{L}\p{N}_.,])(?<![\p{L}_][\p{L}\p{N}_-]*-)(?:\d{4}-\d{2}-\d{2}|\d+(?:(?:[ \u00a0.,'’]\d{3})+(?!\d))?(?:[.,]\d+)?)/gu;
+/** Valuta limt til tallet (`NOK45000`, `kr.45 000`) skilles fra, så tallet ikke leses som en del av en identifikator. */
+const GLUED_CURRENCY = /(?<![\p{L}\p{N}])(NOK|SEK|DKK|EUR|USD|GBP|CHF|JPY|kr\.?)(?=\d)/giu;
+/** Hevede og senkede tegn: borte etter en bokstav (`m²`), egne tall etter et siffer (`10³` er ikke `103`). */
+const SCRIPT_AFTER_LETTER = /(?<=\p{L})[\u00b2\u00b3\u00b9\u2070-\u209f]+/gu;
+const SCRIPT_AFTER_DIGIT = /(?<=\d)(?=[\u00b2\u00b3\u00b9\u2070-\u209f])/g;
+const VULGAR_FRACTION = /[\u00bc-\u00be\u2150-\u215f\u2189]/g;
+
+/**
+ * Referansetall (paragraf, punkt, trinn ...) er ikke verdier: `§ 5-2`, `sections 4.2 and 4.3`, `punktene 4, 5 og 6`. Følges tallet av en enhet (`step 45 percent`), er det likevel en verdi.
+ */
+const REFERENCE_NUMBER = String.raw`\d{1,4}(?:\.\d{1,3})*(?!\d|[.,]\d)`;
+const LIST_JOIN = String.raw`\s*(?:[-–,&]|(?:and|og|to|til)(?!\p{L}))\s*`;
+const REFERENCE = new RegExp(
+  String.raw`(?:(?<![\p{L}\p{N}_])(?:sections|paragraphs|chapters|articles|categories|classes|steps|tiers|items|kapitlene|paragrafene|artiklene|punktene|trinnene)\s*${REFERENCE_NUMBER}(?:${LIST_JOIN}${REFERENCE_NUMBER})*` +
+    String.raw`|(?<![\p{L}\p{N}_])(?:section|sec\.|paragraph|para\.|class|chapter|article|art\.|category|type|level|step|tier|item|nr\.?|no\.|kapittel|paragrafen|paragraf|klasse|artikkelen|artikkel|punktet|punkt|leddet|ledd|trinnet|trinn)\s*${REFERENCE_NUMBER}(?:[-–]${REFERENCE_NUMBER})*` +
+    String.raw`|§§\s*${REFERENCE_NUMBER}(?:${LIST_JOIN}${REFERENCE_NUMBER})*|§\s*${REFERENCE_NUMBER}(?:[-–]${REFERENCE_NUMBER})*)` +
+    String.raw`(?!\s*(?:%|(?:percent|prosent|kroner|kr|nok|sek|dkk|usd|eur|gbp|dollars?|euros?|days?|weeks?|months?|years?|hours?|dager|uker|maneder|ar|timer)(?![\p{L}\p{N}])))`,
+  "giu"
+);
+
+/** Teksten slik tallene skal leses: NFKC og homoglyfer (fullbredde-sifre, kyrilliske bokstaver i «kroner»), valuta skilt fra tallet. */
+function figureText(text: string): string {
+  const spaced = text.replace(SCRIPT_AFTER_LETTER, "").replace(SCRIPT_AFTER_DIGIT, "^").replace(VULGAR_FRACTION, " $& ");
+  return foldForScan(spaced).replace(GLUED_CURRENCY, "$1 ");
+}
+
+/** Utstrekningen til referansene i en tekst; et tall inne i en av dem er ikke en verdi. */
+function referenceSpans(text: string): ReadonlyArray<readonly [number, number]> {
+  return [...text.matchAll(REFERENCE)].map((m) => [m.index, m.index + m[0].length] as const);
+}
+const insideReference = (spans: ReadonlyArray<readonly [number, number]>, from: number, length: number): boolean => spans.some(([a, b]) => from >= a && from + length <= b);
 
 /** Lik form for samme verdi (`50 000`/`50,000`, `12,5`/`12.5`). Kun til sammenligning, aldri til visning. */
 function normalizeFigure(raw: string): string {
@@ -118,7 +149,9 @@ function normalizeFigure(raw: string): string {
 }
 
 function figuresOf(text: string): string[] {
-  return [...text.replace(LIST_MARKER, "").matchAll(FIGURE)].map((m) => normalizeFigure(m[0]));
+  const read = figureText(text).replace(LIST_MARKER, "");
+  const spans = referenceSpans(read);
+  return [...read.matchAll(FIGURE)].flatMap((m) => (insideReference(spans, m.index, m[0].length) ? [] : [normalizeFigure(m[0])]));
 }
 
 interface Shape {
@@ -128,18 +161,32 @@ interface Shape {
 }
 
 const NEGATION = /\b(?:not|never|neither|nor|ikke|ingen|aldri|no(?!\.\s*\d))\b/g;
+const CONTRACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bcan['’]t\b/g, "can not"], [/\bwon['’]t\b/g, "will not"], [/\bshan['’]t\b/g, "shall not"], [/n['’]t\b/g, " not"], [/\bcannot\b/g, "can not"]
+];
+/** Hjelpeverb i nektelser (`does not pay` / `pays`) og bøyningsendelser skiller ikke to utsagn. */
+const SUPPORT_VERB = /\b(?:do|does|did)\b/g;
+function stem(word: string): string {
+  if (word.length < 4) return word;
+  if (word.endsWith("ies")) return `${word.slice(0, -3)}y`;
+  return word.endsWith("s") && !word.endsWith("ss") ? word.slice(0, -1) : word;
+}
 
 /** Utsagnet uten verdier og nektelser: to claims med samme form og ulike verdier/nektelse motsier hverandre. Referansetall (paragraf/seksjon) beholdes i formen. */
 function shapeOf(statement: string): Shape {
-  const flat = statement.toLowerCase().replace(/\s+/g, " ").trim().replace(/n['’]t\b/g, " not").replace(/\bcannot\b/g, "can not");
+  let flat = figureText(statement).toLowerCase().replace(/\s+/g, " ").trim();
+  for (const [pattern, replacement] of CONTRACTIONS) flat = flat.replace(pattern, replacement);
   const negations = flat.match(NEGATION)?.length ?? 0;
   const values: string[] = [];
-  const masked = flat.replace(NEGATION, " ").replace(FIGURE, (match, offset: number, whole: string) => {
-    if (IDENTIFIER_WORD.test(whole.slice(0, offset))) return match;
+  const unnegated = flat.replace(NEGATION, " ").replace(SUPPORT_VERB, " ");
+  const spans = referenceSpans(unnegated);
+  const masked = unnegated.replace(FIGURE, (match, offset: number) => {
+    if (insideReference(spans, offset, match.length)) return match;
     values.push(normalizeFigure(match));
     return "#";
   });
-  return { template: masked.replace(/\s+/g, " ").replace(/[ .;:!?]+$/, "").trim(), values: values.join("|"), negated: negations % 2 === 1 };
+  const template = masked.replace(/\p{L}+/gu, stem).replace(/\s+/g, " ").replace(/[ .;:!?]+$/, "").trim();
+  return { template, values: values.join("|"), negated: negations % 2 === 1 };
 }
 
 const jurisdictionsOverlap = (a: readonly string[], b: readonly string[]): boolean => a.some((j) => jurisdictionCovers(b, j, true)) || b.some((j) => jurisdictionCovers(a, j, true));
@@ -255,7 +302,7 @@ function conclusionFindings(pack: ExpertPack, ctx: VerificationContext, base: { 
     if (claim.evidence_refs.length > 0) {
       const newestRetrieval = claim.evidence_refs.map((r) => sourceById.get(r)?.retrieved_at.slice(0, 10) ?? "").reduce((a, b) => (a > b ? a : b), "");
       if (claim.as_of > newestRetrieval) flag("claim_newer_than_evidence");
-      return;
+      if (claim.derived_from.length === 0) return;
     }
     const parents = claim.derived_from.flatMap((id) => claimById.get(id) ?? []);
     if (ASSERTIVE_KINDS.includes(claim.kind)) flag("derived_kind_too_strong");
@@ -326,11 +373,11 @@ function conclusionFindings(pack: ExpertPack, ctx: VerificationContext, base: { 
       texts: [
         t.title,
         ...t.nodes.map((n) => n.text),
-        ...t.nodes.flatMap((n) => n.branches.flatMap((b) => (Array.isArray(b.when.value) ? b.when.value : [b.when.value]).filter((v) => typeof v === "number").map((v) => String(v))))
+        ...t.nodes.flatMap((n) => n.branches.flatMap((b) => (Array.isArray(b.when.value) ? b.when.value : [b.when.value]).map((v) => String(v))))
       ],
       jurisdictions: t.jurisdictions, as_of: t.as_of
     })),
-    ...pack.examples.map((e, i): Element => ({ kind: "example", id: e.example_id, path: `examples.${i}`, claimRefs: [...e.claim_refs], texts: [], jurisdictions: null, as_of: null })),
+    ...pack.examples.map((e, i): Element => ({ kind: "example", id: e.example_id, path: `examples.${i}`, claimRefs: [...e.claim_refs], texts: [e.title, e.text], jurisdictions: null, as_of: null })),
     ...pack.checklists.map((c, i): Element => ({
       kind: "checklist", id: c.checklist_id, path: `checklists.${i}`, claimRefs: [...c.claim_refs, ...c.items.flatMap((item) => item.claim_refs)],
       texts: [c.title, ...c.items.map((item) => item.text)], jurisdictions: null, as_of: null
@@ -349,12 +396,16 @@ function conclusionFindings(pack: ExpertPack, ctx: VerificationContext, base: { 
     const newest = cited.map((c) => c.as_of).reduce((a, b) => (a > b ? a : b), "");
     if (element.as_of !== null && element.as_of > newest) flag("conclusion_newer_than_evidence");
   }
+  pack.known_unknowns.forEach((unknown, i) => {
+    if (unsupportedIn(unknown.description, figuresIn(unknown.claim_refs))) add("unsupported_figure", "known_unknown", unknown.unknown_id, `known_unknowns.${i}`);
+  });
 }
 
 export function verifyExpertPack(pack: ExpertPack, ctx: VerificationContext): VerificationReport {
   const nowMs = assertValidNow(ctx.now);
   const publication = ctx.stage !== "storage";
   const findings: VerificationFinding[] = [];
+  const warnings: VerificationFinding[] = [];
   const add = (rule: VerificationRule, item_kind: ItemKind | "pack", item_id: string, path: string, detail: string = rule): void => {
     findings.push({ rule, item_kind, item_id, path, detail });
   };
@@ -367,27 +418,35 @@ export function verifyExpertPack(pack: ExpertPack, ctx: VerificationContext): Ve
       unusable.add(source.source_id);
       add(rule, "source", source.source_id, `sources.${i}`, detail);
     };
+    /** Aldring (foreldet kilde, utløpt lagringsvindu for råtekst) stopper publisering, men er bare en advarsel ved bruk. */
+    const aged = (rule: VerificationRule, detail: string = rule): void => {
+      if (ctx.stage === "use") warnings.push({ rule, item_kind: "source", item_id: source.source_id, path: `sources.${i}`, detail });
+      else flag(rule, detail);
+    };
     const published = source.published_at === null ? null : isoToMs(source.published_at);
     const retrieved = isoToMs(source.retrieved_at);
     if (publication) {
       if (source.published_at === null && !INTERNAL_KINDS.has(source.kind)) flag("source_date_missing");
       if (source.published_at !== null && (published === null || published > nowMs)) flag("source_date_in_future");
       if (retrieved === null || retrieved > nowMs) flag("source_retrieved_in_future");
-      else if (nowMs - retrieved > pack.expert.freshness_window_days * DAY_MS) flag("source_stale");
+      else if (nowMs - retrieved > pack.expert.freshness_window_days * DAY_MS) aged("source_stale");
       if (published !== null && retrieved !== null && published > retrieved) flag("source_published_after_retrieved");
       if (source.quarantine_ref === null) flag("source_not_captured");
       if (!primacyConsistent(source)) flag("source_primacy_inconsistent");
       if (!verifiableLocator(source)) flag("source_locator_unverifiable");
       if (source.checksum_sha256 === emptyChecksum) flag("source_checksum_empty");
       const retention = evaluateSourceRights(source.rights, { purpose: "raw_retention", now: ctx.now, retrieved_at: source.retrieved_at });
-      if (!retention.allowed) flag("source_retention_not_permitted", retention.reasons[0] ?? "source_retention_not_permitted");
+      if (!retention.allowed) {
+        const elapsedOnly = retention.reasons.length === 1 && retention.reasons[0] === "retention_window_elapsed";
+        (elapsedOnly ? aged : flag)("source_retention_not_permitted", retention.reasons[0] ?? "source_retention_not_permitted");
+      }
     }
 
     // Lagring krever avledningsrett og kjent videredeling; publisering krever i tillegg at videredelingen dekker pakkens scope.
-    const use = publication
+    const rights = publication
       ? evaluateSourceRights(source.rights, { purpose: "share", now: ctx.now, target_scope: pack.expert.scope.kind })
       : evaluateSourceRights(source.rights, { purpose: "durable_storage", now: ctx.now });
-    if (!use.allowed) flag("source_rights_unusable", use.reasons[0] ?? "source_rights_unusable");
+    if (!rights.allowed) flag("source_rights_unusable", rights.reasons[0] ?? "source_rights_unusable");
     if (source.kind === "licensed_database" && source.rights.license_id === null) flag("license_missing");
     if (source.kind === "licensed_database" && source.evidence_class === "public_shareable") flag("license_class_mismatch");
     if (source.rights.license_id !== null && source.rights.license_expires_at === null && source.rights.review_due_at === null) flag("license_review_missing");
@@ -425,6 +484,15 @@ export function verifyExpertPack(pack: ExpertPack, ctx: VerificationContext): Ve
     }
   });
 
+  // Ordrett kopierte utdrag fra råteksten (X17): pakken skal være kompilert fra kildene, ikke limt inn fra dem (retten til å lagre råteksten er en annen enn retten til avledede claims).
+  if (captured.size > 0) {
+    const leaves = new Map(textLeaves(pack).map((leaf) => [leaf.path, leaf]));
+    for (const copy of findVerbatimSourceText(pack, [...captured.values()])) {
+      const leaf = leaves.get(copy.path);
+      add("verbatim_source_text", leaf?.item_kind ?? "pack", leaf?.item_id ?? "pack", copy.path, `verbatim_from:${copy.source_id}`);
+    }
+  }
+
   if (publication) conclusionFindings(pack, ctx, { nowMs, today: ctx.now.toISOString().slice(0, 10), unusable }, add);
 
   findings.push(...injectionFindings(pack, ctx.now));
@@ -432,6 +500,7 @@ export function verifyExpertPack(pack: ExpertPack, ctx: VerificationContext): Ve
   return {
     ok: findings.length === 0,
     findings,
+    warnings,
     counts: {
       sources: pack.sources.length,
       claims: pack.claims.length,
@@ -441,30 +510,43 @@ export function verifyExpertPack(pack: ExpertPack, ctx: VerificationContext): Ve
   };
 }
 
-// ------------------------------------------------------------------------------------------------------------------------------------------------------------ eksport/deling
+// ------------------------------------------------------------------------------------------------------------------------------------------------------------ bruk og deling
 
-export interface VerificationExclusions {
-  /** Kilder som holdes tilbake (lisensregler eller injeksjon); alt som hviler på dem fjernes transitivt av eksportfilteret. */
+export interface PackUseWithheld {
+  /** Kilder med funn (lisens, rettigheter, proveniens, injeksjon); alt som hviler på dem fjernes transitivt av eksportfilteret. */
   sources: string[];
   items: ItemKey[];
   /** Funn utenfor de navngitte samlingene (f.eks. ekspertens tittel): hele pakken holdes tilbake. */
   pack_blocked: boolean;
 }
 
-/** Det eksport/deling må holde tilbake i tillegg til rettighetsfilterets egne regler (versjoner publisert før verifikasjonen kan inneholde det). */
-export function verificationExclusions(pack: ExpertPack, now: Date): VerificationExclusions {
-  assertValidNow(now);
+export interface PackUseCheck {
+  ok: boolean;
+  findings: VerificationFinding[];
+  warnings: VerificationFinding[];
+  withheld: PackUseWithheld;
+}
+
+/**
+ * ÉN kontroll før en versjon brukes eller deles: publiseringstrinnets regler (lisens, rettigheter, proveniens, støtte, datoer, konflikter, konklusjoner og injeksjon) uten råkildene, som ikke finnes etter
+ * registreringen. Foreldelse og utløpt lagringsvindu for råtekst er advarsler. Støtteregelen er injisert; kaster den, kaster kontrollen (kalleren nekter da bruken).
+ */
+export function checkPackForUse(pack: ExpertPack, ctx: Pick<VerificationContext, "now" | "support">): PackUseCheck {
+  const report = verifyExpertPack(pack, { now: ctx.now, support: ctx.support, stage: "use" });
   const sources = new Set<string>();
   const items = new Map<string, ItemKey>();
   let blocked = false;
-  for (const s of pack.sources) {
-    if (s.kind === "licensed_database" && (s.rights.license_id === null || s.evidence_class === "public_shareable")) sources.add(s.source_id);
-    if (s.rights.license_id !== null && s.rights.license_expires_at === null && s.rights.review_due_at === null) sources.add(s.source_id);
-  }
-  for (const f of injectionFindings(pack, now)) {
+  const withhold = (kind: ItemKind, id: string): void => {
+    items.set(`${kind}:${id}`, { kind, id });
+  };
+  for (const f of report.findings) {
     if (f.item_kind === "pack") blocked = true;
     else if (f.item_kind === "source") sources.add(f.item_id);
-    else items.set(`${f.item_kind}:${f.item_id}`, { kind: f.item_kind, id: f.item_id });
+    else {
+      withhold(f.item_kind, f.item_id);
+      // Begge sider av en konflikt: hvem som har rett, er ikke avgjort.
+      if (f.rule === "claim_conflict") withhold("claim", f.detail.slice("conflicts_with:".length));
+    }
   }
-  return { sources: [...sources].sort(), items: [...items.values()], pack_blocked: blocked };
+  return { ok: report.ok, findings: report.findings, warnings: report.warnings, withheld: { sources: [...sources].sort(), items: [...items.values()], pack_blocked: blocked } };
 }

@@ -178,9 +178,9 @@ export type {
 } from "./eval-gate.ts";
 
 export { INJECTION_RULE_IDS, scanInjectionDeep } from "./injection-scanner.ts";
-export { VERIFICATION_RULES, verificationExclusions, verifyExpertPack } from "./verification.ts";
+export { VERIFICATION_RULES, checkPackForUse, verifyExpertPack } from "./verification.ts";
 export type {
-  SupportEvaluator, SupportEvidence, SupportResult, VerificationContext, VerificationExclusions, VerificationFinding, VerificationReport, VerificationRule
+  PackUseCheck, PackUseWithheld, SupportEvaluator, SupportEvidence, SupportResult, VerificationContext, VerificationFinding, VerificationReport, VerificationRule
 } from "./verification.ts";
 export { INJECTION_REVIEW_OUTCOMES, INJECTION_REVIEW_TASK, runInjectionReview } from "./injection-review.ts";
 export type {
