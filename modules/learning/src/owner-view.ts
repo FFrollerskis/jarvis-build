@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import { withTenantTransaction } from "@jarvis/core";
 import { lockExperienceLedger, setLearningSpaces } from "./db.ts";
-import { keyDigest } from "./ids.ts";
+import { correctionRefsOf, isExperienceId, keyDigest } from "./ids.ts";
 import { isLearningSpace } from "./classify.ts";
 import type { ExperiencePorts, LearningClient, LearningPool, LearningSpace, OutcomeStatus } from "./types.ts";
 
@@ -11,13 +11,10 @@ import type { ExperiencePorts, LearningClient, LearningPool, LearningSpace, Outc
  */
 export const LIST_LIMIT_DEFAULT = 25;
 export const LIST_LIMIT_MAX = 100;
-const EXPERIENCE_ID = /^exp_[0-9a-f]{32}$/;
 const FAMILY = /^(UNKNOWN|[a-z]+([.][a-z_]+)+)$/;
 const OUTCOMES: readonly string[] = Object.freeze(["SUCCESS", "FAILED", "UNKNOWN"]);
 
-export function isExperienceId(value: unknown): value is string {
-  return typeof value === "string" && EXPERIENCE_ID.test(value);
-}
+export { isExperienceId };
 
 export interface ListFilter {
   memory_space?: LearningSpace;
@@ -94,16 +91,18 @@ export interface ExperienceDetail {
 
 export async function getExperience(pool: LearningPool, tenantId: string, experienceId: string): Promise<ExperienceDetail | undefined> {
   return read(pool, tenantId, async (client) => {
-    const experience = (await client.query(`SELECT ${DETAIL_COLUMNS} FROM ci_experiences WHERE tenant_id = $1 AND experience_id = $2`, [tenantId, experienceId])).rows[0] as ExperienceRecord | undefined;
-    if (experience === undefined) return undefined;
+    const found = (await client.query(`SELECT ${DETAIL_COLUMNS}, source_digest FROM ci_experiences WHERE tenant_id = $1 AND experience_id = $2`, [tenantId, experienceId])).rows[0] as ExperienceRecord | undefined;
+    if (found === undefined) return undefined;
+    const { source_digest: sourceDigest, ...experience } = found;
     const missed = await client.query(
       `SELECT opportunity_id, hindsight_boundary, decision_stage, decision_priority, decision_notified, why_no_action, later_stage, later_priority, later_observed_at, severity, review_state
          FROM ci_missed_opportunities WHERE tenant_id = $1 AND experience_id = $2 ORDER BY later_observed_at`,
       [tenantId, experienceId]
     );
     const corrections = await client.query(
-      `SELECT delta_id, correction_type, correction_scope, confirmation, corrected_at, target_ref FROM ci_session_deltas WHERE tenant_id = $1 AND prior_ref = $2 ORDER BY corrected_at, delta_id`,
-      [tenantId, `experience:${experienceId}`]
+      `SELECT delta_id, correction_type, correction_scope, confirmation, corrected_at, prior_ref, target_ref FROM ci_session_deltas
+        WHERE tenant_id = $1 AND (prior_ref = ANY($2::text[]) OR target_ref = ANY($2::text[])) ORDER BY corrected_at, delta_id`,
+      [tenantId, correctionRefsOf(experienceId, String(experience["source_id"]), String(sourceDigest))]
     );
     return { experience, missed_opportunities: missed.rows as ExperienceRecord[], corrections: corrections.rows as ExperienceRecord[] };
   });
@@ -147,8 +146,8 @@ export interface ForgetResult {
 }
 
 /**
- * Glem én erfaring: slett den (med unnlatelser og korreksjoner som peker på den, og unnlatelser den var senere bevis for), merk kilderaden som `suppressed` og legg en gravstein for erfaringsreferansen,
- * så den aldri fanges igjen, heller ikke gjennom korreksjoner som peker på den. Kilderaden i den autoritative kilden røres ikke (den eies av sin egen modul).
+ * Glem én erfaring: slett den (med unnlatelser og korreksjoner som peker på den på noen av sidene, og unnlatelser den var senere bevis for), merk kilderaden som `suppressed` og legg en gravstein for
+ * erfaringsreferansen, så den aldri fanges igjen, heller ikke gjennom korreksjoner som peker på den. Kilderaden i den autoritative kilden røres ikke (den eies av sin egen modul).
  */
 export async function forgetExperience(deps: ForgetDeps, experienceId: string, actorPersonId: string): Promise<ForgetResult> {
   return withTenantTransaction(deps.pool, deps.tenantId, async (client) => {
@@ -176,7 +175,9 @@ export async function forgetExperience(deps: ForgetDeps, experienceId: string, a
     );
     const missed =
       (await client.query("DELETE FROM ci_missed_opportunities WHERE tenant_id = $1 AND (experience_id = $2 OR later_signal_digest = $3)", [deps.tenantId, experienceId, target.source_digest])).rowCount ?? 0;
-    const corrections = (await client.query("DELETE FROM ci_session_deltas WHERE tenant_id = $1 AND prior_ref = $2", [deps.tenantId, `experience:${experienceId}`])).rowCount ?? 0;
+    const corrections =
+      (await client.query("DELETE FROM ci_session_deltas WHERE tenant_id = $1 AND (prior_ref = ANY($2::text[]) OR target_ref = ANY($2::text[]))", [deps.tenantId, correctionRefsOf(experienceId, target.source_id, target.source_digest)]))
+        .rowCount ?? 0;
     await client.query("DELETE FROM ci_experiences WHERE tenant_id = $1 AND experience_id = $2", [deps.tenantId, experienceId]);
     await deps.ports.audit(client, deps.tenantId, {
       type: "ci.experience_forgotten",

@@ -598,8 +598,10 @@ async function planExperiencesOfSpace(client: pg.PoolClient, mode: Mode, result:
 const signalKeyDigest = (column: string): string => `('k_' || substr(encode(sha256(convert_to(${column}, 'UTF8')), 'hex'), 1, 32))`;
 
 /**
- * Personens erfaringer, korreksjoner og unnlatelser i den gjeldende RLS-gruppen: egne (`person_id`) og de som hører til personens jobber. En unnlatelse der et av personens SIGNALER er det senere beviset tas med
- * (digest av `signal_id`), derfor FØR signalloggen slettes. Unnlatelsene telles og slettes før erfaringene (kaskaden ville ellers tatt dem uten at de telles).
+ * Personens erfaringer, korreksjoner og unnlatelser i den gjeldende RLS-gruppen: egne (`person_id`), de som hører til personens jobber, og korreksjoner som peker på en slik erfaring (`experience:<id>` eller
+ * `<slag>:<kildedigest>`, samme former som `correctionRefsOf` i `@jarvis/learning`; id og digest har ulike prefikser og kan ikke forveksles). En unnlatelse der et av personens SIGNALER er det senere beviset
+ * tas med (digest av `signal_id`), derfor FØR signalloggen slettes. Unnlatelser og korreksjoner telles og slettes før erfaringene (kaskaden ville ellers tatt unnlatelsene uten at de telles, og
+ * korreksjonene ville mistet koblingen).
  */
 async function planExperiencesOfPerson(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, personId: string): Promise<void> {
   const values = [tenantId, personId];
@@ -607,7 +609,10 @@ async function planExperiencesOfPerson(client: pg.PoolClient, mode: Mode, result
   const later = `later_signal_digest IN (SELECT ${signalKeyDigest("s.signal_id")} FROM situation_signal_log s WHERE s.tenant_id = $1 AND s.person_id = $2)`;
   const missed = `tenant_id = $1 AND (person_id = $2 OR ${later} OR experience_id IN (SELECT experience_id FROM ci_experiences WHERE ${own}))`;
   add(result, "ci_missed_opportunities", await run(client, mode, "ci_missed_opportunities", missed, values));
-  add(result, "ci_session_deltas", await run(client, mode, "ci_session_deltas", "tenant_id = $1 AND person_id = $2", values));
+  const refersToOwn = (ref: "prior_ref" | "target_ref"): string =>
+    `${ref} IN (SELECT 'experience:' || experience_id FROM ci_experiences WHERE ${own}) OR split_part(${ref}, ':', 2) IN (SELECT source_digest FROM ci_experiences WHERE ${own})`;
+  const deltas = `tenant_id = $1 AND (person_id = $2 OR task_id IN (SELECT task_id FROM tasks WHERE tenant_id = $1 AND owner_person_id = $2) OR ${refersToOwn("prior_ref")} OR ${refersToOwn("target_ref")})`;
+  add(result, "ci_session_deltas", await run(client, mode, "ci_session_deltas", deltas, values));
   add(result, "ci_experiences", await run(client, mode, "ci_experiences", own, values));
 }
 

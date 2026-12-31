@@ -105,14 +105,13 @@ async function processRow(client: LearningClient, ctx: ProducerContext, row: Row
     dataSensitivity: sensitivity ?? null,
     learningBlocks: decision.learning_blocks,
     missingFacts: decision.missing_facts,
+    // Kun trekk som er faste for raden: status og eierens avklaring endres senere i kilden og ville stått som foreldede motsigelser av utfallet.
     features: buildFeatures({
       tool_id: identFeature(row.tool_id),
       action: identFeature(row.action),
       action_class: tool?.action_class,
       effect: tool?.effect,
-      status: identFeature(row.status),
-      actor_kind: identFeature(row.actor_kind),
-      owner_resolved: row.resolved
+      actor_kind: identFeature(row.actor_kind)
     }),
     outcome,
     outcomeObservedAt: row.executed_at,

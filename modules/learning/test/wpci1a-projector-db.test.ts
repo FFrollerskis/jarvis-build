@@ -57,13 +57,13 @@ describe("tre kildefamilier og korreksjoner", () => {
     expect(tool["person_id"]).toBe(person);
     expect(tool["task_id"]).toBe(taskId);
     expect(tool["data_sensitivity"]).toBe("BUSINESS_CONFIDENTIAL");
-    expect(tool["features"]).toEqual({ tool_id: "notes", action: "list", action_class: "A", effect: "read", status: "succeeded", actor_kind: "person", owner_resolved: false });
+    expect(tool["features"]).toEqual({ tool_id: "notes", action: "list", action_class: "A", effect: "read", actor_kind: "person" });
     const signal = (await bySourceRef(tenant, signalId))!;
     expect(signal["features"]).toEqual({ signal_source: "home_assistant", event_type: "door_open_too_long", domain: "home", stage: "ignore", priority: "normal", notified: false, signal_outcome: "created" });
     expect(signal["situation_digest"]).toBe(keyDigest(situation));
     const delta = (await db.admin.query("SELECT * FROM ci_session_deltas WHERE tenant_id = $1", [tenant])).rows;
     expect(delta).toHaveLength(1);
-    expect(delta[0]).toMatchObject({ prior_ref: "session:session-ci1a", correction_scope: "session", confirmation: "confirmed", memory_space_id: "personal", person_id: person });
+    expect(delta[0]).toMatchObject({ prior_ref: `session:${keyDigest("session-ci1a")}`, correction_scope: "session", confirmation: "confirmed", memory_space_id: "personal", person_id: person });
     expect((await marks(tenant)).map((m) => m.disposition)).toEqual(["captured", "captured", "captured", "captured"]);
   });
 
@@ -116,6 +116,8 @@ describe("utfall følger verifisert bevis (UNKNOWN er ikke suksess)", () => {
     expect([(await bySourceRef(tenant, failed))?.["outcome_status"], (await bySourceRef(tenant, failed))?.["outcome_basis"]]).toEqual(["FAILED", "reported_failure"]);
     expect((await bySourceRef(tenant, cancelled))?.["outcome_basis"]).toBe("cancelled");
     expect(await bySourceRef(tenant, running)).toBeUndefined();
+    // Jobbens status og antall forsøk endres i kilden og er derfor ikke trekk: kun faste verdier lagres.
+    expect(Object.keys((await bySourceRef(tenant, done))!["features"] as object).sort()).toEqual(["cancel_requested", "profile"]);
   });
 
   it("eierens avklaring oppgraderer samme erfaring; den gjelder kun skrivet den selv gjorde", async () => {
@@ -129,6 +131,9 @@ describe("utfall følger verifisert bevis (UNKNOWN er ikke suksess)", () => {
     expect(await project(tenant)).toMatchObject({ upgraded: 1, captured: 0 });
     const second = (await bySourceRef(tenant, key))!;
     expect([second["experience_id"], second["outcome_status"], second["outcome_basis"]]).toEqual([first["experience_id"], "FAILED", "owner_resolved"]);
+    // Utfallet oppgraderes, trekkene er uforanderlige: derfor finnes ingen status- eller avklaringstrekk som kunne motsagt det avklarte utfallet.
+    expect(second["features"]).toEqual(first["features"]);
+    expect(Object.keys(second["features"] as object).sort()).toEqual(["action", "action_class", "actor_kind", "effect", "tool_id"]);
     // Re-arm: en NY utførelse under samme nøkkel (ledgeren nullstiller avklaringen og jobbkoblingen). «succeeded» uten etterprøving er UNKNOWN - erfaringen følger kilden, ikke den gamle avklaringen.
     await rearmToolExecution(db.admin, tenant, key, "succeeded");
     expect(await project(tenant)).toMatchObject({ upgraded: 1, captured: 0 });
@@ -253,6 +258,8 @@ describe("utelatelser: begrenset materiale lagres aldri, ukjent område heller i
     const noSpace = await insertTask(db.admin, { tenant, person, contract: { allowed_memory_spaces: [] } });
     const running = await insertTask(db.admin, { tenant, person, status: "running" });
     const finance = await insertToolExecution(db.admin, { tenant, person, taskId: running, tool: "finance_ledger", action: "list" });
+    // Et helseverktøy uten noen registrerte fakta (heller ingen SECRET-sensitivitet): verktøynavnet alene utelater det.
+    const healthTool = await insertToolExecution(db.admin, { tenant, person, taskId: running, tool: "health_log", action: "list" });
     const noTask = await insertToolExecution(db.admin, { tenant, person });
     await insertSignal(db.admin, { tenant, person, situationId: await insertSituation(db.admin, { tenant }), source: "vision", eventType: "motion_detected", domain: "vision" });
     await insertSignal(db.admin, { tenant, person, situationId: await insertSituation(db.admin, { tenant, space: "health" }), space: "health", source: "health", eventType: "activity_deviation", domain: "health" });
@@ -264,10 +271,10 @@ describe("utelatelser: begrenset materiale lagres aldri, ukjent område heller i
     expect(report.captured).toBe(0);
     expect(report.deltas).toBe(0);
     expect(await experiences(tenant)).toHaveLength(0);
-    for (const id of [health, guest, secret, erased, noSpace, finance, noTask]) expect(await bySourceRef(tenant, id), id).toBeUndefined();
+    for (const id of [health, guest, secret, erased, noSpace, finance, healthTool, noTask]) expect(await bySourceRef(tenant, id), id).toBeUndefined();
     const counted = (await marks(tenant)).reduce<Record<string, number>>((acc, m) => ({ ...acc, [m.disposition]: (acc[m.disposition] ?? 0) + 1 }), {});
     // Helsesignalet er usynlig allerede i RLS (området er ikke et læringsområde): det får ikke engang et merke - kun syns-signalet gjør det.
-    expect(counted).toEqual({ excluded_restricted: 6, excluded_untrusted: 1, space_unknown: 3, suppressed: 1 });
+    expect(counted).toEqual({ excluded_restricted: 7, excluded_untrusted: 1, space_unknown: 3, suppressed: 1 });
     expect((await marks(tenant)).filter((m) => m.source_id === "situation_signal_log")).toHaveLength(1);
     expect(await dumpCiRows(db.admin)).not.toContain(health);
     expect(await dumpCiRows(db.admin)).not.toContain(secret);
@@ -372,16 +379,18 @@ describe("unnlatelser: etterpåklokskapsgrensen", () => {
     const first = await insertSignal(db.admin, { tenant, person, situationId: situation, stage: "ignore", recordedDaysAgo: 2 });
     await project(tenant);
     const e = (await bySourceRef(tenant, first))!;
-    const insert = (patch: { stage?: string; boundary?: string }): Promise<unknown> =>
+    const insert = (patch: { stage?: string; boundary?: string; later?: string }): Promise<unknown> =>
       db.admin.query(
         `INSERT INTO ci_missed_opportunities (tenant_id, opportunity_id, memory_space_id, experience_id, person_id, situation_digest, hindsight_boundary, decision_stage, decision_priority, decision_notified,
            why_no_action, later_signal_digest, later_stage, later_priority, later_observed_at, severity, retain_until)
-         SELECT tenant_id, $2, memory_space_id, experience_id, person_id, situation_digest, ${patch.boundary ?? "observed_at"}, $3, 'normal', false, 'engine_stage_' || $3::text, $4, 'escalate', 'high', now(), 'high', retain_until
+         SELECT tenant_id, $2, memory_space_id, experience_id, person_id, situation_digest, ${patch.boundary ?? "observed_at"}, $3, 'normal', false, 'engine_stage_' || $3::text, $4, 'escalate', 'high', ${patch.later ?? "now()"}, 'high', retain_until
            FROM ci_experiences WHERE experience_id = $1`,
         [e["experience_id"], `mop_${randomBytes(16).toString("hex")}`, patch.stage ?? "ignore", keyDigest("senere")]
       );
     await expect(insert({ stage: "remember" })).rejects.toThrow("ci_missed_hindsight_mismatch");
     await expect(insert({ boundary: "observed_at + interval '1 hour'" })).rejects.toThrow("ci_missed_hindsight_mismatch");
+    // Senere bevis må være SENERE enn beslutningstidspunktet: det samme øyeblikket (og før det) er ikke etterpåklokskap.
+    for (const later of ["observed_at", "observed_at - interval '1 minute'"]) await expect(insert({ later }), later).rejects.toThrow(/check constraint/);
     await expect(insert({})).resolves.toBeDefined();
   });
 });
@@ -419,6 +428,8 @@ describe("oppbevaringsvindu og sletting", () => {
       const running = await insertTask(db.admin, { tenant, person, status: "running", createdDaysAgo: 2 });
       const before = await insertToolExecution(db.admin, { tenant, person, taskId: running, executedDaysAgo: 2 });
       const oldTask = await insertTask(db.admin, { tenant, person, finishedDaysAgo: 2, createdDaysAgo: 2 });
+      // Et situasjonssignal fra før slettingen (i samme rom som slettingen gjelder) utelates også.
+      const oldSignal = await insertSignal(db.admin, { tenant, person, situationId: await insertSituation(db.admin, { tenant, space: "business" }), space: "business", recordedDaysAgo: 2 });
       const summary = scope === "person" ? { type: scope, tenant_id: tenant, person_id: person } : scope === "memory_space" ? { type: scope, tenant_id: tenant, memory_space_id: "business" } : { type: scope, tenant_id: tenant };
       await db.admin.query(
         "INSERT INTO erasure_requests (request_id, tenant_id, scope_type, scope_summary, status, started_at, completed_at) VALUES ($1, $2, $3, $4::jsonb, 'completed', now() - interval '1 day', now() - interval '1 day')",
@@ -428,8 +439,9 @@ describe("oppbevaringsvindu og sletting", () => {
       await project(tenant);
       expect(await bySourceRef(tenant, before), scope).toBeUndefined();
       expect(await bySourceRef(tenant, oldTask), scope).toBeUndefined();
+      expect(await bySourceRef(tenant, oldSignal), scope).toBeUndefined();
       expect(await bySourceRef(tenant, newTask), scope).toBeDefined();
-      expect((await marks(tenant)).filter((m) => m.disposition === "suppressed"), scope).toHaveLength(2);
+      expect((await marks(tenant)).filter((m) => m.disposition === "suppressed"), scope).toHaveLength(3);
     }
   });
 

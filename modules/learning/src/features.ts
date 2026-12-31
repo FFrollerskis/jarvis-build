@@ -13,10 +13,6 @@ export function identFeature(value: unknown): string | undefined {
   return scanForSecrets(value).findings.length === 0 ? value : undefined;
 }
 
-export function countFeature(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1_000_000 ? value : undefined;
-}
-
 export type Features = Readonly<Record<string, string | number | boolean>>;
 
 export function buildFeatures(entries: Readonly<Record<string, string | number | boolean | undefined>>): Features {

@@ -2,7 +2,7 @@
 import { ciSourceDef } from "@jarvis/contracts";
 import { withTenantTransaction } from "@jarvis/core";
 import { setLearningSpaces } from "./db.ts";
-import { SOURCE_IDS, type ExperiencePorts, type LearningClient, type LearningPool, type RetentionWindows, type SourceId } from "./types.ts";
+import { SOURCE_IDS, type ExperiencePorts, type LearningPool, type RetentionWindows, type SourceId } from "./types.ts";
 
 /**
  * Oppbevaring: en erfaring lever aldri lenger enn kildens vindu. Kildens eget vindu kommer fra kildekartet (`tool_executions` 180 d, situasjonsloggen 30 d), og situasjonsloggens KONFIGURERTE vindu kan bare
@@ -40,30 +40,36 @@ export interface PurgeDeps {
   tenantId: string;
   windows: RetentionWindows;
   ports: Pick<ExperiencePorts, "fence" | "audit">;
+  /** Eierens tørrkjøring: tell hva en opprydding ville fjernet; ingen rad slettes og ingen revisjonsrad skrives. */
+  dryRun?: boolean;
+  /** Eieren som ba om oppryddingen (står i revisjonsraden); uten den er den systemets. */
+  actorPersonId?: string;
 }
 
-async function deleteCount(client: LearningClient, sql: string, values: unknown[]): Promise<number> {
-  return (await client.query(sql, values)).rowCount ?? 0;
-}
+const EXPIRED = "tenant_id = $1 AND retain_until <= now()";
+/** Gamle merker uten innhold; aldri `suppressed` (glemt er glemt). */
+const STALE_MARK = "tenant_id = $1 AND source_id = $2 AND disposition <> 'suppressed' AND anchor_at < now() - make_interval(days => $3)";
 
-/** Sletter utløpte rader og gamle merker (aldri `suppressed`: glemt er glemt). Kjøres også under nødbremsen (kun sletting). */
+/** Sletter utløpte rader og gamle merker. Kjøres også under nødbremsen (kun sletting). */
 export async function purgeExpiredExperiences(deps: PurgeDeps): Promise<PurgeResult> {
   return withTenantTransaction(deps.pool, deps.tenantId, async (client) => {
     await deps.ports.fence(client, deps.tenantId);
     await setLearningSpaces(client);
-    const missed = await deleteCount(client, "DELETE FROM ci_missed_opportunities WHERE tenant_id = $1 AND retain_until <= now()", [deps.tenantId]);
-    const deltas = await deleteCount(client, "DELETE FROM ci_session_deltas WHERE tenant_id = $1 AND retain_until <= now()", [deps.tenantId]);
-    const experiences = await deleteCount(client, "DELETE FROM ci_experiences WHERE tenant_id = $1 AND retain_until <= now()", [deps.tenantId]);
+    const remove = async (deleteSql: string, countSql: string, values: unknown[]): Promise<number> =>
+      deps.dryRun === true ? (await client.query<{ n: number }>(countSql, values)).rows[0]!.n : ((await client.query(deleteSql, values)).rowCount ?? 0);
+    const tenant = [deps.tenantId];
+    const missed = await remove(`DELETE FROM ci_missed_opportunities WHERE ${EXPIRED}`, `SELECT count(*)::int AS n FROM ci_missed_opportunities WHERE ${EXPIRED}`, tenant);
+    const deltas = await remove(`DELETE FROM ci_session_deltas WHERE ${EXPIRED}`, `SELECT count(*)::int AS n FROM ci_session_deltas WHERE ${EXPIRED}`, tenant);
+    const experiences = await remove(`DELETE FROM ci_experiences WHERE ${EXPIRED}`, `SELECT count(*)::int AS n FROM ci_experiences WHERE ${EXPIRED}`, tenant);
     let marks = 0;
     for (const source of SOURCE_IDS) {
-      marks += await deleteCount(
-        client,
-        "DELETE FROM ci_capture_marks WHERE tenant_id = $1 AND source_id = $2 AND disposition <> 'suppressed' AND anchor_at < now() - make_interval(days => $3)",
-        [deps.tenantId, source, windowDays(deps.windows, source) + MARK_GRACE_DAYS]
-      );
+      const values = [deps.tenantId, source, windowDays(deps.windows, source) + MARK_GRACE_DAYS];
+      marks += await remove(`DELETE FROM ci_capture_marks WHERE ${STALE_MARK}`, `SELECT count(*)::int AS n FROM ci_capture_marks WHERE ${STALE_MARK}`, values);
     }
     const result = { experiences, missed, deltas, marks };
-    if (experiences + missed + deltas > 0) await deps.ports.audit(client, deps.tenantId, { type: "ci.retention_purged", counts: result });
+    if (deps.dryRun !== true && experiences + missed + deltas > 0) {
+      await deps.ports.audit(client, deps.tenantId, { type: "ci.retention_purged", counts: result, ...(deps.actorPersonId === undefined ? {} : { actor_person_id: deps.actorPersonId }) });
+    }
     return result;
   });
 }

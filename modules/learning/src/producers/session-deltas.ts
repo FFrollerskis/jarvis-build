@@ -1,15 +1,15 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
-import { CorrectionReceivedPayloadSchema, refFromScopedRef } from "@jarvis/contracts";
+import { CorrectionReceivedPayloadSchema } from "@jarvis/contracts";
 import { isLearningSpace } from "../classify.ts";
 import { erasedSince } from "../erasure-cutoffs.ts";
 import { scopeId } from "../features.ts";
-import { deltaIdFor, keyDigest, sqlKeyDigest } from "../ids.ts";
+import { correctionBlockMark, deltaIdFor, keyDigest, sqlKeyDigest, storedCorrectionRef } from "../ids.ts";
 import type { LearningClient } from "../types.ts";
 import { done, type Candidate, type Processed, type ProducerContext } from "./candidate.ts";
 
 /**
  * Korreksjoner i samme økt (`CorrectionReceived`, v2-hendelser): det Jarvis ble rettet på, som referanser og lukkede felt - aldri korreksjonsteksten. Ubetrodde hendelser ignoreres (utrygt innhold er data).
- * Ingen produsent sender hendelsen ennå; lesingen er klar når den finnes.
+ * Referansene lagres som erfarings-id eller digest (aldri en rå kildenøkkel), og «glem» gjelder begge. Ingen produsent sender hendelsen ennå; lesingen er klar når den finnes.
  */
 interface Row {
   event_id: string;
@@ -56,12 +56,16 @@ async function processRow(client: LearningClient, ctx: ProducerContext, row: Row
 
   const parsed = CorrectionReceivedPayloadSchema.safeParse(row.payload);
   if (!parsed.success) return done("invalid");
-  const prior = refFromScopedRef(parsed.data.experience_ref);
-  const target = parsed.data.target_ref === undefined ? null : refFromScopedRef(parsed.data.target_ref);
-  if (prior === null || (parsed.data.target_ref !== undefined && target === null)) return done("invalid");
-  // Eieren har glemt erfaringen korreksjonen peker på (gravstein fra `forgetExperience`): den skal heller ikke læres av gjennom korreksjonen.
-  const forgotten = await client.query("SELECT 1 FROM ci_capture_marks WHERE tenant_id = $1 AND source_id = 'events' AND source_digest = $2 AND disposition = 'suppressed'", [ctx.tenantId, keyDigest(prior)]);
-  if ((forgotten.rowCount ?? 0) > 0) return done("suppressed");
+  const { experience_ref: prior, target_ref: target } = parsed.data;
+  // Eieren har glemt det korreksjonen peker på (gravstein eller kildens sperremerke): den skal heller ikke læres av gjennom korreksjonen. Begge referansene sjekkes.
+  const blocks = [prior, ...(target === undefined ? [] : [target])].map(correctionBlockMark).filter((mark) => mark !== undefined);
+  if (blocks.length > 0) {
+    const forgotten = await client.query(
+      "SELECT 1 FROM ci_capture_marks WHERE tenant_id = $1 AND disposition = 'suppressed' AND (source_id, source_digest) IN (SELECT * FROM unnest($2::text[], $3::text[])) LIMIT 1",
+      [ctx.tenantId, blocks.map((mark) => mark.sourceId), blocks.map((mark) => mark.sourceDigest)]
+    );
+    if ((forgotten.rowCount ?? 0) > 0) return done("suppressed");
+  }
 
   const inserted = await client.query(
     `INSERT INTO ci_session_deltas (tenant_id, delta_id, memory_space_id, person_id, session_id, task_id, event_digest, correction_type, correction_scope, confirmation, prior_ref, target_ref, corrected_at, retain_until)
@@ -69,7 +73,7 @@ async function processRow(client: LearningClient, ctx: ProducerContext, row: Row
      ON CONFLICT (tenant_id, event_digest) DO NOTHING`,
     [
       ctx.tenantId, deltaIdFor(ctx.tenantId, row.event_id), space, scopeId(row.person_id), scopeId(row.session_id), scopeId(row.task_id), keyDigest(row.event_id),
-      parsed.data.correction_scope, parsed.data.confirmation, prior, target, parsed.data.corrected_at, row.recorded_at, ctx.windows.events
+      parsed.data.correction_scope, parsed.data.confirmation, storedCorrectionRef(prior), target === undefined ? null : storedCorrectionRef(target), parsed.data.corrected_at, row.recorded_at, ctx.windows.events
     ]
   );
   return (inserted.rowCount ?? 0) > 0 ? { disposition: "captured", write: "delta" } : done("captured");

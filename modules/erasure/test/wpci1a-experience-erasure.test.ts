@@ -100,6 +100,27 @@ describe("sletting av en person", () => {
     expect(await refs(s.tenant)).toEqual(s.qExperiences);
   });
 
+  it("korreksjoner på personens jobber og erfaringer slettes også når en annen person skrev dem; den andres egne står", async () => {
+    const s = await scenario();
+    const byOther = (experienceRef: { kind: string; id: string }, extra: { taskId?: string; targetRef?: { kind: string; id: string } } = {}): Promise<string> =>
+      appendCorrection(db.app, { tenant: s.tenant, person: s.q, experienceRef, ...extra });
+    await byOther({ kind: "session", id: "q-paa-jobben" }, { taskId: s.pTask });
+    await byOther({ kind: "experience", id: experienceIdFor(s.tenant, "tool_executions", s.pKey) });
+    await byOther({ kind: "session", id: "q-maal" }, { targetRef: { kind: "experience", id: experienceIdFor(s.tenant, "tasks", s.pTask) } });
+    await byOther({ kind: "tool_execution", id: s.pKey });
+    await byOther({ kind: "task", id: s.pTask });
+    await byOther({ kind: "session", id: "q-egen" });
+    await project(s.tenant);
+    expect(await counts(s.tenant)).toMatchObject({ ci_session_deltas: 7 });
+    const scope: ErasureScope = { type: "person", tenant_id: s.tenant, person_id: s.p };
+    const erasure = service(s.p, [s.tenant]);
+    const preview = await erasure.previewErasure(scope);
+    expect(preview.affected).toMatchObject({ ci_session_deltas: 6 });
+    const result = await erasure.executeErasure({ scope, requestId: `req-${randomUUID()}`, identity: identity(s.tenant, s.p), expectedCounts: preview.affected });
+    expect(result.status, result.error).toBe("completed");
+    expect((await db.admin.query("SELECT person_id FROM ci_session_deltas WHERE tenant_id = $1", [s.tenant])).rows).toEqual([{ person_id: s.q }]);
+  });
+
   it("en erfaring som hører til personens jobb slettes også når en annen aktør utførte den", async () => {
     const s = await scenario();
     const key = await insertToolExecution(db.admin, { tenant: s.tenant, person: s.q, taskId: s.pTask });

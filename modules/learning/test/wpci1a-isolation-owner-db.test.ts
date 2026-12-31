@@ -7,7 +7,7 @@ import {
 } from "../src/index.ts";
 import { setMark, writeExperience, type ExperienceRow } from "../src/store.ts";
 import {
-  appendCorrection, dumpCiRows, freshTenant, insertSignal, insertSituation, insertTask, insertToolExecution, startCiDb, testPorts, type CiDb
+  appendCorrection, dumpCiRows, freshTenant, insertExpiredDelta, insertSignal, insertSituation, insertTask, insertToolExecution, startCiDb, testPorts, type CiDb
 } from "./support/ci-db.ts";
 
 /**
@@ -154,6 +154,44 @@ describe("APPC-04: RLS avviser en annen tenant, også for rå SQL fra runtime-ro
     }
   });
 
+  it("unnlatelser og korreksjoner er avgrenset til minneområdet, ikke bare erfaringene", async () => {
+    // Situasjonsunnlatelsen ligger i 'home', korreksjonen i 'personal' (hendelsens konvolutt).
+    expect(await asApp(a.tenant, "home", (c) => count(c, "ci_missed_opportunities"))).toBeGreaterThan(0);
+    expect(await asApp(a.tenant, "business", (c) => count(c, "ci_missed_opportunities"))).toBe(0);
+    expect(await asApp(a.tenant, "personal", (c) => count(c, "ci_session_deltas"))).toBeGreaterThan(0);
+    expect(await asApp(a.tenant, "business", (c) => count(c, "ci_session_deltas"))).toBe(0);
+  });
+
+  it("trekkene er lukkede i databasen: ukjente nøkler, foreldbare felt, nøstede verdier, lange tegnrekker og tall utenfor området avvises", async () => {
+    const insert = (features: unknown): Promise<unknown> =>
+      db.admin.query(
+        `INSERT INTO ci_experiences (tenant_id, experience_id, memory_space_id, source_id, source_digest, source_ref, experience_type, task_family, family_reason, learning_eligible, learning_blocks, outcome_status,
+           outcome_basis, outcome_observed_at, occurred_at, observed_at, retain_until, features)
+         VALUES ($1, $2, 'business', 'tasks', $3, 'r', 'task_outcome', 'UNKNOWN', 'no_rule', false, '{facts_missing}', 'UNKNOWN', 'no_evidence', now(), now(), now(), now() + interval '1 day', $4::jsonb)`,
+        [a.tenant, `exp_${randomUUID().replaceAll("-", "")}`, keyDigest(randomUUID()), JSON.stringify(features)]
+      );
+    for (const features of [
+      { note: "x" }, { goal: "x" }, { status: "succeeded" }, { owner_resolved: false }, { task_status: "completed" }, { attempts: 1 },
+      { tool_id: { nested: "x" } }, { tool_id: ["x"] }, { tool_id: null }, { tool_id: "to ord" }, { tool_id: "a".repeat(32) }, { notified: -1 }, { notified: 1_000_001 }, ["x"]
+    ]) await expect(insert(features), JSON.stringify(features)).rejects.toThrow(/check constraint/);
+    await expect(insert({ tool_id: "a".repeat(31), notified: false })).resolves.toBeDefined();
+  });
+
+  it("en korreksjonsreferanse er en erfarings-id eller en digest: rå kildenøkler og fritekst kan ikke lagres, heller ikke av admin", async () => {
+    const insert = (prior: string, target: string | null): Promise<unknown> =>
+      db.admin.query(
+        `INSERT INTO ci_session_deltas (tenant_id, delta_id, memory_space_id, event_digest, correction_type, correction_scope, confirmation, prior_ref, target_ref, corrected_at, retain_until)
+         VALUES ($1, $2, 'personal', $3, 'correction', 'session', 'confirmed', $4, $5, now(), now() + interval '1 day')`,
+        [a.tenant, `sd_${randomUUID().replaceAll("-", "")}`, keyDigest(randomUUID()), prior, target]
+      );
+    const good = `tool_execution:${keyDigest("nøkkel")}`;
+    for (const bad of ["tool_execution:idem-rå-nøkkel", "session:session-ci1a", "det var feil svar", "experience:exp_1", "Task:k_" + "0".repeat(32)]) {
+      await expect(insert(bad, null), bad).rejects.toThrow(/check constraint/);
+      await expect(insert(good, bad), bad).rejects.toThrow(/check constraint/);
+    }
+    await expect(insert(good, `experience:exp_${"a".repeat(32)}`)).resolves.toBeDefined();
+  });
+
   it("databasen nekter å lagre SECRET_RESTRICTED, også når admin skriver direkte", async () => {
     await expect(
       db.admin.query(
@@ -279,6 +317,60 @@ describe("«glem dette / ikke lær av det»", () => {
     expect((await db.admin.query("SELECT 1 FROM ci_session_deltas WHERE tenant_id = $1", [tenant])).rows).toHaveLength(0);
   });
 
+  it("«glem» følger begge referansene: en korreksjon med den glemte erfaringen i target_ref fjernes, og en ny fanges aldri", async () => {
+    const { tenant, person } = await freshTenant(db.admin);
+    const taskId = await insertTask(db.admin, { tenant, person, status: "running" });
+    const first = await insertToolExecution(db.admin, { tenant, person, taskId });
+    const second = await insertToolExecution(db.admin, { tenant, person, taskId });
+    await project(tenant);
+    const [kept, forgotten] = [first, second].map((key) => experienceIdFor(tenant, "tool_executions", key)) as [string, string];
+    await appendCorrection(db.app, { tenant, person, experienceRef: { kind: "experience", id: kept }, targetRef: { kind: "experience", id: forgotten } });
+    expect(await project(tenant)).toMatchObject({ deltas: 1 });
+    expect((await getExperience(db.app, tenant, forgotten))?.corrections).toHaveLength(1);
+    expect((await getExperience(db.app, tenant, kept))?.corrections).toHaveLength(1);
+
+    expect(await forgetExperience({ pool: db.app, tenantId: tenant, ports: testPorts() }, forgotten, person)).toMatchObject({ forgotten: true, corrections_removed: 1 });
+    expect((await getExperience(db.app, tenant, kept))?.corrections).toEqual([]);
+    await appendCorrection(db.app, { tenant, person, experienceRef: { kind: "experience", id: kept }, targetRef: { kind: "experience", id: forgotten } });
+    expect(await project(tenant)).toMatchObject({ deltas: 0, suppressed: 1 });
+  });
+
+  it("korreksjoner som peker på kilden (tool_execution, task) lagres som digest, aldri rå nøkkel, og følger «glem»", async () => {
+    const { tenant, person } = await freshTenant(db.admin);
+    const taskId = await insertTask(db.admin, { tenant, person });
+    const key = await insertToolExecution(db.admin, { tenant, person, taskId });
+    await project(tenant);
+    const sources = [
+      { kind: "tool_execution", id: key, experience: experienceIdFor(tenant, "tool_executions", key) },
+      { kind: "task", id: taskId, experience: experienceIdFor(tenant, "tasks", taskId) }
+    ];
+    for (const source of sources) await appendCorrection(db.app, { tenant, person, experienceRef: { kind: source.kind, id: source.id } });
+    expect(await project(tenant)).toMatchObject({ deltas: 2 });
+    const stored = (await db.admin.query("SELECT prior_ref FROM ci_session_deltas WHERE tenant_id = $1 ORDER BY prior_ref", [tenant])).rows.map((r) => (r as { prior_ref: string }).prior_ref);
+    expect(stored).toEqual([`task:${keyDigest(taskId)}`, `tool_execution:${keyDigest(key)}`]);
+    expect(await dumpCiRows(db.admin)).not.toContain(key);
+
+    for (const source of sources) {
+      expect((await getExperience(db.app, tenant, source.experience))?.corrections, source.kind).toHaveLength(1);
+      expect(await forgetExperience({ pool: db.app, tenantId: tenant, ports: testPorts() }, source.experience, person), source.kind).toMatchObject({ forgotten: true, corrections_removed: 1 });
+      // En ny korreksjon etter glemmingen: merkets digest sperrer den, uansett hvilken av referansene som peker.
+      await appendCorrection(db.app, { tenant, person, experienceRef: { kind: source.kind, id: source.id } });
+      await appendCorrection(db.app, { tenant, person, experienceRef: { kind: "session", id: "session-annen" }, targetRef: { kind: source.kind, id: source.id } });
+      expect(await project(tenant), source.kind).toMatchObject({ deltas: 0, suppressed: 2 });
+    }
+    expect((await db.admin.query("SELECT 1 FROM ci_session_deltas WHERE tenant_id = $1", [tenant])).rows).toHaveLength(0);
+  });
+
+  it("glem og opprydding tar slettevernet FØRST: feiler det, røres ingenting", async () => {
+    const s = await seed();
+    const before = await dumpCiRows(db.admin);
+    const ports = { ...testPorts(), fence: async (): Promise<void> => { throw new Error("vern"); } };
+    await expect(forgetExperience({ pool: db.app, tenantId: s.tenant, ports }, s.toolExperience, s.person)).rejects.toThrow("vern");
+    await expect(purgeExpiredExperiences({ pool: db.app, tenantId: s.tenant, windows, ports })).rejects.toThrow("vern");
+    await expect(purgeExpiredExperiences({ pool: db.app, tenantId: s.tenant, windows, ports, dryRun: true })).rejects.toThrow("vern");
+    expect(await dumpCiRows(db.admin)).toBe(before);
+  });
+
   it("et «glemt» merke kan ikke oppheves, og slettes bare av en slettetransaksjon", async () => {
     const s = await seed();
     await forgetExperience({ pool: db.app, tenantId: s.tenant, ports: testPorts() }, s.toolExperience, s.person);
@@ -339,22 +431,39 @@ describe("oppbevaringsoppryddingen", () => {
     const old = new Date(Date.now() - 40 * 86_400_000).toISOString();
     const expired = row(tenant, { observedAt: old, occurredAt: old, outcomeObservedAt: old });
     const fresh = row(tenant, {});
+    const situation = row(tenant, { sourceId: "situation_signal_log", experienceType: "situation_observed", situationDigest: keyDigest("sit"), features: { stage: "ignore", priority: "normal", notified: false } });
     const auditLog: Array<Record<string, unknown>> = [];
     await asApp(tenant, "business", async (c) => {
       await writeExperience(c, expired);
       await writeExperience(c, fresh);
+      await writeExperience(c, situation);
       await c.query("COMMIT");
     });
+    // En utløpt unnlatelse og en utløpt korreksjon (med erfaringer som ikke er utløpt): begge skal bort for seg.
+    await db.admin.query(
+      `INSERT INTO ci_missed_opportunities (tenant_id, opportunity_id, memory_space_id, experience_id, person_id, situation_digest, hindsight_boundary, decision_stage, decision_priority, decision_notified,
+         why_no_action, later_signal_digest, later_stage, later_priority, later_observed_at, severity, retain_until)
+       SELECT tenant_id, $2, memory_space_id, experience_id, person_id, situation_digest, observed_at, 'ignore', 'normal', false, 'engine_stage_ignore', $3, 'escalate', 'high', observed_at + interval '1 minute', 'high', now() - interval '1 day'
+         FROM ci_experiences WHERE tenant_id = $1 AND experience_id = $4`,
+      [tenant, `mop_${randomUUID().replaceAll("-", "")}`, keyDigest("senere"), situation.experienceId]
+    );
+    await insertExpiredDelta(db.admin, tenant);
     const mark = (source: string, digest: string, disposition: string, daysAgo: number): Promise<unknown> =>
       db.admin.query("INSERT INTO ci_capture_marks (tenant_id, source_id, source_digest, disposition, source_state, anchor_at) VALUES ($1, $2, $3, $4, 's', now() - make_interval(days => $5))", [tenant, source, keyDigest(digest), disposition, daysAgo]);
     await mark("situation_signal_log", "gammelt", "captured", 38);
     await mark("situation_signal_log", "nådetid", "excluded_restricted", 36);
     await mark("situation_signal_log", "glemt", "suppressed", 400);
     await mark("tool_executions", "nyere", "space_unknown", 100);
+    const untouched = await dumpCiRows(db.admin);
+    const dry = await purgeExpiredExperiences({ pool: db.app, tenantId: tenant, windows, ports: testPorts({ auditLog }), dryRun: true });
+    expect(dry).toEqual({ experiences: 1, missed: 1, deltas: 1, marks: 1 });
+    expect(await dumpCiRows(db.admin)).toBe(untouched);
+    expect(auditLog).toEqual([]);
     const result = await purgeExpiredExperiences({ pool: db.app, tenantId: tenant, windows, ports: testPorts({ auditLog }) });
-    expect(result).toEqual({ experiences: 1, missed: 0, deltas: 0, marks: 1 });
-    const left = (await db.admin.query("SELECT experience_id FROM ci_experiences WHERE tenant_id = $1", [tenant])).rows.map((r) => (r as { experience_id: string }).experience_id);
-    expect(left).toEqual([fresh.experienceId]);
+    expect(result).toEqual(dry);
+    const left = (await db.admin.query("SELECT experience_id FROM ci_experiences WHERE tenant_id = $1 ORDER BY 1", [tenant])).rows.map((r) => (r as { experience_id: string }).experience_id);
+    expect(left).toEqual([fresh.experienceId, situation.experienceId].sort());
+    for (const table of ["ci_missed_opportunities", "ci_session_deltas"]) expect((await db.admin.query(`SELECT 1 FROM ${table} WHERE tenant_id = $1`, [tenant])).rows, table).toHaveLength(0);
     expect((await db.admin.query("SELECT source_digest FROM ci_capture_marks WHERE tenant_id = $1 ORDER BY 1", [tenant])).rows.map((r) => (r as { source_digest: string }).source_digest).sort()).toEqual(
       [keyDigest("nådetid"), keyDigest("glemt"), keyDigest("nyere")].sort()
     );

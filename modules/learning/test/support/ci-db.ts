@@ -206,7 +206,8 @@ export async function insertSignal(admin: pg.Pool, opts: {
 }
 
 export interface CorrectionOptions {
-  tenant?: string; person?: string; space?: string | null; trust?: "trusted" | "internal" | "untrusted"; experienceRef?: { kind: string; id: string }; sessionId?: string; confirmation?: string; scope?: string;
+  tenant?: string; person?: string; space?: string | null; trust?: "trusted" | "internal" | "untrusted"; experienceRef?: { kind: string; id: string }; targetRef?: { kind: string; id: string }; taskId?: string; sessionId?: string;
+  confirmation?: string; scope?: string;
 }
 
 /** Skriver en ekte v2-hendelse gjennom utboksen (samme vei en produsent vil bruke). */
@@ -225,8 +226,10 @@ export async function appendCorrection(app: pg.Pool, opts: CorrectionOptions = {
     occurred_at: new Date().toISOString(),
     session_id: opts.sessionId ?? "session-ci1a",
     ...(opts.space === null ? {} : { memory_space_id: opts.space ?? "personal" }),
+    ...(opts.taskId === undefined ? {} : { task_id: opts.taskId }),
     payload: {
       experience_ref: opts.experienceRef ?? { kind: "session", id: "session-ci1a" },
+      ...(opts.targetRef === undefined ? {} : { target_ref: opts.targetRef }),
       correction_scope: opts.scope ?? "session",
       confirmation: opts.confirmation ?? "confirmed",
       corrected_at: new Date().toISOString()
@@ -236,6 +239,28 @@ export async function appendCorrection(app: pg.Pool, opts: CorrectionOptions = {
   });
   if (result.status !== "inserted") throw new Error(`correction: ${result.status}`);
   return eventId;
+}
+
+/** En kopi av en av tenantens erfaringer (ny id og digest) med utløpt `retain_until`: en rad som skulle vært ryddet bort. */
+export async function insertExpiredExperience(admin: pg.Pool, tenant: string): Promise<string> {
+  const columns = "tenant_id, memory_space_id, person_id, task_id, session_id, source_id, source_ref, situation_digest, trace_ref, experience_type, task_family, family_reason, risk_ceiling, data_sensitivity, learning_eligible, " +
+    "learning_blocks, missing_facts, features, outcome_status, outcome_basis, outcome_observed_at, occurred_at, observed_at";
+  const { rows } = await admin.query(
+    `INSERT INTO ci_experiences (experience_id, source_digest, retain_until, ${columns})
+     SELECT 'exp_' || md5(random()::text), 'k_' || md5(random()::text), now() - interval '1 day', ${columns} FROM ci_experiences WHERE tenant_id = $1 ORDER BY experience_id LIMIT 1
+     RETURNING experience_id`,
+    [tenant]
+  );
+  return (rows[0] as { experience_id: string }).experience_id;
+}
+
+/** En utløpt korreksjon (skrevet av admin) i `personal`. */
+export async function insertExpiredDelta(admin: pg.Pool, tenant: string): Promise<void> {
+  await admin.query(
+    `INSERT INTO ci_session_deltas (tenant_id, delta_id, memory_space_id, event_digest, correction_type, correction_scope, confirmation, prior_ref, corrected_at, retain_until)
+     VALUES ($1, 'sd_' || md5(random()::text), 'personal', 'k_' || md5(random()::text), 'correction', 'session', 'confirmed', 'session:k_' || md5('utlopt'), now() - interval '200 days', now() - interval '1 day')`,
+    [tenant]
+  );
 }
 
 /** Alle `ci_*`-rader som JSON (admin ser alt): brukes for å bevise at rå nyttelast aldri er lagret. */

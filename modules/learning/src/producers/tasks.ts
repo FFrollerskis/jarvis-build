@@ -2,7 +2,7 @@
 import { classifyTaskFamily } from "@jarvis/contracts";
 import { combinedSensitivity, exclusionOf, learningSpace } from "../classify.ts";
 import { erasedSince } from "../erasure-cutoffs.ts";
-import { buildFeatures, countFeature, identFeature, safeRef, scopeId } from "../features.ts";
+import { buildFeatures, identFeature, safeRef, scopeId } from "../features.ts";
 import { experienceIdFor, keyDigest, sqlKeyDigest } from "../ids.ts";
 import { taskOutcome } from "../outcome.ts";
 import { writeExperience } from "../store.ts";
@@ -18,7 +18,6 @@ interface Row {
   owner_person_id: string;
   status: string;
   contract: unknown;
-  attempts: number;
   cancel_requested: boolean;
   finished_at: string;
   created_ms: number;
@@ -28,7 +27,7 @@ interface Row {
 const STATE = "k.status || '@' || coalesce(extract(epoch FROM k.finished_at)::text, '0')";
 
 const CANDIDATES_SQL = `
-  SELECT k.task_id, k.owner_person_id, k.status, k.contract, k.attempts, k.cancel_requested, coalesce(k.finished_at, k.created_at)::text AS finished_at,
+  SELECT k.task_id, k.owner_person_id, k.status, k.contract, k.cancel_requested, coalesce(k.finished_at, k.created_at)::text AS finished_at,
          (extract(epoch FROM k.created_at) * 1000)::float8 AS created_ms, ${STATE} AS state
     FROM tasks k
     LEFT JOIN ci_capture_marks m ON m.tenant_id = k.tenant_id AND m.source_id = 'tasks' AND m.source_digest = ${sqlKeyDigest("k.task_id")}
@@ -84,10 +83,9 @@ async function processRow(client: LearningClient, ctx: ProducerContext, row: Row
     dataSensitivity: sensitivity ?? null,
     learningBlocks: decision.learning_blocks,
     missingFacts: decision.missing_facts,
+    // Kun trekk som er faste for en avsluttet jobb: antall forsøk og status kan endres hvis jobben kjøres på nytt, mens trekkene står fra første fangst.
     features: buildFeatures({
       profile: identFeature(facts.agent_profile),
-      attempts: countFeature(row.attempts),
-      task_status: identFeature(row.status),
       cancel_requested: row.cancel_requested === true
     }),
     outcome,

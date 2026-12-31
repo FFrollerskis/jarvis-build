@@ -29,10 +29,11 @@ CREATE TABLE ci_experiences (
   -- Kun blokkeringer som IKKE er en utelatelse: en erfaring med en `restricted_*`- eller ukjent-rom-blokk lagres aldri, så den kan heller ikke settes inn ved en feil.
   learning_blocks      text[] NOT NULL DEFAULT '{}' CHECK (learning_blocks <@ ARRAY['unknown_family', 'family_not_eligible', 'sensitivity_unknown', 'facts_missing']::text[]),
   missing_facts        text[] NOT NULL DEFAULT '{}' CHECK (missing_facts <@ ARRAY['action_class', 'tool_name', 'action', 'agent_profile', 'situation_stage', 'data_sensitivity', 'memory_space']::text[]),
+  -- Ingen trekk om tilstand som endres senere i kilden (status, avklaring, forsøk): utfallet har egne, oppdaterbare kolonner, og et foreldet trekk ville motsagt det.
   features             jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (
     jsonb_typeof(features) = 'object'
-    AND (features - ARRAY['tool_id', 'action', 'action_class', 'effect', 'status', 'actor_kind', 'owner_resolved', 'signal_source', 'event_type', 'domain', 'stage', 'priority', 'notified', 'signal_outcome',
-                          'profile', 'attempts', 'task_status', 'cancel_requested']::text[]) = '{}'::jsonb
+    AND (features - ARRAY['tool_id', 'action', 'action_class', 'effect', 'actor_kind', 'signal_source', 'event_type', 'domain', 'stage', 'priority', 'notified', 'signal_outcome',
+                          'profile', 'cancel_requested']::text[]) = '{}'::jsonb
     AND NOT jsonb_path_exists(features, 'strict $.* ? (@.type() == "object" || @.type() == "array" || @.type() == "null")')
     AND NOT jsonb_path_exists(features, 'strict $.* ? (@.type() == "string" && (!(@ like_regex "^[A-Za-z0-9_.:-]{1,100}$") || @ like_regex "[A-Za-z0-9]{32,}"))')
     AND NOT jsonb_path_exists(features, 'strict $.* ? (@.type() == "number" && (@ < 0 || @ > 1000000))')
@@ -160,8 +161,9 @@ CREATE TABLE ci_session_deltas (
   correction_type      text NOT NULL CHECK (correction_type = 'correction'),
   correction_scope     text NOT NULL CHECK (correction_scope IN ('session', 'person', 'memory_space', 'tenant')),
   confirmation         text NOT NULL CHECK (confirmation IN ('unconfirmed', 'confirmed', 'rejected')),
-  prior_ref            text NOT NULL CHECK (prior_ref ~ '^[a-z_]{1,40}:[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$'),
-  target_ref           text CHECK (target_ref IS NULL OR target_ref ~ '^[a-z_]{1,40}:[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$'),
+  -- Erfarings-id, eller slag med DIGEST av id-en: en rå kildenøkkel (idempotensnøkler settes av kallere) kan ikke lagres.
+  prior_ref            text NOT NULL CHECK (prior_ref ~ '^(experience:exp_[0-9a-f]{32}|[a-z_]{1,40}:k_[0-9a-f]{32})$'),
+  target_ref           text CHECK (target_ref IS NULL OR target_ref ~ '^(experience:exp_[0-9a-f]{32}|[a-z_]{1,40}:k_[0-9a-f]{32})$'),
   corrected_at         timestamptz NOT NULL,
   captured_at          timestamptz NOT NULL DEFAULT now(),
   retain_until         timestamptz NOT NULL,
