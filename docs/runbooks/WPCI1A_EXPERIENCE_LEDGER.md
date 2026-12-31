@@ -30,8 +30,9 @@ blokkerer læring (`learning_eligible=false`).
 
 **PARTIAL/DEFERRED (rene lesinger):** verktøygatewayen skriver ingen `tool_executions`-rad for klasse A, så familien `tool.read` og utfallet «ren lesing fullført» oppstår aldri i produksjon (regelen finnes i koden, men nås ikke):
 registeret inneholder ingen rene lesinger. En egen lesekilde er en senere pakke. `agent.readonly` oppstår i praksis bare for oppgaver sendt manuelt til `/tasks/submit` med profilen `research` eller `verifier` (de interne
-produsentene bruker `executive` eller `coding`). I praksis er derfor `situation.omission` den eneste læringsegnede familien som oppstår av seg selv: verktøy i klasse B gir `tool.write_reversible`, klasse C og D gir
-`UNKNOWN`, og interne jobber gir `agent.mutating` (ingen av disse er læringsegnet).
+produsentene bruker `executive` eller `coding`). I praksis er derfor `situation.omission` den eneste læringsegnede familien som oppstår uten manuelle oppgaver, og bare når situasjonsmotoren er slått på
+(`JARVIS_SITUATION_SIGNALS=on`, av som standard). Verktøy i klasse B gir `tool.write_reversible` og klasse C og D `UNKNOWN` (bare når kallet hører til en jobb med kjent minneområde), og interne jobber med minneområde gir
+`agent.mutating` (selvmodifiseringsjobbene har ingen og gir bare merket `space_unknown`). Ingen av disse er læringsegnet.
 
 **Utelatt helt:** helse- og gjesterom, `SECRET_RESTRICTED` og begrensede domener (lagres aldri, heller ikke med merkelapp); ukjent minneområde (kun merke `space_unknown`); rader fra før en fullført sletting.
 
