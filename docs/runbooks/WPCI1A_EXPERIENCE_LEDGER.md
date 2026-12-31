@@ -62,7 +62,8 @@ Prosjektoren og «glem dette» deler en lås per tenant, så en runde som pågå
 - En korreksjon peker på en erfaring (`experience:<id>`) eller på en kilde som digest (`tool_execution:k_…`, `task:k_…`), aldri rå kildenøkkel. «Glem» følger både `prior_ref` og `target_ref`; en korreksjon som peker på det
   glemte, fanges aldri, heller ikke når den skrives etter glemmingen.
 - Sletting av minneområde, person og tenant (`ErasureService`) fjerner erfaringene; merkene (kun digest) beholdes ved person- og områdesletting og slettes med tenanten. Personsletting tar også korreksjoner knyttet til
-  personens jobber og erfaringer, også når en annen har skrevet dem. Sletting av en samtale fjerner ikke erfaringer.
+  personens jobber og erfaringer, også når en annen har skrevet dem og uansett hvilket minneområde korreksjonen ligger i. En korreksjon uten jobbkobling som peker på noe registeret ikke har en erfaring for (aldri
+  fanget, eller utløpt og ryddet), blir stående som en innholdsløs referanse til dens egen oppbevaringstid er ute. Sletting av en samtale fjerner ikke erfaringer.
 
 ## 6. Slå på (eierbeslutning, ikke utført)
 
