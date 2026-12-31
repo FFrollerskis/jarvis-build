@@ -5,6 +5,7 @@ import type { MemorySpace } from "@jarvis/contracts";
 import type {
   ConsentDecision, ConsentDecisionState, ConsentPurpose, ListConsentDecisionsFilter, ProcessingDecisionResult, RecordConsentDecisionInput
 } from "./types.ts";
+import { resolveConsent, type ConsentResolution } from "./merge-group.ts";
 
 export class ConsentCrossScopeReferenceError extends Error {
   constructor(public readonly id: string) {
@@ -81,19 +82,19 @@ export class ConsentService {
    * tidsstempler er IKKE akseptabelt for en juridisk betydningsfull
    * beslutning. `decision_id` (en tilfeldig UUID) kunne IKKE brukt som
    * tie-breaker - den har ingen meningsfull rekkefølge.
+   *
+   * WP-JX4b: er kontakten sammenslått med andre, gjelder den strengeste
+   * beslutningen i gruppen (se `merge-group.ts`); den returnerte raden kan
+   * da tilhøre et annet medlem.
    */
   async getCurrentConsentState(
     tenantId: string, memorySpace: MemorySpace, contactId: string, purpose: ConsentPurpose
   ): Promise<ConsentDecision | null> {
-    return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      const { rows } = await client.query(
-        `SELECT * FROM consent_decisions
-         WHERE tenant_id = $1 AND contact_id = $2 AND purpose = $3
-         ORDER BY recorded_at DESC, seq DESC LIMIT 1`,
-        [tenantId, contactId, purpose]
-      );
-      return (rows[0] as ConsentDecision | undefined) ?? null;
-    });
+    return (await this.resolve(tenantId, memorySpace, contactId, purpose)).latest;
+  }
+
+  private resolve(tenantId: string, memorySpace: MemorySpace, contactId: string, purpose: ConsentPurpose): Promise<ConsentResolution> {
+    return withMemoryTransaction(this.pool, tenantId, [memorySpace], (client) => resolveConsent(client, tenantId, contactId, purpose));
   }
 
   async listConsentDecisions(
@@ -135,8 +136,8 @@ export class ConsentService {
   async evaluateProcessingDecision(
     tenantId: string, memorySpace: MemorySpace, contactId: string, purpose: ConsentPurpose
   ): Promise<ProcessingDecisionResult> {
-    const latest = await this.getCurrentConsentState(tenantId, memorySpace, contactId, purpose);
-    return deriveProcessingDecision(contactId, purpose, latest);
+    const { latest, note } = await this.resolve(tenantId, memorySpace, contactId, purpose);
+    return deriveProcessingDecision(contactId, purpose, latest, note);
   }
 
   /**
@@ -154,26 +155,21 @@ export class ConsentService {
   async evaluateProcessingDecisionInTransaction(
     client: pg.PoolClient, tenantId: string, contactId: string, purpose: ConsentPurpose
   ): Promise<ProcessingDecisionResult> {
-    const { rows } = await client.query(
-      `SELECT * FROM consent_decisions
-       WHERE tenant_id = $1 AND contact_id = $2 AND purpose = $3
-       ORDER BY recorded_at DESC, seq DESC LIMIT 1`,
-      [tenantId, contactId, purpose]
-    );
-    const latest = (rows[0] as ConsentDecision | undefined) ?? null;
-    return deriveProcessingDecision(contactId, purpose, latest);
+    const { latest, note } = await resolveConsent(client, tenantId, contactId, purpose);
+    return deriveProcessingDecision(contactId, purpose, latest, note);
   }
 }
 
 /** Ren funksjon, delt av BEGGE evaluerings-veiene over - garanterer IDENTISK fail-closed logikk uansett hvilken transaksjonskontekst kallet skjer i. */
 function deriveProcessingDecision(
-  contactId: string, purpose: ConsentPurpose, latest: ConsentDecision | null
+  contactId: string, purpose: ConsentPurpose, latest: ConsentDecision | null, note: string | null = null
 ): ProcessingDecisionResult {
+  const because = (reason: string): string => (note === null ? reason : `${reason} (${note})`);
   const evaluatedAt = new Date().toISOString();
   if (!latest) {
     return {
       outcome: "UNKNOWN_NOT_CONFIGURED", purpose, contact_id: contactId,
-      reason: "ingen registrert samtykke-/rettslig-grunnlag-beslutning finnes for denne kontakten/formålet - fravær er ALDRI implisitt tillatelse",
+      reason: because("ingen registrert samtykke-/rettslig-grunnlag-beslutning finnes for denne kontakten/formålet - fravær er ALDRI implisitt tillatelse"),
       policy_version: null, provenance: null, evaluated_at: evaluatedAt
     };
   }
@@ -181,15 +177,15 @@ function deriveProcessingDecision(
   if (latest.state === "granted" && !expired) {
     return {
       outcome: "ALLOWED", purpose, contact_id: contactId,
-      reason: `siste registrerte beslutning er 'granted' (rettslig grunnlag: ${latest.legal_basis}), ikke utløpt`,
+      reason: because(`siste registrerte beslutning er 'granted' (rettslig grunnlag: ${latest.legal_basis}), ikke utløpt`),
       policy_version: latest.policy_version, provenance: latest.decision_id, evaluated_at: evaluatedAt
     };
   }
   return {
     outcome: "DENIED", purpose, contact_id: contactId,
-    reason: expired
+    reason: because(expired
       ? `siste registrerte 'granted'-beslutning er utløpt (${latest.expires_at})`
-      : `siste registrerte beslutning er '${latest.state}'`,
+      : `siste registrerte beslutning er '${latest.state}'`),
     policy_version: latest.policy_version, provenance: latest.decision_id, evaluated_at: evaluatedAt
   };
 }
