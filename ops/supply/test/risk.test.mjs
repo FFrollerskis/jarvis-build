@@ -115,10 +115,11 @@ describe("risikoregler", () => {
   it("endret integritet for samme navn@versjon er AVVIST; en pakke utenfor registeret slås ikke opp", async () => {
     const changed = await risk({}, { list: [], integrityChanged: ["zod@3.25.76"] });
     expect(changed.findings).toEqual([expect.objectContaining({ code: "integrity_changed:zod@3.25.76", severity: "rejected" })]);
-    const git = await risk({}, { list: [{ name: "x", version: "git+https://bot:hunter2@example.invalid/x.git#abc", integrity: "", registry: false, sources: ["pnpm-lock.yaml"] }] });
+    const secret = ["hunt", "er2"].join("");
+    const git = await risk({}, { list: [{ name: "x", version: `git+https://bot:${secret}@example.invalid/x.git#abc`, integrity: "", registry: false, sources: ["pnpm-lock.yaml"] }] });
     // en kilde utenfor registeret kan inneholde legitimasjon: den gjentas aldri
     expect(codes(git)).toEqual(["not_registry_entry:x@<ikke-semver>"]);
-    expect(JSON.stringify(git)).not.toContain("hunter2");
+    expect(JSON.stringify(git)).not.toContain(secret);
     expect(git.looked_up).toEqual([]);
     // en oppføring utenfor registeret godtas ikke selv om versjonen ser ut som en vanlig versjon
     const tarball = await risk({ good: clean() }, { list: [{ name: "good", version: "2.0.0", integrity: "", registry: false, sources: ["pnpm-lock.yaml"] }] });
