@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { LOOKUP_SECTIONS, MAX_PAGE_UNITS, countsOfView, isUseExclusions, pageOfSection, viewOfPack, type CloudSafeUnit, type ContentPage, type LookupSection, type LookupUnit, type PackView, type SectionCounts, type UseExclusions } from "./lookup-content.ts";
-import { RISK_CLASSES, checkPackForUse, jurisdictionCovers, routeExperts, type CatalogEntry, type ExpertPack, type ExpertRisk, type PackScope, type RouterCaller, type SupportEvaluator } from "./expertise-adapter.ts";
+import { RISK_CLASSES, checkPackForUse, jurisdictionCovers, routeExperts, sha256Hex, type CatalogEntry, type ExpertPack, type ExpertRisk, type PackScope, type RouterCaller, type SupportEvaluator } from "./expertise-adapter.ts";
 import type { RegistryClock, ScopeResolver } from "./ports.ts";
 import { buildCatalog, loadVersion, type LoadedVersion } from "./reader.ts";
 import { compileRefusalOf } from "./verify-gate.ts";
@@ -168,6 +168,8 @@ const MAX_QUERY_DOMAINS = 5;
 const MAX_QUERY_JURISDICTIONS = 8;
 /** Ruterens grense for antall domener i ett kall. */
 const MAX_ROUTED_DOMAINS = 100;
+/** Så mange versjoners kompileringsutfall huskes; fylles det, tømmes hukommelsen. */
+const MAX_REMEMBERED_VERSIONS = 500;
 const RISK_RANK: Readonly<Record<ExpertRisk, number>> = { low: 0, medium: 1, high: 2 };
 
 /**
@@ -175,7 +177,19 @@ const RISK_RANK: Readonly<Record<ExpertRisk, number>> = { low: 0, medium: 1, hig
  * Foreldet kilde og utløpt råkildevindu er bare advarsler og holder ingenting tilbake. Kaster støtteregelen, nekter lasteren versjonen.
  */
 export function verificationAtUse(support: SupportEvaluator): NonNullable<LookupDeps["excludeAtUse"]> {
-  return (pack, now, version) => (compileRefusalOf(version, now) !== null ? { pack_blocked: true, sources: [], items: [] } : checkPackForUse(pack, { now, support }).withheld);
+  // Kompileringskontrollen avhenger bare av den lagrede teksten og avtrykket (`now` valideres kun), så et avklart utfall huskes per innhold. Kunne den ikke kjøres, huskes ingenting. Kontrollen av claims (utløp) kjøres hver gang.
+  const remembered = new Map<string, boolean>();
+  const changed = (version: UseVersion, now: Date): boolean => {
+    const key = `${version.compile_report_digest}\n${sha256Hex(version.canonical_json)}`;
+    const known = remembered.get(key);
+    if (known !== undefined) return known;
+    const refusal = compileRefusalOf(version, now);
+    if (refusal?.code === "verification_unavailable") return true;
+    if (remembered.size >= MAX_REMEMBERED_VERSIONS) remembered.clear();
+    remembered.set(key, refusal !== null);
+    return refusal !== null;
+  };
+  return (pack, now, version) => (changed(version, now) ? { pack_blocked: true, sources: [], items: [] } : checkPackForUse(pack, { now, support }).withheld);
 }
 
 const refuse = (refused: LookupRefusal): Refused => ({ ok: false, refused });
