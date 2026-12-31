@@ -6,9 +6,6 @@ import { EXPERT_HIGH_RISK_DISCLAIMER, EXPERT_REFUSAL_MESSAGES, EXPERT_UNTRUSTED_
 import { EXPERT_WITHHELD_ALL_NOTE, EXPERT_WITHHELD_PART_NOTE, chatExpertWithheldNote, expertUnitCloudSafe, screenExpertResultForCloud } from "../src/cloud-expert-screen.ts";
 import { CLOUD_SCREEN_COVERAGE, chatKnowledgeWithheldNote, chatWithheldNote, cloudScreenedExecutor, screenToolResultForCloud, servedByCloudModel } from "../src/cloud-tool-screen.ts";
 import { stripSystemNotes } from "../src/tool-turn-route.ts";
-import { parseExpertPack } from "../../../modules/expert-registry/src/expertise-adapter.ts";
-import { pageOfSection, viewOfPack } from "../../../modules/expert-registry/src/lookup-content.ts";
-import { NOW as PACK_NOW, claim, draftPack, licensedSource } from "../../../modules/expert-registry/test/support/fixtures.ts";
 
 /** WP-EX1: skyskjermen for ekspertverktøyene. Formene her speiler registerets utdata (den ekte formen kontrolleres mot Postgres i `wpex1-expert-lookup-wiring.test.ts`). */
 type Bag = Record<string, unknown>;
@@ -219,40 +216,5 @@ describe("dispatch og merknad", () => {
     for (const text of [EXPERT_WITHHELD_ALL_NOTE, EXPERT_WITHHELD_PART_NOTE, ...Object.values(EXPERT_REFUSAL_MESSAGES)]) {
       expect(classifyContentSensitivity({ texts: [text] }).sensitivity, text).not.toBe("SECRET_RESTRICTED");
     }
-  });
-});
-
-describe("et omstridt punkt gjennom den ekte skyskjermen: skymodellen får aldri påstandene uten forbeholdet", () => {
-  const disputed = (over: Bag): Bag[] => {
-    const d = draftPack();
-    (d["sources"] as Bag[]).push(licensedSource("src-lic"));
-    d["claims"] = [
-      claim("c-001", { kind: "heuristic", statement: "The fee is usually 500 per year." }),
-      claim("c-002", { kind: "heuristic", statement: "The fee is usually 700 per year.", evidence_refs: ["src-std"] }),
-      claim("c-003", { statement: "The fee is paid to the registry." })
-    ];
-    d["procedures"] = [];
-    d["decision_trees"] = [];
-    d["examples"] = [];
-    d["checklists"] = [];
-    d["known_unknowns"] = [{ unknown_id: "u-dis", kind: "disputed", description: "Public sources disagree.", jurisdictions: ["GLOBAL"], claim_refs: ["c-001", "c-002"], evidence_refs: [], taint: { evidence_class: "public_shareable", origin_ref: null }, evidence_scope: "global", ...over }];
-    d["changelog"] = [{ change_id: "ch-001", at: "2026-11-01", change_type: "created", reason_code: "initial", affected_ids: ["c-001", "c-002", "c-003"], from_version_id: null }];
-    const parsed = parseExpertPack(d);
-    if (!parsed.ok) throw new Error(JSON.stringify(parsed.violations.slice(0, 4)));
-    const built = viewOfPack(parsed.pack, { now: PACK_NOW, company_ref: null, user_ref: "user:p", protected_channel: true });
-    if (!built.ok) throw new Error(built.reason);
-    return [...pageOfSection(built.view, { section: "claims", offset: 0, limit: 20 }, PACK_NOW, expertUnitCloudSafe).units] as unknown as Bag[];
-  };
-  const toCloud = (units: Bag[]): string[] => {
-    const out = screen(read({ units, total_units: units.length })).result.output as { units?: { ref: string }[] };
-    return out.units?.map((u) => u.ref) ?? [];
-  };
-
-  it.each<[string, Bag]>([
-    ["trygt forbehold", {}],
-    ["forbeholdet viser til en lisensiert kilde", { evidence_refs: ["src-lic"], taint: { evidence_class: "licensed_restricted", origin_ref: null }, evidence_scope: "company" }],
-    ["forbeholdsteksten nevner helse", { description: "Sources disagree on whether people with a diagnosis count." }]
-  ])("%s", (name, over) => {
-    expect(toCloud(disputed(over))).toEqual(name === "trygt forbehold" ? ["c-001", "c-002", "c-003"] : ["c-003"]);
   });
 });

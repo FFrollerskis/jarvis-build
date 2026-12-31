@@ -3,11 +3,14 @@ import { PROTECTED_DATA_HIDDEN_NOTE, type IdentityContext } from "@jarvis/contra
 import { LOOKUP_SECTIONS, PgScopeResolver, RISK_CLASSES, readExpertPack, searchExpertPacks, systemClock } from "@jarvis/expert-registry";
 import { renderToolResultTextForLocal, type ToolResultMessage } from "@jarvis/provider-adapters";
 import { EXPERT_HIGH_RISK_DISCLAIMER, EXPERT_RISK_CLASSES, EXPERT_SECTIONS, EXPERT_UNTRUSTED_NOTICE, ExpertPackTransport, type ExpertCaller } from "@jarvis/tool-gateway";
+import { expertUnitCloudSafe } from "../src/cloud-expert-screen.ts";
 import { screenToolResultForCloud } from "../src/cloud-tool-screen.ts";
 import { expertLookupPort, expertLookupTools, parseExpertLookupFlag } from "../src/expert-lookup-wiring.ts";
 import { T_A, P_A, registerOk, startHarness, type Harness } from "../../../modules/expert-registry/test/support/harness.ts";
 import { asApp, insertFreshness, publishViaGate, type VersionRef } from "../../../modules/expert-registry/test/support/seed.ts";
-import { claim, companyScope, draftPack, supportedDraft, type Raw } from "../../../modules/expert-registry/test/support/fixtures.ts";
+import { NOW as PACK_NOW, claim, companyScope, draftPack, licensedSource, supportedDraft, type Raw } from "../../../modules/expert-registry/test/support/fixtures.ts";
+import { parseExpertPack } from "../../../modules/expert-registry/src/expertise-adapter.ts";
+import { pageOfSection, viewOfPack } from "../../../modules/expert-registry/src/lookup-content.ts";
 
 /**
  * WP-EX1: koblingen (flagg, port, bruksregistrering) mot ekte Postgres. Registerets regler har egne tester i `modules/expert-registry`; flyten gjennom main.ts står i `wpex1-expert-lookup-flow.test.ts`.
@@ -446,5 +449,46 @@ describe("JARVIS_EXPERT_VERIFY i api: verifikasjonen ved bruk", () => {
     expect(await readClaims(VERIFY, "vfy-removed")).toMatchObject({ ok: false, refused: "unsafe_content" });
     expect(await searchFor(VERIFY, "vfy_removed")).toEqual([]);
     expect(await readClaims(LOOKUP, "vfy-removed")).toMatchObject({ ok: true });
+  });
+});
+
+describe("et omstridt punkt gjennom den ekte skyskjermen: skymodellen får aldri påstandene uten forbeholdet", () => {
+  const disputed = (over: Raw = {}): Raw[] => {
+    const d = draftPack();
+    (d["sources"] as Raw[]).push(licensedSource("src-lic"));
+    d["claims"] = [
+      claim("c-001", { kind: "heuristic", statement: "The fee is usually 500 per year." }),
+      claim("c-002", { kind: "heuristic", statement: "The fee is usually 700 per year.", evidence_refs: ["src-std"] }),
+      claim("c-003", { statement: "The fee is paid to the registry." })
+    ];
+    d["procedures"] = [];
+    d["decision_trees"] = [];
+    d["examples"] = [];
+    d["checklists"] = [];
+    d["known_unknowns"] = [{ unknown_id: "u-dis", kind: "disputed", description: "Public sources disagree.", jurisdictions: ["GLOBAL"], claim_refs: ["c-001", "c-002"], evidence_refs: [], taint: { evidence_class: "public_shareable", origin_ref: null }, evidence_scope: "global", ...over }];
+    d["changelog"] = [{ change_id: "ch-001", at: "2026-11-01", change_type: "created", reason_code: "initial", affected_ids: ["c-001", "c-002", "c-003"], from_version_id: null }];
+    const parsed = parseExpertPack(d);
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed.violations.slice(0, 4)));
+    const built = viewOfPack(parsed.pack, { now: PACK_NOW, company_ref: null, user_ref: "user:p", protected_channel: true });
+    if (!built.ok) throw new Error(built.reason);
+    return [...pageOfSection(built.view, { section: "claims", offset: 0, limit: 20 }, PACK_NOW, expertUnitCloudSafe).units] as unknown as Raw[];
+  };
+  /** Lasterens enheter gjennom skyskjermen i samme form som verktøyet leverer dem. */
+  const toCloud = (units: Raw[]): string[] => {
+    const output = {
+      ok: true, section: "claims", offset: 0, total_units: units.length, next_offset: null, units, notice: EXPERT_UNTRUSTED_NOTICE,
+      expert: { expert_id: "pricing", version_id: `exv1_${"a".repeat(64)}`, title: "Pricing basics", domain: "pricing", jurisdictions: ["GLOBAL"], language: "en", risk_class: "low", scope: "global", protected: false }
+    };
+    const message: ToolResultMessage = { tool_call_id: "c", tool_name: "expert__read_pack", execution_id: "e", success: true, at: "2026-12-31T10:00:00.000Z", source: "expert.read_pack", output: output as never };
+    const screened = screenToolResultForCloud(message).result.output as { units?: { ref: string }[] };
+    return screened.units?.map((u) => u.ref) ?? [];
+  };
+
+  it.each<[string, Raw]>([
+    ["trygt forbehold", {}],
+    ["forbeholdet viser til en lisensiert kilde", { evidence_refs: ["src-lic"], taint: { evidence_class: "licensed_restricted", origin_ref: null }, evidence_scope: "company" }],
+    ["forbeholdsteksten nevner helse", { description: "Sources disagree on whether people with a diagnosis count." }]
+  ])("%s", (name, over) => {
+    expect(toCloud(disputed(over))).toEqual(name === "trygt forbehold" ? ["c-001", "c-002", "c-003"] : ["c-003"]);
   });
 });
