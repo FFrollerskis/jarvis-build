@@ -10,7 +10,7 @@ import { evaluateGate, makeGateContext } from "../../../packages/contracts/src/p
 import { satisfiesRange } from "../../../packages/contracts/src/program/semver.ts";
 // @ts-expect-error - .mjs uten typer
 import * as serviceEnvModule from "../../../infra/local/service-env.mjs";
-import { evaluatedServiceEnvViolations, learningFlagViolations, loadFlagSources } from "./fixtures/wpci0-flag-scan.ts";
+import { DECLARED_LEARNING_FLAGS, declaredFlagLineViolations, evaluatedServiceEnvViolations, learningFlagViolations, loadFlagSources } from "./fixtures/wpci0-flag-scan.ts";
 
 /**
  * WP-CI0 K6 (repo-vakt): fase- og portvakten mot det VIRKELIGE programmet. (1) Hver G-id og komponent i fasetabellen finnes i indeksen. (2) Hver `ci.*`-skjerv har avhengigheter som dekker fasene den bygger, med minst fasens
@@ -177,8 +177,14 @@ describe("læringsflagg står aldri på: ingen JARVIS_LEARNING_*, JARVIS_RELATIO
 });
 
 describe("programindeksen er ikke svekket av CI0 (repo-fakta)", () => {
-  it("ingen læringsflagg er innført (ingen JARVIS_LEARNING_/JARVIS_CI_-navn i compose, service-env eller .env.example i det hele tatt), og indeksen leser repoet", () => {
-    for (const path of ["infra/local/docker-compose.yml", "infra/local/service-env.mjs", ".env.example"]) expect(read(path), path).not.toMatch(/JARVIS_(?:LEARNING|RELATIONAL_LEARNING|CI)_/);
+  it("ingen andre læringsflagg enn de erklærte er innført (kun de kanoniske linjene for de erklærte står i compose, service-env og .env.example), og indeksen leser repoet", () => {
+    // WP-CI1a: `JARVIS_CI_EXPERIENCE` er erklært (AV, kun eierens beslutning slår det på); dets kanoniske linjer tas ut, og ingenting annet av læringsnavn får stå igjen.
+    const canonicalLines = (path: string): string[] => DECLARED_LEARNING_FLAGS.flatMap((d) => [...(d.lines[path] ?? [])]);
+    for (const path of ["infra/local/docker-compose.yml", "infra/local/service-env.mjs", ".env.example"]) {
+      const rest = read(path).split("\n").filter((line) => !canonicalLines(path).includes(line.trimEnd())).join("\n");
+      expect(rest, path).not.toMatch(/JARVIS_(?:LEARNING|RELATIONAL_LEARNING|CI)_/);
+    }
+    expect(declaredFlagLineViolations(loadFlagSources(ROOT))).toEqual([]);
     const facts = collectRepoFacts(ROOT, data.manifest);
     expect(facts.tables.size).toBeGreaterThan(150);
   });

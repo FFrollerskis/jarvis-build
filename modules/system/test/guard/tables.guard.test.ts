@@ -10,8 +10,8 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  * Hvert regelbrudd har et rødbevis mot SYNTETISKE migrasjoner og TS-filer i minnet, så rødbevisene avhenger verken av dagens rader, av datoen eller av hvilke tabeller som finnes i dag.
  */
 const PINNED = {
-  waivedSides: 42,
-  digest: "909f622255395a4e0423e90addac7a83af196f251b4297a24b1f06ffb7083e4e"
+  waivedSides: 41,
+  digest: "a37d0160859cf16b1b52c28330a708686b049d8e157ba051a1b4080559e2faf9"
 };
 
 const register = readConfig<TableRegister>("tables.json");

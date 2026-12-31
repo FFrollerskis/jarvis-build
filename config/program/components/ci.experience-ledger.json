@@ -2,34 +2,41 @@
   "schema_version": "1.0.0",
   "component_id": "ci.experience-ledger",
   "title": "Erfaringsregister",
-  "summary": "Planlagt passivt register for erfaring, utfallsevidens, unnlatelser og korreksjoner i samme økt (UNKNOWN er gyldig).",
-  "kind": "planned",
+  "summary": "Passivt register over hva som skjedde (referanser og lukkede trekk), utfall fra verifisert bevis, unnlatelser og korreksjoner i samme økt (UNKNOWN er gyldig). Ingen atferd; bak et flagg som er av.",
+  "kind": "module",
   "canonical_owner": {
     "plan": "HF6",
     "subsystem": "CI-1",
     "d_refs": []
   },
-  "runtime_state": "planned",
+  "runtime_state": "dormant",
   "verification": "NOT_VERIFIED",
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": null,
-    "schema_version": null,
-    "files": [],
-    "fingerprint": null,
-    "changed_at": null
+    "version": "0.1.0",
+    "schema_version": "0.1.0",
+    "files": [
+      "modules/learning/src/index.ts"
+    ],
+    "fingerprint": "sha256:eb141ffec041002e63277eb61a0dedb700539c61d96e26b2cfe17596ef5191f5",
+    "changed_at": "2026-12-30T23:36:26.278Z"
   },
-  "code_paths": [],
+  "code_paths": [
+    "modules/learning"
+  ],
   "state_store": {
-    "tables": [],
-    "planned_tables": [
+    "tables": [
+      "ci_capture_marks",
       "ci_experiences",
       "ci_missed_opportunities",
       "ci_session_deltas"
     ],
+    "planned_tables": [],
     "runtime_tables": [],
-    "migrations": [],
+    "migrations": [
+      "255_ci_experience_ledger.sql"
+    ],
     "services": [],
     "files": []
   },
@@ -62,7 +69,22 @@
   ],
   "dependencies": [
     {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "core.conversation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.erasure",
       "min": "0.1.0",
       "max": "0.x"
     },
@@ -131,8 +153,10 @@
     "data_sensitivity": "PRIVATE",
     "memory_spaces": [
       "business",
+      "home",
       "personal",
-      "project"
+      "project",
+      "shared"
     ],
     "max_action_class": "none",
     "authority_domain": "learning"
@@ -140,22 +164,25 @@
   "owner": {
     "role": "owner",
     "escalation": "eier",
-    "runbook": null
+    "runbook": "docs/runbooks/WPCI1A_EXPERIENCE_LEDGER.md"
   },
   "pending_work": [
     {
       "wp": "WP-CI1a",
-      "note": "Migrasjon, RLS, sletteflate og behandlingsinventar for de fire erfaringstabellene, bygget mot kontraktene i ci.contracts; uforanderlig og versjonert.",
+      "note": "Bygd og av (flagg): det gjenstår registrert evidens for akseptanseradene den eier (kartet holdes OPEN til evidens er registrert) og kjøretidsverifisering på NAS.",
       "reserved_migrations": []
     },
     {
       "wp": "WP-CI1b",
-      "note": "Passiv projektor over kildetabellene i kildekartet (task-family.ts) med UNKNOWN-regler og oppgavefamilie-klassifisering; ingen kobling før flagg og eierbeslutning.",
+      "note": "Verifiserte utfall fra ev.outcome-ledger (EV-11) i tillegg til kildenes egne utfall, produsenter for de øvrige hendelsene i events_in og skjermflate for eierens innsyn og glemming.",
       "reserved_migrations": []
     }
   ],
   "notes": [
     "Helse, økonomi og gjesterom er utelatt fra læring som standard.",
-    "Utfallsevidens (tidligere planlagt som ci_outcome_evidence) eies av ev.outcome-ledger (EV-11); erfaringsregisteret leser den via leseporten OutcomeLedgerReader og eier ingen egen utfallstabell."
+    "Utfallsevidens (tidligere planlagt som ci_outcome_evidence) eies av ev.outcome-ledger (EV-11); erfaringsregisteret eier ingen egen utfallstabell. Lesing via leseporten OutcomeLedgerReader er ikke koblet ennå (utfallet følger kildeledgerens eget utfall).",
+    "Koblet i api-prosessen bak JARVIS_CI_EXPERIENCE (av som standard); ikke kjøretidsverifisert på NAS.",
+    "events_in er hele det planlagte abonnementet; bare CorrectionReceived leses i dag (kildene er ellers verktøyledgeren, jobbene og signalloggen).",
+    "Fasevakten krever mc.org-authority for CI-1. Den er fortsatt planlagt, så programindeksen melder ett kjent funn i rapportmodus (dependency_on_planned) til den er bygd; baselinen kan ikke utvides."
   ]
 }

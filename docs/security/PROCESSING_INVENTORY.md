@@ -371,6 +371,16 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Eksterne mottakere:** Ingen. Kjernen har ingen utsendelse, modell eller connector; `CommitmentClosed` går til en utskiftbar publiser-port (ingen publisering som standard).
 - **Tabeller:** `commitment_command_keys`, `commitment_events`, `commitment_items`, `commitment_source_links`
 
+### Erfaringsregisteret: erfaringer, unnlatelser og korreksjoner (WP-CI1a, migrasjon 255; DORMANT bak `JARVIS_CI_EXPERIENCE`, `NOT VERIFIED`)
+
+- **Formål:** Registrere passivt hva som skjedde (oppgavefamilie og utfall med grunnlag), unnlatelser slik de var kjent på avgjørelsestidspunktet og korreksjoner i samme økt, så et senere læringssteg har et sporbart grunnlag. Ingen atferd: ingen ruting, policy, minne eller modell leser radene, og ingenting utføres.
+- **Memory space/tenant:** per tenant og memory space (`personal`/`business`/`project`/`home`/`shared`; helse og gjest utelates, `SECRET_RESTRICTED` lagres aldri), FORCE RLS med tenant-policy og en RESTRICTIVE memory-space-policy; fremmednøkler og en trigger holder unnlatelse og korreksjon i samme tenant og område. Ukjent område fanges ikke.
+- **Datakategori:** Kun referanser og lukkede felt: digest av kildens nøkkel, jobb-, spor-, sesjons- og person-id (pseudonyme referanser i klartekst), verktøy- og handlingsidentifikator, risikoklasse, effekt, status, forsøk, signalkilde og stadium. Aldri parametre, svar, prompts, titler, meldingstekst, ekstern id eller korreksjonstekst. Sensitiviteten utledes i flukt; er den ukjent, står `facts_missing`, aldri en gjetning.
+- **Retensjon:** `retain_until` per rad: verktøyutførelser 180 d, signallogg 30 d (eller kortere etter `JARVIS_SITUATION_LOG_RETENTION_DAYS`), jobber og korreksjonshendelser 180 d (MIDLERTIDIG og en eierbeslutning: kildene har ingen oppryddingsjobb). Oppryddingen går ved oppstart og hver 6. time når flagget er PÅ, også under nødbremsen; slås flagget av igjen, kjører den ikke (åpent punkt). Sletting av minneområde, person og tenant fjerner erfaringene, unnlatelsene og korreksjonene (se sletteplanen); «glemt»-merkene (kun digest) beholdes ved person- og områdesletting og slettes med tenanten. Sletting av en samtale fjerner ikke erfaringer. Eieren kan slette én erfaring og sperre kilden mot ny fangst.
+- **Eksterne mottakere:** Ingen.
+- **DPIA-trigger (§3):** ingen treffes av radene (ingen særlige kategorier, ikke innhold, ingen automatisert beslutning). Et senere steg som BRUKER radene må vurderes på nytt.
+- **Tabeller:** `ci_capture_marks`, `ci_experiences`, `ci_missed_opportunities`, `ci_session_deltas`
+
 ## 2. Eksterne behandlere av innhold
 
 ### 2a. Modellleverandører (LLM) - erstatter `TBD`-raden i `PROCESSOR_REGION_MATRIX.md`

@@ -494,7 +494,7 @@ export const CI_SOURCE_MAP: readonly CiSourceDef[] = Object.freeze([
         data_sensitivity: fact("producer_supplied", NO_SENSITIVITY_COLUMN),
         memory_space: fact("producer_supplied", "Ingen kolonne for minneområde (tabellen har bare tenant). Produsenten må levere området kallet ble utført i (hendelsens konvolutt); ellers er erfaringen ikke læringsberettiget.")
       },
-      "Driftsrader uten minneområde og sensitivitet: to av fem fakta er produsentens plikt."
+      "Driftsrader uten minneområde og sensitivitet: to av fem fakta er produsentens plikt. PARTIAL: verktøygatewayen fører bare klasse B-D (klasse A skriver ingen rad), så familien tool.read oppstår ikke fra denne kilden; en egen lesekilde er DEFERRED."
     ),
     // WP-SECFIX25 (migrasjon 319): aktør og oppgave er scope; `keyless_*` (avtrykk av parametrene og blokkmerket) leses aldri (standard avslag).
     scope_columns: ["tenant_id", "actor_person_id", "actor_session_id", "task_id"],

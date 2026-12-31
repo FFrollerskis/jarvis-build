@@ -580,6 +580,7 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   await planCommitmentsOfSpace(client, mode, result, tenantId, space);
   await planOutcomeLedgerOfSpace(client, mode, result, tenantId, space);
   await planEvalLabOfSpace(client, mode, result, tenantId, space);
+  await planExperiencesOfSpace(client, mode, result, tenantId, space);
   return result;
 }
 
@@ -589,6 +590,14 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
 /** Evalueringslaben i ÉTT rom, alle aktører. Kalleren har satt rommets RLS-kontekst. */
 async function planEvalLabOfSpace(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, space: string): Promise<void> {
   for (const table of ["eval_comparisons", "eval_labels", "eval_results", "eval_spend", "eval_runs", "eval_suite_versions", "eval_task_versions", "eval_budget_settings"]) {
+    add(result, table, await run(client, mode, table, "tenant_id = $1 AND memory_space_id = $2", [tenantId, space]));
+  }
+}
+
+// WP-CI1a (migrasjon 255): erfaringsregisteret er AVLEDET av kildene (referanser og lukkede trekk). De tre innholdstabellene har RESTRICTIVE memory-space-RLS og slettes derfor innenfor rommets kontekst; korreksjonene og
+// unnlatelsene før erfaringene (kaskaden ville ellers tatt unnlatelsene uten at de telles). Prosjektormerkene (`ci_capture_marks`) har ingen rom og slettes kun ved tenant-sletting.
+async function planExperiencesOfSpace(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, space: string): Promise<void> {
+  for (const table of ["ci_session_deltas", "ci_missed_opportunities", "ci_experiences"]) {
     add(result, table, await run(client, mode, table, "tenant_id = $1 AND memory_space_id = $2", [tenantId, space]));
   }
 }
@@ -629,6 +638,44 @@ async function planEvalLabOfPerson(client: pg.PoolClient, mode: Mode, result: Sc
   add(result, "eval_task_versions", await run(client, mode, "eval_task_versions", "tenant_id = $1 AND actor_person_id = $2", values));
   add(result, "eval_spend", await run(client, mode, "eval_spend", "tenant_id = $1 AND actor_person_id = $2", values));
   add(result, "eval_budget_settings", await run(client, mode, "eval_budget_settings", "tenant_id = $1 AND actor_person_id = $2", values));
+}
+
+/**
+ * Samme digest som `keyDigest` i `@jarvis/learning` (`k_` + 32 heksadesimale tegn av sha256), skrevet ut her så sletteplanen ikke avhenger av en læringspakke (som for de andre modulenes tabeller). Driver de to
+ * fra hverandre, finner ikke sletteplanen signalet som var beviset, og `wpci1a-experience-erasure.test.ts` blir rød. `column` er en konstant kolonnereferanse, aldri inndata.
+ */
+const signalKeyDigest = (column: string): string => `('k_' || substr(encode(sha256(convert_to(${column}, 'UTF8')), 'hex'), 1, 32))`;
+
+/** Personens egne erfaringer (`$1` = tenant, `$2` = person): de personen selv står på, og de som hører til personens jobber. */
+const OWN_EXPERIENCES = "tenant_id = $1 AND (person_id = $2 OR task_id IN (SELECT task_id FROM tasks WHERE tenant_id = $1 AND owner_person_id = $2))";
+
+/**
+ * Referansene en korreksjon kan bruke på personens erfaringer (`experience:<id>` og `<slag>:<kildedigest>`, samme former som `correctionRefsOf` i `@jarvis/learning`). Hentes i ALLE romgruppene FØR noe slettes: korreksjonen
+ * kan ligge i et annet rom enn erfaringen (et rom uten `memory_spaces`-rad er en egen RLS-gruppe), og inne i én gruppe ser RLS bare gruppens rom. Begge ref-slagene dannes for hver digest; et slag uten treff sletter ingenting.
+ */
+async function collectExperienceRefsOfPerson(client: pg.PoolClient, tenantId: string, personId: string, groups: readonly string[][]): Promise<string[]> {
+  const refs = new Set<string>();
+  for (const group of groups) {
+    await setSpaceContext(client, tenantId, group);
+    const { rows } = await client.query<{ experience_id: string; source_digest: string }>(`SELECT experience_id, source_digest FROM ci_experiences WHERE ${OWN_EXPERIENCES}`, [tenantId, personId]);
+    for (const row of rows) for (const ref of [`experience:${row.experience_id}`, `tool_execution:${row.source_digest}`, `task:${row.source_digest}`]) refs.add(ref);
+  }
+  return [...refs];
+}
+
+/**
+ * Personens erfaringer, korreksjoner og unnlatelser i den gjeldende RLS-gruppen: egne (`person_id`), de som hører til personens jobber, og korreksjoner som peker på en av personens erfaringer (`experienceRefs`, hentet på
+ * tvers av rommene). En unnlatelse der et av personens SIGNALER er det senere beviset tas med (digest av `signal_id`), derfor FØR signalloggen slettes. Unnlatelser og korreksjoner telles og slettes før erfaringene
+ * (kaskaden ville ellers tatt unnlatelsene uten at de telles).
+ */
+async function planExperiencesOfPerson(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, personId: string, experienceRefs: readonly string[]): Promise<void> {
+  const values = [tenantId, personId];
+  const later = `later_signal_digest IN (SELECT ${signalKeyDigest("s.signal_id")} FROM situation_signal_log s WHERE s.tenant_id = $1 AND s.person_id = $2)`;
+  const missed = `tenant_id = $1 AND (person_id = $2 OR ${later} OR experience_id IN (SELECT experience_id FROM ci_experiences WHERE ${OWN_EXPERIENCES}))`;
+  add(result, "ci_missed_opportunities", await run(client, mode, "ci_missed_opportunities", missed, values));
+  const deltas = "tenant_id = $1 AND (person_id = $2 OR task_id IN (SELECT task_id FROM tasks WHERE tenant_id = $1 AND owner_person_id = $2) OR prior_ref = ANY($3::text[]) OR target_ref = ANY($3::text[]))";
+  add(result, "ci_session_deltas", await run(client, mode, "ci_session_deltas", deltas, [...values, experienceRefs]));
+  add(result, "ci_experiences", await run(client, mode, "ci_experiences", OWN_EXPERIENCES, values));
 }
 
 // WP-JX3a (migrasjon 220): forpliktelsesmotoren. Tittelen er persondata; hendelser, kildelenker og idempotensnøkler har ingen fritekst. Alle fire er tenant+space-skopet med RESTRICTIVE memory-space-RLS, og DELETE er kun tillatt i en
@@ -952,7 +999,9 @@ async function redactTasksOfPerson(client: pg.PoolClient, mode: Mode, tenantId: 
 }
 
 export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: string, personId: string): Promise<ScopePlanResult> {
-  const derived = await collectPersonDerived(client, tenantId, personId, erasureRoomGroups(await tenantSpaces(client, tenantId)));
+  const groups = erasureRoomGroups(await tenantSpaces(client, tenantId));
+  const derived = await collectPersonDerived(client, tenantId, personId, groups);
+  const experienceRefs = await collectExperienceRefsOfPerson(client, tenantId, personId, groups);
   // WP-JX3a: personens egne forpliktelser (eieren = personen) UTENFOR virksomhetsrommene, innenfor den gjeldende RLS-konteksten; virksomhetens (business/project) er delte data og beholdes. Barn først (hendelser, lenker og nøkler har ingen person-kolonne som eier).
   const planOwnCommitments = async (result: ScopePlanResult): Promise<void> => {
     const values = [tenantId, personId];
@@ -1099,6 +1148,8 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     // HER (RESTRICTIVE memory-space-RLS, derfor innenfor `forEachSpaceGroup`). De har ingen FK seg imellom (barn av `situations` kaskaderer kun fra situasjonen), så rekkefølgen er fri. BEVISST IKKE med: `situation_rule_tuning` (eierens
     // regelkonfigurasjon for rommet; `updated_by_person_id` er kun «sist endret av» - sletting ville fjernet terskler som fortsatt gjelder resten av rommet, samme prinsipp som `*_retention_policies` over) og `situations` selv (ingen person-kolonne:
     // rommets avledede kø, som ryddes av G4-retensjonen og forsvinner med memory_space-/tenant-scope; samme mønster som situasjoner avledet av kamera-/helsehendelser over).
+    // WP-CI1a: erfaringsregisteret FØR signalloggen (se `planExperiencesOfPerson`).
+    await planExperiencesOfPerson(client, mode, result, tenantId, personId, experienceRefs);
     add(result, "situation_signal_log", await run(client, mode, "situation_signal_log", "tenant_id = $1 AND person_id = $2", ownedValues));
     add(result, "situation_assessments", await run(client, mode, "situation_assessments", "tenant_id = $1 AND person_id = $2", ownedValues));
     add(result, "situation_feedback", await run(client, mode, "situation_feedback", "tenant_id = $1 AND actor_person_id = $2", ownedValues));
@@ -1180,6 +1231,8 @@ export async function planTenant(client: pg.PoolClient, mode: Mode, tenantId: st
   // (tenant, kildefamilie), SAMME prinsipp som `finance_kill_switch` over)
   // - registreres derfor her.
   add(combined, "finance_spend_sync_cursors", await run(client, mode, "finance_spend_sync_cursors", "tenant_id = $1", [tenantId]));
+  // WP-CI1a: prosjektormerkene (ingen person, ingen innhold) er tenant-skopet. Også «glemt»-merker: vakten i databasen slipper dem bare gjennom en slettetransaksjon.
+  add(combined, "ci_capture_marks", await run(client, mode, "ci_capture_marks", "tenant_id = $1", [tenantId]));
   // WP-EV3: radarens rader er tenant-skopet (ikke rom-skopet); mulighetene slettes først, ellers tar FK-kaskaden dem med uten at de telles.
   add(combined, "evolution_radar_opportunities", await run(client, mode, "evolution_radar_opportunities", "tenant_id = $1", [tenantId]));
   add(combined, "evolution_radar_items", await run(client, mode, "evolution_radar_items", "tenant_id = $1", [tenantId]));

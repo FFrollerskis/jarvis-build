@@ -44,11 +44,15 @@ export function readCoverage(): CoverageFile {
 }
 
 /** Delegerte rutemoduler som velger sti på annen måte enn et prefiks (`handleXRoute(req, url.pathname, ...)`): konstanten som bærer stien. */
-const CONSTANT_ROUTES: ReadonlyArray<{ readonly file: string; readonly constant: string; readonly method: "GET" | "POST" }> = [{ file: "memory-data.ts", constant: "MEMORY_DATA_PATH", method: "POST" }];
+const CONSTANT_ROUTES: ReadonlyArray<{ readonly file: string; readonly constant: string; readonly method: "GET" | "POST" }> = [
+  { file: "memory-data.ts", constant: "MEMORY_DATA_PATH", method: "POST" },
+  { file: "experience-ledger-routes.ts", constant: "EXPERIENCE_LEDGER_PATH", method: "POST" },
+  { file: "experience-ledger-routes.ts", constant: "EXPERIENCE_LEDGER_FORGET_PATH", method: "POST" }
+];
 
 /** Delegerte håndterere `server.ts` kaller. En ny, ukjent håndterer er en ny rutemodul som MÅ få sin rutetabell inn i `routeInventory` (og rader i dekningsfilen) før den er kjent her. */
 export const KNOWN_DELEGATES: readonly string[] = [
-  "handleAiEgressRoute", "handleMemoryDataRoute", "handleOidcRoute", "handleOrgSessionRoute", "handleOwnerUiCatalogRoute", "handlePersonalRoute", "handleRecoveryRoute", "handleSituationSignalRoute", "handleToolLedgerRoute", "handleVisionRoute"
+  "handleAiEgressRoute", "handleExperienceLedgerRoute", "handleMemoryDataRoute", "handleOidcRoute", "handleOrgSessionRoute", "handleOwnerUiCatalogRoute", "handlePersonalRoute", "handleRecoveryRoute", "handleSituationSignalRoute", "handleToolLedgerRoute", "handleVisionRoute"
 ];
 
 export interface RouteInventory {

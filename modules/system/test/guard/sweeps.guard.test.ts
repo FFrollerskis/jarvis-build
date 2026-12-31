@@ -20,7 +20,7 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
 const PINNED = {
   waivedJobs: 2,
   digest: "6d499d344cd0756fabfd00e3e8933e236cebfb5e4c366fee4744fdc556bb6c8d",
-  proofDigest: "5753b68924bea3544aab650fe847aa97bb260c8c7b989a592d65b6a7279648b6"
+  proofDigest: "362548c86ae603f57cb1a9e450dfa76b895efec0e1cfbae2865f1fd9a7267e77"
 };
 
 const register = readConfig<SweepRegister>("sweeps.json");

@@ -525,6 +525,49 @@ export function loadFlagSources(root: string): SourceFile[] {
   return out;
 }
 
+// ------------------------------------------------------------------ ERKLÆRTE læringsflagg (en bygget pakke)
+
+/**
+ * Læringsflaggene en BYGGET pakke har erklært (WP-CI1a: `JARVIS_CI_EXPERIENCE`, AV som standard; eieren slår det på selv). Hver erklæring har de KANONISKE linjene per kilde, i rekkefølge; enhver annen forekomst av navnet (en ny linje,
+ * en eksplisitt nøkkel, en annen compose-fil, en annen verdi) er et funn selv om verdien skulle leses som AV. Alle andre læringsnavn er fortsatt forbudt i kildene (`discoverLearningFlags` skal gi nøyaktig de erklærte).
+ */
+export const DECLARED_LEARNING_FLAGS: readonly { flag: string; lines: Readonly<Record<string, readonly string[]>> }[] = Object.freeze([
+  {
+    flag: "JARVIS_CI_EXPERIENCE",
+    // To tjenester får flagget: `migrate` (eier-CLI-en) og `api`; rekkefølgen er filens.
+    lines: {
+      "infra/local/docker-compose.yml": ['      JARVIS_CI_EXPERIENCE: "${JARVIS_CI_EXPERIENCE:-}"', '      JARVIS_CI_EXPERIENCE: "${JARVIS_CI_EXPERIENCE:-}"'],
+      "infra/local/service-env.mjs": ['    "JARVIS_CI_EXPERIENCE",', '    "JARVIS_CI_EXPERIENCE",'],
+      ".env.example": ["# JARVIS_CI_EXPERIENCE=off"]
+    }
+  }
+]);
+
+/** De erklærte flaggnavnene kilden skal ha (tom for alle andre kilder, for eksempel de øvrige compose-filene). */
+export const declaredFlagsIn = (label: string): string[] => DECLARED_LEARNING_FLAGS.filter((d) => d.lines[label] !== undefined).map((d) => d.flag).sort();
+
+/** Linjene (råteksten, uten avsluttende mellomrom) som nevner navnet utenfor kommentarer (uavhengig av store/små bokstaver). */
+function linesNaming(source: SourceFile, flag: string): string[] {
+  const raw = normalizeNewlines(source.text).split("\n");
+  return prepared(source.kind, source.text).text.split("\n").flatMap((line, i) => (line.toUpperCase().includes(flag) ? [(raw[i] ?? "").trimEnd()] : []));
+}
+
+/** Funnene for de erklærte flaggene: navnet står nøyaktig som erklært (og ingen andre steder), og compose-filene har ingen escape-sekvenser som kunne skjule et navn. Tom liste = i orden. */
+export function declaredFlagLineViolations(sources: readonly SourceFile[]): string[] {
+  const out: string[] = [];
+  for (const source of sources) {
+    for (const declared of DECLARED_LEARNING_FLAGS) {
+      const want = declared.lines[source.label] ?? [];
+      const got = linesNaming(source, declared.flag);
+      if (JSON.stringify(got) !== JSON.stringify(want)) {
+        out.push(`${source.label}: ${declared.flag} skal ${want.length === 0 ? "ikke stå her" : `stå nøyaktig ${want.length} gang(er) på de kanoniske linjene`}, fant: ${got.join(" | ").slice(0, 200) || "ingen linje"}`);
+      }
+    }
+    if (source.kind === "compose" && /\\[xuU]/.test(source.text)) out.push(`${source.label}: escape-sekvenser (\\x, \\u, \\U) i compose kan skjule et flaggnavn`);
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ EVALUERT lag (service-env.mjs som DATA)
 
 const ON_VALUE = (value: unknown): boolean => {
