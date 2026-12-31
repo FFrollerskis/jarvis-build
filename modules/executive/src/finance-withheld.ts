@@ -77,13 +77,15 @@ export function shapeSloReportForCloud(report: SloReport): SloReport & FinanceWi
       .filter((f) => !CLOUD_DROPPED_METRICS.has(f.metric))
       .map((f) => {
         if (f.cloud_detail === undefined) return f;
-        const { cloud_detail, subject: _subject, ...rest } = f;
+        const { cloud_detail, ...rest } = f;
+        delete rest.subject;
         return { ...rest, detail: cloud_detail };
       })
   };
   const slos = report.slos.map((s) => {
     if (s.cloud_view === undefined) return s;
-    const { cloud_view, subject: _subject, ...rest } = s;
+    const { cloud_view, ...rest } = s;
+    delete rest.subject;
     return { ...rest, ...cloud_view };
   });
   const not_measured = report.not_measured.filter((line) => !line.startsWith(OUTCOME_COST_NOTE_PREFIX));

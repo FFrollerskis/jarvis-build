@@ -223,7 +223,9 @@ describe("rapporten og skyen", () => {
   });
 
   it("AV-rapporten (uten de nye feltene) formes nøyaktig som før", () => {
-    const { cloud_view: _view, subject: _subject, ...bare } = slos[0]!;
+    const bare: SloResult = { ...slos[0]! };
+    delete bare.cloud_view;
+    delete bare.subject;
     const plain = composeSloReport({ as_of: NOW, slos: [bare], drift: null, data_quality: null });
     expect(JSON.stringify(shapeSloReportForCloud(plain).slos)).toBe(JSON.stringify(plain.slos));
   });
