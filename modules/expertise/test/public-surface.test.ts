@@ -52,7 +52,7 @@ const LOCKED_SURFACE: readonly string[] = [
   "evaluateSourceRights", "evidenceClassRank", "exportDenied", "exportPack", "filterPackByRights", "findAuthorityKeys", "findExportLeaks", "findVerbatimSourceText",
   "fitsCeiling", "foldForScan", "freshnessUsePolicy", "hasControlCharacters", "hasTagCharacters", "impactScore", "ingestRadarItem", "isAuthorityKey",
   "isIndependentGrader", "isInternalClass", "isKnowledgeLayer", "isLayerItem", "isLicenseExpired", "isPackScope", "isReviewOverdue", "isValidIsoDate",
-  "isValidIsoDateTime", "isValidatedFunding", "isoToMs", "itemKeyString", "itemScopeBelowAudience", "jurisdictionCovers", "locatorIssue", "makeTaint",
+  "isValidIsoDateTime", "isValidatedFunding", "isoToMs", "itemKeyString", "itemScopeBelowAudience", "jurisdictionCovers", "locatorIssue", "lostWithCaveats", "makeTaint",
   "neutralizeText", "normalizeKey", "packScopeAllowed", "parseExpertPack", "parseSemver", "planRecall", "planScopeRightsSuite", "quarantineRawText",
   "redistributionCeiling", "refKind", "requireValidatedFunding", "resolveCacheHit", "retentionPolicyOf", "routeExperts", "runInjectionReview", "runScopeRightsSuite", "safeIssueMessage",
   "sanitizeEcho", "sanitizeUntrustedText", "scanForInjection", "scanInjectionDeep", "scanQuarantined", "scopeLeq", "scopeMeet", "sha256Hex", "shareCeilingOfRights", "sortedUnique",
@@ -87,7 +87,7 @@ describe("A-L9: den offentlige flaten er en eksplisitt, laast liste", () => {
     expect([...fromIndex].sort()).toEqual([...LOCKED_SURFACE]);
     expect([...LOCKED_SURFACE]).toEqual([...LOCKED_SURFACE].sort());
     expect(new Set(LOCKED_SURFACE).size).toBe(LOCKED_SURFACE.length);
-    expect(LOCKED_SURFACE.length).toBe(410);
+    expect(LOCKED_SURFACE.length).toBe(411);
   });
 
   it("alle verdi-eksporter finnes ved kjoring, og ingenting utenfor listen er eksportert ved kjoring", () => {
