@@ -15,11 +15,12 @@ import { EXPECTED_CORRUPTED, EXPECTED_STALE_SOURCES, NOW, seedAllSources, startS
  * og erstattede observasjoner: ingen av dem skal telle.
  */
 const EMPTY_TENANT = "ev2x-tenant-empty";
+const UNSURE_TENANT = "ev2x-tenant-unsure";
 
 let db: SloDb;
 beforeAll(async () => {
   db = await startSloDb("jarvis_ev2x_on");
-  await db.admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${EMPTY_TENANT}','Tom','person')`);
+  await db.admin.query(`INSERT INTO tenants (tenant_id, name, kind) VALUES ('${EMPTY_TENANT}','Tom','person'), ('${UNSURE_TENANT}','Uavklart','person')`);
   await seedAllSources(db.admin);
 }, 240_000);
 afterAll(async () => {
@@ -50,6 +51,20 @@ describe("WP-EV2: de nye tjenestemålene", () => {
 
   it("minne-uttrekk: 9 av 12 siste døgn er et brudd; den andre tenantens 50 feil teller ikke", async () => {
     expect(slo(await report(), "memory_extract_success")).toMatchObject({ status: "BREACH", samples: 12, value: 0.75 });
+  });
+
+  it("uavklarte kall (`unverified`, gamle reservasjoner) gjør et ellers innfridd integrasjonsmål UKJENT; ferske reservasjoner teller ikke", async () => {
+    const at = (minutes: number): string => new Date(NOW.getTime() - minutes * 60_000).toISOString();
+    let n = 0;
+    const add = (status: string, minutes: number) => db.admin.query("INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at) VALUES ($1,$2,'test_u','act',$3,$4)", [UNSURE_TENANT, `u-${(n += 1)}`, status, at(minutes)]);
+    for (let i = 0; i < 10; i++) await add("succeeded", 60 + i);
+    await add("unverified", 30);
+    for (let i = 0; i < 5; i++) await add("reserved", 1);
+    expect(slo(await report(UNSURE_TENANT), "integration_success")).toMatchObject({ status: "OK", samples: 10, value: 1 });
+    await add("reserved", 10);
+    const s = slo(await report(UNSURE_TENANT), "integration_success");
+    expect(s).toMatchObject({ status: "UNKNOWN", samples: 10 });
+    expect(s.detail).toContain("2 kall har uavklart utfall");
   });
 
   it("de seks grunnmålene er med, i samme rekkefølge, foran de tre nye", async () => {

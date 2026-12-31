@@ -71,7 +71,7 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
       `SELECT tool_id,
               count(*) FILTER (WHERE status = 'succeeded')::int AS ok,
               count(*) FILTER (WHERE status = 'failed')::int AS failed,
-              count(*) FILTER (WHERE status IN ('unverified', 'unknown_outcome', 'needs_resolution') OR (status = 'reserved' AND executed_at < $3))::int AS uncertain
+              count(*) FILTER (WHERE status = 'unverified' OR (status = 'reserved' AND executed_at < $3))::int AS uncertain
          FROM tool_executions WHERE executed_at >= $1 AND executed_at < $2 GROUP BY tool_id`,
       [from, to, new Date(to.getTime() - 5 * 60_000)]
     );
