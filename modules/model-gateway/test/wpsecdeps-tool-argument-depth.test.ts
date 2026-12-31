@@ -17,7 +17,7 @@ function nested(levels: number): Record<string, unknown> {
 
 const SCHEMA = { type: "object", properties: { payload: {} }, required: ["payload"], additionalProperties: false };
 
-async function runTurn(args: Record<string, unknown>): Promise<{ executed: ToolCallRequest[]; results: ToolResultMessage[]; echoed: ToolCallRequest[] }> {
+async function runTurn(...argsList: Record<string, unknown>[]): Promise<{ executed: ToolCallRequest[]; results: ToolResultMessage[]; echoed: ToolCallRequest[] }> {
   const executed: ToolCallRequest[] = [];
   const executor: ToolExecutor = {
     async execute(call, ctx) {
@@ -27,7 +27,7 @@ async function runTurn(args: Record<string, unknown>): Promise<{ executed: ToolC
   };
   const adapter = new ScriptedAdapter(
     () => "ferdig",
-    (req) => (req.tool_exchanges ? [] : [{ tool_call_id: "c1", tool_name: "save", arguments: args, provider: "scripted", model: "scripted-1" }])
+    (req) => (req.tool_exchanges ? [] : argsList.map((args, i) => ({ tool_call_id: `c${i + 1}`, tool_name: "save", arguments: args, provider: "scripted", model: "scripted-1" })))
   );
   const gateway = new ModelGateway({ pool: fakePool(), trace: new MemoryTraceSink(), providers: [adapter] });
   await gateway.completeWithTools({ tenant_id: "tenant-a", request: { messages: [{ role: "user", content: "test" }] } }, { tools: [{ name: "save", description: "Lagre", input_schema: SCHEMA }], executor });
@@ -57,5 +57,12 @@ describe("nestingsgrensen for verktøyargumenter", () => {
     expect(normal.executed).toHaveLength(1);
     expect(normal.results.map((r) => r.success)).toEqual([true]);
     expect(normal.echoed.map((c) => c.arguments)).toEqual([nested(64)]);
+  });
+
+  it("i en blandet runde byttes bare det for dype kallet ut; rekkefølgen og det andre kallet er uendret", async () => {
+    const mixed = await runTurn(nested(2), nested(65));
+    expect(mixed.executed.map((c) => c.tool_call_id)).toEqual(["c1"]);
+    expect(mixed.results.map((r) => [r.tool_call_id, r.success])).toEqual([["c1", true], ["c2", false]]);
+    expect(mixed.echoed.map((c) => c.arguments)).toEqual([nested(2), {}]);
   });
 });
