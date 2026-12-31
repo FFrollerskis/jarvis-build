@@ -75,7 +75,7 @@ async function recordUse(pool: pg.Pool, clock: RegistryClock, use: LookupUse): P
 }
 
 export function expertLookupPort(pool: pg.Pool, clock: RegistryClock = systemClock): ExpertLookupPort {
-  // En bruk-tids-kontroll (WP-EX4 `verificationExclusions`) kobles på her som `excludeAtUse`: lasteren spør den for hver versjon før noe bygges (`lookup.ts`, `open`).
+  // En bruk-tids-kontroll (WP-EX4: `checkPackForUse(...).withheld`) kobles på her som `excludeAtUse`: lasteren spør den for hver versjon før noe bygges (`lookup.ts`, `open`).
   const deps: LookupDeps = { pool, clock, scopes: new PgScopeResolver(pool), recordUse: (use) => recordUse(pool, clock, use) };
   return {
     search: (caller, query) => searchExpertPacks(deps, caller, query),

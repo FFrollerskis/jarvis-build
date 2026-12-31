@@ -51,7 +51,7 @@ export interface LookupDeps {
   readonly recordUse: (use: LookupUse) => Promise<boolean>;
   /**
    * LASTERENS ENE KONTROLLPUNKT (WP-EX4 kobles på her): spørres for hver versjon som skal vises, av både søk og lesing, etter hash-kjeden og FØR noe bygges. Utelatt: ingenting ekstra holdes tilbake.
-   * Kaster den eller svarer med en form vi ikke kjenner (også et løfte), nektes versjonen. `verificationExclusions` har allerede denne signaturen.
+   * Kaster den eller svarer med en form vi ikke kjenner (også et løfte), nektes versjonen. Kontrollen ved bruk i WP-EX4 (`checkPackForUse(...).withheld`) har denne formen.
    */
   readonly excludeAtUse?: (pack: ExpertPack, now: Date, version: { readonly expert_id: string; readonly version_id: string }) => UseExclusions;
 }

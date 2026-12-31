@@ -18,10 +18,11 @@
     "schema_version": "1.0.0",
     "files": [
       "modules/expert-registry/src/index.ts",
+      "modules/expert-registry/src/usage.ts",
       "modules/expert-registry/src/writer.ts"
     ],
-    "fingerprint": "sha256:c724f899b0fad3f81dbd4cb5abe0889b3673596d086bd9390a2b2848079a56c9",
-    "changed_at": "2026-12-31T07:27:12.000Z"
+    "fingerprint": "sha256:2484b89d33f5cd9a40259eca2412040e73f9660abac4001d732b11464b7af3b5",
+    "changed_at": "2026-12-31T09:21:54.969Z"
   },
   "code_paths": [
     "apps/api/src/cloud-expert-screen.ts",
