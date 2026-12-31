@@ -33,10 +33,10 @@ Ingen ved utrulling.
 
 1. Se hos leverandøren (eller i tjenesten) om den faktisk skjedde.
 2. Åpne dashbordet, avsnittet **«Uavklarte handlinger»** (lenken «Uavklart» i menyen). Hvert kort viser verktøy.handling, status, alder, eventuell referanse hos tjenesten og hvordan det kan angres.
-3. Trykk **«Jeg har sjekket: utført»** eller **«Jeg har sjekket: ikke utført»**. Knappene sender `provider_checked: true`; trykk derfor bare etter at du har sjekket. «Ikke utført» spør en gang til (verktøy.handling og alder), for valget kan ikke angres og handlingen kan da kjøres på nytt; avbryter du, sendes ingenting.
-4. Etter «ikke utført» kan handlingen kjøres igjen. Etter «utført» svarer et likt kall som allerede utført.
+3. Trykk **«Jeg har sjekket: utført»** eller **«Jeg har sjekket: ikke utført»**. Knappene sender `provider_checked: true`; trykk derfor bare etter at du har sjekket. Begge spør en gang til (verktøy.handling og alder), for valget kan ikke angres; avbryter du, sendes ingenting. Kortet sender også radens tilstandsmerkelapp (`state_tag`): har raden endret seg siden listen ble hentet, registreres ingenting av valget, du får beskjed og listen hentes på nytt.
+4. Etter «ikke utført» kan handlingen kjøres igjen. Etter «utført» regnes dette forsøket som gjennomført og prøves ikke igjen av seg selv, og et kall med samme idempotensnøkkel svarer som allerede utført. En rad uten nøkkel (`keyless:…`) sperrer derimot ikke lenger, så en ny forespørsel om det samme kan bli utført.
 
-Grenser: klasse C/D krever en enhetssignert økt (web, desktop, api eller mobil); uten den sier siden det, og ingenting er endret. En rad som står «startet, men aldri fullført» kan avgjøres først 10 minutter etter start. Køen viser bare `unverified`, `unknown_outcome`, `needs_resolution` og gamle `reserved`-rader; en trygg idempotent handling som står `failed` er ikke sperret og vises ikke. Samme ruter kan brukes direkte (`/tool-ledger/queue`, `/tool-ledger/resolve`).
+Grenser: klasse C/D krever en enhetssignert økt (web, desktop, api eller mobil); uten den sier siden det, og ingenting er endret. En rad som står «startet, men aldri fullført» kan avgjøres først 10 minutter etter start. Køen viser bare `unverified`, `unknown_outcome`, `needs_resolution` og gamle `reserved`-rader; en trygg idempotent handling som står `failed` er ikke sperret og vises ikke. Samme ruter kan brukes direkte (`/tool-ledger/queue`, `/tool-ledger/resolve`); `resolve` krever radens `state_tag` fra køen (se `WPLEDGERH1_OWNER_STATE.md`).
 
 ## 4. NOT VERIFIED
 

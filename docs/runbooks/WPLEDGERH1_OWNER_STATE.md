@@ -1,6 +1,6 @@
 # WP-LEDGERH1 - eierens avgjørelser gjelder tilstanden eieren faktisk så
 
-**Status:** WIRED (herding av eksisterende ruter; ingen flagg). Testet lokalt mot embedded Postgres og i ekte Chromium-flyt (`UI-05`, `PO-04`). **NOT VERIFIED** på NAS.
+**Status:** WIRED (herding av eksisterende ruter; ingen flagg). Testet lokalt mot embedded Postgres og i systemflytene `PO-04` (ren API-flyt mot den ekte api-prosessen) og `UI-05` (ekte Chromium). **NOT VERIFIED** på NAS.
 
 ## 1. Hva som er endret
 
@@ -36,6 +36,7 @@ Ingen flagg, ingen migrasjon, ingen ny rute og intet nytt modellverktøy. Etter 
 - Retention sammenligner verdier, ikke en versjon: endres vinduene og settes tilbake til det eieren så (ABA), godtas skrivingen (eieren så de gjeldende verdiene).
 - `VisionService.applyRetentionPolicy` har `expected_current` som valgfri parameter for tester og engangskjøringer; eierruten krever alltid forventede verdier.
 - Ledger-merkelappen er en samtidighetsvakt, ikke en tilgangsnøkkel: eierport og step-up er uendret.
+- «utført» sperrer ikke en ny forespørsel om det samme når raden mangler idempotensnøkkel (`keyless:…`): sperren uten nøkkel oppheves av begge utfall. Med nøkkel svarer samme nøkkel som allerede utført. Dialogen i dashbordet sier dette.
 - Et 409-avslag for foreldet ledger-merkelapp revideres; et avslag for foreldede retention-verdier skriver ingen revisjonsrad (ingenting ble endret).
 
 ## 5. Rollback
