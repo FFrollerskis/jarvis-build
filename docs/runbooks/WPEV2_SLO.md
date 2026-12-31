@@ -27,8 +27,9 @@ Slå av: fjern linjen (eller `off`) og start api på nytt. Ingen data å rydde.
 | `integration_success` | svakeste verktøy (per `tool_id`) med nok kall: `succeeded` av `succeeded`+`failed` | 90 % | 168 t | 5 kall |
 | `memory_extract_success` | minne-uttrekk (`cost_events` med formål EXTRACT): andel vellykkede kall | 90 % | 24 t | 10 kall |
 
-UKJENT (aldri OK) også når: en forventet rolle har under en times måling, eller uavklarte verktøykall (`unverified`, reservasjoner
-eldre enn 5 minutter) kunne snudd et ellers innfridd integrasjonsmål. Et brudd vises uansett.
+UKJENT (aldri OK) også når: en forventet rolle har under en times måling, eller uavklarte verktøykall kunne snudd et ellers innfridd
+integrasjonsmål. Uavklart er alt annet enn `succeeded` og `failed`: `unverified`, reservasjoner eldre enn 5 minutter og de statusene
+avstemmingssveipet (`JARVIS_TOOL_LEDGER_RECONCILE`) flytter dem til (`unknown_outcome`, `needs_resolution`). Et brudd vises uansett.
 
 **Virkninger av et brudd** er de samme som for de andre målene: hendelse med alvorlighet «normal» når
 `JARVIS_INCIDENT_PRODUCERS_ENABLED=true` og teller i «change freeze». Et nytt mål alene teller aldri som observerbarhet (det kan

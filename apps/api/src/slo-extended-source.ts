@@ -66,12 +66,13 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
     withMemoryTransaction(pool, tenantId, spaces, async (client) => (await client.query(sql, params)).rows as T[]);
   const empty = (from: Date, to: Date): SeriesWindow => ({ from: from.toISOString(), to: to.toISOString(), count: 0, ok: 0, p50_ms: null, p95_ms: null, ttft_p95_ms: null, cost_ore: 0 });
 
+  // Alt annet enn `succeeded`/`failed` er uavklart, også statusene avstemmingssveipet flytter rader til (migrasjon 154: `unknown_outcome`, `needs_resolution`). Bare en FERSK reservasjon (kallet pågår) holdes utenfor.
   const integrationRows = async (from: Date, to: Date): Promise<IntegrationRow[]> =>
     q<IntegrationRow & Record<string, unknown>>(
       `SELECT tool_id,
               count(*) FILTER (WHERE status = 'succeeded')::int AS ok,
               count(*) FILTER (WHERE status = 'failed')::int AS failed,
-              count(*) FILTER (WHERE status = 'unverified' OR (status = 'reserved' AND executed_at < $3))::int AS uncertain
+              count(*) FILTER (WHERE status NOT IN ('succeeded', 'failed') AND NOT (status = 'reserved' AND executed_at >= $3))::int AS uncertain
          FROM tool_executions WHERE executed_at >= $1 AND executed_at < $2 GROUP BY tool_id`,
       [from, to, new Date(to.getTime() - 5 * 60_000)]
     );
