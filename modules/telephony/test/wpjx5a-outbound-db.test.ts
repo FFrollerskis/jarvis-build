@@ -454,6 +454,24 @@ describe("brems, feil og gjenoppretting", () => {
     expect((await session(id))["state"]).toBe("ringing");
   });
 
+  it("sveipet rører ikke en sesjon som endres mellom utvalget og behandlingen", async () => {
+    const id = await queued();
+    await store.tx(A, ["business"], async (c) => store.transition(c, (await store.lockSession(c, A, id, ["business"]))!, { to: "dialing", event: "dispatch_started", reason: "owner_dispatch", context: ownerEvent(ctxA) }));
+    const racing = Object.create(store) as TelephonyStore;
+    racing.listDue = async (client, tenantId, cutoffs, limit) => {
+      const rows = await store.listDue(client, tenantId, cutoffs, limit);
+      for (const row of rows) {
+        if (row.call_id === id) await store.transition(client, row, { to: "ringing", event: "provider_accepted", reason: "provider_accepted", context: ownerEvent(ctxA) });
+      }
+      return rows;
+    };
+    nowMs = Date.now() + 10 * 60_000;
+    const result = await sweepTelephony({ store: racing, comms, provider: "fake" }, A);
+    expect(result).toMatchObject({ recovered: 0, timed_out: 0, failed: 0 });
+    expect((await session(id))["state"]).toBe("ringing");
+    await store.tx(A, ["business"], async (c) => store.transition(c, (await store.lockSession(c, A, id, ["business"]))!, { to: "completed", event: "ended", reason: "provider_completed", context: ownerEvent(ctxA), patch: { end_reason: "completed_normal" } }));
+  });
+
   it("sveipet avgjør et avbrutt krav fra journalen, ringer aldri, og avslutter utløpt kø og gamle samtaler", async () => {
     const claim = async (status: "none" | "requested" | "sent" | "failed"): Promise<{ id: string; recipient: string }> => {
       const recipient = nextRecipient();

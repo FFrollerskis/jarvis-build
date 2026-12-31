@@ -197,7 +197,11 @@ describe("overføring, tilbakeringing og nød", () => {
     const sent = await send(speech(smallA, call, "Jeg vil snakke med noen"));
     expect(says(sent)).not.toContain("->");
     expect((await session(call))["state"]).toBe("callback_pending");
-    await send(status(smallA, call, "completed"));
+    const before = await events(call);
+    const ended = await send(status(smallA, call, "completed"));
+    expect(ended.status).toBe(200);
+    expect(ended.body.instructions).toEqual([]);
+    expect(await events(call)).toEqual(before);
     expect((await session(call))["state"]).toBe("callback_pending");
   });
 
@@ -290,6 +294,23 @@ describe("innkommende uten livstegn", () => {
     expect(row["state"]).toBe("callback_pending");
     expect((row["expires_at"] as Date).getTime()).toBeGreaterThan(Date.now() + 13 * 86_400_000);
     expect((await events(call)).map((e) => [e["event_type"], e["actor_kind"], e["channel"]]).at(-1)).toEqual(["timed_out", "system", "sweep"]);
+  });
+
+  it("en ventende tilbakeringing som ingen utfører utløper: nummeret slettes og oppbevaringsfristen settes", async () => {
+    const event = incoming(smallA);
+    const call = event["provider_call_id"] as string;
+    await send(event);
+    await send(speech(smallA, call, "Jeg vil snakke med noen"));
+    expect((await session(call))["state"]).toBe("callback_pending");
+    const soon = new TelephonyStore(db.appPool, { retentionDays: 30, clock: () => new Date(Date.now() + 13 * 86_400_000) });
+    await sweepTelephony({ store: soon, comms: null, provider: "fake" }, A);
+    expect((await session(call))["state"]).toBe("callback_pending");
+    const later = new TelephonyStore(db.appPool, { retentionDays: 30, clock: () => new Date(Date.now() + 15 * 86_400_000) });
+    await sweepTelephony({ store: later, comms: null, provider: "fake" }, A);
+    const row = await session(call);
+    expect(row).toMatchObject({ state: "expired", end_reason: "callback_expired", remote_e164: null });
+    expect(row["retention_until"]).not.toBeNull();
+    expect((await events(call)).map((e) => e["event_type"]).at(-1)).toBe("callback_expired");
   });
 });
 

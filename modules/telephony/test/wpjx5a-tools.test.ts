@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decideIdempotency, type ToolTransport } from "@jarvis/tool-gateway";
+import { FORBIDDEN_MODEL_TOOL_IDS, OWNER_ONLY_NAMESPACES, decideIdempotency, type ToolTransport } from "@jarvis/tool-gateway";
 import { telephonyToolDefinitions } from "../src/tools.ts";
 
 /**
@@ -25,6 +25,11 @@ describe("telefoniverktøyene", () => {
     expect(byAction.get("revoke_number")?.idempotent_external).toBe(true);
     expect(decideIdempotency(byAction.get("revoke_number")!).mode).toBe("optional");
     expect(decideIdempotency(byAction.get("enqueue_call")!).mode).toBe("required");
+  });
+
+  it("navnerommet er eier-eksklusivt og aldri en modellflate", () => {
+    expect(OWNER_ONLY_NAMESPACES.has("telephony")).toBe(true);
+    expect(FORBIDDEN_MODEL_TOOL_IDS).toContain("telephony");
   });
 
   it("cancel_call: step-up også i gatewayen (en avbrutt tilbakeringing mister innringerens nummer)", () => {
