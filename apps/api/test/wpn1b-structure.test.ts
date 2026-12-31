@@ -212,6 +212,8 @@ describe("F: K2-klassifiseringen dekker hele modellflaten (ukjent = finans: et n
     business: "handled_k2", conversation_graph: "handled_k2", executive: "handled_k2", run_rate: "handled_k2",
     tasks: "handled_n1",
     contract: "own_domain", operations: "own_domain", product: "own_domain", support: "own_domain",
+    // WP-EX1: ekspertpakker fra Jarvis' egne tabeller (importert innhold): leser ikke `finance_*`, ingen beløpsfelt.
+    expert: "own_domain",
     growth: "deferred", // annonseutgift/budsjett/CAC/ROAS i øre i Growth-kjernens egne tabeller (ikke `finance_*`): eierbeslutning (Q), se runbooken
     knowledge: "deferred", memory: "deferred", // JARVIS-116 (d) / Q-52 / D-386: lagret tekst kan bære finansavledet innhold - utenfor denne WP-en
     brave_search: "external", calendar: "external", discord: "external", drive: "external", dropbox: "external", email: "external", exa: "external", github: "external", google_maps: "external",
@@ -225,7 +227,7 @@ describe("F: K2-klassifiseringen dekker hele modellflaten (ukjent = finans: et n
   const actionsOf = (toolId: string): string[] => [...new Set(grants.filter((g) => g.tool_id === toolId).map((g) => g.action))].sort();
 
   it("hvert verktøynavnerom på en modellflate er klassifisert, og ingen oppføring er foreldet", () => {
-    expect(namespaces.length).toBe(54);
+    expect(namespaces.length).toBe(55);
     expect(Object.keys(NAMESPACE_CLASS).sort()).toEqual(namespaces);
   });
 
