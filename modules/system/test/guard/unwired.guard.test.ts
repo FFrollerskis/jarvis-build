@@ -20,10 +20,10 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  * Ny verdi: testfeilen viser den beregnede.
  */
 const PINNED = {
-  waivedFiles: 115,
-  waivedFilesDigest: "c4edbbc575a781132d922b09f4d838770aa5df167079e5bf5947bec5dd2b4835",
-  components: 15,
-  componentsDigest: "20c6f6d5dea7cb9961cdc7f63b135ad5108569634f1a57b5dcb83e344da538a8"
+  waivedFiles: 114,
+  waivedFilesDigest: "e3cd40fc2736c5903329d4b5d07e30cccd9f3331930b4c9e08f6bacda2575dbe",
+  components: 14,
+  componentsDigest: "4b701c3403951cd7598d8b75f0274ff4c22bf9c7240b9ad789b2e1b866cfbb6b"
 };
 
 const register = readConfig<UnwiredRegister>("unwired-waivers.json");

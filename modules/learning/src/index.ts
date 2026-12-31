@@ -1,0 +1,26 @@
+// .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
+export * from "./types.ts";
+export { combinedSensitivity, exclusionOf, isLearningSpace, learningSpace, type SpaceChoice } from "./classify.ts";
+export { keyDigest, experienceIdFor, sqlKeyDigest } from "./ids.ts";
+export { taskOutcome, toolOutcome, SITUATION_OUTCOME } from "./outcome.ts";
+export { identFeature } from "./features.ts";
+export { erasedSince, readErasureCutoffs, type ErasureCutoffs } from "./erasure-cutoffs.ts";
+export { retentionWindows, purgeExpiredExperiences, OWNER_DECISION_WINDOW_DAYS, MARK_GRACE_DAYS, type PurgeDeps, type PurgeResult } from "./retention.ts";
+export { runExperienceProjection, DEFAULT_BATCH, type ProjectorDeps } from "./projector.ts";
+export { HINDSIGHT_WINDOW_DAYS } from "./missed.ts";
+export {
+  experienceStats,
+  forgetExperience,
+  getExperience,
+  isExperienceId,
+  listExperiences,
+  parseListFilter,
+  LIST_LIMIT_DEFAULT,
+  LIST_LIMIT_MAX,
+  type ExperienceDetail,
+  type ExperienceRecord,
+  type ExperienceStats,
+  type ForgetDeps,
+  type ForgetResult,
+  type ListFilter
+} from "./owner-view.ts";

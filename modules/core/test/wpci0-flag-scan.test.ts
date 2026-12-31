@@ -6,6 +6,9 @@ import { describe, expect, it } from "vitest";
 import * as serviceEnvModule from "../../../infra/local/service-env.mjs";
 import {
   COMPOSE_FILE_RE,
+  DECLARED_LEARNING_FLAGS,
+  declaredFlagLineViolations,
+  declaredFlagsIn,
   LEARNING_FLAG_NAME,
   LEARNING_FLAG_NAME_ANY_CASE,
   LEARNING_FLAG_PREFIXES,
@@ -507,7 +510,37 @@ describe("de virkelige filene: ingen læringsflagg, ikke-tomme gulv, og den FINE
   it("ingen læringsflagg står PÅ, står i en ulesbar form eller bygges dynamisk i noen av kildene, også når filene har Windows-linjeskift", () => {
     expect(learningFlagViolations(sources)).toEqual([]);
     expect(learningFlagViolations(sources.map(toCrlf))).toEqual([]);
-    for (const s of sources) expect(discoverLearningFlags(s), s.label).toEqual([]);
+    // Kun de ERKLÆRTE flaggene (WP-CI1a) står i kildene, hver nøyaktig på sin kanoniske linje; ingen andre læringsnavn.
+    for (const s of sources) expect(discoverLearningFlags(s), s.label).toEqual(declaredFlagsIn(s.label));
+    expect(declaredFlagLineViolations(sources)).toEqual([]);
+    expect(declaredFlagLineViolations(sources.map(toCrlf))).toEqual([]);
+  });
+
+  it("et erklært flagg kan ikke få en annen form: annen standardverdi, ekstra linje, eksplisitt nøkkel, escape-sekvens eller tilordning i .env.example felles", () => {
+    const flag = "JARVIS_CI_EXPERIENCE";
+    const canonical = DECLARED_LEARNING_FLAGS.find((d) => d.flag === flag)!.lines;
+    expect(sources.filter((s) => declaredFlagsIn(s.label).includes(flag)).map((s) => s.label).sort()).toEqual([".env.example", "infra/local/docker-compose.yml", "infra/local/service-env.mjs"]);
+    /** Bytter forekomst nummer `nth` (0 = første) av den kanoniske linjen. */
+    const swap = (s: SourceFile, from: string, to: string, nth = 0): SourceFile => {
+      const parts = s.text.split(from);
+      expect(parts.length, "den kanoniske linjen finnes så mange ganger").toBeGreaterThan(nth + 1);
+      return withText(s, parts.slice(0, nth + 1).join(from) + to + parts.slice(nth + 1).join(from));
+    };
+    const composeLine = canonical["infra/local/docker-compose.yml"]![0]!;
+    expect(canonical["infra/local/docker-compose.yml"]).toHaveLength(2);
+    const cases: Array<[string, SourceFile]> = [
+      ["compose: migrate-linjen standard true", swap(composeMain, composeLine, `      ${flag}: "${ref(flag, ":-true")}"`)],
+      ["compose: api-linjen standard true", swap(composeMain, composeLine, `      ${flag}: "${ref(flag, ":-true")}"`, 1)],
+      ["compose: standard off (ikke den kanoniske linjen)", swap(composeMain, composeLine, `      ${flag}: "${ref(flag, ":-off")}"`, 1)],
+      ["compose: en linje fjernet", swap(composeMain, `${composeLine}\n`, "")],
+      ["compose: eksplisitt nøkkel", inject(composeMain, [`? ${flag}`, ': "true"'])],
+      ["compose: ekstra linje i en annen tjeneste", inject(composeMain, [`${flag}: "off"`])],
+      ["compose: escape skjuler navnet", inject(composeMain, ['"JARVIS_CI_EXP\\x45RIENCE": "true"'])],
+      ["service-env: ekstra oppføring", svcInject(svc, `${flag}: "off"`)],
+      [".env.example: tilordnet true", swap(env, canonical[".env.example"]![0]!, `${flag}=true`)],
+      [".env.example: ny utkommentert linje", appendEnv(env, `# ${flag}=true`)]
+    ];
+    for (const [label, mutated] of cases) expect(declaredFlagLineViolations([mutated]).length, label).toBeGreaterThan(0);
   });
 
   it("ikke-tomme gulv: parserne leser de virkelige filene (hundrevis av JARVIS_-oppgaver i compose og .env.example, de faste tjenestekoblingene i service-env), og kjente verdier leses riktig", () => {

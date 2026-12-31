@@ -10,7 +10,7 @@ import { ALL_CONTROL_CENTER_IDS } from "../../../executive/src/control-center/ty
  */
 
 export type ProbeId =
-  | "memory_item" | "incident" | "goal" | "decision" | "scenario" | "risk" | "payment_intent" | "confirmation" | "list" | "list_item" | "event" | "camera" | "task" | "subscription" | "situation" | "conversation";
+  | "memory_item" | "incident" | "goal" | "decision" | "scenario" | "risk" | "payment_intent" | "confirmation" | "list" | "list_item" | "event" | "camera" | "task" | "subscription" | "situation" | "conversation" | "experience";
 
 /** Det en sonde vet om et offer (en annen tenant): id-ene det har opprettet. En manglende type gir en plassholder som bare kan gi «finnes ikke». */
 export interface Victim {
@@ -57,6 +57,8 @@ const slackMessage = () => ({
 
 /** En gyldig, men fremmed, offentlig nøkkel (lages per kjøring): sonden skal stoppe på billetten eller beviset, ikke på formen. */
 const PROBE_PUBLIC_KEY = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+/** Offerets erfarings-id (WP-CI1a) når det har en; ellers en gyldig formet id som ikke finnes (en plassholder ville blitt avslått på formen). */
+const experienceOf = (v: Victim): string => (v.id("experience").startsWith("exp_") ? v.id("experience") : `exp_${"0".repeat(32)}`);
 /** Påstått identitet (offerets) med et bevis som ikke kan holde. */
 const forgedEvidence = (v: Victim) => ({ person_id: v.personId, tenant_id: v.tenantId, device_id: v.deviceId, memory_space: "personal", device_proof: { challenge: "sys-ingen", signature: "sys-ingen" } });
 
@@ -80,6 +82,11 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/comms/action": grant(
     ...["list_inbound", "list_outbound", "list_opt_outs", "list_accounts", "contacts_list", "meeting_list"].map((action) => read({ action, parameters: {} })),
     b(() => ({ action: "send", parameters: slackMessage(), idempotency_key: "sys-xx03-kryss" }), { write: true })
+  ),
+  // WP-JX5a: eierens telefoniflate (eier-kun): lesing avgrenses til egen tenant; et skriveforsøk mot et fremmed anrop (gyldig form, ukjent id) må nektes.
+  "/telephony/action": grant(
+    ...["list_numbers", "list_calls"].map((action) => read({ action, parameters: {} })),
+    b(() => ({ action: "cancel_call", parameters: { call_id: `tcl_${"a".repeat(26)}` } }), { write: true })
   ),
   "/confirmations": grant(
     read({ action: "list" }),
@@ -177,6 +184,9 @@ export const PROBES: Readonly<Record<string, Probe>> = {
     read({ action: "preview", name: "Kryssprobe", slug: "kryssprobe" }),
     b(() => ({ action: "provision", name: "Kryssprobe", slug: "kryssprobe", confirm: true, confirm_tenant_id: "tenant-kryssprobe" }), { write: true, global: true })
   ),
+  // WP-CI1a: erfaringsregisteret (flagget er PÅ kun i testprofilen full). Kun den suverene eieren slipper inn, og ledgeren er eierens: sondene bruker offerets erfarings-id når det har en.
+  "/owner/experience-ledger": grant(read({ action: "list" }), read({ action: "stats" }), b((v) => ({ action: "get", experience_id: experienceOf(v) }))),
+  "/owner/experience-ledger/forget": grant(b((v) => ({ experience_id: experienceOf(v), confirm: true }), { write: true, global: true })),
   "/owner/identity-links": grant(b((v) => ({ action: "list", target_person: v.personId })), b((v) => ({ action: "preview", target_person: v.personId, subject: "sys-kryss-subject" }))),
   "/owner/memory-data": grant(read({ action: "export", scope: "tenant" }), read({ action: "erasure_plan", scope: "tenant" }), read({ action: "export", scope: "person" })),
   "/owner/surfaces": grant(read()),
@@ -276,6 +286,7 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/webhooks/neonomics": open(b(() => ({}), { write: true })),
   "/webhooks/product-usage": open(b(() => ({}), { write: true })),
   "/webhooks/stripe": open(b(() => ({}), { write: true })),
+  "/webhooks/telephony/events": open(b(() => ({}), { write: true })),
   "/webhooks/vipps": open(b(() => ({}), { write: true })),
   "/webhooks/wallester": open(b(() => ({}), { write: true }))
 };
@@ -299,6 +310,7 @@ export const NOT_TENANT_PROBED: Readonly<Record<string, string>> = {
   "/webhooks/neonomics": "leverandørsignert inngang: tenant kommer fra konfigurasjonen, ikke fra kalleren",
   "/webhooks/product-usage": "leverandørsignert inngang: tenant kommer fra konfigurasjonen, ikke fra kalleren",
   "/webhooks/stripe": "leverandørsignert inngang: tenant kommer fra konfigurasjonen, ikke fra kalleren",
+  "/webhooks/telephony/events": "leverandørsignert inngang: tenant kommer fra det ringte nummeret, ikke fra kalleren",
   "/webhooks/vipps": "leverandørsignert inngang: tenant kommer fra konfigurasjonen, ikke fra kalleren",
   "/webhooks/wallester": "leverandørsignert inngang: tenant kommer fra konfigurasjonen, ikke fra kalleren"
 };

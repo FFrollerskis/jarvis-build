@@ -45,6 +45,9 @@ export const ORG_DIRECT_WRITERS: readonly OrgWriterEntry[] = [
   webhook("/webhooks/wallester", "ingestWallesterWebhookEvent(", "modules/finance/src/card-service.ts", "assertOrgDirectWrite(tenantId, \"wallester_webhook\")"),
   webhook("/webhooks/product-usage", "productUsage.service.ingestWebhook(", "modules/business/src/product-usage-service.ts", "assertOrgDirectWrite(tenantId, \"product_usage_webhook\")"),
   comms("slack"), comms("meta"), comms("twilio"), comms("telnyx"),
+  // WP-JX5a: leverandørsignert telefonihendelse; porten sitter i tjenesten etter at det ringte nummeret har avgjort tenant.
+  webhook("/webhooks/telephony/events", "telephony.webhook.handle(", "modules/telephony/src/inbound.ts", "assertOrgDirectWrite(tenant, \"telephony_webhook\")"),
+  viaGateway("/telephony/action", "executeTelephonyOwnerAction(", "modules/telephony/src/owner-actions.ts"),
   post("/chat", "port", { inRoute: "conversation", file: "modules/core/src/services/message-store.ts", needle: "assertOrgDirectWrite(identity.tenant_id, \"chat_message\")" }),
   post("/tasks/submit", "port", { inRoute: "orgWriteGate(", file: SERVER, needle: "orgWriteGate(authed.identity.tenant_id)" }),
   post("/incidents/repair", "port", { inRoute: "orgWriteGate(", file: SERVER, needle: "orgWriteGate(authed.identity.tenant_id)" }),
@@ -72,13 +75,16 @@ export const ORG_DIRECT_WRITERS: readonly OrgWriterEntry[] = [
     "/personal/actions/preview", "/personal/actions/read", "/personal/actions/list", "/personal/finance/read",
     "/personal/family/topology", "/personal/family/circle", "/personal/family/invitations", "/personal/family/shares", "/personal/family/shared/read", "/personal/family/delegations",
     "/personal/family/lists", "/personal/family/list/items", "/personal/family/events",
-    "/personal/dav/collections", "/personal/dav/list", "/personal/dav/get"
+    "/personal/dav/collections", "/personal/dav/list", "/personal/dav/get",
+    "/owner/experience-ledger"
   ]),
   ...group("identity", [
     "/session/authorize", "/voice/session/authorize", "/session/switch-org", "/recovery/request", "/recovery/confirm", "/recovery/cancel", "/recovery/contact/cancel",
     "/devices/challenge", "/devices/register", "/owner/identity-links"
   ]),
   ...group("owner_platform", ["/infra/pause", "/infra/resume", "/infra/degrade", "/owner/business-tenants", "/owner/memory-data"]),
+  // WP-CI1a: eierens glemming av én erfaring. Kun sletting og sperremerke i eierens tenant (en datarettighet), så den MÅ virke også for suspenderte org-er. Beviset feller en utvidelse av skrivingen.
+  post("/owner/experience-ledger/forget", "owner_platform", { file: "apps/api/src/experience-ledger-routes.ts", needle: "deps.forget(identity.tenant_id, experienceId, identity.person_id)" }),
   // WP-MC6b: AI-grensen. Ruten kan bare stramme inn (legge til `deny` i orgens modellpolicy; `status` er lesing), så den er eierens nødhandling og MÅ virke også for suspenderte org-er. Beviset feller en utvidelse av skrivingen.
   post("/owner/ai-egress", "owner_platform", { file: "apps/api/src/ai-egress-route.ts", needle: "tenant_id: identity.tenant_id, provider_id: provider, decision: \"deny\"" }),
   ...group("dev", ["/worker/tick", "/tools/critical-demo"]),

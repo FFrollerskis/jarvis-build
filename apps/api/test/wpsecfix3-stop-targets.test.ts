@@ -288,7 +288,7 @@ describe("drift-vakt: hver hemmelighetslesing i kildekoden står i katalogen ove
 
   it("hver lesing via en navngitt konstant bruker en konstant katalogen dekker", () => {
     const constantRead = /(?:readSecretProvider|toolSecretProvider|secrets|secretProvider|readSecret|secretReader|this\.secrets)\??\.get\(\s*([A-Z][A-Z0-9_]+)(?:\.[A-Za-z]+)?\s*[,)]/g;
-    const covered = new Set(["COMMS_PEPPER_REF", "GITHUB_APP_PRIVATE_KEY_REF", "WEBHOOK_SECRET_REFS", "PERSONAL_SECRET_REFS", "BUSINESS_INTERNAL_CREDENTIAL_REF"]);
+    const covered = new Set(["COMMS_PEPPER_REF", "GITHUB_APP_PRIVATE_KEY_REF", "WEBHOOK_SECRET_REFS", "PERSONAL_SECRET_REFS", "BUSINESS_INTERNAL_CREDENTIAL_REF", "TELEPHONY_WEBHOOK_SECRET_REF"]);
     const found = new Set<string>();
     for (const file of productionSources) for (const m of readFileSync(file, "utf8").matchAll(constantRead)) found.add(m[1] as string);
     expect([...found].filter((c) => !covered.has(c)), "ny konstant-basert hemmelighetslesing: legg refene til directReaderRefs og navngi konstanten her").toEqual([]);

@@ -56,7 +56,10 @@
     { "job": "worker-executive-drain", "test": "apps/api/test/secfix4-worker-brake-db.test.ts", "calls": ["executiveDrainTick"] },
     { "job": "knowledge-sync-runner", "test": "apps/api/test/secfix4-running-task-db.test.ts", "calls": ["KnowledgeSyncRunner", "tick"] },
     { "job": "worker-watchdog-tick", "test": "modules/watchdog/test/e1-tick-observer.test.ts", "calls": ["Watchdog", "tick"] },
-    { "job": "worker-watchdog-heartbeat", "test": "apps/api/test/wpops2a-fix1-heartbeat-wiring.test.ts", "calls": ["startWatchdogHeartbeat"] }
+    { "job": "worker-watchdog-heartbeat", "test": "apps/api/test/wpops2a-fix1-heartbeat-wiring.test.ts", "calls": ["startWatchdogHeartbeat"] },
+    { "job": "experience-ledger-projector", "test": "modules/learning/test/wpci1a-projector-db.test.ts", "calls": ["runExperienceProjection"] },
+    { "job": "experience-ledger-retention", "test": "modules/learning/test/wpci1a-isolation-owner-db.test.ts", "calls": ["purgeExpiredExperiences"] },
+    { "job": "telephony-sweep", "test": "modules/telephony/test/wpjx5a-outbound-db.test.ts", "calls": ["sweepTelephony"] }
   ],
   "other_jobs": [
     { "job": "job-runner-sweep", "file": "ops/job-runner/server.mjs", "test": "ops/job-runner/test/lifecycle.test.mjs", "calls": ["sweep"] }

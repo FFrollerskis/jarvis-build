@@ -11,7 +11,8 @@
       "modules/context/src",
       "apps/api/src",
       "modules/erasure/src",
-      "modules/commitments/src"
+      "modules/commitments/src",
+      "modules/telephony/src"
     ],
     "files": [
       "modules/core/src/services/context-builder.ts",
@@ -556,6 +557,96 @@
       "scope": ["tenant", "space"],
       "status": "WIRED",
       "tests": ["modules/commitments/test/wpjx3a-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "telephony:TelephonyStore.findActiveNumberByE164",
+      "kind": "service",
+      "file": "modules/telephony/src/store.ts",
+      "symbols": ["TelephonyStore.findActiveNumberByE164"],
+      "guard_entries": ["telephony:TelephonyStore.findActiveNumberByE164"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/telephony/test/wpjx5a-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "telephony:TelephonyStore.readNumber",
+      "kind": "service",
+      "file": "modules/telephony/src/store.ts",
+      "symbols": ["TelephonyStore.readNumber"],
+      "guard_entries": ["telephony:TelephonyStore.readNumber"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/telephony/test/wpjx5a-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "telephony:TelephonyStore.listNumbers",
+      "kind": "service",
+      "file": "modules/telephony/src/store.ts",
+      "symbols": ["TelephonyStore.listNumbers"],
+      "guard_entries": ["telephony:TelephonyStore.listNumbers"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/telephony/test/wpjx5a-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "telephony:TelephonyStore.readSession",
+      "kind": "service",
+      "file": "modules/telephony/src/store.ts",
+      "symbols": ["TelephonyStore.readSession"],
+      "guard_entries": ["telephony:TelephonyStore.readSession"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/telephony/test/wpjx5a-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "telephony:TelephonyStore.lockSession",
+      "kind": "service",
+      "file": "modules/telephony/src/store.ts",
+      "symbols": ["TelephonyStore.lockSession"],
+      "guard_entries": ["telephony:TelephonyStore.lockSession"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/telephony/test/wpjx5a-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "telephony:TelephonyStore.findByProviderCall",
+      "kind": "service",
+      "file": "modules/telephony/src/store.ts",
+      "symbols": ["TelephonyStore.findByProviderCall"],
+      "guard_entries": ["telephony:TelephonyStore.findByProviderCall"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/telephony/test/wpjx5a-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "telephony:TelephonyStore.findByIdempotencyKey",
+      "kind": "service",
+      "file": "modules/telephony/src/store.ts",
+      "symbols": ["TelephonyStore.findByIdempotencyKey"],
+      "guard_entries": ["telephony:TelephonyStore.findByIdempotencyKey"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/telephony/test/wpjx5a-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "telephony:TelephonyStore.listSessions",
+      "kind": "service",
+      "file": "modules/telephony/src/store.ts",
+      "symbols": ["TelephonyStore.listSessions"],
+      "guard_entries": ["telephony:TelephonyStore.listSessions"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/telephony/test/wpjx5a-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "telephony:TelephonyStore.readEvents",
+      "kind": "service",
+      "file": "modules/telephony/src/store.ts",
+      "symbols": ["TelephonyStore.readEvents"],
+      "guard_entries": ["telephony:TelephonyStore.readEvents"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["modules/telephony/test/wpjx5a-retrieval-isolation.test.ts"]
     }
   ],
   "allowlist": [
@@ -976,8 +1067,8 @@
     {
       "file": "modules/erasure/src/plan.ts",
       "reason_code": "AGGREGATE_OR_OPERATIONAL",
-      "justification": "Slettplanleggeren leser id-er/noekler (identiteter, dokumentavledede rader, kilder, person, beslutninger i utfallslageret, eval-laboratoriets suiteversjoner og kjoeringer over personens oppgaver, id-en til nyeste eval-kostnadstak per rom, grafens entiteter, maalene for koblinger mellom omraader) for aa planlegge sletting; resultatet er id-lister, ikke innhold til en kaller.",
-      "symbols": ["run", "gatherKnowledgeIdentities", "planDocumentDerivedRows", "planKnowledgeSource", "planPerson", "outcomeLedgerDecisionIdsOfPerson", "planPersonDerivedInContext", "redactTasksOfPerson", "rewrite", "entitiesToEraseWithSpace", "planCrossRoomLinks", "planEvalLabOfPerson", "planEvalBudgetElsewhere"]
+      "justification": "Slettplanleggeren leser id-er/noekler (identiteter, dokumentavledede rader, kilder, person, beslutninger i utfallslageret, eval-laboratoriets suiteversjoner og kjoeringer over personens oppgaver, id-en til nyeste eval-kostnadstak per rom, grafens entiteter, maalene for koblinger mellom omraader, jobb-, erfarings- og signal-id-er og kildedigester i erfaringsregisteret) for aa planlegge sletting; resultatet er id-lister, ikke innhold til en kaller.",
+      "symbols": ["run", "gatherKnowledgeIdentities", "planDocumentDerivedRows", "planKnowledgeSource", "planPerson", "outcomeLedgerDecisionIdsOfPerson", "planPersonDerivedInContext", "redactTasksOfPerson", "rewrite", "entitiesToEraseWithSpace", "planCrossRoomLinks", "planEvalLabOfPerson", "planEvalBudgetElsewhere", "planExperiencesOfPerson", "collectExperienceRefsOfPerson", "OWN_EXPERIENCES"]
     },
     {
       "file": "modules/erasure/src/person-derived.ts",
@@ -1002,6 +1093,18 @@
       "reason_code": "WRITE_PATH",
       "justification": "WP-AUTONOMY1: revisjonskroken i tilbakekallets egen transaksjon spør kun OM domenet fortsatt har bindinger (SELECT 1 ... LIMIT 1, tenant, rom og domene) for å velge gjenopprettingsteksten i revisjonsraden; ingen kolonner eller innhold leses ut.",
       "symbols": ["autonomyClearAuditRestorableInTx"]
+    },
+    {
+      "file": "modules/telephony/src/store.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "WP-JX5a: kontroller som avgjør en skriving (er nummeret tenantens eget, et overføringsmål, kapasitets- og køtelling, finnes et åpent anrop til mottakeren) og gjenspillingsoppslaget (call-id og svarkode for en alt behandlet leveranse). Kun ja/nei, tall og id-er; ingen rad eller innhold til en kaller.",
+      "symbols": ["TelephonyStore.isOwnNumber", "TelephonyStore.isTransferTarget", "TelephonyStore.findDelivery", "TelephonyStore.countActiveInbound", "TelephonyStore.countQueued", "TelephonyStore.hasOpenOutbound"]
+    },
+    {
+      "file": "modules/telephony/src/store.ts",
+      "reason_code": "SWEEP_MAINTENANCE",
+      "justification": "WP-JX5a: vedlikeholdssveipet finner sesjoner som skal utløpe eller gjenopprettes og rydder utløpte sesjoner; radene brukes kun til overganger og sletting i eierens egen tenant og gis aldri til en kaller.",
+      "symbols": ["TelephonyStore.listDue", "TelephonyStore.purgeExpired"]
     }
   ]
 }

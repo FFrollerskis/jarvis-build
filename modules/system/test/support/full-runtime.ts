@@ -132,6 +132,7 @@ export async function prepareFullRuntime(system: System, options: FullRuntimeOpt
     JARVIS_RECOVERY_SOURCE_KEY: `sys-rec-${hex(24)}`,
     JARVIS_PRODUCT_USAGE_TENANT_ID: orgTenantId,
     JARVIS_PRODUCT_USAGE_WEBHOOK_SECRET: `sys-usage-${hex(24)}`,
+    JARVIS_TELEPHONY_WEBHOOK_SECRET: `sys-tel-${hex(24)}`,
     JARVIS_BUSINESS_INTERNAL_TOKEN: `sys-biz-${hex(24)}`,
     JARVIS_UPTIME_HEARTBEAT_URL: `${system.world.url}/sys-heartbeat/uptime`,
     JARVIS_BACKUP_STATUS_FILE: backupStatus,

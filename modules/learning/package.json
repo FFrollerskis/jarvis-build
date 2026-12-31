@@ -1,0 +1,18 @@
+{
+  "name": "@jarvis/learning",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WP-CI1a (HF6 CI-1): JARVIS_CANONICAL erfaringsregister (passiv fangst av erfaringer, utfall, unnlatelser og korreksjoner). DORMANT bak JARVIS_CI_EXPERIENCE",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "dependencies": {
+    "@jarvis/contracts": "workspace:*",
+    "@jarvis/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.6",
+    "embedded-postgres": "16.14.0-beta.17",
+    "pg": "^8.16.3"
+  }
+}

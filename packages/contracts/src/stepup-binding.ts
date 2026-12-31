@@ -106,6 +106,12 @@ export const STEPUP_BOUND_FLAG_GROUPS: readonly StepUpBoundGroup[] = Object.free
     id: "autonomy_grant",
     relies_on: "step-up fra en skriftlig eierkanal for eierens opprettelse og gjenoppretting av autonomi-bindinger (`executive.set_autonomy_binding`/`restore_autonomy_binding`)",
     flags: [{ name: "JARVIS_CONTROL_AUTONOMY_GRANT", request: "on" }]
+  },
+  {
+    // WP-JX5a: eierens telefoniflate velger hvor innringere overføres og setter i gang anrop. Uten kanalbindingen kan en enhet av en lavtillits-type PÅSTÅ kanalen `web`; flagget har derfor ingen effekt uten `enforce`.
+    id: "telephony",
+    relies_on: "step-up for eierens telefonihandlinger (`/telephony/action`: numre, overføringsnummer, kø og ringing); leverandør-webhooken er signaturverifisert og bundet av samme hovedbryter",
+    flags: [{ name: "JARVIS_TELEPHONY", request: "on" }]
   }
 ]);
 

@@ -107,7 +107,7 @@ describe("SECFIX4 register: form og innhold", () => {
     ]);
     const effectJobs = REGISTER.jobs.filter((j) => j.class === "effect").map((j) => j.job).sort();
     expect(effectJobs).toEqual([
-      "comms-reply-sweep", "evolution-radar-sweep", "executive-drain", "finance-reconcile-sweep", "knowledge-sync-runner", "memory-reembed-boot-kick", "memory-reembed-sweep", "memory-retention-sweep",
+      "comms-reply-sweep", "evolution-radar-sweep", "executive-drain", "experience-ledger-projector", "finance-reconcile-sweep", "knowledge-sync-runner", "memory-reembed-boot-kick", "memory-reembed-sweep", "memory-retention-sweep",
       "neonomics-sweep", "stripe-payment-sync", "vipps-payment-sync", "wallester-sweep", "worker-executive-drain"
     ]);
   });
@@ -135,7 +135,8 @@ describe("SECFIX4 register: form og innhold", () => {
 /** Rute-literaler: alle sti-lignende strenger i filene som definerer ruter. Alt som ikke er en ren GET-side MÅ stå i registeret som POST. */
 const ROUTE_FILES = [
   "apps/api/src/server.ts", "apps/api/src/vision-routes.ts", "apps/api/src/situation-signal-routes.ts", "apps/api/src/tool-ledger-routes.ts", "apps/api/src/memory-data-routes.ts", "apps/api/src/memory-data.ts",
-  "apps/api/src/oidc-routes.ts", "apps/api/src/org-session-routes.ts", "apps/api/src/recovery-routes.ts", "apps/api/src/personal-routes.ts", "apps/api/src/personal-dav.ts", "apps/api/src/ai-egress-route.ts"
+  "apps/api/src/oidc-routes.ts", "apps/api/src/org-session-routes.ts", "apps/api/src/recovery-routes.ts", "apps/api/src/personal-routes.ts", "apps/api/src/personal-dav.ts", "apps/api/src/ai-egress-route.ts",
+  "apps/api/src/experience-ledger-routes.ts"
 ];
 // WP-UI1 (UI1a): `/owner` er eier-flatens side (GET); katalogen `POST /owner/surfaces` står i registeret (klasse read).
 const GET_ONLY = new Set(["/control", "/dashboard", "/health", "/live", "/ready", "/voice", "/owner", "/me/memberships", "/auth/oidc/callback", "/auth/oidc/start"]);
@@ -274,7 +275,9 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
     // Antall REFERANSER til setInterval per fil (kall, alias og typeof). worker-registry-wiring har 3 kall + 2 typereferanser.
     const EXPECTED_INTERVALS: Record<string, number> = {
       "apps/api/src/main.ts": 4, "apps/api/src/follow-up-push.ts": 1, "apps/api/src/heartbeat-sender.ts": 1, "apps/api/src/claude-budget-surfaces.ts": 1, "apps/api/src/recovery-wiring.ts": 1,
-      "apps/api/src/comms-wiring.ts": 1, "apps/api/src/mc-security-events.ts": 1, "apps/api/src/incident-producers.ts": 1, "apps/api/src/worker-registry-wiring.ts": 5, "apps/api/src/diagnostic-index-wiring.ts": 1
+      "apps/api/src/comms-wiring.ts": 1, "apps/api/src/mc-security-events.ts": 1, "apps/api/src/incident-producers.ts": 1, "apps/api/src/worker-registry-wiring.ts": 5, "apps/api/src/telephony-wiring.ts": 1, "apps/api/src/diagnostic-index-wiring.ts": 1,
+      // WP-CI1a: ÉN referanse i den felles løkkefabrikken for BEGGE jobbene (`experience-ledger-projector`, `experience-ledger-retention`)
+      "apps/api/src/experience-ledger-wiring.ts": 1
     };
     expect(perFile(/\bsetInterval\b/g)).toEqual(EXPECTED_INTERVALS);
     expect(registered("apps/api/src/main.ts")).toBe(5); // 4 setInterval + 1 setTimeout (boot-kick)
@@ -308,7 +311,9 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
       "apps/api/src/follow-up-push.ts": ["startFollowUpPush"], "apps/api/src/heartbeat-sender.ts": ["startUptimeHeartbeat"], "apps/api/src/incident-producers.ts": ["startApiIncidentProducers"],
       // WP-DX3a: diagnoseprosjektoren (bak JARVIS_DIAGNOSTIC_INDEX_ENABLED); jobben `diagnostic-index-projector` i registeret
       "apps/api/src/diagnostic-index-wiring.ts": ["startDiagnosticIndexProjector"],
-      "apps/api/src/main.ts": ["startApiIncidentProducers", "startDiagnosticIndexProjector", "startFollowUpPush", "startSweeps", "startUptimeHeartbeat", "startWorkerRegistry"], "apps/api/src/mc-membership.ts": ["startMcMembershipV2"],
+      // WP-CI1a: erfaringsregisteret (bak JARVIS_CI_EXPERIENCE); jobbene `experience-ledger-projector` (effect, underBrake) og `experience-ledger-retention` (stop) i registeret
+      "apps/api/src/experience-ledger-wiring.ts": ["startExperienceLedger"],
+      "apps/api/src/main.ts": ["startApiIncidentProducers", "startDiagnosticIndexProjector", "startExperienceLedger", "startFollowUpPush", "startSweeps", "startUptimeHeartbeat", "startWorkerRegistry"], "apps/api/src/mc-membership.ts": ["startMcMembershipV2"],
       "apps/api/src/mc-security-events.ts": ["startMcSecurityEvents"], "apps/api/src/org-sessions-wiring.ts": ["startOrgSessions"],
       // WP-EV11: oppstartskoblingen (bygger kjøretiden og returnerer den); selve nattjobben `evolution-outcome-ledger-sweep` er en DailyScheduler-jobb i main.ts og står i registeret
       "apps/api/src/outcome-ledger-wiring.ts": ["startOutcomeLedger"],
@@ -321,7 +326,9 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
       // ikke jobber: en dato-hjelper, et varselsfelt og en CLI-rotasjon
       "apps/api/src/personal-family-readers.ts": ["startOfLocalDayMs"], "apps/api/src/recovery-routes.ts": ["startNotification"], "apps/api/src/vault-refs-cli.ts": ["startRotation"],
       "apps/api/src/recovery-wiring.ts": ["startRecovery"], "apps/api/src/vault-v2-wiring.ts": ["startVaultV2"], "apps/api/src/vision-runtime.ts": ["startVisionPoller"],
-      "apps/api/src/watchdog-heartbeat.ts": ["startWatchdogHeartbeat"], "apps/api/src/worker-registry-wiring.ts": ["startWorkerRegistry"]
+      "apps/api/src/watchdog-heartbeat.ts": ["startWatchdogHeartbeat"], "apps/api/src/worker-registry-wiring.ts": ["startWorkerRegistry"],
+      // WP-JX5a: telefonisveipet (utløp, gjenoppretting, oppbevaring; aldri oppringing) - jobben `telephony-sweep` står i registeret.
+      "apps/api/src/telephony-wiring.ts": ["startSweeps"]
     };
     const found: Record<string, string[]> = {};
     for (const rel of apiSources()) {

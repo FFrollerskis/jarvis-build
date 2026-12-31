@@ -27,7 +27,9 @@ const EXPECTED_FLAGS: Record<string, readonly string[]> = {
   // WP-WIRE-FIN: eierbetalinger (opprettelse av betalingsintensjoner og oppslag av eierens egne intensjoner) er bundet til kanalbindingen: kanalen `web` og step-up må være sanne.
   finance_owner_payments: ["JARVIS_FINANCE_OWNER_PAYMENTS"],
   // WP-AUTONOMY1: eierens opprettelse/gjenoppretting av autonomi-bindinger LØSNER en sperre: skrivingen er bundet til kanalbindingen (kanalen og step-up må være sanne). Tilbakekallet (innstramming) er bevisst ikke bundet.
-  autonomy_grant: ["JARVIS_CONTROL_AUTONOMY_GRANT"]
+  autonomy_grant: ["JARVIS_CONTROL_AUTONOMY_GRANT"],
+  // WP-JX5a: eierens telefoniflate (overføringsnummer og ringing) er bundet til kanalbindingen: kanalen og step-up må være sanne.
+  telephony: ["JARVIS_TELEPHONY"]
 };
 const ALL_FLAGS = Object.values(EXPECTED_FLAGS).flat();
 

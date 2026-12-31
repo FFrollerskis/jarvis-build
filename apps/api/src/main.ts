@@ -167,12 +167,15 @@ import {
   runConversationGraphSyncForAllTenants
 } from "@jarvis/conversation-graph";
 import { buildCommsRuntime } from "./comms-wiring.ts";
+import { buildTelephonyRuntime } from "./telephony-wiring.ts";
+import { isProductionEnv } from "./seed.ts";
 import { ConversationEngine } from "./conversation.ts";
 import { loadPersonalityConfig } from "./personality-config.ts";
 import { executiveHandler } from "./executive.ts";
 import { buildSloReaders, createSloReportProvider } from "./slo-source.ts";
 import { parseIncidentProducerConfig, startApiIncidentProducers } from "./incident-producers.ts";
 import { startDiagnosticIndexProjector } from "./diagnostic-index-wiring.ts";
+import { startExperienceLedger } from "./experience-ledger-wiring.ts";
 import { createInfraStatusSource } from "./infra-status-source.ts";
 import { createRadarState, radarSweepFailures } from "./evolution-radar.ts";
 import { radarPersistenceOrExit } from "./evolution-radar-wiring.ts";
@@ -1043,6 +1046,14 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     killSwitch, // WP-SECFIX4: svar-sveipet (autonom oppfølging uten gateway) leser DEN SAMME durable bryteren per tikk
     warn: (event) => console.error(JSON.stringify({ msg: "comms_warn", ...event }))
   });
+  // WP-JX5a: telefonikjernen mot FALSK leverandør. DORMANT og NOT VERIFIED: uten JARVIS_TELEPHONY=on (som porten fjerner uten kanalbinding) konstrueres ingenting (identisk med main). Den falske leverandøren nektes i produksjon.
+  const telephonyRuntime = buildTelephonyRuntime({
+    env: stepUpGate.env, commsConfig: commsRuntime.config, pool, graph: conversationGraphService, secrets: readSecretProvider,
+    killSwitch, // den DELTE durable bryteren: innkommende automatikk og all utsendelse stopper (fail closed)
+    production: isProductionEnv(process.env["JARVIS_ENV"]),
+    ownerTenants,
+    warn: (event) => console.error(JSON.stringify({ msg: "telephony_warn", ...event }))
+  });
   // WP-G2 (D-464, UA-8 Personal Twin): kritiske hjem-/bilhandlinger, familie, helse-inntak, Apple CalDAV/CardDAV, personlig økonomi-lesing og kontekstmotor. ALT er AV som standard: uten `JARVIS_PERSONAL_*`-flagg er
   // `personal.tools` tom, `filterTools` identiteten og `personal.deps` `undefined` (verktøylister, utvalg, rate-grenser og ruter er identiske med main, ingen ekstra loggline). Kun API-prosessen kobler det inn.
   const personal = createPersonalWiring({ env: stepUpGate.env, pool, gateway: toolGateway, readSecret: (ref) => readSecretProvider.get(ref), ownerPersonId: owner.owner_person_id, controls: { killSwitch, ownerControls } });
@@ -1477,6 +1488,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       // WP-D3 (UA-4 Growth): kun med flaggene på (se over). Eier-eksklusive navnerom (`growth_*`) som aldri står på en modellflate; skriving går alltid gjennom step-up + klasse D-kjeden.
       ...(growthWriteEnabled ? growthWriteToolDefinitions(growthWriteConfig, growthWriteTransports) : []),
       ...(growthExperimentRegistry ? growthExperimentToolDefinitions(new GrowthExperimentTransport(growthExperimentRegistry)) : []),
+      // WP-JX5a: `telephony.*` (eier-eksklusivt navnerom, aldri en modellflate; ringing er klasse D). Tom liste uten JARVIS_TELEPHONY=on = identisk med main. Står FØR comms/personal (kildevaktene krever at de to står sist).
+      ...telephonyRuntime.tools,
       // WP-G4 (D-466): kontrollhandlinger for hendelsesabonnementet på `situations` (eier-eksklusivt navnerom), HA-lesehandlingen `read_state_detail` og `set_autonomy_policy` med valgfri `expires_at` (erstatter den tidligere
       // definisjonen med samme navn; står bevisst ETTER `situationsToolDefinitions(...)`). Tom liste uten `JARVIS_SITUATION_SIGNALS=on` = identisk med main. Står FØR comms/personal: kildevaktene krever at de to står sist.
       ...situationSignals.tools,
@@ -1758,6 +1771,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   });
   const commsApiDeps = commsRuntime.apiDeps(toolGateway);
   commsRuntime.startSweeps(ownerTenants, owner.owner_person_id);
+  const telephonyApiDeps = telephonyRuntime.apiDeps(toolGateway, ownerTenants);
+  telephonyRuntime.startSweeps(ownerTenants);
   // WP-G3 (D-465): UA-9-kjøretiden (pipeline, HA-poller, `/vision/*`-rutene, vedlikehold). `null` (ingenting bygget) uten JARVIS_VISION_ENABLED=on. Se vision-runtime.ts for flaggene.
   const visionRuntime = buildVisionRuntime({
     pool, env: process.env, vision: visionService, gateway, memoryEmbedding, devices: deviceRegistry, ownerTenantId: owner.tenant_id, secrets: readSecretProvider,
@@ -1776,6 +1791,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const ownerUiVision = visionRuntime === null ? null : { status: visionRuntime.api.status !== undefined, retention: visionRuntime.api.retention !== undefined };
   const ownerUi = createOwnerUiWiring({ env: stepUpGate.env, situations: situationSignals.api !== null ? { tools: situationSignals.tools, feedback: situationSignals.api.feedback !== undefined } : null, vision: ownerUiVision, ledger: true });
   if (ownerUi.log) (ownerUi.state === "on" ? console.log : console.error)(JSON.stringify(ownerUi.log));
+  // WP-CI1a (HF6 CI-1): erfaringsregisteret (passiv fangst av referanser og lukkede trekk) med prosjektoren (under nødbremsen) og oppryddingen (kun sletting av utløpte rader). AV uten `JARVIS_CI_EXPERIENCE=true` (ingen porter, timere, ruter eller databasekall); en ukjent verdi stopper oppstarten.
+  const experienceLedger = startExperienceLedger({ pool, env: process.env, gateway: toolGateway, killSwitch, tenantId: owner.tenant_id });
   const deps: ApiDeps = {
     // D-393 (JARVIS-026): `/health` svarer 503 når databasen ikke svarer (tidligere konstant «ok»).
     readiness: makeReadiness({ database: () => pool.query("SELECT 1") }),
@@ -1850,6 +1867,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     toolLedger: { pool, gateway: toolGateway },
     // WP-H3 (JARVIS-060): eierens eksport/slettplan/sletting (`POST /owner/memory-data`) finnes KUN med JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on (ellers 404, identisk med main). Eier-porten er `ownerGate` over; serveren gir den videre til ruten.
     ...(memoryData ? { memoryData } : {}),
+    // WP-CI1a: eierens innsyn i erfaringsregisteret (`/owner/experience-ledger`, `.../forget`) finnes KUN med JARVIS_CI_EXPERIENCE=true. Eier-porten er `ownerGate` over.
+    ...(experienceLedger ? { experienceLedger: experienceLedger.api } : {}),
     // WP-MC6b: eierens rute for AI-grensen (status og innstramming) finnes KUN med JARVIS_MC_AI_EGRESS=observe|enforce. Eier-porten er `ownerGate` over.
     ...(aiEgress.port !== undefined ? { aiEgressOwner: { pool, mode: aiEgress.port.mode }, aiEgressVoice: aiEgress.port } : {}),
     // WP-D2 (UA-3 «churn/product usage»): produktbruk-webhooken er AV som standard - ruten finnes først når eieren har satt JARVIS_PRODUCT_USAGE_TENANT_ID (en bedrifts-tenant;
@@ -1882,6 +1901,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       : {}),
     // WP-G1 (D-463, UA-7): webhook-rutene finnes KUN med JARVIS_COMMS_WEBHOOKS og eier-rutene /comms/* KUN med JARVIS_COMMS_OUTBOUND=on (uten flaggene er `comms` ikke satt = 404, identisk med main).
     ...(commsApiDeps ? { comms: commsApiDeps } : {}),
+    // WP-JX5a: `/telephony/action` finnes KUN med JARVIS_TELEPHONY=on, og `/webhooks/telephony/events` KUN med en valgt leverandør (ellers 404, identisk med main).
+    ...(telephonyApiDeps ? { telephony: telephonyApiDeps } : {}),
     // WP-MC1a: OIDC-rutene finnes KUN med JARVIS_OIDC=on og gyldig konfigurasjon (ellers 404, identisk med main).
     ...(oidcWiring.api !== null ? { oidc: oidcWiring.api } : {}),
     // WP-UI1 (UI1a): `GET /owner` og `POST /owner/surfaces` finnes KUN med JARVIS_OWNER_UI=on (og enforce); ellers 404, identisk med main.

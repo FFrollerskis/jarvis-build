@@ -504,6 +504,8 @@ export const SERVICE_ENV = {
     // WP-DX3a (HF6 DX-3): diagnoseindeksen over hendelser (avtrykk, treff, kanter; migrasjon 251). `JARVIS_DIAGNOSTIC_INDEX_ENABLED` er bryteren: AV som standard, kun eksakt «true»; de to andre (intervall ms 5000-600000, bunke
     // 1-500) kontrolleres kun når bryteren er PÅ, og en ugyldig verdi stopper oppstarten. Api-only (worker leser dem ikke); ingen hemmeligheter. Vakt: `wpdx3a-env.test.ts`.
     "JARVIS_DIAGNOSTIC_INDEX_ENABLED", "JARVIS_DIAGNOSTIC_INDEX_INTERVAL_MS", "JARVIS_DIAGNOSTIC_INDEX_BATCH",
+    // WP-CI1a (HF6 CI-1): erfaringsregisteret (migrasjon 255). AV som standard, kun eksakt «true»; en ukjent verdi stopper oppstarten. Api-only (worker og CLI leser den ikke i drift: CLI-en kjører i `migrate`). Vakt: `wpci1a-env.test.ts`.
+    "JARVIS_CI_EXPERIENCE",
     // WP-K (D-471, JARVIS-053): oppbevaring (dager, 30..3650, standard 90) for den varige policy-journalen - retensjonssveipet kjører i api-prosessen.
     "JARVIS_POLICY_AUDIT_RETENTION_DAYS",
     // WP-D2 (JARVIS-044/Q-48): dashbord-ruten for å opprette en bedrifts-tenant er AV som standard (api-only; CLI-en trenger ikke flagget).
@@ -582,7 +584,11 @@ export const SERVICE_ENV = {
     "JARVIS_MC_SECEVENTS", "JARVIS_SECEVENTS_CHANNEL", "JARVIS_SECEVENTS_RECIPIENT", "JARVIS_SECEVENTS_SENDER", "JARVIS_SECEVENTS_ACCOUNT", "JARVIS_SECEVENTS_CREDENTIAL",
     // WP-MC4b (fiks-runde 1, A-HIGH-1/B-H1, A-L6): HMAC-nøkkelen (minst 32 tegn; valgfri) forsøkslageret avleder kilde-/subjektreferansene med, så ingen rå IP eller id lagres. Api-only (workeren har ingen recovery-rute): en hemmelighet som aldri
     // gjengis i logg, revisjon eller feilmelding. Usatt = en tilfeldig nøkkel per prosess (tellerne nullstilles ved omstart).
-    "JARVIS_RECOVERY_SOURCE_KEY"],
+    "JARVIS_RECOVERY_SOURCE_KEY",
+    // WP-JX5a: telefonikjernen mot FALSK leverandør (samtalesesjoner, innkommende ruting, utgående kø). api-only; DORMANT og NOT VERIFIED. `JARVIS_TELEPHONY` er hovedbryter (AV som standard; kun eksakt `on`; bundet til step-up-gruppen `telephony`:
+    // ingen effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`). `JARVIS_TELEPHONY_PROVIDER` er tom eller `fake` (nektes i produksjon), `JARVIS_TELEPHONY_RETENTION_DAYS` er 1-730 (standard 90). `JARVIS_TELEPHONY_WEBHOOK_SECRET` er en
+    // HEMMELIGHET (vault-først, env kun som fallback) for leverandørsignaturen; den gjengis aldri i logg, revisjon eller feilmelding. Ingen ekte leverandør og ingen leverandør-SDK (JX5c).
+    "JARVIS_TELEPHONY", "JARVIS_TELEPHONY_PROVIDER", "JARVIS_TELEPHONY_RETENTION_DAYS", "JARVIS_TELEPHONY_WEBHOOK_SECRET"],
   worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER",
     // WP-C1 (D-32 / Q-45a): vertsside job-runner (JARVIS_JOB_RUNNER=host). Socket-katalogen og tokenfilen monteres inn via infra/job-runner/docker-compose.job-runner.yml
     // (valgfri override) - uten den, og med tomme verdier her, feiler hver kodejobb lukket som før.
@@ -624,6 +630,8 @@ export const SERVICE_ENV = {
     // WP-EX0b del b: publisering i samme CLI verifiserer konstitusjonen ferskt (festet nøkkelfingeravtrykk og versjonsterskel, som i api/worker). Ingen av delene er hemmeligheter. `JARVIS_MODEL_CATALOG` videresendes IKKE hit (invarianten «migrate får ingen
     // modellnøkler/-konfigurasjon»): CLI-en slår opp dossierets modellfelt i kodestandardens katalog.
     "JARVIS_CONSTITUTION_PUBKEY_SHA256", "JARVIS_CONSTITUTION_MIN_VERSION",
+    // WP-CI1a: erfaringsregister-CLI-en (ops/nas/experience-ledger.sh) kjører her og viser flagget i `status` (innsyn og sletting virker uansett). Kun eksakt «true» er PÅ. Ingen hemmeligheter.
+    "JARVIS_CI_EXPERIENCE",
     "JARVIS_MC_VAULT_V2", "INFISICAL_ENV"],
   voice: ["OPENAI_API_KEY", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_DEEPGRAM_LANG", "JARVIS_ELEVENLABS_API_KEY", "JARVIS_ELEVENLABS_VOICE_ID", "JARVIS_VOICE_VAD_THRESHOLD", "JARVIS_VOICE_VAD_HANGOVER_MS", "JARVIS_VOICE_PORT",
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.

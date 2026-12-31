@@ -41,6 +41,11 @@
   "events_in": [],
   "dependencies": [
     {
+      "component_id": "ci.experience-ledger",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "core.connector-sdk",
       "min": "0.1.0",
       "max": "0.x"
@@ -127,6 +132,11 @@
     },
     {
       "component_id": "ex.expert-registry",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "jx.telephony",
       "min": "0.1.0",
       "max": "0.x"
     },
