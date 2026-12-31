@@ -5,6 +5,7 @@ import type { BusinessService } from "@jarvis/business";
 import type { ConversationGraphService } from "@jarvis/conversation-graph";
 import { TranscriptParseError, parseTranscript, type ParsedTranscript, type TranscriptFormat } from "@jarvis/knowledge";
 import { withMemoryTransaction } from "@jarvis/memory";
+import { localCalendarDate } from "./holidays.ts";
 import type { Actor, Clock } from "./store.ts";
 import { sanitizeInboundText } from "./webhooks/ingest.ts";
 
@@ -19,6 +20,8 @@ import { sanitizeInboundText } from "./webhooks/ingest.ts";
 export const MEETING_TEXT_MAX_CHARS = 500_000;
 export const MEETING_MAX_COMMITMENTS = 50;
 const COMMITMENT_MAX_CHARS = 300;
+/** Møtedatoen tolkes i norsk tid når et årstall må utledes. */
+const MEETING_TIME_ZONE = "Europe/Oslo";
 
 export interface AudioTranscriber {
   /** Tale -> tekst for ÉN lydfil. Produksjonsbinding (lokal Whisper via voice-gateway) er DEFERRED; kun lokale behandlere er tillatt av rutingsporten i dag. */
@@ -56,14 +59,35 @@ function isoDate(year: number, month: number, day: number): string | null {
   return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day ? d.toISOString() : null;
 }
 
-/** Kun en EKSPLISITT dato (ISO, eller «20. november [2026]» der året er oppgitt eller kommer fra møtets starttid) - aldri gjettet, aldri «fredag»/«neste uke». */
+/** Ordet rett foran en dato som viser fremover i tid: «innen», «før», «senest», «til», «frist» (eventuelt med «den» foran datoen). */
+const DEADLINE_CUE = /(?<![\p{L}])(?:innen|før|seneste?|til|frist(?:en)?(?:\s+er)?\s*:?)\s+(?:den\s+)?$/iu;
+/** Lengste hopp inn i neste år som godtas når året mangler (ca. ni måneder): lengre frem er trolig en henvisning bakover. */
+const MAX_ROLLOVER_DAYS = 270;
+
+/**
+ * Året for en dato uten årstall, sett fra møtets kalenderdag i norsk tid. Samme år når datoen ikke er passert. Er den passert, gjelder neste år
+ * bare når teksten viser fremover (`DEADLINE_CUE`) og datoen ligger høyst `MAX_ROLLOVER_DAYS` frem - ellers `null` (aldri gjettet).
+ */
+function yearForBareDate(month: number, day: number, meetingStartedAt: string, textBefore: string): number | null {
+  const meeting = localCalendarDate(new Date(meetingStartedAt), MEETING_TIME_ZONE);
+  if (meeting === null) return null;
+  if (month > meeting.month || (month === meeting.month && day >= meeting.day)) return meeting.year;
+  if (!DEADLINE_CUE.test(textBefore)) return null;
+  const year = meeting.year + 1;
+  const daysAhead = (Date.UTC(year, month - 1, day) - Date.UTC(meeting.year, meeting.month - 1, meeting.day)) / 86_400_000;
+  return daysAhead <= MAX_ROLLOVER_DAYS ? year : null;
+}
+
+/** Kun en EKSPLISITT dato: ISO, «20. november 2026», eller «20. november» med året utledet av møtets dato (`yearForBareDate`) - aldri gjettet, aldri «fredag»/«neste uke». */
 export function explicitDueDate(sentence: string, meetingStartedAt: string | null): string | null {
   const iso = /\b(\d{4})-(\d{2})-(\d{2})\b/.exec(sentence);
   if (iso) return isoDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
   const no = /\b(\d{1,2})\.\s*(januar|februar|mars|april|mai|juni|juli|august|september|oktober|november|desember)(?:\s+(\d{4}))?\b/iu.exec(sentence);
   if (!no) return null;
-  const year = no[3] !== undefined ? Number(no[3]) : meetingStartedAt !== null ? new Date(meetingStartedAt).getUTCFullYear() : Number.NaN;
-  return Number.isInteger(year) ? isoDate(year, MONTHS[no[2]!.toLowerCase()]!, Number(no[1])) : null;
+  const month = MONTHS[no[2]!.toLowerCase()]!;
+  const day = Number(no[1]);
+  const year = no[3] !== undefined ? Number(no[3]) : meetingStartedAt !== null ? yearForBareDate(month, day, meetingStartedAt, sentence.slice(0, no.index)) : null;
+  return year === null ? null : isoDate(year, month, day);
 }
 
 export function extractCommitments(parsed: ParsedTranscript): ExtractedCommitment[] {

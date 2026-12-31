@@ -85,6 +85,30 @@ describe("A: uttrekk av forpliktelser (rene funksjoner, ingen modell)", () => {
     for (const text of ["ferdig til fredag", "neste uke", "i morgen", "31. februar 2026", "2026-13-40"]) expect(explicitDueDate(text, "2026-11-16T09:00:00.000Z"), text).toBeNull();
   });
 
+  it("dato uten årstall som er passert: neste år bare når teksten viser fremover og datoen ligger høyst ni måneder frem - ellers ingen frist", () => {
+    const december = "2026-12-15T09:00:00.000Z";
+    for (const text of ["Jeg sender det innen 10. januar", "Jeg sender det innen den 10. januar", "Frist: 10. januar", "Fristen er 10. januar", "Vi skal være ferdige før 10. januar", "Senest 10. januar leverer vi", "Vi holder på til 10. januar"]) {
+      expect(explicitDueDate(text, december), text).toBe("2027-01-10T12:00:00.000Z");
+    }
+    // Henvisninger bakover og datoer uten retningsord gjettes aldri.
+    for (const text of ["Jeg skal sjekke rapporten fra 3. desember", "Jeg sender det 10. januar", "Vi skal se på møtet den 3. desember", "Jeg skal sende det innen 1. desember"]) {
+      expect(explicitDueDate(text, december), text).toBeNull();
+    }
+    // Ikke passert: samme år, uansett ordlyd.
+    expect(explicitDueDate("Jeg sender det 20. desember", december)).toBe("2026-12-20T12:00:00.000Z");
+    expect(explicitDueDate("Jeg sender det 15. desember", december)).toBe("2026-12-15T12:00:00.000Z");
+  });
+
+  it("møtedatoen tolkes i norsk tid, og skuddårsdagen hoppes riktig", () => {
+    // 2026-12-31T23:30Z er 1. januar 2027 i Oslo.
+    const newYear = "2026-12-31T23:30:00.000Z";
+    expect(explicitDueDate("Jeg sender det senest 1. januar", newYear)).toBe("2027-01-01T12:00:00.000Z");
+    expect(explicitDueDate("Jeg sender det innen 10. januar", newYear)).toBe("2027-01-10T12:00:00.000Z");
+    expect(explicitDueDate("innen 29. februar", "2027-12-10T09:00:00.000Z")).toBe("2028-02-29T12:00:00.000Z");
+    expect(explicitDueDate("innen 29. februar", "2026-12-10T09:00:00.000Z")).toBeNull();
+    expect(explicitDueDate("innen 10. januar", "ikke-en-dato")).toBeNull();
+  });
+
   it("maks 50 forslag per møte", () => {
     const lines = Array.from({ length: 80 }, (_, i) => `Ola: Jeg skal levere punkt nummer ${i + 1} til kunden.`);
     expect(extractCommitments(parseTranscript("txt", lines.join("\n")))).toHaveLength(50);
