@@ -2,8 +2,8 @@
 import type pg from "pg";
 import type { ApprovalRequestV2, JsonValue } from "@jarvis/contracts";
 import {
-  EXPERTISE_FLAG_NAME, FRESHNESS_OUTCOMES, PACK_SCOPES, PgScopeResolver, RECALL_REASONS, RISK_CLASSES, exportVersion, isPackScope, isRegistryError, listExperts, parseExpertiseFlag, previewRoute, registryStatus, showVersion, tenantKnown, verifyRegistry,
-  type ConstitutionGatePort, type ExpertSummary, type ExportResult, type ModelCatalogPort, type PackScope, type PublicationAuthorityPort, type PublicationRequest, type RegistryClock, type RegistryReadDeps, type RoutePreview, type VerifyResult, type VersionDetail
+  EXPERTISE_FLAG_NAME, EXPERT_VERIFY_FLAG_NAME, FRESHNESS_OUTCOMES, PACK_SCOPES, PgScopeResolver, RECALL_REASONS, RISK_CLASSES, exportVersion, isPackScope, isRegistryError, listExperts, parseExpertVerifyFlag, parseExpertiseFlag, previewRoute, registryStatus, showVersion, tenantKnown, verifyRegistry,
+  type ConstitutionGatePort, type ExpertSummary, type ExportResult, type ModelCatalogPort, type PackScope, type PublicationAuthorityPort, type PublicationRequest, type RegistryClock, type RegistryReadDeps, type RegistryVerification, type RoutePreview, type VerifyResult, type VersionDetail
 } from "@jarvis/expert-registry";
 import {
   MAX_PACK_BYTES, preparePublication, publishVersion, quarantineRawText, recallVersion, recordFreshnessCheck, registerEvalDossier, registerVersion,
@@ -22,6 +22,7 @@ import { terminalSafe } from "./device-trust-cli.ts";
  *   show    --tenant <id> --version <exv1_...>                                                             les: EN re-verifisert versjon som sammendrag (aldri pakketeksten)
  *   verify  --tenant <id> [--expert <id>]                                                                  les: kjeden (to uavhengige implementasjoner) og tekst, id, kolonner og projeksjoner for hver versjon
  *   import  --tenant <id> (--file <sti> | --stdin) [--quarantine <kilde-id>=<sti>]... [--confirm <tenant_id>]    registrerer et utkast som KANDIDAT (publiseres aldri her; registeret kompilerer selv)
+ *   (WP-EX4, med JARVIS_EXPERT_VERIFY=on: `request-publish` og `publish` tar også `--quarantine <kilde-id>=<sti>` for HVER kilde)
  *   export  --tenant <id> --version <exv1_...> (--out <sti> | --stdout) [--audience <scope>] [--confirm <tenant_id>]   rettighetsfiltrert utlevering (en kilde uten eksportrett mangler); en bekreftet eksport revisjonsføres
  *   eval-register  --tenant <id> --version <exv1_...> (--file <sti> | --stdin) [--confirm <tenant_id>]     registrerer et eval-dossier (med innholdshash per oppgave) og portens utfall for versjonen
  *   request-publish --tenant <id> --version <exv1_...> (--out <sti> | --stdout)                           skriver det enheten skal signere (v2-godkjenning); skriver ingenting i registeret
@@ -35,6 +36,8 @@ import { terminalSafe } from "./device-trust-cli.ts";
  *    høyst ti ganger med ulike kilde-id-er, og `--domain`/`--jurisdiction`, høyst tjue ganger).
  *  - FLAGGET `JARVIS_EXPERTISE` leses KUN her (aldri i api eller worker): `true` = på; usatt, tom eller `false` = av; alt annet = ugyldig og nektes (exit 2, aldri en stille av/på). AV: de skrivende kommandoene (import, export, eval-register, request-publish,
  *    publish, record-check) nektes HELT (også som dry-run) med `expertise_disabled` uten noen databasetilgang; lesekommandoene (status, list, show, verify, route) virker og sier at flagget er av. `recall` virker UANSETT flagget (ren innstramming, ingen signatur).
+ *  - VERIFIKASJON (WP-EX4): flagget `JARVIS_EXPERT_VERIFY` leses KUN her: nøyaktig `on` = på; usatt, tom eller `off` = av (alt som før); alt annet er ugyldig og nekter import, export, request-publish og publish (exit 2). På: registeret avviser
+ *    injisert og rettighetsugyldig materiale ved import, krever verifiserte kilder med rådata før publisering og holder tilbake restriksjonsmateriale ved eksport (docs/runbooks/WPEX4_EXPERT_VERIFICATION.md).
  *  - PUBLISERING: konstitusjonen verifiseres ferskt, og godkjenningen forbrukes av MC-7s egne deler (se `expert-registry-wiring.ts`); ingen HTTP-rute, ingen modellverktøy og ingen jobb kan publisere.
  *  - Pakketekst er ubetrodd DATA: den skrives aldri ut (ingen claim-tekst, ingen utdrag), aldri i en feilmelding og aldri i en revisjon. Funn av hemmeligheter gjengis aldri (ikke engang type eller sti). En feil som ikke er en lukket registerfeil skrives
  *    kun som navn og kode, aldri som databasens eller systemets tekst.
@@ -71,6 +74,8 @@ export interface ExpertRegistryPorts {
   readonly authority: PublicationAuthorityPort;
   /** Samme policy, fakta og parametre som `authority` verifiserer mot. */
   signingRequest(publication: PublicationRequest): Promise<SigningRequestResult>;
+  /** WP-EX4: portene verifikasjonen bruker når `JARVIS_EXPERT_VERIFY` er på (for denne tenanten). */
+  verification(tenant_id: string): Exclude<RegistryVerification, "off">;
 }
 
 export interface ExpertRegistryContext {
@@ -98,11 +103,16 @@ export type ExpertRegistryCommand = "status" | "list" | "show" | "verify" | "imp
 const COMMANDS: readonly ExpertRegistryCommand[] = ["status", "list", "show", "verify", "import", "export", "eval-register", "request-publish", "publish", "record-check", "recall", "route"];
 /** Kommandoene som skriver, utleverer med revisjonsrad eller forbereder en publisering: nektes HELT når flagget er av (også som dry-run). `recall` er BEVISST utenfor: en ren innstramming må virke også når registeret er slått av. */
 const WRITING: ReadonlySet<ExpertRegistryCommand> = new Set<ExpertRegistryCommand>(["import", "export", "eval-register", "request-publish", "publish", "record-check"]);
+/** WP-EX4: kommandoene verifikasjonen gjelder (flaggets verdi må være gyldig før de kjøres). */
+const VERIFIES: ReadonlySet<ExpertRegistryCommand> = new Set<ExpertRegistryCommand>(["import", "export", "request-publish", "publish"]);
 
 /** Et utkast kan være pent formatert og dermed større enn sin kanoniske form; selve pakketaket (`pack_too_large`) gjelder den kanoniske teksten. */
 export const MAX_DRAFT_BYTES = 2 * MAX_PACK_BYTES;
 export const MAX_QUARANTINE_BYTES = 4_194_304;
 export const MAX_QUARANTINE_SOURCES = 10;
+/** WP-EX4: publisering med verifikasjon krever rådata for HVER kilde, så taket er høyere der, med et samlet byte-tak. */
+export const MAX_PUBLISH_QUARANTINE_SOURCES = 100;
+export const MAX_QUARANTINE_TOTAL_BYTES = 33_554_432;
 /** Et eval-dossier (registeret lagrer høyst 1 MiB kanonisk konvolutt) og en signert godkjenning. */
 export const MAX_SUBMISSION_BYTES = 4_194_304;
 export const MAX_APPROVAL_BYTES = 65_536;
@@ -126,8 +136,8 @@ const SPECS: Readonly<Record<ExpertRegistryCommand, Spec>> = {
   import: { flags: ["tenant", "file", "confirm"], required: ["tenant"], switches: ["stdin"], repeatable: ["quarantine"] },
   export: { flags: ["tenant", "version", "out", "audience", "confirm"], required: ["tenant", "version"], switches: ["stdout"] },
   "eval-register": { flags: ["tenant", "version", "file", "confirm"], required: ["tenant", "version"], switches: ["stdin"] },
-  "request-publish": { flags: ["tenant", "version", "out"], required: ["tenant", "version"], switches: ["stdout"] },
-  publish: { flags: ["tenant", "version", "approval-file", "confirm"], required: ["tenant", "version"], switches: ["approval-stdin"] },
+  "request-publish": { flags: ["tenant", "version", "out"], required: ["tenant", "version"], switches: ["stdout"], repeatable: ["quarantine"] },
+  publish: { flags: ["tenant", "version", "approval-file", "confirm"], required: ["tenant", "version"], switches: ["approval-stdin"], repeatable: ["quarantine"] },
   "record-check": { flags: ["tenant", "version", "outcome", "confirm"], required: ["tenant", "version", "outcome"] },
   recall: { flags: ["tenant", "version", "reason", "confirm"], required: ["tenant", "version", "reason"] },
   route: { flags: ["tenant", "person", "risk-class", "output-scope"], required: ["tenant", "risk-class"], repeatable: ["domain", "jurisdiction"] }
@@ -171,8 +181,8 @@ function assertPath(flag: string, value: string): void {
   if (value.length === 0 || value.length > MAX_PATH_CHARS || value.includes(NUL)) throw usage(`${flag} må være en sti på 1-${MAX_PATH_CHARS} tegn uten nulltegn`);
 }
 
-function parseQuarantine(entries: readonly string[]): Array<{ source_id: string; path: string }> {
-  if (entries.length > MAX_QUARANTINE_SOURCES) throw usage(`høyst ${MAX_QUARANTINE_SOURCES} --quarantine`);
+function parseQuarantine(entries: readonly string[], max: number): Array<{ source_id: string; path: string }> {
+  if (entries.length > max) throw usage(`høyst ${max} --quarantine`);
   const seen = new Set<string>();
   const parsed: Array<{ source_id: string; path: string }> = [];
   for (const entry of entries) {
@@ -242,7 +252,7 @@ export function parseExpertRegistryArgs(argv: readonly string[]): ExpertRegistry
   if (approvalFile !== null) assertPath("--approval-file", approvalFile);
   const approvalStdin = switches.has("approval-stdin");
   if (name === "publish" && approvalStdin === (approvalFile !== null)) throw usage("oppgi NØYAKTIG én av --approval-file <sti> og --approval-stdin");
-  const quarantine = parseQuarantine(repeated.get("quarantine") ?? []);
+  const quarantine = parseQuarantine(repeated.get("quarantine") ?? [], name === "import" ? MAX_QUARANTINE_SOURCES : MAX_PUBLISH_QUARANTINE_SOURCES);
   const audienceRaw = values.get("audience") ?? null;
   if (audienceRaw !== null && !isPackScope(audienceRaw)) throw usage(`--audience må være en av ${PACK_SCOPES.join(", ")}`);
   const outcome = values.get("outcome") ?? null;
@@ -442,6 +452,10 @@ const HINTS: Readonly<Record<string, string>> = {
   professional_review_required: "høy risiko i jus, skatt eller medisin krever en godkjent, uavhengig fagpersonvurdering (reviewer_kind professional) som også er den nyeste",
   approval_nonce_unsupported: "godkjenningens nonce eller enhets-id har en form databasen ikke kan lagre: signer en ny (bokstav eller siffer først)",
   authority_denied: "autoritetsporten avviste godkjenningen (detaljen navngir den lukkede årsaken)",
+  verification_rejected: "verifikasjonen av kilder, rettigheter og injeksjon avviste pakken (detaljen navngir den første regelen; alle er revisjonsført; se docs/runbooks/WPEX4_EXPERT_VERIFICATION.md)",
+  verification_unavailable: "verifikasjonen er på, men kunne ikke kjøres: ingenting er publisert, registrert eller utlevert",
+  injection_review_rejected: "modellkontrollen flagget innhold i pakken (kun antallet er revisjonsført, aldri teksten)",
+  injection_review_unavailable: "modellkontrollen er konfigurert, men ga ikke et gyldig og uavhengig svar (detaljen navngir utfallet): godkjenningen er ikke forbrukt",
   already_published: "versjonen er allerede publisert",
   concurrent_write: "noe endret seg underveis; er godkjenningen allerede forbrukt, må en ny signeres (kjør request-publish på nytt)",
   approval_replayed: "godkjenningen er allerede brukt: signer en ny",
@@ -532,6 +546,15 @@ export async function runExpertRegistryCli(argv: readonly string[], rawCtx: Expe
     return 2;
   }
   const on = flag === "on";
+  const verifyFlag = parseExpertVerifyFlag(ctx.env);
+  if (verifyFlag === "invalid" && VERIFIES.has(args.command)) {
+    io.err(`${EXPERT_VERIFY_FLAG_NAME} har en ugyldig verdi: kun «on» (på) eller usatt, tom eller «off» (av) er gyldig. Ingenting er lest eller skrevet.`);
+    return 2;
+  }
+  if (verifyFlag !== "on" && (args.command === "publish" || args.command === "request-publish") && args.quarantine.length > 0) {
+    io.err(`--quarantine brukes ved ${args.command} kun når ${EXPERT_VERIFY_FLAG_NAME}=on (verifikasjonen er av): ingenting er lest eller skrevet.`);
+    return 2;
+  }
   if (!on && WRITING.has(args.command)) {
     // FØR enhver databasetilgang: flagget av betyr null skriving og null lesing for de skrivende kommandoene
     io.err(`avvist: ${closed("expertise_disabled", null)}`);
@@ -575,6 +598,8 @@ async function preflight(ctx: ExpertRegistryContext, read: RegistryReadDeps, ten
 async function statusCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps, args: ExpertRegistryArgs, on: boolean): Promise<number> {
   const { io } = ctx;
   io.out(flagLine(on));
+  const verify = parseExpertVerifyFlag(ctx.env);
+  if (verify !== "off") io.out(verify === "on" ? `${EXPERT_VERIFY_FLAG_NAME}: på (verifikasjon ved import, publisering og eksport)` : `${EXPERT_VERIFY_FLAG_NAME}: UGYLDIG verdi (import, export, request-publish og publish nektes)`);
   if (!(await tenantKnown(read, args.tenant))) {
     io.err(`${args.tenant} finnes ikke`);
     return 3;
@@ -649,6 +674,30 @@ function printRegister(ctx: ExpertRegistryContext, tenant: string, result: Regis
   return 0;
 }
 
+/** Leser karantenekildene til håndtak FØR databasen: feil gir exit 2 og innholdet gjengis aldri. */
+function readQuarantine(ctx: ExpertRegistryContext, args: ExpertRegistryArgs): { readonly ok: true; readonly value: QuarantinedText[] } | { readonly ok: false; readonly code: number } {
+  const { io } = ctx;
+  const value: QuarantinedText[] = [];
+  let total = 0;
+  for (const entry of args.quarantine) {
+    let raw: string;
+    try {
+      raw = ctx.readFile(entry.path, MAX_QUARANTINE_BYTES);
+    } catch (error) {
+      if (isNotUtf8(error)) return { ok: false, code: rejectInput(io, "quarantine_not_utf8", `karantenekilden ${entry.source_id} er ikke gyldig UTF-8 tekst: lagre den som UTF-8 og prøv igjen`) };
+      io.err(`kunne ikke lese karantenekilden ${entry.source_id} (finnes filen, er den en vanlig fil, og er den høyst ${MAX_QUARANTINE_BYTES} byte?)`);
+      return { ok: false, code: 2 };
+    }
+    total += Buffer.byteLength(raw, "utf8");
+    if (total > MAX_QUARANTINE_TOTAL_BYTES) return { ok: false, code: rejectInput(io, "quarantine_too_large", `karantenekildene er til sammen for store (høyst ${MAX_QUARANTINE_TOTAL_BYTES} byte)`) };
+    value.push(quarantineRawText(entry.source_id, raw));
+  }
+  return { ok: true, value };
+}
+
+/** WP-EX4: `"off"` når flagget er av, ellers de ekte portene for tenanten. En ugyldig verdi er allerede avvist. */
+const verificationOf = (ctx: ExpertRegistryContext, tenant: string): RegistryVerification => (parseExpertVerifyFlag(ctx.env) === "on" ? ctx.ports.verification(tenant) : "off");
+
 async function importCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps, args: ExpertRegistryArgs): Promise<number> {
   const { io } = ctx;
   const confirmed = args.confirm !== null;
@@ -669,22 +718,13 @@ async function importCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps,
     io.err("utkastet er ikke gyldig JSON");
     return 2;
   }
-  const quarantined: QuarantinedText[] = [];
-  for (const entry of args.quarantine) {
-    let raw: string;
-    try {
-      raw = ctx.readFile(entry.path, MAX_QUARANTINE_BYTES);
-    } catch (error) {
-      if (isNotUtf8(error)) return rejectInput(io, "quarantine_not_utf8", `karantenekilden ${entry.source_id} er ikke gyldig UTF-8 tekst: lagre den som UTF-8 og prøv igjen`);
-      io.err(`kunne ikke lese karantenekilden ${entry.source_id} (finnes filen, er den en vanlig fil, og er den høyst ${MAX_QUARANTINE_BYTES} byte?)`);
-      return 2;
-    }
-    quarantined.push(quarantineRawText(entry.source_id, raw));
-  }
+  const captured = readQuarantine(ctx, args);
+  if (!captured.ok) return captured.code;
+  const quarantined = captured.value;
   const blocked = await preflight(ctx, read, args.tenant);
   if (blocked !== null) return blocked;
   const result = await registerVersion(
-    { pool: ctx.pool, scopes: new PgScopeResolver(ctx.pool), clock: ctx.clock },
+    { pool: ctx.pool, scopes: new PgScopeResolver(ctx.pool), clock: ctx.clock, verification: verificationOf(ctx, args.tenant) },
     { tenant_id: args.tenant, draft, ...(quarantined.length === 0 ? {} : { quarantined }), person_id: ctx.owner.owner_person_id, source: "cli", dry_run: !confirmed }
   );
   return printRegister(ctx, args.tenant, result, confirmed);
@@ -709,7 +749,7 @@ async function exportCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps,
   }
   let result: ExportResult;
   try {
-    result = await exportVersion(read, args.tenant, args.version as string, { person_id: ctx.owner.owner_person_id, source: "cli" }, { dry_run: !confirmed, ...(args.audience === null ? {} : { audience_scope: args.audience }) });
+    result = await exportVersion({ ...read, verification: verificationOf(ctx, args.tenant) }, args.tenant, args.version as string, { person_id: ctx.owner.owner_person_id, source: "cli" }, { dry_run: !confirmed, ...(args.audience === null ? {} : { audience_scope: args.audience }) });
   } catch (error) {
     file?.abort();
     throw error;
@@ -783,7 +823,8 @@ async function readJson(
 /** Stramming avbrytes aldri av et anker som ikke kan leses tilbake; da varsles det tydelig (selve overgangen gjelder). */
 const ANCHOR_WARNING = "ADVARSEL: endringen er utført, men revisjonsankeret kunne ikke leses tilbake (sjekkpunktet utenfor registertabellene mangler). Meld dette; se revisjonsraden expertise.anchor_unverified.";
 
-const publishDeps = (ctx: ExpertRegistryContext): PublishDeps => ({
+const publishDeps = (ctx: ExpertRegistryContext, tenant: string): PublishDeps => ({
+  verification: verificationOf(ctx, tenant),
   pool: ctx.pool,
   scopes: new PgScopeResolver(ctx.pool),
   clock: ctx.clock,
@@ -818,9 +859,11 @@ async function requestPublishCommand(ctx: ExpertRegistryContext, read: RegistryR
   const { io } = ctx;
   // `--stdout`: stdout er KUN forespørselen; alle menneskelinjer går til stderr
   const say = args.stdout ? (line: string): void => io.err(line) : (line: string): void => io.out(line);
+  const captured = readQuarantine(ctx, args);
+  if (!captured.ok) return captured.code;
   const blocked = await preflight(ctx, read, args.tenant);
   if (blocked !== null) return blocked;
-  const prepared = await preparePublication(publishDeps(ctx), { tenant_id: args.tenant, version_id: args.version as string, ...actorOf(ctx) });
+  const prepared = await preparePublication(publishDeps(ctx, args.tenant), { tenant_id: args.tenant, version_id: args.version as string, ...(captured.value.length === 0 ? {} : { quarantined: captured.value }), ...actorOf(ctx) });
   if (!prepared.ok) return printDenied(io, prepared);
   const signing = await ctx.ports.signingRequest(prepared.publication);
   if (!signing.ok) return printDenied(io, { code: "authority_denied", detail: signing.code });
@@ -858,9 +901,11 @@ async function publishCommand(ctx: ExpertRegistryContext, read: RegistryReadDeps
   const confirmed = args.confirm !== null;
   const approval = await readJson(ctx, { file: args.approvalFile, stdin: args.approvalStdin }, MAX_APPROVAL_BYTES, "approval", "godkjenningen");
   if (!approval.ok) return approval.code;
+  const captured = readQuarantine(ctx, args);
+  if (!captured.ok) return captured.code;
   const blocked = await preflight(ctx, read, args.tenant);
   if (blocked !== null) return blocked;
-  const result = await publishVersion(publishDeps(ctx), { tenant_id: args.tenant, version_id: args.version as string, approval: approval.value, ...actorOf(ctx), dry_run: !confirmed });
+  const result = await publishVersion(publishDeps(ctx, args.tenant), { tenant_id: args.tenant, version_id: args.version as string, approval: approval.value, ...(captured.value.length === 0 ? {} : { quarantined: captured.value }), ...actorOf(ctx), dry_run: !confirmed });
   if (!result.ok) return printDenied(io, result);
   io.out("");
   io.out(`Publisering i ${args.tenant}${confirmed ? "" : " (DRY-RUN)"}:`);

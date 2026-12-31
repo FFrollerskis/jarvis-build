@@ -35,7 +35,7 @@ const poisonPorts = (): ExpertRegistryPorts => {
   const touched = (): never => {
     throw new Error("port_touched");
   };
-  return { constitution: { verify: async () => touched() }, models: { isRegistered: () => touched() }, authority: { authorize: async () => touched() }, signingRequest: async () => touched() };
+  return { constitution: { verify: async () => touched() }, models: { isRegistered: () => touched() }, authority: { authorize: async () => touched() }, signingRequest: async () => touched(), verification: () => touched() };
 };
 
 interface Harness {
