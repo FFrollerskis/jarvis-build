@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { createConnection } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
 import { COMMS_PEPPER_REF, CommsStore, DEFAULT_AI_DISCLOSURE_TEXT, parseCommsConfig, recipientHash } from "@jarvis/comms";
@@ -267,6 +268,46 @@ describe("innkommende gjennom den signerte webhook-ruten", () => {
     const calls = await act("list_calls", { direction: "inbound" });
     expect(calls.status).toBe(200);
     expect(JSON.stringify(calls.body)).not.toContain(remote);
+  });
+});
+
+describe("webhookens lesefrist og takt", () => {
+  const unknownCall = (): Record<string, unknown> => incoming(`pc-${key("edge")}`, nextRecipient(), testNumber(9999));
+
+  it("en kropp som aldri blir ferdig avbrytes etter fristen: forbindelsen lukkes, ingenting lagres", async () => {
+    const slow = await startRig({ telephony: { ...runtime.apiDeps(gateway, [TENANT])!, bodyRead: { deadlineMs: 500 } } });
+    const count = async (): Promise<number> => ((await db.adminPool.query("SELECT count(*)::int AS n FROM telephony_call_sessions")).rows[0] as { n: number }).n;
+    const before = await count();
+    const socket = createConnection({ host: "127.0.0.1", port: Number(new URL(slow.base).port) });
+    try {
+      let answered = "";
+      let closed = false;
+      socket.on("data", (d) => { answered += d.toString("latin1"); });
+      socket.on("close", () => { closed = true; });
+      socket.on("error", () => { closed = true; });
+      socket.write("POST /webhooks/telephony/events HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: 1000\r\n\r\n{");
+      const started = Date.now();
+      while (!closed && Date.now() - started < 6000) await new Promise((r) => setTimeout(r, 25));
+      expect(closed, "forbindelsen lukkes av lesefristen, ikke av Nodes 300 s").toBe(true);
+      expect(Date.now() - started).toBeLessThan(4000);
+      expect(answered).not.toContain("200 OK");
+      expect(await count()).toBe(before);
+    } finally {
+      socket.destroy();
+      await slow.close();
+    }
+  }, 30_000);
+
+  it("leverandør-webhooken har den strenge per-IP-grensen; eierens handlinger har den ikke", async () => {
+    const strict = await startRig({ telephony: runtime.apiDeps(gateway, [TENANT]), rateLimits: { perIpPerMinute: 100_000, authPerIpPerMinute: 2, perDevicePerMinute: 100_000 } });
+    try {
+      const statuses: number[] = [];
+      for (let i = 0; i < 3; i += 1) statuses.push((await webhook(unknownCall(), { base: strict.base })).status);
+      expect(statuses).toEqual([200, 200, 429]);
+      for (let i = 0; i < 4; i += 1) expect((await strict.post("/telephony/action", { grant_token: "owner-signed", action: "list_numbers", parameters: {} })).status).toBe(200);
+    } finally {
+      await strict.close();
+    }
   });
 });
 

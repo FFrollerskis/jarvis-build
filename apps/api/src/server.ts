@@ -259,11 +259,13 @@ export interface ApiDeps {
    * WP-JX5a: telefonikjernen. DORMANT og `NOT VERIFIED`: `main.ts` setter den KUN med `JARVIS_TELEPHONY=on`; uten den finnes ingen av rutene (404, identisk med main) og de er ikke i den strenge per-IP-grensen.
    *  - `webhook`: `POST /webhooks/telephony/events` - KUN når en leverandør er valgt. SAMME «signatur ER autentisering»-prinsipp som de andre webhookene: rå kropp med hard størrelsesgrense FØR signaturen; hvilket nummer
    *    som ble ringt avgjør tenant, aldri innringeren. Ytringer vurderes av nødregelen og lagres aldri.
-   *  - `action`: eierens `POST /telephony/action`. Grant -> KUN den suverene eieren -> step-up (unntatt lesing og avbrytelse) -> `gateway.execute()` (`telephony.*`; ringing er klasse D).
+   *  - `action`: eierens `POST /telephony/action`. Grant -> KUN den suverene eieren -> step-up (unntatt lesing) -> `gateway.execute()` (`telephony.*`; ringing er klasse D).
+   * `bodyRead` (valgfri) er lesefristen for webhook-kroppen (som `comms.webhooks.bodyRead`); utelatt = standardverdiene (`DEFAULT_WEBHOOK_BODY_READ`). Kun testene setter den.
    */
   telephony?: {
     webhook?: Pick<InboundService, "handle">;
     action: { gateway: ToolGateway };
+    bodyRead?: Partial<WebhookBodyReadConfig>;
   };
   /**
    * Remediering del 2 (JARVIS-065): den ENE validerte eier-identiteten (fra `loadOwnerConfig`). Brukes KUN til å fylle
@@ -2459,9 +2461,10 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     return json(res, 403, { error: "tool_denied", reason: result.reason, request_id: requestIdOf(res) });
   }
 
-  // WP-JX5a: signert leverandørhendelse for telefoni. Finnes ikke uten en valgt leverandør (404). Rå kropp med hard grense FØR signaturen vurderes i tjenesten; svaret er instruksjoner til leverandøren, aldri data fra Jarvis.
+  // WP-JX5a: signert leverandørhendelse for telefoni. Finnes ikke uten en valgt leverandør (404). Rå kropp med hard grense OG lesefrist for HELE kroppen FØR signaturen vurderes i tjenesten (som komms og finans: uten fristen kan en treg, uautentisert
+  // avsender holde forbindelsen og bufferen til Nodes `requestTimeout`); svaret er instruksjoner til leverandøren, aldri data fra Jarvis.
   if (deps.telephony?.webhook !== undefined && req.method === "POST" && url.pathname === "/webhooks/telephony/events") {
-    const rawBody = await readRawBodyLimited(req, TELEPHONY_WEBHOOK_MAX_BYTES);
+    const rawBody = await readRawBodyGuarded(req, TELEPHONY_WEBHOOK_MAX_BYTES, webhookBodyGuardFor(deps.telephony, deps.telephony.bodyRead));
     const reply = await deps.telephony.webhook.handle({ headers: req.headers, rawBody });
     res.writeHead(reply.status, { "content-type": reply.content_type });
     res.end(reply.body);
