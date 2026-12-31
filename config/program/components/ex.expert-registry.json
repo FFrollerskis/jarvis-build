@@ -20,8 +20,8 @@
       "modules/expert-registry/src/index.ts",
       "modules/expert-registry/src/writer.ts"
     ],
-    "fingerprint": "sha256:cdd2e985be821c8598f26f735c35ae0167fd73d5b25ccf27b8e5da44c3e4ba42",
-    "changed_at": "2026-12-31T08:45:25.472Z"
+    "fingerprint": "sha256:2b8527a1d3be170a6d0402a637413bfb53f4d52667ce20057fd3c01694d7974a",
+    "changed_at": "2026-12-31T11:04:26.287Z"
   },
   "code_paths": [
     "apps/api/src/expert-registry-cli.ts",
