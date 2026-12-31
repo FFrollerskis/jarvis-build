@@ -582,6 +582,8 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   await planTelephonyOfSpace(client, mode, result, tenantId, space);
   await planEvalLabOfSpace(client, mode, result, tenantId, space);
   await planExperiencesOfSpace(client, mode, result, tenantId, space);
+  // WP-JX6a (migrasjon 225): identitetsprofilens versjoner (eierskrevet tekst, alltid rommet `personal`). Append-only med DELETE kun i en slettetransaksjon.
+  add(result, "identity_profile_versions", await run(client, mode, "identity_profile_versions", "tenant_id = $1 AND memory_space_id = $2", [tenantId, space]));
   return result;
 }
 
@@ -1185,6 +1187,8 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     // rader her (CHECK forbyr helse og gjest), og gir 0 uten feil.
     await planOutcomeLedgerOfPerson(client, mode, result, tenantId, personId);
     await planEvalLabOfPerson(client, mode, result, tenantId, personId);
+    // WP-JX6a: identitetsprofilversjonene personen selv har skrevet (rommet `personal`, RESTRICTIVE memory-space-RLS).
+    add(result, "identity_profile_versions", await run(client, mode, "identity_profile_versions", "tenant_id = $1 AND person_id = $2", ownedValues));
     return result;
   });
   // Grafens entiteter til slutt: koblingene og relasjonene er slettet i ALLE romgruppene over (en lenke kan ligge i et annet rom enn entiteten, og fremmednøkkelen har ingen kaskade).

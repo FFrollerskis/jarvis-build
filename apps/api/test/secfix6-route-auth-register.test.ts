@@ -46,7 +46,8 @@ describe("R8b register: form og dekning", () => {
     // WP-EV4: +1 eier (/evals/query) og +1 eier+step-up (/evals/mutate).
     // WP-CI1a: +`/owner/experience-ledger` (eier: kun lesing) og `.../forget` (eier+step-up).
     // WP-JX5a: +`/webhooks/telephony/events` (anonym: leverandørsignert) og `/telephony/action` (eier+step-up). Samlet: anonym 19, eier 38, eier+step-up 37.
-    expect(counts).toEqual({ "anonym": 19, "grant": 49, "eier": 38, "eier+step-up": 37 });
+    // WP-JX6a: +`/owner/identity-profile` (eier: kun lesing) og `.../write` (eier+step-up). Samlet: eier 39, eier+step-up 38.
+    expect(counts).toEqual({ "anonym": 19, "grant": 49, "eier": 39, "eier+step-up": 38 });
   });
 });
 
@@ -225,6 +226,17 @@ describe("R8b øvrige moduler: markører i koden", () => {
     expect(text).toMatch(/if \(forgetting\) \{\s*const stepUp = h\.stepUp\(identity, "experience_ledger_forget"\);/);
     expect(text.indexOf("h.requireOwner(identity")).toBeLessThan(text.indexOf("h.stepUp(identity"));
     expect(text.indexOf("h.stepUp(identity")).toBeLessThan(text.indexOf("deps.forget("));
+  });
+
+  it("/owner/identity-profile: eier for lesing; skriving har i tillegg step-up, og eierporten kommer først", () => {
+    expect(claimOf("POST /owner/identity-profile")).toBe("eier");
+    expect(claimOf("POST /owner/identity-profile/write")).toBe("eier+step-up");
+    const text = code("apps/api/src/identity-profile-routes.ts");
+    expect(text).toMatch(/if \(!\(await h\.requireOwner\(identity, \{ tool_id: IDENTITY_PROFILE_TOOL_ID, action: label \}\)\)\) return true;/);
+    expect(text).toMatch(/if \(writing\) \{\s*const stepUp = h\.stepUp\(identity, `identity_profile_\$\{label\}`\);/);
+    expect(text.indexOf("h.requireOwner(identity")).toBeLessThan(text.indexOf("h.stepUp(identity"));
+    expect(text.indexOf("h.stepUp(identity")).toBeLessThan(text.indexOf("deps.save("));
+    expect(text.indexOf("h.stepUp(identity")).toBeLessThan(text.indexOf("deps.rollback("));
   });
 
   it("/owner/memory-data: eier og step-up for alle handlinger", () => {

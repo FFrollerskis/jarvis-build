@@ -177,6 +177,7 @@ import { buildSloReaders, createSloReportProvider } from "./slo-source.ts";
 import { parseIncidentProducerConfig, startApiIncidentProducers } from "./incident-producers.ts";
 import { startDiagnosticIndexProjector } from "./diagnostic-index-wiring.ts";
 import { startExperienceLedger } from "./experience-ledger-wiring.ts";
+import { identityPresenceOrExit } from "./identity-presence-wiring.ts";
 import { createInfraStatusSource } from "./infra-status-source.ts";
 import { createRadarState, radarSweepFailures } from "./evolution-radar.ts";
 import { radarPersistenceOrExit } from "./evolution-radar-wiring.ts";
@@ -300,6 +301,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret (rapportseksjon EV-11 og en nattlig jobb som fører avgjorte vekst-eksperimenter og rydder etter oppbevaringsgrensen) - KUN med JARVIS_EV_OUTCOME_LEDGER=on (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller en ugyldig oppbevaringsverdi stopper oppstarten, kun koden i meldingen).
   // PÅ krever migrasjon 285. AV: ingen databaselesing, ingen jobb, ingen seksjon og ingen logglinje (identisk med main). Lageret er evidens: ingenting her aktiverer læring eller endrer en terskel.
   const outcomeLedger = await outcomeLedgerOrExit(pool, "api", process.env);
+  // WP-JX6a: identitetsprofilen (JARVIS_IDENTITY_PROFILE=on, migrasjon 225) og tilstedeværelse (JARVIS_PRESENCE=on) - kun lesefelt i selvdiagnosen og eierens profilruter; gir ingen autoritet.
+  // AV: ingen leser, ingen rute og intet databasekall (identisk med main); en ukjent flaggverdi stopper oppstarten.
+  const identityPresence = await identityPresenceOrExit(pool, process.env);
   // WP-MC9 del b (HF3 MC-9): org-runtimen (flagg JARVIS_MC_PER_ORG_FANOUT; AV = ingen lesing, ingen installert runtime og et tomt gateway-objekt), se org-runtime-wiring.ts.
   const orgRuntime = await orgRuntimeOrExit(pool, "api", process.env, { owner, tenants: ownerTenants, connections, membershipEnabled: mcMembership.enabled });
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
@@ -1382,7 +1386,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
             backupStatusReadable: backupStatusSource !== undefined,
             // WP-OPS2a K1: samme bryter som leseren - uten registrerte tikk står den gamle begrensningen («jeg ser ikke watchdogens status»).
             watchdogStateReadable: incidentProducerConfig.enabled
-          }
+          },
+          ...identityPresence.selfModel
         },
         slo: { report: sloReports },
         // WP-C3 (Q-45 b): autentiseringsmetode (pat/app, installasjons-id, utløp, repo-scope, rettigheter) i get_connector_status - aldri tokenverdier.
@@ -1871,6 +1876,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(memoryData ? { memoryData } : {}),
     // WP-CI1a: eierens innsyn i erfaringsregisteret (`/owner/experience-ledger`, `.../forget`) finnes KUN med JARVIS_CI_EXPERIENCE=true. Eier-porten er `ownerGate` over.
     ...(experienceLedger ? { experienceLedger: experienceLedger.api } : {}),
+    // WP-JX6a: eierens profilruter (`/owner/identity-profile`, `.../write`) finnes KUN med JARVIS_IDENTITY_PROFILE=on. Eier-porten er `ownerGate` over.
+    ...(identityPresence.api ? { identityProfile: identityPresence.api } : {}),
     // WP-MC6b: eierens rute for AI-grensen (status og innstramming) finnes KUN med JARVIS_MC_AI_EGRESS=observe|enforce. Eier-porten er `ownerGate` over.
     ...(aiEgress.port !== undefined ? { aiEgressOwner: { pool, mode: aiEgress.port.mode }, aiEgressVoice: aiEgress.port } : {}),
     // WP-D2 (UA-3 «churn/product usage»): produktbruk-webhooken er AV som standard - ruten finnes først når eieren har satt JARVIS_PRODUCT_USAGE_TENANT_ID (en bedrifts-tenant;

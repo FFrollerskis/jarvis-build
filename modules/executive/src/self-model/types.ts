@@ -37,6 +37,34 @@ export interface SelfDiagnosis {
   /** Områder uten måling (ingen leser, leseren feilet, eller bevisst ikke bygget ennå). */
   unknown: string[];
   limitations: Limitation[];
+  /** WP-JX6a (flagg `JARVIS_IDENTITY_PROFILE`): eierskrevet profil, kun lesefelt; ellers finnes ikke feltet. */
+  identity_profile?: IdentityProfileRead;
+  /** WP-JX6a (flagg `JARVIS_PRESENCE`): tilstedeværelse, kun lesefelt; ellers finnes ikke feltet. */
+  user_presence?: UserPresenceRead;
+}
+
+/** WP-JX6a: eierens egen tekst om hvem Jarvis er. DATA, aldri instruksjon eller autoritet. */
+export interface IdentityProfileRead {
+  note: string;
+  version: number;
+  name: string;
+  role: string;
+  mission: string;
+}
+
+/** WP-JX6a: ett tilstedeværelsesfaktum. `unknown` har aldri verdi eller basis. */
+export interface PresenceFactRead {
+  status: "known" | "unknown";
+  value: string | null;
+  basis: "deterministic" | "inferred" | null;
+  confidence: number;
+  reason: string;
+  observed_at: string | null;
+}
+
+export interface UserPresenceRead {
+  resolved_at: string;
+  facts: Record<string, PresenceFactRead>;
 }
 
 export type LimitationKind = "policy" | "technical" | "deferred" | "unverified";

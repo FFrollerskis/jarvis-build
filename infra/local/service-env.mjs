@@ -506,6 +506,8 @@ export const SERVICE_ENV = {
     "JARVIS_DIAGNOSTIC_INDEX_ENABLED", "JARVIS_DIAGNOSTIC_INDEX_INTERVAL_MS", "JARVIS_DIAGNOSTIC_INDEX_BATCH",
     // WP-CI1a (HF6 CI-1): erfaringsregisteret (migrasjon 255). AV som standard, kun eksakt «true»; en ukjent verdi stopper oppstarten. Api-only (worker og CLI leser den ikke i drift: CLI-en kjører i `migrate`). Vakt: `wpci1a-env.test.ts`.
     "JARVIS_CI_EXPERIENCE",
+    // WP-JX6a (HF5 JX-6): identitets-/oppdragsprofilen (migrasjon 225) og tilstedeværelsesoppløseren. Begge AV som standard, kun eksakt «on» slår på; en ukjent verdi stopper oppstarten. Api-only; ingen hemmeligheter. Vakt: `wpjx6a-env.test.ts`.
+    "JARVIS_IDENTITY_PROFILE", "JARVIS_PRESENCE",
     // WP-K (D-471, JARVIS-053): oppbevaring (dager, 30..3650, standard 90) for den varige policy-journalen - retensjonssveipet kjører i api-prosessen.
     "JARVIS_POLICY_AUDIT_RETENTION_DAYS",
     // WP-D2 (JARVIS-044/Q-48): dashbord-ruten for å opprette en bedrifts-tenant er AV som standard (api-only; CLI-en trenger ikke flagget).

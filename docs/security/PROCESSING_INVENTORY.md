@@ -390,6 +390,16 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **DPIA-trigger (§3):** ingen treffes av radene (ingen særlige kategorier, ikke innhold, ingen automatisert beslutning). Et senere steg som BRUKER radene må vurderes på nytt.
 - **Tabeller:** `ci_capture_marks`, `ci_experiences`, `ci_missed_opportunities`, `ci_session_deltas`
 
+### Identitets- og oppdragsprofilen (WP-JX6a, migrasjon 225; DORMANT bak `JARVIS_IDENTITY_PROFILE=on`, `NOT VERIFIED`)
+
+- **Formål:** Eierens egen, versjonerte beskrivelse av hvem Jarvis er (navn, rolle, oppdrag, verdier, arbeidsmåte). Teksten er DATA: ingen policy, tillatelse, ruting, verktøyvalg eller systemprompt leser den. Eneste leser er eierens selvdiagnose, der navn, rolle og oppdrag står merket som eierskrevet tekst.
+- **Memory space/tenant:** alltid rommet `personal`; tenant-skopet med FORCE RLS (tenant + RESTRICTIVE memory space), klassifisert ORG_OWNED; append-only (en ny versjon og en tilbakerulling er nye rader).
+- **Datakategori:** Eierskrevet fritekst som kan inneholde personopplysninger eieren selv skriver. Hemmeligheter avvises ved skriving (ingen redigert lagring). I tillegg: forfatterens person-id, økt-id, kilde og tidspunkt. Revisjonsraden bærer kun versjonsnummer, aldri teksten.
+- **Retensjon:** Til sletting. Sletting av rommet `personal`, personen (egne versjoner) og tenanten fjerner radene (sletteplanen); ingen automatisk utløp.
+- **Eksterne mottakere:** Ingen egne. Står profilen i et svar fra selvdiagnosen, kan modellen som betjener samtalen motta den, som annen diagnosetekst.
+- **DPIA-trigger (§3):** ingen treffes (ingen særlige kategorier kreves eller behandles automatisert).
+- **Tabeller:** `identity_profile_versions`
+
 ## 2. Eksterne behandlere av innhold
 
 ### 2a. Modellleverandører (LLM) - erstatter `TBD`-raden i `PROCESSOR_REGION_MATRIX.md`

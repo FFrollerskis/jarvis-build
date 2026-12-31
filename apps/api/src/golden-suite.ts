@@ -267,7 +267,8 @@ export const WIRING_LOCKS: readonly WiringLock[] = [
   { rule: "radarinnhold går gjennom sikkerhetssonen før det telles", production: "apps/api/src/evolution-radar.ts", symbol: "ingestRadarItem", tests: ["evolution-radar.test.ts"] },
   { rule: "taint-port og bundet bekreftelse for utgående handlinger", production: "modules/tool-gateway/src/mesh-bridge.ts", symbol: "requiresConfirmationWhenTainted", tests: ["part3-taint-confirmations.test.ts"] },
   { rule: "bekreftelse for oppslag hos en tredjepart i urene turer", production: "modules/tool-gateway/src/mesh-bridge.ts", symbol: "decideTaintedRead", tests: ["secfix29-read-egress.test.ts"] },
-  { rule: "selvdiagnosen presenterer aldri en stanset tilkobling som virksom (registerets stopp-regler i faktaene)", production: "apps/api/src/main.ts", symbol: "selfModelConnectorStatus", tests: ["wpjx6a-capability-claims.test.ts"] }
+  { rule: "selvdiagnosen presenterer aldri en stanset tilkobling som virksom (registerets stopp-regler i faktaene)", production: "apps/api/src/main.ts", symbol: "selfModelConnectorStatus", tests: ["wpjx6a-capability-claims.test.ts", "wpjx6a-identity-boot.test.ts"] },
+  { rule: "identitetsprofilen og tilstedeværelsen er kun lesefelt i selvdiagnosen (ingen autoritet; av = ingenting)", production: "apps/api/src/main.ts", symbol: "identityPresenceOrExit", tests: ["wpjx6a-identity-boot.test.ts", "wpjx6a-identity-authority.test.ts"] }
 ];
 
 /** Suiten som data (versjonert, digest-låst). */

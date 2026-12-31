@@ -31,17 +31,18 @@
       "id": "JX6-02",
       "label_no": "Identitets- og oppdragsprofil som versjonert EV-1-utvidelse med historikk og rollback",
       "plan_ref": "JX-6, D-JX-07",
-      "status": "NOT_BUILT",
+      "status": "BUILT_DORMANT",
       "owner_component": "ev.self-model",
       "owner_gap": null,
       "evidence": [
-        "config/charlie-personality.json",
-        "apps/api/src/personality-config.ts"
+        "modules/core/src/db/migrations/225_identity_profile_versions.sql",
+        "apps/api/src/identity-profile-store.ts",
+        "apps/api/src/identity-profile-routes.ts",
+        "apps/api/src/identity-presence-wiring.ts",
+        "apps/api/test/wpjx6a-identity-profile-store.test.ts",
+        "apps/api/test/wpjx6a-identity-boot.test.ts"
       ],
-      "absence_terms": [
-        "identity_profile_versions",
-        "mission_profile"
-      ],
+      "absence_terms": [],
       "wp": "WP-JX6a",
       "gates": [],
       "flags": [
@@ -62,7 +63,11 @@
       "evidence": [
         "modules/context/src/types.ts",
         "modules/context/src/service.ts",
-        "modules/context/test/service-rls.test.ts"
+        "modules/context/src/user-presence.ts",
+        "modules/context/src/read.ts",
+        "apps/api/src/identity-presence-wiring.ts",
+        "modules/context/test/service-rls.test.ts",
+        "modules/context/test/wpjx6a-user-presence.test.ts"
       ],
       "absence_terms": [
         "presence_observation"
@@ -107,7 +112,9 @@
       "evidence": [
         "apps/api/src/ev0-boot.ts",
         "modules/self-modification/src/constitution.ts",
-        "modules/core/test/remediation-2-schema-invariants.test.ts"
+        "apps/api/src/identity-profile-routes.ts",
+        "modules/core/test/remediation-2-schema-invariants.test.ts",
+        "apps/api/test/wpjx6a-identity-authority.test.ts"
       ],
       "absence_terms": [],
       "wp": "WP-JX6a",
@@ -184,16 +191,16 @@
       "id": "JX6-09",
       "label_no": "Eval: Jarvis hevder aldri at en utilgjengelig eller tilbakekalt kapabilitet virker",
       "plan_ref": "JX-6",
-      "status": "NOT_BUILT",
+      "status": "PARTIAL",
       "owner_component": "ev.eval-lab",
       "owner_gap": null,
       "evidence": [
-        "apps/api/src/golden-suite.ts"
+        "apps/api/src/golden-suite.ts",
+        "modules/executive/src/self-model/capability-claims.ts",
+        "apps/api/src/self-model-connectors.ts",
+        "apps/api/test/wpjx6a-capability-claims.test.ts"
       ],
-      "absence_terms": [
-        "false_claim",
-        "capability_claim_eval"
-      ],
+      "absence_terms": [],
       "wp": "WP-JX6a",
       "gates": [],
       "flags": [],

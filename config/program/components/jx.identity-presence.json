@@ -1,0 +1,99 @@
+{
+  "schema_version": "1.0.0",
+  "component_id": "jx.identity-presence",
+  "title": "Identitetsprofil og tilstedeværelse",
+  "summary": "Eierskrevet, versjonert identitets- og oppdragsprofil og en deterministisk tilstedeværelsesoppløser; begge kun lesefelt i selvdiagnosen, aldri autoritet. Sovende (flagg AV).",
+  "kind": "module",
+  "canonical_owner": {
+    "plan": "HF5",
+    "subsystem": "JX-6",
+    "d_refs": []
+  },
+  "runtime_state": "dormant",
+  "verification": "NOT_VERIFIED",
+  "last_verified": null,
+  "evidence_ref": null,
+  "contract": {
+    "version": "0.1.0",
+    "schema_version": "0.1.0",
+    "files": [
+      "apps/api/src/identity-presence-wiring.ts",
+      "apps/api/src/identity-profile-routes.ts",
+      "apps/api/src/identity-profile-store.ts",
+      "modules/context/src/user-presence.ts"
+    ],
+    "fingerprint": "sha256:e3fd837b6a20be702d9076e8032fe13ef98500d68a82f2fee465ddff4fbfeaed",
+    "changed_at": "2026-12-31T17:28:01.619Z"
+  },
+  "code_paths": [
+    "apps/api/src/identity-presence-wiring.ts",
+    "apps/api/src/identity-profile-routes.ts",
+    "apps/api/src/identity-profile-store.ts",
+    "modules/context/src/user-presence.ts"
+  ],
+  "state_store": {
+    "tables": [
+      "identity_profile_versions"
+    ],
+    "planned_tables": [],
+    "runtime_tables": [],
+    "migrations": [
+      "225_identity_profile_versions.sql"
+    ],
+    "services": [],
+    "files": []
+  },
+  "events_out": [],
+  "events_in": [],
+  "dependencies": [
+    {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.memory",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ev.self-model",
+      "min": "0.3.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ua.context",
+      "min": "0.1.0",
+      "max": "0.x"
+    }
+  ],
+  "risk": {
+    "data_sensitivity": "PRIVATE",
+    "memory_spaces": [
+      "personal"
+    ],
+    "max_action_class": "none",
+    "authority_domain": "personal"
+  },
+  "owner": {
+    "role": "owner",
+    "escalation": "eier",
+    "runbook": "docs/runbooks/WPJX6A_IDENTITY_PRESENCE.md"
+  },
+  "pending_work": [
+    {
+      "wp": "WP-JX6a",
+      "note": "Utsatt: forslagsflyt for mål og arbeidsmåte (EV-15), skrivende context-signaler (sted, møte, aktivitet leses, men skrives ikke i drift) og eierens navngitte D-beslutning for aktivering.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "Profilen er data uten autoritet: ingen policy, tillatelse, ruting, verktøyvalg, jobb eller systemprompt leser den; kun eierrutene skriver den (append-only).",
+    "Tilstedeværelsen lagres ikke; et utledet signal forblir utledet, og konflikt eller foreldet signal gir ukjent."
+  ]
+}

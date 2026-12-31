@@ -22,6 +22,7 @@
     "jx.continuity-audit": ["program.canonical-index"],
     "jx.control-center": ["ua.control-center"],
     "jx.crm-calls": ["ua.business", "ua.comms"],
+    "jx.identity-presence": ["ev.self-model", "ua.context"],
     "jx.impact-ledger": ["ev.outcome-ledger", "ua.executive"],
     "jx.knowledge-gap-workspace": ["ua.knowledge"],
     "jx.resilience": ["core.tasks", "core.watchdog"],

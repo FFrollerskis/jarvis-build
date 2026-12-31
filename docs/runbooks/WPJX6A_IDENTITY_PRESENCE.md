@@ -1,0 +1,46 @@
+# WP-JX6a: identitetsprofil, tilstedeværelse og kapabilitetspåstander
+
+Status: **DORMANT** (begge flagg AV). Ingenting er kjørt på NAS: **NOT VERIFIED**. Å slå noe på krever eierens navngitte D-beslutning og portene i `config/continuity/activation.json` (JX6: G01, G02, G06, G16, HF1-DOD-02).
+
+## Hva som er bygget
+
+| Del | Hva | Flagg |
+| --- | --- | --- |
+| Profil | Tabell `identity_profile_versions` (migrasjon 225): navn, rolle, oppdrag, verdier, arbeidsmåte. Append-only, én aktiv versjon pr tenant, tilbakerulling = ny versjon, FORCE RLS, hemmelighetsskann ved skriving, revisjonsrad pr ny versjon. | `JARVIS_IDENTITY_PROFILE` |
+| Tilstedeværelse | Ren funksjon over det verifiserte grantet (kanal, økt, enhet, rom) og context-signalene (sted, møte, aktivitet). Ingen lagring. | `JARVIS_PRESENCE` |
+| Kapabilitetspåstander | Selvdiagnosen presenterer aldri stanset, tilbakekalt, usunn, uprøvd eller ikke-tilkoblet kapabilitet som virksom. Alltid på (feilretting, ikke flagg). | ingen |
+
+Profilen og tilstedeværelsen er **lesefelt i selvdiagnosen** og gir ingen rettigheter: ingen policy, ruting, verktøyvalg, jobb eller systemprompt leser dem. Profilteksten behandles som data: står den i et svar, er den merket som eierskrevet tekst, på én linje.
+
+Begrenset: context-signalene (sted, møte, aktivitet) leses, men ingen produksjonsvei skriver dem ennå, så de står som «ukjent» i drift. Selvtilstanden leses ved hver forespørsel, men connectorhelse oppdateres bare ved bruk og i det daglige sveipet: kravet «à jour innen ett minutt» (JX6-10) er **PARTIAL**.
+
+## Ruter (kun eier; finnes bare med `JARVIS_IDENTITY_PROFILE=on`)
+
+Alle er `POST` med JSON-kropp og det vanlige grantet. Skriving krever step-up (signert enhet, eierkanal).
+
+| Rute | Kropp | Svar |
+| --- | --- | --- |
+| `/owner/identity-profile` | `{"action":"active"}` | `data.profile` (eller `null`) |
+| `/owner/identity-profile` | `{"action":"history","limit":20}` (1-100) | `data.versions`, nyeste først |
+| `/owner/identity-profile/write` | `{"action":"save","expected_version":N,"profile":{"name":"…","role":"…","mission":"…","values":"…","working_style":"…"}}` | `data.profile` |
+| `/owner/identity-profile/write` | `{"action":"rollback","version":N,"confirm":true,"expected_version":M}` | `data.profile` (ny versjon) |
+
+`expected_version` er valgfri: 0 betyr «ingen profil». Avvik gir `409 version_conflict` med `active_version`. Grenser (tegn): navn 80, rolle 200, oppdrag/verdier/arbeidsmåte 2000. Navn, rolle og oppdrag kreves. Hemmeligheter gir `400 secret_detected` og lagres ikke.
+
+## Aktivering (eierens steg)
+
+1. Eierens navngitte D-beslutning, og portene i `config/continuity/activation.json` er bestått.
+2. Kjør migrasjon 225 (vanlig migreringsløp; `migrate`-containeren).
+3. Sett `JARVIS_IDENTITY_PROFILE=on` og/eller `JARVIS_PRESENCE=on` i `.env` og start `api` på nytt. Kun eksakt `on` slår på; en ukjent verdi stopper oppstarten, og profil-flagget uten tabellen (migrasjon 225 mangler) stopper oppstarten.
+4. Skriv første versjon fra eierflaten (`save` med `expected_version: 0`). Spør så «er du frisk» eller «hva er galt med deg»: profilen står som «Hvem jeg er (profil v1, …)».
+
+## Tilbakerulling
+
+- Slå av flagget og start `api` på nytt: rutene, leserne og databasekallene forsvinner (identisk med før). Tabellen blir stående (additiv migrasjon) og gjør ingenting.
+- Innhold: rull tilbake til en tidligere versjon (`rollback`), aldri ved å endre rader.
+- Sletting: vanlig sletting av minneområdet `personal`, personen eller tenanten tar profilen (sletteplanen).
+
+## Ikke verifisert / utsatt
+
+- NOT VERIFIED: ingenting er kjørt mot NAS, ekte modell eller ekte enheter. Testene kjører mot innebygd Postgres og falske modeller.
+- Utsatt: forslagsflyt for mål og arbeidsmåte (EV-15), skrivende context-signaler, egen «hvem er du»-rute, `executive.get_capability_status`/`get_connector_status` tar ikke hensyn til frys/tilbakekalling, og MC6a-organisasjonsfrys ses ikke av selvdiagnosen.

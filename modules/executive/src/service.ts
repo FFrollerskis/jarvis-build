@@ -10,7 +10,7 @@ import {
   composeValueReport, deriveChangeFreeze, describeValueLoops, evaluateBuilderLoopReadiness, proposeOpsActions,
   type ValueMeasurementSource, type ValueMeasurement, type ValueReport, type ValueRuntimeFacts, type ValueWindows
 } from "./value/index.ts";
-import { buildLimitationRegistry, composeSelfDiagnosis, type LimitationInput, type ObservationReader, type SelfDiagnosis } from "./self-model/index.ts";
+import { buildLimitationRegistry, composeSelfDiagnosis, type IdentityProfileRead, type LimitationInput, type ObservationReader, type SelfDiagnosis, type UserPresenceRead } from "./self-model/index.ts";
 import { INFRA_TARGETS, composeInfraStatus, type InfraStatusReport, type InfraStatusSource, type InfraTargetFacts } from "./infra/index.ts";
 import { OWNER_STEP_UP_CHANNELS, canonicalizeStrict, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import type { FinanceKillSwitch } from "@jarvis/finance";
@@ -94,6 +94,10 @@ export interface ExecutiveServiceOptions {
   selfModel?: {
     readers: Readonly<Record<string, ObservationReader | undefined>>;
     limitations: LimitationInput;
+    /** WP-JX6a: kun satt med `JARVIS_IDENTITY_PROFILE=on`. Eierskrevet tekst til et lesefelt; aldri inn i policy, ruting eller verktøyvalg. */
+    identityProfile?: (identity: IdentityContext) => Promise<IdentityProfileRead | null>;
+    /** WP-JX6a: kun satt med `JARVIS_PRESENCE=on`. Deterministisk tilstedeværelse til et lesefelt; gir aldri autoritet. */
+    userPresence?: (identity: IdentityContext) => Promise<UserPresenceRead>;
   };
   /** EV-2 (D-417): SLO-/drift-/dataskvalitetsrapport (injisert fra `apps/api`; kun lesing av eksisterende observerbarhet). */
   slo?: { report(): Promise<SloReport> };
@@ -637,12 +641,30 @@ export class ExecutiveService {
    * EV-1 (D-412): «Hva er galt med deg akkurat nå?» - kildebelagt selvdiagnose + begrensninger. RENT lesende; hver observasjon bærer kilde og
    * tidspunkt; ukjent er UNKNOWN (aldri «frisk»). INGEN nøstede `gateway.execute()`-kall: lesere er injisert og leser sine egne kilder.
    */
-  async getSelfDiagnosis(): Promise<SelfDiagnosis> {
+  async getSelfDiagnosis(identity?: IdentityContext): Promise<SelfDiagnosis> {
     const sm = this.options.selfModel;
-    return composeSelfDiagnosis({
+    let diagnosis = await composeSelfDiagnosis({
       readers: sm?.readers ?? {},
       limitations: buildLimitationRegistry(sm?.limitations ?? { forbiddenModelToolIds: [], connectors: [], modelProfiles: [], allModelCapabilities: [] })
     });
+    // WP-JX6a: lesefeltene finnes bare når flaggene er på (ellers er leserne ikke satt, og svaret er uendret). En leser som feiler gir «kan ikke måle», aldri en gjetning; feilteksten gjentas ikke.
+    if (identity === undefined) return diagnosis;
+    if (sm?.identityProfile !== undefined) {
+      try {
+        const profile = await sm.identityProfile(identity);
+        if (profile !== null) diagnosis = { ...diagnosis, identity_profile: profile };
+      } catch {
+        diagnosis = { ...diagnosis, unknown: [...diagnosis.unknown, "identity_profile"] };
+      }
+    }
+    if (sm?.userPresence !== undefined) {
+      try {
+        diagnosis = { ...diagnosis, user_presence: await sm.userPresence(identity) };
+      } catch {
+        diagnosis = { ...diagnosis, unknown: [...diagnosis.unknown, "user_presence"] };
+      }
+    }
+    return diagnosis;
   }
 
   /**

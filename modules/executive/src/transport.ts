@@ -146,7 +146,7 @@ export class ExecutiveTransport implements ToolTransport {
         // WP-N1b (K2, strengeste regel): observasjonenes fritekst (tilkoblinger, daglige jobber, verktøyfeil, kostnadsdrift) kan navngi finansleverandører, -jobber og -verktøy og bære AI-kost i øre, og kan ikke renses
         // strukturelt (fritekst fra lesere i apps/api) - hele selvdiagnosen holdes derfor tilbake fra sky/ukjent. Eieren/lokal modell får den; hurtigbanen («hva er galt med deg») svarer uten modell og låser turen.
         if (withholdFinanceFromCurrentModel()) return { data: { ...financeWithheldMarker() } as unknown as JsonValue };
-        const diagnosis = await this.service.getSelfDiagnosis();
+        const diagnosis = await this.service.getSelfDiagnosis(identity);
         return { data: { ...diagnosis, summary_no: summarizeSelfDiagnosisNo(diagnosis) } as unknown as JsonValue };
       }
       case "get_slo_report": {

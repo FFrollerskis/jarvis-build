@@ -39,6 +39,7 @@ import { handlePersonalRoute, type PersonalApiDeps } from "./personal-routes.ts"
 import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-routes.ts";
 import { handleMemoryDataRoute, type MemoryDataApiDeps } from "./memory-data-routes.ts";
 import { handleExperienceLedgerRoute, type ExperienceLedgerApiDeps } from "./experience-ledger-routes.ts";
+import { handleIdentityProfileRoute, type IdentityProfileApiDeps } from "./identity-profile-routes.ts";
 import { voiceEgressBlock } from "./ai-egress-voice.ts";
 import { handleAiEgressRoute, type AiEgressRouteDeps } from "./ai-egress-route.ts";
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
@@ -239,6 +240,11 @@ export interface ApiDeps {
    * `main.ts` setter den KUN med `JARVIS_CI_EXPERIENCE=true`. Aldri et modellverktøy.
    */
   experienceLedger?: ExperienceLedgerApiDeps;
+  /**
+   * WP-JX6a: eierens ruter for identitets- og oppdragsprofilen (`POST /owner/identity-profile` og `.../write`, se `identity-profile-routes.ts`). DORMANT: uten verdien finnes ikke rutene (404, identisk med main);
+   * `main.ts` setter den KUN med `JARVIS_IDENTITY_PROFILE=on`. Aldri et modellverktøy.
+   */
+  identityProfile?: IdentityProfileApiDeps;
   /**
    * WP-MC6b (HF3 §7): eierens rute for AI-grensen (status og innstramming, se `ai-egress-route.ts`). DORMANT: `main.ts` setter den KUN med `JARVIS_MC_AI_EGRESS=observe|enforce`; uten den finnes ikke ruten (404, identisk med main).
    */
@@ -1757,6 +1763,18 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
   // WP-CI1a: eierens innsyn i erfaringsregisteret finnes KUN når `deps.experienceLedger` er satt (JARVIS_CI_EXPERIENCE=true); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up/bekreftelse.
   if (deps.experienceLedger && req.method === "POST") {
     const handled = await handleExperienceLedgerRoute(req, url.pathname, deps.experienceLedger, {
+      authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
+      requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
+      stepUp: (identity, action) => stepUpDenial(identity, action),
+      json: (status, body, headers) => json(res, status, body, headers),
+      requestId: () => requestIdOf(res)
+    });
+    if (handled) return;
+  }
+
+  // WP-JX6a: eierens identitetsprofil finnes KUN når `deps.identityProfile` er satt (JARVIS_IDENTITY_PROFILE=on); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant, eier, step-up og bekreftelse.
+  if (deps.identityProfile && req.method === "POST") {
+    const handled = await handleIdentityProfileRoute(req, url.pathname, deps.identityProfile, {
       authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
       requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
       stepUp: (identity, action) => stepUpDenial(identity, action),
