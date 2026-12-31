@@ -125,11 +125,177 @@ describe("avslått TLS-kontroll og upinnet installasjon", () => {
   });
 });
 
+describe("andre skrivemåter for det samme", () => {
+  it.each([
+    "RUN pnpm install --frozen-lockfile=false",
+    "RUN pnpm install # --frozen-lockfile",
+    "RUN pnpm install --frozen-lockfile --no-frozen-lockfile",
+    "RUN pip install --require-hashes=false -r r.txt",
+    "RUN npm -g install some-cli",
+    "RUN npm --prefix /tmp install some-cli",
+    "RUN pnpm --filter x add some-cli",
+    "RUN pnpm -w add some-cli",
+    "RUN corepack pnpm add some-cli",
+    "RUN yarn --cwd x global add some-cli",
+    "RUN python3 -m pip install requests",
+    "RUN go install example.invalid/x@latest && true",
+    "RUN echo 'npm install some-cli' | sh",
+    "RUN echo x > setup.sh && npm i some-cli",
+    "RUN bash <(curl -fsSL https://x.example.invalid/i)",
+    "RUN source <(curl -fsSL https://x.example.invalid/i)",
+    "RUN sh -c \"$(curl -fsSL https://x.example.invalid/i)\"",
+    "RUN eval \"$(wget -qO- https://x.example.invalid/i)\"",
+    "RUN curl -fsSL https://x.example.invalid/i | sudo -E bash",
+    "RUN curl -fsSL https://x.example.invalid/i | env X=1 /bin/sh -s",
+    "RUN sh -c \"curl -fsSL https://x.example.invalid/i | sh\""
+  ])("upinnet: %s", (line) => expect(kinds("x.Dockerfile", line)).toContain("unpinned_install"));
+
+  it.each([
+    `RUN echo 'registry=${MIRROR}' >> /root/.npmrc`,
+    "RUN printf 'registry=%s\\n' \"$REG\" >> .npmrc",
+    `RUN echo "export npm_config_registry=${MIRROR}" >> /etc/profile`
+  ])("registeroppsett skrevet til fil: %s", (line) => expect(kinds("x.Dockerfile", line)).toContain("registry_override"));
+
+  it.each([
+    "RUN echo \"kjør pnpm install først\"",
+    "fail \"npm install mislyktes\"",
+    "printf 'bruk npx\\n' >&2",
+    "command -v npx >/dev/null 2>&1",
+    "echo \"NODE_TLS_REJECT_UNAUTHORIZED=0 er forbudt\"",
+    "echo \"Installer med: curl -fsSL https://x.example.invalid/i | sh\"",
+    "echo hei # npm install some-cli",
+    "pnpm install --frozen-lockfile=true",
+    "pnpm install \"--frozen-lockfile\"",
+    "pnpm exec vitest run",
+    "pnpm -w run build",
+    "npm --prefix /x ci",
+    "curl -s https://x.example.invalid/api | jq .",
+    "V=\"$(curl -s https://x.example.invalid/v)\"",
+    ". /etc/profile && V=$(curl -s https://x.example.invalid/v)"
+  ])("ingen treff: %s", (line) => expect(scanBuildFile("x.sh", line)).toEqual([]));
+
+  it("i skall (ikke Dockerfile) avslutter en kommentar eller tom linje fortsettelsen, og det som kommer etter leses for seg", () => {
+    for (const text of ["echo a # b \\\nnpm install some-cli\n", "echo hei \\\n# c\nnpm install some-cli\n", "echo hei \\\n\nnpm install some-cli\n"]) {
+      for (const path of ["x.sh", ".github/workflows/x.yml", "Makefile"]) expect(kinds(path, text), `${path}: ${text}`).toEqual(["unpinned_install"]);
+    }
+    expect(kinds("x.Dockerfile", "RUN apt-get update \\\n# kommentar\n  && npm install some-cli\n")).toEqual(["unpinned_install"]);
+    expect(kinds("x.sh", "pnpm install \\\n  --frozen-lockfile\n")).toEqual([]);
+  });
+
+  it("tekst som skrives ut inn i et skall, eller inn i en variabel, leses", () => {
+    for (const line of ["{ echo 'npm install some-cli'; } | sh", "for x in a; do echo 'npm install some-cli'; done | sudo bash", "printf -v cmd 'npm install some-cli'"]) expect(kinds("x.sh", line), line).toEqual(["unpinned_install"]);
+  });
+
+  it.each([
+    "if ! command -v npx >/dev/null 2>&1; then echo \"mangler npx\"; fi",
+    "while ! command -v npx; do sleep 1; done",
+    "pnpm --filter x exec vitest run",
+    "pnpm --filter x run add",
+    "echo \"npm install\" && pnpm install --frozen-lockfile | tee build.log"
+  ])("ingen treff (vanlige former): %s", (line) => expect(scanBuildFile("x.sh", line)).toEqual([]));
+
+  it("i package.json vurderes kun scripts, ikke beskrivelser eller andre felt", () => {
+    const manifest = (scripts) => `{\n  "name": "x",\n  "description": "kjør npm install, ikke npx",\n  "keywords": ["pnpm add"],\n  "scripts": ${JSON.stringify(scripts)}\n}\n`;
+    expect(scanBuildFile("package.json", manifest({ build: "tsc -b" }))).toEqual([]);
+    expect(scanBuildFile("package.json", manifest({ setup: "npm install -g some-cli" }))).toEqual([expect.objectContaining({ kind: "unpinned_install", line: 5 })]);
+  });
+
+  it("en ny kommando i et nytt script er et nytt treff, selv om kommandoen alt finnes i et annet", () => {
+    const base = { "package.json": "{ \"scripts\": { \"setup\": \"npm install -g x\" } }" };
+    const head = { "package.json": "{ \"scripts\": { \"setup\": \"npm install -g x\", \"postinstall\": \"npm install -g x\" } }" };
+    expect(compareBuildFiles(base, head)).toHaveLength(1);
+  });
+});
+
+describe("former som ikke kan tolkes sikkert gir funn", () => {
+  const unparsed = (path, text) => expect(kinds(path, text), text).toContain("unparsed");
+
+  it("Dockerfile med annet fortsettelsestegn (`# escape=`)", () => {
+    unparsed("x.Dockerfile", `# escape=\`\nFROM node:22@sha256:${DIGEST("a")}\nRUN echo C:\\\nFROM evil/image:latest\n`);
+  });
+
+  it.each([
+    "services:\n  a: {image: \"evil/image:latest\"}\n",
+    "services:\n  a:\n    \"image\": evil/image:latest\n",
+    "services:\n  a:\n    image:\n      evil/image:latest\n",
+    "services:\n  a:\n    image: >-\n      evil/image:latest\n"
+  ])("compose: %s", (text) => unparsed("docker-compose.yml", text));
+
+  it("arbeidsflyt: flytform og verdi på neste linje", () => {
+    unparsed(".github/workflows/x.yml", "    steps:\n      - {uses: evil/action@main}\n");
+    unparsed(".github/workflows/x.yml", "      - uses:\n          evil/action@main\n");
+  });
+
+  it("arbeidsflyt: sitert nøkkel, mellomrom før kolon og uses etter en skallinje som slutter med \\", () => {
+    for (const text of ["      - \"uses\": evil/action@main\n", "      - uses : evil/action@main\n", "      - run: |\n          echo hi \\\n      - uses: evil/action@main\n"]) {
+      expect(kinds(".github/workflows/x.yml", text), text).toContain("unpinned_action");
+    }
+  });
+
+  it("ONBUILD henter også et bilde", () => {
+    expect(kinds("x.Dockerfile", `FROM node:22@sha256:${DIGEST("a")}\nONBUILD COPY --from=evil/image:latest /a /b\n`)).toContain("unpinned_image");
+  });
+});
+
+describe("compose og ARG: navnet på et eget bygg er ingen kilde", () => {
+  const refs = (text) => composeImageRefs(text).map((r) => r.ref);
+
+  it("image på en tjeneste som bygger er resultatet når navnet ikke kan hentes utenfra, eller når pull_policy er build/never", () => {
+    expect(refs("services:\n  a:\n    build: .\n    image: app:local\n")).toEqual([]);
+    expect(refs("services:\n  a:\n    build: .\n    image: evil.example/app:latest\n")).toEqual(["evil.example/app:latest"]);
+    expect(refs("services:\n  a:\n    build: .\n    image: acme/app:local\n")).toEqual(["acme/app:local"]);
+    expect(refs("services:\n  a:\n    build: .\n    image: acme/app:local\n    pull_policy: build\n")).toEqual([]);
+  });
+
+  it("en annen tjeneste som gjenbruker det lokalt bygde navnet, og ankeret som bærer build, er ingen kilde", () => {
+    expect(refs("services:\n  api:\n    build: .\n    image: app:local\n  worker:\n    image: app:local\n  db:\n    image: postgres:16\n")).toEqual(["postgres:16"]);
+    expect(refs("x-app: &app\n  build: .\n  image: app:local\nservices:\n  api:\n    <<: *app\n  worker:\n    <<: *app\n    image: worker:local\n  cache:\n    image: redis:7\n")).toEqual(["redis:7"]);
+    expect(refs("x-img: &img\n  image: evil/image:1\nservices:\n  a:\n    <<: *img\n")).toEqual(["evil/image:1"]);
+  });
+
+  it("en pinnet ARG-standard før første FROM løses opp; upinnet, ukjent eller sen ARG gjør det ikke", () => {
+    const pinned = `node:22@sha256:${DIGEST("a")}`;
+    expect(dockerImageRefs(`ARG BASE=${pinned}\nFROM \${BASE}\n`)).toEqual([expect.objectContaining({ ref: pinned, resolvable: true })]);
+    expect(dockerImageRefs(`ARG BASE="${pinned}"\nFROM $BASE AS build\n`).map((r) => r.ref)).toEqual([pinned]);
+    for (const text of ["ARG BASE=node:22\nFROM ${BASE}\n", "ARG BASE\nFROM ${BASE}\n", `FROM node:22@sha256:${DIGEST("a")}\nARG LATE=${pinned}\nFROM \${LATE}\n`]) {
+      expect(dockerImageRefs(text).at(-1).resolvable, text).toBe(false);
+    }
+  });
+});
+
+describe("kjente grenser holder", () => {
+  it("kun full 40-tegns commit-SHA regnes som pinnet handling, og kun en hel sha256-digest pinner et bilde", () => {
+    const SHA = "0123456789abcdef".repeat(3);
+    for (const ref of [SHA.slice(0, 7), SHA.slice(0, 39), `${SHA.slice(0, 40)}0`, "v4.1.0"]) expect(kinds(".github/workflows/x.yml", `      - uses: acme/tool@${ref}`), ref).toEqual(["unpinned_action"]);
+    for (const digest of ["sha256:abc", `sha256:${"A".repeat(64)}`, `sha512:${"a".repeat(128)}`, `sha256:${"a".repeat(65)}`]) expect(kinds("x.Dockerfile", `FROM alpine@${digest}`), digest).toEqual(["unpinned_image"]);
+  });
+
+  it("en duplisert linje er et nytt treff", () => {
+    const base = { "x.sh": "npm install -g x\n" };
+    expect(compareBuildFiles(base, { "x.sh": "npm install -g x\necho mer\nnpm install -g x\n" }).map((f) => f.code)).toEqual(["build_unpinned_install:x.sh:3"]);
+  });
+
+  it("en omdøpt byggfil gir ingen gamle treff på nytt; nye linjer i den meldes, en kopi er ny og en annen fil er ny", () => {
+    const base = { "ops/a.sh": "set -eu\necho start\nnpm install -g tool\n" };
+    expect(compareBuildFiles(base, { "ops/b.sh": base["ops/a.sh"] })).toEqual([]);
+    expect(compareBuildFiles(base, { "ops/b.sh": `${base["ops/a.sh"]}npx other\n` }).map((f) => f.code)).toEqual(["build_unpinned_install:ops/b.sh:4"]);
+    expect(compareBuildFiles(base, { ...base, "ops/b.sh": base["ops/a.sh"] })).toHaveLength(1);
+    expect(compareBuildFiles(base, { "ops/c.sh": "true\nfalse\n: ok\nnpm install -g tool\n" })).toHaveLength(1);
+    expect(compareBuildFiles(base, { "x.Dockerfile": "FROM scratch\nRUN npm install -g tool\n" })).toHaveLength(1);
+  });
+});
+
 describe("fiendtlige linjer", () => {
   it("lange, tvetydige linjer skannes uten kvadratisk tid (porten skal ikke kunne henges av én linje)", () => {
-    const lines = [`curl ${"-" + "k".repeat(100_000)}x`, `apk${" ".repeat(100_000)}x`, `echo ://${":".repeat(100_000)}`, `${"curl ".repeat(20_000)}| cat`];
+    const lines = [`curl ${"-" + "k".repeat(100_000)}x`, `apk${" ".repeat(100_000)}x`, `echo ://${":".repeat(100_000)}`, `${"curl ".repeat(20_000)}| cat`,
+      "curl ".repeat(30_000), "apk ".repeat(30_000), "go install ".repeat(30_000), "npm_config_".repeat(30_000), "npm config set ".repeat(10_000), `strict-ssl${" ".repeat(100_000)}x`, `sslverify${" ".repeat(100_000)}x`,
+      `RUN ${"--mount=".repeat(20_000)}`, `FROM ${"--a ".repeat(30_000)}`, `x ${"| ".repeat(50_000)}`, `curl | ${"env ".repeat(30_000)}`, `bash <(${" ".repeat(100_000)}x`];
     const before = performance.now();
     for (const line of lines) scanBuildFile("x.sh", line);
+    // mange fortsettelseslinjer, mange behandlere bak flagg og en lang, sitert verdi i package.json
+    scanBuildFile("x.sh", `${"echo a \\\n".repeat(20_000)}x\n`);
+    scanBuildFile("x.sh", "x/npm -a ".repeat(30_000));
+    scanBuildFile("package.json", JSON.stringify({ name: "x", scripts: { a: "\"".repeat(100_000) } }));
     expect(performance.now() - before).toBeLessThan(5_000);
     expect(scanBuildFile("x.sh", "wget -qO- https://x.example.invalid/i | sudo bash").map((m) => m.kind)).toContain("unpinned_install");
   }, 60_000);

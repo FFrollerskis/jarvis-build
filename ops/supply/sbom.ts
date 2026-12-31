@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { composeImageRefs, dockerImageRefs, buildFileKind, isTestPath, parseImageRef, type ImageRef } from "../evolution/build-files.ts";
+import { composeImageRefs, dockerImageRefs, buildFileKind, isTestPath, parseImageRef, unparsedLines, type ImageRef } from "../evolution/build-files.ts";
 import { isDirectRun, listFiles, readAt } from "../evolution/dependency-check.ts";
 import { classifyLockEntry, parseLockfile, removeDepSuffix } from "../evolution/lockfile.ts";
 import { parseLockYaml } from "../evolution/lockfile-yaml.ts";
@@ -260,6 +260,10 @@ export function buildSbom(input: SbomInputs): { bom: Sbom; findings: SbomFinding
   };
   for (const file of Object.keys(input.dockerfiles).sort(byString)) for (const image of dockerImageRefs(input.dockerfiles[file] as string)) addImage(file, image);
   for (const file of Object.keys(input.composeFiles).sort(byString)) for (const image of composeImageRefs(input.composeFiles[file] as string)) addImage(file, image);
+  // En form søket ikke kan tolke, kan skjule et bilde: da er SBOM-en ikke til å stole på.
+  for (const [kind, files] of [["dockerfile", input.dockerfiles], ["compose", input.composeFiles]] as const) {
+    for (const file of Object.keys(files).sort(byString)) for (const line of unparsedLines(kind, files[file] as string)) finding(`build_file_unparsed:${file}:${line}`, `${file} linje ${line}: skrivemåten kan ikke tolkes sikkert, så SBOM-en kan mangle et bilde`);
+  }
 
   // Nedlastinger i byggfiler som ikke verifiseres (fra ratchetlisten)
   const ratchet = isRecord(input.unverifiedDownloads) && Array.isArray(input.unverifiedDownloads["entries"]) ? input.unverifiedDownloads["entries"] : [];

@@ -193,6 +193,17 @@ describe("revisjonen av lås- og byggfiler feiler lukket", () => {
     expect(codes(findings)).toEqual(["image_unpinned:x/Dockerfile:1", "image_unpinned:x/Dockerfile:3", "image_unpinned:x/docker-compose.yml:3", "image_unresolvable:x/Dockerfile:2"]);
   });
 
+  it("gjenbruk av et eget byggnavn og en pinnet ARG-standard er ingen funn; en form som ikke kan tolkes er et funn", () => {
+    const compose = ["x-app: &app", "  build: .", "  image: app:local", "services:", "  api:", "    <<: *app", "  worker:", "    image: app:local", ""].join("\n");
+    const dockerfile = [`ARG BASE=node:22-alpine@sha256:${digest("a")}`, "FROM ${BASE}", ""].join("\n");
+    expect(buildSbom(inputs({ dockerfiles: { "x/Dockerfile": dockerfile }, composeFiles: { "x/docker-compose.yml": compose } })).findings).toEqual([]);
+    const odd = buildSbom(inputs({
+      dockerfiles: { "x/Dockerfile": `# escape=\`\nFROM node:22@sha256:${digest("a")}\n` },
+      composeFiles: { "x/docker-compose.yml": "services:\n  a: {image: evil/image:latest}\n" }
+    })).findings;
+    expect(codes(odd)).toEqual(["build_file_unparsed:x/Dockerfile:1", "build_file_unparsed:x/docker-compose.yml:2"]);
+  });
+
   it("en importør uten package.json gir funn", () => {
     const { findings } = buildSbom(inputs({ manifests: { "apps/api/package.json": { name: "@acme/api", version: "0.1.0" } } }));
     expect(codes(findings)).toEqual(["importer_without_manifest:packages/lib"]);
