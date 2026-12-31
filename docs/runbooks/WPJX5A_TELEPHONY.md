@@ -8,7 +8,7 @@
 |---|---|---|
 | Pakke | `modules/telephony` (`@jarvis/telephony`): samtaletilstand, hendelseslogg, inngang, utgående kø, eierhandlinger, verktøy, sveip, leverandørport | `WIRED` |
 | Migrasjon | `modules/core/src/db/migrations/223_telephony_call_sessions.sql`: `telephony_numbers`, `telephony_call_sessions`, `telephony_call_session_events` (RLS med tenant- og romgrense, lukket tilstandsmaskin i database-CHECK og utløser, append-only historikk, sletting kun i oppbevarings- eller sletteforløp) | `WIRED` |
-| Inngang | `POST /webhooks/telephony/events`: signaturverifisert (HMAC-SHA256 over tidsstempel og råinnhold, 300 s toleranse, `x-telephony-timestamp` og `x-telephony-signature`), idempotent per hendelses-id | `WIRED` (kun med valgt leverandør) |
+| Inngang | `POST /webhooks/telephony/events`: signaturverifisert (HMAC-SHA256 over tidsstempel og råinnhold, 300 s toleranse, `x-telephony-timestamp` og `x-telephony-signature`), idempotent per hendelses-id, hard størrelsesgrense og lesefrist på kroppen (15 s), streng per-IP-grense | `WIRED` (kun med valgt leverandør) |
 | Eierflate | `POST /telephony/action` (grant, kun eier, step-up for alt unntatt lesing) og verktøyene `telephony.*` i ToolGateway (kun eier, aldri en modellflate) | `WIRED` |
 | Utgående kø | innleggelse og utsendelse (to faser: `queued`, så `dialing` committes FØR leverandøren kalles); utsendelse er eierens eksplisitte `place_call` (klasse D) | `WIRED` (kun når `comms`-ringing er på) |
 | Sveip | `telephony-sweep`: utløper kø og tilbakeringinger, avgjør avbrutte utsendelser fra journalen, sletter etter oppbevaringsfrist; ringer aldri | `WIRED` |
@@ -18,11 +18,11 @@
 
 - **Tenant avgjøres av nummeret som ble RINGT**, aldri av innringeren, innholdet eller en modell. Ukjent eller tilbakekalt nummer: legg på, ingenting lagres.
 - **Innringer-ID kan forfalskes.** Identitetsoppslaget gir kun en konfidens (`unknown`, `uncertain`, `matched`, `owner_corrected`) til eieren og gir ALDRI tilgang til data. Svaret er det samme for kjente og ukjente numre.
-- **Nødregel (deterministisk, ikke prompt):** norske og engelske nødord, nødnumre og uklare rop stopper automatisk dialog; samtalen går til menneske eller nødnummer (113 medisinsk, 110 brann, 112 politi). Jarvis er aldri en nødtjeneste og sier det aldri. Ved svikt i ruting eller lagring får innringeren likevel nødnumrene (logget `telephony_emergency_not_recorded`).
-- **Overflow, overføring og tilbakeringing** er tilstander. Uten overføringsnummer blir det tilbakeringing (ventetid 14 dager).
-- **Utgående:** mottaker, avmelding (STOPP), formål og grunnlag, AI-opplysning først, ringevindu, ratetak og hemmelighetsskann er `comms` sine regler gjennom dens offentlige flate, kontrollert før innleggelse OG igjen før utsendelse. Markedsføring uten bestått, datert reservasjons- og samtykkekontroll (høyst 24 t gammel) stoppes; standardporten svarer «ikke verifisert», så markedsføring er i praksis stengt. Jarvis ringer aldri sine egne numre.
+- **Nødregel (deterministisk, ikke prompt):** norske og engelske nødord, nødnumre og uklare rop (også sammenskrevne eller oppdelte ord) stopper automatisk dialog; samtalen går til menneske eller nødnummer (113 medisinsk, 110 brann, 112 politi). Falske treff er den trygge retningen. Alle svar unntatt kvittering og avslutning nevner 113, også overføring og kø. Jarvis er aldri en nødtjeneste og sier det aldri. Ved svikt i ruting eller lagring får innringeren likevel nødnumrene (logget `telephony_emergency_not_recorded`).
+- **Overflow, overføring og tilbakeringing** er tilstander. Uten overføringsnummer blir det tilbakeringing (ventetid 14 dager). En mislykket overføring svarer med nød- eller tilbakeringingstekst, aldri med tomme instruksjoner.
+- **Utgående:** mottaker, avmelding (STOPP), formål og grunnlag, AI-opplysning først, ringevindu, ratetak og hemmelighetsskann er `comms` sine regler gjennom dens offentlige flate, kontrollert før innleggelse OG igjen før utsendelse. Markedsføring uten bestått, datert reservasjons- og samtykkekontroll (høyst 24 t gammel) stoppes; standardporten svarer «ikke verifisert», så markedsføring er i praksis stengt. Jarvis ringer aldri sine egne numre (i noen av eierens tenants). Et tilbakekalt avsendernummer ringer og svarer ikke, heller ikke når tilbakekallingen kommer midt i flyten, og en køet tilbakeringing ringes bare mens den innkommende samtalen fortsatt venter.
 - **Ett anrop ringes høyst én gang.** Uavklart utfall blir `unknown` og ringes aldri automatisk på nytt; bare et BEVIST usendt forsøk går tilbake til køen. Eieren avklarer `unknown` med `close_call`; det som ikke er avklart etter 30 dager avslutter sveipet nøytralt (`expired`, `unresolved_expired` - aldri «fullført»/«feilet» uten bevis), og nummer og manus slettes.
-- **Nødbremsen** stopper utsendelse (lest før kravet og igjen rett før leverandørkallet), automatisk dialog og overføring; inntak, tilbakeringing og nødnumre virker videre. En ulesbar bryter regnes som på. En samtale som allerede pågår legges ikke på av Jarvis (**DEFERRED**).
+- **Nødbremsen** stopper utsendelse (lest før kravet og igjen rett før leverandørkallet), automatisk dialog og overføring (også ved gjentatt innkommende hendelse); inntak, tilbakeringing og nødnumre virker videre. En ulesbar bryter regnes som på. En samtale som allerede pågår legges ikke på av Jarvis (**DEFERRED**).
 - **Person, rom, tenant og sesjon** står på hver rad og hendelse. Numre, manus og ytringer havner aldri i logger, hendelser eller feilmeldinger (kun hash, maskert hint og lukkede koder); ytringer lagres aldri. Manus og fullt mottakernummer slettes fra raden når samtalen er avsluttet.
 
 ## 3. Flagg og miljø
@@ -54,6 +54,8 @@ Flagg (alle gjelder api-prosessen): `JARVIS_TELEPHONY` (kun eksakt `on` slår p�
 | Brukergrensesnitt | `NOT_BUILT` | kun rute og verktøy |
 | Markedsføring | `DEFERRED` | krever en ekte reservasjonsregister-/samtykkeadapter bak `MarketingBasisPort`; uten den stoppes alt |
 | Fler-rom og organisasjoner | `PARTIAL` | kun eierens tenants rutes; andre tenants numre gir «legg på» |
+| Statushendelse før `provider_call_id` er lagret | `DEFERRED` (JX5c), `NOT VERIFIED` | en leverandørstatus som kommer mens utsendelsen fortsatt lagres, svares 404 (`telephony_call_unknown`) og går tapt med mindre leverandøren prøver igjen; samtalen blir da `unknown` i sveipet. En ekte adapter må avgjøre dette |
+| Eiervarsel ved nødsamtale | `DEFERRED` (JX5b), `NOT VERIFIED` | nødregelen stopper dialogen og viser til nødnummer og menneske, men varsler ikke eieren; samtalen er merket `emergency` i `list_calls` |
 
 ## 7. Tilbakerulling
 
@@ -63,4 +65,4 @@ Med flagget av går verken utløp eller oppbevaringsrydding: køede anrop, vente
 
 ## 8. Tester
 
-`modules/telephony/test/wpjx5a-*.test.ts` (tilstandsmaskin, nødregel, database/RLS, inngang, utgående kø) og flyttestene i `apps/api/test/wpjx5a-*.test.ts`. Databasetester kjøres som OS-brukeren `postgres`.
+`modules/telephony/test/wpjx5a-*.test.ts` (tilstandsmaskin, nødregel, database/RLS, inngang, utgående kø, sveip, verktøy) og flyttestene i `apps/api/test/wpjx5a-*.test.ts` (samlet sammensetning med flagget på, og ekte `main.ts`). Databasetester kjøres som OS-brukeren `postgres`.
