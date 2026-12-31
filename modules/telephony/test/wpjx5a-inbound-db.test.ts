@@ -364,6 +364,25 @@ describe("forfalskning, gjenspilling og feil nummer", () => {
     expect(await sessionCount()).toBe(before);
   });
 
+  it("gjenspilt eller gjentatt incoming_call med bremsen på gir aldri lytting, men brems-meldingen; uten brems er svaret som før", async () => {
+    const event = incoming(mainA);
+    const call = event["provider_call_id"] as string;
+    const first = await send(event);
+    const history = await events(call);
+    brake = false;
+    for (const delivery of [event, { ...event, event_id: id("evt") }]) {
+      const reply = await send(delivery);
+      expect(reply.status).toBe(200);
+      expect((reply.body.instructions ?? []).map((i) => i.kind)).toEqual(["say", "hangup"]);
+      expect(says(reply)).toContain("satt på pause");
+      expect(says(reply)).toContain("113");
+    }
+    expect(await events(call)).toEqual(history);
+    brake = true;
+    expect(await send(event)).toEqual(first);
+    await send(status(mainA, call, "completed"));
+  });
+
   it("en gjenspilt hendelse etter at nummeret er tilbakekalt instruerer aldri en ny overføring", async () => {
     const number = await register(A, "p-a", "business", testNumber(105), testNumber(106), 5);
     const event = incoming(number);

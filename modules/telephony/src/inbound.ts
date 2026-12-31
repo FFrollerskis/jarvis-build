@@ -132,8 +132,9 @@ export class InboundService {
     if (prior.payload_hmac !== hmac) return errorReply(409, "telephony_event_conflict");
     const session = await store.lockSession(client, tenant, prior.call_id, [space]);
     const number = session === null ? null : await store.readNumber(client, tenant, session.number_id, [session.memory_space_id]);
-    // Samme regel som for en ny ytring: et tilbakekalt nummer (eller bremsen) gir aldri en ny overføringsinstruksjon.
-    return this.respond(prior.response_code, clear && number?.status === "active" ? number.transfer_e164 : null);
+    // Samme regel som for en ny ytring: et tilbakekalt nummer (eller bremsen) gir aldri en ny overføringsinstruksjon, og med bremsen på startes ingen lytting.
+    const code: ResponseCode = !clear && prior.response_code === "greet_gather" ? "brake_callback" : prior.response_code;
+    return this.respond(code, clear && number?.status === "active" ? number.transfer_e164 : null);
   }
 
   private delivery(eventId: string, code: ResponseCode, hmac: string): Delivery {
@@ -160,7 +161,8 @@ export class InboundService {
       await store.lock(client, tenant, `call:${adapter.provider}:${event.provider_call_id}`);
       const replayed = await this.replay(client, tenant, space, event.event_id, hmac, clear);
       if (replayed !== null) return replayed;
-      if ((await store.findByProviderCall(client, tenant, adapter.provider, event.provider_call_id, [space])) !== null) return this.respond("acknowledge", null);
+      // Samme anrop med ny hendelses-id: ingen ny virkning. Med bremsen på får innringeren brems-meldingen, ikke tausheten.
+      if ((await store.findByProviderCall(client, tenant, adapter.provider, event.provider_call_id, [space])) !== null) return this.respond(clear ? "acknowledge" : "brake_callback", null);
       const found = await store.findActiveNumberByE164(client, tenant, event.service_number, [space]);
       if (found === null || found.memory_space_id !== space) return this.render([{ kind: "hangup" }]);
       await store.lock(client, tenant, `number:${found.number_id}`);
