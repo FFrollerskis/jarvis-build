@@ -27,10 +27,14 @@ Slå av: fjern linjen (eller `off`) og start api på nytt. Ingen data å rydde.
 | `integration_success` | **skrivehandlinger** (klasse B-D) per leverandørverktøy med nok kall, svakeste: `succeeded` av `succeeded`+`failed` | 90 % | 168 t | 5 kall |
 | `memory_extract_success` | **modellkall** til uttrekk (`cost_events` med formål EXTRACT): andel vellykkede kall | 90 % | 24 t | 10 kall |
 
-Hvilke verktøy som er «integrasjoner»: connector-registeret (`live_test.tool_id`, ellers id-en), infra-målene og
-annonseleverandørene (`googleads`, `metaads`). Interne verktøy (`tasks`, `memory`, `executive`, `finance_spend` ...) teller ikke.
+Hvilke verktøy som er «integrasjoner»: connector-registeret (`live_test.tool_id`, ellers id-en), infra-målene, annonsesynken
+(`googleads`, `metaads`), annonseskrivingene (`growth_*`) og bilen (`car`). Interne verktøy (`tasks`, `memory`, `executive`,
+`finance_spend` ...) teller ikke. Heller ikke Jarvis sin egen hovedbok på integrasjonsverktøyene, det vil si handlinger med den
+interne credential-referansen i verktøyregisteret (finans-nødbryteren, leverandørregisteret, betalingsutkast og andre rene
+tilstandsendringer): de teller verken som suksess eller feil. En test holder listen mot det registrerte verktøyregisteret.
 **Ikke målt:** lesekall (klasse A) journalføres ikke, så en leverandør der bare lesingene feiler, synes ikke her
-(leverandørhelse kan fange det); sendinger via Jarvis' egne verktøy (`comms`, `telephony`) er heller ikke med. Uttrekksmålet er
+(leverandørhelse kan fange det); sendinger via Jarvis' egne verktøy (`comms`, `telephony`) og skrivinger utenom
+verktøy-gatewayen (f.eks. Apple DAV, som bare føres i revisjonsloggen) er heller ikke med. Uttrekksmålet er
 DELVIS: et uleselig modellsvar teller som vellykket, et forsøk før fallback teller som feil, og kunnskapens entitetspass bruker
 samme formål og er med.
 
@@ -38,6 +42,8 @@ UKJENT (aldri OK) også når: en forventet rolle har under en times måling, uav
 integrasjonsmål, eller et verktøy med for få kall til å vurderes har minst to mislykkede eller uavklarte (kun antallet verktøy
 nevnes). Uavklart er alt annet enn `succeeded` og `failed`: `unverified`, reservasjoner eldre enn 5 minutter og de statusene
 avstemmingssveipet (`JARVIS_TOOL_LEDGER_RECONCILE`) flytter dem til (`unknown_outcome`, `needs_resolution`). Et brudd vises uansett.
+**Grensen:** ett mislykket kall av 1-4 til et verktøy gir fortsatt OK (verktøyet vurderes ikke og markeres ikke), så et enkelt
+feilet kall mot et sjelden brukt verktøy synes ikke her.
 
 **Virkninger av et brudd** er de samme som for de andre målene: hendelse med alvorlighet «normal» når
 `JARVIS_INCIDENT_PRODUCERS_ENABLED=true` og teller i «change freeze». Et nytt mål alene teller aldri som observerbarhet (det kan
@@ -59,10 +65,11 @@ at tjenestene virker), og `drift` er UKJENT når alle de fire grunnseriene mangl
 
 Eval: kun fullførte kjøringer; kjøringer i en åpen blindsammenligning utelates; `needs_human`/`error` holdes utenfor scoren og telles
 (`needs_human` også etter at eieren har vurdert svaret: `eval_labels` leses ikke).
-En ny modell eller endret suite har ingen basis (starter på nytt). Utfall: kun gjeldende `SUCCESS`-observasjoner, hvert utfall telles
-(oppgavens kostnad telles én gang); utfall uten kostnadsføring holdes utenfor og telles; et avkortet utvalg (over 5000 utfall)
-vurderes ikke. Grunnlag (suite og modell, eller
-minnerom) med data men for få målinger står under «ikke målt» med antallet: at ett grunnlag kunne vurderes gjør ikke de andre stabile.
+En ny modell eller endret suite har ingen basis (starter på nytt). Utfall: kun gjeldende `SUCCESS`-observasjoner, hvert utfall telles;
+oppgavens kostnad fordeles likt på oppgavens utfall i de to vinduene (en oppgave med utfall i begge teller ikke kostnaden to
+ganger). Utfall uten kostnadsføring holdes utenfor og telles; et avkortet utvalg (over 5000 utfall) vurderes ikke. Grunnlag (suite
+og modell, eller minnerom) med data men for få målinger står under «ikke målt» med antallet: at ett grunnlag kunne vurderes gjør
+ikke de andre stabile.
 
 ## Datakvalitet (kun tall)
 
