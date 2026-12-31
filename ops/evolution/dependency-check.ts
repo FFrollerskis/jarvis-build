@@ -4,6 +4,7 @@ import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluateDependencyChange, type DependencyVerdict } from "../../modules/self-modification/src/evolution/supply-chain.ts";
+import { buildFileKind } from "./build-files.ts";
 import { comparePackageManagers, compareSupplyFiles, packageDirsOf, shortList, type SupplyFiles, type SupplyFinding } from "./supply-files.ts";
 
 /**
@@ -20,6 +21,8 @@ import { comparePackageManagers, compareSupplyFiles, packageDirsOf, shortList, t
  * `npm-shrinkwrap.json` (`npm ci` installerer det de sier) på alle nivåer: ny eller endret = eierens oppmerksomhet; det samme for `pnpm-lock.yaml`/`pnpm-workspace.yaml` andre steder enn de to i roten. En
  * SPORET sti under `node_modules` og en git-submodul (på head) er AVVIST uansett innhold. INGEN registeroppslag og ingen nettverk.
  * `packageManager` i hver `package.json` må være eksakt `pnpm@X.Y.Z` (eventuelt `+sha<bits>.<hex>`), ellers AVVIST på head; enhver endring av feltet mot basen krever eierens oppmerksomhet.
+ * WP-EV7 (`build-files.ts`): byggfilene (Dockerfile, compose, skall-skript, arbeidsflyter, env-filer, package.json, Makefile, systemd-enheter): en NY registry-/speil-innstilling, avslått TLS-/signaturkontroll,
+ * upinnet installasjon, GitHub-handling uten commit-SHA eller upinnet bilde krever eierens oppmerksomhet (bokstavelig legitimasjon i en registerinnstilling = AVVIST); et nytt pinnet basebilde er E2.
  *
  * KOBLING (nøyaktig det som er koblet): port i `config/ci/gates.json` (lokalt `pnpm ci:gates --only dependency-check`); kjører i GitHub Actions først når eieren slår Actions på. Til da kjøres den av en person.
  * `.github/workflows` er en beskyttet sti: den ekte `ci.yml` er uendret, og forslaget til CI-steg ligger i `ops/ci/ci.yml.proposed`. Aldri av Jarvis selv.
@@ -32,14 +35,15 @@ import { comparePackageManagers, compareSupplyFiles, packageDirsOf, shortList, t
  *   1 = funn som krever eierens eksplisitte oppmerksomhet: typosquat/lookalike (AVVIST), ikke-registerkilde (git/URL/file/link/`bruker/repo`), endret install-skript, endret override/resolution/patch
  *       eller alias til en annen pakke; lockfil endret alene, ikke-register-oppløsning, endret/fjernet integritet eller en importør som peker utenfor registeret/arbeidsområdet, endret workspace-seksjon,
  *       ny/endret `.npmrc`, `.pnpmfile`, `.yarnrc*`, `.corepack.env`, npm-lockfil, pnpm-fil utenfor roten, `package.json5`/`package.yaml`, `binding.gyp` (også en uendret `binding.gyp` som blir aktiv), `*.gypi`
- *       eller ny/omdirigert sporet symlenke;
- *       legitimasjonsnøkkel i en `.npmrc` (AVVIST); innsjekket `node_modules` og git-submodul (AVVIST); `packageManager` utenfor formen `pnpm@X.Y.Z` (AVVIST) eller endret.
+ *       eller ny/omdirigert sporet symlenke; ny registry-/speil-innstilling, avslått TLS-kontroll, upinnet installasjon eller upinnet bilde i en byggfil;
+ *       legitimasjonsnøkkel i en `.npmrc` eller legitimasjon i en ny registerinnstilling i en byggfil (AVVIST); innsjekket `node_modules` og git-submodul (AVVIST); `packageManager` utenfor formen `pnpm@X.Y.Z`
+ *       (AVVIST) eller endret.
  *   2 = bruksfeil eller skriptet kan ikke kjøre (ukjent flagg, ugyldig referanse, ikke et git-repo, et stinavn som ikke er gyldig UTF-8, en fil som ikke kan leses (eller en lest fil som er symlenke på en
  *       head-ref), ugyldig package.json, en lockfil/workspace-fil som ikke kan tolkes sikkert).
  *       ALDRI 0 ved slik svikt.
  *
- * Ærlig om hva som IKKE dekkes (DEFERRED/PARTIAL): SBOM, CodeQL, `pnpm audit`, attestering og malware-/registerdata for nye pakker (EV-7-oppfølgingen; krever nettverk eller plattform). En npm-lockfil flagges
- * når den er ny eller endret, men pakkene i den vurderes ikke (heller ikke i pnpm-filer utenfor roten), og `yarn.lock` leses ikke. `.yarnrc*` flagges (yarn kan kjøre et repo-skript derfra). Symlenker følges ikke
+ * Ærlig om hva som IKKE dekkes her (se `ops/supply/` for SBOM, installasjonsskript, registerdata og proveniens, og `docs/runbooks/WPEV7_SUPPLY_CHAIN.md`): en npm-lockfil flagges
+ * når den er ny eller endret, men pakkene i den vurderes ikke av denne porten (heller ikke i pnpm-filer utenfor roten), og `yarn.lock` leses ikke. `.yarnrc*` flagges (yarn kan kjøre et repo-skript derfra). Symlenker følges ikke
  * (en ny eller omdirigert lenke flagges, det bak den vurderes ikke), og andre `.gyp`-filer og kildefiler som en gyp-fil peker på, leses ikke.
  */
 export interface FileChange {
@@ -222,7 +226,7 @@ function symlinksAt(ref: string | "WORKTREE", entries: readonly Entry[], cwd: st
 
 /** `git show ref:sti` gir LENKEMÅLET for en symlenke, ikke innholdet som leses i et utsjekket tre: er en lest fil en symlenke på head-refen, kan den ikke vurderes (exit 2). Arbeidstreet følger lenken. */
 function assertNoLinkedInputs(ref: string, cwd: string): void {
-  const linked = pathsWithMode(entriesAt(ref, cwd), "120000").find((path) => isReadName(baseName(path)));
+  const linked = pathsWithMode(entriesAt(ref, cwd), "120000").find((path) => isReadName(baseName(path)) || buildFileKind(path) !== null);
   if (linked !== undefined) throw new Error(`${JSON.stringify(linked)}: symlenke på head kan ikke analyseres fra en ref (kjør mot arbeidstreet)`);
 }
 
@@ -266,7 +270,7 @@ export function packageFilesAt(ref: string | "WORKTREE", cwd: string): Record<st
 }
 
 const SEVERITY_LABEL: Record<SupplyFinding["severity"], string> = { rejected: "AVVIST", owner_review: "OPPMERKSOMHET", info: "INFO" };
-const ANALYZED_LINE = "Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Nye eller endrede .yarnrc*, .corepack.env, package-lock.json/npm-shrinkwrap.json (alle nivåer), binding.gyp og *.gypi og nye eller omdirigerte sporede symlenker flagges; sporede node_modules-stier og git-submoduler avvises. Det samme gjelder pnpm-lock.yaml og pnpm-workspace.yaml andre steder enn de to i roten (undermappe eller annen bokstavstørrelse). packageManager må være eksakt pnpm@X.Y.Z (+sha valgfritt) og endring flagges. Ingen registeroppslag: SBOM, pnpm audit og malware-/registerdata er DEFERRED (EV-7-oppfølging).";
+const ANALYZED_LINE = "Analysert: package.json (alle nivåer), pnpm-lock.yaml, pnpm-workspace.yaml, .npmrc (alle nivåer), .pnpmfile.cjs/.mjs og package.json5/.yaml. Nye eller endrede .yarnrc*, .corepack.env, package-lock.json/npm-shrinkwrap.json (alle nivåer), binding.gyp og *.gypi og nye eller omdirigerte sporede symlenker flagges; sporede node_modules-stier og git-submoduler avvises. Det samme gjelder pnpm-lock.yaml og pnpm-workspace.yaml andre steder enn de to i roten (undermappe eller annen bokstavstørrelse). packageManager må være eksakt pnpm@X.Y.Z (+sha valgfritt) og endring flagges. Byggfiler (Dockerfile, compose, skall-skript, arbeidsflyter, env-filer, package.json, Makefile og systemd-enheter): nye registry-/speil-innstillinger, avslått TLS-kontroll, upinnet installasjon og upinnede bilder flagges, og et nytt basebilde teller som E2. Ingen registeroppslag her: SBOM, installasjonsskript og registerdata for nye pakker sjekkes av portene sbom, install-scripts og supply-risk (ops/supply).";
 
 /** Kontrolltegn og linje-/avsnittsskilletegn: i et navn kan de lage nye linjer (og dermed `::`-kommandoer i CI) eller styre terminalen. */
 const UNPRINTABLE = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
@@ -308,7 +312,8 @@ export function supplyFilesAt(ref: string | "WORKTREE", cwd: string): SupplyFile
     gypi: collect((name) => GYPI.test(name)),
     symlinks: symlinksAt(ref, entries, cwd),
     tracked: trackedFiles(ref, cwd),
-    gitlinks: pathsWithMode(entries, "160000")
+    gitlinks: pathsWithMode(entries, "160000"),
+    buildFiles: collect((_name, path) => buildFileKind(path) !== null)
   };
 }
 
@@ -343,12 +348,16 @@ export function renderDependencyCheckNo(r: DependencyCheckResult): string {
   const linkReview = reviewedFor("symlink_");
   const corepackReview = reviewedFor("corepack_env_");
   const npmLockReview = reviewedFor("npm_lockfile_");
-  const supplyReview = r.owner_review.filter((p) => !pkgPaths.has(p) && r.findings.some((f) => f.path === p && f.severity === "owner_review" && !/^(?:package_manager|binding_gyp|gypi|symlink|corepack_env|npm_lockfile)_/.test(f.code)));
+  const buildReview = [...new Set(reviewedFor("build_"))];
+  const buildCredential = rejectedFor("build_registry_credential:");
+  const supplyReview = r.owner_review.filter((p) => !pkgPaths.has(p) && r.findings.some((f) => f.path === p && f.severity === "owner_review" && !/^(?:package_manager|binding_gyp|gypi|symlink|corepack_env|npm_lockfile|build)_/.test(f.code)));
   if (pkgRejected.length > 0) lines.push(`AVVIST (typosquat-mistanke): ${list(pkgRejected)}`);
   if (npmrcRejected.length > 0) lines.push(`AVVIST (legitimasjon i .npmrc): ${list(npmrcRejected)}`);
   if (nodeModules.length > 0) lines.push(`AVVIST (innsjekket node_modules): ${short(nodeModules)}`);
   if (submodules.length > 0) lines.push(`AVVIST (git-submodul): ${short(submodules)}`);
   if (managerInvalid.length > 0) lines.push(`AVVIST (ugyldig packageManager): ${short(managerInvalid)}`);
+  if (buildCredential.length > 0) lines.push(`AVVIST (legitimasjon i registeroppsett i en byggfil): ${short(buildCredential)}`);
+  if (buildReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (byggfiler: registry/speil, TLS-kontroll, upinnet installasjon, handling eller bilde): ${short(buildReview)}`);
   if (pkgReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (ikke-registerkilde, install-skript, override/resolution/patch eller alias): ${list(pkgReview)}`);
   if (gypReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (binding.gyp, implisitt install-skript): ${short(gypReview)}`);
   if (gypiReview.length > 0) lines.push(`KREVER EIERENS OPPMERKSOMHET (*.gypi, byggeoppsett for node-gyp): ${short(gypiReview)}`);

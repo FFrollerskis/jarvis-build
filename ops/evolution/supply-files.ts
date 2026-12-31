@@ -1,12 +1,15 @@
 // WP-OPS2b (B4): rene, deterministiske sammenligninger av `pnpm-lock.yaml`, `pnpm-workspace.yaml` (også andre enn rotens), `.npmrc`, `.pnpmfile.cjs|mjs`, `.yarnrc*`, `.corepack.env`, npm-lockfiler,
 // `binding.gyp`, `*.gypi`, symbolske lenker og sporede stier mellom to git-referanser. Brukes av `ops/evolution/dependency-check.ts`.
 //
-// INGEN registeroppslag, ingen nettverk og ingen kjøring av pnpm: kun sammenligning av filer som allerede ligger i repoet. SBOM, `pnpm audit`, malware-/registerdata og attestering hører til EV-7-oppfølgingen
-// (DEFERRED), ikke hit. Lesere er bevisst strenge (lockfilen: `lockfile-yaml.ts` og `lockfile.ts`): en fil som ikke kan tolkes sikkert gir en feil (exit 2 i skriptet), aldri «ingen funn».
+// WP-EV7: byggfilene sammenlignes også (registry-/speil-innstillinger, avslått TLS-kontroll, upinnet installasjon, basebilder; `build-files.ts`).
+//
+// INGEN registeroppslag, ingen nettverk og ingen kjøring av pnpm: kun sammenligning av filer som allerede ligger i repoet. SBOM, registerdata for nye pakker, installasjonsskript og proveniens ligger i
+// `ops/supply/` (WP-EV7). Lesere er bevisst strenge (lockfilen: `lockfile-yaml.ts` og `lockfile.ts`): en fil som ikke kan tolkes sikkert gir en feil (exit 2 i skriptet), aldri «ingen funn».
 //
 // Hemmelighetsregel: verdien av en linje i `.npmrc` skrives ALDRI ut (heller ikke delvis, heller ikke URL-en); et funn nevner kun filsti, linjenummer og nøkkelens siste ledd.
 
 import { posix } from "node:path";
+import { compareBuildFiles } from "./build-files.ts";
 import { SupplyFilesError, compareLockfiles, emptyImporterChanges, parseLockfile } from "./lockfile.ts";
 
 export { SupplyFilesError, classifyLockEntry, parseLockfile, type LockEntry, type ParsedLockfile } from "./lockfile.ts";
@@ -51,6 +54,8 @@ export interface SupplyFiles {
   tracked?: readonly string[];
   /** Alle git-submoduler (modus 160000 i indeksen eller treet). Kun head-siden brukes. */
   gitlinks?: readonly string[];
+  /** WP-EV7: byggfilene (Dockerfile, compose, skall-skript, arbeidsflyter, env-filer, package.json, Makefile, systemd-enheter; `buildFileKind`): sti → innhold. */
+  buildFiles?: Readonly<Record<string, string>>;
 }
 
 export interface SupplyReport {
@@ -66,7 +71,7 @@ export interface SupplyReport {
   any_change: boolean;
 }
 
-export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), yarnrc: Object.freeze({}), corepackEnv: Object.freeze({}), npmLockfiles: Object.freeze({}), pnpmElsewhere: Object.freeze({}), manifests: Object.freeze({}), bindingGyp: Object.freeze({}), gypi: Object.freeze({}), symlinks: Object.freeze({}), tracked: Object.freeze([]), gitlinks: Object.freeze([]) });
+export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), yarnrc: Object.freeze({}), corepackEnv: Object.freeze({}), npmLockfiles: Object.freeze({}), pnpmElsewhere: Object.freeze({}), manifests: Object.freeze({}), bindingGyp: Object.freeze({}), gypi: Object.freeze({}), symlinks: Object.freeze({}), tracked: Object.freeze([]), gitlinks: Object.freeze([]), buildFiles: Object.freeze({}) });
 
 /** Nøkler (siste ledd, små bokstaver) som er legitimasjon i en `.npmrc`. En linje med en slik nøkkel AVVISES uansett verdi (også `${MILJØVARIABEL}`: legitimasjonsoppsett hører ikke hjemme i en innsjekket fil). */
 export const NPMRC_CREDENTIAL_KEYS: readonly string[] = Object.freeze(["_auth", "_authtoken", "_password", "username", "password", "key", "keyfile", "cert", "certfile", "token", "auth", "otp", "tokenhelper"]);
@@ -439,6 +444,7 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   const gypiFindings = compareCodeFiles("gypi", "*.gypi", "node-gyp tar config.gypi og common.gypi med av seg selv, binding.gyp kan inkludere andre, og de kan kjøre kommandoer", before.gypi ?? {}, after.gypi ?? {}, lockText);
   const symlinkFindings = compareSymlinks(before.symlinks ?? {}, after.symlinks ?? {});
   const submoduleFindings = findSubmodules(after.gitlinks ?? []);
+  const buildFindings = compareBuildFiles(before.buildFiles ?? {}, after.buildFiles ?? {});
   /** Semantisk: kun endringer i seksjonene teller (en ren kommentar- eller blank-linje-endring er ingen endring). */
   const workspace_changed = workspaceFindings.length > 0;
   const npmrcChanged = npmrcFindings.some((f) => f.code.startsWith("npmrc_added") || f.code.startsWith("npmrc_changed") || f.code.startsWith("npmrc_removed"));
@@ -446,8 +452,8 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   if (lockfile_changed && !ctx.dependencyChangeInPackageJson && workspaceFindings.length === 0 && !npmrcChanged && !pnpmfile_changed && !explainedByEmptyImporters(before, after, ctx.packageJson)) {
     findings.push({ code: "lockfile_only_change", path: lockPath, severity: "owner_review", detail: "pnpm-lock.yaml er endret uten at noen package.json-avhengighet, workspace-seksjon, .npmrc eller pnpmfile er endret (en lockfil bør ikke endres alene)" });
   }
-  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...yarnrcFindings, ...corepackFindings, ...npmLockFindings, ...pnpmElsewhereFindings, ...manifestFindings, ...nodeModulesFindings, ...gypFindings, ...gypiFindings, ...symlinkFindings, ...submoduleFindings);
-  const otherChanged = [yarnrcFindings, corepackFindings, npmLockFindings, pnpmElsewhereFindings, manifestFindings, nodeModulesFindings, gypFindings, gypiFindings, symlinkFindings, submoduleFindings].some((found) => found.length > 0);
+  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...yarnrcFindings, ...corepackFindings, ...npmLockFindings, ...pnpmElsewhereFindings, ...manifestFindings, ...nodeModulesFindings, ...gypFindings, ...gypiFindings, ...symlinkFindings, ...submoduleFindings, ...buildFindings);
+  const otherChanged = [yarnrcFindings, corepackFindings, npmLockFindings, pnpmElsewhereFindings, manifestFindings, nodeModulesFindings, gypFindings, gypiFindings, symlinkFindings, submoduleFindings, buildFindings].some((found) => found.length > 0);
   return { findings, packages_added: added, packages_removed: removed, lockfile_changed, workspace_changed, npmrc_changed: npmrcChanged, pnpmfile_changed, any_change: lockfile_changed || workspace_changed || npmrcChanged || pnpmfile_changed || otherChanged };
 }
 

@@ -19,6 +19,8 @@ export function buildFileKind(path: string): BuildFileKind | null {
   const lower = path.toLowerCase();
   if (lower.split("/").includes("node_modules")) return null;
   const name = posix.basename(lower);
+  // `.corepack.env` leses av avhengighetsporten selv (enhver endring krever eieren); en ekstra byggfil-regel ville bare gitt dobbeltfunn.
+  if (name === ".corepack.env") return null;
   if ((lower.startsWith(".github/") && /\.ya?ml$/.test(name)) || /\.ya?ml\.proposed$|\.job\.ya?ml$/.test(name)) return "workflow";
   return KIND_BY_NAME.find(([, re]) => re.test(name))?.[0] ?? null;
 }
@@ -115,6 +117,122 @@ export function composeImageRefs(text: string): ImageRef[] {
     if (m !== null && !built.has(index)) out.push(imageRef(unquote(m[1] as string), index + 1));
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// Funn: registry-/speil-overstyring, avslått TLS-/signaturkontroll, upinnet installasjon og bilder. Kun NYE treff (mot basen) blir funn; linjens innhold skrives aldri ut.
+
+export type BuildRuleKind = "registry_override" | "tls_disabled" | "unpinned_install" | "unpinned_action" | "unpinned_image" | "image";
+
+export interface BuildMatch {
+  kind: BuildRuleKind;
+  line: number;
+  /** Sammenligningsnøkkel (normalisert linje eller bildereferanse). Kan inneholde hemmeligheter: skrives aldri ut. */
+  key: string;
+  /** Treffet har en URL med bokstavelig innebygd legitimasjon (ikke en `$`-variabel). */
+  credential: boolean;
+}
+
+const REGISTRY_OVERRIDE: readonly RegExp[] = [
+  /\b(?:npm|pnpm)_config_(?:[\w@./:-]*:)?registry\b/i,
+  /\bcorepack_(?:npm_(?:registry|token|username|password)|integrity_keys)\b/i,
+  /\byarn_(?:npm_)?registry(?:_server)?\b/i,
+  /(?:^|[\s"'=])--(?:registry|index-url|extra-index-url|trusted-host)(?:[=\s"']|$)/,
+  /\b(?:npm|pnpm|yarn)\s+(?:config|c)\s+set\s+["']?[^\s"']*(?:registry|npmregistryserver|cafile|proxy)/i,
+  /\bpip_(?:extra_)?index_url\b|\bpip_trusted_host\b|\bpip3?\s+config\s+set\b/i,
+  /(?<![/\w-])add-apt-repository\b|\bapt-key\s+add\b|\/etc\/apt\/sources\.list\b|\/etc\/apk\/repositories\b|\bapk\s+(?:[^|;&]*\s)?(?:--repository|-X)(?:[=\s]|$)/,
+  /\bgoproxy\b|\bgonosumdb\b|\bgoinsecure\b|\bgosumdb\s*[=:]\s*["']?off\b/i
+];
+
+const TLS_DISABLED: readonly RegExp[] = [
+  /\bNODE_TLS_REJECT_UNAUTHORIZED\s*[=:]\s*["']?0\b/,
+  /\b(?:npm_config_)?strict[_-]ssl\s*[=:\s]\s*["']?(?:false|0)\b/i,
+  /\bsslverify\s*[=:\s]\s*["']?false\b|\bGIT_SSL_NO_VERIFY\b/i,
+  /--no-check-certificate\b|--allow-untrusted\b|--allow-unauthenticated\b|\btrusted=yes\b/,
+  /\bcurl\b[^|;&]*?\s(?:-[a-zA-Z]*k[a-zA-Z]*|--insecure)(?:\s|$)/
+];
+
+/** Upinnet installasjon, vurdert per kommandoledd (`&&`, `||`, `;`, `|`). `unless` fritar et ledd som pinner med lockfil/sjekksum. */
+const UNPINNED: readonly { match: RegExp; unless?: RegExp }[] = [
+  { match: /\b(?:pnpm|npm|yarn)\s+(?:add|dlx)\b|\bnpm\s+(?:install|i|exec)\b|\bnpx\s|\byarn\s+global\s+add\b|\bcargo\s+install\b|\bgo\s+install\b.*@latest\b/ },
+  { match: /\bpnpm\s+(?:install|i)\b|\byarn\s+install\b/, unless: /--(?:frozen-lockfile|immutable)\b/ },
+  { match: /\bpip3?\s+install\b/, unless: /--require-hashes\b/ }
+];
+const PIPE_TO_SHELL = /\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/;
+/** `uses:` i en arbeidsflyt. Lokale handlinger (`./…`) er ingen avhengighet; ellers kreves full commit-SHA (handlinger) eller `@sha256` (docker://). */
+const ACTION_USES = /^(?:-\s+)?uses:\s*["']?([^\s"'#]+)/;
+const PINNED_ACTION = /@[0-9a-f]{40}$/;
+const URL_USERINFO = /:\/\/([^/\s"'@]+(?::[^/\s"'@]*)?)@/g;
+
+const literalCredential = (text: string): boolean => [...text.matchAll(URL_USERINFO)].some((m) => !(m[1] as string).includes("$"));
+const normalize = (text: string): string => text.replace(/\s+/g, " ").trim();
+
+/** Alle treff i én byggfil (tom når stien ikke er en byggfil). */
+export function scanBuildFile(path: string, text: string): BuildMatch[] {
+  const kind = buildFileKind(path);
+  if (kind === null) return [];
+  const out: BuildMatch[] = [];
+  const add = (rule: BuildRuleKind, line: number, key: string): void => { out.push({ kind: rule, line, key, credential: literalCredential(key) }); };
+  if (kind === "dockerfile") {
+    for (const [index, raw] of text.replace(/^\uFEFF/, "").split(/\r?\n/).entries()) if (/^#\s*syntax\s*=/i.test(raw.trim())) add("registry_override", index + 1, normalize(raw));
+  }
+  for (const { line, text: logical } of logicalLines(text)) {
+    const key = normalize(logical);
+    if (REGISTRY_OVERRIDE.some((re) => re.test(logical))) add("registry_override", line, key);
+    if (TLS_DISABLED.some((re) => re.test(logical))) add("tls_disabled", line, key);
+    if (PIPE_TO_SHELL.test(logical) || logical.split(/&&|\|\||;|\|/).some((segment) => UNPINNED.some((rule) => rule.match.test(segment) && !(rule.unless?.test(segment) ?? false)))) add("unpinned_install", line, key);
+    const uses = kind === "workflow" ? ACTION_USES.exec(logical)?.[1] : undefined;
+    if (uses !== undefined && !uses.startsWith("./")) {
+      if (!uses.startsWith("docker://")) {
+        if (!PINNED_ACTION.test(uses)) add("unpinned_action", line, key);
+      } else if (parseImageRef(uses.slice("docker://".length)).digest === null) add("unpinned_image", line, key);
+    }
+  }
+  if (kind === "dockerfile" || kind === "compose") {
+    for (const image of kind === "dockerfile" ? dockerImageRefs(text) : composeImageRefs(text)) add(image.resolvable && parseImageRef(image.ref).digest !== null ? "image" : "unpinned_image", image.line, image.ref);
+  }
+  return out;
+}
+
+export interface BuildFinding {
+  code: string;
+  path: string;
+  severity: "rejected" | "owner_review" | "info";
+  detail: string;
+}
+
+const RULE_TEXT: Readonly<Record<BuildRuleKind, string>> = {
+  registry_override: "en ny eller endret registry-/speil-innstilling (den styrer hvor pakker og verktøy hentes fra)",
+  tls_disabled: "TLS- eller signaturkontrollen slås av",
+  unpinned_install: "en installasjon uten lockfil eller sjekksum",
+  unpinned_action: "en GitHub-handling eller gjenbrukt arbeidsflyt uten full commit-SHA (en flyttbar tagg)",
+  unpinned_image: "et basebilde uten @sha256-digest",
+  image: "et nytt eller endret basebilde (avhengighetsendring, klasse E2)"
+};
+
+/** Treff på head som ikke fantes i samme fil i basen (hver forekomst telles én gang). */
+export function compareBuildFiles(before: Readonly<Record<string, string>>, after: Readonly<Record<string, string>>): BuildFinding[] {
+  const findings: BuildFinding[] = [];
+  for (const path of Object.keys(after).sort()) {
+    const seen = new Map<string, number>();
+    const id = (m: BuildMatch): string => `${m.kind}\u0000${m.key}`;
+    for (const m of Object.hasOwn(before, path) ? scanBuildFile(path, before[path] as string) : []) seen.set(id(m), (seen.get(id(m)) ?? 0) + 1);
+    for (const m of scanBuildFile(path, after[path] as string)) {
+      const left = seen.get(id(m)) ?? 0;
+      if (left > 0) {
+        seen.set(id(m), left - 1);
+        continue;
+      }
+      const credential = m.kind === "registry_override" && m.credential;
+      findings.push({
+        code: `build_${credential ? "registry_credential" : m.kind === "image" ? "image_changed" : m.kind}:${path}:${m.line}`,
+        path,
+        severity: credential ? "rejected" : m.kind === "image" ? "info" : "owner_review",
+        detail: credential ? `linje ${m.line}: registeroppsett med innebygd legitimasjon (verdien vises aldri)` : `linje ${m.line}: ${RULE_TEXT[m.kind]}`
+      });
+    }
+  }
+  return findings;
 }
 
 export interface ParsedImage {
