@@ -134,6 +134,11 @@
       "max": "0.x"
     },
     {
+      "component_id": "mc.org-authority",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "ua.incidents",
       "min": "0.1.0",
       "max": "0.x"
@@ -177,6 +182,7 @@
     "Helse, økonomi og gjesterom er utelatt fra læring som standard.",
     "Utfallsevidens (tidligere planlagt som ci_outcome_evidence) eies av ev.outcome-ledger (EV-11); erfaringsregisteret eier ingen egen utfallstabell. Lesing via leseporten OutcomeLedgerReader er ikke koblet ennå (utfallet følger kildeledgerens eget utfall).",
     "Koblet i api-prosessen bak JARVIS_CI_EXPERIENCE (av som standard); ikke kjøretidsverifisert på NAS.",
-    "events_in er hele det planlagte abonnementet; bare CorrectionReceived leses i dag (kildene er ellers verktøyledgeren, jobbene og signalloggen)."
+    "events_in er hele det planlagte abonnementet; bare CorrectionReceived leses i dag (kildene er ellers verktøyledgeren, jobbene og signalloggen).",
+    "Fasevakten krever mc.org-authority for CI-1. Den er fortsatt planlagt, så programindeksen melder ett kjent funn i rapportmodus (dependency_on_planned) til den er bygd; baselinen kan ikke utvides."
   ]
 }

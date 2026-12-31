@@ -77,4 +77,5 @@ flagget fjernes, eller en slettetransaksjon. Migrasjonen rulles ikke tilbake (ap
 | Oppbevaringsvindu for `tasks`/`events` (180 d) | EIERBESLUTNING |
 | Fler-tenant (kun eierens tenant behandles) | `DEFERRED` |
 | Ingen indeks på `tool_executions(executed_at)` for prosjektorens spørring | kjent begrensning (måles på NAS) |
+| Programindeksen melder `dependency_on_planned` (`mc.org-authority` er planlagt, men fasevakten krever den for CI-1) | ÅPEN: ett funn i rapportmodus; må avklares før programindeksen kan settes til `enforce` |
 | NAS-kjøring av migrasjon, jobber og sletting | `NOT VERIFIED` |
