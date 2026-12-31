@@ -127,10 +127,67 @@ describe("risikoregler", () => {
   });
 });
 
+describe("grenser for risikoreglene", () => {
+  const two = (newer, older = { days: 300 }) => packument("good", { "1.0.0": older, "2.0.0": { days: 100, ...newer } });
+
+  it.each([
+    ["versjon 6,9 dager gammel", { good: two({ days: 6.9 }) }, ["version_too_new:good@2.0.0"]],
+    ["versjon 7 dager gammel", { good: two({ days: 7 }) }, []],
+    ["pakke 29,9 dager gammel", { good: packument("good", { "2.0.0": { days: 20 } }, { created: 29.9 }) }, ["package_too_new:good@2.0.0"]],
+    ["pakke 30 dager gammel", { good: packument("good", { "2.0.0": { days: 20 } }, { created: 30 }) }, []],
+    ["preinstall", { good: two({ scripts: { preinstall: "node x.js" } }) }, ["install_script:good@2.0.0"]],
+    ["install", { good: two({ scripts: { install: "node x.js" } }) }, ["install_script:good@2.0.0"]],
+    ["en vert som bare begynner som registerets navn", { good: two({ distExtra: { tarball: `${REGISTRY}.example.invalid/good/-/good-2.0.0.tgz` } }) }, ["tarball_host_unexpected:good@2.0.0"]],
+    ["attestasjoner uten proveniens er ikke proveniens", { good: two({ distExtra: { attestations: { url: `${REGISTRY}/-/npm/v1/attestations/y` } } }, { days: 300, distExtra: provenance }) }, ["provenance_lost:good@2.0.0"]]
+  ])("%s", async (_label, packages, expected) => {
+    expect(codes(await risk(packages))).toEqual(expected);
+  });
+
+  it("uten `time.created` brukes publiseringstidspunktet for pakkealderen", async () => {
+    const doc = packument("good", { "2.0.0": { days: 10 } });
+    delete doc.time.created;
+    expect(codes(await risk({ good: doc }))).toEqual(["package_too_new:good@2.0.0"]);
+  });
+
+  it("en ny versjon uten utgiver etter en med utgiver er en ny utgiver", async () => {
+    const doc = two({});
+    delete doc.versions["2.0.0"]._npmUser;
+    expect(codes(await risk({ good: doc }))).toEqual(["publisher_changed:good@2.0.0"]);
+  });
+
+  it("en forhåndsversjon er ikke «forrige versjon» for en vanlig versjon, men for en annen forhåndsversjon", async () => {
+    const stable = packument("good", { "1.0.0": { days: 300 }, "2.0.0-rc.1": { days: 200, publisher: "other" }, "2.0.0": { days: 100 } });
+    expect(codes(await risk({ good: stable }))).toEqual([]);
+    const candidate = packument("good", { "2.0.0-rc.1": { days: 200 }, "2.0.0-rc.2": { days: 100, publisher: "other" } });
+    expect(codes(await risk({ good: candidate }, { list: added("good", "2.0.0-rc.2") }))).toEqual(["publisher_changed:good@2.0.0-rc.2"]);
+  });
+
+  it("hvert råd meldes, og en alvorlighet utenfor den faste listen gjentas aldri", async () => {
+    const r = await risk({ good: clean() }, { advisories: { good: [{ id: 1, severity: "critical ##[group]" }, { id: 2, severity: "low" }] } });
+    expect(codes(r)).toEqual(["advisory_unverified:good@2.0.0:1", "advisory_unverified:good@2.0.0:2"]);
+    expect(r.findings[0].detail).toContain("alvorlighet ukjent");
+    expect(JSON.stringify(r)).not.toContain("##[group]");
+  });
+});
+
 describe("nye pakker mellom base og head", () => {
   const lock = (packages) => lockText(packages);
   const inputs = (packages, npm = {}) => ({ lockfile: lock(packages), npmLockfiles: npm });
   const npmLock = (entries) => JSON.stringify({ lockfileVersion: 3, packages: { "": {}, ...entries } });
+
+  it("registerpakke bare med registerets vert og sha512 (npm) eller en vanlig registeroppføring (pnpm); ett unntak blant flere kilder gjelder", () => {
+    const elsewhere = "https://elsewhere.invalid/x.tgz";
+    const npm = npmLock({
+      "node_modules/other-host": { version: "1.0.0", integrity: INTEGRITY(4), resolved: elsewhere },
+      "node_modules/weak-hash": { version: "1.0.0", integrity: "sha1-kbNvbzA0MTNXd3WHkIcMM9HUlXM=", resolved: `${REGISTRY}/weak-hash/-/weak-hash-1.0.0.tgz` },
+      "node_modules/lookalike-host": { version: "1.0.0", integrity: INTEGRITY(5), resolved: `${REGISTRY}.example.invalid/lookalike-host-1.0.0.tgz` },
+      "node_modules/shared": { version: "1.0.0", integrity: INTEGRITY(6), resolved: elsewhere }
+    });
+    const after = inputs({ "shared@1.0.0": res({ integrity: INTEGRITY(6) }), [`remote@${elsewhere}`]: res({ tarball: elsewhere }) }, { "x/package-lock.json": npm });
+    const r = newPackages({ lockfile: null, npmLockfiles: {} }, after);
+    expect(r.added.map((p) => [p.name, p.registry])).toEqual([["lookalike-host", false], ["other-host", false], ["remote", false], ["shared", false], ["weak-hash", false]]);
+    expect(r.added.find((p) => p.name === "shared").sources).toEqual(["pnpm-lock.yaml", "x/package-lock.json"]);
+  });
 
   it("navn@versjon fra pnpm- og npm-lockfiler som ikke fantes i basen, og endret integritet", () => {
     const before = inputs({ "a@1.0.0": res({ integrity: INTEGRITY(1) }), "b@1.0.0": res({ integrity: INTEGRITY(2) }) });
@@ -286,6 +343,13 @@ describe("kommandolinjen", () => {
     expect(r.code).toBe(1);
     expect(r.out).toContain("not_registry_entry:remote@<ikke-semver>");
     expect(r.out + r.err).not.toContain(secret);
+  });
+
+  it("kontrolltegn og CI-kommandoform fra inndata når aldri utskriften", () => {
+    const r = cli(null, ["--x\u001b[31m##[group]"]);
+    expect(r.code).toBe(2);
+    expect(r.err).not.toContain("\u001b");
+    expect(r.err).not.toContain("##[");
   });
 
   it("øyeblikksbilde med rene data: exit 0 (fortsatt klasse E2); avvik i integritet: exit 1 og AVVIST", () => {

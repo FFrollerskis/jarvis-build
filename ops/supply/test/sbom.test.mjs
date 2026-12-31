@@ -124,6 +124,12 @@ describe("CycloneDX-form og determinisme", () => {
     expect(scope["pkg:npm/devtool@1.0.0"]).toBe("excluded");
   });
 
+  it("en avhengighet som bare nås gjennom et snapshots valgfrie kant er «optional», ikke «required»", () => {
+    const text = lockfile({ extraPackages: pkgEntry("opt@1.0.0"), extraSnapshots: ["  opt@1.0.0:", "    optional: true", ""] })
+      .replace("  inner@1.0.0: {}", "  inner@1.0.0:\n    optionalDependencies:\n      opt: 1.0.0");
+    expect(byRef(buildSbom(inputs({ lockfile: text })).bom)["pkg:npm/opt@1.0.0"].scope).toBe("optional");
+  });
+
   it("arbeidsområdepakker er komponenter og kantene følger alias og workspace-lenker", () => {
     const c = byRef(bom);
     expect(c["pkg:npm/%40acme/lib@0.2.0"]).toMatchObject({ type: "library", group: "@acme", name: "lib" });
@@ -169,6 +175,11 @@ describe("revisjonen av lås- og byggfiler feiler lukket", () => {
     });
     const { findings } = buildSbom(inputs({ npmLockfiles: { "infra/job/package-lock.json": bad } }));
     expect(codes(findings)).toEqual(["integrity_conflict:shared@1.0.0", "npm_entry_not_registry:infra/job/package-lock.json:elsewhere@1.0.0", "npm_entry_not_registry:infra/job/package-lock.json:nohash@1.0.0"]);
+  });
+
+  it("en npm-oppføring med en versjon som ikke er semver er ikke en registerpakke", () => {
+    const odd = npmLock({ "node_modules/odd": { version: "1.0", resolved: "https://registry.npmjs.org/odd/-/odd-1.0.tgz", integrity: integrity("odd") } });
+    expect(codes(buildSbom(inputs({ npmLockfiles: { "infra/job/package-lock.json": odd } })).findings)).toEqual(["npm_entry_not_registry:infra/job/package-lock.json:odd@1.0"]);
   });
 
   it("en ekstra, fremmed hash ved siden av den riktige er en integritetskonflikt", () => {
@@ -294,9 +305,11 @@ describe("verifisering mot treet", () => {
   }, 60_000);
 
   it("check er 0 for et rent tre, 1 ved funn og 2 når det ikke kan kjøre", () => {
-    const dir = gitRepo(files());
+    // byggfiler og lockfiler i test- og fixturmapper er testdata, ikke noe repoet bygger
+    const dir = gitRepo({ ...files(), "infra/local/test/bad.Dockerfile": "FROM alpine:3\n", "apps/api/fixtures/package-lock.json": "ikke en lockfil" });
     try {
-      expect(sbomRun(dir, "check").status).toBe(0);
+      const clean = sbomRun(dir, "check");
+      expect(clean.status, `${clean.stdout}${clean.stderr}`).toBe(0);
       write(dir, { "infra/local/bad.Dockerfile": "FROM alpine:3\n" });
       const bad = sbomRun(dir, "check");
       expect(bad.status).toBe(1);
@@ -332,7 +345,10 @@ describe("dette repoet", () => {
     const locked = [...loaded.lockfile.matchAll(/^ {2}'?((?:@[^@'/]+\/)?[^@'\s]+)@[^:']+'?:\n {4}resolution:/gm)].length;
     expect(locked).toBeGreaterThan(200);
     expect(bom.components.filter((c) => c.properties?.some((p) => p.name === "jarvis:source" && p.value === "pnpm-lock.yaml"))).toHaveLength(locked);
-    expect(bom.components.some((c) => c.type === "container")).toBe(true);
+    // hver kilde har sitt eget bidrag: jobb-imagets npm-lockfil, compose-bildene, byggfilenes bilder og de uverifiserte nedlastingene
+    const sources = new Set(bom.components.flatMap((c) => (c.properties ?? []).filter((p) => p.name === "jarvis:source").map((p) => `${c.type}:${p.value}`)));
+    expect([...sources]).toEqual(expect.arrayContaining(["library:infra/job-runner/claude-code/package-lock.json", "container:infra/local/docker-compose.yml", "container:infra/local/api.Dockerfile", "file:infra/local/voice-gateway.Dockerfile"]));
+    expect(bom.components.filter((c) => c.type === "file")).toHaveLength(JSON.parse(readFileSync(join(REPO, "config/ci/unverified-downloads.json"), "utf8")).entries.length);
     // to generasjoner av samme tre er byte-like
     expect(renderSbom(buildSbom(loadSbomInputs(REPO)).bom)).toBe(renderSbom(bom));
   });

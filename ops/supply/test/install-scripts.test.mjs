@@ -106,6 +106,20 @@ describe("install-scripts: funn (exit 1)", () => {
     });
   });
 
+  it("krokene slås sammen over alle pakkemappene til samme versjon (peer-varianter), uansett rekkefølge", () => {
+    const base = "node_modules/.pnpm/native-thing@1.0.0";
+    const withHook = { name: "native-thing", version: "1.0.0", scripts: { postinstall: "x" } };
+    const without = { name: "native-thing", version: "1.0.0" };
+    for (const [first, second] of [[withHook, without], [without, withHook]]) {
+      const files = { [`${base}/node_modules/native-thing/package.json`]: first, [`${base}_plain@1.0.0/node_modules/native-thing/package.json`]: second };
+      withTree({ allowlist: allow(), packages: { plain: {} }, files }, (dir) => {
+        const r = check(dir);
+        expect(r.code).toBe(1);
+        expect(r.out).toContain("script_not_allowed:native-thing@1.0.0");
+      });
+    }
+  });
+
   it("binding.gyp uten install/preinstall er et implisitt install-skript; en .hooks-mappe teller også", () => {
     withTree({ allowlist: allow(), packages: { "native-thing": {}, plain: {} }, files: {
       "node_modules/.pnpm/native-thing@1.0.0/node_modules/native-thing/binding.gyp": "{}",
@@ -143,6 +157,19 @@ describe("install-scripts: plattformfiltrerte pakker", () => {
   const packages = [`  other-os-native@1.0.0:`, `    resolution: {integrity: ${integrity("o")}}`, `    os: [${OTHER_OS}]`, "", `  child-of-other@1.0.0:`, `    resolution: {integrity: ${integrity("c")}}`, ""];
   const snapshots = ["  other-os-native@1.0.0:", "    optional: true", "    dependencies:", "      child-of-other: 1.0.0", "", "  child-of-other@1.0.0:", "    optional: true", ""];
   const lockfile = lock({ extra: ["    optionalDependencies:", "      other-os-native:", "        specifier: ^1.0.0", "        version: 1.0.0"], packages, snapshots });
+
+  it("en valgfri pakke som utelukker denne plattformen (`!os`) installeres ikke her", () => {
+    const excluded = lock({
+      extra: ["    optionalDependencies:", "      not-here:", "        specifier: ^1.0.0", "        version: 1.0.0"],
+      packages: ["  not-here@1.0.0:", `    resolution: {integrity: ${integrity("n")}}`, `    os: ['!${PLATFORM.os}']`, ""],
+      snapshots: ["  not-here@1.0.0:", "    optional: true", ""]
+    });
+    withTree({ lockfile: excluded }, (dir) => {
+      const r = check(dir, "--json");
+      expect(r.code, r.out).toBe(0);
+      expect(JSON.parse(r.out.slice(r.out.indexOf("\n{") + 1)).skipped).toEqual(["not-here@1.0.0"]);
+    });
+  });
 
   it("en valgfri pakke for en annen plattform, og det bare den trenger, installeres ikke her og gir ingen funn", () => {
     withTree({ lockfile }, (dir) => {
