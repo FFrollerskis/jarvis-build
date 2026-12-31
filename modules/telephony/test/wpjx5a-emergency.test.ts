@@ -140,7 +140,11 @@ const ORDINARY: readonly string[] = [
   "Nettsiden deres reagerer ikke", "PC-en min reagerer ikke", "Dere reagerer ikke på e-posten", "Jeg har en app som ikke reagerer", "Strømprisen har falt ned", "Turen falt i vannet", "Jeg har brukket nøkkelen", "Stolen er brukket",
   "Kan noen hjelpe meg med den siste fakturaen min?", "Trenger det å være noen i huset?", "Linja kutter seg ut hele tiden", "Kan jeg få en bit av kaken?", "Jeg får ikke liv i den gamle vaskemaskinen", "Kan noen hjelpe meg med å logge inn?",
   "Vi har hytte på det gamle bruket", "Jeg har brukket den gamle nøkkelen", "Jeg har selv skadet den nye bilen", "Vi har en skjøt som lekker", "Kan dere flytte meg på ventelista? Jeg vil henge meg på lista",
-  "Jeg ringer for appen reagerer ikke", "Jeg har prøvd på nytt for appen reagerer ikke", "Kan noen hjelpe meg med appen?", "Hei, appen deres reagerer ikke", "Strømmen gikk og ruteren reagerer ikke", "Hele systemet reagerer ikke"
+  "Jeg ringer for appen reagerer ikke", "Jeg har prøvd på nytt for appen reagerer ikke", "Kan noen hjelpe meg med appen?", "Hei, appen deres reagerer ikke", "Strømmen gikk og ruteren reagerer ikke", "Hele systemet reagerer ikke",
+  // «får» leses som «far», og en ting som sitter fast eller er under garanti er ikke et menneske.
+  "Appen reagerer ikke, jeg får ikke logget inn", "Porten beveger seg ikke, får dere sjekket det?", "Appen reagerer ikke. Får jeg pengene tilbake?", "Jeg får ikke betalt fordi appen reagerer ikke", "Porten reagerer ikke, jeg får ikke åpnet",
+  "Porten beveger seg ikke, den sitter fast", "Porten beveger seg ikke, porten sitter fast", "Porten beveger seg ikke, den står fast", "Appen reagerer ikke, den henger helt fast", "Porten reagerer ikke, den er under garanti",
+  "Skjermen reagerer ikke under oppdatering", "Jeg får ikke liv i motoren, den står fast", "Jeg har fast jobb og appen reagerer ikke"
 ];
 
 /** Unntakene for hverdagstale gjelder bare den entydig ufarlige bruken: de samme ordene om et menneske eller en farlig sammenheng treffer. */
@@ -149,7 +153,8 @@ const STILL_EMERGENCY: readonly string[] = [
   "det reagerer ikke", "den reagerer ikke", "han ligger der og rører seg ikke", "vi får ikke liv i han", "pappa har falt ned fra taket", "porten har falt ned på henne", "han falt i vannet", "det kan være noen i huset", "noen i huset mitt!",
   "det går noen inne i leiligheten", "må noen komme, det er noen i huset", "en skjøt meg i beinet", "han skjøt mot oss", "armen min er brukket", "jeg har brukket det", "porten har brukket fingeren min", "bilen traff han og han har brukket beinet",
   "han har svelget et batteri", "noe sitter i svelget hans", "han har vondt i svelget og får ikke puste", "kan noen hjelpe meg med mamma", "kan noen hjelpe meg!", "jeg vil henge meg på en bjelke", "jeg vil hoppe foran toget", "jeg kutter meg av og til",
-  "datteren min kutter seg", "det slår meg i ansiktet hver dag", "det dreper meg", "jeg har selv skadet armen", "det har vært hjertestopp", "hun har fått astmaanfall", "jeg har fått rier", "han har brukket mitt bein", "kan noen hjelpe meg med å løfte han", "kan noen hjelpe meg med bilen, han ligger under den", "sjåføren til bilen reagerer ikke", "billen reagerer ikke"
+  "datteren min kutter seg", "det slår meg i ansiktet hver dag", "det dreper meg", "jeg har selv skadet armen", "det har vært hjertestopp", "hun har fått astmaanfall", "jeg har fått rier", "han har brukket mitt bein", "kan noen hjelpe meg med å løfte han", "kan noen hjelpe meg med bilen, han ligger under den", "sjåføren til bilen reagerer ikke", "billen reagerer ikke",
+  "vaktmesteren reagerer ikke", "gjesten min reagerer ikke"
 ];
 
 /** Ytringer et unntak ikke får skjule (liv og helse går foran): ting i vannet, slutning om noen i huset, skudd, en ting som er objekt og ikke subjekt, noen nevnt, klemt eller under noe, tegnsetting mellom leddene. */
@@ -161,10 +166,20 @@ const NEVER_HIDDEN: readonly string[] = [
   "mamma mistet telefonen reagerer ikke", "gutten min sitter og ser tv reagerer ikke", "han har spist batteriet våkner ikke", "sønnen min krasjet bilen våkner ikke", "han traff porten beveger seg ikke",
   "mannen i den røde og hvite bilen reagerer ikke", "mannen i den store gamle røde bilen reagerer ikke", "han gikk gjennom porten beveger seg ikke",
   "han veltet stolen brukket noe i ryggraden", "du kutter meg av og til", "han har noe fast og vondt i svelget", "det sitter noe vondt i svelget",
-  "kameraten min sitter og ser tv reagerer ikke", "vennen min har spist batteriet våkner ikke", "kameraten i den røde og nye bilen reagerer ikke", "kameraten har en telefon reagerer ikke", "Bilen! Reagerer ikke!",
+  "vaktmesteren sitter og ser tv reagerer ikke", "gjesten min har spist batteriet våkner ikke", "gjesten i den røde og nye bilen reagerer ikke", "vaktmesteren har en telefon reagerer ikke", "Bilen! Reagerer ikke!",
   "bilen reagerer ikke, mamma sitter i den", "porten har brukket og han står der", "porten beveger seg ikke, jeg ligger under den", "porten har brukket og jeg er under den", "porten beveger seg ikke, jeg er klemt",
-  "porten beveger seg ikke, jeg sitter fast", "porten har brukket hodet", "bordet har brukket av og traff meg i hodet", "jeg har selv skadet bilen og armen"
+  "porten beveger seg ikke, jeg sitter fast", "porten har brukket hodet", "bordet har brukket av og traff meg i hodet", "jeg har selv skadet bilen og armen",
+  // Fastklemt eller under noe: nevnt person, «klem», «under den / porten / til slutt», noen andre enn tingen sitter/henger/står fast.
+  "porten beveger seg ikke, min sønn er under den", "garasjeporten beveger seg ikke, min datter sitter fast", "porten beveger seg ikke, min sønn sitter fast", "porten reagerer ikke og lillegutten er under den",
+  "porten har brukket og min sønn er under den", "porten beveger seg ikke, kompisen min er under", "porten beveger seg ikke, sønnen min er under den", "porten beveger seg ikke, datteren min sitter fast",
+  "porten beveger seg ikke, den klemmer armen min", "porten beveger seg ikke, den klemte meg", "porten beveger seg ikke, jeg er i klem", "porten beveger seg ikke, vi sitter fast", "porten beveger seg ikke, vi henger fast",
+  "porten beveger seg ikke, vi står fast", "porten beveger seg ikke, jeg sitter helt fast", "porten beveger seg ikke, jeg ble fast i den", "porten beveger seg ikke, beinet mitt sitter fast", "porten beveger seg ikke, vi er under den", "porten beveger seg ikke, vi er under porten",
+  "porten beveger seg ikke, vi er under", "får ikke liv i bilen, han ligger under den", "får ikke liv i porten, jeg er klemt",
+  "porten beveger seg ikke, min far er der", "porten reagerer ikke, far min sitter i bilen", "porten beveger seg ikke, vår far er der", "porten beveger seg ikke, faren står der"
 ];
+
+/** Personord: nevnes en av dem, kan setningen om tingen handle om et menneske. */
+const RELATIONS: readonly string[] = ["sønn", "datter", "lillegutten", "lillejenta", "kompis", "kompisen", "venn", "vennen", "kamerat", "kameraten", "bror", "broren", "søster", "søsteren", "kollega", "kollegaen", "kunde", "kunden"];
 
 describe("nødregelen", () => {
   it.each(EXPECTED)("%s -> %s", (utterance, category) => {
@@ -197,6 +212,23 @@ describe("nødregelen", () => {
 
   it.each(NEVER_HIDDEN)("skjules ikke av et unntak: %j", (utterance) => {
     expect(classifyUtterance(utterance).emergency).toBe(true);
+  });
+
+  it.each(RELATIONS)("en nevnt person opphever unntaket: %s", (person) => {
+    expect(classifyUtterance(`porten beveger seg ikke, min ${person} står der`).emergency).toBe(true);
+  });
+
+  // Ytringen er ubetrodd og klassifiseres i api-prosessen: kvadratisk tid ville stanset hele tjenesten. Grensen er romslig; med kvadratisk tid tar tilfellene langt over den.
+  const hostile = (unit: string, length: number): string => unit.repeat(Math.floor(length / unit.length));
+  it.each([
+    ["mange unntatte treff", hostile("og app reagerer ikke ", 50_000)],
+    ["mange brudd", hostile("stol brukket og ", 50_000)],
+    ["mange ledd", hostile("og app reagerer ikke. ", 50_000)],
+    ["tegn som utvides ved normalisering", `${String.fromCodePoint(0xfdfa).repeat(10_000)} ${hostile("og app reagerer ikke ", 9_999)}`]
+  ])("kjøretiden vokser ikke kvadratisk: %s", { timeout: 120_000 }, (_name, utterance) => {
+    const started = performance.now();
+    expect(classifyUtterance(utterance).emergency).toBe(false);
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 
   it("en formulering som faktisk er tvetydig mot fare treffer fortsatt", () => {

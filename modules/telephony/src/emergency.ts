@@ -121,9 +121,12 @@ const JOINT_LEADS = keys(["fra", "i", "ved", "på", "har"]);
 const STUCK = keys(["fast", "sitter", "satt"]);
 /** Andre enn innringeren selv: nevnes en av dem, kan en setning om en ting handle om dem («porten beveger seg ikke, han ligger under»). */
 const PEOPLE = keys([
-  "han", "ham", "hun", "henne", "hans", "hennes", "mann", "mannen", "kvinne", "kvinnen", "dame", "damen", "barn", "barnet", "barna", "gutt", "gutten", "jente", "jenta", "unge", "ungen", "ungene", "baby", "babyen", "sønnen", "datteren", "mamma", "pappa", "mor", "far",
-  "kona", "konen", "kjæresten", "samboeren", "bestemor", "bestefar", "naboen", "sjåføren", "noen", "personen", "folk"
+  "han", "ham", "hun", "henne", "hans", "hennes", "mann", "mannen", "kvinne", "kvinnen", "dame", "damen", "barn", "barnet", "barna", "gutt", "gutten", "jente", "jenta", "unge", "ungen", "ungene", "baby", "babyen", "sønnen", "datteren", "mamma", "pappa", "mor", "faren",
+  "kona", "konen", "kjæresten", "samboeren", "bestemor", "bestefar", "naboen", "sjåføren", "noen", "personen", "folk", "sønn", "datter", "lillegutten", "lillejenta", "kompis", "kompisen", "venn", "vennen", "kamerat", "kameraten", "bror", "broren", "søster", "søsteren", "kollega", "kollegaen", "kunde", "kunden"
 ]);
+const CLAMPED = keys(["klemt", "klem", "klemmer", "klemte"]);
+const HOLDING = keys(["sitter", "henger", "står"]);
+const NOT_A_PERSON = keys(["den", "det"]);
 /** Foran «under» sier disse at noen ligger under noe («jeg er under porten»). */
 const PINNING = keys(["jeg", "ligger", "sitter", "havnet", "kom", "kommet", "fanget"]);
 /** Ord mellom subjektet og verbet («appen min», «prisen har bare», «en app som»). */
@@ -164,23 +167,51 @@ function subjectIs(words: readonly string[], start: number, test: (word: string)
   return relative && EXISTENTIAL.has(nth(words, lead)) && ARTICLES.has(nth(words, lead + 1));
 }
 
-/** Er noen andre nevnt, eller er noen (også innringeren) klemt, fast eller under noe, kan en setning om en ting handle om et menneske. */
-const concernsSomeone = (words: readonly string[]): boolean =>
+/** Skanninger over HELE ytringen regnes ut én gang pr. ordliste: ellers vokser tiden kvadratisk med antall treff, og ytringen er ubetrodd. */
+const perUtterance = <T>(compute: (words: readonly string[]) => T): ((words: readonly string[]) => T) => {
+  const memo = new WeakMap<readonly string[], T>();
+  return (words) => {
+    let value = memo.get(words);
+    if (value === undefined) memo.set(words, (value = compute(words)));
+    return value;
+  };
+};
+const [UNDER, FAST, JEG, HAR, FAR, MIN, VAAR] = ["under", "fast", "jeg", "har", "far", "min", "vår"].map(key);
+/** «sitter fast» om noe annet enn tingen selv («den sitter fast», «porten sitter helt fast» er ikke et menneske). */
+function heldFast(words: readonly string[], at: number): boolean {
+  for (let back = at - 1; back >= 0 && back >= at - 2; back -= 1) {
+    if (!HOLDING.has(nth(words, back))) continue;
+    const subject = nth(words, back - 1);
+    return !NOT_A_PERSON.has(subject) && !isThing(subject);
+  }
+  return false;
+}
+/** «under den / porten / bilen» eller «… er under» til slutt: noen kan ligge under. «under garanti» er ikke det. */
+const underSomething = (words: readonly string[], at: number): boolean => {
+  const next = nth(words, at + 1);
+  return next === "" || NOT_A_PERSON.has(next) || isThing(headWord(words, at + 1));
+};
+/** Er noen andre nevnt, eller er noen (også innringeren) klemt, fast eller under noe, kan en setning om en ting handle om et menneske. «far» kun med «min/vår»: «får» leses likt. */
+const concernsSomeone = perUtterance((words) =>
   words.some(
     (word, at) =>
       PEOPLE.has(word) ||
-      word === key("klemt") ||
-      (word === key("under") && words.slice(Math.max(0, at - 3), at).some((before) => PINNING.has(before))) ||
-      (word === key("fast") && is(words, at - 2, "jeg") && !is(words, at - 1, "har"))
-  );
-const bodyMentioned = (words: readonly string[], from: number): boolean => words.slice(from).some((word) => BODY_PARTS.has(word));
+      (word === FAR && [words[at - 1], words[at + 1]].some((near) => near === MIN || near === VAAR)) ||
+      CLAMPED.has(word) ||
+      (word === UNDER && (underSomething(words, at) || words.slice(Math.max(0, at - 3), at).some((before) => PINNING.has(before)))) ||
+      (word === FAST && (heldFast(words, at) || (words[at - 2] === JEG && words[at - 1] !== HAR)))
+  )
+);
+const lastBodyPart = perUtterance((words) => words.reduce((last, word, at) => (BODY_PARTS.has(word) ? at : last), -1));
+const bodyMentioned = (words: readonly string[], from: number): boolean => lastBodyPart(words) >= from;
+const anyStuck = perUtterance((words) => words.some((word) => STUCK.has(word)));
 
 /** En ting (eller «dere», som er bedriften) reagerer ikke og ingen kan være rammet: ingen person er skadet. Navn og «han/hun/det/den» treffer. */
 const noVictim: Harmless = (words, start) => !concernsSomeone(words) && subjectIs(words, start, (word) => isThing(word) || word === key("dere"));
 const priceFell: Harmless = (words, start) => subjectIs(words, start, isPrice);
 /** «Møtet falt i vannet» er en avlysning; en bil eller annen ting i vannet er det ikke. */
 const calledOff: Harmless = (words, start) => subjectIs(words, start, (word) => EVENTS.has(word));
-const objectIsThing: Harmless = (words, _start, end) => isThing(headWord(words, end));
+const objectIsThing: Harmless = (words, _start, end) => !concernsSomeone(words) && isThing(headWord(words, end));
 const thingBroke: Harmless = (words, start, end) =>
   !bodyMentioned(words, end) && (isBreakable(headWord(words, end)) || (!concernsSomeone(words) && subjectIs(words, start, isBreakable)));
 /** «Jeg har selv skadet bilen» er en skademelding, ikke selvskading. */
@@ -189,7 +220,7 @@ const damagedSomething: Harmless = (words, _start, end) => {
   return !bodyMentioned(words, end) && (isBreakable(damaged) || ADMIN_TOPICS.has(damaged));
 };
 /** «vondt i svelget» er en sår hals; «noe fast i svelget» kan være kvelning. */
-const soreThroat: Harmless = (words, start) => is(words, start - 1, "i") && THROAT_COMPLAINTS.has(nth(words, start - 2)) && !words.some((word) => STUCK.has(word));
+const soreThroat: Harmless = (words, start) => is(words, start - 1, "i") && THROAT_COMPLAINTS.has(nth(words, start - 2)) && !anyStuck(words);
 /** «lekkasje fra en skjøt» er en rørskjøt; «en skjøt» alene kan være et skudd. */
 const pipeJoint: Harmless = (words, start, end) => ARTICLES.has(nth(words, start - 1)) && JOINT_LEADS.has(nth(words, start - 2)) && !OBJECT_PRONOUNS.has(nth(words, end));
 const itStrikesMe: Harmless = (words, start, end) => is(words, start - 1, "det") && is(words, end, "at");
