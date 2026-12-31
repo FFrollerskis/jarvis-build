@@ -307,7 +307,8 @@ function neutralized(unit: RawUnit, now: Date): Cleaned | null {
     ...(publisherScan === undefined || publisherScan.action !== "clean" ? {} : { publisher: publisherScan.text }),
     ...(locatorScan === undefined || locatorScan.action !== "clean" || locatorScan.text !== locator ? {} : { locator })
   };
-  return JSON.stringify(out).length > MAX_UNIT_CHARS ? null : { unit: out, altered };
+  // målt med `protected: false` (den lengste formen), som sidebudsjettet: ellers kunne en enhet vises når den er merket beskyttet, og fjernes når den ikke er det
+  return JSON.stringify({ ...out, protected: false }).length > MAX_UNIT_CHARS ? null : { unit: out, altered };
 }
 
 /**
@@ -324,19 +325,33 @@ function wholeGroupIsCloudSafe(cleaned: ReadonlyArray<Cleaned | null>, cloudSafe
 }
 
 /**
- * Claims (og det som hviler på dem) i et omstridt punkt der forbeholdet ikke kan gå til en skymodell, merkes beskyttet: skyskjermen holder dem da tilbake sammen med forbeholdet. Den vurderer enhetene hver for seg, så uten
- * dette kunne en skymodell få påstandene uten forbeholdet. Kaster predikatet, regnes forbeholdet som ikke trygt.
+ * Et omstridt punkt går samlet til en skymodell: kan forbeholdet eller én av påstandene i punktet ikke gå dit, merkes hele punktet (forbeholdet, påstandene og det som hviler på dem) beskyttet, så skyskjermen holder det
+ * tilbake. Den vurderer enhetene hver for seg, så uten dette kunne en skymodell få den ene påstanden uten den andre, eller påstandene uten forbeholdet. Kaster predikatet, regnes enheten som ikke trygg. En påstand
+ * nøytraliseringen fjerner helt, går ingen steder og teller ikke (lokalt leveres resten med forbeholdet).
  */
 function guardedForCloud(view: PackView, now: Date, cloudSafeUnit: CloudSafeUnit): PackView {
-  const held = view.pack.known_unknowns.filter((k) => {
-    if (k.kind !== "disputed") return false;
-    const cleaned = neutralized(unknownUnit(k, view.isProtected("known_unknown", k.unknown_id)), now);
-    if (cleaned === null) return true;
+  const refused = (unit: LookupUnit): boolean => {
     try {
-      return cloudSafeUnit(cleaned.unit) !== true;
+      return cloudSafeUnit(unit) !== true;
     } catch {
       return true;
     }
+  };
+  const members = new Set(view.pack.known_unknowns.flatMap((k) => (k.kind === "disputed" ? k.claim_refs : [])));
+  const unsafeClaims = new Set(
+    groupsOf(view, "claims")
+      .flat()
+      .filter((u) => {
+        if (!members.has(u.ref)) return false;
+        const cleaned = neutralized(u, now);
+        return cleaned !== null && refused(cleaned.unit);
+      })
+      .map((u) => u.ref)
+  );
+  const held = view.pack.known_unknowns.filter((k) => {
+    if (k.kind !== "disputed") return false;
+    const caveat = neutralized(unknownUnit(k, view.isProtected("known_unknown", k.unknown_id)), now);
+    return caveat === null || refused(caveat.unit) || k.claim_refs.some((r) => unsafeClaims.has(r));
   });
   if (held.length === 0) return view;
   const open = without(view.pack, { claims: new Set(), sources: new Set(), items: new Set(held.map((k) => keyOf("known_unknown", k.unknown_id))) });

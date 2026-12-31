@@ -453,11 +453,11 @@ describe("JARVIS_EXPERT_VERIFY i api: verifikasjonen ved bruk", () => {
 });
 
 describe("et omstridt punkt gjennom den ekte skyskjermen: skymodellen får aldri påstandene uten forbeholdet", () => {
-  const disputed = (over: Raw = {}): Raw[] => {
+  const disputed = (over: Raw = {}, first: Raw = {}): Raw[] => {
     const d = draftPack();
     (d["sources"] as Raw[]).push(licensedSource("src-lic"));
     d["claims"] = [
-      claim("c-001", { kind: "heuristic", statement: "The fee is usually 500 per year." }),
+      claim("c-001", { kind: "heuristic", statement: "The fee is usually 500 per year.", ...first }),
       claim("c-002", { kind: "heuristic", statement: "The fee is usually 700 per year.", evidence_refs: ["src-std"] }),
       claim("c-003", { statement: "The fee is paid to the registry." })
     ];
@@ -484,11 +484,15 @@ describe("et omstridt punkt gjennom den ekte skyskjermen: skymodellen får aldri
     return screened.units?.map((u) => u.ref) ?? [];
   };
 
-  it.each<[string, Raw]>([
-    ["trygt forbehold", {}],
-    ["forbeholdet viser til en lisensiert kilde", { evidence_refs: ["src-lic"], taint: { evidence_class: "licensed_restricted", origin_ref: null }, evidence_scope: "company" }],
-    ["forbeholdsteksten nevner helse", { description: "Sources disagree on whether people with a diagnosis count." }]
-  ])("%s", (name, over) => {
-    expect(toCloud(disputed(over))).toEqual(name === "trygt forbehold" ? ["c-001", "c-002", "c-003"] : ["c-003"]);
+  const LICENSED = { evidence_refs: ["src-lic"], taint: { evidence_class: "licensed_restricted", origin_ref: null }, evidence_scope: "company" };
+  const HELD = ["c-003"];
+  it.each<[string, Raw, Raw, string[]]>([
+    ["trygt forbehold og trygge påstander", {}, {}, ["c-001", "c-002", "c-003"]],
+    ["forbeholdet viser til en lisensiert kilde", LICENSED, {}, HELD],
+    ["forbeholdsteksten nevner helse", { description: "Sources disagree on whether people with a diagnosis count." }, {}, HELD],
+    ["en påstand i punktet nevner helse: den andre går ikke alene", {}, { statement: "The fee is usually 500 per year for people with a diagnosis." }, HELD],
+    ["en påstand i punktet hviler på en lisensiert kilde: den andre går ikke alene", {}, LICENSED, HELD]
+  ])("%s", (_name, over, first, expected) => {
+    expect(toCloud(disputed(over, first))).toEqual(expected);
   });
 });
