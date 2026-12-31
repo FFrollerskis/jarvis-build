@@ -156,6 +156,9 @@ function advisoryLine(raw: unknown): { id: string; detail: string } {
   return { id, detail: `ubekreftet sårbarhetsråd (alvorlighet ${severity}${range}${url}); verifiser mot primærkilden før beslutning` };
 }
 
+/** Masseoppslagets svar: et kart fra navn vi spurte om til en liste med råd (et navn uten råd utelates). Alt annet, også en feilmelding med HTTP 200, er ukjent form og aldri «ingen råd». */
+const isAdvisoryMap = (data: unknown, asked: ReadonlyMap<string, unknown>): data is Record<string, unknown[]> => isRecord(data) && Object.entries(data).every(([name, list]) => asked.has(name) && Array.isArray(list));
+
 export async function evaluateRisk(input: { added: readonly NewPackage[]; integrityChanged: readonly string[]; knownNames: ReadonlySet<string>; source: RegistrySource; now: Date }): Promise<RiskReport> {
   const findings: RiskFinding[] = [];
   const add = (code: string, severity: RiskFinding["severity"], detail: string): void => { findings.push({ code, severity, detail }); };
@@ -186,14 +189,11 @@ export async function evaluateRisk(input: { added: readonly NewPackage[]; integr
 
   if (query.size > 0) {
     const answer = await input.source.advisories(Object.fromEntries(query));
-    if (answer.status === "unavailable" || !isRecord(answer.data)) add("advisory_data_unavailable", "owner_review", `sårbarhetsrådene kan ikke hentes (${answer.status === "unavailable" ? answer.reason : "uventet form"}): ukjent krever eierens vurdering`);
+    if (answer.status === "unavailable") add("advisory_data_unavailable", "owner_review", `sårbarhetsrådene kan ikke hentes (${answer.reason}): ukjent krever eierens vurdering`);
+    else if (!isAdvisoryMap(answer.data, query)) add("advisory_data_unavailable", "owner_review", "sårbarhetsrådene har en uventet form: ukjent krever eierens vurdering");
     else {
       for (const [name, versions] of query) {
-        const list = Object.hasOwn(answer.data, name) ? answer.data[name] : [];
-        if (!Array.isArray(list)) {
-          add("advisory_data_unavailable", "owner_review", "sårbarhetsrådene har en uventet form");
-          continue;
-        }
+        const list = Object.hasOwn(answer.data, name) ? (answer.data[name] as unknown[]) : [];
         for (const version of versions) {
           for (const raw of list.slice(0, 50)) {
             const { id, detail } = advisoryLine(raw);

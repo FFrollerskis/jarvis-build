@@ -78,6 +78,17 @@ describe("risikoregler", () => {
     expect(codes(r)).toEqual(expect.arrayContaining(["publisher_changed:good@2.0.0", "deprecated:good@2.0.0", "advisory_unverified:good@2.0.0:7"]));
   });
 
+  it.each([
+    ["en feilmelding i stedet for et navnekart", { error: "rate limited" }],
+    ["en annen nøkkelstil", { "good@2.0.0": [] }],
+    ["et navn det ikke ble spurt om", { good: [], other: [] }],
+    ["en verdi som ikke er en liste", { good: { id: 1 } }],
+    ["en tom verdi", { good: null }],
+    ["en liste i stedet for et kart", []]
+  ])("sårbarhetsråd i uventet form er ukjent, aldri «ingen råd»: %s", async (_label, advisories) => {
+    expect(codes(await risk({ good: clean() }, { advisories }))).toEqual(["advisory_data_unavailable"]);
+  });
+
   it("feil typer i registerdata regnes som ukjent (aldri grønt)", async () => {
     for (const doc of [null, [], "tekst", { versions: null }, { versions: { "2.0.0": "x" } }, { versions: { "2.0.0": { dist: "x" } }, time: "x" }]) {
       const r = await risk({ good: doc === null ? [] : doc });
@@ -179,6 +190,25 @@ describe("registerklienten (falsk fetch)", () => {
   it("et tidsavbrudd gir «unavailable»", async () => {
     const { source } = client((_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason))), { timeoutMs: 20 });
     expect((await source.packument("good")).status).toBe("unavailable");
+  });
+
+  it("hvert kall får tidsavbruddet koblet på", async () => {
+    const { source, calls } = client(() => respond(200, {}), { timeoutMs: 5 });
+    await source.packument("good");
+    await source.advisories({});
+    await new Promise((done) => setTimeout(done, 60));
+    expect(calls).toHaveLength(2);
+    for (const { init } of calls) expect(init.signal?.aborted).toBe(true);
+  });
+
+  it.each([
+    ["500", () => respond(500, {})],
+    ["404", () => respond(404, {})],
+    ["ikke JSON", () => respond(200, "<html>")],
+    ["nettverksfeil", () => { throw new TypeError("fetch failed"); }]
+  ])("sårbarhetsråd: %s gir «unavailable», aldri et tomt kart", async (_label, handler) => {
+    const { source } = client(handler);
+    expect((await source.advisories({ good: ["2.0.0"] })).status).toBe("unavailable");
   });
 
   it("et navn utenfor npm-formen hentes aldri", async () => {
