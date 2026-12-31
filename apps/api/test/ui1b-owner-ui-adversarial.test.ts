@@ -152,6 +152,26 @@ describe("ondsinnet katalog: fail closed", () => {
     await dropped((c) => { actionInB(c, "vision.retention.set")["row_binding"] = { expect: { expected_retention_days: "retention_days" } }; }, "vision.retention.set");
   });
 
+  it("WP-LEDGERH1: `expect` som kolliderer med et bekreftelsesfelt, et fast kroppsfelt, en `map`-nøkkel eller `parameters` (ved `wrap: \"parameters\"`) forkaster handlingen", async () => {
+    type Action = Record<string, unknown>;
+    const retention = (c: MutCatalog): Action => actionInB(c, "vision.retention.set") as unknown as Action;
+    const bindingOf = (a: Action): Record<string, unknown> => a["row_binding"] as Record<string, unknown>;
+    const cases: Array<[string, (a: Action) => void]> = [
+      ["bekreftelsesflagg (confirm)", (a) => { bindingOf(a)["expect"] = { confirm: "retention_days" }; }],
+      ["bekreftelsesekko (confirm_memory_space)", (a) => { bindingOf(a)["expect"] = { confirm_memory_space: "retention_days" }; }],
+      ["fast kroppsfelt", (a) => { a["body"] = { mode: "x" }; bindingOf(a)["expect"] = { mode: "retention_days" }; }],
+      ["map-nøkkel", (a) => { bindingOf(a)["map"] = { zz: "retention_days" }; bindingOf(a)["expect"] = { zz: "retention_days" }; }],
+      ["parameters med wrap=parameters", (a) => { a["wrap"] = "parameters"; bindingOf(a)["expect"] = { parameters: "retention_days" }; }]
+    ];
+    for (const [name, edit] of cases) {
+      await dropped((c) => { edit(retention(c)); }, "vision.retention.set").catch((error: unknown) => { throw new Error(`${name}: ${String(error)}`); });
+    }
+    // Kontroll: de samme delene UTEN kollisjon godtas (avslaget over skyldes kollisjonen, ikke `body`, `map` eller `wrap` i seg selv).
+    const run = await bootB("#vision", { catalog: mutatedB((c) => { const a = retention(c); a["body"] = { mode: "x" }; a["wrap"] = "parameters"; bindingOf(a)["map"] = { zz: "retention_days" }; }) });
+    expect(run.page.byId("notices").textContent).not.toContain("oppfylte ikke kontrakten");
+    expect(buttonsFor(run.page, "vision.retention.set")).toHaveLength(1);
+  });
+
   it("WP-LEDGERH1: en forventning mot en kolonne raden ikke har gir ingen radknapp (aldri en skriving uten tilstanden eieren så)", async () => {
     const run = await bootB("#ledger", { catalog: mutatedB((c) => { (actionInB(c, "ledger.resolve")["row_binding"] as Record<string, unknown>)["expect"] = { state_tag: "finnes_ikke" }; }) });
     expect(run.page.byId("notices").textContent).not.toContain("oppfylte ikke kontrakten");

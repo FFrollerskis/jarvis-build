@@ -36,7 +36,7 @@ class FakeEl {
 }
 
 interface Sent { url: string; body: Record<string, unknown> }
-type Reply = { status: number; body: unknown };
+type Reply = { status: number; body: unknown } | "nettfeil";
 const entry = (over: Record<string, unknown> = {}) => ({
   idempotency_key: "key-1", tool_id: "todoist", action: "close_task", capability_class: "B", step_up_required: false, status: "unverified", status_before_reconcile: null,
   reason: "postcondition_unverified:tool_timeout_outcome_unknown", external_id: "ref-9", executed_at: "2026-12-28T10:00:00Z", reconciled_at: null, age_minutes: 4, recovery: "reopen_task", state_tag: "0123456789abcdef0123456789abcdef", ...over
@@ -59,6 +59,7 @@ function panel(replies: Record<string, Reply[]>, answer = true) {
     fetch: async (url: string, init: { body: string }) => {
       sent.push({ url, body: JSON.parse(init.body) as Record<string, unknown> });
       const reply = replies[url]?.shift() ?? { status: 500, body: {} };
+      if (reply === "nettfeil") throw new Error("Failed to fetch");
       return { ok: reply.status < 300, status: reply.status, json: async () => reply.body };
     },
     summary, updateSummary: () => undefined, Object, JSON, String, Array, Error
@@ -130,24 +131,24 @@ describe("panelet «Uavklarte handlinger»", () => {
     expect(p.result.textContent).toBe("");
   });
 
-  it("«utført» spør også først: hva det betyr, at det ikke kan angres; avbryter eieren, sendes ingenting", async () => {
+  it("«utført» spør også først: hva det betyr, at det ikke kan angres (og at en ny forespørsel likevel kan bli utført); avbryter eieren, sendes ingenting", async () => {
     const p = panel({ "/tool-ledger/queue": [queue(entry())] }, false);
     await p.load();
     const button = await p.click("Jeg har sjekket: utført");
-    expect(p.asked).toEqual(["Merke todoist.close_task (startet for 4 min siden) som utført?\n\nDet kan ikke angres. Jarvis regner handlingen som gjennomført og kjører den ikke på nytt."]);
+    expect(p.asked).toEqual(["Merke todoist.close_task (startet for 4 min siden) som utført?\n\nDet kan ikke angres. Dette forsøket regnes som gjennomført og prøves ikke igjen av seg selv, men en ny forespørsel om det samme kan bli utført."]);
     expect(p.sent).toHaveLength(1);
     expect(button.disabled).toBe(false);
     expect(p.result.textContent).toBe("");
   });
 
   it.each([
-    { error: "ledger_state_changed" },
-    { error: "ledger_not_resolvable" }
-  ])("raden har endret seg siden listen ($error): ingenting er avgjort, listen lastes på nytt og teksten sier det", async ({ error }) => {
+    { error: "ledger_state_changed", text: "Handlingen har endret seg siden listen ble hentet. Ingenting er avgjort. Listen er oppdatert: se over den før du velger." },
+    { error: "ledger_not_resolvable", text: "Raden er allerede avgjort eller avsluttet; dette valget ble ikke registrert. Listen er hentet på nytt." }
+  ])("raden har endret seg siden listen ($error): valget registreres ikke, listen lastes på nytt og teksten sier det", async ({ error, text }) => {
     const p = panel({ "/tool-ledger/queue": [queue(entry()), queue(entry({ state_tag: "f".repeat(32), age_minutes: 0 }))], "/tool-ledger/resolve": [{ status: 409, body: { error } }] });
     await p.load();
     await p.click("Jeg har sjekket: utført");
-    expect(p.result.textContent).toBe("Handlingen har endret seg siden listen ble hentet. Ingenting er avgjort. Listen er oppdatert: se over den før du velger.");
+    expect(p.result.textContent).toBe(text);
     expect(p.sent.map((s) => s.url)).toEqual(["/tool-ledger/queue", "/tool-ledger/resolve", "/tool-ledger/queue"]);
     expect(p.list.textContent).toContain("0 min siden");
   });
@@ -159,6 +160,19 @@ describe("panelet «Uavklarte handlinger»", () => {
     await p.click("Jeg har sjekket: utført");
     await p.click("Jeg har sjekket: utført");
     expect(p.sent.filter((s) => s.url === "/tool-ledger/resolve").map((s) => s.body["state_tag"])).toEqual(["0123456789abcdef0123456789abcdef", fresh]);
+  });
+
+  it.each([
+    { name: "nettfeil", reply: "nettfeil" as Reply, text: "Feil: Failed to fetch" },
+    { name: "500", reply: { status: 500, body: {} } as Reply, text: "Feil: 500" }
+  ])("$name ved avgjørelsen: feilen vises, avgjørelsen sendes ALDRI på nytt av siden, og knappen kan brukes igjen", async ({ reply, text }) => {
+    const p = panel({ "/tool-ledger/queue": [queue(entry())], "/tool-ledger/resolve": [reply] });
+    await p.load();
+    const button = await p.click("Jeg har sjekket: utført");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(p.sent.filter((s) => s.url === "/tool-ledger/resolve")).toHaveLength(1);
+    expect(p.result.textContent).toBe(text);
+    expect(button.disabled).toBe(false);
   });
 
   it("step-up: ingenting er endret, og knappen kan brukes igjen", async () => {

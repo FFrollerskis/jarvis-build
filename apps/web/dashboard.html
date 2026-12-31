@@ -1960,10 +1960,10 @@
     const btn = e.target.closest("[data-ledger-resolution]");
     if (!btn) return;
     const resolution = btn.dataset.ledgerResolution;
-    // Begge avgjørelsene er endelige («ikke utført» åpner for en ny kjøring, «utført» stenger for den): eieren bekrefter. Avbryt sender ingenting.
+    // Begge avgjørelsene er endelige: eieren bekrefter, og avbryt sender ingenting. «utført» sperrer IKKE en ny forespørsel om det samme (rader uten idempotensnøkkel), og teksten lover det derfor ikke.
     const what = btn.dataset.ledgerWhat + " (startet for " + btn.dataset.ledgerAge + " min siden)";
     if (!confirm(resolution === "executed"
-      ? "Merke " + what + " som utført?\n\nDet kan ikke angres. Jarvis regner handlingen som gjennomført og kjører den ikke på nytt."
+      ? "Merke " + what + " som utført?\n\nDet kan ikke angres. Dette forsøket regnes som gjennomført og prøves ikke igjen av seg selv, men en ny forespørsel om det samme kan bli utført."
       : "Merke " + what + " som ikke utført?\n\nDet kan ikke angres, og handlingen kan da kjøres på nytt.")) return;
     btn.disabled = true;
     unresolvedResultEl.textContent = "";
@@ -1979,9 +1979,11 @@
         return loadUnresolved();
       })
       .catch((err) => {
-        // Raden har endret seg siden listen ble hentet (startet på nytt, fullført eller avgjort et annet sted): ingenting er avgjort, så vis den nye listen.
+        // Raden har endret seg siden listen ble hentet (startet på nytt, fullført eller avgjort et annet sted): valget ble ikke registrert, så vis den nye listen. En avsluttet rad kan være avgjort av et tidligere forsøk herfra der svaret gikk tapt, så teksten sier ikke at ingenting er avgjort.
         if (err.message === "ledger_state_changed" || err.message === "ledger_not_resolvable") {
-          unresolvedResultEl.textContent = "Handlingen har endret seg siden listen ble hentet. Ingenting er avgjort. Listen er oppdatert: se over den før du velger.";
+          unresolvedResultEl.textContent = err.message === "ledger_not_resolvable"
+            ? "Raden er allerede avgjort eller avsluttet; dette valget ble ikke registrert. Listen er hentet på nytt."
+            : "Handlingen har endret seg siden listen ble hentet. Ingenting er avgjort. Listen er oppdatert: se over den før du velger.";
           return loadUnresolved();
         }
         unresolvedResultEl.textContent = err.message === "ledger_resolve_too_early" ? "Handlingen kan avgjøres først 10 minutter etter at den startet." : "Feil: " + err.message;

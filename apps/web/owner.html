@@ -533,7 +533,7 @@
       if (binding.expect !== undefined) {
         // FAIL-CLOSED (WP-LEDGERH1): forventede gjeldende verdier tas ordrett fra raden eieren så. En ugyldig deklarasjon forkaster hele handlingen (ellers kunne en skriving gjelde en tilstand eieren ikke så).
         const keys = isPlainObject(binding.expect) ? Object.keys(binding.expect) : [];
-        const taken = fields.map((f) => f.name).concat(Object.keys(body), Object.keys(map), typed ? [typed.flag_key, typed.echo_key] : []);
+        const taken = fields.map((f) => f.name).concat(Object.keys(body), Object.keys(map), typed ? [typed.flag_key, typed.echo_key] : [], action.wrap === "parameters" ? ["parameters"] : []);
         if (keys.length === 0 || keys.length > 4 || !keys.every((k) => isBodyKey(k) && taken.indexOf(k) === -1 && isText(binding.expect[k], 64))) { dropped.push(id + ": forventningen er ugyldig"); return null; }
         action.row_binding.expect = {};
         for (const k of keys) action.row_binding.expect[k] = binding.expect[k];

@@ -496,6 +496,27 @@ describe("ledger: kø og avgjørelse", () => {
     expect(sent(run, "/tool-ledger/resolve")[1]).toMatchObject({ state_tag: "f".repeat(32) });
   });
 
+  it.each([
+    { name: "403 step_up_required", status: 403, error: "step_up_required" },
+    { name: "400 malformed_request", status: 400, error: "malformed_request" },
+    { name: "404 ledger_entry_not_found", status: 404, error: "ledger_entry_not_found" }
+  ])("WP-LEDGERH1: et annet avslag enn 409 ($name) beholder skjemaet og det eieren har skrevet; køen hentes ikke på nytt", async ({ status, error }) => {
+    const run = await bootB("#ledger", { override: (call) => (call.path === "/tool-ledger/resolve" ? { status, body: { error, request_id: "req-1" } } : undefined) });
+    await openForm(run, "ledger.resolve", "k-1");
+    setField(run.page, "ledger.resolve", "resolution", "executed");
+    byId(run.page, "f-ledger-resolve-provider_checked").checked = true;
+    setField(run.page, "ledger.resolve", "note", "skrevet av eieren");
+    const reads = run.page.fetchCalls.filter((c) => c.path === "/tool-ledger/queue").length;
+    submitForm(run.page, "ledger.resolve");
+    await waitDialog(run.page);
+    answerDialog(run.page, "ok", "rt_c.mutate.k1");
+    await settled(run.page, "ledger.resolve", "Ikke utført");
+    await sleep(30);
+    expect(run.page.document.getElementById("form-ledger-resolve")).not.toBeNull();
+    expect(byId(run.page, "f-ledger-resolve-note").value).toBe("skrevet av eieren");
+    expect(run.page.fetchCalls.filter((c) => c.path === "/tool-ledger/queue")).toHaveLength(reads);
+  });
+
   it("WP-LEDGERH1: en rad uten brukbar merkelapp får ingen «Avgjør»-knapp (ingen avgjørelse uten tilstanden eieren så)", async () => {
     const entries = [ledgerEntry("k-ok"), ledgerEntry("k-uten", { state_tag: undefined }), ledgerEntry("k-objekt", { state_tag: { a: 1 } }), ledgerEntry("k-lang", { state_tag: "a".repeat(4001) })];
     const run = await bootB("#ledger", { override: (call) => (call.path === "/tool-ledger/queue" ? { body: { ok: true, data: { total: 4, entries } } } : undefined) });

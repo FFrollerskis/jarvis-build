@@ -31,10 +31,10 @@ interface Presentation {
 
 const RESOLVE_ERRORS: Readonly<Record<string, string>> = {
   ledger_entry_not_found: "Raden finnes ikke lenger (kanskje allerede avgjort). Oppdater køen.",
-  ledger_not_resolvable: "Raden kan ikke avgjøres: statusen har endret seg. Oppdater køen.",
+  ledger_not_resolvable: "Raden kan ikke avgjøres: statusen har endret seg. Køen er hentet på nytt.",
   ledger_resolve_too_early: "For tidlig: en reservert rad må være eldre enn ti minutter.",
   ledger_state_changed: "Raden har endret seg siden du så den. Køen er hentet på nytt: se over raden før du velger.",
-  ledger_concurrent_change: "Raden ble endret samtidig. Oppdater køen og vurder den på nytt."
+  ledger_concurrent_change: "Raden ble endret samtidig. Køen er hentet på nytt: vurder raden før du velger."
 };
 
 function presentations(): Readonly<Record<string, Presentation>> {
