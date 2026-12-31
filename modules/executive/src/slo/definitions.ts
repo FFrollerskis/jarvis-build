@@ -41,5 +41,9 @@ export const DRIFT_THRESHOLDS = {
 
 /** Terskler for dataskvalitetsalarmer (antall rader). */
 export const DATA_QUALITY_THRESHOLDS = {
-  stale_quarantine_days: 14
+  stale_quarantine_days: 14,
+  /** WP-EV2 (FORSLAG): en synk-kildes målepunkt eldre enn dette regnes som foreldet. */
+  sync_stale_hours: 72,
+  /** WP-EV2 (FORSLAG): siste fulle lesing eldre enn dette (to tvungne fullsynker à 168 t) regnes som foreldet. */
+  full_listing_stale_hours: 336
 } as const;
