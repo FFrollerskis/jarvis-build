@@ -59,23 +59,26 @@ function isoDate(year: number, month: number, day: number): string | null {
   return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day ? d.toISOString() : null;
 }
 
-/** Ordet rett foran en dato som viser fremover i tid: «innen», «før», «senest», «til», «frist» (eventuelt med «den» foran datoen). */
-const DEADLINE_CUE = /(?<![\p{L}])(?:innen|før|seneste?|til|frist(?:en)?(?:\s+er)?\s*:?)\s+(?:den\s+)?$/iu;
-/** Lengste hopp inn i neste år som godtas når året mangler (ca. ni måneder): lengre frem er trolig en henvisning bakover. */
-const MAX_ROLLOVER_DAYS = 270;
+/** Ordet rett foran en dato som viser fremover i tid: «innen», «før», «senest», «til (og med)», «frist», «deadline» (eventuelt med ukedag og «den» foran datoen). */
+const DEADLINE_CUE = /(?<![\p{L}])(?:innen|inntil|før|seneste?|til(?:\s+og\s+med)?|\p{L}*frist(?:en)?(?:\s+er)?|deadline)(?:\s*:\s*|\s+)(?:(?:mandag|tirsdag|onsdag|torsdag|fredag|lørdag|søndag)\s+)?(?:den\s+)?$/iu;
+/** Vendinger med «til» eller «før» som viser bakover («tilbake til», «i forhold til», «fra rett før»). */
+const BACKWARD_CUE = /(?<![\p{L}])(?:(?:tilbake|forhold|knyttet|stilling|henhold|legge)\s+til|(?:fra|siden)\s+(?:(?:rett|like)\s+)?før)\s+(?:den\s+)?$/iu;
+/** Lengste hopp inn i neste år (ca. fem måneder, altså årsskiftet) og lengste frist i samme år (ca. ni måneder): lenger frem er trolig en henvisning bakover. */
+const MAX_ROLLOVER_DAYS = 150;
+const MAX_SAME_YEAR_DAYS = 270;
 
 /**
  * Året for en dato uten årstall, sett fra møtets kalenderdag i norsk tid. Samme år når datoen ikke er passert. Er den passert, gjelder neste år
- * bare når teksten viser fremover (`DEADLINE_CUE`) og datoen ligger høyst `MAX_ROLLOVER_DAYS` frem - ellers `null` (aldri gjettet).
+ * bare når teksten viser fremover (`DEADLINE_CUE`, ikke `BACKWARD_CUE`). Ligger datoen lenger frem enn grensene over, gis `null` (aldri gjettet).
  */
 function yearForBareDate(month: number, day: number, meetingStartedAt: string, textBefore: string): number | null {
   const meeting = localCalendarDate(new Date(meetingStartedAt), MEETING_TIME_ZONE);
   if (meeting === null) return null;
-  if (month > meeting.month || (month === meeting.month && day >= meeting.day)) return meeting.year;
-  if (!DEADLINE_CUE.test(textBefore)) return null;
-  const year = meeting.year + 1;
+  const passed = month < meeting.month || (month === meeting.month && day < meeting.day);
+  if (passed && (BACKWARD_CUE.test(textBefore) || !DEADLINE_CUE.test(textBefore))) return null;
+  const year = meeting.year + (passed ? 1 : 0);
   const daysAhead = (Date.UTC(year, month - 1, day) - Date.UTC(meeting.year, meeting.month - 1, meeting.day)) / 86_400_000;
-  return daysAhead <= MAX_ROLLOVER_DAYS ? year : null;
+  return daysAhead <= (passed ? MAX_ROLLOVER_DAYS : MAX_SAME_YEAR_DAYS) ? year : null;
 }
 
 /** Kun en EKSPLISITT dato: ISO, «20. november 2026», eller «20. november» med året utledet av møtets dato (`yearForBareDate`) - aldri gjettet, aldri «fredag»/«neste uke». */

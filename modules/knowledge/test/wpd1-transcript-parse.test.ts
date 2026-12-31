@@ -151,6 +151,24 @@ describe("C: WebVTT og SRT", () => {
   });
 });
 
+describe("C2: møtedato", () => {
+  const startedAt = (date: string): string | null => parseTranscript("txt", `Dato: ${date}\n[00:00:01] Ola: hei`).started_at;
+
+  it("norske datoer leses dag først; ISO og engelske datoer med månedsnavn leses som før", () => {
+    expect(startedAt("05.01.2027")).toBe("2027-01-05T12:00:00.000Z");
+    expect(startedAt("12.1.2027 kl. 09:00")).toBe("2027-01-12T12:00:00.000Z");
+    expect(startedAt("16. desember 2026")).toBe("2026-12-16T12:00:00.000Z");
+    expect(startedAt("3 mai 2027")).toBe("2027-05-03T12:00:00.000Z");
+    expect(startedAt("2026-03-02")).toBe("2026-03-02T00:00:00.000Z");
+    expect(startedAt("Tue, 17 Nov 2026 09:00:00 GMT")).toBe("2026-11-17T09:00:00.000Z");
+    expect(startedAt("November 16, 2026")?.slice(0, 4)).toBe("2026");
+  });
+
+  it("tvetydige eller ugyldige datoer gir ingen møtedato (aldri gjettet)", () => {
+    for (const date of ["05/01/2027", "31.02.2027", "31. februar 2027", "16.11", "foo 2026", "møte 2026", "i morgen"]) expect(startedAt(date), date).toBeNull();
+  });
+});
+
 describe("D: JSON", () => {
   it("segmenter + deltakere + tittel + dato; talerobjekt med id gir ref; sekunder og millisekunder; ukjente elementer hoppes over", () => {
     const json = JSON.stringify({

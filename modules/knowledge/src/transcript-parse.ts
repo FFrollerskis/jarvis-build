@@ -110,8 +110,31 @@ function numberToMs(value: unknown, unit: "s" | "ms"): number | null {
   return ms <= TRANSCRIPT_LIMITS.maxDurationMs ? ms : null;
 }
 
+const NB_MONTH_NAMES = ["januar", "februar", "mars", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "desember"];
+// «16.11.2026» og «16. november 2026», eventuelt med klokkeslett: DAGEN står først. Klokkeslettet forkastes (tidssonen er ikke oppgitt).
+const NB_CLOCK = String.raw`(?:,?\s*(?:kl\.?\s*)?\d{1,2}[:.]\d{2})?`;
+const NB_NUMERIC_DATE = new RegExp(String.raw`^(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{4})${NB_CLOCK}$`, "i");
+const NB_WRITTEN_DATE = new RegExp(String.raw`^(\d{1,2})\.?\s+(${NB_MONTH_NAMES.join("|")})\s+(\d{4})${NB_CLOCK}$`, "i");
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:$|[T ])/;
+const EN_MONTH_NAME = /(?<![a-z])(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])/i;
+
+/** Kalenderdato kl. 12 UTC (samme dato i Norge), `null` når datoen ikke finnes. */
+function noonOfDate(year: number, month: number, day: number): string | null {
+  const d = new Date(Date.UTC(year, month - 1, day, 12));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day ? d.toISOString() : null;
+}
+
+/**
+ * Møtets tidspunkt slik kilden oppgir det, ellers `null` (aldri gjettet). Norske datoer leses dag først; ISO-datoer og engelske datoer med månedsnavn
+ * leses av `Date.parse`. Tvetydige tallformater (som «05/01/2027») og tekst uten en dato avvises - `Date.parse` alene leser dem amerikansk eller finner på et år.
+ */
 function isoOrNull(value: unknown): string | null {
   if (typeof value !== "string" || value.length === 0 || value.length > 64) return null;
+  const numeric = NB_NUMERIC_DATE.exec(value);
+  if (numeric) return noonOfDate(Number(numeric[3]), Number(numeric[2]), Number(numeric[1]));
+  const written = NB_WRITTEN_DATE.exec(value);
+  if (written) return noonOfDate(Number(written[3]), NB_MONTH_NAMES.indexOf(written[2]!.toLowerCase()) + 1, Number(written[1]));
+  if (!ISO_DATE.test(value) && !(EN_MONTH_NAME.test(value) && /(?<!\d)\d{4}(?!\d)/.test(value))) return null;
   const t = Date.parse(value);
   return Number.isFinite(t) ? new Date(t).toISOString() : null;
 }
