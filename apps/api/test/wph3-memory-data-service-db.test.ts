@@ -564,8 +564,9 @@ describe("kontrollsentrene: Minne og Personvern viser ruten og MÅLER bruken", (
   });
 
   it("eldre enn 30 døgn teller ikke, og en annen tenants bruk er usynlig (tenant-isolasjon)", async () => {
+    // 45 døgn gammel målt mot SAMME injiserte klokke som rapporten (`NOW`), ikke databasens: ellers flytter raden seg inn i vinduet når kalenderen går forbi `NOW`.
     await db.adminPool.query(
-      `INSERT INTO audit_events (at, tenant_id, person_id, type, decision, tool_id, action, capability_class, payload) VALUES (now() - interval '45 days', $1, $2, 'memory_data.exported', 'ALLOW', 'memory_data', 'export', 'A', '{}'::jsonb)`, [W3.tenant, OWNER]
+      `INSERT INTO audit_events (at, tenant_id, person_id, type, decision, tool_id, action, capability_class, payload) VALUES ($3, $1, $2, 'memory_data.exported', 'ALLOW', 'memory_data', 'export', 'A', '{}'::jsonb)`, [W3.tenant, OWNER, new Date(NOW.getTime() - 45 * 86_400_000)]
     );
     const m3 = await report("memory", W3, true);
     expect(item(m3, "erasure", "export_activity")).toMatchObject({ facts: { exports: 0 } });

@@ -23,6 +23,8 @@ const PVER = `pver_${"a".repeat(26)}`;
 const SREF = `sref_${"a".repeat(26)}`;
 const explode = new Proxy({}, { get: () => () => { throw new Error("pool_touched"); } }) as never;
 const tokenLike = ["wk", "live", "Abcdefghijklmnopqrstuvwxyz0123456789"].join("_");
+/** En frist et halvt år frem, regnet fra kjøretidspunktet: en fast dato blir fortid (`expiry_invalid`) når kalenderen passerer den. */
+const FUTURE_DAY = new Date(Date.now() + 180 * 86_400_000).toISOString().slice(0, 10);
 /** Styre-, retnings- og skjulte tegn (kodepunkter, ikke et regulært uttrykk med bokstavelige tegn). */
 const hasControlOrBidi = (line: string): boolean =>
   [...line].some((ch) => {
@@ -355,14 +357,14 @@ describe("C: livslop pa en tilkobling (--confirm = tilkoblings-id)", () => {
     const t = await freshTenant();
     const row = await kit.active({ tenant_id: t });
     const id = row.connection_id;
-    const dry = await cli(["verify", "--tenant", t, "--connection", id, "--outcome", "verified", "--expires", "2027-06-01"]);
+    const dry = await cli(["verify", "--tenant", t, "--connection", id, "--outcome", "verified", "--expires", FUTURE_DAY]);
     expect(dry.code, dry.err).toBe(0);
     expect(dry.out).toContain("Ingen leverandørkall gjøres her");
     expect(dry.out).toContain("DRY-RUN");
     expect((await kit.registry.get(t, id))!.verification_expires_at).toBeNull();
-    const done = await cli(["verify", "--tenant", t, "--connection", id, "--outcome", "verified", "--expires", "2027-06-01", "--confirm", id]);
+    const done = await cli(["verify", "--tenant", t, "--connection", id, "--outcome", "verified", "--expires", FUTURE_DAY, "--confirm", id]);
     expect(done.code, done.err).toBe(0);
-    expect((await kit.registry.get(t, id))!.verification_expires_at).toBe("2027-06-01T00:00:00.000Z");
+    expect((await kit.registry.get(t, id))!.verification_expires_at).toBe(`${FUTURE_DAY}T00:00:00.000Z`);
     const past = await cli(["verify", "--tenant", t, "--connection", id, "--outcome", "verified", "--expires", "2020-01-01", "--confirm", id]);
     expect(past.code).toBe(3);
     expect(past.err).toContain("avvist: expiry_invalid");
@@ -783,11 +785,11 @@ describe("F: provider-verifisering (seed, set, rerun, list)", () => {
     const past = await cli(["provider-set", "--tenant", t, "--verification", legal, "--to", "passed", "--evidence", "doc:one", "--expires", "2020-01-01", "--confirm", legal]);
     expect(past.code).toBe(3);
     expect(past.err).toContain("avvist: expiry_invalid");
-    const passed = await cli(["provider-set", "--tenant", t, "--verification", legal, "--to", "passed", "--evidence", "doc:one", "--expires", "2027-06-01", "--confirm", legal]);
+    const passed = await cli(["provider-set", "--tenant", t, "--verification", legal, "--to", "passed", "--evidence", "doc:one", "--expires", FUTURE_DAY, "--confirm", legal]);
     expect(passed.code, passed.err).toBe(0);
-    expect(passed.out).toContain("(evidens doc:one, frist 2027-06-01)");
+    expect(passed.out).toContain(`(evidens doc:one, frist ${FUTURE_DAY})`);
     const row = await kit.providers.get(t, legal);
-    expect(row).toMatchObject({ status: "passed", evidence_ref: "doc:one", expires_at: "2027-06-01T00:00:00.000Z" });
+    expect(row).toMatchObject({ status: "passed", evidence_ref: "doc:one", expires_at: `${FUTURE_DAY}T00:00:00.000Z` });
     const failed = await cli(["provider-set", "--tenant", t, "--verification", legal, "--to", "failed", "--confirm", legal]);
     expect(failed.code, failed.err).toBe(0);
     expect((await kit.providers.get(t, legal))!.status).toBe("failed");
