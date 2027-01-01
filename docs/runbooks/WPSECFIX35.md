@@ -35,7 +35,7 @@ Kan frys-tilstanden ikke leses (lesingen har en frist på 3 sekunder på disse v
 - **Det ene unntaket:** `finance_neonomics.revoke_consent` går gjennom under en frys av `neonomics`. Den markerer bare samtykket som tilbakekalt i Jarvis (ingen leverandørkall) og reduserer tilgang. En frys av verktøyet `finance_neonomics` stopper den.
 - **Den uavhengige sikkerhetsvarselkanalen:** egen konfigurasjon, ment å virke uten register, gateway og database.
 - **Meta Messenger og Instagram** (sending via `comms`): tokenene hører ikke til noen tilkobling i registeret, så det finnes ingen frys-id for dem. Frys verktøyet `comms` for å stoppe dem.
-- **Andre leverandører uten egen tilkobling i registeret** (f.eks. Google Kontakter under `comms`, vekstplattformene uten annonser, infrastruktur og bil): kan bare fryses med verktøy-id-en.
+- **Andre leverandører uten egen tilkobling i registeret** (f.eks. Google Kontakter under `comms`, analyse- og plattformhandlingene under `growth`, `gce`, infrastruktur og bil): kan bare fryses med verktøy-id-en (annonsekontoene også med `googleads` og `metaads`).
 - **Innkommende webhooks:** signerte hendelser tas imot og registreres lokalt; ingen leverandørkall.
 - **Apple Kalender, Påminnelser og Kontakter (DAV-rutene):** har ingen tilkoblings-id og ingen verktøy-id, så de kan ikke fryses. Kill switch og tilbakekall av Apple-referansene stopper dem.
 - Modellleverandører (fryses med `model:<leverandør>`), stemmegatewayen (STT/TTS, uendret, se WPSECFIX3), sporing og hemmelighetslager (infrastruktur).
