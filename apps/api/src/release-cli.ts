@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { SloReport } from "@jarvis/executive";
 import {
-  CHANGE_KINDS, ROLLBACK_REASONS, RELEASE_HEALTH, assessAdvance, decidePlan, getRelease, isEvalComparisonId, isGitSha, isReleaseId, isReviewRef, manifestProblems, releaseSchemaPresent,
+  CHANGE_KINDS, ROLLBACK_REASONS, RELEASE_HEALTH, assessAdvance, decidePlan, getRelease, hasOpenRelease, isEvalComparisonId, isGitSha, isReleaseId, isReviewRef, manifestProblems, releaseSchemaPresent,
   type AdvanceAssessment, type AdvanceInput, type ManifestContent, type ReleaseHealth, type ReleaseStage
 } from "@jarvis/self-modification";
 import { writeAdvance, writeDeploy, writeManifest, writePlan, writeRefusedPlan, writeRollback, type ReleaseActor } from "@jarvis/self-modification/release-writer";
@@ -293,6 +293,8 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
             if (run === null) return refused(["release_unknown"]);
             if (run.git_sha !== m.git_sha) return refused(["manifest_sha_mismatch"]);
             if (m.lkg && run.stage !== "full") return refused(["lkg_requires_full_release"]);
+          } else if (m.lkg && (await hasOpenRelease(ctx.pool, m.git_sha))) {
+            return refused(["lkg_sha_has_open_release"]);
           }
           out(`${dryRun}: manifest for ${short(m.git_sha)} (${Object.keys(m.images).length} tjenester, ${m.health}${m.lkg ? ", LKG" : ""}) er gyldig; ${confirmHint}`);
           return 0;

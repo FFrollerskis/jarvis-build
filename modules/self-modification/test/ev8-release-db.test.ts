@@ -191,6 +191,19 @@ describe("append-only og hash-kjede", () => {
     await admin.query("ALTER TABLE release_manifests ENABLE TRIGGER release_manifests_no_update_delete");
     expect(await verifyReleaseChain(admin)).toMatchObject({ ok: false, broken_manifest_seq: expect.any(Number) });
   });
+  it("et SLETTET manifest (kjedehendelsen står igjen) oppdages: en usunn dom kan ikke fjernes i det stille, og ingen trinn går", async () => {
+    await baseline(sha("0"));
+    expect(await writeManifest(admin, ACTOR, manifest(sha("0"), { health: "unhealthy", lkg: false }))).toMatchObject({ ok: true });
+    const id = await plan(sha("1"));
+    await admin.query("ALTER TABLE release_manifests DISABLE TRIGGER release_manifests_no_update_delete");
+    await admin.query("DELETE FROM release_manifests WHERE health = 'unhealthy'");
+    await admin.query("ALTER TABLE release_manifests ENABLE TRIGGER release_manifests_no_update_delete");
+    expect(await verifyReleaseChain(admin)).toMatchObject({ ok: false, broken_manifest_seq: expect.any(Number) });
+    const refused = await writeAdvance(admin, ACTOR, id, input());
+    expect(refused).toMatchObject({ ok: false });
+    expect((refused as { reasons: string[] }).reasons).toContain("register_chain_broken");
+    expect((await getRelease(admin, id))!.stage).toBe("shadow");
+  });
   it("databasen selv nekter en usunn LKG-rad og et manifest uten gyldige image-id-er", async () => {
     const values = (images: string, health: string, lkg: boolean) => [sha("1"), images, "c".repeat(64), "288_x", health, lkg];
     const sql = "INSERT INTO release_manifests (git_sha, images, config_hash, migration_head, health, lkg) VALUES ($1, $2::jsonb, $3, $4, $5, $6)";
@@ -286,9 +299,8 @@ describe("flyten: plan -> trinn -> canary-evidens -> full, med avslag i kjeden",
 
 describe("last-known-good", () => {
   it("uten LKG nektes trinnet; kandidatens egen commit teller aldri; en senere dårlig dom eller tilbakerulling fjerner den", async () => {
-    const id = await plan(sha("1"));
-    expect(await writeAdvance(admin, ACTOR, id, input())).toMatchObject({ ok: false, reasons: ["last_known_good_missing"] });
     await baseline(sha("1"));
+    const id = await plan(sha("1"));
     expect(await writeAdvance(admin, ACTOR, id, input())).toMatchObject({ ok: false, reasons: ["last_known_good_missing"] });
     await baseline(sha("0"));
     expect((await currentLkg(admin, sha("1")))!.git_sha).toBe(sha("0"));
@@ -300,6 +312,18 @@ describe("last-known-good", () => {
     const other = await plan(sha("0"));
     await writeRollback(admin, ACTOR, other, "latency_breach");
     expect(await currentLkg(admin, sha("1"))).toBeNull();
+  });
+  it("en grunnlinje kan ikke merke en kandidat under utgivelse som LKG (uprøvd kandidat); uten LKG-merke, etter `full` eller etter tilbakerulling går det", async () => {
+    await baseline(sha("0"));
+    const id = await plan(sha("1"));
+    expect(await writeManifest(admin, ACTOR, manifest(sha("1")))).toEqual({ ok: false, reasons: ["lkg_sha_has_open_release"] });
+    expect(await writeManifest(admin, ACTOR, manifest(sha("1"), { lkg: false }))).toMatchObject({ ok: true });
+    expect((await currentLkg(admin, null))!.git_sha).toBe(sha("0"));
+    await advanceTo(id, 3);
+    expect(await writeManifest(admin, ACTOR, manifest(sha("1")))).toMatchObject({ ok: true });
+    const other = await plan(sha("2"));
+    await writeRollback(admin, ACTOR, other, "owner_decision");
+    expect(await writeManifest(admin, ACTOR, manifest(sha("2")))).toMatchObject({ ok: true });
   });
   it("en rå manifestrad uten kjedehendelse er ikke LKG", async () => {
     await admin.query("INSERT INTO release_manifests (git_sha, images, config_hash, migration_head, health, lkg) VALUES ($1, $2::jsonb, $3, '288_x', 'healthy', true)", [sha("0"), JSON.stringify(IMAGES), "c".repeat(64)]);

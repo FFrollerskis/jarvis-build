@@ -269,6 +269,11 @@ describe("flagg PÅ: den ekte CLI-prosessen - grunnlinje, plan, avslag, status",
     releaseId = /registrert utgivelse ([0-9a-f-]{36}) i trinn shadow/.exec(planned.out)?.[1] ?? "";
     expect(releaseId, planned.out).not.toBe("");
 
+    // Kandidaten kan ikke merkes LKG som grunnlinje mens utgivelsen er under vei - heller ikke i tørrkjøringen.
+    const candidateAsLkg = await cliProcess(["record", "manifest", "--sha", SHA_CANDIDATE, "--health", "healthy", "--lkg", "--manifest-stdin"], "on", MANIFEST_JSON);
+    expect({ code: candidateAsLkg.code, out: candidateAsLkg.out }).toEqual({ code: 3, out: "" });
+    expect(candidateAsLkg.err).toContain("lkg_sha_has_open_release");
+
     const before = await rows("release_events");
     const refused = await cliProcess(["advance", "--release", releaseId, "--confirm", T_MAIN], "on");
     expect(refused.code, refused.err).toBe(3);

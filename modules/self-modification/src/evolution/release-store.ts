@@ -129,6 +129,15 @@ export async function releaseHistory(db: Queryable, releaseId: string): Promise<
   };
 }
 
+/** Finnes en utgivelse for commiten som verken står i `full` eller er rullet tilbake, dvs. en uprøvd kandidat? Da kan en grunnlinje (manifest uten utgivelse) aldri merke commiten som LKG. */
+export async function hasOpenRelease(db: Queryable, gitSha: string): Promise<boolean> {
+  return (await db.query(
+    `SELECT 1 FROM release_runs r WHERE r.git_sha = $1 AND r.stage <> 'full'
+        AND NOT EXISTS (SELECT 1 FROM release_events e WHERE e.release_id = r.release_id AND e.event_type = 'rollback') LIMIT 1`,
+    [gitSha]
+  )).rows.length > 0;
+}
+
 /** Brukes eval-sammenligningen allerede av en ANNEN utgivelse? */
 export async function evalUsedByOther(db: Queryable, comparisonId: string, releaseId: string): Promise<boolean> {
   return (await db.query("SELECT 1 FROM release_runs WHERE eval_comparison_id = $1 AND release_id <> $2 LIMIT 1", [comparisonId, releaseId])).rows.length > 0;
@@ -162,6 +171,11 @@ export async function verifyReleaseChain(db: Queryable): Promise<ChainState> {
       brokenManifest = m.manifest_seq;
       break;
     }
+  }
+  // Og motsatt vei: hver manifesthendelse må ha sin rad. En slettet rad (f.eks. en usunn dom) ville ellers gjort en dårlig commit til kandidat for LKG igjen.
+  if (brokenManifest === null) {
+    const orphan = entries.find((e) => !manifests.some((m) => m.manifest_seq === e.evidence.manifest_seq));
+    if (orphan !== undefined) brokenManifest = typeof orphan.evidence.manifest_seq === "number" ? orphan.evidence.manifest_seq : -1;
   }
   const broken = sqlBroken ?? tsBroken;
   return { ok: broken === null && brokenManifest === null, events: rows.length, broken_seq: broken, broken_manifest_seq: brokenManifest };
