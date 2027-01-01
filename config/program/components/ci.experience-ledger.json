@@ -19,8 +19,8 @@
     "files": [
       "modules/learning/src/index.ts"
     ],
-    "fingerprint": "sha256:e0a94ce3914287e4bff6d86b1846a0163bddb1fc8e2add9717dbdda9035ef481",
-    "changed_at": "2027-01-01T14:34:19.447Z"
+    "fingerprint": "sha256:9456ad1fcb0e953bd362197b3672c20ba8f1a7e792c263c1f8c3cd13e1ceccd3",
+    "changed_at": "2027-01-01T16:36:48.000Z"
   },
   "code_paths": [
     "modules/learning"
