@@ -803,17 +803,20 @@ describe("fiksrunde 1: gjentakelse etter oppdeling, samtykke-porten, revisjon, l
     await expect(reversal("biz-mg-rev-2")).rejects.toThrow(/business_merge_ledger_reversal_uq/);
   });
 
-  it("A8: to samtidige direkte skrivere kan ikke lage en sirkel (a -> b og b -> a)", async () => {
+  it.each([
+    { kind: "selskaper", table: "business_companies", key: "company_id", seed: seedCompany },
+    { kind: "kontakter", table: "business_contacts", key: "contact_id", seed: seedContact }
+  ])("A8: to samtidige direkte skrivere kan ikke lage en sirkel (a -> b og b -> a): $kind", async ({ table, key, seed }) => {
     const t = await tenant();
-    const a = await seedCompany(db.admin, t, `${t}-a`);
-    const b = await seedCompany(db.admin, t, `${t}-b`);
+    const a = await seed(db.admin, t, `${t}-a`);
+    const b = await seed(db.admin, t, `${t}-b`);
     const [first, second] = [await db.admin.connect(), await db.admin.connect()];
     try {
       await first.query("BEGIN");
       await second.query("BEGIN");
       await second.query("SET LOCAL lock_timeout = '20s'");
-      await first.query("UPDATE business_companies SET merged_into_id = $2 WHERE company_id = $1", [a, b]);
-      const other = second.query("UPDATE business_companies SET merged_into_id = $2 WHERE company_id = $1", [b, a])
+      await first.query(`UPDATE ${table} SET merged_into_id = $2 WHERE ${key} = $1`, [a, b]);
+      const other = second.query(`UPDATE ${table} SET merged_into_id = $2 WHERE ${key} = $1`, [b, a])
         .then(() => ({ ok: true as const }), (err: Error) => ({ ok: false as const, message: err.message }));
       await new Promise((resolve) => setTimeout(resolve, 400));
       await first.query("COMMIT");
@@ -823,7 +826,7 @@ describe("fiksrunde 1: gjentakelse etter oppdeling, samtykke-porten, revisjon, l
       first.release();
       second.release();
     }
-    expect(await count("SELECT count(*)::int AS n FROM business_companies WHERE tenant_id = $1 AND merged_into_id IS NOT NULL", [t])).toBe(1);
+    expect(await count(`SELECT count(*)::int AS n FROM ${table} WHERE tenant_id = $1 AND merged_into_id IS NOT NULL`, [t])).toBe(1);
   });
 
   it("S09: søk etter selskaper og kontakter skjuler tombstonen når bare DEN typen er slått sammen", async () => {

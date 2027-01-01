@@ -324,12 +324,15 @@ describe("M2: oppdelingen skriver arvede restriksjoner, så eldre og ny kode er 
     const mergeId = await join(source, target);
     const withdrawal = await record(source.id, "withdrawn");
     const rowsBefore = (await db.admin.query("SELECT decision_id, state, contact_id, seq FROM consent_decisions WHERE contact_id = ANY($1::text[]) ORDER BY seq", [[source.id, target.id]])).rows;
-    const split = await merge.splitMerge(TENANT, SP, { merge_id: mergeId, source_name: source.name, target_name: target.name }, { actor_person_id: OWNER });
+    // Oppdelingen gjøres av en annen enn den som trakk: kopien føres på den som delte opp (det er handlingen), ikke på opphavet.
+    const splitter = "person-jx4b-splitter";
+    await db.admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, 'Annen utfører')", [splitter]);
+    const split = await merge.splitMerge(TENANT, SP, { merge_id: mergeId, source_name: source.name, target_name: target.name }, { actor_person_id: splitter });
     expect(await outcome(target.id)).toBe("DENIED");
     expect(await olderCodeOutcome(target.id)).toBe("DENIED");
     expect(await olderCodeOutcome(source.id)).toBe("DENIED");
     const copies = await splitCopies([source.id, target.id]);
-    expect(copies).toEqual([expect.objectContaining({ contact_id: target.id, state: "withdrawn", actor_person_id: OWNER })]);
+    expect(copies).toEqual([expect.objectContaining({ contact_id: target.id, state: "withdrawn", actor_person_id: splitter })]);
     expect(copies[0]!.evidence).toEqual({ origin: "crm_merge_split", merge_id: mergeId, split_id: split.split_id, from_contact_id: source.id, from_decision_id: withdrawal });
     expect(split.consent_restrictions).toEqual([{ decision_id: expect.stringMatching(/^cst-dec-/), contact_id: target.id, purpose: PURPOSE, state: "withdrawn" }]);
     // Ingenting eksisterende er endret, flyttet eller slettet (bare lagt til).
@@ -434,6 +437,11 @@ describe("M2: oppdelingen skriver arvede restriksjoner, så eldre og ny kode er 
       contact_id: alone.id, purpose: PURPOSE, state: "withdrawn", legal_basis: "consent", evidence: { origin: "crm_merge_split" }, policy_version: "v1", actor_person_id: OWNER
     })).rejects.toThrow("consent_reserved_evidence_origin");
     expect(await consent.getCurrentConsentState(TENANT, SP, alone.id, PURPOSE)).toBeNull();
+    // Andre opphav i evidence er vanlige skrivinger og tas imot (bare oppdelingens merke er reservert).
+    await consent.recordConsentDecision(TENANT, SP, {
+      contact_id: alone.id, purpose: PURPOSE, state: "withdrawn", legal_basis: "consent", evidence: { origin: "web_form" }, policy_version: "v1", actor_person_id: OWNER
+    });
+    expect((await consent.getCurrentConsentState(TENANT, SP, alone.id, PURPOSE))?.state).toBe("withdrawn");
   });
 
   it("tilfeldige rekkefølger av beslutninger, sammenslåinger og oppdelinger: uten aktiv sammenslåing leser per-rad-kode alltid det samme som ny kode", async () => {
