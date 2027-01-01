@@ -362,7 +362,7 @@ HF4 eier Empire-UX og gjenbrukbar ekspertintelligens (kunnskap er data, ikke aut
 - **Referanse:** D-505, D-519; `modules/expertise/src/tool-requirements.ts`, `modules/expertise/src/publication-gate.ts`.
 - **Hvem avgjør:** ingen åpen avgjørelse; lead vedlikeholder.
 
-### 5.5 HF5 (9 rader)
+### 5.5 HF5 (10 rader)
 
 HF5 eier kontinuitet, forpliktelser og påminnelser, samtale- og CRM-integrasjon, kontrollsenter og virkning og arbeidsflate. Radnumrene følger HF5 sin egen PC-nummerering (D-512 punkt 7), ikke HF3 sin.
 
@@ -468,6 +468,17 @@ HF5 eier kontinuitet, forpliktelser og påminnelser, samtale- og CRM-integrasjon
 - **Merknad:** forpliktelsestabellene (migrasjon 220, klassifisert `ORG_OWNED`) er de første JX-tabellene og følger regelen. Det finnes ingen egen vakt mot en `org_id`-kolonne i JX-tabeller; regelen er festet i D-512 og i nabokontraktene.
 - **Referanse:** D-512, D-507, D-500, D-592; `modules/core/src/db/migrations/220_commitment_core.sql`, `modules/commitments/test/wpjx3a-schema-db.test.ts`, `packages/contracts/test/wpci0-building-blocks.test.ts`.
 - **Hvem avgjør:** ingen åpen avgjørelse; lead vedlikeholder. Samme sak som `PCF-3-03`.
+
+#### PCF-5-10 · Flagg for telefoni: ett flagg i koden mot planlagte flagg for innkommende og kø
+
+- **Konflikt:** kontinuitetsregisteret fra JX-0 førte de planlagte flaggene `JARVIS_CALLS_INBOUND` og `JARVIS_CALLS_QUEUE` for JX-5, men WP-JX5a bygde ett felles flagg, `JARVIS_TELEPHONY`, og erstattet de to i registrene. Ingen navngitt beslutning velger mellom ett flagg og egne flagg for innkommende og kø.
+- **Planer og §:** HF5 JX-5.
+- **Kanonisk eier (§24.1):** HF5.
+- **Komponenter og kontrakter:** `jx.telephony` (dormant), `jx.crm-calls` (built_unwired); `config/continuity/activation.json` og `config/continuity/jx-matrix/JX5.json`.
+- **Midlertidig oppførsel:** `JARVIS_TELEPHONY` (av som standard) er det eneste implementerte flagget; den innkommende webhooken finnes bare med valgt leverandør, og utgående krever dessuten `comms`-flaggene; det bygges ingen ekstra flagg i stillhet.
+- **Status:** `OPEN_LEAD`
+- **Referanse:** D-621, D-512; `config/continuity/activation.json`, `config/continuity/jx-matrix/JX5.json`, `docs/runbooks/WPJX5A_TELEPHONY.md`, `modules/telephony/src/config.ts`.
+- **Hvem avgjør:** lead under D-497, før JX5c (ekte leverandør).
 
 ### 5.6 HF6 (13 rader)
 
@@ -618,16 +629,16 @@ HF6 er konfliktreglene (§24) og læringslaget (CI-0 til CI-11) i ett. Radnumren
 
 ## 6. Oppsummering (talt maskinelt)
 
-Tallene er talt av et skript over radene i §5 (kommandoene i §4 gir de samme tallene per status og per plan), ikke skrevet for hånd. Status per 2026-12-31.
+Tallene er talt av et skript over radene i §5 (kommandoene i §4 gir de samme tallene per status og per plan), ikke skrevet for hånd. Status per 2027-01-01.
 
 | Status | Antall |
 |---|---|
 | `RESOLVED_BY_ADOPTION` | 5 |
 | `IMPLEMENTED_SAFE_DEFAULT` | 14 |
 | `OPEN_OWNER` | 13 |
-| `OPEN_LEAD` | 8 |
+| `OPEN_LEAD` | 9 |
 | `DEFERRED` | 9 |
-| **Sum** | **49** |
+| **Sum** | **50** |
 
 | Plan | `RESOLVED_BY_ADOPTION` | `IMPLEMENTED_SAFE_DEFAULT` | `OPEN_OWNER` | `OPEN_LEAD` | `DEFERRED` | Sum |
 |---|---|---|---|---|---|---|
@@ -635,9 +646,9 @@ Tallene er talt av et skript over radene i §5 (kommandoene i §4 gir de samme t
 | HF2 | 0 | 2 | 3 | 4 | 3 | 12 |
 | HF3 | 1 | 2 | 2 | 0 | 1 | 6 |
 | HF4 | 1 | 1 | 1 | 0 | 5 | 8 |
-| HF5 | 1 | 6 | 1 | 1 | 0 | 9 |
+| HF5 | 1 | 6 | 1 | 2 | 0 | 10 |
 | HF6 | 2 | 3 | 5 | 3 | 0 | 13 |
-| **Sum** | **5** | **14** | **13** | **8** | **9** | **49** |
+| **Sum** | **5** | **14** | **13** | **9** | **9** | **50** |
 
 **`OPEN_OWNER` (13 rader), gruppert som i Q-114.** Ingen av dem er avgjort; hver har en trygg standard som gjelder til eieren handler.
 
@@ -648,7 +659,7 @@ Tallene er talt av et skript over radene i §5 (kommandoene i §4 gir de samme t
 - Pkt 5, Domain Mastery (trading, sikkerhetsarbeid): `PCF-6-08`.
 - Pkt 6, fysisk handling, NAS, betaling og personvern: `PCF-2-09` (separat vert), `PCF-3-05` (hva NAS-en er i miljøene; Q-103 pkt 1), `PCF-5-08` (RPO og RTO; Q-107 pkt 4, Q-62), `PCF-6-07` (retensjonsvinduer; Q-99 pkt 1, Q-109 pkt 4).
 
-**`OPEN_LEAD` (8 rader).** Lead avgjør under D-497; eieren kan nedlegge veto: `PCF-2-04` (eierskap til EV-11-utfallslageret føres i indeksen), `PCF-2-08` (stagingstrategi), `PCF-2-10` (`JARVIS_EV_VERIFIED_GATES` mot evidensreferanser), `PCF-2-12` (etiketter for EV-22 og EV-23), `PCF-5-07` (flaggnavn før JX1b), `PCF-6-02` (erklæring av programindeksen; følger Q-115), `PCF-6-10` (holdout-utvidelse av EV-4 før CI-5), `PCF-6-13` (autoritetsmodulen i fasetabellen for CI-1).
+**`OPEN_LEAD` (9 rader).** Lead avgjør under D-497; eieren kan nedlegge veto: `PCF-2-04` (eierskap til EV-11-utfallslageret føres i indeksen), `PCF-2-08` (stagingstrategi), `PCF-2-10` (`JARVIS_EV_VERIFIED_GATES` mot evidensreferanser), `PCF-2-12` (etiketter for EV-22 og EV-23), `PCF-5-07` (flaggnavn før JX1b), `PCF-5-10` (telefoniflaggene før JX5c), `PCF-6-02` (erklæring av programindeksen; følger Q-115), `PCF-6-10` (holdout-utvidelse av EV-4 før CI-5), `PCF-6-13` (autoritetsmodulen i fasetabellen for CI-1).
 
 **`DEFERRED` (9 rader)** hører til navngitte pakker: EV-13-pakken (`PCF-2-03`), PG2 (`PCF-2-05`), MC-6b og EV-12 (`PCF-2-11`), MC-13 del b (`PCF-3-04`), EX3 (`PCF-4-02`), MC-E3 og MC-12 (`PCF-4-03`), MC-E1 (`PCF-4-04`), MC-9 (`PCF-4-06`) og CI-11 (`PCF-4-07`).
 
