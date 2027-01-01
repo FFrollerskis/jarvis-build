@@ -173,7 +173,18 @@ describe("K7(b): en forespørsel som BARE bærer et EmpireGrant eller navigasjon
 });
 
 /** Tokens som policy, gateway og kjernen aldri skal kjenne: grantet, navigasjonsbeviset og empire-/tier-epokene (uendret fra MCE0). */
-const EMPIRE_ONLY_TOKENS = /(EmpireGrant|NavigationProof|empire_navigation_proof|@jarvis\/empire|entity_set_hash|tier_epoch|empire_epoch)/;
+const EMPIRE_ONLY_TOKENS = /(EmpireGrant|NavigationProof|empire_navigation_proof|@jarvis\/empire|entity_set_hash|empire_epoch)/;
+/**
+ * WP-MCE1: `tier_epoch` er en kolonne i det lagrede nivåregisteret (migrasjon 191, ORG_OWNED); nøyaktig DEN migrasjonen er unntatt FOR DETTE TOKENET. Ingen policy-, gateway-, identitets- eller annen kjernefil kjenner det,
+ * og alle andre tokens er like strenge i migrasjonen som ellers.
+ */
+const TIER_EPOCH = /tier_epoch/;
+const TIER_EPOCH_OWNERS: ReadonlySet<string> = new Set(["modules/core/src/db/migrations/191_entity_security_tiers.sql"]);
+/** Eierfiler som ikke lenger finnes eller ikke lenger bærer `tier_epoch`: unntaket skal da fjernes. */
+function staleTierEpochOwners(files: ReadonlyArray<{ readonly path: string; readonly text: string }>): string[] {
+  const byPath = new Map(files.map((file) => [file.path, file.text] as const));
+  return [...TIER_EPOCH_OWNERS].filter((path) => !TIER_EPOCH.test(byPath.get(path) ?? "")).sort();
+}
 /**
  * `membership_epoch` er en ANNEN sak enn grantet: WP-MC2 (migrasjon 160) eier `person_tenants.membership_epoch` i kjernen (medlemskapets egen, triggereide versjon; Empire-epokeboken SPEILER bare tallet).
  * Mønsteret fra MCE0 ble skrevet før kolonnen fantes og forbød tokenet overalt. Nøyaktig de to MC-2-eierfilene er nå unntatt FOR DETTE TOKENET; i alle andre filer (policy, tool-gateway, minne, kunnskap,
@@ -201,7 +212,9 @@ function staleMembershipEpochOwners(files: ReadonlyArray<{ readonly path: string
   return [...MEMBERSHIP_EPOCH_OWNERS].filter((path) => !MEMBERSHIP_EPOCH.test(byPath.get(path) ?? "")).sort();
 }
 function boundaryViolations(files: ReadonlyArray<{ readonly path: string; readonly text: string }>): string[] {
-  return files.filter((file) => EMPIRE_ONLY_TOKENS.test(file.text) || (MEMBERSHIP_EPOCH.test(file.text) && !MEMBERSHIP_EPOCH_OWNERS.has(file.path))).map((file) => file.path);
+  return files
+    .filter((file) => EMPIRE_ONLY_TOKENS.test(file.text) || (MEMBERSHIP_EPOCH.test(file.text) && !MEMBERSHIP_EPOCH_OWNERS.has(file.path)) || (TIER_EPOCH.test(file.text) && !TIER_EPOCH_OWNERS.has(file.path)))
+    .map((file) => file.path);
 }
 
 describe("K7(b): Tool Gateway tar kun IdentityContext, og portvokterne kjenner ikke pakken", () => {
@@ -229,6 +242,7 @@ describe("K7(b): Tool Gateway tar kun IdentityContext, og portvokterne kjenner i
     expect(boundaryViolations(files)).toEqual([]);
     // Unntaket er ikke utdatert: begge MC-2-eierfilene finnes fortsatt og bærer tokenet (ellers skal unntaket fjernes).
     expect(staleMembershipEpochOwners(files)).toEqual([]);
+    expect(staleTierEpochOwners(files)).toEqual([]);
     expect(ROOT.length).toBeGreaterThan(1);
   });
 
@@ -250,6 +264,17 @@ describe("K7(b): Tool Gateway tar kun IdentityContext, og portvokterne kjenner i
       "modules/tool-gateway/src/y.ts",
       "modules/memory/src/z.ts"
     ]);
+    // WP-MCE1: `tier_epoch` er unntatt KUN for migrasjon 191; alle andre tokens i den er fortsatt forbudt, og token i en annen fil felles.
+    const tierOwner = "modules/core/src/db/migrations/191_entity_security_tiers.sql";
+    expect(boundaryViolations([
+      { path: tierOwner, text: "tier_epoch bigint NOT NULL" },
+      { path: "modules/core/src/db/migrations/192_other.sql", text: "tier_epoch bigint" },
+      { path: "modules/policy/src/policy-gateway.ts", text: "const e = grant.tier_epoch;" }
+    ])).toEqual(["modules/core/src/db/migrations/192_other.sql", "modules/policy/src/policy-gateway.ts"]);
+    expect(boundaryViolations([{ path: tierOwner, text: "tier_epoch bigint, empire_epoch bigint" }])).toEqual([tierOwner]);
+    expect(staleTierEpochOwners([{ path: tierOwner, text: "tier_epoch" }])).toEqual([]);
+    expect(staleTierEpochOwners([{ path: tierOwner, text: "ingenting her" }])).toEqual([tierOwner]);
+    expect(staleTierEpochOwners([])).toEqual([tierOwner]);
     // Et utdatert unntak (eierfilen mangler eller bærer ikke lenger tokenet) meldes.
     const ownerA = "modules/core/src/db/migrations/160_org_profile_membership_v2.sql";
     const ownerB = "modules/core/src/services/membership-service.ts";

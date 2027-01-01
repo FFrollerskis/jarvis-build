@@ -86,7 +86,7 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
     doc: "docs/DATA_ERASURE.md §5, §6"
   },
   {
-    id: "identity_scaffold", tables: ["tenants", "people", "person_tenants", "devices", "memory_spaces", "organizations", "projects", "sites", "rooms"],
+    id: "identity_scaffold", tables: ["tenants", "people", "person_tenants", "devices", "memory_spaces", "organizations", "projects", "sites", "rooms", "entity_security_tiers"],
     reason_no: "Identitets- og strukturrader (hvem og hvor) beholdes: en sletting av innholdet fjerner ikke personen, tenanten eller enhetene.",
     doc: "docs/DATA_ERASURE.md §2 C"
   },

@@ -506,6 +506,8 @@ export const SERVICE_ENV = {
     "JARVIS_DIAGNOSTIC_INDEX_ENABLED", "JARVIS_DIAGNOSTIC_INDEX_INTERVAL_MS", "JARVIS_DIAGNOSTIC_INDEX_BATCH",
     // WP-CI1a (HF6 CI-1): erfaringsregisteret (migrasjon 255). AV som standard, kun eksakt «true»; en ukjent verdi stopper oppstarten. Api-only (worker og CLI leser den ikke i drift: CLI-en kjører i `migrate`). Vakt: `wpci1a-env.test.ts`.
     "JARVIS_CI_EXPERIENCE",
+    // WP-MCE1 (HF4 Empire del a): sikkerhetsnivå per virksomhet (migrasjon 191). AV som standard, kun eksakt `on`; en ukjent verdi stopper oppstarten; krever JARVIS_MC_MEMBERSHIP_V2. Ingen hemmeligheter.
+    "JARVIS_EMPIRE",
     // WP-K (D-471, JARVIS-053): oppbevaring (dager, 30..3650, standard 90) for den varige policy-journalen - retensjonssveipet kjører i api-prosessen.
     "JARVIS_POLICY_AUDIT_RETENTION_DAYS",
     // WP-D2 (JARVIS-044/Q-48): dashbord-ruten for å opprette en bedrifts-tenant er AV som standard (api-only; CLI-en trenger ikke flagget).
@@ -638,6 +640,8 @@ export const SERVICE_ENV = {
     "JARVIS_CONSTITUTION_PUBKEY_SHA256", "JARVIS_CONSTITUTION_MIN_VERSION",
     // WP-CI1a: erfaringsregister-CLI-en (ops/nas/experience-ledger.sh) kjører her og viser flagget i `status` (innsyn og sletting virker uansett). Kun eksakt «true» er PÅ. Ingen hemmeligheter.
     "JARVIS_CI_EXPERIENCE",
+    // WP-MCE1: eier-CLI-en for sikkerhetsnivå (ops/nas/empire-tier.sh) og tilkoblings-CLI-en (ny tilkobling avstemmer nivået) kjører her. Kun eksakt `on` er PÅ. Ingen hemmeligheter.
+    "JARVIS_EMPIRE",
     "JARVIS_MC_VAULT_V2", "INFISICAL_ENV"],
   voice: ["OPENAI_API_KEY", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_DEEPGRAM_LANG", "JARVIS_ELEVENLABS_API_KEY", "JARVIS_ELEVENLABS_VOICE_ID", "JARVIS_VOICE_VAD_THRESHOLD", "JARVIS_VOICE_VAD_HANGOVER_MS", "JARVIS_VOICE_PORT",
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.

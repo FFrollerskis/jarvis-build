@@ -39,6 +39,7 @@ import { handlePersonalRoute, type PersonalApiDeps } from "./personal-routes.ts"
 import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-routes.ts";
 import { handleMemoryDataRoute, type MemoryDataApiDeps } from "./memory-data-routes.ts";
 import { handleExperienceLedgerRoute, type ExperienceLedgerApiDeps } from "./experience-ledger-routes.ts";
+import { handleEmpireRoute, type EmpireRouteDeps } from "./empire-routes.ts";
 import { voiceEgressBlock } from "./ai-egress-voice.ts";
 import { handleAiEgressRoute, type AiEgressRouteDeps } from "./ai-egress-route.ts";
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
@@ -239,6 +240,8 @@ export interface ApiDeps {
    * `main.ts` setter den KUN med `JARVIS_CI_EXPERIENCE=true`. Aldri et modellverktøy.
    */
   experienceLedger?: ExperienceLedgerApiDeps;
+  /** WP-MCE1: sikkerhetsnivå per virksomhet (`/empire/tier`, `/empire/tier/change`). Satt av `main.ts` KUN med `JARVIS_EMPIRE=on`; uten den finnes ikke rutene (404, identisk med main). */
+  empire?: EmpireRouteDeps;
   /**
    * WP-MC6b (HF3 §7): eierens rute for AI-grensen (status og innstramming, se `ai-egress-route.ts`). DORMANT: `main.ts` setter den KUN med `JARVIS_MC_AI_EGRESS=observe|enforce`; uten den finnes ikke ruten (404, identisk med main).
    */
@@ -1745,6 +1748,18 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
   // WP-H3 (JARVIS-060): `POST /owner/memory-data` finnes KUN når `deps.memoryData` er satt (JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up/bekreftelse (memory-data-routes.ts).
   if (deps.memoryData && req.method === "POST") {
     const handled = await handleMemoryDataRoute(req, url.pathname, deps.memoryData, {
+      authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
+      requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
+      stepUp: (identity, action) => stepUpDenial(identity, action),
+      json: (status, body, headers) => json(res, status, body, headers),
+      requestId: () => requestIdOf(res)
+    });
+    if (handled) return;
+  }
+
+  // WP-MCE1: sikkerhetsnivå per virksomhet finnes KUN når `deps.empire` er satt (JARVIS_EMPIRE=on). Ruten håndterer selv grant/eier/step-up; klasse D håndheves i tjenesten.
+  if (deps.empire && req.method === "POST") {
+    const handled = await handleEmpireRoute(req, url.pathname, deps.empire, {
       authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
       requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
       stepUp: (identity, action) => stepUpDenial(identity, action),

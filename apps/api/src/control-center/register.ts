@@ -20,7 +20,7 @@ import { createMemoryCenter } from "./memory.ts";
 import { createOperationsCenter } from "./operations.ts";
 import { createPrivacyCenter } from "./privacy.ts";
 import type { PrivacyVisionSource } from "./privacy-vision.ts";
-import { createSecurityCenter } from "./security.ts";
+import { createSecurityCenter, type SecurityCenterDeps } from "./security.ts";
 import { CONTROL_CENTER_FLAGS, CONTROL_FEATURE_FLAGS, flagOn, type ControlCenterPool } from "./shared.ts";
 import { createValueCenter } from "./value.ts";
 
@@ -139,6 +139,8 @@ export interface ControlCenterWiring {
    * Sikkerhet-senteret byte-identiske med main (de gamle «IKKE målt»-elementene står urørt).
    */
   workerRegistry?: WorkerRegistryReader;
+  /** WP-MCE1: sikkerhetsnivå per virksomhet i Sikkerhet-senteret. `main.ts` gir den KUN med `JARVIS_EMPIRE=on`; utelatt = senteret er identisk med main. */
+  empireTiers?: SecurityCenterDeps["empireTiers"];
   /**
    * WP-H3 (JARVIS-060): `true` KUN når `POST /owner/memory-data` faktisk er koblet inn i denne prosessen (`main.ts` bygger tjenesten kun med `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`), og `registerControlCenters` sjekker flagget en gang til
    * (samme mønster som `workerRegistry`): Minne- og Personvern-senteret viser da at inngangen finnes og leser hva som er MÅLT i revisjonssporet. Utelatt = begge sentrene er byte-identiske med main.
@@ -234,6 +236,7 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
       pool: wiring.pool, toolGateway: wiring.toolGateway, ownerControls: wiring.ownerControls, killSwitch: wiring.killSwitch,
       ...(wiring.financeGuard === true ? { financeGuard: true } : {}),
       ...(flagOn(wiring.env, CONTROL_FEATURE_FLAGS.goldenSuite) && wiring.goldenSuite ? { goldenSuite: wiring.goldenSuite } : {}),
+      ...(wiring.empireTiers ? { empireTiers: wiring.empireTiers } : {}),
       ...workerRegistry
     }));
   }
