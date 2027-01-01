@@ -152,7 +152,8 @@ BEGIN
 END;
 $$;
 
--- Pekeren selv: kun til en AKTIV rad i samme tenant og område (dermed ingen sirkler og ingen kjede som lages til en sammenslått rad).
+-- Pekeren selv: kun til en AKTIV rad i samme tenant og område (dermed ingen sirkler og ingen kjede som lages til en sammenslått rad). `FOR SHARE`, ikke `FOR KEY SHARE`: en annen skrivers endring av pekeren på
+-- målet tar bare `FOR NO KEY UPDATE`, som `FOR KEY SHARE` slipper forbi - to samtidige skrivere kunne da lage en sirkel (a -> b og b -> a).
 CREATE FUNCTION business_merged_into_target() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   v_found boolean;
@@ -164,10 +165,10 @@ BEGIN
   END IF;
   IF TG_TABLE_NAME = 'business_companies' THEN
     SELECT true, p.merged_into_id INTO v_found, v_into FROM public.business_companies p
-     WHERE p.tenant_id = NEW.tenant_id AND p.memory_space_id = NEW.memory_space_id AND p.company_id = NEW.merged_into_id FOR KEY SHARE;
+     WHERE p.tenant_id = NEW.tenant_id AND p.memory_space_id = NEW.memory_space_id AND p.company_id = NEW.merged_into_id FOR SHARE;
   ELSE
     SELECT true, p.merged_into_id INTO v_found, v_into FROM public.business_contacts p
-     WHERE p.tenant_id = NEW.tenant_id AND p.memory_space_id = NEW.memory_space_id AND p.contact_id = NEW.merged_into_id FOR KEY SHARE;
+     WHERE p.tenant_id = NEW.tenant_id AND p.memory_space_id = NEW.memory_space_id AND p.contact_id = NEW.merged_into_id FOR SHARE;
   END IF;
   IF v_found IS NOT TRUE OR v_into IS NOT NULL THEN
     RAISE EXCEPTION 'business_merge_target_invalid: % kan bare peke paa en aktiv rad i samme omraade', TG_TABLE_NAME USING ERRCODE = 'check_violation';
