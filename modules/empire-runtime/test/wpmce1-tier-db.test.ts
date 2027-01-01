@@ -162,6 +162,32 @@ describe("MCE1 avstemming: tildeling, tvungen heving, aldri automatisk senking",
     expect(result.view.lifecycle).toBe("suspended");
   });
 
+  it("avstemming og eierendring venter på radlåsen for virksomheten (ingen to skrivere samtidig)", async () => {
+    const T8 = "t-lock";
+    await seedBusiness(db.adminPool, T8, "owner-a");
+    const holder = await db.adminPool.connect();
+    const waiting = async (start: () => Promise<unknown>): Promise<unknown> => {
+      await holder.query("BEGIN");
+      await holder.query("SELECT pg_advisory_xact_lock(hashtextextended('jarvis_empire_tier:' || $1, 0))", [T8]);
+      let done = false;
+      const pending = start().then((value) => { done = true; return value; });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const stillWaiting = !done;
+      await holder.query("COMMIT");
+      const value = await pending;
+      expect(stillWaiting, "skrivingen må vente mens låsen holdes").toBe(true);
+      return value;
+    };
+    try {
+      expect(await waiting(() => reconcile(T8))).toMatchObject({ outcome: "assigned" });
+      const seen = await view(T8);
+      const ref = await consumedApproval(T8);
+      expect(await waiting(() => applyOwnerTierChange(db.appPool, TEST_CATALOG, { tenant_id: T8, from_tier: "T1", to_tier: "T2", inventory_digest: seen.inventory_digest! }, ACTOR, ref))).toMatchObject({ ok: true });
+    } finally {
+      holder.release();
+    }
+  });
+
   it("samtidige avstemminger gir nøyaktig én tildeling (lås)", async () => {
     const T4 = "t-race";
     await seedBusiness(db.adminPool, T4, "owner-a");
@@ -175,7 +201,8 @@ describe("MCE1 avstemming: tildeling, tvungen heving, aldri automatisk senking",
     await seedBusiness(db.adminPool, T5, "owner-a");
     await addMember(db.adminPool, T5, "member-susp", { status: "suspended" });
     await addMember(db.adminPool, T5, "member-expired", { validTo: new Date(Date.now() - 60_000) });
-    expect((await view(T5)).inputs?.data_classes).toEqual([]);
+    await addMember(db.adminPool, T5, "co-owner", { role: "owner" });
+    expect((await view(T5)).inputs?.data_classes, "verken suspendert, utløpt eller en medeier teller").toEqual([]);
     await addMember(db.adminPool, T5, "member-active");
     expect((await view(T5)).inputs?.data_classes).toEqual(["employee_data"]);
     await addMember(db.adminPool, T5, "member-2");

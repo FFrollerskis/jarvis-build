@@ -72,6 +72,8 @@ describe("MCE1 inventar: avledning av gulvet", () => {
     expect(fiken.inputs.resources).toEqual(["business_app", "financial_read", "payment_write"]);
     expect(fiken.inputs.data_classes).toContain("financial_reporting");
     expect(fiken.floor).toBe("T3");
+    const classC = derive({ connections: [conn("wallester", { mode: "restricted_finance", data_class: "SECRET_RESTRICTED" })] });
+    expect(classC.inputs.resources, "klasse C i finans er betalingsevne").toContain("payment_write");
     const readOnly = derive({ connections: [conn("neonomics", { mode: "restricted_finance", data_class: "SECRET_RESTRICTED" })] });
     expect(readOnly.inputs.resources).toContain("financial_read");
     expect(readOnly.inputs.resources).not.toContain("payment_write");

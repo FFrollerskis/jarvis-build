@@ -507,6 +507,11 @@ describe("F7b: et gulv som har steget uten avstemming heves FØR en godkjenning 
     const done = await run("connections-main.ts", ["register", "--tenant", BB, "--environment", "dev", "--mode", "organization_owned", "--connector", "github", "--label", "github_b", "--data-class", "BUSINESS_CONFIDENTIAL", "--confirm", BB], BASE_FLAGS);
     expect(done.code, done.out).toBe(0);
     expect(await tierRow(BB)).toMatchObject({ tier: "T2" });
+    // En DRY-RUN (uten --confirm) med flagget på skriver heller ikke noe nivå: kun en utført tilkoblingsendring avstemmer.
+    const dry = await run("connections-main.ts", ["register", "--tenant", BB, "--environment", "dev", "--mode", "organization_owned", "--connector", "slack", "--label", "slack_b", "--data-class", "PRIVATE"], FLAGS_ON);
+    expect(dry.code, dry.out).toBe(0);
+    expect(dry.out).not.toContain("sikkerhetsnivå");
+    expect(await tierRow(BB)).toMatchObject({ tier: "T2" });
     const change: Change = { from_tier: "T2", to_tier: "T4", inventory_digest: seen.inventory_digest };
     const approval = approve(change, { tenant: BB });
     const r = await changeTier(api, change, approval, S.b);

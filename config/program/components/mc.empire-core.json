@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "component_id": "mc.empire-core",
   "title": "Empire-kjernen (MCE0)",
-  "summary": "Rent bibliotek for Empire-navigasjon: tier-gulvalgebra, EmpireGrant-kontrakt og -verifikasjon, epoketeller, replay-vern og aggregat-cache-regler. Ingen DB, ingen nøkkelhåndtering og ingen kjøretidskobling.",
+  "summary": "Rent bibliotek for Empire-navigasjon: tier-gulvalgebra, EmpireGrant-kontrakt og -verifikasjon, epoketeller, replay-vern og aggregat-cache-regler. Ingen DB og ingen nøkkelhåndtering. Kun tier-algebraen er koblet (via mc.empire-tier); grants, epoker og cache har ingen kjøretidskobling.",
   "kind": "module",
   "canonical_owner": {
     "plan": "HF4",
@@ -57,6 +57,7 @@
   },
   "pending_work": [],
   "notes": [
+    "WP-MCE1 del a: tier-gulvalgebraen brukes av mc.empire-tier (bak JARVIS_EMPIRE, AV); grant-, epoke- og cache-delene venter på del b og c.",
     "Registrert av WP-ADOPT1b fordi katalogen modules/empire manglet en eier (dir_uncovered). Planfamilien er satt etter pakkens egen beskrivelse (HF4 Empire); lead kan flytte komponenten til en annen familie uten å røre koden."
   ]
 }

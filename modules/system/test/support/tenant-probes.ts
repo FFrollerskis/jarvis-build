@@ -95,6 +95,9 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/control/center": grant(...ALL_CONTROL_CENTER_IDS.map((center) => read({ center }))),
   "/control/centers": grant(read()),
   "/deployments/ingest/github": grant(b(() => ({ repo: "sys-owner/sys-repo", workflow_run_id: "1" }), { write: true, vendor: true })),
+  // WP-MCE1: sikkerhetsnivå per virksomhet (eier-kun). Lesingen avstemmer kun avsenderens egen virksomhet; en endring uten signert klasse D-godkjenning (gyldig form) må nektes.
+  "/empire/tier": grant(read()),
+  "/empire/tier/change": grant(b(() => ({ from_tier: "T1", to_tier: "T2", inventory_digest: "0".repeat(64) }), { write: true, global: true })),
   // WP-EV4: eval-laboratoriet. Fremmede id-er (og `intake_task` med offerets jobb) skal ikke gi noe; skrivene i avsenderens egen tenant rører aldri andres rader.
   "/evals/query": grant(
     ...["list_tasks", "get_suite", "list_runs", "get_budget"].map((action) => read({ action, parameters: {} })),

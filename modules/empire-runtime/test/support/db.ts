@@ -98,5 +98,6 @@ export const TEST_CATALOG: ConnectorCapabilityCatalog = new Map<string, Connecto
   ["wiki", { category: "tool_gateway", max_class: "A" }],
   ["openai", { category: "model_provider", max_class: "none" }],
   ["fiken", { category: "finance", max_class: "D" }],
-  ["neonomics", { category: "finance", max_class: "B" }]
+  ["neonomics", { category: "finance", max_class: "B" }],
+  ["wallester", { category: "finance", max_class: "C" }]
 ]);

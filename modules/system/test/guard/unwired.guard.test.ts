@@ -20,8 +20,8 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  * Ny verdi: testfeilen viser den beregnede.
  */
 const PINNED = {
-  waivedFiles: 114,
-  waivedFilesDigest: "e3cd40fc2736c5903329d4b5d07e30cccd9f3331930b4c9e08f6bacda2575dbe",
+  waivedFiles: 109,
+  waivedFilesDigest: "4c3462cceca630469588ae14368df6751b947a41635fe4c51ecc4f9ce93b3e78",
   components: 14,
   componentsDigest: "4b701c3403951cd7598d8b75f0274ff4c22bf9c7240b9ad789b2e1b866cfbb6b"
 };
