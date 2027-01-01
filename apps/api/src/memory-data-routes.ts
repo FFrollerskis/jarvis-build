@@ -2,8 +2,8 @@
 import type { IncomingMessage } from "node:http";
 import type { IdentityContext } from "@jarvis/contracts";
 import {
-  MEMORY_DATA_PATH, MEMORY_DATA_SCOPE_KINDS, MEMORY_DATA_TOOL_ID, isValidIdempotencyKey, isValidPlanDigest,
-  type MemoryDataResult, type MemoryDataScopeInput, type MemoryDataScopeKind, type MemoryDataService
+  MEMORY_DATA_PATH, MEMORY_DATA_SCOPE_KINDS, MEMORY_DATA_TOOL_ID, isValidIdempotencyKey, isValidPlanDigest, toMarkdownExport,
+  type MemoryDataResult, type MemoryDataScopeInput, type MemoryDataScopeKind, type MemoryDataService, type MemoryExportRenderer
 } from "./memory-data.ts";
 
 /**
@@ -24,9 +24,13 @@ export const MEMORY_DATA_BODY_KEYS = ["action", "scope", "space", "include_healt
 
 /** Kroppen er liten (felt med faste former); alt over dette er feil, ikke en stor forespørsel. */
 const MAX_BODY_BYTES = 4_096;
+/** WP-WIRE1a: eksportens to former. Feltet `format` finnes KUN når `deps.renderMarkdown` er satt. */
+const EXPORT_FORMATS = ["json", "markdown"] as const;
 
 export interface MemoryDataApiDeps {
   service: Pick<MemoryDataService, "export" | "plan" | "erase">;
+  /** WP-WIRE1a: satt KUN med `JARVIS_MEMORY_EXPORT_MARKDOWN=on` (`main.ts`). Uten den er `format` et ukjent felt, akkurat som før. */
+  renderMarkdown?: MemoryExportRenderer;
 }
 
 export interface MemoryDataRouteHelpers {
@@ -45,7 +49,8 @@ const NO_STORE = { "cache-control": "no-store" } as const;
 /** Returnerer `true` når ruten er håndtert (svar sendt), `false` når stien/metoden ikke er denne ruten (serveren faller da til sin vanlige 404). */
 export async function handleMemoryDataRoute(req: IncomingMessage, pathname: string, deps: MemoryDataApiDeps, h: MemoryDataRouteHelpers): Promise<boolean> {
   if (pathname !== MEMORY_DATA_PATH || req.method !== "POST") return false;
-  const authed = await h.authed(MEMORY_DATA_BODY_KEYS, MAX_BODY_BYTES);
+  const markdown = deps.renderMarkdown;
+  const authed = await h.authed(markdown === undefined ? MEMORY_DATA_BODY_KEYS : [...MEMORY_DATA_BODY_KEYS, "format"], MAX_BODY_BYTES);
   if (authed === null) return true;
   const { identity, body } = authed;
   const requestId = h.requestId();
@@ -80,13 +85,16 @@ export async function handleMemoryDataRoute(req: IncomingMessage, pathname: stri
   // Felt som hører til én handling avvises på de andre: en `confirm: true` sendt til `erasure_plan` skal aldri kunne leses som en utført sletting.
   const eraseOnly = (["idempotency_key", "confirm", "confirm_plan_digest"] as const).some((key) => body[key] !== undefined);
   if (action !== "erase" && eraseOnly) return bad("field_not_allowed_for_action");
-  if (action !== "export" && body["include_health"] !== undefined) return bad("field_not_allowed_for_action");
+  const format = markdown === undefined ? undefined : body["format"];
+  if (action !== "export" && (body["include_health"] !== undefined || format !== undefined)) return bad("field_not_allowed_for_action");
 
   let result: MemoryDataResult<unknown>;
   if (action === "export") {
     const includeHealth = body["include_health"];
     if (includeHealth !== undefined && typeof includeHealth !== "boolean") return bad("include_health");
-    result = await deps.service.export(identity, input, { includeHealth: includeHealth === true });
+    if (format !== undefined && !(EXPORT_FORMATS as readonly unknown[]).includes(format)) return bad("format");
+    const exported = await deps.service.export(identity, input, { includeHealth: includeHealth === true });
+    result = format === "markdown" && markdown !== undefined && exported.ok ? { ok: true, data: toMarkdownExport(exported.data, markdown) } : exported;
   } else if (action === "erasure_plan") {
     result = await deps.service.plan(identity, input);
   } else {

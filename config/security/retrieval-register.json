@@ -42,18 +42,6 @@
       "tests": ["modules/memory/test/mc8b-memory-retrieval-isolation.test.ts", "modules/memory/test/mc8b-memory-retrieval-legs.test.ts"]
     },
     {
-      "id": "memory:MemoryExporter",
-      "kind": "export",
-      "file": "modules/memory/src/export.ts",
-      "symbols": ["MemoryExporter.exportAll", "MemoryExporter.exportSpace"],
-      "guard_entries": [],
-      "scope": ["tenant", "space"],
-      "status": "PARTIAL",
-      "reason": "RLS_ONLY: eierens menneskelesbare eksport (backup-visning) leser memory_items/decisions/commitments/messages/memory_versions UTEN eksplisitt tenant-filter i SQL; kun RLS holder raden tilbake. Resultatet skrives til lokal disk, ikke til en kaller.",
-      "followup": "Legg tenant_id/memory_space_id i de fem SELECT-ene og koble RetrievalGuard (liten endring, trenger eksport-test med to tenanter).",
-      "tests": []
-    },
-    {
       "id": "memory:MemoryJsonExporter",
       "kind": "export",
       "file": "modules/memory/src/export-json.ts",

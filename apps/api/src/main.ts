@@ -36,7 +36,7 @@ import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.
 import { startUptimeHeartbeat } from "./heartbeat-sender.ts";
 import { PgWorkerRegistry } from "@jarvis/core";
 import { installWorkerRegistryDrain, newApiWorkerId, startWorkerRegistry, workerRegistryConfigOrExit } from "./worker-registry-wiring.ts";
-import { MemoryDataService } from "./memory-data.ts";
+import { MEMORY_EXPORT_MARKDOWN_FLAG, MemoryDataService } from "./memory-data.ts";
 import { ErasureService } from "@jarvis/erasure";
 import {
   ChannelSessionAuthority,
@@ -109,6 +109,7 @@ import {
   MemoryRetriever,
   MemoryWriter,
   SummaryService,
+  renderMemoryExportMarkdown,
   runMemoryRetentionSweepForAllTenants
 } from "@jarvis/memory";
 import {
@@ -994,8 +995,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-H3: ÉN registerinstans for hjerteslagene (skriving) og kontrollsentrene (lesing); `undefined` med flagget AV.
   const workerRegistry = workerRegistryConfig === null ? undefined : new PgWorkerRegistry(pool);
   // WP-H3 (JARVIS-060): eierens eksport, slettplan og bekreftet sletting (`POST /owner/memory-data`) - KUN med JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on (eksakt). AV: `undefined` = ingen tjeneste, ingen rute (404) og uendrede kontrollsentre (identisk med main).
+  // WP-WIRE1a: `format: "markdown"` på eksporten finnes KUN med JARVIS_MEMORY_EXPORT_MARKDOWN=on (eksakt); uten den får ruten ingen visningsfunksjon og avviser feltet som ukjent.
   const memoryData = flagOn(process.env, CONTROL_FEATURE_FLAGS.memoryErasure)
-    ? { service: new MemoryDataService({ pool, exporter: new MemoryJsonExporter(pool), erasure: new ErasureService(pool, policy, memoryEmbedding) }) }
+    ? { service: new MemoryDataService({ pool, exporter: new MemoryJsonExporter(pool), erasure: new ErasureService(pool, policy, memoryEmbedding) }), ...(flagOn(process.env, MEMORY_EXPORT_MARKDOWN_FLAG) ? { renderMarkdown: renderMemoryExportMarkdown } : {}) }
     : undefined;
   const processStartedAt = new Date(Date.now() - Math.round(process.uptime() * 1000));
   // WP-G3b (D-485): Syn-kortet i Personvern-senteret leser kjøretidens helsebilde gjennom en LAT funksjon (kjøretiden bygges lenger ned, som ExecutiveService over). Kilden gis KUN med JARVIS_VISION_ENABLED=on;

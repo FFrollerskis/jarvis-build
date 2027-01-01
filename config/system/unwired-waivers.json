@@ -7,9 +7,6 @@
       "modules/context/src/service.ts",
       "modules/context/src/types.ts"
     ] },
-    { "id": "memory-export", "kind": "unwired", "reason": "Den menneskelesbare minneeksporten (MEMORY_ARCHITECTURE §8) er ikke koblet til noen rute, jobb eller kommando.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31", "files": [
-      "modules/memory/src/export.ts"
-    ] },
     { "id": "anomaly-detectors", "kind": "unwired", "reason": "Detektorene for kostnadstopp og stillestående jobb er bygget og testet, men ingen kilde i drift kaller dem.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31", "files": [
       "modules/situations/src/anomaly-detectors.ts"
     ] },

@@ -12,6 +12,7 @@ import type { MemoryExport, MemoryExportScope, MemoryJsonExporter } from "@jarvi
  *
  * Tre handlinger, alle mot identitetens EGEN tenant (omfanget kommer fra grantet, aldri fra kroppen):
  *  - `export`: strukturert JSON i svaret (`MemoryJsonExporter`, ingen fil på disk). Revisjonsraden `memory_data.exported` (kun tellere) skrives FØR dataene returneres; kan den ikke skrives, returneres ingenting (fail-closed).
+ *    WP-WIRE1a: med `JARVIS_MEMORY_EXPORT_MARKDOWN=on` kan eieren be om `format: "markdown"` (de SAMME dataene vist som filer; ingen ny lesing, samme eier, step-up, redaksjon, tak og helsevalg).
  *  - `erasure_plan`: tørrkjøring (`ErasureService.previewErasure`, kun tellinger) + fast katalog over det som beholdes og hvorfor + `plan_digest`. Skriver ingenting.
  *  - `erase`: utfører slettingen KUN når `confirm === true` OG `confirm_plan_digest` er NØYAKTIG digesten til en FERSK plan (en blind `confirm: true` er ikke nok, og endret data mellom plan og bekreftelse gir `plan_changed`).
  *    HVA SOM ER BUNDET til det eieren bekreftet (fiksrunde 1, review A-M2/B-2): (1) omfanget, (2) ANTALL rader per tabell og katalogversjonen (begge inngår i digesten), og (3) selve slettingen: de EKSAKTE slette-antallene sammenlignes med de
@@ -34,6 +35,15 @@ export interface MemoryDataScopeInput {
 }
 
 export type MemoryDataResult<T> = { ok: true; data: T } | { ok: false; status: number; error: string; reason?: string; plan?: ErasurePlanView };
+
+/** WP-WIRE1a: Markdown-visningen av eksporten (`format: "markdown"`) er AV som standard: KUN eksakt `on`. `main.ts` leser flagget og gir ruten selve visningsfunksjonen; uten den avvises `format` som et ukjent felt. */
+export const MEMORY_EXPORT_MARKDOWN_FLAG = "JARVIS_MEMORY_EXPORT_MARKDOWN";
+export type MemoryExportRenderer = (data: MemoryExport) => ReadonlyArray<{ name: string; content: string }>;
+
+/** Svaret med Markdown: samme eksport (samme redaksjon, tak og helsevalg), kun vist som filer. Innholdet står KUN i `files`; resten er kontrakt og tellere. */
+export function toMarkdownExport(data: MemoryExport, render: MemoryExportRenderer): { format: "markdown"; contract_version: number; generated_at: string; totals: MemoryExport["totals"]; files: ReturnType<MemoryExportRenderer> } {
+  return { format: "markdown", contract_version: data.contract_version, generated_at: data.generated_at, totals: data.totals, files: render(data) };
+}
 
 export interface MemoryDataServiceDeps {
   pool: pg.Pool;

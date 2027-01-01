@@ -257,14 +257,14 @@ describe("selvtester: vakten feller hver av disse endringene (kontrollen over vi
         s.status = "PROVEN_HERMETIC";
         s.gaps = [];
       });
-      expectProblem(problemsOf(proven), "X4", "memory_retrieval er PROVEN_HERMETIC men memory:MemoryExporter er PARTIAL");
+      expectProblem(problemsOf(proven), "X4", "memory_retrieval er PROVEN_HERMETIC men memory:MemoryJsonExporter er PARTIAL");
     });
 
     it("et dødt prefiks, et hull som peker på et ukjent eller ikke lenger PARTIAL-inngang, og et hull på feil flate feller", () => {
       expectProblem(problemsOf(mutated((m) => surfaceOf(m, "vision_retrieval").retrieval!.entry_id_prefixes.push("nonexistent:"))), "X4", "dødt prefiks");
       expectProblem(problemsOf(mutated((m) => surfaceOf(m, "memory_retrieval").gaps.push({ ref: "memory:Slettet.symbol", text: "et hull som peker på en inngang som ikke finnes lenger" }))), "X4", "ikke finnes i retrieval-registeret");
       expectProblem(problemsOf(mutated((m) => surfaceOf(m, "memory_retrieval").gaps.push({ ref: "memory:MemoryRetriever.search", text: "et hull for en inngang som er WIRED (ikke lenger PARTIAL)" }))), "X4", "ikke lenger PARTIAL");
-      expectProblem(problemsOf(mutated((m) => surfaceOf(m, "vision_retrieval").gaps.push({ ref: "memory:MemoryExporter", text: "et hull som hører til en annen flate (memory)" }))), "X4", "hører til en annen flate");
+      expectProblem(problemsOf(mutated((m) => surfaceOf(m, "vision_retrieval").gaps.push({ ref: "memory:MemoryJsonExporter", text: "et hull som hører til en annen flate (memory)" }))), "X4", "hører til en annen flate");
     });
 
     it("en ny skannerrot i registeret uten flate feller, og en scan_path som registeret ikke har feller", () => {

@@ -83,6 +83,7 @@
     "JARVIS_MC_SWITCH_STEPUP": { "services": ["api", "worker"], "off": "", "full": "always", "requires": ["JARVIS_MC_ORG_SESSIONS=true"] },
     "JARVIS_MC_VAULT_V2": { "services": ["api", "worker", "migrate"], "off": "off", "full": "observe", "note": "enforce krever registrerte secret-refs i et ekte Infisical-hvelv (ekstern tjeneste); observe er høyeste hermetiske nivå" },
     "JARVIS_MEMORY_AUTO_APPROVE": { "services": ["api", "worker"], "off": "false", "full": "true" },
+    "JARVIS_MEMORY_EXPORT_MARKDOWN": { "services": ["api"], "off": "", "full": "on", "requires": ["JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on"], "note": "Markdown-visning av eksporten på eierruten; samme data, eier og step-up som JSON" },
     "JARVIS_MEMORY_RESENSITIZE": { "services": ["api", "worker"], "off": "off", "full": "apply" },
     "JARVIS_MESH_TOOLS_VERIFIED": { "services": ["api", "worker"], "off": "", "full": "kimi,hermes" },
     "JARVIS_MODEL_ADVISOR": { "services": ["api", "worker"], "off": "off", "full": "active" },
