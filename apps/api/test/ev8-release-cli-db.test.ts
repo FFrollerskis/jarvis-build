@@ -266,6 +266,19 @@ describe("CLI: tørrkjøring skriver ingenting, --confirm registrerer", () => {
       expect({ code: r.code, unknown: r.err.includes("release_unknown") }, argv.join(" ")).toEqual({ code: 3, unknown: true });
     }
   });
+  it("tørrkjøringen av et LKG-merke på en tilbakerullet utgivelse sier det samme som skrivingen (lkg_rolled_back), ikke «gyldig»", async () => {
+    const id = await planned();
+    await db.adminPool.query("ALTER TABLE release_runs DISABLE TRIGGER USER");
+    await db.adminPool.query("UPDATE release_runs SET stage = 'full' WHERE release_id = $1", [id]);
+    await db.adminPool.query("ALTER TABLE release_runs ENABLE TRIGGER USER");
+    expect((await cli(["record", "rollback", "--release", id, "--reason", "owner_decision", "--confirm", T])).code).toBe(0);
+    const argv = ["record", "manifest", "--sha", SHA, "--release", id, "--health", "healthy", "--lkg", "--manifest-stdin"];
+    for (const extra of [[], ["--confirm", T]]) {
+      const r = await cli([...argv, ...extra]);
+      expect({ code: r.code, rolled: r.err.includes("lkg_rolled_back") }, extra.join(" ")).toEqual({ code: 3, rolled: true });
+    }
+    expect((await counts())[2]).toBe(0);
+  });
   it("et avslått forslag står i kjeden KUN med --confirm; E2 nektes alltid med approval_flow_not_wired (aldri godkjent av --confirm alene)", async () => {
     const forbidden = ["plan", "--sha", SHA, "--class", "E3", "--kind", "code"];
     const dry = await cli(forbidden);

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { SloReport } from "@jarvis/executive";
 import {
-  CHANGE_KINDS, ROLLBACK_REASONS, RELEASE_HEALTH, assessAdvance, baselineLkgBlock, decidePlan, getRelease, isEvalComparisonId, isGitSha, isReleaseId, isReviewRef, manifestProblems, releaseSchemaPresent,
+  CHANGE_KINDS, ROLLBACK_REASONS, RELEASE_HEALTH, assessAdvance, baselineLkgBlock, decidePlan, getRelease, isEvalComparisonId, isGitSha, isReleaseId, isReviewRef, manifestProblems, releaseHistory, releaseSchemaPresent,
   type AdvanceAssessment, type AdvanceInput, type ManifestContent, type ReleaseHealth, type ReleaseStage
 } from "@jarvis/self-modification";
 import { writeAdvance, writeDeploy, writeManifest, writePlan, writeRefusedPlan, writeRollback, type ReleaseActor } from "@jarvis/self-modification/release-writer";
@@ -295,6 +295,7 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
             if (run === null) return refused(["release_unknown"]);
             if (run.git_sha !== m.git_sha) return refused(["manifest_sha_mismatch"]);
             if (m.lkg && run.stage !== "full") return refused(["lkg_requires_full_release"]);
+            if (m.lkg && (await releaseHistory(ctx.pool, run.release_id)).rolled_back) return refused(["lkg_rolled_back"]);
           } else if (m.lkg) {
             const block = await baselineLkgBlock(ctx.pool, m.git_sha);
             if (block !== null) return refused([block]);
