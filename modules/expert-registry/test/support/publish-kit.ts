@@ -41,6 +41,7 @@ export function createKit(h: Harness, clock: RegistryClock = h.clock): Kit {
       pool: h.db.appPool,
       scopes: h.scopes,
       clock,
+      verification: "off",
       models: { isRegistered: (provider, model) => CATALOG.has(`${provider}/${model}`) },
       constitution: {
         verify: async () => {

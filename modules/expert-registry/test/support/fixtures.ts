@@ -162,3 +162,13 @@ export function draftPack(opts: DraftOptions = {}): Raw {
     changelog: [{ change_id: "ch-001", at: "2026-11-01", change_type: "created", reason_code: "initial", affected_ids: claims.map((c) => c["claim_id"] as string), from_version_id: null }]
   };
 }
+
+/**
+ * Et utkast som består kontrollen ved bruk (WP-EX4): claimene med evidens hviler på TO uavhengige kilder (ulik utgiver og domene). `draftPack` alene har én utgiver og ett domene, så den holdes tilbake med `JARVIS_EXPERT_VERIFY=on`.
+ */
+export function supportedDraft(opts: DraftOptions = {}): Raw {
+  const draft = draftPack(opts);
+  draft["sources"] = (draft["sources"] as Raw[]).map((s) => (s["source_id"] === "src-std" ? { ...s, publisher: "Example Standards Body", locator: "https://example.net/std" } : s));
+  draft["claims"] = (draft["claims"] as Raw[]).map((c) => (c["claim_id"] === "c-001" || c["claim_id"] === "c-002" ? { ...c, evidence_refs: ["src-gov", "src-std"] } : c));
+  return draft;
+}

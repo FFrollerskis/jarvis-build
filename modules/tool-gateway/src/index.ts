@@ -123,6 +123,8 @@ export * from "./tool-catalog.ts";
 export * from "./tool-failure.ts";
 export * from "./memory-transport.ts";
 export * from "./knowledge-transport.ts";
+// WP-EX1: lese-verktøyene over ekspertregisteret (strukturell port, koblet i apps/api).
+export * from "./expert-transport.ts";
 export * from "./connector-registry.ts";
 // WP-SECFIX3 (L1): tilbakekalling gjelder hele konnektorens refs (gatewayen), og leserne i api/worker er revokasjonsbevisste.
 export * from "./credential-groups.ts";

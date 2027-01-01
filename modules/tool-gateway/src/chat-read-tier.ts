@@ -65,6 +65,9 @@ export const CHAT_READ_TIER: ReadonlyArray<{ readonly tool_id: string; readonly 
   { tool_id: "email", action: "read_attachment" },
   { tool_id: "exa", action: "find_similar" },
   { tool_id: "exa", action: "web_search" },
+  // WP-EX1 (HF4 EX-1): oppslag i publiserte ekspertpakker (klasse A, ubetrodd output, eier-kun ved utførelse, ikke på tale). Registreres KUN med `JARVIS_EXPERT_LOOKUP=on` (`OPTIONAL_TIER_KEYS`).
+  { tool_id: "expert", action: "read_pack" },
+  { tool_id: "expert", action: "search_packs" },
   { tool_id: "executive", action: "get_attention_item" },
   { tool_id: "executive", action: "get_attention_queue" },
   { tool_id: "executive", action: "get_connector_status" },
@@ -235,7 +238,9 @@ export const CHAT_READ_TIER: ReadonlyArray<{ readonly tool_id: string; readonly 
 export const OPTIONAL_TIER_KEYS: ReadonlySet<string> = new Set([
   "executive.get_finance_center", "executive.get_memory_center", "executive.get_agent_center",
   "executive.get_operations_center", "executive.get_value_center", "executive.get_privacy_center", "executive.get_security_center",
-  "executive.get_evolution_center"
+  "executive.get_evolution_center",
+  // WP-EX1: ekspertoppslagene registreres kun med `JARVIS_EXPERT_LOOKUP=on` (AV som standard): av er oppførselen identisk med uten dem.
+  "expert.search_packs", "expert.read_pack"
 ]);
 
 /**

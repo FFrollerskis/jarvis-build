@@ -177,7 +177,7 @@ export function validPack(over: Raw = {}): Raw {
         evidence_scope: "global"
       }
     ],
-    examples: [{ example_id: "e-001", title: "Worked example", text: "A product at 40 units and a unit cost of 5 has a margin of 35 per unit.", claim_refs: ["c-001"], evidence_refs: [], taint: publicTaint(), evidence_scope: "global" }],
+    examples: [{ example_id: "e-001", title: "Worked example", text: "A product priced well above its unit cost keeps a healthy margin.", claim_refs: ["c-001"], evidence_refs: [], taint: publicTaint(), evidence_scope: "global" }],
     checklists: [
       {
         checklist_id: "k-001",

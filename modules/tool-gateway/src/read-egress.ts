@@ -83,6 +83,7 @@ export const READ_EGRESS: Readonly<Record<string, ReadEgressEntry>> = Object.fre
   ...classed("local", LOCAL, "conversation_graph", "list_channel_links read_cross_channel_attention read_cross_channel_commitment_view read_cross_channel_commitments read_identity read_identity_timeline resolve_effective_identity resolve_identity"),
   ...classed("local", LOCAL, "executive", "get_ai_mesh_status get_attention_item get_attention_queue get_capability_status get_connector_status get_control_center get_control_surface_status get_delegation_board get_evolution_report get_infra_status get_self_diagnosis get_slo_report get_value_report"),
   ...classed("local", LOCAL, "executive", "get_agent_center get_evolution_center get_finance_center get_memory_center get_operations_center get_privacy_center get_security_center get_value_center"),
+  ...classed("local", LOCAL, "expert", "read_pack search_packs"),
   ...classed("local", LOCAL, "finance_neonomics", "get_consent list_balances list_bank_accounts list_bank_transactions list_consents"),
   ...classed("local", LOCAL, "finance_spend", "get_procurement_item get_recurring_commitment get_spend_record list_procurement_items list_recurring_commitments list_spend_records list_unresolved_spend_anomalies"),
   ...classed("local", LOCAL, "finance_stripe", "get_webhook_event list_refunds"),

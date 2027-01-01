@@ -144,3 +144,19 @@ export function compileReportDigest(report: CompileReport): string {
       })
   );
 }
+
+/** Så mange flere tekstfelt kan utkastet ha hatt enn den lagrede pakken (like verdier i mengdefelt slås sammen før lagring). Flere enn dette regnes som ukjent og avvises. */
+export const MAX_COLLAPSED_FIELDS = 50_000;
+
+/**
+ * WP-EX4: er `digest` avtrykket av en kompilering som IKKE fjernet noe (verken usynlige tegn eller setninger)? `stored` er rapporten fra å kompilere den LAGREDE pakken på nytt. Registeret lagrer bare avtrykket, så de
+ * to tellerne som kan skille seg uten at noe er fjernet, prøves: antall tekstfelt (utkastet kan ha hatt flere) og om råkildene ble sjekket. Endres tellerne i avtrykket, må denne endres med dem.
+ */
+export function compiledWithoutRemovals(digest: string, stored: CompileReport): boolean {
+  if (stored.invisible_stripped !== 0 || stored.neutralized.length !== 0 || stored.rejected.length !== 0) return false;
+  for (let extra = 0; extra <= MAX_COLLAPSED_FIELDS; extra += 1) {
+    const counted = { ...stored, fields_scanned: stored.fields_scanned + extra };
+    if (compileReportDigest({ ...counted, verbatim_checked: false }) === digest || compileReportDigest({ ...counted, verbatim_checked: true }) === digest) return true;
+  }
+  return false;
+}

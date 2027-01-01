@@ -40,6 +40,8 @@ export interface CompileReport {
   fields_scanned: number;
   /** Totalt antall usynlige tegn fjernet fra alle felt. */
   invisible_stripped: number;
+  /** Feltstiene der noe usynlig ble fjernet (med verifikasjon PÅ avvises slike utkast i stedet for å lagre en renset versjon). Inngår ikke i rapportens avtrykk. */
+  stripped_paths: string[];
   neutralized: NeutralizedField[];
   rejected: RejectedField[];
   /** Et injeksjonsmoenster (`injection:*`) ble funnet i minst ett felt: gir sikkerhetshendelse i kallerens hendelsespipeline. */
@@ -62,7 +64,7 @@ const MAX_DEPTH = 64;
 export const MAX_COMPILE_FIELD_CHARS = 20_000;
 
 function emptyReport(): CompileReport {
-  return { fields_scanned: 0, invisible_stripped: 0, neutralized: [], rejected: [], security_event: false, verbatim_checked: false };
+  return { fields_scanned: 0, invisible_stripped: 0, stripped_paths: [], neutralized: [], rejected: [], security_event: false, verbatim_checked: false };
 }
 
 export function compileDraftPack(draft: unknown, options: CompileOptions): CompileResult {
@@ -88,6 +90,7 @@ export function compileDraftPack(draft: unknown, options: CompileOptions): Compi
       }
       const r = neutralizeText(value, options.now);
       report.invisible_stripped += r.invisible_stripped;
+      if (r.invisible_stripped > 0) report.stripped_paths.push(path);
       if (r.findings.some((f) => f.startsWith("injection:") || f.startsWith("structural:"))) report.security_event = true;
       if (r.action === "rejected") report.rejected.push({ path, findings: r.findings });
       else if (r.action === "neutralized") report.neutralized.push({ path, findings: r.findings, removed_sentences: r.removed_sentences });

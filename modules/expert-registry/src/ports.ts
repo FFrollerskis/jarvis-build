@@ -1,4 +1,4 @@
-import type { PackScopeRef, RouterCaller } from "./expertise-adapter.ts";
+import type { InjectionReviewer, PackScopeRef, RouterCaller, SupportEvaluator } from "./expertise-adapter.ts";
 
 /**
  * WP-EX0b: portene registeret trenger for å være deterministisk testbart og for å eie ingen identitet, ACL, credential eller tier (PCF-4-08). Portene løser kun opake referanser mot Mission Control og de eksisterende portene; registeret kopierer aldri en katalog
@@ -56,6 +56,12 @@ export type ConstitutionCheck = { readonly ok: true; readonly version: number; r
 export interface ConstitutionGatePort {
   verify(): Promise<ConstitutionCheck>;
 }
+
+/**
+ * WP-EX4: verifikasjonen registeret krever før en versjon kan registreres, promoteres eller eksporteres. KUN nøyaktig `"off"` (flagget `JARVIS_EXPERT_VERIFY` av) gir oppførselen uten verifikasjon; alt annet enn `"off"` og et gyldig
+ * portobjekt nekter. `support` er uavhengighetsregelen for claims (Q-26, eid av kunnskapsmaskineriet); `reviewer` er den valgfrie modellbaserte injeksjonskontrollen (`null`: kun den deterministiske).
+ */
+export type RegistryVerification = "off" | { readonly support: SupportEvaluator; readonly reviewer: InjectionReviewer | null };
 
 /** Port for den lukkede modellkatalogen (del b): adapter over den eksisterende modellkatalogen; registeret kopierer den aldri. Både leverandør og modell må stemme. */
 export interface ModelCatalogPort {

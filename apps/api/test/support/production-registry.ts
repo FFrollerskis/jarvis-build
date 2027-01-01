@@ -6,8 +6,8 @@ import { OwnerControlsTransport, ownerControlsToolDefinitions } from "@jarvis/ow
 import { SituationSignalsTransport, SituationsTransport, situationSignalsToolDefinitions, situationsToolDefinitions } from "@jarvis/situations";
 import { telephonyToolDefinitions } from "@jarvis/telephony";
 import {
-  KnowledgeSearchTransport, MemorySearchTransport, carCriticalConfigFromEnv, carCriticalToolDefinitions, cloudControlToolDefinitions, firstWaveTools, homeAssistantTools,
-  homeCriticalConfigFromEnv, homeCriticalToolDefinitions, knowledgeToolDefinitions, memoryToolDefinitions, crmMergeToolDefinitions, type ToolDefinition, type ToolGateway
+  ExpertPackTransport, KnowledgeSearchTransport, MemorySearchTransport, carCriticalConfigFromEnv, carCriticalToolDefinitions, cloudControlToolDefinitions, expertToolDefinitions, firstWaveTools,
+  homeAssistantTools, homeCriticalConfigFromEnv, homeCriticalToolDefinitions, knowledgeToolDefinitions, memoryToolDefinitions, crmMergeToolDefinitions, type ToolDefinition, type ToolGateway
 } from "@jarvis/tool-gateway";
 import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../../src/chat-jobs.ts";
 import { RunRateTransport, runRateToolDefinitions } from "../../src/run-rate.ts";
@@ -33,6 +33,8 @@ export const COVERED_FACTORIES: Readonly<Record<string, () => ToolDefinition[]>>
   governanceToolDefinitions: () => governanceToolDefinitions(new GovernanceTransport({} as never)),
   memoryToolDefinitions: () => memoryToolDefinitions(new MemorySearchTransport({} as never, {} as never)),
   knowledgeToolDefinitions: () => knowledgeToolDefinitions(new KnowledgeSearchTransport({} as never), { claimWrites: true }),
+  // WP-EX1: ekspertoppslaget (fabrikken i main.ts er av uten JARVIS_EXPERT_LOOKUP og vakten); her bygges definisjonene direkte.
+  expertLookupTools: () => expertToolDefinitions(new ExpertPackTransport({} as never)),
   tasksDelegateToolDefinitions: () => tasksDelegateToolDefinitions(new TasksDelegateTransport({} as never, {} as never)),
   runRateToolDefinitions: () => runRateToolDefinitions(new RunRateTransport({} as never)),
   cloudControlToolDefinitions: () => cloudControlToolDefinitions({ cloudflare: {} as never, langfuse: {} as never, infisical: {} as never, postgres_ops: {} as never }, {}),
