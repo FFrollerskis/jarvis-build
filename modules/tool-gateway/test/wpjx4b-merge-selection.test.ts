@@ -39,7 +39,14 @@ describe("WP-JX4b: utvalg av sammenslåingsverktøyene", () => {
     "Slå de to kontaktene av samme person sammen",
     "Kan du rydde opp i duplikatene?",
     "Har vi duplikater?",
-    "Du, finn duplikatene nå, takk"
+    "Du, finn duplikatene nå, takk",
+    "Finn duplikatene, takk",
+    "Finn duplikatene, er du snill",
+    "Finn duplikatene, og slå dem sammen",
+    // Ord som bare LIKNER et annet sted («driver», «kontoret», «møtes») teller ikke.
+    "Finn duplikatene, vi driver og rydder",
+    "Finn duplikatene, jeg sitter på kontoret",
+    "Finn duplikatene, så møtes vi etterpå"
   ])("«%s» tilbyr verktøyene", (text) => {
     expect(selected(text)).toEqual(ALL);
   });
@@ -79,6 +86,20 @@ describe("WP-JX4b: utvalg av sammenslåingsverktøyene", () => {
     "slå kontakten av, vi sitter sammen",
     "Det slår meg at kunden og vi hører sammen",
     "Notatet om å finne duplikater",
+    // Partikler foran «hos»/«i» er fortsatt uttrykk, ikke en sammenslåing.
+    "slå lyset på hos kunden så vi sitter sammen",
+    "Slå varmen opp hos kunden, vi sitter sammen i dag",
+    "slå alarmen av hos kunden, de kommer sammen",
+    "slå lyset på i stua hos kunden så vi sitter sammen",
+    // Et bart «duplikater» etterfulgt av et annet sted eller en annen slags ting gjelder ikke CRM.
+    "Finn duplikatene i koden",
+    "Vis duplikater av nøklene",
+    "Finn duplikatene, de ligger i Drive",
+    "Har vi duplikater, i bildemappen?",
+    "Rydd opp i duplikatene, e-postene altså",
+    "Vis duplikater.\nI regnearket mitt",
+    "Sjekk om det finnes duplikater, i Jira",
+    "Hent duplikatene, altså fakturaene",
     // Uten CRM-ord og uten en forrige sammenslåingsforespørsel.
     "Slå sammen Alfa og Beta",
     "Vi slår dem sammen"
@@ -122,6 +143,11 @@ describe("WP-JX4b: utvalg av sammenslåingsverktøyene", () => {
     expect(new Set(followup).size).toBe(followup.length);
   });
 
+  it("et annet sted nevnt i én tidligere melding gjelder ikke en duplikatforespørsel i en annen", () => {
+    const keys = keysOf("ja, gjør det", "web_chat", { recent_owner_messages: ["vis filene i Drive", "Finn duplikatene"] });
+    expect(keys).toContain("business.list_duplicate_candidates");
+  });
+
   it("en sammenslåingsforespørsel tilbyr også oppslagene (radene og id-ene modellen trenger), rett etter sammenslåingsverktøyene", () => {
     const keys = keysOf("slå sammen de to kontaktene");
     expect(keys).toEqual(expect.arrayContaining([...ALL, "business.find_contacts", "business.find_companies"]));
@@ -141,6 +167,9 @@ describe("WP-JX4b: utvalg av sammenslåingsverktøyene", () => {
     expect(offered("Ja, slå dem sammen", "Finn duplikatene")).toEqual(ALL);
     expect(offered("Har du slått dem sammen?", "Finn duplikatene")).toEqual(ALL);
     expect(offered("Slå dem sammen", "vis kontaktene mine")).toEqual(ALL);
+    // Oppfølging av en TYDELIG forespørsel uten eget CRM-ord: også skriveverktøyene (uten dette arver turen bare lesingen av listen).
+    expect(offered("Slå sammen Alfa og Beta", "finnes det duplikater blant kontaktene?")).toEqual(ALL);
+    expect(offered("Del opp igjen de to", "slå sammen de to kontaktene")).toEqual(ALL);
     expect(offered("hva står i kalenderen i dag?", "vis kontaktene mine")).not.toContain("business.merge_records");
     // Et svar uten sammenslåingsord etter «finn duplikatene» arver lesingen av listen (skriveverktøyene krever et handlingsord, D-382).
     expect(offered("ja, gjør det", "Finn duplikatene")).toEqual(["business.list_duplicate_candidates"]);
@@ -167,5 +196,54 @@ describe("WP-JX4b: utvalg av sammenslåingsverktøyene", () => {
   it("listen over duplikatforslag er ubetrodd tekst (navn og adresser kan komme fra importerte kilder)", () => {
     const list = crmMergeToolDefinitions({ invoke: async () => ({ data: null }) }).find((d) => d.action === "list_duplicate_candidates")!;
     expect(list.output_trust).toBe("untrusted");
+  });
+});
+
+describe("WP-JX4b: sammenslåingsverktøyene svekker aldri finanslåsen", () => {
+  const surfaceOf = (list: typeof definitions) => resolveModelToolSurface({ list: () => list } as unknown as ToolGateway, { onlyRegistered: true, includeChatReadTier: true, includeChatActTier: true });
+  const MERGE_ACTIONS = new Set(["list_duplicate_candidates", "merge_records", "split_merge"]);
+  const withFlag = surfaceOf(definitions);
+  const withoutFlag = surfaceOf(definitions.filter((d) => !(d.tool_id === "business" && MERGE_ACTIONS.has(d.action))));
+  const both = (text: string, recent: string[]) => ({
+    on: selectSurfaceTools("web_chat", text, withFlag, { recent_owner_messages: recent }),
+    off: selectSurfaceTools("web_chat", text, withoutFlag, { recent_owner_messages: recent })
+  });
+  const hasFinance = (keys: ReadonlyArray<{ tool_id: string }>) => keys.some((m) => m.tool_id.startsWith("finance"));
+
+  it("for enhver kombinasjon av samtale og forespørsel er turen låst når den ville vært låst uten flagget", () => {
+    const bank = ["vis bankbalansen", "vis Stripe-betalingene", "vis utgiftene"];
+    const other = ["", "vis e-posten", "vis filene i Drive", "vis jira-sakene", "vis hubspot-kontaktene"];
+    const later = ["Finn duplikatene", "vis kontaktene mine", "slå sammen de to kontaktene"];
+    const recents: string[][] = [];
+    for (const b of bank) {
+      for (const first of other) {
+        for (const second of other) {
+          const joined = [b, first, second].filter(Boolean).join(", ");
+          recents.push([joined], ...later.map((message) => [joined, message]));
+          if (first) recents.push([b, first], [b, first, "Finn duplikatene"]);
+        }
+      }
+    }
+    const texts = ["Finn duplikatene", "Slå dem sammen", "Slå fast at kunden og firmaet hører sammen", "slå sammen de to kontaktene", "ja, gjør det", "Vis mer"];
+    let displaced = 0;
+    const lost: Array<{ text: string; recent: string[] }> = [];
+    for (const text of texts) {
+      for (const recent of recents) {
+        const { on, off } = both(text, recent);
+        if (off.min_sensitivity === undefined) continue;
+        if (on.min_sensitivity === undefined) lost.push({ text, recent });
+        if (!hasFinance(on.selected)) displaced += 1;
+      }
+    }
+    expect(lost.slice(0, 3)).toEqual([]);
+    // Kombinasjonene dekker faktisk situasjonen der finansverktøyene ikke får plass eller ikke arves med flagget på.
+    expect(displaced).toBeGreaterThan(10);
+  }, 60_000);
+
+  it("en sammenslåingstur låses også når finansverktøyene den ønsker ikke får plass i budsjettet", () => {
+    const text = "slå sammen de to kontaktene, vis jira-sakene, vis github-issuene, vis e-posten og vis bankbalansen";
+    const { on } = both(text, []);
+    expect(hasFinance(on.selected)).toBe(false);
+    expect(on.min_sensitivity).toBe("SECRET_RESTRICTED");
   });
 });
