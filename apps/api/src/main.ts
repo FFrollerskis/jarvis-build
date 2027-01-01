@@ -458,10 +458,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...authorityV2.policy,
     ...(policyAuditSink ? { auditSink: policyAuditSink.write } : {})
   });
-  // WP-MCE1: sikkerhetsnivå per virksomhet - KUN med JARVIS_EMPIRE=on (krever medlemskap v2; ukjent verdi stopper oppstarten). AV: `undefined`, ingen rute, senterseksjon eller databasekall (identisk med main).
-  const empire = empireOrExit({ env: process.env, pool, policy, membershipEnabled: mcMembership.enabled });
   const queue = new PgTaskQueue(pool);
   const worker = new InProcessWorker(queue);
+  // WP-MCE1: sikkerhetsnivå per virksomhet - KUN med JARVIS_EMPIRE=on (krever medlemskap v2; ukjent verdi stopper oppstarten). AV: `undefined`, ingen rute, senterseksjon eller databasekall (identisk med main).
+  const empire = empireOrExit({ env: process.env, pool, policy, membershipEnabled: mcMembership.enabled });
   // WP-B4 (D-476): Claude-kreditten (100 USD/mnd, tempostyring og behovsprioritering). AV som standard (`JARVIS_CLAUDE_BUDGET_USD` tom/usatt = ingen enforcer, gatewayen er identisk med main). En ugyldig
   // JARVIS_CLAUDE_BUDGET_* KASTER her og stopper oppstarten (buildDeps().catch → exit 1) - aldri en stille standard. Samme parsing og samme enforcer-type i worker-main.ts.
   const claudeBudgetConfig = claudeBudgetConfigFromEnv(process.env);

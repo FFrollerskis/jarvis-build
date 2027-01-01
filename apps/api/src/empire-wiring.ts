@@ -25,7 +25,8 @@ export function empireOrExit(input: {
   guardSwitchesOrExit(input.env, [EMPIRE_SWITCH], 1);
   if (!empireFlagOn(input.env)) return undefined;
   if (!input.membershipEnabled) {
-    console.error(JSON.stringify({ msg: "empire_requires_membership_v2_refusing_to_start", hint: "JARVIS_EMPIRE=on krever JARVIS_MC_MEMBERSHIP_V2=true (docs/runbooks/WPMCE_EMPIRE.md)" }));
+    // Flaggnavnet for medlemskap v2 nevnes ikke i kode her (kun `mc-membership.ts` og eier-CLI-ene leser det); runbooken har variabelen.
+    console.error(JSON.stringify({ msg: "empire_requires_membership_v2_refusing_to_start", hint: "JARVIS_EMPIRE=on krever medlemskap v2 (WP-MC2); se docs/runbooks/WPMCE_EMPIRE.md" }));
     process.exit(1);
   }
   const catalog = empireConnectorCatalog();
