@@ -1,8 +1,14 @@
 import type pg from "pg";
 import { withTenantTransaction, writeAudit } from "@jarvis/core";
-import { evaluateTierChange, maxTier, tierPolicyDigest, tierRank, type EntityLifecycle, type Tier, type TierInputs } from "@jarvis/empire";
+import { TierSchema, evaluateTierChange, maxTier, tierPolicyDigest, tierRank, type EntityLifecycle, type Tier, type TierInputs } from "@jarvis/empire";
 import { deriveInventory, type ConnectorCapabilityCatalog, type DerivedInventory, type InventoryRejection } from "./inventory.ts";
 import { readInventoryFacts } from "./inventory-source.ts";
+
+/** Nivået i en forespørsel (T1-T4), ellers `null`. En funksjon her, ikke en re-eksport i barrelen: en re-eksportert verdi fra den beskyttede pakken kunne byttes ut uten å røre den. */
+export function parseTier(value: unknown): Tier | null {
+  const parsed = TierSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
 
 /**
  * WP-MCE1: registeret `entity_security_tiers` (migrasjon 191). ÉN skrivevei: `reconcileTier` (deterministisk tildeling og HEVING) og `applyOwnerTierChange` (eierens klasse D-endring; kalles KUN etter at PolicyGateway har

@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type { IncomingMessage } from "node:http";
 import type { IdentityContext } from "@jarvis/contracts";
-import { EMPIRE_GET_TIER_ACTION, EMPIRE_SET_TIER_ACTION, EMPIRE_TOOL_ID, TierSchema, type ReconcileResult } from "@jarvis/empire-runtime";
+import { EMPIRE_GET_TIER_ACTION, EMPIRE_SET_TIER_ACTION, EMPIRE_TOOL_ID, parseTier, type ReconcileResult } from "@jarvis/empire-runtime";
 import type { EmpireChangeResult, EmpireTierRequest } from "./empire-tier-service.ts";
 
 /**
@@ -63,10 +63,10 @@ export async function handleEmpireRoute(req: IncomingMessage, pathname: string, 
     h.json(403, { error: "step_up_required", reason: stepUp, request_id: requestId }, NO_STORE);
     return true;
   }
-  const fromTier = TierSchema.safeParse(body["from_tier"]);
-  if (!fromTier.success) return bad("from_tier");
-  const toTier = TierSchema.safeParse(body["to_tier"]);
-  if (!toTier.success) return bad("to_tier");
+  const fromTier = parseTier(body["from_tier"]);
+  if (fromTier === null) return bad("from_tier");
+  const toTier = parseTier(body["to_tier"]);
+  if (toTier === null) return bad("to_tier");
   const digest = body["inventory_digest"];
   if (typeof digest !== "string" || !DIGEST.test(digest)) return bad("inventory_digest");
   const epoch = body["tier_epoch"];
@@ -74,7 +74,7 @@ export async function handleEmpireRoute(req: IncomingMessage, pathname: string, 
   const approval = body["approval"];
   if (approval !== undefined && (typeof approval !== "object" || approval === null || Array.isArray(approval))) return bad("approval_malformed");
 
-  const result = await deps.change(identity, { from_tier: fromTier.data, to_tier: toTier.data, inventory_digest: digest, tier_epoch: epoch, ...(approval !== undefined ? { approval } : {}) });
+  const result = await deps.change(identity, { from_tier: fromTier, to_tier: toTier, inventory_digest: digest, tier_epoch: epoch, ...(approval !== undefined ? { approval } : {}) });
   if (!result.ok) {
     h.json(result.status, { error: result.error, reason: result.reason, request_id: requestId }, NO_STORE);
     return true;
