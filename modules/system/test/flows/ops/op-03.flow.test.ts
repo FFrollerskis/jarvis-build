@@ -163,6 +163,8 @@ describe(`${flow.id} vakthund, nødbrems, hendelser, Telegram og dead man's swit
   });
 
   flow.negative("databasen faller bort: begge hjerteslagene tier (aldri et «feiler»-ping) og kommer tilbake når databasen er tilbake", async () => {
+    // Fail-open-linjen for frys skal bare komme av utfallet under, aldri av de vanlige varslene over.
+    expect((await system.startupFailures()).join("\n")).not.toContain("watchdog_alert_freeze_check_failed");
     await system.db.adminPool.query(`ALTER ROLE ${system.db.runtimeUser} NOLOGIN`);
     let during: { uptime: number; watchdog: number };
     try {
