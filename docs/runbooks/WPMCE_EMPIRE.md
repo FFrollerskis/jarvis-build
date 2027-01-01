@@ -43,34 +43,47 @@ Gulvet er maks av gulvene til signalene (gulvtabellen i `modules/empire/src/tier
 | - `mode = delegated_user` | | `employee_data` |
 | - connectorkategori `finance` eller `mode = restricted_finance` | klasse C eller D hos connectoren gir i tillegg betaling | `financial_read`, `financial_reporting`, (`payment_write`) |
 | - høyeste capability-klasse blant produksjonsverktøyene connectoren eier | avledet av det eksisterende connector-registeret | autoritet `A`-`D` |
+| - connectorer et klasse D-verktøy kan nå via `connector_ids_for` (comms, telefoni, finans: `slack`, `discord`, `whatsapp`, `twilio`, `telnyx`, `microsoft_outlook`, `fiken`, `stripe`, `vipps`, `neonomics`) | også når verktøyene er avslått (samme svar i api og CLI) | autoritet `D` |
+| `secret_refs` med `risk_class = 'special'`, ikke `revoked`/`retired` | levende root-/recovery-hemmelighet | `recovery_root` (T4) |
+| `comms_authorized_accounts` (`active`) | eier-autorisert sendekonto (`comms.send` er klasse D) | `business_app`, autoritet `D` |
 | `bank_consents` (`created`, `authorization_required`, `active`; ikke tilbakekalt/utløpt) | `ais` = lesing; `pis`/`ais_pis` også betaling | `financial_read`, `financial_reporting`, (`payment_write`) |
 | `bank_accounts` (aktiv) | | `financial_read`, `financial_reporting` |
-| `provider_cards` (ikke `closed`), `payment_intents` | | `payment_write` |
-| `business_contacts`, `business_companies` | finnes | `customer_data` |
+| `provider_cards` (ikke `closed`), `payment_intents` (ikke `cancelled`/`failed`), `finance_vendor_provider_bindings` (`active`) | betalingsevne | `payment_write` |
+| `business_contacts`, `business_companies`, `support_tickets`, `product_usage_accounts` | finnes | `customer_data` |
 | `contracts` | finnes | `confidential_ip` |
-| `person_tenants` (aktiv, ikke eier, innenfor gyldighetsvinduet) | finnes | `employee_data` |
+| `person_tenants` (aktiv, innenfor gyldighetsvinduet, ikke eier etter EFFEKTIV rolle: typede roller vinner over den eldre `owner`-etiketten; virksomhetens registrerte eierperson telles aldri) | finnes | `employee_data` |
 
-Alle tabeller leses som runtime-rollen med virksomhetens tenant-kontekst og alle minnerom åpnet (ellers ville romregler skjult rader og gitt et for lavt gulv).
+Eksempel: én GitHub-kobling gir T3 (autoritet `D`); én Vercel-kobling med lite følsomme data gir T2 (produksjonssystem, ingen klasse D-verktøy).
 
-**Kjente hull (gulvet kan bli for LAVT, ikke for høyt):**
+api-en leser som runtime-rollen med virksomhetens tenant-kontekst og alle minnerom åpnet (ellers ville romregler skjult rader og gitt et for lavt gulv). CLI-en og kroken etter en tilkoblingsendring leser med admin-poolen, der RLS ikke gjelder: hver spørring filtrerer derfor eksplisitt på tenant (testet).
+
+**Kjente hull. Gulvet kan bli for LAVT:**
 - Kun **registrerte** koblinger telles. Eldre, miljøkonfigurerte connectorer uten rad i registeret vises ikke. Med `JARVIS_MC_CONNECTIONS=enforce` er registeret eneste vei; uten det bør virksomhetens koblinger registreres før nivået brukes til noe.
+- En delt leverandør-credential (Google, Microsoft) telles for connectoren som eier verktøyene: en Google Calendar- eller Sheets-kobling alene gir ikke klasse D, selv om tokenet også brukes av Gmail og Drive.
+- Kun hemmeligheter som er registrert i `secret_refs` teller.
 - Helsedata brukes bevisst IKKE: helsetabellen er lukket for alle moduler utenom helsemodulen og slettekjeden (utførelsesvern, vakten i `wpg2-health-intake`), så en virksomhet med helseobservasjoner får ikke høyere gulv av dem. Å endre det krever en navngitt beslutning (DEFERRED).
-- Det finnes ingen autoritativ kilde for regulatoriske flagg (`financial_regulated`, `health_regulated`, `special_category_personal_data`, `critical_infrastructure` osv. settes aldri i dag), og ikke for signalene `payroll_system`, `security_admin`, `recovery_root`, `ownership_control`, `root_cloud_ownership`, `authority_plane`, `security_constitution` eller dataklassene `payroll_data`, `legal_privileged`, `regulated_data`, `security_critical`. Ingen av T4-signalene kan derfor utledes i dag.
+- Det finnes ingen autoritativ kilde for regulatoriske flagg (`financial_regulated`, `health_regulated`, `special_category_personal_data`, `critical_infrastructure` osv. settes aldri i dag), og ikke for signalene `payroll_system`, `security_admin`, `ownership_control`, `root_cloud_ownership`, `authority_plane`, `security_constitution` eller dataklassene `payroll_data`, `legal_privileged`, `regulated_data`, `security_critical`. Av T4-signalene kan i dag bare `recovery_root` utledes.
+
+**Gulvet er bevisst strengt og kan bli HØYERE enn nødvendig:** enhver kunde-, sak- eller kontraktrad teller uansett status, enhver registrert kobling teller (også `pending`), connectorklassen avledes av verktøyene og ikke av hva akkurat dette tokenet kan, og comms-/finansconnectorene har klasse `D` også når verktøyene er avslått. Nivået senkes aldri automatisk; eieren kan senke det (aldri under gulvet).
 
 ## 4. Slik endres nivået (klasse D)
 
-1. Les: `POST /empire/tier` `{ "grant_token": ... }` -> `data.stored.tier`, `data.floor`, `data.inventory_digest`.
-2. Eierens enhet signerer et godkjenningsobjekt (`ApprovalObject`, samme kontrakt som alle klasse D-løp) med `tool_id="empire_tier"`, `action="set_tier"`, `parameters={tenant_id, from_tier, to_tier, inventory_digest}` og kort TTL.
-3. `POST /empire/tier/change` `{ grant_token, from_tier, to_tier, inventory_digest, approval }`.
+1. Les: `POST /empire/tier` `{ "grant_token": ... }` -> `data.stored.tier`, `data.stored.tier_epoch`, `data.floor`, `data.inventory_digest`.
+2. Eierens enhet signerer et godkjenningsobjekt (`ApprovalObject`, samme kontrakt som alle klasse D-løp) med `tool_id="empire_tier"`, `action="set_tier"`, `parameters={tenant_id, from_tier, to_tier, inventory_digest, tier_epoch}`, en engangs-ID på høyst 200 tegn og kort TTL.
+3. `POST /empire/tier/change` `{ grant_token, from_tier, to_tier, inventory_digest, tier_epoch, approval }`.
 
-Rekkefølge i koden: kropp/grant (identitetsfelt i kroppen avvises) -> kun suveren eier (`403 owner_required`) -> step-up (signert enhet og eier-kanal) -> felt -> **godkjenning kreves også av den suverene eieren** -> avstemming (tvungen heving skjer først) -> forhåndskontroll -> `PolicyGateway` (kill switch, enhet og eierrolle, signatur, parametre, utløp) -> engangs-ID forbrukes -> skriving under lås med ny kontroll av alt. Databasen krever i tillegg den forbrukte raden i `approvals` og en `owner_change`-hendelse med samme ID.
+Rekkefølge i koden: kropp/grant (identitetsfelt i kroppen avvises) -> kun suveren eier (`403 owner_required`) -> step-up (signert enhet og eier-kanal) -> felt -> **godkjenning kreves også av den suverene eieren** -> lengden på engangs-ID-en -> avstemming (tvungen heving skjer først) -> forhåndskontroll -> `PolicyGateway` (kill switch, enhet og eierrolle, signatur, parametre, utløp) -> engangs-ID forbrukes -> skriving under lås med ny kontroll av alt. Databasen krever i tillegg den forbrukte raden i `approvals` og en `owner_change`-hendelse med samme ID. Epoken i parametrene gjør at en gammel, ubrukt godkjenning ikke kan tas i bruk igjen når samme nivå og inventar senere gjenoppstår.
 
 | Svar | Betyr |
 |---|---|
 | `403 owner_required` / `step_up_required` | ikke suveren eier / kanal eller enhet holder ikke |
-| `403 policy_denied` (`class_d_*`) | godkjenningen mangler, er feil, utløpt, allerede brukt eller signert av feil enhet/tenant; kill switch |
-| `403 change_rejected` `below_floor` | målet er under gulvet; godkjenningen er IKKE forbrukt |
-| `409 change_rejected` `stale_tier`/`stale_inventory`/`no_change`/`not_active`/`not_assigned`/`unresolved` | tilstanden har endret seg siden eieren så den; les på nytt og signer på nytt; godkjenningen er IKKE forbrukt |
+| `403 policy_denied` (`class_d_*`) | godkjenningen mangler, er feil, utløpt, allerede brukt, signert av feil enhet/tenant eller for andre parametre (også en annen epoke) |
+| `403 policy_denied` `approval_nonce_too_long` | engangs-ID-en er over 200 tegn; ingenting er forbrukt |
+| `403 policy_denied` `kill_switch_active` | bremsen er på; godkjenningen er ikke forbrukt |
+| `403 change_rejected` `below_floor` | målet er under gulvet |
+| `409 change_rejected` `stale_tier` (annet nivå ELLER annen epoke)/`stale_inventory`/`no_change`/`not_active`/`not_assigned`/`unresolved` | tilstanden har endret seg siden eieren så den |
+
+Forhåndskontrollen avviser (`change_rejected`) uten å forbruke godkjenningen. Alt kontrolleres likevel en gang til under lås ETTER at engangs-ID-en er forbrukt: endres tilstanden i det vinduet, kommer `409 change_rejected` med godkjenningen brukt opp. Les derfor på nytt og signer alltid en NY godkjenning etter et avslag.
 
 **Ærlig avgrensning:** repoet har ingen klient (web/CLI) som lager klasse D-signaturen. Det gjelder alle klasse D-løp i dag, ikke bare dette. Endringen er verifisert med testenhetens nøkkel mot ekte prosesser, IKKE fra eierens faktiske enhet.
 
@@ -87,15 +100,27 @@ Flaggene leses av `api` og `migrate` (compose: `infra/local/docker-compose.yml`)
 
 ## 6. Aktivering (eierens beslutning, klasse D)
 
+**Forutsetning (eierhandling):** eieren godkjenner nivåvokabularet (ressurstyper, dataklasser, regulatoriske flagg og autoritetsavbildningen i `modules/empire/src/tiers.ts`) som del av sikkerhetskonstitusjonen (D-491, D-536(b)). Til det er gjort, er vokabularet en foreslått standard og flagget skal ikke slås på.
+
 1. Deploy koden (migrasjon 191 kjøres av `migrate` som vanlig). Ingenting endrer oppførsel.
 2. `ops/nas/empire-tier.sh` krever `JARVIS_EMPIRE=on` i `.env`. Sett den og `JARVIS_MC_MEMBERSHIP_V2=true` (se `WPMC2_ORG_SCHEMA.md`), og start api på nytt. Oppstartsloggen skal si `empire_tier_enabled`.
 3. `ops/nas/empire-tier.sh status` (skriver ingenting). Les årsakene; en virksomhet som er `UAVKLART` har enten ingen organisasjonsprofil, en ukjent connector eller en kilde som ikke kan leses.
 4. `ops/nas/empire-tier.sh reconcile --all` (dry-run), deretter `--confirm all`.
 5. Kontroller seksjonen i Sikkerhet-senteret for hver virksomhet.
 
+**Ugyldig flaggverdi** (alt annet enn `on`, `off` eller tomt) stopper også `connections-main.ts`, inkludert tilbakekalling av koblinger. Rett verdien før du bruker den, også i en nødsituasjon.
+
 **Rollback:** sett `JARVIS_EMPIRE` av og start på nytt. Ingen data slettes (forward-only), og ingen annen funksjon avhenger av tabellene. Registerradene beholdes ved sletting (identitets-/strukturrader); hendelsene er append-only bevis og omfattes ikke av noen slettingsplan (kjent gjeld).
 
-## 7. NOT VERIFIED
+## 7. Kjente grenser og NOT VERIFIED
+
+Kjente grenser:
+- Inventaret låses ikke under en endring: en kilde som committes samtidig, kan gi lagret nivå under gulvet til neste avstemming (effektivt nivå er alltid maks av lagret nivå og levende gulv).
+- `reconcile --all` tildeler også nivå til virksomheter med `ownership_relation = 'external'` (kun nivået, ingen tilgang).
+- Databasevaktene stopper ikke en kompromittert runtime med fri SQL fra å sette inn en egen `approvals`-rad og dermed endre nivået, eller fra å skrive om lagret gulv og avtrykk uten hendelse. Et nivå eieren har hevet over gulvet kan da gå tapt; effektivt nivå går aldri under det levende gulvet.
+- Den logiske (Tier-1) sikkerhetskopien bevarer nivå og historikk, men ikke alle inventarkilder (bank, kort, betalingsutkast, kunder, kontrakter, saker, sendekontoer og leverandørbindinger): etter en slik restore kan det levende gulvet bli lavere enn før, mens lagret nivå holder. Databasedumpen på NAS-en (`ops/backup`) tar alle tabeller.
+
+NOT VERIFIED:
 
 - Ingenting er kjørt på NAS-en: `ops/nas/empire-tier.sh` (via docker compose) er kun syntakssjekket; CLI-en er kjørt direkte med Node.
 - Klasse D-signering fra eierens faktiske enhet (se §4).
@@ -104,7 +129,7 @@ Flaggene leses av `api` og `migrate` (compose: `infra/local/docker-compose.yml`)
 
 ## 8. Tester
 
-`pnpm exec vitest run --maxWorkers=2 modules/empire-runtime/test apps/api/test/wpmce1-flow.test.ts apps/api/test/wpmce1-center.test.ts modules/empire/test`
+`pnpm exec vitest run --maxWorkers=2 modules/empire-runtime/test apps/api/test/wpmce1-flow.test.ts apps/api/test/wpmce1-center.test.ts apps/api/test/wpmce1-catalog.test.ts modules/empire/test`
 
 `wpmce1-flow.test.ts` starter `main.ts` og CLI-ene som egne prosesser mot ekte Postgres (flagg PÅ og AV).
 

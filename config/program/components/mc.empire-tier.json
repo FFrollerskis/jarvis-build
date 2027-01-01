@@ -94,7 +94,17 @@
       "max": "0.x"
     },
     {
+      "component_id": "ua.comms",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "ua.finance",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ua.support",
       "min": "0.1.0",
       "max": "0.x"
     }
