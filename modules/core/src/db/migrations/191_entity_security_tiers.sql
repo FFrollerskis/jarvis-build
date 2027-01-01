@@ -134,7 +134,8 @@ CREATE TRIGGER entity_security_tiers_no_truncate
 ALTER TABLE entity_security_tiers ENABLE ALWAYS TRIGGER entity_security_tiers_no_delete;
 ALTER TABLE entity_security_tiers ENABLE ALWAYS TRIGGER entity_security_tiers_no_truncate;
 
--- Enhver ny rad og enhver endring av nivå/epoke MÅ ha en hendelsesrad skrevet i SAMME transaksjon (utsatt til commit). Innsetting av admin (gjenoppretting) unntas.
+-- Enhver ny rad og enhver endring av nivå/epoke MÅ ha en hendelsesrad skrevet i SAMME transaksjon (utsatt til commit). Innsetting av admin (gjenoppretting) unntas. En endring tilskrevet en PERSON krever en `owner_change`-hendelse med SAMME
+-- godkjennings-ID som raden (og en systemendring kan ikke bæres av en eierhendelse): siden hver godkjennings-ID kan stå i høyst én hendelse, kan en brukt godkjenning ikke legitimere en ny endring.
 CREATE FUNCTION jarvis_empire_tier_requires_event() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF TG_OP = 'INSERT' AND COALESCE((SELECT r.rolsuper OR r.rolbypassrls FROM pg_roles r WHERE r.rolname = current_user), false) THEN
@@ -144,7 +145,9 @@ BEGIN
     RETURN NULL;
   END IF;
   IF NOT EXISTS (
-    SELECT 1 FROM entity_security_tier_events e WHERE e.tenant_id = NEW.tenant_id AND e.to_tier = NEW.tier AND e.tier_epoch = NEW.tier_epoch AND e.txid = txid_current()
+    SELECT 1 FROM entity_security_tier_events e
+     WHERE e.tenant_id = NEW.tenant_id AND e.to_tier = NEW.tier AND e.tier_epoch = NEW.tier_epoch AND e.txid = txid_current()
+       AND (e.kind = 'owner_change') = (NEW.assigned_by_kind = 'person') AND e.approval_ref IS NOT DISTINCT FROM NEW.approval_ref
   ) THEN
     RAISE EXCEPTION 'empire_tier_change_without_event: %', NEW.tenant_id USING ERRCODE = '23514';
   END IF;

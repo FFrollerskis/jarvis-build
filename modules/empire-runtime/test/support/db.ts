@@ -51,6 +51,22 @@ export async function seedBusiness(admin: pg.Pool, tenant: string, owner: string
   }
 }
 
+/** En lovlig livssyklusendring slik tjenesten gjør den: endringen OG historikkraden i SAMME transaksjon (databasen krever begge). */
+export async function setLifecycle(admin: pg.Pool, tenant: string, from: string, to: string): Promise<void> {
+  const client = await admin.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("UPDATE organizations SET lifecycle_state = $2 WHERE tenant_id = $1", [tenant, to]);
+    await client.query("INSERT INTO org_lifecycle_events (event_id, tenant_id, from_state, to_state, actor_kind, reason) VALUES ($1, $2, $3, $4, 'system', 'test')", [`ev-${tenant}-${to}-${Date.now()}`, tenant, from, to]);
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 export async function addMember(admin: pg.Pool, tenant: string, person: string, options: { status?: string; role?: string; validTo?: Date } = {}): Promise<void> {
   await admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1) ON CONFLICT DO NOTHING", [person]);
   await admin.query("INSERT INTO person_tenants (person_id, tenant_id, role, status, status_reason, valid_to) VALUES ($1, $2, $3, $4, $5, $6)", [

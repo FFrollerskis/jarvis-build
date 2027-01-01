@@ -6,7 +6,7 @@ import {
   FLOOR_REASON_CODES, applyOwnerTierChange, createEntityStateSource, listOrganizationTenants, readBusinessTierView, readTierView, reconcileTier,
   type TierActor
 } from "../src/index.ts";
-import { TEST_CATALOG, addMember, registerConnection, seedBusiness, startTierDb, type TierDb } from "./support/db.ts";
+import { TEST_CATALOG, addMember, registerConnection, seedBusiness, setLifecycle, startTierDb, type TierDb } from "./support/db.ts";
 
 /**
  * WP-MCE1: registeret, migrasjon 191 og avstemmingen mot ekte Postgres. Alt av tjenestekode kjører på `appPool` (runtime-rollen), så RLS, GRANT og triggerne gjelder; `adminPool` brukes kun til å så og til å observere.
@@ -261,6 +261,32 @@ describe("MCE1 migrasjon 191: databasen håndhever reglene uansett hva tjenesten
     expect((await row(T)).tier).toBe("T2");
   });
 
+  it("en personendring må bæres av en owner_change-hendelse med SAMME godkjenning; en brukt godkjenning kan ikke brukes igjen", async () => {
+    const R = "t-guard-replay";
+    await seedBusiness(db.adminPool, R, "owner-a");
+    await reconcile(R);
+    const update = (tier: string, ref: string) => ({
+      sql: "UPDATE entity_security_tiers SET tier = $2, tier_epoch = tier_epoch + 1, assigned_by_kind = 'person', assigned_by = 'owner-a', approval_ref = $3 WHERE tenant_id = $1", params: [R, tier, ref]
+    });
+    const event = (kind: string, fromTier: string, actorKind: string, approval: string | null) => ({
+      sql: `INSERT INTO entity_security_tier_events (tenant_id, kind, from_tier, to_tier, floor, floor_reasons, inventory_digest, tier_policy_digest, tier_epoch, actor_kind, actor, approval_ref, source)
+            SELECT tenant_id, $2, $3, tier, floor, floor_reasons, inventory_digest, tier_policy_digest, tier_epoch, $4, 'x', $5, 'api' FROM entity_security_tiers WHERE tenant_id = $1`,
+      params: [R, kind, fromTier, actorKind, approval]
+    });
+    const ref = await consumedApproval(R);
+    const other = await consumedApproval(R);
+    // Riktig godkjenning i raden, men hendelsen beskriver en systemheving (uten godkjenning), eller bærer en annen godkjenning: nektet.
+    expect(await appAttempt(R, [update("T2", ref), event("forced_raise", "T1", "system", null)], { commit: true })).toMatch(/empire_tier_change_without_event/);
+    expect(await appAttempt(R, [update("T2", ref), event("owner_change", "T1", "person", other)], { commit: true })).toMatch(/empire_tier_change_without_event/);
+    expect((await row(R)).tier).toBe("T1");
+    // Den lovlige veien committer; den samme godkjenningen kan aldri bære en endring til.
+    expect(await appAttempt(R, [update("T2", ref), event("owner_change", "T1", "person", ref)], { commit: true })).toBeNull();
+    expect((await row(R)).tier).toBe("T2");
+    expect(await appAttempt(R, [update("T3", ref), event("owner_change", "T2", "person", ref)], { commit: true })).toMatch(/entity_security_tier_events_approval_once/);
+    expect((await row(R)).tier).toBe("T2");
+    expect((await events(R)).map((e) => e.kind)).toEqual(["assigned", "owner_change"]);
+  });
+
   it("første tildeling av runtime-rollen må være epoke 1, reglene og nivå = gulv, og må ha en hendelse", async () => {
     expect(await appAttempt("t-guard-new", [seeded({ epoch: 2 })])).toMatch(/empire_tier_first_assignment_invalid/);
     expect(await appAttempt("t-guard-new", [seeded({ kind: "person", ref: "nonce-abcdefghijklmnop" })])).toMatch(/empire_tier_first_assignment_invalid/);
@@ -360,9 +386,9 @@ describe("MCE1 eierendringen (applyOwnerTierChange): godkjenning, tilstand og gu
     const seen = await change({ to_tier: "T4" });
     await registerConnection(db.adminPool, T, "openai", { mode: "ai_provider" });
     expect(await applyOwnerTierChange(db.appPool, TEST_CATALOG, seen, ACTOR, ref)).toEqual({ ok: false, rejection: "stale_inventory" });
-    await db.adminPool.query("UPDATE organizations SET lifecycle_state = 'suspended' WHERE tenant_id = $1", [T]).catch(() => undefined);
-    const current = await view(T);
-    if (current.lifecycle === "suspended") expect(await apply({ to_tier: "T4" })).toEqual({ ok: false, rejection: "not_active" });
+    await setLifecycle(db.adminPool, T, "active", "suspended");
+    expect((await view(T)).lifecycle).toBe("suspended");
+    expect(await apply({ to_tier: "T4" })).toEqual({ ok: false, rejection: "not_active" });
     expect(await count("entity_security_tier_events", T)).toBe(3);
   });
 
