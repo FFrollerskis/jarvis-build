@@ -8,6 +8,7 @@ import type { ErasureScope } from "../src/scope.ts";
 // Relative imports of neighbour sources (same precedent as the other erasure tests): no new package dependency only for a test.
 import { BusinessMergeService } from "../../business/src/merge.ts";
 import { OWNER, seedCompany, seedContact, seedTenant, startMergeDb, type MergeDb } from "../../business/test/support/merge-db.ts";
+import { recordSplitRestrictions } from "../../consent/src/merge-group.ts";
 import { ConsentService } from "../../consent/src/service.ts";
 
 /**
@@ -22,7 +23,7 @@ const policy = new PolicyGateway({ devices: new InMemoryDeviceRegistry(), nonces
 const identity = (tenant: string): IdentityContext => ({ person_id: OWNER, tenant_id: tenant, memory_space_id: "business", session_id: `ses-${tenant}`, device_id: `dev-${tenant}`, channel: "api", auth_strength: "active" });
 
 async function merged(tenant: string): Promise<void> {
-  const merge = new BusinessMergeService(db.app);
+  const merge = new BusinessMergeService(db.app, { recordSplitRestrictions });
   const consent = new ConsentService(db.app);
   const ctx = { actor_person_id: OWNER };
   await seedCompany(db.admin, tenant, `${tenant}-co-1`, { name: "Selskap En", createdAt: "2026-01-01T00:00:00Z" });

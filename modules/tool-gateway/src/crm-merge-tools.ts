@@ -12,7 +12,6 @@ const record = (shape: z.ZodRawShape) => z.object(shape).strict() as unknown as 
 const ID = z.string().min(1).max(128);
 const NAME = z.string().min(1).max(500);
 const BASE = { tenant_id: z.string(), memory_space: z.string().optional() } as const;
-const KEY = z.string().min(8).max(128).optional();
 
 export function crmMergeToolDefinitions(transport: ToolTransport): ToolDefinition[] {
   const common = { timeout_ms: 10_000, credential_ref: "JARVIS_BUSINESS_INTERNAL_TOKEN", transport, owner_only: true } as const;
@@ -30,7 +29,8 @@ export function crmMergeToolDefinitions(transport: ToolTransport): ToolDefinitio
       ...common, scopes: ["business.write"],
       tool_id: "business", action: "merge_records",
       description: "Slå sammen to selskaper eller to kontakter (source går inn i target). Alle koblinger flyttes, ingen felter slås sammen, og det kan deles opp igjen med split_merge. Oppgi navnene slik de står i listen. Krever eierens bekreftelse.",
-      input_schema: record({ ...BASE, entity_type: z.enum(["company", "contact"]), source_id: ID, target_id: ID, source_name: NAME, target_name: NAME, idempotency_key: KEY }),
+      // Ingen idempotensnøkkel fra modellen: en gjentakelse kan aldri gi en ny effekt (tilstandskontrollen i tjenesten, og gatewayens egen nøkkel på den godkjente bekreftelsen), og en gjenbrukt nøkkel ga falske kvitteringer etter en oppdeling.
+      input_schema: record({ ...BASE, entity_type: z.enum(["company", "contact"]), source_id: ID, target_id: ID, source_name: NAME, target_name: NAME }),
       capability_class: "C", reversible: true, preflight_action: "inspect_merge", idempotent_external: true, rate_limit_per_minute: 10,
       rollback_procedure: "business.split_merge med merge_id fra resultatet (flytter tilbake nøyaktig radene som ble flyttet)",
       output_trust: "internal"
@@ -39,7 +39,7 @@ export function crmMergeToolDefinitions(transport: ToolTransport): ToolDefinitio
       ...common, scopes: ["business.write"],
       tool_id: "business", action: "split_merge",
       description: "Del opp en tidligere sammenslåing (merge_id): radene som ble flyttet og fortsatt peker på målet flyttes tilbake; endrede rader rapporteres og røres ikke. Krever eierens bekreftelse.",
-      input_schema: record({ ...BASE, merge_id: ID, source_name: NAME, target_name: NAME, idempotency_key: KEY }),
+      input_schema: record({ ...BASE, merge_id: ID, source_name: NAME, target_name: NAME }),
       capability_class: "C", reversible: true, preflight_action: "inspect_split", idempotent_external: true, rate_limit_per_minute: 10,
       rollback_procedure: "business.merge_records på nytt med de samme to radene",
       output_trust: "internal"

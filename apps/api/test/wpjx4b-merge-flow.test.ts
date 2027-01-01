@@ -170,7 +170,7 @@ async function post(proc: Proc, path: string, body: Record<string, unknown>, who
 }
 
 /** Sender en chatmelding og gir tilbake hva modellen ble tilbudt og hva den fikk tilbake i samme tur. */
-async function chat(proc: Proc, message: string, who: Subject = WEB, channel = "web"): Promise<{ offered: string[]; toolResults: string[] }> {
+async function chat(proc: Proc, message: string, who: Subject = WEB, channel = "web"): Promise<{ offered: string[]; toolResults: string[]; cardDetails: string[] }> {
   const from = captured.length;
   const res = await post(proc, "/chat", { message }, who, channel);
   expect(res.status, `${message}: ${JSON.stringify(res.body)}`).toBe(200);
@@ -178,7 +178,11 @@ async function chat(proc: Proc, message: string, who: Subject = WEB, channel = "
   expect(turn.length, `ingen modellforespørsel for «${message}»`).toBeGreaterThan(0);
   const last = turn.at(-1) as Captured;
   const lastUser = last.messages.map((m) => m.role).lastIndexOf("user");
-  return { offered: (turn[0] as Captured).tools, toolResults: last.messages.slice(lastUser + 1).filter((m) => m.role === "tool").map((m) => String(m.content)) };
+  return {
+    offered: (turn[0] as Captured).tools,
+    toolResults: last.messages.slice(lastUser + 1).filter((m) => m.role === "tool").map((m) => String(m.content)),
+    cardDetails: ((res.body["confirmations"] ?? []) as Array<{ detail?: string }>).map((c) => c.detail ?? "")
+  };
 }
 
 /** Kortet eieren ser: `summary` er det bundne kallet, fremstilt for mennesker. */
@@ -256,6 +260,15 @@ describe("JARVIS_CRM_IMPORT=on i den ekte sammensetningen", () => {
 
     const asked = await chat(on, ASK_MERGE);
     expect(asked.offered).toContain("business__merge_records");
+    // En sammenslåingsforespørsel tilbyr også oppslagene.
+    expect(asked.offered).toContain("business__find_companies");
+    // Kortet (chat og lagret) viser begge sider med opprettet-dato og antall koblede rader; modellen får ikke se det.
+    const side = (label: string, linked: number) => new RegExp(`⟦${label}: opprettet \\d{4}-\\d{2}-\\d{2} · ${linked} koblede rader⟧`);
+    for (const text of [asked.cardDetails.join("\n")]) {
+      expect(text).toMatch(side("Kilde", 2));
+      expect(text).toMatch(side("Mål", 0));
+    }
+    expect(asked.toolResults.join(" ")).not.toContain("koblede rader");
     // Ingenting er utført: kallet ble et bekreftelseskort bundet til eieren, id-ene og navnene.
     expect(await state()).toEqual(BEFORE);
     const [card, ...more] = await cards(on);
@@ -263,6 +276,9 @@ describe("JARVIS_CRM_IMPORT=on i den ekte sammensetningen", () => {
     expect(card).toMatchObject({ tool_id: "business", action: "merge_records" });
     // Kortet viser begge id-ene og begge navnene eieren godkjenner; det lagrede kallet er bundet til eierens tenant og minnerom.
     for (const shown of [SOURCE.id, TARGET.id, SOURCE.name, TARGET.name, "company"]) expect(JSON.stringify(card?.summary), shown).toContain(shown);
+    const display = (card?.summary as { display?: string }).display ?? "";
+    expect(display).toMatch(side("Kilde", 2));
+    expect(display).toMatch(side("Mål", 0));
     expect((await one("SELECT parameters FROM action_confirmations WHERE confirmation_id = $1", [card?.confirmation_id]))["parameters"]).toEqual(
       { tenant_id: TENANT, memory_space: "business", entity_type: "company", source_id: SOURCE.id, target_id: TARGET.id, source_name: SOURCE.name, target_name: TARGET.name }
     );

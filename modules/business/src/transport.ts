@@ -82,8 +82,7 @@ export class BusinessTransport implements ToolTransport {
       return {
         actor_person_id: context.identity.person_id,
         ...(context.identity.session_id !== undefined ? { session_id: context.identity.session_id } : {}),
-        ...(context.task_id !== undefined ? { task_id: context.task_id } : {}),
-        ...(typeof parameters["idempotency_key"] === "string" ? { idempotency_key: parameters["idempotency_key"] } : {})
+        ...(context.task_id !== undefined ? { task_id: context.task_id } : {})
       };
     };
 

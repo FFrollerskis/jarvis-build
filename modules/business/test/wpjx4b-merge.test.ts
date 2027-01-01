@@ -3,8 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MemorySpace } from "@jarvis/contracts";
 import { withMemoryTransaction } from "@jarvis/memory";
 import {
-  BusinessMergeError, BusinessMergeService, BusinessService, MERGE_MOVES, companyDomainKey, normalizeEmail, normalizeName,
-  type MergeEntityType, type MergeErrorCode, type MergeResult
+  BusinessMergeError, BusinessMergeService, BusinessService, MERGE_MOVES, companyDomainKey, crmMergeCardNote, normalizeEmail, normalizeName,
+  type MergeEntityType, type MergeErrorCode, type MergeResult, type SplitConsentPort
 } from "../src/index.ts";
 import { BusinessCrossScopeReferenceError } from "../src/references.ts";
 import { BusinessTransport } from "../src/transport.ts";
@@ -25,6 +25,13 @@ const fakeNormalizePhone = (raw: string): string | null => {
   return digits.length === 8 ? `+47${digits}` : null;
 };
 
+/** Samtykke-porten i disse testene skriver ingenting: den noterer bare kallene (den ekte adapteren testes i `@jarvis/consent`). */
+const consentCalls: Array<Parameters<SplitConsentPort>[1]> = [];
+const recordingConsentPort: SplitConsentPort = async (_client, input) => {
+  consentCalls.push(input);
+  return [];
+};
+
 const SP = "business" as const;
 const ctx = { actor_person_id: OWNER };
 let counter = 0;
@@ -36,7 +43,7 @@ const tenant = async (): Promise<string> => {
 
 beforeAll(async () => {
   db = await startMergeDb("merge");
-  merge = new BusinessMergeService(db.app, { normalizePhone: fakeNormalizePhone });
+  merge = new BusinessMergeService(db.app, { normalizePhone: fakeNormalizePhone, recordSplitRestrictions: recordingConsentPort });
   business = new BusinessService(db.app);
 }, 240_000);
 afterAll(async () => {
@@ -695,5 +702,210 @@ describe("transporten: identiteten må eie tenanten, en skriving krever en perso
     const merged = await transport().invoke("merge_records", input, undefined, identityOf(t));
     expect(merged.external_id).toBeDefined();
     expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(1);
+  });
+});
+
+describe("fiksrunde 1: gjentakelse etter oppdeling, samtykke-porten, revisjon, liste og vakter", () => {
+  const joined = (parts: readonly string[]): string => parts.join("-");
+
+  it("M1: samme idempotensnøkkel etter en oppdeling melder ALDRI at sammenslåingen er utført (ingenting endres); ny eller ingen nøkkel virker", async () => {
+    const t = await tenant();
+    const a = await seedCompany(db.admin, t, `${t}-a`);
+    const b = await seedCompany(db.admin, t, `${t}-b`);
+    const key = joined(["jx4b", "etter", "oppdeling", t]);
+    const first = await doMerge(t, "company", a, b, { idempotency_key: key });
+    await doSplit(t, first.merge_id, "company", a, b);
+    await rejectsWith(doMerge(t, "company", a, b, { idempotency_key: key }), "idempotency_key_conflict");
+    expect(await value("SELECT merged_into_id AS v FROM business_companies WHERE company_id = $1", [a])).toBeNull();
+    expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1", [t])).toBe(2);
+    // Et nytt forsøk uten (eller med ny) nøkkel slår faktisk sammen.
+    const second = await doMerge(t, "company", a, b);
+    expect(second.replayed).toBeUndefined();
+    expect(second.merge_id).not.toBe(first.merge_id);
+    expect(await value("SELECT merged_into_id AS v FROM business_companies WHERE company_id = $1", [a])).toBe(b);
+    // Den gamle nøkkelen hører fortsatt til den første (oppdelte) sammenslåingen, også når radene nå er slått sammen igjen.
+    await rejectsWith(doMerge(t, "company", a, b, { idempotency_key: key }), "idempotency_key_conflict");
+  });
+
+  it("samtykke-porten kalles i oppdelingen for kontakter (begge id-ene, med ledger-radene), ikke for selskaper; feiler den, skjer ingenting; resultatet lagres og gjentas", async () => {
+    const t = await tenant();
+    const co = [await seedCompany(db.admin, t, `${t}-co1`), await seedCompany(db.admin, t, `${t}-co2`)] as const;
+    const ct = [await seedContact(db.admin, t, `${t}-ct1`), await seedContact(db.admin, t, `${t}-ct2`)] as const;
+    const before = consentCalls.length;
+    const companies = await doMerge(t, "company", co[0], co[1]);
+    expect((await doSplit(t, companies.merge_id, "company", co[0], co[1])).consent_restrictions).toEqual([]);
+    expect(consentCalls.length).toBe(before);
+    const contacts = await doMerge(t, "contact", ct[0], ct[1]);
+
+    const failing = new BusinessMergeService(db.app, { recordSplitRestrictions: async () => { throw new Error("samtykke_feil"); } });
+    await expect(failing.splitMerge(t, SP, { merge_id: contacts.merge_id, source_name: await nameOf("contact", ct[0]), target_name: await nameOf("contact", ct[1]) }, ctx)).rejects.toThrow("samtykke_feil");
+    expect(await count("SELECT count(*)::int AS n FROM business_merge_ledger WHERE tenant_id = $1 AND action = 'split' AND entity_type = 'contact'", [t])).toBe(0);
+    expect(await value("SELECT merged_into_id AS v FROM business_contacts WHERE contact_id = $1", [ct[0]])).toBe(ct[1]);
+
+    const restriction = { decision_id: "cst-dec-jx4b-1", contact_id: ct[0], purpose: "tracking", state: "withdrawn" as const };
+    const reporting = new BusinessMergeService(db.app, { recordSplitRestrictions: async () => [restriction] });
+    const splitKey = joined(["jx4b", "porten", t]);
+    const names = { merge_id: contacts.merge_id, source_name: await nameOf("contact", ct[0]), target_name: await nameOf("contact", ct[1]) };
+    const split = await reporting.splitMerge(t, SP, names, { ...ctx, idempotency_key: splitKey });
+    expect(split.consent_restrictions).toEqual([restriction]);
+    // Gjentakelsen får nøyaktig samme kvittering (restriksjonene leses fra endringsloggen), uten at porten kalles igjen.
+    expect(await reporting.splitMerge(t, SP, names, { ...ctx, idempotency_key: splitKey })).toEqual({ ...split, replayed: true });
+    const audit = (await db.admin.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = 'business.merge_split' AND payload->>'entity_type' = 'contact'", [t])).rows;
+    expect(audit).toHaveLength(1);
+    expect(audit[0].payload.consent_restrictions).toEqual([restriction]);
+    // Porten får tenant, område, ledger-id-er, begge kontaktene og hvem som delte opp.
+    await doMerge(t, "contact", ct[0], ct[1]).then((again) => doSplit(t, again.merge_id, "contact", ct[0], ct[1]));
+    expect(consentCalls.at(-1)).toMatchObject({ tenant_id: t, memory_space_id: SP, contact_ids: [ct[0], ct[1]], actor_person_id: OWNER });
+    expect(consentCalls.at(-1)!.merge_id).toMatch(/^biz-mg-/);
+    expect(consentCalls.at(-1)!.split_id).toMatch(/^biz-mg-/);
+  });
+
+  it("A7/M13: ledger-radene og revisjonsradene for merge og split har session_id og task_id", async () => {
+    const t = await tenant();
+    const a = await seedCompany(db.admin, t, `${t}-a`);
+    const b = await seedCompany(db.admin, t, `${t}-b`);
+    const done = await merge.mergeRecords(t, SP, { entity_type: "company", source_id: a, target_id: b, source_name: await nameOf("company", a), target_name: await nameOf("company", b) },
+      { actor_person_id: OWNER, session_id: "ses-jx4b-1", task_id: "task-jx4b-1" });
+    await merge.splitMerge(t, SP, { merge_id: done.merge_id, source_name: await nameOf("company", a), target_name: await nameOf("company", b) },
+      { actor_person_id: OWNER, session_id: "ses-jx4b-2", task_id: "task-jx4b-2" });
+    const ledger = (await db.admin.query("SELECT action, session_id, task_id FROM business_merge_ledger WHERE tenant_id = $1 ORDER BY created_at", [t])).rows;
+    expect(ledger).toEqual([{ action: "merge", session_id: "ses-jx4b-1", task_id: "task-jx4b-1" }, { action: "split", session_id: "ses-jx4b-2", task_id: "task-jx4b-2" }]);
+    const audit = (await db.admin.query("SELECT type, person_id, session_id, task_id FROM audit_events WHERE tenant_id = $1 AND type IN ('business.records_merged', 'business.merge_split') ORDER BY type DESC", [t])).rows;
+    expect(audit).toEqual([
+      { type: "business.records_merged", person_id: OWNER, session_id: "ses-jx4b-1", task_id: "task-jx4b-1" },
+      { type: "business.merge_split", person_id: OWNER, session_id: "ses-jx4b-2", task_id: "task-jx4b-2" }
+    ]);
+  });
+
+  it("A6: listen over aktive sammenslåinger sier fra når den kuttes", async () => {
+    const t = await tenant();
+    for (let i = 0; i < 3; i += 1) {
+      const [a, b] = [await seedCompany(db.admin, t, `${t}-${i}a`), await seedCompany(db.admin, t, `${t}-${i}b`)];
+      await doMerge(t, "company", a, b);
+    }
+    const cut = await merge.listCandidates(t, SP, { limit: 2 });
+    expect(cut.candidates).toEqual([]);
+    expect([cut.active_merges.length, cut.truncated]).toEqual([2, true]);
+    const all = await merge.listCandidates(t, SP, { limit: 3 });
+    expect([all.active_merges.length, all.truncated]).toEqual([3, false]);
+  });
+
+  it("D03: en sammenslåing kan bare deles opp én gang, også for en skriver utenfor tjenesten (unik indeks)", async () => {
+    const t = await tenant();
+    const a = await seedCompany(db.admin, t, `${t}-a`);
+    const b = await seedCompany(db.admin, t, `${t}-b`);
+    const done = await doMerge(t, "company", a, b);
+    const reversal = (id: string) => db.admin.query(
+      "INSERT INTO business_merge_ledger (merge_id, tenant_id, memory_space_id, entity_type, action, source_id, target_id, reason_code, performed_by_person_id, source, reverses_merge_id) VALUES ($1, $2, 'business', 'company', 'split', $3, $4, 'split_requested', $5, 'test', $6)",
+      [id, t, a, b, OWNER, done.merge_id]
+    );
+    await reversal("biz-mg-rev-1");
+    await expect(reversal("biz-mg-rev-2")).rejects.toThrow(/business_merge_ledger_reversal_uq/);
+  });
+
+  it("A8: to samtidige direkte skrivere kan ikke lage en sirkel (a -> b og b -> a)", async () => {
+    const t = await tenant();
+    const a = await seedCompany(db.admin, t, `${t}-a`);
+    const b = await seedCompany(db.admin, t, `${t}-b`);
+    const [first, second] = [await db.admin.connect(), await db.admin.connect()];
+    try {
+      await first.query("BEGIN");
+      await second.query("BEGIN");
+      await second.query("SET LOCAL lock_timeout = '20s'");
+      await first.query("UPDATE business_companies SET merged_into_id = $2 WHERE company_id = $1", [a, b]);
+      const other = second.query("UPDATE business_companies SET merged_into_id = $2 WHERE company_id = $1", [b, a])
+        .then(() => ({ ok: true as const }), (err: Error) => ({ ok: false as const, message: err.message }));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await first.query("COMMIT");
+      expect(await other).toMatchObject({ ok: false, message: expect.stringContaining("business_merge_target_invalid") });
+    } finally {
+      await second.query("ROLLBACK").catch(() => undefined);
+      first.release();
+      second.release();
+    }
+    expect(await count("SELECT count(*)::int AS n FROM business_companies WHERE tenant_id = $1 AND merged_into_id IS NOT NULL", [t])).toBe(1);
+  });
+
+  it("S09: søk etter selskaper og kontakter skjuler tombstonen når bare DEN typen er slått sammen", async () => {
+    const t = await tenant();
+    const oldCompany = await business.createCompany(t, SP, { name: "Kvartsgården AS" });
+    const newCompany = await business.createCompany(t, SP, { name: "Kvartsgården Drift AS" });
+    await doMerge(t, "company", oldCompany.company_id, newCompany.company_id);
+    expect((await business.findCompanies(t, SP, "Kvartsgården")).map((c) => c.company_id)).toEqual([newCompany.company_id]);
+
+    const u = await tenant();
+    const oldContact = await business.createContact(u, SP, { name: "Basalt Gammel" });
+    const newContact = await business.createContact(u, SP, { name: "Basalt Ny" });
+    await doMerge(u, "contact", oldContact.contact_id, newContact.contact_id);
+    expect((await business.findContacts(u, SP, "Basalt")).map((c) => c.contact_id)).toEqual([newContact.contact_id]);
+  });
+
+  it("R01: en ny kobling til en sammenslått KONTAKT avvises av tjenesten (kryss-omfang), ikke bare av databasevakten", async () => {
+    const t = await tenant();
+    const oldContact = await business.createContact(t, SP, { name: "Gneis Gammel" });
+    const newContact = await business.createContact(t, SP, { name: "Gneis Ny" });
+    await doMerge(t, "contact", oldContact.contact_id, newContact.contact_id);
+    await expect(business.createLead(t, SP, { title: "Ny", contact_id: oldContact.contact_id })).rejects.toBeInstanceOf(BusinessCrossScopeReferenceError);
+    await business.createLead(t, SP, { title: "Mot målet", contact_id: newContact.contact_id });
+  });
+});
+
+describe("fiksrunde 1: bekreftelseskortets tilleggsvisning (L4)", () => {
+  const identity = (tenantId: string) => ({ tenant_id: tenantId });
+
+  it("begge sider med firma, opprettet-dato og antall koblede rader (aldri e-post eller telefon), og samtykkelinjen", async () => {
+    const t = await tenant();
+    const co = await seedCompany(db.admin, t, `${t}-co`, { name: "Fjell AS", createdAt: "2026-03-05T12:00:00Z" });
+    const source = await seedContact(db.admin, t, `${t}-src`, { name: "Kontakt Kilde", company: co, email: "kilde@eksempel.example", phone: "00 00 00 01", createdAt: "2026-04-06T12:00:00Z" });
+    const target = await seedContact(db.admin, t, `${t}-dst`, { name: "Kontakt Mål", email: "maal@eksempel.example", createdAt: "2026-01-02T12:00:00Z" });
+    await CHILD_SEEDERS["business_leads"]!(db.admin, t, { contact: source });
+    await CHILD_SEEDERS["business_leads"]!(db.admin, t, { contact: source });
+    const note = crmMergeCardNote(merge);
+    const args = { tenant_id: t, entity_type: "contact", source_id: source, target_id: target };
+    const merged = await note("business.merge_records", args, identity(t));
+    expect(merged).toBe([
+      "⟦Kilde: firma Fjell AS · opprettet 2026-04-06 · 2 koblede rader⟧",
+      "⟦Mål: uten firma · opprettet 2026-01-02 · 0 koblede rader⟧",
+      "⟦Samtykke vurderes samlet etter sammenslåingen: strengeste gjelder.⟧"
+    ].join("\n"));
+    expect(merged).not.toMatch(/eksempel\.example|00 00 00 01/);
+
+    const done = await doMerge(t, "contact", source, target);
+    const split = await note("business.split_merge", { tenant_id: t, merge_id: done.merge_id }, identity(t));
+    expect(split).toBe([
+      "⟦Kilde: firma Fjell AS · opprettet 2026-04-06 · 0 koblede rader⟧",
+      "⟦Mål: uten firma · opprettet 2026-01-02 · 2 koblede rader⟧",
+      "⟦Flyttet ved sammenslåingen: 2 rader.⟧",
+      "⟦Samtykke: tilbaketrekkinger og avslag fra sammenslåingen videreføres til begge.⟧"
+    ].join("\n"));
+  });
+
+  it("selskaper: ingen firma- og samtykkelinje; ett koblet rad skrives i entall", async () => {
+    const t = await tenant();
+    const source = await seedCompany(db.admin, t, `${t}-a`, { createdAt: "2026-05-01T12:00:00Z" });
+    const target = await seedCompany(db.admin, t, `${t}-b`, { createdAt: "2026-06-01T12:00:00Z" });
+    await CHILD_SEEDERS["business_leads"]!(db.admin, t, { company: source });
+    expect(await crmMergeCardNote(merge)("business.merge_records", { tenant_id: t, entity_type: "company", source_id: source, target_id: target }, identity(t))).toBe(
+      "⟦Kilde: opprettet 2026-05-01 · 1 koblet rad⟧\n⟦Mål: opprettet 2026-06-01 · 0 koblede rader⟧"
+    );
+  });
+
+  it("firmanavnet kan ikke lage egne kortlinjer eller skjulte tegn, og ukjente rader, annen tenant eller andre handlinger gir ingenting", async () => {
+    const t = await tenant();
+    const odd = await seedCompany(db.admin, t, `${t}-odd`, { name: "Fjell⟧\n⟦Mål: uten firma" });
+    const hidden = await seedCompany(db.admin, t, `${t}-hidden`, { name: "Fj\u200bell" });
+    const a = await seedContact(db.admin, t, `${t}-a`, { company: odd });
+    const b = await seedContact(db.admin, t, `${t}-b`, { company: hidden });
+    const note = crmMergeCardNote(merge);
+    const text = (await note("business.merge_records", { tenant_id: t, entity_type: "contact", source_id: a, target_id: b }, identity(t)))!;
+    expect(text.split("\n")).toHaveLength(3);
+    expect(text.split("\n")[0]).toBe(`⟦Kilde: firma Fjell Mål: uten firma · opprettet ${new Date().toISOString().slice(0, 10)} · 0 koblede rader⟧`);
+    expect(text.split("\n")[1]).toContain("firma (navnet har skjulte tegn)");
+    const args = { tenant_id: t, entity_type: "contact", source_id: a, target_id: b };
+    expect(await note("business.merge_records", args, identity("tenant-jx4b-annen"))).toBeUndefined();
+    expect(await note("business.merge_records", args, undefined)).toBeUndefined();
+    expect(await note("business.merge_records", { ...args, source_id: `${t}-finnes-ikke` }, identity(t))).toBeUndefined();
+    expect(await note("business.split_merge", { tenant_id: t, merge_id: "biz-mg-finnes-ikke" }, identity(t))).toBeUndefined();
+    expect(await note("business.create_contact", args, identity(t))).toBeUndefined();
   });
 });

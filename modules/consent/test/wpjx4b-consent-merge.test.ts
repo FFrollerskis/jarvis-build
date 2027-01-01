@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { BusinessMergeService } from "@jarvis/business";
 import { withMemoryTransaction } from "@jarvis/memory";
-import { ConsentEnforcementService, ConsentService, type ConsentDecisionState, type ProcessingDecisionOutcome } from "../src/index.ts";
+import { ConsentEnforcementService, ConsentService, recordSplitRestrictions, type ConsentDecisionState, type ProcessingDecisionOutcome } from "../src/index.ts";
 import { OWNER, seedContact, seedTenant, startMergeDb, type MergeDb } from "../../business/test/support/merge-db.ts";
 
 /**
@@ -26,7 +26,7 @@ beforeAll(async () => {
   await seedTenant(db.admin, TENANT);
   consent = new ConsentService(db.app);
   enforcement = new ConsentEnforcementService(db.app, consent);
-  merge = new BusinessMergeService(db.app);
+  merge = new BusinessMergeService(db.app, { recordSplitRestrictions });
 }, 240_000);
 afterAll(async () => {
   await db?.stop();
@@ -60,6 +60,19 @@ const unjoin = async (mergeId: string, source: Member, target: Member): Promise<
 const outcome = async (contact: string): Promise<ProcessingDecisionOutcome> => (await consent.evaluateProcessingDecision(TENANT, SP, contact, PURPOSE)).outcome;
 const inTransaction = (contact: string): Promise<ProcessingDecisionOutcome> =>
   withMemoryTransaction(db.app, TENANT, [SP], async (client) => (await consent.evaluateProcessingDecisionInTransaction(client, TENANT, contact, PURPOSE)).outcome);
+
+/** Slik koden FØR sammenslåingen leser samtykke (tilbakerulling): kun kontaktens egne rader, nyeste først, uten ledgeren. */
+async function olderCodeOutcome(contact: string, tenant = TENANT): Promise<ProcessingDecisionOutcome> {
+  const { rows } = await db.admin.query(
+    "SELECT state, expires_at FROM consent_decisions WHERE tenant_id = $1 AND contact_id = $2 AND purpose = $3 ORDER BY recorded_at DESC, seq DESC LIMIT 1",
+    [tenant, contact, PURPOSE]
+  );
+  const row = rows[0] as { state: string; expires_at: Date | null } | undefined;
+  if (row === undefined) return "UNKNOWN_NOT_CONFIGURED";
+  return row.state === "granted" && (row.expires_at === null || row.expires_at.getTime() >= Date.now()) ? "ALLOWED" : "DENIED";
+}
+const splitCopies = async (contactIds: readonly string[]): Promise<Array<{ contact_id: string; state: string; evidence: Record<string, unknown>; actor_person_id: string | null }>> =>
+  (await db.admin.query("SELECT contact_id, state, evidence, actor_person_id FROM consent_decisions WHERE contact_id = ANY($1::text[]) AND evidence->>'origin' = 'crm_merge_split' ORDER BY seq", [contactIds])).rows;
 
 const single = (state: State): ProcessingDecisionOutcome => (state === "none" ? "UNKNOWN_NOT_CONFIGURED" : state === "granted" ? "ALLOWED" : "DENIED");
 /** Fasit for en gruppe der alle beslutningene ble registrert FØR sammenslåingen (skrevet uavhengig av implementasjonen). */
@@ -207,8 +220,12 @@ describe("etter split: en tilbaketrekking fra sammenslåingsperioden gjelder beg
     const withdrawal = await record(target.id, "withdrawn");
     await unjoin(mergeId, source, target);
     await both([source, target], "DENIED", "etter split");
+    // Restriksjonen gjelder nå som kildens EGEN, merkede beslutning (en kopi av tilbaketrekkingen), så den er kildens beslutning i begge lesinger.
     const carried = await consent.evaluateProcessingDecision(TENANT, SP, source.id, PURPOSE);
-    expect(carried).toMatchObject({ provenance: withdrawal, contact_id: source.id });
+    const [copy] = await splitCopies([source.id]);
+    expect(copy).toMatchObject({ contact_id: source.id, state: "withdrawn", evidence: expect.objectContaining({ from_contact_id: target.id, from_decision_id: withdrawal }) });
+    expect(carried).toMatchObject({ provenance: (await consent.getCurrentConsentState(TENANT, SP, source.id, PURPOSE))!.decision_id, contact_id: source.id });
+    expect(carried.provenance).not.toBe(withdrawal);
     expect(carried.reason).toContain("mens de var sammenslått");
     await record(source.id, "granted");
     expect(await outcome(source.id)).toBe("ALLOWED");
@@ -297,5 +314,163 @@ describe("avgrensning", () => {
     expect(await rows()).toEqual(before);
     await unjoin(mergeId, source, target);
     expect(await rows()).toEqual(before);
+  });
+});
+
+describe("M2: oppdelingen skriver arvede restriksjoner, så eldre og ny kode er enige", () => {
+  it("tilbakerulling: trukket på den ene mens de var sammenslått gir også per-rad-kode avslaget etter oppdelingen (merket, append-only, kun restriksjonen)", async () => {
+    const source = await contactWith("none");
+    const target = await contactWith("granted");
+    const mergeId = await join(source, target);
+    const withdrawal = await record(source.id, "withdrawn");
+    const rowsBefore = (await db.admin.query("SELECT decision_id, state, contact_id, seq FROM consent_decisions WHERE contact_id = ANY($1::text[]) ORDER BY seq", [[source.id, target.id]])).rows;
+    const split = await merge.splitMerge(TENANT, SP, { merge_id: mergeId, source_name: source.name, target_name: target.name }, { actor_person_id: OWNER });
+    expect(await outcome(target.id)).toBe("DENIED");
+    expect(await olderCodeOutcome(target.id)).toBe("DENIED");
+    expect(await olderCodeOutcome(source.id)).toBe("DENIED");
+    const copies = await splitCopies([source.id, target.id]);
+    expect(copies).toEqual([expect.objectContaining({ contact_id: target.id, state: "withdrawn", actor_person_id: OWNER })]);
+    expect(copies[0]!.evidence).toEqual({ origin: "crm_merge_split", merge_id: mergeId, split_id: split.split_id, from_contact_id: source.id, from_decision_id: withdrawal });
+    expect(split.consent_restrictions).toEqual([{ decision_id: expect.stringMatching(/^cst-dec-/), contact_id: target.id, purpose: PURPOSE, state: "withdrawn" }]);
+    // Ingenting eksisterende er endret, flyttet eller slettet (bare lagt til).
+    const rowsAfter = (await db.admin.query("SELECT decision_id, state, contact_id, seq FROM consent_decisions WHERE contact_id = ANY($1::text[]) ORDER BY seq", [[source.id, target.id]])).rows;
+    expect(rowsAfter.slice(0, rowsBefore.length)).toEqual(rowsBefore);
+    expect(rowsAfter).toHaveLength(rowsBefore.length + 1);
+  });
+
+  it("bare det som mangler skrives: egen nyeste beslutning trukket/nektet gir ingen kopi, avslag gir avslagskopi, et samtykke kopieres aldri", async () => {
+    const both_ = [await contactWith("granted"), await contactWith("granted")] as const;
+    let mergeId = await join(both_[0], both_[1]);
+    await record(both_[0].id, "withdrawn");
+    await record(both_[1].id, "denied");
+    await unjoin(mergeId, both_[0], both_[1]);
+    expect(await splitCopies([both_[0].id, both_[1].id])).toEqual([]);
+
+    const denied = [await contactWith("granted"), await contactWith("granted")] as const;
+    mergeId = await join(denied[0], denied[1]);
+    await record(denied[0].id, "denied");
+    await unjoin(mergeId, denied[0], denied[1]);
+    expect(await splitCopies([denied[0].id, denied[1].id])).toEqual([expect.objectContaining({ contact_id: denied[1].id, state: "denied" })]);
+
+    const granted = [await contactWith("none"), await contactWith("none")] as const;
+    mergeId = await join(granted[0], granted[1]);
+    await record(granted[0].id, "granted");
+    await unjoin(mergeId, granted[0], granted[1]);
+    expect(await splitCopies([granted[0].id, granted[1].id])).toEqual([]);
+    expect(await outcome(granted[1].id)).toBe("UNKNOWN_NOT_CONFIGURED");
+  });
+
+  it("en kontakt som fortsatt deler post med den som trakk får ingen kopi: en ombestemmelse der opphever det igjen", async () => {
+    const [a, b, c] = [await contactWith("granted"), await contactWith("granted"), await contactWith("granted")];
+    await join(a, b);
+    const second = await join(b, c);
+    await record(a.id, "withdrawn");
+    await unjoin(second, b, c);
+    expect(await splitCopies([a.id, b.id])).toEqual([]);
+    await record(a.id, "granted");
+    await both([a, b], "ALLOWED", "ombestemt mens a og b fortsatt er én post");
+    expect(await outcome(c.id)).toBe("DENIED");
+  });
+
+  it("kopien tar den strengeste restriksjonen (trukket foran et nyere avslag)", async () => {
+    const [s, u, w, t] = [await contactWith("granted"), await contactWith("granted"), await contactWith("granted"), await contactWith("granted")];
+    const first = await join(s, t);
+    await join(u, t);
+    await join(w, t);
+    const withdrawal = await record(u.id, "withdrawn");
+    await record(w.id, "denied");
+    await unjoin(first, s, t);
+    expect(await splitCopies([s.id])).toEqual([expect.objectContaining({ contact_id: s.id, state: "withdrawn", evidence: expect.objectContaining({ from_contact_id: u.id, from_decision_id: withdrawal }) })]);
+  });
+
+  it("en kopi er ingen ny kilde: en kontakt som ble slått inn etterpå arver den ikke", async () => {
+    const [x, y, w] = [await contactWith("granted"), await contactWith("granted"), await contactWith("granted")];
+    const first = await join(x, y);
+    await record(x.id, "withdrawn");
+    const second = await join(w, y);
+    await unjoin(first, x, y);
+    expect(await splitCopies([y.id])).toHaveLength(1);
+    await unjoin(second, w, y);
+    expect(await splitCopies([w.id])).toEqual([]);
+    expect(await outcome(w.id)).toBe("ALLOWED");
+    expect(await olderCodeOutcome(w.id)).toBe("ALLOWED");
+    expect(await outcome(y.id)).toBe("DENIED");
+  });
+
+  it("merket for oppdelingens kopier er reservert: en vanlig skriver kan ikke sette det", async () => {
+    const alone = await contactWith("none");
+    await expect(consent.recordConsentDecision(TENANT, SP, {
+      contact_id: alone.id, purpose: PURPOSE, state: "withdrawn", legal_basis: "consent", evidence: { origin: "crm_merge_split" }, policy_version: "v1", actor_person_id: OWNER
+    })).rejects.toThrow("consent_reserved_evidence_origin");
+    expect(await consent.getCurrentConsentState(TENANT, SP, alone.id, PURPOSE)).toBeNull();
+  });
+
+  it("tilfeldige rekkefølger av beslutninger, sammenslåinger og oppdelinger: uten aktiv sammenslåing leser per-rad-kode alltid det samme som ny kode", async () => {
+    /** Deterministisk generator (frø gir samme forløp hver gang). */
+    const mulberry = (seed: number) => () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const everyone: string[] = [];
+    for (let seed = 1; seed <= 8; seed += 1) {
+      const random = mulberry(seed);
+      const pick = <T>(list: readonly T[]): T => list[Math.floor(random() * list.length)] as T;
+      const members: Member[] = [];
+      for (let i = 0; i < 4; i += 1) members.push(await contactWith("none"));
+      everyone.push(...members.map((m) => m.id));
+      let active: Array<{ id: string; source: Member; target: Member }> = [];
+      const log: string[] = [];
+      for (let step = 0; step < 40; step += 1) {
+        const roll = random();
+        const merged = new Set(active.map((m) => m.source.id));
+        const free = members.filter((m) => !merged.has(m.id));
+        // En oppdeling er mulig når målet ikke er slått sammen videre (da må det leddet først).
+        const splittable = active.filter((m) => !merged.has(m.target.id));
+        if (roll < 0.25 && free.length > 1) {
+          const source = pick(free);
+          const target = pick(free.filter((m) => m.id !== source.id));
+          active.push({ id: await join(source, target), source, target });
+          log.push(`merge ${source.id}>${target.id}`);
+        } else if (roll < 0.5 && splittable.length > 0) {
+          const chosen = pick(splittable);
+          await unjoin(chosen.id, chosen.source, chosen.target);
+          active = active.filter((m) => m.id !== chosen.id);
+          log.push(`split ${chosen.source.id}>${chosen.target.id}`);
+        } else {
+          const member = pick(members);
+          const state = pick(["granted", "granted", "denied", "withdrawn", "expired"] as const);
+          await record(member.id, state);
+          log.push(`${member.id}=${state}`);
+        }
+        for (const member of members) {
+          if (active.some((m) => m.source.id === member.id || m.target.id === member.id)) continue;
+          expect(await olderCodeOutcome(member.id), `frø ${seed}, ${member.id}: ${log.join("; ")}`).toBe(await outcome(member.id));
+        }
+      }
+    }
+    expect((await splitCopies(everyone)).length, "forløpene må faktisk skrive kopier").toBeGreaterThan(3);
+  }, 240_000);
+});
+
+describe("regel 2 uten skrevne kopier (ledger-rader skrevet direkte)", () => {
+  const ledger = async (id: string, action: "merge" | "split", source: string, target: string, reverses: string | null = null): Promise<void> => {
+    await db.admin.query(
+      "INSERT INTO business_merge_ledger (merge_id, tenant_id, memory_space_id, entity_type, action, source_id, target_id, reason_code, performed_by_person_id, source, reverses_merge_id) VALUES ($1, $2, 'business', 'contact', $3, $4, $5, $6, $7, 'test', $8)",
+      [id, TENANT, action, source, target, action === "split" ? "split_requested" : "manual", OWNER, reverses]
+    );
+  };
+
+  it("en beslutning den ANDRE tar etter oppdelingen opphever aldri en videreført restriksjon", async () => {
+    const a = await contactWith("granted");
+    const b = await contactWith("granted");
+    await ledger("biz-mg-c7", "merge", a.id, b.id);
+    await record(a.id, "withdrawn");
+    await ledger("biz-mg-c7-split", "split", a.id, b.id, "biz-mg-c7");
+    expect(await outcome(b.id)).toBe("DENIED");
+    await record(a.id, "granted");
+    expect(await outcome(b.id)).toBe("DENIED");
+    expect(await outcome(a.id)).toBe("ALLOWED");
   });
 });

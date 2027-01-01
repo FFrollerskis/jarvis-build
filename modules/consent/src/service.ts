@@ -5,12 +5,20 @@ import type { MemorySpace } from "@jarvis/contracts";
 import type {
   ConsentDecision, ConsentDecisionState, ConsentPurpose, ListConsentDecisionsFilter, ProcessingDecisionResult, RecordConsentDecisionInput
 } from "./types.ts";
-import { resolveConsent, type ConsentResolution } from "./merge-group.ts";
+import { isSplitCopy, resolveConsent, type ConsentResolution } from "./merge-group.ts";
 
 export class ConsentCrossScopeReferenceError extends Error {
   constructor(public readonly id: string) {
     super(`consent_cross_scope_reference:contact_id:${id}`);
     this.name = "ConsentCrossScopeReferenceError";
+  }
+}
+
+/** WP-JX4b: `evidence.origin` som merker en oppdelings kopier er reservert (kopiene er aldri kilder for regel 2 i `merge-group.ts`, så en vanlig beslutning med merket ville ikke fulgt med). */
+export class ConsentReservedEvidenceError extends Error {
+  constructor() {
+    super("consent_reserved_evidence_origin");
+    this.name = "ConsentReservedEvidenceError";
   }
 }
 
@@ -56,6 +64,7 @@ export class ConsentService {
   async recordConsentDecision(
     tenantId: string, memorySpace: MemorySpace, input: RecordConsentDecisionInput
   ): Promise<ConsentDecision> {
+    if (isSplitCopy(input.evidence)) throw new ConsentReservedEvidenceError();
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       await this.assertContactInScope(client, tenantId, memorySpace, input.contact_id, input.state);
       const { rows } = await client.query(

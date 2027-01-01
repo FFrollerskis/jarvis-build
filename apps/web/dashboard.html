@@ -2087,6 +2087,7 @@
     if (summary.display) {
       const d = document.createElement("div");
       d.className = "meta";
+      d.style.whiteSpace = "pre-wrap";
       d.textContent = String(summary.display);
       card.appendChild(d);
     }

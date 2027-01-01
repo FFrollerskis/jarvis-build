@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { canonicalStringify, type JsonValue, type MemorySpace } from "@jarvis/contracts";
-import { writeAudit } from "@jarvis/core";
+import { findCardCharacterProblem, sanitizeParameterValue, writeAudit } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 
 /**
@@ -11,7 +11,8 @@ import { withMemoryTransaction } from "@jarvis/memory";
  *  - **Merge** krever samme tenant og område, to AKTIVE rader (ingen av dem sammenslått fra før) og navnene eieren ser. Hver barne-rad som peker på kilden flyttes til målet og id-ene skrives i
  *    `business_merge_ledger` (append-only, kun id-er). Kilden blir stående som tombstone (`merged_into_id`). Ingen feltverdier slås sammen og ingen tekst kopieres.
  *  - **Split** flytter tilbake NØYAKTIG radene merge flyttet og som fortsatt peker på målet. Rader som er flyttet videre eller slettet rapporteres og overskrives aldri; rader laget etter merge blir stående og listes.
- *  - **Samtykke** flyttes aldri (`consent_decisions`/`consent_enforcement_events` er append-only): `@jarvis/consent` løser tilstanden over merge-gruppen fra ledgeren (strengeste vinner).
+ *  - **Samtykke** flyttes aldri (`consent_decisions`/`consent_enforcement_events` er append-only): `@jarvis/consent` løser tilstanden over merge-gruppen fra ledgeren (strengeste vinner). En oppdeling skriver i tillegg
+ *    restriktive beslutninger på kontaktene som arver en tilbaketrekking eller et avslag (injisert `recordSplitRestrictions`), så også en lesing per kontaktrad (eldre kode) får samme svar.
  *  - **Duplikatkandidater** er deterministiske med lukkede årsakskoder og slås ALDRI sammen automatisk.
  *  - Serialisert per tenant og område (advisory lock) og med radlås (`FOR UPDATE`); databasevaktene i 226 gjør at en samtidig skriving aldri kan feste en ny referanse til en sammenslått rad.
  * Ingen modell, ingen leverandør, ingen nettverk.
@@ -34,6 +35,22 @@ export class BusinessMergeError extends Error {
     this.name = "BusinessMergeError";
   }
 }
+
+export interface SplitConsentRestriction {
+  decision_id: string;
+  contact_id: string;
+  purpose: string;
+  state: "withdrawn" | "denied";
+}
+
+/**
+ * Samtykke-porten: skriver, i oppdelingens transaksjon, de restriksjonene kontaktene arver (`recordSplitRestrictions` fra `@jarvis/consent`). Injiseres av komposisjonen (ingen pakkeavhengighet
+ * business -> consent; consent bruker business i sine tester) og er PÅKREVD, så ingen komposisjon kan glemme den.
+ */
+export type SplitConsentPort = (
+  client: pg.PoolClient,
+  input: { tenant_id: string; memory_space_id: string; merge_id: string; split_id: string; contact_ids: readonly string[]; actor_person_id: string }
+) => Promise<readonly SplitConsentRestriction[]>;
 
 export interface MergeContext {
   actor_person_id: string;
@@ -83,6 +100,8 @@ export interface SplitResult {
   missing: MergeRowRef[];
   /** Laget etter merge og peker på målet: blir stående (flyttes ikke). */
   created_after_merge: MergeRowRef[];
+  /** Restriktive samtykkebeslutninger oppdelingen skrev (kun kontakter; kun id-er og lukkede koder). */
+  consent_restrictions: SplitConsentRestriction[];
   replayed?: true;
 }
 
@@ -205,6 +224,7 @@ interface StoredAfter {
   changed?: MergeRowRef[];
   missing?: MergeRowRef[];
   created_after_merge?: MergeRowRef[];
+  consent_restrictions?: SplitConsentRestriction[];
 }
 
 interface RecordRow {
@@ -287,6 +307,11 @@ function requestHash(kind: string, tenantId: string, space: string, input: objec
   return createHash("sha256").update(canonicalStringify({ kind, tenantId, space, input } as unknown as JsonValue)).digest("hex");
 }
 
+/** Revisjonsradene merkes med personen og økten (task_id står i selve hendelsen). */
+function auditSubject(tenantId: string, context: MergeContext): { tenant_id: string; person_id: string; session_id?: string } {
+  return { tenant_id: tenantId, person_id: context.actor_person_id, ...(context.session_id !== undefined ? { session_id: context.session_id } : {}) };
+}
+
 function countsOf(moved: Moved): Record<string, number> {
   return Object.fromEntries(Object.entries(moved).map(([name, rows]) => [name, rows.length]));
 }
@@ -304,7 +329,7 @@ const keyArrays = (move: MoveSpec, rows: readonly string[][]): string[][] => mov
 const keyOf = (move: MoveSpec, row: Record<string, unknown>): string[] => move.key.map((column) => String(row[column]));
 
 export class BusinessMergeService {
-  constructor(private readonly pool: pg.Pool, private readonly options: { normalizePhone?: (raw: string) => string | null } = {}) {}
+  constructor(private readonly pool: pg.Pool, private readonly options: { recordSplitRestrictions: SplitConsentPort; normalizePhone?: (raw: string) => string | null }) {}
 
   // -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
   // Lesing
@@ -340,7 +365,9 @@ export class BusinessMergeService {
       candidates.sort((a, b) => MATCH_ORDER.indexOf(a.reasons[0] as MergeMatchReason) - MATCH_ORDER.indexOf(b.reasons[0] as MergeMatchReason)
         || (a.target.id < b.target.id ? -1 : a.target.id > b.target.id ? 1 : 0) || (a.source.id < b.source.id ? -1 : a.source.id > b.source.id ? 1 : 0));
       if (candidates.length > limit) truncated = true;
-      const active = ledger.filter((m) => !m.reversed && types.includes(m.entity_type)).slice(0, limit).map((m) => ({
+      const open = ledger.filter((m) => !m.reversed && types.includes(m.entity_type));
+      if (open.length > limit) truncated = true;
+      const active = open.slice(0, limit).map((m) => ({
         merge_id: m.merge_id, entity_type: m.entity_type,
         source_id: m.source_id, source_name: names.get(keyText([m.entity_type, m.source_id])) ?? "",
         target_id: m.target_id, target_name: names.get(keyText([m.entity_type, m.target_id])) ?? "",
@@ -422,13 +449,65 @@ export class BusinessMergeService {
     return withMemoryTransaction(this.pool, tenantId, [space], async (client) => {
       const merge = await this.#ledgerRow(client, tenantId, space, input.merge_id);
       if (merge === null) return null;
-      const reversed = (await client.query("SELECT 1 FROM business_merge_ledger WHERE tenant_id = $1 AND reverses_merge_id = $2", [tenantId, input.merge_id])).rows.length > 0;
+      const reversed = await this.#reversed(client, tenantId, input.merge_id);
       const { table, id } = ENTITY[merge.entity_type];
       const source = (await client.query(`SELECT merged_into_id FROM ${table} WHERE tenant_id = $1 AND ${id} = $2`, [tenantId, merge.source_id])).rows[0] as { merged_into_id: string | null } | undefined;
       return {
         merge_id: merge.merge_id, action: merge.action, entity_type: merge.entity_type, source_id: merge.source_id, target_id: merge.target_id,
         reversed, source_merged_into_id: source?.merged_into_id ?? null
       };
+    });
+  }
+
+  /**
+   * Det bekreftelseskortet i tillegg viser om BEGGE sider: firma (kontakter), opprettet-dato og antall koblede rader - aldri e-post eller telefon - og for kontakter at samtykke vurderes samlet.
+   * `null` = radene finnes ikke (da avvises utførelsen uansett). Kun lesing.
+   */
+  async describeForCard(tenantId: string, space: MemorySpace, action: "merge_records" | "split_merge", raw: Record<string, unknown>): Promise<string[] | null> {
+    return withMemoryTransaction(this.pool, tenantId, [space], async (client) => {
+      let type: MergeEntityType;
+      let sourceId: string;
+      let targetId: string;
+      let moved: number | null = null;
+      if (action === "merge_records") {
+        type = parseEntityType(raw["entity_type"]);
+        sourceId = requireId(raw["source_id"], "source_id");
+        targetId = requireId(raw["target_id"], "target_id");
+      } else {
+        const merge = await this.#ledgerRow(client, tenantId, space, requireId(raw["merge_id"], "merge_id"));
+        if (merge === null || merge.action !== "merge") return null;
+        type = merge.entity_type;
+        sourceId = merge.source_id;
+        targetId = merge.target_id;
+        moved = Object.values(merge.moved).reduce((sum, rows) => sum + rows.length, 0);
+      }
+      const { table, id } = ENTITY[type];
+      const lines: string[] = [];
+      for (const [label, recordId] of [["Kilde", sourceId], ["Mål", targetId]] as const) {
+        const row = (await client.query(
+          type === "contact"
+            ? `SELECT c.created_at, c.company_id, k.name AS company_name FROM business_contacts c
+                 LEFT JOIN business_companies k ON k.tenant_id = c.tenant_id AND k.company_id = c.company_id
+                WHERE c.tenant_id = $1 AND c.memory_space_id = $2 AND c.contact_id = $3`
+            : `SELECT created_at, NULL::text AS company_id, NULL::text AS company_name FROM ${table} WHERE tenant_id = $1 AND memory_space_id = $2 AND ${id} = $3`,
+          [tenantId, space, recordId]
+        )).rows[0] as { created_at: Date; company_id: string | null; company_name: string | null } | undefined;
+        if (row === undefined) return null;
+        let linked = 0;
+        for (const move of MERGE_MOVES[type]) {
+          const counted = await client.query(`SELECT count(*)::int AS n FROM ${move.table} WHERE tenant_id = $1 AND memory_space_id = $2 AND ${move.column} = $3`, [tenantId, space, recordId]);
+          linked += (counted.rows[0] as { n: number }).n;
+        }
+        const firm = type !== "contact" ? "" : row.company_id === null ? "uten firma · " : row.company_name === null ? "firma ukjent · " : `firma ${cardName(row.company_name)} · `;
+        lines.push(`${label}: ${firm}opprettet ${new Date(row.created_at).toISOString().slice(0, 10)} · ${linked} ${linked === 1 ? "koblet rad" : "koblede rader"}`);
+      }
+      if (moved !== null) lines.push(`Flyttet ved sammenslåingen: ${moved} ${moved === 1 ? "rad" : "rader"}.`);
+      if (type === "contact") {
+        lines.push(action === "merge_records"
+          ? "Samtykke vurderes samlet etter sammenslåingen: strengeste gjelder."
+          : "Samtykke: tilbaketrekkinger og avslag fra sammenslåingen videreføres til begge.");
+      }
+      return lines;
     });
   }
 
@@ -445,6 +524,8 @@ export class BusinessMergeService {
       const replay = await this.#replay(client, tenantId, key, hash);
       if (replay !== null) {
         const { row } = replay;
+        // Samme nøkkel etter en oppdeling: den lagrede sammenslåingen gjelder ikke lenger, så det meldes aldri at den er utført. Ingenting endres; et nytt forsøk trenger en ny nøkkel (eller ingen).
+        if (await this.#reversed(client, tenantId, row.merge_id)) throw new BusinessMergeError("idempotency_key_conflict", "sammenslåingen nøkkelen gjelder er delt opp igjen: bruk en ny nøkkel");
         return { merge_id: row.merge_id, entity_type: row.entity_type, source_id: row.source_id, target_id: row.target_id, reason_code: row.reason_code as MergeReasonCode, moved: countsOf(row.moved), replayed: true as const };
       }
       const { source, target } = await this.#lockPair(client, tenantId, space, input.entity_type, input.source_id, input.target_id);
@@ -471,7 +552,7 @@ export class BusinessMergeService {
         `biz-chg-${randomUUID()}`, tenantId, space, input.entity_type, input.source_id, "merge", key ?? null, hash, context.actor_person_id,
         ["merged_into_id"], JSON.stringify({ merged_into_id: null }), JSON.stringify({ merged_into_id: input.target_id, merge_id })
       ]);
-      await writeAudit(client, { tenant_id: tenantId, person_id: context.actor_person_id }, {
+      await writeAudit(client, auditSubject(tenantId, context), {
         type: "business.records_merged", decision: "ALLOW", tool_id: "business", action: "merge_records",
         ...(context.task_id !== undefined ? { task_id: context.task_id } : {}),
         payload: { merge_id, entity_type: input.entity_type, source_id: input.source_id, target_id: input.target_id, reason_code: reason, moved: countsOf(moved) }
@@ -491,13 +572,12 @@ export class BusinessMergeService {
         const { row, after } = replay;
         return {
           split_id: row.merge_id, merge_id: row.reverses_merge_id as string, entity_type: row.entity_type, source_id: row.source_id, target_id: row.target_id, restored: countsOf(row.moved),
-          changed: after.changed ?? [], missing: after.missing ?? [], created_after_merge: after.created_after_merge ?? [], replayed: true as const
+          changed: after.changed ?? [], missing: after.missing ?? [], created_after_merge: after.created_after_merge ?? [], consent_restrictions: after.consent_restrictions ?? [], replayed: true as const
         };
       }
       const merge = await this.#ledgerRow(client, tenantId, space, input.merge_id);
       if (merge === null || merge.action !== "merge") throw new BusinessMergeError("merge_not_found");
-      const done = await client.query("SELECT 1 FROM business_merge_ledger WHERE tenant_id = $1 AND reverses_merge_id = $2", [tenantId, input.merge_id]);
-      if (done.rows.length > 0) throw new BusinessMergeError("already_split");
+      if (await this.#reversed(client, tenantId, input.merge_id)) throw new BusinessMergeError("already_split");
       const { source, target } = await this.#lockPair(client, tenantId, space, merge.entity_type, merge.source_id, merge.target_id);
       if (source === undefined || target === undefined) throw new BusinessMergeError("record_not_found");
       if (target.merged_into_id !== null) throw new BusinessMergeError("blocked_by_later_merge", "målet er senere slått sammen med en annen rad: del den opp først");
@@ -544,21 +624,28 @@ export class BusinessMergeService {
         split_id, tenantId, space, merge.entity_type, "split", merge.source_id, merge.target_id, JSON.stringify(restored), "split_requested",
         context.actor_person_id, "business.split_merge", auditId(context.task_id), auditId(context.session_id), merge.merge_id
       ]);
+      // Samtykke: skrives etter at oppdelingsraden gjelder, i samme transaksjon (feiler den, skjer heller ikke oppdelingen).
+      const consentRestrictions = merge.entity_type === "contact"
+        ? [...await this.options.recordSplitRestrictions(client, {
+          tenant_id: tenantId, memory_space_id: space, merge_id: merge.merge_id, split_id, contact_ids: [merge.source_id, merge.target_id], actor_person_id: context.actor_person_id
+        })]
+        : [];
       await client.query(INSERT_CHANGE_SQL, [
         `biz-chg-${randomUUID()}`, tenantId, space, merge.entity_type, merge.source_id, "split", key ?? null, hash, context.actor_person_id,
-        ["merged_into_id"], JSON.stringify({ merged_into_id: merge.target_id }), JSON.stringify({ merged_into_id: null, split_id, merge_id: merge.merge_id, changed, missing, created_after_merge: createdAfter })
+        ["merged_into_id"], JSON.stringify({ merged_into_id: merge.target_id }),
+        JSON.stringify({ merged_into_id: null, split_id, merge_id: merge.merge_id, changed, missing, created_after_merge: createdAfter, consent_restrictions: consentRestrictions })
       ]);
-      await writeAudit(client, { tenant_id: tenantId, person_id: context.actor_person_id }, {
+      await writeAudit(client, auditSubject(tenantId, context), {
         type: "business.merge_split", decision: "ALLOW", tool_id: "business", action: "split_merge",
         ...(context.task_id !== undefined ? { task_id: context.task_id } : {}),
         payload: {
           split_id, merge_id: merge.merge_id, entity_type: merge.entity_type, source_id: merge.source_id, target_id: merge.target_id,
-          restored: countsOf(restored), changed: changed.length, missing: missing.length, created_after_merge: createdAfter.length
+          restored: countsOf(restored), changed: changed.length, missing: missing.length, created_after_merge: createdAfter.length, consent_restrictions: consentRestrictions
         }
       });
       return {
         split_id, merge_id: merge.merge_id, entity_type: merge.entity_type, source_id: merge.source_id, target_id: merge.target_id,
-        restored: countsOf(restored), changed, missing, created_after_merge: createdAfter
+        restored: countsOf(restored), changed, missing, created_after_merge: createdAfter, consent_restrictions: consentRestrictions
       };
     });
   }
@@ -590,6 +677,10 @@ export class BusinessMergeService {
     return (rows[0] as LedgerRow | undefined) ?? null;
   }
 
+  async #reversed(client: pg.PoolClient, tenantId: string, mergeId: string): Promise<boolean> {
+    return (await client.query("SELECT 1 FROM business_merge_ledger WHERE tenant_id = $1 AND reverses_merge_id = $2", [tenantId, mergeId])).rows.length > 0;
+  }
+
   /** Samme nøkkel + samme innhold = samme effekt, aldri to ganger (den lagrede raden returneres); samme nøkkel med annet innhold avvises. */
   async #replay(client: pg.PoolClient, tenantId: string, key: string | undefined, hash: string): Promise<{ row: LedgerRow; after: StoredAfter } | null> {
     if (key === undefined) return null;
@@ -602,6 +693,28 @@ export class BusinessMergeService {
     if (row === null) throw new BusinessMergeError("idempotency_key_conflict");
     return { row, after: prior.after_state as StoredAfter };
   }
+}
+
+/** Et firmanavn på kortet (kun visning): skjulte tegn sies i klartekst, og kortets egne merker `⟦ ⟧` kan ikke etterlignes. */
+function cardName(value: string): string {
+  if (findCardCharacterProblem(value) !== null) return "(navnet har skjulte tegn)";
+  const shown = sanitizeParameterValue(value, 60).replace(/[⟦⟧]/g, "");
+  return shown === "" ? "(uten visbart navn)" : shown;
+}
+
+/**
+ * Komposisjonens kobling til `MeshToolGuards.describeCard`: opplysningene bekreftelseskortet i tillegg viser for merge og split (KUN visning, aldri en del av bindingen), merket som kortets egen tekst.
+ * Kun for identitetens egen tenant.
+ */
+export function crmMergeCardNote(service: BusinessMergeService): (key: string, parameters: Record<string, JsonValue>, identity: unknown) => Promise<string | undefined> {
+  return async (key, parameters, identity) => {
+    if (key !== "business.merge_records" && key !== "business.split_merge") return undefined;
+    const tenantId = parameters["tenant_id"];
+    if (typeof tenantId !== "string" || (identity as { tenant_id?: unknown } | undefined)?.tenant_id !== tenantId) return undefined;
+    const space = (parameters["memory_space"] !== undefined ? String(parameters["memory_space"]) : "business") as MemorySpace;
+    const lines = await service.describeForCard(tenantId, space, key === "business.merge_records" ? "merge_records" : "split_merge", parameters);
+    return lines === null ? undefined : lines.map((line) => `⟦${line}⟧`).join("\n");
+  };
 }
 
 function candidateRecord(row: RecordRow): CandidateRecord {

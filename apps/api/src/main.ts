@@ -124,7 +124,7 @@ import {
   crmMergeToolDefinitions
 } from "@jarvis/tool-gateway";
 import {
-  BUSINESS_INTERNAL_CREDENTIAL_REF, BusinessEventSyncService, BusinessInternalSecretProvider, BusinessMergeService, BusinessService, BusinessTransport, OpenLoopService, ProductUsageService,
+  BUSINESS_INTERNAL_CREDENTIAL_REF, BusinessEventSyncService, BusinessInternalSecretProvider, BusinessMergeService, BusinessService, BusinessTransport, crmMergeCardNote, OpenLoopService, ProductUsageService,
   ScoringService, isWeeklyBriefDay, parseSupportSlaHours, runBusinessEventSyncForAllTenants, runBusinessWeeklyBriefForAllTenants,
   runOpenLoopSweepForAllTenants, runScoringSweepForAllTenants
 } from "@jarvis/business";
@@ -156,7 +156,7 @@ import {
   type FikenCredentials, type FikenCredentialsProvider, type StripeCredentials, type StripeCredentialsProvider,
   type VippsCredentials, type VippsCredentialsProvider
 } from "@jarvis/finance";
-import { ConsentEnforcementService, ConsentService, ConsentTransport } from "@jarvis/consent";
+import { ConsentEnforcementService, ConsentService, ConsentTransport, recordSplitRestrictions } from "@jarvis/consent";
 import {
   ExperimentRegistryService, GoogleAdsTransport, GrowthExperimentTransport, GrowthService, GrowthTransport, GrowthWriteJournal, MetaAdsTransport,
   createGrowthWriteTransports, growthExperimentToolDefinitions, growthOpIndex, growthWriteConfigFromEnv, growthWriteSpecs, growthWriteToolDefinitions,
@@ -1081,9 +1081,11 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-JX4b: reversibel sammenslåing av selskaper og kontakter. Eksakt `on`: ellers ingen sammenslåingstjeneste, ingen verktøy og ingen handlinger (uendret register).
   const crmImportOn = process.env.JARVIS_CRM_IMPORT === "on";
   // Egen transport-instans for sammenslåingsverktøyene (verktøydefinisjonen bærer sin transport); den delte "business"-transporten under er uendret. Telefonnummer sammenlignes med samtalegrafens E.164-regel (ingen gjetting av landkode).
-  const crmMergeTransport = crmImportOn
-    ? new BusinessTransport(businessService, openLoopService, pool, toolGateway, scoringService, [], new BusinessMergeService(pool, { normalizePhone: (raw) => normalizeE164(raw) }))
-    : null;
+  // Samtykke-porten (`recordSplitRestrictions`) injiseres her: en oppdeling skriver de arvede restriksjonene, så eldre og ny kode er enige.
+  const crmMergeService = crmImportOn ? new BusinessMergeService(pool, { normalizePhone: (raw) => normalizeE164(raw), recordSplitRestrictions }) : null;
+  const crmMergeTransport = crmMergeService === null
+    ? null
+    : new BusinessTransport(businessService, openLoopService, pool, toolGateway, scoringService, [], crmMergeService);
   for (const tool of personal.filterTools(firstWaveTools({
     email: new GmailTransport(), calendar: new GoogleCalendarTransport(),
     github: new GithubTransport(githubRateLimitController),
@@ -1758,7 +1760,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         toolGateway, identity, 20_000, modelToolSurface,
         // WP-SECFIX5 (P6): en LEVENDE visning (ikke en kopi): en `restricted`-lås satt etter at executoren er laget må nå executoren (se `viewWithoutOwnerMessage`).
         turn && process.env["JARVIS_MEMORY_AUTO_APPROVE"] === "false" ? viewWithoutOwnerMessage(turn) : turn,
-        { manifest: toolManifest, confirmations: confirmationStore, ...(resolveOwnerIntentTarget ? { resolveTarget: resolveOwnerIntentTarget } : {}) }
+        { manifest: toolManifest, confirmations: confirmationStore, ...(resolveOwnerIntentTarget ? { resolveTarget: resolveOwnerIntentTarget } : {}), ...(crmMergeService === null ? {} : { describeCard: crmMergeCardNote(crmMergeService) }) }
       ),
       // D-383: Charlie vet alltid hvilke tjenester som finnes på flaten (ikke bare de skjemaene som er vedlagt denne runden).
       catalog: (surface) => describeSurfaceCatalog(modelToolSurface, surface).text,
