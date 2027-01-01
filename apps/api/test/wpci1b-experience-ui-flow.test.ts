@@ -110,7 +110,8 @@ describe("FLYT erfaringer: liste -> detaljer -> rett -> vist -> glem", () => {
     expect(callsTo(page, FORGET_PATH).map((c) => c.body)).toEqual([{ experience_id: a, confirm: true, grant_token: expect.any(String) }]);
     expect(await experienceExists(a)).toBe(false);
     expect(await experienceExists(b)).toBe(true);
-    await page.waitFor(() => !resultText(page, "experience-list").includes(a), "listen er oppdatert etter glem");
+    // Vent på den NYE listen (b står igjen med sin knapp, a er borte): en tom flate under omlasting teller ikke.
+    await page.waitFor(() => rowButton(page, "experience.correct", b) !== undefined && !resultText(page, "experience-list").includes(a), "listen er oppdatert etter glem");
     // Detaljflaten for den glemte raden tømmes etter skrivingen.
     expect(page.document.getElementById("res-experience-get")?.textContent ?? "").not.toContain(a);
     expect(await q("SELECT 1 FROM ci_session_deltas WHERE prior_ref = $1", [`experience:${a}`])).toEqual([]);
