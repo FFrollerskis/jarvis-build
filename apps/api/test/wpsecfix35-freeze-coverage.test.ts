@@ -4,10 +4,10 @@ import { resolve } from "node:path";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
-import { PROVIDER_CREDENTIAL_REFS as COMMS_PROVIDER_CREDENTIAL_REFS } from "@jarvis/comms";
+import { PROVIDER_CREDENTIAL_REFS as COMMS_PROVIDER_CREDENTIAL_REFS, commsToolDefinitions } from "@jarvis/comms";
 import { SweepFailureCollector, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import {
-  FinanceReconciliationService, NeonomicsFinanceTransport, runFinanceReconciliationForAllTenants, runNeonomicsSweepForAllTenants, runStripePaymentSyncForAllTenants,
+  FinanceReconciliationService, FinanceService, NeonomicsFinanceTransport, runFinanceReconciliationForAllTenants, runNeonomicsSweepForAllTenants, runStripePaymentSyncForAllTenants,
   runVippsPaymentSyncForAllTenants, runWallesterSweepForAllTenants, sweepFreezeGate, type FinanceSweepConnector, type FikenPostingListing
 } from "@jarvis/finance";
 import { KillSwitch, OwnerControls, type PolicyGateway } from "@jarvis/policy";
@@ -15,7 +15,7 @@ import {
   CONNECTOR_REGISTRY, FINANCE_PROVIDER_CREDENTIAL_REFS, FREEZE_COVERAGE_EXCEPTIONS, TelegramCommandPoller, ToolGateway, connectorFreezeForms, revocationAwareSecrets, withFreezeCoverage,
   type ConnectorDefinition, type TelegramPollFailure, type ToolDefinition, type ToolTransport
 } from "@jarvis/tool-gateway";
-import { connectorFrozenCheck } from "../src/connector-freeze.ts";
+import { CONNECTOR_FREEZE_READ_TIMEOUT_MS, connectorFrozenCheck } from "../src/connector-freeze.ts";
 import { createFreezeTargetResolver, ownerControlTargetResolvers } from "../src/owner-control-targets.ts";
 import { createOwnerControlsService } from "../src/provider-pause.ts";
 import { createVisionPollerGuard } from "../src/vision-runtime.ts";
@@ -343,6 +343,41 @@ describe("klassifiseringsvakter: en ny leverandørhandling kan ikke komme til ut
     }
     expect(Object.fromEntries(Object.entries(found).map(([tool, actions]) => [tool, actions.sort().join(" ")]))).toEqual(LOCAL_ACTIONS);
   });
+
+  /**
+   * `comms` og `telephony` har ingen egen connector: en handling der med den INTERNE referansen og uten resolver påstår at den aldri når en leverandør. Listen er vurdert. En ny handling må vurderes: leser eller endrer den
+   * noe hos leverandøren, skal den løse leverandørens referanse.
+   */
+  const CHANNEL_LOCAL_ACTIONS: Readonly<Record<string, string>> = {
+    comms: "authorize_account check_opt_out_target evaluate_call evaluate_send lift_owner_opt_out list_accounts list_contact_conflicts list_inbound list_opt_outs list_outbound meeting_check_target meeting_commitments meeting_confirm_participant meeting_decide_commitment meeting_delete meeting_get meeting_ingest_text meeting_list record_opt_out revoke_account",
+    telephony: "cancel_call check_queued_call close_call configure_number correct_caller_match enqueue_call get_call list_calls list_numbers revoke_number"
+  };
+
+  it("lokale handlinger i comms og telephony er nøyaktig de vurderte", () => {
+    const found = Object.fromEntries(Object.keys(CHANNEL_LOCAL_ACTIONS).map((tool) => [tool, universe
+      .filter((d) => d.tool_id === tool && d.credential_ref_resolver === undefined && d.credential_ref === BUSINESS_INTERNAL_CREDENTIAL_REF)
+      .map((d) => d.action).sort().join(" ")]));
+    expect(found).toEqual(CHANNEL_LOCAL_ACTIONS);
+  });
+
+  it("oppslaget av målet (comms.check_message_target) løser leverandørens referanse per konto: en frys av leverandøren stopper det før transporten", async () => {
+    const credentials: string[] = [];
+    const transport: ToolTransport = { invoke: async (_action, _parameters, credential) => { credentials.push(credential); return { data: null }; } };
+    const def = withFreezeCoverage(commsToolDefinitions({ transport, store: { findActiveAccount: async () => ({ provider: "slack" }) } as never }))
+      .find((d) => d.action === "check_message_target") as ToolDefinition;
+    const gateway = new ToolGateway(db.appPool, allowAll, { name: "per-ref", get: async (ref: string) => `value-of-${ref}` }, controls);
+    gateway.register(def);
+    const read = () => gateway.execute({
+      identity, tool_id: "comms", action: "check_message_target", idempotency_key: `k-secfix35-${(counter += 1)}`,
+      parameters: { request_id: "rq-secfix35-0001", channel: "slack", account_ref: "T0SECFIX35", recipient: "C0SECFIX35", target_message_id: "1700000000.000100" }
+    });
+    await whileFrozen("slack", async () => {
+      expect(await read()).toMatchObject({ ok: false, reason: "connector_frozen" });
+      expect(credentials).toEqual([]);
+    });
+    expect(await read()).toMatchObject({ ok: true });
+    expect(credentials).toEqual([`value-of-${COMMS_PROVIDER_CREDENTIAL_REFS.slack}`]);
+  });
 });
 
 describe("det ene unntaket: tilbakekall av samtykke (kun redusert tilgang, ingen leverandørkall)", () => {
@@ -439,11 +474,56 @@ describe("veiene som kaller leverandøren utenom ToolGateway følger samme frys"
     expect(results["t-1"]).toMatchObject({ consents_verified: 0, accounts_synced: 0, payments: noSync });
   });
 
-  it("bank-sveipet: en frys som settes under kjøringen stopper neste bankkall (sjekkes før hvert steg)", async () => {
-    let checks = 0;
-    await runNeonomicsSweepForAllTenants(fakePool, banking(2), bankFinance, undefined, { connectorFrozen: async () => (checks += 1) > 1 });
-    expect(calls).toEqual(["bank.consents", "bank.verify", "bank.syncAccounts", "bank.accounts", "bank.reconcile", "bank.anomaly", "bank.payAnomaly"]);
-    expect(checks).toBe(2);
+  /** Et leverandørkall som setter frysen i det øyeblikket `trigger` kalles (eieren fryser mens sveipet går). */
+  function freezingAt(trigger: string): { step: <T>(name: string, value: T) => () => Promise<T>; connectorFrozen: () => Promise<boolean> } {
+    let frozen = false;
+    return {
+      step: <T>(name: string, value: T) => async (): Promise<T> => {
+        calls.push(name);
+        if (name === trigger) frozen = true;
+        return value;
+      },
+      connectorFrozen: async () => frozen
+    };
+  }
+
+  it("kort-sveipet: en frys som settes under kjøringen stopper neste kortkall, også innenfor samme kort", async () => {
+    const local = ["cards.reconcile", "cards.anomaly"];
+    for (const [trigger, before] of [
+      ["cards.state", ["cards.list", "cards.state"]],
+      ["cards.auth", ["cards.list", "cards.state", "cards.auth"]],
+      ["cards.tx", ["cards.list", "cards.state", "cards.auth", "cards.tx"]]
+    ] as const) {
+      calls.length = 0;
+      const { step, connectorFrozen } = freezingAt(trigger);
+      await runWallesterSweepForAllTenants(fakePool, {
+        listCards: step("cards.list", [{ card_id: "k1", provider_card_id: "p1" }, { card_id: "k2", provider_card_id: "p2" }]),
+        syncCardState: step("cards.state", undefined), syncAuthorizations: step("cards.auth", { inserted: 0, updated: 0 }),
+        syncTransactions: step("cards.tx", { inserted: 0, corrections_flagged: 0 }),
+        reconcileCardTransactions: step("cards.reconcile", {}), runCardAnomalyDetection: step("cards.anomaly", {})
+      } as never, undefined, { connectorFrozen });
+      expect([trigger, calls]).toEqual([trigger, [...before, ...local]]);
+    }
+  });
+
+  it("bank-sveipet: en frys som settes under kjøringen stopper neste bankkall, også innenfor samme samtykke", async () => {
+    const local = ["bank.reconcile", "bank.anomaly", "bank.payAnomaly"];
+    for (const [trigger, before] of [
+      ["bank.verify", ["bank.consents", "bank.verify", "bank.accounts"]],
+      ["bank.syncAccounts", ["bank.consents", "bank.verify", "bank.syncAccounts", "bank.accounts"]],
+      ["bank.syncTx", ["bank.consents", "bank.verify", "bank.syncAccounts", "bank.accounts", "bank.syncTx"]]
+    ] as const) {
+      calls.length = 0;
+      const { step, connectorFrozen } = freezingAt(trigger);
+      await runNeonomicsSweepForAllTenants(fakePool, {
+        listConsents: step("bank.consents", [{ consent_id: "c1", state: "active" }]),
+        listBankAccounts: step("bank.accounts", [{ bank_account_id: "a1" }, { bank_account_id: "a2" }]),
+        verifyConsent: step("bank.verify", undefined), syncAccounts: step("bank.syncAccounts", { discovered: 1, updated: 0 }),
+        syncTransactions: step("bank.syncTx", { inserted: 1, transitioned: 0, corrections_flagged: 0 }),
+        reconcileBankTransactions: step("bank.reconcile", {}), runBankAnomalyDetection: step("bank.anomaly", {})
+      } as never, { syncPendingNeonomicsPayments: step("bank.payments", noSync), runNeonomicsProviderAnomalyDetection: step("bank.payAnomaly", {}) } as never, undefined, { connectorFrozen });
+      expect([trigger, calls]).toEqual([trigger, [...before, ...local]]);
+    }
   });
 
   it("kan frys-tilstanden ikke leses, hoppes leverandørkallet over (fail closed) og feilen meldes", async () => {
@@ -451,6 +531,47 @@ describe("veiene som kaller leverandøren utenom ToolGateway følger samme frys"
     await runStripePaymentSyncForAllTenants(fakePool, finance, failures, { connectorFrozen: async () => { throw new Error("database nede"); } });
     expect(calls).toEqual(["stripe.anomaly"]);
     expect(failures.failures).toEqual([{ tenant_id: "t-1", scope: "freeze_check", error: "database nede" }]);
+  });
+
+  it("betalingssynkene spør før hver betaling og refusjon: en frys som settes under kjøringen stopper resten", async () => {
+    const intents = ["stripe", "vipps", "neonomics"].flatMap((provider) => [1, 2].map((n) => ({ id: `fin-pi-secfix35-${provider}-${n}`, provider })));
+    for (const { id, provider } of intents) {
+      await db.adminPool.query(
+        `INSERT INTO payment_intents (payment_intent_id, tenant_id, idempotency_key, purpose, amount_ore, currency, vendor_name, account_code, provider, owner_person_id, state, provider_ref)
+         VALUES ($1, $2, $3, 'secfix35', 100, 'NOK', 'Syntetisk mottaker', '6540', $4, $5, 'provider_acknowledged', $6)`,
+        [id, TENANT, `idem-${id}`, provider, OWNER, `ref-${id}`]
+      );
+    }
+    await db.adminPool.query(
+      `INSERT INTO stripe_refunds (refund_id, tenant_id, payment_intent_id, idempotency_key, state, amount_ore, currency, provider_ref)
+       VALUES ('fin-rf-secfix35-1', $1, 'fin-pi-secfix35-stripe-1', 'idem-rf-secfix35', 'provider_acknowledged', 50, 'NOK', 're-secfix35')`,
+      [TENANT]
+    );
+    const service = new FinanceService(db.appPool);
+    const refreshed: string[] = [];
+    let freezeAfter = Number.POSITIVE_INFINITY;
+    const record = async (_tenant: string, _space: string, id: string): Promise<never> => { refreshed.push(id); return {} as never; };
+    for (const method of ["refreshStripePaymentState", "refreshStripeRefundState", "refreshVippsPaymentState", "refreshNeonomicsPaymentState"] as const) {
+      vi.spyOn(service, method).mockImplementation(record as never);
+    }
+    const connectorFrozen = async (): Promise<boolean> => refreshed.length >= freezeAfter;
+    const noBank = { listConsents: async () => [], listBankAccounts: async () => [], reconcileBankTransactions: async () => ({}), runBankAnomalyDetection: async () => ({}) } as never;
+    const ownTenant = { query: async () => ({ rows: [{ tenant_id: TENANT }] }) } as unknown as pg.Pool;
+    const sweeps: Record<string, () => Promise<unknown>> = {
+      stripe: () => runStripePaymentSyncForAllTenants(ownTenant, service, undefined, { connectorFrozen }),
+      vipps: () => runVippsPaymentSyncForAllTenants(ownTenant, service, undefined, { connectorFrozen }),
+      neonomics: () => runNeonomicsSweepForAllTenants(ownTenant, noBank, service, undefined, { connectorFrozen })
+    };
+    const run = async (provider: string, after: number): Promise<number> => {
+      refreshed.length = 0;
+      freezeAfter = after;
+      await sweeps[provider]!();
+      return refreshed.length;
+    };
+    // Uten frys: to betalinger per leverandør (pluss én refusjon for Stripe). Med frys etter første: kun den ene. Etter siste betaling: refusjonen stoppes.
+    expect([await run("stripe", Number.POSITIVE_INFINITY), await run("stripe", 1), await run("stripe", 2)]).toEqual([3, 1, 2]);
+    expect([await run("vipps", Number.POSITIVE_INFINITY), await run("vipps", 1)]).toEqual([2, 1]);
+    expect([await run("neonomics", Number.POSITIVE_INFINITY), await run("neonomics", 1)]).toEqual([2, 1]);
   });
 
   it("porten husker en frys for tenanten og logger én linje", async () => {
@@ -475,7 +596,30 @@ describe("veiene som kaller leverandøren utenom ToolGateway følger samme frys"
     } as never;
     await runFinanceReconciliationForAllTenants(fakePool, reconciliation, undefined, { connectorFrozen: frozenFor("fiken") });
     await runFinanceReconciliationForAllTenants(fakePool, reconciliation, undefined, { connectorFrozen: frozenFor("stripe") });
-    expect(seen).toEqual([{ deferAlert: true, skipFiken: false, fikenFrozen: true }, { deferAlert: true, skipFiken: false }]);
+    const failures = new SweepFailureCollector();
+    await runFinanceReconciliationForAllTenants(fakePool, reconciliation, failures, { connectorFrozen: async () => { throw new Error("database nede"); } });
+    expect(seen).toEqual([
+      { deferAlert: true, skipFiken: false, fikenFrozen: true }, { deferAlert: true, skipFiken: false }, { deferAlert: true, skipFiken: false, fikenFreezeUnreadable: true }
+    ]);
+    expect(failures.failures.map((f) => f.scope)).toEqual(["freeze_check"]);
+  });
+
+  it("ingen Fiken-funn lukkes mens Fiken er frosset (eller frysen er ulesbar); en komplett liste uten frys lukker funnet", async () => {
+    await db.adminPool.query(
+      `INSERT INTO finance_reconciliation_findings (finding_id, tenant_id, finding_key, kind, severity, subject_type, subject_id, summary)
+       VALUES ('fin-fnd-secfix35', $1, 'fiken_posting_missing:payment_intent:secfix35', 'fiken_posting_missing', 'critical', 'payment_intent', 'secfix35', 'syntetisk funn')`,
+      [TENANT]
+    );
+    const status = async (): Promise<unknown> => (await db.adminPool.query("SELECT status FROM finance_reconciliation_findings WHERE finding_id = 'fin-fnd-secfix35'")).rows[0]?.status;
+    let reads = 0;
+    const fiken = { listPostings: async (): Promise<FikenPostingListing> => { reads += 1; return { complete: true, entries: [] } as unknown as FikenPostingListing; } };
+    const svc = new FinanceReconciliationService(db.appPool, { fiken });
+    for (const [options, check] of [[{ fikenFrozen: true }, "skipped_connector_frozen"], [{ fikenFreezeUnreadable: true }, "skipped_freeze_check_failed"]] as const) {
+      const report = await svc.reconcileFinance(TENANT, "business", "sweep", options);
+      expect([reads, report.checks["fiken"], await status()]).toEqual([0, check, "open"]);
+    }
+    await svc.reconcileFinance(TENANT, "business", "sweep");
+    expect([reads, await status()]).toEqual([1, "resolved"]);
   });
 
   it("avstemmingen med frosset Fiken leser ikke Fiken og sier det i sjekkene; uten frys leses den", async () => {
@@ -503,6 +647,22 @@ describe("veiene som kaller leverandøren utenom ToolGateway følger samme frys"
     });
   });
 
+  it("opphevelse med register-id-en fjerner raden og tilkoblingens eget verktøy-mål, aldri en annen tilkoblings frys", async () => {
+    const own = new Map(FREEZABLE.map((c) => [c.id, connectorFreezeForms(c.id)]));
+    const all = [...new Set([...own.values()].flat())].sort();
+    try {
+      for (const [id, forms] of own) {
+        for (const target of all) await controls.freezeConnectorDurable(target, "secfix35", OWNER);
+        await service.unfreezeConnector(id, OWNER);
+        const left = new Set((await controls.listFrozenConnectorsDurable()).map((row) => row.connector_id));
+        const removedElsewhere = all.filter((target) => !left.has(target) && !forms.includes(target));
+        expect([id, left.has(id), removedElsewhere]).toEqual([id, false, []]);
+      }
+    } finally {
+      for (const target of all) await controls.unfreezeConnectorDurable(target, OWNER);
+    }
+  });
+
   it("kameravaktens stoppsjekk ser en frys lagret under begge navnene på Home Assistant", async () => {
     for (const stored of ["home_assistant", "home-assistant"]) {
       const guard = createVisionPollerGuard({
@@ -525,16 +685,37 @@ describe("veiene som kaller leverandøren utenom ToolGateway følger samme frys"
     return { poller: instance, fetches: () => fetches };
   }
 
-  it("Telegram-polleren henter ingenting mens tilkoblingen er frosset, og henter igjen etter opphevelse", async () => {
+  it("Telegram-polleren henter ingenting mens tilkoblingen er frosset, henter igjen etter opphevelse, og logger kun overgangene", async () => {
     const check = connectorFrozenCheck(controls);
     const p = poller(() => check("telegram"));
+    const lines: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line: string) => void lines.push(line));
+    await p.poller.poll();
+    expect(lines).toEqual([]);
     await whileFrozen("telegram", async () => {
       await p.poller.poll();
-      expect(p.fetches()).toBe(0);
+      await p.poller.poll();
+      expect(p.fetches()).toBe(1);
     });
     await p.poller.poll();
-    expect(p.fetches()).toBe(1);
+    await p.poller.poll();
+    expect(p.fetches()).toBe(3);
+    expect(lines.map((line) => JSON.parse(line) as object)).toEqual([{ msg: "telegram_poll_paused_connector_frozen" }, { msg: "telegram_poll_resumed" }]);
     vi.unstubAllGlobals();
+  });
+
+  it("lesingen av frys-tilstanden har en frist: en lesing som aldri svarer er en lesefeil, ikke «ikke frosset»", async () => {
+    const hanging = { isFrozenDurable: () => new Promise<boolean>(() => undefined) };
+    await expect(connectorFrozenCheck(hanging, { readTimeoutMs: 20 })("telegram")).rejects.toThrow("connector_freeze_read_timeout");
+    vi.useFakeTimers();
+    try {
+      const rejected = expect(connectorFrozenCheck(hanging)("telegram")).rejects.toThrow("connector_freeze_read_timeout");
+      await vi.advanceTimersByTimeAsync(CONNECTOR_FREEZE_READ_TIMEOUT_MS);
+      await rejected;
+      expect(CONNECTOR_FREEZE_READ_TIMEOUT_MS).toBe(3_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("Telegram-polleren henter heller ikke når frys-tilstanden ikke kan leses, og varsler det", async () => {

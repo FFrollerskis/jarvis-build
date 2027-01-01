@@ -56,6 +56,7 @@ export async function runNeonomicsSweepForAllTenants(pool: pg.Pool, banking: Ban
             try {
               await banking.verifyConsent(tenantId, "business", consent.consent_id);
               result.consents_verified++;
+              if (await frozen()) break;
               const sync = await banking.syncAccounts(tenantId, "business", consent.consent_id);
               result.accounts_synced += sync.discovered + sync.updated;
             } catch (err) {
@@ -96,7 +97,7 @@ export async function runNeonomicsSweepForAllTenants(pool: pg.Pool, banking: Ban
           failures?.record(tenantId, err, "consent_list");
         }
         try {
-          if (!(await frozen())) result.payments = await finance.syncPendingNeonomicsPayments(tenantId, "business");
+          if (!(await frozen())) result.payments = await finance.syncPendingNeonomicsPayments(tenantId, "business", frozen);
           // D-442: tjenesten fanger per-betalings-feil og returnerer kun et tall - en leverandørnedetid skal ikke bokføres som en fullført dag.
           if (result.payments.failed > 0) failures?.record(tenantId, `${result.payments.failed} betaling(er) kunne ikke synkes`, "payments");
         } catch (err) {

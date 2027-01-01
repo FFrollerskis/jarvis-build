@@ -30,7 +30,8 @@ export async function runStripePaymentSyncForAllTenants(pool: pg.Pool, financeSe
     try {
       await inOrgRuntime("stripe-payment-sync", tenantId, async () => {
         // Eierens frys stopper leverandørkallet; avviksdeteksjonen under er lokal og kjører uansett.
-        const sync = (await sweepFreezeGate(options, "stripe", tenantId, failures)()) ? { synced: 0, failed: 0 } : await financeService.syncPendingStripePayments(tenantId, "business");
+        const frozen = sweepFreezeGate(options, "stripe", tenantId, failures);
+        const sync = (await frozen()) ? { synced: 0, failed: 0 } : await financeService.syncPendingStripePayments(tenantId, "business", frozen);
         // D-442: tjenesten fanger per-betalings-feil og returnerer kun et tall - en leverandørnedetid ({synced:0, failed:n}) skal ikke bokføres som en fullført dag.
         if (sync.failed > 0) failures?.record(tenantId, `${sync.failed} betaling(er) kunne ikke synkes`, "payments");
         const anomalies = await financeService.runProviderAnomalyDetection(tenantId, "business");

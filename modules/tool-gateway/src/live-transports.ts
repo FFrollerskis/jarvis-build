@@ -2366,6 +2366,7 @@ export class TelegramCommandPoller {
 
   private offsetLoaded = false;
   private consecutiveFailures = 0;
+  private pausedByOwner = false;
 
   private fail(failure: Omit<TelegramPollFailure, "consecutive">): void {
     this.consecutiveFailures += 1;
@@ -2401,12 +2402,19 @@ export class TelegramCommandPoller {
     this.polling = true;
     try {
       if (this.options.paused) {
+        let paused: boolean;
         try {
-          if (await this.options.paused()) return;
+          paused = await this.options.paused();
         } catch (err) {
           this.fail({ kind: "freeze_check", detail: err instanceof Error ? redactForLog(err.message, 120) : "unknown" });
           return;
         }
+        // Kun overgangene logges (polleren går hvert 4. sekund).
+        if (paused !== this.pausedByOwner) {
+          this.pausedByOwner = paused;
+          console.log(JSON.stringify({ msg: paused ? "telegram_poll_paused_connector_frozen" : "telegram_poll_resumed" }));
+        }
+        if (paused) return;
       }
       if (!this.offsetLoaded && this.options.offsetStore) {
         try {

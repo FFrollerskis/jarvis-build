@@ -20,11 +20,12 @@ export interface FinanceSweepOptions {
 export type FinanceSweepConnector = "stripe" | "vipps" | "neonomics" | "wallester" | "fiken";
 
 /**
- * Sveipets frys-sjekk for én connector i én tenant: `true` = hopp over leverandørkallet (de lokale stegene kjører uansett). Spørres før hvert leverandørsteg, så en frys som settes under kjøringen virker fra neste steg.
- * Når den først har vært frosset står den slik for denne tenanten, og det logges én linje. Kan frys-tilstanden ikke leses, hoppes det også over (fail closed) og feilen meldes, så sveipet forsøkes på nytt.
- * En frys er ikke en feil i kjøringen.
+ * Sveipets frys-sjekk for én connector i én tenant: `true` = hopp over leverandørkallet (de lokale stegene kjører uansett). Spørres før hver betaling og refusjon i betalingssynkene, før hvert kall per samtykke,
+ * konto og kort, og én gang før regnskapslesingen. Én slik operasjon kan selv gjøre flere leverandørkall, og et kall som allerede pågår avbrytes ikke.
+ * Når den først har slått til står den slik for denne tenanten, og det logges én linje. Kan frys-tilstanden ikke leses, hoppes det også over (fail closed), feilen meldes så sveipet forsøkes på nytt, og
+ * `onUnreadable` kalles (kalleren skal ikke vise det som en frys). En frys er ikke en feil i kjøringen.
  */
-export function sweepFreezeGate(options: FinanceSweepOptions, connectorId: FinanceSweepConnector, tenantId: string, failures?: SweepFailureCollector): () => Promise<boolean> {
+export function sweepFreezeGate(options: FinanceSweepOptions, connectorId: FinanceSweepConnector, tenantId: string, failures?: SweepFailureCollector, onUnreadable?: () => void): () => Promise<boolean> {
   let blocked = false;
   return async () => {
     if (blocked || options.connectorFrozen === undefined) return blocked;
@@ -37,6 +38,7 @@ export function sweepFreezeGate(options: FinanceSweepOptions, connectorId: Finan
       blocked = true;
       console.error(JSON.stringify({ msg: "finance_sweep_freeze_check_failed", connector_id: connectorId, tenant_id: tenantId, error: redactForLog(err instanceof Error ? err.message : String(err), 200) }));
       failures?.record(tenantId, err, "freeze_check");
+      onUnreadable?.();
     }
     return blocked;
   };

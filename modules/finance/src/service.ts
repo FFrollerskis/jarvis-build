@@ -2029,8 +2029,9 @@ export class FinanceService {
    * `refreshStripePaymentState()`-kjøring er sin egen transaksjon,
    * feil på ÉN rad velter ALDRI resten - samme feilisolasjons-prinsipp som
    * `runFullSweep()`/`syncTenant()`-mønstrene ellers i workspacet).
+   * `stop` spørres før hver rad: `true` avslutter synken (eierens frys, satt mens den kjører).
    */
-  async syncPendingStripePayments(tenantId: string, memorySpace: MemorySpace): Promise<{ synced: number; failed: number }> {
+  async syncPendingStripePayments(tenantId: string, memorySpace: MemorySpace, stop?: () => Promise<boolean>): Promise<{ synced: number; failed: number }> {
     const pending = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(
         `SELECT payment_intent_id FROM payment_intents WHERE tenant_id = $1 AND memory_space_id = $2 AND provider = 'stripe' AND state = 'provider_acknowledged'`,
@@ -2041,6 +2042,7 @@ export class FinanceService {
     let synced = 0;
     let failed = 0;
     for (const paymentIntentId of pending) {
+      if (await stop?.()) break;
       try {
         await this.refreshStripePaymentState(tenantId, memorySpace, paymentIntentId);
         synced++;
@@ -2063,6 +2065,7 @@ export class FinanceService {
       return (rows as Array<{ refund_id: string }>).map((r) => r.refund_id);
     });
     for (const refundId of pendingRefunds) {
+      if (await stop?.()) break;
       try {
         await this.refreshStripeRefundState(tenantId, memorySpace, refundId);
         synced++;
@@ -2914,8 +2917,8 @@ export class FinanceService {
     );
   }
 
-  /** Worker-sveip (byggeordrens §14): synker alle ikke-terminale Vipps-`payment_intents` for en tenant. SAMME retry-/krasj-trygg struktur som `syncPendingStripePayments()`. */
-  async syncPendingVippsPayments(tenantId: string, memorySpace: MemorySpace): Promise<{ synced: number; failed: number }> {
+  /** Worker-sveip (byggeordrens §14): synker alle ikke-terminale Vipps-`payment_intents` for en tenant. SAMME retry-/krasj-trygg struktur som `syncPendingStripePayments()` (også `stop`). */
+  async syncPendingVippsPayments(tenantId: string, memorySpace: MemorySpace, stop?: () => Promise<boolean>): Promise<{ synced: number; failed: number }> {
     const pending = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(
         `SELECT payment_intent_id FROM payment_intents WHERE tenant_id = $1 AND memory_space_id = $2 AND provider = 'vipps' AND state = 'provider_acknowledged'`,
@@ -2926,6 +2929,7 @@ export class FinanceService {
     let synced = 0;
     let failed = 0;
     for (const paymentIntentId of pending) {
+      if (await stop?.()) break;
       try {
         await this.refreshVippsPaymentState(tenantId, memorySpace, paymentIntentId);
         synced++;
@@ -3231,7 +3235,7 @@ export class FinanceService {
   }
 
   /** Worker-sveip (byggeordrens §17): synker alle ikke-terminale Neonomics-`payment_intents`. SAMME feilisolasjons-struktur som Stripe-/Vipps-sveipene (tapt samtykke på ÉN intent velter aldri resten). */
-  async syncPendingNeonomicsPayments(tenantId: string, memorySpace: MemorySpace): Promise<{ synced: number; failed: number }> {
+  async syncPendingNeonomicsPayments(tenantId: string, memorySpace: MemorySpace, stop?: () => Promise<boolean>): Promise<{ synced: number; failed: number }> {
     const pending = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(
         `SELECT payment_intent_id FROM payment_intents WHERE tenant_id = $1 AND memory_space_id = $2 AND provider = 'neonomics' AND state = 'provider_acknowledged'`,
@@ -3242,6 +3246,7 @@ export class FinanceService {
     let synced = 0;
     let failed = 0;
     for (const paymentIntentId of pending) {
+      if (await stop?.()) break;
       try {
         await this.refreshNeonomicsPaymentState(tenantId, memorySpace, paymentIntentId);
         synced++;

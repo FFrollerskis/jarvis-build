@@ -393,6 +393,8 @@ export interface ReconcileOptions {
   readonly skipFiken?: boolean;
   /** `true`: eieren har frosset Fiken, så leverandørlesingen hoppes over. `checks.fiken` sier det, og ingen Fiken-funn lukkes. */
   readonly fikenFrozen?: boolean;
+  /** `true`: frys-tilstanden kunne ikke leses, så leverandørlesingen hoppes over (fail closed) uten at den meldes som en frys. Ingen Fiken-funn lukkes. */
+  readonly fikenFreezeUnreadable?: boolean;
 }
 
 interface AlertItem {
@@ -418,7 +420,7 @@ export interface FinanceReconciliationDeps {
   readonly options?: FinanceReconciliationOptions;
 }
 
-export type CheckStatus = "ok" | "skipped_no_credentials" | "skipped_not_configured" | "skipped_no_tenant_binding" | "skipped_connector_frozen" | "incomplete" | `failed:${string}`;
+export type CheckStatus = "ok" | "skipped_no_credentials" | "skipped_not_configured" | "skipped_no_tenant_binding" | "skipped_connector_frozen" | "skipped_freeze_check_failed" | "incomplete" | `failed:${string}`;
 
 export interface ReconciliationReport {
   readonly run_id: string;
@@ -592,6 +594,8 @@ export class FinanceReconciliationService {
       // Fiken: leverandørlesing UTENFOR enhver DB-transaksjon (JARVIS-019).
       if (options.skipFiken) {
         checks["fiken"] = "skipped_no_tenant_binding";
+      } else if (options.fikenFreezeUnreadable) {
+        checks["fiken"] = "skipped_freeze_check_failed";
       } else if (options.fikenFrozen) {
         checks["fiken"] = "skipped_connector_frozen";
       } else if (!this.deps.fiken) {

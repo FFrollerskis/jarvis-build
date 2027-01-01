@@ -49,9 +49,11 @@ export async function runWallesterSweepForAllTenants(pool: pg.Pool, cards: CardS
             try {
               await cards.syncCardState(tenantId, "business", card.card_id);
               result.cards_state_synced++;
+              if (await frozen()) break;
               const auths = await cards.syncAuthorizations(tenantId, "business", card.card_id);
               result.authorizations.inserted += auths.inserted;
               result.authorizations.updated += auths.updated;
+              if (await frozen()) break;
               const txs = await cards.syncTransactions(tenantId, "business", card.card_id);
               result.transactions.inserted += txs.inserted;
               result.transactions.corrections_flagged += txs.corrections_flagged;
