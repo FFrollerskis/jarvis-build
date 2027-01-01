@@ -19,8 +19,8 @@
     "files": [
       "apps/api/src/owner-ui/contract.ts"
     ],
-    "fingerprint": "sha256:a6ed56e8633a1e78e60153fedcd95fe69b9ed25bcc69b1bca4becd188f01a6fb",
-    "changed_at": "2027-01-01T14:34:19.447Z"
+    "fingerprint": "sha256:892a750f18c41bb4383088296c809d6f28f3a938110ccef4ac93d6cd82069666",
+    "changed_at": "2027-01-01T21:07:01.000Z"
   },
   "code_paths": [
     "apps/api/src/owner-ui",

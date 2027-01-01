@@ -104,6 +104,13 @@ describe("FLYT erfaringer: liste -> detaljer -> rett -> vist -> glem", () => {
     await page.waitFor(() => rowButton(page, "experience.get", b) === undefined && rowButton(page, "experience.get", a) !== undefined, "kun eldre enn b");
     expect(callsTo(page, READ_PATH).at(-1)?.body).toMatchObject({ action: "list", before: b });
     expect(rowButton(page, "experience.forget", a)).toBeDefined();
+    // Oppfriskningen (knappen; det samme skjer hvert minutt og når fanen vises igjen) beholder visningen eieren valgte.
+    const listReads = (): number => callsTo(page, READ_PATH).filter((c) => c.body["action"] === "list").length;
+    const before = listReads();
+    page.byId("refresh").dispatch("click");
+    await page.waitFor(() => listReads() > before && rowButton(page, "experience.get", a) !== undefined, "listen hentet på nytt");
+    expect(callsTo(page, READ_PATH).filter((c) => c.body["action"] === "list").at(-1)?.body).toMatchObject({ before: b });
+    expect(rowButton(page, "experience.get", b)).toBeUndefined();
     setField(page, "experience.list", "before", "");
     submitForm(page, "experience.list");
     await page.waitFor(() => rowButton(page, "experience.get", b) !== undefined && rowButton(page, "experience.get", a) !== undefined, "begge igjen");
@@ -140,5 +147,24 @@ describe("FLYT erfaringer: liste -> detaljer -> rett -> vist -> glem", () => {
     }
     // Siden skriver aldri HTML fra serversvar, og ingen knapp finnes uten synlig rad.
     expect(buttonsFor(page, "experience.correct")).toHaveLength(1);
+  });
+
+  it("omlastingen etter en skriving beholder «Eldre enn»-visningen", async () => {
+    const older = await seed();
+    const newer = await seed();
+    const { route } = pageRoute(world, server);
+    const page = runPage(HTML, route, { pathname: "/owner", hash: "#experience" });
+    await loaded(page);
+    await settled(page, "experience-list");
+    setField(page, "experience.list", "before", newer);
+    submitForm(page, "experience.list");
+    await page.waitFor(() => rowButton(page, "experience.get", newer) === undefined && rowButton(page, "experience.correct", older) !== undefined, "kun eldre enn den nyeste");
+    await press(page, "experience.correct", older);
+    await waitDialog(page);
+    answerDialog(page, "ok");
+    await page.waitFor(() => messageOf(page, "experience.correct").includes("Utført") && !dialogOpen(page), "rettet");
+    await page.waitFor(() => rowButton(page, "experience.get", older) !== undefined && rowButton(page, "experience.correct", older) === undefined, "raden står som rettet i samme visning");
+    expect(rowButton(page, "experience.get", newer)).toBeUndefined();
+    expect(callsTo(page, READ_PATH).filter((c) => c.body["action"] === "list").at(-1)?.body).toMatchObject({ before: newer });
   });
 });

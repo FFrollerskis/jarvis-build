@@ -545,6 +545,8 @@
     // Utelatt eller ukjent = «bremsen stopper den ikke» (dialogen advarer om nettopp det).
     if (raw.under_lockdown === "refused") action.under_lockdown = "refused";
     if (typeof raw.unknown_hint_no === "string" && raw.unknown_hint_no.length <= 300) action.unknown_hint_no = raw.unknown_hint_no;
+    // Kun lesehandlinger: omlasting bruker da eierens sist innsendte verdier (se reloadValues).
+    if (raw.keep_values_on_reload === true && action.mode === "read") action.keep_values_on_reload = true;
     action.confirm_details = cleanConfirmDetails(raw.confirm_details);
     return action;
   }
@@ -1099,15 +1101,21 @@
     }
     return false;
   }
+  // Verdiene en omlasting bruker: eierens sist innsendte der handlingen ber om å beholde dem (f.eks. blading; lagret på resultatfeltet, så et nytt panel starter på nytt), ellers feltenes standardverdier.
+  function reloadValues(action) {
+    const area = resultAreas[action.id];
+    if (area && area.keptValues !== undefined) return area.keptValues;
+    const values = Object.create(null);
+    for (const f of action.fields) if (f.default !== undefined) values[f.name] = f.default;
+    return values;
+  }
   function autoLoad(surface) {
     for (const section of surface.sections) {
       for (const id of section.auto_load) {
         const action = actionById(surface, id);
         if (action === null || action.mode !== "read") continue;
         if (action.fields.some((f) => f.required && f.default === undefined)) continue;
-        const values = Object.create(null);
-        for (const f of action.fields) if (f.default !== undefined) values[f.name] = f.default;
-        void loadRead(surface, action, values);
+        void loadRead(surface, action, reloadValues(action));
       }
     }
   }
@@ -1204,11 +1212,9 @@
     await Promise.all(ids.map((id) => {
       const read = actionById(surface, id);
       if (read === null || read.mode !== "read") return Promise.resolve(false);
-      const values = Object.create(null);
-      for (const f of read.fields) if (f.default !== undefined) values[f.name] = f.default;
       // Detaljer vist fra den gamle listen kan gjelde noe som nå er endret eller borte: de tømmes.
       for (const bound of boundActions(surface, read)) if (bound.mode === "read" && resultAreas[bound.id]) resultAreas[bound.id].textContent = "";
-      return loadRead(surface, read, values);
+      return loadRead(surface, read, reloadValues(read));
     }));
   }
 
@@ -1362,6 +1368,7 @@
     const { values, errors } = collect(widgets);
     if (errors.length > 0) { setMessage(msg, "error", errors.join(" ")); return; }
     setMessage(msg, "", "");
+    if (action.keep_values_on_reload === true && resultAreas[action.id]) resultAreas[action.id].keptValues = values;
     await loadRead(surface, action, values);
   }
 

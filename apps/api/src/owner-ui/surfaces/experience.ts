@@ -22,6 +22,7 @@ interface Presentation {
   readonly rollback_no?: string;
   readonly destructive?: true;
   readonly auto_load?: true;
+  readonly keep_values_on_reload?: true;
   readonly row_binding?: OwnerUiRowBinding;
   readonly typed_confirm?: OwnerUiTypedConfirm;
   readonly preview_action?: string;
@@ -39,6 +40,7 @@ function reads(): Readonly<Record<ExperienceLedgerAction, Presentation>> {
   return {
     list: {
       id: LIST_ID, label_no: "Erfaringene", description_no: "Det Jarvis har registrert som skjedd: referanser og lukkede trekk, nyeste først, høyst 100 om gangen. Eldre vises ved å lime inn id-en til nederste rad i «Eldre enn». Lesingen endrer ingenting.", capability_class: "A", reversible: true, auto_load: true,
+      keep_values_on_reload: true,
       fields: [
         { name: "task_family", kind: "enum", label_no: "Oppgavefamilie (valgfritt)", required: false, options: FAMILY_OPTIONS },
         { name: "outcome", kind: "enum", label_no: "Utfall (valgfritt)", required: false, options: [{ value: "SUCCESS", label_no: "Vellykket" }, { value: "FAILED", label_no: "Mislykket" }, { value: "UNKNOWN", label_no: "Ukjent" }] },
@@ -102,7 +104,8 @@ function actionOf(path: string, spec: RouteSpec, keys: readonly string[], presen
     ...(present.row_binding !== undefined ? { row_binding: present.row_binding } : {}), ...(present.preview_action !== undefined ? { preview_action: present.preview_action } : {}),
     ...(present.error_texts !== undefined ? { error_texts: present.error_texts } : {}),
     ...(mode === "write" && refusedUnderLockdown(path) ? { under_lockdown: "refused" as const } : {}),
-    ...(present.unknown_hint_no !== undefined ? { unknown_hint_no: present.unknown_hint_no } : {})
+    ...(present.unknown_hint_no !== undefined ? { unknown_hint_no: present.unknown_hint_no } : {}),
+    ...(present.keep_values_on_reload === true ? { keep_values_on_reload: true as const } : {})
   };
 }
 

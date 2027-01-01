@@ -170,6 +170,8 @@ export interface OwnerSurfaceAction {
   readonly confirm_details?: readonly OwnerUiReplyDetail[];
   /** Setningen om gjentatte forsøk i «utfall ukjent»-meldingen (utelatt = standardteksten om uavklarte handlinger). */
   readonly unknown_hint_no?: string;
+  /** Lesehandling: automatisk oppfriskning og omlasting etter en skriving bruker eierens sist innsendte verdier (f.eks. blading), ikke standardverdiene. Utelatt = standardverdiene. */
+  readonly keep_values_on_reload?: true;
 }
 
 export interface OwnerUiSection {
