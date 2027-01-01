@@ -17,7 +17,7 @@
 
 **Når sveipene sjekker:** før hver betaling og refusjon i betalingssynkene, før hvert kall per samtykke, konto og kort, og én gang før regnskapslesingen. Slår frysen til, gjelder den resten av sveipet for den tenanten. En operasjon som allerede er i gang fullføres, også når den selv gjør flere leverandørkall.
 
-Kan frys-tilstanden ikke leses (lesingen har en frist på 3 sekunder på disse veiene): sveipene og polleren hopper over leverandørkallet (fail closed; `finance_sweep_freeze_check_failed`, `telegram_poll_failed kind=freeze_check`, og sveipet registrerer feilen så jobben kjøres på nytt). Nødvarselet og budsjettvarselet sendes likevel (nødvarselet finnes for når databasen er nede) og logger `watchdog_alert_freeze_check_failed`.
+Lesingen av frys-tilstanden på disse veiene har en frist på 3 sekunder, og databasen avbryter selv spørringen etter 2 sekunder. Hver sjekk har høyst én utestående lesing per tilkobling, så en hengende lesing samler ikke opp forbindelser. Kan tilstanden ikke leses: sveipene og polleren hopper over leverandørkallet (fail closed; `finance_sweep_freeze_check_failed`, `telegram_poll_failed kind=freeze_check`, og sveipet registrerer feilen så jobben kjøres på nytt). Nødvarselet og budsjettvarselet sendes likevel (nødvarselet finnes for når databasen er nede) og logger `watchdog_alert_freeze_check_failed`.
 
 **Konsekvenser av en Telegram-frys:**
 
@@ -53,7 +53,7 @@ Se etter frys-rader med en register-id (f.eks. `gmail`); de virker på tilkoblin
 SELECT control_target, reason, changed_at FROM owner_control_state WHERE control_kind = 'connector_freeze' ORDER BY 1;
 ```
 
-Rader du ikke vil ha fjernes med «Gjenoppta» på tilkoblingens kort (fjerner raden under register-id-en og tilkoblingens eget verktøy-mål, aldri andres) eller med `unfreeze_connector` (fjerner den oppgitte id-en og de oversatte).
+Rader du ikke vil ha fjernes i Autoritet-senteret (knapp per rad) eller med `unfreeze_connector`, som fjerner den oppgitte id-en og id-ene en frys av den lagres som. «Gjenoppta» på tilkoblingens kort gjør det samme for id-en raden står under (register-id-en, ellers tilkoblingens eget verktøy-mål). For `stripe`, `vipps`, `neonomics` og `fiken` fjernes da bare register-id-raden: en rad under `finance_stripe`, `finance_vipps`, `finance_neonomics` eller `finance` blir stående, og kortet har ingen knapp for en slik rad alene. Blir det stående rader som kan stoppe tilkoblingen (også delte rader som `finance` og `comms`), lover knappen ikke at handlingene virker igjen; den navngir radene og viser til Autoritet-senteret.
 
 ## 4. Slik tester du på NAS (NOT VERIFIED - ikke kjørt ennå)
 

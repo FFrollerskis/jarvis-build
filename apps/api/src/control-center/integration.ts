@@ -7,7 +7,7 @@ import {
   type ControlAction, type ControlCenterDefinition, type ControlCenterBuildContext, type ControlCenterParts, type ControlItem, type ControlSection, type ControlStatus
 } from "@jarvis/executive";
 import type { MeshStatus } from "@jarvis/model-gateway";
-import type { OwnerControls } from "@jarvis/policy";
+import { freezeTargetsStopping, type OwnerControls } from "@jarvis/policy";
 import { CONNECTOR_REGISTRY, SKIPPED_KILL_SWITCH_MARKERS, SKIPPED_KILL_SWITCH_UNREADABLE_MARKER, type ConnectorDefinition, type ToolDefinition, type ToolGateway } from "@jarvis/tool-gateway";
 import { modelFreezeTarget } from "../provider-pause.ts";
 import { actionRequiresStepUp } from "../step-up.ts";
@@ -316,6 +316,22 @@ export function connectorViews(
   });
 }
 
+/**
+ * Lagrede frys-rader som fortsatt stopper en handling for connectoren når `removed` er opphevet. Leses av det gatewayen håndhever (`tool_id` og `connector_ids_for` for referansen handlingen bruker), så delte
+ * verktøy-rader (`finance`, `comms`) er med uten å være nevnt noe sted.
+ */
+function rowsStillStopping(connector: ConnectorDefinition, defs: readonly ToolDefinition[], stored: Iterable<string>, removed: ReadonlySet<string>): string[] {
+  const refs = [...connector.credential_refs, ...(connector.optional_credential_refs ?? [])];
+  const stopping = new Set<string>();
+  for (const def of defs) {
+    for (const ref of def.credential_ref_resolver !== undefined ? refs : [def.credential_ref]) {
+      const ids = def.connector_ids_for?.(ref) ?? [];
+      if (ids.includes(connector.id)) for (const id of [def.tool_id, ...ids]) for (const row of freezeTargetsStopping(id)) stopping.add(row);
+    }
+  }
+  return [...stored].filter((row) => stopping.has(row) && !removed.has(row)).sort();
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Lesere (alle kilder er LESING; en kilde som feiler gjør kun de berørte tallene ukjente)
 // ---------------------------------------------------------------------------------------------------------------------
@@ -497,6 +513,8 @@ export interface IntegrationCenterDeps {
    */
   toolGateway: Pick<ToolGateway, "secretPresence" | "health" | "list" | "get"> & Partial<Pick<ToolGateway, "secretsHealth">>;
   ownerControls: Pick<OwnerControls, "listFrozenConnectorsDurable" | "listRevokedCredentialsDurable">;
+  /** Id-ene `unfreeze_connector` fjerner utover den den får (eierens frys-oversettelse, `createFreezeTargetResolver`). Utelatt = kun id-en selv regnes som fjernet, så kortet aldri lover mer enn det vet. */
+  unfreezeTargets?: (connectorId: string) => readonly string[];
   /** Mesh-status for modellleverandørene (anthropic/openai/gemini har ingen ToolGateway-live-test). Utelatt = deres helse er ukjent. */
   meshStatus?: () => Pick<MeshStatus, "providers">;
   /** Standard: `CONNECTOR_REGISTRY`. Injiserbar for tester. */
@@ -927,16 +945,19 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
             description_no: `Kjører ${def.display_name}s trygge lesetest mot leverandøren nå (ingen endring, resultatet oppdaterer helsen).`, ...anchor
           }));
         }
-        // Opphevelsen peker på register-id-en når frysen er lagret der (fjerner den og connectorens eget verktøy-mål, aldri andres), ellers på verktøy-id-en.
+        // Opphevelsen peker på register-id-en når frysen er lagret der (fjerner den og målene en frys av den oversettes til, aldri en annen tilkoblings frys), ellers på verktøy-id-en.
         const unfreezeTarget = registerFrozenAt !== undefined ? def.id : v.freeze_target;
         if (frozenAt !== undefined && unfreezeTarget !== null) {
+          // Blir andre rader stående og stopper tilkoblingen, lover knappen ikke at handlingene virker igjen.
+          const remaining = rowsStillStopping(def, defs, frozen.keys(), new Set([unfreezeTarget, ...(deps.unfreezeTargets?.(unfreezeTarget) ?? [])]));
+          const lifts = unfreezeTarget === v.freeze_target ? `Opphever pausen av verktøyet «${unfreezeTarget}»` : `Opphever frysen av tilkoblingen «${unfreezeTarget}»`;
           actions.push(controlAction({
             id: `integration.unfreeze:${def.id}`, label: `Gjenoppta ${def.display_name}`, endpoint: "/executive/mutate",
             body: { action: "unfreeze_connector", parameters: { connector_id: unfreezeTarget } },
             risk_class: riskOf(deps.toolGateway, "executive", "unfreeze_connector"), requires_step_up: actionRequiresStepUp("unfreeze_connector"), reversible: true,
-            description_no: unfreezeTarget === v.freeze_target
-              ? `Opphever pausen av verktøyet «${unfreezeTarget}»: ${def.display_name}-handlinger virker igjen.`
-              : `Opphever frysen av tilkoblingen «${unfreezeTarget}»: ${def.display_name}-handlinger virker igjen.`,
+            description_no: remaining.length === 0
+              ? `${lifts}: ${def.display_name}-handlinger virker igjen.`
+              : `${lifts}, men andre lagrede frys-rader kan fortsatt stoppe ${def.display_name}-handlinger: ${remaining.map((row) => `«${row}»`).join(", ")}. De oppheves i Autoritet-senteret.`,
             rollback_no: "Pause connectoren på nytt.", ...anchor
           }));
         } else if (v.freeze_target !== null && v.configured === "yes") {

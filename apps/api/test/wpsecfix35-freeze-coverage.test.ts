@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
 import { PROVIDER_CREDENTIAL_REFS as COMMS_PROVIDER_CREDENTIAL_REFS, commsToolDefinitions } from "@jarvis/comms";
 import { SweepFailureCollector, type IdentityContext, type JsonValue } from "@jarvis/contracts";
+import { ControlCenterRegistry, type ControlCenterReport } from "@jarvis/executive";
 import {
   FinanceReconciliationService, FinanceService, NeonomicsFinanceTransport, runFinanceReconciliationForAllTenants, runNeonomicsSweepForAllTenants, runStripePaymentSyncForAllTenants,
   runVippsPaymentSyncForAllTenants, runWallesterSweepForAllTenants, sweepFreezeGate, type FinanceSweepConnector, type FikenPostingListing
@@ -15,13 +16,15 @@ import {
   CONNECTOR_REGISTRY, FINANCE_PROVIDER_CREDENTIAL_REFS, FREEZE_COVERAGE_EXCEPTIONS, TelegramCommandPoller, ToolGateway, connectorFreezeForms, revocationAwareSecrets, withFreezeCoverage,
   type ConnectorDefinition, type TelegramPollFailure, type ToolDefinition, type ToolTransport
 } from "@jarvis/tool-gateway";
-import { CONNECTOR_FREEZE_READ_TIMEOUT_MS, connectorFrozenCheck } from "../src/connector-freeze.ts";
+import { CONNECTOR_FREEZE_READ_TIMEOUT_MS, CONNECTOR_FREEZE_SERVER_TIMEOUT_MS, connectorFrozenCheck } from "../src/connector-freeze.ts";
+import { createIntegrationCenter } from "../src/control-center/integration.ts";
 import { createFreezeTargetResolver, ownerControlTargetResolvers } from "../src/owner-control-targets.ts";
 import { createOwnerControlsService } from "../src/provider-pause.ts";
 import { createVisionPollerGuard } from "../src/vision-runtime.ts";
 import { createWatchdogAlertSink } from "../src/watchdog-alert-sink.ts";
 import { productionClassCUniverse } from "./support/class-c-universe.ts";
 import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
+import { ScriptedPool } from "./support/scripted-pool.ts";
 
 /**
  * Eierens frys av en tilkobling dekker ALLE handlinger for tilkoblingen. Kravet testes mot det ekte verktøyregisteret og det ekte connector-registeret (begge leses ved kjøring, ingen navneliste som kan bli foreldet):
@@ -647,21 +650,86 @@ describe("veiene som kaller leverandøren utenom ToolGateway følger samme frys"
     });
   });
 
-  it("opphevelse med register-id-en fjerner raden og tilkoblingens eget verktøy-mål, aldri en annen tilkoblings frys", async () => {
+  it("opphevelse med register-id-en fjerner den og målene en frys av den oversettes til, aldri en annen tilkoblings frys (for stripe, vipps, neonomics og fiken blir verktøy-raden stående)", async () => {
     const own = new Map(FREEZABLE.map((c) => [c.id, connectorFreezeForms(c.id)]));
     const all = [...new Set([...own.values()].flat())].sort();
+    const removedBy: Record<string, string[]> = {};
     try {
       for (const [id, forms] of own) {
         for (const target of all) await controls.freezeConnectorDurable(target, "secfix35", OWNER);
         await service.unfreezeConnector(id, OWNER);
         const left = new Set((await controls.listFrozenConnectorsDurable()).map((row) => row.connector_id));
-        const removedElsewhere = all.filter((target) => !left.has(target) && !forms.includes(target));
-        expect([id, left.has(id), removedElsewhere]).toEqual([id, false, []]);
+        const removed = all.filter((target) => !left.has(target));
+        const translated = resolver(id);
+        expect([id, removed]).toEqual([id, [...new Set([id, ...(translated.ok ? translated.targets : [])])].filter((target) => all.includes(target)).sort()]);
+        expect([id, removed.filter((target) => !forms.includes(target))]).toEqual([id, []]);
+        removedBy[id] = removed;
       }
     } finally {
       for (const target of all) await controls.unfreezeConnectorDurable(target, OWNER);
     }
+    for (const id of ["stripe", "vipps", "neonomics", "fiken"]) expect([id, removedBy[id]]).toEqual([id, [id]]);
+    expect(removedBy["wallester"]).toEqual(["finance_wallester", "wallester"]);
+    expect(removedBy["google_calendar"]).toEqual(["calendar", "google_calendar"]);
   });
+
+  it("kortets «Gjenoppta» lover «virker igjen» bare når alt er åpent etterpå; ellers navngir det radene som blir stående (ekte kort, tjeneste og gateway)", async () => {
+    const center = createIntegrationCenter({
+      pool: new ScriptedPool([]).asPool(),
+      toolGateway: {
+        secretPresence: async () => true, secretsHealth: () => "healthy", health: new Map(), list: () => universe,
+        get: (tool: string, action: string) => universe.find((d) => d.tool_id === tool && d.action === action)
+      } as never,
+      ownerControls: controls,
+      unfreezeTargets: (id) => { const translated = resolver(id); return translated.ok ? translated.targets : []; }
+    });
+    const cards = new ControlCenterRegistry({ isOwner: () => true, now: () => new Date() });
+    cards.register(center);
+    const clearFreezes = async (): Promise<void> => {
+      for (const row of await controls.listFrozenConnectorsDurable()) await controls.unfreezeConnectorDurable(row.connector_id, OWNER);
+    };
+    const problems: string[] = [];
+    const kept = new Set<string>();
+    let promised = 0;
+    try {
+      for (const connector of FREEZABLE) {
+        const mine = probes.filter((p) => mustStop(connector, p.def, p.ref));
+        const others = [...new Set([...connectorFreezeForms(connector.id), ...mine.map((p) => p.def.tool_id)])].filter((row) => row !== connector.id);
+        // Register-id-en alene, sammen med hver annen rad som stopper tilkoblingen, og sammen med alle på en gang.
+        for (const rows of [[connector.id], ...others.map((row) => [connector.id, row]), [connector.id, ...others]]) {
+          await clearFreezes();
+          for (const row of rows) await controls.freezeConnectorDurable(row, "secfix35", OWNER);
+          const report = (await cards.report("integration", identity)) as ControlCenterReport;
+          const action = report.actions.find((a) => a.id === `integration.unfreeze:${connector.id}`);
+          if (action === undefined) {
+            problems.push(`${connector.id} [${rows.join(",")}]: ingen «Gjenoppta»`);
+            continue;
+          }
+          await service.unfreezeConnector((action.body as { parameters: { connector_id: string } }).parameters.connector_id, OWNER);
+          const left = (await controls.listFrozenConnectorsDurable()).map((row) => row.connector_id);
+          const blocked: Probe[] = [];
+          for (const p of mine) if (!(await run(p)).reached) blocked.push(p);
+          const text = action.description_no ?? "";
+          if (text.endsWith("virker igjen.")) {
+            promised += 1;
+            if (blocked.length > 0) problems.push(`${connector.id} [${rows.join(",")}]: lover «virker igjen», men ${blocked.length} handlinger er stoppet (igjen: ${left.join(",")})`);
+            continue;
+          }
+          kept.add(connector.id);
+          const named = [...(text.split("handlinger: ")[1] ?? "").matchAll(/«([^»]+)»/g)].map((m) => m[1] as string);
+          const unnamed = blocked.filter((p) => !named.some((row) => row === p.def.tool_id || (p.def.connector_ids_for?.(p.ref) ?? []).includes(row)));
+          if (blocked.length === 0 || unnamed.length > 0 || named.some((row) => !left.includes(row)) || !text.includes("Autoritet-senteret")) {
+            problems.push(`${connector.id} [${rows.join(",")}]: blokkert=${blocked.length}, igjen=${left.join(",")}, tekst=${text}`);
+          }
+        }
+      }
+    } finally {
+      await clearFreezes();
+    }
+    expect(problems).toEqual([]);
+    expect(promised).toBeGreaterThan(FREEZABLE.length);
+    for (const id of ["stripe", "vipps", "neonomics", "fiken", "telnyx"]) expect(kept, id).toContain(id);
+  }, 600_000);
 
   it("kameravaktens stoppsjekk ser en frys lagret under begge navnene på Home Assistant", async () => {
     for (const stored of ["home_assistant", "home-assistant"]) {
@@ -713,6 +781,87 @@ describe("veiene som kaller leverandøren utenom ToolGateway følger samme frys"
       await vi.advanceTimersByTimeAsync(CONNECTOR_FREEZE_READ_TIMEOUT_MS);
       await rejected;
       expect(CONNECTOR_FREEZE_READ_TIMEOUT_MS).toBe(3_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("en hengende lesing holder ikke på forbindelser: mange og gjentatte kall gir høyst én ventende spørring, alle avvises, og databasen avbryter spørringen mens låsen står", async () => {
+    const check = connectorFrozenCheck(controls);
+    const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+    const waiting = async (): Promise<number> =>
+      Number((await db.adminPool.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%owner_control_state%'`)).rows[0].n);
+    const outcomes: Array<Promise<string>> = [];
+    let mostWaiting = 0;
+    let mostBusy = 0;
+    const blocker = await db.adminPool.connect();
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("LOCK TABLE owner_control_state IN ACCESS EXCLUSIVE MODE");
+      for (let wave = 0; wave < 10; wave += 1) {
+        for (let call = 0; call < 12; call += 1) outcomes.push(check("telegram").then((frozen) => `svar:${frozen}`, () => "avvist"));
+        await wait(150);
+        mostWaiting = Math.max(mostWaiting, await waiting());
+        mostBusy = Math.max(mostBusy, db.appPool.totalCount - db.appPool.idleCount);
+      }
+      expect({ mostWaiting, mostBusy }).toEqual({ mostWaiting: 1, mostBusy: 1 });
+      await expect(Promise.race([db.appPool.query("SELECT 1").then(() => "svarer"), wait(1_000).then(() => "henger")])).resolves.toBe("svarer");
+      expect(new Set(await Promise.all(outcomes))).toEqual(new Set(["avvist"]));
+      // Låsen står fortsatt: spørringen blir ikke liggende til den slippes.
+      for (let round = 0; round < 40 && (await waiting()) > 0; round += 1) await wait(100);
+      expect(await waiting()).toBe(0);
+      expect(db.appPool.totalCount - db.appPool.idleCount).toBe(0);
+    } finally {
+      await blocker.query("ROLLBACK").catch(() => undefined);
+      blocker.release();
+    }
+    await expect(check("telegram")).resolves.toBe(false);
+  }, 60_000);
+
+  it("et kall som kommer mens en lesing pågår, får svaret fra en ny lesing - aldri fra den som startet før kallet", async () => {
+    const pending: Array<(frozen: boolean) => void> = [];
+    const check = connectorFrozenCheck({ isFrozenDurable: () => new Promise<boolean>((done) => pending.push(done)) });
+    const first = check("telegram");
+    const later = [check("telegram"), check("telegram")];
+    expect(pending).toHaveLength(1);
+    pending[0]?.(false);
+    await expect(first).resolves.toBe(false);
+    expect(pending).toHaveLength(2);
+    pending[1]?.(true);
+    await expect(Promise.all(later)).resolves.toEqual([true, true]);
+    expect(pending).toHaveLength(2);
+  });
+
+  it("fristen regnes fra kallet, også for et kall som venter på at en tidligere lesing skal bli ferdig", async () => {
+    const check = connectorFrozenCheck({ isFrozenDurable: () => new Promise<boolean>(() => undefined) });
+    vi.useFakeTimers();
+    try {
+      const first = expect(check("telegram")).rejects.toThrow("connector_freeze_read_timeout");
+      await vi.advanceTimersByTimeAsync(1_000);
+      let settled = false;
+      const second = expect(check("telegram").finally(() => { settled = true; })).rejects.toThrow("connector_freeze_read_timeout");
+      await vi.advanceTimersByTimeAsync(CONNECTOR_FREEZE_READ_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      await Promise.all([first, second]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lesingen får en avgrensning: databasen får en kortere frist enn kalleren, og signalet avbrytes når fristen går ut", async () => {
+    const bounds: Array<{ signal: AbortSignal; serverTimeoutMs: number } | undefined> = [];
+    const check = connectorFrozenCheck({ isFrozenDurable: (_id, bound) => { bounds.push(bound); return new Promise<boolean>(() => undefined); } });
+    vi.useFakeTimers();
+    try {
+      const rejected = expect(check("telegram")).rejects.toThrow("connector_freeze_read_timeout");
+      expect(bounds[0]?.signal.aborted).toBe(false);
+      expect(bounds[0]?.serverTimeoutMs).toBe(CONNECTOR_FREEZE_SERVER_TIMEOUT_MS);
+      expect(CONNECTOR_FREEZE_SERVER_TIMEOUT_MS).toBeLessThan(CONNECTOR_FREEZE_READ_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(CONNECTOR_FREEZE_READ_TIMEOUT_MS);
+      await rejected;
+      expect(bounds[0]?.signal.aborted).toBe(true);
     } finally {
       vi.useRealTimers();
     }
