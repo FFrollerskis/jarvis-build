@@ -248,9 +248,9 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 ### Utgivelsesregisteret: utgivelser, hendelseslogg og manifester (WP-EV8 del a, migrasjon 288; DORMANT bak `JARVIS_EV_RELEASE_PLANE`, `NOT VERIFIED`)
 
 - **Formål:** Eierens oversikt over utrullingen av en commit gjennom shadow, staging, canary og full (HF2 §15): trinn, brukt budsjett, helsedom og sist kjente gode versjon. Registeret utfører ingenting.
-- **Memory space/tenant:** plattformglobalt (klassifisert GLOBAL; ingen tenant- eller personkolonne; kun systemmetadata om utgivelser). `jarvis_app` har kun SELECT; skriving kun av eierens CLI med admin-forbindelsen. Hendelsene er append-only og hash-kjedet.
+- **Memory space/tenant:** plattformglobalt (klassifisert GLOBAL; ingen egne tenant- eller personkolonner, men hver hendelse bærer person-id-en i aktøren og tenant- og økt-id i evidensen; ellers kun systemmetadata om utgivelser). `jarvis_app` har kun SELECT; skriving kun av eierens CLI med admin-forbindelsen. Hendelsene er append-only og hash-kjedet.
 - **Datakategori:** commit-id-er, image-id-er, konfig-hash, migrasjonsnavn, klasse, type, trinn, lukkede årsakskoder og en kort review-referanse (aldri en hemmelighet). Hver hendelse bærer aktøren (`person:<id>`) og tenant-id-en. Ingen fritekst.
-- **Retensjon:** revisjonsspor uten automatisk sletting. Append-only: aktør-id-en fjernes ikke av erasure (den er eneste personreferanse).
+- **Retensjon:** revisjonsspor uten automatisk sletting. Append-only: person-, tenant- og økt-id-en i hendelsene fjernes ikke av erasure (de er de eneste person- og tenantreferansene).
 - **Eksterne mottakere:** ingen. Aktivering og bruk: `docs/runbooks/WPEV8_RELEASE_PLANE.md`.
 - **DPIA-trigger (§3):** ingen automatisert beslutning; ingen kundedata, helse- eller gjestedata.
 - **Tabeller:** `release_events`, `release_manifests`, `release_runs`

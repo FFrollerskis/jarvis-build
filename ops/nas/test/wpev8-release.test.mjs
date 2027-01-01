@@ -36,7 +36,7 @@ describe("ops/nas/release.sh", () => {
   });
 
   it("alle fire kommandoer kjører CLI-en i migrate-tjenesten med argumentene uendret, uten -T", () => {
-    for (const cli of [["status"], ["plan", "--sha", "a".repeat(40), "--class", "E0", "--kind", "config"], ["advance", "--release", "x"], ["record", "rollback", "--release", "x", "--reason", "owner_decision"]]) {
+    for (const cli of [["status"], ["plan", "--sha", "a".repeat(40), "--class", "E0", "--kind", "config"], ["advance", "--release", "x", "--to", "canary"], ["record", "rollback", "--release", "x", "--reason", "owner_decision"], ["record", "abandon", "--release", "x"]]) {
       const r = run(cli);
       expect(r.status, `${cli[0]}: ${r.out}`).toBe(0);
       expect(r.dockerArgs, cli[0]).toEqual(base(r, cli));
