@@ -61,6 +61,34 @@ describe("MCE1 drift: klasse D-verktøy som velger connector ved kjøring", () =
   });
 });
 
+/**
+ * Katalogen leser klassene av connector-verktøyene (`productionConnectorDefinitions()`), ikke av alt api-et legger til. Et nytt klasse C/D-verktøy utenfor det speilet, med en credential en registrert connector eier, ville gitt
+ * connectoren for lav klasse: denne sjekken går over ALLE reelle produksjonsdefinisjoner. Unntakene er den dokumenterte delte Google-credential-en (runbook §3): `google_calendar` eier tokenet Drive-verktøyene også bruker.
+ */
+const SHARED_CREDENTIAL_GAPS = [
+  "drive.create_permission:google_calendar", "drive.delete_permanent:google_calendar", "drive.delete_permission:google_calendar", "drive.update_permission:google_calendar"
+];
+
+describe("MCE1 drift: klasse C/D-verktøy med fast credential", () => {
+  it("hver registrert connector som eier credential-en har minst verktøyets klasse, bortsett fra nøyaktig de dokumenterte unntakene", () => {
+    const order = { none: 0, A: 1, B: 2, C: 3, D: 4 } as const;
+    const short: string[] = [];
+    let compared = 0;
+    for (const definition of definitions) {
+      const ref = definition.credential_ref;
+      if ((definition.capability_class !== "C" && definition.capability_class !== "D") || ref === undefined) continue;
+      for (const connector of CONNECTOR_REGISTRY) {
+        if (![...connector.credential_refs, ...(connector.optional_credential_refs ?? [])].includes(ref)) continue;
+        compared += 1;
+        const max = catalog.get(connector.id)?.max_class ?? "none";
+        if (order[max] < order[definition.capability_class]) short.push(`${definition.tool_id}.${definition.action}:${connector.id}`);
+      }
+    }
+    expect(compared, "sjekken sammenligner faktisk noe").toBeGreaterThan(50);
+    expect(short.sort()).toEqual(SHARED_CREDENTIAL_GAPS);
+  });
+});
+
 const EMPTY: InventoryFacts = {
   lifecycle_state: "active", connections: [], bank_consent_scopes: [], bank_accounts: false, payment_cards: false, payment_intents: false, payment_bindings: false, outbound_accounts: false,
   customer_records: false, contract_records: false, recovery_secrets: false, non_owner_members: false

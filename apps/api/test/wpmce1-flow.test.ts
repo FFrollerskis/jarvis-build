@@ -416,6 +416,21 @@ describe("F5: gulvet kan aldri brytes, heller ikke med godkjenning", () => {
   });
 });
 
+describe("F5b: lengdegrensen på engangs-ID-en", () => {
+  it("nøyaktig 200 tegn godtas og lagres som godkjennings-ID (201 avvises i F3); tilbake til gulvet etterpå", async () => {
+    const seen = (await viewOf(api)).data;
+    const up: Change = { from_tier: "T2", to_tier: "T3", inventory_digest: seen.inventory_digest, tier_epoch: seen.stored.tier_epoch };
+    const nonce = `n-${randomBytes(99).toString("hex")}`;
+    expect(nonce).toHaveLength(200);
+    const r = await changeTier(api, up, approve(up, { nonce }));
+    expect(r.status, JSON.stringify(r.body).slice(0, 400)).toBe(200);
+    expect((await events(BA)).at(-1)).toMatchObject({ kind: "owner_change", to_tier: "T3", approval_ref: nonce });
+    const down: Change = { from_tier: "T3", to_tier: "T2", inventory_digest: seen.inventory_digest, tier_epoch: seen.stored.tier_epoch + 1 };
+    expect((await changeTier(api, down, approve(down))).status).toBe(200);
+    expect(await tierRow(BA)).toMatchObject({ tier: "T2", assigned_by_kind: "person" });
+  });
+});
+
 describe("F6: en ny tilkobling hever nivået, og en endring signert mot det gamle inventaret avvises", () => {
   it("connections-CLI-en (ekte prosess) registrerer github for A: nivået heves T2 -> T3 (forced_raise, epoke +1, kilde connection)", async () => {
     const seen = (await viewOf(api)).data;

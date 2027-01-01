@@ -96,6 +96,19 @@ describe("MCE1 kilder: kunde-, sende-, betalings- og rotsignalene", () => {
     expect((await view(t)).floor).toBe("T1");
   });
 
+  it("en root-hemmelighet under rotasjon (rotating, rotation_required) teller fortsatt", async () => {
+    const t = await fresh("rotation");
+    const special = await specialSecret(t, "special");
+    const status = async (): Promise<string> => (await q("SELECT status FROM secret_refs WHERE secret_ref_id = $1", [special.id])).rows[0].status as string;
+    await special.registry.startRotation(t, special.id, "person:owner-a");
+    expect(await status()).toBe("rotating");
+    expect(await reasons(t)).toEqual(["resource:recovery_root"]);
+    await special.registry.failRotation(t, special.id, "person:owner-a");
+    expect(await status()).toBe("rotation_required");
+    expect(await reasons(t)).toEqual(["resource:recovery_root"]);
+    expect((await view(t)).floor).toBe("T4");
+  });
+
   it("betalingsutkast: avlyste og feilede teller ikke, levende gjør", async () => {
     const t = await fresh("intent");
     for (const [i, state] of ["cancelled", "failed"].entries()) {
