@@ -38,11 +38,15 @@ const SOURCE = { id: "biz-co-jx4b-source", name: "Syntetisk Nord" } as const;
 const HIDDEN = { id: "biz-co-jx4b-hidden", name: `Syntetisk ${String.fromCharCode(0x202e)}mar` } as const;
 const CONTACT = "biz-ct-jx4b-1";
 const FOLLOWUP = "biz-fu-jx4b-1";
+const CONTACT_TARGET = { id: "biz-ct-jx4b-target", name: "Syntetisk Person En" } as const;
+const CONTACT_SOURCE = { id: "biz-ct-jx4b-source", name: "Syntetisk Person To" } as const;
 
 const ASK_LIST = "Finnes det duplikater blant selskapene?";
 const ASK_MERGE = "Slå sammen de to selskapene i duplikatlista";
 const ASK_SPLIT = "Del opp sammenslåingen av selskapene igjen";
 const ASK_HIDDEN = "Slå sammen det merkelige selskapet";
+const ASK_CONTACT_MERGE = "Slå sammen de to kontaktene";
+const ASK_CONTACT_SPLIT = "Del opp sammenslåingen av kontaktene igjen";
 const CRM_TOOLS = ["business__list_duplicate_candidates", "business__merge_records", "business__split_merge"];
 
 interface Msg { role: string; content: unknown; tool_calls?: unknown }
@@ -58,10 +62,14 @@ function decide(userText: string, toolResults: string[]): { name: string; argume
   if (userText === ASK_HIDDEN && toolResults.length === 0) {
     return { name: "business__merge_records", arguments: { entity_type: "company", source_id: HIDDEN.id, target_id: TARGET.id, source_name: HIDDEN.name, target_name: TARGET.name } };
   }
-  if (userText === ASK_SPLIT && toolResults.length === 0) return { name: "business__list_duplicate_candidates", arguments: {} };
-  if (userText === ASK_SPLIT && toolResults.length === 1) {
+  if (userText === ASK_CONTACT_MERGE && toolResults.length === 0) {
+    return { name: "business__merge_records", arguments: { entity_type: "contact", source_id: CONTACT_SOURCE.id, target_id: CONTACT_TARGET.id, source_name: CONTACT_SOURCE.name, target_name: CONTACT_TARGET.name } };
+  }
+  if ((userText === ASK_SPLIT || userText === ASK_CONTACT_SPLIT) && toolResults.length === 0) return { name: "business__list_duplicate_candidates", arguments: {} };
+  if ((userText === ASK_SPLIT || userText === ASK_CONTACT_SPLIT) && toolResults.length === 1) {
     const mergeId = /biz-mg-[0-9a-f-]{36}/.exec(toolResults[0] as string)?.[0];
-    if (mergeId !== undefined) return { name: "business__split_merge", arguments: { merge_id: mergeId, source_name: SOURCE.name, target_name: TARGET.name } };
+    const [source, target] = userText === ASK_SPLIT ? [SOURCE, TARGET] : [CONTACT_SOURCE, CONTACT_TARGET];
+    if (mergeId !== undefined) return { name: "business__split_merge", arguments: { merge_id: mergeId, source_name: source.name, target_name: target.name } };
   }
   return null;
 }
@@ -348,6 +356,29 @@ describe("JARVIS_CRM_IMPORT=on i den ekte sammensetningen", () => {
     expect(await cards(on)).toHaveLength(0);
     expect(await state()).toEqual(before);
     expect((await one("SELECT merged_into_id FROM business_companies WHERE company_id = $1", [HIDDEN.id]))["merged_into_id"]).toBeNull();
+  }, 300_000);
+
+  it("kontakter: sammenslåing og oppdeling via chat og kort skriver den videreførte restriksjonen gjennom samtykkeporten i sammensetningen", async () => {
+    const decided = (id: string, contact: string, decision: "granted" | "withdrawn"): Promise<unknown> => admin.query(
+      "INSERT INTO consent_decisions (decision_id, tenant_id, memory_space_id, contact_id, purpose, state, legal_basis, evidence, policy_version, actor_person_id) VALUES ($1,$2,'business',$3,'tracking',$4,'consent','{}','v1',$5)",
+      [id, TENANT, contact, decision, OWNER]
+    );
+    await admin.query("INSERT INTO business_contacts (contact_id, tenant_id, memory_space_id, name) VALUES ($1,$2,'business',$3), ($4,$2,'business',$5)", [CONTACT_TARGET.id, TENANT, CONTACT_TARGET.name, CONTACT_SOURCE.id, CONTACT_SOURCE.name]);
+    await decided("cst-dec-jx4b-flow-1", CONTACT_SOURCE.id, "granted");
+
+    const asked = await chat(on, ASK_CONTACT_MERGE);
+    expect(asked.offered).toContain("business__find_contacts");
+    expect(asked.cardDetails.join("\n")).toContain("Samtykke vurderes samlet");
+    const mergeCard = (await cards(on)).find((c) => c.action === "merge_records");
+    expect((await decide_(on, mergeCard as Card, "approve")).status).toBe(200);
+    await decided("cst-dec-jx4b-flow-2", CONTACT_TARGET.id, "withdrawn");
+
+    await chat(on, ASK_CONTACT_SPLIT);
+    const splitCard = (await cards(on)).find((c) => c.action === "split_merge");
+    expect((await decide_(on, splitCard as Card, "approve")).status).toBe(200);
+    // Den ekte porten skriver restriksjonen på den oppdelte kontakten, med eieren som utførte oppdelingen.
+    const copies = await admin.query("SELECT contact_id, state, actor_person_id, evidence->>'from_contact_id' AS from_id FROM consent_decisions WHERE tenant_id = $1 AND evidence->>'origin' = 'crm_merge_split'", [TENANT]);
+    expect(copies.rows).toEqual([{ contact_id: CONTACT_SOURCE.id, state: "withdrawn", actor_person_id: OWNER, from_id: CONTACT_TARGET.id }]);
   }, 300_000);
 
   it("uten flagget tilbys ingen av verktøyene, og et oppdiktet kall utføres ikke", async () => {
