@@ -36,6 +36,11 @@ export const REGISTRY_ERROR_CODES = [
   "professional_review_required",
   "approval_nonce_unsupported",
   "authority_denied",
+  // verifikasjon av kilder, rettigheter og injeksjon (WP-EX4, bak JARVIS_EXPERT_VERIFY)
+  "verification_rejected",
+  "verification_unavailable",
+  "injection_review_rejected",
+  "injection_review_unavailable",
   // revisjonsankeret kunne ikke leses tilbake slik det ble skrevet (publisering og `verified` rulles tilbake)
   "anchor_unverified",
   // lesing og integritet

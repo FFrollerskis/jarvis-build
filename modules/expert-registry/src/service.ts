@@ -1,17 +1,18 @@
 import type pg from "pg";
 import { containsSecret, scanStructuredForSecrets, writeAudit } from "@jarvis/core";
 import {
-  CanonicalizationError, canonicalPackJson, compileDraftPack, parseExpertPack, versionIdOf,
-  type CompileReport, type ExpertPack, type QuarantinedText
+  CanonicalizationError, canonicalPackJson, compileDraftPack, parseExpertPack, verifyExpertPack, versionIdOf,
+  type CompileReport, type ExpertPack, type QuarantinedText, type VerificationReport
 } from "./expertise-adapter.ts";
 import { isDriverError, isRegistryError, mapDatabaseError, type RegistryErrorCode } from "./errors.ts";
 import { compileReportDigest, identityDifference, packFacts, projectClaims, projectSources, type PackFacts } from "./projections.ts";
-import type { RegistryClock, ScopeResolver } from "./ports.ts";
+import type { RegistryClock, RegistryVerification, ScopeResolver } from "./ports.ts";
 import {
   findExpert, findExpertSpace, findTransitionByKey, findVersion, inRegistryTx, insertClaims, insertExpert, insertSources, insertTransition, insertVersion, lockExpert, spaceForScope, versionExistsForExpert,
   type RegistrySpace
 } from "./store.ts";
 import { actorMetaOf, assertIdempotencyKey, assertTenantId, draftLimitExceeded, safeToken, type ActorInput, type DraftLimit } from "./validate.ts";
+import { distinctRules, verificationModeOf } from "./verify-gate.ts";
 
 /**
  * WP-EX0b: skrivestien for en ekspertversjon (`registerVersion`). Registeret kompilerer SELV (et «ferdig kompilert»-flagg fra innsenderen finnes ikke), parser med `parseExpertPack`, regner `versionIdOf`, og lagrer `canonicalPackJson` (SAMME bytes som hashes)
@@ -22,6 +23,8 @@ export interface RegistryWriteDeps {
   readonly pool: pg.Pool;
   readonly scopes: ScopeResolver;
   readonly clock: RegistryClock;
+  /** WP-EX4: `"off"` (flagget `JARVIS_EXPERT_VERIFY` av) eller portene. Med verifikasjon på lagres aldri injisert eller rettighetsugyldig materiale. */
+  readonly verification: RegistryVerification;
 }
 
 export const MAX_PACK_BYTES = 2_097_152;
@@ -117,8 +120,31 @@ function canonicalized<T>(compute: () => T): T {
   }
 }
 
+/**
+ * WP-EX4: varig lagring av injisert eller rettighetsugyldig materiale (eller med rådata som ikke stemmer) nektes; uavhengig støtte, datoer og konklusjoner er publiseringens krav. Kompileringen FJERNER instruksjonslignende setninger og usynlige
+ * tegn før den strenge kontrollen; med verifikasjonen på avvises utkastet da i stedet for å lagre en «renset» versjon, med feltstiene (aldri teksten).
+ */
+function verifyStorage(pack: ExpertPack, verification: Exclude<RegistryVerification, "off">, now: Date, quarantined: readonly QuarantinedText[] | undefined, compile: CompileReport): void {
+  let report: VerificationReport;
+  try {
+    report = verifyExpertPack(pack, { now, support: verification.support, stage: "storage", ...(quarantined === undefined ? {} : { captures: quarantined }) });
+  } catch {
+    return reject("verification_unavailable", "error");
+  }
+  const violation = (path: string, detail: string): ViolationSummary => ({ stage: "verification", path: safeToken(path, 120), detail: safeToken(detail, 80) });
+  const violations = [
+    ...compile.neutralized.map((n) => violation(n.path, n.findings[0] ?? "injection")),
+    ...compile.stripped_paths.map((path) => violation(path, "invisible_characters")),
+    ...report.findings.map((f) => violation(f.path, f.rule))
+  ].slice(0, MAX_VIOLATIONS_REPORTED);
+  if (violations.length === 0) return;
+  const injected = compile.security_event || report.findings.some((f) => f.rule === "injection_detected" || f.rule === "capture_injection");
+  const detail = compile.security_event ? "security_event" : compile.stripped_paths.length > 0 ? "invisible_characters" : (distinctRules(report)[0] ?? null);
+  throw new Rejection("verification_rejected", detail, violations, injected);
+}
+
 /** Ren del (ingen database): strukturgrenser, hemmelighetsvakt, egen kompilering, parsing, kanonisk tekst, avtrykk og de strukturelle avvisningene. */
-function prepare(draft: unknown, now: Date, quarantined: readonly QuarantinedText[] | undefined): Prepared {
+function prepare(draft: unknown, now: Date, quarantined: readonly QuarantinedText[] | undefined, verification: RegistryVerification): Prepared {
   // FØRST: de strukturelle grensene (liste- og tellergrenser, nodetak, dybde). De er billige og avbrytes ved første brudd, så hverken skanneren eller kompileringen kan påføres arbeid som avhenger av utkastets størrelse.
   let exceeded: DraftLimit | null;
   try {
@@ -154,6 +180,7 @@ function prepare(draft: unknown, now: Date, quarantined: readonly QuarantinedTex
   // `empire` har ingen id-kilde før MCE1/MCE2, og en kilde med `share_ref` er en kryss-organisasjonsdeling som ikke kan løses her: begge avvises lukket (aldri en stille lagring av en referanse som ikke kan bevises).
   if (pack.expert.scope.kind === EMPIRE_KIND) return reject("scope_unresolvable", "unsupported_kind");
   if (pack.sources.some((s) => s.share_ref !== null)) return reject("scope_unresolvable", "share_ref");
+  if (verification !== "off") verifyStorage(pack, verification, now, quarantined, compiled.report);
   const facts = packFacts(pack);
   return { pack, canonical, version_id: versionId, facts, space: spaceForScope(facts.scope_kind), report: compiled.report };
 }
@@ -185,7 +212,9 @@ export async function registerVersion(deps: RegistryWriteDeps, request: Register
     assertTenantId(request.tenant_id);
     const meta = actorMetaOf(request);
     if (request.idempotency_key !== undefined) assertIdempotencyKey(request.idempotency_key);
-    const prepared = prepare(request.draft, deps.clock.now(), request.quarantined);
+    const verification = verificationModeOf(deps.verification);
+    if (verification === "invalid") return reject("verification_unavailable", "config");
+    const prepared = prepare(request.draft, deps.clock.now(), request.quarantined, verification);
     const scope = await deps.scopes.resolve(request.tenant_id, prepared.pack.expert.scope);
     if (!scope.ok) return reject("scope_unresolvable");
     const key = request.idempotency_key ?? registerKey(prepared.version_id);
@@ -264,8 +293,8 @@ export async function registerVersion(deps: RegistryWriteDeps, request: Register
 }
 
 /**
- * Revisjon av en avvisning (best effort: en feil i revisjonen skjuler aldri avvisningen). Bærer KUN den lukkede koden, tellere og ev. sikkerhetshendelsesflagget (aldri pakketekst, sti eller funn). Ugyldig tenant/aktør gir ingen revisjon (det er input
- * som ikke kan merkes), og et funn av hemmelighet gir en revisjon uten noe fra pakken.
+ * Revisjon av en avvisning (best effort: en feil i revisjonen skjuler aldri avvisningen). Bærer KUN den lukkede koden, tellere og ev. sikkerhetshendelsesflagget (aldri pakketekst eller funn). Et avslag fra verifikasjonen har i tillegg
+ * feltstiene (lukkede token fra pakkens faste struktur, høyst 20). Ugyldig tenant/aktør gir ingen revisjon (det er input som ikke kan merkes), og et funn av hemmelighet gir en revisjon uten noe fra pakken.
  */
 async function auditDenied(deps: RegistryWriteDeps, request: RegisterRequest, denied: Rejection): Promise<void> {
   try {
@@ -282,7 +311,13 @@ async function auditDenied(deps: RegistryWriteDeps, request: RegisterRequest, de
           tool_id: "expertise",
           action: "register_version",
           capability_class: "B",
-          payload: { code: denied.reason, detail: denied.detail, violation_count: denied.violations.length, security_event: denied.securityEvent }
+          payload: {
+            code: denied.reason,
+            detail: denied.detail,
+            violation_count: denied.violations.length,
+            security_event: denied.securityEvent,
+            ...(denied.reason === "verification_rejected" ? { fields: [...new Set(denied.violations.map((v) => v.path))].slice(0, 20) } : {})
+          }
         }
       );
     });

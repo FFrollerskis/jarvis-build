@@ -1,6 +1,6 @@
 import { ExpertPackSchema, type ExpertPack, type Source } from "./pack-schema.ts";
 import { assertValidNow } from "./primitives.ts";
-import { analyzeProvenance, audienceFor, audienceViolations, itemKeyString, itemScopeBelowAudience, taintOfSource, type AudienceRef, type AudienceRefsInput, type ItemKind } from "./provenance.ts";
+import { analyzeProvenance, audienceFor, audienceViolations, itemKeyString, itemScopeBelowAudience, taintOfSource, type AudienceRef, type AudienceRefsInput, type ItemKey, type ItemKind } from "./provenance.ts";
 import { evaluateSourceRights, type RightsPurpose } from "./rights.ts";
 import type { PackScope } from "./scope.ts";
 
@@ -23,6 +23,9 @@ export interface FilterContext {
   audience_scope?: PackScope;
   /** Opake organisasjonsreferanser for publikum naar de avviker fra pakkens egne (org-isolasjon). Manglende selskapsreferanse for et internt selskapsopphav = utelukket (fail-closed). */
   audience_refs?: AudienceRefsInput;
+  /** WP-EX4: kilder og elementer verifikasjonen holder tilbake (`verificationExclusions`); alt som hviler paa dem fjernes transitivt, akkurat som for rettighetene. */
+  exclude_sources?: readonly string[];
+  exclude_items?: readonly ItemKey[];
 }
 
 export interface ExcludedItem {
@@ -50,10 +53,14 @@ export function filterPackByRights(pack: ExpertPack, ctx: FilterContext): Filter
   const report = analyzeProvenance(pack, ctx.now);
   const excluded: ExcludedItem[] = [];
 
+  const withheld = new Set((ctx.exclude_items ?? []).map((k) => itemKeyString(k)));
+  const withheldSources = new Set(ctx.exclude_sources ?? []);
+
   const badSources = new Map<string, string[]>();
   for (const s of pack.sources) {
     const rights = evaluateSourceRights(s.rights, { purpose: rightsPurpose, now: ctx.now, target_scope: audience.scope });
     const reasons: string[] = [...rights.reasons, ...audienceViolations(taintOfSource(s, ctx.now), audience).map((v) => v.code)];
+    if (withheldSources.has(s.source_id) || withheld.has(itemKeyString({ kind: "source", id: s.source_id }))) reasons.push("verification:withheld");
     if (reasons.length > 0) {
       badSources.set(s.source_id, reasons);
       excluded.push({ kind: "source", id: s.source_id, reasons });
@@ -62,9 +69,10 @@ export function filterPackByRights(pack: ExpertPack, ctx: FilterContext): Filter
 
   // Et innholdselement utelukkes ogsaa naar DETS effektive taint (deklarert etikett + kilder + avledning) ikke kan vises for publikum, eller naar det deklarerte scopet er smalere enn publikumsscopet.
   const audienceReasons = (kind: ItemKind, id: string): string[] => {
+    const held = withheld.has(itemKeyString({ kind, id })) ? ["verification:withheld"] : [];
     const item = report.byKey.get(itemKeyString({ kind, id }));
-    if (item === undefined) return [];
-    const reasons = audienceViolations(item.effective, audience).map((v) => `audience:${v.code}`);
+    if (item === undefined) return held;
+    const reasons = [...held, ...audienceViolations(item.effective, audience).map((v) => `audience:${v.code}`)];
     if (itemScopeBelowAudience(item.evidence_scope, audience)) reasons.push("audience:item_scope_below_audience");
     return reasons;
   };
