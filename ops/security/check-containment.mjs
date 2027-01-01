@@ -232,6 +232,36 @@ export function checkEntrypoints(files) {
   return violations;
 }
 
+/**
+ * WP-EV8 del a (HF2 §15, D-397): utgivelsesregisteret skrives KUN av eierens CLI. Skriveren (`release-writer`) importeres bare av `release-cli.ts`, CLI-logikken bare av prosess-inngangen `release-main.ts`, og
+ * api-/worker-prosessen (main, worker-main, server) kan verken navngi skriving eller en utrullingsutfører (`ops/release/`). Testfiler er unntatt (de må kunne prøve skriveren). Kun skjerpe, aldri en ny unntaksvei.
+ */
+export const RELEASE_WRITER_IMPORTERS = ["apps/api/src/release-cli.ts"];
+export const RELEASE_CLI_IMPORTERS = ["apps/api/src/release-main.ts"];
+const RELEASE_SOURCE = /^(?:apps|modules|packages|ops)\/.*\.[cm]?[jt]sx?$/;
+const TEST_PATH = /(?:^|\/)test\/|\.test\.[cm]?[jt]sx?$/;
+const importOf = (name) => new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\(\\s*)["'\`][^"'\`]*\\b${name}(?:\\.[cm]?[jt]s)?["'\`]`);
+const RELEASE_FORBIDDEN_IN_PROCESSES = ["release-writer", "release-cli", "release-main", "ops/release", "runReleaseCli", "writeAdvance", "writePlan", "writeRefusedPlan", "writeDeploy", "writeRollback", "writeManifest"];
+
+export function checkReleasePlane(files) {
+  const violations = [];
+  const writer = importOf("release-writer");
+  const cli = importOf("release-cli");
+  for (const [label, raw] of Object.entries(files)) {
+    if (!RELEASE_SOURCE.test(label) || TEST_PATH.test(label)) continue;
+    const src = codeOnly(raw);
+    if (!RELEASE_WRITER_IMPORTERS.includes(label) && writer.test(src)) violations.push(`${label}: imports the release register writer (only ${RELEASE_WRITER_IMPORTERS[0]} may)`);
+    if (!RELEASE_CLI_IMPORTERS.includes(label) && cli.test(src)) violations.push(`${label}: imports the release CLI (only ${RELEASE_CLI_IMPORTERS[0]} may)`);
+  }
+  for (const label of ["apps/api/src/main.ts", "apps/api/src/worker-main.ts", "apps/api/src/server.ts"]) {
+    const src = codeOnly(files[label] ?? "");
+    for (const forbidden of RELEASE_FORBIDDEN_IN_PROCESSES) {
+      if (src.includes(forbidden)) violations.push(`${label}: references '${forbidden}' (release writing/execution stays out of the api and worker processes)`);
+    }
+  }
+  return violations;
+}
+
 export function checkEnvExample(text) {
   const violations = [];
   for (const line of text.split("\n")) {
@@ -414,7 +444,9 @@ export function runChecks(repoRoot) {
   violations.push(...checkEntrypoints(files));
   violations.push(...checkEnvExample(read(".env.example")));
   violations.push(...checkScratchImageMatchesCompose(compose, read("ops/backup/nas-restore-verify.sh")));
-  violations.push(...checkSystemHarness(harnessSurface(repoRoot)));
+  const surface = harnessSurface(repoRoot);
+  violations.push(...checkSystemHarness(surface));
+  violations.push(...checkReleasePlane(surface));
   return violations;
 }
 

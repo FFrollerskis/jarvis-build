@@ -12,6 +12,7 @@ import {
   checkDockerfilePins,
   checkEntrypoints,
   checkEnvExample,
+  checkReleasePlane,
   checkScratchImageMatchesCompose,
   checkSystemHarness,
   extractCall,
@@ -553,5 +554,38 @@ describe("WP-OPS2b B5: Dockerfiler under ops/ må være pinnet på digest", () =
     expect(text).toMatch(new RegExp(`^FROM alpine:3\\.20@${AGE_DIGEST}$`, "m"));
     expect(checkDockerfilePins(text, "ops/backup/age.Dockerfile")).toEqual([]);
     expect(runChecks(ROOT)).toEqual([]);
+  });
+});
+
+describe("utgivelsesregisteret (WP-EV8 del a): skriveren nås kun av eierens CLI", () => {
+  const legit = {
+    "apps/api/src/release-cli.ts": 'import { writePlan } from "@jarvis/self-modification/release-writer";\n',
+    "apps/api/src/release-main.ts": 'import { runReleaseCli } from "./release-cli.ts";\n',
+    "apps/api/src/main.ts": 'import { createReleasePlaneView } from "./release-view.ts";\n// release-main.ts importeres aldri her\n',
+    "modules/self-modification/src/evolution/index.ts": '// Skriveren (`release-writer.ts`) eksporteres ikke her.\nexport * from "./release-store.ts";\n',
+    "modules/self-modification/test/ev8-release-db.test.ts": 'import { writePlan } from "../src/evolution/release-writer.ts";\n'
+  };
+  it("godtar de to lovlige veiene, lese-siden, kommentarer og tester", () => {
+    expect(checkReleasePlane(legit)).toEqual([]);
+  });
+  it("avviser enhver annen import av skriveren eller CLI-en (statisk, dynamisk, relativ, re-eksport, require)", () => {
+    for (const [label, text] of [
+      ["apps/api/src/release-view.ts", 'import { writePlan } from "@jarvis/self-modification/release-writer";'],
+      ["apps/worker/src/x.ts", 'const m = await import("@jarvis/self-modification/release-writer");'],
+      ["modules/self-modification/src/evolution/index.ts", 'export * from "./release-writer.ts";'],
+      ["modules/executive/src/x.ts", 'import x from "../../self-modification/src/evolution/release-writer.ts";'],
+      ["ops/release/x.mjs", 'const w = require("../../modules/self-modification/src/evolution/release-writer.ts");'],
+      ["apps/api/src/tools.ts", 'import { runReleaseCli } from "./release-cli.ts";'],
+      ["packages/contracts/src/x.ts", 'import "./release-cli.ts";']
+    ]) {
+      expect(checkReleasePlane({ ...legit, [label]: text }).join("\n"), label).toContain(`${label}: imports the release`);
+    }
+  });
+  it("api-, worker- og server-inngangen kan ikke navngi skriving eller utfører", () => {
+    for (const label of ["apps/api/src/main.ts", "apps/api/src/worker-main.ts", "apps/api/src/server.ts"]) {
+      for (const text of ["await writeAdvance(pool, a, id, i);", 'spawn("node", ["ops/release/run.ts"]);', 'await import("./release-main.ts");']) {
+        expect(checkReleasePlane({ ...legit, [label]: text }).length, `${label}: ${text}`).toBeGreaterThan(0);
+      }
+    }
   });
 });
