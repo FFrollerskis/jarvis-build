@@ -182,7 +182,7 @@ describe("MCE1 avstemming: tildeling, tvungen heving, aldri automatisk senking",
       expect(await waiting(() => reconcile(T8))).toMatchObject({ outcome: "assigned" });
       const seen = await view(T8);
       const ref = await consumedApproval(T8);
-      expect(await waiting(() => applyOwnerTierChange(db.appPool, TEST_CATALOG, { tenant_id: T8, from_tier: "T1", to_tier: "T2", inventory_digest: seen.inventory_digest! }, ACTOR, ref))).toMatchObject({ ok: true });
+      expect(await waiting(() => applyOwnerTierChange(db.appPool, TEST_CATALOG, { tenant_id: T8, from_tier: "T1", to_tier: "T2", inventory_digest: seen.inventory_digest!, tier_epoch: 1 }, ACTOR, ref))).toMatchObject({ ok: true });
     } finally {
       holder.release();
     }
@@ -351,7 +351,7 @@ describe("MCE1 migrasjon 191: databasen håndhever reglene uansett hva tjenesten
     const other = await consumedApproval(R);
     // Riktig godkjenning i raden, men hendelsen beskriver en systemheving (uten godkjenning), eller bærer en annen godkjenning: nektet.
     expect(await appAttempt(R, [update("T2", ref), event("forced_raise", "T1", "system", null)], { commit: true })).toMatch(/empire_tier_change_without_event/);
-    expect(await appAttempt(R, [update("T2", ref), event("owner_change", "T1", "person", other)], { commit: true })).toMatch(/empire_tier_change_without_event/);
+    expect(await appAttempt(R, [update("T2", ref), event("owner_change", "T1", "person", other)], { commit: true })).toMatch(/empire_tier_event_state_mismatch/);
     expect((await row(R)).tier).toBe("T1");
     // Den lovlige veien committer; den samme godkjenningen kan aldri bære en endring til.
     expect(await appAttempt(R, [update("T2", ref), event("owner_change", "T1", "person", ref)], { commit: true })).toBeNull();
@@ -419,9 +419,9 @@ describe("MCE1 migrasjon 191: databasen håndhever reglene uansett hva tjenesten
 
 describe("MCE1 eierendringen (applyOwnerTierChange): godkjenning, tilstand og gulv kontrolleres på nytt under lås", () => {
   const T = "t-change";
-  const change = async (patch: Partial<{ from_tier: "T1" | "T2" | "T3" | "T4"; to_tier: "T1" | "T2" | "T3" | "T4"; inventory_digest: string }> = {}) => {
+  const change = async (patch: Partial<{ from_tier: "T1" | "T2" | "T3" | "T4"; to_tier: "T1" | "T2" | "T3" | "T4"; inventory_digest: string; tier_epoch: number }> = {}) => {
     const current = await view(T);
-    return { tenant_id: T, from_tier: current.stored!.tier, to_tier: "T4" as const, inventory_digest: current.inventory_digest!, ...patch };
+    return { tenant_id: T, from_tier: current.stored!.tier, to_tier: "T4" as const, inventory_digest: current.inventory_digest!, tier_epoch: current.stored!.tier_epoch, ...patch };
   };
 
   beforeAll(async () => {
@@ -455,6 +455,8 @@ describe("MCE1 eierendringen (applyOwnerTierChange): godkjenning, tilstand og gu
     const ref = await consumedApproval(T);
     const apply = async (patch: Parameters<typeof change>[0]) => applyOwnerTierChange(db.appPool, TEST_CATALOG, await change(patch), ACTOR, ref);
     expect(await apply({ from_tier: "T3" })).toEqual({ ok: false, rejection: "stale_tier" });
+    // Samme nivå og inventar, men en annen epoke: en gammel godkjenning kan ikke tas igjen.
+    expect(await apply({ tier_epoch: 2 })).toEqual({ ok: false, rejection: "stale_tier" });
     expect(await apply({ inventory_digest: "c".repeat(64) })).toEqual({ ok: false, rejection: "stale_inventory" });
     expect(await apply({ to_tier: "T2" })).toEqual({ ok: false, rejection: "no_change" });
     const seen = await change({ to_tier: "T4" });
@@ -469,8 +471,8 @@ describe("MCE1 eierendringen (applyOwnerTierChange): godkjenning, tilstand og gu
   it("uten lagret nivå (ikke tildelt) avvises endringen; uavklart avvises", async () => {
     await seedBusiness(db.adminPool, "t-nostored", "owner-a");
     const pending = await view("t-nostored");
-    expect(await applyOwnerTierChange(db.appPool, TEST_CATALOG, { tenant_id: "t-nostored", from_tier: "T1", to_tier: "T2", inventory_digest: pending.inventory_digest! }, ACTOR, await consumedApproval("t-nostored"))).toEqual({ ok: false, rejection: "not_assigned" });
-    expect(await applyOwnerTierChange(db.appPool, TEST_CATALOG, { tenant_id: "t-noprofile", from_tier: "T1", to_tier: "T2", inventory_digest: "d".repeat(64) }, ACTOR, await consumedApproval("t-noprofile"))).toEqual({ ok: false, rejection: "unresolved" });
+    expect(await applyOwnerTierChange(db.appPool, TEST_CATALOG, { tenant_id: "t-nostored", from_tier: "T1", to_tier: "T2", inventory_digest: pending.inventory_digest!, tier_epoch: 1 }, ACTOR, await consumedApproval("t-nostored"))).toEqual({ ok: false, rejection: "not_assigned" });
+    expect(await applyOwnerTierChange(db.appPool, TEST_CATALOG, { tenant_id: "t-noprofile", from_tier: "T1", to_tier: "T2", inventory_digest: "d".repeat(64), tier_epoch: 1 }, ACTOR, await consumedApproval("t-noprofile"))).toEqual({ ok: false, rejection: "unresolved" });
   });
 });
 

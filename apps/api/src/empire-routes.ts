@@ -14,7 +14,7 @@ import type { EmpireChangeResult, EmpireTierRequest } from "./empire-tier-servic
 export const EMPIRE_TIER_PATH = "/empire/tier";
 export const EMPIRE_TIER_CHANGE_PATH = "/empire/tier/change";
 export const EMPIRE_TIER_BODY_KEYS = [] as const;
-export const EMPIRE_TIER_CHANGE_BODY_KEYS = ["from_tier", "to_tier", "inventory_digest", "approval"] as const;
+export const EMPIRE_TIER_CHANGE_BODY_KEYS = ["from_tier", "to_tier", "inventory_digest", "tier_epoch", "approval"] as const;
 const MAX_BODY_BYTES = 8_192;
 const NO_STORE = { "cache-control": "no-store" } as const;
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -69,10 +69,12 @@ export async function handleEmpireRoute(req: IncomingMessage, pathname: string, 
   if (!toTier.success) return bad("to_tier");
   const digest = body["inventory_digest"];
   if (typeof digest !== "string" || !DIGEST.test(digest)) return bad("inventory_digest");
+  const epoch = body["tier_epoch"];
+  if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 1) return bad("tier_epoch");
   const approval = body["approval"];
   if (approval !== undefined && (typeof approval !== "object" || approval === null || Array.isArray(approval))) return bad("approval_malformed");
 
-  const result = await deps.change(identity, { from_tier: fromTier.data, to_tier: toTier.data, inventory_digest: digest, ...(approval !== undefined ? { approval } : {}) });
+  const result = await deps.change(identity, { from_tier: fromTier.data, to_tier: toTier.data, inventory_digest: digest, tier_epoch: epoch, ...(approval !== undefined ? { approval } : {}) });
   if (!result.ok) {
     h.json(result.status, { error: result.error, reason: result.reason, request_id: requestId }, NO_STORE);
     return true;

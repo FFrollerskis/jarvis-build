@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { GuardSwitchInvalidError } from "@jarvis/contracts";
 import { DATA_CLASSES, REGULATORY_FLAGS, RESOURCE_KINDS } from "@jarvis/empire";
-import { FLOOR_REASON_CODES, deriveInventory, empireFlagOn, inventoryDigest, type ConnectionFact, type InventoryFacts } from "../src/index.ts";
+import { FLOOR_REASON_CODES, PRODUCTION_SYSTEM_CONNECTORS, deriveInventory, empireFlagOn, inventoryDigest, type ConnectionFact, type InventoryFacts } from "../src/index.ts";
 import { TEST_CATALOG } from "./support/db.ts";
 
 const EMPTY: InventoryFacts = {
-  lifecycle_state: "active", connections: [], bank_consent_scopes: [], bank_accounts: false, payment_cards: false, payment_intents: false, customer_records: false, contract_records: false, non_owner_members: false
+  lifecycle_state: "active", connections: [], bank_consent_scopes: [], bank_accounts: false, payment_cards: false, payment_intents: false, payment_bindings: false, outbound_accounts: false,
+  customer_records: false, contract_records: false, recovery_secrets: false, non_owner_members: false
 };
 const facts = (patch: Partial<InventoryFacts>): InventoryFacts => ({ ...EMPTY, ...patch });
 const conn = (connector_id: string, patch: Partial<ConnectionFact> = {}): ConnectionFact => ({ connector_id, mode: "organization_owned", data_class: "PUBLIC_OR_LOW_SENSITIVITY", ...patch });
@@ -99,6 +100,30 @@ describe("MCE1 inventar: avledning av gulvet", () => {
     expect(derive({ non_owner_members: true }).inputs.data_classes).toEqual(["employee_data"]);
     // Ingen kilde setter regulatoriske flagg (helsetabellen leses ikke: utførelsesvernet i wpg2-health-intake lukker den for andre moduler).
     expect(derive({ bank_accounts: true, non_owner_members: true }).inputs.regulatory_flags).toEqual([]);
+  });
+
+  it("leverandørbindinger gir betaling; en aktiv sendekonto gir business_app og autoritet D; root-/recovery-hemmeligheter gir T4", () => {
+    expect(derive({ payment_bindings: true }).inputs).toMatchObject({ resources: ["payment_write"], authority_class: "none" });
+    const outbound = derive({ outbound_accounts: true });
+    expect(outbound.inputs).toMatchObject({ resources: ["business_app"], authority_class: "D" });
+    expect(outbound.floor).toBe("T3");
+    expect(derive({ outbound_accounts: true, connections: [conn("wiki")] }).inputs.authority_class).toBe("D");
+    const recovery = derive({ recovery_secrets: true });
+    expect(recovery.inputs.resources).toEqual(["recovery_root"]);
+    expect(recovery.floor).toBe("T4");
+    expect(recovery.reasons).toEqual(["resource:recovery_root"]);
+    expect(recovery.digest).not.toBe(derive({}).digest);
+  });
+
+  it("produksjonssystem-connectorene er nøyaktig disse, og hver av dem gir production_system", () => {
+    const production = ["vercel", "cloudflare", "grafana", "prometheus", "sentry"];
+    expect([...PRODUCTION_SYSTEM_CONNECTORS].sort()).toEqual([...production].sort());
+    const catalog = new Map([...TEST_CATALOG, ...production.map((id) => [id, { category: "tool_gateway", max_class: "A" }] as const)]);
+    for (const id of production) {
+      const result = deriveInventory("t-a", facts({ connections: [conn(id)] }), catalog);
+      expect(result.ok && result.inputs.resources, id).toEqual(["business_app", "production_system"]);
+      expect(result.ok && result.floor, id).toBe("T2");
+    }
   });
 
   it("livssyklus: suspendert, under avvikling og arkivert er suspended; slettet er removed", () => {

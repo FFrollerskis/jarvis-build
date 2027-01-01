@@ -34,9 +34,17 @@ export interface InventoryFacts {
   readonly bank_consent_scopes: readonly string[];
   readonly bank_accounts: boolean;
   readonly payment_cards: boolean;
+  /** Betalingsutkast som verken er avlyst eller feilet. */
   readonly payment_intents: boolean;
+  /** Aktive bindinger leverandørkonto -> betalingsleverandør (finans): virksomheten kan betale leverandører. */
+  readonly payment_bindings: boolean;
+  /** Aktive, eier-autoriserte kommunikasjonskontoer Jarvis kan SENDE fra (comms.send er klasse D). */
+  readonly outbound_accounts: boolean;
+  /** Kunde-, selskaps-, sak- eller produktbruksdata. */
   readonly customer_records: boolean;
   readonly contract_records: boolean;
+  /** Levende root-/recovery-hemmeligheter (`secret_refs` med risikoklasse `special`, verken tilbakekalt eller pensjonert). */
+  readonly recovery_secrets: boolean;
   /** Aktive medlemmer som ikke er eier: virksomheten behandler ansatt-/brukerdata. */
   readonly non_owner_members: boolean;
 }
@@ -126,9 +134,14 @@ export function deriveInventory(tenantId: string, facts: InventoryFacts, catalog
     resources.add("financial_read");
     data.add("financial_reporting");
   }
-  if (facts.payment_cards || facts.payment_intents) resources.add("payment_write");
+  if (facts.payment_cards || facts.payment_intents || facts.payment_bindings) resources.add("payment_write");
+  if (facts.outbound_accounts) {
+    resources.add("business_app");
+    authority = maxClass(authority, "D");
+  }
   if (facts.customer_records) data.add("customer_data");
   if (facts.contract_records) data.add("confidential_ip");
+  if (facts.recovery_secrets) resources.add("recovery_root");
   if (facts.non_owner_members) data.add("employee_data");
 
   const inputs: TierInputs = {

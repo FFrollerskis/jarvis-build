@@ -104,9 +104,15 @@ BEGIN
     ) THEN
       RAISE EXCEPTION 'empire_tier_approval_missing: %', OLD.tenant_id USING ERRCODE = '23514';
     END IF;
-  ELSIF (NEW.assigned_by_kind, NEW.assigned_by, NEW.approval_ref) IS DISTINCT FROM (OLD.assigned_by_kind, OLD.assigned_by, OLD.approval_ref) THEN
-    -- Hvem som satte nivået kan ikke skrives om uten at nivået endres.
-    RAISE EXCEPTION 'empire_tier_provenance_immutable: %', OLD.tenant_id USING ERRCODE = '23514';
+  ELSE
+    -- Epoken følger nivået: uten en nivåendring kan den verken hoppe eller brukes til å blokkere en senere heving.
+    IF NEW.tier_epoch <> OLD.tier_epoch THEN
+      RAISE EXCEPTION 'empire_tier_epoch_without_change: %', OLD.tenant_id USING ERRCODE = '23514';
+    END IF;
+    IF (NEW.assigned_by_kind, NEW.assigned_by, NEW.approval_ref) IS DISTINCT FROM (OLD.assigned_by_kind, OLD.assigned_by, OLD.approval_ref) THEN
+      -- Hvem som satte nivået kan ikke skrives om uten at nivået endres.
+      RAISE EXCEPTION 'empire_tier_provenance_immutable: %', OLD.tenant_id USING ERRCODE = '23514';
+    END IF;
   END IF;
   NEW.updated_at := now();
   RETURN NEW;
@@ -178,8 +184,10 @@ BEGIN
   IF COALESCE((SELECT r.rolsuper OR r.rolbypassrls FROM pg_roles r WHERE r.rolname = current_user), false) THEN
     RETURN NEW;
   END IF;
+  -- En eierhendelse må i tillegg bære SAMME godkjennings-ID som raden: ellers kunne en eierendring diktes opp for en tilstand ingen har godkjent.
   IF NOT EXISTS (
     SELECT 1 FROM entity_security_tiers t WHERE t.tenant_id = NEW.tenant_id AND t.tier = NEW.to_tier AND t.tier_epoch = NEW.tier_epoch
+       AND (NEW.kind <> 'owner_change' OR (t.assigned_by_kind = 'person' AND t.approval_ref = NEW.approval_ref))
   ) THEN
     RAISE EXCEPTION 'empire_tier_event_state_mismatch: %', NEW.tenant_id USING ERRCODE = '23514';
   END IF;

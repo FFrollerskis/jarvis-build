@@ -2,7 +2,7 @@
 import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
 import {
-  EMPIRE_SET_TIER_ACTION, EMPIRE_TOOL_ID, applyOwnerTierChange, auditTierChangeDenied, previewOwnerTierChange, reconcileTier,
+  EMPIRE_APPROVAL_REF_MAX, EMPIRE_SET_TIER_ACTION, EMPIRE_TOOL_ID, applyOwnerTierChange, auditTierChangeDenied, previewOwnerTierChange, reconcileTier,
   type ConnectorCapabilityCatalog, type OwnerTierChange, type ReconcileResult, type Tier, type TierActor, type TierView
 } from "@jarvis/empire-runtime";
 import type { PolicyGateway } from "@jarvis/policy";
@@ -12,13 +12,14 @@ import { ownerStepUpDenial } from "@jarvis/tool-gateway";
  * WP-MCE1: sikkerhetsnivået til virksomheten i sesjonen. Tenant, person og kanal kommer UTELUKKENDE fra det verifiserte grantet (aldri fra kroppen).
  *
  * Eierens endring er KLASSE D gjennom det eksisterende løpet: signert enhet og eier-kanal (step-up), en UTTRYKKELIG signert godkjenning (også den suverene eieren: en endring av sikkerhetsnivå skjer aldri uten signatur, strengeste regel),
- * bundet til `parameters_hash` av {tenant_id, from_tier, to_tier, inventory_digest}, og `PolicyGateway.authorize` (kill switch, frys, godkjenningsregisteret). Godkjenningen forbrukes først når endringen kan gjennomføres, og alt
+ * bundet til `parameters_hash` av {tenant_id, from_tier, to_tier, inventory_digest, tier_epoch}, og `PolicyGateway.authorize` (kill switch, frys, godkjenningsregisteret). Godkjenningen forbrukes først når endringen kan gjennomføres, og alt
  * kontrolleres på nytt i skrivingen. Nivået kan aldri settes under det levende gulvet, heller ikke med godkjenning.
  */
 export interface EmpireTierRequest {
   readonly from_tier: Tier;
   readonly to_tier: Tier;
   readonly inventory_digest: string;
+  readonly tier_epoch: number;
   readonly approval?: unknown;
 }
 
@@ -51,7 +52,7 @@ export class EmpireTierService {
 
   async change(identity: IdentityContext, request: EmpireTierRequest): Promise<EmpireChangeResult> {
     const { pool, catalog, policy } = this.deps;
-    const change: OwnerTierChange = { tenant_id: identity.tenant_id, from_tier: request.from_tier, to_tier: request.to_tier, inventory_digest: request.inventory_digest };
+    const change: OwnerTierChange = { tenant_id: identity.tenant_id, from_tier: request.from_tier, to_tier: request.to_tier, inventory_digest: request.inventory_digest, tier_epoch: request.tier_epoch };
     const actor = tierActorOf(identity);
     const deny = async (status: 403 | 409, error: "step_up_required" | "policy_denied" | "change_rejected", reason: string): Promise<EmpireChangeResult> => {
       await auditTierChangeDenied(pool, identity.tenant_id, actor, reason, change);
@@ -61,6 +62,8 @@ export class EmpireTierService {
     const stepUp = ownerStepUpDenial(identity);
     if (stepUp !== undefined) return deny(403, "step_up_required", stepUp);
     if (request.approval === undefined) return deny(403, "policy_denied", "class_d_missing_approval");
+    const nonce = approvalNonce(request.approval);
+    if (nonce !== undefined && nonce.length > EMPIRE_APPROVAL_REF_MAX) return deny(403, "policy_denied", "approval_nonce_too_long");
 
     // En tvungen heving skjer FØR godkjenningen brukes: har gulvet steget siden eieren så nivået, er `from_tier` foreldet og ingenting brennes.
     await reconcileTier(pool, catalog, identity.tenant_id, actor);
@@ -73,13 +76,12 @@ export class EmpireTierService {
         tool_id: EMPIRE_TOOL_ID,
         action: EMPIRE_SET_TIER_ACTION,
         capability_class: "D",
-        parameters: { tenant_id: identity.tenant_id, from_tier: change.from_tier, to_tier: change.to_tier, inventory_digest: change.inventory_digest }
+        parameters: { tenant_id: identity.tenant_id, from_tier: change.from_tier, to_tier: change.to_tier, inventory_digest: change.inventory_digest, tier_epoch: change.tier_epoch }
       },
       approval: request.approval,
       deferNonceConsumption: true
     });
     if (decision.decision !== "ALLOW") return deny(403, "policy_denied", decision.reason);
-    const nonce = approvalNonce(request.approval);
     // Fail closed: uten et utsatt forbruk og en engangs-ID finnes ingen godkjenning å binde endringen til.
     if (decision.commit === undefined || nonce === undefined) return deny(403, "policy_denied", "approval_not_consumed");
     const committed = await decision.commit();

@@ -25,15 +25,21 @@ export async function readInventoryFacts(client: pg.PoolClient, tenantId: string
       ORDER BY requested_scope`,
     [tenantId]
   );
+  // Avlyste og feilede betalingsutkast er ikke en gjenværende betalingsevne. «Eier» er den EFFEKTIVE eieren (typede roller vinner over den eldre `owner`-etiketten, samme regel som medlemskapstjenesten).
   const flags = await client.query(
     `SELECT
        EXISTS (SELECT 1 FROM bank_accounts WHERE tenant_id = $1 AND active) AS bank_accounts,
        EXISTS (SELECT 1 FROM provider_cards WHERE tenant_id = $1 AND state <> 'closed') AS payment_cards,
-       EXISTS (SELECT 1 FROM payment_intents WHERE tenant_id = $1) AS payment_intents,
-       (EXISTS (SELECT 1 FROM business_contacts WHERE tenant_id = $1) OR EXISTS (SELECT 1 FROM business_companies WHERE tenant_id = $1)) AS customer_records,
+       EXISTS (SELECT 1 FROM payment_intents WHERE tenant_id = $1 AND state NOT IN ('cancelled', 'failed')) AS payment_intents,
+       EXISTS (SELECT 1 FROM finance_vendor_provider_bindings WHERE tenant_id = $1 AND status = 'active') AS payment_bindings,
+       EXISTS (SELECT 1 FROM comms_authorized_accounts WHERE tenant_id = $1 AND status = 'active') AS outbound_accounts,
+       (EXISTS (SELECT 1 FROM business_contacts WHERE tenant_id = $1) OR EXISTS (SELECT 1 FROM business_companies WHERE tenant_id = $1)
+        OR EXISTS (SELECT 1 FROM support_tickets WHERE tenant_id = $1) OR EXISTS (SELECT 1 FROM product_usage_accounts WHERE tenant_id = $1)) AS customer_records,
        EXISTS (SELECT 1 FROM contracts WHERE tenant_id = $1) AS contract_records,
+       EXISTS (SELECT 1 FROM secret_refs WHERE tenant_id = $1 AND risk_class = 'special' AND status NOT IN ('revoked', 'retired')) AS recovery_secrets,
        EXISTS (SELECT 1 FROM person_tenants pt
-                WHERE pt.tenant_id = $1 AND pt.role <> 'owner' AND pt.person_id IS DISTINCT FROM $2
+                WHERE pt.tenant_id = $1 AND pt.person_id IS DISTINCT FROM $2
+                  AND NOT COALESCE((cardinality(pt.org_roles) > 0 AND 'owner' = ANY(pt.org_roles)) OR (cardinality(pt.org_roles) = 0 AND pt.role = 'owner'), false)
                   AND pt.status = 'active' AND (pt.valid_from IS NULL OR pt.valid_from <= now()) AND (pt.valid_to IS NULL OR pt.valid_to > now())) AS non_owner_members`,
     [tenantId, profile.owner_person_id]
   );
@@ -45,8 +51,11 @@ export async function readInventoryFacts(client: pg.PoolClient, tenantId: string
     bank_accounts: flag["bank_accounts"] === true,
     payment_cards: flag["payment_cards"] === true,
     payment_intents: flag["payment_intents"] === true,
+    payment_bindings: flag["payment_bindings"] === true,
+    outbound_accounts: flag["outbound_accounts"] === true,
     customer_records: flag["customer_records"] === true,
     contract_records: flag["contract_records"] === true,
+    recovery_secrets: flag["recovery_secrets"] === true,
     non_owner_members: flag["non_owner_members"] === true
   };
 }

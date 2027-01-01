@@ -1,5 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
+import { TENANT_ID_PATTERN } from "@jarvis/contracts";
 import {
   empireFlagOn, listOrganizationTenants, readTierView, reconcileTier,
   type ConnectorCapabilityCatalog, type TierActor, type TierView
@@ -24,7 +25,6 @@ export interface EmpireTierCliContext {
 export const EMPIRE_TIER_COMMANDS: readonly string[] = Object.freeze(["status", "reconcile"]);
 const USAGE = "bruk: empire-tier-main.ts <status [--tenant <id>] | reconcile (--tenant <id> [--confirm <id>] | --all [--confirm all])>";
 const ACTOR: TierActor = Object.freeze({ person_id: "system", source: "cli" as const });
-const TENANT_ID = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 
 interface Args {
   readonly command: "status" | "reconcile";
@@ -48,7 +48,7 @@ export function parseEmpireTierArgs(argv: readonly string[]): Args {
       continue;
     }
     const value = rest[i + 1];
-    if (token === "--tenant" && tenant === undefined && value !== undefined && TENANT_ID.test(value)) tenant = value;
+    if (token === "--tenant" && tenant === undefined && value !== undefined && TENANT_ID_PATTERN.test(value)) tenant = value;
     else if (token === "--confirm" && command === "reconcile" && confirm === undefined && value !== undefined) confirm = value;
     else throw new UsageError("ukjent, duplisert eller ugyldig flagg");
     i += 1;
@@ -137,7 +137,7 @@ export async function reconcileAfterConnectionCommand(input: {
 }): Promise<void> {
   if (input.exitCode !== 0 || !input.argv.includes("--confirm") || !empireFlagOn(input.env)) return;
   const tenant = input.argv[input.argv.indexOf("--tenant") + 1];
-  if (!input.argv.includes("--tenant") || tenant === undefined || !TENANT_ID.test(tenant)) return;
+  if (!input.argv.includes("--tenant") || tenant === undefined || !TENANT_ID_PATTERN.test(tenant)) return;
   try {
     const result = await reconcileTier(input.pool, input.catalog(), tenant, { person_id: "system", source: "connection" });
     input.io.out(terminalSafe(`sikkerhetsnivå: ${result.outcome}; ${tierViewLine(result.view)}`));

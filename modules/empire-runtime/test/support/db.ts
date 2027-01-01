@@ -14,6 +14,8 @@ import type { ConnectorCapability, ConnectorCapabilityCatalog } from "../../src/
 export interface TierDb {
   readonly adminPool: pg.Pool;
   readonly appPool: pg.Pool;
+  /** En tom, fersk database på samme server (for gjenoppretting fra sikkerhetskopi), som superbruker; lukkes av `stop`. */
+  createDatabase(name: string): Promise<pg.Pool>;
   stop(): Promise<void>;
 }
 
@@ -30,10 +32,19 @@ export async function startTierDb(): Promise<TierDb> {
   await adminPool.query(`GRANT jarvis_app TO ${APP_ROLE}`);
   const appPool = createPool({ host: "127.0.0.1", port: leased.port, database: "jarvis_test", user: APP_ROLE, password: "pw2" });
   appPool.on("error", () => undefined);
+  const extra: pg.Pool[] = [];
   return {
     adminPool,
     appPool,
+    createDatabase: async (name) => {
+      await leased.postgres.createDatabase(name);
+      const pool = new pg.Pool({ host: "127.0.0.1", port: leased.port, database: name, user: "postgres", password: "pw" });
+      pool.on("error", () => undefined);
+      extra.push(pool);
+      return pool;
+    },
     stop: async () => {
+      for (const pool of extra) await pool.end();
       await appPool.end();
       await adminPool.end();
       await leased.stop();
@@ -67,10 +78,11 @@ export async function setLifecycle(admin: pg.Pool, tenant: string, from: string,
   }
 }
 
-export async function addMember(admin: pg.Pool, tenant: string, person: string, options: { status?: string; role?: string; validTo?: Date } = {}): Promise<void> {
+export async function addMember(admin: pg.Pool, tenant: string, person: string, options: { status?: string; role?: string; validFrom?: Date; validTo?: Date; orgRoles?: readonly string[] } = {}): Promise<void> {
   await admin.query("INSERT INTO people (person_id, display_name) VALUES ($1, $1) ON CONFLICT DO NOTHING", [person]);
-  await admin.query("INSERT INTO person_tenants (person_id, tenant_id, role, status, status_reason, valid_to) VALUES ($1, $2, $3, $4, $5, $6)", [
-    person, tenant, options.role ?? "member", options.status ?? "active", options.status === undefined || options.status === "active" || options.status === "invited" ? null : "test", options.validTo ?? null
+  await admin.query("INSERT INTO person_tenants (person_id, tenant_id, role, status, status_reason, valid_from, valid_to, org_roles) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)", [
+    person, tenant, options.role ?? "member", options.status ?? "active", options.status === undefined || options.status === "active" || options.status === "invited" ? null : "test",
+    options.validFrom ?? null, options.validTo ?? null, [...(options.orgRoles ?? [])]
   ]);
 }
 

@@ -12,6 +12,8 @@ import { signApproval, type SignedApproval } from "@jarvis/contracts";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { CONTROL_CENTER_FLAGS } from "../src/control-center/shared.ts";
+import { empireConnectorCatalog } from "../src/empire-catalog.ts";
+import { reconcileAfterConnectionCommand } from "../src/empire-tier-cli.ts";
 import { generateDeviceKey, mintGrant, type TestDeviceKey } from "./support/grant-client.ts";
 
 /**
@@ -171,7 +173,7 @@ const viewOf = async (proc: Proc, as: Subject = S.a): Promise<{ outcome: string;
   return { outcome: r.body["outcome"] as string, data: r.body["data"] as ViewData };
 };
 
-interface Change { from_tier: Tier; to_tier: Tier; inventory_digest: string }
+interface Change { from_tier: Tier; to_tier: Tier; inventory_digest: string; tier_epoch: number }
 function approve(change: Change, options: { tenant?: string; device?: string; person?: string; signedFor?: Partial<Change>; key?: TestDeviceKey; issuedAt?: string; ttlMs?: number; nonce?: string } = {}): SignedApproval {
   const tenant = options.tenant ?? BA;
   const device = options.device ?? (tenant === BB ? S.b.device_id : S.a.device_id);
@@ -273,7 +275,7 @@ describe("F1: lesing tildeler nivået fra ekte inventar", () => {
 describe("F2: eierens klasse D-endring", () => {
   it("signert godkjenning hever T2 -> T3: epoke 2, hendelse, revisjon og forbrukt godkjenning; den vises ved neste lesing", async () => {
     const view = (await viewOf(api)).data;
-    const change: Change = { from_tier: "T2", to_tier: "T3", inventory_digest: view.inventory_digest };
+    const change: Change = { from_tier: "T2", to_tier: "T3", inventory_digest: view.inventory_digest, tier_epoch: view.stored.tier_epoch };
     const approval = approve(change);
     const r = await changeTier(api, change, approval);
     expect(r.status, JSON.stringify(r.body).slice(0, 400)).toBe(200);
@@ -292,7 +294,7 @@ describe("F2: eierens klasse D-endring", () => {
 describe("F3: alt annet enn en gyldig godkjenning nektes, og ingenting skrives", () => {
   const change = async (): Promise<Change> => {
     const view = (await viewOf(api)).data;
-    return { from_tier: "T3", to_tier: "T4", inventory_digest: view.inventory_digest };
+    return { from_tier: "T3", to_tier: "T4", inventory_digest: view.inventory_digest, tier_epoch: view.stored.tier_epoch };
   };
   const denied = async (r: Resp, approval: SignedApproval | undefined, reason: string): Promise<void> => {
     expect(r.status, JSON.stringify(r.body).slice(0, 400)).toBe(403);
@@ -325,6 +327,22 @@ describe("F3: alt annet enn en gyldig godkjenning nektes, og ingenting skrives",
     await denied(await changeTier(api, c, approval), approval, "class_d_parameters_mismatch");
   });
 
+  it("signert for en annen epoke enn forespørselen (samme nivå og inventar)", async () => {
+    const c = await change();
+    const approval = approve(c, { signedFor: { tier_epoch: c.tier_epoch + 1 } });
+    await denied(await changeTier(api, c, approval), approval, "class_d_parameters_mismatch");
+  });
+
+  it("en for lang engangs-ID avvises før noe leses eller forbrukes", async () => {
+    const c = await change();
+    const before = await snapshot();
+    const approval = approve(c, { nonce: `n-${"x".repeat(199)}` });
+    expect(approval.nonce).toHaveLength(201);
+    await denied(await changeTier(api, c, approval), approval, "approval_nonce_too_long");
+    expect((await snapshot()).events).toBe(before.events);
+    expect((await empireAudits(BA)).at(-1)).toMatchObject({ type: "empire.tier_change_denied", decision: "DENY", reason: "approval_nonce_too_long" });
+  });
+
   it("utløpt godkjenning", async () => {
     const c = await change();
     const approval = approve(c, { issuedAt: new Date(Date.now() - 120_000).toISOString(), ttlMs: 30_000 });
@@ -340,7 +358,8 @@ describe("F3: alt annet enn en gyldig godkjenning nektes, og ingenting skrives",
   it("ugyldige felt gir 400 uten at tjenesten rører noe", async () => {
     const before = await snapshot();
     const c = await change();
-    for (const body of [{ ...c, from_tier: "T9" }, { ...c, to_tier: "t4" }, { ...c, inventory_digest: "abc" }, { ...c, approval: [] }, { ...c, approval: "x" }]) {
+    const noEpoch = Object.fromEntries(Object.entries(c).filter(([key]) => key !== "tier_epoch"));
+    for (const body of [{ ...c, from_tier: "T9" }, { ...c, to_tier: "t4" }, { ...c, inventory_digest: "abc" }, noEpoch, { ...c, tier_epoch: 0 }, { ...c, tier_epoch: 1.5 }, { ...c, tier_epoch: "2" }, { ...c, approval: [] }, { ...c, approval: "x" }]) {
       const r = await post(api, "/empire/tier/change", body, S.a);
       expect(r.status, JSON.stringify(body).slice(0, 120)).toBe(400);
     }
@@ -353,16 +372,26 @@ describe("F3: alt annet enn en gyldig godkjenning nektes, og ingenting skrives",
 
 describe("F4: gjenbruk av en godkjenning avvises selv når endringen ellers ville vært lovlig", () => {
   it("T3 -> T4 (godkjenning N), T4 -> T3, og N på nytt: nektet; bare den første gangen gjelder", async () => {
-    const digest = (await viewOf(api)).data.inventory_digest;
-    const up: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: digest };
+    const seen = (await viewOf(api)).data;
+    const digest = seen.inventory_digest;
+    const up: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: digest, tier_epoch: seen.stored.tier_epoch };
     const first = approve(up);
     expect((await changeTier(api, up, first)).status).toBe(200);
-    const down: Change = { from_tier: "T4", to_tier: "T3", inventory_digest: digest };
+    const down: Change = { from_tier: "T4", to_tier: "T3", inventory_digest: digest, tier_epoch: seen.stored.tier_epoch + 1 };
     expect((await changeTier(api, down, approve(down))).status).toBe(200);
     const epoch = (await tierRow(BA))!.tier_epoch;
-    const replay = await changeTier(api, up, first);
-    expect(replay.status, JSON.stringify(replay.body)).toBe(403);
-    expect(replay.body).toMatchObject({ error: "policy_denied", reason: "class_d_nonce_already_used" });
+    // (a) Nøyaktig den gamle forespørselen: tilstanden har en ny epoke, så den er foreldet.
+    const stale = await changeTier(api, up, first);
+    expect(stale.status, JSON.stringify(stale.body)).toBe(409);
+    expect(stale.body).toMatchObject({ error: "change_rejected", reason: "stale_tier" });
+    // (b) Den gamle godkjenningen mot den nye epoken: parametrene stemmer ikke.
+    const rebound = await changeTier(api, { ...up, tier_epoch: epoch }, first);
+    expect(rebound.status, JSON.stringify(rebound.body)).toBe(403);
+    expect(rebound.body).toMatchObject({ error: "policy_denied", reason: "class_d_parameters_mismatch" });
+    // (c) Samme engangs-ID i en ny, riktig signert godkjenning: brukt opp.
+    const reused = await changeTier(api, { ...up, tier_epoch: epoch }, approve({ ...up, tier_epoch: epoch }, { nonce: first.nonce }));
+    expect(reused.status, JSON.stringify(reused.body)).toBe(403);
+    expect(reused.body).toMatchObject({ error: "policy_denied", reason: "class_d_nonce_already_used" });
     expect(await tierRow(BA)).toMatchObject({ tier: "T3", tier_epoch: epoch });
     expect(await scalar("SELECT count(*) AS n FROM approvals WHERE nonce = $1", [first.nonce])).toBe(1);
   });
@@ -370,8 +399,9 @@ describe("F4: gjenbruk av en godkjenning avvises selv når endringen ellers vill
 
 describe("F5: gulvet kan aldri brytes, heller ikke med godkjenning", () => {
   it("T3 -> T1 nektes (below_floor) uten å forbruke godkjenningen; T3 -> T2 (= gulvet) er lovlig", async () => {
-    const digest = (await viewOf(api)).data.inventory_digest;
-    const below: Change = { from_tier: "T3", to_tier: "T1", inventory_digest: digest };
+    const seen = (await viewOf(api)).data;
+    const digest = seen.inventory_digest;
+    const below: Change = { from_tier: "T3", to_tier: "T1", inventory_digest: digest, tier_epoch: seen.stored.tier_epoch };
     const approval = approve(below);
     const r = await changeTier(api, below, approval);
     expect(r.status).toBe(403);
@@ -379,7 +409,7 @@ describe("F5: gulvet kan aldri brytes, heller ikke med godkjenning", () => {
     expect(await nonceUsed(approval)).toBe(false);
     expect(await tierRow(BA)).toMatchObject({ tier: "T3" });
     expect((await empireAudits(BA)).at(-1)).toMatchObject({ type: "empire.tier_change_denied", reason: "below_floor" });
-    const floor: Change = { from_tier: "T3", to_tier: "T2", inventory_digest: digest };
+    const floor: Change = { from_tier: "T3", to_tier: "T2", inventory_digest: digest, tier_epoch: seen.stored.tier_epoch };
     const lowered = await changeTier(api, floor, approve(floor));
     expect(lowered.status, JSON.stringify(lowered.body)).toBe(200);
     expect(await tierRow(BA)).toMatchObject({ tier: "T2", assigned_by_kind: "person" });
@@ -409,29 +439,35 @@ describe("F6: en ny tilkobling hever nivået, og en endring signert mot det gaml
     const stale = (await admin.query("SELECT inventory_digest FROM entity_security_tier_events WHERE tenant_id = $1 AND kind = 'assigned'", [BA])).rows[0].inventory_digest as string;
     expect(stale).not.toBe(digestNow);
 
-    const oldTier: Change = { from_tier: "T2", to_tier: "T3", inventory_digest: stale };
+    const epochNow = view.stored.tier_epoch;
+    const oldTier: Change = { from_tier: "T2", to_tier: "T3", inventory_digest: stale, tier_epoch: epochNow };
     const a1 = approve(oldTier);
     const r1 = await changeTier(api, oldTier, a1);
     expect(r1.status).toBe(409);
     expect(r1.body).toMatchObject({ error: "change_rejected", reason: "stale_tier" });
 
-    const oldDigest: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: stale };
+    const oldDigest: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: stale, tier_epoch: epochNow };
     const a2 = approve(oldDigest);
     const r2 = await changeTier(api, oldDigest, a2);
     expect(r2.status).toBe(409);
     expect(r2.body).toMatchObject({ error: "change_rejected", reason: "stale_inventory" });
-    expect([await nonceUsed(a1), await nonceUsed(a2)]).toEqual([false, false]);
+    const oldEpoch: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: digestNow, tier_epoch: epochNow - 1 };
+    const a3 = approve(oldEpoch);
+    const r3 = await changeTier(api, oldEpoch, a3);
+    expect(r3.status).toBe(409);
+    expect(r3.body).toMatchObject({ error: "change_rejected", reason: "stale_tier" });
+    expect([await nonceUsed(a1), await nonceUsed(a2), await nonceUsed(a3)]).toEqual([false, false, false]);
     expect((await events(BA)).length).toBe(events_before);
 
-    const fresh: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: digestNow };
+    const fresh: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: digestNow, tier_epoch: epochNow };
     expect((await changeTier(api, fresh, approve(fresh))).status).toBe(200);
-    const back: Change = { from_tier: "T4", to_tier: "T3", inventory_digest: digestNow };
+    const back: Change = { from_tier: "T4", to_tier: "T3", inventory_digest: digestNow, tier_epoch: epochNow + 1 };
     expect((await changeTier(api, back, approve(back))).status).toBe(200);
   });
 
   it("det nye gulvet gjelder: T3 -> T2 nektes selv med godkjenning", async () => {
-    const digest = (await viewOf(api)).data.inventory_digest;
-    const below: Change = { from_tier: "T3", to_tier: "T2", inventory_digest: digest };
+    const seen = (await viewOf(api)).data;
+    const below: Change = { from_tier: "T3", to_tier: "T2", inventory_digest: seen.inventory_digest, tier_epoch: seen.stored.tier_epoch };
     const approval = approve(below);
     const r = await changeTier(api, below, approval);
     expect(r.status).toBe(403);
@@ -449,16 +485,16 @@ describe("F7: virksomhetene er isolert, og bare den suverene eieren (signert eie
   });
 
   it("en B-godkjenning og en B-sesjon kan bare endre B", async () => {
-    const digest = (await viewOf(api, S.b)).data.inventory_digest;
+    const seenB = (await viewOf(api, S.b)).data;
     const before = await tierRow(BA);
-    const change: Change = { from_tier: "T1", to_tier: "T2", inventory_digest: digest };
+    const change: Change = { from_tier: "T1", to_tier: "T2", inventory_digest: seenB.inventory_digest, tier_epoch: seenB.stored.tier_epoch };
     const r = await changeTier(api, change, approve(change, { tenant: BB }), S.b);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(await tierRow(BB)).toMatchObject({ tier: "T2", assigned_by_kind: "person" });
     expect(await tierRow(BA)).toEqual(before);
     // A-sesjonen med en B-godkjenning: avvist, ingenting endres noen av stedene.
-    const digestA = (await viewOf(api)).data.inventory_digest;
-    const changeA: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: digestA };
+    const seenA = (await viewOf(api)).data;
+    const changeA: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: seenA.inventory_digest, tier_epoch: seenA.stored.tier_epoch };
     const cross = await changeTier(api, changeA, approve(changeA, { tenant: BB }), S.a);
     expect(cross.status).toBe(403);
     expect(cross.body).toMatchObject({ error: "policy_denied", reason: "class_d_unknown_device" });
@@ -470,7 +506,7 @@ describe("F7: virksomhetene er isolert, og bare den suverene eieren (signert eie
     const read = await post(api, "/empire/tier", {}, S.member);
     expect(read.status).toBe(403);
     expect(read.body).toMatchObject({ error: "owner_required" });
-    const change = await changeTier(api, { from_tier: "T3", to_tier: "T4", inventory_digest: "a".repeat(64) }, undefined, S.member);
+    const change = await changeTier(api, { from_tier: "T3", to_tier: "T4", inventory_digest: "a".repeat(64), tier_epoch: 1 }, undefined, S.member);
     expect(change.status).toBe(403);
     expect(change.body).toMatchObject({ error: "owner_required" });
     expect(await snapshot()).toEqual({ ...before, audits: before.audits + 2 });
@@ -489,8 +525,8 @@ describe("F7: virksomhetene er isolert, og bare den suverene eieren (signert eie
   });
 
   it("talekanal (ikke en eier-kanal) kan ikke endre nivået", async () => {
-    const digest = (await viewOf(api)).data.inventory_digest;
-    const change: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: digest };
+    const seen = (await viewOf(api)).data;
+    const change: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: seen.inventory_digest, tier_epoch: seen.stored.tier_epoch };
     const approval = approve(change);
     const r = await changeTier(api, change, approval, S.a, "voice");
     expect(r.status).toBe(403);
@@ -512,7 +548,7 @@ describe("F7b: et gulv som har steget uten avstemming heves FØR en godkjenning 
     expect(dry.code, dry.out).toBe(0);
     expect(dry.out).not.toContain("sikkerhetsnivå");
     expect(await tierRow(BB)).toMatchObject({ tier: "T2" });
-    const change: Change = { from_tier: "T2", to_tier: "T4", inventory_digest: seen.inventory_digest };
+    const change: Change = { from_tier: "T2", to_tier: "T4", inventory_digest: seen.inventory_digest, tier_epoch: seen.stored.tier_epoch };
     const approval = approve(change, { tenant: BB });
     const r = await changeTier(api, change, approval, S.b);
     expect(r.status, JSON.stringify(r.body)).toBe(409);
@@ -524,7 +560,7 @@ describe("F7b: et gulv som har steget uten avstemming heves FØR en godkjenning 
 
   it("dobbel innsending av SAMME godkjenning gir nøyaktig én endring", async () => {
     const view = (await viewOf(api, S.b)).data;
-    const change: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: view.inventory_digest };
+    const change: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: view.inventory_digest, tier_epoch: view.stored.tier_epoch };
     const approval = approve(change, { tenant: BB });
     const epoch = (await tierRow(BB))!.tier_epoch;
     const results = await Promise.all([changeTier(api, change, approval, S.b), changeTier(api, change, approval, S.b)]);
@@ -558,15 +594,15 @@ describe("F8: Sikkerhet-senteret viser nivået", () => {
 
 describe("F9: kill switch", () => {
   it("med bremsen på nektes endringen uten at godkjenningen forbrukes; lesingen virker og bærer kill_switch; av = virker igjen", async () => {
-    const digest = (await viewOf(api)).data.inventory_digest;
-    const change: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: digest };
+    const seen = (await viewOf(api)).data;
+    const change: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: seen.inventory_digest, tier_epoch: seen.stored.tier_epoch };
     const approval = approve(change, { ttlMs: 240_000 });
     const on = await post(api, "/executive/mutate", { action: "activate_kill_switch", parameters: { reason: "wpmce1 flyttest" } }, S.home);
     expect(on.status, JSON.stringify(on.body).slice(0, 300)).toBe(200);
     try {
       const denied = await changeTier(api, change, approval);
       expect(denied.status, JSON.stringify(denied.body)).toBe(403);
-      expect(denied.body).toMatchObject({ error: "policy_denied" });
+      expect(denied.body).toMatchObject({ error: "policy_denied", reason: "kill_switch_active" });
       expect(await nonceUsed(approval)).toBe(false);
       expect(await tierRow(BA)).toMatchObject({ tier: "T3" });
       const read = await post(api, "/empire/tier", {}, S.a);
@@ -585,7 +621,7 @@ describe("F9: kill switch", () => {
 describe("F10: en suspendert virksomhet kan ikke endres", () => {
   it("organisasjonen settes suspendert: endringen nektes og ingenting skrives", async () => {
     const view = (await viewOf(api, S.b)).data;
-    const change: Change = { from_tier: view.stored.tier, to_tier: view.stored.tier === "T4" ? "T3" : "T4", inventory_digest: view.inventory_digest };
+    const change: Change = { from_tier: view.stored.tier, to_tier: view.stored.tier === "T4" ? "T3" : "T4", inventory_digest: view.inventory_digest, tier_epoch: view.stored.tier_epoch };
     const client = await admin.connect();
     try {
       await client.query("BEGIN");
@@ -642,6 +678,31 @@ describe("F11: eier-CLI-en (ekte prosess)", () => {
     expect(await snapshot()).toEqual(before);
   });
 
+  it("ugyldig flaggverdi stopper tilkoblings-CLI-en før noe skrives", async () => {
+    const before = await snapshot();
+    const bad = await run("connections-main.ts", ["register", "--tenant", BA, "--environment", "dev", "--mode", "organization_owned", "--connector", "slack", "--label", "slack_bad", "--data-class", "PRIVATE", "--confirm", BA], { ...BASE_FLAGS, JARVIS_EMPIRE: "On" });
+    expect(bad.code, bad.out).toBe(2);
+    expect(await scalar("SELECT count(*) AS n FROM service_connections WHERE account_label = 'slack_bad'")).toBe(0);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("kroken etter en tilkoblingskommando avstemmer bare en utført (exit 0, --confirm) kommando med flagget på", async () => {
+    await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ('tenant-mce-hook', 'tenant-mce-hook', 'business')");
+    await admin.query("INSERT INTO organizations (org_id, tenant_id, name) VALUES ('org-mce-hook', 'tenant-mce-hook', 'tenant-mce-hook')");
+    const lines: string[] = [];
+    const hook = (argv: string[], exitCode: number, env: Record<string, string>) =>
+      reconcileAfterConnectionCommand({ argv, exitCode, env, pool: admin, io: { out: (line) => lines.push(line), err: (line) => lines.push(line) }, catalog: () => empireConnectorCatalog() });
+    const argv = ["register", "--tenant", "tenant-mce-hook", "--confirm", "tenant-mce-hook"];
+    await hook(argv, 1, { JARVIS_EMPIRE: "on" });
+    await hook(argv.slice(0, 3), 0, { JARVIS_EMPIRE: "on" });
+    await hook(argv, 0, {});
+    expect(await tierRow("tenant-mce-hook")).toBeUndefined();
+    expect(lines).toEqual([]);
+    await hook(argv, 0, { JARVIS_EMPIRE: "on" });
+    expect(await tierRow("tenant-mce-hook")).toMatchObject({ tier: "T1" });
+    expect(lines.join("\n")).toContain("sikkerhetsnivå: assigned");
+  });
+
   it("connections-CLI med flagget AV rører ikke nivåene", async () => {
     const before = await snapshot();
     const done = await run("connections-main.ts", ["register", "--tenant", BA, "--environment", "dev", "--mode", "organization_owned", "--connector", "slack", "--label", "slack_a", "--data-class", "PRIVATE", "--confirm", BA], BASE_FLAGS);
@@ -659,7 +720,7 @@ describe("F12: FLAGG AV og oppstartsavslag", () => {
     const before = await snapshot();
     const digest = "a".repeat(64);
     const unknown = await post(off, "/empire/finnes-ikke", {}, S.a);
-    for (const [path, body] of [["/empire/tier", {}], ["/empire/tier/change", { from_tier: "T1", to_tier: "T2", inventory_digest: digest }]] as const) {
+    for (const [path, body] of [["/empire/tier", {}], ["/empire/tier/change", { from_tier: "T1", to_tier: "T2", inventory_digest: digest, tier_epoch: 1 }]] as const) {
       const r = await post(off, path, body, S.a);
       expect(r.status, path).toBe(404);
       expect(Object.keys(r.body).sort(), path).toEqual(Object.keys(unknown.body).sort());

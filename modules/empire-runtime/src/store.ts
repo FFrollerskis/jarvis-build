@@ -14,6 +14,8 @@ import { readInventoryFacts } from "./inventory-source.ts";
 export const EMPIRE_TOOL_ID = "empire_tier";
 export const EMPIRE_SET_TIER_ACTION = "set_tier";
 export const EMPIRE_GET_TIER_ACTION = "get_state";
+/** Lengste engangs-ID som kan lagres som `approval_ref` (CHECK i migrasjon 191). En lengre ID avvises FØR godkjenningen forbrukes. */
+export const EMPIRE_APPROVAL_REF_MAX = 200;
 
 export const EMPIRE_AUDIT_TYPES = Object.freeze({
   assigned: "empire.tier_assigned",
@@ -82,6 +84,8 @@ export interface OwnerTierChange {
   readonly to_tier: Tier;
   /** Avtrykket eieren så (og godkjenningen er bundet til). */
   readonly inventory_digest: string;
+  /** Epoken eieren så: en godkjenning er bundet til den, så en senere tilstand med samme nivå og inventar kan ikke tas igjen. */
+  readonly tier_epoch: number;
 }
 
 export type ChangeRejection = "unresolved" | "not_assigned" | "not_active" | "stale_tier" | "stale_inventory" | "no_change" | "below_floor";
@@ -295,7 +299,7 @@ export function ownerChangeRejection(change: OwnerTierChange, view: TierView): C
   if (!view.resolved || view.inputs === null) return "unresolved";
   if (view.stored === null) return "not_assigned";
   if (view.lifecycle !== "active") return "not_active";
-  if (change.from_tier !== view.stored.tier) return "stale_tier";
+  if (change.from_tier !== view.stored.tier || change.tier_epoch !== view.stored.tier_epoch) return "stale_tier";
   if (change.inventory_digest !== view.inventory_digest) return "stale_inventory";
   const decision = evaluateTierChange(view.stored.tier, change.to_tier, { inputs: view.inputs });
   switch (decision.outcome) {
