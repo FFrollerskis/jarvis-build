@@ -489,6 +489,8 @@ export const SERVICE_ENV = {
     "JARVIS_RADAR_SOURCES", "JARVIS_RADAR_SWEEP_HOUR", "JARVIS_EV_RADAR_PERSIST",
     // WP-EV4: eval-laboratoriet (eierens vei og kjøringer mot ModelGateway), standard av. Ingen planlagt kjøring.
     "JARVIS_EV_EVAL_RUNS",
+    // WP-EV8 del a: utgivelsesregisteret. Kun eksakt `on` = på, usatt/tom = av, ALT annet nekter (api: oppstart; CLI: exit 2). API-et leser kun (seksjonen i Evolusjon-senteret); registeret skrives kun av CLI-en i migrate.
+    "JARVIS_EV_RELEASE_PLANE",
     // D-414: «chat først» - bakgrunnsformål venter mens chat pågår (maks / stillhet, ms).
     "JARVIS_BACKGROUND_YIELD_MAX_MS", "JARVIS_BACKGROUND_YIELD_QUIET_MS", "JARVIS_TRACE_FILE", "JARVIS_VOICE_URL", "JARVIS_COUNCIL_AUTO_MAX_PER_HOUR",
     // WP-D4 (JARVIS-033): kandidatkjeden for vanlig prat og om den siste reserven (D-354/D-404) er tillatt.
@@ -508,6 +510,8 @@ export const SERVICE_ENV = {
     "JARVIS_CI_EXPERIENCE",
     // WP-JX6a (HF5 JX-6): identitets-/oppdragsprofilen (migrasjon 225) og tilstedeværelsesoppløseren. Begge AV som standard, kun eksakt «on» slår på; en ukjent verdi stopper oppstarten. Api-only; ingen hemmeligheter. Vakt: `wpjx6a-env.test.ts`.
     "JARVIS_IDENTITY_PROFILE", "JARVIS_PRESENCE",
+    // WP-MCE1 (HF4 Empire del a): sikkerhetsnivå per virksomhet (migrasjon 191). AV som standard, kun eksakt `on`; en ukjent verdi stopper oppstarten; krever JARVIS_MC_MEMBERSHIP_V2. Ingen hemmeligheter.
+    "JARVIS_EMPIRE",
     // WP-K (D-471, JARVIS-053): oppbevaring (dager, 30..3650, standard 90) for den varige policy-journalen - retensjonssveipet kjører i api-prosessen.
     "JARVIS_POLICY_AUDIT_RETENTION_DAYS",
     // WP-D2 (JARVIS-044/Q-48): dashbord-ruten for å opprette en bedrifts-tenant er AV som standard (api-only; CLI-en trenger ikke flagget).
@@ -598,7 +602,9 @@ export const SERVICE_ENV = {
     // HEMMELIGHET (vault-først, env kun som fallback) for leverandørsignaturen; den gjengis aldri i logg, revisjon eller feilmelding. Ingen ekte leverandør og ingen leverandør-SDK (JX5c).
     "JARVIS_TELEPHONY", "JARVIS_TELEPHONY_PROVIDER", "JARVIS_TELEPHONY_RETENTION_DAYS", "JARVIS_TELEPHONY_WEBHOOK_SECRET",
     // WP-JX7a (HF5 JX-7a): kunnskapshull-detektoren (migrasjon 224). DORMANT: AV som standard, kun eksakt `on`; api-only (worker leser den ikke). Ingen hemmelighet. Aktivering krever eierens navngitte beslutning.
-    "JARVIS_KNOWLEDGE_GAP"],
+    "JARVIS_KNOWLEDGE_GAP",
+    // WP-JX4b: reversibel sammenslåing/oppdeling av selskaper og kontakter (verktøy for eieren; CSV-import og kundebilde kommer i egne pakker). Api-only; DORMANT: kun eksakt `on`. Ingen hemmelighet, ingen leverandør.
+    "JARVIS_CRM_IMPORT"],
   worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER",
     // WP-C1 (D-32 / Q-45a): vertsside job-runner (JARVIS_JOB_RUNNER=host). Socket-katalogen og tokenfilen monteres inn via infra/job-runner/docker-compose.job-runner.yml
     // (valgfri override) - uten den, og med tomme verdier her, feiler hver kodejobb lukket som før.
@@ -644,6 +650,14 @@ export const SERVICE_ENV = {
     "JARVIS_CONSTITUTION_PUBKEY_SHA256", "JARVIS_CONSTITUTION_MIN_VERSION",
     // WP-CI1a: erfaringsregister-CLI-en (ops/nas/experience-ledger.sh) kjører her og viser flagget i `status` (innsyn og sletting virker uansett). Kun eksakt «true» er PÅ. Ingen hemmeligheter.
     "JARVIS_CI_EXPERIENCE",
+    // WP-EV8 del a: utgivelses-CLI-en (ops/nas/release.sh) kjører her og er det ENESTE stedet registeret skrives. Kun eksakt `on` = på; usatt/tom = av (skrivende kommandoer nektes); alt annet nekter. Ingen hemmeligheter.
+    // Den leser også JARVIS_CONSTITUTION_* (over): deploy-budsjettet kommer kun fra den verifiserte konstitusjonen.
+    "JARVIS_EV_RELEASE_PLANE",
+    // WP-EV8 del a: utgivelses-CLI-en bygger SLO-rapporten med SAMME komponering som api-et (`createConfiguredSloReportProvider`), så et brudd på et utvidet tjenestemål fryser utgivelsen også her. Kun eksakt `on`; usatt = grunnrapporten.
+    // De to siste velger hvilke lesninger som er med (hjerteslag, vellykkede utfall). Kun lesing; ingen hemmeligheter.
+    "JARVIS_EV_SLO_EXTENDED", "JARVIS_WORKER_REGISTRY", "JARVIS_EV_OUTCOME_LEDGER",
+    // WP-MCE1: eier-CLI-en for sikkerhetsnivå (ops/nas/empire-tier.sh) og tilkoblings-CLI-en (ny tilkobling avstemmer nivået) kjører her. Kun eksakt `on` er PÅ. Ingen hemmeligheter.
+    "JARVIS_EMPIRE",
     "JARVIS_MC_VAULT_V2", "INFISICAL_ENV"],
   voice: ["OPENAI_API_KEY", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_DEEPGRAM_LANG", "JARVIS_ELEVENLABS_API_KEY", "JARVIS_ELEVENLABS_VOICE_ID", "JARVIS_VOICE_VAD_THRESHOLD", "JARVIS_VOICE_VAD_HANGOVER_MS", "JARVIS_VOICE_PORT",
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.

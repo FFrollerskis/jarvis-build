@@ -1,5 +1,5 @@
 import type { SloReport } from "./slo/index.ts";
-import { composeSloReport, EXTENDED_SLOS, SLO_CATALOG } from "./slo/index.ts";
+import { composeSloReport, countsAsObservability, SLO_CATALOG } from "./slo/index.ts";
 import { composeEvolutionReport, type EvolutionDecisionInput, type EvolutionDecisionRecorder, type EvolutionDecisionResult, type EvolutionReport } from "./evolution/index.ts";
 import { composeAiMeshReport, type AiMeshReport } from "./ai-mesh/index.ts";
 import {
@@ -7,12 +7,12 @@ import {
   type ControlCenterBuildOptions, type ControlCenterId, type ControlCenterOverview, type ControlCenterRegistry, type ControlCenterReport, type GoldenSuiteControl, type GoldenSuiteRunResult
 } from "./control-center/index.ts";
 import {
-  composeValueReport, deriveChangeFreeze, describeValueLoops, evaluateBuilderLoopReadiness, proposeOpsActions,
+  composeValueReport, describeValueLoops, evaluateBuilderLoopReadiness, proposeOpsActions,
   type ValueMeasurementSource, type ValueMeasurement, type ValueReport, type ValueRuntimeFacts, type ValueWindows
 } from "./value/index.ts";
 import { buildLimitationRegistry, composeSelfDiagnosis, connectorOwnerStop, type ConnectorStopFacts, type IdentityProfileRead, type LimitationInput, type ObservationReader, type SelfDiagnosis, type UserPresenceRead } from "./self-model/index.ts";
 import { INFRA_TARGETS, composeInfraStatus, type InfraStatusReport, type InfraStatusSource, type InfraTargetFacts } from "./infra/index.ts";
-import { OWNER_STEP_UP_CHANNELS, canonicalizeStrict, type IdentityContext, type JsonValue } from "@jarvis/contracts";
+import { OWNER_STEP_UP_CHANNELS, canonicalizeStrict, evaluateChangeFreeze, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import type { FinanceKillSwitch } from "@jarvis/finance";
 import type { OwnerControlState } from "@jarvis/owner-controls";
 import { AUTONOMY_NEVER_EXPIRES, type Situation, type SituationAutonomyPolicy, type SituationNotificationPolicy } from "@jarvis/situations";
@@ -844,12 +844,12 @@ export class ExecutiveService {
     const incidents = measurements.find((m) => m.id === "ops.incidents_open_now");
     const incidentsOpen = incidents?.state === "measured" && typeof incidents.now === "number" ? incidents.now : null;
     const slo = await this.getSloReport().then((r) => r, () => null);
-    // WP-EV2: de utvidede målene (JARVIS_EV_SLO_EXTENDED) teller aldri alene som observerbarhet - et nytt flagg skal ikke løse en change freeze. Brudd på dem teller derimot med (strengere).
-    const observabilityOk = slo !== null && slo.slos.some((s) => s.status !== "UNKNOWN" && !EXTENDED_SLOS.some((d) => d.id === s.id));
+    // WP-EV2: de utvidede målene (JARVIS_EV_SLO_EXTENDED) teller aldri alene som observerbarhet - et nytt flagg skal ikke løse en change freeze. Brudd på dem teller derimot med (strengere). Regelen er felles med utgivelsessignalene.
+    const observabilityOk = slo !== null && slo.slos.some(countsAsObservability);
     const killSwitch = facts?.kill_switch_active ?? null;
     const freeze = incidentsOpen === null || killSwitch === null || slo === null
       ? null
-      : deriveChangeFreeze({ incident_open: incidentsOpen > 0, observability_ok: observabilityOk, slo_breaches: slo.slos.filter((s) => s.status === "BREACH").length, kill_switch_active: killSwitch });
+      : evaluateChangeFreeze({ incident_open: incidentsOpen > 0, observability_ok: observabilityOk, slo_breaches: slo.slos.filter((s) => s.status === "BREACH").length, kill_switch_active: killSwitch });
     // V3 trenger bare GitHub-tilkoblingen; hele registeret (flere hvelv-oppslag per connector) leses KUN når V5-forslag er på og faktisk skal vurderes.
     const proposalsEnabled = facts?.v5_proposals_enabled === true;
     const connectors = await this.getConnectorStatus(proposalsEnabled ? undefined : ["github"]).then((r) => r.connectors, () => null);

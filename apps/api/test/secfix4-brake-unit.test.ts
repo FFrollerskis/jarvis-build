@@ -69,10 +69,11 @@ describe("SECFIX4 register: streng parser", () => {
     // WP-MC6b: +1 rute (`POST /owner/ai-egress`, klasse stop: kan bare NEKTE en leverandør): 136 -> 137 og stop 9 -> 10.
     // WP-EV4: +2 ruter (`POST /evals/query` klasse read, `POST /evals/mutate` klasse guarded). WP-CI1a: +2 ruter (`POST /owner/experience-ledger`, klasse read; `.../forget`, klasse stop: sletter kun).
     // WP-JX5a: +2 ruter (`POST /telephony/action` og `POST /webhooks/telephony/events`, begge guarded). Samlet: 137 -> 143, read 49 -> 51, stop 10 -> 11 og guarded 31 -> 34.
-    // WP-JX6a: +2 ruter (`POST /owner/identity-profile`, klasse read; `.../write`, klasse config: ren tekst i databasen uten ekstern virkning).
-    // WP-JX7a: +2 ruter (`POST /owner/knowledge-gaps`, klasse read; `.../dismiss`, klasse stop: lukker kun). Samlet: 143 -> 147, read 51 -> 53, config 19 -> 20 og stop 11 -> 12.
-    expect(reg.routes.size).toBe(147);
-    expect(count(reg.routes)).toEqual({ effect: 10, config: 20, stop: 12, read: 53, guarded: 34, inbound: 9, exempt: 9 });
+    // WP-JX7a: +2 ruter (`POST /owner/knowledge-gaps`, klasse read; `.../dismiss`, klasse stop: lukker kun). Samlet: 143 -> 145, read 51 -> 52 og stop 11 -> 12.
+    // WP-JX6a: +2 ruter (`POST /owner/identity-profile`, klasse read; `.../write`, klasse config: ren tekst i databasen uten ekstern virkning). 145 -> 147, read 52 -> 53 og config 19 -> 20.
+    // WP-MCE1: +2 ruter (`POST /empire/tier` klasse config: kun lesing og avstemming som HEVER i egen database; `POST /empire/tier/change` klasse guarded via policy.authorize). 147 -> 149, config 20 -> 21 og guarded 34 -> 35.
+    expect(reg.routes.size).toBe(149);
+    expect(count(reg.routes)).toEqual({ effect: 10, config: 21, stop: 12, read: 53, guarded: 35, inbound: 9, exempt: 9 });
     // WP-DX3a: +`diagnostic-index-projector` (config: kun skriving i Jarvis' egne diagnosetabeller). WP-CI1a: +`experience-ledger-projector` (effect) og `experience-ledger-retention` (stop: sletter kun).
     // WP-JX5a: +`telephony-sweep` (stop). Samlet: 51 -> 55, effect 13 -> 14, config 11 -> 12 og stop 8 -> 10.
     // WP-JX7a: +`knowledge-gap-detect` (effect) og `knowledge-gap-sweep` (stop: utløper og sletter kun). Samlet: 55 -> 57, effect 14 -> 15 og stop 10 -> 11.

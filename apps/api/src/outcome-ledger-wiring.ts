@@ -300,6 +300,14 @@ function successTaskReaderOf(reader: OutcomeLedgerReader): OutcomeSuccessTaskRea
   return typeof candidate.successOutcomeTaskIds === "function" ? { successOutcomeTaskIds: (scope, from, to) => (reader as OutcomeLedgerReader & OutcomeSuccessTaskReader).successOutcomeTaskIds(scope, from, to) } : undefined;
 }
 
+/**
+ * WP-EV2/EV-8: KUN lesingen av vellykkede utfall (task-id) til tjenestemålene, for en prosess uten skriveporten, jobben og seksjonen (eierens utgivelses-CLI). `undefined` med flagget av (kun eksakt `on` er på).
+ * Ingen oppstartsprobe: mangler tabellene, sier rapporten «kunne ikke leses» (utfallene inngår aldri i frys-signalene).
+ */
+export function successTaskReaderFromEnv(pool: pg.Pool, env: Env = process.env): OutcomeSuccessTaskReader | undefined {
+  return env[OUTCOME_LEDGER_FLAG] === "on" ? successTaskReaderOf(new PgOutcomeLedgerReader(pool)) : undefined;
+}
+
 /** Kaster ved en ugyldig konfigurasjon eller en manglende migrasjon (`outcomeLedgerOrExit` stopper prosessen). Uten flagget leses ingenting. */
 export async function startOutcomeLedger(args: OutcomeLedgerStartupArgs): Promise<OutcomeLedgerRuntime> {
   const env = args.env ?? process.env;

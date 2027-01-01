@@ -328,13 +328,10 @@ describe("C. drift mot koden (modusstyrt: report som standard, enforce feiler)",
     },
     {
       id: "change freeze",
-      source: "modules/self-modification/src/evolution/release-gate.ts",
+      // Den ene regelen (WP-EV8a) definerer årsakene i contracts; utgivelsesporten avgir dem.
+      source: "packages/contracts/src/change-freeze.ts",
       emitter: "modules/self-modification/src/evolution/release-gate.ts",
-      extract: (t) => {
-        const start = t.indexOf("export function changeFreeze");
-        const end = t.indexOf("export interface ReleaseRequest");
-        return [...t.slice(start, end).matchAll(/reasons\.push\("([a-z_]+)"\)/g)].map((m) => m[1] as string);
-      }
+      extract: (t) => [...t.slice(t.indexOf("export function evaluateChangeFreeze")).matchAll(/reasons\.push\("([a-z_]+)"\)/g)].map((m) => m[1] as string)
     },
     {
       id: "migrator",

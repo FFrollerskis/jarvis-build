@@ -33,12 +33,34 @@ const SCANNED_DIRECTORIES = ["apps", "packages", "modules", "ops", "infra"] as c
 const SCANNED_ROOT_FILES = ["vitest.config.ts", "package.json", "tsconfig.base.json", "eslint.config.mjs"] as const;
 
 /**
- * Filer UTENFOR `modules/empire` som får nevne pakken, med begrunnelse. Tom for annet enn testoppsettet: pakken er DORMANT (ingen importør i `apps/*`). MCE2/MCE3 legger til sine
+ * Filer UTENFOR `modules/empire` som får nevne pakken, med begrunnelse: testoppsettet og kjøretidspakken `modules/empire-runtime` (WP-MCE1: eneste importør; apps bruker kjøretidspakken, aldri denne). MCE2/MCE3 legger til sine
  * importører HER, bevisst, i samme endring som kobler dem (og en forbudt importør kan aldri føres inn, se neste test).
  */
 const ALLOWED_REFERENCES: Readonly<Record<string, string>> = {
-  "vitest.config.ts": "alias @jarvis/empire for testkjøring (stioppslag, ingen import i produksjonskode)"
+  "vitest.config.ts": "alias @jarvis/empire for testkjøring (stioppslag, ingen import i produksjonskode)",
+  "modules/empire-runtime/package.json": "WP-MCE1: eneste workspace-pakke med @jarvis/empire som avhengighet",
+  "modules/empire-runtime/src/index.ts": "WP-MCE1: re-eksporterer nivåtypene, så apps ikke selv avhenger av denne pakken",
+  "modules/empire-runtime/src/inventory.ts": "WP-MCE1: inventar -> TierInputs -> gulv (rene funksjoner)",
+  "modules/empire-runtime/src/state-source.ts": "WP-MCE1: EntityStateSource for del b",
+  "modules/empire-runtime/src/store.ts": "WP-MCE1: nivåregisteret bruker gulvalgebraen og endringsreglene",
+  "modules/empire-runtime/test/wpmce1-inventory.test.ts": "WP-MCE1: tester mot de ekte lukkede vokabularene"
 };
+
+/**
+ * WP-MCE1: filer (utenfor `modules/empire-runtime`) som får importere `@jarvis/empire-runtime`: kun api-ens `empire-*`-filer og komposisjonsroten. Lukket liste; en ny importør er en bevisst endring.
+ */
+const RUNTIME_IMPORTERS: readonly string[] = [
+  "apps/api/src/connections-main.ts",
+  "apps/api/src/control-center/empire-tier.ts",
+  "apps/api/src/control-center/security.ts",
+  "apps/api/src/empire-catalog.ts",
+  "apps/api/src/empire-routes.ts",
+  "apps/api/src/empire-tier-cli.ts",
+  "apps/api/src/empire-tier-main.ts",
+  "apps/api/src/empire-tier-service.ts",
+  "apps/api/src/empire-wiring.ts"
+];
+const importsRuntime = (file: SourceFile): boolean => importSpecifiers(stripComments(file.text)).some((spec) => spec === "@jarvis/empire-runtime" || spec.startsWith("@jarvis/empire-runtime/"));
 
 /**
  * Testfiler utenfor `modules/empire` som NEVNER en empire-sti som ren DATA, uten å importere pakken (fiks-runde 1, B-L6): D-396-vakten teller referanseimplementasjoner som
@@ -182,15 +204,34 @@ describe("K7(a)/(d): importgrafen - ingen modul utenfor empire bruker pakken (ca
     }
   });
 
-  it("ingen workspace-pakke har @jarvis/empire som avhengighet (heller ikke dev/peer/optional)", () => {
+  it("ingen workspace-pakke har @jarvis/empire som avhengighet (heller ikke dev/peer/optional), unntatt kjøretidspakken empire-runtime (kun `dependencies`)", () => {
     const manifests = repoFiles.filter((file) => /(^|\/)package\.json$/.test(file.path) && file.path !== "modules/empire/package.json");
     expect(manifests.length).toBeGreaterThan(20);
     for (const manifest of manifests) {
       const parsed = JSON.parse(manifest.text) as Record<string, Record<string, string> | undefined>;
       for (const field of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
-        expect(Object.keys(parsed[field] ?? {}), `${manifest.path} ${field}`).not.toContain("@jarvis/empire");
+        if (manifest.path === "modules/empire-runtime/package.json" && field === "dependencies") expect(Object.keys(parsed[field] ?? {})).toContain("@jarvis/empire");
+        else expect(Object.keys(parsed[field] ?? {}), `${manifest.path} ${field}`).not.toContain("@jarvis/empire");
       }
     }
+  });
+
+  it("WP-MCE1: kun de navngitte api-filene importerer @jarvis/empire-runtime, aldri en forbudt importør, og kun apps/api har den som avhengighet", () => {
+    const importers = repoFiles.filter((file) => /\.(ts|tsx|mts|mjs|js)$/.test(file.path) && !file.path.startsWith("modules/empire-runtime/") && !file.path.startsWith("apps/api/test/") && importsRuntime(file)).map((file) => file.path);
+    expect(importers.sort()).toEqual([...RUNTIME_IMPORTERS].sort());
+    for (const path of RUNTIME_IMPORTERS) for (const prefix of FORBIDDEN_IMPORTER_PREFIXES) expect(path.startsWith(prefix), `${path} mot ${prefix}`).toBe(false);
+    for (const prefix of FORBIDDEN_IMPORTER_PREFIXES) expect(repoFiles.filter((file) => file.path.startsWith(prefix) && importsRuntime(file)).map((file) => file.path), prefix).toEqual([]);
+    const dependents = repoFiles
+      .filter((file) => /(^|\/)package\.json$/.test(file.path))
+      .filter((file) => {
+        const parsed = JSON.parse(file.text) as Record<string, Record<string, string> | undefined>;
+        return ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].some((field) => "@jarvis/empire-runtime" in (parsed[field] ?? {}));
+      })
+      .map((file) => file.path);
+    expect(dependents).toEqual(["apps/api/package.json"]);
+    // Positiv kontroll: en syntetisk import felles.
+    expect(importsRuntime({ path: "modules/core/src/zz.ts", text: 'import { reconcileTier } from "@jarvis/empire-runtime";' })).toBe(true);
+    expect(importsRuntime({ path: "modules/core/src/zz.ts", text: '// import { x } from "@jarvis/empire-runtime";' })).toBe(false);
   });
 
   it("B-L5: ingen fil utenfor modules/empire BYGGER et @jarvis/-pakkenavn dynamisk (streng-konkatenering, malstreng med uttrykk) - den enkleste omgåelsen av tekstskanningen", () => {
@@ -637,30 +678,67 @@ describe("K7(c): strukturell vakt - ren pakke uten DB/fil/nettverk, uten nøkkel
   });
 });
 
-describe("K7: DORMANT - ingen migrasjon, ingen flagg, ingen tabell for Empire i denne leveransen", () => {
+describe("K7: DORMANT (WP-MCE1) - registeret (migrasjon 191) og flagget finnes, AV som standard; ingen empire-, grant- eller dashboard-tabell og ingen flere flagg", () => {
   const outsideEmpire = (file: SourceFile): boolean => !file.path.startsWith("modules/empire/");
   const tableOffenders = (files: readonly SourceFile[]): string[] => files.filter((file) => file.path.endsWith(".sql") && outsideEmpire(file) && EMPIRE_TABLE_PATTERN.test(file.text)).map((file) => file.path);
   const flagOffenders = (files: readonly SourceFile[]): string[] => files.filter((file) => outsideEmpire(file) && EMPIRE_FLAG_PATTERN.test(file.text)).map((file) => file.path);
-
-  it("ingen migrasjon nevner empire-tabeller eller tier-lagring", () => {
+  const REGISTER_MIGRATION = "191_entity_security_tiers.sql";
+  /** Lukket liste over filer (utenfor modules/empire) som nevner flagget. */
+  const FLAG_FILES: readonly string[] = [
+    "apps/api/src/connections-main.ts",
+    "apps/api/src/control-center/empire-tier.ts",
+    "apps/api/src/control-center/register.ts",
+    "apps/api/src/control-center/security.ts",
+    "apps/api/src/empire-routes.ts",
+    "apps/api/src/empire-tier-cli.ts",
+    "apps/api/src/empire-wiring.ts",
+    "apps/api/src/main.ts",
+    "apps/api/src/server.ts",
+    "infra/local/docker-compose.yml",
+    "infra/local/service-env.mjs",
+    "modules/core/src/db/migrations/191_entity_security_tiers.sql",
+    "modules/empire-runtime/package.json",
+    "modules/empire-runtime/src/flag.ts",
+    "modules/empire-runtime/test/wpmce1-inventory.test.ts"
+  ];
+  const migrations = (): { name: string; text: string }[] => {
     const directory = join(ROOT, "modules/core/src/db/migrations");
     const files = readdirSync(directory).filter((name) => name.endsWith(".sql"));
     expect(files.length).toBeGreaterThan(100);
-    const offenders = files.filter((name) => EMPIRE_TABLE_PATTERN.test(readFileSync(join(directory, name), "utf8")));
-    expect(offenders).toEqual([]);
+    return files.map((name) => ({ name, text: readFileSync(join(directory, name), "utf8") }));
+  };
+
+  it("kun migrasjon 191 nevner tier-lagring, og den oppretter nøyaktig registeret og hendelsene (ingen empires/empire_entities/empire_grants)", () => {
+    const offenders = migrations().filter((m) => EMPIRE_TABLE_PATTERN.test(m.text));
+    expect(offenders.map((m) => m.name)).toEqual([REGISTER_MIGRATION]);
+    const text = (offenders[0] as { text: string }).text;
+    expect([...text.matchAll(/CREATE TABLE\s+(\w+)/g)].map((m) => m[1])).toEqual(["entity_security_tiers", "entity_security_tier_events"]);
+    expect(text).not.toMatch(/\b(empires|empire_entities|empire_grants|empire_sessions)\b/i);
   });
 
-  it("B-L5: ingen SQL-fil i NOEN skannet katalog (migrasjoner, ops, infra, moduler) nevner empire-tabeller eller tier-lagring", () => {
+  it("B-L5: ingen andre SQL-filer i NOEN skannet katalog (migrasjoner, ops, infra, moduler) nevner empire-tabeller eller tier-lagring", () => {
     const sql = repoFiles.filter((file) => file.path.endsWith(".sql"));
     expect(sql.filter((file) => file.path.startsWith("modules/core/src/db/migrations/")).length).toBeGreaterThan(100);
     expect(sql.filter((file) => !file.path.startsWith("modules/core/src/db/migrations/")).length).toBeGreaterThanOrEqual(3);
-    expect(tableOffenders(repoFiles)).toEqual([]);
+    expect(tableOffenders(repoFiles)).toEqual([`modules/core/src/db/migrations/${REGISTER_MIGRATION}`]);
   });
 
-  it("ingen miljøflagg JARVIS_EMPIRE* i konfigurasjon, compose (.yml/.yaml), skript eller kode utenfor pakken (flagg kommer med MCE1/MCE2)", () => {
+  it("flagget nevnes kun i den lukkede listen, ingen flere JARVIS_EMPIRE_*-flagg finnes, og bare den strenge parseren leser det", () => {
     expect(repoFiles.filter((file) => /\.ya?ml$/.test(file.path)).length).toBeGreaterThanOrEqual(3);
-    expect(flagOffenders(repoFiles)).toEqual([]);
-    expect(EMPIRE_FLAG_PATTERN.test(readFileSync(join(ROOT, ".env.example"), "utf8"))).toBe(false);
+    expect(flagOffenders(repoFiles).filter((path) => !path.startsWith("apps/api/test/wpmce1-")).sort()).toEqual([...FLAG_FILES].sort());
+    expect(repoFiles.filter((file) => outsideEmpire(file) && /JARVIS_EMPIRE_[A-Z]/.test(file.text)).map((file) => file.path)).toEqual([]);
+    const directReads = repoFiles.filter((file) => outsideEmpire(file) && /env(?:\.|\[\s*["'`])JARVIS_EMPIRE\b/.test(stripComments(file.text))).map((file) => file.path);
+    expect(directReads.filter((path) => !path.startsWith("apps/api/test/wpmce1-"))).toEqual([]);
+  });
+
+  it("AV er standard: .env.example setter det ikke, og compose gir tom verdi når verten ikke setter det", () => {
+    const example = readFileSync(join(ROOT, ".env.example"), "utf8");
+    expect(example).toMatch(/^# JARVIS_EMPIRE=off$/m);
+    expect(example).not.toMatch(/^\s*JARVIS_EMPIRE\s*=/m);
+    const compose = readFileSync(join(ROOT, "infra/local/docker-compose.yml"), "utf8");
+    const lines = compose.split("\n").filter((line) => line.includes("JARVIS_EMPIRE"));
+    expect(lines.length).toBeGreaterThanOrEqual(1);
+    for (const line of lines) expect(line.trim()).toBe('JARVIS_EMPIRE: "${JARVIS_EMPIRE:-}"');
   });
 
   describe("B-L5 positive kontroller (DORMANT-vaktene SER syntetiske forbudte filer)", () => {
@@ -690,11 +768,17 @@ describe("K7: DORMANT - ingen migrasjon, ingen flagg, ingen tabell for Empire i 
       ["ops-skript", "ops/tools/zz.mjs", "JARVIS_EMPIRE_X=1"]
     ])("flaggvakten felles: %s", (_label, path, text) => {
       expect(flagOffenders([file(path, text)])).toEqual([path]);
+      expect(/JARVIS_EMPIRE_[A-Z]/.test(text), text).toBe(true);
     });
 
     it("flaggvakten felles IKKE: filer inne i modules/empire og filer uten flagget", () => {
       expect(flagOffenders([file("modules/empire/test/x.ts", "JARVIS_EMPIRE_GRANTS")])).toEqual([]);
       expect(flagOffenders([file("infra/local/ok.yml", "JARVIS_MEMORY_X: 1")])).toEqual([]);
+    });
+
+    it("direkte lesing felles (process.env.X og env[...])", () => {
+      for (const text of ["const a = process.env.JARVIS_EMPIRE;", 'const b = env["JARVIS_EMPIRE"];']) expect(/env(?:\.|\[\s*["'`])JARVIS_EMPIRE\b/.test(text), text).toBe(true);
+      expect(/env(?:\.|\[\s*["'`])JARVIS_EMPIRE\b/.test("empireFlagOn(process.env)")).toBe(false);
     });
   });
 });

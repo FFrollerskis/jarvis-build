@@ -1,6 +1,6 @@
 import { SLO_CATALOG } from "./definitions.ts";
 import { BASE_DRIFT_SERIES_COUNT } from "./drift.ts";
-import type { DriftFinding, DriftReport, DriftSeriesId, SeriesWindow, SloDefinition } from "./types.ts";
+import type { DriftFinding, DriftReport, DriftSeriesId, SeriesWindow, SloDefinition, SloResult } from "./types.ts";
 
 /**
  * WP-EV2 (HF2 EV-2): de utvidede tjenestemålene, de to nye baselinene og «ikke målt»-teksten bak `JARVIS_EV_SLO_EXTENDED`. ALLE mål og terskler er FORSLAG (ikke eier-godkjente).
@@ -13,6 +13,27 @@ export const EXTENDED_SLOS: readonly SloDefinition[] = [
   { id: "memory_extract_success", label: "Minne: modellkall til uttrekk lykkes", series: "model:EXTRACT", metric: "success_rate", target: 0.9, window_hours: 24, min_samples: 10 }
 ];
 export const EXTENDED_SLO_CATALOG: readonly SloDefinition[] = [...SLO_CATALOG, ...EXTENDED_SLOS];
+
+/**
+ * Teller dette ENE målet som observerbarhet i en change freeze? Kun et grunnmål med en ekte måling (OK eller BREACH). De utvidede målene teller aldri alene (et nytt flagg skal ikke løse en freeze); brudd på dem teller derimot
+ * med i `slo_breaches`. Felles for verdikretsløpets sveip og utgivelsessignalene (CLI og senter), så de ikke kan gli fra hverandre.
+ */
+export function countsAsObservability(slo: Pick<SloResult, "id" | "status"> | null | undefined): boolean {
+  return (slo?.status === "OK" || slo?.status === "BREACH") && !EXTENDED_SLOS.some((d) => d.id === slo.id);
+}
+
+/** Er dette den utvidede rapporten (`JARVIS_EV_SLO_EXTENDED=on`)? Grunnrapporten har ingen av de utvidede målene. */
+export function hasExtendedSlos(slos: ReadonlyArray<Pick<SloResult, "id"> | null | undefined>): boolean {
+  return slos.some((s) => EXTENDED_SLOS.some((d) => d.id === s?.id));
+}
+
+/**
+ * Observerbarheten slik utgivelsesporten måler den: minst ett grunnmål med en ekte måling (`countsAsObservability`) og ingen mål hvis LESING feilet (`read_failed`). Brukes av utgivelsessignalene (CLI og senter) og, for den
+ * utvidede rapporten, av evolusjonsrapportens frysvurdering.
+ */
+export function releaseObservabilityOk(slos: ReadonlyArray<SloResult | null | undefined>): boolean {
+  return slos.some(countsAsObservability) && !slos.some((s) => s?.read_failed === true);
+}
 
 export const EXTENDED_THRESHOLDS = {
   integration_min_calls: 5,

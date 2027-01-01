@@ -6,7 +6,9 @@ som kan måles ærlig fra data Jarvis allerede lagrer. Ingen ny telemetri, ingen
 
 ## Flagg
 
-`JARVIS_EV_SLO_EXTENDED=on` (kun eksakt `on`; usatt, `off`, `true` og alt annet er AV). Leses én gang av api-prosessen.
+`JARVIS_EV_SLO_EXTENDED=on` (kun eksakt `on`; usatt, `off`, `true` og alt annet er AV). Leses én gang av api-prosessen, og
+ved hver kjøring av utgivelses-CLI-en (`ops/nas/release.sh`, som kjører i `migrate`), med samme komponering, slik at frysen er lik
+(se `WPEV8_RELEASE_PLANE.md`; flagget og `JARVIS_WORKER_REGISTRY`/`JARVIS_EV_OUTCOME_LEDGER` må derfor nå begge).
 AV er rapporten uendret (låst av en gyllen sammenlikning mot forrige versjon).
 
 | Del | Krever i tillegg | Uten det |

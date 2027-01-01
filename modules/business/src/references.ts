@@ -26,6 +26,11 @@ const TARGETS = {
 export type BusinessReferenceField = keyof typeof TARGETS;
 export type BusinessReferences = Partial<Record<BusinessReferenceField, string | null | undefined>>;
 
+/**
+ * WP-JX4b: en sammenslått rad (tombstone) er ikke et gyldig mål for en ny kobling. Uten sammenslåinger er `merged_into_id` alltid null og svaret uendret. Databasevakten i migrasjon 226 håndhever det samme for alle skrivere.
+ */
+const ACTIVE_ONLY: Partial<Record<keyof typeof TARGETS, string>> = { company_id: " AND merged_into_id IS NULL", contact_id: " AND merged_into_id IS NULL" };
+
 /** Det første oppgitte feltet med en id som ikke finnes i dette området (i feltenes faste rekkefølge), eller `null`. */
 export async function findCrossScopeReference(
   client: pg.PoolClient,
@@ -36,7 +41,7 @@ export async function findCrossScopeReference(
   for (const field of Object.keys(TARGETS) as BusinessReferenceField[]) {
     const id = references[field];
     if (id === null || id === undefined) continue;
-    const { rows } = await client.query(`SELECT 1 FROM ${TARGETS[field]} WHERE ${field} = $1 AND tenant_id = $2 AND memory_space_id = $3`, [id, tenantId, memorySpace]);
+    const { rows } = await client.query(`SELECT 1 FROM ${TARGETS[field]} WHERE ${field} = $1 AND tenant_id = $2 AND memory_space_id = $3${ACTIVE_ONLY[field] ?? ""}`, [id, tenantId, memorySpace]);
     if (rows.length === 0) return { field, id };
   }
   return null;

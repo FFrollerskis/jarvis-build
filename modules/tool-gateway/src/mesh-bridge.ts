@@ -410,7 +410,7 @@ export interface ConfirmationGate {
     who: { tenant_id: string; person_id: string; device_id?: string | null; session_id?: string | null },
     taintReasons: string[],
     /** F9: la kortet vise masseinnhold som sammendragslinje. Settes bare av agentveien i en REN tur. */
-    options?: { allowBulkDigest?: boolean }
+    options?: { allowBulkDigest?: boolean; /** WP-JX4b: kortets tilleggsvisning (se `describeCard`). */ display?: string }
   ): Promise<{ ok: true; confirmation_id: string } | { ok: false; reason: string; confirmation_id?: string }>;
 }
 
@@ -426,6 +426,11 @@ export interface MeshToolGuards {
    * `undefined` = ikke aktuelt (parameterne uendret). Implementasjonen eier alle identitets- og step-up-sjekker (`apps/api/src/finance-owner-wiring.ts`).
    */
   resolveTarget?: (key: string, parameters: Record<string, JsonValue>, identity: unknown) => Promise<MeshTargetResolution | undefined>;
+  /**
+   * WP-JX4b: opplysninger trusted kode legger til på et bekreftelseskort (KUN visning: aldri en del av bindingen og aldri i det modellen ser). `undefined` = ingenting å legge til. En feil her stopper aldri kortet,
+   * den sies på kortet. Kjører aldri når `jobContract` er satt.
+   */
+  describeCard?: (key: string, parameters: Record<string, JsonValue>, identity: unknown) => Promise<string | undefined>;
 /** Del 3: delegert jobb - gatewayen håndhever kontraktens `allowed_tools` og eier-/tenant-identitet i tillegg til skjemafilteret. */
   jobContract?: JobContract;
 }
@@ -684,8 +689,11 @@ export class MeshToolExecutor {
           bound = describe();
           if (!bound.ok) return cardDenied(bound.reason);
         }
+        // Kun chatten (aldri en jobb, som `resolveTarget`): opplysningene hører til kortet eieren leser der.
+        const extra = this.guards.jobContract ? undefined
+          : await this.guards.describeCard?.(key, parameters as Record<string, JsonValue>, this.identity).catch(() => "⟦Tilleggsopplysninger kunne ikke hentes⟧");
         const check = gate
-          ? await gate.checkAndConsume({ tool_id: mapped.tool_id, action: mapped.action, parameters: parameters as Record<string, JsonValue> }, identity, reasons, { allowBulkDigest: cleanTurn })
+          ? await gate.checkAndConsume({ tool_id: mapped.tool_id, action: mapped.action, parameters: parameters as Record<string, JsonValue> }, identity, reasons, { allowBulkDigest: cleanTurn, ...(extra !== undefined ? { display: extra } : {}) })
           : ({ ok: false, reason: "confirmation_unavailable" } as { ok: false; reason: string; confirmation_id?: string });
         if (!check.ok) {
           // WP-MC4b (anti-MFA-fatigue, kun med flagget `JARVIS_MC_COMPANY_LOCK=enforce`): prompt-vakten nektet et NYTT prompt, så INGEN bekreftelse er opprettet. Meldingen sier det som det er (ikke «lagt til bekreftelse»), og modellen skal ikke prøve igjen nå.
@@ -706,7 +714,7 @@ export class MeshToolExecutor {
                 ? "Oppslaget venter på eierens godkjenning (knapp i chatten/dashbordet): kortet viser nøyaktig hva som sendes ut. Ingenting er sendt. Si kort at det venter, og kall IKKE verktøyet på nytt. Etter godkjenning vises resultatet for eieren."
                 : "Handlingen er lagt til bekreftelse. Si kort at den venter på eierens godkjenning (knapp i chatten/dashbordet). Kortet viser eieren de bundne detaljene (mottaker, mål, beløp og alle felt), så ikke beskriv dem selv. Når eieren godkjenner, utføres handlingen automatisk - kall IKKE verktøyet på nytt.",
               // WP-SECFIX1 (L1, L10): det kortet viser eieren er bygd av trusted kode fra de bundne parameterne (`detail`), og taint-grunnen (`taint_note`) navngir kun verktøy-id-er. `conversation.ts` flytter begge til klienten og holder dem UTE av det modellen ser.
-              ...(promptBlocked ? {} : { detail: bound.detail, ...(taintNoteFor(turn?.taint?.reasons ?? []) ?? {}) })
+              ...(promptBlocked ? {} : { detail: extra === undefined ? bound.detail : `${bound.detail}\n${extra}`, ...(taintNoteFor(turn?.taint?.reasons ?? []) ?? {}) })
             },
             error_category: check.reason.toUpperCase(), at, trust: "internal", source: key
           };

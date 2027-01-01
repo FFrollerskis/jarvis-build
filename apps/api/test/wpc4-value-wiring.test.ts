@@ -2,11 +2,11 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type pg from "pg";
-import type { IdentityContext } from "@jarvis/contracts";
+import { evaluateChangeFreeze, type IdentityContext } from "@jarvis/contracts";
 import { ContextBuilder, MessageStore, fastRoute } from "@jarvis/core";
 import { MemoryTraceSink, type ModelGateway } from "@jarvis/model-gateway";
 import type { InProcessWorker, TaskService } from "@jarvis/tasks";
-import { ExecutiveService, ExecutiveTransport, deriveChangeFreeze, executiveToolDefinitions, parseDeclaredValueGates, type FollowUpPushPolicy } from "@jarvis/executive";
+import { ExecutiveService, ExecutiveTransport, executiveToolDefinitions, parseDeclaredValueGates, type FollowUpPushPolicy } from "@jarvis/executive";
 import { GovernanceTransport, governanceToolDefinitions } from "@jarvis/governance";
 import { OwnerControlsTransport, ownerControlsToolDefinitions } from "@jarvis/owner-controls";
 import { SituationsTransport, situationsToolDefinitions } from "@jarvis/situations";
@@ -291,14 +291,19 @@ describe("E: kjøretidsfakta er flagg og tilstand - fail-closed og aldri innhold
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-describe("F: den dupliserte change freeze-regelen er LIK EV-8 sin for alle kombinasjoner", () => {
-  it("deriveChangeFreeze === changeFreeze (frosset og årsaker, i samme rekkefølge) over alle kombinasjoner av de fire signalene (SLO-brudd 0, 1 og 3)", () => {
+describe("F: change freeze har ÉN regel (contracts), lik EV-8 sin port for alle kombinasjoner", () => {
+  it("evaluateChangeFreeze === changeFreeze (frosset og årsaker, i samme rekkefølge) over alle kombinasjoner av de fire signalene (SLO-brudd 0, 1 og 3), og verdikretsløpet har ingen egen kopi", () => {
     let n = 0;
     for (const incident_open of [false, true]) for (const observability_ok of [false, true]) for (const kill_switch_active of [false, true]) for (const slo_breaches of [0, 1, 3]) {
       const s = { incident_open, observability_ok, kill_switch_active, slo_breaches };
-      expect(deriveChangeFreeze(s), JSON.stringify(s)).toEqual(changeFreeze(s));
+      expect(evaluateChangeFreeze(s), JSON.stringify(s)).toEqual(changeFreeze(s));
       n += 1;
     }
     expect(n).toBe(24);
+    // WP-EV8a: sveipet i executive bruker den felles regelen direkte; verken tjenesten eller beredskapslogikken bærer regelteksten selv.
+    expect(code("../../../modules/executive/src/service.ts")).toContain("evaluateChangeFreeze({ incident_open: incidentsOpen > 0");
+    for (const file of ["../../../modules/executive/src/service.ts", "../../../modules/executive/src/value/builder-loop.ts"]) {
+      expect(code(file), file).not.toMatch(/"(kill_switch_active|incident_open|observability_missing|slo_breached)"\)|deriveChangeFreeze/);
+    }
   });
 });

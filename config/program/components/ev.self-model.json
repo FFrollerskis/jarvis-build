@@ -17,7 +17,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.5.0",
+    "version": "0.6.0",
     "schema_version": null,
     "files": [
       "apps/api/src/self-model-connectors.ts",
@@ -40,8 +40,8 @@
       "modules/executive/src/slo/report.ts",
       "modules/executive/src/slo/types.ts"
     ],
-    "fingerprint": "sha256:97021353384a918faa7cc1d0e1fe04fe5f6a4806984bb8e58c8668eca8786497",
-    "changed_at": "2027-01-01T11:51:07.912Z"
+    "fingerprint": "sha256:915d555db424880a1535e796ae17e06e19b510e63e162544a06b3b8a2acbd132",
+    "changed_at": "2027-01-01T15:47:48.247Z"
   },
   "code_paths": [
     "apps/api/src/self-model-connectors.ts",

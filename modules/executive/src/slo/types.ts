@@ -70,6 +70,8 @@ export interface SloResult {
   evidence_detail?: string;
   /** WP-EV2: det samme målet uten finansverktøy, slik en sky-/ukjent modell får det (`shapeSloReportForCloud` erstatter feltene med dette). */
   cloud_view?: Pick<SloResult, "status" | "value" | "samples" | "detail" | "subject">;
+  /** WP-EV2/EV-8: lesingen av målet KASTET (ikke bare «for få målinger»). Settes kun av den utvidede rapporten (`JARVIS_EV_SLO_EXTENDED=on`); utgivelsessignalene regner da observerbarheten som manglende (frys). */
+  read_failed?: true;
 }
 
 export interface DriftFinding {

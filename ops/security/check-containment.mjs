@@ -187,14 +187,17 @@ export function checkDockerfile(text, label) {
   return violations;
 }
 
-const codeOnly = (text) =>
-  text
-    .split("\n")
-    .filter((l) => {
-      const t = l.trim();
-      return !t.startsWith("//") && !t.startsWith("*") && !t.startsWith("/*");
-    })
-    .join("\n");
+/** Linjen uten kommentarer i BEGYNNELSEN: kode etter at en blokkommentar er lukket beholdes (ellers kunne en kommentar foran koden skjule den). En ulukket blokkommentar og en `//`-linje gir tom linje. */
+const withoutLeadingComments = (line) => {
+  let t = line.trim();
+  while (t.startsWith("/*") || t.startsWith("*")) {
+    const end = t.indexOf("*/");
+    if (end === -1) return "";
+    t = t.slice(end + 2).trimStart();
+  }
+  return t.startsWith("//") ? "" : t;
+};
+const codeOnly = (text) => text.split("\n").map(withoutLeadingComments).join("\n");
 
 /** The balanced-parenthesis text of the first call starting at `needle` (e.g. "executiveHandler("). */
 export function extractCall(src, needle) {
@@ -229,6 +232,36 @@ export function checkEntrypoints(files) {
   if (/sandbox\.(create|exec)|opts\.sandbox/.test(exec)) violations.push("apps/api/src/executive.ts: the executive command/sandbox branch is back");
   const wm = codeOnly(files["apps/api/src/worker-main.ts"] ?? "");
   if (/sandbox\s*:/.test(extractCall(wm, "executiveHandler("))) violations.push("apps/api/src/worker-main.ts: passes a sandbox to executiveHandler");
+  return violations;
+}
+
+/**
+ * WP-EV8 del a (HF2 §15, D-397): utgivelsesregisteret skrives KUN av eierens CLI. Skriveren (`release-writer`) importeres bare av `release-cli.ts`, CLI-logikken bare av prosess-inngangen `release-main.ts`, og
+ * api-/worker-prosessen (main, worker-main, server) kan verken navngi skriving eller en utrullingsutfører (`ops/release/`). Testfiler er unntatt (de må kunne prøve skriveren). Kun skjerpe, aldri en ny unntaksvei.
+ */
+export const RELEASE_WRITER_IMPORTERS = ["apps/api/src/release-cli.ts"];
+export const RELEASE_CLI_IMPORTERS = ["apps/api/src/release-main.ts"];
+const RELEASE_SOURCE = /^(?:apps|modules|packages|ops)\/.*\.[cm]?[jt]sx?$/;
+const TEST_PATH = /(?:^|\/)test\/|\.test\.[cm]?[jt]sx?$/;
+const importOf = (name) => new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\(\\s*)["'\`][^"'\`]*\\b${name}(?:\\.[cm]?[jt]s)?["'\`]`);
+const RELEASE_FORBIDDEN_IN_PROCESSES = ["release-writer", "release-cli", "release-main", "ops/release", "runReleaseCli", "writeAdvance", "writePlan", "writeRefusedPlan", "writeDeploy", "writeRollback", "writeManifest", "writeAbandon"];
+
+export function checkReleasePlane(files) {
+  const violations = [];
+  const writer = importOf("release-writer");
+  const cli = importOf("release-cli");
+  for (const [label, raw] of Object.entries(files)) {
+    if (!RELEASE_SOURCE.test(label) || TEST_PATH.test(label)) continue;
+    const src = codeOnly(raw);
+    if (!RELEASE_WRITER_IMPORTERS.includes(label) && writer.test(src)) violations.push(`${label}: imports the release register writer (only ${RELEASE_WRITER_IMPORTERS[0]} may)`);
+    if (!RELEASE_CLI_IMPORTERS.includes(label) && cli.test(src)) violations.push(`${label}: imports the release CLI (only ${RELEASE_CLI_IMPORTERS[0]} may)`);
+  }
+  for (const label of ["apps/api/src/main.ts", "apps/api/src/worker-main.ts", "apps/api/src/server.ts"]) {
+    const src = codeOnly(files[label] ?? "");
+    for (const forbidden of RELEASE_FORBIDDEN_IN_PROCESSES) {
+      if (src.includes(forbidden)) violations.push(`${label}: references '${forbidden}' (release writing/execution stays out of the api and worker processes)`);
+    }
+  }
   return violations;
 }
 
@@ -414,7 +447,9 @@ export function runChecks(repoRoot) {
   violations.push(...checkEntrypoints(files));
   violations.push(...checkEnvExample(read(".env.example")));
   violations.push(...checkScratchImageMatchesCompose(compose, read("ops/backup/nas-restore-verify.sh")));
-  violations.push(...checkSystemHarness(harnessSurface(repoRoot)));
+  const surface = harnessSurface(repoRoot);
+  violations.push(...checkSystemHarness(surface));
+  violations.push(...checkReleasePlane(surface));
   return violations;
 }
 

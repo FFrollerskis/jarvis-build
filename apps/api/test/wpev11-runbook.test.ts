@@ -107,8 +107,11 @@ describe("B: dokumentet følger koden", () => {
     for (const name of [OUTCOME_LEDGER_FLAG, "JARVIS_EV_OUTCOME_RETENTION_DAYS"]) {
       expect(doc, name).toContain(name);
       expect(SERVICE_ENV.api, name).toContain(name);
-      for (const service of ["worker", "voice", "browser", "migrate"] as const) expect(SERVICE_ENV[service], `${service} ${name}`).not.toContain(name);
+      for (const service of ["worker", "voice", "browser"] as const) expect(SERVICE_ENV[service], `${service} ${name}`).not.toContain(name);
     }
+    // WP-EV8 del a: `migrate` kjører eierens utgivelses-CLI, som leser KUN flagget (lesingen av vellykkede utfall til SLO-rapporten), aldri oppbevaringen.
+    expect(SERVICE_ENV.migrate).toContain(OUTCOME_LEDGER_FLAG);
+    expect(SERVICE_ENV.migrate).not.toContain("JARVIS_EV_OUTCOME_RETENTION_DAYS");
     expect(doc).toContain(`\`${OUTCOME_LEDGER_JOB}\``);
     expect(MAINTENANCE_JOBS).toContain(OUTCOME_LEDGER_JOB);
     expect(read("apps/api/src/main.ts")).toContain(`new DailyScheduler(pool, "${OUTCOME_LEDGER_JOB}", ${OUTCOME_LEDGER_SWEEP_HOUR})`);
@@ -169,13 +172,17 @@ describe("C: det som er DEFERRED er fortsatt sant", () => {
     expect(section(/^## 13\. /m)).toContain("`PORTS`");
   });
 
-  it("ingen rute eller annen api-fil kobler lageret: kun koblingen, projektoren og oppstartskallet i main.ts nevner det", () => {
+  it("ingen rute eller annen api-fil kobler lageret: kun koblingen, projektoren, oppstartskallet i main.ts og utgivelses-CLI-ens lesing av vellykkede utfall (WP-EV8) nevner det", () => {
     const mentioners = readdirSync(join(ROOT, "apps/api/src"), { recursive: true, withFileTypes: true })
       .filter((e) => e.isFile() && /\.(ts|mjs|js)$/.test(e.name))
       .map((e) => join(e.parentPath, e.name).slice(ROOT.length + 1))
       .filter((path) => /outcome[-_]ledger/i.test(readFileSync(join(ROOT, path), "utf8")))
       .sort();
-    expect(mentioners).toEqual(["apps/api/src/main.ts", "apps/api/src/outcome-ledger-projector.ts", "apps/api/src/outcome-ledger-wiring.ts"]);
+    expect(mentioners).toEqual(["apps/api/src/main.ts", "apps/api/src/outcome-ledger-projector.ts", "apps/api/src/outcome-ledger-wiring.ts", "apps/api/src/release-main.ts"]);
+    // CLI-en henter KUN lesingen (`successTaskReaderFromEnv`) gjennom koblingen: ingen skriver, jobb eller seksjon.
+    expect(read("apps/api/src/release-main.ts").match(/outcome-ledger-wiring\.ts/g)).toHaveLength(1);
+    expect(read("apps/api/src/release-main.ts")).toContain('import { successTaskReaderFromEnv } from "./outcome-ledger-wiring.ts";');
+    expect(read("apps/api/src/release-main.ts")).not.toMatch(/OutcomeRecorder|runOutcomeRetention|startOutcomeLedger|outcomeLedgerOrExit/);
     expect(read("apps/api/src/server.ts")).not.toMatch(/outcome[-_]ledger/i);
     expect(doc).toMatch(/ingen ny rute/i);
   });

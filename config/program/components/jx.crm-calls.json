@@ -86,7 +86,7 @@
   "pending_work": [
     {
       "wp": "WP-JX4b",
-      "note": "Planlagt: sammenslåings- og importramme med reversibel splitt og sammenslåing. Ingen antatte detaljer. Migrasjonsnummer (220-249) tildeles av lead.",
+      "note": "Del a (reversibel sammenslåing og oppdeling av selskaper og kontakter, duplikatforslag, samtykke over merge-gruppen; migrasjon 226) er bygget DORMANT bak JARVIS_CRM_IMPORT i ua.business (docs/runbooks/WPJX4B_CRM_COMPLETION.md). Planlagt: importrammen og kundebildet.",
       "reserved_migrations": []
     },
     {

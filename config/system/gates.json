@@ -36,12 +36,15 @@
     "JARVIS_CONTROL_EVOLUTION_APPROVAL": { "services": ["api"], "off": "", "full": "on" },
     "JARVIS_CONTROL_GOLDEN_SUITE": { "services": ["api"], "off": "", "full": "on" },
     "JARVIS_COUNCIL_PROPOSALS": { "services": ["api"], "off": "", "full": "on" },
+    "JARVIS_CRM_IMPORT": { "services": ["api"], "off": "", "full": "on", "note": "reversibel sammenslåing/oppdeling av selskaper og kontakter; ingen leverandør, ingen automatisk sammenslåing" },
     "JARVIS_DIAGNOSTIC_INDEX_ENABLED": { "services": ["api"], "off": "", "full": "true" },
+    "JARVIS_EMPIRE": { "services": ["api", "migrate"], "off": "", "full": "on", "requires": ["JARVIS_MC_MEMBERSHIP_V2=true"], "note": "sikkerhetsnivå per virksomhet: flagget monterer eierens to ruter og en lesevisning; ingen planlagt jobb (eier-CLI-en kjører i migrate)" },
     "JARVIS_EV_EVAL_RUNS": { "services": ["api"], "off": "off", "full": "on", "note": "ingen planlagt kjøring: flagget monterer kun eierens ruter og verktøy; betalte modellkall krever budsjett satt av eieren" },
-    "JARVIS_EV_OUTCOME_LEDGER": { "services": ["api"], "off": "off", "full": "on" },
+    "JARVIS_EV_OUTCOME_LEDGER": { "services": ["api", "migrate"], "off": "off", "full": "on", "note": "migrate: kun utgivelses-CLI-en leser vellykkede utfall (task-id) til SLO-rapporten; api har skriveporten, jobben og seksjonen" },
+    "JARVIS_EV_RELEASE_PLANE": { "services": ["api", "migrate"], "off": "off", "full": "on", "note": "eksakt on = på; usatt, tom eller off = av; alt annet nekter. Selve registeret skrives kun av eier-CLI-en (ops/nas/release.sh), api leser; uten signert konstitusjon er budsjettet ukjent og alle trinnskifter blokkeres" },
     "JARVIS_EV_PREAPPROVED_FAILOVER": { "services": ["api"], "off": "", "waiver": "forhåndsgodkjent failover lemper en kostnadsport: eierbeslutning" },
     "JARVIS_EV_RADAR_PERSIST": { "services": ["api"], "off": "off", "full": "on", "note": "uten radarkilder (se JARVIS_RADAR_SOURCES) kobles bare lageret opp ved boot; sveipet bevises i radarpakkens tester" },
-    "JARVIS_EV_SLO_EXTENDED": { "services": ["api"], "off": "off", "full": "on" },
+    "JARVIS_EV_SLO_EXTENDED": { "services": ["api", "migrate"], "off": "off", "full": "on", "note": "migrate: utgivelses-CLI-en bygger samme utvidede rapport som api, så change freeze er den samme" },
     "JARVIS_EXPERTISE": { "services": ["migrate"], "off": "", "full": "true" },
     "JARVIS_EXPERT_LOOKUP": { "services": ["api"], "off": "", "full": "on", "requires": ["JARVIS_RESTRICTED_CONTEXT_GUARD=on"], "note": "lese-verktøyene over ekspertregisteret; registeret fylles av eier-CLI-en (JARVIS_EXPERTISE)" },
     "JARVIS_EXPERT_VERIFY": { "services": ["api", "migrate"], "off": "", "full": "on", "note": "verifikasjon og kilderettigheter: eier-CLI-en (migrate) og ekspertoppslaget (api, når JARVIS_EXPERT_LOOKUP=on)" },
@@ -126,7 +129,7 @@
     "JARVIS_VOICE_SPEAK_TOOL_ACTIVITY": { "services": ["voice"], "off": "", "waiver": "stemmetjenesten kan ikke startes av harnessen (krever lyd/LiveKit og talemodeller)" },
     "JARVIS_VOICE_VAD_ADAPTIVE": { "services": ["voice"], "off": "", "waiver": "stemmetjenesten kan ikke startes av harnessen (krever lyd/LiveKit og talemodeller)" },
     "JARVIS_WATCHDOG_HEARTBEAT_URL": { "services": ["worker"], "off": "", "full": "runtime", "note": "heartbeat-mottaker i FakeWorld (loopback)" },
-    "JARVIS_WORKER_REGISTRY": { "services": ["api", "worker"], "off": "", "full": "on" }
+    "JARVIS_WORKER_REGISTRY": { "services": ["api", "migrate", "worker"], "off": "", "full": "on", "note": "migrate: kun utgivelses-CLI-en leser hjerteslagene (utvidet SLO); prosessene api og worker skriver dem" }
   },
   "connectors": {
     "telegram": { "vars": ["JARVIS_TELEGRAM_TOKEN", "JARVIS_TELEGRAM_CHAT_ID"], "fake": "telegram" },

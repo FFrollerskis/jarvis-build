@@ -11,8 +11,9 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
 const PINNED = {
   digest: "0c1841cc81cd812579e6ff31d541002c1f3107019d40fce345ef766a401a370e",
   // WP-JX6a: de to identitetsprofil-rutene og WP-JX7a: de to kunnskapshull-rutene (alle UNASSIGNED, ingen skjermflate ennå): 80 -> 84.
-  deferred: 84,
-  deferredDigest: "da2cc2671b7d1f8b4f14fdbe7d4537d397710fa959e0f474cfab1e9e8a7d58c7"
+  // WP-MCE1: POST /empire/tier og /empire/tier/change (UNASSIGNED; flettet inn etter de over): 84 -> 86.
+  deferred: 86,
+  deferredDigest: "145f6978aa0cf0a8d4f5c1466ecfe98b020bac799e52a48e4af042025c99be6f"
 };
 
 const register = readConfig<RouteWaiverRegister>("route-waivers.json");

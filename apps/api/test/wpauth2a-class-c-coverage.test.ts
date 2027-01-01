@@ -52,9 +52,9 @@ describe("A: hver klasse C-handling i produksjonsregisteret har en stilling", ()
     expect(Object.keys(CLASS_C_COVERAGE).sort()).toEqual(classC.map(key).sort());
   });
 
-  it("fordelingen er pinnet (en endring er en bevisst beslutning): 28 dekket (8 fra AUTH2a + 17 + 3 fra AUTH2b), 16 egen kjede, 22 eierens kontrollhandlinger (19 + de to `revoke_all_devices` fra WP-MC4a + `telephony.revoke_number`), 7 internal_audited (6 + `eval_lab.set_budget` fra WP-EV4), resten utsatt (119 totalt: `drive.untrash`, `eval_lab.set_budget`, de tre autonomi-handlingene fra WP-AUTONOMY1 og de tre telefonihandlingene fra WP-JX5a er nye)", () => {
+  it("fordelingen er pinnet (en endring er en bevisst beslutning): 28 dekket (8 fra AUTH2a + 17 + 3 fra AUTH2b), 16 egen kjede, 22 eierens kontrollhandlinger (19 + de to `revoke_all_devices` fra WP-MC4a + `telephony.revoke_number`), 9 internal_audited (6 + `eval_lab.set_budget` fra WP-EV4 + de to sammenslåingsverktøyene fra WP-JX4b), resten utsatt (121 totalt: `drive.untrash`, `eval_lab.set_budget`, de tre autonomi-handlingene fra WP-AUTONOMY1, de tre telefonihandlingene fra WP-JX5a og `business.merge_records`/`business.split_merge` fra WP-JX4b er nye)", () => {
     const by = (status: string) => Object.values(CLASS_C_COVERAGE).filter((e) => e.status === status).length;
-    expect({ covered: by("covered"), existing_chain: by("existing_chain"), owner_override: by("owner_override"), internal_audited: by("internal_audited"), deferred: by("deferred") }).toEqual({ covered: 28, existing_chain: 16, owner_override: 22, internal_audited: 7, deferred: 46 });
+    expect({ covered: by("covered"), existing_chain: by("existing_chain"), owner_override: by("owner_override"), internal_audited: by("internal_audited"), deferred: by("deferred") }).toEqual({ covered: 28, existing_chain: 16, owner_override: 22, internal_audited: 9, deferred: 46 });
     expect(by("covered")).toBeLessThanOrEqual(COVERED_CAP);
     expect(by("covered")).toBeGreaterThan(AUTH2A_COVERED);
   });

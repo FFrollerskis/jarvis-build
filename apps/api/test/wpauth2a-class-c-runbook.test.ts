@@ -148,12 +148,12 @@ describe("AUTH2B-runbooken (§8): før/etter-tabellen for alle tidligere utsatte
   }
   const legend = new Map<string, string>([...AUTH2B_RUNBOOK.matchAll(/\*\*([A-Z]{1,2})\*\* `([A-Za-z0-9_./-]+\.test\.ts)`/g)].map((m) => [m[1]!, m[2]!]));
 
-  it("tabellen har 73 rader (66 utsatte på main + drive.untrash + eval_lab.set_budget + de tre autonomi-handlingene fra WP-AUTONOMY1 + de to telefonihandlingene fra WP-JX5a), uten duplikater, og alle står i manifestet", () => {
+  it("tabellen har 75 rader (66 utsatte på main + drive.untrash + eval_lab.set_budget + de tre autonomi-handlingene fra WP-AUTONOMY1 + de to telefonihandlingene fra WP-JX5a + de to sammenslåingsverktøyene fra WP-JX4b), uten duplikater, og alle står i manifestet", () => {
     const keys = beforeRows.map((r) => r.key);
     expect(new Set(keys).size, "duplikate rader").toBe(keys.length);
-    expect(beforeRows).toHaveLength(73);
+    expect(beforeRows).toHaveLength(75);
     expect(beforeRows.filter((r) => r.before !== "ny handling")).toHaveLength(66);
-    expect(beforeRows.filter((r) => r.before === "ny handling").map((r) => r.key).sort()).toEqual(["drive.untrash", "eval_lab.set_budget", "executive.restore_autonomy_binding", "executive.set_autonomy_binding", "situations.restore_autonomy_policy", "telephony.configure_number", "telephony.enqueue_call"]);
+    expect(beforeRows.filter((r) => r.before === "ny handling").map((r) => r.key).sort()).toEqual(["business.merge_records", "business.split_merge", "drive.untrash", "eval_lab.set_budget", "executive.restore_autonomy_binding", "executive.set_autonomy_binding", "situations.restore_autonomy_policy", "telephony.configure_number", "telephony.enqueue_call"]);
     for (const row of beforeRows) expect(CLASS_C_COVERAGE[row.key], `${row.key}: står ikke i manifestet`).toBeDefined();
   });
 

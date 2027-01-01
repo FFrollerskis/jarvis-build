@@ -122,10 +122,13 @@
       "evidence": [
         "modules/conversation-graph/src/service.ts",
         "apps/api/src/provision-business-tenant-cli.ts",
-        "modules/conversation-graph/test/service.test.ts"
+        "modules/conversation-graph/test/service.test.ts",
+        "modules/business/src/merge.ts",
+        "modules/core/src/db/migrations/226_crm_merge.sql",
+        "modules/business/test/wpjx4b-merge.test.ts"
       ],
       "absence_terms": [
-        "crm_merge_ledger"
+        "crm_import_runs"
       ],
       "wp": "WP-JX4b",
       "gates": [],
@@ -198,19 +201,23 @@
       "id": "JX4-10",
       "label_no": "En uriktig sammenslått person eller firma kan skilles ut igjen uten at data går tapt",
       "plan_ref": "JX-4, D-JX-05",
-      "status": "PARTIAL",
+      "status": "BUILT_DORMANT",
       "owner_component": "jx.crm-calls",
       "owner_gap": null,
       "evidence": [
         "modules/conversation-graph/src/service.ts",
-        "modules/conversation-graph/test/service.test.ts"
+        "modules/conversation-graph/test/service.test.ts",
+        "modules/business/src/merge.ts",
+        "modules/core/src/db/migrations/226_crm_merge.sql",
+        "modules/business/test/wpjx4b-merge.test.ts",
+        "apps/api/test/wpjx4b-merge-flow.test.ts"
       ],
-      "absence_terms": [
-        "crm_merge_ledger"
-      ],
+      "absence_terms": [],
       "wp": "WP-JX4b",
       "gates": [],
-      "flags": [],
+      "flags": [
+        "JARVIS_CRM_IMPORT"
+      ],
       "external_steps": [],
       "pc_refs": []
     },

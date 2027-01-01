@@ -1,0 +1,113 @@
+{
+  "schema_version": "1.0.0",
+  "component_id": "ev.release-plane",
+  "title": "Utgivelsesplanet (EV-8)",
+  "summary": "Utgivelsesregister og trinnmaskin (shadow, staging, canary, full) med deploy-budsjett, manifester, last-known-good og hash-kjede; skrives kun av eierens CLI, api leser (Evolusjon-senteret). Ingen utførelse. Koblet bak JARVIS_EV_RELEASE_PLANE (standard av).",
+  "kind": "module",
+  "canonical_owner": {
+    "plan": "HF2",
+    "subsystem": "EV-8",
+    "d_refs": [
+      "D-397"
+    ]
+  },
+  "runtime_state": "dormant",
+  "verification": "NOT_VERIFIED",
+  "last_verified": null,
+  "evidence_ref": null,
+  "contract": {
+    "version": "0.2.0",
+    "schema_version": "1.0.0",
+    "files": [
+      "apps/api/src/release-cli.ts",
+      "apps/api/src/release-main.ts",
+      "apps/api/src/release-signals.ts",
+      "apps/api/src/release-view.ts",
+      "modules/self-modification/src/evolution/release-register.ts",
+      "modules/self-modification/src/evolution/release-store.ts",
+      "modules/self-modification/src/evolution/release-writer.ts"
+    ],
+    "fingerprint": "sha256:b0e694f080c69615aebf91d6ee58f20084c494d7ec1af03601daa28ad72e686e",
+    "changed_at": "2027-01-01T14:36:41.517Z"
+  },
+  "code_paths": [
+    "apps/api/src/release-cli.ts",
+    "apps/api/src/release-main.ts",
+    "apps/api/src/release-signals.ts",
+    "apps/api/src/release-view.ts",
+    "modules/self-modification/src/evolution/release-register.ts",
+    "modules/self-modification/src/evolution/release-store.ts",
+    "modules/self-modification/src/evolution/release-writer.ts",
+    "ops/nas/release.sh"
+  ],
+  "state_store": {
+    "tables": [
+      "release_events",
+      "release_manifests",
+      "release_runs"
+    ],
+    "planned_tables": [],
+    "runtime_tables": [],
+    "migrations": [
+      "288_release_plane.sql"
+    ],
+    "services": [],
+    "files": []
+  },
+  "events_out": [],
+  "events_in": [],
+  "dependencies": [
+    {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ev.eval-lab",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ev.evolution-gates",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "ev.safety-constitution",
+      "min": "0.1.0",
+      "max": "0.x"
+    }
+  ],
+  "risk": {
+    "data_sensitivity": "PRIVATE",
+    "memory_spaces": [],
+    "max_action_class": "none",
+    "authority_domain": "self_change"
+  },
+  "owner": {
+    "role": "owner",
+    "escalation": "eier (se runbook)",
+    "runbook": "docs/runbooks/WPEV8_RELEASE_PLANE.md"
+  },
+  "pending_work": [
+    {
+      "wp": "WP-EV8 del b",
+      "note": "Vertsside-utfører med last-known-good og rollback (ops/release). Ingenting utføres i del a.",
+      "reserved_migrations": []
+    },
+    {
+      "wp": "WP-EV8 del c",
+      "note": "Shadow/staging/canary med falske leverandører og målte metrikker.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "JARVIS_CANONICAL (D-64): registeret, trinnene og manifestene eies av Jarvis; ingen leverandør.",
+    "Skriveren (release-writer) eksporteres ikke av pakkens hovedinngang og importeres kun av release-cli.ts (check:containment); api og worker leser kun."
+  ]
+}

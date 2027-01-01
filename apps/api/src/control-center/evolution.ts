@@ -6,7 +6,7 @@ import {
   type EvolutionReport, type EvolutionSection
 } from "@jarvis/executive";
 import { BudgetGuard, budgetConfigFromEnv, type BudgetConfig } from "@jarvis/model-gateway";
-import { creditRunway, forecastBreach, type ReadinessVerdict } from "@jarvis/self-modification";
+import { EVAL_ATTESTATION_NOTE_NO, FREEZE_UNKNOWN_REASONS, LKG_ATTESTED_NOTE_NO, creditRunway, forecastBreach, type ReadinessVerdict, type ReleasePlaneView } from "@jarvis/self-modification";
 import { monthTrendSamples } from "../cost-trend.ts";
 import type { Ev0BootStatus } from "../ev0-boot.ts";
 import type { RunRateReport } from "../run-rate.ts";
@@ -25,6 +25,8 @@ import { DAY_MS, countsNo, safeCategory, safeRef, settle, tenantRows, toInt, toI
  *                    er IKKE oppfylt (ukjent). Ingenting herfra kan aktivere noe.
  *  3. `ledger`     - endringsregisteret (EV-0, hash-kjede) og forslag (EV-5): kjedens tilstand, antall forslag per beslutning siste 30 døgn og hvilke som venter på deg (id, klasse, alder - aldri forslagstekst).
  *  4. `cost_model` - KOSTMODELLEN (EV-16): månedsforbruk mot grensene (varsel/godkjenning/hardgrense, BudgetGuard), månedsprognose (run-rate, D-421), rekkevidde og trend til hardgrensen (EV-16-reglene). Beløp i øre.
+ *  5. `releases`   - UTGIVELSER (WP-EV8 del a, kun med JARVIS_EV_RELEASE_PLANE=on): frys, brukt deploy-budsjett, last-known-good, utgivelsesregisterets kjede og de siste utgivelsene med trinn. Kun lesing; ingen knapper, og ingenting
+ *                    utføres eller rulles ut herfra (registeret skrives kun av eierens CLI, `ops/nas/release.sh`).
  *
  * KOSTNAD I ØRE (strengeste regel inntil eieren har svart, Q-64): kostmodellen er finansavledet. Senteret holdes derfor tilbake HELT fra skymodeller VED UTFØRELSE (`CLOUD_WITHHELD_CENTERS` i executive-transporten: en skymodell får aldri
  * en rapport herfra; lokal modell og `/control` får alt). I TILLEGG utelater senteret selv kostmodellen og kostnadsporten hvis det likevel bygges for en mottaker med `restrictFinance` (andre lag i dybden: å åpne senteret for sky
@@ -91,6 +93,8 @@ export interface EvolutionCenterDeps {
    * Utledes av `register.ts` (aldri her): senteret importerer hverken verktøyregisteret eller step-up-reglene, og skriver ingenting selv - knappene er rene data som peker på den eksisterende ruten.
    */
   approval?: { risk_class: () => ControlRiskClass | undefined; requires_step_up: boolean };
+  /** WP-EV8 del a (kun med JARVIS_EV_RELEASE_PLANE=on): lesebildet av utgivelsesregisteret (`createReleasePlaneView`, samme som CLI-ens `status`). Utelatt = senteret er BYTE-FOR-BYTE som før (ingen seksjon). */
+  releasePlane?: () => Promise<ReleasePlaneView>;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -561,6 +565,70 @@ function costModelSection(
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// 5. Utgivelser (WP-EV8 del a, kun med JARVIS_EV_RELEASE_PLANE=on)
+// ---------------------------------------------------------------------------------------------------------------------
+const shortSha = (sha: string): string => sha.slice(0, 12);
+
+function releasesSection(view: Settled<ReleasePlaneView> | "other_tenant", nowIso: string): ControlSection {
+  const title = "Utgivelser (EV-8)";
+  const source = "release_runs/release_events/release_manifests (WP-EV8, migrasjon 288, kun SELECT) + signalene utgivelsesporten måler (hendelser, SLO, kill switch) og den verifiserte konstitusjonen";
+  if (view === "other_tenant") return unknownControlSection("releases", title, source, "utgivelsene gjelder en annen tenant enn din (de leses ikke)");
+  if (!view.ok) return unknownControlSection("releases", title, source, `registeret kunne ikke leses (${view.category})`);
+  const v = view.value;
+  if (!v.schema_present) return unknownControlSection("releases", title, source, "migrasjon 288 er ikke kjørt");
+  const items: ControlItem[] = [];
+
+  // Frys: kjente årsaker er en advarsel; bare «kunne ikke måles» er ukjent. «Ingen frys» betyr at alle signalene faktisk ble målt og var friske.
+  const onlyUnknown = v.freeze.reasons.every((r) => FREEZE_UNKNOWN_REASONS.includes(r));
+  items.push(controlItem({
+    id: "freeze", label: "Endringsfrys", status: !v.freeze.frozen ? "OK" : onlyUnknown ? "UNKNOWN" : "WARN",
+    detail_no: v.freeze.frozen ? `Endringsfrys PÅ (${v.freeze.reasons.join(", ")}): ingen utgivelse får gå videre.` : "Ingen endringsfrys målt nå.",
+    facts: { frozen: v.freeze.frozen, reasons: v.freeze.reasons.join(",") }, observed_at: nowIso
+  }));
+
+  const usage = v.usage;
+  const caps = v.constitution.verified ? v.constitution.caps : null;
+  const exhausted = usage !== null && caps !== null && (usage.deploys_today >= caps.max_deploys_per_day || usage.deploys_this_hour >= caps.max_deploys_per_hour);
+  items.push(controlItem({
+    id: "budget", label: "Deploy-budsjett", status: usage === null ? "UNKNOWN" : caps === null || exhausted ? "WARN" : "OK",
+    detail_no: usage === null ? "Forbruket er ikke målt." : caps === null
+      ? `Grensene er ukjente (konstitusjonen er ikke verifisert: ${safeCategory(v.constitution.verified ? "ukjent" : v.constitution.code)}): alle trinnskifter blokkeres. Registrert i dag: ${usage.deploys_today}.`
+      : `I dag ${usage.deploys_today} av ${caps.max_deploys_per_day}, denne UTC-timen ${usage.deploys_this_hour} av ${caps.max_deploys_per_hour}.${exhausted ? " Brukt opp: ingen trinnskifter før neste vindu." : ""}`,
+    facts: { deploys_today: usage?.deploys_today ?? null, deploys_this_hour: usage?.deploys_this_hour ?? null, max_per_day: caps?.max_deploys_per_day ?? null, max_per_hour: caps?.max_deploys_per_hour ?? null }
+  }));
+
+  items.push(controlItem({
+    id: "lkg", label: "Sist kjente gode tilstand (LKG)", status: v.lkg === null ? "WARN" : "OK",
+    detail_no: v.lkg === null ? "Ingen last-known-good er registrert: ingen utgivelse får gå videre før du har registrert det som kjører nå (ops/nas/release.sh record manifest)."
+      : `Commit ${shortSha(v.lkg.git_sha)}${v.lkg.attested_only ? ` - ${LKG_ATTESTED_NOTE_NO}${v.lkg.manual_baseline ? " (--manual-baseline)" : ""}` : ""}.`,
+    facts: { lkg: v.lkg === null ? null : shortSha(v.lkg.git_sha), attested_only: v.lkg === null ? null : v.lkg.attested_only, manual_baseline: v.lkg === null ? null : v.lkg.manual_baseline },
+    observed_at: v.lkg === null ? nowIso : toIso(v.lkg.recorded_at)
+  }));
+
+  items.push(v.chain === null
+    ? controlItem({ id: "release_chain", label: "Utgivelsesregisterets kjede", status: "UNKNOWN", detail_no: "Kjeden er ikke kontrollert." })
+    : controlItem({
+      id: "release_chain", label: "Utgivelsesregisterets kjede", status: v.chain.ok ? "OK" : "FAIL",
+      detail_no: v.chain.ok ? `Intakt (${v.chain.events} hendelser), kontrollert nå.` : "Hash-kjeden eller et manifest er ENDRET etter registrering: ingen trinnskifter tillates før du har sett på det.",
+      facts: { chain: v.chain.ok ? "ok" : "broken", events: v.chain.events }, observed_at: nowIso
+    }));
+
+  for (const r of v.releases) {
+    const alarm = r.last_event_type === "rollback" || r.last_event_type === "refused";
+    items.push(controlItem({
+      id: `release:${safeRef(r.release_id, "ukjent")}`, label: `Utgivelse ${shortSha(r.git_sha)}`, status: alarm ? "WARN" : "OK",
+      detail_no: `${r.change_class} ${r.kind}, trinn ${r.stage}${r.last_event_type === null ? "" : `; siste hendelse: ${r.last_event_type}`}.`,
+      facts: { change_class: r.change_class, kind: r.kind, stage: r.stage, last_event: r.last_event_type, review_attested: r.review_ref !== null, eval_bound: r.eval_comparison_id !== null },
+      observed_at: r.last_event_at === null ? null : toIso(r.last_event_at)
+    }));
+  }
+  return controlSection({
+    id: "releases", title_no: title, source, observed_at: nowIso, items,
+    summary_no: `${v.releases.length === 0 ? "Ingen utgivelser er registrert." : `De ${v.releases.length} siste utgivelsene vises.`} Kun lesing: ingenting utføres, rulles ut eller rulles tilbake herfra (selvendring er frosset, D-397; registeret skrives kun av din CLI). Merk: ${EVAL_ATTESTATION_NOTE_NO}.`
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Senteret
 // ---------------------------------------------------------------------------------------------------------------------
 export function createEvolutionCenter(deps: EvolutionCenterDeps): ControlCenterDefinition {
@@ -588,6 +656,8 @@ export function createEvolutionCenter(deps: EvolutionCenterDeps): ControlCenterD
         restrictFinance ? Promise.resolve(null) : settle(() => readDbTimeZone(deps.pool))
       ]);
       const ev0R: Settled<Ev0BootStatus | null> | null = deps.ev0Status ? await settle(async () => deps.ev0Status!()) : null;
+      // WP-EV8 del a: registeret er globalt, men signalene (hendelser, SLO, kill switch) er eierens: en annen identitet-tenant leser det ikke.
+      const releaseR = deps.releasePlane === undefined ? null : sameTenant ? await settle(() => deps.releasePlane!()) : ("other_tenant" as const);
 
       // EV-23: eierens avgjørelser vises (og knappene finnes) KUN når flagget er på OG verktøyet er registrert (`risk_class()` kjenner det). Uten det er senteret uendret fra EV-22 - ingen ekstra lesing, ingen knapper.
       let riskClass: ControlRiskClass | undefined;
@@ -607,6 +677,7 @@ export function createEvolutionCenter(deps: EvolutionCenterDeps): ControlCenterD
         ledger.section
       ];
       if (!restrictFinance && budgetR !== null) sections.push(costModelSection(limitsR, budgetR, runRateR, timeZoneR, nowIso));
+      if (releaseR !== null) sections.push(releasesSection(releaseR, nowIso));
       return { sections, actions: ledger.actions };
     }
   };

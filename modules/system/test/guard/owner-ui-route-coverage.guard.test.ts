@@ -12,7 +12,7 @@ import {
  *
  * Ratchetene er eksakte (som `flows.guard`): `DEFERRED_MAX` er pinnen. Når en flate-økt bygger sin flate (en rad går fra `deferred` til `owner_ui`) MÅ den senke pinnen i samme commit.
  */
-const DEFERRED_MAX = 84; // WP-UI1b: de 12 syn- og ledger-rutene er owner_ui (87 -> 75); WP-EV4: POST /evals/query og /evals/mutate (ingen klient ennå): 75 -> 77; WP-CI1a: de to erfaringsregister-rutene (skjermflaten er WP-CI1b): 77 -> 79; WP-JX5a: POST /telephony/action (ingen klient ennå; kun falsk leverandør): 79 -> 80; WP-JX6a: de to identitetsprofil-rutene (ingen skjermflate ennå) og WP-JX7a: de to kunnskapshull-rutene (sovende; skjermflaten er WP-JX7b): 80 -> 84
+const DEFERRED_MAX = 86; // WP-UI1b: de 12 syn- og ledger-rutene er owner_ui (87 -> 75); WP-EV4: POST /evals/query og /evals/mutate (ingen klient ennå): 75 -> 77; WP-CI1a: de to erfaringsregister-rutene (skjermflaten er WP-CI1b): 77 -> 79; WP-JX5a: POST /telephony/action (ingen klient ennå; kun falsk leverandør): 79 -> 80; WP-JX6a: de to identitetsprofil-rutene (ingen skjermflate ennå) og WP-JX7a: de to kunnskapshull-rutene (sovende; skjermflaten er WP-JX7b): 80 -> 84; WP-MCE1: POST /empire/tier og /empire/tier/change (ingen klient ennå; klasse D-signering finnes ikke i web; flettet inn etter de over): 84 -> 86
 const PAGE_PATH = "/owner";
 
 const files: readonly ApiSourceFile[] = readApiSources();

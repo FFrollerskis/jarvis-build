@@ -564,6 +564,9 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
     add(result, "business_scores", await run(client, mode, "business_scores", "tenant_id = $1 AND memory_space_id = $2", tv));
     add(result, "business_opportunities", await run(client, mode, "business_opportunities", "tenant_id = $1 AND memory_space_id = $2", tv));
     add(result, "business_leads", await run(client, mode, "business_leads", "tenant_id = $1 AND memory_space_id = $2", tv));
+    // WP-JX4b (migrasjon 226): sammenslåingsloggen (kun id-er) slettes KUN sammen med kontaktene, selskapene og samtykket i samme rom: samtykket løses over merge-gruppen fra den, så å slette den uten dem kunne
+    // latt et trukket samtykke gjenoppstå. DELETE er kun tillatt i en slettetransaksjon (`jarvis.erasure_in_progress`); ingen FK peker fra den til radene.
+    add(result, "business_merge_ledger", await run(client, mode, "business_merge_ledger", "tenant_id = $1 AND memory_space_id = $2", tv));
     add(result, "business_contacts", await run(client, mode, "business_contacts", "tenant_id = $1 AND memory_space_id = $2", tv));
     add(result, "business_companies", await run(client, mode, "business_companies", "tenant_id = $1 AND memory_space_id = $2", tv));
   }

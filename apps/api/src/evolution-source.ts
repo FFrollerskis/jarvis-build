@@ -3,7 +3,7 @@ import type pg from "pg";
 import type { RadarCounts, RadarOpportunityType } from "@jarvis/contracts";
 import { withMemoryTransaction, type ResensitizeSweepSummary } from "@jarvis/memory";
 import { withTenantTransaction } from "@jarvis/core";
-import { composeEvolutionReport, unknownSection, type EvolutionReport, type EvolutionSection, type SloReport } from "@jarvis/executive";
+import { composeEvolutionReport, hasExtendedSlos, releaseObservabilityOk, unknownSection, type EvolutionReport, type EvolutionSection, type SloReport } from "@jarvis/executive";
 import type { MeshStatus } from "@jarvis/model-gateway";
 import {
   FREEZE_UNKNOWN_REASONS, MAINTENANCE_CATALOG, applyMeasuredAge, assessCredential, auditFallbackChains, changeFreeze, creditRunway, decideHeal, detectCostAnomalies, detectPoisoning, dueMaintenance, evaluateAllReadiness, forecastBreach, isMeasuredCredentialAge, needsReverification,
@@ -84,6 +84,8 @@ export interface FreezeState {
   kill_switch: boolean | null;
   /** SLO-rapporten kunne leses og inneholder minst ett tjenestemål. */
   slo_readable: boolean;
+  /** Observerbarheten frysen faktisk bruker: som `slo_readable`, unntatt med den utvidede rapporten, der utgivelsesportens regel gjelder (`releaseObservabilityOk`). */
+  slo_observable: boolean;
 }
 
 const dayOf = (d: Date): string => d.toISOString().slice(0, 10);
@@ -129,7 +131,8 @@ async function safely(ev: string, title: string, source: string, fn: () => Promi
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
 const INCIDENT_SPACES = ["personal", "business", "project", "home", "shared"] as const;
 
-async function openIncidentCount(ctx: EvolutionContext): Promise<number | null> {
+/** Også utgivelsesregisterets signaler (`release-signals.ts`) bruker denne tellingen: ÉN definisjon av «åpen hendelse». */
+export async function openIncidentCount(ctx: Pick<EvolutionContext, "pool" | "tenantId">): Promise<number | null> {
   try {
     const count = await withMemoryTransaction(ctx.pool as pg.Pool, ctx.tenantId, INCIDENT_SPACES, async (client) =>
       rowNumber((await client.query(`SELECT count(*)::int AS n FROM incidents WHERE status IN ('open', 'diagnosing', 'repair_proposed', 'repair_in_progress')`)).rows, "n")
@@ -165,20 +168,22 @@ export function computeFreeze(ctx: EvolutionContext): Promise<FreezeState> {
     // Kun et ekte svar teller: en SLO-rapport uten tjenestemål har ikke målt noe, og en kill switch som ikke svarer med true/false er ukjent.
     const slos = sloResult.ok && Array.isArray(sloResult.v?.slos) && sloResult.v.slos.length > 0 ? sloResult.v.slos : null;
     const kill_switch = killResult.ok && typeof killResult.v === "boolean" ? killResult.v : null;
+    // Med den utvidede rapporten (`JARVIS_EV_SLO_EXTENDED=on`) gjelder utgivelsesportens regel, så porten «Endringsgrenser og frys» aldri sier «av» der CLI-en fryser (utvidede mål alene, eller en lesing som feilet). Grunnrapporten er uendret.
+    const slo_observable = slos !== null && (!hasExtendedSlos(slos) || releaseObservabilityOk(slos));
     const verdict = changeFreeze({
       incident_open: incidents === null ? null : incidents > 0,
-      observability_ok: slos !== null,
+      observability_ok: slo_observable,
       slo_breaches: slos === null ? 0 : slos.filter((x) => x?.status === "BREACH").length,
       kill_switch_active: kill_switch
     });
-    return { verdict, incidents, kill_switch, slo_readable: slos !== null };
+    return { verdict, incidents, kill_switch, slo_readable: slos !== null, slo_observable };
   })();
   return ctx.shared.freeze;
 }
 
 export async function boundariesSection(ctx: EvolutionContext): Promise<EvolutionSection> {
   const ev0 = readEv0(ctx.deps);
-  const { verdict: freeze, incidents, slo_readable } = await computeFreeze(ctx);
+  const { verdict: freeze, incidents, slo_readable, slo_observable } = await computeFreeze(ctx);
   const findings: string[] = [];
   /** Noe KJENT som står i veien. */
   let attention = false;
@@ -204,6 +209,7 @@ export async function boundariesSection(ctx: EvolutionContext): Promise<Evolutio
   if (freeze.reasons.includes("kill_switch_unknown")) { unknown.push("kill switch"); findings.push("Kill switch kunne ikke leses (ukjent) - freeze kan ikke utelukkes."); }
   if (incidents === null) { unknown.push("åpne hendelser"); findings.push("Åpne hendelser kunne ikke telles (ukjent) - freeze kan ikke utelukkes."); }
   if (!slo_readable) { unknown.push("tjenestemål (SLO)"); findings.push("SLO-rapporten kunne ikke leses eller er tom (ukjent) - observerbarhet mangler, så freeze kan ikke utelukkes."); }
+  else if (!slo_observable) { unknown.push("tjenestemål (SLO)"); findings.push("Ingen grunnmål er målt, eller en lesing av et tjenestemål feilet (ukjent) - observerbarhet mangler, så freeze kan ikke utelukkes."); }
   findings.push("Selvendring er frosset (D-397): ingen kodevei lar Evolution endre produksjon.");
   const missing = unknown.join(", ");
   return {

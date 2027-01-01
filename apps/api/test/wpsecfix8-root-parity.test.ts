@@ -24,7 +24,8 @@ const WORKER_ONLY_EXCEPTIONS: Readonly<Record<string, string>> = {};
 
 /** `guards`-nøkler bare api setter, MED begrunnelse. Gjelder KUN så lenge HVER worker-konstruksjon har `jobContract` (verifisert i vakten under). */
 const GUARD_API_ONLY_EXCEPTIONS: Readonly<Record<string, string>> = {
-  resolveTarget: "WP-WIRE-FIN: oppslaget av eierens egen betalingsintensjon fra chatten; kroken kjører aldri når `jobContract` er satt, og workeren bygger bare jobbexecutorer"
+  resolveTarget: "WP-WIRE-FIN: oppslaget av eierens egen betalingsintensjon fra chatten; kroken kjører aldri når `jobContract` er satt, og workeren bygger bare jobbexecutorer",
+  describeCard: "WP-JX4b: tilleggsopplysninger på sammenslåingskortet; sammenslåingsverktøyene finnes kun på web_chat, kroken kjører aldri når `jobContract` er satt, og workeren bygger bare jobbexecutorer"
 };
 
 /** `new MeshToolExecutor` utenfor røttene. */
