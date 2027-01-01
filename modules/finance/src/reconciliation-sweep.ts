@@ -2,7 +2,7 @@ import type pg from "pg";
 import type { SweepFailureCollector } from "@jarvis/contracts";
 import { inOrgRuntime, listBusinessTenantIds, redactForLog, sweepTargets } from "@jarvis/core";
 import { FinanceAlertChannelNotConfiguredError, type FinanceReconciliationService, type ReconciliationReport } from "./reconciliation.ts";
-import { withOwnerFinanceTenant, type FinanceSweepOptions } from "./owner-scope.ts";
+import { sweepFreezeGate, withOwnerFinanceTenant, type FinanceSweepOptions } from "./owner-scope.ts";
 
 /**
  * WP-F1 (D-462, UA-6 akseptanse): planlagt avstemmingssveip for ALLE bedrifts-tenants - SAMME reboot-durable `DailyScheduler`-mekanisme og «for-alle-tenants»-mønster
@@ -28,7 +28,12 @@ export async function runFinanceReconciliationForAllTenants(
   for (const tenantId of tenantIds) {
     try {
       const run = await inOrgRuntime("finance-reconcile-sweep", tenantId, async () => {
-        const report = await service.reconcileFinance(tenantId, "business", "sweep", { deferAlert: true, skipFiken: withoutFiken.has(tenantId) });
+        // Eierens frys av Fiken: leverandørlesingen hoppes over (synlig i `checks.fiken`), den lokale avstemmingen kjører. Kan frysen ikke leses, hoppes den også over, men vises med egen status.
+        let unreadable = false;
+        const stopped = !withoutFiken.has(tenantId) && (await sweepFreezeGate(options, "fiken", tenantId, failures, () => { unreadable = true; })());
+        const report = await service.reconcileFinance(tenantId, "business", "sweep", {
+          deferAlert: true, skipFiken: withoutFiken.has(tenantId), ...(stopped ? (unreadable ? { fikenFreezeUnreadable: true } : { fikenFrozen: true }) : {})
+        });
         // En Fiken-lesing som feilet er IKKE en fullført dag for den delen av avstemmingen (D-442): meld den til sveip-oppsamleren, men la resten stå.
         const fiken = report.checks["fiken"];
         if (typeof fiken === "string" && fiken.startsWith("failed:")) failures?.record(tenantId, `Fiken-avstemming feilet (${fiken})`, "fiken");

@@ -3,14 +3,16 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { IdentityContext } from "@jarvis/contracts";
 import { CONTROL_ACTION_ALLOWED, CONTROL_ACTION_ENDPOINTS, ControlCenterRegistry, explainControlCenterNo, type ControlCenterReport, type ControlSection } from "@jarvis/executive";
-import { CONNECTOR_REGISTRY, type ToolDefinition } from "@jarvis/tool-gateway";
+import { CONNECTOR_REGISTRY, withFreezeCoverage, type ToolDefinition } from "@jarvis/tool-gateway";
 import {
   CONNECTOR_API_FACTS, CONNECTOR_HEALTH_SWEEP_JOB, CONNECTOR_SYNC_JOBS, classifyFailureReason, connectorViews, createIntegrationCenter, effectiveHealth, healthStatus, jobState, memoryHealth,
   type HealthEvidence
 } from "../src/control-center/integration.ts";
 import { registerControlCenters } from "../src/control-center/register.ts";
+import { createFreezeTargetResolver } from "../src/owner-control-targets.ts";
 import { EXECUTIVE_MUTATE_ACTIONS, EXECUTIVE_MUTATE_FLAGGED_ACTIONS, OWNER_CONTROLS_CONNECTOR_ACTIONS } from "../src/server.ts";
 import { actionRequiresStepUp, stepUpDenial } from "../src/step-up.ts";
+import { productionClassCUniverse } from "./support/class-c-universe.ts";
 import { productionToolDefinitions } from "./support/production-tools.ts";
 import { ScriptedPool, type ScriptedRule } from "./support/scripted-pool.ts";
 
@@ -46,6 +48,7 @@ interface Scenario {
   maintenance?: Array<Record<string, unknown>>;
   mesh?: Array<{ provider: string; model: string; state: string; success: number; failures: number }> | Error;
   failSources?: Partial<Record<"audit" | "providers" | "jobs" | "maintenance" | "controls", Error>>;
+  extraDefs?: ToolDefinition[];
 }
 
 const BASE_SECRETS = [...refsOf("github"), ...refsOf("gmail"), ...refsOf("google_calendar"), ...refsOf("telegram"), ...refsOf("stripe"), ...refsOf("anthropic"), ...refsOf("higgsfield"), refsOf("vipps")[0] as string];
@@ -64,8 +67,10 @@ function build(scn: Scenario = {}): { gateway: ReturnType<typeof makeGateway>; p
     { match: /FROM connector_maintenance_log/, rows: scn.failSources?.maintenance ?? scn.maintenance ?? [] }
   ];
   const pool = new ScriptedPool(rules);
+  const translate = createFreezeTargetResolver({ tools: () => defs, env: {} });
   const center = createIntegrationCenter({
     pool: pool.asPool(), toolGateway: gateway as never,
+    unfreezeTargets: (id) => { const translated = translate(id); return translated.ok ? translated.targets : []; },
     ownerControls: {
       listFrozenConnectorsDurable: async () => { if (scn.failSources?.controls) throw scn.failSources.controls; return (scn.frozen ?? []).map((connector_id) => ({ connector_id, reason: "x", actor_person_id: "person-owner", changed_at: ago(5 * H) })); },
       listRevokedCredentialsDurable: async () => (scn.revoked ?? []).map((credential_ref) => ({ credential_ref, reason: "x", actor_person_id: "person-owner", changed_at: ago(7 * H) }))
@@ -87,7 +92,7 @@ function makeGateway(have: Set<string>, scn: Scenario) {
     },
     secretsHealth: () => scn.secretsHealth ?? "healthy",
     health: new Map(Object.entries(scn.health ?? {}).map(([tool, v]) => [tool, { state: v.state, at: ago(v.hoursAgo * H) }])),
-    list: () => defs,
+    list: () => [...defs, ...(scn.extraDefs ?? [])],
     get: (tool: string, action: string) => defs.find((d) => d.tool_id === tool && d.action === action)
   };
 }
@@ -694,6 +699,90 @@ describe("handlinger: peker på eksisterende ruter, speiler rutenes regler", () 
     const r = await build({ secrets: BASE_SECRETS, frozen: ["slack"] }).run();
     expect(actionIds(r)).toContain("integration.unfreeze:slack");
     expect(r.actions.find((a) => a.id === "integration.unfreeze:slack")).toMatchObject({ section_id: "not_configured", item_id: "slack" });
+  });
+
+  it("en frys lagret under register-id-en vises på kortet, og «Opphev» peker på den (også der verktøyet ikke kan pauses fra kortet)", async () => {
+    const r = await build({ frozen: ["gmail", "stripe"] }).run();
+    for (const id of ["gmail", "stripe"]) {
+      expect(r.sections.flatMap((s) => s.items).find((i) => i.id === id)?.detail_no, id).toContain("PAUSET");
+      expect(r.actions.find((a) => a.id === `integration.unfreeze:${id}`), id).toMatchObject({ body: { action: "unfreeze_connector", parameters: { connector_id: id } }, requires_step_up: true });
+      expect(actionIds(r), id).not.toContain(`integration.freeze:${id}`);
+    }
+    // Kun verktøy-id-en lagret: uendret (knappen peker på verktøyet, og Stripe-kortet har ingen).
+    const toolRows = await build({ frozen: ["email", "finance_stripe"] }).run();
+    expect(toolRows.actions.find((a) => a.id === "integration.unfreeze:gmail")).toMatchObject({ body: { parameters: { connector_id: "email" } } });
+    expect(actionIds(toolRows)).not.toContain("integration.unfreeze:stripe");
+  });
+
+  const unfreezeText = (r: ControlCenterReport, id: string): string | undefined => r.actions.find((a) => a.id === `integration.unfreeze:${id}`)?.description_no;
+  const nameOf = (id: string): string => CONNECTOR_REGISTRY.find((c) => c.id === id)?.display_name as string;
+
+  it("knappen lover «virker igjen» når opphevelsen fjerner alle radene som stopper tilkoblingen", async () => {
+    const register = await build({ frozen: ["gmail", "email", "wallester", "finance_wallester"] }).run();
+    expect(unfreezeText(register, "gmail")).toBe(`Opphever frysen av tilkoblingen «gmail»: ${nameOf("gmail")}-handlinger virker igjen.`);
+    expect(unfreezeText(register, "wallester")).toBe(`Opphever frysen av tilkoblingen «wallester»: ${nameOf("wallester")}-handlinger virker igjen.`);
+    const tool = await build({ frozen: ["email"] }).run();
+    expect(unfreezeText(tool, "gmail")).toBe(`Opphever pausen av verktøyet «email»: ${nameOf("gmail")}-handlinger virker igjen.`);
+  });
+
+  it("blir en annen rad stående og stopper tilkoblingen, navngir knappen den og viser til Autoritet-senteret - uten å love at handlingene virker igjen", async () => {
+    const r = await build({ frozen: ["stripe", "finance_stripe", "vipps", "finance_vipps"] }).run();
+    for (const id of ["stripe", "vipps"]) {
+      expect(unfreezeText(r, id), id).toBe(`Opphever frysen av tilkoblingen «${id}», men andre lagrede frys-rader kan fortsatt stoppe ${nameOf(id)}-handlinger: «finance_${id}». De oppheves i Autoritet-senteret.`);
+      // Knappen fjerner fortsatt kun sin egen rad (verktøy-raden røres ikke herfra).
+      expect(r.actions.find((a) => a.id === `integration.unfreeze:${id}`)).toMatchObject({ body: { parameters: { connector_id: id } } });
+    }
+  });
+
+  it("en annen tilkoblings rad som stopper et verktøy med delt credential navngis også (radene leses av det gatewayen håndhever, ikke av verktøynavn)", async () => {
+    const shared = refsOf("google_calendar").find((ref) => refsOf("google_drive").includes(ref)) as string;
+    const bare: Record<string, unknown> = { ...(defs.find((d) => d.tool_id === "calendar" && d.credential_ref === shared) as ToolDefinition) };
+    delete bare["connector_ids_for"];
+    delete bare["declared_connector_ids_for"];
+    const extraDefs = withFreezeCoverage([{ ...bare, tool_id: "annet_verktoy", action: "les" } as unknown as ToolDefinition]);
+    const r = await build({ frozen: ["google_calendar", "google_drive"], extraDefs }).run();
+    expect(unfreezeText(r, "google_calendar")).toBe(`Opphever frysen av tilkoblingen «google_calendar», men andre lagrede frys-rader kan fortsatt stoppe ${nameOf("google_calendar")}-handlinger: «google_drive». De oppheves i Autoritet-senteret.`);
+  });
+
+  /** Meldings- og telefonverktøyene løser leverandøren per kall (finans-verktøyet er alt med i `defs`). */
+  const messagingDefs = productionClassCUniverse().filter((d) => d.tool_id === "comms" || d.tool_id === "telephony");
+
+  it("rader for finans-, meldings- og telefonverktøyet navngis ikke for en tilkobling de ikke kan stoppe", async () => {
+    // Tilkoblingene uten leverandør i noen av de tre, og tilkoblinger som kun hører til ett av dem.
+    const cases: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["github", ["finance", "comms", "telephony"]], ["gmail", ["finance", "comms", "telephony"]], ["tavily", ["finance", "comms", "telephony"]],
+      ["stripe", ["comms", "telephony"]], ["twilio", ["finance"]]
+    ];
+    for (const [id, rows] of cases) {
+      const r = await build({ frozen: [id, ...rows], extraDefs: messagingDefs }).run();
+      expect(unfreezeText(r, id), `${id} + ${rows.join("+")}`).toContain(`${nameOf(id)}-handlinger virker igjen.`);
+      expect(unfreezeText(r, id), `${id} + ${rows.join("+")}`).not.toMatch(/«(finance|comms|telephony)»/);
+    }
+  });
+
+  it("raden for finans- eller meldingsverktøyet navngis når den fortsatt stopper tilkoblingen, også for en leverandør med egen legitimasjon (Teams for Microsoft)", async () => {
+    const r = await build({ frozen: ["twilio", "vipps", "fiken", "microsoft_outlook", "finance", "comms"], extraDefs: messagingDefs }).run();
+    for (const [id, row] of [["twilio", "comms"], ["vipps", "finance"], ["fiken", "finance"], ["microsoft_outlook", "comms"]] as const) {
+      expect(unfreezeText(r, id), id).toContain(`fortsatt stoppe ${nameOf(id)}-handlinger: «${row}». De oppheves i Autoritet-senteret.`);
+    }
+  });
+
+  it("produksjonskoblingen (registerControlCenters) gir kortet samme frys-oversettelse som opphevelsen bruker, utledet av det ekte verktøyregisteret", async () => {
+    const wired = async (rows: string[]): Promise<ControlCenterReport> => {
+      const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => NOW });
+      registerControlCenters(registry, {
+        pool: new ScriptedPool([]).asPool(), env: {},
+        toolGateway: makeGateway(new Set(BASE_SECRETS), {}) as never,
+        ownerControls: {
+          listFrozenConnectorsDurable: async () => rows.map((connector_id) => ({ connector_id, reason: "x", actor_person_id: "person-owner", changed_at: ago(H) })),
+          listRevokedCredentialsDurable: async () => []
+        }
+      });
+      return (await registry.report("integration", identity)) as ControlCenterReport;
+    };
+    expect(unfreezeText(await wired(["google_calendar", "calendar"]), "google_calendar")).toBe(`Opphever frysen av tilkoblingen «google_calendar»: ${nameOf("google_calendar")}-handlinger virker igjen.`);
+    // Oversettelsen avhenger av verktøyene: «stripe» fjerner kun sin egen rad, ikke verktøy-raden, som derfor blir stående og navngis.
+    expect(unfreezeText(await wired(["stripe", "finance_stripe"]), "stripe")).toBe(`Opphever frysen av tilkoblingen «stripe», men andre lagrede frys-rader kan fortsatt stoppe ${nameOf("stripe")}-handlinger: «finance_stripe». De oppheves i Autoritet-senteret.`);
   });
 });
 

@@ -107,8 +107,8 @@ describe("SECFIX4 register: form og innhold", () => {
     ]);
     const effectJobs = REGISTER.jobs.filter((j) => j.class === "effect").map((j) => j.job).sort();
     expect(effectJobs).toEqual([
-      "comms-reply-sweep", "evolution-radar-sweep", "executive-drain", "experience-ledger-projector", "finance-reconcile-sweep", "knowledge-sync-runner", "memory-reembed-boot-kick", "memory-reembed-sweep", "memory-retention-sweep",
-      "neonomics-sweep", "stripe-payment-sync", "vipps-payment-sync", "wallester-sweep", "worker-executive-drain"
+      "comms-reply-sweep", "evolution-radar-sweep", "executive-drain", "experience-ledger-projector", "finance-reconcile-sweep", "knowledge-gap-detect", "knowledge-sync-runner", "memory-reembed-boot-kick", "memory-reembed-sweep",
+      "memory-retention-sweep", "neonomics-sweep", "stripe-payment-sync", "vipps-payment-sync", "wallester-sweep", "worker-executive-drain"
     ]);
   });
 
@@ -136,7 +136,7 @@ describe("SECFIX4 register: form og innhold", () => {
 const ROUTE_FILES = [
   "apps/api/src/server.ts", "apps/api/src/vision-routes.ts", "apps/api/src/situation-signal-routes.ts", "apps/api/src/tool-ledger-routes.ts", "apps/api/src/memory-data-routes.ts", "apps/api/src/memory-data.ts",
   "apps/api/src/oidc-routes.ts", "apps/api/src/org-session-routes.ts", "apps/api/src/recovery-routes.ts", "apps/api/src/personal-routes.ts", "apps/api/src/personal-dav.ts", "apps/api/src/ai-egress-route.ts",
-  "apps/api/src/experience-ledger-routes.ts", "apps/api/src/empire-routes.ts"
+  "apps/api/src/experience-ledger-routes.ts", "apps/api/src/knowledge-gap-routes.ts", "apps/api/src/empire-routes.ts"
 ];
 // WP-UI1 (UI1a): `/owner` er eier-flatens side (GET); katalogen `POST /owner/surfaces` står i registeret (klasse read).
 const GET_ONLY = new Set(["/control", "/dashboard", "/health", "/live", "/ready", "/voice", "/owner", "/me/memberships", "/auth/oidc/callback", "/auth/oidc/start"]);
@@ -277,7 +277,9 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
       "apps/api/src/main.ts": 4, "apps/api/src/follow-up-push.ts": 1, "apps/api/src/heartbeat-sender.ts": 1, "apps/api/src/claude-budget-surfaces.ts": 1, "apps/api/src/recovery-wiring.ts": 1,
       "apps/api/src/comms-wiring.ts": 1, "apps/api/src/mc-security-events.ts": 1, "apps/api/src/incident-producers.ts": 1, "apps/api/src/worker-registry-wiring.ts": 5, "apps/api/src/telephony-wiring.ts": 1, "apps/api/src/diagnostic-index-wiring.ts": 1,
       // WP-CI1a: ÉN referanse i den felles løkkefabrikken for BEGGE jobbene (`experience-ledger-projector`, `experience-ledger-retention`)
-      "apps/api/src/experience-ledger-wiring.ts": 1
+      "apps/api/src/experience-ledger-wiring.ts": 1,
+      // WP-JX7a: ÉN referanse i løkkefabrikken for BEGGE jobbene (`knowledge-gap-detect`, `knowledge-gap-sweep`)
+      "apps/api/src/knowledge-gap-wiring.ts": 1
     };
     expect(perFile(/\bsetInterval\b/g)).toEqual(EXPECTED_INTERVALS);
     expect(registered("apps/api/src/main.ts")).toBe(5); // 4 setInterval + 1 setTimeout (boot-kick)
@@ -290,8 +292,9 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
     // kill-switch-brake.ts: 3 = kallerens lesefrist for bremsen (`BRAKE_READ_TIMEOUT_MS`), lesingens egen levetid (SECFIX4b, `BRAKE_READ_ABORT_MS`) og revisjonsfristen for et avslag (SECFIX4b, `BRAKE_AUDIT_DEADLINE_MS`): tre frister, ingen jobber.
     // org-runtime-wiring.ts: 2 = tidsgrensen for listen over rotasjonsmål (WP-MC9 del b; typen og kallet): en frist, ingen jobb.
     // audit-chain-wiring.ts: 1 = fristen for å registrere helsesjekken selv om første verifiseringsrunde henger (WP-MC13b, `AUDIT_CHAIN_FIRST_ROUND_DEADLINE_MS`): en frist, ingen jobb (rundene drives av vakthundens tikk).
+    // connector-freeze.ts: 2 = lesingens levetid og kallerens frist for frys-tilstanden på veiene utenom ToolGateway (`CONNECTOR_FREEZE_READ_TIMEOUT_MS`): to frister, ingen jobber.
     const EXPECTED_TIMEOUTS: Record<string, number> = {
-      "apps/api/src/audit-chain-wiring.ts": 1, "apps/api/src/backup-status.ts": 1, "apps/api/src/control-center/privacy.ts": 2, "apps/api/src/follow-up-push.ts": 1, "apps/api/src/heartbeat-sender.ts": 2, "apps/api/src/http-guard.ts": 1,
+      "apps/api/src/audit-chain-wiring.ts": 1, "apps/api/src/backup-status.ts": 1, "apps/api/src/connector-freeze.ts": 2, "apps/api/src/control-center/privacy.ts": 2, "apps/api/src/follow-up-push.ts": 1, "apps/api/src/heartbeat-sender.ts": 2, "apps/api/src/http-guard.ts": 1,
       "apps/api/src/incident-producers.ts": 1, "apps/api/src/kill-switch-brake.ts": 3,"apps/api/src/local-endpoint-guard.ts": 1, "apps/api/src/main.ts": 1, "apps/api/src/org-runtime-wiring.ts": 2, "apps/api/src/radar-url-guard.ts": 1, "apps/api/src/recovery-routes.ts": 1,
       "apps/api/src/server.ts": 1, "apps/api/src/vault-v2-wiring.ts": 1, "apps/api/src/watchdog-heartbeat.ts": 1, "apps/api/src/worker-registry-wiring.ts": 4
     };
@@ -313,7 +316,9 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
       "apps/api/src/diagnostic-index-wiring.ts": ["startDiagnosticIndexProjector"],
       // WP-CI1a: erfaringsregisteret (bak JARVIS_CI_EXPERIENCE); jobbene `experience-ledger-projector` (effect, underBrake) og `experience-ledger-retention` (stop) i registeret
       "apps/api/src/experience-ledger-wiring.ts": ["startExperienceLedger"],
-      "apps/api/src/main.ts": ["startApiIncidentProducers", "startDiagnosticIndexProjector", "startExperienceLedger", "startFollowUpPush", "startSweeps", "startUptimeHeartbeat", "startWorkerRegistry"], "apps/api/src/mc-membership.ts": ["startMcMembershipV2"],
+      // WP-JX7a: kunnskapshullene (bak JARVIS_KNOWLEDGE_GAP); jobbene `knowledge-gap-detect` (effect, underBrake) og `knowledge-gap-sweep` (stop) i registeret
+      "apps/api/src/knowledge-gap-wiring.ts": ["startKnowledgeGaps"],
+      "apps/api/src/main.ts": ["startApiIncidentProducers", "startDiagnosticIndexProjector", "startExperienceLedger", "startFollowUpPush", "startKnowledgeGaps", "startSweeps", "startUptimeHeartbeat", "startWorkerRegistry"], "apps/api/src/mc-membership.ts": ["startMcMembershipV2"],
       "apps/api/src/mc-security-events.ts": ["startMcSecurityEvents"], "apps/api/src/org-sessions-wiring.ts": ["startOrgSessions"],
       // WP-EV11: oppstartskoblingen (bygger kjøretiden og returnerer den); selve nattjobben `evolution-outcome-ledger-sweep` er en DailyScheduler-jobb i main.ts og står i registeret
       "apps/api/src/outcome-ledger-wiring.ts": ["startOutcomeLedger"],

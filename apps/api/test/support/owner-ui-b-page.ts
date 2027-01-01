@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { buildOwnerUiApi, catalogOf } from "../../src/owner-ui/catalog.ts";
 import type { OwnerUiCatalog } from "../../src/owner-ui/contract.ts";
 import { parseOwnerUiFlags } from "../../src/owner-ui/flags.ts";
@@ -30,8 +31,10 @@ export const phoneCamera = (n: number, over: Row = {}): Row => camera(n, { sourc
 export const item = (n: number, over: Row = {}): Row => ({
   item_id: `item-${n}`, room_id: "rom-1", room_name: "Stua", object_label: "nøkler", confidence: 0.9, effective_confidence: 0.8, present: true, seen_count: 3, first_seen_at: NOW_ISO, last_seen_at: NOW_ISO, expires_at: NOW_ISO, ...over
 });
+/** WP-LEDGERH1: køens tilstandsmerkelapp (her en fast, syntetisk verdi per nøkkel; den ekte beregnes av serveren). */
+export const ledgerTag = (key: string): string => createHash("sha256").update(key).digest("hex").slice(0, 32);
 export const ledgerEntry = (key: string, over: Row = {}): Row => ({
-  idempotency_key: key, tool_id: "rt_c", action: "mutate", capability_class: "C", step_up_required: true, status: "unverified", status_before_reconcile: null, reason: "postcondition_unverified", external_id: "ext-1",
+  state_tag: ledgerTag(key), idempotency_key: key, tool_id: "rt_c", action: "mutate", capability_class: "C", step_up_required: true, status: "unverified", status_before_reconcile: null, reason: "postcondition_unverified", external_id: "ext-1",
   executed_at: NOW_ISO, reconciled_at: null, age_minutes: 90, recovery: "sjekk hos leverandøren", ...over
 });
 export interface Retention { retention_days: number; snapshot_retention_days: number | null; configured: boolean }
@@ -125,6 +128,13 @@ export function uiBServer(options: UiBOptions = {}): UiBServer {
       case "/vision/retention/set": {
         const days = Number(body["retention_days"]);
         const snapshot = body["snapshot_retention_days"] as number | null;
+        const expectedDays = body["expected_retention_days"];
+        const expectedSnapshot = body["expected_snapshot_retention_days"];
+        if (typeof expectedDays !== "number" || !(expectedSnapshot === null || typeof expectedSnapshot === "number")) return { status: 400, body: { error: "malformed_request", reason: "expected_retention_days", request_id: "req-1" } };
+        const current = server.retention;
+        // Som tjenesten: en gjentatt, allerede gjeldende verdi er en no-op; ellers må de gjeldende vinduene være de eieren så.
+        if (current.configured && current.retention_days === days && current.snapshot_retention_days === snapshot) return ok({ changed: false, shortened: [], retention: retentionData(space) });
+        if (expectedDays !== current.retention_days || expectedSnapshot !== current.snapshot_retention_days) return { status: 409, body: { error: "retention_changed", request_id: "req-1" } };
         const shorter = [days < server.retention.retention_days ? "retention_days" : "", (snapshot ?? 7) < (server.retention.snapshot_retention_days ?? 7) ? "snapshot_retention_days" : ""].filter(Boolean);
         if (shorter.length > 0 && !(body["confirm"] === true && body["confirm_memory_space"] === space)) {
           return { status: 409, body: { error: "confirmation_required", reason: "confirm_true_and_confirm_memory_space_required", shortened: shorter, confirm_memory_space_required: space, ...(options.derived === true && shorter.includes("retention_days") ? { affects_existing: ["signal_situations"] } : {}), request_id: "req-1" } };
@@ -134,8 +144,10 @@ export function uiBServer(options: UiBOptions = {}): UiBServer {
       }
       case "/tool-ledger/queue": return ok({ total: server.entries.length, entries: server.entries });
       case "/tool-ledger/resolve": {
+        if (typeof body["state_tag"] !== "string") return { status: 400, body: { error: "malformed_request", reason: "state_tag", request_id: "req-1" } };
         const at = server.entries.findIndex((e) => e["idempotency_key"] === body["idempotency_key"]);
         if (at < 0) return { status: 404, body: { error: "ledger_entry_not_found", request_id: "req-1" } };
+        if (server.entries[at]?.["state_tag"] !== body["state_tag"]) return { status: 409, body: { error: "ledger_state_changed", ledger_status: server.entries[at]?.["status"], request_id: "req-1" } };
         const [row] = server.entries.splice(at, 1);
         return ok({ idempotency_key: body["idempotency_key"], tool_id: row?.["tool_id"], action: row?.["action"], from_status: "unverified", to_status: body["resolution"] === "executed" ? "succeeded" : "failed", resolution: body["resolution"], capability_class: "C" });
       }

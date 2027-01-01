@@ -578,6 +578,10 @@ export interface ToolDefinition {
    */
   connector_ids_for?: (credentialRef: string) => readonly string[];
   /**
+   * Settes av `withFreezeCoverage` (`freeze-coverage.ts`): det definisjonen SELV erklærte før registerdekningen ble lagt til i `connector_ids_for`. Kun frys-målvurderingen leser den (hva en frys lagrer).
+   */
+  declared_connector_ids_for?: (credentialRef: string) => readonly string[];
+  /**
    * WP-F1 (review F9): KUN den autentiserte eieren (ikke gjest, ikke delegat) i eierens tenant kan kalle handlingen via gatewayen - også for klasse A-lesinger. Uten dette kunne en gjest i
    * samme tenant lese f.eks. `finance.check_submit_*` og `finance.get_reconciliation_status` (klasse A, intern credential-ref = ingen eier-binding). Krever `credentialBinding` (uten den kjenner
    * ikke gatewayen eieren, og flagget har ingen effekt - som resten av eier-bindingen). Avslag: `owner_only`. Gatewayens egne preflight-/readback-lesinger går direkte via transporten og påvirkes ikke.

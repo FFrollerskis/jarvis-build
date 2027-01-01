@@ -134,6 +134,8 @@ describe("FLYT syn: registrer -> endre -> be om bilde -> kort ned oppbevaring ->
     expect(await q("SELECT 1 FROM vision_retention_policies")).toEqual([]);
     answerDialog(page, "ok", "home");
     await until(() => q<{ retention_days: number }>("SELECT retention_days FROM vision_retention_policies WHERE tenant_id = $1", [TENANT_A]), (r) => r[0]?.retention_days === 7, "vinduet er kortet ned");
+    // WP-LEDGERH1: begge kallene (med og uten bekreftelse) bærer vinduene eieren så.
+    expect(callsTo(page, "/vision/retention/set").map((c) => [c.body["expected_retention_days"], c.body["expected_snapshot_retention_days"]])).toEqual([[30, null], [30, null]]);
 
     // 5. Fjern: skrevet kamera-id; feil id gir ingenting, riktig id fjerner raden.
     await done(page, "vision.retention.set");
@@ -190,7 +192,7 @@ describe("FLYT ledger: køen -> avgjør en rad", () => {
     answerDialog(page, "ok", "rt_c.mutate.i1bflow1");
     const rows = await until(() => q<{ status: string; resolution: string; resolved_by: string }>("SELECT status, resolution, resolved_by FROM tool_executions WHERE tenant_id = $1", [TENANT_A]), (r) => r[0]?.status === "succeeded", "raden er avgjort");
     expect(rows[0]).toMatchObject({ resolution: "executed", resolved_by: OWNER });
-    expect(callsTo(page, "/tool-ledger/resolve")[0]?.body).toMatchObject({ idempotency_key: "ui1b:flow:1", resolution: "executed", provider_checked: true });
+    expect(callsTo(page, "/tool-ledger/resolve")[0]?.body).toMatchObject({ idempotency_key: "ui1b:flow:1", resolution: "executed", provider_checked: true, state_tag: expect.stringMatching(/^[0-9a-f]{32}$/) });
     await page.waitFor(() => resultText(page, "ledger-queue").includes("Ingen uavklarte") || buttonsFor(page, "ledger.resolve").length === 0, "køen er tom");
     expect((await world.audit("tool.ledger_resolved")).map((r) => [r.person_id, r.decision])).toEqual([[OWNER, "ALLOW"]]);
     expectOnlyAllowlistedTraffic(page);

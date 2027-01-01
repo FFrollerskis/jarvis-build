@@ -3,7 +3,7 @@ import { PROVIDER_CREDENTIAL_REFS } from "@jarvis/comms";
 import { deriveInventory, type ConnectionFact, type InventoryFacts } from "@jarvis/empire-runtime";
 import { CONNECTOR_REGISTRY, FINANCE_PROVIDER_CREDENTIAL_REFS, type ToolDefinition } from "@jarvis/tool-gateway";
 import { classDReachableConnectorIds, empireConnectorCatalog } from "../src/empire-catalog.ts";
-import { productionDefinitions } from "./support/production-registry.ts";
+import { COVERED_FACTORIES, productionDefinitions } from "./support/production-registry.ts";
 
 /**
  * WP-MCE1: connector-katalogen bak nivåberegningen må aldri undervurdere hva en tilkobling kan. Et verktøy som velger leverandøren ved kjøring (`connector_ids_for`) eier ingen connector i registeret, så uten denne regelen
@@ -19,9 +19,10 @@ const candidateRefs = new Set<string>([
   ...Object.values(FINANCE_PROVIDER_CREDENTIAL_REFS),
   ...Object.values(PROVIDER_CREDENTIAL_REFS)
 ]);
-const reachedBy = (definition: ToolDefinition): string[] => [...new Set([...candidateRefs].flatMap((ref) => definition.connector_ids_for?.(ref) ?? []))].sort();
-const classDWithRuntimeChoice = definitions.filter((definition) => definition.capability_class === "D" && definition.connector_ids_for !== undefined);
-const reaching = classDWithRuntimeChoice.filter((definition) => reachedBy(definition).length > 0);
+/** Det verktøyet SELV erklærer. Frys-dekningen (`withFreezeCoverage`) legger i tillegg connectoren bak en fast credential inn i `connector_ids_for`; den klassen dekkes av credential-testen nederst. */
+const declaredBy = (definition: ToolDefinition) => definition.declared_connector_ids_for ?? definition.connector_ids_for;
+const reachedBy = (definition: ToolDefinition): string[] => [...new Set([...candidateRefs].flatMap((ref) => declaredBy(definition)?.(ref) ?? []))].sort();
+const reaching = definitions.filter((definition) => definition.capability_class === "D" && reachedBy(definition).length > 0);
 const reached = new Set(reaching.flatMap(reachedBy));
 
 describe("MCE1 drift: klasse D-verktøy som velger connector ved kjøring", () => {
@@ -41,7 +42,9 @@ describe("MCE1 drift: klasse D-verktøy som velger connector ved kjøring", () =
 
   it("klasse D-verktøy som velger connector, men ikke oppgir noen, bruker heller ingen credential som en registrert connector eier", () => {
     const owned = new Set(CONNECTOR_REGISTRY.flatMap((connector) => [...connector.credential_refs, ...(connector.optional_credential_refs ?? [])]));
-    const silent = classDWithRuntimeChoice.filter((definition) => reachedBy(definition).length === 0);
+    // Rå fabrikker, uten dekningen: bare der vises det om verktøyet selv erklærte et valg. Klasse D-verktøyene i `firstWaveTools` som erklærer et, oppgir alle en id og står i listen over.
+    const raw = Object.values(COVERED_FACTORIES).flatMap((build) => build());
+    const silent = raw.filter((definition) => definition.capability_class === "D" && definition.connector_ids_for !== undefined && reachedBy(definition).length === 0);
     expect(silent.length).toBeGreaterThan(0);
     for (const definition of silent) expect(owned.has(definition.credential_ref ?? ""), `${definition.tool_id}.${definition.action}`).toBe(false);
   });
