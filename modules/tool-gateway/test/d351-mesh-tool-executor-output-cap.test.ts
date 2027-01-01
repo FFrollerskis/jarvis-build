@@ -109,6 +109,27 @@ describe("D-351: MeshToolExecutor sin output-grense", () => {
     expect(output.preview.startsWith("{\"personal_context\":true")).toBe(true);
   });
 
+  it("med en grense for liten til merket brukes kun preview, og ved alle grenser holder utdata seg innenfor taket", async () => {
+    const payload = { blob: "x".repeat(300), summary_no: "y".repeat(500) };
+    // Merket er 11 tegn: opp til 21 har oppsummeringen ikke plass (høyst halve taket), fra 22 får den plass.
+    for (const max of [0, 1, 10, 21]) {
+      const output = (await runClip(payload, max)).output;
+      expect(output).toStrictEqual({ truncated: true, preview: JSON.stringify(payload).slice(0, max) });
+    }
+    for (const max of [22, 23, 40]) {
+      const output = (await runClip(payload, max)).output as { summary_no: string; preview: string };
+      expect(output.summary_no.endsWith("…[avkortet]")).toBe(true);
+      expect(output.summary_no.length + output.preview.length).toBe(max);
+    }
+  });
+
+  it("kuttet i `summary_no` deler aldri et surrogatpar (emoji ved grensen)", async () => {
+    const cutAt = 6000 - "…[avkortet]".length;
+    const text = `${"y".repeat(cutAt - 1)}😀${"z".repeat(100)}`;
+    const output = (await runClip({ blob: "x".repeat(30_000), summary_no: text })).output as { summary_no: string };
+    expect(output.summary_no).toBe(`${"y".repeat(cutAt - 1)}…[avkortet]`);
+  });
+
   it("konstruktørens DEFAULT er 20_000 (parameteren utelatt helt) - samme grense som eksplisitt satt", async () => {
     const justUnderDefault = { blob: "x".repeat(19_900) };
     const executor = new MeshToolExecutor(fakeGatewayReturning(justUnderDefault), {}, undefined, [

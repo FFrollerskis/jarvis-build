@@ -6,7 +6,7 @@ import { PASTED_INPUT_REASON, PASTED_TAINT_SOURCE } from "./pasted-content.ts";
 import { ownerSupport } from "@jarvis/memory";
 import { asShownOnCard, decideTaintedRead } from "./read-egress.ts";
 import type { JobContract, JsonValue, MemorySpace } from "@jarvis/contracts";
-import { bulkContentKeys, describeBoundCall, turnIsClean } from "@jarvis/core";
+import { bulkContentKeys, clipUtf16Safe, describeBoundCall, turnIsClean } from "@jarvis/core";
 import { SURFACE_TOOL_GRANTS, requiresConfirmationWhenTainted, scopeFieldsOf, type ToolManifest } from "./tool-manifest.ts";
 import { jobMemorySpace, type HistoryOrigin, type TurnContext } from "./turn-context.ts";
 import { CHAT_ACT_TIER_KEYS } from "./chat-act-tier.ts";
@@ -481,9 +481,10 @@ const SUMMARY_CUT = "…[avkortet]";
  */
 function clippedOutput(output: unknown, serialized: string, max: number): { truncated: true; summary_no?: string; preview: string } {
   const text = (output as { summary_no?: unknown } | null)?.summary_no;
-  if (typeof text !== "string") return { truncated: true, preview: serialized.slice(0, max) };
   const limit = Math.min(CLIPPED_SUMMARY_MAX_CHARS, Math.floor(max / 2));
-  const summary_no = text.length > limit ? `${text.slice(0, limit - SUMMARY_CUT.length)}${SUMMARY_CUT}` : text;
+  // For liten grense til at oppsummeringen får plass til merket: kun preview, så taket alltid holder.
+  if (typeof text !== "string" || limit < SUMMARY_CUT.length) return { truncated: true, preview: serialized.slice(0, max) };
+  const summary_no = text.length > limit ? `${clipUtf16Safe(text, limit - SUMMARY_CUT.length)}${SUMMARY_CUT}` : text;
   return { truncated: true, summary_no, preview: serialized.slice(0, max - summary_no.length) };
 }
 
