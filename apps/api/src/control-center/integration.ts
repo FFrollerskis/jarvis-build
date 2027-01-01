@@ -1,5 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
+import { PROVIDER_CREDENTIAL_REFS as COMMS_PROVIDER_CREDENTIAL_REFS } from "@jarvis/comms";
 // WP-I2a: KUN hovedinngangen (ren lesemodell); `@jarvis/connector-sdk/testing` (fake-harness, kontraktskitt, bro) importeres aldri fra produksjonskode (JARVIS-096).
 import { DEBT_EVENT_KINDS, computeConnectorDebt, summarizeConnectorDebt, type ConnectorDebt, type DebtEventKind, type DebtFactorId, type DebtInput, type DebtLedgerGroup } from "@jarvis/connector-sdk";
 import {
@@ -8,7 +9,7 @@ import {
 } from "@jarvis/executive";
 import type { MeshStatus } from "@jarvis/model-gateway";
 import { freezeTargetsStopping, type OwnerControls } from "@jarvis/policy";
-import { CONNECTOR_REGISTRY, SKIPPED_KILL_SWITCH_MARKERS, SKIPPED_KILL_SWITCH_UNREADABLE_MARKER, type ConnectorDefinition, type ToolDefinition, type ToolGateway } from "@jarvis/tool-gateway";
+import { CONNECTOR_REGISTRY, FINANCE_PROVIDER_CREDENTIAL_REFS, SKIPPED_KILL_SWITCH_MARKERS, SKIPPED_KILL_SWITCH_UNREADABLE_MARKER, type ConnectorDefinition, type ToolDefinition, type ToolGateway } from "@jarvis/tool-gateway";
 import { modelFreezeTarget } from "../provider-pause.ts";
 import { actionRequiresStepUp } from "../step-up.ts";
 import { PresenceReader } from "./presence.ts";
@@ -316,15 +317,20 @@ export function connectorViews(
   });
 }
 
+/** Referansene en `credential_ref_resolver` kan løse til: finans- og meldingsleverandørenes. */
+const RESOLVABLE_REFS: readonly string[] = [...new Set([...Object.values(FINANCE_PROVIDER_CREDENTIAL_REFS), ...Object.values(COMMS_PROVIDER_CREDENTIAL_REFS)])];
+
 /**
  * Lagrede frys-rader som fortsatt stopper en handling for connectoren når `removed` er opphevet. Leses av det gatewayen håndhever (`tool_id` og `connector_ids_for` for referansen handlingen bruker), så delte
- * verktøy-rader (`finance`, `comms`) er med uten å være nevnt noe sted.
+ * verktøy-rader (`finance`, `comms`) er med uten å være nevnt noe sted. En definisjon med resolver får referansen først ved kallet: kun referanser den SELV erklærer en tilkobling for er mulige utfall
+ * (registerdekningen svarer for enhver referanse og ville gitt hver tilkobling dens rader).
  */
 function rowsStillStopping(connector: ConnectorDefinition, defs: readonly ToolDefinition[], stored: Iterable<string>, removed: ReadonlySet<string>): string[] {
-  const refs = [...connector.credential_refs, ...(connector.optional_credential_refs ?? [])];
   const stopping = new Set<string>();
   for (const def of defs) {
-    for (const ref of def.credential_ref_resolver !== undefined ? refs : [def.credential_ref]) {
+    const declared = def.declared_connector_ids_for ?? def.connector_ids_for;
+    const refs = def.credential_ref_resolver === undefined ? [def.credential_ref] : RESOLVABLE_REFS.filter((ref) => (declared?.(ref) ?? []).length > 0);
+    for (const ref of refs) {
       const ids = def.connector_ids_for?.(ref) ?? [];
       if (ids.includes(connector.id)) for (const id of [def.tool_id, ...ids]) for (const row of freezeTargetsStopping(id)) stopping.add(row);
     }

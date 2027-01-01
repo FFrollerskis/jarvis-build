@@ -12,6 +12,7 @@ import { registerControlCenters } from "../src/control-center/register.ts";
 import { createFreezeTargetResolver } from "../src/owner-control-targets.ts";
 import { EXECUTIVE_MUTATE_ACTIONS, EXECUTIVE_MUTATE_FLAGGED_ACTIONS, OWNER_CONTROLS_CONNECTOR_ACTIONS } from "../src/server.ts";
 import { actionRequiresStepUp, stepUpDenial } from "../src/step-up.ts";
+import { productionClassCUniverse } from "./support/class-c-universe.ts";
 import { productionToolDefinitions } from "./support/production-tools.ts";
 import { ScriptedPool, type ScriptedRule } from "./support/scripted-pool.ts";
 
@@ -743,18 +744,45 @@ describe("handlinger: peker på eksisterende ruter, speiler rutenes regler", () 
     expect(unfreezeText(r, "google_calendar")).toBe(`Opphever frysen av tilkoblingen «google_calendar», men andre lagrede frys-rader kan fortsatt stoppe ${nameOf("google_calendar")}-handlinger: «google_drive». De oppheves i Autoritet-senteret.`);
   });
 
-  it("produksjonskoblingen (registerControlCenters) gir kortet samme frys-oversettelse som opphevelsen bruker", async () => {
-    const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => NOW });
-    registerControlCenters(registry, {
-      pool: new ScriptedPool([]).asPool(), env: {},
-      toolGateway: makeGateway(new Set(BASE_SECRETS), {}) as never,
-      ownerControls: {
-        listFrozenConnectorsDurable: async () => ["google_calendar", "calendar"].map((connector_id) => ({ connector_id, reason: "x", actor_person_id: "person-owner", changed_at: ago(H) })),
-        listRevokedCredentialsDurable: async () => []
-      }
-    });
-    const r = (await registry.report("integration", identity)) as ControlCenterReport;
-    expect(unfreezeText(r, "google_calendar")).toBe(`Opphever frysen av tilkoblingen «google_calendar»: ${nameOf("google_calendar")}-handlinger virker igjen.`);
+  /** Meldings- og telefonverktøyene løser leverandøren per kall (finans-verktøyet er alt med i `defs`). */
+  const messagingDefs = productionClassCUniverse().filter((d) => d.tool_id === "comms" || d.tool_id === "telephony");
+
+  it("rader for finans-, meldings- og telefonverktøyet navngis ikke for en tilkobling de ikke kan stoppe", async () => {
+    // Tilkoblingene uten leverandør i noen av de tre, og tilkoblinger som kun hører til ett av dem.
+    const cases: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ["github", ["finance", "comms", "telephony"]], ["gmail", ["finance", "comms", "telephony"]], ["tavily", ["finance", "comms", "telephony"]],
+      ["stripe", ["comms", "telephony"]], ["twilio", ["finance"]]
+    ];
+    for (const [id, rows] of cases) {
+      const r = await build({ frozen: [id, ...rows], extraDefs: messagingDefs }).run();
+      expect(unfreezeText(r, id), `${id} + ${rows.join("+")}`).toContain(`${nameOf(id)}-handlinger virker igjen.`);
+      expect(unfreezeText(r, id), `${id} + ${rows.join("+")}`).not.toMatch(/«(finance|comms|telephony)»/);
+    }
+  });
+
+  it("raden for finans- eller meldingsverktøyet navngis når den fortsatt stopper tilkoblingen, også for en leverandør med egen legitimasjon (Teams for Microsoft)", async () => {
+    const r = await build({ frozen: ["twilio", "vipps", "fiken", "microsoft_outlook", "finance", "comms"], extraDefs: messagingDefs }).run();
+    for (const [id, row] of [["twilio", "comms"], ["vipps", "finance"], ["fiken", "finance"], ["microsoft_outlook", "comms"]] as const) {
+      expect(unfreezeText(r, id), id).toContain(`fortsatt stoppe ${nameOf(id)}-handlinger: «${row}». De oppheves i Autoritet-senteret.`);
+    }
+  });
+
+  it("produksjonskoblingen (registerControlCenters) gir kortet samme frys-oversettelse som opphevelsen bruker, utledet av det ekte verktøyregisteret", async () => {
+    const wired = async (rows: string[]): Promise<ControlCenterReport> => {
+      const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => NOW });
+      registerControlCenters(registry, {
+        pool: new ScriptedPool([]).asPool(), env: {},
+        toolGateway: makeGateway(new Set(BASE_SECRETS), {}) as never,
+        ownerControls: {
+          listFrozenConnectorsDurable: async () => rows.map((connector_id) => ({ connector_id, reason: "x", actor_person_id: "person-owner", changed_at: ago(H) })),
+          listRevokedCredentialsDurable: async () => []
+        }
+      });
+      return (await registry.report("integration", identity)) as ControlCenterReport;
+    };
+    expect(unfreezeText(await wired(["google_calendar", "calendar"]), "google_calendar")).toBe(`Opphever frysen av tilkoblingen «google_calendar»: ${nameOf("google_calendar")}-handlinger virker igjen.`);
+    // Oversettelsen avhenger av verktøyene: «stripe» fjerner kun sin egen rad, ikke verktøy-raden, som derfor blir stående og navngis.
+    expect(unfreezeText(await wired(["stripe", "finance_stripe"]), "stripe")).toBe(`Opphever frysen av tilkoblingen «stripe», men andre lagrede frys-rader kan fortsatt stoppe ${nameOf("stripe")}-handlinger: «finance_stripe». De oppheves i Autoritet-senteret.`);
   });
 });
 

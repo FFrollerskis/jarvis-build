@@ -55,6 +55,8 @@ SELECT control_target, reason, changed_at FROM owner_control_state WHERE control
 
 Rader du ikke vil ha fjernes i Autoritet-senteret (knapp per rad) eller med `unfreeze_connector`, som fjerner den oppgitte id-en og id-ene en frys av den lagres som. «Gjenoppta» på tilkoblingens kort gjør det samme for id-en raden står under (register-id-en, ellers tilkoblingens eget verktøy-mål). For `stripe`, `vipps`, `neonomics` og `fiken` fjernes da bare register-id-raden: en rad under `finance_stripe`, `finance_vipps`, `finance_neonomics` eller `finance` blir stående, og kortet har ingen knapp for en slik rad alene. Blir det stående rader som kan stoppe tilkoblingen (også delte rader som `finance` og `comms`), lover knappen ikke at handlingene virker igjen; den navngir radene og viser til Autoritet-senteret.
 
+**Kjent grense:** kortets status («PAUSET») og «Pause»-knapp leser bare tilkoblingens egne rader. Står det bare en delt rad (f.eks. `comms` eller `finance`), kan kortet vise tilkoblingen som ikke pauset (og der knappen finnes, tilby «Pause»), selv om noen av handlingene er stoppet. Autoritet-senteret viser alle lagrede rader.
+
 ## 4. Slik tester du på NAS (NOT VERIFIED - ikke kjørt ennå)
 
 Bruk et testmiljø; frys er ekte.
