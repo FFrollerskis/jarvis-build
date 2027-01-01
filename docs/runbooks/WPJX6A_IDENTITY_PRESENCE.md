@@ -6,11 +6,15 @@ Status: **DORMANT** (begge flagg AV). Ingenting er kjørt på NAS: **NOT VERIFIE
 
 | Del | Hva | Flagg |
 | --- | --- | --- |
-| Profil | Tabell `identity_profile_versions` (migrasjon 225): navn, rolle, oppdrag, verdier, arbeidsmåte. Append-only, én aktiv versjon pr tenant, tilbakerulling = ny versjon, FORCE RLS, hemmelighetsskann ved skriving, revisjonsrad pr ny versjon. | `JARVIS_IDENTITY_PROFILE` |
-| Tilstedeværelse | Ren funksjon over det verifiserte grantet (kanal, økt, samtale, enhet, rom) og context-signalene (sted, møte, aktivitet). Ingen lagring. Samtale-id-en står kun i dataene, ikke i teksten. | `JARVIS_PRESENCE` |
-| Kapabilitetspåstander | Selvdiagnosen presenterer aldri stanset, tilbakekalt, usunn, uprøvd eller ikke-tilkoblet kapabilitet som virksom. Alltid på (feilretting, ikke flagg). | ingen |
+| Profil | Tabell `identity_profile_versions` (migrasjon 225): navn, rolle, oppdrag, verdier, arbeidsmåte. Append-only, én aktiv versjon pr tenant, tilbakerulling = ny versjon, FORCE RLS, hemmelighetsskann ved skriving, revisjonsrad pr ny versjon. Usynlige tegn (formattegn og ignorerbare kodepunkter, unntatt emoji-sammensetting) avvises. | `JARVIS_IDENTITY_PROFILE` |
+| Tilstedeværelse | Ren funksjon over det verifiserte grantet (kanal, økt, samtale, enhet, rom, anlegg) og context-signalene (sted, møte, aktivitet). Ingen lagring. Samtale-id-en står kun i dataene, ikke i teksten. Verdier med usynlige tegn forkastes. | `JARVIS_PRESENCE` |
+| Kapabilitetspåstander | Selvdiagnosen og statusverktøyene (`get_capability_status`, `get_connector_status`) presenterer aldri stanset, tilbakekalt, usunn, uprøvd eller ikke-tilkoblet kapabilitet som virksom. Alltid på (feilretting, ikke flagg). | ingen |
 
 Profilen og tilstedeværelsen er **lesefelt i selvdiagnosen** og gir ingen rettigheter: ingen policy, ruting, verktøyvalg, jobb eller systemprompt leser dem. Profilteksten behandles som data: står den i et svar, er den merket som eierskrevet tekst, på én linje.
+
+**Hvor de kan gå:** kun til eieren på kanaler som viser beskyttede data (web, skrivebord, API, mobil) og til en lokal modell. Aldri til en sky- eller ukjent modell, og aldri til Telegram, meldingsplattformer, tale eller klokke, uansett `JARVIS_RESTRICTED_CONTEXT_GUARD`. Der de utelates, er resten av diagnosen uendret (med vakten på holdes HELE diagnosen tilbake fra skyen, som før). Et svar som gjengir dem lagres `restricted`: **neste turer i samme samtale går da uten de meldingene til skyen, eller holdes lokalt**, til de faller ut av vinduet eller sendes bak «ny samtale» (og de gamle radene ikke lenger teller i låseavgjørelsen).
+
+**Stanset betyr det gatewayen nekter**, handling for handling (`actionOwnerStop` i `modules/tool-gateway`): «stanset» bare når alle registrerte handlinger nektes, ellers «delvis stanset» med det som fortsatt er tillatt; der credential-referansen velges per kall sies det aldri «stanset». **Sett ikke:** MC6a-organisasjonsfrys (tilkoblingsporten per organisasjon) leses ikke av diagnosen eller statusverktøyene, så en tilkobling som bare er sperret der vises uten stopp. Derfor er JX6-09 **PARTIAL**.
 
 Begrenset: context-signalene (sted, møte, aktivitet) leses, men ingen produksjonsvei skriver dem ennå, så de står som «ukjent» i drift. Selvtilstanden leses ved hver forespørsel, men connectorhelse oppdateres bare ved bruk og i det daglige sveipet: kravet «à jour innen ett minutt» (JX6-10) er **PARTIAL**.
 
@@ -43,4 +47,4 @@ Alle er `POST` med JSON-kropp og det vanlige grantet. Skriving krever step-up (s
 ## Ikke verifisert / utsatt
 
 - NOT VERIFIED: ingenting er kjørt mot NAS, ekte modell eller ekte enheter. Testene kjører mot innebygd Postgres og falske modeller.
-- Utsatt: forslagsflyt for mål og arbeidsmåte (EV-15), skrivende context-signaler, egen «hvem er du»-rute, `executive.get_capability_status`/`get_connector_status` tar ikke hensyn til frys/tilbakekalling, og MC6a-organisasjonsfrys ses ikke av selvdiagnosen.
+- Utsatt: forslagsflyt for mål og arbeidsmåte (EV-15), skrivende context-signaler, egen «hvem er du»-rute, MC6a-organisasjonsfrys i selvdiagnosen og statusverktøyene, og eval av hva en modell påstår om egne evner (kun deterministiske tekster er vaktet).
