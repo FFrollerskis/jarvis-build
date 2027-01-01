@@ -471,6 +471,22 @@ export function describeTaintNote(reasons: ReadonlyArray<string>): { taint_note:
 }
 const taintNoteFor = describeTaintNote;
 
+// Egen grense for den ferdige norske oppsummeringen i en klippet utdata.
+const CLIPPED_SUMMARY_MAX_CHARS = 6000;
+const SUMMARY_CUT = "…[avkortet]";
+
+/**
+ * Utdata over executorens grense blir `{ truncated, preview }`. Har verktøyet levert en ferdig norsk `summary_no` (D-415: det en liten lokal modell videreformidler), beholdes den med egen grense (høyst halve taket), og
+ * preview krympes tilsvarende så totalen ikke vokser. Preview begynner uansett ved starten av utdataen (merket `personal_context` leses derfra).
+ */
+function clippedOutput(output: unknown, serialized: string, max: number): { truncated: true; summary_no?: string; preview: string } {
+  const text = (output as { summary_no?: unknown } | null)?.summary_no;
+  if (typeof text !== "string") return { truncated: true, preview: serialized.slice(0, max) };
+  const limit = Math.min(CLIPPED_SUMMARY_MAX_CHARS, Math.floor(max / 2));
+  const summary_no = text.length > limit ? `${text.slice(0, limit - SUMMARY_CUT.length)}${SUMMARY_CUT}` : text;
+  return { truncated: true, summary_no, preview: serialized.slice(0, max - summary_no.length) };
+}
+
 export class MeshToolExecutor {
   constructor(
     private readonly toolGateway: ToolGateway,
@@ -727,7 +743,7 @@ export class MeshToolExecutor {
     const serialized = JSON.stringify(output);
     let truncated = false;
     if (serialized && serialized.length > this.maxOutputChars) {
-      output = { truncated: true, preview: serialized.slice(0, this.maxOutputChars) };
+      output = clippedOutput(output, serialized, this.maxOutputChars);
       truncated = true;
     }
     // Del 3: tillit bevares fra verktøydefinisjonen (aldri fra modellen), og ubetrodd output TAINTER turen deterministisk.

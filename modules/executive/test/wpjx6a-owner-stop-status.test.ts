@@ -84,6 +84,15 @@ describe("get_connector_status", () => {
     expect(text.split("\n").find((line) => line.startsWith("Satt opp:"))).not.toContain(nameOf("github"));
   });
 
+  it("et tilbakekall som ikke når alle lesere vises som delvis stanset MED forbeholdet i teksten, aldri uten det", async () => {
+    const github = { ...source("github", [{ tool_id: "demo_a", action: "read", credential_ref: "R1" }]), partial_revoke_refs: ["R1"] };
+    const transport = new ExecutiveTransport(service({ snapshot: async () => snapshot([], ["R1"]), connectors: () => [github] }));
+    const data = (await transport.invoke("get_connector_status", {}, "cred", { identity })).data as { connectors: Array<{ id: string; owner_stop?: { scope: string; incomplete: boolean } }>; summary_no: string };
+    expect(data.connectors.find((c) => c.id === "github")?.owner_stop).toMatchObject({ scope: "some", incomplete: true });
+    expect(data.summary_no).toContain(`Delvis stanset av deg: ${nameOf("github")} (nøkkel tilbakekalt; tilbakekallingen når ikke alle lesere).`);
+    expect(data.summary_no).not.toContain("Stanset av deg (");
+  });
+
   it("uleselige kontroller sies i teksten gjennom verktøyet; uten kobling er svaret uendret", async () => {
     const transport = new ExecutiveTransport(unreadable());
     const data = (await transport.invoke("get_connector_status", {}, "cred", { identity })).data as { owner_controls_unreadable?: boolean; summary_no: string };

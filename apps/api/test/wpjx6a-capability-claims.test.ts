@@ -127,6 +127,18 @@ describe("JX6-09: «stanset» sies bare når hver handling nektes", () => {
     }
   });
 
+  it("en delvis eller uvirksomt stanset tilkobling teller ikke som stanset: usunn og aldri kalt telles fortsatt", async () => {
+    // Delvis stanset (ett av to verktøy) og rettet mot tilkoblingen uten at noen handling nektes.
+    for (const state of [frozen("demo_write"), frozen("demo")]) {
+      const sick = await connectorsOf([demo({ health: { state: "auth_failed" } })], state);
+      expect(sick.detail).toContain("1 av 1 konfigurerte tilkoblinger er ikke friske sist de ble brukt: demo (auth_failed).");
+      expect(sick.data).toMatchObject({ stopped: 0, partly_stopped: 1, failing: 1, never_called: 0 });
+      const untried = await connectorsOf([demo({ health: null })], state);
+      expect(untried.detail).toContain("1 av 1 er aldri kalt siden oppstart (helse ukjent for dem).");
+      expect(untried.data).toMatchObject({ stopped: 0, partly_stopped: 1, failing: 0, never_called: 1 });
+    }
+  });
+
   it("alle handlinger nektes av hver sine mål -> helt stanset", async () => {
     const o = await connectorsOf([demo()], { ...frozen("demo_write"), revoked_credentials: [{ credential_ref: "demo_read_REF" }] });
     expect(o.detail).toContain("er stanset av deg (verktøykall nektes): demo (nøkkel tilbakekalt, pauset av deg).");

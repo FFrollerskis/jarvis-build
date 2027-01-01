@@ -280,11 +280,19 @@ describe("A: begrenset-vakten av (standard)", () => {
 
   it("en LOKAL modell som kaller verktøyet får innholdet; svaret lagres begrenset og følger ikke historikken til skyen", async () => {
     await clearHistory();
+    // Lang profil (verdiene står ikke i oppsummeringen): resultatet er da sikkert over executorens grense, så testen går gjennom klippingen.
+    const long = await post(api, "/owner/identity-profile/write", { grant_token: await grant(api), action: "save", profile: { name: MARKS[0], role: MARKS[1], mission: MARKS[2], values: "Rolig og ærlig. ".repeat(100) } });
+    expect(long.status, long.text).toBe(200);
     const token = await grant(api);
-    const { reply, requests, toolResult } = await diagnoseTurn(api, token, `kun lokale modeller. ${ASK}`, "overall");
+    const { reply, requests, toolResult } = await diagnoseTurn(api, token, `kun lokale modeller. ${ASK}`, "\"success\":true");
     expect(requests.map((c) => c.cloud)).toEqual([false, false]);
     expect(toolResult).toMatch(PERSONAL);
-    // Det modellen faktisk mottar (et stort resultat kuttes, og rådataene avkortes for en lokal modell) bærer hele profilen og stedet.
+    expect(toolResult, "resultatet er klippet").toContain("\"bounds\":{\"truncated\":true");
+    // Den ferdige oppsummeringen står foran rådataene også når resultatet er klippet, og bærer profilen og stedet (små modeller leser ikke den avkuttede JSON-strengen).
+    expect(toolResult).toContain("\n\nRådata:");
+    const block = toolResult.slice(0, toolResult.indexOf("\n\nRådata:"));
+    expect(block).toContain("Oppsummering (norsk, ferdig formulert):");
+    for (const mark of MARKS) expect(block, mark).toContain(mark);
     for (const mark of MARKS) {
       expect(toolResult, mark).toContain(mark);
       expect(reply, mark).toContain(mark);
