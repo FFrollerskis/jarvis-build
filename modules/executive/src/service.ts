@@ -7,12 +7,12 @@ import {
   type ControlCenterBuildOptions, type ControlCenterId, type ControlCenterOverview, type ControlCenterRegistry, type ControlCenterReport, type GoldenSuiteControl, type GoldenSuiteRunResult
 } from "./control-center/index.ts";
 import {
-  composeValueReport, deriveChangeFreeze, describeValueLoops, evaluateBuilderLoopReadiness, proposeOpsActions,
+  composeValueReport, describeValueLoops, evaluateBuilderLoopReadiness, proposeOpsActions,
   type ValueMeasurementSource, type ValueMeasurement, type ValueReport, type ValueRuntimeFacts, type ValueWindows
 } from "./value/index.ts";
 import { buildLimitationRegistry, composeSelfDiagnosis, type LimitationInput, type ObservationReader, type SelfDiagnosis } from "./self-model/index.ts";
 import { INFRA_TARGETS, composeInfraStatus, type InfraStatusReport, type InfraStatusSource, type InfraTargetFacts } from "./infra/index.ts";
-import { OWNER_STEP_UP_CHANNELS, canonicalizeStrict, type IdentityContext, type JsonValue } from "@jarvis/contracts";
+import { OWNER_STEP_UP_CHANNELS, canonicalizeStrict, evaluateChangeFreeze, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import type { FinanceKillSwitch } from "@jarvis/finance";
 import type { OwnerControlState } from "@jarvis/owner-controls";
 import { AUTONOMY_NEVER_EXPIRES, type Situation, type SituationAutonomyPolicy, type SituationNotificationPolicy } from "@jarvis/situations";
@@ -821,7 +821,7 @@ export class ExecutiveService {
     const killSwitch = facts?.kill_switch_active ?? null;
     const freeze = incidentsOpen === null || killSwitch === null || slo === null
       ? null
-      : deriveChangeFreeze({ incident_open: incidentsOpen > 0, observability_ok: observabilityOk, slo_breaches: slo.slos.filter((s) => s.status === "BREACH").length, kill_switch_active: killSwitch });
+      : evaluateChangeFreeze({ incident_open: incidentsOpen > 0, observability_ok: observabilityOk, slo_breaches: slo.slos.filter((s) => s.status === "BREACH").length, kill_switch_active: killSwitch });
     // V3 trenger bare GitHub-tilkoblingen; hele registeret (flere hvelv-oppslag per connector) leses KUN når V5-forslag er på og faktisk skal vurderes.
     const proposalsEnabled = facts?.v5_proposals_enabled === true;
     const connectors = await this.getConnectorStatus(proposalsEnabled ? undefined : ["github"]).then((r) => r.connectors, () => null);

@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { BUILDER_VERIFIED_GATES, deriveChangeFreeze, evaluateBuilderLoopReadiness, parseDeclaredValueGates, type BuilderLoopFacts } from "../src/index.ts";
+import { evaluateChangeFreeze } from "@jarvis/contracts";
+import { BUILDER_VERIFIED_GATES, evaluateBuilderLoopReadiness, parseDeclaredValueGates, type BuilderLoopFacts } from "../src/index.ts";
 
 /**
  * WP-C4, V3 Builder Loop: SOVENDE beredskapslogikk. Bevisene: (1) `activation_decision` er false for ALLE faktakombinasjoner - også når alle tekniske krav er oppfylt, (2) eierens D-beslutning er aldri oppfylt av kode,
@@ -88,15 +89,15 @@ describe("parseDeclaredValueGates", () => {
   });
 });
 
-describe("deriveChangeFreeze", () => {
+describe("freeze-regelen verdikretsløpet bruker (felles, WP-EV8a: ingen egen kopi)", () => {
   it("fryser ved kill switch, åpen hendelse, manglende observerbarhet eller brutt tjenestemål - og er ellers av", () => {
     const ok = { incident_open: false, observability_ok: true, slo_breaches: 0, kill_switch_active: false };
-    expect(deriveChangeFreeze(ok)).toEqual({ frozen: false, reasons: [] });
-    expect(deriveChangeFreeze({ ...ok, kill_switch_active: true }).reasons).toEqual(["kill_switch_active"]);
-    expect(deriveChangeFreeze({ ...ok, incident_open: true }).reasons).toEqual(["incident_open"]);
-    expect(deriveChangeFreeze({ ...ok, observability_ok: false }).reasons).toEqual(["observability_missing"]);
-    expect(deriveChangeFreeze({ ...ok, slo_breaches: 2 }).reasons).toEqual(["slo_breached"]);
-    expect(deriveChangeFreeze({ incident_open: true, observability_ok: false, slo_breaches: 1, kill_switch_active: true })).toEqual({
+    expect(evaluateChangeFreeze(ok)).toEqual({ frozen: false, reasons: [] });
+    expect(evaluateChangeFreeze({ ...ok, kill_switch_active: true }).reasons).toEqual(["kill_switch_active"]);
+    expect(evaluateChangeFreeze({ ...ok, incident_open: true }).reasons).toEqual(["incident_open"]);
+    expect(evaluateChangeFreeze({ ...ok, observability_ok: false }).reasons).toEqual(["observability_missing"]);
+    expect(evaluateChangeFreeze({ ...ok, slo_breaches: 2 }).reasons).toEqual(["slo_breached"]);
+    expect(evaluateChangeFreeze({ incident_open: true, observability_ok: false, slo_breaches: 1, kill_switch_active: true })).toEqual({
       frozen: true, reasons: ["kill_switch_active", "incident_open", "observability_missing", "slo_breached"]
     });
   });
