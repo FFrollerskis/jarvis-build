@@ -35,6 +35,7 @@
     "JARVIS_CONTROL_CENTER_VALUE": { "services": ["api"], "off": "", "full": "on" },
     "JARVIS_CONTROL_EVOLUTION_APPROVAL": { "services": ["api"], "off": "", "full": "on" },
     "JARVIS_CONTROL_GOLDEN_SUITE": { "services": ["api"], "off": "", "full": "on" },
+    "JARVIS_CONTROL_POLICY_JOURNAL": { "services": ["api"], "off": "", "full": "on", "requires": ["JARVIS_POLICY_AUDIT_SINK=db"], "note": "Lesing av den varige policy-journalen i Autoritet-senteret (kun lukkede felter); virker bare med sluk db." },
     "JARVIS_COUNCIL_PROPOSALS": { "services": ["api"], "off": "", "full": "on" },
     "JARVIS_CRM_IMPORT": { "services": ["api"], "off": "", "full": "on", "note": "reversibel sammenslåing/oppdeling av selskaper og kontakter; ingen leverandør, ingen automatisk sammenslåing" },
     "JARVIS_DIAGNOSTIC_INDEX_ENABLED": { "services": ["api"], "off": "", "full": "true" },

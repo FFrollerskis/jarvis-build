@@ -40,7 +40,8 @@ const PINNED = {
   // WP-JX6a (+2): identitetsprofilens skrivesti leser to versjonsnummer (`IdentityProfileStore.write`, aldri innhold) og oppstartsproben av migrasjon 225 (`buildIdentityPresenceWiring`, LIMIT 0).
   // WP-EV8 del a (+1): `readEvalFact` leser dom, status og request_id for én eval-sammenligning for å avgjøre et trinnskifte (kun en lukket kode eller id-en tilbake; ingen innhold).
   // 188 etter flettingen av utgivelsesplanen inn i identitetsgrenen (unionen av radene over: 185 + 2 + 1).
-  allowlistSymbolCeiling: 188,
+  // WP-WIRE1a (+1): `readPolicyJournal` viser lukkede journalfelter (tellinger og siste avslag) i Autoritet-senteret; aldri person-, sesjons- eller oppgave-id, og ikke lagret innhold.
+  allowlistSymbolCeiling: 189,
   /** Skanneomfanget kan bare vokse: disse rotene/filene må alltid være med. */
   scanRoots: ["modules/memory/src", "modules/knowledge/src", "modules/vision/src", "modules/conversation-graph/src", "modules/context/src", "apps/api/src", "modules/erasure/src", "modules/commitments/src", "modules/telephony/src"],
   scanFiles: ["modules/core/src/services/context-builder.ts", "modules/core/src/services/message-store.ts", "apps/api/src/control-center/memory.ts"]

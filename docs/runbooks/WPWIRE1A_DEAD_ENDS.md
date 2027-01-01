@@ -9,14 +9,28 @@
 | 10. Enhetsregisterets «oppfriskning» | `PgDeviceRegistry.refresh()` var tom, men ble kalt ved oppstart og hvert 30. sekund | metoden, tidtakeren og jobbraden `device-registry-refresh` er fjernet; en tilbakekalt enhet avvises umiddelbart som før (registeret har ingen mellomlagring) | `modules/core/test/remediation-2-device-revocation-session.test.ts` (A5), `apps/api/test/drive-runtime-wiring.test.ts` |
 | 7. Hendelsesprodusentene | aldri startet i noen test | flyttest med de ekte tjenestene og ekte `main.ts` (flagg PÅ og AV); ingen produksjonskode endret | `apps/api/test/wpwire1a-incident-producers-flight.test.ts` |
 | 9. Gammel minne-eksport (`MemoryExporter`) | bygget, aldri kalt, skrev klartekst til en målmappe uten redaksjon | fjernet; eksporten skjer på eierruten, og den kan leveres som Markdown-filer bak `JARVIS_MEMORY_EXPORT_MARKDOWN` | `apps/api/test/wpwire1a-memory-export-{markdown,flight}.test.ts`, `modules/memory/test/export-markdown.test.ts` |
+| 8. Policy-journalen | skrevet (med sluk `db`), men aldri lest | Autoritet-senteret viser tellinger og de siste avslagene bak `JARVIS_CONTROL_POLICY_JOURNAL` | `apps/api/test/wpwire1a-policy-journal{,-db,-flight}.test.ts` |
 
 ## Flagg
 
 | Variabel | Standard | PÅ | AV |
 |---|---|---|---|
 | `JARVIS_MEMORY_EXPORT_MARKDOWN` | AV | kun eksakt `on`; kun api; krever `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on` | feltet `format` på `POST /owner/memory-data` avvises som ukjent, akkurat som før |
+| `JARVIS_CONTROL_POLICY_JOURNAL` | AV | kun eksakt `on`; kun api; virker bare med `JARVIS_POLICY_AUDIT_SINK=db` | Autoritet-senteret er uendret og gjør ingen spørring mot journalen |
 
 Funn 10 og 7 har ingen flagg: funn 10 fjerner en tom operasjon, funn 7 legger bare til tester.
+
+## Policy-journalen i Autoritet-senteret
+
+Egen seksjon sist i senteret, bare for den som alt får senteret (suveren eier fra signert enhetsøkt):
+
+- antall `ALLOW`/`DENY` siste 24 timer og 7 døgn, og de 40 vanligste kombinasjonene av avgjørelse, grunnkode og risikoklasse (flere sies det fra om);
+- de 20 nyeste avslagene: tidspunkt, verktøy, handling, klasse, grunnkode, aktørtype (`person`/`system`) og prosess;
+- `person_id`, `session_id`, `task_id` og `trace_id` selekteres aldri; all tekst redigeres for hemmeligheter, styretegn fjernes og lengden kuttes;
+- avslag er policyens normale virkemåte, så status er `OK`; journalen kan ha hull hvis sluket var under mottrykk (se «Varig policy-journal»);
+- kan journalen ikke leses, står seksjonen som ukjent uten feiltekst.
+
+Senteret leveres i tillegg til en modell gjennom det eksisterende lesende verktøyet for senteret; med begrenset-vakten (`JARVIS_RESTRICTED_CONTEXT_GUARD`) holdes hele Autoritet-senteret tilbake fra en skymodell, som før.
 
 ## Markdown-eksporten (`format: "markdown"`)
 
@@ -31,7 +45,7 @@ Samtaletekst er ikke med (samme avgrensning som JSON-eksporten, som oppgir den i
 
 ## Tilbakerulling
 
-Sett `JARVIS_MEMORY_EXPORT_MARKDOWN` tilbake til tom verdi og start api på nytt: ruten oppfører seg nøyaktig som før. Ingen migrasjon, ingen datasletting. Fjernede filer og registerrader kan hentes tilbake fra git (de hadde ingen virkning i drift).
+Sett `JARVIS_MEMORY_EXPORT_MARKDOWN` og/eller `JARVIS_CONTROL_POLICY_JOURNAL` tilbake til tom verdi og start api på nytt: ruten og senteret oppfører seg nøyaktig som før. Ingen migrasjon, ingen datasletting. Fjernede filer og registerrader kan hentes tilbake fra git (de hadde ingen virkning i drift).
 
 ## IKKE VERIFIED
 

@@ -16,6 +16,7 @@ import {
 import { STEP_UP_CHANNELS, STEP_UP_EXEMPT_ACTIONS, actionRequiresStepUp } from "../step-up.ts";
 import { AUTONOMY_RESTORE_LIST_DAYS, readRevokedAutonomy } from "../autonomy-audit.ts";
 import { parseDailyCapOre } from "../tool-turn-route.ts";
+import { policyJournalSection, policyJournalUnreadable, readPolicyJournal } from "./policy-journal.ts";
 import {
   bySeverityThenLabel, countsNo, globalRows, joinFact, relativeNo, riskOf, settle, tenantRead, tenantSpaceRead, toIso,
   type ControlCenterPool, type Settled
@@ -179,6 +180,8 @@ export interface AuthorityCenterDeps {
    * verktøyet er registrert (`JARVIS_CONTROL_AUTONOMY_GRANT=on` med tilbakekallet og kanalbindingen på). Utelatt = senteret er uendret.
    */
   autonomyRestore?: boolean;
+  /** WP-WIRE1a: vis den varige policy-journalen som egen seksjon (`policy-journal.ts`). `register.ts` setter den KUN med JARVIS_CONTROL_POLICY_JOURNAL=on OG sluk `db`; utelatt = ingen seksjon og ingen spørring. */
+  policyJournal?: true;
 }
 
 const kr = (ore: number): string => `${Math.round(ore / 100)} kr`;
@@ -197,7 +200,7 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
       const tenantId = ctx.identity.tenant_id;
       const rel = (iso: string | null | undefined): string => relativeNo(iso, nowMs);
 
-      const [killR, controlsR, infraR, devicesR, autonomyR, pausesR, financeR, confirmR] = await Promise.all([
+      const [killR, controlsR, infraR, devicesR, autonomyR, pausesR, financeR, confirmR, journalR] = await Promise.all([
         settle(() => deps.killSwitch.currentStateDurable()),
         settle(async () => ({ frozen: await deps.ownerControls.listFrozenConnectorsDurable(), revoked: await deps.ownerControls.listRevokedCredentialsDurable() })),
         deps.infraGate ? settle(() => deps.infraGate!.statusDurable()) : Promise.resolve(null),
@@ -205,7 +208,8 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
         settle(() => readAutonomy(deps.pool, tenantId)),
         settle(() => readDomainPauses(deps.pool)),
         settle(() => readFinanceKillSwitch(deps.pool, tenantId)),
-        settle(() => readPendingConfirmations(deps.pool, tenantId))
+        settle(() => readPendingConfirmations(deps.pool, tenantId)),
+        deps.policyJournal === true ? settle(() => readPolicyJournal(deps.pool, tenantId, nowMs)) : Promise.resolve(null)
       ]);
 
       const sections: ControlSection[] = [];
@@ -788,6 +792,9 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
       } else {
         sections.push(unknownControlSection("confirmations", "Åpne bekreftelser", "action_confirmations (status pending, tenant-RLS)", `kunne ikke leses (${confirmR.category})`));
       }
+
+      // 10. Policy-journalen (WP-WIRE1a, kun bak flagg): sist, så de andre seksjonene står der de alltid har stått.
+      if (journalR !== null) sections.push(journalR.ok ? policyJournalSection(journalR.value, nowIso) : policyJournalUnreadable(journalR.category));
 
       return { sections, actions };
     }

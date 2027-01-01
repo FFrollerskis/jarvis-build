@@ -535,6 +535,8 @@ export const SERVICE_ENV = {
     // WP-AUTONOMY1: eierens opprettelse/erstatning og gjenoppretting av autonomi-bindinger (`/executive/mutate`). AV som standard (kun eksakt «on»); krever JARVIS_CONTROL_AUTONOMY_REVOKE=on og er bundet til step-up-kanalbindingen
     // (gruppen `autonomy_grant`): ingen effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`. Api-only, ingen hemmeligheter. Vakt: `wpautonomy1-wiring.test.ts` og `wph1-control-env.test.ts`.
     "JARVIS_CONTROL_AUTONOMY_GRANT",
+    // WP-WIRE1a: Autoritet-senteret viser den varige policy-journalen (kun lesing av lukkede felter). AV som standard (kun eksakt «on»); virker bare sammen med JARVIS_POLICY_AUDIT_SINK=db. Api-only, ingen hemmeligheter.
+    "JARVIS_CONTROL_POLICY_JOURNAL",
     // WP-D3 (UA-4 Growth, D-459): skrivehandlinger mot annonse-/analyseplattformene (plattformliste, eierens EGNE konto-/eiendoms-id-er, tillatte kreativ-verter) og eksperimentregisteret. ALLE AV som standard
     // (tom/manglende = ingen verktøy, ingen rute). Api-only (bakgrunnsflaten er read-only). Ingen hemmeligheter - kun flagg og eksakte, ikke-hemmelige id-er; credentials er vault-referansene i CONNECTOR_ENV.
     "JARVIS_GROWTH_WRITE_PLATFORMS", "JARVIS_GROWTH_WRITE_TARGETS", "JARVIS_GROWTH_CREATIVE_URL_HOSTS", "JARVIS_GROWTH_EXPERIMENTS",

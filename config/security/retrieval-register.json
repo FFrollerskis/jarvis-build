@@ -1015,6 +1015,12 @@
       "symbols": ["readRunbooks", "readAllJobs", "readDatabaseCapacity", "readQueueCapacity"]
     },
     {
+      "file": "apps/api/src/control-center/policy-journal.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "WP-WIRE1a: Autoritet-senterets visning av policy-journalen for eierens egen tenant (tellinger per avgjørelse/grunnkode/klasse og de siste avslagene); kun lukkede metadata, person-, sesjons- og oppgave-id selekteres aldri; ikke lagret innhold.",
+      "symbols": ["readPolicyJournal"]
+    },
+    {
       "file": "apps/api/src/control-center/privacy-vision.ts",
       "reason_code": "AGGREGATE_OR_OPERATIONAL",
       "justification": "Kontrollsenter: oppbevaringsregler for vision (konfigurasjon); ikke bilder.",
