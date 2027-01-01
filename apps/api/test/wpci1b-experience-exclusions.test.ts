@@ -15,7 +15,7 @@ import { buildExperienceSurface } from "../src/owner-ui/surfaces/experience.ts";
  * WP-CI1b: det eierskjermen lover om hva registeret utelater, mot den ekte prosjektoren og de ekte portene fra apps/api (klassifiseringen av jobber og verktøy). Teksten og atferden endres sammen.
  */
 const SCREEN_TEXT =
-  "Gjenkjente helseopplysninger, økonomiverktøy (også jobber som har fått tilgang til dem), strengt fortrolig innhold og gjesterom utelates. Andre jobber som bare nevner penger (f.eks. budsjett eller faktura) kan være med, kun som referanser uten tekst.";
+  "Gjenkjente helseopplysninger, økonomiverktøy (også jobber som har fått tilgang til dem), strengt fortrolig innhold som systemet gjenkjenner, og gjesterom utelates. Andre jobber som bare nevner penger (f.eks. budsjett eller faktura) kan være med, kun som referanser uten tekst.";
 
 let db: CiDb;
 beforeAll(async () => {

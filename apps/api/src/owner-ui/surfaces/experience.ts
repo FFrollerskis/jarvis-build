@@ -134,7 +134,7 @@ export function buildExperienceSurface(): OwnerSurface {
     sections: [
       {
         id: "experiences", title_no: "Registeret", action_ids: [LIST_ID, ...rowIds], auto_load: [LIST_ID],
-        description_no: "Gjenkjente helseopplysninger, økonomiverktøy (også jobber som har fått tilgang til dem), strengt fortrolig innhold og gjesterom utelates. Andre jobber som bare nevner penger (f.eks. budsjett eller faktura) kan være med, kun som referanser uten tekst."
+        description_no: "Gjenkjente helseopplysninger, økonomiverktøy (også jobber som har fått tilgang til dem), strengt fortrolig innhold som systemet gjenkjenner, og gjesterom utelates. Andre jobber som bare nevner penger (f.eks. budsjett eller faktura) kan være med, kun som referanser uten tekst."
       },
       { id: "experience_stats", title_no: "Oversikt", action_ids: [STATS_ID], auto_load: [STATS_ID] }
     ],

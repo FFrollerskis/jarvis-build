@@ -45,11 +45,11 @@ Nødbremsen: `correct` er klasse `config` (virker, svaret merkes `kill_switch`),
 
 ## 3. Utelatelser, sletting og personvern
 
-Gjenkjente helseopplysninger, økonomiverktøy (også jobber som har fått tilgang til dem), strengt fortrolig innhold og gjesterom utelates. Andre jobber som bare nevner penger (f.eks. budsjett eller faktura) kan være med, kun som referanser uten tekst.
+Gjenkjente helseopplysninger, økonomiverktøy (også jobber som har fått tilgang til dem), strengt fortrolig innhold som systemet gjenkjenner, og gjesterom utelates. Andre jobber som bare nevner penger (f.eks. budsjett eller faktura) kan være med, kun som referanser uten tekst.
 (Samme tekst står på skjermen; helsegjenkjenningen er nøkkelordbasert og ikke uttømmende.)
 
-- Jobber systemet selv har merket begrenset utelates, med kallene under dem: bestilt fra en låst tur (`restricted_origin`), fra en tur med merkede eller uferdige rader (`history_origin`), med begrenset resultat (`result.restricted`) eller med merket i sjekkpunktet (`checkpoint.restricted`). Sjekkpunktmerket setter executive-handleren straks jobben har lest strengt fortrolig innhold, så det finnes også når jobben feiler, avbrytes eller forsøkes på nytt. Det er kun ja/nei og settes uansett om registeret er på.
-- Svaret og feilteksten (for kodejobber også beskrivelsen) klassifiseres i tillegg i minnet, med samme funksjon som jobblisten og leveringen (`holdsRestrictedContent`): har de strengt fortrolig innhold, utelates jobben og kallene. Teksten lagres, logges og returneres aldri; kan den ikke klassifiseres, utelates jobben. Vurderingen huskes (kun avtrykk og ja/nei, i prosessen) og gjøres på nytt når teksten endres og etter omstart.
+- Jobber systemet selv har merket begrenset utelates, med kallene under dem: bestilt fra en låst tur (`restricted_origin`), fra en tur med merkede eller uferdige rader (`history_origin`), med begrenset resultat (`result.restricted`) eller med merket i sjekkpunktet (`checkpoint.restricted`). Sjekkpunktmerket setter executive-handleren straks jobben har lest strengt fortrolig innhold som systemet gjenkjenner, så det finnes også når jobben feiler, avbrytes eller forsøkes på nytt. Det er kun ja/nei og settes uansett om registeret er på.
+- Svaret og feilteksten (for kodejobber også beskrivelsen) klassifiseres i tillegg i minnet, med samme funksjon som jobblisten og leveringen (`holdsRestrictedContent`): har de strengt fortrolig innhold som systemet gjenkjenner, utelates jobben og kallene. Teksten lagres, logges og returneres aldri; kan den ikke klassifiseres, utelates jobben. Vurderingen huskes (kun avtrykk og ja/nei, i prosessen) og gjøres på nytt når teksten endres og etter omstart.
 - Svaret finnes først når jobben er ferdig, så kall under en jobb med verktøy registreres først når jobben er avsluttet (en pauset jobb venter). Ligger en erfaring allerede lagret når merket eller innholdet kommer, fjernes den i neste prosjektorrunde med unnlatelsene og rettelsesradene (revisjonen teller `withdrawn`; under nødbremsen skjer det når bremsen er av).
 - Et rettelsesdelta får aldri lenger frist enn erfaringen det peker på, så oppryddingen tar begge samtidig og en senere medlemssletting finner ingen rest.
 - `forget` sletter erfaringen, unnlatelsen og rettelsesradene (`ci_session_deltas`) og merker kilden. **Den sletter ikke raden i `events`** (append-only; revisjon og bevis). Raden har kun referanser (erfarings-id, minneområde, jobb-/økt-id), ingen tekst.
@@ -66,8 +66,8 @@ Tilbakerulling: fjern `JARVIS_CI_EXPERIENCE` (rutene er borte, 404) eller fjern 
 
 ## 5. Kjente begrensninger
 
-- Utelatelsen gjelder det systemet selv gjenkjenner: merkene, kontrakten, svaret og feilteksten. Innhold et verktøy leste som ingen av disse viser (f.eks. en e-post jobben ikke gjengir), gjør ikke jobben strengt fortrolig, heller ikke i jobblisten; registeret har uansett bare referanser.
-- En jobb kjørt før sjekkpunktmerket fantes, som feilet eller ble avbrutt, har ikke noe merke: den utelates bare hvis kontrakten eller feilteksten viser det.
+- Kjent unntak: innhold systemet ikke gjenkjenner som strengt fortrolig, utelates ikke. Registeret har uansett bare referanser.
+- Kjent unntak: eldre jobber, kjørt før sjekkpunktmerket fantes, som feilet eller ble avbrutt, kan mangle merket.
 - `corrected` i listen gjelder med en gang; `get`, tellingen i oversikten og `ci_session_deltas` fylles av neste prosjektorrunde (sparket rett etter rettelsen; under nødbremsen først når bremsen er av).
 - En rettelse som peker på en erfarings-id som ikke finnes, undertrykkes for godt. En framtidig produsent som refererer til erfaringer som ikke er fanget ennå, må håndtere det selv.
 - Én rettelse per utfall, ingen angre (glem erfaringen). En ny utførelse registreres først av prosjektoren (høyst fem minutter; under nødbremsen først når bremsen er av), og en rettelse før det gjelder det forrige utfallet.
