@@ -58,13 +58,13 @@ Gjenkjente helseopplysninger, økonomiverktøy (også jobber som har fått tilga
 2. Sett `JARVIS_CI_EXPERIENCE=true` (registeret, rutene og produsenten).
 3. For skjermen: `JARVIS_OWNER_UI=on` og `experience` i `JARVIS_OWNER_UI_SURFACES`. Uten registeret vises flaten som `domain_disabled`.
 
-Tilbakerulling: fjern `JARVIS_CI_EXPERIENCE` (rutene er borte, 404) eller fjern `experience` fra flatelisten, og start på nytt. Ingen migrasjon. Allerede skrevne rettelseshendelser og `ci_*`-rader blir liggende; ulest hendelse leses når flagget er på igjen.
+Tilbakerulling: fjern `JARVIS_CI_EXPERIENCE` (rutene er borte, 404) eller fjern `experience` fra flatelisten, og start på nytt. Ingen migrasjon. Allerede skrevne rettelseshendelser og `ci_*`-rader blir liggende; en ulest hendelse leses når flagget er på igjen, men bare innenfor hendelsesvinduet på 180 dager.
 
 ## 5. Kjente begrensninger
 
 - `corrected` i listen gjelder med en gang; `get` og `ci_session_deltas` fylles av neste prosjektorrunde (sparket rett etter rettelsen; under nødbremsen først når bremsen er av).
 - En rettelse som peker på en erfarings-id som ikke finnes, undertrykkes for godt. En framtidig produsent som refererer til erfaringer som ikke er fanget ennå, må håndtere det selv.
-- Én rettelse per utfall, ingen angre (glem erfaringen). En ny utførelse registreres først av prosjektoren (høyst fem minutter), og en rettelse før det gjelder det forrige utfallet.
+- Én rettelse per utfall, ingen angre (glem erfaringen). En ny utførelse registreres først av prosjektoren (høyst fem minutter; under nødbremsen først når bremsen er av), og en rettelse før det gjelder det forrige utfallet.
 - Eieren kan rette også et annet medlems erfaring i tenanten (rettelsen er en datarettighet); den klassifiseres som eier-plattformskriving. Vilkårene for senere konsumenter står i §2.
 - En rettet erfaring som glemmes, etterlater hendelsesraden i `events` (kun referanser, ingen tekst); det står også på skjermen.
 - Tabell- og koblingsvaktene er filgranulære: utboksens markør- og konsumentfunksjoner har fortsatt ingen kaller i drift.
