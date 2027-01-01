@@ -105,9 +105,9 @@ ikke de andre stabile.
 
 ## Feilsøking
 
-- «måling feilet» / «kunne ikke leses»: api-loggen har linjen `ev2_slo_read_failed` med del (`integration`, `eval`, `outcomes`,
-  `corrupted`, `stale`), feilklasse og kode (aldri feilteksten). For hjerteslag og uttrekk står feilen i målets detaljtekst. Andre
-  deler av rapporten virker.
+- «måling feilet» / «kunne ikke leses»: api-loggen har linjen `ev2_slo_read_failed` med del (`series:<serie>`, `integration`, `eval`,
+  `outcomes`, `corrupted`, `stale`), feilklasse og kode (aldri feilteksten). For en serie står feilen også i målets detaljtekst. Andre
+  deler av rapporten virker. Feiler lesingen av et tjenestemål, regnes det som frys (se `WPEV8_RELEASE_PLANE.md`).
 - Hjerteslag alltid UKJENT: sjekk at `JARVIS_WORKER_REGISTRY=on` i **både** api og worker, og at begge har kjørt i over en time.
 - Rapporten caches i 30 sekunder.
 

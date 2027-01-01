@@ -16,9 +16,9 @@ export const EXTENDED_SLO_CATALOG: readonly SloDefinition[] = [...SLO_CATALOG, .
 
 /**
  * Teller dette ENE målet som observerbarhet i en change freeze? Kun et grunnmål med en ekte måling (OK eller BREACH). De utvidede målene teller aldri alene (et nytt flagg skal ikke løse en freeze); brudd på dem teller derimot
- * med i `slo_breaches`. Felles for verdikretsløpets sveip og utgivelsessignalene (CLI og senter), så de ikke kan gli fra hverandre.
+ * med i `slo_breaches`. Ikke eksportert: kallerne bruker hele regelen (`releaseObservabilityOk`).
  */
-export function countsAsObservability(slo: Pick<SloResult, "id" | "status"> | null | undefined): boolean {
+function countsAsObservability(slo: Pick<SloResult, "id" | "status"> | null | undefined): boolean {
   return (slo?.status === "OK" || slo?.status === "BREACH") && !EXTENDED_SLOS.some((d) => d.id === slo.id);
 }
 
@@ -28,8 +28,8 @@ export function hasExtendedSlos(slos: ReadonlyArray<Pick<SloResult, "id"> | null
 }
 
 /**
- * Observerbarheten slik utgivelsesporten måler den: minst ett grunnmål med en ekte måling (`countsAsObservability`) og ingen mål hvis LESING feilet (`read_failed`). Brukes av utgivelsessignalene (CLI og senter) og, for den
- * utvidede rapporten, av evolusjonsrapportens frysvurdering.
+ * Observerbarheten slik endringsfrysen måler den: minst ett grunnmål med en ekte måling (`countsAsObservability`) og ingen mål hvis LESING feilet (`read_failed`). ÉN regel for utgivelsessignalene (CLI og senter), verdikretsløpets
+ * sveip og, for den utvidede rapporten, evolusjonsrapportens frysvurdering, så de ikke kan gli fra hverandre.
  */
 export function releaseObservabilityOk(slos: ReadonlyArray<SloResult | null | undefined>): boolean {
   return slos.some(countsAsObservability) && !slos.some((s) => s?.read_failed === true);
