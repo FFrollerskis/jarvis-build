@@ -72,7 +72,6 @@
     { "file": "modules/vision/src/poller.ts", "reason": "Løkken er selve synspolleren: jobben vision-poller er registrert i vision-runtime.ts og bevist over, ikke en egen jobb her." }
   ],
   "waivers": [
-    { "id": "incident-producers", "job": "incident-producers", "reason": "Ingen test i standardsuiten kaller startApiIncidentProducers; flyten XX-02 (manuell) starter produsentene i full, men kontrollerer ingenting om dem.","owner_wp": "UNASSIGNED", "expires": "2027-03-31" },
-    { "id": "device-registry-refresh", "job": "device-registry-refresh", "reason": "Tidtakeren kaller PgDeviceRegistry.refresh(), som er en tom bakoverkompatibel metode: det finnes ingen kjøring å bevise.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30" }
+    { "id": "incident-producers", "job": "incident-producers", "reason": "Ingen test i standardsuiten kaller startApiIncidentProducers; flyten XX-02 (manuell) starter produsentene i full, men kontrollerer ingenting om dem.","owner_wp": "UNASSIGNED", "expires": "2027-03-31" }
   ]
 }

@@ -30,7 +30,6 @@ const OPENAI_MODEL = process.env["JARVIS_OPENAI_MODEL"] ?? "gpt-4o-mini";
 // Trusted tool-lag: samme Policy/ToolGateway-pipeline som resten av Jarvis (§17).
 const killSwitch = new KillSwitch();
 const deviceRegistry = new PgDeviceRegistry(pool, owner.tenant_id);
-await deviceRegistry.refresh().catch(() => undefined);
 const policy = new PolicyGateway({
   devices: deviceRegistry,
   nonces: new PgApprovalStore(pool),

@@ -18,8 +18,8 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  * så rødbevisene avhenger verken av dagens rader, av datoen eller av hvor mange jobber som finnes i dag.
  */
 const PINNED = {
-  waivedJobs: 2,
-  digest: "6d499d344cd0756fabfd00e3e8933e236cebfb5e4c366fee4744fdc556bb6c8d",
+  waivedJobs: 1,
+  digest: "1585aa5c5a8d1c0ccdf7ba97cf623425581afdd40a5afbb601e5c4f9ce96ec48",
   proofDigest: "19ad62b5290992c1cf2ec3ab030b06ef3d616dc35397fb4202c729cde3926403"
 };
 

@@ -439,22 +439,6 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const deviceRegistry = new PgDeviceRegistry(pool, owner.tenant_id, mcMembership.identity);
   // WP-MC7: MC-4a-tilliten for v1-godkjennere (klasse D = `signed`) - en no-op med flagget AV.
   authorityV2.applyToDevices(deviceRegistry);
-  // D-222: tidligere `.catch(() => undefined)` på begge steder - en vedvarende
-  // refresh-feil (DB nede, skjemadrift) ville latt policy-autorisasjon kjøre
-  // mot et stille voksende UTDATERT enhetsregister på ubestemt tid, uten NOEN
-  // logglinje. Samme "siste sikkerhetsnett"-mønster som D-218/D-221/D-222 over.
-  await deviceRegistry.refresh().catch((err) => {
-    console.error(JSON.stringify({
-      msg: "device_registry_initial_refresh_failed",
-      error: err instanceof Error ? err.message : String(err)
-    }));
-  });
-  setInterval(() => void deviceRegistry.refresh().catch((err) => {
-    console.error(JSON.stringify({
-      msg: "device_registry_refresh_tick_failed",
-      error: err instanceof Error ? err.message : String(err)
-    }));
-  }), 30_000).unref();
   // Gjennomgang av PR #316 (M-2): ÉN eier-autoritetskonfigurasjon, delt av Policy Gateway og kontrollsentrene (eier-porten og Authority Center), så de aldri kan være uenige om hvem eieren er.
   const ownerAuthority: AuthorityConfig = { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants };
   // WP-VIS1: kostbeløp (budsjettstopp og dagstaksmerknad, i chat og jobber) vises kun eieren - samme predikat og authority som ellers.

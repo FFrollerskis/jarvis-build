@@ -273,13 +273,6 @@ const infraToolIds = new Set(INFRA_GATED_TOOL_IDS);
 const deviceRegistry = new PgDeviceRegistry(pool, owner.tenant_id, mcMembership.identity);
 // WP-MC7: MC-4a-tilliten for v1-godkjennere (klasse D = `signed`) - en no-op med flagget AV (API/worker-parity).
 authorityV2.applyToDevices(deviceRegistry);
-// D-222: samme fiks som apps/api/src/main.ts - se den for full begrunnelse.
-await deviceRegistry.refresh().catch((err) => {
-  console.error(JSON.stringify({
-    msg: "device_registry_initial_refresh_failed",
-    error: err instanceof Error ? err.message : String(err)
-  }));
-});
 // WP-K (D-471, JARVIS-053): varig policy-journal (AV som standard; `JARVIS_POLICY_AUDIT_SINK=db` skriver hver avgjørelse til `policy_decisions`). Samme sink-kode som api; retensjonssveipet kjører i api.
 // En sink-feil kan aldri endre en avgjørelse (telt i `policy.auditStats()` og sinkens egen statistikk). Uten flagget er `policyAuditSink` null og PolicyGateway bruker ringbufferen som før.
 const policyAuditSink = createPolicyAuditSinkFromEnv(pool);
