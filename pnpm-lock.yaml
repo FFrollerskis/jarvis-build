@@ -59,9 +59,6 @@ importers:
       '@jarvis/diagnostics':
         specifier: workspace:*
         version: link:../../modules/diagnostics
-      '@jarvis/empire':
-        specifier: workspace:*
-        version: link:../../modules/empire
       '@jarvis/empire-runtime':
         specifier: workspace:*
         version: link:../../modules/empire-runtime

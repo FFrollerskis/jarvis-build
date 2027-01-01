@@ -21,7 +21,6 @@
     "@jarvis/conversation-graph": "workspace:*",
     "@jarvis/core": "workspace:*",
     "@jarvis/diagnostics": "workspace:*",
-    "@jarvis/empire": "workspace:*",
     "@jarvis/empire-runtime": "workspace:*",
     "@jarvis/erasure": "workspace:*",
     "@jarvis/eval-lab": "workspace:*",
