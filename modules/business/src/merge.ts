@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { canonicalStringify, type JsonValue, type MemorySpace } from "@jarvis/contracts";
-import { findCardCharacterProblem, sanitizeParameterValue, writeAudit } from "@jarvis/core";
+import { findCardCharacterProblem, sanitizeParameterValue, scanForSecrets, writeAudit } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 
 /**
@@ -482,7 +482,7 @@ export class BusinessMergeService {
         moved = Object.values(merge.moved).reduce((sum, rows) => sum + rows.length, 0);
       }
       const { table, id } = ENTITY[type];
-      const lines: string[] = [];
+      const sides: Array<{ label: string; company: string | null; company_name: string | null; created: string; linked: number }> = [];
       for (const [label, recordId] of [["Kilde", sourceId], ["Mål", targetId]] as const) {
         const row = (await client.query(
           type === "contact"
@@ -498,14 +498,27 @@ export class BusinessMergeService {
           const counted = await client.query(`SELECT count(*)::int AS n FROM ${move.table} WHERE tenant_id = $1 AND memory_space_id = $2 AND ${move.column} = $3`, [tenantId, space, recordId]);
           linked += (counted.rows[0] as { n: number }).n;
         }
-        const firm = type !== "contact" ? "" : row.company_id === null ? "uten firma · " : row.company_name === null ? "firma ukjent · " : `firma ${cardName(row.company_name)} · `;
-        lines.push(`${label}: ${firm}opprettet ${new Date(row.created_at).toISOString().slice(0, 10)} · ${linked} ${linked === 1 ? "koblet rad" : "koblede rader"}`);
+        sides.push({ label, company: row.company_id, company_name: row.company_name, created: new Date(row.created_at).toISOString().slice(0, 10), linked });
       }
-      if (moved !== null) lines.push(`Flyttet ved sammenslåingen: ${moved} ${moved === 1 ? "rad" : "rader"}.`);
+      const tail: string[] = [];
+      if (moved !== null) tail.push(`Flyttet ved sammenslåingen: ${moved} ${moved === 1 ? "rad" : "rader"}.`);
       if (type === "contact") {
-        lines.push(action === "merge_records"
+        tail.push(action === "merge_records"
           ? "Samtykke vurderes samlet etter sammenslåingen: strengeste gjelder."
           : "Samtykke: tilbaketrekkinger og avslag fra sammenslåingen videreføres til begge.");
+      }
+      const render = (nameMax: number): string[] => [
+        ...sides.map((side) => {
+          const firm = type !== "contact" ? "" : side.company === null ? "uten firma · " : side.company_name === null ? "firma ukjent · " : `firma ${cardName(side.company_name, nameMax)} · `;
+          return `${side.label}: ${firm}opprettet ${side.created} · ${side.linked} ${side.linked === 1 ? "koblet rad" : "koblede rader"}`;
+        }),
+        ...tail
+      ];
+      // Kortets lagrede visning kuttes (`CARD_DISPLAY_MAX_CHARS`): korter firmanavnene til alt får plass, så samtykkelinjen sist aldri faller bort. Målt som det lagres (etter hemmelighetsskanning).
+      let lines = render(60);
+      for (const nameMax of [40, 30, 20, 10]) {
+        if (scanForSecrets(cardNoteText(lines)).text.length <= CARD_DISPLAY_MAX_CHARS) break;
+        lines = render(nameMax);
       }
       return lines;
     });
@@ -695,10 +708,15 @@ export class BusinessMergeService {
   }
 }
 
-/** Et firmanavn på kortet (kun visning): skjulte tegn sies i klartekst, og kortets egne merker `⟦ ⟧` kan ikke etterlignes. */
-function cardName(value: string): string {
+/** Bekreftelseslageret kutter kortets tilleggsvisning til så mange UTF-16-enheter (`summarizeCall`, `display`). */
+const CARD_DISPLAY_MAX_CHARS = 400;
+
+const cardNoteText = (lines: readonly string[]): string => lines.map((line) => `⟦${line}⟧`).join("\n");
+
+/** Et firmanavn på kortet (kun visning): skjulte tegn sies i klartekst, og kortets egne merker `⟦ ⟧` kan ikke etterlignes. `max` er tegn (kodepunkter). */
+function cardName(value: string, max: number): string {
   if (findCardCharacterProblem(value) !== null) return "(navnet har skjulte tegn)";
-  const shown = sanitizeParameterValue(value, 60).replace(/[⟦⟧]/g, "");
+  const shown = sanitizeParameterValue(value, max).replace(/[⟦⟧]/g, "");
   return shown === "" ? "(uten visbart navn)" : shown;
 }
 
@@ -713,7 +731,7 @@ export function crmMergeCardNote(service: BusinessMergeService): (key: string, p
     if (typeof tenantId !== "string" || (identity as { tenant_id?: unknown } | undefined)?.tenant_id !== tenantId) return undefined;
     const space = (parameters["memory_space"] !== undefined ? String(parameters["memory_space"]) : "business") as MemorySpace;
     const lines = await service.describeForCard(tenantId, space, key === "business.merge_records" ? "merge_records" : "split_merge", parameters);
-    return lines === null ? undefined : lines.map((line) => `⟦${line}⟧`).join("\n");
+    return lines === null ? undefined : cardNoteText(lines);
   };
 }
 

@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MemorySpace } from "@jarvis/contracts";
+import { summarizeCall } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import {
   BusinessMergeError, BusinessMergeService, BusinessService, MERGE_MOVES, companyDomainKey, crmMergeCardNote, normalizeEmail, normalizeName,
@@ -881,6 +882,33 @@ describe("fiksrunde 1: bekreftelseskortets tilleggsvisning (L4)", () => {
       "⟦Flyttet ved sammenslåingen: 2 rader.⟧",
       "⟦Samtykke: tilbaketrekkinger og avslag fra sammenslåingen videreføres til begge.⟧"
     ].join("\n"));
+  });
+
+  it("lange firmanavn kortes, så samtykkelinjen alltid overlever kortets lagrede visning (400 tegn)", async () => {
+    const t = await tenant();
+    // Tegn utenfor grunnplanet tar to UTF-16-enheter hver: 60 tegn navn er 120 enheter i kortets lagrede visning.
+    const name = "\u{1F9F1}".repeat(60);
+    const first = await seedCompany(db.admin, t, `${t}-a`, { name });
+    const second = await seedCompany(db.admin, t, `${t}-b`, { name });
+    const source = await seedContact(db.admin, t, `${t}-src`, { company: first });
+    const target = await seedContact(db.admin, t, `${t}-dst`, { company: second });
+    await CHILD_SEEDERS["business_leads"]!(db.admin, t, { contact: source });
+    const note = crmMergeCardNote(merge);
+    const shown = (display: string): string => {
+      const summary = summarizeCall({ tool_id: "business", action: "merge_records", parameters: {} }, [], display) as { display: string };
+      return summary.display;
+    };
+    const merged = (await note("business.merge_records", { tenant_id: t, entity_type: "contact", source_id: source, target_id: target }, identity(t)))!;
+    const done = await doMerge(t, "contact", source, target);
+    const split = (await note("business.split_merge", { tenant_id: t, merge_id: done.merge_id }, identity(t)))!;
+    for (const [text, line] of [[merged, "Samtykke vurderes samlet etter sammenslåingen: strengeste gjelder."], [split, "Samtykke: tilbaketrekkinger og avslag fra sammenslåingen videreføres til begge."]] as const) {
+      expect(shown(text), "den lagrede visningen er hele tilleggsteksten").toBe(text);
+      expect(text.split("\n").at(-1)).toBe(`⟦${line}⟧`);
+      expect(text).toContain("koblet rad");
+      // Kortingen går på hele tegn: ingen halve surrogatpar, og navnet merkes som kortet.
+      expect(text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+      expect(text.split("\n")[0]).toContain("\u{1F9F1}…");
+    }
   });
 
   it("selskaper: ingen firma- og samtykkelinje; ett koblet rad skrives i entall", async () => {
