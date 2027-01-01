@@ -317,7 +317,7 @@ describe("avgrensning", () => {
   });
 });
 
-describe("M2: oppdelingen skriver arvede restriksjoner, så eldre og ny kode er enige", () => {
+describe("oppdelingen skriver arvede restriksjoner, så eldre og ny kode er enige", () => {
   it("tilbakerulling: trukket på den ene mens de var sammenslått gir også per-rad-kode avslaget etter oppdelingen (merket, append-only, kun restriksjonen)", async () => {
     const source = await contactWith("none");
     const target = await contactWith("granted");
@@ -400,7 +400,7 @@ describe("M2: oppdelingen skriver arvede restriksjoner, så eldre og ny kode er 
     expect(await outcome(y.id)).toBe("DENIED");
   });
 
-  it("V1: en oppdelingskopi overstyrer ikke et nyere, uttrykkelig valg etter en ny sammenslåing, men gjelder igjen etter en ny oppdeling", async () => {
+  it("en oppdelingskopi overstyrer ikke et nyere, uttrykkelig valg etter en ny sammenslåing, men gjelder igjen etter en ny oppdeling", async () => {
     const [a, b] = [await contactWith("none"), await contactWith("none")];
     const first = await join(b, a);
     await record(a.id, "withdrawn");
@@ -429,6 +429,40 @@ describe("M2: oppdelingen skriver arvede restriksjoner, så eldre og ny kode er 
     await record(a.id, "granted");
     await join(b, a);
     await both([a, b], "DENIED", "bs egen kopi gjelder til b selv, eller den samlede posten, får en ny beslutning");
+  });
+
+  it.each([{ oldGrant: true }, { oldGrant: false }])("en ny sammenslåing opphever ingen restriksjon, selv etter et samtykke i en avsluttet sammenslåing (eget gammelt samtykke: $oldGrant)", async ({ oldGrant }) => {
+    const [a, b] = [await contactWith("none"), await contactWith(oldGrant ? "granted" : "none")];
+    const first = await join(b, a);
+    await record(a.id, "withdrawn");
+    await unjoin(first, b, a);
+    const second = await join(b, a);
+    await record(a.id, "granted");
+    await both([a, b], "ALLOWED", "nytt samtykke på den samlede posten");
+    await unjoin(second, b, a);
+    expect(await outcome(a.id)).toBe("ALLOWED");
+    expect(await outcome(b.id)).toBe("DENIED");
+    await join(b, a);
+    await both([a, b], "DENIED", "tredje sammenslåing: samtykket fra den avsluttede perioden løfter ikke kopien");
+    await record(a.id, "granted");
+    await both([a, b], "ALLOWED", "et nytt samtykke i den nye sammenslåingen gjelder");
+  });
+
+  it("tre kontakter: å slå inn en kontakt igjen opphever ikke dens restriksjon med et samtykke fra før", async () => {
+    const [a, b, c] = [await contactWith("none"), await contactWith("granted"), await contactWith("granted")];
+    const first = await join(b, a);
+    await record(a.id, "withdrawn");
+    await unjoin(first, b, a);
+    const ac = await join(a, c);
+    const bc = await join(b, c);
+    await record(a.id, "granted");
+    await unjoin(bc, b, c);
+    await unjoin(ac, a, c);
+    expect(await outcome(b.id)).toBe("DENIED");
+    await join(a, c);
+    expect(await outcome(b.id)).toBe("DENIED");
+    await join(b, c);
+    await both([a, b, c], "DENIED", "b slått inn igjen");
   });
 
   it("merket for oppdelingens kopier er reservert: en vanlig skriver kan ikke sette det", async () => {
@@ -461,8 +495,10 @@ describe("M2: oppdelingen skriver arvede restriksjoner, så eldre og ny kode er 
       everyone.push(...members.map((m) => m.id));
       let active: Array<{ id: string; source: Member; target: Member }> = [];
       const log: string[] = [];
+      const previous = new Map<string, ProcessingDecisionOutcome>();
       for (let step = 0; step < 40; step += 1) {
         const roll = random();
+        let justMerged = false;
         const merged = new Set(active.map((m) => m.source.id));
         const free = members.filter((m) => !merged.has(m.id));
         // En oppdeling er mulig når målet ikke er slått sammen videre (da må det leddet først).
@@ -471,6 +507,7 @@ describe("M2: oppdelingen skriver arvede restriksjoner, så eldre og ny kode er 
           const source = pick(free);
           const target = pick(free.filter((m) => m.id !== source.id));
           active.push({ id: await join(source, target), source, target });
+          justMerged = true;
           log.push(`merge ${source.id}>${target.id}`);
         } else if (roll < 0.5 && splittable.length > 0) {
           const chosen = pick(splittable);
@@ -484,8 +521,15 @@ describe("M2: oppdelingen skriver arvede restriksjoner, så eldre og ny kode er 
           log.push(`${member.id}=${state}`);
         }
         for (const member of members) {
+          const now = await outcome(member.id);
+          const was = previous.get(member.id) ?? "UNKNOWN_NOT_CONFIGURED";
+          const where = `frø ${seed}, ${member.id}: ${log.join("; ")}`;
+          // En sammenslåing gir aldri nytt samtykke og fjerner aldri en restriksjon.
+          if (justMerged && was !== "ALLOWED") expect(now, where).not.toBe("ALLOWED");
+          if (justMerged && was === "DENIED") expect(now, where).toBe("DENIED");
+          previous.set(member.id, now);
           if (active.some((m) => m.source.id === member.id || m.target.id === member.id)) continue;
-          expect(await olderCodeOutcome(member.id), `frø ${seed}, ${member.id}: ${log.join("; ")}`).toBe(await outcome(member.id));
+          expect(await olderCodeOutcome(member.id), where).toBe(now);
         }
       }
     }

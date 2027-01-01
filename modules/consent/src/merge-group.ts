@@ -12,8 +12,8 @@ import type { ConsentDecision, ConsentPurpose } from "./types.ts";
  *  4. ellers finnes det ikke noe samtykke (UNKNOWN_NOT_CONFIGURED).
  *
  * En oppdeling skriver i tillegg regel 2 ut som egne, restriktive beslutninger på de to kontaktene (`recordSplitRestrictions`), så en lesing som bare ser kontaktens egne rader (eldre kode) gir samme svar. Kopiene
- * teller kun som kontaktens egen beslutning: de er aldri selv kilder for regel 2 (da ville de spredt seg til kontakter som aldri var én post med den som trakk). Slås de to sammen igjen og den andre tar en nyere,
- * uttrykkelig beslutning, teller kopien ikke mens de er én post (`withoutOverruledCopies`).
+ * teller kun som kontaktens egen beslutning: de er aldri selv kilder for regel 2 (da ville de spredt seg til kontakter som aldri var én post med den som trakk). Slås de to sammen igjen og den andre DERETTER tar en
+ * nyere, uttrykkelig beslutning, teller kopien ikke mens de fortsatt er én post (`withoutOverruledCopies`); selve sammenslåingen opphever aldri en kopi.
  */
 
 export interface ConsentResolution {
@@ -125,16 +125,19 @@ function carriedTo(member: string, edges: readonly Edge[], decisions: readonly D
 }
 
 /**
- * En oppdelingskopi gjenspeiler den ANDRES beslutning. Er de to én post igjen, og har den andre tatt en nyere, uttrykkelig beslutning mens de var det, teller kopien ikke: eierens nyeste valg på den samlede posten
- * overstyres aldri av en avledet rad. Ellers (adskilt, eller ingen nyere beslutning der) gjelder kopien som kontaktens egen.
+ * En oppdelingskopi gjenspeiler den ANDRES beslutning. Er de to én post igjen, og har den andre tatt en nyere, uttrykkelig beslutning MENS de har vært det uten opphold, teller kopien ikke: eierens nyeste valg
+ * på den samlede posten overstyres aldri av en avledet rad. Ellers (adskilt, eller ingen slik beslutning) gjelder kopien som kontaktens egen. En beslutning fra en tidligere, avsluttet sammenslåing teller ikke:
+ * da kunne en ny sammenslåing opphevet en restriksjon.
  */
 function withoutOverruledCopies(edges: readonly Edge[], decisions: readonly Decided[]): Decided[] {
+  // Kun de AKTIVE sammenslåingene: at de binder paret sammen på beslutningens tidspunkt betyr at de har vært én post siden da.
+  const active = edges.filter((e) => e.until === null);
   return decisions.filter((copy) => {
     if (!isSplitCopy(copy.row.evidence)) return true;
     const from = (copy.row.evidence as { from_contact_id?: unknown }).from_contact_id;
     const holder = copy.row.contact_id;
-    if (typeof from !== "string" || !together(edges, holder, null).includes(from)) return true;
-    return !decisions.some((e) => e.row.contact_id === from && e.order < copy.order && !isSplitCopy(e.row.evidence) && together(edges, holder, e.at).includes(from));
+    if (typeof from !== "string") return true;
+    return !decisions.some((e) => e.row.contact_id === from && e.order < copy.order && !isSplitCopy(e.row.evidence) && together(active, holder, e.at).includes(from));
   });
 }
 
