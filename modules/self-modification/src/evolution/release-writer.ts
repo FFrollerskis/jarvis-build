@@ -1,12 +1,12 @@
 import type pg from "pg";
 import type { JsonValue } from "@jarvis/contracts";
 import {
-  ROLLBACK_REASONS, evidenceText, isGitSha, manifestDigest, manifestProblems,
+  ROLLBACK_REASONS, earlierReleaseProblems, evidenceText, isDeployAuthorized, isGitSha, manifestDigest, manifestProblems,
   type ManifestContent, type PlanDecision, type ReleaseHealth
 } from "./release-register.ts";
 import { isChangeKind } from "./change-kind.ts";
 import type { ReleaseStage } from "./release-gate.ts";
-import { assessAdvance, baselineLkgBlock, getRelease, releaseHistory, type AdvanceAssessment, type AdvanceInput } from "./release-store.ts";
+import { abandonBlock, assessAdvance, assessManifest, earlierReleases, getRelease, releaseHistory, type AdvanceAssessment, type AdvanceInput } from "./release-store.ts";
 
 /**
  * WP-EV8 del a: SKRIVE-siden av utgivelsesregisteret. Kun eierens CLI (`apps/api/src/release-cli.ts`) bruker den, med admin-pool (runtime-rollen har bare SELECT i databasen). Bevisst IKKE eksportert av pakkens
@@ -53,27 +53,41 @@ async function appendEvent(
   return inserted.rows[0]!["seq"] as number;
 }
 
-/** Ny utgivelse i `shadow` (kun et godkjent `decidePlan`-resultat kan skrives). */
-export async function writePlan(pool: pg.Pool, actor: ReleaseActor, plan: Extract<PlanDecision, { ok: true }>): Promise<{ release_id: string }> {
-  return inRegister(pool, async (client) => {
-    const run = await client.query("INSERT INTO release_runs (git_sha, change_class, kind) VALUES ($1, $2, $3) RETURNING release_id", [plan.git_sha, plan.change_class, plan.kind]);
-    const release_id = run.rows[0]!["release_id"] as string;
-    await appendEvent(client, actor, { release_id, event_type: "planned", stage: "shadow", evidence: { git_sha: plan.git_sha, change_class: plan.change_class, kind: plan.kind, needs_canary: plan.needs_canary } });
-    return { release_id };
-  });
-}
-
-/** Et avslått forslag (f.eks. E3 eller under typens gulv) står i kjeden, uten at det finnes en utgivelse. Kun lukkede verdier lagres (ukjent verdi blir `ukjent`): loggen er uforanderlig og får aldri fritekst. */
-export async function writeRefusedPlan(pool: pg.Pool, actor: ReleaseActor, plan: { git_sha: string; change_class: string; kind: string; reasons: string[] }): Promise<void> {
-  const evidence = {
+/** Kun lukkede verdier lagres for et avslått forslag (ukjent verdi blir `ukjent`): loggen er uforanderlig og får aldri fritekst. */
+function refusedPlanEvidence(plan: { git_sha: string; change_class: string; kind: string; reasons: string[] }): Record<string, JsonValue> {
+  return {
     action: "plan",
     git_sha: isGitSha(plan.git_sha) ? plan.git_sha : "ukjent",
     change_class: ["E0", "E1", "E2", "E3"].includes(plan.change_class) ? plan.change_class : "ukjent",
     kind: isChangeKind(plan.kind) ? plan.kind : "ukjent",
     reasons: plan.reasons.filter((r) => /^[a-z0-9_]{1,64}$/.test(r))
   };
+}
+
+export type PlanResult = { readonly ok: true; readonly release_id: string } | WriteRefusal;
+
+/**
+ * Ny utgivelse i `shadow` (kun et godkjent `decidePlan`-resultat kan skrives). Registerets egne krav (ingen annen åpen utgivelse av commiten, aldri lavere klasse enn en tidligere) vurderes INNE i låsen; et
+ * avslag står i kjeden.
+ */
+export async function writePlan(pool: pg.Pool, actor: ReleaseActor, plan: Extract<PlanDecision, { ok: true }>): Promise<PlanResult> {
+  return inRegister(pool, async (client): Promise<PlanResult> => {
+    const reasons = earlierReleaseProblems(await earlierReleases(client, plan.git_sha), plan.change_class);
+    if (reasons.length > 0) {
+      await appendEvent(client, actor, { release_id: null, event_type: "refused", stage: null, evidence: refusedPlanEvidence({ git_sha: plan.git_sha, change_class: plan.change_class, kind: plan.kind, reasons }) });
+      return { ok: false, reasons };
+    }
+    const run = await client.query("INSERT INTO release_runs (git_sha, change_class, kind) VALUES ($1, $2, $3) RETURNING release_id", [plan.git_sha, plan.change_class, plan.kind]);
+    const release_id = run.rows[0]!["release_id"] as string;
+    await appendEvent(client, actor, { release_id, event_type: "planned", stage: "shadow", evidence: { git_sha: plan.git_sha, change_class: plan.change_class, kind: plan.kind, needs_canary: plan.needs_canary } });
+    return { ok: true, release_id };
+  });
+}
+
+/** Et avslått forslag fra den rene regelen (f.eks. E3 eller under typens gulv) står i kjeden, uten at det finnes en utgivelse. */
+export async function writeRefusedPlan(pool: pg.Pool, actor: ReleaseActor, plan: { git_sha: string; change_class: string; kind: string; reasons: string[] }): Promise<void> {
   await inRegister(pool, async (client) => {
-    await appendEvent(client, actor, { release_id: null, event_type: "refused", stage: null, evidence });
+    await appendEvent(client, actor, { release_id: null, event_type: "refused", stage: null, evidence: refusedPlanEvidence(plan) });
   });
 }
 
@@ -89,7 +103,7 @@ export async function writeAdvance(pool: pg.Pool, actor: ReleaseActor, releaseId
     const assessment = await assessAdvance(client, run, input);
     const { decision } = assessment;
     const evidence: Record<string, JsonValue> = {
-      action: "advance", git_sha: run.git_sha, change_class: run.change_class, kind: run.kind, from: decision.from, to: decision.target, needs_canary: decision.needs_canary,
+      action: "advance", git_sha: run.git_sha, change_class: run.change_class, kind: run.kind, from: decision.from, to: decision.target, requested: input.expected_to, needs_canary: decision.needs_canary,
       eval_comparison_id: input.evals.ok ? input.evals.comparison_id : run.eval_comparison_id, review_attested: assessment.review_ref,
       constitution: input.constitution.verified ? { version: input.constitution.version, digest: input.constitution.digest } : { unverified: input.constitution.code },
       usage: { ...assessment.usage }, lkg_git_sha: assessment.lkg?.git_sha ?? null,
@@ -110,21 +124,21 @@ export async function writeAdvance(pool: pg.Pool, actor: ReleaseActor, releaseId
 }
 
 /**
- * Registrerer at en utrulling ER gjort (eier-attestert; utføreren som måler den kommer i del b). `authorized` sier om registeret hadde gått inn i nettopp dette trinnet; en utrulling registeret ikke hadde
- * autorisert, registreres likevel (sannheten skal stå i loggen og teller i budsjettet), men kan aldri brukes som canary-evidens.
+ * Registrerer at en utrulling ER gjort (eier-attestert; utføreren som måler den kommer i del b). `authorized` sier om registeret hadde gått inn i nettopp dette trinnet på en levende utgivelse; en utrulling registeret
+ * ikke hadde autorisert, registreres likevel (sannheten skal stå i loggen og teller i budsjettet), men kan aldri brukes som canary-evidens eller som grunnlag for LKG.
  */
 export async function writeDeploy(pool: pg.Pool, actor: ReleaseActor, releaseId: string, stage: ReleaseStage): Promise<{ ok: true; authorized: boolean } | WriteRefusal> {
   if (stage === "shadow") return { ok: false, reasons: ["deploy_stage_invalid"] };
   return inRegister(pool, async (client): Promise<{ ok: true; authorized: boolean } | WriteRefusal> => {
     const run = await getRelease(client, releaseId, { forUpdate: true });
     if (run === null) return { ok: false, reasons: ["release_unknown"] };
-    const authorized = run.stage === stage;
+    const authorized = isDeployAuthorized(run.stage, stage, await releaseHistory(client, releaseId));
     await appendEvent(client, actor, { release_id: releaseId, event_type: "deploy", stage, evidence: { git_sha: run.git_sha, authorized } });
     return { ok: true, authorized };
   });
 }
 
-/** Registrerer en tilbakerulling (lukket årsaksliste). Utgivelsen kan deretter aldri gå videre. */
+/** Registrerer en tilbakerulling (lukket årsaksliste). Commiten er deretter stoppet: ingen utgivelse av den, planlagt før nå, kan gå videre eller bli LKG. */
 export async function writeRollback(pool: pg.Pool, actor: ReleaseActor, releaseId: string, reason: string): Promise<{ ok: true } | WriteRefusal> {
   if (!ROLLBACK_REASONS.includes(reason)) return { ok: false, reasons: ["rollback_reason_invalid"] };
   return inRegister(pool, async (client): Promise<{ ok: true } | WriteRefusal> => {
@@ -135,35 +149,38 @@ export async function writeRollback(pool: pg.Pool, actor: ReleaseActor, releaseI
   });
 }
 
+/** Lukker en utgivelse som aldri har vært rullet ut til canary eller full, uten å merke commiten som dårlig. Den går aldri videre igjen. */
+export async function writeAbandon(pool: pg.Pool, actor: ReleaseActor, releaseId: string): Promise<{ ok: true } | WriteRefusal> {
+  return inRegister(pool, async (client): Promise<{ ok: true } | WriteRefusal> => {
+    const run = await getRelease(client, releaseId, { forUpdate: true });
+    if (run === null) return { ok: false, reasons: ["release_unknown"] };
+    const block = await abandonBlock(client, run);
+    if (block !== null) return { ok: false, reasons: [block] };
+    await appendEvent(client, actor, { release_id: releaseId, event_type: "abandoned", stage: run.stage, evidence: { git_sha: run.git_sha } });
+    return { ok: true };
+  });
+}
+
 /**
- * Registrerer et manifest (image-id-er, konfig-hash, migrasjonshode, helsedom, LKG-merke). Uten `release_id` er det grunnlinjen (det som kjører nå, før registeret). En utgivelses manifest kan kun merkes LKG når
- * utgivelsen står i `full` og ikke er rullet tilbake, og en grunnlinje kan ikke merke en commit som har en utgivelse under vei eller en tilbakerullet utgivelse: en uprøvd kandidat er aldri «sist kjent god».
+ * Registrerer et manifest (image-id-er, konfig-hash, migrasjonshode, helsedom, LKG-merke). Uten `release_id` er det grunnlinjen (det som kjører nå, uten en utgivelse). Reglene for hva som kan merkes LKG står i
+ * `assessManifest`; `manualBaseline` (bryteren `--manual-baseline`) lagres som evidens og vises som «attestert av eier, ikke gått gjennom trinnene».
  */
-export async function writeManifest(pool: pg.Pool, actor: ReleaseActor, manifest: ManifestContent): Promise<{ ok: true; manifest_seq: number } | WriteRefusal> {
+export async function writeManifest(pool: pg.Pool, actor: ReleaseActor, manifest: ManifestContent, options: { readonly manualBaseline?: boolean } = {}): Promise<{ ok: true; manifest_seq: number } | WriteRefusal> {
+  const manualBaseline = options.manualBaseline === true;
   const problems = manifestProblems(manifest);
+  if (manualBaseline && (manifest.release_id !== null || !manifest.lkg)) problems.push("manual_baseline_requires_lkg_without_release");
   if (problems.length > 0) return { ok: false, reasons: problems };
   return inRegister(pool, async (client): Promise<{ ok: true; manifest_seq: number } | WriteRefusal> => {
-    let stage: ReleaseStage | null = null;
-    if (manifest.release_id !== null) {
-      const run = await getRelease(client, manifest.release_id, { forUpdate: true });
-      if (run === null) return { ok: false, reasons: ["release_unknown"] };
-      if (run.git_sha !== manifest.git_sha) return { ok: false, reasons: ["manifest_sha_mismatch"] };
-      stage = run.stage;
-      if (manifest.lkg && run.stage !== "full") return { ok: false, reasons: ["lkg_requires_full_release"] };
-      if (manifest.lkg && (await releaseHistory(client, run.release_id)).rolled_back) return { ok: false, reasons: ["lkg_rolled_back"] };
-    } else if (manifest.lkg) {
-      // Uten `release_id` er manifestet en grunnlinje: den kan aldri merke en kandidat under utgivelse, eller en tilbakerullet commit, som «sist kjent god».
-      const block = await baselineLkgBlock(client, manifest.git_sha);
-      if (block !== null) return { ok: false, reasons: [block] };
-    }
+    const assessment = await assessManifest(client, manifest, { manualBaseline });
+    if (assessment.block !== null) return { ok: false, reasons: [assessment.block] };
     const inserted = await client.query(
       `INSERT INTO release_manifests (release_id, git_sha, images, config_hash, migration_head, health, lkg) VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7) RETURNING manifest_seq::int AS manifest_seq`,
       [manifest.release_id, manifest.git_sha, JSON.stringify(manifest.images), manifest.config_hash, manifest.migration_head, manifest.health, manifest.lkg]
     );
     const manifest_seq = inserted.rows[0]!["manifest_seq"] as number;
     await appendEvent(client, actor, {
-      release_id: manifest.release_id, event_type: "manifest", stage,
-      evidence: { manifest_seq, manifest_digest: manifestDigest(manifest), git_sha: manifest.git_sha, health: manifest.health as ReleaseHealth, lkg: manifest.lkg }
+      release_id: manifest.release_id, event_type: "manifest", stage: assessment.stage,
+      evidence: { manifest_seq, manifest_digest: manifestDigest(manifest), git_sha: manifest.git_sha, health: manifest.health as ReleaseHealth, lkg: manifest.lkg, ...(manualBaseline ? { manual_baseline: true } : {}) }
     });
     return { ok: true, manifest_seq };
   });

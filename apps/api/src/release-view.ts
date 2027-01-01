@@ -30,7 +30,7 @@ export function createReleasePlaneView(deps: ReleaseViewDeps): () => Promise<Rel
     ]);
     return {
       schema_present: true, freeze, constitution, usage: computeDeployUsage(events, now),
-      lkg: lkg === null ? null : { git_sha: lkg.git_sha, recorded_at: lkg.recorded_at, images: lkg.images }, chain, releases
+      lkg: lkg === null ? null : { git_sha: lkg.git_sha, recorded_at: lkg.recorded_at, images: lkg.images, attested_only: lkg.release_id === null, manual_baseline: lkg.manual_baseline }, chain, releases
     };
   };
 }

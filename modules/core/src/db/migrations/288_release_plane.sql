@@ -5,6 +5,7 @@
 -- Rettigheter: runtime-rollen har KUN SELECT; all skriving er eierens CLI (`ops/nas/release.sh`, admin-pool). Ingenting her utfører, deployer eller ruller tilbake noe.
 -- Integritet i databasen selv, ikke bare i appkoden:
 --   * en utgivelse starter i `shadow` uten evidens, og trinnene går NØYAKTIG shadow -> staging -> canary -> full (aldri hopp, aldri tilbake); hvert skifte krever en `advanced`-hendelse i SAMME transaksjon;
+--   * en forlatt utgivelse går aldri videre, og en tilbakerulling av HVILKEN SOM HELST utgivelse av samme commit, registrert etter utgivelsens plan, stopper den (tilbakerullingen gjelder commiten, ikke bare raden);
 --   * en utgivelse kan ikke opprettes uten en `planned`-hendelse (utsatt constraint-trigger); identitet (sha, klasse, type) og bundet evidens kan aldri endres; utgivelser slettes aldri;
 --   * E3 kan ikke finnes, og klassen kan ikke ligge under typens gulv (speiler `KIND_MINIMUM_CLASS`, paritetstestet);
 --   * `release_events` og `release_manifests` er append-only (UPDATE/DELETE/TRUNCATE forbudt); `seq`, `at`, `txid` og hashene settes av databasen;
@@ -44,7 +45,8 @@ CREATE INDEX release_runs_created_idx ON release_runs (created_at);
 CREATE TABLE release_events (
   seq         bigint      PRIMARY KEY,
   release_id  uuid        REFERENCES release_runs (release_id),
-  event_type  text        NOT NULL CHECK (event_type IN ('planned', 'advanced', 'refused', 'deploy', 'rollback', 'manifest')),
+  -- `abandoned`: utgivelsen er lukket uten utrulling og uten å merke commiten som dårlig (kan aldri gå videre; sperrer ikke LKG for commiten).
+  event_type  text        NOT NULL CHECK (event_type IN ('planned', 'advanced', 'refused', 'deploy', 'rollback', 'manifest', 'abandoned')),
   stage       text        CHECK (stage IS NULL OR stage IN ('shadow', 'staging', 'canary', 'full')),
   actor       text        NOT NULL CHECK (actor ~ '^(person:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}|system:[a-z_]{1,32})$'),
   -- kanonisk JSON (sorterte nøkler) skrevet av appen: ids, koder og tall; aldri fritekst eller hemmeligheter
@@ -142,6 +144,15 @@ BEGIN
     END IF;
     IF NOT EXISTS (SELECT 1 FROM release_events e WHERE e.release_id = NEW.release_id AND e.event_type = 'advanced' AND e.stage = NEW.stage AND e.txid = txid_current()) THEN
       RAISE EXCEPTION 'release_stage_machine: et trinnskifte krever en advanced-hendelse i samme transaksjon';
+    END IF;
+    IF EXISTS (SELECT 1 FROM release_events e WHERE e.release_id = NEW.release_id AND e.event_type = 'abandoned') THEN
+      RAISE EXCEPTION 'release_stage_machine: en forlatt utgivelse går aldri videre';
+    END IF;
+    IF EXISTS (SELECT 1 FROM release_events e JOIN release_runs r ON r.release_id = e.release_id
+                WHERE r.git_sha = NEW.git_sha AND e.event_type = 'rollback'
+                  -- uten planhendelse (kan bare skje ved inngrep utenom appen) teller enhver tilbakerulling av commiten
+                  AND e.seq > coalesce((SELECT min(p.seq) FROM release_events p WHERE p.release_id = NEW.release_id AND p.event_type = 'planned'), 0)) THEN
+      RAISE EXCEPTION 'release_stage_machine: commiten er rullet tilbake etter at denne utgivelsen ble planlagt';
     END IF;
   END IF;
   NEW.updated_at := clock_timestamp();

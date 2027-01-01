@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { ChangeKind } from "./change-kind.ts";
 import type { DeployUsage, ReleaseStage, SystemSignals } from "./release-gate.ts";
-import { computeDeployUsage, decideAdvance, isReviewRef, manifestDigest, releaseEventHash, utcDayStart, type AdvanceDecision, type BudgetEvent, type ConstitutionFact, type EvalFact, type ReleaseClass, type ReleaseEventType, type ReleaseHealth } from "./release-register.ts";
+import { computeDeployUsage, decideAdvance, isReviewRef, manifestDigest, releaseEventHash, utcDayStart, type AdvanceDecision, type BudgetEvent, type ConstitutionFact, type EarlierRelease, type EvalFact, type ReleaseClass, type ReleaseEventType, type ReleaseHealth } from "./release-register.ts";
 
 /**
  * WP-EV8 del a: LESE-siden av utgivelsesregisteret (kun SELECT). Runtime-rollen (`jarvis_app`) har bare SELECT, så både api (Evolusjon-senteret) og CLI kan bruke dette. Skrivingen bor i `release-writer.ts`,
@@ -34,10 +34,17 @@ export interface LkgManifest {
   readonly config_hash: string;
   readonly migration_head: string;
   readonly recorded_at: Date;
+  /** Registrert med den særskilte bryteren `--manual-baseline` (eier-attestert grunnlinje selv om en LKG fantes). */
+  readonly manual_baseline: boolean;
 }
 
 export interface ReleaseHistory {
+  /** Commiten er rullet tilbake (av HVILKEN SOM HELST utgivelse av samme sha) etter at denne utgivelsen ble planlagt. */
   readonly rolled_back: boolean;
+  readonly abandoned: boolean;
+  /** Noen utrulling til canary eller full er registrert (autorisert eller ikke): utgivelsen kan da ikke forlates. */
+  readonly production_deploy: boolean;
+  readonly authorized_full_deploy: boolean;
   readonly latest_health: ReleaseHealth | null;
   readonly canary: { readonly deployed: boolean; readonly healthy_after: boolean };
 }
@@ -50,7 +57,8 @@ export interface ReleasePlaneView {
   readonly constitution: ConstitutionFact;
   /** Forbruket i inneværende UTC-time og -døgn; `null` når migrasjon 288 ikke er kjørt. */
   readonly usage: DeployUsage | null;
-  readonly lkg: { readonly git_sha: string; readonly recorded_at: Date; readonly images: Readonly<Record<string, string>> } | null;
+  /** `attested_only`: manifestet er en grunnlinje uten utgivelse (eier-attestert, ikke gått gjennom trinnene). */
+  readonly lkg: { readonly git_sha: string; readonly recorded_at: Date; readonly images: Readonly<Record<string, string>>; readonly attested_only: boolean; readonly manual_baseline: boolean } | null;
   readonly chain: ChainState | null;
   readonly releases: readonly ReleaseSummary[];
 }
@@ -104,29 +112,48 @@ export async function budgetEvents(db: Queryable, since: Date): Promise<BudgetEv
   return rows as BudgetEvent[];
 }
 
+/** Utgivelsens egen planhendelse. Uten den (kun mulig ved inngrep utenom appen) teller enhver tilbakerulling av commiten. */
+const PLANNED_SEQ = (releaseId: string): string => `coalesce((SELECT min(p.seq) FROM release_events p WHERE p.release_id = ${releaseId} AND p.event_type = 'planned'), 0)`;
+/** Er commiten til `releaseId` rullet tilbake etter at akkurat denne utgivelsen ble planlagt? (samme regel som databasens trinnmaskin) */
+const ROLLED_BACK_AFTER_PLAN = (releaseId: string, sha: string): string =>
+  `EXISTS (SELECT 1 FROM release_events e JOIN release_runs o ON o.release_id = e.release_id WHERE o.git_sha = ${sha} AND e.event_type = 'rollback' AND e.seq > ${PLANNED_SEQ(releaseId)})`;
+const HAS_EVENT = (releaseId: string, type: string): string => `EXISTS (SELECT 1 FROM release_events x WHERE x.release_id = ${releaseId} AND x.event_type = '${type}')`;
+
 /**
- * Siste kjente gode tilstand: nyeste friske LKG-manifest (skrevet gjennom registeret, dvs. med kjedehendelse) for en ANNEN commit enn `excludeSha`, der samme commit ikke senere har fått en dårlig dom
- * eller en registrert tilbakerulling. `null` = ingen (porten nekter da: `last_known_good_missing`).
+ * Siste kjente gode tilstand: nyeste friske LKG-manifest (skrevet gjennom registeret, dvs. med nøyaktig én kjedehendelse hvis avtrykk stemmer med raden) for en ANNEN commit enn `excludeSha`, der samme commit
+ * ikke senere har fått en dårlig dom eller en registrert tilbakerulling (rekkefølgen er kjedens `seq`, aldri klokker). `null` = ingen (porten nekter da: `last_known_good_missing`).
  */
 export async function currentLkg(db: Queryable, excludeSha: string | null): Promise<LkgManifest | null> {
   const rows = (await db.query(
-    `SELECT m.manifest_seq::int AS manifest_seq, m.release_id, m.git_sha, m.images, m.config_hash, m.migration_head, m.recorded_at
+    `SELECT m.manifest_seq::int AS manifest_seq, m.release_id, m.git_sha, m.images, m.config_hash, m.migration_head, m.health, m.lkg, m.recorded_at, w.release_id AS event_release_id, w.evidence AS event_evidence,
+            (SELECT count(*)::int FROM release_events d WHERE d.event_type = 'manifest' AND d.evidence::jsonb->>'manifest_seq' = m.manifest_seq::text) AS event_count
        FROM release_manifests m
+       JOIN release_events w ON w.event_type = 'manifest' AND w.evidence::jsonb->>'manifest_seq' = m.manifest_seq::text
       WHERE m.lkg AND m.health = 'healthy' AND ($1::text IS NULL OR m.git_sha <> $1)
-        AND EXISTS (SELECT 1 FROM release_events w WHERE w.event_type = 'manifest' AND w.evidence::jsonb->>'manifest_seq' = m.manifest_seq::text)
-        AND NOT EXISTS (SELECT 1 FROM release_manifests n WHERE n.git_sha = m.git_sha AND n.manifest_seq > m.manifest_seq AND n.health <> 'healthy')
-        AND NOT EXISTS (SELECT 1 FROM release_events e JOIN release_runs r ON r.release_id = e.release_id
-                         WHERE r.git_sha = m.git_sha AND e.event_type = 'rollback' AND e.at >= m.recorded_at)
-      ORDER BY m.manifest_seq DESC LIMIT 1`,
+        AND NOT EXISTS (SELECT 1 FROM release_events n WHERE n.event_type = 'manifest' AND n.seq > w.seq AND n.evidence::jsonb->>'git_sha' = m.git_sha AND n.evidence::jsonb->>'health' <> 'healthy')
+        AND NOT EXISTS (SELECT 1 FROM release_events e JOIN release_runs r ON r.release_id = e.release_id WHERE r.git_sha = m.git_sha AND e.event_type = 'rollback' AND e.seq > w.seq)
+      ORDER BY m.manifest_seq DESC`,
     [excludeSha]
-  )).rows;
-  return (rows[0] as LkgManifest | undefined) ?? null;
+  )).rows as Array<LkgManifest & { health: ReleaseHealth; lkg: boolean; event_release_id: string | null; event_evidence: string; event_count: number }>;
+  for (const row of rows) {
+    const evidence = JSON.parse(row.event_evidence) as { manifest_digest?: unknown; manual_baseline?: unknown };
+    // Et manifest som er endret etter registrering er aldri «sist kjent god» (bildet skal brukes til tilbakerulling).
+    if (row.event_count !== 1 || row.event_release_id !== row.release_id || evidence.manifest_digest !== manifestDigest(row)) continue;
+    return {
+      manifest_seq: row.manifest_seq, release_id: row.release_id, git_sha: row.git_sha, images: row.images, config_hash: row.config_hash, migration_head: row.migration_head,
+      recorded_at: row.recorded_at, manual_baseline: evidence.manual_baseline === true
+    };
+  }
+  return null;
 }
 
 /** Utgivelsens historikk slik porten trenger den, lest fra kjeden (rekkefølgen er `seq`, aldri klokker). */
 export async function releaseHistory(db: Queryable, releaseId: string): Promise<ReleaseHistory> {
   const row = (await db.query(
-    `SELECT EXISTS (SELECT 1 FROM release_events WHERE release_id = $1 AND event_type = 'rollback') AS rolled_back,
+    `SELECT ${ROLLED_BACK_AFTER_PLAN("$1", "(SELECT git_sha FROM release_runs WHERE release_id = $1)")} AS rolled_back,
+            ${HAS_EVENT("$1", "abandoned")} AS abandoned,
+            EXISTS (SELECT 1 FROM release_events WHERE release_id = $1 AND event_type = 'deploy' AND stage IN ('canary', 'full')) AS production_deploy,
+            EXISTS (SELECT 1 FROM release_events WHERE release_id = $1 AND event_type = 'deploy' AND stage = 'full' AND evidence::jsonb->>'authorized' = 'true') AS authorized_full_deploy,
             (SELECT max(seq) FROM release_events WHERE release_id = $1 AND event_type = 'deploy' AND stage = 'canary' AND evidence::jsonb->>'authorized' = 'true')::int AS canary_seq,
             (SELECT max(seq) FROM release_events WHERE release_id = $1 AND event_type = 'manifest')::int AS manifest_seq,
             (SELECT evidence::jsonb->>'health' FROM release_events
@@ -140,22 +167,75 @@ export async function releaseHistory(db: Queryable, releaseId: string): Promise<
   const latest = row["latest_health"] as ReleaseHealth | null;
   return {
     rolled_back: row["rolled_back"] === true,
+    abandoned: row["abandoned"] === true,
+    production_deploy: row["production_deploy"] === true,
+    authorized_full_deploy: row["authorized_full_deploy"] === true,
     latest_health: latest,
     canary: { deployed: canarySeq !== null, healthy_after: canarySeq !== null && manifestSeq !== null && manifestSeq > canarySeq && latest === "healthy" }
   };
 }
 
+/** Alle tidligere utgivelser av commiten (grunnlaget for reglene om en ny utgivelse). */
+export async function earlierReleases(db: Queryable, gitSha: string): Promise<EarlierRelease[]> {
+  const rows = (await db.query(
+    `SELECT r.change_class, r.stage, ${HAS_EVENT("r.release_id", "abandoned")} AS abandoned, ${ROLLED_BACK_AFTER_PLAN("r.release_id", "r.git_sha")} AS rolled_back
+       FROM release_runs r WHERE r.git_sha = $1`,
+    [gitSha]
+  )).rows;
+  return rows.map((r) => ({ change_class: r["change_class"] as ReleaseClass, stage: r["stage"] as ReleaseStage, abandoned: r["abandoned"] === true, rolled_back: r["rolled_back"] === true }));
+}
+
 /**
  * Hvorfor en grunnlinje (manifest uten utgivelse) ikke kan merke commiten som LKG, eller null: en tilbakerullet utgivelse (commiten må gjennom en ny utgivelse til `full`), eller en uprøvd kandidat (en
- * utgivelse som ikke står i `full`). Uten dette kunne reglene for `--release` omgås ved å utelate flagget.
+ * utgivelse som ikke står i `full` og ikke er forlatt). Uten dette kunne reglene for `--release` omgås ved å utelate flagget.
  */
 export async function baselineLkgBlock(db: Queryable, gitSha: string): Promise<"lkg_sha_rolled_back" | "lkg_sha_has_open_release" | null> {
   const rows = (await db.query(
-    `SELECT r.stage, EXISTS (SELECT 1 FROM release_events e WHERE e.release_id = r.release_id AND e.event_type = 'rollback') AS rolled_back FROM release_runs r WHERE r.git_sha = $1`,
+    `SELECT r.stage, ${HAS_EVENT("r.release_id", "rollback")} AS rolled_back, ${HAS_EVENT("r.release_id", "abandoned")} AS abandoned FROM release_runs r WHERE r.git_sha = $1`,
     [gitSha]
   )).rows;
   if (rows.some((r) => r["rolled_back"] !== false)) return "lkg_sha_rolled_back";
-  return rows.some((r) => r["stage"] !== "full") ? "lkg_sha_has_open_release" : null;
+  return rows.some((r) => r["stage"] !== "full" && r["abandoned"] !== true) ? "lkg_sha_has_open_release" : null;
+}
+
+export type ManifestAssessment = { readonly block: string } | { readonly block: null; readonly stage: ReleaseStage | null };
+
+/**
+ * Kan manifestet registreres slik det er (utover formfeil)? Brukes av BÅDE tørrkjøringen og skriveren (inne i låsen), så de to aldri kan bli uenige. En utgivelses manifest kan kun merkes LKG når utgivelsen står i
+ * `full`, ikke er rullet tilbake og har en autorisert utrulling til `full` registrert. En grunnlinje (uten utgivelse) kan ikke merke en kandidat under vei eller en tilbakerullet commit, og når en annen commit
+ * alt er LKG kreves den særskilte bryteren (`manualBaseline`): ellers kunne en commit som aldri har gått gjennom trinnene stille ta over som «sist kjent god».
+ */
+export async function assessManifest(db: Queryable, manifest: { release_id: string | null; git_sha: string; lkg: boolean }, options: { readonly manualBaseline: boolean }): Promise<ManifestAssessment> {
+  if (manifest.release_id !== null) {
+    const run = await getRelease(db, manifest.release_id, { forUpdate: false });
+    if (run === null) return { block: "release_unknown" };
+    if (run.git_sha !== manifest.git_sha) return { block: "manifest_sha_mismatch" };
+    if (manifest.lkg) {
+      if (run.stage !== "full") return { block: "lkg_requires_full_release" };
+      const history = await releaseHistory(db, run.release_id);
+      if (history.rolled_back) return { block: "lkg_rolled_back" };
+      if (!history.authorized_full_deploy) return { block: "lkg_requires_authorized_full_deploy" };
+    }
+    return { block: null, stage: run.stage };
+  }
+  if (manifest.lkg) {
+    const block = await baselineLkgBlock(db, manifest.git_sha);
+    if (block !== null) return { block };
+    if (!options.manualBaseline) {
+      const current = await currentLkg(db, null);
+      if (current !== null && current.git_sha !== manifest.git_sha) return { block: "lkg_manual_baseline_required" };
+    }
+  }
+  return { block: null, stage: null };
+}
+
+/** Hvorfor en utgivelse ikke kan forlates, eller null. Forlating lukker bare en utgivelse som aldri har rørt produksjon. */
+export async function abandonBlock(db: Queryable, run: ReleaseRun): Promise<"release_abandoned" | "release_rolled_back" | "abandon_stage_full" | "abandon_after_production_deploy" | null> {
+  const history = await releaseHistory(db, run.release_id);
+  if (history.abandoned) return "release_abandoned";
+  if (history.rolled_back) return "release_rolled_back";
+  if (run.stage === "full") return "abandon_stage_full";
+  return history.production_deploy ? "abandon_after_production_deploy" : null;
 }
 
 /** Brukes eval-sammenligningen allerede av en ANNEN utgivelse? */
@@ -209,6 +289,8 @@ export interface AdvanceInput {
   readonly evals: EvalFact;
   /** Attestert review-referanse oppgitt nå; utelatt/`null` = den som allerede er bundet (om noen). */
   readonly review_ref: string | null;
+  /** Trinnet eieren ber om (`--to`). */
+  readonly expected_to: ReleaseStage;
 }
 
 export interface AdvanceAssessment {
@@ -227,7 +309,7 @@ export interface AdvanceAssessment {
  */
 export async function assessAdvance(db: Queryable, run: ReleaseRun, input: AdvanceInput): Promise<AdvanceAssessment> {
   const now = await databaseNow(db);
-  const usage = computeDeployUsage(await budgetEvents(db, utcDayStart(now)), now);
+  const usage = computeDeployUsage(await budgetEvents(db, utcDayStart(now)), now, { excludeFromAutoMerge: run.release_id });
   const lkg = await currentLkg(db, run.git_sha);
   const history = await releaseHistory(db, run.release_id);
   const chain = await verifyReleaseChain(db);
@@ -241,7 +323,7 @@ export async function assessAdvance(db: Queryable, run: ReleaseRun, input: Advan
   const review = run.review_ref ?? (given !== null && extra.length === 0 ? given : null);
   const decision = decideAdvance({
     change_class: run.change_class, kind: run.kind, stage: run.stage, signals: input.signals, constitution: input.constitution, usage, lkg_stored: lkg !== null, evals,
-    review_attested: review !== null, rolled_back: history.rolled_back, latest_health: history.latest_health, canary: history.canary
+    review_attested: review !== null, expected_to: input.expected_to, rolled_back: history.rolled_back, abandoned: history.abandoned, latest_health: history.latest_health, canary: history.canary
   });
   // Et ødelagt register er ingen kilde for noe: ingen trinnskifter før eieren har sett på det.
   if (!chain.ok) extra.push("register_chain_broken");

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  CHANGE_KINDS, KIND_MINIMUM_CLASS, computeDeployUsage, decideAdvance, decidePlan, evidenceText, isReviewRef, manifestDigest, manifestProblems, releaseEventHash, utcDayStart, utcHourStart,
-  MAX_EVIDENCE_CHARS, NEXT_STAGE, RELEASE_STAGES,
-  needsCanary, type AdvanceFacts, type BudgetEvent, type ChangeKind, type EvChangeClass, type ReleaseClass, type ReleaseStage, type SystemSignals
+  CHANGE_KINDS, KIND_MINIMUM_CLASS, computeDeployUsage, decideAdvance, decidePlan, earlierReleaseProblems, evidenceText, isDeployAuthorized, isOpenRelease, isReviewRef, manifestDigest, manifestProblems, releaseEventHash,
+  utcDayStart, utcHourStart, MAX_EVIDENCE_CHARS, MIN_CANDIDATE_QUALITY, NEXT_STAGE, RELEASE_STAGES,
+  needsCanary, type AdvanceFacts, type BudgetEvent, type ChangeKind, type EarlierRelease, type EvChangeClass, type ReleaseClass, type ReleaseStage, type SystemSignals
 } from "../src/index.ts";
 
 /** WP-EV8 del a: de rene reglene i utgivelsesregisteret (ingen database). Hver avvisningsårsak har en egen, positiv OG negativ kontroll. */
@@ -13,7 +13,7 @@ const facts = (over: Partial<AdvanceFacts> = {}): AdvanceFacts => ({
   change_class: "E0", kind: "config", stage: "shadow", signals: CLEAN,
   constitution: { verified: true, version: 1, digest: "d".repeat(64), caps: CAPS },
   usage: { deploys_today: 0, deploys_this_hour: 0, auto_merges_today: 0 }, lkg_stored: true,
-  evals: { ok: true, comparison_id: `evc_${"1".repeat(32)}` }, review_attested: false, rolled_back: false, latest_health: null,
+  evals: { ok: true, comparison_id: `evc_${"1".repeat(32)}` }, review_attested: false, expected_to: NEXT_STAGE[over.stage ?? "shadow"] ?? "full", rolled_back: false, abandoned: false, latest_health: null,
   canary: { deployed: false, healthy_after: false }, ...over
 });
 const reasons = (over: Partial<AdvanceFacts> = {}): string[] => decideAdvance(facts(over)).reasons;
@@ -97,6 +97,18 @@ describe("decideAdvance: trinnrekkefølgen og kravene per klasse", () => {
     expect(reasons({ latest_health: "unknown" })).toEqual(["release_unhealthy"]);
     expect(reasons({ latest_health: "healthy" })).toEqual([]);
   });
+  it("`--to` må være NØYAKTIG neste trinn; en gjentatt kommando flytter aldri to trinn; en utgivelse i `full` sier bare at den er ferdig", () => {
+    for (const stage of ["shadow", "staging", "canary"] as const) {
+      for (const expected_to of ["staging", "canary", "full"] as const) {
+        const got = reasons({ stage, expected_to });
+        expect(got, `${stage} -> ${expected_to}`).toEqual(expected_to === NEXT_STAGE[stage] ? [] : ["advance_stage_mismatch"]);
+      }
+    }
+    expect(reasons({ stage: "full", expected_to: "full" })).toEqual(["already_full"]);
+  });
+  it("en forlatt utgivelse går aldri videre", () => {
+    expect(reasons({ abandoned: true })).toEqual(["release_abandoned"]);
+  });
   it("atferdsendringer (prompt/personlighet/ruting og alt over E0) når `full` kun etter registrert OG frisk canary", () => {
     for (const [change_class, kind] of [["E1", "prompt"], ["E1", "personality"], ["E1", "routing"], ["E1", "code"]] as Array<[ReleaseClass, ChangeKind]>) {
       const base = { change_class, kind, stage: "canary" as const, review_attested: true };
@@ -142,6 +154,13 @@ describe("computeDeployUsage: UTC-time og UTC-døgn", () => {
     const at = "2027-03-02T10:10:00.000Z";
     expect(computeDeployUsage([ev({ at, stage: "shadow" }, 1), ev({ at, stage: "staging" }, 2), ev({ at, stage: null }, 3)], now)).toEqual({ deploys_today: 0, deploys_this_hour: 0, auto_merges_today: 0 });
   });
+  it("utgivelsen som vurderes teller ikke mot seg selv i auto-merge, men utrullingene dens teller alltid", () => {
+    const at = "2027-03-02T10:10:00.000Z";
+    const events = [ev({ at, change_class: "E1", release_id: "a" }, 1), ev({ at, change_class: "E1", release_id: "b" }, 2)];
+    expect(computeDeployUsage(events, now, { excludeFromAutoMerge: "a" })).toEqual({ deploys_today: 2, deploys_this_hour: 2, auto_merges_today: 1 });
+    expect(computeDeployUsage(events, now, { excludeFromAutoMerge: "ukjent" })).toMatchObject({ auto_merges_today: 2 });
+    expect(computeDeployUsage(events, now)).toMatchObject({ auto_merges_today: 2 });
+  });
   it("E1 auto-merge: antall ULIKE E1-utgivelser inn i et utrullingstrinn i døgnet", () => {
     const at = "2027-03-02T08:00:00.000Z";
     const events = [
@@ -186,6 +205,40 @@ describe("evidens, manifester og review-referanser", () => {
     for (const ok of ["pr-170", "review/2027-01#4", "ARKIV:r1_2.a"]) expect(isReviewRef(ok), ok).toBe(true);
     const token = ["ghp", "_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
     for (const bad of ["", "-x", "med mellomrom", "x".repeat(201), token, 7, null]) expect(isReviewRef(bad), String(bad).slice(0, 20)).toBe(false);
+  });
+});
+
+describe("regler på tvers av utgivelser av samme commit", () => {
+  const earlier = (over: Partial<EarlierRelease> = {}): EarlierRelease => ({ change_class: "E0", stage: "shadow", abandoned: false, rolled_back: false, ...over });
+  it("åpen = ikke i `full`, ikke forlatt og ikke stoppet av tilbakerulling", () => {
+    for (const stage of ["shadow", "staging", "canary"] as const) expect(isOpenRelease(earlier({ stage })), stage).toBe(true);
+    expect(isOpenRelease(earlier({ stage: "full" }))).toBe(false);
+    expect(isOpenRelease(earlier({ abandoned: true }))).toBe(false);
+    expect(isOpenRelease(earlier({ rolled_back: true }))).toBe(false);
+  });
+  it("en ny utgivelse nektes mens en annen står åpen, og kan aldri ha lavere klasse enn noen tidligere (også forlatte og tilbakerullede)", () => {
+    expect(earlierReleaseProblems([], "E0")).toEqual([]);
+    expect(earlierReleaseProblems([earlier({ stage: "canary" })], "E0")).toEqual(["sha_has_open_release"]);
+    expect(earlierReleaseProblems([earlier({ stage: "full" }), earlier({ abandoned: true })], "E0")).toEqual([]);
+    for (const closed of [{ stage: "full" }, { abandoned: true }, { rolled_back: true }] as Array<Partial<EarlierRelease>>) {
+      expect(earlierReleaseProblems([earlier({ ...closed, change_class: "E2" })], "E0"), JSON.stringify(closed)).toEqual(["sha_requires_at_least_e2"]);
+      expect(earlierReleaseProblems([earlier({ ...closed, change_class: "E2" })], "E1")).toEqual(["sha_requires_at_least_e2"]);
+      expect(earlierReleaseProblems([earlier({ ...closed, change_class: "E2" })], "E2")).toEqual([]);
+    }
+    // Høyeste klasse gjelder uansett rekkefølgen.
+    expect(earlierReleaseProblems([earlier({ abandoned: true, change_class: "E1" }), earlier({ abandoned: true, change_class: "E0" })], "E0")).toEqual(["sha_requires_at_least_e1"]);
+    expect(earlierReleaseProblems([earlier({ abandoned: true, change_class: "E0" }), earlier({ abandoned: true, change_class: "E1" })], "E0")).toEqual(["sha_requires_at_least_e1"]);
+    expect(earlierReleaseProblems([earlier({ change_class: "E1" })], "E0")).toEqual(["sha_has_open_release", "sha_requires_at_least_e1"]);
+  });
+  it("en utrulling er autorisert KUN i nettopp det trinnet og for en levende utgivelse", () => {
+    const alive = { rolled_back: false, abandoned: false };
+    expect(isDeployAuthorized("canary", "canary", alive)).toBe(true);
+    expect(isDeployAuthorized("canary", "full", alive)).toBe(false);
+    expect(isDeployAuthorized("canary", "canary", { ...alive, rolled_back: true })).toBe(false);
+    expect(isDeployAuthorized("canary", "canary", { ...alive, abandoned: true })).toBe(false);
+  });
+  it("kvalitetsgulvet er et forslag over null og under full score", () => {
+    expect(MIN_CANDIDATE_QUALITY).toBe(0.8);
   });
 });
 

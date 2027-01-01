@@ -3,10 +3,11 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { SloReport } from "@jarvis/executive";
 import {
-  CHANGE_KINDS, ROLLBACK_REASONS, RELEASE_HEALTH, assessAdvance, baselineLkgBlock, decidePlan, getRelease, isEvalComparisonId, isGitSha, isReleaseId, isReviewRef, manifestProblems, releaseHistory, releaseSchemaPresent,
+  CHANGE_KINDS, EVAL_ATTESTATION_NOTE_NO, LKG_ATTESTED_NOTE_NO, ROLLBACK_REASONS, RELEASE_HEALTH, abandonBlock, assessAdvance, assessManifest, decidePlan, earlierReleaseProblems, earlierReleases, getRelease,
+  isDeployAuthorized, isEvalComparisonId, isGitSha, isReleaseId, isReviewRef, manifestProblems, releaseHistory, releaseSchemaPresent,
   type AdvanceAssessment, type AdvanceInput, type ManifestContent, type ReleaseHealth, type ReleaseStage
 } from "@jarvis/self-modification";
-import { writeAdvance, writeDeploy, writeManifest, writePlan, writeRefusedPlan, writeRollback, type ReleaseActor } from "@jarvis/self-modification/release-writer";
+import { writeAbandon, writeAdvance, writeDeploy, writeManifest, writePlan, writeRefusedPlan, writeRollback, type ReleaseActor } from "@jarvis/self-modification/release-writer";
 import { terminalSafe } from "./device-trust-cli.ts";
 import { collectReleaseSignals, loadReleaseConstitution, parseReleasePlaneFlag, readEvalFact, RELEASE_PLANE_FLAG } from "./release-signals.ts";
 import { createReleasePlaneView, type ReleasePlaneView } from "./release-view.ts";
@@ -18,15 +19,19 @@ import { createReleasePlaneView, type ReleasePlaneView } from "./release-view.ts
  *
  * Kommandoer:
  *   status                                                                                                   les: flagget, frys, budsjett, last-known-good, kjeden og siste utgivelser
- *   plan    --sha <40 hex> --class E0|E1|E2 --kind <type> [--confirm <tenant_id>]                            ny utgivelse i `shadow` (E3 avvises; klassen kan ikke ligge under typens gulv)
- *   advance --release <id> [--eval <evc_…>] [--review <referanse>] [--confirm <tenant_id>]                   neste trinn (shadow -> staging -> canary -> full); kun hvis porten tillater
+ *   plan    --sha <40 hex> --class E0|E1|E2 --kind <type> [--confirm <tenant_id>]                            ny utgivelse i `shadow` (E3 avvises; klassen kan ikke ligge under typens gulv eller en tidligere
+ *                                                                                                             utgivelse av samme commit; ingen annen utgivelse av commiten kan stå åpen)
+ *   advance --release <id> --to staging|canary|full [--eval <evc_…>] [--review <referanse>] [--confirm <tenant_id>]
+ *                                                                                                             neste trinn (shadow -> staging -> canary -> full); kun hvis porten tillater, og kun hvis `--to` ER neste trinn
  *   record deploy   --release <id> --stage staging|canary|full [--confirm <tenant_id>]                       eier-attestert: utrullingen ER gjort
- *   record rollback --release <id> --reason <årsak> [--confirm <tenant_id>]                                   eier-attestert: tilbakerullingen ER gjort
- *   record manifest --sha <40 hex> [--release <id>] --health healthy|unhealthy|unknown [--lkg] (--manifest-stdin | --manifest-file <sti>) [--confirm <tenant_id>]
- *                                                                                                             manifest (image-id-er, konfig-hash, migrasjonshode); uten --release = grunnlinje
+ *   record rollback --release <id> --reason <årsak> [--confirm <tenant_id>]                                   eier-attestert: tilbakerullingen ER gjort (gjelder COMMITEN)
+ *   record abandon  --release <id> [--confirm <tenant_id>]                                                    lukker en utgivelse som aldri har vært i canary/full, uten å merke commiten som dårlig
+ *   record manifest --sha <40 hex> [--release <id>] --health healthy|unhealthy|unknown [--lkg] [--manual-baseline] (--manifest-stdin | --manifest-file <sti>) [--confirm <tenant_id>]
+ *                                                                                                             manifest (image-id-er, konfig-hash, migrasjonshode); uten --release = grunnlinje. En grunnlinje som
+ *                                                                                                             merkes LKG når en annen commit alt er LKG krever --manual-baseline (attestert av eier)
  *
- * Alle skrivende kommandoer er TØRRKJØRING uten `--confirm`; `--confirm` må være NØYAKTIG den konfigurerte tenant-id-en. Et avslag med `--confirm` skrives i kjeden (plan og advance).
- * Flagget `JARVIS_EV_RELEASE_PLANE` (eksakt `on`; usatt/tom = av; alt annet = feil): av -> skrivende kommandoer nektes uten databasetilgang; `status` virker og sier at flagget er av.
+ * Alle skrivende kommandoer er TØRRKJØRING uten `--confirm`; `--confirm` må være NØYAKTIG den konfigurerte tenant-id-en (et vern mot tastefeil, ikke autentisering). Et avslag med `--confirm` skrives i kjeden (plan og advance).
+ * Flagget `JARVIS_EV_RELEASE_PLANE` (`on` = på; usatt, tom eller `off` = av; alt annet = feil): av -> skrivende kommandoer nektes uten databasetilgang; `status` virker og sier at flagget er av.
  * Exit-koder: 0 = ok / tillatt tørrkjøring; 2 = feil bruk, ugyldig input eller ugyldig flagg (ingenting gjort); 3 = avvist av reglene (eller av flagget/skjemaet).
  */
 export interface ReleaseCliContext {
@@ -52,7 +57,7 @@ export const MAX_MANIFEST_BYTES = 65_536;
 class UsageError extends Error {}
 
 interface Parsed {
-  readonly command: "status" | "plan" | "advance" | "record-deploy" | "record-rollback" | "record-manifest";
+  readonly command: "status" | "plan" | "advance" | "record-deploy" | "record-rollback" | "record-abandon" | "record-manifest";
   readonly flags: ReadonlyMap<string, string>;
   readonly switches: ReadonlySet<string>;
 }
@@ -60,10 +65,11 @@ interface Parsed {
 const SPECS: Readonly<Record<Parsed["command"], { flags: readonly string[]; required: readonly string[]; switches: readonly string[] }>> = {
   status: { flags: [], required: [], switches: [] },
   plan: { flags: ["sha", "class", "kind", "confirm"], required: ["sha", "class", "kind"], switches: [] },
-  advance: { flags: ["release", "eval", "review", "confirm"], required: ["release"], switches: [] },
+  advance: { flags: ["release", "to", "eval", "review", "confirm"], required: ["release", "to"], switches: [] },
   "record-deploy": { flags: ["release", "stage", "confirm"], required: ["release", "stage"], switches: [] },
   "record-rollback": { flags: ["release", "reason", "confirm"], required: ["release", "reason"], switches: [] },
-  "record-manifest": { flags: ["sha", "release", "health", "manifest-file", "confirm"], required: ["sha", "health"], switches: ["lkg", "manifest-stdin"] }
+  "record-abandon": { flags: ["release", "confirm"], required: ["release"], switches: [] },
+  "record-manifest": { flags: ["sha", "release", "health", "manifest-file", "confirm"], required: ["sha", "health"], switches: ["lkg", "manifest-stdin", "manual-baseline"] }
 };
 
 function parse(argv: readonly string[]): Parsed {
@@ -74,7 +80,7 @@ function parse(argv: readonly string[]): Parsed {
     rest = rest.slice(1);
   }
   const spec = Object.hasOwn(SPECS, command) ? SPECS[command as Parsed["command"]] : undefined;
-  if (spec === undefined) throw new UsageError("ukjent kommando (status | plan | advance | record deploy|rollback|manifest)");
+  if (spec === undefined) throw new UsageError("ukjent kommando (status | plan | advance | record deploy|rollback|abandon|manifest)");
   const flags = new Map<string, string>();
   const switches = new Set<string>();
   for (let i = 0; i < rest.length; i++) {
@@ -112,6 +118,9 @@ function validate(p: Parsed): void {
   if (review !== undefined && !isReviewRef(review)) throw new UsageError("--review må være en kort referanse uten mellomrom (f.eks. pr-170), og aldri en hemmelighet");
   const stage = p.flags.get("stage");
   if (stage !== undefined && !["staging", "canary", "full"].includes(stage)) throw new UsageError("--stage må være staging, canary eller full");
+  const to = p.flags.get("to");
+  if (to !== undefined && !["staging", "canary", "full"].includes(to)) throw new UsageError("--to må være staging, canary eller full");
+  if (p.switches.has("manual-baseline") && (!p.switches.has("lkg") || p.flags.has("release"))) throw new UsageError("--manual-baseline hører kun til --lkg uten --release (en grunnlinje)");
   const reason = p.flags.get("reason");
   if (reason !== undefined && !ROLLBACK_REASONS.includes(reason)) throw new UsageError(`--reason må være en av ${ROLLBACK_REASONS.join(", ")}`);
   const health = p.flags.get("health");
@@ -155,7 +164,13 @@ function statusLines(flag: "on" | "off", view: ReleasePlaneView): string[] {
     ? `konstitusjon: verifisert (versjon ${view.constitution.version}); grenser: ${view.constitution.caps.max_deploys_per_hour}/UTC-time, ${view.constitution.caps.max_deploys_per_day}/UTC-døgn`
     : `konstitusjon: IKKE verifisert (${view.constitution.code}); budsjettet er ukjent, så alle trinnskifter blokkeres`);
   if (view.usage !== null) lines.push(`brukt budsjett: ${view.usage.deploys_this_hour} denne UTC-timen, ${view.usage.deploys_today} i dag (auto-merge E1: ${view.usage.auto_merges_today})`);
-  if (view.schema_present) lines.push(view.lkg === null ? "last-known-good: INGEN (ingen utgivelse kan gå videre)" : `last-known-good: commit ${short(view.lkg.git_sha)} (registrert ${view.lkg.recorded_at.toISOString()})`);
+  if (view.schema_present && view.lkg === null) lines.push("last-known-good: INGEN (ingen utgivelse kan gå videre)");
+  if (view.lkg !== null) {
+    // Hele commit-id-en: den brukes i `git checkout` ved tilbakerulling (runbooken §5).
+    const attested = view.lkg.attested_only ? ` - ${LKG_ATTESTED_NOTE_NO}${view.lkg.manual_baseline ? " (--manual-baseline)" : ""}` : "";
+    const broken = view.chain !== null && !view.chain.ok ? " - OBS: kjeden er ødelagt, kontroller før du bruker dette" : "";
+    lines.push(`last-known-good: commit ${view.lkg.git_sha} (registrert ${view.lkg.recorded_at.toISOString()})${attested}${broken}`);
+  }
   // Image-id-ene er ikke hemmeligheter, og eieren trenger dem for å rulle tilbake (runbooken §5).
   for (const [service, image] of Object.entries(view.lkg?.images ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))) lines.push(`  image ${service}: ${image}`);
   if (view.chain !== null) {
@@ -165,6 +180,7 @@ function statusLines(flag: "on" | "off", view: ReleasePlaneView): string[] {
   for (const r of view.releases) {
     lines.push(`utgivelse ${r.release_id}: ${short(r.git_sha)} ${r.change_class} ${r.kind}, trinn ${r.stage}${r.last_event_type === null ? "" : `, siste hendelse ${r.last_event_type}`}`);
   }
+  lines.push(EVAL_ATTESTATION_NOTE_NO);
   return lines;
 }
 
@@ -175,6 +191,7 @@ function assessmentLines(releaseId: string, a: AdvanceAssessment, input: Advance
   lines.push(`budsjett: ${limits}`);
   lines.push(a.lkg === null ? "last-known-good: ingen" : `last-known-good: commit ${short(a.lkg.git_sha)}`);
   lines.push(input.evals.ok ? `eval: ${input.evals.comparison_id} (dom pass, bundet til commiten)` : `eval: ${input.evals.code}`);
+  lines.push(EVAL_ATTESTATION_NOTE_NO);
   lines.push(a.review_ref === null ? "review: ingen" : `review: ${a.review_ref} (attestert av deg, ikke verifisert)`);
   if (d.needs_canary) lines.push("denne utgivelsen krever registrert og frisk canary før `full`");
   return lines;
@@ -187,7 +204,7 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
     const p = parse(argv);
     const flag = parseReleasePlaneFlag(ctx.env[RELEASE_PLANE_FLAG]);
     if (flag === "invalid") {
-      err(`ugyldig verdi for ${RELEASE_PLANE_FLAG} (kun eksakt «on», eller usatt/tom = av): release_plane_flag_invalid`);
+      err(`ugyldig verdi for ${RELEASE_PLANE_FLAG} («on», «off», eller usatt/tom = av): release_plane_flag_invalid`);
       return 2;
     }
     const writes = p.command !== "status";
@@ -230,11 +247,17 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
           return refused(decision.reasons);
         }
         if (confirm === undefined) {
+          const blocked = earlierReleaseProblems(await earlierReleases(ctx.pool, decision.git_sha), decision.change_class);
+          if (blocked.length > 0) {
+            out(dryRun);
+            return refused(blocked);
+          }
           out(`${dryRun}: plan for ${short(decision.git_sha)} (${decision.change_class} ${decision.kind}) er gyldig${decision.needs_canary ? " og krever canary" : ""}; ${confirmHint}`);
           return 0;
         }
-        const { release_id } = await writePlan(ctx.adminPool(), actor, decision);
-        out(`registrert utgivelse ${release_id} i trinn shadow (${short(decision.git_sha)}, ${decision.change_class} ${decision.kind})`);
+        const planned = await writePlan(ctx.adminPool(), actor, decision);
+        if (!planned.ok) return refused(planned.reasons);
+        out(`registrert utgivelse ${planned.release_id} i trinn shadow (${short(decision.git_sha)}, ${decision.change_class} ${decision.kind})`);
         return 0;
       }
       case "advance": {
@@ -246,7 +269,7 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
           loadReleaseConstitution(ctx.env, ctx.configDir),
           readEvalFact(ctx.pool, ctx.owner.tenant_id, p.flags.get("eval") ?? run.eval_comparison_id, run.git_sha)
         ]);
-        const input: AdvanceInput = { signals, constitution, evals, review_ref: p.flags.get("review") ?? null };
+        const input: AdvanceInput = { signals, constitution, evals, review_ref: p.flags.get("review") ?? null, expected_to: p.flags.get("to") as ReleaseStage };
         if (confirm === undefined) {
           const assessment = await assessAdvance(ctx.pool, run, input);
           out(`${dryRun}${assessment.decision.allowed ? `; ${confirmHint}` : ""}`);
@@ -264,13 +287,17 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
         const stage = p.flags.get("stage") as ReleaseStage;
         const run = await getRelease(ctx.pool, releaseId);
         if (run === null) return refused(["release_unknown"]);
+        const notAuthorized = `IKKE autorisert (registeret står i ${run.stage}, eller utgivelsen er tilbakerullet eller forlatt)`;
         if (confirm === undefined) {
-          out(`${dryRun}: utrulling ${stage} av ${short(run.git_sha)} ville blitt registrert${run.stage === stage ? "" : ` (IKKE autorisert: registeret står i ${run.stage})`}; ${confirmHint}`);
+          const history = await releaseHistory(ctx.pool, releaseId);
+          const authorized = isDeployAuthorized(run.stage, stage, history);
+          out(`${dryRun}: utrulling ${stage} av ${short(run.git_sha)} ville blitt registrert${authorized ? "" : ` som ${notAuthorized}`}; ${confirmHint}`);
+          if (!authorized && stage !== "staging" && !history.production_deploy) out("OBS: en registrert utrulling til canary eller full gjør at utgivelsen ikke lenger kan forlates (record abandon)");
           return 0;
         }
         const result = await writeDeploy(ctx.adminPool(), actor, releaseId, stage);
         if (!result.ok) return refused(result.reasons);
-        out(result.authorized ? `registrert: utrulling ${stage} av ${short(run.git_sha)}` : `registrert, men IKKE autorisert: registeret sto i ${run.stage}, ikke ${stage}. Hendelsen teller i budsjettet og gjelder ikke som canary-evidens.`);
+        out(result.authorized ? `registrert: utrulling ${stage} av ${short(run.git_sha)}` : `registrert, men ${notAuthorized}. Hendelsen teller i budsjettet og gjelder ikke som canary-evidens.`);
         return 0;
       }
       case "record-rollback": {
@@ -287,25 +314,36 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
         out(`registrert: tilbakerulling av ${short(run.git_sha)} (${reason})`);
         return 0;
       }
+      case "record-abandon": {
+        const releaseId = p.flags.get("release")!;
+        const run = await getRelease(ctx.pool, releaseId);
+        if (run === null) return refused(["release_unknown"]);
+        if (confirm === undefined) {
+          const block = await abandonBlock(ctx.pool, run);
+          if (block !== null) {
+            out(dryRun);
+            return refused([block]);
+          }
+          out(`${dryRun}: utgivelsen av ${short(run.git_sha)} ville blitt forlatt og går aldri videre (commiten merkes ikke som dårlig); ${confirmHint}`);
+          return 0;
+        }
+        const result = await writeAbandon(ctx.adminPool(), actor, releaseId);
+        if (!result.ok) return refused(result.reasons);
+        out(`registrert: utgivelsen av ${short(run.git_sha)} er forlatt (commiten er ikke merket som dårlig)`);
+        return 0;
+      }
       case "record-manifest": {
         const m = manifest!;
+        const manualBaseline = p.switches.has("manual-baseline");
         if (confirm === undefined) {
-          if (m.release_id !== null) {
-            const run = await getRelease(ctx.pool, m.release_id);
-            if (run === null) return refused(["release_unknown"]);
-            if (run.git_sha !== m.git_sha) return refused(["manifest_sha_mismatch"]);
-            if (m.lkg && run.stage !== "full") return refused(["lkg_requires_full_release"]);
-            if (m.lkg && (await releaseHistory(ctx.pool, run.release_id)).rolled_back) return refused(["lkg_rolled_back"]);
-          } else if (m.lkg) {
-            const block = await baselineLkgBlock(ctx.pool, m.git_sha);
-            if (block !== null) return refused([block]);
-          }
+          const assessment = await assessManifest(ctx.pool, m, { manualBaseline });
+          if (assessment.block !== null) return refused([assessment.block]);
           out(`${dryRun}: manifest for ${short(m.git_sha)} (${Object.keys(m.images).length} tjenester, ${m.health}${m.lkg ? ", LKG" : ""}) er gyldig; ${confirmHint}`);
           return 0;
         }
-        const result = await writeManifest(ctx.adminPool(), actor, m);
+        const result = await writeManifest(ctx.adminPool(), actor, m, { manualBaseline });
         if (!result.ok) return refused(result.reasons);
-        out(`registrert: manifest ${result.manifest_seq} for ${short(m.git_sha)}${m.lkg ? " (merket last-known-good)" : ""}`);
+        out(`registrert: manifest ${result.manifest_seq} for ${short(m.git_sha)}${m.lkg ? " (merket last-known-good)" : ""}${manualBaseline ? ` - ${LKG_ATTESTED_NOTE_NO}` : ""}`);
         return 0;
       }
     }

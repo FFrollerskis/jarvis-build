@@ -2,9 +2,10 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
+import { DEFAULT_SUITE_ID } from "@jarvis/eval-lab";
 import type { SloReport } from "@jarvis/executive";
 import { withMemoryTransaction } from "@jarvis/memory";
-import { loadConstitution, type ConstitutionFact, type EvalFact, type SystemSignals } from "@jarvis/self-modification";
+import { loadConstitution, MIN_CANDIDATE_QUALITY, type ConstitutionFact, type EvalFact, type SystemSignals } from "@jarvis/self-modification";
 import { parseMinVersion } from "./ev0-boot.ts";
 import { openIncidentCount } from "./evolution-source.ts";
 
@@ -15,9 +16,9 @@ import { openIncidentCount } from "./evolution-source.ts";
 export const RELEASE_PLANE_FLAG = "JARVIS_EV_RELEASE_PLANE";
 export type ReleasePlaneFlag = "on" | "off" | "invalid";
 
-/** Nøyaktig `on` = på; usatt eller tom = av; alt annet er en feil (aldri en stille av/på). */
+/** Nøyaktig `on` = på; usatt, tom eller `off` = av (repoets konvensjon); alt annet er en feil (aldri en stille av/på). */
 export function parseReleasePlaneFlag(raw: string | undefined): ReleasePlaneFlag {
-  if (raw === undefined || raw === "") return "off";
+  if (raw === undefined || raw === "" || raw === "off") return "off";
   return raw === "on" ? "on" : "invalid";
 }
 
@@ -79,19 +80,35 @@ const EVAL_SPACES = ["personal", "business", "project", "home", "shared"] as con
  */
 export const evalBindingPrefix = (gitSha: string): string => `rel:${gitSha}`;
 
-/** `evals_passed` avledes KUN av en bedømt sammenligning med dom `pass` der begge kjøringene er fullført og kandidaten er bundet til commiten. */
+/**
+ * `evals_passed` avledes KUN av en bedømt sammenligning i gullstandardsuiten med dom `pass`, der begge kjøringene er fullført, kandidaten er bundet til commiten og har målt kvalitet over gulvet - OG ingen bedømt
+ * sammenligning for samme commit har endt i `regression` eller `rejected_security` (uansett suffiks: ellers kunne man kjøre på nytt til noe ble `pass`). Dette er eierens attestasjon (eval-labens subjekt er en
+ * modell, og app-rollen kan skrive eval-tabellene), aldri en test av kandidatkoden.
+ */
 export async function readEvalFact(pool: pg.Pool, tenantId: string, comparisonId: string | null, gitSha: string): Promise<EvalFact> {
   if (comparisonId === null) return { ok: false, code: "eval_evidence_missing" };
+  const prefix = evalBindingPrefix(gitSha);
   let rows: Array<Record<string, unknown>>;
+  let failedBefore: boolean;
   try {
-    rows = await withMemoryTransaction(pool, tenantId, EVAL_SPACES, async (client) => (await client.query(
-      `SELECT c.conclusion, c.judged_at IS NOT NULL AS judged, cur.status AS current_status, cand.status AS candidate_status, cand.request_id AS candidate_request_id
-         FROM eval_comparisons c
-         JOIN eval_runs cur ON cur.tenant_id = c.tenant_id AND cur.memory_space_id = c.memory_space_id AND cur.run_id = c.current_run_id
-         JOIN eval_runs cand ON cand.tenant_id = c.tenant_id AND cand.memory_space_id = c.memory_space_id AND cand.run_id = c.candidate_run_id
-        WHERE c.comparison_id = $1`,
-      [comparisonId]
-    )).rows as Array<Record<string, unknown>>);
+    ({ rows, failedBefore } = await withMemoryTransaction(pool, tenantId, EVAL_SPACES, async (client) => ({
+      rows: (await client.query(
+        `SELECT c.conclusion, c.judged_at IS NOT NULL AS judged, c.summary->'candidate_metrics'->>'quality' AS candidate_quality,
+                cur.status AS current_status, cur.suite_id AS current_suite, cand.status AS candidate_status, cand.suite_id AS candidate_suite, cand.request_id AS candidate_request_id
+           FROM eval_comparisons c
+           JOIN eval_runs cur ON cur.tenant_id = c.tenant_id AND cur.memory_space_id = c.memory_space_id AND cur.run_id = c.current_run_id
+           JOIN eval_runs cand ON cand.tenant_id = c.tenant_id AND cand.memory_space_id = c.memory_space_id AND cand.run_id = c.candidate_run_id
+          WHERE c.comparison_id = $1`,
+        [comparisonId]
+      )).rows as Array<Record<string, unknown>>,
+      failedBefore: (await client.query(
+        `SELECT 1 FROM eval_comparisons c
+           JOIN eval_runs cand ON cand.tenant_id = c.tenant_id AND cand.memory_space_id = c.memory_space_id AND cand.run_id = c.candidate_run_id
+          WHERE c.judged_at IS NOT NULL AND c.conclusion IN ('regression', 'rejected_security') AND (cand.request_id = $1 OR starts_with(cand.request_id, $1 || ':'))
+          LIMIT 1`,
+        [prefix]
+      )).rows.length > 0
+    })));
   } catch {
     return { ok: false, code: "eval_unreadable" };
   }
@@ -100,7 +117,11 @@ export async function readEvalFact(pool: pg.Pool, tenantId: string, comparisonId
   if (row["conclusion"] !== "pass" || row["judged"] !== true) return { ok: false, code: "eval_not_passed" };
   if (row["current_status"] !== "completed" || row["candidate_status"] !== "completed") return { ok: false, code: "eval_run_incomplete" };
   const requestId = String(row["candidate_request_id"]);
-  const prefix = evalBindingPrefix(gitSha);
   if (requestId !== prefix && !requestId.startsWith(`${prefix}:`)) return { ok: false, code: "eval_not_bound_to_candidate" };
+  if (row["current_suite"] !== DEFAULT_SUITE_ID || row["candidate_suite"] !== DEFAULT_SUITE_ID) return { ok: false, code: "eval_not_gold_suite" };
+  const quality = typeof row["candidate_quality"] === "string" ? Number(row["candidate_quality"]) : Number.NaN;
+  if (!Number.isFinite(quality)) return { ok: false, code: "eval_quality_unmeasured" };
+  if (quality < MIN_CANDIDATE_QUALITY) return { ok: false, code: "eval_quality_below_floor" };
+  if (failedBefore) return { ok: false, code: "eval_sha_has_failed_comparison" };
   return { ok: true, comparison_id: comparisonId };
 }

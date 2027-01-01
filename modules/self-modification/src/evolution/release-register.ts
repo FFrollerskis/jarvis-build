@@ -16,14 +16,20 @@ export const RELEASE_STAGES: readonly ReleaseStage[] = Object.freeze(["shadow", 
 export const DEPLOYING_STAGES: readonly ReleaseStage[] = Object.freeze(["canary", "full"]);
 export type ReleaseClass = Exclude<EvChangeClass, "E3">;
 export const RELEASE_CLASSES: readonly ReleaseClass[] = Object.freeze(["E0", "E1", "E2"]);
-export type ReleaseEventType = "planned" | "advanced" | "refused" | "deploy" | "rollback" | "manifest";
-export const RELEASE_EVENT_TYPES: readonly ReleaseEventType[] = Object.freeze(["planned", "advanced", "refused", "deploy", "rollback", "manifest"]);
+export type ReleaseEventType = "planned" | "advanced" | "refused" | "deploy" | "rollback" | "manifest" | "abandoned";
+export const RELEASE_EVENT_TYPES: readonly ReleaseEventType[] = Object.freeze(["planned", "advanced", "refused", "deploy", "rollback", "manifest", "abandoned"]);
 export type ReleaseHealth = "healthy" | "unhealthy" | "unknown";
 export const RELEASE_HEALTH: readonly ReleaseHealth[] = Object.freeze(["healthy", "unhealthy", "unknown"]);
 /** Lukket liste over årsaker til en registrert tilbakerulling (ingen fritekst: ingenting sensitivt kan havne i den uforanderlige loggen). */
 export const ROLLBACK_REASONS: readonly string[] = Object.freeze(["eval_regression", "error_spike", "latency_breach", "cost_spike", "data_quality_breach", "security_alarm", "health_check_failed", "owner_decision"]);
 export const MAX_EVIDENCE_CHARS = 20_000;
 export const MAX_MANIFEST_SERVICES = 32;
+/** Vist ved enhver LKG som er en grunnlinje (manifest uten utgivelse): den har ikke gått gjennom trinnene. */
+export const LKG_ATTESTED_NOTE_NO = "attestert av eier, ikke gått gjennom trinnene";
+/** Vist ved eval-beviset (CLI og senter): det binder ikke kandidatens kode, og app-rollen kan skrive eval-tabellene. */
+export const EVAL_ATTESTATION_NOTE_NO = "eval-beviset er eierens attestasjon (kandidatkoden er ikke bundet) og bare så pålitelig som app-rollen, som kan skrive eval-tabellene";
+/** FORSLAG (eier avgjør): absolutt gulv for kandidatens kvalitet (0..1) i gullstandarden. «Ingen regresjon» alene ville godtatt en kandidat som er like dårlig som dagens. */
+export const MIN_CANDIDATE_QUALITY = 0.8;
 
 export const isGitSha = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
 export const isImageId = (v: unknown): v is string => typeof v === "string" && /^sha256:[0-9a-f]{64}$/.test(v);
@@ -92,6 +98,34 @@ export type PlanDecision =
   | { readonly ok: true; readonly git_sha: string; readonly change_class: ReleaseClass; readonly kind: ChangeKind; readonly needs_canary: boolean }
   | { readonly ok: false; readonly reasons: string[] };
 
+/** En tidligere utgivelse av SAMME commit slik registeret har den. */
+export interface EarlierRelease {
+  readonly change_class: ReleaseClass;
+  readonly stage: ReleaseStage;
+  readonly abandoned: boolean;
+  /** Commiten er rullet tilbake etter at utgivelsen ble planlagt (uansett hvilken utgivelse av commiten som ble rullet tilbake). */
+  readonly rolled_back: boolean;
+}
+
+/** Åpen = kan fortsatt gå videre: ikke i `full`, ikke forlatt og ikke stoppet av en tilbakerulling. */
+export const isOpenRelease = (r: Pick<EarlierRelease, "stage" | "abandoned" | "rolled_back">): boolean => r.stage !== "full" && !r.abandoned && !r.rolled_back;
+
+/**
+ * Registerets egne krav til en NY utgivelse av en commit som finnes fra før: ingen andre kan stå åpen, og klassen kan aldri senkes under en tidligere utgivelse (også forlatte og tilbakerullede) - ellers
+ * kunne en endring meldt som E2 gå gjennom på nytt som E0.
+ */
+export function earlierReleaseProblems(earlier: readonly EarlierRelease[], changeClass: ReleaseClass): string[] {
+  const problems: string[] = [];
+  if (earlier.some(isOpenRelease)) problems.push("sha_has_open_release");
+  const floor = earlier.reduce<ReleaseClass | null>((highest, r) => (highest === null || classRank(r.change_class) > classRank(highest) ? r.change_class : highest), null);
+  if (floor !== null && classRank(changeClass) < classRank(floor)) problems.push(`sha_requires_at_least_${floor.toLowerCase()}`);
+  return problems;
+}
+
+/** En registrert utrulling er autorisert KUN når utgivelsen står i nettopp det trinnet og fortsatt er levende (ikke tilbakerullet og ikke forlatt). */
+export const isDeployAuthorized = (releaseStage: ReleaseStage, deployStage: ReleaseStage, state: { readonly rolled_back: boolean; readonly abandoned: boolean }): boolean =>
+  releaseStage === deployStage && !state.rolled_back && !state.abandoned;
+
 /** E3 avvises alltid; klassen kan ikke ligge under typens gulv (`KIND_MINIMUM_CLASS`, samme tabell som utrullingsporten). */
 export function decidePlan(input: { git_sha: unknown; change_class: unknown; kind: unknown }): PlanDecision {
   const reasons: string[] = [];
@@ -128,9 +162,10 @@ export const utcDayStart = (now: Date): Date => new Date(Date.UTC(now.getUTCFull
 /**
  * Forbruket i inneværende UTC-time og -døgn: et autorisert trinnskifte til `canary`/`full` og en registrert utrulling teller hver for seg per (utgivelse, trinn), og det høyeste av de to antallene gjelder
  * (en autorisert og deretter registrert utrulling telles én gang, to registreringer to ganger). Hendelser uten klokke eller med klokke etter vinduets start (også «fra fremtiden», klokkeskjevhet) teller med: aldri for lite.
- * E1 auto-merge: antall ulike E1-utgivelser som har gått inn i et utrullingstrinn i døgnet.
+ * E1 auto-merge: antall ulike E1-utgivelser som har gått inn i et utrullingstrinn i døgnet. Når en utgivelse vurderes, teller den ikke mot seg selv (`excludeFromAutoMerge`): ellers ville grensen 1 stoppet
+ * den samme utgivelsen fra å gå fra canary til full. Utrullingene selv teller alltid.
  */
-export function computeDeployUsage(events: readonly BudgetEvent[], now: Date): DeployUsage {
+export function computeDeployUsage(events: readonly BudgetEvent[], now: Date, options: { readonly excludeFromAutoMerge?: string } = {}): DeployUsage {
   const count = (since: number): { total: number; e1: number } => {
     const perKey = new Map<string, { advanced: number; deploy: number; e1: boolean }>();
     for (const e of events) {
@@ -147,7 +182,8 @@ export function computeDeployUsage(events: readonly BudgetEvent[], now: Date): D
     const e1 = new Set<string>();
     for (const [key, slot] of perKey) {
       total += Math.max(slot.advanced, slot.deploy);
-      if (slot.e1) e1.add(key.slice(0, key.indexOf("|")));
+      const id = key.slice(0, key.indexOf("|"));
+      if (slot.e1 && id !== options.excludeFromAutoMerge) e1.add(id);
     }
     return { total, e1: e1.size };
   };
@@ -177,7 +213,11 @@ export interface AdvanceFacts {
   readonly evals: EvalFact;
   /** Attestert uavhengig review (referanse oppgitt av eieren). */
   readonly review_attested: boolean;
+  /** Trinnet eieren ber om (`--to`): må være nøyaktig det neste, så en gjentatt kommando aldri flytter to trinn. */
+  readonly expected_to: ReleaseStage;
+  /** Commiten er rullet tilbake etter at utgivelsen ble planlagt (gjelder alle utgivelser av samme commit). */
   readonly rolled_back: boolean;
+  readonly abandoned: boolean;
   /** Helsedommen i utgivelsens SISTE manifest; `null` = ingen manifest. */
   readonly latest_health: ReleaseHealth | null;
   /** Autorisert canary-utrulling registrert, og et friskt manifest registrert etter den. */
@@ -214,8 +254,10 @@ export function decideAdvance(f: AdvanceFacts): AdvanceDecision {
   const reasons = [...verdict.reasons];
   if (f.constitution.verified !== true) reasons.push("freeze:constitution_unverified");
   if (target === null) reasons.push("already_full");
+  else if (f.expected_to !== target) reasons.push("advance_stage_mismatch");
   if (classRank(f.change_class) >= classRank("E2")) reasons.push("approval_flow_not_wired");
   if (f.rolled_back !== false) reasons.push("release_rolled_back");
+  if (f.abandoned !== false) reasons.push("release_abandoned");
   if (f.latest_health !== null && f.latest_health !== "healthy") reasons.push("release_unhealthy");
   if (target === "full" && verdict.needs_canary) {
     if (f.canary.deployed !== true) reasons.push("canary_not_recorded");

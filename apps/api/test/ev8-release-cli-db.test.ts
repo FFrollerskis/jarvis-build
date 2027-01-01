@@ -50,9 +50,9 @@ async function signedConstitution(over: (manifest: Record<string, unknown>) => v
 }
 
 describe("flagget", () => {
-  it("nøyaktig `on` er på; usatt eller tom er av; alt annet er ugyldig (aldri en stille av eller på)", () => {
-    expect([parseReleasePlaneFlag(undefined), parseReleasePlaneFlag(""), parseReleasePlaneFlag("on")]).toEqual(["off", "off", "on"]);
-    for (const value of ["ON", "On", " on", "on ", "off", "true", "1", "yes"]) expect(parseReleasePlaneFlag(value), value).toBe("invalid");
+  it("nøyaktig `on` er på; usatt, tom eller `off` er av; alt annet er ugyldig (aldri en stille av eller på)", () => {
+    expect([parseReleasePlaneFlag(undefined), parseReleasePlaneFlag(""), parseReleasePlaneFlag("off"), parseReleasePlaneFlag("on")]).toEqual(["off", "off", "off", "on"]);
+    for (const value of ["ON", "On", " on", "on ", "OFF", "Off", " off", "off ", "true", "false", "1", "0", "yes", "no"]) expect(parseReleasePlaneFlag(value), value).toBe("invalid");
   });
 });
 
@@ -98,34 +98,43 @@ describe("konstitusjonen (uverifiserbar = frys, aldri standardverdier)", () => {
   });
 });
 
-interface Seed { conclusion?: string | null; currentStatus?: string; candidateStatus?: string; requestId?: string; tenant?: string }
+interface Seed { conclusion?: string | null; currentStatus?: string; candidateStatus?: string; requestId?: string; tenant?: string; sha?: string; suite?: string; currentSuite?: string; quality?: unknown }
 let seedSeq = 0;
+/**
+ * Seeder en bedømt sammenligning i rommet `project` (den ekte eval-laben lenger ned bruker `business`). Standard: gullstandardsuiten, bundet til `SHA`, dom `pass`, målt kvalitet 0,95.
+ * `quality: null` = raden bærer ingen kvalitet.
+ */
 async function seedComparison(seed: Seed = {}): Promise<string> {
   const tenant = seed.tenant ?? T;
-  const suite = `ev8c-${++seedSeq}`;
   const digest = "9".repeat(64);
-  await db.adminPool.query(
-    `INSERT INTO eval_suite_versions (tenant_id, memory_space_id, suite_id, suite_version, members, suite_digest, change_kind, changed_task_key, weakenings, weakening_approved, actor_person_id, session_id, source)
-     VALUES ($1, 'business', $2, 1, '[]'::jsonb, $3, 'task_added', 't1', '[]'::jsonb, false, $4, 's-ev8c', 'owner_tool')`,
-    [tenant, suite, digest, P]
-  );
-  const run = async (requestId: string, status: string): Promise<string> => {
+  const seq = ++seedSeq;
+  const candidateSuite = seed.suite ?? "golden";
+  const currentSuite = seed.currentSuite ?? candidateSuite;
+  for (const suite of new Set([candidateSuite, currentSuite])) {
+    await db.adminPool.query(
+      `INSERT INTO eval_suite_versions (tenant_id, memory_space_id, suite_id, suite_version, members, suite_digest, change_kind, changed_task_key, weakenings, weakening_approved, actor_person_id, session_id, source)
+       VALUES ($1, 'project', $2, 1, '[]'::jsonb, $3, 'task_added', 't1', '[]'::jsonb, false, $4, 's-ev8c', 'owner_tool') ON CONFLICT DO NOTHING`,
+      [tenant, suite, digest, P]
+    );
+  }
+  const run = async (requestId: string, status: string, suite: string): Promise<string> => {
     const runId = `evr_${randomBytes(16).toString("hex")}`;
     await db.adminPool.query(
       `INSERT INTO eval_runs (tenant_id, memory_space_id, run_id, request_id, suite_id, suite_version, suite_digest, subject_kind, provider, model, locality, paid, max_tokens, members, status, actor_person_id, session_id, source)
-       VALUES ($1, 'business', $2, $3, $4, 1, $5, 'model', 'local_llm', 'modell', 'local', false, 16, '[]'::jsonb, $6, $7, 's-ev8c', 'owner_tool')`,
+       VALUES ($1, 'project', $2, $3, $4, 1, $5, 'model', 'local_llm', 'modell', 'local', false, 16, '[]'::jsonb, $6, $7, 's-ev8c', 'owner_tool')`,
       [tenant, runId, requestId, suite, digest, status, P]
     );
     return runId;
   };
-  const current = await run(`base-${seedSeq}-run`, seed.currentStatus ?? "completed");
-  const candidate = await run(seed.requestId ?? `rel:${SHA}:${seedSeq}`, seed.candidateStatus ?? "completed");
+  const current = await run(`base-${seq}-run`, seed.currentStatus ?? "completed", currentSuite);
+  const candidate = await run(seed.requestId ?? `rel:${seed.sha ?? SHA}:${seq}`, seed.candidateStatus ?? "completed", candidateSuite);
   const comparisonId = `evc_${randomBytes(16).toString("hex")}`;
   const conclusion = seed.conclusion === undefined ? "pass" : seed.conclusion;
+  const summary = conclusion === null ? null : JSON.stringify(seed.quality === null ? {} : { candidate_metrics: { quality: seed.quality ?? 0.95 } });
   await db.adminPool.query(
-    `INSERT INTO eval_comparisons (tenant_id, memory_space_id, comparison_id, current_run_id, candidate_run_id, candidate_author, seed, pairs, choices, conclusion, judged_by, judged_at, actor_person_id, session_id, source)
-     VALUES ($1, 'business', $2, $3, $4, 'external', $5, '[{"task_key":"t1"}]'::jsonb, $6::jsonb, $7, $8, $9, $10, 's-ev8c', 'owner_tool')`,
-    [tenant, comparisonId, current, candidate, "0".repeat(32), conclusion === null ? null : "[]", conclusion, conclusion === null ? null : P, conclusion === null ? null : new Date(), P]
+    `INSERT INTO eval_comparisons (tenant_id, memory_space_id, comparison_id, current_run_id, candidate_run_id, candidate_author, seed, pairs, choices, conclusion, summary, judged_by, judged_at, actor_person_id, session_id, source)
+     VALUES ($1, 'project', $2, $3, $4, 'external', $5, '[{"task_key":"t1"}]'::jsonb, $6::jsonb, $7, $8::jsonb, $9, $10, $11, 's-ev8c', 'owner_tool')`,
+    [tenant, comparisonId, current, candidate, "0".repeat(32), conclusion === null ? null : "[]", conclusion, summary, conclusion === null ? null : P, conclusion === null ? null : new Date(), P]
   );
   return comparisonId;
 }
@@ -141,8 +150,10 @@ describe("eval-beviset: kun en bedømt `pass` med fullførte kjøringer, bundet 
   it("avviser alt annet med en lukket kode", async () => {
     expect(await fact(null)).toEqual({ ok: false, code: "eval_evidence_missing" });
     expect(await fact(`evc_${"f".repeat(32)}`)).toEqual({ ok: false, code: "eval_not_found" });
-    for (const conclusion of ["regression", "rejected_security", "needs_independent_evidence", "insufficient_data", null]) {
-      expect(await fact(await seedComparison({ conclusion })), String(conclusion)).toEqual({ ok: false, code: "eval_not_passed" });
+    // Egne commits: en regresjon eller sikkerhetsavvisning sperrer commiten for alle senere bevis (testen under).
+    for (const [n, conclusion] of ["regression", "rejected_security", "needs_independent_evidence", "insufficient_data", null].entries()) {
+      const sha = `${"e".repeat(39)}${n}`;
+      expect(await fact(await seedComparison({ conclusion, sha }), sha), String(conclusion)).toEqual({ ok: false, code: "eval_not_passed" });
     }
     expect(await fact(await seedComparison({ currentStatus: "partial" }))).toEqual({ ok: false, code: "eval_run_incomplete" });
     expect(await fact(await seedComparison({ candidateStatus: "running" }))).toEqual({ ok: false, code: "eval_run_incomplete" });
@@ -152,6 +163,38 @@ describe("eval-beviset: kun en bedømt `pass` med fullførte kjøringer, bundet 
     const foreign = await seedComparison({ tenant: OTHER, requestId: `rel:${SHA}` });
     expect(await fact(foreign)).toEqual({ ok: false, code: "eval_not_found" });
     expect(await fact(foreign, SHA, broken)).toEqual({ ok: false, code: "eval_unreadable" });
+  });
+  it("kun gullstandardsuiten: en annen suite hos kandidaten eller hos sammenligningsgrunnlaget er ikke bevis", async () => {
+    expect(await fact(await seedComparison({ suite: "egen-suite" }))).toEqual({ ok: false, code: "eval_not_gold_suite" });
+    expect(await fact(await seedComparison({ currentSuite: "egen-suite" }))).toEqual({ ok: false, code: "eval_not_gold_suite" });
+    expect(await fact(await seedComparison({ currentSuite: "golden", suite: "egen-suite" }))).toEqual({ ok: false, code: "eval_not_gold_suite" });
+  });
+  it("kvalitetsgulvet: uten målt kvalitet eller under 0,8 er `pass` ikke bevis; nøyaktig 0,8 holder", async () => {
+    expect(await fact(await seedComparison({ quality: null }))).toEqual({ ok: false, code: "eval_quality_unmeasured" });
+    expect(await fact(await seedComparison({ quality: "ikke-et-tall" }))).toEqual({ ok: false, code: "eval_quality_unmeasured" });
+    expect(await fact(await seedComparison({ quality: 0.799 }))).toEqual({ ok: false, code: "eval_quality_below_floor" });
+    expect(await fact(await seedComparison({ quality: 0 }))).toEqual({ ok: false, code: "eval_quality_below_floor" });
+    const ok = await seedComparison({ quality: 0.8 });
+    expect(await fact(ok)).toEqual({ ok: true, comparison_id: ok });
+  });
+  it("en bedømt regresjon eller sikkerhetsavvisning for SAMME commit (uansett suffiks) sperrer også en senere `pass`", async () => {
+    for (const [n, conclusion] of ["regression", "rejected_security"].entries()) {
+      const sha = `${"f".repeat(39)}${n}`;
+      const good = await seedComparison({ sha });
+      expect(await fact(good, sha), conclusion).toEqual({ ok: true, comparison_id: good });
+      await seedComparison({ conclusion, requestId: n === 0 ? `rel:${sha}:forsok-1` : `rel:${sha}` });
+      expect(await fact(good, sha), conclusion).toEqual({ ok: false, code: "eval_sha_has_failed_comparison" });
+    }
+    // Verken en annen commit (også med samme begynnelse), en ubedømt sammenligning eller «for lite data» sperrer.
+    const sha = `${"f".repeat(39)}9`;
+    const good = await seedComparison({ sha });
+    await seedComparison({ conclusion: "regression", requestId: `rel:${sha}0` });
+    await seedComparison({ conclusion: "regression", requestId: `prefiks-rel:${sha}` });
+    await seedComparison({ conclusion: "insufficient_data", sha });
+    await seedComparison({ conclusion: "needs_independent_evidence", sha });
+    await seedComparison({ conclusion: null, sha });
+    await seedComparison({ conclusion: "regression", sha, tenant: OTHER });
+    expect(await fact(good, sha)).toEqual({ ok: true, comparison_id: good });
   });
 });
 
@@ -201,7 +244,7 @@ describe("eval-beviset fra den EKTE eval-laben (ikke seedede rader): runbookens 
     expect((await cli([...manifestArgs, "--manifest-stdin", "--confirm", T])).code).toBe(0);
     const id = /registrert utgivelse ([0-9a-f-]{36})/.exec((await cli(["plan", "--sha", sha, "--class", "E0", "--kind", "config", "--confirm", T])).out)![1]!;
     const signed = await signedConstitution();
-    const advance = await cli(["advance", "--release", id, "--eval", view.comparison_id, "--confirm", T], { configDir: signed.dir, env: { JARVIS_EV_RELEASE_PLANE: "on", ...signed.env } });
+    const advance = await cli(["advance", "--release", id, "--to", "staging", "--eval", view.comparison_id, "--confirm", T], { configDir: signed.dir, env: { JARVIS_EV_RELEASE_PLANE: "on", ...signed.env } });
     expect({ code: advance.code, out: advance.out }).toMatchObject({ code: 0 });
     expect((await db.adminPool.query("SELECT stage, eval_comparison_id FROM release_runs WHERE release_id = $1", [id])).rows[0]).toEqual({ stage: "staging", eval_comparison_id: view.comparison_id });
   });
@@ -210,7 +253,7 @@ describe("eval-beviset fra den EKTE eval-laben (ikke seedede rader): runbookens 
 describe("CLI: bruksregler (exit 2) - ingenting leses eller skrives", () => {
   beforeEach(wipe);
   it("ukjent kommando eller flagg, gjentatt flagg, manglende verdi, ekstra argument og manglende påkrevd flagg", async () => {
-    for (const argv of [[], ["deploy"], ["record"], ["record", "noe"], ["status", "--x", "1"], ["status", "ekstra"], ["plan", "--sha", SHA], ["advance", "--release", "00000000-0000-4000-8000-000000000000", "--approval", "appr_1"], [...plan, "--kind", "code"], [...plan, "--confirm"], ["plan", "--sha", "--class", "E0", "--kind", "config"]]) {
+    for (const argv of [[], ["deploy"], ["record"], ["record", "noe"], ["status", "--x", "1"], ["status", "ekstra"], ["plan", "--sha", SHA], ["advance", "--release", "00000000-0000-4000-8000-000000000000", "--to", "staging", "--approval", "appr_1"], ["advance", "--release", "00000000-0000-4000-8000-000000000000"], ["advance", "--to", "staging"], ["record", "abandon"], ["record", "abandon", "--release", "00000000-0000-4000-8000-000000000000", "--reason", "owner_decision"], [...plan, "--kind", "code"], [...plan, "--confirm"], ["plan", "--sha", "--class", "E0", "--kind", "config"]]) {
       const r = await cli(argv, { pool: broken });
       expect({ code: r.code, out: r.out, admin: r.adminOpened }, argv.join(" ")).toEqual({ code: 2, out: "", admin: 0 });
     }
@@ -220,10 +263,12 @@ describe("CLI: bruksregler (exit 2) - ingenting leses eller skrives", () => {
     const bad: string[][] = [
       ["plan", "--sha", SHA.slice(0, 12), "--class", "E0", "--kind", "config"], ["plan", "--sha", SHA.toUpperCase(), "--class", "E0", "--kind", "config"],
       ["plan", "--sha", SHA, "--class", "e0", "--kind", "config"], ["plan", "--sha", SHA, "--class", "E0", "--kind", "infra"],
-      ["advance", "--release", "1"], ["advance", "--release", release, "--eval", "evc_1"], ["advance", "--release", release, "--review", "pr 12"],
+      ["advance", "--release", "1", "--to", "staging"], ["advance", "--release", release, "--to", "staging", "--eval", "evc_1"], ["advance", "--release", release, "--to", "staging", "--review", "pr 12"],
+      ["advance", "--release", release, "--to", "shadow"], ["advance", "--release", release, "--to", "prod"], ["record", "abandon", "--release", "1"],
+      ["record", "manifest", "--sha", SHA, "--health", "healthy", "--manual-baseline", "--manifest-stdin"], ["record", "manifest", "--sha", SHA, "--release", release, "--health", "healthy", "--lkg", "--manual-baseline", "--manifest-stdin"],
       ["record", "deploy", "--release", release, "--stage", "shadow"], ["record", "rollback", "--release", release, "--reason", "fordi jeg sa det"],
       ["record", "manifest", "--sha", SHA, "--health", "ok", "--manifest-stdin"], ["record", "manifest", "--sha", SHA, "--health", "healthy"],
-      [...manifestArgs, "--manifest-stdin", "--manifest-file", "/m.json"], [...plan, "--confirm", "tenant-annen"], [...plan, "--confirm", T.toUpperCase()]
+      [...manifestArgs, "--manifest-stdin", "--manifest-file", "/m.json"], [...plan, "--confirm", "tenant-annen"], [...plan, "--confirm", T.toUpperCase()], [...plan, "--confirm", T.slice(0, 6)], [...plan, "--confirm", `${T}-x`]
     ];
     for (const argv of bad) {
       const r = await cli(argv, { pool: broken });
@@ -243,7 +288,7 @@ describe("CLI: bruksregler (exit 2) - ingenting leses eller skrives", () => {
   });
   it("flagg AV: hver skrivende kommando nektes uten databasetilgang; status leser og sier av", async () => {
     const release = "00000000-0000-4000-8000-000000000000";
-    const writes = [[...plan], ["advance", "--release", release], ["record", "deploy", "--release", release, "--stage", "canary"], ["record", "rollback", "--release", release, "--reason", "owner_decision"], [...manifestArgs, "--manifest-stdin"]];
+    const writes = [[...plan], ["advance", "--release", release, "--to", "staging"], ["record", "deploy", "--release", release, "--stage", "canary"], ["record", "rollback", "--release", release, "--reason", "owner_decision"], ["record", "abandon", "--release", release], [...manifestArgs, "--manifest-stdin"]];
     for (const argv of writes) {
       const r = await cli([...argv, "--confirm", T], { env: {}, pool: broken });
       expect({ code: r.code, out: r.out, admin: r.adminOpened }, argv.join(" ")).toEqual({ code: 3, out: "", admin: 0 });
@@ -265,8 +310,8 @@ describe("CLI: tørrkjøring skriver ingenting, --confirm registrerer", () => {
     const id = await planned();
     const before = await counts();
     const dry: string[][] = [
-      plan, [...manifestArgs, "--manifest-stdin"], [...manifestArgs, "--manifest-file", "/m.json"], ["advance", "--release", id], ["record", "deploy", "--release", id, "--stage", "canary"],
-      ["record", "rollback", "--release", id, "--reason", "owner_decision"]
+      [...manifestArgs, "--manifest-stdin"], [...manifestArgs, "--manifest-file", "/m.json"], ["advance", "--release", id, "--to", "staging"], ["record", "deploy", "--release", id, "--stage", "canary"],
+      ["record", "rollback", "--release", id, "--reason", "owner_decision"], ["record", "abandon", "--release", id]
     ];
     for (const argv of dry) {
       const r = await cli(argv);
@@ -274,8 +319,13 @@ describe("CLI: tørrkjøring skriver ingenting, --confirm registrerer", () => {
       expect(r.out, argv.join(" ")).toContain("tørrkjøring");
     }
     expect(await counts()).toEqual(before);
-    expect((await cli(["record", "deploy", "--release", id, "--stage", "canary"])).out).toContain("IKKE autorisert");
-    expect((await cli(["advance", "--release", id])).code).toBe(3);
+    const deploy = await cli(["record", "deploy", "--release", id, "--stage", "canary"]);
+    expect(deploy.out).toContain("IKKE autorisert");
+    expect(deploy.out).toContain("kan forlates"); // varselet: en registrert canary/full-utrulling stenger `record abandon`
+    expect((await cli(["advance", "--release", id, "--to", "staging"])).code).toBe(3);
+    // En ny `plan` av commiten som alt står åpen, sier det i tørrkjøringen også.
+    const again = await cli(plan);
+    expect({ code: again.code, open: again.err.includes("sha_has_open_release"), admin: again.adminOpened }).toEqual({ code: 3, open: true, admin: 0 });
   });
   it("manifest fra fil registreres; rollback registreres, og utgivelsen går aldri videre; ukjent utgivelse gir exit 3", async () => {
     expect((await cli([...manifestArgs, "--manifest-file", "/m.json", "--confirm", T])).code).toBe(0);
@@ -283,10 +333,10 @@ describe("CLI: tørrkjøring skriver ingenting, --confirm registrerer", () => {
     const id = await planned();
     const rolled = await cli(["record", "rollback", "--release", id, "--reason", "health_check_failed", "--confirm", T]);
     expect(rolled.code, rolled.err).toBe(0);
-    const advance = await cli(["advance", "--release", id, "--confirm", T]);
+    const advance = await cli(["advance", "--release", id, "--to", "staging", "--confirm", T]);
     expect(advance.code).toBe(3);
     expect(advance.out).toContain("release_rolled_back");
-    for (const argv of [["advance", "--release", "00000000-0000-4000-8000-000000000000"], ["record", "deploy", "--release", "00000000-0000-4000-8000-000000000000", "--stage", "canary", "--confirm", T], ["record", "rollback", "--release", "00000000-0000-4000-8000-000000000000", "--reason", "owner_decision", "--confirm", T]]) {
+    for (const argv of [["advance", "--release", "00000000-0000-4000-8000-000000000000", "--to", "staging"], ["record", "abandon", "--release", "00000000-0000-4000-8000-000000000000", "--confirm", T], ["record", "deploy", "--release", "00000000-0000-4000-8000-000000000000", "--stage", "canary", "--confirm", T], ["record", "rollback", "--release", "00000000-0000-4000-8000-000000000000", "--reason", "owner_decision", "--confirm", T]]) {
       const r = await cli(argv);
       expect({ code: r.code, unknown: r.err.includes("release_unknown") }, argv.join(" ")).toEqual({ code: 3, unknown: true });
     }
@@ -317,7 +367,7 @@ describe("CLI: tørrkjøring skriver ingenting, --confirm registrerer", () => {
     const signed = await signedConstitution();
     await cli([...manifestArgs, "--manifest-stdin", "--confirm", T]);
     const comparison = await seedComparison();
-    const advance = await cli(["advance", "--release", id, "--eval", comparison, "--review", "pr-170", "--confirm", T], { configDir: signed.dir, env: { JARVIS_EV_RELEASE_PLANE: "on", ...signed.env } });
+    const advance = await cli(["advance", "--release", id, "--to", "staging", "--eval", comparison, "--review", "pr-170", "--confirm", T], { configDir: signed.dir, env: { JARVIS_EV_RELEASE_PLANE: "on", ...signed.env } });
     expect(advance.code).toBe(3);
     expect(advance.out).toContain("approval_flow_not_wired");
     expect(advance.out).toContain("owner_approval_missing");
@@ -348,5 +398,153 @@ describe("lesebildet (senteret og `status`)", () => {
     expect((await view({}, signed.dir)).freeze).toEqual({ frozen: true, reasons: ["constitution_unverified"] });
     const empty = { connect: async () => { throw new Error("nede"); }, query: async () => ({ rows: [{ present: false }] }) } as unknown as pg.Pool;
     expect(await createReleasePlaneView({ pool: empty, tenantId: T, env: {}, configDir: signed.dir, slo: slo("OK"), killSwitchActive: noKill })()).toMatchObject({ schema_present: false, usage: null, lkg: null, chain: null, releases: [] });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// `--to`, regler på tvers av utgivelser, forlating, grunnlinje-attestasjon, lagret eval-bevis og brutt kjede
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+describe("CLI: trinn-vakt, forlating, grunnlinje, lagret eval og kjede", () => {
+  beforeEach(wipe);
+  const signedCtx = async (): Promise<Partial<ReleaseCliContext>> => {
+    const signed = await signedConstitution();
+    return { configDir: signed.dir, env: { JARVIS_EV_RELEASE_PLANE: "on", ...signed.env } };
+  };
+  const stageOf = async (id: string): Promise<unknown> => (await db.adminPool.query("SELECT stage FROM release_runs WHERE release_id = $1", [id])).rows[0]!["stage"];
+  const forceStage = async (id: string, stage: string): Promise<void> => {
+    await db.adminPool.query("ALTER TABLE release_runs DISABLE TRIGGER USER");
+    await db.adminPool.query("UPDATE release_runs SET stage = $2 WHERE release_id = $1", [id, stage]);
+    await db.adminPool.query("ALTER TABLE release_runs ENABLE TRIGGER USER");
+  };
+  const baselineArgs = (sha: string, extra: readonly string[] = []): string[] => ["record", "manifest", "--sha", sha, "--health", "healthy", "--lkg", "--manifest-stdin", ...extra];
+
+  it("`--to` som ikke er neste trinn avslås (tørrkjøring og skriving), og samme kommando to ganger flytter aldri to trinn", async () => {
+    await cli([...manifestArgs, "--manifest-stdin", "--confirm", T]);
+    const over = await signedCtx();
+    const id = await planned();
+    const comparison = await seedComparison();
+    const skip = ["advance", "--release", id, "--to", "canary", "--eval", comparison];
+    for (const extra of [[], ["--confirm", T]]) {
+      const r = await cli([...skip, ...extra], over);
+      expect({ code: r.code, mismatch: r.out.includes("advance_stage_mismatch") }, extra.join(" ")).toEqual({ code: 3, mismatch: true });
+    }
+    expect(await stageOf(id)).toBe("shadow");
+    const first = ["advance", "--release", id, "--to", "staging", "--eval", comparison, "--confirm", T];
+    expect((await cli(first, over)).code).toBe(0);
+    const repeated = await cli(first, over);
+    expect({ code: repeated.code, mismatch: repeated.out.includes("advance_stage_mismatch") }).toEqual({ code: 3, mismatch: true });
+    expect(await stageOf(id)).toBe("staging");
+  });
+
+  it("oppgitt `--eval` vurderes, ikke det lagrede beviset i stedet: et svakere eller et annet bevis stopper trinnet", async () => {
+    await cli([...manifestArgs, "--manifest-stdin", "--confirm", T]);
+    const over = await signedCtx();
+    const id = await planned();
+    const good = await seedComparison();
+    expect((await cli(["advance", "--release", id, "--to", "staging", "--eval", good, "--confirm", T], over)).code).toBe(0);
+    const weak = await seedComparison({ conclusion: "needs_independent_evidence" });
+    const r = await cli(["advance", "--release", id, "--to", "canary", "--eval", weak, "--confirm", T], over);
+    expect({ code: r.code, refused: r.out.includes("eval_not_passed") }).toEqual({ code: 3, refused: true });
+    const other = await seedComparison();
+    const mismatch = await cli(["advance", "--release", id, "--to", "canary", "--eval", other, "--confirm", T], over);
+    expect({ code: mismatch.code, refused: mismatch.out.includes("eval_mismatch") }).toEqual({ code: 3, refused: true });
+    expect(await stageOf(id)).toBe("staging");
+    // Uten `--eval` gjelder det lagrede beviset.
+    expect((await cli(["advance", "--release", id, "--to", "canary", "--confirm", T], over)).code).toBe(0);
+  });
+
+  it("forlating: tørrkjøring og skriving, deretter går utgivelsen aldri videre og en utrulling er ikke autorisert; commiten kan planlegges og bli grunnlinje", async () => {
+    await cli([...manifestArgs, "--manifest-stdin", "--confirm", T]);
+    const id = await planned();
+    const dry = await cli(["record", "abandon", "--release", id]);
+    expect({ code: dry.code, admin: dry.adminOpened }).toEqual({ code: 0, admin: 0 });
+    expect(dry.out).toContain("ville blitt forlatt");
+    const done = await cli(["record", "abandon", "--release", id, "--confirm", T]);
+    expect(done.code, done.err).toBe(0);
+    expect(done.out).toContain("er forlatt (commiten er ikke merket som dårlig)");
+    const advance = await cli(["advance", "--release", id, "--to", "staging", "--confirm", T]);
+    expect({ code: advance.code, out: advance.out.includes("release_abandoned") }).toEqual({ code: 3, out: true });
+    for (const extra of [[], ["--confirm", T]]) {
+      const deploy = await cli(["record", "deploy", "--release", id, "--stage", "staging", ...extra]);
+      expect({ code: deploy.code, unauthorized: deploy.out.includes("IKKE autorisert") }, extra.join(" ")).toEqual({ code: 0, unauthorized: true });
+    }
+    expect((await cli(["record", "abandon", "--release", id])).err).toContain("release_abandoned");
+    const again = await cli([...plan, "--confirm", T]);
+    expect(again.code, again.err).toBe(0);
+    const second = /registrert utgivelse ([0-9a-f-]{36})/.exec(again.out)![1]!;
+    // Canary/full-utrulling stenger forlating, også i tørrkjøringen.
+    expect((await cli(["record", "deploy", "--release", second, "--stage", "canary", "--confirm", T])).code).toBe(0);
+    for (const extra of [[], ["--confirm", T]]) {
+      const r = await cli(["record", "abandon", "--release", second, ...extra]);
+      expect({ code: r.code, blocked: r.err.includes("abandon_after_production_deploy") }, extra.join(" ")).toEqual({ code: 3, blocked: true });
+    }
+  });
+
+  it("en ny `plan` av en commit avslås mens en er åpen og kan aldri få lavere klasse; avslaget med `--confirm` står i kjeden", async () => {
+    const e2 = await cli(["plan", "--sha", SHA, "--class", "E2", "--kind", "schema", "--confirm", T]);
+    const id = /registrert utgivelse ([0-9a-f-]{36})/.exec(e2.out)![1]!;
+    for (const extra of [[], ["--confirm", T]]) {
+      const open = await cli([...plan, ...extra]);
+      expect({ code: open.code, reasons: /sha_has_open_release, sha_requires_at_least_e2/.test(open.err) }, extra.join(" ")).toEqual({ code: 3, reasons: true });
+    }
+    expect(await counts()).toEqual([1, 2, 0]);
+    expect((await cli(["record", "abandon", "--release", id, "--confirm", T])).code).toBe(0);
+    const lower = await cli([...plan, "--confirm", T]);
+    expect({ code: lower.code, floor: lower.err.includes("sha_requires_at_least_e2") }).toEqual({ code: 3, floor: true });
+    expect((await cli(["plan", "--sha", SHA, "--class", "E2", "--kind", "schema", "--confirm", T])).code).toBe(0);
+  });
+
+  it("`--manual-baseline`: kreves når en annen commit alt er LKG, huskes og vises med hele commit-id-en som attestert av eier", async () => {
+    const first = "1".repeat(40);
+    const second = "2".repeat(40);
+    expect((await cli(baselineArgs(first, ["--confirm", T]))).code).toBe(0);
+    const status = await cli(["status"]);
+    expect(status.out).toContain(`last-known-good: commit ${first} (registrert `);
+    expect(status.out).toContain("attestert av eier, ikke gått gjennom trinnene");
+    expect(status.out).not.toContain("(--manual-baseline)");
+    for (const extra of [[], ["--confirm", T]]) {
+      const r = await cli(baselineArgs(second, extra));
+      expect({ code: r.code, needs: r.err.includes("lkg_manual_baseline_required") }, extra.join(" ")).toEqual({ code: 3, needs: true });
+    }
+    const dry = await cli(baselineArgs(second, ["--manual-baseline"]));
+    expect({ code: dry.code, admin: dry.adminOpened }).toEqual({ code: 0, admin: 0 });
+    const done = await cli(baselineArgs(second, ["--manual-baseline", "--confirm", T]));
+    expect(done.code, done.err).toBe(0);
+    expect(done.out).toContain("attestert av eier, ikke gått gjennom trinnene");
+    const after = await cli(["status"]);
+    expect(after.out).toContain(`last-known-good: commit ${second} (registrert `);
+    expect(after.out).toContain("attestert av eier, ikke gått gjennom trinnene (--manual-baseline)");
+  });
+
+  it("tørrkjøringen av et LKG-merke i staging/canary sier det samme som skrivingen (krever `full`)", async () => {
+    await cli([...manifestArgs, "--manifest-stdin", "--confirm", T]);
+    const id = await planned();
+    const argv = ["record", "manifest", "--sha", SHA, "--release", id, "--health", "healthy", "--lkg", "--manifest-stdin"];
+    for (const stage of ["shadow", "staging", "canary"]) {
+      await forceStage(id, stage);
+      for (const extra of [[], ["--confirm", T]]) {
+        const r = await cli([...argv, ...extra]);
+        expect({ code: r.code, full: r.err.includes("lkg_requires_full_release") }, `${stage} ${extra.join(" ")}`).toEqual({ code: 3, full: true });
+      }
+    }
+  });
+
+  it("status melder brutt kjede og advarer på LKG-linjen", async () => {
+    await cli([...manifestArgs, "--manifest-stdin", "--confirm", T]);
+    expect((await cli(["status"])).out).toContain("kjeden: intakt");
+    await db.adminPool.query("ALTER TABLE release_events DISABLE TRIGGER USER");
+    await db.adminPool.query("UPDATE release_events SET actor = 'person:noen-annen'");
+    await db.adminPool.query("ALTER TABLE release_events ENABLE TRIGGER USER");
+    const broken = await cli(["status"]);
+    expect(broken.out).toContain("kjeden: ØDELAGT");
+    expect(broken.out).toContain("OBS: kjeden er ødelagt");
+    expect(broken.out).not.toContain("kjeden: intakt");
+  });
+
+  it("status og `advance` sier at eval-beviset er eierens attestasjon", async () => {
+    await cli([...manifestArgs, "--manifest-stdin", "--confirm", T]);
+    expect((await cli(["status"])).out).toContain("eval-beviset er eierens attestasjon");
+    const id = await planned();
+    expect((await cli(["advance", "--release", id, "--to", "staging"])).out).toContain("eval-beviset er eierens attestasjon");
   });
 });

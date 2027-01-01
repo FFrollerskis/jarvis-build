@@ -6,7 +6,7 @@ import {
   type EvolutionReport, type EvolutionSection
 } from "@jarvis/executive";
 import { BudgetGuard, budgetConfigFromEnv, type BudgetConfig } from "@jarvis/model-gateway";
-import { FREEZE_UNKNOWN_REASONS, creditRunway, forecastBreach, type ReadinessVerdict, type ReleasePlaneView } from "@jarvis/self-modification";
+import { EVAL_ATTESTATION_NOTE_NO, FREEZE_UNKNOWN_REASONS, LKG_ATTESTED_NOTE_NO, creditRunway, forecastBreach, type ReadinessVerdict, type ReleasePlaneView } from "@jarvis/self-modification";
 import { monthTrendSamples } from "../cost-trend.ts";
 import type { Ev0BootStatus } from "../ev0-boot.ts";
 import type { RunRateReport } from "../run-rate.ts";
@@ -599,8 +599,10 @@ function releasesSection(view: Settled<ReleasePlaneView> | "other_tenant", nowIs
 
   items.push(controlItem({
     id: "lkg", label: "Sist kjente gode tilstand (LKG)", status: v.lkg === null ? "WARN" : "OK",
-    detail_no: v.lkg === null ? "Ingen last-known-good er registrert: ingen utgivelse får gå videre før du har registrert det som kjører nå (ops/nas/release.sh record manifest)." : `Commit ${shortSha(v.lkg.git_sha)}.`,
-    facts: { lkg: v.lkg === null ? null : shortSha(v.lkg.git_sha) }, observed_at: v.lkg === null ? nowIso : toIso(v.lkg.recorded_at)
+    detail_no: v.lkg === null ? "Ingen last-known-good er registrert: ingen utgivelse får gå videre før du har registrert det som kjører nå (ops/nas/release.sh record manifest)."
+      : `Commit ${shortSha(v.lkg.git_sha)}${v.lkg.attested_only ? ` - ${LKG_ATTESTED_NOTE_NO}${v.lkg.manual_baseline ? " (--manual-baseline)" : ""}` : ""}.`,
+    facts: { lkg: v.lkg === null ? null : shortSha(v.lkg.git_sha), attested_only: v.lkg === null ? null : v.lkg.attested_only, manual_baseline: v.lkg === null ? null : v.lkg.manual_baseline },
+    observed_at: v.lkg === null ? nowIso : toIso(v.lkg.recorded_at)
   }));
 
   items.push(v.chain === null
@@ -622,7 +624,7 @@ function releasesSection(view: Settled<ReleasePlaneView> | "other_tenant", nowIs
   }
   return controlSection({
     id: "releases", title_no: title, source, observed_at: nowIso, items,
-    summary_no: `${v.releases.length === 0 ? "Ingen utgivelser er registrert." : `De ${v.releases.length} siste utgivelsene vises.`} Kun lesing: ingenting utføres, rulles ut eller rulles tilbake herfra (selvendring er frosset, D-397; registeret skrives kun av din CLI).`
+    summary_no: `${v.releases.length === 0 ? "Ingen utgivelser er registrert." : `De ${v.releases.length} siste utgivelsene vises.`} Kun lesing: ingenting utføres, rulles ut eller rulles tilbake herfra (selvendring er frosset, D-397; registeret skrives kun av din CLI). Merk: ${EVAL_ATTESTATION_NOTE_NO}.`
   });
 }
 
