@@ -5,7 +5,7 @@ import { classifyContentSensitivity, maxSensitivity, type CompleteInput } from "
 import type { ModelResult } from "@jarvis/provider-adapters";
 
 /**
- * WP-EX4: de EKTE portene bak verifikasjonen av ekspertpakker (flagget `JARVIS_EXPERT_VERIFY`, lest kun i eier-CLI-en).
+ * WP-EX4: de EKTE portene bak verifikasjonen av ekspertpakker (flagget `JARVIS_EXPERT_VERIFY`, lest i eier-CLI-en; støtteregelen brukes også ved levering i api-ens ekspertoppslag, `expert-lookup-wiring.ts`).
  *  - STØTTE: regelen er Q-26 fra kunnskaps-claim-maskineriet (`evaluateEvidence`, gjenbrukt uendret): minst to UAVHENGIGE kilder og en primærkilde, eller minst tre uavhengige. Uavhengighet: utgiveren er opphavet, og kilder på samme registrerbare
  *    domene, med identisk innhold (sjekksum) eller interne dokumenter (bedriftens egne og brukerens egne opplastinger: ÉN opprinnelse) slås sammen.
  *  - MODELLKONTROLL (valgfri): går KUN gjennom `ModelGateway` (ingen leverandør-SDK). Systeminstruksen er bibliotekets faste tekst; pakketeksten sendes som data i brukermeldingen. Begrenset materiale (lisensiert, internt eller snevrere scope) går kun

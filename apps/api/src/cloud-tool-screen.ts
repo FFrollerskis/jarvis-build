@@ -3,6 +3,7 @@ import { PROTECTED_DATA_HIDDEN_NOTE } from "@jarvis/contracts";
 import { DEFAULT_PROFILES, classifyContentSensitivity, type ToolExecutor } from "@jarvis/model-gateway";
 import type { ToolCallRequest, ToolResultMessage } from "@jarvis/provider-adapters";
 import { screenKnowledgeClaimResult, screenKnowledgeSearchResult } from "./cloud-knowledge-screen.ts";
+import { isExpertResult, screenExpertResultForCloud } from "./cloud-expert-screen.ts";
 
 /**
  * D-449 (Q-50, revisjonsfunn): en delegert jobb på skyruten sender VERKTØYRESULTATENE videre til skymodellen. Minnesøket (`memory.search`) returnerer alle aktive treff i minnerommet uten filter, også elementer
@@ -40,6 +41,9 @@ export const CLOUD_SCREEN_COVERAGE: Readonly<Record<string, "screened" | "review
   // WP-D1: står på chattens lese-nivå (web_chat/voice), IKKE på bakgrunnsflaten - men chattens verktøyturer går til skymodeller (D-431) og resultatene skjermes av samme port.
   "knowledge.search": "screened",
   "knowledge.get_claim_status": "screened",
+  // WP-EX1: ekspertoppslagene (chattens lese-nivå, kun web_chat, ikke bakgrunn) - selskaps-/privat og sensitivt innhold holdes tilbake (`cloud-expert-screen.ts`).
+  "expert.search_packs": "screened",
+  "expert.read_pack": "screened",
   "email.read_inbox": "reviewed_parity_with_chat",
   "calendar.read_events": "reviewed_parity_with_chat",
   "executive.get_capability_status": "reviewed_parity_with_chat",
@@ -113,6 +117,8 @@ export function screenToolResultForCloud(out: ToolResultMessage, toolName?: stri
   // WP-D1: kunnskapssøket har sin egen form (`{ results: [...], notice }`) og sin egen port.
   if (out.source === SCREENED_KNOWLEDGE_SOURCE || (out.source === undefined && toolName === SCREENED_KNOWLEDGE_TOOL_NAME)) return screenKnowledgeSearchResult(out);
   if (out.source === SCREENED_CLAIM_SOURCE || (out.source === undefined && toolName === SCREENED_CLAIM_TOOL_NAME)) return screenKnowledgeClaimResult(out);
+  // WP-EX1: ekspertpakkene har egen port (scope, proveniens og klassifisering).
+  if (isExpertResult(out, toolName)) return screenExpertResultForCloud(out);
   const isMemorySearch = out.source === SCREENED_MEMORY_SOURCE || (out.source === undefined && toolName === SCREENED_MEMORY_TOOL_NAME);
   if (!isMemorySearch || out.output === null || out.output === undefined) return { result: out, withheld: 0 };
   // WP-SECFIX19: utenfor eierens kanaler er søket alt filtrert, og listen står da sammen med den nøytrale linjen (nøyaktig den formen; andre objekter holdes tilbake).

@@ -292,6 +292,8 @@ const TOOL_INTENTS: Readonly<Record<string, RegExp>> = {
   // WP-D1 (UA-2): kunnskapslaget («hva står det i dokumentene/notatene/referatene om …»). BEVISST smalt: kun eksplisitte kunnskaps-/dokumentfraser, ikke enkeltordene «dokument»/«fil»/«notat»
   // som allerede velger Drive/Notion - en tilfeldig ordtreff skal ikke gi turen kunnskapsverktøyet (og dermed skyruten, for det er et ekte verktøy og ikke minne-reserven, Q-53 A).
   knowledge: /(kunnskapsbas|kunnskapslag|kunnskapsgraf|dokumentbas|obsidian|\bvault|møtereferat|\breferat(?:et|ene|er)?\b|transkrip(?:t|sjon)|(?:i|fra|blant) (?:alle )?(?:dokumentene|notatene|filene|referatene|vedleggene)(?: mine)?\b|søk(?:e)? (?:i|etter) (?:dokument|notat|fil|referat|vedlegg|kunnskap)|finn (?:i|det i|ut i) (?:dokument|notat|fil|referat|vedlegg)|står det noe om|hvilke (?:dokumenter|notater|filer|referater|vedlegg) (?:nevner|omtaler|handler om|inneholder)|hva henger sammen med|faktasjekk|kildeverifisering|verifiseringsstatus|er (?:det|dette|påstanden) (?:bekreftet|verifisert)|påstanden (?:om|at))/i,
+  // WP-EX1: ekspertpakkene. BEVISST smalt (samme grunn som `knowledge`): ordet «ekspert» alene («jeg er ingen ekspert») skal aldri gi turen verktøyet.
+  expert: /(ekspertpakk|fagpakk|ekspertregist|ekspertise(pakk|regist)|(?:spør|spørre|hva sier|hent|slå opp i|sjekk med) (?:en |et |den |de |en av )?[a-zæøå]{0,30}ekspert|har (?:du|vi) (?:en |noen )?[a-zæøå]{0,30}ekspert|hvilke [a-zæøå]{0,30}eksperter|expert[- ]pack)/i,
   finance_neonomics: /(bank|konto|saldo|neonomics|transaksjon|samtykke|kontoutskrift|innskudd|uttak)/i,
   finance_stripe: /(stripe|kortbetaling|refusjon)/i,
   finance_vipps: /(vipps)/i,
@@ -444,7 +446,9 @@ const ALWAYS_PRIORITY = [
   "memory.search", "knowledge.search", "email.read_inbox", "calendar.read_events", "github.read_issues", "executive.get_capability_status", "memory.propose",
   "executive.get_finance_center", "executive.get_memory_center", "executive.get_agent_center", "executive.get_operations_center", "executive.get_value_center", "executive.get_privacy_center", "executive.get_security_center",
   // WP-B3 (D-475): tilleggssenteret Evolusjon står sist i samme gruppe (velges kun av sin egen, smale intensjon).
-  "executive.get_evolution_center"
+  "executive.get_evolution_center",
+  // WP-EX1: ekspertoppslagene velges kun av sin egne, smale intensjon (søk før lesing), og må da komme med før familietreff fyller budsjettet. Uregistrert (flagg AV) har oppføringen ingen virkning.
+  "expert.search_packs", "expert.read_pack"
 ];
 
 export interface SurfaceSelection {

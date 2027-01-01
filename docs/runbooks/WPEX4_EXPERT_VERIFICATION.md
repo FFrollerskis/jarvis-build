@@ -9,9 +9,9 @@
 |---|---|
 | usatt, tom eller `off` | AV: registeret oppfører seg som før WP-EX4 (ingen nye krav, ingen nye revisjonsfelt; `--quarantine` og `--bundle-stdin` avvises ved `request-publish`/`publish`) |
 | `on` (nøyaktig) | PÅ: reglene under håndheves |
-| alt annet | UGYLDIG: `import`, `export`, `request-publish`, `publish` og `record-check` nektes (exit 2, ingenting leses eller skrives) |
+| alt annet | UGYLDIG: `import`, `export`, `request-publish`, `publish` og `record-check` nektes (exit 2, ingenting leses eller skrives); api registrerer ingen ekspertverktøy (logglinje `expert_lookup_verify_flag_invalid`) |
 
-Flagget leses kun av eier-CLI-en i `migrate`-tjenesten (`infra/local/service-env.mjs`, `SERVICE_ENV.migrate`). Profilen `full` setter `on` (`infra/local/profiles/full.env`); standard er av. `status` skriver en egen linje når flagget ikke er av. `JARVIS_EXPERTISE` må fortsatt være på for alt som skriver.
+Flagget leses av eier-CLI-en i `migrate`-tjenesten og av `api` (ekspertoppslaget, WP-EX1, kun sammen med `JARVIS_EXPERT_LOOKUP=on`; `infra/local/service-env.mjs`, `SERVICE_ENV.migrate` og `SERVICE_ENV.api`). De to tjenestene har hver sin verdi i miljøet: sett den i begge for samme regel overalt. Profilen `full` setter `on` (`infra/local/profiles/full.env`); standard er av. `status` skriver en egen linje når flagget ikke er av. `JARVIS_EXPERTISE` må fortsatt være på for alt som skriver.
 
 ## 2. Hva som kontrolleres når flagget er PÅ
 
@@ -21,6 +21,7 @@ Flagget leses kun av eier-CLI-en i `migrate`-tjenesten (`infra/local/service-env
 | `record-check --outcome verified` | Den samme brukskontrollen som ved eksport (`checkPackForUse`) på den lagrede versjonen, og at kompileringen ved import ikke fjernet noe. Foreldet kilde og utløpt lagringsvindu for råtekst er advarsler; alle andre funn nekter. `failed` og `source_changed` strammer og kontrolleres ikke. | `verification_rejected:<regel>`; versjonen blir ikke fersk |
 | `request-publish`, `publish` | ALLE reglene i §3, med krav om råkilde for HVER kilde, og at kompileringen ved import ikke fjernet noe (`compile_changed`). Deretter modellkontrollen hvis en kontrollør er koblet (§5). Kjøres FØR autoritetsporten: godkjenningen forbrukes ikke ved avslag. | `verification_rejected:<regel>` / `injection_review_rejected` / `injection_review_unavailable` |
 | `export` | Først at kompileringen ved import ikke fjernet noe (`compile_changed`), ellers leveres ingenting. Deretter én samlet bruks- og delingskontroll (`checkPackForUse`): publiseringstrinnets regler uten råkildene (lisens, rettigheter, proveniens, støtte, datoer, konflikter, konklusjoner og injeksjon). Foreldet kilde og utløpt lagringsvindu for råtekst er advarsler. Kilder og elementer med funn holdes tilbake sammen med alt som hviler på dem (i tillegg til rettighetsfilteret fra EX0b); ved konflikt holdes begge sider. Funn i selve pakkehodet holder hele pakken tilbake. Utskriften viser regelnavnene som slo til og antall bruksadvarsler per regel, aldri id-er eller innhold. | filtrert utlevering, `verification_rejected:pack_injected` eller `verification_rejected:compile_changed`; et avslag revideres (`expertise.export_denied`), ikke ved tørrkjøring |
+| `expert.search_packs`, `expert.read_pack` (api, WP-EX1) | Samme to kontroller som `export`, ved HVER levering: ingen fjerning ved import (`compile_changed`), og bruks- og delingskontrollen (`checkPackForUse`) uten råkildene. Modellkontrollen kjøres ikke her. Advarsler holder ingenting tilbake og vises ikke i oppslaget. | versjonen utelates i søk og lesingen gir `unsafe_content`, eller kilder og elementer med funn holdes tilbake; ingenting revideres utover den vanlige bruksraden |
 | `status`, `list`, `show`, `verify`, `route`, `eval-register`, `recall` | uendret | - |
 
 Et avslag fra `record-check`, `request-publish` og `publish` viser regelnavnene (lukket vokabular), også ved tørrkjøring. Revisjonsloggen får `rules` og `finding_count` (kun når kjøringen ikke er en tørrkjøring). Funnene er regelnavn, id-er og feltstier, aldri pakke- eller kildetekst. En publisert versjon får i revisjonen `verification: {captures, model_review}`.
@@ -81,7 +82,7 @@ Uten `--confirm` er `publish` en tørrkjøring. Konvolutten inneholder kildeteks
 
 ## 7. Rulle tilbake
 
-Sett `JARVIS_EXPERT_VERIFY=off` (eller fjern den) og start `migrate`-kommandoen på nytt. Ingen data eller migrasjoner må reverseres. Allerede publiserte versjoner forblir publisert.
+Sett `JARVIS_EXPERT_VERIFY=off` (eller fjern den) og start `migrate`-kommandoen og `api` på nytt. Ingen data eller migrasjoner må reverseres. Allerede publiserte versjoner forblir publisert.
 
 ## 8. Begrensninger (åpne punkter)
 
@@ -95,8 +96,8 @@ Sett `JARVIS_EXPERT_VERIFY=off` (eller fjern den) og start `migrate`-kommandoen 
 - En vanlig myk bindestrek (typisk i tekst kopiert fra PDF), ZWNJ og emoji med variasjonsvelger gir avslag ved import med PÅ: rens teksten før import.
 - `import --quarantine` kjører i tillegg kompileringens kopisøk (EX0a, samme virkning som før), som også teller kildens egne felt: en tittel eller lokator på 120 tegn eller mer som står i råteksten, avviser importen. Utelat da `--quarantine` ved import; råkildene kreves uansett ved publisering.
 - Råkilder lagres ikke (ingen karantenelager) og ingen jobb sletter etter retensjonsfristen.
-- Versjoner publisert med flagget AV kontrolleres ikke på nytt i seg selv; en laster eller ruter (EX1) må kalle `checkPackForUse` på brukstidspunktet. Eksport/deling utover CLI-en er ikke koblet til kontrollen. `checkPackForUse` ser heller ikke om kompileringen ved import fjernet noe (CLI-eksporten sjekker det for seg).
-- **Ytelse ved bruk:** en laster (EX1) med flagget PÅ kompilerer og verifiserer hver valgte pakke synkront ved hvert søk og hver lesing, og søket følger ikke avbruddssignalet underveis. Målt (12 pakker à 200 claims): søk 1,4 s med AV mot 9,4 s med PÅ, lesing 0,5 mot 1,6 s, én pakke på 2 MB ca. 3,5 s. Anslått (ikke målt) går rundt 20 slike pakker over verktøyets tidsgrense på 15 s.
+- Versjoner publisert med flagget AV kontrolleres ikke på nytt av seg selv: oppslaget (WP-EX1) kontrollerer dem bare når `JARVIS_EXPERT_VERIFY=on` står i api (da holdes f.eks. claims med bare ett opphav tilbake, også i pakker som tidligere var lesbare); med AV leveres de som før. Eksport/deling utover CLI-en og oppslaget er ikke koblet til kontrollen. `checkPackForUse` ser ikke selv om kompileringen ved import fjernet noe (CLI-eksporten og oppslaget sjekker det for seg).
+- **Ytelse ved bruk:** med `JARVIS_EXPERT_VERIFY=on` verifiserer oppslaget hver valgte pakke synkront ved hvert søk og hver lesing, og søket følger ikke avbruddssignalet underveis. Utfallet av kompileringskontrollen huskes per innhold i prosessen (inntil 500 versjoner, så tømmes hukommelsen); kontrollen av claims kjøres hver gang og er det meste av tiden for en uendret pakke. Målt før den hukommelsen (12 pakker à 200 claims): søk 1,4 s med AV mot 9,4 s med PÅ, lesing 0,5 mot 1,6 s, én pakke på 2 MB ca. 3,5 s. Anslått (ikke målt) går rundt 20 slike pakker over verktøyets tidsgrense på 15 s.
 - Foreldet kilde og utløpt lagringsvindu for råtekst stopper publisering, men er bare advarsler ved bruk (ferskheten styres av ferskhetskontrollen).
 - Fritekstsitater uten etterprøvbar lokator og claims som ikke er gyldige ennå, avvises.
 - Kilder der råtekst-retensjon er nektet eller ukjent, kan ikke publiseres med flagget PÅ.

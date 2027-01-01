@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "component_id": "ex.expert-registry",
   "title": "Ekspertregister",
-  "summary": "Register for ekspertversjoner: hash-kjedet logg, katalog, eksport, eval-evidens, publisering med signert v2-godkjenning, ferskhet, tilbakekalling. Kun eier-CLI-en, bak JARVIS_EXPERTISE (AV). Med JARVIS_EXPERT_VERIFY=on (AV) kontrolleres kilder, rettigheter, støtte og kjente injeksjonsmønstre (heuristikk, ingen garanti) før lagring, publisering, ferskhet og eksport.",
+  "summary": "Register for ekspertversjoner: hash-kjedet logg, katalog, eksport, eval-evidens, publisering (signert v2-godkjenning), ferskhet, tilbakekalling, bruksregister og lese-oppslag for chatten (expert.*). Skriving via eier-CLI (JARVIS_EXPERTISE), oppslag bak JARVIS_EXPERT_LOOKUP. Med JARVIS_EXPERT_VERIFY=on kontrolleres kilder, rettigheter, støtte og injeksjon (heuristikk). Alt AV.",
   "kind": "module",
   "canonical_owner": {
     "plan": "HF4",
@@ -18,12 +18,15 @@
     "schema_version": "1.0.0",
     "files": [
       "modules/expert-registry/src/index.ts",
+      "modules/expert-registry/src/usage.ts",
       "modules/expert-registry/src/writer.ts"
     ],
-    "fingerprint": "sha256:2b8527a1d3be170a6d0402a637413bfb53f4d52667ce20057fd3c01694d7974a",
-    "changed_at": "2026-12-31T11:04:26.287Z"
+    "fingerprint": "sha256:f782c6417af163216d880c7041fdccaafe4ca2b6a45675f7fb69fbddc4a742b7",
+    "changed_at": "2026-12-31T14:09:06.057Z"
   },
   "code_paths": [
+    "apps/api/src/cloud-expert-screen.ts",
+    "apps/api/src/expert-lookup-wiring.ts",
     "apps/api/src/expert-registry-cli.ts",
     "apps/api/src/expert-registry-io.ts",
     "apps/api/src/expert-registry-main.ts",
@@ -131,10 +134,11 @@
   ],
   "notes": [
     "Registeret er JARVIS_CANONICAL (D-64): ingen leverandør og ingen ny avhengighet. Biblioteket @jarvis/expertise nås kun gjennom adapterfilen modules/expert-registry/src/expertise-adapter.ts.",
-    "Koblet kun via eier-CLI-en (apps/api/src/expert-registry-main.ts) i migrate-tjenesten bak flagget JARVIS_EXPERTISE, standard AV. server.ts, main.ts og worker-main.ts er uendret: ingen rute, ingen jobb og ingen modellverktøy.",
+    "Skriving (registrering, publisering, tilbakekalling) kun via eier-CLI-en (apps/api/src/expert-registry-main.ts) i migrate-tjenesten bak flagget JARVIS_EXPERTISE, standard AV. Ingen HTTP-rute og ingen jobb.",
+    "WP-EX1: expert.search_packs/expert.read_pack (klasse A, untrusted, eier, web-chat) i api bak JARVIS_EXPERT_LOOKUP (AV): innhold kun som verktøyresultat; bruk og revisjon skrives før levering; skyskjermen holder beskyttet tilbake; ett bruk-tids-punkt (excludeAtUse) der verifikasjonen (JARVIS_EXPERT_VERIFY=on) holder tilbake det den avviser. Se WPEX1_EXPERT_LOADER-runbooken.",
     "Alle åtte tabellene er ORG_OWNED med tenant- og memory_space-RLS; applikasjonsrollen har SELECT, INSERT og (kun under erasure) DELETE, aldri UPDATE. Versjonstilstand utledes av den hash-kjedede overgangsloggen.",
     "Publisering har ÉN kodevei (publishVersion): krever fersk verifisert konstitusjon, eval-dossier som består og en signert MC-7 v2-godkjenning (verktøy expertise, handling publish_version), også for eier.",
     "Ikke verifisert på NAS (ADR-001 §2.4): evidens mangler. ExpertVersionRecalled er fortsatt planlagt (EX8).",
-    "WP-EX4 (bak JARVIS_EXPERT_VERIFY, standard AV): verifikasjonsport i import, ferskhetskontroll, publisering og eksport; Q-26-regelen fra ua.knowledge for uavhengig støtte. Den modellbaserte injeksjonskontrollen går gjennom ModelGateway, men er ikke koblet i produksjon (migrate har ingen modellnøkler). Se docs/runbooks/WPEX4_EXPERT_VERIFICATION.md."
+    "WP-EX4 (bak JARVIS_EXPERT_VERIFY, standard AV): verifikasjonsport i import, ferskhetskontroll, publisering, eksport og oppslag; Q-26-regelen fra ua.knowledge for uavhengig støtte. Den modellbaserte injeksjonskontrollen går gjennom ModelGateway, men er ikke koblet i produksjon (migrate har ingen modellnøkler). Se docs/runbooks/WPEX4_EXPERT_VERIFICATION.md."
   ]
 }
