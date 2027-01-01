@@ -832,6 +832,55 @@ describe("veiene som kaller leverandøren utenom ToolGateway følger samme frys"
     expect(pending).toHaveLength(2);
   });
 
+  it("ett enkelt ventende kall får også en ny lesing, ikke en fristfeil", async () => {
+    const pending: Array<(frozen: boolean) => void> = [];
+    const check = connectorFrozenCheck({ isFrozenDurable: () => new Promise<boolean>((done) => pending.push(done)) });
+    const first = check("telegram");
+    const later = check("telegram");
+    pending[0]?.(false);
+    await expect(first).resolves.toBe(false);
+    expect(pending).toHaveLength(2);
+    pending[1]?.(true);
+    await expect(later).resolves.toBe(true);
+  });
+
+  it("to tilkoblinger som leses samtidig får hver sitt svar: frysen av den ene gjelder ikke den andre", async () => {
+    const pending: Array<{ id: string; done: (frozen: boolean) => void }> = [];
+    const check = connectorFrozenCheck({ isFrozenDurable: (id) => new Promise<boolean>((done) => pending.push({ id, done })) });
+    const frozen = check("tilkobling-a");
+    const open = check("tilkobling-b");
+    expect(pending.map((p) => p.id)).toEqual(["tilkobling-a", "tilkobling-b"]);
+    pending[1]?.done(false);
+    await expect(open).resolves.toBe(false);
+    pending[0]?.done(true);
+    await expect(frozen).resolves.toBe(true);
+  });
+
+  it("en avbrutt lesing som svarer etter fristen, påvirker verken den neste lesingen eller dem som venter på den", async () => {
+    const pending: Array<{ done: (frozen: boolean) => void; fail: (err: unknown) => void }> = [];
+    const check = connectorFrozenCheck({ isFrozenDurable: () => new Promise<boolean>((done, fail) => pending.push({ done, fail })) }, { readTimeoutMs: 1_000 });
+    vi.useFakeTimers();
+    try {
+      const first = expect(check("tilkobling-a")).rejects.toThrow("connector_freeze_read_timeout");
+      await vi.advanceTimersByTimeAsync(600);
+      const second = check("tilkobling-a");
+      await vi.advanceTimersByTimeAsync(400);
+      await first;
+      expect(pending).toHaveLength(2);
+      const third = check("tilkobling-a");
+      pending[0]?.fail(new Error("avbrutt"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pending).toHaveLength(2);
+      pending[1]?.done(false);
+      await expect(second).resolves.toBe(false);
+      expect(pending).toHaveLength(3);
+      pending[2]?.done(true);
+      await expect(third).resolves.toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("fristen regnes fra kallet, også for et kall som venter på at en tidligere lesing skal bli ferdig", async () => {
     const check = connectorFrozenCheck({ isFrozenDurable: () => new Promise<boolean>(() => undefined) });
     vi.useFakeTimers();
