@@ -302,7 +302,7 @@ describe("gate, invalidering, sveip og provider-verifisering (§3, §5, §6, §7
     const s15 = section("## 15. Begrensninger", "## 16.");
     for (const needle of [
       "`resetRestoredSequences` interpolerer tabell- og kolonnenavn uten anførselstegn etter regex-vakten", "et reservert ord som kolonnenavn gir en syntaksfeil og en avbrutt restore (fail closed",
-      "Tier-1 har fire kjente identitetskolonner (`audit_events.audit_id`, `cost_events.cost_id`, `events.seq`, `memory_versions.version_id`)",
+      "Tier-1 har fem kjente identitetskolonner (`audit_events.audit_id`, `cost_events.cost_id`, `entity_security_tier_events.event_id` (WP-MCE1), `events.seq`, `memory_versions.version_id`)",
       "`resume` kontrollerer med `assertSecretRefLive`", "leser `secret_refs` uten radlås", "(TOCTOU)", "MC5b-resolveren nekter en tilbakekalt referanse ved kall uansett registeret"
     ]) expect(s15, needle).toContain(needle);
     // dokumentet beskriver koden slik den er: vakten finnes, interpolasjonen er uten sitat, og assertSecretRefLive leser secret_refs uten FOR UPDATE
