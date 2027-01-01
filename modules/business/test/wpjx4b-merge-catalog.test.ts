@@ -34,6 +34,7 @@ const POLYMORPHIC_NOT_MOVED: Readonly<Record<string, string>> = {
   commitment_items: "forpliktelsesmotoren (`modules/commitments`) er ukoblet og utenfor denne pakken; den polymorfe subject-pekeren blir stående (rapportert begrensning)",
   experts: "ekspertregisterets omfang (`scope_kind = 'company'` er organisasjonsnivået, ikke et CRM-selskap)",
   expert_version_transitions: "ekspertregisterets målomfang (`target_scope = 'company'` er organisasjonsnivået, ikke et CRM-selskap)",
+  knowledge_gap_requests: "kunnskapshullets omfang (`scope = 'company'` er organisasjonsnivået, satt fra minneområdet; tabellen har ingen selskaps- eller kontaktreferanse)",
   business_merge_ledger: "selve ledgeren",
   business_change_log: "endringsloggen (entity_id er raden som ble endret, historikk)"
 };
