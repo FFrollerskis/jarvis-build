@@ -16,7 +16,11 @@ To ting er BEVISST uavhengig av flagget, og har ingen effekt uten rader i `busin
 | `business.merge_records` | C | Slår `source` sammen inn i `target` (selskap eller kontakt). Krever eierens bundne bekreftelse med begge navnene og id-ene. |
 | `business.split_merge` | C | Deler opp en sammenslåing igjen. Samme bekreftelse. |
 
-Alle tre er `owner_only` (gatewayen nekter andre ved utførelse) og går gjennom Tool Gateway. Merge og split skriver i tillegg til revisjonen og `business_change_log` (kun id-er), krever en person i identiteten, og tenanten i identiteten må være tenanten det gjelder. En idempotensnøkkel er et token (8-128 tegn: `a-z A-Z 0-9 . _ : = -`): samme nøkkel og innhold gir samme kvittering (også ved samtidige kall); annet innhold avvises. Verktøyet heter `list_duplicate_candidates` og ikke `list_merge_candidates` fordi et leseverktøy med «merge» i navnet leses som en skriving av tilgangsvakten.
+Alle tre er `owner_only` (gatewayen nekter andre ved utførelse) og går gjennom Tool Gateway. Merge og split skriver i tillegg til revisjonen og `business_change_log` (kun id-er), krever en person i identiteten, og tenanten i identiteten må være tenanten det gjelder. Revisjonsradene bærer person, økt og `task_id` når den finnes. Modellen har **ingen** idempotensnøkkel: et nytt kall for noe som alt er gjort avvises (`already_merged`/`already_split`), og en godkjent bekreftelse utføres én gang (gatewayens egen nøkkel). Tjenesten godtar fortsatt et token (8-128 tegn: `a-z A-Z 0-9 . _ : = -`) fra programmatiske kallere: samme nøkkel og innhold gir samme kvittering (også ved samtidige kall), annet innhold avvises, og er sammenslåingen delt opp siden, avvises nøkkelen (det meldes aldri at noe er utført).
+
+**Når verktøyene tilbys** (utvalg, ikke autorisasjon): meldingen må ha et CRM-ord (kontakt, selskap, kunde, firma, bedrift, CRM) eller «duplikat» nær sammenslåingsverbet («slå sammen de to kontaktene», «del opp sammenslåingen», «finnes det duplikater blant selskapene?»), eller følge rett etter en slik melding («slå dem sammen»). Da tilbys også `find_contacts`/`find_companies`.
+
+**Bekreftelseskortet** viser i tillegg til de bundne parameterne begge sider med firma (kontakter), opprettet-dato og antall koblede rader, for oppdeling også antall rader sammenslåingen flyttet, og for kontakter at samtykke vurderes samlet (strengeste gjelder). Aldri e-post eller telefon. Opplysningene er kun visning (aldri del av bindingen) og går ikke til modellen. Feiler oppslaget, står det på kortet. Verktøyet heter `list_duplicate_candidates` og ikke `list_merge_candidates` fordi et leseverktøy med «merge» i navnet leses som en skriving av tilgangsvakten.
 
 **Duplikatforslag (deterministiske, lukkede årsakskoder, aldri automatisk sammenslåing):** selskap: samme domene som ikke er et fritt e-postdomene; kontakt: lik e-post, likt telefonnummer (E.164) eller likt navn i samme selskap. Den eldste raden foreslås som mål. Par som er delt opp før, merkes. Høyst 20 000 rader per type leses (`truncated` sier fra).
 
@@ -35,11 +39,13 @@ Kryssgrense: kun rader i samme tenant og samme minneområde kan slås sammen.
 `consent_decisions` og `consent_enforcement_events` flyttes **aldri**. Tilstanden løses over kontaktene ledgeren knytter sammen, og strengeste vinner:
 
 1. Er nyeste beslutning for noen i den aktive gruppen trukket, nektet eller utløpt, gjelder den.
-2. En tilbaketrekking eller et avslag registrert mens kontaktene var én post gjelder begge **også etter split**, til kontakten har en egen ny beslutning (et oppslag på e-post under sammenslåingen går til den aktive kontakten). Dette er et designvalg i pakken og foreslås logget som D-beslutning.
+2. En tilbaketrekking eller et avslag registrert mens kontaktene var én post gjelder begge **også etter split**, til kontakten har en egen ny beslutning (et oppslag på e-post under sammenslåingen går til den aktive kontakten). Designvalg i D-627.
 3. Ellers gjelder «gitt» bare når alle i gruppen har gitt, eller den aktive kontakten har gitt på nytt etter sammenslåingen.
 4. Ellers finnes det ikke noe samtykke.
 
 En sammenslåing gir altså aldri nytt samtykke. Historikklisten (`consent` sin liste over beslutninger) viser fortsatt beslutningene per kontakt; det er **vurderingen** som går over gruppen.
+
+**Oppdeling skriver restriksjonene ut.** I samme transaksjon som oppdelingen legges det til en ny beslutning (kun `withdrawn`/`denied`, aldri et samtykke; append-only) på hver kontakt som etter regel 2 arver en restriksjon den ikke selv har som nyeste. Den er merket `evidence.origin = "crm_merge_split"` med `merge_id`, `split_id`, `from_contact_id` og `from_decision_id`, og svaret viser den (`consent_restrictions`). Dermed gir en lesing per kontaktrad (eldre kode) samme svar. Merket er reservert: vanlige skrivere av samtykke avvises. Kopien er kontaktens egen beslutning: den oppheves bare av en ny beslutning på samme kontakt (ikke av at den andre ombestemmer seg).
 
 ## 5. Sletting
 
@@ -47,9 +53,9 @@ Sletting av et minneområde (og av hele tenanten) tar `business_merge_ledger` sa
 
 ## 6. Tilbakerulling
 
-Koden er forover-only. **Før en eldre versjon kjøres mot en database med sammenslåinger må alle deles opp** (`split_merge`): eldre kode kjenner verken `merged_into_id` eller ledgeren, og ville lese samtykke per enkeltrad og vise sammenslåtte rader som egne. Å sette flagget av fjerner verktøyene, men beholder de sammenslåingene som er gjort (lesingene og samtykket følger dem fortsatt).
+Koden er forover-only. **Før en eldre versjon kjøres mot en database med sammenslåinger må alle deles opp** (`split_merge`): eldre kode kjenner verken `merged_into_id` eller ledgeren, og ville lese samtykke per enkeltrad og vise sammenslåtte rader som egne. Etter oppdeling leser eldre kode det samme samtykket som ny kode (restriksjonene er skrevet ut, §4). Å sette flagget av fjerner verktøyene, men beholder de sammenslåingene som er gjort (lesingene og samtykket følger dem fortsatt).
 
-Vis hvilke sammenslåinger som ikke er delt opp (kun id-er; kjøres av drift med lesetilgang):
+Vis hvilke sammenslåinger som ikke er delt opp (kun id-er). **Kjør som superbruker (`postgres`):** tabellen har FORCE RLS, så andre roller får et tomt svar uten feil.
 
 ```sql
 SELECT m.merge_id, m.tenant_id, m.memory_space_id, m.entity_type, m.source_id, m.target_id
@@ -62,11 +68,13 @@ SELECT m.merge_id, m.tenant_id, m.memory_space_id, m.entity_type, m.source_id, m
 
 * Skrivestier som sjekker at et selskap eller en kontakt finnes (saker, drift, produkt, avtaler, samtalegraf, produktbruk) filtrerer ikke tombstoner selv; databasevakten avviser en ny kobling til en sammenslått rad (`business_reference_merged`).
 * Målet beholder sine egne felter (navn, domene, status, e-post, telefon, eier); ingen felter slås sammen eller kopieres, og selskapets `status` (prospect/active/inactive/churned) hindrer ikke sammenslåing. Velg derfor målet med de verdiene som skal gjelde.
-* Bekreftelseskortet viser begge navnene og id-ene, men ikke feltverdier eller hvor mange rader som flyttes; antallet kommer i svaret etterpå.
+* Bekreftelseskortet viser ikke feltverdier ut over dette (ingen e-post eller telefon), og tilleggsopplysningene finnes kun på chatkortet (ikke på rådsforslag). Antall rader etter en sammenslåing kommer i svaret.
+* Uten et CRM-ord, «duplikat» eller en sammenslåingsforespørsel rett før tilbys verktøyene ikke («slå sammen Alfa og Beta» alene): omformuler, eller spør om duplikater først.
+* Oppslagene `find_contacts`/`find_companies` regnes som internt innhold. Når del b importerer ekstern tekst må det avklares hvordan den merkes (åpent punkt for del b).
 * Et navn med skjulte eller styrende tegn gir ikke noe kort (`CONFIRMATION_HIDDEN_CHARACTERS`): raden kan da ikke slås sammen fra chatten.
 * Rader i et annet minneområde som peker på kilden flyttes ikke (sammenslåingen ser dem ikke, og databasevakten gjelder innen området).
 * Slås to kontakter i ulike selskaper sammen, beholder hver flyttet rad sitt `company_id`: en sak eller avtale kan da ha en kontakt som står på et annet selskap (opprettelsesregelen i support/avtaler/drift/produkt håndheves ikke av sammenslåingen). Oppdeling gjenoppretter utgangspunktet; slå heller sammen selskapene først.
-* Samtykke etter sammenslåing: en tilbaketrekking eller et avslag på EN kontakt i gruppen gjelder til DEN kontakten får en ny beslutning (en ny registrering på den aktive kontakten opphever den ikke). Skal hele posten få nytt samtykke, må det også registreres på kilde-id-en (den sammenslåtte), eller etter en oppdeling.
+* Samtykke etter sammenslåing: en tilbaketrekking eller et avslag på EN kontakt i gruppen gjelder til DEN kontakten får en ny beslutning (en ny registrering på den aktive kontakten opphever den ikke). Skal hele posten få nytt samtykke, må det også registreres på kilde-id-en (den sammenslåtte), eller etter en oppdeling. Det samme gjelder en kopi skrevet ved oppdeling.
 * Ingen UI utover bekreftelseskortet; ingen automatisk sammenslåing.
 * Sammenslåing av samtaleidentiteter (`conversation_identity_merges`) er en egen, eksisterende mekanisme og er ikke endret.
 
