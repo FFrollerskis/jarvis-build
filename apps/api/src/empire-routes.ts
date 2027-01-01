@@ -1,7 +1,8 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type { IncomingMessage } from "node:http";
 import type { IdentityContext } from "@jarvis/contracts";
-import { EMPIRE_GET_TIER_ACTION, EMPIRE_SET_TIER_ACTION, EMPIRE_TOOL_ID, TierSchema, type ReconcileResult } from "@jarvis/empire-runtime";
+import { TierSchema } from "@jarvis/empire";
+import { EMPIRE_GET_TIER_ACTION, EMPIRE_SET_TIER_ACTION, EMPIRE_TOOL_ID, type ReconcileResult } from "@jarvis/empire-runtime";
 import type { EmpireChangeResult, EmpireTierRequest } from "./empire-tier-service.ts";
 
 /**

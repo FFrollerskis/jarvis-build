@@ -146,6 +146,11 @@
       "max": "0.x"
     },
     {
+      "component_id": "mc.empire-core",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "mc.empire-tier",
       "min": "0.1.0",
       "max": "0.x"
