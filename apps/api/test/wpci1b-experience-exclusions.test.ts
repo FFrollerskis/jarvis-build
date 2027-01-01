@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { experienceIdFor, listExperiences, runExperienceProjection } from "@jarvis/learning";
+import { experienceIdFor, listExperiences, runExperienceProjection, type ContentVerdicts, type ExperiencePorts } from "@jarvis/learning";
+import type { ModelGateway, ToolExecutor } from "@jarvis/model-gateway";
+import type { ToolCallRequest, ToolResultMessage } from "@jarvis/provider-adapters";
+import { InProcessWorker, PgTaskQueue } from "@jarvis/tasks";
+import { SURFACE_TOOL_GRANTS, curatedReadOnlyMeshTools, type MeshToolMapping } from "@jarvis/tool-gateway";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { appendCorrection, freshTenant, insertTask, insertToolExecution, startCiDb, type CiDb } from "../../../modules/learning/test/support/ci-db.ts";
 import { TasksDelegateTransport } from "../src/chat-jobs.ts";
-import { createExperiencePorts, experienceRetentionWindows } from "../src/experience-ledger-wiring.ts";
+import { executiveHandler, type ExecutiveHandlerOptions } from "../src/executive.ts";
+import { createExperiencePorts, experienceRetentionWindows, jobContentRestrictedOf } from "../src/experience-ledger-wiring.ts";
 import { buildExperienceSurface } from "../src/owner-ui/surfaces/experience.ts";
 
 /**
@@ -48,14 +53,35 @@ const setResult = (taskId: string, result: Record<string, unknown>) => db.admin.
 const finish = (taskId: string, result: Record<string, unknown>) =>
   db.admin.query("UPDATE tasks SET status = 'completed', finished_at = now(), result = $2::jsonb WHERE task_id = $1", [taskId, JSON.stringify(result)]);
 
-/** En delegert jobb med ett verktøykall (`notes.list` er ukjent for gatewayen her: det er jobbens merke som teller). */
-async function jobWithCall(tenant: string, person: string, opts: { context?: Record<string, unknown>; status?: string; result?: Record<string, unknown>; taskId?: string; key?: string } = {}): Promise<string> {
+interface JobOpts {
+  context?: Record<string, unknown>;
+  status?: string;
+  result?: Record<string, unknown>;
+  taskId?: string;
+  key?: string;
+  edit?: (contract: Record<string, unknown>) => void;
+}
+
+/** En delegert jobb (kontrakten fra den ekte transporten, eventuelt endret). */
+async function delegatedJob(tenant: string, person: string, opts: JobOpts = {}): Promise<string> {
   const contract = await delegatedContract(tenant, person, opts.context);
+  opts.edit?.(contract);
   const taskId = await insertTask(db.admin, { tenant, person, contract, ...(opts.status === undefined ? {} : { status: opts.status }), ...(opts.taskId === undefined ? {} : { taskId: opts.taskId }) });
   if (opts.result !== undefined) await setResult(taskId, opts.result);
+  return taskId;
+}
+
+/** En delegert jobb med ett verktøykall (`notes.list` er ukjent for gatewayen her: det er jobbens merke som teller). */
+async function jobWithCall(tenant: string, person: string, opts: JobOpts = {}): Promise<string> {
+  const taskId = await delegatedJob(tenant, person, opts);
   await insertToolExecution(db.admin, { tenant, person, tool: "notes", action: "list", taskId, ...(opts.key === undefined ? {} : { key: opts.key }) });
   return taskId;
 }
+
+const withoutTools = (contract: Record<string, unknown>): void => {
+  (contract["input"] as { data: Record<string, unknown> }).data["tools"] = false;
+  contract["allowed_tools"] = [];
+};
 
 describe("jobber systemet selv merker begrenset fanges ikke, og heller ikke kallene under dem", () => {
   it("bestilt fra en låst tur, fra en tur med merkede eller uferdige rader, eller med begrenset resultat", async () => {
@@ -133,6 +159,197 @@ describe("jobber systemet selv merker begrenset fanges ikke, og heller ikke kall
     // Neste runde fanger dem ikke igjen.
     await project(tenant);
     expect(await storedOf(tenant)).toEqual(both(kept));
+  });
+});
+
+const HEALTH = "Timen hos fastlegen er flyttet til torsdag";
+const MONEY = "Saldoen på kontoene kunne ikke hentes";
+const setContent = (taskId: string, status: string, result: Record<string, unknown> | null, lastError: string | null = null) =>
+  db.admin.query("UPDATE tasks SET status = $2, finished_at = CASE WHEN $2 IN ('completed', 'failed', 'cancelled') THEN now() END, result = $3::jsonb, last_error = $4 WHERE task_id = $1", [
+    taskId, status, result === null ? null : JSON.stringify(result), lastError
+  ]);
+/** Alt registeret har skrevet for tenanten, som tekst. */
+const written = async (tenant: string): Promise<string> =>
+  (
+    await db.admin.query(
+      `SELECT to_jsonb(e)::text AS j FROM ci_experiences e WHERE tenant_id = $1
+       UNION ALL SELECT to_jsonb(m)::text FROM ci_capture_marks m WHERE tenant_id = $1
+       UNION ALL SELECT payload::text FROM audit_events WHERE tenant_id = $1 AND type = 'ci.projection'`,
+      [tenant]
+    )
+  ).rows.map((row) => String(row.j)).join("\n");
+
+describe("svar eller feil med strengt fortrolig innhold utelates, også uten merke (teksten klassifiseres kun i minnet)", () => {
+  it("bare i svaret, bare i feilen eller i kodejobbens beskrivelse: jobben og kallene under den fanges ikke, og ingen tekst skrives", async () => {
+    const { tenant, person } = await freshTenant(db.admin);
+    const answer = await jobWithCall(tenant, person);
+    await setContent(answer, "completed", { text: HEALTH });
+    const error = await jobWithCall(tenant, person);
+    await setContent(error, "failed", null, MONEY);
+    const coding = await jobWithCall(tenant, person);
+    await setContent(coding, "completed", { branch: "jarvis/oppgave", description: MONEY, tests: "passed" });
+    const plain = await jobWithCall(tenant, person);
+    await setContent(plain, "completed", { text: "Oversikten er klar", description: "Ryddet i notatene" });
+    const budget = await jobWithCall(tenant, person);
+    await setContent(budget, "completed", { text: "Budsjettet er laget" });
+
+    const report = await project(tenant);
+    expect(await storedOf(tenant)).toEqual(both(plain, budget));
+    expect(report).toMatchObject({ captured: 4, excluded_restricted: 6, withdrawn: 0 });
+    expect(await written(tenant)).not.toMatch(/fastlege|saldo|Oversikten|Budsjettet/i);
+  });
+
+  it("kan teksten ikke klassifiseres, regnes jobben som begrenset", () => {
+    const unreadable = { get text(): string { throw new Error("ulesbar"); } };
+    expect(jobContentRestrictedOf({ result: unreadable, last_error: null })).toBe(true);
+    expect(jobContentRestrictedOf({ result: null, last_error: null })).toBe(false);
+    expect(jobContentRestrictedOf({ result: { text: "Oversikten er klar" }, last_error: "verktøyløkka stoppet" })).toBe(false);
+  });
+
+  it("lagrede erfaringer trekkes tilbake når svaret eller feilen får slikt innhold, uansett hvordan de peker på jobben; uendret tekst klassifiseres ikke på nytt", async () => {
+    const { tenant, person } = await freshTenant(db.admin);
+    // Uten verktøyløkke fanges kallene mens jobben kjører; svaret finnes først etterpå. Her mangler kilden jobben etter en ny utførelse: kun erfaringens jobb-id peker på den.
+    const rearmedKey = `idem-${randomUUID()}`;
+    const rearmed = await jobWithCall(tenant, person, { edit: withoutTools, key: rearmedKey });
+    await setContent(rearmed, "running", null);
+    // Jobb-id uten scope-form: erfaringen har ingen jobb-id. Én finnes kun på jobbens egen erfaring, én kun på kallet.
+    const spaced = await delegatedJob(tenant, person, { taskId: `jobb uten scope-id ${randomUUID()}` });
+    const spacedRunning = await jobWithCall(tenant, person, { edit: withoutTools, taskId: `enda en uten scope-id ${randomUUID()}` });
+    await setContent(spacedRunning, "running", null);
+    // Avsluttede jobber der bare svaret, eller bare feilen, endres etter at teksten er vurdert.
+    const answered = await delegatedJob(tenant, person);
+    const errored = await delegatedJob(tenant, person);
+    const quiet = await jobWithCall(tenant, person);
+
+    const ports = createExperiencePorts({ get: () => undefined });
+    let classified = 0;
+    const counting: ExperiencePorts = { ...ports, jobContentRestricted: (job) => { classified += 1; return ports.jobContentRestricted(job); } };
+    const contentVerdicts: ContentVerdicts = new Map();
+    const round = () => runExperienceProjection({ pool: db.app, tenantId: tenant, ports: counting, windows: experienceRetentionWindows({}), contentVerdicts });
+
+    await round();
+    await db.admin.query("UPDATE tool_executions SET task_id = NULL WHERE tenant_id = $1 AND idempotency_key = $2", [tenant, rearmedKey]);
+    expect(await storedOf(tenant)).toEqual([`${rearmed} tool_executions`, "- tasks", "- tool_executions", `${answered} tasks`, `${errored} tasks`, ...both(quiet)].sort());
+    await round();
+    classified = 0;
+    await round();
+    expect(classified).toBe(0);
+
+    await setContent(rearmed, "completed", { text: HEALTH });
+    await setContent(spaced, "completed", { text: "x" }, MONEY);
+    await setContent(spacedRunning, "running", null, MONEY);
+    await db.admin.query("UPDATE tasks SET result = $2::jsonb WHERE task_id = $1", [answered, JSON.stringify({ text: HEALTH })]);
+    await db.admin.query("UPDATE tasks SET last_error = $2 WHERE task_id = $1", [errored, MONEY]);
+    const report = await round();
+    expect(report.withdrawn).toBe(5);
+    expect(await storedOf(tenant)).toEqual(both(quiet));
+    await round();
+    expect(await storedOf(tenant)).toEqual(both(quiet));
+  });
+});
+
+const checkpointAndStatus = async (taskId: string): Promise<{ status: string; checkpoint: unknown; result: Record<string, unknown> | null }> =>
+  (await db.admin.query("SELECT status, checkpoint, result FROM tasks WHERE task_id = $1", [taskId])).rows[0];
+
+/** En jobb i kø, med ett kall under seg. Uten svar og feil: kun det kjøringen selv setter. */
+async function queuedJob(tenant: string, person: string, edit?: (contract: Record<string, unknown>) => void): Promise<string> {
+  const taskId = await jobWithCall(tenant, person, edit === undefined ? {} : { edit });
+  await db.admin.query("UPDATE tasks SET status = 'created', finished_at = NULL, result = NULL, last_error = NULL WHERE task_id = $1", [taskId]);
+  return taskId;
+}
+
+const toolCall = (toolName: string): ToolCallRequest => ({ tool_call_id: "c-1", tool_name: toolName, arguments: {}, provider: "ollama", model: "lokal" });
+const toolAnswer = (call: ToolCallRequest, sensitivity: "normal" | "special"): ToolResultMessage => ({
+  tool_call_id: call.tool_call_id, tool_name: call.tool_name, execution_id: "x-1", success: true, at: new Date(0).toISOString(), source: "memory.search",
+  output: [{ space: "personal", sensitivity, subject: "Emne", content: "Notat uten tema" }]
+});
+
+interface Run {
+  /** Merket på minnetreffet verktøyet gir: `special` kan skyen ikke få, så jobben har lest strengt innhold. */
+  hit: "normal" | "special";
+  after?: () => Promise<void>;
+  tool?: MeshToolMapping;
+  options?: Partial<ExecutiveHandlerOptions>;
+  onInput?: (input: Record<string, unknown>) => void;
+}
+
+/** Én runde i den ekte workeren og executive-handleren, med en modell som gjør ett verktøykall og så kjører `after`. */
+async function runJob(run: Run): Promise<void> {
+  const tool = run.tool ?? curatedReadOnlyMeshTools().find((mapping) => mapping.def.name === "search_my_memory")!;
+  const gateway = {
+    completeWithTools: async (input: { tenant_id: string; task_id: string }, loop: { executor: ToolExecutor }) => {
+      run.onInput?.(input as unknown as Record<string, unknown>);
+      await loop.executor.execute(toolCall(tool.def.name), { tenant_id: input.tenant_id, task_id: input.task_id, idempotency_key: "k-1" });
+      await run.after?.();
+      return { text: "Ferdig.", provider: "ollama", model: "lokal", usage: { input_tokens: 1, output_tokens: 1 } };
+    }
+  } as unknown as ModelGateway;
+  const worker = new InProcessWorker(new PgTaskQueue(db.app));
+  worker.register("executive", executiveHandler({ gateway, tools: { all: [tool], executorFor: () => ({ execute: async (call) => toolAnswer(call, run.hit) }) }, ...run.options }));
+  expect(await worker.tick()).not.toBeNull();
+}
+
+const stop = async (): Promise<void> => {
+  throw new Error("verktøyløkka stoppet");
+};
+
+describe("en jobb som har lest strengt innhold er merket også når den feiler, avbrytes eller forsøkes på nytt", () => {
+  it("merket ligger på jobbraden før neste modellsteg og blir stående; jobben og kallene under den utelates", async () => {
+    const { tenant, person } = await freshTenant(db.admin);
+    const queue = new PgTaskQueue(db.app);
+
+    const failed = await queuedJob(tenant, person);
+    const atNextStep: unknown[] = [];
+    await runJob({ hit: "special", after: async () => { atNextStep.push((await checkpointAndStatus(failed)).checkpoint); await stop(); } });
+    expect(atNextStep).toEqual([{ restricted: true }]);
+    expect(await checkpointAndStatus(failed)).toEqual({ status: "failed", checkpoint: { restricted: true }, result: null });
+
+    const cancelled = await queuedJob(tenant, person);
+    await runJob({ hit: "special", after: async () => { await queue.requestCancel(tenant, cancelled); } });
+    expect(await checkpointAndStatus(cancelled)).toEqual({ status: "cancelled", checkpoint: { restricted: true }, result: null });
+
+    const retried = await queuedJob(tenant, person, (contract) => { contract["retry_policy"] = { max_attempts: 2, backoff_seconds: 0 }; });
+    await runJob({ hit: "special", after: stop });
+    await runJob({ hit: "normal" });
+    const second = await checkpointAndStatus(retried);
+    expect(second).toMatchObject({ status: "completed", checkpoint: { restricted: true } });
+    expect(second.result).not.toHaveProperty("restricted");
+
+    const answered = await queuedJob(tenant, person);
+    await runJob({ hit: "special" });
+    expect(await checkpointAndStatus(answered)).toMatchObject({ status: "completed", checkpoint: { restricted: true }, result: { restricted: true } });
+
+    // Uten strengt innhold merkes ingenting, og en feilet jobb fanges som før.
+    const control = await queuedJob(tenant, person);
+    await runJob({ hit: "normal", after: stop });
+    expect(await checkpointAndStatus(control)).toEqual({ status: "failed", checkpoint: null, result: null });
+
+    const report = await project(tenant);
+    expect(await storedOf(tenant)).toEqual(both(control));
+    expect(report).toMatchObject({ captured: 2, excluded_restricted: 8 });
+  });
+
+  it("også på skyruten: et strengt verktøylag (økonomi, om bakgrunnsjobber noen gang får det) merker jobben før den feiler", async () => {
+    const { tenant, person } = await freshTenant(db.admin);
+    const grants = SURFACE_TOOL_GRANTS.background as unknown as Array<{ tool_id: string; action: string }>;
+    grants.push({ tool_id: "finance", action: "list_invoices" });
+    try {
+      const taskId = await queuedJob(tenant, person, (contract) => {
+        contract["allowed_tools"] = ["finance"];
+        (contract["input"] as { data: Record<string, unknown> }).data["cloud_tool_turns_allowed"] = true;
+      });
+      const inputs: Array<Record<string, unknown>> = [];
+      const invoices: MeshToolMapping = {
+        def: { name: "list_invoices", description: "Les fakturaer", input_schema: { type: "object", properties: {}, required: [], additionalProperties: false } },
+        tool_id: "finance",
+        action: "list_invoices"
+      } as MeshToolMapping;
+      await runJob({ hit: "normal", tool: invoices, options: { toolTurnRoute: { provider: "anthropic" } }, onInput: (input) => inputs.push(input), after: stop });
+      expect(inputs.map((input) => input["providerPreference"])).toEqual([["anthropic"]]);
+      expect(await checkpointAndStatus(taskId)).toEqual({ status: "failed", checkpoint: { restricted: true }, result: null });
+    } finally {
+      grants.pop();
+    }
   });
 });
 

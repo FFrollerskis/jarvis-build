@@ -8,7 +8,7 @@ import { situationSignalCandidates } from "./producers/situation-signals.ts";
 import { taskCandidates } from "./producers/tasks.ts";
 import { toolExecutionCandidates } from "./producers/tool-executions.ts";
 import type { Candidate, Processed, Producer, ProducerContext } from "./producers/candidate.ts";
-import { withdrawRestrictedJobs } from "./restricted-jobs.ts";
+import { withdrawRestrictedJobs, type ContentVerdicts } from "./restricted-jobs.ts";
 import { setMark } from "./store.ts";
 import { emptyReport, type ExperiencePorts, type LearningClient, type LearningPool, type ProjectionReport, type RetentionWindows } from "./types.ts";
 
@@ -26,6 +26,8 @@ export interface ProjectorDeps {
   ports: ExperiencePorts;
   windows: RetentionWindows;
   batch?: number;
+  /** Husker innholdsvurderingene mellom rundene; utelatt klassifiseres alt på nytt. */
+  contentVerdicts?: ContentVerdicts;
 }
 
 export async function runExperienceProjection(deps: ProjectorDeps): Promise<ProjectionReport> {
@@ -35,7 +37,7 @@ export async function runExperienceProjection(deps: ProjectorDeps): Promise<Proj
     await setLearningSpaces(client);
     await lockExperienceLedger(client, deps.tenantId);
     const report = emptyReport();
-    report.withdrawn = await withdrawRestrictedJobs(client, deps.tenantId);
+    report.withdrawn = await withdrawRestrictedJobs(client, deps.tenantId, deps.ports, deps.contentVerdicts ?? new Map());
     const ctx: ProducerContext = { tenantId: deps.tenantId, ports: deps.ports, windows: deps.windows, batch, cutoffs: await readErasureCutoffs(client, deps.tenantId) };
     for (const producer of PRODUCERS) {
       for (const candidate of await producer(client, ctx)) await processCandidate(client, deps.tenantId, candidate, report);

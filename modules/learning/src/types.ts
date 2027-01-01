@@ -62,6 +62,8 @@ export interface ExperienceAuditEvent {
 export interface ExperiencePorts {
   toolFacts(toolId: string, action: string): ToolFacts | undefined;
   taskFacts(contract: unknown): TaskFacts;
+  /** Har jobbens svar eller feiltekst strengt fortrolig innhold (samme klassifisering som jobblisten)? Teksten leses kun i minnet: den lagres, logges og returneres aldri. Kan den ikke klassifiseres: `true`. */
+  jobContentRestricted(job: { result: unknown; last_error: string | null }): boolean;
   signalFacts(signal: { source: string; event_type: string; domain: string; memory_space: string }): SignalFacts;
   /** Sensitivitetsgulvet området i seg selv gir (samme regel som modellgatewayen). */
   spaceSensitivity(space: LearningSpace): DataSensitivity;

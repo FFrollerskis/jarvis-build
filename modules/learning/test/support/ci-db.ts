@@ -111,6 +111,8 @@ export function testPorts(options: PortOptions = {}): ExperiencePorts {
       options.onTask?.(contract);
       return testTaskFacts(contract);
     },
+    // Den virkelige klassifiseringen ligger i koblingen (apps/api); testradenes syntetiske tekst regnes her aldri som begrenset.
+    jobContentRestricted: () => false,
     signalFacts: (signal) => (signal.source === "health" || signal.domain === "vision" ? { restricted: true } : { restricted: false, data_sensitivity: "PRIVATE" }),
     spaceSensitivity: (space: LearningSpace) => (space === "business" || space === "project" ? "BUSINESS_CONFIDENTIAL" : "PRIVATE"),
     fence: (client, tenantId) => enterErasureFence(client, tenantId),

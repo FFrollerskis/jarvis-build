@@ -11,8 +11,8 @@ import type { LearningClient } from "../types.ts";
 import { done, type Candidate, type Processed, type ProducerContext } from "./candidate.ts";
 
 /**
- * Verktøyutførelser (`tool_executions`, 180 d). Kun scope-, ref- og feature-kolonnene i kildekartet leses; før-/ettertilstand, begrunnelser, ekstern id og avklaringstekst leses ALDRI. Minneområdet finnes
- * ikke i ledgeren: det hentes fra jobbens kontrakt (utledet i flukt). Kall uten jobb har ukjent område og fanges ikke (dokumentert PARTIAL). En fersk `reserved`-rad venter til den er avsluttet eller en time gammel,
+ * Verktøyutførelser (`tool_executions`, 180 d). Av utførelsen leses kun scope-, ref- og feature-kolonnene i kildekartet; før-/ettertilstand, begrunnelser, ekstern id og avklaringstekst leses ALDRI. Minneområdet finnes
+ * ikke i ledgeren: det hentes fra jobbens kontrakt (utledet i flukt). Jobbens svar og feiltekst klassifiseres i flukt (`jobContentRestricted`) og lagres aldri. Kall uten jobb har ukjent område og fanges ikke (dokumentert PARTIAL). En fersk `reserved`-rad venter til den er avsluttet eller en time gammel,
  * og kall under en jobb som ennå kan få begrenset-merket venter til jobben er avsluttet (se `restricted-jobs.ts`).
  */
 interface Row {
@@ -33,6 +33,9 @@ interface Row {
   task_owner: string | null;
   task_created_ms: number | null;
   task_marked: boolean;
+  /** Jobbens svar og feil, kun til `jobContentRestricted` i flukt; lagres aldri. */
+  task_result: unknown;
+  task_error: string | null;
 }
 
 const STATE = "t.status || '@' || extract(epoch FROM t.executed_at)::text";
@@ -40,7 +43,8 @@ const STATE = "t.status || '@' || extract(epoch FROM t.executed_at)::text";
 const CANDIDATES_SQL = `
   SELECT t.idempotency_key, t.tool_id, t.action, t.status, t.executed_at::text AS executed_at, (extract(epoch FROM t.executed_at) * 1000)::float8 AS executed_ms, ${STATE} AS state,
          (t.resolved_at IS NOT NULL) AS resolved, t.actor_person_id, t.actor_session_id, t.actor_kind, t.task_id, t.trace_id,
-         k.contract AS contract, k.owner_person_id AS task_owner, (extract(epoch FROM k.created_at) * 1000)::float8 AS task_created_ms, ${jobMarkedRestrictedSql("k")} AS task_marked
+         k.contract AS contract, k.owner_person_id AS task_owner, (extract(epoch FROM k.created_at) * 1000)::float8 AS task_created_ms, ${jobMarkedRestrictedSql("k")} AS task_marked,
+         k.result AS task_result, k.last_error AS task_error
     FROM tool_executions t
     LEFT JOIN tasks k ON k.tenant_id = t.tenant_id AND k.task_id = t.task_id
     LEFT JOIN ci_capture_marks m ON m.tenant_id = t.tenant_id AND m.source_id = 'tool_executions' AND m.source_digest = ${sqlKeyDigest("t.idempotency_key")}
@@ -73,7 +77,7 @@ async function processRow(client: LearningClient, ctx: ProducerContext, row: Row
   if (row.task_id === null || row.contract === null || row.contract === undefined) return done("space_unknown");
   const facts = ctx.ports.taskFacts(row.contract);
   if (facts.erased) return done("suppressed");
-  if (row.task_marked) return done("excluded_restricted");
+  if (row.task_marked || ctx.ports.jobContentRestricted({ result: row.task_result, last_error: row.task_error })) return done("excluded_restricted");
   const choice = learningSpace(facts.memory_spaces);
   if (choice.kind !== "space") return done(choice.kind === "restricted" ? "excluded_restricted" : "space_unknown");
   if (erasedSince(ctx.cutoffs, row.task_created_ms ?? row.executed_ms, [row.actor_person_id, row.task_owner], choice.space)) return done("suppressed");

@@ -4,11 +4,11 @@ import { classifyTaskFamily, LEARNING_EXCLUDED_TOOL_KEYS, type DataSensitivity }
 import { enterErasureFence, redactForLog, registerSignalDrain, writeAudit, type SignalDrainProc } from "@jarvis/core";
 import {
   correctExperience, experienceStats, forgetExperience, getExperience, listExperiences, purgeExpiredExperiences, retentionWindows, runExperienceProjection,
-  type ExperiencePorts, type RetentionWindows, type SignalFacts, type TaskFacts, type ToolFacts
+  type ContentVerdicts, type ExperiencePorts, type RetentionWindows, type SignalFacts, type TaskFacts, type ToolFacts
 } from "@jarvis/learning";
 import { classifyContentSensitivity } from "@jarvis/model-gateway";
 import { boundedInt, DEFAULT_SIGNAL_LOG_RETENTION_DAYS, isSignalSource, RESTRICTED_DOMAINS, ruleFor, SIGNAL_LOG_RETENTION_BOUNDS } from "@jarvis/situations";
-import { jobSensitivity } from "@jarvis/tasks";
+import { holdsRestrictedContent, jobSensitivity } from "@jarvis/tasks";
 import { inferEffect, isFinancialNamespace, toolDataSensitivity, type Sensitivity, type ToolDefinition } from "@jarvis/tool-gateway";
 import { correctionAppender } from "./experience-correction.ts";
 import type { ExperienceLedgerApiDeps } from "./experience-ledger-routes.ts";
@@ -104,6 +104,19 @@ export function taskFactsOf(contract: unknown): TaskFacts {
   };
 }
 
+/**
+ * Jobbens svar og feiltekst klassifiseres i minnet med samme funksjon som jobblisten og leveringen (`holdsRestrictedContent`); kodejobbens `description` er dens svartekst. Teksten forlater aldri funksjonen:
+ * den lagres, logges og returneres ikke. Kan den ikke klassifiseres, regnes jobben som begrenset.
+ */
+export function jobContentRestrictedOf(job: { result: unknown; last_error: string | null }): boolean {
+  try {
+    const result = typeof job.result === "object" && job.result !== null ? (job.result as { text?: unknown; restricted?: unknown; description?: unknown }) : null;
+    return holdsRestrictedContent({ result, last_error: job.last_error }) || holdsRestrictedContent({ result: { text: result?.description }, last_error: null });
+  } catch {
+    return true;
+  }
+}
+
 /** Et signal fra et begrenset domene (helse, syn) utelates helt. En ukjent regel gir ingen sensitivitet (manglende fakta). */
 export function signalFactsOf(signal: { source: string; event_type: string; domain: string; memory_space: string }): SignalFacts {
   const rule = isSignalSource(signal.source) ? ruleFor(signal.source, signal.event_type) : undefined;
@@ -139,6 +152,7 @@ export function createExperiencePorts(gateway: ToolLookup): ExperiencePorts {
       return definition === undefined ? undefined : toolFactsOf(definition);
     },
     taskFacts: taskFactsOf,
+    jobContentRestricted: jobContentRestrictedOf,
     signalFacts: signalFactsOf,
     spaceSensitivity: (space) => classifyContentSensitivity({ memory_spaces: [space] }).sensitivity
   };
@@ -223,6 +237,7 @@ export function createExperienceLedger(deps: ExperienceLedgerDeps): ExperienceLe
   const log = deps.log ?? ((line: Record<string, unknown>) => console.log(JSON.stringify(line)));
   const ports = createExperiencePorts(deps.gateway);
   const windows = experienceRetentionWindows(deps.env);
+  const contentVerdicts: ContentVerdicts = new Map();
   const { pool, tenantId, killSwitch } = deps;
 
   // Prosjektoren skriver (passivt) i ci_*-tabellene og står under nødbremsen; oppryddingen sletter kun utløpte rader og kjører også med bremsen på.
@@ -231,7 +246,7 @@ export function createExperienceLedger(deps: ExperienceLedgerDeps): ExperienceLe
     onError: (err) => log({ msg: "ci_experience_projection_failed", error: redactForLog(err, 200) }),
     run: async () => {
       await underBrake(killSwitch, "experience-ledger-projector", async () => {
-        const report = await runExperienceProjection({ pool, tenantId, ports, windows });
+        const report = await runExperienceProjection({ pool, tenantId, ports, windows, contentVerdicts });
         if (Object.values(report).some((n) => n > 0)) log({ msg: "ci_experience_projection", ...report });
       }, { logEveryMs: EXPERIENCE_BRAKE_LOG_EVERY_MS });
     }
