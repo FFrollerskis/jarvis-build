@@ -277,6 +277,18 @@ describe("`corrected` gjelder utfallet slik det står nå", () => {
     expect(await project(s.tenant)).toMatchObject({ upgraded: 0, captured: 0 });
   });
 
+  it("et utfall som verifiseres med SAMME observasjonstid (en hengende kjøring som fullfører) er også et nytt utfall", async () => {
+    const { tenant, person } = await freshTenant(db.admin);
+    const taskId = await insertTask(db.admin, { tenant, person });
+    const key = await insertToolExecution(db.admin, { tenant, person, taskId, status: "reserved", executedDaysAgo: 1 });
+    await project(tenant);
+    const experience = experienceIdFor(tenant, "tool_executions", key);
+    const first = await keyNow(tenant, experience, person);
+    await db.admin.query("UPDATE tool_executions SET status = 'succeeded' WHERE tenant_id = $1 AND idempotency_key = $2", [tenant, key]);
+    expect(await project(tenant)).toMatchObject({ upgraded: 1 });
+    expect(await keyNow(tenant, experience, person)).not.toBe(first);
+  });
+
   it("en hendelse med eiernøkkelen fra en annen kilde, ubetrodd eller ubekreftet, er ikke en eierrettelse", async () => {
     const s = await failed();
     const key = await keyNow(s.tenant, s.experience, s.person);

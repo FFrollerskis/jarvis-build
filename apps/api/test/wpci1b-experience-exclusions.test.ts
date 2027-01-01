@@ -29,7 +29,8 @@ describe("utelatelsene slik skjermteksten sier", () => {
       insertTask(db.admin, { tenant, person, contract: { goal, allowed_memory_spaces: ["business"], allowed_tools: ["email"], input: { data: { prompt: goal } }, ...over } });
     const captured = {
       budsjett: await job("Lag budsjett for neste år"),
-      faktura: await job("Sjekk fakturaene fra forrige måned", { allowed_memory_spaces: ["personal"] })
+      // Samme allowlist som delegerte chat-jobber: en executive-handling uten økonomi utelates ikke.
+      faktura: await job("Sjekk fakturaene fra forrige måned", { allowed_memory_spaces: ["personal"], allowed_tools: ["email", "executive.get_capability_status"] })
     };
     const excluded = {
       helse: await job("Bestill time hos fastlegen"),
@@ -37,7 +38,10 @@ describe("utelatelsene slik skjermteksten sier", () => {
       gjesterom: await job("Lag en liste", { allowed_memory_spaces: ["guest"] }),
       helserom: await job("Lag en liste", { allowed_memory_spaces: ["health"] }),
       okonomiverktoy: await job("Lag budsjett for neste år", { allowed_tools: ["email", "finance_stripe"] }),
-      okonomisenter: await job("Lag budsjett for neste år", { allowed_tools: ["executive.get_finance_center"] })
+      okonomisenter: await job("Lag budsjett for neste år", { allowed_tools: ["executive.get_finance_center"] }),
+      // Hele verktøyet `executive` gir også økonomisenteret.
+      heleExecutive: await job("Lag budsjett for neste år", { allowed_tools: ["executive"] }),
+      helseverktoy: await job("Lag en liste", { allowed_tools: ["health_records.read"] })
     };
     // Verktøykall: et økonomiverktøy utelates, og det gjør også et annet verktøy under en jobb med økonomitilgang.
     await insertToolExecution(db.admin, { tenant, person, tool: "finance", action: "list_invoices", taskId: captured.budsjett });
