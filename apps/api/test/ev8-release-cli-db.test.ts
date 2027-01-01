@@ -185,7 +185,7 @@ const planned = async (): Promise<string> => /registrert utgivelse ([0-9a-f-]{36
 describe("CLI: bruksregler (exit 2) - ingenting leses eller skrives", () => {
   beforeEach(wipe);
   it("ukjent kommando eller flagg, gjentatt flagg, manglende verdi, ekstra argument og manglende påkrevd flagg", async () => {
-    for (const argv of [[], ["deploy"], ["record"], ["record", "noe"], ["status", "--x", "1"], ["status", "ekstra"], ["plan", "--sha", SHA], [...plan, "--kind", "code"], [...plan, "--confirm"], ["plan", "--sha", "--class", "E0", "--kind", "config"]]) {
+    for (const argv of [[], ["deploy"], ["record"], ["record", "noe"], ["status", "--x", "1"], ["status", "ekstra"], ["plan", "--sha", SHA], ["advance", "--release", "00000000-0000-4000-8000-000000000000", "--approval", "appr_1"], [...plan, "--kind", "code"], [...plan, "--confirm"], ["plan", "--sha", "--class", "E0", "--kind", "config"]]) {
       const r = await cli(argv, { pool: broken });
       expect({ code: r.code, out: r.out, admin: r.adminOpened }, argv.join(" ")).toEqual({ code: 2, out: "", admin: 0 });
     }
