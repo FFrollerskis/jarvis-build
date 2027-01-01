@@ -10,13 +10,13 @@ import {
   composeValueReport, deriveChangeFreeze, describeValueLoops, evaluateBuilderLoopReadiness, proposeOpsActions,
   type ValueMeasurementSource, type ValueMeasurement, type ValueReport, type ValueRuntimeFacts, type ValueWindows
 } from "./value/index.ts";
-import { buildLimitationRegistry, composeSelfDiagnosis, type IdentityProfileRead, type LimitationInput, type ObservationReader, type SelfDiagnosis, type UserPresenceRead } from "./self-model/index.ts";
+import { buildLimitationRegistry, composeSelfDiagnosis, connectorOwnerStop, type ConnectorSource, type IdentityProfileRead, type LimitationInput, type ObservationReader, type SelfDiagnosis, type UserPresenceRead } from "./self-model/index.ts";
 import { INFRA_TARGETS, composeInfraStatus, type InfraStatusReport, type InfraStatusSource, type InfraTargetFacts } from "./infra/index.ts";
 import { OWNER_STEP_UP_CHANNELS, canonicalizeStrict, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import type { FinanceKillSwitch } from "@jarvis/finance";
 import type { OwnerControlState } from "@jarvis/owner-controls";
 import { AUTONOMY_NEVER_EXPIRES, type Situation, type SituationAutonomyPolicy, type SituationNotificationPolicy } from "@jarvis/situations";
-import { financeWithheldMarker, isCloudWithheldAttentionDomain, listConnectorStatus, ownerStepUpDenial, withholdFinanceFromCurrentModel, type ConnectorAuthInfo, type FinanceWithheldMarker, type ToolGateway, type ToolResult } from "@jarvis/tool-gateway";
+import { actionOwnerStop, financeWithheldMarker, isCloudWithheldAttentionDomain, listConnectorStatus, ownerStepUpDenial, withholdFinanceFromCurrentModel, type ConnectorAuthInfo, type FinanceWithheldMarker, type OwnerStopSnapshot, type ToolGateway, type ToolResult } from "@jarvis/tool-gateway";
 import { shapeAutonomyPoliciesForCloud, shapeOwnerControlForCloud, shapePausedDomainsForCloud } from "./finance-withheld.ts";
 import { rankAttentionQueue } from "./ranking.ts";
 import type {
@@ -87,6 +87,11 @@ export interface ExecutiveServiceOptions {
   modelSurface?: ReadonlyArray<{ readonly tool_id: string; readonly action: string }>;
   /** D-437: forbehold som skal følge `getCapabilityStatus()` når prosessen har snevret miljø (se `CapabilityStatus.evaluation_caveat`). */
   evaluationCaveat?: string;
+  /**
+   * WP-JX6a: eierens pause og tilbakekall til statusverktøyene (`get_capability_status`, `get_connector_status`), med gatewayens egen regel. `snapshot` gir `null` når kontrollene ikke kan leses.
+   * Utelatt: statusen nevner ingen stopp (tester; `main.ts` og `worker-main.ts` kobler den).
+   */
+  ownerStop?: { snapshot: () => Promise<OwnerStopSnapshot | null>; connectors: () => Promise<readonly ConnectorSource[]> };
   /**
    * EV-1 (D-412): selvmodell. Smale, injiserte lesere (komponert i `apps/api`) + registerkildene begrensningene avledes fra. Uten dette gir
    * `getSelfDiagnosis()` kun UNKNOWN for alle områder (aldri en gjetning om «frisk»).
@@ -908,8 +913,16 @@ export class ExecutiveService {
     const surface = this.options.modelSurface;
     const registered = this.gateway.list();
     const allowed = surface ? new Set(surface.map((s) => `${s.tool_id}:${s.action}`)) : undefined;
+    // WP-JX6a: handlinger eierens pause eller tilbakekall nekter står ikke som brukbare.
+    const stops = await this.readOwnerStop();
+    const stopped = new Map<string, string[]>();
     for (const definition of registered) {
       if (allowed && !allowed.has(`${definition.tool_id}:${definition.action}`)) continue;
+      const verdict = stops ? actionOwnerStop(definition, stops) : null;
+      if (verdict === "frozen" || verdict === "revoked") {
+        stopped.set(definition.tool_id, [...(stopped.get(definition.tool_id) ?? []), definition.action]);
+        continue;
+      }
       const entry = byToolId.get(definition.tool_id) ?? { actions: new Set(), classes: new Set(), refs: new Set() };
       entry.actions.add(definition.action);
       entry.classes.add(definition.capability_class);
@@ -941,7 +954,11 @@ export class ExecutiveService {
     );
     return {
       chat_accessible_tools: chatAccessibleTools,
-      connector_health: [...this.gateway.health.entries()].map(([tool_id, h]) => ({ tool_id, ...h })),
+      connector_health: [...this.gateway.health.entries()].filter(([tool_id]) => byToolId.has(tool_id) || !stopped.has(tool_id)).map(([tool_id, h]) => ({ tool_id, ...h })),
+      ...(stopped.size > 0
+        ? { stopped_by_owner: [...stopped].sort(([a], [b]) => a.localeCompare(b)).map(([tool_id, actions]) => ({ tool_id, actions: [...actions].sort(), all: !byToolId.has(tool_id) })) }
+        : {}),
+      ...(stops === null ? { owner_controls_unreadable: true as const } : {}),
       serving_model: servingModel ?? null,
       ...(this.options.evaluationCaveat ? { evaluation_caveat: this.options.evaluationCaveat } : {}),
       ...(allowed
@@ -964,6 +981,24 @@ export class ExecutiveService {
    * aldri verdi) og leser `gateway.health` direkte.
    */
   async getConnectorStatus(onlyIds?: readonly string[]): Promise<ConnectorStatusReport> {
-    return { connectors: await listConnectorStatus(this.gateway, onlyIds, this.options.connectorAuth ? { authInfo: this.options.connectorAuth } : {}) };
+    const connectors = await listConnectorStatus(this.gateway, onlyIds, this.options.connectorAuth ? { authInfo: this.options.connectorAuth } : {});
+    const stops = await this.readOwnerStop();
+    if (stops === undefined) return { connectors };
+    if (stops === null) return { connectors, owner_controls_unreadable: true };
+    // WP-JX6a: samme dom som selvdiagnosen, handling for handling.
+    const sources = new Map((await this.options.ownerStop!.connectors()).map((s) => [s.id, s]));
+    return {
+      connectors: connectors.map((c) => {
+        const source = sources.get(c.id);
+        const ownerStop = source === undefined ? null : connectorOwnerStop(source, stops);
+        return ownerStop === null ? c : { ...c, owner_stop: ownerStop };
+      })
+    };
+  }
+
+  /** `undefined`: ikke koblet inn. `null`: kunne ikke leses. */
+  private async readOwnerStop(): Promise<OwnerStopSnapshot | null | undefined> {
+    const read = this.options.ownerStop?.snapshot;
+    return read === undefined ? undefined : read().catch(() => null);
   }
 }

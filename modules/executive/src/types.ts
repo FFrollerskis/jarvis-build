@@ -3,6 +3,7 @@ import type { FrozenConnectorEntry, OwnerControlState, RevokedCredentialEntry } 
 import type { Situation, SituationAutonomyPolicy, SituationPriority, SituationStage } from "@jarvis/situations";
 import type { ConnectorStatus, FinanceWithheldMarker } from "@jarvis/tool-gateway";
 import type { OwnerControlStateForCloud } from "./finance-withheld.ts";
+import type { ConnectorStop } from "./self-model/capability-claims.ts";
 
 /**
  * UA-11 Executive Mode (P0, D-162): JARVIS_CANONICAL attention-ranking-
@@ -194,12 +195,17 @@ export interface DelegationBoard extends Partial<FinanceWithheldMarker> {
  * - se D-209/task-sporing for videre arbeid.
  */
 export interface CapabilityStatus extends Partial<FinanceWithheldMarker> {
+  /** WP-JX6a: kun handlinger eierens pause og tilbakekall ikke stopper. */
   chat_accessible_tools: Array<{
     tool_id: string;
     actions: string[];
     capability_classes: string[];
     configured: boolean;
   }>;
+  /** WP-JX6a: handlinger eierens pause eller tilbakekall nekter. `all`: hele verktøyet (det står da ikke i `chat_accessible_tools`). */
+  stopped_by_owner?: Array<{ tool_id: string; actions: string[]; all: boolean }>;
+  /** WP-JX6a: eierkontrollene kunne ikke leses, så ingenting kan sies om hva som er stanset. */
+  owner_controls_unreadable?: true;
   connector_health: Array<{ tool_id: string; state: string; at: string; detail?: string }>;
   /**
    * D-317 (Tobias direkte i chat: "bygg modell-selvbevissthet inn i
@@ -232,5 +238,8 @@ export interface CapabilityStatus extends Partial<FinanceWithheldMarker> {
  * med her - kun `configured: boolean` per referanse (se `ConnectorStatus`).
  */
 export interface ConnectorStatusReport {
-  connectors: ConnectorStatus[];
+  /** WP-JX6a: `owner_stop` er satt når eierens pause eller tilbakekall er rettet mot tilkoblingen. */
+  connectors: Array<ConnectorStatus & { owner_stop?: ConnectorStop }>;
+  /** WP-JX6a: eierkontrollene kunne ikke leses, så ingenting kan sies om hva som er stanset. */
+  owner_controls_unreadable?: true;
 }

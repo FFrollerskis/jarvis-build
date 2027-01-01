@@ -117,7 +117,7 @@ import {
   MODEL_SURFACE_ALLOWLIST, MODEL_SURFACE_QUARANTINE_WRITES, resolveModelToolSurface, PgGithubRateLimitStore,
   PgTelegramOffsetStore, TelegramCommandPoller, createTurnContext, viewWithoutOwnerMessage, jobIdentityFor, telegramClassDNotifier, TelegramTransport, SlackTransport, DiscordTransport, TwilioTransport, BraveSearchTransport, SentryTransport, GoogleMapsTransport, GoogleSheetsTransport, TavilyTransport, ExaTransport, GooglePlacesTransport, GoogleRoutesTransport, GrafanaTransport, PrometheusTransport, DropboxTransport, NotionTransport, OneDriveTransport, MicrosoftOutlookTransport, N8nTransport, SpotifyTransport, WhatsAppTransport, MakeTransport, OpenAIImagesTransport, TelnyxTransport, RunwayTransport, KlingTransport, GoogleVeoTransport, HiggsfieldTransport, TodoistTransport, TrelloTransport, JiraTransport, LinearTransport, HubSpotTransport, PipedriveTransport, ToolGateway, VercelTransport, HomeAssistantTransport, MicrosoftGraphAuth, homeAssistantTools, buildStatusSource, calendarSource, driveTransportsIfConfigured,
   assertRequestDigestModeValid, emailSource, firstWaveTools, parseDockerMutationTargets, parseGceMutationTargets, parseLedgerReconcileConfig, runLedgerReconcileForAllTenants, splitTextForMessages, OWNER_STEP_UP_CHANNELS, tasksSource, schedulerSource, DailyScheduler, runConnectorHealthSweep,
-  CONNECTOR_REGISTRY, FORBIDDEN_MODEL_TOOL_IDS, listConnectorStatus,
+  CONNECTOR_REGISTRY, FORBIDDEN_MODEL_TOOL_IDS, listConnectorStatus, ownerStopSnapshotOf,
   CloudflareTransport, INFRA_GATED_TOOL_IDS, cloudControlToolDefinitions, parseCloudflareMutationZones,
   InfisicalTransport, LangfuseTransport, PostgresOpsTransport, parseInfisicalRotationIds, parsePostgresOpsConfig,
   configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets,
@@ -1392,6 +1392,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         slo: { report: sloReports },
         // WP-C3 (Q-45 b): autentiseringsmetode (pat/app, installasjons-id, utløp, repo-scope, rettigheter) i get_connector_status - aldri tokenverdier.
         connectorAuth: (connectorId) => (connectorId === "github" ? githubAuth.connectorAuthInfo() : undefined),
+        // WP-JX6a: eierens pause og tilbakekall i get_capability_status og get_connector_status, med gatewayens egen regel (samme fakta som selvdiagnosen).
+        ownerStop: { snapshot: async () => ownerStopSnapshotOf(await selfModelControls.getControlState()), connectors: () => selfModelConnectorStatus(toolGateway) },
         evolution: { report: evolutionReports },
         aiMesh: { report: aiMeshReports },
         // WP-E1 (UA-5, JARVIS-068): driftsstatus - åpne hendelser (fase/alvorlighet/sannhetsmerking), skymål (helse + siste journalførte endring) og produsentenes helse. Kun lesing under RLS, ingen hemmeligheter.
@@ -1657,7 +1659,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       async run(identity, opts) {
         const result = await toolGateway.execute({ identity, tool_id: "executive", action: "get_self_diagnosis", parameters: {} });
         if (!result.ok || result.data === undefined) return null;
-        return renderSelfDiagnosisNo(result.data as unknown as SelfDiagnosis, opts.brief ? { maxFindings: 3 } : { maxFindings: 10, includeLimitations: true });
+        const diagnosis = result.data as unknown as SelfDiagnosis;
+        // WP-JX6a: flagget sier om teksten gjengir profil eller tilstedeværelse (kun i den fulle rapporten); samtalemotoren lagrer da turen begrenset.
+        const personal_context = !opts.brief && (diagnosis.identity_profile !== undefined || diagnosis.user_presence !== undefined);
+        return { text: renderSelfDiagnosisNo(diagnosis, opts.brief ? { maxFindings: 3 } : { maxFindings: 10, includeLimitations: true }), personal_context };
       }
     },
     // EV-2 (D-417): hurtigbanens «hvor bra yter du» går gjennom Tool Gateway (Policy + revisjon) - samme verktøy som modellen kan kalle.

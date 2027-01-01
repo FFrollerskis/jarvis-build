@@ -94,23 +94,25 @@ describe("A: database / providers / controls / connectors / build", () => {
     expect(((await mk({ active: false }, 0, 0)) as unknown as { status: string }).status).toBe("OK");
   });
 
-  it("A5: tilkoblinger - ikke-friske nevnes med navn; aldri-kalte telles som ukjent helse (ikke «frisk»)", async () => {
+  it("A5: tilkoblinger - ikke-friske nevnes med navn; aldri-kalte telles som ukjent helse (ikke «frisk»), og bare aldri-kalte er UNKNOWN", async () => {
+    const source = (id: string, configured: boolean, health: { state: string } | null) => ({
+      id, configured, health, built: true, active: true, model_provider: false,
+      freeze_targets: [id], revoke_refs: [], actions: [{ tool_id: id, action: "read", credential_ref: `${id}_REF` }]
+    });
     const readers = buildSelfModelReaders(baseDeps({
       connectorStatus: async () => [
-        { id: "github", configured: true, health: { state: "healthy" } },
-        { id: "slack", configured: true, health: { state: "auth_failed" } },
-        { id: "notion", configured: true, health: null },
-        { id: "jira", configured: false, health: null }
+        source("github", true, { state: "healthy" }), source("slack", true, { state: "auth_failed" }),
+        source("notion", true, null), source("jira", false, null)
       ]
     }));
     const o = (await readers.connectors!()) as unknown as { status: string; detail: string; data: Record<string, number> };
     expect(o.status).toBe("DEGRADED");
     expect(o.detail).toContain("slack (auth_failed)");
     expect(o.data).toMatchObject({ configured: 3, failing: 1, never_called: 1 });
-    const healthy = buildSelfModelReaders(baseDeps({ connectorStatus: async () => [{ id: "notion", configured: true, health: null }] }));
-    const h = (await healthy.connectors!()) as unknown as { status: string; detail: string };
-    expect(h.status).toBe("OK");
-    expect(h.detail).toContain("aldri kalt");
+    const untested = buildSelfModelReaders(baseDeps({ connectorStatus: async () => [source("notion", true, null)] }));
+    const u = (await untested.connectors!()) as unknown as { status: string; detail: string };
+    expect(u.status).toBe("UNKNOWN");
+    expect(u.detail).toContain("aldri kalt");
   });
 
   it("A6: bygg-sha satt -> OK; ikke satt -> UNKNOWN (aldri gjettet)", async () => {

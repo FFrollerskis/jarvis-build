@@ -40,7 +40,8 @@
         "apps/api/src/identity-profile-routes.ts",
         "apps/api/src/identity-presence-wiring.ts",
         "apps/api/test/wpjx6a-identity-profile-store.test.ts",
-        "apps/api/test/wpjx6a-identity-boot.test.ts"
+        "apps/api/test/wpjx6a-identity-boot.test.ts",
+        "apps/api/test/wpjx6a-identity-egress-boot.test.ts"
       ],
       "absence_terms": [],
       "wp": "WP-JX6a",
@@ -67,7 +68,8 @@
         "modules/context/src/read.ts",
         "apps/api/src/identity-presence-wiring.ts",
         "modules/context/test/service-rls.test.ts",
-        "modules/context/test/wpjx6a-user-presence.test.ts"
+        "modules/context/test/wpjx6a-user-presence.test.ts",
+        "apps/api/test/wpjx6a-identity-egress-boot.test.ts"
       ],
       "absence_terms": [
         "presence_observation"
@@ -198,9 +200,14 @@
         "apps/api/src/golden-suite.ts",
         "modules/executive/src/self-model/capability-claims.ts",
         "apps/api/src/self-model-connectors.ts",
-        "apps/api/test/wpjx6a-capability-claims.test.ts"
+        "modules/tool-gateway/src/owner-stop.ts",
+        "apps/api/test/wpjx6a-capability-claims.test.ts",
+        "apps/api/test/wpjx6a-owner-stop-parity.test.ts"
       ],
-      "absence_terms": [],
+      "absence_terms": [
+        "org_connection_stop_fact",
+        "model_claim_eval"
+      ],
       "wp": "WP-JX6a",
       "gates": [],
       "flags": [],

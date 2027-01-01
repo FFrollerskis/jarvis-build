@@ -29,9 +29,14 @@ describe("identitetsfakta fra det verifiserte grantet", () => {
     for (const dim of ["place", "meeting", "activity"] as const) expect(p.facts[dim]).toEqual({ status: "unknown", value: null, basis: null, confidence: 0, reason: "no_signal", observed_at: null });
   });
 
-  it("rom (ellers sted) fra grantet er deterministisk", () => {
-    expect(resolve([], { ...IDENTITY, room_id: "stue", site_id: "hjem" }).facts.room).toMatchObject({ value: "stue", basis: "deterministic", reason: "identity" });
-    expect(resolve([], { ...IDENTITY, site_id: "hjem" }).facts.room).toMatchObject({ value: "hjem", basis: "deterministic" });
+  it("rom og anlegg fra grantet er deterministiske; et sted-id er aldri et rom", () => {
+    const both = resolve([], { ...IDENTITY, room_id: "stue", site_id: "hjem" }).facts;
+    expect(both.room).toMatchObject({ value: "stue", basis: "deterministic", reason: "identity" });
+    expect(both.site).toMatchObject({ value: "hjem", basis: "deterministic", reason: "identity" });
+    const siteOnly = resolve([], { ...IDENTITY, site_id: "hjem" }).facts;
+    expect(siteOnly.room).toMatchObject({ status: "unknown", value: null, reason: "not_bound" });
+    expect(siteOnly.site).toMatchObject({ value: "hjem" });
+    expect("site" in resolve().facts).toBe(false);
   });
 
   it("personen, tenanten og kanalen kan aldri komme fra et signal; signaler i andre dimensjoner ignoreres", () => {
@@ -99,6 +104,12 @@ describe("signaler", () => {
       signal({ basis: "gjettet" as never })
     ];
     for (const bad of invalid) expect(resolve([bad]).facts.place).toMatchObject({ status: "unknown", reason: "no_signal" });
+    // Usynlige tegn (formattegn og ignorerbare kodepunkter) forkaster verdien; ZWJ og VS16 i emoji tillates.
+    for (const cp of [0x00ad, 0x061c, 0x115f, 0x200b, 0x202e, 0x2060, 0x3164, 0xfe0e, 0xfeff, 0xe0041]) {
+      expect(resolve([signal({ value: `ro${String.fromCodePoint(cp)}m` })]).facts.place.reason, `U+${cp.toString(16)}`).toBe("no_signal");
+    }
+    const emoji = `${String.fromCodePoint(0x1f469)}${String.fromCharCode(0x200d)}${String.fromCodePoint(0x1f4bb)} ${String.fromCodePoint(0x2764)}${String.fromCharCode(0xfe0f)}`;
+    expect(resolve([signal({ value: emoji })]).facts.place.value).toBe(emoji);
     // Liten klokkeskjevhet tåles.
     expect(resolve([signal({ observed_at: at(-0.5) })]).facts.place.status).toBe("known");
   });
@@ -133,6 +144,12 @@ describe("context-snapshot -> signaler", () => {
     expect(JSON.stringify(signals)).not.toContain("59.9");
     expect(presenceSignalsFromSnapshot(snapshot({ place: dim({ place_id: "p-1" }) })).map((s) => s.value)).toEqual(["p-1"]);
     expect(presenceSignalsFromSnapshot(snapshot({ place: dim({ latitude: 1, longitude: 2 }) }))).toEqual([]);
+  });
+
+  it("møtesignalet er statusen, aldri en tittel eller annen fritekst i verdien", () => {
+    const signals = presenceSignalsFromSnapshot(snapshot({ meeting: dim({ status: "starting_soon", title: "UNIK-TITTEL", subject: "UNIKT-EMNE" }) }));
+    expect(signals.map((s) => [s.dimension, s.value])).toEqual([["meeting", "starting_soon"]]);
+    expect(presenceSignalsFromSnapshot(snapshot({ meeting: dim({ title: "UNIK-TITTEL" }) }))).toEqual([]);
   });
 
   it("stale-flagget fra context følger med", () => {

@@ -124,6 +124,7 @@ export * from "./knowledge-transport.ts";
 export * from "./connector-registry.ts";
 // WP-SECFIX3 (L1): tilbakekalling gjelder hele konnektorens refs (gatewayen), og leserne i api/worker er revokasjonsbevisste.
 export * from "./credential-groups.ts";
+export * from "./owner-stop.ts";
 export * from "./revocation-aware-secrets.ts";
 export * from "./per-org-credentials.ts";
 export * from "./connector-health-sweep.ts";

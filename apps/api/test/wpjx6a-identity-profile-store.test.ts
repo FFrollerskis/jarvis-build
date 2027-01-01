@@ -9,7 +9,7 @@ import { createPool, lockErasureFenceForErasure, ORG_DIRECT_WRITE_AUDIT_TYPE, Or
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { planScope } from "../../../modules/erasure/src/plan.ts";
 import type { ErasureScope } from "../../../modules/erasure/src/scope.ts";
-import { IDENTITY_PROFILE_LIMITS, IdentityProfileStore, type IdentityProfileInput, type IdentityProfileVersion } from "../src/identity-profile-store.ts";
+import { IDENTITY_PROFILE_LIMITS, IdentityProfileStore, parseIdentityProfileInput, type IdentityProfileInput, type IdentityProfileVersion } from "../src/identity-profile-store.ts";
 
 /**
  * WP-JX6a (JX6-02): den versjonerte identitets- og oppdragsprofilen mot EKTE Postgres med alle migrasjoner. Appen kobler til som `jarvis_app` (NOSUPERUSER, NOBYPASSRLS), slik kjøretiden gjør,
@@ -240,6 +240,20 @@ describe("innholdskrav: lengder, kontrolltegn, hemmeligheter", () => {
     expect((await saved(t, input("n", { mission: "linje 1\n\tlinje 2\r\nlinje 3" }))).mission).toBe("linje 1\n\tlinje 2\r\nlinje 3");
     const zwj = `${String.fromCodePoint(0x1f469)}${String.fromCharCode(0x200d)}${String.fromCodePoint(0x1f4bb)}`;
     expect((await saved(t, input("n", { working_style: zwj }))).working_style).toBe(zwj);
+    const withVs16 = `${String.fromCodePoint(0x2764)}${String.fromCharCode(0xfe0f)}`;
+    expect((await saved(t, input("n", { working_style: withVs16 }))).working_style).toBe(withVs16);
+  });
+
+  it("alle usynlige tegn avvises i hvert felt: formattegn, ignorerbare kodepunkter (også tagg-tegn og fyllere) og linjeskillere", async () => {
+    const hidden = [0x00ad, 0x034f, 0x061c, 0x115f, 0x17b4, 0x180e, 0x200c, 0x2028, 0x2029, 0x2066, 0x206a, 0x3164, 0xfe0e, 0xfeff, 0xffa0, 0x1bca0, 0x1d173, 0xe0001, 0xe0041, 0xe007f, 0xe0100];
+    for (const cp of hidden) {
+      for (const field of ["name", "role", "mission", "values", "working_style"] as const) {
+        const value = { ...input("n"), [field]: `a${String.fromCodePoint(cp)}b` };
+        expect(parseIdentityProfileInput(value), `${field} U+${cp.toString(16)}`).toEqual({ ok: false, error: "invalid_field", field });
+      }
+    }
+    // Tegn som synes, avvises ikke (norske bokstaver, typografi, tankestrek, emoji med hudtone).
+    expect(parseIdentityProfileInput(input("Æøå – «sitat» 👍🏽")).ok).toBe(true);
   });
 
   it("en hemmelighet i hvilket som helst felt avvises (lagres aldri, heller ikke redigert)", async () => {
@@ -320,7 +334,13 @@ describe("én aktiv versjon, isolasjon og append-only", () => {
     await expect(inContext(t, "personal", (c) => c.query("DELETE FROM identity_profile_versions WHERE tenant_id = $1", [t]))).rejects.toThrow(/identity_profile_delete_forbidden/);
     await expect(adminPool.query("TRUNCATE identity_profile_versions")).rejects.toThrow(/identity_profile_truncate_forbidden/);
     await expect(adminPool.query("UPDATE identity_profile_versions SET name = 'x' WHERE tenant_id = $1", [t])).rejects.toThrow(/identity_profile_change_forbidden/);
+    // Selv en lovlig deaktivering får ikke ta med seg en innholdsendring (heller ikke for administratorrollen): innholdet er låst.
+    for (const column of ["name", "role_title", "mission", "values_text", "working_style", "person_id", "session_id", "source", "created_at"]) {
+      const change = column === "created_at" ? "created_at = now() + interval '1 day'" : column === "source" ? "source = 'owner_rollback', restored_from_version = 1" : `${column} = 'endret'`;
+      await expect(adminPool.query(`UPDATE identity_profile_versions SET active = false, deactivated_at = now(), ${change} WHERE tenant_id = $1 AND active`, [t]), column).rejects.toMatchObject({ code: "23514", message: expect.stringContaining("identity_profile_change_forbidden") });
+    }
     expect((await store.history(t)).map((v) => v.name)).toEqual(["to", "en"]);
+    expect((await store.active(t))?.name).toBe("to");
   });
 
   it("databasens egne grenser stopper det tjenesten skulle stoppet (tom, for lang, kontrolltegn, rom, rollback-felt)", async () => {

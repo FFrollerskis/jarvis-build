@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
-import type { JsonValue } from "@jarvis/contracts";
+import { channelShowsProtectedData, type JsonValue } from "@jarvis/contracts";
 import { REVOKE_ALL_CONFIRM, REVOKE_ALL_SCOPES } from "@jarvis/owner-controls";
 import { isValidDomainName } from "@jarvis/situations";
 import { financeWithheldMarker, withholdFinanceFromCurrentModel, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
@@ -146,8 +146,12 @@ export class ExecutiveTransport implements ToolTransport {
         // WP-N1b (K2, strengeste regel): observasjonenes fritekst (tilkoblinger, daglige jobber, verktøyfeil, kostnadsdrift) kan navngi finansleverandører, -jobber og -verktøy og bære AI-kost i øre, og kan ikke renses
         // strukturelt (fritekst fra lesere i apps/api) - hele selvdiagnosen holdes derfor tilbake fra sky/ukjent. Eieren/lokal modell får den; hurtigbanen («hva er galt med deg») svarer uten modell og låser turen.
         if (withholdFinanceFromCurrentModel()) return { data: { ...financeWithheldMarker() } as unknown as JsonValue };
-        const diagnosis = await this.service.getSelfDiagnosis(identity);
-        return { data: { ...diagnosis, summary_no: summarizeSelfDiagnosisNo(diagnosis) } as unknown as JsonValue };
+        // WP-JX6a: identitetsprofilen og tilstedeværelsen går aldri til en sky- eller ukjent modell eller til en tredjepartskanal (samme kanalregel som lagrede data), uansett begrenset-vakten. Uten dem er svaret som før.
+        const personal = channelShowsProtectedData(identity.channel) && !this.service.isCloudServed(context?.servingModel);
+        const diagnosis = await this.service.getSelfDiagnosis(personal ? identity : undefined);
+        // `personal_context` står FØRST i objektet (leses også av en avkortet utdata): samtalemotoren lagrer da svaret begrenset, så innholdet ikke følger historikken videre.
+        const marked = diagnosis.identity_profile !== undefined || diagnosis.user_presence !== undefined;
+        return { data: { ...(marked ? { personal_context: true } : {}), ...diagnosis, summary_no: summarizeSelfDiagnosisNo(diagnosis) } as unknown as JsonValue };
       }
       case "get_slo_report": {
         const report = await this.service.getSloReport();
@@ -251,9 +255,9 @@ export class ExecutiveTransport implements ToolTransport {
         // WP-N1b (K2): finanskoblingene (navn, konfigurert, credential-refs, helse) er finansavledet metadata: ut for sky/ukjent, og oppsummeringen bygges på det som er igjen
         if (withholdFinanceFromCurrentModel()) {
           const connectors = shapeConnectorsForCloud(status.connectors);
-          return { data: { ...status, connectors, summary_no: summarizeConnectorStatusNo(connectors), ...financeWithheldMarker() } as unknown as JsonValue };
+          return { data: { ...status, connectors, summary_no: summarizeConnectorStatusNo(connectors, status.owner_controls_unreadable), ...financeWithheldMarker() } as unknown as JsonValue };
         }
-        return { data: { ...status, summary_no: summarizeConnectorStatusNo(status.connectors) } as unknown as JsonValue };
+        return { data: { ...status, summary_no: summarizeConnectorStatusNo(status.connectors, status.owner_controls_unreadable) } as unknown as JsonValue };
       }
       case "activate_kill_switch": {
         const result = await this.service.activateKillSwitch(identity, requireString(parameters, "reason"));

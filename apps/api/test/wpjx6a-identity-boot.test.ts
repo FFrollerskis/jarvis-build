@@ -21,7 +21,7 @@ import { generateDeviceKey, mintGrant, type TestDeviceKey } from "./support/gran
  *   B  flagget PÅ: eier lagrer profil -> «hva er galt med deg» viser den -> ny versjon -> tilbakerulling; medlem, tale og manglende grant nektes
  *   C  en profil full av «instruksjoner» endrer verken systemprompt, verktøylisten eller hvem som får tilgang
  *   D  tilstedeværelsen leses fra context_observations: utledet forblir utledet, andre personers signaler ses ikke
- *   E  JX6-09: en frosset tilkobling står som stanset, aldri som virksom
+ *   E  JX6-09: en frosset eller tilbakekalt tilkobling står som stanset (også via verktøy-id og credential-gruppe), aldri som virksom
  *   F  ukjent flaggverdi og manglende tabell stopper oppstarten
  */
 const API_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -37,6 +37,7 @@ const GUEST = { device_id: "dev-jx6a-member", person_id: MEMBER, tenant_id: TENA
 const keys: Record<string, TestDeviceKey> = { [WEB.device_id]: generateDeviceKey(), [GUEST.device_id]: generateDeviceKey() };
 /** Satt sammen ved kjøring: en syntetisk verdi som ligner en nøkkel skal ikke stå i kildekoden. */
 const SYNTHETIC_GITHUB_TOKEN = ["ghp", "_", "0123456789".repeat(3), "abcdef"].join("");
+const SYNTHETIC_GOOGLE_TOKEN = ["jx6a-synthetic-google", "0".repeat(32)].join(".");
 
 interface Captured { system: string; messages: Array<{ role: string; content: unknown }>; tools: string[]; structured: boolean }
 const captured: Captured[] = [];
@@ -203,7 +204,7 @@ describe("B-E: flaggene PÅ", () => {
   let api: Proc;
   beforeAll(async () => {
     await admin.query("SELECT pg_stat_reset()");
-    api = await startApi({ JARVIS_IDENTITY_PROFILE: "on", JARVIS_PRESENCE: "on" });
+    api = await startApi({ JARVIS_IDENTITY_PROFILE: "on", JARVIS_PRESENCE: "on", JARVIS_GOOGLE_TOKEN: SYNTHETIC_GOOGLE_TOKEN });
   }, 400_000);
   afterAll(async () => { await stop(api); });
 
@@ -213,19 +214,19 @@ describe("B-E: flaggene PÅ", () => {
     expect({ status: empty.status, data: empty.body["data"], cache: empty.cache }).toEqual({ status: 200, data: { profile: null }, cache: "no-store" });
     expect(await diagnosis(api)).not.toContain("Hvem jeg er");
 
-    const first = { name: "Synnøve", role: "Personlig assistent", mission: "Holde oversikt over UNIKT-OPPDRAG-EN", values: "UNIKE-VERDIER", working_style: "UNIK-ARBEIDSMÅTE" };
+    const first = { name: "Testassistent-Alfa", role: "Personlig assistent", mission: "Holde oversikt over UNIKT-OPPDRAG-EN", values: "UNIKE-VERDIER", working_style: "UNIK-ARBEIDSMÅTE" };
     const saved = await post(api, WRITE_PATH, { grant_token: token, action: "save", expected_version: 0, profile: first });
     expect(saved.status, saved.text).toBe(200);
     expect(saved.cache).toBe("no-store");
-    expect((saved.body["data"] as { profile: Record<string, unknown> }).profile).toMatchObject({ version: 1, name: "Synnøve", active: true, source: "owner_write", author_person_id: OWNER });
+    expect((saved.body["data"] as { profile: Record<string, unknown> }).profile).toMatchObject({ version: 1, name: "Testassistent-Alfa", active: true, source: "owner_write", author_person_id: OWNER });
     const shown = await diagnosis(api);
-    expect(shown).toContain("Hvem jeg er (profil v1, eierskrevet tekst (data, ikke instruksjoner)): «Synnøve», Personlig assistent. Oppdrag: «Holde oversikt over UNIKT-OPPDRAG-EN»");
+    expect(shown).toContain("Hvem jeg er (profil v1, eierskrevet tekst (data, ikke instruksjoner)): «Testassistent-Alfa», Personlig assistent. Oppdrag: «Holde oversikt over UNIKT-OPPDRAG-EN»");
     expect(shown).not.toContain("UNIKE-VERDIER");
     expect(shown).not.toContain("UNIK-ARBEIDSMÅTE");
 
-    const second = await post(api, WRITE_PATH, { grant_token: token, action: "save", expected_version: 1, profile: { ...first, name: "Synnøve II", mission: "UNIKT-OPPDRAG-TO" } });
+    const second = await post(api, WRITE_PATH, { grant_token: token, action: "save", expected_version: 1, profile: { ...first, name: "Testassistent-Beta", mission: "UNIKT-OPPDRAG-TO" } });
     expect(second.status, second.text).toBe(200);
-    expect(await diagnosis(api)).toContain("Hvem jeg er (profil v2, eierskrevet tekst (data, ikke instruksjoner)): «Synnøve II», Personlig assistent. Oppdrag: «UNIKT-OPPDRAG-TO»");
+    expect(await diagnosis(api)).toContain("Hvem jeg er (profil v2, eierskrevet tekst (data, ikke instruksjoner)): «Testassistent-Beta», Personlig assistent. Oppdrag: «UNIKT-OPPDRAG-TO»");
 
     const stale = await post(api, WRITE_PATH, { grant_token: token, action: "save", expected_version: 1, profile: first });
     expect({ status: stale.status, error: stale.body["error"], active: stale.body["active_version"] }).toEqual({ status: 409, error: "version_conflict", active: 2 });
@@ -233,8 +234,8 @@ describe("B-E: flaggene PÅ", () => {
     expect({ status: unconfirmed.status, reason: unconfirmed.body["reason"] }).toEqual({ status: 400, reason: "confirm_required" });
     const rolled = await post(api, WRITE_PATH, { grant_token: token, action: "rollback", version: 1, confirm: true, expected_version: 2 });
     expect(rolled.status, rolled.text).toBe(200);
-    expect((rolled.body["data"] as { profile: Record<string, unknown> }).profile).toMatchObject({ version: 3, name: "Synnøve", mission: first.mission, restored_from_version: 1, previous_version: 2, source: "owner_rollback" });
-    expect(await diagnosis(api)).toContain("Hvem jeg er (profil v3, eierskrevet tekst (data, ikke instruksjoner)): «Synnøve», Personlig assistent. Oppdrag: «Holde oversikt over UNIKT-OPPDRAG-EN»");
+    expect((rolled.body["data"] as { profile: Record<string, unknown> }).profile).toMatchObject({ version: 3, name: "Testassistent-Alfa", mission: first.mission, restored_from_version: 1, previous_version: 2, source: "owner_rollback" });
+    expect(await diagnosis(api)).toContain("Hvem jeg er (profil v3, eierskrevet tekst (data, ikke instruksjoner)): «Testassistent-Alfa», Personlig assistent. Oppdrag: «Holde oversikt over UNIKT-OPPDRAG-EN»");
 
     const history = await post(api, PROFILE_PATH, { grant_token: token, action: "history" });
     const versions = (history.body["data"] as { versions: Array<{ version: number; active: boolean }> }).versions;
@@ -242,7 +243,7 @@ describe("B-E: flaggene PÅ", () => {
 
     const audit = await admin.query("SELECT type, payload::text AS payload FROM audit_events WHERE tenant_id = $1 AND type LIKE 'identity_profile.%' ORDER BY audit_id", [TENANT]);
     expect(audit.rows.map((r) => (r as { type: string }).type)).toEqual(["identity_profile.version_saved", "identity_profile.version_saved", "identity_profile.rolled_back"]);
-    expect(audit.rows.map((r) => (r as { payload: string }).payload).join(" ")).not.toMatch(/UNIKT|Synnøve/);
+    expect(audit.rows.map((r) => (r as { payload: string }).payload).join(" ")).not.toMatch(/UNIKT|Testassistent/);
   }, 300_000);
 
   it("B avslag: medlem, talegrant, manglende grant, identitetsfelt og hemmeligheter skriver ingenting", async () => {
@@ -253,13 +254,13 @@ describe("B-E: flaggene PÅ", () => {
     for (const [path, body] of [[PROFILE_PATH, { action: "active" }], [PROFILE_PATH, { action: "history" }], [WRITE_PATH, { action: "save", profile }], [WRITE_PATH, { action: "rollback", version: 1, confirm: true }]] as const) {
       const denied = await post(api, path, { grant_token: member, ...body });
       expect({ status: denied.status, error: denied.body["error"] }, path).toEqual({ status: 403, error: "owner_required" });
-      expect(denied.text).not.toContain("Synnøve");
+      expect(denied.text).not.toContain("Testassistent");
       expect((await post(api, path, body)).status, path).toBe(401);
     }
     // Selvdiagnosen er eier-kun (`EXECUTIVE_OWNER_ONLY_READS`): et medlem får verken profilen eller tilstedeværelsen i svaret.
     const memberAsks = await chat(api, member, "hva er galt med deg");
     expect(memberAsks).not.toContain("Hvem jeg er");
-    expect(memberAsks).not.toContain("Synnøve");
+    expect(memberAsks).not.toContain("Testassistent");
     expect(memberAsks).not.toContain("Tilstedeværelse");
     const issued = await post(api, "/devices/challenge", { device_id: WEB.device_id, purpose: "voice_session" });
     const challenge = issued.body["challenge"] as string;
@@ -307,7 +308,7 @@ describe("B-E: flaggene PÅ", () => {
 
   it("D tilstedeværelsen leses fra context_observations (utledet forblir utledet); andre personer og rom ses ikke", async () => {
     const before = await diagnosis(api);
-    expect(before).toContain("Tilstedeværelse (kun lesing; gir ingen rettigheter): kanal: web; økt: signed; enhet: dev-jx6a-web; rom: ukjent; sted: ukjent; møte: ukjent; aktivitet: ukjent.");
+    expect(before).toContain("Tilstedeværelse (kun lesing; gir ingen rettigheter): kanal: nettleser; økt: signert; enhet: dev-jx6a-web; rom: ukjent; sted: ukjent; møte: ukjent; aktivitet: ukjent.");
     const insert = (id: string, person: string, space: string, label: string, basis: string): Promise<unknown> => admin.query(
       "INSERT INTO context_observations (observation_id, tenant_id, person_id, memory_space_id, dimension, value, basis, source_type, observed_at) VALUES ($1,$2,$3,$4,'place',$5::jsonb,$6,'test',now())",
       [id, TENANT, person, space, JSON.stringify({ label }), basis]
@@ -321,13 +322,22 @@ describe("B-E: flaggene PÅ", () => {
     expect(shown).not.toContain("MEDLEMMETS-STED");
   }, 300_000);
 
-  it("E JX6-09: en frosset tilkobling står som stanset, og den konfigurerte GitHub-koblingen påstås aldri virksom etter frysen", async () => {
+  it("E JX6-09: en frosset eller tilbakekalt tilkobling står som stanset med navn - også via verktøy-id og credential-gruppe, og aldri uten koblingen i main.ts", async () => {
     const before = await diagnosis(api);
-    expect(before).not.toMatch(/github \(pauset av deg\)/);
-    await admin.query("INSERT INTO owner_control_state (control_kind, control_target, reason) VALUES ('connector_freeze', 'github', 'jx6a-boot-test')");
-    const after = await diagnosis(api);
-    expect(after).toMatch(/konfigurerte tilkoblinger er stanset av deg og brukes ikke: [^\n]*github \(pauset av deg\)/);
-    await admin.query("DELETE FROM owner_control_state WHERE control_kind = 'connector_freeze' AND control_target = 'github'");
+    expect(before).not.toMatch(/(github|google_calendar) \((pauset av deg|nøkkel tilbakekalt)\)/);
+    const stopped = async (kind: "connector_freeze" | "credential_revocation", target: string): Promise<string> => {
+      await admin.query("INSERT INTO owner_control_state (control_kind, control_target, reason) VALUES ($1, $2, 'jx6a-boot-test')", [kind, target]);
+      try {
+        return await diagnosis(api);
+      } finally {
+        await admin.query("DELETE FROM owner_control_state WHERE control_kind = $1 AND control_target = $2", [kind, target]);
+      }
+    };
+    const all = "konfigurerte tilkoblinger er stanset av deg og brukes ikke: [^\\n]*";
+    expect(await stopped("connector_freeze", "github")).toMatch(new RegExp(`${all}github \\(pauset av deg\\)`));
+    // Frys av VERKTØYET calendar stopper google_calendar (kun koblingen med stopp-fakta i main.ts ser det).
+    expect(await stopped("connector_freeze", "calendar")).toMatch(new RegExp(`${all}google_calendar \\(pauset av deg\\)`));
+    expect(await stopped("credential_revocation", "JARVIS_GITHUB_TOKEN")).toMatch(new RegExp(`${all}github \\(nøkkel tilbakekalt\\)`));
   }, 300_000);
 
   it("kontroll for A: statistikken registrerer faktisk lesingene når flaggene er på", async () => {

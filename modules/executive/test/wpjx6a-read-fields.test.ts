@@ -53,6 +53,52 @@ describe("lesefeltene identity_profile og user_presence", () => {
     expect(JSON.stringify([d, d2])).not.toContain("hemmelig-detalj");
   });
 
+  describe("verktøyet: profil og tilstedeværelse går aldri til sky, ukjent modell eller tredjepartskanal", () => {
+    const local = { provider: "ollama", model: "lokal" };
+    const run = async (over: { channel?: string; servingModel?: { provider: string; model: string }; servedLocally?: false }) => {
+      let reads = 0;
+      const executive = new ExecutiveService(gateway, {
+        ...(over.servedLocally === false ? {} : { servedLocally: (m: { provider: string }) => m.provider === "ollama" }),
+        selfModel: { readers: {}, limitations, identityProfile: async () => (reads++, profile), userPresence: async () => (reads++, presence) }
+      });
+      const result = await new ExecutiveTransport(executive).invoke("get_self_diagnosis", {}, "tok", { identity: { ...id, channel: over.channel ?? "web" }, ...(over.servingModel ? { servingModel: over.servingModel } : {}) } as never);
+      return { data: result.data as Record<string, unknown>, reads };
+    };
+    const withheld = (r: { data: Record<string, unknown>; reads: number }): void => {
+      expect(r.reads).toBe(0);
+      expect(["identity_profile" in r.data, "user_presence" in r.data, "personal_context" in r.data]).toEqual([false, false, false]);
+      expect(r.data["summary_no"]).toBeDefined();
+    };
+    const given = (r: { data: Record<string, unknown>; reads: number }): void => {
+      expect(r.reads).toBe(2);
+      expect(r.data["identity_profile"]).toEqual(profile);
+      expect(r.data["user_presence"]).toEqual(presence);
+      // Merket står FØRST, så også en avkortet utdata bærer det.
+      expect(Object.keys(r.data)[0]).toBe("personal_context");
+      expect(r.data["personal_context"]).toBe(true);
+    };
+
+    it("sky- og ukjent modell: feltene leses ikke engang", async () => {
+      withheld(await run({ servingModel: { provider: "openai", model: "gpt-5" } }));
+      withheld(await run({ servingModel: { provider: "ukjent-leverandør", model: "x" } }));
+      // Et oppsett uten lokalitetsregel kan ikke vise at modellen er lokal.
+      withheld(await run({ servingModel: local, servedLocally: false }));
+    });
+
+    it("lokal modell og eierens rute uten modell får dem", async () => {
+      given(await run({ servingModel: local }));
+      given(await run({}));
+    });
+
+    it("kanalen avgjør også: tredjepartskanaler og tale får dem aldri, heller ikke lokalt", async () => {
+      for (const channel of ["telegram", "voice", "slack", "discord", "twilio", "watch", "system"]) {
+        withheld(await run({ channel }));
+        withheld(await run({ channel, servingModel: local }));
+      }
+      for (const channel of ["web", "desktop", "api", "mobile"]) given(await run({ channel }));
+    });
+  });
+
   it("verktøyet gir leserne grantets identitet fra kallet", async () => {
     const seen: string[] = [];
     const transport = new ExecutiveTransport(service({ identityProfile: async (i) => (seen.push(i.tenant_id), profile) }));

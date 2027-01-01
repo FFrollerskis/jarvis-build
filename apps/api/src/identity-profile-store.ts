@@ -48,13 +48,14 @@ type Content = Record<Field, string>;
 const FIELDS: readonly Field[] = ["name", "role", "mission", "values", "working_style"];
 const REQUIRED: ReadonlySet<Field> = new Set<Field>(["name", "role", "mission"]);
 const SINGLE_LINE: ReadonlySet<Field> = new Set<Field>(["name", "role"]);
-// Usynlige og retningsstyrende tegn kan skjule innhold for den som leser teksten (ZWJ, 0x200D, tillates for sammensatte emoji).
-const INVISIBLE: ReadonlyArray<readonly [number, number]> = [[0x200b, 0x200c], [0x200e, 0x200f], [0x2028, 0x202e], [0x2060, 0x2064], [0x2066, 0x2069], [0xfeff, 0xfeff]];
-const isInvisible = (cp: number): boolean => INVISIBLE.some(([from, to]) => cp >= from && cp <= to);
+// Usynlige og retningsstyrende tegn kan skjule innhold for den som leser teksten, men likevel nå en modell: formattegn, alt Unicode merker som ignorerbart (tagg-tegn, variasjonsvelgere, fyllertegn) og linje-/avsnittsskiller.
+// ZWJ (U+200D) og VS16 (U+FE0F) tillates for sammensatte emoji (samme mønster som `content-sensitivity.ts`, der de fjernes før klassifisering).
+const HIDDEN = /\p{Cf}|\p{Default_Ignorable_Code_Point}|\p{Zl}|\p{Zp}/u;
+const EMOJI_JOINERS = /\u200d|\ufe0f/g;
 
 function acceptableText(field: Field, value: string): boolean {
   const checked = SINGLE_LINE.has(field) ? value : value.replace(/[\n\r\t]/g, "");
-  return !/\p{Cc}/u.test(checked) && ![...checked].some((ch) => isInvisible(ch.codePointAt(0) as number));
+  return !/\p{Cc}/u.test(checked) && !HIDDEN.test(checked.replace(EMOJI_JOINERS, ""));
 }
 
 /** Ren validering: kun de fem kjente feltene, lengder i tegn (som databasens `char_length`), ingen kontrolltegn, og ingen hemmeligheter. Lagrer aldri en redigert versjon av noe avvist. */

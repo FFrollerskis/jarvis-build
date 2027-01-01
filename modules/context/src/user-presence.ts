@@ -34,7 +34,8 @@ export interface PresenceSignal {
 
 export interface UserPresence {
   resolved_at: string;
-  facts: Record<PresenceDimension, PresenceFact>;
+  /** `site` (anlegg) finnes bare når grantet binder et: et sted-id er aldri et rom. */
+  facts: Record<PresenceDimension, PresenceFact> & { site?: PresenceFact };
 }
 
 export type PresenceIdentity = Pick<IdentityContext, "session_id" | "device_id" | "room_id" | "site_id" | "channel" | "auth_strength">;
@@ -49,8 +50,12 @@ const identityFact = (value: string, now: string): PresenceFact => ({ status: "k
 
 interface Candidate { value: string; basis: ContextBasis; observed: number; observed_at: string; confidence: number; stale: boolean }
 
+// Usynlige tegn (formattegn og alt Unicode merker som ignorerbart) kan skjule innhold i en sensorverdi: verdien forkastes. ZWJ (U+200D) og VS16 (U+FE0F) tillates for sammensatte emoji.
+const HIDDEN_IN_VALUE = /\p{Cf}|\p{Default_Ignorable_Code_Point}/u;
+const EMOJI_JOINERS = /\u200d|\ufe0f/g;
+
 function cleanValue(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
+  if (typeof raw !== "string" || HIDDEN_IN_VALUE.test(raw.replace(EMOJI_JOINERS, ""))) return null;
   const text = raw.replace(/\s+/g, " ").trim();
   return text.length === 0 || [...text].length > PRESENCE_VALUE_MAX || /\p{Cc}/u.test(text) ? null : text;
 }
@@ -88,15 +93,15 @@ export function resolveUserPresence(input: { identity: PresenceIdentity; signals
   const nowIso = now.toISOString();
   const signals = input.signals ?? [];
   const ages = { ...DEFAULT_MAX_AGE_MS, ...input.maxAgeMs };
-  const room = identity.room_id ?? identity.site_id;
   const facts = {
     channel: identityFact(identity.channel, nowIso),
     session: identityFact(identity.auth_strength, nowIso),
     // Samtalen er grantets egen økt; den står i dataene (korrelasjon), ikke i rapportteksten.
     conversation: identityFact(identity.session_id, nowIso),
     device: identityFact(identity.device_id, nowIso),
-    room: room === undefined ? unknownFact("not_bound") : identityFact(room, nowIso)
-  } as Record<PresenceDimension, PresenceFact>;
+    room: identity.room_id === undefined ? unknownFact("not_bound") : identityFact(identity.room_id, nowIso),
+    ...(identity.site_id !== undefined ? { site: identityFact(identity.site_id, nowIso) } : {})
+  } as UserPresence["facts"];
   for (const dimension of SIGNAL_DIMENSIONS) facts[dimension] = resolveSignals(candidatesFor(dimension, signals, now.getTime(), ages[dimension]));
   return { resolved_at: nowIso, facts };
 }

@@ -2,8 +2,8 @@ import { statfs } from "node:fs/promises";
 import os from "node:os";
 import type pg from "pg";
 import { withTenantTransaction } from "@jarvis/core";
-import { describeConnectors, describeProvider, type ConnectorFact, type Observation, type ObservationReader } from "@jarvis/executive";
-import { describeSchedulerProblem, describeSchedulerSkip, readSchedulerHealth } from "@jarvis/tool-gateway";
+import { connectorOwnerStop, describeConnectors, describeProvider, type ConnectorFact, type ConnectorSource, type Observation, type ObservationReader } from "@jarvis/executive";
+import { describeSchedulerProblem, describeSchedulerSkip, ownerStopSnapshotOf, readSchedulerHealth, type OwnerStopSnapshot } from "@jarvis/tool-gateway";
 import { isCostExplosionStopReason } from "@jarvis/watchdog";
 import { observeBackupStatus, type BackupStatusRead } from "./backup-status.ts";
 import { pausedProvidersFrom } from "./provider-pause.ts";
@@ -20,10 +20,8 @@ export interface SelfModelReaderDeps {
   meshStatus: () => { providers: Array<{ provider: string; state: string; failures: number; success: number; avg_latency_ms?: number; paused?: boolean }> };
   /** `OwnerControls.getControlState()` (kill switch, frosne connectorer, tilbakekalte credentials). */
   controlState: () => Promise<{ kill_switch: { active: boolean; reason?: string | null }; frozen_connectors: ReadonlyArray<{ connector_id?: string }>; revoked_credentials: ReadonlyArray<{ credential_ref?: string }> }>;
-  /**
-   * `selfModelConnectorStatus(gateway)`: `listConnectorStatus` pluss de statiske faktaene vakten trenger (JX6-09). Utelates de, regnes tilkoblingen som bygget og aktiv, frys matches på dens id og ingen ref kan være tilbakekalt.
-   */
-  connectorStatus: () => Promise<Array<{ id: string; configured: boolean; health: { state: string } | null; built?: boolean; active?: boolean; freeze_targets?: readonly string[]; revoke_refs?: readonly string[] }>>;
+  /** `selfModelConnectorStatus(gateway)`: tilkoblingene med de statiske stopp-faktaene vakten trenger (JX6-09). Alle felt er påkrevd (ingen standardverdier). */
+  connectorStatus: () => Promise<readonly ConnectorSource[]>;
   /** Siste oppstartsresultat for konstitusjon/endringsregister (EV-0), eller null før første sjekk. */
   ev0Status?: () => {
     constitution: { status: string; code?: string; version?: number };
@@ -59,14 +57,10 @@ export function buildSelfModelReaders(deps: SelfModelReaderDeps): Record<string,
   const tenantQuery = <T extends Record<string, unknown>>(sql: string): Promise<T[]> =>
     withTenantTransaction(deps.pool as pg.Pool, deps.tenantId, async (client) => (await client.query(sql)).rows as T[]);
   // JX6-09: eierens stopp lest NÅ. `null` = kunne ikke leses; feilteksten gjengis aldri (den kan bære databasetekst).
-  const readControls = async (): Promise<{ killSwitch: boolean; frozen: ReadonlySet<string>; revoked: ReadonlySet<string> } | null> => {
+  const readControls = async (): Promise<(OwnerStopSnapshot & { killSwitch: boolean }) | null> => {
     try {
       const s = await deps.controlState();
-      return {
-        killSwitch: s.kill_switch.active,
-        frozen: new Set(s.frozen_connectors.flatMap((f) => (typeof f.connector_id === "string" ? [f.connector_id] : []))),
-        revoked: new Set(s.revoked_credentials.flatMap((r) => (typeof r.credential_ref === "string" ? [r.credential_ref] : [])))
-      };
+      return { killSwitch: s.kill_switch.active, ...ownerStopSnapshotOf(s) };
     } catch {
       return null;
     }
@@ -106,13 +100,11 @@ export function buildSelfModelReaders(deps: SelfModelReaderDeps): Record<string,
       return { status: "OK", source: "OwnerControls.getControlState", observed_at: at, detail: "Ingen kill switch, frysing eller tilbakekalling.", data };
     },
 
-    // JX6-09: stanset, usunn, ikke bygget, uten verktøy eller ikke målbar tilkobling presenteres aldri som virksom (`describeConnectors`).
+    // JX6-09: stanset, usunn, ikke bygget, uten verktøy eller ikke målbar tilkobling presenteres aldri som virksom (`describeConnectors`). Stoppet er gatewayens dom handling for handling.
     async connectors(): Promise<Observation> {
       const [list, control] = await Promise.all([deps.connectorStatus(), readControls()]);
       const facts = list.map((c): ConnectorFact => ({
-        id: c.id, built: c.built ?? true, configured: c.configured, active: c.active ?? true, health: c.health,
-        frozen: control !== null && (c.freeze_targets ?? [c.id]).some((t) => control.frozen.has(t)),
-        revoked: control !== null && (c.revoke_refs ?? []).some((r) => control.revoked.has(r))
+        id: c.id, built: c.built, configured: c.configured, active: c.active, health: c.health, stop: control === null ? null : connectorOwnerStop(c, control)
       }));
       return describeConnectors(facts, control === null ? null : { kill_switch: control.killSwitch }, iso(now()));
     },

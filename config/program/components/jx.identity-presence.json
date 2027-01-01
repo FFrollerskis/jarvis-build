@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.1",
+    "version": "0.2.0",
     "schema_version": "0.1.0",
     "files": [
       "apps/api/src/identity-presence-wiring.ts",
@@ -22,8 +22,8 @@
       "apps/api/src/identity-profile-store.ts",
       "modules/context/src/user-presence.ts"
     ],
-    "fingerprint": "sha256:003638829a627b45d82bb5885f80a576d52cce4942c01a6e8a53d4b729e9c6fa",
-    "changed_at": "2026-12-31T20:00:31.945Z"
+    "fingerprint": "sha256:bc0d4cb714135d32c5caddaa991ca1a55ec3b437f0108c126da0b037f5c2f8fa",
+    "changed_at": "2027-01-01T00:10:46.189Z"
   },
   "code_paths": [
     "apps/api/src/identity-presence-wiring.ts",

@@ -1,10 +1,65 @@
+import { actionOwnerStop, ownerStopAimed, type ActionStop, type OwnerStopSnapshot, type StopAction } from "@jarvis/tool-gateway";
 import type { Observation } from "./types.ts";
 
 /**
  * JX6-09: kapabilitetspåstand-vakten. ETT sted avgjør om en tilkobling eller modellleverandør kan omtales som virksom, og all tekst selvdiagnosen lager om dem bygges her.
- * Regelen: stanset (kill switch, pause, tilbakekalt), usunn, ikke bygget, uten aktive verktøy eller ikke målbar kapabilitet presenteres ALDRI som virksom. Ren og deterministisk
- * (ingen I/O, ingen klokke): leserne henter faktaene og gir dem hit.
+ * Regelen: stanset (kill switch, pause, tilbakekalt), usunn, ikke bygget, uten aktive verktøy eller ikke målbar kapabilitet presenteres ALDRI som virksom. «Stanset» betyr det
+ * gatewayen faktisk nekter (`actionOwnerStop`), handling for handling. Ren og deterministisk (ingen I/O, ingen klokke): leserne henter faktaene og gir dem hit.
  */
+
+/** Det vakten må vite om en tilkobling. Alle felt er påkrevd, så en rå tilkoblingsliste (uten stopp-fakta) kan ikke gis hit. */
+export interface ConnectorSource {
+  id: string;
+  configured: boolean;
+  health: { state: string } | null;
+  /** false for planlagte (backlog) tilkoblinger. */
+  built: boolean;
+  /** false når ingen registrert handling finnes for tilkoblingen i denne installasjonen. */
+  active: boolean;
+  /** Modellleverandører stoppes av ModelGateway (`model:<id>` eller egne nøkler), ikke handling for handling. */
+  model_provider: boolean;
+  /** Id-er en frys kan rettes mot tilkoblingen med. */
+  freeze_targets: readonly string[];
+  /** Refs et tilbakekall kan rettes mot tilkoblingen med. */
+  revoke_refs: readonly string[];
+  /** Registrerte handlinger som hører til tilkoblingen. */
+  actions: readonly StopAction[];
+}
+
+/** Hva eierens pause og tilbakekall gjør med én tilkobling. */
+export interface ConnectorStop {
+  /** `all`: hver handling nektes. `some`: noen nektes. `none`: rettet mot tilkoblingen, men ingen handling er bevist nektet. */
+  scope: "all" | "some" | "none";
+  frozen: boolean;
+  revoked: boolean;
+  /** `tool_id.action` gatewayen fortsatt slipper gjennom. */
+  allowed: readonly string[];
+  /** `tool_id.action` der credential-referansen velges per kall: kan bli nektet, men er aldri bevist stanset. */
+  per_call: readonly string[];
+}
+
+/** `null` = eieren har ikke rettet noe mot tilkoblingen. Uten registrerte handlinger er det ingenting å stanse (tilkoblingen er uansett uten verktøy). */
+export function connectorOwnerStop(source: Pick<ConnectorSource, "model_provider" | "freeze_targets" | "revoke_refs" | "actions">, snapshot: OwnerStopSnapshot): ConnectorStop | null {
+  const aimed = ownerStopAimed(source.freeze_targets, source.revoke_refs, snapshot);
+  if (source.model_provider) return aimed.frozen || aimed.revoked ? { scope: "all", ...aimed, allowed: [], per_call: [] } : null;
+  if (source.actions.length === 0) return null;
+  const verdicts = source.actions.map((a) => [`${a.tool_id}.${a.action}`, actionOwnerStop(a, snapshot)] as const);
+  const keys = (...wanted: ActionStop[]): string[] => verdicts.filter(([, v]) => wanted.includes(v)).map(([key]) => key).sort();
+  const stopped = keys("frozen", "revoked");
+  const perCall = keys("per_call");
+  if (stopped.length === 0 && perCall.length === 0 && !aimed.frozen && !aimed.revoked) return null;
+  return {
+    scope: stopped.length === verdicts.length ? "all" : stopped.length > 0 ? "some" : "none",
+    frozen: aimed.frozen || keys("frozen").length > 0,
+    revoked: aimed.revoked || keys("revoked").length > 0,
+    allowed: keys(null),
+    per_call: perCall
+  };
+}
+
+/** Hva eieren har gjort, i faste ord. */
+export const ownerStopReason = (stop: Pick<ConnectorStop, "frozen" | "revoked">): string =>
+  [...(stop.revoked ? ["nøkkel tilbakekalt"] : []), ...(stop.frozen ? ["pauset av deg"] : [])].join(", ");
 
 /** Hva en tilkobling faktisk er, i prioritert rekkefølge: eier-stopp går foran helse, og helse som aldri er målt er «untested», aldri «healthy». */
 export type ConnectorStanding = "not_built" | "not_configured" | "stopped_revoked" | "stopped_frozen" | "inactive" | "unhealthy" | "untested" | "healthy";
@@ -17,16 +72,15 @@ export interface ConnectorFact {
   configured: boolean;
   /** false når ingen registrert handling finnes for tilkoblingen i denne installasjonen. */
   active: boolean;
-  frozen: boolean;
-  revoked: boolean;
+  /** `connectorOwnerStop`; `null` = ingenting er rettet mot tilkoblingen. Delvis stanset (`some`/`none`) endrer ikke standingen, men rapporteres. */
+  stop: ConnectorStop | null;
   health: { state: string } | null;
 }
 
 export function connectorStanding(f: ConnectorFact): ConnectorStanding {
   if (!f.built) return "not_built";
   if (!f.configured) return "not_configured";
-  if (f.revoked) return "stopped_revoked";
-  if (f.frozen) return "stopped_frozen";
+  if (f.stop?.scope === "all") return f.stop.revoked ? "stopped_revoked" : "stopped_frozen";
   if (!f.active) return "inactive";
   if (f.health === null) return "untested";
   return f.health.state === "healthy" ? "healthy" : "unhealthy";
@@ -41,9 +95,15 @@ const MAX_NAMES = 5;
 const nameList = (items: readonly string[]): string =>
   items.length > MAX_NAMES ? `${items.slice(0, MAX_NAMES).join(", ")} (+${items.length - MAX_NAMES} til)` : items.join(", ");
 
+const stillOpen = (stop: ConnectorStop): string =>
+  [...(stop.allowed.length > 0 ? [`fortsatt tillatt: ${nameList(stop.allowed)}`] : []), ...(stop.per_call.length > 0 ? [`avgjøres per kall: ${nameList(stop.per_call)}`] : [])].join("; ");
+
 const SOURCE = "ToolGateway.health + OwnerControls";
 
-/** Tilkoblings-observasjonen i selvdiagnosen. */
+/**
+ * Tilkoblings-observasjonen i selvdiagnosen. `OK` krever minst én målt frisk tilkobling (eller at ingen er konfigurert): kun aldri kalte er `UNKNOWN`, kun verktøyløse er
+ * `DEGRADED`, og alt stanset (helt eller delvis) eller usunt er `DEGRADED`.
+ */
 export function describeConnectors(facts: readonly ConnectorFact[], control: ControlSnapshot | null, observedAt: string): Observation {
   const configured = facts.filter((f) => f.built && f.configured);
   if (control === null) {
@@ -57,31 +117,53 @@ export function describeConnectors(facts: readonly ConnectorFact[], control: Con
     return {
       status: "DEGRADED", source: SOURCE, observed_at: observedAt,
       detail: `Kill switch er PÅ: ingen av de ${configured.length} konfigurerte tilkoblingene brukes.`,
-      data: { known: facts.length, configured: configured.length, failing: 0, never_called: 0, stopped: configured.length, inactive: 0 }
+      data: { known: facts.length, configured: configured.length, failing: 0, never_called: 0, stopped: configured.length, partly_stopped: 0, inactive: 0 }
     };
   }
 
   const by = (standing: ConnectorStanding) => configured.filter((f) => connectorStanding(f) === standing);
-  const stopped = configured.filter((f) => ["stopped_revoked", "stopped_frozen"].includes(connectorStanding(f)));
+  const stopped = configured.filter((f) => f.stop?.scope === "all");
+  const partly = configured.filter((f) => f.stop?.scope === "some");
+  const ineffective = configured.filter((f) => f.stop?.scope === "none");
   const unhealthy = by("unhealthy");
   const inactive = by("inactive");
   const untested = by("untested");
+  const healthy = by("healthy");
 
+  const of = (n: number): string => `${n} av ${configured.length} konfigurerte tilkoblinger`;
+  const open = (list: readonly ConnectorFact[]) => nameList(list.map((f) => `${f.id} (${ownerStopReason(f.stop!)}; ${stillOpen(f.stop!)})`));
   const sentences: string[] = [];
-  if (stopped.length > 0) {
-    const names = stopped.map((f) => `${f.id} (${connectorStanding(f) === "stopped_revoked" ? "nøkkel tilbakekalt" : "pauset av deg"})`);
-    sentences.push(`${stopped.length} av ${configured.length} konfigurerte tilkoblinger er stanset av deg og brukes ikke: ${nameList(names)}.`);
+  if (stopped.length > 0) sentences.push(`${of(stopped.length)} er stanset av deg og brukes ikke: ${nameList(stopped.map((f) => `${f.id} (${ownerStopReason(f.stop!)})`))}.`);
+  if (partly.length > 0) sentences.push(`${of(partly.length)} er bare delvis stanset: ${open(partly)}.`);
+  if (ineffective.length > 0) sentences.push(`${of(ineffective.length)} har din pause eller tilbakekalling uten at noen handling stoppes helt: ${open(ineffective)}.`);
+  if (unhealthy.length > 0) sentences.push(`${of(unhealthy.length)} er ikke friske sist de ble brukt: ${nameList(unhealthy.map((f) => `${f.id} (${f.health?.state})`))}.`);
+  const problem = sentences.length > 0;
+  if (!problem) {
+    // Kun det som er målt eller aldri kalt nevnes her; verktøyløse kan ikke kalles og får sin egen setning.
+    const measured = [
+      ...(healthy.length > 0 ? [`${healthy.length} målt ${healthy.length === 1 ? "frisk" : "friske"}`] : []),
+      ...(untested.length > 0 ? [`${untested.length} aldri kalt siden oppstart (helse ukjent for dem)`] : [])
+    ];
+    const count = configured.length === 1 ? "1 konfigurert tilkobling" : `${configured.length} konfigurerte tilkoblinger`;
+    sentences.push(
+      configured.length === 0
+        ? "Ingen tilkoblinger er konfigurert."
+        : measured.length === 0 ? `${count}, ingen målt friske.` : `${count}: ${measured.join(" og ")}.`
+    );
+  } else if (untested.length > 0) {
+    sentences.push(`${untested.length} av ${configured.length} er aldri kalt siden oppstart (helse ukjent for dem).`);
   }
-  if (unhealthy.length > 0) {
-    sentences.push(`${unhealthy.length} av ${configured.length} konfigurerte tilkoblinger er ikke friske sist de ble brukt: ${nameList(unhealthy.map((f) => `${f.id} (${f.health?.state})`))}.`);
-  }
-  const healthy = stopped.length === 0 && unhealthy.length === 0;
-  if (healthy) sentences.push(`${configured.length} konfigurerte tilkoblinger; ${untested.length} er aldri kalt siden oppstart (helse ukjent for dem).`);
   if (inactive.length > 0) sentences.push(`${inactive.length} av ${configured.length} konfigurerte har ingen aktive verktøy i denne installasjonen: ${nameList(inactive.map((f) => f.id))}.`);
 
+  const status = problem
+    ? "DEGRADED"
+    : configured.length === 0 || healthy.length > 0 ? "OK" : inactive.length === configured.length ? "DEGRADED" : "UNKNOWN";
   return {
-    status: healthy ? "OK" : "DEGRADED", source: SOURCE, observed_at: observedAt, detail: sentences.join(" "),
-    data: { known: facts.length, configured: configured.length, failing: unhealthy.length, never_called: untested.length, stopped: stopped.length, inactive: inactive.length }
+    status, source: SOURCE, observed_at: status === "UNKNOWN" ? null : observedAt, detail: sentences.join(" "),
+    data: {
+      known: facts.length, configured: configured.length, failing: unhealthy.length, never_called: untested.length,
+      stopped: stopped.length, partly_stopped: partly.length + ineffective.length, inactive: inactive.length
+    }
   };
 }
 

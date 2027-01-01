@@ -7,14 +7,27 @@ function identityLines(p: IdentityProfileRead): string[] {
   return [`Hvem jeg er (profil v${p.version}, ${p.note}): «${oneLine(p.name)}», ${oneLine(p.role)}. Oppdrag: «${oneLine(p.mission)}»`];
 }
 
-const PRESENCE_LABELS: Record<string, string> = { channel: "kanal", session: "økt", device: "enhet", room: "rom", place: "sted", meeting: "møte", activity: "aktivitet" };
+const PRESENCE_LABELS: Record<string, string> = { channel: "kanal", session: "økt", device: "enhet", room: "rom", site: "anlegg", place: "sted", meeting: "møte", activity: "aktivitet" };
+
+// Kjente koder gjengis på norsk. Sted, rom, anlegg og annen fritekst er data og gjengis som den er.
+const PRESENCE_WORDS: Record<string, Record<string, string>> = {
+  channel: { web: "nettleser", desktop: "skrivebordsapp", mobile: "mobilapp", watch: "klokke", voice: "tale", api: "API", system: "system", telegram: "Telegram", slack: "Slack", discord: "Discord", twilio: "telefon" },
+  session: { signed: "signert", active: "aktiv", passive: "passiv" },
+  meeting: { none: "ingen", starting_soon: "starter snart", recently_started_duration_unknown: "startet nylig, ukjent varighet" },
+  activity: { none: "ingen" }
+};
+const presenceValue = (dimension: string, value: string): string => {
+  const words = Object.hasOwn(PRESENCE_WORDS, dimension) ? PRESENCE_WORDS[dimension]! : {};
+  return Object.hasOwn(words, value) ? words[value]! : oneLine(value);
+};
 
 function presenceLine(presence: UserPresenceRead): string {
   // Samtalens id er korrelasjon for dataene, ikke noe eieren trenger i teksten.
   const parts = Object.entries(presence.facts).filter(([dimension]) => dimension !== "conversation").map(([dimension, fact]) => {
     const label = PRESENCE_LABELS[dimension] ?? oneLine(dimension);
-    if (fact.status !== "known" || fact.value === null) return `${label}: ukjent`;
-    return `${label}: ${oneLine(fact.value)}${fact.basis === "inferred" ? ` (utledet, konfidens ${fact.confidence.toFixed(1)})` : ""}`;
+    // Et signal uten konfidens er ikke en observasjon: ukjent.
+    if (fact.status !== "known" || fact.value === null || fact.confidence <= 0) return `${label}: ukjent`;
+    return `${label}: ${presenceValue(dimension, fact.value)}${fact.basis === "inferred" ? ` (utledet, konfidens ${fact.confidence.toFixed(1)})` : ""}`;
   });
   return `Tilstedeværelse (kun lesing; gir ingen rettigheter): ${parts.join("; ")}.`;
 }

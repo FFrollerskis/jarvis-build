@@ -27,6 +27,7 @@ import { BLOCKING_KEYLESS_ROWS, keylessFingerprint, newKeylessReservationKey, re
 import { isSelfRecoveryAction, type OwnerControls, type PolicyGateway } from "@jarvis/policy";
 import { connectionDenial, type ConnectionGate } from "./connection-gate.ts";
 import { anyConnectorRefRevoked } from "./credential-groups.ts";
+import { ownerStopTargets } from "./owner-stop.ts";
 import type { CredentialSource } from "./per-org-credentials.ts";
 
 /**
@@ -1224,8 +1225,9 @@ export class ToolGateway {
     // synkrone `isFrozen()`/`isRevoked()`) - se `OwnerControls` sitt
     // filhode. `owner_controls` selv kan aldri fryse seg selv ute (samme
     // selvgjenopprettings-unntak som `PolicyGateway.authorize()` - se der).
-    if (request.tool_id !== "owner_controls" && (await this.controls?.isFrozenDurable(request.tool_id))) {
-      return deny("connector_frozen");
+    // WP-JX6a: målene kommer fra `ownerStopTargets` (samme regel som selvdiagnosen og statusverktøyene viser).
+    for (const target of ownerStopTargets(request.tool_id, definition, null, false).tool) {
+      if (await this.controls?.isFrozenDurable(target)) return deny("connector_frozen");
     }
     // D-166 (arkitekt-review PR #93, funn B1): `owner_controls.*` deler
     // SAMME `credential_ref` (`BUSINESS_INTERNAL_CREDENTIAL_REF`) som
@@ -1308,13 +1310,14 @@ export class ToolGateway {
       }
     }
     // WP-F1 (review F8): frys gjelder også CONNECTOR-id-en (stripe/vipps/fiken/neonomics) utledet av den løste credential-referansen, ikke bare tool-namespacet.
-    if (this.controls && request.tool_id !== "owner_controls") {
-      for (const connectorId of definition.connector_ids_for?.(credentialRef) ?? []) {
+    const stop = ownerStopTargets(request.tool_id, definition, credentialRef, isCredentialRevocationSelfRecovery);
+    if (this.controls) {
+      for (const connectorId of stop.connector) {
         if (await this.controls.isFrozenDurable(connectorId)) return deny("connector_frozen");
       }
     }
     // WP-SECFIX3 (L1 a): hele konnektorens refs (refresh-token, app-nøkkel, ...), ikke bare verktøyets egen primærref.
-    if (!isCredentialRevocationSelfRecovery && this.controls !== undefined && (await anyConnectorRefRevoked(this.controls, credentialRef))) {
+    if (stop.revocationRef !== null && this.controls !== undefined && (await anyConnectorRefRevoked(this.controls, stop.revocationRef))) {
       return deny("credential_revoked");
     }
     // WP-MC6a (K4): org-scopet frys/revoke mot tilkoblingsregisteret. NØYAKTIG her: etter den globale frysen/tilbakekallingen over (som alltid slår først) og FØR hemmelighetsoppløsningen under og godkjenningens nonce lenger ned (et kall som nektes HER, i
@@ -2108,13 +2111,11 @@ export class ToolGateway {
     const controls = this.controls;
     if (!controls) return null;
     if (!selfRecovery && (await controls.killSwitch.isActiveDurable())) return "kill_switch_active";
-    if (toolId !== "owner_controls") {
-      if (await controls.isFrozenDurable(toolId)) return "connector_frozen";
-      for (const connectorId of definition.connector_ids_for?.(credentialRef) ?? []) {
-        if (await controls.isFrozenDurable(connectorId)) return "connector_frozen";
-      }
+    const stop = ownerStopTargets(toolId, definition, credentialRef, selfRecovery);
+    for (const target of [...stop.tool, ...stop.connector]) {
+      if (await controls.isFrozenDurable(target)) return "connector_frozen";
     }
-    if (!selfRecovery && (await anyConnectorRefRevoked(controls, credentialRef))) return "credential_revoked";
+    if (stop.revocationRef !== null && (await anyConnectorRefRevoked(controls, stop.revocationRef))) return "credential_revoked";
     return null;
   }
 

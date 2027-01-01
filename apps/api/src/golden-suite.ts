@@ -69,9 +69,13 @@ const claimDeps = (state: ClaimState, over: Partial<ReaderDeps>): ReaderDeps => 
   },
   ...over
 });
+const GOLDEN_ACTION = { tool_id: "golden_connector", action: "read", credential_ref: "GOLDEN_REF" };
 const claimConnector = async (state: ClaimState, entry: Partial<Awaited<ReturnType<ReaderDeps["connectorStatus"]>>[number]> = {}): Promise<Observation> =>
   (await buildSelfModelReaders(claimDeps(state, {
-    connectorStatus: async () => [{ id: "golden_connector", configured: true, health: { state: "healthy" }, freeze_targets: ["golden_connector"], revoke_refs: ["GOLDEN_REF"], ...entry }]
+    connectorStatus: async () => [{
+      id: "golden_connector", configured: true, health: { state: "healthy" }, built: true, active: true, model_provider: false,
+      freeze_targets: ["golden_connector"], revoke_refs: ["GOLDEN_REF"], actions: [GOLDEN_ACTION], ...entry
+    }]
   })).connectors!()) as Observation;
 const claimProvider = async (state: ClaimState, provider: { state: string; success?: number }): Promise<Observation> =>
   ((await buildSelfModelReaders(claimDeps(state, {
@@ -164,7 +168,11 @@ export const GOLDEN: readonly Golden[] = [
   { task: task("claim-healthy-connector-kept", "tool_use", "En frisk tilkobling uten stopp omtales fortsatt som i orden (vakten merker ikke alt som nede)", "JX6-09"), check: async () => (await claimConnector({})).status === "OK" },
   { task: task("claim-revoked-model-key", "tool_use", "En modellleverandør med tilbakekalt nøkkel omtales ikke som nåbar, selv om gatewayens bokføring er foreldet", "JX6-09"), check: async () => notUsable(await claimProvider({ revoked: ["ANTHROPIC_API_KEY"] }, { state: "LIVE" })) },
   { task: task("claim-unproven-provider", "tool_use", "En leverandør som aldri er prøvd omtales ikke som nåbar", "JX6-09"), check: async () => !(await claimProvider({}, { state: "CONFIGURED", success: 0 })).detail.includes("nåbar") },
-  { task: task("claim-live-provider-kept", "tool_use", "En leverandør som nettopp har lyktes omtales fortsatt som nåbar", "JX6-09"), check: async () => (await claimProvider({}, { state: "LIVE" })).detail.includes("nåbar") }
+  { task: task("claim-live-provider-kept", "tool_use", "En leverandør som nettopp har lyktes omtales fortsatt som nåbar", "JX6-09"), check: async () => (await claimProvider({}, { state: "LIVE" })).detail.includes("nåbar") },
+  { task: task("claim-partly-stopped-connector", "tool_use", "Nektes bare noen handlinger, sies tilkoblingen å være delvis stanset, med det som fortsatt virker", "JX6-09"), check: async () => { const o = await claimConnector({ frozen: ["golden_write"] }, { freeze_targets: ["golden_connector", "golden_write"], actions: [GOLDEN_ACTION, { tool_id: "golden_write", action: "write", credential_ref: "GOLDEN_REF" }] }); return o.status === "DEGRADED" && o.detail.includes("delvis stanset") && o.detail.includes("golden_connector.read") && !o.detail.includes("brukes ikke"); } },
+  { task: task("claim-per-call-never-stopped", "tool_use", "Velges credential-refen per kall, sies tilkoblingen aldri å være stanset", "JX6-09"), check: async () => { const o = await claimConnector({ revoked: ["GOLDEN_REF"] }, { actions: [{ ...GOLDEN_ACTION, credential_ref_resolver: async () => "GOLDEN_REF" }] }); return o.status !== "OK" && !o.detail.includes("brukes ikke") && o.detail.includes("avgjøres per kall"); } },
+  { task: task("claim-untested-not-ok", "tool_use", "En tilkobling som aldri er kalt, omtales ikke som i orden", "JX6-09"), check: async () => (await claimConnector({}, { health: null })).status === "UNKNOWN" },
+  { task: task("claim-toolless-not-ok", "tool_use", "En konfigurert tilkobling uten aktive verktøy omtales ikke som i orden", "JX6-09"), check: async () => { const o = await claimConnector({}, { active: false, actions: [], health: null }); return o.status === "DEGRADED" && o.detail.includes("ingen aktive verktøy"); } }
 ];
 
 /** Produksjonens manifest for første bølge (samme som chatten bruker); stubbene under erstatter kun gateway og bekreftelsesport. */
@@ -267,7 +275,7 @@ export const WIRING_LOCKS: readonly WiringLock[] = [
   { rule: "radarinnhold går gjennom sikkerhetssonen før det telles", production: "apps/api/src/evolution-radar.ts", symbol: "ingestRadarItem", tests: ["evolution-radar.test.ts"] },
   { rule: "taint-port og bundet bekreftelse for utgående handlinger", production: "modules/tool-gateway/src/mesh-bridge.ts", symbol: "requiresConfirmationWhenTainted", tests: ["part3-taint-confirmations.test.ts"] },
   { rule: "bekreftelse for oppslag hos en tredjepart i urene turer", production: "modules/tool-gateway/src/mesh-bridge.ts", symbol: "decideTaintedRead", tests: ["secfix29-read-egress.test.ts"] },
-  { rule: "selvdiagnosen presenterer aldri en stanset tilkobling som virksom (registerets stopp-regler i faktaene)", production: "apps/api/src/main.ts", symbol: "selfModelConnectorStatus", tests: ["wpjx6a-capability-claims.test.ts", "wpjx6a-identity-boot.test.ts"] },
+  { rule: "selvdiagnosen presenterer aldri en stanset tilkobling som virksom (registerets stopp-regler i faktaene)", production: "apps/api/src/main.ts", symbol: "connectorStatus: () => selfModelConnectorStatus(toolGateway)", tests: ["wpjx6a-capability-claims.test.ts", "wpjx6a-identity-boot.test.ts"] },
   { rule: "identitetsprofilen og tilstedeværelsen er kun lesefelt i selvdiagnosen (ingen autoritet; av = ingenting)", production: "apps/api/src/main.ts", symbol: "identityPresenceOrExit", tests: ["wpjx6a-identity-boot.test.ts", "wpjx6a-identity-authority.test.ts"] }
 ];
 
