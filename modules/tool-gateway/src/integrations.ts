@@ -7,6 +7,7 @@ import { classCExtensionTools, classCExtensionsEnabled } from "./class-c-extensi
 import type { ToolDefinition, ToolTransport } from "./gateway.ts";
 import { withheldFromCloudTransport } from "./finance-withheld.ts";
 import { applyIdempotencyDecisions } from "./idempotency-requirements.ts";
+import { withFreezeCoverage } from "./freeze-coverage.ts";
 import {
   financeConnectorIdsForCredentialRef, financeCredentialRefForProvider,
   SUBMIT_PAYMENT_INTENT_RECOVERY, SUBMIT_STRIPE_REFUND_RECOVERY, SUBMIT_VIPPS_CAPTURE_RECOVERY, SUBMIT_VIPPS_REFUND_RECOVERY,
@@ -130,7 +131,7 @@ export function firstWaveTools(
     return authorizeGceTarget(action, zone, instanceName, gceMutationTargets);
   };
   // WP-T1 (K4): hver produksjonsdefinisjon får en eksplisitt `idempotency` fra den deterministiske nøkkelkrav-listen (idempotency-requirements.ts); uten modus observe/enforce har feltet ingen virkning.
-  return applyIdempotencyDecisions([
+  return withFreezeCoverage(applyIdempotencyDecisions([
     {
       tool_id: "github", action: "read_issues", description: "Les issues (untrusted ingestion)",
       input_schema: record({ repo: z.string() }), capability_class: "A",
@@ -4433,7 +4434,7 @@ export function firstWaveTools(
     // WP-AUTH2b: DORMANT-sett (kun med klasse C-pipelinen på); på SLUTTEN, før additionalTools, så posisjonelle tester og flagg-AV-baselinene er uberørt.
     ...((config.classCExtensions ?? classCExtensionsEnabled()) ? classCExtensionTools(transport) : []),
     ...(config.additionalTools ?? [])
-  ]);
+  ]));
 }
 
 /**

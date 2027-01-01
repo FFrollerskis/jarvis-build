@@ -73,6 +73,7 @@ export * from "./class-c-adapters.ts";
 export * from "./class-c-coverage.ts";
 export * from "./class-c-extension-tools.ts";
 export * from "./finance-class-d.ts";
+export * from "./freeze-coverage.ts";
 export * from "./integrations.ts";
 export * from "./home-assistant.ts";
 export * from "./home-assistant-transport.ts";
