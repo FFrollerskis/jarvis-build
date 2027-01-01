@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CHANGE_KINDS, KIND_MINIMUM_CLASS, computeDeployUsage, decideAdvance, decidePlan, evidenceText, isReviewRef, manifestDigest, manifestProblems, releaseEventHash, utcDayStart, utcHourStart,
   MAX_EVIDENCE_CHARS, NEXT_STAGE, RELEASE_STAGES,
-  type AdvanceFacts, type BudgetEvent, type ChangeKind, type EvChangeClass, type ReleaseClass, type ReleaseStage, type SystemSignals
+  needsCanary, type AdvanceFacts, type BudgetEvent, type ChangeKind, type EvChangeClass, type ReleaseClass, type ReleaseStage, type SystemSignals
 } from "../src/index.ts";
 
 /** WP-EV8 del a: de rene reglene i utgivelsesregisteret (ingen database). Hver avvisningsårsak har en egen, positiv OG negativ kontroll. */
@@ -166,7 +166,7 @@ describe("evidens, manifester og review-referanser", () => {
     expect(manifestProblems(ok)).toEqual([]);
     expect(manifestProblems({ ...ok, release_id: "nope" })).toEqual(["release_id_invalid"]);
     expect(manifestProblems({ ...ok, git_sha: "abc" })).toEqual(["git_sha_invalid"]);
-    for (const images of [null, [], "x", {}, { Api: ok.images.api }, { api: "sha256:abc" }, { api: 1 }, Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`s${i}`, ok.images.api]))]) {
+    for (const images of [null, [], "x", {}, { Api: ok.images.api }, { api: "sha256:abc" }, { api: "b".repeat(64) }, { api: `sha256:${"B".repeat(64)}` }, { api: 1 }, Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`s${i}`, ok.images.api]))]) {
       expect(manifestProblems({ ...ok, images }), JSON.stringify(images).slice(0, 60)).toEqual(["images_invalid"]);
     }
     expect(manifestProblems({ ...ok, config_hash: "c".repeat(63) })).toEqual(["config_hash_invalid"]);
@@ -191,6 +191,13 @@ describe("evidens, manifester og review-referanser", () => {
 
 /** Klassene og typene registeret godtar stemmer med porten (ingen egen liste som kan drive). */
 describe("konsistens med porten", () => {
+  it("prompt, personlighet og ruting krever canary uansett klasse, og alt over E0 krever det (regelen står alene, uavhengig av typegulvet)", () => {
+    for (const kind of ["prompt", "personality", "routing"] as const) expect(needsCanary(kind, "E0"), kind).toBe(true);
+    for (const kind of ["config", "code"] as const) {
+      expect(needsCanary(kind, "E0"), kind).toBe(false);
+      for (const c of ["E1", "E2", "E3"] as const) expect(needsCanary(kind, c), `${kind} ${c}`).toBe(true);
+    }
+  });
   it("klassene er E0-E2, aldri E3", () => {
     const classes: EvChangeClass[] = ["E0", "E1", "E2", "E3"];
     expect(classes.filter((c) => decidePlan({ git_sha: SHA, change_class: c, kind: "code" }).ok)).toEqual(["E0", "E1", "E2"]);

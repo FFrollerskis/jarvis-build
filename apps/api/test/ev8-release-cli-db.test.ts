@@ -209,7 +209,8 @@ describe("CLI: bruksregler (exit 2) - ingenting leses eller skrives", () => {
   it("ugyldig manifest: ikke JSON, feil felter, ugyldige verdier, lesefeil og LKG uten frisk helse", async () => {
     const run = (text: string, extra: string[] = []) => cli([...manifestArgs, "--manifest-stdin", ...extra], { readStdin: async () => text, pool: broken });
     const cases = ["ikke json", "[]", "{}", JSON.stringify({ images: IMAGES, config_hash: "5".repeat(64) }), JSON.stringify({ images: IMAGES, config_hash: "5".repeat(64), migration_head: "288_x", ekstra: 1 }),
-      JSON.stringify({ images: { api: "latest" }, config_hash: "5".repeat(64), migration_head: "288_x" }), JSON.stringify({ images: IMAGES, config_hash: "x", migration_head: "288_x" })];
+      JSON.stringify({ images: { api: "latest" }, config_hash: "5".repeat(64), migration_head: "288_x" }),
+      JSON.stringify({ images: { api: "4".repeat(64) }, config_hash: "5".repeat(64), migration_head: "288_x" }), JSON.stringify({ images: IMAGES, config_hash: "x", migration_head: "288_x" })];
     for (const text of cases) expect((await run(text)).code, text).toBe(2);
     expect((await cli(["record", "manifest", "--sha", SHA, "--health", "unhealthy", "--lkg", "--manifest-stdin"], { pool: broken })).err).toContain("lkg_requires_healthy");
     expect((await cli([...manifestArgs, "--manifest-stdin"], { readStdin: async () => { throw new Error("stdin_too_large"); }, pool: broken })).code).toBe(2);
@@ -283,6 +284,11 @@ describe("CLI: tørrkjøring skriver ingenting, --confirm registrerer", () => {
     expect(advance.out).toContain("approval_flow_not_wired");
     expect(advance.out).toContain("owner_approval_missing");
     expect((await db.adminPool.query("SELECT stage FROM release_runs WHERE release_id = $1", [id])).rows[0]!["stage"]).toBe("shadow");
+  });
+  it("status viser image-id-ene til last-known-good (det eieren trenger for å rulle tilbake)", async () => {
+    await cli([...manifestArgs, "--manifest-stdin", "--confirm", T]);
+    const status = await cli(["status"]);
+    expect(status.out).toContain(`image api: ${IMAGES.api}`);
   });
   it("status viser frys-årsaker, budsjett, LKG, kjeden og utgivelsene", async () => {
     const signed = await signedConstitution();

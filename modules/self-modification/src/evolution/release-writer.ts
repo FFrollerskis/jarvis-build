@@ -6,7 +6,7 @@ import {
 } from "./release-register.ts";
 import { isChangeKind } from "./change-kind.ts";
 import type { ReleaseStage } from "./release-gate.ts";
-import { assessAdvance, getRelease, hasOpenRelease, releaseHistory, type AdvanceAssessment, type AdvanceInput } from "./release-store.ts";
+import { assessAdvance, baselineLkgBlock, getRelease, releaseHistory, type AdvanceAssessment, type AdvanceInput } from "./release-store.ts";
 
 /**
  * WP-EV8 del a: SKRIVE-siden av utgivelsesregisteret. Kun eierens CLI (`apps/api/src/release-cli.ts`) bruker den, med admin-pool (runtime-rollen har bare SELECT i databasen). Bevisst IKKE eksportert av pakkens
@@ -137,7 +137,7 @@ export async function writeRollback(pool: pg.Pool, actor: ReleaseActor, releaseI
 
 /**
  * Registrerer et manifest (image-id-er, konfig-hash, migrasjonshode, helsedom, LKG-merke). Uten `release_id` er det grunnlinjen (det som kjører nå, før registeret). En utgivelses manifest kan kun merkes LKG når
- * utgivelsen står i `full` og ikke er rullet tilbake, og en grunnlinje kan ikke merke en commit som har en utgivelse under vei: en uprøvd kandidat er aldri «sist kjent god».
+ * utgivelsen står i `full` og ikke er rullet tilbake, og en grunnlinje kan ikke merke en commit som har en utgivelse under vei eller en tilbakerullet utgivelse: en uprøvd kandidat er aldri «sist kjent god».
  */
 export async function writeManifest(pool: pg.Pool, actor: ReleaseActor, manifest: ManifestContent): Promise<{ ok: true; manifest_seq: number } | WriteRefusal> {
   const problems = manifestProblems(manifest);
@@ -151,9 +151,10 @@ export async function writeManifest(pool: pg.Pool, actor: ReleaseActor, manifest
       stage = run.stage;
       if (manifest.lkg && run.stage !== "full") return { ok: false, reasons: ["lkg_requires_full_release"] };
       if (manifest.lkg && (await releaseHistory(client, run.release_id)).rolled_back) return { ok: false, reasons: ["lkg_rolled_back"] };
-    } else if (manifest.lkg && (await hasOpenRelease(client, manifest.git_sha))) {
-      // Uten `release_id` er manifestet en grunnlinje: den kan aldri merke en kandidat som ennå er under utgivelse som «sist kjent god».
-      return { ok: false, reasons: ["lkg_sha_has_open_release"] };
+    } else if (manifest.lkg) {
+      // Uten `release_id` er manifestet en grunnlinje: den kan aldri merke en kandidat under utgivelse, eller en tilbakerullet commit, som «sist kjent god».
+      const block = await baselineLkgBlock(client, manifest.git_sha);
+      if (block !== null) return { ok: false, reasons: [block] };
     }
     const inserted = await client.query(
       `INSERT INTO release_manifests (release_id, git_sha, images, config_hash, migration_head, health, lkg) VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7) RETURNING manifest_seq::int AS manifest_seq`,

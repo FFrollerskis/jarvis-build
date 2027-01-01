@@ -18,7 +18,7 @@ export interface ReleasePlaneView {
   readonly constitution: ConstitutionFact;
   /** Forbruket i inneværende UTC-time og -døgn; `null` når migrasjon 288 ikke er kjørt. */
   readonly usage: DeployUsage | null;
-  readonly lkg: { readonly git_sha: string; readonly recorded_at: Date } | null;
+  readonly lkg: { readonly git_sha: string; readonly recorded_at: Date; readonly images: Readonly<Record<string, string>> } | null;
   readonly chain: ChainState | null;
   readonly releases: readonly ReleaseSummary[];
 }
@@ -40,7 +40,7 @@ export function createReleasePlaneView(deps: ReleaseViewDeps): () => Promise<Rel
     ]);
     return {
       schema_present: true, freeze, constitution, usage: computeDeployUsage(events, now),
-      lkg: lkg === null ? null : { git_sha: lkg.git_sha, recorded_at: lkg.recorded_at }, chain, releases
+      lkg: lkg === null ? null : { git_sha: lkg.git_sha, recorded_at: lkg.recorded_at, images: lkg.images }, chain, releases
     };
   };
 }

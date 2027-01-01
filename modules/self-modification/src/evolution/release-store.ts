@@ -116,7 +116,10 @@ export async function releaseHistory(db: Queryable, releaseId: string): Promise<
     `SELECT EXISTS (SELECT 1 FROM release_events WHERE release_id = $1 AND event_type = 'rollback') AS rolled_back,
             (SELECT max(seq) FROM release_events WHERE release_id = $1 AND event_type = 'deploy' AND stage = 'canary' AND evidence::jsonb->>'authorized' = 'true')::int AS canary_seq,
             (SELECT max(seq) FROM release_events WHERE release_id = $1 AND event_type = 'manifest')::int AS manifest_seq,
-            (SELECT evidence::jsonb->>'health' FROM release_events WHERE release_id = $1 AND event_type = 'manifest' ORDER BY seq DESC LIMIT 1) AS latest_health`,
+            (SELECT evidence::jsonb->>'health' FROM release_events
+              WHERE event_type = 'manifest'
+                AND (release_id = $1 OR (evidence::jsonb->>'git_sha' = (SELECT git_sha FROM release_runs WHERE release_id = $1) AND evidence::jsonb->>'health' <> 'healthy'))
+              ORDER BY seq DESC LIMIT 1) AS latest_health`,
     [releaseId]
   )).rows[0]!;
   const canarySeq = row["canary_seq"] as number | null;
@@ -129,13 +132,17 @@ export async function releaseHistory(db: Queryable, releaseId: string): Promise<
   };
 }
 
-/** Finnes en utgivelse for commiten som verken står i `full` eller er rullet tilbake, dvs. en uprøvd kandidat? Da kan en grunnlinje (manifest uten utgivelse) aldri merke commiten som LKG. */
-export async function hasOpenRelease(db: Queryable, gitSha: string): Promise<boolean> {
-  return (await db.query(
-    `SELECT 1 FROM release_runs r WHERE r.git_sha = $1 AND r.stage <> 'full'
-        AND NOT EXISTS (SELECT 1 FROM release_events e WHERE e.release_id = r.release_id AND e.event_type = 'rollback') LIMIT 1`,
+/**
+ * Hvorfor en grunnlinje (manifest uten utgivelse) ikke kan merke commiten som LKG, eller null: en tilbakerullet utgivelse (commiten må gjennom en ny utgivelse til `full`), eller en uprøvd kandidat (en
+ * utgivelse som ikke står i `full`). Uten dette kunne reglene for `--release` omgås ved å utelate flagget.
+ */
+export async function baselineLkgBlock(db: Queryable, gitSha: string): Promise<"lkg_sha_rolled_back" | "lkg_sha_has_open_release" | null> {
+  const rows = (await db.query(
+    `SELECT r.stage, EXISTS (SELECT 1 FROM release_events e WHERE e.release_id = r.release_id AND e.event_type = 'rollback') AS rolled_back FROM release_runs r WHERE r.git_sha = $1`,
     [gitSha]
-  )).rows.length > 0;
+  )).rows;
+  if (rows.some((r) => r["rolled_back"] !== false)) return "lkg_sha_rolled_back";
+  return rows.some((r) => r["stage"] !== "full") ? "lkg_sha_has_open_release" : null;
 }
 
 /** Brukes eval-sammenligningen allerede av en ANNEN utgivelse? */

@@ -204,6 +204,25 @@ describe("append-only og hash-kjede", () => {
     expect((refused as { reasons: string[] }).reasons).toContain("register_chain_broken");
     expect((await getRelease(admin, id))!.stage).toBe("shadow");
   });
+  it("TypeScript-kontrollen står på egne ben: selv om SQL-funksjonen blir svekket, oppdages tuklet evidens", async () => {
+    await baseline();
+    const original = (await admin.query("SELECT pg_get_functiondef('public.release_events_verify()'::regprocedure) AS def")).rows[0]!["def"] as string;
+    try {
+      await admin.query("CREATE OR REPLACE FUNCTION release_events_verify() RETURNS bigint LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS 'SELECT NULL::bigint'");
+      await admin.query("ALTER TABLE release_events DISABLE TRIGGER release_events_no_update_delete");
+      await admin.query("UPDATE release_events SET evidence = evidence || ' '");
+      await admin.query("ALTER TABLE release_events ENABLE TRIGGER release_events_no_update_delete");
+      expect(await verifyReleaseChain(admin)).toMatchObject({ ok: false, broken_seq: 1 });
+    } finally {
+      await admin.query(original);
+    }
+  });
+  it("et avslått forslag lagrer KUN lukkede verdier: fritekst blir `ukjent` og havner aldri i den uforanderlige loggen", async () => {
+    await writeRefusedPlan(admin, ACTOR, { git_sha: "ikke en sha; DROP", change_class: "E9", kind: "hva som helst", reasons: ["e3_forbidden", "En fri setning med mellomrom", "kind_unknown"] });
+    const [event] = await events();
+    expect(event).toMatchObject({ event_type: "refused", evidence: { git_sha: "ukjent", change_class: "ukjent", kind: "ukjent", reasons: ["e3_forbidden", "kind_unknown"] } });
+    expect(JSON.stringify(event)).not.toMatch(/DROP|fri setning|hva som helst/);
+  });
   it("databasen selv nekter en usunn LKG-rad og et manifest uten gyldige image-id-er", async () => {
     const values = (images: string, health: string, lkg: boolean) => [sha("1"), images, "c".repeat(64), "288_x", health, lkg];
     const sql = "INSERT INTO release_manifests (git_sha, images, config_hash, migration_head, health, lkg) VALUES ($1, $2::jsonb, $3, $4, $5, $6)";
@@ -227,6 +246,8 @@ describe("flyten: plan -> trinn -> canary-evidens -> full, med avslag i kjeden",
     await advanceTo(id, 1, 1, { review_ref: "pr-170" });
     await advanceTo(id, 1);
     expect(await writeAdvance(admin, ACTOR, id, input())).toMatchObject({ ok: false, reasons: ["canary_not_recorded"] });
+    // En sunn dom registrert FØR canary-utrullingen beviser ingenting om canary.
+    expect(await writeManifest(admin, ACTOR, manifest(sha("1"), { release_id: id, lkg: false }))).toMatchObject({ ok: true });
     expect(await writeDeploy(admin, ACTOR, id, "canary")).toEqual({ ok: true, authorized: true });
     expect(await writeAdvance(admin, ACTOR, id, input())).toMatchObject({ ok: false, reasons: ["canary_health_missing"] });
     expect(await writeManifest(admin, ACTOR, manifest(sha("1"), { release_id: id, lkg: false }))).toMatchObject({ ok: true });
@@ -319,11 +340,43 @@ describe("last-known-good", () => {
     expect(await writeManifest(admin, ACTOR, manifest(sha("1")))).toEqual({ ok: false, reasons: ["lkg_sha_has_open_release"] });
     expect(await writeManifest(admin, ACTOR, manifest(sha("1"), { lkg: false }))).toMatchObject({ ok: true });
     expect((await currentLkg(admin, null))!.git_sha).toBe(sha("0"));
-    await advanceTo(id, 3);
+    await advanceTo(id, 2);
+    // Ikke bare i `shadow`: også i `canary` er commiten uprøvd.
+    expect(await writeManifest(admin, ACTOR, manifest(sha("1")))).toEqual({ ok: false, reasons: ["lkg_sha_has_open_release"] });
+    await advanceTo(id, 1);
     expect(await writeManifest(admin, ACTOR, manifest(sha("1")))).toMatchObject({ ok: true });
-    const other = await plan(sha("2"));
-    await writeRollback(admin, ACTOR, other, "owner_decision");
-    expect(await writeManifest(admin, ACTOR, manifest(sha("2")))).toMatchObject({ ok: true });
+  });
+  it("en tilbakerullet commit kan ikke merkes LKG ved å utelate `--release`: den må gjennom en ny utgivelse til `full`", async () => {
+    await baseline(sha("0"));
+    const bad = await plan(sha("2"));
+    await writeRollback(admin, ACTOR, bad, "health_check_failed");
+    expect(await writeManifest(admin, ACTOR, manifest(sha("2")))).toEqual({ ok: false, reasons: ["lkg_sha_rolled_back"] });
+    expect(await writeManifest(admin, ACTOR, manifest(sha("2"), { release_id: bad }))).toEqual({ ok: false, reasons: ["lkg_requires_full_release"] });
+    expect(await writeManifest(admin, ACTOR, manifest(sha("2"), { lkg: false }))).toMatchObject({ ok: true });
+    const again = await plan(sha("2"));
+    await advanceTo(again, 3, 2);
+    expect(await writeManifest(admin, ACTOR, manifest(sha("2")))).toEqual({ ok: false, reasons: ["lkg_sha_rolled_back"] });
+    expect(await writeManifest(admin, ACTOR, manifest(sha("2"), { release_id: again }))).toMatchObject({ ok: true });
+    expect((await currentLkg(admin, null))!.git_sha).toBe(sha("2"));
+  });
+  it("en dom som ikke er sunn for commiten stopper trinnet også uten `--release`; bare en senere sunn dom PÅ utgivelsen opphever den", async () => {
+    await baseline(sha("0"));
+    const id = await plan(sha("1"));
+    for (const health of ["unhealthy", "unknown"] as const) {
+      expect(await writeManifest(admin, ACTOR, manifest(sha("1"), { health, lkg: false }))).toMatchObject({ ok: true });
+      expect(await writeAdvance(admin, ACTOR, id, input()), health).toMatchObject({ ok: false, reasons: ["release_unhealthy"] });
+    }
+    // En sunn dom uten `--release` opphever ikke (den kan ikke bevise noe om utgivelsen).
+    expect(await writeManifest(admin, ACTOR, manifest(sha("1"), { lkg: false }))).toMatchObject({ ok: true });
+    expect(await writeAdvance(admin, ACTOR, id, input())).toMatchObject({ ok: false, reasons: ["release_unhealthy"] });
+    expect(await writeManifest(admin, ACTOR, manifest(sha("1"), { release_id: id, lkg: false }))).toMatchObject({ ok: true });
+    expect(await writeAdvance(admin, ACTOR, id, input())).toMatchObject({ ok: true });
+    // Og en usunn dom etter det stopper igjen, selv om den siste PÅ utgivelsen var sunn.
+    expect(await writeManifest(admin, ACTOR, manifest(sha("1"), { health: "unhealthy", lkg: false }))).toMatchObject({ ok: true });
+    expect(await writeAdvance(admin, ACTOR, id, input())).toMatchObject({ ok: false, reasons: ["release_unhealthy"] });
+    // Dommen for en ANNEN commit angår ikke denne utgivelsen.
+    const other = await plan(sha("3"));
+    expect(await writeAdvance(admin, ACTOR, other, input({ cmp: 3 }))).toMatchObject({ ok: true });
   });
   it("en rå manifestrad uten kjedehendelse er ikke LKG", async () => {
     await admin.query("INSERT INTO release_manifests (git_sha, images, config_hash, migration_head, health, lkg) VALUES ($1, $2::jsonb, $3, '288_x', 'healthy', true)", [sha("0"), JSON.stringify(IMAGES), "c".repeat(64)]);
@@ -356,10 +409,25 @@ describe("budsjettet telles fra registeret", () => {
     const b = await plan(sha("2"));
     await advanceTo(a, 1, 1);
     await advanceTo(b, 1, 2);
-    const both = await Promise.all([
-      writeAdvance(admin, ACTOR, a, input({ caps: ONE_PER_HOUR, cmp: 1 })),
-      writeAdvance(admin, ACTOR, b, input({ caps: ONE_PER_HOUR, cmp: 2 }))
-    ]);
+    // Deterministisk overlapp: testen holder registerlåsen selv. Uten lås i skriveren ville kallene fullføre mens den holdes (og kunne bruke samme plass to ganger).
+    const holder = await admin.connect();
+    let settled = 0;
+    let pending: Promise<Awaited<ReturnType<typeof writeAdvance>>[]>;
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT pg_advisory_xact_lock(hashtext('jarvis_release_register'))");
+      const calls = [
+        writeAdvance(admin, ACTOR, a, input({ caps: ONE_PER_HOUR, cmp: 1 })),
+        writeAdvance(admin, ACTOR, b, input({ caps: ONE_PER_HOUR, cmp: 2 }))
+      ].map((p) => p.finally(() => { settled += 1; }));
+      pending = Promise.all(calls);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(settled).toBe(0);
+    } finally {
+      await holder.query("COMMIT");
+      holder.release();
+    }
+    const both = await pending;
     expect(both.filter((r) => r.ok)).toHaveLength(1);
     expect(both.filter((r) => !r.ok).map((r) => (r.ok ? [] : r.reasons))).toEqual([["deploy_hour_budget_exhausted"]]);
   });
