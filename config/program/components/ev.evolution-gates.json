@@ -38,8 +38,8 @@
       "modules/self-modification/src/evolution/security-adaptation.ts",
       "modules/self-modification/src/evolution/supply-chain.ts"
     ],
-    "fingerprint": "sha256:958d1a817147bea8581d47cb630e045da0720ad8e6502573e9332c330a4c0d5e",
-    "changed_at": "2026-12-31T06:42:53.196Z"
+    "fingerprint": "sha256:393665d22bea5935413cdf02391dfca12e349956caa3b4c35604cdda10366872",
+    "changed_at": "2027-01-01T06:23:02.722Z"
   },
   "code_paths": [
     "apps/api/src/evolution-source.ts",
