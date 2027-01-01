@@ -341,6 +341,20 @@ describe("gjennomgang L5: id-er fra databasen går gjennom samme filter som kate
   });
 });
 
+describe("avstemmingssjekker hoppet over på grunn av en frys", () => {
+  it("frosset tilkobling og ulesbar frys-tilstand har hver sin tekst, og begge er UKJENT (aldri OK)", async () => {
+    const tenant = "tenant-fin-skipped";
+    await db.adminPool.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, 'e', 'business')", [tenant]);
+    await db.adminPool.query(
+      `INSERT INTO finance_reconciliation_runs (run_id, tenant_id, status, trigger, started_at, finished_at, checks, summary) VALUES ('rr-skipped', $1, 'completed', 'sweep', $2, $2, $3::jsonb, '{}'::jsonb)`,
+      [tenant, ago(H), JSON.stringify({ local: "ok", fiken: "skipped_freeze_check_failed", stripe: "skipped_connector_frozen" })]
+    );
+    const r = await report({ ...idA, tenant_id: tenant });
+    expect(item(r, "reconciliation", "check:fiken")).toMatchObject({ status: "UNKNOWN", detail_no: "Hoppet over: frys-tilstanden kunne ikke leses - denne delen er IKKE målt." });
+    expect(item(r, "reconciliation", "check:stripe")).toMatchObject({ status: "UNKNOWN", detail_no: "Hoppet over: tilkoblingen er frosset av eieren - denne delen er IKKE målt." });
+  });
+});
+
 describe("funntypene fra avstemmingen har norsk etikett", () => {
   it("hver funntype vises med etikett, aldri med den interne nøkkelen", async () => {
     const tenant = "tenant-fin-labels";

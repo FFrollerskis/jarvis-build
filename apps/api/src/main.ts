@@ -30,6 +30,7 @@ import { aiEgressOrExit } from "./ai-egress-wiring.ts";
 import { outcomeLedgerOrExit, runOutcomeLedgerSweepForAllTenants } from "./outcome-ledger-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
+import { connectorFrozenCheck } from "./connector-freeze.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
 import { startUptimeHeartbeat } from "./heartbeat-sender.ts";
 import { PgWorkerRegistry } from "@jarvis/core";
@@ -342,6 +343,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     watchdogRuns: incidentProducerConfig.enabled ? watchdogRunSource(new ProducerRunStore(pool), owner.tenant_id, watchdogIntervalMsFromEnv(process.env)) : undefined
   });
   await ownerControls.restore();
+  // Eierens frys av en tilkobling gjelder også veiene som kaller leverandøren utenom ToolGateway (finans-sveipene, Telegram-polleren).
+  const connectorFrozen = connectorFrozenCheck(ownerControls);
+  Object.assign(financeSweepOptions, { connectorFrozen });
   // EV-2 (D-417): SLO/drift/dataskvalitet fra eksisterende observerbarhet (cost_events, tool_executions, tasks, memory_items) - ingen parallell telemetri.
   // WP-EV2: flere tjenestemål, baselines (eval-score, kost per vellykket utfall) og datakvalitetstellinger KUN med `JARVIS_EV_SLO_EXTENDED=on` (eksakt, lest én gang her). AV (standard) er rapporten uendret. Hjerteslag og vellykkede utfall leses bare når sine egne flagg er på.
   const { successTasks } = outcomeLedger;
@@ -2054,6 +2058,7 @@ porter: se docs/RUNTIME_GATES.md`;
       // Del 3 (JARVIS-024): holdbar offset (restart spiller ikke av meldinger), fetch-timeout (standard i polleren) og
       // varsling - polleren logger HVER feil strukturert; en vedvarende feil (3 på rad, deretter hver 30.) får i tillegg en audit-rad.
       offsetStore: new PgTelegramOffsetStore(pool, telegramToken),
+      paused: () => connectorFrozen("telegram"),
       onFailure: (failure) => {
         if (failure.consecutive !== 3 && failure.consecutive % 30 !== 0) return;
         void withTenantTransaction(pool, owner.tenant_id, (client) =>
