@@ -3,31 +3,50 @@ import type { IncomingMessage } from "node:http";
 import type { IdentityContext } from "@jarvis/contracts";
 import {
   isExperienceId, parseListFilter,
-  type ExperienceDetail, type ExperienceRecord, type ExperienceStats, type ForgetResult, type ListFilter
+  type CorrectActor, type CorrectResult, type ExperienceDetail, type ExperienceRecord, type ExperienceStats, type ForgetResult, type ListFilter
 } from "@jarvis/learning";
 
 /**
- * WP-CI1a: eierens innsyn i erfaringsregisteret. `POST /owner/experience-ledger` (list | get | stats, kun lesing) og `POST /owner/experience-ledger/forget` (glem én erfaring: slett den og merk kilden så den aldri fanges igjen).
+ * WP-CI1a/CI1b: eierens innsyn i erfaringsregisteret. `POST /owner/experience-ledger` (list | get | stats, kun lesing), `.../correct` (eierens «dette stemmer ikke» om én erfaring: en rettelse som hendelse, erfaringen og utfallet
+ * endres ikke) og `.../forget` (glem én erfaring: slett den og merk kilden så den aldri fanges igjen).
  * DORMANT: uten `deps.experienceLedger` (satt av `main.ts` KUN med `JARVIS_CI_EXPERIENCE=true`) finnes ikke rutene (404, identisk med main). Ingen modell og intet verktøy kan nå dem.
  *
- * Identitet, tenant og person kommer UTELUKKENDE fra det verifiserte grantet. Rekkefølge: kropp/grant -> kun den suverene eieren (fail closed, `tool.denied` ved avslag) -> step-up (signert enhet, eier-kanal) for sletting ->
- * felt og typer -> tjenesten. Glemming krever i tillegg `confirm: true`. Svarene bærer referanser, lukkede trekk og tellere (registeret har ikke noe annet) og er `cache-control: no-store`.
+ * Identitet, tenant og person kommer UTELUKKENDE fra det verifiserte grantet. Rekkefølge: kropp/grant -> kun den suverene eieren (fail closed, `tool.denied` ved avslag) -> step-up (signert enhet, eier-kanal) for rettelse og sletting ->
+ * felt og typer -> tjenesten. Rettelse og glemming krever i tillegg `confirm: true`. Ingen av dem tar fritekst. Svarene bærer referanser, lukkede trekk og tellere (registeret har ikke noe annet) og er `cache-control: no-store`.
  */
 export const EXPERIENCE_LEDGER_PATH = "/owner/experience-ledger";
+export const EXPERIENCE_LEDGER_CORRECT_PATH = "/owner/experience-ledger/correct";
 export const EXPERIENCE_LEDGER_FORGET_PATH = "/owner/experience-ledger/forget";
 export const EXPERIENCE_LEDGER_TOOL_ID = "experience_ledger";
 export const EXPERIENCE_LEDGER_ACTIONS = ["list", "get", "stats"] as const;
 export type ExperienceLedgerAction = (typeof EXPERIENCE_LEDGER_ACTIONS)[number];
-export const EXPERIENCE_LEDGER_BODY_KEYS = ["action", "experience_id", "memory_space", "task_family", "outcome", "limit", "before"] as const;
+/** `memory_space` er et serverforbudt identitetsfelt (avvises før hvitelisten), så det filteret finnes kun i terminalverktøyet. */
+export const EXPERIENCE_LEDGER_BODY_KEYS = ["action", "experience_id", "task_family", "outcome", "limit", "before"] as const;
+export const EXPERIENCE_LEDGER_CORRECT_BODY_KEYS = ["experience_id", "confirm"] as const;
 export const EXPERIENCE_LEDGER_FORGET_BODY_KEYS = ["experience_id", "confirm"] as const;
-const FILTER_KEYS = ["memory_space", "task_family", "outcome", "limit", "before"] as const;
+const FILTER_KEYS = ["task_family", "outcome", "limit", "before"] as const;
+/** Feltene hver lesehandling godtar utover `action`. Håndtereren og eierskjermen leser den samme tabellen. */
+export const EXPERIENCE_LEDGER_READ_KEYS: Readonly<Record<ExperienceLedgerAction, readonly string[]>> = Object.freeze({ list: FILTER_KEYS, get: Object.freeze(["experience_id"]), stats: Object.freeze([]) });
 const MAX_BODY_BYTES = 2_048;
 const NO_STORE = { "cache-control": "no-store" } as const;
+
+export interface RouteSpec {
+  readonly action: string;
+  readonly keys: readonly string[];
+}
+
+/** Rutene (alle POST). `read` er tre handlinger på én sti, skilt av `body.action` (se `EXPERIENCE_LEDGER_READ_KEYS`). Eierskjermen avledes av denne tabellen. */
+export const ROUTES: Readonly<Record<string, RouteSpec>> = Object.freeze({
+  [EXPERIENCE_LEDGER_PATH]: { action: "read", keys: EXPERIENCE_LEDGER_BODY_KEYS },
+  [EXPERIENCE_LEDGER_CORRECT_PATH]: { action: "correct", keys: EXPERIENCE_LEDGER_CORRECT_BODY_KEYS },
+  [EXPERIENCE_LEDGER_FORGET_PATH]: { action: "forget", keys: EXPERIENCE_LEDGER_FORGET_BODY_KEYS }
+});
 
 export interface ExperienceLedgerApiDeps {
   list(tenantId: string, filter: ListFilter): Promise<ExperienceRecord[]>;
   get(tenantId: string, experienceId: string): Promise<ExperienceDetail | undefined>;
   stats(tenantId: string): Promise<ExperienceStats>;
+  correct(tenantId: string, experienceId: string, actor: CorrectActor): Promise<CorrectResult>;
   forget(tenantId: string, experienceId: string, actorPersonId: string): Promise<ForgetResult>;
 }
 
@@ -46,14 +65,15 @@ export interface ExperienceLedgerRouteHelpers {
 export async function handleExperienceLedgerRoute(req: IncomingMessage, pathname: string, deps: ExperienceLedgerApiDeps, h: ExperienceLedgerRouteHelpers): Promise<boolean> {
   if (req.method !== "POST") return false;
   const forgetting = pathname === EXPERIENCE_LEDGER_FORGET_PATH;
-  if (!forgetting && pathname !== EXPERIENCE_LEDGER_PATH) return false;
-  const authed = await h.authed(forgetting ? EXPERIENCE_LEDGER_FORGET_BODY_KEYS : EXPERIENCE_LEDGER_BODY_KEYS, MAX_BODY_BYTES);
+  const correcting = pathname === EXPERIENCE_LEDGER_CORRECT_PATH;
+  if (!forgetting && !correcting && pathname !== EXPERIENCE_LEDGER_PATH) return false;
+  const authed = await h.authed(forgetting ? EXPERIENCE_LEDGER_FORGET_BODY_KEYS : correcting ? EXPERIENCE_LEDGER_CORRECT_BODY_KEYS : EXPERIENCE_LEDGER_BODY_KEYS, MAX_BODY_BYTES);
   if (authed === null) return true;
   const { identity, body } = authed;
   const requestId = h.requestId();
   const rawAction = body["action"];
   const action = typeof rawAction === "string" && (EXPERIENCE_LEDGER_ACTIONS as readonly string[]).includes(rawAction) ? (rawAction as ExperienceLedgerAction) : undefined;
-  const label = forgetting ? "forget" : (action ?? "unknown");
+  const label = forgetting ? "forget" : correcting ? "correct" : (action ?? "unknown");
 
   if (!(await h.requireOwner(identity, { tool_id: EXPERIENCE_LEDGER_TOOL_ID, action: label }))) return true;
   const bad = (reason: string): true => {
@@ -69,6 +89,23 @@ export async function handleExperienceLedgerRoute(req: IncomingMessage, pathname
     return true;
   };
 
+  if (correcting) {
+    const stepUp = h.stepUp(identity, "experience_ledger_correct");
+    if (stepUp !== undefined) {
+      h.json(403, { error: "step_up_required", reason: stepUp, request_id: requestId }, NO_STORE);
+      return true;
+    }
+    const experienceId = body["experience_id"];
+    if (!isExperienceId(experienceId)) return bad("experience_id");
+    if (body["confirm"] !== true) return bad("confirm_required");
+    // Person og økt kommer fra det verifiserte grantet; rettelsen har ett omfang (minneområdet) og ingen fritekst.
+    const result = await deps.correct(identity.tenant_id, experienceId, { person_id: identity.person_id, session_id: identity.session_id });
+    if (result.status === "corrected") return ok(result);
+    if (result.status === "not_found") return notFound();
+    h.json(409, { error: "already_corrected", request_id: requestId }, NO_STORE);
+    return true;
+  }
+
   if (forgetting) {
     const stepUp = h.stepUp(identity, "experience_ledger_forget");
     if (stepUp !== undefined) {
@@ -83,8 +120,8 @@ export async function handleExperienceLedgerRoute(req: IncomingMessage, pathname
   }
 
   if (action === undefined) return bad("action_not_allowed");
-  if (action !== "get" && body["experience_id"] !== undefined) return bad("field_not_allowed_for_action");
-  if (action !== "list" && FILTER_KEYS.some((key) => body[key] !== undefined)) return bad("field_not_allowed_for_action");
+  const allowed = EXPERIENCE_LEDGER_READ_KEYS[action];
+  if (EXPERIENCE_LEDGER_BODY_KEYS.some((key) => key !== "action" && body[key] !== undefined && !allowed.includes(key))) return bad("field_not_allowed_for_action");
   if (action === "stats") return ok(await deps.stats(identity.tenant_id));
   if (action === "get") {
     const experienceId = body["experience_id"];

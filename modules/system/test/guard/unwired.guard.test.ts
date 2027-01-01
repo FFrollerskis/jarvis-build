@@ -18,12 +18,13 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  *
  * PINNENE: antall og fingeravtrykk står HER, ikke i JSON-en. Å koble en fil inn krever at raden fjernes og pinnen senkes i samme commit; å legge til en waiver er en synlig endring her.
  * Ny verdi: testfeilen viser den beregnede.
+ * WP-CI1b: eierrettelsen kaller utboksen (bak JARVIS_CI_EXPERIENCE), så utboksfilene og komponenten core.event-transport er koblet: 114 -> 112 filer og 14 -> 13 komponenter.
  */
 const PINNED = {
-  waivedFiles: 114,
-  waivedFilesDigest: "e3cd40fc2736c5903329d4b5d07e30cccd9f3331930b4c9e08f6bacda2575dbe",
-  components: 14,
-  componentsDigest: "4b701c3403951cd7598d8b75f0274ff4c22bf9c7240b9ad789b2e1b866cfbb6b"
+  waivedFiles: 112,
+  waivedFilesDigest: "f065f15353ab89daadf9666148a9eab8757811822e840fb32094b0e3dc88bd98",
+  components: 13,
+  componentsDigest: "9a3c80475caa254ff2a55f37454dee771e83508729bcd04c343a9b53a6bb7a2b"
 };
 
 const register = readConfig<UnwiredRegister>("unwired-waivers.json");

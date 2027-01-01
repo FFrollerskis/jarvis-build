@@ -2,14 +2,14 @@
   "schema_version": "1.0.0",
   "component_id": "core.event-transport",
   "title": "Felles hendelsestransport",
-  "summary": "Hendelsestransport på ren Postgres: EventEnvelope v2, hendelsestype-register og utboks på events med tenant-RLS og levering som aldri hopper over rader (pull med markør per konsument). Bygd, ikke koblet til noen kjøretid.",
+  "summary": "Hendelsestransport på ren Postgres: EventEnvelope v2, hendelsestype-register og utboks på events med tenant-RLS og levering som aldri hopper over rader (pull med markør per konsument). Eneste kjøretidskaller er eierrettelsen (bak et flagg som er av).",
   "kind": "module",
   "canonical_owner": {
     "plan": "HF1",
     "subsystem": "Core hendelser",
     "d_refs": []
   },
-  "runtime_state": "built_unwired",
+  "runtime_state": "dormant",
   "verification": "NOT_VERIFIED",
   "last_verified": null,
   "evidence_ref": null,
@@ -88,12 +88,13 @@
   "pending_work": [
     {
       "wp": "WP-DX1b",
-      "note": "Stempling i kallstedene og produsentkobling av TaskCompleted/CorrectionReceived er neste del; ingenting her er koblet.",
+      "note": "Stempling i kallstedene, produsentkobling av TaskCompleted og en konsument av pull-/markør-API-et er neste del. CorrectionReceived har en produsent (eierrettelsen, WP-CI1b).",
       "reserved_migrations": []
     }
   ],
   "notes": [
     "events eies fortsatt av core.ledgers; migrasjon 250 utvider den additivt (v2-kolonner, seq, tx_id) og er kvittert der.",
-    "Utboksen leverer kun rader under xmin-horisonten i (tx_id, seq)-rekkefølge; en langvarig åpen transaksjon forsinker levering, aldri taper den noe."
+    "Utboksen leverer kun rader under xmin-horisonten i (tx_id, seq)-rekkefølge; en langvarig åpen transaksjon forsinker levering, aldri taper den noe.",
+    "WP-CI1b: appendEventV2 kalles av eierrettelsen (apps/api/src/experience-correction.ts) bak JARVIS_CI_EXPERIENCE (av som standard), så hendelsestypen står contract_only til flagget er på i drift. Erfaringsregisterets projektor leser events direkte; pull-/markør-API-et har fortsatt ingen kaller."
   ]
 }

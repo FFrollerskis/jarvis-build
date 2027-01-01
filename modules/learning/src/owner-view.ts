@@ -79,8 +79,31 @@ export async function listExperiences(pool: LearningPool, tenantId: string, filt
   if (filter.outcome !== undefined) add((n) => `outcome_status = $${n}`, filter.outcome);
   if (filter.before !== undefined) add((n) => `(occurred_at, experience_id) < (SELECT b.occurred_at, b.experience_id FROM ci_experiences b WHERE b.tenant_id = $1 AND b.experience_id = $${n})`, filter.before);
   values.push(Math.min(filter.limit ?? LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX));
-  const sql = `SELECT ${SUMMARY_COLUMNS} FROM ci_experiences WHERE ${conditions.join(" AND ")} ORDER BY occurred_at DESC, experience_id DESC LIMIT $${values.length}`;
-  return read(pool, tenantId, async (client) => (await client.query(sql, values)).rows as ExperienceRecord[]);
+  const sql = `SELECT ${SUMMARY_COLUMNS}, source_digest FROM ci_experiences WHERE ${conditions.join(" AND ")} ORDER BY occurred_at DESC, experience_id DESC LIMIT $${values.length}`;
+  return read(pool, tenantId, async (client) => markCorrected(client, tenantId, (await client.query(sql, values)).rows as ExperienceRecord[]));
+}
+
+/**
+ * `corrected: true` når en BEKREFTET rettelse peker på erfaringen (erfarings-id-en, eller kildens digest). Bare det prosjektoren har lest teller: en fersk rettelse vises etter neste runde.
+ * `source_digest` brukes kun til oppslaget og er aldri med i svaret.
+ */
+async function markCorrected(client: LearningClient, tenantId: string, rows: ExperienceRecord[]): Promise<ExperienceRecord[]> {
+  const refsByRow = rows.map((row) => correctionRefsOf(String(row["experience_id"]), String(row["source_id"]), String(row["source_digest"])));
+  const refs = refsByRow.flat();
+  const hit = new Set<string>();
+  if (refs.length > 0) {
+    const found = await client.query<{ ref: string }>(
+      `SELECT prior_ref AS ref FROM ci_session_deltas WHERE tenant_id = $1 AND confirmation = 'confirmed' AND prior_ref = ANY($2::text[])
+       UNION SELECT target_ref FROM ci_session_deltas WHERE tenant_id = $1 AND confirmation = 'confirmed' AND target_ref = ANY($2::text[])`,
+      [tenantId, refs]
+    );
+    for (const row of found.rows) hit.add(row.ref);
+  }
+  return rows.map((row, index) => {
+    const summary: ExperienceRecord = { ...row, corrected: (refsByRow[index] as string[]).some((ref) => hit.has(ref)) };
+    delete summary["source_digest"];
+    return summary;
+  });
 }
 
 export interface ExperienceDetail {

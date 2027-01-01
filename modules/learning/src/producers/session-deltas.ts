@@ -3,13 +3,13 @@ import { CorrectionReceivedPayloadSchema } from "@jarvis/contracts";
 import { isLearningSpace } from "../classify.ts";
 import { erasedSince } from "../erasure-cutoffs.ts";
 import { scopeId } from "../features.ts";
-import { correctionBlockMark, deltaIdFor, keyDigest, sqlKeyDigest, storedCorrectionRef } from "../ids.ts";
+import { correctionBlockMark, deltaIdFor, isExperienceId, keyDigest, sqlKeyDigest, storedCorrectionRef } from "../ids.ts";
 import type { LearningClient } from "../types.ts";
 import { done, type Candidate, type Processed, type ProducerContext } from "./candidate.ts";
 
 /**
  * Korreksjoner i samme økt (`CorrectionReceived`, v2-hendelser): det Jarvis ble rettet på, som referanser og lukkede felt - aldri korreksjonsteksten. Ubetrodde hendelser ignoreres (utrygt innhold er data).
- * Referansene lagres som erfarings-id eller digest (aldri en rå kildenøkkel), og «glem» gjelder begge. Ingen produsent sender hendelsen ennå; lesingen er klar når den finnes.
+ * Referansene lagres som erfarings-id eller digest (aldri en rå kildenøkkel), og «glem» gjelder begge. Produsenten i drift er eierrettelsen «dette stemmer ikke» (WP-CI1b, `apps/api/src/experience-correction.ts`).
  */
 interface Row {
   event_id: string;
@@ -68,6 +68,13 @@ async function processRow(client: LearningClient, ctx: ProducerContext, row: Row
       [ctx.tenantId, blocks.map((mark) => mark.sourceId), blocks.map((mark) => mark.sourceDigest)]
     );
     if ((forgotten.rowCount ?? 0) > 0) return done("suppressed");
+  }
+  // En erfarings-id som ikke (lenger) finnes (slettet eller ryddet bort mellom rettelsen og denne runden) skal heller ikke læres av: hendelsens person er den som RETTET, ikke nødvendigvis den slettede.
+  // Referanser til kilder (verktøykall, jobb) og til økter/meldinger har ingen slik rad å slå opp, og går videre som før.
+  const experienceIds = [...new Set([prior, ...(target === undefined ? [] : [target])].filter((ref) => ref.kind === "experience" && isExperienceId(ref.id)).map((ref) => ref.id))];
+  if (experienceIds.length > 0) {
+    const present = await client.query("SELECT experience_id FROM ci_experiences WHERE tenant_id = $1 AND experience_id = ANY($2::text[])", [ctx.tenantId, experienceIds]);
+    if ((present.rowCount ?? 0) < experienceIds.length) return done("suppressed");
   }
 
   const inserted = await client.query(

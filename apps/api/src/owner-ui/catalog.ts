@@ -1,6 +1,7 @@
 import { redactForLog } from "@jarvis/core";
 import { OWNER_UI_CONTRACT_VERSION, type OwnerSurface, type OwnerUiApiDeps, type OwnerUiCatalog, type OwnerUiInactiveSurface, type OwnerUiSurfaceId } from "./contract.ts";
 import type { OwnerUiFlags } from "./flags.ts";
+import { buildExperienceSurface } from "./surfaces/experience.ts";
 import { buildLedgerSurface } from "./surfaces/ledger.ts";
 import { buildSituationsSurface, type SituationsSurfaceInput } from "./surfaces/situations.ts";
 import { buildVisionSurface, type VisionSurfaceInput } from "./surfaces/vision.ts";
@@ -18,6 +19,8 @@ export interface OwnerUiDomainInputs {
   readonly vision?: VisionSurfaceInput | null;
   /** `true` = `/tool-ledger/*` er montert (`deps.toolLedger`; i drift alltid). Utelatt = ikke montert. */
   readonly ledger?: boolean;
+  /** `true` = `/owner/experience-ledger*` er montert (`deps.experienceLedger`, WP-CI1b: kun med `JARVIS_CI_EXPERIENCE=true`). Utelatt = ikke montert. */
+  readonly experience?: boolean;
 }
 
 export interface OwnerUiBuild {
@@ -58,6 +61,10 @@ export function buildOwnerUiApi(flags: OwnerUiFlags, inputs: OwnerUiDomainInputs
       }
       case "ledger": {
         build(id, inputs.ledger === true ? buildLedgerSurface : null);
+        break;
+      }
+      case "experience": {
+        build(id, inputs.experience === true ? buildExperienceSurface : null);
         break;
       }
     }

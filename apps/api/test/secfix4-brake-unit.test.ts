@@ -70,8 +70,9 @@ describe("SECFIX4 register: streng parser", () => {
     // WP-EV4: +2 ruter (`POST /evals/query` klasse read, `POST /evals/mutate` klasse guarded). WP-CI1a: +2 ruter (`POST /owner/experience-ledger`, klasse read; `.../forget`, klasse stop: sletter kun).
     // WP-JX5a: +2 ruter (`POST /telephony/action` og `POST /webhooks/telephony/events`, begge guarded). Samlet: 137 -> 143, read 49 -> 51, stop 10 -> 11 og guarded 31 -> 34.
     // WP-JX7a: +2 ruter (`POST /owner/knowledge-gaps`, klasse read; `.../dismiss`, klasse stop: lukker kun). Samlet: 143 -> 145, read 51 -> 52 og stop 11 -> 12.
-    expect(reg.routes.size).toBe(145);
-    expect(count(reg.routes)).toEqual({ effect: 10, config: 19, stop: 12, read: 52, guarded: 34, inbound: 9, exempt: 9 });
+    // WP-CI1b: +1 rute (`POST /owner/experience-ledger/correct`, klasse config: én referanse-hendelse, ingen utvidelse): 145 -> 146 og config 19 -> 20.
+    expect(reg.routes.size).toBe(146);
+    expect(count(reg.routes)).toEqual({ effect: 10, config: 20, stop: 12, read: 52, guarded: 34, inbound: 9, exempt: 9 });
     // WP-DX3a: +`diagnostic-index-projector` (config: kun skriving i Jarvis' egne diagnosetabeller). WP-CI1a: +`experience-ledger-projector` (effect) og `experience-ledger-retention` (stop: sletter kun).
     // WP-JX5a: +`telephony-sweep` (stop). Samlet: 51 -> 55, effect 13 -> 14, config 11 -> 12 og stop 8 -> 10.
     // WP-JX7a: +`knowledge-gap-detect` (effect) og `knowledge-gap-sweep` (stop: utløper og sletter kun). Samlet: 55 -> 57, effect 14 -> 15 og stop 10 -> 11.

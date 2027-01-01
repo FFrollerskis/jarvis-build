@@ -7,12 +7,14 @@ import { actionIdOf, assertRouteKeys, isReadRoute, refusedUnderLockdown, typedCo
 import { ROUTES as SITUATION_ROUTES } from "../src/situation-signal-routes.ts";
 import { ROUTES as LEDGER_ROUTES } from "../src/tool-ledger-routes.ts";
 import { ROUTES as VISION_ROUTES } from "../src/vision-routes.ts";
-import { DELEGATE_SESSION_PREFIX, OWNER, OWNER_UI_ALL_ENV, TENANT_A, startOwnerUiWorld, type ApiReply, type OwnerUiServer, type OwnerUiWorld } from "./support/owner-ui-harness.ts";
+import { EXPERIENCE_LEDGER_READ_KEYS, ROUTES as EXPERIENCE_ROUTES, type ExperienceLedgerAction } from "../src/experience-ledger-routes.ts";
+import { DELEGATE_SESSION_PREFIX, OWNER, OWNER_UI_ALL_ENV, OWNER_UI_EXPERIENCE_ENV, TENANT_A, startOwnerUiWorld, type ApiReply, type OwnerUiServer, type OwnerUiWorld } from "./support/owner-ui-harness.ts";
 
 /**
- * WP-UI1 (UI1b): flatene «Syn» og «Uavklarte utførelser» i `POST /owner/surfaces`, mot EKTE `createApiServer`, ekte visjons- og ledgertjenester og embedded Postgres (app-rolle, FORCE RLS). Bevist: «katalog = ruter» for hver
- * domenekombinasjon (uten status/retensjon, domene av), den lukkede endepunktlisten dekkes nøyaktig av tre flater, eier-porten (ikke-eier, delegat, annen tenant: 403 uten flateinformasjon), flagg-AV-paritet med domenene
- * montert, redaksjon, `no-store`, og at klasse/step-up/nødbrems-atferd/bekreftelsesnivå er AVLEDET fra og samsvarer med kildene (rutetabellene, nødbremse-registeret, rutenes autoritetskart og runbook-klassene).
+ * WP-UI1 (UI1b) og WP-CI1b: flatene «Syn», «Uavklarte utførelser» og «Erfaringer» i `POST /owner/surfaces`, mot EKTE `createApiServer`, ekte visjons-, ledger- og erfaringstjenester og embedded Postgres (app-rolle, FORCE RLS).
+ * Bevist: «katalog = ruter» for hver domenekombinasjon (uten status/retensjon, domene av), den lukkede endepunktlisten dekkes nøyaktig av flatene (hver sti hører til ÉN flate; erfaringsinnsynets tre handlinger deler én sti og
+ * skilles av det faste kroppsfeltet `action`), eier-porten (ikke-eier, delegat, annen tenant: 403 uten flateinformasjon), flagg-AV-paritet med domenene montert, redaksjon, `no-store`, og at
+ * klasse/step-up/nødbrems-atferd/bekreftelsesnivå er AVLEDET fra og samsvarer med kildene (rutetabellene, nødbremse-registeret, rutenes autoritetskart og runbook-klassene).
  */
 let world: OwnerUiWorld;
 let all: OwnerUiServer;
@@ -44,11 +46,11 @@ beforeAll(async () => {
   world.grants.set("other-signed", world.grant({ person_id: "person-g4-other", session_id: "s-other", device_id: "web-other" }));
   world.grants.set("owner-tenant-b", world.grant({ tenant_id: "tenant-g4-b", session_id: "s-b" }));
   world.grants.set("delegate", world.grant({ session_id: `${DELEGATE_SESSION_PREFIX}-1` }));
-  all = await world.listen({ env: OWNER_UI_ALL_ENV, vision: "full", ledger: true });
+  all = await world.listen({ env: OWNER_UI_EXPERIENCE_ENV, vision: "full", ledger: true, experience: true });
   minimal = await world.listen({ env: OWNER_UI_ALL_ENV, vision: "minimal", ledger: true });
-  noDomains = await world.listen({ env: OWNER_UI_ALL_ENV });
+  noDomains = await world.listen({ env: OWNER_UI_EXPERIENCE_ENV });
   onlyNew = await world.listen({ env: { JARVIS_OWNER_UI: "on", JARVIS_OWNER_UI_SURFACES: "ledger,vision" }, situations: "off", vision: "full", ledger: true });
-  off = await world.listen({ env: {}, vision: "full", ledger: true });
+  off = await world.listen({ env: {}, vision: "full", ledger: true, experience: true });
 }, 240_000);
 afterAll(async () => { await world?.stop(); }, 120_000);
 beforeEach(async () => {
@@ -57,21 +59,30 @@ beforeEach(async () => {
 });
 
 describe("katalog = ruter for hver domenekombinasjon", () => {
-  it("alt montert: tre flater i kontraktens rekkefølge, hver rute i den lukkede listen hører til NØYAKTIG én flate, og listen er unionen (24)", async () => {
+  it("alt montert: fire flater i kontraktens rekkefølge, hver rute i den lukkede listen hører til NØYAKTIG én flate, og listen er unionen (27 ruter, 29 handlinger)", async () => {
     const res = await world.call(all.base, "/owner/surfaces", "owner-signed");
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
     const catalog = catalogOf(res);
-    expect(catalog.surfaces.map((s) => s.id)).toEqual(["situations", "vision", "ledger"]);
+    expect(catalog.surfaces.map((s) => s.id)).toEqual(["situations", "vision", "ledger", "experience"]);
     expect(catalog.inactive).toEqual([]);
     const endpoints = catalog.surfaces.flatMap((s) => s.actions.map((a) => a.endpoint));
-    expect(endpoints.slice().sort()).toEqual([...OWNER_UI_ENDPOINTS].sort());
-    expect(new Set(endpoints).size).toBe(endpoints.length);
-    expect(endpoints).toHaveLength(24);
+    expect([...new Set(endpoints)].sort()).toEqual([...OWNER_UI_ENDPOINTS].sort());
+    for (const path of OWNER_UI_ENDPOINTS) expect(catalog.surfaces.filter((s) => s.actions.some((a) => a.endpoint === path)).map((s) => s.id), path).toHaveLength(1);
+    // Flere handlinger på én sti (kun erfaringsinnsynet) skilles av det faste kroppsfeltet `action`: hvert kall er ulikt.
+    const calls = catalog.surfaces.flatMap((s) => s.actions.map((a) => `${a.endpoint}#${String(a.body["action"] ?? "")}`));
+    expect(new Set(calls).size).toBe(calls.length);
+    expect([new Set(endpoints).size, calls.length]).toEqual([27, 29]);
     expect(endpointsOf(surfaceById(catalog, "situations"))).toEqual(Object.keys(SITUATION_ROUTES).sort());
     expect(endpointsOf(surfaceById(catalog, "vision"))).toEqual(WEB_VISION);
     expect(endpointsOf(surfaceById(catalog, "ledger"))).toEqual(Object.keys(LEDGER_ROUTES).sort());
-    for (const path of endpoints) expect(await usable(all, path), path).toBe(true);
+    const experience = surfaceById(catalog, "experience");
+    expect([...new Set(endpointsOf(experience))].sort()).toEqual(Object.keys(EXPERIENCE_ROUTES).sort());
+    expect(experience.actions.map((a) => [a.id, a.endpoint, a.body["action"] ?? null])).toEqual([
+      ["experience.list", "/owner/experience-ledger", "list"], ["experience.get", "/owner/experience-ledger", "get"], ["experience.stats", "/owner/experience-ledger", "stats"],
+      ["experience.correct", "/owner/experience-ledger/correct", null], ["experience.forget", "/owner/experience-ledger/forget", null]
+    ]);
+    for (const path of new Set(endpoints)) expect(await usable(all, path), path).toBe(true);
   });
 
   it("enhetsrutene (opptaksenhetens hentepunkt og opplasting) er ALDRI i katalogen, selv om de er montert", async () => {
@@ -100,8 +111,8 @@ describe("katalog = ruter for hver domenekombinasjon", () => {
   it("domenene ikke montert: flatene meldes `domain_disabled` uten handlinger, og rutene finnes ikke (404)", async () => {
     const catalog = catalogOf(await world.call(noDomains.base, "/owner/surfaces", "owner-signed"));
     expect(catalog.surfaces.map((s) => s.id)).toEqual(["situations"]);
-    expect(catalog.inactive).toEqual([{ id: "vision", reason: "domain_disabled" }, { id: "ledger", reason: "domain_disabled" }]);
-    for (const path of [...WEB_VISION, ...Object.keys(LEDGER_ROUTES)]) expect(isUnknownRoute(await world.call(noDomains.base, path, "owner-signed")), path).toBe(true);
+    expect(catalog.inactive).toEqual([{ id: "vision", reason: "domain_disabled" }, { id: "ledger", reason: "domain_disabled" }, { id: "experience", reason: "domain_disabled" }]);
+    for (const path of [...WEB_VISION, ...Object.keys(LEDGER_ROUTES), ...Object.keys(EXPERIENCE_ROUTES)]) expect(isUnknownRoute(await world.call(noDomains.base, path, "owner-signed")), path).toBe(true);
   });
 
   it("kun de nye flatene på listen (situasjonene av): vision og ledger vises i kontraktens rekkefølge, og ingen situasjonsrute er i katalogen", async () => {
@@ -127,8 +138,8 @@ describe("eier-porten og flagg AV med de nye domenene montert", () => {
       const res = await world.call(all.base, "/owner/surfaces", token);
       expect(res.status, token).toBe(403);
       expect(Object.keys(res.body).sort(), token).toEqual(["error", "reason", "request_id"]);
-      expect(res.text, token).not.toMatch(/situations|surfaces|vision|ledger|contract_version|lockdown|inactive/);
-      for (const path of [...WEB_VISION, ...Object.keys(LEDGER_ROUTES)]) {
+      expect(res.text, token).not.toMatch(/situations|surfaces|vision|ledger|experience|Erfaring|contract_version|lockdown|inactive/);
+      for (const path of [...WEB_VISION, ...Object.keys(LEDGER_ROUTES), ...Object.keys(EXPERIENCE_ROUTES)]) {
         const denied = await world.call(all.base, path, token);
         expect(denied.status, `${token} ${path}`).toBe(403);
         expect(denied.body["error"], `${token} ${path}`).toBe("owner_required");
@@ -153,7 +164,7 @@ describe("eier-porten og flagg AV med de nye domenene montert", () => {
     expect(page.status).toBe(404);
     expect(await page.json() as Record<string, unknown>).toMatchObject({ error: (await unknown.json() as Record<string, unknown>)["error"] });
     // Domenerutene selv er uendret av flagget (de har egne forutsetninger).
-    for (const path of ["/vision/cameras/list", "/tool-ledger/queue"]) expect(await usable(off, path), path).toBe(true);
+    for (const path of ["/vision/cameras/list", "/tool-ledger/queue", "/owner/experience-ledger"]) expect(await usable(off, path), path).toBe(true);
   });
 
   it("ingen identitet, hemmelighet, grant eller intern sti i katalogen", async () => {
@@ -228,12 +239,25 @@ describe("avledning: merkene i katalogen er det serveren håndhever (L6/L7)", ()
     expect(byEndpoint("/vision/retention/set").error_texts?.["retention_changed"]).toContain("Verdiene er endret");
     for (const path of ["/vision/cameras/register", "/vision/cameras/update"]) expect(byEndpoint(path), path).toMatchObject({ confirm: "dialog", destructive: false, step_up: true, idempotency_key: false });
     for (const path of ["/vision/last-seen", "/vision/inventory", "/tool-ledger/queue"]) expect(byEndpoint(path).output_trust, path).toBe("untrusted");
+    // WP-CI1b: erfaringsflaten. Rettelsen bekreftes i en dialog (klasse B), glemmingen skrives (klasse D, destruktiv); begge er radbundne og uten angremulighet, og bare referanser vises (ingen fritekst).
+    const experience = actions.filter((a) => a.endpoint.startsWith("/owner/experience-ledger"));
+    expect(experience.map((a) => [a.id, a.mode, a.capability_class, a.confirm, a.step_up])).toEqual([
+      ["experience.list", "read", "A", "none", false], ["experience.get", "read", "A", "none", false], ["experience.stats", "read", "A", "none", false],
+      ["experience.correct", "write", "B", "dialog", true], ["experience.forget", "write", "D", "typed", true]
+    ]);
+    expect(byEndpoint("/owner/experience-ledger/correct")).toMatchObject({ destructive: false, reversible: false, idempotency_key: false, body: { confirm: true }, row_binding: { source_action: "experience.list", map: { experience_id: "experience_id" }, when: { key: "corrected", equals: false } } });
+    expect(byEndpoint("/owner/experience-ledger/forget")).toMatchObject({ destructive: true, reversible: false, typed_confirm: { flag_key: "confirm", echo_field: "experience_id" }, row_binding: { source_action: "experience.list", map: { experience_id: "experience_id" } } });
+    for (const action of experience) expect(action.output_trust, action.id).toBe("internal");
+    for (const action of experience) for (const field of action.fields) expect(["experience_id", "task_family", "outcome", "limit"], `${action.id}.${field.name}`).toContain(field.name);
+    for (const action of experience) for (const field of action.fields.filter((f) => f.kind === "text")) expect([field.name, field.max_length], action.id).toEqual(["experience_id", 36]);
   });
 
   it("felt, nøkler og rader: hvert felt er en nøkkel ruten kjenner, ingen identitetsfelt, og kun handlingen med egen rutenøkkel lager en idempotensnøkkel (ledgeren bruker radens)", () => {
     const forbidden = new Set<string>([...FORBIDDEN_IDENTITY_BODY_KEYS, "grant_token"]);
     for (const action of actions) {
-      const keys: readonly string[] = SITUATION_ROUTES[action.endpoint]?.keys ?? VISION_ROUTES[action.endpoint]?.keys ?? LEDGER_ROUTES[action.endpoint]?.keys ?? [];
+      // Erfaringsinnsynet: tre handlinger deler stien og har hver sine nøkler (samme tabell som ruten håndhever).
+      const experienceKeys = action.endpoint === "/owner/experience-ledger" ? ["action", ...EXPERIENCE_LEDGER_READ_KEYS[action.body["action"] as ExperienceLedgerAction]] : EXPERIENCE_ROUTES[action.endpoint]?.keys;
+      const keys: readonly string[] = SITUATION_ROUTES[action.endpoint]?.keys ?? VISION_ROUTES[action.endpoint]?.keys ?? LEDGER_ROUTES[action.endpoint]?.keys ?? experienceKeys ?? [];
       const rowKey = action.row_binding?.row_key?.body_key;
       expect(action.idempotency_key, action.id).toBe(keys.includes("idempotency_key") && rowKey !== "idempotency_key");
       for (const field of action.fields) {
@@ -244,7 +268,9 @@ describe("avledning: merkene i katalogen er det serveren håndhever (L6/L7)", ()
       for (const key of [typed.flag_key, typed.echo_key]) if (key !== undefined) expect(keys, `${action.id}.typed.${key}`).toContain(key);
       // Hver rutenøkkel har en vei inn: et felt, en bekreftelsesnøkkel, radens nøkkel eller idempotensnøkkelen siden selv lager.
       for (const key of keys) {
-        const covered = action.fields.some((f) => f.name === key) || [typed.flag_key, typed.echo_key, rowKey].includes(key) || Object.keys(action.row_binding?.expect ?? {}).includes(key) || (action.idempotency_key && key === "idempotency_key");
+        // Faste kroppsfelt (erfaringsflatens `action` og `confirm`) er også en vei inn. Sidebladningsnøkkelen `before` tilbys bevisst ikke (listen viser de nyeste; eldre nås med CLI-en).
+        const covered = action.fields.some((f) => f.name === key) || Object.keys(action.body).includes(key) || (action.id === "experience.list" && key === "before")
+          || [typed.flag_key, typed.echo_key, rowKey].includes(key) || Object.keys(action.row_binding?.expect ?? {}).includes(key) || (action.idempotency_key && key === "idempotency_key");
         expect(covered, `${action.id}: rutenøkkelen ${key}`).toBe(true);
       }
     }
@@ -322,6 +348,20 @@ describe("steg-opp: hver skriving i de nye flatene avvises FØR noe skrives uten
     const b = await world.call(all.base, "/tool-ledger/resolve", "owner-active", { idempotency_key: "ui1b:b", resolution: "executed", provider_checked: true, state_tag: tag["ui1b:b"] });
     expect(b.status).toBe(200);
     expect((await world.db.adminPool.query(`SELECT idempotency_key FROM tool_executions WHERE tenant_id = $1 AND status = 'unverified' ORDER BY 1`, [TENANT_A])).rows.map((r) => (r as { idempotency_key: string }).idempotency_key)).toEqual(["ui1b:c", "ui1b:d", "ui1b:x"]);
+  });
+});
+
+describe("steg-opp: erfaringsflatens to skrivinger (WP-CI1b)", () => {
+  it("usignert økt og talekanal får 403 step_up_required på rett og glem, og ingenting skrives", async () => {
+    const experience = surfaceById(catalogOf(await world.call(all.base, "/owner/surfaces", "owner-signed")), "experience");
+    const before = Number((await world.db.adminPool.query(`SELECT count(*) AS n FROM events`)).rows[0].n);
+    const body = { experience_id: `exp_${"0".repeat(32)}`, confirm: true };
+    for (const action of experience.actions.filter((a) => a.step_up)) {
+      expect((await world.call(all.base, action.endpoint, "owner-active", body)).body, action.id).toMatchObject({ error: "step_up_required", reason: "step_up_required:signed_device_session" });
+      expect((await world.call(all.base, action.endpoint, "owner-voice", body)).body["reason"], action.id).toBe("step_up_required:channel_voice_not_allowed");
+    }
+    expect(experience.actions.filter((a) => a.step_up).map((a) => a.id)).toEqual(["experience.correct", "experience.forget"]);
+    expect(Number((await world.db.adminPool.query(`SELECT count(*) AS n FROM events`)).rows[0].n)).toBe(before);
   });
 });
 

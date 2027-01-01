@@ -48,10 +48,15 @@ export interface SignalFacts {
 
 /** Revisjonshendelsene modulen ber om å få skrevet: kun id-er og tellere, aldri innhold. */
 export interface ExperienceAuditEvent {
-  readonly type: "ci.projection" | "ci.experience_forgotten" | "ci.retention_purged";
+  readonly type: "ci.projection" | "ci.experience_forgotten" | "ci.experience_corrected" | "ci.retention_purged";
   readonly counts: Readonly<Record<string, number>>;
   readonly experience_id?: string;
   readonly actor_person_id?: string;
+  /** WP-CI1b (rettelsen): kun referanser - hendelsen, sporet, eierens økt og erfaringens jobb. */
+  readonly event_id?: string;
+  readonly trace_id?: string;
+  readonly session_id?: string;
+  readonly task_id?: string;
 }
 
 export interface ExperiencePorts {

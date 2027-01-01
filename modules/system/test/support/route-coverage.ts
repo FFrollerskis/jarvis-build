@@ -47,6 +47,7 @@ export function readCoverage(): CoverageFile {
 const CONSTANT_ROUTES: ReadonlyArray<{ readonly file: string; readonly constant: string; readonly method: "GET" | "POST" }> = [
   { file: "memory-data.ts", constant: "MEMORY_DATA_PATH", method: "POST" },
   { file: "experience-ledger-routes.ts", constant: "EXPERIENCE_LEDGER_PATH", method: "POST" },
+  { file: "experience-ledger-routes.ts", constant: "EXPERIENCE_LEDGER_CORRECT_PATH", method: "POST" },
   { file: "experience-ledger-routes.ts", constant: "EXPERIENCE_LEDGER_FORGET_PATH", method: "POST" },
   { file: "knowledge-gap-routes.ts", constant: "KNOWLEDGE_GAPS_PATH", method: "POST" },
   { file: "knowledge-gap-routes.ts", constant: "KNOWLEDGE_GAP_DISMISS_PATH", method: "POST" }

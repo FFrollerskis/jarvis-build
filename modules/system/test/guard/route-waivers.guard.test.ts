@@ -8,10 +8,11 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  * WP-CRIT1 AC5: hver rute er klassifisert av `owner-ui-route-coverage.guard` (den vakten står urørt). Utsatte ruter må dessuten ha en waiver per økt med utløp, og hvilken økt hver rute hører til er pinnet.
  * Hvert regelbrudd har et rødbevis mot SYNTETISK dekning, egne økter og egen dato.
  */
+// WP-CI1b: de to erfaringsregister-rutene har fått en flate (owner_ui): 82 -> 80 utsatte.
 const PINNED = {
   digest: "0c1841cc81cd812579e6ff31d541002c1f3107019d40fce345ef766a401a370e",
-  deferred: 82,
-  deferredDigest: "33f0d221bfac800c1dd5c6c83634aa30b79b07327d3a74d260715e69589736d6"
+  deferred: 80,
+  deferredDigest: "a5e618d859c677fdb22b8cb49fc67cd5414f45dc936906d8b7db08260daa9999"
 };
 
 const register = readConfig<RouteWaiverRegister>("route-waivers.json");

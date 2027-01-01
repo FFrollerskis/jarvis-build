@@ -3,13 +3,14 @@ import type pg from "pg";
 import type { DataSensitivity } from "@jarvis/contracts";
 import { enterErasureFence, redactForLog, registerSignalDrain, writeAudit, type SignalDrainProc } from "@jarvis/core";
 import {
-  experienceStats, forgetExperience, getExperience, listExperiences, purgeExpiredExperiences, retentionWindows, runExperienceProjection,
+  correctExperience, experienceStats, forgetExperience, getExperience, listExperiences, purgeExpiredExperiences, retentionWindows, runExperienceProjection,
   type ExperiencePorts, type RetentionWindows, type SignalFacts, type TaskFacts, type ToolFacts
 } from "@jarvis/learning";
 import { classifyContentSensitivity } from "@jarvis/model-gateway";
 import { boundedInt, DEFAULT_SIGNAL_LOG_RETENTION_DAYS, isSignalSource, RESTRICTED_DOMAINS, ruleFor, SIGNAL_LOG_RETENTION_BOUNDS } from "@jarvis/situations";
 import { jobSensitivity } from "@jarvis/tasks";
 import { inferEffect, isFinancialNamespace, toolDataSensitivity, type Sensitivity, type ToolDefinition } from "@jarvis/tool-gateway";
+import { correctionAppender } from "./experience-correction.ts";
 import type { ExperienceLedgerApiDeps } from "./experience-ledger-routes.ts";
 import { underBrake, type BrakeReader } from "./kill-switch-brake.ts";
 
@@ -99,9 +100,11 @@ export function experienceWritePorts(): Pick<ExperiencePorts, "fence" | "audit">
   return {
     fence: (client, tenantId) => enterErasureFence(client, tenantId),
     audit: async (client, tenantId, event) => {
-      await writeAudit(client, { tenant_id: tenantId, person_id: event.actor_person_id ?? "system" }, {
+      await writeAudit(client, { tenant_id: tenantId, person_id: event.actor_person_id ?? "system", ...(event.session_id === undefined ? {} : { session_id: event.session_id }) }, {
         type: event.type,
-        payload: { ...event.counts, ...(event.experience_id === undefined ? {} : { experience_id: event.experience_id }) }
+        ...(event.task_id === undefined ? {} : { task_id: event.task_id }),
+        ...(event.trace_id === undefined ? {} : { trace_id: event.trace_id }),
+        payload: { ...event.counts, ...(event.experience_id === undefined ? {} : { experience_id: event.experience_id }), ...(event.event_id === undefined ? {} : { event_id: event.event_id }) }
       });
     }
   };
@@ -127,6 +130,8 @@ export function createExperiencePorts(gateway: ToolLookup): ExperiencePorts {
 export interface ExperienceLoop {
   /** Kjører én runde nå; hopper over mens en forrige runde pågår (aldri to samtidig) eller etter `stop`. */
   tick(): Promise<void>;
+  /** «Les det som nettopp ble skrevet»: venter på en pågående runde og kjører så en ny (etter `stop` gjør den ingenting). */
+  kick(): Promise<void>;
   /** Starter timeren og kjører første runde med en gang. */
   start(): void;
   /** Stopper timeren og venter på en pågående runde. */
@@ -148,6 +153,11 @@ export function createExperienceLoop(opts: { intervalMs: number; run: () => Prom
   };
   return {
     tick,
+    async kick() {
+      // En pågående runde kan ha lest hendelsene før de ble committet; vent på den og kjør så en fersk.
+      if (inFlight) await inFlight;
+      await tick();
+    },
     start() {
       if (stopped || timer) return;
       timer = setInterval(() => void tick(), opts.intervalMs);
@@ -227,7 +237,13 @@ export function createExperienceLedger(deps: ExperienceLedgerDeps): ExperienceLe
       list: (tenant, filter) => listExperiences(pool, tenant, filter),
       get: (tenant, experienceId) => getExperience(pool, tenant, experienceId),
       stats: (tenant) => experienceStats(pool, tenant),
-      forget: (tenant, experienceId, actorPersonId) => forgetExperience({ pool, tenantId: tenant, ports }, experienceId, actorPersonId)
+      forget: (tenant, experienceId, actorPersonId) => forgetExperience({ pool, tenantId: tenant, ports }, experienceId, actorPersonId),
+      // Rettelsen committes først; deretter leser prosjektoren hendelsen (ikke vent på svaret, og under nødbremsen hopper runden over som alle andre).
+      correct: async (tenant, experienceId, actor) => {
+        const result = await correctExperience({ pool, tenantId: tenant, ports, append: correctionAppender(tenant, actor) }, experienceId, actor);
+        if (result.status === "corrected") void projector.kick();
+        return result;
+      }
     },
     projector,
     retention,

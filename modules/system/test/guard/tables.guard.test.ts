@@ -9,9 +9,10 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  * WP-CRIT1 AC11: hver tabell har en skriver og en leser i kjørende kode, ellers en waiver per side i `config/system/tables.json`.
  * Hvert regelbrudd har et rødbevis mot SYNTETISKE migrasjoner og TS-filer i minnet, så rødbevisene avhenger verken av dagens rader, av datoen eller av hvilke tabeller som finnes i dag.
  */
+// WP-CI1b: utboksfilen er nå nådd fra kjørende kode, så de to `event_consumer_cursors`-unntakene er foreldet (41 -> 39). Vakten er filgranulær: markørfunksjonene har fortsatt ingen kaller i drift.
 const PINNED = {
-  waivedSides: 41,
-  digest: "a37d0160859cf16b1b52c28330a708686b049d8e157ba051a1b4080559e2faf9"
+  waivedSides: 39,
+  digest: "eddf7a11978db7435ec6ee2ea1c911e5d9cbdaa740a6450b20c517f2d03c31a6"
 };
 
 const register = readConfig<TableRegister>("tables.json");

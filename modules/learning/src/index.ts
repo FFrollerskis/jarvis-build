@@ -8,6 +8,7 @@ export { erasedSince, readErasureCutoffs, type ErasureCutoffs } from "./erasure-
 export { retentionWindows, purgeExpiredExperiences, OWNER_DECISION_WINDOW_DAYS, MARK_GRACE_DAYS, type PurgeDeps, type PurgeResult } from "./retention.ts";
 export { runExperienceProjection, DEFAULT_BATCH, type ProjectorDeps } from "./projector.ts";
 export { HINDSIGHT_WINDOW_DAYS } from "./missed.ts";
+export { correctExperience, type CorrectActor, type CorrectDeps, type CorrectResult, type CorrectionAppend, type CorrectionAppendResult, type CorrectionTarget } from "./correction.ts";
 export {
   experienceStats,
   forgetExperience,
