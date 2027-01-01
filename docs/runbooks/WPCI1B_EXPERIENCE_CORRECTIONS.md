@@ -11,7 +11,7 @@ Registeret fra WP-CI1a (`docs/runbooks/WPCI1A_EXPERIENCE_LEDGER.md`) er fortsatt
 | Produsent for `CorrectionReceived` | `WIRED` bak flagget | `apps/api/src/experience-correction.ts` |
 | `corrected` i listen (fra hendelsen, med en gang) og rettelsen inn i registeret (prosjektor -> `ci_session_deltas`) | `WIRED` | `owner-view.ts`, `producers/session-deltas.ts` |
 | Eierskjermen «Erfaringer» (liste, detaljer, oversikt, rett, glem) | `WIRED` bak tre flagg (§4) | `apps/api/src/owner-ui/surfaces/experience.ts`, `apps/web/owner.html` |
-| Eldre erfaringer: «Eldre enn» i skjermen og `--before` i CLI-en (høyst 100 om gangen) | `PARTIAL` (ingen «vis flere»-knapp; id-en limes inn) | `surfaces/experience.ts`, `experience-ledger-cli.ts` |
+| Eldre erfaringer: «Eldre enn» i skjermen og `--before` i CLI-en (høyst 100 om gangen) | `PARTIAL` (ingen «vis flere»-knapp; id-en limes inn. Oppfriskning og omlasting etter rett/glem beholder det eieren har valgt; forsvinner raden id-en peker på, blir visningen tom til feltet tømmes) | `surfaces/experience.ts`, `apps/web/owner.html`, `experience-ledger-cli.ts` |
 | Nødbremse, rute-, hendelses-, tabell- og koblingsregistre | oppdatert | `config/security`, `config/system`, `config/owner-ui`, programindeksen |
 | DoD-testreferanser (DOD-01/02/03), status fortsatt `OPEN` | satt, ingen evidensfil | `config/learning/acceptance-map.json` |
 | Automatisk oppdaget samtale-rettelse og effekt på gjenbruk | `NOT_BUILT` (CI-7, eierstyrt) | |
@@ -39,6 +39,7 @@ Hendelsen (v2) bærer: `actor_ref user:<eier>`, erfaringens minneområde, jobb- 
 **Rettelsen gjelder ett utfall.** Versjonen er status, grunnlag og observasjonstid slik erfaringen står når knappen trykkes (ikke nødvendigvis slik den sto da listen ble hentet). Får erfaringen et nytt utfall (også det samme utfallet fra en ny utførelse), er `corrected` igjen nei og det kan rettes på nytt; to trykk på samme utfall gir én rettelse. Deltaet husker versjonen (`target_ref ci_outcome:…`), og `get` merker hver rettelse med `current_outcome`.
 
 **Vilkår for senere konsumenter** (eieren kan rette et ANNET medlems erfaring): deltaets `person_id` er RETTEREN, ikke eieren av erfaringen (den utledes av erfaringen `prior_ref` peker på), og medlemsinnsynet avgjøres før rettelser får påvirke gjenbruk.
+**Før rettelser får påvirke gjenbruk må rettelsen også gjelde utfallet eieren SÅ:** i dag treffer trykket utfallet slik det står når knappen trykkes. Løsningen er radbinding (`expect`, siden støtter det) og `409` når utfallet har endret seg.
 
 Nødbremsen: `correct` er klasse `config` (virker, svaret merkes `kill_switch`), `forget` er klasse `stop` (virker alltid), prosjektoren står under bremsen. Listen viser likevel rettelsen med en gang (den leser hendelsen); detaljene får raden først når bremsen er av.
 
@@ -47,6 +48,8 @@ Nødbremsen: `correct` er klasse `config` (virker, svaret merkes `kill_switch`),
 Gjenkjente helseopplysninger, økonomiverktøy (også jobber som har fått tilgang til dem), strengt fortrolig innhold og gjesterom utelates. Andre jobber som bare nevner penger (f.eks. budsjett eller faktura) kan være med, kun som referanser uten tekst.
 (Samme tekst står på skjermen; helsegjenkjenningen er nøkkelordbasert og ikke uttømmende.)
 
+- Jobber systemet selv har merket begrenset utelates, med kallene under dem: bestilt fra en låst tur (`restricted_origin`), fra en tur med merkede eller uferdige rader (`history_origin`), eller med begrenset resultat (`result.restricted`). Kun flaggene leses.
+- Resultatmerket settes når jobben er ferdig, så kall under en jobb med verktøy registreres først når jobben er avsluttet (en pauset jobb venter). Ligger en erfaring allerede lagret når merket kommer, fjernes den i neste prosjektorrunde med unnlatelsene og rettelsesradene (revisjonen teller `withdrawn`; under nødbremsen skjer det når bremsen er av).
 - Et rettelsesdelta får aldri lenger frist enn erfaringen det peker på, så oppryddingen tar begge samtidig og en senere medlemssletting finner ingen rest.
 - `forget` sletter erfaringen, unnlatelsen og rettelsesradene (`ci_session_deltas`) og merker kilden. **Den sletter ikke raden i `events`** (append-only; revisjon og bevis). Raden har kun referanser (erfarings-id, minneområde, jobb-/økt-id), ingen tekst.
 - Person-, område- og tenantsletting sletter heller ikke `events` (planens gruppe `append_only_evidence`). De avledede `ci_*`-radene slettes, og prosjektoren fanger aldri en rettelse av en erfaring som ikke lenger finnes (testet i `modules/erasure/test/wpci1b-correction-erasure.test.ts`).
@@ -62,6 +65,7 @@ Tilbakerulling: fjern `JARVIS_CI_EXPERIENCE` (rutene er borte, 404) eller fjern 
 
 ## 5. Kjente begrensninger
 
+- Registeret leser ikke svar- eller feilteksten. Jobblisten og leveringen klassifiserer i tillegg disse: en jobb der BARE svaret eller feilen røper helseopplysninger eller annet strengt fortrolig (ikke spørsmålet, verktøyene, områdene eller merkene) registreres, kun som referanser. En jobb som feiler eller avbrytes før den har fått et resultat, har heller ikke noe resultatmerke, selv om den har lest begrensede data.
 - `corrected` i listen gjelder med en gang; `get`, tellingen i oversikten og `ci_session_deltas` fylles av neste prosjektorrunde (sparket rett etter rettelsen; under nødbremsen først når bremsen er av).
 - En rettelse som peker på en erfarings-id som ikke finnes, undertrykkes for godt. En framtidig produsent som refererer til erfaringer som ikke er fanget ennå, må håndtere det selv.
 - Én rettelse per utfall, ingen angre (glem erfaringen). En ny utførelse registreres først av prosjektoren (høyst fem minutter; under nødbremsen først når bremsen er av), og en rettelse før det gjelder det forrige utfallet.

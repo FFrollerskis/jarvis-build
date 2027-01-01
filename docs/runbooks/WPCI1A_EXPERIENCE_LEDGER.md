@@ -34,7 +34,7 @@ produsentene bruker `executive` eller `coding`). I praksis er derfor `situation.
 (`JARVIS_SITUATION_SIGNALS=on`, av som standard). Verktøy i klasse B gir `tool.write_reversible` og klasse C og D `UNKNOWN` (bare når kallet hører til en jobb med kjent minneområde), og interne jobber med minneområde gir
 `agent.mutating` (selvmodifiseringsjobbene har ingen og gir bare merket `space_unknown`). Ingen av disse er læringsegnet.
 
-**Utelatt helt:** gjenkjente helseopplysninger (nøkkelordbasert, ikke uttømmende), helse- og gjesterom, økonomi- og helseverktøy (også jobber som har fått tilgang til dem via `allowed_tools`, og kallene under dem), `SECRET_RESTRICTED` og begrensede domener (lagres aldri, heller ikke med merkelapp); ukjent minneområde (kun merke `space_unknown`); rader fra før en fullført sletting. Andre jobber som bare nevner penger (f.eks. budsjett eller faktura) kan være med, kun som referanser uten tekst.
+**Utelatt helt:** gjenkjente helseopplysninger (nøkkelordbasert, ikke uttømmende), helse- og gjesterom, økonomi- og helseverktøy (også jobber som har fått tilgang til dem via `allowed_tools`, og kallene under dem), `SECRET_RESTRICTED` og begrensede domener (lagres aldri, heller ikke med merkelapp); jobber systemet selv har merket begrenset og kallene under dem (WP-CI1b §3; kall under en jobb med verktøy registreres først når jobben er avsluttet); ukjent minneområde (kun merke `space_unknown`); rader fra før en fullført sletting. Andre jobber som bare nevner penger (f.eks. budsjett eller faktura) kan være med, kun som referanser uten tekst.
 
 **PARTIAL (dokumentert):** verktøykall uten jobb har ukjent område og fanges ikke, f.eks. PR-publiseringen, som ikke sender `task_id` (et `memory_space`-felt på ledgeren ville lukket hullet, forslag).
 
