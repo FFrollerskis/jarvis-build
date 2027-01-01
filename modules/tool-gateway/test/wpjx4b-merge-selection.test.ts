@@ -43,10 +43,25 @@ describe("WP-JX4b: utvalg av sammenslåingsverktøyene", () => {
     "Finn duplikatene, takk",
     "Finn duplikatene, er du snill",
     "Finn duplikatene, og slå dem sammen",
-    // Ord som bare LIKNER et annet sted («driver», «kontoret», «møtes») teller ikke.
+    // Ord som bare LIKNER et annet sted («driver», «kontoret», «møtes», «fotografen», «bildebyrået») teller ikke.
     "Finn duplikatene, vi driver og rydder",
     "Finn duplikatene, jeg sitter på kontoret",
-    "Finn duplikatene, så møtes vi etterpå"
+    "Finn duplikatene, så møtes vi etterpå",
+    "Finn duplikatene, fotografen står to ganger",
+    "Finn duplikatene, også bildebyrået",
+    // Lik e-post er selve kjennetegnet på en duplikat.
+    "Finn duplikatene, de har samme e-post",
+    "Finn duplikatene. Noen har samme e-postadresse.",
+    "Finn duplikatene, de med samme mail",
+    "Vis duplikater, gjerne de med samme e-post",
+    "Rydd opp i duplikatene, de har identiske fakturaadresser",
+    // «opp/ned/på» foran «i» eller «hos» hører til setningen ellers, ikke til «slå».
+    "Slå kontakten jeg ringte opp i går sammen med den andre kontakten",
+    "Slå de to selskapene vi skrev ned i går sammen",
+    "Kan du slå de kontaktene jeg har lagt opp i dag sammen?",
+    "Slå kunden jeg møtte på hos Acme sammen med den gamle",
+    "Slå de to firmaene vi har fulgt opp i fjor sammen",
+    "Slå de to kundene vi følger opp i CRM sammen"
   ])("«%s» tilbyr verktøyene", (text) => {
     expect(selected(text)).toEqual(ALL);
   });
@@ -91,9 +106,17 @@ describe("WP-JX4b: utvalg av sammenslåingsverktøyene", () => {
     "Slå varmen opp hos kunden, vi sitter sammen i dag",
     "slå alarmen av hos kunden, de kommer sammen",
     "slå lyset på i stua hos kunden så vi sitter sammen",
+    "slå lyset på for kunden så vi kan sitte sammen",
+    "slå TVen på ved kunden så vi ser sammen",
+    "Slå lyset av hos firmaet, vi går sammen",
+    "Slå stuelyset av hos kunden, vi sitter sammen",
     // Et bart «duplikater» etterfulgt av et annet sted eller en annen slags ting gjelder ikke CRM.
     "Finn duplikatene i koden",
     "Vis duplikater av nøklene",
+    "Finn duplikatene, altså bildene",
+    "Finn duplikatene i bildearkivet",
+    "Finn duplikatene, jeg har fått samme e-post to ganger",
+    "Finn duplikatene, samme e-post i innboksen",
     "Finn duplikatene, de ligger i Drive",
     "Har vi duplikater, i bildemappen?",
     "Rydd opp i duplikatene, e-postene altså",
@@ -141,6 +164,15 @@ describe("WP-JX4b: utvalg av sammenslåingsverktøyene", () => {
     expect(followup).toEqual(expect.arrayContaining(ALL));
     expect(followup.some((k) => k.startsWith("drive.")), followup.join(",")).toBe(true);
     expect(new Set(followup).size).toBe(followup.length);
+  });
+
+  it("en kort oppfølging etter en uttrykkelig forespørsel gir fortsatt duplikatlisten", () => {
+    expect(selected("ja, gjør det", "web_chat", after("slå sammen de to kontaktene"))).toContain("business.list_duplicate_candidates");
+  });
+
+  it("en duplikatforespørsel om et annet sted gir ingen sammenslåing i oppfølgingen", () => {
+    expect(selected("slå dem sammen", "web_chat", after("Finn duplikatene, de ligger i Drive"))).not.toContain("business.merge_records");
+    expect(selected("slå dem sammen", "web_chat", after("Finn duplikatene, de har samme e-post"))).toEqual(ALL);
   });
 
   it("et annet sted nevnt i én tidligere melding gjelder ikke en duplikatforespørsel i en annen", () => {
@@ -224,7 +256,8 @@ describe("WP-JX4b: sammenslåingsverktøyene svekker aldri finanslåsen", () => 
         }
       }
     }
-    const texts = ["Finn duplikatene", "Slå dem sammen", "Slå fast at kunden og firmaet hører sammen", "slå sammen de to kontaktene", "ja, gjør det", "Vis mer"];
+    const texts = ["Finn duplikatene", "Slå dem sammen", "Slå fast at kunden og firmaet hører sammen", "slå sammen de to kontaktene", "ja, gjør det", "Vis mer",
+      "Finn duplikatene, de har samme e-post", "Slå kontakten jeg ringte opp i går sammen med den andre kontakten"];
     let displaced = 0;
     const lost: Array<{ text: string; recent: string[] }> = [];
     for (const text of texts) {
@@ -239,6 +272,12 @@ describe("WP-JX4b: sammenslåingsverktøyene svekker aldri finanslåsen", () => 
     // Kombinasjonene dekker faktisk situasjonen der finansverktøyene ikke får plass eller ikke arves med flagget på.
     expect(displaced).toBeGreaterThan(10);
   }, 60_000);
+
+  it("en tur uten sammenslåing vurderes som før, med og uten flagget", () => {
+    const { on, off } = both("vis jira-sakene, vis github-issuene, vis e-posten, vis filene i Drive og hva står på kontoret", []);
+    expect(on.min_sensitivity).toBeUndefined();
+    expect(off.min_sensitivity).toBeUndefined();
+  });
 
   it("en sammenslåingstur låses også når finansverktøyene den ønsker ikke får plass i budsjettet", () => {
     const text = "slå sammen de to kontaktene, vis jira-sakene, vis github-issuene, vis e-posten og vis bankbalansen";
