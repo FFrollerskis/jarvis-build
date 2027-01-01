@@ -187,14 +187,17 @@ export function checkDockerfile(text, label) {
   return violations;
 }
 
-const codeOnly = (text) =>
-  text
-    .split("\n")
-    .filter((l) => {
-      const t = l.trim();
-      return !t.startsWith("//") && !t.startsWith("*") && !t.startsWith("/*");
-    })
-    .join("\n");
+/** Linjen uten kommentarer i BEGYNNELSEN: kode etter at en blokkommentar er lukket beholdes (ellers kunne en kommentar foran koden skjule den). En ulukket blokkommentar og en `//`-linje gir tom linje. */
+const withoutLeadingComments = (line) => {
+  let t = line.trim();
+  while (t.startsWith("/*") || t.startsWith("*")) {
+    const end = t.indexOf("*/");
+    if (end === -1) return "";
+    t = t.slice(end + 2).trimStart();
+  }
+  return t.startsWith("//") ? "" : t;
+};
+const codeOnly = (text) => text.split("\n").map(withoutLeadingComments).join("\n");
 
 /** The balanced-parenthesis text of the first call starting at `needle` (e.g. "executiveHandler("). */
 export function extractCall(src, needle) {
@@ -241,7 +244,7 @@ export const RELEASE_CLI_IMPORTERS = ["apps/api/src/release-main.ts"];
 const RELEASE_SOURCE = /^(?:apps|modules|packages|ops)\/.*\.[cm]?[jt]sx?$/;
 const TEST_PATH = /(?:^|\/)test\/|\.test\.[cm]?[jt]sx?$/;
 const importOf = (name) => new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\(\\s*)["'\`][^"'\`]*\\b${name}(?:\\.[cm]?[jt]s)?["'\`]`);
-const RELEASE_FORBIDDEN_IN_PROCESSES = ["release-writer", "release-cli", "release-main", "ops/release", "runReleaseCli", "writeAdvance", "writePlan", "writeRefusedPlan", "writeDeploy", "writeRollback", "writeManifest"];
+const RELEASE_FORBIDDEN_IN_PROCESSES = ["release-writer", "release-cli", "release-main", "ops/release", "runReleaseCli", "writeAdvance", "writePlan", "writeRefusedPlan", "writeDeploy", "writeRollback", "writeManifest", "writeAbandon"];
 
 export function checkReleasePlane(files) {
   const violations = [];

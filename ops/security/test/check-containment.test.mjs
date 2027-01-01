@@ -589,3 +589,41 @@ describe("utgivelsesregisteret (WP-EV8 del a): skriveren nås kun av eierens CLI
     }
   });
 });
+
+describe("utgivelsesregisteret: kommentarer skjuler ikke kode, og regelen er koblet inn i runChecks", () => {
+  const writerImport = 'import { writePlan } from "@jarvis/self-modification/release-writer";';
+  const entry = "apps/api/src/main.ts";
+
+  it("kode etter en blokkommentar (også en som går over flere linjer) blir kontrollert; ren kommentartekst blir ikke det", () => {
+    for (const text of [
+      `/* merknad */ ${writerImport}`,
+      `/** doc */ await writeAdvance(pool, a, id, i);`,
+      `/*\n * merknad\n */ ${writerImport}`,
+      `  */ await writeAbandon(pool, a, id);`,
+      `/* a */ /* b */ await writeDeploy(pool, a, id, "full");`
+    ]) {
+      expect(checkReleasePlane({ [entry]: text }).length, text).toBeGreaterThan(0);
+    }
+    for (const text of [`/* ${writerImport} */`, ` * writeAdvance nevnes her`, `/*\n * ${writerImport}\n */`, `// ${writerImport}`, `/** writeAbandon */`, `/* writePlan`, `/* a */ // writePlan`]) {
+      expect(checkReleasePlane({ [entry]: text }), text).toEqual([]);
+    }
+  });
+
+  it("runChecks kontrollerer utgivelsesregisteret: en import av skriveren utenfor CLI-en gir brudd, og den lovlige CLI-en gjør ikke det", () => {
+    const root = mkdtempSync(join(tmpdir(), "containment-release-"));
+    try {
+      for (const [rel, text] of Object.entries({
+        "apps/api/src/release-view.ts": `${writerImport}\n`,
+        "apps/api/src/release-cli.ts": `${writerImport}\n`,
+        "modules/executive/src/x.ts": 'export const ok = 1;\n'
+      })) {
+        mkdirSync(dirname(join(root, rel)), { recursive: true });
+        writeFileSync(join(root, rel), text);
+      }
+      const violations = runChecks(root).filter((v) => v.includes("release"));
+      expect(violations).toEqual(["apps/api/src/release-view.ts: imports the release register writer (only apps/api/src/release-cli.ts may)"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
