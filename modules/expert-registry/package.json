@@ -3,9 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "WP-EX0b (HF4 EX-0 del b, del a): ekspertregisteret over @jarvis/expertise: versjoner, projeksjoner, hash-kjedet overgangslogg, tenant-forfiltrert katalog, rettighetsfiltrert eksport og scope-oppslag. DORMANT: kun eier-CLI-en kobler det, og bare med JARVIS_EXPERTISE=true.",
+  "description": "WP-EX0b/EX1 (HF4): ekspertregisteret over @jarvis/expertise: versjoner, projeksjoner, hash-kjedet overgangslogg, tenant-forfiltrert katalog, rettighetsfiltrert eksport, scope-oppslag og oppslaget bak de to ekspertverktøyene. DORMANT: eier-CLI-en krever JARVIS_EXPERTISE=true, verktøyene JARVIS_EXPERT_LOOKUP=on (begge AV).",
   "exports": {
     ".": "./src/index.ts",
+    "./usage": "./src/usage.ts",
     "./writer": "./src/writer.ts"
   },
   "scripts": { "typecheck": "tsc --noEmit" },

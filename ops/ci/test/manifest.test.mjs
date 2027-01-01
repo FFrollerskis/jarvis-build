@@ -17,9 +17,10 @@ describe("det ekte manifestet (config/ci/gates.json)", () => {
     expect(() => loadManifest(join(ROOT, "config/ci/gates.json"))).not.toThrow();
   });
 
-  it("har de forventede portene, i en fast rekkefølge, og kun tre CI-jobber", () => {
-    expect(REAL.gates.map((g) => g.id)).toEqual(["dependency-check", "backup-tooling-present", "containment", "program-index-report", "schema-classes", "lint", "typecheck", "test", "test-system", "windows-git-auth", "gitleaks"]);
-    expect(Object.keys(REAL.jobs)).toEqual(["build-test", "windows-git-auth", "gitleaks"]);
+  it("har de forventede portene, i en fast rekkefølge, og fire CI-jobber (forsyningsjobben er egen)", () => {
+    expect(REAL.gates.map((g) => g.id)).toEqual(["dependency-check", "install-scripts", "supply-risk", "sbom", "backup-tooling-present", "containment", "program-index-report", "schema-classes", "lint", "typecheck", "test", "test-system", "windows-git-auth", "gitleaks"]);
+    expect(Object.keys(REAL.jobs)).toEqual(["build-test", "windows-git-auth", "gitleaks", "supply-chain"]);
+    expect(REAL.gates.filter((g) => g.job === "supply-chain").map((g) => g.id)).toEqual(["dependency-check", "supply-risk"]);
   });
 
   it("alle porter er blokkerende (ingen report_only, ingen toleransetak i gitleaks)", () => {
@@ -33,9 +34,10 @@ describe("det ekte manifestet (config/ci/gates.json)", () => {
     for (const g of REAL.gates) expect(["node", "pnpm", "gitleaks"], g.id).toContain(g.argv[0]);
   });
 
-  it("dependency-check er kun for pull_request (og lokalt); test-system kun lokalt og uten CI-kobling", () => {
+  it("dependency-check og supply-risk er kun for pull_request (og lokalt); test-system kun lokalt og uten CI-kobling", () => {
     const by = Object.fromEntries(REAL.gates.map((g) => [g.id, g]));
     expect(by["dependency-check"].on).toEqual(["pull_request", "local"]);
+    expect(by["supply-risk"].on).toEqual(["pull_request", "local"]);
     expect(by["test-system"].on).toEqual(["local"]);
     expect(by["test-system"].job).toBeNull();
     expect(by["test-system"].ci).toBeUndefined();
@@ -194,10 +196,11 @@ describe("manifestProblems: ugyldig data gir funnrader, aldri unntak", () => {
   it("ci.if og ci.env er lukkede sett: kun base-referansen for dependency-porten", () => {
     const ci = (over) => codes(withGate({ job: "job-a", ci: { step_name: "Steg", ...over } }));
     expect(ci({ if: "github.event_name == 'pull_request'" })).toEqual([]);
+    expect(ci({ if: "github.event_name == 'pull_request' && !cancelled()" })).toEqual([]);
     expect(ci({ env: { JARVIS_CI_BASE_REF: "refs/remotes/origin/${{ github.base_ref }}" } })).toEqual([]);
     // Uten full sti kunne en tag `origin/<base>` skygge basen.
     expect(ci({ env: { JARVIS_CI_BASE_REF: "origin/${{ github.base_ref }}" } })).toContain("ci_invalid");
-    for (const expression of ["false", "true", "always()", "github.event_name == 'push'", "github.event_name == 'pull_request' && false"]) expect(ci({ if: expression }), expression).toContain("ci_invalid");
+    for (const expression of ["false", "true", "always()", "!cancelled()", "github.event_name == 'push'", "github.event_name == 'pull_request' && false", "github.event_name == 'pull_request' && always()"]) expect(ci({ if: expression }), expression).toContain("ci_invalid");
     for (const env of [
       {},
       { STOR_NOKKEL: "x" },

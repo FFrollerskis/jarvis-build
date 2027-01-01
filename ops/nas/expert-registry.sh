@@ -15,8 +15,9 @@
 # Hvorfor via `migrate`-tjenesten: den har runtime-rollens påloggingsopplysninger og eierens id (som org-admin/device-trust/authority-policy/product-usage). CLI-en kobler til som RUNTIME-rolle (aldri admin), så RLS og triggerne i migrasjon 190 gjelder.
 # --confirm må være NØYAKTIG tenant-id-en. Verdiene valideres strengt av CLI-en selv; skriptet sender hvert argument videre som ÉN streng (aldri tolket av skallet). `--stdin`, `--approval-stdin` og `--stdout` kobler terminalen fra containeren
 # (docker compose run -T); i --stdout-modus er stdout KUN den eksporterte pakken eller forespørselen (menneskelinjene går til stderr).
-# --file, --out, --approval-file og --quarantine <kilde-id>=<sti> gjelder stier INNE i containeren (ingen volummontering er satt opp): på NAS brukes --stdin, --approval-stdin og --stdout. Uten --quarantine kjører ikke den ordrette kontrollen mot råkilder
-# (dry-run sier det).
+# Med JARVIS_EXPERT_VERIFY=on trenger request-publish og publish råkildene: `--bundle-stdin` leser dem (og ved publish godkjenningen) i én JSON-konvolutt fra stdin, se docs/runbooks/WPEX4_EXPERT_VERIFICATION.md §6.
+# --file, --out, --approval-file og --quarantine <kilde-id>=<sti> gjelder stier INNE i containeren (ingen volummontering er satt opp): på NAS brukes --stdin, --approval-stdin, --bundle-stdin og --stdout. Uten --quarantine kjører ikke den ordrette kontrollen
+# mot råkilder ved import (dry-run sier det).
 # Se docs/runbooks/WPEX0B_EXPERT_REGISTRY.md. Valgfritt miljø: JARVIS_ENV_FILE, JARVIS_COMPOSE_FILE.
 set -euo pipefail
 
@@ -37,10 +38,10 @@ case "$1" in
 esac
 
 # `-T` (ingen pseudo-terminal) kun når innholdet leses fra stdin eller skrives til stdout: ellers ville en terminal-allokering ødelegge strømmen (og blande stderr inn i stdout).
-# `--stdin`/`--approval-stdin` uten omdirigering ville hengt og ventet på tastaturet: avvises her, FØR docker.
+# `--stdin`/`--approval-stdin`/`--bundle-stdin` uten omdirigering ville hengt og ventet på tastaturet: avvises her, FØR docker.
 TTY_FLAG=()
 for arg in "$@"; do
-  if [ "$arg" = "--stdin" ] || [ "$arg" = "--approval-stdin" ]; then
+  if [ "$arg" = "--stdin" ] || [ "$arg" = "--approval-stdin" ] || [ "$arg" = "--bundle-stdin" ]; then
     [ ! -t 0 ] || { echo "$arg leser innholdet fra stdin: bruk  ... $arg < fil.json" >&2; exit 2; }
     TTY_FLAG=(-T)
   elif [ "$arg" = "--stdout" ]; then

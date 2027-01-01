@@ -316,6 +316,12 @@ describe("K8: raatekst kan ikke kopieres ordrett inn i en aktiv pakke", () => {
     expect(findVerbatimSourceText(pack("Providers must meet agreed service levels and credit customers when availability is below target, except for listed exclusions."), [handle])).toEqual([]);
   });
 
+  it("samme kopierte tekst i flere felt rapporteres for hvert felt", () => {
+    const handle = quarantineRawText("raw-1", rawText);
+    const two = ExpertPackSchema.parse(minimalPack({ sources: [publicSource("s-1")], claims: ["c-1", "c-2"].map((id) => claim(id, { statement: rawText, evidence_refs: ["s-1"] })) }));
+    expect(findVerbatimSourceText(two, [handle]).map((f) => f.path)).toEqual(["claims.0.statement", "claims.1.statement"]);
+  });
+
   it("kopi med endret skrivemaate (store/smaa, mellomrom, fullbredde, homoglyfer, usynlige tegn) oppdages ogsaa", () => {
     const handle = quarantineRawText("raw-1", rawText);
     for (const [name, transform] of [

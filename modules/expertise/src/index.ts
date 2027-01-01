@@ -85,6 +85,8 @@ export type {
   GateRule, GateViolation, PublicationContext, PublicationDecision
 } from "./publication-gate.ts";
 
+export { lostWithCaveats } from "./caveats.ts";
+
 export {
   audienceOfContext, exportPack, filterPackByRights, findExportLeaks
 } from "./export-filter.ts";
@@ -176,3 +178,13 @@ export type {
   AdversarialKind, Builder, EvalDossier, EvalGateDecision, EvalGateOptions, EvalPolicy, EvalViolation, EvalViolationCode, Grader, IndependenceVerdict, SuiteChange,
   SuiteDefinition, SuiteTask
 } from "./eval-gate.ts";
+
+export { INJECTION_RULE_IDS, scanInjectionDeep } from "./injection-scanner.ts";
+export { VERIFICATION_RULES, checkPackForUse, verifyExpertPack } from "./verification.ts";
+export type {
+  PackUseCheck, PackUseWithheld, SupportEvaluator, SupportEvidence, SupportResult, VerificationContext, VerificationFinding, VerificationReport, VerificationRule
+} from "./verification.ts";
+export { INJECTION_REVIEW_OUTCOMES, INJECTION_REVIEW_TASK, runInjectionReview } from "./injection-review.ts";
+export type {
+  InjectionReviewContext, InjectionReviewFlag, InjectionReviewOutcome, InjectionReviewRequest, InjectionReviewResponse, InjectionReviewResult, InjectionReviewer
+} from "./injection-review.ts";
