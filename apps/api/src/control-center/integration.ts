@@ -789,9 +789,11 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
         const isModelProvider = def.category === "model_provider";
         // WP-H0 (JARVIS-087): en modellleverandør pauses med målet `model:<id>` (ikke et tool_id) og stanses også av et tilbakekall av nøkkelen - ModelGateway leser begge live (se provider-pause.ts).
         // Pause/tilbakekall tilbys fra AI Center; her vises kun tilstanden, så to sentre aldri har hver sin knapp for det samme.
+        // En lagret frys under register-id-en (f.eks. `gmail` ved siden av verktøy-id-en `email`) håndheves for connectorens handlinger: kortet skal vise den, og «Opphev» må fjerne nettopp den.
+        const registerFrozenAt = isModelProvider ? undefined : frozen.get(def.id);
         const frozenAt = isModelProvider
           ? frozen.get(modelFreezeTarget(def.id))
-          : v.freeze_target !== null ? frozen.get(v.freeze_target) : v.tool_ids.map((t) => frozen.get(t)).find((x) => x !== undefined);
+          : (v.freeze_target !== null ? frozen.get(v.freeze_target) : v.tool_ids.map((t) => frozen.get(t)).find((x) => x !== undefined)) ?? registerFrozenAt;
         const revokedRefs = (isModelProvider ? def.credential_refs : v.effective_refs).filter((r) => revoked.has(r));
 
         // --- helse: siste måling vinner (minne, revisjon, modellmesh, kostnadsrader)
@@ -925,24 +927,27 @@ export function createIntegrationCenter(deps: IntegrationCenterDeps): ControlCen
             description_no: `Kjører ${def.display_name}s trygge lesetest mot leverandøren nå (ingen endring, resultatet oppdaterer helsen).`, ...anchor
           }));
         }
-        if (v.freeze_target !== null) {
+        // Opphevelsen peker på register-id-en når frysen er lagret der (fjerner den og connectorens eget verktøy-mål, aldri andres), ellers på verktøy-id-en.
+        const unfreezeTarget = registerFrozenAt !== undefined ? def.id : v.freeze_target;
+        if (frozenAt !== undefined && unfreezeTarget !== null) {
+          actions.push(controlAction({
+            id: `integration.unfreeze:${def.id}`, label: `Gjenoppta ${def.display_name}`, endpoint: "/executive/mutate",
+            body: { action: "unfreeze_connector", parameters: { connector_id: unfreezeTarget } },
+            risk_class: riskOf(deps.toolGateway, "executive", "unfreeze_connector"), requires_step_up: actionRequiresStepUp("unfreeze_connector"), reversible: true,
+            description_no: unfreezeTarget === v.freeze_target
+              ? `Opphever pausen av verktøyet «${unfreezeTarget}»: ${def.display_name}-handlinger virker igjen.`
+              : `Opphever frysen av tilkoblingen «${unfreezeTarget}»: ${def.display_name}-handlinger virker igjen.`,
+            rollback_no: "Pause connectoren på nytt.", ...anchor
+          }));
+        } else if (v.freeze_target !== null && v.configured === "yes") {
           const target = v.freeze_target;
-          if (frozenAt !== undefined) {
-            actions.push(controlAction({
-              id: `integration.unfreeze:${def.id}`, label: `Gjenoppta ${def.display_name}`, endpoint: "/executive/mutate",
-              body: { action: "unfreeze_connector", parameters: { connector_id: target } },
-              risk_class: riskOf(deps.toolGateway, "executive", "unfreeze_connector"), requires_step_up: actionRequiresStepUp("unfreeze_connector"), reversible: true,
-              description_no: `Opphever pausen av verktøyet «${target}»: ${def.display_name}-handlinger virker igjen.`, rollback_no: "Pause connectoren på nytt.", ...anchor
-            }));
-          } else if (v.configured === "yes") {
-            actions.push(controlAction({
-              id: `integration.freeze:${def.id}`, label: `Pause ${def.display_name}`, endpoint: "/executive/mutate",
-              body: { action: "freeze_connector", parameters: { connector_id: target, reason: "Pauset av eier fra kontrollsenteret" } },
-              risk_class: riskOf(deps.toolGateway, "executive", "freeze_connector"), requires_step_up: actionRequiresStepUp("freeze_connector"), reversible: true,
-              description_no: `Stanser ALLE handlinger mot verktøyet «${target}» (${def.display_name}) umiddelbart - også planlagte jobber og varsler som bruker det.`,
-              rollback_no: "Gjenoppta connectoren (opphev pausen).", ...anchor
-            }));
-          }
+          actions.push(controlAction({
+            id: `integration.freeze:${def.id}`, label: `Pause ${def.display_name}`, endpoint: "/executive/mutate",
+            body: { action: "freeze_connector", parameters: { connector_id: target, reason: "Pauset av eier fra kontrollsenteret" } },
+            risk_class: riskOf(deps.toolGateway, "executive", "freeze_connector"), requires_step_up: actionRequiresStepUp("freeze_connector"), reversible: true,
+            description_no: `Stanser ALLE handlinger mot verktøyet «${target}» (${def.display_name}) umiddelbart - også planlagte jobber og varsler som bruker det.`,
+            rollback_no: "Gjenoppta connectoren (opphev pausen).", ...anchor
+          }));
         }
         for (const ref of v.effective_refs) {
           if (revoked.has(ref)) {

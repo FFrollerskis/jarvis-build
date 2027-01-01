@@ -695,6 +695,19 @@ describe("handlinger: peker på eksisterende ruter, speiler rutenes regler", () 
     expect(actionIds(r)).toContain("integration.unfreeze:slack");
     expect(r.actions.find((a) => a.id === "integration.unfreeze:slack")).toMatchObject({ section_id: "not_configured", item_id: "slack" });
   });
+
+  it("en frys lagret under register-id-en vises på kortet, og «Opphev» peker på den (også der verktøyet ikke kan pauses fra kortet)", async () => {
+    const r = await build({ frozen: ["gmail", "stripe"] }).run();
+    for (const id of ["gmail", "stripe"]) {
+      expect(r.sections.flatMap((s) => s.items).find((i) => i.id === id)?.detail_no, id).toContain("PAUSET");
+      expect(r.actions.find((a) => a.id === `integration.unfreeze:${id}`), id).toMatchObject({ body: { action: "unfreeze_connector", parameters: { connector_id: id } }, requires_step_up: true });
+      expect(actionIds(r), id).not.toContain(`integration.freeze:${id}`);
+    }
+    // Kun verktøy-id-en lagret: uendret (knappen peker på verktøyet, og Stripe-kortet har ingen).
+    const toolRows = await build({ frozen: ["email", "finance_stripe"] }).run();
+    expect(toolRows.actions.find((a) => a.id === "integration.unfreeze:gmail")).toMatchObject({ body: { parameters: { connector_id: "email" } } });
+    expect(actionIds(toolRows)).not.toContain("integration.unfreeze:stripe");
+  });
 });
 
 describe("drift: det senteret påstår må stå i koden", () => {
