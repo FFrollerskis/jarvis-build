@@ -120,13 +120,18 @@ Registeret ruller ikke tilbake noe.
 3. Rull tilbake slik en utrulling faktisk gjøres (se `NAS_UPDATE_HF1_HF2.md`): `git checkout <lkg sha>` og `sudo docker compose --env-file .env -f infra/local/docker-compose.yml up -d --build` (med de samme override-filene du ellers bruker). Databasemigrasjoner rulles **ikke** tilbake: sammenlign `migration_head` i manifestet med det basen har kjørt før du bytter versjon. Et nytt bygg gir ikke nødvendigvis de samme image-id-ene. Gå tilbake til grenen med `git switch main` når du er ferdig.
 4. Registrer dommen for commiten du nå kjører: `ops/nas/release.sh record manifest --sha <lkg sha> --health healthy --manifest-stdin --confirm <t> < manifest.json`.
 
+**Ren konfigfeil** (commiten er god, bare konfigurasjonen var feil): ikke sjekk ut en eldre commit. Gjenopprett forrige konfigurasjon på **samme commit**, start på nytt og registrer dommen for den commiten (som i steg 4, men med samme sha og uten `--lkg`). Har du registrert en tilbakerulling (steg 1), gjelder den hele commiten: den blir først sist kjent god igjen gjennom en **ny utgivelse** til `full` (en grunnlinje med `--lkg` avslås med `lkg_sha_rolled_back`, også med `--manual-baseline`), og til da viser `status` en eldre commit (eller ingen). Registrerte du bare en usunn dom (ingen tilbakerulling), og commiten har ingen åpen utgivelse, kan den settes som grunnlinje igjen med `--lkg`; da kreves `--manual-baseline` hvis en annen commit er sist kjent god.
+
 ## 7. Kjente begrensninger
 
 - Utrullinger du gjør uten å registrere dem, telles ikke i budsjettet. Registeret kan ikke vite om dem.
 - Klassen og typen oppgis av deg; registeret kontrollerer bare gulvet.
 - Helsedommen, utrullingene og review-referansen er attestert av deg.
 - Eval-laben kjører en **modell** gjennom ModelGateway i den installasjonen som kjører nå, ikke kandidatcommitens kode. Bindingen `rel:<sha>` i `request_id` er din attestasjon av at kjøringene gjelder denne utgivelsen. En endring i prompt, personlighet eller ruting måles derfor bare så langt kjøringene du starter faktisk bruker den (kandidat-evaluering uten sideeffekter hører til del c).
-- LKG må være en **annen commit** enn kandidaten. En ren konfigendring uten ny commit kan derfor ikke gå gjennom registeret.
+- LKG må være en **annen commit** enn kandidaten. En ren konfigendring uten ny commit kan derfor bare gå gjennom registeret (som en ny utgivelse av samme commit) når det også finnes en sist kjent god for en annen commit, typisk en eldre; ellers avslås trinnet med `last_known_good_missing`.
+- `record deploy` for en ikke autorisert `canary`- eller `full`-utrulling varsler bare i tørrkjøringen om at forlating dermed stenges; kommandoen med `--confirm` gjentar ikke varselet (`DEFERRED`).
+- Tørrkjøringen av `record rollback` sier at utgivelsen stoppes, men tilbakerullingen gjelder hele commiten. `status` og senteret viser en annen utgivelse av samme commit som vanlig selv om den er stoppet, og senterets rad for sist kjent god kan stå som i orden selv om kjede-raden er `FAIL` (`DEFERRED`).
+- En for høy `--class` ved `plan --confirm` (også en skrivefeil) hever klassegulvet for commiten permanent, også om utgivelsen forlates (`DEFERRED`).
 - En fjernet hale av hendelseskjeden (de siste hendelsene slettet av en administrator med triggerne avslått) oppdages ikke av kjeden alene.
 - Kjeden dekker hendelsene og manifestene, ikke utgivelsesraden: en administrator med triggerne avslått kan endre trinnet eller bundet evidens på en rad uten at kjeden merker det.
 - Endring av migrasjonsskjema under en utrulling er ikke en del av registeret.

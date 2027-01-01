@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import {
-  CHANGE_KINDS, NEXT_STAGE, assessAdvance, currentLkg, decidePlan, getRelease, listReleases, releaseSchemaPresent, verifyReleaseChain,
+  CHANGE_KINDS, NEXT_STAGE, assessAdvance, currentLkg, decidePlan, getRelease, listReleases, manifestDigest, releaseSchemaPresent, verifyReleaseChain,
   type AdvanceInput, type ManifestContent, type ReleaseClass, type SystemSignals
 } from "../src/index.ts";
 import { writeAbandon, writeAdvance, writeDeploy, writeManifest, writePlan, writeRefusedPlan, writeRollback, type ReleaseActor } from "../src/evolution/release-writer.ts";
@@ -233,6 +233,46 @@ describe("append-only og hash-kjede", () => {
     } finally {
       await admin.query(original);
     }
+  });
+  it("en ekstra manifesthendelse for samme rad gir brutt kjede og ingen sist kjent god fra raden", async () => {
+    await baseline(sha("0"));
+    await baseline(sha("1"), true);
+    expect((await currentLkg(admin, null))!.git_sha).toBe(sha("1"));
+    const id = await plan(sha("2"));
+    // En kopi av registreringshendelsen settes inn av admin. Selve hendelseskjeden er intakt (databasen regner hashen), så kun manifestkontrollene kan fange den.
+    const extra = await admin.query(
+      `INSERT INTO release_events (release_id, event_type, stage, actor, evidence)
+       SELECT release_id, event_type, stage, actor, evidence FROM release_events WHERE event_type = 'manifest' AND evidence::jsonb->>'git_sha' = $1
+       RETURNING (evidence::jsonb->>'manifest_seq')::int AS manifest_seq`,
+      [sha("1")]
+    );
+    expect(extra.rows).toHaveLength(1);
+    expect(await verifyReleaseChain(admin)).toMatchObject({ ok: false, broken_seq: null, broken_manifest_seq: extra.rows[0]!["manifest_seq"] });
+    expect((await currentLkg(admin, null))!.git_sha).toBe(sha("0"));
+    expect(await step(id)).toMatchObject({ ok: false, reasons: ["register_chain_broken"] });
+    expect((await getRelease(admin, id))!.stage).toBe("shadow");
+  });
+  it("en manifesthendelse med en annen utgivelses-id enn raden gir brutt kjede og ingen sist kjent god fra raden", async () => {
+    await baseline(sha("0"));
+    const id = await plan(sha("2"));
+    // Admin setter inn en manifestrad uten utgivelse og en hendelse med riktig avtrykk. `eventReleaseId` er det eneste som skiller de to tilfellene.
+    const insertPair = async (git_sha: string, eventReleaseId: string | null): Promise<number> => {
+      const content = manifest(git_sha);
+      const row = await admin.query(
+        "INSERT INTO release_manifests (git_sha, images, config_hash, migration_head, health, lkg) VALUES ($1, $2::jsonb, $3, $4, $5, $6) RETURNING manifest_seq::int AS manifest_seq",
+        [content.git_sha, JSON.stringify(content.images), content.config_hash, content.migration_head, content.health, content.lkg]
+      );
+      const manifest_seq = row.rows[0]!["manifest_seq"] as number;
+      await admin.query("INSERT INTO release_events (release_id, event_type, actor, evidence) VALUES ($1, 'manifest', 'person:x', $2)",
+        [eventReleaseId, JSON.stringify({ manifest_seq, manifest_digest: manifestDigest(content), git_sha, health: content.health, lkg: content.lkg })]);
+      return manifest_seq;
+    };
+    await insertPair(sha("3"), null); // kontroll: samme innsetting med lik utgivelses-id (ingen) godtas
+    expect((await currentLkg(admin, null))!.git_sha).toBe(sha("3"));
+    expect((await verifyReleaseChain(admin)).ok).toBe(true);
+    const tampered = await insertPair(sha("1"), id);
+    expect(await verifyReleaseChain(admin)).toMatchObject({ ok: false, broken_seq: null, broken_manifest_seq: tampered });
+    expect((await currentLkg(admin, null))!.git_sha).toBe(sha("3"));
   });
   it("et avslått forslag lagrer KUN lukkede verdier: fritekst blir `ukjent` og havner aldri i den uforanderlige loggen", async () => {
     await writeRefusedPlan(admin, ACTOR, { git_sha: "ikke en sha; DROP", change_class: "E9", kind: "hva som helst", reasons: ["e3_forbidden", "En fri setning med mellomrom", "kind_unknown"] });
