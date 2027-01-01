@@ -1,8 +1,10 @@
 import { DRIFT_THRESHOLDS as T } from "./definitions.ts";
-import type { DriftFinding, DriftReport, SeriesId, SeriesWindow, SloSource } from "./types.ts";
+import type { BaseSeriesId, DriftFinding, DriftReport, SeriesWindow, SloSource } from "./types.ts";
 
-const SERIES: readonly SeriesId[] = ["model:CHAT", "model:BACKGROUND", "tools", "jobs"];
-const SRC: Record<SeriesId, string> = { "model:CHAT": "cost_events (CHAT)", "model:BACKGROUND": "cost_events (bakgrunn)", tools: "tool_executions", jobs: "tasks" };
+const SERIES: readonly BaseSeriesId[] = ["model:CHAT", "model:BACKGROUND", "tools", "jobs"];
+/** Antall grunnserier (WP-EV2 teller dem med når de utvidede baselinene legges til). */
+export const BASE_DRIFT_SERIES_COUNT = SERIES.length;
+const SRC: Record<BaseSeriesId, string> = { "model:CHAT": "cost_events (CHAT)", "model:BACKGROUND": "cost_events (bakgrunn)", tools: "tool_executions", jobs: "tasks" };
 
 const pct = (x: number) => `${Math.round(x * 100)} %`;
 const sec = (ms: number) => `${Math.round(ms / 100) / 10} s`;
@@ -11,7 +13,7 @@ const sec = (ms: number) => `${Math.round(ms / 100) / 10} s`;
  * Ren driftdeteksjon: sammenligner siste vindu mot en baseline (uken før). Krever nok data i BEGGE vinduer, ellers `insufficient` (ingen
  * påstand om verken drift eller stabilitet). Terskler er konservative og krever også en minste absolutt endring.
  */
-export function detectDrift(series: SeriesId, baseline: SeriesWindow, recent: SeriesWindow): { findings: DriftFinding[]; sufficient: boolean } {
+export function detectDrift(series: BaseSeriesId, baseline: SeriesWindow, recent: SeriesWindow): { findings: DriftFinding[]; sufficient: boolean } {
   if (recent.count < T.min_recent_samples || baseline.count < T.min_baseline_samples) return { findings: [], sufficient: false };
   const findings: DriftFinding[] = [];
   const common = { series, baseline_samples: baseline.count, recent_samples: recent.count, source: SRC[series] };
@@ -46,7 +48,7 @@ export async function computeDrift(source: SloSource, now: Date): Promise<DriftR
   const recentFrom = new Date(now.getTime() - T.recent_hours * 3_600_000);
   const baselineFrom = new Date(recentFrom.getTime() - T.baseline_days * 86_400_000);
   const findings: DriftFinding[] = [];
-  const insufficient: SeriesId[] = [];
+  const insufficient: BaseSeriesId[] = [];
   await Promise.all(
     SERIES.map(async (series) => {
       try {

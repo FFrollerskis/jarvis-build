@@ -4,8 +4,9 @@ import {
   financeWithheldMarker, isFinanceConnectorId, isFinanceDerivedSituationDomain, isFinanceToolId, isKnownNonFinanceConnectorId, isKnownNonFinanceCredentialRef,
   type ConnectorStatus, type FinanceWithheldMarker
 } from "@jarvis/tool-gateway";
+import { OUTCOME_COST_NOTE_PREFIX } from "./slo/extended.ts";
 import { composeSloReport } from "./slo/report.ts";
-import type { SloReport } from "./slo/types.ts";
+import type { DriftFinding, SloReport } from "./slo/types.ts";
 import type { CapabilityStatus } from "./types.ts";
 
 /**
@@ -61,11 +62,33 @@ export function shapeConnectorsForCloud(connectors: readonly ConnectorStatus[]):
   return connectors.filter((c) => c.category !== "finance" && !isFinanceConnectorId(c.id));
 }
 
+/** Driftfunn med kostnad (AI-kost i øre): aldri til en sky-/ukjent modell. */
+const CLOUD_DROPPED_METRICS: ReadonlySet<DriftFinding["metric"]> = new Set(["cost_per_call_ore", "cost_per_outcome_ore"]);
+
 /**
- * SLO-rapporten uten kostnadsdriften («Kostnad per kall økte fra 3 til 6.7 øre»): `cost_per_call_ore`-funnene utelates og rapporten KOMPONERES PÅ NYTT fra resten (sammendraget bygges av de gjenværende funnene), så teksten
+ * SLO-rapporten uten kostnadsdriften («Kostnad per kall økte fra 3 til 6.7 øre», kost per vellykket utfall): kostfunnene utelates og rapporten KOMPONERES PÅ NYTT fra resten (sammendraget bygges av de gjenværende funnene), så teksten
  * aldri bærer en rest av kostnaden. Selve tjenestemålene (suksess, latens) har ingen kostnad og er uendret.
  */
 export function shapeSloReportForCloud(report: SloReport): SloReport & FinanceWithheldMarker {
-  const drift = report.drift === null ? null : { ...report.drift, findings: report.drift.findings.filter((f) => f.metric !== "cost_per_call_ore") };
-  return { ...composeSloReport({ as_of: report.as_of, slos: report.slos, drift, data_quality: report.data_quality }), ...financeWithheldMarker() };
+  // WP-EV2: de nye kostfunnene ut på samme måte, navn (suite) byttes mot en navnløs tekst, finansverktøy erstattes med visningen uten dem, og de kostnadsavledede «ikke målt»-linjene fjernes. Uten de nye feltene er alt uendret.
+  const drift = report.drift === null ? null : {
+    ...report.drift,
+    findings: report.drift.findings
+      .filter((f) => !CLOUD_DROPPED_METRICS.has(f.metric))
+      .map((f) => {
+        if (f.cloud_detail === undefined) return f;
+        const { cloud_detail, ...rest } = f;
+        delete rest.subject;
+        return { ...rest, detail: cloud_detail };
+      })
+  };
+  const slos = report.slos.map((s) => {
+    if (s.cloud_view === undefined) return s;
+    const { cloud_view, ...rest } = s;
+    delete rest.subject;
+    delete rest.evidence_detail;
+    return { ...rest, ...cloud_view };
+  });
+  const not_measured = report.not_measured.filter((line) => !line.startsWith(OUTCOME_COST_NOTE_PREFIX));
+  return { ...composeSloReport({ as_of: report.as_of, slos, drift, data_quality: report.data_quality, not_measured }), ...financeWithheldMarker() };
 }
