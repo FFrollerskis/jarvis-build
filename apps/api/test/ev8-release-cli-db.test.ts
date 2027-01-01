@@ -6,6 +6,7 @@ import type pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { SloReport } from "@jarvis/executive";
 import { canonicalizeManifest, publicKeyFingerprint } from "@jarvis/self-modification";
+import { actorFor, makeLab } from "../../../modules/eval-lab/test/support/harness.ts";
 import { draftManifest } from "../../../modules/self-modification/test/ev0-draft-fixture.ts";
 import { runReleaseCli, type ReleaseCliContext } from "../src/release-cli.ts";
 import { collectReleaseSignals, loadReleaseConstitution, parseReleasePlaneFlag, readEvalFact, REPO_CONSTITUTION_DIR } from "../src/release-signals.ts";
@@ -181,6 +182,30 @@ async function wipe(): Promise<void> {
 const plan = ["plan", "--sha", SHA, "--class", "E0", "--kind", "config"];
 const manifestArgs = ["record", "manifest", "--sha", "b".repeat(40), "--health", "healthy", "--lkg"];
 const planned = async (): Promise<string> => /registrert utgivelse ([0-9a-f-]{36})/.exec((await cli([...plan, "--confirm", T])).out)![1]!;
+
+describe("eval-beviset fra den EKTE eval-laben (ikke seedede rader): runbookens steg 3 virker hele veien", () => {
+  beforeEach(wipe);
+  it("`run_suite` med request_id `rel:<sha>` og en blind dom `pass` fra eval-laben låser opp `advance` (samme rader, samme RLS som i drift)", async () => {
+    const sha = "7".repeat(40); // egen commit: request_id er unik per tenant og rom, og de seedede radene over bruker SHA
+    const { service } = makeLab(db);
+    const actor = actorFor(T, "business", P);
+    // Eval-laben gir `pass` først ved minst 20 sammenlignede oppgaver (`min_tasks`); færre gir `insufficient_data` og dermed ingen utgivelse (runbooken §3).
+    for (let i = 0; i < 20; i += 1) await service.createTask(actor, { task_key: `oppgave-${i}`, category: "reasoning", prompt: `Oppgave ${i}: hva er ${i} pluss 1?`, checks: [{ kind: "contains", value: "svar" }] });
+    const current = await service.runSuite(actor, { request_id: "base-run-ekte", provider: "local_llm" });
+    const candidate = await service.runSuite(actor, { request_id: `rel:${sha}`, provider: "ollama" });
+    const view = await service.openComparison(actor, { current_run_id: current.run_id, candidate_run_id: candidate.run_id, candidate_author: "external" });
+    const verdict = await service.recordVerdict(actor, { comparison_id: view.comparison_id, choices: view.pairs.map((p) => ({ task_key: p.task_key, preferred: "tie" as const })) });
+    expect(verdict).toMatchObject({ conclusion: "pass" });
+    expect(await readEvalFact(db.appPool, T, view.comparison_id, sha)).toEqual({ ok: true, comparison_id: view.comparison_id });
+
+    expect((await cli([...manifestArgs, "--manifest-stdin", "--confirm", T])).code).toBe(0);
+    const id = /registrert utgivelse ([0-9a-f-]{36})/.exec((await cli(["plan", "--sha", sha, "--class", "E0", "--kind", "config", "--confirm", T])).out)![1]!;
+    const signed = await signedConstitution();
+    const advance = await cli(["advance", "--release", id, "--eval", view.comparison_id, "--confirm", T], { configDir: signed.dir, env: { JARVIS_EV_RELEASE_PLANE: "on", ...signed.env } });
+    expect({ code: advance.code, out: advance.out }).toMatchObject({ code: 0 });
+    expect((await db.adminPool.query("SELECT stage, eval_comparison_id FROM release_runs WHERE release_id = $1", [id])).rows[0]).toEqual({ stage: "staging", eval_comparison_id: view.comparison_id });
+  });
+});
 
 describe("CLI: bruksregler (exit 2) - ingenting leses eller skrives", () => {
   beforeEach(wipe);
