@@ -1,13 +1,14 @@
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { MemorySpace } from "@jarvis/contracts";
-import { summarizeCall } from "@jarvis/core";
+import { scanForSecrets, summarizeCall } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import {
   BusinessMergeError, BusinessMergeService, BusinessService, MERGE_MOVES, companyDomainKey, crmMergeCardNote, normalizeEmail, normalizeName,
   type MergeEntityType, type MergeErrorCode, type MergeResult, type SplitConsentPort
 } from "../src/index.ts";
 import { BusinessCrossScopeReferenceError } from "../src/references.ts";
+import { mergeCardLines } from "../src/merge.ts";
 import { BusinessTransport } from "../src/transport.ts";
 import { CHILD_SEEDERS, OWNER, seedCompany, seedContact, seedTenant, snapshot, startMergeDb, type ChildLink, type MergeDb } from "./support/merge-db.ts";
 
@@ -706,10 +707,10 @@ describe("transporten: identiteten må eie tenanten, en skriving krever en perso
   });
 });
 
-describe("fiksrunde 1: gjentakelse etter oppdeling, samtykke-porten, revisjon, liste og vakter", () => {
+describe("gjentakelse etter oppdeling, samtykke-porten, revisjon, liste og vakter", () => {
   const joined = (parts: readonly string[]): string => parts.join("-");
 
-  it("M1: samme idempotensnøkkel etter en oppdeling melder ALDRI at sammenslåingen er utført (ingenting endres); ny eller ingen nøkkel virker", async () => {
+  it("samme idempotensnøkkel etter en oppdeling melder ALDRI at sammenslåingen er utført (ingenting endres); ny eller ingen nøkkel virker", async () => {
     const t = await tenant();
     const a = await seedCompany(db.admin, t, `${t}-a`);
     const b = await seedCompany(db.admin, t, `${t}-b`);
@@ -778,7 +779,7 @@ describe("fiksrunde 1: gjentakelse etter oppdeling, samtykke-porten, revisjon, l
     ]);
   });
 
-  it("A6: listen over aktive sammenslåinger sier fra når den kuttes", async () => {
+  it("listen over aktive sammenslåinger sier fra når den kuttes", async () => {
     const t = await tenant();
     for (let i = 0; i < 3; i += 1) {
       const [a, b] = [await seedCompany(db.admin, t, `${t}-${i}a`), await seedCompany(db.admin, t, `${t}-${i}b`)];
@@ -791,7 +792,7 @@ describe("fiksrunde 1: gjentakelse etter oppdeling, samtykke-porten, revisjon, l
     expect([all.active_merges.length, all.truncated]).toEqual([3, false]);
   });
 
-  it("D03: en sammenslåing kan bare deles opp én gang, også for en skriver utenfor tjenesten (unik indeks)", async () => {
+  it("en sammenslåing kan bare deles opp én gang, også for en skriver utenfor tjenesten (unik indeks)", async () => {
     const t = await tenant();
     const a = await seedCompany(db.admin, t, `${t}-a`);
     const b = await seedCompany(db.admin, t, `${t}-b`);
@@ -807,7 +808,7 @@ describe("fiksrunde 1: gjentakelse etter oppdeling, samtykke-porten, revisjon, l
   it.each([
     { kind: "selskaper", table: "business_companies", key: "company_id", seed: seedCompany },
     { kind: "kontakter", table: "business_contacts", key: "contact_id", seed: seedContact }
-  ])("A8: to samtidige direkte skrivere kan ikke lage en sirkel (a -> b og b -> a): $kind", async ({ table, key, seed }) => {
+  ])("to samtidige direkte skrivere kan ikke lage en sirkel (a -> b og b -> a): $kind", async ({ table, key, seed }) => {
     const t = await tenant();
     const a = await seed(db.admin, t, `${t}-a`);
     const b = await seed(db.admin, t, `${t}-b`);
@@ -830,7 +831,7 @@ describe("fiksrunde 1: gjentakelse etter oppdeling, samtykke-porten, revisjon, l
     expect(await count(`SELECT count(*)::int AS n FROM ${table} WHERE tenant_id = $1 AND merged_into_id IS NOT NULL`, [t])).toBe(1);
   });
 
-  it("S09: søk etter selskaper og kontakter skjuler tombstonen når bare DEN typen er slått sammen", async () => {
+  it("søk etter selskaper og kontakter skjuler tombstonen når bare DEN typen er slått sammen", async () => {
     const t = await tenant();
     const oldCompany = await business.createCompany(t, SP, { name: "Kvartsgården AS" });
     const newCompany = await business.createCompany(t, SP, { name: "Kvartsgården Drift AS" });
@@ -844,7 +845,7 @@ describe("fiksrunde 1: gjentakelse etter oppdeling, samtykke-porten, revisjon, l
     expect((await business.findContacts(u, SP, "Basalt")).map((c) => c.contact_id)).toEqual([newContact.contact_id]);
   });
 
-  it("R01: en ny kobling til en sammenslått KONTAKT avvises av tjenesten (kryss-omfang), ikke bare av databasevakten", async () => {
+  it("en ny kobling til en sammenslått KONTAKT avvises av tjenesten (kryss-omfang), ikke bare av databasevakten", async () => {
     const t = await tenant();
     const oldContact = await business.createContact(t, SP, { name: "Gneis Gammel" });
     const newContact = await business.createContact(t, SP, { name: "Gneis Ny" });
@@ -854,7 +855,7 @@ describe("fiksrunde 1: gjentakelse etter oppdeling, samtykke-porten, revisjon, l
   });
 });
 
-describe("fiksrunde 1: bekreftelseskortets tilleggsvisning (L4)", () => {
+describe("bekreftelseskortets tilleggsvisning", () => {
   const identity = (tenantId: string) => ({ tenant_id: tenantId });
 
   it("begge sider med firma, opprettet-dato og antall koblede rader (aldri e-post eller telefon), og samtykkelinjen", async () => {
@@ -911,6 +912,16 @@ describe("fiksrunde 1: bekreftelseskortets tilleggsvisning (L4)", () => {
     }
   });
 
+  it("en rad i et annet minneområde vises ikke på kortet", async () => {
+    const t = await tenant();
+    const source = await seedContact(db.admin, t, `${t}-src`, {});
+    const target = await seedContact(db.admin, t, `${t}-dst`, {});
+    const note = crmMergeCardNote(merge);
+    const args = { tenant_id: t, entity_type: "contact", source_id: source, target_id: target };
+    expect(await note("business.merge_records", args, identity(t))).toContain("Kilde:");
+    expect(await note("business.merge_records", { ...args, memory_space: "personal" }, identity(t))).toBeUndefined();
+  });
+
   it("selskaper: ingen firma- og samtykkelinje; ett koblet rad skrives i entall", async () => {
     const t = await tenant();
     const source = await seedCompany(db.admin, t, `${t}-a`, { createdAt: "2026-05-01T12:00:00Z" });
@@ -938,5 +949,30 @@ describe("fiksrunde 1: bekreftelseskortets tilleggsvisning (L4)", () => {
     expect(await note("business.merge_records", { ...args, source_id: `${t}-finnes-ikke` }, identity(t))).toBeUndefined();
     expect(await note("business.split_merge", { tenant_id: t, merge_id: "biz-mg-finnes-ikke" }, identity(t))).toBeUndefined();
     expect(await note("business.create_contact", args, identity(t))).toBeUndefined();
+  });
+});
+
+describe("bekreftelseskortets linjer får plass i den lagrede visningen (400 tegn)", () => {
+  // Tegn utenfor grunnplanet tar to UTF-16-enheter hver.
+  const side = (label: string) => ({ label, company: "biz-co", company_name: "\u{1F9F1}".repeat(60), created: "2026-01-02", linked: 1 });
+  const stored = (lines: readonly string[]) => lines.map((line) => `⟦${line}⟧`).join("\n");
+  const nameLength = (line: string) => [...(/firma (.*?) · opprettet/u.exec(line)![1] as string)].length;
+
+  it.each([[0, 60], [52, 60], [53, 40], [135, 30], [175, 20], [215, 10]])("med %i tegn fast tekst får firmanavnene %i tegn, og den faste linjen kommer én gang, sist", (filler, expected) => {
+    const tail = ["x".repeat(filler)];
+    const lines = mergeCardLines("contact", [side("Kilde"), side("Mål")], tail);
+    expect(lines).toHaveLength(3);
+    expect(lines[2]).toBe(tail[0]);
+    expect([nameLength(lines[0]!), nameLength(lines[1]!)]).toEqual([expected, expected]);
+    expect(stored(lines).length).toBeLessThanOrEqual(400);
+  });
+
+  it("lengden måles slik teksten lagres: redigering som gjør den lengre, gir kortere navn", () => {
+    // Satt sammen ved kjøring: en tilordning skanneren redigerer til en LENGRE tekst.
+    const assignment = ["pass", "word="].join("") + "a1b2c3";
+    const lines = mergeCardLines("contact", [side("Kilde"), side("Mål")], [assignment, assignment]);
+    expect(scanForSecrets(assignment).text.length).toBeGreaterThan(assignment.length);
+    expect(scanForSecrets(stored(lines)).text.length).toBeLessThanOrEqual(400);
+    expect(nameLength(lines[0]!)).toBe(40);
   });
 });

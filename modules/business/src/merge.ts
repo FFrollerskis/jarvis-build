@@ -482,7 +482,7 @@ export class BusinessMergeService {
         moved = Object.values(merge.moved).reduce((sum, rows) => sum + rows.length, 0);
       }
       const { table, id } = ENTITY[type];
-      const sides: Array<{ label: string; company: string | null; company_name: string | null; created: string; linked: number }> = [];
+      const sides: MergeCardSide[] = [];
       for (const [label, recordId] of [["Kilde", sourceId], ["Mål", targetId]] as const) {
         const row = (await client.query(
           type === "contact"
@@ -507,20 +507,7 @@ export class BusinessMergeService {
           ? "Samtykke vurderes samlet etter sammenslåingen: strengeste gjelder."
           : "Samtykke: tilbaketrekkinger og avslag fra sammenslåingen videreføres til begge.");
       }
-      const render = (nameMax: number): string[] => [
-        ...sides.map((side) => {
-          const firm = type !== "contact" ? "" : side.company === null ? "uten firma · " : side.company_name === null ? "firma ukjent · " : `firma ${cardName(side.company_name, nameMax)} · `;
-          return `${side.label}: ${firm}opprettet ${side.created} · ${side.linked} ${side.linked === 1 ? "koblet rad" : "koblede rader"}`;
-        }),
-        ...tail
-      ];
-      // Kortets lagrede visning kuttes (`CARD_DISPLAY_MAX_CHARS`): korter firmanavnene til alt får plass, så samtykkelinjen sist aldri faller bort. Målt som det lagres (etter hemmelighetsskanning).
-      let lines = render(60);
-      for (const nameMax of [40, 30, 20, 10]) {
-        if (scanForSecrets(cardNoteText(lines)).text.length <= CARD_DISPLAY_MAX_CHARS) break;
-        lines = render(nameMax);
-      }
-      return lines;
+      return mergeCardLines(type, sides, tail);
     });
   }
 
@@ -718,6 +705,29 @@ function cardName(value: string, max: number): string {
   if (findCardCharacterProblem(value) !== null) return "(navnet har skjulte tegn)";
   const shown = sanitizeParameterValue(value, max).replace(/[⟦⟧]/g, "");
   return shown === "" ? "(uten visbart navn)" : shown;
+}
+
+/** Én side på bekreftelseskortet. */
+export interface MergeCardSide { label: string; company: string | null; company_name: string | null; created: string; linked: number }
+
+/**
+ * Kortets linjer: begge sider og de faste linjene (`tail`). Kortets lagrede visning kuttes (`CARD_DISPLAY_MAX_CHARS`), så firmanavnene kortes trinnvis til alt får plass og samtykkelinjen sist aldri faller bort.
+ * Lengden måles slik teksten lagres (etter hemmelighetsskanningen, som kan gjøre den lengre).
+ */
+export function mergeCardLines(type: MergeEntityType, sides: readonly MergeCardSide[], tail: readonly string[]): string[] {
+  const render = (nameMax: number): string[] => [
+    ...sides.map((side) => {
+      const firm = type !== "contact" ? "" : side.company === null ? "uten firma · " : side.company_name === null ? "firma ukjent · " : `firma ${cardName(side.company_name, nameMax)} · `;
+      return `${side.label}: ${firm}opprettet ${side.created} · ${side.linked} ${side.linked === 1 ? "koblet rad" : "koblede rader"}`;
+    }),
+    ...tail
+  ];
+  let lines = render(60);
+  for (const nameMax of [40, 30, 20, 10]) {
+    if (scanForSecrets(cardNoteText(lines)).text.length <= CARD_DISPLAY_MAX_CHARS) break;
+    lines = render(nameMax);
+  }
+  return lines;
 }
 
 /**
