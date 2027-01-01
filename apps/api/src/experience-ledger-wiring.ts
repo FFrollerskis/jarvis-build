@@ -1,6 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
-import type { DataSensitivity } from "@jarvis/contracts";
+import { classifyTaskFamily, LEARNING_EXCLUDED_TOOL_KEYS, type DataSensitivity } from "@jarvis/contracts";
 import { enterErasureFence, redactForLog, registerSignalDrain, writeAudit, type SignalDrainProc } from "@jarvis/core";
 import {
   correctExperience, experienceStats, forgetExperience, getExperience, listExperiences, purgeExpiredExperiences, retentionWindows, runExperienceProjection,
@@ -67,10 +67,26 @@ export function experienceRetentionWindows(env: Readonly<Record<string, string |
   return retentionWindows(boundedInt(env["JARVIS_SITUATION_LOG_RETENTION_DAYS"], SIGNAL_LOG_RETENTION_BOUNDS.min, SIGNAL_LOG_RETENTION_BOUNDS.max, DEFAULT_SIGNAL_LOG_RETENTION_DAYS));
 }
 
+/**
+ * Har jobben fått tilgang til et økonomi- eller helseverktøy (`allowed_tools`: `tool_id` gir alle handlingene, `tool_id.action` kun den ene)? Da utelates jobben og kallene under den helt (D-378): det jobben
+ * kunne lese kan stå i det den gjorde. Samme verktøyliste som oppgavefamiliene bruker.
+ */
+function grantsExcludedTool(allowed: unknown): boolean {
+  if (!Array.isArray(allowed)) return false;
+  return allowed.some((entry: unknown) => {
+    if (typeof entry !== "string") return false;
+    const [tool, action] = entry.normalize("NFKC").toLowerCase().split(".", 2);
+    return (
+      LEARNING_EXCLUDED_TOOL_KEYS.some((key) => key === `${tool}.${action}` || (action === undefined && key.startsWith(`${tool}.`))) ||
+      classifyTaskFamily({ source: "tool_execution", tool_name: tool, action }).learning_blocks.includes("restricted_domain")
+    );
+  });
+}
+
 /** Fakta utledet av en jobbkontrakt i flukt (kontrakten lagres aldri av registeret). En sensitivitet som ikke kan bestemmes utelates, og da mangler fakta. */
 export function taskFactsOf(contract: unknown): TaskFacts {
   if (typeof contract !== "object" || contract === null) return { erased: false, memory_spaces: [] };
-  const read = contract as { erased?: unknown; agent_profile?: unknown; allowed_memory_spaces?: unknown };
+  const read = contract as { erased?: unknown; agent_profile?: unknown; allowed_memory_spaces?: unknown; allowed_tools?: unknown };
   if (read.erased === true) return { erased: true, memory_spaces: [] };
   const spaces = Array.isArray(read.allowed_memory_spaces) ? read.allowed_memory_spaces.filter((s): s is string => typeof s === "string") : [];
   let sensitivity: DataSensitivity | undefined;
@@ -79,6 +95,7 @@ export function taskFactsOf(contract: unknown): TaskFacts {
   } catch {
     sensitivity = undefined;
   }
+  if (grantsExcludedTool(read.allowed_tools)) sensitivity = "SECRET_RESTRICTED";
   return {
     erased: false,
     ...(typeof read.agent_profile === "string" ? { agent_profile: read.agent_profile } : {}),

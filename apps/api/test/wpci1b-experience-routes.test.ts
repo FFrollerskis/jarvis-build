@@ -1,8 +1,8 @@
 import { withTenantTransaction } from "@jarvis/core";
 import { experienceIdFor, retentionWindows, runExperienceProjection, type CorrectionTarget } from "@jarvis/learning";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { insertTask } from "../../../modules/learning/test/support/ci-db.ts";
-import { correctionAppender, correctionDedupeKey } from "../src/experience-correction.ts";
+import { insertTask, insertToolExecution, rearmToolExecution } from "../../../modules/learning/test/support/ci-db.ts";
+import { correctionAppender } from "../src/experience-correction.ts";
 import { createExperiencePorts } from "../src/experience-ledger-wiring.ts";
 import { OTHER, OWNER, OWNER_UI_EXPERIENCE_ENV, TENANT_A, TENANT_B, startOwnerUiWorld, type ApiReply, type Grant, type OwnerUiServer, type OwnerUiWorld } from "./support/owner-ui-harness.ts";
 
@@ -51,7 +51,7 @@ const correctedFlag = async (id: string): Promise<boolean | undefined> => (await
 interface EventRow { tenant_id: string; person_id: string; session_id: string | null; task_id: string | null; source: string; type: string; trust_level: string; actor_ref: string; memory_space_id: string | null; idempotency_key: string; envelope_version: number; payload: Record<string, unknown> }
 const events = (id: string): Promise<EventRow[]> =>
   q<EventRow>(`SELECT tenant_id, person_id, session_id, task_id, source, type, trust_level, actor_ref, memory_space_id, idempotency_key, envelope_version, payload
-                 FROM events WHERE type = 'CorrectionReceived' AND idempotency_key = $1`, [correctionDedupeKey(id)]);
+                 FROM events WHERE type = 'CorrectionReceived' AND starts_with(idempotency_key, $1) ORDER BY recorded_at`, [`ci-correction:${id}:`]);
 const allCorrectionEvents = async (): Promise<number> => Number((await q<{ n: string }>("SELECT count(*) AS n FROM events WHERE type = 'CorrectionReceived'"))[0]!.n);
 const rowOf = async (id: string): Promise<string | undefined> => (await q<{ j: string }>("SELECT to_jsonb(e)::text AS j FROM ci_experiences e WHERE experience_id = $1", [id]))[0]?.j;
 const deltasOf = async (id: string): Promise<number> =>
@@ -94,18 +94,40 @@ describe("rettelsen: én hendelse med kun referanser", () => {
     const again = await correct(id);
     expect(again.status).toBe(409);
     expect(again.body).toMatchObject({ error: "already_corrected" });
+    expect(again.headers.get("cache-control")).toBe("no-store");
     expect(await events(id)).toHaveLength(1);
     expect(await world.audit("ci.experience_corrected")).toHaveLength(1);
   });
 
-  it("rettelsen vises etter prosjektering: list (corrected), get (rettelsen) og stats; andre erfaringer merkes ikke", async () => {
+  it("et nytt utfall (ny utførelse under samme nøkkel) kan rettes på nytt; samme utfall kan ikke rettes to ganger", async () => {
+    const taskId = await insertTask(world.db.adminPool, { tenant: TENANT_A, person: OWNER });
+    const key = await insertToolExecution(world.db.adminPool, { tenant: TENANT_A, person: OWNER, taskId, status: "failed" });
+    await project();
+    const id = experienceIdFor(TENANT_A, "tool_executions", key);
+    expect((await correct(id)).status).toBe(200);
+    expect(await correctedFlag(id)).toBe(true);
+    expect((await correct(id)).status).toBe(409);
+    await rearmToolExecution(world.db.adminPool, TENANT_A, key, "succeeded");
+    await project();
+    expect(await correctedFlag(id)).toBe(false); // det nye utfallet er ikke rettet
+    expect((await correct(id)).status).toBe(200);
+    expect(await correctedFlag(id)).toBe(true);
+    expect((await correct(id)).status).toBe(409);
+    expect(await events(id)).toHaveLength(2);
+    expect(await world.audit("ci.experience_corrected")).toHaveLength(2);
+  });
+
+  it("rettelsen vises med en gang i listen, og etter prosjektering i get (rettelsen) og stats; andre erfaringer merkes ikke", async () => {
     const a = await seed();
     const b = await seed();
     expect([await correctedFlag(a.id), await correctedFlag(b.id)]).toEqual([false, false]);
     expect((await correct(a.id)).status).toBe(200);
+    expect([await correctedFlag(a.id), await correctedFlag(b.id)]).toEqual([true, false]);
     await project();
     expect([await correctedFlag(a.id), await correctedFlag(b.id)]).toEqual([true, false]);
-    const detail = (await call(READ, { action: "get", experience_id: a.id })).body.data;
+    const got = (await call(READ, { action: "get", experience_id: a.id })).body;
+    expect(Object.keys(got.data.experience)).not.toContain("source_digest");
+    const detail = got.data;
     expect(detail.corrections).toEqual([expect.objectContaining({ confirmation: "confirmed", correction_scope: "memory_space", prior_ref: `experience:${a.id}` })]);
     expect((await call(READ, { action: "stats" })).body.data.corrections).toBeGreaterThanOrEqual(1);
     expect(await deltasOf(a.id)).toBe(1);
@@ -186,8 +208,9 @@ describe("porten: kun den suverene eieren på en signert eier-kanal", () => {
     }
     expect(await events(id)).toEqual([]);
     expect(await world.audit("ci.experience_corrected")).toEqual([]);
-    // Eier-porten reviderer avslag mot eierens tenant (de tre første).
+    // Eier-porten reviderer avslag mot eierens tenant (de tre første), merket med handlingen.
     expect((await world.audit("tool.denied")).length).toBeGreaterThanOrEqual(2);
+    expect(await q("SELECT DISTINCT tool_id, action FROM audit_events WHERE type = 'tool.denied' AND session_id IN ('s-bad', 's-deleg-1')")).toEqual([{ tool_id: "experience_ledger", action: "correct" }]);
     // Og eieren selv kan fortsatt.
     expect((await correct(id)).status).toBe(200);
   });
@@ -242,7 +265,7 @@ describe("nødbremsen", () => {
     const reply = await correct(id);
     expect([reply.status, reply.body["kill_switch"]]).toEqual([200, "active"]);
     await project(); // bremset: hopper over
-    expect(await correctedFlag(id)).toBe(false);
+    expect(await correctedFlag(id)).toBe(true); // listen leser hendelsen selv, uten å vente på prosjektoren
     expect(await deltasOf(id)).toBe(0);
     server.setKillSwitch("off");
     await project();
@@ -288,7 +311,10 @@ describe("flagget AV", () => {
 });
 
 describe("produsenten: konvolutten og idempotensen", () => {
-  const target = (over: Partial<CorrectionTarget> = {}): CorrectionTarget => ({ experience_id: `exp_${"c".repeat(32)}`, memory_space_id: "personal", task_id: null, ...over });
+  const target = (over: Partial<CorrectionTarget> = {}): CorrectionTarget => {
+    const experience = over.experience_id ?? `exp_${"c".repeat(32)}`;
+    return { experience_id: experience, memory_space_id: "personal", task_id: null, dedupe_key: `ci-correction:${experience}:k_${"0".repeat(32)}`, ...over };
+  };
   const append = (actorSession: string, at: Date, t: CorrectionTarget): Promise<{ status: string }> =>
     withTenantTransaction(world.db.appPool, TENANT_A, (client) => correctionAppender(TENANT_A, { person_id: OWNER, session_id: actorSession }, () => at)(client, t));
 

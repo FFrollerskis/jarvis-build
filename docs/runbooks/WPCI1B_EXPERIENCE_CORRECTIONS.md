@@ -9,8 +9,9 @@ Registeret fra WP-CI1a (`docs/runbooks/WPCI1A_EXPERIENCE_LEDGER.md`) er fortsatt
 |---|---|---|
 | `POST /owner/experience-ledger/correct` («dette stemmer ikke») | `WIRED` bak `JARVIS_CI_EXPERIENCE` | `apps/api/src/experience-ledger-routes.ts`, `modules/learning/src/correction.ts` |
 | Produsent for `CorrectionReceived` | `WIRED` bak flagget | `apps/api/src/experience-correction.ts` |
-| Rettelsen inn i registeret (prosjektor -> `ci_session_deltas`), `corrected` i listen | `WIRED` | `producers/session-deltas.ts`, `owner-view.ts` |
+| `corrected` i listen (fra hendelsen, med en gang) og rettelsen inn i registeret (prosjektor -> `ci_session_deltas`) | `WIRED` | `owner-view.ts`, `producers/session-deltas.ts` |
 | Eierskjermen «Erfaringer» (liste, detaljer, oversikt, rett, glem) | `WIRED` bak tre flagg (§4) | `apps/api/src/owner-ui/surfaces/experience.ts`, `apps/web/owner.html` |
+| Eldre erfaringer: «Eldre enn» i skjermen og `--before` i CLI-en (høyst 100 om gangen) | `PARTIAL` (ingen «vis flere»-knapp; id-en limes inn) | `surfaces/experience.ts`, `experience-ledger-cli.ts` |
 | Nødbremse, rute-, hendelses-, tabell- og koblingsregistre | oppdatert | `config/security`, `config/system`, `config/owner-ui`, programindeksen |
 | DoD-testreferanser (DOD-01/02/03), status fortsatt `OPEN` | satt, ingen evidensfil | `config/learning/acceptance-map.json` |
 | Automatisk oppdaget samtale-rettelse og effekt på gjenbruk | `NOT_BUILT` (CI-7, eierstyrt) | |
@@ -28,17 +29,25 @@ slettevernet -> lås på registeret -> radlås på erfaringen -> `appendEventV2(
 |---|---|
 | `200 {"status":"corrected"}` | rettelsen er lagret |
 | `404 not_found` | ukjent, glemt eller annen tenants erfaring (ingen rad skrives) |
-| `409 already_corrected` | finnes allerede (idempotensnøkkel `ci-correction:<erfarings-id>`), også ved samtidige kall |
+| `409 already_corrected` | dette utfallet er allerede rettet (idempotensnøkkel `ci-correction:<erfarings-id>:<utfallets versjon>`), også ved samtidige kall |
 | `400` | ekstra felt eller fritekst, identitetsfelt, manglende `confirm`, ugyldig id |
 | `403` | ikke eier (`owner_required`) eller uten signert eier-økt (`step_up_required`) |
 
 Hendelsen (v2) bærer: `actor_ref user:<eier>`, erfaringens minneområde, jobb- og økt-id (når de har gyldig form), tillit `trusted` og nyttelasten `experience_ref`, `correction_scope: "memory_space"` (aldri `tenant`), `confirmation: "confirmed"` og `corrected_at`. Ingen tekst, ingen modell, ingen verktøy.
 **Erfaringsraden og utfallet endres aldri.** Rettelsen er en egen hendelse som vises på erfaringen (`get`) og i listen (`corrected`).
 
-Nødbremsen: `correct` er klasse `config` (virker, svaret merkes `kill_switch`), `forget` er klasse `stop` (virker alltid), prosjektoren står under bremsen, så `corrected` settes først når bremsen er av.
+**Rettelsen gjelder ett utfall.** Versjonen er status, grunnlag og observasjonstid slik erfaringen står når knappen trykkes (ikke nødvendigvis slik den sto da listen ble hentet). Får erfaringen et nytt utfall (også det samme utfallet fra en ny utførelse), er `corrected` igjen nei og det kan rettes på nytt; to trykk på samme utfall gir én rettelse. Deltaet husker versjonen (`target_ref ci_outcome:…`), og `get` merker hver rettelse med `current_outcome`.
 
-## 3. Sletting og personvern
+**Vilkår for senere konsumenter** (eieren kan rette et ANNET medlems erfaring): deltaets `person_id` er RETTEREN, ikke eieren av erfaringen (den utledes av erfaringen `prior_ref` peker på), og medlemsinnsynet avgjøres før rettelser får påvirke gjenbruk.
 
+Nødbremsen: `correct` er klasse `config` (virker, svaret merkes `kill_switch`), `forget` er klasse `stop` (virker alltid), prosjektoren står under bremsen. Listen viser likevel rettelsen med en gang (den leser hendelsen); detaljene får raden først når bremsen er av.
+
+## 3. Utelatelser, sletting og personvern
+
+Gjenkjente helseopplysninger, økonomiverktøy (også jobber som har fått tilgang til dem), strengt fortrolig innhold og gjesterom utelates. Andre jobber som bare nevner penger (f.eks. budsjett eller faktura) kan være med, kun som referanser uten tekst.
+(Samme tekst står på skjermen; helsegjenkjenningen er nøkkelordbasert og ikke uttømmende.)
+
+- Et rettelsesdelta får aldri lenger frist enn erfaringen det peker på, så oppryddingen tar begge samtidig og en senere medlemssletting finner ingen rest.
 - `forget` sletter erfaringen, unnlatelsen og rettelsesradene (`ci_session_deltas`) og merker kilden. **Den sletter ikke raden i `events`** (append-only; revisjon og bevis). Raden har kun referanser (erfarings-id, minneområde, jobb-/økt-id), ingen tekst.
 - Person-, område- og tenantsletting sletter heller ikke `events` (planens gruppe `append_only_evidence`). De avledede `ci_*`-radene slettes, og prosjektoren fanger aldri en rettelse av en erfaring som ikke lenger finnes (testet i `modules/erasure/test/wpci1b-correction-erasure.test.ts`).
 - Pseudonymisering av `events` ved sletting er en åpen eierbeslutning (gjelder hele tabellen, ikke bare denne hendelsestypen).
@@ -53,10 +62,11 @@ Tilbakerulling: fjern `JARVIS_CI_EXPERIENCE` (rutene er borte, 404) eller fjern 
 
 ## 5. Kjente begrensninger
 
-- `corrected` oppdateres når prosjektoren har lest hendelsen (sparket rett etter rettelsen; ellers neste runde).
+- `corrected` i listen gjelder med en gang; `get` og `ci_session_deltas` fylles av neste prosjektorrunde (sparket rett etter rettelsen; under nødbremsen først når bremsen er av).
 - En rettelse som peker på en erfarings-id som ikke finnes, undertrykkes for godt. En framtidig produsent som refererer til erfaringer som ikke er fanget ennå, må håndtere det selv.
-- Kun én rettelse per erfaring, ingen angre (glem erfaringen).
-- Eieren kan rette også et annet medlems erfaring i tenanten (rettelsen er en datarettighet); den klassifiseres som eier-plattformskriving.
+- Én rettelse per utfall, ingen angre (glem erfaringen). En ny utførelse registreres først av prosjektoren (høyst fem minutter), og en rettelse før det gjelder det forrige utfallet.
+- Eieren kan rette også et annet medlems erfaring i tenanten (rettelsen er en datarettighet); den klassifiseres som eier-plattformskriving. Vilkårene for senere konsumenter står i §2.
+- En rettet erfaring som glemmes, etterlater hendelsesraden i `events` (kun referanser, ingen tekst); det står også på skjermen.
 - Tabell- og koblingsvaktene er filgranulære: utboksens markør- og konsumentfunksjoner har fortsatt ingen kaller i drift.
 
 ## 6. Ikke verifisert

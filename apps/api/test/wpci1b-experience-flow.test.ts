@@ -223,10 +223,11 @@ describe("WP-CI1b DoD-flyt gjennom den ekte main.ts", () => {
       expect((await list()).every((row) => row.corrected === false)).toBe(true);
       const corrected = await post(second, "/owner/experience-ledger/correct", { grant_token: token, experience_id: id.write, confirm: true });
       expect(corrected.status, corrected.text).toBe(200);
-      // Ruten sparker prosjektoren selv; neste ordinære runde er fem minutter unna.
-      await waitFor(second, async () => (await list()).find((row) => row.experience_id === id.write)?.corrected === true, 60_000, "rettelsen vises");
+      // Listen viser rettelsen med en gang (hendelsen selv). Ruten sparker prosjektoren, og detaljene fylles deretter; neste ordinære runde er fem minutter unna.
+      expect((await list()).find((row) => row.experience_id === id.write)?.corrected).toBe(true);
+      await waitFor(second, async () => (await q("SELECT 1 FROM ci_session_deltas WHERE tenant_id = $1", [TENANT])).length === 1, 60_000, "rettelsen projisert");
       const detail = await post(second, "/owner/experience-ledger", { grant_token: token, action: "get", experience_id: id.write });
-      expect(detail.body["data"]["corrections"]).toEqual([expect.objectContaining({ confirmation: "confirmed", correction_scope: "memory_space", prior_ref: `experience:${id.write}` })]);
+      expect(detail.body["data"]["corrections"]).toEqual([expect.objectContaining({ confirmation: "confirmed", correction_scope: "memory_space", prior_ref: `experience:${id.write}`, current_outcome: true })]);
       expect(await correctionEvents()).toBe(1);
       expect((await post(second, "/owner/experience-ledger/correct", { grant_token: token, experience_id: id.write, confirm: true })).status).toBe(409);
       expect((await outcomeOf(id.write))[0]).toBe("UNKNOWN");

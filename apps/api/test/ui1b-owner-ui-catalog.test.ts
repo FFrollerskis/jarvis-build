@@ -248,8 +248,11 @@ describe("avledning: merkene i katalogen er det serveren håndhever (L6/L7)", ()
     expect(byEndpoint("/owner/experience-ledger/correct")).toMatchObject({ destructive: false, reversible: false, idempotency_key: false, body: { confirm: true }, row_binding: { source_action: "experience.list", map: { experience_id: "experience_id" }, when: { key: "corrected", equals: false } } });
     expect(byEndpoint("/owner/experience-ledger/forget")).toMatchObject({ destructive: true, reversible: false, typed_confirm: { flag_key: "confirm", echo_field: "experience_id" }, row_binding: { source_action: "experience.list", map: { experience_id: "experience_id" } } });
     for (const action of experience) expect(action.output_trust, action.id).toBe("internal");
-    for (const action of experience) for (const field of action.fields) expect(["experience_id", "task_family", "outcome", "limit"], `${action.id}.${field.name}`).toContain(field.name);
-    for (const action of experience) for (const field of action.fields.filter((f) => f.kind === "text")) expect([field.name, field.max_length], action.id).toEqual(["experience_id", 36]);
+    for (const action of experience) for (const field of action.fields) expect(["experience_id", "task_family", "outcome", "limit", "before"], `${action.id}.${field.name}`).toContain(field.name);
+    // De eneste tekstfeltene er erfarings-id-er (id-en handlingen gjelder, og sidebladningens «eldre enn»).
+    for (const action of experience) for (const field of action.fields.filter((f) => f.kind === "text")) expect([field.name, field.max_length], action.id).toEqual([action.id === "experience.list" ? "before" : "experience_id", 36]);
+    // Detaljene og oversikten har lister av objekter: begge viser dem som egne felt.
+    for (const id of ["experience.get", "experience.stats"]) expect(experience.find((a) => a.id === id)?.result, id).toMatchObject({ view: "detail", nested: true });
   });
 
   it("felt, nøkler og rader: hvert felt er en nøkkel ruten kjenner, ingen identitetsfelt, og kun handlingen med egen rutenøkkel lager en idempotensnøkkel (ledgeren bruker radens)", () => {
@@ -268,8 +271,8 @@ describe("avledning: merkene i katalogen er det serveren håndhever (L6/L7)", ()
       for (const key of [typed.flag_key, typed.echo_key]) if (key !== undefined) expect(keys, `${action.id}.typed.${key}`).toContain(key);
       // Hver rutenøkkel har en vei inn: et felt, en bekreftelsesnøkkel, radens nøkkel eller idempotensnøkkelen siden selv lager.
       for (const key of keys) {
-        // Faste kroppsfelt (erfaringsflatens `action` og `confirm`) er også en vei inn. Sidebladningsnøkkelen `before` tilbys bevisst ikke (listen viser de nyeste; eldre nås med CLI-en).
-        const covered = action.fields.some((f) => f.name === key) || Object.keys(action.body).includes(key) || (action.id === "experience.list" && key === "before")
+        // Faste kroppsfelt (erfaringsflatens `action` og `confirm`) er også en vei inn.
+        const covered = action.fields.some((f) => f.name === key) || Object.keys(action.body).includes(key)
           || [typed.flag_key, typed.echo_key, rowKey].includes(key) || Object.keys(action.row_binding?.expect ?? {}).includes(key) || (action.idempotency_key && key === "idempotency_key");
         expect(covered, `${action.id}: rutenøkkelen ${key}`).toBe(true);
       }

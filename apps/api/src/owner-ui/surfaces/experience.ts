@@ -29,8 +29,6 @@ interface Presentation {
   readonly error_texts?: Readonly<Record<string, string>>;
   /** Faste kroppsfelt (aldri identitet). */
   readonly body?: Readonly<Record<string, string | number | boolean>>;
-  /** Rutenøkler flaten bevisst ikke tilbyr (sidebladning). */
-  readonly not_offered?: readonly string[];
 }
 
 const ID_FIELD: OwnerUiField = { name: "experience_id", kind: "text", label_no: "Erfarings-id", required: true, max_length: 36 };
@@ -40,15 +38,15 @@ const GONE = "Erfaringen finnes ikke lenger (kanskje allerede glemt). Oppdater l
 function reads(): Readonly<Record<ExperienceLedgerAction, Presentation>> {
   return {
     list: {
-      id: LIST_ID, label_no: "Erfaringene", description_no: "Det Jarvis har registrert som skjedd: referanser og lukkede trekk, nyeste først. Lesingen endrer ingenting.", capability_class: "A", reversible: true, auto_load: true,
-      not_offered: ["before"],
+      id: LIST_ID, label_no: "Erfaringene", description_no: "Det Jarvis har registrert som skjedd: referanser og lukkede trekk, nyeste først, høyst 100 om gangen. Eldre vises ved å lime inn id-en til nederste rad i «Eldre enn». Lesingen endrer ingenting.", capability_class: "A", reversible: true, auto_load: true,
       fields: [
         { name: "task_family", kind: "enum", label_no: "Oppgavefamilie (valgfritt)", required: false, options: FAMILY_OPTIONS },
         { name: "outcome", kind: "enum", label_no: "Utfall (valgfritt)", required: false, options: [{ value: "SUCCESS", label_no: "Vellykket" }, { value: "FAILED", label_no: "Mislykket" }, { value: "UNKNOWN", label_no: "Ukjent" }] },
-        { name: "limit", kind: "number", label_no: "Antall (1-100)", required: false, min: 1, max: 100, default: 25 }
+        { name: "limit", kind: "number", label_no: "Antall (1-100)", required: false, min: 1, max: 100, default: 25 },
+        { name: "before", kind: "text", label_no: "Eldre enn (erfarings-id, valgfritt)", required: false, max_length: 36, help_no: "Id-en til nederste rad i forrige visning." }
       ],
       result: {
-        view: "table", path: "data.experiences", empty_no: "Ingen erfaringer registrert.",
+        view: "table", path: "data.experiences", empty_no: "Ingen erfaringer å vise.",
         columns: [
           { key: "experience_id", label_no: "Id", kind: "code" }, { key: "occurred_at", label_no: "Skjedd", kind: "time" }, { key: "task_family", label_no: "Familie" }, { key: "outcome_status", label_no: "Utfall" },
           { key: "corrected", label_no: "Rettet av deg", kind: "bool" }, { key: "memory_space_id", label_no: "Rom" }, { key: "source_id", label_no: "Kilde" }, { key: "learning_eligible", label_no: "Kan læres av", kind: "bool" }
@@ -56,7 +54,7 @@ function reads(): Readonly<Record<ExperienceLedgerAction, Presentation>> {
       }
     },
     get: {
-      id: "experience.get", label_no: "Detaljer", description_no: "Hele erfaringen med unnlatelser og rettelser. Lesingen endrer ingenting.", capability_class: "A", reversible: true,
+      id: "experience.get", label_no: "Detaljer", description_no: "Hele erfaringen med unnlatelser og rettelser. En ny rettelse vises her etter neste registreringsrunde, og current_outcome sier om den gjelder utfallet slik det står nå. Lesingen endrer ingenting.", capability_class: "A", reversible: true,
       fields: [ID_FIELD], row_binding: ROW, error_texts: { not_found: GONE },
       result: { view: "detail", path: "data", nested: true }
     },
@@ -73,15 +71,15 @@ function writes(): Readonly<Record<string, Presentation>> {
       id: "experience.correct", label_no: "Dette stemmer ikke", capability_class: "B", reversible: false, preview_action: LIST_ID, body: { confirm: true }, fields: [ID_FIELD],
       // Knappen vises kun på rader som ikke allerede er rettet (serveren sier uansett «Allerede rettet»).
       row_binding: { ...ROW, when: { key: "corrected", equals: false } },
-      description_no: "Registrerer at denne erfaringen ikke stemmer. Erfaringen og utfallet endres ikke: rettelsen lagres som en egen hendelse og vises på erfaringen. Ingen tekst sendes og ingenting utenfor Jarvis berøres.",
-      rollback_no: "Rettelsen kan ikke trekkes tilbake. Glemmes erfaringen, forsvinner rettelsen fra registeret.",
+      description_no: "Registrerer at denne erfaringen ikke stemmer slik utfallet står nå; får den et nytt utfall (f.eks. etter en ny kjøring), kan du rette det også. Erfaringen og utfallet endres ikke: rettelsen lagres som en egen hendelse og vises på erfaringen. Ingen tekst sendes og ingenting utenfor Jarvis berøres.",
+      rollback_no: "Rettelsen kan ikke trekkes tilbake. Glemmes erfaringen, forsvinner rettelsen fra registeret (en rad med kun referanser blir liggende i hendelsesloggen).",
       unknown_hint_no: "Oppdater listen: en rettet erfaring står som rettet av deg.",
       error_texts: { already_corrected: "Allerede rettet.", not_found: GONE },
       result: { view: "detail", path: "data" }
     },
     forget: {
       id: "experience.forget", label_no: "Glem erfaringen", capability_class: "D", reversible: false, destructive: true, preview_action: LIST_ID, fields: [ID_FIELD], row_binding: ROW,
-      description_no: "Sletter erfaringen, unnlatelsen og rettelsene, og sperrer kilden så den aldri fanges igjen. Kilderaden i det opprinnelige systemet (jobb, verktøykall, signal) røres ikke.",
+      description_no: "Sletter erfaringen, unnlatelsen og rettelsene, og sperrer kilden så den aldri fanges igjen. Kilderaden i det opprinnelige systemet (jobb, verktøykall, signal) røres ikke. Er erfaringen rettet, blir en rad med kun referanser (ingen tekst) liggende i hendelsesloggen.",
       rollback_no: "Kan ikke angres: erfaringen kommer ikke tilbake.",
       typed_confirm: { flag_key: "confirm", echo_field: "experience_id" }, unknown_hint_no: "Oppdater listen: en glemt erfaring står ikke der.",
       error_texts: { not_found: GONE },
@@ -94,7 +92,7 @@ function actionOf(path: string, spec: RouteSpec, keys: readonly string[], presen
   const mode = isReadRoute(path) ? "read" : "write";
   const destructive = present.destructive === true;
   // `action` (det faste kroppsfeltet som skiller de tre lesehandlingene) og `confirm` dekkes av fast kropp eller skrevet bekreftelse.
-  assertRouteKeys(present.id, keys, present.fields, [...(present.not_offered ?? []), ...Object.keys(present.body ?? {}), present.typed_confirm?.flag_key]);
+  assertRouteKeys(present.id, keys, present.fields, [...Object.keys(present.body ?? {}), present.typed_confirm?.flag_key]);
   return {
     id: present.id, endpoint: path, label_no: present.label_no, description_no: present.description_no, body: present.body ?? {}, fields: present.fields, wrap: "top_level", mode,
     capability_class: present.capability_class, step_up: mode === "write", reversible: present.reversible,
@@ -131,7 +129,10 @@ export function buildExperienceSurface(): OwnerSurface {
     id: "experience", title_no: "Erfaringer", spaces: [],
     description_no: "Det Jarvis har registrert om hva som skjedde. Du kan se detaljene, si fra at en erfaring ikke stemmer, eller glemme den. Registeret endrer aldri noe utenfor Jarvis og bygger ingen fullmakt.",
     sections: [
-      { id: "experiences", title_no: "Registeret", description_no: "Helse, økonomi og gjesterom er utelatt fra registeret.", action_ids: [LIST_ID, ...rowIds], auto_load: [LIST_ID] },
+      {
+        id: "experiences", title_no: "Registeret", action_ids: [LIST_ID, ...rowIds], auto_load: [LIST_ID],
+        description_no: "Gjenkjente helseopplysninger, økonomiverktøy (også jobber som har fått tilgang til dem), strengt fortrolig innhold og gjesterom utelates. Andre jobber som bare nevner penger (f.eks. budsjett eller faktura) kan være med, kun som referanser uten tekst."
+      },
       { id: "experience_stats", title_no: "Oversikt", action_ids: [STATS_ID], auto_load: [STATS_ID] }
     ],
     actions

@@ -60,14 +60,16 @@ export interface ExperienceKey {
   readonly sourceDigest: string;
 }
 
-/** Utfallet til en ALLEREDE fanget erfaring (`missing` når den ikke finnes): UNKNOWN kan verifiseres, et verifisert utfall erstattes kun av et strengt nyere skriv i kilden. */
+/**
+ * Utfallet til en ALLEREDE fanget erfaring (`missing` når den ikke finnes): UNKNOWN kan verifiseres, et verifisert utfall erstattes kun av et strengt nyere skriv i kilden. Et strengt nyere skriv med SAMME
+ * status og grunnlag (en ny utførelse som ender likt) flytter observasjonstiden: det er et nytt utfall, og eieren kan rette det på nytt.
+ */
 export async function updateOutcome(client: LearningClient, key: ExperienceKey, outcome: Outcome, observedAt: string): Promise<"upgraded" | "unchanged" | "missing"> {
   const where = [key.tenantId, key.sourceId, key.sourceDigest];
   const upgraded = await client.query(
     `UPDATE ci_experiences SET outcome_status = $4::text, outcome_basis = $5::text, outcome_observed_at = $6::timestamptz
       WHERE tenant_id = $1 AND source_id = $2 AND source_digest = $3
-        AND (outcome_observed_at < $6::timestamptz OR (outcome_status = 'UNKNOWN' AND outcome_observed_at = $6::timestamptz))
-        AND (outcome_status, outcome_basis) IS DISTINCT FROM ($4::text, $5::text)`,
+        AND (outcome_observed_at < $6::timestamptz OR (outcome_status = 'UNKNOWN' AND outcome_observed_at = $6::timestamptz AND (outcome_status, outcome_basis) IS DISTINCT FROM ($4::text, $5::text)))`,
     [...where, outcome.status, outcome.basis, observedAt]
   );
   if ((upgraded.rowCount ?? 0) > 0) return "upgraded";

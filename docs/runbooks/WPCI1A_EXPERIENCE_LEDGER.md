@@ -34,14 +34,14 @@ produsentene bruker `executive` eller `coding`). I praksis er derfor `situation.
 (`JARVIS_SITUATION_SIGNALS=on`, av som standard). Verktøy i klasse B gir `tool.write_reversible` og klasse C og D `UNKNOWN` (bare når kallet hører til en jobb med kjent minneområde), og interne jobber med minneområde gir
 `agent.mutating` (selvmodifiseringsjobbene har ingen og gir bare merket `space_unknown`). Ingen av disse er læringsegnet.
 
-**Utelatt helt:** helse- og gjesterom, `SECRET_RESTRICTED` og begrensede domener (lagres aldri, heller ikke med merkelapp); ukjent minneområde (kun merke `space_unknown`); rader fra før en fullført sletting.
+**Utelatt helt:** gjenkjente helseopplysninger (nøkkelordbasert, ikke uttømmende), helse- og gjesterom, økonomi- og helseverktøy (også jobber som har fått tilgang til dem via `allowed_tools`, og kallene under dem), `SECRET_RESTRICTED` og begrensede domener (lagres aldri, heller ikke med merkelapp); ukjent minneområde (kun merke `space_unknown`); rader fra før en fullført sletting. Andre jobber som bare nevner penger (f.eks. budsjett eller faktura) kan være med, kun som referanser uten tekst.
 
 **PARTIAL (dokumentert):** verktøykall uten jobb har ukjent område og fanges ikke, f.eks. PR-publiseringen, som ikke sender `task_id` (et `memory_space`-felt på ledgeren ville lukket hullet, forslag).
 
 ## 3. Idempotens og etterpåklokskap
 
 Deterministiske id-er av (tenant, kilde, nøkkel) og merker gir nøyaktig én erfaring selv etter retry eller krasj midt i en runde. Utfallet følger kilden: `UNKNOWN` kan bli verifisert, og et verifisert utfall
-endres kun av et strengt NYERE skriv i kilden (ny utførelse under samme nøkkel, eller eierens avklaring), aldri av en eldre eller samme observasjon. Unnlatelser bygger KUN på det som var kjent på
+endres kun av et strengt NYERE skriv i kilden (ny utførelse under samme nøkkel, eller eierens avklaring), aldri av en eldre eller samme observasjon. Et nyere skriv med samme utfall flytter observasjonstiden (et nytt utfall som kan rettes, WP-CI1b). Unnlatelser bygger KUN på det som var kjent på
 avgjørelsestidspunktet (feltene kopieres fra erfaringen fra da); det senere står i egne `later_*`-felt, og databasen håndhever at beviset er nyere. Glemte, utelatte og undertrykte signaler teller aldri som senere bevis.
 Prosjektoren og «glem dette» deler en lås per tenant, så en runde som pågår kan ikke skrive en glemt erfaring tilbake.
 

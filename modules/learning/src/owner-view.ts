@@ -1,8 +1,9 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import { withTenantTransaction } from "@jarvis/core";
 import { lockExperienceLedger, setLearningSpaces } from "./db.ts";
-import { correctionRefsOf, isExperienceId, keyDigest } from "./ids.ts";
+import { CORRECTION_EVENT_TYPE, correctionRefsOf, deltaAppliesTo, isExperienceId, keyDigest, outcomeVersion, ownerCorrectionKey, OUTCOME_OBSERVED_SQL, OWNER_CORRECTION_SOURCE } from "./ids.ts";
 import { isLearningSpace } from "./classify.ts";
+import { erasedSince, readErasureCutoffs } from "./erasure-cutoffs.ts";
 import type { ExperiencePorts, LearningClient, LearningPool, LearningSpace, OutcomeStatus } from "./types.ts";
 
 /**
@@ -79,29 +80,45 @@ export async function listExperiences(pool: LearningPool, tenantId: string, filt
   if (filter.outcome !== undefined) add((n) => `outcome_status = $${n}`, filter.outcome);
   if (filter.before !== undefined) add((n) => `(occurred_at, experience_id) < (SELECT b.occurred_at, b.experience_id FROM ci_experiences b WHERE b.tenant_id = $1 AND b.experience_id = $${n})`, filter.before);
   values.push(Math.min(filter.limit ?? LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX));
-  const sql = `SELECT ${SUMMARY_COLUMNS}, source_digest FROM ci_experiences WHERE ${conditions.join(" AND ")} ORDER BY occurred_at DESC, experience_id DESC LIMIT $${values.length}`;
+  const sql = `SELECT ${SUMMARY_COLUMNS}, source_digest, ${OUTCOME_KEY_COLUMNS} FROM ci_experiences WHERE ${conditions.join(" AND ")} ORDER BY occurred_at DESC, experience_id DESC LIMIT $${values.length}`;
   return read(pool, tenantId, async (client) => markCorrected(client, tenantId, (await client.query(sql, values)).rows as ExperienceRecord[]));
 }
 
+/** Utfallets versjon og tid slik erfaringen står nå (kun til oppslaget; aldri i svaret). */
+const OUTCOME_KEY_COLUMNS = `${OUTCOME_OBSERVED_SQL} AS outcome_epoch, (extract(epoch FROM outcome_observed_at) * 1000)::float8 AS outcome_ms`;
+const currentOutcome = (row: ExperienceRecord): { version: string; observedMs: number } => ({
+  version: outcomeVersion(String(row["outcome_status"]), String(row["outcome_basis"]), String(row["outcome_epoch"])),
+  observedMs: Number(row["outcome_ms"])
+});
+
 /**
- * `corrected: true` når en BEKREFTET rettelse peker på erfaringen (erfarings-id-en, eller kildens digest). Bare det prosjektoren har lest teller: en fersk rettelse vises etter neste runde.
- * `source_digest` brukes kun til oppslaget og er aldri med i svaret.
+ * `corrected: true` når utfallet SLIK DET STÅR NÅ er rettet og bekreftet: eierens egen hendelse teller med en gang (før prosjektoren har lest den, også under nødbremsen), og et bekreftet delta teller når det
+ * gjelder det samme utfallet (`deltaAppliesTo`). En hendelse fra en person (eller i et rom) som er slettet etterpå teller ikke. `source_digest` og utfallsfeltene brukes kun til oppslaget.
  */
 async function markCorrected(client: LearningClient, tenantId: string, rows: ExperienceRecord[]): Promise<ExperienceRecord[]> {
-  const refsByRow = rows.map((row) => correctionRefsOf(String(row["experience_id"]), String(row["source_id"]), String(row["source_digest"])));
-  const refs = refsByRow.flat();
-  const hit = new Set<string>();
-  if (refs.length > 0) {
-    const found = await client.query<{ ref: string }>(
-      `SELECT prior_ref AS ref FROM ci_session_deltas WHERE tenant_id = $1 AND confirmation = 'confirmed' AND prior_ref = ANY($2::text[])
-       UNION SELECT target_ref FROM ci_session_deltas WHERE tenant_id = $1 AND confirmation = 'confirmed' AND target_ref = ANY($2::text[])`,
-      [tenantId, refs]
-    );
-    for (const row of found.rows) hit.add(row.ref);
-  }
+  if (rows.length === 0) return rows;
+  const marked = rows.map((row) => {
+    const id = String(row["experience_id"]);
+    const current = currentOutcome(row);
+    return { refs: correctionRefsOf(id, String(row["source_id"]), String(row["source_digest"])), current, key: ownerCorrectionKey(id, current.version) };
+  });
+  const events = await client.query<{ idempotency_key: string; person_id: string | null; memory_space_id: string | null; recorded_ms: number }>(
+    `SELECT idempotency_key, person_id, memory_space_id, (extract(epoch FROM recorded_at) * 1000)::float8 AS recorded_ms FROM events
+      WHERE tenant_id = $1 AND idempotency_key = ANY($2::text[]) AND source = $3 AND type = $4 AND envelope_version = 2 AND trust_level IN ('trusted', 'internal') AND payload ->> 'confirmation' = 'confirmed'`,
+    [tenantId, marked.map((m) => m.key), OWNER_CORRECTION_SOURCE, CORRECTION_EVENT_TYPE]
+  );
+  const cutoffs = await readErasureCutoffs(client, tenantId);
+  const fresh = new Set(events.rows.filter((e) => !erasedSince(cutoffs, e.recorded_ms, [e.person_id], e.memory_space_id)).map((e) => e.idempotency_key));
+  const deltas = await client.query<{ prior_ref: string; target_ref: string | null; corrected_ms: number }>(
+    `SELECT prior_ref, target_ref, (extract(epoch FROM corrected_at) * 1000)::float8 AS corrected_ms FROM ci_session_deltas
+      WHERE tenant_id = $1 AND confirmation = 'confirmed' AND (prior_ref = ANY($2::text[]) OR target_ref = ANY($2::text[]))`,
+    [tenantId, marked.flatMap((m) => m.refs)]
+  );
   return rows.map((row, index) => {
-    const summary: ExperienceRecord = { ...row, corrected: (refsByRow[index] as string[]).some((ref) => hit.has(ref)) };
-    delete summary["source_digest"];
+    const { refs, current, key } = marked[index]!;
+    const byDelta = deltas.rows.some((d) => (refs.includes(d.prior_ref) || (d.target_ref !== null && refs.includes(d.target_ref))) && deltaAppliesTo(d, current));
+    const summary: ExperienceRecord = { ...row, corrected: fresh.has(key) || byDelta };
+    for (const internal of ["source_digest", "outcome_epoch", "outcome_ms"]) delete summary[internal];
     return summary;
   });
 }
@@ -114,20 +131,28 @@ export interface ExperienceDetail {
 
 export async function getExperience(pool: LearningPool, tenantId: string, experienceId: string): Promise<ExperienceDetail | undefined> {
   return read(pool, tenantId, async (client) => {
-    const found = (await client.query(`SELECT ${DETAIL_COLUMNS}, source_digest FROM ci_experiences WHERE tenant_id = $1 AND experience_id = $2`, [tenantId, experienceId])).rows[0] as ExperienceRecord | undefined;
+    const found = (await client.query(`SELECT ${DETAIL_COLUMNS}, source_digest, ${OUTCOME_KEY_COLUMNS} FROM ci_experiences WHERE tenant_id = $1 AND experience_id = $2`, [tenantId, experienceId])).rows[0] as ExperienceRecord | undefined;
     if (found === undefined) return undefined;
+    const current = currentOutcome(found);
     const { source_digest: sourceDigest, ...experience } = found;
+    for (const internal of ["outcome_epoch", "outcome_ms"]) delete experience[internal];
     const missed = await client.query(
       `SELECT opportunity_id, hindsight_boundary, decision_stage, decision_priority, decision_notified, why_no_action, later_stage, later_priority, later_observed_at, severity, review_state
          FROM ci_missed_opportunities WHERE tenant_id = $1 AND experience_id = $2 ORDER BY later_observed_at`,
       [tenantId, experienceId]
     );
-    const corrections = await client.query(
-      `SELECT delta_id, correction_type, correction_scope, confirmation, corrected_at, prior_ref, target_ref FROM ci_session_deltas
+    const corrections = await client.query<ExperienceRecord & { target_ref: string | null; corrected_ms: number }>(
+      `SELECT delta_id, correction_type, correction_scope, confirmation, corrected_at, prior_ref, target_ref, (extract(epoch FROM corrected_at) * 1000)::float8 AS corrected_ms FROM ci_session_deltas
         WHERE tenant_id = $1 AND (prior_ref = ANY($2::text[]) OR target_ref = ANY($2::text[])) ORDER BY corrected_at, delta_id`,
       [tenantId, correctionRefsOf(experienceId, String(experience["source_id"]), String(sourceDigest))]
     );
-    return { experience, missed_opportunities: missed.rows as ExperienceRecord[], corrections: corrections.rows as ExperienceRecord[] };
+    // Historikken beholdes; hver rettelse merkes med om den gjelder utfallet slik det står nå (den interne utfallsreferansen vises ikke).
+    const history = corrections.rows.map(({ corrected_ms: correctedMs, ...delta }) => ({
+      ...delta,
+      target_ref: delta.target_ref?.startsWith("ci_outcome:") === true ? null : delta.target_ref,
+      current_outcome: deltaAppliesTo({ target_ref: delta.target_ref, corrected_ms: correctedMs }, current)
+    }));
+    return { experience, missed_opportunities: missed.rows as ExperienceRecord[], corrections: history };
   });
 }
 

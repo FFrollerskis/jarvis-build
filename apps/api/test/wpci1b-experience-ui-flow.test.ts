@@ -6,7 +6,7 @@ import { OWNER_UI_ENDPOINTS } from "../src/owner-ui/contract.ts";
 import { renderStaticPage } from "../src/server.ts";
 import { runPage, type PageHarness } from "./support/fake-dom.ts";
 import { OWNER, OWNER_UI_EXPERIENCE_ENV, TENANT_A, pageRoute, startOwnerUiWorld, type OwnerUiServer, type OwnerUiWorld } from "./support/owner-ui-harness.ts";
-import { OWNER_SOURCE, answerDialog, businessCalls, buttonsFor, callsTo, clickRow, dialogOpen, dialogState, loaded, messageOf, rowButton, submitForm, waitDialog } from "./support/owner-ui-page.ts";
+import { OWNER_SOURCE, answerDialog, businessCalls, buttonsFor, callsTo, clickRow, dialogOpen, dialogState, loaded, messageOf, rowButton, setField, sleep, submitForm, waitDialog } from "./support/owner-ui-page.ts";
 
 /**
  * WP-CI1b, FLYTTEST av eierskjermen `/owner#experience` mot den EKTE serveren (fake-DOM; enhetsbevis og `/session/authorize` besvart av testen, alt annet ekte HTTP mot det ekte erfaringsregisteret og embedded Postgres):
@@ -51,6 +51,8 @@ describe("FLYT erfaringer: liste -> detaljer -> rett -> vist -> glem", () => {
     await loaded(page);
     await settled(page, "experience-list");
     await settled(page, "experience-stats");
+    // Oversikten viser de nestede listene som egne felt.
+    expect(page.byId("res-experience-stats").findAll((el) => el.tagName === "dt").map((el) => el.textContent)).toEqual(expect.arrayContaining(["experiences", "source_id", "outcome_status"]));
     expect(page.byId("surface-nav").textContent).toContain("Erfaringer");
     const listText = (): string => resultText(page, "experience-list");
     expect(listText()).toContain(a);
@@ -80,11 +82,14 @@ describe("FLYT erfaringer: liste -> detaljer -> rett -> vist -> glem", () => {
     await page.waitFor(() => messageOf(page, "experience.correct").includes("Utført") && !dialogOpen(page), `rettet (${messageOf(page, "experience.correct")})`);
     expect(callsTo(page, CORRECT_PATH).map((c) => c.body)).toEqual([{ experience_id: a, confirm: true, grant_token: expect.any(String) }]);
 
-    // Rettelsen leses av prosjektoren; listen hentes på nytt og raden står som rettet uten rett-knapp (den andre har den fortsatt).
-    await server.experience!.projector.kick();
-    submitForm(page, "experience.list");
+    // Siden henter selv listen på nytt etter skrivingen, og raden står MED EN GANG som rettet uten rett-knapp (den andre har den fortsatt) - uten at testen sparker prosjektoren.
     await page.waitFor(() => rowButton(page, "experience.get", a) !== undefined && rowButton(page, "experience.correct", a) === undefined, "a står som rettet");
     expect(rowButton(page, "experience.correct", b)).toBeDefined();
+
+    // Detaljenes rettelsesliste fylles av prosjektoren (ruten sparker den selv etter skrivingen).
+    const deltaOfA = async (): Promise<number> => (await q("SELECT 1 FROM ci_session_deltas WHERE prior_ref = $1", [`experience:${a}`])).length;
+    for (let i = 0; i < 400 && (await deltaOfA()) === 0; i += 1) await sleep(25);
+    expect(await deltaOfA()).toBe(1);
 
     // Detaljene viser rettelsen som egne felt (nestede lister), ikke som avkortet JSON.
     await press(page, "experience.get", a);
@@ -92,6 +97,16 @@ describe("FLYT erfaringer: liste -> detaljer -> rett -> vist -> glem", () => {
     const terms = page.byId("res-experience-get").findAll((el) => el.tagName === "dt").map((el) => el.textContent);
     expect(terms).toEqual(expect.arrayContaining(["corrections", "correction_scope", "confirmation", "prior_ref"]));
     expect(resultText(page, "experience-get")).toContain("confirmed");
+
+    // Eldre erfaringer nås med feltet «Eldre enn» (listen er nyeste først: b står før a), og radknappene virker også der.
+    setField(page, "experience.list", "before", b);
+    submitForm(page, "experience.list");
+    await page.waitFor(() => rowButton(page, "experience.get", b) === undefined && rowButton(page, "experience.get", a) !== undefined, "kun eldre enn b");
+    expect(callsTo(page, READ_PATH).at(-1)?.body).toMatchObject({ action: "list", before: b });
+    expect(rowButton(page, "experience.forget", a)).toBeDefined();
+    setField(page, "experience.list", "before", "");
+    submitForm(page, "experience.list");
+    await page.waitFor(() => rowButton(page, "experience.get", b) !== undefined && rowButton(page, "experience.get", a) !== undefined, "begge igjen");
 
     // Glem: klasse D, skrevet id; feil id gir ingenting, riktig id fjerner raden.
     await press(page, "experience.forget", a);

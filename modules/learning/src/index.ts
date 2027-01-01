@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 export * from "./types.ts";
 export { combinedSensitivity, exclusionOf, isLearningSpace, learningSpace, type SpaceChoice } from "./classify.ts";
-export { keyDigest, experienceIdFor, sqlKeyDigest } from "./ids.ts";
+export { keyDigest, experienceIdFor, sqlKeyDigest, OWNER_CORRECTION_SOURCE } from "./ids.ts";
 export { taskOutcome, toolOutcome, SITUATION_OUTCOME } from "./outcome.ts";
 export { identFeature } from "./features.ts";
 export { erasedSince, readErasureCutoffs, type ErasureCutoffs } from "./erasure-cutoffs.ts";

@@ -207,6 +207,9 @@ export async function insertSignal(admin: pg.Pool, opts: {
 
 export interface CorrectionOptions {
   tenant?: string; person?: string; space?: string | null; trust?: "trusted" | "internal" | "untrusted"; experienceRef?: { kind: string; id: string }; targetRef?: { kind: string; id: string }; taskId?: string; sessionId?: string;
+  /** Idempotensnøkkelen (standard: unik per kall) og kildesystemet. Eierrettelsens egne gis for å teste hendelsesveien i `corrected`. */
+  dedupeKey?: string;
+  sourceSystem?: string;
   confirmation?: string; scope?: string;
 }
 
@@ -222,7 +225,7 @@ export async function appendCorrection(app: pg.Pool, opts: CorrectionOptions = {
     span_id: hex(8),
     tenant_id: opts.tenant ?? TENANT_A,
     actor_ref: `user:${opts.person ?? PERSON_A}`,
-    source_system: "core.event-transport",
+    source_system: opts.sourceSystem ?? "core.event-transport",
     occurred_at: new Date().toISOString(),
     session_id: opts.sessionId ?? "session-ci1a",
     ...(opts.space === null ? {} : { memory_space_id: opts.space ?? "personal" }),
@@ -234,7 +237,7 @@ export async function appendCorrection(app: pg.Pool, opts: CorrectionOptions = {
       confirmation: opts.confirmation ?? "confirmed",
       corrected_at: new Date().toISOString()
     },
-    dedupe_key: `ci1a-${eventId}`,
+    dedupe_key: opts.dedupeKey ?? `ci1a-${eventId}`,
     trust_level: opts.trust ?? "internal"
   });
   if (result.status !== "inserted") throw new Error(`correction: ${result.status}`);
