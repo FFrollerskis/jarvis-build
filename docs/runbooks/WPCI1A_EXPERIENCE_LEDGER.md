@@ -47,7 +47,7 @@ Prosjektoren og «glem dette» deler en lås per tenant, så en runde som pågå
 
 ## 4. Kjøring
 
-- Flagg `JARVIS_CI_EXPERIENCE`: KUN eksakt `true` slår på; usatt, tom, `off`, `false`, `0`, `no`, `disabled` er av; alt annet nekter oppstart (api og CLI). Levert konfigurasjon (compose, `service-env.mjs`, `.env.example`) holder det AV (D-515). Kun den hermetiske testprofilen `infra/local/profiles/full.env` (FakeWorld, system-flytene XX-02 til XX-04) slår det på.
+- Flagg `JARVIS_CI_EXPERIENCE`: KUN eksakt `true` slår på; usatt, tom, `off`, `false`, `0`, `no`, `disabled` er av; alt annet nekter oppstart av api og CLI-ens `status` (innsyn og sletting virker uansett). Levert konfigurasjon (compose, `service-env.mjs`, `.env.example`) holder det AV (D-515). Kun den hermetiske testprofilen `infra/local/profiles/full.env` (FakeWorld, system-flytene XX-02 til XX-04) slår det på.
 - Med flagget PÅ kjører api-prosessen to jobber: `experience-ledger-projector` (hvert 5. min., første ved oppstart, hoppes over under nødbremsen eller når bremsen ikke kan leses) og
   `experience-ledger-retention` (hver 6. time, også under bremsen, kun sletting). Kun eierens tenant behandles.
 - Flagg AV er identisk med oppførselen uten pakken: ingen databasekall, ingen timer, ingen rute, ingen loggline.
