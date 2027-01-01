@@ -329,6 +329,24 @@ describe("en jobb som har lest strengt innhold er merket også når den feiler, 
     expect(report).toMatchObject({ captured: 2, excluded_restricted: 8 });
   });
 
+  it("kan merket ikke lagres, feiler verktøykallet: modellen får ikke resultatet, og jobben feiler", async () => {
+    const { tenant, person } = await freshTenant(db.admin);
+    const taskId = await queuedJob(tenant, person);
+    await db.admin.query("CREATE FUNCTION refuse_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.checkpoint IS DISTINCT FROM OLD.checkpoint THEN RAISE EXCEPTION 'checkpoint refused'; END IF; RETURN NEW; END $$");
+    let modelGotResult = false;
+    try {
+      await db.admin.query("CREATE TRIGGER refuse_checkpoint BEFORE UPDATE ON tasks FOR EACH ROW EXECUTE FUNCTION refuse_checkpoint()");
+      await runJob({ hit: "special", after: async () => { modelGotResult = true; } });
+    } finally {
+      await db.admin.query("DROP TRIGGER IF EXISTS refuse_checkpoint ON tasks");
+      await db.admin.query("DROP FUNCTION refuse_checkpoint()");
+    }
+    expect(modelGotResult).toBe(false);
+    expect(await checkpointAndStatus(taskId)).toEqual({ status: "failed", checkpoint: null, result: null });
+    const { rows } = await db.admin.query("SELECT last_error FROM tasks WHERE task_id = $1", [taskId]);
+    expect(rows[0].last_error).toContain("checkpoint refused");
+  });
+
   it("også på skyruten: et strengt verktøylag (økonomi, om bakgrunnsjobber noen gang får det) merker jobben før den feiler", async () => {
     const { tenant, person } = await freshTenant(db.admin);
     const grants = SURFACE_TOOL_GRANTS.background as unknown as Array<{ tool_id: string; action: string }>;
