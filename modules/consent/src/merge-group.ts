@@ -12,7 +12,8 @@ import type { ConsentDecision, ConsentPurpose } from "./types.ts";
  *  4. ellers finnes det ikke noe samtykke (UNKNOWN_NOT_CONFIGURED).
  *
  * En oppdeling skriver i tillegg regel 2 ut som egne, restriktive beslutninger på de to kontaktene (`recordSplitRestrictions`), så en lesing som bare ser kontaktens egne rader (eldre kode) gir samme svar. Kopiene
- * teller kun som kontaktens egen beslutning: de er aldri selv kilder for regel 2 (da ville de spredt seg til kontakter som aldri var én post med den som trakk).
+ * teller kun som kontaktens egen beslutning: de er aldri selv kilder for regel 2 (da ville de spredt seg til kontakter som aldri var én post med den som trakk). Slås de to sammen igjen og den andre tar en nyere,
+ * uttrykkelig beslutning, teller kopien ikke mens de er én post (`withoutOverruledCopies`).
  */
 
 export interface ConsentResolution {
@@ -123,6 +124,20 @@ function carriedTo(member: string, edges: readonly Edge[], decisions: readonly D
   });
 }
 
+/**
+ * En oppdelingskopi gjenspeiler den ANDRES beslutning. Er de to én post igjen, og har den andre tatt en nyere, uttrykkelig beslutning mens de var det, teller kopien ikke: eierens nyeste valg på den samlede posten
+ * overstyres aldri av en avledet rad. Ellers (adskilt, eller ingen nyere beslutning der) gjelder kopien som kontaktens egen.
+ */
+function withoutOverruledCopies(edges: readonly Edge[], decisions: readonly Decided[]): Decided[] {
+  return decisions.filter((copy) => {
+    if (!isSplitCopy(copy.row.evidence)) return true;
+    const from = (copy.row.evidence as { from_contact_id?: unknown }).from_contact_id;
+    const holder = copy.row.contact_id;
+    if (typeof from !== "string" || !together(edges, holder, null).includes(from)) return true;
+    return !decisions.some((e) => e.row.contact_id === from && e.order < copy.order && !isSplitCopy(e.row.evidence) && together(edges, holder, e.at).includes(from));
+  });
+}
+
 /** Nyeste beslutning som GJELDER kontakten: dens egen, eller - når den er eller har vært sammenslått - den strengeste etter reglene over. */
 export async function resolveConsent(client: pg.PoolClient, tenantId: string, contactId: string, purpose: ConsentPurpose): Promise<ConsentResolution> {
   const edges = await mergeEdges(client, tenantId, contactId);
@@ -135,7 +150,7 @@ export async function resolveConsent(client: pg.PoolClient, tenantId: string, co
     );
     return { latest: (rows[0] as ConsentDecision | undefined) ?? null, note: null };
   }
-  const decisions = await decisionsOf(client, tenantId, contactsOf(edges), purpose);
+  const decisions = withoutOverruledCopies(edges, await decisionsOf(client, tenantId, contactsOf(edges), purpose));
   const members = together(edges, contactId, null);
   const now = Date.now();
 

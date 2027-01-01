@@ -397,6 +397,37 @@ describe("M2: oppdelingen skriver arvede restriksjoner, så eldre og ny kode er 
     expect(await outcome(y.id)).toBe("DENIED");
   });
 
+  it("V1: en oppdelingskopi overstyrer ikke et nyere, uttrykkelig valg etter en ny sammenslåing, men gjelder igjen etter en ny oppdeling", async () => {
+    const [a, b] = [await contactWith("none"), await contactWith("none")];
+    const first = await join(b, a);
+    await record(a.id, "withdrawn");
+    await unjoin(first, b, a);
+    await both([a, b], "DENIED", "etter den første oppdelingen");
+    const second = await join(b, a);
+    await record(a.id, "granted");
+    await both([a, b], "ALLOWED", "nytt uttrykkelig samtykke på den samlede posten");
+    await record(a.id, "denied");
+    await both([a, b], "DENIED", "et nytt avslag etterpå gjelder som før");
+    await record(a.id, "granted");
+    await both([a, b], "ALLOWED", "ombestemt igjen");
+    await unjoin(second, b, a);
+    expect(await outcome(a.id)).toBe("ALLOWED");
+    expect(await outcome(b.id), "den oppdelte kontakten har fortsatt sin egen restriktive rad").toBe("DENIED");
+    expect(await olderCodeOutcome(b.id)).toBe("DENIED");
+    await record(b.id, "granted");
+    expect(await outcome(b.id)).toBe("ALLOWED");
+  });
+
+  it("et samtykke gitt mens de var adskilt opphever ikke kopien når de slås sammen igjen", async () => {
+    const [a, b] = [await contactWith("none"), await contactWith("none")];
+    const first = await join(b, a);
+    await record(a.id, "withdrawn");
+    await unjoin(first, b, a);
+    await record(a.id, "granted");
+    await join(b, a);
+    await both([a, b], "DENIED", "bs egen kopi gjelder til b selv, eller den samlede posten, får en ny beslutning");
+  });
+
   it("merket for oppdelingens kopier er reservert: en vanlig skriver kan ikke sette det", async () => {
     const alone = await contactWith("none");
     await expect(consent.recordConsentDecision(TENANT, SP, {
