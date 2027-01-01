@@ -95,10 +95,12 @@ export interface ProjectionReport {
   suppressed: number;
   missed: number;
   deltas: number;
+  /** Lagrede erfaringer trukket tilbake fordi jobben er merket begrenset. */
+  withdrawn: number;
   /** Rader som feilet forbigående og prøves igjen neste runde. */
   failed: number;
 }
 
 export function emptyReport(): ProjectionReport {
-  return { captured: 0, upgraded: 0, excluded_restricted: 0, excluded_untrusted: 0, space_unknown: 0, invalid: 0, suppressed: 0, missed: 0, deltas: 0, failed: 0 };
+  return { captured: 0, upgraded: 0, excluded_restricted: 0, excluded_untrusted: 0, space_unknown: 0, invalid: 0, suppressed: 0, missed: 0, deltas: 0, withdrawn: 0, failed: 0 };
 }

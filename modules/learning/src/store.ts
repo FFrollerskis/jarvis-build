@@ -85,6 +85,15 @@ export interface Mark {
   readonly anchorAt: string;
 }
 
+/** Kildene bak tilbaketrukne erfaringer merkes utelatt (aldri et `suppressed` merke). */
+export async function markExcludedRestricted(client: LearningClient, tenantId: string, sources: ReadonlyArray<{ readonly source_id: string; readonly source_digest: string }>): Promise<void> {
+  await client.query(
+    `UPDATE ci_capture_marks SET disposition = 'excluded_restricted', marked_at = now()
+      WHERE tenant_id = $1 AND disposition <> 'suppressed' AND (source_id, source_digest) IN (SELECT * FROM unnest($2::text[], $3::text[]))`,
+    [tenantId, sources.map((s) => s.source_id), sources.map((s) => s.source_digest)]
+  );
+}
+
 /** Setter merket for en kilderad. Et `suppressed` merke endres aldri. */
 export async function setMark(client: LearningClient, tenantId: string, mark: Mark): Promise<void> {
   await client.query(

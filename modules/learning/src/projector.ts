@@ -8,13 +8,14 @@ import { situationSignalCandidates } from "./producers/situation-signals.ts";
 import { taskCandidates } from "./producers/tasks.ts";
 import { toolExecutionCandidates } from "./producers/tool-executions.ts";
 import type { Candidate, Processed, Producer, ProducerContext } from "./producers/candidate.ts";
+import { withdrawRestrictedJobs } from "./restricted-jobs.ts";
 import { setMark } from "./store.ts";
 import { emptyReport, type ExperiencePorts, type LearningClient, type LearningPool, type ProjectionReport, type RetentionWindows } from "./types.ts";
 
 /**
- * Prosjektoren: én transaksjon per runde og tenant. Rekkefølge: slettevernet (delt lås) -> læringsområdene (RLS) -> prosjektorlåsen (aldri to samtidige runder) -> slettegrensene -> produsentene, hver rad i
- * sitt eget savepoint -> unnlatelser -> revisjon (kun tellere). Idempotent: en avbrutt runde rulles tilbake og gjentas uten duplikater. En rad med datafeil (SQLSTATE 22/23) merkes `invalid` og vurderes ikke
- * på nytt; alle andre feil prøves igjen neste runde (aldri et stille datatap på grunn av en forbigående eller systematisk feil).
+ * Prosjektoren: én transaksjon per runde og tenant. Rekkefølge: slettevernet (delt lås) -> læringsområdene (RLS) -> prosjektorlåsen (aldri to samtidige runder) -> tilbaketrekking av erfaringer fra jobber med
+ * begrenset-merke -> slettegrensene -> produsentene, hver rad i sitt eget savepoint -> unnlatelser -> revisjon (kun tellere). Idempotent: en avbrutt runde rulles tilbake og gjentas uten duplikater. En rad med
+ * datafeil (SQLSTATE 22/23) merkes `invalid` og vurderes ikke på nytt; alle andre feil prøves igjen neste runde (aldri et stille datatap på grunn av en forbigående eller systematisk feil).
  */
 export const DEFAULT_BATCH = 200;
 const PRODUCERS: readonly Producer[] = Object.freeze([toolExecutionCandidates, taskCandidates, situationSignalCandidates, sessionDeltaCandidates]);
@@ -33,8 +34,9 @@ export async function runExperienceProjection(deps: ProjectorDeps): Promise<Proj
     await deps.ports.fence(client, deps.tenantId);
     await setLearningSpaces(client);
     await lockExperienceLedger(client, deps.tenantId);
-    const ctx: ProducerContext = { tenantId: deps.tenantId, ports: deps.ports, windows: deps.windows, batch, cutoffs: await readErasureCutoffs(client, deps.tenantId) };
     const report = emptyReport();
+    report.withdrawn = await withdrawRestrictedJobs(client, deps.tenantId);
+    const ctx: ProducerContext = { tenantId: deps.tenantId, ports: deps.ports, windows: deps.windows, batch, cutoffs: await readErasureCutoffs(client, deps.tenantId) };
     for (const producer of PRODUCERS) {
       for (const candidate of await producer(client, ctx)) await processCandidate(client, deps.tenantId, candidate, report);
     }

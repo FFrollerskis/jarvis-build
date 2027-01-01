@@ -5,6 +5,7 @@ import { erasedSince } from "../erasure-cutoffs.ts";
 import { buildFeatures, identFeature, safeRef, scopeId } from "../features.ts";
 import { experienceIdFor, keyDigest, sqlKeyDigest } from "../ids.ts";
 import { taskOutcome } from "../outcome.ts";
+import { jobMarkedRestrictedSql } from "../restricted-jobs.ts";
 import { writeExperience } from "../store.ts";
 import type { LearningClient } from "../types.ts";
 import { done, type Candidate, type Processed, type ProducerContext } from "./candidate.ts";
@@ -22,13 +23,14 @@ interface Row {
   finished_at: string;
   created_ms: number;
   state: string;
+  marked: boolean;
 }
 
 const STATE = "k.status || '@' || coalesce(extract(epoch FROM k.finished_at)::text, '0')";
 
 const CANDIDATES_SQL = `
   SELECT k.task_id, k.owner_person_id, k.status, k.contract, k.cancel_requested, coalesce(k.finished_at, k.created_at)::text AS finished_at,
-         (extract(epoch FROM k.created_at) * 1000)::float8 AS created_ms, ${STATE} AS state
+         (extract(epoch FROM k.created_at) * 1000)::float8 AS created_ms, ${STATE} AS state, ${jobMarkedRestrictedSql("k")} AS marked
     FROM tasks k
     LEFT JOIN ci_capture_marks m ON m.tenant_id = k.tenant_id AND m.source_id = 'tasks' AND m.source_digest = ${sqlKeyDigest("k.task_id")}
    WHERE k.tenant_id = $1
@@ -52,6 +54,7 @@ export async function taskCandidates(client: LearningClient, ctx: ProducerContex
 async function processRow(client: LearningClient, ctx: ProducerContext, row: Row): Promise<Processed> {
   const facts = ctx.ports.taskFacts(row.contract);
   if (facts.erased) return done("suppressed");
+  if (row.marked) return done("excluded_restricted");
   const choice = learningSpace(facts.memory_spaces);
   if (choice.kind !== "space") return done(choice.kind === "restricted" ? "excluded_restricted" : "space_unknown");
   if (erasedSince(ctx.cutoffs, row.created_ms, [row.owner_person_id], choice.space)) return done("suppressed");
