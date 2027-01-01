@@ -21,8 +21,8 @@
     "files": [
       "modules/consent/src/index.ts"
     ],
-    "fingerprint": "sha256:51f7f704cda406e02d7754e8a52ca3d8b40d8f3103850e19af4cab1646dc0a5d",
-    "changed_at": "2026-11-26T19:45:00.000Z"
+    "fingerprint": "sha256:863233d0d7eab85314f3a8bb61069473e99aab8555011745ae7edf3f98ab7a8c",
+    "changed_at": "2027-01-01T02:29:27.863Z"
   },
   "code_paths": [
     "modules/consent"
