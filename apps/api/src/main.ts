@@ -174,7 +174,7 @@ import { isProductionEnv } from "./seed.ts";
 import { ConversationEngine } from "./conversation.ts";
 import { loadPersonalityConfig } from "./personality-config.ts";
 import { executiveHandler } from "./executive.ts";
-import { buildSloReaders, createSloReportProvider } from "./slo-source.ts";
+import { buildSloReaders, createConfiguredSloReportProvider } from "./slo-source.ts";
 import { parseIncidentProducerConfig, startApiIncidentProducers } from "./incident-producers.ts";
 import { startDiagnosticIndexProjector } from "./diagnostic-index-wiring.ts";
 import { startExperienceLedger } from "./experience-ledger-wiring.ts";
@@ -352,10 +352,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   Object.assign(financeSweepOptions, { connectorFrozen });
   // EV-2 (D-417): SLO/drift/dataskvalitet fra eksisterende observerbarhet (cost_events, tool_executions, tasks, memory_items) - ingen parallell telemetri.
   // WP-EV2: flere tjenestemål, baselines (eval-score, kost per vellykket utfall) og datakvalitetstellinger KUN med `JARVIS_EV_SLO_EXTENDED=on` (eksakt, lest én gang her). AV (standard) er rapporten uendret. Hjerteslag og vellykkede utfall leses bare når sine egne flagg er på.
+  // Komponeringen er felles med eierens utgivelses-CLI (`release-main.ts`), så senteret og CLI-en fryser på de samme tjenestemålene.
   const { successTasks } = outcomeLedger;
-  const sloReports = createSloReportProvider(pool, owner.tenant_id, process.env["JARVIS_EV_SLO_EXTENDED"] === "on"
-    ? { extended: { ...(workerRegistryConfig === null ? {} : { workers: new PgWorkerRegistry(pool) }), ...(successTasks === undefined ? {} : { outcomes: successTasks }) } }
-    : {});
+  const sloReports = createConfiguredSloReportProvider(pool, owner.tenant_id, process.env, successTasks);
   Object.assign(selfModelReaders, buildSloReaders(sloReports));
   // WP-B (D-452): evolusjonsportene (EV-0…EV-23) i OBSERVASJONSMODUS - kun lesing av eksisterende observerbarhet, `acts: false`. Selvendring er fortsatt frosset (D-397).
   // EV-3: radaren er INERT uten `JARVIS_RADAR_SOURCES` (ingen nettverkskall). Kildene velges av eieren; innholdet går gjennom sikkerhetssonen og vises aldri (kun status og tall). Lagres bare med `JARVIS_EV_RADAR_PERSIST=on` (WP-EV3).

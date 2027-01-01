@@ -155,7 +155,7 @@ WP-EV2: én smal lesing til har en forbruker: `successOutcomeTaskIds` (kun task-
 - med `on` leser oppstarten lageret én gang (en tenant som ikke finnes gir 0 rader). Mangler tabellene (migrasjon 285 er ikke kjørt), nektes oppstart med `ev11_outcomes_startup_failed_refusing_to_start` og en fast kode (aldri en feiltekst), i stedet for en halv oppstart.
 - med `on` og gyldig konfigurasjon logges `ev11_outcomes_enabled` (prosess og oppbevaringsdager).
 
-Begge variablene står kun i `SERVICE_ENV.api` (`infra/local/service-env.mjs`; workeren bruker dem ikke), compose er regenerert (`JARVIS_EV_OUTCOME_LEDGER` og `JARVIS_EV_OUTCOME_RETENTION_DAYS`, standard tom), og `.env.example` har en utkommentert blokk. Ingen hemmeligheter. Vakt: `apps/api/test/wpev11-env.test.ts`.
+Flagget står i `SERVICE_ENV.api` og i `migrate` (`infra/local/service-env.mjs`): utgivelses-CLI-en (`ops/nas/release.sh`, WP-EV8) leser det ved hver kjøring, KUN for å ta med lesingen av vellykkede utfall i SLO-rapporten når de utvidede tjenestemålene er på (ingen skriving, ingen jobb). Oppbevaringsdagene står kun i `api`, og workeren bruker ingen av dem. Compose er regenerert (`JARVIS_EV_OUTCOME_LEDGER` og `JARVIS_EV_OUTCOME_RETENTION_DAYS`, standard tom), og `.env.example` har en utkommentert blokk. Ingen hemmeligheter. Vakt: `apps/api/test/wpev11-env.test.ts`.
 
 ### 7.2 Rapportseksjonen EV-11
 

@@ -16,7 +16,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.0",
+    "version": "0.2.0",
     "schema_version": "1.0.0",
     "files": [
       "apps/api/src/release-cli.ts",
@@ -27,8 +27,8 @@
       "modules/self-modification/src/evolution/release-store.ts",
       "modules/self-modification/src/evolution/release-writer.ts"
     ],
-    "fingerprint": "sha256:5e98379231e76dd97a21de2f4af30eaad6cce571e732bf18a8c251f9defc9729",
-    "changed_at": "2027-01-01T10:03:49.064Z"
+    "fingerprint": "sha256:b0e694f080c69615aebf91d6ee58f20084c494d7ec1af03601daa28ad72e686e",
+    "changed_at": "2027-01-01T14:36:41.517Z"
   },
   "code_paths": [
     "apps/api/src/release-cli.ts",

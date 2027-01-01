@@ -651,6 +651,9 @@ export const SERVICE_ENV = {
     // WP-EV8 del a: utgivelses-CLI-en (ops/nas/release.sh) kjører her og er det ENESTE stedet registeret skrives. Kun eksakt `on` = på; usatt/tom = av (skrivende kommandoer nektes); alt annet nekter. Ingen hemmeligheter.
     // Den leser også JARVIS_CONSTITUTION_* (over): deploy-budsjettet kommer kun fra den verifiserte konstitusjonen.
     "JARVIS_EV_RELEASE_PLANE",
+    // WP-EV8 del a: utgivelses-CLI-en bygger SLO-rapporten med SAMME komponering som api-et (`createConfiguredSloReportProvider`), så et brudd på et utvidet tjenestemål fryser utgivelsen også her. Kun eksakt `on`; usatt = grunnrapporten.
+    // De to siste velger hvilke lesninger som er med (hjerteslag, vellykkede utfall). Kun lesing; ingen hemmeligheter.
+    "JARVIS_EV_SLO_EXTENDED", "JARVIS_WORKER_REGISTRY", "JARVIS_EV_OUTCOME_LEDGER",
     // WP-MCE1: eier-CLI-en for sikkerhetsnivå (ops/nas/empire-tier.sh) og tilkoblings-CLI-en (ny tilkobling avstemmer nivået) kjører her. Kun eksakt `on` er PÅ. Ingen hemmeligheter.
     "JARVIS_EMPIRE",
     "JARVIS_MC_VAULT_V2", "INFISICAL_ENV"],

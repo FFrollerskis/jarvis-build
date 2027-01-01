@@ -1,12 +1,13 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
-import { withTenantTransaction } from "@jarvis/core";
+import { PgWorkerRegistry, withTenantTransaction } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 import {
   composeSloReport, computeDataQuality, computeDrift, evaluateAllSlos, BASE_DRIFT_SERIES_COUNT, EXTENDED_DRIFT_SERIES, EXTENDED_SLOS,
   type DataQualityCounts, type Observation, type ObservationReader, type SeriesId, type SeriesWindow, type SloReport, type SloSource
 } from "@jarvis/executive";
 import { createExtendedSloComposer, type ExtendedSloPorts } from "./slo-extended-source.ts";
+import { WORKER_REGISTRY_FLAG } from "./worker-registry-wiring.ts";
 
 /**
  * EV-2 (D-417): datakilden for SLO/drift/dataskvalitet. Leser KUN eksisterende observerbarhet (`cost_events`, `tool_executions`, `tasks`,
@@ -104,6 +105,25 @@ export function createSloReportProvider(
     report.catch(() => { if (cached?.report === report) cached = undefined; });
     return report;
   };
+}
+
+/** Flagget for de utvidede tjenestemålene (WP-EV2). Kun eksakt `on`; alt annet gir grunnrapporten uendret. */
+export const SLO_EXTENDED_FLAG = "JARVIS_EV_SLO_EXTENDED";
+
+/**
+ * Den ENE komponeringen av SLO-rapporten for en prosess, brukt av api-et (`main.ts`: selvmodellen, sentrene, verdikretsløpet) OG av eierens utgivelses-CLI (`release-main.ts`), så de ikke kan se ulike tjenestemål for samme data.
+ * Utvidet kun med flagget `on`; hjerteslag-porten kun når worker-registeret er på (`JARVIS_WORKER_REGISTRY=on`); `successTasks` er lesingen av vellykkede utfall (utelatt = utfallslageret er av).
+ * Variablene må nå begge containerne (`infra/local/service-env.mjs`).
+ */
+export function createConfiguredSloReportProvider(
+  pool: Pool,
+  tenantId: string,
+  env: Readonly<Record<string, string | undefined>>,
+  successTasks?: ExtendedSloPorts["outcomes"]
+): () => Promise<SloReport> {
+  if (env[SLO_EXTENDED_FLAG] !== "on") return createSloReportProvider(pool, tenantId);
+  const workers = env[WORKER_REGISTRY_FLAG] === "on" ? { workers: new PgWorkerRegistry(pool as pg.Pool) } : {};
+  return createSloReportProvider(pool, tenantId, { extended: { ...workers, ...(successTasks === undefined ? {} : { outcomes: successTasks }) } });
 }
 
 /** Selvmodell-lesere (EV-1) for områdene EV-2 leverer: `slo`, `drift`, `data_quality`. Ukjent er UNKNOWN - aldri «frisk». Teksten følger rapporten: de utvidede kildene (WP-EV2) nevnes bare når de er med. */

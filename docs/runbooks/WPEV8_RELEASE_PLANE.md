@@ -32,7 +32,8 @@ Registeret holder rede på utgivelsen av en commit gjennom trinnene `shadow -> s
 - **Last-known-good:** det må finnes en annen commit enn kandidaten med en sunn LKG-dom, uten senere dom som ikke er sunn og uten senere tilbakerulling, og manifestets digest må stemme med hendelsen i kjeden (et endret manifest teller ikke). Uten LKG går ingen utgivelse videre.
   - Fra en utgivelse (`--release`): den må stå i `full`, ha en **autorisert** registrert utrulling til `full`, og dommen må være `healthy`.
   - Uten `--release` (grunnlinje): bare når det ikke finnes noen LKG, eller commiten er den gjeldende LKG-en. Ellers kreves `--manual-baseline`, som lagres i kjeden. En grunnlinje vises i `status` og senteret som **attestert av eier, ikke gått gjennom trinnene**. En tilbakerullet commit, eller en med åpen utgivelse, avslås alltid.
-- **Endringsfrys (ukjent = frys):** åpen hendelse, manglende observerbarhet (minst ett tjenestemål må være målt), SLO-brudd, kill switch, eller noen av disse uleselige. I tillegg en uverifisert konstitusjon. Signalene måles rett før registreringen, **ikke** inne i registerlåsen: noe som endrer seg i det korte vinduet imellom, ses ikke (`DEFERRED`).
+- **Endringsfrys (ukjent = frys):** åpen hendelse, manglende observerbarhet (minst ett **grunnmål** må være målt), SLO-brudd (også på et utvidet mål), kill switch, eller noen av disse uleselige. I tillegg en uverifisert konstitusjon. Signalene måles rett før registreringen, **ikke** inne i registerlåsen: noe som endrer seg i det korte vinduet imellom, ses ikke (`DEFERRED`).
+- **Utvidede tjenestemål** (`JARVIS_EV_SLO_EXTENDED=on`, se `WPEV2_SLO.md`): CLI-en bygger SLO-rapporten med samme komponering som api-et (`createConfiguredSloReportProvider`), så CLI-en og EV-8-delen i senteret fryser på de samme målene. Et brudd på et utvidet mål (hjerteslag, integrasjoner, minne-uttrekk) gir `slo_breached`. De utvidede målene teller **aldri alene** som observerbarhet, og feiler lesingen av ett av dem, regnes observerbarheten som manglende (`observability_missing`), aldri som «ingen brudd». Hjerteslag leses bare med `JARVIS_WORKER_REGISTRY=on`, og vellykkede utfall (kostnadsdrift; påvirker ikke frysen) bare med `JARVIS_EV_OUTCOME_LEDGER=on`. Av (standard): rapporten og frysen er som før.
 - **Budsjett:** grensene kommer kun fra den **verifiserte** konstitusjonen (utrullinger pr. hel UTC-time og pr. UTC-døgn, samt auto-merge E1 pr. døgn; utgivelsen som vurderes teller ikke mot seg selv i auto-merge-tallet). `canary` og `full` bruker én plass hver pr. utgivelse; en registrert, ikke autorisert utrulling bruker også en plass. Porten vurderer budsjettet ved **alle** trinnskifter: er det brukt opp, står også `shadow -> staging` stille. Med én utrulling i timen går derfor `canary -> full` tidligst i neste UTC-time.
 - **Canary:** for `prompt`, `personality`, `routing` og alt over E0 kreves en autorisert canary-utrulling **og** en sunn dom for utgivelsen registrert etter den, før `full`.
 - **Helse:** en dom som ikke er `healthy` for commiten stopper trinnskiftet, også om den ble registrert uten `--release` eller før utgivelsen ble planlagt. Den oppheves bare av en senere sunn dom **på utgivelsen**.
@@ -49,6 +50,7 @@ Registeret holder rede på utgivelsen av en commit gjennom trinnene `shadow -> s
 3. Sett `JARVIS_EV_RELEASE_PLANE=on` i `.env` og start api på nytt. `on` er på; usatt, tom eller `off` er av; alt annet stopper api-oppstarten (`release_plane_flag_invalid_refusing_to_start`) og gir exit 2 i CLI-en.
 4. Vil du se EV-8-delen i senteret, må også `JARVIS_CONTROL_CENTER_EVOLUTION=on` være satt.
 5. Eval-laben må være i bruk (`JARVIS_EV_EVAL_RUNS=on`, se `WPEV4_EVAL_LAB.md`), og gullstandarden må ha **minst 20 oppgaver** som begge kjøringene faktisk får svar på. Færre gir alltid dommen `insufficient_data`, og ingen utgivelse går videre (`eval_not_passed`).
+6. Bruker du de utvidede tjenestemålene: `JARVIS_EV_SLO_EXTENDED` (og `JARVIS_WORKER_REGISTRY`/`JARVIS_EV_OUTCOME_LEDGER` om de er på) må nå **både** `api` og `migrate`, for `ops/nas/release.sh` kjører CLI-en i `migrate`. Compose-blokkene videresender dem fra `.env`; har du egne override-filer, sjekk at de gjør det samme, ellers fryser CLI-en på grunnmålene alene mens senteret ser de utvidede.
 
 Av igjen: fjern flagget (eller sett `off`) og start på nytt. Registeret blir liggende; ruten viser ikke EV-8, og alle skrivende kommandoer nektes.
 
@@ -136,9 +138,11 @@ Registeret ruller ikke tilbake noe.
 - Kjeden dekker hendelsene og manifestene, ikke utgivelsesraden: en administrator med triggerne avslått kan endre trinnet eller bundet evidens på en rad uten at kjeden merker det.
 - Endring av migrasjonsskjema under en utrulling er ikke en del av registeret.
 - Senteret kan ikke leses mens kill switch er på (ruten er selv et verktøykall gjennom Policy Gateway); `status` i CLI-en viser frysen.
+- CLI-en leser tjenestemålene på nytt ved hver kjøring; api-et mellomlagrer rapporten i 30 sekunder, så senteret kan i et kort vindu vise en eldre avgjørelse.
 
 ## 8. NOT VERIFIED
 
 - Ekte utrulling og tilbakerulling på eierens PC/NAS (D-550).
 - `ops/nas/release.sh` mot ekte Docker (testet mot en falsk `docker` på PATH).
 - Ekte konstitusjonssignatur (kun testnøkler); ekte SLO-kilder i drift.
+- At flaggene for de utvidede tjenestemålene når `migrate` på en ekte installasjon (kun compose-genereringen og profilvaktene er testet).

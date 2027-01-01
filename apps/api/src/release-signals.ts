@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type pg from "pg";
 import { DEFAULT_SUITE_ID } from "@jarvis/eval-lab";
-import type { SloReport } from "@jarvis/executive";
+import { releaseObservabilityOk, type SloReport } from "@jarvis/executive";
 import { withMemoryTransaction } from "@jarvis/memory";
 import { loadConstitution, MIN_CANDIDATE_QUALITY, type ConstitutionFact, type EvalFact, type SystemSignals } from "@jarvis/self-modification";
 import { parseMinVersion } from "./ev0-boot.ts";
@@ -31,8 +31,9 @@ export interface ReleaseSignalDeps {
 }
 
 /**
- * Systemsignalene til change freeze (`evaluateChangeFreeze`). Observerbarhet krever minst ett tjenestemål som faktisk er MÅLT (OK eller BREACH): en rapport der alt er UNKNOWN har ikke målt noe
- * (strengere enn evolusjonsrapportens «rapporten kunne leses», samme regel som verdikretsløpets sveip). Ukjent kill switch eller hendelsestall = `null`.
+ * Systemsignalene til change freeze (`evaluateChangeFreeze`). Observerbarhet krever minst ett GRUNNMÅL som faktisk er MÅLT (OK eller BREACH): en rapport der alt er UNKNOWN har ikke målt noe
+ * (samme grunnmålregel som verdikretsløpets sveip: `countsAsObservability`). De utvidede målene teller aldri alene, men brudd på dem teller. Et mål hvis LESING feilet
+ * (`read_failed`, kun med den utvidede rapporten) gir aldri «ingen brudd og observerbar» (`releaseObservabilityOk`; evolusjonsrapporten bruker samme regel for den utvidede rapporten). Ukjent kill switch eller hendelsestall = `null`.
  */
 export async function collectReleaseSignals(deps: ReleaseSignalDeps): Promise<SystemSignals> {
   const read = <T>(fn: () => Promise<T>): Promise<T | null> => Promise.resolve().then(fn).catch(() => null);
@@ -42,7 +43,7 @@ export async function collectReleaseSignals(deps: ReleaseSignalDeps): Promise<Sy
   const slos = Array.isArray(slo?.slos) ? slo.slos : [];
   return {
     incident_open: incidents === null ? null : incidents > 0,
-    observability_ok: slos.some((s) => s?.status === "OK" || s?.status === "BREACH"),
+    observability_ok: releaseObservabilityOk(slos),
     slo_breaches: slos.filter((s) => s?.status === "BREACH").length,
     kill_switch_active: typeof kill === "boolean" ? kill : null
   };
