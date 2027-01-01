@@ -232,10 +232,12 @@ const EVOLUTION_CENTER_INTENT = /(evolusjons-?sent(er|re)(t|et)?|evolusjons-?kon
 // «slå på/av/opp/ned» og «slå oss/seg sammen» er andre uttrykk. «slå» slutter på en ikke-ASCII bokstav, så `\b` duger ikke: ordgrensene er `(?<!\p{L})` og `(?!\p{L})`. Alle mellomrom er begrenset (ingen lang tilbakesporing).
 const WB = String.raw`(?<!\p{L})`;
 const WE = String.raw`(?!\p{L})`;
-const OTHER_PHRASE = String.raw`${WB}(?:på|av|opp|ned|oss|seg|meg|deg)${WE}`;
-/** Inntil `max` tegn i samme setning, uten «på/av/opp/ned/oss ...». */
+const PARTICLE = String.raw`(?:på|av|opp|ned)`;
+/** Partikkelen teller rett etter verbet («slå på lyset») eller løst («slå kontakten av og ...»). Ellers er «på»/«av» vanlige preposisjoner («kontaktene på listen», «av samme person»). «oss/seg» teller uansett. */
+const OTHER_PHRASE = String.raw`${WB}(?:(?:oss|seg|meg|deg)${WE}|${PARTICLE}(?=\s*(?:[,;:]|$|(?:og|så|før|mens|sammen)${WE})))`;
+/** Inntil `max` tegn i samme setning, uten uttrykkene over. */
 const within = (max: number): string => String.raw`(?:(?!${OTHER_PHRASE})[^.?!\n]){0,${max}}?`;
-const SLA = String.raw`${WB}(?:slå(?:r|tt|s|es)?|slo)${WE}`;
+const SLA = String.raw`${WB}(?:slå(?:r|tt|s|es)?|slo)${WE}(?!\s+(?:(?:nå|bare|gjerne|da|så|litt|først|også|deretter)\s+){0,2}${PARTICLE}${WE})`;
 const SAMMEN = String.raw`${WB}sammen${WE}`;
 const MERGE_VERB = String.raw`(?:${SLA}${within(60)}${SAMMEN}|${WB}sammenslå\p{L}*)`;
 const CRM_NOUN = String.raw`${WB}(?:kontakt|selskap|kunde|firma|bedrift|crm)`;
@@ -247,7 +249,7 @@ const NO_OBJECT_AFTER = String.raw`(?=\s*(?:(?:i|til|nå|da|igjen|snart|her|før
 const SPLIT_VERB = String.raw`(?:${WB}(?:splitt|splitte|splitter|angre|angrer|opphev|reverser)${WE}|${WB}(?:del|dele|deler)${WE}(?=[^.?!\n]{0,40}?${WB}opp${WE}))`;
 /** Alle ordene i SAMME setning (rekkefølgen er likegyldig). */
 const sentenceWith = (...words: string[]): string => String.raw`(?<![^.?!\n])${words.map((w) => String.raw`(?=[^.?!\n]*?${w})`).join("")}`;
-const CRM_MERGE_INTENT = new RegExp([
+const CRM_MERGE_EXPLICIT = new RegExp([
   String.raw`${SLA}${within(60)}${CRM_OBJECT}${within(30)}${SAMMEN}`, // «slå disse to selskapene sammen»
   String.raw`${MERGE_VERB}[^.?!\n]{0,40}?${CRM_OBJECT}`, // «slå sammen de to kontaktene», «slå sammen duplikatene»
   String.raw`${CRM_OBJECT}[^.?!\n]{0,60}?${MERGE_VERB}${NO_OBJECT_AFTER}`, // «er det kontakter vi bør slå sammen?»
@@ -255,8 +257,24 @@ const CRM_MERGE_INTENT = new RegExp([
   sentenceWith(SPLIT_VERB, `${WB}sammenslå`), // «del opp sammenslåingen», «angre sammenslåingen»
   sentenceWith(SPLIT_VERB, String.raw`${WB}opp igjen${WE}`, CRM_OBJECT) // «del opp igjen de to kontaktene»
 ].join("|"), "iu");
+/** Kort avslutning: tidsuttrykk eller høflighet, så slutt på setningen. */
+const SENTENCE_TAIL = String.raw`(?:\s+(?:nå|da|igjen|her|først|for meg|takk|er du snill)${WE}){0,2}\s*(?=[.?!\n,;:]|$)`;
+/**
+ * Et bart «finn duplikatene» / «finnes det noen duplikater?»: forespørselsord og substantivet, ingenting mer («duplikatene i Drive» og «duplikate filer» er ikke det). Tvetydig (kan gjelde noe annet enn CRM),
+ * så verktøyene kommer i TILLEGG til det forrige meldinger peker på.
+ * Alle mellomrom etter ankeret er begrenset (ankeret treffer også linjeskift: ubegrenset ville gitt kvadratisk tilbakesporing).
+ */
+const BARE_DUPLICATE = new RegExp(
+  String.raw`(?:^|[.?!\n,])\s{0,10}(?:(?:hei|kan du|kan vi|vil du|vennligst)[ ,]{1,2})?(?:finn(?:e|es)?(?: det)?|vis(?:e)?(?: meg)?|list(?:e)?(?: opp)?|rydd(?:e)?(?: opp)?(?: i)?|sjekk(?:e)?(?: om (?:vi har|det finnes))?|har vi|er det|se etter|let etter|hent(?:e)?|gi meg)(?:\s+(?:noen|alle|eventuelle|mulige|de|disse)${WE}){0,2}\s+${WB}(?:duplikat|dublett)(?:er|ene|en)?${WE}${SENTENCE_TAIL}`,
+  "iu"
+);
+const CRM_MERGE_INTENT = new RegExp(`${CRM_MERGE_EXPLICIT.source}|${BARE_DUPLICATE.source}`, "iu");
 /** Oppfølging uten CRM-ord («slå dem sammen», «del dem opp igjen»): gjelder bare når en av eierens FORRIGE meldinger var en slik forespørsel (aldri modell-/verktøytekst). */
 const CRM_MERGE_FOLLOWUP = new RegExp(String.raw`${MERGE_VERB}|${SPLIT_VERB}[^.?!\n]{0,40}?${WB}(?:opp igjen${WE}|sammenslå)`, "iu");
+/** «slå dem sammen», «slå sammen de to», «slå begge sammen»: objektet er bare et pronomen, så det gjelder det eieren nettopp så. Tvetydig uten et CRM-ord i en forrige melding, og da aldri nok alene. */
+const ANAPHOR = String.raw`(?:dem|de(?: to)?|disse(?: to)?|begge(?: to)?)`;
+const CRM_MERGE_ANAPHORIC = new RegExp(String.raw`${SLA}\s+(?:sammen\s+${ANAPHOR}|${ANAPHOR}\s+sammen)${WE}(?:\s+til\s+(?:én|en|ett)${WE})?${SENTENCE_TAIL}`, "iu");
+const CRM_NOUN_WORD = new RegExp(CRM_NOUN, "iu");
 /** Registreres kun med JARVIS_CRM_IMPORT=on (uten dem er ingenting her nåbart). */
 const CRM_MERGE_KEYS = ["business.list_duplicate_candidates", "business.merge_records", "business.split_merge"] as const;
 const SELF_ACTION_KEYS: ReadonlySet<string> = new Set(CRM_MERGE_KEYS);
@@ -539,7 +557,10 @@ export function selectSurfaceTools(
   const named = namedServices(text);
   const recent = (options.recent_owner_messages ?? []).slice(-3).join("\n");
   // WP-JX4b: en sammenslåingsforespørsel (direkte, eller som oppfølging av eierens forrige) tilbyr også oppslagene - kun når sammenslåingsverktøyene finnes (flagget på).
-  const merging = allowed.some((m) => SELF_ACTION_KEYS.has(mappingKey(m))) && (CRM_MERGE_INTENT.test(text) || (CRM_MERGE_FOLLOWUP.test(text) && CRM_MERGE_INTENT.test(recent)));
+  // Tvetydig (bart «finn duplikatene», eller «slå dem sammen» uten en sammenslåingsforespørsel før): tilbys, men kommer i tillegg til det forrige meldinger peker på (finanslåsen og tjenestearven står).
+  const explicit = CRM_MERGE_EXPLICIT.test(text) || (CRM_MERGE_FOLLOWUP.test(text) && CRM_MERGE_EXPLICIT.test(recent));
+  const ambiguous = !explicit && (BARE_DUPLICATE.test(text) || (CRM_MERGE_FOLLOWUP.test(text) && BARE_DUPLICATE.test(recent)) || (CRM_MERGE_ANAPHORIC.test(text) && CRM_NOUN_WORD.test(recent)));
+  const merging = allowed.some((m) => SELF_ACTION_KEYS.has(mappingKey(m))) && (explicit || ambiguous);
   const hitFor = (m: MeshToolMapping, t: string): boolean => {
     const key = mappingKey(m);
     if (merging && t === text && (SELF_ACTION_KEYS.has(key) || CRM_MERGE_LOOKUP_KEYS.has(key))) return true;
@@ -549,7 +570,7 @@ export function selectSurfaceTools(
   const direct = new Set<string>();
   let wanted = allowed.filter((m) => {
     const hit = hitFor(m, text);
-    if (hit) direct.add(m.tool_id);
+    if (hit && !(merging && ambiguous && m.tool_id === "business")) direct.add(m.tool_id);
     // D-382: handlinger kun når eieren faktisk ber om en handling - ellers kun lesing.
     return m.kind === "act" ? hit && (wantsAction || SELF_ACTION_KEYS.has(mappingKey(m))) : hit;
   });
@@ -558,7 +579,7 @@ export function selectSurfaceTools(
   const carried = new Set<string>();
   if (recent.length > 0 && direct.size === 0 && !complaint) {
     for (const m of allowed) {
-      if (direct.has(m.tool_id) || m.tool_id === "memory") continue;
+      if (direct.has(m.tool_id) || m.tool_id === "memory" || wanted.includes(m)) continue;
       if (!hitFor(m, recent)) continue;
       if (m.kind === "act" && !wantsAction) continue;
       carried.add(m.tool_id);

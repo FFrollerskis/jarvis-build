@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allMeshTools, crmMergeToolDefinitions, firstWaveTools, selectSurfaceTools, type SelectionOptions, type ToolGateway } from "../src/index.ts";
+import { allMeshTools, crmMergeToolDefinitions, firstWaveTools, resolveModelToolSurface, selectSurfaceTools, type SelectionOptions, type ToolGateway } from "../src/index.ts";
 
 /**
  * WP-JX4b del a: hvilke meldinger tilbyr eieren sammenslåingsverktøyene. Utvalg er ikke autorisasjon, men uten utvalg kan modellen aldri be om handlingen - så eierens vanligste formuleringer må treffe.
@@ -28,7 +28,18 @@ describe("WP-JX4b: utvalg av sammenslåingsverktøyene", () => {
     "Del opp sammenslåingen",
     "Angre sammenslåingen",
     "Del opp igjen de to kontaktene",
-    "Finnes det duplikater blant selskapene?"
+    "Finnes det duplikater blant selskapene?",
+    // Vanlige forespørsler uten annet domeneord, og «på»/«av» etter objektet (preposisjoner, ikke partikler til «slå»).
+    "Finn duplikatene",
+    "Finnes det noen duplikater?",
+    "Vis duplikater",
+    "Rydd opp i duplikatene",
+    "Sjekk om vi har duplikater",
+    "Slå de to kontaktene på listen sammen",
+    "Slå de to kontaktene av samme person sammen",
+    "Kan du rydde opp i duplikatene?",
+    "Har vi duplikater?",
+    "Du, finn duplikatene nå, takk"
   ])("«%s» tilbyr verktøyene", (text) => {
     expect(selected(text)).toEqual(ALL);
   });
@@ -54,6 +65,20 @@ describe("WP-JX4b: utvalg av sammenslåingsverktøyene", () => {
     "Jeg slo av alarmen sammen med naboen",
     "Del avtalen om sammenslåingen med revisoren",
     "slå opp de kontaktene vi har sammen med Alfa",
+    // «duplikat» om noe annet, og partikler rett etter verbet eller foran «og».
+    "Finn duplikatene i Drive",
+    "Finn duplikatene i regnearket",
+    "Kalenderen har duplikater",
+    "Lag et duplikat av nøkkelen",
+    "slå kontakten av og lag mat sammen",
+    "Slå et slag for kunden vår",
+    "Slå opp kunden og sett dere sammen",
+    "slå på lyset hos kunden så vi sitter sammen",
+    "slå nå på lyset hos kunden så vi sitter sammen",
+    "slå kontakten av sammen med naboen",
+    "slå kontakten av, vi sitter sammen",
+    "Det slår meg at kunden og vi hører sammen",
+    "Notatet om å finne duplikater",
     // Uten CRM-ord og uten en forrige sammenslåingsforespørsel.
     "Slå sammen Alfa og Beta",
     "Vi slår dem sammen"
@@ -66,6 +91,37 @@ describe("WP-JX4b: utvalg av sammenslåingsverktøyene", () => {
     expect(selected(text, "web_chat", after("hva står i kalenderen i dag?"))).toEqual([]);
   });
 
+  it.each([
+    ["Slå dem sammen", "Finn kontaktene som heter Ola"],
+    ["Slå sammen de to", "Finn Ola Nordmann i kontaktene"],
+    ["Ja, slå dem sammen", "vis kontaktene mine"],
+    ["Slå begge sammen", "vis selskapene"],
+    ["Ja, slå dem sammen", "Finn duplikatene"],
+    ["Slå dem sammen til én", "vis kontaktene mine"]
+  ])("oppfølging «%s» etter «%s» (et CRM-ord eller en duplikatforespørsel) tilbyr verktøyene", (text, previous) => {
+    expect(selected(text, "web_chat", after(previous))).toEqual(ALL);
+  });
+
+  it.each([
+    ["slå sammen de to branchene", "vis kontaktene mine"],
+    ["slå de to møtene sammen", "vis kontaktene mine"],
+    ["Slå dem sammen", "hva står i kalenderen i dag?"]
+  ])("«%s» etter «%s» tilbyr ingen av dem", (text, previous) => {
+    expect(selected(text, "web_chat", after(previous))).toEqual([]);
+  });
+
+  it("et bart «finn duplikatene» kommer i tillegg: tjenesten fra forrige melding arves fortsatt", () => {
+    const keys = keysOf("Finn duplikatene", "web_chat", after("vis filene i Drive"));
+    expect(keys).toEqual(expect.arrayContaining(ALL));
+    expect(keys.some((k) => k.startsWith("drive.")), keys.join(",")).toBe(true);
+    expect(new Set(keys).size).toBe(keys.length);
+    // Også oppfølgingen: tjenesten arves videre, og verktøyene fra den forrige forespørselen står bare én gang.
+    const followup = keysOf("Slå dem sammen", "web_chat", { recent_owner_messages: ["vis filene i Drive", "Finn duplikatene"] });
+    expect(followup).toEqual(expect.arrayContaining(ALL));
+    expect(followup.some((k) => k.startsWith("drive.")), followup.join(",")).toBe(true);
+    expect(new Set(followup).size).toBe(followup.length);
+  });
+
   it("en sammenslåingsforespørsel tilbyr også oppslagene (radene og id-ene modellen trenger), rett etter sammenslåingsverktøyene", () => {
     const keys = keysOf("slå sammen de to kontaktene");
     expect(keys).toEqual(expect.arrayContaining([...ALL, "business.find_contacts", "business.find_companies"]));
@@ -74,6 +130,20 @@ describe("WP-JX4b: utvalg av sammenslåingsverktøyene", () => {
     // Uten sammenslåingsverktøyene (flagget av) er utvalget uendret: «slå sammen» alene tilbyr ikke oppslagene.
     const withoutFlag = allMeshTools({ list: () => firstWaveTools({}) } as unknown as ToolGateway);
     expect(selectSurfaceTools("web_chat", "slå sammen duplikatene", withoutFlag).selected.map((m) => m.action)).not.toContain("find_contacts");
+  });
+
+  it("på produksjonens flate er sammenslåing og oppdeling handlinger: de tilbys også uten et handlingsord, ikke bare ved arv", () => {
+    const surface = resolveModelToolSurface({ list: () => definitions } as unknown as ToolGateway, { onlyRegistered: true, includeChatReadTier: true, includeChatActTier: true });
+    expect(surface.find((m) => m.action === "merge_records")?.kind).toBe("act");
+    const offered = (text: string, previous?: string): string[] =>
+      selectSurfaceTools("web_chat", text, surface, previous === undefined ? {} : after(previous)).selected.map((m) => `${m.tool_id}.${m.action}`).filter((k) => /duplicate|merge/.test(k)).sort();
+    expect(offered("Finn duplikatene")).toEqual(ALL);
+    expect(offered("Ja, slå dem sammen", "Finn duplikatene")).toEqual(ALL);
+    expect(offered("Har du slått dem sammen?", "Finn duplikatene")).toEqual(ALL);
+    expect(offered("Slå dem sammen", "vis kontaktene mine")).toEqual(ALL);
+    expect(offered("hva står i kalenderen i dag?", "vis kontaktene mine")).not.toContain("business.merge_records");
+    // Et svar uten sammenslåingsord etter «finn duplikatene» arver lesingen av listen (skriveverktøyene krever et handlingsord, D-382).
+    expect(offered("ja, gjør det", "Finn duplikatene")).toEqual(["business.list_duplicate_candidates"]);
   });
 
   it("tale får dem aldri, uansett formulering", () => {
