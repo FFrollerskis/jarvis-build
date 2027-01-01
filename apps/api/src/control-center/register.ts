@@ -13,6 +13,7 @@ import { WORKER_REGISTRY_FLAG } from "../worker-registry-wiring.ts";
 import { createAgentCenter } from "./agent.ts";
 import { createAiCenter, type AiCenterDeps } from "./ai.ts";
 import { createAuthorityCenter, type AuthorityCenterDeps } from "./authority.ts";
+import type { ReleasePlaneView } from "../release-view.ts";
 import { createEvolutionCenter, type EvolutionReportRead } from "./evolution.ts";
 import { createFinanceCenter } from "./finance.ts";
 import { CONNECTOR_DEBT_SECTION_FLAG, createIntegrationCenter, type IntegrationCenterDeps } from "./integration.ts";
@@ -114,6 +115,8 @@ export interface ControlCenterWiring {
   evolutionReadiness?: () => Promise<readonly ReadinessVerdict[]>;
   ev0Status?: () => Ev0BootStatus | null;
   evolutionTenantId?: string;
+  /** WP-EV8 del a: lesebildet av utgivelsesregisteret til Evolusjon-senteret. `main.ts` gir det KUN med JARVIS_EV_RELEASE_PLANE=on; uten det har senteret ingen utgivelsesseksjon. */
+  releasePlane?: () => Promise<ReleasePlaneView>;
   /** WP-H2 Value Center: `ExecutiveService.getValueReport` (lat - tjenesten bygges etter sentrene). Uten den registreres ikke Verdi-senteret. */
   valueReport?: (tenantId: string) => Promise<ValueReport>;
   /** WP-H2 Operations Center: `ExecutiveService.getInfraStatus` (lat). Uten den registreres ikke Drift-senteret. */
@@ -245,6 +248,7 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
       ...(wiring.ev0Status ? { ev0Status: wiring.ev0Status } : {}),
       ...(wiring.runRate ? { runRate: wiring.runRate } : {}),
       ...(wiring.evolutionTenantId !== undefined ? { reportTenantId: wiring.evolutionTenantId } : {}),
+      ...(wiring.releasePlane ? { releasePlane: wiring.releasePlane } : {}),
       // WP-B3 (EV-23): «Registrer avgjørelse»-knappene per forslag - kun med JARVIS_CONTROL_EVOLUTION_APPROVAL=on (og kun når verktøyet faktisk er registrert i gatewayen, sjekkes ved bygging). Uten flagg er senteret uendret fra EV-22.
       // Risikoklassen slås opp LATT (verktøyene registreres i gatewayen etter sentrene i `main.ts`); step-up-kravet utledes av den ene `STEP_UP_EXEMPT_ACTIONS`-mengden, aldri av en kopi.
       ...(flagOn(wiring.env, CONTROL_FEATURE_FLAGS.evolutionApproval) && wiring.toolGateway

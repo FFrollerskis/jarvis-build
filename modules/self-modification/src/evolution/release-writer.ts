@@ -1,9 +1,10 @@
 import type pg from "pg";
 import type { JsonValue } from "@jarvis/contracts";
 import {
-  ROLLBACK_REASONS, evidenceText, manifestDigest, manifestProblems,
+  ROLLBACK_REASONS, evidenceText, isGitSha, manifestDigest, manifestProblems,
   type ManifestContent, type PlanDecision, type ReleaseHealth
 } from "./release-register.ts";
+import { isChangeKind } from "./change-kind.ts";
 import type { ReleaseStage } from "./release-gate.ts";
 import { assessAdvance, getRelease, releaseHistory, type AdvanceAssessment, type AdvanceInput } from "./release-store.ts";
 
@@ -62,10 +63,17 @@ export async function writePlan(pool: pg.Pool, actor: ReleaseActor, plan: Extrac
   });
 }
 
-/** Et avslått forslag (f.eks. E3 eller under typens gulv) står i kjeden, uten at det finnes en utgivelse. */
+/** Et avslått forslag (f.eks. E3 eller under typens gulv) står i kjeden, uten at det finnes en utgivelse. Kun lukkede verdier lagres (ukjent verdi blir `ukjent`): loggen er uforanderlig og får aldri fritekst. */
 export async function writeRefusedPlan(pool: pg.Pool, actor: ReleaseActor, plan: { git_sha: string; change_class: string; kind: string; reasons: string[] }): Promise<void> {
+  const evidence = {
+    action: "plan",
+    git_sha: isGitSha(plan.git_sha) ? plan.git_sha : "ukjent",
+    change_class: ["E0", "E1", "E2", "E3"].includes(plan.change_class) ? plan.change_class : "ukjent",
+    kind: isChangeKind(plan.kind) ? plan.kind : "ukjent",
+    reasons: plan.reasons.filter((r) => /^[a-z0-9_]{1,64}$/.test(r))
+  };
   await inRegister(pool, async (client) => {
-    await appendEvent(client, actor, { release_id: null, event_type: "refused", stage: null, evidence: { action: "plan", git_sha: plan.git_sha, change_class: plan.change_class, kind: plan.kind, reasons: plan.reasons } });
+    await appendEvent(client, actor, { release_id: null, event_type: "refused", stage: null, evidence });
   });
 }
 

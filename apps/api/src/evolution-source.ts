@@ -129,7 +129,8 @@ async function safely(ev: string, title: string, source: string, fn: () => Promi
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
 const INCIDENT_SPACES = ["personal", "business", "project", "home", "shared"] as const;
 
-async function openIncidentCount(ctx: EvolutionContext): Promise<number | null> {
+/** Også utgivelsesregisterets signaler (`release-signals.ts`) bruker denne tellingen: ÉN definisjon av «åpen hendelse». */
+export async function openIncidentCount(ctx: Pick<EvolutionContext, "pool" | "tenantId">): Promise<number | null> {
   try {
     const count = await withMemoryTransaction(ctx.pool as pg.Pool, ctx.tenantId, INCIDENT_SPACES, async (client) =>
       rowNumber((await client.query(`SELECT count(*)::int AS n FROM incidents WHERE status IN ('open', 'diagnosing', 'repair_proposed', 'repair_in_progress')`)).rows, "n")

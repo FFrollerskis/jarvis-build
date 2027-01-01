@@ -178,6 +178,8 @@ import { startDiagnosticIndexProjector } from "./diagnostic-index-wiring.ts";
 import { startExperienceLedger } from "./experience-ledger-wiring.ts";
 import { createInfraStatusSource } from "./infra-status-source.ts";
 import { createRadarState, radarSweepFailures } from "./evolution-radar.ts";
+import { REPO_CONSTITUTION_DIR } from "./release-signals.ts";
+import { createReleasePlaneView, releasePlaneEnabledOrExit } from "./release-view.ts";
 import { radarPersistenceOrExit } from "./evolution-radar-wiring.ts";
 import { evalLabWiringOrExit } from "./eval-lab-wiring.ts";
 import { createEvolutionReadinessProvider, createEvolutionReportProvider, type EvolutionSourceDeps } from "./evolution-source.ts";
@@ -375,6 +377,14 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(outcomeLedger.section ? { extraSections: [outcomeLedger.section] } : {})
   };
   const evolutionReports = createEvolutionReportProvider(evolutionSourceDeps);
+  // WP-EV8 del a (HF2 §15): lesebildet av utgivelsesregisteret i Evolusjon-senteret - KUN med JARVIS_EV_RELEASE_PLANE=on (eksakt; en annen ikke-tom verdi stopper oppstarten). AV = ingen lesing og ingen seksjon. Kun lesing:
+  // registeret skrives kun av eierens CLI (`release-main.ts`), som api-prosessen aldri importerer (check:containment).
+  const releasePlane = releasePlaneEnabledOrExit(process.env)
+    ? createReleasePlaneView({
+      pool, tenantId: owner.tenant_id, env: process.env, configDir: REPO_CONSTITUTION_DIR, slo: sloReports,
+      killSwitchActive: async () => (await selfModelControls.getControlState()).kill_switch.active
+    })
+    : undefined;
   const evolutionReadiness = createEvolutionReadinessProvider(evolutionSourceDeps);
   // WP-D4 (JARVIS-033/036/078): AI Mesh-status (`executive.get_ai_mesh_status`) - leverandørhelse i prosessen + cost_events siste 7 døgn. Kun lesing; gjør aldri et modellkall.
   const aiMeshReports = createAiMeshReportProvider({
@@ -997,6 +1007,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     modelGateway: gateway, runRate: new RunRateService(pool), councilLimiter: councilAutoLimiter, evolutionReport: evolutionReports, maxActiveJobs: MAX_ACTIVE_JOBS,
     // WP-B3 (D-475, EV-22): Evolusjon-senteret (kun med JARVIS_CONTROL_CENTER_EVOLUTION=on) leser samme rapport + beredskap + oppstartssjekk, bundet til eierens tenant.
     evolutionReadiness, ev0Status: () => getLastEv0BootStatus(), evolutionTenantId: owner.tenant_id,
+    ...(releasePlane ? { releasePlane } : {}),
     valueReport: (tenantId) => lateExecutive().getValueReport(tenantId), infraStatus: (tenantId) => lateExecutive().getInfraStatus(tenantId),
     ...(backupStatusSource ? { backupStatus: backupStatusSource } : {}), processStartedAt: () => processStartedAt,
     ...(goldenSuiteRunner ? { goldenSuite: goldenSuiteRunner } : {}),
