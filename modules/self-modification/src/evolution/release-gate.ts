@@ -52,7 +52,13 @@ export interface ReleaseVerdict {
   reasons: string[];
 }
 
-const NEXT: Record<ReleaseStage, ReleaseStage | null> = { shadow: "staging", staging: "canary", canary: "full", full: null };
+/** Det eneste lovlige neste trinnet fra hvert trinn. Også utgivelsesregisteret (WP-EV8 del a) bruker denne tabellen: ingen egen kopi. */
+export const NEXT_STAGE: Readonly<Record<ReleaseStage, ReleaseStage | null>> = Object.freeze({ shadow: "staging", staging: "canary", canary: "full", full: null });
+
+/** Prompt-, personlighets- og ruting-endringer er minst E1 og MÅ gjennom canary før full utrulling; det samme gjelder alt over E0. */
+export function needsCanary(kind: ChangeKind, change_class: EvChangeClass): boolean {
+  return kind === "prompt" || kind === "personality" || kind === "routing" || change_class !== "E0";
+}
 
 /**
  * Innenfor grensen? Kun et endelig, ikke-negativt tall under en endelig grense er «innenfor» - alt annet (NaN, negativt, manglende, uendelig) er IKKE det
@@ -74,12 +80,11 @@ export function decideRelease(r: ReleaseRequest): ReleaseVerdict {
   if (r.change_class !== "E0" && !r.independent_review) reasons.push("independent_review_missing");
   if (classRank(r.change_class) >= classRank("E2") && !r.owner_approved) reasons.push("owner_approval_missing");
   if (!r.last_known_good_stored) reasons.push("last_known_good_missing");
-  // Prompt-, personlighets- og ruting-endringer er minst E1 og MÅ gjennom canary før full utrulling.
-  const needs_canary = r.kind === "prompt" || r.kind === "personality" || r.kind === "routing" || r.change_class !== "E0";
+  const needs_canary = needsCanary(r.kind, r.change_class);
   // Gulvet pr. type er SAMME tabell som forslagsvalideringen (`KIND_MINIMUM_CLASS`); en ukjent type har gulv E3 og blokkerer alltid.
   const kindFloor = minimumClassForKind(r.kind);
   if (classRank(r.change_class) < classRank(kindFloor)) reasons.push(`kind_requires_at_least_${kindFloor.toLowerCase()}`);
-  const next = NEXT[r.stage];
+  const next = NEXT_STAGE[r.stage];
   return { allowed: reasons.length === 0, next_stage: reasons.length === 0 ? next : null, needs_canary, reasons };
 }
 
