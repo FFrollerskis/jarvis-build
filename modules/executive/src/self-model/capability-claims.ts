@@ -4,7 +4,8 @@ import type { Observation } from "./types.ts";
 /**
  * JX6-09: kapabilitetspåstand-vakten. ETT sted avgjør om en tilkobling eller modellleverandør kan omtales som virksom, og all tekst selvdiagnosen lager om dem bygges her.
  * Regelen: stanset (kill switch, pause, tilbakekalt), usunn, ikke bygget, uten aktive verktøy eller ikke målbar kapabilitet presenteres ALDRI som virksom. «Stanset» betyr det
- * gatewayen faktisk nekter (`actionOwnerStop`), handling for handling. Ren og deterministisk (ingen I/O, ingen klokke): leserne henter faktaene og gir dem hit.
+ * gatewayen faktisk nekter (`actionOwnerStop`), handling for handling, og teksten sier bare det (verktøykall eller kall i modellrutingen nektes) - aldri at ingenting bruker tilkoblingen. Ren og deterministisk
+ * (ingen I/O, ingen klokke): leserne henter faktaene og gir dem hit.
  */
 
 /** Det vakten må vite om en tilkobling. Alle felt er påkrevd, så en rå tilkoblingsliste (uten stopp-fakta) kan ikke gis hit. */
@@ -22,36 +23,58 @@ export interface ConnectorSource {
   freeze_targets: readonly string[];
   /** Refs et tilbakekall kan rettes mot tilkoblingen med. */
   revoke_refs: readonly string[];
-  /** Registrerte handlinger som hører til tilkoblingen. */
+  /** Delmengde av `revoke_refs` der tilbakekallingssvaret selv sier at ikke hver lesevei stoppes (`IKKE:`-merket). */
+  partial_revoke_refs: readonly string[];
+  /** Registrerte handlinger som hører til tilkoblingen. Velges referansen per kall, står handlingen én gang per referanse den kan få her, med den referansen. */
   actions: readonly StopAction[];
 }
 
+/** Det dommen om eierens stopp trenger: utledet av register og verktøy alene, uten hvelv- eller helselesing. */
+export type ConnectorStopFacts = Pick<ConnectorSource, "id" | "model_provider" | "freeze_targets" | "revoke_refs" | "partial_revoke_refs" | "actions">;
+
 /** Hva eierens pause og tilbakekall gjør med én tilkobling. */
 export interface ConnectorStop {
-  /** `all`: hver handling nektes. `some`: noen nektes. `none`: rettet mot tilkoblingen, men ingen handling er bevist nektet. */
+  /** `all`: hver handling nektes. `some`: noen nektes, eller tilbakekallet når ikke hver leser. `none`: rettet mot tilkoblingen, men ingen handling er bevist nektet. */
   scope: "all" | "some" | "none";
   frozen: boolean;
   revoked: boolean;
+  /** Et tilbakekall som ikke når hver leser (`partial_revoke_refs`) gjelder: da påstås tilkoblingen aldri helt stanset. */
+  incomplete: boolean;
+  /** Modellleverandør: det som nektes er kall i modellrutingen, ikke verktøykall. */
+  model: boolean;
   /** `tool_id.action` gatewayen fortsatt slipper gjennom. */
   allowed: readonly string[];
   /** `tool_id.action` der credential-referansen velges per kall: kan bli nektet, men er aldri bevist stanset. */
   per_call: readonly string[];
 }
 
+/** Hva som faktisk nektes for de stansede tilkoblingene i en liste. */
+export const deniedCallsNo = (stops: ReadonlyArray<Pick<ConnectorStop, "model">>): string =>
+  `${[...(stops.some((s) => !s.model) ? ["verktøykall"] : []), ...(stops.some((s) => s.model) ? ["kall i modellrutingen"] : [])].join(" og ")} nektes`;
+
+/** Merknaden når et tilbakekall ikke når hver leser (samme forbehold som tilbakekallingssvaret). */
+export const INCOMPLETE_REVOCATION_NO = "tilbakekallingen når ikke alle lesere";
+
 /** `null` = eieren har ikke rettet noe mot tilkoblingen. Uten registrerte handlinger er det ingenting å stanse (tilkoblingen er uansett uten verktøy). */
-export function connectorOwnerStop(source: Pick<ConnectorSource, "model_provider" | "freeze_targets" | "revoke_refs" | "actions">, snapshot: OwnerStopSnapshot): ConnectorStop | null {
+export function connectorOwnerStop(source: Omit<ConnectorStopFacts, "id">, snapshot: OwnerStopSnapshot): ConnectorStop | null {
   const aimed = ownerStopAimed(source.freeze_targets, source.revoke_refs, snapshot);
-  if (source.model_provider) return aimed.frozen || aimed.revoked ? { scope: "all", ...aimed, allowed: [], per_call: [] } : null;
+  const incomplete = source.partial_revoke_refs.some((ref) => snapshot.revoked.has(ref));
+  if (source.model_provider) {
+    return aimed.frozen || aimed.revoked ? { scope: incomplete ? "some" : "all", ...aimed, incomplete, model: true, allowed: [], per_call: [] } : null;
+  }
   if (source.actions.length === 0) return null;
   const verdicts = source.actions.map((a) => [`${a.tool_id}.${a.action}`, actionOwnerStop(a, snapshot)] as const);
-  const keys = (...wanted: ActionStop[]): string[] => verdicts.filter(([, v]) => wanted.includes(v)).map(([key]) => key).sort();
-  const stopped = keys("frozen", "revoked");
+  const matching = (...wanted: ActionStop[]) => verdicts.filter(([, v]) => wanted.includes(v));
+  const keys = (...wanted: ActionStop[]): string[] => [...new Set(matching(...wanted).map(([key]) => key))].sort();
+  const stopped = matching("frozen", "revoked").length;
   const perCall = keys("per_call");
-  if (stopped.length === 0 && perCall.length === 0 && !aimed.frozen && !aimed.revoked) return null;
+  if (stopped === 0 && perCall.length === 0 && !aimed.frozen && !aimed.revoked) return null;
   return {
-    scope: stopped.length === verdicts.length ? "all" : stopped.length > 0 ? "some" : "none",
-    frozen: aimed.frozen || keys("frozen").length > 0,
-    revoked: aimed.revoked || keys("revoked").length > 0,
+    scope: stopped === verdicts.length && !incomplete ? "all" : stopped > 0 ? "some" : "none",
+    frozen: aimed.frozen || matching("frozen").length > 0,
+    revoked: aimed.revoked || matching("revoked").length > 0,
+    incomplete,
+    model: false,
     allowed: keys(null),
     per_call: perCall
   };
@@ -96,7 +119,11 @@ const nameList = (items: readonly string[]): string =>
   items.length > MAX_NAMES ? `${items.slice(0, MAX_NAMES).join(", ")} (+${items.length - MAX_NAMES} til)` : items.join(", ");
 
 const stillOpen = (stop: ConnectorStop): string =>
-  [...(stop.allowed.length > 0 ? [`fortsatt tillatt: ${nameList(stop.allowed)}`] : []), ...(stop.per_call.length > 0 ? [`avgjøres per kall: ${nameList(stop.per_call)}`] : [])].join("; ");
+  [
+    ...(stop.allowed.length > 0 ? [`fortsatt tillatt: ${nameList(stop.allowed)}`] : []),
+    ...(stop.per_call.length > 0 ? [`avgjøres per kall: ${nameList(stop.per_call)}`] : []),
+    ...(stop.incomplete ? [INCOMPLETE_REVOCATION_NO] : [])
+  ].join("; ");
 
 const SOURCE = "ToolGateway.health + OwnerControls";
 
@@ -116,7 +143,7 @@ export function describeConnectors(facts: readonly ConnectorFact[], control: Con
   if (control.kill_switch && configured.length > 0) {
     return {
       status: "DEGRADED", source: SOURCE, observed_at: observedAt,
-      detail: `Kill switch er PÅ: ingen av de ${configured.length} konfigurerte tilkoblingene brukes.`,
+      detail: `Kill switch er PÅ: verktøykall nektes (${configured.length} konfigurerte tilkoblinger).`,
       data: { known: facts.length, configured: configured.length, failing: 0, never_called: 0, stopped: configured.length, partly_stopped: 0, inactive: 0 }
     };
   }
@@ -133,7 +160,7 @@ export function describeConnectors(facts: readonly ConnectorFact[], control: Con
   const of = (n: number): string => `${n} av ${configured.length} konfigurerte tilkoblinger`;
   const open = (list: readonly ConnectorFact[]) => nameList(list.map((f) => `${f.id} (${ownerStopReason(f.stop!)}; ${stillOpen(f.stop!)})`));
   const sentences: string[] = [];
-  if (stopped.length > 0) sentences.push(`${of(stopped.length)} er stanset av deg og brukes ikke: ${nameList(stopped.map((f) => `${f.id} (${ownerStopReason(f.stop!)})`))}.`);
+  if (stopped.length > 0) sentences.push(`${of(stopped.length)} er stanset av deg (${deniedCallsNo(stopped.map((f) => f.stop!))}): ${nameList(stopped.map((f) => `${f.id} (${ownerStopReason(f.stop!)})`))}.`);
   if (partly.length > 0) sentences.push(`${of(partly.length)} er bare delvis stanset: ${open(partly)}.`);
   if (ineffective.length > 0) sentences.push(`${of(ineffective.length)} har din pause eller tilbakekalling uten at noen handling stoppes helt: ${open(ineffective)}.`);
   if (unhealthy.length > 0) sentences.push(`${of(unhealthy.length)} er ikke friske sist de ble brukt: ${nameList(unhealthy.map((f) => `${f.id} (${f.health?.state})`))}.`);

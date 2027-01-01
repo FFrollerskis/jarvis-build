@@ -9,6 +9,7 @@ import { summarizeCapabilityStatusNo, summarizeConnectorStatusNo, summarizeSelfD
 import { shapeCapabilityStatusForCloud, shapeConnectorsForCloud, shapeSloReportForCloud } from "./finance-withheld.ts";
 import { CLOUD_WITHHELD_CENTERS, CONTROL_CENTER_IDS, CONTROL_CENTER_READ_TOOLS, CONTROL_CENTER_TITLES_NO, EXTENSION_CONTROL_CENTER_IDS, GUARDED_CLOUD_WITHHELD_CENTERS, controlCenterForReadAction, isCloudWithheldCenter, isGuardedCloudWithheldCenter, withheldCenterData, type ControlCenterId } from "./control-center/index.ts";
 import { EVOLUTION_DECISIONS, isEvolutionDecision, summarizeEvolutionDecisionNo } from "./evolution/index.ts";
+import { bearsPersonalContext } from "./self-model/render.ts";
 
 /**
  * UA-11 Executive Mode (P0, D-162): eierens SAMLEDE kontrollflate, eksponert
@@ -150,8 +151,12 @@ export class ExecutiveTransport implements ToolTransport {
         const personal = channelShowsProtectedData(identity.channel) && !this.service.isCloudServed(context?.servingModel);
         const diagnosis = await this.service.getSelfDiagnosis(personal ? identity : undefined);
         // `personal_context` står FØRST i objektet (leses også av en avkortet utdata): samtalemotoren lagrer da svaret begrenset, så innholdet ikke følger historikken videre.
-        const marked = diagnosis.identity_profile !== undefined || diagnosis.user_presence !== undefined;
-        return { data: { ...(marked ? { personal_context: true } : {}), ...diagnosis, summary_no: summarizeSelfDiagnosisNo(diagnosis) } as unknown as JsonValue };
+        const marked = bearsPersonalContext(diagnosis);
+        const { identity_profile, user_presence, ...rest } = diagnosis;
+        const summary_no = summarizeSelfDiagnosisNo(diagnosis);
+        if (identity_profile === undefined && user_presence === undefined) return { data: { ...rest, summary_no } as unknown as JsonValue };
+        // Eierens kontekst står foran resten: et stort resultat kuttes, og en lokal modell får bare starten av rådataene - profil og tilstedeværelse må være med der.
+        return { data: { ...(marked ? { personal_context: true } : {}), summary_no, ...(identity_profile === undefined ? {} : { identity_profile }), ...(user_presence === undefined ? {} : { user_presence }), ...rest } as unknown as JsonValue };
       }
       case "get_slo_report": {
         const report = await this.service.getSloReport();

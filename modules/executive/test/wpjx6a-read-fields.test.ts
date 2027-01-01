@@ -3,7 +3,7 @@ import type { ToolGateway } from "@jarvis/tool-gateway";
 import type { IdentityContext } from "@jarvis/contracts";
 import { ExecutiveService, type ExecutiveServiceOptions } from "../src/service.ts";
 import { ExecutiveTransport } from "../src/transport.ts";
-import type { IdentityProfileRead, UserPresenceRead } from "../src/self-model/index.ts";
+import { bearsPersonalContext, type IdentityProfileRead, type PresenceFactRead, type UserPresenceRead } from "../src/self-model/index.ts";
 
 /** WP-JX6a: lesefeltene i selvdiagnosen. Kun satt av leserne (flagg på); feil eller manglende profil gir aldri en gjetning. DB-uavhengig. */
 const gateway = { list: () => [], hasSecret: async () => false, health: new Map() } as unknown as ToolGateway;
@@ -67,15 +67,18 @@ describe("lesefeltene identity_profile og user_presence", () => {
     const withheld = (r: { data: Record<string, unknown>; reads: number }): void => {
       expect(r.reads).toBe(0);
       expect(["identity_profile" in r.data, "user_presence" in r.data, "personal_context" in r.data]).toEqual([false, false, false]);
-      expect(r.data["summary_no"]).toBeDefined();
+      expect(r.data["summary_no"]).not.toMatch(/Hvem jeg er|Tilstedeværelse/);
     };
     const given = (r: { data: Record<string, unknown>; reads: number }): void => {
       expect(r.reads).toBe(2);
       expect(r.data["identity_profile"]).toEqual(profile);
       expect(r.data["user_presence"]).toEqual(presence);
-      // Merket står FØRST, så også en avkortet utdata bærer det.
-      expect(Object.keys(r.data)[0]).toBe("personal_context");
+      // Merket står FØRST (også en avkortet utdata bærer det), og eierens kontekst står foran resten, så en lokal modell får den selv når resultatet kuttes.
+      expect(Object.keys(r.data).slice(0, 4)).toEqual(["personal_context", "summary_no", "identity_profile", "user_presence"]);
       expect(r.data["personal_context"]).toBe(true);
+      // Oppsummeringen (som står foran rådataene for en lokal modell) gjengir begge.
+      expect(r.data["summary_no"]).toMatch(/Hvem jeg er \(profil v2[^\n]*«n», r\. Oppdrag: «m»/);
+      expect(r.data["summary_no"]).toContain("Tilstedeværelse (kun lesing; gir ingen rettigheter)");
     };
 
     it("sky- og ukjent modell: feltene leses ikke engang", async () => {
@@ -97,6 +100,30 @@ describe("lesefeltene identity_profile og user_presence", () => {
       }
       for (const channel of ["web", "desktop", "api", "mobile"]) given(await run({ channel }));
     });
+  });
+
+  it("merket settes bare når det finnes noe å beskytte: profilen, eller kjent sted, møte, aktivitet, rom eller anlegg", async () => {
+    const fact = (value: string | null, over: Partial<PresenceFactRead> = {}): PresenceFactRead => ({ status: "known", value, basis: "deterministic", confidence: 1, reason: "", observed_at: null, ...over });
+    const unknown = fact(null, { status: "unknown", confidence: 0 });
+    const request = { channel: fact("web"), session: fact("signed"), device: fact("d"), conversation: fact("s"), room: unknown, site: unknown, place: unknown, meeting: unknown, activity: unknown };
+    const read = (facts: Record<string, PresenceFactRead>): UserPresenceRead => ({ resolved_at: presence.resolved_at, facts });
+    expect(bearsPersonalContext({})).toBe(false);
+    expect(bearsPersonalContext({ user_presence: read(request) })).toBe(false);
+    expect(bearsPersonalContext({ identity_profile: profile, user_presence: read(request) })).toBe(true);
+    // Hver personlige dimensjon for seg, og en ny dimensjon ingen har klassifisert (lukket ved tvil).
+    for (const dimension of ["room", "site", "place", "meeting", "activity", "noe_nytt"]) {
+      expect(bearsPersonalContext({ user_presence: read({ ...request, [dimension]: fact("x") }) }), dimension).toBe(true);
+    }
+    // Uten konfidens, uten verdi eller ukjent er det ingen observasjon.
+    for (const empty of [fact("x", { confidence: 0 }), fact(null), fact("x", { status: "unknown" })]) {
+      expect(bearsPersonalContext({ user_presence: read({ ...request, place: empty }) })).toBe(false);
+    }
+    const marked = async (facts: Record<string, PresenceFactRead>): Promise<string[]> => {
+      const result = await new ExecutiveTransport(service({ userPresence: async () => read(facts) })).invoke("get_self_diagnosis", {}, "tok", { identity: id } as never);
+      return Object.keys(result.data as Record<string, unknown>).slice(0, 3);
+    };
+    expect(await marked(request)).toEqual(["summary_no", "user_presence", "as_of"]);
+    expect(await marked({ ...request, place: fact("x") })).toEqual(["personal_context", "summary_no", "user_presence"]);
   });
 
   it("verktøyet gir leserne grantets identitet fra kallet", async () => {

@@ -10,7 +10,7 @@ import {
   composeValueReport, deriveChangeFreeze, describeValueLoops, evaluateBuilderLoopReadiness, proposeOpsActions,
   type ValueMeasurementSource, type ValueMeasurement, type ValueReport, type ValueRuntimeFacts, type ValueWindows
 } from "./value/index.ts";
-import { buildLimitationRegistry, composeSelfDiagnosis, connectorOwnerStop, type ConnectorSource, type IdentityProfileRead, type LimitationInput, type ObservationReader, type SelfDiagnosis, type UserPresenceRead } from "./self-model/index.ts";
+import { buildLimitationRegistry, composeSelfDiagnosis, connectorOwnerStop, type ConnectorStopFacts, type IdentityProfileRead, type LimitationInput, type ObservationReader, type SelfDiagnosis, type UserPresenceRead } from "./self-model/index.ts";
 import { INFRA_TARGETS, composeInfraStatus, type InfraStatusReport, type InfraStatusSource, type InfraTargetFacts } from "./infra/index.ts";
 import { OWNER_STEP_UP_CHANNELS, canonicalizeStrict, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import type { FinanceKillSwitch } from "@jarvis/finance";
@@ -91,7 +91,7 @@ export interface ExecutiveServiceOptions {
    * WP-JX6a: eierens pause og tilbakekall til statusverktøyene (`get_capability_status`, `get_connector_status`), med gatewayens egen regel. `snapshot` gir `null` når kontrollene ikke kan leses.
    * Utelatt: statusen nevner ingen stopp (tester; `main.ts` og `worker-main.ts` kobler den).
    */
-  ownerStop?: { snapshot: () => Promise<OwnerStopSnapshot | null>; connectors: () => Promise<readonly ConnectorSource[]> };
+  ownerStop?: { snapshot: () => Promise<OwnerStopSnapshot | null>; connectors: () => readonly ConnectorStopFacts[] };
   /**
    * EV-1 (D-412): selvmodell. Smale, injiserte lesere (komponert i `apps/api`) + registerkildene begrensningene avledes fra. Uten dette gir
    * `getSelfDiagnosis()` kun UNKNOWN for alle områder (aldri en gjetning om «frisk»).
@@ -985,8 +985,8 @@ export class ExecutiveService {
     const stops = await this.readOwnerStop();
     if (stops === undefined) return { connectors };
     if (stops === null) return { connectors, owner_controls_unreadable: true };
-    // WP-JX6a: samme dom som selvdiagnosen, handling for handling.
-    const sources = new Map((await this.options.ownerStop!.connectors()).map((s) => [s.id, s]));
+    // WP-JX6a: samme dom som selvdiagnosen, handling for handling. Faktaene utledes av register og verktøy alene (ingen ekstra hvelvlesing ut over `onlyIds` over).
+    const sources = new Map(this.options.ownerStop!.connectors().map((s) => [s.id, s]));
     return {
       connectors: connectors.map((c) => {
         const source = sources.get(c.id);

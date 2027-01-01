@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { composeSelfDiagnosis, connectorOwnerStop, renderSelfDiagnosisNo, type ConnectorSource, type Observation } from "@jarvis/executive";
+import { ExecutiveService, composeSelfDiagnosis, connectorOwnerStop, renderSelfDiagnosisNo, type ConnectorSource, type Observation } from "@jarvis/executive";
 import { CONNECTOR_REGISTRY, type ConnectorStatus } from "@jarvis/tool-gateway";
-import { annotateConnectorFacts, selfModelConnectorStatus } from "../src/self-model-connectors.ts";
+import { createRevokeTargetResolver } from "../src/owner-control-targets.ts";
+import { annotateConnectorFacts, connectorStopFacts, selfModelConnectorStatus } from "../src/self-model-connectors.ts";
 import { buildSelfModelReaders, type SelfModelReaderDeps } from "../src/self-model-readers.ts";
 import { productionDefinitions } from "./support/production-registry.ts";
 
@@ -32,7 +33,7 @@ const deps = (over: Partial<SelfModelReaderDeps> = {}): SelfModelReaderDeps => (
 const act = (tool_id: string, action = "read", over: Partial<ConnectorAction> = {}): ConnectorAction => ({ tool_id, action, credential_ref: `${tool_id}_REF`, ...over });
 const conn = (id: string, over: Partial<ConnectorSource> = {}): ConnectorSource => ({
   id, configured: true, health: { state: "healthy" }, built: true, active: true, model_provider: false,
-  freeze_targets: [id], revoke_refs: [`${id}_REF`], actions: [act(id)], ...over
+  freeze_targets: [id], revoke_refs: [`${id}_REF`], partial_revoke_refs: [], actions: [act(id)], ...over
 });
 /** Verktøyløs tilkobling: ingen registrert handling, derfor aldri kalt og aldri målt. */
 const toolless = (id: string, over: Partial<ConnectorSource> = {}): ConnectorSource => conn(id, { active: false, actions: [], health: null, ...over });
@@ -51,7 +52,7 @@ describe("JX6-09: tilkoblinger presenteres aldri som virksomme når de ikke er d
     const slack = conn("slack", { revoke_refs: ["JARVIS_SLACK_BOT_TOKEN"], actions: [act("slack", "post", { credential_ref: "JARVIS_SLACK_BOT_TOKEN" })] });
     const o = await connectorsOf([slack], revoked("JARVIS_SLACK_BOT_TOKEN"));
     expect(o.status).toBe("DEGRADED");
-    expect(o.detail).toContain("er stanset av deg og brukes ikke: slack (nøkkel tilbakekalt).");
+    expect(o.detail).toContain("er stanset av deg (verktøykall nektes): slack (nøkkel tilbakekalt).");
     expect(o.data).toMatchObject({ stopped: 1, partly_stopped: 0 });
   });
 
@@ -60,13 +61,13 @@ describe("JX6-09: tilkoblinger presenteres aldri som virksomme når de ikke er d
     for (const state of [frozen("pay"), frozen("finance_pay")]) {
       const o = await connectorsOf([pay], state);
       expect(o.status).toBe("DEGRADED");
-      expect(o.detail).toContain("brukes ikke: pay (pauset av deg).");
+      expect(o.detail).toContain("er stanset av deg (verktøykall nektes): pay (pauset av deg).");
     }
   });
 
   it("frys-aliaser virker som i gatewayen (en frys av github stopper også git)", async () => {
     const o = await connectorsOf([conn("git")], frozen("github"));
-    expect(o.detail).toContain("brukes ikke: git (pauset av deg).");
+    expect(o.detail).toContain("er stanset av deg (verktøykall nektes): git (pauset av deg).");
   });
 
   it("en frys av noe annet stopper ikke tilkoblingen", async () => {
@@ -116,19 +117,19 @@ describe("JX6-09: tilkoblinger presenteres aldri som virksomme når de ikke er d
 });
 
 describe("JX6-09: «stanset» sies bare når hver handling nektes", () => {
-  it("bare noen handlinger nektes -> delvis stanset med det som fortsatt virker, aldri «brukes ikke»", async () => {
+  it("bare noen handlinger nektes -> delvis stanset med det som fortsatt virker, aldri «stanset av deg»", async () => {
     for (const [state, reason] of [[frozen("demo_write"), "pauset av deg"], [revoked("demo_write_REF"), "nøkkel tilbakekalt"]] as const) {
       const o = await connectorsOf([demo()], state);
       expect(o.status).toBe("DEGRADED");
       expect(o.detail).toContain(`1 av 1 konfigurerte tilkoblinger er bare delvis stanset: demo (${reason}; fortsatt tillatt: demo_read.list).`);
-      expect(o.detail).not.toContain("brukes ikke");
+      expect(o.detail).not.toContain("stanset av deg");
       expect(o.data).toMatchObject({ stopped: 0, partly_stopped: 1 });
     }
   });
 
   it("alle handlinger nektes av hver sine mål -> helt stanset", async () => {
     const o = await connectorsOf([demo()], { ...frozen("demo_write"), revoked_credentials: [{ credential_ref: "demo_read_REF" }] });
-    expect(o.detail).toContain("brukes ikke: demo (nøkkel tilbakekalt, pauset av deg).");
+    expect(o.detail).toContain("er stanset av deg (verktøykall nektes): demo (nøkkel tilbakekalt, pauset av deg).");
   });
 
   it("rettet mot tilkoblingen uten at noen handling nektes -> aldri «stanset», men heller aldri «i orden»", async () => {
@@ -136,14 +137,14 @@ describe("JX6-09: «stanset» sies bare når hver handling nektes", () => {
     expect(o.status).toBe("DEGRADED");
     expect(o.detail).toContain("har din pause eller tilbakekalling uten at noen handling stoppes helt: demo (pauset av deg; fortsatt tillatt: demo_read.list, demo_write.send).");
     expect(o.detail).not.toContain("stanset av deg");
-    expect(o.detail).not.toContain("brukes ikke");
+    expect(o.detail).not.toContain("nektes");
   });
 
   it("velges referansen per kall, påstås handlingen aldri stanset", async () => {
     const source = conn("relay", { actions: [act("relay", "send", { credential_ref_resolver: async () => null })] });
     const o = await connectorsOf([source], revoked("relay_REF"));
     expect(o.detail).toContain("relay (nøkkel tilbakekalt; avgjøres per kall: relay.send)");
-    expect(o.detail).not.toContain("brukes ikke");
+    expect(o.detail).not.toContain("stanset av deg");
     expect(connectorOwnerStop(source, { frozen: new Set(), revoked: new Set(["relay_REF"]) })).toMatchObject({ scope: "none", allowed: [], per_call: ["relay.send"] });
     // Frys på verktøyet nektes uansett referanse.
     expect(connectorOwnerStop(source, { frozen: new Set(["relay"]), revoked: new Set() })).toMatchObject({ scope: "all" });
@@ -157,7 +158,24 @@ describe("JX6-09: «stanset» sies bare når hver handling nektes", () => {
   it("modellleverandør stoppes av egne mål og nøkler (ModelGateway, ikke handling for handling)", async () => {
     const model = conn("anthropic", { model_provider: true, actions: [], freeze_targets: ["model:anthropic"], revoke_refs: ["ANTHROPIC_API_KEY"] });
     const o = await connectorsOf([model], revoked("ANTHROPIC_API_KEY"));
-    expect(o.detail).toContain("brukes ikke: anthropic (nøkkel tilbakekalt).");
+    expect(o.detail).toContain("er stanset av deg (kall i modellrutingen nektes): anthropic (nøkkel tilbakekalt).");
+    const mixed = await connectorsOf([model, conn("pay")], { ...revoked("ANTHROPIC_API_KEY"), frozen_connectors: [{ connector_id: "pay" }] });
+    expect(mixed.detail).toContain("er stanset av deg (verktøykall og kall i modellrutingen nektes): ");
+  });
+
+  it("når tilbakekallingen ikke når hver leser: delvis stanset med forbeholdet, aldri helt stanset", async () => {
+    const source = conn("relay", { revoke_refs: ["relay_REF"], partial_revoke_refs: ["relay_REF"] });
+    const o = await connectorsOf([source], revoked("relay_REF"));
+    expect(o.detail).toContain("1 av 1 konfigurerte tilkoblinger er bare delvis stanset: relay (nøkkel tilbakekalt; tilbakekallingen når ikke alle lesere).");
+    expect(o.detail).not.toContain("stanset av deg");
+    expect(o.data).toMatchObject({ stopped: 0, partly_stopped: 1 });
+    const model = conn("anthropic", { model_provider: true, actions: [], freeze_targets: ["model:anthropic"], revoke_refs: ["relay_REF"], partial_revoke_refs: ["relay_REF"] });
+    const m = await connectorsOf([model], revoked("relay_REF"));
+    expect(m.detail).toContain("er bare delvis stanset: anthropic (nøkkel tilbakekalt; tilbakekallingen når ikke alle lesere).");
+    expect(m.detail).not.toContain("stanset av deg");
+    // Forbeholdet gjelder bare et tilbakekall: en pause alene stanser fortsatt helt.
+    expect(connectorOwnerStop(source, { frozen: new Set(["relay"]), revoked: new Set() })).toMatchObject({ scope: "all", incomplete: false });
+    expect(connectorOwnerStop(model, { frozen: new Set(["model:anthropic"]), revoked: new Set() })).toMatchObject({ scope: "all", incomplete: false });
   });
 });
 
@@ -283,6 +301,36 @@ describe("JX6-09: faktaene vakten bruker kommer fra connector-registeret og de r
   it("en id som ikke finnes i registeret påstås aldri bygget eller aktiv", () => {
     const f = factOf("finnes_ikke");
     expect(f).toMatchObject({ built: false, active: false });
+  });
+
+  it("selvdiagnosen og tilbakekallingssvaret sier det samme: refene der svaret merker en lesevei tilbakekallet ikke når, er nøyaktig de som gir delvis stopp", () => {
+    const resolve = createRevokeTargetResolver({ tools: () => tools });
+    const facts = connectorStopFacts(tools);
+    for (const f of facts) {
+      const marked = f.revoke_refs.filter((ref) => {
+        const answer = resolve(ref);
+        return answer.ok && answer.enforced_by.some((by) => by.startsWith("IKKE:"));
+      });
+      expect([...f.partial_revoke_refs].sort(), f.id).toEqual([...marked].sort());
+    }
+    expect(facts.some((f) => f.partial_revoke_refs.length > 0)).toBe(true);
+  });
+
+  it("statusverktøyet leser ikke hvelvet mer enn uten eierkontrollene, verken når noe er stanset eller ikke", async () => {
+    const read: string[] = [];
+    const gateway = { hasSecret: async (ref: string) => (read.push(ref), true), health: new Map(), list: () => tools };
+    const github = CONNECTOR_REGISTRY.find((c) => c.id === "github")!;
+    const own = [...github.credential_refs, ...(github.optional_credential_refs ?? [])];
+    const readsOf = async (stop?: { revoked: string[] }) => {
+      read.length = 0;
+      const ownerStop = stop && { snapshot: async () => ({ frozen: new Set<string>(), revoked: new Set(stop.revoked) }), connectors: () => connectorStopFacts(gateway.list()) };
+      await new ExecutiveService(gateway as never, ownerStop ? { ownerStop } : {}).getConnectorStatus(["github"]);
+      return [...read].sort();
+    };
+    const plain = await readsOf();
+    expect(plain).toEqual([...own].sort());
+    expect(await readsOf({ revoked: [] })).toEqual(plain);
+    expect(await readsOf({ revoked: [own[0]!] })).toEqual(plain);
   });
 
   it("selfModelConnectorStatus beriker listConnectorStatus fra gatewayen (alle registrerte tilkoblinger)", async () => {

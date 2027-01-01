@@ -29,7 +29,7 @@ import { orgRuntimeOrExit, sweepRotationTargets } from "./org-runtime-wiring.ts"
 import { aiEgressOrExit } from "./ai-egress-wiring.ts";
 import { outcomeLedgerOrExit, runOutcomeLedgerSweepForAllTenants } from "./outcome-ledger-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
-import { selfModelConnectorStatus } from "./self-model-connectors.ts";
+import { connectorStopFacts, selfModelConnectorStatus } from "./self-model-connectors.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
 import { startUptimeHeartbeat } from "./heartbeat-sender.ts";
@@ -142,7 +142,7 @@ import {
 } from "@jarvis/situations";
 import { createSituationSignalsWiring } from "./situation-signals-wiring.ts";
 import { enforceLocalModelEndpoints, localModelNoRedirect } from "./local-model-endpoints.ts";
-import { ExecutiveService, ExecutiveTransport, executiveToolDefinitions, parseFollowUpPushPolicy, renderSelfDiagnosisNo, type SelfDiagnosis } from "@jarvis/executive";
+import { ExecutiveService, ExecutiveTransport, bearsPersonalContext, executiveToolDefinitions, parseFollowUpPushPolicy, renderSelfDiagnosisNo, type SelfDiagnosis } from "@jarvis/executive";
 import { GovernanceService, GovernanceTransport, governanceToolDefinitions } from "@jarvis/governance";
 import { OwnerControlsTransport, ownerControlsToolDefinitions } from "@jarvis/owner-controls";
 import {
@@ -1393,7 +1393,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         // WP-C3 (Q-45 b): autentiseringsmetode (pat/app, installasjons-id, utløp, repo-scope, rettigheter) i get_connector_status - aldri tokenverdier.
         connectorAuth: (connectorId) => (connectorId === "github" ? githubAuth.connectorAuthInfo() : undefined),
         // WP-JX6a: eierens pause og tilbakekall i get_capability_status og get_connector_status, med gatewayens egen regel (samme fakta som selvdiagnosen).
-        ownerStop: { snapshot: async () => ownerStopSnapshotOf(await selfModelControls.getControlState()), connectors: () => selfModelConnectorStatus(toolGateway) },
+        ownerStop: { snapshot: async () => ownerStopSnapshotOf(await selfModelControls.getControlState()), connectors: () => connectorStopFacts(toolGateway.list()) },
         evolution: { report: evolutionReports },
         aiMesh: { report: aiMeshReports },
         // WP-E1 (UA-5, JARVIS-068): driftsstatus - åpne hendelser (fase/alvorlighet/sannhetsmerking), skymål (helse + siste journalførte endring) og produsentenes helse. Kun lesing under RLS, ingen hemmeligheter.
@@ -1661,7 +1661,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         if (!result.ok || result.data === undefined) return null;
         const diagnosis = result.data as unknown as SelfDiagnosis;
         // WP-JX6a: flagget sier om teksten gjengir profil eller tilstedeværelse (kun i den fulle rapporten); samtalemotoren lagrer da turen begrenset.
-        const personal_context = !opts.brief && (diagnosis.identity_profile !== undefined || diagnosis.user_presence !== undefined);
+        const personal_context = !opts.brief && bearsPersonalContext(diagnosis);
         return { text: renderSelfDiagnosisNo(diagnosis, opts.brief ? { maxFindings: 3 } : { maxFindings: 10, includeLimitations: true }), personal_context };
       }
     },

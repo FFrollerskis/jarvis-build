@@ -33,6 +33,8 @@ const MARKS = ["NAVN-Q7X", "ROLLE-Q7X", "OPPDRAG-Q7X", "STED-Q7X"] as const;
 const ASK = "SJEKK-Q7: fungerer du som du skal, og er alt greit med systemet?";
 const CALENDAR = "Kan du se i kalenderen min hva jeg har i dag?";
 const TOOL = "executive__get_self_diagnosis";
+/** Merket i verktøyteksten, også når et stort resultat står som en kuttet streng (da er anførselstegnene omgitt av backslash). */
+const PERSONAL = /\\?"personal_context\\?":true/;
 
 interface Captured { cloud: boolean; structured: boolean; tools: string[]; messages: Array<{ role: string; content: unknown }> }
 const captured: Captured[] = [];
@@ -81,8 +83,9 @@ function fakeServer(): Server {
       const lastUser = [...body.messages].reverse().find((m) => m.role === "user");
       const toolTexts = body.messages.filter((m) => m.role === "tool").map((m) => String(m.content));
       const wantsTool = !structured && tools.includes(TOOL) && toolTexts.length === 0 && String(lastUser?.content ?? "").includes("SJEKK-Q7");
-      // En modell som har fått det personlige innholdet gjengir det (slik en ekte modell kunne): da må svaret holdes unna skyen etterpå.
-      const content = structured ? "{\"candidates\":[]}" : toolTexts.some((t) => t.includes("\"personal_context\":true")) ? `Jeg heter ${MARKS[0]} (${MARKS[2]}) og du er på ${MARKS[3]}.` : "modellsvar";
+      // Modellen gjengir KUN det personlige innholdet den faktisk har mottatt (slik en ekte modell kunne): da må svaret holdes unna skyen etterpå, og testen feiler hvis innholdet aldri når modellen.
+      const seen = MARKS.filter((m) => toolTexts.some((t) => t.includes(m)));
+      const content = structured ? "{\"candidates\":[]}" : seen.length > 0 ? `Dette står i resultatet: ${seen.join(", ")}.` : "modellsvar";
       const call = { id: "call-jx6e-1", type: "function", function: { name: TOOL, arguments: "{}" } };
       const usage = { prompt_tokens: 1, completion_tokens: 1 };
       if (body.stream === true) {
@@ -278,10 +281,14 @@ describe("A: begrenset-vakten av (standard)", () => {
   it("en LOKAL modell som kaller verktøyet får innholdet; svaret lagres begrenset og følger ikke historikken til skyen", async () => {
     await clearHistory();
     const token = await grant(api);
-    const { reply, requests, toolResult } = await diagnoseTurn(api, token, `kun lokale modeller. ${ASK}`);
+    const { reply, requests, toolResult } = await diagnoseTurn(api, token, `kun lokale modeller. ${ASK}`, "overall");
     expect(requests.map((c) => c.cloud)).toEqual([false, false]);
-    expect(toolResult).toContain("\"personal_context\":true");
-    expect(reply).toContain(MARKS[2]);
+    expect(toolResult).toMatch(PERSONAL);
+    // Det modellen faktisk mottar (et stort resultat kuttes, og rådataene avkortes for en lokal modell) bærer hele profilen og stedet.
+    for (const mark of MARKS) {
+      expect(toolResult, mark).toContain(mark);
+      expect(reply, mark).toContain(mark);
+    }
     await expectStoredRowsRestricted("lokalt verktøykall");
     await followUp(api, token, "etter lokalt verktøykall");
   }, 300_000);
@@ -321,5 +328,44 @@ describe("B: begrenset-vakten på", () => {
     expect(report).toContain(MARKS[2]);
     await expectStoredRowsRestricted("vakt på");
     await followUp(api, token, "vakt på");
+  }, 300_000);
+});
+
+describe("C: bare tilstedeværelse (profil av)", () => {
+  let api: Proc;
+  beforeAll(async () => {
+    api = await startApi({ JARVIS_IDENTITY_PROFILE: "off" });
+  }, 400_000);
+  afterAll(async () => { await stop(api); }, 60_000);
+
+  it("et kjent sted alene merker turen: hurtigsvaret og det lokale verktøykallet lagres begrenset og følger ikke historikken til skyen", async () => {
+    await clearHistory();
+    const token = await grant(api);
+    const report = await chat(api, token, "hva er galt med deg");
+    expect(report).toContain(`sted: ${MARKS[3]}`);
+    expect(report).not.toContain("Hvem jeg er");
+    await expectStoredRowsRestricted("kun sted, hurtigsvar");
+    await followUp(api, token, "kun sted, hurtigsvar");
+    await clearHistory();
+    const local = await grant(api);
+    const { reply, toolResult } = await diagnoseTurn(api, local, `kun lokale modeller. ${ASK}`, "overall");
+    expect(toolResult).toMatch(PERSONAL);
+    expect(reply).toContain(MARKS[3]);
+    await expectStoredRowsRestricted("kun sted, lokalt verktøykall");
+    await followUp(api, local, "kun sted, lokalt verktøykall");
+  }, 300_000);
+
+  it("uten noe å beskytte (ingen kjent observasjon) merkes verken hurtigsvaret eller det lokale verktøykallet", async () => {
+    await admin.query("DELETE FROM context_observations");
+    await clearHistory();
+    const token = await grant(api);
+    const report = await chat(api, token, "hva er galt med deg");
+    expect(report).toContain("sted: ukjent");
+    const rows = (await admin.query("SELECT restricted, taint_sources FROM messages WHERE tenant_id = $1", [TENANT])).rows as Array<{ restricted: boolean; taint_sources: string[] | null }>;
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.map((r) => [r.restricted, (r.taint_sources ?? []).includes("tasks.job_delivery")]), "ingen rader merket").toEqual(rows.map(() => [false, false]));
+    await clearHistory();
+    const { toolResult } = await diagnoseTurn(api, await grant(api), `kun lokale modeller. ${ASK}`, "overall");
+    expect(toolResult).not.toContain("personal_context");
   }, 300_000);
 });

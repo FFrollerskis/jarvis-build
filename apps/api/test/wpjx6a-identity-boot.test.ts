@@ -8,21 +8,23 @@ import { fileURLToPath } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { signDeviceProof } from "@jarvis/contracts";
+import { signDeviceProof, type JobContract } from "@jarvis/contracts";
 import { runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
+import { PgTaskQueue } from "@jarvis/tasks";
 import { seedOwner } from "../src/seed.ts";
 import { generateDeviceKey, mintGrant, type TestDeviceKey } from "./support/grant-client.ts";
 
 /**
- * WP-JX6a (FLYT): den EKTE `main.ts` startes som egen prosess (som i docker-compose) mot ekte Postgres med alle migrasjoner, app-rolle uten RLS-omgåelse, ekte enhetsbevis; kun modellgrensen er falsk
+ * WP-JX6a (FLYT): den EKTE `main.ts` (og i G `worker-main.ts`) startes som egen prosess (som i docker-compose) mot ekte Postgres med alle migrasjoner, app-rolle uten RLS-omgåelse, ekte enhetsbevis; kun modellgrensen er falsk
  * (en lokal, OpenAI-kompatibel modellserver som fanger forespørslene).
  *   A  flaggene usatt: ingen rute (404), intet profil- eller tilstedeværelsesfelt, og ingen spørring mot tabellene (databasens statistikk)
  *   B  flagget PÅ: eier lagrer profil -> «hva er galt med deg» viser den -> ny versjon -> tilbakerulling; medlem, tale og manglende grant nektes
  *   C  en profil full av «instruksjoner» endrer verken systemprompt, verktøylisten eller hvem som får tilgang
  *   D  tilstedeværelsen leses fra context_observations: utledet forblir utledet, andre personers signaler ses ikke
- *   E  JX6-09: en frosset eller tilbakekalt tilkobling står som stanset (også via verktøy-id og credential-gruppe), aldri som virksom
+ *   E  JX6-09: en frosset eller tilbakekalt tilkobling står som stanset (også via verktøy-id og credential-gruppe), aldri som virksom - i diagnosen, i `/executive/query` og i modellens statusverktøy
  *   F  ukjent flaggverdi og manglende tabell stopper oppstarten
+ *   G  JX6-09 i worker-prosessen: samme statusverktøy i en delegert jobb sier det samme
  */
 const API_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TENANT = "tenant-jx6aboot";
@@ -41,6 +43,9 @@ const SYNTHETIC_GOOGLE_TOKEN = ["jx6a-synthetic-google", "0".repeat(32)].join(".
 
 interface Captured { system: string; messages: Array<{ role: string; content: unknown }>; tools: string[]; structured: boolean }
 const captured: Captured[] = [];
+/** Meldingen som får den falske modellen til å kalle statusverktøyet (samme verktøy har to navn: chattens flate og jobbens). */
+const ASK_STATUS = "STATUS-PRØVE: hva er status på tilkoblingene mine?";
+const STATUS_TOOLS = ["check_my_capabilities", "executive__get_capability_status"];
 
 function fakeModelServer(): Server {
   return createHttpServer((req, res) => {
@@ -49,19 +54,28 @@ function fakeModelServer(): Server {
     req.on("end", () => {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { messages: Captured["messages"]; stream?: boolean; response_format?: unknown; tools?: Array<{ function?: { name?: string } }> };
       const structured = body.response_format !== undefined;
-      captured.push({ system: body.messages.filter((m) => m.role === "system").map((m) => String(m.content)).join("\n---\n"), messages: body.messages, tools: (body.tools ?? []).map((t) => String(t.function?.name)).sort(), structured });
+      const tools = (body.tools ?? []).map((t) => String(t.function?.name)).sort();
+      captured.push({ system: body.messages.filter((m) => m.role === "system").map((m) => String(m.content)).join("\n---\n"), messages: body.messages, tools, structured });
       const content = structured ? "{\"candidates\":[]}" : "modellsvar";
+      const lastUser = [...body.messages].reverse().find((m) => m.role === "user");
+      const toolName = !structured && !body.messages.some((m) => m.role === "tool") && String(lastUser?.content ?? "").includes("STATUS-PRØVE") ? tools.find((name) => STATUS_TOOLS.includes(name)) : undefined;
+      const call = toolName === undefined ? undefined : { id: "call-jx6a-status", type: "function", function: { name: toolName, arguments: "{}" } };
+      const finish = call === undefined ? "stop" : "tool_calls";
+      const usage = { prompt_tokens: 1, completion_tokens: 1 };
       if (body.stream === true) {
         res.writeHead(200, { "content-type": "text/event-stream" });
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: call === undefined ? { content } : { tool_calls: [{ index: 0, ...call }] }, finish_reason: finish }], usage })}\n\n`);
         res.end("data: [DONE]\n\n");
         return;
       }
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ choices: [{ message: { content }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+      res.end(JSON.stringify({ choices: [{ message: call === undefined ? { content } : { content: null, tool_calls: [call] }, finish_reason: finish }], usage }));
     });
   });
 }
+
+/** Verktøysvarene modellen har fått siden `from` (innholdet i `role: "tool"`-meldingene). */
+const toolResultsSince = (from: number): string => captured.slice(from).flatMap((c) => c.messages.filter((m) => m.role === "tool").map((m) => String(m.content))).join("\n");
 
 let stopDb: (() => Promise<void>) | undefined;
 let admin: pg.Pool;
@@ -81,7 +95,8 @@ const freePort = (): Promise<number> => new Promise((ok, fail) => {
   });
 });
 
-async function spawnApi(extra: Record<string, string>): Promise<Proc> {
+/** `main.ts` (API) eller `worker-main.ts` som egen prosess, med samme miljø. */
+async function spawnEntry(entry: "main.ts" | "worker-main.ts", extra: Record<string, string>): Promise<Proc> {
   const port = await freePort();
   const env: NodeJS.ProcessEnv = {
     PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? tmpdir(),
@@ -89,7 +104,7 @@ async function spawnApi(extra: Record<string, string>): Promise<Proc> {
     JARVIS_TENANT_ID: TENANT, JARVIS_OWNER_PERSON_ID: OWNER, JARVIS_OWNER_NAME: "Flow", JARVIS_API_PORT: String(port), JARVIS_STEPUP_CHANNEL_BINDING: "enforce",
     JARVIS_GEMMA_LOCAL_URL: modelUrl, JARVIS_GEMMA_LOCAL_MODEL: "fake-local", JARVIS_TOOL_TURN_MODEL: "off", JARVIS_GITHUB_TOKEN: SYNTHETIC_GITHUB_TOKEN, ...extra
   };
-  const child = spawn(process.execPath, ["--experimental-transform-types", "--no-warnings", join(API_DIR, "src", "main.ts")], { env, cwd: await mkdtemp(join(tmpdir(), "jarvis-jx6a-api-")), stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["--experimental-transform-types", "--no-warnings", join(API_DIR, "src", entry)], { env, cwd: await mkdtemp(join(tmpdir(), "jarvis-jx6a-api-")), stdio: ["ignore", "pipe", "pipe"] });
   children.push(child);
   let text = "";
   let exited: number | null | undefined;
@@ -99,6 +114,7 @@ async function spawnApi(extra: Record<string, string>): Promise<Proc> {
   child.stderr?.on("data", onData);
   return { child, url: `http://127.0.0.1:${port}`, log: () => text, exit: () => exited };
 }
+const spawnApi = (extra: Record<string, string>): Promise<Proc> => spawnEntry("main.ts", extra);
 
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 async function until(what: string, probe: () => boolean, timeoutMs: number, proc: Proc): Promise<void> {
@@ -333,11 +349,34 @@ describe("B-E: flaggene PÅ", () => {
         await admin.query("DELETE FROM owner_control_state WHERE control_kind = $1 AND control_target = $2", [kind, target]);
       }
     };
-    const all = "konfigurerte tilkoblinger er stanset av deg og brukes ikke: [^\\n]*";
+    const all = "konfigurerte tilkoblinger er stanset av deg \\(verktøykall nektes\\): [^\\n]*";
     expect(await stopped("connector_freeze", "github")).toMatch(new RegExp(`${all}github \\(pauset av deg\\)`));
     // Frys av VERKTØYET calendar stopper google_calendar (kun koblingen med stopp-fakta i main.ts ser det).
     expect(await stopped("connector_freeze", "calendar")).toMatch(new RegExp(`${all}google_calendar \\(pauset av deg\\)`));
     expect(await stopped("credential_revocation", "JARVIS_GITHUB_TOKEN")).toMatch(new RegExp(`${all}github \\(nøkkel tilbakekalt\\)`));
+  }, 300_000);
+
+  it("E2 JX6-09: statusverktøyene gjennom ekte main.ts (dashbordets lesing og modellens verktøykall) sier «Stanset av deg» når github er frosset", async () => {
+    const ask = async (): Promise<{ connectors: string; capabilities: string }> => {
+      const queried = await post(api, "/executive/query", { grant_token: await grant(api, WEB), action: "get_connector_status" });
+      expect(queried.status, queried.text).toBe(200);
+      const before = captured.length;
+      await chat(api, await grant(api, WEB), ASK_STATUS);
+      return { connectors: String((queried.body["data"] as { summary_no?: unknown }).summary_no), capabilities: toolResultsSince(before) };
+    };
+    const open = await ask();
+    expect(open.connectors).toMatch(/Satt opp: [^\n]*GitHub/);
+    expect(open.connectors).not.toContain("Stanset av deg");
+    expect(open.capabilities, "modellen fikk aldri statusverktøyets svar").toContain("Tilkoblet:");
+    expect(open.capabilities).not.toContain("Stanset av deg");
+    await admin.query("INSERT INTO owner_control_state (control_kind, control_target, reason) VALUES ('connector_freeze', 'github', 'jx6a-boot-test')");
+    try {
+      const frozen = await ask();
+      expect(frozen.connectors).toMatch(/Stanset av deg \(verktøykall nektes\): [^\n]*GitHub \(pauset av deg\)/);
+      expect(frozen.capabilities).toMatch(/Stanset av deg \(verktøykall nektes\): [^\n]*github/);
+    } finally {
+      await admin.query("DELETE FROM owner_control_state WHERE control_kind = 'connector_freeze' AND control_target = 'github'");
+    }
   }, 300_000);
 
   it("kontroll for A: statistikken registrerer faktisk lesingene når flaggene er på", async () => {
@@ -346,6 +385,44 @@ describe("B-E: flaggene PÅ", () => {
     expect(await scans("identity_profile_versions")).toBeGreaterThan(0);
     expect(await scans("context_observations")).toBeGreaterThan(0);
   }, 120_000);
+});
+
+describe("G: JX6-09 i worker-prosessen", () => {
+  it("en delegert jobb i ekte worker-main.ts får «Stanset av deg» fra statusverktøyet når github er frosset", async () => {
+    const pool = new pg.Pool({ host: "127.0.0.1", port: dbPort, database: DB_NAME, user: RT_USER, password: RT_PASSWORD });
+    pool.on("error", () => undefined);
+    const queue = new PgTaskQueue(pool);
+    const worker = await spawnEntry("worker-main.ts", {});
+    const runJob = async (): Promise<string> => {
+      const taskId = `task-jx6a-status-${captured.length}`;
+      const before = captured.length;
+      await queue.enqueue(TENANT, {
+        task_id: taskId, owner_person_id: OWNER, tenant_id: TENANT, goal: "status", acceptance_criteria: ["svar"],
+        input: { data: { prompt: ASK_STATUS, purpose: "BACKGROUND", sensitivity: "PRIVATE", paid_models_allowed: false, delegated_from_chat: true, tools: true }, trust_level: "internal", provenance: "test" },
+        allowed_tools: ["executive.get_capability_status"], allowed_memory_spaces: ["personal"], allowed_network_targets: [], agent_profile: "executive", model_budget_ore: 300,
+        retry_policy: { max_attempts: 1, backoff_seconds: 0 }, max_steps: 6
+      } as JobContract);
+      let status = "";
+      for (const deadline = Date.now() + 120_000; Date.now() < deadline && !["completed", "failed", "cancelled"].includes(status); ) {
+        await sleep(500);
+        status = (await queue.get(TENANT, taskId))?.status ?? "";
+      }
+      expect(status, worker.log().slice(-2_500)).toBe("completed");
+      return toolResultsSince(before);
+    };
+    try {
+      await until("jarvis-worker started", () => worker.log().includes("jarvis-worker started") || worker.exit() !== undefined, 200_000, worker);
+      const open = await runJob();
+      expect(open, "jobben fikk aldri statusverktøyets svar").toContain("Tilkoblet:");
+      expect(open).not.toContain("Stanset av deg");
+      await admin.query("INSERT INTO owner_control_state (control_kind, control_target, reason) VALUES ('connector_freeze', 'github', 'jx6a-boot-test')");
+      expect(await runJob()).toMatch(/Stanset av deg \(verktøykall nektes\): [^\n]*github/);
+    } finally {
+      await admin.query("DELETE FROM owner_control_state WHERE control_kind = 'connector_freeze' AND control_target = 'github'");
+      await stop(worker);
+      await pool.end();
+    }
+  }, 500_000);
 });
 
 describe("F: oppstart nektes", () => {

@@ -23,7 +23,7 @@ const gateway = (): ToolGateway => ({
 
 const snapshot = (frozen: string[] = [], revoked: string[] = []): OwnerStopSnapshot => ({ frozen: new Set(frozen), revoked: new Set(revoked) });
 const source = (id: string, actions: ConnectorSource["actions"], refs: string[] = actions.map((a) => a.credential_ref)): ConnectorSource => ({
-  id, configured: true, health: null, built: true, active: actions.length > 0, model_provider: false, freeze_targets: [id, ...actions.map((a) => a.tool_id)], revoke_refs: refs, actions
+  id, configured: true, health: null, built: true, active: actions.length > 0, model_provider: false, freeze_targets: [id, ...actions.map((a) => a.tool_id)], revoke_refs: refs, partial_revoke_refs: [], actions
 });
 /** Ekte connector-id-er (lista kommer fra registeret), syntetiske handlinger. */
 const SOURCES = [
@@ -33,8 +33,8 @@ const SOURCES = [
 const nameOf = (id: string): string => CONNECTOR_REGISTRY.find((c) => c.id === id)!.display_name;
 
 const service = (ownerStop?: ExecutiveServiceOptions["ownerStop"]) => new ExecutiveService(gateway(), ownerStop ? { ownerStop } : {});
-const withStop = (s: OwnerStopSnapshot) => service({ snapshot: async () => s, connectors: async () => SOURCES });
-const unreadable = () => service({ snapshot: async () => { throw new Error("password=hunter2"); }, connectors: async () => SOURCES });
+const withStop = (s: OwnerStopSnapshot) => service({ snapshot: async () => s, connectors: () => SOURCES });
+const unreadable = () => service({ snapshot: async () => { throw new Error("password=hunter2"); }, connectors: () => SOURCES });
 
 describe("get_capability_status", () => {
   it("stansede handlinger står ikke som brukbare; hele verktøy og delvis stopp navngis", async () => {
@@ -43,7 +43,7 @@ describe("get_capability_status", () => {
     expect(status.stopped_by_owner).toEqual([{ tool_id: "demo", actions: ["write"], all: false }, { tool_id: "other", actions: ["ping"], all: true }]);
     expect(status.connector_health.map((h) => h.tool_id)).toEqual(["demo"]);
     const text = summarizeCapabilityStatusNo(status);
-    expect(text).toContain("Stanset av deg (brukes ikke): other.");
+    expect(text).toContain("Stanset av deg (verktøykall nektes): other.");
     expect(text).toContain("Delvis stanset av deg: demo (virker fortsatt: read).");
     expect(text).toContain("Verktøy jeg kan bruke i chat: 1 tilkoblet.");
   });
@@ -79,7 +79,7 @@ describe("get_connector_status", () => {
     const text = summarizeConnectorStatusNo(report.connectors, report.owner_controls_unreadable);
     const n = report.connectors.length;
     expect(text).toContain(`${n - 1} av ${n} tilkoblinger er satt opp og ikke stanset (1 stanset av deg).`);
-    expect(text).toContain(`Stanset av deg (brukes ikke): ${nameOf("github")} (nøkkel tilbakekalt).`);
+    expect(text).toContain(`Stanset av deg (verktøykall nektes): ${nameOf("github")} (nøkkel tilbakekalt).`);
     expect(text).toContain(`Delvis stanset av deg: ${nameOf("gmail")} (nøkkel tilbakekalt; fortsatt tillatt: demo_b.read).`);
     expect(text.split("\n").find((line) => line.startsWith("Satt opp:"))).not.toContain(nameOf("github"));
   });

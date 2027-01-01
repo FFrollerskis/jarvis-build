@@ -97,7 +97,7 @@ describe("A: database / providers / controls / connectors / build", () => {
   it("A5: tilkoblinger - ikke-friske nevnes med navn; aldri-kalte telles som ukjent helse (ikke «frisk»), og bare aldri-kalte er UNKNOWN", async () => {
     const source = (id: string, configured: boolean, health: { state: string } | null) => ({
       id, configured, health, built: true, active: true, model_provider: false,
-      freeze_targets: [id], revoke_refs: [], actions: [{ tool_id: id, action: "read", credential_ref: `${id}_REF` }]
+      freeze_targets: [id], revoke_refs: [], partial_revoke_refs: [], actions: [{ tool_id: id, action: "read", credential_ref: `${id}_REF` }]
     });
     const readers = buildSelfModelReaders(baseDeps({
       connectorStatus: async () => [

@@ -19,7 +19,7 @@ import { aiEgressOrExit } from "./ai-egress-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { createModelKeyBlockedCheck, createOwnerControlsService } from "./provider-pause.ts";
-import { selfModelConnectorStatus } from "./self-model-connectors.ts";
+import { connectorStopFacts } from "./self-model-connectors.ts";
 import { poolPing, startWatchdogHeartbeat } from "./watchdog-heartbeat.ts";
 import { PgWorkerRegistry } from "@jarvis/core";
 import { installWorkerRegistryDrain, startWorkerRegistry, workerRegistryConfigOrExit } from "./worker-registry-wiring.ts";
@@ -677,7 +677,7 @@ for (const tool of firstWaveTools({
       modelSurface: [...MODEL_SURFACE_ALLOWLIST, ...MODEL_SURFACE_QUARANTINE_WRITES, ...CHAT_READ_TIER, ...CHAT_ACT_TIER],
       // D-437: workeren har snevret miljø (D-434) - «ikke konfigurert» her betyr «ikke synlig for workeren», ikke nødvendigvis «mangler».
       evaluationCaveat: "Evaluert i worker-prosessen med snevret miljø: connectorer som kun er konfigurert via .env (ikke i hvelvet) vises som ikke konfigurert her selv om API-et har dem. Spør i chat for fullt bilde.",
-      ownerStop: { snapshot: async () => ownerStopSnapshotOf(await statusControls.getControlState()), connectors: () => selfModelConnectorStatus(toolGateway) }
+      ownerStop: { snapshot: async () => ownerStopSnapshotOf(await statusControls.getControlState()), connectors: () => connectorStopFacts(toolGateway.list()) }
     }))).filter((d) => d.action === "get_capability_status")
   ]
 })) toolGateway.register(tool);

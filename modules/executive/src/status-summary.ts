@@ -1,6 +1,6 @@
 import type { CapabilityStatus } from "./types.ts";
 import type { SelfDiagnosis } from "./self-model/types.ts";
-import { ownerStopReason, type ConnectorStop } from "./self-model/capability-claims.ts";
+import { INCOMPLETE_REVOCATION_NO, deniedCallsNo, ownerStopReason, type ConnectorStop } from "./self-model/capability-claims.ts";
 import { renderSelfDiagnosisNo } from "./self-model/render.ts";
 
 /**
@@ -23,7 +23,7 @@ export function summarizeCapabilityStatusNo(s: CapabilityStatus): string {
   // WP-JX6a: eierens pause og tilbakekall. «Stanset» bare når hver handling i verktøyet nektes; ellers «delvis stanset» med det som fortsatt virker.
   const stopped = s.stopped_by_owner ?? [];
   const whole = stopped.filter((t) => t.all);
-  if (whole.length > 0) lines.push(`Stanset av deg (brukes ikke): ${whole.map((t) => t.tool_id).join(", ")}.`);
+  if (whole.length > 0) lines.push(`Stanset av deg (verktøykall nektes): ${whole.map((t) => t.tool_id).join(", ")}.`);
   for (const part of stopped.filter((t) => !t.all)) {
     const open = s.chat_accessible_tools.find((t) => t.tool_id === part.tool_id)?.actions ?? [];
     lines.push(`Delvis stanset av deg: ${part.tool_id} (virker fortsatt: ${open.join(", ")}).`);
@@ -49,10 +49,14 @@ export function summarizeConnectorStatusNo(
   if (usable.length > 0) {
     lines.push(`Satt opp: ${usable.map((c) => `${c.display_name}${c.health ? ` (${STATE_NO[c.health.state] ?? c.health.state})` : ""}`).join(", ")}.`);
   }
-  if (whole.length > 0) lines.push(`Stanset av deg (brukes ikke): ${whole.map((c) => `${c.display_name} (${ownerStopReason(c.owner_stop!)})`).join(", ")}.`);
+  if (whole.length > 0) lines.push(`Stanset av deg (${deniedCallsNo(whole.map((c) => c.owner_stop!))}): ${whole.map((c) => `${c.display_name} (${ownerStopReason(c.owner_stop!)})`).join(", ")}.`);
   for (const c of ok.filter((c) => c.owner_stop !== undefined && c.owner_stop.scope !== "all")) {
     const stop = c.owner_stop!;
-    const still = [...(stop.allowed.length > 0 ? [`fortsatt tillatt: ${stop.allowed.join(", ")}`] : []), ...(stop.per_call.length > 0 ? [`avgjøres per kall: ${stop.per_call.join(", ")}`] : [])].join("; ");
+    const still = [
+      ...(stop.allowed.length > 0 ? [`fortsatt tillatt: ${stop.allowed.join(", ")}`] : []),
+      ...(stop.per_call.length > 0 ? [`avgjøres per kall: ${stop.per_call.join(", ")}`] : []),
+      ...(stop.incomplete ? [INCOMPLETE_REVOCATION_NO] : [])
+    ].join("; ");
     lines.push(`${stop.scope === "some" ? "Delvis stanset av deg" : "Pause eller tilbakekalling uten at noen handling stoppes helt"}: ${c.display_name} (${ownerStopReason(stop)}; ${still}).`);
   }
   if (missing.length > 0) lines.push(`Ikke satt opp: ${missing.map((c) => c.display_name).join(", ")}.`);
@@ -61,5 +65,6 @@ export function summarizeConnectorStatusNo(
 }
 
 export function summarizeSelfDiagnosisNo(d: SelfDiagnosis): string {
-  return renderSelfDiagnosisNo(d, { maxFindings: 8, includeLimitations: false });
+  // WP-JX6a: en lokal modell får rådata avkortet, så profil og tilstedeværelse står i oppsummeringen foran. Feltene finnes kun for lokal modell på eierens egne kanaler (transporten avgjør).
+  return renderSelfDiagnosisNo(d, { maxFindings: 8, includeLimitations: false, includeContext: true });
 }
