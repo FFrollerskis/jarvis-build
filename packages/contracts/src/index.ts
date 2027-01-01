@@ -69,3 +69,5 @@ export * from "./finance-org.ts";
 export * from "./evolution-radar.ts";
 // WP-DX3a (HF6 DX-3): diagnoseindeksen (signaturversjon, typede trekk, hendelseskanter, id-formater). DORMANT bak JARVIS_DIAGNOSTIC_INDEX_ENABLED; ingen hashing her.
 export * from "./diagnostics.ts";
+// WP-EV8 del a (HF2 §15): ÉN change-freeze-regel (ukjent = frys), delt mellom utgivelsesporten (`self-modification`) og verdikretsløpets sveip (`executive`). Ren, uten avhengigheter.
+export * from "./change-freeze.ts";
