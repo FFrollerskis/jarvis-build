@@ -10,9 +10,10 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, PolicyGateway } from "@jarvis/policy";
 import {
-  IDEMPOTENCY_KEY_MAX_BYTES, ToolGateway, idempotencyKeyProblem, listLedgerQueue, resolveLedgerEntry, shortFingerprint, sweepLedgerTenant,
+  IDEMPOTENCY_KEY_MAX_BYTES, ToolGateway, idempotencyKeyProblem, listLedgerQueue, shortFingerprint, sweepLedgerTenant,
   type RequestDigestMode, type ToolDefinition, type ToolTransport
 } from "../src/index.ts";
+import { resolveNow } from "./support/ledger-tag.ts";
 
 /**
  * WP-T1 fiks-runde 1: B-F4 (en lagret nøkkel kan alltid avgjøres: samme nøkkelregel i gateway, rute og resolve), B-F6 (retensjonsklokken for en avgjort rad starter ved avgjørelsen) og nøkkelregelen i gatewayen (`enforce` avviser, `observe` loggfører,
@@ -149,7 +150,7 @@ describe("B: B-F4 - en lagret nøkkel kan ALLTID avgjøres (PROBE-KEY-1/2 snudd)
       const g = await unverifiedViaGateway(key);
       const queue = await listLedgerQueue(app, TENANT, g, { limit: 200 });
       expect(queue.entries.some((e) => e.idempotency_key === key)).toBe(true);
-      expect(await resolveLedgerEntry(deps(g), stepped, resolution(key))).toMatchObject({ ok: true, to_status: "failed", idempotency_key: key });
+      expect(await resolveNow(admin, deps(g), stepped, resolution(key))).toMatchObject({ ok: true, to_status: "failed", idempotency_key: key });
       expect((await rowOf(key))?.status).toBe("failed");
       expect(JSON.stringify(await auditRows("tool.ledger_resolved", key))).not.toContain(key);
     });
@@ -224,7 +225,7 @@ describe("D: B-F6 - retensjonsklokken for en avgjort rad starter ved avgjørelse
     const key = newKey();
     await admin.query(`INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at, before_state) VALUES ($1, $2, 'f1r', 'mutate', 'reserved', now() - interval '200 days', '{"seed":true}'::jsonb)`, [TENANT, key]);
     expect((await sweepLedgerTenant(app, TENANT, { reservedTtlMinutes: 60, unverifiedTtlHours: 24 })).reserved_to_unknown).toBeGreaterThanOrEqual(1);
-    expect(await resolveLedgerEntry(deps(g), stepped, resolution(key, "executed"))).toMatchObject({ ok: true, to_status: "succeeded" });
+    expect(await resolveNow(admin, deps(g), stepped, resolution(key, "executed"))).toMatchObject({ ok: true, to_status: "succeeded" });
     const row = await rowOf(key);
     expect(row?.status).toBe("succeeded");
     expect(Date.now() - row!.executed_at.getTime()).toBeLessThan(60_000);
@@ -240,7 +241,7 @@ describe("D: B-F6 - retensjonsklokken for en avgjort rad starter ved avgjørelse
     const fresh = newKey(); const old = newKey();
     for (const k of [fresh, old]) {
       await admin.query(`INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at, postcondition_reason) VALUES ($1, $2, 'f1r', 'mutate', 'unverified', now() - interval '300 days', 'postcondition_unverified:readback_failed')`, [TENANT, k]);
-      expect(await resolveLedgerEntry(deps(g), stepped, resolution(k, "executed"))).toMatchObject({ ok: true });
+      expect(await resolveNow(admin, deps(g), stepped, resolution(k, "executed"))).toMatchObject({ ok: true });
     }
     // Simuler tidens gang etter avgjørelsen: retensjonsklokken ER `executed_at` (som resolve nå setter til avgjørelsestidspunktet); `resolved_at` på en avgjort rad kan ikke endres (triggeren) og røres ikke.
     await admin.query(`UPDATE tool_executions SET executed_at = now() - interval '29 days' WHERE tenant_id = $1 AND idempotency_key = $2`, [TENANT, fresh]);
@@ -259,7 +260,7 @@ describe("D: B-F6 - retensjonsklokken for en avgjort rad starter ved avgjørelse
     const g = gateway([def({}, new Counter())]);
     const key = newKey();
     await admin.query(`INSERT INTO tool_executions (tenant_id, idempotency_key, tool_id, action, status, executed_at, postcondition_reason) VALUES ($1, $2, 'f1r', 'mutate', 'unverified', now() - interval '250 days', 'postcondition_unverified:no_provider_id')`, [TENANT, key]);
-    expect(await resolveLedgerEntry(deps(g), stepped, resolution(key, "not_executed"))).toMatchObject({ ok: true, to_status: "failed" });
+    expect(await resolveNow(admin, deps(g), stepped, resolution(key, "not_executed"))).toMatchObject({ ok: true, to_status: "failed" });
     await prune();
     const row = await rowOf(key);
     expect(row?.status).toBe("failed");

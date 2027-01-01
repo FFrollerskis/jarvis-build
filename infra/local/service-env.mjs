@@ -506,6 +506,8 @@ export const SERVICE_ENV = {
     "JARVIS_DIAGNOSTIC_INDEX_ENABLED", "JARVIS_DIAGNOSTIC_INDEX_INTERVAL_MS", "JARVIS_DIAGNOSTIC_INDEX_BATCH",
     // WP-CI1a (HF6 CI-1): erfaringsregisteret (migrasjon 255). AV som standard, kun eksakt «true»; en ukjent verdi stopper oppstarten. Api-only (worker og CLI leser den ikke i drift: CLI-en kjører i `migrate`). Vakt: `wpci1a-env.test.ts`.
     "JARVIS_CI_EXPERIENCE",
+    // WP-MCE1 (HF4 Empire del a): sikkerhetsnivå per virksomhet (migrasjon 191). AV som standard, kun eksakt `on`; en ukjent verdi stopper oppstarten; krever JARVIS_MC_MEMBERSHIP_V2. Ingen hemmeligheter.
+    "JARVIS_EMPIRE",
     // WP-K (D-471, JARVIS-053): oppbevaring (dager, 30..3650, standard 90) for den varige policy-journalen - retensjonssveipet kjører i api-prosessen.
     "JARVIS_POLICY_AUDIT_RETENTION_DAYS",
     // WP-D2 (JARVIS-044/Q-48): dashbord-ruten for å opprette en bedrifts-tenant er AV som standard (api-only; CLI-en trenger ikke flagget).
@@ -545,6 +547,8 @@ export const SERVICE_ENV = {
     // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret (rapportseksjon, nattlig føring av avgjorte vekst-eksperimenter og oppbevaring; migrasjon 285). `JARVIS_EV_OUTCOME_LEDGER` er bryteren: AV som standard, kun eksakt «on» slår på, og en ukjent verdi nekter oppstart.
     // `JARVIS_EV_OUTCOME_RETENTION_DAYS` er oppbevaringsgrensen (tom = 365; heltall 30-3650; kontrolleres kun når bryteren er PÅ). Api-only (worker bruker dem ikke); ingen hemmeligheter. Vakt: `wpev11-env.test.ts`.
     "JARVIS_EV_OUTCOME_LEDGER", "JARVIS_EV_OUTCOME_RETENTION_DAYS",
+    // WP-EV2 (HF2 EV-2): flere tjenestemål, baselines (eval-score, kost per vellykket utfall) og datakvalitetstellinger i SLO-rapporten (docs/runbooks/WPEV2_SLO.md). AV som standard, kun eksakt «on», lest én gang i main.ts. Api-only; ingen hemmeligheter.
+    "JARVIS_EV_SLO_EXTENDED",
     // WP-G2 (D-464, UA-8 Personal Twin): kritiske hjem-/bilhandlinger, familie/delte rom, helse-inntak, Apple CalDAV/CardDAV, personlig økonomi-lesing og kontekstmotor. ALLE AV som standard (kun eksakt «on»; tom/manglende
     // liste = ingenting tillatt), api-only (worker/bakgrunn er read-only). Ikke-hemmelig konfigurasjon (eierens EGNE entitets-/kjøretøy-id-er, settle-tid, konto-referanser) + vault-referanser (alarmkode, iCloud-bruker og
     // app-spesifikt passord - verdiene leses via `SecretProvider`, aldri her). Uten disse linjene når en verdi i `.env` aldri containeren og flaggene ville vært stille virkningsløse (vakt: `wpg2-flags-wiring.test.ts`).
@@ -593,6 +597,8 @@ export const SERVICE_ENV = {
     // ingen effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`). `JARVIS_TELEPHONY_PROVIDER` er tom eller `fake` (nektes i produksjon), `JARVIS_TELEPHONY_RETENTION_DAYS` er 1-730 (standard 90). `JARVIS_TELEPHONY_WEBHOOK_SECRET` er en
     // HEMMELIGHET (vault-først, env kun som fallback) for leverandørsignaturen; den gjengis aldri i logg, revisjon eller feilmelding. Ingen ekte leverandør og ingen leverandør-SDK (JX5c).
     "JARVIS_TELEPHONY", "JARVIS_TELEPHONY_PROVIDER", "JARVIS_TELEPHONY_RETENTION_DAYS", "JARVIS_TELEPHONY_WEBHOOK_SECRET",
+    // WP-JX7a (HF5 JX-7a): kunnskapshull-detektoren (migrasjon 224). DORMANT: AV som standard, kun eksakt `on`; api-only (worker leser den ikke). Ingen hemmelighet. Aktivering krever eierens navngitte beslutning.
+    "JARVIS_KNOWLEDGE_GAP",
     // WP-JX4b: reversibel sammenslåing/oppdeling av selskaper og kontakter (verktøy for eieren; CSV-import og kundebilde kommer i egne pakker). Api-only; DORMANT: kun eksakt `on`. Ingen hemmelighet, ingen leverandør.
     "JARVIS_CRM_IMPORT"],
   worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER",
@@ -640,6 +646,8 @@ export const SERVICE_ENV = {
     "JARVIS_CONSTITUTION_PUBKEY_SHA256", "JARVIS_CONSTITUTION_MIN_VERSION",
     // WP-CI1a: erfaringsregister-CLI-en (ops/nas/experience-ledger.sh) kjører her og viser flagget i `status` (innsyn og sletting virker uansett). Kun eksakt «true» er PÅ. Ingen hemmeligheter.
     "JARVIS_CI_EXPERIENCE",
+    // WP-MCE1: eier-CLI-en for sikkerhetsnivå (ops/nas/empire-tier.sh) og tilkoblings-CLI-en (ny tilkobling avstemmer nivået) kjører her. Kun eksakt `on` er PÅ. Ingen hemmeligheter.
+    "JARVIS_EMPIRE",
     "JARVIS_MC_VAULT_V2", "INFISICAL_ENV"],
   voice: ["OPENAI_API_KEY", "JARVIS_DEEPGRAM_API_KEY", "JARVIS_DEEPGRAM_LANG", "JARVIS_ELEVENLABS_API_KEY", "JARVIS_ELEVENLABS_VOICE_ID", "JARVIS_VOICE_VAD_THRESHOLD", "JARVIS_VOICE_VAD_HANGOVER_MS", "JARVIS_VOICE_PORT",
     // D-390: adaptiv VAD, pre-roll, fyllord, talt verktøystatus, piper-samplerate, whisper-tråder/-prompt.

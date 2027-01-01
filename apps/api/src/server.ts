@@ -39,6 +39,8 @@ import { handlePersonalRoute, type PersonalApiDeps } from "./personal-routes.ts"
 import { handleToolLedgerRoute, type ToolLedgerApiDeps } from "./tool-ledger-routes.ts";
 import { handleMemoryDataRoute, type MemoryDataApiDeps } from "./memory-data-routes.ts";
 import { handleExperienceLedgerRoute, type ExperienceLedgerApiDeps } from "./experience-ledger-routes.ts";
+import { handleEmpireRoute, type EmpireRouteDeps } from "./empire-routes.ts";
+import { handleKnowledgeGapRoute, type KnowledgeGapApiDeps } from "./knowledge-gap-routes.ts";
 import { voiceEgressBlock } from "./ai-egress-voice.ts";
 import { handleAiEgressRoute, type AiEgressRouteDeps } from "./ai-egress-route.ts";
 import { handleVisionRoute, type VisionApiDeps } from "./vision-routes.ts";
@@ -239,6 +241,13 @@ export interface ApiDeps {
    * `main.ts` setter den KUN med `JARVIS_CI_EXPERIENCE=true`. Aldri et modellverktøy.
    */
   experienceLedger?: ExperienceLedgerApiDeps;
+  /** WP-MCE1: sikkerhetsnivå per virksomhet (`/empire/tier`, `/empire/tier/change`). Satt av `main.ts` KUN med `JARVIS_EMPIRE=on`; uten den finnes ikke rutene (404, identisk med main). */
+  empire?: EmpireRouteDeps;
+  /**
+   * WP-JX7a: eierens innsyn i kunnskapshullene (`POST /owner/knowledge-gaps` og `.../dismiss`, se `knowledge-gap-routes.ts`). DORMANT: uten verdien finnes ikke rutene (404, identisk med main);
+   * `main.ts` setter den KUN med `JARVIS_KNOWLEDGE_GAP=on`. Aldri et modellverktøy, og et hull gir aldri autoritet.
+   */
+  knowledgeGaps?: KnowledgeGapApiDeps;
   /**
    * WP-MC6b (HF3 §7): eierens rute for AI-grensen (status og innstramming, se `ai-egress-route.ts`). DORMANT: `main.ts` setter den KUN med `JARVIS_MC_AI_EGRESS=observe|enforce`; uten den finnes ikke ruten (404, identisk med main).
    */
@@ -1754,9 +1763,33 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
     if (handled) return;
   }
 
+  // WP-MCE1: sikkerhetsnivå per virksomhet finnes KUN når `deps.empire` er satt (JARVIS_EMPIRE=on). Ruten håndterer selv grant/eier/step-up; klasse D håndheves i tjenesten.
+  if (deps.empire && req.method === "POST") {
+    const handled = await handleEmpireRoute(req, url.pathname, deps.empire, {
+      authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
+      requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
+      stepUp: (identity, action) => stepUpDenial(identity, action),
+      json: (status, body, headers) => json(res, status, body, headers),
+      requestId: () => requestIdOf(res)
+    });
+    if (handled) return;
+  }
+
   // WP-CI1a: eierens innsyn i erfaringsregisteret finnes KUN når `deps.experienceLedger` er satt (JARVIS_CI_EXPERIENCE=true); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up/bekreftelse.
   if (deps.experienceLedger && req.method === "POST") {
     const handled = await handleExperienceLedgerRoute(req, url.pathname, deps.experienceLedger, {
+      authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
+      requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
+      stepUp: (identity, action) => stepUpDenial(identity, action),
+      json: (status, body, headers) => json(res, status, body, headers),
+      requestId: () => requestIdOf(res)
+    });
+    if (handled) return;
+  }
+
+  // WP-JX7a: eierens innsyn i kunnskapshullene finnes KUN når `deps.knowledgeGaps` er satt (JARVIS_KNOWLEDGE_GAP=on); ellers faller alt til den vanlige 404-en. Ruten håndterer selv grant/eier/step-up.
+  if (deps.knowledgeGaps && req.method === "POST") {
+    const handled = await handleKnowledgeGapRoute(req, url.pathname, deps.knowledgeGaps, {
       authed: (keys, maxBytes) => authedRequest(req, res, deps, keys, maxBytes),
       requireOwner: (identity, subject) => requireOwner(res, deps, identity, subject),
       stepUp: (identity, action) => stepUpDenial(identity, action),

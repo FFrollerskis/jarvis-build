@@ -166,14 +166,14 @@ describe("SECFIX4 ordlyd om omfanget: api-prosessen og worker-containeren er bre
     expect(row("`/chat` og `telegram-command-poller`: selve modellkallet")).toContain("**PARTIAL**");
   });
 
-  it("retensjonsjobbene (de ti stop-jobbene) står som et BEVISST valg i §4, med at eieren kan reversere det", () => {
+  it("retensjonsjobbene (de elleve stop-jobbene) står som et BEVISST valg i §4, med at eieren kan reversere det", () => {
     const s4 = section("## 4. Planlagte kjøringer i api-prosessen");
     expect(s4).toContain("Bevisst valg: retensjonsjobbene kjører under bremsen");
-    // WP-JX5a: +`telephony-sweep` (ren utløping/retensjon). WP-CI1a: +`experience-ledger-retention` (sletter utløpte rader): 8 -> 10.
-    expect(s4).toContain("De ti `stop`-jobbene");
+    // WP-JX5a: +`telephony-sweep` (ren utløping/retensjon). WP-CI1a: +`experience-ledger-retention` (sletter utløpte rader): 8 -> 10. WP-JX7a: +`knowledge-gap-sweep` (utløper og sletter kun): 10 -> 11.
+    expect(s4).toContain("De elleve `stop`-jobbene");
     expect(s4).toContain("ikke en utadrettet effekt");
     expect(s4).toContain("Eieren kan reversere valget");
-    expect(REGISTER.jobs.filter((j) => j.class === "stop")).toHaveLength(10);
+    expect(REGISTER.jobs.filter((j) => j.class === "stop")).toHaveLength(11);
   });
 });
 

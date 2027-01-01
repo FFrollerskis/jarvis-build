@@ -12,7 +12,7 @@ import {
  *
  * Ratchetene er eksakte (som `flows.guard`): `DEFERRED_MAX` er pinnen. Når en flate-økt bygger sin flate (en rad går fra `deferred` til `owner_ui`) MÅ den senke pinnen i samme commit.
  */
-const DEFERRED_MAX = 80; // WP-UI1b: de 12 syn- og ledger-rutene er owner_ui (87 -> 75); WP-EV4: POST /evals/query og /evals/mutate (ingen klient ennå): 75 -> 77; WP-CI1a: de to erfaringsregister-rutene (skjermflaten er WP-CI1b): 77 -> 79; WP-JX5a: POST /telephony/action (ingen klient ennå; kun falsk leverandør): 79 -> 80
+const DEFERRED_MAX = 84; // WP-UI1b: de 12 syn- og ledger-rutene er owner_ui (87 -> 75); WP-EV4: POST /evals/query og /evals/mutate (ingen klient ennå): 75 -> 77; WP-CI1a: de to erfaringsregister-rutene (skjermflaten er WP-CI1b): 77 -> 79; WP-JX5a: POST /telephony/action (ingen klient ennå; kun falsk leverandør): 79 -> 80; WP-JX7a: de to kunnskapshull-rutene (sovende; skjermflaten er WP-JX7b): 80 -> 82; WP-MCE1: POST /empire/tier og /empire/tier/change (ingen klient ennå; klasse D-signering finnes ikke i web): 82 -> 84
 const PAGE_PATH = "/owner";
 
 const files: readonly ApiSourceFile[] = readApiSources();
@@ -114,7 +114,7 @@ describe("rutedekning: negative kontroller (hver regel biter mot en bevisst brut
 
   it("(d) en owner_ui-rad utenfor kontrakten feller vakten, og en kontraktrute som ikke er owner_ui feller også", () => {
     const outside = withRows(replaceRow("POST /brief", { category: "owner_ui", surface: "situations", session: undefined, reason: undefined }));
-    expect(coverageViolations(input({ coverage: outside })).sort()).toEqual(["deferred_pin_stale:79<80", "owner_ui_not_in_contract:POST /brief"]);
+    expect(coverageViolations(input({ coverage: outside })).sort()).toEqual([`deferred_pin_stale:${DEFERRED_MAX - 1}<${DEFERRED_MAX}`, "owner_ui_not_in_contract:POST /brief"]);
     const demoted = withRows(replaceRow("POST /situations/signals/status", { category: "client", surface: undefined, evidence: ["apps/web/owner.html"] }));
     expect(coverageViolations(input({ coverage: demoted }))).toEqual(["contract_endpoint_not_owner_ui:/situations/signals/status"]);
     const noSurface = withRows(replaceRow("POST /situations/signals/status", { surface: undefined }));
@@ -136,7 +136,7 @@ describe("rutedekning: negative kontroller (hver regel biter mot en bevisst brut
   });
 
   it("en webhook-rad utenfor /webhooks/ feller vakten", () => {
-    expect(coverageViolations(input({ coverage: withRows(replaceRow("POST /brief", { category: "webhook", session: undefined, reason: "påstått webhook uten /webhooks/-sti" })) })).sort()).toEqual(["deferred_pin_stale:79<80", "webhook_path:POST /brief"]);
+    expect(coverageViolations(input({ coverage: withRows(replaceRow("POST /brief", { category: "webhook", session: undefined, reason: "påstått webhook uten /webhooks/-sti" })) })).sort()).toEqual([`deferred_pin_stale:${DEFERRED_MAX - 1}<${DEFERRED_MAX}`, "webhook_path:POST /brief"]);
   });
 
   it("en feil metode i en rad gir både en rute uten rad og en rad uten rute", () => {

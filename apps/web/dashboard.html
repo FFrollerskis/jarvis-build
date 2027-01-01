@@ -1926,6 +1926,8 @@
       button.setAttribute("data-ledger-key", entry.idempotency_key);
       button.setAttribute("data-ledger-what", entry.tool_id + "." + entry.action);
       button.setAttribute("data-ledger-age", String(entry.age_minutes));
+      // WP-LEDGERH1: merkelappen for raden slik den ble vist; serveren avviser avgjørelsen om raden har endret seg siden.
+      button.setAttribute("data-ledger-state", entry.state_tag);
       button.textContent = label;
       card.appendChild(button);
       card.appendChild(document.createTextNode(" "));
@@ -1958,12 +1960,15 @@
     const btn = e.target.closest("[data-ledger-resolution]");
     if (!btn) return;
     const resolution = btn.dataset.ledgerResolution;
-    // «Ikke utført» åpner for en ny kjøring og kan ikke angres: eieren bekrefter. Avbryt sender ingenting.
-    if (resolution === "not_executed" && !confirm("Merke " + btn.dataset.ledgerWhat + " (startet for " + btn.dataset.ledgerAge + " min siden) som ikke utført?\n\nDet kan ikke angres, og handlingen kan da kjøres på nytt.")) return;
+    // Begge avgjørelsene er endelige: eieren bekrefter, og avbryt sender ingenting. «utført» sperrer IKKE en ny forespørsel om det samme (rader uten idempotensnøkkel), og teksten lover det derfor ikke.
+    const what = btn.dataset.ledgerWhat + " (startet for " + btn.dataset.ledgerAge + " min siden)";
+    if (!confirm(resolution === "executed"
+      ? "Merke " + what + " som utført?\n\nDet kan ikke angres. Dette forsøket regnes som gjennomført og prøves ikke igjen av seg selv, men en ny forespørsel om det samme kan bli utført."
+      : "Merke " + what + " som ikke utført?\n\nDet kan ikke angres, og handlingen kan da kjøres på nytt.")) return;
     btn.disabled = true;
     unresolvedResultEl.textContent = "";
     // Knappeteksten er eierens uttrykkelige bekreftelse på at tjenesten er sjekket.
-    ledgerCall("/tool-ledger/resolve", { idempotency_key: btn.dataset.ledgerKey, resolution, provider_checked: true })
+    ledgerCall("/tool-ledger/resolve", { idempotency_key: btn.dataset.ledgerKey, resolution, provider_checked: true, state_tag: btn.dataset.ledgerState })
       .then((data) => {
         if (data && data.step_up_required) {
           unresolvedResultEl.textContent = "Avgjørelsen krever en enhetssignert økt fra web, desktop, api eller mobil. Ingenting er endret, og handlingen står fortsatt som uavklart.";
@@ -1974,6 +1979,13 @@
         return loadUnresolved();
       })
       .catch((err) => {
+        // Raden har endret seg siden listen ble hentet (startet på nytt, fullført eller avgjort et annet sted): valget ble ikke registrert, så vis den nye listen. En avsluttet rad kan være avgjort av et tidligere forsøk herfra der svaret gikk tapt, så teksten sier ikke at ingenting er avgjort.
+        if (err.message === "ledger_state_changed" || err.message === "ledger_not_resolvable") {
+          unresolvedResultEl.textContent = err.message === "ledger_not_resolvable"
+            ? "Raden er allerede avgjort eller avsluttet; dette valget ble ikke registrert. Listen er hentet på nytt."
+            : "Handlingen har endret seg siden listen ble hentet. Ingenting er avgjort. Listen er oppdatert: se over den før du velger.";
+          return loadUnresolved();
+        }
         unresolvedResultEl.textContent = err.message === "ledger_resolve_too_early" ? "Handlingen kan avgjøres først 10 minutter etter at den startet." : "Feil: " + err.message;
         btn.disabled = false;
       });

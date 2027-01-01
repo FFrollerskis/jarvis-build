@@ -113,6 +113,8 @@ describe(`${flow.id} pengehandling: klasse D med step-up, leverandør, tilbakele
         JARVIS_STRIPE_SECRET_KEY: stripeKey,
         JARVIS_STRIPE_TENANT_ID: owner.tenantId,
         JARVIS_STRIPE_WEBHOOK_SECRET: webhookSecret,
+        // Den daglige synken er klar fra start; `settleDailySchedulers` holder den tilbake til et steg åpner dagen igjen.
+        JARVIS_STRIPE_SYNC_HOUR: "0",
         JARVIS_TELEGRAM_TOKEN: telegramToken,
         JARVIS_TELEGRAM_CHAT_ID: chatId,
         JARVIS_GEMMA_LOCAL_URL: `${system.world.url}/model/gemma-local`,
@@ -315,6 +317,46 @@ describe(`${flow.id} pengehandling: klasse D med step-up, leverandør, tilbakele
     await newIntent("after-controls", 1_000);
     expect(await intentCount()).toBe(count + 1);
   });
+
+  flow.negative("eierens frys når også bakgrunnsveiene i api-prosessen: Telegram-polleren henter ingenting og den planlagte Stripe-synken kaller ikke leverandøren; opphevelse slipper begge gjennom", async () => {
+    const control = async (action: "freeze_connector" | "unfreeze_connector", connectorId: string): Promise<void> => {
+      const res = await web.post("/executive/mutate", { grant_token: web.grantToken, action, parameters: { connector_id: connectorId, ...(action === "freeze_connector" ? { reason: "sys-fi01" } : {}) } });
+      expect(res.status, `${action} ${connectorId}: ${res.text}`).toBe(200);
+    };
+    const polls = (): number => system.vendors.telegram.methods.filter((m) => m === "getUpdates").length;
+    const reads = (): number => system.world.requests("stripe").filter((r) => r.method === "GET").length;
+    const replies = (): number => system.vendors.telegram.sent.filter((s) => s.text.startsWith("JARVIS STATUS")).length;
+    /** Sletter dagens merke for synken, så neste tikk (hvert minutt) kjører den. */
+    const reopenSync = () => system.db.adminPool.query("DELETE FROM scheduler_state WHERE job_name = 'stripe-payment-sync'");
+
+    // Synken kjøres her, og flyten har ingen forretningstenant (kun eierens persontenant sveipes).
+    system.allowStderr({ msg: "business_sweeps_no_business_tenants", reason: "den planlagte synken kjøres uten forretningstenant i flyten (advarsel, ingen feil)" });
+    // En innsendt betaling venter på leverandøren: synken har noe å hente.
+    const id = await newIntent("frozen-sync", 44_400);
+    const submitted = await decide(web, await requestMoney({ tool: SUBMIT, payment_intent_id: id }));
+    expect(submitted.status, submitted.text).toBe(200);
+    expect(await intent(id)).toMatchObject({ state: "provider_acknowledged" });
+
+    let before = { polls: 0, reads: 0, replies: 0 };
+    await control("freeze_connector", "telegram");
+    await control("freeze_connector", "stripe");
+    try {
+      await api.proc.waitForLog("telegram_poll_paused_connector_frozen", 30_000);
+      before = { polls: polls(), reads: reads(), replies: replies() };
+      system.vendors.telegram.enqueueUpdate({ chatId: Number(chatId), fromId: Number(chatId), text: "/status" });
+      await reopenSync();
+      // Ventingen på synken (opptil ett minutt) gir også polleren mange runder.
+      await api.proc.waitForLog("finance_sweep_vendor_calls_skipped_connector_frozen", 150_000);
+      expect({ polls: polls(), reads: reads(), replies: replies() }).toEqual(before);
+    } finally {
+      await control("unfreeze_connector", "stripe");
+      await control("unfreeze_connector", "telegram");
+    }
+    await api.proc.waitForLog("telegram_poll_resumed", 30_000);
+    await expect.poll(replies, { timeout: 30_000, interval: 250 }).toBeGreaterThan(before.replies);
+    await reopenSync();
+    await expect.poll(reads, { timeout: 150_000, interval: 250 }).toBeGreaterThan(before.reads);
+  }, 480_000);
 
   flow.negative("chatten kan ikke lage en bekreftelse for en ukjent eller fremmed intensjon: tydelig avslag til modellen, ingen kort, ingen rad og ingenting til leverandøren", async () => {
     const before = wire();

@@ -14,21 +14,31 @@
 //   node --experimental-transform-types src/connections-main.ts <kommando> ...
 import "./normalize-env.ts";
 import { adminConfigFromEnv, createPool } from "@jarvis/core";
+import { EMPIRE_SWITCH } from "@jarvis/empire-runtime";
 import { connectorCatalogFromRegistry } from "./connections-catalog.ts";
 import { runConnectionsCli } from "./connections-cli.ts";
+import { empireConnectorCatalog } from "./empire-catalog.ts";
+import { reconcileAfterConnectionCommand } from "./empire-tier-cli.ts";
+import { guardSwitchesOrExit } from "./guard-switches.ts";
 import { ownerConfigOrExit } from "./owner.ts";
 
 // Eier fra validert konfig (fail closed uten) - samme kilde som seed, provisjonering, org-admin, device-trust og vault-refs.
 const ownerConfig = ownerConfigOrExit();
+guardSwitchesOrExit(process.env, [EMPIRE_SWITCH], 2);
 const adminPool = createPool(adminConfigFromEnv());
 try {
-  process.exitCode = await runConnectionsCli(process.argv.slice(2), {
+  const argv = process.argv.slice(2);
+  const io = { out: (line: string) => console.log(line), err: (line: string) => console.error(line) };
+  const exitCode = await runConnectionsCli(argv, {
     owner: { owner_person_id: ownerConfig.owner_person_id },
     pool: adminPool,
     env: process.env,
-    io: { out: (line) => console.log(line), err: (line) => console.error(line) },
+    io,
     catalog: connectorCatalogFromRegistry()
   });
+  process.exitCode = exitCode;
+  // WP-MCE1: en utført tilkoblingsendring avstemmer sikkerhetsnivået til virksomheten (kun JARVIS_EMPIRE=on; AV = ingenting).
+  await reconcileAfterConnectionCommand({ argv, exitCode, env: process.env, pool: adminPool, io, catalog: empireConnectorCatalog });
 } finally {
   await adminPool.end();
 }

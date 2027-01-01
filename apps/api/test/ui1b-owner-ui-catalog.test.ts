@@ -219,10 +219,13 @@ describe("avledning: merkene i katalogen er det serveren håndhever (L6/L7)", ()
       if (action.destructive) expect(action.confirm, action.id).toBe("typed");
     }
     expect(byEndpoint("/vision/cameras/remove")).toMatchObject({ confirm: "typed", destructive: true, reversible: false, typed_confirm: { flag_key: "confirm", echo_key: "confirm_camera_id", echo_field: "camera_id" }, idempotency_key: false });
-    expect(byEndpoint("/tool-ledger/resolve")).toMatchObject({ confirm: "typed", destructive: true, reversible: false, typed_confirm: { echo_row_columns: ["tool_id", "action"] }, idempotency_key: false, row_binding: { form: true, row_key: { body_key: "idempotency_key", column: "idempotency_key" } } });
+    expect(byEndpoint("/tool-ledger/resolve")).toMatchObject({ confirm: "typed", destructive: true, reversible: false, typed_confirm: { echo_row_columns: ["tool_id", "action"] }, idempotency_key: false, row_binding: { form: true, row_key: { body_key: "idempotency_key", column: "idempotency_key" }, expect: { state_tag: "state_tag" } } });
     expect(byEndpoint("/vision/capture/request")).toMatchObject({ confirm: "dialog", idempotency_key: true, reversible: false, row_binding: { when: { key: "source_type", equals: "iphone" } } });
     expect(byEndpoint("/vision/retention/set")).toMatchObject({ confirm: "dialog", reversible: false, typed_confirm: { flag_key: "confirm", echo_key: "confirm_memory_space" } });
     expect(byEndpoint("/vision/retention/set").typed_confirm).not.toHaveProperty("echo_field");
+    // WP-LEDGERH1: skrivingen bærer vinduene eieren så (radens egne kolonner), og avslaget har flatens egen tekst.
+    expect(byEndpoint("/vision/retention/set").row_binding?.expect).toEqual({ expected_retention_days: "retention_days", expected_snapshot_retention_days: "snapshot_retention_days" });
+    expect(byEndpoint("/vision/retention/set").error_texts?.["retention_changed"]).toContain("Verdiene er endret");
     for (const path of ["/vision/cameras/register", "/vision/cameras/update"]) expect(byEndpoint(path), path).toMatchObject({ confirm: "dialog", destructive: false, step_up: true, idempotency_key: false });
     for (const path of ["/vision/last-seen", "/vision/inventory", "/tool-ledger/queue"]) expect(byEndpoint(path).output_trust, path).toBe("untrusted");
   });
@@ -241,7 +244,7 @@ describe("avledning: merkene i katalogen er det serveren håndhever (L6/L7)", ()
       for (const key of [typed.flag_key, typed.echo_key]) if (key !== undefined) expect(keys, `${action.id}.typed.${key}`).toContain(key);
       // Hver rutenøkkel har en vei inn: et felt, en bekreftelsesnøkkel, radens nøkkel eller idempotensnøkkelen siden selv lager.
       for (const key of keys) {
-        const covered = action.fields.some((f) => f.name === key) || [typed.flag_key, typed.echo_key, rowKey].includes(key) || (action.idempotency_key && key === "idempotency_key");
+        const covered = action.fields.some((f) => f.name === key) || [typed.flag_key, typed.echo_key, rowKey].includes(key) || Object.keys(action.row_binding?.expect ?? {}).includes(key) || (action.idempotency_key && key === "idempotency_key");
         expect(covered, `${action.id}: rutenøkkelen ${key}`).toBe(true);
       }
     }
@@ -309,13 +312,14 @@ describe("steg-opp: hver skriving i de nye flatene avvises FØR noe skrives uten
     await world.seedLedger("ui1b:b", "unverified", 100, { tool: "rt_b" });
     await world.seedLedger("ui1b:x", "unverified", 100, { tool: "ukjent_verktoy" });
     const queue = await world.call(all.base, "/tool-ledger/queue", "owner-active");
-    const entries = (queue.body["data"] as { entries: Array<{ idempotency_key: string; step_up_required: boolean }> }).entries;
+    const entries = (queue.body["data"] as { entries: Array<{ idempotency_key: string; step_up_required: boolean; state_tag: string }> }).entries;
+    const tag = Object.fromEntries(entries.map((e) => [e.idempotency_key, e.state_tag]));
     expect(Object.fromEntries(entries.map((e) => [e.idempotency_key, e.step_up_required]))).toEqual({ "ui1b:c": true, "ui1b:d": true, "ui1b:b": false, "ui1b:x": true });
     for (const key of ["ui1b:c", "ui1b:d", "ui1b:x"]) {
-      const res = await world.call(all.base, "/tool-ledger/resolve", "owner-active", { idempotency_key: key, resolution: "executed", provider_checked: true });
+      const res = await world.call(all.base, "/tool-ledger/resolve", "owner-active", { idempotency_key: key, resolution: "executed", provider_checked: true, state_tag: tag[key] });
       expect(res.body, key).toMatchObject({ error: "step_up_required" });
     }
-    const b = await world.call(all.base, "/tool-ledger/resolve", "owner-active", { idempotency_key: "ui1b:b", resolution: "executed", provider_checked: true });
+    const b = await world.call(all.base, "/tool-ledger/resolve", "owner-active", { idempotency_key: "ui1b:b", resolution: "executed", provider_checked: true, state_tag: tag["ui1b:b"] });
     expect(b.status).toBe(200);
     expect((await world.db.adminPool.query(`SELECT idempotency_key FROM tool_executions WHERE tenant_id = $1 AND status = 'unverified' ORDER BY 1`, [TENANT_A])).rows.map((r) => (r as { idempotency_key: string }).idempotency_key)).toEqual(["ui1b:c", "ui1b:d", "ui1b:x"]);
   });

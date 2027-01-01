@@ -88,7 +88,7 @@ describe("K2/K5: flagg, grenser og migrasjoner", () => {
     const types = new Set([...sources.matchAll(/"(tool\.(?:idempotency_[a-z_]+|ledger_[a-z_]+|request_digest_[a-z_]+))"/g)].map((m) => m[1]!));
     expect([...types].sort()).toEqual([
       "tool.idempotency_key_invalid_observed", "tool.idempotency_key_missing_observed", "tool.idempotency_key_reuse_mismatch", "tool.idempotency_key_reuse_observed", "tool.idempotency_legacy_row",
-      "tool.ledger_finalize_lost", "tool.ledger_reconciled", "tool.ledger_resolved", "tool.request_digest_invalid_observed"
+      "tool.ledger_finalize_lost", "tool.ledger_reconciled", "tool.ledger_resolve_rejected", "tool.ledger_resolved", "tool.request_digest_invalid_observed"
     ]);
     for (const type of types) expect(DOC, type).toContain(`\`${type}\``);
   });

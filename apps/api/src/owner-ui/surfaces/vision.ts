@@ -87,6 +87,10 @@ const CAPTURE_ERRORS: Readonly<Record<string, string>> = {
   too_many_pending: `Det venter allerede ${CAPTURE_MAX_PENDING_PER_CAMERA} forespørsler for dette kameraet. Vent til en er levert eller utløpt.`
 };
 
+const RETENTION_ERRORS: Readonly<Record<string, string>> = {
+  retention_changed: "Verdiene er endret siden du så dem. Vinduene er hentet på nytt: se over de gjeldende verdiene og prøv igjen."
+};
+
 const RETENTION_DETAILS: readonly OwnerUiReplyDetail[] = [
   { reply_key: "shortened", label_no: "Blir kortere", values_no: { retention_days: "hendelser og inventar", snapshot_retention_days: "bilder" } },
   { reply_key: "affects_existing", label_no: "Kan også slette eksisterende", values_no: { signal_situations: "avledede kamera-situasjoner, også åpne og sikkerhetsvarsler" } }
@@ -198,7 +202,9 @@ function presentations(): Readonly<Record<string, Presentation>> {
     retention_set: {
       section: "retention", label_no: "Endre oppbevaring", description_no: "Sett vinduene for valgt rom. Blir et vindu kortere, ber serveren om skrevet bekreftelse.", reversible: false,
       rollback_no: "Sett vinduet tilbake med «Endre oppbevaring». Data som alt har utløpt eller er slettet, kommer ikke tilbake.", preview_action: "vision.retention.get", confirm_details: RETENTION_DETAILS, unknown_hint_no: "",
-      row_binding: { source_action: "vision.retention.get", map: {}, form: true },
+      // WP-LEDGERH1: vinduene eieren så sendes med, så to enheter aldri stille overskriver hverandre (409 `retention_changed`).
+      row_binding: { source_action: "vision.retention.get", map: {}, form: true, expect: { expected_retention_days: "retention_days", expected_snapshot_retention_days: "snapshot_retention_days" } },
+      error_texts: RETENTION_ERRORS,
       fields: [
         {
           name: "retention_days", kind: "number", label_no: "Hendelser og inventar (døgn)", required: true, min: MIN_RETENTION_DAYS, max: MAX_RETENTION_DAYS, default_from_row: { key: "retention_days" },
@@ -220,7 +226,7 @@ function actionOf(path: string, spec: RouteSpec, present: Presentation): OwnerSu
   const mode = spec.access === "owner_read" ? "read" : "write";
   const destructive = present.destructive === true;
   const keyed = typedConfirmOf(spec.keys);
-  assertRouteKeys(spec.action, spec.keys, present.fields, [keyed?.flag_key, keyed?.echo_key, present.idempotency_key === true ? "idempotency_key" : undefined]);
+  assertRouteKeys(spec.action, spec.keys, present.fields, [keyed?.flag_key, keyed?.echo_key, present.idempotency_key === true ? "idempotency_key" : undefined, ...Object.keys(present.row_binding?.expect ?? {})]);
   return {
     id: actionIdOf("vision", PREFIX, path), endpoint: path, label_no: present.label_no, description_no: present.description_no, body: {}, fields: present.fields, wrap: "top_level", mode,
     capability_class: capability, step_up: spec.access === "owner_write", reversible: present.reversible,

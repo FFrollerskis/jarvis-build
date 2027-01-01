@@ -391,6 +391,25 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **DPIA-trigger (§3):** ingen treffes av radene (ingen særlige kategorier, ikke innhold, ingen automatisert beslutning). Et senere steg som BRUKER radene må vurderes på nytt.
 - **Tabeller:** `ci_capture_marks`, `ci_experiences`, `ci_missed_opportunities`, `ci_session_deltas`
 
+### Sikkerhetsnivå per virksomhet: lagret tier og historikk (WP-MCE1 del a, migrasjon 191; DORMANT bak `JARVIS_EMPIRE=on`, `NOT VERIFIED`)
+
+- **Formål:** Hvilket sikkerhetsnivå (T1-T4) en virksomhet har, hvorfor (lukkede årsakskoder) og hver endring av det (første tildeling, tvungen heving, eierens klasse D-endring). Et lagret nivå er aldri en tillatelse.
+- **Memory space/tenant:** virksomhetens tenant, FORCE RLS med WITH CHECK, klassifisert ORG_OWNED. Inventaret leses (kun `SELECT`) i virksomhetens egne minnerom, og bare utledede koder lagres.
+- **Datakategori:** Virksomhetsdata (nivå, gulv, lukkede årsakskoder, SHA-256-avtrykk av utledede koder, godkjenningsreferanse). Personopplysning i form av aktør-person-id, enhets-/sesjonsreferanse og oppgave-id (pseudonyme). INGEN fritekst, ingen innhold fra kildetabellene.
+- **Retensjon:** Historikken (`entity_security_tier_events`) er append-only for alle roller og slettes aldri av noe løp (APPEND_ONLY_EVIDENCE i erasure-registeret; tabellen har FK mot `tenants` uten `ON DELETE CASCADE`). `entity_security_tiers` er en strukturrad (IDENTITY_SCAFFOLD), består så lenge virksomheten finnes og kan ellers ikke slettes.
+- **Eksterne mottakere:** Ingen. Ingen modellflate og intet verktøy leser eller skriver tabellene; lesevisningen i kontrollsenteret gis aldri til skymodell.
+- **Tabeller:** `entity_security_tier_events`, `entity_security_tiers`
+
+### Kunnskapshull: hva Jarvis mangler kunnskap om (WP-JX7a, migrasjon 224; DORMANT bak `JARVIS_KNOWLEDGE_GAP=on`, `NOT VERIFIED`)
+
+- **Formål:** Notere at Jarvis mangler kunnskap (kunnskapsbehov fra en betrodd hendelse, gjentatte jobbfeil eller feilede skrivekall i en jobb, ugyldiggjorte eller foreldede kunnskapskilder), så eieren kan se og avvise det, og så en senere Expert Router kan få et lukket ruteoppslag. Ingen autoritet og ingen handling: ingen forskning, nettkall, modellkall, verktøy eller varsel. Feil fra lesekall, chat og tale fanges ikke (utsatt), og kun eierens tenant skannes.
+- **Memory space/tenant:** per tenant og memory space (`personal`/`business`/`project`/`home`/`shared`; helse og gjest utelates alltid), FORCE RLS med tenant-policy (WITH CHECK) og en RESTRICTIVE memory-space-policy. Klassifisert ORG_OWNED.
+- **Datakategori:** Kun lukkede koder, digester, referanser og en mal-generert setning (aldri tekst fra en hendelse, jobb, verktøyutførelse eller kunnskapskilde): signalslag, utløser, virkning, hastegrad, omfang, sensitivitet, status, pseudonym person-, jobb- og økt-id, en opak spørsmålsref og eventuelt en ruterreferanse. Verktøy-, profil- og kildetypenavn settes kun inn i malen når de matcher et lukket tegnmønster; kildeinstans (filsti, konto) lagres bare som digest. `SECRET_RESTRICTED` (bl.a. finansverktøy, eller en jobb med slikt innhold) og ukjent sensitivitet utelates helt; malen og refene skannes for hemmeligheter.
+- **Retensjon:** Utløper etter 30 dager; avviste og utløpte rader slettes 30 dager etter utløpet av sveipet (kjører kun når flagget er PÅ). Rader om en kunnskapskilde beholdes så lenge kilden har samme tilstand (ellers ville hullet oppstå på nytt). Sletting av person, minneområde, samtale, kunnskapskilde og tenant fjerner radene; et signal som skjedde før en fullført sletting gjenskaper ikke noe hull.
+- **Eksterne mottakere:** Ingen. Ruteporten er en no-op til en Expert Router er bygget (HF4).
+- **DPIA-trigger (§3):** ingen treffes (ingen særlige kategorier, ikke innhold, ingen automatisert beslutning). Et senere steg som handler på hullene (forskning, varsler) må vurderes på nytt.
+- **Tabeller:** `knowledge_gap_requests`
+
 ## 2. Eksterne behandlere av innhold
 
 ### 2a. Modellleverandører (LLM) - erstatter `TBD`-raden i `PROCESSOR_REGION_MATRIX.md`

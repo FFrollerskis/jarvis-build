@@ -1,6 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
-import type { MemorySpace } from "@jarvis/contracts";
+import type { MemorySpace, SweepFailureCollector } from "@jarvis/contracts";
+import { redactForLog } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
 
 /**
@@ -11,6 +12,36 @@ import { withMemoryTransaction } from "@jarvis/memory";
 export interface FinanceSweepOptions {
   /** Eierens tenant, i tillegg til bedriftstenantene. Utelatt = kun bedriftstenantene (uendret). */
   readonly ownerFinanceTenantId?: string;
+  /** Har eieren frosset connectoren (`stripe`/`vipps`/`neonomics`/`wallester`/`fiken`)? Sveipene kaller leverandørene utenom ToolGateway og må spørre selv. Utelatt = aldri frosset. */
+  readonly connectorFrozen?: (connectorId: FinanceSweepConnector) => Promise<boolean>;
+}
+
+/** Connectorene finans-sveipene kaller direkte. */
+export type FinanceSweepConnector = "stripe" | "vipps" | "neonomics" | "wallester" | "fiken";
+
+/**
+ * Sveipets frys-sjekk for én connector i én tenant: `true` = hopp over leverandørkallet (de lokale stegene kjører uansett). Spørres før hver betaling og refusjon i betalingssynkene, før hvert kall per samtykke,
+ * konto og kort, og én gang før regnskapslesingen. Én slik operasjon kan selv gjøre flere leverandørkall, og et kall som allerede pågår avbrytes ikke.
+ * Når den først har slått til står den slik for denne tenanten, og det logges én linje. Kan frys-tilstanden ikke leses, hoppes det også over (fail closed), feilen meldes så sveipet forsøkes på nytt, og
+ * `onUnreadable` kalles (kalleren skal ikke vise det som en frys). En frys er ikke en feil i kjøringen.
+ */
+export function sweepFreezeGate(options: FinanceSweepOptions, connectorId: FinanceSweepConnector, tenantId: string, failures?: SweepFailureCollector, onUnreadable?: () => void): () => Promise<boolean> {
+  let blocked = false;
+  return async () => {
+    if (blocked || options.connectorFrozen === undefined) return blocked;
+    try {
+      if (await options.connectorFrozen(connectorId)) {
+        blocked = true;
+        console.log(JSON.stringify({ msg: "finance_sweep_vendor_calls_skipped_connector_frozen", connector_id: connectorId, tenant_id: tenantId }));
+      }
+    } catch (err) {
+      blocked = true;
+      console.error(JSON.stringify({ msg: "finance_sweep_freeze_check_failed", connector_id: connectorId, tenant_id: tenantId, error: redactForLog(err instanceof Error ? err.message : String(err), 200) }));
+      failures?.record(tenantId, err, "freeze_check");
+      onUnreadable?.();
+    }
+    return blocked;
+  };
 }
 
 export function withOwnerFinanceTenant(businessTenantIds: readonly string[], ownerTenantId?: string): string[] {

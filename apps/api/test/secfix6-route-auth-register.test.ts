@@ -46,7 +46,9 @@ describe("R8b register: form og dekning", () => {
     // WP-EV4: +1 eier (/evals/query) og +1 eier+step-up (/evals/mutate).
     // WP-CI1a: +`/owner/experience-ledger` (eier: kun lesing) og `.../forget` (eier+step-up).
     // WP-JX5a: +`/webhooks/telephony/events` (anonym: leverandørsignert) og `/telephony/action` (eier+step-up). Samlet: anonym 19, eier 38, eier+step-up 37.
-    expect(counts).toEqual({ "anonym": 19, "grant": 49, "eier": 38, "eier+step-up": 37 });
+    // WP-JX7a: +`/owner/knowledge-gaps` (eier: kun lesing) og `.../dismiss` (eier+step-up). Samlet: eier 39, eier+step-up 38.
+    // WP-MCE1: +`/empire/tier` (eier: les og avstem) og `/empire/tier/change` (eier+step-up; klasse D i tjenesten). Samlet: eier 40, eier+step-up 39.
+    expect(counts).toEqual({ "anonym": 19, "grant": 49, "eier": 40, "eier+step-up": 39 });
   });
 });
 
@@ -225,6 +227,17 @@ describe("R8b øvrige moduler: markører i koden", () => {
     expect(text).toMatch(/if \(forgetting\) \{\s*const stepUp = h\.stepUp\(identity, "experience_ledger_forget"\);/);
     expect(text.indexOf("h.requireOwner(identity")).toBeLessThan(text.indexOf("h.stepUp(identity"));
     expect(text.indexOf("h.stepUp(identity")).toBeLessThan(text.indexOf("deps.forget("));
+  });
+
+  it("/empire/tier: eier for les og avstem; endring har i tillegg step-up, eierporten kommer først og tjenesten kalles sist", () => {
+    expect(claimOf("POST /empire/tier")).toBe("eier");
+    expect(claimOf("POST /empire/tier/change")).toBe("eier+step-up");
+    const text = code("apps/api/src/empire-routes.ts");
+    expect(text).toMatch(/if \(!\(await h\.requireOwner\(identity, \{ tool_id: EMPIRE_TOOL_ID, action \}\)\)\) return true;/);
+    expect(text).toMatch(/const stepUp = h\.stepUp\(identity, EMPIRE_SET_TIER_ACTION\);/);
+    expect(text.indexOf("h.requireOwner(identity")).toBeLessThan(text.indexOf("h.stepUp(identity"));
+    expect(text.indexOf("h.stepUp(identity")).toBeLessThan(text.indexOf("deps.change("));
+    expect(code("apps/api/src/empire-tier-service.ts")).toMatch(/const stepUp = ownerStepUpDenial\(identity\);/);
   });
 
   it("/owner/memory-data: eier og step-up for alle handlinger", () => {

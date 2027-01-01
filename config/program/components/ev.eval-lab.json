@@ -14,7 +14,7 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.2.0",
+    "version": "0.3.0",
     "schema_version": "1.0.0",
     "files": [
       "apps/api/src/golden-suite-runner.ts",
@@ -23,8 +23,8 @@
       "modules/eval-lab/src/schemas.ts",
       "modules/self-modification/src/evolution/evals.ts"
     ],
-    "fingerprint": "sha256:eded532094146c9610df122b1ba1bf5d466a41c22328bec52b7886fdceac9b3c",
-    "changed_at": "2026-12-30T23:48:34.699Z"
+    "fingerprint": "sha256:285081c3d054e839d6656b189b8a7ff9832c91b034c0deb5a00c9e81c661b31b",
+    "changed_at": "2026-12-31T13:49:08.760Z"
   },
   "code_paths": [
     "apps/api/src/eval-lab-wiring.ts",

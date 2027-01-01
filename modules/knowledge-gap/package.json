@@ -1,0 +1,19 @@
+{
+  "name": "@jarvis/knowledge-gap",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WP-JX7a (HF5 JX-7a): kunnskapshull. Fanger kunnskapshull fra interne signaler (kunnskapsbehov, gjentatte feil, foreldede kunnskapskilder), lagrer dem med proveniens og sender dem til en Expert Router-port (no-op til HF4). Ingen autoritet, ingen utførelse, ingen modell. DORMANT bak JARVIS_KNOWLEDGE_GAP",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "dependencies": {
+    "@jarvis/contracts": "workspace:*",
+    "@jarvis/core": "workspace:*",
+    "pg": "^8.16.3",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.6",
+    "embedded-postgres": "16.14.0-beta.17"
+  }
+}

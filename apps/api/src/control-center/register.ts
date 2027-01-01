@@ -7,6 +7,7 @@ import { resolveAuthorityMode, type AuthorityConfig } from "@jarvis/policy";
 import type { ReadinessVerdict } from "@jarvis/self-modification";
 import type { BackupStatusRead } from "../backup-status.ts";
 import type { Ev0BootStatus } from "../ev0-boot.ts";
+import { createFreezeTargetResolver } from "../owner-control-targets.ts";
 import { actionRequiresStepUp } from "../step-up.ts";
 import { visionFlagsFromEnv } from "../vision-flags.ts";
 import { WORKER_REGISTRY_FLAG } from "../worker-registry-wiring.ts";
@@ -20,7 +21,7 @@ import { createMemoryCenter } from "./memory.ts";
 import { createOperationsCenter } from "./operations.ts";
 import { createPrivacyCenter } from "./privacy.ts";
 import type { PrivacyVisionSource } from "./privacy-vision.ts";
-import { createSecurityCenter } from "./security.ts";
+import { createSecurityCenter, type SecurityCenterDeps } from "./security.ts";
 import { CONTROL_CENTER_FLAGS, CONTROL_FEATURE_FLAGS, flagOn, type ControlCenterPool } from "./shared.ts";
 import { createValueCenter } from "./value.ts";
 
@@ -139,6 +140,8 @@ export interface ControlCenterWiring {
    * Sikkerhet-senteret byte-identiske med main (de gamle «IKKE målt»-elementene står urørt).
    */
   workerRegistry?: WorkerRegistryReader;
+  /** WP-MCE1: sikkerhetsnivå per virksomhet i Sikkerhet-senteret. `main.ts` gir den KUN med `JARVIS_EMPIRE=on`; utelatt = senteret er identisk med main. */
+  empireTiers?: SecurityCenterDeps["empireTiers"];
   /**
    * WP-H3 (JARVIS-060): `true` KUN når `POST /owner/memory-data` faktisk er koblet inn i denne prosessen (`main.ts` bygger tjenesten kun med `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`), og `registerControlCenters` sjekker flagget en gang til
    * (samme mønster som `workerRegistry`): Minne- og Personvern-senteret viser da at inngangen finnes og leser hva som er MÅLT i revisjonssporet. Utelatt = begge sentrene er byte-identiske med main.
@@ -177,8 +180,12 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
   // WP-H3: samme dobbeltsjekk for eksport/slett-ruten (flagget eksakt `on` OG ruten faktisk koblet): ellers `{}` = ingen ny nøkkel i avhengighetene til Minne/Personvern = main.
   const memoryDataRoute = flagOn(wiring.env, CONTROL_FEATURE_FLAGS.memoryErasure) && wiring.memoryDataRoute === true ? { memoryDataRoute: true as const } : {};
   if (wiring.toolGateway && wiring.ownerControls) {
+    const { toolGateway } = wiring;
+    // Samme oversettelse som `unfreeze_connector` bruker, så kortet vet hvilke rader «Gjenoppta» fjerner.
+    const resolveFreeze = createFreezeTargetResolver({ tools: () => toolGateway.list(), env: wiring.env });
     registry.register(createIntegrationCenter({
-      pool: wiring.pool, toolGateway: wiring.toolGateway, ownerControls: wiring.ownerControls,
+      pool: wiring.pool, toolGateway, ownerControls: wiring.ownerControls,
+      unfreezeTargets: (id) => { const translated = resolveFreeze(id); return translated.ok ? translated.targets : []; },
       ...(wiring.meshStatus ? { meshStatus: wiring.meshStatus } : {}),
       // WP-I2a: den SISTE seksjonen `debt` (connector-gjeld) kun med JARVIS_CONNECTOR_DEBT_SECTION=on (eksakt `on`, AV som standard). Uten flagget er senteret uendret fra WP-H0: seks seksjoner og ingen ekstra spørring.
       ...(flagOn(wiring.env, CONNECTOR_DEBT_SECTION_FLAG) ? { debtSection: true as const } : {})
@@ -234,6 +241,7 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
       pool: wiring.pool, toolGateway: wiring.toolGateway, ownerControls: wiring.ownerControls, killSwitch: wiring.killSwitch,
       ...(wiring.financeGuard === true ? { financeGuard: true } : {}),
       ...(flagOn(wiring.env, CONTROL_FEATURE_FLAGS.goldenSuite) && wiring.goldenSuite ? { goldenSuite: wiring.goldenSuite } : {}),
+      ...(wiring.empireTiers ? { empireTiers: wiring.empireTiers } : {}),
       ...workerRegistry
     }));
   }

@@ -2283,7 +2283,7 @@ export class PgTelegramOffsetStore implements TelegramOffsetStore {
 }
 
 export interface TelegramPollFailure {
-  kind: "http_status" | "timeout" | "network" | "invalid_body" | "offset_load" | "offset_save" | "dispatch_failed";
+  kind: "http_status" | "timeout" | "network" | "invalid_body" | "offset_load" | "offset_save" | "dispatch_failed" | "freeze_check";
   status?: number;
   consecutive: number;
   detail?: string;
@@ -2294,6 +2294,8 @@ export interface TelegramPollerOptions {
   fetchTimeoutMs?: number;
   /** Kalles ved HVER polle-feil (aldri stille). `consecutive` teller feil på rad (nullstilles ved en vellykket runde). */
   onFailure?(failure: TelegramPollFailure): void;
+  /** Eierens frys av telegram-tilkoblingen: `true` = ingen henting denne runden (meldingene blir liggende hos Telegram, og offset flyttes ikke). Kan den ikke leses, hentes det heller ikke. Utelatt = aldri pauset. */
+  paused?(): Promise<boolean>;
 }
 
 /**
@@ -2364,6 +2366,7 @@ export class TelegramCommandPoller {
 
   private offsetLoaded = false;
   private consecutiveFailures = 0;
+  private pausedByOwner = false;
 
   private fail(failure: Omit<TelegramPollFailure, "consecutive">): void {
     this.consecutiveFailures += 1;
@@ -2398,6 +2401,21 @@ export class TelegramCommandPoller {
     if (this.polling) return; // se §1 i klassekommentaren - aldri to samtidige poll
     this.polling = true;
     try {
+      if (this.options.paused) {
+        let paused: boolean;
+        try {
+          paused = await this.options.paused();
+        } catch (err) {
+          this.fail({ kind: "freeze_check", detail: err instanceof Error ? redactForLog(err.message, 120) : "unknown" });
+          return;
+        }
+        // Kun overgangene logges (polleren går hvert 4. sekund).
+        if (paused !== this.pausedByOwner) {
+          this.pausedByOwner = paused;
+          console.log(JSON.stringify({ msg: paused ? "telegram_poll_paused_connector_frozen" : "telegram_poll_resumed" }));
+        }
+        if (paused) return;
+      }
       if (!this.offsetLoaded && this.options.offsetStore) {
         try {
           this.offset = await this.options.offsetStore.load();

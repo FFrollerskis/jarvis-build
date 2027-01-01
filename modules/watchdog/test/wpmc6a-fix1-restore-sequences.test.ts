@@ -253,7 +253,7 @@ describe("resetRestoredSequences: identifikatorvakten (K02) avviser et ikke-enke
     }
   });
 
-  it("F7 (runbook §15): Tier-1 har nøyaktig de fire identitets-/serial-kolonnene runbooken navngir, og hverken tabell- eller kolonnenavnene er et reservert ord (da er interpolering uten sitat trygg i dag; en ny kolonne som bryter det feiler HER)", async () => {
+  it("F7 (runbook §15): Tier-1 har nøyaktig de fem identitets-/serial-kolonnene runbooken navngir, og hverken tabell- eller kolonnenavnene er et reservert ord (da er interpolering uten sitat trygg i dag; en ny kolonne som bryter det feiler HER)", async () => {
     // TIER1_TABLES er ikke eksportert: listen leses ut av kildeteksten (kommentarer fjernet), som i delta B sin probe
     const source = await readFile(new URL("../src/backup.ts", import.meta.url), "utf8");
     const block = /const TIER1_TABLES = \[([\s\S]*?)\n\];/.exec(source)?.[1] ?? "";
@@ -263,7 +263,7 @@ describe("resetRestoredSequences: identifikatorvakten (K02) avviser et ikke-enke
     const cols = (await dst.db.admin.query(
       `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ANY($1::text[]) AND (is_identity = 'YES' OR column_default LIKE 'nextval(%') ORDER BY 1, 2`, [tier1]
     )).rows as Array<{ table_name: string; column_name: string }>;
-    expect(cols.map((c) => `${c.table_name}.${c.column_name}`)).toEqual(["audit_events.audit_id", "cost_events.cost_id", "events.seq", "memory_versions.version_id"]);
+    expect(cols.map((c) => `${c.table_name}.${c.column_name}`)).toEqual(["audit_events.audit_id", "cost_events.cost_id", "entity_security_tier_events.event_id", "events.seq", "memory_versions.version_id"]);
     // reservert (R) og reservert men tillatt som funksjon/type (T) kan ikke brukes uten sitat som tabell- eller kolonnenavn
     const reserved = new Set((await dst.db.admin.query("SELECT word FROM pg_get_keywords() WHERE catcode IN ('R', 'T')")).rows.map((r) => (r as { word: string }).word));
     expect(reserved.size).toBeGreaterThan(50);

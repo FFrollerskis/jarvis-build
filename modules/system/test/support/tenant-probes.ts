@@ -95,6 +95,9 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/control/center": grant(...ALL_CONTROL_CENTER_IDS.map((center) => read({ center }))),
   "/control/centers": grant(read()),
   "/deployments/ingest/github": grant(b(() => ({ repo: "sys-owner/sys-repo", workflow_run_id: "1" }), { write: true, vendor: true })),
+  // WP-MCE1: sikkerhetsnivå per virksomhet (eier-kun). Lesingen avstemmer kun avsenderens egen virksomhet; en endring uten signert klasse D-godkjenning (gyldig form) må nektes.
+  "/empire/tier": grant(read()),
+  "/empire/tier/change": grant(b(() => ({ from_tier: "T1", to_tier: "T2", inventory_digest: "0".repeat(64), tier_epoch: 1 }), { write: true, global: true })),
   // WP-EV4: eval-laboratoriet. Fremmede id-er (og `intake_task` med offerets jobb) skal ikke gi noe; skrivene i avsenderens egen tenant rører aldri andres rader.
   "/evals/query": grant(
     ...["list_tasks", "get_suite", "list_runs", "get_budget"].map((action) => read({ action, parameters: {} })),
@@ -188,6 +191,9 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/owner/experience-ledger": grant(read({ action: "list" }), read({ action: "stats" }), b((v) => ({ action: "get", experience_id: experienceOf(v) }))),
   "/owner/experience-ledger/forget": grant(b((v) => ({ experience_id: experienceOf(v), confirm: true }), { write: true, global: true })),
   "/owner/identity-links": grant(b((v) => ({ action: "list", target_person: v.personId })), b((v) => ({ action: "preview", target_person: v.personId, subject: "sys-kryss-subject" }))),
+  // WP-JX7a: kunnskapshull (flagget er PÅ kun i testprofilen full). Eierens flate: andre slipper aldri inn, og en avvisning (eierkrav + step-up) kan aldri gi 2xx for dem. Flytene lager ingen hull, så avvisningen bruker en gyldig formet id som ikke finnes.
+  "/owner/knowledge-gaps": grant(read(), read({ status: "open", limit: 200 })),
+  "/owner/knowledge-gaps/dismiss": grant(b(() => ({ gap_id: `gap_${"0".repeat(32)}` }), { write: true, global: true })),
   "/owner/memory-data": grant(read({ action: "export", scope: "tenant" }), read({ action: "erasure_plan", scope: "tenant" }), read({ action: "export", scope: "person" })),
   "/owner/surfaces": grant(read()),
   "/personal/actions/preview": grant(b(() => ({ domain: "home", action: "get_state", parameters: {} }), { vendor: true })),
@@ -258,14 +264,14 @@ export const PROBES: Readonly<Record<string, Probe>> = {
     }
   }), { write: true })),
   "/tool-ledger/queue": grant(read({ limit: 50 })),
-  "/tool-ledger/resolve": grant(b((v) => ({ idempotency_key: `confirmation:${v.id("confirmation")}`, resolution: "failed", provider_checked: true, note: "kryssprobe" }), { write: true })),
+  "/tool-ledger/resolve": grant(b((v) => ({ idempotency_key: `confirmation:${v.id("confirmation")}`, resolution: "failed", provider_checked: true, note: "kryssprobe", state_tag: "0".repeat(32) }), { write: true })),
   "/value/query": grant(read({ action: "get_value_report", parameters: {} })),
   "/vision/cameras/list": grant(read()),
   "/vision/status": grant(read()),
   "/vision/last-seen": grant(read({ query: "kryssprobe" })),
   "/vision/inventory": grant(read({ room_id: "sys-rom" })),
   "/vision/retention/get": grant(read()),
-  "/vision/retention/set": grant(b(() => ({ retention_days: 1, snapshot_retention_days: 1, confirm: true, confirm_memory_space: "home" }), { write: true })),
+  "/vision/retention/set": grant(b(() => ({ retention_days: 1, snapshot_retention_days: 1, confirm: true, confirm_memory_space: "home", expected_retention_days: 30, expected_snapshot_retention_days: null }), { write: true })),
   "/vision/cameras/register": grant(b(() => ({ label: "kryssprobe", source_type: "home_assistant", source_ref: "camera.sys_kryss", zone_kind: "room", route_policy: "local_only" }), { write: true })),
   "/vision/cameras/update": grant(b((v) => ({ camera_id: v.id("camera"), label: "kryssprobe" }), { write: true })),
   "/vision/cameras/remove": grant(b((v) => ({ camera_id: v.id("camera"), confirm: true, confirm_camera_id: v.id("camera") }), { write: true })),
