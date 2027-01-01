@@ -304,6 +304,18 @@ describe("JARVIS_CRM_IMPORT=on i den ekte sammensetningen", () => {
     const splitApproved = await decide_(on, splitCard as Card, "approve");
     expect(splitApproved.status, JSON.stringify(splitApproved.body)).toBe(200);
     expect(await state()).toEqual({ ...BEFORE, ledger: ["merge", "split"] });
+
+    // Samme forespørsel etter oppdelingen slår sammen på ordentlig (aldri en kvittering for den oppdelte sammenslåingen).
+    await chat(on, ASK_MERGE);
+    const againCard = (await cards(on)).find((c) => c.action === "merge_records");
+    const again = await decide_(on, againCard as Card, "approve");
+    expect(again.body["data"], JSON.stringify(again.body)).toMatchObject({ executed: true, result: { ok: true } });
+    expect(await state()).toEqual({ source: TARGET.id, contact: TARGET.id, followup: TARGET.id, ledger: ["merge", "split", "merge"] });
+
+    await chat(on, ASK_SPLIT);
+    const undoCard = (await cards(on)).find((c) => c.action === "split_merge");
+    expect((await decide_(on, undoCard as Card, "approve")).status).toBe(200);
+    expect(await state()).toEqual({ ...BEFORE, ledger: ["merge", "split", "merge", "split"] });
   }, 420_000);
 
   it("et avvist kort endrer ingenting; talte meldinger får aldri verktøyene; et annet medlem kan aldri slå sammen", async () => {
