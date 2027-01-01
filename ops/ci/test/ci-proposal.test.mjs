@@ -76,34 +76,40 @@ describe("renderProposal: ci.yml fra før WP-OPS2b + de nye stegene", () => {
     expect(out).toContain("sudo apt-get update && sudo apt-get install -y age postgresql-client");
   });
 
-  it("byggjobben setter opp node uten cache FØR utsjekkingen, kjører forsyningsporten rett etter den og FØR pnpm-oppsettet; så installasjon uten skript og pnpmfile, pnpm -r rebuild og de øvrige portene; de andre installerer som før", () => {
+  it("byggjobben installerer uten skript og pnpmfile, kjører portene før pnpm -r rebuild og så de øvrige; forsyningsportene står i en egen jobb (node uten cache FØR utsjekkingen, uten pnpm), så testene kjører selv om de er røde", () => {
     const build = out.slice(out.indexOf("  build-test:"), out.indexOf("  windows-git-auth:"));
     const at = (needle) => build.indexOf(needle);
     const gate = "run: node ops/ci/run-gates.mjs --only";
     const order = [
-      '- uses: actions/setup-node@',
       "- uses: actions/checkout@",
-      `${gate} dependency-check\n`,
       "- uses: pnpm/action-setup@",
       "cache: pnpm\n",
       "run: pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile\n",
+      `${gate} install-scripts\n`,
+      `${gate} sbom\n`,
       "run: pnpm -r rebuild\n",
       `${gate} backup-tooling-present\n`,
       `${gate} test\n`
     ].map(at);
     expect(order.every((n) => n > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(build.indexOf(`${gate} `)).toBe(at(`${gate} dependency-check\n`));
-    expect(build.slice(0, at(`${gate} dependency-check\n`))).not.toMatch(/pnpm|cache/);
-    const gitleaks = out.slice(out.indexOf("  gitleaks:"));
+    expect(build.indexOf(`${gate} `)).toBe(at(`${gate} install-scripts\n`));
+    expect(build).not.toMatch(/--only (?:dependency-check|supply-risk)/);
+    const supply = out.slice(out.indexOf("  supply-chain:"));
+    const inSupply = ["- uses: actions/setup-node@", "- uses: actions/checkout@", `${gate} dependency-check\n`, `${gate} supply-risk\n`].map((n) => supply.indexOf(n));
+    expect(inSupply.every((n) => n > 0)).toBe(true);
+    expect([...inSupply].sort((a, b) => a - b)).toEqual(inSupply);
+    expect(supply).not.toMatch(/pnpm|cache/);
+    const gitleaks = out.slice(out.indexOf("  gitleaks:"), out.indexOf("  supply-chain:"));
     expect(gitleaks.indexOf("- uses: actions/setup-node@")).toBeLessThan(gitleaks.indexOf("- uses: actions/checkout@"));
     expect(out.match(/run: pnpm -r rebuild$/gm)).toHaveLength(1);
     expect(out.slice(out.indexOf("  windows-git-auth:"))).toContain("run: pnpm install --frozen-lockfile\n");
     expect(out).not.toContain("ci:gates");
   });
 
-  it("de tre jobbnavnene og runs-on er uendret", () => {
-    for (const line of ["  build-test:", "  windows-git-auth:", "  gitleaks:", "    runs-on: ubuntu-24.04", "    runs-on: windows-latest"]) expect(out).toContain(`${line}\n`);
+  it("de tre jobbnavnene og runs-on er uendret, og forsyningsjobben er lagt til sist", () => {
+    for (const line of ["  build-test:", "  windows-git-auth:", "  gitleaks:", "  supply-chain:", "    runs-on: ubuntu-24.04", "    runs-on: windows-latest"]) expect(out).toContain(`${line}\n`);
+    expect(out.indexOf("  supply-chain:")).toBeGreaterThan(out.indexOf("  gitleaks:"));
   });
 });
 
@@ -142,12 +148,19 @@ describe("renderProposal: feiler lukket når ci.yml ikke har formen generatoren 
     ["manifestet har en jobb som ikke finnes i ci.yml", { real: REAL, manifest: manifestWith((m) => { m.jobs.extra = { timeout_minutes: 5 }; }), pins }, /manifestets jobb extra finnes ikke i ci\.yml/],
     ["en jobb med porter mister `replaces`", { real: REAL, manifest: manifestWith((m) => { delete gateOf(m, "windows-git-auth").ci.replaces; }), pins }, /ingen legacy-steg å erstatte/],
     ["overlappende endringer: en port erstatter installasjonssteget som generatoren selv skriver om", { real: BARE, manifest: manifestWith((m) => { gateOf(m, "gitleaks").ci.replaces = LEGACY_INSTALL; }), pins }, /overlappende endringer/],
-    ["første steg i forsyningsjobben er ikke utsjekkingen (porten settes rett etter den)", real(sub(REAL, "      - uses: actions/checkout@v4\n", "      - name: Pre\n        run: echo x\n\n      - uses: actions/checkout@v4\n")), /build-test: første steg må være actions\/checkout/],
+    ["ci.yml har allerede en jobb med forsyningsjobbens navn (generatoren lager den)", real(`${REAL}\n  supply-chain:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n`), /supply-chain finnes allerede i ci\.yml/],
     ["første steg i gitleaks-jobben er ikke utsjekkingen (node-oppsettet settes rett før den)", real(sub(REAL, "      contents: read\n    steps:\n", "      contents: read\n    steps:\n      - name: Pre\n        run: echo x\n\n")), /gitleaks: første steg må være actions\/checkout/],
     ["forsyningsporten står ikke først av portene i jobben",{ real: REAL, manifest: manifestWith((m) => { m.gates.push(...m.gates.splice(m.gates.findIndex((g) => g.id === "dependency-check"), 1)); }), pins }, /må stå først/],
+    ["en port før rebuild står ikke først i byggjobben", { real: REAL, manifest: manifestWith((m) => { m.gates.push(...m.gates.splice(m.gates.findIndex((g) => g.id === "sbom"), 1)); }), pins }, /må stå først i jobben build-test/],
+    ["en port før rebuild i en annen jobb enn porten for installasjonsskript", { real: REAL, manifest: manifestWith((m) => { gateOf(m, "sbom").job = "gitleaks"; }), pins }, /sbom hører hjemme i jobben med install-scripts/],
+    ["forsyningsportene i samme jobb som installasjonen", { real: REAL, manifest: manifestWith((m) => { for (const id of ["dependency-check", "supply-risk"]) gateOf(m, id).job = "build-test"; delete m.jobs["supply-chain"]; }), pins }, /må ligge i en egen jobb/],
+    ["risikoporten i byggjobben mens forsyningsporten har egen jobb", { real: REAL, manifest: manifestWith((m) => { gateOf(m, "supply-risk").job = "build-test"; }), pins }, /supply-risk hører hjemme i jobben med dependency-check/],
+    ["en annen port i forsyningsjobben", { real: REAL, manifest: manifestWith((m) => { gateOf(m, "lint").job = "supply-chain"; delete gateOf(m, "lint").ci.replaces; }), pins }, /jobben supply-chain tar bare portene dependency-check, supply-risk/],
+    ["en forsyningsjobb uten fast runs-on i kontrakten", { real: REAL, manifest: manifestWith((m) => { m.jobs.checks = m.jobs["supply-chain"]; delete m.jobs["supply-chain"]; for (const id of ["dependency-check", "supply-risk"]) gateOf(m, id).job = "checks"; }), pins }, /ingen runs-on i kontrakten for jobben checks/],
+    ["manifestet har ingen port for installasjonsskript", { real: REAL, manifest: manifestWith((m) => { m.gates.splice(m.gates.findIndex((g) => g.id === "install-scripts"), 1); }), pins }, /ingen jobb med porten install-scripts/],
     ["manifestet har ingen forsyningsport i en jobb", { real: REAL, manifest: manifestWith((m) => { gateOf(m, "dependency-check").job = null; delete gateOf(m, "dependency-check").ci; }), pins }, /ingen jobb med porten dependency-check/],
-    ["installasjonssteget i forsyningsjobben mangler", real(sub(REAL, "        run: pnpm install --frozen-lockfile\n", "        run: pnpm install --prod\n")), /forventet ett installasjonssteg/],
-    ["to installasjonssteg i forsyningsjobben", real(sub(REAL, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        run: pnpm install --frozen-lockfile\n\n      - name: Install again\n        run: pnpm install --frozen-lockfile\n")), /forventet ett installasjonssteg/],
+    ["installasjonssteget i byggjobben mangler", real(sub(REAL, "        run: pnpm install --frozen-lockfile\n", "        run: pnpm install --prod\n")), /forventet ett installasjonssteg/],
+    ["to installasjonssteg i byggjobben", real(sub(REAL, "      - name: Install\n        run: pnpm install --frozen-lockfile\n", "      - name: Install\n        run: pnpm install --frozen-lockfile\n\n      - name: Install again\n        run: pnpm install --frozen-lockfile\n")), /forventet ett installasjonssteg/],
     ["installasjonssteget står etter portene", real(sub(sub(REAL, "      - name: Install\n        run: pnpm install --frozen-lockfile\n\n", ""), "      - name: Test\n        run: pnpm test\n", "      - name: Test\n        run: pnpm test\n\n      - name: Install\n        run: pnpm install --frozen-lockfile\n")), /forventet ett installasjonssteg/],
     ["installasjonssteget er en run-blokk", real(sub(REAL, "        run: pnpm install --frozen-lockfile\n", "        run: |\n          pnpm install --frozen-lockfile\n")), /forventet ett installasjonssteg/]
   ])("%s", (_name, input, pattern) => {

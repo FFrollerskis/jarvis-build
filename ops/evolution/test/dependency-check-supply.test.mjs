@@ -156,6 +156,16 @@ describe("dependency-check: lockfil", () => {
   });
 });
 
+describe("dependency-check: URL-er i utskriften", () => {
+  it("legitimasjon i en lockfil-URL skrives aldri, verken i teksten eller i --json", () => {
+    const secret = [SECRET, "url"].join("-");
+    const url = `https://bruker:${secret}@${HOST}/x.tgz`;
+    const r = scenario(lockAs({ [`remote@${url}`]: res({ tarball: url }) }), { committed: true });
+    expect(codesOf(r).some((c) => c.startsWith("lockfile_non_registry_resolution:remote@https://***@"))).toBe(true);
+    expect(r.all).not.toContain(secret);
+  });
+});
+
 describe("dependency-check: pnpm-workspace.yaml", () => {
   const base = baseFiles({ "pnpm-workspace.yaml": `${WORKSPACE}catalog:\n  zod: ^3.25.0\noverrides:\n  lodash: 4.17.21\nonlyBuiltDependencies:\n  - esbuild\n` });
   const edit = (from, to) => (dir) => write(dir, { "pnpm-workspace.yaml": base["pnpm-workspace.yaml"].replace(from, to) });
@@ -873,12 +883,15 @@ describe("dependency-check: .corepack.env (corepack leser den og bruker COREPACK
     expect([r.code, codesOf(r)]).toEqual([1, ["corepack_env_changed:.corepack.env"]]);
   });
 
-  it("fjernet er informasjon; en fil som bare ligner på navnet gir ingen funn", () => {
+  it("fjernet er informasjon; en fil som bare ligner på navnet får ikke corepack-regelen", () => {
     const base = baseFiles({ ".corepack.env": ENV });
     const removed = scenario((dir) => rmSync(join(dir, ".corepack.env")), { base });
     expect([removed.code, codesOf(removed)]).toEqual([0, ["corepack_env_removed:.corepack.env"]]);
-    const alike = scenario((dir) => write(dir, { "corepack.env": ENV, "docs/.corepack.env.example": ENV }), { committed: true });
+    const alike = scenario((dir) => write(dir, { "docs/.corepack.env.example": ENV }), { committed: true });
     expect([alike.code, codesOf(alike)]).toEqual([0, []]);
+    // WP-EV7: en vanlig env-fil som setter registeroppsett fanges av byggfilregelen (den kan lastes av et skript eller en Dockerfile).
+    const sourced = scenario((dir) => write(dir, { "corepack.env": ENV }), { committed: true });
+    expect([sourced.code, codesOf(sourced)]).toEqual([1, ["build_registry_override:corepack.env:1"]]);
   });
 
   // corepack leser filen med `util.parseEnv`. Den fjerner CR, så en ensom CR er IKKE et linjeskift, og et ledende BOM blir en del av første nøkkel: porten sammenligner derfor råteksten.
@@ -1156,13 +1169,13 @@ describe("dependency-check: kobling, utdata og ingen nettverk", () => {
   });
   it("kildefilene har ingen nettverkskonstruksjoner (ingen registeroppslag)", () => {
     const forbidden = [/\bfetch\s*\(/, /node:(?:https?|net|dns|tls|dgram|http2)\b/, /\bXMLHttpRequest\b/, /\bWebSocket\b/, /\brequire\s*\(\s*["'](?:https?|net|dns|tls)["']/];
-    const pure = ["ops/evolution/supply-files.ts", "ops/evolution/lockfile.ts", "ops/evolution/lockfile-yaml.ts"];
+    const pure = ["ops/evolution/supply-files.ts", "ops/evolution/lockfile.ts", "ops/evolution/lockfile-yaml.ts", "ops/evolution/build-files.ts", "ops/evolution/redact.ts"];
     const lookalikeModule = "modules/self-modification/src/evolution/supply-chain.ts";
     for (const path of [...pure, "ops/evolution/dependency-check.ts", lookalikeModule]) {
       for (const re of forbidden) expect(source(path), `${path} ${re}`).not.toMatch(re);
     }
     // de rene modulene bruker kun hverandre, node:path og navnelikhetsfunksjonen (ingen fil-, prosess- eller nettverkstilgang); den modulen bruker kun en TYPE-import (porten skal ikke ha avhengigheter, HIGH-2)
-    for (const [path, allowed] of [...pure.map((p) => [p, ["./lockfile.ts", "./lockfile-yaml.ts", "./supply-files.ts", "node:path", `../../${lookalikeModule}`]]), [lookalikeModule, ["../constitution.ts"]]]) {
+    for (const [path, allowed] of [...pure.map((p) => [p, ["./lockfile.ts", "./lockfile-yaml.ts", "./supply-files.ts", "./build-files.ts", "node:path", `../../${lookalikeModule}`]]), [lookalikeModule, ["../constitution.ts"]]]) {
       const imports = [...source(path).matchAll(/^(?:import|export)\b[^\n]*?\bfrom\s+"([^"]+)"/gm)].map((m) => m[1]);
       for (const from of imports) expect(allowed, `${path} ${from}`).toContain(from);
     }

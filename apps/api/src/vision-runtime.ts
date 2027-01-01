@@ -176,7 +176,7 @@ export function visionAdapterFromEnv(env: NodeJS.ProcessEnv): LocalOpenAiCompati
   return new LocalOpenAiCompatibleAdapter(url, flags.localModel, visionModelTimeoutMs(env), "local_vision", undefined, { vision: true });
 }
 
-/** Eier-kontrollene som stanser polleren: kill switch, frosset `home-assistant`-connector, tilbakekalt `JARVIS_HA_TOKEN` (samme live, delte sjekker som gatewayen bruker). */
+/** Eier-kontrollene som stanser polleren: kill switch, frosset Home Assistant (begge navnene: verktøyet `home-assistant` og register-id-en `home_assistant`), tilbakekalt `JARVIS_HA_TOKEN` (samme live, delte sjekker som gatewayen bruker). */
 export interface VisionOwnerControls {
   killSwitch: { isActiveDurable(): Promise<boolean> };
   controls: { isFrozenDurable(connectorId: string): Promise<boolean>; isRevokedDurable(ref: string): Promise<boolean> };
@@ -186,7 +186,7 @@ export function createVisionPollerGuard(deps: VisionOwnerControls): VisionPoller
   return {
     async blocked(): Promise<string | null> {
       if (await deps.killSwitch.isActiveDurable()) return "kill_switch_active";
-      if (await deps.controls.isFrozenDurable("home-assistant")) return "connector_frozen";
+      if (await deps.controls.isFrozenDurable("home-assistant") || await deps.controls.isFrozenDurable("home_assistant")) return "connector_frozen";
       if (await deps.controls.isRevokedDurable("JARVIS_HA_TOKEN")) return "credential_revoked";
       return null;
     }

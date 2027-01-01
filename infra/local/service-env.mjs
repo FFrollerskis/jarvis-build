@@ -519,6 +519,10 @@ export const SERVICE_ENV = {
     "JARVIS_UPTIME_HEARTBEAT_URL", "JARVIS_UPTIME_HEARTBEAT_INTERVAL_SEC", "JARVIS_BACKUP_STATUS_FILE",
     // WP-D1 (Q-26): kildeverifisering - skriving er AV som standard (kun «on» slår den på), og standard antall uavhengige kilder for VERIFIED (2..10).
     "JARVIS_KNOWLEDGE_CLAIM_WRITES", "JARVIS_KNOWLEDGE_CLAIM_MIN_SOURCES",
+    // WP-EX1 (HF4 EX-1): lese-verktøyene over ekspertregisteret (AV som standard; kun den eksakte verdien «on» slår dem på). Api-only; registeret fylles av eier-CLI-en i `migrate` (JARVIS_EXPERTISE).
+    "JARVIS_EXPERT_LOOKUP",
+    // WP-EX4: samme verifikasjon ved LEVERING som i eier-CLI-en (kun eksakt «on»; usatt/tom/«off» = av, uendret oppslag; alt annet = ingen ekspertverktøy). Virker bare sammen med JARVIS_EXPERT_LOOKUP.
+    "JARVIS_EXPERT_VERIFY",
     // WP-H1 (UA-11, JARVIS-087 del 2): kontrollsentrene Finans/Minne/Agenter (AV som standard; kun den eksakte verdien «on» slår dem på) og proveniens på nye styringsjournal-poster (AV som standard). Api-only; ingen hemmeligheter.
     // Uten disse linjene når en verdi i `.env` aldri containeren (compose sender kun det manifestet lister) - flaggene ville vært stille virkningsløse.
     "JARVIS_CONTROL_CENTER_FINANCE", "JARVIS_CONTROL_CENTER_MEMORY", "JARVIS_CONTROL_CENTER_AGENT", "JARVIS_GOVERNANCE_PROVENANCE",
@@ -543,6 +547,8 @@ export const SERVICE_ENV = {
     // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret (rapportseksjon, nattlig føring av avgjorte vekst-eksperimenter og oppbevaring; migrasjon 285). `JARVIS_EV_OUTCOME_LEDGER` er bryteren: AV som standard, kun eksakt «on» slår på, og en ukjent verdi nekter oppstart.
     // `JARVIS_EV_OUTCOME_RETENTION_DAYS` er oppbevaringsgrensen (tom = 365; heltall 30-3650; kontrolleres kun når bryteren er PÅ). Api-only (worker bruker dem ikke); ingen hemmeligheter. Vakt: `wpev11-env.test.ts`.
     "JARVIS_EV_OUTCOME_LEDGER", "JARVIS_EV_OUTCOME_RETENTION_DAYS",
+    // WP-EV2 (HF2 EV-2): flere tjenestemål, baselines (eval-score, kost per vellykket utfall) og datakvalitetstellinger i SLO-rapporten (docs/runbooks/WPEV2_SLO.md). AV som standard, kun eksakt «on», lest én gang i main.ts. Api-only; ingen hemmeligheter.
+    "JARVIS_EV_SLO_EXTENDED",
     // WP-G2 (D-464, UA-8 Personal Twin): kritiske hjem-/bilhandlinger, familie/delte rom, helse-inntak, Apple CalDAV/CardDAV, personlig økonomi-lesing og kontekstmotor. ALLE AV som standard (kun eksakt «on»; tom/manglende
     // liste = ingenting tillatt), api-only (worker/bakgrunn er read-only). Ikke-hemmelig konfigurasjon (eierens EGNE entitets-/kjøretøy-id-er, settle-tid, konto-referanser) + vault-referanser (alarmkode, iCloud-bruker og
     // app-spesifikt passord - verdiene leses via `SecretProvider`, aldri her). Uten disse linjene når en verdi i `.env` aldri containeren og flaggene ville vært stille virkningsløse (vakt: `wpg2-flags-wiring.test.ts`).
@@ -590,7 +596,9 @@ export const SERVICE_ENV = {
     // WP-JX5a: telefonikjernen mot FALSK leverandør (samtalesesjoner, innkommende ruting, utgående kø). api-only; DORMANT og NOT VERIFIED. `JARVIS_TELEPHONY` er hovedbryter (AV som standard; kun eksakt `on`; bundet til step-up-gruppen `telephony`:
     // ingen effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`). `JARVIS_TELEPHONY_PROVIDER` er tom eller `fake` (nektes i produksjon), `JARVIS_TELEPHONY_RETENTION_DAYS` er 1-730 (standard 90). `JARVIS_TELEPHONY_WEBHOOK_SECRET` er en
     // HEMMELIGHET (vault-først, env kun som fallback) for leverandørsignaturen; den gjengis aldri i logg, revisjon eller feilmelding. Ingen ekte leverandør og ingen leverandør-SDK (JX5c).
-    "JARVIS_TELEPHONY", "JARVIS_TELEPHONY_PROVIDER", "JARVIS_TELEPHONY_RETENTION_DAYS", "JARVIS_TELEPHONY_WEBHOOK_SECRET"],
+    "JARVIS_TELEPHONY", "JARVIS_TELEPHONY_PROVIDER", "JARVIS_TELEPHONY_RETENTION_DAYS", "JARVIS_TELEPHONY_WEBHOOK_SECRET",
+    // WP-JX7a (HF5 JX-7a): kunnskapshull-detektoren (migrasjon 224). DORMANT: AV som standard, kun eksakt `on`; api-only (worker leser den ikke). Ingen hemmelighet. Aktivering krever eierens navngitte beslutning.
+    "JARVIS_KNOWLEDGE_GAP"],
   worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER",
     // WP-C1 (D-32 / Q-45a): vertsside job-runner (JARVIS_JOB_RUNNER=host). Socket-katalogen og tokenfilen monteres inn via infra/job-runner/docker-compose.job-runner.yml
     // (valgfri override) - uten den, og med tomme verdier her, feiler hver kodejobb lukket som før.
@@ -629,6 +637,8 @@ export const SERVICE_ENV = {
     // WP-EX0b (HF4 EX-0 del b): ekspertregister-CLI-en (ops/nas/expert-registry.sh) kjører her og leser flagget; det leses KUN av CLI-en (ikke api, worker eller noen annen tjeneste: ingen forbruker finnes før EX1, så de er uendret med flagget av og på). Kun eksakt
     // `true` er PÅ; usatt, tom eller `false` er AV (alle skrivende kommandoer unntatt `recall`, en ren innstramming, nektes helt); ALT annet er ugyldig og nektes. Ingen hemmeligheter.
     "JARVIS_EXPERTISE",
+    // WP-EX4: verifikasjon, kilderettigheter og injeksjonsskann i samme CLI. Kun eksakt `on` er PÅ; usatt, tom eller `off` er AV (registeret oppfører seg som før); ALT annet er ugyldig og nekter import, export og publisering. Ingen hemmeligheter.
+    "JARVIS_EXPERT_VERIFY",
     // WP-EX0b del b: publisering i samme CLI verifiserer konstitusjonen ferskt (festet nøkkelfingeravtrykk og versjonsterskel, som i api/worker). Ingen av delene er hemmeligheter. `JARVIS_MODEL_CATALOG` videresendes IKKE hit (invarianten «migrate får ingen
     // modellnøkler/-konfigurasjon»): CLI-en slår opp dossierets modellfelt i kodestandardens katalog.
     "JARVIS_CONSTITUTION_PUBKEY_SHA256", "JARVIS_CONSTITUTION_MIN_VERSION",

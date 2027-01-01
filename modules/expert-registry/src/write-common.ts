@@ -19,6 +19,8 @@ export interface Denied {
   readonly ok: false;
   readonly code: RegistryErrorCode;
   readonly detail: string | null;
+  /** WP-EX4: alle regelnavnene bak et verifikasjonsavslag (lukket vokabular, aldri innhold). */
+  readonly rules?: readonly string[];
 }
 
 export interface DenialAudit {
@@ -59,7 +61,9 @@ export async function runWrite<T>(pool: pg.Pool, request: WriteRequestBase, audi
     denied = mapped;
   }
   if (request.dry_run !== true) await auditDenial(pool, request, audit, denied);
-  return { ok: false, code: denied.code, detail: denied.detail };
+  // kun verifikasjonsavslaget bærer regelnavnene i svaret: andre avslag er uendret for kalleren (de står i revisjonen)
+  const rules = denied instanceof Denial && denied.code === "verification_rejected" && Array.isArray(denied.extra["rules"]) ? (denied.extra["rules"] as readonly string[]) : undefined;
+  return { ok: false, code: denied.code, detail: denied.detail, ...(rules === undefined ? {} : { rules }) };
 }
 
 async function auditDenial(pool: pg.Pool, request: WriteRequestBase, audit: DenialAudit, denied: RegistryError): Promise<void> {

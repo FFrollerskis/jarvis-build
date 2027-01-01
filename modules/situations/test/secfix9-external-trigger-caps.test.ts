@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { IdentityContext, JsonValue } from "@jarvis/contracts";
 import { OpenLoopService } from "@jarvis/business";
 import type { Incident } from "@jarvis/incidents";
-import { resolveLedgerEntry } from "@jarvis/tool-gateway";
+import { listLedgerQueue, resolveLedgerEntry } from "@jarvis/tool-gateway";
 import {
   AUTO_ACT_CAP_KEY_PREFIX, AUTO_ACT_SCAN_LIMIT, DEFAULT_MAX_ACTS_PER_DAY, EXTERNAL_EXCERPT_MAX_CHARS, HELD_SUMMARY_KEY_PREFIX, MAX_AUTO_ACT_PER_SWEEP,
   MAX_EXTERNAL_NOTICES_PER_DAY, MAX_HELD_SUMMARIES_PER_DAY, MAX_SENDER_NOTICES_PER_DAY, MAX_STUCK_ACT_NOTICES_PER_CYCLE, STUCK_ACT_KEY_PREFIX, STUCK_ACT_NOTICE_AFTER_MINUTES
@@ -1649,10 +1649,13 @@ describe("T5: en claim som henger etter en krasj varsles (ingen stille hengning,
     expect(await deliver(gw)).toMatchObject({ pending: 1 });
     expect(stuckMessages(gw)).toEqual([]);
 
+    // Som eieren: les køen og send radens tilstandsmerkelapp tilbake (WP-LEDGERH1).
+    const stuckKey = await stuckKeyOf(id!);
+    const listed = (await listLedgerQueue(db.appPool, TENANT_A, gw.gateway)).entries.find((entry) => entry.idempotency_key === stuckKey);
     const resolved = await resolveLedgerEntry(
       { pool: db.appPool, gateway: gw.gateway, ownerGate: () => true },
       owner(),
-      { idempotency_key: await stuckKeyOf(id!), resolution, provider_checked: true }
+      { idempotency_key: stuckKey, resolution, provider_checked: true, state_tag: listed!.state_tag }
     );
     expect(resolved).toMatchObject({ ok: true, to_status: toStatus });
     const after = await deliver(gw);

@@ -117,6 +117,11 @@ export interface OwnerUiRowBinding {
    * Kroppsnøkkelen tas ORDRETT fra radkolonnen. KUN `idempotency_key` (verktøy-ledgeren avgjør RADENS nøkkel), og kun for en handling som ikke lager egne nøkler (`idempotency_key: false`). Ingen andre veier kan sette denne nøkkelen.
    */
   readonly row_key?: { readonly body_key: "idempotency_key"; readonly column: string };
+  /**
+   * WP-LEDGERH1: forventede gjeldende verdier - kroppsnøkkel -> radkolonne. Verdien tas ORDRETT fra raden eieren så (også `null`), vises aldri og kan aldri skrives av eieren; serveren sammenligner med den nåværende tilstanden og avviser (409) når den har endret seg.
+   * Mangler kolonnen i raden, vises ingen knapp (fail-closed). Aldri `idempotency_key`, et identitetsfelt eller et felt handlingen ellers sender (en slik deklarasjon forkaster hele handlingen).
+   */
+  readonly expect?: Readonly<Record<string, string>>;
 }
 
 /** Koder i et 409 `confirmation_required`-svar (lister) vist for eieren FØR den skrevne bekreftelsen (hva blir berørt). */

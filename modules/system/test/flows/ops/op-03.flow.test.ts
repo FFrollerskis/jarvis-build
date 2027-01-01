@@ -163,6 +163,8 @@ describe(`${flow.id} vakthund, nødbrems, hendelser, Telegram og dead man's swit
   });
 
   flow.negative("databasen faller bort: begge hjerteslagene tier (aldri et «feiler»-ping) og kommer tilbake når databasen er tilbake", async () => {
+    // Fail-open-linjen for frys skal bare komme av utfallet under, aldri av de vanlige varslene over.
+    expect((await system.startupFailures()).join("\n")).not.toContain("watchdog_alert_freeze_check_failed");
     await system.db.adminPool.query(`ALTER ROLE ${system.db.runtimeUser} NOLOGIN`);
     let during: { uptime: number; watchdog: number };
     try {
@@ -183,6 +185,7 @@ describe(`${flow.id} vakthund, nødbrems, hendelser, Telegram og dead man's swit
 
     const seen = (await system.startupFailures()).join("\n");
     expect(seen).toContain("watchdog_alert_revocation_check_failed");
+    expect(seen).toContain("watchdog_alert_freeze_check_failed");
     expect(seen).toContain("watchdog_heartbeat_selfcheck_failed");
     expect(seen).toContain("readiness_check_failed");
     for (const rule of OUTAGE_STDERR) system.allowStderr(rule);
@@ -201,6 +204,7 @@ describe(`${flow.id} vakthund, nødbrems, hendelser, Telegram og dead man's swit
 const OUTAGE_STDERR: readonly StderrAllow[] = [
   { msg: "pg_pool_idle_client_error", reason: "flyten kutter selv databasetilkoblingene (rollen mister LOGIN) for å bevise stillheten" },
   { msg: "watchdog_alert_revocation_check_failed", match: { failed_open: true }, reason: "varselveien leser tilbakekallinger fail-open når databasen er nede, så eieren får varselet" },
+  { msg: "watchdog_alert_freeze_check_failed", match: { ref: "telegram", failed_open: true }, reason: "varselveien leser frys-tilstanden fail-open når databasen er nede, så eieren får varselet" },
   { msg: "watchdog_stuck_tasks_enumeration_failed", reason: "jobbsjekken kan ikke lese tenantene mens databasen er borte og melder selv fra" },
   { msg: "uptime_heartbeat_selfcheck_failed", reason: "nettopp stillheten flyten beviser: selvsjekken feiler, så api-et sender ingen ping" },
   { msg: "watchdog_heartbeat_selfcheck_failed", reason: "nettopp stillheten flyten beviser: selvsjekken feiler, så workeren sender ingen ping" },

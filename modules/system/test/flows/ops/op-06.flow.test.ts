@@ -105,6 +105,7 @@ describe(`${flow.id} helse, beredskap, helse-modus og varsling ved databaseutfal
     // Utfallet står i loggene til begge prosesser; linjene utfallet gir tillates uttrykkelig (først vist at de faktisk kom, så ingen tillatelse er tom), alt annet er fortsatt en feil.
     const seen = (await system.startupFailures()).join("\n");
     expect(seen).toContain("watchdog_alert_revocation_check_failed");
+    expect(seen).toContain("watchdog_alert_freeze_check_failed");
     expect(seen).toContain("route_unhandled_error");
     expect(seen).toContain("readiness_check_failed");
     for (const rule of OUTAGE_STDERR) system.allowStderr(rule);
@@ -151,6 +152,7 @@ const OUTAGE_STDERR: readonly StderrAllow[] = [
   { msg: "pg_pool_idle_client_error", reason: "flyten kutter selv databasetilkoblingene (rollen mister LOGIN) for å bevise 503 og varsel" },
   { msg: "route_unhandled_error", match: { path: "/chat" }, reason: "chat under utfallet skal feile lukket (500) og feilen logges; ingen annen rute tillates" },
   { msg: "watchdog_alert_revocation_check_failed", match: { failed_open: true }, reason: "varselveien leser tilbakekallinger fail-open når databasen er nede, så eieren får varselet" },
+  { msg: "watchdog_alert_freeze_check_failed", match: { ref: "telegram", failed_open: true }, reason: "varselveien leser frys-tilstanden fail-open når databasen er nede, så eieren får varselet" },
   { msg: "watchdog_stuck_tasks_enumeration_failed", reason: "jobbsjekken kan ikke lese tenantene mens databasen er borte og melder selv fra" },
   { msg: "watchdog_alert_suppressed_repeat", reason: "nedkjølingen undertrykker identiske varsler per tikk (det flyten selv beviser)" },
   { msg: "readiness_check_failed", match: { check: "database" }, reason: "beredskapssonden logger selv at databasen er borte (flyten kutter den)" }

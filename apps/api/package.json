@@ -32,6 +32,7 @@
     "@jarvis/health": "workspace:*",
     "@jarvis/incidents": "workspace:*",
     "@jarvis/knowledge": "workspace:*",
+    "@jarvis/knowledge-gap": "workspace:*",
     "@jarvis/learning": "workspace:*",
     "@jarvis/location": "workspace:*",
     "@jarvis/memory": "workspace:*",

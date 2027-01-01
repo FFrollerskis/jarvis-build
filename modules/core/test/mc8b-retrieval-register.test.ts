@@ -36,8 +36,9 @@ const PINNED = {
   // 171 etter flettingen av WP-EV4: unionen av radene over og eval-laboratoriets to (slettplanleggerens `planEvalLabOfPerson` og `planEvalBudgetElsewhere`: kun id-er).
   // 174 etter flettingen av WP-CI1a: personsletting av erfaringsregisteret (`planExperiencesOfPerson`, `collectExperienceRefsOfPerson` og eier-predikatet `OWN_EXPERIENCES`): kun id-mengder og kildedigester til slettplanleggeren, aldri innhold til en kaller.
   // 182 etter flettingen av WP-JX5a (8 symboler på toppen av 174): seks kontroller som avgjør en skriving eller gjenspilling (ja/nei, tall og id-er) og to vedlikeholdslesinger (`listDue`, `purgeExpired`); ingen rad til en kaller.
-  // 184 etter WP-JX6a: identitetsprofilens skrivesti leser to versjonsnummer (`IdentityProfileStore.write`, aldri innhold) og oppstartsproben av migrasjon 225 (`buildIdentityPresenceWiring`, LIMIT 0).
-  allowlistSymbolCeiling: 184,
+  // WP-JX6a (+2): identitetsprofilens skrivesti leser to versjonsnummer (`IdentityProfileStore.write`, aldri innhold) og oppstartsproben av migrasjon 225 (`buildIdentityPresenceWiring`, LIMIT 0).
+  // 187 etter flettingen med WP-EV2 (+3, den utvidede SLO-rapportens tellinger `CORRUPTED_SQL`, `STALE_SQL`, `createExtendedSloComposer`: kun antall, tidspunkter og summer, aldri innhold).
+  allowlistSymbolCeiling: 187,
   /** Skanneomfanget kan bare vokse: disse rotene/filene må alltid være med. */
   scanRoots: ["modules/memory/src", "modules/knowledge/src", "modules/vision/src", "modules/conversation-graph/src", "modules/context/src", "apps/api/src", "modules/erasure/src", "modules/commitments/src", "modules/telephony/src"],
   scanFiles: ["modules/core/src/services/context-builder.ts", "modules/core/src/services/message-store.ts", "apps/api/src/control-center/memory.ts"]

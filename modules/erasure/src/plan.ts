@@ -584,6 +584,7 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   await planExperiencesOfSpace(client, mode, result, tenantId, space);
   // WP-JX6a (migrasjon 225): identitetsprofilens versjoner (eierskrevet tekst, alltid rommet `personal`). Append-only med DELETE kun i en slettetransaksjon.
   add(result, "identity_profile_versions", await run(client, mode, "identity_profile_versions", "tenant_id = $1 AND memory_space_id = $2", [tenantId, space]));
+  await planKnowledgeGapsOfSpace(client, mode, result, tenantId, space);
   return result;
 }
 
@@ -604,6 +605,12 @@ async function planEvalLabOfSpace(client: pg.PoolClient, mode: Mode, result: Sco
   for (const table of ["eval_comparisons", "eval_labels", "eval_results", "eval_spend", "eval_runs", "eval_suite_versions", "eval_task_versions", "eval_budget_settings"]) {
     add(result, table, await run(client, mode, table, "tenant_id = $1 AND memory_space_id = $2", [tenantId, space]));
   }
+}
+
+// WP-JX7a (migrasjon 224): kunnskapshullene er AVLEDET av signalene (koder, digester, referanser og en mal-setning) med RESTRICTIVE memory-space-RLS: de slettes innenfor rommets kontekst. DELETE av et aktivt hull er kun tillatt i en
+// slettetransaksjon (`jarvis.erasure_in_progress`).
+async function planKnowledgeGapsOfSpace(client: pg.PoolClient, mode: Mode, result: ScopePlanResult, tenantId: string, space: string): Promise<void> {
+  add(result, "knowledge_gap_requests", await run(client, mode, "knowledge_gap_requests", "tenant_id = $1 AND memory_space_id = $2", [tenantId, space]));
 }
 
 // WP-CI1a (migrasjon 255): erfaringsregisteret er AVLEDET av kildene (referanser og lukkede trekk). De tre innholdstabellene har RESTRICTIVE memory-space-RLS og slettes derfor innenfor rommets kontekst; korreksjonene og
@@ -858,9 +865,14 @@ export async function planMemorySpace(client: pg.PoolClient, mode: Mode, tenantI
 }
 
 export async function planConversation(client: pg.PoolClient, mode: Mode, tenantId: string, sessionId: string): Promise<ScopePlanResult> {
-  await setTenantOnlyContext(client, tenantId);
-  const result = empty();
   const tv = [tenantId, sessionId];
+  // WP-JX7a (224): kunnskapshull avledet av samtalen (samme `session_id`) fjernes. Tabellen har en RESTRICTIVE rompolicy, så det gjøres per romgruppe (uten rom i konteksten ville slettingen stille truffet 0 rader).
+  const result = await forEachSpaceGroup(client, tenantId, async () => {
+    const gaps = empty();
+    add(gaps, "knowledge_gap_requests", await run(client, mode, "knowledge_gap_requests", "tenant_id = $1 AND session_id = $2", tv));
+    return gaps;
+  });
+  await setTenantOnlyContext(client, tenantId);
   add(result, "messages", await run(client, mode, "messages", "tenant_id = $1 AND session_id = $2", tv));
   add(result, "confirmations_content", await clearConfirmations(client, mode, "tenant_id = $1 AND session_id = $2", tv));
   add(result, "sessions", await run(client, mode, "sessions", "tenant_id = $1 AND session_id = $2", tv));
@@ -933,6 +945,18 @@ export async function planKnowledgeSource(
     add(result, "knowledge_documents", await run(client, mode, "knowledge_documents", docsWhere, tv));
     // WP-UA2a (310): kildeinstansens synk-tilstand (markør, målepunkt, sjekkpunkt) følger kilden. Uten dette ville en slettet og gjenopprettet kilde fortsette fra en markør som peker forbi innhold som ikke lenger finnes.
     add(result, "knowledge_sync_state", await run(client, mode, "knowledge_sync_state", docsWhere, tv));
+    // WP-JX7a (224): hullene om DENNE kilden (samme gjenstands-digest som detektoren regner: `knowledge_source\n<type>\n<instans>`; testet mot hverandre). Instansen lagres aldri i klartekst i hullet.
+    add(
+      result,
+      "knowledge_gap_requests",
+      await run(
+        client,
+        mode,
+        "knowledge_gap_requests",
+        "tenant_id = $1 AND source_kind IN ('knowledge_source_invalidated', 'knowledge_source_stale') AND subject_digest = encode(sha256(convert_to('knowledge_source' || chr(10) || $2::text || chr(10) || $3::text, 'UTF8')), 'hex')",
+        tv
+      )
+    );
     return result;
   });
 }
@@ -1189,6 +1213,8 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     await planEvalLabOfPerson(client, mode, result, tenantId, personId);
     // WP-JX6a: identitetsprofilversjonene personen selv har skrevet (rommet `personal`, RESTRICTIVE memory-space-RLS).
     add(result, "identity_profile_versions", await run(client, mode, "identity_profile_versions", "tenant_id = $1 AND person_id = $2", ownedValues));
+    // WP-JX7a (224): kunnskapshullene er person-merket (den signalet tilskrives) bak en RESTRICTIVE romregel: derfor HER, innenfor romgruppene.
+    add(result, "knowledge_gap_requests", await run(client, mode, "knowledge_gap_requests", "tenant_id = $1 AND person_id = $2", ownedValues));
     return result;
   });
   // Grafens entiteter til slutt: koblingene og relasjonene er slettet i ALLE romgruppene over (en lenke kan ligge i et annet rom enn entiteten, og fremmednøkkelen har ingen kaskade).

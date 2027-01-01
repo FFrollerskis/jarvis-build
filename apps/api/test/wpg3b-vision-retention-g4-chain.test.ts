@@ -103,7 +103,12 @@ const call = async (env: Record<string, string>, path: string, body: Record<stri
 };
 const ENV_ON: Record<string, string> = { JARVIS_SITUATION_SIGNALS: "on" };
 const ENV_90: Record<string, string> = { JARVIS_SITUATION_SIGNALS: "on", JARVIS_SITUATION_LOG_RETENTION_DAYS: "90" };
-const setOn = (env: Record<string, string>, body: Record<string, unknown>, token = GRANT) => call(env, "/vision/retention/set", body, token);
+/** Eierflaten sender vinduene den viser (WP-LEDGERH1): de gjeldende for grantets rom, standardene uten rad. */
+const expectedFor = async (token: string): Promise<Record<string, unknown>> => {
+  const current = (await db.adminPool.query(`SELECT retention_days, snapshot_retention_days FROM vision_retention_policies WHERE tenant_id = $1 AND memory_space_id = $2`, [TENANT_A, grantsMap.get(token)?.["memory_space"] ?? "home"])).rows[0] as Json | undefined;
+  return { expected_retention_days: current?.["retention_days"] ?? 30, expected_snapshot_retention_days: current === undefined ? null : current["snapshot_retention_days"] };
+};
+const setOn = async (env: Record<string, string>, body: Record<string, unknown>, token = GRANT) => call(env, "/vision/retention/set", { ...(await expectedFor(token)), ...body }, token);
 const getOn = (env: Record<string, string>, token = GRANT) => call(env, "/vision/retention/get", {}, token);
 const CONFIRM = { confirm: true, confirm_memory_space: "home" };
 const rowOf = async (): Promise<Json | undefined> => (await db.adminPool.query(`SELECT retention_days, snapshot_retention_days FROM vision_retention_policies WHERE tenant_id = $1 AND memory_space_id = 'home'`, [TENANT_A])).rows[0] as Json | undefined;

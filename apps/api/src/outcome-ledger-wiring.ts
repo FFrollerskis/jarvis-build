@@ -12,7 +12,7 @@ import {
 } from "@jarvis/contracts";
 import { inOrgRuntime, listBusinessTenantIds, orgRuntimeFailure, sweepTargets } from "@jarvis/core";
 import type { EvolutionSection } from "@jarvis/executive";
-import { PgOutcomeLedgerReader, retentionDaysFromEnv } from "@jarvis/outcome-ledger";
+import { PgOutcomeLedgerReader, retentionDaysFromEnv, type OutcomeSuccessTaskReader } from "@jarvis/outcome-ledger";
 import { OutcomeRecorder, runOutcomeRetention } from "@jarvis/outcome-ledger/writer";
 import type { EvolutionContext } from "./evolution-source.ts";
 import { failureCode, PROJECTOR_SOURCE, projectTenant, type ProjectionRun, type ProjectorDeps } from "./outcome-ledger-projector.ts";
@@ -172,6 +172,8 @@ export interface OutcomeLedgerRuntimeOff {
   readonly retention_days: null;
   /** `undefined` med flagget AV (rapporten er da uendret). */
   readonly section: undefined;
+  /** WP-EV2: `undefined` med flagget AV (ingen lesing av vellykkede utfall). */
+  readonly successTasks?: undefined;
   /** En tom no-op med flagget AV. */
   runSweep(failures?: SweepFailureCollector, run?: RunCorrelation): Promise<OutcomeLedgerSweepSummary>;
 }
@@ -184,6 +186,8 @@ export interface OutcomeLedgerRuntimeOn {
   readonly section: (ctx: EvolutionContext) => Promise<EvolutionSection>;
   /** Det `main.ts` gir fan-out-funksjonen `runOutcomeLedgerSweepForAllTenants` (WP-MC9a). */
   readonly sweep: OutcomeLedgerSweepDeps;
+  /** WP-EV2: den smale lesingen av vellykkede utfall (kun task-id) til tjenestemålene. Utelatt når leseren ikke har den. */
+  readonly successTasks?: OutcomeSuccessTaskReader;
   /** Jobben: fører og rydder alle forretnings-tenanter, hver tenant isolert (en feil stopper aldri de andre og samles i `failures`). Et tynt kall til `runOutcomeLedgerSweepForAllTenants(sweep, ...)`. Idempotent: en ny kjøring er trygg. */
   runSweep(failures?: SweepFailureCollector, run?: RunCorrelation): Promise<OutcomeLedgerSweepSummary>;
 }
@@ -290,6 +294,12 @@ export interface OutcomeLedgerStartupArgs {
   reader?: OutcomeLedgerReader;
 }
 
+/** Lesingen av vellykkede utfall (WP-EV2), bundet til leseren; `undefined` når leseren (en testport) ikke har den. */
+function successTaskReaderOf(reader: OutcomeLedgerReader): OutcomeSuccessTaskReader | undefined {
+  const candidate = reader as Partial<OutcomeSuccessTaskReader>;
+  return typeof candidate.successOutcomeTaskIds === "function" ? { successOutcomeTaskIds: (scope, from, to) => (reader as OutcomeLedgerReader & OutcomeSuccessTaskReader).successOutcomeTaskIds(scope, from, to) } : undefined;
+}
+
 /** Kaster ved en ugyldig konfigurasjon eller en manglende migrasjon (`outcomeLedgerOrExit` stopper prosessen). Uten flagget leses ingenting. */
 export async function startOutcomeLedger(args: OutcomeLedgerStartupArgs): Promise<OutcomeLedgerRuntime> {
   const env = args.env ?? process.env;
@@ -311,7 +321,8 @@ export async function startOutcomeLedger(args: OutcomeLedgerStartupArgs): Promis
   const sweep: OutcomeLedgerSweepDeps = { pool, recorder, reader, retentionDays, log };
 
   log({ msg: "ev11_outcomes_enabled", process: args.processKind, retention_days: retentionDays });
-  return { enabled: true, retention_days: retentionDays, section, sweep, runSweep: (failures, run) => runOutcomeLedgerSweepForAllTenants(sweep, failures, run) };
+  const successTasks = successTaskReaderOf(reader);
+  return { enabled: true, retention_days: retentionDays, section, sweep, ...(successTasks === undefined ? {} : { successTasks }), runSweep: (failures, run) => runOutcomeLedgerSweepForAllTenants(sweep, failures, run) };
 }
 
 /** Prosess-inngangen (api): en ugyldig konfigurasjon eller en manglende migrasjon avslutter prosessen (kode 1) med en fast kode - ingen stille delvis oppstart, og aldri verdien eller en feiltekst i loggen. */

@@ -203,7 +203,7 @@ describe(`${flow.id} eier-flatene Syn og Uavklarte utførelser i ekte Chromium (
       return found.length === 1 ? found : undefined;
     }, 30_000, 250);
     expect(policy[0]).toMatchObject({ retention_days: 7, memory_space_id: "home" });
-    expect(lastBody("/vision/retention/set")).toMatchObject({ retention_days: 7, confirm: true, confirm_memory_space: "home" });
+    expect(lastBody("/vision/retention/set")).toMatchObject({ retention_days: 7, confirm: true, confirm_memory_space: "home", expected_retention_days: 30, expected_snapshot_retention_days: null });
     await waitFor("lagret", textHas(message(A.retention), "Utført"));
   });
 
@@ -272,7 +272,7 @@ describe(`${flow.id} eier-flatene Syn og Uavklarte utførelser i ekte Chromium (
       return found[0]?.["status"] === "succeeded" ? found : undefined;
     }, 30_000, 250);
     expect(resolved[0]).toMatchObject({ idempotency_key: LEDGER_KEY, resolution: "executed", resolved_by: owner.personId });
-    expect(lastBody("/tool-ledger/resolve")).toMatchObject({ idempotency_key: LEDGER_KEY, resolution: "executed", provider_checked: true });
+    expect(lastBody("/tool-ledger/resolve")).toMatchObject({ idempotency_key: LEDGER_KEY, resolution: "executed", provider_checked: true, state_tag: expect.stringMatching(/^[0-9a-f]{32}$/) });
     expect((await system.rows.audit(owner.tenantId)).filter((r) => r["type"] === "tool.ledger_resolved")).toHaveLength(1);
   });
 

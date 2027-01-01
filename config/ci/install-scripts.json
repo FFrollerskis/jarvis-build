@@ -1,0 +1,16 @@
+{
+  "schema": "ci-install-scripts/v1",
+  "entries": [
+    { "name": "@anthropic-ai/claude-code", "version": "2.1.286", "hooks": ["postinstall"], "reason": "Jobb-imagets CLI (infra/job-runner, npm ci); kjøres kun ved image-bygg." },
+    { "name": "@embedded-postgres/darwin-arm64", "version": "16.14.0-beta.17", "hooks": ["postinstall"], "reason": "Testdatabase: gjenoppretter symlenker i binærpakken (hydrate-symlinks)." },
+    { "name": "@embedded-postgres/darwin-x64", "version": "16.14.0-beta.17", "hooks": ["postinstall"], "reason": "Testdatabase: gjenoppretter symlenker i binærpakken (hydrate-symlinks)." },
+    { "name": "@embedded-postgres/linux-arm", "version": "16.14.0-beta.17", "hooks": ["postinstall"], "reason": "Testdatabase: gjenoppretter symlenker i binærpakken (hydrate-symlinks)." },
+    { "name": "@embedded-postgres/linux-arm64", "version": "16.14.0-beta.17", "hooks": ["postinstall"], "reason": "Testdatabase: gjenoppretter symlenker i binærpakken (hydrate-symlinks)." },
+    { "name": "@embedded-postgres/linux-ia32", "version": "16.14.0-beta.17", "hooks": ["postinstall"], "reason": "Testdatabase: gjenoppretter symlenker i binærpakken (hydrate-symlinks)." },
+    { "name": "@embedded-postgres/linux-ppc64", "version": "16.14.0-beta.17", "hooks": ["postinstall"], "reason": "Testdatabase: gjenoppretter symlenker i binærpakken (hydrate-symlinks)." },
+    { "name": "@embedded-postgres/linux-x64", "version": "16.14.0-beta.17", "hooks": ["postinstall"], "reason": "Testdatabase: gjenoppretter symlenker i binærpakken (hydrate-symlinks)." },
+    { "name": "@embedded-postgres/windows-x64", "version": "16.14.0-beta.17", "hooks": ["postinstall"], "reason": "Testdatabase: gjenoppretter symlenker i binærpakken (hydrate-symlinks)." },
+    { "name": "esbuild", "version": "0.28.2", "hooks": ["postinstall"], "reason": "Binærvalg for plattformen (brukes av vite/vitest)." },
+    { "name": "fsevents", "version": "2.3.3", "hooks": ["install"], "reason": "Kun macOS: bygger filsystemvarsling (node-gyp) for vitest/vite." }
+  ]
+}

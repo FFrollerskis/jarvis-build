@@ -1081,6 +1081,12 @@
       "symbols": ["buildSelfModelReaders"]
     },
     {
+      "file": "apps/api/src/slo-extended-source.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "WP-EV2: kun antall, tidspunkter og summer (verktøystatuser per verktøy-id, uttrekkskall, antall korrupte minnerader og foreldede synk-kilder, kost per oppgave-id til et snitt per rom). Aldri innhold, emne eller annen lagret tekst i svaret; tenant-RLS, aldri health/guest.",
+      "symbols": ["CORRUPTED_SQL", "STALE_SQL", "createExtendedSloComposer"]
+    },
+    {
       "file": "apps/api/src/slo-source.ts",
       "reason_code": "AGGREGATE_OR_OPERATIONAL",
       "justification": "SLO-/datakvalitetstellere; ingen innhold.",

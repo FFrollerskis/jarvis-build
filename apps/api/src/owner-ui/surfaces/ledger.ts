@@ -31,9 +31,10 @@ interface Presentation {
 
 const RESOLVE_ERRORS: Readonly<Record<string, string>> = {
   ledger_entry_not_found: "Raden finnes ikke lenger (kanskje allerede avgjort). Oppdater køen.",
-  ledger_not_resolvable: "Raden kan ikke avgjøres: statusen har endret seg. Oppdater køen.",
+  ledger_not_resolvable: "Raden kan ikke avgjøres: statusen har endret seg. Køen er hentet på nytt.",
   ledger_resolve_too_early: "For tidlig: en reservert rad må være eldre enn ti minutter.",
-  ledger_concurrent_change: "Raden ble endret samtidig. Oppdater køen og vurder den på nytt."
+  ledger_state_changed: "Raden har endret seg siden du så den. Køen er hentet på nytt: se over raden før du velger.",
+  ledger_concurrent_change: "Raden ble endret samtidig. Køen er hentet på nytt: vurder raden før du velger."
 };
 
 function presentations(): Readonly<Record<string, Presentation>> {
@@ -54,7 +55,8 @@ function presentations(): Readonly<Record<string, Presentation>> {
       label_no: "Avgjør", capability_class: "D", reversible: false, destructive: true, preview_action: "ledger.queue", error_texts: RESOLVE_ERRORS,
       description_no: "Sjekk hos leverandøren FØR du avgjør. «Utført» markerer raden som vellykket. «Ikke utført» frigjør nøkkelen, så et nytt forsøk kan utføre handlingen på nytt. Ingenting sendes til leverandøren herfra. Signert økt kreves for klasse C og D og ukjent verktøy (se raden).",
       rollback_no: "Kan ikke angres: raden forlater køen.", unknown_hint_no: "Oppdater køen: en rad som ikke lenger står der, er avgjort.",
-      row_binding: { source_action: "ledger.queue", map: {}, form: true, row_key: { body_key: "idempotency_key", column: "idempotency_key" } }, typed_confirm: { echo_row_columns: ["tool_id", "action"] },
+      // WP-LEDGERH1: radens `state_tag` sendes ordrett tilbake, så avgjørelsen bare gjelder raden SLIK EIEREN SÅ DEN.
+      row_binding: { source_action: "ledger.queue", map: {}, form: true, row_key: { body_key: "idempotency_key", column: "idempotency_key" }, expect: { state_tag: "state_tag" } }, typed_confirm: { echo_row_columns: ["tool_id", "action"] },
       fields: [
         { name: "resolution", kind: "enum", label_no: "Utfall hos leverandøren", required: true, options: [{ value: "executed", label_no: "Utført" }, { value: "not_executed", label_no: "IKKE utført" }] },
         { name: "provider_checked", kind: "ack", label_no: "Jeg har selv sjekket utfallet hos leverandøren", required: true },
@@ -68,7 +70,7 @@ function presentations(): Readonly<Record<string, Presentation>> {
 function actionOf(path: string, spec: RouteSpec, present: Presentation): OwnerSurfaceAction {
   const mode = isReadRoute(path) ? "read" : "write";
   const destructive = present.destructive === true;
-  assertRouteKeys(spec.action, spec.keys, present.fields, [present.row_binding?.row_key?.body_key]);
+  assertRouteKeys(spec.action, spec.keys, present.fields, [present.row_binding?.row_key?.body_key, ...Object.keys(present.row_binding?.expect ?? {})]);
   return {
     id: actionIdOf("ledger", PREFIX, path), endpoint: path, label_no: present.label_no, description_no: present.description_no, body: {}, fields: present.fields, wrap: "top_level", mode,
     capability_class: present.capability_class, step_up: mode === "write", reversible: present.reversible,

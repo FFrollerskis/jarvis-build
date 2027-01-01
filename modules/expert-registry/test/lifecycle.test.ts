@@ -61,7 +61,8 @@ async function publishNext(previous: Registered, variant: string): Promise<Regis
 
 const entryFor = (catalog: CatalogResult, expertId: string) => catalog.entries.find((e) => e.expert_id === expertId);
 const droppedFor = (catalog: CatalogResult, expertId: string) => catalog.dropped.filter((d) => d.expert_id === expertId).map((d) => d.reason);
-const check = (versionId: string, outcome: string, over: Record<string, unknown> = {}) => recordFreshnessCheck(deps(), { tenant_id: T_A, version_id: versionId, outcome, ...actorOf(), ...over });
+// WP-EX4: verifikasjonen er AV i disse testene (slik flagget står som standard); `verification-gate.test.ts` dekker PÅ.
+const check = (versionId: string, outcome: string, over: Record<string, unknown> = {}) => recordFreshnessCheck({ ...deps(), verification: "off" }, { tenant_id: T_A, version_id: versionId, outcome, ...actorOf(), ...over });
 const recall = (versionId: string, over: Record<string, unknown> = {}) => recallVersion(deps(), { tenant_id: T_A, version_id: versionId, reason: "factual_defect", ...actorOf(), ...over });
 
 describe("ferskhetskontroll (LB8)", () => {

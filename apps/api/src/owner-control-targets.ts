@@ -18,7 +18,7 @@ import { MODEL_FREEZE_PREFIX, echoName, freezeTargetError, knownModelProviders, 
  *
  *  - FRYS: godtas kun et registrert `tool_id`, en connector-id håndhevelsen kan utlede (`connector_ids_for`: finance, comms, growth, personal), `model:<kjent leverandør>`, eller en connector-REGISTER-id som oversettes til verktøyene den eier
  *    (`gmail` -> `email`, `google_calendar` -> `calendar`, ...; samme oversettelse som kontrollsenteret bruker). `git` er et kjent alias for `github`; `home_assistant`/`home-assistant` fryser begge formene. `owner_controls` kan ikke fryses (selvgjenoppretting).
- *    Alt annet avvises med en kode som navngir gyldige mål (`unknown_freeze_target`). Det som lagres er de OVERSATTE id-ene.
+ *    Alt annet avvises med en kode som navngir gyldige mål (`unknown_freeze_target`). Det som lagres er de OVERSATTE id-ene, og gatewayen håndhever dem for alle handlinger som bruker connectorens credential (`freeze-coverage.ts`).
  *  - TILBAKEKALL: godtas kun en ref en kodevei faktisk leser: et registrert verktøys credential (og hele konnektorens refs), en bygd konnektors ref, finance-/comms-leverandørenes refs, modellleverandørenes nøkler eller en kjent direkte leser
  *    (webhook-hemmeligheter m.fl., lest gjennom den revokasjonsbevisste leseren). Svaret sier hva som håndhever den (`enforced_by`: kun håndhevere som faktisk stopper refen), og en `IKKE:<hva>`-merking sist når en lesevei tilbakekallet ikke når (`PARTLY_ENFORCED`, `GROUP_ONLY`). En ref ingen kodevei
  *    kjenner avvises (`unknown_revoke_ref`), og en kjent ref som leses uten tilbakekallingsvakt (en annen prosess, eller rått fra miljøet) avvises ærlig (`revoke_ref_not_enforced`, årsak i `KNOWN_UNENFORCED`).
@@ -110,7 +110,7 @@ export function unreachedByRevocation(ref: string): string | undefined {
   return ownEntry(PARTLY_ENFORCED, ref) ?? ownEntry(GROUP_ONLY, ref);
 }
 
-export function allKnownRefs(deps: OwnerControlTargetCatalog, registry: readonly ConnectorDefinition[]): string[] {
+function allKnownRefs(deps: OwnerControlTargetCatalog, registry: readonly ConnectorDefinition[]): string[] {
   return [
     ...registry.flatMap((c) => [...c.credential_refs, ...(c.optional_credential_refs ?? [])]),
     ...deps.tools().map((d) => d.credential_ref),
@@ -119,13 +119,17 @@ export function allKnownRefs(deps: OwnerControlTargetCatalog, registry: readonly
   ];
 }
 
-/** Connector-id-ene håndhevelsen kan utlede fra en løst credential (`connector_ids_for`): finance (stripe/vipps/fiken/neonomics), comms, growth, personal (bil, Home Assistant). */
+/**
+ * Connector-id-ene definisjonene SELV erklærer ut fra en løst credential: finance (stripe/vipps/fiken/neonomics), comms, growth, personal (bil, Home Assistant). Avgjør hva en frys LAGRER.
+ * Registerdekningen (`withFreezeCoverage`) håndheves i tillegg, men endrer bevisst ikke hva som lagres (`declared_connector_ids_for`).
+ */
 function derivableConnectorIds(deps: OwnerControlTargetCatalog, registry: readonly ConnectorDefinition[]): Set<string> {
   const ids = new Set<string>();
   const refs = new Set(allKnownRefs(deps, registry));
   for (const def of deps.tools()) {
-    if (def.connector_ids_for === undefined) continue;
-    for (const ref of refs) for (const id of def.connector_ids_for(ref)) ids.add(id);
+    const declared = def.declared_connector_ids_for ?? def.connector_ids_for;
+    if (declared === undefined) continue;
+    for (const ref of refs) for (const id of declared(ref)) ids.add(id);
   }
   return ids;
 }
