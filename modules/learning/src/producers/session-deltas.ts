@@ -3,7 +3,7 @@ import { CorrectionReceivedPayloadSchema } from "@jarvis/contracts";
 import { isLearningSpace } from "../classify.ts";
 import { erasedSince } from "../erasure-cutoffs.ts";
 import { scopeId } from "../features.ts";
-import { CORRECTION_EVENT_TYPE, correctionBlockMark, deltaIdFor, isExperienceId, keyDigest, outcomeRef, ownerCorrectionOf, sqlKeyDigest, storedCorrectionRef } from "../ids.ts";
+import { CORRECTION_EVENT_TYPE, correctionBlockMark, deltaIdFor, isExperienceId, keyDigest, outcomeRef, ownerCorrectionVersion, sqlKeyDigest, storedCorrectionRef } from "../ids.ts";
 import type { LearningClient } from "../types.ts";
 import { done, type Candidate, type Processed, type ProducerContext } from "./candidate.ts";
 
@@ -82,9 +82,9 @@ async function processRow(client: LearningClient, ctx: ProducerContext, row: Row
     [ctx.tenantId, experienceIds, sources.map((mark) => mark.sourceId), sources.map((mark) => mark.sourceDigest)]
   );
   if (pointed.rows[0]!.present < experienceIds.length) return done("suppressed");
-  // Eierens hendelser bærer i nøkkelen hvilket utfall de gjaldt; deltaet husker det, så rettelsen aldri flyttes over på et senere utfall.
-  const owner = ownerCorrectionOf(row.source, row.idempotency_key);
-  const ownerTarget = owner !== undefined && target === undefined && prior.kind === "experience" && prior.id === owner.experienceId ? outcomeRef(owner.version) : undefined;
+  // Eierens hendelser bærer i nøkkelen hvilket utfall de gjaldt (og har ingen egen målreferanse); deltaet husker det, så rettelsen aldri flyttes over på et senere utfall.
+  const version = ownerCorrectionVersion(row.source, row.idempotency_key);
+  const targetRef = target !== undefined ? storedCorrectionRef(target) : version === undefined ? null : outcomeRef(version);
 
   const inserted = await client.query(
     `INSERT INTO ci_session_deltas (tenant_id, delta_id, memory_space_id, person_id, session_id, task_id, event_digest, correction_type, correction_scope, confirmation, prior_ref, target_ref, corrected_at, retain_until)
@@ -92,7 +92,7 @@ async function processRow(client: LearningClient, ctx: ProducerContext, row: Row
      ON CONFLICT (tenant_id, event_digest) DO NOTHING`,
     [
       ctx.tenantId, deltaIdFor(ctx.tenantId, row.event_id), space, scopeId(row.person_id), scopeId(row.session_id), scopeId(row.task_id), keyDigest(row.event_id),
-      parsed.data.correction_scope, parsed.data.confirmation, storedCorrectionRef(prior), ownerTarget ?? (target === undefined ? null : storedCorrectionRef(target)), parsed.data.corrected_at, row.recorded_at, ctx.windows.events,
+      parsed.data.correction_scope, parsed.data.confirmation, storedCorrectionRef(prior), targetRef, parsed.data.corrected_at, row.recorded_at, ctx.windows.events,
       pointed.rows[0]!.cap
     ]
   );

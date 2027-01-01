@@ -52,11 +52,10 @@ export const CORRECTION_EVENT_TYPE = "CorrectionReceived";
 export const OUTCOME_OBSERVED_SQL = "extract(epoch FROM outcome_observed_at)::text";
 export const outcomeVersion = (status: string, basis: string, observed: string): string => keyDigest(JSON.stringify([status, basis, observed]));
 export const ownerCorrectionKey = (experienceId: string, version: string): string => `ci-correction:${experienceId}:${version}`;
-const OWNER_CORRECTION_KEY = /^ci-correction:(exp_[0-9a-f]{32}):(k_[0-9a-f]{32})$/;
-/** Erfaringen og utfallsversjonen en eierrettelses hendelse gjelder (`undefined` for hendelser fra andre kilder eller med en annen nøkkel). */
-export function ownerCorrectionOf(source: string, key: string): { readonly experienceId: string; readonly version: string } | undefined {
-  const match = source === OWNER_CORRECTION_SOURCE ? OWNER_CORRECTION_KEY.exec(key) : null;
-  return match === null ? undefined : { experienceId: match[1]!, version: match[2]! };
+const OWNER_CORRECTION_KEY = /^ci-correction:exp_[0-9a-f]{32}:(k_[0-9a-f]{32})$/;
+/** Utfallsversjonen en eierrettelses hendelse gjelder (`undefined` for hendelser fra andre kilder eller med en annen nøkkel). */
+export function ownerCorrectionVersion(source: string, key: string): string | undefined {
+  return source === OWNER_CORRECTION_SOURCE ? OWNER_CORRECTION_KEY.exec(key)?.[1] : undefined;
 }
 export const outcomeRef = (version: string): string => `ci_outcome:${version}`;
 
