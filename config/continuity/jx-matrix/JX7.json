@@ -4,17 +4,25 @@
   "rows": [
     {
       "id": "JX7-01",
-      "label_no": "Kunnskapshulldetektor sender forespørsel til EX Router fra gjentakelser, feil og møter",
+      "label_no": "Kunnskapshulldetektor til EX Router: gjentakelser, feil (jobber og skrivekall) og møter",
       "plan_ref": "JX-7, D-JX-12",
-      "status": "NOT_BUILT",
+      "status": "PARTIAL",
       "owner_component": "jx.knowledge-gap-workspace",
       "owner_gap": null,
       "evidence": [
-        "modules/memory/src/retriever.ts"
+        "modules/knowledge-gap/src/detector.ts",
+        "modules/knowledge-gap/src/signals.ts",
+        "modules/knowledge-gap/src/router-port.ts",
+        "modules/core/src/db/migrations/224_knowledge_gap_requests.sql",
+        "apps/api/src/knowledge-gap-wiring.ts",
+        "modules/knowledge-gap/test/knowledge-gap-db.test.ts",
+        "apps/api/test/wpjx7a-knowledge-gap-boot.test.ts"
       ],
       "absence_terms": [
-        "knowledge_gap_request",
-        "knowledge_gap_detector"
+        "expert_router_client",
+        "repeated_question_signal",
+        "upcoming_meeting_signal",
+        "goal_gap_signal"
       ],
       "wp": "WP-JX7a",
       "gates": [],

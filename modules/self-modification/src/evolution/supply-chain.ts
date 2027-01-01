@@ -2,8 +2,9 @@ import type { EvChangeClass } from "../constitution.ts";
 
 /**
  * EV-7 (Evolution Masterplan v1.2 kap. 14): Supply Chain & Security Gate - avhengighetsdelen (ren funksjon). ENHVER avhengighetsendring er E2 i
- * Evolution production path. Ekstern advisory er UBETRODD evidens til primærkilde er verifisert. DEFERRED: SBOM, CodeQL, attestering/signering
- * og push-time secret protection (CI/plattform), samt faktisk malware-/registerdata for nye pakker.
+ * Evolution production path. Ekstern advisory er UBETRODD evidens til primærkilde er verifisert. SBOM, lokal proveniens, tillatelsesliste for
+ * installasjonsskript og risikoport for nye pakker ligger i `ops/supply/` (WP-EV7); CodeQL er et forslag (`ops/ci/codeql.yml.proposed`, NOT VERIFIED);
+ * push-protection er en plattforminnstilling eieren må slå på. Status pr. punkt: docs/runbooks/WPEV7_SUPPLY_CHAIN.md.
  *
  * M3 (gjennomgang av PR #313): «enhver avhengighetsendring» hadde hull. Skjemaet leste bare `dependencies`/`devDependencies`/`optionalDependencies`/`scripts`, så et bytte av `pnpm.overrides`
  * (`lodash: 4.17.21` → `npm:evil@1.0.0`), `overrides`, `resolutions`, `peerDependencies` eller `bundledDependencies` ble rapportert som «Ingen avhengighetsendringer». Nå flates ALLE disse feltene ut til
@@ -12,8 +13,7 @@ import type { EvChangeClass } from "../constitution.ts";
  * målnavnet. Kilder utenfor registeret avgjøres av en ALLOWLIST (semver/dist-tag/`workspace:`/`catalog:`/`npm:`), ikke en blokkeringsliste - alt annet (`git+https:`, URL, `file:`, `link:`,
  * `bruker/repo`-forkortelse, `gitlab:` …) er en ikke-registerkilde.
  *
- * Ikke dekket (DEFERRED/PARTIAL, sagt eksplisitt): lockfil (`pnpm-lock.yaml`), `pnpm-workspace.yaml` (kataloger/overrides) og `.npmrc` (register-oppsett) leses ikke av denne funksjonen -
- * en endring KUN der oppdages ikke. Eieren må se dem i diffen.
+ * Denne funksjonen leser KUN package.json: lockfil, workspace-fil, `.npmrc` og byggfiler leses av porten `ops/evolution/dependency-check.ts` (`supply-files.ts`, `build-files.ts`), aldri her.
  *
  * INGEN avhengigheter (heller ikke zod; kun typeimporter): avhengighetsporten i `ops/evolution` importerer denne filen før noe er installert, og en pakke i `node_modules` som PR-ens egen lockfil har valgt,
  * ville ellers kjørt inne i porten. Formkontrollen (`parsePackageJson`) er derfor skrevet for hånd; en test fester at den godtar og avviser det samme som det tidligere zod-skjemaet.

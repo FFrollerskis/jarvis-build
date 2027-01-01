@@ -59,7 +59,9 @@
     { "job": "worker-watchdog-heartbeat", "test": "apps/api/test/wpops2a-fix1-heartbeat-wiring.test.ts", "calls": ["startWatchdogHeartbeat"] },
     { "job": "experience-ledger-projector", "test": "modules/learning/test/wpci1a-projector-db.test.ts", "calls": ["runExperienceProjection"] },
     { "job": "experience-ledger-retention", "test": "modules/learning/test/wpci1a-isolation-owner-db.test.ts", "calls": ["purgeExpiredExperiences"] },
-    { "job": "telephony-sweep", "test": "modules/telephony/test/wpjx5a-outbound-db.test.ts", "calls": ["sweepTelephony"] }
+    { "job": "telephony-sweep", "test": "modules/telephony/test/wpjx5a-outbound-db.test.ts", "calls": ["sweepTelephony"] },
+    { "job": "knowledge-gap-detect", "test": "modules/knowledge-gap/test/knowledge-gap-db.test.ts", "calls": ["runKnowledgeGapDetection"] },
+    { "job": "knowledge-gap-sweep", "test": "modules/knowledge-gap/test/knowledge-gap-db.test.ts", "calls": ["sweepKnowledgeGaps"] }
   ],
   "other_jobs": [
     { "job": "job-runner-sweep", "file": "ops/job-runner/server.mjs", "test": "ops/job-runner/test/lifecycle.test.mjs", "calls": ["sweep"] }

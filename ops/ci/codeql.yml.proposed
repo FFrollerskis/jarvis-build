@@ -1,0 +1,40 @@
+name: CodeQL
+
+# WP-EV7 (HF2 EV-7): statisk analyse med GitHubs CodeQL. FORSLAG: kjører ikke før eieren kopierer fila til .github/workflows/codeql.yml (beskyttet sti), oppdaterer .github-vakten i
+# ops/ci/test/workflow-contract.test.mjs og slår Actions på. Alternativet uten fil er «default setup» i repo-innstillingene. Status: NOT VERIFIED (ikke kjørt i GitHub).
+# Handlingene er pinnet til commit. Ingen secrets, ingen run-steg, ingen pull_request_target.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [javascript-typescript, actions]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}

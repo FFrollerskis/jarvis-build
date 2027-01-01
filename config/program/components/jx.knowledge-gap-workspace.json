@@ -2,30 +2,38 @@
   "schema_version": "1.0.0",
   "component_id": "jx.knowledge-gap-workspace",
   "title": "Kunnskapshull og arbeidsområder",
-  "summary": "Planlagt mottaker av kunnskapsbehov og arbeidsområder for oppfølging.",
-  "kind": "planned",
+  "summary": "Sovende kunnskapshull-detektor (flagg av): fanger hull fra pålitelige signaler, lagrer dem med proveniens, no-op port mot ekspertruteren og eierens innsyn. Adaptivt arbeidsområde er ikke bygget.",
+  "kind": "module",
   "canonical_owner": {
     "plan": "HF5",
     "subsystem": "JX-7",
     "d_refs": []
   },
-  "runtime_state": "planned",
+  "runtime_state": "dormant",
   "verification": "NOT_VERIFIED",
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": null,
-    "schema_version": null,
-    "files": [],
-    "fingerprint": null,
-    "changed_at": null
+    "version": "0.1.0",
+    "schema_version": "0.1.0",
+    "files": [
+      "modules/knowledge-gap/src/index.ts"
+    ],
+    "fingerprint": "sha256:615215be41b46b8d57f27c422d1a4e979a6eabf9c85f1525c3b17be895f4f103",
+    "changed_at": "2026-12-31T15:00:28.181Z"
   },
-  "code_paths": [],
+  "code_paths": [
+    "modules/knowledge-gap"
+  ],
   "state_store": {
-    "tables": [],
+    "tables": [
+      "knowledge_gap_requests"
+    ],
     "planned_tables": [],
     "runtime_tables": [],
-    "migrations": [],
+    "migrations": [
+      "224_knowledge_gap_requests.sql"
+    ],
     "services": [],
     "files": []
   },
@@ -37,6 +45,41 @@
   ],
   "dependencies": [
     {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.erasure",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.event-contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.ledgers",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.tasks",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.tool-gateway",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
       "component_id": "ua.knowledge",
       "min": "0.1.0",
       "max": "0.x"
@@ -44,19 +87,25 @@
   ],
   "risk": {
     "data_sensitivity": "PRIVATE",
-    "memory_spaces": [],
+    "memory_spaces": [
+      "business",
+      "home",
+      "personal",
+      "project",
+      "shared"
+    ],
     "max_action_class": "none",
     "authority_domain": "knowledge"
   },
   "owner": {
     "role": "owner",
     "escalation": "eier",
-    "runbook": null
+    "runbook": "docs/runbooks/WPJX7A_KNOWLEDGE_GAP.md"
   },
   "pending_work": [
     {
       "wp": "WP-JX7a",
-      "note": "Planlagt: kunnskapshull-forespørsel og port mot ekspertruteren (ingen operasjon til EX er koblet). Ingen antatte detaljer. Migrasjonsnummer (220-249) tildeles av lead.",
+      "note": "Bygd og av (flagg JARVIS_KNOWLEDGE_GAP): porten mot ekspertruteren er no-op, signalene gjentatte spørsmål, møter, mål og metrikkvisshet mangler, og aktivering krever eierens beslutning og portene.",
       "reserved_migrations": []
     },
     {
@@ -66,6 +115,8 @@
     }
   ],
   "notes": [
-    "Ekspertregimet eies av EX og EV (NTB-04): JX oppretter ingen ekspertpakke-tabell, forfremmelsesløype eller eget forskningsbudsjett."
+    "Ekspertregimet eies av EX og EV (NTB-04): JX oppretter ingen ekspertpakke-tabell, forfremmelsesløype eller eget forskningsbudsjett.",
+    "Et kunnskapshull gir aldri autoritet og utfører aldri noe; ruterporten markerer aldri et hull som dekket.",
+    "Koblet i api-prosessen bak JARVIS_KNOWLEDGE_GAP (av som standard); ikke kjøretidsverifisert på NAS."
   ]
 }

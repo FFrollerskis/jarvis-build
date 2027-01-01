@@ -8,7 +8,7 @@ import type { IncidentProducer, ProducerClearing } from "./types.ts";
  */
 export interface SloReportLike {
   as_of: string;
-  slos: Array<{ id: string; label: string; status: "OK" | "BREACH" | "UNKNOWN"; value: number | null; target: number; samples: number; detail: string }>;
+  slos: Array<{ id: string; label: string; status: "OK" | "BREACH" | "UNKNOWN"; value: number | null; target: number; samples: number; detail: string; evidence_detail?: string }>;
 }
 
 export function sloProducer(deps: { report: () => Promise<SloReportLike> }): IncidentProducer {
@@ -22,7 +22,7 @@ export function sloProducer(deps: { report: () => Promise<SloReportLike> }): Inc
         if (slo.status === "BREACH") {
           present.push({
             source_kind: "slo", subject: slo.id, title: `Tjenestemål brutt: ${slo.label}`, severity: "normal", observed_at: report.as_of,
-            evidence: { source_type: "slo_breach", source_ref: slo.id, summary: `${slo.label}: ${slo.detail}` }
+            evidence: { source_type: "slo_breach", source_ref: slo.id, summary: `${slo.label}: ${slo.evidence_detail ?? slo.detail}` }
           });
         } else if (slo.status === "OK") {
           cleared.push({

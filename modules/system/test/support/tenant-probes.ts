@@ -188,6 +188,9 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/owner/experience-ledger": grant(read({ action: "list" }), read({ action: "stats" }), b((v) => ({ action: "get", experience_id: experienceOf(v) }))),
   "/owner/experience-ledger/forget": grant(b((v) => ({ experience_id: experienceOf(v), confirm: true }), { write: true, global: true })),
   "/owner/identity-links": grant(b((v) => ({ action: "list", target_person: v.personId })), b((v) => ({ action: "preview", target_person: v.personId, subject: "sys-kryss-subject" }))),
+  // WP-JX7a: kunnskapshull (flagget er PÅ kun i testprofilen full). Eierens flate: andre slipper aldri inn, og en avvisning (eierkrav + step-up) kan aldri gi 2xx for dem. Flytene lager ingen hull, så avvisningen bruker en gyldig formet id som ikke finnes.
+  "/owner/knowledge-gaps": grant(read(), read({ status: "open", limit: 200 })),
+  "/owner/knowledge-gaps/dismiss": grant(b(() => ({ gap_id: `gap_${"0".repeat(32)}` }), { write: true, global: true })),
   "/owner/memory-data": grant(read({ action: "export", scope: "tenant" }), read({ action: "erasure_plan", scope: "tenant" }), read({ action: "export", scope: "person" })),
   "/owner/surfaces": grant(read()),
   "/personal/actions/preview": grant(b(() => ({ domain: "home", action: "get_state", parameters: {} }), { vendor: true })),
