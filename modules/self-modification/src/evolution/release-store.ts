@@ -42,6 +42,19 @@ export interface ReleaseHistory {
   readonly canary: { readonly deployed: boolean; readonly healthy_after: boolean };
 }
 
+/** Ett lesebilde av registeret, brukt av BÅDE eierens `status` og Evolusjon-senteret (bygges i `apps/api/src/release-view.ts`). Image-id-er er ikke hemmeligheter. */
+export interface ReleasePlaneView {
+  readonly schema_present: boolean;
+  /** Change freeze slik utgivelsesporten ser den nå (systemsignalene og om konstitusjonen er verifisert). */
+  readonly freeze: { readonly frozen: boolean; readonly reasons: readonly string[] };
+  readonly constitution: ConstitutionFact;
+  /** Forbruket i inneværende UTC-time og -døgn; `null` når migrasjon 288 ikke er kjørt. */
+  readonly usage: DeployUsage | null;
+  readonly lkg: { readonly git_sha: string; readonly recorded_at: Date; readonly images: Readonly<Record<string, string>> } | null;
+  readonly chain: ChainState | null;
+  readonly releases: readonly ReleaseSummary[];
+}
+
 export interface ChainState {
   readonly ok: boolean;
   readonly events: number;

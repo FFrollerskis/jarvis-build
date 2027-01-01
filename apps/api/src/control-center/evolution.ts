@@ -6,10 +6,9 @@ import {
   type EvolutionReport, type EvolutionSection
 } from "@jarvis/executive";
 import { BudgetGuard, budgetConfigFromEnv, type BudgetConfig } from "@jarvis/model-gateway";
-import { FREEZE_UNKNOWN_REASONS, creditRunway, forecastBreach, type ReadinessVerdict } from "@jarvis/self-modification";
+import { FREEZE_UNKNOWN_REASONS, creditRunway, forecastBreach, type ReadinessVerdict, type ReleasePlaneView } from "@jarvis/self-modification";
 import { monthTrendSamples } from "../cost-trend.ts";
 import type { Ev0BootStatus } from "../ev0-boot.ts";
-import type { ReleasePlaneView } from "../release-view.ts";
 import type { RunRateReport } from "../run-rate.ts";
 import { DAY_MS, countsNo, safeCategory, safeRef, settle, tenantRows, toInt, toIso, type ControlCenterPool, type Settled } from "./shared.ts";
 

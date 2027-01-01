@@ -1,7 +1,7 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import {
   budgetEvents, changeFreeze, computeDeployUsage, currentLkg, databaseNow, listReleases, releaseSchemaPresent, utcDayStart, verifyReleaseChain,
-  type ChainState, type ConstitutionFact, type DeployUsage, type ReleaseSummary
+  type ReleasePlaneView
 } from "@jarvis/self-modification";
 import { collectReleaseSignals, loadReleaseConstitution, parseReleasePlaneFlag, RELEASE_PLANE_FLAG, type ReleaseSignalDeps } from "./release-signals.ts";
 
@@ -11,17 +11,7 @@ import { collectReleaseSignals, loadReleaseConstitution, parseReleasePlaneFlag, 
  */
 export const RELEASE_VIEW_LIMIT = 5;
 
-export interface ReleasePlaneView {
-  readonly schema_present: boolean;
-  /** Change freeze slik utgivelsesporten ser den nå (systemsignalene og om konstitusjonen er verifisert). */
-  readonly freeze: { readonly frozen: boolean; readonly reasons: readonly string[] };
-  readonly constitution: ConstitutionFact;
-  /** Forbruket i inneværende UTC-time og -døgn; `null` når migrasjon 288 ikke er kjørt. */
-  readonly usage: DeployUsage | null;
-  readonly lkg: { readonly git_sha: string; readonly recorded_at: Date; readonly images: Readonly<Record<string, string>> } | null;
-  readonly chain: ChainState | null;
-  readonly releases: readonly ReleaseSummary[];
-}
+export type { ReleasePlaneView };
 
 export type ReleaseViewDeps = ReleaseSignalDeps & {
   readonly env: Readonly<Record<string, string | undefined>>;
