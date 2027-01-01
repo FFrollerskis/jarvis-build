@@ -281,6 +281,8 @@ describe("F2: eierens klasse D-endring", () => {
     expect(r.body["data"]).toMatchObject({ effective_tier: "T3", floor: "T2", stored: { tier: "T3", tier_epoch: 2, assigned_by_kind: "person", approval_ref: approval.nonce } });
     expect((await events(BA)).at(-1)).toEqual({ kind: "owner_change", from_tier: "T2", to_tier: "T3", tier_epoch: 2, source: "api", approval_ref: approval.nonce });
     expect((await empireAudits(BA)).at(-1)).toMatchObject({ type: "empire.tier_changed", decision: "ALLOW", person_id: OWNER });
+    const changed = (await admin.query("SELECT capability_class, action, payload FROM audit_events WHERE tenant_id = $1 AND type = 'empire.tier_changed' ORDER BY audit_id DESC LIMIT 1", [BA])).rows[0];
+    expect(changed).toMatchObject({ capability_class: "D", action: "set_tier", payload: { approval_ref: approval.nonce, from_tier: "T2", to_tier: "T3", source: "api" } });
     const row = (await admin.query("SELECT tenant_id, tool_id, action, approver_person_id, approving_device_id FROM approvals WHERE nonce = $1", [approval.nonce])).rows;
     expect(row).toEqual([{ tenant_id: BA, tool_id: "empire_tier", action: "set_tier", approver_person_id: OWNER, approving_device_id: S.a.device_id }]);
     expect((await viewOf(api)).data).toMatchObject({ effective_tier: "T3", stored: { tier: "T3", tier_epoch: 2 } });
@@ -498,6 +500,36 @@ describe("F7: virksomhetene er isolert, og bare den suverene eieren (signert eie
   });
 });
 
+describe("F7b: et gulv som har steget uten avstemming heves FØR en godkjenning brukes", () => {
+  it("en kobling registrert med flagget av avstemmes ikke; en endring signert mot det gamle nivået hever først, avvises som foreldet og brenner ingenting", async () => {
+    const seen = (await viewOf(api, S.b)).data;
+    expect(seen.stored.tier).toBe("T2");
+    const done = await run("connections-main.ts", ["register", "--tenant", BB, "--environment", "dev", "--mode", "organization_owned", "--connector", "github", "--label", "github_b", "--data-class", "BUSINESS_CONFIDENTIAL", "--confirm", BB], BASE_FLAGS);
+    expect(done.code, done.out).toBe(0);
+    expect(await tierRow(BB)).toMatchObject({ tier: "T2" });
+    const change: Change = { from_tier: "T2", to_tier: "T4", inventory_digest: seen.inventory_digest };
+    const approval = approve(change, { tenant: BB });
+    const r = await changeTier(api, change, approval, S.b);
+    expect(r.status, JSON.stringify(r.body)).toBe(409);
+    expect(r.body).toMatchObject({ error: "change_rejected", reason: "stale_tier" });
+    expect(await nonceUsed(approval)).toBe(false);
+    expect(await tierRow(BB)).toMatchObject({ tier: "T3", assigned_by_kind: "system" });
+    expect((await events(BB)).at(-1)).toMatchObject({ kind: "forced_raise", from_tier: "T2", to_tier: "T3", source: "api" });
+  });
+
+  it("dobbel innsending av SAMME godkjenning gir nøyaktig én endring", async () => {
+    const view = (await viewOf(api, S.b)).data;
+    const change: Change = { from_tier: "T3", to_tier: "T4", inventory_digest: view.inventory_digest };
+    const approval = approve(change, { tenant: BB });
+    const epoch = (await tierRow(BB))!.tier_epoch;
+    const results = await Promise.all([changeTier(api, change, approval, S.b), changeTier(api, change, approval, S.b)]);
+    expect(results.map((r) => r.status).filter((c) => c === 200), JSON.stringify(results.map((r) => r.body))).toHaveLength(1);
+    expect(await tierRow(BB)).toMatchObject({ tier: "T4", tier_epoch: epoch + 1 });
+    expect((await events(BB)).filter((e) => e.approval_ref === approval.nonce)).toHaveLength(1);
+    expect(await scalar("SELECT count(*) AS n FROM approvals WHERE nonce = $1", [approval.nonce])).toBe(1);
+  });
+});
+
 describe("F8: Sikkerhet-senteret viser nivået", () => {
   it("virksomhet A: seksjonen empire_tier med nivå, gulv, epoke og lukkede årsakskoder; ingen knapp", async () => {
     const sections = await securityCenter(api, S.a);
@@ -547,8 +579,8 @@ describe("F9: kill switch", () => {
 
 describe("F10: en suspendert virksomhet kan ikke endres", () => {
   it("organisasjonen settes suspendert: endringen nektes og ingenting skrives", async () => {
-    const digest = (await viewOf(api, S.b)).data.inventory_digest;
-    const change: Change = { from_tier: "T2", to_tier: "T3", inventory_digest: digest };
+    const view = (await viewOf(api, S.b)).data;
+    const change: Change = { from_tier: view.stored.tier, to_tier: view.stored.tier === "T4" ? "T3" : "T4", inventory_digest: view.inventory_digest };
     const client = await admin.connect();
     try {
       await client.query("BEGIN");

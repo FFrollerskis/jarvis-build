@@ -182,6 +182,54 @@ describe("MCE1 avstemming: tildeling, tvungen heving, aldri automatisk senking",
     expect((await view(T5)).floor).toBe("T2");
   });
 
+  it("hver autoritativ kilde leses som runtime-rollen uansett minnerom (ellers ville gulvet blitt for lavt), og avsluttede rader teller ikke", async () => {
+    const T6 = "t-sources";
+    await seedBusiness(db.adminPool, T6, "owner-a");
+    const q = (sql: string, params: unknown[] = [T6]) => db.adminPool.query(sql, params);
+    const reasons = async () => (await view(T6)).floor_reasons;
+    expect(await reasons()).toEqual([]);
+
+    await q("INSERT INTO bank_consents (consent_id, tenant_id, memory_space_id, bank_id, requested_scope, state, expires_at) VALUES ('c-old', $1, 'project', 'b', 'pis', 'active', now() - interval '1 day')");
+    await q("INSERT INTO bank_consents (consent_id, tenant_id, memory_space_id, bank_id, requested_scope, state, revoked_at) VALUES ('c-rev', $1, 'shared', 'b', 'pis', 'active', now())");
+    await q("INSERT INTO bank_consents (consent_id, tenant_id, memory_space_id, bank_id, requested_scope, state) VALUES ('c-rej', $1, 'guest', 'b', 'pis', 'rejected')");
+    await q("INSERT INTO provider_cards (card_id, tenant_id, memory_space_id, idempotency_key, name, purpose, card_type, state) VALUES ('card-old', $1, 'home', 'k-old', 'n', 'p', 'virtual', 'closed')");
+    await q("INSERT INTO bank_accounts (bank_account_id, tenant_id, memory_space_id, provider_account_id, consent_id, bank_id, active) VALUES ('a-old', $1, 'home', 'x-old', 'c-rej', 'b', false)");
+    expect(await reasons(), "utløpt, tilbakekalt, avvist, lukket og inaktivt teller ikke").toEqual([]);
+
+    await q("INSERT INTO health_metric_observations (observation_id, tenant_id, person_id, metric_type, value, unit, source_type, observed_at) VALUES ('h-1', $1, 'owner-a', 'steps', 1, 'n', 'test', now())");
+    expect(await reasons()).toContain("regulatory:special_category_personal_data");
+    await q("INSERT INTO contracts (contract_id, tenant_id, memory_space_id, title) VALUES ('ct-1', $1, 'business', 'x')");
+    expect(await reasons()).toContain("data_class:confidential_ip");
+    await q("INSERT INTO business_companies (company_id, tenant_id, memory_space_id, name) VALUES ('co-1', $1, 'shared', 'x')");
+    expect(await reasons()).toContain("data_class:customer_data");
+    await q("INSERT INTO business_contacts (contact_id, tenant_id, memory_space_id, name) VALUES ('p-1', $1, 'guest', 'x')");
+    expect(await reasons()).toContain("data_class:customer_data");
+    await q("INSERT INTO bank_consents (consent_id, tenant_id, memory_space_id, bank_id, requested_scope, state) VALUES ('c-live', $1, 'business', 'b', 'ais', 'active')");
+    expect(await reasons()).toContain("resource:financial_read");
+    expect(await reasons()).not.toContain("resource:payment_write");
+    await q("INSERT INTO bank_accounts (bank_account_id, tenant_id, memory_space_id, provider_account_id, consent_id, bank_id) VALUES ('a-1', $1, 'project', 'x-1', 'c-live', 'b')");
+    expect((await view(T6)).floor).toBe("T3");
+    await q("INSERT INTO payment_intents (payment_intent_id, tenant_id, memory_space_id, idempotency_key, purpose, amount_ore, vendor_name, account_code) VALUES ('pi-1', $1, 'personal', 'k-1', 'p', 1, 'v', '1920')");
+    expect(await reasons()).toContain("resource:payment_write");
+    // Hele kildesettet, også for tidligere rom: ingenting faller bort fordi et annet rom åpnes.
+    expect((await reconcile(T6)).view.floor_reasons).toEqual(expect.arrayContaining(["regulatory:special_category_personal_data", "data_class:confidential_ip", "data_class:customer_data", "resource:financial_read", "resource:payment_write"]));
+  });
+
+  it("bankkonto, kort og betalingsutkast teller hver for seg", async () => {
+    for (const [suffix, sql, expected] of [
+      ["acct", "INSERT INTO bank_accounts (bank_account_id, tenant_id, provider_account_id, consent_id, bank_id) VALUES ('a-' || $1, $1, 'x', 'c-' || $1, 'b')", "resource:financial_read"],
+      ["card", "INSERT INTO provider_cards (card_id, tenant_id, idempotency_key, name, purpose, card_type) VALUES ('card-' || $1, $1, 'k', 'n', 'p', 'virtual')", "resource:payment_write"],
+      ["intent", "INSERT INTO payment_intents (payment_intent_id, tenant_id, idempotency_key, purpose, amount_ore, vendor_name, account_code) VALUES ('pi-' || $1, $1, 'k', 'p', 1, 'v', '1920')", "resource:payment_write"]
+    ] as const) {
+      const T7 = `t-src-${suffix}`;
+      await seedBusiness(db.adminPool, T7, "owner-a");
+      // Bankkontoen trenger et samtykke (FK); det er avvist, så kun kontoen teller.
+      if (suffix === "acct") await db.adminPool.query("INSERT INTO bank_consents (consent_id, tenant_id, bank_id, state) VALUES ('c-' || $1, $1, 'b', 'rejected')", [T7]);
+      await db.adminPool.query(sql, [T7]);
+      expect((await view(T7)).floor_reasons, suffix).toContain(expected);
+    }
+  });
+
   it("listOrganizationTenants gir kun tenanter med profil", async () => {
     const tenants = await listOrganizationTenants(db.adminPool);
     expect(tenants).toContain("t-rec");
