@@ -13,7 +13,7 @@ const PINNED = {
   // WP-JX6a: context_observations leses nå (selvdiagnosens tilstedeværelse, bak JARVIS_PRESENCE): 41 -> 40.
   // WP-WIRE1a: policy_decisions leses nå av Autoritet-senteret (bak JARVIS_CONTROL_POLICY_JOURNAL): 40 -> 39.
   waivedSides: 39,
-  digest: "61d944b6e60eb0c77b494e50536c864ebe7fce537d3af1e14864c3837dff3082"
+  digest: "bce9724e3709087cc63fdf954cf77412f7844e5f425101922d003ee79c44bfcd"
 };
 
 const register = readConfig<TableRegister>("tables.json");

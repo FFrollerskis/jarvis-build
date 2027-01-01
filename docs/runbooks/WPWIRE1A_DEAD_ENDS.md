@@ -10,6 +10,8 @@
 | 7. Hendelsesprodusentene | aldri startet i noen test | flyttest med de ekte tjenestene og ekte `main.ts` (flagg PÅ og AV); ingen produksjonskode endret | `apps/api/test/wpwire1a-incident-producers-flight.test.ts` |
 | 9. Gammel minne-eksport (`MemoryExporter`) | bygget, aldri kalt, skrev klartekst til en målmappe uten redaksjon | fjernet; eksporten skjer på eierruten, og den kan leveres som Markdown-filer bak `JARVIS_MEMORY_EXPORT_MARKDOWN` | `apps/api/test/wpwire1a-memory-export-{markdown,flight}.test.ts`, `modules/memory/test/export-markdown.test.ts` |
 | 8. Policy-journalen | skrevet (med sluk `db`), men aldri lest | Autoritet-senteret viser tellinger og de siste avslagene bak `JARVIS_CONTROL_POLICY_JOURNAL` | `apps/api/test/wpwire1a-policy-journal{,-db,-flight}.test.ts` |
+| 3. Den personlige kontekstmotoren | ikke koblet; waiverne uten eier, utløp 2027-03-31 | **FRYST**: `pending_work` `WP-CTX1` i `config/program/components/ua.context.json`; waiverne `context-engine` og `context-observations-writer` eies av `WP-CTX1` til 2027-12-31; ingen kodeendring | `modules/system/test/guard/` |
+| 11. Ubrukt skjema og gammelt minneskjema | waivet | **BEHOLDES**: ingen `DROP`, ingen endring (`unused-schema-*` til 2027-12-31, `legacy-memory-*` til 2027-06-30) | - |
 
 ## Flagg
 
@@ -55,3 +57,7 @@ Sett `JARVIS_MEMORY_EXPORT_MARKDOWN` og/eller `JARVIS_CONTROL_POLICY_JOURNAL` ti
 ## Det som IKKE er koblet (DEFERRED)
 
 Utenfor denne pakken: funn 1 (WP-DX1b), funn 5 (`business_units`), funn 6 (programindeksen for `core.erasure`), funn 12, alle punktene i del b, periodisk fileksport og kontekstsamling.
+
+Innsamling av personlig kontekst (funn 3) er en ny behandling av personopplysninger og krever en vurdering av personvernkonsekvenser (DPIA) og eierens beslutning før noe kobles inn; `JARVIS_PERSONAL_CONTEXT` har ingen effekt.
+
+Merk til del b: med standard oppsett har eieren en `person`-tenant, mens situasjonssveipet bare går gjennom `business`-tenanter (`modules/core/src/services/tenant-catalog.ts`, INCIDENT_LIFECYCLE). Hendelser fra produsentene når derfor ikke oppmerksomhetskøen i det oppsettet (eksisterende oppførsel, ikke endret her).

@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "description": "WP-CRIT1 AC1: produksjonsfiler og programkomponenter som er bygget uten å være koblet inn i en kjørende sammensetning. Hver rad har begrunnelse, eier-WP og utløpsdato; antall og fingeravtrykk er pinnet i unwired.guard.test.ts. Se docs/runbooks/WPCRIT1_CONNECTION_GUARDS.md.",
   "waivers": [
-    { "id": "context-engine", "kind": "unwired", "reason": "Den personlige kontekstmotoren og avledningene brukes ikke av noen rute, verktøy eller jobb; tabellen for kontekstobservasjoner verken skrives eller leses i drift.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31", "files": [
+    { "id": "context-engine", "kind": "unwired", "reason": "Den personlige kontekstmotoren og avledningene brukes ikke av noen rute, verktøy eller jobb; tabellen for kontekstobservasjoner verken skrives eller leses i drift. FRYST til DPIA og eierbeslutning foreligger (WP-CTX1).", "owner_wp": "WP-CTX1", "expires": "2027-12-31", "files": [
       "modules/context/src/derive.ts",
       "modules/context/src/service.ts",
       "modules/context/src/types.ts"
