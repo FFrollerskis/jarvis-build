@@ -59,7 +59,7 @@ function reads(): Readonly<Record<ExperienceLedgerAction, Presentation>> {
       result: { view: "detail", path: "data", nested: true }
     },
     stats: {
-      id: STATS_ID, label_no: "Oversikt", description_no: "Antall erfaringer per kilde og utfall, sperrede kilderader, unnlatelser og rettelser.", capability_class: "A", reversible: true, auto_load: true,
+      id: STATS_ID, label_no: "Oversikt", description_no: "Antall erfaringer per kilde og utfall, sperrede kilderader, unnlatelser og rettelser (en ny rettelse telles etter neste registreringsrunde).", capability_class: "A", reversible: true, auto_load: true,
       fields: [], result: { view: "detail", path: "data", nested: true }
     }
   };

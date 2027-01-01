@@ -62,7 +62,7 @@ Tilbakerulling: fjern `JARVIS_CI_EXPERIENCE` (rutene er borte, 404) eller fjern 
 
 ## 5. Kjente begrensninger
 
-- `corrected` i listen gjelder med en gang; `get` og `ci_session_deltas` fylles av neste prosjektorrunde (sparket rett etter rettelsen; under nødbremsen først når bremsen er av).
+- `corrected` i listen gjelder med en gang; `get`, tellingen i oversikten og `ci_session_deltas` fylles av neste prosjektorrunde (sparket rett etter rettelsen; under nødbremsen først når bremsen er av).
 - En rettelse som peker på en erfarings-id som ikke finnes, undertrykkes for godt. En framtidig produsent som refererer til erfaringer som ikke er fanget ennå, må håndtere det selv.
 - Én rettelse per utfall, ingen angre (glem erfaringen). En ny utførelse registreres først av prosjektoren (høyst fem minutter; under nødbremsen først når bremsen er av), og en rettelse før det gjelder det forrige utfallet.
 - Eieren kan rette også et annet medlems erfaring i tenanten (rettelsen er en datarettighet); den klassifiseres som eier-plattformskriving. Vilkårene for senere konsumenter står i §2.
