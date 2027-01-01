@@ -11,10 +11,11 @@ import { createPool, runMigrations, withTenantTransaction } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { KillSwitch, OwnerControls, PolicyGateway } from "@jarvis/policy";
 import {
-  ToolGateway, createClassCPipeline, isUnrecordedOutcomeReason, listLedgerQueue, resolveLedgerEntry, sweepLedgerTenant,
+  ToolGateway, createClassCPipeline, isUnrecordedOutcomeReason, listLedgerQueue, sweepLedgerTenant,
   type ClassCAdapter, type ToolDefinition, type ToolTransport
 } from "../src/index.ts";
 import { keylessBlockWindowMinutes, keylessFingerprint } from "../src/ledger-trail.ts";
+import { resolveNow } from "./support/ledger-tag.ts";
 
 /**
  * WP-SECFIX25: en skrivende handling (klasse B, C, D) får aldri effekt uten at et holdbart spor finnes FØR den, med eller uten idempotensnøkkel, og en lik skriving utføres ikke mens forrige forsøk mangler et ført utfall (uten avstemming: innenfor vinduet).
@@ -131,7 +132,7 @@ function gateway(defs: ToolDefinition[], options: { classD?: boolean; controls?:
 const run = (g: ToolGateway, tool: string, parameters: Record<string, JsonValue> = { a: 1 }, key?: string, who: IdentityContext = identity, action = "mutate", more: { task_id?: string; trace_id?: string } = {}) =>
   g.execute({ identity: who, tool_id: tool, action, parameters, ...(key !== undefined ? { idempotency_key: key } : {}), ...more });
 const resolve = (g: ToolGateway, key: string, resolution: "executed" | "not_executed") =>
-  resolveLedgerEntry({ pool: app, gateway: g, ownerGate }, stepped, { idempotency_key: key, resolution, provider_checked: true });
+  resolveNow(admin, { pool: app, gateway: g, ownerGate }, stepped, { idempotency_key: key, resolution, provider_checked: true });
 
 const VARIANTS = [
   { name: "B med nøkkel", cls: "B", keyed: true },

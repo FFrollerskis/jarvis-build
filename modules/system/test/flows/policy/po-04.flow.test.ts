@@ -4,6 +4,7 @@ import {
   OwnerDevice, System, defineFlow, settleDailySchedulers, sleep, unsettledSchedulerRows, until,
   type ApiHandle, type HttpResult, type Row, type TenantSeed
 } from "../../../src/index.ts";
+import { LEDGER_EXECUTED_AT_TOKEN_SQL, ledgerStateTag } from "../../../../tool-gateway/src/ledger-reconcile.ts";
 
 /**
  * PO-04: idempotensnøkler og avstemming av et ukjent utfall, gjennom den ekte api-prosessen mot ekte Postgres (RLS).
@@ -11,7 +12,8 @@ import {
  * To skriveveier: kommunikasjonsruten `/comms/action` (leverandør: Slack-faken; uten nøkkel avviser ruten sendingen) og eksperimentruten
  * `/growth/experiments` (Jarvis-eid tilstand, der gatewayens avtrykkskontroll avgjør: samme nøkkel til en annen forespørsel avvises i `enforce`).
  * Krasjet (SIGKILL) skjer etter at Slack har tatt imot meldingen og før svaret når fram: journalraden står `reserved`. Sveipet kaller aldri
- * leverandøren; det flytter raden til `unknown_outcome`, og eieren avgjør den etter en sjekk hos leverandøren.
+ * leverandøren; det flytter raden til `unknown_outcome`, og eieren avgjør den etter en sjekk hos leverandøren - med tilstandsmerkelappen køen ga (WP-LEDGERH1):
+ * en merkelapp fra en eldre utgave av raden avvises uten å endre noe.
  *
  * TID: sveipet tar bare rader eldre enn levetiden (standard 60 min, databasegulv 10 min), så flyten aldrer raden ved å sette `executed_at` tilbake
  * (som databaseadministrator): først 30 minutter (over gulvet, under levetiden - sveipet skal la den stå), deretter to timer. Hver gang slettes dagens
@@ -63,8 +65,25 @@ describe(`${flow.id} idempotensnøkkel: avvist uten nøkkel, samme resultat ved 
       parameters: { experiment_id: EXPERIMENT_ID, variant_key: "kontroll", label, variant_kind: "creative" }, idempotency_key: idempotencyKey
     });
   const queue = (device: OwnerDevice): Promise<HttpResult> => device.post("/tool-ledger/queue", { grant_token: device.grantToken });
-  const resolve = (device: OwnerDevice, ledgerKey: string): Promise<HttpResult> =>
-    device.post("/tool-ledger/resolve", { grant_token: device.grantToken, idempotency_key: ledgerKey, resolution: "executed", provider_checked: true, note: "sjekket hos leverandoeren (sys-fake)" });
+  const resolve = (device: OwnerDevice, ledgerKey: string, stateTag: string): Promise<HttpResult> =>
+    device.post("/tool-ledger/resolve", { grant_token: device.grantToken, idempotency_key: ledgerKey, resolution: "executed", provider_checked: true, note: "sjekket hos leverandoeren (sys-fake)", state_tag: stateTag });
+  /** Velformet merkelapp eieren aldri har fått. */
+  const UNSEEN_TAG = "0".repeat(32);
+  /** Radens EKTE merkelapp, regnet som køen gjør det. En ung rad står ikke i køen, så eieren får den ikke: testen må regne den ut for å bevise at gulvet (10 min) holder også med riktig merkelapp. */
+  const realTagOf = async (ledgerKey: string): Promise<string> => {
+    const row = (await system.db.adminPool.query<{ status: string; postcondition_reason: string | null; executed_at_token: string }>(
+      `SELECT status, postcondition_reason, ${LEDGER_EXECUTED_AT_TOKEN_SQL} AS executed_at_token FROM tool_executions WHERE tenant_id = $1 AND idempotency_key = $2`, [owner.tenantId, ledgerKey]
+    )).rows[0]!;
+    return ledgerStateTag({ idempotency_key: ledgerKey, ...row });
+  };
+  const tagFromQueue = async (): Promise<string> => {
+    const listed = await queue(web);
+    expect(listed.status, listed.text).toBe(200);
+    const entries = (listed.body as { data: { entries: Array<{ idempotency_key: string; state_tag: string }> } }).data.entries;
+    const found = entries.find((entry) => entry.idempotency_key === lostLedgerKey);
+    expect(found?.state_tag).toMatch(/^[0-9a-f]{32}$/);
+    return found!.state_tag;
+  };
   const ledger = (): Promise<Row[]> => system.rows.of("tool_executions", owner.tenantId);
   const ledgerRow = async (ledgerKey: string): Promise<Row> => {
     const rows = await system.rows.of("tool_executions", owner.tenantId, { column: "idempotency_key", value: ledgerKey });
@@ -195,9 +214,15 @@ describe(`${flow.id} idempotensnøkkel: avvist uten nøkkel, samme resultat ved 
     const retry = await act(web, "send", message(CHANNEL_B, lostText), lostKey);
     expect(retry.status, retry.text).toBe(409);
     expect(retry.body).toMatchObject({ error: "outcome_unconfirmed", reason: "execution_in_flight_or_outcome_unknown" });
-    const tooEarly = await resolve(web, lostLedgerKey);
+    // Gulvet: selv med radens riktige merkelapp kan en ung `reserved`-rad ikke avgjøres (kallet kan fortsatt pågå).
+    const tooEarly = await resolve(web, lostLedgerKey, await realTagOf(lostLedgerKey));
     expect(tooEarly.status, tooEarly.text).toBe(409);
     expect(tooEarly.body).toMatchObject({ error: "ledger_resolve_too_early", ledger_status: "reserved" });
+    // En merkelapp eieren aldri har fått avvises for seg, før aldersgulvet, uten å røre raden.
+    const unseen = await resolve(web, lostLedgerKey, UNSEEN_TAG);
+    expect(unseen.status, unseen.text).toBe(409);
+    expect(unseen.body).toMatchObject({ error: "ledger_state_changed", ledger_status: "reserved" });
+    expect(await ledgerRow(lostLedgerKey)).toMatchObject({ status: "reserved", resolution: null, resolved_by: null });
     const young = await queue(web);
     expect(young.status, young.text).toBe(200);
     expect(young.body).toMatchObject({ ok: true, data: { total: 0, entries: [] } });
@@ -252,7 +277,7 @@ describe(`${flow.id} idempotensnøkkel: avvist uten nøkkel, samme resultat ved 
   }, 300_000);
 
   flow.tenantProbe("tenant b får verken se køen, avgjøre eierens rad eller bruke eierens nøkkel, og ser ingen rad av eierens", async () => {
-    for (const res of [await queue(bWeb), await resolve(bWeb, lostLedgerKey), await addVariant(bWeb, "Kontroll A", variantKey), await act(bWeb, "send", message(CHANNEL_B, lostText), lostKey)]) {
+    for (const res of [await queue(bWeb), await resolve(bWeb, lostLedgerKey, UNSEEN_TAG), await addVariant(bWeb, "Kontroll A", variantKey), await act(bWeb, "send", message(CHANNEL_B, lostText), lostKey)]) {
       expect(res.status, res.text).toBe(403);
       expect(res.body).toMatchObject({ error: "owner_required" });
     }
@@ -267,8 +292,17 @@ describe(`${flow.id} idempotensnøkkel: avvist uten nøkkel, samme resultat ved 
     expect(report.proven).toEqual(expect.arrayContaining(["audit_events"]));
   }, 60_000);
 
-  flow.step("eieren avgjør raden etter sjekk hos leverandøren; samme nøkkel gir da det lagrede resultatet uten nytt kall", async () => {
-    const done = await resolve(web, lostLedgerKey);
+  flow.step("eieren avgjør raden etter sjekk hos leverandøren; en merkelapp fra en eldre utgave avvises uten endring; samme nøkkel gir da det lagrede resultatet uten nytt kall", async () => {
+    // Raden endrer seg etter at eieren har lest køen (her: et annet tidspunkt, ett mikrosekund): den gamle merkelappen gjelder ikke lenger.
+    const seen = await tagFromQueue();
+    await system.db.adminPool.query("UPDATE tool_executions SET executed_at = executed_at - interval '1 microsecond' WHERE tenant_id = $1 AND idempotency_key = $2", [owner.tenantId, lostLedgerKey]);
+    const stale = await resolve(web, lostLedgerKey, seen);
+    expect(stale.status, stale.text).toBe(409);
+    expect(stale.body).toMatchObject({ error: "ledger_state_changed", ledger_status: "unknown_outcome" });
+    expect(await ledgerRow(lostLedgerKey)).toMatchObject({ status: "unknown_outcome", resolution: null, resolved_by: null });
+    expect(await audit("tool.ledger_resolved", "comms")).toEqual([]);
+    expect((await audit("tool.ledger_resolve_rejected", "comms")).map((r) => r["decision"])).toEqual(["DENY", "DENY"]);
+    const done = await resolve(web, lostLedgerKey, await tagFromQueue());
     expect(done.status, done.text).toBe(200);
     expect(done.body).toMatchObject({ ok: true, data: { idempotency_key: lostLedgerKey, from_status: "unknown_outcome", to_status: "succeeded", resolution: "executed", capability_class: "D" } });
     expect(await ledgerRow(lostLedgerKey)).toMatchObject({ status: "succeeded", resolution: "executed", resolved_by: owner.personId });
