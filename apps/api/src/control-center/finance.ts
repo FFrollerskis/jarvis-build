@@ -495,7 +495,7 @@ export function createFinanceCenter(deps: FinanceCenterDeps): ControlCenterDefin
             const cStatus: ControlStatus = outcome === "ok" ? "OK" : outcome.startsWith("failed") ? "FAIL" : outcome === "incomplete" ? "WARN" : outcome === "skipped_no_credentials" ? "UNKNOWN" : "UNKNOWN";
             items.push(controlItem({
               id: `check:${c.check}`, label: `Avstemmingssjekk: ${c.check}`, status: cStatus,
-              detail_no: outcome === "ok" ? "Utført uten funn om selve kjøringen." : outcome === "skipped_no_credentials" ? "Hoppet over: mangler credentials hos leverandøren (dvale) - denne delen er IKKE målt." : outcome === "incomplete" ? "Ufullstendig: leverandørlisten er ikke bevist komplett." : `Resultat: ${outcome}.`,
+              detail_no: outcome === "ok" ? "Utført uten funn om selve kjøringen." : outcome === "skipped_no_credentials" ? "Hoppet over: mangler credentials hos leverandøren (dvale) - denne delen er IKKE målt." : outcome === "skipped_connector_frozen" ? "Hoppet over: tilkoblingen er frosset av eieren - denne delen er IKKE målt." : outcome === "incomplete" ? "Ufullstendig: leverandørlisten er ikke bevist komplett." : `Resultat: ${outcome}.`,
               facts: { check: c.check, outcome }
             }));
           }

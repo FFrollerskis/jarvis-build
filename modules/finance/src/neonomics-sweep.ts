@@ -4,7 +4,7 @@ import { inOrgRuntime, listBusinessTenantIds, orgRuntimeFailure, redactForLog, s
 import type { BankingService } from "./banking-service.ts";
 import { BankConsentNotActiveError } from "./banking-types.ts";
 import type { FinanceService } from "./service.ts";
-import { withOwnerFinanceTenant, type FinanceSweepOptions } from "./owner-scope.ts";
+import { sweepFreezeGate, withOwnerFinanceTenant, type FinanceSweepOptions } from "./owner-scope.ts";
 
 export interface NeonomicsSweepResult {
   consents_verified: number;
@@ -47,9 +47,12 @@ export async function runNeonomicsSweepForAllTenants(pool: pg.Pool, banking: Ban
     const result: NeonomicsSweepResult = structuredClone(EMPTY_RESULT);
     try {
       const run = await inOrgRuntime("neonomics-sweep", tenantId, async () => {
+        // Eierens frys stopper alle bankkallene under; de lokale stegene (avstemming/avvik) kjører uansett.
+        const frozen = sweepFreezeGate(options, "neonomics", tenantId, failures);
         try {
           const consents = await banking.listConsents(tenantId, "business", 100);
           for (const consent of consents.filter((c) => c.state === "active")) {
+            if (await frozen()) break;
             try {
               await banking.verifyConsent(tenantId, "business", consent.consent_id);
               result.consents_verified++;
@@ -69,6 +72,7 @@ export async function runNeonomicsSweepForAllTenants(pool: pg.Pool, banking: Ban
           }
           const accounts = await banking.listBankAccounts(tenantId, "business");
           for (const account of accounts) {
+            if (await frozen()) break;
             try {
               const txResult = await banking.syncTransactions(tenantId, "business", account.bank_account_id);
               result.transactions.inserted += txResult.inserted;
@@ -92,7 +96,7 @@ export async function runNeonomicsSweepForAllTenants(pool: pg.Pool, banking: Ban
           failures?.record(tenantId, err, "consent_list");
         }
         try {
-          result.payments = await finance.syncPendingNeonomicsPayments(tenantId, "business");
+          if (!(await frozen())) result.payments = await finance.syncPendingNeonomicsPayments(tenantId, "business");
           // D-442: tjenesten fanger per-betalings-feil og returnerer kun et tall - en leverandørnedetid skal ikke bokføres som en fullført dag.
           if (result.payments.failed > 0) failures?.record(tenantId, `${result.payments.failed} betaling(er) kunne ikke synkes`, "payments");
         } catch (err) {
