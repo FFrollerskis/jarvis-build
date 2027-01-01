@@ -25,17 +25,17 @@ at plassholderen er den eneste eieren, og at regelsettet krever nøyaktig CI-job
 
 ## CI-porter og forslaget til `ci.yml` (WP-OPS2b; UTKAST, ikke aktivt)
 
-Den ekte `.github/workflows/ci.yml` er **uendret** (`BLOCKED_EXTERNAL`: beskyttet sti, og Actions er av). Forslaget ligger i `ops/ci/ci.yml.proposed` og er `NOT VERIFIED` mot en ekte GitHub-konto. De tre jobbnavnene
-(`build-test`, `windows-git-auth`, `gitleaks`) er de samme, så `ruleset-main.draft.json` er uendret, og `enforcement: disabled` står. Portene, tabellen over dem og rollback står i `docs/runbooks/WPOPS2B_CI_GATES.md`.
+Den ekte `.github/workflows/ci.yml` er **uendret** (`BLOCKED_EXTERNAL`: beskyttet sti, og Actions er av). Forslaget ligger i `ops/ci/ci.yml.proposed` og er `NOT VERIFIED` mot en ekte GitHub-konto. Fra WP-EV7 har det en
+fjerde jobb, `supply-chain` (forsyningsportene), ved siden av `build-test`, `windows-git-auth` og `gitleaks`. `ruleset-main.draft.json` navngir bare jobbene i dagens `ci.yml` (testen krever det), så eierens adopsjons-PR må legge `supply-chain` inn i utkastet; `enforcement: disabled` står. Portene, tabellen over dem og rollback står i `docs/runbooks/WPOPS2B_CI_GATES.md`.
 Rekkefølgen for eieren (alt er eier-handlinger; Jarvis gjør ingenting av dette):
 
 1. `node ops/ci/propose-ci.mjs --check` skal si `current`. Se over forskjellen: `git diff --no-index .github/workflows/ci.yml ops/ci/ci.yml.proposed`.
-2. Ta stilling til Actions-budsjettet (anslått tillegg per kjøring står i runbooken, §5; det er en estimert verdi, ikke målt) og til at `dependency-check` er blokkerende på PR.
-3. Eier-PR med to-forelder merge-commit: kopier forslaget til `.github/workflows/ci.yml`. Etter det sier `--check` `adopted`, og kontraktvakten validerer selve `ci.yml`.
-4. Slå på Actions for repoet. Hvor og hva det heter i innstillingene er `unverified`: kontroller mot GitHubs gjeldende dokumentasjon. Se at `build-test`, `windows-git-auth` og `gitleaks` rapporterer.
-5. FØRST DERETTER: kodeeier og regelsett etter «Slik aktiverer du» over, med `enforcement: disabled` først.
+2. Ta stilling til Actions-budsjettet (anslått tillegg per kjøring står i runbooken, §5; det er en estimert verdi, ikke målt) og til at `dependency-check` og `supply-risk` er blokkerende på PR.
+3. Eier-PR med to-forelder merge-commit: kopier forslaget til `.github/workflows/ci.yml` og legg `{ "context": "supply-chain" }` inn i `ruleset-main.draft.json` i samme PR (testen er rød til det er gjort). Etter det sier `--check` `adopted`, og kontraktvakten validerer selve `ci.yml`.
+4. Slå på Actions for repoet. Hvor og hva det heter i innstillingene er `unverified`: kontroller mot GitHubs gjeldende dokumentasjon. Se at `build-test`, `windows-git-auth`, `gitleaks` og `supply-chain` rapporterer.
+5. FØRST DERETTER: kodeeier og regelsett etter «Slik aktiverer du» over, med `enforcement: disabled` først. `supply-chain` må være påkrevd, ellers kan en PR merges mens forsyningsportene er røde.
 
-Forbehold som hører til denne endringen: (a) `dependency-check` er en blokkerende port på PR, og en bevisst avhengighetsendring gjør jobben rød. Med `bypass_actors: []` og én eier kan du låse seg ute: velg en bypass-aktør FØR
+Forbehold som hører til denne endringen: (a) `dependency-check` er en blokkerende port på PR, og en bevisst avhengighetsendring gjør `supply-chain` rød. Med `bypass_actors: []` og én eier kan du låse seg ute: velg en bypass-aktør FØR
 regelsettet settes til `active`. (b) `gitleaks`-porten tolererer to kjente funn på andre grener enn `main` (ratchet 2) til `.gitleaksignore` er ført; den kan ikke strammes før det. (c) Å kopiere forslaget til `.github/` er en endring av en
 beskyttet sti; Evolution-motoren kan aldri gjøre den (E3).
 
@@ -43,7 +43,7 @@ beskyttet sti; Evolution-motoren kan aldri gjøre den (E3).
 
 - **En enkelt eier kan låse seg ute.** GitHub lar ikke forfatteren godkjenne sin egen PR. Med `require_code_owner_review` og én eneste kodeeier må en ANNEN godkjenner finnes, eller du
   må legge til en bypass-aktør (repo-admin, `pull_request`-modus) i `bypass_actors`. Utkastet har bevisst `bypass_actors: []`: dette er en eierbeslutning, ikke noe koden velger.
-- **Actions er av på det nye repoet** (se PROJECT_STATUS). De påkrevde jobbene (`build-test`, `windows-git-auth`, `gitleaks`) rapporterer ikke før Actions er på, og PR-er blir da
+- **Actions er av på det nye repoet** (se PROJECT_STATUS). De påkrevde jobbene (`build-test`, `windows-git-auth`, `gitleaks`, og `supply-chain` etter adopsjon) rapporterer ikke før Actions er på, og PR-er blir da
   umulige å merge. Slå på Actions først, eller fjern regelen `required_status_checks`.
 - **Merge-protokollen** (CLAUDE.md) krever to-forelder merge-commit: derfor ingen `required_linear_history`, og `allowed_merge_methods` er kun `merge`.
 - **Uverifiserte feltnavn og plan-avhengighet** (`unverified`): `allowed_merge_methods`, `~DEFAULT_BRANCH`, `evaluate`-modus og om regelsett/kodeeier-krav er tilgjengelig på din

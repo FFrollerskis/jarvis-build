@@ -15,7 +15,8 @@ import { gateRunLine, parseWorkflow } from "../lib/workflow.mjs";
  */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const read = (rel) => readFileSync(join(ROOT, rel), "utf8");
-const ENTRIES = ["ops/ci/run-gates.mjs", "ops/evolution/dependency-check.ts"];
+/** WP-EV7: portene mellom installasjonen og `pnpm -r rebuild` skal heller ikke laste noe fra node_modules (ingen avhengighetskode har kjørt ennå, og ingen skal det gjennom dem). */
+const ENTRIES = ["ops/ci/run-gates.mjs", "ops/evolution/dependency-check.ts", "ops/supply/install-scripts.ts", "ops/supply/risk.ts", "ops/supply/sbom.ts"];
 /** Importformene Node laster. `import type`/`export type` fjernes av type-strippingen og lastes aldri. */
 const SPECIFIERS = [
   /^[ \t]*(?:import|export)\b(?![ \t]+type\b)[^;'"`]*?\bfrom[ \t\n]*["']([^"']+)["']/gm,
@@ -60,7 +61,7 @@ describe("porten har ingen avhengigheter", () => {
   });
 
   it("skanningen har faktisk gått gjennom hele porten (ikke en tom liste)", () => {
-    for (const file of ["ops/ci/lib/cli.mjs", "ops/ci/lib/runner.mjs", "ops/evolution/supply-files.ts", "ops/evolution/lockfile.ts", "ops/evolution/lockfile-yaml.ts", "modules/self-modification/src/evolution/supply-chain.ts"]) expect(files).toContain(file);
+    for (const file of ["ops/ci/lib/cli.mjs", "ops/ci/lib/runner.mjs", "ops/evolution/supply-files.ts", "ops/evolution/lockfile.ts", "ops/evolution/lockfile-yaml.ts", "modules/self-modification/src/evolution/supply-chain.ts", "ops/supply/lock-graph.ts", "ops/supply/registry-fetch.ts"]) expect(files).toContain(file);
     expect(specifiersOf('import { z } from "zod";\nimport type { A } from "./a.ts";\nimport "x";\nawait import("y");\nrequire("z")')).toEqual(["zod", "x", "y", "z"]);
   });
 });
@@ -117,8 +118,8 @@ function proposedGateLine() {
   const manifest = loadManifest(join(ROOT, "config/ci/gates.json"));
   const pins = JSON.parse(read("config/ci/pins.json"));
   const proposal = renderProposal(read("ops/ci/test/fixtures/ci.pre-ops2b.yml"), manifest, pins);
-  const build = parseWorkflow(proposal).jobs.find((j) => j.id === "build-test");
-  const step = build.steps.find((s) => s.run === gateRunLine("dependency-check"));
+  const job = parseWorkflow(proposal).jobs.find((j) => j.id === "supply-chain");
+  const step = job.steps.find((s) => s.run === gateRunLine("dependency-check"));
   return step.run;
 }
 
