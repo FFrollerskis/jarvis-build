@@ -39,6 +39,7 @@ Registeret holder rede på utgivelsen av en commit gjennom trinnene `shadow -> s
 2. Signer konstitusjonen: følg `EV0_CONSTITUTION_SIGNING.md` (manifestet, `constitution.v1.sig` og `constitution.pub.pem` i repoet via en eier-PR), fest `JARVIS_CONSTITUTION_PUBKEY_SHA256` og `JARVIS_CONSTITUTION_MIN_VERSION` i `.env`, og bygg api-imaget på nytt (`config/` kopieres inn i imaget). Uten dette kan alt leses, men **hvert** trinnskifte nektes (`freeze:constitution_unverified`).
 3. Sett `JARVIS_EV_RELEASE_PLANE=on` i `.env` og start api på nytt. Kun `on` er på; usatt eller tom er av; alt annet (også `off`) stopper api-oppstarten (`release_plane_flag_invalid_refusing_to_start`) og gir exit 2 i CLI-en.
 4. Vil du se EV-8-delen i senteret, må også `JARVIS_CONTROL_CENTER_EVOLUTION=on` være satt.
+5. Eval-laben må være i bruk (`JARVIS_EV_EVAL_RUNS=on`, se `WPEV4_EVAL_LAB.md`), og gullstandarden må ha **minst 20 oppgaver** som begge kjøringene faktisk får svar på. Færre gir alltid dommen `insufficient_data`, og ingen utgivelse går videre (`eval_not_passed`).
 
 Av igjen: fjern flagget og start på nytt. Registeret blir liggende; ruten viser ikke EV-8, og alle skrivende kommandoer nektes.
 
@@ -71,7 +72,7 @@ Vanlig rekkefølge:
 
 1. **Grunnlinje** (én gang, før første utgivelse): registrer versjonen som kjører nå: `record manifest --sha <kjørende sha> --health healthy --lkg --manifest-stdin --confirm <tenant_id> < manifest.json`.
 2. `plan` for kandidaten (utgivelsen står i `shadow`).
-3. Kjør eval-lab med `request_id` `rel:<sha>` for kandidaten, og døm sammenligningen `pass` (se `WPEV4_EVAL_LAB.md`).
+3. Kjør gullstandarden for kandidaten med `request_id` `rel:<sha>` (ved nytt forsøk `rel:<sha>:2`; samme `request_id` gir samme kjøring) og en baseline-kjøring, og døm den blinde sammenligningen slik at den blir `pass` (se `WPEV4_EVAL_LAB.md`).
 4. `advance --release <id> --eval <evc_…> --review <ref>` -> `staging`. Sammenligningen og referansen lagres; senere trinn trenger dem ikke på nytt.
 5. Rull ut i staging selv, og `record deploy --release <id> --stage staging`.
 6. `advance` -> `canary`. Rull ut canary selv, `record deploy --stage canary`, og `record manifest --release <id> --health healthy`.
@@ -91,7 +92,7 @@ Registeret ruller ikke tilbake noe.
 - Utrullinger du gjør uten å registrere dem, telles ikke i budsjettet. Registeret kan ikke vite om dem.
 - Klassen og typen oppgis av deg; registeret kontrollerer bare gulvet.
 - Helsedommen og review-referansen er attestert av deg.
-- Eval-bindingen bygger på `request_id`, som den som startet kjøringen har valgt.
+- Eval-laben kjører en **modell** gjennom ModelGateway i den installasjonen som kjører nå, ikke kandidatcommitens kode. Bindingen `rel:<sha>` i `request_id` er din attestasjon av at kjøringene gjelder denne utgivelsen. En endring i prompt, personlighet eller ruting måles derfor bare så langt kjøringene du starter faktisk bruker den (kandidat-evaluering uten sideeffekter hører til del c).
 - LKG må være en **annen commit** enn kandidaten. En ren konfigendring uten ny commit kan derfor ikke gå gjennom registeret.
 - En fjernet hale av hendelseskjeden (de siste hendelsene slettet av en administrator med triggerne avslått) oppdages ikke av kjeden alene.
 - Endring av migrasjonsskjema under en utrulling er ikke en del av registeret.
