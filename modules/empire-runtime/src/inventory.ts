@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { CONNECTION_MODES, DataSensitivitySchema, canonicalStringify, type CapabilityClass, type DataSensitivity, type JsonValue, type OrgLifecycleState } from "@jarvis/contracts";
 import {
   DATA_CLASSES, REGULATORY_FLAGS, RESOURCE_KINDS, computeEffectiveTier,
-  type DataClass, type EntityLifecycle, type RegulatoryFlag, type ResourceKind, type Tier, type TierInputs
+  type DataClass, type EntityLifecycle, type ResourceKind, type Tier, type TierInputs
 } from "@jarvis/empire";
 
 /**
@@ -39,7 +39,6 @@ export interface InventoryFacts {
   readonly contract_records: boolean;
   /** Aktive medlemmer som ikke er eier: virksomheten behandler ansatt-/brukerdata. */
   readonly non_owner_members: boolean;
-  readonly health_observations: boolean;
 }
 
 export type InventoryRejection = "lifecycle_unknown" | "unknown_connector" | "unknown_connection_value" | "unknown_consent_scope";
@@ -98,7 +97,6 @@ export function deriveInventory(tenantId: string, facts: InventoryFacts, catalog
 
   const resources = new Set<ResourceKind>();
   const data = new Set<DataClass>();
-  const regulatory = new Set<RegulatoryFlag>();
   let authority: "none" | CapabilityClass = "none";
 
   for (const connection of facts.connections) {
@@ -132,13 +130,13 @@ export function deriveInventory(tenantId: string, facts: InventoryFacts, catalog
   if (facts.customer_records) data.add("customer_data");
   if (facts.contract_records) data.add("confidential_ip");
   if (facts.non_owner_members) data.add("employee_data");
-  if (facts.health_observations) regulatory.add("special_category_personal_data");
 
   const inputs: TierInputs = {
     resources: [...resources].sort(),
     data_classes: [...data].sort(),
     authority_class: authority,
-    regulatory_flags: [...regulatory].sort()
+    // Ingen autoritativ kilde setter regulatoriske flagg i dag (helsetabellen er lukket for andre moduler, se runbooken).
+    regulatory_flags: []
   };
   const computation = computeEffectiveTier(inputs);
   return {

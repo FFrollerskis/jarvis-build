@@ -49,13 +49,13 @@ Gulvet er maks av gulvene til signalene (gulvtabellen i `modules/empire/src/tier
 | `business_contacts`, `business_companies` | finnes | `customer_data` |
 | `contracts` | finnes | `confidential_ip` |
 | `person_tenants` (aktiv, ikke eier, innenfor gyldighetsvinduet) | finnes | `employee_data` |
-| `health_metric_observations` | finnes | regulatorisk `special_category_personal_data` |
 
 Alle tabeller leses som runtime-rollen med virksomhetens tenant-kontekst og alle minnerom åpnet (ellers ville romregler skjult rader og gitt et for lavt gulv).
 
 **Kjente hull (gulvet kan bli for LAVT, ikke for høyt):**
 - Kun **registrerte** koblinger telles. Eldre, miljøkonfigurerte connectorer uten rad i registeret vises ikke. Med `JARVIS_MC_CONNECTIONS=enforce` er registeret eneste vei; uten det bør virksomhetens koblinger registreres før nivået brukes til noe.
-- Det finnes ingen autoritativ kilde for regulatoriske flagg utover helsedata (`financial_regulated`, `health_regulated`, `critical_infrastructure` osv. settes aldri i dag), og ikke for signalene `payroll_system`, `security_admin`, `recovery_root`, `ownership_control`, `root_cloud_ownership`, `authority_plane`, `security_constitution` eller dataklassene `payroll_data`, `legal_privileged`, `regulated_data`, `security_critical`. Ingen av T4-signalene kan derfor utledes i dag.
+- Helsedata brukes bevisst IKKE: helsetabellen er lukket for alle moduler utenom helsemodulen og slettekjeden (utførelsesvern, vakten i `wpg2-health-intake`), så en virksomhet med helseobservasjoner får ikke høyere gulv av dem. Å endre det krever en navngitt beslutning (DEFERRED).
+- Det finnes ingen autoritativ kilde for regulatoriske flagg (`financial_regulated`, `health_regulated`, `special_category_personal_data`, `critical_infrastructure` osv. settes aldri i dag), og ikke for signalene `payroll_system`, `security_admin`, `recovery_root`, `ownership_control`, `root_cloud_ownership`, `authority_plane`, `security_constitution` eller dataklassene `payroll_data`, `legal_privileged`, `regulated_data`, `security_critical`. Ingen av T4-signalene kan derfor utledes i dag.
 
 ## 4. Slik endres nivået (klasse D)
 

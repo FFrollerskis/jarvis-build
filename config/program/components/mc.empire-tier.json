@@ -97,11 +97,6 @@
       "component_id": "ua.finance",
       "min": "0.1.0",
       "max": "0.x"
-    },
-    {
-      "component_id": "ua.health",
-      "min": "0.1.0",
-      "max": "0.x"
     }
   ],
   "risk": {

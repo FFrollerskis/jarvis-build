@@ -4,7 +4,7 @@ import type { ConnectionFact, InventoryFacts } from "./inventory.ts";
 
 /**
  * WP-MCE1: leser inventaret for ÉN virksomhet i en ÅPEN transaksjon med tenant-konteksten satt. Hver spørring filtrerer EKSPLISITT på `tenant_id` (CLI-ene kjører på admin-poolen som omgår RLS), og alle minnerom åpnes transaksjonslokalt fordi
- * finans-, CRM-, kontrakt- og helsetabellene har romregler: et rom som ikke er åpnet ville gitt et for LAVT gulv. Enhver feil kastes (kalleren regner virksomheten som uavklart); ingen feil blir til «tomt inventar».
+ * finans-, CRM- og kontrakttabellene har romregler: et rom som ikke er åpnet ville gitt et for LAVT gulv. Enhver feil kastes (kalleren regner virksomheten som uavklart); ingen feil blir til «tomt inventar».
  *
  * Returnerer `null` når tenanten ikke har en organisasjonsprofil (ikke en virksomhet).
  */
@@ -34,8 +34,7 @@ export async function readInventoryFacts(client: pg.PoolClient, tenantId: string
        EXISTS (SELECT 1 FROM contracts WHERE tenant_id = $1) AS contract_records,
        EXISTS (SELECT 1 FROM person_tenants pt
                 WHERE pt.tenant_id = $1 AND pt.role <> 'owner' AND pt.person_id IS DISTINCT FROM $2
-                  AND pt.status = 'active' AND (pt.valid_from IS NULL OR pt.valid_from <= now()) AND (pt.valid_to IS NULL OR pt.valid_to > now())) AS non_owner_members,
-       EXISTS (SELECT 1 FROM health_metric_observations WHERE tenant_id = $1) AS health_observations`,
+                  AND pt.status = 'active' AND (pt.valid_from IS NULL OR pt.valid_from <= now()) AND (pt.valid_to IS NULL OR pt.valid_to > now())) AS non_owner_members`,
     [tenantId, profile.owner_person_id]
   );
   const flag = flags.rows[0] as Record<string, boolean>;
@@ -48,7 +47,6 @@ export async function readInventoryFacts(client: pg.PoolClient, tenantId: string
     payment_intents: flag["payment_intents"] === true,
     customer_records: flag["customer_records"] === true,
     contract_records: flag["contract_records"] === true,
-    non_owner_members: flag["non_owner_members"] === true,
-    health_observations: flag["health_observations"] === true
+    non_owner_members: flag["non_owner_members"] === true
   };
 }

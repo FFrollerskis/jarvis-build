@@ -223,8 +223,6 @@ describe("MCE1 avstemming: tildeling, tvungen heving, aldri automatisk senking",
     await q("INSERT INTO bank_accounts (bank_account_id, tenant_id, memory_space_id, provider_account_id, consent_id, bank_id, active) VALUES ('a-old', $1, 'home', 'x-old', 'c-rej', 'b', false)");
     expect(await reasons(), "utløpt, tilbakekalt, avvist, lukket og inaktivt teller ikke").toEqual([]);
 
-    await q("INSERT INTO health_metric_observations (observation_id, tenant_id, person_id, metric_type, value, unit, source_type, observed_at) VALUES ('h-1', $1, 'owner-a', 'steps', 1, 'n', 'test', now())");
-    expect(await reasons()).toContain("regulatory:special_category_personal_data");
     await q("INSERT INTO contracts (contract_id, tenant_id, memory_space_id, title) VALUES ('ct-1', $1, 'business', 'x')");
     expect(await reasons()).toContain("data_class:confidential_ip");
     await q("INSERT INTO business_companies (company_id, tenant_id, memory_space_id, name) VALUES ('co-1', $1, 'shared', 'x')");
@@ -235,11 +233,12 @@ describe("MCE1 avstemming: tildeling, tvungen heving, aldri automatisk senking",
     expect(await reasons()).toContain("resource:financial_read");
     expect(await reasons()).not.toContain("resource:payment_write");
     await q("INSERT INTO bank_accounts (bank_account_id, tenant_id, memory_space_id, provider_account_id, consent_id, bank_id) VALUES ('a-1', $1, 'project', 'x-1', 'c-live', 'b')");
-    expect((await view(T6)).floor).toBe("T3");
+    expect((await view(T6)).floor).toBe("T2");
     await q("INSERT INTO payment_intents (payment_intent_id, tenant_id, memory_space_id, idempotency_key, purpose, amount_ore, vendor_name, account_code) VALUES ('pi-1', $1, 'personal', 'k-1', 'p', 1, 'v', '1920')");
     expect(await reasons()).toContain("resource:payment_write");
+    expect((await view(T6)).floor).toBe("T3");
     // Hele kildesettet, også for tidligere rom: ingenting faller bort fordi et annet rom åpnes.
-    expect((await reconcile(T6)).view.floor_reasons).toEqual(expect.arrayContaining(["regulatory:special_category_personal_data", "data_class:confidential_ip", "data_class:customer_data", "resource:financial_read", "resource:payment_write"]));
+    expect((await reconcile(T6)).view.floor_reasons).toEqual(expect.arrayContaining(["data_class:confidential_ip", "data_class:customer_data", "resource:financial_read", "resource:payment_write"]));
   });
 
   it("bankkonto, kort og betalingsutkast teller hver for seg", async () => {

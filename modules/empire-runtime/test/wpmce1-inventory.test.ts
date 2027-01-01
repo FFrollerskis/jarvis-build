@@ -5,7 +5,7 @@ import { FLOOR_REASON_CODES, deriveInventory, empireFlagOn, inventoryDigest, typ
 import { TEST_CATALOG } from "./support/db.ts";
 
 const EMPTY: InventoryFacts = {
-  lifecycle_state: "active", connections: [], bank_consent_scopes: [], bank_accounts: false, payment_cards: false, payment_intents: false, customer_records: false, contract_records: false, non_owner_members: false, health_observations: false
+  lifecycle_state: "active", connections: [], bank_consent_scopes: [], bank_accounts: false, payment_cards: false, payment_intents: false, customer_records: false, contract_records: false, non_owner_members: false
 };
 const facts = (patch: Partial<InventoryFacts>): InventoryFacts => ({ ...EMPTY, ...patch });
 const conn = (connector_id: string, patch: Partial<ConnectionFact> = {}): ConnectionFact => ({ connector_id, mode: "organization_owned", data_class: "PUBLIC_OR_LOW_SENSITIVITY", ...patch });
@@ -90,16 +90,15 @@ describe("MCE1 inventar: avledning av gulvet", () => {
     }
   });
 
-  it("bankkontoer, kort og betalingsutkast; kunder, kontrakter, medlemmer og helsedata", () => {
+  it("bankkontoer, kort og betalingsutkast; kunder, kontrakter og medlemmer", () => {
     expect(derive({ bank_accounts: true }).inputs).toMatchObject({ resources: ["financial_read"], data_classes: ["financial_reporting"] });
     expect(derive({ payment_cards: true }).inputs.resources).toEqual(["payment_write"]);
     expect(derive({ payment_intents: true }).inputs.resources).toEqual(["payment_write"]);
     expect(derive({ customer_records: true }).inputs.data_classes).toEqual(["customer_data"]);
     expect(derive({ contract_records: true }).inputs.data_classes).toEqual(["confidential_ip"]);
     expect(derive({ non_owner_members: true }).inputs.data_classes).toEqual(["employee_data"]);
-    const health = derive({ health_observations: true });
-    expect(health.inputs.regulatory_flags).toEqual(["special_category_personal_data"]);
-    expect(health.floor).toBe("T3");
+    // Ingen kilde setter regulatoriske flagg (helsetabellen leses ikke: utførelsesvernet i wpg2-health-intake lukker den for andre moduler).
+    expect(derive({ bank_accounts: true, non_owner_members: true }).inputs.regulatory_flags).toEqual([]);
   });
 
   it("livssyklus: suspendert, under avvikling og arkivert er suspended; slettet er removed", () => {
@@ -121,7 +120,7 @@ describe("MCE1 inventar: avledning av gulvet", () => {
     expect(new Set(FLOOR_REASON_CODES).size).toBe(32);
     const everything = derive({
       connections: [conn("github", { mode: "delegated_user", data_class: "PRIVATE" }), conn("vercel", { data_class: "SECRET_RESTRICTED" }), conn("fiken", { mode: "restricted_finance", data_class: "SECRET_RESTRICTED" })],
-      customer_records: true, contract_records: true, health_observations: true
+      customer_records: true, contract_records: true
     });
     for (const reason of everything.reasons) expect(FLOOR_REASON_CODES, reason).toContain(reason);
   });
