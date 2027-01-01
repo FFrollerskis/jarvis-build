@@ -48,6 +48,8 @@ async function ownerCorrectsMember(): Promise<{ tenant: string; owner: string; m
 }
 
 const deltas = async (tenant: string): Promise<number> => ((await db.admin.query("SELECT count(*)::int AS n FROM ci_session_deltas WHERE tenant_id = $1", [tenant])).rows[0] as { n: number }).n;
+const experiences = async (tenant: string): Promise<number> => ((await db.admin.query("SELECT count(*)::int AS n FROM ci_experiences WHERE tenant_id = $1", [tenant])).rows[0] as { n: number }).n;
+const spaceOf = async (experience: string): Promise<string> => ((await db.admin.query("SELECT memory_space_id FROM ci_experiences WHERE experience_id = $1", [experience])).rows[0] as { memory_space_id: string }).memory_space_id;
 
 describe("rettelsen overlever aldri slettingen av det den peker på", () => {
   it("kontroll: uten sletting blir rettelsen et delta", async () => {
@@ -68,5 +70,23 @@ describe("rettelsen overlever aldri slettingen av det den peker på", () => {
     // Hendelsesraden beholdes (append-only) og bærer kun referanser: ingen tekst fra erfaringen eller kilden.
     const events = (await db.admin.query("SELECT payload::text AS payload FROM events WHERE tenant_id = $1 AND type = 'CorrectionReceived'", [s.tenant])).rows as Array<{ payload: string }>;
     expect(events).toHaveLength(1);
+  });
+
+  it.each([
+    ["rommet", async (s: { tenant: string; experience: string }): Promise<ErasureScope> => ({ type: "memory_space", tenant_id: s.tenant, memory_space_id: (await spaceOf(s.experience)) as "business" })],
+    ["tenanten", async (s: { tenant: string }): Promise<ErasureScope> => ({ type: "tenant", tenant_id: s.tenant })]
+  ])("slettes %s mellom rettelse og prosjeksjon, fanges rettelsen aldri og ingenting avledet blir liggende", async (_name, scopeOf) => {
+    const s = await ownerCorrectsMember();
+    const scope = await scopeOf(s);
+    const erasure = service(s.owner, [s.tenant]);
+    const preview = await erasure.previewErasure(scope);
+    const result = await erasure.executeErasure({ scope, requestId: `req-${randomUUID()}`, identity: identity(s.tenant, s.owner), expectedCounts: preview.affected });
+    expect(result.status, result.error).toBe("completed");
+
+    expect(await project(s.tenant)).toMatchObject({ deltas: 0 });
+    expect(await deltas(s.tenant)).toBe(0);
+    expect(await experiences(s.tenant)).toBe(0);
+    const events = (await db.admin.query("SELECT count(*)::int AS n FROM events WHERE tenant_id = $1 AND type = 'CorrectionReceived'", [s.tenant])).rows[0] as { n: number };
+    expect(events.n).toBe(1);
   });
 });

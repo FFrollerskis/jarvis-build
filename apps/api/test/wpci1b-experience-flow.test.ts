@@ -38,7 +38,7 @@ let stopPg: (() => Promise<void>) | undefined;
 let pgPort = 0;
 let admin: pg.Pool;
 const children: ChildProcess[] = [];
-const sources = { research: "", coding: "", read: "", write: "", retried: "", ignored: "", escalated: "", situation: "" };
+const sources = { research: "", coding: "", resolved: "", write: "", retried: "", ignored: "", escalated: "", situation: "" };
 
 interface Running { child: ChildProcess; log: () => string; exit: () => number | null | undefined; baseUrl: string }
 interface Reply { status: number; body: Record<string, any>; text: string } // eslint-disable-line @typescript-eslint/no-explicit-any -- testens svar-JSON er bevisst løst typet
@@ -119,9 +119,9 @@ const outcomeOf = async (experienceId: string): Promise<[string, string]> => {
   return [row.outcome_status, row.outcome_basis];
 };
 const correctionEvents = async (): Promise<number> => Number((await q<{ n: string }>("SELECT count(*) AS n FROM events WHERE tenant_id = $1 AND type = 'CorrectionReceived'", [TENANT]))[0]!.n);
-const ids = (): Record<"research" | "coding" | "read" | "write" | "retried" | "ignored" | "escalated", string> => ({
+const ids = (): Record<"research" | "coding" | "resolved" | "write" | "retried" | "ignored" | "escalated", string> => ({
   research: experienceIdFor(TENANT, "tasks", sources.research), coding: experienceIdFor(TENANT, "tasks", sources.coding),
-  read: experienceIdFor(TENANT, "tool_executions", sources.read), write: experienceIdFor(TENANT, "tool_executions", sources.write), retried: experienceIdFor(TENANT, "tool_executions", sources.retried),
+  resolved: experienceIdFor(TENANT, "tool_executions", sources.resolved), write: experienceIdFor(TENANT, "tool_executions", sources.write), retried: experienceIdFor(TENANT, "tool_executions", sources.retried),
   ignored: experienceIdFor(TENANT, "situation_signal_log", sources.ignored), escalated: experienceIdFor(TENANT, "situation_signal_log", sources.escalated)
 });
 
@@ -153,12 +153,14 @@ beforeAll(async () => {
     [DEVICE, TENANT, OWNER, keys.publicKey.export({ type: "spki", format: "pem" }).toString()]
   );
   // Kildene fra ekte tabeller, lagt inn FØR oppstart (kanarien står i alle råfeltene): to jobber (to profiler), tre verktøyutførelser og to signaler om samme situasjon (ignorert, så eskalert).
+  // Verktøyledgeren skriver kun for skrivende handlinger (klasse A journalføres ikke), så radene er klasse B slik produksjonen kan lage dem.
   const who = { tenant: TENANT, person: OWNER };
+  const write = { ...who, tool: "executive", action: "resolve_situation" };
   sources.research = await insertTask(admin, who);
   sources.coding = await insertTask(admin, { ...who, contract: { agent_profile: "coding" } });
-  sources.read = await insertToolExecution(admin, { ...who, tool: "executive", action: "get_connector_status", taskId: sources.research });
-  sources.write = await insertToolExecution(admin, { ...who, tool: "executive", action: "resolve_situation", taskId: sources.research });
-  sources.retried = await insertToolExecution(admin, { ...who, tool: "executive", action: "get_connector_status", status: "failed", taskId: sources.research });
+  sources.resolved = await insertToolExecution(admin, { ...write, taskId: sources.research, resolved: true });
+  sources.write = await insertToolExecution(admin, { ...write, taskId: sources.research });
+  sources.retried = await insertToolExecution(admin, { ...write, status: "failed", taskId: sources.research });
   sources.situation = await insertSituation(admin, { tenant: TENANT, space: "home" });
   sources.ignored = await insertSignal(admin, { ...who, space: "home", situationId: sources.situation, stage: "ignore", recordedDaysAgo: 3 });
   sources.escalated = await insertSignal(admin, { ...who, space: "home", situationId: sources.situation, stage: "escalate", priority: "high", recordedDaysAgo: 1 });
@@ -179,10 +181,12 @@ describe("WP-CI1b DoD-flyt gjennom den ekte main.ts", () => {
       await waitFor(first, async () => (await experienceCount()) >= 7, 90_000, "sju erfaringer");
       expect(await experienceCount()).toBe(7);
       const families = (await q<{ task_family: string }>("SELECT DISTINCT task_family FROM ci_experiences WHERE tenant_id = $1", [TENANT])).map((r) => r.task_family);
-      expect(families).toEqual(expect.arrayContaining(["agent.readonly", "agent.mutating", "tool.read", "tool.write_reversible", "situation.omission"]));
-      expect(await outcomeOf(id.read)).toEqual(["SUCCESS", "read_completed"]);
+      expect(families).toEqual(expect.arrayContaining(["agent.readonly", "agent.mutating", "tool.write_reversible", "situation.omission"]));
+      // SUCCESS finnes kun med bevis (her: eierens avklaring); «utført» uten bevis er UNKNOWN.
+      expect(await outcomeOf(id.resolved)).toEqual(["SUCCESS", "owner_resolved"]);
+      expect(await outcomeOf(id.write)).toEqual(["UNKNOWN", "unverified"]);
       expect(await outcomeOf(id.retried)).toEqual(["FAILED", "reported_failure"]);
-      for (const unknown of [id.write, id.research, id.coding, id.ignored, id.escalated]) expect((await outcomeOf(unknown))[0], unknown).toBe("UNKNOWN");
+      for (const unknown of [id.research, id.coding, id.ignored, id.escalated]) expect((await outcomeOf(unknown))[0], unknown).toBe("UNKNOWN");
       expect(await dumpCiRows(admin)).not.toContain(CANARY);
 
       // DOD-02: beslutningen står med det som var kjent DA; det senere står i egne `later_*`-felt etter tidsgrensen.
@@ -203,10 +207,10 @@ describe("WP-CI1b DoD-flyt gjennom den ekte main.ts", () => {
     const pastMissed = await rowText("ci_missed_opportunities", id.ignored);
     const second = await boot(ON);
     try {
-      await waitFor(second, async () => (await outcomeOf(id.retried))[0] === "SUCCESS" && (await experienceCount()) >= 8, 90_000, "retry oppdatert og ny kilde fanget");
+      await waitFor(second, async () => (await outcomeOf(id.retried))[1] === "unverified" && (await experienceCount()) >= 8, 90_000, "retry oppdatert og ny kilde fanget");
       await new Promise((r) => setTimeout(r, 3_000));
       expect(await experienceCount()).toBe(8);
-      expect(await outcomeOf(id.retried)).toEqual(["SUCCESS", "read_completed"]);
+      expect(await outcomeOf(id.retried)).toEqual(["UNKNOWN", "unverified"]);
       expect((await q<{ n: string }>("SELECT count(*) AS n FROM ci_experiences WHERE tenant_id = $1 AND source_id = 'tool_executions'", [TENANT]))[0]!.n).toBe("3");
       expect(await rowText("ci_experiences", id.ignored)).toBe(pastExperience);
       expect(await rowText("ci_missed_opportunities", id.ignored)).toBe(pastMissed);
@@ -248,7 +252,7 @@ describe("WP-CI1b DoD-flyt gjennom den ekte main.ts", () => {
     try {
       const token = await authorize(off);
       for (const path of ["/owner/experience-ledger", "/owner/experience-ledger/correct", "/owner/experience-ledger/forget"]) {
-        expect((await post(off, path, { grant_token: token, experience_id: id.read, confirm: true })).status, path).toBe(404);
+        expect((await post(off, path, { grant_token: token, experience_id: id.resolved, confirm: true })).status, path).toBe(404);
       }
       const surfaces = await post(off, "/owner/surfaces", { grant_token: token });
       expect(surfaces.body["data"]["surfaces"].map((s: { id: string }) => s.id), surfaces.text).not.toContain("experience");

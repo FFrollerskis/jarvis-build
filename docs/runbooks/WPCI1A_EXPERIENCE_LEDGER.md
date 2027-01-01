@@ -80,9 +80,9 @@ skjer i en ny migrasjon.
 
 | Punkt | Status |
 |---|---|
-| Skjermflate for innsyn/glemming | `DEFERRED` (API og terminal finnes) |
+| Skjermflate for innsyn/glemming | levert i WP-CI1b (`WPCI1B_EXPERIENCE_CORRECTIONS.md`), `DORMANT` bak flagg |
 | Verifiserte utfall fra `ev.outcome-ledger` (EV-11) | `DEFERRED` (WP-CI1b) |
-| Produsenter for CRM-, samtale-, forpliktelses- og påminnelseshendelser; `CorrectionReceived` har ingen produsent ennå | `DEFERRED` / `PARTIAL` |
+| Produsenter for CRM-, samtale-, forpliktelses- og påminnelseshendelser; `CorrectionReceived` produseres kun av eierrettelsen (WP-CI1b) | `DEFERRED` / `PARTIAL` |
 | Verktøykall uten jobb (ukjent område) | `PARTIAL` |
 | Rene lesinger (klasse A, `tool.read`) fanges ikke; `agent.readonly` bare ved manuell innsending | `PARTIAL` / `DEFERRED` |
 | Automatisk opprydding mens flagget er AV (terminalens `purge`/`forget` virker) | `DEFERRED` |

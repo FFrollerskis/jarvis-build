@@ -86,9 +86,11 @@ describe("FLYT erfaringer: liste -> detaljer -> rett -> vist -> glem", () => {
     await page.waitFor(() => rowButton(page, "experience.get", a) !== undefined && rowButton(page, "experience.correct", a) === undefined, "a står som rettet");
     expect(rowButton(page, "experience.correct", b)).toBeDefined();
 
-    // Detaljene viser rettelsen (nestede felt).
+    // Detaljene viser rettelsen som egne felt (nestede lister), ikke som avkortet JSON.
     await press(page, "experience.get", a);
     await page.waitFor(() => resultText(page, "experience-get").includes("memory_space"), "rettelsen vises i detaljene");
+    const terms = page.byId("res-experience-get").findAll((el) => el.tagName === "dt").map((el) => el.textContent);
+    expect(terms).toEqual(expect.arrayContaining(["corrections", "correction_scope", "confirmation", "prior_ref"]));
     expect(resultText(page, "experience-get")).toContain("confirmed");
 
     // Glem: klasse D, skrevet id; feil id gir ingenting, riktig id fjerner raden.
