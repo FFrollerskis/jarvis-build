@@ -61,7 +61,10 @@ describe("WP-JX4b: utvalg av sammenslåingsverktøyene", () => {
     "Kan du slå de kontaktene jeg har lagt opp i dag sammen?",
     "Slå kunden jeg møtte på hos Acme sammen med den gamle",
     "Slå de to firmaene vi har fulgt opp i fjor sammen",
-    "Slå de to kundene vi følger opp i CRM sammen"
+    "Slå de to kundene vi følger opp i CRM sammen",
+    // Flere kjennetegn i samme melding, og et navn som ender på en ting i hjemmet foran et ord som bare BEGYNNER som en partikkel.
+    "Finn duplikatene, de har samme e-post og samme fakturaadresse",
+    "Slå de to firmaene Alfa Lys avdeling Vest sammen"
   ])("«%s» tilbyr verktøyene", (text) => {
     expect(selected(text)).toEqual(ALL);
   });
@@ -110,11 +113,26 @@ describe("WP-JX4b: utvalg av sammenslåingsverktøyene", () => {
     "slå TVen på ved kunden så vi ser sammen",
     "Slå lyset av hos firmaet, vi går sammen",
     "Slå stuelyset av hos kunden, vi sitter sammen",
+    "slå lampa på hos kunden så vi sitter sammen",
+    "slå ovnen på hos kunden så vi sitter sammen",
+    "slå vifta på hos kunden så vi sitter sammen",
+    "slå fjernsynet på hos kunden så vi sitter sammen",
+    "slå radioen på hos kunden så vi sitter sammen",
+    "slå strømmen av hos kunden så vi sitter sammen",
+    "slå klimaanlegget på hos kunden så vi sitter sammen",
     // Et bart «duplikater» etterfulgt av et annet sted eller en annen slags ting gjelder ikke CRM.
     "Finn duplikatene i koden",
     "Vis duplikater av nøklene",
     "Finn duplikatene, altså bildene",
     "Finn duplikatene i bildearkivet",
+    "Finn duplikatene, de ligger i bildemappa",
+    "Finn duplikatene, altså bildefilene",
+    "Finn duplikatene. Det gjelder bildesamlingen.",
+    "Finn duplikatene, altså fotoene",
+    "Finn duplikatene, altså fotografiene",
+    "Finn duplikatene, altså fotoalbumet",
+    "Finn duplikatene, jeg har fått samme e-post 2 ganger",
+    "Finn duplikatene, jeg har fått samme e-post mange ganger",
     "Finn duplikatene, jeg har fått samme e-post to ganger",
     "Finn duplikatene, samme e-post i innboksen",
     "Finn duplikatene, de ligger i Drive",

@@ -271,9 +271,9 @@ const BARE_DUPLICATE = new RegExp(
   "iu"
 );
 /** Et annet sted eller en annen slags ting enn CRM-radene: nevner SAMME melding et slikt, er et bart «finn duplikatene» ikke en CRM-forespørsel («finn duplikatene, de ligger i Drive»). */
-const OTHER_SOURCE = new RegExp(String.raw`${WB}(?:(?:drive|fil(?:en|er|ene)?|konto(?:en|er|ene)?|møte(?:t|r|ne)?|sang(?:en|er|ene)?|(?:bilde(?:r|ne|t)?|foto(?:s|et|ene)?)(?:(?:mappe|arkiv|bibliotek)\p{L}*)?)${WE}|google docs|dropbox|onedrive|sheets|regneark|mappe|dokument|vedlegg|e-?post|g?mail|innboks|faktura|bilag|transaksjon|betaling|utgift|kalender|hendelse|jira|linear|github|slack|notion|spilleliste)`, "iu");
-/** «samme e-post/mail/fakturaadresse» er kjennetegnet på en duplikat, ikke et annet sted å lete (men «samme e-post to ganger» handler om e-poster). */
-const IDENTITY_PHRASE = new RegExp(String.raw`${WB}(?:samme|lik|like|identisk|identiske)\s{1,3}(?:e-?post(?:adresse\p{L}*)?|g?mail(?:adresse\p{L}*)?|faktura-?adresse\p{L}*)${WE}(?!\s{1,3}(?:to|tre|flere)\s{1,3}ganger${WE})`, "giu");
+const OTHER_SOURCE = new RegExp(String.raw`${WB}(?:(?:drive|fil(?:en|er|ene)?|konto(?:en|er|ene)?|møte(?:t|r|ne)?|sang(?:en|er|ene)?)${WE}|bilde(?!byrå)|foto(?!graf(?!i))|google docs|dropbox|onedrive|sheets|regneark|mappe|dokument|vedlegg|e-?post|g?mail|innboks|faktura|bilag|transaksjon|betaling|utgift|kalender|hendelse|jira|linear|github|slack|notion|spilleliste)`, "iu");
+/** «samme e-post/mail/fakturaadresse» er kjennetegnet på en duplikat, ikke et annet sted å lete (men «samme e-post to/mange/2 ganger» handler om e-poster). */
+const IDENTITY_PHRASE = new RegExp(String.raw`${WB}(?:samme|lik|like|identisk|identiske)\s{1,3}(?:e-?post(?:adresse\p{L}*)?|g?mail(?:adresse\p{L}*)?|faktura-?adresse\p{L}*)${WE}(?!\s{1,3}(?:\d+|to|tre|flere|mange)\s{1,3}ganger${WE})`, "giu");
 const isBareDuplicate = (message: string): boolean => BARE_DUPLICATE.test(message) && !OTHER_SOURCE.test(message.replace(IDENTITY_PHRASE, " "));
 /** En sammenslåingsforespørsel i ÉN melding (utvalgsord for sammenslåingsverktøyene). */
 const isMergeRequest = (message: string): boolean => CRM_MERGE_EXPLICIT.test(message) || isBareDuplicate(message);
