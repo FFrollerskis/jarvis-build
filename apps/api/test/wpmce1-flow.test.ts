@@ -358,10 +358,18 @@ describe("F3: alt annet enn en gyldig godkjenning nektes, og ingenting skrives",
   it("ugyldige felt gir 400 uten at tjenesten rører noe", async () => {
     const before = await snapshot();
     const c = await change();
-    const noEpoch = Object.fromEntries(Object.entries(c).filter(([key]) => key !== "tier_epoch"));
-    for (const body of [{ ...c, from_tier: "T9" }, { ...c, to_tier: "t4" }, { ...c, inventory_digest: "abc" }, noEpoch, { ...c, tier_epoch: 0 }, { ...c, tier_epoch: 1.5 }, { ...c, tier_epoch: "2" }, { ...c, approval: [] }, { ...c, approval: "x" }]) {
+    const without = (name: string): Record<string, unknown> => Object.fromEntries(Object.entries(c).filter(([key]) => key !== name));
+    const cases: ReadonlyArray<readonly [Record<string, unknown>, string]> = [
+      ...["T9", " T3", 3, ["T3"]].map((value) => [{ ...c, from_tier: value }, "from_tier"] as const),
+      ...["t4", "T4 ", 4, ["T4"]].map((value) => [{ ...c, to_tier: value }, "to_tier"] as const),
+      [without("from_tier"), "from_tier"], [without("to_tier"), "to_tier"], [{ ...c, from_tier: "T9", to_tier: "T9" }, "from_tier"],
+      [{ ...c, inventory_digest: "abc" }, "inventory_digest"], [without("tier_epoch"), "tier_epoch"], [{ ...c, tier_epoch: 0 }, "tier_epoch"], [{ ...c, tier_epoch: 1.5 }, "tier_epoch"], [{ ...c, tier_epoch: "2" }, "tier_epoch"],
+      [{ ...c, approval: [] }, "approval_malformed"], [{ ...c, approval: "x" }, "approval_malformed"]
+    ];
+    for (const [body, reason] of cases) {
       const r = await post(api, "/empire/tier/change", body, S.a);
       expect(r.status, JSON.stringify(body).slice(0, 120)).toBe(400);
+      expect(r.body, JSON.stringify(body).slice(0, 120)).toMatchObject({ error: "malformed_request", reason });
     }
     expect((await post(api, "/empire/tier/change", { ...c, tenant_id: BB }, S.a)).body).toMatchObject({ error: "identity_field_forbidden" });
     expect((await post(api, "/empire/tier", { extra: 1 }, S.a)).status).toBe(400);
