@@ -58,6 +58,7 @@
     "JARVIS_KNOWLEDGE_CLAIM_WRITES": { "services": ["api"], "off": "", "full": "on" },
     "JARVIS_KNOWLEDGE_ENTITY_LLM": { "services": ["worker"], "off": "off", "full": "on" },
     "JARVIS_KNOWLEDGE_FS_ROOTS": { "services": ["worker"], "off": "", "full": "runtime", "note": "midlertidig katalog per kjøring; må dekke filsystemkildene" },
+    "JARVIS_KNOWLEDGE_GAP": { "services": ["api"], "off": "", "full": "on", "note": "kunnskapshull-detektoren (WP-JX7a): sovende, PÅ kun i den hermetiske testprofilen full; aktivering krever eierens navngitte beslutning" },
     "JARVIS_KNOWLEDGE_SOURCES": { "services": ["worker"], "off": "", "full": "runtime", "requires": ["JARVIS_KNOWLEDGE_FS_ROOTS"], "note": "filsystemkilde i midlertidig katalog" },
     "JARVIS_KNOWLEDGE_SYNC_STATE": { "services": ["worker"], "off": "", "full": "on" },
     "JARVIS_LOCAL_MODEL_ALLOW_TAILSCALE": { "services": ["api", "worker"], "off": "", "waiver": "lempelse av URL-vakten for lokale modeller: eierbeslutning, står av" },

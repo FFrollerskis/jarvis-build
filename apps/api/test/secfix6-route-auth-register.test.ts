@@ -46,7 +46,8 @@ describe("R8b register: form og dekning", () => {
     // WP-EV4: +1 eier (/evals/query) og +1 eier+step-up (/evals/mutate).
     // WP-CI1a: +`/owner/experience-ledger` (eier: kun lesing) og `.../forget` (eier+step-up).
     // WP-JX5a: +`/webhooks/telephony/events` (anonym: leverandørsignert) og `/telephony/action` (eier+step-up). Samlet: anonym 19, eier 38, eier+step-up 37.
-    expect(counts).toEqual({ "anonym": 19, "grant": 49, "eier": 38, "eier+step-up": 37 });
+    // WP-JX7a: +`/owner/knowledge-gaps` (eier: kun lesing) og `.../dismiss` (eier+step-up). Samlet: eier 39, eier+step-up 38.
+    expect(counts).toEqual({ "anonym": 19, "grant": 49, "eier": 39, "eier+step-up": 38 });
   });
 });
 
