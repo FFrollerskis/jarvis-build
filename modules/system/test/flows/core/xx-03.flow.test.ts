@@ -197,18 +197,35 @@ describe(`${flow.id} kryss-tenant i full: ingen tenant ser eller rører en annen
   }
 
   /**
-   * Holdes utenfor sammenligningen: det bakgrunnsprodusentene selv skriver (hendelser de åpner og oppdaterer, med revisjon; merket med produsenten som opphav), og revisjonsraden for et AVSLÅTT uautentisert
+   * Holdes utenfor sammenligningen: det bakgrunnsprodusentene selv skriver (hendelser de åpner og oppdaterer, med revisjon; merket med produsenten som opphav), diagnoseprojeksjonens rader for NØYAKTIG de hendelsene
+   * (den går på en timer; døgnjobbene i flyten flytter api-klokken mange timer frem, så det utvidede tjenestemålet for worker-hjerteslag kan brytes og hendelsen indekseres mens sondene går), og revisjonsraden for et AVSLÅTT uautentisert
    * innrulleringsforsøk (`/devices/register` med offerets påståtte identitet skal avslås og revideres i offerets tenant).
    */
   function withoutExpectedRows(rows: Map<string, string>): Map<string, string> {
     const parsed = (table: string): Array<Record<string, unknown>> => (rows.get(table) ?? "").split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as Record<string, unknown>);
     const opened = new Set(parsed("incident_transitions").filter((row) => row["actor_kind"] === "producer" && row["from_status"] === null).map((row) => row["incident_id"]));
     const deniedEnrollment = (row: Record<string, unknown>): boolean => row["type"] === "device.enrollment_denied" && row["decision"] === "DENY";
-    const audits = new Set(parsed("audit_events").filter((row) => (row["payload"] as Record<string, unknown> | null)?.["actor_kind"] === "producer" || deniedEnrollment(row)).map((row) => row["audit_id"]));
+    const payloadOf = (row: Record<string, unknown>): Record<string, unknown> => (row["payload"] as Record<string, unknown> | null) ?? {};
+    // Diagnoseprojeksjonen skriver bare i eierens tenant: samme rad i en annen tenant er fortsatt et funn.
+    const ownTenant = (row: Record<string, unknown>): boolean => row["tenant_id"] === actorA.tenantId;
+    const diagnosedOpened = (row: Record<string, unknown>): boolean => {
+      if (!ownTenant(row)) return false;
+      if (row["type"] === "diagnostic.fingerprint_matched" || row["type"] === "diagnostic.fingerprint_insufficient") return opened.has(payloadOf(row)["incident_id"]);
+      const ids = payloadOf(row)["incident_ids"];
+      return row["type"] === "diagnostic.edges_linked" && Array.isArray(ids) && ids.length > 0 && ids.every((id) => opened.has(id));
+    };
+    const audits = new Set(parsed("audit_events").filter((row) => payloadOf(row)["actor_kind"] === "producer" || diagnosedOpened(row) || deniedEnrollment(row)).map((row) => row["audit_id"]));
+    // Et avtrykk holdes bare utenfor når ALLE treffene på det tilhører hendelser en produsent har åpnet.
+    const matches = parsed("incident_fingerprint_matches");
+    const otherPrints = new Set(matches.filter((row) => !opened.has(row["incident_id"])).map((row) => row["fingerprint_id"]));
+    const producerPrints = new Set(matches.filter((row) => opened.has(row["incident_id"]) && !otherPrints.has(row["fingerprint_id"])).map((row) => row["fingerprint_id"]));
     const produced: Readonly<Record<string, (row: Record<string, unknown>) => boolean>> = {
       incidents: (row) => opened.has(row["incident_id"]),
       incident_transitions: (row) => row["actor_kind"] === "producer",
       incident_evidence: (row) => row["asserted_by"] === "producer",
+      incident_fingerprint_matches: (row) => ownTenant(row) && opened.has(row["incident_id"]),
+      fault_fingerprints: (row) => ownTenant(row) && producerPrints.has(row["fingerprint_id"]),
+      incident_edges: (row) => ownTenant(row) && opened.has(row["from_incident_id"]),
       audit_events: (row) => audits.has(row["audit_id"]),
       audit_event_chain: (row) => audits.has(row["audit_id"])
     };

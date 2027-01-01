@@ -144,6 +144,41 @@ describe("ondsinnet katalog: fail closed", () => {
     await dropped((c) => { actionInB(c, "ledger.resolve")["row_binding"] = { row_key: { body_key: "idempotency_key", column: "idempotency_key" } }; }, "ledger.resolve", "#ledger");
   });
 
+  it("WP-LEDGERH1: `row_binding.expect` må være 1–4 trygge kroppsfelt mot radens egne kolonner, uten kollisjon med felt, radnøkkel, identitet eller bekreftelsesnøkkel; ellers forkastes avgjørelsen (aldri en skriving uten forventningen)", async () => {
+    for (const bad of [null, "state_tag", [], {}, { a: "c", b: "c", d: "c", e: "c", f: "c" }, { grant_token: "state_tag" }, { tenant_id: "state_tag" }, { resolution: "state_tag" }, { idempotency_key: "state_tag" }, { State: "state_tag" }, { state_tag: 5 }, { state_tag: "x".repeat(65) }]) {
+      await dropped((c) => { (actionInB(c, "ledger.resolve")["row_binding"] as Record<string, unknown>)["expect"] = bad; }, "ledger.resolve", "#ledger");
+    }
+    // Uten en gyldig radbinding finnes ingen forventning å fylle: handlingen forkastes heller enn å vises uten.
+    await dropped((c) => { actionInB(c, "vision.retention.set")["row_binding"] = { expect: { expected_retention_days: "retention_days" } }; }, "vision.retention.set");
+  });
+
+  it("WP-LEDGERH1: `expect` som kolliderer med et bekreftelsesfelt, et fast kroppsfelt, en `map`-nøkkel eller `parameters` (ved `wrap: \"parameters\"`) forkaster handlingen", async () => {
+    type Action = Record<string, unknown>;
+    const retention = (c: MutCatalog): Action => actionInB(c, "vision.retention.set") as unknown as Action;
+    const bindingOf = (a: Action): Record<string, unknown> => a["row_binding"] as Record<string, unknown>;
+    const cases: Array<[string, (a: Action) => void]> = [
+      ["bekreftelsesflagg (confirm)", (a) => { bindingOf(a)["expect"] = { confirm: "retention_days" }; }],
+      ["bekreftelsesekko (confirm_memory_space)", (a) => { bindingOf(a)["expect"] = { confirm_memory_space: "retention_days" }; }],
+      ["fast kroppsfelt", (a) => { a["body"] = { mode: "x" }; bindingOf(a)["expect"] = { mode: "retention_days" }; }],
+      ["map-nøkkel", (a) => { bindingOf(a)["map"] = { zz: "retention_days" }; bindingOf(a)["expect"] = { zz: "retention_days" }; }],
+      ["parameters med wrap=parameters", (a) => { a["wrap"] = "parameters"; bindingOf(a)["expect"] = { parameters: "retention_days" }; }]
+    ];
+    for (const [name, edit] of cases) {
+      await dropped((c) => { edit(retention(c)); }, "vision.retention.set").catch((error: unknown) => { throw new Error(`${name}: ${String(error)}`); });
+    }
+    // Kontroll: de samme delene UTEN kollisjon godtas (avslaget over skyldes kollisjonen, ikke `body`, `map` eller `wrap` i seg selv).
+    const run = await bootB("#vision", { catalog: mutatedB((c) => { const a = retention(c); a["body"] = { mode: "x" }; a["wrap"] = "parameters"; bindingOf(a)["map"] = { zz: "retention_days" }; }) });
+    expect(run.page.byId("notices").textContent).not.toContain("oppfylte ikke kontrakten");
+    expect(buttonsFor(run.page, "vision.retention.set")).toHaveLength(1);
+  });
+
+  it("WP-LEDGERH1: en forventning mot en kolonne raden ikke har gir ingen radknapp (aldri en skriving uten tilstanden eieren så)", async () => {
+    const run = await bootB("#ledger", { catalog: mutatedB((c) => { (actionInB(c, "ledger.resolve")["row_binding"] as Record<string, unknown>)["expect"] = { state_tag: "finnes_ikke" }; }) });
+    expect(run.page.byId("notices").textContent).not.toContain("oppfylte ikke kontrakten");
+    expect(buttonsFor(run.page, "ledger.resolve")).toEqual([]);
+    expect(run.server.writes).toEqual([]);
+  });
+
   it("uten kildehandlingen vises en radnøkkel-handling aldri som eget skjema (nøkkelen kan aldri skrives inn for hånd)", async () => {
     const run = await bootB("#ledger", { catalog: mutatedB((c) => { (actionInB(c, "ledger.resolve")["row_binding"] as Record<string, unknown>)["source_action"] = "ledger.finnes_ikke"; }) });
     expect(run.page.document.getElementById("form-ledger-resolve")).toBeNull();

@@ -5,10 +5,12 @@ import {
   type ControlAction, type ControlCenterBuildContext, type ControlCenterDefinition, type ControlCenterParts, type ControlItem, type ControlSection, type ControlStatus,
   type GoldenSuiteControl, type GoldenSuiteRunResult
 } from "@jarvis/executive";
+import type { TierView } from "@jarvis/empire-runtime";
 import type { KillSwitch, OwnerControls } from "@jarvis/policy";
 import { isFinanceDerivedSituationDomain, isKnownNonFinanceConnectorId, isKnownNonFinanceCredentialRef, type ToolGateway } from "@jarvis/tool-gateway";
 import { actionRequiresStepUp } from "../step-up.ts";
 import { readDomainPauses, readFinanceKillSwitch } from "./authority.ts";
+import { empireTierSection } from "./empire-tier.ts";
 import {
   DAY_MS, NOT_FINANCE_AUDIT_SQL, bySeverityThenLabel, countsNo, globalRows, mergeBy, relativeNo, riskOf, safeCategory, settle, tenantRead, toInt, toIso,
   type ControlCenterPool, type Settled
@@ -176,6 +178,8 @@ export interface SecurityCenterDeps {
   goldenSuite?: GoldenSuiteControl;
   /** WP-H3: worker-registeret (kun lesing; tellerne for skanner og skyskjerm). Utelatt (`JARVIS_WORKER_REGISTRY` AV) = senteret er identisk med main. */
   workerRegistry?: WorkerRegistryReader;
+  /** WP-MCE1: sikkerhetsnivået til sesjonens virksomhet (kun lesing; `null` = ikke en virksomhet). Utelatt (`JARVIS_EMPIRE` AV) = senteret er identisk med main. */
+  empireTiers?: (tenantId: string) => Promise<TierView | null>;
 }
 
 const digestNo = (d: string): string => `${d.slice(0, 12)}…`;
@@ -198,7 +202,7 @@ export function createSecurityCenter(deps: SecurityCenterDeps): ControlCenterDef
       // Filteret er en TILLATELSESLISTE (fiks-runde 2, FIX-A: `isKnownNonFinanceConnectorId`/`isKnownNonFinanceCredentialRef` - kun EKSAKT kjente ikke-finanskoblinger/-referanser i registeret slipper gjennom; ukjent, også uten ordstamme som
       // `bankid`/`sparebank1`, = finans) og settes FØR listene brukes, så både navnene og tellingene bygges på resten.
       const strict = restrict && deps.financeGuard === true;
-      const [aggR, triggerR, killR, controlsR, financeR, pausesR, workerR] = await Promise.all([
+      const [aggR, triggerR, killR, controlsR, financeR, pausesR, workerR, empireR] = await Promise.all([
         settle(() => readSecurityAggregates(deps.pool, tenantId, nowMs, { restrictFinance: restrict })),
         settle(() => readAuditTrigger(deps.pool)),
         settle(() => deps.killSwitch.currentStateDurable()),
@@ -215,7 +219,9 @@ export function createSecurityCenter(deps: SecurityCenterDeps): ControlCenterDef
           return strict ? pauses.filter((p) => !isFinanceDerivedSituationDomain(p.domain)) : pauses;
         }),
         // WP-H3: kun med registeret koblet inn (ellers `null`: ingen lesing og uendrede elementer).
-        deps.workerRegistry ? settle(() => readWorkerOverview(deps.workerRegistry!, tenantId, nowMs)) : Promise.resolve(null)
+        deps.workerRegistry ? settle(() => readWorkerOverview(deps.workerRegistry!, tenantId, nowMs)) : Promise.resolve(null),
+        // WP-MCE1: kun med `JARVIS_EMPIRE=on`, og aldri til en skymodell med finansbegrensning.
+        deps.empireTiers && !restrict ? settle(() => deps.empireTiers!(tenantId)) : Promise.resolve(null)
       ]);
       const workers = workerR !== null && workerR.ok ? workerR.value : null;
 
@@ -474,6 +480,9 @@ export function createSecurityCenter(deps: SecurityCenterDeps): ControlCenterDef
           }
         }
       }
+
+      const empireSection = empireR === null ? null : empireTierSection(empireR);
+      if (empireSection !== null) sections.push(empireSection);
 
       return { sections, actions };
     }

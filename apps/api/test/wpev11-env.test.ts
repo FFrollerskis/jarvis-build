@@ -99,11 +99,11 @@ describe("main.ts: nøyaktig tre tillegg, og AV er identisk med main", () => {
     expect(MAIN.match(/import \{ outcomeLedgerOrExit, runOutcomeLedgerSweepForAllTenants \} from "\.\/outcome-ledger-wiring\.ts";/g)).toHaveLength(1);
   });
 
-  it("`main.ts` importerer aldri pakken (verken lese- eller skrive-flaten) og bruker kun disse fem forekomstene av `outcomeLedger`", () => {
+  it("`main.ts` importerer aldri pakken (verken lese- eller skrive-flaten) og bruker kun disse seks forekomstene av `outcomeLedger`", () => {
     expect(MAIN).not.toMatch(/@jarvis\/outcome-ledger/);
     expect(MAIN).not.toMatch(/OutcomeRecorder|PgOutcomeLedgerReader|runOutcomeRetention|projectTenant/);
-    // const + (betingelse og verdi i spredningen) + `enabled` + `sweep` (fra WP-MC9a: jobben får `outcomeLedger.sweep`, ikke metoden `runSweep`)
-    expect(MAIN.match(/\boutcomeLedger\b/g)).toHaveLength(5);
+    // const + (betingelse og verdi i spredningen) + `enabled` + `sweep` (fra WP-MC9a: jobben får `outcomeLedger.sweep`, ikke metoden `runSweep`) + `successTasks` (WP-EV2: lesingen av vellykkede utfall, kun når flagget er på)
+    expect(MAIN.match(/\boutcomeLedger\b/g)).toHaveLength(6);
   });
 
   it("seksjonen spres inn i `evolutionSourceDeps` KUN betinget (AV = ingen nøkkel = rapporten er identisk med main), og det er den eneste `extraSections` i hele main.ts", () => {

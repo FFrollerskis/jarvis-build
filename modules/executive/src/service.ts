@@ -1,5 +1,5 @@
 import type { SloReport } from "./slo/index.ts";
-import { composeSloReport, SLO_CATALOG } from "./slo/index.ts";
+import { composeSloReport, EXTENDED_SLOS, SLO_CATALOG } from "./slo/index.ts";
 import { composeEvolutionReport, type EvolutionDecisionInput, type EvolutionDecisionRecorder, type EvolutionDecisionResult, type EvolutionReport } from "./evolution/index.ts";
 import { composeAiMeshReport, type AiMeshReport } from "./ai-mesh/index.ts";
 import {
@@ -817,7 +817,8 @@ export class ExecutiveService {
     const incidents = measurements.find((m) => m.id === "ops.incidents_open_now");
     const incidentsOpen = incidents?.state === "measured" && typeof incidents.now === "number" ? incidents.now : null;
     const slo = await this.getSloReport().then((r) => r, () => null);
-    const observabilityOk = slo !== null && slo.slos.some((s) => s.status !== "UNKNOWN");
+    // WP-EV2: de utvidede målene (JARVIS_EV_SLO_EXTENDED) teller aldri alene som observerbarhet - et nytt flagg skal ikke løse en change freeze. Brudd på dem teller derimot med (strengere).
+    const observabilityOk = slo !== null && slo.slos.some((s) => s.status !== "UNKNOWN" && !EXTENDED_SLOS.some((d) => d.id === s.id));
     const killSwitch = facts?.kill_switch_active ?? null;
     const freeze = incidentsOpen === null || killSwitch === null || slo === null
       ? null

@@ -19,7 +19,7 @@ export function renderSloReportNo(r: Omit<SloReport, "summary_no">): string {
   if (unknown.length > 0) lines.push(`❔ Ikke nok data: ${unknown.map((s) => s.label).join("; ")}.`);
   if (r.drift) {
     if (r.drift.findings.length > 0) {
-      lines.push("Gradvis forverring (siste døgn mot uken før):");
+      lines.push(r.drift.series_total === undefined ? "Gradvis forverring (siste døgn mot uken før):" : "Gradvis forverring (siste periode mot forrige):");
       for (const f of r.drift.findings) lines.push(`⚠️ ${f.series}: ${f.detail}`);
     } else if (r.drift.insufficient.length > 0) {
       lines.push(`Ingen forverring funnet; for lite data til å vurdere: ${r.drift.insufficient.join(", ")}.`);
@@ -36,7 +36,9 @@ export function renderSloReportNo(r: Omit<SloReport, "summary_no">): string {
   return lines.join("\n");
 }
 
-export function composeSloReport(input: { as_of: string; slos: SloResult[]; drift: DriftReport | null; data_quality: DataQualityReport | null }): SloReport {
-  const base = { ...input, not_measured: [...SLO_NOT_MEASURED] };
+/** `not_measured` (WP-EV2): utelatt = `SLO_NOT_MEASURED` (uendret). Nøkkelrekkefølgen i rapporten er den samme i begge tilfeller. */
+export function composeSloReport(input: { as_of: string; slos: SloResult[]; drift: DriftReport | null; data_quality: DataQualityReport | null; not_measured?: readonly string[] }): SloReport {
+  const { not_measured, ...rest } = input;
+  const base = { ...rest, not_measured: [...(not_measured ?? SLO_NOT_MEASURED)] };
   return { ...base, summary_no: renderSloReportNo(base) };
 }

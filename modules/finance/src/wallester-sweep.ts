@@ -2,7 +2,7 @@ import type pg from "pg";
 import type { SweepFailureCollector } from "@jarvis/contracts";
 import { inOrgRuntime, listBusinessTenantIds, orgRuntimeFailure, redactForLog, sweepTargets } from "@jarvis/core";
 import type { CardService } from "./card-service.ts";
-import { withOwnerFinanceTenant, type FinanceSweepOptions } from "./owner-scope.ts";
+import { sweepFreezeGate, withOwnerFinanceTenant, type FinanceSweepOptions } from "./owner-scope.ts";
 
 export interface WallesterSweepResult {
   cards_state_synced: number;
@@ -40,15 +40,20 @@ export async function runWallesterSweepForAllTenants(pool: pg.Pool, cards: CardS
     const result: WallesterSweepResult = structuredClone(EMPTY_RESULT);
     try {
       const run = await inOrgRuntime("wallester-sweep", tenantId, async () => {
+        // Eierens frys stopper alle kortkallene under; de lokale stegene (avstemming/avvik) kjører uansett.
+        const frozen = sweepFreezeGate(options, "wallester", tenantId, failures);
         try {
           const cardRows = await cards.listCards(tenantId, "business", false, 200);
           for (const card of cardRows.filter((c) => c.provider_card_id !== null)) {
+            if (await frozen()) break;
             try {
               await cards.syncCardState(tenantId, "business", card.card_id);
               result.cards_state_synced++;
+              if (await frozen()) break;
               const auths = await cards.syncAuthorizations(tenantId, "business", card.card_id);
               result.authorizations.inserted += auths.inserted;
               result.authorizations.updated += auths.updated;
+              if (await frozen()) break;
               const txs = await cards.syncTransactions(tenantId, "business", card.card_id);
               result.transactions.inserted += txs.inserted;
               result.transactions.corrections_flagged += txs.corrections_flagged;

@@ -359,6 +359,9 @@ const AUDITED = Object.entries(CLASS_C_COVERAGE).filter(([, e]) => e.status === 
 const DISPATCH: Record<string, { file: string; action: string; calls: string; map?: string; then?: { file: string; scope: string; method: string; calls: string } }> = {
   // Handlingstabellen i eval-transporten (`EVAL_ACTIONS[handling].run`) i stedet for `switch`: samme krav (oppslaget for handlingen kaller metoden beviset gjelder).
   "eval_lab.set_budget": { file: "apps/api/src/eval-lab.ts", action: "set_budget", calls: "setBudget", map: "EVAL_ACTIONS" },
+  // WP-JX4b: sammenslåing/oppdeling (BusinessTransport; registrert kun med JARVIS_CRM_IMPORT=on).
+  "business.merge_records": { file: "modules/business/src/transport.ts", action: "merge_records", calls: "mergeRecords" },
+  "business.split_merge": { file: "modules/business/src/transport.ts", action: "split_merge", calls: "splitMerge" },
   "situations.subscribe": { file: "modules/situations/src/signals-transport.ts", action: "subscribe", calls: "subscribe" },
   "situations.set_subscription_enabled": { file: "modules/situations/src/signals-transport.ts", action: "set_subscription_enabled", calls: "setEnabled" },
   "situations.remove_subscription": { file: "modules/situations/src/signals-transport.ts", action: "remove_subscription", calls: "remove" },
@@ -371,9 +374,9 @@ const DISPATCH: Record<string, { file: string; action: string; calls: string; ma
 };
 
 describe("B: hver `internal_audited`-handling har en struktursjekk som holder mot den FAKTISKE koden", () => {
-  it("settet er pinnet (sju handlinger), og hver har audit_proof", () => {
+  it("settet er pinnet (ni handlinger), og hver har audit_proof", () => {
     expect(AUDITED.map(([key]) => key).sort()).toEqual([
-      "eval_lab.set_budget", "executive.record_evolution_decision", "situations.remove_subscription", "situations.reset_rule_tuning", "situations.set_critical_quiet_bypass", "situations.set_subscription_enabled", "situations.subscribe"
+      "business.merge_records", "business.split_merge", "eval_lab.set_budget", "executive.record_evolution_decision", "situations.remove_subscription", "situations.reset_rule_tuning", "situations.set_critical_quiet_bypass", "situations.set_subscription_enabled", "situations.subscribe"
     ]);
     for (const [key, entry] of AUDITED) expect(entry.audit_proof, key).toBeDefined();
   });

@@ -16,7 +16,11 @@ export default defineConfig({
       "@jarvis/provider-adapters": fileURLToPath(new URL("./packages/provider-adapters/src/index.ts", import.meta.url)),
       "@jarvis/tool-gateway": fileURLToPath(new URL("./modules/tool-gateway/src/index.ts", import.meta.url)),
       "@jarvis/memory": fileURLToPath(new URL("./modules/memory/src/index.ts", import.meta.url)),
+      // WP-JX7a: kunnskapshull (egen modul; deler aldri tabell eller sti med kunnskapsmodulen).
+      "@jarvis/knowledge-gap": fileURLToPath(new URL("./modules/knowledge-gap/src/index.ts", import.meta.url)),
       "@jarvis/knowledge": fileURLToPath(new URL("./modules/knowledge/src/index.ts", import.meta.url)),
+      // WP-MCE1: navnene deler prefiks; det lengste står først.
+      "@jarvis/empire-runtime": fileURLToPath(new URL("./modules/empire-runtime/src/index.ts", import.meta.url)),
       "@jarvis/empire": fileURLToPath(new URL("./modules/empire/src/index.ts", import.meta.url)),
       "@jarvis/watchdog": fileURLToPath(new URL("./modules/watchdog/src/index.ts", import.meta.url)),
       "@jarvis/erasure": fileURLToPath(new URL("./modules/erasure/src/index.ts", import.meta.url)),

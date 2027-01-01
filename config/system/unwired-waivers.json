@@ -78,14 +78,14 @@
       "modules/empire/src/epochs.ts",
       "modules/empire/src/grant.ts",
       "modules/empire/src/identifiers.ts",
-      "modules/empire/src/index.ts",
       "modules/empire/src/instant.ts",
       "modules/empire/src/metrics.ts",
       "modules/empire/src/ports.ts",
       "modules/empire/src/replay-guard.ts",
-      "modules/empire/src/tier-change.ts",
-      "modules/empire/src/tiers.ts",
       "modules/empire/src/verify-grant.ts"
+    ] },
+    { "id": "empire-entity-state-source", "kind": "unwired", "reason": "EntityStateSource (lagret nivå + levende inventar per virksomhet) leses først av EmpireGrant-verifikasjonen i WP-MCE1 del b; del a har ingen forbruker.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30", "files": [
+      "modules/empire-runtime/src/state-source.ts"
     ] },
     { "id": "object-ports", "kind": "unwired", "reason": "Porter for et fremtidig objektlager og plattformhvelv: kontrakten finnes, ingen produksjonsvei bruker kjøretidsdelen (valg av lager er en egen eierbeslutning).", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
       "modules/core/src/isolation/object-claims.ts",
@@ -139,15 +139,12 @@
     { "id": "connector-manifest-tooling", "kind": "tooling", "reason": "Connector-manifestvakten og -rapporten: CI-verktøy og tester, ingen kjørende prosess leser manifestene.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
       "modules/connector-sdk/src/builders.ts",
       "modules/connector-sdk/src/catalogue.ts",
-      "modules/connector-sdk/src/derive.ts",
       "modules/connector-sdk/src/guard.ts",
-      "modules/connector-sdk/src/manifest.ts",
       "modules/connector-sdk/src/manifests/cloudflare.ts",
       "modules/connector-sdk/src/manifests/github.ts",
       "modules/connector-sdk/src/manifests/index.ts",
       "modules/connector-sdk/src/manifests/skeleton-frozen.ts",
       "modules/connector-sdk/src/manifests/stripe.ts",
-      "modules/connector-sdk/src/production-definitions.ts",
       "modules/connector-sdk/src/validate.ts"
     ] },
     { "id": "program-index-tooling", "kind": "tooling", "reason": "Programindeks og porter (PG): verktøy for CI og leder, ikke del av noen kjørende prosess.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
@@ -184,7 +181,7 @@
     { "id": "jx.commitments", "reason": "Forpliktelseskjernen er bygget uten kildeadaptere, ruter eller jobber.", "owner_wp": "WP-JX3a", "expires": "2027-06-30" },
     { "id": "jx.continuity-audit", "reason": "Kontinuitetsmatrisen er verktøy og datafiler uten kjørende produksjonsflate.", "owner_wp": "WP-JX8", "expires": "2027-12-31" },
     { "id": "jx.crm-calls", "reason": "CRM-inventar og importport er operatørverktøy; samtaledelen er ikke bygget.", "owner_wp": "WP-JX4b", "expires": "2027-12-31" },
-    { "id": "mc.empire-core", "reason": "Empire-kjernen er bygget uten kjørende sammensetning.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
+    { "id": "mc.empire-core", "reason": "Kun tier-algebraen i Empire-kjernen er koblet (via mc.empire-tier); grant-, epoke- og cache-delene har ingen kjørende sammensetning.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
     { "id": "program.canonical-index", "reason": "Programindeksen er CI-verktøy og data, ikke en kjørende flate.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
     { "id": "program.operational-gates", "reason": "Porter og evidensverktøy er CI-/leder-verktøy, ikke en kjørende flate.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
     { "id": "sys.flows", "reason": "Systemharnessen er en ren testpakke; den skal ikke kobles inn i drift.", "owner_wp": "WP-SYS1b", "expires": "2027-12-31" }

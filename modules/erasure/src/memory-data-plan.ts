@@ -38,7 +38,9 @@ export const ERASURE_DERIVED_TABLES: ReadonlySet<string> = new Set([
   // WP-DX3a (migrasjon 251): diagnoseindeksen er en projeksjon av hendelsene (avtrykk, treff, kanter) og slettes sammen med dem.
   "fault_fingerprints", "incident_fingerprint_matches", "incident_edges",
   // WP-CI1a (migrasjon 255): erfaringsregisteret er en projeksjon av kildene (referanser og lukkede trekk) og slettes sammen med dem.
-  "ci_experiences", "ci_missed_opportunities", "ci_session_deltas", "ci_capture_marks"
+  "ci_experiences", "ci_missed_opportunities", "ci_session_deltas", "ci_capture_marks",
+  // WP-JX7a (migrasjon 224): kunnskapshullene er avledet av signalene (koder, digester og referanser) og slettes sammen med kildens rom, person, samtale eller instans.
+  "knowledge_gap_requests"
 ]);
 
 export type ErasureRetainedId =
@@ -86,7 +88,7 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
     doc: "docs/DATA_ERASURE.md §5, §6"
   },
   {
-    id: "identity_scaffold", tables: ["tenants", "people", "person_tenants", "devices", "memory_spaces", "organizations", "projects", "sites", "rooms"],
+    id: "identity_scaffold", tables: ["tenants", "people", "person_tenants", "devices", "memory_spaces", "organizations", "projects", "sites", "rooms", "entity_security_tiers"],
     reason_no: "Identitets- og strukturrader (hvem og hvor) beholdes: en sletting av innholdet fjerner ikke personen, tenanten eller enhetene.",
     doc: "docs/DATA_ERASURE.md §2 C"
   },
@@ -112,7 +114,7 @@ export const ERASURE_RETAINED: readonly ErasureRetainedEntry[] = [
     doc: "docs/DATA_ERASURE.md §8"
   },
   {
-    id: "crm_core", tables: ["business_companies", "business_contacts", "business_leads", "business_opportunities", "business_activities", "business_followups", "business_scores"],
+    id: "crm_core", tables: ["business_companies", "business_contacts", "business_leads", "business_opportunities", "business_activities", "business_followups", "business_scores", "business_merge_ledger"],
     reason_no: "CRM (selskaper, kontakter, leads, muligheter, aktiviteter, oppfølginger og vurderinger av leads) hører til et minneområde og slettes ikke av dette omfanget. Det slettes når du sletter området det ligger i, eller hele tenanten.",
     doc: "docs/DATA_ERASURE.md §3", scopes: ["person", "conversation", "knowledge_source", "knowledge_document"]
   },

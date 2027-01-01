@@ -79,7 +79,7 @@ Rollback for `drive.trash` er dermed et ferdig kall mot `drive.untrash` (var man
 
 ## 4. Del 3: `internal_registration` og den nye statusen `internal_audited`
 
-**Valget (D-64):** disse handlingene endrer kun Jarvis' EGEN tilstand (`JARVIS_CANONICAL`): det finnes ikke noe eksternt system å lese tilbake fra. En adapter som leser Jarvis' egen tabell på nytt etter at tjenesten har skrevet den tilfører bare ventetid. Det ærlige beviset er et annet: tjenesten skriver revisjonsraden (`writeAudit`) i SAMME transaksjon som endringen, så det aldri finnes en endring uten revisjon eller en revisjon uten endring, og revisjonsraden ER readback. Statusen `internal_audited` sier akkurat det, og den er vaktet: en handling kan ikke stå som `internal_audited` uten et maskinlesbart bevis (`audit_proof`: fil, klasse/fabrikk og metode i `ClassCAuditProof`, `class-c-coverage.ts:159`), og `assessClassCCoverage` feller en `internal_audited` uten bevis, et bevis på en annen status og en `internal_audited` med registrert adapter (`class-c-coverage.ts:200-201`).
+**Valget (D-64):** disse handlingene endrer kun Jarvis' EGEN tilstand (`JARVIS_CANONICAL`): det finnes ikke noe eksternt system å lese tilbake fra. En adapter som leser Jarvis' egen tabell på nytt etter at tjenesten har skrevet den tilfører bare ventetid. Det ærlige beviset er et annet: tjenesten skriver revisjonsraden (`writeAudit`) i SAMME transaksjon som endringen, så det aldri finnes en endring uten revisjon eller en revisjon uten endring, og revisjonsraden ER readback. Statusen `internal_audited` sier akkurat det, og den er vaktet: en handling kan ikke stå som `internal_audited` uten et maskinlesbart bevis (`audit_proof`: fil, klasse/fabrikk og metode i `ClassCAuditProof`, `class-c-coverage.ts:161`), og `assessClassCCoverage` feller en `internal_audited` uten bevis, et bevis på en annen status og en `internal_audited` med registrert adapter (`class-c-coverage.ts:202-203`).
 
 **Vakten** (`apps/api/test/wpauth2b-internal-audit-guard.test.ts`, hjelper `apps/api/test/support/audit-proof-ast.ts`, TypeScript-AST over den FAKTISKE kildefilen) er en **strukturell sjekk, ikke et atferdsbevis** («strukturelt sjekket, ikke atferdsbevist»; den tidligere ordlyden som kalte dette et bevis er fjernet fra begge runbookene og fra manifestårsakene). Skjerpet i fiksrunde 1 (M1 = A-M1 + B-F4): den ser KUN på det som kjører ubetinget på toppnivå i transaksjonskallbacken, og krever revisjon OG endring i samme transaksjonsfunksjon.
 - Metoden kaller en transaksjonshjelper (`withMemoryTransaction` fra `@jarvis/memory` eller `withTenantTransaction` fra `@jarvis/core`) awaited (eller returnert) med en INLINE funksjon som siste argument.
@@ -134,7 +134,7 @@ Q-forslag N (§10): gjør «aldri blokkerbar» til en eksplisitt regel ved å le
 
 ## 6. Del 4: finans (`finance_owner_gated`, 7 handlinger): IKKE bygget
 
-Pengehandlinger bak eier-/step-up-port. Det er verken bygget kode, kontaktet noen leverandør eller åpnet noen test-/sandkasse-konto: `finance_neonomics.revoke_consent`, `finance_vipps.cancel_payment`, `finance_wallester.activate_card`, `close_card` (`reversible: false`), `submit_card` (betaling, `reversible: false`), `unfreeze_card` og `update_spend_policy`. Eksisterende lesehandlinger i finansmodulen (`get_consent`, `get_capture` og `refresh_payment_state`, `get_card`, `get_spend_policy`) er de naturlige readback-kandidatene, men leverandørens tilstandsnavn og semantikk (hva en avbrutt betaling, et aktivert eller lukket kort og et tilbakekalt samtykke viser) er **`NOT VERIFIED`**: ingen offisiell dokumentasjon er lest for disse leverandørene i AUTH2b. `HARD_EXTERNAL_BLOCKER` (rapporteres til eieren, bygges ikke): (1) sandkasse-/testmodus-credentials for hver leverandør (må ikke finnes i repoet; `request_credential`), (2) eierens beslutning om når pengehandlingene bygges, (3) verifisert leverandørsemantikk mot offisiell dokumentasjon, (4) en testkonto der ingen ekte penger flyttes. Begrunnelsene i `class-c-coverage.ts:78-84` er oppdatert tilsvarende (A-I2 for `revoke_consent` og `unfreeze_card`, §5).
+Pengehandlinger bak eier-/step-up-port. Det er verken bygget kode, kontaktet noen leverandør eller åpnet noen test-/sandkasse-konto: `finance_neonomics.revoke_consent`, `finance_vipps.cancel_payment`, `finance_wallester.activate_card`, `close_card` (`reversible: false`), `submit_card` (betaling, `reversible: false`), `unfreeze_card` og `update_spend_policy`. Eksisterende lesehandlinger i finansmodulen (`get_consent`, `get_capture` og `refresh_payment_state`, `get_card`, `get_spend_policy`) er de naturlige readback-kandidatene, men leverandørens tilstandsnavn og semantikk (hva en avbrutt betaling, et aktivert eller lukket kort og et tilbakekalt samtykke viser) er **`NOT VERIFIED`**: ingen offisiell dokumentasjon er lest for disse leverandørene i AUTH2b. `HARD_EXTERNAL_BLOCKER` (rapporteres til eieren, bygges ikke): (1) sandkasse-/testmodus-credentials for hver leverandør (må ikke finnes i repoet; `request_credential`), (2) eierens beslutning om når pengehandlingene bygges, (3) verifisert leverandørsemantikk mot offisiell dokumentasjon, (4) en testkonto der ingen ekte penger flyttes. Begrunnelsene i `class-c-coverage.ts:80-86` er oppdatert tilsvarende (A-I2 for `revoke_consent` og `unfreeze_card`, §5).
 
 ## 7. Kapabilitetsaudit (D-41) per leverandør
 
@@ -245,7 +245,7 @@ En uavhengig dokumentasjonskontroll leste de offisielle sidene DIREKTE 2026-12-1
 
 ## 8. Alle tidligere utsatte handlinger: før, etter og bevis
 
-Tabellen dekker ALLE 66 handlinger som sto `deferred` på main, pluss de nye `drive.untrash` og `eval_lab.set_budget` (WP-EV4) (68 rader; ordren til AUTH2b oppga 67, se telleavviket øverst), de tre autonomi-handlingene fra WP-AUTONOMY1 (71 rader) og de to telefonihandlingene fra WP-JX5a (73 rader). Bevis: `fil:linje` relativt til `modules/` (adapteren og manifestlinjen i `class-c-coverage.ts`; vaktet av drift-testen), og testfilene med forkortelsene: **U** `apps/api/test/wpauth2b-class-c-adapters-unit.test.ts` · **F** `apps/api/test/wpauth2b-class-c-flow.test.ts` (hele `ToolGateway.execute()` mot embedded Postgres) · **FG** `apps/api/test/wpauth2b-class-c-flow-growth.test.ts` · **T** `modules/tool-gateway/test/wpauth2b-class-c-adapters.test.ts` · **TA** `modules/tool-gateway/test/wpauth2a-class-c-adapters.test.ts` · **C** `modules/comms/test/wpauth2b-class-c-adapter.test.ts` · **GA** `modules/growth/test/wpauth2a-class-c-adapter.test.ts` · **AG** `apps/api/test/wpauth2b-internal-audit-guard.test.ts` · **K** `apps/api/test/wpauth2a-class-c-coverage.test.ts` (K6-vakten). Etter-kolonnen er manifestets status og kategori. En `deferred` har alltid en målt årsak i manifestet og i denne tabellen; `NOT VERIFIED` betyr ikke lest mot offisiell dokumentasjon.
+Tabellen dekker ALLE 66 handlinger som sto `deferred` på main, pluss de nye `drive.untrash` og `eval_lab.set_budget` (WP-EV4) (68 rader; ordren til AUTH2b oppga 67, se telleavviket øverst), de tre autonomi-handlingene fra WP-AUTONOMY1 (71 rader) og de to telefonihandlingene fra WP-JX5a (73 rader), og de to sammenslåingsverktøyene fra WP-JX4b (`business.merge_records`/`split_merge`, kun med JARVIS_CRM_IMPORT=on; 75 rader). Bevis: `fil:linje` relativt til `modules/` (adapteren og manifestlinjen i `class-c-coverage.ts`; vaktet av drift-testen), og testfilene med forkortelsene: **U** `apps/api/test/wpauth2b-class-c-adapters-unit.test.ts` · **F** `apps/api/test/wpauth2b-class-c-flow.test.ts` (hele `ToolGateway.execute()` mot embedded Postgres) · **FG** `apps/api/test/wpauth2b-class-c-flow-growth.test.ts` · **T** `modules/tool-gateway/test/wpauth2b-class-c-adapters.test.ts` · **TA** `modules/tool-gateway/test/wpauth2a-class-c-adapters.test.ts` · **C** `modules/comms/test/wpauth2b-class-c-adapter.test.ts` · **GA** `modules/growth/test/wpauth2a-class-c-adapter.test.ts` · **AG** `apps/api/test/wpauth2b-internal-audit-guard.test.ts` · **K** `apps/api/test/wpauth2a-class-c-coverage.test.ts` (K6-vakten). Etter-kolonnen er manifestets status og kategori. En `deferred` har alltid en målt årsak i manifestet og i denne tabellen; `NOT VERIFIED` betyr ikke lest mot offisiell dokumentasjon.
 
 | Handling | Kategori før | Etter | Bevis og årsak |
 |---|---|---|---|
@@ -256,72 +256,74 @@ Tabellen dekker ALLE 66 handlinger som sto `deferred` på main, pluss de nye `dr
 | `business.defer_open_loop` | `sibling_of_covered` | `covered` | `business/src/class-c-adapter-open-loops.ts:135`, `tool-gateway/src/class-c-coverage.ts:42`; U, F, K |
 | `business.delete_lead` | `sibling_of_covered` | `covered` | `business/src/class-c-adapter-pipeline.ts:289`, `tool-gateway/src/class-c-coverage.ts:43`; U, F, K |
 | `business.delete_opportunity` | `sibling_of_covered` | `covered` | `business/src/class-c-adapter-pipeline.ts:290`, `tool-gateway/src/class-c-coverage.ts:44`; U, F, K |
-| `business.resolve_open_loop` | `sibling_of_covered` | `covered` | `business/src/class-c-adapter-open-loops.ts:107`, `tool-gateway/src/class-c-coverage.ts:45`; U, F, K |
-| `business.update_opportunity_stage` | `sibling_of_covered` | `covered` | `business/src/class-c-adapter-pipeline.ts:195`, `tool-gateway/src/class-c-coverage.ts:47`; U, F, K |
-| `calendar.create_event` | `no_live_write_transport` | `deferred` / `no_live_write_transport` | `tool-gateway/src/class-c-coverage.ts:48`; K; live-transporten har ingen skrivesti; skrivescope = nytt eier-samtykke |
-| `cloudflare.purge_cache` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:49`; K; ingen lesing/status for en purge dokumentert |
-| `comms.authorize_account` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:50`; K; ingen revisjon i samme transaksjon (målt); adapter via `list_accounts` mulig |
-| `comms.contacts_create` | `sibling_of_covered` | `covered` | `comms/src/class-c-adapter.ts:59`, `tool-gateway/src/class-c-coverage.ts:51`; C, U, K |
-| `comms.contacts_sync` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:52`; K; samlet synk, ingen enkeltpost å lese |
-| `comms.contacts_unlink` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:53`; K; ingen revisjon; innstramming: A-I2, aldri blokkerbar |
-| `comms.contacts_update` | `sibling_of_covered` | `covered` | `comms/src/class-c-adapter.ts:103`, `tool-gateway/src/class-c-coverage.ts:54`; C, U, K |
-| `comms.decide_contact_conflict` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:55`; K; ingen revisjon; adapter via `list_contact_conflicts` mulig |
-| `comms.edit_message` | `sibling_of_covered` | `covered` | `comms/src/class-c-adapter.ts:168`, `tool-gateway/src/class-c-coverage.ts:56`; C, U, K |
-| `comms.meeting_confirm_participant` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:57`; K; ingen revisjon; adapter via `meeting_get` mulig |
-| `comms.meeting_decide_commitment` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:58`; K; ingen revisjon; adapter via `meeting_commitments` mulig |
-| `comms.meeting_ingest_text` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:59`; K; ingen revisjon; fritekstavledet readback |
-| `contract.set_status` | `sibling_of_covered` | `covered` | `agreements/src/class-c-adapter.ts:13`, `tool-gateway/src/class-c-coverage.ts:61`; U, F, K |
-| `discord.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:62`; K; ingen lesing av levert melding; krever READ_MESSAGE_HISTORY |
-| `drive.create_folder` | `sibling_of_covered` | `covered` | `tool-gateway/src/class-c-adapter-drive.ts:283`, `tool-gateway/src/class-c-coverage.ts:64`; T, TA, U, K |
-| `executive.record_evolution_decision` | `internal_registration` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:71`; AG |
-| `executive.restore_autonomy_binding` | `ny handling` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:151`; K; tjenesten reviderer i egen transaksjon med kanalbinding, ingen adapter |
-| `executive.set_autonomy_binding` | `ny handling` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:150`; K; som over; verktøyet er en tynn videresending til `situations.set_autonomy_policy` |
-| `finance_neonomics.revoke_consent` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:78`; K; HARD_EXTERNAL_BLOCKER (pengedomene); NOT VERIFIED |
-| `finance_vipps.cancel_payment` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:79`; K; HARD_EXTERNAL_BLOCKER (betaling); NOT VERIFIED |
-| `finance_wallester.activate_card` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:80`; K; HARD_EXTERNAL_BLOCKER; NOT VERIFIED |
-| `finance_wallester.close_card` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:81`; K; HARD_EXTERNAL_BLOCKER; irreversibel; NOT VERIFIED |
-| `finance_wallester.submit_card` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:82`; K; HARD_EXTERNAL_BLOCKER (betaling); NOT VERIFIED |
-| `finance_wallester.unfreeze_card` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:83`; K; HARD_EXTERNAL_BLOCKER; A-I2: ingen adapter |
-| `finance_wallester.update_spend_policy` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:84`; K; HARD_EXTERNAL_BLOCKER; NOT VERIFIED |
-| `github.cancel_workflow_run` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:85`; K; asynkron avbrytelse, krever pollestrategi |
-| `github.comment_on_issue` | `no_readback_action` | `covered` | `tool-gateway/src/class-c-adapter-github.ts:246`, `tool-gateway/src/class-c-coverage.ts:86`; T, U, K |
-| `github.dispatch_workflow` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:88`; K; `return_run_details` finnes nå; krever transportendring kun i enforce + async-semantikk |
-| `github.rerun_workflow_run` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:89`; K; asynkron kjøring, krever pollestrategi |
-| `google_veo.generate_video` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:90`; K; betalt, asynkron jobb uten statuslesing |
-| `growth.conclude_experiment` | `sibling_of_covered` | `covered` | `growth/src/class-c-adapter-experiment.ts:151`, `tool-gateway/src/class-c-coverage.ts:91`; GA, FG, U, K |
-| `growth.set_experiment_status` | `sibling_of_covered` | `covered` | `growth/src/class-c-adapter-experiment.ts:52`, `tool-gateway/src/class-c-coverage.ts:93`; GA, FG, U, K |
-| `higgsfield.generate_video` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:110`; K; betalt, asynkron jobb uten statuslesing |
-| `kling.generate_video` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:111`; K; betalt, asynkron jobb uten statuslesing |
-| `make.run_scenario` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:112`; K; `executionId` finnes; transport og lesing mangler |
-| `n8n.activate_workflow` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:113`; K; API i overgang (`activate` til `publish`, `active` til `activeVersionId`) |
-| `n8n.deactivate_workflow` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:114`; K; som over |
-| `openai_images.generate_image` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:115`; K; betalt, jobb uten statuslesing |
-| `operations.escalate_task` | `sibling_of_covered` | `covered` | `operations/src/class-c-adapter.ts:55`, `tool-gateway/src/class-c-coverage.ts:116`; U, F, K |
-| `operations.set_status` | `sibling_of_covered` | `covered` | `operations/src/class-c-adapter.ts:20`, `tool-gateway/src/class-c-coverage.ts:117`; U, F, K |
-| `product.set_status` | `sibling_of_covered` | `covered` | `product/src/class-c-adapter.ts:14`, `tool-gateway/src/class-c-coverage.ts:124`; U, F, K |
-| `runway.generate_video` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:125`; K; betalt, asynkron jobb uten statuslesing |
-| `situations.clear_autonomy_policy` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:126`; K; ingen revisjon; innstramming: A-I2, aldri blokkerbar |
-| `situations.release_stuck_act_claim` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:129`; K; ingen revisjon; ingen lesing av én reservasjon |
-| `situations.remove_subscription` | `internal_registration` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:130`; AG |
-| `situations.reset_rule_tuning` | `internal_registration` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:131`; AG |
-| `situations.restore_autonomy_policy` | `ny handling` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:152`; K, AG; revisjonsraden skrives i samme transaksjon via en injisert krok (kan ikke bevises av AST-vakten) |
-| `situations.set_autonomy_policy` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:132`; K; revisjon i samme transaksjon kun med autonomi-flagget (injisert krok); adapter via `list_autonomy_policies` mulig |
-| `situations.set_critical_quiet_bypass` | `internal_registration` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:133`; AG |
-| `situations.set_notification_policy` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:134`; K; ingen revisjon i samme transaksjon; adapter via `get_notification_policy` mulig |
-| `situations.set_subscription_enabled` | `internal_registration` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:135`; AG |
-| `situations.subscribe` | `internal_registration` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:136`; AG |
-| `slack.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:139`; K; lesing krever historikk-scopes (nytt eier-samtykke) |
-| `support.reply` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:140`; K; dekkes av klasse D-kjeden for nøstet `email.send` |
-| `telephony.configure_number` | `ny handling` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:153`; K, AG; nummerraden skrives uten revisjon i samme transaksjon (målt); adapter via `list_numbers` mulig |
-| `telephony.enqueue_call` | `ny handling` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:154`; K, AG; sesjon og hendelse skrives uten `writeAudit` (målt); adapter via `get_call` mulig |
-| `telnyx.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:141`; K; ingen lesing av levert melding; Telnyx NOT VERIFIED |
-| `twilio.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:142`; K; lesing finnes, men status er asynkron (akseptert, ikke levert) |
-| `vercel.promote_deployment` | `effect_not_observable` | `deferred` / `effect_not_observable` | `tool-gateway/src/class-c-coverage.ts:143`; K; uobserverbar produksjonspeker (`readySubstate` ikke normalisert), asynkron |
-| `vercel.rollback_deployment` | `effect_not_observable` | `deferred` / `effect_not_observable` | `tool-gateway/src/class-c-coverage.ts:144`; K; som promote |
-| `vercel.upsert_env` | `effect_not_observable` | `covered` | `tool-gateway/src/class-c-adapter-vercel.ts:154`, `tool-gateway/src/class-c-coverage.ts:145`; T, U, K |
-| `whatsapp.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:146`; K; status kun via webhooks; GET NOT VERIFIED |
-| `drive.untrash` | `ny handling` | `covered` | `tool-gateway/src/class-c-adapter-drive.ts:316`, `tool-gateway/src/class-c-coverage.ts:149`; T, U, K |
-| `eval_lab.set_budget` | `ny handling` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:156`; AG |
+| `business.resolve_open_loop` | `sibling_of_covered` | `covered` | `business/src/class-c-adapter-open-loops.ts:107`, `tool-gateway/src/class-c-coverage.ts:46`; U, F, K |
+| `business.update_opportunity_stage` | `sibling_of_covered` | `covered` | `business/src/class-c-adapter-pipeline.ts:195`, `tool-gateway/src/class-c-coverage.ts:49`; U, F, K |
+| `calendar.create_event` | `no_live_write_transport` | `deferred` / `no_live_write_transport` | `tool-gateway/src/class-c-coverage.ts:50`; K; live-transporten har ingen skrivesti; skrivescope = nytt eier-samtykke |
+| `cloudflare.purge_cache` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:51`; K; ingen lesing/status for en purge dokumentert |
+| `comms.authorize_account` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:52`; K; ingen revisjon i samme transaksjon (målt); adapter via `list_accounts` mulig |
+| `comms.contacts_create` | `sibling_of_covered` | `covered` | `comms/src/class-c-adapter.ts:59`, `tool-gateway/src/class-c-coverage.ts:53`; C, U, K |
+| `comms.contacts_sync` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:54`; K; samlet synk, ingen enkeltpost å lese |
+| `comms.contacts_unlink` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:55`; K; ingen revisjon; innstramming: A-I2, aldri blokkerbar |
+| `comms.contacts_update` | `sibling_of_covered` | `covered` | `comms/src/class-c-adapter.ts:103`, `tool-gateway/src/class-c-coverage.ts:56`; C, U, K |
+| `comms.decide_contact_conflict` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:57`; K; ingen revisjon; adapter via `list_contact_conflicts` mulig |
+| `comms.edit_message` | `sibling_of_covered` | `covered` | `comms/src/class-c-adapter.ts:168`, `tool-gateway/src/class-c-coverage.ts:58`; C, U, K |
+| `comms.meeting_confirm_participant` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:59`; K; ingen revisjon; adapter via `meeting_get` mulig |
+| `comms.meeting_decide_commitment` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:60`; K; ingen revisjon; adapter via `meeting_commitments` mulig |
+| `comms.meeting_ingest_text` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:61`; K; ingen revisjon; fritekstavledet readback |
+| `contract.set_status` | `sibling_of_covered` | `covered` | `agreements/src/class-c-adapter.ts:13`, `tool-gateway/src/class-c-coverage.ts:63`; U, F, K |
+| `discord.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:64`; K; ingen lesing av levert melding; krever READ_MESSAGE_HISTORY |
+| `drive.create_folder` | `sibling_of_covered` | `covered` | `tool-gateway/src/class-c-adapter-drive.ts:283`, `tool-gateway/src/class-c-coverage.ts:66`; T, TA, U, K |
+| `executive.record_evolution_decision` | `internal_registration` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:73`; AG |
+| `executive.restore_autonomy_binding` | `ny handling` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:153`; K; tjenesten reviderer i egen transaksjon med kanalbinding, ingen adapter |
+| `executive.set_autonomy_binding` | `ny handling` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:152`; K; som over; verktøyet er en tynn videresending til `situations.set_autonomy_policy` |
+| `finance_neonomics.revoke_consent` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:80`; K; HARD_EXTERNAL_BLOCKER (pengedomene); NOT VERIFIED |
+| `finance_vipps.cancel_payment` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:81`; K; HARD_EXTERNAL_BLOCKER (betaling); NOT VERIFIED |
+| `finance_wallester.activate_card` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:82`; K; HARD_EXTERNAL_BLOCKER; NOT VERIFIED |
+| `finance_wallester.close_card` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:83`; K; HARD_EXTERNAL_BLOCKER; irreversibel; NOT VERIFIED |
+| `finance_wallester.submit_card` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:84`; K; HARD_EXTERNAL_BLOCKER (betaling); NOT VERIFIED |
+| `finance_wallester.unfreeze_card` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:85`; K; HARD_EXTERNAL_BLOCKER; A-I2: ingen adapter |
+| `finance_wallester.update_spend_policy` | `finance_owner_gated` | `deferred` / `finance_owner_gated` | `tool-gateway/src/class-c-coverage.ts:86`; K; HARD_EXTERNAL_BLOCKER; NOT VERIFIED |
+| `github.cancel_workflow_run` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:87`; K; asynkron avbrytelse, krever pollestrategi |
+| `github.comment_on_issue` | `no_readback_action` | `covered` | `tool-gateway/src/class-c-adapter-github.ts:246`, `tool-gateway/src/class-c-coverage.ts:88`; T, U, K |
+| `github.dispatch_workflow` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:90`; K; `return_run_details` finnes nå; krever transportendring kun i enforce + async-semantikk |
+| `github.rerun_workflow_run` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:91`; K; asynkron kjøring, krever pollestrategi |
+| `google_veo.generate_video` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:92`; K; betalt, asynkron jobb uten statuslesing |
+| `growth.conclude_experiment` | `sibling_of_covered` | `covered` | `growth/src/class-c-adapter-experiment.ts:151`, `tool-gateway/src/class-c-coverage.ts:93`; GA, FG, U, K |
+| `growth.set_experiment_status` | `sibling_of_covered` | `covered` | `growth/src/class-c-adapter-experiment.ts:52`, `tool-gateway/src/class-c-coverage.ts:95`; GA, FG, U, K |
+| `higgsfield.generate_video` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:112`; K; betalt, asynkron jobb uten statuslesing |
+| `kling.generate_video` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:113`; K; betalt, asynkron jobb uten statuslesing |
+| `make.run_scenario` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:114`; K; `executionId` finnes; transport og lesing mangler |
+| `n8n.activate_workflow` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:115`; K; API i overgang (`activate` til `publish`, `active` til `activeVersionId`) |
+| `n8n.deactivate_workflow` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:116`; K; som over |
+| `openai_images.generate_image` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:117`; K; betalt, jobb uten statuslesing |
+| `operations.escalate_task` | `sibling_of_covered` | `covered` | `operations/src/class-c-adapter.ts:55`, `tool-gateway/src/class-c-coverage.ts:118`; U, F, K |
+| `operations.set_status` | `sibling_of_covered` | `covered` | `operations/src/class-c-adapter.ts:20`, `tool-gateway/src/class-c-coverage.ts:119`; U, F, K |
+| `product.set_status` | `sibling_of_covered` | `covered` | `product/src/class-c-adapter.ts:14`, `tool-gateway/src/class-c-coverage.ts:126`; U, F, K |
+| `runway.generate_video` | `async_effect` | `deferred` / `async_effect` | `tool-gateway/src/class-c-coverage.ts:127`; K; betalt, asynkron jobb uten statuslesing |
+| `situations.clear_autonomy_policy` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:128`; K; ingen revisjon; innstramming: A-I2, aldri blokkerbar |
+| `situations.release_stuck_act_claim` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:131`; K; ingen revisjon; ingen lesing av én reservasjon |
+| `situations.remove_subscription` | `internal_registration` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:132`; AG |
+| `situations.reset_rule_tuning` | `internal_registration` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:133`; AG |
+| `situations.restore_autonomy_policy` | `ny handling` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:154`; K, AG; revisjonsraden skrives i samme transaksjon via en injisert krok (kan ikke bevises av AST-vakten) |
+| `situations.set_autonomy_policy` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:134`; K; revisjon i samme transaksjon kun med autonomi-flagget (injisert krok); adapter via `list_autonomy_policies` mulig |
+| `situations.set_critical_quiet_bypass` | `internal_registration` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:135`; AG |
+| `situations.set_notification_policy` | `internal_registration` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:136`; K; ingen revisjon i samme transaksjon; adapter via `get_notification_policy` mulig |
+| `situations.set_subscription_enabled` | `internal_registration` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:137`; AG |
+| `situations.subscribe` | `internal_registration` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:138`; AG |
+| `slack.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:141`; K; lesing krever historikk-scopes (nytt eier-samtykke) |
+| `support.reply` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:142`; K; dekkes av klasse D-kjeden for nøstet `email.send` |
+| `telephony.configure_number` | `ny handling` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:155`; K, AG; nummerraden skrives uten revisjon i samme transaksjon (målt); adapter via `list_numbers` mulig |
+| `telephony.enqueue_call` | `ny handling` | `deferred` / `internal_registration` | `tool-gateway/src/class-c-coverage.ts:156`; K, AG; sesjon og hendelse skrives uten `writeAudit` (målt); adapter via `get_call` mulig |
+| `telnyx.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:143`; K; ingen lesing av levert melding; Telnyx NOT VERIFIED |
+| `twilio.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:144`; K; lesing finnes, men status er asynkron (akseptert, ikke levert) |
+| `vercel.promote_deployment` | `effect_not_observable` | `deferred` / `effect_not_observable` | `tool-gateway/src/class-c-coverage.ts:145`; K; uobserverbar produksjonspeker (`readySubstate` ikke normalisert), asynkron |
+| `vercel.rollback_deployment` | `effect_not_observable` | `deferred` / `effect_not_observable` | `tool-gateway/src/class-c-coverage.ts:146`; K; som promote |
+| `vercel.upsert_env` | `effect_not_observable` | `covered` | `tool-gateway/src/class-c-adapter-vercel.ts:154`, `tool-gateway/src/class-c-coverage.ts:147`; T, U, K |
+| `whatsapp.notify` | `no_readback_action` | `deferred` / `no_readback_action` | `tool-gateway/src/class-c-coverage.ts:148`; K; status kun via webhooks; GET NOT VERIFIED |
+| `drive.untrash` | `ny handling` | `covered` | `tool-gateway/src/class-c-adapter-drive.ts:316`, `tool-gateway/src/class-c-coverage.ts:151`; T, U, K |
+| `eval_lab.set_budget` | `ny handling` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:158`; AG |
+| `business.merge_records` | `ny handling` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:45`; AG |
+| `business.split_merge` | `ny handling` | `internal_audited` | `tool-gateway/src/class-c-coverage.ts:47`; AG |
 
 ## 9. Flagg, utrulling og rollback
 

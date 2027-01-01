@@ -10,8 +10,8 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  */
 const PINNED = {
   digest: "0c1841cc81cd812579e6ff31d541002c1f3107019d40fce345ef766a401a370e",
-  deferred: 80,
-  deferredDigest: "50c3ebb43abb0a1031065898bc79366fe42c3bcb2ec08d39acb6b43e643a7fc5"
+  deferred: 84,
+  deferredDigest: "9cd174c791bbe4146242411d7abd46103a9420ef0d198dfe89966c4181834c0c"
 };
 
 const register = readConfig<RouteWaiverRegister>("route-waivers.json");

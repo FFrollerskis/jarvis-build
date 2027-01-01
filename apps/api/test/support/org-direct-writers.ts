@@ -76,7 +76,7 @@ export const ORG_DIRECT_WRITERS: readonly OrgWriterEntry[] = [
     "/personal/family/topology", "/personal/family/circle", "/personal/family/invitations", "/personal/family/shares", "/personal/family/shared/read", "/personal/family/delegations",
     "/personal/family/lists", "/personal/family/list/items", "/personal/family/events",
     "/personal/dav/collections", "/personal/dav/list", "/personal/dav/get",
-    "/owner/experience-ledger"
+    "/owner/experience-ledger", "/owner/knowledge-gaps"
   ]),
   ...group("identity", [
     "/session/authorize", "/voice/session/authorize", "/session/switch-org", "/recovery/request", "/recovery/confirm", "/recovery/cancel", "/recovery/contact/cancel",
@@ -85,8 +85,14 @@ export const ORG_DIRECT_WRITERS: readonly OrgWriterEntry[] = [
   ...group("owner_platform", ["/infra/pause", "/infra/resume", "/infra/degrade", "/owner/business-tenants", "/owner/memory-data"]),
   // WP-CI1a: eierens glemming av én erfaring. Kun sletting og sperremerke i eierens tenant (en datarettighet), så den MÅ virke også for suspenderte org-er. Beviset feller en utvidelse av skrivingen.
   post("/owner/experience-ledger/forget", "owner_platform", { file: "apps/api/src/experience-ledger-routes.ts", needle: "deps.forget(identity.tenant_id, experienceId, identity.person_id)" }),
+  // WP-JX7a: eieren avviser ett kunnskapshull i eierens tenant. Ruten lukker kun et eksisterende hull (ingen ny rad, ingen utføring), så den MÅ virke også for suspenderte org-er. Beviset feller en utvidelse av skrivingen.
+  post("/owner/knowledge-gaps/dismiss", "owner_platform", { file: "apps/api/src/knowledge-gap-routes.ts", needle: "deps.dismiss(identity.tenant_id, gapId, { person_id: identity.person_id, session_id: identity.session_id })" }),
   // WP-MC6b: AI-grensen. Ruten kan bare stramme inn (legge til `deny` i orgens modellpolicy; `status` er lesing), så den er eierens nødhandling og MÅ virke også for suspenderte org-er. Beviset feller en utvidelse av skrivingen.
   post("/owner/ai-egress", "owner_platform", { file: "apps/api/src/ai-egress-route.ts", needle: "tenant_id: identity.tenant_id, provider_id: provider, decision: \"deny\"" }),
+  // WP-MCE1: lesing med avstemming (første tildeling eller tvungen HEVING i Jarvis' egne empire-tabeller). Kan bare stramme inn (databasevakten nekter automatisk senking), så den virker også for suspenderte org-er; samme forbilde som ai-egress.
+  post("/empire/tier", "owner_platform", { file: "modules/core/src/db/migrations/191_entity_security_tiers.sql", needle: "empire_tier_automatic_downgrade" }),
+  // WP-MCE1: eierens klasse D-endring. Livssyklusen stenger den i lageret (kun `active`; samme regel som skriveporten), før godkjenningen forbrukes og igjen under låsen. En tvungen heving før sjekken er samme innstramming som over.
+  post("/empire/tier/change", "port", { file: "modules/empire-runtime/src/store.ts", needle: "if (view.lifecycle !== \"active\") return \"not_active\";" }),
   ...group("dev", ["/worker/tick", "/tools/critical-demo"]),
 
   ...group("ungated", [

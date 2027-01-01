@@ -10,6 +10,7 @@ import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { IDEMPOTENCY_KEY_MAX_BYTES, shortFingerprint, sweepLedgerTenant } from "@jarvis/tool-gateway";
 import { createApiServer, type ApiDeps } from "../src/server.ts";
+import { currentStateTag } from "../../../modules/tool-gateway/test/support/ledger-tag.ts";
 
 /**
  * WP-T1 K5 (JARVIS-103): `/tool-ledger/queue` og `/tool-ledger/resolve` over HTTP mot en ekte Postgres (app-rolle, RLS): dormant (404 uten `deps.toolLedger`), grant/eier/step-up-rekkefølgen, klasse-bevisst step-up,
@@ -112,12 +113,13 @@ async function seed(k: string, status: string, ageMinutes: number, over: { tenan
   );
 }
 const rowOf = async (k: string, tenant = T) => (await admin.query("SELECT status, resolution, resolved_by FROM tool_executions WHERE tenant_id = $1 AND idempotency_key = $2", [tenant, k])).rows[0] as { status: string; resolution: string | null; resolved_by: string | null } | undefined;
-const resolveBody = (k: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({ idempotency_key: k, resolution: "not_executed", provider_checked: true, ...over });
+/** Skjemaet eieren sender: merkelappen for raden slik den er NÅ (WP-LEDGERH1; en ukjent rad får en velformet merkelapp). */
+const resolveBody = async (k: string, over: Record<string, unknown> = {}): Promise<Record<string, unknown>> => ({ idempotency_key: k, resolution: "not_executed", provider_checked: true, state_tag: await currentStateTag(admin, T, k), ...over });
 
 describe("dormant: uten deps.toolLedger finnes ingen rute", () => {
   it("begge rutene gir 404 selv med gyldig eier-grant (identisk med main)", async () => {
     for (const path of ["/tool-ledger/queue", "/tool-ledger/resolve"]) {
-      const res = await call(path, "owner-signed", path.endsWith("resolve") ? resolveBody("x") : {}, urlDormant);
+      const res = await call(path, "owner-signed", path.endsWith("resolve") ? await resolveBody("x") : {}, urlDormant);
       expect(res.status, path).toBe(404);
     }
   });
@@ -136,7 +138,7 @@ describe("eier-porten er serverens `deps.ownerGate` (aldri en egen sammenligning
   it("uten eier-port nekter begge rutene alle - også eieren - med `owner_gate_not_configured`, og ingenting endres", async () => {
     const k = newKey("nogate");
     await seed(k, "unverified", 100);
-    for (const [path, body] of [["/tool-ledger/queue", {}], ["/tool-ledger/resolve", resolveBody(k)]] as const) {
+    for (const [path, body] of [["/tool-ledger/queue", {}], ["/tool-ledger/resolve", await resolveBody(k)]] as const) {
       const res = await call(path, "owner-signed", body, urlNoGate);
       expect(res, path).toMatchObject({ status: 403, body: { error: "owner_required", reason: "owner_gate_not_configured" } });
     }
@@ -153,8 +155,8 @@ describe("grant -> eier -> (step-up) i denne rekkefølgen, og kroppen kan aldri 
     expect(forged.body["error"]).toBe("identity_field_forbidden");
     const unknown = await call("/tool-ledger/queue", "owner-signed", { sort: "desc" });
     expect(unknown).toMatchObject({ status: 400, body: { error: "malformed_request", reason: "unknown_field" } });
-    expect((await call("/tool-ledger/resolve", "owner-signed", { ...resolveBody("x"), person_id: OWNER })).body["error"]).toBe("identity_field_forbidden");
-    expect((await call("/tool-ledger/resolve", "owner-signed", { ...resolveBody("x"), status: "succeeded" })).body["reason"]).toBe("unknown_field");
+    expect((await call("/tool-ledger/resolve", "owner-signed", { ...(await resolveBody("x")), person_id: OWNER })).body["error"]).toBe("identity_field_forbidden");
+    expect((await call("/tool-ledger/resolve", "owner-signed", { ...(await resolveBody("x")), status: "succeeded" })).body["reason"]).toBe("unknown_field");
   });
 
   it("en annen person i eierens tenant får 403 owner_required på begge rutene, med en revisjonsrad `tool.denied`, og ingenting endres", async () => {
@@ -162,7 +164,7 @@ describe("grant -> eier -> (step-up) i denne rekkefølgen, og kroppen kan aldri 
     await seed(k, "unverified", 100);
     const queue = await call("/tool-ledger/queue", "second-signed");
     expect(queue).toMatchObject({ status: 403, body: { error: "owner_required" } });
-    const resolve = await call("/tool-ledger/resolve", "second-signed", resolveBody(k));
+    const resolve = await call("/tool-ledger/resolve", "second-signed", await resolveBody(k));
     expect(resolve).toMatchObject({ status: 403, body: { error: "owner_required" } });
     expect((await rowOf(k))?.status).toBe("unverified");
     const denied = (await admin.query("SELECT tool_id, action, reason FROM audit_events WHERE tenant_id = $1 AND person_id = $2 AND type = 'tool.denied' AND tool_id = 'tool_ledger' ORDER BY at", [T, SECOND])).rows;
@@ -222,27 +224,37 @@ describe("/tool-ledger/resolve", () => {
   it("validerer kroppen (felttyper) med 400 og en fast reason - uten å røre raden", async () => {
     const k = newKey("val");
     await seed(k, "unverified", 100);
+    const base = await resolveBody(k);
     const cases: Array<[Record<string, unknown>, string]> = [
-      [{ ...resolveBody(k), idempotency_key: 5 }, "idempotency_key"],
-      [{ ...resolveBody(k), idempotency_key: undefined }, "idempotency_key"],
-      [{ ...resolveBody(k), resolution: 3 }, "resolution"],
-      [{ ...resolveBody(k), provider_checked: "true" }, "provider_checked"],
-      [{ ...resolveBody(k), provider_checked: undefined }, "provider_checked"],
-      [{ ...resolveBody(k), note: 42 }, "note"],
-      [{ ...resolveBody(k), note: "x".repeat(2_001) }, "note"],
+      [{ ...base, idempotency_key: 5 }, "idempotency_key"],
+      [{ ...base, idempotency_key: undefined }, "idempotency_key"],
+      [{ ...base, resolution: 3 }, "resolution"],
+      [{ ...base, provider_checked: "true" }, "provider_checked"],
+      [{ ...base, provider_checked: undefined }, "provider_checked"],
+      [{ ...base, note: 42 }, "note"],
+      [{ ...base, note: "x".repeat(2_001) }, "note"],
       // Fiks-1 (B-F4): samme tegnregler som gatewayen - kun det som ikke kan lagres er ugyldig (tom, NUL, ensomt surrogat). Lengden er ikke en grense for et oppslag (se under).
-      [{ ...resolveBody(k), idempotency_key: `nul${String.fromCharCode(0)}key` }, "invalid_idempotency_key"],
-      [{ ...resolveBody(k), idempotency_key: `lone${String.fromCharCode(0xd800)}surrogate` }, "invalid_idempotency_key"],
-      [{ ...resolveBody(k), idempotency_key: "" }, "invalid_idempotency_key"],
-      [{ ...resolveBody(k), resolution: "retry" }, "invalid_resolution"],
-      [{ ...resolveBody(k), provider_checked: false }, "provider_check_not_confirmed"]
+      [{ ...base, idempotency_key: `nul${String.fromCharCode(0)}key` }, "invalid_idempotency_key"],
+      [{ ...base, idempotency_key: `lone${String.fromCharCode(0xd800)}surrogate` }, "invalid_idempotency_key"],
+      [{ ...base, idempotency_key: "" }, "invalid_idempotency_key"],
+      [{ ...base, resolution: "retry" }, "invalid_resolution"],
+      [{ ...base, provider_checked: false }, "provider_check_not_confirmed"],
+      // WP-LEDGERH1: merkelappen er PÅKREVD og må være velformet (32 heksadesimale tegn, små bokstaver)
+      [{ ...base, state_tag: undefined }, "state_tag"],
+      [{ ...base, state_tag: 7 }, "state_tag"],
+      [{ ...base, state_tag: null }, "state_tag"],
+      [{ ...base, state_tag: "" }, "invalid_state_tag"],
+      [{ ...base, state_tag: "0".repeat(31) }, "invalid_state_tag"],
+      [{ ...base, state_tag: "0".repeat(33) }, "invalid_state_tag"],
+      [{ ...base, state_tag: "g".repeat(32) }, "invalid_state_tag"],
+      [{ ...base, state_tag: String(base["state_tag"]).toUpperCase() }, "invalid_state_tag"]
     ];
     for (const [body, reason] of cases) {
       const res = await call("/tool-ledger/resolve", "owner-signed", body);
       expect(res, JSON.stringify(body).slice(0, 80)).toMatchObject({ status: 400, body: { error: "malformed_request", reason } });
     }
     // Lengden er ikke en grense for et OPPSLAG av en rad som allerede finnes (en lang, komprimerbar nøkkel kan ha blitt lagret i `off`/`observe`): en ukjent lang nøkkel er 404, ikke 400.
-    const unknownLong = await call("/tool-ledger/resolve", "owner-signed", { ...resolveBody(k), idempotency_key: "x".repeat(IDEMPOTENCY_KEY_MAX_BYTES + 1) });
+    const unknownLong = await call("/tool-ledger/resolve", "owner-signed", { ...base, idempotency_key: "x".repeat(IDEMPOTENCY_KEY_MAX_BYTES + 1) });
     expect(unknownLong).toMatchObject({ status: 404, body: { error: "ledger_entry_not_found" } });
     expect((await rowOf(k))?.status).toBe("unverified");
   });
@@ -250,9 +262,9 @@ describe("/tool-ledger/resolve", () => {
   it("KLASSE C: step-up kreves (en vanlig økt og en ikke-eier-kanal avvises med årsakskode); raden er uendret", async () => {
     const k = newKey("c");
     await seed(k, "unverified", 100);
-    const active = await call("/tool-ledger/resolve", "owner-active", resolveBody(k));
+    const active = await call("/tool-ledger/resolve", "owner-active", await resolveBody(k));
     expect(active).toMatchObject({ status: 403, body: { error: "step_up_required", reason: "step_up_required:signed_device_session" } });
-    const telegram = await call("/tool-ledger/resolve", "owner-telegram", resolveBody(k));
+    const telegram = await call("/tool-ledger/resolve", "owner-telegram", await resolveBody(k));
     expect(telegram).toMatchObject({ status: 403, body: { error: "step_up_required", reason: "step_up_required:channel_telegram_not_allowed" } });
     expect((await rowOf(k))?.status).toBe("unverified");
   });
@@ -260,10 +272,10 @@ describe("/tool-ledger/resolve", () => {
   it("KLASSE D (B-F1): en vanlig økt og en ikke-eier-kanal avvises med 403 `step_up_required` og raden er uendret; en signert eier-økt går gjennom (200, `capability_class: D`)", async () => {
     const k = newKey("d");
     await seed(k, "unverified", 100, { tool: "rt_d" });
-    expect(await call("/tool-ledger/resolve", "owner-active", resolveBody(k))).toMatchObject({ status: 403, body: { error: "step_up_required", reason: "step_up_required:signed_device_session" } });
-    expect(await call("/tool-ledger/resolve", "owner-telegram", resolveBody(k))).toMatchObject({ status: 403, body: { error: "step_up_required", reason: "step_up_required:channel_telegram_not_allowed" } });
+    expect(await call("/tool-ledger/resolve", "owner-active", await resolveBody(k))).toMatchObject({ status: 403, body: { error: "step_up_required", reason: "step_up_required:signed_device_session" } });
+    expect(await call("/tool-ledger/resolve", "owner-telegram", await resolveBody(k))).toMatchObject({ status: 403, body: { error: "step_up_required", reason: "step_up_required:channel_telegram_not_allowed" } });
     expect((await rowOf(k))?.status).toBe("unverified");
-    expect(await call("/tool-ledger/resolve", "owner-signed", resolveBody(k))).toMatchObject({ status: 200, body: { data: { capability_class: "D", to_status: "failed" } } });
+    expect(await call("/tool-ledger/resolve", "owner-signed", await resolveBody(k))).toMatchObject({ status: 200, body: { data: { capability_class: "D", to_status: "failed" } } });
     expect(await rowOf(k)).toMatchObject({ status: "failed", resolution: "not_executed", resolved_by: OWNER });
   });
 
@@ -271,11 +283,11 @@ describe("/tool-ledger/resolve", () => {
     const kNot = newKey("not"); const kExec = newKey("exec");
     await seed(kNot, "reserved", 700); await seed(kExec, "unverified", 100, { reason: "postcondition_unverified:readback_failed" });
     const note = "Sjekket i leverandørportalen, ingenting sendt";
-    const not = await call("/tool-ledger/resolve", "owner-signed", resolveBody(kNot, { note }));
+    const not = await call("/tool-ledger/resolve", "owner-signed", await resolveBody(kNot, { note }));
     expect(not).toMatchObject({ status: 200, body: { ok: true, data: { idempotency_key: kNot, tool_id: "rt_c", action: "mutate", from_status: "reserved", to_status: "failed", resolution: "not_executed", capability_class: "C" } } });
     expect(Object.keys(not.body["data"]).sort()).toEqual(["action", "capability_class", "from_status", "idempotency_key", "resolution", "tool_id", "to_status"].sort());
     expect(JSON.stringify(not.body)).not.toContain(note);
-    const exec = await call("/tool-ledger/resolve", "owner-signed", resolveBody(kExec, { resolution: "executed" }));
+    const exec = await call("/tool-ledger/resolve", "owner-signed", await resolveBody(kExec, { resolution: "executed" }));
     expect(exec).toMatchObject({ status: 200, body: { data: { from_status: "unverified", to_status: "succeeded", resolution: "executed" } } });
     expect(await rowOf(kNot)).toMatchObject({ status: "failed", resolution: "not_executed", resolved_by: OWNER });
     expect(await rowOf(kExec)).toMatchObject({ status: "succeeded", resolution: "executed", resolved_by: OWNER });
@@ -289,29 +301,29 @@ describe("/tool-ledger/resolve", () => {
   it("KLASSE B krever IKKE step-up (eierporten holder)", async () => {
     const k = newKey("b");
     await seed(k, "unverified", 100, { tool: "rt_b" });
-    const res = await call("/tool-ledger/resolve", "owner-active", resolveBody(k, { resolution: "executed" }));
+    const res = await call("/tool-ledger/resolve", "owner-active", await resolveBody(k, { resolution: "executed" }));
     expect(res).toMatchObject({ status: 200, body: { data: { capability_class: "B", to_status: "succeeded" } } });
   });
 
   it("ukjent verktøy behandles som klasse D: step-up kreves, og en avgjørelse med step-up går gjennom", async () => {
     const k = newKey("unknown");
     await seed(k, "unverified", 100, { tool: "removed_tool" });
-    expect((await call("/tool-ledger/resolve", "owner-active", resolveBody(k))).status).toBe(403);
-    const ok = await call("/tool-ledger/resolve", "owner-signed", resolveBody(k));
+    expect((await call("/tool-ledger/resolve", "owner-active", await resolveBody(k))).status).toBe(403);
+    const ok = await call("/tool-ledger/resolve", "owner-signed", await resolveBody(k));
     expect(ok).toMatchObject({ status: 200, body: { data: { capability_class: null, to_status: "failed" } } });
   });
 
   it("faste statuskoder: ukjent nøkkel 404, allerede avgjort/avsluttet 409 (med radens status), for ung reserved 409, annen tenant 404", async () => {
     const decided = newKey("decided"); const done = newKey("done"); const young = newKey("young"); const mineOnly = newKey("mine");
     await seed(decided, "unverified", 100); await seed(done, "succeeded", 100); await seed(young, "reserved", 3); await seed(mineOnly, "unverified", 100);
-    expect((await call("/tool-ledger/resolve", "owner-signed", resolveBody(newKey("missing")))).status).toBe(404);
-    expect(await call("/tool-ledger/resolve", "owner-signed", resolveBody(decided))).toMatchObject({ status: 200 });
-    expect(await call("/tool-ledger/resolve", "owner-signed", resolveBody(decided))).toMatchObject({ status: 409, body: { error: "ledger_not_resolvable", ledger_status: "failed" } });
-    expect(await call("/tool-ledger/resolve", "owner-signed", resolveBody(done))).toMatchObject({ status: 409, body: { error: "ledger_not_resolvable", ledger_status: "succeeded" } });
-    expect(await call("/tool-ledger/resolve", "owner-signed", resolveBody(young))).toMatchObject({ status: 409, body: { error: "ledger_resolve_too_early", ledger_status: "reserved" } });
+    expect((await call("/tool-ledger/resolve", "owner-signed", await resolveBody(newKey("missing")))).status).toBe(404);
+    expect(await call("/tool-ledger/resolve", "owner-signed", await resolveBody(decided))).toMatchObject({ status: 200 });
+    expect(await call("/tool-ledger/resolve", "owner-signed", await resolveBody(decided))).toMatchObject({ status: 409, body: { error: "ledger_not_resolvable", ledger_status: "failed" } });
+    expect(await call("/tool-ledger/resolve", "owner-signed", await resolveBody(done))).toMatchObject({ status: 409, body: { error: "ledger_not_resolvable", ledger_status: "succeeded" } });
+    expect(await call("/tool-ledger/resolve", "owner-signed", await resolveBody(young))).toMatchObject({ status: 409, body: { error: "ledger_resolve_too_early", ledger_status: "reserved" } });
     expect((await rowOf(young))?.status).toBe("reserved");
     // Eierens andre tenant finner ikke raden (RLS + tenant fra grantet).
-    const crossTenant = await call("/tool-ledger/resolve", "owner-other-tenant", resolveBody(mineOnly));
+    const crossTenant = await call("/tool-ledger/resolve", "owner-other-tenant", await resolveBody(mineOnly));
     expect(crossTenant).toMatchObject({ status: 404, body: { error: "ledger_entry_not_found" } });
     expect((await rowOf(mineOnly))?.status).toBe("unverified");
   });
@@ -319,12 +331,44 @@ describe("/tool-ledger/resolve", () => {
   it("to samtidige avgjørelser: nøyaktig én lykkes (200), den andre får 409", async () => {
     const k = newKey("race");
     await seed(k, "unverified", 100);
-    const [a, b] = await Promise.all([
-      call("/tool-ledger/resolve", "owner-signed", resolveBody(k, { resolution: "executed" })),
-      call("/tool-ledger/resolve", "owner-signed", resolveBody(k, { resolution: "not_executed" }))
-    ]);
+    const [executed, notExecuted] = [await resolveBody(k, { resolution: "executed" }), await resolveBody(k, { resolution: "not_executed" })];
+    const [a, b] = await Promise.all([call("/tool-ledger/resolve", "owner-signed", executed), call("/tool-ledger/resolve", "owner-signed", notExecuted)]);
     expect([a.status, b.status].sort()).toEqual([200, 409]);
     const final = await rowOf(k);
     expect((final?.status === "succeeded") === (final?.resolution === "executed")).toBe(true);
   });
+
+  it("WP-LEDGERH1: køens `state_tag` åpner avgjørelsen; en merkelapp fra en eldre utgave gir 409 `ledger_state_changed` og endrer ingenting (også et nytt tidspunkt under millisekundet)", async () => {
+    const k = newKey("stale");
+    await seed(k, "unverified", 100, { reason: "postcondition_unverified" });
+    const tagFromQueue = async (): Promise<string> => {
+      const queue = await call("/tool-ledger/queue", "owner-signed", { limit: 200 });
+      expect(queue.status).toBe(200);
+      return (queue.body["data"].entries as Array<{ idempotency_key: string; state_tag: string }>).find((e) => e.idempotency_key === k)!.state_tag;
+    };
+    const seen = await tagFromQueue();
+    await admin.query("UPDATE tool_executions SET executed_at = executed_at + interval '1 microsecond' WHERE tenant_id = $1 AND idempotency_key = $2", [T, k]);
+    const stale = await call("/tool-ledger/resolve", "owner-signed", { idempotency_key: k, resolution: "executed", provider_checked: true, state_tag: seen });
+    expect(stale).toMatchObject({ status: 409, body: { error: "ledger_state_changed", ledger_status: "unverified" } });
+    expect(Object.keys(stale.body).sort()).toEqual(["error", "ledger_status", "request_id"]);
+    expect(await rowOf(k)).toMatchObject({ status: "unverified", resolution: null, resolved_by: null });
+    const audit = (await admin.query("SELECT decision, reason, payload FROM audit_events WHERE tenant_id = $1 AND type = 'tool.ledger_resolve_rejected' ORDER BY audit_id DESC LIMIT 1", [T])).rows[0] as { decision: string; reason: string; payload: Record<string, unknown> };
+    expect(audit).toMatchObject({ decision: "DENY", reason: "state_changed" });
+    expect(JSON.stringify(audit.payload)).not.toContain(k);
+    expect(await call("/tool-ledger/resolve", "owner-signed", { idempotency_key: k, resolution: "executed", provider_checked: true, state_tag: await tagFromQueue() })).toMatchObject({ status: 200 });
+  });
+
+  it("20 samtidige avgjørelser av samme utgave: nøyaktig én 200, 19 × 409, én avgjørelse i revisjonen", async () => {
+    const k = newKey("race20");
+    await seed(k, "unverified", 100);
+    grants.set("owner-race", grant({ session_id: "s-race", device_id: "web-race" })); // egen enhet: enhetsgrensen (120/min) deles ikke med resten av filen
+    const tag = await currentStateTag(admin, T, k);
+    const replies = await Promise.all(Array.from({ length: 20 }, (_, i) => call("/tool-ledger/resolve", "owner-race", { idempotency_key: k, resolution: i % 2 === 0 ? "executed" : "not_executed", provider_checked: true, state_tag: tag })));
+    expect(replies.map((r) => r.status).sort()).toEqual([200, ...Array.from({ length: 19 }, () => 409)]);
+    for (const lost of replies.filter((r) => r.status === 409)) expect(lost.body["error"]).toBe("ledger_not_resolvable");
+    const resolved = await admin.query("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = 'tool.ledger_resolved' AND payload->>'key_fp' = $2", [T, shortFingerprint(k)]);
+    expect((resolved.rows[0] as { n: number }).n).toBe(1);
+    const final = await rowOf(k);
+    expect((final?.status === "succeeded") === (final?.resolution === "executed")).toBe(true);
+  }, 60_000);
 });

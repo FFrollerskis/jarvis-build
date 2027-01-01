@@ -530,7 +530,15 @@
         if (!isPlainObject(binding.row_key) || binding.row_key.body_key !== "idempotency_key" || !isText(binding.row_key.column, 64) || action.idempotency_key) { dropped.push(id + ": radnøkkelen er ugyldig"); return null; }
         action.row_binding.row_key = { column: binding.row_key.column };
       }
-    } else if (isPlainObject(raw.row_binding) && raw.row_binding.row_key !== undefined) { dropped.push(id + ": radbindingen er ugyldig"); return null; }
+      if (binding.expect !== undefined) {
+        // FAIL-CLOSED (WP-LEDGERH1): forventede gjeldende verdier tas ordrett fra raden eieren så. En ugyldig deklarasjon forkaster hele handlingen (ellers kunne en skriving gjelde en tilstand eieren ikke så).
+        const keys = isPlainObject(binding.expect) ? Object.keys(binding.expect) : [];
+        const taken = fields.map((f) => f.name).concat(Object.keys(body), Object.keys(map), typed ? [typed.flag_key, typed.echo_key] : [], action.wrap === "parameters" ? ["parameters"] : []);
+        if (keys.length === 0 || keys.length > 4 || !keys.every((k) => isBodyKey(k) && taken.indexOf(k) === -1 && isText(binding.expect[k], 64))) { dropped.push(id + ": forventningen er ugyldig"); return null; }
+        action.row_binding.expect = {};
+        for (const k of keys) action.row_binding.expect[k] = binding.expect[k];
+      }
+    } else if (isPlainObject(raw.row_binding) && (raw.row_binding.row_key !== undefined || raw.row_binding.expect !== undefined)) { dropped.push(id + ": radbindingen er ugyldig"); return null; }
     if (isId(raw.preview_action)) action.preview_action = raw.preview_action;
     action.error_texts = cleanErrorTexts(raw.error_texts);
     // Utelatt eller ukjent = «bremsen stopper den ikke» (dialogen advarer om nettopp det).
@@ -897,6 +905,19 @@
     }
     return values;
   }
+  // WP-LEDGERH1: de forventede gjeldende verdiene raden eieren så gir (ordrett, også `null`). `undefined` = handlingen krever ingen; `null` = raden kan ikke gi dem (da vises ingen knapp).
+  function rowExpected(binding, row) {
+    if (!binding.expect) return undefined;
+    const out = {};
+    for (const key of Object.keys(binding.expect)) {
+      const column = binding.expect[key];
+      if (!Object.prototype.hasOwnProperty.call(row, column)) return null;
+      const value = row[column];
+      if (!(value === null || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value)) || (typeof value === "string" && value.length <= 4000))) return null;
+      out[key] = value;
+    }
+    return out;
+  }
   function tableNode(surface, action, rows) {
     controls = controls.filter((c) => c.source !== action.id); // radknappene fra forrige visning er byttet ut
     const cols = action.result.columns.length > 0 ? action.result.columns : Object.keys(isPlainObject(rows[0]) ? rows[0] : {}).slice(0, 8).map((k) => ({ key: k, label_no: k, kind: "text" }));
@@ -915,6 +936,8 @@
           if (binding.when && row[binding.when.key] !== binding.when.equals) continue;
           const values = rowValues(b, row);
           if (values === null) continue;
+          const expected = rowExpected(binding, row);
+          if (expected === null) continue;
           let rowKey;
           if (binding.row_key) {
             rowKey = Object.prototype.hasOwnProperty.call(row, binding.row_key.column) ? row[binding.row_key.column] : undefined;
@@ -928,7 +951,7 @@
           const button = el("button", { class: "btn small risk-" + b.capability_class, text: label, attrs: { type: "button", "data-action-id": b.id, "data-row-id": rowId } });
           button.setAttribute("aria-label", label + " (" + badgeText(b) + ")");
           registerControl(b, button, action.id);
-          const context = { row, rowKey, rowId, source: action };
+          const context = { row, rowKey, rowId, source: action, expected };
           button.addEventListener("click", () => {
             if (binding.form) openRowForm(surface, b, values, context);
             else void runWrite(surface, b, values, button, context);
@@ -1185,6 +1208,8 @@
     const binding = action.row_binding;
     const rowKey = binding && binding.row_key && context ? context.rowKey : undefined;
     if (binding && binding.row_key && typeof rowKey !== "string") return; // uten radens nøkkel sendes ingenting
+    const expected = binding && binding.expect && context ? context.expected : undefined;
+    if (binding && binding.expect && !expected) return; // uten radens forventede verdier sendes ingenting
     actionBusy = true;
     syncControls();
     const msg = messageArea(action);
@@ -1208,6 +1233,7 @@
         // Etter serverens avslag (409) er ett kall ALT sendt: da sier meldingen at ingenting er endret, ikke at ingenting er sendt.
         if (!outcome.confirmed) { setMessage(msg, "", serverTyped === null ? "Avbrutt: ingenting er sendt." : "Avbrutt: ingenting er endret (serveren avviste forsøket uten skrevet bekreftelse)."); return; }
         const payload = buildPayload(action, values);
+        if (expected) Object.assign(payload, expected); // det eieren SÅ, ordrett: serveren avviser når det ikke lenger gjelder
         if (rowKey !== undefined) payload.idempotency_key = rowKey; // RADENS nøkkel, ordrett: aldri en ny
         const typed = action.typed_confirm;
         // Bekreftelsesfeltene sendes bare når verdien betyr noe for serveren: ressursens id (`echo_field`) eller det serveren selv krevde. Handlingens id (under lockdown) sendes aldri.
@@ -1240,6 +1266,11 @@
         const failure = "Ikke utført: " + failureMessage(res, body, action);
         setMessage(msg, "error", failure);
         say(failure);
+        // WP-LEDGERH1: et 409 på en handling med forventede verdier kan bety at raden eieren så er utdatert: skjemaet (med de gamle verdiene) lukkes og lesingen hentes på nytt.
+        if (res.status === 409 && expected) {
+          if (binding.form) closeRowForm(action);
+          await reloadAfterWrite(surface, action);
+        }
         return;
       }
     } finally {
@@ -1396,7 +1427,7 @@
       if (action === null) continue;
       if (action.row_binding) {
         const source = actionById(surface, action.row_binding.source_action);
-        if (source !== null || action.row_binding.row_key) continue; // vises som radknapp i kildetabellen; uten kilde kan radnøkkelen aldri hentes
+        if (source !== null || action.row_binding.row_key || action.row_binding.expect) continue; // vises som radknapp i kildetabellen; uten kilde kan radens nøkkel eller verdier aldri hentes
       }
       const autoLoaded = section.auto_load.indexOf(id) !== -1 && action.fields.length === 0;
       kids.push(action.mode === "read" && autoLoaded ? readBlockNode(surface, action) : formNode(surface, action));

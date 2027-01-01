@@ -8,6 +8,7 @@ import {
   listControlState,
   readControlState,
   writeControlState,
+  type ControlStateReadBound,
   type OwnerControlAuthority as OwnerControlMutationAuthority
 } from "./owner-control-store.ts";
 
@@ -123,10 +124,11 @@ export class OwnerControls {
     return this.killSwitch.deactivateDurable(actorPersonId);
   }
 
-  async isFrozenDurable(connectorId: string): Promise<boolean> {
+  /** `bound` gir en avgrenset lesing (se `ControlStateReadBound`): brukes av veiene som selv setter en frist på svaret. */
+  async isFrozenDurable(connectorId: string, bound?: ControlStateReadBound): Promise<boolean> {
     if (!this.pool) return this.isFrozen(connectorId);
     const pool = this.pool;
-    const rows = await Promise.all(freezeTargetsStopping(connectorId).map((id) => readControlState(pool, FREEZE_KIND, id)));
+    const rows = await Promise.all(freezeTargetsStopping(connectorId).map((id) => readControlState(pool, FREEZE_KIND, id, bound)));
     return rows.some((row) => row !== null);
   }
   async freezeConnectorDurable(connectorId: string, reason: string, actorPersonId?: string): Promise<void> {

@@ -10,8 +10,8 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  * Hvert regelbrudd har et rødbevis mot et SYNTETISK repo i minnet, så rødbevisene avhenger verken av dagens rader, av datoen eller av hvilke typer som har en skriver i dag.
  */
 const PINNED = {
-  waivedSides: 50,
-  digest: "3978738d6462e4b52b00ea42f3b9e7f7ec3a942a4b6cb3e2f6f9c15874e90461"
+  waivedSides: 49,
+  digest: "c51b0e59234b299277259bcb4db70aa4a1599ef99f17ef6cf985bab3efba7412"
 };
 
 const register = readConfig<EventRegister>("event-waivers.json");

@@ -39,9 +39,15 @@ async function prepared(path: string): Promise<() => Promise<ApiReply>> {
     case "/vision/cameras/update": { const id = await register("oppdater"); return () => call({ camera_id: id, label: "Ny" }); }
     case "/vision/cameras/remove": { const id = await register("fjern"); return () => call({ camera_id: id, confirm: true, confirm_camera_id: id }); }
     case "/vision/capture/request": { const id = await register("opptak"); return () => call({ camera_id: id, idempotency_key: "ui1b-kill-0001" }); }
-    case "/vision/retention/set": return () => call({ retention_days: 60, snapshot_retention_days: null });
+    case "/vision/retention/set": return () => call({ retention_days: 60, snapshot_retention_days: null, expected_retention_days: 30, expected_snapshot_retention_days: null });
     case "/vision/last-seen": return () => call({ query: "nøkler" });
-    case "/tool-ledger/resolve": { await world.seedLedger("ui1b:kill", "unverified", 100); return () => call({ idempotency_key: "ui1b:kill", resolution: "executed", provider_checked: true }); }
+    case "/tool-ledger/resolve": {
+      await world.seedLedger("ui1b:kill", "unverified", 100);
+      // WP-LEDGERH1: merkelappen fra køen (lest med bremsen AV) - eieren avgjør raden slik den så den.
+      const queue = await world.call(server.base, "/tool-ledger/queue", "owner-signed");
+      const tag = (queue.body["data"] as { entries: Array<{ idempotency_key: string; state_tag: string }> }).entries.find((e) => e.idempotency_key === "ui1b:kill")?.state_tag;
+      return () => call({ idempotency_key: "ui1b:kill", resolution: "executed", provider_checked: true, state_tag: tag });
+    }
     default: return () => call();
   }
 }
