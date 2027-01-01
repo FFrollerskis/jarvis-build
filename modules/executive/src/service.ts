@@ -1,5 +1,5 @@
 import type { SloReport } from "./slo/index.ts";
-import { composeSloReport, countsAsObservability, SLO_CATALOG } from "./slo/index.ts";
+import { composeSloReport, releaseObservabilityOk, SLO_CATALOG } from "./slo/index.ts";
 import { composeEvolutionReport, type EvolutionDecisionInput, type EvolutionDecisionRecorder, type EvolutionDecisionResult, type EvolutionReport } from "./evolution/index.ts";
 import { composeAiMeshReport, type AiMeshReport } from "./ai-mesh/index.ts";
 import {
@@ -844,8 +844,9 @@ export class ExecutiveService {
     const incidents = measurements.find((m) => m.id === "ops.incidents_open_now");
     const incidentsOpen = incidents?.state === "measured" && typeof incidents.now === "number" ? incidents.now : null;
     const slo = await this.getSloReport().then((r) => r, () => null);
-    // WP-EV2: de utvidede målene (JARVIS_EV_SLO_EXTENDED) teller aldri alene som observerbarhet - et nytt flagg skal ikke løse en change freeze. Brudd på dem teller derimot med (strengere). Regelen er felles med utgivelsessignalene.
-    const observabilityOk = slo !== null && slo.slos.some(countsAsObservability);
+    // WP-EV2/EV-8: SAMME regel som utgivelsessignalene (`releaseObservabilityOk`): minst ett grunnmål må være målt; de utvidede målene (JARVIS_EV_SLO_EXTENDED) teller aldri alene, men brudd på dem teller; og en lesing som
+    // feilet (`read_failed`, kun i den utvidede rapporten) gir frys. Grunnrapporten har aldri feltet, så med flagget av er svaret som før.
+    const observabilityOk = slo !== null && releaseObservabilityOk(slo.slos);
     const killSwitch = facts?.kill_switch_active ?? null;
     const freeze = incidentsOpen === null || killSwitch === null || slo === null
       ? null

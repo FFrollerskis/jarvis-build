@@ -337,4 +337,17 @@ describe("change freeze (V3-beredskap) og de utvidede målene", () => {
   it("et brudd på et utvidet mål teller som brudd (strengere, aldri løsere)", async () => {
     expect(await freeze([result("chat_success", "OK"), result("memory_extract_success", "BREACH")])).toBe(false);
   });
+
+  it("en lesing som feilet (`read_failed`) fryser sveipet også når et grunnmål er målt: samme regel som utgivelsesporten", async () => {
+    const failed = (id: string): SloResult => ({ ...result(id, "UNKNOWN"), read_failed: true });
+    for (const id of ["worker_availability", "integration_success", "memory_extract_success", "jobs_success"]) {
+      expect(await freeze([result("chat_success", "OK"), failed(id)]), id).toBe(false);
+    }
+  });
+
+  it("uten feltet `read_failed` (grunnrapporten, flagg AV) er svaret som før: et målt grunnmål er nok", async () => {
+    expect(await freeze([result("chat_success", "OK"), result("jobs_success", "UNKNOWN")])).toBe(true);
+    expect(await freeze([result("chat_success", "UNKNOWN"), result("jobs_success", "UNKNOWN")])).toBe(false);
+    expect(await freeze([result("chat_success", "OK"), result("jobs_success", "BREACH")])).toBe(false);
+  });
 });

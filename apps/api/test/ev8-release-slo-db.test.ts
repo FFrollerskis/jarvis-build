@@ -25,7 +25,7 @@ import { BUCKET, insertBeatBucket, insertCost, insertTool, replica } from "./sup
  * (alle migrasjoner, runtime-rolle uten RLS-omgåelse):
  *  - brudd på et utvidet mål (hjerteslag, integrasjon): `advance` avslås med `freeze:slo_breached` med `JARVIS_EV_SLO_EXTENDED=on`, og ikke med flagget av for de samme dataene;
  *  - bare utvidede mål målt (alle innfridd): fortsatt `observability_missing` (et nytt flagg løser aldri en frys);
- *  - en lesing som feiler (kolonne- eller tabellrettighet fjernet): aldri «ingen brudd og observerbar»; med flagget av gjøres ingen utvidede lesninger;
+ *  - en lesing som feiler (kolonne- eller tabellrettighet fjernet, også en grunnserie): aldri «ingen brudd og observerbar», heller ikke i verdikretsløpet (`/value/query`); med flagget av gjøres ingen utvidede lesninger og svaret er som før;
  *  - CLI-en og senteret (utgivelsesdelen) gir nøyaktig de samme frysårsakene for de samme dataene, og porten «Endringsgrenser og frys» sier ikke «observerbar» når den utvidede rapporten ikke gjør det;
  *  - med signert TESTkonstitusjon og samme SLO-komponering som `release-main.ts`: trinnet går med flagget av og avslås KUN av frysen med flagget på.
  * Ingen nettverkskall utenfor loopback, ingen docker eller utrulling; ingen verdi her ligner en hemmelighet (alt settes sammen ved kjøring).
@@ -137,6 +137,8 @@ interface CenterView {
   reasons: string[];
   /** Sammendraget til porten «Endringsgrenser og frys» (evolusjonsrapporten): sier «tjenestemål (SLO)» når observerbarheten ikke kan utelukke en frys. */
   boundaries: string;
+  /** Verdikretsløpets beredskapskrav «Change freeze er av» (`/value/query`, verdirapporten) er oppfylt. */
+  value_freeze_off: boolean;
 }
 
 /** Evolusjon-senteret fra `main.ts` som egen prosess (ekte HTTP og enhetsbevis), med de samme flaggene som CLI-en. */
@@ -167,7 +169,11 @@ async function centerView(flags: Flags): Promise<CenterView> {
     const reasons = String(facts!["reasons"]);
     const boundaries = item("ports", "port:ev0_ev8")?.detail_no ?? "";
     expect(boundaries, JSON.stringify(report.sections.map((s) => s.id))).not.toBe("");
-    return { reasons: reasons === "" ? [] : reasons.split(","), boundaries };
+    const value = await post(url, "/value/query", { grant_token });
+    const builder = (value.body["data"] as { builder_loop?: { requirements?: Array<{ id: string; met: boolean }> } } | undefined)?.builder_loop;
+    const freezeOff = builder?.requirements?.find((q) => q.id === "change_freeze_off");
+    expect(freezeOff, JSON.stringify(value.body).slice(0, 600)).toBeDefined();
+    return { reasons: reasons === "" ? [] : reasons.split(","), boundaries, value_freeze_off: freezeOff!.met };
   } finally {
     await stop(child);
   }
@@ -347,6 +353,7 @@ describe("utvidede mål teller aldri alene som observerbarhet", () => {
     const center = await centerView(EXTENDED_ON);
     expect(center.reasons).toEqual(on.reasons);
     expect(center.boundaries).toContain("tjenestemål (SLO)");
+    expect(center.value_freeze_off).toBe(false);
     // Med flagget av er porten uendret: grunnrapporten teller som før som observerbarhet der (rapporten kunne leses), en eldre forskjell fra utgivelsesporten som ikke rettes her.
     expect((await centerView(EXTENDED_OFF)).boundaries).not.toContain("tjenestemål (SLO)");
   }, 600_000);
@@ -356,12 +363,34 @@ describe("en lesing som feiler gir aldri «ingen brudd og observerbar»", () => 
   const FROZEN = ["observability_missing", "constitution_unverified"];
   const CLEAR = ["constitution_unverified"];
 
-  it("kontrollen: med alt friskt og lesbart er det ingen signalbasert frys", async () => {
+  it("kontrollen: med alt friskt og lesbart er det ingen signalbasert frys, heller ikke i verdikretsløpet", async () => {
     await seed({ base: true, workers: "healthy", integration: "ok" });
     const on = await cliFreeze(EXTENDED_ON);
     expect(on.reasons).toEqual(CLEAR);
     expect(on.err).not.toContain("ev2_slo_read_failed");
+    expect((await centerView(EXTENDED_ON)).value_freeze_off).toBe(true);
   }, 300_000);
+
+  it("en grunnserie nektet (`tasks`): med flagget på fryser CLI-en, senteret og verdikretsløpet; med flagget av er alle tre som før", async () => {
+    await seed({ base: true, workers: "healthy", integration: "ok" });
+    await admin.query("REVOKE SELECT ON tasks FROM jarvis_app");
+    try {
+      const on = await cliFreeze(EXTENDED_ON);
+      expect(on.reasons).toEqual(FROZEN);
+      expect(on.err).toContain('"msg":"ev2_slo_read_failed","part":"series:jobs"');
+      const center = await centerView(EXTENDED_ON);
+      expect(center.reasons).toEqual(on.reasons);
+      expect(center.boundaries).toContain("tjenestemål (SLO)");
+      expect(center.value_freeze_off).toBe(false);
+      const off = await cliFreeze(EXTENDED_OFF);
+      expect(off.reasons).toEqual(CLEAR);
+      const centerOff = await centerView(EXTENDED_OFF);
+      expect(centerOff.reasons).toEqual(off.reasons);
+      expect(centerOff.value_freeze_off).toBe(true);
+    } finally {
+      await admin.query("GRANT SELECT ON tasks TO jarvis_app");
+    }
+  }, 600_000);
 
   it("hjerteslag-tabellen nektet: frys med flagget på (kun delen og feilklassen logges); med flagget av gjøres ingen utvidede lesninger", async () => {
     await seed({ base: true, workers: "healthy", integration: "ok" });
@@ -371,6 +400,7 @@ describe("en lesing som feiler gir aldri «ingen brudd og observerbar»", () => 
       expect(on.reasons).toEqual(FROZEN);
       expect(on.err).toContain('"msg":"ev2_slo_read_failed","part":"series:workers"');
       expect(on.err).not.toContain("permission denied");
+      expect((await centerView(EXTENDED_ON)).value_freeze_off).toBe(false);
       const off = await cliFreeze(EXTENDED_OFF);
       expect(off.reasons).toEqual(CLEAR);
       expect(off.err).not.toContain("ev2_slo_read_failed");

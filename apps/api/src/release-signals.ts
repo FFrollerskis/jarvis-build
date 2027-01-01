@@ -32,8 +32,8 @@ export interface ReleaseSignalDeps {
 
 /**
  * Systemsignalene til change freeze (`evaluateChangeFreeze`). Observerbarhet krever minst ett GRUNNMÅL som faktisk er MÅLT (OK eller BREACH): en rapport der alt er UNKNOWN har ikke målt noe
- * (samme grunnmålregel som verdikretsløpets sveip: `countsAsObservability`). De utvidede målene teller aldri alene, men brudd på dem teller. Et mål hvis LESING feilet
- * (`read_failed`, kun med den utvidede rapporten) gir aldri «ingen brudd og observerbar» (`releaseObservabilityOk`; evolusjonsrapporten bruker samme regel for den utvidede rapporten). Ukjent kill switch eller hendelsestall = `null`.
+ * (samme regel som verdikretsløpets sveip: `releaseObservabilityOk`). De utvidede målene teller aldri alene, men brudd på dem teller. Et mål hvis LESING feilet
+ * (`read_failed`, kun med den utvidede rapporten) gir aldri «ingen brudd og observerbar» (evolusjonsrapporten bruker samme regel for den utvidede rapporten). Ukjent kill switch eller hendelsestall = `null`.
  */
 export async function collectReleaseSignals(deps: ReleaseSignalDeps): Promise<SystemSignals> {
   const read = <T>(fn: () => Promise<T>): Promise<T | null> => Promise.resolve().then(fn).catch(() => null);
