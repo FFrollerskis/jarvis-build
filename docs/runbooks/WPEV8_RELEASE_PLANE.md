@@ -128,6 +128,7 @@ Registeret ruller ikke tilbake noe.
 - Eval-laben kjører en **modell** gjennom ModelGateway i den installasjonen som kjører nå, ikke kandidatcommitens kode. Bindingen `rel:<sha>` i `request_id` er din attestasjon av at kjøringene gjelder denne utgivelsen. En endring i prompt, personlighet eller ruting måles derfor bare så langt kjøringene du starter faktisk bruker den (kandidat-evaluering uten sideeffekter hører til del c).
 - LKG må være en **annen commit** enn kandidaten. En ren konfigendring uten ny commit kan derfor ikke gå gjennom registeret.
 - En fjernet hale av hendelseskjeden (de siste hendelsene slettet av en administrator med triggerne avslått) oppdages ikke av kjeden alene.
+- Kjeden dekker hendelsene og manifestene, ikke utgivelsesraden: en administrator med triggerne avslått kan endre trinnet eller bundet evidens på en rad uten at kjeden merker det.
 - Endring av migrasjonsskjema under en utrulling er ikke en del av registeret.
 - Senteret kan ikke leses mens kill switch er på (ruten er selv et verktøykall gjennom Policy Gateway); `status` i CLI-en viser frysen.
 
