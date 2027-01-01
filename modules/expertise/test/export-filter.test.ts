@@ -135,6 +135,52 @@ describe("K6/T10: eksport er FRAVAER, ikke maskering", () => {
   });
 });
 
+describe("K6: et omstridt punkt holdes samlet (forbeholdet folger claim-ene)", () => {
+  const point = (over: Raw = {}): Raw => ({ unknown_id: "u-d", kind: "disputed", description: "Public sources disagree.", jurisdictions: ["GLOBAL"], claim_refs: ["c-a", "c-b"], evidence_refs: [], taint: { evidence_class: "public_shareable", origin_ref: null }, evidence_scope: "global", ...over });
+  /** c-a og c-b staar i samme omstridte punkt, c-der er utledet av c-b, og c-free staar utenfor. */
+  const disputed = (first: Raw = {}, unknown: Raw = {}): ExpertPack => {
+    const raw = minimalPack({
+      sources: [publicSource("s-ok"), publicSource("s-bad", { rights: rights({ export: "denied" }) })],
+      claims: [
+        claim("c-a", { kind: "heuristic", evidence_refs: ["s-ok"], ...first }),
+        claim("c-b", { kind: "heuristic", evidence_refs: ["s-ok"] }),
+        claim("c-der", { kind: "summary", evidence_refs: [], derived_from: ["c-b"] }),
+        claim("c-free", { evidence_refs: ["s-ok"] })
+      ]
+    });
+    raw["known_unknowns"] = [point(unknown)];
+    return parse(raw);
+  };
+
+  it("ingen claim sperret: punktet og begge claim-ene eksporteres", () => {
+    const out = exportPack(disputed(), { now: NOW });
+    expect(out.excluded.map((e) => e.id)).toEqual(["s-bad"]);
+    expect(ids(out)).toEqual(["c-a", "c-b", "c-der", "c-free"]);
+    expect(out.pack!.known_unknowns.map((k) => k.unknown_id)).toEqual(["u-d"]);
+  });
+
+  it.each<[string, Raw, Raw, { kind: "claim" | "known_unknown"; id: string }[]]>([
+    ["kilden til den ene claimen", { evidence_refs: ["s-bad"] }, {}, []],
+    ["kilden til forbeholdet", {}, { evidence_refs: ["s-bad"] }, []],
+    ["den ene claimen (holdt tilbake av kalleren)", {}, {}, [{ kind: "claim", id: "c-a" }]],
+    ["forbeholdet (holdt tilbake av kalleren)", {}, {}, [{ kind: "known_unknown", id: "u-d" }]]
+  ])("sperres %s, faller hele punktet med det som er utledet av det", (_name, first, unknown, exclude_items) => {
+    const pack = disputed(first, unknown);
+    const out = exportPack(pack, { now: NOW, exclude_items });
+    expect(ids(out)).toEqual(["c-free"]);
+    expect(out.pack!.known_unknowns).toEqual([]);
+    expect(excludedOf(out, "claim")).toEqual(["c-a", "c-b", "c-der"]);
+    expect(out.excluded.find((e) => e.id === "c-b")!.reasons).toEqual(["caveat_excluded:u-d"]);
+    expect(findExportLeaks(pack, out.pack, out.excluded)).toEqual([]);
+  });
+
+  it("et hull som sperres, tar ingen claims med seg", () => {
+    const out = exportPack(disputed({}, { kind: "gap", evidence_refs: ["s-bad"] }), { now: NOW });
+    expect(ids(out)).toEqual(["c-a", "c-b", "c-der", "c-free"]);
+    expect(out.pack!.known_unknowns).toEqual([]);
+  });
+});
+
 describe("K6: formaal (durable/share/export) er forskjellige rettigheter", () => {
   const pack = (r: Raw): ExpertPack => parse(blocked(r));
 

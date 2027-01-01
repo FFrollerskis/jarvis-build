@@ -235,6 +235,16 @@ export class VisionRetentionConfirmationRequiredError extends Error {
   }
 }
 
+/**
+ * WP-LEDGERH1: vinduene som faktisk står (sammenlignet INNE i den låste transaksjonen) er ikke de eieren så. Kastes FØR noe skrives; ruten gjør den til 409 `retention_changed`. Uten denne kunne to enheter stille overskrive hverandre (begge sender begge vinduer).
+ */
+export class VisionRetentionStaleError extends Error {
+  constructor() {
+    super("vision_retention_changed");
+    this.name = "VisionRetentionStaleError";
+  }
+}
+
 export interface ApplyRetentionOptions extends VisionChangeProvenance {
   /** Personen som setter vinduet (grantets person): lagres som `actor_person_id` og er aktør i revisjonsraden. */
   actor_person_id: string;
@@ -245,6 +255,11 @@ export interface ApplyRetentionOptions extends VisionChangeProvenance {
    * vinduene for nye rader (uendret oppførsel). Satt: en endring som gjør det avledede vinduet kortere regnes som forkorting av `retention_days` og krever den typede bekreftelsen, evaluert mot raden som faktisk overskrives (inne i låsen).
    */
   derived_window_days?: DerivedWindowDays | undefined;
+  /**
+   * WP-LEDGERH1: de GJELDENDE vinduene eieren så (`getRetentionView`: `retention_days` = standarden uten rad, `snapshot_retention_days: null` = standard). Stemmer de ikke med raden som faktisk står, kastes `VisionRetentionStaleError`.
+   * Utelatt = ingen forventning (kun tester og engangskjøringer; eierruten krever den).
+   */
+  expected_current?: VisionRetentionRequest | undefined;
 }
 
 export interface VisionRetentionChange {
@@ -334,6 +349,7 @@ export class VisionService {
    * overskrives (ingen sjekk-så-skriv-glipp):
    *  1. validering (`parseRetentionRequest`, stabile koder) FØR noe leses;
    *  2. IDEMPOTENS: er forespørselen allerede gjeldende rad, gjøres ingenting (`changed: false`, ingen skriving, ingen revisjonsrad) - en gjenspilling er ufarlig og en omkringflytende kopi av samme forespørsel støyer ikke i revisjonen;
+   *     (WP-LEDGERH1) med `expected_current` må de gjeldende vinduene ellers være de oppgitte - ellers kastes `VisionRetentionStaleError` og ingenting skrives;
    *  3. en FORKORTING (effektivt hendelses- eller bildevindu blir kortere, eller - med `derived_window_days` - det AVLEDEDE G4-vinduet, se `retentionShortening`) krever `confirm_shortening` - ellers kastes `VisionRetentionConfirmationRequiredError` og ingenting skrives;
    *  4. upsert via samme SQL som `setRetentionPolicy` + revisjonsrad (`vision.retention_set`, kun tall/enums) i SAMME transaksjon (`audit: true`): en endring uten revisjonsrad kan ikke committes.
    * Vinduene er FORANKRET VED SKRIVING (`retention_expires_at` settes ved innsetting): en endring gjelder rader som skrives ETTER den, og sletter ikke eksisterende hendelser, bilder eller inventar (bevist av TRIPWIRE-testen i g3b-retention.test.ts).
@@ -352,6 +368,9 @@ export class VisionService {
       if (row !== undefined && row.retention_days === next.retention_days && row.snapshot_retention_days === next.snapshot_retention_days) {
         return { changed: false, shortened: { retention_days: false, snapshot_retention_days: false }, previous, current: previous };
       }
+      // WP-LEDGERH1: eieren må ha sett tilstanden som faktisk overskrives. Etter gjenspillingssjekken (en gjentatt forespørsel er fortsatt en no-op), før forkortingskravet (ingen bekreftelse av en tilstand eieren ikke så).
+      const expected = options.expected_current;
+      if (expected !== undefined && (expected.retention_days !== previous.retention_days || expected.snapshot_retention_days !== previous.snapshot_retention_days)) throw new VisionRetentionStaleError();
       const shortened = retentionShortening(previous, next, options.derived_window_days);
       const shortenedFields = (["retention_days", "snapshot_retention_days"] as const).filter((field) => shortened[field]);
       const affectsExisting: RetentionAffectsExisting[] = derivedWindowShortened(previous, next, options.derived_window_days) ? ["signal_situations"] : [];

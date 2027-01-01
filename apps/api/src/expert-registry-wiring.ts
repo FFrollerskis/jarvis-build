@@ -14,11 +14,14 @@ import { loadConstitution } from "@jarvis/self-modification";
 import { loggingAuthoritySignalSink } from "./authority-v2-wiring.ts";
 import { parseMinVersion } from "./ev0-boot.ts";
 import type { ExpertRegistryPorts } from "./expert-registry-cli.ts";
+import { gatewayInjectionReviewer, q26SupportEvaluator, type ReviewerGateway } from "./expert-verification.ts";
 
 /**
  * WP-EX0b del b (punkt 7): de EKTE portene bak eier-CLI-ens evalbevis og publisering. Registeret har ingen signaturkode og ingen egen policy:
  *  - konstitusjonen verifiseres FERSKT i hvert kall, med SAMME filer og pinning som oppstartssjekken (`ev0-boot.ts`: manifest, signatur og offentlig nøkkel i `config/evolution/`, `JARVIS_CONSTITUTION_PUBKEY_SHA256` og `JARVIS_CONSTITUTION_MIN_VERSION`);
  *  - modellfeltene i et dossier må stå i modellkatalogen (`modelCatalogFromEnv`), som aldri kopieres hit;
+ *  - verifikasjonen (WP-EX4, `JARVIS_EXPERT_VERIFY`, lest i CLI-en) bruker kunnskapens egen Q-26-regel og, KUN når en `ModelGateway` er gitt, en modellbasert injeksjonskontroll (`expert-verification.ts`). Prosess-inngangen gir ingen gateway
+ *    (migrate-tjenesten har ingen modellnøkler): modellkontrollen er BUILT_UNWIRED i produksjon;
  *  - publiseringsautoriteten er MC-7s EGNE deler (`AuthorityV2Gate.verifyApproval` + `consumeApproval`, `mode: "enforce"`, de samme Postgres-portene som api), UAVHENGIG av `JARVIS_MC_AUTHORITY_V2` i api og worker. `evaluate()` brukes bevisst IKKE: kravet er
  *    ubetinget, også for den suverene eieren. Tenanten må ha en PUBLISERT authority-policy (den implisitte kodestandarden er ikke nok); en policy som nekter klasse D, eller krever sterkere autentisering (`min_auth_strength`) enn CLI-ens `active`, nekter publisering.
  */
@@ -211,6 +214,8 @@ export interface ExpertRegistryPortsInput extends PublicationAuthorityDeps {
   readonly env: Env;
   /** Kun testene bytter katalogen (en test-signert konstitusjon); produksjonen leser `config/evolution/`. */
   readonly constitution_dir?: string;
+  /** WP-EX4: valgfri modellkontroll gjennom `ModelGateway`. Utelatt (prosess-inngangen): kun den deterministiske skanneren. */
+  readonly reviewer_gateway?: ReviewerGateway;
 }
 
 /** Alle portene samlet (prosess-inngangen og testene bygger dem her, aldri i CLI-logikken). */
@@ -218,6 +223,10 @@ export function expertRegistryPorts(input: ExpertRegistryPortsInput): ExpertRegi
   return {
     constitution: constitutionGate(input.env, { ...(input.constitution_dir === undefined ? {} : { configDir: input.constitution_dir }), ...(input.log === undefined ? {} : { log: input.log }) }),
     models: modelCatalogPort(input.env),
+    verification: (tenant_id) => ({
+      support: q26SupportEvaluator,
+      reviewer: input.reviewer_gateway === undefined ? null : gatewayInjectionReviewer({ gateway: input.reviewer_gateway, tenant_id })
+    }),
     ...publicationAuthority(input)
   };
 }

@@ -2,6 +2,7 @@ export * from "./budget.ts";
 export * from "./errors.ts";
 export * from "./judge.ts";
 export * from "./metrics.ts";
+export * from "./run-scores.ts";
 export * from "./runner.ts";
 export * from "./schemas.ts";
 export * from "./service.ts";

@@ -1,12 +1,15 @@
 // WP-OPS2b (B4): rene, deterministiske sammenligninger av `pnpm-lock.yaml`, `pnpm-workspace.yaml` (også andre enn rotens), `.npmrc`, `.pnpmfile.cjs|mjs`, `.yarnrc*`, `.corepack.env`, npm-lockfiler,
 // `binding.gyp`, `*.gypi`, symbolske lenker og sporede stier mellom to git-referanser. Brukes av `ops/evolution/dependency-check.ts`.
 //
-// INGEN registeroppslag, ingen nettverk og ingen kjøring av pnpm: kun sammenligning av filer som allerede ligger i repoet. SBOM, `pnpm audit`, malware-/registerdata og attestering hører til EV-7-oppfølgingen
-// (DEFERRED), ikke hit. Lesere er bevisst strenge (lockfilen: `lockfile-yaml.ts` og `lockfile.ts`): en fil som ikke kan tolkes sikkert gir en feil (exit 2 i skriptet), aldri «ingen funn».
+// WP-EV7: byggfilene sammenlignes også (registry-/speil-innstillinger, avslått TLS-kontroll, upinnet installasjon, basebilder; `build-files.ts`).
+//
+// INGEN registeroppslag, ingen nettverk og ingen kjøring av pnpm: kun sammenligning av filer som allerede ligger i repoet. SBOM, registerdata for nye pakker, installasjonsskript og proveniens ligger i
+// `ops/supply/` (WP-EV7). Lesere er bevisst strenge (lockfilen: `lockfile-yaml.ts` og `lockfile.ts`): en fil som ikke kan tolkes sikkert gir en feil (exit 2 i skriptet), aldri «ingen funn».
 //
 // Hemmelighetsregel: verdien av en linje i `.npmrc` skrives ALDRI ut (heller ikke delvis, heller ikke URL-en); et funn nevner kun filsti, linjenummer og nøkkelens siste ledd.
 
 import { posix } from "node:path";
+import { compareBuildFiles } from "./build-files.ts";
 import { SupplyFilesError, compareLockfiles, emptyImporterChanges, parseLockfile } from "./lockfile.ts";
 
 export { SupplyFilesError, classifyLockEntry, parseLockfile, type LockEntry, type ParsedLockfile } from "./lockfile.ts";
@@ -51,6 +54,10 @@ export interface SupplyFiles {
   tracked?: readonly string[];
   /** Alle git-submoduler (modus 160000 i indeksen eller treet). Kun head-siden brukes. */
   gitlinks?: readonly string[];
+  /** WP-EV7: byggfilene (Dockerfile, compose, skall-skript, arbeidsflyter, env-filer, package.json, Makefile, systemd-enheter; `buildFileKind`): sti → innhold. */
+  buildFiles?: Readonly<Record<string, string>>;
+  /** WP-EV7: `config/ci/install-scripts.json` (hvilke pakker som får kjøre kode ved installasjon), rå tekst. */
+  installAllowlist?: string | null;
 }
 
 export interface SupplyReport {
@@ -66,7 +73,7 @@ export interface SupplyReport {
   any_change: boolean;
 }
 
-export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), yarnrc: Object.freeze({}), corepackEnv: Object.freeze({}), npmLockfiles: Object.freeze({}), pnpmElsewhere: Object.freeze({}), manifests: Object.freeze({}), bindingGyp: Object.freeze({}), gypi: Object.freeze({}), symlinks: Object.freeze({}), tracked: Object.freeze([]), gitlinks: Object.freeze([]) });
+export const EMPTY_SUPPLY_FILES: SupplyFiles = Object.freeze({ lockfile: null, workspace: null, npmrc: Object.freeze({}), pnpmfiles: Object.freeze({}), yarnrc: Object.freeze({}), corepackEnv: Object.freeze({}), npmLockfiles: Object.freeze({}), pnpmElsewhere: Object.freeze({}), manifests: Object.freeze({}), bindingGyp: Object.freeze({}), gypi: Object.freeze({}), symlinks: Object.freeze({}), tracked: Object.freeze([]), gitlinks: Object.freeze([]), buildFiles: Object.freeze({}), installAllowlist: null });
 
 /** Nøkler (siste ledd, små bokstaver) som er legitimasjon i en `.npmrc`. En linje med en slik nøkkel AVVISES uansett verdi (også `${MILJØVARIABEL}`: legitimasjonsoppsett hører ikke hjemme i en innsjekket fil). */
 export const NPMRC_CREDENTIAL_KEYS: readonly string[] = Object.freeze(["_auth", "_authtoken", "_password", "username", "password", "key", "keyfile", "cert", "certfile", "token", "auth", "otp", "tokenhelper"]);
@@ -409,6 +416,45 @@ function explainedByEmptyImporters(before: SupplyFiles, after: SupplyFiles, pack
  * regnes ingen `link:`/`file:` som lovlig.
  * `packageJson` = tolkede package.json på begge sider (sti → innhold), til å avgjøre om en uendret `binding.gyp` blir aktiv; uten dem regnes ingen som aktiv.
  */
+const INSTALL_ALLOWLIST_PATH = "config/ci/install-scripts.json";
+const PACKAGE_ID = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/i;
+
+/** Oppføringene i listen (`navn@versjon`, navn og kroker), eller null når den ikke kan leses (formen ellers kontrolleres av porten `install-scripts`). */
+function allowlistEntries(text: string | null): { id: string; name: string; hooks: string[] }[] | null {
+  if (text === null) return [];
+  try {
+    const doc = JSON.parse(text.replace(/^\uFEFF/, "")) as { entries?: unknown };
+    if (!Array.isArray(doc.entries)) return null;
+    const out = doc.entries.map((e) => {
+      const { name, version, hooks } = (typeof e === "object" && e !== null ? e : {}) as { name?: unknown; version?: unknown; hooks?: unknown };
+      return { id: `${String(name)}@${String(version)}`, name: String(name), hooks: Array.isArray(hooks) ? hooks.map(String) : [] };
+    });
+    return out.every((entry) => PACKAGE_ID.test(entry.id)) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * WP-EV7: listen over pakker som får kjøre kode ved installasjon. En versjonsbump av en godkjent pakke (samme navn, ingen nye kroker) er vanlig E2 (avhengighetsendringen vurderes for seg), og
+ * fjerninger strammer inn. Ethvert NYTT navn i listen, eller nye kroker på et godkjent navn, krever eieren - også når basen alt har pakken i en lockfil: en oppføring lagt inn før pakken får et
+ * skript ville ellers slippe en senere versjonsbump med skript gjennom (porten kjører før `pnpm -r rebuild`, så jobben stopper).
+ */
+function compareInstallAllowlist(before: SupplyFiles, after: SupplyFiles): SupplyFinding[] {
+  const [a, b] = [before.installAllowlist ?? null, after.installAllowlist ?? null];
+  if (a === b) return [];
+  const path = INSTALL_ALLOWLIST_PATH;
+  const info = (detail: string): SupplyFinding[] => [{ code: `install_allowlist_changed:${path}`, path, severity: "info", detail }];
+  if (b === null) return info("installasjonsskript-listen er fjernet (porten install-scripts feiler da)");
+  const head = allowlistEntries(b);
+  if (head === null) return [{ code: `install_allowlist_unreadable:${path}`, path, severity: "owner_review", detail: "installasjonsskript-listen på head kan ikke leses" }];
+  const approved = allowlistEntries(a) ?? [];
+  const covered = (entry: { name: string; hooks: string[] }): boolean => approved.some((old) => old.name === entry.name && entry.hooks.every((hook) => old.hooks.includes(hook)));
+  const opened = [...new Set(head.filter((entry) => !covered(entry)).map((entry) => entry.id))].sort();
+  if (opened.length === 0) return info("installasjonsskript-listen er endret (versjonsbump av godkjente pakker eller fjerninger)");
+  return opened.map((id) => ({ code: `install_allowlist_new_package:${id}`, path, severity: "owner_review", detail: `${id} får kjøre kode ved installasjon: ny pakke, eller nye kroker, som listen i basen ikke dekker` }));
+}
+
 export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx: { dependencyChangeInPackageJson: boolean; packageDirs?: ReadonlySet<string>; packageJson?: { before: Readonly<Record<string, unknown>>; after: Readonly<Record<string, unknown>> } }): SupplyReport {
   const findings: SupplyFinding[] = [];
   const lockPath = "pnpm-lock.yaml";
@@ -439,6 +485,8 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   const gypiFindings = compareCodeFiles("gypi", "*.gypi", "node-gyp tar config.gypi og common.gypi med av seg selv, binding.gyp kan inkludere andre, og de kan kjøre kommandoer", before.gypi ?? {}, after.gypi ?? {}, lockText);
   const symlinkFindings = compareSymlinks(before.symlinks ?? {}, after.symlinks ?? {});
   const submoduleFindings = findSubmodules(after.gitlinks ?? []);
+  const buildFindings = compareBuildFiles(before.buildFiles ?? {}, after.buildFiles ?? {});
+  const allowlistFindings = compareInstallAllowlist(before, after);
   /** Semantisk: kun endringer i seksjonene teller (en ren kommentar- eller blank-linje-endring er ingen endring). */
   const workspace_changed = workspaceFindings.length > 0;
   const npmrcChanged = npmrcFindings.some((f) => f.code.startsWith("npmrc_added") || f.code.startsWith("npmrc_changed") || f.code.startsWith("npmrc_removed"));
@@ -446,8 +494,8 @@ export function compareSupplyFiles(before: SupplyFiles, after: SupplyFiles, ctx:
   if (lockfile_changed && !ctx.dependencyChangeInPackageJson && workspaceFindings.length === 0 && !npmrcChanged && !pnpmfile_changed && !explainedByEmptyImporters(before, after, ctx.packageJson)) {
     findings.push({ code: "lockfile_only_change", path: lockPath, severity: "owner_review", detail: "pnpm-lock.yaml er endret uten at noen package.json-avhengighet, workspace-seksjon, .npmrc eller pnpmfile er endret (en lockfil bør ikke endres alene)" });
   }
-  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...yarnrcFindings, ...corepackFindings, ...npmLockFindings, ...pnpmElsewhereFindings, ...manifestFindings, ...nodeModulesFindings, ...gypFindings, ...gypiFindings, ...symlinkFindings, ...submoduleFindings);
-  const otherChanged = [yarnrcFindings, corepackFindings, npmLockFindings, pnpmElsewhereFindings, manifestFindings, nodeModulesFindings, gypFindings, gypiFindings, symlinkFindings, submoduleFindings].some((found) => found.length > 0);
+  findings.push(...workspaceFindings, ...npmrcFindings, ...pnpmfileFindings, ...yarnrcFindings, ...corepackFindings, ...npmLockFindings, ...pnpmElsewhereFindings, ...manifestFindings, ...nodeModulesFindings, ...gypFindings, ...gypiFindings, ...symlinkFindings, ...submoduleFindings, ...buildFindings, ...allowlistFindings);
+  const otherChanged = [yarnrcFindings, corepackFindings, npmLockFindings, pnpmElsewhereFindings, manifestFindings, nodeModulesFindings, gypFindings, gypiFindings, symlinkFindings, submoduleFindings, buildFindings, allowlistFindings].some((found) => found.length > 0);
   return { findings, packages_added: added, packages_removed: removed, lockfile_changed, workspace_changed, npmrc_changed: npmrcChanged, pnpmfile_changed, any_change: lockfile_changed || workspace_changed || npmrcChanged || pnpmfile_changed || otherChanged };
 }
 

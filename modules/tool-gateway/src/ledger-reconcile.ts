@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type pg from "pg";
 import { SweepFailureCollector, correlationFields, type IdentityContext, type RunCorrelation } from "@jarvis/contracts";
 import { clipRedacted, inOrgRuntime, listAllTenantIds, scanForSecrets, sweepTargets, withTenantTransaction, writeAudit } from "@jarvis/core";
@@ -18,6 +19,8 @@ import { errorText } from "./thrown-text.ts";
  *  3. EIERENS AVGJØRELSE (`resolveLedgerEntry`): etter en MANUELL sjekk hos leverandøren bekrefter eieren utfallet. `executed` -> `succeeded` (en retry med samme nøkkel gir det lagrede resultatet), `not_executed` -> `failed`
  *     (nøkkelen er frigitt: en retry med samme nøkkel utføres på nytt - eierens ansvar etter sjekken). KLASSE-BEVISST: kun den suverene eieren (`ownerGate`, fail-closed); for klasse C/D (og ukjent verktøy = som D) kreves i tillegg
  *     step-up (enhetssignert økt fra en eier-kanal, `ownerStepUpDenial`); en eksplisitt bekreftelse (`provider_checked: true`) kreves alltid. Revisjonsraden `tool.ledger_resolved` bærer hvem, hva og hvorfor (kun korte avtrykk av nøkkelen).
+ * WP-LEDGERH1: en avgjørelse gjelder BARE tilstanden eieren faktisk så. Køen gir hver rad en `state_tag` (`ledgerStateTag`: status, `executed_at` med full presisjon og `postcondition_reason`, bundet til nøkkelen); `resolveLedgerEntry` KREVER den og sammenligner
+ * under radlåsen (`FOR UPDATE`, samme transaksjon som skrivingen). Et avvik (raden er re-armert, ferdigstilt, avstemt eller allerede avgjort siden køen ble lest) avviser uten å endre noe (`state_changed`, revisjon `tool.ledger_resolve_rejected` uten innhold).
  * Ingenting her kaller en leverandør, en transport eller `ToolGateway.execute()`: avgjørelsen er en registrering i Jarvis' egen ledger.
  */
 
@@ -168,6 +171,18 @@ export async function runLedgerReconcileForAllTenants(
 // 2. Eierens kø
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
 
+/** `executed_at` med FULL mikrosekundpresisjon, uavhengig av øktens tidssone og DateStyle (driveren runder ellers `timestamptz` til millisekunder; samme form som `RESERVED_AT_RETURNING` i `ledger-reservation.ts`). */
+export const LEDGER_EXECUTED_AT_TOKEN_SQL = "to_char(executed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')";
+
+/**
+ * WP-LEDGERH1: tilstandsmerkelappen for en ledger-rad - et kort digest over det som avgjør HVILKEN utgave av raden eieren så: `status`, `executed_at` (`LEDGER_EXECUTED_AT_TOKEN_SQL`, full presisjon) og `postcondition_reason`, bundet til nøkkelen (merkelappen kan ikke brukes på en annen rad).
+ * Alle skrivinger av disse tre gir en ny merkelapp: reservasjonen og re-armingen (`executed_at`, årsak nullstilt), ferdigstillingen (status, `executed_at`, årsak), sveipet (status) og avgjørelsen (status, `executed_at`). Digestet bærer aldri innhold (verken før-/etter-tilstand eller leverandørtekst).
+ */
+export function ledgerStateTag(row: { idempotency_key: string; status: string; executed_at_token: string; postcondition_reason: string | null }): string {
+  return createHash("sha256").update(JSON.stringify(["ledger-state", 1, row.idempotency_key, row.status, row.executed_at_token, row.postcondition_reason]), "utf8").digest("hex").slice(0, 32);
+}
+const STATE_TAG_FORM = /^[0-9a-f]{32}$/;
+
 export interface LedgerQueueEntry {
   idempotency_key: string;
   tool_id: string;
@@ -187,13 +202,15 @@ export interface LedgerQueueEntry {
   age_minutes: number;
   /** Hva som skal gjøres/sjekkes for å rette opp (handlingens `rollback_procedure`). */
   recovery: string;
+  /** WP-LEDGERH1: radens tilstandsmerkelapp (`ledgerStateTag`). Sendes tilbake uendret ved avgjørelsen. */
+  state_tag: string;
 }
 
 export interface LedgerQueue { total: number; entries: LedgerQueueEntry[] }
 
 interface QueueRow {
   idempotency_key: string; tool_id: string; action: string; status: LedgerQueueEntry["status"]; status_before_reconcile: LedgerQueueEntry["status_before_reconcile"];
-  postcondition_reason: string | null; external_id: string | null; executed_at: Date | string; reconciled_at: Date | string | null; age_minutes: number | string; total: number | string;
+  postcondition_reason: string | null; external_id: string | null; executed_at: Date | string; executed_at_token: string; reconciled_at: Date | string | null; age_minutes: number | string; total: number | string;
 }
 
 const iso = (value: Date | string | null): string | null => (value === null ? null : value instanceof Date ? value.toISOString() : new Date(value).toISOString());
@@ -208,7 +225,7 @@ export async function listLedgerQueue(pool: pg.Pool, tenantId: string, gateway: 
   const limit = Math.min(Math.max(Math.trunc(options.limit ?? 100), 1), 200);
   const rows = await withTenantTransaction(pool, tenantId, async (client) =>
     (await client.query<QueueRow>(
-      `SELECT idempotency_key, tool_id, action, status, status_before_reconcile, postcondition_reason, external_id, executed_at, reconciled_at,
+      `SELECT idempotency_key, tool_id, action, status, status_before_reconcile, postcondition_reason, external_id, executed_at, ${LEDGER_EXECUTED_AT_TOKEN_SQL} AS executed_at_token, reconciled_at,
               floor(extract(epoch FROM (now() - executed_at)) / 60)::int AS age_minutes, count(*) OVER ()::int AS total
          FROM tool_executions
         WHERE tenant_id = $1 AND (status IN ('unverified', 'unknown_outcome', 'needs_resolution') OR (status = 'reserved' AND executed_at < now() - make_interval(mins => $3::int)))
@@ -223,7 +240,9 @@ export async function listLedgerQueue(pool: pg.Pool, tenantId: string, gateway: 
       idempotency_key: r.idempotency_key, tool_id: r.tool_id, action: r.action, capability_class: capabilityClass, step_up_required: needsStepUp(capabilityClass),
       status: r.status, status_before_reconcile: r.status_before_reconcile, reason: safeCode(r.postcondition_reason), external_id: r.external_id === null ? null : r.external_id.slice(0, 200),
       executed_at: iso(r.executed_at) as string, reconciled_at: iso(r.reconciled_at), age_minutes: Number(r.age_minutes),
-      recovery: definition?.rollback_procedure ?? "ukjent verktøy - manuell oppfølging"
+      recovery: definition?.rollback_procedure ?? "ukjent verktøy - manuell oppfølging",
+      // av den RÅ årsaken (ikke `safeCode`): merkelappen må endre seg når raden gjør det
+      state_tag: ledgerStateTag({ idempotency_key: r.idempotency_key, status: r.status, executed_at_token: r.executed_at_token, postcondition_reason: r.postcondition_reason })
     };
   });
   return { total: rows.length === 0 ? 0 : Number(rows[0]!.total), entries };
@@ -240,12 +259,14 @@ export interface ResolveLedgerInput {
   resolution: LedgerResolution;
   /** Eierens uttrykkelige bekreftelse: «jeg har sjekket hos leverandøren». Kreves for begge avgjørelsene. */
   provider_checked: boolean;
+  /** WP-LEDGERH1: `state_tag` fra køraden eieren så. Stemmer den ikke med radens nåværende tilstand, avvises avgjørelsen uten å endre noe. */
+  state_tag: string;
   /** Eierens egen merknad (kuttes, renses for kontrolltegn; lagres kun i revisjonsraden). */
   note?: string;
 }
 
 export type ResolveLedgerFailure =
-  | "owner_required" | "invalid_idempotency_key" | "invalid_resolution" | "provider_check_not_confirmed" | "not_found" | "not_resolvable" | "resolve_too_early" | "concurrent_change"
+  | "owner_required" | "invalid_idempotency_key" | "invalid_resolution" | "provider_check_not_confirmed" | "invalid_state_tag" | "not_found" | "not_resolvable" | "state_changed" | "resolve_too_early" | "concurrent_change"
   | `step_up_required:${string}`;
 
 export type ResolveLedgerResult =
@@ -284,7 +305,7 @@ export function sanitizeLedgerNote(note: string | undefined): string | null {
 
 const RESOLVABLE = new Set(["reserved", "unverified", "unknown_outcome", "needs_resolution"]);
 
-interface ResolveRow { tool_id: string; action: string; status: string; postcondition_reason: string | null; past_floor: boolean }
+interface ResolveRow { tool_id: string; action: string; status: string; postcondition_reason: string | null; executed_at_token: string; past_floor: boolean }
 
 export async function resolveLedgerEntry(deps: ResolveLedgerDeps, identity: IdentityContext, input: ResolveLedgerInput): Promise<ResolveLedgerResult> {
   let isOwner = false;
@@ -299,18 +320,30 @@ export async function resolveLedgerEntry(deps: ResolveLedgerDeps, identity: Iden
   if (typeof input.idempotency_key !== "string" || idempotencyKeyProblem(input.idempotency_key, null) !== null) return { ok: false, reason: "invalid_idempotency_key" };
   if (input.resolution !== "executed" && input.resolution !== "not_executed") return { ok: false, reason: "invalid_resolution" };
   if (input.provider_checked !== true) return { ok: false, reason: "provider_check_not_confirmed" };
+  // WP-LEDGERH1: uten en velformet merkelapp vet vi ikke hva eieren så: ingen avgjørelse, og ingenting leses.
+  if (typeof input.state_tag !== "string" || !STATE_TAG_FORM.test(input.state_tag)) return { ok: false, reason: "invalid_state_tag" };
   const note = sanitizeLedgerNote(input.note);
   const tenantId = identity.tenant_id;
 
   return withTenantTransaction(deps.pool, tenantId, async (client): Promise<ResolveLedgerResult> => {
     const found = await client.query<ResolveRow>(
-      `SELECT tool_id, action, status, postcondition_reason, (executed_at <= now() - make_interval(mins => $3::int)) AS past_floor
+      `SELECT tool_id, action, status, postcondition_reason, ${LEDGER_EXECUTED_AT_TOKEN_SQL} AS executed_at_token, (executed_at <= now() - make_interval(mins => $3::int)) AS past_floor
          FROM tool_executions WHERE tenant_id = $1 AND idempotency_key = $2 FOR UPDATE`,
       [tenantId, input.idempotency_key, LEDGER_RESERVED_FLOOR_MINUTES]
     );
     const row = found.rows[0];
     if (row === undefined) return { ok: false, reason: "not_found" };
+    // WP-LEDGERH1: sammenlignet UNDER radlåsen (en samtidig ferdigstilling/re-arm/avgjørelse er enten ferdig før oss eller venter på oss).
+    const stale = ledgerStateTag({ idempotency_key: input.idempotency_key, status: row.status, executed_at_token: row.executed_at_token, postcondition_reason: row.postcondition_reason }) !== input.state_tag;
+    if (stale) {
+      // Avslaget revideres (uten innhold: kun korte avtrykk og koder), også når radens status i seg selv gjør den uavgjørbar.
+      await writeAudit(client, identity, {
+        type: "tool.ledger_resolve_rejected", decision: "DENY", reason: "state_changed", tool_id: row.tool_id, action: row.action,
+        payload: { key_fp: shortFingerprint(input.idempotency_key), current_status: row.status, resolution: input.resolution }
+      });
+    }
     if (!RESOLVABLE.has(row.status)) return { ok: false, reason: "not_resolvable", status: row.status };
+    if (stale) return { ok: false, reason: "state_changed", status: row.status };
     if (row.status === "reserved" && !row.past_floor) return { ok: false, reason: "resolve_too_early", status: row.status };
     const capabilityClass = deps.gateway.get(row.tool_id, row.action)?.capability_class ?? null;
     // KLASSE-BEVISST: klasse C/D (og ukjent verktøy, fail-closed) krever en enhetssignert økt fra en eier-kanal; klasse A/B holder med eierporten.

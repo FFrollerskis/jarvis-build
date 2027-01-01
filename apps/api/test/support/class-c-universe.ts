@@ -6,8 +6,8 @@ import { GROWTH_WRITE_PROVIDERS, growthExperimentToolDefinitions, growthWriteToo
 import { commsToolDefinitions } from "@jarvis/comms";
 import { telephonyToolDefinitions } from "@jarvis/telephony";
 import {
-  KnowledgeSearchTransport, MemorySearchTransport, carCriticalToolDefinitions, cloudControlToolDefinitions, firstWaveTools, homeAssistantTools, homeCriticalToolDefinitions,
-  knowledgeToolDefinitions, memoryToolDefinitions, type CarCriticalConfig, type HomeCriticalConfig, type ToolDefinition, type ToolGateway, type ToolTransport
+  ExpertPackTransport, KnowledgeSearchTransport, MemorySearchTransport, carCriticalToolDefinitions, cloudControlToolDefinitions, expertToolDefinitions, firstWaveTools, homeAssistantTools,
+  homeCriticalToolDefinitions, knowledgeToolDefinitions, memoryToolDefinitions, type CarCriticalConfig, type HomeCriticalConfig, type ToolDefinition, type ToolGateway, type ToolTransport
 } from "@jarvis/tool-gateway";
 import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../../src/chat-jobs.ts";
 import { RunRateTransport, runRateToolDefinitions } from "../../src/run-rate.ts";
@@ -33,6 +33,8 @@ export function productionClassCUniverse(personal: { home?: HomeCriticalConfig; 
       ...situationsToolDefinitions(new SituationsTransport({} as never, {} as never), { autonomyExpiry: true, autonomyScope: true, autonomyGrant: true }),
       ...situationSignalsToolDefinitions(new SituationSignalsTransport({} as never), { feedback: true }),
       ...memoryToolDefinitions(new MemorySearchTransport({} as never, {} as never)),
+      // WP-EX1: ekspertoppslaget (klasse A, kun lesing).
+      ...expertToolDefinitions(new ExpertPackTransport({} as never)),
       ...knowledgeToolDefinitions(new KnowledgeSearchTransport({} as never), { claimWrites: true } as never),
       ...tasksDelegateToolDefinitions(new TasksDelegateTransport({} as never, {} as never)),
       ...runRateToolDefinitions(new RunRateTransport({} as never)),

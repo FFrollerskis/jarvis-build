@@ -24,8 +24,6 @@
       "types": ["collaboration_contributions", "collaboration_result", "collaboration_role_assignment", "council_incomplete", "council_result", "council_round_1", "council_round_2", "council_round_3"] },
     { "id": "experience-ledger-consumers", "side": "consumer", "reason": "Erfaringsregisterets projektor (WP-CI1a) leser bare CorrectionReceived; ingen konsument leser de øvrige hendelsene ennå (WP-CI1b).", "owner_wp": "WP-CI1b", "expires": "2027-06-30",
       "types": ["CRMOutcome", "CallCompleted", "CommitmentClosed", "ObservationDeferred", "ProgramContractMismatch", "ReminderMissed", "TaskCompleted"] },
-    { "id": "knowledge-needed-consumer", "side": "consumer", "reason": "Kunnskapshull-forespørselen mot ekspertruteren er ikke bygget ennå.", "owner_wp": "WP-JX7a", "expires": "2027-06-30",
-      "types": ["KnowledgeNeeded"] },
     { "id": "capability-consumer", "side": "consumer", "reason": "Læringslagets port mot evneregisteret er ikke bygget ennå.", "owner_wp": "WP-CI3", "expires": "2027-06-30",
       "types": ["CapabilityStateChanged"] },
     { "id": "evaluation-consumer", "side": "consumer", "reason": "Evaluerings- og promoteringsevidensen i læringslaget er ikke bygget ennå.", "owner_wp": "WP-CI6", "expires": "2027-06-30",

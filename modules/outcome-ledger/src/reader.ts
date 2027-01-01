@@ -37,6 +37,13 @@ export const OBSERVATION_SCAN_CAP = 5000;
 export const STRATEGY_DECISION_CAP = 1000;
 /** Største side en markørlesing returnerer. */
 export const MAX_PAGE = 500;
+/** WP-EV2: tak for vellykkede utfall per lesing; flere gir `truncated: true`, aldri en stille avkorting. */
+export const SUCCESS_OUTCOME_CAP = 5000;
+
+/** WP-EV2: den smale lesingen av task-id-en til hvert gjeldende SUCCESS-utfall i `[from, to)` (én oppføring per utfall). KUN task-id-er (aldri beslutningsinnhold, måletall eller en tillatelse), ett (tenant, rom) per kall. */
+export interface OutcomeSuccessTaskReader {
+  successOutcomeTaskIds(scope: OutcomeReadScope, from: Date, to: Date): Promise<{ task_ids: string[]; truncated: boolean }>;
+}
 
 function scopeOf(raw: OutcomeReadScope): LedgerScope {
   const parsed = OutcomeReadScopeSchema.safeParse(raw);
@@ -79,8 +86,17 @@ const emptyClaims = (): OutcomeClaimCounts => ({ improved: 0, worsened: 0, no_de
 
 const compareRows = (a: { at: string; id: string }, b: { at: string; id: string }): number => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-export class PgOutcomeLedgerReader implements OutcomeLedgerReader {
+export class PgOutcomeLedgerReader implements OutcomeLedgerReader, OutcomeSuccessTaskReader {
   constructor(private readonly pool: pg.Pool) {}
+
+  async successOutcomeTaskIds(rawScope: OutcomeReadScope, from: Date, to: Date): Promise<{ task_ids: string[]; truncated: boolean }> {
+    const scope = scopeOf(rawScope);
+    if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || from.getTime() >= to.getTime()) throw new OutcomeLedgerError("invalid_input");
+    return store.inScope(this.pool, scope, async (client) => {
+      const ids = await store.successOutcomeTaskIds(client, scope, from, to, SUCCESS_OUTCOME_CAP + 1);
+      return { task_ids: ids.slice(0, SUCCESS_OUTCOME_CAP), truncated: ids.length > SUCCESS_OUTCOME_CAP };
+    });
+  }
 
   async decisionTree(rawScope: OutcomeReadScope, decisionId: string): Promise<OutcomeDecisionTree | null> {
     const scope = scopeOf(rawScope);

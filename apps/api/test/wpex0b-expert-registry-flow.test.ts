@@ -630,7 +630,7 @@ describe("ex.registry.export_rights: rettighetsfiltrert utlevering (dry-run, fil
     expect(pack.claims.map((c) => c.claim_id)).not.toContain("c-lic");
     expect(pack.claims.length).toBe(3);
     // filen er nøyaktig det biblioteket gir for samme versjon (CLI-en endrer ingenting i pakken)
-    const library = await exportVersion({ pool: h.db.appPool, clock: fixedClock }, T_A, licensed, { person_id: P_A, source: "test" }, { dry_run: true });
+    const library = await exportVersion({ pool: h.db.appPool, clock: fixedClock, verification: "off" }, T_A, licensed, { person_id: P_A, source: "test" }, { dry_run: true });
     expect(pack).toEqual(JSON.parse(JSON.stringify(library.pack)));
     const after = await snapshot(T_A);
     expect(after.audit_events - before.audit_events).toBe(1);
@@ -717,7 +717,7 @@ describe("ex.registry.export_rights: rettighetsfiltrert utlevering (dry-run, fil
     const before = await snapshot(T_A);
     const r = await cli(["export", "--tenant", T_A, "--version", imported.version, "--out", path, "--confirm", T_A]);
     expect(r.code).toBe(3);
-    expect(r.text).toContain("Ingenting gjenstår etter rettighetsfilteret");
+    expect(r.text).toContain("Ingenting gjenstår etter rettighetsfilteret: ingenting er utlevert");
     expect(existsSync(path)).toBe(false);
     expect(r.raw).toEqual([]);
     // revisjonsraden viser 0 utlevert (en utlevering for mye, aldri for lite), og ingen registerrad er endret

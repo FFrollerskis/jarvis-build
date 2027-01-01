@@ -85,6 +85,17 @@ describe("ops/nas/expert-registry.sh", () => {
     }
   });
 
+  it("--bundle-stdin (råkilder og godkjenning i én konvolutt) kobler også terminalen fra (-T)", () => {
+    for (const cli of [
+      ["request-publish", "--tenant", "tenant-eksempel", "--version", VERSION, "--out", "/data/forespørsel.json", "--bundle-stdin"],
+      ["publish", "--tenant", "tenant-eksempel", "--version", VERSION, "--bundle-stdin", "--confirm", "tenant-eksempel"]
+    ]) {
+      const r = run(cli);
+      expect(r.status, r.out).toBe(0);
+      expect(r.dockerArgs).toEqual(BASE(r, cli, ["-T"]));
+    }
+  });
+
   it("--file, --out og --quarantine (stier inne i containeren) gir IKKE -T", () => {
     for (const cli of [
       ["import", "--tenant", "tenant-eksempel", "--file", "/data/utkast.json", "--quarantine", "kilde-1=/data/kilde.txt"],
@@ -117,7 +128,8 @@ describe("ops/nas/expert-registry.sh", () => {
   it.skipIf(!HAS_SCRIPT)("--stdin og --approval-stdin med en terminal som stdin avvises FØR docker (exit 2, med bruksmelding), mens en omdirigert stdin slipper gjennom", () => {
     for (const cli of [
       ["import", "--tenant", "tenant-eksempel", "--stdin"],
-      ["publish", "--tenant", "tenant-eksempel", "--version", VERSION, "--approval-stdin"]
+      ["publish", "--tenant", "tenant-eksempel", "--version", VERSION, "--approval-stdin"],
+      ["publish", "--tenant", "tenant-eksempel", "--version", VERSION, "--bundle-stdin"]
     ]) {
       const flag = cli.at(-1);
       const onTerminal = run(cli, { tty: true });
