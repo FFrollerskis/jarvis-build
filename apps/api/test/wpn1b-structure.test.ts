@@ -212,6 +212,8 @@ describe("F: K2-klassifiseringen dekker hele modellflaten (ukjent = finans: et n
     business: "handled_k2", conversation_graph: "handled_k2", executive: "handled_k2", run_rate: "handled_k2",
     tasks: "handled_n1",
     contract: "own_domain", operations: "own_domain", product: "own_domain", support: "own_domain",
+    // WP-EX1: ekspertpakker fra Jarvis' egne tabeller (importert innhold): leser ikke `finance_*`, ingen beløpsfelt.
+    expert: "own_domain",
     growth: "deferred", // annonseutgift/budsjett/CAC/ROAS i øre i Growth-kjernens egne tabeller (ikke `finance_*`): eierbeslutning (Q), se runbooken
     knowledge: "deferred", memory: "deferred", // JARVIS-116 (d) / Q-52 / D-386: lagret tekst kan bære finansavledet innhold - utenfor denne WP-en
     brave_search: "external", calendar: "external", discord: "external", drive: "external", dropbox: "external", email: "external", exa: "external", github: "external", google_maps: "external",
@@ -225,7 +227,7 @@ describe("F: K2-klassifiseringen dekker hele modellflaten (ukjent = finans: et n
   const actionsOf = (toolId: string): string[] => [...new Set(grants.filter((g) => g.tool_id === toolId).map((g) => g.action))].sort();
 
   it("hvert verktøynavnerom på en modellflate er klassifisert, og ingen oppføring er foreldet", () => {
-    expect(namespaces.length).toBe(54);
+    expect(namespaces.length).toBe(55);
     expect(Object.keys(NAMESPACE_CLASS).sort()).toEqual(namespaces);
   });
 
@@ -293,6 +295,8 @@ describe("G: ÉN lokalitetsregel (fiks-runde 1, FIX-7/A80): ingen ny leverandør
    * tar en LOKALITETSbeslutning (bruk i så fall `financeLockServedLocally`/`servedByCloud`, aldri en egen liste) før du legger filen inn her.
    */
   const ALLOWED: Readonly<Record<string, number>> = {
+    // WP-EX4: leverandørfamilien (samme eier) utelukkes samlet, slik at kontrolløren er uavhengig av byggeren - ingen lokalitetsavgjørelse.
+    "apps/api/src/expert-verification.ts": 1,
     "apps/api/src/chat-candidates.ts": 1, "apps/api/src/control-center/ai.ts": 3, "apps/api/src/conversation.ts": 1, "apps/api/src/evolution-source.ts": 4, "apps/api/src/golden-suite.ts": 1, "apps/api/src/local-model-endpoints.ts": 3, "apps/api/src/main.ts": 2,
     "apps/api/src/run-rate.ts": 1, "apps/api/src/self-model-readers.ts": 1, "apps/api/src/vision-runtime.ts": 1, "apps/api/src/worker-main.ts": 1, "modules/executive/src/ai-mesh/report.ts": 1, "modules/memory/src/embedding.ts": 2,
     "modules/model-gateway/src/capability-registry.ts": 5, "modules/model-gateway/src/council.ts": 3, "modules/model-gateway/src/mesh-smoke.ts": 3, "modules/model-gateway/src/model-gateway.ts": 1,
@@ -323,6 +327,8 @@ describe("G: ÉN lokalitetsregel (fiks-runde 1, FIX-7/A80): ingen ny leverandør
     "modules/model-gateway/src/override-parser.ts": 1, "modules/model-gateway/src/pricing.ts": 5, "modules/situations/src/assist.ts": 3, "modules/tasks/src/coding.ts": 1, "modules/vision/src/classifier.ts": 1,
     // WP-E3PP: kun filnavnet `ollama.ts` i listene over beskyttede stier (mønster og sonde), ingen lokalitetsavgjørelse.
     "modules/self-modification/src/constitution.ts": 1, "modules/self-modification/src/policy.ts": 1,
+    // WP-EX4: leverandørfamilie-gruppering for uavhengig kontrollør (kjent eier av modellen), ingen lokalitetsavgjørelse.
+    "apps/api/src/expert-verification.ts": 1, "modules/expertise/src/injection-review.ts": 1,
     "packages/provider-adapters/src/index.ts": 2, "packages/provider-adapters/src/local-llm.ts": 1, "packages/provider-adapters/src/ollama.ts": 1, "packages/provider-adapters/src/scripted.ts": 3
   };
 

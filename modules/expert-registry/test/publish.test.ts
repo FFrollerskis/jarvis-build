@@ -175,6 +175,8 @@ describe("(iii) publiseringsporten for målscopet", () => {
     expect(audit.payload["violation_count"]).toBeGreaterThan(0);
     expect(kit.log).toEqual(["constitution"]);
     await nothingPublished(c);
+    // svaret til kalleren er uendret for dette avslaget: regelnavnene står i revisjonen, ikke i svaret
+    expect(await publishVersion(kit.deps, publishRequest(c.version_id))).not.toHaveProperty("rules");
   });
 
   it("målscopet er pakkens eget: et annet scope nektes (`target_scope_mismatch`)", async () => {

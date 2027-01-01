@@ -2,15 +2,16 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { writeAudit } from "@jarvis/core";
 import { ANCHOR_TYPES, anchorRecord, anchorsOf, checkpointMismatch, type AnchorRecord, type Anchors } from "./anchors.ts";
-import { RECALL_REASONS, UsageEventSchema, canonicalJson, planRecall, sha256Hex, type RecallReason } from "./expertise-adapter.ts";
+import { RECALL_REASONS, UsageEventSchema, canonicalJson, checkPackForUse, planRecall, sha256Hex, type ExpertPack, type PackUseCheck, type RecallReason } from "./expertise-adapter.ts";
 import { FRESHNESS_OUTCOMES, firstBrokenSeq, stateOf, type FreshnessOutcome } from "./chain.ts";
-import type { RegistryClock } from "./ports.ts";
+import type { RegistryClock, RegistryVerification } from "./ports.ts";
 import { loadVersion } from "./reader.ts";
 import {
   anchorRows, chainRows, findTransitionByKey, findUsageEvent, findVersion, inRegistryTx, insertRecallEvent, insertTransition, insertUsageEvent, lockExpert, usageEventsForVersion,
   type ActorMeta, type RegistrySpace, type TransitionDbRow, type UsageEventRow, type VersionRow
 } from "./store.ts";
 import { actorMetaOf, assertTenantId, type ActorInput } from "./validate.ts";
+import { compileRefusalOf, distinctRules, verificationModeOf } from "./verify-gate.ts";
 import { Denial, runWrite, versionPayload, writeAnchoredAudit, type Denied } from "./write-common.ts";
 
 /**
@@ -94,10 +95,33 @@ const outcomeOf = (value: string): FreshnessOutcome => {
   return found;
 };
 
-export async function recordFreshnessCheck(deps: LifecycleDeps, request: FreshnessCheckRequest): Promise<FreshnessCheckResult> {
+/** Ferskhetskontrollen trenger verifikasjonsporten: `verified` gjør en versjon fersk igjen (også for høy risiko). */
+export interface FreshnessDeps extends LifecycleDeps {
+  readonly verification: RegistryVerification;
+}
+
+/**
+ * WP-EX4: med verifikasjonen på må versjonen bestå brukskontrollen før den kan merkes `verified` (den kan være registrert eller publisert med flagget av, og claims kan ha utløpt siden). Samme kall som alle
+ * brukssteder: publiseringens regler (støtte, datoer, konflikter, konklusjoner, rettigheter og injeksjon); aldring av kilder og råtekstvindu er bare advarsler, siden det er nettopp ferskheten kontrollen gjelder.
+ */
+function assertVerifiable(pack: ExpertPack, verification: Exclude<RegistryVerification, "off">, now: Date): void {
+  let check: PackUseCheck;
+  try {
+    check = checkPackForUse(pack, { now, support: verification.support });
+  } catch {
+    throw new Denial("verification_unavailable", "error");
+  }
+  if (check.ok) return;
+  const rules = distinctRules(check);
+  throw new Denial("verification_rejected", rules[0], { rules: rules.slice(0, 20), finding_count: check.findings.length });
+}
+
+export async function recordFreshnessCheck(deps: FreshnessDeps, request: FreshnessCheckRequest): Promise<FreshnessCheckResult> {
   return runWrite(deps.pool, request, { type: "expertise.freshness_denied", action: "record_freshness", capability_class: "B", payload: versionPayload(request.version_id) }, async (): Promise<FreshnessCheckResult> => {
     assertTenantId(request.tenant_id);
     const meta = actorMetaOf(request);
+    const verification = verificationModeOf(deps.verification);
+    if (verification === "invalid") throw new Denial("verification_unavailable", "config");
     const outcome = outcomeOf(request.outcome);
     const key = request.idempotency_key ?? `freshness:${randomUUID()}`;
     if (!KEY.test(key)) throw new Denial("invalid_input", "idempotency_key");
@@ -105,6 +129,12 @@ export async function recordFreshnessCheck(deps: LifecycleDeps, request: Freshne
     const loaded = await loadVersion(deps, request.tenant_id, request.version_id);
     const { row } = loaded;
     if (loaded.state === "recalled") throw new Denial("version_recalled");
+    // `failed` og `source_changed` strammer og trenger ikke kontrollen.
+    if (outcome === "verified" && verification !== "off") {
+      assertVerifiable(loaded.pack, verification, deps.clock.now());
+      const changed = compileRefusalOf(row, deps.clock.now());
+      if (changed !== null) throw new Denial(changed.code, changed.detail, changed.extra);
+    }
     return inRegistryTx(deps.pool, request.tenant_id, [row.memory_space_id], async (client): Promise<FreshnessCheckResult> => {
       const { anchors, chain } = await lockedState(client, request.tenant_id, row.expert_id);
       if (firstBrokenSeq(chain) !== null) throw new Denial("chain_broken");

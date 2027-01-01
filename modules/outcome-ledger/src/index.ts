@@ -11,4 +11,4 @@ export * from "./experience.ts";
 export * from "./privacy.ts";
 export * from "./retention-config.ts";
 export { exportOutcomeLedger, SCAN_CHUNK, type ExportActor, type ExportOptions } from "./export.ts";
-export { PgOutcomeLedgerReader, assessObservations, MAX_PAGE, OBSERVATION_SCAN_CAP, STRATEGY_DECISION_CAP, type AssessedObservation } from "./reader.ts";
+export { PgOutcomeLedgerReader, assessObservations, MAX_PAGE, OBSERVATION_SCAN_CAP, STRATEGY_DECISION_CAP, SUCCESS_OUTCOME_CAP, type AssessedObservation, type OutcomeSuccessTaskReader } from "./reader.ts";

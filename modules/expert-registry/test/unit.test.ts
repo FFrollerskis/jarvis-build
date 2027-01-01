@@ -5,7 +5,7 @@ import { GENESIS_HASH, TRANSITION_CHAIN_DOMAIN, firstBrokenSeq, stateOf, transit
 import { REGISTRY_ERROR_CODES, RegistryError, isDriverError, mapDatabaseError, reasonFromDatabaseError } from "../src/errors.ts";
 import { CanonicalizationError } from "../src/expertise-adapter.ts";
 import { EXPERTISE_FLAG_NAME, parseExpertiseFlag } from "../src/flag.ts";
-import { compileReportDigest, identityDifference, packFacts, projectClaims, projectSources, type ExpertIdentity } from "../src/projections.ts";
+import { MAX_COLLAPSED_FIELDS, compileReportDigest, compiledWithoutRemovals, identityDifference, packFacts, projectClaims, projectSources, type ExpertIdentity } from "../src/projections.ts";
 import { freshnessSnapshotOf, onlyTenant } from "../src/reader.ts";
 import { companyRefOf } from "../src/scope-resolver.ts";
 import { insertExpert, insertTransition, insertVersion } from "../src/store.ts";
@@ -255,6 +255,21 @@ describe("projeksjoner og identitet", () => {
       expect(compileReportDigest({ ...(report as object), ...change } as never), JSON.stringify(change)).not.toBe(base);
     }
     expect(compileReportDigest({ ...(report as object), neutralized: [{ path: "claims.0.statement" }] } as never)).toBe(compileReportDigest({ ...(report as object), neutralized: [{}] } as never));
+  });
+
+  it("compiledWithoutRemovals: bare avtrykket av en kompilering uten fjerning godtas (flere tekstfelt i utkastet og sjekkede råkilder er lov)", () => {
+    const stored = { fields_scanned: 10, invisible_stripped: 0, neutralized: [], rejected: [], security_event: false, verbatim_checked: false };
+    const digestOf = (change: object): string => compileReportDigest({ ...stored, ...change } as never);
+    for (const change of [{}, { fields_scanned: 12 }, { verbatim_checked: true }, { fields_scanned: 10 + MAX_COLLAPSED_FIELDS }]) {
+      expect(compiledWithoutRemovals(digestOf(change), stored as never), JSON.stringify(change)).toBe(true);
+    }
+    for (const change of [{ invisible_stripped: 1 }, { neutralized: [{}] }, { security_event: true }, { fields_scanned: 9 }, { fields_scanned: 11 + MAX_COLLAPSED_FIELDS }]) {
+      expect(compiledWithoutRemovals(digestOf(change), stored as never), JSON.stringify(change)).toBe(false);
+    }
+    // en lagret pakke der en ny kompilering selv fjerner noe, godtas aldri
+    for (const change of [{ invisible_stripped: 1 }, { neutralized: [{}] }, { rejected: [{}] }]) {
+      expect(compiledWithoutRemovals(digestOf(change), { ...stored, ...change } as never), JSON.stringify(change)).toBe(false);
+    }
   });
 });
 

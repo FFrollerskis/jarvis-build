@@ -70,7 +70,9 @@ const JARVIS_CORE_NAMESPACES = new Set([
   // WP-E1: Jarvis' EGEN Postgres (drift/diagnostikk mot kjernedatabasen på NAS-en) - ingen ekstern leverandør og ingen utgående nettverkstrafikk.
   "postgres_ops",
   // WP-EV4: eval-laboratoriet (Jarvis' egne tabeller; modellkallene går gjennom ModelGateway, ikke via dette navnerommet).
-  "eval_lab"
+  "eval_lab",
+  // WP-EX1: ekspertregisteret (Jarvis' egne tabeller, ingen leverandør).
+  "expert"
 ]);
 const FINANCIAL_NAMESPACES = /^(finance|finance_[a-z]+)$/;
 
@@ -110,7 +112,9 @@ const PAID_MEDIA = new Set(["openai_images", "runway", "kling", "google_veo", "h
 const SMS_LIKE = new Set(["twilio", "telnyx", "whatsapp", "comms"]);
 const METERED = new Set(["brave_search", "tavily", "exa", "google_maps", "google_places", "google_routes"]);
 const OWNER_CONFIGURED_URL = new Set(["jira", "pipedrive", "grafana", "prometheus", "n8n", "make", "finance_wallester", "home-assistant"]);
-const PRIVATE_NAMESPACES = new Set(["email", "calendar", "drive", "gmail", "microsoft_outlook", "memory", "knowledge", "dropbox", "onedrive", "notion", "slack", "discord", "telegram", "whatsapp", "twilio", "telnyx", "google_sheets", "spotify", "home-assistant", "comms", "car", "telephony"]);
+const PRIVATE_NAMESPACES = new Set(["email", "calendar", "drive", "gmail", "microsoft_outlook", "memory", "knowledge", "dropbox", "onedrive", "notion", "slack", "discord", "telegram", "whatsapp", "twilio", "telnyx", "google_sheets", "spotify", "home-assistant", "comms", "car", "telephony",
+  // WP-EX1: pakkeinnhold kan være selskaps- eller privat kunnskap (og brukes av eier-kun-porten): aldri «public».
+  "expert"]);
 
 const READ_VERB = /^(read|get|list|search|query|find|fetch|lookup|describe|inspect|check|status|test|health|count|summar|show|view|browse|explain|rank|evaluate|resolve|upcoming|due|overdue|cancellable|campaign_performance|geocode|reverse_geocode|web_search|news_search|extract|screenshot|navigate)/;
 const SEND_VERB = /(^|_)(send|notify|reply|forward|publish|broadcast|invite|call_tool|run_scenario|activate_workflow|dispatch_workflow|comment_on_issue|rerun_workflow_run|cancel_workflow_run)(_|$)/;
@@ -306,7 +310,9 @@ const VOICE_EXCLUDED_KEYS: ReadonlySet<string> = new Set([
   k("executive", "get_finance_center"), k("executive", "get_memory_center"), k("executive", "get_agent_center"),
   k("executive", "get_operations_center"), k("executive", "get_value_center"), k("executive", "get_privacy_center"), k("executive", "get_security_center"),
   // WP-B3 (D-475): tilleggssenteret Evolusjon - samme eier-flate med enhetssignatur.
-  k("executive", "get_evolution_center")
+  k("executive", "get_evolution_center"),
+  // WP-EX1: ekspertinnhold (kilder, jurisdiksjon, dato og konfidens) leses, ikke høres: ikke på tale.
+  k("expert", "search_packs"), k("expert", "read_pack")
 ]);
 /** D-382: tale er ubetrodd inndata (STT) - lese-nivået uten finans (og uten kontrollsentrene, L-4); aldri handlingsnivået. */
 const VOICE_READ_TIER = CHAT_READ_TIER.filter((g) => !/^finance/.test(g.tool_id) && !VOICE_EXCLUDED_KEYS.has(k(g.tool_id, g.action)));

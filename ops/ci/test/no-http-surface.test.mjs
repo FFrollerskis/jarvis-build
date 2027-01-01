@@ -5,11 +5,15 @@ import { describe, expect, it } from "vitest";
 
 /**
  * WP-OPS2b: ingen ny HTTP-flate. CI-portene, forslaget til `ci.yml` og avhengighetskontrollen er rene kommandolinjeverktøy som leser filer og kjører underprosesser: ingen server, ingen klient,
- * ingen rute, ingen socket. Vakten skanner ikke-test-kildene i `ops/ci`, `config/ci` og `ops/evolution` etter konstruksjoner som ville åpnet en slik flate. Skanningen er bevisst streng (også kommentarer):
+ * ingen rute, ingen socket. Vakten skanner ikke-test-kildene i `ops/ci`, `config/ci`, `ops/evolution` og `ops/supply` etter konstruksjoner som ville åpnet en slik flate. Skanningen er bevisst streng (også kommentarer):
  * trenger en senere endring noe av dette, skal det være en bevisst beslutning med egen rute-/trusselvurdering, ikke noe som glir inn.
+ *
+ * ÉTT unntak (WP-EV7, egen beslutning): porten `supply-risk` må slå opp nye pakker i det offentlige npm-registeret. Klienten er én fil bak `RegistrySource`, bare `fetch` er unntatt, og fila kan bare
+ * snakke med det faste registeret (egen test under). Trusselvurdering: docs/runbooks/WPEV7_SUPPLY_CHAIN.md.
  */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const SCOPE = ["ops/ci", "config/ci", "ops/evolution"];
+const SCOPE = ["ops/ci", "config/ci", "ops/evolution", "ops/supply"];
+const ALLOWED = Object.freeze({ "ops/supply/registry-fetch.ts": ["fetch("] });
 const SOURCE_EXT = /\.(?:mjs|cjs|js|ts|mts|cts|tsx|jsx)$/;
 const SKIP_DIRS = new Set(["test", "tests", "node_modules", "out", "dist"]);
 
@@ -43,18 +47,27 @@ function sourcesUnder(rel) {
   return out;
 }
 
-describe("ingen HTTP-flate i ops/ci, config/ci og ops/evolution", () => {
+describe("ingen HTTP-flate i ops/ci, config/ci, ops/evolution og ops/supply", () => {
   const files = SCOPE.flatMap(sourcesUnder).sort();
 
   it("skanningen ser de forventede kildene (ikke en tom liste)", () => {
     expect(files.length).toBeGreaterThanOrEqual(15);
-    for (const f of ["ops/ci/run-gates.mjs", "ops/ci/propose-ci.mjs", "ops/ci/lib/runner.mjs", "ops/ci/lib/workflow.mjs", "ops/ci/lib/ci-proposal.mjs", "ops/evolution/dependency-check.ts", "ops/evolution/supply-files.ts"]) expect(files).toContain(f);
+    for (const f of ["ops/ci/run-gates.mjs", "ops/ci/propose-ci.mjs", "ops/ci/lib/runner.mjs", "ops/ci/lib/workflow.mjs", "ops/ci/lib/ci-proposal.mjs", "ops/evolution/dependency-check.ts", "ops/evolution/supply-files.ts", "ops/supply/risk.ts", "ops/supply/sbom.ts", "ops/supply/registry-fetch.ts"]) expect(files).toContain(f);
     expect(files.some((f) => f.includes("/test/"))).toBe(false);
   });
 
-  it("ingen kilde har en server-, klient-, socket- eller rutekonstruksjon", () => {
-    const found = files.flatMap((f) => surfaceHits(readFileSync(join(ROOT, f), "utf8")).map((hit) => `${f}: ${hit}`));
+  it("ingen kilde har en server-, klient-, socket- eller rutekonstruksjon (utenom det ene navngitte unntaket)", () => {
+    const found = files.flatMap((f) => surfaceHits(readFileSync(join(ROOT, f), "utf8")).filter((hit) => !(ALLOWED[f] ?? []).includes(hit)).map((hit) => `${f}: ${hit}`));
     expect(found).toEqual([]);
+  });
+
+  it("unntaket brukes faktisk, og klienten kan bare snakke med det faste registeret uten omdirigering", () => {
+    for (const [file, hits] of Object.entries(ALLOWED)) expect(surfaceHits(readFileSync(join(ROOT, file), "utf8")), file).toEqual(hits);
+    const client = readFileSync(join(ROOT, "ops/supply/registry-fetch.ts"), "utf8");
+    expect([...client.matchAll(/https?:\/\/[^"'`\s)]+/g)].map((m) => m[0])).toEqual(["https://registry.npmjs.org"]);
+    expect([...client.matchAll(/\bcall\(([^,]+),/g)].map((m) => m[1])).toEqual(["url"]);
+    expect([...client.matchAll(/\brequest\(([^,]+),/g)].map((m) => m[1]).every((url) => url.startsWith("`${REGISTRY}/"))).toBe(true);
+    expect(client).toContain('redirect: "error"');
   });
 
   it("config/ci er ren data (kun JSON): ingen kjørbar kode kan gjemme seg der", () => {

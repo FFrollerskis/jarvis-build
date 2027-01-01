@@ -1,16 +1,18 @@
+import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { writeAudit } from "@jarvis/core";
 import { ANCHOR_TYPES, anchorRecord, anchorsOf, checkpointMismatch } from "./anchors.ts";
-import { evaluatePublication, sha256Hex, strengthenPolicy, type EvalDossier } from "./expertise-adapter.ts";
+import { evaluatePublication, runInjectionReview, sha256Hex, strengthenPolicy, verifyExpertPack, type EvalDossier, type ExpertPack, type InjectionReviewer, type QuarantinedText, type VerificationReport } from "./expertise-adapter.ts";
 import { firstBrokenSeq, stateOf } from "./chain.ts";
 import { assertModelsRegistered, assertRefsResolve, assertTaskContent, evaluateWithChain, loadAcceptedChain, parseDossier, parseSubmission, EVAL_ENVELOPE_SCHEMA } from "./evals.ts";
 import { RegistryError, isRegistryError } from "./errors.ts";
 import { PROFESSIONAL_FAMILIES, professionalVerdict, type DomainFamily } from "./professional.ts";
-import type { ConstitutionCheck, ConstitutionGatePort, ModelCatalogPort, PublicationAuthorityPort, PublicationProof, PublicationRequest, RegistryClock, ScopeResolver } from "./ports.ts";
+import type { ConstitutionCheck, ConstitutionGatePort, ModelCatalogPort, PublicationAuthorityPort, PublicationProof, PublicationRequest, RegistryClock, RegistryVerification, ScopeResolver } from "./ports.ts";
 import { loadVersion, type LoadedVersion } from "./reader.ts";
 import { anchorRows, chainRows, inRegistryTx, insertAcceptedSuite, insertTransition, latestDossierRow, lockExpert, type EvalRow } from "./store.ts";
 import { acceptedSuiteEnvelope, type AcceptedSuite, type TaskContentRow } from "./suite-chain.ts";
 import { actorMetaOf, assertTenantId, type ActorInput } from "./validate.ts";
+import { compileRefusalOf, distinctRules, verificationModeOf } from "./verify-gate.ts";
 import { Denial, runWrite, versionPayload, writeAnchoredAudit, type Denied } from "./write-common.ts";
 
 /**
@@ -18,6 +20,7 @@ import { Denial, runWrite, versionPayload, writeAnchoredAudit, type Denied } fro
  *  (i)   konstitusjonen verifiseres FERSKT i dette kallet (aldri en cachet oppstartsstatus);
  *  (ii)  den lagrede teksten lastes, parses og avtrykket regnes på nytt (og versjonen er hverken tilbakekalt eller allerede publisert);
  *  (iii) `evaluatePublication` for pakkens eget scope (målscopet kan ikke settes til noe annet: scope-utvidelse er en ny pakkeversjon);
+ *        med `JARVIS_EXPERT_VERIFY` på (WP-EX4) deretter verifikasjonen av kilder, rettigheter, støtte, konklusjoner og injeksjon med rådata for HVER kilde, og (etter (v)) den valgfrie modellbaserte injeksjonskontrollen;
  *  (iv)  det NYESTE eval-dossieret, med medlemskap og modellkatalog kontrollert på nytt, registerets egen suite-kjede og NÅ-tid;
  *  (v)   fagpersonregelen for høy risiko i jus/skatt/medisin;
  *  (vi)  autoritetsporten verifiserer og FORBRUKER v2-godkjenningen (registeret har ingen signaturkode);
@@ -31,6 +34,8 @@ export interface PublishDeps {
   readonly models: ModelCatalogPort;
   readonly constitution: ConstitutionGatePort;
   readonly authority: PublicationAuthorityPort;
+  /** WP-EX4: `"off"` (flagget av) = publisering som før; ellers må verifikasjonen bestå før godkjenningen noensinne spørres. */
+  readonly verification: RegistryVerification;
 }
 
 export interface PublishRequest extends ActorInput {
@@ -38,6 +43,8 @@ export interface PublishRequest extends ActorInput {
   readonly version_id: string;
   /** Standard: pakkens eget scope. Noe annet nektes. */
   readonly target_scope?: string;
+  /** WP-EX4: rådata-håndtak for HVER kilde (`quarantineRawText`); kreves når verifikasjonen er på. Teksten lagres aldri. */
+  readonly quarantined?: readonly QuarantinedText[];
   /** Den signerte v2-godkjenningen (ubetrodd; autoritetsporten validerer den). */
   readonly approval: unknown;
   /** Kjører (i)-(v) og stopper FØR autoriteten: ingenting forbrukes eller skrives. */
@@ -88,6 +95,30 @@ interface Checked {
   readonly dossier: EvalDossier;
   readonly task_content: readonly TaskContentRow[];
   readonly chain_key: string;
+  /** `null` når verifikasjonen er av (revisjonen får da ingen nye felt). */
+  readonly verification: { readonly captures: number; readonly model_review: readonly string[] | null } | null;
+}
+
+/** WP-EX4: kilder, rettigheter, støtte, konklusjoner og injeksjon; rådata for hver kilde kreves. Et funn nekter med regelnavnene (aldri innhold). */
+function assertVerified(pack: ExpertPack, verification: Exclude<RegistryVerification, "off">, now: Date, quarantined: readonly QuarantinedText[] | undefined): void {
+  let report: VerificationReport;
+  try {
+    report = verifyExpertPack(pack, { now, support: verification.support, captures: quarantined ?? [], require_captures: true });
+  } catch {
+    throw new Denial("verification_unavailable", "error");
+  }
+  if (report.ok) return;
+  const rules = distinctRules(report);
+  throw new Denial("verification_rejected", rules[0], { rules: rules.slice(0, 20), finding_count: report.findings.length });
+}
+
+/** WP-EX4: den valgfrie modellbaserte injeksjonskontrollen fra en annen leverandør enn byggerens. Alt annet enn et rent, uavhengig svar nekter. */
+async function assertReviewed(pack: ExpertPack, reviewer: InjectionReviewer, builderProviders: readonly string[]): Promise<readonly string[]> {
+  const result = await runInjectionReview(pack, reviewer, { builder_providers: builderProviders, canary_seed: randomUUID() });
+  if (!result.ok) {
+    throw new Denial(result.outcome === "flagged" ? "injection_review_rejected" : "injection_review_unavailable", result.outcome, { outcome: result.outcome, flagged_count: result.flagged.length });
+  }
+  return result.reviewers.map((r) => `${r.provider}/${r.model}`);
 }
 
 const chainKey = (chain: readonly AcceptedSuite[]): string => JSON.stringify([...chain].map((c) => [c.suite_id, c.suite_version, c.suite_digest, c.task_content_digest]).sort());
@@ -159,6 +190,8 @@ function openEnvelope(row: EvalRow, versionId: string): { dossier: EvalDossier; 
 async function checkPublishable(deps: PublishDeps, request: PreparePublicationRequest, approval: unknown): Promise<Checked> {
   assertTenantId(request.tenant_id);
   actorMetaOf(request);
+  const verification = verificationModeOf(deps.verification);
+  if (verification === "invalid") throw new Denial("verification_unavailable", "config");
   const constitution = await freshConstitution(deps.constitution);
 
   const loaded = await loadVersion(deps, request.tenant_id, request.version_id);
@@ -179,6 +212,11 @@ async function checkPublishable(deps: PublishDeps, request: PreparePublicationRe
     const rules = [...new Set(eligibility.violations.map((v) => v.rule))].sort();
     throw new Denial("publication_rejected", rules[0], { rules: rules.slice(0, 20), violation_count: eligibility.violations.length });
   }
+  if (verification !== "off") {
+    assertVerified(pack, verification, now, request.quarantined);
+    const changed = compileRefusalOf(row, now);
+    if (changed !== null) throw new Denial(changed.code, changed.detail, changed.extra);
+  }
 
   const evidence = await inRegistryTx(deps.pool, request.tenant_id, [row.memory_space_id], async (client) => ({
     dossier: await latestDossierRow(client, request.tenant_id, row.version_id),
@@ -196,6 +234,11 @@ async function checkPublishable(deps: PublishDeps, request: PreparePublicationRe
   const policy = strengthenPolicy(undefined);
   const professional = professionalVerdict(pack, evaluated.dossier, { now, max_age_days: policy.human_review_max_age_days, min_sampled_items: policy.min_human_sampled_items });
   if (!professional.ok) throw new Denial(professional.code, professional.detail);
+
+  const verified = verification === "off" ? null : {
+    captures: request.quarantined?.length ?? 0,
+    model_review: verification.reviewer === null ? null : await assertReviewed(pack, verification.reviewer, evaluated.dossier.builder.models.map((m) => m.provider))
+  };
 
   const publication: PublicationRequest = {
     tenant_id: request.tenant_id,
@@ -218,7 +261,8 @@ async function checkPublishable(deps: PublishDeps, request: PreparePublicationRe
     },
     dossier: evaluated.dossier,
     task_content,
-    chain_key: chainKey(evidence.chain)
+    chain_key: chainKey(evidence.chain),
+    verification: verified
   };
 }
 
@@ -289,7 +333,8 @@ async function write(deps: PublishDeps, request: PublishRequest, checked: Checke
         payload: {
           subject: { expert_id: row.expert_id }, version_id: row.version_id, older_than_recalled: newer.length > 0, newer_recalled: newer.slice(0, 20), older_than_published: replaced !== null, newer_published: replaced,
           target_scope: checked.publication.target_scope, risk_class: row.risk_class, dossier_digest: checked.publication.dossier_digest, constitution_version: checked.publication.constitution_version,
-          constitution_digest: checked.publication.constitution_digest, policy_version: proof.policy_version, request_digest: proof.request_digest, approver_device_id: proof.approver_device_id
+          constitution_digest: checked.publication.constitution_digest, policy_version: proof.policy_version, request_digest: proof.request_digest, approver_device_id: proof.approver_device_id,
+          ...(checked.verification === null ? {} : { verification: checked.verification })
         },
         ...(meta.task_id === null ? {} : { task_id: meta.task_id })
       },

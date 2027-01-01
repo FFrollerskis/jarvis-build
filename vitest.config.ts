@@ -31,8 +31,9 @@ export default defineConfig({
       "@jarvis/commitments": fileURLToPath(new URL("./modules/commitments/src/index.ts", import.meta.url)),
       "@jarvis/telephony": fileURLToPath(new URL("./modules/telephony/src/index.ts", import.meta.url)),
       "@jarvis/diagnostics": fileURLToPath(new URL("./modules/diagnostics/src/index.ts", import.meta.url)),
-      // WP-EX0b: samme regel som over (`./writer` foer det brede aliaset).
+      // WP-EX0b: samme regel som over (`./writer` foer det brede aliaset). WP-EX1: `./usage` (kun bruksregisteret) likeså.
       "@jarvis/expert-registry/writer": fileURLToPath(new URL("./modules/expert-registry/src/writer.ts", import.meta.url)),
+      "@jarvis/expert-registry/usage": fileURLToPath(new URL("./modules/expert-registry/src/usage.ts", import.meta.url)),
       "@jarvis/expert-registry": fileURLToPath(new URL("./modules/expert-registry/src/index.ts", import.meta.url)),
       // WP-EV11: samme regel som over: skrive-flaten `./writer` er en egen inngang og MAA staa foer det brede aliaset.
       "@jarvis/outcome-ledger/writer": fileURLToPath(new URL("./modules/outcome-ledger/src/writer.ts", import.meta.url)),
