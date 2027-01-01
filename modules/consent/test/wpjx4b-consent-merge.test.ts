@@ -465,6 +465,25 @@ describe("oppdelingen skriver arvede restriksjoner, så eldre og ny kode er enig
     await both([a, b, c], "DENIED", "b slått inn igjen");
   });
 
+  it("kjede: et samtykke i en senere sammenslåing løfter restriksjonen bare så lenge de er ett - en kontakt uten egen ny beslutning får den tilbake ved oppdeling", async () => {
+    const [h, f, r] = [await contactWith("granted"), await contactWith("granted"), await contactWith("granted")];
+    const hf = await join(h, f);
+    const fr = await join(f, r);
+    await record(r.id, "withdrawn");
+    await unjoin(fr, f, r);
+    const again = await join(f, r);
+    await record(r.id, "granted");
+    await both([h, f, r], "ALLOWED", "nytt samtykke på den samlede posten");
+    await unjoin(again, f, r);
+    await both([h, f], "DENIED", "adskilt fra r igjen");
+    await unjoin(hf, h, f);
+    await both([h, f], "DENIED", "heller ikke h har tatt en ny beslutning selv");
+    expect(await olderCodeOutcome(h.id)).toBe("DENIED");
+    expect(await outcome(r.id)).toBe("ALLOWED");
+    await record(h.id, "granted");
+    expect(await outcome(h.id), "egen ny beslutning opphever").toBe("ALLOWED");
+  });
+
   it("merket for oppdelingens kopier er reservert: en vanlig skriver kan ikke sette det", async () => {
     const alone = await contactWith("none");
     await expect(consent.recordConsentDecision(TENANT, SP, {

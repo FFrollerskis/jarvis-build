@@ -7,7 +7,8 @@ import type { ConsentDecision, ConsentPurpose } from "./types.ts";
  * Drevet av ledgeren, uavhengig av flagg: en kontakt som ALDRI har vært med i en sammenslåing bruker nøyaktig spørringen fra før. Strengeste vinner, og en sammenslåing gir aldri nytt samtykke:
  *  1. er nyeste beslutning for NOEN i den aktive gruppen trukket, nektet eller utløpt, gjelder den (rekkefølge: trukket, nektet, utløpt; deretter nyeste);
  *  2. en tilbaketrekking eller et avslag registrert mens to kontakter var ÉN post, gjelder begge også etter at de er delt opp, til kontakten selv får en ny beslutning (et oppslag på e-post under sammenslåingen går til
- *     den aktive kontakten, så uten dette ville en tilbaketrekking fra den andre forsvunnet ved split);
+ *     den aktive kontakten, så uten dette ville en tilbaketrekking fra den andre forsvunnet ved split). Den andre kan selv endre det: varig bare mens de har vært ett uten opphold siden beslutningen, og i en senere
+ *     sammenslåing bare så lenge de er ett;
  *  3. ellers gjelder «gitt» bare når ALLE i gruppen har gitt, eller når den aktive kontaktens samtykke er registrert ETTER den siste sammenslåingen (et nytt, uttrykkelig samtykke for den samlede posten);
  *  4. ellers finnes det ikke noe samtykke (UNKNOWN_NOT_CONFIGURED).
  *
@@ -114,13 +115,21 @@ const byStrength = (now: number) => (a: Decided, b: Decided): number => (restric
 /** Regel 2: tilbaketrekkingene og avslagene som ble registrert mens `member` og en annen kontakt var én post, og som fortsatt gjelder `member`. */
 function carriedTo(member: string, edges: readonly Edge[], decisions: readonly Decided[]): Decided[] {
   const own = latestOf(decisions, member);
+  const active = edges.filter((e) => e.until === null);
   return decisions.filter((d) => {
     const other = d.row.contact_id;
     if (other === member || !isRefusal(d.row) || isSplitCopy(d.row.evidence)) return false;
-    // Medlemmet har en nyere egen beslutning, de var ikke én post da, eller den andre har endret den mens de fortsatt var det.
+    // Medlemmet har en nyere egen beslutning, eller de var ikke én post da.
     if (own !== undefined && own.order < d.order) return false;
     if (!together(edges, member, d.at).includes(other)) return false;
-    return !decisions.some((e) => e.row.contact_id === other && e.order < d.order && !isSplitCopy(e.row.evidence) && together(edges, member, e.at).includes(other));
+    // Den andre har endret den: mens de fortsatt var ett uten opphold siden (varig), eller i den NÅVÆRENDE sammenslåingen (bare så lenge de er ett). En senere, avsluttet sammenslåing teller ikke - medlemmet har
+    // aldri selv tatt en ny beslutning.
+    return !decisions.some((e) => {
+      if (e.row.contact_id !== other || e.order >= d.order || isSplitCopy(e.row.evidence)) return false;
+      // `together` krever at leddene fortsatt gjelder ved `e`; filteret her at de fantes alt ved `d`.
+      const sinceBefore = edges.filter((x) => x.since < d.at);
+      return together(sinceBefore, member, e.at).includes(other) || together(active, member, e.at).includes(other);
+    });
   });
 }
 
