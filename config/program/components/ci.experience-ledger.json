@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "component_id": "ci.experience-ledger",
   "title": "Erfaringsregister",
-  "summary": "Passivt register over hva som skjedde (referanser og lukkede trekk), utfall fra verifisert bevis, unnlatelser og korreksjoner i samme økt (UNKNOWN er gyldig). Ingen atferd; bak et flagg som er av.",
+  "summary": "Passivt register over hva som skjedde (referanser og lukkede trekk), utfall fra verifisert bevis, unnlatelser og korreksjoner i samme økt (UNKNOWN er gyldig). Ingen atferd; bak et flagg som er av. Med JARVIS_EVENT_BACKBONE på vekker utboks-konsumenten (apps/api/src/event-consumers.ts) projektoren på TaskCompleted og CorrectionReceived.",
   "kind": "module",
   "canonical_owner": {
     "plan": "HF6",
@@ -19,8 +19,8 @@
     "files": [
       "modules/learning/src/index.ts"
     ],
-    "fingerprint": "sha256:b2b02839597122e1b6c307ac759e4954b7a23dbc5fb2970a9af9b396fd9dba60",
-    "changed_at": "2027-01-01T21:40:38.000Z"
+    "fingerprint": "sha256:4ea291bcdb26f2748611d086937d1a548c4d584951ad1c8710aebf8d3c643b21",
+    "changed_at": "2027-01-02T18:17:47.121Z"
   },
   "code_paths": [
     "modules/learning"

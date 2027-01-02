@@ -1151,6 +1151,18 @@
       "reason_code": "AUTHZ_OR_WRITE_PATH",
       "justification": "WP-EV8 del a: utgivelsesporten leser KUN dom, kjøringsstatus og request_id for én eval-sammenligning (tenant og rom via RLS) for å avgjøre en skriving; verdiene gis aldri til en kaller, kun en lukket avslagskode eller sammenligningens id.",
       "symbols": ["readEvalFact"]
+    },
+    {
+      "file": "apps/api/src/event-backbone.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "WP-DX1b: produsenten leser jobbraden i overgangens egen transaksjon (tenant-RLS og eksplisitt tenant-filter) kun for å avgjøre om og hvordan hendelsen skrives; kun lukkede verdier og referanser skrives, aldri mål, resultat eller feiltekst, og ingenting går til en kaller.",
+      "symbols": ["TASK_ROW_SQL"]
+    },
+    {
+      "file": "apps/api/src/event-consumers-cli.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "WP-DX1b: eierens kommandolinje spør kun OM eierens person-id er medlem i tenanten (SELECT 1) før et auditert hopp; ingen kolonner eller innhold leses ut.",
+      "symbols": ["MEMBER_SQL"]
     }
   ]
 }

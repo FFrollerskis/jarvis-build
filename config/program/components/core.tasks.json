@@ -93,5 +93,7 @@
     "runbook": "docs/runbooks/JOB_RUNNER.md"
   },
   "pending_work": [],
-  "notes": []
+  "notes": [
+    "WP-DX1b del a: PgTaskQueue har en valgfri terminalkrok (TaskQueueHooks) som kjøres i samme transaksjon som overgangen til completed, failed eller cancelled, i eget savepoint; api og worker kobler TaskCompleted-produsenten på den bak JARVIS_EVENT_BACKBONE (av som standard). Selve hendelsestypen eies av core.event-transport."
+  ]
 }

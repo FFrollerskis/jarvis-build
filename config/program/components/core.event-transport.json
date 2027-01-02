@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "component_id": "core.event-transport",
   "title": "Felles hendelsestransport",
-  "summary": "Hendelsestransport på ren Postgres: EventEnvelope v2, hendelsestype-register og utboks på events med tenant-RLS og levering som aldri hopper over rader (pull med markør per konsument). Eneste kjøretidskaller er eierrettelsen (bak et flagg som er av).",
+  "summary": "Hendelsestransport på ren Postgres: EventEnvelope v2, hendelsestype-register og utboks på events med tenant-RLS og levering som aldri hopper over rader (pull med markør per konsument). Produsenter: TaskCompleted (køens terminalkrok, api og worker) og CorrectionReceived (eierrettelsen); konsument: ci.experience-ledger. Alt er bak flagg som er av.",
   "kind": "module",
   "canonical_owner": {
     "plan": "HF1",
@@ -24,6 +24,11 @@
     "changed_at": "2026-12-27T05:09:09.953Z"
   },
   "code_paths": [
+    "apps/api/src/event-backbone.ts",
+    "apps/api/src/event-consumer-health.ts",
+    "apps/api/src/event-consumers-cli.ts",
+    "apps/api/src/event-consumers-main.ts",
+    "apps/api/src/event-consumers.ts",
     "modules/core/src/services/event-outbox.ts",
     "packages/contracts/src/event-types.ts",
     "packages/contracts/src/event-v2.ts"
@@ -88,13 +93,14 @@
   "pending_work": [
     {
       "wp": "WP-DX1b",
-      "note": "Stempling i kallstedene, produsentkobling av TaskCompleted og en konsument av pull-/markør-API-et er neste del. CorrectionReceived har en produsent (eierrettelsen, WP-CI1b).",
+      "note": "Del a er bygget bak JARVIS_EVENT_BACKBONE (av): TaskCompleted-produsenten, konsumenten ci.experience-ledger, vakthundsjekken og eierens status/skip. Del b: korrelasjonsbæreren, stempling i øvrige kallsteder, flere produsenter og konsumenter.",
       "reserved_migrations": []
     }
   ],
   "notes": [
     "events eies fortsatt av core.ledgers; migrasjon 250 utvider den additivt (v2-kolonner, seq, tx_id) og er kvittert der.",
     "Utboksen leverer kun rader under xmin-horisonten i (tx_id, seq)-rekkefølge; en langvarig åpen transaksjon forsinker levering, aldri taper den noe.",
-    "WP-CI1b: appendEventV2 kalles av eierrettelsen (apps/api/src/experience-correction.ts) bak JARVIS_CI_EXPERIENCE (av som standard), så hendelsestypen står contract_only til flagget er på i drift. Erfaringsregisterets projektor leser events direkte; pull-/markør-API-et har fortsatt ingen kaller."
+    "WP-CI1b: eierrettelsen kaller appendEventV2 (apps/api/src/experience-correction.ts) bak JARVIS_CI_EXPERIENCE (av). Projektoren leser events direkte.",
+    "WP-DX1b del a: konsumenten (apps/api/src/event-consumers.ts) bruker pull-/markør-API-et, og køens terminalkrok (apps/api/src/event-backbone.ts) skriver TaskCompleted; begge bak JARVIS_EVENT_BACKBONE (av), så typene står contract_only."
   ]
 }
