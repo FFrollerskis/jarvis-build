@@ -362,7 +362,8 @@ describe("D: DEFERRED (bevisst E2, fix4): filer som ligner håndheving men ikke 
     // WP-DX1a: hendelseskonvolutt, korrelasjon og utboks (transport/observabilitet; DORMANT; DB-vaktene i migrasjon 250 er E3 via katalogen)
     "modules/core/src/services/event-outbox.ts", "packages/contracts/src/event-v2.ts", "packages/contracts/src/event-types.ts", "packages/contracts/src/correlation.ts", "packages/contracts/src/trace-context.ts",
     // WP-T1/HARD1: tekstdeling og rutelim (selve nøkkel-/avstemmingsvaktene er E3; feilteksten `thrown-text.ts` redigerer hemmeligheter før logg og revisjon og ble E3 i WP-E3PP)
-    "modules/tool-gateway/src/text-chunks.ts", "apps/api/src/tool-ledger-routes.ts",
+    // (`apps/api/src/tool-ledger-routes.ts` er E3: se `ev0-e3sweep-enforcement.test.ts`.)
+    "modules/tool-gateway/src/text-chunks.ts",
     // WP-MC2: eier-kjørt administrasjons-CLI og feilklassifisering (håndhevingen ligger i org-lifecycle/membership-service og DB-vaktene)
     "apps/api/src/org-admin-cli.ts", "apps/api/src/org-admin-main.ts", "modules/tool-gateway/src/tool-failure.ts",
     // WP-OPS2a (`watchdog-heartbeat`, `watchdog-status`, `heartbeat-sender`) sto her som overvåking, men ble E3 i fix5 (uavhengig review av fix4, F-2: dead man's switch for sikkerhetsalarmen): se `ev0-fix5-enforcement.test.ts` A.
@@ -393,7 +394,9 @@ describe("D: DEFERRED (bevisst E2, fix4): filer som ligner håndheving men ikke 
     expect(gates).toEqual(["modules/expertise/src/compile-gate.ts", "modules/expertise/src/eval-gate.ts", "modules/expertise/src/publication-gate.ts"]);
     for (const f of gates) asE3(f);
     // Løftet til E3 i WP-E3PP (strammere): kilderettighetene (`rights.ts`), det portene og injeksjonsporten henter verdier fra (nøkler, kanonisk form, bevis, skjema, proveniens, omfang) og barrel-filene som re-eksporterer E3-filer.
-    const lifted = ["authority-keys", "canonical", "evidence", "index", "injection-port", "pack-schema", "primitives", "provenance", "rights", "scope"].map((n) => `modules/expertise/src/${n}.ts`);
+    // E3 (se `ev0-e3sweep-enforcement.test.ts`): det ekspertregisteret bruker til verifikasjon, injeksjonskontroll, bruksregler, eksport og tilbakekalling.
+    const sweep = ["caveats", "export-filter", "freshness", "injection-review", "injection-scanner", "recall", "router", "verification"];
+    const lifted = ["authority-keys", "canonical", "evidence", "index", "injection-port", "pack-schema", "primitives", "provenance", "rights", "scope", ...sweep].map((n) => `modules/expertise/src/${n}.ts`);
     for (const f of lifted) asE3(f);
     for (const f of files.filter((x) => !gates.includes(x) && !lifted.includes(x))) {
       expect(byPatterns(f), `mønstre alene: ${f}`).toBe(false);

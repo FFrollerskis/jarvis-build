@@ -291,7 +291,30 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   // WP-SECFIX29: porten for utgående lesekall (se constitution.ts)
   "modules/tool-gateway/src/read-egress.ts",
   // Alle nivåer: pakkekatalogene (rot-`node_modules/`)
-  "node_modules/.modules.yaml"
+  "node_modules/.modules.yaml",
+  // WP-E3SWEEP: representative filer under katalogene (ekspertregisteret bæres av katalogsonden alene).
+  "modules/eval-lab/src/judge.ts", "modules/evolution-radar/src/verify.ts", "ops/supply/risk.ts", "modules/telephony/src/emergency.ts",
+  "modules/empire-runtime/src/store.ts", "modules/learning/src/projector.ts", "modules/knowledge-gap/src/service.ts",
+  // WP-E3SWEEP: navnefamiliene i API-pakken (se constitution.ts)
+  "apps/api/src/empire-catalog.ts", "apps/api/src/empire-routes.ts", "apps/api/src/empire-tier-cli.ts", "apps/api/src/empire-tier-main.ts", "apps/api/src/empire-tier-service.ts", "apps/api/src/empire-wiring.ts",
+  "apps/api/src/eval-lab-wiring.ts", "apps/api/src/eval-lab.ts", "apps/api/src/evolution-radar-wiring.ts", "apps/api/src/evolution-radar.ts",
+  "apps/api/src/experience-ledger-cli.ts", "apps/api/src/experience-ledger-main.ts", "apps/api/src/experience-ledger-routes.ts", "apps/api/src/experience-ledger-wiring.ts",
+  "apps/api/src/expert-lookup-wiring.ts", "apps/api/src/expert-registry-cli.ts", "apps/api/src/expert-registry-io.ts", "apps/api/src/expert-registry-main.ts", "apps/api/src/expert-registry-wiring.ts", "apps/api/src/expert-verification.ts",
+  "apps/api/src/release-cli.ts", "apps/api/src/release-main.ts", "apps/api/src/release-signals.ts", "apps/api/src/release-view.ts", "apps/api/src/slo-extended-source.ts", "apps/api/src/slo-source.ts",
+  // WP-E3SWEEP: enkeltfiler i blandede mapper (se constitution.ts)
+  "apps/api/src/connector-freeze.ts", "apps/api/src/evolution-source.ts", "apps/api/src/finance-actions.ts", "apps/api/src/finance-owner-wiring.ts", "apps/api/src/identity-profile-routes.ts",
+  "apps/api/src/knowledge-gap-routes.ts", "apps/api/src/situation-signal-routes.ts", "apps/api/src/telephony-wiring.ts", "apps/api/src/tool-ledger-routes.ts", "apps/api/src/vision-routes.ts",
+  "modules/executive/src/service.ts", "modules/executive/src/slo/definitions.ts", "modules/executive/src/slo/evaluate.ts", "modules/executive/src/slo/extended.ts", "modules/executive/src/slo/index.ts", "modules/executive/src/slo/report.ts",
+  "modules/executive/src/self-model/render.ts",
+  "modules/expertise/src/caveats.ts", "modules/expertise/src/export-filter.ts", "modules/expertise/src/freshness.ts", "modules/expertise/src/injection-review.ts", "modules/expertise/src/injection-scanner.ts",
+  "modules/expertise/src/recall.ts", "modules/expertise/src/router.ts", "modules/expertise/src/verification.ts",
+  "modules/finance/src/owner-scope.ts", "modules/finance/src/spend-cap.ts", "modules/finance/src/wallester-amount.ts", "modules/business/src/references.ts", "modules/consent/src/merge-group.ts",
+  "modules/incidents/src/cloud-execution.ts", "modules/situations/src/domain-name.ts", "modules/tasks/src/task-service.ts",
+  "modules/core/src/db/database-registration.ts", "modules/core/src/services/erasure-fence.ts",
+  "modules/tool-gateway/src/auth-step.ts", "modules/tool-gateway/src/crm-merge-tools.ts", "modules/tool-gateway/src/daily-brief.ts", "modules/tool-gateway/src/expert-transport.ts", "modules/tool-gateway/src/freeze-coverage.ts",
+  "modules/tool-gateway/src/memory-transport.ts", "modules/tool-gateway/src/nested-outcome.ts", "modules/tool-gateway/src/owner-stop.ts", "modules/tool-gateway/src/pasted-content.ts",
+  "packages/contracts/src/change-freeze.ts", "packages/contracts/src/evolution-radar.ts",
+  "ops/acceptance/finetune-admission-cli.mjs", "ops/acceptance/finetune-admission.d.mts", "ops/acceptance/finetune-admission.mjs"
 ]);
 
 /** MÅ være identisk med `REQUIRED_PROTECTED_DIRECTORY_PROBES` i constitution.ts (testet): katalogene SELV. */
@@ -307,7 +330,9 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES = Object.freeze([
   "config/security", "config/ci", "ops/ci", "ops/evolution", "config/continuity",
   "modules/core/src/connections", "modules/core/src/vault-v2", "modules/core/src/security-events", "modules/core/src/isolation", "modules/core/src/org-runtime",
   "modules/outcome-ledger", "modules/capability-registry", "modules/core/src/audit-chain", "modules/erasure/src", "packages/contracts/src/program", "modules/growth/src/write",
-  "modules/core/src/ai-egress"
+  "modules/core/src/ai-egress",
+  // WP-E3SWEEP: flere kataloger der hele treet er håndheving
+  "modules/expert-registry", "modules/eval-lab", "modules/evolution-radar", "ops/supply", "modules/telephony", "modules/empire-runtime", "modules/learning", "modules/knowledge-gap"
 ]);
 
 /** MÅ være identisk med `ZERO_REVIEW_ALLOWLIST` i policy.ts: den ENESTE veien til E1. Manifestets `e1_allowlist` må være en delmengde, og ingen av dem kan være beskyttet. */

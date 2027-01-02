@@ -2007,6 +2007,262 @@
     {
       "kind": "prefix",
       "value": "node_modules/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/expert-registry/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/eval-lab/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/evolution-radar/"
+    },
+    {
+      "kind": "prefix",
+      "value": "ops/supply/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/telephony/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/empire-runtime/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/learning/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/knowledge-gap/"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/empire-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/eval-lab"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/evolution-radar"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/experience-ledger-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/expert-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/release-"
+    },
+    {
+      "kind": "prefix",
+      "value": "apps/api/src/slo-"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/connector-freeze.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/evolution-source.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/finance-actions.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/finance-owner-wiring.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/identity-profile-routes.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/knowledge-gap-routes.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/situation-signal-routes.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/telephony-wiring.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/tool-ledger-routes.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/vision-routes.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/executive/src/service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/executive/src/slo/definitions.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/executive/src/slo/evaluate.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/executive/src/slo/extended.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/executive/src/slo/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/executive/src/slo/report.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/executive/src/self-model/render.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/caveats.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/export-filter.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/freshness.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/injection-review.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/injection-scanner.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/recall.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/router.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/expertise/src/verification.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/owner-scope.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/spend-cap.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/wallester-amount.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/business/src/references.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/consent/src/merge-group.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/incidents/src/cloud-execution.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/situations/src/domain-name.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tasks/src/task-service.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/db/database-registration.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/core/src/services/erasure-fence.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/auth-step.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/crm-merge-tools.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/daily-brief.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/expert-transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/freeze-coverage.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/memory-transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/nested-outcome.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/owner-stop.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/pasted-content.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/change-freeze.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "packages/contracts/src/evolution-radar.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "ops/acceptance/finetune-admission-cli.mjs"
+    },
+    {
+      "kind": "exact",
+      "value": "ops/acceptance/finetune-admission.d.mts"
+    },
+    {
+      "kind": "exact",
+      "value": "ops/acceptance/finetune-admission.mjs"
     }
   ],
   "budget_caps": {

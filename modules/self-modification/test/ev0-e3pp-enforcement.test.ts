@@ -47,8 +47,9 @@ const nameOf = (p: string): string => p.slice(p.lastIndexOf("/") + 1);
 const filesUnder = (dir: string): string[] =>
   readdirSync(new URL(`${dir}/`, ROOT), { withFileTypes: true }).flatMap((e) => (e.name === "node_modules" ? [] : e.isDirectory() ? filesUnder(`${dir}/${e.name}`) : [`${dir}/${e.name}`]));
 
-/** Gulvet før WP-E3PP = tippen etter fix-runde 5. */
+/** Gulvet før WP-E3PP = tippen etter fix-runde 5. WP-E3PPs egne tillegg slutter ved `STAGES.e3pp`; det som ligger etter, er fra senere gjennomganger (`ev0-e3sweep-enforcement.test.ts`). */
 const FLOOR = STAGES.fix5;
+const TIP = STAGES.e3pp;
 
 const api = (...names: string[]): string[] => names.map((n) => `apps/api/src/${n}.ts`);
 const svc = (...names: string[]): string[] => names.map((n) => `modules/core/src/services/${n}.ts`);
@@ -207,6 +208,10 @@ const EXACT: readonly string[] = [
   ...tg("read-egress")
 ];
 
+/** Navnene i `EXACT` som også ligger under en katalog en senere gjennomgang gjorde E3 (strammere); deres egne regler og mønstre står uendret (monotont gulv). */
+const LATER_DIRECTORY = "modules/expert-registry";
+const ALSO_UNDER_LATER_DIRECTORY: ReadonlySet<string> = new Set(EXACT.filter((p) => p.startsWith(`${LATER_DIRECTORY}/`)));
+
 /** Alle nivåer: pakkekatalogene (rot-`node_modules/` i manifestet; mønsteret treffer også nestede). */
 const ANY_DEPTH: ReadonlyArray<{ readonly rule: Rule; readonly probe: string; readonly nested: readonly string[] }> = [
   { rule: { kind: "prefix", value: "node_modules/" }, probe: "node_modules/.modules.yaml", nested: ["apps/api/src/node_modules/@jarvis/policy/index.js", "modules/core/node_modules/x/y.js"] }
@@ -244,8 +249,8 @@ describe("A: kataloger der hele treet er håndheving", () => {
 
   it("A1: hver katalog finnes, står SIST blant rot-katalogene og katalogsondene, og manifestet har en egen `prefix`-regel", () => {
     const dirs = DIRS.map(([dir]) => dir);
-    expect([...PROTECTED_DIRECTORY_ROOTS].slice(FLOOR.roots)).toEqual(dirs);
-    expect(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(FLOOR.dirProbes)).toEqual(dirs);
+    expect([...PROTECTED_DIRECTORY_ROOTS].slice(FLOOR.roots, TIP.roots)).toEqual(dirs);
+    expect(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(FLOOR.dirProbes, TIP.dirProbes)).toEqual(dirs);
     expect(manifest().protected_paths.slice(FLOOR.rules, FLOOR.rules + dirs.length)).toEqual(NEW_RULES.slice(0, dirs.length));
     for (const [dir, probes] of DIRS) {
       expect(statSync(new URL(`${dir}/`, ROOT)).isDirectory(), dir).toBe(true);
@@ -338,9 +343,10 @@ describe("C: navngitte filer i blandede mapper", () => {
     }
   });
 
-  it("C2: fjernes regelen for en fil, avvises manifestet med akkurat den filen i feilen", () => {
+  it("C2: fjernes regelen for en fil, avvises manifestet med akkurat den filen i feilen (unntatt filer en senere katalogregel også dekker)", () => {
     for (const rule of NEW_RULES.slice(DIRS.length + FAMILIES.length, DIRS.length + FAMILIES.length + EXACT.length)) {
-      expect(() => buildConstitution(without(rule)), rule.value).toThrow(`constitution_weakened:unprotected:${rule.value}`);
+      if (ALSO_UNDER_LATER_DIRECTORY.has(rule.value)) expect(() => buildConstitution(without(rule)), rule.value).not.toThrow();
+      else expect(() => buildConstitution(without(rule)), rule.value).toThrow(`constitution_weakened:unprotected:${rule.value}`);
     }
   });
 
@@ -348,6 +354,11 @@ describe("C: navngitte filer i blandede mapper", () => {
     // Revisjonsfilenavn dekkes av det generelle revisjonsmønsteret fra før: nærliggende navn med samme ledd er E3 med vilje (bare `exact`-regelen i manifestet gjelder det nøyaktige navnet).
     const auditNamed = new Set(api("audit-chain-wiring", "audit-sink-ack-main"));
     for (const file of EXACT) {
+      // Filene under en senere katalogregel har ingen vanlige naboer lenger: sikkerhetskopien ligger også i katalogen.
+      if (ALSO_UNDER_LATER_DIRECTORY.has(file)) {
+        asE3(`${file}.bak`);
+        continue;
+      }
       const dir = file.includes("/") ? `${parentOf(file)}/` : "";
       const near = [`${file}.bak`];
       const x = `${dir}x-${nameOf(file)}`;
@@ -374,11 +385,11 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
     expect(sha(manifest().protected_paths.slice(0, FLOOR.rules))).toBe(PINS.rules142);
   });
 
-  it("D2: det nye står SIST i fast rekkefølge, uten duplikater, og ingen annen regel eller sonde er lagt til", () => {
-    expect(REQUIRED_PROTECTED_PROBES.slice(FLOOR.probes)).toEqual(NEW_PROBES);
+  it("D2: det WP-E3PP la til, står etter fix-rundene i fast rekkefølge, uten duplikater, og ingen annen regel eller sonde er lagt inn blant dem", () => {
+    expect(REQUIRED_PROTECTED_PROBES.slice(FLOOR.probes, TIP.probes)).toEqual(NEW_PROBES);
     expect(new Set(REQUIRED_PROTECTED_PROBES).size).toBe(REQUIRED_PROTECTED_PROBES.length);
     for (const p of ALREADY_PROBES) expect(REQUIRED_PROTECTED_PROBES.slice(0, FLOOR.probes), p).toContain(p);
-    expect(manifest().protected_paths.slice(FLOOR.rules)).toEqual(NEW_RULES);
+    expect(manifest().protected_paths.slice(FLOOR.rules, TIP.rules)).toEqual(NEW_RULES);
     expect([...PROTECTED_DIRECTORY_NAMES]).toHaveLength(3);
   });
 
@@ -399,24 +410,27 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
   it("D4: hvert nytt hardkodet mønster er nødvendig (minst én sonde dekkes av det alene) og er forankret; hver ny manifestregel er nødvendig (manifestet avvises uten den)", () => {
     const probes = [...REQUIRED_PROTECTED_PROBES, ...REQUIRED_PROTECTED_DIRECTORY_PROBES].map(protectionKey);
     const witnesses = [...probes, ...PATTERN_ONLY.map(protectionKey)];
-    for (const rx of FORBIDDEN_PATH_PATTERNS.slice(FLOOR.patterns)) {
+    for (const rx of FORBIDDEN_PATH_PATTERNS.slice(FLOOR.patterns, TIP.patterns)) {
       const others = FORBIDDEN_PATH_PATTERNS.filter((o) => o !== rx);
       expect(witnesses.filter((p) => rx.test(p) && !others.some((o) => o.test(p))).length, String(rx)).toBeGreaterThan(0);
       expect(rx.source.startsWith("^") || rx.source.startsWith("(^|\\/)"), String(rx)).toBe(true);
       expect(rx.source.endsWith("$") || rx.source.endsWith("(\\/|$)"), String(rx)).toBe(true);
       expect(rx.flags, String(rx)).toBe("i");
     }
-    for (const rule of NEW_RULES) expect(() => buildConstitution(without(rule)), `${rule.kind}:${rule.value}`).toThrow("constitution_weakened:unprotected:");
+    for (const rule of NEW_RULES.filter((r) => !ALSO_UNDER_LATER_DIRECTORY.has(r.value))) {
+      expect(() => buildConstitution(without(rule)), `${rule.kind}:${rule.value}`).toThrow("constitution_weakened:unprotected:");
+    }
   });
 
   it("D5: BEVISST vanlig kode (E2): ledning, visning, hvilende register, domenelogikk som kaller en E3-port og tidligere utsatte filer (se runbooken)", () => {
+    // Det senere gjennomganger gjør E3, festes i `ev0-e3sweep-enforcement.test.ts`.
     for (const p of [
-      "apps/api/src/server.ts", "apps/api/src/main.ts", "apps/api/src/worker-main.ts", "apps/api/src/finance-actions.ts", "apps/web/index.html",
+      "apps/api/src/server.ts", "apps/api/src/main.ts", "apps/api/src/worker-main.ts", "apps/web/index.html",
       "apps/voice-gateway/src/server.ts", "apps/voice-gateway/src/limits.ts", "modules/memory/src/export-json.ts",
-      "modules/knowledge/src/sync-state.ts", "modules/model-gateway/src/collaboration.ts", "modules/executive/src/service.ts", "modules/tool-gateway/src/personal/action-executor.ts",
+      "modules/knowledge/src/sync-state.ts", "modules/model-gateway/src/collaboration.ts", "modules/tool-gateway/src/personal/action-executor.ts",
       "modules/situations/src/subscriptions.ts", "modules/conversation-graph/src/service.ts",
       "apps/voice-gateway/src/session.ts", "apps/api/src/owner-ui/routes.ts", "apps/api/src/voice-gateway-hosts.ts", "modules/core/src/services/signal-drain.ts",
-      "modules/core/src/services/session-service.ts", "modules/tool-gateway/src/memory-transport.ts", "packages/provider-adapters/src/scripted.ts",
+      "modules/core/src/services/session-service.ts", "packages/provider-adapters/src/scripted.ts",
       // Visnings- og avstemmingskode, spørretjenester og helsemerking ved siden av de beskyttede filene i samme mapper.
       "apps/api/src/control-center/finance.ts", "apps/api/src/control-center/security.ts", "modules/finance/src/reconciliation.ts", "modules/vision/src/service.ts",
       "modules/tool-gateway/src/policy-denied.ts",
@@ -432,8 +446,8 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
 });
 
 describe("E: alle nivåer", () => {
-  it("E1: `node_modules` på alle nivåer er E3, og regelen for rot-katalogen står sist", () => {
-    expect(manifest().protected_paths.slice(FLOOR.rules + DIRS.length + FAMILIES.length + EXACT.length)).toEqual(ANY_DEPTH.map(({ rule }) => rule));
+  it("E1: `node_modules` på alle nivåer er E3, og regelen for rot-katalogen står sist blant WP-E3PPs regler", () => {
+    expect(manifest().protected_paths.slice(FLOOR.rules + DIRS.length + FAMILIES.length + EXACT.length, TIP.rules)).toEqual(ANY_DEPTH.map(({ rule }) => rule));
     for (const { rule, probe, nested } of ANY_DEPTH) {
       for (const p of [probe, ...nested]) for (const v of variants(p)) expect(classifySelfModification([v]), v).toBe("forbidden");
       // `node_modules/` i manifestet er rot-forankret; de nestede dekkes av mønsteret.

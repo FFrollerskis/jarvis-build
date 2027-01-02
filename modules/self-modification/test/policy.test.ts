@@ -51,7 +51,8 @@ describe("C: forbidden - hardkodede sikkerhetskritiske mønstre VINNER alltid", 
   });
 
   it("C5b: andre filer i modules/tool-gateway/src/ (ikke gateway.ts) er IKKE forbudt av dette mønsteret alene", () => {
-    expect(classifySelfModification(["modules/tool-gateway/src/memory-transport.ts"])).toBe("requires_approval");
+    // (hva som er E3 i verktøygatewayen, festes i `ev0-e3sweep-enforcement.test.ts`)
+    expect(classifySelfModification(["modules/tool-gateway/src/scheduler-health.ts"])).toBe("requires_approval");
   });
 
   it("C6: en migrasjon -> forbidden", () => {
