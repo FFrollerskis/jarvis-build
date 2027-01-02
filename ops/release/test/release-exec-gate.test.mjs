@@ -90,6 +90,17 @@ describe.skipIf(process.platform === "win32")("release-exec: porten får innhold
     expect(world.journal().phase).toBe("failed_before_switch");
   });
 
+  it("avbrudd rett etter byggingen: ingen kandidatkode kjører med nøklene, og ingen utrulling registreres", async () => {
+    const { world, release, lkgImages } = await ready();
+    world.inject({ sigint_on_candidate_inspect: true });
+    const result = await deploy(world, release);
+    expect(result.code, result.all).toBe(3);
+    expect(result.stderr).toContain("aborted");
+    expect(candidatePlans(world)).toEqual([]);
+    expect(world.docker().register.inputs.map((i) => i.command)).toEqual(["preflight"]);
+    expect(world.running()).toEqual(lkgImages);
+  });
+
   it("avbrudd mens porten svarer: ingenting migreres eller byttes, og ingenting rulles tilbake", async () => {
     const { world, release, lkgImages } = await ready({ files: MORE, changeClass: "E2" });
     const before = world.containerIds();

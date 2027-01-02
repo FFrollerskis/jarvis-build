@@ -336,6 +336,13 @@ if (argv[0] === "compose") {
   save(state);
 } else if (argv[0] === "image" && argv[1] === "inspect") {
   const ref = argv.at(-1);
+  // Avbrudd rett etter byggingen (mens utføreren slår opp kandidat-imaget).
+  if (state.inject.sigint_on_candidate_inspect === true && ref.includes(":c-")) {
+    delete state.inject.sigint_on_candidate_inspect;
+    save(state);
+    process.kill(process.ppid, "SIGINT");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+  }
   const id = state.records[ref] ? ref : state.images[ref];
   if (!id) fail(`No such image: ${ref}`);
   process.stdout.write(`${id}\n`);
