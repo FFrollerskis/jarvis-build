@@ -277,7 +277,9 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
       // Kallsteder for E3-porter og reversibel domenelogikk.
       "modules/business/src/merge.ts", "modules/finance/src/spend-service.ts", "modules/vision/src/service.ts",
       // Skallomslag som kun starter en kommando.
-      "ops/nas/release.sh", "ops/nas/expert-registry.sh"
+      "ops/nas/release.sh", "ops/nas/expert-registry.sh",
+      // Konfigurasjon som bare kan stramme inn gulvet i koden.
+      "config/learning/finetune-admission.json"
     ]) {
       expect(exists(p), `${p} finnes`).toBe(true);
       asE2(p);

@@ -201,6 +201,7 @@ Hvorfor: listen ses over én gang til, mot det som er flettet inn i `main` når 
 - Domenelogikk og transporter som kaller en E3-port (kunde-, produkt- og veksttjenestene, leverandørtransportene, kamerakjeden og situasjonsdomenet).
 - Passiv observasjon og rapportering: diagnostikken, tekstene om egne evner, drift-målingene som ikke inngår i utrullingsporten og `modules/commitments` (ikke koblet).
 - Operatørskriptene i `ops/nas/` (tynne innpakninger rundt CLI-ene, som selv er E3 der de håndhever noe).
+- Konfigurasjon som bare kan stramme inn det koden alt krever (`config/learning/finetune-admission.json`: kravene og grensene har gulvet i koden).
 
 ## 2. Beslutninger i utkastet som eieren kan nedlegge veto mot
 
