@@ -20,8 +20,8 @@ const SECTION_SOURCE = "policy_decisions (tenant-RLS; kun lukkede felter, aldri 
 const DAY_MS = 86_400_000;
 const REASON_MAX = 120;
 const NAME_MAX = 120;
-const CLASSES: ReadonlySet<string> = new Set(["A", "B", "C", "D", "unknown"]);
-const ACTOR_KINDS: ReadonlySet<string> = new Set(["person", "system"]);
+const CLASSES: readonly string[] = ["A", "B", "C", "D", "unknown"];
+const ACTOR_KINDS: readonly string[] = ["person", "system"];
 
 export interface PolicyJournalCount { decision: "ALLOW" | "DENY"; reason: string; capability_class: string; count_24h: number; count_7d: number }
 export interface PolicyJournalDeny { decided_at: string | null; tool_id: string; action: string; capability_class: string; reason: string; actor_kind: string; process: string | null }
@@ -35,7 +35,7 @@ export interface PolicyJournal {
 }
 
 const text = (value: unknown, max: number): string => clipUtf16Safe(redactForLog(typeof value === "string" ? value : "", 1_000), max) || "ukjent";
-const closed = (value: unknown, allowed: ReadonlySet<string>): string => (typeof value === "string" && allowed.has(value) ? value : "ukjent");
+const closed = (value: unknown, allowed: readonly string[]): string => (typeof value === "string" && allowed.includes(value) ? value : "ukjent");
 
 export async function readPolicyJournal(pool: ControlCenterPool, tenantId: string, nowMs: number): Promise<PolicyJournal> {
   const since24h = new Date(nowMs - DAY_MS);
