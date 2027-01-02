@@ -552,6 +552,15 @@ describe.skipIf(process.platform === "win32")("release-exec: uregistrerte tilbak
     expect(back.code, back.all).toBe(1);
     expect(world.running()).toEqual(lkgImages);
     expect(readState(world, "pending-rollback.json").entries.map((entry) => entry.release_id)).toEqual([b.release, other.release]);
+
+    // Å gi opp den ukjente rører ikke den andre.
+    world.setDocker((state) => {
+      state.register.fail_record_rollback = false;
+      delete state.register.releases[b.release];
+    });
+    const dropped = await world.run(["discard-pending", "--release", b.release, ...APPLY]);
+    expect(dropped.code, dropped.all).toBe(0);
+    expect(readState(world, "pending-rollback.json").entries.map((entry) => entry.release_id)).toEqual([other.release]);
   });
 
   it("uleselig pending-fil: utrulling nektes, rollback krever --release og skriver filen på nytt", async () => {
