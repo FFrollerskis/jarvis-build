@@ -2042,6 +2042,14 @@
     },
     {
       "kind": "prefix",
+      "value": "config/system/"
+    },
+    {
+      "kind": "prefix",
+      "value": "modules/connector-sdk/src/manifests/"
+    },
+    {
+      "kind": "prefix",
       "value": "apps/api/src/empire-"
     },
     {
@@ -2287,6 +2295,98 @@
     {
       "kind": "exact",
       "value": "ops/acceptance/finetune-admission.mjs"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/run-rate.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/governance/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/governance/src/transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/growth/src/experiments/experiment-tools.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/growth/src/experiments/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/situations/src/signals-transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/tool-gateway/src/mcp-zapier-transport.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/connector-sdk/src/derive.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/connector-sdk/src/index.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/connector-sdk/src/production-definitions.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/secfix29-read-egress-guard.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/secfix32-delegation-and-wiring.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/secfix32-idempotent-claims.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpautonomy1-wiring.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpev4-eval-wiring.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpex0b-expert-registry-wiring.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpex1-expert-lookup-wiring.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpjx6a-identity-authority.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpjx6a-owner-stop-parity.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpjx7a-knowledge-gap-wiring.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpsecfix35-freeze-coverage.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/support/class-c-universe.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/support/wpt1-production-definitions.ts"
     }
   ],
   "budget_caps": {

@@ -432,6 +432,7 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   // WP-E3SWEEP: representative filer under katalogene (ekspertregisteret bæres av katalogsonden alene: pakkenavnet står ikke som streng i produksjonskode).
   "modules/eval-lab/src/judge.ts", "modules/evolution-radar/src/verify.ts", "ops/supply/risk.ts", "modules/telephony/src/emergency.ts",
   "modules/empire-runtime/src/store.ts", "modules/learning/src/projector.ts", "modules/knowledge-gap/src/service.ts",
+  "config/system/gates.json", "modules/connector-sdk/src/manifests/index.ts",
   // Navnefamiliene i API-pakken: sikkerhetsnivå, evaluering og radar, erfaringsregisteret, ekspertregisteret, utrullingsporten og tjenestemålene den leser.
   "apps/api/src/empire-catalog.ts", "apps/api/src/empire-routes.ts", "apps/api/src/empire-tier-cli.ts", "apps/api/src/empire-tier-main.ts", "apps/api/src/empire-tier-service.ts", "apps/api/src/empire-wiring.ts",
   "apps/api/src/eval-lab-wiring.ts", "apps/api/src/eval-lab.ts", "apps/api/src/evolution-radar-wiring.ts", "apps/api/src/evolution-radar.ts",
@@ -460,7 +461,17 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "modules/tool-gateway/src/memory-transport.ts", "modules/tool-gateway/src/nested-outcome.ts", "modules/tool-gateway/src/owner-stop.ts", "modules/tool-gateway/src/pasted-content.ts",
   "packages/contracts/src/change-freeze.ts", "packages/contracts/src/evolution-radar.ts",
   // Adgangsporten for finjustering.
-  "ops/acceptance/finetune-admission-cli.mjs", "ops/acceptance/finetune-admission.d.mts", "ops/acceptance/finetune-admission.mjs"
+  "ops/acceptance/finetune-admission-cli.mjs", "ops/acceptance/finetune-admission.d.mts", "ops/acceptance/finetune-admission.mjs",
+  // Definisjonsfilene som fastsetter klassen (C/D) og eierkravet for verktøyhandlinger, pakkenes barrel-filer og transporten for dynamisk oppdagede verktøy.
+  "apps/api/src/run-rate.ts", "modules/governance/src/index.ts", "modules/governance/src/transport.ts", "modules/growth/src/experiments/experiment-tools.ts", "modules/growth/src/experiments/index.ts",
+  "modules/situations/src/signals-transport.ts", "modules/tool-gateway/src/mcp-zapier-transport.ts",
+  // Connector-katalogen som gir sikkerhetsnivå-gulvet pr. virksomhet (klassen pr. connector).
+  "modules/connector-sdk/src/derive.ts", "modules/connector-sdk/src/index.ts", "modules/connector-sdk/src/production-definitions.ts",
+  // Koblingsvaktene (testfiler) og støttefilene som bestemmer hva de sjekker.
+  "apps/api/test/secfix29-read-egress-guard.test.ts", "apps/api/test/secfix32-delegation-and-wiring.test.ts", "apps/api/test/secfix32-idempotent-claims.test.ts",
+  "apps/api/test/wpautonomy1-wiring.test.ts", "apps/api/test/wpev4-eval-wiring.test.ts", "apps/api/test/wpex0b-expert-registry-wiring.test.ts", "apps/api/test/wpex1-expert-lookup-wiring.test.ts",
+  "apps/api/test/wpjx6a-identity-authority.test.ts", "apps/api/test/wpjx6a-owner-stop-parity.test.ts", "apps/api/test/wpjx7a-knowledge-gap-wiring.test.ts", "apps/api/test/wpsecfix35-freeze-coverage.test.ts",
+  "apps/api/test/support/class-c-universe.ts", "apps/api/test/support/wpt1-production-definitions.ts"
 ];
 
 /**
@@ -521,7 +532,9 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES: readonly string[] = [
   "modules/telephony",
   "modules/empire-runtime",
   "modules/learning",
-  "modules/knowledge-gap"
+  "modules/knowledge-gap",
+  "config/system",
+  "modules/connector-sdk/src/manifests"
 ];
 
 /**

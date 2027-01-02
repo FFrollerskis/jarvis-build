@@ -70,7 +70,11 @@ const DIRS: ReadonlyArray<readonly [dir: string, probes: readonly string[]]> = [
   // Sikkerhetsnivå pr. virksomhet: gulv, heving og eierens endringer.
   ["modules/empire-runtime", ["modules/empire-runtime/src/store.ts"]],
   ["modules/learning", ["modules/learning/src/projector.ts"]],
-  ["modules/knowledge-gap", ["modules/knowledge-gap/src/service.ts"]]
+  ["modules/knowledge-gap", ["modules/knowledge-gap/src/service.ts"]],
+  // Vaktregistrene systemvaktene leser (unntak, flytliste, porter og sveip).
+  ["config/system", ["config/system/gates.json"]],
+  // Connector-manifestene: klasse, idempotens og drift mot registeret. En ny manifestfil er også E3.
+  ["modules/connector-sdk/src/manifests", ["modules/connector-sdk/src/manifests/index.ts"]]
 ];
 
 /** Navnefamilier, i den rekkefølgen reglene står i manifestet (etter katalogene), med dagens filer. */
@@ -107,7 +111,18 @@ const EXACT: readonly string[] = [
   ...tg("auth-step", "crm-merge-tools", "daily-brief", "expert-transport", "freeze-coverage", "memory-transport", "nested-outcome", "owner-stop", "pasted-content"),
   ...contracts("change-freeze", "evolution-radar"),
   // Adgangsporten for finjustering.
-  "ops/acceptance/finetune-admission-cli.mjs", "ops/acceptance/finetune-admission.d.mts", "ops/acceptance/finetune-admission.mjs"
+  "ops/acceptance/finetune-admission-cli.mjs", "ops/acceptance/finetune-admission.d.mts", "ops/acceptance/finetune-admission.mjs",
+  // Definisjonsfilene som fastsetter klassen (C/D) og eierkravet for verktøyhandlinger, pakkenes barrel-filer og transporten for dynamisk oppdagede verktøy.
+  "apps/api/src/run-rate.ts", "modules/governance/src/index.ts", "modules/governance/src/transport.ts", "modules/growth/src/experiments/experiment-tools.ts", "modules/growth/src/experiments/index.ts",
+  "modules/situations/src/signals-transport.ts", "modules/tool-gateway/src/mcp-zapier-transport.ts",
+  // Connector-katalogen som gir sikkerhetsnivå-gulvet pr. virksomhet (klassen pr. connector).
+  "modules/connector-sdk/src/derive.ts", "modules/connector-sdk/src/index.ts", "modules/connector-sdk/src/production-definitions.ts",
+  // Koblingsvaktene (testfiler) og støttefilene som bestemmer hva de sjekker.
+  ...[
+    "secfix29-read-egress-guard", "secfix32-delegation-and-wiring", "secfix32-idempotent-claims", "wpautonomy1-wiring", "wpev4-eval-wiring", "wpex0b-expert-registry-wiring", "wpex1-expert-lookup-wiring",
+    "wpjx6a-identity-authority", "wpjx6a-owner-stop-parity", "wpjx7a-knowledge-gap-wiring", "wpsecfix35-freeze-coverage"
+  ].map((n) => `apps/api/test/${n}.test.ts`),
+  "apps/api/test/support/class-c-universe.ts", "apps/api/test/support/wpt1-production-definitions.ts"
 ];
 
 /** Manifestets nye regler, i rekkefølge: kataloger (`prefix`), familier (`prefix`), enkeltfiler (`exact`). */
@@ -266,11 +281,11 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
     for (const rule of NEW_RULES) expect(() => buildConstitution(without(rule)), `${rule.kind}:${rule.value}`).toThrow("constitution_weakened:unprotected:");
   });
 
-  it("D5: BEVISST vanlig kode (E2) i denne gjennomgangen: koblingen, visningen, datalagrene, kallstedene for E3-porter og skallomslagene (se runbooken)", () => {
+  it("D5: BEVISST vanlig kode (E2) i denne gjennomgangen: koblingen, visningen, datalagrene, kallstedene for E3-porter, skallomslagene og akseptansekartet (se runbooken)", () => {
     for (const p of [
       // Ledning og lesefelt: identitetsprofilen og tilstedeværelsen mates aldri til policy.
       "apps/api/src/identity-presence-wiring.ts", "apps/api/src/identity-profile-store.ts", "apps/api/src/knowledge-gap-wiring.ts", "apps/api/src/diagnostic-index-wiring.ts",
-      "apps/api/src/self-model-connectors.ts", "apps/api/src/personal-wiring.ts", "apps/api/src/run-rate.ts",
+      "apps/api/src/self-model-connectors.ts", "apps/api/src/personal-wiring.ts", "apps/api/src/situation-signals-wiring.ts",
       // Visning og rapport.
       "apps/api/src/control-center/authority.ts", "apps/api/src/control-center/evolution.ts", "apps/api/src/owner-ui/surfaces/ledger.ts", "modules/executive/src/slo/drift.ts",
       "modules/executive/src/self-model/capability-claims.ts", "modules/diagnostics/src/projector.ts",
@@ -279,7 +294,11 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
       // Skallomslag som kun starter en kommando.
       "ops/nas/release.sh", "ops/nas/expert-registry.sh",
       // Konfigurasjon som bare kan stramme inn gulvet i koden.
-      "config/learning/finetune-admission.json"
+      "config/learning/finetune-admission.json",
+      // Leses bare av tester og styrer ingenting.
+      "config/learning/acceptance-map.json",
+      // Skjema og CI-vakt for connector-manifestene (ikke manifestene selv).
+      "modules/connector-sdk/src/manifest.ts", "modules/connector-sdk/src/guard.ts"
     ]) {
       expect(exists(p), `${p} finnes`).toBe(true);
       asE2(p);

@@ -65,9 +65,12 @@ const E3PP_DIRECTORY_ROOTS: readonly string[] = Object.freeze([
  *   - `modules/telephony`: nødanrop, samtykke, sperrer for utgående anrop og signaturkontroll av innkommende kall.
  *   - `modules/empire-runtime`: sikkerhetsnivået pr. virksomhet (gulv, heving og eierens endringer).
  *   - `modules/learning`, `modules/knowledge-gap`: hvilke hendelser det får læres av (utelukkelse, isolasjon, sletting og oppbevaring).
+ *   - `config/system`: registrene systemvaktene leser (unntak, flytliste, porter og sveip).
+ *   - `modules/connector-sdk/src/manifests`: connector-manifestene (klasse, idempotens og drift mot registeret).
  */
 const E3SWEEP_DIRECTORY_ROOTS: readonly string[] = Object.freeze([
-  "modules/expert-registry", "modules/eval-lab", "modules/evolution-radar", "ops/supply", "modules/telephony", "modules/empire-runtime", "modules/learning", "modules/knowledge-gap"
+  "modules/expert-registry", "modules/eval-lab", "modules/evolution-radar", "ops/supply", "modules/telephony", "modules/empire-runtime", "modules/learning", "modules/knowledge-gap",
+  "config/system", "modules/connector-sdk/src/manifests"
 ]);
 
 /** Alle rot-forankrede beskyttede kataloger: fix1 først, så fix4, E3PP og E3SWEEP sist (hver MÅ ha en sonde i `REQUIRED_PROTECTED_DIRECTORY_PROBES`, i samme rekkefølge). */
@@ -306,6 +309,14 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   /^packages\/contracts\/src\/(change-freeze|evolution-radar)\.ts$/i,
   //   Adgangsporten for finjustering.
   /^ops\/acceptance\/finetune-admission(-cli\.mjs|\.mjs|\.d\.mts)$/i,
+  //   Definisjonsfilene som fastsetter klassen (C/D) og eierkravet for verktøyhandlinger, pakkenes barrel-filer og transporten for dynamisk oppdagede verktøy.
+  /^apps\/api\/src\/run-rate\.ts$/i,
+  /^modules\/(governance\/src\/(index|transport)|growth\/src\/experiments\/(experiment-tools|index)|situations\/src\/signals-transport|tool-gateway\/src\/mcp-zapier-transport)\.ts$/i,
+  //   Connector-katalogen som gir sikkerhetsnivå-gulvet pr. virksomhet (klassen pr. connector).
+  /^modules\/connector-sdk\/src\/(derive|index|production-definitions)\.ts$/i,
+  //   Koblingsvaktene (testfiler) og støttefilene som bestemmer hva de sjekker.
+  /^apps\/api\/test\/(secfix29-read-egress-guard|secfix32-delegation-and-wiring|secfix32-idempotent-claims|wpautonomy1-wiring|wpev4-eval-wiring|wpex0b-expert-registry-wiring|wpex1-expert-lookup-wiring|wpjx6a-identity-authority|wpjx6a-owner-stop-parity|wpjx7a-knowledge-gap-wiring|wpsecfix35-freeze-coverage)\.test\.ts$/i,
+  /^apps\/api\/test\/support\/(class-c-universe|wpt1-production-definitions)\.ts$/i,
   // Rot-forankrede kataloger (se `E3SWEEP_DIRECTORY_ROOTS`), SIST.
   ...E3SWEEP_DIRECTORY_ROOTS.map(rootDirectoryPattern)
 ];
