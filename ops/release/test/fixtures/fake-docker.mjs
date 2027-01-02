@@ -194,11 +194,12 @@ function fakeRegister(state, args) {
   };
   // `crashed`: CLI-en kommer aldri i gang (containeren starter ikke), så heller ikke `--confirm` blir sett på.
   if (register.crashed === true) fail("fake container start failure", 1);
-  // Som den ekte CLI-en: feil `--confirm` avvises før noe leses (uansett kommando).
-  if (flag("confirm") !== undefined && flag("confirm") !== register.tenant) fail("--confirm må være nøyaktig den konfigurerte tenant-id-en", 2);
-  if (register.unavailable === true) fail("feil: Error (meldingen gjengis ikke)", 3);
+  // Samme rekkefølge og exit-koder som den ekte CLI-en: ugyldig flagg (2), avslått av flagget (3), så feil `--confirm` før noe leses (2).
+  if (!["", "off", "on"].includes(register.flag)) fail("ugyldig verdi for JARVIS_EV_RELEASE_PLANE («on», «off», eller usatt/tom = av): release_plane_flag_invalid", 2);
   const command = args[0] === "record" ? `record ${args[1]}` : args[0];
   if (command !== "lkg" && register.flag !== "on") fail("utgivelsesplanet er av (JARVIS_EV_RELEASE_PLANE er ikke «on»): release_plane_off", 3);
+  if (flag("confirm") !== undefined && flag("confirm") !== register.tenant) fail("--confirm må være nøyaktig den konfigurerte tenant-id-en (ingenting er gjort): release_confirm_mismatch", 2);
+  if (register.unavailable === true) fail("feil: Error (meldingen gjengis ikke)", 3);
   if (command === "lkg") {
     const r = flag("release") ? release() : null;
     out({ msg: "release_lkg", release: r ? { release_id: r.release_id, git_sha: r.git_sha, stage: r.stage } : null, chain_ok: register.chain_ok, lkg: lkgFor(r?.git_sha ?? null) });

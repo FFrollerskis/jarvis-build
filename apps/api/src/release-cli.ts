@@ -278,7 +278,8 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
     }
     const confirm = p.flags.get("confirm");
     if (confirm !== undefined && confirm !== ctx.owner.tenant_id) {
-      err("--confirm må være nøyaktig den konfigurerte tenant-id-en (ingenting er gjort)");
+      // Den lukkede koden til slutt er det utføreren (ops/release) gjenkjenner: exit 2 alene betyr også bruksfeil og ugyldig flagg.
+      err("--confirm må være nøyaktig den konfigurerte tenant-id-en (ingenting er gjort): release_confirm_mismatch");
       return 2;
     }
     validate(p);

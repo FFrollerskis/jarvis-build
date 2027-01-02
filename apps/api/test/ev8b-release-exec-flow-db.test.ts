@@ -293,6 +293,31 @@ describe.skipIf(process.platform === "win32")("utfører -> ekte register-CLI -> 
     expect(FAKE_TENANT).not.toBe(T);
     const result = await world.run(["baseline", "--apply", "--confirm", FAKE_TENANT]);
     expect(result.code).toBe(3);
+    expect(result.stderr).toContain("release_confirm_mismatch");
     expect(await manifests()).toEqual([]);
+  });
+
+  it("ugyldig utgivelsesflagg etter en canary (ekte CLI): tenant-avvik nektes, og med riktig --confirm rulles det tilbake fra den lokale kopien", async () => {
+    const world = await host();
+    await baseline(world);
+    const lkgImages = world.running();
+    const sha = world.commit(personality("v2"));
+    const id = await released(sha);
+    expect((await world.run(["deploy", "--release", id, "--stage", "canary", ...APPLY])).code).toBe(0);
+    const canary = world.running();
+
+    // Registeret kan leses: det er CLI-ens egen kode for tenant-avvik som stopper.
+    const wrong = await world.run(["rollback", "--apply", "--confirm", FAKE_TENANT]);
+    expect(wrong.code, wrong.all).toBe(3);
+    expect(wrong.stderr).toContain("avslått: confirm_mismatch");
+    expect(world.running()).toEqual(canary);
+
+    // Flagget er ugyldig: den ekte CLI-en gir samme exit-kode (2) som en bruksfeil, og det er IKKE et tenant-avvik.
+    world.setEnv({ JARVIS_EV_RELEASE_PLANE: "false" });
+    const back = await world.run(["rollback", ...APPLY]);
+    expect(back.code, back.all).toBe(1);
+    expect(back.stderr).toContain("release_plane_flag_invalid");
+    expect(back.stderr).not.toContain("confirm_mismatch");
+    expect(world.running()).toEqual(lkgImages);
   });
 });

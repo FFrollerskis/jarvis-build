@@ -203,6 +203,29 @@ describe.skipIf(process.platform === "win32")("release-exec: hva rollback angrer
     expect(world.running()).toEqual(b.images);
   });
 
+  it("ugyldig utgivelsesflagg i vertens env etter en canary: rollback virker (lokal kopi), feil --confirm stoppes fortsatt", async () => {
+    const { world, lkgImages } = await host();
+    const b = await shipped(world, "canary");
+    world.setDocker((state) => { state.register.flag = "false"; });
+    const wrong = await world.run(["rollback", "--apply", "--confirm", "feil-tenant"]);
+    expect(wrong.code, wrong.all).toBe(3);
+    expect(wrong.stderr).toContain("confirm_mismatch");
+    expect(world.running()).toEqual(b.images);
+
+    // Tørrkjøringen sier hva som er galt FØR noe byttes: et api som får samme verdi nekter å starte.
+    const dry = await world.run(["rollback"]);
+    expect(dry.code, dry.all).toBe(0);
+    expect(dry.stderr).toContain("release_plane_flag_invalid");
+    expect(dry.stderr).toContain("nekter å starte");
+    const back = await world.run(["rollback", ...APPLY]);
+    expect(back.code, back.all).toBe(1);
+    expect(back.stderr).toContain("release_plane_flag_invalid");
+    expect(back.stderr).not.toContain("confirm_mismatch");
+    expect(world.running()).toEqual(lkgImages);
+    // Ikke registrert (flagget stopper skrivingen), men husket: den registreres når verdien er rettet.
+    expect(readState(world, "pending-rollback.json").entries).toMatchObject([{ release_id: b.release, git_sha: b.sha }]);
+  });
+
   it("uten noe om hva som er satt i drift rulles det til LKG, men utfallet meldes som ikke registrert (exit 1)", async () => {
     const { world, lkgImages } = await host();
     await shipped(world, "canary");

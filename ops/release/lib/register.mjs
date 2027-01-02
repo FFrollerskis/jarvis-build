@@ -63,10 +63,13 @@ export function createRegister({ docker, trusted }) {
   };
 
   return {
-    /** Siste kjente gode utgivelse (med `releaseId`: den som ikke er utgivelsens egen commit). Med `confirm` stopper CLI-en en feil tenant-id før noe leses (exit 2). */
+    /**
+     * Siste kjente gode utgivelse (med `releaseId`: den som ikke er utgivelsens egen commit). Med `confirm` stopper CLI-en en feil tenant-id før noe leses, og kun den lukkede koden for det blir `confirm_mismatch`:
+     * exit 2 betyr også ugyldig flagg eller et eldre LKG-image uten kommandoen, og da må rollback kunne bruke den lokale kopien (som selv kontrollerer `--confirm`).
+     */
     async lkg(releaseId, confirm) {
       const result = await release(["lkg", ...(releaseId ? ["--release", releaseId] : []), ...(confirm ? ["--confirm", confirm] : [])]);
-      if (confirm && result.code === 2) throw new RegisterError("confirm_mismatch");
+      if (confirm && refusalCodes(result.stderr).includes("release_confirm_mismatch")) throw new RegisterError("confirm_mismatch");
       return expectJson(result, "release_lkg");
     },
     /** `change`: `{ diff, lkg }` - rå git-diff LKG..HEAD og LKG-commiten den gjelder (porten klassifiserer innholdet og krever samme LKG). */

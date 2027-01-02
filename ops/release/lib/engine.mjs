@@ -702,6 +702,7 @@ export function createEngine(deps) {
         if (error.code === "confirm_mismatch") throw new Refusal(["confirm_mismatch"], ["--confirm må være nøyaktig tenant-id-en (ingenting er byttet)"]);
         if (error.reasons.includes("release_unknown")) throw new Refusal(["release_unknown"]);
         warn(`registeret kan ikke leses (${error.reasons[0] ?? error.code}); bruker den lokale kopien`);
+        if (error.reasons.includes("release_plane_flag_invalid")) warn("env-filen har en ugyldig verdi for JARVIS_EV_RELEASE_PLANE, og api-et nekter å starte med den: rett den til «on» eller «off» før du ruller tilbake");
         return null;
       }
     };
