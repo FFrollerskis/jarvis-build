@@ -2241,6 +2241,8 @@ porter: se docs/RUNTIME_GATES.md`;
     identityFor: (tenantId, memorySpace) => ({
       ...ownerIdentity, tenant_id: tenantId, memory_space_id: memorySpace, session_id: `${ownerIdentity.session_id}-situation-sweep`
     }),
+    // WP-WIRE1b: uten flagget går sveipet kun over business-tenants, så eierens egen person-tenant får aldri varsler fra det (hendelsesprodusentene skriver dit). KUN eksakt «on»; AV = uendret.
+    ...(flagOn(process.env, "JARVIS_SITUATION_OWNER_TENANT") ? { ownerTenant: owner.tenant_id } : {}),
     ownerTenants
   }).then(assertSituationSweepHealthy));
   // WP-G4 (D-466): hendelsesløperen starter KUN med hovedbryteren på (ingen effekt ellers). Første tikk etter ett intervall; eier-kontrollene (kill switch, pause) gjelder per tikk.

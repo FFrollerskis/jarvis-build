@@ -111,6 +111,7 @@
     "JARVIS_SITUATION_HOME": { "services": ["api"], "off": "", "full": "on", "requires": ["JARVIS_SITUATION_SIGNALS=on"] },
     "JARVIS_SITUATION_INCIDENTS": { "services": ["api"], "off": "", "full": "on", "requires": ["JARVIS_SITUATION_SIGNALS=on"] },
     "JARVIS_SITUATION_MODEL_ASSIST": { "services": ["api"], "off": "", "full": "on", "requires": ["JARVIS_SITUATION_SIGNALS=on"] },
+    "JARVIS_SITUATION_OWNER_TENANT": { "services": ["api"], "off": "", "full": "on", "note": "eierens egen person-tenant med i det daglige situasjonssveipet (kun INFORM)" },
     "JARVIS_SITUATION_SIGNALS": { "services": ["api"], "off": "", "full": "on", "requires": ["JARVIS_STEPUP_CHANNEL_BINDING=enforce"] },
     "JARVIS_SITUATION_VISION": { "services": ["api"], "off": "", "full": "on", "requires": ["JARVIS_SITUATION_SIGNALS=on"] },
     "JARVIS_STEPUP_CHANNEL_BINDING": { "services": ["api"], "off": "observe", "full": "enforce" },

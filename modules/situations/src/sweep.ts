@@ -56,6 +56,8 @@ export interface SituationSweepDeps {
   gateway: ToolGateway;
   /** Identiteten leveranse og auto-ACT kjører under - MÅ ha `tenant_id`/`memory_space_id` lik sveipens (motoren avviser ellers, fail-closed). */
   identity: IdentityContext;
+  /** WP-WIRE1b: `false` hopper over auto-ACT (steg 4). UTELATT = som før. */
+  autoAct?: boolean;
   now?: () => number;
 }
 
@@ -158,10 +160,12 @@ export async function runSituationSweep(tenantId: string, memorySpace: MemorySpa
   }
 
   // 4. AUTO-ACT
-  try {
-    result.auto_act = await deps.engine.autoActPending(tenantId, memorySpace, deps.gateway, deps.identity);
-  } catch (err) {
-    result.errors.push(`auto_act:${describe(err)}`);
+  if (deps.autoAct !== false) {
+    try {
+      result.auto_act = await deps.engine.autoActPending(tenantId, memorySpace, deps.gateway, deps.identity);
+    } catch (err) {
+      result.errors.push(`auto_act:${describe(err)}`);
+    }
   }
 
   return result;
@@ -257,6 +261,11 @@ export interface SituationSweepAllDeps {
    * listen, er nektelsen en feil.
    */
   ownerTenants?: readonly string[];
+  /**
+   * WP-WIRE1b: eierens egen person-tenant. Sveipet går over business-tenants (`jarvis_list_business_tenant_ids`), så uten denne får eieren aldri et varsel fra sveipet. UTELATT = uendret. Gis av main.ts KUN med
+   * `JARVIS_SITUATION_OWNER_TENANT=on`. Legges tenanten til her (den er ikke alt en business-tenant), får den samme vurdering, samme INFORM-vei, domenepause og stille-regler, men ALDRI auto-ACT fra sveipet: kun varsel.
+   */
+  ownerTenant?: string;
   memorySpace?: MemorySpace;
   now?: () => number;
 }
@@ -265,7 +274,12 @@ export async function runSituationSweepForAllTenants(pool: pg.Pool, deps: Situat
   const memorySpace = deps.memorySpace ?? "business";
   // WP-MC9: fan-out per org. Situasjonene leveres til EIEREN med eierens identitet og kan bruke modellhjelp, så en ekstern org tas ikke med i `enforce`: den får ingen resultatrad, og
   // `assertSituationSweepHealthy` ser et friskt sveip (en policy-ekskludert org er IKKE en feil). En org uten lesbare fakta (`org_facts_unavailable`) blir stående i listen og får en feilrad under (D-442).
-  const tenantIds = await sweepTargets("situation-sweep", () => listBusinessTenantIds(pool, 200));
+  let ownerAdded = false;
+  const tenantIds = await sweepTargets("situation-sweep", async () => {
+    const business = await listBusinessTenantIds(pool, 200);
+    ownerAdded = deps.ownerTenant !== undefined && !business.includes(deps.ownerTenant);
+    return ownerAdded ? [...business, deps.ownerTenant as string] : business;
+  });
   const results: Record<string, SituationSweepResult> = {};
   for (const tenantId of tenantIds) {
     try {
@@ -276,6 +290,7 @@ export async function runSituationSweepForAllTenants(pool: pg.Pool, deps: Situat
           engine: deps.engine,
           gateway: deps.gateway,
           identity: deps.identityFor(tenantId, memorySpace),
+          ...(ownerAdded && tenantId === deps.ownerTenant ? { autoAct: false } : {}),
           ...(deps.now ? { now: deps.now } : {})
         });
         const blocked = swept.delivery.blocked ?? 0;
