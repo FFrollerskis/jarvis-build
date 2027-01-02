@@ -156,7 +156,7 @@ Alle krever i tillegg: kallerens sesjon i **hjemtenanten**, eksisterende, ikke t
 - Kun virksomheter med brukbart medlemskap (status og gyldighetsvindu), organisasjonsprofil, `ownership_relation = owner_controlled` og livssyklus `active` kan inngå; høyst 64. `JARVIS_OWNER_EXTRA_TENANTS` er aldri en kilde til medlemskap.
 - Uten brukbart medlemskap leses **ingenting annet** fra virksomheten; uten profil/eierskap leses verken nivå eller inventar.
 - Utstedelse: alle oppgitte virksomheter må være med i empiren; ingen stille filtrering (ett avslag gir ingen grant); nivået avstemmes; **T4 aldri**, ulike nivåer aldri.
-- Epokene leses **før** virksomhetene vurderes: alt som endres etterpå gjør grantet foreldet ved neste verifikasjon.
+- Epokene leses **før** virksomhetene vurderes: alt som endres etterpå gjør grantet foreldet ved neste verifikasjon. Sammensetningen leses derfor på nytt etter øyeblikksbildet, så en samtidig fjerning gir avslag ved utstedelsen.
 - Grantet bindes til sesjonsgrantets `grant_id` (ikke samtalesesjonen) og enhetsnøkkelens avtrykk, og lever aldri lenger enn sesjonsgrantet.
 - `navigate`: verifisering (signatur, besittelsesbevis, epoker, tilstand, engangsforbruk) og deretter en **ny full kontroll** før oversikt og et rotert grant gis. Feiler den, gis ingen av delene; det brukte grantet forblir brukt.
 - Utstedernøkkelen er en prosessflyktig Ed25519-nøkkel (aldri lagret, logget, eksportert eller i miljøet). Omstart ugyldiggjør alle grants (de lever høyst 5 minutter); et ekte grant fra før en omstart meldes da som ugyldig signatur (kjent grense). **Del c må konstruere tjenesten én gang per prosess** (en instans per forespørsel ville avvise alle grants); med flere api-prosesser gjelder et grant bare i prosessen som utstedte det.
@@ -186,7 +186,6 @@ Det finnes ingen autoritativ risikoeskaleringskilde ennå; verifikatorens `risk_
 ### 9.5 Kjente grenser og NOT VERIFIED (del b)
 
 Kjente grenser:
-- Et grant utstedt samtidig med at en virksomhet fjernes kan bære virksomheten, men faller ved første verifikasjon (den er ikke lenger i empiren).
 - Databasevaktene på `empire_grants` er konsistenssperrer, ikke signaturverifisering: en kompromittert runtime med fri SQL kan skrive egne rader, men ikke lage en gyldig signatur.
 - Tjenesten har ingen ratebegrensning og sender ingen varsler selv (del c).
 
@@ -197,4 +196,4 @@ NOT VERIFIED:
 
 ### 9.6 Tester (del b)
 
-`pnpm exec vitest run --maxWorkers=2 modules/empire-runtime/test modules/empire/test` (`wpmce2-schema-db`, `wpmce2-backup-restore`, `wpmce2-grant-db`, `wpmce2-ports-db`).
+`pnpm exec vitest run --maxWorkers=2 modules/empire-runtime/test modules/empire/test` (`wpmce2-schema-db`, `wpmce2-backup-restore`, `wpmce2-grant-db`, `wpmce2-ports-db`, `wpmce2-unit`).

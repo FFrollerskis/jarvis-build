@@ -213,6 +213,11 @@ export function createEmpireService(deps: EmpireServiceDeps): EmpireService {
     if (reading.device_key_revoked) deny("device_revoked");
     if (reading.session_revoked) deny("session_revoked");
 
+    // Sammensetningen leses på nytt ETTER epoke-øyeblikksbildet: en fjerning mellom de to lesingene er allerede med i bildets epoke og ville ellers blitt stående i grantet.
+    const current = await readComposition(deps.pool, home, presenter.person_id);
+    const stillIn = new Set((current?.entries ?? []).map((entry) => entry.entity_id));
+    if (ids.some((id) => !stillIn.has(id))) deny("not_in_empire");
+
     const evaluated: Evaluated[] = [];
     for (const id of ids) evaluated.push(await evaluate(presenter, id, taskId));
     const tiers = new Set(evaluated.map((entry) => entry.tier));

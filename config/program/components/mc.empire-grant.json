@@ -20,8 +20,8 @@
       "modules/empire-runtime/src/empire-service.ts",
       "modules/empire-runtime/src/grant-context.ts"
     ],
-    "fingerprint": "sha256:bb2e69c8b11d4200bb28140f0f0e3801a9e2e63a25ca23e097ff43ff118d6468",
-    "changed_at": "2027-01-02T06:04:15.048Z"
+    "fingerprint": "sha256:dbc54da6920f9a23df1cec1b206274ba4a62ebd56a0b02d626bc3dd9d9adde90",
+    "changed_at": "2027-01-02T07:14:28.912Z"
   },
   "code_paths": [
     "modules/empire-runtime/src/composition.ts",

@@ -593,6 +593,25 @@ describe("MCE2 kontroller som holder alene", () => {
     }
   });
 
+  it("en virksomhet som fjernes mellom medlemskapskontrollen i empiren og epokelesingen gir ingen grant", async () => {
+    const w = await world("fjernet");
+    const [one] = w.entities as [string, string];
+    let reads = 0;
+    // Den andre lesingen av sammensetningen i en utstedelse er epokelesingens: fjerningen skjer rett før den, så epoken inneholder den allerede.
+    const hook = hookedPool(
+      db.appPool,
+      (sql) => sql.includes("composition_epoch::bigint AS composition_epoch FROM empires") && ++reads === 2,
+      async () => {
+        await w.service.removeEntity(w.caller, { entity_id: one });
+      }
+    );
+    const service = createEmpireService({ pool: hook.pool, catalog: TEST_CATALOG, authority: w.authority, home_tenant_id: w.home, now: w.now });
+    const outcome = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    expect(hook.fired()).toBe(true);
+    expect(reasonOf(outcome)).toBe("not_in_empire");
+    expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(0);
+  });
+
   it("en enhet som nedgraderes mellom presentatørsjekken og epokelesingen gir ingen grant", async () => {
     const w = await world("vindu");
     const hook = hookedPool(db.appPool, (sql) => sql.includes("FROM org_lifecycle_events"), () => limitDevice(db, w.device, w.owner));
