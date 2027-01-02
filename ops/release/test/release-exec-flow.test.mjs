@@ -174,8 +174,41 @@ describe.skipIf(process.platform === "win32")("release-exec: grunnlinje, tørrkj
       "infra/local/docker-compose.yml": composeDoc({ postgres: { image: "pgvector/pgvector:pg17", restart: "unless-stopped" } })
     });
     expect((await deploy(world, world.addRelease({ sha: changedSha }), "canary", APPLY)).stderr).toContain("infra_change_requires_manual_update");
+
+    // Rettigheter i en BYGD tjeneste, eller en tjeneste som slutter å kjøre hele tiden, rulles ut for hånd.
+    const withApi = (patch) => {
+      const doc = composeDoc();
+      doc.services.api = { ...doc.services.api, ...patch };
+      return doc;
+    };
+    for (const [patch, reason, detail] of [
+      [{ volumes: ["/var/run/docker.sock:/var/run/docker.sock"] }, "privilege_change_requires_manual_update", "api.volumes"],
+      [{ privileged: true }, "privilege_change_requires_manual_update", "api.privileged"],
+      [{ build: { ...composeDoc().services.api.build, ssh: ["default"] } }, "privilege_change_requires_manual_update", "api.build"],
+      [{ post_start: [{ command: "id", user: "root", privileged: true }] }, "privilege_change_requires_manual_update", "api.post_start"],
+      [{ deploy: { resources: { reservations: { devices: [{ capabilities: ["gpu"] }] } } } }, "privilege_change_requires_manual_update", "api.deploy.devices"],
+      [{ healthcheck: undefined }, "privilege_change_requires_manual_update", "api.healthcheck"],
+      [{ healthcheck: { disable: true } }, "privilege_change_requires_manual_update", "api.healthcheck"],
+      [{ healthcheck: { test: ["NONE"] } }, "privilege_change_requires_manual_update", "api.healthcheck"],
+      [{ restart: "no" }, "service_set_changed", "hvilke som kjører hele tiden"]
+    ]) {
+      const sha = world.commit({ "infra/local/docker-compose.yml": withApi(patch) });
+      const result = await deploy(world, world.addRelease({ sha }), "canary", APPLY);
+      expect(result.code, result.all).toBe(3);
+      expect(result.stderr).toContain(reason);
+      expect(result.stderr).toContain(detail);
+    }
     expect(builds()).toBe(built);
     expect(events(world).filter((e) => e.type === "deploy")).toEqual([]);
+  });
+
+  it("endret miljø og kommando i en bygd tjeneste er lov (det er slik nye flagg rulles ut)", async () => {
+    const doc = composeDoc();
+    doc.services.api = { ...doc.services.api, command: ["node", "server.js"], environment: { ...doc.services.api.environment, JARVIS_NEW_FLAG: "on" } };
+    const { world, release } = await ready({ files: { "infra/local/docker-compose.yml": doc } });
+    const result = await deploy(world, release, "canary");
+    expect(result.code, result.all).toBe(0);
+    expect(result.stdout).toContain("klar for utrulling");
   });
 
   it("nekter når kjørende tjenester er laget med en ekstra compose-fil (en override ville ellers forsvunnet stille)", async () => {

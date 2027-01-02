@@ -87,6 +87,29 @@ function differingParts(before, after) {
   return out.sort();
 }
 
+/**
+ * Felt i de BYGDE tjenestene som gir rettigheter, nettverks- eller vertstilgang, også under bygg (`build`: kontekst, ssh, hemmeligheter, privilegier). Endres de, rulles utgivelsen ut for hånd og en ny
+ * grunnlinje registreres. Miljø og kommando kan endres: det er slik vanlige utgivelser skrur på flagg.
+ */
+const PRIVILEGE_KEYS = Object.freeze([
+  "build", "cap_add", "cap_drop", "cgroup", "cgroup_parent", "configs", "device_cgroup_rules", "devices", "gpus", "group_add", "ipc", "network_mode", "networks", "pid", "ports", "post_start",
+  "pre_stop", "privileged", "read_only", "runtime", "secrets", "security_opt", "sysctls", "tmpfs", "use_api_socket", "user", "userns_mode", "uts", "volumes", "volumes_from"
+]);
+
+function privilegeChanges(before, after, built) {
+  const out = [];
+  const gpuReservations = (service) => JSON.stringify(service.deploy?.resources?.reservations?.devices);
+  for (const name of built) {
+    const a = before.services[name];
+    const b = after.services[name];
+    for (const key of PRIVILEGE_KEYS) if (JSON.stringify(a[key]) !== JSON.stringify(b[key])) out.push(`${name}.${key}`);
+    if (gpuReservations(a) !== gpuReservations(b)) out.push(`${name}.deploy.devices`);
+    // En fjernet eller avslått helsesjekk ville gjort helsevurderingen etter byttet blind.
+    if (a.healthcheck && (!b.healthcheck || b.healthcheck.disable === true || b.healthcheck.test?.[0] === "NONE")) out.push(`${name}.healthcheck`);
+  }
+  return out;
+}
+
 const pickLkg = (lkg) => ({
   git_sha: lkg.git_sha, release_id: lkg.release_id ?? null, images: lkg.images, config_hash: lkg.config_hash, migration_head: lkg.migration_head, recorded_at: lkg.recorded_at ?? null
 });
@@ -284,11 +307,14 @@ export function createEngine(deps) {
     const after = await render(headDir, project);
     const services = servicesOf(after.config);
     const previous = servicesOf(before.config);
-    if (JSON.stringify(services.all) !== JSON.stringify(previous.all) || JSON.stringify(services.built) !== JSON.stringify(previous.built)) {
-      throw new Refusal(["service_set_changed"], ["tjenestene i compose er endret siden LKG: rull ut for hånd og registrer en ny grunnlinje"]);
+    // Også de LANGTKJØRENDE: en tjeneste som går til `restart: "no"` ville verken bli byttet eller helsesjekket.
+    if (["all", "built", "longRunning"].some((set) => JSON.stringify(services[set]) !== JSON.stringify(previous[set]))) {
+      throw new Refusal(["service_set_changed"], ["tjenestene i compose (eller hvilke som kjører hele tiden) er endret siden LKG: rull ut for hånd og registrer en ny grunnlinje"]);
     }
     const parts = differingParts(before.canonical, after.canonical);
     if (parts.length > 0) throw new Refusal(["infra_change_requires_manual_update"], parts);
+    const privileges = privilegeChanges(before.canonical, after.canonical, services.built);
+    if (privileges.length > 0) throw new Refusal(["privilege_change_requires_manual_update"], privileges);
     await checkInfra(lkg.git_sha, head);
     await assertImagesPresent(lkg.images, services.built, "lkg_image");
 
