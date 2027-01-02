@@ -11,8 +11,9 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  */
 const PINNED = {
   // WP-JX6a: context_observations leses nå (selvdiagnosens tilstedeværelse, bak JARVIS_PRESENCE): 41 -> 40.
-  waivedSides: 40,
-  digest: "5ac60a6248a65fb4a28a3f8b45d641505e4a05575244c097701bd08fe6e3664a"
+  // WP-MCE2: de tre empire-tabellene har skriver og leser først når del c kobler tjenesten: 40 -> 46.
+  waivedSides: 46,
+  digest: "cdd16675b84c2c88dc35a448612b4190ef406656c92892d97a71a9466642c28b"
 };
 
 const register = readConfig<TableRegister>("tables.json");

@@ -20,10 +20,11 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  * Ny verdi: testfeilen viser den beregnede.
  */
 const PINNED = {
-  waivedFiles: 109,
-  waivedFilesDigest: "4c3462cceca630469588ae14368df6751b947a41635fe4c51ecc4f9ce93b3e78",
-  components: 14,
-  componentsDigest: "4b701c3403951cd7598d8b75f0274ff4c22bf9c7240b9ad789b2e1b866cfbb6b"
+  // WP-MCE2: tjenesten for EmpireGrant (6 filer og én komponent) er bygget uten kjørende sammensetning til del c: 109 -> 115 og 14 -> 15.
+  waivedFiles: 115,
+  waivedFilesDigest: "c561d72b5523c4b53eaefdb0e14a280022e2201d87cc3454ec339a633d81696a",
+  components: 15,
+  componentsDigest: "af4d31bb2d1b92257b0f10075b7ac364e290005a4cd695588e294f08324568a4"
 };
 
 const register = readConfig<UnwiredRegister>("unwired-waivers.json");

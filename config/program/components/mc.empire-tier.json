@@ -19,8 +19,8 @@
     "files": [
       "modules/empire-runtime/src/index.ts"
     ],
-    "fingerprint": "sha256:c8d270192cb1b6248df283d365dbab3df45dd22798a7ef36491566ee7be6fe4d",
-    "changed_at": "2027-01-01T15:47:48.483Z"
+    "fingerprint": "sha256:605c6830b4929cbc35ca0040907ce487499fe0e358b172fa9a09be0c0429b99f",
+    "changed_at": "2027-01-02T05:44:07.822Z"
   },
   "code_paths": [
     "apps/api/src/control-center/empire-tier.ts",
@@ -122,7 +122,7 @@
   },
   "pending_work": [],
   "notes": [
-    "DORMANT: flagget JARVIS_EMPIRE er AV som standard. Del b (EmpireGrant og navigasjon) og del c (ruter for grants) er ikke bygget.",
+    "DORMANT: flagget JARVIS_EMPIRE er AV som standard. EmpireGrant og sammensetningen er bygget i mc.empire-grant (ikke koblet); rutene for grants er ikke bygget.",
     "Core-vs-Adapter (D-64): JARVIS_CANONICAL. Jarvis eier nivået og reglene; ingen ny leverandør eller SDK.",
     "organizations.security_tier (Company Lock) skrives ikke av denne komponenten; avledningen er utsatt."
   ]

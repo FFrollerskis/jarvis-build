@@ -211,9 +211,24 @@ function staleMembershipEpochOwners(files: ReadonlyArray<{ readonly path: string
   const byPath = new Map(files.map((file) => [file.path, file.text] as const));
   return [...MEMBERSHIP_EPOCH_OWNERS].filter((path) => !MEMBERSHIP_EPOCH.test(byPath.get(path) ?? "")).sort();
 }
+/**
+ * WP-MCE2: migrasjon 192 lagrer grantets engangspost, så kolonnene bærer settets hash og de fire epokene. NØYAKTIG den filen er unntatt for disse kolonnenavnene; kodetokens (kontrakt, bevis, pakkenavn) er like forbudt
+ * der som ellers, og ingen policy-, gateway-, identitets- eller annen kjernefil kjenner kolonnenavnene.
+ */
+const GRANT_STORAGE_MIGRATION = "modules/core/src/db/migrations/192_empire_grants.sql";
+const GRANT_STORAGE_COLUMNS = ["entity_set_hash", "empire_epoch", "tier_epoch", "membership_epoch"] as const;
+const GRANT_STORAGE_COLUMN_PATTERN = new RegExp(`\\b(${GRANT_STORAGE_COLUMNS.join("|")})\\b`, "g");
+/** Kolonnenavn unntaket gir rom for men filen ikke lenger bærer: unntaket skal da snevres inn. */
+function staleGrantStorageColumns(files: ReadonlyArray<{ readonly path: string; readonly text: string }>): string[] {
+  const text = files.find((file) => file.path === GRANT_STORAGE_MIGRATION)?.text ?? "";
+  return GRANT_STORAGE_COLUMNS.filter((column) => !new RegExp(`\\b${column}\\b`).test(text));
+}
 function boundaryViolations(files: ReadonlyArray<{ readonly path: string; readonly text: string }>): string[] {
   return files
-    .filter((file) => EMPIRE_ONLY_TOKENS.test(file.text) || (MEMBERSHIP_EPOCH.test(file.text) && !MEMBERSHIP_EPOCH_OWNERS.has(file.path)) || (TIER_EPOCH.test(file.text) && !TIER_EPOCH_OWNERS.has(file.path)))
+    .filter((file) => {
+      const text = file.path === GRANT_STORAGE_MIGRATION ? file.text.replace(GRANT_STORAGE_COLUMN_PATTERN, "") : file.text;
+      return EMPIRE_ONLY_TOKENS.test(text) || (MEMBERSHIP_EPOCH.test(text) && !MEMBERSHIP_EPOCH_OWNERS.has(file.path)) || (TIER_EPOCH.test(text) && !TIER_EPOCH_OWNERS.has(file.path));
+    })
     .map((file) => file.path);
 }
 
@@ -243,7 +258,21 @@ describe("K7(b): Tool Gateway tar kun IdentityContext, og portvokterne kjenner i
     // Unntaket er ikke utdatert: begge MC-2-eierfilene finnes fortsatt og bærer tokenet (ellers skal unntaket fjernes).
     expect(staleMembershipEpochOwners(files)).toEqual([]);
     expect(staleTierEpochOwners(files)).toEqual([]);
+    expect(staleGrantStorageColumns(files)).toEqual([]);
     expect(ROOT.length).toBeGreaterThan(1);
+  });
+
+  it("negativ kontroll WP-MCE2: unntaket for migrasjon 192 gjelder kun de fire kolonnenavnene i den filen", () => {
+    expect(boundaryViolations([{ path: GRANT_STORAGE_MIGRATION, text: "entity_set_hash text, membership_epoch bigint, tier_epoch bigint, empire_epoch bigint" }])).toEqual([]);
+    expect(boundaryViolations([{ path: GRANT_STORAGE_MIGRATION, text: "-- et EmpireGrant" }])).toEqual([GRANT_STORAGE_MIGRATION]);
+    const elsewhere = [
+      { path: "modules/core/src/db/migrations/193_other.sql", text: "entity_set_hash text" },
+      { path: "modules/core/src/services/other.ts", text: "const epoch = row.empire_epoch;" },
+      { path: "modules/policy/src/x.ts", text: "const hash = row.entity_set_hash;" }
+    ];
+    expect(boundaryViolations(elsewhere)).toEqual(elsewhere.map((file) => file.path));
+    expect(staleGrantStorageColumns([{ path: GRANT_STORAGE_MIGRATION, text: "entity_set_hash tier_epoch membership_epoch" }])).toEqual(["empire_epoch"]);
+    expect(staleGrantStorageColumns([])).toEqual([...GRANT_STORAGE_COLUMNS]);
   });
 
   it("negativ kontroll: et empire-token eller membership_epoch i en tredje fil felles, og eierfilene er kun unntatt for membership_epoch", () => {

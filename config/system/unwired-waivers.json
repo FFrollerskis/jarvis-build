@@ -84,8 +84,16 @@
       "modules/empire/src/replay-guard.ts",
       "modules/empire/src/verify-grant.ts"
     ] },
-    { "id": "empire-entity-state-source", "kind": "unwired", "reason": "EntityStateSource (lagret nivå + levende inventar per virksomhet) leses først av EmpireGrant-verifikasjonen i WP-MCE1 del b; del a har ingen forbruker.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30", "files": [
+    { "id": "empire-entity-state-source", "kind": "unwired", "reason": "EntityStateSource (lagret nivå + levende inventar per virksomhet) leses av entitetsporten i WP-MCE2, som ikke er koblet til noen sammensetning ennå.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30", "files": [
       "modules/empire-runtime/src/state-source.ts"
+    ] },
+    { "id": "empire-grant-service", "kind": "unwired", "reason": "Tjenesten for empire-sammensetning og EmpireGrant (WP-MCE2) har ingen ruter eller jobber ennå; del c kobler den bak eget flagg.", "owner_wp": "WP-MCE-c", "expires": "2027-06-30", "files": [
+      "modules/empire-runtime/src/composition.ts",
+      "modules/empire-runtime/src/empire-service.ts",
+      "modules/empire-runtime/src/grant-context.ts",
+      "modules/empire-runtime/src/grant-eligibility.ts",
+      "modules/empire-runtime/src/grant-ports.ts",
+      "modules/empire-runtime/src/grant-presenter.ts"
     ] },
     { "id": "object-ports", "kind": "unwired", "reason": "Porter for et fremtidig objektlager og plattformhvelv: kontrakten finnes, ingen produksjonsvei bruker kjøretidsdelen (valg av lager er en egen eierbeslutning).", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
       "modules/core/src/isolation/object-claims.ts",
@@ -182,6 +190,7 @@
     { "id": "jx.continuity-audit", "reason": "Kontinuitetsmatrisen er verktøy og datafiler uten kjørende produksjonsflate.", "owner_wp": "WP-JX8", "expires": "2027-12-31" },
     { "id": "jx.crm-calls", "reason": "CRM-inventar og importport er operatørverktøy; samtaledelen er ikke bygget.", "owner_wp": "WP-JX4b", "expires": "2027-12-31" },
     { "id": "mc.empire-core", "reason": "Kun tier-algebraen i Empire-kjernen er koblet (via mc.empire-tier); grant-, epoke- og cache-delene har ingen kjørende sammensetning.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
+    { "id": "mc.empire-grant", "reason": "Tjenesten for EmpireGrant og sammensetningen er bygget uten kjørende sammensetning; ruter og kobling hører til del c.", "owner_wp": "WP-MCE-c", "expires": "2027-06-30" },
     { "id": "program.canonical-index", "reason": "Programindeksen er CI-verktøy og data, ikke en kjørende flate.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
     { "id": "program.operational-gates", "reason": "Porter og evidensverktøy er CI-/leder-verktøy, ikke en kjørende flate.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
     { "id": "sys.flows", "reason": "Systemharnessen er en ren testpakke; den skal ikke kobles inn i drift.", "owner_wp": "WP-SYS1b", "expires": "2027-12-31" }

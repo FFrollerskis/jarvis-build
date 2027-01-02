@@ -1,0 +1,99 @@
+{
+  "schema_version": "1.0.0",
+  "component_id": "mc.empire-grant",
+  "title": "Empire-sammensetning og EmpireGrant (MCE2, del b)",
+  "summary": "Eierens empire (egne virksomheter) og korte navigasjonsbevis: epoker fra autoritative rader, engangsforbruk, flyktig utstedernøkkel. Et grant er aldri verktøy-, database- eller sesjonsautorisasjon. Ingen ruter eller kjørende sammensetning ennå.",
+  "kind": "module",
+  "canonical_owner": {
+    "plan": "HF4",
+    "subsystem": "Empire MCE2",
+    "d_refs": []
+  },
+  "runtime_state": "built_unwired",
+  "verification": "NOT_VERIFIED",
+  "last_verified": null,
+  "evidence_ref": null,
+  "contract": {
+    "version": "0.1.0",
+    "schema_version": "1.0.0",
+    "files": [
+      "modules/empire-runtime/src/empire-service.ts",
+      "modules/empire-runtime/src/grant-context.ts"
+    ],
+    "fingerprint": "sha256:bb2e69c8b11d4200bb28140f0f0e3801a9e2e63a25ca23e097ff43ff118d6468",
+    "changed_at": "2027-01-02T06:04:15.048Z"
+  },
+  "code_paths": [
+    "modules/empire-runtime/src/composition.ts",
+    "modules/empire-runtime/src/empire-service.ts",
+    "modules/empire-runtime/src/grant-context.ts",
+    "modules/empire-runtime/src/grant-eligibility.ts",
+    "modules/empire-runtime/src/grant-ports.ts",
+    "modules/empire-runtime/src/grant-presenter.ts"
+  ],
+  "state_store": {
+    "tables": [
+      "empire_entities",
+      "empire_grants",
+      "empires"
+    ],
+    "planned_tables": [],
+    "runtime_tables": [],
+    "migrations": [
+      "192_empire_grants.sql"
+    ],
+    "services": [],
+    "files": []
+  },
+  "events_out": [],
+  "events_in": [],
+  "dependencies": [
+    {
+      "component_id": "core.contracts",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.db-foundation",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "core.identity",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "mc.empire-core",
+      "min": "0.1.0",
+      "max": "0.x"
+    },
+    {
+      "component_id": "mc.empire-tier",
+      "min": "0.1.0",
+      "max": "0.x"
+    }
+  ],
+  "risk": {
+    "data_sensitivity": "PRIVATE",
+    "memory_spaces": [],
+    "max_action_class": "none",
+    "authority_domain": "policy"
+  },
+  "owner": {
+    "role": "owner",
+    "escalation": "eier (se runbook)",
+    "runbook": "docs/runbooks/WPMCE_EMPIRE.md"
+  },
+  "pending_work": [
+    {
+      "wp": "WP-MCE-c",
+      "note": "Ruter bak eget flagg, autoritetsport fra de eksisterende mekanismene, sikkerhetsvarsel og ratebegrensning: tjenesten har ingen kjørende sammensetning.",
+      "reserved_migrations": []
+    }
+  ],
+  "notes": [
+    "DORMANT: ingen kjørende kode konstruerer tjenesten, og med empire-flagget av leses eller skrives ingen av tabellene.",
+    "Core-vs-Adapter (D-64): JARVIS_CANONICAL. Jarvis eier sammensetningen, grantet og reglene; ingen ny leverandør eller SDK."
+  ]
+}

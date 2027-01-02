@@ -1,4 +1,4 @@
--- WP-MCE2 (HF4 MC-Empire del b): EMPIRE (eierens sammensetning av egne virksomheter), sammensetningshistorikken og ENGANGSposten for et EmpireGrant. SOVENDE: ingen kode leser eller skriver tabellene uten empire-flagget fra del a.
+-- WP-MCE2 (HF4 MC-Empire del b): EMPIRE (eierens sammensetning av egne virksomheter), sammensetningshistorikken og ENGANGSposten for et navigasjonsbevis (grant). SOVENDE: ingen kode leser eller skriver tabellene uten empire-flagget fra del a.
 -- Forover-only: kun CREATE og ett additivt UNIQUE på session_grants; ingen DROP/RENAME/UPDATE av eksisterende data.
 --
 -- jarvis-class: empires ORG_OWNED

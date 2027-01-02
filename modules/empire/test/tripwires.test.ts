@@ -43,7 +43,13 @@ const ALLOWED_REFERENCES: Readonly<Record<string, string>> = {
   "modules/empire-runtime/src/inventory.ts": "WP-MCE1: inventar -> TierInputs -> gulv (rene funksjoner)",
   "modules/empire-runtime/src/state-source.ts": "WP-MCE1: EntityStateSource for del b",
   "modules/empire-runtime/src/store.ts": "WP-MCE1: nivåregisteret bruker gulvalgebraen og endringsreglene",
-  "modules/empire-runtime/test/wpmce1-inventory.test.ts": "WP-MCE1: tester mot de ekte lukkede vokabularene"
+  "modules/empire-runtime/test/wpmce1-inventory.test.ts": "WP-MCE1: tester mot de ekte lukkede vokabularene",
+  "modules/empire-runtime/src/composition.ts": "WP-MCE2: sammensetningens størrelsesgrense (samme grense som grantets)",
+  "modules/empire-runtime/src/empire-service.ts": "WP-MCE2: utsteder, verifiserer og navigerer med EmpireGrant (DORMANT, ingen konstruksjon i apps)",
+  "modules/empire-runtime/src/grant-context.ts": "WP-MCE2: avslagskodene omfatter verifikatorens",
+  "modules/empire-runtime/src/grant-ports.ts": "WP-MCE2: DB-implementasjonene av verifikatorens porter",
+  "modules/empire-runtime/test/support/empire-world.ts": "WP-MCE2: tester bygger besittelsesbeviset med pakkens signeringsbytes",
+  "modules/empire-runtime/test/wpmce2-grant-db.test.ts": "WP-MCE2: forfalskede grants signeres med pakkens signeringsbytes"
 };
 
 /**
@@ -232,6 +238,16 @@ describe("K7(a)/(d): importgrafen - ingen modul utenfor empire bruker pakken (ca
     // Positiv kontroll: en syntetisk import felles.
     expect(importsRuntime({ path: "modules/core/src/zz.ts", text: 'import { reconcileTier } from "@jarvis/empire-runtime";' })).toBe(true);
     expect(importsRuntime({ path: "modules/core/src/zz.ts", text: '// import { x } from "@jarvis/empire-runtime";' })).toBe(false);
+  });
+
+  it("WP-MCE2 DORMANT: ingen fil utenfor modules/empire-runtime konstruerer empire-tjenesten (del c kobler den bak flagget)", () => {
+    const constructs = (file: SourceFile): boolean => /\bcreateEmpireService\b/.test(stripComments(file.text));
+    const offenders = repoFiles
+      .filter((file) => /\.(ts|tsx|mts|mjs|js)$/.test(file.path) && !file.path.startsWith("modules/empire-runtime/") && file.path !== "modules/empire/test/tripwires.test.ts" && constructs(file))
+      .map((file) => file.path);
+    expect(offenders).toEqual([]);
+    expect(constructs({ path: "apps/api/src/zz.ts", text: "const service = createEmpireService(deps);" })).toBe(true);
+    expect(constructs({ path: "apps/api/src/zz.ts", text: "// createEmpireService(deps)" })).toBe(false);
   });
 
   it("B-L5: ingen fil utenfor modules/empire BYGGER et @jarvis/-pakkenavn dynamisk (streng-konkatenering, malstreng med uttrykk) - den enkleste omgåelsen av tekstskanningen", () => {
