@@ -36,7 +36,7 @@ Alle er `POST` med JSON-kropp og det vanlige grantet. Skriving krever step-up (s
 1. Eierens navngitte D-beslutning, og portene i `config/continuity/activation.json` er bestått.
 2. Kjør migrasjon 225 (vanlig migreringsløp; `migrate`-containeren).
 3. Sett `JARVIS_IDENTITY_PROFILE=on` og/eller `JARVIS_PRESENCE=on` i `.env` og start `api` på nytt. Kun eksakt `on` slår på; en ukjent verdi stopper oppstarten, og profil-flagget uten tabellen (migrasjon 225 mangler) stopper oppstarten.
-4. Skriv første versjon fra eierflaten (`save` med `expected_version: 0`). Spør så «er du frisk» eller «hva er galt med deg»: profilen står som «Hvem jeg er (profil v1, …)».
+4. Skriv første versjon med ruten `POST /owner/identity-profile/write` (`{"action":"save","expected_version":0,"profile":{…}}`; grant og step-up, se tabellen over; ingen skjermflate ennå). Spør så «er du frisk» eller «hva er galt med deg»: profilen står som «Hvem jeg er (profil v1, …)».
 
 ## Tilbakerulling
 
