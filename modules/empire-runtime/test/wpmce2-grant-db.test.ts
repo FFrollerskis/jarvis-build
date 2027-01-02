@@ -688,6 +688,31 @@ describe("MCE2 adversarielt", () => {
     expect(await w.service.revokeGrants(w.caller, { jti: used.jti })).toEqual({ ok: true, revoked: 0 });
     await denied(w, rotated.grant, "stale_empire_epoch");
   });
+
+  it("revoke-transaksjonen er atomisk: feiler merkingen eller revisjonen, rulles også epokeøkningen tilbake", async () => {
+    const w = await world("atomisk");
+    const grant = await w.issue();
+    const epochNow = async (): Promise<number> => Number((await q("SELECT composition_epoch FROM empires WHERE tenant_id = $1 AND person_id = $2", [w.home, w.owner])).rows[0].composition_epoch);
+    const before = await epochNow();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      for (const needle of ["UPDATE empire_grants SET revoked_at", "INSERT INTO audit_events"]) {
+        let armed = false;
+        const hook = hookedPool(db.appPool, (sql) => armed && sql.includes(needle), async () => {
+          throw new Error("injisert");
+        });
+        const service = createEmpireService({ pool: hook.pool, catalog: TEST_CATALOG, authority: w.authority, home_tenant_id: w.home, now: w.now });
+        armed = true;
+        expect(await service.revokeGrants(w.caller), needle).toEqual({ ok: false, reason: "unavailable" });
+        expect(hook.fired(), needle).toBe(true);
+        expect(await epochNow(), needle).toBe(before);
+        expect((await grantRow(db, grant.jti))?.revoked_at, needle).toBeNull();
+      }
+    } finally {
+      logged.mockRestore();
+    }
+    expect((await w.navigate(grant)).ok).toBe(true);
+  });
 });
 
 describe("MCE2 kontroller som holder alene", () => {
