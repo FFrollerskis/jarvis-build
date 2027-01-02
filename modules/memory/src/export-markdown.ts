@@ -6,7 +6,7 @@ import type { MemoryExport } from "./export-json.ts";
  * tak, avkorting og helse-isolasjon er avgjort av eksportøren og ruten; visningen legger ingenting til og tar ingenting bort (`truncated` står synlig i hver fil).
  *
  * ALL LAGRET TEKST ER INERT: hver verdi står inne i en kodeblokk med flere bakover-apostrofer enn den lengste rekken i blokkens innhold, så bildelenker, rå HTML, lenker og forsøk på å lukke blokken aldri tolkes.
- * Styretegn, tekstretningstegn og andre usynlige tegn (nullbredde, myk bindestrek, tag-tegn) vises som `<U+XXXX>`. Utenfor kodeblokkene står kun faste ord, tall og seksjonsnavnene (sanert til filnavn).
+ * Usynlige tegn (styretegn, tekstretning, nullbredde, variantvelgere, tag-tegn) vises som `<U+XXXX>` (unntakene står ved `HIDDEN_CHARS`). Utenfor kodeblokkene står kun faste ord, tall og seksjonsnavnene (sanert til filnavn).
  * `health` står aldri i samme fil som andre områder: rader med `space: health` går til `<seksjon>.helse.md`, og kilder (de har ingen egen område-kolonne) som KUN helserader peker på går til `sources.helse.md`.
  */
 export interface MemoryMarkdownFile {
@@ -15,10 +15,15 @@ export interface MemoryMarkdownFile {
 }
 
 /**
- * Styretegn (unntatt tab og linjeskift), alle formattegn (`Cf`: tekstretning, nullbredde, myk bindestrek, BOM, tag-tegn), linjeskiftlignende tegn, hele tag-blokken (U+E0000-U+E007F, også de ledige plassene) og tilleggsvelgerne
- * (U+E0100-U+E01EF): de kan ellers skjule, snu eller smugle inn tekst for den som leser filen (et menneske eller en modell). De vanlige variantvelgerne (U+FE00-U+FE0F, f.eks. emoji) står.
+ * Usynlige tegn vises som `<U+XXXX>`, ellers kan de skjule, snu eller smugle inn tekst for den som leser filen (et menneske eller en modell): styretegn (unntatt tab og linjeskift), formattegn (`Cf`), linjeskiftlignende tegn, alle
+ * tegn Unicode regner som «default ignorable» (variantvelgere, fyllere, hele tag-blokken med de ledige plassene) og blindeskriftens tomme celle (U+2800). Tre unntak hører til vanlig tekst og står rått (av velgerne bare den
+ * FØRSTE rett etter basisen): VS15/VS16 etter en emoji- eller tastetegnbasis (0-9 # *), en variantvelger etter et Han-tegn, og ZWJ mellom to emoji (den første kan ha VS16 eller hudtone).
  */
-const HIDDEN_CHARS = /(?![\t\n])(?:[\p{Cc}\p{Cf}\u2028\u2029\u{e0000}-\u{e007f}]|[\u{e0100}-\u{e01ef}])/gu;
+const PRESENTATION_SELECTOR = /(?<=[\p{Extended_Pictographic}0-9#*])[\u{fe0e}\u{fe0f}]/u;
+const HAN_SELECTOR = /(?<=\p{Script=Han})[\u{fe00}-\u{fe0f}\u{e0100}-\u{e01ef}]/u;
+const EMOJI_JOINER = /(?<=\p{Extended_Pictographic}\u{fe0f}?|\p{Emoji_Modifier_Base}\p{Emoji_Modifier})\u{200d}(?=\p{Extended_Pictographic})/u;
+const INVISIBLE = /(?![\t\n])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u{2028}\u{2029}\u{2800}]/u;
+const HIDDEN_CHARS = new RegExp(`(?!${PRESENTATION_SELECTOR.source}|${HAN_SELECTOR.source}|${EMOJI_JOINER.source})${INVISIBLE.source}`, "gu");
 
 const visible = (text: string): string =>
   text.replace(/\r\n?/g, "\n").replace(HIDDEN_CHARS, (char) => `<U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}>`);
