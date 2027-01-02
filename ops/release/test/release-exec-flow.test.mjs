@@ -100,6 +100,11 @@ describe.skipIf(process.platform === "win32")("release-exec: grunnlinje, tørrkj
     expect(world.docker().register.manifests.at(-1)).toMatchObject({ git_sha: sha, release_id: release, health: "healthy", lkg: false, migration_head: "002_more.sql" });
     expect(world.journal().phase).toBe("done");
 
+    // `up` startet kun de langtkjørende tjenestene, uten bygging og uten avhengigheter (migrate kjøres for seg), og alltid på nytt.
+    const ups = world.docker().log.filter((a) => a[0] === "compose" && a.includes("up") && a.includes("--force-recreate"));
+    expect(ups).toHaveLength(1);
+    expect(ups[0].slice(ups[0].indexOf("up"))).toEqual(["up", "-d", "--no-build", "--no-deps", "--force-recreate", "api", "worker"]);
+
     // Register-kallene (porten) kjørte alltid med LKG-imaget, aldri med kandidaten; etter grunnlinjen gjennom den egne betrodde taggen.
     const calls = world.docker().registerCalls;
     expect(calls.length).toBeGreaterThan(3);
@@ -195,6 +200,8 @@ describe.skipIf(process.platform === "win32")("release-exec: grunnlinje, tørrkj
 describe.skipIf(process.platform === "win32")("release-exec: feil midt i byttet ruller tilbake til NØYAKTIG siste kjente gode tilstand", () => {
   const expectRolledBack = (world, lkgImages, release) => {
     expect(world.running()).toEqual(lkgImages);
+    // Rollbacken brukte LKG-commitens EGNE compose-filer (eksporten av den commiten), ikke kandidatens.
+    for (const name of ["api", "worker"]) expect(world.docker().containers[name][0].configFiles).toContain(`/trees/${world.firstSha}-`);
     for (const name of ["api", "worker"]) expect(world.tagged(`jarvis-${name}`)).toBe(lkgImages[name]);
     expect(world.tagged("jarvis-migrate")).toBe(world.localLkg().current.images.migrate);
     expect(world.localLkg().current.git_sha).toBe(world.firstSha);
@@ -395,6 +402,94 @@ describe.skipIf(process.platform === "win32")("release-exec: feil midt i byttet 
     expect(again.code, again.all).toBe(0);
     expect(world.running()).toEqual(lkgImages);
     expect(world.journal().phase).toBe("rolled_back");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("release-exec: forhåndssjekken og helsesjekken slipper ingenting stille gjennom", () => {
+  it("migrasjonsfiler som er fjernet eller endret siden LKG, avvikende sjekksum og en database foran utgivelsen: nekt før bygging", async () => {
+    const { world, release } = await ready();
+    const builds = () => world.docker().log.filter((a) => a.includes("build") && a[0] === "compose").length;
+    const built = builds();
+
+    world.inject({ checksum_mismatch: true });
+    expect((await deploy(world, release, "canary", APPLY)).stderr).toContain("migration_checksum_mismatch");
+    world.inject({ checksum_mismatch: false });
+    world.setDocker((state) => { state.applied.push("998_for_haand.sql"); });
+    expect((await deploy(world, release, "canary", APPLY)).stderr).toContain("database_ahead_of_release");
+    world.setDocker((state) => { state.applied.pop(); });
+
+    const modified = world.commit({ [`${MIGRATIONS}/001_init.sql`]: "CREATE TABLE things (id bigint PRIMARY KEY, name text, extra text);\n" });
+    expect((await deploy(world, world.addRelease({ sha: modified }), "canary", APPLY)).stderr).toContain("migration_modified_since_lkg");
+    const removed = world.commit({ [`${MIGRATIONS}/001_init.sql`]: null, [`${MIGRATIONS}/002_other.sql`]: "CREATE TABLE other (id bigint);\n" });
+    expect((await deploy(world, world.addRelease({ sha: removed }), "canary", APPLY)).stderr).toContain("migration_removed_since_lkg");
+    expect(builds()).toBe(built);
+    expect(events(world).filter((e) => e.type === "deploy")).toEqual([]);
+  });
+
+  it("postgres som ikke kjører og et LKG-image som ikke finnes lokalt: nekt", async () => {
+    const { world, release, lkgImages } = await ready();
+    world.setDocker((state) => { state.containers.postgres[0].status = "exited"; });
+    const down = await deploy(world, release, "canary", APPLY);
+    expect(down.code).toBe(3);
+    expect(down.stderr).toContain("postgres_not_running");
+    world.setDocker((state) => { state.containers.postgres[0].status = "running"; });
+
+    world.setDocker((state) => {
+      delete state.records[lkgImages.api];
+      for (const [ref, id] of Object.entries(state.images)) if (id === lkgImages.api) delete state.images[ref];
+    });
+    const gone = await deploy(world, release, "canary", APPLY);
+    expect(gone.code).toBe(3);
+    expect(gone.stderr).toContain("lkg_image_missing");
+    expect(events(world).filter((e) => e.type === "deploy")).toEqual([]);
+  });
+
+  it("en container som ikke ble byttet (`up` meldte suksess) oppdages som image-avvik og rulles tilbake", async () => {
+    const { world, release, lkgImages } = await ready();
+    world.inject({ stale_container: "worker" });
+    const result = await deploy(world, release, "canary", APPLY);
+    expect(result.code, result.all).toBe(5);
+    expect(result.stderr).toContain("image_mismatch");
+    expect(world.running()).toEqual(lkgImages);
+  });
+
+  it("omstarter mens statusen viser «running» teller som ustabilt: rollback etter helsefristen", async () => {
+    const { world, release, lkgImages } = await ready({ files: { "apps/api/behaviour.json": { flapping: ["api"] } } });
+    const result = await deploy(world, release, "canary", APPLY);
+    expect(result.code, result.all).toBe(5);
+    expect(result.stderr).toContain("health_timeout");
+    expect(world.running()).toEqual(lkgImages);
+  });
+
+  it("rollback etter en LKG-utrulling (full) virker også når registeret er nede: forrige LKG, ikke den utrullede", async () => {
+    const { world, release, lkgImages } = await ready({ stage: "full" });
+    expect((await deploy(world, release, "full", APPLY)).code).toBe(0);
+    world.setDocker((state) => { state.register.unavailable = true; });
+    const result = await world.run(["rollback", ...APPLY]);
+    expect(result.code, result.all).toBe(0);
+    expect(world.running()).toEqual(lkgImages);
+  });
+
+  it("en avbrutt utrulling hopper bare over skjemasjekken når målet er DENS egen LKG", async () => {
+    const { world, release, lkgImages } = await ready();
+    world.inject({ kill_parent_after: 1 });
+    expect((await deploy(world, release, "canary", APPLY)).signal).toBe("SIGKILL");
+    const dropSha = world.commit({ [`${MIGRATIONS}/002_drop.sql`]: "DROP TABLE things;\n" });
+    const other = world.addRelease({ sha: dropSha });
+    world.setDocker((state) => { state.applied.push("002_drop.sql"); });
+    const blocked = await world.run(["rollback", "--release", other, ...APPLY]);
+    expect(blocked.code, blocked.all).toBe(3);
+    expect(blocked.stderr).toContain("rollback_blocked_breaking_migration");
+    expect((await world.run(["rollback", ...APPLY])).code).toBe(0);
+    expect(world.running()).toEqual(lkgImages);
+  });
+
+  it("en tilstandsmappe inne i repoet nektes (den ville havnet i byggekonteksten)", async () => {
+    const { world } = await ready();
+    const err = [];
+    const code = await main(["status", "--repo", world.repo, "--state-dir", join(world.repo, "var", "state")], { env: world.env, containerMarkers: [], out: () => undefined, warn: (line) => err.push(line) });
+    expect(code).toBe(3);
+    expect(err.join()).toContain("state_dir_inside_repo");
   });
 });
 

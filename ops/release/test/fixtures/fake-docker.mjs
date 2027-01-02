@@ -111,8 +111,10 @@ function up(state, m, services) {
     const behaviour = state.records[image]?.behaviour ?? {};
     const health = m.services[name].healthcheck ? (behaviour.health?.[name] ?? "healthy") : "none";
     const crashing = (behaviour.crashloop ?? []).includes(name);
+    const flapping = (behaviour.flapping ?? []).includes(name);
     const oneoffs = state.inject.keep_oneoff === true ? (state.containers[name] ?? []).filter((c) => c.oneoff) : [];
-    state.containers[name] = [{ id: randomBytes(32).toString("hex"), image, status: "running", health, restarts: 0, crashing, configFiles: m.files.join(",") }, ...oneoffs];
+    // `stale_container`: `up` later som om alt gikk bra, men containeren til denne tjenesten står på det gamle imaget.
+    if (state.inject.stale_container !== name) state.containers[name] = [{ id: randomBytes(32).toString("hex"), image, status: "running", health, restarts: 0, crashing, flapping, configFiles: m.files.join(",") }, ...oneoffs];
     started += 1;
     if (state.inject.kill_parent_after === started) {
       delete state.inject.kill_parent_after;
@@ -291,6 +293,11 @@ if (argv[0] === "compose") {
   if (container.crashing) {
     container.restarts += 1;
     container.status = container.restarts % 2 === 0 ? "running" : "restarting";
+    save(state);
+  }
+  // `flapping`: statusen viser alltid «running», men omstartstelleren øker mellom hver lesing.
+  if (container.flapping) {
+    container.restarts += 1;
     save(state);
   }
   process.stdout.write(`${container.image}|${container.status}|${container.health}|${container.restarts}|0|${container.oneoff ? "True" : "False"}|${container.configFiles}\n`);
