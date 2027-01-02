@@ -288,8 +288,11 @@ export function createEngine(deps) {
   async function preflightDeploy({ releaseId, stage, withMigrations, confirm, temporary }) {
     assertNoUnfinished();
     const { head, project, config } = await headState();
-    trusted.ctx = await earlyContext(config, temporary, state.lkg());
-    if (trusted.ctx === null) throw new Refusal(["register_image_missing"], ["migrate-imaget finnes ikke lokalt, og uten en lokal LKG leses ikke registeret; bygg det fra en utsjekk du stoler på: docker compose build migrate"]);
+    // En utrulling leser ALDRI registeret med utsjekkens compose-filer: det er kandidatens, og de er ikke kontrollert ennå. Derfor kreves den lokale LKG-kopien (`baseline` skriver den).
+    const local = state.lkg();
+    if (local === null) throw new Refusal(["local_lkg_missing"], ["den lokale LKG-kopien mangler (ny vert eller ny tilstandsmappe): sjekk ut commiten som faktisk kjører, kjør «baseline --apply», og prøv igjen"]);
+    trusted.ctx = await trustedContext(local.current, config.name, temporary);
+    if (trusted.ctx === null) throw new Refusal(["register_image_missing"], ["LKG-ens migrate-image eller commit finnes ikke lokalt (git fetch, eller ny «baseline» på den kjørende commiten)"]);
     const answer = await asRefusal(() => register.lkg(releaseId));
     const release = answer.release;
     if (!release) throw new Refusal(["release_unknown"]);

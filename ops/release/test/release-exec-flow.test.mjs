@@ -374,6 +374,19 @@ describe.skipIf(process.platform === "win32")("release-exec: feil midt i byttet 
     expect(world.docker().registerCalls.length).toBe(calls);
   });
 
+  it("uten lokal LKG-kopi leser `deploy` aldri registeret med kandidatens compose-filer (som ikke er kontrollert ennå)", async () => {
+    const doc = composeDoc();
+    doc.services.migrate = { ...doc.services.migrate, volumes: ["/:/host"] };
+    const { world, release } = await ready({ files: { "infra/local/docker-compose.yml": doc } });
+    rmSync(join(world.stateDir, "lkg.json"));
+    const calls = world.docker().registerCalls.length;
+    const result = await deploy(world, release, "canary", APPLY);
+    expect(result.code, result.all).toBe(3);
+    expect(result.stderr).toContain("local_lkg_missing");
+    expect(result.stderr).toContain("baseline");
+    expect(world.docker().registerCalls.length).toBe(calls);
+  });
+
   it("rollback virker uten register (lokal LKG-kopi) og sier fra om det som ikke ble registrert", async () => {
     const { world, release, lkgImages } = await ready();
     expect((await deploy(world, release, "canary", APPLY)).code).toBe(0);

@@ -120,7 +120,7 @@ Exit-koder: `0` ok · `1` utført (utrulling eller rollback), men **ikke registr
 
 **Forhåndssjekk (endrer ingenting, også uten `--apply`):**
 1. Ingen uferdig operasjon i journalen; rent arbeidstre; HEAD er utgivelsens commit; register-kallene kjøres i LKG-imaget (aldri i kandidaten).
-2. LKG finnes, commiten finnes lokalt, og LKG-image-ene finnes.
+2. LKG finnes, commiten finnes lokalt, og LKG-image-ene finnes. `deploy` krever også den **lokale** LKG-kopien i tilstandsmappen (`baseline` skriver den): registeret leses aldri med kandidatens compose-filer.
 3. Compose-prosjektnavnet og tjenestesettet er uendret (også hvilke tjenester som kjører hele tiden), ingen endring i ikke-bygde tjenester, nettverk, volumer eller andre filer i `infra/local/` enn compose, env-generatoren, profiler, Dockerfiles og seccomp, og i de bygde tjenestene ingen endring i felt som gir rettigheter eller vertstilgang (`volumes`, `privileged`, `cap_*`, `security_opt`, `user`, `ports`, `networks`, `build` m.fl.) og ingen fjernet helsesjekk. Miljø og kommando kan endres. (Ellers: rull ut for hånd og registrer en ny grunnlinje.)
 4. Registerets port (trinn autorisert, ikke tilbakerullet, frys, budsjett, flagg).
 5. Migrasjoner siden LKG: ingen fjernet eller endret, ingen **brytende** (se §5.5), databasen har ikke noe utgivelsen mangler, og nye (additive) migrasjoner krever `--with-migrations`.
