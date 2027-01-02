@@ -363,6 +363,36 @@ describe.skipIf(process.platform === "win32")("release-exec: hva rollback angrer
     expect(readState(world, "pending-rollback.json").entries).toMatchObject([{ release_id: b.release, git_sha: b.sha }]);
   });
 
+  it("ugyldig utgivelsesflagg i env-filen: utrulling nektes før noe leses, bygges eller byttes; rollback varsler og går tilbake", async () => {
+    const { world, lkgImages } = await host();
+    const b = await shipped(world, "canary");
+    const c = next(world, "canary");
+    const builds = () => world.docker().log.filter((a) => a[0] === "compose" && a.includes("build")).length;
+    const [calls, built] = [world.docker().registerCalls.length, builds()];
+    // Registerattrappen har sitt eget flagg (fortsatt «on»), så det er utføreren selv som må se verdien containerne ville fått.
+    world.setEnv({ JARVIS_EV_RELEASE_PLANE: "ja" });
+    for (const extra of [[], APPLY]) {
+      const refused = await deploy(world, c.release, "canary", extra);
+      expect(refused.code, refused.all).toBe(3);
+      expect(refused.stderr).toContain("avslått: release_plane_flag_invalid");
+      expect(refused.stderr).toContain("nekter å starte");
+    }
+    expect(world.docker().registerCalls.length).toBe(calls);
+    expect(builds()).toBe(built);
+    expect(world.running()).toEqual(b.images);
+
+    const back = await world.run(["rollback", ...APPLY]);
+    expect(back.code, back.all).toBe(0);
+    expect(back.stderr).toContain("release_plane_flag_invalid");
+    expect(back.stderr).toContain("nekter å starte");
+    expect(world.running()).toEqual(lkgImages);
+
+    // «off» og tom er gyldige verdier: da avgjør registeret, ikke utføreren.
+    world.setEnv({ JARVIS_EV_RELEASE_PLANE: "off" });
+    const off = await deploy(world, c.release, "canary");
+    expect(off.code, off.all).toBe(0);
+  });
+
   it("uten noe om hva som er satt i drift rulles det til LKG, men utfallet meldes som ikke registrert (exit 1)", async () => {
     const { world, lkgImages } = await host();
     await shipped(world, "canary");

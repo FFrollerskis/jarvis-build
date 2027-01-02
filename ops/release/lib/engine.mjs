@@ -49,6 +49,10 @@ const gateHint = (reasons) => (reasons.some((reason) => MANUAL_ONLY.has(reason))
 
 const short = (sha) => String(sha).slice(0, 12);
 
+const FLAG_ADVICE = "JARVIS_EV_RELEASE_PLANE har en ugyldig verdi (env-filen eller skallmiljøet), og api-et nekter å starte med den: rett den til «on» eller «off»";
+/** Verdien containerne ville fått (compose løser env-fil og skall). Alt annet enn «on», «off» og tom stopper api-et ved oppstart (`parseReleasePlaneFlag` i api-et). */
+const invalidReleaseFlag = (config) => Object.values(config.services ?? {}).some((service) => ![undefined, null, "", "off", "on"].includes(service.environment?.JARVIS_EV_RELEASE_PLANE));
+
 /** Det rendrede compose-oppsettet i en stabil form (nøkler sortert, roten byttet ut), slik at samme commit og samme env gir samme hash. */
 export function canonicalConfig(config, root) {
   let real = root;
@@ -313,6 +317,8 @@ export function createEngine(deps) {
   async function preflightDeploy({ releaseId, stage, withMigrations, confirm, temporary }) {
     assertNoUnfinished();
     const { head, project, config } = await headState();
+    // Med en ugyldig verdi blir verken kandidaten eller en tilbakerulling etterpå frisk: stopp før registeret leses og noe bygges.
+    if (invalidReleaseFlag(config)) throw new Refusal(["release_plane_flag_invalid"], [`${FLAG_ADVICE} før du ruller ut (ingenting er bygd eller byttet)`]);
     // En utrulling leser ALDRI registeret med utsjekkens compose-filer: det er kandidatens, og de er ikke kontrollert ennå. Derfor kreves den lokale LKG-kopien (`baseline` skriver den).
     const local = state.lkg();
     if (local === null) throw new Refusal(["local_lkg_missing"], ["den lokale LKG-kopien mangler (ny vert eller ny tilstandsmappe): sjekk ut commiten som faktisk kjører, kjør «baseline --apply», og prøv igjen"]);
@@ -709,6 +715,9 @@ export function createEngine(deps) {
     if (pending === null && !requested) throw new Refusal(["release_required"], ["listen over uregistrerte tilbakerullinger er uleselig: oppgi utgivelsen med --release"]);
     const { config } = await render(repoRoot, undefined);
     const project = config.name;
+    // Veien tilbake blokkeres aldri av dette, men uten rettet verdi blir heller ikke LKG-ens api friskt.
+    const badFlag = invalidReleaseFlag(config);
+    if (badFlag) warn(`advarsel: release_plane_flag_invalid: ${FLAG_ADVICE} før du ruller tilbake`);
     let releaseId = requested ?? unfinished?.release_id ?? null;
     if (releaseId === null && current?.source === "deploy") {
       // Stoppede containere sier ingenting nytt; et ANNET image betyr at noe utenom utføreren har endret det som kjører.
@@ -735,7 +744,7 @@ export function createEngine(deps) {
           return null;
         }
         warn(`registeret kan ikke leses (${error.reasons[0] ?? error.code}); bruker den lokale kopien`);
-        if (error.reasons.includes("release_plane_flag_invalid")) warn("env-filen har en ugyldig verdi for JARVIS_EV_RELEASE_PLANE, og api-et nekter å starte med den: rett den til «on» eller «off» før du ruller tilbake");
+        if (!badFlag && error.reasons.includes("release_plane_flag_invalid")) warn(`${FLAG_ADVICE} før du ruller tilbake`);
         return null;
       }
     };
