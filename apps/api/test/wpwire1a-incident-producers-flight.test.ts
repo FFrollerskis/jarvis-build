@@ -1,9 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -70,6 +70,25 @@ const failedDeployment = (tenantId: string): Promise<unknown> =>
   new DeploymentService(app).recordDeployment(tenantId, {
     source: "github_actions", repo: "eier/eksempel", commit_sha: "a".repeat(40), ref: "main", workflow_run_id: "4242", status: "failure", deployed_at: new Date().toISOString()
   });
+
+/** Tre feilede jobber nå: tjenestemålet «Jobber: fullføres» (minst tre målinger, mål 0,9) er brutt - ren databasetilstand, slik SLO-rapporten leser den. */
+const failedJobs = (tenantId: string): Promise<unknown> =>
+  admin.query(
+    `INSERT INTO tasks (task_id, tenant_id, owner_person_id, goal, status, contract, finished_at, delivered_at)
+     SELECT 'task-' || $1 || '-' || n, $1, $2, 'syntetisk jobb', 'failed', '{}'::jsonb, now(), now() FROM generate_series(1, 3) AS n`,
+    [tenantId, OWNER]
+  );
+
+/**
+ * Forhåndslasting KUN i barneprosessen: gatewayens egen helserad får en syk tilkobling (det ekte kallet ville gått ut av testmiljøet). Dermed beviser runden at `main.ts` gir DEN gatewayen til tilkoblingsprodusenten.
+ */
+const SICK_CONNECTION_PRELOAD = `import { ToolGateway } from ${JSON.stringify(pathToFileURL(resolve(API_DIR, "..", "..", "modules", "tool-gateway", "src", "gateway.ts")).href)};
+const register = ToolGateway.prototype.register;
+ToolGateway.prototype.register = function (...args) {
+  if (!this.health.has("cloudflare")) this.health.set("cloudflare", { state: "unavailable", at: new Date().toISOString(), detail: "syntetisk_503" });
+  return register.apply(this, args);
+};
+`;
 
 describe("A: ekte oppstartsfunksjon, produsenter, hendelsestjeneste, situasjonsmotor og gateway", () => {
   it("start -> stop() -> tick() -> hendelser i databasen -> sveipet varsler eieren én gang per hendelse; en annen virksomhet får ingenting", async () => {
@@ -185,7 +204,10 @@ async function startApi(tenantId: string, extra: Record<string, string>): Promis
     JARVIS_TENANT_ID: tenantId, JARVIS_OWNER_PERSON_ID: OWNER, JARVIS_OWNER_NAME: "Flow", JARVIS_API_PORT: String(port), JARVIS_GEMMA_LOCAL_URL: "http://127.0.0.1:9", JARVIS_GEMMA_LOCAL_MODEL: "fake-local",
     JARVIS_TOOL_TURN_MODEL: "off", ...extra
   };
-  const child = spawn(process.execPath, ["--experimental-transform-types", "--no-warnings", join(API_DIR, "src", "main.ts")], { env, cwd: await mkdtemp(join(tmpdir(), "jarvis-wire1a-api-")), stdio: ["ignore", "pipe", "pipe"] });
+  const cwd = await mkdtemp(join(tmpdir(), "jarvis-wire1a-api-"));
+  const preloadFile = join(cwd, "preload.mjs");
+  await writeFile(preloadFile, SICK_CONNECTION_PRELOAD, "utf8");
+  const child = spawn(process.execPath, ["--experimental-transform-types", "--no-warnings", "--import", pathToFileURL(preloadFile).href, join(API_DIR, "src", "main.ts")], { env, cwd, stdio: ["ignore", "pipe", "pipe"] });
   children.push(child);
   let text = "";
   let exited: number | null | undefined;
@@ -211,10 +233,11 @@ const producerRuns = async (tenantId: string): Promise<number> =>
   Number((await admin.query("SELECT count(*)::int AS n FROM incident_producer_runs WHERE tenant_id = $1", [tenantId])).rows[0].n);
 
 describe("B: den ekte main.ts - flagget PÅ starter produsentene, AV starter dem ikke", () => {
-  it("PÅ: første runde kjører og åpner en hendelse for den feilede utrullingen; AV: ingen runde og ingen hendelse, også etter at PÅ-prosessen har kjørt sin", async () => {
+  it("PÅ: første runde kjører alle produsentene og åpner hendelser for feilet utrulling, brutt tjenestemål og syk tilkobling; AV: ingen runde og ingen hendelse, også etter at PÅ-prosessen har kjørt sin", async () => {
     for (const tenantId of [T_ON, T_OFF]) {
       await seedOwner(admin, { tenant_id: tenantId, owner_person_id: OWNER, owner_display_name: "Flow" });
       await failedDeployment(tenantId);
+      await failedJobs(tenantId);
     }
     let off: Proc | undefined;
     let on: Proc | undefined;
@@ -225,11 +248,14 @@ describe("B: den ekte main.ts - flagget PÅ starter produsentene, AV starter dem
       const runLine = (): string | undefined => (on as Proc).log().split("\n").slice(0, -1).find((line) => line.includes("\"msg\":\"incident_producers_run\""));
       await until("incident_producers_run", () => runLine() !== undefined, 120_000, on);
       const run = JSON.parse(runLine() as string) as { producers: Array<{ p: string; status: string; opened: number }> };
-      expect(run.producers.find((p) => p.p === "deployment")).toMatchObject({ status: "ok", opened: 1 });
+      // Alle seks produsentene i samme runde (en som faller bort eller feiler, sees her).
+      expect(Object.fromEntries(run.producers.map((p) => [p.p, [p.status, p.opened]]))).toEqual({
+        scheduler: ["ok", 0], deployment: ["ok", 1], slo: ["ok", 1], provider: ["ok", 1], infra_execution: ["ok", 0], sentry: ["skipped", 0]
+      });
       expect(on.log()).not.toContain("incident_producers_disabled");
       const titles = (await admin.query("SELECT title FROM incidents WHERE tenant_id = $1", [T_ON])).rows.map((r: { title: string }) => r.title);
-      expect(titles).toContain("Utrulling feilet: eier/eksempel (main)");
-      expect(await producerRuns(T_ON)).toBeGreaterThan(0);
+      expect(titles.sort()).toEqual(["Tilkobling svikter: Cloudflare", "Tjenestemål brutt: Jobber: fullføres", "Utrulling feilet: eier/eksempel (main)"]);
+      expect(await producerRuns(T_ON)).toBe(6);
 
       expect(off.log()).toContain("\"msg\":\"incident_producers_disabled\"");
       expect(off.log()).not.toContain("incident_producers_run");
