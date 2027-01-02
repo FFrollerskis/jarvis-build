@@ -1,5 +1,5 @@
 import { generateKeyPairSync, sign, verify } from "node:crypto";
-import { assertEd25519PublicKeyPem, fingerprintPem, withTenantTransaction } from "@jarvis/core";
+import { assertEd25519PublicKeyPem, fingerprintPem, trustCheck, withTenantTransaction } from "@jarvis/core";
 import type { EntityState, EntityStateSource, EpochReading, EpochScope, EpochSource, GrantVerifier, ReplayEntry, ReplayGuard, ReplayVerdict } from "@jarvis/empire";
 import { readComposition } from "./composition.ts";
 import { EmpireDenied, type EmpireDenialReason, type EmpireServiceDeps } from "./grant-context.ts";
@@ -72,7 +72,7 @@ interface PortScope {
 }
 
 /** Enhetens og sesjonsgrantets tilstand NÅ, i hjemtenanten: monotone fakta som dreper et grant uansett epoker. */
-async function readRevocations({ deps, presenter }: PortScope, scope: EpochScope, nowMs: number): Promise<{ device_key_revoked: boolean; session_revoked: boolean }> {
+async function readRevocations({ deps, presenter, cause }: PortScope, scope: EpochScope, nowMs: number): Promise<{ device_key_revoked: boolean; session_revoked: boolean }> {
   return withTenantTransaction(deps.pool, deps.home_tenant_id, async (client) => {
     const devices = await client.query<{ public_key_pem: string | null; trust_state: string; revoked_at: Date | null }>(
       "SELECT public_key_pem, trust_state, revoked_at FROM devices WHERE tenant_id = $1 AND device_id = $2 AND person_id = $3",
@@ -84,10 +84,15 @@ async function readRevocations({ deps, presenter }: PortScope, scope: EpochScope
       [deps.home_tenant_id, scope.session_id, presenter.person_id, presenter.device_id]
     );
     const session = sessions.rows[0];
-    return {
-      device_key_revoked: device === undefined || device.revoked_at !== null || device.public_key_pem === null || device.trust_state !== "trusted" || fingerprintPem(device.public_key_pem) !== scope.device_key_id,
-      session_revoked: session === undefined || session.revoked_at !== null || !(Number(session.expires_at_ms) > nowMs)
-    };
+    const device_key_revoked = device === undefined || device.revoked_at !== null || device.public_key_pem === null || device.trust_state !== "trusted" || fingerprintPem(device.public_key_pem) !== scope.device_key_id;
+    const session_revoked = session === undefined || session.revoked_at !== null || !(Number(session.expires_at_ms) > nowMs);
+    // Samme gate som presentatørkontrollen (WP-MC4a), så en posture-endring etter den slår ut før grantet skrives eller godtas. Et tilbakekalt grunnlag beholder sin egen grunn (og sikkerhetshendelse); kun `enforce` nekter her, `observe` noteres av presentatørkontrollen.
+    const gate = deps.deviceTrust;
+    if (!device_key_revoked && !session_revoked && gate?.mode === "enforce") {
+      const facts = await gate.readFactsOn(client, { tenant_id: deps.home_tenant_id, device_id: presenter.device_id });
+      if (!trustCheck(gate, facts, presenter.auth_strength, nowMs, "verify").allowed) refuse(cause, "device_not_trusted");
+    }
+    return { device_key_revoked, session_revoked };
   });
 }
 

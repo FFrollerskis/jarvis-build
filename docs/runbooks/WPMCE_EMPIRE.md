@@ -151,6 +151,8 @@ Eieren setter sammen et **empire** av egne virksomheter (historikkrader i hjemte
 
 Alle krever i tillegg: kallerens sesjon i **hjemtenanten**, eksisterende, ikke tilbakekalt, ikke utløpt sesjonsgrant som stemmer med person, enhet og samtale; eier (portens `isOwner`, vurdert med radens kanal og styrke); enhet som er personens, ikke tilbakekalt og med uendret nøkkel; brukbart hjemmedlemskap. Alt leses på nytt fra databasen; klientens identitet brukes bare til sammenligning. **Del c må uansett autentisere med `SessionGrantService.verify` først** (enhetstillit-porten, Company Lock, kanalbinding, org-binding); tjenesten er et ekstra, smalere nyoppslag og erstatter aldri verify.
 
+**Enhetstillit (MC-4a):** hver gang enhetsnøkkelen brukes leses enhetsraden på nytt: tilbakekalt enhet, fjernet eller byttet nøkkel og (unntatt `revokeGrants`) `trust_state` som ikke er `trusted` nekter alltid. Posture og minimumsversjoner vurderes i tillegg av SAMME `DeviceTrustGate` som `SessionGrantService` får, når sammensetningen gir den (`EmpireServiceDeps.deviceTrust`): i `enforce` nektes kallet (`device_not_trusted`, `device.trust_denied` revideres), i `observe` noteres `device.trust_would_deny` og ingenting endres (en feil i noteringen endrer heller ingenting). Gaten leses i `modules/empire-runtime/src/grant-presenter.ts` (hvert kall) og igjen i `modules/empire-runtime/src/grant-ports.ts` (ved epokelesingen, så en endring etter presentatørsjekken slår ut før grantet skrives eller godtas). `revokeGrants` går aldri gjennom gaten (innstramming).
+
 ### 9.2 Regler for sammensetning og utstedelse
 
 - Kun virksomheter med brukbart medlemskap (status og gyldighetsvindu), organisasjonsprofil på en virksomhetstenant (`tenants.kind = 'business'`), `ownership_relation = owner_controlled` og livssyklus `active` kan inngå; høyst 64. `JARVIS_OWNER_EXTRA_TENANTS` er aldri en kilde til medlemskap.
@@ -172,7 +174,7 @@ Alle krever i tillegg: kallerens sesjon i **hjemtenanten**, eksisterende, ikke t
 | nyeste `authority_policies.version` + nyeste `org_lock_policies.version` + `organizations.security_tier_revision` (monoton teller for Company Lock-nivået) | policyepoke | ny authority- eller låsepolicy; endret Company Lock-nivå, også når det settes tilbake igjen |
 | `empires.composition_epoch` + antall `org_lifecycle_events` | empireepoke | virksomhet lagt til eller fjernet, ethvert tilbakekall (ett `jti` eller alle), suspensjon og gjenåpning |
 | `organizations.ownership_relation` / `lifecycle_state` | entitetstilstand | ekstern eller ikke aktiv virksomhet |
-| `devices` og `session_grants` (hjemtenanten) | tilbakekallsflagg og presentatør | enhet tilbakekalt/nedgradert/rotert, sesjon tilbakekalt/utløpt |
+| `devices` og `session_grants` (hjemtenanten) | tilbakekallsflagg og presentatør | enhet tilbakekalt/nedgradert/rotert, sesjon tilbakekalt/utløpt; posture i `enforce` når gaten er gitt |
 | nødbremsen | presentatør | aktiv brems nekter alt unntatt `list` og `revokeGrants` |
 
 Det finnes ingen autoritativ risikoeskaleringskilde ennå; verifikatorens `risk_void_before_ms` er derfor alltid tom (aldri et påfunnet tidspunkt).
@@ -190,6 +192,7 @@ Det finnes ingen autoritativ risikoeskaleringskilde ennå; verifikatorens `risk_
 
 Kjente grenser:
 - Databasevaktene på `empire_sessions` er konsistenssperrer, ikke signaturverifisering: en kompromittert runtime med fri SQL kan skrive egne rader, men ikke lage en gyldig signatur.
+- Uten `deviceTrust` (det finnes ingen sammensetning ennå) vurderes kun lagret `trust_state` og tilbakekall; posture og minimumsversjoner først når del c gir gaten (§9.7 pkt. 6).
 - Tjenesten har ingen ratebegrensning og sender ingen varsler selv (del c): hvert avslått kall skriver 1-2 rader i hjemtenantens revisjonslogg, også fra kallere som ikke er eieren.
 - Nødbremsen, nedgradert enhetstillit og suspendert hjemmedlemskap har ingen epoke: de stopper bare så lenge de varer. Oppheves de før grantet utløper, virker det igjen (høyst 5 minutter). Skal grantene dø, kall `revokeGrants` (virker også under nødbremsen).
 - `list` krever verken step-up eller en bestemt autentiseringsstyrke utover det eierporten (`isOwner`) selv godtar (men betrodd enhet): den viser egne virksomheter med egnethet, nivå og restricted-finans-merke. Eksponeringen av den må vurderes i del c.
@@ -212,3 +215,4 @@ NOT VERIFIED:
 3. Én tjenesteinstans per prosess; `reason` og `security_event` aldri til klienten; varsling koblet.
 4. Ratebegrensning (avslag og utstedelse), og helst avvisning av ikke-eiere før tjenesten.
 5. Avslår `SessionGrantService.verify` en kaller som viser et grant (tilbakekalt sesjon eller enhetsnøkkel), skal del c lage samme `security_event` som tjenesten (ellers dekkes bare kappløpsvinduet), og hendelser fra andre enn eieren skal rate-begrenses.
+6. Gi tjenesten SAMME `DeviceTrustGate` (`deviceTrust`, fra `deviceTrustOrExit` i `apps/api`) som `SessionGrantService` får, med en test gjennom `main.ts` som feiler når koblingen fjernes (`enforce`: en enhet uten innrullingsevidens nektes).

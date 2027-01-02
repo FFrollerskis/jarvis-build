@@ -1,9 +1,10 @@
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { DEFAULT_ORG_LOCK_POLICY, EXTERNAL_TENANT_POLICY_TEMPLATE, IdentityContextSchema, authorityPolicyDigest, orgLockPolicyDigest } from "@jarvis/contracts";
-import { CompanyLockAdminService, PgApprovalStore, SecretRefRegistry, SessionGrantService, fingerprintPem } from "@jarvis/core";
+import { DEFAULT_DEVICE_TRUST_POLICY, DEFAULT_ORG_LOCK_POLICY, EXTERNAL_TENANT_POLICY_TEMPLATE, IdentityContextSchema, authorityPolicyDigest, orgLockPolicyDigest } from "@jarvis/contracts";
+import { CompanyLockAdminService, DeviceTrustService, PgApprovalStore, SecretRefRegistry, SessionGrantService, fingerprintPem, type DeviceTrustGate } from "@jarvis/core";
 import { empireGrantSigningBytes } from "@jarvis/empire";
-import { createEmpireService, applyOwnerTierChange, readTierView, reconcileTier, type EmpireGrant, type NavigateOutcome } from "../src/index.ts";
+import { createEmpireService, applyOwnerTierChange, readTierView, reconcileTier, type EmpireGrant, type EmpireService, type NavigateOutcome } from "../src/index.ts";
 import { TEST_CATALOG, addMember, registerConnection, seedBusiness, setLifecycle, startTierDb, type TierDb } from "./support/db.ts";
 import { newDeviceKeys, seedSession } from "./support/empire-fixtures.ts";
 import { auditRows, authorityFor, createWorld, grantRow, hookedPool, limitDevice, type World } from "./support/empire-world.ts";
@@ -964,6 +965,160 @@ describe("MCE2 kontroller som holder alene", () => {
     expect(hook.fired()).toBe(true);
     expect(reasonOf(outcome)).toBe("device_revoked");
     expect((await q("SELECT count(*)::int AS n FROM empire_sessions WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(0);
+  });
+});
+
+describe("MCE2 enhetstillit (WP-MC4a): samme gate som sesjonsgrantet, hver gang enhetsnøkkelen brukes", () => {
+  const gateOf = (mode: "observe" | "enforce"): DeviceTrustGate => new DeviceTrustService(db.appPool, { mode });
+  const gatedService = (w: World, gate: DeviceTrustGate, pool: pg.Pool = db.appPool): EmpireService =>
+    createEmpireService({ pool, catalog: TEST_CATALOG, authority: w.authority, home_tenant_id: w.home, now: w.now, deviceTrust: gate });
+  const grantCount = async (w: World): Promise<number> => (await q("SELECT count(*)::int AS n FROM empire_sessions WHERE tenant_id = $1", [w.home])).rows[0].n as number;
+
+  /** Enhetens type og typekilde slik en innrulling ville satt dem (databasevakten krever tillatelsen i samme transaksjon). `enrollment_ticket` gir server-observert evidens, `legacy_label` gjør ikke det. */
+  const setKindSource = async (device: string, source: "enrollment_ticket" | "legacy_label"): Promise<void> => {
+    const client = await db.adminPool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('jarvis.device_kind_change', 'on', true)");
+      await client.query("UPDATE devices SET device_kind = 'web_browser', device_kind_source = $2 WHERE device_id = $1", [device, source]);
+      await client.query("COMMIT");
+    } finally {
+      client.release();
+    }
+  };
+
+  it("enforce: en enhet uten innrullingsevidens får verken innmelding, liste eller grant; avslaget revideres og tilbakekall virker fortsatt", async () => {
+    const w = await world("mc4a-nekt", { join: false });
+    const service = gatedService(w, gateOf("enforce"));
+    const [one] = w.entities as [string];
+    expect(await service.addEntity(w.caller, { entity_id: one })).toEqual({ ok: false, reason: "device_not_trusted" });
+    expect(await service.list(w.caller)).toEqual({ ok: false, reason: "device_not_trusted" });
+    expect(await service.issueGrant(w.caller, { entity_ids: w.entities })).toEqual({ ok: false, reason: "device_not_trusted" });
+    expect((await q("SELECT count(*)::int AS n FROM empire_entities WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(0);
+    expect(await grantCount(w)).toBe(0);
+    const audit = await auditRows(db, w.home, "device.trust_denied");
+    expect(audit).toHaveLength(3);
+    expect(audit[0]).toMatchObject({ decision: "DENY", reason: "device_posture_missing", person_id: w.owner, payload: { mode: "enforce", surface: "verify", class: "D", state: "trusted" } });
+    expect(await service.revokeGrants(w.caller)).toEqual({ ok: true, revoked: 0 });
+    // Klassen følger sesjonsgrantets styrke: en passiv sesjon (klasse A, ingen posture-krav) får fortsatt liste.
+    const passive = await seedSession(db.adminPool, { home: w.home, person: w.owner, device: w.device, auth: "passive", keys: w.session.keys });
+    expect((await service.list(w.callerFor(passive))).ok).toBe(true);
+    // En gate som ikke finner enheten (`null`) behandles som tilbakekalt.
+    const blind: DeviceTrustGate = { mode: "enforce", policy: DEFAULT_DEVICE_TRUST_POLICY, readFactsOn: async () => null };
+    expect(await gatedService(w, blind).list(w.caller)).toEqual({ ok: false, reason: "device_not_trusted" });
+  });
+
+  it("enforce: med evidens går alt gjennom; forsvinner evidensen etter utstedelsen, nektes neste navigasjon uten at grantet brennes", async () => {
+    const w = await world("mc4a-posture", { join: false });
+    await setKindSource(w.device, "enrollment_ticket");
+    const service = gatedService(w, gateOf("enforce"));
+    for (const entity of w.entities) expect((await service.addEntity(w.caller, { entity_id: entity })).ok).toBe(true);
+    expect((await service.list(w.caller)).ok).toBe(true);
+    const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    if (!issued.ok) throw new Error(issued.reason);
+    const first = await w.navigate(issued.grant, { service });
+    if (!first.ok) throw new Error(first.reason);
+    expect(await auditRows(db, w.home, "device.trust_denied")).toEqual([]);
+
+    await setKindSource(w.device, "legacy_label");
+    await denied(w, first.grant, "device_not_trusted", { service });
+    expect((await grantRow(db, first.grant.jti))?.consumed_at).toBeNull();
+    expect(await service.issueGrant(w.caller, { entity_ids: w.entities })).toEqual({ ok: false, reason: "device_not_trusted" });
+    expect((await service.removeEntity(w.caller, { entity_id: w.entities[0] })).ok).toBe(false);
+  });
+
+  it("enforce: evidensen forsvinner mellom presentatørsjekken og epokelesingen: verken utstedelse eller navigasjon", async () => {
+    const w = await world("mc4a-vindu");
+    const changes = (arm: { on: boolean }) =>
+      hookedPool(db.appPool, (sql) => arm.on && sql.includes("FROM org_lifecycle_events"), () => setKindSource(w.device, "legacy_label"));
+
+    await setKindSource(w.device, "enrollment_ticket");
+    const issuing = changes({ on: true });
+    expect(await gatedService(w, gateOf("enforce"), issuing.pool).issueGrant(w.caller, { entity_ids: w.entities })).toEqual({ ok: false, reason: "device_not_trusted" });
+    expect(issuing.fired()).toBe(true);
+    expect(await grantCount(w)).toBe(0);
+
+    await setKindSource(w.device, "enrollment_ticket");
+    const arm = { on: false };
+    const navigating = changes(arm);
+    const service = gatedService(w, gateOf("enforce"), navigating.pool);
+    const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    if (!issued.ok) throw new Error(issued.reason);
+    arm.on = true;
+    const outcome = await w.navigate(issued.grant, { service });
+    expect(navigating.fired()).toBe(true);
+    // Ikke en tilbakekalt legitimasjon: ingen sikkerhetshendelse, og grantet er ikke forbrukt.
+    expect(outcome).toEqual({ ok: false, reason: "device_not_trusted" });
+    expect((await grantRow(db, issued.grant.jti))?.consumed_at).toBeNull();
+    expect(await auditRows(db, w.home, "empire.security_event")).toEqual([]);
+  });
+
+  it("enforce: tilbakekalles enheten eller sesjonen midt i en navigasjon, beholdes grunnen og sikkerhetshendelsen", async () => {
+    const revocations: Array<[string, (w: World) => Promise<unknown>]> = [
+      ["device_revoked", (w) => q("UPDATE devices SET trust_state = 'revoked', revoked_at = now() WHERE device_id = $1", [w.device])],
+      ["session_revoked", (w) => q("UPDATE session_grants SET revoked_at = now() WHERE grant_id = $1", [w.session.session_grant_id])]
+    ];
+    for (const [reason, revoke] of revocations) {
+      const w = await world("mc4a-rev");
+      await setKindSource(w.device, "enrollment_ticket");
+      let armed = false;
+      const hook = hookedPool(db.appPool, (sql) => armed && sql.includes("FROM org_lifecycle_events"), async () => {
+        await revoke(w);
+      });
+      const service = gatedService(w, gateOf("enforce"), hook.pool);
+      const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
+      if (!issued.ok) throw new Error(issued.reason);
+      armed = true;
+      const outcome = await w.navigate(issued.grant, { service });
+      expect(hook.fired(), reason).toBe(true);
+      expect(reasonOf(outcome), reason).toBe(reason);
+      expect(outcome.ok === false && outcome.security_event, reason).toMatchObject({ kind: "revoked_credential_used", reason, claims_verified: true, jti: issued.grant.jti });
+    }
+  });
+
+  it("observe: nekter aldri, men noterer; en noteringsfeil endrer ikke svaret", async () => {
+    const w = await world("mc4a-observe");
+    const service = gatedService(w, gateOf("observe"));
+    expect((await service.list(w.caller)).ok).toBe(true);
+    const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    if (!issued.ok) throw new Error(issued.reason);
+    expect((await w.navigate(issued.grant, { service })).ok).toBe(true);
+    const observed = await auditRows(db, w.home, "device.trust_would_deny");
+    expect(observed.length).toBeGreaterThanOrEqual(3);
+    expect(observed[0]).toMatchObject({ decision: "ALLOW", reason: "device_posture_missing", person_id: w.owner, payload: { mode: "observe", surface: "verify", class: "D" } });
+    expect(await auditRows(db, w.home, "device.trust_denied")).toEqual([]);
+
+    let armed = false;
+    const failing = hookedPool(
+      db.appPool,
+      (sql) => {
+        if (sql.includes("SAVEPOINT jarvis_trust_observation")) armed = true;
+        return armed && sql === "COMMIT";
+      },
+      async () => {
+        throw new Error("noteringen kan ikke lagres");
+      }
+    );
+    expect((await gatedService(w, gateOf("observe"), failing.pool).list(w.caller)).ok).toBe(true);
+    expect(failing.fired()).toBe(true);
+  });
+
+  it("en gate som ikke kan lese faktaene nekter uten detaljer (også i observe)", async () => {
+    const w = await world("mc4a-feil");
+    const broken: DeviceTrustGate = {
+      mode: "observe",
+      policy: DEFAULT_DEVICE_TRUST_POLICY,
+      readFactsOn: async () => {
+        throw new Error("gaten-er-nede");
+      }
+    };
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      expect(await gatedService(w, broken).list(w.caller)).toEqual({ ok: false, reason: "unavailable" });
+      expect(logged.mock.calls.map((call) => call.join(" "))).toEqual([JSON.stringify({ msg: "empire_unavailable", action: "list" })]);
+    } finally {
+      logged.mockRestore();
+    }
   });
 });
 

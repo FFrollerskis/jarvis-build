@@ -1,6 +1,6 @@
 import type pg from "pg";
 import type { IdentityContext } from "@jarvis/contracts";
-import { withTenantTransaction, writeAudit } from "@jarvis/core";
+import { withTenantTransaction, writeAudit, type DeviceTrustGate } from "@jarvis/core";
 import type { VerifyDenyReason } from "@jarvis/empire";
 import type { ConnectorCapabilityCatalog } from "./inventory.ts";
 
@@ -36,6 +36,11 @@ export interface EmpireServiceDeps {
   readonly source?: "api" | "cli";
   /** Klokke i millisekunder (tester). Standard `Date.now`. */
   readonly now?: () => number;
+  /**
+   * PORT (WP-MC4a): enhetstilliten, SAMME gate som `SessionGrantService` får. Utelatt gjelder enhetsradens tilstand (kun `trusted`) og tilbakekallet. Satt, vurderes i tillegg posture og minimumsversjoner hver gang
+   * enhetsnøkkelen brukes (`enforce` nekter, `observe` noterer). Del c skal gi samme instans som `SessionGrantService` har.
+   */
+  readonly deviceTrust?: DeviceTrustGate | undefined;
 }
 
 /** Avslagskoder tjenesten selv setter (verifikatorens egne koder kommer i tillegg). */

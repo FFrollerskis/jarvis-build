@@ -1,5 +1,5 @@
-import { OWNER_STEP_UP_CHANNELS, type AuthStrength, type Channel, type IdentityContext } from "@jarvis/contracts";
-import { fingerprintPem, readMembershipFactsOn, withTenantTransaction } from "@jarvis/core";
+import { DEVICE_TRUST_AUDIT_TYPES, OWNER_STEP_UP_CHANNELS, type AuthStrength, type Channel, type DeviceTrustFacts, type IdentityContext } from "@jarvis/contracts";
+import { fingerprintPem, readMembershipFactsOn, trustCheck, withTenantTransaction, writeTrustObservation } from "@jarvis/core";
 import { deny, type EmpireCaller, type EmpireServiceDeps } from "./grant-context.ts";
 
 /**
@@ -70,21 +70,49 @@ function stepUpSatisfied(deps: EmpireServiceDeps, auth_strength: AuthStrength, c
   }
 }
 
+/**
+ * WP-MC4a: samme gate som `SessionGrantService` (posture og minimumsversjoner utover den lagrede tilstanden). `false` = nekt (kun `enforce`, og `device.trust_denied` noteres); `observe` noterer `device.trust_would_deny` og
+ * tillater. Noteringen er best innsats: en feil der endrer aldri svaret. Kan gaten ikke lese faktaene, kaster kallet (`unavailable`).
+ */
+async function deviceTrustAllows(
+  deps: EmpireServiceDeps,
+  subject: { readonly person_id: string; readonly session_id: string; readonly device_id: string },
+  facts: DeviceTrustFacts | null,
+  authStrength: AuthStrength,
+  nowMs: number
+): Promise<boolean> {
+  const gate = deps.deviceTrust;
+  if (gate === undefined) return true;
+  const check = trustCheck(gate, facts, authStrength, nowMs, "verify");
+  if (check.allowed) return true;
+  const enforce = gate.mode === "enforce";
+  await withTenantTransaction(deps.pool, deps.home_tenant_id, (client) =>
+    writeTrustObservation(
+      client,
+      { tenant_id: deps.home_tenant_id, ...subject },
+      { type: enforce ? DEVICE_TRUST_AUDIT_TYPES.denied : DEVICE_TRUST_AUDIT_TYPES.would_deny, decision: enforce ? "DENY" : "ALLOW", reason: check.reason, payload: check.payload }
+    )
+  ).catch(() => undefined);
+  return !enforce;
+}
+
 export async function requirePresenter(deps: EmpireServiceDeps, caller: EmpireCaller, requirements: PresenterRequirements, nowMs: number): Promise<Presenter> {
   if (requirements.killSwitch && (await killSwitchActive(deps))) deny("kill_switch_active");
   const identity = caller.identity;
   if (identity.tenant_id !== deps.home_tenant_id) deny("not_home_tenant");
 
-  const { session, device, membership } = await withTenantTransaction(deps.pool, deps.home_tenant_id, async (client) => {
+  const { session, device, trust, membership } = await withTenantTransaction(deps.pool, deps.home_tenant_id, async (client) => {
     const sessions = await client.query<SessionRow>(
       `SELECT person_id, device_id, session_id, channel, auth_strength, device_key_fingerprint, revoked_at, floor(EXTRACT(EPOCH FROM expires_at) * 1000)::bigint AS expires_at_ms
          FROM session_grants WHERE tenant_id = $1 AND grant_id = $2`,
       [deps.home_tenant_id, caller.session_grant_id]
     );
     const row = sessions.rows[0];
-    if (row === undefined) return { session: undefined, device: undefined, membership: undefined };
+    if (row === undefined) return { session: undefined, device: undefined, trust: undefined, membership: undefined };
     const devices = await client.query<DeviceRow>("SELECT person_id, public_key_pem, trust_state, revoked_at FROM devices WHERE tenant_id = $1 AND device_id = $2", [deps.home_tenant_id, row.device_id]);
-    return { session: row, device: devices.rows[0], membership: await readMembershipFactsOn(client, row.person_id, deps.home_tenant_id) };
+    // Tillitsfaktaene leses i samme transaksjon som nøkkelen. Uten gate, eller når enhetstillit ikke kreves (tilbakekall), leses ingenting mer.
+    const facts = requirements.trustedDevice ? await deps.deviceTrust?.readFactsOn(client, { tenant_id: deps.home_tenant_id, device_id: row.device_id }) : undefined;
+    return { session: row, device: devices.rows[0], trust: facts, membership: await readMembershipFactsOn(client, row.person_id, deps.home_tenant_id) };
   });
 
   if (session === undefined) deny("session_invalid");
@@ -100,6 +128,7 @@ export async function requirePresenter(deps: EmpireServiceDeps, caller: EmpireCa
   if (device === undefined || device.person_id !== session.person_id || device.revoked_at !== null || device.public_key_pem === null) deny("device_revoked");
   if (requirements.trustedDevice && device.trust_state !== "trusted") deny("device_not_trusted");
   if (fingerprintPem(device.public_key_pem) !== session.device_key_fingerprint) deny("device_key_rotated");
+  if (trust !== undefined && !(await deviceTrustAllows(deps, { person_id: session.person_id, session_id: session.session_id, device_id: session.device_id }, trust, session.auth_strength, nowMs))) deny("device_not_trusted");
 
   if (membership === undefined || !membership.exists || membership.status !== "active" || !membership.started || !membership.not_expired) deny("home_membership_inactive");
 

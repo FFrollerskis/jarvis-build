@@ -14,14 +14,14 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.1.1",
+    "version": "0.1.2",
     "schema_version": "1.0.0",
     "files": [
       "modules/empire-runtime/src/empire-service.ts",
       "modules/empire-runtime/src/grant-context.ts"
     ],
-    "fingerprint": "sha256:b8ea0bd53099a567584035e67ea7facdbb811331bde73da73aa3ebfd433c6a6b",
-    "changed_at": "2027-01-02T09:42:47.000Z"
+    "fingerprint": "sha256:4e7a8f235b190e18e070dce58ee89099804a5e69c016681f586a5df876b47e80",
+    "changed_at": "2027-01-02T18:35:01.146Z"
   },
   "code_paths": [
     "modules/empire-runtime/src/composition.ts",

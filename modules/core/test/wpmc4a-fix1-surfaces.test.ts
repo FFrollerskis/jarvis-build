@@ -70,10 +70,10 @@ const SURFACES: Readonly<Record<string, { status: Status; calls: readonly string
 const DEFINITIONS = ["modules/core/src/services/device-service.ts", "modules/core/src/services/session-grant-service.ts", "modules/policy/src/device-registry.ts"];
 
 /**
- * N-I2: hver produktfil som nevner `public_key_pem` i kode, med rollen. En NY fil må klassifiseres her: den er enten en DEFINISJON (eier nøkkelen), en flate som er COVERED (vurderer tillit) eller PARTIAL (oppgitt i runbooken), en EIERHANDLING (leser kun om en nøkkel finnes, autoriserer ikke), et SKJEMA (kun et feltnavn) eller TESTHARNESSEN (`modules/system/src`: sender en testnøkkel til den ekte innrullingsruten, kaller ingen primitiv og er ikke nåbar fra produksjonskode).
+ * N-I2: hver produktfil som nevner `public_key_pem` i kode, med rollen. En NY fil må klassifiseres her: den er enten en DEFINISJON (eier nøkkelen), en flate som er COVERED (vurderer tillit) eller PARTIAL (oppgitt i runbooken), en BEVISVERIFIKATOR (`PROOF_VERIFIER`: verifiserer et besittelsesbevis mot enhetsnøkkelen og vurderer selv tilbakekall og `DeviceTrustGate`, men kaller ingen primitiv og kan derfor ikke stå i flateregisteret), en EIERHANDLING (leser kun om en nøkkel finnes, autoriserer ikke), et SKJEMA (kun et feltnavn) eller TESTHARNESSEN (`modules/system/src`: sender en testnøkkel til den ekte innrullingsruten, kaller ingen primitiv og er ikke nåbar fra produksjonskode).
  * Merk (ærlig): dette er en tripwire mot en forglemt flate, ikke et bevis for fullstendighet; en flate som slår opp nøkkelen via en annen kolonne eller en annen tjeneste fanges av primitiv-skanningen over, ikke av denne.
  */
-const KEY_MATERIAL: Readonly<Record<string, { role: "DEFINITION" | "COVERED" | "OWNER_ACTION" | "SCHEMA" | "APPROVER_V2" | "HARNESS"; why: string }>> = {
+const KEY_MATERIAL: Readonly<Record<string, { role: "DEFINITION" | "COVERED" | "OWNER_ACTION" | "SCHEMA" | "APPROVER_V2" | "HARNESS" | "PROOF_VERIFIER"; why: string }>> = {
   "modules/core/src/services/device-service.ts": { role: "DEFINITION", why: "lagrer, leser og tilbakekaller nøkkelen (registerDeviceOn, verifyChallenge, revokeDeviceKeyOn, lockDeviceKeyOn)" },
   "modules/core/src/services/session-grant-service.ts": { role: "DEFINITION", why: "sammenligner nøkkelavtrykket ved utstedelse og verify (gaten sitter her)" },
   "modules/core/src/services/org-session-service.ts": { role: "COVERED", why: "leser nøkkelavtrykket i SQL ved org-switch; utstedelsen går via SessionGrantService.issueOn (surface switch)" },
@@ -91,6 +91,9 @@ const KEY_MATERIAL: Readonly<Record<string, { role: "DEFINITION" | "COVERED" | "
   "modules/owner-controls/src/revoke-all.ts": { role: "OWNER_ACTION", why: "leser kun om en enhet HAR en nøkkel (`keyed`) og tilbakekaller den; autoriserer ingenting" },
   "apps/api/src/device-trust-cli.ts": { role: "OWNER_ACTION", why: "eier-CLI: viser kun `has_key` (aldri nøkkelen)" },
   "packages/contracts/src/session-grant.ts": { role: "SCHEMA", why: "innrullingsforespørselens felt `public_key_pem` (validert som Ed25519 før noe skrives)" },
+  // WP-MCE2 (MC-Empire del b): EmpireGrant-ets besittelsesbevis verifiseres mot enhetsnøkkelen. Enhetens tilbakekall og `trust_state` leses i SAMME transaksjon som nøkkelen og `DeviceTrustGate` vurderes når sammensetningen gir den (del c skal gi samme instans som sesjonsgrantet; negative tester: wpmce2-grant-db). Ingen kjørende sammensetning ennå.
+  "modules/empire-runtime/src/grant-presenter.ts": { role: "PROOF_VERIFIER", why: "MC-E2: leser kallerens enhetsnøkkel for avtrykk og besittelsesbevis; tilbakekall og trust_state avgjøres alltid, DeviceTrustGate (trustCheck) når sammensetningen gir den (runbook WPMCE §9)" },
+  "modules/empire-runtime/src/grant-ports.ts": { role: "PROOF_VERIFIER", why: "MC-E2: leser nøkkelavtrykket på nytt ved utstedelse og verifikasjon; tilbakekall og trust_state alltid, DeviceTrustGate (trustCheck) i enforce når sammensetningen gir den (runbook WPMCE §9)" },
   // WP-SYS1a: testharnessen `modules/system` melder en eierenhet gjennom den EKTE innrullingsruten (`/devices/register` med en eierbillett) og sender den offentlige delen av en testnøkkel. Den leser, lagrer og autoriserer ingenting selv.
   "modules/system/src/owner-device.ts": { role: "HARNESS", why: "testharness (SYS1a): lager en Ed25519-testnøkkel og SENDER den offentlige delen til den ekte innrullingsruten med en eierbillett; kaller ingen primitiv, leser og lagrer ikke nøkler" }
 };
@@ -127,6 +130,13 @@ describe("flateregisteret (B-H1, B-I3)", () => {
       expect(spec.why.length, file).toBeGreaterThan(20);
       if (spec.role === "COVERED") expect(SURFACES[file]?.status, `${file} må også stå i flateregisteret som COVERED`).toBe("COVERED");
       if (spec.role === "DEFINITION") expect(DEFINITIONS, file).toContain(file);
+      // en bevisverifikator må selv vurdere tillit og tilbakekall, og stå ved filsti i runbooken med hva sammensetningen må gjøre
+      if (spec.role === "PROOF_VERIFIER") {
+        const source = codeOf(readFileSync(join(REPO, file), "utf8"));
+        expect(source, `${file}: vurderer tillit via gaten`).toMatch(/\btrustCheck\(/);
+        expect(source, `${file}: vurderer tilbakekall`).toMatch(/\brevoked_at\b/);
+        expect(readFileSync(join(REPO, "docs/runbooks/WPMCE_EMPIRE.md"), "utf8"), file).toContain(file);
+      }
       // testharnessen er unntatt kun fordi den ikke er en flate: den ligger i `modules/system/src` og kaller ingen av primitivene (en harness-fil som begynner å kalle en primitiv må klassifiseres som en flate)
       if (spec.role === "HARNESS") {
         expect(file.startsWith("modules/system/src/"), `${file}: HARNESS gjelder kun modules/system/src`).toBe(true);
