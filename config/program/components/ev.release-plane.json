@@ -28,8 +28,8 @@
       "modules/self-modification/src/evolution/release-writer.ts",
       "ops/release/release-exec.mjs"
     ],
-    "fingerprint": "sha256:0899311014a8b01f22dbc58c316cbf318cbfbf20c7a3769f2aabd0bc2c494fee",
-    "changed_at": "2027-01-02T06:25:12.633Z"
+    "fingerprint": "sha256:ad39f0ce2af53e74f7973ebde5168e2e330a1254a7f578ad2949452d4106d0f3",
+    "changed_at": "2027-01-02T14:33:37.567Z"
   },
   "code_paths": [
     "apps/api/src/release-cli.ts",
