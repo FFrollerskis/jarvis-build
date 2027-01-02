@@ -158,8 +158,15 @@ describe("skjult tekst i variantvelgere og andre usynlige tegn", () => {
       ["VS16 etter punktum", `.${cps(0xfe0f)}`, ".<U+FE0F>"],
       ["VS16 i starten", `${cps(0xfe0f)}a`, "<U+FE0F>a"],
       ["to VS16", cps(0x2764, 0xfe0f, 0xfe0f), `${cps(0x2764, 0xfe0f)}<U+FE0F>`],
-      ["to tilleggsvelgere etter Han", cps(0x845b, 0xe0100, 0xe0101), `${cps(0x845b, 0xe0100)}<U+E0101>`]
+      ["to tilleggsvelgere etter Han", cps(0x845b, 0xe0100, 0xe0101), `${cps(0x845b, 0xe0100)}<U+E0101>`],
+      ["VS16 etter regionindikator", cps(0x1f1f3, 0xfe0f), `${cps(0x1f1f3)}<U+FE0F>`]
     ] as const) expect(renderedContent(text), label).toBe(shown);
+  });
+
+  it("mellomromsvarianter og blanke fylltegn som ser tomme ut vises (mellom bokstaver)", () => {
+    const codes = [0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x205f, 0x16fe4, 0x1d159];
+    const out = renderedContent(codes.map((code) => `a${String.fromCodePoint(code)}`).join(""));
+    expect(out).toBe(codes.map((code) => `a${mark(code)}`).join(""));
   });
 
   it("emoji-sekvenser (flagg, tastetegn, familie, hudtone, tekstform) og Han-varianter står uendret", () => {
@@ -197,6 +204,7 @@ describe("skjult tekst i variantvelgere og andre usynlige tegn", () => {
       ["annen nullbredde mellom to emoji", cps(man, 0x200c, woman), `${cps(man)}<U+200C>${cps(woman)}`],
       ["etter løs VS16", cps(0x61, 0xfe0f, 0x200d, woman), `a<U+FE0F><U+200D>${cps(woman)}`],
       ["etter løs hudtone", cps(0x61, 0x1f3fd, 0x200d, woman), `a${cps(0x1f3fd)}<U+200D>${cps(woman)}`],
+      ["etter tekstvelgeren (VS15)", cps(0x2764, 0xfe0e, 0x200d, 0x1f525), `${cps(0x2764, 0xfe0e)}<U+200D>${cps(0x1f525)}`],
       ["etter tastetegn", cps(0x31, 0xfe0f, 0x200d, woman), `${cps(0x31, 0xfe0f)}<U+200D>${cps(woman)}`],
       ["etter Han med velger", cps(0x845b, 0xfe0f, 0x200d, woman), `${cps(0x845b, 0xfe0f)}<U+200D>${cps(woman)}`],
       ["i starten", cps(0x200d, woman), `<U+200D>${cps(woman)}`],
