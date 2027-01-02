@@ -626,3 +626,9 @@ vitest.system.config.ts @PLATFORM-OPERATOR
 /modules/tool-gateway/test/support/fake-dav-server.ts @PLATFORM-OPERATOR
 frozen.ts @PLATFORM-OPERATOR
 *.guard.test.ts @PLATFORM-OPERATOR
+/apps/api/src/experience-correction.ts @PLATFORM-OPERATOR
+/apps/api/src/control-center/authority.ts @PLATFORM-OPERATOR
+/apps/api/src/control-center/policy-journal.ts @PLATFORM-OPERATOR
+/modules/memory/src/export-markdown.ts @PLATFORM-OPERATOR
+/apps/api/test/wpwire1a-policy-journal-model-flight.test.ts @PLATFORM-OPERATOR
+/apps/api/test/wpwire1a-policy-journal.test.ts @PLATFORM-OPERATOR

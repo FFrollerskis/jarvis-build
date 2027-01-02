@@ -338,7 +338,10 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "apps/api/test/support/stepup-gate-ast.ts", "apps/api/test/support/grant-client.ts", "apps/api/test/support/h0-db.ts", "apps/api/test/support/scripted-pool.ts",
   "modules/core/test/support/wpmc3-fix1-db.ts", "modules/tool-gateway/test/support/fake-dav-server.ts",
   "modules/core/test/support/sink-guard.ts", "modules/tool-gateway/test/support/drive-url-guard.ts",
-  "name-rule/frozen.ts", "name-rule/sample.guard.test.ts"
+  "name-rule/frozen.ts", "name-rule/sample.guard.test.ts",
+  // Kjede 13 (WP-WIRE1a og WP-CI1b): erfaringsrettelser, finansholdback og policy-journal, inert Markdown-visning og vaktene for journalens ledning (se constitution.ts)
+  "apps/api/src/experience-correction.ts", "apps/api/src/control-center/authority.ts", "apps/api/src/control-center/policy-journal.ts", "modules/memory/src/export-markdown.ts",
+  "apps/api/test/wpwire1a-policy-journal-model-flight.test.ts", "apps/api/test/wpwire1a-policy-journal.test.ts"
 ]);
 
 /** MÅ være identisk med `REQUIRED_PROTECTED_DIRECTORY_PROBES` i constitution.ts (testet): katalogene SELV. */

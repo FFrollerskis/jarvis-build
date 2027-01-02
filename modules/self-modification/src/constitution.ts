@@ -490,7 +490,10 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   // Filer manifestet alt dekket (`-guard.ts`): mønstrene dekker dem nå også.
   "modules/core/test/support/sink-guard.ts", "modules/tool-gateway/test/support/drive-url-guard.ts",
   // Navneregler for frys-skanneren og vaktene i systemmodulen (koden kan ikke navngi den med sti): sondene er syntetiske.
-  "name-rule/frozen.ts", "name-rule/sample.guard.test.ts"
+  "name-rule/frozen.ts", "name-rule/sample.guard.test.ts",
+  // Kjede 13 (WP-WIRE1a og WP-CI1b, flettet inn etter sveipen): produsenten av erfaringsrettelser, finansholdbacken og policy-journalen i Autoritet-senteret, den inerte Markdown-visningen og vaktene for journalens ledning.
+  "apps/api/src/experience-correction.ts", "apps/api/src/control-center/authority.ts", "apps/api/src/control-center/policy-journal.ts", "modules/memory/src/export-markdown.ts",
+  "apps/api/test/wpwire1a-policy-journal-model-flight.test.ts", "apps/api/test/wpwire1a-policy-journal.test.ts"
 ];
 
 /**

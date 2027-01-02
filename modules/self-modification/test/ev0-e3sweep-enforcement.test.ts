@@ -15,6 +15,7 @@ import { PINS, STAGES, sha } from "./ev0-floors.ts";
  *   - Navnefamilier i `apps/api/src/` (`<prefiks>*`): forankret mønster og `prefix`-regel. En NY fil i familien er E3 uten videre (blokk B).
  *   - Enkeltfiler i blandede mapper: eget mønster og `exact`-regel; søsken er vanlig kode (blokk C).
  *   - Navneregler (`basename`/`suffix`) for frys-skanneren og vaktene i systemmodulen, som kode ikke kan navngi med sti (blokk E).
+ *   - Kjede 13 (`CHAIN`): håndhevingsfilene pakkene som ble flettet inn etter sveipen la til eller utvidet, og vaktene for ledningen deres. Navngitte filer, SIST (blokk C).
  * Alt nytt står SIST, etter gulvet fra WP-E3PP (blokk D). Fasiten her er skrevet uavhengig av koden: en regel som fjernes, eller en fil som faller ut, gjør testen rød. Ren logikk (ingen DB).
  */
 const ROOT = new URL("../../../", import.meta.url);
@@ -153,17 +154,39 @@ const NAME_RULES: ReadonlyArray<{ readonly rule: ConstitutionManifest["protected
   { rule: { kind: "suffix", value: ".guard.test.ts" }, probe: "name-rule/sample.guard.test.ts" }
 ];
 
-/** Manifestets nye regler, i rekkefølge: kataloger (`prefix`), familier (`prefix`), enkeltfiler (`exact`), navneregler. */
+/**
+ * Kjede 13: WP-WIRE1a (koblingshull) og WP-CI1b (erfaringsrettelser) ble flettet inn etter sveipen. Håndhevingsfilene de la til eller utvidet, og vaktene som feller en ledning i vanlig kode som kobler dem bort.
+ */
+const CHAIN: readonly string[] = [
+  // Eierens rettelse av en erfaring: produsenten (én hendelse per utfall, aktør, kun lukkede felter).
+  "apps/api/src/experience-correction.ts",
+  // Autoritet-senteret: finans holdt tilbake for skymodeller, og policy-journalen (lukkede felter, kun i eierens HTTP-svar).
+  ...api("control-center/authority", "control-center/policy-journal"),
+  // Den inerte Markdown-visningen av minne-eksporten (lagret tekst tolkes aldri av den som leser filen).
+  "modules/memory/src/export-markdown.ts",
+  // Vaktene for ledningen rundt journalen: HTTP-merket settes kun ett sted, og den ekte `main.ts` gir aldri en skymodell journalen eller finanstilstanden.
+  "apps/api/test/wpwire1a-policy-journal-model-flight.test.ts", "apps/api/test/wpwire1a-policy-journal.test.ts"
+];
+/** Alle navngitte filer (blokk C): sveipens enkeltfiler og kjedens. */
+const NAMED: readonly string[] = [...EXACT, ...CHAIN];
+
+/** Manifestets nye regler, i rekkefølge: kataloger (`prefix`), familier (`prefix`), enkeltfiler (`exact`), navneregler, kjedens enkeltfiler (`exact`). */
 const NEW_RULES: readonly Rule[] = [
   ...DIRS.map(([dir]): Rule => ({ kind: "prefix", value: `${dir}/` })),
   ...FAMILIES.map(({ prefix }): Rule => ({ kind: "prefix", value: prefix })),
   ...EXACT.map((value): Rule => ({ kind: "exact", value })),
-  ...NAME_RULES.map(({ rule }) => rule)
+  ...NAME_RULES.map(({ rule }) => rule),
+  ...CHAIN.map((value): Rule => ({ kind: "exact", value }))
 ];
-/** Nye fil-sonder i rekkefølge: katalogenes representative filer, familienes filer, enkeltfilene, de lag-like filene og navnereglenes syntetiske sonder. */
+/** Nye fil-sonder i rekkefølge: katalogenes representative filer, familienes filer, enkeltfilene, de lag-like filene, navnereglenes syntetiske sonder og kjedens filer. */
 const NEW_PROBES: readonly string[] = [
-  ...DIRS.flatMap(([, probes]) => probes), ...FAMILIES.flatMap(({ files }) => files), ...EXACT, ...LAYER_ALIGNED, ...NAME_RULES.map(({ probe }) => probe)
+  ...DIRS.flatMap(([, probes]) => probes), ...FAMILIES.flatMap(({ files }) => files), ...EXACT, ...LAYER_ALIGNED, ...NAME_RULES.map(({ probe }) => probe), ...CHAIN
 ];
+/** Enkeltfil-reglene i manifestet: sveipens (etter katalogene og familiene) og kjedens (helt SIST). */
+const namedRules = (): Rule[] => {
+  const from = DIRS.length + FAMILIES.length;
+  return [...NEW_RULES.slice(from, from + EXACT.length), ...NEW_RULES.slice(-CHAIN.length)];
+};
 const without = (rule: Rule): ConstitutionManifest => {
   const m = manifest();
   m.protected_paths = m.protected_paths.filter((r) => !(r.kind === rule.kind && r.value === rule.value));
@@ -249,10 +272,11 @@ describe("B: navnefamilier i apps/api/src", () => {
 
 describe("C: navngitte filer i blandede mapper", () => {
   it("C1: hver fil finnes, er en sonde, er E3 av mønstrene ALENE og av manifestet ALENE, i alle skrivemåter", () => {
-    expect(new Set(EXACT).size).toBe(EXACT.length);
+    expect(new Set(NAMED).size).toBe(NAMED.length);
     const from = DIRS.length + FAMILIES.length;
     expect(manifest().protected_paths.slice(FLOOR.rules + from, FLOOR.rules + from + EXACT.length)).toEqual(NEW_RULES.slice(from, from + EXACT.length));
-    for (const file of EXACT) {
+    expect(manifest().protected_paths.slice(-CHAIN.length)).toEqual(NEW_RULES.slice(-CHAIN.length));
+    for (const file of NAMED) {
       expect(exists(file), `${file} finnes`).toBe(true);
       expect(REQUIRED_PROTECTED_PROBES, file).toContain(file);
       expect(byPatterns(file), `mønstre alene: ${file}`).toBe(true);
@@ -262,14 +286,13 @@ describe("C: navngitte filer i blandede mapper", () => {
   });
 
   it("C2: fjernes regelen for en fil, avvises manifestet med akkurat den filen i feilen", () => {
-    const from = DIRS.length + FAMILIES.length;
-    for (const rule of NEW_RULES.slice(from, from + EXACT.length)) {
+    for (const rule of namedRules()) {
       expect(() => buildConstitution(without(rule)), rule.value).toThrow(`constitution_weakened:unprotected:${rule.value}`);
     }
   });
 
   it("C3: nære navn er vanlig kode (E2): sikkerhetskopi, annet navneledd foran, ekstra navneledd og samme filnavn i en annen mappe", () => {
-    for (const file of EXACT) {
+    for (const file of NAMED) {
       const dir = file.includes("/") ? `${parentOf(file)}/` : "";
       for (const p of [`${file}.bak`, `${dir}x-${nameOf(file)}`, file.replace(/\.(ts|mts|mjs|js|sh|swift)$/, "-extra.$1"), `zz/${file}`]) asE2(p);
     }
@@ -372,8 +395,9 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
       // Ledning og lesefelt: identitetsprofilen og tilstedeværelsen mates aldri til policy.
       "apps/api/src/identity-presence-wiring.ts", "apps/api/src/identity-profile-store.ts", "apps/api/src/knowledge-gap-wiring.ts", "apps/api/src/diagnostic-index-wiring.ts",
       "apps/api/src/self-model-connectors.ts", "apps/api/src/personal-wiring.ts", "apps/api/src/situation-signals-wiring.ts",
-      // Visning og rapport.
-      "apps/api/src/control-center/authority.ts", "apps/api/src/control-center/evolution.ts", "apps/api/src/owner-ui/surfaces/ledger.ts", "modules/executive/src/slo/drift.ts",
+      // Visning og rapport (Autoritet-senteret holder tilbake finans fra kjede 13 og er E3: se `CHAIN` over). Erfaringsflaten og minnesenteret viser bare; porten, step-up og utelukkelsene ligger i E3-filer.
+      "apps/api/src/control-center/evolution.ts", "apps/api/src/owner-ui/surfaces/ledger.ts", "modules/executive/src/slo/drift.ts",
+      "apps/api/src/owner-ui/surfaces/experience.ts", "apps/api/src/control-center/memory.ts",
       "modules/executive/src/self-model/capability-claims.ts", "modules/diagnostics/src/projector.ts",
       // Kallsteder for E3-porter og reversibel domenelogikk.
       "modules/business/src/merge.ts", "modules/finance/src/spend-service.ts", "modules/vision/src/service.ts",

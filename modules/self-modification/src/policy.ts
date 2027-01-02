@@ -316,12 +316,12 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   //   Connector-katalogen som gir sikkerhetsnivå-gulvet pr. virksomhet (klassen pr. connector).
   /^modules\/connector-sdk\/src\/(derive|index|production-definitions)\.ts$/i,
   //   Koblingsvaktene (testfiler) og støttefilene som bestemmer hva de sjekker.
-  /^apps\/api\/test\/(secfix29-read-egress-guard|secfix32-delegation-and-wiring|secfix32-idempotent-claims|wpautonomy1-wiring|wpev4-eval-wiring|wpex0b-expert-registry-wiring|wpex1-expert-lookup-wiring|wpjx6a-identity-authority|wpjx6a-owner-stop-parity|wpjx7a-knowledge-gap-wiring|wpsecfix35-freeze-coverage)\.test\.ts$/i,
+  /^apps\/api\/test\/(secfix29-read-egress-guard|secfix32-delegation-and-wiring|secfix32-idempotent-claims|wpautonomy1-wiring|wpev4-eval-wiring|wpex0b-expert-registry-wiring|wpex1-expert-lookup-wiring|wpjx6a-identity-authority|wpjx6a-owner-stop-parity|wpjx7a-knowledge-gap-wiring|wpsecfix35-freeze-coverage|wpwire1a-policy-journal-model-flight|wpwire1a-policy-journal)\.test\.ts$/i,
   /^apps\/api\/test\/support\/(class-c-universe|wpt1-production-definitions)\.ts$/i,
   //   Modellrådgiveren og samtykkehåndhevingen.
   /^modules\/(model-gateway\/src\/routing-advisor|consent\/src\/enforcement-service)\.ts$/i,
-  //   Kontrollsenterets visninger som holder tilbake begrenset finansinnhold.
-  /^apps\/api\/src\/control-center\/(ai|operations|security)\.ts$/i,
+  //   Kontrollsenterets visninger som holder tilbake begrenset finansinnhold (Autoritet-senteret og policy-journalen kom til i kjede 13).
+  /^apps\/api\/src\/control-center\/(ai|authority|operations|policy-journal|security)\.ts$/i,
   //   Nettlesergatewayen, redigering før logg, supporttransporten og signaturkontrollen for produktbruksdata.
   /^apps\/browser-gateway\/src\/(browser-engine|server)\.ts$/i,
   /^modules\/(incidents\/src\/redact|support\/src\/transport|business\/src\/product-usage-sources)\.ts$/i,
@@ -338,6 +338,9 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   //   Frys-skanneren og vaktene i systemmodulen, etter navn (koden kan ikke navngi modulen med sti).
   /^(.*\/)?frozen\.ts$/i,
   /^.*\.guard\.test\.ts$/i,
+  //   Kjede 13: produsenten av eierens erfaringsrettelser og den inerte Markdown-visningen av minne-eksporten.
+  /^apps\/api\/src\/experience-correction\.ts$/i,
+  /^modules\/memory\/src\/export-markdown\.ts$/i,
   // Rot-forankrede kataloger (se `E3SWEEP_DIRECTORY_ROOTS`), SIST.
   ...E3SWEEP_DIRECTORY_ROOTS.map(rootDirectoryPattern)
 ];

@@ -2511,6 +2511,30 @@
     {
       "kind": "suffix",
       "value": ".guard.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/experience-correction.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/control-center/authority.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/src/control-center/policy-journal.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/memory/src/export-markdown.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpwire1a-policy-journal-model-flight.test.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "apps/api/test/wpwire1a-policy-journal.test.ts"
     }
   ],
   "budget_caps": {
