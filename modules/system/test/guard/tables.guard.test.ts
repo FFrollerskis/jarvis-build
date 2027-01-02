@@ -12,8 +12,9 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
 const PINNED = {
   // WP-JX6a: context_observations leses nå (selvdiagnosens tilstedeværelse, bak JARVIS_PRESENCE): 41 -> 40.
   // WP-WIRE1a: policy_decisions leses nå av Autoritet-senteret (bak JARVIS_CONTROL_POLICY_JOURNAL): 40 -> 39.
-  waivedSides: 39,
-  digest: "bce9724e3709087cc63fdf954cf77412f7844e5f425101922d003ee79c44bfcd"
+  // WP-WIRE1b: memory_links og relations skrives nå av MemoryWriter (bak JARVIS_MEMORY_LINKS): 39 -> 37.
+  waivedSides: 37,
+  digest: "41e12736045b48217bf54a3c2bc820c64a6c298068669bb0a8c40c15b27633b6"
 };
 
 const register = readConfig<TableRegister>("tables.json");

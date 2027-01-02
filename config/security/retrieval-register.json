@@ -691,6 +691,12 @@
       "symbols": ["MemoryWriter.forgetWithoutActiveRow", "MemoryWriter.rowsOfOthers", "MemoryWriter.archivedHints"]
     },
     {
+      "file": "modules/memory/src/memory-links.ts",
+      "reason_code": "WRITE_PATH",
+      "justification": "WP-WIRE1b: lesingen er id-ene til skriverens egne aktive minner fra samme episode, brukt direkte som kilde i en INSERT (minnegrafen) i samme transaksjon; ingenting returneres til en kaller.",
+      "symbols": ["linkRelatedItems"]
+    },
+    {
       "file": "modules/memory/src/summaries.ts",
       "reason_code": "WRITE_PATH",
       "justification": "Daglig oppsummering leser episoder for aa avlede og skrive en oppsummering til samme tenant/space; ingen lesing returneres til en kaller.",

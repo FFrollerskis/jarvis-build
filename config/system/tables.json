@@ -10,8 +10,6 @@
       "tables": ["commitment_command_keys", "commitment_events", "commitment_items", "commitment_source_links"] },
     { "id": "commitment-kernel-reader", "missing": "reader", "reason": "Forpliktelseskjernen er bygget uten ruter, kilder eller jobber; bare sletteplanen leser gjenstandstabellen.", "owner_wp": "WP-JX3a", "expires": "2027-06-30",
       "tables": ["commitment_command_keys", "commitment_events", "commitment_source_links"] },
-    { "id": "memory-graph-writer", "missing": "writer", "reason": "Minnelenker og relasjoner leses av gjenfinneren og sletteplanen, men ingen produksjonskode oppretter rader.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31",
-      "tables": ["memory_links", "relations"] },
     { "id": "business-units-writer", "missing": "writer", "reason": "Dormant struktur: ekspertregisterets omfangsoppslag leser den, men ingen vei oppretter rader (sanitert import kopierer kun eksisterende).", "owner_wp": "UNASSIGNED", "expires": "2027-03-31",
       "tables": ["business_units"] },
     { "id": "context-observations-writer", "missing": "writer", "reason": "Kontekstmotorens skrivevei er ikke koblet, så observasjonene skrives aldri (leses av WP-JX6a bak JARVIS_PRESENCE). FRYST til DPIA og eierbeslutning foreligger (WP-CTX1).", "owner_wp": "WP-CTX1", "expires": "2027-12-31",

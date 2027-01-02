@@ -664,7 +664,8 @@ for (const tool of firstWaveTools({
     // memory.propose og ikke resten av Executive Mode-flaten (angrepsflate/diagnose/kontroll hører hjemme i API-/HTTP-flaten, D-162).
     ...memoryToolDefinitions(new MemorySearchTransport(
       new MemoryRetriever(pool, memoryEmbedding),
-      new MemoryWriter(pool, memoryEmbedding, new LlmExtractionAdapter(gateway, { maxConcurrent: envInt("JARVIS_MEMORY_EXTRACTION_CONCURRENCY", 1, { min: 1, max: 8 }) }), policy)
+      // WP-WIRE1b: samme valg som API-prosessen (`JARVIS_MEMORY_LINKS=on`); denne skriveren brukes i dag kun til søk (`filter` under), så workeren skriver ingen lenker ennå.
+      new MemoryWriter(pool, memoryEmbedding, new LlmExtractionAdapter(gateway, { maxConcurrent: envInt("JARVIS_MEMORY_EXTRACTION_CONCURRENCY", 1, { min: 1, max: 8 }) }), policy, process.env["JARVIS_MEMORY_LINKS"] === "on" ? { links: true } : {})
     )).filter((d) => d.action === "search"),
     ...executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(toolGateway, {
       modelSurface: [...MODEL_SURFACE_ALLOWLIST, ...MODEL_SURFACE_QUARANTINE_WRITES, ...CHAT_READ_TIER, ...CHAT_ACT_TIER],

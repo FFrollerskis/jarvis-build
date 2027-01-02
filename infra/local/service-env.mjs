@@ -167,6 +167,8 @@ export const MODEL_ENV = [
   "JARVIS_LOCAL_LLM_THINKING",
   "JARVIS_MEMORY_AUTO_APPROVE",
   "JARVIS_MEMORY_EXTRACTION_CONCURRENCY",
+  // WP-WIRE1b: minnegrafen skrives i minnets egen transaksjon (kun eksakt «on»; AV = identisk med main). api OG worker (begge bygger en MemoryWriter); ingen hemmeligheter. Vakt: `wpwire1b-env.test.ts`.
+  "JARVIS_MEMORY_LINKS",
   "JARVIS_MEMORY_PROFILE_SWEEP_HOUR",
   "JARVIS_MEMORY_REEMBED_SWEEP_HOUR",
   "JARVIS_MEMORY_RESENSITIZE",

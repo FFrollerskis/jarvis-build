@@ -12,6 +12,13 @@ import { ownerSupport } from "./owner-support.ts";
 import { orTsQuery, queryTerms } from "./query-terms.ts";
 import { excludedFromSummaries } from "./resensitize-sweep.ts";
 import { hasPgVector, similaritySql, upsertVector, vectorArg } from "./vectors.ts";
+import { linkCoMentionedEntities, linkContradiction, linkRelatedItems } from "./memory-links.ts";
+
+/** Valg fra prosessen som bygger skriveren (aldri lest fra miljøet i modulen). */
+export interface MemoryWriterOptions {
+  /** WP-WIRE1b: skriv minnegrafen (`memory_links`, `relations`) i samme transaksjon som minnet (`memory-links.ts`). AV som standard. */
+  links?: boolean;
+}
 
 export interface SourceRef {
   kind: "conversation" | "document" | "tool" | "manual";
@@ -144,7 +151,8 @@ export class MemoryWriter {
     private readonly pool: pg.Pool,
     private readonly embeddings: EmbeddingProvider,
     private readonly extractor: ExtractionAdapter,
-    private readonly policy: PolicyGateway
+    private readonly policy: PolicyGateway,
+    private readonly options: MemoryWriterOptions = {}
   ) {
     assertLocalEmbedding(embeddings);
   }
@@ -598,7 +606,8 @@ export class MemoryWriter {
         if (status === "active") {
           wroteActive = true;
           await this.writeVector(client, identity.tenant_id, space, "item", id, vector);
-          await this.linkEntities(client, identity.tenant_id, space, id, candidate);
+          const entityIds = await this.linkEntities(client, identity.tenant_id, space, id, candidate);
+          await this.writeGraph(client, identity, space, source, { itemId: id, sourceId, episodeId: meta.evidenceEpisodeId, entityIds });
         }
         await writeAudit(client, identity, {
           type: "memory.add",
@@ -671,6 +680,8 @@ export class MemoryWriter {
           return { op: "ADD", memory_item_id: id, status: "quarantined" } as const;
         }
         await this.markContested(client, identity.tenant_id, [row.memory_item_id]);
+        // WP-WIRE1b: begge id-er kommer fra denne skrivingen, og raden ble slått opp blant personens egne i samme rom.
+        if (this.options.links === true) await linkContradiction(client, identity.tenant_id, space, id, row.memory_item_id);
         await writeAudit(client, identity, {
           type: "memory.quarantined_conflict",
           payload: { candidate_item: id, conflicts_with: row.memory_item_id }
@@ -724,9 +735,8 @@ export class MemoryWriter {
           stricterItemSensitivity(itemSensitivity(space, { subject: row.subject, content: candidate.content }), candidateFloor(space, candidate)), sourceId
         ]
       );
-      if (candidate.entities && candidate.entities.length > 0 && newStatus === "active") {
-        await this.linkEntities(client, identity.tenant_id, space, row.memory_item_id, candidate);
-      }
+      const entityIds = newStatus === "active" ? await this.linkEntities(client, identity.tenant_id, space, row.memory_item_id, candidate) : [];
+      if (newStatus === "active") await this.writeGraph(client, identity, space, source, { itemId: row.memory_item_id, sourceId, episodeId: meta.evidenceEpisodeId, entityIds });
       // UENDRET fra før D-357: vektoren skrives ubetinget på enhver oppdatering
       // (også en som forblir 'quarantined') - IKKE endret her for å holde denne
       // fiksen avgrenset til re-add-etter-invalidert-bugen alene; en eventuell
@@ -1046,13 +1056,30 @@ export class MemoryWriter {
     }
   }
 
+  /** WP-WIRE1b: grafen for et minne som nå er AKTIVT. Kun med opsjonen `links`, og aldri fra ubetrodd innhold (innlimt tekst gir verken `related` eller `co_mentioned`). */
+  private async writeGraph(
+    client: pg.PoolClient,
+    identity: IdentityContext,
+    space: MemorySpace,
+    source: SourceRef,
+    written: { itemId: string; sourceId: string; episodeId: string | undefined; entityIds: readonly string[] }
+  ): Promise<void> {
+    if (this.options.links !== true || source.trust === "untrusted") return;
+    if (written.episodeId !== undefined) {
+      await linkRelatedItems(client, { tenantId: identity.tenant_id, space, ownerPersonId: identity.person_id, episodeId: written.episodeId, itemId: written.itemId });
+    }
+    await linkCoMentionedEntities(client, identity.tenant_id, space, written.sourceId, written.entityIds);
+  }
+
+  /** Entitetene minnet nevner; returnerer id-ene som ble koblet. */
   private async linkEntities(
     client: pg.PoolClient,
     tenantId: string,
     space: MemorySpace,
     itemId: string,
     candidate: MemoryCandidate
-  ): Promise<void> {
+  ): Promise<string[]> {
+    const linked: string[] = [];
     for (const entity of candidate.entities ?? []) {
       const key = `${entity.kind}:${entity.name.toLowerCase()}`;
       // D-386 (JARVIS-076): entity_id er PK uten tenant - samme (kind, name) i to tenanter kolliderte. Tenant-skopet hash-id.
@@ -1067,6 +1094,8 @@ export class MemoryWriter {
          VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
         [itemId, entityId, tenantId, space]
       );
+      linked.push(entityId);
     }
+    return linked;
   }
 }
