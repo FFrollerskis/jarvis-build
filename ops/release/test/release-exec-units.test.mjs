@@ -155,6 +155,22 @@ describe("tilstandsmappen", () => {
     expect(() => state.lkg()).toThrow("local_lkg_unreadable");
     writeFileSync(join(dir, "journal.json"), '{"version":2}');
     expect(() => state.journal()).toThrow("journal_unreadable");
+    // Neste skriving tar historikken fra reservekopien, ikke fra den ødelagte filen.
+    state.writeLkg({ git_sha: "d" });
+    expect(state.lkg().previous.map((entry) => entry.git_sha)).toEqual(["b", "c", "a"]);
+  });
+
+  it("running.json: mislykkes skrivingen, fjernes den gamle (ukjent er tryggere enn feil); pending-filen må ha en liste", () => {
+    const dir = temp();
+    const state = createState({ dir });
+    state.writeRunning({ source: "deploy", release_id: "r", git_sha: "a", images: { api: "sha256:1" }, tenant: "t" });
+    expect(state.running().git_sha).toBe("a");
+    expect(() => state.writeRunning({ source: "deploy", release_id: "r", git_sha: "b", images: { api: 1n }, tenant: "t" })).toThrow();
+    expect(state.running()).toBeNull();
+
+    expect(state.pending()).toEqual([]);
+    writeFileSync(join(dir, "pending-rollback.json"), '{"version":1}');
+    expect(() => state.pending()).toThrow("pending_rollback_unreadable");
   });
 
   it("en tilstandsmappe som ikke kan lages gir en tydelig kode, ikke en intern feil", () => {

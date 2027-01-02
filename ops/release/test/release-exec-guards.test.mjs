@@ -58,7 +58,10 @@ describe.skipIf(process.platform === "win32")("release-exec: compose-vaktene er 
       ["konstitusjonspinne", (s) => { s.api.environment.JARVIS_CONSTITUTION_MIN_VERSION = "1"; }, "release_plane_change_requires_manual_update", "api.environment.JARVIS_CONSTITUTION_MIN_VERSION"],
       ["ny vertsvariabel i miljøet", (s) => { s.api.environment.NY_NOKKEL = "${CANARY_SECRET:-}"; }, "new_host_variable_requires_manual_update", "services.api.environment.NY_NOKKEL"],
       ["ny vertsvariabel gjennom passthrough", (s) => { s.api.environment.ANNEN_VERTSVARIABEL = null; }, "new_host_variable_requires_manual_update", "services.api.environment.ANNEN_VERTSVARIABEL"],
-      ["ny vertsvariabel i en annen form", (s) => { s.worker.environment.NY = "prefiks-$CANARY_SECRET"; }, "new_host_variable_requires_manual_update", "services.worker.environment.NY"]
+      ["ny vertsvariabel i en annen form", (s) => { s.worker.environment.NY = "prefiks-$CANARY_SECRET"; }, "new_host_variable_requires_manual_update", "services.worker.environment.NY"],
+      ["en kjent vertsvariabel på et nytt sted", (s) => { s.worker.environment.KOPI = "${CANARY_SECRET:?}"; }, "new_host_variable_requires_manual_update", "services.worker.environment.KOPI"],
+      ["endret volum på toppnivå", (s, doc) => { doc.volumes["jarvis-pgdata"] = { external: true }; }, "infra_change_requires_manual_update", "seksjonen volumes"],
+      ["reservert tagg i bygget", (s) => { s.api.build = { ...s.api.build, tags: ["localhost/jarvis-release/migrate:trusted"] }; }, "reserved_image_reference", "api"]
     ];
     for (const [label, patch, reason, detail] of cases) {
       const { result } = await tryRelease(world, compose(patch));
@@ -85,13 +88,19 @@ describe.skipIf(process.platform === "win32")("release-exec: compose-vaktene er 
     doc.services.worker.env_file = ["../../config/local/flags.env"];
     doc.services.worker.security_opt = ["seccomp=../../config/local/worker-seccomp.json"];
     doc.services.worker.build = { context: "../..", dockerfile: "docker/worker.Dockerfile" };
+    doc.services.worker.label_file = ["../../config/local/labels.env"];
+    doc.configs = { app: { file: "../../config/local/app-config.txt" } };
+    doc.secrets = { token: { file: "../../config/local/secret-file.txt" } };
     const base = {
       "infra/local/docker-compose.yml": doc,
       "infra/local/api.seccomp.json": { defaultAction: "SCMP_ACT_ERRNO" },
       "config/local/app.conf": "a=1\n",
       "config/local/flags.env": "FLAG=1\n",
       "config/local/worker-seccomp.json": { defaultAction: "SCMP_ACT_ERRNO" },
-      "docker/worker.Dockerfile": "FROM scratch\n"
+      "docker/worker.Dockerfile": "FROM scratch\n",
+      "config/local/labels.env": "a=1\n",
+      "config/local/app-config.txt": "x=1\n",
+      "config/local/secret-file.txt": "a\n"
     };
     const world = await host(base);
     const built = builds(world);
@@ -101,7 +110,10 @@ describe.skipIf(process.platform === "win32")("release-exec: compose-vaktene er 
       ["config/local/app.conf", "a=2\n"],
       ["config/local/flags.env", "FLAG=2\n"],
       ["config/local/worker-seccomp.json", { defaultAction: "SCMP_ACT_ALLOW" }],
-      ["docker/worker.Dockerfile", "FROM scratch\nUSER root\n"]
+      ["docker/worker.Dockerfile", "FROM scratch\nUSER root\n"],
+      ["config/local/labels.env", "a=2\n"],
+      ["config/local/app-config.txt", "x=2\n"],
+      ["config/local/secret-file.txt", "b\n"]
     ]) {
       const original = base[path] ?? "FROM scratch\n";
       const { result } = await tryRelease(world, { ...base, [path]: changed });

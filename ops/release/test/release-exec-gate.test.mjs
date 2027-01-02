@@ -90,6 +90,23 @@ describe.skipIf(process.platform === "win32")("release-exec: porten får innhold
     expect(world.journal().phase).toBe("failed_before_switch");
   });
 
+  it("byttes registerets LKG mens det bygges, stoppes utrullingen før kandidatkode kjører med nøklene", async () => {
+    const { world, sha, release } = await ready();
+    world.setStage(release, "full");
+    expect((await world.run(["deploy", "--release", release, "--stage", "full", ...APPLY])).code).toBe(0);
+    const running = world.running();
+    const next = world.commit({ "apps/api/src/version.txt": "v3\n" });
+    const id = world.addRelease({ sha: next, stage: "canary" });
+    // LKG-en diffen ble regnet mot (forrige utgivelse) merkes som dårlig mens det bygges: registeret faller tilbake til grunnlinjen.
+    world.inject({ rolled_back_on_build: sha });
+    const before = candidatePlans(world).length;
+    const result = await deploy(world, id);
+    expect(result.code, result.all).toBe(3);
+    expect(result.stderr).toContain("lkg_changed_since_preflight");
+    expect(candidatePlans(world)).toHaveLength(before);
+    expect(world.running()).toEqual(running);
+  });
+
   it("avbrudd rett etter byggingen: ingen kandidatkode kjører med nøklene, og ingen utrulling registreres", async () => {
     const { world, release, lkgImages } = await ready();
     world.inject({ sigint_on_candidate_inspect: true });

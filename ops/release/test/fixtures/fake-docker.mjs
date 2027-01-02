@@ -75,7 +75,9 @@ function model(files, envPath, projectArg, { resolve: resolved = true } = {}) {
     service.environment = { ...fromFiles, ...(service.environment ?? {}) };
     delete service.env_file;
   }
-  return { name, services, networks: deep(merged.networks ?? {}), volumes: deep(merged.volumes ?? {}), files: files.map((f) => resolve(f)) };
+  // Som compose: `configs`/`secrets` er med i rendringen bare når de finnes.
+  const optional = Object.fromEntries(["configs", "secrets"].filter((key) => merged[key] !== undefined).map((key) => [key, deep(merged[key])]));
+  return { name, services, networks: deep(merged.networks ?? {}), volumes: deep(merged.volumes ?? {}), ...optional, files: files.map((f) => resolve(f)) };
 }
 
 function contextFiles(root, dir = root, ignored = []) {
@@ -104,6 +106,12 @@ function build(state, m, services) {
     const behaviour = { ...(readJson(join(context, "apps", "api", "behaviour.json")) ?? {}), ...(readJson(join(context, "config", "charlie-personality.json"))?.fake_behaviour ?? {}) };
     process.stdout.write(`#1 [${name}] building from ${service.build.dockerfile}\n`);
     if (behaviour.build_fails === true || state.inject.build_fails === name) fail(`fake build of ${name} failed`);
+    // Registeret endres mens bygget går (f.eks. eieren merker gjeldende LKG som tilbakerullet fra et annet skall).
+    if (state.inject.rolled_back_on_build !== undefined) {
+      state.register.rolled_back.push(state.inject.rolled_back_on_build);
+      delete state.inject.rolled_back_on_build;
+      save(state);
+    }
     if (state.inject.sigint_parent_on_build === true) {
       delete state.inject.sigint_parent_on_build;
       save(state);
@@ -213,6 +221,9 @@ function fakeRegister(state, args) {
     if (!recording) register.preflights = (register.preflights ?? 0) + 1;
     const denied = !recording && register.preflights >= (state.inject.preflight_deny_from ?? Infinity) ? ["freeze:kill_switch_active"] : [];
     const reasons = gate(r, stage, [...denied, ...(recording ? register.deny_gate : register.deny_preflight)]);
+    // Som den ekte porten: LKG-en diffen ble regnet mot må fortsatt være registerets.
+    const current = lkgFor(r.git_sha);
+    if (flag("expect-lkg") !== undefined && current !== null && current.git_sha !== flag("expect-lkg")) reasons.push("lkg_changed_since_preflight");
     const allowed = reasons.length === 0;
     if (recording) register.events.push({ type: allowed ? "deploy" : "refused", release_id: r.release_id, stage, reasons });
     // Avbrudd mens porten svarer: utføreren får signalet før den har lest svaret.
@@ -314,7 +325,7 @@ function compose(state, argv) {
   const m = model(files, envPath, project, { resolve: !raw });
   if (command === "config") {
     state.configCalls = [...(state.configCalls ?? []), { files: m.files, buildSha: process.env.JARVIS_BUILD_SHA ?? null, raw }];
-    process.stdout.write(JSON.stringify({ name: m.name, services: m.services, networks: m.networks, volumes: m.volumes }));
+    process.stdout.write(JSON.stringify({ name: m.name, services: m.services, networks: m.networks, volumes: m.volumes, configs: m.configs, secrets: m.secrets }));
     return;
   }
   if (command === "build") return build(state, m, rest);
