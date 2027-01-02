@@ -241,7 +241,8 @@ describe("modellveien får aldri journalen (kun eierens HTTP-rute)", () => {
   it("HTTP-merket settes kun ett sted i produksjonskoden: i `/control`-ruten i server.ts", () => {
     const root = join(HERE, "..", "..", "..");
     // Et sted som SETTER merket (egenskap, tilordning eller kortform) - ikke lesing (`context.resultAudience`), ikke typedeklarasjonen (`resultAudience?:`) og ikke gatewayens videreføring av kallerens verdi.
-    const setter = /(?<![.\w])resultAudience\s*(?::|=(?!=)|[,}])/;
+    // Også `x.resultAudience = …` og `["resultAudience"]: …`; av gatewayens videreføring unntas kun selve uttrykket, aldri resten av linjen.
+    const setter = /(?<!\w)resultAudience["'`\]]*\s*(?::|=(?!=))|(?<![.\w])resultAudience\s*[,}]/;
     const hits: string[] = [];
     const walk = (dir: string): void => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -249,7 +250,7 @@ describe("modellveien får aldri journalen (kun eierens HTTP-rute)", () => {
         if (entry.isDirectory()) { if (entry.name !== "node_modules") walk(path); }
         else if (/\.(ts|mts|js|mjs)$/.test(entry.name)) {
           for (const line of readFileSync(path, "utf8").split("\n")) {
-            if (setter.test(line) && !/^\s*(\*|\/\/|\/\*)/.test(line) && !line.includes("resultAudience: request.resultAudience")) hits.push(`${relative(root, path)}: ${line.trim()}`);
+            if (setter.test(line.replace(/resultAudience: request\.resultAudience(?=\s*[},])/g, "")) && !/^\s*(\*|\/\/|\/\*)/.test(line)) hits.push(`${relative(root, path)}: ${line.trim()}`);
           }
         }
       }
