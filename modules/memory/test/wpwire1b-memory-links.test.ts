@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import { createPool, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
@@ -271,6 +271,134 @@ describe("lenkene utvider ikke hva en kanal uten step-up får", () => {
     expect((await via(w.tenant, "hytte på fjellet"))["Eieren har diabetes og tar insulin"]).toBe("link");
     const onTelegram = await retriever.search({ ...identity(w.tenant), channel: "telegram" }, { spaces: ["personal"], query: "hytte på fjellet", kinds: ["item"] });
     expect(onTelegram.map((r) => r.content)).toEqual(["Eieren har en hytte på fjellet"]);
+  });
+});
+
+const klinikk = { kind: "organisasjon", name: "Klinikk Vest" };
+const onTelegram = async (tenant: string, query: string): Promise<Array<[string, string | undefined]>> =>
+  (await retriever.search({ ...identity(tenant), channel: "telegram" }, { spaces: ["personal"], query, kinds: ["item"] })).map((r) => [r.content, r.via]);
+const contextText = async (tenant: string, query: string, channel: "web" | "telegram" = "web"): Promise<string> => (await retriever.contextWithMeta({ ...identity(tenant), channel }, query)).text;
+
+describe("en relasjon brukes bare med levende og synlig bevis", () => {
+  /** To åpne minner (hver sin ytring) og, eventuelt, et koblingsminne som nevner begge entitetene. */
+  async function coffeeWorld(link: string | null): Promise<World> {
+    const w = await world();
+    await say(w.linked, w.tenant, "Ola liker kaffe", [{ subject: "kaffe", content: "Ola liker kaffe", entities: [ola] }]);
+    await say(w.linked, w.tenant, "Klinikk Vest ligger i Storgata fem", [{ subject: "adresse", content: "Klinikk Vest ligger i Storgata fem", entities: [klinikk] }]);
+    if (link !== null) await say(w.linked, w.tenant, link, [{ subject: "kobling", content: link, entities: [ola, klinikk] }]);
+    return w;
+  }
+
+  it("et skjult minne endrer aldri hva en kanal uten step-up får (treff, utvidelser og kontekstblokk)", async () => {
+    const without = await coffeeWorld(null);
+    const hidden = await coffeeWorld("Ola tar insulin og går til behandling hos Klinikk Vest");
+    expect((await admin.query("SELECT sensitivity FROM memory_items WHERE tenant_id = $1 AND subject = 'kobling'", [hidden.tenant])).rows).toEqual([{ sensitivity: "special" }]);
+    expect(await onTelegram(hidden.tenant, "kaffe")).toEqual(await onTelegram(without.tenant, "kaffe"));
+    expect(await onTelegram(hidden.tenant, "kaffe")).toEqual([["Ola liker kaffe", "search"]]);
+    expect(await contextText(hidden.tenant, "kaffe", "telegram")).not.toContain("Storgata");
+    // Kontroll: på eierens egen kanal bærer det samme minnet koblingen.
+    expect((await via(hidden.tenant, "kaffe"))["Klinikk Vest ligger i Storgata fem"]).toBe("relation");
+  });
+
+  it("«Glem» av koblingsminnet gjør at koblingen ikke lenger brukes, verken i søket eller i kontekstblokken", async () => {
+    const w = await coffeeWorld("Ola jobber hos Klinikk Vest");
+    expect((await via(w.tenant, "kaffe"))["Klinikk Vest ligger i Storgata fem"]).toBe("relation");
+    expect(await contextText(w.tenant, "kaffe")).toContain("Storgata");
+    await w.linked.invalidate(identity(w.tenant), "personal", await itemId(w.tenant, "Ola jobber hos Klinikk Vest"), "glemt");
+    expect(await relations(w.tenant)).toHaveLength(1); // raden står, men har ikke lenger noe levende bevis
+    expect((await via(w.tenant, "kaffe"))["Klinikk Vest ligger i Storgata fem"]).toBeUndefined();
+    expect(await contextText(w.tenant, "kaffe")).not.toContain("Storgata");
+  });
+});
+
+describe("utvidelsen med og uten graf", () => {
+  it("seks fakta om samme person i én ytring: like mange utvidede treff med opsjonen som uten (et minne tar én plass)", async () => {
+    const words = ["kajakk", "trekkspill", "sjakkbrett", "pelargonium", "kompass", "vaffeljern"];
+    const counts: number[] = [];
+    for (const writer of ["plain", "linked"] as const) {
+      const w = await world();
+      await say(w[writer], w.tenant, `Ola eier ${words.join(" og ")}`, words.map((word) => ({ subject: word, content: `Ola eier en ${word}`, entities: [ola] })));
+      const found = await search(w.tenant, "kajakk");
+      expect(found[0]?.content).toBe("Ola eier en kajakk");
+      counts.push(found.length);
+    }
+    expect(counts).toEqual([6, 6]);
+  });
+
+  it("et beskyttet minne fortrenger aldri et åpent fra `related`-koblingene i samme ytring", async () => {
+    const w = await world();
+    const open = (word: string) => ({ subject: word, content: `Eieren eier en ${word}` });
+    const facts = [open("kajakk"), open("trekkspill"), open("sjakkbrett"), open("pelargonium"), open("kompass"), { subject: "medisin", content: "Eieren har diabetes og tar insulin" }, open("vaffeljern")];
+    await say(w.linked, w.tenant, "Eieren eier ting og tar insulin", facts);
+    const last = await itemId(w.tenant, "Eieren eier en vaffeljern");
+    const partners = (await links(w.tenant)).filter((l) => l.from_item_id === last || l.to_item_id === last).map((l) => (l.from_item_id === last ? l.to_item_id : l.from_item_id));
+    const expected = await Promise.all(["kajakk", "trekkspill", "sjakkbrett", "pelargonium", "kompass"].map((word) => itemId(w.tenant, `Eieren eier en ${word}`)));
+    expect(partners.sort()).toEqual(expected.sort());
+  });
+});
+
+describe("grafen ved gjentatte og oppdaterte emner", () => {
+  it("samme emne to ganger i én ytring etter et annet faktum: oppdateringen får relasjonen sin uten feil", async () => {
+    const errors = vi.spyOn(console, "error");
+    const w = await world();
+    await say(w.linked, w.tenant, "Jeg har en hund og jobber i Oslo, nei Bergen hos Nordlys med Ola", [
+      { subject: "hund", content: "Eieren har en hund" },
+      { subject: "sted", content: "Eieren jobber i Oslo" },
+      { subject: "sted", content: "Eieren jobber i Bergen hos Nordlys med Ola", entities: [ola, nordlys] }
+    ]);
+    expect(errors.mock.calls.filter((call) => String(call[0]).includes("memory_graph_write_failed"))).toEqual([]);
+    errors.mockRestore();
+    expect(await relations(w.tenant)).toHaveLength(1);
+    expect(await links(w.tenant)).toHaveLength(1);
+  });
+
+  it("en oppdatering av et forslag i karantene skriver ingen graf", async () => {
+    const w = await world();
+    await say(w.linked, w.tenant, "Jeg tror Ola har en båt", [{ subject: "båt", content: "Ola har kanskje en båt", confidence: 0.2, entities: [ola, nordlys] }]);
+    await say(w.linked, w.tenant, "Ola har en sykkel, og båten ligger hos Nordlys", [
+      { subject: "sykkel", content: "Ola har en sykkel" },
+      { subject: "båt", content: "Ola har en båt hos Nordlys", entities: [ola, nordlys] }
+    ]);
+    expect((await admin.query("SELECT status, content FROM memory_items WHERE tenant_id = $1 AND subject = 'båt'", [w.tenant])).rows).toEqual([{ status: "quarantined", content: "Ola har en båt hos Nordlys" }]);
+    expect(await links(w.tenant)).toEqual([]);
+    expect(await relations(w.tenant)).toEqual([]);
+  });
+
+  it("en oppdatering fra en annen kilde gir relasjonen den NYE kilden", async () => {
+    const w = await world();
+    await say(w.linked, w.tenant, "Jeg jobber i Oslo", [{ subject: "sted", content: "Eieren jobber i Oslo" }]);
+    await say(w.linked, w.tenant, "Notat: jeg jobber nå hos Nordlys med Ola", [{ subject: "sted", content: "Eieren jobber hos Nordlys med Ola", entities: [ola, nordlys] }], "p1", { kind: "manual", ref: "notat-1", trust: "trusted" });
+    const source = (await admin.query("SELECT source_id FROM memory_items WHERE tenant_id = $1 AND subject = 'sted'", [w.tenant])).rows[0].source_id as string;
+    expect(source).not.toBe(`src-${w.tenant}-conversation-ses-${w.tenant}-p1`);
+    expect((await relations(w.tenant)).map((r) => r.source_id)).toEqual([source]);
+  });
+});
+
+describe("en feil i grafen koster aldri faktumet", () => {
+  it("feiler grafskrivingen, lagres faktumene likevel, bare grafen rulles tilbake, og feilen logges uten hemmeligheter", async () => {
+    const w = await world();
+    const token = ["sk", "proj", "x".repeat(24)].join("-");
+    await admin.query(`CREATE FUNCTION wire1b_graph_boom() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.tenant_id = '${w.tenant}' THEN RAISE EXCEPTION 'synthetisk feil %', '${token}'; END IF; RETURN NEW; END $$`);
+    await admin.query("CREATE TRIGGER wire1b_graph_boom BEFORE INSERT ON relations FOR EACH ROW EXECUTE FUNCTION wire1b_graph_boom()");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const outcomes = await say(w.linked, w.tenant, "Ola jobber hos Nordlys og har kontor der", [
+        { subject: "jobb", content: "Ola jobber hos Nordlys", entities: [ola, nordlys] },
+        { subject: "kontor", content: "Ola har kontor hos Nordlys", entities: [ola, nordlys] }
+      ]);
+      expect(outcomes.map((o) => o.op)).toEqual(["ADD", "ADD"]);
+      expect((await admin.query("SELECT status FROM memory_items WHERE tenant_id = $1", [w.tenant])).rows).toEqual([{ status: "active" }, { status: "active" }]);
+      expect(await relations(w.tenant)).toEqual([]);
+      expect(await links(w.tenant)).toEqual([]); // også `related` fra samme skriving rulles tilbake
+      const logged = errors.mock.calls.map((call) => String(call[0])).filter((line) => line.includes("memory_graph_write_failed"));
+      expect(logged).toHaveLength(2);
+      expect(logged.join("\n")).toContain("synthetisk feil");
+      expect(logged.join("\n")).not.toContain(token);
+    } finally {
+      errors.mockRestore();
+      await admin.query("DROP TRIGGER wire1b_graph_boom ON relations");
+      await admin.query("DROP FUNCTION wire1b_graph_boom()");
+    }
   });
 });
 

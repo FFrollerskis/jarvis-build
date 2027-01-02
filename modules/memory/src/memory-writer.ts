@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { OWNER_STEP_UP_CHANNELS, channelShowsProtectedData, type IdentityContext, type MemorySpace, type TrustLevel } from "@jarvis/contracts";
-import { ErasedDuringWriteError, assertOrgDirectWrite, containsSecret, enterErasureFence, readErasureMark, withTenantTransaction, writeAudit, type ErasureMark } from "@jarvis/core";
+import { ErasedDuringWriteError, assertOrgDirectWrite, containsSecret, enterErasureFence, readErasureMark, redactForLog, withTenantTransaction, writeAudit, type ErasureMark } from "@jarvis/core";
 import type { PolicyGateway } from "@jarvis/policy";
 import { classifyContentSensitivity } from "@jarvis/model-gateway";
 import { assertLocalEmbedding, type EmbeddingProvider } from "./embedding.ts";
@@ -681,7 +681,7 @@ export class MemoryWriter {
         }
         await this.markContested(client, identity.tenant_id, [row.memory_item_id]);
         // WP-WIRE1b: begge id-er kommer fra denne skrivingen, og raden ble slått opp blant personens egne i samme rom.
-        if (this.options.links === true) await linkContradiction(client, identity.tenant_id, space, id, row.memory_item_id);
+        if (this.options.links === true) await this.inGraphSavepoint(client, () => linkContradiction(client, identity.tenant_id, space, id, row.memory_item_id));
         await writeAudit(client, identity, {
           type: "memory.quarantined_conflict",
           payload: { candidate_item: id, conflicts_with: row.memory_item_id }
@@ -1065,10 +1065,24 @@ export class MemoryWriter {
     written: { itemId: string; sourceId: string; episodeId: string | undefined; entityIds: readonly string[] }
   ): Promise<void> {
     if (this.options.links !== true || source.trust === "untrusted") return;
-    if (written.episodeId !== undefined) {
-      await linkRelatedItems(client, { tenantId: identity.tenant_id, space, ownerPersonId: identity.person_id, episodeId: written.episodeId, itemId: written.itemId });
+    await this.inGraphSavepoint(client, async () => {
+      if (written.episodeId !== undefined) {
+        await linkRelatedItems(client, { tenantId: identity.tenant_id, space, ownerPersonId: identity.person_id, episodeId: written.episodeId, itemId: written.itemId });
+      }
+      await linkCoMentionedEntities(client, identity.tenant_id, space, written.sourceId, written.entityIds);
+    });
+  }
+
+  /** WP-WIRE1b: grafen er tillegg til minnet og kan aldri koste faktumet: den skrives under et eget SAVEPOINT i minnets transaksjon; feiler den, rulles bare grafen tilbake og feilen logges. */
+  private async inGraphSavepoint(client: pg.PoolClient, write: () => Promise<void>): Promise<void> {
+    await client.query("SAVEPOINT memory_graph");
+    try {
+      await write();
+    } catch (err) {
+      await client.query("ROLLBACK TO SAVEPOINT memory_graph");
+      console.error(JSON.stringify({ msg: "memory_graph_write_failed", error: redactForLog(err instanceof Error ? err.message : String(err), 200) }));
     }
-    await linkCoMentionedEntities(client, identity.tenant_id, space, written.sourceId, written.entityIds);
+    await client.query("RELEASE SAVEPOINT memory_graph");
   }
 
   /** Entitetene minnet nevner; returnerer id-ene som ble koblet. */

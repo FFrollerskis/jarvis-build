@@ -27,14 +27,14 @@ export interface RelatedScope {
   itemId: string;
 }
 
-/** `related` mellom det skrevne minnet og de andre AKTIVE minnene fra samme episode (samme eier). */
+/** `related` mellom det skrevne minnet og de andre AKTIVE minnene fra samme episode (samme eier). Beskyttede (`special`) tar bare ledige plasser, så de aldri fortrenger et åpent minne fra de som kobles. */
 export async function linkRelatedItems(client: pg.PoolClient, scope: RelatedScope): Promise<void> {
   await client.query(
     `INSERT INTO memory_links (tenant_id, space, from_item_id, to_item_id, kind, score, created_by)
      SELECT $1::text, $2::text, LEAST(o.memory_item_id, $5::text), GREATEST(o.memory_item_id, $5::text), 'related', 1, $6::text
        FROM (SELECT memory_item_id FROM memory_items
               WHERE tenant_id = $1 AND space = $2 AND owner_person_id = $3 AND evidence_episode_id = $4 AND status = 'active' AND memory_item_id <> $5
-              ORDER BY created_at DESC, memory_item_id LIMIT ${MAX_RELATED_LINKS}) o
+              ORDER BY (sensitivity = 'special'), created_at DESC, memory_item_id LIMIT ${MAX_RELATED_LINKS}) o
      ON CONFLICT DO NOTHING`,
     [scope.tenantId, scope.space, scope.ownerPersonId, scope.episodeId, scope.itemId, CREATED_BY]
   );

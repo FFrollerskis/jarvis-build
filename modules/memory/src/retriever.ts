@@ -214,6 +214,26 @@ export class MemoryRetriever {
   }
 
   /**
+   * WP-WIRE1b: relasjonene søket kan følge fra `itemIds`. En relasjon brukes bare når et AKTIVT minne med relasjonens kilde knytter begge entitetene (et glemt, avvist eller omskrevet minne bærer den ikke lenger), og
+   * utenfor eierens kanaler bare når dette beviset selv kunne vært vist (samme vurdering som direktesøket): et skjult minne påvirker aldri hva en slik kanal får.
+   */
+  private async backedRelations(client: pg.PoolClient, scope: RetrievalScope, itemIds: readonly string[], restricted: boolean): Promise<string[]> {
+    const result = await client.query(
+      `SELECT r.relation_id, ev.memory_item_id AS evidence_id, ev.tenant_id, ev.space
+         FROM relations r
+         JOIN memory_items ev ON ev.tenant_id = r.tenant_id AND ev.space = r.space AND ev.source_id = r.source_id AND ev.status = 'active'
+         JOIN memory_item_entities a ON a.memory_item_id = ev.memory_item_id AND a.entity_id = r.from_entity
+         JOIN memory_item_entities b ON b.memory_item_id = ev.memory_item_id AND b.entity_id = r.to_entity
+        WHERE r.from_entity IN (SELECT entity_id FROM memory_item_entities WHERE memory_item_id = ANY($1))
+           OR r.to_entity IN (SELECT entity_id FROM memory_item_entities WHERE memory_item_id = ANY($1))`,
+      [itemIds]
+    );
+    const rows = this.guard.admit(result.rows as Array<{ relation_id: string; evidence_id: string; tenant_id: string; space: string }>, { ...scope, entry: "memory:MemoryRetriever.search#relation_evidence" });
+    const open = restricted ? await this.openItemIds(client, scope, [...new Set(rows.map((r) => r.evidence_id))]) : undefined;
+    return [...new Set(rows.filter((r) => open === undefined || open.has(r.evidence_id)).map((r) => r.relation_id))];
+  }
+
+  /**
    * WP-SECFIX19: hvilke kandidater (minner, ytringer, sammendrag) som kan vises utenfor eierens kanaler. Et sammendrag bygger på minner: det vises bare når teksten er åpen OG alle kildene er kjent og åpne
    * (kan opphavet ikke utelukke noe beskyttet, holdes det unna).
    */
@@ -434,31 +454,36 @@ export class MemoryRetriever {
       // ---- Relasjons- og lenkeutvidelse (1 hopp): items som deler entiteter eller er lenket til topptreffene ----
       const topItemIds = ranked.filter((r) => r.kind === "item").slice(0, 3).map((r) => r.memory_item_id);
       if (topItemIds.length > 0 && kinds.has("item")) {
+        // WP-WIRE1b: kun relasjoner med levende (og for kanalen synlig) bevis; ett minne per rad (gruppert FØR grensen), så et minne nådd på to måter ikke tar to av plassene.
+        const relationIds = await this.backedRelations(client, scope, topItemIds, restricted);
         const related = await client.query(
-          `SELECT DISTINCT m.memory_item_id AS id, m.subject, m.content, m.type, m.space, m.valid_from, m.valid_to,
+          `SELECT m.memory_item_id AS id, m.subject, m.content, m.type, m.space, m.valid_from, m.valid_to,
                   m.has_conflict, m.observed_at, m.importance, m.keywords, m.last_accessed_at, m.trust_level, m.sensitivity,
                   s.kind AS source_kind, s.ref AS source_ref, m.tenant_id AS tenant_id, x.via
              FROM (
-               SELECT me2.memory_item_id, 'relation'::text AS via
-                 FROM memory_item_entities me1
-                 JOIN relations r ON (r.from_entity = me1.entity_id OR r.to_entity = me1.entity_id)
-                 JOIN memory_item_entities me2
-                   ON me2.entity_id IN (r.from_entity, r.to_entity) AND me2.memory_item_id <> me1.memory_item_id
-                WHERE me1.memory_item_id = ANY($1)
-               UNION
-               SELECT me2.memory_item_id, 'relation'::text
-                 FROM memory_item_entities me1
-                 JOIN memory_item_entities me2 ON me2.entity_id = me1.entity_id AND me2.memory_item_id <> me1.memory_item_id
-                WHERE me1.memory_item_id = ANY($1)
-               UNION
-               SELECT l.to_item_id, 'link'::text FROM memory_links l WHERE l.from_item_id = ANY($1)
-               UNION
-               SELECT l.from_item_id, 'link'::text FROM memory_links l WHERE l.to_item_id = ANY($1)
+               SELECT u.memory_item_id, min(u.via) AS via FROM (
+                 SELECT me2.memory_item_id, 'relation'::text AS via
+                   FROM memory_item_entities me1
+                   JOIN relations r ON (r.from_entity = me1.entity_id OR r.to_entity = me1.entity_id) AND r.relation_id = ANY($2)
+                   JOIN memory_item_entities me2
+                     ON me2.entity_id IN (r.from_entity, r.to_entity) AND me2.memory_item_id <> me1.memory_item_id
+                  WHERE me1.memory_item_id = ANY($1)
+                 UNION
+                 SELECT me2.memory_item_id, 'relation'::text
+                   FROM memory_item_entities me1
+                   JOIN memory_item_entities me2 ON me2.entity_id = me1.entity_id AND me2.memory_item_id <> me1.memory_item_id
+                  WHERE me1.memory_item_id = ANY($1)
+                 UNION
+                 SELECT l.to_item_id, 'link'::text FROM memory_links l WHERE l.from_item_id = ANY($1)
+                 UNION
+                 SELECT l.from_item_id, 'link'::text FROM memory_links l WHERE l.to_item_id = ANY($1)
+               ) u
+               GROUP BY u.memory_item_id
              ) x
              JOIN memory_items m ON m.memory_item_id = x.memory_item_id AND m.status = 'active'
              JOIN memory_sources s ON s.source_id = m.source_id${restricted ? "\n            ORDER BY id" : ""}
             LIMIT ${cap(LINK_LIMIT)}`,
-          [topItemIds]
+          [topItemIds, relationIds]
         );
         let linked = this.guard.admit(related.rows as Row[], scope);
         if (restricted) {
