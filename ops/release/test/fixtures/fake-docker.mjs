@@ -1,0 +1,292 @@
+#!/usr/bin/env node
+/**
+ * Falsk `docker`/`docker compose` for utførerens flyttester (ingen Docker i testmiljøet). Tilstanden (images, tagger, containere, anvendte migrasjoner, register) ligger i JSON-filen `FAKE_DOCKER_STATE`, slik at
+ * utføreren (en ekte prosess) snakker med «daemonen» på samme måte som med ekte docker. Compose-filene i testrepoet er JSON (gyldig YAML). Et bygg gir en image-id som er en hash av byggekonteksten,
+ * så innholdet i commiten avgjør oppførselen (f.eks. `apps/api/behaviour.json` gjør api-imaget usunt). Feil injiseres via `state.inject`. Kun for tester; ingenting her kjøres av repoet ellers.
+ */
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
+
+const statePath = process.env.FAKE_DOCKER_STATE;
+const load = () => JSON.parse(readFileSync(statePath, "utf8"));
+const save = (state) => {
+  writeFileSync(`${statePath}.tmp`, JSON.stringify(state, null, 1));
+  renameSync(`${statePath}.tmp`, statePath);
+};
+const fail = (message, code = 1) => {
+  process.stderr.write(`${message}\n`);
+  process.exit(code);
+};
+const sha = (text) => createHash("sha256").update(text).digest("hex");
+const readJson = (path) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null);
+
+function envFile(path) {
+  const out = {};
+  for (const line of readFileSync(path, "utf8").split("\n")) {
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
+    if (match) out[match[1]] = match[2];
+  }
+  return out;
+}
+
+const interpolate = (text, env) => text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?])([^}]*))?\}/g, (_, name, op, arg) => {
+  const value = env[name];
+  if (op === ":-") return value ? value : (arg ?? "");
+  if (op === "-") return value !== undefined ? value : (arg ?? "");
+  if (op === ":?" || op === "?") {
+    if (value === undefined || (op === ":?" && value === "")) fail(`required variable ${name} is missing`);
+    return value;
+  }
+  return value ?? "";
+});
+
+function model(files, envPath, projectArg) {
+  const env = { ...envFile(envPath), ...process.env };
+  let merged = null;
+  for (const file of files) {
+    if (!existsSync(file)) fail(`no such compose file: ${file}`);
+    const doc = JSON.parse(readFileSync(file, "utf8"));
+    if (merged === null) merged = doc;
+    else for (const [name, service] of Object.entries(doc.services ?? {})) merged.services[name] = { ...merged.services[name], ...service };
+  }
+  const dir = dirname(resolve(files[0]));
+  const name = projectArg ?? env.COMPOSE_PROJECT_NAME ?? merged.name ?? basename(dir);
+  const deep = (v) => (Array.isArray(v) ? v.map(deep) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : typeof v === "string" ? interpolate(v, env) : v);
+  const services = deep(merged.services);
+  for (const service of Object.values(services)) if (service.build) service.build = { ...service.build, context: resolve(dir, service.build.context) };
+  return { name, services, networks: deep(merged.networks ?? {}), volumes: deep(merged.volumes ?? {}), files: files.map((f) => resolve(f)) };
+}
+
+function contextFiles(root, dir = root) {
+  const out = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    if ([".git", "node_modules", "docs", "var"].includes(entry.name) || entry.name.endsWith(".md") || entry.name.startsWith(".env")) continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...contextFiles(root, path));
+    else out.push(`${relative(root, path)}:${sha(readFileSync(path))}`);
+  }
+  return out;
+}
+
+const imageRef = (m, service) => m.services[service]?.image ?? `${m.name}-${service}`;
+
+function build(state, m, services) {
+  for (const name of services) {
+    const service = m.services[name];
+    if (!service?.build) fail(`service ${name} has no build section`);
+    const context = service.build.context;
+    const behaviour = readJson(join(context, "apps", "api", "behaviour.json")) ?? {};
+    process.stdout.write(`#1 [${name}] building from ${service.build.dockerfile}\n`);
+    if (behaviour.build_fails === true || state.inject.build_fails === name) fail(`fake build of ${name} failed`);
+    if (state.inject.sigint_parent_on_build === true) {
+      delete state.inject.sigint_parent_on_build;
+      save(state);
+      process.kill(process.ppid, "SIGINT");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
+    }
+    const id = `sha256:${sha(JSON.stringify([name, service.build.dockerfile, contextFiles(context)]))}`;
+    const migrationsDir = join(context, "modules", "core", "src", "db", "migrations");
+    state.records[id] = { service: name, behaviour, migrations: existsSync(migrationsDir) ? readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort() : [] };
+    state.images[imageRef(m, name)] = id;
+  }
+}
+
+function up(state, m, services) {
+  if (state.inject.fail_up_times > 0) {
+    state.inject.fail_up_times -= 1;
+    save(state);
+    fail("fake up failed");
+  }
+  let started = 0;
+  for (const name of services) {
+    if (state.inject.fail_up_after === started) {
+      delete state.inject.fail_up_after;
+      save(state);
+      fail(`fake up failed after ${started} services`);
+    }
+    const image = state.images[imageRef(m, name)] ?? (m.services[name].build ? null : `sha256:${sha(imageRef(m, name))}`);
+    if (!image) fail(`no image for ${name}`);
+    const behaviour = state.records[image]?.behaviour ?? {};
+    const health = m.services[name].healthcheck ? (behaviour.health?.[name] ?? "healthy") : "none";
+    const crashing = (behaviour.crashloop ?? []).includes(name);
+    state.containers[name] = [{ id: randomBytes(32).toString("hex"), image, status: "running", health, restarts: 0, crashing, configFiles: m.files.join(",") }];
+    started += 1;
+    if (state.inject.kill_parent_after === started) {
+      delete state.inject.kill_parent_after;
+      save(state);
+      process.kill(process.ppid, "SIGKILL");
+      process.exit(0);
+    }
+    if (state.inject.sigint_parent_after === started) {
+      delete state.inject.sigint_parent_after;
+      save(state);
+      process.kill(process.ppid, "SIGINT");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    }
+  }
+}
+
+/** Minimal registerattrapp med samme utskriftsform som `release-cli.ts` (den ekte CLI-en brukes i `ev8b-release-exec-flow-db.test.ts`). */
+function fakeRegister(state, args) {
+  const register = state.register;
+  const flag = (name) => (args.includes(`--${name}`) ? args[args.indexOf(`--${name}`) + 1] : undefined);
+  const out = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
+  const refuse = (reason) => fail(`avslått: ${reason}`, 3);
+  const rolledBack = (sha_) => register.rolled_back.includes(sha_);
+  const lkgFor = (excluded) => {
+    const found = [...register.manifests].reverse().find((m) => m.lkg && m.git_sha !== excluded && !rolledBack(m.git_sha));
+    return found ? { release_id: found.release_id, git_sha: found.git_sha, images: found.images, config_hash: found.config_hash, migration_head: found.migration_head, recorded_at: "2027-01-01T00:00:00.000Z", attested_only: found.release_id === null, manual_baseline: false } : null;
+  };
+  const release = () => {
+    const id = flag("release");
+    const found = register.releases[id];
+    if (!found) refuse("release_unknown");
+    return found;
+  };
+  if (register.unavailable === true) fail("feil: Error (meldingen gjengis ikke)", 3);
+  const command = args[0] === "record" ? `record ${args[1]}` : args[0];
+  if (command !== "lkg" && register.flag !== "on") fail("utgivelsesplanet er av (JARVIS_EV_RELEASE_PLANE er ikke «on»): release_plane_off", 3);
+  if (command === "lkg") {
+    const r = flag("release") ? release() : null;
+    out({ msg: "release_lkg", release: r ? { release_id: r.release_id, git_sha: r.git_sha, stage: r.stage } : null, chain_ok: register.chain_ok, lkg: lkgFor(r?.git_sha ?? null) });
+    return;
+  }
+  const gate = (r, stage, extra) => {
+    const reasons = [...extra];
+    if (r.stage !== stage) reasons.push("deploy_stage_not_authorized");
+    if (rolledBack(r.git_sha)) reasons.push("release_rolled_back");
+    return reasons;
+  };
+  if (command === "preflight" || command === "record deploy") {
+    const r = release();
+    const stage = flag("stage");
+    const recording = command === "record deploy";
+    if (recording && flag("confirm") !== register.tenant) fail("--confirm må være nøyaktig den konfigurerte tenant-id-en", 2);
+    const reasons = gate(r, stage, recording ? register.deny_gate : register.deny_preflight);
+    const allowed = reasons.length === 0;
+    if (recording) register.events.push({ type: allowed ? "deploy" : "refused", release_id: r.release_id, stage, reasons });
+    out({ msg: recording ? "release_deploy_gate" : "release_preflight", release_id: r.release_id, git_sha: r.git_sha, change_class: r.change_class, kind: "config", release_stage: r.stage, deploy_stage: stage, allowed, reasons, lkg: lkgFor(r.git_sha), budget: null, ...(recording ? { recorded: allowed } : {}) });
+    save(state);
+    if (!allowed) process.exit(3);
+    return;
+  }
+  if (command === "record manifest") {
+    if (flag("confirm") !== register.tenant) fail("--confirm må være nøyaktig den konfigurerte tenant-id-en", 2);
+    const body = JSON.parse(readFileSync(0, "utf8"));
+    const manifest = { release_id: flag("release") ?? null, git_sha: flag("sha"), health: flag("health"), lkg: args.includes("--lkg"), ...body };
+    if (register.fail_record_manifest === true) fail("feil: Error (meldingen gjengis ikke)", 3);
+    if (manifest.lkg && manifest.release_id === null && !args.includes("--manual-baseline") && lkgFor(null) && lkgFor(null).git_sha !== manifest.git_sha) refuse("lkg_manual_baseline_required");
+    register.manifests.push(manifest);
+    register.events.push({ type: "manifest", release_id: manifest.release_id, health: manifest.health, lkg: manifest.lkg });
+    process.stdout.write(`registrert: manifest ${register.manifests.length}\n`);
+    save(state);
+    return;
+  }
+  if (command === "record rollback") {
+    const r = release();
+    register.rolled_back.push(r.git_sha);
+    register.events.push({ type: "rollback", release_id: r.release_id, reason: flag("reason") });
+    process.stdout.write("registrert: tilbakerulling\n");
+    save(state);
+    return;
+  }
+  fail("bruksfeil: ukjent kommando", 2);
+}
+
+function run(state, m, rest) {
+  const options = rest.filter((a) => a === "--rm" || a === "--no-deps" || a === "-T");
+  const [serviceName, ...command] = rest.slice(options.length);
+  const service = m.services[serviceName];
+  if (!service) fail(`no such service: ${serviceName}`);
+  const image = state.images[imageRef(m, serviceName)];
+  if (!image) fail(`no such image: ${imageRef(m, serviceName)}`);
+  const record = state.records[image];
+  const text = command.join(" ");
+  if (text.includes("release-main.ts")) {
+    const args = command.slice(command.findIndex((a) => a.endsWith("release-main.ts")) + 1);
+    state.registerCalls.push({ args, image, ref: imageRef(m, serviceName), files: m.files });
+    save(state);
+    const entry = process.env.FAKE_DOCKER_REGISTER_ENTRY;
+    if (!entry) return fakeRegister(state, args);
+    const child = spawnSync(process.execPath, ["--experimental-transform-types", "--no-warnings", entry, ...args], {
+      stdio: "inherit", env: { ...service.environment, PATH: process.env.PATH, HOME: process.env.HOME, EV8B_CONFIG_DIR: process.env.EV8B_CONFIG_DIR ?? "" }
+    });
+    process.exit(child.status ?? 1);
+  }
+  if (text.includes("migrate-main.ts")) {
+    if (state.inject.plan_unavailable === true) fail("fake plan unavailable");
+    process.stdout.write(`migrate_effective_db_user=postgres\n${JSON.stringify({
+      msg: "migration_plan", pending: record.migrations.filter((n) => !state.applied.includes(n)), applied: record.migrations.filter((n) => state.applied.includes(n)).length,
+      checksum_mismatches: state.inject.checksum_mismatch ? [record.migrations[0]] : [], missing_checksum: [], unknown_applied: state.applied.filter((n) => !record.migrations.includes(n)).sort()
+    })}\n`);
+    return;
+  }
+  if (command.length !== 0) fail("unexpected run command");
+  if (state.inject.migrate_fails === true) fail("fake migration failed");
+  state.applied = [...new Set([...state.applied, ...record.migrations])].sort();
+  process.stdout.write(`${JSON.stringify({ msg: "migrations_complete" })}\n`);
+}
+
+function compose(state, argv) {
+  const files = [];
+  let project;
+  let envPath;
+  let i = 0;
+  while (i < argv.length && argv[i].startsWith("-")) {
+    if (argv[i] === "-f") files.push(argv[++i]);
+    else if (argv[i] === "-p") project = argv[++i];
+    else if (argv[i] === "--env-file") envPath = argv[++i];
+    else fail(`unknown compose option ${argv[i]}`);
+    i += 1;
+  }
+  const [command, ...rest] = argv.slice(i);
+  const m = model(files, envPath, project);
+  if (command === "config") {
+    process.stdout.write(JSON.stringify({ name: m.name, services: m.services, networks: m.networks, volumes: m.volumes }));
+    return;
+  }
+  if (command === "build") return build(state, m, rest);
+  if (command === "ps") {
+    const service = rest.at(-1);
+    process.stdout.write((state.containers[service] ?? []).map((c) => `${c.id}\n`).join(""));
+    return;
+  }
+  if (command === "up") return up(state, m, rest.filter((a) => !a.startsWith("-")));
+  if (command === "run") return run(state, m, rest);
+  fail(`unknown compose command ${command}`);
+}
+
+const argv = process.argv.slice(2);
+const state = load();
+state.log.push(argv);
+save(state);
+
+if (argv[0] === "compose") {
+  compose(state, argv.slice(1));
+  save(state);
+} else if (argv[0] === "image" && argv[1] === "inspect") {
+  const ref = argv.at(-1);
+  const id = state.records[ref] ? ref : state.images[ref];
+  if (!id) fail(`No such image: ${ref}`);
+  process.stdout.write(`${id}\n`);
+} else if (argv[0] === "image" && argv[1] === "tag") {
+  const [source, target] = argv.slice(2);
+  const id = state.records[source] ? source : state.images[source];
+  if (!id) fail(`No such image: ${source}`);
+  state.images[target] = id;
+  save(state);
+} else if (argv[0] === "inspect") {
+  const id = argv.at(-1);
+  const container = Object.values(state.containers).flat().find((c) => c.id === id);
+  if (!container) fail(`No such container: ${id}`);
+  if (container.crashing) {
+    container.restarts += 1;
+    container.status = container.restarts % 2 === 0 ? "running" : "restarting";
+    save(state);
+  }
+  process.stdout.write(`${container.image}|${container.status}|${container.health}|${container.restarts}|0|${container.configFiles}\n`);
+} else {
+  fail(`unknown docker command ${argv.join(" ")}`);
+}
