@@ -460,8 +460,14 @@ export function createEngine(deps) {
 
   const savePendingManifest = (manifest) => writeFileSync(join(state.root, "pending-manifest.json"), `${JSON.stringify(manifest)}\n`, { mode: 0o600 });
 
-  function manualRecordHints({ releaseId, sha, reason, confirm }) {
+  function manualRecordHints({ releaseId, sha, reason, confirm, unknown = false }) {
     const tenant = confirm ?? "<tenant_id>";
+    // Registeret har ikke utgivelsen: «record rollback» ville bare gitt samme avslag, og posten ville stoppet deploy og baseline for alltid uten en vei ut.
+    if (unknown) {
+      warn(`registeret kjenner ikke utgivelsen ${releaseId}, så tilbakerullingen kan ikke registreres der: den står som ventende og stopper deploy og baseline`);
+      warn(`kontroller registeret (gjenopprettet database?); gi deretter opp posten med «discard-pending --release ${releaseId} --apply --confirm ${tenant}»`);
+      return;
+    }
     warn(`registrer for hånd: ops/nas/release.sh record rollback --release ${releaseId} --reason ${reason} --confirm ${tenant}`);
     if (sha) warn(`(manifestet for ${short(sha)} ligger i utførerens tilstandsmappe: pending-manifest.json)`);
   }
@@ -496,10 +502,23 @@ export function createEngine(deps) {
     }
     if (missed.length > 0) {
       warn(`registeret fikk IKKE hele utfallet (${missed.join(", ")})`);
-      manualRecordHints({ releaseId, sha: unhealthy ? sha : null, reason, confirm });
+      manualRecordHints({ releaseId, sha: unhealthy ? sha : null, reason, confirm, unknown: missed.includes("rollback:release_unknown") });
     }
     return missed;
   }
+
+  /**
+   * Hva running.json skal si etter at `target` er satt tilbake; `null` = behold posten, fordi byttet gjenopprettet NØYAKTIG det som sto der (samme commit og samme image). Da angrer «rollback» fortsatt
+   * utgivelsen under en mislykket hotfix. Ellers huskes en utrullet utgivelse som ble byttet ut uten å bli merket (`displaced`), så «rollback» aldri sier «ingenting å gjøre» forbi den.
+   */
+  function restoredEntry(previous, { releaseId, target, tenant, built }) {
+    const unchanged = previous && previous.git_sha === target.git_sha && built.every((name) => previous.images?.[name] === target.images[name]);
+    if (unchanged && previous.displaced?.release_id !== releaseId) return null;
+    const under = previous?.source === "deploy" && previous.release_id ? { release_id: previous.release_id, git_sha: previous.git_sha } : previous?.displaced;
+    return { source: "rollback", release_id: releaseId, git_sha: target.git_sha, images: target.images, tenant, ...(under && under.release_id !== releaseId ? { displaced: under } : {}) };
+  }
+
+  const displacedHint = ({ release_id: id }) => `utgivelsen ${id} var satt i drift og ble byttet ut uten å bli merket som tilbakerullet: angre den med «rollback --release ${id}»`;
 
   /** En journalfeil (full disk) må aldri hindre selve tilbakerullingen. */
   function tryWriteJournal(write) {
@@ -527,7 +546,14 @@ export function createEngine(deps) {
     tryWriteJournal(() => journal("rolling_back", { code }));
     const reason = code === "aborted" ? "owner_decision" : "health_check_failed";
     const outcome = { releaseId: plan.releaseId, sha: plan.head, unhealthy: code !== "aborted", manifest: entry.manifest, reason, confirm };
-    const switchedBack = () => tryWriteJournal(() => state.writeRunning({ source: "rollback", release_id: plan.releaseId, git_sha: plan.lkg.git_sha, images: plan.lkg.images, tenant: confirm }));
+    // Det som sto i drift FØR forsøket (et mislykket forsøk har ikke skrevet noe).
+    const previous = optionalState(() => state.running(), "running-tilstanden");
+    const switchedBack = () => tryWriteJournal(() => {
+      const next = restoredEntry(previous, { releaseId: plan.releaseId, target: plan.lkg, tenant: confirm, built: plan.services.built });
+      if (next) state.writeRunning(next);
+      const displaced = next ? next.displaced : previous?.displaced;
+      if (displaced) warn(displacedHint(displaced));
+    });
     try {
       await restore({ lkg: plan.lkg, lkgDir: plan.lkgDir, config: plan.before.config, project: plan.project });
     } catch (failure) {
@@ -700,7 +726,12 @@ export function createEngine(deps) {
       } catch (error) {
         if (!(error instanceof RegisterError)) throw error;
         if (error.code === "confirm_mismatch") throw new Refusal(["confirm_mismatch"], ["--confirm må være nøyaktig tenant-id-en (ingenting er byttet)"]);
-        if (error.reasons.includes("release_unknown")) throw new Refusal(["release_unknown"]);
+        if (error.reasons.includes("release_unknown")) {
+          // Kun en `--release` eieren selv oppga nektes. En id utføreren har utledet (f.eks. en database gjenopprettet fra før utgivelsen) skal aldri stoppe selve tilbakerullingen.
+          if (requested) throw new Refusal(["release_unknown"]);
+          warn(`registeret kjenner ikke utgivelsen ${releaseId} (gjenopprettet database?); bruker den lokale kopien`);
+          return null;
+        }
         warn(`registeret kan ikke leses (${error.reasons[0] ?? error.code}); bruker den lokale kopien`);
         if (error.reasons.includes("release_plane_flag_invalid")) warn("env-filen har en ugyldig verdi for JARVIS_EV_RELEASE_PLANE, og api-et nekter å starte med den: rett den til «on» eller «off» før du ruller tilbake");
         return null;
@@ -718,12 +749,12 @@ export function createEngine(deps) {
     const localEntries = local ? [local.current, ...(local.previous ?? [])].filter(Boolean) : [];
     if (!answer) {
       if (apply) assertLocalConfirm(confirm, current, local);
-      if (requested && ![current, unfinished, journalled, ...waiting, ...localEntries].some((e) => e?.release_id === requested)) {
+      if (requested && ![current, current?.displaced, unfinished, journalled, ...waiting, ...localEntries].some((e) => e?.release_id === requested)) {
         throw new Refusal(["release_unverified"], ["registeret kan ikke leses, og utgivelsen er ukjent for utføreren (se «status»)"]);
       }
     }
     const releaseSha = answer?.release?.git_sha
-      ?? (releaseId === null ? null : [current?.source === "deploy" ? current : null, journalled, ...waiting, ...localEntries].find((e) => e?.release_id === releaseId)?.git_sha ?? null);
+      ?? (releaseId === null ? null : [current?.source === "deploy" ? current : null, current?.displaced, journalled, ...waiting, ...localEntries].find((e) => e?.release_id === releaseId)?.git_sha ?? null);
     // Commiten som rulles bort og commiter med uregistrert tilbakerulling velges aldri som mål.
     const excluded = new Set([releaseSha, ...waiting.map((e) => e.git_sha)].filter(Boolean));
     const ownLkg = unfinished && (!requested || requested === unfinished.release_id) ? unfinished.lkg : null;
@@ -737,21 +768,45 @@ export function createEngine(deps) {
     const states = await runningStates(checkout(project), services.longRunning);
     assertComposeFiles(states);
     const atTarget = states.every(({ name, containers }) => containers.length > 0 && containers.every((c) => c?.image === target.images[name] && c.status === "running" && c.health !== "unhealthy"));
+    const tenant = answer ? confirm : current?.tenant ?? local?.tenant;
     if (atTarget && !unfinished) {
       if (current !== null && current.git_sha === target.git_sha) {
-        out(`tjenestene kjører allerede last-known-good ${target.git_sha}: ingenting å gjøre`);
+        const displaced = current.displaced ?? null;
+        // En mislykket utrulling ble rullet tilbake forbi en utgivelse: «ingenting å gjøre» ville skjult at den står umerket. Eieren må navngi den.
+        if (displaced && releaseId === null) throw new Refusal(["release_undetermined"], [displacedHint(displaced)]);
+        const undoDisplaced = displaced !== null && releaseId === displaced.release_id;
+        out(`tjenestene kjører allerede last-known-good ${target.git_sha}: ${undoDisplaced ? "ingen tjenester byttes" : "ingenting å gjøre"}`);
         // Ødelagte tilstandsfiler skrives på nytt fra det som faktisk kjører, ellers ville de blokkert all videre utrulling.
         if (apply && stateDamaged) {
           tryWriteJournal(() => {
-            const tenant = confirm;
             state.writeLkg(pickLkg(target), tenant);
-            state.writeRunning({ source: "rollback", release_id: releaseId, git_sha: target.git_sha, images: target.images, tenant });
+            const next = restoredEntry(current, { releaseId, target, tenant, built: services.built });
+            if (next) state.writeRunning(next);
             state.writeJournal({ op: "rollback", phase: "rolled_back", release_id: releaseId, stage: null, git_sha: releaseSha, lkg: pickLkg(target) });
             if (pending === null) state.writePending([]);
           });
           out("utførerens tilstandsfiler er skrevet på nytt");
         }
-        if (requested) warn(`utgivelsen ${requested} er IKKE merket som tilbakerullet av dette; skal den ikke videre: ops/nas/release.sh record rollback --release ${requested} --reason ${reason ?? "owner_decision"} --confirm <tenant_id>`);
+        if (undoDisplaced) {
+          // Utgivelsen er alt byttet ut; her gjenstår bare å merke den.
+          if (!apply) {
+            out(`tørrkjøring: utgivelsen ${releaseId} ville blitt registrert som tilbakerullet; kjør med --apply --confirm <tenant_id>`);
+            return EXIT.ok;
+          }
+          const next = restoredEntry(current, { releaseId, target, tenant, built: services.built });
+          tryWriteJournal(() => state.writeRunning(next));
+          const missed = await recordOutcome({ releaseId, sha: releaseSha, unhealthy: false, manifest: null, reason: reason ?? "owner_decision", confirm });
+          tryWriteJournal(() => state.writeJournal({ op: "rollback", phase: "rolled_back", release_id: releaseId, stage: null, git_sha: releaseSha, lkg: pickLkg(target) }));
+          return missed.length > 0 ? EXIT.unrecorded : EXIT.ok;
+        }
+        if (requested) {
+          // «Allerede merket» sies bare når utføreren selv har rullet den tilbake, registeret kjenner den og ingenting venter på registrering.
+          const marked = answer !== null && pending !== null && !waiting.some((e) => e.release_id === requested) &&
+            ((current.source === "rollback" && current.release_id === requested) || (journalled?.phase === "rolled_back" && journalled.release_id === requested));
+          if (marked) out(`utgivelsen ${requested} er allerede registrert som tilbakerullet`);
+          else warn(`utgivelsen ${requested} er IKKE merket som tilbakerullet av dette; skal den ikke videre: ops/nas/release.sh record rollback --release ${requested} --reason ${reason ?? "owner_decision"} --confirm <tenant_id>`);
+          if (displaced) warn(displacedHint(displaced));
+        }
         return EXIT.ok;
       }
       if (releaseId === null) throw new Refusal(["release_undetermined"], ["utføreren vet ikke hvilken utgivelse som er satt i drift: oppgi den med --release"]);
@@ -775,8 +830,10 @@ export function createEngine(deps) {
       warn(`ROLLBACK FEILET (${failure?.code ?? "error"}${failure?.detail ? `: ${failure.detail}` : ""}); rett opp og kjør «rollback --apply» på nytt`);
       return EXIT.rollbackFailed;
     }
-    const tenant = answer ? confirm : current?.tenant ?? local?.tenant;
-    tryWriteJournal(() => state.writeRunning({ source: "rollback", release_id: releaseId, git_sha: target.git_sha, images: target.images, tenant }));
+    const next = restoredEntry(current, { releaseId, target, tenant, built: services.built });
+    if (next) tryWriteJournal(() => state.writeRunning(next));
+    const stillDisplaced = next ? next.displaced : current?.displaced;
+    if (stillDisplaced) warn(displacedHint(stillDisplaced));
     const drift = configHash((await render(targetDir, project)).canonical, state.salt()) !== target.config_hash;
     if (drift) warn("advarsel: config_drift_since_lkg (oppsettet eller env-filen er endret siden LKG; imagene er likevel nøyaktig LKG)");
     if (pending === null) tryWriteJournal(() => state.writePending([]));
@@ -874,6 +931,7 @@ export function createEngine(deps) {
     out(local ? `lokal LKG: ${local.current.git_sha}` : "lokal LKG: ingen");
     const current = optionalState(() => state.running(), "running-tilstanden");
     out(current ? `satt i drift av utføreren: ${current.git_sha} (${current.source}${current.release_id ? `, utgivelse ${current.release_id}` : ""})` : "satt i drift av utføreren: ukjent");
+    if (current?.displaced) out(displacedHint(current.displaced));
     for (const entry of optionalState(() => state.pending(), "listen over uregistrerte tilbakerullinger") ?? []) {
       out(`uregistrert tilbakerulling: utgivelse ${entry.release_id} (${entry.git_sha}), årsak ${entry.reason}`);
     }

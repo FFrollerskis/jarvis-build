@@ -102,11 +102,14 @@ export function createState({ dir, now = () => new Date() }) {
       writeJson("lkg.bak.json", value);
       writeJson("lkg.json", value);
     },
-    /** Det utføreren sist satte i drift (`deploy`, `rollback` eller attestert `baseline`). Skrives kun etter et vellykket bytte; mislykkes skrivingen fjernes den gamle (ukjent er tryggere enn feil). */
+    /**
+     * Det utføreren sist satte i drift (`deploy`, `rollback` eller attestert `baseline`). Skrives kun etter et vellykket bytte; mislykkes skrivingen fjernes den gamle (ukjent er tryggere enn feil).
+     * `displaced` er en utrullet utgivelse et senere tilbakebytte fjernet uten å merke den.
+     */
     running: () => readJson("running.json", "running_unreadable"),
-    writeRunning({ source, release_id, git_sha, images, tenant }) {
+    writeRunning({ source, release_id, git_sha, images, tenant, displaced }) {
       try {
-        writeJson("running.json", { version: 1, source, release_id: release_id ?? null, git_sha, images, tenant, recorded_at: now().toISOString() });
+        writeJson("running.json", { version: 1, source, release_id: release_id ?? null, git_sha, images, tenant, ...(displaced ? { displaced } : {}), recorded_at: now().toISOString() });
       } catch (error) {
         try {
           rmSync(file("running.json"), { force: true });

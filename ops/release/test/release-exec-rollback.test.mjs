@@ -82,6 +82,130 @@ describe.skipIf(process.platform === "win32")("release-exec: hva rollback angrer
 
     expect((await world.run(["rollback", ...APPLY])).code).toBe(0);
     expect(readState(world, "running.json")).toMatchObject({ source: "rollback", git_sha: world.firstSha });
+    expect(readState(world, "running.json")).not.toHaveProperty("displaced");
+  });
+
+  /** Ny utgivelse der api blir usunn: feiler ETTER byttet, så utføreren ruller automatisk tilbake. */
+  const unhealthy = (world) => next(world, "canary", { "apps/api/behaviour.json": { health: { api: "unhealthy" } } });
+  const failedDeploy = async (world) => {
+    const c = unhealthy(world);
+    const result = await deploy(world, c.release, "canary", APPLY);
+    expect(result.code, result.all).toBe(5);
+    return { ...c, result };
+  };
+
+  it("B full, hotfix C feiler etter byttet (auto-rollback gjenoppretter nøyaktig B): «rollback» angrer fortsatt B", async () => {
+    const { world, lkgImages } = await host();
+    const b = await shipped(world, "full");
+    const c = await failedDeploy(world);
+    expect(world.running()).toEqual(b.images);
+    expect(readState(world, "running.json")).toMatchObject({ source: "deploy", release_id: b.release, git_sha: b.sha });
+
+    const back = await world.run(["rollback", ...APPLY]);
+    expect(back.code, back.all).toBe(0);
+    expect(world.running()).toEqual(lkgImages);
+    expect(rollbacks(world)).toEqual([c.release, b.release]);
+  });
+
+  it("canary B, så C feiler: auto-rollbacken går til LKG og husker B; «rollback» sier aldri «ingenting å gjøre» forbi B, og «--release B» merker den", async () => {
+    const { world, lkgImages } = await host();
+    const b = await shipped(world, "canary");
+    const c = await failedDeploy(world);
+    expect(c.result.stderr).toContain(`rollback --release ${b.release}`);
+    expect(world.running()).toEqual(lkgImages);
+    expect(readState(world, "running.json")).toMatchObject({ source: "rollback", release_id: c.release, git_sha: world.firstSha, displaced: { release_id: b.release, git_sha: b.sha } });
+    expect((await world.run(["status"])).stdout).toContain(`rollback --release ${b.release}`);
+
+    const before = world.containerIds();
+    for (const extra of [[], APPLY]) {
+      const refused = await world.run(["rollback", ...extra]);
+      expect(refused.code, refused.all).toBe(3);
+      expect(refused.stderr).toContain("release_undetermined");
+      expect(refused.stderr).toContain(`rollback --release ${b.release}`);
+    }
+    // Den mislykkede C er alt merket; å nevne den gjør ikke B mindre umerket.
+    const failed = await world.run(["rollback", "--release", c.release, ...APPLY]);
+    expect(failed.code, failed.all).toBe(0);
+    expect(failed.stdout).toContain("allerede registrert som tilbakerullet");
+    expect(failed.stderr).not.toContain("IKKE merket");
+    expect(failed.stderr).toContain(b.release);
+    expect(rollbacks(world)).toEqual([c.release]);
+
+    const dry = await world.run(["rollback", "--release", b.release]);
+    expect(dry.code, dry.all).toBe(0);
+    expect(dry.stdout).toContain("ville blitt registrert");
+    expect(rollbacks(world)).toEqual([c.release]);
+    const done = await world.run(["rollback", "--release", b.release, ...APPLY]);
+    expect(done.code, done.all).toBe(0);
+    expect(done.stdout).toContain("ingen tjenester byttes");
+    expect(rollbacks(world)).toEqual([c.release, b.release]);
+    expect(world.containerIds()).toEqual(before);
+    expect(readState(world, "running.json")).toMatchObject({ source: "rollback", release_id: b.release, git_sha: world.firstSha });
+    expect(readState(world, "running.json")).not.toHaveProperty("displaced");
+
+    const idle = await world.run(["rollback", ...APPLY]);
+    expect(idle.code, idle.all).toBe(0);
+    expect(idle.stdout).toContain("ingenting å gjøre");
+  });
+
+  it("den utbyttede utgivelsen kan merkes også når registeret er nede: huskes som ventende med riktig commit (exit 1)", async () => {
+    const { world } = await host();
+    const b = await shipped(world, "canary");
+    await failedDeploy(world);
+    world.setDocker((state) => { state.register.unavailable = true; });
+    const back = await world.run(["rollback", "--release", b.release, ...APPLY]);
+    expect(back.code, back.all).toBe(1);
+    expect(back.stderr).not.toContain("release_unverified");
+    expect(readState(world, "pending-rollback.json").entries).toMatchObject([{ release_id: b.release, git_sha: b.sha }]);
+  });
+
+  it("utrullingen av C avbrytes (prosessen dør) mens canary B kjører: «rollback» går til LKG og husker B; stoppede tjenester startes uten å glemme den", async () => {
+    const { world, lkgImages } = await host();
+    const b = await shipped(world, "canary");
+    const c = next(world);
+    world.inject({ kill_parent_after: 1 });
+    expect((await deploy(world, c.release, "canary", APPLY)).signal).toBe("SIGKILL");
+    const back = await world.run(["rollback", ...APPLY]);
+    expect(back.code, back.all).toBe(0);
+    expect(back.stderr).toContain(`rollback --release ${b.release}`);
+    expect(world.running()).toEqual(lkgImages);
+    expect(rollbacks(world)).toEqual([c.release]);
+    expect(readState(world, "running.json")).toMatchObject({ release_id: c.release, displaced: { release_id: b.release, git_sha: b.sha } });
+
+    // Stoppede containere: LKG startes igjen (det er ikke «ingenting å gjøre»), og B står fortsatt som umerket.
+    world.setDocker((state) => { state.containers.api = []; state.containers.worker = []; });
+    const restarted = await world.run(["rollback", ...APPLY]);
+    expect(restarted.code, restarted.all).toBe(0);
+    expect(restarted.stderr).toContain(`rollback --release ${b.release}`);
+    expect(world.running()).toEqual(lkgImages);
+    expect(rollbacks(world)).toEqual([c.release]);
+    expect(readState(world, "running.json")).toMatchObject({ displaced: { release_id: b.release } });
+    expect((await world.run(["rollback", ...APPLY])).code).toBe(3);
+  });
+
+  it("registeret kjenner ikke utgivelsen utføreren selv har utledet (gjenopprettet database): rollback virker likevel, exit 1 med vei ut", async () => {
+    const { world, lkgImages } = await host();
+    const b = await shipped(world, "canary");
+    world.setDocker((state) => { delete state.register.releases[b.release]; });
+    // Den eieren selv navngir nektes fortsatt.
+    const named = await world.run(["rollback", "--release", b.release, ...APPLY]);
+    expect(named.code, named.all).toBe(3);
+    expect(named.stderr).toContain("release_unknown");
+    const wrong = await world.run(["rollback", "--apply", "--confirm", "feil-tenant"]);
+    expect(wrong.code, wrong.all).toBe(3);
+    expect(wrong.stderr).toContain("confirm_mismatch");
+    expect(world.running()).toEqual(b.images);
+
+    const dry = await world.run(["rollback"]);
+    expect(dry.code, dry.all).toBe(0);
+    expect(dry.stderr).toContain("kjenner ikke utgivelsen");
+    const back = await world.run(["rollback", ...APPLY]);
+    expect(back.code, back.all).toBe(1);
+    expect(world.running()).toEqual(lkgImages);
+    expect(back.stderr).toContain(`discard-pending --release ${b.release}`);
+    // «record rollback» for hånd ville gitt samme avslag, og foreslås ikke.
+    expect(back.stderr).not.toContain("ops/nas/release.sh record rollback");
+    expect(readState(world, "pending-rollback.json").entries).toMatchObject([{ release_id: b.release, git_sha: b.sha }]);
   });
 
   it("etter et nektet hotfix-forsøk (frys) angrer rollback fortsatt den utrullede full-utgivelsen", async () => {
@@ -259,6 +383,21 @@ describe.skipIf(process.platform === "win32")("release-exec: uregistrerte tilbak
     world.setDocker((state) => { state.register.unavailable = false; });
     return { world, lkgImages, b };
   }
+
+  it("en ventende tilbakerulling omtales aldri som registrert; når den er registrert, sier «--release» at den alt er merket", async () => {
+    const { world, b } = await unrecorded();
+    const dry = await world.run(["rollback", "--release", b.release]);
+    expect(dry.code, dry.all).toBe(0);
+    expect(dry.stdout).not.toContain("allerede registrert");
+    expect(dry.stderr).toContain("IKKE merket");
+    expect(rollbacks(world)).toEqual([]);
+
+    const done = await world.run(["rollback", "--release", b.release, ...APPLY]);
+    expect(done.code, done.all).toBe(0);
+    expect(done.stdout).toContain("allerede registrert som tilbakerullet");
+    expect(done.stderr).not.toContain("IKKE merket");
+    expect(rollbacks(world)).toEqual([b.release]);
+  });
 
   it("en ny rollback registrerer den ventende først og går aldri fram til den tilbakerullede versjonen", async () => {
     const { world, lkgImages, b } = await unrecorded();
