@@ -418,14 +418,14 @@ export function createEngine(deps) {
       try {
         await register.recordManifest({ sha, releaseId, health: "unhealthy", manifest, confirm });
       } catch (error) {
-        missed.push(`manifest:${error?.code ?? "error"}`);
+        missed.push(`manifest:${error?.reasons?.[0] ?? error?.code ?? "error"}`);
         tryWriteJournal(() => savePendingManifest(manifest));
       }
     }
     try {
       await register.recordRollback(releaseId, reason, confirm);
     } catch (error) {
-      missed.push(`rollback:${error?.code ?? "error"}`);
+      missed.push(`rollback:${error?.reasons?.[0] ?? error?.code ?? "error"}`);
     }
     if (missed.length > 0) {
       warn(`registeret fikk IKKE hele utfallet (${missed.join(", ")})`);

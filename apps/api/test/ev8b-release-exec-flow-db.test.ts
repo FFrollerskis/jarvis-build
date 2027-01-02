@@ -216,6 +216,17 @@ describe.skipIf(process.platform === "win32")("utfører -> ekte register-CLI -> 
     expect(status.stdout).toContain(`registerets LKG: ${world.firstSha}`);
     const rollback = await world.run(["rollback"]);
     expect(rollback.code, rollback.all).toBe(0);
+
+    // Flagget slås av ETTER en utrulling: tjenestene settes tilbake, men registeret nekter å skrive det: exit 1, årsaken og kommandoen for hånd.
+    const lkgImages = world.running();
+    world.setEnv({ JARVIS_EV_RELEASE_PLANE: "on" });
+    expect((await world.run(["deploy", "--release", id, "--stage", "canary", ...APPLY])).code).toBe(0);
+    world.setEnv({ JARVIS_EV_RELEASE_PLANE: "" });
+    const back = await world.run(["rollback", ...APPLY]);
+    expect(back.code, back.all).toBe(1);
+    expect(back.stderr).toContain("release_plane_off");
+    expect(back.stderr).toContain("registrer for hånd");
+    expect(world.running()).toEqual(lkgImages);
   });
 
   it("ekte kill switch og timebudsjett stopper utrullingen før noe bygges", async () => {
