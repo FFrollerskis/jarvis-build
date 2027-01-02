@@ -2,7 +2,7 @@ import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SloReport } from "@jarvis/executive";
 import { canonicalizeManifest, publicKeyFingerprint } from "@jarvis/self-modification";
 import { draftManifest } from "../../../modules/self-modification/test/ev0-draft-fixture.ts";
@@ -263,6 +263,32 @@ describe("lese-kommandoene utføreren bruker", () => {
         expect(both.map((r) => r.code).sort()).toEqual([0, 3]);
         expect(await eventsOf("deploy")).toHaveLength(1);
         expect(both.find((r) => r.code === 3)!.json()["reasons"]).toEqual(["deploy_hour_budget_exhausted"]);
+      });
+    });
+
+    it("mens en annen holder registerlåsen venter porten, og vurderer og skriver ingenting før den får den", async () => {
+      await withCaps({ max_deploys_per_day: 10, max_deploys_per_hour: 1 }, async () => {
+        const id = await inCanary();
+        const before = await rowCount();
+        const holder = await db.adminPool.connect();
+        let calls: Promise<Run[]>;
+        try {
+          await holder.query("BEGIN");
+          await holder.query("SELECT pg_advisory_xact_lock(hashtext($1))", ["jarvis_release_register"]);
+          calls = Promise.all([gated(id, confirm), gated(id, confirm)]);
+          // Begge kallene står i kø på låsen: uten lås ville de fullført her, og testen blitt rød.
+          await vi.waitFor(async () => {
+            const waiting = await db.adminPool.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
+            expect(waiting.rows[0].n).toBe(2);
+          }, { timeout: 20_000, interval: 50 });
+          expect(await rowCount()).toBe(before);
+          await holder.query("COMMIT");
+        } finally {
+          await holder.query("ROLLBACK").catch(() => undefined);
+          holder.release();
+        }
+        expect((await calls).map((r) => r.code).sort()).toEqual([0, 3]);
+        expect(await eventsOf("deploy")).toHaveLength(1);
       });
     });
 
