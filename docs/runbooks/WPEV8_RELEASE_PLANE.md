@@ -145,7 +145,7 @@ Dør utføreren midt i byttet (strømbrudd, `kill -9`), nektes neste utrulling (
 
 Utføreren ruller kun ut utgivelser der alle nye migrasjoner er **additive** (gammel kode virker videre under og etter byttet). Nektet (`migration_breaking`) er bl.a. `DROP`, `RENAME`, typeendring, `TRUNCATE`, dataendring i eksisterende tabeller, innstramming (`NOT NULL` uten standardverdi, nye begrensninger, unike indekser, `REVOKE`, RLS på eksisterende tabell) og **enhver setningstype skanneren ikke kjenner** (ukjent = brytende).
 
-En brytende endring (kontraktfasen) er en **egen utgivelse** etter at den additive er observert i minst `MIGRATION_CONTRACT_MIN_OBSERVATION_HOURS` (168 timer). Den ruller du ut for hånd (se `NAS_UPDATE_HF1_HF2.md`) og registrerer etterpå med `baseline --manual-baseline` (attestert av deg, ikke gått gjennom trinnene). Etter en slik utgivelse nekter utføreren rollback forbi den.
+En brytende endring (kontraktfasen) er en **egen utgivelse** etter at den additive er observert i minst `MIGRATION_CONTRACT_MIN_OBSERVATION_HOURS` (168 timer). **Observasjonsvinduet håndheves ikke av koden** (`migration-gate.ts` har ingen kaller i utgivelsesveien); det er ditt ansvar. Den ruller du ut for hånd (se `NAS_UPDATE_HF1_HF2.md`) og registrerer etterpå med `baseline --manual-baseline` (attestert av deg, ikke gått gjennom trinnene). Etter en slik utgivelse nekter utføreren rollback forbi den.
 
 ### 5.6 Vanlig rekkefølge
 
