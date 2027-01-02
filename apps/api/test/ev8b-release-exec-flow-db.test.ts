@@ -103,8 +103,11 @@ async function seedComparison(sha: string): Promise<string> {
   return comparisonId;
 }
 
+/** En utgivelse utføreren kan rulle ut: KUN personlighetsfilen endres (E1 etter konstitusjonen). */
+const personality = (version: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ "config/charlie-personality.json": { style_notes: version, ...extra } });
+
 /** Eierens steg: planlegg utgivelsen av HEAD og før den til `canary` (eller til `full`). */
-async function released(sha: string, cls = "E0", kind = "config"): Promise<string> {
+async function released(sha: string, cls = "E1", kind = "personality"): Promise<string> {
   const id = SHA_LINE.exec(await owner(["plan", "--sha", sha, "--class", cls, "--kind", kind, "--confirm", T]))![1]!;
   await owner(["advance", "--release", id, "--to", "staging", "--eval", await seedComparison(sha), "--review", "pr-1", "--confirm", T]);
   await owner(["advance", "--release", id, "--to", "canary", "--review", "pr-1", "--confirm", T]);
@@ -156,15 +159,15 @@ describe.skipIf(process.platform === "win32")("utfører -> ekte register-CLI -> 
     const world = await host();
     await baseline(world);
     const lkgImages = world.running();
-    const sha = world.commit({ "apps/api/src/version.txt": "v2\n", [`${MIGRATIONS}/002_more.sql`]: "CREATE TABLE more (id bigint);\n" });
+    const sha = world.commit(personality("v2"));
     const id = await released(sha);
 
-    const canary = await world.run(["deploy", "--release", id, "--stage", "canary", "--with-migrations", ...APPLY]);
+    const canary = await world.run(["deploy", "--release", id, "--stage", "canary", ...APPLY]);
     expect(canary.code, canary.all).toBe(0);
     expect(world.running().api).not.toBe(lkgImages.api);
 
     await owner(["advance", "--release", id, "--to", "full", "--review", "pr-1", "--confirm", T]);
-    const full = await world.run(["deploy", "--release", id, "--stage", "full", "--with-migrations", ...APPLY]);
+    const full = await world.run(["deploy", "--release", id, "--stage", "full", ...APPLY]);
     expect(full.code, full.all).toBe(0);
 
     const log = await events();
@@ -180,11 +183,26 @@ describe.skipIf(process.platform === "win32")("utfører -> ekte register-CLI -> 
     expect(world.writtenEverywhere()).not.toContain(world.canary);
   });
 
+  it("den ekte porten måler innholdet: kode og migrasjoner erklært som E1 nektes før noe bygges, og ingenting registreres", async () => {
+    const world = await host();
+    await baseline(world);
+    const sha = world.commit({ "apps/api/src/version.txt": "v2\n", [`${MIGRATIONS}/002_more.sql`]: "CREATE TABLE more (id bigint);\n" });
+    const id = await released(sha);
+    const before = (await events()).length;
+    const builds = (): number => world.docker().log.filter((a) => a[0] === "compose" && a.includes("build")).length;
+    const built = builds();
+    const result = await world.run(["deploy", "--release", id, "--stage", "canary", "--with-migrations", ...APPLY]);
+    expect(result.code, result.all).toBe(3);
+    expect(result.stderr).toContain("declared_class_below_content, migrations_require_class_e2");
+    expect(builds()).toBe(built);
+    expect((await events()).length).toBe(before);
+  });
+
   it("usunn kandidat: rollback til nøyaktig LKG; registeret får usunt manifest og tilbakerulling; utgivelsen kan aldri rulles ut igjen", async () => {
     const world = await host();
     await baseline(world);
     const lkgImages = world.running();
-    const sha = world.commit({ "apps/api/behaviour.json": { health: { api: "unhealthy" } } });
+    const sha = world.commit(personality("v2", { fake_behaviour: { health: { api: "unhealthy" } } }));
     const id = await released(sha);
     const result = await world.run(["deploy", "--release", id, "--stage", "canary", ...APPLY]);
     expect(result.code, result.all).toBe(5);
@@ -203,7 +221,7 @@ describe.skipIf(process.platform === "win32")("utfører -> ekte register-CLI -> 
   it("flagget av i verten: utrulling nektes uten å skrive noe, mens `status` og `rollback` fortsatt virker", async () => {
     const world = await host();
     await baseline(world);
-    const sha = world.commit({ "apps/api/src/version.txt": "v2\n" });
+    const sha = world.commit(personality("v2"));
     const id = await released(sha);
     const before = (await events()).length;
     world.setEnv({ JARVIS_EV_RELEASE_PLANE: "" });
@@ -237,7 +255,7 @@ describe.skipIf(process.platform === "win32")("utfører -> ekte register-CLI -> 
     try {
       const world = await host("on", tight);
       await baseline(world);
-      const sha = world.commit({ "apps/api/src/version.txt": "v2\n" });
+      const sha = world.commit(personality("v2"));
       const id = await released(sha);
       const builds = (): number => world.docker().log.filter((a) => a[0] === "compose" && a.includes("build")).length;
       const built = builds();

@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  CHANGE_KINDS, KIND_MINIMUM_CLASS, computeDeployUsage, decideAdvance, decideDeploy, decidePlan, earlierReleaseProblems, evidenceText, isDeployAuthorized, isOpenRelease, isReviewRef, manifestDigest, manifestProblems, releaseEventHash,
+  CHANGE_KINDS, KIND_MINIMUM_CLASS, buildConstitution, computeDeployUsage, decideAdvance, decideDeploy, decidePlan, earlierReleaseProblems, evidenceText, isDeployAuthorized, isOpenRelease, isReviewRef, manifestDigest, manifestProblems, releaseContent, releaseEventHash,
   utcDayStart, utcHourStart, MAX_EVIDENCE_CHARS, MIN_CANDIDATE_QUALITY, NEXT_STAGE, RELEASE_STAGES,
   needsCanary, type AdvanceFacts, type BudgetEvent, type ChangeKind, type DeployFacts, type EarlierRelease, type EvChangeClass, type ReleaseClass, type ReleaseStage, type SystemSignals
 } from "../src/index.ts";
+import { draftManifest } from "./ev0-draft-fixture.ts";
 
 /** WP-EV8 del a: de rene reglene i utgivelsesregisteret (ingen database). Hver avvisningsårsak har en egen, positiv OG negativ kontroll. */
 const CLEAN: SystemSignals = { incident_open: false, observability_ok: true, slo_breaches: 0, kill_switch_active: false };
@@ -123,11 +124,14 @@ describe("decideAdvance: trinnrekkefølgen og kravene per klasse", () => {
 
 describe("decideDeploy: porten foran utføreren (del b)", () => {
   const deployFacts = (over: Partial<DeployFacts> = {}): DeployFacts => ({
-    change_class: "E0", release_stage: "canary", deploy_stage: "canary", rolled_back: false, abandoned: false, latest_health: null, lkg_stored: true, signals: CLEAN,
+    change_class: "E0", kind: "config", release_stage: "canary", deploy_stage: "canary", rolled_back: false, abandoned: false, latest_health: null, lkg_stored: true, signals: CLEAN,
     constitution: { verified: true, version: 1, digest: "d".repeat(64), caps: CAPS }, usage_after: { deploys_today: 1, deploys_this_hour: 1, auto_merges_today: 0 },
-    evals: { ok: true, comparison_id: `evc_${"1".repeat(32)}` }, review_attested: false, ...over
+    evals: { ok: true, comparison_id: `evc_${"1".repeat(32)}` }, review_attested: false, content: { change_class: "E0", release_plane: 0, migrations: 0 }, lkg_unchanged: true, ...over
   });
   const why = (over: Partial<DeployFacts> = {}): string[] => decideDeploy(deployFacts(over)).reasons;
+  /** En utgivelse erklært `cls` (med review over E0) der innholdet er `content`. */
+  const content = (cls: ReleaseClass, over: Partial<NonNullable<DeployFacts["content"]>> = {}): string[] =>
+    why({ change_class: cls, review_attested: cls !== "E0", content: { change_class: cls, release_plane: 0, migrations: 0, ...over } });
 
   it("alt i orden: kun det autoriserte trinnet canary eller full", () => {
     expect(decideDeploy(deployFacts())).toEqual({ allowed: true, reasons: [] });
@@ -142,9 +146,10 @@ describe("decideDeploy: porten foran utføreren (del b)", () => {
   it("tilbakerullet, forlatt, E2, manglende review over E0 og dårlig helsedom stopper", () => {
     expect(why({ rolled_back: true })).toEqual(["release_rolled_back"]);
     expect(why({ abandoned: true })).toEqual(["release_abandoned"]);
-    expect(why({ change_class: "E2", review_attested: true })).toEqual(["approval_flow_not_wired"]);
+    expect(why({ change_class: "E2", review_attested: true })).toEqual(["owner_approval_missing", "approval_flow_not_wired"]);
     expect(why({ change_class: "E1" })).toEqual(["independent_review_missing"]);
     expect(why({ change_class: "E1", review_attested: true })).toEqual([]);
+    expect(why({ kind: "schema" })).toEqual(["kind_requires_at_least_e2"]);
     expect(why({ latest_health: "unhealthy" })).toEqual(["release_unhealthy"]);
     expect(why({ latest_health: "unknown" })).toEqual(["release_unhealthy"]);
     expect(why({ latest_health: "healthy" })).toEqual([]);
@@ -174,6 +179,57 @@ describe("decideDeploy: porten foran utføreren (del b)", () => {
   it("uten eval-evidens eller last-known-good går ingenting ut", () => {
     expect(why({ evals: { ok: false, code: "eval_sha_has_failed_comparison" } })).toEqual(["evals_not_passed", "eval_sha_has_failed_comparison"]);
     expect(why({ lkg_stored: false })).toEqual(["last_known_good_missing"]);
+  });
+
+  it("innholdet avgjør klassen: ukjent innhold, innhold over erklært klasse, selve utgivelsesplanet og migrasjoner under E2 nektes", () => {
+    expect(why({ content: null })).toEqual(["content_class_unknown"]);
+    expect(content("E1")).toEqual([]);
+    expect(content("E1", { change_class: "E0" })).toEqual([]); // å erklære høyere enn innholdet er lov
+    for (const cls of ["E2", "E3"] as const) expect(content("E1", { change_class: cls })).toEqual(["declared_class_below_content"]);
+    expect(content("E0", { change_class: "E1" })).toEqual(["declared_class_below_content"]);
+    expect(content("E1", { release_plane: 1 })).toEqual(["release_plane_change_requires_manual_update"]);
+    expect(content("E1", { migrations: 1 })).toEqual(["migrations_require_class_e2"]);
+    expect(content("E2", { migrations: 1 })).toEqual(["owner_approval_missing", "approval_flow_not_wired"]); // E2 har uansett ingen godkjenningsvei
+  });
+
+  it("LKG byttet mellom diffen og porten: nekt (innholdet ble målt mot noe annet)", () => {
+    expect(why({ lkg_unchanged: false })).toEqual(["lkg_changed_since_preflight"]);
+    expect(why({ lkg_unchanged: false, content: null })).toEqual(["content_class_unknown"]);
+  });
+});
+
+describe("releaseContent: hva utrullingen faktisk inneholder (rå git-diff mot LKG)", () => {
+  const constitution = buildConstitution(draftManifest());
+  const diff = (...entries: Array<[string, string?, string?]>): string => entries.map(([path, status = "M", mode = "100644"]) => `:100644 ${mode} 1111111 2222222 ${status}\0${path}\0`).join("");
+  const of = (...entries: Array<[string, string?, string?]>) => releaseContent(constitution, diff(...entries));
+
+  it("kun personlighetsfilen er E1, annen kode er E2, beskyttede stier og symlenker er E3, og utolkbar utdata er ukjent", () => {
+    expect(of(["config/charlie-personality.json"])).toEqual({ change_class: "E1", release_plane: 0, migrations: 0 });
+    expect(of(["config/charlie-personality.json"], ["apps/api/src/server.ts"])).toMatchObject({ change_class: "E2" });
+    expect(of(["infra/local/docker-compose.yml"])).toMatchObject({ change_class: "E3" });
+    expect(of(["config/charlie-personality.json", "T", "120000"])).toMatchObject({ change_class: "E3" });
+    expect(releaseContent(constitution, "")).toMatchObject({ change_class: "E3" }); // tom diff er aldri «trygg»
+    expect(releaseContent(constitution, "apps/api/src/server.ts\n")).toBeNull();
+    expect(releaseContent(constitution, diff(["config/charlie-personality.json"]).slice(0, -1))).toBeNull(); // avkortet
+  });
+
+  it("selve utgivelsesplanet (porten, utføreren, konstitusjonen) gjenkjennes uansett skrivemåte, slettet eller ny", () => {
+    const plane = [
+      "ops/release/release-exec.mjs", "ops/release/lib/engine.mjs", "OPS/Release/x.mjs", "ops/nas/release.sh", "ops/nas/nightly.sh", "apps/api/src/release-cli.ts", "apps/api/src/release-signals.ts",
+      "apps/api/src/release-main.ts", "modules/self-modification/src/evolution/release-register.ts", "modules/self-modification/src/evolution/release-gate.ts",
+      "modules/self-modification/src/evolution/diff-paths.ts", "packages/contracts/src/change-freeze.ts", "config/evolution/constitution.v1.json"
+    ];
+    for (const path of plane) {
+      for (const status of ["A", "M", "D"]) expect(of([path, status])?.release_plane, `${status} ${path}`).toBe(1);
+    }
+    expect(of(["apps/api/src/server.ts"], ["modules/self-modification/src/evolution/budget.ts"], ["apps/api/src/releases.ts"], ["docs/ops.md"])?.release_plane).toBe(0);
+    expect(of(...plane.map((path): [string] => [path]))?.release_plane).toBe(plane.length);
+  });
+
+  it("nye, endrede eller slettede migrasjoner telles", () => {
+    const dir = "modules/core/src/db/migrations";
+    expect(of([`${dir}/289_x.sql`, "A"], [`${dir}/001_init.sql`, "M"], [`${dir}/002_y.sql`, "D"])).toEqual({ change_class: "E3", release_plane: 0, migrations: 3 });
+    expect(of([`${dir}/README.md`, "A"], ["modules/core/src/db/migrate.ts"])?.migrations).toBe(0);
   });
 });
 

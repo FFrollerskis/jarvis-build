@@ -41,6 +41,11 @@ const LOCAL_TAG = "localhost/jarvis-release";
 /** Filer i infra/local som utrullingen selv tar med (compose, env-generatoren, profilene). Alt annet - også Dockerfiles og seccomp-profiler - krever manuell oppdatering. */
 const DEPLOYABLE_INFRA = /^infra\/local\/(?:docker-compose\.yml|service-env\.mjs|profiles\/.+)$/;
 const MIGRATE_TIMEOUT_MS = 30 * 60_000;
+/** Registerets tak for diffen (`MAX_DIFF_BYTES`). */
+const MAX_DIFF_BYTES = 4 * 1024 * 1024;
+/** Avslag der innholdet aldri kan rulles ut av utføreren. */
+const MANUAL_ONLY = new Set(["declared_class_below_content", "release_plane_change_requires_manual_update", "migrations_require_class_e2"]);
+const gateHint = (reasons) => (reasons.some((reason) => MANUAL_ONLY.has(reason)) ? ["innholdet kan ikke rulles ut av utføreren: rull ut for hånd og registrer en ny grunnlinje (runbooken)"] : []);
 
 const short = (sha) => String(sha).slice(0, 12);
 
@@ -339,8 +344,11 @@ export function createEngine(deps) {
 
     trusted.ctx = await trustedContext(lkg, project, temporary);
     if (trusted.ctx === null) throw new Refusal(["lkg_image_missing"], ["LKG-imaget for migrate finnes ikke lokalt"]);
-    const verdict = await asRefusal(() => register.preflight(releaseId, stage, confirm));
-    if (!verdict.allowed) throw new Refusal(verdict.reasons);
+    // Porten klassifiserer det utrullingen faktisk endrer, og holder det mot den erklærte klassen.
+    const change = { diff: await git.rawDiff(lkg.git_sha, head), lkg: lkg.git_sha };
+    if (Buffer.byteLength(change.diff, "utf8") > MAX_DIFF_BYTES) throw new Refusal(["release_diff_too_large"], ["endringen mot LKG er for stor til å vurderes: rull ut for hånd og registrer en ny grunnlinje"]);
+    const verdict = await asRefusal(() => register.preflight(releaseId, stage, confirm, change));
+    if (!verdict.allowed) throw new Refusal(verdict.reasons, gateHint(verdict.reasons));
 
     const [lkgFiles, headFiles] = await Promise.all([migrationFiles(lkg.git_sha), migrationFiles(head)]);
     const removed = [...lkgFiles.keys()].filter((n) => !headFiles.has(n));
@@ -349,6 +357,10 @@ export function createEngine(deps) {
     if (modified.length > 0) throw new Refusal(["migration_modified_since_lkg"], modified);
     const added = [...headFiles].filter(([n]) => !lkgFiles.has(n)).map(([name, oid]) => ({ name, oid })).sort((a, b) => (a.name < b.name ? -1 : 1));
     if (added.length > 0) await scanSince(lkgFiles, added, "migration_breaking");
+    // Skjemaendringer har gulv E2 (samme regel som i porten; her mot migrasjonsfilene utføreren selv har lest).
+    if (added.length > 0 && verdict.change_class !== "E2") {
+      throw new Refusal(["migrations_require_class_e2"], [...gateHint(["migrations_require_class_e2"]), ...added.map((f) => f.name)]);
+    }
 
     const plan = await asRefusal(() => register.plan(trusted.ctx));
     if (plan.checksum_mismatches.length > 0) throw new Refusal(["migration_checksum_mismatch"], plan.checksum_mismatches);
@@ -366,10 +378,8 @@ export function createEngine(deps) {
     for (const { name, containers } of states) {
       if (containers.length === 0 || containers.some((c) => c?.image !== lkg.images[name])) warnings.push(`running_differs_from_lkg:${name}`);
     }
-    // Registeret har gulv E2 for skjemaendringer og vet ikke hva commiten inneholder: klassen er din påstand, så utføreren sier fra når den ikke stemmer med innholdet.
-    if (added.length > 0 && verdict.kind !== "schema") warnings.push(`migrations_in_release_declared_as:${verdict.change_class}/${verdict.kind}`);
     return {
-      head, project, releaseId, stage, release, verdict, lkg, lkgDir, headDir, before, after, services, added,
+      head, project, releaseId, stage, release, verdict, change, lkg, lkgDir, headDir, before, after, services, added,
       migrationHead: [...headFiles.keys()].sort().at(-1), headNames: new Set(headFiles.keys()), warnings
     };
   }
@@ -557,6 +567,13 @@ export function createEngine(deps) {
       images[name] = await docker.imageId(`${LOCAL_TAG}/${name}:${candidateTag}`);
       if (images[name] === null) stop("candidate_image_missing");
     }
+    if (abortSignal.aborted) stop("aborted");
+    // Byggingen kan ha tatt lang tid: før kandidatkode kjører med nøklene (også `migrate --plan`) sjekkes frys, budsjett og trinn på nytt, uten å bruke av budsjettet.
+    const again = await asRefusal(() => register.preflight(plan.releaseId, plan.stage, confirm, plan.change)).catch((error) => stop(error.reasons?.[0] ?? "preflight_unavailable"));
+    if (!again.allowed) {
+      journal("failed_before_switch", { code: again.reasons[0] ?? "preflight_refused" });
+      throw new Refusal(again.reasons, ["forhåndssjekken sa nei etter byggingen: ingenting er byttet, og ingen kandidatkode har kjørt med nøklene", ...gateHint(again.reasons)]);
+    }
     const candidatePlan = await asRefusal(() => register.plan(candidate)).catch((error) => stop(error.reasons?.[0] ?? "migration_plan_unavailable"));
     if (candidatePlan.checksum_mismatches.length > 0 || candidatePlan.unknown_applied.length > 0) stop("database_ahead_of_release");
     if (candidatePlan.pending.some((name) => !plan.added.some((f) => f.name === name))) stop("unexpected_pending_migrations", `ventende migrasjoner utenom de nye: ${candidatePlan.pending.join(", ")}`);
@@ -566,12 +583,14 @@ export function createEngine(deps) {
     journal("gating");
     let gate;
     try {
-      gate = await asRefusal(() => register.gatedDeploy(plan.releaseId, plan.stage, confirm));
+      gate = await asRefusal(() => register.gatedDeploy(plan.releaseId, plan.stage, confirm, plan.change));
     } catch (error) {
       journal("failed_before_switch", { code: error.reasons?.[0] ?? "gate_unavailable" });
       throw error;
     }
     if (!gate.allowed || !gate.recorded) stop(gate.reasons[0] ?? "gate_refused", `porten sa nei (${gate.reasons.join(", ")}); ingenting er byttet`);
+    // Et avbrudd mens porten svarte: ingenting migreres eller byttes (utrullingen står som autorisert og teller i budsjettet).
+    if (abortSignal.aborted) stop("aborted", "avbrutt før migrering: ingenting er byttet (utrullingen er registrert som autorisert og teller i budsjettet)");
 
     mayHaveSwitched = true;
     try {

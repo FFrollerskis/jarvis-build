@@ -158,6 +158,7 @@ export async function writeGatedDeploy(pool: pg.Pool, actor: ReleaseActor, relea
       action: "deploy", gated: true, git_sha: run.git_sha, change_class: run.change_class, kind: run.kind, eval_comparison_id: run.eval_comparison_id,
       constitution: input.constitution.verified ? { version: input.constitution.version, digest: input.constitution.digest } : { unverified: input.constitution.code },
       usage_after: { ...assessment.usage_after }, lkg_git_sha: assessment.lkg?.git_sha ?? null,
+      content: input.content === null ? null : { ...input.content }, expected_lkg_git_sha: input.expected_lkg_git_sha,
       signals: { kill_switch_active: input.signals.kill_switch_active, incident_open: input.signals.incident_open, observability_ok: input.signals.observability_ok, slo_breaches: input.signals.slo_breaches }
     };
     if (!assessment.allowed) {

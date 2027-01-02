@@ -21,6 +21,10 @@ const CAND = "c".repeat(40);
 const IMAGES = { api: `sha256:${"4".repeat(64)}`, worker: `sha256:${"5".repeat(64)}` };
 const MANIFEST = JSON.stringify({ images: IMAGES, config_hash: "6".repeat(64), migration_head: "288_release_plane.sql" });
 const FLAGS = { JARVIS_EV_RELEASE_PLANE: "on" };
+/** Rå git-diff (`--raw -z`) slik utføreren sender den: kun personlighetsfilen er E1 etter konstitusjonen. */
+const diffOf = (...entries: Array<[string, string?, string?]>): string => entries.map(([path, status = "M", mode = "100644"]) => `:100644 ${mode} 1111111 2222222 ${status}\0${path}\0`).join("");
+const PERSONALITY = diffOf(["config/charlie-personality.json"]);
+const measured = (expect_lkg = BASE): string[] => ["--diff-stdin", "--expect-lkg", expect_lkg];
 
 let constitution: { dir: string; env: Record<string, string> };
 let killSwitch = false;
@@ -52,7 +56,11 @@ async function cli(argv: string[], over: { env?: Record<string, string>; stdin?:
     killSwitchActive: async () => killSwitch,
     io: { out: (line) => out.push(line), err: (line) => err.push(line) },
     readFile: () => { throw new Error("ingen fil i testen"); },
-    readStdin: async () => over.stdin ?? ""
+    readStdin: async (maxBytes) => {
+      const text = over.stdin ?? "";
+      if (Buffer.byteLength(text, "utf8") > maxBytes) throw new Error("over taket");
+      return text;
+    }
   };
   const code = await runReleaseCli(argv, ctx);
   return { code, out, err, json: () => JSON.parse(out[0]!) as Record<string, unknown> };
@@ -98,14 +106,14 @@ async function plan(sha: string, cls = "E0", kind = "config"): Promise<string> {
 }
 const advance = (id: string, to: string, evalId?: string): Promise<Run> => ok(["advance", "--release", id, "--to", to, ...(evalId ? ["--eval", evalId] : []), "--review", "pr-1", ...confirm]);
 /** Baseline + utgivelse av CAND fremme i `canary`. */
-async function inCanary(cls = "E0", kind = "config"): Promise<string> {
+async function inCanary(cls = "E1", kind = "personality"): Promise<string> {
   await baseline();
   const id = await plan(CAND, cls, kind);
   await advance(id, "staging", await seedComparison(CAND));
   await advance(id, "canary");
   return id;
 }
-const preflight = (id: string, stage = "canary", extra: string[] = []): Promise<Run> => cli(["preflight", "--release", id, "--stage", stage, ...extra]);
+const preflight = (id: string, stage = "canary", extra: string[] = [], diff = PERSONALITY, lkg = BASE): Promise<Run> => cli(["preflight", "--release", id, "--stage", stage, ...measured(lkg), ...extra], { stdin: diff });
 const reasonsOf = (r: Run): string[] => r.json()["reasons"] as string[];
 const rowCount = async (): Promise<number> => (await db.adminPool.query("SELECT (SELECT count(*) FROM release_events)::int + (SELECT count(*) FROM release_runs)::int + (SELECT count(*) FROM release_manifests)::int AS n")).rows[0].n as number;
 
@@ -142,9 +150,17 @@ describe("lese-kommandoene utføreren bruker", () => {
   });
 
   it("bruksfeil og ukjent utgivelse: exit 2 eller 3, ingen skriving", async () => {
-    for (const argv of [["preflight"], ["preflight", "--release", "x", "--stage", "canary"], ["preflight", "--release", "11111111-1111-1111-1111-111111111111", "--stage", "shadow"], ["lkg", "--release", "x"], ["lkg", "--stage", "canary"]]) {
-      expect((await cli(argv)).code, argv.join(" ")).toBe(2);
-    }
+    const id = "11111111-1111-1111-1111-111111111111";
+    const usage = [
+      ["preflight"], ["preflight", "--release", "x", "--stage", "canary"], ["preflight", "--release", id, "--stage", "shadow"], ["lkg", "--release", "x"], ["lkg", "--stage", "canary"],
+      // Diffen og LKG-en den ble regnet mot hører sammen; porten (`--gated`) krever begge, eier-attestasjonen tar ingen av dem.
+      ["preflight", "--release", id, "--stage", "canary", "--diff-stdin"], ["preflight", "--release", id, "--stage", "canary", "--expect-lkg", BASE],
+      ["preflight", "--release", id, "--stage", "canary", "--diff-stdin", "--expect-lkg", "x"], ["record", "deploy", "--release", id, "--stage", "canary", "--gated"],
+      ["record", "deploy", "--release", id, "--stage", "canary", ...measured()]
+    ];
+    for (const argv of usage) expect((await cli(argv, { stdin: PERSONALITY })).code, argv.join(" ")).toBe(2);
+    // En diff over taket (4 MiB) leses ikke: ingen vurdering på en avkortet diff.
+    expect((await cli(["preflight", "--release", id, "--stage", "canary", ...measured()], { stdin: "x".repeat(5 * 1024 * 1024) })).code).toBe(2);
     const unknown = await preflight("11111111-1111-1111-1111-111111111111");
     expect(unknown.code).toBe(3);
     expect(unknown.err.join()).toContain("release_unknown");
@@ -160,7 +176,7 @@ describe("lese-kommandoene utføreren bruker", () => {
     expect(r.code, r.out.join()).toBe(0);
     expect(r.out).toHaveLength(1);
     expect(r.json()).toMatchObject({
-      msg: "release_preflight", release_id: id, git_sha: CAND, change_class: "E0", release_stage: "canary", deploy_stage: "canary", allowed: true, reasons: [],
+      msg: "release_preflight", release_id: id, git_sha: CAND, change_class: "E1", content_class: "E1", release_stage: "canary", deploy_stage: "canary", allowed: true, reasons: [],
       lkg: { git_sha: BASE, release_id: null, images: IMAGES, config_hash: "6".repeat(64), migration_head: "288_release_plane.sql", attested_only: true },
       budget: { deploys_this_hour: 1, max_per_hour: 3 }
     });
@@ -209,8 +225,33 @@ describe("lese-kommandoene utføreren bruker", () => {
     expect((await cli(["lkg"])).json()["chain_ok"]).toBe(false);
   });
 
+  it("innholdet avgjør klassen: kode, utgivelsesplanet, migrasjoner, symlenker, ukjent diff og en annen LKG nektes, og ingenting skrives", async () => {
+    const id = await inCanary();
+    const before = await rowCount();
+    const dir = "modules/core/src/db/migrations";
+    const cases: Array<[string, string[]]> = [
+      [diffOf(["config/charlie-personality.json"], ["apps/api/src/server.ts"]), ["declared_class_below_content"]],
+      [diffOf(["ops/release/lib/engine.mjs"]), ["declared_class_below_content", "release_plane_change_requires_manual_update"]],
+      [diffOf(["apps/api/src/release-cli.ts"]), ["declared_class_below_content", "release_plane_change_requires_manual_update"]],
+      [diffOf([`${dir}/289_x.sql`, "A"]), ["declared_class_below_content", "migrations_require_class_e2"]],
+      [diffOf(["config/charlie-personality.json", "T", "120000"]), ["declared_class_below_content"]],
+      ["", ["declared_class_below_content"]],
+      ["ikke en rå diff", ["content_class_unknown"]]
+    ];
+    for (const [diff, reasons] of cases) {
+      const r = await preflight(id, "canary", [], diff);
+      expect(r.code, diff).toBe(3);
+      expect(reasonsOf(r), diff).toEqual(reasons);
+    }
+    const moved = await preflight(id, "canary", [], PERSONALITY, "d".repeat(40));
+    expect(reasonsOf(moved)).toEqual(["lkg_changed_since_preflight"]);
+    // Uten diff er innholdet ukjent (også for eierens manuelle `preflight`).
+    expect(reasonsOf(await cli(["preflight", "--release", id, "--stage", "canary"]))).toEqual(["content_class_unknown"]);
+    expect(await rowCount()).toBe(before);
+  });
+
   describe("`record deploy --gated` (utførerens atomiske port)", () => {
-    const gated = (id: string, extra: string[] = []): Promise<Run> => cli(["record", "deploy", "--release", id, "--stage", "canary", "--gated", ...extra]);
+    const gated = (id: string, extra: string[] = [], lkg = BASE, diff = PERSONALITY): Promise<Run> => cli(["record", "deploy", "--release", id, "--stage", "canary", "--gated", ...measured(lkg), ...extra], { stdin: diff });
     const eventsOf = async (type: string): Promise<Array<{ stage: string | null; evidence: string }>> =>
       (await db.adminPool.query("SELECT stage, evidence FROM release_events WHERE event_type = $1 ORDER BY seq", [type])).rows as Array<{ stage: string | null; evidence: string }>;
     const withCaps = async <X>(caps: { max_deploys_per_day: number; max_deploys_per_hour: number }, fn: () => Promise<X>): Promise<X> => {
@@ -237,12 +278,44 @@ describe("lese-kommandoene utføreren bruker", () => {
       const deploys = await eventsOf("deploy");
       expect(deploys).toHaveLength(1);
       expect(deploys[0]!.stage).toBe("canary");
-      expect(JSON.parse(deploys[0]!.evidence)).toMatchObject({ authorized: true, gated: true, git_sha: CAND, lkg_git_sha: BASE, source: "release_cli", tenant_id: T });
+      expect(JSON.parse(deploys[0]!.evidence)).toMatchObject({
+        authorized: true, gated: true, git_sha: CAND, lkg_git_sha: BASE, expected_lkg_git_sha: BASE, content: { change_class: "E1", release_plane: 0, migrations: 0 }, source: "release_cli", tenant_id: T
+      });
+    });
+
+    it("LKG vurderes inne i låsen: byttes den mens porten venter på låsen, nektes utrullingen (diffen gjaldt en annen LKG)", async () => {
+      const id = await inCanary();
+      const holder = await db.adminPool.connect();
+      const other = "d".repeat(40);
+      const waiting = async (n: number): Promise<void> => vi.waitFor(async () => {
+        const q = await db.adminPool.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
+        expect(q.rows[0].n).toBe(n);
+      }, { timeout: 20_000, interval: 50 });
+      let replaced: Promise<Run>;
+      let late: Promise<Run>;
+      try {
+        await holder.query("BEGIN");
+        await holder.query("SELECT pg_advisory_xact_lock(hashtext($1))", ["jarvis_release_register"]);
+        replaced = cli(["record", "manifest", "--sha", other, "--health", "healthy", "--lkg", "--manual-baseline", "--manifest-stdin", ...confirm], { stdin: MANIFEST });
+        await waiting(1);
+        late = gated(id, confirm);
+        await waiting(2);
+        await holder.query("COMMIT");
+      } finally {
+        await holder.query("ROLLBACK").catch(() => undefined);
+        holder.release();
+      }
+      expect((await replaced).code).toBe(0);
+      const result = await late;
+      expect(result.code).toBe(3);
+      expect(result.json()["reasons"]).toEqual(["lkg_changed_since_preflight"]);
+      expect(await eventsOf("deploy")).toHaveLength(0);
+      expect(await eventsOf("refused")).toHaveLength(1);
     });
 
     it("en port som sier nei registreres som `refused` med årsak, og ingen utrulling skrives (feil trinn, frys, brutt budsjett)", async () => {
       const id = await inCanary();
-      expect((await cli(["record", "deploy", "--release", id, "--stage", "full", "--gated", ...confirm])).code).toBe(3);
+      expect((await cli(["record", "deploy", "--release", id, "--stage", "full", "--gated", ...measured(), ...confirm], { stdin: PERSONALITY })).code).toBe(3);
       killSwitch = true;
       const frozen = await gated(id, confirm);
       expect(frozen.code).toBe(3);
@@ -295,9 +368,9 @@ describe("lese-kommandoene utføreren bruker", () => {
     it("flagget av, ukjent utgivelse og feil tenant-id gir ingen skriving", async () => {
       const id = await inCanary();
       const before = await rowCount();
-      expect((await cli(["record", "deploy", "--release", id, "--stage", "canary", "--gated", ...confirm], { env: { ...constitution.env } })).code).toBe(3);
-      expect((await cli(["record", "deploy", "--release", "11111111-1111-1111-1111-111111111111", "--stage", "canary", "--gated", ...confirm])).code).toBe(3);
-      expect((await cli(["record", "deploy", "--release", id, "--stage", "canary", "--gated", "--confirm", "feil-tenant"])).code).toBe(2);
+      expect((await cli(["record", "deploy", "--release", id, "--stage", "canary", "--gated", ...measured(), ...confirm], { env: { ...constitution.env }, stdin: PERSONALITY })).code).toBe(3);
+      expect((await cli(["record", "deploy", "--release", "11111111-1111-1111-1111-111111111111", "--stage", "canary", "--gated", ...measured(), ...confirm], { stdin: PERSONALITY })).code).toBe(3);
+      expect((await cli(["record", "deploy", "--release", id, "--stage", "canary", "--gated", ...measured(), "--confirm", "feil-tenant"], { stdin: PERSONALITY })).code).toBe(2);
       expect(await rowCount()).toBe(before);
     });
   });

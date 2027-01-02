@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { ChangeKind } from "./change-kind.ts";
 import type { DeployUsage, ReleaseStage, SystemSignals } from "./release-gate.ts";
-import { computeDeployUsage, decideAdvance, decideDeploy, isReviewRef, manifestDigest, releaseEventHash, utcDayStart, type AdvanceDecision, type BudgetEvent, type ConstitutionFact, type EarlierRelease, type EvalFact, type ReleaseClass, type ReleaseEventType, type ReleaseHealth } from "./release-register.ts";
+import { computeDeployUsage, decideAdvance, decideDeploy, isReviewRef, manifestDigest, releaseEventHash, utcDayStart, type AdvanceDecision, type BudgetEvent, type ConstitutionFact, type EarlierRelease, type EvalFact, type ReleaseClass, type ReleaseContent, type ReleaseEventType, type ReleaseHealth } from "./release-register.ts";
 
 /**
  * WP-EV8 del a: LESE-siden av utgivelsesregisteret (kun SELECT). Runtime-rollen (`jarvis_app`) har bare SELECT, så både api (Evolusjon-senteret) og CLI kan bruke dette. Skrivingen bor i `release-writer.ts`,
@@ -344,6 +344,10 @@ export interface DeployInput {
   readonly constitution: ConstitutionFact;
   readonly evals: EvalFact;
   readonly deploy_stage: ReleaseStage;
+  /** Hva utrullingen endrer mot LKG (`releaseContent`); `null` = ikke målt. */
+  readonly content: ReleaseContent | null;
+  /** LKG-commiten innholdet ble målt mot; `null` når ingenting ble målt. */
+  readonly expected_lkg_git_sha: string | null;
 }
 
 export interface DeployAssessment {
@@ -367,8 +371,9 @@ export async function assessDeploy(db: Queryable, run: ReleaseRun, input: Deploy
   const history = await releaseHistory(db, run.release_id);
   const chain = await verifyReleaseChain(db);
   const decision = decideDeploy({
-    change_class: run.change_class, release_stage: run.stage, deploy_stage: input.deploy_stage, rolled_back: history.rolled_back, abandoned: history.abandoned, latest_health: history.latest_health,
-    lkg_stored: lkg !== null, signals: input.signals, constitution: input.constitution, usage_after, evals: input.evals, review_attested: run.review_ref !== null
+    change_class: run.change_class, kind: run.kind, release_stage: run.stage, deploy_stage: input.deploy_stage, rolled_back: history.rolled_back, abandoned: history.abandoned, latest_health: history.latest_health,
+    lkg_stored: lkg !== null, signals: input.signals, constitution: input.constitution, usage_after, evals: input.evals, review_attested: run.review_ref !== null,
+    content: input.content, lkg_unchanged: lkg === null || lkg.git_sha === input.expected_lkg_git_sha
   });
   // Et ødelagt register er ingen kilde for noe.
   const reasons = chain.ok ? decision.reasons : [...decision.reasons, "register_chain_broken"];

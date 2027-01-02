@@ -100,7 +100,8 @@ function build(state, m, services) {
     const service = m.services[name];
     if (!service?.build) fail(`service ${name} has no build section`);
     const context = service.build.context;
-    const behaviour = readJson(join(context, "apps", "api", "behaviour.json")) ?? {};
+    // Personlighetsfilen kan også styre oppførselen (`fake_behaviour`): en utgivelse av kun den er E1 og kan dermed rulles ut av utføreren.
+    const behaviour = { ...(readJson(join(context, "apps", "api", "behaviour.json")) ?? {}), ...(readJson(join(context, "config", "charlie-personality.json"))?.fake_behaviour ?? {}) };
     process.stdout.write(`#1 [${name}] building from ${service.build.dockerfile}\n`);
     if (behaviour.build_fails === true || state.inject.build_fails === name) fail(`fake build of ${name} failed`);
     if (state.inject.sigint_parent_on_build === true) {
@@ -204,9 +205,21 @@ function fakeRegister(state, args) {
     const stage = flag("stage");
     const recording = command === "record deploy";
     if (recording && flag("confirm") !== register.tenant) fail("--confirm må være nøyaktig den konfigurerte tenant-id-en", 2);
-    const reasons = gate(r, stage, recording ? register.deny_gate : register.deny_preflight);
+    // Det den ekte CLI-en får: diffen mot LKG på stdin og LKG-en den ble regnet mot (klassifiseringen prøves mot den ekte CLI-en).
+    if (args.includes("--diff-stdin")) (register.inputs ??= []).push({ command, expectLkg: flag("expect-lkg"), diff: readFileSync(0, "utf8") });
+    // `preflight_deny_from`: fra og med sjekk nummer N sier forhåndssjekken nei (f.eks. frys som inntrer mens det bygges).
+    if (!recording) register.preflights = (register.preflights ?? 0) + 1;
+    const denied = !recording && register.preflights >= (state.inject.preflight_deny_from ?? Infinity) ? ["freeze:kill_switch_active"] : [];
+    const reasons = gate(r, stage, [...denied, ...(recording ? register.deny_gate : register.deny_preflight)]);
     const allowed = reasons.length === 0;
     if (recording) register.events.push({ type: allowed ? "deploy" : "refused", release_id: r.release_id, stage, reasons });
+    // Avbrudd mens porten svarer: utføreren får signalet før den har lest svaret.
+    if (recording && state.inject.sigint_on_gate === true) {
+      delete state.inject.sigint_on_gate;
+      save(state);
+      process.kill(process.ppid, "SIGINT");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    }
     out({ msg: recording ? "release_deploy_gate" : "release_preflight", release_id: r.release_id, git_sha: r.git_sha, change_class: r.change_class, kind: "config", release_stage: r.stage, deploy_stage: stage, allowed, reasons, lkg: lkgFor(r.git_sha), budget: null, ...(recording ? { recorded: allowed } : {}) });
     save(state);
     if (!allowed) process.exit(3);

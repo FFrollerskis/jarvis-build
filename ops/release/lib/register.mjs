@@ -69,12 +69,15 @@ export function createRegister({ docker, trusted }) {
       if (confirm && result.code === 2) throw new RegisterError("confirm_mismatch");
       return expectJson(result, "release_lkg");
     },
-    async preflight(releaseId, stage, confirm) {
-      return expectJson(await release(["preflight", "--release", releaseId, "--stage", stage, ...(confirm ? ["--confirm", confirm] : [])]), "release_preflight", [0, 3]);
+    /** `change`: `{ diff, lkg }` - rå git-diff LKG..HEAD og LKG-commiten den gjelder (porten klassifiserer innholdet og krever samme LKG). */
+    async preflight(releaseId, stage, confirm, change) {
+      const args = ["preflight", "--release", releaseId, "--stage", stage, "--diff-stdin", "--expect-lkg", change.lkg, ...(confirm ? ["--confirm", confirm] : [])];
+      return expectJson(await release(args, { input: change.diff }), "release_preflight", [0, 3]);
     },
     /** Skriv-før-handling: porten vurderes og registreres i samme transaksjon. */
-    async gatedDeploy(releaseId, stage, confirm) {
-      return expectJson(await release(["record", "deploy", "--release", releaseId, "--stage", stage, "--gated", "--confirm", confirm]), "release_deploy_gate", [0, 3]);
+    async gatedDeploy(releaseId, stage, confirm, change) {
+      const args = ["record", "deploy", "--release", releaseId, "--stage", stage, "--gated", "--diff-stdin", "--expect-lkg", change.lkg, "--confirm", confirm];
+      return expectJson(await release(args, { input: change.diff }), "release_deploy_gate", [0, 3]);
     },
     async recordManifest({ sha, releaseId, health, lkg = false, manualBaseline = false, manifest, confirm }) {
       const args = ["record", "manifest", "--sha", sha, ...(releaseId ? ["--release", releaseId] : []), "--health", health, ...(lkg ? ["--lkg"] : []), ...(manualBaseline ? ["--manual-baseline"] : []), "--manifest-stdin", "--confirm", confirm];

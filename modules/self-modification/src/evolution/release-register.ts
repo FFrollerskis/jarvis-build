@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { canonicalStringify, type JsonValue } from "@jarvis/contracts";
 import { containsSecret } from "@jarvis/core";
-import type { BudgetCaps, EvChangeClass } from "../constitution.ts";
+import type { BudgetCaps, Constitution, EvChangeClass } from "../constitution.ts";
+import { protectionKey } from "../policy.ts";
 import { isChangeKind, minimumClassForKind, type ChangeKind } from "./change-kind.ts";
 import { classRank } from "./common.ts";
-import { changeFreeze, decideRelease, needsCanary, NEXT_STAGE, type DeployUsage, type ReleaseStage, type SystemSignals } from "./release-gate.ts";
+import { classifyRawDiff, parseRawDiffZ } from "./diff-paths.ts";
+import { decideRelease, needsCanary, NEXT_STAGE, type DeployUsage, type ReleaseStage, type SystemSignals } from "./release-gate.ts";
 
 /**
  * WP-EV8 del a (HF2 §15): utgivelsesregisterets RENE regler (ingen database, ingen klokke, ingen miljø). `decideRelease` er den eneste regelmotoren for freeze, budsjett, review, eval, typegulv og rekkefølge;
@@ -268,10 +270,43 @@ export function decideAdvance(f: AdvanceFacts): AdvanceDecision {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// Innholdet (WP-EV8 del b): hva utrullingen faktisk endrer, målt av den BETRODDE konstitusjonen på rå git-diff mot LKG
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+/**
+ * Selve utgivelsesplanet (utføreren og de andre driftsskriptene eieren kjører på verten, registerets CLI, porten, konstitusjonen og frys-regelen): en endring her rulles kun ut for hånd, ellers kunne
+ * kandidaten svekke porten som skal vurdere neste utrulling.
+ */
+const RELEASE_PLANE_PATHS: readonly RegExp[] = Object.freeze([
+  /^ops\//, /^apps\/api\/src\/release-/, /^modules\/.*\/evolution\/(?:release-|diff-paths\.)/, /^packages\/contracts\/src\/change-freeze\./, /^config\/evolution\//
+]);
+const MIGRATION_PATH = /^modules\/core\/src\/db\/migrations\/.+\.sql$/;
+
+export interface ReleaseContent {
+  /** Klassen konstitusjonen gir for ALLE berørte stier (`classifyRawDiff`). */
+  readonly change_class: EvChangeClass;
+  /** Antall berørte stier i selve utgivelsesplanet, og antall berørte migrasjonsfiler. */
+  readonly release_plane: number;
+  readonly migrations: number;
+}
+
+/** `null` = utdataen kan ikke tolkes: ukjent innhold, og da går ingenting ut. */
+export function releaseContent(constitution: Pick<Constitution, "classify">, rawDiff: string): ReleaseContent | null {
+  const parsed = parseRawDiffZ(rawDiff);
+  if (parsed === null) return null;
+  const keys = parsed.paths.map(protectionKey);
+  return {
+    change_class: classifyRawDiff(constitution, rawDiff),
+    release_plane: keys.filter((key) => RELEASE_PLANE_PATHS.some((rx) => rx.test(key))).length,
+    migrations: keys.filter((key) => MIGRATION_PATH.test(key)).length
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // Utrulling (WP-EV8 del b): vurderingen utføreren på verten må bestå FØR den rører containere. Reglene bor her, aldri i `ops/release`.
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------
 export interface DeployFacts {
   readonly change_class: ReleaseClass;
+  readonly kind: ChangeKind;
   /** Trinnet utgivelsen står i nå. */
   readonly release_stage: ReleaseStage;
   /** Trinnet eieren vil rulle ut til. */
@@ -287,10 +322,11 @@ export interface DeployFacts {
   readonly usage_after: DeployUsage;
   readonly evals: EvalFact;
   readonly review_attested: boolean;
+  /** Hva utrullingen endrer i forhold til LKG; `null` = ikke målt. */
+  readonly content: ReleaseContent | null;
+  /** Er registerets LKG fortsatt den innholdet ble målt mot? */
+  readonly lkg_unchanged: boolean;
 }
-
-/** Innenfor grensen etter tillegget (`<=` for utrullinger, `<` for andre utgivelser i auto-merge). NaN/negativt/uendelig er aldri innenfor. */
-const measured = (used: number, limit: number): boolean => Number.isFinite(used) && Number.isFinite(limit) && used >= 0;
 
 export function decideDeploy(f: DeployFacts): { readonly allowed: boolean; readonly reasons: string[] } {
   const reasons: string[] = [];
@@ -298,18 +334,26 @@ export function decideDeploy(f: DeployFacts): { readonly allowed: boolean; reado
   else if (f.release_stage !== f.deploy_stage) reasons.push("deploy_stage_not_authorized");
   if (f.rolled_back !== false) reasons.push("release_rolled_back");
   if (f.abandoned !== false) reasons.push("release_abandoned");
-  if (classRank(f.change_class) >= classRank("E2")) reasons.push("approval_flow_not_wired");
-  if (f.change_class !== "E0" && f.review_attested !== true) reasons.push("independent_review_missing");
-  const freeze = changeFreeze(f.signals);
-  if (freeze.frozen) reasons.push(...freeze.reasons.map((x) => `freeze:${x}`));
   if (f.constitution.verified !== true) reasons.push("freeze:constitution_unverified");
-  const caps = f.constitution.verified ? f.constitution.caps : UNKNOWN_CAPS;
+  // Frys, budsjett, eval, review, E2-godkjenning, LKG og typegulv avgjøres av samme regelmotor som trinnskiftene. `usage_after` teller MED denne utrullingen (lov t.o.m. grensen); motoren spør om
+  // plass til én til, så den får tallet før tillegget. E1 auto-merge teller aldri utgivelsen selv.
   const { deploys_today, deploys_this_hour, auto_merges_today } = f.usage_after;
-  if (!(measured(deploys_today, caps.max_deploys_per_day) && deploys_today <= caps.max_deploys_per_day)) reasons.push("deploy_budget_exhausted");
-  if (!(measured(deploys_this_hour, caps.max_deploys_per_hour) && deploys_this_hour <= caps.max_deploys_per_hour)) reasons.push("deploy_hour_budget_exhausted");
-  if (f.change_class === "E1" && !(measured(auto_merges_today, caps.max_auto_merges_per_day) && auto_merges_today < caps.max_auto_merges_per_day)) reasons.push("auto_merge_budget_exhausted");
-  if (!f.evals.ok) reasons.push("evals_not_passed", f.evals.code);
+  const verdict = decideRelease({
+    change_class: f.change_class, kind: f.kind, stage: f.release_stage, owner_approved: false, last_known_good_stored: f.lkg_stored === true, signals: f.signals,
+    usage: { deploys_today: deploys_today - 1, deploys_this_hour: deploys_this_hour - 1, auto_merges_today },
+    budget: f.constitution.verified ? f.constitution.caps : UNKNOWN_CAPS, evals_passed: f.evals.ok === true, independent_review: f.review_attested === true
+  });
+  reasons.push(...verdict.reasons);
+  if (!f.evals.ok) reasons.push(f.evals.code);
+  if (classRank(f.change_class) >= classRank("E2")) reasons.push("approval_flow_not_wired");
   if (f.latest_health !== null && f.latest_health !== "healthy") reasons.push("release_unhealthy");
-  if (f.lkg_stored !== true) reasons.push("last_known_good_missing");
+  // Den erklærte klassen er eierens påstand: den holdes mot det commiten faktisk endrer.
+  if (f.content === null) reasons.push("content_class_unknown");
+  else {
+    if (classRank(f.content.change_class) > classRank(f.change_class)) reasons.push("declared_class_below_content");
+    if (f.content.release_plane > 0) reasons.push("release_plane_change_requires_manual_update");
+    if (f.content.migrations > 0 && classRank(f.change_class) < classRank("E2")) reasons.push("migrations_require_class_e2");
+    if (f.lkg_unchanged !== true) reasons.push("lkg_changed_since_preflight");
+  }
   return { allowed: reasons.length === 0, reasons };
 }

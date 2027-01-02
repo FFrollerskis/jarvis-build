@@ -16,6 +16,8 @@ export class GitError extends Error {
 
 const SHA = /^[0-9a-f]{40}$/;
 const REGULAR = new Set(["100644", "100755"]);
+/** Nøyaktig argumentene registerets klassifisering krever (`RAW_DIFF_GIT_ARGS` i diff-paths.ts; en test sammenligner dem): uten rename-deteksjon, med filmoduser og usiterte NUL-skilte stier. */
+export const RAW_DIFF_GIT_ARGS = Object.freeze(["diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--no-relative", "--raw", "-z"]);
 
 export function createGit({ repo, run = runProcess, env = process.env }) {
   const git = async (args, options = {}) => {
@@ -46,6 +48,11 @@ export function createGit({ repo, run = runProcess, env = process.env }) {
     async hasCommit(sha) {
       if (!SHA.test(sha)) return false;
       return (await git(["cat-file", "-e", `${sha}^{commit}`])).code === 0;
+    },
+    /** Endringen fra `base` til `head` slik porten klassifiserer den. */
+    async rawDiff(base, head) {
+      if (!SHA.test(base) || !SHA.test(head)) throw new GitError("sha_invalid");
+      return checked([...RAW_DIFF_GIT_ARGS, base, head], "diff_unreadable");
     },
     /** Alle filer i commiten (valgfritt under en sti): `{ mode, type, oid, path }`. */
     async tree(sha, prefix) {

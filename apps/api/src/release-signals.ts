@@ -5,7 +5,7 @@ import type pg from "pg";
 import { DEFAULT_SUITE_ID } from "@jarvis/eval-lab";
 import { releaseObservabilityOk, type SloReport } from "@jarvis/executive";
 import { withMemoryTransaction } from "@jarvis/memory";
-import { loadConstitution, MIN_CANDIDATE_QUALITY, type ConstitutionFact, type EvalFact, type SystemSignals } from "@jarvis/self-modification";
+import { loadConstitution, MIN_CANDIDATE_QUALITY, type Constitution, type ConstitutionFact, type EvalFact, type SystemSignals } from "@jarvis/self-modification";
 import { parseMinVersion } from "./ev0-boot.ts";
 import { openIncidentCount } from "./evolution-source.ts";
 
@@ -52,10 +52,14 @@ export async function collectReleaseSignals(deps: ReleaseSignalDeps): Promise<Sy
 /** Repoets signerte konstitusjon (samme katalog som oppstartssjekken i api). */
 export const REPO_CONSTITUTION_DIR = fileURLToPath(new URL("../../../config/evolution/", import.meta.url));
 
-/** Budsjettgrensene kommer KUN fra en VERIFISERT konstitusjon (signatur + festet nøkkel + rollback-vern). Feil = `verified: false` med lukket kode. */
-export async function loadReleaseConstitution(env: Readonly<Record<string, string | undefined>>, configDir: string): Promise<ConstitutionFact> {
+/**
+ * Budsjettgrensene kommer KUN fra en VERIFISERT konstitusjon (signatur + festet nøkkel + rollback-vern). Feil = `verified: false` med lukket kode. `constitution` (for å klassifisere en endring) finnes
+ * bare når den er verifisert.
+ */
+export async function loadReleaseConstitutionDocument(env: Readonly<Record<string, string | undefined>>, configDir: string): Promise<{ readonly fact: ConstitutionFact; readonly constitution: Constitution | null }> {
+  const refused = (code: string): { readonly fact: ConstitutionFact; readonly constitution: null } => ({ fact: { verified: false, code }, constitution: null });
   const min = parseMinVersion(env["JARVIS_CONSTITUTION_MIN_VERSION"]);
-  if (!min.ok) return { verified: false, code: "constitution_min_version_invalid" };
+  if (!min.ok) return refused("constitution_min_version_invalid");
   try {
     const constitution = await loadConstitution({
       manifestPath: join(configDir, "constitution.v1.json"),
@@ -65,11 +69,15 @@ export async function loadReleaseConstitution(env: Readonly<Record<string, strin
       ...(min.value !== undefined ? { minVersion: min.value } : {})
     });
     const { max_deploys_per_day, max_deploys_per_hour, max_auto_merges_per_day } = constitution.budget;
-    return { verified: true, version: constitution.version, digest: constitution.digest, caps: { max_deploys_per_day, max_deploys_per_hour, max_auto_merges_per_day } };
+    return { fact: { verified: true, version: constitution.version, digest: constitution.digest, caps: { max_deploys_per_day, max_deploys_per_hour, max_auto_merges_per_day } }, constitution };
   } catch (error) {
     const code = (error as { code?: unknown }).code;
-    return { verified: false, code: typeof code === "string" && /^[a-z0-9_]{1,64}$/.test(code) ? code : "constitution_load_failed" };
+    return refused(typeof code === "string" && /^[a-z0-9_]{1,64}$/.test(code) ? code : "constitution_load_failed");
   }
+}
+
+export async function loadReleaseConstitution(env: Readonly<Record<string, string | undefined>>, configDir: string): Promise<ConstitutionFact> {
+  return (await loadReleaseConstitutionDocument(env, configDir)).fact;
 }
 
 /** Eval-labens rom (`health`/`guest` finnes ikke i eval-tabellene). */

@@ -4,12 +4,12 @@ import type pg from "pg";
 import type { SloReport } from "@jarvis/executive";
 import {
   CHANGE_KINDS, EVAL_ATTESTATION_NOTE_NO, LKG_ATTESTED_NOTE_NO, ROLLBACK_REASONS, RELEASE_HEALTH, abandonBlock, assessAdvance, assessDeploy, assessManifest, currentLkg, decidePlan, earlierReleaseProblems, earlierReleases, getRelease,
-  isDeployAuthorized, isEvalComparisonId, isGitSha, isReleaseId, isReviewRef, manifestProblems, releaseHistory, releaseSchemaPresent, verifyReleaseChain,
+  isDeployAuthorized, isEvalComparisonId, isGitSha, isReleaseId, isReviewRef, manifestProblems, releaseContent, releaseHistory, releaseSchemaPresent, verifyReleaseChain,
   type AdvanceAssessment, type AdvanceInput, type DeployAssessment, type DeployInput, type LkgManifest, type ManifestContent, type ReleaseHealth, type ReleaseRun, type ReleaseStage
 } from "@jarvis/self-modification";
 import { writeAbandon, writeAdvance, writeDeploy, writeGatedDeploy, writeManifest, writePlan, writeRefusedPlan, writeRollback, type ReleaseActor } from "@jarvis/self-modification/release-writer";
 import { terminalSafe } from "./device-trust-cli.ts";
-import { collectReleaseSignals, loadReleaseConstitution, parseReleasePlaneFlag, readEvalFact, RELEASE_PLANE_FLAG } from "./release-signals.ts";
+import { collectReleaseSignals, loadReleaseConstitution, loadReleaseConstitutionDocument, parseReleasePlaneFlag, readEvalFact, RELEASE_PLANE_FLAG } from "./release-signals.ts";
 import { createReleasePlaneView, type ReleasePlaneView } from "./release-view.ts";
 
 /**
@@ -22,14 +22,18 @@ import { createReleasePlaneView, type ReleasePlaneView } from "./release-view.ts
  *   status                                                                                                   les: flagget, frys, budsjett, last-known-good, kjeden og siste utgivelser
  *   lkg       [--release <id>] [--confirm <tenant_id>]                                                       les (én JSON-linje): last-known-good; med --release: den som ikke er utgivelsens egen commit.
  *                                                                                                             --confirm skriver ingenting, men stanser en feil tenant-id før noe annet gjøres
- *   preflight --release <id> --stage canary|full [--confirm <tenant_id>]                                     les (én JSON-linje): får utføreren rulle ut NÅ? Nektes med flagget av; exit 3 ved avslag.
- *                                                                                                             --confirm skriver ingenting, men stanser en feil tenant-id før noe annet gjøres
+ *   preflight --release <id> --stage canary|full [--diff-stdin --expect-lkg <sha>] [--confirm <tenant_id>]  les (én JSON-linje): får utføreren rulle ut NÅ? Nektes med flagget av; exit 3 ved avslag.
+ *                                                                                                             --confirm skriver ingenting, men stanser en feil tenant-id før noe annet gjøres.
+ *                                                                                                             --diff-stdin: `git diff --no-renames --no-ext-diff --ignore-submodules=none --no-relative --raw -z <lkg> <head>` fra
+ *                                                                                                             stdin (høyst 4 MiB), med --expect-lkg = <lkg>. Uten diff er innholdet ukjent og utrullingen nektes.
  *   plan    --sha <40 hex> --class E0|E1|E2 --kind <type> [--confirm <tenant_id>]                            ny utgivelse i `shadow` (E3 avvises; klassen kan ikke ligge under typens gulv eller en tidligere
  *                                                                                                             utgivelse av samme commit; ingen annen utgivelse av commiten kan stå åpen)
  *   advance --release <id> --to staging|canary|full [--eval <evc_…>] [--review <referanse>] [--confirm <tenant_id>]
  *                                                                                                             neste trinn (shadow -> staging -> canary -> full); kun hvis porten tillater, og kun hvis `--to` ER neste trinn
  *   record deploy   --release <id> --stage staging|canary|full [--confirm <tenant_id>]                       eier-attestert: utrullingen ER gjort
- *   record deploy   --release <id> --stage canary|full --gated [--confirm <tenant_id>]                        utførerens vei (én JSON-linje): registreres KUN når porten tillater, ellers `refused` og exit 3
+ *   record deploy   --release <id> --stage canary|full --gated --diff-stdin --expect-lkg <sha> [--confirm <tenant_id>]
+ *                                                                                                             utførerens vei (én JSON-linje): registreres KUN når porten tillater, ellers `refused` og exit 3. Diff og LKG
+ *                                                                                                             som for preflight; LKG vurderes i den låste transaksjonen
  *   record rollback --release <id> --reason <årsak> [--confirm <tenant_id>]                                   eier-attestert: tilbakerullingen ER gjort (gjelder COMMITEN)
  *   record abandon  --release <id> [--confirm <tenant_id>]                                                    lukker en utgivelse som aldri har vært i canary/full, uten å merke commiten som dårlig
  *   record manifest --sha <40 hex> [--release <id>] --health healthy|unhealthy|unknown [--lkg] [--manual-baseline] (--manifest-stdin | --manifest-file <sti>) [--confirm <tenant_id>]
@@ -59,6 +63,7 @@ export interface ReleaseCliContext {
 }
 
 export const MAX_MANIFEST_BYTES = 65_536;
+export const MAX_DIFF_BYTES = 4 * 1024 * 1024;
 
 class UsageError extends Error {}
 
@@ -74,10 +79,10 @@ const READ_ONLY: readonly Parsed["command"][] = Object.freeze(["status", "lkg"])
 const SPECS: Readonly<Record<Parsed["command"], { flags: readonly string[]; required: readonly string[]; switches: readonly string[] }>> = {
   status: { flags: [], required: [], switches: [] },
   lkg: { flags: ["release", "confirm"], required: [], switches: [] },
-  preflight: { flags: ["release", "stage", "confirm"], required: ["release", "stage"], switches: [] },
+  preflight: { flags: ["release", "stage", "confirm", "expect-lkg"], required: ["release", "stage"], switches: ["diff-stdin"] },
   plan: { flags: ["sha", "class", "kind", "confirm"], required: ["sha", "class", "kind"], switches: [] },
   advance: { flags: ["release", "to", "eval", "review", "confirm"], required: ["release", "to"], switches: [] },
-  "record-deploy": { flags: ["release", "stage", "confirm"], required: ["release", "stage"], switches: ["gated"] },
+  "record-deploy": { flags: ["release", "stage", "confirm", "expect-lkg"], required: ["release", "stage"], switches: ["gated", "diff-stdin"] },
   "record-rollback": { flags: ["release", "reason", "confirm"], required: ["release", "reason"], switches: [] },
   "record-abandon": { flags: ["release", "confirm"], required: ["release"], switches: [] },
   "record-manifest": { flags: ["sha", "release", "health", "manifest-file", "confirm"], required: ["sha", "health"], switches: ["lkg", "manifest-stdin", "manual-baseline"] }
@@ -137,6 +142,18 @@ function validate(p: Parsed): void {
   const health = p.flags.get("health");
   if (health !== undefined && !(RELEASE_HEALTH as readonly string[]).includes(health)) throw new UsageError("--health må være healthy, unhealthy eller unknown");
   if (p.command === "record-manifest" && p.switches.has("manifest-stdin") === p.flags.has("manifest-file")) throw new UsageError("oppgi nøyaktig én av --manifest-stdin eller --manifest-file <sti>");
+  const expected = p.flags.get("expect-lkg");
+  if (expected !== undefined && !isGitSha(expected)) throw new UsageError("--expect-lkg må være 40 små heksadesimale tegn (hele commit-id-en)");
+  if (p.switches.has("diff-stdin") !== (expected !== undefined)) throw new UsageError("--diff-stdin og --expect-lkg hører sammen (diffen gjelder nettopp den LKG-en)");
+  if (p.command === "record-deploy" && p.switches.has("gated") !== p.switches.has("diff-stdin")) throw new UsageError("--gated krever --diff-stdin og --expect-lkg (og de brukes kun med --gated)");
+}
+
+async function readDiff(ctx: ReleaseCliContext): Promise<string> {
+  try {
+    return await ctx.readStdin(MAX_DIFF_BYTES);
+  } catch {
+    throw new UsageError("kunne ikke lese diffen (stdin, gyldig UTF-8, høyst 4 MiB)");
+  }
 }
 
 async function readManifest(p: Parsed, ctx: ReleaseCliContext): Promise<ManifestContent> {
@@ -174,20 +191,28 @@ const lkgJson = (lkg: LkgManifest | null): Record<string, unknown> | null =>
     recorded_at: lkg.recorded_at.toISOString(), attested_only: lkg.release_id === null, manual_baseline: lkg.manual_baseline
   };
 
-/** Det porten foran utføreren måler nå (preflight og `record deploy --gated`): systemsignaler, signert konstitusjon og eval-evidensen utgivelsen alt er bundet til. */
-async function deployInput(ctx: ReleaseCliContext, run: ReleaseRun, stage: ReleaseStage): Promise<DeployInput> {
-  const [signals, constitution, evals] = await Promise.all([
+/** Endringen utrullingen gjelder: rå git-diff mot LKG og hvilken LKG den er regnet mot. */
+interface MeasuredDiff {
+  readonly raw: string;
+  readonly lkg_git_sha: string;
+}
+
+/** Det porten foran utføreren måler nå (preflight og `record deploy --gated`): systemsignaler, signert konstitusjon, eval-evidensen utgivelsen alt er bundet til og hva endringen inneholder. */
+async function deployInput(ctx: ReleaseCliContext, run: ReleaseRun, stage: ReleaseStage, diff: MeasuredDiff | null): Promise<DeployInput> {
+  const [signals, { fact: constitution, constitution: document }, evals] = await Promise.all([
     collectReleaseSignals({ pool: ctx.pool, tenantId: ctx.owner.tenant_id, slo: ctx.slo, killSwitchActive: ctx.killSwitchActive }),
-    loadReleaseConstitution(ctx.env, ctx.configDir),
+    loadReleaseConstitutionDocument(ctx.env, ctx.configDir),
     readEvalFact(ctx.pool, ctx.owner.tenant_id, run.eval_comparison_id, run.git_sha)
   ]);
-  return { signals, constitution, evals, deploy_stage: stage };
+  // Klassen måles KUN av en verifisert konstitusjon: ellers er innholdet ukjent.
+  const content = diff === null || document === null ? null : releaseContent(document, diff.raw);
+  return { signals, constitution, evals, deploy_stage: stage, content, expected_lkg_git_sha: diff?.lkg_git_sha ?? null };
 }
 
 /** Én maskinlesbar linje til utføreren (kun id-er, koder og tall). `budget` er null når konstitusjonen ikke er verifisert (grensene er da ukjente). */
 function deployGateLine(msg: "release_preflight" | "release_deploy_gate", run: ReleaseRun, input: DeployInput, a: DeployAssessment, extra: Record<string, unknown> = {}): string {
   return JSON.stringify({
-    msg, release_id: run.release_id, git_sha: run.git_sha, change_class: run.change_class, kind: run.kind, release_stage: run.stage, deploy_stage: input.deploy_stage,
+    msg, release_id: run.release_id, git_sha: run.git_sha, change_class: run.change_class, content_class: input.content?.change_class ?? null, kind: run.kind, release_stage: run.stage, deploy_stage: input.deploy_stage,
     allowed: a.allowed, reasons: a.reasons, lkg: lkgJson(a.lkg),
     budget: input.constitution.verified
       ? { deploys_this_hour: a.usage_after.deploys_this_hour, max_per_hour: input.constitution.caps.max_deploys_per_hour, deploys_today: a.usage_after.deploys_today, max_per_day: input.constitution.caps.max_deploys_per_day }
@@ -258,6 +283,7 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
     }
     validate(p);
     const manifest = p.command === "record-manifest" ? await readManifest(p, ctx) : null;
+    const diff: MeasuredDiff | null = p.switches.has("diff-stdin") ? { raw: await readDiff(ctx), lkg_git_sha: p.flags.get("expect-lkg")! } : null;
     const actor: ReleaseActor = { person_id: ctx.owner.owner_person_id, tenant_id: ctx.owner.tenant_id, session_id: `cli-release-${randomUUID()}` };
 
     if (p.command === "status") {
@@ -290,7 +316,7 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
         const stage = p.flags.get("stage") as ReleaseStage;
         const run = await getRelease(ctx.pool, releaseId);
         if (run === null) return refused(["release_unknown"]);
-        const input = await deployInput(ctx, run, stage);
+        const input = await deployInput(ctx, run, stage, diff);
         const a = await assessDeploy(ctx.pool, run, input);
         out(deployGateLine("release_preflight", run, input, a));
         return a.allowed ? 0 : 3;
@@ -346,7 +372,7 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
         if (run === null) return refused(["release_unknown"]);
         if (p.switches.has("gated")) {
           // Utførerens vei: porten vurderes og utrullingen registreres i samme låste transaksjon; avslag registreres som `refused` og utrullingen skjer ikke.
-          const input = await deployInput(ctx, run, stage);
+          const input = await deployInput(ctx, run, stage, diff);
           if (confirm === undefined) {
             const a = await assessDeploy(ctx.pool, run, input);
             out(deployGateLine("release_deploy_gate", run, input, a, { recorded: false }));

@@ -22,7 +22,9 @@ async function ready({ files = { "apps/api/src/version.txt": "v2\n" }, stage = "
   expect((await world.run(["baseline", "--apply", "--confirm", TENANT])).code).toBe(0);
   const lkgImages = world.running();
   const sha = world.commit(files, "ny utgivelse");
-  const release = world.addRelease({ sha, stage });
+  // Migrasjoner krever klasse E2 (attrappen har ingen godkjenningsregel; den ekte CLI-en nekter E2 helt).
+  const changeClass = Object.keys(files).some((path) => path.startsWith(MIGRATIONS)) ? "E2" : "E1";
+  const release = world.addRelease({ sha, stage, changeClass });
   return { world, sha, release, lkgImages };
 }
 const APPLY = ["--apply", "--confirm", TENANT];
@@ -91,9 +93,7 @@ describe.skipIf(process.platform === "win32")("release-exec: grunnlinje, tørrkj
 
     const canary = await deploy(world, release, "canary", ["--with-migrations", ...APPLY]);
     expect(canary.code, canary.all).toBe(0);
-    // Klassen i registeret er oppgitt av eieren: utføreren sier fra når en utgivelse med migrasjoner ikke er erklært som skjemaendring.
-    expect(canary.stdout).toContain("(E1 config), klar for utrulling");
-    expect(canary.stderr).toContain("migrations_in_release_declared_as:E1/config");
+    expect(canary.stdout).toContain("(E2 config), klar for utrulling");
     const running = world.running();
     expect(running.api).not.toBe(lkgImages.api);
     expect(world.tagged("jarvis-api")).toBe(running.api);
