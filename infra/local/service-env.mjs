@@ -508,6 +508,8 @@ export const SERVICE_ENV = {
     "JARVIS_DIAGNOSTIC_INDEX_ENABLED", "JARVIS_DIAGNOSTIC_INDEX_INTERVAL_MS", "JARVIS_DIAGNOSTIC_INDEX_BATCH",
     // WP-CI1a (HF6 CI-1): erfaringsregisteret (migrasjon 255). AV som standard, kun eksakt «true»; en ukjent verdi stopper oppstarten. Api-only (worker og CLI leser den ikke i drift: CLI-en kjører i `migrate`). Vakt: `wpci1a-env.test.ts`.
     "JARVIS_CI_EXPERIENCE",
+    // WP-DX1b (HF6 §15): hendelsesbærebjelken (postboksen i migrasjon 250). AV som standard, kun eksakt «on»; en ukjent verdi stopper oppstarten. Ingen hemmeligheter. Vakt: `wpdx1b-env.test.ts`.
+    "JARVIS_EVENT_BACKBONE",
     // WP-JX6a (HF5 JX-6): identitets-/oppdragsprofilen (migrasjon 225) og tilstedeværelsesoppløseren. Begge AV som standard, kun eksakt «on» slår på; en ukjent verdi stopper oppstarten. Api-only; ingen hemmeligheter. Vakt: `wpjx6a-env.test.ts`.
     "JARVIS_IDENTITY_PROFILE", "JARVIS_PRESENCE",
     // WP-MCE1 (HF4 Empire del a): sikkerhetsnivå per virksomhet (migrasjon 191). AV som standard, kun eksakt `on`; en ukjent verdi stopper oppstarten; krever JARVIS_MC_MEMBERSHIP_V2. Ingen hemmeligheter.
@@ -627,6 +629,8 @@ export const SERVICE_ENV = {
     "JARVIS_WORKER_REGISTRY", "JARVIS_WORKER_REGISTRY_INTERVAL_MS", "JARVIS_DISK_PROBE_PATHS", "JARVIS_BUILD_SHA",
     // WP-SECFIX8 (H4): samme finanslås i workerens ToolGateway som i api (API/worker-parity) - uten linjen her nådde en `on` i `.env` aldri workeren. Flagget, ingen hemmelighet.
     "JARVIS_RESTRICTED_CONTEXT_GUARD",
+    // WP-DX1b: samme hendelsesflagg som i api (jobber avsluttes også her). AV som standard, kun eksakt «on».
+    "JARVIS_EVENT_BACKBONE",
     // WP-MC13b (HF3 MC-13 TA2): jobbene for revisjonskjeden (sjekkpunkter, verifisering, varsler). `off` (standard; tom/usatt = off), `observe` eller `enforce` (krever en skrivbar mappe). En ukjent verdi stopper workeren (kun koden i meldingen).
     // Mappen er valgfri i observe; en montert, skrivbar mappe for workeren er et eiersteg (docs/runbooks/WPMC13B_AUDIT_CHAIN.md). Ingen hemmeligheter; ingen privatnøkkel.
     "JARVIS_MC_AUDIT_CHAIN", "JARVIS_MC_AUDIT_CHECKPOINT_DIR"],

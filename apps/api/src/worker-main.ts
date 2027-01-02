@@ -17,6 +17,7 @@ import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.t
 import { orgRuntimeOrExit } from "./org-runtime-wiring.ts";
 import { aiEgressOrExit } from "./ai-egress-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
+import { taskEventHooksFromEnv } from "./event-backbone.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { createModelKeyBlockedCheck, createOwnerControlsService } from "./provider-pause.ts";
 import { connectorStopFacts } from "./self-model-connectors.ts";
@@ -178,7 +179,8 @@ try {
 } catch (err) {
   failStartup(err);
 }
-const queue = new PgTaskQueue(pool);
+// WP-DX1b: samme terminalkrok som api (`TaskCompleted` i jobbens transaksjon). AV som standard (`JARVIS_EVENT_BACKBONE`, kun eksakt «on»; ukjent verdi stopper oppstarten): da er køen uten krok.
+const queue = new PgTaskQueue(pool, taskEventHooksFromEnv(process.env, ownerTenants));
 const worker = new InProcessWorker(queue);
 
 // BO-09 (§22): worker bruker AI Mesh gjennom ModelGateway med purpose -

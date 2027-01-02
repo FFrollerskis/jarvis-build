@@ -180,6 +180,7 @@ import { buildSloReaders, createConfiguredSloReportProvider } from "./slo-source
 import { parseIncidentProducerConfig, startApiIncidentProducers } from "./incident-producers.ts";
 import { startDiagnosticIndexProjector } from "./diagnostic-index-wiring.ts";
 import { startExperienceLedger } from "./experience-ledger-wiring.ts";
+import { taskEventHooksFromEnv } from "./event-backbone.ts";
 import { identityPresenceOrExit } from "./identity-presence-wiring.ts";
 import { empireOrExit } from "./empire-wiring.ts";
 import { startKnowledgeGaps } from "./knowledge-gap-wiring.ts";
@@ -468,7 +469,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...authorityV2.policy,
     ...(policyAuditSink ? { auditSink: policyAuditSink.write } : {})
   });
-  const queue = new PgTaskQueue(pool);
+  // WP-DX1b (HF6 §15): køens terminalkrok skriver `TaskCompleted` i samme transaksjon. AV som standard (`JARVIS_EVENT_BACKBONE`, kun eksakt «on»; ukjent verdi stopper oppstarten): da er køen uten krok.
+  const queue = new PgTaskQueue(pool, taskEventHooksFromEnv(process.env, ownerTenants));
   const worker = new InProcessWorker(queue);
   // WP-MCE1: sikkerhetsnivå per virksomhet - KUN med JARVIS_EMPIRE=on (krever medlemskap v2; ukjent verdi stopper oppstarten). AV: `undefined`, ingen rute, senterseksjon eller databasekall (identisk med main).
   const empire = empireOrExit({ env: process.env, pool, policy, membershipEnabled: mcMembership.enabled });
