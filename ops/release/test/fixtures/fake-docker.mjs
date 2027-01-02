@@ -201,7 +201,13 @@ function run(state, m, rest) {
   const [serviceName, ...command] = rest.slice(options.length);
   const service = m.services[serviceName];
   if (!service) fail(`no such service: ${serviceName}`);
-  const image = state.images[imageRef(m, serviceName)];
+  let image = state.images[imageRef(m, serviceName)];
+  // Som compose: `run` BYGGER et manglende image fra oppsettet (her telles det, så testene kan se at utføreren aldri utløser det).
+  if (!image && service.build) {
+    state.implicitBuilds = [...(state.implicitBuilds ?? []), imageRef(m, serviceName)];
+    build(state, m, [serviceName]);
+    image = state.images[imageRef(m, serviceName)];
+  }
   if (!image) fail(`no such image: ${imageRef(m, serviceName)}`);
   const record = state.records[image];
   const text = command.join(" ");

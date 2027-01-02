@@ -308,6 +308,28 @@ describe.skipIf(process.platform === "win32")("release-exec: feil midt i byttet 
     expect(events(world).filter((e) => e.type === "deploy")).toEqual([]);
   });
 
+  it("manglende migrate-image (f.eks. etter «docker image prune -a») får aldri compose til å BYGGE kandidaten for å lese registeret", async () => {
+    const { world, release } = await ready();
+    world.setDocker((state) => {
+      const migrate = world.localLkg().current.images.migrate;
+      delete state.records[migrate];
+      for (const [ref, id] of Object.entries(state.images)) if (id === migrate) delete state.images[ref];
+    });
+    const calls = world.docker().registerCalls.length;
+    const dry = await deploy(world, release);
+    expect(dry.code, dry.all).toBe(3);
+    expect(dry.stderr).toContain("register_image_missing");
+    const rollback = await world.run(["rollback"]);
+    expect(rollback.code, rollback.all).toBe(3);
+    expect(rollback.stderr).toContain("register_image_missing");
+    expect(rollback.stderr).toContain("lkg_image_missing");
+    const status = await world.run(["status"]);
+    expect(status.code, status.all).toBe(0);
+    expect(status.stdout).toContain("registeret: ikke lesbart (register_image_missing)");
+    expect(world.docker().implicitBuilds ?? []).toEqual([]);
+    expect(world.docker().registerCalls.length).toBe(calls);
+  });
+
   it("rollback virker uten register (lokal LKG-kopi) og sier fra om det som ikke ble registrert", async () => {
     const { world, release, lkgImages } = await ready();
     expect((await deploy(world, release, "canary", APPLY)).code).toBe(0);

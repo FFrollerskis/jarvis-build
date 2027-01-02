@@ -165,12 +165,23 @@ export function createEngine(deps) {
     return { files: [...composeFiles(dir), override], project };
   }
 
+  /**
+   * Oppsettet for register-lesing FØR LKG er kjent: LKG fra den lokale kopien, ellers kjørende stacks `migrate`-image. Mangler også det, leses ingenting (`null`):
+   * `compose run` ville BYGGET imaget fra utsjekken, altså kandidatkode med migreringsnøkkel, også i en tørrkjøring.
+   */
+  async function earlyContext(config, temporary) {
+    const local = state.lkg();
+    const fromLkg = local ? await trustedContext(local.current, config.name, temporary) : null;
+    if (fromLkg !== null) return fromLkg;
+    return (await docker.imageId(servicesOf(config).image("migrate"))) === null ? null : checkout(config.name);
+  }
+
   async function headState() {
     const head = await git.head();
     const dirty = await git.dirtyPaths();
     if (dirty.length > 0) throw new Refusal(["worktree_dirty"], ["arbeidstreet må være nøyaktig commiten:", ...dirty.slice(0, 10)]);
-    const project = (await render(repoRoot, undefined)).config.name;
-    return { head, project };
+    const { config } = await render(repoRoot, undefined);
+    return { head, project: config.name, config };
   }
 
   function assertNoUnfinished() {
@@ -250,9 +261,9 @@ export function createEngine(deps) {
 
   async function preflightDeploy({ releaseId, stage, withMigrations, confirm, temporary }) {
     assertNoUnfinished();
-    const { head, project } = await headState();
-    const local = state.lkg();
-    trusted.ctx = (local ? await trustedContext(local.current, project, temporary) : null) ?? checkout(project);
+    const { head, project, config } = await headState();
+    trusted.ctx = await earlyContext(config, temporary);
+    if (trusted.ctx === null) throw new Refusal(["register_image_missing"], ["migrate-imaget finnes ikke lokalt, og uten en lokal LKG leses ikke registeret; bygg det fra en utsjekk du stoler på: docker compose build migrate"]);
     const answer = await asRefusal(() => register.lkg(releaseId));
     const release = answer.release;
     if (!release) throw new Refusal(["release_unknown"]);
@@ -384,6 +395,8 @@ export function createEngine(deps) {
     throw last;
   }
 
+  const savePendingManifest = (manifest) => writeFileSync(join(state.root, "pending-manifest.json"), `${JSON.stringify(manifest)}\n`, { mode: 0o600 });
+
   function manualRecordHints({ releaseId, sha, reason, confirm }) {
     const tenant = confirm ?? "<tenant_id>";
     warn(`registrer for hånd: ops/nas/release.sh record rollback --release ${releaseId} --reason ${reason} --confirm ${tenant}`);
@@ -398,7 +411,7 @@ export function createEngine(deps) {
         await register.recordManifest({ sha, releaseId, health: "unhealthy", manifest, confirm });
       } catch (error) {
         missed.push(`manifest:${error?.code ?? "error"}`);
-        writeFileSync(join(state.root, "pending-manifest.json"), `${JSON.stringify(manifest)}\n`, { mode: 0o600 });
+        tryWriteJournal(() => savePendingManifest(manifest));
       }
     }
     try {
@@ -501,22 +514,26 @@ export function createEngine(deps) {
       return rollbackAfterFailure(plan, journal, entry, error, confirm);
     }
 
-    journal("recording");
+    tryWriteJournal(() => journal("recording"));
     try {
       await register.recordManifest({ sha: plan.head, releaseId: plan.releaseId, health: "healthy", lkg: plan.stage === "full", manifest: entry.manifest, confirm });
     } catch (error) {
-      journal("deployed_unrecorded", { code: error?.code ?? "error" });
-      writeFileSync(join(state.root, "pending-manifest.json"), `${JSON.stringify(entry.manifest)}\n`, { mode: 0o600 });
+      tryWriteJournal(() => {
+        journal("deployed_unrecorded", { code: error?.code ?? "error" });
+        savePendingManifest(entry.manifest);
+      });
       warn(`utrullet og friskt, men IKKE registrert (${error?.code ?? "error"}). Registrer for hånd:`);
       warn(`  ops/nas/release.sh record manifest --sha ${plan.head} --release ${plan.releaseId} --health healthy${plan.stage === "full" ? " --lkg" : ""} --manifest-stdin --confirm ${confirm} < ${join(state.root, "pending-manifest.json")}`);
       return EXIT.unrecorded;
     }
     if (plan.stage === "full") {
-      state.writeLkg({ git_sha: plan.head, release_id: plan.releaseId, ...entry.manifest, recorded_at: new Date(now()).toISOString() });
+      tryWriteJournal(() => state.writeLkg({ git_sha: plan.head, release_id: plan.releaseId, ...entry.manifest, recorded_at: new Date(now()).toISOString() }));
       for (const name of plan.services.built) await docker.tag(images[name], `${LOCAL_TAG}/${name}:lkg`);
     }
-    journal("done");
-    state.pruneTrees([plan.headDir, plan.lkgDir]);
+    tryWriteJournal(() => {
+      journal("done");
+      state.pruneTrees([plan.headDir, plan.lkgDir]);
+    });
     out(`utrullet: ${plan.stage} av ${short(plan.head)} er frisk og registrert${plan.stage === "full" ? " som last-known-good" : ""}`);
     out(`LKG ligger i registeret (kommer med i jarvis-dumpen i backup-settet); off-site: ${offsiteStatus(envFile, env)}`);
     return EXIT.ok;
@@ -543,13 +560,17 @@ export function createEngine(deps) {
     const lastDeploy = journalled?.op === "deploy" && ["done", "deployed_unrecorded"].includes(journalled.phase) && stillRunning(journalled.manifest?.images) ? journalled : null;
     const releaseId = requested ?? unfinished?.release_id ?? lastDeploy?.release_id ?? null;
     const local = state.lkg();
-    trusted.ctx = (local ? await trustedContext(local.current, project, !apply) : null) ?? checkout(project);
+    trusted.ctx = await earlyContext(config, !apply);
     let answer = null;
-    try {
-      answer = await register.lkg(releaseId ?? undefined);
-    } catch (error) {
-      if (!(error instanceof RegisterError)) throw error;
-      warn(`registeret kan ikke leses (${error.reasons[0] ?? error.code}); bruker den lokale kopien`);
+    const unreadable = (code) => warn(`registeret kan ikke leses (${code}); bruker den lokale kopien`);
+    if (trusted.ctx === null) unreadable("register_image_missing");
+    else {
+      try {
+        answer = await register.lkg(releaseId ?? undefined);
+      } catch (error) {
+        if (!(error instanceof RegisterError)) throw error;
+        unreadable(error.reasons[0] ?? error.code);
+      }
     }
     if (answer && releaseId && !answer.release) throw new Refusal(["release_unknown"]);
     const attempted = unfinished ?? lastDeploy;
@@ -571,27 +592,29 @@ export function createEngine(deps) {
     }
     const targetContext = await trustedContext(target, project, !apply);
     if (targetContext) trusted.ctx = targetContext;
-    // Den avbrutte utrullingen har alt skannet sine migrasjoner som kompatible; en manuell rollback må bevise det.
-    if (!unfinished) await assertRollbackCompatible(target, releaseSha);
+    // Kun den avbrutte utrullingens EGEN LKG er alt bevist (forhåndssjekken skannet migrasjonene); ethvert annet mål må bevise at skjemaet tåler gammel kode.
+    if (target !== unfinished?.lkg) await assertRollbackCompatible(target, releaseSha);
     out(`rollback til ${target.git_sha} (${releaseId ? `utgivelse ${releaseId}` : "uten utgivelse"}); tjenester: ${services.longRunning.join(", ")}`);
     if (!apply) {
       out("tørrkjøring (ingenting er byttet eller registrert); kjør med --apply --confirm <tenant_id> for å rulle tilbake");
       return EXIT.ok;
     }
     const entry = { op: "rollback", release_id: releaseId, stage: unfinished?.stage ?? null, git_sha: releaseSha, lkg: pickLkg(target) };
-    state.writeJournal({ ...entry, phase: "rolling_back" });
+    tryWriteJournal(() => state.writeJournal({ ...entry, phase: "rolling_back" }));
     try {
       await restore({ lkg: target, lkgDir: targetDir, config: rendered.config, project });
     } catch (failure) {
-      state.writeJournal({ ...entry, phase: "rollback_failed", code: failure?.code ?? "error" });
+      tryWriteJournal(() => state.writeJournal({ ...entry, phase: "rollback_failed", code: failure?.code ?? "error" }));
       warn(`ROLLBACK FEILET (${failure?.code ?? "error"}${failure?.detail ? `: ${failure.detail}` : ""}); rett opp og kjør «rollback --apply» på nytt`);
       return EXIT.rollbackFailed;
     }
     const drift = configHash(rendered.canonical, state.salt()) !== target.config_hash;
     if (drift) warn("advarsel: config_drift_since_lkg (oppsettet eller env-filen er endret siden LKG; imagene er likevel nøyaktig LKG)");
     if (releaseId) await recordOutcome({ releaseId, sha: releaseSha, unhealthy: false, manifest: null, reason: reason ?? "owner_decision", confirm });
-    state.writeLkg(pickLkg(target));
-    state.writeJournal({ ...entry, phase: "rolled_back" });
+    tryWriteJournal(() => {
+      state.writeLkg(pickLkg(target));
+      state.writeJournal({ ...entry, phase: "rolled_back" });
+    });
     out(`rullet tilbake til ${target.git_sha}`);
     return EXIT.ok;
   }
@@ -666,15 +689,18 @@ export function createEngine(deps) {
     out(local ? `lokal LKG: ${local.current.git_sha}` : "lokal LKG: ingen");
     const { config } = await render(repoRoot, undefined);
     const ctx = checkout(config.name);
-    trusted.ctx = (local ? await trustedContext(local.current, config.name, true) : null) ?? ctx;
+    trusted.ctx = await earlyContext(config, true);
     let lkg = local?.current ?? null;
-    try {
-      const answer = await register.lkg();
-      lkg = answer.lkg ?? lkg;
-      out(answer.lkg ? `registerets LKG: ${answer.lkg.git_sha}${answer.chain_ok ? "" : " - OBS: kjeden er ødelagt"}` : "registerets LKG: ingen");
-    } catch (error) {
-      if (!(error instanceof RegisterError)) throw error;
-      out(`registeret: ikke lesbart (${error.reasons[0] ?? error.code})`);
+    if (trusted.ctx === null) out("registeret: ikke lesbart (register_image_missing)");
+    else {
+      try {
+        const answer = await register.lkg();
+        lkg = answer.lkg ?? lkg;
+        out(answer.lkg ? `registerets LKG: ${answer.lkg.git_sha}${answer.chain_ok ? "" : " - OBS: kjeden er ødelagt"}` : "registerets LKG: ingen");
+      } catch (error) {
+        if (!(error instanceof RegisterError)) throw error;
+        out(`registeret: ikke lesbart (${error.reasons[0] ?? error.code})`);
+      }
     }
     const services = servicesOf(config);
     for (const { name, containers } of await runningStates(ctx, services.longRunning)) {
