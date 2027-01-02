@@ -170,7 +170,7 @@ describe.skipIf(process.platform === "win32")("release-exec: hva rollback angrer
     const unknown = "00000000-0000-4000-8000-000000000000";
     const first = await world.run(["rollback", "--release", unknown, ...APPLY]);
     expect(first.code, first.all).toBe(3);
-    expect(first.stderr).toContain("release_unknown");
+    expect(first.stderr).toContain("avslått: release_unknown");
     world.setDocker((state) => { state.register.unavailable = true; });
     const second = await world.run(["rollback", "--release", unknown, ...APPLY]);
     expect(second.code, second.all).toBe(3);
@@ -201,6 +201,17 @@ describe.skipIf(process.platform === "win32")("release-exec: hva rollback angrer
     }
     expect(world.containerIds()).toEqual(before);
     expect(world.running()).toEqual(b.images);
+  });
+
+  it("uten noe om hva som er satt i drift rulles det til LKG, men utfallet meldes som ikke registrert (exit 1)", async () => {
+    const { world, lkgImages } = await host();
+    await shipped(world, "canary");
+    rmSync(join(world.stateDir, "running.json"));
+    const back = await world.run(["rollback", ...APPLY]);
+    expect(back.code, back.all).toBe(1);
+    expect(back.stderr).toContain("ingen utgivelse er merket som tilbakerullet");
+    expect(world.running()).toEqual(lkgImages);
+    expect(rollbacks(world)).toEqual([]);
   });
 
   it("varsler når registerkjeden ikke verifiserer", async () => {
