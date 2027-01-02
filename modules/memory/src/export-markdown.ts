@@ -6,16 +6,19 @@ import type { MemoryExport } from "./export-json.ts";
  * tak, avkorting og helse-isolasjon er avgjort av eksportøren og ruten; visningen legger ingenting til og tar ingenting bort (`truncated` står synlig i hver fil).
  *
  * ALL LAGRET TEKST ER INERT: hver verdi står inne i en kodeblokk med flere bakover-apostrofer enn den lengste rekken i blokkens innhold, så bildelenker, rå HTML, lenker og forsøk på å lukke blokken aldri tolkes.
- * Styretegn og tekstretningstegn vises som `<U+XXXX>`. Utenfor kodeblokkene står kun faste ord, tall og seksjonsnavnene (sanert til filnavn).
- * `health` står aldri i samme fil som andre områder: rader med `space: health` går til `<seksjon>.helse.md`.
+ * Styretegn, tekstretningstegn og andre usynlige tegn (nullbredde, myk bindestrek, tag-tegn) vises som `<U+XXXX>`. Utenfor kodeblokkene står kun faste ord, tall og seksjonsnavnene (sanert til filnavn).
+ * `health` står aldri i samme fil som andre områder: rader med `space: health` går til `<seksjon>.helse.md`, og kilder (de har ingen egen område-kolonne) som KUN helserader peker på går til `sources.helse.md`.
  */
 export interface MemoryMarkdownFile {
   name: string;
   content: string;
 }
 
-/** Styretegn (unntatt tab og linjeskift), tekstretningstegn og linjeskiftlignende tegn: de kan ellers skjule eller snu teksten for den som leser filen. */
-const HIDDEN_CHARS = /(?![\t\n])[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/gu;
+/**
+ * Styretegn (unntatt tab og linjeskift), alle formattegn (`Cf`: tekstretning, nullbredde, myk bindestrek, BOM, tag-tegn), linjeskiftlignende tegn, hele tag-blokken (U+E0000-U+E007F, også de ledige plassene) og tilleggsvelgerne
+ * (U+E0100-U+E01EF): de kan ellers skjule, snu eller smugle inn tekst for den som leser filen (et menneske eller en modell). De vanlige variantvelgerne (U+FE00-U+FE0F, f.eks. emoji) står.
+ */
+const HIDDEN_CHARS = /(?![\t\n])[\p{Cc}\p{Cf}\u2028\u2029\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
 
 const visible = (text: string): string =>
   text.replace(/\r\n?/g, "\n").replace(HIDDEN_CHARS, (char) => `<U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}>`);
@@ -43,6 +46,20 @@ function sectionFile(base: string, rows: ReadonlyArray<Record<string, unknown>>,
   return { name: `${base}.md`, content: `${parts.join("\n\n")}\n` };
 }
 
+/** Kilde-id-ene som bare helserader peker på. En kilde som også pekes på av en annen rad (eller av ingen) hører til den generelle kildefilen. */
+function healthOnlySources(data: MemoryExport): ReadonlySet<string> {
+  const health = new Set<string>();
+  const other = new Set<string>();
+  for (const [section, value] of Object.entries(data.sections)) {
+    if (section === "sources") continue;
+    for (const row of value.rows) {
+      const id = row["source_id"];
+      if (typeof id === "string") (row["space"] === "health" ? health : other).add(id);
+    }
+  }
+  return new Set([...health].filter((id) => !other.has(id)));
+}
+
 /** Én oversiktsfil (`oversikt.md`: omfang, tak, tellere, utelatte områder og filliste) og én fil per seksjon (helse i egne filer). */
 export function renderMemoryExportMarkdown(data: MemoryExport): MemoryMarkdownFile[] {
   const files: MemoryMarkdownFile[] = [];
@@ -51,10 +68,13 @@ export function renderMemoryExportMarkdown(data: MemoryExport): MemoryMarkdownFi
     files.push(sectionFile(base, rows, truncated));
     listing.push(`${base}.md: ${rows.length} rader${truncated ? " (avkortet)" : ""}`);
   };
+  const healthSources = healthOnlySources(data);
   for (const [section, value] of Object.entries(data.sections)) {
     const base = fileBase(section);
-    const health = value.rows.filter((row) => row["space"] === "health");
-    const rest = value.rows.filter((row) => row["space"] !== "health");
+    const isHealth = (row: Readonly<Record<string, unknown>>): boolean =>
+      section === "sources" ? typeof row["source_id"] === "string" && healthSources.has(row["source_id"]) : row["space"] === "health";
+    const health = value.rows.filter(isHealth);
+    const rest = value.rows.filter((row) => !isHealth(row));
     if (rest.length > 0 || health.length === 0) add(base, rest, value.truncated);
     if (health.length > 0) add(`${base}.helse`, health, value.truncated);
   }

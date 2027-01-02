@@ -2,7 +2,7 @@
 import type { IncomingMessage } from "node:http";
 import type { IdentityContext } from "@jarvis/contracts";
 import {
-  MEMORY_DATA_PATH, MEMORY_DATA_SCOPE_KINDS, MEMORY_DATA_TOOL_ID, isValidIdempotencyKey, isValidPlanDigest, toMarkdownExport,
+  MEMORY_DATA_PATH, MEMORY_DATA_SCOPE_KINDS, MEMORY_DATA_TOOL_ID, MEMORY_EXPORT_FORMATS, isValidIdempotencyKey, isValidPlanDigest, toMarkdownExport,
   type MemoryDataResult, type MemoryDataScopeInput, type MemoryDataScopeKind, type MemoryDataService, type MemoryExportRenderer
 } from "./memory-data.ts";
 
@@ -24,8 +24,6 @@ export const MEMORY_DATA_BODY_KEYS = ["action", "scope", "space", "include_healt
 
 /** Kroppen er liten (felt med faste former); alt over dette er feil, ikke en stor forespørsel. */
 const MAX_BODY_BYTES = 4_096;
-/** WP-WIRE1a: eksportens to former. Feltet `format` finnes KUN når `deps.renderMarkdown` er satt. */
-const EXPORT_FORMATS = ["json", "markdown"] as const;
 
 export interface MemoryDataApiDeps {
   service: Pick<MemoryDataService, "export" | "plan" | "erase">;
@@ -92,8 +90,9 @@ export async function handleMemoryDataRoute(req: IncomingMessage, pathname: stri
   if (action === "export") {
     const includeHealth = body["include_health"];
     if (includeHealth !== undefined && typeof includeHealth !== "boolean") return bad("include_health");
-    if (format !== undefined && !(EXPORT_FORMATS as readonly unknown[]).includes(format)) return bad("format");
-    const exported = await deps.service.export(identity, input, { includeHealth: includeHealth === true });
+    if (format !== undefined && !(MEMORY_EXPORT_FORMATS as readonly unknown[]).includes(format)) return bad("format");
+    // Formen går med til revisjonen (lukket verdi) KUN når Markdown-valget finnes; uten det er kallet og raden som før.
+    const exported = await deps.service.export(identity, input, { includeHealth: includeHealth === true, ...(markdown !== undefined ? { format: format === "markdown" ? "markdown" as const : "json" as const } : {}) });
     result = format === "markdown" && markdown !== undefined && exported.ok ? { ok: true, data: toMarkdownExport(exported.data, markdown) } : exported;
   } else if (action === "erasure_plan") {
     result = await deps.service.plan(identity, input);

@@ -74,6 +74,8 @@ describe("flagget AV (ingen visningsfunksjon): ingenting er annerledes", () => {
     await run(h, false);
     expect((last(h).body as { data: unknown }).data).toBe(EXPORT);
     expect(h.rendered).toEqual([]);
+    // Uten valget går heller ingen form til tjenesten (og dermed ikke til revisjonen).
+    expect(Object.keys(h.exportOptions[0] as object)).toEqual(["includeHealth"]);
   });
 });
 
@@ -90,7 +92,7 @@ describe("flagget PÅ", () => {
     expect(h.calls).toEqual(["authed", "requireOwner", "stepUp", "service.export", "render"]);
     expect(h.rendered).toEqual([EXPORT]);
     expect(h.rendered[0]).toBe(EXPORT);
-    expect(h.exportOptions).toEqual([{ includeHealth: true }]);
+    expect(h.exportOptions).toEqual([{ includeHealth: true, format: "markdown" }]);
     expect(last(h).status).toBe(200);
     expect(last(h).headers).toEqual({ "cache-control": "no-store" });
     expect(last(h).body).toEqual({ ok: true, data: { format: "markdown", contract_version: 1, generated_at: EXPORT.generated_at, totals: EXPORT.totals, files: [{ name: "oversikt.md", content: "# Minne-eksport\n" }] } });
@@ -102,7 +104,7 @@ describe("flagget PÅ", () => {
       await run(h, true);
       expect((last(h).body as { data: unknown }).data).toBe(EXPORT);
       expect(h.rendered).toEqual([]);
-      expect(h.exportOptions).toEqual([{ includeHealth: false }]);
+      expect(h.exportOptions).toEqual([{ includeHealth: false, format: "json" }]);
     }
   });
 

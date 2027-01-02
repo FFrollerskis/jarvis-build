@@ -38,6 +38,9 @@ export type MemoryDataResult<T> = { ok: true; data: T } | { ok: false; status: n
 
 /** WP-WIRE1a: Markdown-visningen av eksporten (`format: "markdown"`) er AV som standard: KUN eksakt `on`. `main.ts` leser flagget og gir ruten selve visningsfunksjonen; uten den avvises `format` som et ukjent felt. */
 export const MEMORY_EXPORT_MARKDOWN_FLAG = "JARVIS_MEMORY_EXPORT_MARKDOWN";
+/** Eksportens to former (lukket liste); formen står i revisjonsraden når Markdown-valget er PÅ. */
+export const MEMORY_EXPORT_FORMATS = ["json", "markdown"] as const;
+export type MemoryExportFormat = (typeof MEMORY_EXPORT_FORMATS)[number];
 export type MemoryExportRenderer = (data: MemoryExport) => ReadonlyArray<{ name: string; content: string }>;
 
 /** Svaret med Markdown: samme eksport (samme redaksjon, tak og helsevalg), kun vist som filer. Innholdet står KUN i `files`; resten er kontrakt og tellere. */
@@ -154,8 +157,8 @@ export class MemoryDataService {
 
   constructor(private readonly deps: MemoryDataServiceDeps) {}
 
-  /** Eksporten (strukturert JSON). Revisjonsraden (kun tellere) skrives FØR dataene returneres. */
-  async export(identity: IdentityContext, input: MemoryDataScopeInput, options: { includeHealth: boolean }): Promise<MemoryDataResult<MemoryExport>> {
+  /** Eksporten (strukturert JSON). Revisjonsraden (kun tellere og den lukkede formen) skrives FØR dataene returneres. */
+  async export(identity: IdentityContext, input: MemoryDataScopeInput, options: { includeHealth: boolean; format?: MemoryExportFormat }): Promise<MemoryDataResult<MemoryExport>> {
     const scope = toExportScope(input);
     if (scope === null) return { ok: false, status: 400, error: "malformed_request", reason: "space" };
     if (scope.type === "memory_space" && scope.space === "health" && !options.includeHealth) return { ok: false, status: 400, error: "malformed_request", reason: "include_health_required" };
@@ -167,7 +170,8 @@ export class MemoryDataService {
         await this.audit(identity, MEMORY_DATA_AUDIT_TYPES.exported, "export", "A", {
           scope_type: data.scope.type, memory_space: data.scope.memory_space, include_health: options.includeHealth, contract_version: data.contract_version,
           rows_total: data.totals.rows, section_counts: Object.fromEntries(Object.entries(data.sections).map(([name, s]) => [name, s.count])), truncated_sections: data.totals.truncated_sections,
-          redacted_values: data.totals.redacted_values, field_truncations: data.totals.field_truncations
+          redacted_values: data.totals.redacted_values, field_truncations: data.totals.field_truncations,
+          ...(options.format !== undefined ? { format: options.format } : {})
         });
       } catch {
         console.error(JSON.stringify({ msg: "memory_data_export_audit_failed", tenant_id: identity.tenant_id }));

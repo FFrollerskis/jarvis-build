@@ -75,6 +75,34 @@ describe("inert tekst", () => {
     expect(content).toContain("bjelle\ttab");
     expect(content).toContain("content: linje\n  ```\n  ![cr](https://eksempel.invalid/c.png)");
   });
+
+  it("usynlige tegn (retning, nullbredde, myk bindestrek, tag-tegn) vises synlig, også i nøkler, lister og oversikt; vanlig tekst beholdes", () => {
+    // Retning: ALM, LRM, RLM, LRE, RLE, PDF, LRO, RLO, LRI, RLI, FSI, PDI. Nullbredde: ZWSP, ZWNJ, ZWJ, ordforbinder, BOM. Øvrig: myk bindestrek, linje-/avsnittsskille, kontrolltegn, tag-blokken (hele).
+    const codes = [
+      0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069,
+      0x200b, 0x200c, 0x200d, 0x2060, 0xfeff, 0x00ad, 0x2028, 0x2029, 0x0007, 0x007f, 0x009b,
+      0xe0000, 0xe0001, 0xe0020, 0xe0041, 0xe007f,
+      // Tilleggsvelgerne (kan bære skjult tekst); de vanlige variantvelgerne (❤️) står.
+      0xe0100, 0xe0155, 0xe01ef
+    ];
+    const hidden = codes.map((code) => String.fromCodePoint(code));
+    const shown = codes.map((code) => `<U+${code.toString(16).toUpperCase().padStart(4, "0")}>`);
+    const text = `a${hidden.join("b")}c`;
+    const plain = "blåbær ünïcode 漢字 ✅ ❤\ufe0f";
+    const files = renderMemoryExportMarkdown(exportOf(
+      { memory_items: section([{ content: text, plain, [`nøkkel${hidden.join("")}`]: "v", keywords: [text] }]) },
+      { notes: [text] }
+    ));
+    expectAllInert(files);
+    for (const file of files) for (const char of hidden) expect(file.content, `${file.name} ${JSON.stringify(char)}`).not.toContain(char);
+    const items = fileNamed(files, "memory_items.md");
+    const overview = fileNamed(files, "oversikt.md");
+    for (const mark of shown) expect(items, mark).toContain(mark);
+    // Oversikten er JSON: tegnene under U+0020 står der allerede som JSON-escape, resten merkes av visningen.
+    codes.forEach((code, index) => expect(overview, shown[index]).toContain(code < 0x20 ? JSON.stringify(String.fromCodePoint(code)).slice(1, -1) : (shown[index] as string)));
+    expect(items).toContain(`content: a${shown.join("b")}c`);
+    expect(items).toContain(plain);
+  });
 });
 
 describe("filene", () => {
@@ -94,6 +122,31 @@ describe("filene", () => {
     expect(health).not.toContain("jobbminne");
     expect(fileNamed(files, "memory_items.md")).toContain("jobbminne");
     expect(fileNamed(files, "oversikt.md")).toContain("memory_items.helse.md: 1 rader");
+  });
+
+  it("kilder som bare helserader peker på går til sources.helse.md, aldri til den generelle kildefilen", () => {
+    const files = renderMemoryExportMarkdown(exportOf({
+      memory_items: section([{ space: "health", source_id: "src-helse", content: "h" }, { space: "personal", source_id: "src-felles", content: "p" }, { space: "health", source_id: "src-felles", content: "h2" }]),
+      relations: section([{ space: "health", source_id: "src-helserel" }]),
+      decisions: section([{ space: "business", source_id: "src-jobb" }]),
+      sources: section([
+        { source_id: "src-helse", ref: "ref-kun-h1" }, { source_id: "src-felles", ref: "ref-felles" }, { source_id: "src-helserel", ref: "ref-kun-h2" },
+        { source_id: "src-jobb", ref: "ref-jobb" }, { source_id: "src-uten-rad", ref: "ref-uten-rad" }
+      ])
+    }));
+    const general = fileNamed(files, "sources.md");
+    for (const ref of ["ref-felles", "ref-jobb", "ref-uten-rad"]) expect(general, ref).toContain(ref);
+    for (const ref of ["ref-kun-h1", "ref-kun-h2"]) expect(general, ref).not.toContain(ref);
+    const health = fileNamed(files, "sources.helse.md");
+    for (const ref of ["ref-kun-h1", "ref-kun-h2"]) expect(health, ref).toContain(ref);
+    for (const ref of ["ref-felles", "ref-jobb", "ref-uten-rad"]) expect(health, ref).not.toContain(ref);
+    expect(fileNamed(files, "oversikt.md")).toContain("sources.helse.md: 2 rader");
+    expect(fileNamed(files, "oversikt.md")).toContain("sources.md: 3 rader");
+  });
+
+  it("er alle kildene kun helsens, finnes ingen generell kildefil", () => {
+    const files = renderMemoryExportMarkdown(exportOf({ memory_items: section([{ space: "health", source_id: "src-a" }]), sources: section([{ source_id: "src-a", ref: "ref-a" }]) }));
+    expect(files.map((f) => f.name)).toEqual(["oversikt.md", "memory_items.helse.md", "sources.helse.md"]);
   });
 
   it("avkorting og tomme seksjoner vises (aldri stille)", () => {

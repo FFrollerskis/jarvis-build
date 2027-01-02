@@ -87,6 +87,7 @@ async function post(url: string, body: Record<string, unknown>, as: typeof OWNER
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 const exportAudits = async (): Promise<number> => Number((await admin.query("SELECT count(*)::int AS n FROM audit_events WHERE tenant_id = $1 AND type = 'memory_data.exported'", [TENANT])).rows[0].n);
+const lastExportPayload = async (): Promise<Record<string, unknown>> => (await admin.query("SELECT payload FROM audit_events WHERE tenant_id = $1 AND type = 'memory_data.exported' ORDER BY audit_id DESC LIMIT 1", [TENANT])).rows[0].payload as Record<string, unknown>;
 const withoutRequestId = (body: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(Object.entries(body).filter(([key]) => key !== "request_id"));
 interface File { name: string; content: string }
 
@@ -114,6 +115,13 @@ beforeAll(async () => {
     `INSERT INTO memory_items (memory_item_id, tenant_id, space, owner_person_id, type, subject, content, source_id, observed_at, valid_from, trust_level, sensitivity)
      VALUES ('mi-w1a-hostile', $1, 'personal', $2, 'semantic', 'Fiendtlig notat', $3, $4, now(), now(), 'trusted', 'normal')`,
     [TENANT, OWNER, HOSTILE, WORLD.ids.sources.conv]
+  );
+  // En kilde som KUN en helserad peker på: referansen hører til helsefilen, aldri til den generelle kildefilen.
+  await admin.query(`INSERT INTO memory_sources (source_id, tenant_id, kind, ref, trust_level) VALUES ('src-w1a-kun-helse', $1, 'document', 'dokumentref-kun-helse', 'internal')`, [TENANT]);
+  await admin.query(
+    `INSERT INTO memory_items (memory_item_id, tenant_id, space, owner_person_id, type, subject, content, source_id, observed_at, valid_from, trust_level, sensitivity)
+     VALUES ('mi-w1a-kun-helse', $1, 'health', $2, 'semantic', 'Syntetisk helsenotat', 'Syntetisk innhold', 'src-w1a-kun-helse', now(), now(), 'trusted', 'special')`,
+    [TENANT, OWNER]
   );
   for (const s of [OWNER_SUBJECT, MEMBER_SUBJECT]) {
     await admin.query("INSERT INTO devices (device_id, tenant_id, person_id, kind, public_key_pem) VALUES ($1,$2,$3,'api',$4)", [s.device_id, s.tenant_id, s.person_id, keys[s.device_id]?.publicKeyPem]);
@@ -151,14 +159,20 @@ describe("flagget PÅ (eksakt `on`)", () => {
     for (const leak of [WORLD.secrets.token, WORLD.secrets.nested]) expect(text).not.toContain(leak);
     for (const file of files.filter((f) => !f.name.includes(".helse."))) expect(file.content, file.name).not.toContain("Notat om hodepine");
     expect((files.find((f) => f.name === "memory_items.helse.md") as File).content).toContain("Notat om hodepine");
+    for (const file of files.filter((f) => !f.name.includes(".helse."))) expect(file.content, file.name).not.toContain("dokumentref-kun-helse");
+    expect((files.find((f) => f.name === "sources.helse.md") as File).content).toContain("dokumentref-kun-helse");
+    expect((files.find((f) => f.name === "sources.md") as File).content).toContain(`${WORLD.ids.sources.conv}`);
     expect(await exportAudits()).toBe(before + 1);
+    expect((await lastExportPayload())["format"]).toBe("markdown");
   });
 
   it("uten `include_health` er helse-innholdet borte fra alle filer", async () => {
     const res = await post(on, { action: "export", scope: "tenant", format: "markdown" });
     expect(res.status).toBe(200);
     expect(JSON.stringify(res.body.data.files)).not.toContain("Notat om hodepine");
+    expect(JSON.stringify(res.body.data.files)).not.toContain("dokumentref-kun-helse");
     expect((res.body.data.files as File[]).map((f) => f.name)).not.toContain("memory_items.helse.md");
+    expect((res.body.data.files as File[]).map((f) => f.name)).not.toContain("sources.helse.md");
     expect((res.body.data.files as File[]).find((f) => f.name === "oversikt.md")?.content).toContain("not_requested_use_include_health");
   });
 
@@ -185,7 +199,10 @@ describe("flagget AV (ikke eksakt `on`)", () => {
   it("eksporten uten `format` er den samme JSON-eksporten som med flagget PÅ (unntatt tidspunktet)", async () => {
     const request = { action: "export", scope: "tenant", include_health: true };
     const withFlag = await post(on, request);
+    // Revisjonen bærer formen (en lukket verdi) kun når Markdown-valget finnes; uten flagget er raden som før.
+    expect((await lastExportPayload())["format"]).toBe("json");
     const without = await post(off, request);
+    expect(await lastExportPayload()).not.toHaveProperty("format");
     expect(withFlag.status).toBe(200);
     expect(without.status).toBe(200);
     const strip = (data: Record<string, unknown>): Record<string, unknown> => ({ ...data, generated_at: "" });
