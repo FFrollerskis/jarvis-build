@@ -29,7 +29,7 @@ import {
  *  - Eier-/delegert autoritet (`resolveAuthorityMode`, `authority.ts`): eieren er SOVEREIGN, delegater (identiteter med `delegation_id`) arver ALDRI eier-autoritet. Enheter og aktive grants (`devices`, `session_grants`)
  *    viser hvem som har live tilgang; «tilbakekall delegasjon» er `revoke_device` (permanent, ikke angrebar) - aldri på enheten du sitter på.
  *  - Delegert autonomi (`situation_autonomy_policies`): hvilke handlinger Jarvis har fått binde seg til å utføre selv per domene (parametre vises aldri).
- *  - Brytere: kill switch, finans-nødbryter, infra-modus, domene-pauser, frosne connectorer og tilbakekalte credentials (`owner_control_state`).
+ *  - Brytere: kill switch, finans-nødbryter (utelates helt for en skymodell, `restrictFinance`), infra-modus, domene-pauser, frosne connectorer og tilbakekalte credentials (`owner_control_state`).
  *  - Risikoklasser A-D fra verktøymanifestet (A-D styrer HVORDAN en handling utføres, aldri OM eieren har kapabiliteten - D-41) og manifest-invariantene.
  *  - Aktive valgfrie policyer (kostnadsbudsjett, dagstak, klasse D-pipeline, credential-binding, step-up) og eksterne begrensninger (GitHub-repo-lås, destinasjons-allowlist, infra-mål).
  *  - Åpne bekreftelser (`action_confirmations`).
@@ -180,7 +180,7 @@ export interface AuthorityCenterDeps {
    * verktøyet er registrert (`JARVIS_CONTROL_AUTONOMY_GRANT=on` med tilbakekallet og kanalbindingen på). Utelatt = senteret er uendret.
    */
   autonomyRestore?: boolean;
-  /** WP-WIRE1a: vis den varige policy-journalen som egen seksjon (`policy-journal.ts`). `register.ts` setter den KUN med JARVIS_CONTROL_POLICY_JOURNAL=on OG sluk `db`; utelatt = ingen seksjon og ingen spørring. */
+  /** WP-WIRE1a: vis den varige policy-journalen som egen seksjon (`policy-journal.ts`). `register.ts` setter den KUN med JARVIS_CONTROL_POLICY_JOURNAL=on OG sluk `db`; utelatt = ingen seksjon og ingen spørring. Også da bare i eierens HTTP-svar (`ctx.ownerHttpResponse`), aldri til en modell. */
   policyJournal?: true;
 }
 
@@ -199,6 +199,7 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
       const nowIso = ctx.now.toISOString();
       const tenantId = ctx.identity.tenant_id;
       const rel = (iso: string | null | undefined): string => relativeNo(iso, nowMs);
+      const restrictFinance = ctx.restrictFinance === true;
 
       const [killR, controlsR, infraR, devicesR, autonomyR, pausesR, financeR, confirmR, journalR] = await Promise.all([
         settle(() => deps.killSwitch.currentStateDurable()),
@@ -207,9 +208,11 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
         settle(() => readDevices(deps.pool, tenantId, nowMs)),
         settle(() => readAutonomy(deps.pool, tenantId)),
         settle(() => readDomainPauses(deps.pool)),
-        settle(() => readFinanceKillSwitch(deps.pool, tenantId)),
+        // M2 (H2), samme konvensjon som Sikkerhet-senteret: går rapporten til en SKYmodell (`restrictFinance`), leses og vises finans-nødbryteren ikke i det hele tatt.
+        restrictFinance ? Promise.resolve(null) : settle(() => readFinanceKillSwitch(deps.pool, tenantId)),
         settle(() => readPendingConfirmations(deps.pool, tenantId)),
-        deps.policyJournal === true ? settle(() => readPolicyJournal(deps.pool, tenantId, nowMs)) : Promise.resolve(null)
+        // Journalen bygges KUN når rapporten går rett til eierens HTTP-svar (`ownerHttpResponse`), aldri når den kan nå en modell - verken spørringen eller seksjonen.
+        deps.policyJournal === true && ctx.ownerHttpResponse === true ? settle(() => readPolicyJournal(deps.pool, tenantId, nowMs)) : Promise.resolve(null)
       ]);
 
       const sections: ControlSection[] = [];
@@ -480,7 +483,9 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
         }));
       }
 
-      if (financeR.ok) {
+      if (financeR === null) {
+        // `restrictFinance`: hører til finansdomenet og utelates helt (ikke som «ukjent» - da ville utelatelsen røpe at noe er holdt tilbake per element).
+      } else if (financeR.ok) {
         const f = financeR.value;
         switchItems.push(controlItem({
           id: "finance_kill_switch", label: "Finans-nødbryter", status: f.enabled ? "WARN" : "OK", observed_at: f.enabled_at,
@@ -520,7 +525,7 @@ export function createAuthorityCenter(deps: AuthorityCenterDeps): ControlCenterD
       }
       switchItems.sort(bySeverityThenLabel);
       sections.push(controlSection({
-        id: "switches", title_no: "Globale brytere", source: "owner_control_state (kill_switch, infra_mode) · finance_kill_switch (tenant-RLS)", observed_at: nowIso,
+        id: "switches", title_no: "Globale brytere", source: restrictFinance ? "owner_control_state (kill_switch, infra_mode)" : "owner_control_state (kill_switch, infra_mode) · finance_kill_switch (tenant-RLS)", observed_at: nowIso,
         summary_no: `${killActive ? "KILL SWITCH ER AKTIV. " : ""}${switchItems.length} brytere: ${countsNo(switchItems)}. Infra-modus endres ikke herfra (DEFERRED).`, items: switchItems
       }));
 

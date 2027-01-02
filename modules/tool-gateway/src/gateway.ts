@@ -377,6 +377,11 @@ export interface ToolInvocationContext {
    */
   historyOrigin?: HistoryOrigin;
   /**
+   * WP-WIRE1a: hvem svaret går til. `owner_http` = resultatet leveres KUN rett i eierens signerte HTTP-rute (`/control/centers` og `/control/center`), aldri til en modell. NEKT SOM STANDARD: uten verdien regnes svaret som mulig
+   * modellinnhold, og seksjoner bare eieren skal se (policy-journalen) bygges ikke. Settes KUN av trusted kode i de to rutene, ALDRI fra `parameters` - SAMME disiplin som `contentOrigin`.
+   */
+  resultAudience?: "owner_http";
+  /**
    * WP-K (D-471, JARVIS-054): korrelasjons-ID-ene fra det YTRE kallet (`ToolGateway.execute({ task_id, trace_id })`), slik at en transport som gjør NØSTEDE gateway-kall (f.eks. `business.sync_business_events`,
    * som leser Gmail/Calendar som `person_id: "system"`) kan bære dem videre til revisjonsradene og policy-avgjørelsene det nøstede kallet gir. Settes KUN av gatewayen, aldri fra `parameters`.
    */
@@ -848,6 +853,8 @@ export interface ToolExecuteRequest {
   restrictedOrigin?: true;
   /** WP-SECFIX27: se `ToolInvocationContext.historyOrigin` (kun trusted kode setter den). */
   historyOrigin?: HistoryOrigin;
+  /** WP-WIRE1a: se `ToolInvocationContext.resultAudience` (kun trusted kode setter den; uten verdien nektes eier-bare seksjoner). */
+  resultAudience?: "owner_http";
   /** D-394 (JARVIS-054): korrelasjons-ID-er som følger HVER audit-rad for dette kallet. */
   task_id?: string;
   trace_id?: string;
@@ -1289,6 +1296,7 @@ export class ToolGateway {
       ...(request.contentOrigin !== undefined ? { contentOrigin: request.contentOrigin } : {}),
       ...(request.restrictedOrigin === true ? { restrictedOrigin: true as const } : {}),
       ...(request.historyOrigin !== undefined ? { historyOrigin: request.historyOrigin } : {}),
+      ...(request.resultAudience !== undefined ? { resultAudience: request.resultAudience } : {}),
       ...(request.idempotency_key !== undefined ? { idempotency_key: request.idempotency_key } : {}),
       ...(definition.owner_aware === true && isOwner ? { callerIsOwner: true as const } : {}),
       // WP-K (JARVIS-054): nøstede kall fra transporten (system-synk via `business.sync_business_events`) bærer samme korrelasjon videre.
