@@ -432,12 +432,12 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
       "apps/voice-gateway/src/session.ts", "apps/api/src/owner-ui/routes.ts", "apps/api/src/voice-gateway-hosts.ts", "modules/core/src/services/signal-drain.ts",
       "modules/core/src/services/session-service.ts", "packages/provider-adapters/src/scripted.ts",
       // Visnings- og avstemmingskode, spørretjenester og helsemerking ved siden av de beskyttede filene i samme mapper.
-      "apps/api/src/control-center/finance.ts", "apps/api/src/control-center/security.ts", "modules/finance/src/reconciliation.ts", "modules/vision/src/service.ts",
+      "apps/api/src/control-center/finance.ts", "apps/api/src/control-center/security.ts", "modules/vision/src/service.ts",
       "modules/tool-gateway/src/policy-denied.ts",
       "ops/acceptance/test/skip-guard.mjs", "ops/acceptance/test/ci-skip-guard.mjs",
       // WP-MC6b/MC9: talens ledning (innpakningen festes av tale-vakten over), typen for talekonteksten, skriveportens kallsted i domenetjenesten, varsellevering, meldingstekst og operatørskriptet.
       "apps/voice-gateway/src/main.ts", "apps/voice-gateway/src/speech-context.ts", "modules/business/src/product-usage-service.ts",
-      "apps/api/src/finance-alert-notifier.ts", "modules/finance/src/reconciliation-sweep.ts", "modules/tool-gateway/src/tool-failure.ts", "ops/nas/ai-egress.sh"
+      "apps/api/src/finance-alert-notifier.ts", "modules/tool-gateway/src/tool-failure.ts", "ops/nas/ai-egress.sh"
     ]) {
       expect(exists(p), `${p} finnes`).toBe(true);
       asE2(p);

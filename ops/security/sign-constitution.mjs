@@ -308,7 +308,10 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "modules/executive/src/self-model/render.ts",
   "modules/expertise/src/caveats.ts", "modules/expertise/src/export-filter.ts", "modules/expertise/src/freshness.ts", "modules/expertise/src/injection-review.ts", "modules/expertise/src/injection-scanner.ts",
   "modules/expertise/src/recall.ts", "modules/expertise/src/router.ts", "modules/expertise/src/verification.ts",
-  "modules/finance/src/owner-scope.ts", "modules/finance/src/spend-cap.ts", "modules/finance/src/wallester-amount.ts", "modules/business/src/references.ts", "modules/consent/src/merge-group.ts",
+  "modules/finance/src/owner-scope.ts", "modules/finance/src/spend-cap.ts", "modules/finance/src/wallester-amount.ts",
+  // Kallstedene som henter hos leverandørene utenom verktøyporten og spør eierens frys (finans-sveipene og avstemmingen).
+  "modules/finance/src/neonomics-sweep.ts", "modules/finance/src/reconciliation.ts", "modules/finance/src/reconciliation-sweep.ts", "modules/finance/src/stripe-sweep.ts", "modules/finance/src/vipps-sweep.ts", "modules/finance/src/wallester-sweep.ts",
+  "modules/business/src/references.ts", "modules/consent/src/merge-group.ts",
   "modules/incidents/src/cloud-execution.ts", "modules/situations/src/domain-name.ts", "modules/tasks/src/task-service.ts",
   "modules/core/src/db/database-registration.ts", "modules/core/src/services/erasure-fence.ts",
   "modules/tool-gateway/src/auth-step.ts", "modules/tool-gateway/src/crm-merge-tools.ts", "modules/tool-gateway/src/daily-brief.ts", "modules/tool-gateway/src/expert-transport.ts", "modules/tool-gateway/src/freeze-coverage.ts",

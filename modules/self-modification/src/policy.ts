@@ -296,6 +296,8 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   /^modules\/expertise\/src\/(caveats|export-filter|freshness|injection-review|injection-scanner|recall|router|verification)\.ts$/i,
   //   Utgiftstak, eieravgrensning, beløp og domeneregler andre porter henter.
   /^modules\/finance\/src\/(owner-scope|spend-cap|wallester-amount)\.ts$/i,
+  //   Kallstedene som henter hos leverandørene utenom verktøyporten og spør eierens frys (finans-sveipene og avstemmingen).
+  /^modules\/finance\/src\/((neonomics|reconciliation|stripe|vipps|wallester)-sweep|reconciliation)\.ts$/i,
   /^modules\/(business\/src\/references|consent\/src\/merge-group|incidents\/src\/cloud-execution|situations\/src\/domain-name|tasks\/src\/task-service)\.ts$/i,
   //   Slette- og gjenopprettingssperrene.
   /^modules\/core\/src\/(db\/database-registration|services\/erasure-fence)\.ts$/i,

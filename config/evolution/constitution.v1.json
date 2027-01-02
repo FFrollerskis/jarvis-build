@@ -2182,6 +2182,30 @@
     },
     {
       "kind": "exact",
+      "value": "modules/finance/src/neonomics-sweep.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/reconciliation.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/reconciliation-sweep.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/stripe-sweep.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/vipps-sweep.ts"
+    },
+    {
+      "kind": "exact",
+      "value": "modules/finance/src/wallester-sweep.ts"
+    },
+    {
+      "kind": "exact",
       "value": "modules/business/src/references.ts"
     },
     {

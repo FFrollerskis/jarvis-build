@@ -543,6 +543,12 @@ vitest.system.config.ts @PLATFORM-OPERATOR
 /modules/finance/src/owner-scope.ts @PLATFORM-OPERATOR
 /modules/finance/src/spend-cap.ts @PLATFORM-OPERATOR
 /modules/finance/src/wallester-amount.ts @PLATFORM-OPERATOR
+/modules/finance/src/neonomics-sweep.ts @PLATFORM-OPERATOR
+/modules/finance/src/reconciliation.ts @PLATFORM-OPERATOR
+/modules/finance/src/reconciliation-sweep.ts @PLATFORM-OPERATOR
+/modules/finance/src/stripe-sweep.ts @PLATFORM-OPERATOR
+/modules/finance/src/vipps-sweep.ts @PLATFORM-OPERATOR
+/modules/finance/src/wallester-sweep.ts @PLATFORM-OPERATOR
 /modules/business/src/references.ts @PLATFORM-OPERATOR
 /modules/consent/src/merge-group.ts @PLATFORM-OPERATOR
 /modules/incidents/src/cloud-execution.ts @PLATFORM-OPERATOR

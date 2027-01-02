@@ -98,6 +98,8 @@ const EXACT: readonly string[] = [
   ...["caveats", "export-filter", "freshness", "injection-review", "injection-scanner", "recall", "router", "verification"].map((n) => `modules/expertise/src/${n}.ts`),
   // Utgiftstak, eieravgrensning og beløp.
   ...fin("owner-scope", "spend-cap", "wallester-amount"),
+  // Kallstedene som henter hos leverandørene utenom verktøyporten og spør eierens frys (finans-sveipene og avstemmingen).
+  ...fin("neonomics-sweep", "reconciliation", "reconciliation-sweep", "stripe-sweep", "vipps-sweep", "wallester-sweep"),
   "modules/business/src/references.ts", "modules/consent/src/merge-group.ts", "modules/incidents/src/cloud-execution.ts", "modules/situations/src/domain-name.ts", "modules/tasks/src/task-service.ts",
   // Slette- og gjenopprettingssperrene.
   "modules/core/src/db/database-registration.ts", "modules/core/src/services/erasure-fence.ts",
@@ -273,7 +275,7 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
       "apps/api/src/control-center/authority.ts", "apps/api/src/control-center/evolution.ts", "apps/api/src/owner-ui/surfaces/ledger.ts", "modules/executive/src/slo/drift.ts",
       "modules/executive/src/self-model/capability-claims.ts", "modules/diagnostics/src/projector.ts",
       // Kallsteder for E3-porter og reversibel domenelogikk.
-      "modules/business/src/merge.ts", "modules/finance/src/reconciliation.ts", "modules/finance/src/spend-service.ts", "modules/vision/src/service.ts",
+      "modules/business/src/merge.ts", "modules/finance/src/spend-service.ts", "modules/vision/src/service.ts",
       // Skallomslag som kun starter en kommando.
       "ops/nas/release.sh", "ops/nas/expert-registry.sh"
     ]) {

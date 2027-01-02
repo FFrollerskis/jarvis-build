@@ -156,8 +156,8 @@ function problems(text: string, fragments: readonly string[]): string[] {
 }
 
 describe("A: tallene dokumentene omtaler er lest fra koden og stadietallene er festet", () => {
-  it("A1: de endelige tallene (versjon 1): 653 fil-sonder, 48 katalog-sonder, 159 mønstre (111 regex + 45 rot-forankrede kataloger + 3 på alle nivåer), 560 manifestregler (240 under skjemaets tak på 800), 13 E3-handlinger hvorav 8 med sti-dekning", () => {
-    expect(n).toEqual({ probes: 653, dirProbes: 48, patterns: 159, roots: 45, names: 3, regex: 111, rules: 560, e3Actions: 13, withPaths: 8, cap: 800 });
+  it("A1: de endelige tallene (versjon 1): 659 fil-sonder, 48 katalog-sonder, 160 mønstre (112 regex + 45 rot-forankrede kataloger + 3 på alle nivåer), 566 manifestregler (234 under skjemaets tak på 800), 13 E3-handlinger hvorav 8 med sti-dekning", () => {
+    expect(n).toEqual({ probes: 659, dirProbes: 48, patterns: 160, roots: 45, names: 3, regex: 112, rules: 566, e3Actions: 13, withPaths: 8, cap: 800 });
   });
 
   it("A2: stadietallene (fix3, fix4, fix5 og WP-E3PP) er de festede prefiksene: lengdene i dokumentene er sha256-festede prefikser av listene i koden", () => {
@@ -185,8 +185,8 @@ describe("A: tallene dokumentene omtaler er lest fra koden og stadietallene er f
     expect(d4).toEqual({ patterns: 12, roots: 4, regex: 8, probes: 35, dirs: 4, named: 31, rules: 35, exact: 31 });
     expect(d5).toEqual({ patterns: 2, probes: 5, rules: 5 });
     expect(dE).toEqual({ patterns: 74, roots: 17, regex: 57, probes: 404, dirs: 17, rules: 354, exact: 312, dirPrefix: 18, familyPrefix: 23, basename: 1 });
-    // WP-E3SWEEP = 10 regex + 8 kataloger (18 mønstre), 82 sonder, 8 katalogsonder, 64 regler
-    expect(dS).toEqual({ patterns: 18, roots: 8, regex: 10, probes: 82, dirs: 8, rules: 64, exact: 49, dirPrefix: 8, familyPrefix: 7, basename: 0 });
+    // WP-E3SWEEP = 11 regex + 8 kataloger (19 mønstre), 88 sonder, 8 katalogsonder, 70 regler
+    expect(dS).toEqual({ patterns: 19, roots: 8, regex: 11, probes: 88, dirs: 8, rules: 70, exact: 55, dirPrefix: 8, familyPrefix: 7, basename: 0 });
   });
 
   it("A3: CODEOWNERS-utkastet har én linje pr. manifestregel (alle mønstrene er unike), og eksemplene i signeringsrunbooken er ekte linjer i utkastet", () => {
