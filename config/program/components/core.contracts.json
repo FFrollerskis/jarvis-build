@@ -22,6 +22,7 @@
       "packages/contracts/src/authority-v2.ts",
       "packages/contracts/src/canonical.ts",
       "packages/contracts/src/capability.ts",
+      "packages/contracts/src/change-freeze.ts",
       "packages/contracts/src/company-lock.ts",
       "packages/contracts/src/connections.ts",
       "packages/contracts/src/device-kind.ts",
@@ -55,8 +56,8 @@
       "packages/contracts/src/vault-v2.ts",
       "packages/contracts/src/voice-authority.ts"
     ],
-    "fingerprint": "sha256:fdc5a8a19cec14045622071fa3c3455f9f923b7daa3939f8a203d4a8eb4e357c",
-    "changed_at": "2026-12-31T04:29:50.068Z"
+    "fingerprint": "sha256:5762d981ee6a4bd21820cd151b880e460f33f0072a5d6dab72e337194ee7e6b7",
+    "changed_at": "2027-01-01T06:23:02.722Z"
   },
   "code_paths": [
     "packages/contracts"

@@ -564,6 +564,9 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
     add(result, "business_scores", await run(client, mode, "business_scores", "tenant_id = $1 AND memory_space_id = $2", tv));
     add(result, "business_opportunities", await run(client, mode, "business_opportunities", "tenant_id = $1 AND memory_space_id = $2", tv));
     add(result, "business_leads", await run(client, mode, "business_leads", "tenant_id = $1 AND memory_space_id = $2", tv));
+    // WP-JX4b (migrasjon 226): sammenslåingsloggen (kun id-er) slettes KUN sammen med kontaktene, selskapene og samtykket i samme rom: samtykket løses over merge-gruppen fra den, så å slette den uten dem kunne
+    // latt et trukket samtykke gjenoppstå. DELETE er kun tillatt i en slettetransaksjon (`jarvis.erasure_in_progress`); ingen FK peker fra den til radene.
+    add(result, "business_merge_ledger", await run(client, mode, "business_merge_ledger", "tenant_id = $1 AND memory_space_id = $2", tv));
     add(result, "business_contacts", await run(client, mode, "business_contacts", "tenant_id = $1 AND memory_space_id = $2", tv));
     add(result, "business_companies", await run(client, mode, "business_companies", "tenant_id = $1 AND memory_space_id = $2", tv));
   }
@@ -582,6 +585,8 @@ async function planMemorySpaceInContext(client: pg.PoolClient, mode: Mode, tenan
   await planTelephonyOfSpace(client, mode, result, tenantId, space);
   await planEvalLabOfSpace(client, mode, result, tenantId, space);
   await planExperiencesOfSpace(client, mode, result, tenantId, space);
+  // WP-JX6a (migrasjon 225): identitetsprofilens versjoner (eierskrevet tekst, alltid rommet `personal`). Append-only med DELETE kun i en slettetransaksjon.
+  add(result, "identity_profile_versions", await run(client, mode, "identity_profile_versions", "tenant_id = $1 AND memory_space_id = $2", [tenantId, space]));
   await planKnowledgeGapsOfSpace(client, mode, result, tenantId, space);
   return result;
 }
@@ -1209,6 +1214,8 @@ export async function planPerson(client: pg.PoolClient, mode: Mode, tenantId: st
     // rader her (CHECK forbyr helse og gjest), og gir 0 uten feil.
     await planOutcomeLedgerOfPerson(client, mode, result, tenantId, personId);
     await planEvalLabOfPerson(client, mode, result, tenantId, personId);
+    // WP-JX6a: identitetsprofilversjonene personen selv har skrevet (rommet `personal`, RESTRICTIVE memory-space-RLS).
+    add(result, "identity_profile_versions", await run(client, mode, "identity_profile_versions", "tenant_id = $1 AND person_id = $2", ownedValues));
     // WP-JX7a (224): kunnskapshullene er person-merket (den signalet tilskrives) bak en RESTRICTIVE romregel: derfor HER, innenfor romgruppene.
     add(result, "knowledge_gap_requests", await run(client, mode, "knowledge_gap_requests", "tenant_id = $1 AND person_id = $2", ownedValues));
     return result;

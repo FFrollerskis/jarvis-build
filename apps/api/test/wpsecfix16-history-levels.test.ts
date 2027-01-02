@@ -207,7 +207,7 @@ function chat(session: string, opts: ChatOptions = {}) {
       cancel: async () => ({ ok: true, value: { cancelled: true, outcome: "cancelled" } }),
       get: async (_i: unknown, id: string) => ({ ok: true, value: { task_id: id, status: "completed", ...(job?.result ? { result: job.result } : {}) } })
     } as unknown as TaskService,
-    selfDiagnosis: report("Selvdiagnose, merke-1652."), sloReport: report("Tjenestemål, merke-1653."), evolutionReport: report("Evolusjon, merke-1654."), valueReport: report("Bruk, merke-1655."),
+    selfDiagnosis: { run: async () => (opts.unreadableReports ? null : { text: "Selvdiagnose, merke-1652.", personal_context: false }) }, sloReport: report("Tjenestemål, merke-1653."), evolutionReport: report("Evolusjon, merke-1654."), valueReport: report("Bruk, merke-1655."),
     worker: {} as unknown as InProcessWorker, trace: new MemoryTraceSink(),
     ...(job ? { jobOrigin: { isRestricted: async () => job.restricted } } : {}),
     ...(opts.council ? { council: councilStub } : {}),

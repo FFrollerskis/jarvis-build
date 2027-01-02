@@ -38,7 +38,7 @@ describe("D4: dekning og ratchet", () => {
   it("en skrive-klasse kan ikke merkes lesing (unntatt DAV-lesingene som er `guarded` for bremsen), og de fritatte statusene er lukkede lister", () => {
     const writing = new Set(REGISTER.routes.filter((r) => ["config", "effect", "stop", "guarded", "inbound"].includes(r.class)).map((r) => pathOf(r.route)));
     expect(routesWith("read").filter((p) => writing.has(p))).toEqual(["/personal/dav/get", "/personal/dav/list"]);
-    expect(routesWith("owner_platform")).toEqual(["/infra/degrade", "/infra/pause", "/infra/resume", "/owner/ai-egress", "/owner/business-tenants", "/owner/experience-ledger/correct", "/owner/experience-ledger/forget", "/owner/knowledge-gaps/dismiss", "/owner/memory-data"]);
+    expect(routesWith("owner_platform")).toEqual(["/empire/tier", "/infra/degrade", "/infra/pause", "/infra/resume", "/owner/ai-egress", "/owner/business-tenants", "/owner/experience-ledger/correct", "/owner/experience-ledger/forget", "/owner/knowledge-gaps/dismiss", "/owner/memory-data"]);
     expect(routesWith("dev")).toEqual(["/tools/critical-demo", "/worker/tick"]);
     expect(routesWith("identity")).toEqual([
       "/devices/challenge", "/devices/register", "/owner/identity-links", "/recovery/cancel", "/recovery/confirm", "/recovery/contact/cancel", "/recovery/request", "/session/authorize", "/session/switch-org", "/voice/session/authorize"
@@ -85,6 +85,8 @@ describe("D4: bevisene", () => {
       }
     };
     for (const pkg of readdirSync(join(ROOT, "modules"), { withFileTypes: true })) if (pkg.isDirectory() && existsSync(join(ROOT, "modules", pkg.name, "src"))) walk(`modules/${pkg.name}/src`);
+    // WP-JX6a: en direkte skriver kan også stå i API-appen (identitetsprofilens lager); kallsteder der telles og kontrolleres likt.
+    walk("apps/api/src");
     const used = new Set<string>();
     for (const file of files) for (const match of code(file).matchAll(/assertOrgDirectWrite\([^;]*?"([a-z_]+)"\)/g)) used.add(match[1] as string);
     expect([...used].sort()).toEqual([...ORG_DIRECT_WRITE_SOURCES].sort());

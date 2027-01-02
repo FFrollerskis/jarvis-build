@@ -312,7 +312,7 @@ export async function runScenario(scenario: Scenario, channel: ChannelName, opti
     ...(scenario.dayCapReached ? { toolTurnDayCap: { cap_ore: 3000, spentToday: async () => 3000 } } : {}),
     ...(council ? { council } : {}),
     memory,
-    selfDiagnosis: { run: async () => "Selvdiagnose: ingen funn." },
+    selfDiagnosis: { run: async () => ({ text: "Selvdiagnose: ingen funn.", personal_context: false }) },
     sloReport: { run: async () => "Tjenestemål: ok." },
     evolutionReport: { run: async () => "Evolusjon: observasjonsmodus." },
     costReport: { run: async () => "Kostnad siste 7 dager: 12 kr." },

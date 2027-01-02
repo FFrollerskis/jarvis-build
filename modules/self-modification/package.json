@@ -6,7 +6,8 @@
   "description": "Task #121 (D-214): to-lags selvendrings-modell - klasse B zero-review auto-merge for et navngitt, skjemavalidert personlighets-konfig-lag, og en Telegram-basert rask eier-godkjenningskanal for alt annet (klassifisert requires_approval/forbidden).",
   "exports": {
     ".": "./src/index.ts",
-    "./radar": "./src/evolution/radar.ts"
+    "./radar": "./src/evolution/radar.ts",
+    "./release-writer": "./src/evolution/release-writer.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

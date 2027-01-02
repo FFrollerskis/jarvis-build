@@ -704,9 +704,10 @@ export class DeviceService {
  * DB-basert enhetsregister for Policy Gateway (tenant-RLS gjelder).
  *
  * JARVIS-050/051: oppslaget gjøres MOT DATABASEN ved HVER verifisering - ingen cache. En revokert
- * enhet slutter dermed å kunne godkjenne umiddelbart, i ALLE prosesser (api og worker), uten at
- * noen må huske å kalle `refresh()`. `tenantId`-argumentet beholdes kun for bakoverkompatibilitet;
- * oppslaget er alltid bundet til tenanten i selve forespørselen (flertenant).
+ * enhet slutter dermed å kunne godkjenne umiddelbart, i ALLE prosesser (api og worker), uten noen
+ * periodisk oppfrisking (WP-WIRE1a fjernet den tomme `refresh()`-metoden og tidtakeren som kalte den).
+ * `tenantId`-argumentet beholdes kun for bakoverkompatibilitet; oppslaget er alltid bundet til
+ * tenanten i selve forespørselen (flertenant).
  */
 export interface PgDeviceRegistryOptions {
   /**
@@ -752,11 +753,6 @@ export class PgDeviceRegistry implements DeviceRegistry {
   ) {
     this.membershipV2 = options.membershipV2 === true;
     this.approverTrust = options.approverTrust;
-  }
-
-  /** Bakoverkompatibel no-op: det finnes ingen cache å friske opp. */
-  async refresh(): Promise<void> {
-    return;
   }
 
   /**

@@ -136,7 +136,7 @@ describe("rutefixturen (test/fixtures/baseline-routes.json) er internt konsisten
  * konstruksjon) ga uendret trekkerutdata og dermed ingen feil. Vakten har tre ledd som til sammen dekker det: (1) trekkeren gir nøyaktig fixturens
  * ruter, (2) antall forekomster av rutetokenene i `server.ts` er pinnet, (3) stilvarianter prøvd mot den ekte filen viser hva som fanges hvor.
  */
-const PINNED_SERVER_TOKENS: Readonly<Record<string, number>> = { pathname: 101, "req.url": 2, COMMS_WEBHOOK_ROUTES: 3 }; // WP-EV4: /evals/query og /evals/mutate (flagg JARVIS_EV_EVAL_RUNS); WP-CI1a: `url.pathname` til den delegerte håndtereren for /owner/experience-ledger (flagg JARVIS_CI_EXPERIENCE); WP-JX5a: /telephony/action og /webhooks/telephony/events (flagg JARVIS_TELEPHONY); WP-JX7a: `url.pathname` til den delegerte håndtereren for /owner/knowledge-gaps (flagg JARVIS_KNOWLEDGE_GAP)
+const PINNED_SERVER_TOKENS: Readonly<Record<string, number>> = { pathname: 103, "req.url": 2, COMMS_WEBHOOK_ROUTES: 3 }; // WP-EV4: /evals/query og /evals/mutate (flagg JARVIS_EV_EVAL_RUNS); WP-CI1a: `url.pathname` til den delegerte håndtereren for /owner/experience-ledger (flagg JARVIS_CI_EXPERIENCE); WP-JX5a: /telephony/action og /webhooks/telephony/events (flagg JARVIS_TELEPHONY); WP-JX6a: `url.pathname` til den delegerte håndtereren for /owner/identity-profile (flagg JARVIS_IDENTITY_PROFILE); WP-JX7a: tilsvarende for /owner/knowledge-gaps (flagg JARVIS_KNOWLEDGE_GAP); WP-MCE1: `url.pathname` til den delegerte håndtereren for /empire/tier (av som standard): 101 + 1 (JX6a) + 1 (MCE1) = 103
 
 const ROUTE_ANCHOR = '  if (req.method === "GET" && url.pathname === "/live") {';
 

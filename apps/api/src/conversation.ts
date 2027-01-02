@@ -43,7 +43,7 @@ import { financeIntentOptions } from "./control-center/shared.ts";
 import { LOCAL_FALLBACK_ERROR_KINDS, chatDayCapNote, claudeBudgetRouteNote, cloudHistoryNote, isMemoryReserveOnly, jobLocalOnlyNote, localOnlyNote, pastedDelegationNote, pastedOverrideNote, reserveModelNote,spokenJobNote, stripSourceMarkerIds, stripSystemNotes } from "./tool-turn-route.ts";
 import { DEFAULT_CHAT_CANDIDATES, type ChatCandidates } from "./chat-candidates.ts";
 import { HIDDEN_ON_CHANNEL_NOTE, UserRowRestriction, inheritedReplies, rowCarriesRestrictedTurn, rowsVisibleOnChannel, toolResultCarriesOwnerData } from "./history-levels.ts";
-import { FAST_INTENT_RESTRICTED, JOB_CONTENT_TAINT_SOURCES, JOB_DELIVERY_TAINT_SOURCE, RestrictedTurnMarker, readsRestrictedMark, showsRestrictedJobContent, toolOutputBearsRestrictedJob, toolOutputJobHistory } from "./restricted-context-guard.ts";
+import { FAST_INTENT_RESTRICTED, JOB_CONTENT_TAINT_SOURCES, JOB_DELIVERY_TAINT_SOURCE, RestrictedTurnMarker, readsRestrictedMark, showsRestrictedJobContent, toolOutputBearsPersonalContext, toolOutputBearsRestrictedJob, toolOutputJobHistory } from "./restricted-context-guard.ts";
 
 export interface ConversationDeps {
   messages: MessageStore;
@@ -57,7 +57,7 @@ export interface ConversationDeps {
    * (rask bane hopper over LLM, aldri over Policy Gateway) og returnerer ferdig norsk tekst. Udefinert = ærlig «kan ikke lese» - aldri en
    * hardkodet «alt er bra».
    */
-  selfDiagnosis?: { run(identity: IdentityContext, opts: { brief: boolean }): Promise<string | null> };
+  selfDiagnosis?: { run(identity: IdentityContext, opts: { brief: boolean }): Promise<{ text: string; personal_context: boolean } | null> };
   /** EV-2 (D-417): tjenestemål/forverring/dataskvalitet for hurtigbanen (`executive.get_slo_report` via Tool Gateway). Udefinert = ærlig «kan ikke lese». */
   sloReport?: { run(identity: IdentityContext): Promise<string | null> };
   /** WP-B (D-452): «hvordan utvikler du deg» for hurtigbanen (`executive.get_evolution_report` via Tool Gateway) - evolusjonsportene i observasjonsmodus. Udefinert = ærlig «kan ikke lese». */
@@ -232,8 +232,15 @@ type TurnFlags = {
   userRow?: string;
 };
 
-/** Turbildet med det motoren selv legger til: `history_marked` og `history_unsettled` (se `TurnContext`, som fra WP-SECFIX27 bærer dem til verktøyveien). */
-type LevelledTurn = TurnContext;
+/** Turbildet med det motoren selv legger til: `history_marked` og `history_unsettled` (se `TurnContext`, som fra WP-SECFIX27 bærer dem til verktøyveien), og `personal_context` (WP-JX6a: svaret gjengir profil eller tilstedeværelse). */
+type LevelledTurn = TurnContext & { personal_context?: true };
+
+/** WP-JX6a: turen gjengir identitetsprofilen eller tilstedeværelsen: begrenset uansett vakt, og minneforslag i turen blir `special`. `saveAssistant` setter da merket som leses uten vakten. */
+function markPersonalContext(turn: LevelledTurn): void {
+  turn.restricted = true;
+  turn.memory_floor = "special";
+  turn.personal_context = true;
+}
 /** WP-SECFIX21: frigjøringen av turens brukerrad, satt når raden er lagret. */
 type OpenUserRow = { release?: () => Promise<void> };
 
@@ -1016,6 +1023,8 @@ export class ConversationEngine {
           else if (marker && !servedByCloudModel(call) && screenToolResultForCloud(out, call.tool_name).withheld > 0) await marker.lock([`tool_output:${out.source ?? "screened"}`]);
           // WP-SECFIX13 (D-378): det samme uten vakten: har en lokal modell lest minne- eller kunnskapstreff skyen ikke ville fått, lagres modellens senere minneforslag i turen som `special`.
           if (!servedByCloudModel(call) && screenToolResultForCloud(out, call.tool_name).withheld > 0) turn.memory_floor = "special";
+          // WP-JX6a: bærer selvdiagnosen profil eller tilstedeværelse (kun en lokal modell får dem), merkes turen begrenset uansett vakt, så svaret ikke følger historikken til skyen.
+          if (toolOutputBearsPersonalContext(out.source, out.output)) markPersonalContext(turn);
           // WP-SECFIX27: leste modellen en jobb bestilt fra merkede eller uferdige rader, merkes turen likt (som når radene selv står i konteksten).
           const jobHistory = toolOutputJobHistory(out.source, out.output);
           if (jobHistory === "marked") turn.history_marked = true;
@@ -1395,8 +1404,9 @@ export class ConversationEngine {
     let taint = taintProvenanceOf(turn);
     const restricted = marker?.locked === true || turn.restricted === true;
     // Jobbkilden (leses av `readsRestrictedMark` uten vakten og av `resolveTurnRouting`, WP-SECFIX15) legges til når den mangler, først blant høyst 16.
+    // WP-JX6a: personlig innhold får den også med vakten på (leses selv om vakten slås av).
     const jobSource = JOB_CONTENT_TAINT_SOURCES.find((source) => turn.taint.reasons.includes(`${HISTORY_TAINT_PREFIX}${source}`) || turn.taint.reasons.includes(`untrusted_output:${source}`))
-      ?? (restricted && marker === undefined ? JOB_DELIVERY_TAINT_SOURCE : undefined);
+      ?? (restricted && (marker === undefined || turn.personal_context === true) ? JOB_DELIVERY_TAINT_SOURCE : undefined);
     if (jobSource !== undefined && !(taint?.sources ?? []).some((source) => JOB_CONTENT_TAINT_SOURCES.includes(source))) {
       taint = { sources: [jobSource, ...(taint?.sources ?? []).slice(0, 15)] };
     }
@@ -1694,7 +1704,7 @@ export class ConversationEngine {
     provider: string | undefined,
     userRow: UserRowRestriction,
     marker?: RestrictedTurnMarker,
-    turn?: TurnContext,
+    turn?: LevelledTurn,
     resetApplied = false
   ): Promise<ChatReply> {
     switch (intent.kind) {
@@ -1704,13 +1714,18 @@ export class ConversationEngine {
       case "system_status":
       case "self_diagnosis": {
         // EV-1 (D-412): aldri en hardkodet «Jarvis kjører» - kun det som faktisk er målt, med kilde og tidspunkt.
-        const text = this.deps.selfDiagnosis ? await this.deps.selfDiagnosis.run(identity, { brief: intent.kind === "system_status" }).catch(() => null) : null;
+        const report = this.deps.selfDiagnosis ? await this.deps.selfDiagnosis.run(identity, { brief: intent.kind === "system_status" }).catch(() => null) : null;
         // WP-SECFIX5 (P1): selvdiagnosen gjengir verktøyoutput (bl.a. leverandørfeil og jobbers siste feil) - svaret lagres merket med kilden, slik som `jobbstatus` under.
-        if (text !== null) turn?.taint.mark("untrusted_output:executive.get_self_diagnosis");
+        if (report !== null) turn?.taint.mark("untrusted_output:executive.get_self_diagnosis");
         // WP-SECFIX16: en rapport med tjenestedata (her og i rapportene under) holder senere turer på minst PRIVATE, som et svar etter det tilsvarende verktøykallet.
-        if (text !== null && turn) turn.connector_data = true;
+        if (report !== null && turn) turn.connector_data = true;
+        // WP-JX6a: gjengir rapporten profil eller tilstedeværelse, lagres turen begrenset (uansett vakt), så den ikke følger historikken til en skymodell eller andre kanaler.
+        if (report?.personal_context === true && turn) {
+          markPersonalContext(turn);
+          await userRow.follow(turn);
+        }
         return {
-          reply: text ?? "Jeg kan ikke lese selvdiagnosen akkurat nå (verktøyet svarte ikke eller ble avslått), så jeg vil ikke påstå at alt er bra.",
+          reply: report?.text ?? "Jeg kan ikke lese selvdiagnosen akkurat nå (verktøyet svarte ikke eller ble avslått), så jeg vil ikke påstå at alt er bra.",
           routed: "fast"
         };
       }

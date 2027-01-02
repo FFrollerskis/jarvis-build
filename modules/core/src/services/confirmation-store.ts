@@ -68,6 +68,8 @@ export const CARD_PREVIEW_MAX_CHARS = 1000;
 export interface SummarizeOptions {
   /** F9: tillat sammendragslinje for registrerte masseinnholdsfelt. Gjelder bare når grunnene ikke inneholder ubetrodd innhold (dobbeltsjekket her, ikke bare hos kalleren). Standard AV. */
   allowBulkDigest?: boolean;
+  /** WP-JX4b: tilleggsopplysninger trusted kode viser på kortet (samme visningsfelt som `requestPending`), aldri en del av bindingen. Kun `checkAndConsume`. */
+  display?: string;
 }
 
 export function summarizeCall(call: CanonicalCall, taintReasons: string[], display?: string, options: SummarizeOptions = {}): JsonValue {
@@ -239,7 +241,7 @@ export class ConfirmationStore {
       const expires = new Date(now.getTime() + CONFIRMATION_TTL_MS);
       // D-382: selve kallet (scope-bundne parametre fra trusted lag) lagres slik at eierens godkjenning kan UTFØRE det i
       // deterministisk kode (`approveAndTake`). Bindingen over kanonisk kall + utløp + nonce verifiseres på nytt før utførelse.
-      const summary = guard === undefined ? summarizeCall(call, taintReasons, undefined, options) : { ...(summarizeCall(call, taintReasons, undefined, options) as Record<string, JsonValue>), approval: { ...guard.viewOf(call, who) } };
+      const summary = guard === undefined ? summarizeCall(call, taintReasons, options.display, options) : { ...(summarizeCall(call, taintReasons, options.display, options) as Record<string, JsonValue>), approval: { ...guard.viewOf(call, who) } };
       await client.query(
         `INSERT INTO action_confirmations
            (confirmation_id, tenant_id, person_id, device_id, session_id, tool_id, action, call_fingerprint, binding_hash, nonce, summary, taint_reasons, expires_at, parameters)

@@ -42,18 +42,6 @@
       "tests": ["modules/memory/test/mc8b-memory-retrieval-isolation.test.ts", "modules/memory/test/mc8b-memory-retrieval-legs.test.ts"]
     },
     {
-      "id": "memory:MemoryExporter",
-      "kind": "export",
-      "file": "modules/memory/src/export.ts",
-      "symbols": ["MemoryExporter.exportAll", "MemoryExporter.exportSpace"],
-      "guard_entries": [],
-      "scope": ["tenant", "space"],
-      "status": "PARTIAL",
-      "reason": "RLS_ONLY: eierens menneskelesbare eksport (backup-visning) leser memory_items/decisions/commitments/messages/memory_versions UTEN eksplisitt tenant-filter i SQL; kun RLS holder raden tilbake. Resultatet skrives til lokal disk, ikke til en kaller.",
-      "followup": "Legg tenant_id/memory_space_id i de fem SELECT-ene og koble RetrievalGuard (liten endring, trenger eksport-test med to tenanter).",
-      "tests": []
-    },
-    {
       "id": "memory:MemoryJsonExporter",
       "kind": "export",
       "file": "modules/memory/src/export-json.ts",
@@ -396,16 +384,14 @@
       "tests": ["modules/core/test/mc8b-context-retrieval-isolation.test.ts"]
     },
     {
-      "id": "context:ContextEngine.getCurrentContext",
+      "id": "context:ContextReader.current",
       "kind": "context",
-      "file": "modules/context/src/service.ts",
-      "symbols": ["ContextEngine.getCurrentContext"],
-      "guard_entries": [],
+      "file": "modules/context/src/read.ts",
+      "symbols": ["ContextReader.current"],
+      "guard_entries": ["context:ContextReader.current"],
       "scope": ["tenant", "space", "person"],
-      "status": "PARTIAL",
-      "reason": "EXPLICIT_SQL_ONLY: observasjonsraden hentes med eksplisitt tenant/person/space-filter (+ RLS), men valideres ikke foer retur.",
-      "followup": "Koble RetrievalGuard paa context_observations-lesingen.",
-      "tests": []
+      "status": "WIRED",
+      "tests": ["modules/context/test/wpjx6a-user-presence.test.ts"]
     },
     {
       "id": "context:FamilyService.reads",
@@ -647,9 +633,51 @@
       "scope": ["tenant", "space"],
       "status": "WIRED",
       "tests": ["modules/telephony/test/wpjx5a-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "app:IdentityProfileStore.active",
+      "kind": "service",
+      "file": "apps/api/src/identity-profile-store.ts",
+      "symbols": ["IdentityProfileStore.active"],
+      "guard_entries": ["app:IdentityProfileStore.active"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["apps/api/test/wpjx6a-identity-profile-store.test.ts"]
+    },
+    {
+      "id": "app:IdentityProfileStore.history",
+      "kind": "service",
+      "file": "apps/api/src/identity-profile-store.ts",
+      "symbols": ["IdentityProfileStore.history"],
+      "guard_entries": ["app:IdentityProfileStore.history"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["apps/api/test/wpjx6a-identity-profile-store.test.ts"]
+    },
+    {
+      "id": "app:IdentityProfileStore.rollback",
+      "kind": "service",
+      "file": "apps/api/src/identity-profile-store.ts",
+      "symbols": ["IdentityProfileStore.rollback"],
+      "guard_entries": ["app:IdentityProfileStore.rollback"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["apps/api/test/wpjx6a-identity-profile-store.test.ts"]
     }
   ],
   "allowlist": [
+    {
+      "file": "apps/api/src/identity-profile-store.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "WP-JX6a: skrivestiens eneste egne lesing er to versjonsnummer (aktiv og siste) i tenantens profil, under laas; aldri innhold, aldri til en kaller utover version_conflict.",
+      "symbols": ["IdentityProfileStore.write"]
+    },
+    {
+      "file": "apps/api/src/identity-presence-wiring.ts",
+      "reason_code": "SCHEMA_PROBE",
+      "justification": "WP-JX6a: LIMIT 0-probe av migrasjon 225 ved oppstart naar JARVIS_IDENTITY_PROFILE er paa; ingen rader leses.",
+      "symbols": ["buildIdentityPresenceWiring"]
+    },
     {
       "file": "modules/memory/src/memory-writer.ts",
       "reason_code": "WRITE_PATH",
@@ -987,6 +1015,12 @@
       "symbols": ["readRunbooks", "readAllJobs", "readDatabaseCapacity", "readQueueCapacity"]
     },
     {
+      "file": "apps/api/src/control-center/policy-journal.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "WP-WIRE1a: Autoritet-senterets visning av policy-journalen for eierens egen tenant (tellinger per avgjørelse/grunnkode/klasse og de siste avslagene); kun lukkede metadata, person-, sesjons- og oppgave-id selekteres aldri; ikke lagret innhold.",
+      "symbols": ["readPolicyJournal"]
+    },
+    {
       "file": "apps/api/src/control-center/privacy-vision.ts",
       "reason_code": "AGGREGATE_OR_OPERATIONAL",
       "justification": "Kontrollsenter: oppbevaringsregler for vision (konfigurasjon); ikke bilder.",
@@ -1111,6 +1145,12 @@
       "reason_code": "SWEEP_MAINTENANCE",
       "justification": "WP-JX5a: vedlikeholdssveipet finner sesjoner som skal utløpe eller gjenopprettes og rydder utløpte sesjoner; radene brukes kun til overganger og sletting i eierens egen tenant og gis aldri til en kaller.",
       "symbols": ["TelephonyStore.listDue", "TelephonyStore.purgeExpired"]
+    },
+    {
+      "file": "apps/api/src/release-signals.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "WP-EV8 del a: utgivelsesporten leser KUN dom, kjøringsstatus og request_id for én eval-sammenligning (tenant og rom via RLS) for å avgjøre en skriving; verdiene gis aldri til en kaller, kun en lukket avslagskode eller sammenligningens id.",
+      "symbols": ["readEvalFact"]
     }
   ]
 }

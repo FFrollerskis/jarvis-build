@@ -471,7 +471,6 @@ async function main(): Promise<void> {
     const repo = configuredGithubRepoFromEnv(process.env);
     const killSwitch = new KillSwitch();
     const deviceRegistry = new PgDeviceRegistry(pool, ownerTenant);
-    await deviceRegistry.refresh().catch(() => undefined);
     const policy = new PolicyGateway({
       devices: deviceRegistry,
       nonces: new PgApprovalStore(pool),

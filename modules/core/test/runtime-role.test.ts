@@ -20,7 +20,10 @@ let epg: InstanceType<typeof EmbeddedPostgres>;
 let adminPool: pg.Pool;
 
 function connectAs(user: string, password: string): pg.Pool {
-  return new pg.Pool({ host: "127.0.0.1", port: PORT, database: "jarvis_test", user, password, max: 1 });
+  const pool = new pg.Pool({ host: "127.0.0.1", port: PORT, database: "jarvis_test", user, password, max: 1 });
+  // En inaktiv forbindelse som kuttes når testdatabasen stoppes skal ikke felle kjøringen (57P01).
+  pool.on("error", () => undefined);
+  return pool;
 }
 
 beforeAll(async () => {

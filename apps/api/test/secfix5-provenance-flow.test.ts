@@ -434,7 +434,7 @@ describe("vinduet for historikk-taint er de 20 nyeste radene (den nye meldingen 
 });
 
 describe("hurtigbanen «status»/«hva er galt med deg»: selvdiagnosen er verktøyoutput, og svaret lagres merket", () => {
-  const diagnosis = (text: string | null) => ({ run: async () => text });
+  const diagnosis = (text: string | null) => ({ run: async () => (text === null ? null : { text, personal_context: false }) });
 
   it("status: svaret merkes med executive.get_self_diagnosis", async () => {
     await runTurn(identityOf("s-diag"), "status", [], { selfDiagnosis: diagnosis("En leverandør svarer med feil.") });

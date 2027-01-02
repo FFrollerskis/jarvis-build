@@ -53,12 +53,13 @@ export function shapeCapabilityStatusForCloud(status: CapabilityStatus): Capabil
     ...status,
     chat_accessible_tools: status.chat_accessible_tools.filter((t) => !isFinanceToolId(t.tool_id) && !isFinanceConnectorId(t.tool_id)),
     connector_health: status.connector_health.filter((h) => !isFinanceToolId(h.tool_id) && !isFinanceConnectorId(h.tool_id)),
+    ...(status.stopped_by_owner ? { stopped_by_owner: status.stopped_by_owner.filter((t) => !isFinanceToolId(t.tool_id) && !isFinanceConnectorId(t.tool_id)) } : {}),
     ...financeWithheldMarker()
   };
 }
 
 /** `get_connector_status` uten finanskoblingene (id, navn, credential-refs, konfigurasjon, helse). */
-export function shapeConnectorsForCloud(connectors: readonly ConnectorStatus[]): ConnectorStatus[] {
+export function shapeConnectorsForCloud<T extends ConnectorStatus>(connectors: readonly T[]): T[] {
   return connectors.filter((c) => c.category !== "finance" && !isFinanceConnectorId(c.id));
 }
 

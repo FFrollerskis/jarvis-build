@@ -46,7 +46,7 @@ const dev = (device_id: string, person_id: string, over: Record<string, unknown>
   device_id, person_id, kind: "web", created_at: ago(100 * H), revoked_at: null, role: person_id === "person-owner" ? "owner" : "member", active_grants: 1, last_grant_at: ago(2 * H), ...over
 });
 
-function build(scn: Scenario = {}): { pool: ScriptedPool; run: () => Promise<ControlCenterReport> } {
+function build(scn: Scenario = {}): { pool: ScriptedPool; run: (options?: { restrictFinance?: boolean }) => Promise<ControlCenterReport> } {
   const rules: ScriptedRule[] = [
     { match: /FROM devices d/, rows: scn.devices ?? [dev("dev-current", "person-owner"), dev("dev-phone", "person-owner"), dev("dev-delegate", "person-delegate", { active_grants: 2 }), dev("dev-old", "person-owner", { revoked_at: ago(50 * H), active_grants: 0 })] },
     { match: /SELECT DISTINCT domain FROM situations/, rows: (scn.situationDomains ?? ["finance", "support"]).map((domain) => ({ domain })) },
@@ -85,7 +85,7 @@ function build(scn: Scenario = {}): { pool: ScriptedPool; run: () => Promise<Con
   });
   const registry = new ControlCenterRegistry({ isOwner: () => true, now: () => NOW });
   registry.register(center);
-  return { pool, run: async () => (await registry.report("authority", me)) as ControlCenterReport };
+  return { pool, run: async (options: { restrictFinance?: boolean } = {}) => (await registry.report("authority", me, options)) as ControlCenterReport };
 }
 
 const section = (r: ControlCenterReport, id: string): ControlSection => {
@@ -289,6 +289,30 @@ describe("globale brytere", () => {
     const bad = await build({ finance: new Error("x") }).run();
     expect(item(bad, "switches", "finance_kill_switch").status).toBe("UNKNOWN");
     expect(actionIds(bad).filter((x) => x.startsWith("authority.finance_kill_switch"))).toEqual([]);
+  });
+
+  it("for en skymodell (`restrictFinance`) finnes finans-nødbryteren ikke: hverken lesing, element, knapp, kilde eller tellinger - og rapporten er den samme uansett bryterens tilstand", async () => {
+    const restricted = async (finance: Scenario["finance"]): Promise<{ report: ControlCenterReport; queried: boolean }> => {
+      const built = build(finance === undefined ? {} : { finance });
+      const report = await built.run({ restrictFinance: true });
+      return { report, queried: built.pool.queries.some((q) => /finance_kill_switch/.test(q.sql)) };
+    };
+    const engaged = await restricted([{ enabled: true, enabled_at: ago(4 * H) }]);
+    expect(engaged.queried).toBe(false);
+    expect(section(engaged.report, "switches").items.map((i) => i.id)).not.toContain("finance_kill_switch");
+    expect(actionIds(engaged.report).filter((x) => x.startsWith("authority.finance_kill_switch"))).toEqual([]);
+    expect(section(engaged.report, "switches").source).toBe("owner_control_state (kill_switch, infra_mode)");
+    expect(JSON.stringify(engaged.report)).not.toMatch(/Finans-nødbryter|finance_kill_switch \(/);
+    for (const other of [await restricted(undefined), await restricted([{ enabled: false, enabled_at: null }]), await restricted(new Error("x"))]) {
+      expect(JSON.stringify(other.report)).toBe(JSON.stringify(engaged.report));
+    }
+    // Uten begrensningen (siden og lokal modell) er bryteren der som før, med kilden den alltid har hatt.
+    const full = build({ finance: [{ enabled: true, enabled_at: ago(4 * H) }] });
+    const page = await full.run();
+    expect(item(page, "switches", "finance_kill_switch")).toMatchObject({ status: "WARN" });
+    expect(section(page, "switches").source).toBe("owner_control_state (kill_switch, infra_mode) · finance_kill_switch (tenant-RLS)");
+    expect(section(page, "switches").summary_no).toContain("3 brytere");
+    expect(section(engaged.report, "switches").summary_no).toContain("2 brytere");
   });
 
   it("infra-modus: NORMAL OK; PAUSED/DEGRADED/ikke i synk gir WARN; uleselig delt modus og manglende port er UKJENT", async () => {

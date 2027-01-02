@@ -2,10 +2,11 @@ import { statfs } from "node:fs/promises";
 import os from "node:os";
 import type pg from "pg";
 import { withTenantTransaction } from "@jarvis/core";
-import type { Observation, ObservationReader } from "@jarvis/executive";
-import { describeSchedulerProblem, describeSchedulerSkip, readSchedulerHealth } from "@jarvis/tool-gateway";
+import { connectorOwnerStop, describeConnectors, describeProvider, type ConnectorFact, type ConnectorSource, type Observation, type ObservationReader } from "@jarvis/executive";
+import { describeSchedulerProblem, describeSchedulerSkip, ownerStopSnapshotOf, readSchedulerHealth, type OwnerStopSnapshot } from "@jarvis/tool-gateway";
 import { isCostExplosionStopReason } from "@jarvis/watchdog";
 import { observeBackupStatus, type BackupStatusRead } from "./backup-status.ts";
+import { pausedProvidersFrom } from "./provider-pause.ts";
 import { readWatchdogObservation, type WatchdogRunSource } from "./watchdog-status.ts";
 
 /**
@@ -18,9 +19,9 @@ export interface SelfModelReaderDeps {
   /** `ModelGateway.meshStatus()` (kun strukturen vi trenger). */
   meshStatus: () => { providers: Array<{ provider: string; state: string; failures: number; success: number; avg_latency_ms?: number; paused?: boolean }> };
   /** `OwnerControls.getControlState()` (kill switch, frosne connectorer, tilbakekalte credentials). */
-  controlState: () => Promise<{ kill_switch: { active: boolean; reason?: string | null }; frozen_connectors: ReadonlyArray<unknown>; revoked_credentials: ReadonlyArray<unknown> }>;
-  /** `listConnectorStatus(gateway)`: kun feltene vi trenger. */
-  connectorStatus: () => Promise<Array<{ id: string; configured: boolean; health: { state: string } | null }>>;
+  controlState: () => Promise<{ kill_switch: { active: boolean; reason?: string | null }; frozen_connectors: ReadonlyArray<{ connector_id?: string }>; revoked_credentials: ReadonlyArray<{ credential_ref?: string }> }>;
+  /** `selfModelConnectorStatus(gateway)`: tilkoblingene med de statiske stopp-faktaene vakten trenger (JX6-09). Alle felt er påkrevd (ingen standardverdier). */
+  connectorStatus: () => Promise<readonly ConnectorSource[]>;
   /** Siste oppstartsresultat for konstitusjon/endringsregister (EV-0), eller null før første sjekk. */
   ev0Status?: () => {
     constitution: { status: string; code?: string; version?: number };
@@ -55,6 +56,15 @@ export function buildSelfModelReaders(deps: SelfModelReaderDeps): Record<string,
   };
   const tenantQuery = <T extends Record<string, unknown>>(sql: string): Promise<T[]> =>
     withTenantTransaction(deps.pool as pg.Pool, deps.tenantId, async (client) => (await client.query(sql)).rows as T[]);
+  // JX6-09: eierens stopp lest NÅ. `null` = kunne ikke leses; feilteksten gjengis aldri (den kan bære databasetekst).
+  const readControls = async (): Promise<(OwnerStopSnapshot & { killSwitch: boolean }) | null> => {
+    try {
+      const s = await deps.controlState();
+      return { killSwitch: s.kill_switch.active, ...ownerStopSnapshotOf(s) };
+    } catch {
+      return null;
+    }
+  };
 
   const readers: Record<string, ObservationReader> = {
     async database(): Promise<Observation> {
@@ -67,15 +77,12 @@ export function buildSelfModelReaders(deps: SelfModelReaderDeps): Record<string,
     async providers(): Promise<Observation[]> {
       const at = iso(now());
       const providers = deps.meshStatus().providers.filter((p) => p.provider !== "scripted");
-      return providers.map((p): Observation => {
-        const base = { source: `ModelGateway.meshStatus:${p.provider}`, observed_at: at, data: { state: p.state, success: p.success, failures: p.failures, ...(p.avg_latency_ms !== undefined ? { avg_latency_ms: p.avg_latency_ms } : {}) } };
-        // WP-H0 (JARVIS-087): eierens pause/tilbakekall er et bevisst valg, ikke en feil - men leverandøren er ikke brukbar, så den vises som svekket (aldri «nåbar»).
-        if (p.paused === true) return { ...base, status: "DEGRADED", detail: `Modellen ${p.provider} er pauset av deg (eier-valg) og brukes ikke i ruting.` };
-        if (p.state === "UNAVAILABLE") return { ...base, status: "DOWN", detail: `Modellen ${p.provider} er utilgjengelig (${p.failures} feil på rad/totalt).` };
-        if (p.state === "DEGRADED" || p.state === "RATE_LIMITED") return { ...base, status: "DEGRADED", detail: `Modellen ${p.provider} er ${p.state === "RATE_LIMITED" ? "rate-begrenset" : "svekket"}.` };
-        if (p.state === "NOT_CONFIGURED") return { ...base, status: "OK", detail: `Modellen ${p.provider} er ikke konfigurert (bevisst).` };
-        return { ...base, status: "OK", detail: `Modellen ${p.provider} er nåbar (${p.state}).` };
-      });
+      // JX6-09: `paused` fra gatewayen er fra forrige modellkall; eierens pause/tilbakekall leses derfor også LIVE her.
+      const control = await readControls();
+      const paused = control === null ? null : pausedProvidersFrom(control.frozen, control.revoked);
+      return providers.map((p): Observation =>
+        describeProvider({ ...p, paused: p.paused === true ? true : paused === null ? null : paused.has(p.provider) }, at)
+      );
     },
 
     async controls(): Promise<Observation> {
@@ -93,18 +100,13 @@ export function buildSelfModelReaders(deps: SelfModelReaderDeps): Record<string,
       return { status: "OK", source: "OwnerControls.getControlState", observed_at: at, detail: "Ingen kill switch, frysing eller tilbakekalling.", data };
     },
 
+    // JX6-09: stanset, usunn, ikke bygget, uten verktøy eller ikke målbar tilkobling presenteres aldri som virksom (`describeConnectors`). Stoppet er gatewayens dom handling for handling.
     async connectors(): Promise<Observation> {
-      const list = await deps.connectorStatus();
-      const at = iso(now());
-      const configured = list.filter((c) => c.configured);
-      const failing = configured.filter((c) => c.health !== null && c.health.state !== "healthy");
-      const neverCalled = configured.filter((c) => c.health === null).length;
-      const data = { known: list.length, configured: configured.length, failing: failing.length, never_called: neverCalled };
-      if (failing.length > 0) {
-        const names = failing.map((c) => `${c.id} (${c.health?.state})`).slice(0, 5).join(", ");
-        return { status: "DEGRADED", source: "ToolGateway.health", observed_at: at, detail: `${failing.length} av ${configured.length} konfigurerte tilkoblinger er ikke friske sist de ble brukt: ${names}.`, data };
-      }
-      return { status: "OK", source: "ToolGateway.health", observed_at: at, detail: `${configured.length} konfigurerte tilkoblinger; ${neverCalled} er aldri kalt siden oppstart (helse ukjent for dem).`, data };
+      const [list, control] = await Promise.all([deps.connectorStatus(), readControls()]);
+      const facts = list.map((c): ConnectorFact => ({
+        id: c.id, built: c.built, configured: c.configured, active: c.active, health: c.health, stop: control === null ? null : connectorOwnerStop(c, control)
+      }));
+      return describeConnectors(facts, control === null ? null : { kill_switch: control.killSwitch }, iso(now()));
     },
 
     async tasks(): Promise<Observation> {

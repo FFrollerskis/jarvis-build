@@ -128,7 +128,7 @@ function harness(session: string, options: { strip?: "context-read" | "across-re
     messages: store, gateway, context: new ContextBuilder(app),
     tasks: {} as unknown as TaskService, worker: {} as unknown as InProcessWorker, trace: new MemoryTraceSink(), toolTurnRoute: ROUTE,
     newConversationAllowed: () => true,
-    ...(options.diagnosis ? { selfDiagnosis: { run: async () => "Alt virker, ingen feil funnet." } } : {}),
+    ...(options.diagnosis ? { selfDiagnosis: { run: async () => ({ text: "Alt virker, ingen feil funnet.", personal_context: false }) } } : {}),
     memory: {
       contextFor: async () => "",
       contextWithMeta: async (_who: unknown, said: string) => ({ text: "", spaces: [], sensitivities: said.includes("kapittel sju") ? ["special"] : [] }),

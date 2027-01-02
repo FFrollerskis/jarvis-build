@@ -95,6 +95,9 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/control/center": grant(...ALL_CONTROL_CENTER_IDS.map((center) => read({ center }))),
   "/control/centers": grant(read()),
   "/deployments/ingest/github": grant(b(() => ({ repo: "sys-owner/sys-repo", workflow_run_id: "1" }), { write: true, vendor: true })),
+  // WP-MCE1: sikkerhetsnivå per virksomhet (eier-kun). Lesingen avstemmer kun avsenderens egen virksomhet; en endring uten signert klasse D-godkjenning (gyldig form) må nektes.
+  "/empire/tier": grant(read()),
+  "/empire/tier/change": grant(b(() => ({ from_tier: "T1", to_tier: "T2", inventory_digest: "0".repeat(64), tier_epoch: 1 }), { write: true, global: true })),
   // WP-EV4: eval-laboratoriet. Fremmede id-er (og `intake_task` med offerets jobb) skal ikke gi noe; skrivene i avsenderens egen tenant rører aldri andres rader.
   "/evals/query": grant(
     ...["list_tasks", "get_suite", "list_runs", "get_budget"].map((action) => read({ action, parameters: {} })),
@@ -190,6 +193,12 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/owner/experience-ledger/correct": grant(b((v) => ({ experience_id: experienceOf(v), confirm: true }), { write: true, global: true })),
   "/owner/experience-ledger/forget": grant(b((v) => ({ experience_id: experienceOf(v), confirm: true }), { write: true, global: true })),
   "/owner/identity-links": grant(b((v) => ({ action: "list", target_person: v.personId })), b((v) => ({ action: "preview", target_person: v.personId, subject: "sys-kryss-subject" }))),
+  // WP-JX6a: eierens identitetsprofil (flagget er PÅ kun i testprofilen full). Kun den suverene eieren slipper inn; lagring og tilbakerulling er eierens alene og skal nektes alle andre.
+  "/owner/identity-profile": grant(read({ action: "active" }), read({ action: "history", limit: 100 })),
+  "/owner/identity-profile/write": grant(
+    b(() => ({ action: "save", profile: { name: "kryssprobe", role: "kryssprobe", mission: "kryssprobe" } }), { write: true, global: true }),
+    b(() => ({ action: "rollback", version: 1, confirm: true }), { write: true, global: true })
+  ),
   // WP-JX7a: kunnskapshull (flagget er PÅ kun i testprofilen full). Eierens flate: andre slipper aldri inn, og en avvisning (eierkrav + step-up) kan aldri gi 2xx for dem. Flytene lager ingen hull, så avvisningen bruker en gyldig formet id som ikke finnes.
   "/owner/knowledge-gaps": grant(read(), read({ status: "open", limit: 200 })),
   "/owner/knowledge-gaps/dismiss": grant(b(() => ({ gap_id: `gap_${"0".repeat(32)}` }), { write: true, global: true })),

@@ -10,9 +10,10 @@ import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { InMemoryDeviceRegistry, InMemoryNonceStore, KillSwitch, PolicyGateway } from "@jarvis/policy";
 import {
   LocalHashEmbedding,
-  MemoryExporter,
+  MemoryJsonExporter,
   MemoryRetriever,
   MemoryWriter,
+  renderMemoryExportMarkdown,
   RuleBasedExtractor,
   SummaryService,
   withMemoryTransaction,
@@ -674,31 +675,26 @@ describe("Sammendrag og eksport (akseptanse 4)", () => {
     expect(row.rows[0].n).toBeGreaterThan(0);
   });
 
-  it("eksporten genereres komplett fra databasen (inkl. karantenemerking og samtaler)", async () => {
-    const messages = new MessageStore(appPool);
-    await messages.save(identity("personal"), "user", "Eksporttest-melding chi1.");
-    const target = await mkdtemp(join(tmpdir(), "jarvis-export-"));
-    const files = await new MemoryExporter(appPool).exportAll(identity("personal"), target);
-    expect(files.length).toBeGreaterThan(3);
-
-    const personalMd = await readFile(join(target, "memory", "people", "person-tobias", "personal", "items.md"), "utf8");
-    expect(personalMd).toContain("alfa7");
-    expect(personalMd).toContain("KARANTENE"); // quarantined vises tydelig merket
+  it("eksporten genereres komplett fra databasen (inkl. karantenestatus; helse kun på eksplisitt valg og i egen fil)", async () => {
+    const exporter = new MemoryJsonExporter(appPool);
+    const files = renderMemoryExportMarkdown(await exporter.export(identity("personal"), { type: "tenant" }, { includeHealth: true }));
+    const text = (name: string): string => files.find((file) => file.name === name)?.content ?? "";
+    const items = text("memory_items.md");
+    expect(items).toContain("alfa7");
+    expect(items).toContain("status: quarantined"); // karantene står synlig per rad
 
     const active = await withMemoryTransaction(appPool, "tenant-a", ["personal"], (c) =>
       c.query("SELECT content FROM memory_items WHERE status = 'active' AND space = 'personal'")
     );
+    expect(active.rows.length).toBeGreaterThan(0);
     for (const row of active.rows as Array<{ content: string }>) {
-      expect(personalMd).toContain(row.content);
+      expect(items).toContain(row.content);
     }
 
-    const conversationFiles = files.filter((f) => f.includes("conversations"));
-    expect(conversationFiles.length).toBeGreaterThan(0);
-    const conv = await readFile(conversationFiles[0] as string, "utf8");
-    expect(conv).toContain("chi1");
-
-    const healthMd = await readFile(join(target, "memory", "people", "person-tobias", "health", "items.md"), "utf8");
-    expect(healthMd).toContain("helsedata1");
+    expect(items).not.toContain("helsedata1");
+    expect(text("memory_items.helse.md")).toContain("helsedata1");
+    const withoutHealth = renderMemoryExportMarkdown(await exporter.export(identity("personal"), { type: "tenant" }));
+    expect(withoutHealth.map((file) => file.content).join("\n")).not.toContain("helsedata1");
   });
 });
 

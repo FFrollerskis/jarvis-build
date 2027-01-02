@@ -63,6 +63,89 @@ describe("D-351: MeshToolExecutor sin output-grense", () => {
     expect(JSON.stringify(bigPayload).startsWith(output.preview)).toBe(true);
   });
 
+  // En liten lokal modell videreformidler den ferdige norske oppsummeringen (`summary_no`), ikke den avkuttede JSON-strengen; den må derfor overleve klippingen.
+  const runClip = async (data: unknown, max?: number) => {
+    const executor = new MeshToolExecutor(fakeGatewayReturning(data), {}, max, [
+      { def: { name: "clip_tool__read", description: "x", input_schema: {} }, tool_id: "clip_tool", action: "read" }
+    ]);
+    return executor.execute(callRequest("clip_tool__read"), ctx);
+  };
+
+  it("klippet resultat beholder `summary_no`, og preview krympes så totalen ikke vokser", async () => {
+    // Oppsummeringen står SIST i objektet: uten egen bevaring ville den falt utenfor preview.
+    const payload = { personal_context: true, blob: "x".repeat(30_000), summary_no: "Jeg er frisk." };
+    const result = await runClip(payload);
+    const serialized = JSON.stringify(payload);
+    expect(result.output).toStrictEqual({ truncated: true, summary_no: "Jeg er frisk.", preview: serialized.slice(0, 20_000 - "Jeg er frisk.".length) });
+    expect(result.bounds).toEqual({ truncated: true, max_chars: 20_000 });
+  });
+
+  it("klippet resultat uten en strengverdi i `summary_no` er uendret: kun truncated og preview på hele grensen", async () => {
+    for (const payload of [{ blob: "x".repeat(30_000) }, { summary_no: 42, blob: "x".repeat(30_000) }, { summary_no: null, blob: "x".repeat(30_000) }, ["x".repeat(30_000)]]) {
+      const result = await runClip(payload);
+      expect(result.output).toStrictEqual({ truncated: true, preview: JSON.stringify(payload).slice(0, 20_000) });
+    }
+  });
+
+  it("en for lang `summary_no` klippes til egen grense (6000 tegn, merket avkortet), og preview får resten", async () => {
+    const exact = (await runClip({ blob: "x".repeat(30_000), summary_no: "y".repeat(6000) })).output as { summary_no: string; preview: string };
+    expect(exact.summary_no).toBe("y".repeat(6000));
+    expect(exact.preview).toHaveLength(14_000);
+
+    const payload = { blob: "x".repeat(30_000), summary_no: "y".repeat(10_000) };
+    const output = (await runClip(payload)).output as { truncated: boolean; summary_no: string; preview: string };
+    expect(output.truncated).toBe(true);
+    expect(output.summary_no).toBe(`${"y".repeat(6000 - "…[avkortet]".length)}…[avkortet]`);
+    expect(output.preview).toBe(JSON.stringify(payload).slice(0, 14_000));
+    expect(output.summary_no.length + output.preview.length).toBe(20_000);
+  });
+
+  it("med en liten grense får oppsummeringen høyst halvparten, så begynnelsen av resultatet fortsatt står i preview", async () => {
+    // Begynnelsen av preview bærer `personal_context`-merket som samtalemotoren leser av en klippet utdata.
+    const payload = { personal_context: true, blob: "x".repeat(300), summary_no: "y".repeat(500) };
+    const output = (await runClip(payload, 100)).output as { summary_no: string; preview: string };
+    expect(output.summary_no).toHaveLength(50);
+    expect(output.preview).toBe(JSON.stringify(payload).slice(0, 50));
+    expect(output.preview.startsWith("{\"personal_context\":true")).toBe(true);
+  });
+
+  it("med en grense for liten til merket brukes kun preview, og ved alle grenser holder utdata seg innenfor taket", async () => {
+    const payload = { blob: "x".repeat(300), summary_no: "y".repeat(500) };
+    // Merket er 11 tegn: opp til 21 har oppsummeringen ikke plass (høyst halve taket), fra 22 får den plass.
+    for (const max of [0, 1, 10, 21]) {
+      const output = (await runClip(payload, max)).output;
+      expect(output).toStrictEqual({ truncated: true, preview: JSON.stringify(payload).slice(0, max) });
+    }
+    for (const max of [22, 23, 40]) {
+      const output = (await runClip(payload, max)).output as { summary_no: string; preview: string };
+      expect(output.summary_no.endsWith("…[avkortet]")).toBe(true);
+      expect(output.summary_no.length + output.preview.length).toBe(max);
+    }
+  });
+
+  it("kuttet i `summary_no` deler aldri et surrogatpar (emoji ved grensen)", async () => {
+    const cutAt = 6000 - "…[avkortet]".length;
+    const text = `${"y".repeat(cutAt - 1)}😀${"z".repeat(100)}`;
+    const output = (await runClip({ blob: "x".repeat(30_000), summary_no: text })).output as { summary_no: string };
+    expect(output.summary_no).toBe(`${"y".repeat(cutAt - 1)}…[avkortet]`);
+  });
+
+  it("preview deler aldri et surrogatpar (tegn utenfor grunnplanet nøyaktig ved kuttgrensen), verken uten eller med `summary_no`", async () => {
+    const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+    const prefix = "{\"blob\":\"".length;
+    // Uten `summary_no`: kuttet på 100 faller midt i paret.
+    const plain = { blob: `${"x".repeat(100 - prefix - 1)}😀${"x".repeat(200)}` };
+    const first = (await runClip(plain, 100)).output as { preview: string };
+    expect(first.preview).toBe(JSON.stringify(plain).slice(0, 99));
+    expect(first.preview).not.toMatch(loneSurrogate);
+    // Med `summary_no` (2 tegn): preview får 98, og paret står på grensen der.
+    const withSummary = { blob: `${"x".repeat(98 - prefix - 1)}😀${"x".repeat(200)}`, summary_no: "ok" };
+    const second = (await runClip(withSummary, 100)).output as { summary_no: string; preview: string };
+    expect(second.summary_no).toBe("ok");
+    expect(second.preview).toBe(JSON.stringify(withSummary).slice(0, 97));
+    expect(second.preview).not.toMatch(loneSurrogate);
+  });
+
   it("konstruktørens DEFAULT er 20_000 (parameteren utelatt helt) - samme grense som eksplisitt satt", async () => {
     const justUnderDefault = { blob: "x".repeat(19_900) };
     const executor = new MeshToolExecutor(fakeGatewayReturning(justUnderDefault), {}, undefined, [

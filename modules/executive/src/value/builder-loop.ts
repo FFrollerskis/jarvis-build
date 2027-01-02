@@ -64,23 +64,3 @@ export function evaluateBuilderLoopReadiness(facts: BuilderLoopFacts): BuilderLo
     missing: requirements.filter((r) => !r.met).map((r) => ({ id: r.id, label_no: r.label_no, unknown: r.unknown }))
   };
 }
-
-export interface FreezeSignals {
-  incident_open: boolean;
-  observability_ok: boolean;
-  slo_breaches: number;
-  kill_switch_active: boolean;
-}
-
-/**
- * Change freeze-reglene (ustabilt system: hendelse, manglende observerbarhet, brutt tjenestemål eller kill switch). Samme fire regler som `changeFreeze()` i EV-8 (`@jarvis/self-modification`); duplisert fordi
- * `@jarvis/executive` ikke avhenger av den pakken, og låst mot den av `apps/api/test/wpc4-value-wiring.test.ts` (likhet over alle kombinasjoner av de fire signalene) så de to aldri kan drive fra hverandre.
- */
-export function deriveChangeFreeze(s: FreezeSignals): { frozen: boolean; reasons: string[] } {
-  const reasons: string[] = [];
-  if (s.kill_switch_active) reasons.push("kill_switch_active");
-  if (s.incident_open) reasons.push("incident_open");
-  if (!s.observability_ok) reasons.push("observability_missing");
-  if (s.slo_breaches > 0) reasons.push("slo_breached");
-  return { frozen: reasons.length > 0, reasons };
-}

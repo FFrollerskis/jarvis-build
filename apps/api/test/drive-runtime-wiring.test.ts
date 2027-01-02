@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { PgDeviceRegistry } from "@jarvis/core";
 import { firstWaveTools } from "@jarvis/tool-gateway";
 
 /**
@@ -353,29 +354,14 @@ describe("N: main.ts sin worker.drain()-løkke logger feil (D-196) - SAMME mekan
   });
 });
 
-describe("O (D-222): deviceRegistry.refresh() sine to kallesteder (start + interval) logger feil, ikke .catch(() => undefined)", () => {
-  it("apps/api/src/main.ts: den innledende await-refreshen OG intervall-refreshen logger strukturert", () => {
-    const startIdx = mainSource.indexOf("await deviceRegistry.refresh()");
-    expect(startIdx).toBeGreaterThan(-1);
-    const startBlock = mainSource.slice(startIdx, mainSource.indexOf("});", startIdx) + 3);
-    expect(startBlock).not.toMatch(/\.catch\(\(\)\s*=>\s*undefined\)/);
-    expect(startBlock).toMatch(/\.catch\(\(err\)\s*=>\s*\{/);
-    expect(startBlock).toContain("device_registry_initial_refresh_failed");
-
-    const intervalIdx = mainSource.indexOf("setInterval(() => void deviceRegistry.refresh()");
-    expect(intervalIdx).toBeGreaterThan(-1);
-    const intervalBlock = mainSource.slice(intervalIdx, mainSource.indexOf(".unref();", intervalIdx) + ".unref();".length);
-    expect(intervalBlock).not.toMatch(/\.catch\(\(\)\s*=>\s*undefined\)/);
-    expect(intervalBlock).toContain("device_registry_refresh_tick_failed");
-    expect(intervalBlock).toContain(".unref();");
-  });
-
-  it("apps/api/src/worker-main.ts: samme innledende refresh logger strukturert (ingen interval her - uendret fra før)", () => {
-    const startIdx = workerSource.indexOf("await deviceRegistry.refresh()");
-    expect(startIdx).toBeGreaterThan(-1);
-    const startBlock = workerSource.slice(startIdx, workerSource.indexOf("});", startIdx) + 3);
-    expect(startBlock).not.toMatch(/\.catch\(\(\)\s*=>\s*undefined\)/);
-    expect(startBlock).toMatch(/\.catch\(\(err\)\s*=>\s*\{/);
-    expect(startBlock).toContain("device_registry_initial_refresh_failed");
+// D-222 ga `deviceRegistry.refresh()` strukturert feillogg. WP-WIRE1a fjernet metoden (den var en tom no-op: registeret slår opp i databasen ved hver verifisering) og dermed kallene og 30 s-tidtakeren, så vakten er nå at de ikke finnes.
+describe("O (WP-WIRE1a, tidligere D-222): enhetsregisteret har ingen oppfriskning å feile stille", () => {
+  it("verken api- eller worker-oppstarten kaller deviceRegistry.refresh eller starter en tidtaker for det, og registeret har ingen slik metode", () => {
+    for (const source of [mainSource, workerSource]) {
+      expect(source).not.toMatch(/deviceRegistry\s*\??\.\s*refresh\b/);
+      expect(source).not.toContain("device_registry_initial_refresh_failed");
+      expect(source).not.toContain("device_registry_refresh_tick_failed");
+    }
+    expect("refresh" in PgDeviceRegistry.prototype).toBe(false);
   });
 });

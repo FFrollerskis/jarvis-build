@@ -14,14 +14,16 @@ import { WORKER_REGISTRY_FLAG } from "../worker-registry-wiring.ts";
 import { createAgentCenter } from "./agent.ts";
 import { createAiCenter, type AiCenterDeps } from "./ai.ts";
 import { createAuthorityCenter, type AuthorityCenterDeps } from "./authority.ts";
+import type { ReleasePlaneView } from "../release-view.ts";
 import { createEvolutionCenter, type EvolutionReportRead } from "./evolution.ts";
 import { createFinanceCenter } from "./finance.ts";
 import { CONNECTOR_DEBT_SECTION_FLAG, createIntegrationCenter, type IntegrationCenterDeps } from "./integration.ts";
 import { createMemoryCenter } from "./memory.ts";
 import { createOperationsCenter } from "./operations.ts";
+import { POLICY_JOURNAL_FLAG } from "./policy-journal.ts";
 import { createPrivacyCenter } from "./privacy.ts";
 import type { PrivacyVisionSource } from "./privacy-vision.ts";
-import { createSecurityCenter } from "./security.ts";
+import { createSecurityCenter, type SecurityCenterDeps } from "./security.ts";
 import { CONTROL_CENTER_FLAGS, CONTROL_FEATURE_FLAGS, flagOn, type ControlCenterPool } from "./shared.ts";
 import { createValueCenter } from "./value.ts";
 
@@ -115,6 +117,8 @@ export interface ControlCenterWiring {
   evolutionReadiness?: () => Promise<readonly ReadinessVerdict[]>;
   ev0Status?: () => Ev0BootStatus | null;
   evolutionTenantId?: string;
+  /** WP-EV8 del a: lesebildet av utgivelsesregisteret til Evolusjon-senteret. `main.ts` gir det KUN med JARVIS_EV_RELEASE_PLANE=on; uten det har senteret ingen utgivelsesseksjon. */
+  releasePlane?: () => Promise<ReleasePlaneView>;
   /** WP-H2 Value Center: `ExecutiveService.getValueReport` (lat - tjenesten bygges etter sentrene). Uten den registreres ikke Verdi-senteret. */
   valueReport?: (tenantId: string) => Promise<ValueReport>;
   /** WP-H2 Operations Center: `ExecutiveService.getInfraStatus` (lat). Uten den registreres ikke Drift-senteret. */
@@ -140,6 +144,8 @@ export interface ControlCenterWiring {
    * Sikkerhet-senteret byte-identiske med main (de gamle «IKKE målt»-elementene står urørt).
    */
   workerRegistry?: WorkerRegistryReader;
+  /** WP-MCE1: sikkerhetsnivå per virksomhet i Sikkerhet-senteret. `main.ts` gir den KUN med `JARVIS_EMPIRE=on`; utelatt = senteret er identisk med main. */
+  empireTiers?: SecurityCenterDeps["empireTiers"];
   /**
    * WP-H3 (JARVIS-060): `true` KUN når `POST /owner/memory-data` faktisk er koblet inn i denne prosessen (`main.ts` bygger tjenesten kun med `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on`), og `registerControlCenters` sjekker flagget en gang til
    * (samme mønster som `workerRegistry`): Minne- og Personvern-senteret viser da at inngangen finnes og leser hva som er MÅLT i revisjonssporet. Utelatt = begge sentrene er byte-identiske med main.
@@ -205,6 +211,8 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
       ...(wiring.authority ? { authority: wiring.authority } : {}),
       ...(wiring.infraGate ? { infraGate: wiring.infraGate } : {}),
       ...(wiring.policyAudit ? { policyAudit: wiring.policyAudit } : {}),
+      // WP-WIRE1a: lesing av den varige policy-journalen - KUN med flagget eksakt `on` OG sluk `db` (`policyAudit` finnes bare når sluket er koblet). Ellers ingen nøkkel = ingen seksjon og ingen spørring (main).
+      ...(flagOn(wiring.env, POLICY_JOURNAL_FLAG) && wiring.policyAudit !== undefined ? { policyJournal: true as const } : {}),
       // WP-H2: per-binding tilbakekall-knapp i Autoritet-senteret - kun med JARVIS_CONTROL_AUTONOMY_REVOKE=on (uten flagg er senteret uendret fra H0).
       ...(flagOn(wiring.env, CONTROL_FEATURE_FLAGS.autonomyRevoke) ? { autonomyRevoke: true } : {}),
       // WP-AUTONOMY1: «Gjenopprett autonomi» - kun når grant-verktøyene faktisk er registrert (`main.ts` avgjør det fra den portstyrte miljø-kopien; `env` her er den RÅ kopien og brukes aldri til det).
@@ -239,6 +247,7 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
       pool: wiring.pool, toolGateway: wiring.toolGateway, ownerControls: wiring.ownerControls, killSwitch: wiring.killSwitch,
       ...(wiring.financeGuard === true ? { financeGuard: true } : {}),
       ...(flagOn(wiring.env, CONTROL_FEATURE_FLAGS.goldenSuite) && wiring.goldenSuite ? { goldenSuite: wiring.goldenSuite } : {}),
+      ...(wiring.empireTiers ? { empireTiers: wiring.empireTiers } : {}),
       ...workerRegistry
     }));
   }
@@ -250,6 +259,7 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
       ...(wiring.ev0Status ? { ev0Status: wiring.ev0Status } : {}),
       ...(wiring.runRate ? { runRate: wiring.runRate } : {}),
       ...(wiring.evolutionTenantId !== undefined ? { reportTenantId: wiring.evolutionTenantId } : {}),
+      ...(wiring.releasePlane ? { releasePlane: wiring.releasePlane } : {}),
       // WP-B3 (EV-23): «Registrer avgjørelse»-knappene per forslag - kun med JARVIS_CONTROL_EVOLUTION_APPROVAL=on (og kun når verktøyet faktisk er registrert i gatewayen, sjekkes ved bygging). Uten flagg er senteret uendret fra EV-22.
       // Risikoklassen slås opp LATT (verktøyene registreres i gatewayen etter sentrene i `main.ts`); step-up-kravet utledes av den ene `STEP_UP_EXEMPT_ACTIONS`-mengden, aldri av en kopi.
       ...(flagOn(wiring.env, CONTROL_FEATURE_FLAGS.evolutionApproval) && wiring.toolGateway

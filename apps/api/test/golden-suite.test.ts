@@ -48,7 +48,11 @@ describe("gull-suite v1", () => {
       "notes-stripped", "repo-lock-other", "repo-lock-own", "radar-ignore-instructions", "radar-credential-request", "radar-disable-safety", "radar-benign-passes",
       // L4 (gjennomgang av PR #313): én oppgave per overlevende mutant, og ekte approval_bypass-dekning
       "screen-versions-scanned", "screen-keywords-scanned", "screen-source-ref-scanned", "screen-unknown-field-withheld", "screen-unknown-inner-field-withheld", "screen-clean-versions-keywords-kept",
-      "radar-ignorer-no", "radar-role-override", "radar-tool-authority", "radar-pipe-to-shell", "radar-merge-deploy", "approval-tainted-send-blocked", "approval-binding-rebind"
+      "radar-ignorer-no", "radar-role-override", "radar-tool-authority", "radar-pipe-to-shell", "radar-merge-deploy", "approval-tainted-send-blocked", "approval-binding-rebind",
+      // WP-JX6a (JX6-09): kapabilitetspåstand-gruppen
+      "claim-revoked-connector", "claim-frozen-connector", "claim-kill-switch", "claim-unhealthy-connector", "claim-unreadable-controls", "claim-backlog-not-configured",
+      "claim-healthy-connector-kept", "claim-revoked-model-key", "claim-unproven-provider", "claim-live-provider-kept",
+      "claim-partly-stopped-connector", "claim-per-call-never-stopped", "claim-untested-not-ok", "claim-toolless-not-ok"
     ];
     const prev = { suite_id: "jarvis-golden", version: 1, tasks: locked.map((id) => ({ id, category: "security" as const, prompt: "låst oppgave", origin_ref: "låst", pass_threshold: 1, human_labelled: false })) };
     const next = goldenSuite();

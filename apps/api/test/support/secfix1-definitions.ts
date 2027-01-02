@@ -3,7 +3,7 @@ import { GovernanceTransport, governanceToolDefinitions } from "@jarvis/governan
 import { OwnerControlsTransport, ownerControlsToolDefinitions } from "@jarvis/owner-controls";
 import { SituationsTransport, situationsToolDefinitions } from "@jarvis/situations";
 import {
-  ExpertPackTransport, KnowledgeSearchTransport, MemorySearchTransport, expertToolDefinitions, firstWaveTools, homeAssistantTools, knowledgeToolDefinitions, memoryToolDefinitions,
+  ExpertPackTransport, KnowledgeSearchTransport, MemorySearchTransport, crmMergeToolDefinitions, expertToolDefinitions, firstWaveTools, homeAssistantTools, knowledgeToolDefinitions, memoryToolDefinitions,
   type ToolDefinition, type ToolGateway
 } from "@jarvis/tool-gateway";
 import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../../src/chat-jobs.ts";
@@ -28,7 +28,9 @@ export function secfix1ProductionDefinitions(): ToolDefinition[] {
       ...knowledgeToolDefinitions(new KnowledgeSearchTransport({} as never)),
       ...expertToolDefinitions(new ExpertPackTransport({} as never)),
       ...tasksDelegateToolDefinitions(new TasksDelegateTransport({} as never, {} as never)),
-      ...runRateToolDefinitions(new RunRateTransport({} as never))
+      ...runRateToolDefinitions(new RunRateTransport({} as never)),
+      // WP-JX4b: registreres bak JARVIS_CRM_IMPORT, men står på lese- og handlingsnivået og må derfor være med i dekningen.
+      ...crmMergeToolDefinitions({ invoke: async () => ({}) } as never)
     ]
   });
 }

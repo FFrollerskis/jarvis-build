@@ -29,13 +29,14 @@ import { orgRuntimeOrExit, sweepRotationTargets } from "./org-runtime-wiring.ts"
 import { aiEgressOrExit } from "./ai-egress-wiring.ts";
 import { outcomeLedgerOrExit, runOutcomeLedgerSweepForAllTenants } from "./outcome-ledger-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
+import { connectorStopFacts, selfModelConnectorStatus } from "./self-model-connectors.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { connectorFrozenCheck } from "./connector-freeze.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
 import { startUptimeHeartbeat } from "./heartbeat-sender.ts";
 import { PgWorkerRegistry } from "@jarvis/core";
 import { installWorkerRegistryDrain, newApiWorkerId, startWorkerRegistry, workerRegistryConfigOrExit } from "./worker-registry-wiring.ts";
-import { MemoryDataService } from "./memory-data.ts";
+import { MEMORY_EXPORT_MARKDOWN_FLAG, MemoryDataService } from "./memory-data.ts";
 import { ErasureService } from "@jarvis/erasure";
 import {
   ChannelSessionAuthority,
@@ -108,6 +109,7 @@ import {
   MemoryRetriever,
   MemoryWriter,
   SummaryService,
+  renderMemoryExportMarkdown,
   runMemoryRetentionSweepForAllTenants
 } from "@jarvis/memory";
 import {
@@ -117,14 +119,15 @@ import {
   MODEL_SURFACE_ALLOWLIST, MODEL_SURFACE_QUARANTINE_WRITES, resolveModelToolSurface, PgGithubRateLimitStore,
   PgTelegramOffsetStore, TelegramCommandPoller, createTurnContext, viewWithoutOwnerMessage, jobIdentityFor, telegramClassDNotifier, TelegramTransport, SlackTransport, DiscordTransport, TwilioTransport, BraveSearchTransport, SentryTransport, GoogleMapsTransport, GoogleSheetsTransport, TavilyTransport, ExaTransport, GooglePlacesTransport, GoogleRoutesTransport, GrafanaTransport, PrometheusTransport, DropboxTransport, NotionTransport, OneDriveTransport, MicrosoftOutlookTransport, N8nTransport, SpotifyTransport, WhatsAppTransport, MakeTransport, OpenAIImagesTransport, TelnyxTransport, RunwayTransport, KlingTransport, GoogleVeoTransport, HiggsfieldTransport, TodoistTransport, TrelloTransport, JiraTransport, LinearTransport, HubSpotTransport, PipedriveTransport, ToolGateway, VercelTransport, HomeAssistantTransport, MicrosoftGraphAuth, homeAssistantTools, buildStatusSource, calendarSource, driveTransportsIfConfigured,
   assertRequestDigestModeValid, emailSource, firstWaveTools, parseDockerMutationTargets, parseGceMutationTargets, parseLedgerReconcileConfig, runLedgerReconcileForAllTenants, splitTextForMessages, OWNER_STEP_UP_CHANNELS, tasksSource, schedulerSource, DailyScheduler, runConnectorHealthSweep,
-  CONNECTOR_REGISTRY, FORBIDDEN_MODEL_TOOL_IDS, listConnectorStatus,
+  CONNECTOR_REGISTRY, FORBIDDEN_MODEL_TOOL_IDS, listConnectorStatus, ownerStopSnapshotOf,
   CloudflareTransport, INFRA_GATED_TOOL_IDS, cloudControlToolDefinitions, parseCloudflareMutationZones,
   InfisicalTransport, LangfuseTransport, PostgresOpsTransport, parseInfisicalRotationIds, parsePostgresOpsConfig,
   configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets,
-  warnIfGoogleAccountMissing
+  warnIfGoogleAccountMissing,
+  crmMergeToolDefinitions
 } from "@jarvis/tool-gateway";
 import {
-  BUSINESS_INTERNAL_CREDENTIAL_REF, BusinessEventSyncService, BusinessInternalSecretProvider, BusinessService, BusinessTransport, OpenLoopService, ProductUsageService,
+  BUSINESS_INTERNAL_CREDENTIAL_REF, BusinessEventSyncService, BusinessInternalSecretProvider, BusinessMergeService, BusinessService, BusinessTransport, crmMergeCardNote, OpenLoopService, ProductUsageService,
   ScoringService, isWeeklyBriefDay, parseSupportSlaHours, runBusinessEventSyncForAllTenants, runBusinessWeeklyBriefForAllTenants,
   runOpenLoopSweepForAllTenants, runScoringSweepForAllTenants
 } from "@jarvis/business";
@@ -142,7 +145,7 @@ import {
 } from "@jarvis/situations";
 import { createSituationSignalsWiring } from "./situation-signals-wiring.ts";
 import { enforceLocalModelEndpoints, localModelNoRedirect } from "./local-model-endpoints.ts";
-import { ExecutiveService, ExecutiveTransport, executiveToolDefinitions, parseFollowUpPushPolicy, renderSelfDiagnosisNo, type SelfDiagnosis } from "@jarvis/executive";
+import { ExecutiveService, ExecutiveTransport, bearsPersonalContext, executiveToolDefinitions, parseFollowUpPushPolicy, renderSelfDiagnosisNo, type SelfDiagnosis } from "@jarvis/executive";
 import { GovernanceService, GovernanceTransport, governanceToolDefinitions } from "@jarvis/governance";
 import { OwnerControlsTransport, ownerControlsToolDefinitions } from "@jarvis/owner-controls";
 import {
@@ -156,7 +159,7 @@ import {
   type FikenCredentials, type FikenCredentialsProvider, type StripeCredentials, type StripeCredentialsProvider,
   type VippsCredentials, type VippsCredentialsProvider
 } from "@jarvis/finance";
-import { ConsentEnforcementService, ConsentService, ConsentTransport } from "@jarvis/consent";
+import { ConsentEnforcementService, ConsentService, ConsentTransport, recordSplitRestrictions } from "@jarvis/consent";
 import {
   ExperimentRegistryService, GoogleAdsTransport, GrowthExperimentTransport, GrowthService, GrowthTransport, GrowthWriteJournal, MetaAdsTransport,
   createGrowthWriteTransports, growthExperimentToolDefinitions, growthOpIndex, growthWriteConfigFromEnv, growthWriteSpecs, growthWriteToolDefinitions,
@@ -165,7 +168,7 @@ import {
 import { OwnerControls } from "@jarvis/policy";
 import {
   ConversationGraphService, ConversationGraphSyncService, ConversationGraphTransport,
-  runConversationGraphSyncForAllTenants
+  runConversationGraphSyncForAllTenants, normalizeE164
 } from "@jarvis/conversation-graph";
 import { buildCommsRuntime } from "./comms-wiring.ts";
 import { buildTelephonyRuntime } from "./telephony-wiring.ts";
@@ -173,13 +176,17 @@ import { isProductionEnv } from "./seed.ts";
 import { ConversationEngine } from "./conversation.ts";
 import { loadPersonalityConfig } from "./personality-config.ts";
 import { executiveHandler } from "./executive.ts";
-import { buildSloReaders, createSloReportProvider } from "./slo-source.ts";
+import { buildSloReaders, createConfiguredSloReportProvider } from "./slo-source.ts";
 import { parseIncidentProducerConfig, startApiIncidentProducers } from "./incident-producers.ts";
 import { startDiagnosticIndexProjector } from "./diagnostic-index-wiring.ts";
 import { startExperienceLedger } from "./experience-ledger-wiring.ts";
+import { identityPresenceOrExit } from "./identity-presence-wiring.ts";
+import { empireOrExit } from "./empire-wiring.ts";
 import { startKnowledgeGaps } from "./knowledge-gap-wiring.ts";
 import { createInfraStatusSource } from "./infra-status-source.ts";
 import { createRadarState, radarSweepFailures } from "./evolution-radar.ts";
+import { REPO_CONSTITUTION_DIR } from "./release-signals.ts";
+import { createReleasePlaneView, releasePlaneEnabledOrExit } from "./release-view.ts";
 import { radarPersistenceOrExit } from "./evolution-radar-wiring.ts";
 import { evalLabWiringOrExit } from "./eval-lab-wiring.ts";
 import { createEvolutionReadinessProvider, createEvolutionReportProvider, type EvolutionSourceDeps } from "./evolution-source.ts";
@@ -302,6 +309,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret (rapportseksjon EV-11 og en nattlig jobb som fører avgjorte vekst-eksperimenter og rydder etter oppbevaringsgrensen) - KUN med JARVIS_EV_OUTCOME_LEDGER=on (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller en ugyldig oppbevaringsverdi stopper oppstarten, kun koden i meldingen).
   // PÅ krever migrasjon 285. AV: ingen databaselesing, ingen jobb, ingen seksjon og ingen logglinje (identisk med main). Lageret er evidens: ingenting her aktiverer læring eller endrer en terskel.
   const outcomeLedger = await outcomeLedgerOrExit(pool, "api", process.env);
+  // WP-JX6a: identitetsprofilen (JARVIS_IDENTITY_PROFILE=on, migrasjon 225) og tilstedeværelse (JARVIS_PRESENCE=on) - kun lesefelt i selvdiagnosen og eierens profilruter; gir ingen autoritet.
+  // AV: ingen leser, ingen rute og intet databasekall (identisk med main); en ukjent flaggverdi stopper oppstarten.
+  const identityPresence = await identityPresenceOrExit(pool, process.env);
   // WP-MC9 del b (HF3 MC-9): org-runtimen (flagg JARVIS_MC_PER_ORG_FANOUT; AV = ingen lesing, ingen installert runtime og et tomt gateway-objekt), se org-runtime-wiring.ts.
   const orgRuntime = await orgRuntimeOrExit(pool, "api", process.env, { owner, tenants: ownerTenants, connections, membershipEnabled: mcMembership.enabled });
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
@@ -334,7 +344,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     tenantId: owner.tenant_id,
     meshStatus: () => gateway.meshStatus(),
     controlState: () => selfModelControls.getControlState(),
-    connectorStatus: () => listConnectorStatus(toolGateway),
+    // JX6-09: beriket med registerets stopp-regler (frys/tilbakekall/bygget/aktiv) - selvdiagnosen presenterer aldri en stanset tilkobling som virksom.
+    connectorStatus: () => selfModelConnectorStatus(toolGateway),
     // EV-0 oppstartsresultat (konstitusjon + endringsregister); null til sjekken har kjørt -> UKJENT.
     ev0Status: () => getLastEv0BootStatus(),
     build: () => ({ sha: process.env["JARVIS_BUILD_SHA"]?.trim() || null, version: process.env["JARVIS_VERSION"]?.trim() || "0.1.0" }),
@@ -348,10 +359,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   Object.assign(financeSweepOptions, { connectorFrozen });
   // EV-2 (D-417): SLO/drift/dataskvalitet fra eksisterende observerbarhet (cost_events, tool_executions, tasks, memory_items) - ingen parallell telemetri.
   // WP-EV2: flere tjenestemål, baselines (eval-score, kost per vellykket utfall) og datakvalitetstellinger KUN med `JARVIS_EV_SLO_EXTENDED=on` (eksakt, lest én gang her). AV (standard) er rapporten uendret. Hjerteslag og vellykkede utfall leses bare når sine egne flagg er på.
+  // Komponeringen er felles med eierens utgivelses-CLI (`release-main.ts`), så senteret og CLI-en fryser på de samme tjenestemålene.
   const { successTasks } = outcomeLedger;
-  const sloReports = createSloReportProvider(pool, owner.tenant_id, process.env["JARVIS_EV_SLO_EXTENDED"] === "on"
-    ? { extended: { ...(workerRegistryConfig === null ? {} : { workers: new PgWorkerRegistry(pool) }), ...(successTasks === undefined ? {} : { outcomes: successTasks }) } }
-    : {});
+  const sloReports = createConfiguredSloReportProvider(pool, owner.tenant_id, process.env, successTasks);
   Object.assign(selfModelReaders, buildSloReaders(sloReports));
   // WP-B (D-452): evolusjonsportene (EV-0…EV-23) i OBSERVASJONSMODUS - kun lesing av eksisterende observerbarhet, `acts: false`. Selvendring er fortsatt frosset (D-397).
   // EV-3: radaren er INERT uten `JARVIS_RADAR_SOURCES` (ingen nettverkskall). Kildene velges av eieren; innholdet går gjennom sikkerhetssonen og vises aldri (kun status og tall). Lagres bare med `JARVIS_EV_RADAR_PERSIST=on` (WP-EV3).
@@ -384,6 +394,14 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(outcomeLedger.section ? { extraSections: [outcomeLedger.section] } : {})
   };
   const evolutionReports = createEvolutionReportProvider(evolutionSourceDeps);
+  // WP-EV8 del a (HF2 §15): lesebildet av utgivelsesregisteret i Evolusjon-senteret - KUN med JARVIS_EV_RELEASE_PLANE=on (eksakt; en annen ikke-tom verdi stopper oppstarten). AV = ingen lesing og ingen seksjon. Kun lesing:
+  // registeret skrives kun av eierens CLI (`release-main.ts`), som api-prosessen aldri importerer (check:containment).
+  const releasePlane = releasePlaneEnabledOrExit(process.env)
+    ? createReleasePlaneView({
+      pool, tenantId: owner.tenant_id, env: process.env, configDir: REPO_CONSTITUTION_DIR, slo: sloReports,
+      killSwitchActive: async () => (await selfModelControls.getControlState()).kill_switch.active
+    })
+    : undefined;
   const evolutionReadiness = createEvolutionReadinessProvider(evolutionSourceDeps);
   // WP-D4 (JARVIS-033/036/078): AI Mesh-status (`executive.get_ai_mesh_status`) - leverandørhelse i prosessen + cost_events siste 7 døgn. Kun lesing; gjør aldri et modellkall.
   const aiMeshReports = createAiMeshReportProvider({
@@ -422,22 +440,6 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const deviceRegistry = new PgDeviceRegistry(pool, owner.tenant_id, mcMembership.identity);
   // WP-MC7: MC-4a-tilliten for v1-godkjennere (klasse D = `signed`) - en no-op med flagget AV.
   authorityV2.applyToDevices(deviceRegistry);
-  // D-222: tidligere `.catch(() => undefined)` på begge steder - en vedvarende
-  // refresh-feil (DB nede, skjemadrift) ville latt policy-autorisasjon kjøre
-  // mot et stille voksende UTDATERT enhetsregister på ubestemt tid, uten NOEN
-  // logglinje. Samme "siste sikkerhetsnett"-mønster som D-218/D-221/D-222 over.
-  await deviceRegistry.refresh().catch((err) => {
-    console.error(JSON.stringify({
-      msg: "device_registry_initial_refresh_failed",
-      error: err instanceof Error ? err.message : String(err)
-    }));
-  });
-  setInterval(() => void deviceRegistry.refresh().catch((err) => {
-    console.error(JSON.stringify({
-      msg: "device_registry_refresh_tick_failed",
-      error: err instanceof Error ? err.message : String(err)
-    }));
-  }), 30_000).unref();
   // Gjennomgang av PR #316 (M-2): ÉN eier-autoritetskonfigurasjon, delt av Policy Gateway og kontrollsentrene (eier-porten og Authority Center), så de aldri kan være uenige om hvem eieren er.
   const ownerAuthority: AuthorityConfig = { owner_person_id: owner.owner_person_id, owner_tenants: ownerTenants };
   // WP-VIS1: kostbeløp (budsjettstopp og dagstaksmerknad, i chat og jobber) vises kun eieren - samme predikat og authority som ellers.
@@ -468,6 +470,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   });
   const queue = new PgTaskQueue(pool);
   const worker = new InProcessWorker(queue);
+  // WP-MCE1: sikkerhetsnivå per virksomhet - KUN med JARVIS_EMPIRE=on (krever medlemskap v2; ukjent verdi stopper oppstarten). AV: `undefined`, ingen rute, senterseksjon eller databasekall (identisk med main).
+  const empire = empireOrExit({ env: process.env, pool, policy, membershipEnabled: mcMembership.enabled });
   // WP-B4 (D-476): Claude-kreditten (100 USD/mnd, tempostyring og behovsprioritering). AV som standard (`JARVIS_CLAUDE_BUDGET_USD` tom/usatt = ingen enforcer, gatewayen er identisk med main). En ugyldig
   // JARVIS_CLAUDE_BUDGET_* KASTER her og stopper oppstarten (buildDeps().catch → exit 1) - aldri en stille standard. Samme parsing og samme enforcer-type i worker-main.ts.
   const claudeBudgetConfig = claudeBudgetConfigFromEnv(process.env);
@@ -991,8 +995,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-H3: ÉN registerinstans for hjerteslagene (skriving) og kontrollsentrene (lesing); `undefined` med flagget AV.
   const workerRegistry = workerRegistryConfig === null ? undefined : new PgWorkerRegistry(pool);
   // WP-H3 (JARVIS-060): eierens eksport, slettplan og bekreftet sletting (`POST /owner/memory-data`) - KUN med JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on (eksakt). AV: `undefined` = ingen tjeneste, ingen rute (404) og uendrede kontrollsentre (identisk med main).
+  // WP-WIRE1a: `format: "markdown"` på eksporten finnes KUN med JARVIS_MEMORY_EXPORT_MARKDOWN=on (eksakt); uten den får ruten ingen visningsfunksjon og avviser feltet som ukjent.
   const memoryData = flagOn(process.env, CONTROL_FEATURE_FLAGS.memoryErasure)
-    ? { service: new MemoryDataService({ pool, exporter: new MemoryJsonExporter(pool), erasure: new ErasureService(pool, policy, memoryEmbedding) }) }
+    ? { service: new MemoryDataService({ pool, exporter: new MemoryJsonExporter(pool), erasure: new ErasureService(pool, policy, memoryEmbedding) }), ...(flagOn(process.env, MEMORY_EXPORT_MARKDOWN_FLAG) ? { renderMarkdown: renderMemoryExportMarkdown } : {}) }
     : undefined;
   const processStartedAt = new Date(Date.now() - Math.round(process.uptime() * 1000));
   // WP-G3b (D-485): Syn-kortet i Personvern-senteret leser kjøretidens helsebilde gjennom en LAT funksjon (kjøretiden bygges lenger ned, som ExecutiveService over). Kilden gis KUN med JARVIS_VISION_ENABLED=on;
@@ -1006,6 +1011,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     modelGateway: gateway, runRate: new RunRateService(pool), councilLimiter: councilAutoLimiter, evolutionReport: evolutionReports, maxActiveJobs: MAX_ACTIVE_JOBS,
     // WP-B3 (D-475, EV-22): Evolusjon-senteret (kun med JARVIS_CONTROL_CENTER_EVOLUTION=on) leser samme rapport + beredskap + oppstartssjekk, bundet til eierens tenant.
     evolutionReadiness, ev0Status: () => getLastEv0BootStatus(), evolutionTenantId: owner.tenant_id,
+    ...(releasePlane ? { releasePlane } : {}),
     valueReport: (tenantId) => lateExecutive().getValueReport(tenantId), infraStatus: (tenantId) => lateExecutive().getInfraStatus(tenantId),
     ...(backupStatusSource ? { backupStatus: backupStatusSource } : {}), processStartedAt: () => processStartedAt,
     ...(goldenSuiteRunner ? { goldenSuite: goldenSuiteRunner } : {}),
@@ -1025,7 +1031,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // WP-H3: Drift-, Agent- og Sikkerhet-senteret leser worker-registeret KUN med flagget PÅ (AV: nøkkelen settes ikke = main).
     ...(workerRegistry ? { workerRegistry } : {}),
     // WP-H3: Minne- og Personvern-senteret viser eksport/slett-ruten og måler bruken KUN når den er koblet inn (AV: nøkkelen settes ikke = main).
-    ...(memoryData ? { memoryDataRoute: true as const } : {})
+    ...(memoryData ? { memoryDataRoute: true as const } : {}),
+    // WP-MCE1: «Sikkerhetsnivå» i Sikkerhet-senteret KUN med JARVIS_EMPIRE=on (AV: nøkkelen settes ikke = main).
+    ...(empire ? { empireTiers: empire.tierView } : {})
   });
   // WP-D3 (UA-4 Growth, D-459): skrivehandlinger mot annonse-/analyseplattformene + eksperimentregisteret. ALT er AV som standard: uten `JARVIS_GROWTH_WRITE_PLATFORMS` registreres INGEN skriveverktøy, og uten
   // `JARVIS_GROWTH_EXPERIMENTS=on` ingen eksperimentverktøy - verktøylister, utvalg og rate-grenser er da identiske med main, og `deps.growthWrites` (rutene) finnes ikke (404). Skriving krever dessuten
@@ -1087,6 +1095,14 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   if (situationSignalsLog) console.log(JSON.stringify(situationSignalsLog));
   // WP-SECFIX28 (D-534 d): ingen innebygd Google-adresse; uten `JARVIS_GOOGLE_ACCOUNT` er Gmail-/Kalender-veiene AV (varsles her, og feiler lukket ved bruk).
   warnIfGoogleAccountMissing("api");
+  // WP-JX4b: reversibel sammenslåing av selskaper og kontakter. Eksakt `on`: ellers ingen sammenslåingstjeneste, ingen verktøy og ingen handlinger (uendret register).
+  const crmImportOn = process.env.JARVIS_CRM_IMPORT === "on";
+  // Egen transport-instans for sammenslåingsverktøyene (verktøydefinisjonen bærer sin transport); den delte "business"-transporten under er uendret. Telefonnummer sammenlignes med samtalegrafens E.164-regel (ingen gjetting av landkode).
+  // Samtykke-porten (`recordSplitRestrictions`) injiseres her: en oppdeling skriver de arvede restriksjonene, så eldre og ny kode er enige.
+  const crmMergeService = crmImportOn ? new BusinessMergeService(pool, { normalizePhone: (raw) => normalizeE164(raw), recordSplitRestrictions }) : null;
+  const crmMergeTransport = crmMergeService === null
+    ? null
+    : new BusinessTransport(businessService, openLoopService, pool, toolGateway, scoringService, [], crmMergeService);
   for (const tool of personal.filterTools(firstWaveTools({
     email: new GmailTransport(), calendar: new GoogleCalendarTransport(),
     github: new GithubTransport(githubRateLimitController),
@@ -1374,6 +1390,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       // D-388 (JARVIS-061): Home Assistant-verktøyene (definert siden fase 9, aldri registrert) registreres nå med den
       // ekte transporten fra `transports`-recorden over - samme ene register-løkke som resten.
       ...homeAssistantTools(new HomeAssistantTransport(() => readSecretProvider.get("JARVIS_HA_BASE_URL"), () => readSecretProvider.get("JARVIS_HA_ROOMS"))),
+      // WP-JX4b: duplikatkandidater og reversibel sammenslåing/oppdeling (registreres KUN med JARVIS_CRM_IMPORT=on).
+      ...(crmMergeTransport === null ? [] : crmMergeToolDefinitions(crmMergeTransport)),
       ...situationsToolDefinitions(new SituationsTransport(situationEngine, situationDomainPauses)),
       // WP-AUTONOMY1: gjenopprettingen av et tilbakekall (`situations.restore_autonomy_policy`, eier-kun, step-up) finnes KUN med grant på; `set_autonomy_policy` får da også eierens eksplisitte «uten utløp» (`expires_at: "never"`).
       ...(autonomyGrantOn ? situationsToolDefinitions(new SituationsTransport(situationEngine, situationDomainPauses), { autonomyGrant: true }).filter((d) => d.action === "restore_autonomy_policy" || d.action === "set_autonomy_policy") : []),
@@ -1390,11 +1408,14 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
             backupStatusReadable: backupStatusSource !== undefined,
             // WP-OPS2a K1: samme bryter som leseren - uten registrerte tikk står den gamle begrensningen («jeg ser ikke watchdogens status»).
             watchdogStateReadable: incidentProducerConfig.enabled
-          }
+          },
+          ...identityPresence.selfModel
         },
         slo: { report: sloReports },
         // WP-C3 (Q-45 b): autentiseringsmetode (pat/app, installasjons-id, utløp, repo-scope, rettigheter) i get_connector_status - aldri tokenverdier.
         connectorAuth: (connectorId) => (connectorId === "github" ? githubAuth.connectorAuthInfo() : undefined),
+        // WP-JX6a: eierens pause og tilbakekall i get_capability_status og get_connector_status, med gatewayens egen regel (samme fakta som selvdiagnosen).
+        ownerStop: { snapshot: async () => ownerStopSnapshotOf(await selfModelControls.getControlState()), connectors: () => connectorStopFacts(toolGateway.list()) },
         evolution: { report: evolutionReports },
         aiMesh: { report: aiMeshReports },
         // WP-E1 (UA-5, JARVIS-068): driftsstatus - åpne hendelser (fase/alvorlighet/sannhetsmerking), skymål (helse + siste journalførte endring) og produsentenes helse. Kun lesing under RLS, ingen hemmeligheter.
@@ -1662,7 +1683,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       async run(identity, opts) {
         const result = await toolGateway.execute({ identity, tool_id: "executive", action: "get_self_diagnosis", parameters: {} });
         if (!result.ok || result.data === undefined) return null;
-        return renderSelfDiagnosisNo(result.data as unknown as SelfDiagnosis, opts.brief ? { maxFindings: 3 } : { maxFindings: 10, includeLimitations: true });
+        const diagnosis = result.data as unknown as SelfDiagnosis;
+        // WP-JX6a: flagget sier om teksten gjengir profil eller tilstedeværelse (kun i den fulle rapporten); samtalemotoren lagrer da turen begrenset.
+        const personal_context = !opts.brief && bearsPersonalContext(diagnosis);
+        return { text: renderSelfDiagnosisNo(diagnosis, opts.brief ? { maxFindings: 3 } : { maxFindings: 10, includeLimitations: true }), personal_context };
       }
     },
     // EV-2 (D-417): hurtigbanens «hvor bra yter du» går gjennom Tool Gateway (Policy + revisjon) - samme verktøy som modellen kan kalle.
@@ -1761,7 +1785,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         toolGateway, identity, 20_000, modelToolSurface,
         // WP-SECFIX5 (P6): en LEVENDE visning (ikke en kopi): en `restricted`-lås satt etter at executoren er laget må nå executoren (se `viewWithoutOwnerMessage`).
         turn && process.env["JARVIS_MEMORY_AUTO_APPROVE"] === "false" ? viewWithoutOwnerMessage(turn) : turn,
-        { manifest: toolManifest, confirmations: confirmationStore, ...(resolveOwnerIntentTarget ? { resolveTarget: resolveOwnerIntentTarget } : {}) }
+        { manifest: toolManifest, confirmations: confirmationStore, ...(resolveOwnerIntentTarget ? { resolveTarget: resolveOwnerIntentTarget } : {}), ...(crmMergeService === null ? {} : { describeCard: crmMergeCardNote(crmMergeService) }) }
       ),
       // D-383: Charlie vet alltid hvilke tjenester som finnes på flaten (ikke bare de skjemaene som er vedlagt denne runden).
       catalog: (surface) => describeSurfaceCatalog(modelToolSurface, surface).text,
@@ -1883,6 +1907,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(memoryData ? { memoryData } : {}),
     // WP-CI1a: eierens innsyn i erfaringsregisteret (`/owner/experience-ledger`, `.../forget`) finnes KUN med JARVIS_CI_EXPERIENCE=true. Eier-porten er `ownerGate` over.
     ...(experienceLedger ? { experienceLedger: experienceLedger.api } : {}),
+    // WP-JX6a: eierens profilruter (`/owner/identity-profile`, `.../write`) finnes KUN med JARVIS_IDENTITY_PROFILE=on. Eier-porten er `ownerGate` over.
+    ...(identityPresence.api ? { identityProfile: identityPresence.api } : {}),
+    ...(empire ? { empire: empire.routes } : {}),
     // WP-JX7a: eierens innsyn i kunnskapshullene (`/owner/knowledge-gaps`, `.../dismiss`) finnes KUN med JARVIS_KNOWLEDGE_GAP=on. Eier-porten er `ownerGate` over.
     ...(knowledgeGaps ? { knowledgeGaps: knowledgeGaps.api } : {}),
     // WP-MC6b: eierens rute for AI-grensen (status og innstramming) finnes KUN med JARVIS_MC_AI_EGRESS=observe|enforce. Eier-porten er `ownerGate` over.

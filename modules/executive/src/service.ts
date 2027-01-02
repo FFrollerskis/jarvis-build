@@ -1,5 +1,5 @@
 import type { SloReport } from "./slo/index.ts";
-import { composeSloReport, EXTENDED_SLOS, SLO_CATALOG } from "./slo/index.ts";
+import { composeSloReport, releaseObservabilityOk, SLO_CATALOG } from "./slo/index.ts";
 import { composeEvolutionReport, type EvolutionDecisionInput, type EvolutionDecisionRecorder, type EvolutionDecisionResult, type EvolutionReport } from "./evolution/index.ts";
 import { composeAiMeshReport, type AiMeshReport } from "./ai-mesh/index.ts";
 import {
@@ -7,16 +7,16 @@ import {
   type ControlCenterBuildOptions, type ControlCenterId, type ControlCenterOverview, type ControlCenterRegistry, type ControlCenterReport, type GoldenSuiteControl, type GoldenSuiteRunResult
 } from "./control-center/index.ts";
 import {
-  composeValueReport, deriveChangeFreeze, describeValueLoops, evaluateBuilderLoopReadiness, proposeOpsActions,
+  composeValueReport, describeValueLoops, evaluateBuilderLoopReadiness, proposeOpsActions,
   type ValueMeasurementSource, type ValueMeasurement, type ValueReport, type ValueRuntimeFacts, type ValueWindows
 } from "./value/index.ts";
-import { buildLimitationRegistry, composeSelfDiagnosis, type LimitationInput, type ObservationReader, type SelfDiagnosis } from "./self-model/index.ts";
+import { buildLimitationRegistry, composeSelfDiagnosis, connectorOwnerStop, type ConnectorStopFacts, type IdentityProfileRead, type LimitationInput, type ObservationReader, type SelfDiagnosis, type UserPresenceRead } from "./self-model/index.ts";
 import { INFRA_TARGETS, composeInfraStatus, type InfraStatusReport, type InfraStatusSource, type InfraTargetFacts } from "./infra/index.ts";
-import { OWNER_STEP_UP_CHANNELS, canonicalizeStrict, type IdentityContext, type JsonValue } from "@jarvis/contracts";
+import { OWNER_STEP_UP_CHANNELS, canonicalizeStrict, evaluateChangeFreeze, type IdentityContext, type JsonValue } from "@jarvis/contracts";
 import type { FinanceKillSwitch } from "@jarvis/finance";
 import type { OwnerControlState } from "@jarvis/owner-controls";
 import { AUTONOMY_NEVER_EXPIRES, type Situation, type SituationAutonomyPolicy, type SituationNotificationPolicy } from "@jarvis/situations";
-import { financeWithheldMarker, isCloudWithheldAttentionDomain, listConnectorStatus, ownerStepUpDenial, withholdFinanceFromCurrentModel, type ConnectorAuthInfo, type FinanceWithheldMarker, type ToolGateway, type ToolResult } from "@jarvis/tool-gateway";
+import { actionOwnerStop, financeWithheldMarker, isCloudWithheldAttentionDomain, listConnectorStatus, ownerStepUpDenial, withholdFinanceFromCurrentModel, type ConnectorAuthInfo, type FinanceWithheldMarker, type OwnerStopSnapshot, type ToolGateway, type ToolResult } from "@jarvis/tool-gateway";
 import { shapeAutonomyPoliciesForCloud, shapeOwnerControlForCloud, shapePausedDomainsForCloud } from "./finance-withheld.ts";
 import { rankAttentionQueue } from "./ranking.ts";
 import type {
@@ -88,12 +88,21 @@ export interface ExecutiveServiceOptions {
   /** D-437: forbehold som skal følge `getCapabilityStatus()` når prosessen har snevret miljø (se `CapabilityStatus.evaluation_caveat`). */
   evaluationCaveat?: string;
   /**
+   * WP-JX6a: eierens pause og tilbakekall til statusverktøyene (`get_capability_status`, `get_connector_status`), med gatewayens egen regel. `snapshot` gir `null` når kontrollene ikke kan leses.
+   * Utelatt: statusen nevner ingen stopp (tester; `main.ts` og `worker-main.ts` kobler den).
+   */
+  ownerStop?: { snapshot: () => Promise<OwnerStopSnapshot | null>; connectors: () => readonly ConnectorStopFacts[] };
+  /**
    * EV-1 (D-412): selvmodell. Smale, injiserte lesere (komponert i `apps/api`) + registerkildene begrensningene avledes fra. Uten dette gir
    * `getSelfDiagnosis()` kun UNKNOWN for alle områder (aldri en gjetning om «frisk»).
    */
   selfModel?: {
     readers: Readonly<Record<string, ObservationReader | undefined>>;
     limitations: LimitationInput;
+    /** WP-JX6a: kun satt med `JARVIS_IDENTITY_PROFILE=on`. Eierskrevet tekst til et lesefelt; aldri inn i policy, ruting eller verktøyvalg. */
+    identityProfile?: (identity: IdentityContext) => Promise<IdentityProfileRead | null>;
+    /** WP-JX6a: kun satt med `JARVIS_PRESENCE=on`. Deterministisk tilstedeværelse til et lesefelt; gir aldri autoritet. */
+    userPresence?: (identity: IdentityContext) => Promise<UserPresenceRead>;
   };
   /** EV-2 (D-417): SLO-/drift-/dataskvalitetsrapport (injisert fra `apps/api`; kun lesing av eksisterende observerbarhet). */
   slo?: { report(): Promise<SloReport> };
@@ -637,12 +646,30 @@ export class ExecutiveService {
    * EV-1 (D-412): «Hva er galt med deg akkurat nå?» - kildebelagt selvdiagnose + begrensninger. RENT lesende; hver observasjon bærer kilde og
    * tidspunkt; ukjent er UNKNOWN (aldri «frisk»). INGEN nøstede `gateway.execute()`-kall: lesere er injisert og leser sine egne kilder.
    */
-  async getSelfDiagnosis(): Promise<SelfDiagnosis> {
+  async getSelfDiagnosis(identity?: IdentityContext): Promise<SelfDiagnosis> {
     const sm = this.options.selfModel;
-    return composeSelfDiagnosis({
+    let diagnosis = await composeSelfDiagnosis({
       readers: sm?.readers ?? {},
       limitations: buildLimitationRegistry(sm?.limitations ?? { forbiddenModelToolIds: [], connectors: [], modelProfiles: [], allModelCapabilities: [] })
     });
+    // WP-JX6a: lesefeltene finnes bare når flaggene er på (ellers er leserne ikke satt, og svaret er uendret). En leser som feiler gir «kan ikke måle», aldri en gjetning; feilteksten gjentas ikke.
+    if (identity === undefined) return diagnosis;
+    if (sm?.identityProfile !== undefined) {
+      try {
+        const profile = await sm.identityProfile(identity);
+        if (profile !== null) diagnosis = { ...diagnosis, identity_profile: profile };
+      } catch {
+        diagnosis = { ...diagnosis, unknown: [...diagnosis.unknown, "identity_profile"] };
+      }
+    }
+    if (sm?.userPresence !== undefined) {
+      try {
+        diagnosis = { ...diagnosis, user_presence: await sm.userPresence(identity) };
+      } catch {
+        diagnosis = { ...diagnosis, unknown: [...diagnosis.unknown, "user_presence"] };
+      }
+    }
+    return diagnosis;
   }
 
   /**
@@ -756,7 +783,7 @@ export class ExecutiveService {
   }
 
   /** WP-H0: oversikt over de ti kontrollsentrene (registrerte bygges, øvrige listes som ikke koblet inn). RENT lesende. */
-  async getControlCenterOverview(identity: IdentityContext, options: { withhold?: readonly ControlCenterId[]; restrictFinance?: boolean } = {}): Promise<ControlCenterOverview> {
+  async getControlCenterOverview(identity: IdentityContext, options: { withhold?: readonly ControlCenterId[]; restrictFinance?: boolean; ownerHttpResponse?: boolean } = {}): Promise<ControlCenterOverview> {
     const registry = this.options.controlCenters;
     if (registry) return registry.overview(identity, options);
     return composeControlCenterOverview([], new Date());
@@ -817,12 +844,13 @@ export class ExecutiveService {
     const incidents = measurements.find((m) => m.id === "ops.incidents_open_now");
     const incidentsOpen = incidents?.state === "measured" && typeof incidents.now === "number" ? incidents.now : null;
     const slo = await this.getSloReport().then((r) => r, () => null);
-    // WP-EV2: de utvidede målene (JARVIS_EV_SLO_EXTENDED) teller aldri alene som observerbarhet - et nytt flagg skal ikke løse en change freeze. Brudd på dem teller derimot med (strengere).
-    const observabilityOk = slo !== null && slo.slos.some((s) => s.status !== "UNKNOWN" && !EXTENDED_SLOS.some((d) => d.id === s.id));
+    // WP-EV2/EV-8: SAMME regel som utgivelsessignalene (`releaseObservabilityOk`): minst ett grunnmål må være målt; de utvidede målene (JARVIS_EV_SLO_EXTENDED) teller aldri alene, men brudd på dem teller; og en lesing som
+    // feilet (`read_failed`, kun i den utvidede rapporten) gir frys. Grunnrapporten har aldri feltet, så med flagget av er svaret som før.
+    const observabilityOk = slo !== null && releaseObservabilityOk(slo.slos);
     const killSwitch = facts?.kill_switch_active ?? null;
     const freeze = incidentsOpen === null || killSwitch === null || slo === null
       ? null
-      : deriveChangeFreeze({ incident_open: incidentsOpen > 0, observability_ok: observabilityOk, slo_breaches: slo.slos.filter((s) => s.status === "BREACH").length, kill_switch_active: killSwitch });
+      : evaluateChangeFreeze({ incident_open: incidentsOpen > 0, observability_ok: observabilityOk, slo_breaches: slo.slos.filter((s) => s.status === "BREACH").length, kill_switch_active: killSwitch });
     // V3 trenger bare GitHub-tilkoblingen; hele registeret (flere hvelv-oppslag per connector) leses KUN når V5-forslag er på og faktisk skal vurderes.
     const proposalsEnabled = facts?.v5_proposals_enabled === true;
     const connectors = await this.getConnectorStatus(proposalsEnabled ? undefined : ["github"]).then((r) => r.connectors, () => null);
@@ -887,8 +915,16 @@ export class ExecutiveService {
     const surface = this.options.modelSurface;
     const registered = this.gateway.list();
     const allowed = surface ? new Set(surface.map((s) => `${s.tool_id}:${s.action}`)) : undefined;
+    // WP-JX6a: handlinger eierens pause eller tilbakekall nekter står ikke som brukbare.
+    const stops = await this.readOwnerStop();
+    const stopped = new Map<string, string[]>();
     for (const definition of registered) {
       if (allowed && !allowed.has(`${definition.tool_id}:${definition.action}`)) continue;
+      const verdict = stops ? actionOwnerStop(definition, stops) : null;
+      if (verdict === "frozen" || verdict === "revoked") {
+        stopped.set(definition.tool_id, [...(stopped.get(definition.tool_id) ?? []), definition.action]);
+        continue;
+      }
       const entry = byToolId.get(definition.tool_id) ?? { actions: new Set(), classes: new Set(), refs: new Set() };
       entry.actions.add(definition.action);
       entry.classes.add(definition.capability_class);
@@ -920,7 +956,11 @@ export class ExecutiveService {
     );
     return {
       chat_accessible_tools: chatAccessibleTools,
-      connector_health: [...this.gateway.health.entries()].map(([tool_id, h]) => ({ tool_id, ...h })),
+      connector_health: [...this.gateway.health.entries()].filter(([tool_id]) => byToolId.has(tool_id) || !stopped.has(tool_id)).map(([tool_id, h]) => ({ tool_id, ...h })),
+      ...(stopped.size > 0
+        ? { stopped_by_owner: [...stopped].sort(([a], [b]) => a.localeCompare(b)).map(([tool_id, actions]) => ({ tool_id, actions: [...actions].sort(), all: !byToolId.has(tool_id) })) }
+        : {}),
+      ...(stops === null ? { owner_controls_unreadable: true as const } : {}),
       serving_model: servingModel ?? null,
       ...(this.options.evaluationCaveat ? { evaluation_caveat: this.options.evaluationCaveat } : {}),
       ...(allowed
@@ -943,6 +983,24 @@ export class ExecutiveService {
    * aldri verdi) og leser `gateway.health` direkte.
    */
   async getConnectorStatus(onlyIds?: readonly string[]): Promise<ConnectorStatusReport> {
-    return { connectors: await listConnectorStatus(this.gateway, onlyIds, this.options.connectorAuth ? { authInfo: this.options.connectorAuth } : {}) };
+    const connectors = await listConnectorStatus(this.gateway, onlyIds, this.options.connectorAuth ? { authInfo: this.options.connectorAuth } : {});
+    const stops = await this.readOwnerStop();
+    if (stops === undefined) return { connectors };
+    if (stops === null) return { connectors, owner_controls_unreadable: true };
+    // WP-JX6a: samme dom som selvdiagnosen, handling for handling. Faktaene utledes av register og verktøy alene (ingen ekstra hvelvlesing ut over `onlyIds` over).
+    const sources = new Map(this.options.ownerStop!.connectors().map((s) => [s.id, s]));
+    return {
+      connectors: connectors.map((c) => {
+        const source = sources.get(c.id);
+        const ownerStop = source === undefined ? null : connectorOwnerStop(source, stops);
+        return ownerStop === null ? c : { ...c, owner_stop: ownerStop };
+      })
+    };
+  }
+
+  /** `undefined`: ikke koblet inn. `null`: kunne ikke leses. */
+  private async readOwnerStop(): Promise<OwnerStopSnapshot | null | undefined> {
+    const read = this.options.ownerStop?.snapshot;
+    return read === undefined ? undefined : read().catch(() => null);
   }
 }

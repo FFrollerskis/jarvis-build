@@ -21,6 +21,8 @@ export const CHAT_READ_TIER: ReadonlyArray<{ readonly tool_id: string; readonly 
   { tool_id: "business", action: "get_business_brief" },
   { tool_id: "business", action: "get_lead_score" },
   { tool_id: "business", action: "get_opportunity_score" },
+  // WP-JX4b: duplikatforslag (kun lesing). Registreres kun med JARVIS_CRM_IMPORT=on (`OPTIONAL_CRM_TIER_KEYS`).
+  { tool_id: "business", action: "list_duplicate_candidates" },
   { tool_id: "business", action: "list_open_loops" },
   { tool_id: "business", action: "list_overdue_followups" },
   { tool_id: "business", action: "rank_leads" },
@@ -240,6 +242,12 @@ export const OPTIONAL_TIER_KEYS: ReadonlySet<string> = new Set([
   // WP-EX1: ekspertoppslagene registreres kun med `JARVIS_EXPERT_LOOKUP=on` (AV som standard): av er oppførselen identisk med uten dem.
   "expert.search_packs", "expert.read_pack"
 ]);
+
+/**
+ * WP-JX4b: samme regel for CRM-sammenslåingsverktøyene (lese- og handlingsnivået): de registreres kun med `JARVIS_CRM_IMPORT=on` (`crm-merge-tools.ts`). Står flagget av, finnes de ikke, og oppstartsvaktene godtar at
+ * AKKURAT disse er uregistrert. Eksplisitt, endelig liste - aldri et unntak per kall.
+ */
+export const OPTIONAL_CRM_TIER_KEYS: ReadonlySet<string> = new Set(["business.list_duplicate_candidates", "business.merge_records", "business.split_merge"]);
 
 /** `tool_id.action`-nøkler for rask oppslag. */
 export const CHAT_READ_TIER_KEYS: ReadonlySet<string> = new Set(CHAT_READ_TIER.map((g) => `${g.tool_id}.${g.action}`));

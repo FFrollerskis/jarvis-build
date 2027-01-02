@@ -7,7 +7,7 @@ import { SituationSignalsTransport, SituationsTransport, situationSignalsToolDef
 import { telephonyToolDefinitions } from "@jarvis/telephony";
 import {
   ExpertPackTransport, KnowledgeSearchTransport, MemorySearchTransport, carCriticalConfigFromEnv, carCriticalToolDefinitions, cloudControlToolDefinitions, expertToolDefinitions, firstWaveTools,
-  homeAssistantTools, homeCriticalConfigFromEnv, homeCriticalToolDefinitions, knowledgeToolDefinitions, memoryToolDefinitions, type ToolDefinition, type ToolGateway
+  homeAssistantTools, homeCriticalConfigFromEnv, homeCriticalToolDefinitions, knowledgeToolDefinitions, memoryToolDefinitions, crmMergeToolDefinitions, type ToolDefinition, type ToolGateway
 } from "@jarvis/tool-gateway";
 import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../../src/chat-jobs.ts";
 import { RunRateTransport, runRateToolDefinitions } from "../../src/run-rate.ts";
@@ -23,6 +23,8 @@ export const fakeGw = { list: () => [], health: new Map(), hasSecret: async () =
 /** Alle fabrikkene `main.ts` spreder inn i `additionalTools`, og hvordan guardene bygger dem (offline). */
 export const COVERED_FACTORIES: Readonly<Record<string, () => ToolDefinition[]>> = {
   homeAssistantTools: () => homeAssistantTools({ invoke: async () => ({}) } as never),
+  // WP-JX4b: registreres kun med JARVIS_CRM_IMPORT=on (her: alle flagg på).
+  crmMergeToolDefinitions: () => crmMergeToolDefinitions({ invoke: async () => ({}) } as never),
   situationsToolDefinitions: () => situationsToolDefinitions(new SituationsTransport({} as never, {} as never), { autonomyExpiry: true, autonomyScope: true, autonomyGrant: true }),
   executiveToolDefinitions: () => executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(fakeGw)), {
     goldenSuite: true, autonomyRevoke: true, autonomyGrant: true, evolutionApproval: true, deviceTrust: true, controlCenters: [...ALL_CONTROL_CENTER_IDS]

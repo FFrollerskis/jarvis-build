@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
-import type { JsonValue } from "@jarvis/contracts";
+import { channelShowsProtectedData, type JsonValue } from "@jarvis/contracts";
 import { REVOKE_ALL_CONFIRM, REVOKE_ALL_SCOPES } from "@jarvis/owner-controls";
 import { isValidDomainName } from "@jarvis/situations";
 import { financeWithheldMarker, withholdFinanceFromCurrentModel, type ToolDefinition, type ToolInvocationContext, type ToolTransport } from "@jarvis/tool-gateway";
@@ -9,6 +9,13 @@ import { summarizeCapabilityStatusNo, summarizeConnectorStatusNo, summarizeSelfD
 import { shapeCapabilityStatusForCloud, shapeConnectorsForCloud, shapeSloReportForCloud } from "./finance-withheld.ts";
 import { CLOUD_WITHHELD_CENTERS, CONTROL_CENTER_IDS, CONTROL_CENTER_READ_TOOLS, CONTROL_CENTER_TITLES_NO, EXTENSION_CONTROL_CENTER_IDS, GUARDED_CLOUD_WITHHELD_CENTERS, controlCenterForReadAction, isCloudWithheldCenter, isGuardedCloudWithheldCenter, withheldCenterData, type ControlCenterId } from "./control-center/index.ts";
 import { EVOLUTION_DECISIONS, isEvolutionDecision, summarizeEvolutionDecisionNo } from "./evolution/index.ts";
+import { bearsPersonalContext } from "./self-model/render.ts";
+
+/**
+ * WP-WIRE1a: går svaret KUN til eierens signerte HTTP-rute? NEKT SOM STANDARD: krever at kallet selv sier `resultAudience: "owner_http"` (satt kun av de to rutene) OG at ingen modell betjener det. Bare da bygger registeret seksjoner
+ * en modell aldri skal få (policy-journalen) - uavhengig av begrenset-vakten og av om modellen er lokal eller i sky.
+ */
+const ownerHttpOnly = (context: ToolInvocationContext | undefined): boolean => context?.resultAudience === "owner_http" && context.servingModel === undefined;
 
 /**
  * UA-11 Executive Mode (P0, D-162): eierens SAMLEDE kontrollflate, eksponert
@@ -43,7 +50,8 @@ export class ExecutiveTransport implements ToolTransport {
    * Gjennomgang M2: ber en SKYmodell om et senter som ikke skal til sky (`CLOUD_WITHHELD_CENTERS`, finans: D-378), bygges det ikke engang - svaret er en kort «holdt tilbake»-merknad. Lokale modeller og siden (ingen modell
    * i løkka) får hele rapporten. Håndhevingen skjer HER, ved utførelse, uavhengig av hvilke verktøy utvalget valgte for turen.
    */
-  private async centerResponse(identity: Parameters<ExecutiveService["getControlCenterReport"]>[0], center: string, servingModel: ToolInvocationContext["servingModel"]): Promise<{ data: JsonValue }> {
+  private async centerResponse(identity: Parameters<ExecutiveService["getControlCenterReport"]>[0], center: string, context: ToolInvocationContext | undefined): Promise<{ data: JsonValue }> {
+    const servingModel = context?.servingModel;
     // WP-N1b (K2): med begrenset-vakten på (sentral lesning) holdes i tillegg Autoritet, Integrasjoner og AI tilbake HELT fra sky/ukjent (`GUARDED_CLOUD_WITHHELD_CENTERS`); den sentrale avgjørelsen kan bare STRAMME inn (`cloud` er sky om en av dem sier det).
     const guarded = withholdFinanceFromCurrentModel();
     const cloud = this.service.isCloudServed(servingModel) || guarded;
@@ -51,7 +59,7 @@ export class ExecutiveTransport implements ToolTransport {
       return { data: withheldCenterData(center as ControlCenterId, CONTROL_CENTER_TITLES_NO[center as ControlCenterId]) as unknown as JsonValue };
     }
     // M2 (H2): for en SKYmodell bygges de øvrige sentrene uten finansavledet tilstand (`restrictFinance`, f.eks. finans-nødbryteren i Sikkerhet og finansjobbene i Drift); lokal modell og siden får alt.
-    const result = await this.service.getControlCenterReport(identity, center, cloud ? { restrictFinance: true } : {});
+    const result = await this.service.getControlCenterReport(identity, center, { ...(cloud ? { restrictFinance: true } : {}), ...(ownerHttpOnly(context) ? { ownerHttpResponse: true } : {}) });
     if (result === null) {
       return { data: { found: false, center, summary_no: "Dette kontrollsenteret er ikke koblet inn ennå, så ingenting kan vurderes." } as unknown as JsonValue };
     }
@@ -146,8 +154,16 @@ export class ExecutiveTransport implements ToolTransport {
         // WP-N1b (K2, strengeste regel): observasjonenes fritekst (tilkoblinger, daglige jobber, verktøyfeil, kostnadsdrift) kan navngi finansleverandører, -jobber og -verktøy og bære AI-kost i øre, og kan ikke renses
         // strukturelt (fritekst fra lesere i apps/api) - hele selvdiagnosen holdes derfor tilbake fra sky/ukjent. Eieren/lokal modell får den; hurtigbanen («hva er galt med deg») svarer uten modell og låser turen.
         if (withholdFinanceFromCurrentModel()) return { data: { ...financeWithheldMarker() } as unknown as JsonValue };
-        const diagnosis = await this.service.getSelfDiagnosis();
-        return { data: { ...diagnosis, summary_no: summarizeSelfDiagnosisNo(diagnosis) } as unknown as JsonValue };
+        // WP-JX6a: identitetsprofilen og tilstedeværelsen går aldri til en sky- eller ukjent modell eller til en tredjepartskanal (samme kanalregel som lagrede data), uansett begrenset-vakten. Uten dem er svaret som før.
+        const personal = channelShowsProtectedData(identity.channel) && !this.service.isCloudServed(context?.servingModel);
+        const diagnosis = await this.service.getSelfDiagnosis(personal ? identity : undefined);
+        // `personal_context` står FØRST i objektet (leses også av en avkortet utdata): samtalemotoren lagrer da svaret begrenset, så innholdet ikke følger historikken videre.
+        const marked = bearsPersonalContext(diagnosis);
+        const { identity_profile, user_presence, ...rest } = diagnosis;
+        const summary_no = summarizeSelfDiagnosisNo(diagnosis);
+        if (identity_profile === undefined && user_presence === undefined) return { data: { ...rest, summary_no } as unknown as JsonValue };
+        // Eierens kontekst står foran resten: et stort resultat kuttes, og en lokal modell får bare starten av rådataene - profil og tilstedeværelse må være med der.
+        return { data: { ...(marked ? { personal_context: true } : {}), summary_no, ...(identity_profile === undefined ? {} : { identity_profile }), ...(user_presence === undefined ? {} : { user_presence }), ...rest } as unknown as JsonValue };
       }
       case "get_slo_report": {
         const report = await this.service.getSloReport();
@@ -175,11 +191,11 @@ export class ExecutiveTransport implements ToolTransport {
           const guarded = withholdFinanceFromCurrentModel();
           const overview = await this.service.getControlCenterOverview(identity, this.service.isCloudServed(context?.servingModel) || guarded
             ? { withhold: guarded ? [...CLOUD_WITHHELD_CENTERS, ...GUARDED_CLOUD_WITHHELD_CENTERS] : CLOUD_WITHHELD_CENTERS, restrictFinance: true }
-            : {});
+            : ownerHttpOnly(context) ? { ownerHttpResponse: true } : {});
           const { summary_no, ...rest } = overview;
           return { data: { summary_no, ...rest, ...(guarded ? financeWithheldMarker() : {}) } as unknown as JsonValue }; // `summary_no` først (se under)
         }
-        return this.centerResponse(identity, String(center), context?.servingModel);
+        return this.centerResponse(identity, String(center), context);
       }
       case "get_finance_center":
       case "get_memory_center":
@@ -191,7 +207,7 @@ export class ExecutiveTransport implements ToolTransport {
       case "get_evolution_center": {
         // WP-H1/H2: samme respons og samme register som `get_control_center {center}` - kun et smalere verktøynavn for chatten (egen port: eier + signert økt, fail-closed).
         const center = controlCenterForReadAction(action) as ControlCenterId;
-        return this.centerResponse(identity, center, context?.servingModel);
+        return this.centerResponse(identity, center, context);
       }
       case "run_golden_suite": {
         // WP-H2: golden-suite-knappen. Lesende og deterministisk (ingen modell, ingen database, ingen skriving); eier + signert enhetsøkt håndheves FØR dette kalles (`parameterAuthorizer`).
@@ -251,9 +267,9 @@ export class ExecutiveTransport implements ToolTransport {
         // WP-N1b (K2): finanskoblingene (navn, konfigurert, credential-refs, helse) er finansavledet metadata: ut for sky/ukjent, og oppsummeringen bygges på det som er igjen
         if (withholdFinanceFromCurrentModel()) {
           const connectors = shapeConnectorsForCloud(status.connectors);
-          return { data: { ...status, connectors, summary_no: summarizeConnectorStatusNo(connectors), ...financeWithheldMarker() } as unknown as JsonValue };
+          return { data: { ...status, connectors, summary_no: summarizeConnectorStatusNo(connectors, status.owner_controls_unreadable), ...financeWithheldMarker() } as unknown as JsonValue };
         }
-        return { data: { ...status, summary_no: summarizeConnectorStatusNo(status.connectors) } as unknown as JsonValue };
+        return { data: { ...status, summary_no: summarizeConnectorStatusNo(status.connectors, status.owner_controls_unreadable) } as unknown as JsonValue };
       }
       case "activate_kill_switch": {
         const result = await this.service.activateKillSwitch(identity, requireString(parameters, "reason"));

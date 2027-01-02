@@ -27,6 +27,7 @@ import { BLOCKING_KEYLESS_ROWS, keylessFingerprint, newKeylessReservationKey, re
 import { isSelfRecoveryAction, type OwnerControls, type PolicyGateway } from "@jarvis/policy";
 import { connectionDenial, type ConnectionGate } from "./connection-gate.ts";
 import { anyConnectorRefRevoked } from "./credential-groups.ts";
+import { ownerStopTargets } from "./owner-stop.ts";
 import type { CredentialSource } from "./per-org-credentials.ts";
 
 /**
@@ -375,6 +376,11 @@ export interface ToolInvocationContext {
    * jobbkontraktens `history_origin`) må bære det videre, så leveringen får samme nivå som turens eget svar. Svakere enn `restrictedOrigin`: endrer ingen ruting. Settes KUN av trusted kode (`MeshToolExecutor` og `/confirmations`).
    */
   historyOrigin?: HistoryOrigin;
+  /**
+   * WP-WIRE1a: hvem svaret går til. `owner_http` = resultatet leveres KUN rett i eierens signerte HTTP-rute (`/control/centers` og `/control/center`), aldri til en modell. NEKT SOM STANDARD: uten verdien regnes svaret som mulig
+   * modellinnhold, og seksjoner bare eieren skal se (policy-journalen) bygges ikke. Settes KUN av trusted kode i de to rutene, ALDRI fra `parameters` - SAMME disiplin som `contentOrigin`.
+   */
+  resultAudience?: "owner_http";
   /**
    * WP-K (D-471, JARVIS-054): korrelasjons-ID-ene fra det YTRE kallet (`ToolGateway.execute({ task_id, trace_id })`), slik at en transport som gjør NØSTEDE gateway-kall (f.eks. `business.sync_business_events`,
    * som leser Gmail/Calendar som `person_id: "system"`) kan bære dem videre til revisjonsradene og policy-avgjørelsene det nøstede kallet gir. Settes KUN av gatewayen, aldri fra `parameters`.
@@ -847,6 +853,8 @@ export interface ToolExecuteRequest {
   restrictedOrigin?: true;
   /** WP-SECFIX27: se `ToolInvocationContext.historyOrigin` (kun trusted kode setter den). */
   historyOrigin?: HistoryOrigin;
+  /** WP-WIRE1a: se `ToolInvocationContext.resultAudience` (kun trusted kode setter den; uten verdien nektes eier-bare seksjoner). */
+  resultAudience?: "owner_http";
   /** D-394 (JARVIS-054): korrelasjons-ID-er som følger HVER audit-rad for dette kallet. */
   task_id?: string;
   trace_id?: string;
@@ -1228,8 +1236,9 @@ export class ToolGateway {
     // synkrone `isFrozen()`/`isRevoked()`) - se `OwnerControls` sitt
     // filhode. `owner_controls` selv kan aldri fryse seg selv ute (samme
     // selvgjenopprettings-unntak som `PolicyGateway.authorize()` - se der).
-    if (request.tool_id !== "owner_controls" && (await this.controls?.isFrozenDurable(request.tool_id))) {
-      return deny("connector_frozen");
+    // WP-JX6a: målene kommer fra `ownerStopTargets` (samme regel som selvdiagnosen og statusverktøyene viser).
+    for (const target of ownerStopTargets(request.tool_id, definition, null, false).tool) {
+      if (await this.controls?.isFrozenDurable(target)) return deny("connector_frozen");
     }
     // D-166 (arkitekt-review PR #93, funn B1): `owner_controls.*` deler
     // SAMME `credential_ref` (`BUSINESS_INTERNAL_CREDENTIAL_REF`) som
@@ -1287,6 +1296,7 @@ export class ToolGateway {
       ...(request.contentOrigin !== undefined ? { contentOrigin: request.contentOrigin } : {}),
       ...(request.restrictedOrigin === true ? { restrictedOrigin: true as const } : {}),
       ...(request.historyOrigin !== undefined ? { historyOrigin: request.historyOrigin } : {}),
+      ...(request.resultAudience !== undefined ? { resultAudience: request.resultAudience } : {}),
       ...(request.idempotency_key !== undefined ? { idempotency_key: request.idempotency_key } : {}),
       ...(definition.owner_aware === true && isOwner ? { callerIsOwner: true as const } : {}),
       // WP-K (JARVIS-054): nøstede kall fra transporten (system-synk via `business.sync_business_events`) bærer samme korrelasjon videre.
@@ -1312,13 +1322,14 @@ export class ToolGateway {
       }
     }
     // WP-F1 (review F8): frys gjelder også CONNECTOR-id-en (stripe/vipps/fiken/neonomics) utledet av den løste credential-referansen, ikke bare tool-namespacet.
-    if (this.controls && request.tool_id !== "owner_controls") {
-      for (const connectorId of definition.connector_ids_for?.(credentialRef) ?? []) {
+    const stop = ownerStopTargets(request.tool_id, definition, credentialRef, isCredentialRevocationSelfRecovery);
+    if (this.controls) {
+      for (const connectorId of stop.connector) {
         if (await this.controls.isFrozenDurable(connectorId)) return deny("connector_frozen");
       }
     }
     // WP-SECFIX3 (L1 a): hele konnektorens refs (refresh-token, app-nøkkel, ...), ikke bare verktøyets egen primærref.
-    if (!isCredentialRevocationSelfRecovery && this.controls !== undefined && (await anyConnectorRefRevoked(this.controls, credentialRef))) {
+    if (stop.revocationRef !== null && this.controls !== undefined && (await anyConnectorRefRevoked(this.controls, stop.revocationRef))) {
       return deny("credential_revoked");
     }
     // WP-MC6a (K4): org-scopet frys/revoke mot tilkoblingsregisteret. NØYAKTIG her: etter den globale frysen/tilbakekallingen over (som alltid slår først) og FØR hemmelighetsoppløsningen under og godkjenningens nonce lenger ned (et kall som nektes HER, i
@@ -2112,13 +2123,11 @@ export class ToolGateway {
     const controls = this.controls;
     if (!controls) return null;
     if (!selfRecovery && (await controls.killSwitch.isActiveDurable())) return "kill_switch_active";
-    if (toolId !== "owner_controls") {
-      if (await controls.isFrozenDurable(toolId)) return "connector_frozen";
-      for (const connectorId of definition.connector_ids_for?.(credentialRef) ?? []) {
-        if (await controls.isFrozenDurable(connectorId)) return "connector_frozen";
-      }
+    const stop = ownerStopTargets(toolId, definition, credentialRef, selfRecovery);
+    for (const target of [...stop.tool, ...stop.connector]) {
+      if (await controls.isFrozenDurable(target)) return "connector_frozen";
     }
-    if (!selfRecovery && (await anyConnectorRefRevoked(controls, credentialRef))) return "credential_revoked";
+    if (stop.revocationRef !== null && (await anyConnectorRefRevoked(controls, stop.revocationRef))) return "credential_revoked";
     return null;
   }
 

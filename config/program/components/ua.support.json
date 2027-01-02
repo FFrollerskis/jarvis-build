@@ -35,7 +35,8 @@
     "planned_tables": [],
     "runtime_tables": [],
     "migrations": [
-      "024_support.sql"
+      "024_support.sql",
+      "226_crm_merge.sql"
     ],
     "services": [],
     "files": []

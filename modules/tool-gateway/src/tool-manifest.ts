@@ -1,6 +1,6 @@
 import type { CapabilityClass } from "@jarvis/contracts";
 import type { ToolDefinition } from "./gateway.ts";
-import { CHAT_READ_TIER, CHAT_READ_TIER_KEYS, OPTIONAL_TIER_KEYS } from "./chat-read-tier.ts";
+import { CHAT_READ_TIER, CHAT_READ_TIER_KEYS, OPTIONAL_CRM_TIER_KEYS, OPTIONAL_TIER_KEYS } from "./chat-read-tier.ts";
 import { CHAT_DELEGATE_TIER, CHAT_DELEGATE_TIER_KEYS, DELEGATE_WRITE_KEYS } from "./chat-delegate-tier.ts";
 import { CHAT_ACT_TIER, CHAT_ACT_TIER_KEYS } from "./chat-act-tier.ts";
 import { AUTONOMY_REASON_MIN_CHARS, autonomyBindabilityOf } from "./autonomy-bindable.ts";
@@ -179,6 +179,9 @@ const EFFECT_OVERRIDES: Record<string, Effect> = {
   [k("executive", "get_infra_status")]: "read",
   // WP-D2: «resolve» står i READ_VERB (DNS-/oppslagsbetydning), men å lukke en open loop er en SKRIVING (klasse C).
   [k("business", "resolve_open_loop")]: "write",
+  // WP-JX4b: «merge» står i CONTROL_VERB (PR-merge), men dette er en reversibel SKRIVING av CRM-koblinger (klasse C).
+  [k("business", "merge_records")]: "write",
+  [k("business", "split_merge")]: "write",
   // WP-T1 fiks-1 (A-L3): samme feilklassifisering som over - `resolve` er lese-verbet, men å løse en situasjon/anbefaling endrer tilstand (klasse B, skriving). Med effekt «read» falt de utenfor nøkkelkrav-listen (R1 = `none`) og ut av fixturen.
   [k("executive", "resolve_situation")]: "write",
   [k("situations", "resolve")]: "write",
@@ -311,6 +314,8 @@ const VOICE_EXCLUDED_KEYS: ReadonlySet<string> = new Set([
   k("executive", "get_operations_center"), k("executive", "get_value_center"), k("executive", "get_privacy_center"), k("executive", "get_security_center"),
   // WP-B3 (D-475): tilleggssenteret Evolusjon - samme eier-flate med enhetssignatur.
   k("executive", "get_evolution_center"),
+  // WP-JX4b: duplikatlista (navn, e-post, telefon) er eierens opprydding i web-chatten - aldri opplest på tale.
+  k("business", "list_duplicate_candidates"),
   // WP-EX1: ekspertinnhold (kilder, jurisdiksjon, dato og konfidens) leses, ikke høres: ikke på tale.
   k("expert", "search_packs"), k("expert", "read_pack")
 ]);
@@ -494,7 +499,7 @@ export function assertManifestInvariants(manifest: ToolManifest, options: { igno
     for (const surface of SURFACES) {
       for (const g of SURFACE_TOOL_GRANTS[surface]) {
         // Gjennomgang M1: kontrollsenter-lesetoolene registreres kun med flagget på (`OPTIONAL_TIER_KEYS`) - uregistrert er riktig når flagget er av.
-        if (!manifest.has(k(g.tool_id, g.action)) && !OPTIONAL_TIER_KEYS.has(k(g.tool_id, g.action))) violations.push(`${k(g.tool_id, g.action)}: tildelt flate «${surface}» men ikke registrert`);
+        if (!manifest.has(k(g.tool_id, g.action)) && !OPTIONAL_TIER_KEYS.has(k(g.tool_id, g.action)) && !OPTIONAL_CRM_TIER_KEYS.has(k(g.tool_id, g.action))) violations.push(`${k(g.tool_id, g.action)}: tildelt flate «${surface}» men ikke registrert`);
       }
     }
   }

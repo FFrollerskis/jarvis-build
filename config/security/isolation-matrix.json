@@ -50,11 +50,10 @@
         "scan_paths": ["apps/api/src/control-center/memory.ts", "modules/memory/src"]
       },
       "tables": {
-        "names": ["audit_events", "commitments", "decisions", "entities", "erasure_fingerprints", "erasure_requests", "knowledge_documents", "memory_episodes", "memory_item_entities", "memory_items", "memory_links", "memory_profiles", "memory_sources", "memory_vectors", "memory_versions", "messages", "relations", "summaries"]
+        "names": ["audit_events", "entities", "erasure_fingerprints", "erasure_requests", "knowledge_documents", "memory_episodes", "memory_item_entities", "memory_items", "memory_links", "memory_profiles", "memory_sources", "memory_vectors", "memory_versions", "relations", "summaries"]
       },
       "gaps": [
-        { "ref": "memory:MemoryJsonExporter", "text": "Eierens versjonerte JSON-eksport (WP-H3) filtrerer eksplisitt på tenant i hver SELECT og leser ett memory space om gangen under RLS, men raden valideres ikke mot tenant/space/person før den havner i eksporten.", "followup": "Koble RetrievalGuard i MemoryJsonExporter.export (admit per seksjon) med en eksporttest der en fremmed rad fjernes." },
-        { "ref": "memory:MemoryExporter", "text": "Eierens eksport leser fem tabeller uten eksplisitt tenant-filter i SQL; kun RLS holder raden tilbake, og validatoren er ikke koblet.", "followup": "Tenant og rom i de fem SELECT-ene og RetrievalGuard (retrieval-registeret)." },
+        { "ref": "memory:MemoryJsonExporter", "text": "Eierens versjonerte JSON-eksport (WP-H3) filtrerer eksplisitt på tenant i hver SELECT og leser ett memory space om gangen under RLS, men raden valideres ikke mot tenant/space/person før den havner i eksporten. Den leser også decisions og commitments (via seksjonslisten i FROM, som tabellskanneren ikke ser).", "followup": "Koble RetrievalGuard i MemoryJsonExporter.export (admit per seksjon) med en eksporttest der en fremmed rad fjernes." },
         { "ref": "memory:compileMemoryProfile", "text": "Profilkompilatoren leser med eksplisitte tenant- og romfilter, men raden valideres ikke før den blir tekst (grenen contextWithMeta#profile er WIRED).", "followup": "Koble RetrievalGuard i compileMemoryProfile." },
         { "ref": "memory:MemoryWriter.listProposals", "text": "Forslagslisten filtrerer eksplisitt på tenant, rom og eier, men raden valideres ikke før retur.", "followup": "Koble RetrievalGuard med eier-kolonnen som person." },
         { "ref": "tool:memory.list_proposals", "text": "Verktøyet delegerer til MemoryWriter.listProposals (PARTIAL) og er derfor PARTIAL.", "followup": "Følger MemoryWriter.listProposals." },
@@ -142,7 +141,7 @@
       "title": "Samtalegraf og kontekstbygging (conversation-graph, context, ContextBuilder, MessageStore)",
       "owner_wp": "WP-MC8b",
       "status": "PARTIAL",
-      "wiring": "WIRED i produksjonskoden uten flagg: RetrievalGuard sitter i alle lesningene i ConversationGraphService og i ContextBuilder.build (åpne oppgaver); tre lesestier er PARTIAL (se gaps).",
+      "wiring": "WIRED i produksjonskoden uten flagg: RetrievalGuard sitter i alle lesningene i ConversationGraphService, i ContextBuilder.build (åpne oppgaver) og i context_observations-lesingen (ContextReader, WP-JX6a); to lesestier er PARTIAL (se gaps).",
       "proof": "Ærlig RLS som runtime-rollen mot ekte Postgres (org A og B begge retninger, også med IDENTISK e-post, telefon og kilde-id i begge tenanter, med den andres identitets-id, i feil rom og med feil eller manglende tenant); simulert ødelagt RLS der en lenke som peker på en annen tenants identitet og en lesing uten romfilter fjernes FØR retur; skriptet pool der hver lesing får fremmede rader; feil kontekst (connection med feil tenant) der kun vakten står mellom A og B. En TRIPWIRE-test fester hullet i MessageStore.history.",
       "tests": [
         "apps/api/test/mc8b-isolation-flow.test.ts",
@@ -150,7 +149,8 @@
         "modules/conversation-graph/test/mc8b-conversation-retrieval-legs.test.ts",
         "modules/core/test/mc8b-context-retrieval-isolation.test.ts",
         "modules/core/test/mc8b-retrieval-guard.test.ts",
-        "modules/core/test/mc8b-retrieval-register.test.ts"
+        "modules/core/test/mc8b-retrieval-register.test.ts",
+        "modules/context/test/wpjx6a-user-presence.test.ts"
       ],
       "registers": ["config/security/retrieval-register.json"],
       "retrieval": {
@@ -162,7 +162,6 @@
       },
       "gaps": [
         { "ref": "core:MessageStore.history", "text": "Sesjonshistorikken leses på sesjons-id uten tenant-betingelse, og raden bærer ingen tenant-kolonne; kun RLS holder. SQL-teksten er pinnet som flagg-AV-paritet mot main av en eldre test.", "followup": "Oppdater det pinnede grunnlaget (eierbeslutning) og koble RetrievalGuard med tenant i SELECT; snu TRIPWIRE-testen." },
-        { "ref": "context:ContextEngine.getCurrentContext", "text": "Observasjonsraden hentes med eksplisitt tenant-, person- og romfilter, men valideres ikke før retur.", "followup": "Koble RetrievalGuard på context_observations-lesingen." },
         { "ref": "context:FamilyService.reads", "text": "De ni familielesingene filtrerer på tenant (og person- og rolleautorisasjon håndheves i kode), men radene valideres ikke. Familiekretsen er innen EN tenant.", "followup": "Egen liten arbeidspakke: koble RetrievalGuard på lesingene." }
       ],
       "limits": [
@@ -378,12 +377,12 @@
       "title": "Lesestier i øvrige domenemoduler (forretning, økonomi, vekst, kontrakter, support m.fl.)",
       "owner_wp": "WP-MC8b",
       "status": "NOT_BUILT",
-      "wiring": "NOT_BUILT som applikasjonslag: databasens RLS og romspolicy (db_escape) er eneste lag; RetrievalGuard er bare koblet i modulene som står i retrieval-registeret (herunder forpliktelsesmotorens tre lesinger, WP-JX3a, og telefonilagerets ni lesinger, WP-JX5a; motoren er BUILT_UNWIRED og telefonien DORMANT).",
+      "wiring": "NOT_BUILT som applikasjonslag: databasens RLS og romspolicy (db_escape) er eneste lag; RetrievalGuard er bare koblet i modulene som står i retrieval-registeret (herunder forpliktelsesmotorens tre lesinger, WP-JX3a, telefonilagerets ni lesinger, WP-JX5a, og identitetsprofilens tre lesinger, WP-JX6a; motoren er BUILT_UNWIRED, telefonien og profilen DORMANT).",
       "proof": "Ingen på applikasjonslaget: lesestiene i modulene utenfor retrieval-registeret har ikke en før-retur-validator. Databaselaget er bevist av db_escape.",
       "tests": [],
       "registers": ["config/security/retrieval-register.json"],
       "retrieval": {
-        "entry_id_prefixes": ["app:chat-jobs.", "app:evolution-source.", "commitments:", "telephony:"],
+        "entry_id_prefixes": ["app:chat-jobs.", "app:evolution-source.", "app:IdentityProfileStore.", "commitments:", "telephony:"],
         "scan_paths": ["apps/api/src", "modules/erasure/src", "modules/commitments/src", "modules/telephony/src"]
       },
       "gaps": [
