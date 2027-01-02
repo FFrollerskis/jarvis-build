@@ -7,11 +7,12 @@ import { createHash } from "node:crypto";
  */
 export const sha = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-/** Hvor mange elementer hver liste hadde etter fix-runde 3 (= EV0-tippen på `main`), 4 og 5. Utvidelsen etter fix5 (WP-E3PP, dagens tall) leses fra koden. */
+/** Hvor mange elementer hver liste hadde etter fix-runde 3 (= EV0-tippen på `main`), 4, 5 og WP-E3PP. Utvidelsen etter WP-E3PP (WP-E3SWEEP, dagens tall) leses fra koden. */
 export const STAGES = {
   fix3: { probes: 127, dirProbes: 19, roots: 16, patterns: 53, rules: 102 },
   fix4: { probes: 162, dirProbes: 23, roots: 20, patterns: 65, rules: 137 },
-  fix5: { probes: 167, dirProbes: 23, roots: 20, patterns: 67, rules: 142 }
+  fix5: { probes: 167, dirProbes: 23, roots: 20, patterns: 67, rules: 142 },
+  e3pp: { probes: 571, dirProbes: 40, roots: 37, patterns: 141, rules: 496 }
 } as const;
 
 export const PINS = {
@@ -28,6 +29,11 @@ export const PINS = {
   probes167: "78cdb56b9688038af7ec79661a813aa40b630f1cdd325bfa7213275bc470c6dc",
   patterns67: "7323f075c5aa40650e0887d58cc531514c39f9345950bf184c3d9e78d782482c",
   rules142: "edfb6181034586379dbee7fe2447450f191ee7608727a6255607148573f99c5d",
+  probes571: "b7157e1f1fd55f62e820d92ca71e8852fd944de637554afb8654548d473988fe",
+  dirProbes40: "40d8769505c916cf087367c046b2751958a47079f51de1e486f1c6b67f0366d5",
+  roots37: "394a70d2fe6ed390d4f81554df58dd546ef20e608884b406960b8be19bd4b179",
+  patterns141: "d7a82ef233858a90891d1722c51897cacedcfe0ac590e6bd76a3a6184ad8334c",
+  rules496: "5bd3cfe5392babdd125eecbd92b10477b32fed755613062e9b970209b2cd746c",
   /** `E3_ACTION_ENFORCEMENT_PATHS` slik den sto etter fix-runde 4 (åtte handlinger med sti-dekning). */
   e3Paths162: "a5d090d167d4daffc663f1cac3721e3dc8e3dade0d8422d3cf801c628133602b"
 } as const;

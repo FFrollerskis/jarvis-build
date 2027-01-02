@@ -50,7 +50,9 @@ describe("ingen autoritet: hvem rører profilen (pinnet; en ny forbruker må arg
   it("lageret bygges kun av koblingen og importeres ellers kun av rutene (typer); `save`/`rollback` kalles kun av eierrutene", () => {
     expect(mentions(/\bIdentityProfileStore\b/)).toEqual([WIRING, STORE].sort());
     expect(mentions(/identity-profile-store(\.ts)?["']/)).toEqual([WIRING, ROUTES].sort());
-    expect(mentions(/identity-profile-routes(\.ts)?["']/)).toEqual([WIRING, "apps/api/src/server.ts"].sort());
+    // `constitution.ts` nevner rutefilen kun som data i listen over beskyttede stier: den står blant dem som NEVNER den, aldri blant dem som importerer den.
+    expect(mentions(/identity-profile-routes(\.ts)?["']/)).toEqual([WIRING, "apps/api/src/server.ts", "modules/self-modification/src/constitution.ts"].sort());
+    expect(mentions(/\b(from|import)\s*\(?\s*["'][^"']*identity-profile-routes/)).toEqual([WIRING, "apps/api/src/server.ts"].sort());
     expect(mentions(/\bdeps\.(save|rollback)\(/)).toEqual([ROUTES]);
   });
 

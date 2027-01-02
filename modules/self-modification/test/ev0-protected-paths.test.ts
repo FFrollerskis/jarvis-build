@@ -45,10 +45,11 @@ const NEW_PROTECTED_FILES = [
 /** Ting som LIGNER på beskyttede filer, men ikke er det: skal fortsatt være E2 (ikke E3) - ellers er mønstrene for brede. */
 const NEAR_MISSES = [
   // WP-E3PP: transportene, meldingslageret og evidensopptakeren ble E3 (se `ev0-e3pp-enforcement.test.ts`), så andre vanlige filer står her.
-  "modules/tool-gateway/src/memory-transport.ts", "modules/tool-gateway/src/class-d-pipeline.test.ts", "apps/api/src/step-up-helper.ts",
+  // (hva som er E3 i verktøylaget og tjenestemålene, festes i `ev0-e3sweep-enforcement.test.ts`)
+  "modules/tool-gateway/src/scheduler-health.ts", "modules/tool-gateway/src/class-d-pipeline.test.ts", "apps/api/src/step-up-helper.ts",
   "apps/api/src/server.ts", "modules/core/src/services/session-service.ts", "modules/core/src/services/audit-writer.ts.bak", "modules/core/src/db/pool.tsx",
   // WP-E3PP: hele `ops/evolution/` er nå E3 (selvendringsverktøyene), så den nære bommen er en søskenmappe med samme filnavn.
-  "modules/executive/src/self-model/diagnosis.ts", "modules/executive/src/slo/definitions.ts", "ops/evolution-x/dependency-check.ts", "ops/acceptance/jx-matrix-report.mjs",
+  "modules/executive/src/self-model/diagnosis.ts", "modules/executive/src/slo/drift.ts", "ops/evolution-x/dependency-check.ts", "ops/acceptance/jx-matrix-report.mjs",
   "docs/runbooks/WPP3_SMALL_FIXES.md", "docs/ARCHITECTURE.md", "docs/SECURITY_MODEL.md.bak", "config/charlie-personality.json.bak", "apps/web/index.html"
 ];
 
@@ -190,7 +191,9 @@ describe("C: invarianter mellom hardkodede mønstre, sonder og signert manifest"
       // WP-EV0 fix1 (A-F2): filer som kan komme til (finnes ikke i repoet i dag) - sonden er der for at mønsteret ikke kan innsnevres, og manifestet må dekke dem før de dukker opp
       ".mcp.json", ".npmrc", ".pnpmfile.cjs", ".gitattributes", ".gitmodules", ".git/config", ".claude/settings.json", ".husky/pre-commit", "apps/api/.env",
       // WP-EV0 fix2 (A-N4): gate-konfig som kan komme til (en rot-`.gitleaks.toml` eller `vitest.workspace.*` finnes ikke i repoet i dag)
-      ".gitleaks.toml", "gitleaks.toml", "vitest.workspace.ts", "vitest.workspace.json"
+      ".gitleaks.toml", "gitleaks.toml", "vitest.workspace.ts", "vitest.workspace.json",
+      // syntetiske sonder for navnereglene: filene ligger i systemmodulen, som koden ikke kan navngi med sti (se ev0-e3sweep-enforcement blokk E)
+      "name-rule/frozen.ts", "name-rule/sample.guard.test.ts"
     ]);
     const missing = REQUIRED_PROTECTED_PROBES.filter((p) => !existsSync(new URL(p, ROOT)) && !ABSENT_OK.has(p));
     expect(missing).toEqual([]);

@@ -27,6 +27,6 @@ export {
   type ApiSourceFile, type RouteLiteral, type RouteMethod, type RouteProbeResult
 } from "./routes.ts";
 export { SETTLED_BY, dailyJobNames, osloDate, schedulerRows, settleDailySchedulers, unsettledSchedulerRows, type SchedulerRow, type SettleOptions } from "./scheduler.ts";
-export { SELF_MODIFICATION_MODULE_DIR, readProductionSources, scanFrozenSurface, selfModificationMutators, type FrozenScan, type ScannedSource } from "./frozen.ts";
+// Frys-skanneren re-eksporteres ikke herfra: den importeres direkte (`./frozen.ts`), så denne barrelen ikke videreformidler en håndhevingsfil.
 export { API_SRC_DIR, REPO_ROOT } from "./paths.ts";
 export { freePort, sleep, until } from "./util.ts";

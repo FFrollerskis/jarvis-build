@@ -108,6 +108,21 @@ describe("R8b server.ts: påstanden har dekning i rute-blokken", () => {
       expect(facts.text, path).toMatch(/deps\.owner\.person_id[\s\S]*delegation_id !== undefined/);
     }
   });
+
+  it("server.ts gir rutemodulene de EKTE eier- og step-up-portene (aldri en attrapp)", () => {
+    const server = code("apps/api/src/server.ts");
+    const forms = (name: string): string[] => [...server.matchAll(new RegExp(`\\b${name}\\s*:\\s*([^\\n]*)`, "g"))].map((match) => (match[1] ?? "").trim());
+    expect([...new Set(forms("requireOwner"))]).toEqual(["(identity, subject) => requireOwner(res, deps, identity, subject),"]);
+    expect([...new Set(forms("stepUp"))]).toEqual(["(identity, action) => stepUpDenial(identity, action),"]);
+    expect(forms("requireOwner")).toHaveLength(12);
+    expect(forms("stepUp")).toHaveLength(6);
+    // `/personal/`-ruten får step-up-porten som kortform; den skal aldri overstyres med en egen funksjon.
+    expect(server).not.toMatch(/\bstepUpDenial\s*:/);
+    // Eierporten til kontrollsentrene, ledger-, meldings- og telefonirutene er alltid den ekte `deps.ownerGate`.
+    const ownerGates = [...server.matchAll(/\bownerGate\s*:\s*([^,\n}]*)/g)].map((match) => (match[1] ?? "").trim());
+    expect([...new Set(ownerGates)]).toEqual(["deps.ownerGate"]);
+    expect(ownerGates).toHaveLength(4);
+  });
 });
 
 describe("R8b analysen selv (syntetisk kode)", () => {

@@ -292,7 +292,8 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
       "packages/provider-adapters/test/wpmc1a-oidc-http.test.ts", "packages/provider-adapters/test/wpmc1a-oidc-jwks-cache.test.ts", "packages/provider-adapters/test/support/oidc-harness.ts", "packages/provider-adapters/tsconfig.json",
       "packages/other/src/oidc/jws.ts", "modules/core/src/oidc/jws.ts",
       // MC5a: testene og testhjelperne ved siden av, og nære katalognavn (entall, uten `-secrets`)
-      "modules/core/test/mc5a-platform-registry.test.ts", "modules/core/test/mc5a-platform-db-isolation.test.ts", "modules/tool-gateway/test/support/fake-infisical-platform.ts", "ops/nas/platform-secrets.sh",
+      // (skriptet `ops/nas/platform-secrets.sh` ble E3 med hele `ops/nas/` i WP-E3SWEEP.)
+      "modules/core/test/mc5a-platform-registry.test.ts", "modules/core/test/mc5a-platform-db-isolation.test.ts", "modules/tool-gateway/test/support/fake-infisical-platform.ts",
       "modules/core/src/platform-secret/access.ts", "modules/core/src/platform/access.ts", "modules/finance/src/platform-secrets/access.ts"
     ]) asE2(p);
   });
@@ -362,17 +363,18 @@ describe("D: DEFERRED (bevisst E2, fix4): filer som ligner håndheving men ikke 
     // WP-DX1a: hendelseskonvolutt, korrelasjon og utboks (transport/observabilitet; DORMANT; DB-vaktene i migrasjon 250 er E3 via katalogen)
     "modules/core/src/services/event-outbox.ts", "packages/contracts/src/event-v2.ts", "packages/contracts/src/event-types.ts", "packages/contracts/src/correlation.ts", "packages/contracts/src/trace-context.ts",
     // WP-T1/HARD1: tekstdeling og rutelim (selve nøkkel-/avstemmingsvaktene er E3; feilteksten `thrown-text.ts` redigerer hemmeligheter før logg og revisjon og ble E3 i WP-E3PP)
-    "modules/tool-gateway/src/text-chunks.ts", "apps/api/src/tool-ledger-routes.ts",
+    // (`apps/api/src/tool-ledger-routes.ts` er E3: se `ev0-e3sweep-enforcement.test.ts`.)
+    "modules/tool-gateway/src/text-chunks.ts",
     // WP-MC2: eier-kjørt administrasjons-CLI og feilklassifisering (håndhevingen ligger i org-lifecycle/membership-service og DB-vaktene)
     "apps/api/src/org-admin-cli.ts", "apps/api/src/org-admin-main.ts", "modules/tool-gateway/src/tool-failure.ts",
     // WP-OPS2a (`watchdog-heartbeat`, `watchdog-status`, `heartbeat-sender`) sto her som overvåking, men ble E3 i fix5 (uavhengig review av fix4, F-2: dead man's switch for sikkerhetsalarmen): se `ev0-fix5-enforcement.test.ts` A.
     // (WP-PGA sin programindeks-/portbokføring (`packages/contracts/src/program/` og `scripts/program-index.ts`) sto her, men ble E3 i WP-E3PP: se `ev0-e3pp-enforcement.test.ts`.)
     // WP-S1: operatørverktøy for innrulling (autoriteten `device-authority`/`session-grant-service` er E3; R-B i `device-enrollment-service` og enhetsbeviset i `device-service` ble E3 i fix5)
-    "apps/api/src/enroll-ticket-main.ts", "ops/nas/enroll-device.sh",
-    // WP-MC5a: eier-kjørt plattform-skript (TS-CLI-en `apps/api/src/platform-secrets-*` sto her, men ble E3 i WP-E3PP); rollevakten ligger i `platform-role.ts` og verdilevering i `platform-secrets/access.ts` (E3)
-    "ops/nas/platform-secrets.sh",
+    // (`ops/nas/`, med innrullings- og plattformskriptene, sto her, men ble E3 i WP-E3SWEEP: se `ev0-e3sweep-enforcement.test.ts`.)
+    "apps/api/src/enroll-ticket-main.ts",
     // eldre blandede tjenestefiler med enkeltfunksjoner som ligner håndheving (ikke vurdert av tidligere runder; funnet ved innholdsskann etter kryptoprimitiver)
-    "modules/business/src/product-usage-sources.ts", "modules/finance/src/banking-service.ts",
+    // (`modules/business/src/product-usage-sources.ts` sto her, men ble E3 i WP-E3SWEEP: signaturkontrollen for produktbruksdata.)
+    "modules/finance/src/banking-service.ts",
     // driftsskript (SQL) utenfor migrasjonskatalogen
     "ops/memory/invalidate-subjects.sql"
   ];
@@ -393,7 +395,9 @@ describe("D: DEFERRED (bevisst E2, fix4): filer som ligner håndheving men ikke 
     expect(gates).toEqual(["modules/expertise/src/compile-gate.ts", "modules/expertise/src/eval-gate.ts", "modules/expertise/src/publication-gate.ts"]);
     for (const f of gates) asE3(f);
     // Løftet til E3 i WP-E3PP (strammere): kilderettighetene (`rights.ts`), det portene og injeksjonsporten henter verdier fra (nøkler, kanonisk form, bevis, skjema, proveniens, omfang) og barrel-filene som re-eksporterer E3-filer.
-    const lifted = ["authority-keys", "canonical", "evidence", "index", "injection-port", "pack-schema", "primitives", "provenance", "rights", "scope"].map((n) => `modules/expertise/src/${n}.ts`);
+    // E3 (se `ev0-e3sweep-enforcement.test.ts`): det ekspertregisteret bruker til verifikasjon, injeksjonskontroll, bruksregler, eksport og tilbakekalling.
+    const sweep = ["caveats", "export-filter", "freshness", "injection-review", "injection-scanner", "recall", "router", "verification"];
+    const lifted = ["authority-keys", "canonical", "evidence", "index", "injection-port", "pack-schema", "primitives", "provenance", "rights", "scope", ...sweep].map((n) => `modules/expertise/src/${n}.ts`);
     for (const f of lifted) asE3(f);
     for (const f of files.filter((x) => !gates.includes(x) && !lifted.includes(x))) {
       expect(byPatterns(f), `mønstre alene: ${f}`).toBe(false);

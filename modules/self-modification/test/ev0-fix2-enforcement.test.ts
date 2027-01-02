@@ -205,14 +205,15 @@ describe("C: gulvet er monotont - fix1-sondene står uendret først, fix2-sonden
 describe("D: DEFERRED (bevisst E2): filer med Authority-ord i navnet som IKKE håndhever en autorisasjon - festet så beslutningen er synlig (A-I8)", () => {
   /** Hver har en begrunnelse i runbooken (WPEV0 §1 K2, «Ikke klassifisert»). Blir en av dem E3 senere, oppdater testen og runbooken samtidig. */
   const DEFERRED = [
-    "apps/api/src/control-center/authority.ts", // skrivebeskyttet visning av autoritet (leser tilstand, håndhever ingenting)
+    // (`apps/api/src/control-center/authority.ts` sto her som ren visning; fra kjede 13 holder den tilbake finans for skymodeller og bygger policy-journalen kun for eierens HTTP-svar, og ble E3: se `ev0-e3sweep-enforcement.test.ts`.)
     "modules/connector-sdk/src/guard.ts", "modules/connector-sdk/src/manifest.ts", // CI-vakt/skjema for connector-manifester (en test-port, ikke kjøretidshåndheving)
     "modules/tool-gateway/src/policy-denied.ts", // typet feilklasse (ingen beslutning)
     // (`model-gateway.ts`, `capability-registry.ts`, `tenant-catalog.ts` og `packages/contracts/src/program/` sto her, men ble E3 i WP-E3PP (kompletthetsgjennomgangen): se `ev0-e3pp-enforcement.test.ts`.)
     "modules/core/src/services/business-tenant-provisioning.ts", // eier-initiert provisjonering
     "packages/contracts/src/git-credential.ts", // rent typekontrakt
-    "apps/api/src/provision-business-tenant-cli.ts", "apps/api/src/provision-business-tenant-main.ts", "ops/nas/provision-business-tenant.sh",
-    "ops/acceptance/nas-ua0-gate.sh", "ops/acceptance/nas-hf1-hf2-gate.sh", // akseptanse-evidens målt av eieren, ikke en kjøretidsgrind
+    "apps/api/src/provision-business-tenant-cli.ts", "apps/api/src/provision-business-tenant-main.ts",
+    // (`ops/nas/`, med provisjoneringsskriptet, og `ops/acceptance/nas-ua0-gate.sh` sto her, men ble E3 i WP-E3SWEEP: se `ev0-e3sweep-enforcement.test.ts`.)
+    "ops/acceptance/nas-hf1-hf2-gate.sh", // akseptanse-evidens målt av eieren, ikke en kjøretidsgrind
     // (`modules/business/src/credential.ts` (den interne credential-leverandøren i credential-kjeden) og `ops/acceptance/record-gate-evidence.mjs` (CI-porten for programindeksen bruker den) ble E3 i WP-E3PP: se `ev0-e3pp-enforcement.test.ts`.)
     "modules/business/scripts/q27-tenant-enumeration-live.ts", "modules/tool-gateway/scripts/live-verify.ts", "modules/model-gateway/scripts/d106-live-verify.ts",
     "modules/erasure/scripts/verify-workspace.ts", "modules/knowledge/scripts/lib/drive-acceptance-sandbox.ts" // operatørskript
