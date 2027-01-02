@@ -5,6 +5,9 @@
  * TILLATELISTE, aldri sperreliste: en setning godtas bare når den gjenkjennes som additiv. Alt annet - også setningstyper skanneren ikke kjenner - er brytende. Ting opprettet i SAMME nye sett (som ikke
  * finnes fra før) er fritt: gammel kode vet ikke om dem.
  *
+ * Det som KJØRES under migreringen må også være lesbart: kode skanneren ikke ser, kan slette eller endre data. Derfor er spørringer (CTAS, materialisert view, INSERT ... SELECT), UPDATE/DELETE og kall til
+ * alt annet enn kjente, bivirkningsfrie innebygde funksjoner brytende, også når de treffer nye objekter. Bare `INSERT ... VALUES` med literaler og slike funksjoner i en NY tabell godtas.
+ *
  * Kjent grense (dokumentert i runbooken): fremmednøkler fra nye objekter til `tenants`/`people` regnes ikke som brytende (rottabeller slettes ikke av systemet); andre FK til eksisterende tabeller uten
  * `ON DELETE CASCADE|SET NULL|SET DEFAULT` er brytende.
  */
@@ -20,6 +23,29 @@ const ROOT_TABLES = new Set(["tenants", "people"]);
 const SESSION_SETTINGS = new Set(["lock_timeout", "statement_timeout", "idle_in_transaction_session_timeout", "client_min_messages", "check_function_bodies"]);
 const CREATE_MODIFIERS = new Set(["global", "local", "temp", "temporary", "unlogged", "constraint", "materialized", "recursive"]);
 const TRANSACTION_WORDS = new Set(["begin", "commit", "end", "rollback", "savepoint", "release", "start", "abort"]);
+
+/** Innebygde funksjoner uten sideeffekter som ikke kjører annet innhold (`query_to_xml`, `nextval`, `set_config`, `dblink` o.l. står bevisst ikke her). */
+const SAFE_FUNCTIONS = new Set([
+  "abs", "age", "array_append", "array_cat", "array_length", "array_position", "array_remove", "array_to_string", "array_to_tsvector", "btrim", "cardinality", "ceil", "ceiling", "char_length", "clock_timestamp",
+  "coalesce", "concat", "concat_ws", "current_date", "current_schema", "current_setting", "current_time", "current_timestamp", "date_part", "date_trunc", "decode", "encode", "extract", "floor", "format",
+  "gen_random_uuid", "greatest", "hashtext", "hashtextextended", "initcap", "json_build_array", "json_build_object", "jsonb_array_length", "jsonb_build_array", "jsonb_build_object", "jsonb_typeof", "least",
+  "left", "length", "localtime", "localtimestamp", "lower", "lpad", "ltrim", "make_date", "make_interval", "make_timestamptz", "md5", "mod", "now", "nullif", "num_nonnulls", "num_nulls", "octet_length",
+  "overlay", "pg_current_xact_id", "plainto_tsquery", "position", "power", "random", "regexp_match", "regexp_replace", "repeat", "replace", "reverse", "right", "round", "rpad", "rtrim", "setweight", "sha224",
+  "sha256", "sha384", "sha512", "sign", "split_part", "sqrt", "starts_with", "statement_timestamp", "string_to_array", "substr", "substring", "timezone", "to_char", "to_date", "to_json", "to_jsonb",
+  "to_timestamp", "to_tsquery", "to_tsvector", "transaction_timestamp", "translate", "trim", "trunc", "txid_current", "unnest", "upper"
+]);
+/** Reserverte ord som aldri kan være et funksjonsnavn uten anførselstegn. */
+const SYNTAX_WORDS = new Set([
+  "all", "and", "any", "array", "as", "between", "both", "case", "cast", "check", "collate", "constraint", "default", "distinct", "else", "end", "except", "exists", "for", "foreign", "from", "group", "having",
+  "in", "intersect", "lateral", "leading", "limit", "not", "null", "offset", "on", "or", "order", "primary", "references", "returning", "row", "select", "some", "symmetric", "then", "to", "trailing", "union", "unique",
+  "using", "values", "when", "where", "window", "with"
+]);
+/** Ord som også kan være et funksjonsnavn: syntaks bare når ingen slik funksjon finnes. */
+const SOFT_SYNTAX_WORDS = new Set(["by", "escape", "exclude", "filter", "hash", "identity", "ilike", "include", "is", "key", "like", "list", "nulls", "of", "over", "overlaps", "partition", "precision", "range", "set", "similar", "varying", "within", "zone"]);
+/** Typenavn med typemodifikator (`numeric(10, 2)`). */
+const MODIFIER_TYPES = new Set(["bit", "char", "character", "decimal", "float", "geography", "geometry", "halfvec", "interval", "numeric", "sparsevec", "time", "timestamp", "timestamptz", "timetz", "varbit", "varchar", "vector"]);
+const INDEX_METHODS = new Set(["brin", "btree", "gin", "gist", "hash", "hnsw", "ivfflat", "spgist"]);
+const QUERY_WORDS = new Set(["select", "table", "with"]);
 
 const isWordStart = (c) => /[A-Za-z_]/.test(c) || c.charCodeAt(0) > 127;
 const isWordChar = (c) => /[A-Za-z0-9_$]/.test(c) || c.charCodeAt(0) > 127;
@@ -56,8 +82,10 @@ export function tokenizeSql(sql) {
   const tokens = [];
   let i = 0;
   let line = 1;
+  // PostgreSQL regner både LF og bart CR som linjeskift (en linjekommentar slutter ved begge).
+  const isBreak = (k) => text[k] === "\n" || (text[k] === "\r" && text[k + 1] !== "\n");
   const countLines = (from, to) => {
-    for (let k = from; k < to; k += 1) if (text[k] === "\n") line += 1;
+    for (let k = from; k < to; k += 1) if (isBreak(k)) line += 1;
   };
   const push = (type, value, end) => {
     tokens.push({ type, value, line });
@@ -66,18 +94,15 @@ export function tokenizeSql(sql) {
   };
   while (i < text.length) {
     const c = text[i];
-    if (c === "\n") {
-      line += 1;
-      i += 1;
-      continue;
-    }
-    if (c === " " || c === "\t" || c === "\r" || c === "\f" || c === "\v") {
+    if (c === "\n" || c === " " || c === "\t" || c === "\r" || c === "\f" || c === "\v") {
+      if (isBreak(i)) line += 1;
       i += 1;
       continue;
     }
     if (c === "-" && text[i + 1] === "-") {
-      const nl = text.indexOf("\n", i);
-      i = nl === -1 ? text.length : nl;
+      const end = /[\n\r]/g;
+      end.lastIndex = i;
+      i = end.exec(text)?.index ?? text.length;
       continue;
     }
     if (c === "/" && text[i + 1] === "*") {
@@ -122,6 +147,8 @@ export function tokenizeSql(sql) {
       let k = i + 1;
       while (k < text.length && isWordChar(text[k])) k += 1;
       const word = text.slice(i, k).toLowerCase();
+      // `U&"..."` er en identifikator med unicode-escapes: navnet kan ikke leses her.
+      if (word === "u" && text[k] === "&" && text[k + 1] === '"') throw new SqlScanError("unicode escaped identifier");
       // E'..' har omvendt skråstrek-escape; andre prefikser (B'..', X'..', U&'..') leses som vanlige strenger.
       if (word === "e" && text[k] === "'") {
         const { value, end } = readQuoted(text, k, "'", true);
@@ -227,6 +254,48 @@ function splitCommas(t) {
   return parts;
 }
 
+/** Indeksen til «)» som lukker «(» på `open`, eller -1. */
+function closingParen(t, open) {
+  let depth = 0;
+  for (let i = open; i < t.length; i += 1) {
+    if (isPunct(t, i, "(")) depth += 1;
+    else if (isPunct(t, i, ")")) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** Bare navn og komma, f.eks. en kolonneliste. */
+const isNameList = (t) => t.every((token) => isName(token) || (token.type === "punct" && token.value === ","));
+
+/** Kall (navn, eventuelt skjemakvalifisert, etterfulgt av «(») til noe annet enn en kjent, bivirkningsfri innebygd funksjon. Et eget funksjonsnavn kaster en innebygd til side. */
+function unsafeCalls(t, ctx) {
+  const calls = [];
+  for (let i = 0; i < t.length; i += 1) {
+    if (!isName(t[i]) || isPunct(t, i - 1, ".")) continue;
+    const parts = [t[i].value];
+    let k = i + 1;
+    while (isPunct(t, k, ".") && isName(t[k + 1])) {
+      parts.push(t[k + 1].value);
+      k += 2;
+    }
+    if (!isPunct(t, k, "(")) continue;
+    const name = parts[parts.length - 1];
+    const plain = parts.length === 1 && t[i].type === "word";
+    const own = ctx.existing.functions.has(name) || ctx.created.functions.has(name);
+    if (plain && (SYNTAX_WORDS.has(name) || (!own && (SOFT_SYNTAX_WORDS.has(name) || MODIFIER_TYPES.has(name))))) continue;
+    // `::type(n)`, `CAST(x AS type(n))`, `REFERENCES tabell (kolonne)` og `USING metode (...)` er ikke kall.
+    if (isPunct(t, i - 1, ":") || w(t, i - 1) === "as" || w(t, i - 1) === "references" || (w(t, i - 1) === "using" && INDEX_METHODS.has(name))) continue;
+    const builtin = !own && (parts.length === 1 || (parts.length === 2 && parts[0] === "pg_catalog")) && SAFE_FUNCTIONS.has(name);
+    if (!builtin) calls.push(parts.join("."));
+  }
+  return calls;
+}
+
+const runsCode = (object) => [{ kind: "function_call_during_migration", object }];
+
 /** Fremmednøkler i setningen/handlingen: hver `references <tabell>` mot en eksisterende tabell uten CASCADE/SET NULL/SET DEFAULT er brytende. */
 function fkFindings(t, ctx, object) {
   const findings = [];
@@ -254,12 +323,14 @@ function classifyCreate(t, ctx) {
   let i = 1;
   let orReplace = false;
   let unique = false;
+  let materialized = false;
   if (w(t, i) === "or" && w(t, i + 1) === "replace") {
     orReplace = true;
     i += 2;
   }
   while (CREATE_MODIFIERS.has(w(t, i)) || w(t, i) === "unique") {
     if (w(t, i) === "unique") unique = true;
+    if (w(t, i) === "materialized") materialized = true;
     i += 1;
   }
   const kind = w(t, i);
@@ -267,7 +338,14 @@ function classifyCreate(t, ctx) {
   if (kind === "table") {
     const { name, next } = readName(t, skipIfNotExists(t, i));
     if (name === null) return [{ kind: "unknown_statement", object: null }];
-    if (!ctx.existing.relations.has(name)) ctx.created.relations.add(name);
+    if (!ctx.existing.relations.has(name)) {
+      ctx.created.relations.add(name);
+      ctx.created.tables.add(name);
+    }
+    // `CREATE TABLE ... AS <spørring>` kjører spørringen.
+    if (findWord(t, "as", next) !== -1) return [{ kind: "data_or_function_call", object: name }];
+    // En tabell med egne funksjoner eller LIKE kan kjøre kode ved innsetting.
+    if (unsafeCalls(t.slice(next), ctx).length > 0 || t.some((token, k) => k > next && w(t, k) === "like" && (isPunct(t, k - 1, "(") || isPunct(t, k - 1, ",")))) ctx.tainted.add(name);
     const findings = [];
     const partition = findWord(t, "partition", next);
     const inherits = findWord(t, "inherits", next);
@@ -281,9 +359,12 @@ function classifyCreate(t, ctx) {
     k = skipIfNotExists(t, k);
     const on = findWord(t, "on", k);
     if (on === -1) return [{ kind: "unknown_statement", object: null }];
-    const { name } = readName(t, w(t, on + 1) === "only" ? on + 2 : on + 1);
+    const { name, next } = readName(t, w(t, on + 1) === "only" ? on + 2 : on + 1);
     if (name === null) return [{ kind: "unknown_statement", object: null }];
-    return unique && !ctx.created.relations.has(name) ? [{ kind: "unique_index_on_existing_table", object: name }] : [];
+    const findings = unique && !ctx.created.relations.has(name) ? [{ kind: "unique_index_on_existing_table", object: name }] : [];
+    // Indeksuttrykk og predikat beregnes for hver rad når indeksen bygges.
+    if (unsafeCalls(t.slice(next), ctx).length > 0) findings.push(...runsCode(name));
+    return findings;
   }
   if (kind === "function" || kind === "procedure") {
     const { name } = readName(t, i);
@@ -296,18 +377,26 @@ function classifyCreate(t, ctx) {
     const on = findWord(t, "on", i);
     const { name, next } = on === -1 ? { name: null, next: 0 } : readName(t, on + 1);
     if (name === null) return [{ kind: "unknown_statement", object: null }];
-    if (ctx.created.relations.has(name)) return [];
+    if (ctx.created.relations.has(name)) {
+      // En innsettingstrigger eller en policy med egen funksjon kjører ved INSERT.
+      if (kind === "trigger" ? t.slice(i, on).some((token) => token.type === "word" && token.value === "insert") : unsafeCalls(t.slice(next), ctx).length > 0) ctx.tainted.add(name);
+      return [];
+    }
     if (kind === "trigger") return [{ kind: "trigger_on_existing_table", object: name }];
     return w(t, next) === "as" && w(t, next + 1) === "restrictive" ? [{ kind: "restrictive_policy", object: name }] : [];
   }
   if (kind === "view") {
     const { name } = readName(t, skipIfNotExists(t, i));
     if (name === null) return [{ kind: "unknown_statement", object: null }];
-    if (ctx.existing.relations.has(name)) return orReplace ? [{ kind: "view_redefined", object: name }] : [];
+    if (ctx.existing.relations.has(name)) return orReplace ? [{ kind: "view_redefined", object: name }] : materialized ? [{ kind: "data_or_function_call", object: name }] : [];
     ctx.created.relations.add(name);
-    return [];
+    return materialized ? [{ kind: "data_or_function_call", object: name }] : [];
   }
-  if (kind === "type" || kind === "domain" || kind === "sequence" || kind === "schema") return [];
+  if (kind === "domain") {
+    const { name, next } = readName(t, i);
+    return unsafeCalls(t.slice(next), ctx).length > 0 ? runsCode(name) : [];
+  }
+  if (kind === "type" || kind === "sequence" || kind === "schema") return [];
   return [{ kind: "unknown_statement", object: null }];
 }
 
@@ -326,6 +415,8 @@ function columnFindings(t, ctx, table) {
   findings.push(...fkFindings(t, ctx, table));
   // Med standardverdi OG referanse skriver gammel kode verdien inn og må bestå fremmednøkkelsjekken, også mot rottabellene.
   if (hasDefault && findWord(t, "references") !== -1) findings.push({ kind: "fk_to_existing_table", object: table });
+  // Standardverdien beregnes for eksisterende rader når kolonnen legges til.
+  if (unsafeCalls(t, ctx).length > 0) findings.push(...runsCode(table));
   return findings;
 }
 
@@ -334,9 +425,10 @@ function alterTableAction(t, ctx, table) {
   if (first === "drop") return [{ kind: "drop", object: table }];
   if (first === "rename") return [{ kind: "rename", object: table }];
   if (ctx.created.relations.has(table)) {
-    // Ny tabell i samme sett: alt annet enn det som rører andre objekter er fritt.
+    // Ny tabell i samme sett: alt annet enn det som rører andre objekter eller kjører egen kode er fritt.
     const moves = hasSequence(t, "set", "schema") || first === "attach" || first === "detach" || first === "inherit";
-    return moves ? [{ kind: "unknown_alter", object: table }] : fkFindings(t, ctx, table);
+    if (moves) return [{ kind: "unknown_alter", object: table }];
+    return [...fkFindings(t, ctx, table), ...(unsafeCalls(t, ctx).length > 0 ? runsCode(table) : [])];
   }
   if (first === "add") {
     let i = 1;
@@ -403,9 +495,43 @@ function classifyRevoke(t, ctx) {
   return findings;
 }
 
-function dataChange(t, i, ctx) {
-  const { name } = readName(t, i);
-  return name !== null && ctx.created.relations.has(name) ? [] : [{ kind: "data_change", object: name }];
+/** `INSERT INTO ny_tabell [(kolonner)] [OVERRIDING ..] {VALUES (..),.. | DEFAULT VALUES} [ON CONFLICT [(kolonner)] DO NOTHING]` med literaler og kjente funksjoner; alt annet kan kjøre kode eller skrive andre steder. */
+function classifyInsert(t, ctx) {
+  if (w(t, 1) !== "into") return [{ kind: "data_change", object: null }];
+  const { name, next } = readName(t, 2);
+  if (name === null || !ctx.created.tables.has(name)) return [{ kind: "data_change", object: name }];
+  const opaque = [{ kind: "data_or_function_call", object: name }];
+  if (ctx.tainted.has(name)) return opaque;
+  let i = next;
+  /** En parentes med bare navn og komma fra `i`; flytter `i` forbi den. */
+  const skipNameList = () => {
+    const close = closingParen(t, i);
+    if (close === -1 || !isNameList(t.slice(i + 1, close))) return false;
+    i = close + 1;
+    return true;
+  };
+  if (isPunct(t, i, "(") && !skipNameList()) return opaque;
+  if (w(t, i) === "overriding" && w(t, i + 2) === "value") i += 3;
+  if (w(t, i) === "default" && w(t, i + 1) === "values") i += 2;
+  else {
+    if (w(t, i) !== "values") return opaque;
+    do {
+      i += 1;
+      const close = isPunct(t, i, "(") ? closingParen(t, i) : -1;
+      if (close === -1) return opaque;
+      const row = t.slice(i + 1, close);
+      if (row.some((token) => token.type === "word" && QUERY_WORDS.has(token.value)) || unsafeCalls(row, ctx).length > 0) return opaque;
+      i = close + 1;
+    } while (isPunct(t, i, ","));
+  }
+  if (w(t, i) === "on" && w(t, i + 1) === "conflict") {
+    i += 2;
+    if (isPunct(t, i, "(") && !skipNameList()) return opaque;
+    if (w(t, i) === "on" && w(t, i + 1) === "constraint" && isName(t[i + 2])) i += 3;
+    if (w(t, i) !== "do" || w(t, i + 1) !== "nothing") return opaque;
+    i += 2;
+  }
+  return i === t.length ? [] : opaque;
 }
 
 /** @returns {Array<{kind: string, object: string|null}>} tom = additiv. */
@@ -436,11 +562,11 @@ function classifyStatement(t, ctx) {
       return SESSION_SETTINGS.has(w(t, i)) ? [] : [{ kind: "session_setting", object: w(t, i) }];
     }
     case "insert":
-      return w(t, 1) === "into" ? dataChange(t, 2, ctx) : [{ kind: "data_change", object: null }];
+      return classifyInsert(t, ctx);
     case "update":
-      return dataChange(t, w(t, 1) === "only" ? 2 : 1, ctx);
+      return [{ kind: "data_change", object: readName(t, w(t, 1) === "only" ? 2 : 1).name }];
     case "delete":
-      return w(t, 1) === "from" ? dataChange(t, w(t, 2) === "only" ? 3 : 2, ctx) : [{ kind: "data_change", object: null }];
+      return [{ kind: "data_change", object: w(t, 1) === "from" ? readName(t, w(t, 2) === "only" ? 3 : 2).name : null }];
     case "select":
     case "with":
     case "values":
@@ -488,7 +614,7 @@ function existingObjects(oldFiles) {
  * @returns {{ compatible: boolean, files: number, statements: number, breaking: Array<{file: string, line: number, kind: string, object: string|null}> }}
  */
 export function scanMigrations({ newFiles, oldFiles }) {
-  const ctx = { existing: existingObjects(oldFiles), created: { relations: new Set(), functions: new Set() } };
+  const ctx = { existing: existingObjects(oldFiles), created: { relations: new Set(), tables: new Set(), functions: new Set() }, tainted: new Set() };
   const breaking = [];
   let statements = 0;
   for (const file of [...newFiles].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {

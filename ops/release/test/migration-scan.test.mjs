@@ -85,6 +85,9 @@ describe("brytende setninger avvises", () => {
     ["ADD CHECK uten navn", "ALTER TABLE items ADD CHECK (status <> 'x');", "constraint_added"],
     ["ADD FOREIGN KEY", "ALTER TABLE items ADD FOREIGN KEY (title) REFERENCES tenants (tenant_id);", "constraint_added"],
     ["ADD UNIQUE", "ALTER TABLE items ADD UNIQUE (title);", "constraint_added"],
+    ["ADD EXCLUDE", "ALTER TABLE items ADD EXCLUDE USING gist (title WITH =);", "constraint_added"],
+    ["ATTACH PARTITION av eksisterende tabell til ny tabell", "CREATE TABLE w (x int) PARTITION BY LIST (x);\nALTER TABLE w ATTACH PARTITION items FOR VALUES IN (1);", "unknown_alter"],
+    ["SET SCHEMA på ny tabell", "CREATE TABLE w (x int);\nALTER TABLE w SET SCHEMA annet;", "unknown_alter"],
     ["unik indeks på eksisterende tabell", "CREATE UNIQUE INDEX u ON items (title);", "unique_index_on_existing_table"],
     ["trigger på eksisterende tabell", "CREATE TRIGGER t BEFORE INSERT ON items FOR EACH ROW EXECUTE FUNCTION fresh();", "trigger_on_existing_table"],
     ["constraint-trigger på eksisterende tabell", "CREATE CONSTRAINT TRIGGER t AFTER INSERT ON items DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fresh();", "trigger_on_existing_table"],
@@ -157,6 +160,62 @@ describe("brytende setninger avvises", () => {
   it("NUL-tegn gjør fila uleselig (brytende)", () => {
     expect(kinds("CREATE TABLE a (id text);\u0000DROP TABLE items;")).toEqual(["unparseable"]);
   });
+});
+
+/** Det migrasjonen KJØRER (ikke bare det den skriver) må være lesbart: kode som skanneren ikke ser, kan slette eller endre data. */
+const FN = "CREATE FUNCTION run_me() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$;\n";
+
+describe("linjeskift, identifikatorer og kode som kjøres under migreringen", () => {
+  const breaking = [
+    ["bart vognretur avslutter en linjekommentar", "-- merknad\rDROP TABLE items;", "drop"],
+    ["bart vognretur midt i en ALTER", "ALTER TABLE items ADD COLUMN n text -- merknad\r, DROP COLUMN title;", "drop"],
+    ["bart vognretur foran en dataendring", "CREATE TABLE t (x int); -- merknad\rDELETE FROM items;", "data_change"],
+    ["U&-identifikator kan ikke leses", 'CREATE TABLE IF NOT EXISTS U&"items" (x int);\nDELETE FROM U&"items";', "unparseable"],
+    ["CTAS med dataendrende CTE", "CREATE TABLE p AS WITH d AS (DELETE FROM items RETURNING item_id) SELECT item_id FROM d;", "data_or_function_call"],
+    ["CTAS med funksjonskall", `${FN}CREATE TABLE r AS SELECT run_me();`, "data_or_function_call"],
+    ["CTAS fra eksisterende tabell", "CREATE TABLE c AS SELECT * FROM items;", "data_or_function_call"],
+    ["CTAS med kolonneliste", "CREATE TABLE c (a, b) AS SELECT 1, 2;", "data_or_function_call"],
+    ["materialisert view kjører spørringen", `${FN}CREATE MATERIALIZED VIEW m AS SELECT run_me();`, "data_or_function_call"],
+    ["INSERT ... SELECT i ny tabell", `${FN}CREATE TABLE l (x int);\nINSERT INTO l SELECT run_me();`, "data_or_function_call"],
+    ["INSERT ... VALUES med funksjonskall", `${FN}CREATE TABLE l (x int);\nINSERT INTO l VALUES (run_me());`, "data_or_function_call"],
+    ["INSERT med delspørring", "CREATE TABLE l (x int);\nINSERT INTO l VALUES ((SELECT count(*) FROM items));", "data_or_function_call"],
+    ["INSERT med dataendrende CTE i parentes", "CREATE TABLE l (x text);\nINSERT INTO l (WITH d AS (DELETE FROM items RETURNING item_id) SELECT item_id FROM d);", "data_or_function_call"],
+    ["INSERT med RETURNING", "CREATE TABLE l (x int);\nINSERT INTO l VALUES (1) RETURNING x;", "data_or_function_call"],
+    ["INSERT med ON CONFLICT DO UPDATE", "CREATE TABLE l (x int PRIMARY KEY);\nINSERT INTO l VALUES (1) ON CONFLICT (x) DO UPDATE SET x = 2;", "data_or_function_call"],
+    ["INSERT i et nytt view skriver i en eksisterende tabell", "CREATE VIEW items_w AS SELECT * FROM items;\nINSERT INTO items_w (item_id, tenant_id) VALUES ('x', 't');", "data_change"],
+    ["INSERT i ny tabell med egen standardfunksjon", `${FN}CREATE TABLE l (x int DEFAULT run_me());\nINSERT INTO l DEFAULT VALUES;`, "data_or_function_call"],
+    ["INSERT i ny tabell med CHECK som kaller en funksjon", `${FN}CREATE TABLE l (x int CHECK (run_me() > x));\nINSERT INTO l VALUES (1);`, "data_or_function_call"],
+    ["INSERT i ny tabell med INSERT-trigger", "CREATE TABLE l (x int);\nCREATE TRIGGER l_trg BEFORE INSERT ON l FOR EACH ROW EXECUTE FUNCTION fresh_fn();\nINSERT INTO l VALUES (1);", "data_or_function_call"],
+    ["UPDATE på ny tabell", `${FN}CREATE TABLE l (x int);\nUPDATE l SET x = run_me();`, "data_change"],
+    ["DELETE på ny tabell", "CREATE TABLE l (x int);\nDELETE FROM l;", "data_change"],
+    ["ny kolonne med egen standardfunksjon", `${FN}ALTER TABLE items ADD COLUMN extra int DEFAULT run_me();`, "function_call_during_migration"],
+    ["ny kolonne med nextval på en eksisterende sekvens", "ALTER TABLE items ADD COLUMN n bigint DEFAULT nextval('items_seq');", "function_call_during_migration"],
+    ["ny kolonne med funksjon som kaster en innebygd til side", "CREATE FUNCTION lower(int) RETURNS text LANGUAGE sql AS 'SELECT 1::text';\nALTER TABLE items ADD COLUMN k text DEFAULT lower(1);", "function_call_during_migration"],
+    ["ny kolonne med funksjon i et annet skjema", "ALTER TABLE items ADD COLUMN k timestamptz DEFAULT public.now();", "function_call_during_migration"],
+    ["indeks på eksisterende tabell med egen funksjon", `${FN}CREATE INDEX items_f ON items ((run_me()));`, "function_call_during_migration"],
+    ["CHECK lagt til på ny tabell etter innsetting", `${FN}CREATE TABLE l (x int);\nINSERT INTO l VALUES (1);\nALTER TABLE l ADD CONSTRAINT l_c CHECK (run_me() > x);`, "function_call_during_migration"],
+    ["domene med funksjon i CHECK", `${FN}CREATE DOMAIN d AS int CHECK (run_me() > VALUE);`, "function_call_during_migration"]
+  ];
+  for (const [label, sql, kind] of breaking) {
+    it(label, () => {
+      expect(kinds(sql)).toContain(kind);
+      expect(scan(sql).compatible).toBe(false);
+    });
+  }
+
+  const safe = [
+    ["kjente, bivirkningsfrie innebygde funksjoner og typemodifikatorer", "ALTER TABLE items ADD COLUMN made timestamptz NOT NULL DEFAULT now(), ADD COLUMN u uuid DEFAULT gen_random_uuid(), ADD COLUMN amount numeric(10, 2) DEFAULT 0::numeric(10, 2), ADD COLUMN code varchar(12) DEFAULT 'x'::character varying(12);"],
+    ["ny tabell med standardverdier, CHECK og innsetting av literaler", "CREATE TABLE s (id text PRIMARY KEY, at timestamptz NOT NULL DEFAULT clock_timestamp(), tx xid8 DEFAULT pg_current_xact_id(), q varchar(10) CHECK (length(q) > 0), n numeric(6, 2), UNIQUE (id, q), FOREIGN KEY (id) REFERENCES tenants (tenant_id));\nINSERT INTO s (id, q) VALUES ('a', 'b'), ('c', 'd') ON CONFLICT (id) DO NOTHING;"],
+    ["indeks på uttrykk av innebygde funksjoner og egen tilgangsmetode", "CREATE INDEX items_l ON items (lower(title)) WHERE coalesce(status, '') <> 'x';\nCREATE TABLE v (e vector(768));\nCREATE INDEX v_e ON v USING hnsw (e vector_cosine_ops);"],
+    ["funksjon og trigger uten at noe settes inn", `${FN}CREATE TABLE l (x int DEFAULT run_me());\nCREATE TRIGGER l_trg BEFORE INSERT ON l FOR EACH ROW EXECUTE FUNCTION run_me();`],
+    ["trigger ved UPDATE hindrer ikke innsetting", "CREATE TABLE l (x int);\nCREATE TRIGGER l_trg BEFORE UPDATE ON l FOR EACH ROW EXECUTE FUNCTION fresh_fn();\nINSERT INTO l VALUES (1);"],
+    ["ON DELETE SET NULL med kolonneliste og generert kolonne uten egne funksjoner", "CREATE TABLE s (a text, b text, w tsvector GENERATED ALWAYS AS (array_to_tsvector(string_to_array(a, ' '))) STORED);\nALTER TABLE s ADD CONSTRAINT s_fk FOREIGN KEY (a) REFERENCES tenants (tenant_id) ON DELETE SET NULL (a);"]
+  ];
+  for (const [label, sql] of safe) {
+    it(label, () => {
+      expect(scan(sql).breaking).toEqual([]);
+    });
+  }
 });
 
 describe("alle migrasjonene i repoet", () => {
