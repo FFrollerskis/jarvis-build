@@ -316,14 +316,16 @@ export function createEngine(deps) {
     for (const { name, containers } of states) {
       if (containers.length === 0 || containers.some((c) => c?.image !== lkg.images[name])) warnings.push(`running_differs_from_lkg:${name}`);
     }
+    // Registeret har gulv E2 for skjemaendringer og vet ikke hva commiten inneholder: klassen er din påstand, så utføreren sier fra når den ikke stemmer med innholdet.
+    if (added.length > 0 && verdict.kind !== "schema") warnings.push(`migrations_in_release_declared_as:${verdict.change_class}/${verdict.kind}`);
     return {
-      head, project, releaseId, stage, release, lkg, lkgDir, headDir, before, after, services, added,
+      head, project, releaseId, stage, release, verdict, lkg, lkgDir, headDir, before, after, services, added,
       migrationHead: [...headFiles.keys()].sort().at(-1), headNames: new Set(headFiles.keys()), warnings
     };
   }
 
   function printPlan(plan) {
-    out(`utgivelse ${plan.releaseId}: ${plan.stage} av ${short(plan.head)} (${plan.release.change_class ?? "-"}), klar for utrulling`);
+    out(`utgivelse ${plan.releaseId}: ${plan.stage} av ${short(plan.head)} (${plan.verdict.change_class} ${plan.verdict.kind}), klar for utrulling`);
     out(`last-known-good: ${short(plan.lkg.git_sha)}; tjenester: ${plan.services.longRunning.join(", ")} (+ ${plan.services.built.filter((s) => !plan.services.longRunning.includes(s)).join(", ") || "ingen"})`);
     out(plan.added.length === 0 ? "nye migrasjoner: ingen" : `nye migrasjoner (skannet som kompatible): ${plan.added.map((f) => f.name).join(", ")}`);
     for (const warning of plan.warnings) warn(`advarsel: ${warning}`);

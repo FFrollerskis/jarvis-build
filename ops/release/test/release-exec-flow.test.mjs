@@ -91,6 +91,9 @@ describe.skipIf(process.platform === "win32")("release-exec: grunnlinje, tørrkj
 
     const canary = await deploy(world, release, "canary", ["--with-migrations", ...APPLY]);
     expect(canary.code, canary.all).toBe(0);
+    // Klassen i registeret er oppgitt av eieren: utføreren sier fra når en utgivelse med migrasjoner ikke er erklært som skjemaendring.
+    expect(canary.stdout).toContain("(E1 config), klar for utrulling");
+    expect(canary.stderr).toContain("migrations_in_release_declared_as:E1/config");
     const running = world.running();
     expect(running.api).not.toBe(lkgImages.api);
     expect(world.tagged("jarvis-api")).toBe(running.api);

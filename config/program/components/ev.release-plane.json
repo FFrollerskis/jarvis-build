@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "component_id": "ev.release-plane",
   "title": "Utgivelsesplanet (EV-8)",
-  "summary": "Utgivelsesregister og trinnmaskin (shadow, staging, canary, full) med deploy-budsjett, manifester, last-known-good og hash-kjede; skrives kun av eierens CLI, api leser (Evolusjon-senteret). Ingen utførelse. Koblet bak JARVIS_EV_RELEASE_PLANE (standard av).",
+  "summary": "Utgivelsesregister og trinnmaskin med deploy-budsjett, manifester, last-known-good og hash-kjede, og eierens utfører på verten (ops/release: deploy, helsesjekk, rollback). Skrives kun via eierens CLI; api leser (Evolusjon-senteret). Ingen autonom utførelse. Koblet bak JARVIS_EV_RELEASE_PLANE (standard av).",
   "kind": "module",
   "canonical_owner": {
     "plan": "HF2",
@@ -25,10 +25,11 @@
       "apps/api/src/release-view.ts",
       "modules/self-modification/src/evolution/release-register.ts",
       "modules/self-modification/src/evolution/release-store.ts",
-      "modules/self-modification/src/evolution/release-writer.ts"
+      "modules/self-modification/src/evolution/release-writer.ts",
+      "ops/release/release-exec.mjs"
     ],
-    "fingerprint": "sha256:4723fdf12c313982a3f3ceb9ef6535854794e8a930e9aba8b9602525aeb3617e",
-    "changed_at": "2027-01-01T16:48:40.065Z"
+    "fingerprint": "sha256:f66f3e86e3778a3eb9d2d6f500f7e649884bb275339b5fd6b5b3fde66e71193e",
+    "changed_at": "2027-01-02T05:52:48.971Z"
   },
   "code_paths": [
     "apps/api/src/release-cli.ts",
@@ -38,7 +39,8 @@
     "modules/self-modification/src/evolution/release-register.ts",
     "modules/self-modification/src/evolution/release-store.ts",
     "modules/self-modification/src/evolution/release-writer.ts",
-    "ops/nas/release.sh"
+    "ops/nas/release.sh",
+    "ops/release"
   ],
   "state_store": {
     "tables": [
@@ -96,11 +98,6 @@
   },
   "pending_work": [
     {
-      "wp": "WP-EV8 del b",
-      "note": "Vertsside-utfører med last-known-good og rollback (ops/release). Ingenting utføres i del a.",
-      "reserved_migrations": []
-    },
-    {
       "wp": "WP-EV8 del c",
       "note": "Shadow/staging/canary med falske leverandører og målte metrikker.",
       "reserved_migrations": []
@@ -108,6 +105,7 @@
   ],
   "notes": [
     "JARVIS_CANONICAL (D-64): registeret, trinnene og manifestene eies av Jarvis; ingen leverandør.",
-    "Skriveren (release-writer) eksporteres ikke av pakkens hovedinngang og importeres kun av release-cli.ts (check:containment); api og worker leser kun."
+    "Skriveren (release-writer) eksporteres ikke av pakkens hovedinngang og importeres kun av release-cli.ts (check:containment); api og worker leser kun.",
+    "Utføreren (ops/release) startes kun av eieren for hånd (check:containment nekter enhver referanse utenfor mappen) og er ikke verifisert mot ekte Docker. Kontraktfasen (brytende migrasjoner) er manuell."
   ]
 }
