@@ -283,8 +283,12 @@ describe.skipIf(process.platform === "win32")("release-exec: uregistrerte tilbak
     const { world, lkgImages } = await host();
     const c = next(world, "canary", { "apps/api/behaviour.json": { health: { api: "unhealthy" } } });
     world.setDocker((state) => { state.register.fail_record_rollback = true; });
-    expect((await deploy(world, c.release, "canary", APPLY)).code).toBe(5);
+    const failed = await deploy(world, c.release, "canary", APPLY);
+    expect(failed.code, failed.all).toBe(5);
     expect(world.running()).toEqual(lkgImages);
+    // Utskriften kan ikke si at utfallet er registrert når det ikke er det.
+    expect(failed.stdout).not.toContain("registrert som tilbakerullet");
+    expect(failed.stdout).toContain("tilbakerullingen er IKKE registrert");
 
     const blocked = await deploy(world, c.release, "canary", APPLY);
     expect(blocked.code).toBe(3);

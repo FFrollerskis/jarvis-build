@@ -539,9 +539,10 @@ export function createEngine(deps) {
       return EXIT.rollbackFailed;
     }
     switchedBack();
-    await recordOutcome(outcome);
+    const missed = await recordOutcome(outcome);
     tryWriteJournal(() => journal("rolled_back", { code }));
-    out(`rullet tilbake til ${plan.lkg.git_sha} (nøyaktig siste kjente gode image); utrullingen av ${short(plan.head)} er registrert som tilbakerullet`);
+    const recorded = missed.some((entry) => entry.startsWith("rollback:")) ? "tilbakerullingen er IKKE registrert (se over)" : `utrullingen av ${short(plan.head)} er registrert som tilbakerullet`;
+    out(`rullet tilbake til ${plan.lkg.git_sha} (nøyaktig siste kjente gode image); ${recorded}`);
     return EXIT.rolledBack;
   }
 
