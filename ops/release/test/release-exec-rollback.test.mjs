@@ -475,6 +475,72 @@ describe.skipIf(process.platform === "win32")("release-exec: uregistrerte tilbak
     expect(rollbacks(world)).toEqual([b.release]);
   });
 
+  it("registeret kjenner ikke utgivelsen i en ventende tilbakerulling: «discard-pending» fjerner NETTOPP den (etter --confirm), og utrulling virker igjen", async () => {
+    const { world, b } = await unrecorded();
+    // Databasen gjenopprettet fra før utgivelsen: registeret har verken utgivelsen eller manifestene dens.
+    world.setDocker((state) => {
+      delete state.register.releases[b.release];
+      state.register.manifests = state.register.manifests.filter((m) => m.release_id !== b.release);
+    });
+    const c = next(world);
+    const blocked = await deploy(world, c.release, "canary", APPLY);
+    expect(blocked.code, blocked.all).toBe(3);
+    expect(blocked.stderr).toContain("rollback_unrecorded");
+    expect(blocked.stderr).toContain("discard-pending");
+
+    const dry = await world.run(["discard-pending", "--release", b.release]);
+    expect(dry.code, dry.all).toBe(0);
+    expect(dry.stdout).toContain("tørrkjøring");
+    const wrong = await world.run(["discard-pending", "--release", b.release, "--apply", "--confirm", "feil-tenant"]);
+    expect(wrong.code, wrong.all).toBe(3);
+    expect(wrong.stderr).toContain("confirm_mismatch");
+    expect(readState(world, "pending-rollback.json").entries).toHaveLength(1);
+
+    const done = await world.run(["discard-pending", "--release", b.release, ...APPLY]);
+    expect(done.code, done.all).toBe(0);
+    expect(done.stderr).toContain(b.sha);
+    expect(readState(world, "pending-rollback.json").entries).toEqual([]);
+    expect(readFileSync(join(world.stateDir, "history.jsonl"), "utf8")).toContain(`"op":"discard-pending","phase":"discarded","release_id":"${b.release}"`);
+    const again = await world.run(["discard-pending", "--release", b.release, ...APPLY]);
+    expect(again.code, again.all).toBe(3);
+    expect(again.stderr).toContain("pending_entry_not_found");
+    const out = await deploy(world, c.release, "canary", APPLY);
+    expect(out.code, out.all).toBe(0);
+  });
+
+  it("«discard-pending» fjerner aldri en post registeret kan ta imot, heller ikke når registeret ikke kan spørres", async () => {
+    const { world, b } = await unrecorded();
+    const known = await world.run(["discard-pending", "--release", b.release, ...APPLY]);
+    expect(known.code, known.all).toBe(3);
+    expect(known.stderr).toContain("pending_rollback_recordable");
+    for (const down of [{ unavailable: true }, { crashed: true }, { flag: "false" }]) {
+      world.setDocker((state) => { Object.assign(state.register, { unavailable: false, crashed: false, flag: "on" }, down); });
+      const refused = await world.run(["discard-pending", "--release", b.release, ...APPLY]);
+      expect(refused.code, refused.all).toBe(3);
+      expect(refused.stderr).toContain("posten beholdes");
+    }
+    world.setDocker((state) => { Object.assign(state.register, { unavailable: false, crashed: false, flag: "on" }); });
+    for (const name of ["lkg.json", "lkg.bak.json"]) rmSync(join(world.stateDir, name));
+    const blind = await world.run(["discard-pending", "--release", b.release, ...APPLY]);
+    expect(blind.code, blind.all).toBe(3);
+    expect(blind.stderr).toContain("register_image_missing");
+    expect(readState(world, "pending-rollback.json").entries).toMatchObject([{ release_id: b.release }]);
+    expect(rollbacks(world)).toEqual([]);
+  });
+
+  it("en mislykket registrering legger til en ny ventende post uten å glemme dem som alt venter", async () => {
+    const { world, lkgImages, b } = await unrecorded();
+    const other = next(world);
+    world.setDocker((state) => {
+      state.register.fail_record_rollback = true;
+      state.containers.api = [];
+    });
+    const back = await world.run(["rollback", "--release", other.release, ...APPLY]);
+    expect(back.code, back.all).toBe(1);
+    expect(world.running()).toEqual(lkgImages);
+    expect(readState(world, "pending-rollback.json").entries.map((entry) => entry.release_id)).toEqual([b.release, other.release]);
+  });
+
   it("uleselig pending-fil: utrulling nektes, rollback krever --release og skriver filen på nytt", async () => {
     const { world, lkgImages } = await host();
     const b = await shipped(world, "canary");

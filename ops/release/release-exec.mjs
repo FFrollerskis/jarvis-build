@@ -17,6 +17,7 @@ import { assertOutside, createState, StateError } from "./lib/state.mjs";
  *   node ops/release/release-exec.mjs baseline [--manual-baseline] [--apply --confirm <tenant_id>]
  *   node ops/release/release-exec.mjs deploy --release <id> --stage canary|full [--with-migrations] [--apply --confirm <tenant_id>]
  *   node ops/release/release-exec.mjs rollback [--release <id>] [--reason <årsak>] [--apply --confirm <tenant_id>]
+ *   node ops/release/release-exec.mjs discard-pending --release <id> [--apply --confirm <tenant_id>]   (kun når registeret ikke kjenner utgivelsen)
  *
  * Kjøres fra en egen, gjennomgått utsjekk med --repo <utsjekken med kandidaten>: `deploy` nektes (`tool_in_candidate_checkout`) når verktøyet ligger i utsjekken det vurderer.
  * Felles valg: --repo <mappe> --env-file <fil> --compose-file <fil> (kan gjentas) --state-dir <mappe> --health-timeout <sek> --settle <sek> --poll-ms <ms>
@@ -25,13 +26,14 @@ import { assertOutside, createState, StateError } from "./lib/state.mjs";
  */
 class UsageError extends Error {}
 
-const USAGE = "bruk: release-exec <status|baseline|deploy|rollback> [--release <id>] [--stage canary|full] [--reason <årsak>] [--apply --confirm <tenant_id>] (se toppen av ops/release/release-exec.mjs)";
+const USAGE = "bruk: release-exec <status|baseline|deploy|rollback|discard-pending> [--release <id>] [--stage canary|full] [--reason <årsak>] [--apply --confirm <tenant_id>] (se toppen av ops/release/release-exec.mjs)";
 const COMMON = ["repo", "env-file", "compose-file", "state-dir", "health-timeout", "settle", "poll-ms"];
 const SPECS = Object.freeze({
   status: { flags: [], switches: [], required: [] },
   baseline: { flags: ["confirm"], switches: ["apply", "manual-baseline"], required: [] },
   deploy: { flags: ["release", "stage", "confirm"], switches: ["apply", "with-migrations"], required: ["release", "stage"] },
-  rollback: { flags: ["release", "reason", "confirm"], switches: ["apply"], required: [] }
+  rollback: { flags: ["release", "reason", "confirm"], switches: ["apply"], required: [] },
+  "discard-pending": { flags: ["release", "confirm"], switches: ["apply"], required: ["release"] }
 });
 const RELEASE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CONTAINER_MARKERS = ["/.dockerenv", "/run/.containerenv"];
@@ -172,6 +174,8 @@ export async function main(argv, options = {}) {
         return await engine.baseline({ apply, confirm, manualBaseline: parsed.switches.has("manual-baseline") });
       case "deploy":
         return await engine.deploy({ releaseId: parsed.flags.get("release"), stage: parsed.flags.get("stage"), withMigrations: parsed.switches.has("with-migrations"), apply, confirm });
+      case "discard-pending":
+        return await engine.discardPending({ releaseId: parsed.flags.get("release"), apply, confirm });
       default:
         return await engine.rollback({ releaseId: parsed.flags.get("release"), reason: parsed.flags.get("reason"), apply, confirm });
     }

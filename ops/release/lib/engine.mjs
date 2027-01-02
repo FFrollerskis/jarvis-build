@@ -211,7 +211,8 @@ export function createEngine(deps) {
     new Refusal(["rollback_unrecorded"], [
       "en tilbakerulling er ikke registrert ennå, og registeret kan derfor ha feil last-known-good:",
       ...left.map((entry) => `  utgivelse ${entry.release_id} (${short(entry.git_sha)}), årsak ${entry.reason}`),
-      "den registreres av «deploy --apply», «rollback --apply» eller «baseline --apply» når registeret svarer"
+      "den registreres av «deploy --apply», «rollback --apply» eller «baseline --apply» når registeret svarer",
+      "kjenner registeret ikke utgivelsen (release_unknown), fjernes posten med «discard-pending --release <id> --apply --confirm <tenant_id>»"
     ]);
 
   /** Uten svar fra registeret: `--confirm` sammenlignes med tenant-id-en utføreren selv bekreftet sist. */
@@ -871,6 +872,39 @@ export function createEngine(deps) {
     if (newer.length > 0) await scanSince(targetFiles, newer.sort().map((name) => ({ name, oid: candidates.get(name) })), "rollback_blocked_breaking_migration");
   }
 
+  /**
+   * Eierens vei ut når registeret ALDRI kan ta imot en ventende tilbakerulling: det kjenner ikke utgivelsen (f.eks. en database gjenopprettet fra før den ble planlagt). Kun registerets `release_unknown` for
+   * nettopp den utgivelsen tillater fjerning; kjenner registeret den, eller kan det ikke spørres, beholdes posten.
+   */
+  async function discardPending({ releaseId, apply, confirm }) {
+    const pending = state.pending();
+    const entry = pending.find((e) => e.release_id === releaseId);
+    if (!entry) throw new Refusal(["pending_entry_not_found"], ["ingen ventende tilbakerulling for utgivelsen (se «status»)"]);
+    const { config } = await render(repoRoot, undefined);
+    const local = localCopy();
+    trusted.ctx = local ? await trustedContext(local.current, config.name, !apply) : null;
+    if (trusted.ctx === null) throw new Refusal(["register_image_missing"], ["registeret kan ikke spørres (LKG-ens migrate-image eller commit mangler lokalt): posten beholdes"]);
+    let unknown = false;
+    try {
+      await register.lkg(releaseId, apply ? confirm : undefined);
+    } catch (error) {
+      if (!(error instanceof RegisterError)) throw error;
+      if (error.code === "confirm_mismatch") throw new Refusal(["confirm_mismatch"], ["--confirm må være nøyaktig tenant-id-en (ingenting er fjernet)"]);
+      unknown = error.reasons.includes("release_unknown");
+      if (!unknown) throw new Refusal([error.reasons[0] ?? error.code], ["registeret svarer ikke på om det kjenner utgivelsen: posten beholdes"]);
+    }
+    if (!unknown) throw new Refusal(["pending_rollback_recordable"], ["registeret kjenner utgivelsen og kan ta imot tilbakerullingen: kjør «rollback --apply» eller «deploy --apply»"]);
+    if (!apply) {
+      out(`tørrkjøring: registeret kjenner ikke utgivelsen ${releaseId}; posten fjernes med --apply --confirm <tenant_id>`);
+      return EXIT.ok;
+    }
+    state.writePending(pending.filter((e) => e.release_id !== releaseId));
+    tryWriteJournal(() => state.appendHistory({ op: "discard-pending", phase: "discarded", release_id: releaseId, git_sha: entry.git_sha, stage: null, code: "release_unknown" }));
+    out(`fjernet den ventende tilbakerullingen av utgivelsen ${releaseId} (registeret kjenner den ikke); ført i history.jsonl`);
+    warn(`commiten ${entry.git_sha} velges ikke lenger bort automatisk: kontroller registerets LKG («status») før neste utrulling eller rollback`);
+    return EXIT.ok;
+  }
+
   async function baseline({ apply, confirm, manualBaseline }) {
     assertNoUnfinished();
     const { head, project } = await headState();
@@ -963,5 +997,5 @@ export function createEngine(deps) {
     for (const dir of temporaryDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   };
 
-  return { deploy, rollback, baseline, status, cleanup, mayHaveSwitched: () => mayHaveSwitched };
+  return { deploy, rollback, baseline, status, discardPending, cleanup, mayHaveSwitched: () => mayHaveSwitched };
 }

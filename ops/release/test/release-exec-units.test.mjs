@@ -56,8 +56,9 @@ describe("konfig-hash", () => {
 describe("argumenter", () => {
   const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
-  it("godtar de fire kommandoene og gjentatte compose-filer", () => {
+  it("godtar de fem kommandoene og gjentatte compose-filer", () => {
     expect(parseArgs(["status"]).command).toBe("status");
+    expect(parseArgs(["discard-pending", "--release", ID, "--apply", "--confirm", "tenant-x"]).switches).toEqual(new Set(["apply"]));
     expect(parseArgs(["baseline", "--apply", "--confirm", "tenant-x", "--manual-baseline"]).switches).toEqual(new Set(["apply", "manual-baseline"]));
     expect(parseArgs(["deploy", "--release", ID, "--stage", "full", "--compose-file", "a.yml", "--compose-file", "b.yml"]).composeFiles).toEqual(["a.yml", "b.yml"]);
     expect(parseArgs(["rollback", "--reason", "security_alarm"]).flags.get("reason")).toBe("security_alarm");
@@ -77,7 +78,11 @@ describe("argumenter", () => {
     [["rollback", "--reason", "fordi"]],
     [["rollback", "--apply", "--confirm", "tenant x; rm -rf /"]],
     [["rollback", "--apply", "--confirm", "--repo"]],
-    [["rollback", "ekstra"]]
+    [["rollback", "ekstra"]],
+    [["discard-pending"]],
+    [["discard-pending", "--release", ID, "--apply"]],
+    [["discard-pending", "--release", ID, "--reason", "owner_decision"]],
+    [["discard-pending", "--release", ID, "--stage", "canary"]]
   ])("avviser %j", (argv) => {
     expect(() => parseArgs(argv)).toThrow();
   });

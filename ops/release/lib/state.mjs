@@ -83,6 +83,10 @@ export function createState({ dir, now = () => new Date() }) {
       appendFileSync(file(HISTORY), `${JSON.stringify({ at: value.updated_at, op: value.op, phase: value.phase, release_id: value.release_id ?? null, git_sha: value.git_sha ?? null, stage: value.stage ?? null, code: value.code ?? null })}\n`, { mode: 0o600 });
       return value;
     },
+    /** Hendelser som ikke er et steg i journalen (eieren gir opp en ventende tilbakerulling). */
+    appendHistory(entry) {
+      appendFileSync(file(HISTORY), `${JSON.stringify({ at: now().toISOString(), ...entry })}\n`, { mode: 0o600 });
+    },
     lkg: () => readJson("lkg.json", "local_lkg_unreadable"),
     /** Reservekopien, for rollback/status når lkg.json er ødelagt eller borte (utrulling krever fortsatt en lesbar lkg.json). */
     lkgBackup: () => readJson("lkg.bak.json", "local_lkg_unreadable"),
