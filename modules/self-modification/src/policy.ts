@@ -338,9 +338,9 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   //   Frys-skanneren og vaktene i systemmodulen, etter navn (koden kan ikke navngi modulen med sti).
   /^(.*\/)?frozen\.ts$/i,
   /^.*\.guard\.test\.ts$/i,
-  //   Kjede 13: produsenten av eierens erfaringsrettelser og den inerte Markdown-visningen av minne-eksporten.
+  //   Kjede 13: produsenten av eierens erfaringsrettelser og minne-eksporten (JSON: helse-isolasjon og hemmelighetsredigering; Markdown: lagret tekst vises inert).
   /^apps\/api\/src\/experience-correction\.ts$/i,
-  /^modules\/memory\/src\/export-markdown\.ts$/i,
+  /^modules\/memory\/src\/export-(json|markdown)\.ts$/i,
   // Rot-forankrede kataloger (se `E3SWEEP_DIRECTORY_ROOTS`), SIST.
   ...E3SWEEP_DIRECTORY_ROOTS.map(rootDirectoryPattern)
 ];

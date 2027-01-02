@@ -2526,6 +2526,10 @@
     },
     {
       "kind": "exact",
+      "value": "modules/memory/src/export-json.ts"
+    },
+    {
+      "kind": "exact",
       "value": "modules/memory/src/export-markdown.ts"
     },
     {

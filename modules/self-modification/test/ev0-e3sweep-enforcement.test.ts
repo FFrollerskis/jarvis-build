@@ -162,8 +162,8 @@ const CHAIN: readonly string[] = [
   "apps/api/src/experience-correction.ts",
   // Autoritet-senteret: finans holdt tilbake for skymodeller, og policy-journalen (lukkede felter, kun i eierens HTTP-svar).
   ...api("control-center/authority", "control-center/policy-journal"),
-  // Den inerte Markdown-visningen av minne-eksporten (lagret tekst tolkes aldri av den som leser filen).
-  "modules/memory/src/export-markdown.ts",
+  // Minne-eksporten: JSON-byggeren (helse-isolasjon og hemmelighetsredigering) og den inerte Markdown-visningen (lagret tekst tolkes aldri av den som leser filen).
+  "modules/memory/src/export-json.ts", "modules/memory/src/export-markdown.ts",
   // Vaktene for ledningen rundt journalen: HTTP-merket settes kun ett sted, og den ekte `main.ts` gir aldri en skymodell journalen eller finanstilstanden.
   "apps/api/test/wpwire1a-policy-journal-model-flight.test.ts", "apps/api/test/wpwire1a-policy-journal.test.ts"
 ];

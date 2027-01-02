@@ -629,6 +629,7 @@ frozen.ts @PLATFORM-OPERATOR
 /apps/api/src/experience-correction.ts @PLATFORM-OPERATOR
 /apps/api/src/control-center/authority.ts @PLATFORM-OPERATOR
 /apps/api/src/control-center/policy-journal.ts @PLATFORM-OPERATOR
+/modules/memory/src/export-json.ts @PLATFORM-OPERATOR
 /modules/memory/src/export-markdown.ts @PLATFORM-OPERATOR
 /apps/api/test/wpwire1a-policy-journal-model-flight.test.ts @PLATFORM-OPERATOR
 /apps/api/test/wpwire1a-policy-journal.test.ts @PLATFORM-OPERATOR

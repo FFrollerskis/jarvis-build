@@ -426,7 +426,8 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
     // Det senere gjennomganger gjør E3, festes i `ev0-e3sweep-enforcement.test.ts`.
     for (const p of [
       "apps/api/src/server.ts", "apps/api/src/main.ts", "apps/api/src/worker-main.ts", "apps/web/index.html",
-      "apps/voice-gateway/src/server.ts", "apps/voice-gateway/src/limits.ts", "modules/memory/src/export-json.ts",
+      "apps/voice-gateway/src/server.ts", "apps/voice-gateway/src/limits.ts",
+      // (`modules/memory/src/export-json.ts` sto her som domenelogikk; den er selv håndhevingsstedet for helse-isolasjon og hemmelighetsredigering i eksporten og ble E3: se `ev0-e3sweep-enforcement.test.ts`.)
       "modules/knowledge/src/sync-state.ts", "modules/model-gateway/src/collaboration.ts", "modules/tool-gateway/src/personal/action-executor.ts",
       "modules/situations/src/subscriptions.ts", "modules/conversation-graph/src/service.ts",
       "apps/voice-gateway/src/session.ts", "apps/api/src/owner-ui/routes.ts", "apps/api/src/voice-gateway-hosts.ts", "modules/core/src/services/signal-drain.ts",
