@@ -225,7 +225,8 @@ describe.skipIf(process.platform === "win32")("release-exec: feil midt i byttet 
     const { world, release, lkgImages } = await ready({ files: { "apps/api/behaviour.json": { health: { api: "unhealthy" } } } });
     const result = await deploy(world, release, "canary", APPLY);
     expect(result.code, result.all).toBe(5);
-    expect(result.stderr).toContain("unhealthy");
+    // Nøyaktig «unhealthy» med en gang, ikke helsefristen som går ut en stund senere.
+    expect(result.stderr).toContain("utrullingen feilet (unhealthy: api)");
     expectRolledBack(world, lkgImages, release);
   });
 
@@ -482,6 +483,25 @@ describe.skipIf(process.platform === "win32")("release-exec: forhåndssjekken og
     expect(blocked.stderr).toContain("rollback_blocked_breaking_migration");
     expect((await world.run(["rollback", ...APPLY])).code).toBe(0);
     expect(world.running()).toEqual(lkgImages);
+  });
+
+  it("full disk (journalen kan ikke skrives): rollback gjennomføres likevel", async () => {
+    const { world, release, lkgImages } = await ready({ files: { [`${MIGRATIONS}/002_more.sql`]: "CREATE TABLE more (id bigint);\n" } });
+    world.inject({ break_journal: { when: "migrate", path: join(world.stateDir, "journal.json") }, migrate_fails: true });
+    const result = await deploy(world, release, "canary", ["--with-migrations", ...APPLY]);
+    expect(result.code, result.all).toBe(5);
+    expect(result.stderr).toContain("journalen kunne ikke skrives");
+    expect(world.running()).toEqual(lkgImages);
+    expect(events(world).filter((e) => e.type === "rollback")).toHaveLength(1);
+  });
+
+  it("full disk etter en frisk utrulling: den registreres likevel og exit-koden er 0", async () => {
+    const { world, sha, release } = await ready();
+    world.inject({ break_journal: { when: "health", path: join(world.stateDir, "journal.json") } });
+    const result = await deploy(world, release, "canary", APPLY);
+    expect(result.code, result.all).toBe(0);
+    expect(result.stderr).toContain("journalen kunne ikke skrives");
+    expect(world.docker().register.manifests.at(-1)).toMatchObject({ git_sha: sha, health: "healthy" });
   });
 
   it("en tilstandsmappe inne i repoet nektes (den ville havnet i byggekonteksten)", async () => {

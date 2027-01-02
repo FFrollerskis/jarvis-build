@@ -6,7 +6,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 
 const statePath = process.env.FAKE_DOCKER_STATE;
@@ -93,7 +93,18 @@ function build(state, m, services) {
   }
 }
 
+/** «Full disk»: journalfilen blir en mappe, så neste skriving feiler (også som root). `when`: «migrate» eller «health» (første helsesjekk etter `up`). */
+function breakJournal(state, when) {
+  if (state.inject.break_journal?.when !== when) return;
+  const { path } = state.inject.break_journal;
+  delete state.inject.break_journal;
+  save(state);
+  rmSync(path, { force: true });
+  mkdirSync(path);
+}
+
 function up(state, m, services) {
+  if (state.inject.break_journal?.when === "health") state.upped = true;
   if (state.inject.fail_up_times > 0) {
     state.inject.fail_up_times -= 1;
     save(state);
@@ -233,6 +244,7 @@ function run(state, m, rest) {
     return;
   }
   if (command.length !== 0) fail("unexpected run command");
+  breakJournal(state, "migrate");
   if (state.inject.migrate_fails === true) fail("fake migration failed");
   state.applied = [...new Set([...state.applied, ...record.migrations])].sort();
   process.stdout.write(`${JSON.stringify({ msg: "migrations_complete" })}\n`);
@@ -290,6 +302,7 @@ if (argv[0] === "compose") {
   const id = argv.at(-1);
   const container = Object.values(state.containers).flat().find((c) => c.id === id);
   if (!container) fail(`No such container: ${id}`);
+  if (state.upped === true) breakJournal(state, "health");
   if (container.crashing) {
     container.restarts += 1;
     container.status = container.restarts % 2 === 0 ? "running" : "restarting";
