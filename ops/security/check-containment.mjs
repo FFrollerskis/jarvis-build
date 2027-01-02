@@ -246,6 +246,15 @@ const TEST_PATH = /(?:^|\/)test\/|\.test\.[cm]?[jt]sx?$/;
 const importOf = (name) => new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\(\\s*)["'\`][^"'\`]*\\b${name}(?:\\.[cm]?[jt]s)?["'\`]`);
 const RELEASE_FORBIDDEN_IN_PROCESSES = ["release-writer", "release-cli", "release-main", "ops/release", "runReleaseCli", "writeAdvance", "writePlan", "writeRefusedPlan", "writeDeploy", "writeRollback", "writeManifest", "writeAbandon"];
 
+/**
+ * WP-EV8 del b: utføreren (`ops/release/`) startes KUN av eieren for hånd på verten. Ingen kode, compose-fil, workflow, cron-/systemd-fil eller rotfil utenfor mappen kan navngi den - dermed kan verken
+ * api, worker eller en planlagt jobb starte en utrulling. Unntatt: selve mappen, dokumentasjon (`docs/`, `.md`), programindeksen (`config/program/`), tester og denne vakten. Kun skjerpe.
+ */
+const EXECUTOR_REFERENCE = /ops[\\/]+release\b|release-exec|(?:\.{1,2}[\\/])+release[\\/]lib[\\/]/;
+const EXECUTOR_EXEMPT = /^(?:ops\/release\/|config\/program\/|ops\/security\/check-containment\.mjs$)|\.mdx?$/;
+const HASH_COMMENT_FILE = /\.(?:sh|bash|ps1|ya?ml|service|timer|cron|conf|toml|ini|env)$|(?:^|\/)(?:[^/]*[.])?(?:Dockerfile|Containerfile|crontab)$/i;
+const stripHashComments = (text) => text.split("\n").filter((line) => !line.trim().startsWith("#")).join("\n");
+
 export function checkReleasePlane(files) {
   const violations = [];
   const writer = importOf("release-writer");
@@ -261,6 +270,11 @@ export function checkReleasePlane(files) {
     for (const forbidden of RELEASE_FORBIDDEN_IN_PROCESSES) {
       if (src.includes(forbidden)) violations.push(`${label}: references '${forbidden}' (release writing/execution stays out of the api and worker processes)`);
     }
+  }
+  for (const [label, raw] of Object.entries(files)) {
+    if (EXECUTOR_EXEMPT.test(label) || TEST_PATH.test(label)) continue;
+    const src = HASH_COMMENT_FILE.test(label) ? stripHashComments(raw) : codeOnly(raw);
+    if (EXECUTOR_REFERENCE.test(src)) violations.push(`${label}: references the release executor (ops/release is run by the owner by hand, never wired into code, compose, workflows or scheduled jobs)`);
   }
   return violations;
 }

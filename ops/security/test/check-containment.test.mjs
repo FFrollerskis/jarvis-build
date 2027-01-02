@@ -627,3 +627,43 @@ describe("utgivelsesregisteret: kommentarer skjuler ikke kode, og regelen er kob
     }
   });
 });
+
+describe("utgivelsesutføreren (WP-EV8 del b) startes kun av eieren for hånd: ingenting annet kan navngi den", () => {
+  it("avviser kode, compose, workflow, cron/systemd, rotfiler og relative importer som navngir utføreren", () => {
+    for (const [label, text] of [
+      ["apps/worker/src/x.ts", 'spawn("node", ["ops/release/release-exec.mjs", "deploy"]);'],
+      ["ops/claude-worker/lib/x.mjs", 'import { createEngine } from "../../release/lib/engine.mjs";'],
+      ["apps/api/src/tools.ts", 'const engine = await import("../../../ops/release/lib/engine.mjs");'],
+      ["modules/executive/src/x.ts", 'const script = join(root, "release-exec.mjs");'],
+      ["infra/local/docker-compose.yml", '    command: ["node", "ops/release/release-exec.mjs"]'],
+      [".github/workflows/deploy.yml", "      run: ops/release/release-exec.sh deploy --apply"],
+      ["ops/nas/nightly.sh", 'exec "$ROOT/ops/release/release-exec.sh" deploy'],
+      ["ops/nas/jarvis-deploy.service", "ExecStart=/srv/jarvis/ops/release/release-exec.sh rollback"],
+      ["package.json", '{ "scripts": { "deploy": "node ops/release/release-exec.mjs deploy" } }'],
+      ["ops/nas/win.ps1", "& node ops\\release\\release-exec.mjs deploy"]
+    ]) {
+      expect(checkReleasePlane({ [label]: text }).join("\n"), label).toContain(`${label}: references the release executor`);
+    }
+  });
+
+  it("godtar utførerens egen mappe, dokumentasjon, programindeksen, tester, kommentarer og andre «release»-ord", () => {
+    expect(
+      checkReleasePlane({
+        "ops/release/lib/engine.mjs": 'import x from "./docker.mjs"; // ops/release/release-exec.mjs',
+        "ops/release/release-exec.sh": 'exec node "$HERE/release-exec.mjs" "$@"',
+        "docs/runbooks/x.md": "ops/release/release-exec.sh deploy",
+        "ops/nas/README.md": "kjør ops/release/release-exec.sh",
+        "config/program/components/x.json": '{"note":"ops/release"}',
+        "apps/api/test/x.test.ts": 'spawn("node", ["ops/release/release-exec.mjs"]);',
+        "ops/nas/release.sh": '#   utføreren ops/release/release-exec.sh\ndocker compose run --rm migrate node apps/api/src/release-main.ts "$@"',
+        "apps/api/src/release-cli.ts": "/** eierkjørte kommandoen i `ops/release/` */\nexport const x = 1;",
+        "infra/local/docker-compose.yml": "# ops/release kjøres av eieren\nservices: {}",
+        "apps/api/src/release-view.ts": 'import x from "./release-signals.ts"; const s = "releases";'
+      })
+    ).toEqual([]);
+  });
+
+  it("det ekte repoet holder regelen", () => {
+    expect(runChecks(ROOT).filter((v) => v.includes("release executor"))).toEqual([]);
+  });
+});
