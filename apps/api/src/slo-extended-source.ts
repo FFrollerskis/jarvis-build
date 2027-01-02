@@ -130,13 +130,24 @@ export function createExtendedSloComposer(args: ExtendedArgs): (at: Date) => Pro
     } catch (err) {
       readFailed("integration", err);
       const failed = { status: "UNKNOWN" as const, value: null, samples: 0, detail: "måling feilet" };
-      return { id: def.id, label: def.label, target: def.target, metric: def.metric, window_hours: def.window_hours, source: "tool_executions (skrivehandlinger per leverandørverktøy)", observed_at: nowIso, ...failed, cloud_view: failed };
+      return { id: def.id, label: def.label, target: def.target, metric: def.metric, window_hours: def.window_hours, source: "tool_executions (skrivehandlinger per leverandørverktøy)", observed_at: nowIso, ...failed, read_failed: true, cloud_view: failed };
     }
   }
 
   async function evaluateExtended(at: Date): Promise<SloResult[]> {
-    const rest = await evaluateAllSlos(extendedSource, at, EXTENDED_SLO_CATALOG.filter((d) => d.id !== "integration_success"));
-    const byId = new Map(rest.map((r) => [r.id, r]));
+    // Serier der LESINGEN kastet i denne kjøringen. Målet er UKJENT som før, men merkes `read_failed`, så utgivelsessignalene aldri leser en lesing som ikke kom tilbake som «ikke brutt».
+    const failedSeries = new Set<SeriesId>();
+    const tracked: SloSource = {
+      window: (series, from, to) =>
+        extendedSource.window(series, from, to).catch((err: unknown) => {
+          failedSeries.add(series);
+          readFailed(`series:${series}`, err);
+          throw err;
+        })
+    };
+    const defs = EXTENDED_SLO_CATALOG.filter((d) => d.id !== "integration_success");
+    const rest = await evaluateAllSlos(tracked, at, defs);
+    const byId = new Map(defs.map((def, i): [string, SloResult] => [def.id, failedSeries.has(def.series) ? { ...rest[i]!, read_failed: true } : rest[i]!]));
     return Promise.all(EXTENDED_SLO_CATALOG.map((def) => (def.id === "integration_success" ? integrationSlo(def, at) : Promise.resolve(byId.get(def.id)!))));
   }
 

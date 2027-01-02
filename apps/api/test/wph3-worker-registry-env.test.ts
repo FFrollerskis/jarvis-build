@@ -9,6 +9,7 @@ import { WORKER_REGISTRY_ENV, WORKER_REGISTRY_FLAG } from "../src/worker-registr
  * WP-H3: FLAGGET OG DET VALGFRIE OPPSETTET NÅR BÅDE API- OG WORKER-CONTAINEREN. Compose sender KUN de miljøvariablene manifestet (`infra/local/service-env.mjs`) lister: en verdi i `.env` som ikke står der når aldri containeren,
  * og `JARVIS_WORKER_REGISTRY=on` ville vært stille virkningsløst (env-drift-vakten ser bare bokstavelige `process.env[...]`-lesinger, ikke navn som leses via konstanter). Mønster: `wph1-control-env.test.ts`, men registeret
  * kjører i to prosesser (API/worker-parity), så hver variabel står i BEGGE tjenestenes manifest og compose har nøyaktig én videresendingslinje per tjeneste.
+ * WP-EV8: FLAGGET (ikke intervall, stier eller bygg) når i tillegg `migrate`, der eierens utgivelses-CLI leser hjerteslagene til de utvidede tjenestemålene (den skriver dem aldri).
  */
 const COMPOSE = readFileSync(fileURLToPath(new URL("../../../infra/local/docker-compose.yml", import.meta.url)), "utf8");
 
@@ -32,11 +33,14 @@ describe("worker-registerets flagg og oppsett når api- og worker-containeren", 
     expect(BUILD_ENV).toBe("JARVIS_BUILD_SHA");
   });
 
-  it("hver variabel står i SERVICE_ENV.api OG SERVICE_ENV.worker - og ikke i voice, browser eller migrate", () => {
+  it("hver variabel står i SERVICE_ENV.api OG SERVICE_ENV.worker - og ikke i voice eller browser; migrate får KUN flagget (utgivelses-CLI-en leser hjerteslagene)", () => {
     for (const name of [...REGISTRY_ENV, BUILD_ENV]) {
       for (const service of ["api", "worker"] as const) expect(SERVICE_ENV[service], `${service}:${name}`).toContain(name);
-      for (const service of ["voice", "browser", "migrate"] as const) expect(SERVICE_ENV[service], `${service}:${name}`).not.toContain(name);
+      for (const service of ["voice", "browser"] as const) expect(SERVICE_ENV[service], `${service}:${name}`).not.toContain(name);
     }
+    expect(SERVICE_ENV.migrate).toContain(WORKER_REGISTRY_FLAG);
+    for (const name of [WORKER_REGISTRY_ENV.intervalMs, WORKER_REGISTRY_ENV.diskPaths, BUILD_ENV]) expect(SERVICE_ENV.migrate, `migrate:${name}`).not.toContain(name);
+    expect(envBlock("migrate").filter((l) => l.startsWith(`${WORKER_REGISTRY_FLAG}:`))).toEqual([`${WORKER_REGISTRY_FLAG}: "\${${WORKER_REGISTRY_FLAG}:-}"`]);
   });
 
   it("compose har nøyaktig én videresendingslinje per variabel i HVER av api- og worker-blokken (tom standard = AV), generert fra manifestet", () => {

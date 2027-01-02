@@ -19,8 +19,8 @@
     "files": [
       "packages/contracts/src/error-codes.ts"
     ],
-    "fingerprint": "sha256:c2a3b8b7d99a43e74399bfbe1812e9eccf5d836e6b3139f38070082d4e663fe8",
-    "changed_at": "2026-12-16T06:19:59.128Z"
+    "fingerprint": "sha256:9a6167a676b5e52caa084f9cb40b734277714ea910052daf601aca722117bf61",
+    "changed_at": "2027-01-01T07:22:39.154Z"
   },
   "code_paths": [
     "packages/contracts/src/error-codes.ts"

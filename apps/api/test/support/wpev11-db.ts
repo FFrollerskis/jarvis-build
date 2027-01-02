@@ -253,6 +253,11 @@ export async function ledgerText(admin: pg.Pool, tenant: string): Promise<string
   return parts.join("\n");
 }
 
+/** Superbruker: ta fra eller gi app-rollen lesetilgang til observasjonene, for å bevise at en lesing av utfall som feiler håndteres (kalleren må gi den tilbake). */
+export async function setObservationSelect(admin: pg.Pool, allowed: boolean): Promise<void> {
+  await admin.query(allowed ? "GRANT SELECT ON outcome_ledger_observations TO jarvis_app" : "REVOKE SELECT ON outcome_ledger_observations FROM jarvis_app");
+}
+
 /** Rommene en tenant har ledger-rader i (alle fire tabellene, superbruker). */
 export async function ledgerSpaces(admin: pg.Pool, tenant: string): Promise<string[]> {
   const spaces = new Set<string>();

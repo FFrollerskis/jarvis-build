@@ -246,6 +246,16 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **DPIA-trigger (§3):** ingen automatisert beslutning med rettsvirkning; helse- og gjestedata kan ikke lagres. Inntak av personopplysninger fra egne jobber er eierens eksplisitte handling.
 - **Tabeller:** `eval_budget_settings`, `eval_comparisons`, `eval_labels`, `eval_results`, `eval_runs`, `eval_spend`, `eval_suite_versions`, `eval_task_versions`
 
+### Utgivelsesregisteret: utgivelser, hendelseslogg og manifester (WP-EV8 del a, migrasjon 288; DORMANT bak `JARVIS_EV_RELEASE_PLANE`, `NOT VERIFIED`)
+
+- **Formål:** Eierens oversikt over utrullingen av en commit gjennom shadow, staging, canary og full (HF2 §15): trinn, brukt budsjett, helsedom og sist kjente gode versjon. Registeret utfører ingenting.
+- **Memory space/tenant:** plattformglobalt (klassifisert GLOBAL; ingen egne tenant- eller personkolonner, men hver hendelse bærer person-id-en i aktøren og tenant- og økt-id i evidensen; ellers kun systemmetadata om utgivelser). `jarvis_app` har kun SELECT; skriving kun av eierens CLI med admin-forbindelsen. Hendelsene er append-only og hash-kjedet.
+- **Datakategori:** commit-id-er, image-id-er, konfig-hash, migrasjonsnavn, klasse, type, trinn, lukkede årsakskoder og en kort review-referanse (aldri en hemmelighet). Hver hendelse bærer aktøren (`person:<id>`) og tenant-id-en. Ingen fritekst.
+- **Retensjon:** revisjonsspor uten automatisk sletting. Append-only: person-, tenant- og økt-id-en i hendelsene fjernes ikke av erasure (de er de eneste person- og tenantreferansene).
+- **Eksterne mottakere:** ingen. Aktivering og bruk: `docs/runbooks/WPEV8_RELEASE_PLANE.md`.
+- **DPIA-trigger (§3):** ingen automatisert beslutning; ingen kundedata, helse- eller gjestedata.
+- **Tabeller:** `release_events`, `release_manifests`, `release_runs`
+
 ### Situasjonsmotor og kontroll
 
 - **Formål:** Prioriterte situasjoner og pauser. WP-G4 (D-466, UA-10): bak `JARVIS_SITUATION_SIGNALS` (AV) et samlet hendelsesabonnement - abonnementsregister (eierens eksplisitte valg av kilde, hendelsestype og filter), inntaksbuss, signallogg, modellassistert vurdering, tilbakemelding og regeltuning. Kilder: Home Assistant-tilstander (dør/port åpen for lenge, lekkasje, alarm, strøm), kamerahendelser, avvik fra eierens egen helse-baseline og hendelsesregisteret. Se `docs/UA10_SITUATION_ENGINE_DESIGN.md` §11 og `docs/runbooks/WPG4_SITUATION_BRIDGES.md`. WP-G4b (D-484): autonomi-bindingen kan skopes per regel eller kategori (`situation_autonomy_policies.scope_key`, migrasjon 148), bindbarhet til autonom ACT er default-deny per verktøydefinisjon (`autonomy_bindable`), kamerahendelser dedupes i et glidende vindu per (kamera, hendelsestype), og en nøytral morgenoppsummering sendes ved stille-timers slutt for nattlige kamerahendelser som aldri ble varslet

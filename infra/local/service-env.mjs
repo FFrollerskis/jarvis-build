@@ -489,6 +489,8 @@ export const SERVICE_ENV = {
     "JARVIS_RADAR_SOURCES", "JARVIS_RADAR_SWEEP_HOUR", "JARVIS_EV_RADAR_PERSIST",
     // WP-EV4: eval-laboratoriet (eierens vei og kjøringer mot ModelGateway), standard av. Ingen planlagt kjøring.
     "JARVIS_EV_EVAL_RUNS",
+    // WP-EV8 del a: utgivelsesregisteret. Kun eksakt `on` = på, usatt/tom = av, ALT annet nekter (api: oppstart; CLI: exit 2). API-et leser kun (seksjonen i Evolusjon-senteret); registeret skrives kun av CLI-en i migrate.
+    "JARVIS_EV_RELEASE_PLANE",
     // D-414: «chat først» - bakgrunnsformål venter mens chat pågår (maks / stillhet, ms).
     "JARVIS_BACKGROUND_YIELD_MAX_MS", "JARVIS_BACKGROUND_YIELD_QUIET_MS", "JARVIS_TRACE_FILE", "JARVIS_VOICE_URL", "JARVIS_COUNCIL_AUTO_MAX_PER_HOUR",
     // WP-D4 (JARVIS-033): kandidatkjeden for vanlig prat og om den siste reserven (D-354/D-404) er tillatt.
@@ -646,6 +648,12 @@ export const SERVICE_ENV = {
     "JARVIS_CONSTITUTION_PUBKEY_SHA256", "JARVIS_CONSTITUTION_MIN_VERSION",
     // WP-CI1a: erfaringsregister-CLI-en (ops/nas/experience-ledger.sh) kjører her og viser flagget i `status` (innsyn og sletting virker uansett). Kun eksakt «true» er PÅ. Ingen hemmeligheter.
     "JARVIS_CI_EXPERIENCE",
+    // WP-EV8 del a: utgivelses-CLI-en (ops/nas/release.sh) kjører her og er det ENESTE stedet registeret skrives. Kun eksakt `on` = på; usatt/tom = av (skrivende kommandoer nektes); alt annet nekter. Ingen hemmeligheter.
+    // Den leser også JARVIS_CONSTITUTION_* (over): deploy-budsjettet kommer kun fra den verifiserte konstitusjonen.
+    "JARVIS_EV_RELEASE_PLANE",
+    // WP-EV8 del a: utgivelses-CLI-en bygger SLO-rapporten med SAMME komponering som api-et (`createConfiguredSloReportProvider`), så et brudd på et utvidet tjenestemål fryser utgivelsen også her. Kun eksakt `on`; usatt = grunnrapporten.
+    // De to siste velger hvilke lesninger som er med (hjerteslag, vellykkede utfall). Kun lesing; ingen hemmeligheter.
+    "JARVIS_EV_SLO_EXTENDED", "JARVIS_WORKER_REGISTRY", "JARVIS_EV_OUTCOME_LEDGER",
     // WP-MCE1: eier-CLI-en for sikkerhetsnivå (ops/nas/empire-tier.sh) og tilkoblings-CLI-en (ny tilkobling avstemmer nivået) kjører her. Kun eksakt `on` er PÅ. Ingen hemmeligheter.
     "JARVIS_EMPIRE",
     "JARVIS_MC_VAULT_V2", "INFISICAL_ENV"],

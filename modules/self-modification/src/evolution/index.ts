@@ -8,6 +8,9 @@ export * from "./radar.ts";
 export * from "./evals.ts";
 export * from "./supply-chain.ts";
 export * from "./release-gate.ts";
+// WP-EV8 del a: utgivelsesregisteret (rene regler + LESE-siden). Skriveren (`release-writer.ts`) er bevisst IKKE eksportert her.
+export * from "./release-register.ts";
+export * from "./release-store.ts";
 export * from "./heal.ts";
 export * from "./memory-maintenance.ts";
 export * from "./model-autopilot.ts";

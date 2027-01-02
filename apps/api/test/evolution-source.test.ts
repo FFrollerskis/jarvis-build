@@ -6,7 +6,7 @@ import type { ConnectorStatus } from "@jarvis/tool-gateway";
 import type { Ev0BootStatus } from "../src/ev0-boot.ts";
 import type { BackupStatusRead, BackupStatusSnapshot } from "../src/backup-status.ts";
 import {
-  MAINTENANCE_COVERAGE, boundariesSection, buildEvolutionReport, costSection, createEvolutionReportProvider, credentialsSection, dormantSection, goldenSection, healSection, maintenanceSection, memorySection, memorySourceKind, modelRouteSection, proposalsSection, radarSection, redTeamSection,
+  MAINTENANCE_COVERAGE, boundariesSection, buildEvolutionReport, computeFreeze, costSection, createEvolutionReportProvider, credentialsSection, dormantSection, goldenSection, healSection, maintenanceSection, memorySection, memorySourceKind, modelRouteSection, proposalsSection, radarSection, redTeamSection,
   type EvolutionContext, type EvolutionSourceDeps
 } from "../src/evolution-source.ts";
 import { MAINTENANCE_CATALOG } from "@jarvis/self-modification";
@@ -104,6 +104,33 @@ describe("EV-0/EV-8: endringsgrenser og frys", () => {
     expect(s.status).toBe("UNKNOWN");
     expect(s.summary_no).toContain("tjenestemål (SLO)");
     expect(s.summary_no).toContain("åpne hendelser");
+  });
+
+  /** Porten med en utvidet rapport (`JARVIS_EV_SLO_EXTENDED=on`): DOMMEN (som EV-19-planen og EV-beredskapen også leser) følger utgivelsesregelen, ikke bare funnteksten. */
+  const goal = (id: string, status: "OK" | "BREACH" | "UNKNOWN", extra: { read_failed?: true } = {}) => ({ ...okSlo().slos[0]!, id, status, ...extra });
+  const verdictFor = async (...slos: SloReport["slos"]) => {
+    const ctx = ctxOf(deps({ slo: async () => ({ ...okSlo(), slos }), handlers: [[/FROM incidents/, () => [{ n: 0 }]]] }));
+    return { state: await computeFreeze(ctx), section: await boundariesSection(ctx) };
+  };
+
+  it("utvidet rapport: en lesing som feilet fryser dommen selv om et grunnmål er målt og ingenting er brutt", async () => {
+    const { state, section } = await verdictFor(goal("chat_success", "OK"), goal("worker_availability", "UNKNOWN", { read_failed: true }));
+    expect(state.verdict).toMatchObject({ frozen: true, reasons: ["observability_missing"] });
+    expect(section.status).toBe("UNKNOWN");
+    expect(section.findings.join("\n")).toContain("observerbarhet mangler");
+    expect(section.findings.join("\n")).not.toContain("Change freeze er av");
+  });
+
+  it("utvidet rapport: bare utvidede mål målt fryser dommen; et målt grunnmål uten lesefeil gjør det ikke", async () => {
+    const onlyExtended = await verdictFor(goal("chat_success", "UNKNOWN"), goal("worker_availability", "OK"));
+    expect(onlyExtended.state.verdict).toMatchObject({ frozen: true, reasons: ["observability_missing"] });
+    const measured = await verdictFor(goal("chat_success", "OK"), goal("worker_availability", "UNKNOWN"));
+    expect(measured.state.verdict).toMatchObject({ frozen: false, reasons: [] });
+  });
+
+  it("grunnrapporten (flagg AV) dømmes som før: en lesbar rapport er nok", async () => {
+    const base = await verdictFor(goal("chat_success", "UNKNOWN"));
+    expect(base.state.verdict).toMatchObject({ frozen: false, reasons: [] });
   });
 });
 

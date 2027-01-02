@@ -9,7 +9,7 @@ import { OUTCOME_LEDGER_FLAG, OUTCOME_LEDGER_JOB, OUTCOME_LEDGER_SWEEP_HOUR } fr
 
 /**
  * WP-EV11 punkt 8: KOBLINGEN er flagget og er minst mulig. Kildevakter (filene leses som tekst) som låser at:
- *  - `JARVIS_EV_OUTCOME_LEDGER` og `JARVIS_EV_OUTCOME_RETENTION_DAYS` står kun i api sitt manifest, i compose og i `.env.example` (kommentert, AV), og at flagget leses KUN i koblingen (aldri i `main.ts`, aldri i en annen kildefil);
+ *  - `JARVIS_EV_OUTCOME_LEDGER` står i api sitt manifest og i migrate sitt (utgivelses-CLI-en leser vellykkede utfall til SLO-rapporten, WP-EV8), `JARVIS_EV_OUTCOME_RETENTION_DAYS` kun i api sitt, i compose og i `.env.example` (kommentert, AV), og flagget leses KUN i koblingen (aldri i `main.ts`, aldri i en annen kildefil);
  *  - `main.ts` har nøyaktig de tre tilleggene (bygging av koblingen, ÉN betinget spredning av seksjonen i `evolutionSourceDeps`, ÉN betinget jobb) og aldri importerer pakken direkte;
  *  - jobben er klassifisert (`MAINTENANCE_JOBS`) og er fra WP-MC9a et ordinært `run…ForAllTenants`-sveip (`runOutcomeLedgerSweepForAllTenants`, sveipregisterets rad 24: d442-mønsteret og dens liste gjelder den);
  *  - `apps/worker`, `evolution-source.ts` og Evolusjon-senteret kjenner ikke lageret (seksjonen kommer inn kun via den eksisterende `extraSections`-kroken).
@@ -36,21 +36,23 @@ function walk(dir: string, out: string[] = []): string[] {
 const sources = (...roots: string[]): string[] => roots.flatMap((r) => walk(join(ROOT, r))).filter((f) => !f.includes("/test/") && !f.includes("/node_modules/"));
 const rel = (file: string): string => file.slice(ROOT.length);
 
-describe("variablene: kun api, compose og `.env.example` (kommentert, AV)", () => {
-  it("begge står i api sitt manifest og ingen annen tjeneste får dem (worker, voice, browser, migrate)", () => {
+describe("variablene: api (og flagget i migrate), compose og `.env.example` (kommentert, AV)", () => {
+  it("begge står i api sitt manifest; KUN flagget står også i migrate (utgivelses-CLI-en leser vellykkede utfall), og worker, voice og browser får ingen av dem", () => {
     for (const name of [FLAG, RETENTION]) {
       expect(SERVICE_ENV.api, name).toContain(name);
-      for (const service of ["worker", "voice", "browser", "migrate"] as const) expect(SERVICE_ENV[service], `${service} ${name}`).not.toContain(name);
+      for (const service of ["worker", "voice", "browser"] as const) expect(SERVICE_ENV[service], `${service} ${name}`).not.toContain(name);
     }
+    expect(SERVICE_ENV.migrate).toContain(FLAG);
+    expect(SERVICE_ENV.migrate, "oppbevaringen gjelder kun api (CLI-en har verken jobb eller skriver)").not.toContain(RETENTION);
     expect(OUTCOME_LEDGER_FLAG).toBe(FLAG);
   });
 
-  it("compose har nøyaktig én linje per variabel (generert fra manifestet), og verdiene er tomme som standard (`${NAVN:-}`)", () => {
+  it("compose har nøyaktig én linje per tjeneste og variabel (generert fra manifestet), og verdiene er tomme som standard (`${NAVN:-}`)", () => {
     const compose = raw("infra/local/docker-compose.yml").split("\n");
-    for (const name of [FLAG, RETENTION]) {
+    for (const [name, services] of [[FLAG, 2], [RETENTION, 1]] as const) {
       const lines = compose.filter((l) => l.trim().startsWith(`${name}:`));
-      expect(lines, name).toHaveLength(1);
-      expect(lines[0]?.trim(), name).toBe(`${name}: "\${${name}:-}"`);
+      expect(lines, name).toHaveLength(services);
+      for (const line of lines) expect(line.trim(), name).toBe(`${name}: "\${${name}:-}"`);
     }
   });
 

@@ -174,7 +174,7 @@ import { isProductionEnv } from "./seed.ts";
 import { ConversationEngine } from "./conversation.ts";
 import { loadPersonalityConfig } from "./personality-config.ts";
 import { executiveHandler } from "./executive.ts";
-import { buildSloReaders, createSloReportProvider } from "./slo-source.ts";
+import { buildSloReaders, createConfiguredSloReportProvider } from "./slo-source.ts";
 import { parseIncidentProducerConfig, startApiIncidentProducers } from "./incident-producers.ts";
 import { startDiagnosticIndexProjector } from "./diagnostic-index-wiring.ts";
 import { startExperienceLedger } from "./experience-ledger-wiring.ts";
@@ -182,6 +182,8 @@ import { empireOrExit } from "./empire-wiring.ts";
 import { startKnowledgeGaps } from "./knowledge-gap-wiring.ts";
 import { createInfraStatusSource } from "./infra-status-source.ts";
 import { createRadarState, radarSweepFailures } from "./evolution-radar.ts";
+import { REPO_CONSTITUTION_DIR } from "./release-signals.ts";
+import { createReleasePlaneView, releasePlaneEnabledOrExit } from "./release-view.ts";
 import { radarPersistenceOrExit } from "./evolution-radar-wiring.ts";
 import { evalLabWiringOrExit } from "./eval-lab-wiring.ts";
 import { createEvolutionReadinessProvider, createEvolutionReportProvider, type EvolutionSourceDeps } from "./evolution-source.ts";
@@ -350,10 +352,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   Object.assign(financeSweepOptions, { connectorFrozen });
   // EV-2 (D-417): SLO/drift/dataskvalitet fra eksisterende observerbarhet (cost_events, tool_executions, tasks, memory_items) - ingen parallell telemetri.
   // WP-EV2: flere tjenestemål, baselines (eval-score, kost per vellykket utfall) og datakvalitetstellinger KUN med `JARVIS_EV_SLO_EXTENDED=on` (eksakt, lest én gang her). AV (standard) er rapporten uendret. Hjerteslag og vellykkede utfall leses bare når sine egne flagg er på.
+  // Komponeringen er felles med eierens utgivelses-CLI (`release-main.ts`), så senteret og CLI-en fryser på de samme tjenestemålene.
   const { successTasks } = outcomeLedger;
-  const sloReports = createSloReportProvider(pool, owner.tenant_id, process.env["JARVIS_EV_SLO_EXTENDED"] === "on"
-    ? { extended: { ...(workerRegistryConfig === null ? {} : { workers: new PgWorkerRegistry(pool) }), ...(successTasks === undefined ? {} : { outcomes: successTasks }) } }
-    : {});
+  const sloReports = createConfiguredSloReportProvider(pool, owner.tenant_id, process.env, successTasks);
   Object.assign(selfModelReaders, buildSloReaders(sloReports));
   // WP-B (D-452): evolusjonsportene (EV-0…EV-23) i OBSERVASJONSMODUS - kun lesing av eksisterende observerbarhet, `acts: false`. Selvendring er fortsatt frosset (D-397).
   // EV-3: radaren er INERT uten `JARVIS_RADAR_SOURCES` (ingen nettverkskall). Kildene velges av eieren; innholdet går gjennom sikkerhetssonen og vises aldri (kun status og tall). Lagres bare med `JARVIS_EV_RADAR_PERSIST=on` (WP-EV3).
@@ -386,6 +387,14 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(outcomeLedger.section ? { extraSections: [outcomeLedger.section] } : {})
   };
   const evolutionReports = createEvolutionReportProvider(evolutionSourceDeps);
+  // WP-EV8 del a (HF2 §15): lesebildet av utgivelsesregisteret i Evolusjon-senteret - KUN med JARVIS_EV_RELEASE_PLANE=on (eksakt; en annen ikke-tom verdi stopper oppstarten). AV = ingen lesing og ingen seksjon. Kun lesing:
+  // registeret skrives kun av eierens CLI (`release-main.ts`), som api-prosessen aldri importerer (check:containment).
+  const releasePlane = releasePlaneEnabledOrExit(process.env)
+    ? createReleasePlaneView({
+      pool, tenantId: owner.tenant_id, env: process.env, configDir: REPO_CONSTITUTION_DIR, slo: sloReports,
+      killSwitchActive: async () => (await selfModelControls.getControlState()).kill_switch.active
+    })
+    : undefined;
   const evolutionReadiness = createEvolutionReadinessProvider(evolutionSourceDeps);
   // WP-D4 (JARVIS-033/036/078): AI Mesh-status (`executive.get_ai_mesh_status`) - leverandørhelse i prosessen + cost_events siste 7 døgn. Kun lesing; gjør aldri et modellkall.
   const aiMeshReports = createAiMeshReportProvider({
@@ -1010,6 +1019,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     modelGateway: gateway, runRate: new RunRateService(pool), councilLimiter: councilAutoLimiter, evolutionReport: evolutionReports, maxActiveJobs: MAX_ACTIVE_JOBS,
     // WP-B3 (D-475, EV-22): Evolusjon-senteret (kun med JARVIS_CONTROL_CENTER_EVOLUTION=on) leser samme rapport + beredskap + oppstartssjekk, bundet til eierens tenant.
     evolutionReadiness, ev0Status: () => getLastEv0BootStatus(), evolutionTenantId: owner.tenant_id,
+    ...(releasePlane ? { releasePlane } : {}),
     valueReport: (tenantId) => lateExecutive().getValueReport(tenantId), infraStatus: (tenantId) => lateExecutive().getInfraStatus(tenantId),
     ...(backupStatusSource ? { backupStatus: backupStatusSource } : {}), processStartedAt: () => processStartedAt,
     ...(goldenSuiteRunner ? { goldenSuite: goldenSuiteRunner } : {}),

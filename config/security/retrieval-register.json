@@ -1111,6 +1111,12 @@
       "reason_code": "SWEEP_MAINTENANCE",
       "justification": "WP-JX5a: vedlikeholdssveipet finner sesjoner som skal utløpe eller gjenopprettes og rydder utløpte sesjoner; radene brukes kun til overganger og sletting i eierens egen tenant og gis aldri til en kaller.",
       "symbols": ["TelephonyStore.listDue", "TelephonyStore.purgeExpired"]
+    },
+    {
+      "file": "apps/api/src/release-signals.ts",
+      "reason_code": "AUTHZ_OR_WRITE_PATH",
+      "justification": "WP-EV8 del a: utgivelsesporten leser KUN dom, kjøringsstatus og request_id for én eval-sammenligning (tenant og rom via RLS) for å avgjøre en skriving; verdiene gis aldri til en kaller, kun en lukket avslagskode eller sammenligningens id.",
+      "symbols": ["readEvalFact"]
     }
   ]
 }
