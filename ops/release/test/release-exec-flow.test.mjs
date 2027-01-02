@@ -108,11 +108,11 @@ describe.skipIf(process.platform === "win32")("release-exec: grunnlinje, tørrkj
     expect(ups).toHaveLength(1);
     expect(ups[0].slice(ups[0].indexOf("up"))).toEqual(["up", "-d", "--no-build", "--no-deps", "--force-recreate", "api", "worker"]);
 
-    // Register-kallene (porten) kjørte alltid med LKG-imaget, aldri med kandidaten; etter grunnlinjen gjennom den egne betrodde taggen.
+    // Register-kallene (porten) kjørte alltid med LKG-imaget, aldri med kandidaten; etter grunnlinjen pinnet til image-ID-en, så ingen tagg kan bytte det.
     const calls = world.docker().registerCalls;
     expect(calls.length).toBeGreaterThan(3);
     for (const call of calls) expect(call.image, call.args.join(" ")).toBe(world.localLkg().current.images.migrate);
-    for (const call of calls.slice(1)) expect(call.ref, call.args.join(" ")).toBe("localhost/jarvis-release/migrate:trusted");
+    for (const call of calls.slice(1)) expect(call.ref, call.args.join(" ")).toBe(world.localLkg().current.images.migrate);
 
     world.setStage(release, "full");
     const full = await deploy(world, release, "full", ["--with-migrations", ...APPLY]);
@@ -186,7 +186,7 @@ describe.skipIf(process.platform === "win32")("release-exec: grunnlinje, tørrkj
       [{ privileged: true }, "privilege_change_requires_manual_update", "api.privileged"],
       [{ build: { ...composeDoc().services.api.build, ssh: ["default"] } }, "privilege_change_requires_manual_update", "api.build"],
       [{ post_start: [{ command: "id", user: "root", privileged: true }] }, "privilege_change_requires_manual_update", "api.post_start"],
-      [{ deploy: { resources: { reservations: { devices: [{ capabilities: ["gpu"] }] } } } }, "privilege_change_requires_manual_update", "api.deploy.devices"],
+      [{ deploy: { resources: { reservations: { devices: [{ capabilities: ["gpu"] }] } } } }, "privilege_change_requires_manual_update", "api.deploy"],
       [{ healthcheck: undefined }, "privilege_change_requires_manual_update", "api.healthcheck"],
       [{ healthcheck: { disable: true } }, "privilege_change_requires_manual_update", "api.healthcheck"],
       [{ healthcheck: { test: ["NONE"] } }, "privilege_change_requires_manual_update", "api.healthcheck"],
@@ -202,9 +202,9 @@ describe.skipIf(process.platform === "win32")("release-exec: grunnlinje, tørrkj
     expect(events(world).filter((e) => e.type === "deploy")).toEqual([]);
   });
 
-  it("endret miljø og kommando i en bygd tjeneste er lov (det er slik nye flagg rulles ut)", async () => {
+  it("en endret miljøverdi i en bygd tjeneste er lov (det er slik nye flagg rulles ut)", async () => {
     const doc = composeDoc();
-    doc.services.api = { ...doc.services.api, command: ["node", "server.js"], environment: { ...doc.services.api.environment, JARVIS_NEW_FLAG: "on" } };
+    doc.services.api = { ...doc.services.api, environment: { ...doc.services.api.environment, JARVIS_NEW_FLAG: "on" } };
     const { world, release } = await ready({ files: { "infra/local/docker-compose.yml": doc } });
     const result = await deploy(world, release, "canary");
     expect(result.code, result.all).toBe(0);

@@ -31,10 +31,12 @@ function envFile(path) {
   return out;
 }
 
-const interpolate = (text, env) => text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?])([^}]*))?\}/g, (_, name, op, arg) => {
+const interpolate = (text, env) => text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])([^}]*))?\}/g, (_, name, op, arg) => {
   const value = env[name];
   if (op === ":-") return value ? value : (arg ?? "");
   if (op === "-") return value !== undefined ? value : (arg ?? "");
+  if (op === ":+") return value ? (arg ?? "") : "";
+  if (op === "+") return value !== undefined ? (arg ?? "") : "";
   if (op === ":?" || op === "?") {
     if (value === undefined || (op === ":?" && value === "")) fail(`required variable ${name} is missing`);
     return value;
@@ -42,7 +44,8 @@ const interpolate = (text, env) => text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:
   return value ?? "";
 });
 
-function model(files, envPath, projectArg) {
+/** `resolve: false` etterligner `config --no-interpolate`: uttrykkene står igjen og `env_file` beholdes som egen liste (slås IKKE inn i `environment`). */
+function model(files, envPath, projectArg, { resolve: resolved = true } = {}) {
   const env = { ...envFile(envPath), ...process.env };
   let merged = null;
   for (const file of files) {
@@ -53,9 +56,25 @@ function model(files, envPath, projectArg) {
   }
   const dir = dirname(resolve(files[0]));
   const name = projectArg ?? env.COMPOSE_PROJECT_NAME ?? merged.name ?? basename(dir);
-  const deep = (v) => (Array.isArray(v) ? v.map(deep) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : typeof v === "string" ? interpolate(v, env) : v);
+  const deep = (v) => (Array.isArray(v) ? v.map(deep) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : typeof v === "string" && resolved ? interpolate(v, env) : v);
   const services = deep(merged.services);
-  for (const service of Object.values(services)) if (service.build) service.build = { ...service.build, context: resolve(dir, service.build.context) };
+  for (const service of Object.values(services)) {
+    if (service.build) service.build = { ...service.build, context: resolve(dir, service.build.context) };
+    if (!service.env_file) continue;
+    const paths = [service.env_file].flat().map((p) => resolve(dir, typeof p === "string" ? p : p.path));
+    if (!resolved) {
+      service.env_file = paths.map((path) => ({ path, required: true }));
+      continue;
+    }
+    // Som compose: filene slås inn i `environment` (eksplisitte verdier vinner) og `env_file` forsvinner.
+    const fromFiles = {};
+    for (const path of paths) {
+      if (!existsSync(path)) fail(`env file not found: ${path}`);
+      Object.assign(fromFiles, deep(envFile(path)));
+    }
+    service.environment = { ...fromFiles, ...(service.environment ?? {}) };
+    delete service.env_file;
+  }
   return { name, services, networks: deep(merged.networks ?? {}), volumes: deep(merged.volumes ?? {}), files: files.map((f) => resolve(f)) };
 }
 
@@ -71,6 +90,8 @@ function contextFiles(root, dir = root) {
 }
 
 const imageRef = (m, service) => m.services[service]?.image ?? `${m.name}-${service}`;
+/** En referanse kan også være image-id-en selv (`image: sha256:…`). */
+const imageOf = (state, ref) => (state.records[ref] ? ref : state.images[ref]);
 
 function build(state, m, services) {
   for (const name of services) {
@@ -118,7 +139,7 @@ function up(state, m, services) {
       save(state);
       fail(`fake up failed after ${started} services`);
     }
-    const image = state.images[imageRef(m, name)] ?? (m.services[name].build ? null : `sha256:${sha(imageRef(m, name))}`);
+    const image = imageOf(state, imageRef(m, name)) ?? (m.services[name].build ? null : `sha256:${sha(imageRef(m, name))}`);
     if (!image) fail(`no image for ${name}`);
     const behaviour = state.records[image]?.behaviour ?? {};
     const health = m.services[name].healthcheck ? (behaviour.health?.[name] ?? "healthy") : "none";
@@ -215,12 +236,12 @@ function run(state, m, rest) {
   const [serviceName, ...command] = rest.slice(options.length);
   const service = m.services[serviceName];
   if (!service) fail(`no such service: ${serviceName}`);
-  let image = state.images[imageRef(m, serviceName)];
+  let image = imageOf(state, imageRef(m, serviceName));
   // Som compose: `run` BYGGER et manglende image fra oppsettet (her telles det, så testene kan se at utføreren aldri utløser det).
   if (!image && service.build) {
     state.implicitBuilds = [...(state.implicitBuilds ?? []), imageRef(m, serviceName)];
     build(state, m, [serviceName]);
-    image = state.images[imageRef(m, serviceName)];
+    image = imageOf(state, imageRef(m, serviceName));
   }
   if (!image) fail(`no such image: ${imageRef(m, serviceName)}`);
   const record = state.records[image];
@@ -264,8 +285,10 @@ function compose(state, argv) {
     i += 1;
   }
   const [command, ...rest] = argv.slice(i);
-  const m = model(files, envPath, project);
+  const raw = rest.includes("--no-interpolate");
+  const m = model(files, envPath, project, { resolve: !raw });
   if (command === "config") {
+    state.configCalls = [...(state.configCalls ?? []), { files: m.files, buildSha: process.env.JARVIS_BUILD_SHA ?? null, raw }];
     process.stdout.write(JSON.stringify({ name: m.name, services: m.services, networks: m.networks, volumes: m.volumes }));
     return;
   }

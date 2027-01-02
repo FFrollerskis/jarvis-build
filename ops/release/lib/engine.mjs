@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { dirname, join, posix, sep } from "node:path";
 import { parseOffsiteConfig } from "../../backup/lib/offsite.mjs";
+import { differingParts, newHostVariables, referencedRepoPaths, releasePlaneEnvChanges, reservedImages, serviceChanges } from "./compose-guard.mjs";
 import { scanMigrations } from "./migration-scan.mjs";
 import { RegisterError } from "./register.mjs";
 import { StateError, UNFINISHED_PHASES } from "./state.mjs";
@@ -37,8 +38,8 @@ class Failure extends Error {
 
 export const MIGRATIONS_DIR = "modules/core/src/db/migrations";
 const LOCAL_TAG = "localhost/jarvis-release";
-/** Filer i infra/local som utrullingen selv tar med (compose, env-generatoren, profilene, Dockerfiles, seccomp). Alt annet (f.eks. bootstrap-SQL) krever manuell oppdatering. */
-const DEPLOYABLE_INFRA = /^infra\/local\/(?:docker-compose\.yml|service-env\.mjs|profiles\/.+|[^/]+\.Dockerfile|[^/]+\.seccomp\.json)$/;
+/** Filer i infra/local som utrullingen selv tar med (compose, env-generatoren, profilene). Alt annet - også Dockerfiles og seccomp-profiler - krever manuell oppdatering. */
+const DEPLOYABLE_INFRA = /^infra\/local\/(?:docker-compose\.yml|service-env\.mjs|profiles\/.+)$/;
 const MIGRATE_TIMEOUT_MS = 30 * 60_000;
 
 const short = (sha) => String(sha).slice(0, 12);
@@ -69,45 +70,6 @@ export function servicesOf(config) {
   const longRunning = built.filter((name) => (config.services[name].restart ?? "no") !== "no");
   const image = (name) => config.services[name]?.image ?? `${config.name}-${name}`;
   return { all, built, longRunning, image };
-}
-
-/** Alt utenom de byggede tjenestene: andre tjenester, nettverk, volumer osv. (`x-`-felt er alt løst inn i tjenestene). */
-function fixedParts(canonical) {
-  const services = Object.fromEntries(Object.entries(canonical.services).filter(([, s]) => s?.build === undefined));
-  const top = Object.fromEntries(Object.entries(canonical).filter(([key]) => key !== "services" && key !== "name" && !key.startsWith("x-")));
-  return { services, top };
-}
-
-function differingParts(before, after) {
-  const a = fixedParts(before);
-  const b = fixedParts(after);
-  const out = [];
-  for (const name of new Set([...Object.keys(a.services), ...Object.keys(b.services)])) if (JSON.stringify(a.services[name]) !== JSON.stringify(b.services[name])) out.push(`tjeneste ${name}`);
-  for (const key of new Set([...Object.keys(a.top), ...Object.keys(b.top)])) if (JSON.stringify(a.top[key]) !== JSON.stringify(b.top[key])) out.push(`seksjonen ${key}`);
-  return out.sort();
-}
-
-/**
- * Felt i de BYGDE tjenestene som gir rettigheter, nettverks- eller vertstilgang, også under bygg (`build`: kontekst, ssh, hemmeligheter, privilegier). Endres de, rulles utgivelsen ut for hånd og en ny
- * grunnlinje registreres. Miljø og kommando kan endres: det er slik vanlige utgivelser skrur på flagg.
- */
-const PRIVILEGE_KEYS = Object.freeze([
-  "build", "cap_add", "cap_drop", "cgroup", "cgroup_parent", "configs", "device_cgroup_rules", "devices", "gpus", "group_add", "ipc", "network_mode", "networks", "pid", "ports", "post_start",
-  "pre_stop", "privileged", "read_only", "runtime", "secrets", "security_opt", "sysctls", "tmpfs", "use_api_socket", "user", "userns_mode", "uts", "volumes", "volumes_from"
-]);
-
-function privilegeChanges(before, after, built) {
-  const out = [];
-  const gpuReservations = (service) => JSON.stringify(service.deploy?.resources?.reservations?.devices);
-  for (const name of built) {
-    const a = before.services[name];
-    const b = after.services[name];
-    for (const key of PRIVILEGE_KEYS) if (JSON.stringify(a[key]) !== JSON.stringify(b[key])) out.push(`${name}.${key}`);
-    if (gpuReservations(a) !== gpuReservations(b)) out.push(`${name}.deploy.devices`);
-    // En fjernet eller avslått helsesjekk ville gjort helsevurderingen etter byttet blind.
-    if (a.healthcheck && (!b.healthcheck || b.healthcheck.disable === true || b.healthcheck.test?.[0] === "NONE")) out.push(`${name}.healthcheck`);
-  }
-  return out;
 }
 
 const pickLkg = (lkg) => ({
@@ -164,10 +126,40 @@ export function createEngine(deps) {
     return path;
   }
 
-  /** Env-uavhengig rendring (`JARVIS_BUILD_SHA` nøytralisert): hashen i baseline, utrulling og rollback er sammenlignbar. */
-  async function render(root, project) {
-    const config = await docker.config({ files: composeFiles(root), project, env: { JARVIS_BUILD_SHA: "" } });
+  /** Rendringen med `buildSha` i `JARVIS_BUILD_SHA`. Standard "" (env-uavhengig): hashen i baseline, utrulling og rollback er sammenlignbar. */
+  async function render(root, project, buildSha = "") {
+    const config = await docker.config({ files: composeFiles(root), project, env: { JARVIS_BUILD_SHA: buildSha } });
     return { config, canonical: canonicalConfig(config, root) };
+  }
+
+  /** Uinterpolert: uttrykkene og `env_file` slik commiten skrev dem. */
+  async function renderRaw(root, project) {
+    return canonicalConfig(await docker.config({ files: composeFiles(root), project, env: { JARVIS_BUILD_SHA: "" } }, { interpolate: false }), root);
+  }
+
+  /** Det commiten får endre i compose og filene oppsettet leser (se `compose-guard.mjs`). Begge sider sees med variablene utrullingen bruker, og uinterpolert. */
+  async function guardCompose({ lkgSha, head, lkgDir, headDir, project }) {
+    const before = await render(lkgDir, project, head);
+    const after = await render(headDir, project, head);
+    const raw = { before: await renderRaw(lkgDir, project), after: await renderRaw(headDir, project) };
+    const views = [[before.canonical, after.canonical], [raw.before, raw.after]];
+    const services = servicesOf(after.config);
+    const previous = servicesOf(before.config);
+    // Også de LANGTKJØRENDE: en tjeneste som går til `restart: "no"` ville verken bli byttet eller helsesjekket.
+    if (["all", "built", "longRunning"].some((set) => JSON.stringify(services[set]) !== JSON.stringify(previous[set]))) {
+      throw new Refusal(["service_set_changed"], ["tjenestene i compose (eller hvilke som kjører hele tiden) er endret siden LKG: rull ut for hånd og registrer en ny grunnlinje"]);
+    }
+    const refuseIf = (reason, details) => {
+      if (details.length > 0) throw new Refusal([reason], details);
+    };
+    refuseIf("infra_change_requires_manual_update", differingParts(views));
+    refuseIf("reserved_image_reference", reservedImages([after.canonical, raw.after]));
+    refuseIf("privilege_change_requires_manual_update", serviceChanges(views, services.built));
+    refuseIf("release_plane_change_requires_manual_update", releasePlaneEnvChanges(views));
+    refuseIf("new_host_variable_requires_manual_update", newHostVariables(raw.before, raw.after));
+    const composeDir = posix.dirname(composeRel[0]);
+    await checkInfra(lkgSha, head, [...new Set([...referencedRepoPaths(raw.before, composeDir), ...referencedRepoPaths(raw.after, composeDir)])]);
+    return services;
   }
 
   const asRefusal = async (work) => {
@@ -187,8 +179,9 @@ export function createEngine(deps) {
     const imageId = lkg?.images?.migrate;
     if (!imageId || !(await git.hasCommit(lkg.git_sha)) || (await docker.imageId(imageId)) !== imageId) return null;
     const dir = await exportCommit(lkg.git_sha, temporary);
+    // Taggen holder imaget i live; overstyringen peker på image-ID-en, så ingen tagg kan bytte hva register-kallene kjører.
     await docker.tag(imageId, `${LOCAL_TAG}/migrate:trusted`);
-    const override = writeOverride(temporary ? dirname(dir) : state.root, "override-trusted.json", { migrate: { image: `${LOCAL_TAG}/migrate:trusted`, pull_policy: "never" } });
+    const override = writeOverride(temporary ? dirname(dir) : state.root, "override-trusted.json", { migrate: { image: imageId, pull_policy: "never" } });
     return { files: [...composeFiles(dir), override], project };
   }
 
@@ -278,10 +271,14 @@ export function createEngine(deps) {
     return result;
   }
 
-  async function checkInfra(lkgSha, headSha) {
-    const index = async (sha) => new Map((await git.tree(sha, "infra/local")).map((e) => [e.path, `${e.mode}:${e.oid}`]));
+  /** Infra-filer utenom det utrullingen selv tar med, og filene oppsettet viser til (`referenced`: Dockerfile, seccomp, env-/monterte filer): endret = manuell vei. */
+  async function checkInfra(lkgSha, headSha, referenced) {
+    const index = async (sha) => new Map((await git.tree(sha)).map((e) => [e.path, `${e.mode}:${e.oid}`]));
     const [before, after] = await Promise.all([index(lkgSha), index(headSha)]);
-    const changed = [...new Set([...before.keys(), ...after.keys()])].filter((p) => before.get(p) !== after.get(p) && !DEPLOYABLE_INFRA.test(p)).sort();
+    const paths = [...new Set([...before.keys(), ...after.keys()])].filter((p) => before.get(p) !== after.get(p));
+    const infra = paths.filter((p) => p.startsWith("infra/local/") && !DEPLOYABLE_INFRA.test(p));
+    const read = paths.filter((p) => referenced.some((r) => r === "" || p === r || p.startsWith(`${r}/`)));
+    const changed = [...new Set([...infra, ...read])].sort();
     if (changed.length > 0) throw new Refusal(["infra_change_requires_manual_update"], changed);
   }
 
@@ -306,20 +303,11 @@ export function createEngine(deps) {
     // Uten `-p` velger compose navnet selv: endrer commiten det, ville utrullingen startet et NYTT prosjekt ved siden av det kjørende.
     const lkgProject = (await render(lkgDir, undefined)).config.name;
     if (lkgProject !== project) throw new Refusal(["project_name_changed"], [`compose-prosjektet er «${project}» i commiten og «${lkgProject}» i LKG: rull ut for hånd og registrer en ny grunnlinje`]);
-    const before = await render(lkgDir, project);
-    const after = await render(headDir, project);
-    const services = servicesOf(after.config);
-    const previous = servicesOf(before.config);
-    // Også de LANGTKJØRENDE: en tjeneste som går til `restart: "no"` ville verken bli byttet eller helsesjekket.
-    if (["all", "built", "longRunning"].some((set) => JSON.stringify(services[set]) !== JSON.stringify(previous[set]))) {
-      throw new Refusal(["service_set_changed"], ["tjenestene i compose (eller hvilke som kjører hele tiden) er endret siden LKG: rull ut for hånd og registrer en ny grunnlinje"]);
-    }
-    const parts = differingParts(before.canonical, after.canonical);
-    if (parts.length > 0) throw new Refusal(["infra_change_requires_manual_update"], parts);
-    const privileges = privilegeChanges(before.canonical, after.canonical, services.built);
-    if (privileges.length > 0) throw new Refusal(["privilege_change_requires_manual_update"], privileges);
-    await checkInfra(lkg.git_sha, head);
+    const services = await guardCompose({ lkgSha: lkg.git_sha, head, lkgDir, headDir, project });
     await assertImagesPresent(lkg.images, services.built, "lkg_image");
+    // Tilbakebyttet bruker LKG-oppsettet med LKG-ens egen sha; config_hash regnes env-uavhengig.
+    const before = await render(lkgDir, project, lkg.git_sha);
+    const after = await render(headDir, project);
 
     trusted.ctx = await trustedContext(lkg, project, temporary);
     if (trusted.ctx === null) throw new Refusal(["lkg_image_missing"], ["LKG-imaget for migrate finnes ikke lokalt"]);
@@ -643,7 +631,7 @@ export function createEngine(deps) {
     if (!target) throw new Refusal(["no_rollback_target"], ["ingen LKG i registeret eller lokalt"]);
     if (!(await git.hasCommit(target.git_sha))) throw new Refusal(["lkg_commit_unavailable"], [`commiten ${target.git_sha} finnes ikke lokalt (git fetch)`]);
     const targetDir = await exportCommit(target.git_sha, !apply);
-    const rendered = await render(targetDir, project);
+    const rendered = await render(targetDir, project, target.git_sha);
     const services = servicesOf(rendered.config);
     await assertImagesPresent(target.images, services.built, "lkg_image");
     const states = await runningStates(checkout(project), services.longRunning);
@@ -681,7 +669,7 @@ export function createEngine(deps) {
       warn(`ROLLBACK FEILET (${failure?.code ?? "error"}${failure?.detail ? `: ${failure.detail}` : ""}); rett opp og kjør «rollback --apply» på nytt`);
       return EXIT.rollbackFailed;
     }
-    const drift = configHash(rendered.canonical, state.salt()) !== target.config_hash;
+    const drift = configHash((await render(targetDir, project)).canonical, state.salt()) !== target.config_hash;
     if (drift) warn("advarsel: config_drift_since_lkg (oppsettet eller env-filen er endret siden LKG; imagene er likevel nøyaktig LKG)");
     const missed = releaseId ? await recordOutcome({ releaseId, sha: releaseSha, unhealthy: false, manifest: null, reason: reason ?? "owner_decision", confirm }) : [];
     tryWriteJournal(() => {

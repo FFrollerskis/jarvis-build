@@ -31,8 +31,9 @@ export function createDocker({ envFile, env = process.env, run = runProcess, bin
       { ...options, env: { ...env, ...(ctx.env ?? {}), ...(options.env ?? {}) } });
 
   return {
-    async config(ctx) {
-      const result = await compose(ctx, ["config", "--format", "json"]);
+    /** `interpolate: false`: uttrykkene står igjen (og `env_file` slås ikke inn), så nye vertsvariabler kan oppdages. */
+    async config(ctx, { interpolate = true } = {}) {
+      const result = await compose(ctx, ["config", ...(interpolate ? [] : ["--no-interpolate"]), "--format", "json"]);
       if (result.code !== 0) throw new DockerError("compose_config_failed");
       try {
         const parsed = JSON.parse(result.stdout.toString("utf8"));
